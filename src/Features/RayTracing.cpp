@@ -6483,7 +6483,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 void RayTracing::UpdateCombineCB(const CombineCB& a_cb)
 {
 	combineCB->Update(a_cb);
-	lastCombineCB = a_cb;
+	std::memcpy(lastCombineCB.data(), &a_cb, sizeof(CombineCB));
 }
 
 namespace
@@ -6506,7 +6506,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	d.defines = a_defines;
 	d.width = pending.width;
 	d.height = pending.height;
-	d.cb0 = &lastCombineCB;
+	d.cb0 = lastCombineCB.data();
 	d.cb0Bytes = sizeof(CombineCB);
 	d.cb1 = &a_cb;
 	d.cb1Bytes = sizeof(PointDenoiseCB);

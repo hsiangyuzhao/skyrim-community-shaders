@@ -1351,7 +1351,7 @@ private:
 	int pointCaptureFrames = 24;
 	float pointCaptureDelay = 1.0f;
 	std::string pointCaptureError;
-	CombineCB lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0)
+	std::array<std::uint8_t, sizeof(CombineCB)> lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0; bytes: no alignment padding here)
 	/// combineCB->Update with the copy kept for the capture.
 	void UpdateCombineCB(const CombineCB& a_cb);
 	/// Capture: this dispatch's inputs (before) and its whole meta (mode, flags, camera, the light table).
