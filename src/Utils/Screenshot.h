@@ -1,5 +1,8 @@
 #pragma once
 
+#include <cstdint>
+#include <d3d11.h>
+#include <filesystem>
 #include <string>
 
 /**
@@ -33,6 +36,19 @@ namespace Util::Screenshot
 	void OnD3D11Present(IDXGISwapChain* a_swapChain);
 
 	std::string LastFile();
+
+	/// (50h) A second consumer of the final image (Point Light Shadows' pipeline capture): called from OnFinalImage every frame while set
+	/// (null = none; render thread). The D3D11 swap chain path fetches its back buffer for it too.
+	using FinalImageTap = void (*)(ID3D11Texture2D* a_image, bool a_pq);
+	void SetFinalImageTap(FinalImageTap a_tap);
+
+	/// (50h) The formats OnFinalImage can read (the swap chain's and the HDR10 composite's).
+	bool IsSupportedFormat(DXGI_FORMAT a_format);
+
+	/// (50h) The screenshot's conversion (HDR10 tone-mapped to SDR as the PNG of a screenshot; SDR formats as they are) written to a_path.
+	/// a_pixels: a_desc.Height rows of a_rowPitch bytes. Any thread (COM is initialised by the caller). Returns false with o_error.
+	bool SaveSdrPng(const std::uint8_t* a_pixels, std::uint32_t a_rowPitch, const D3D11_TEXTURE2D_DESC& a_desc, bool a_pq, float a_paperWhite, float a_peak,
+		const std::filesystem::path& a_path, std::string& o_error);
 
 	/// "cs-YYYYMMDD-HHMMSS-mmm" for now; shared by the F12 JSON and its screenshot.
 	std::string MakeStamp();

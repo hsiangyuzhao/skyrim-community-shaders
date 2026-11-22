@@ -6,6 +6,7 @@
 #include "Features/NRDReblurIntegration.h"
 #include "Features/RayTracing/Backend.h"
 #include "Features/RayTracing/Characters.h"
+#include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/Scene.h"
 
@@ -1344,6 +1345,23 @@ private:
 	bool EnsurePointV2(std::uint32_t a_width, std::uint32_t a_height, bool a_rr, bool a_wide);
 	void ReleasePointV2();
 	void FinishPointLightsV2(int a_mode);
+	// (50h) Point Light Shadows > Point Lights > Diagnostics: Capture Shadow Pipeline Frames (PointCapture.h). Not saved; the capture itself
+	// costs nothing while idle (Wants() / InSession() are one load).
+	mutable RayTracingPointCapture::Capture pointCapture;
+	int pointCaptureFrames = 24;
+	float pointCaptureDelay = 1.0f;
+	std::string pointCaptureError;
+	CombineCB lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0)
+	/// combineCB->Update with the copy kept for the capture.
+	void UpdateCombineCB(const CombineCB& a_cb);
+	/// Capture: this dispatch's inputs (before) and its whole meta (mode, flags, camera, the light table).
+	void CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs, std::uint32_t a_srvCount,
+		ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags);
+	/// Capture: what this frame bound for Lighting (t40 / t41 / t46), the drop reason and the tags' state (ReportFrame).
+	json PointCaptureFrameState() const;
+	/// Capture: the estimate per frame at the current render / output size.
+	std::uint64_t PointCaptureBytesPerFrame() const;
+	void DrawPointCapture();
 	/// (48l) The noise fix's denoiser variant is wanted (master on and a denoiser part on).
 	bool PointNoiseFixDenoiserWanted() const;
 	/// (48m) The point denoiser's debug views (PointDenoiseCS writes them).

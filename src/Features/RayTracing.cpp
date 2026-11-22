@@ -3679,6 +3679,12 @@ void RayTracing::ReportFrame()
 {
 	NotePointOutcome();     // (50f) F7 rt_pl_drop_reason, the short drop-out log line
 	ReadPointCleanStats();  // (50f) the moving-pixel counts of a few frames ago
+	if (pointCapture.Busy()) [[unlikely]] {
+		// (50h) Capture Shadow Pipeline Frames: this frame's end (a frame without the denoiser is recorded with its reason), the read-backs.
+		const std::uint32_t frame = globals::state->frameCount;
+		pointCapture.FrameEnd(frame, PointCaptureFrameState());
+		pointCapture.Tick(frame);
+	}
 	const auto& stats = backend.GetStats();
 	if (status != loggedStatus) {
 		static constexpr const char* kNames[] = { "off", "unavailable", "failed", "paused", "loading the scene", "active" };
@@ -4472,7 +4478,7 @@ void RayTracing::RunFrame()
 	cb.Size[1] = height;
 	cb.Size[2] = static_cast<std::uint32_t>(debugView);
 	cb.Size[3] = frameIndex;
-	combineCB->Update(cb);
+	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
 	auto* combine = GetShader(combineCS, L"Data\\Shaders\\RayTracing\\CombineCS.hlsl", "CombineCS");
@@ -4745,7 +4751,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	cb.Size[1] = a_height;
 	cb.Size[2] = static_cast<std::uint32_t>(debugView);
 	cb.Size[3] = frameIndex;
-	combineCB->Update(cb);
+	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
 	if (!prepare) {
@@ -4909,7 +4915,7 @@ void RayTracing::FinishFrame()
 	std::uint32_t combineFlags = pending.combineFlags;
 	auto setFlags = [&]() {
 		std::memcpy(&cb.Band[2], &combineFlags, sizeof(float));
-		combineCB->Update(cb);
+		UpdateCombineCB(cb);
 	};
 	ID3D11Buffer* cbs[1] = { combineCB->CB() };
 
@@ -5179,6 +5185,11 @@ void RayTracing::UnbindPointLights()
 void RayTracing::OnEndDeferred()
 {
 	waterEndDeferredFrame = globals::state ? globals::state->frameCount : 0u;
+	if (pointCapture.Busy() && globals::state) [[unlikely]] {
+		// (50h) Capture: what Lighting found at t40 / t41 / t46 once the deferred (G-buffer) draws are done.
+		json bound = PointCaptureFrameState();
+		pointCapture.Annotate(globals::state->frameCount, "state_after_deferred", std::move(bound));
+	}
 }
 
 bool RayTracing::WaterTracking() const
@@ -6264,6 +6275,13 @@ void RayTracing::FinishPointLights()
 	ID3D11UnorderedAccessView* uavs[9] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
 		wide ? pointWide[write].uav.get() : nullptr, nullptr, nullptr, nullptr, counterUAV };
 	const UINT uavCount = counterUAV ? 9u : 5u;
+	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
+		std::string defines;
+		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ beamSmooth, "PL_BEAM" }, std::pair{ noiseFix, "PL_FIX" }, std::pair{ clean, "PL_CLEAN" } })
+			if (on)
+				defines += (defines.empty() ? "" : ",") + std::string(name);
+		CapturePointDispatch(cb, false, defines, srvs, 9, uavs, uavCount, kPointPenumbra, flags);
+	}
 	context->CSSetConstantBuffers(0, 2, cbs);
 	context->CSSetShaderResources(0, 9, srvs);
 	context->CSSetUnorderedAccessViews(0, uavCount, uavs, nullptr);
@@ -6279,6 +6297,8 @@ void RayTracing::FinishPointLights()
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
+	if (pointCapture.Wants()) [[unlikely]]
+		pointCapture.AfterDispatch();  // (50h) the outputs
 
 	// For the pixel shaders of this frame (RayTracing/PointLightShadows.hlsli).
 	// (47i) t42 / t43: the visibility traced from last frame's water and that water's distance (null: GetWater falls back).
@@ -6410,6 +6430,13 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ID3D11UnorderedAccessView* uavs[9] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
 		wide ? pointWide[write].uav.get() : nullptr, pointLen[write].uav.get(), rr ? pointRaw.uav.get() : nullptr, rr && wide ? pointRawWide.uav.get() : nullptr, counterUAV };
 	const UINT uavCount = counterUAV ? 9u : 8u;
+	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
+		std::string defines;
+		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" } })
+			if (on)
+				defines += (defines.empty() ? "" : ",") + std::string(name);
+		CapturePointDispatch(cb, true, defines, srvs, 10, uavs, uavCount, a_mode, flags);
+	}
 	context->CSSetConstantBuffers(0, 2, cbs);
 	context->CSSetShaderResources(0, 10, srvs);
 	context->CSSetUnorderedAccessViews(0, uavCount, uavs, nullptr);
@@ -6425,6 +6452,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
+	if (pointCapture.Wants()) [[unlikely]]
+		pointCapture.AfterDispatch();  // (50h) the outputs
 
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
 	const bool water = waterTraced && backend.PointWaterReady();
@@ -6445,6 +6474,232 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	pointWrite ^= 1u;
 	pointHistoryValid = true;
 	pointDenoised = true;
+}
+
+// ---------------------------------------------------------------------------------------------
+// (50h) Capture Shadow Pipeline Frames (Point Lights > Diagnostics): the point-light shadow pipeline's real data for offline replay
+// ---------------------------------------------------------------------------------------------
+
+void RayTracing::UpdateCombineCB(const CombineCB& a_cb)
+{
+	combineCB->Update(a_cb);
+	lastCombineCB = a_cb;
+}
+
+namespace
+{
+	json Matrix16(const float* a_m)
+	{
+		json rows = json::array();
+		for (int r = 0; r < 4; ++r)
+			rows.push_back({ a_m[r * 4 + 0], a_m[r * 4 + 1], a_m[r * 4 + 2], a_m[r * 4 + 3] });
+		return rows;
+	}
+}
+
+void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs,
+	std::uint32_t a_srvCount, ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags)
+{
+	static constexpr const char* kModeNames[kPointModeCount] = { "Off", "Penumbra", "Penumbra v2", "DLSS RR" };
+	RayTracingPointCapture::Dispatch d;
+	d.shaderFile = a_v2 ? "PointDenoiseV2CS.hlsl" : "PointDenoiseCS.hlsl";
+	d.defines = a_defines;
+	d.width = pending.width;
+	d.height = pending.height;
+	d.cb0 = &lastCombineCB;
+	d.cb0Bytes = sizeof(CombineCB);
+	d.cb1 = &a_cb;
+	d.cb1Bytes = sizeof(PointDenoiseCB);
+	d.srvs = a_srvs;
+	d.srvCount = a_srvCount;
+	d.uavs = a_uavs;
+	d.uavCount = a_uavCount;
+	json& m = d.meta;
+	m["denoiser"] = kModeNames[std::clamp(a_mode, 0, kPointModeCount - 1)];
+	m["denoiser_mode"] = a_mode;
+	m["denoise_flags"] = a_flags;
+	m["denoise_flags_hex"] = std::format("0x{:08X}", a_flags);
+	m["history_valid"] = (a_flags & kPointDenoiseHistory) != 0u;
+	m["K"] = pointK;
+	m["wide_this_frame"] = pointWideThisFrame;
+	m["fractional"] = pointFractionalThisFrame;
+	m["frame_index"] = frameIndex;
+	m["frame_count"] = globals::state->frameCount;
+	m["frame_time_ms_engine"] = RE::GetSecondsSinceLastFrame() * 1000.0f;
+	m["internal_resolution"] = { pending.width, pending.height };
+	m["output_resolution"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+	m["interior"] = pending.interior;
+	m["debug_view"] = static_cast<int>(debugView);
+	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
+		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
+		{ "PointDenoiser", settings.PointDenoiser } };
+	{
+		const auto& fb = globals::game::frameBufferCached;
+		json cam;
+		cam["position_world"] = { pending.camera[0], pending.camera[1], pending.camera[2] };
+		float view[16];
+		std::memcpy(view, &fb.GetCameraView(0), sizeof(view));
+		cam["view"] = Matrix16(view);  // world (camera-relative) -> view, row-major as the shaders read it
+		cam["view_proj"] = Matrix16(pending.viewProj);
+		cam["view_proj_unjittered"] = Matrix16(pending.viewProjUnjittered);
+		cam["inv_view_proj"] = Matrix16(pending.invViewProj);
+		cam["prev_view_proj"] = Matrix16(prevViewProj);
+		cam["prev_inv_view_proj"] = Matrix16(prevInvViewProj);
+		cam["prev_position_world"] = { prevCamera[0], prevCamera[1], prevCamera[2] };
+		m["camera"] = std::move(cam);
+	}
+	{
+		// Per source slot: what the trace and the denoiser know of it (positions relative to this frame's trace camera).
+		json slots = json::array();
+		for (std::uint32_t s = 0; s < RayTracingPointLights::kMaxSources; ++s) {
+			const auto& src = pointSources[s];
+			const std::uint32_t motion = (a_cb.Motion[s / 4] >> ((s % 4) * 8)) & 0xFFu;
+			const std::uint32_t fill = (a_cb.FillEmitter[s / 4] >> ((s % 4) * 8)) & 0xFFu;
+			if (src.posRadius[3] <= 0.0f && src.info[0] == 0u && motion == 0u)
+				continue;
+			json e;
+			e["slot"] = s;
+			e["id"] = s + 1;  // the source id in PLIdx (slot + 1)
+			e["pos_radius"] = { src.posRadius[0], src.posRadius[1], src.posRadius[2], src.posRadius[3] };
+			e["atten"] = { src.atten[0], src.atten[1], src.atten[2], src.atten[3] };
+			e["spot"] = { src.spot[0], src.spot[1], src.spot[2], src.spot[3] };
+			e["info"] = { src.info[0], src.info[1], src.info[2], src.info[3] };
+			e["beam"] = ((pointBeamMask >> s) & 1ull) != 0;
+			e["own_emitter"] = ((pointEmitterMask >> s) & 1ull) != 0;
+			e["fill_emitter_byte"] = fill;
+			e["motion_byte"] = motion;
+			slots.push_back(std::move(e));
+		}
+		m["slots"] = std::move(slots);
+		m["beam_tan"] = pointBeamTan;
+		m["emitter_radius"] = pointEmitterRadius;
+	}
+	pointCapture.BeforeDispatch(globals::state->frameCount, d);
+}
+
+json RayTracing::PointCaptureFrameState() const
+{
+	static constexpr const char* kDrops[] = { "not running", "ok", "not traced", "D3D12 busy", "early-prep skin mismatch", "no light selected / resources",
+		"FinishFrame early-out", "denoiser early-out", "no history" };
+	json j;
+	j["point_denoised"] = pointDenoised;
+	j["point_this_frame"] = pointThisFrame;
+	j["point_bound"] = pointBound;
+	j["point_rr_bound"] = pointRRBound;
+	j["point_mode_this_frame"] = pointModeThisFrame;
+	j["point_wide_this_frame"] = pointWideThisFrame;
+	j["point_history_valid"] = pointHistoryValid;
+	j["point_history_used"] = pointHistoryUsed;
+	j["drop_reason"] = kDrops[std::clamp(pointDrop + 1, 0, 8)];
+	j["drop_code"] = pointDrop;
+	j["tags_published"] = pointSelector.Published();
+	j["interior"] = interiorThisFrame;
+	j["status"] = static_cast<int>(status);
+	// What Lighting finds at t40 / t41 / t46 right now (the end of Ray Tracing's frame work, before the scene's Lighting draws).
+	auto name = [&](ID3D11ShaderResourceView* a_view) -> std::string {
+		if (!a_view)
+			return "null";
+		for (int i = 0; i < 2; ++i) {
+			if (a_view == pointVis[i].srv.get())
+				return std::format("pointVis[{}] (denoised)", i);
+			if (a_view == pointIdx[i].srv.get())
+				return std::format("pointIdx[{}]", i);
+			if (a_view == pointWide[i].srv.get())
+				return std::format("pointWide[{}] (denoised)", i);
+		}
+		if (a_view == pointRaw.srv.get())
+			return "pointRaw (DLSS RR raw rays)";
+		if (a_view == pointRawWide.srv.get())
+			return "pointRawWide (DLSS RR raw rays)";
+		return "other";
+	};
+	ID3D11ShaderResourceView* views[2]{};
+	ID3D11ShaderResourceView* wideView = nullptr;
+	globals::d3d::context->PSGetShaderResources(40, 2, views);
+	globals::d3d::context->PSGetShaderResources(46, 1, &wideView);
+	j["ps_t40"] = name(views[0]);
+	j["ps_t41"] = name(views[1]);
+	j["ps_t46"] = name(wideView);
+	for (auto* v : views)
+		if (v)
+			v->Release();
+	if (wideView)
+		wideView->Release();
+	return j;
+}
+
+std::uint64_t RayTracing::PointCaptureBytesPerFrame() const
+{
+	// Per pixel of the render size: PLVis, PLIdx, DepthMask, motion vectors, HistVis, HistIdx, HistLen (4 bytes each), HistDist (2); OutVis,
+	// OutIdx, OutLen (4), OutDist (2); slots 4 - 5: PLWide, HistWide, OutWide (4 each); DLSS RR: OutRaw (+ OutRawWide). Plus the final PNG
+	// (~1.5 bytes per output pixel) and the small files.
+	std::uint64_t w = pending.width, h = pending.height;
+	if ((w == 0 || h == 0) && pointVis[0].texture) {
+		D3D11_TEXTURE2D_DESC desc{};
+		pointVis[0].texture->GetDesc(&desc);
+		w = desc.Width;
+		h = desc.Height;
+	}
+	if (w == 0 || h == 0) {
+		w = static_cast<std::uint64_t>(globals::state->screenSize.x);
+		h = static_cast<std::uint64_t>(globals::state->screenSize.y);
+	}
+	std::uint64_t perPixel = 4 * 7 + 2 + 4 * 3 + 2;
+	if (pointWideThisFrame || pointWide[0].texture)
+		perPixel += 12;
+	if (EffectivePointDenoiser() == kPointRR)
+		perPixel += pointWide[0].texture ? 8 : 4;
+	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
+	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
+}
+
+void RayTracing::DrawPointCapture()
+{
+	// Capture Shadow Pipeline Frames: N consecutive frames of the point-light shadow pipeline (the trace's result, the denoiser's inputs and
+	// outputs, the light table and tags, the presented frame) for the offline replay tool.
+	using CS = RayTracingPointCapture::Capture::State;
+	const CS state = pointCapture.GetState();
+	const bool busy = pointCapture.Busy();
+	ImGui::BeginDisabled(busy);
+	ImGui::SliderInt("Capture Frame Count", &pointCaptureFrames, 4, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat("Capture Start Delay", &pointCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+	const std::uint64_t perFrame = PointCaptureBytesPerFrame();
+	const double totalGb = static_cast<double>(perFrame) * pointCaptureFrames / 1e9;
+	if (!busy) {
+		if (ImGui::Button("Capture Shadow Pipeline Frames")) {
+			json header;
+			header["what"] = "Point Light Shadows pipeline capture (50h)";
+			header["ray_tracing"] = DescribeJson();
+			header["denoiser_effective"] = EffectivePointDenoiser();
+			header["render_size"] = { pending.width, pending.height };
+			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+			header["interior"] = Util::IsInterior();
+			pointCaptureError.clear();
+			if (!pointCapture.Start(static_cast<std::uint32_t>(pointCaptureFrames), pointCaptureDelay, perFrame, std::move(header), pointCaptureError))
+				logger::warn("[RayTracing] Point-light capture not started: {}", pointCaptureError);
+		}
+	} else if (state == CS::Armed || state == CS::Capturing) {
+		if (ImGui::Button("Stop Capture"))
+			pointCapture.Stop("stopped from the menu");
+	} else {
+		ImGui::TextDisabled("Writing the files...");
+	}
+	ImGui::SameLine();
+	ImGui::TextDisabled("about %.0f MB per frame, %.1f GB in total", static_cast<double>(perFrame) / 1e6, totalGb);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Records the point-light shadow pipeline of the next frames for diagnosis (nothing in the picture changes):");
+		ImGui::Text("  what the ray tracer found per pixel and light, which lights it picked, the denoiser's inputs and outputs, the light table,");
+		ImGui::Text("  what Lighting was given, and the finished frame as a picture.");
+		ImGui::Text("Press it, close this menu, and turn the camera quickly left and right where the problem shows (about 2 s).");
+		ImGui::Text("  Capturing starts the Start Delay after the menu closes; the game stutters while it captures and writes (expected).");
+		ImGui::Text("Files: Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\pl-<date-time>. Needs twice the size shown free.");
+	}
+	const std::string line = pointCapture.StatusLine();
+	if (!pointCaptureError.empty() && !busy)
+		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Not started: %s", pointCaptureError.c_str());
+	else if (!line.empty())
+		ImGui::TextWrapped("%s", line.c_str());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6602,6 +6857,36 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 		return;
 	}
 	if (st.pointTracedLastFrame) {
+		if (pointCapture.InSession()) [[unlikely]] {
+			// (50h) Capture: this trace's constants and its source buffer exactly as Backend uploads it (the sources, then the Stable Light
+			// Choice reprojection matrix at record kPointReprojectRecord when reproject is set).
+			const auto& pl = *a_input.pointLights;
+			std::vector<std::uint8_t> upload(std::max<std::size_t>(pl.sourceBytes, (RayTracingRT::kPointReprojectRecord + 1) * 64), 0);
+			if (pl.sources)
+				std::memcpy(upload.data(), pl.sources, pl.sourceBytes);
+			if (pl.reproject && pl.sourceBytes <= RayTracingRT::kPointReprojectRecord * 64)
+				std::memcpy(upload.data() + RayTracingRT::kPointReprojectRecord * 64, pl.reprojectMatrix, 64);
+			std::uint32_t traceFlags = 0;
+			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
+			json info;
+			info["scan"] = pl.scan;
+			info["K"] = pl.constants.params[3];
+			info["trace_flags"] = traceFlags;
+			info["trace_flags_hex"] = std::format("0x{:08X}", traceFlags);
+			info["sticky"] = (traceFlags & kPointFlagSticky) != 0u;
+			info["sticky_reproject"] = (traceFlags & kPointFlagStickyReproject) != 0u;
+			info["wide"] = pl.wide;
+			info["extra_ranks"] = (traceFlags & kPointFlagExtra) != 0u;
+			info["blue_noise"] = (traceFlags & kPointFlagBlueNoise) != 0u;
+			info["white_noise"] = (traceFlags & kPointFlagWhiteNoise) != 0u;
+			info["soft_cut_fractional"] = (traceFlags & kPointFlagSoftCut) != 0u;
+			info["alpha"] = pl.alpha;
+			info["reproject"] = pl.reproject;
+			info["reproject_matrix"] = Matrix16(pl.reprojectMatrix);
+			info["source_bytes"] = pl.sourceBytes;
+			info["traces_submitted"] = st.pointTracesSubmitted;
+			pointCapture.NoteTrace(globals::state->frameCount, &pl.constants, sizeof(pl.constants), upload.data(), static_cast<std::uint32_t>(upload.size()), std::move(info));
+		}
 		CommitPointTraceState();
 		pointTraceFrames[st.pointTracesSubmitted % pointTraceFrames.size()] = { st.pointTracesSubmitted, globals::state->frameCount };
 	}
@@ -8528,7 +8813,7 @@ void RayTracing::RunInteriorFrame()
 	cb.Size[1] = height;
 	cb.Size[2] = static_cast<std::uint32_t>(debugView);
 	cb.Size[3] = frameIndex;
-	combineCB->Update(cb);
+	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
 	if (!prepare) {
@@ -8748,7 +9033,7 @@ void RayTracing::WritePointMask(bool a_traced)
 		c.Size[1] = height;
 		c.Size[2] = static_cast<std::uint32_t>(debugView);
 		c.Size[3] = frameIndex;
-		combineCB->Update(c);
+		UpdateCombineCB(c);
 	}
 	auto* context = globals::d3d::context;
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointMaskCB->CB() };
@@ -9897,6 +10182,9 @@ void RayTracing::DrawPointLightPage()
 		}
 
 		if (ImGui::TreeNodeEx("Diagnostics")) {
+			// (50h) Capture Shadow Pipeline Frames: first, not disabled with the point lights off (it then records why nothing ran).
+			DrawPointCapture();
+			ImGui::Separator();
 			// (50b) Moved here from the page: Window Light Beams (from Indoors) and (50a) Lights Without a Visible Flame (from Which Lights).
 			ImGui::BeginDisabled(!settings.PointLights);
 			ImGui::BeginDisabled(!settings.PointLightsInteriors);
@@ -10953,6 +11241,23 @@ std::uint32_t RayTracing::PointLightTag(const RE::BSLight* a_light) const
 	// (48a) Lights per pixel 5 - 6 this frame: Lighting also looks in slots 4 - 5 (t46, bound by FinishPointLights).
 	if (pointWideThisFrame && (tag & RayTracingPointLights::kTagSourceMask))
 		tag |= RayTracingPointLights::kTagWide;
+	if (pointCapture.InSession() && a_light) [[unlikely]] {
+		// (50h) Capture: the tag Lighting gets for this light this frame (source id = tag & 0x7F, 0 = no ray-traced shadow).
+		json e;
+		e["light"] = std::format("{:016X}", reinterpret_cast<std::uintptr_t>(a_light));
+		e["tag"] = tag;
+		e["source_id"] = tag & RayTracingPointLights::kTagSourceMask;
+		e["published"] = pointSelector.Published();
+		if (const auto* niLight = a_light->light.get()) {
+			const auto& t = niLight->world.translate;
+			e["world"] = { t.x, t.y, t.z };
+			const auto& rd = niLight->GetLightRuntimeData();
+			e["radius"] = rd.radius.x;
+			e["fade"] = rd.fade;
+			e["diffuse"] = { rd.diffuse.red, rd.diffuse.green, rd.diffuse.blue };
+		}
+		pointCapture.NoteTag(globals::state->frameCount, std::move(e));
+	}
 	return tag;
 }
 

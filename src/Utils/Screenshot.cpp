@@ -6,6 +6,7 @@
 #include "State.h"
 
 #include <DirectXTex.h>
+#include <atomic>
 #include <thread>
 
 namespace Util::Screenshot
@@ -32,6 +33,7 @@ namespace Util::Screenshot
 		std::vector<Pending> g_inFlight;
 		std::mutex g_fileMutex;
 		std::string g_lastFile;
+		std::atomic<FinalImageTap> g_tap{ nullptr };  // (50h)
 
 		/// (49l) Short on-screen confirmation once a screenshot has been written (or has failed): Skyrim's
 		/// own HUD notification, so it shows with the CS menu and the overlay closed, plus the overlay's
@@ -130,6 +132,55 @@ namespace Util::Screenshot
 			}
 		}
 
+		/// (50h) The SDR image of a frame (HDR10 PQ: tone-mapped as the screenshot does; SDR formats as they are). Shared by the
+		/// screenshot and the point-light pipeline capture.
+		void ConvertToSdr(const uint8_t* a_pixels, uint32_t a_rowPitch, const D3D11_TEXTURE2D_DESC& a_desc, bool a_pq, float a_paperWhite, float a_peak,
+			DirectX::ScratchImage& o_sdr)
+		{
+			const uint32_t w = a_desc.Width, h = a_desc.Height;
+			DX::ThrowIfFailed(o_sdr.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, 1));
+			const DirectX::Image* out = o_sdr.GetImage(0, 0, 0);
+
+			// BT.2020 -> BT.709 (linear).
+			constexpr float m[3][3] = { { 1.6605f, -0.5876f, -0.0728f }, { -0.1246f, 1.1329f, -0.0083f }, { -0.0182f, -0.1006f, 1.1187f } };
+			const float paper = std::max(a_paperWhite, 80.0f);
+			const float peakRel = std::max(a_peak / paper, 1.0f);
+			constexpr float knee = 0.75f;
+
+			for (uint32_t y = 0; y < h; ++y) {
+				const uint8_t* row = a_pixels + static_cast<size_t>(y) * a_rowPitch;
+				uint8_t* dst = out->pixels + static_cast<size_t>(y) * out->rowPitch;
+				for (uint32_t x = 0; x < w; ++x) {
+					float c[3]{};
+					ReadTexel(a_desc.Format, row, x, c);
+					if (a_pq) {
+						// PQ -> nits -> BT.709 relative to paper white -> soft shoulder from 0.75 to the peak -> sRGB.
+						float lin[3];
+						for (int i = 0; i < 3; ++i)
+							lin[i] = PqToNits(c[i]) / paper;
+						float r709[3];
+						for (int i = 0; i < 3; ++i)
+							r709[i] = std::max(m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2], 0.0f);
+						const float mx = std::max({ r709[0], r709[1], r709[2] });
+						if (mx > knee) {
+							const float range = std::max(peakRel - knee, 1e-3f);
+							const float t = (mx - knee) / range;
+							const float mapped = knee + (1.0f - knee) * (1.0f - std::exp(-t * 3.0f)) / (1.0f - std::exp(-3.0f));
+							const float s = std::min(mapped, 1.0f) / mx;
+							for (float& v : r709)
+								v *= s;
+						}
+						for (int i = 0; i < 3; ++i)
+							c[i] = SrgbEncode(r709[i]);
+					}
+					dst[x * 4 + 0] = static_cast<uint8_t>(std::clamp(c[0], 0.0f, 1.0f) * 255.0f + 0.5f);
+					dst[x * 4 + 1] = static_cast<uint8_t>(std::clamp(c[1], 0.0f, 1.0f) * 255.0f + 0.5f);
+					dst[x * 4 + 2] = static_cast<uint8_t>(std::clamp(c[2], 0.0f, 1.0f) * 255.0f + 0.5f);
+					dst[x * 4 + 3] = 255;
+				}
+			}
+		}
+
 		void Encode(std::vector<uint8_t> a_pixels, uint32_t a_rowPitch, Pending a_p)
 		{
 			const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -141,47 +192,8 @@ namespace Util::Screenshot
 				const uint32_t w = a_p.desc.Width, h = a_p.desc.Height;
 
 				DirectX::ScratchImage sdr;
-				DX::ThrowIfFailed(sdr.Initialize2D(DXGI_FORMAT_R8G8B8A8_UNORM, w, h, 1, 1));
+				ConvertToSdr(a_pixels.data(), a_rowPitch, a_p.desc, a_p.pq, a_p.paperWhite, a_p.peak, sdr);
 				const DirectX::Image* out = sdr.GetImage(0, 0, 0);
-
-				// BT.2020 -> BT.709 (linear).
-				constexpr float m[3][3] = { { 1.6605f, -0.5876f, -0.0728f }, { -0.1246f, 1.1329f, -0.0083f }, { -0.0182f, -0.1006f, 1.1187f } };
-				const float paper = std::max(a_p.paperWhite, 80.0f);
-				const float peakRel = std::max(a_p.peak / paper, 1.0f);
-				constexpr float knee = 0.75f;
-
-				for (uint32_t y = 0; y < h; ++y) {
-					const uint8_t* row = a_pixels.data() + static_cast<size_t>(y) * a_rowPitch;
-					uint8_t* dst = out->pixels + static_cast<size_t>(y) * out->rowPitch;
-					for (uint32_t x = 0; x < w; ++x) {
-						float c[3]{};
-						ReadTexel(a_p.desc.Format, row, x, c);
-						if (a_p.pq) {
-							// PQ -> nits -> BT.709 relative to paper white -> soft shoulder from 0.75 to the peak -> sRGB.
-							float lin[3];
-							for (int i = 0; i < 3; ++i)
-								lin[i] = PqToNits(c[i]) / paper;
-							float r709[3];
-							for (int i = 0; i < 3; ++i)
-								r709[i] = std::max(m[i][0] * lin[0] + m[i][1] * lin[1] + m[i][2] * lin[2], 0.0f);
-							const float mx = std::max({ r709[0], r709[1], r709[2] });
-							if (mx > knee) {
-								const float range = std::max(peakRel - knee, 1e-3f);
-								const float t = (mx - knee) / range;
-								const float mapped = knee + (1.0f - knee) * (1.0f - std::exp(-t * 3.0f)) / (1.0f - std::exp(-3.0f));
-								const float s = std::min(mapped, 1.0f) / mx;
-								for (float& v : r709)
-									v *= s;
-							}
-							for (int i = 0; i < 3; ++i)
-								c[i] = SrgbEncode(r709[i]);
-						}
-						dst[x * 4 + 0] = static_cast<uint8_t>(std::clamp(c[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-						dst[x * 4 + 1] = static_cast<uint8_t>(std::clamp(c[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-						dst[x * 4 + 2] = static_cast<uint8_t>(std::clamp(c[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-						dst[x * 4 + 3] = 255;
-					}
-				}
 
 				const auto pngPath = folder / (a_p.stem + ".png");
 				DX::ThrowIfFailed(DirectX::SaveToWICFile(*out, DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), pngPath.c_str()));
@@ -292,6 +304,9 @@ namespace Util::Screenshot
 
 	void OnFinalImage(ID3D11Texture2D* a_image, bool a_pq)
 	{
+		// (50h) The point-light pipeline capture's copy of the presented frame (set only while a capture runs).
+		if (const FinalImageTap tap = g_tap.load(std::memory_order_relaxed); tap && a_image)
+			tap(a_image, a_pq);
 		if (!g_requested || g_capturedThisFrame || !a_image)
 			return;
 		g_capturedThisFrame = true;
@@ -341,7 +356,10 @@ namespace Util::Screenshot
 
 	void OnD3D11Present(IDXGISwapChain* a_swapChain)
 	{
-		if (!g_requested || g_capturedThisFrame || !a_swapChain)
+		if (!a_swapChain)
+			return;
+		// (50h) Also for the final-image tap (no screenshot queued).
+		if ((!g_requested || g_capturedThisFrame) && !g_tap.load(std::memory_order_relaxed))
 			return;
 		auto* proxy = globals::features::upscaling.dx12SwapChain.swapChainProxy;
 		if (proxy && static_cast<IDXGISwapChain*>(proxy) == a_swapChain)
@@ -356,5 +374,32 @@ namespace Util::Screenshot
 	{
 		std::scoped_lock lk(g_fileMutex);
 		return g_lastFile;
+	}
+
+	void SetFinalImageTap(FinalImageTap a_tap)
+	{
+		g_tap.store(a_tap, std::memory_order_relaxed);
+	}
+
+	bool IsSupportedFormat(DXGI_FORMAT a_format)
+	{
+		float dummy[3];
+		return ReadTexel(a_format, reinterpret_cast<const uint8_t*>(&dummy), 0, dummy);
+	}
+
+	bool SaveSdrPng(const std::uint8_t* a_pixels, std::uint32_t a_rowPitch, const D3D11_TEXTURE2D_DESC& a_desc, bool a_pq, float a_paperWhite, float a_peak,
+		const std::filesystem::path& a_path, std::string& o_error)
+	{
+		try {
+			if (!IsSupportedFormat(a_desc.Format))
+				throw std::runtime_error(std::format("unsupported image format {}", static_cast<uint32_t>(a_desc.Format)));
+			DirectX::ScratchImage sdr;
+			ConvertToSdr(a_pixels, a_rowPitch, a_desc, a_pq, a_paperWhite, a_peak, sdr);
+			DX::ThrowIfFailed(DirectX::SaveToWICFile(*sdr.GetImage(0, 0, 0), DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), a_path.c_str()));
+			return true;
+		} catch (const std::exception& e) {
+			o_error = e.what();
+			return false;
+		}
 	}
 }
