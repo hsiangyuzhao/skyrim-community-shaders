@@ -61,6 +61,8 @@ static const uint kFlagFalloff = 4096u;        // fewer rays and a coarser patte
 static const uint kFlagProbeShare = 8192u;
 // (47r) With kFlagProbeShare: the point pass is its non-alpha variant: kOutProbed only where the probe means the same there.
 static const uint kFlagProbeShareOpaque = 16384u;
+// (50i) SIGMA: Nearest Character Blocker (RayTracing.cpp, NRD SIGMA only): the first ray's character test is a closest hit (SunRayBlocked).
+static const uint kFlagCharNearest = 32768u;
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -343,6 +345,42 @@ bool CharacterClosestHit(float3 origin, float3 direction, float tMax, out float 
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+
+// (50i, kFlagCharNearest) "SIGMA: Nearest Character Blocker": the character ray as CharacterAnyHit (characters only, TMin, cut-outs tested
+// with RT_ALPHA) but closest hit: tHit is the NEAREST character blocker. Precedent: NRD README, "Distance to occluder (SIGMA)" -- the
+// penumbra input must come from the closest occluder (ACCEPT_FIRST_HIT can't be used); same traversal as ClosestHit() above.
+bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
+{
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = direction;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+#	if defined(RT_ALPHA)
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	uint budget = kAlphaCandidateBudget;
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		if (budget == 0u) {
+			q.CommitNonOpaqueTriangleHit();
+			q.Abort();
+			continue;
+		}
+		budget -= 1u;
+		if (AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+			q.CommitNonOpaqueTriangleHit();
+	}
+#	else
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	while (q.Proceed()) {
+	}
+#	endif
+	tHit = q.CommittedRayT();
+	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
 #endif
 
 // (45k, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene? A short segment
@@ -405,7 +443,22 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 		blocked = AnyHit(origin, dir, C.Params.w, tHit);
 #endif
 #if defined(RT_CHARACTERS)
-	if (!blocked && charMask != 0u) {
+	// (50i, kFlagCharNearest: SIGMA mode only, the closest-hit ray) The character ray reports the nearest character blocker: closest hit
+	// when the scene ray is free, and where the scene ray is blocked a character in front of that blocker (TMax = the scene's hit) shortens
+	// tHit. Whether the pixel is blocked never changes (only the distance SIGMA turns into the penumbra width).
+	[branch] if (closest && (asuint(C.Params.z) & kFlagCharNearest) != 0u && charMask != 0u)
+	{
+		if (!blocked) {
+			blocked = CharacterNearestHit(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, tHit);
+			outFlags |= blocked ? kOutCharacter : 0u;
+		} else if (tHit > C.Bias.w) {
+			float tChar;
+			if (CharacterNearestHit(origin, dir, C.Bias.w, tHit, footprint, charMask, tChar))
+				tHit = tChar;
+		}
+	}
+	else if (!blocked && charMask != 0u)
+	{
 		blocked = CharacterAnyHit(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, tHit);
 		outFlags |= blocked ? kOutCharacter : 0u;
 	}

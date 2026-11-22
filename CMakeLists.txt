@@ -300,6 +300,33 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA, cs_6_5)"
     VERBATIM
 )
+# (50i) The capture-only near-skip record (PL_NEARSKIP), with and without RT_ALPHA: used only while a point-light capture runs.
+set(CS_RT_POINT_NEARSKIP_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsNearSkipCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}" -Vn
+        g_TracePointLightsNearSkipCS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with PL_NEARSKIP, cs_6_5)"
+    VERBATIM
+)
+set(CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        RT_ALPHA=1 -D PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}" -Vn
+        g_TracePointLightsNearSkipAlphaCS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA and PL_NEARSKIP, cs_6_5)"
+    VERBATIM
+)
 # (46f) RTAO: short cosine-weighted occlusion rays, its own list after the sun trace (second fence).
 set(CS_RT_AO_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceAOCS.hlsl"
@@ -419,6 +446,8 @@ target_sources(
         "${CS_RT_AO_ALPHA_SHADER_HEADER}"
         "${CS_RT_POINT_SHADER_HEADER}"
         "${CS_RT_POINT_ALPHA_SHADER_HEADER}"
+        "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
+        "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
         "${CS_RT_SHADER_HEADER}"
         "${CS_RT_ALPHA_SHADER_HEADER}"
         "${CS_RT_CHAR_SHADER_HEADER}"

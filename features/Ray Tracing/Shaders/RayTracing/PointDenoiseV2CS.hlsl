@@ -51,6 +51,10 @@
 //     clamp to an agreeing 3x3; the motion-vector history is taken under the F2 rule instead of kCleanMinTapWeight;
 //   - F5 the moving test calls a pixel "uncovered" (not moving) when the surface at its motion vector's source was clearly nearer (the
 //     background a moving character has just uncovered): normal path, cyan in the Moving Pixels view, PLCleanCounter word 3.
+// (50i) PL_STAB = "Penumbra v2: History Clamp From Filtered Neighbourhood" (Point Light Shadows page). All its code is inside #if defined(PL_STAB)
+// blocks (the variants without it are the 50h shaders). This pass then stops before the temporal step and writes this frame's filtered
+// result, the reprojected history and its length to scratch textures; PointDenoiseV2StabCS does the temporal step the way NRD's
+// SIGMA_TemporalStabilization does it (history clamped to the moments of the filtered results around the pixel, antilag).
 
 #include "RayTracing/Common.hlsli"
 
@@ -96,6 +100,14 @@ RWTexture2D<unorm float4> OutRaw : register(u6);
 RWTexture2D<unorm float4> OutRawWide : register(u7);
 #if defined(PL_CLEAN)
 RWByteAddressBuffer PLCleanCounter : register(u8);  // (50f) per frame: [0] pixels with a traced light, [1] moving test run, [2] moving
+#endif
+#if defined(PL_STAB)
+RWTexture2D<unorm float4> OutHist : register(u9);  // (50i) the reprojected history per slot 0 - 3 (PointDenoiseV2StabCS)
+#endif
+#if defined(PL_FILL)
+// (50i) Per slot 5 bits: the radius of v2's wide pass (px, rounded, at most 31; 0 = none: no blocked ray around) -- how wide this pixel may
+// be filtered without blurring its shadow edge past its physical penumbra. PointDenoiseV2FixCS limits its history-fix stride with it.
+RWTexture2D<uint> OutRadius : register(u10);
 #endif
 
 // Flags (PLParams.z; the values PointDenoiseCS uses where they mean the same).
@@ -671,6 +683,14 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 			}
 		}
 
+#if defined(PL_STAB)
+		// 3. (50i) PL_STAB: no temporal step in this pass. This frame's spatially filtered result m, the reprojected history h and its length
+		// n0 go to PointDenoiseV2StabCS, which clamps h to the 5x5 moments of the FILTERED results (NRD SIGMA_TemporalStabilization: the
+		// blur passes first, then the history clamped to the neighbourhood of the blurred signal). o_len = n0 (-1: no history), o_weight = h.
+		resA[s] = m;
+		lenA[s] = hasHist ? n0 : -1.0;
+		wA[s] = h;
+#else
 		// 3. The history: the binomial clamp; n decayed by how far it moved the history; this frame's weight max(1 / (n + 1), kMinWeight).
 		float n = 0.0;
 		float value = m;
@@ -706,6 +726,7 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 		}
 		resA[s] = value;
 		lenA[s] = min(n + 1.0, kLenMax);
+#endif
 	}
 	o_len = float4(lenA[0], lenA[1], lenA[2], lenA[3]);
 	o_radius = float4(radA[0], radA[1], radA[2], radA[3]);
@@ -744,6 +765,12 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 	float2 wideLen = 0.0;
 	float dist = -1.0;
 	float4 dbgRadius = 0.0, dbgWeight = 1.0;
+#if defined(PL_STAB)
+	float2 wideHist = 1.0;  // (50i) the wide slots' reprojected history (PointDenoiseV2StabCS)
+#endif
+#if defined(PL_FILL)
+	float2 wideRadius = 0.0;  // (50i) the wide slots' filter radius (PointDenoiseV2FixCS)
+#endif
 #if defined(PL_CLEAN)
 	uint movingState = 0u;  // (50e) Moving Pixels view: 1 moving + history taken, 2 moving + no history, 3 moving (switch off: detection only)
 #endif
@@ -941,9 +968,31 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 			float4 wLen, wRadius, wWeight;
 			wideResult = DenoiseSet(px, wideIds, float4(wideRaw.zw, 1.0, 1.0), hv2, hw2, hn2, wLen, wRadius, wWeight).xy;
 			wideLen = wLen.xy;
+#if defined(PL_STAB)
+			wideHist = wWeight.xy;
+#endif
+#if defined(PL_FILL)
+			wideRadius = wRadius.xy;
+#endif
 		}
 	}
 
+#if defined(PL_STAB)
+	// (50i) PL_STAB: u0 (bound to a scratch texture) = the spatially filtered result per slot, u9 = the reprojected history, u4 (scratch) =
+	// slots 4 - 5 (filtered, history), u5 = per slot 5 bits: the history length n0 x 2 rounded (0 - 30; NRD keeps integer lengths too,
+	// PackViewZAndHistoryLength), 31 = no history. PointDenoiseV2StabCS writes the real OutVis / OutWide / OutLen from them.
+	OutVis[p] = saturate(result);
+	OutIdx[p] = idxRaw;
+	OutDist[p] = dist;
+	OutHist[p] = saturate(dbgWeight);
+	[branch] if (wide)
+		OutWide[p] = float4(saturate(wideResult), saturate(wideHist));
+	{
+		const uint4 c4 = len < 0.0 ? 31u : uint4(min(round(len * 2.0), 30.0));
+		const uint2 c2 = wideLen < 0.0 ? 31u : uint2(min(round(wideLen * 2.0), 30.0));
+		OutLen[p] = c4.x | (c4.y << 5u) | (c4.z << 10u) | (c4.w << 15u) | (c2.x << 20u) | (c2.y << 25u);
+	}
+#else
 	OutVis[p] = saturate(result);
 	OutIdx[p] = idxRaw;
 	OutDist[p] = dist;
@@ -954,6 +1003,14 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 		const uint2 l2 = uint2(round(wideLen));
 		OutLen[p] = (l4.x & 15u) | ((l4.y & 15u) << 4u) | ((l4.z & 15u) << 8u) | ((l4.w & 15u) << 12u) | ((l2.x & 15u) << 16u) | ((l2.y & 15u) << 20u);
 	}
+#endif
+#if defined(PL_FILL)
+	{
+		const uint4 r4 = uint4(min(round(dbgRadius), 31.0));
+		const uint2 r2 = uint2(min(round(wideRadius), 31.0));
+		OutRadius[p] = r4.x | (r4.y << 5u) | (r4.z << 10u) | (r4.w << 15u) | (r2.x << 20u) | (r2.y << 25u);
+	}
+#endif
 	// DLSS RR: Lighting reads this frame's decoded rays (empty slots lit).
 	[branch] if (rrMode)
 	{

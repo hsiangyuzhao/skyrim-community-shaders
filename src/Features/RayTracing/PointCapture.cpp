@@ -39,10 +39,14 @@ namespace RayTracingPointCapture
 
 		void Tap(ID3D11Texture2D* a_image, bool a_pq)
 		{
-			if (!g_tapOwner)
+			// (50i) Tick() can end the session (Finish -> UninstallTap clears g_tapOwner): the owner is cached and the image is taken only
+			// while it still owns the tap (50h dereferenced the cleared pointer: access violation reading 0x78 in FinalImage).
+			Capture* const owner = g_tapOwner;
+			if (!owner)
 				return;
-			g_tapOwner->Tick(globals::state ? globals::state->frameCount : 0u);
-			g_tapOwner->FinalImage(a_image, a_pq);
+			owner->Tick(globals::state ? globals::state->frameCount : 0u);
+			if (g_tapOwner == owner)
+				owner->FinalImage(a_image, a_pq);
 		}
 
 		/// Bytes per texel of the formats the pipeline uses (0 = not supported: the texture is listed with an error).
@@ -151,6 +155,10 @@ namespace RayTracingPointCapture
 			o_error = "a capture is already running";
 			return false;
 		}
+		if (g_tapOwner && g_tapOwner != this) {  // (50i) one capture at a time (the final-image tap has one owner)
+			o_error = "another capture (point lights or sun) is still running";
+			return false;
+		}
 		auto dir = logger::log_directory();
 		if (!dir) {
 			o_error = "the SKSE log folder was not found";
@@ -168,20 +176,21 @@ namespace RayTracingPointCapture
 			}
 			std::string stamp = Util::Screenshot::MakeStamp();  // YYYYMMDD-HHMMSS-mmm
 			stamp = stamp.substr(0, 15);
-			folder_ = root / ("pl-" + stamp);
+			folder_ = root / (prefix_ + "-" + stamp);
 			for (int i = 2; std::filesystem::exists(folder_); ++i)
-				folder_ = root / std::format("pl-{}-{}", stamp, i);
+				folder_ = root / std::format("{}-{}-{}", prefix_, stamp, i);
 			std::filesystem::create_directories(folder_);
 			a_header["build"] = BuildLabel::kBuild;
 			a_header["frames_requested"] = a_frames;
 			a_header["start_delay_s"] = a_delaySeconds;
 			a_header["estimate_bytes_per_frame"] = a_bytesPerFrame;
 			a_header["disk_free_bytes"] = space.available;
-			a_header["format_note"] =
-				"frameNNN/frame.json lists every texture: file, register (tN before the dispatch, uN after it), DXGI format (resource and shader "
-				"view), width x height (cropped to Size.xy), rowPitch (= width x texelBytes, rows tightly packed, top row first). cb0 = RayTracingCB "
-				"(Common.hlsli), cb1 = PointDenoiseCB, trace_constants.bin = PointTraceConstants, trace_sources.bin = the trace's source buffer "
-				"(64 x 64-byte GpuSource + record 64 = the Stable Light Choice reprojection matrix).";
+			if (!a_header.contains("format_note"))
+				a_header["format_note"] =
+					"frameNNN/frame.json lists every texture: file, register (tN before the dispatch, uN after it), DXGI format (resource and shader "
+					"view), width x height (cropped to Size.xy), rowPitch (= width x texelBytes, rows tightly packed, top row first). cb0 = RayTracingCB "
+					"(Common.hlsli), cb1 = PointDenoiseCB, trace_constants.bin = PointTraceConstants, trace_sources.bin = the trace's source buffer "
+					"(64 x 64-byte GpuSource + record 64 = the Stable Light Choice reprojection matrix).";
 			std::ofstream(folder_ / "capture.json") << a_header.dump(1);
 		} catch (const std::exception& e) {
 			o_error = std::format("could not create the capture folder ({})", e.what());
@@ -224,7 +233,7 @@ namespace RayTracingPointCapture
 		g_tapOwner = this;
 		Util::Screenshot::SetFinalImageTap(&Tap);
 		state_ = State::Armed;
-		logger::info("[RayTracing] Point-light capture armed: {} frames into {} (about {:.0f} MB per frame); starts {:.1f} s after the menu closes",
+		logger::info("[RayTracing] {} capture armed: {} frames into {} (about {:.0f} MB per frame); starts {:.1f} s after the menu closes", label_,
 			target_, folder_.string(), static_cast<double>(a_bytesPerFrame) / 1e6, delaySeconds_);
 		return true;
 	}
@@ -243,7 +252,7 @@ namespace RayTracingPointCapture
 			current_->frameEnded = true;
 			current_ = nullptr;
 		}
-		logger::info("[RayTracing] Point-light capture stopped after {} denoised frames: {}", denoisedCount_, lastError_);
+		logger::info("[RayTracing] {} capture stopped after {} denoised frames: {}", label_, denoisedCount_, lastError_);
 		state_ = State::Writing;
 	}
 
@@ -266,7 +275,7 @@ namespace RayTracingPointCapture
 			} else if (QpcToMs(now - closedQpc_) >= delaySeconds_ * 1000.0) {
 				startQpc_ = now;
 				state_ = State::Capturing;
-				logger::info("[RayTracing] Point-light capture: capturing");
+				logger::info("[RayTracing] {} capture: capturing", label_);
 			}
 		} else if (s == State::Capturing) {
 			// A frame of the capture that never reached FrameEnd (a path without ReportFrame) ends with its frame.
@@ -276,11 +285,11 @@ namespace RayTracingPointCapture
 			}
 			if (denoisedCount_ >= target_ && !current_) {
 				state_ = State::Writing;
-				logger::info("[RayTracing] Point-light capture: {} frames captured, writing", denoisedCount_);
+				logger::info("[RayTracing] {} capture: {} frames captured, writing", label_, denoisedCount_);
 			} else if (++idleTicks_ > kIdleTicksStop) {
-				Stop("the point-light denoiser did not run for 900 frames");
+				Stop(idleReason_.c_str());
 			} else if (recordCount_ > target_ * 4 + 64) {
-				Stop("too many frames without the point-light denoiser");
+				Stop(tooManyReason_.c_str());
 			}
 		}
 		for (auto& record : inFlight_) {
@@ -514,7 +523,7 @@ namespace RayTracingPointCapture
 			for (const auto& t : a_record.textures) {
 				json e;
 				e["name"] = t.name;
-				e["register"] = std::format("{}{}", t.uav ? 'u' : 't', t.slot);
+				e["register"] = t.reg.empty() ? std::format("{}{}", t.uav ? 'u' : 't', t.slot) : t.reg;
 				e["format"] = static_cast<int>(t.format);
 				e["format_name"] = FormatName(t.format);
 				e["view_format"] = static_cast<int>(t.viewFormat);
@@ -526,7 +535,7 @@ namespace RayTracingPointCapture
 				e["texel_bytes"] = t.texelBytes;
 				e["row_pitch"] = t.width * t.texelBytes;
 				if (!t.data.empty())
-					e["file"] = writeFile(std::format("{}{}_{}.bin", t.uav ? 'u' : 't', t.slot, t.name), t.data.data(), t.data.size());
+					e["file"] = writeFile(t.reg.empty() ? std::format("{}{}_{}.bin", t.uav ? 'u' : 't', t.slot, t.name) : std::format("{}_{}.bin", t.reg, t.name), t.data.data(), t.data.size());
 				else
 					e["error"] = t.texelBytes == 0 ? "unsupported format (not copied)" : "not copied / read back";
 				textures.push_back(std::move(e));
@@ -571,7 +580,7 @@ namespace RayTracingPointCapture
 			std::ofstream(dir / "frame.json") << j.dump(1);
 		} catch (const std::exception& e) {
 			ok = false;
-			logger::warn("[RayTracing] Point-light capture: frame {} not written ({})", a_record.index, e.what());
+			logger::warn("[RayTracing] {} capture: frame {} not written ({})", label_, a_record.index, e.what());
 		}
 		if (!ok)
 			++writeFailures_;
@@ -630,12 +639,12 @@ namespace RayTracingPointCapture
 		}
 		if (a_failed) {
 			doneLine_ = std::format("Failed: {}{}", a_reason, written_ ? std::format(" ({} frames written to {})", written_.load(), folder_.string()) : std::string());
-			logger::warn("[RayTracing] Point-light capture failed: {} (folder {})", a_reason, folder_.string());
+			logger::warn("[RayTracing] {} capture failed: {} (folder {})", label_, a_reason, folder_.string());
 			state_ = State::Failed;
 		} else {
 			doneLine_ = std::format("Done: {} frames ({} with the denoiser) in {}{}", written_.load(), denoisedCount_, folder_.string(),
 				writeFailures_ ? std::format(", {} could not be written completely", writeFailures_.load()) : std::string());
-			logger::info("[RayTracing] Point-light capture done: {} frames ({} denoised) written to {}{}", written_.load(), denoisedCount_, folder_.string(),
+			logger::info("[RayTracing] {} capture done: {} frames ({} denoised) written to {}{}", label_, written_.load(), denoisedCount_, folder_.string(),
 				a_reason.empty() ? std::string() : " (" + a_reason + ")");
 			state_ = State::Done;
 		}
@@ -671,15 +680,22 @@ namespace RayTracingPointCapture
 		record->traceInfo = traceInfo_.is_object() ? traceInfo_ : json::object();
 		record->traceInfo["trace_frame"] = traceFrame_;
 		record->traceInfo["traced_this_frame"] = traceFrame_ == a_frame && !traceSources_.empty();
-		for (std::uint32_t s = 0; s < a_dispatch.srvCount && s < kSrvSlots; ++s) {
+		// (50i) The slot names come with the dispatch (the sun SIGMA capture has its own); the point denoiser's by default.
+		const char* const* srvNames = a_dispatch.srvNames ? a_dispatch.srvNames : kSrvNames;
+		const char* const* uavNames = a_dispatch.uavNames ? a_dispatch.uavNames : kUavNames;
+		const std::uint32_t srvLimit = a_dispatch.srvNames ? a_dispatch.srvCount : kSrvSlots;
+		const std::uint32_t uavLimit = a_dispatch.uavNames ? a_dispatch.uavCount : kUavSlots;
+		for (std::uint32_t s = 0; s < a_dispatch.srvCount && s < srvLimit; ++s) {
 			if (!a_dispatch.srvs[s])
 				continue;
 			Texture texture;
-			CopyView(a_dispatch.srvs[s], kSrvNames[s], static_cast<int>(s), false, a_dispatch.width, a_dispatch.height, texture);
+			CopyView(a_dispatch.srvs[s], srvNames[s], static_cast<int>(s), false, a_dispatch.width, a_dispatch.height, texture);
 			record->textures.push_back(std::move(texture));
 		}
-		for (std::uint32_t u = 0; u < a_dispatch.uavCount && u < kUavSlots; ++u)
-			record->uavs.push_back(u == 3 ? nullptr : a_dispatch.uavs[u]);  // u3 DebugColor: not captured
+		for (std::uint32_t u = 0; u < a_dispatch.uavCount && u < uavLimit; ++u) {
+			record->uavs.push_back(static_cast<int>(u) == a_dispatch.skipUav ? nullptr : a_dispatch.uavs[u]);  // u3 DebugColor (point): not captured
+			record->uavNames.push_back(uavNames[u]);
+		}
 		record->meta["uav_count"] = a_dispatch.uavCount;
 		current_ = record.get();
 		inFlight_.push_back(std::move(record));
@@ -697,10 +713,12 @@ namespace RayTracingPointCapture
 			if (!current_->uavs[u])
 				continue;
 			Texture texture;
-			CopyView(current_->uavs[u], kUavNames[u], static_cast<int>(u), true, currentWidth_, currentHeight_, texture);
+			CopyView(current_->uavs[u], u < current_->uavNames.size() ? current_->uavNames[u] : "uav", static_cast<int>(u), true, currentWidth_, currentHeight_,
+				texture);
 			current_->textures.push_back(std::move(texture));
 		}
 		current_->uavs.clear();
+		current_->uavNames.clear();
 		current_->outputsCopied = true;
 	}
 
@@ -740,7 +758,7 @@ namespace RayTracingPointCapture
 		}
 		if (denoisedCount_ >= target_) {
 			state_ = State::Writing;
-			logger::info("[RayTracing] Point-light capture: {} frames captured, writing", denoisedCount_);
+			logger::info("[RayTracing] {} capture: {} frames captured, writing", label_, denoisedCount_);
 		}
 	}
 
@@ -806,6 +824,27 @@ namespace RayTracingPointCapture
 				(*it)->meta[a_key] = std::move(a_value);
 				return;
 			}
+		}
+	}
+
+	void Capture::AttachData(std::uint32_t a_frame, const char* a_name, const char* a_register, DXGI_FORMAT a_format, std::uint32_t a_width,
+		std::uint32_t a_height, std::vector<std::uint8_t> a_data)
+	{
+		// (50i) Data read back elsewhere (the point trace's near-skip record, D3D12): written as one more texture of the record.
+		for (auto it = inFlight_.rbegin(); it != inFlight_.rend(); ++it) {
+			if ((*it)->frame != a_frame)
+				continue;
+			Texture texture;
+			texture.name = a_name;
+			texture.reg = a_register;
+			texture.format = texture.viewFormat = a_format;
+			texture.width = texture.fullWidth = a_width;
+			texture.height = texture.fullHeight = a_height;
+			texture.texelBytes = TexelBytes(a_format);
+			texture.data = std::move(a_data);
+			texture.read = true;
+			(*it)->textures.push_back(std::move(texture));
+			return;
 		}
 	}
 

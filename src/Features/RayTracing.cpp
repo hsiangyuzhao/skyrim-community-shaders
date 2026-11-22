@@ -350,6 +350,7 @@ namespace
 	constexpr std::uint32_t kCoverageEnterFrames = 10, kCoverageRestoreFrames = 60, kCoverageStaleFrames = 15, kCoverageForgetFrames = 600;
 	constexpr std::uint32_t kFlagProbeShare = 8192u;    // (47q) TraceShadowsCS: write the probe as the point pass makes it (Output.w 64 / 128)
 	constexpr std::uint32_t kFlagProbeShareOpaque = 16384u;  // (47r) TraceShadowsCS: ... for the non-alpha point variant (no hit / opaque hit only)
+	constexpr std::uint32_t kFlagCharNearest = 32768u;  // (50i) TraceShadowsCS: SIGMA: Nearest Character Blocker (closest-hit character ray, SIGMA only)
 	constexpr std::uint32_t kPointDenoiseHistory = 1u, kPointDenoiseDebug = 2u;                             // PointDenoiseCS
 	constexpr float kBeamRayMargin = 64.0f;  // (46c) a window beam's ray goes this far past the interior's box
 	// (46f) RTAO.
@@ -2113,6 +2114,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBlueNoise = read("PointBlueNoise", defaults.PointBlueNoise);
 		settings.PointV2CleanHistory = read("PointV2CleanHistory", defaults.PointV2CleanHistory);  // (50e)
 		settings.PointV2PreciseMatch = read("PointV2PreciseMatch", defaults.PointV2PreciseMatch);  // (50g)
+		settings.PointV2FilteredClamp = read("PointV2FilteredClamp", defaults.PointV2FilteredClamp);  // (50i)
+		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
+		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
+		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
 		settings.LoadFinish = read("LoadFinish", defaults.LoadFinish);  // (49c) (49b Hitch* keys: no longer read)
 		settings.PointQuality = read("PointQuality", -1);
@@ -2364,6 +2369,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBlueNoise"] = settings.PointBlueNoise;
 	o_json["PointV2CleanHistory"] = settings.PointV2CleanHistory;  // (50e)
 	o_json["PointV2PreciseMatch"] = settings.PointV2PreciseMatch;  // (50g)
+	o_json["PointV2FilteredClamp"] = settings.PointV2FilteredClamp;  // (50i)
+	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
+	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
+	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
 	o_json["LoadFinish"] = settings.LoadFinish;  // (49c)
 }
@@ -2505,6 +2514,7 @@ void RayTracing::ClearShaderCache()
 	denoiseHalfHCS = nullptr;
 	denoiseHalfVCS = nullptr;
 	sigmaPrepCS = nullptr;
+	sigmaThinPrepCS = nullptr;  // (50i)
 	pointDenoiseCS = nullptr;  // (46b)
 	pointDenoiseBeamCS = nullptr;  // (48a)
 	pointDenoiseWideCS = nullptr;
@@ -2513,6 +2523,8 @@ void RayTracing::ClearShaderCache()
 		fixShader = nullptr;
 	for (auto& cleanShader : pointDenoiseCleanCS)  // (48m)
 		cleanShader = nullptr;
+	pointDenoiseV2StabCS = nullptr;  // (50i)
+	pointDenoiseV2FixCS = nullptr;
 	for (auto& v2Shader : pointDenoiseV2CS)  // (50b)
 		v2Shader = nullptr;
 	aoNormalReflectCS = nullptr;
@@ -2565,6 +2577,19 @@ void RayTracing::PrecompileShaders()
 			if (settings.PointV2CleanHistory && !pointV2CleanFailed) {
 				PointDenoiseV2Shader(false, true, true);
 				PointDenoiseV2Shader(true, true, true);
+			}
+		}
+		{
+			// (50i) History Clamp From Filtered Neighbourhood / Short-History Fill: the variants of the switches as they are (both widths).
+			const bool st = settings.PointV2FilteredClamp && !pointV2StabFailed, fi = settings.PointV2ShortHistoryFill && !pointV2FillFailed;
+			if (st || fi) {
+				const bool cl = settings.PointV2CleanHistory && !pointV2CleanFailed, ma = settings.PointV2PreciseMatch && !pointV2MatchFailed;
+				PointDenoiseV2Shader(false, cl, ma, st, fi);
+				PointDenoiseV2Shader(true, cl, ma, st, fi);
+				if (st)
+					GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS");
+				if (fi)
+					GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS");
 			}
 		}
 		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
@@ -2694,6 +2719,26 @@ ID3D11ComputeShader* RayTracing::PointDenoiseV2Shader(bool a_wide, bool a_clean,
 	if (a_wide)
 		return GetShaderDefined(pointDenoiseV2CS[1], kPath, "PointDenoiseV2CS (slots 4-5)", "PL_WIDE");
 	return GetShader(pointDenoiseV2CS[0], kPath, "PointDenoiseV2CS");
+}
+
+ID3D11ComputeShader* RayTracing::PointDenoiseV2Shader(bool a_wide, bool a_clean, bool a_match, bool a_stab, bool a_fill)
+{
+	// (50i) PL_STAB (History Clamp From Filtered Neighbourhood) / PL_FILL (Short-History Fill) on top of the eight above; neither: exactly
+	// the 50h variants (same defines, same entries). Index wide | clean << 1 | match << 2 | stab << 3 | fill << 4.
+	if (!a_stab && !a_fill)
+		return PointDenoiseV2Shader(a_wide, a_clean, a_match);
+	static const std::array<std::string, 32> kDefines = [] {
+		std::array<std::string, 32> d;
+		for (std::uint32_t i = 0; i < 32; ++i)
+			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" }, std::pair{ 8u, "PL_STAB" },
+					 std::pair{ 16u, "PL_FILL" } })
+				if (i & bit)
+					d[i] += (d[i].empty() ? "" : ",") + std::string(name);
+		return d;
+	}();
+	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_stab ? 8u : 0u) | (a_fill ? 16u : 0u);
+	const std::string name = "PointDenoiseV2CS [" + kDefines[index] + "]";
+	return GetShaderDefined(pointDenoiseV2CS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2CS.hlsl", name.c_str(), kDefines[index].c_str());
 }
 
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
@@ -2975,7 +3020,20 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	// our own (not the NRD service's: its per-frame cache feeds the SSRT instances' history): matrices as
 	// the NRD service builds them, jitter from Upscaling, frameIndex +1 per SIGMA frame only (hard constraint
 	// #4; timeDeltaBetweenFrames is left to NRD).
-	auto* prep = GetShader(sigmaPrepCS, L"Data\\Shaders\\RayTracing\\SigmaPrepCS.hlsl", "SigmaPrepCS");
+	// (50i) SIGMA: Back-Facing From Trace on Thin Surfaces: the SIGMA_THIN_TRACE variant (off, or it failing: the 50h shader exactly).
+	ID3D11ComputeShader* prep = nullptr;
+	sigmaThinUsed = false;
+	if (settings.SigmaThinBackFacing && !sigmaThinFailed) {
+		prep = GetShaderDefined(sigmaThinPrepCS, L"Data\\Shaders\\RayTracing\\SigmaPrepCS.hlsl", "SigmaPrepCS (thin surfaces: trace result)", "SIGMA_THIN_TRACE");
+		if (prep)
+			sigmaThinUsed = true;
+		else {
+			sigmaThinFailed = true;
+			logger::warn("[RayTracing] SigmaPrepCS (SIGMA_THIN_TRACE) did not compile: SIGMA: Back-Facing From Trace on Thin Surfaces is off this session");
+		}
+	}
+	if (!prep)
+		prep = GetShader(sigmaPrepCS, L"Data\\Shaders\\RayTracing\\SigmaPrepCS.hlsl", "SigmaPrepCS");
 	if (!prep || !sigma)
 		return false;
 	auto* context = globals::d3d::context;
@@ -3043,7 +3101,11 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	sigma->SetNamedSRV(nrd::ResourceType::IN_PENUMBRA, sigmaPenumbra.srv.get());
 	sigma->SetNamedSRV(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, sigmaOut.srv.get());  // its history
 	sigma->SetNamedUAV(nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, sigmaOut.uav.get());
+	if (sunCapture.Wants()) [[unlikely]]  // (50i) Capture Sun Shadow (SIGMA) Frames: the inputs (the output after the dispatch)
+		CaptureSigmaDispatch(common, sigmaSettings);
 	const bool ok = sigma->Dispatch();
+	if (sunCapture.Wants()) [[unlikely]]
+		sunCapture.AfterDispatch();
 	ID3D11Buffer* cbs[1] = { combineCB->CB() };
 	context->CSSetConstantBuffers(0, 1, cbs);  // NRD bound its own
 	std::memcpy(sigmaPrevProj, &projMat, sizeof(sigmaPrevProj));
@@ -3685,6 +3747,18 @@ void RayTracing::ReportFrame()
 		pointCapture.FrameEnd(frame, PointCaptureFrameState());
 		pointCapture.Tick(frame);
 	}
+	if (sunCapture.Busy()) [[unlikely]] {
+		// (50i) Capture Sun Shadow (SIGMA) Frames: a frame without SIGMA is recorded with the reason, the read-backs.
+		const std::uint32_t frame = globals::state->frameCount;
+		json state;
+		state["sigma_this_frame"] = pending.sigma;
+		state["sigma_history_valid"] = sigmaHistoryValid;
+		state["sun_shadows"] = settings.SunShadows;
+		state["denoiser"] = settings.Denoiser;
+		state["status"] = static_cast<int>(status);
+		sunCapture.FrameEnd(frame, std::move(state));
+		sunCapture.Tick(frame);
+	}
 	const auto& stats = backend.GetStats();
 	if (status != loggedStatus) {
 		static constexpr const char* kNames[] = { "off", "unavailable", "failed", "paused", "loading the scene", "active" };
@@ -4313,6 +4387,9 @@ void RayTracing::RunFrame()
 	// (45l) Closest hit only at the edges (Penumbra with extra rays); SIGMA keeps it on the first ray everywhere.
 	if (blockerDist && penumbra && (traceFlags & kFlagAdaptive))
 		traceFlags |= kFlagBlockerEdges;
+	// (50i) SIGMA: Nearest Character Blocker: SIGMA's penumbra input from the nearest character blocker (NRD README "Distance to occluder").
+	if (sigmaMode && blockerDist && settings.SigmaNearestCharacter)
+		traceFlags |= kFlagCharNearest;
 	const bool falloff = quality.falloffEnd > quality.falloffStart;
 	if (falloff)
 		traceFlags |= kFlagFalloff;
@@ -4589,6 +4666,7 @@ void RayTracing::RunFrame()
 	pending.spatial = historyStage;
 	pending.half = pending.spatial && quality.denoiseHalf;
 	pending.sigma = sigmaMode;
+	pending.sunTraceFlags = traceFlags;  // (50i)
 	pending.sssNonRT = sssNonRT;
 	pending.biasConstant = biasConstant;
 	pending.biasPerUnit = biasPerUnit;
@@ -5678,6 +5756,7 @@ void RayTracing::ReleasePointV2()
 	// (50b) The history lengths and the DLSS RR raw-ray textures (unbound first: t40 / t46 may hold the raw ones).
 	if (pointBound && pointRRBound)
 		UnbindPointLights();
+	ReleasePointV2Scratch();  // (50i)
 	pointLen[0] = {};
 	pointLen[1] = {};
 	pointRaw = {};
@@ -5687,6 +5766,43 @@ void RayTracing::ReleasePointV2()
 	pointEffectSwapped = false;
 	d3d11Bytes -= std::min(d3d11Bytes, pointV2D3D11Bytes);
 	pointV2D3D11Bytes = 0;
+}
+
+void RayTracing::ReleasePointV2Scratch()
+{
+	// (50i) History Clamp From Filtered Neighbourhood / Short-History Fill scratch textures.
+	pointV2Spatial = {};
+	pointV2SpatialWide = {};
+	pointV2Hist = {};
+	pointV2Radius = {};
+	d3d11Bytes -= std::min(d3d11Bytes, pointV2ScratchBytes);
+	pointV2ScratchBytes = 0;
+}
+
+bool RayTracing::EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (50i) Created on first use (either switch on), at the render size; 16 bytes per pixel (about 44 MB at 2560 x 1440). A size change
+	// recreates them (nothing in them outlives the frame).
+	if (pointV2Spatial.texture) {
+		D3D11_TEXTURE2D_DESC d{};
+		pointV2Spatial.texture->GetDesc(&d);
+		if (d.Width == a_width && d.Height == a_height)
+			return true;
+		ReleasePointV2Scratch();
+	}
+	const bool ok =
+		CreateDenoiseTexture(this, pointV2Spatial.texture, pointV2Spatial.srv, pointV2Spatial.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing PointV2Spatial") &&
+		CreateDenoiseTexture(this, pointV2SpatialWide.texture, pointV2SpatialWide.srv, pointV2SpatialWide.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM,
+			"RayTracing PointV2SpatialWide") &&
+		CreateDenoiseTexture(this, pointV2Hist.texture, pointV2Hist.srv, pointV2Hist.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing PointV2Hist") &&
+		CreateDenoiseTexture(this, pointV2Radius.texture, pointV2Radius.srv, pointV2Radius.uav, a_width, a_height, DXGI_FORMAT_R32_UINT, "RayTracing PointV2Radius");
+	if (!ok) {
+		ReleasePointV2Scratch();
+		return false;
+	}
+	pointV2ScratchBytes = static_cast<std::uint64_t>(a_width) * a_height * 16;
+	d3d11Bytes += pointV2ScratchBytes;
+	return true;
 }
 
 bool RayTracing::EnsurePointV2(std::uint32_t a_width, std::uint32_t a_height, bool a_rr, bool a_wide)
@@ -5947,6 +6063,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextWide = wide;  // (50f) pointWideTraced follows once this trace is submitted (CommitPointTraceState)
 	pointWideThisFrame = wide;
 	pointInput.wide = wide;
+	pointInput.nearSkip = pointCapture.Wants();  // (50i) the capture-only near-skip record (Capture Shadow Pipeline Frames)
 	auto& c = pointInput.constants;
 	std::memcpy(c.invViewProj, a_input.constants.invViewProj, sizeof(c.invViewProj));
 	std::copy_n(a_input.constants.renderSize, 4, c.renderSize);
@@ -6380,6 +6497,39 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		pointSelector.Publish(false);
 		return;
 	}
+	// (50i) Penumbra v2 only (not Off, not the DLSS RR copy): History Clamp From Filtered Neighbourhood (PL_STAB, then PointDenoiseV2StabCS)
+	// and Short-History Fill (PL_FILL, then PointDenoiseV2FixCS on a copy of OutVis / OutWide). Both off: the 50h dispatch exactly. A shader
+	// or a scratch texture failing: that switch off this session.
+	bool stab = settings.PointV2FilteredClamp && a_mode == kPointV2 && !pointV2StabFailed;
+	bool fill = settings.PointV2ShortHistoryFill && a_mode == kPointV2 && !pointV2FillFailed;
+	ID3D11ComputeShader* stabShader = nullptr;
+	ID3D11ComputeShader* fixShader = nullptr;
+	if (stab && !(stabShader = GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS"))) {
+		stab = false;
+		pointV2StabFailed = true;
+		logger::warn("[RayTracing] PointDenoiseV2StabCS did not compile: Penumbra v2: History Clamp From Filtered Neighbourhood is off this session");
+	}
+	if (fill && !(fixShader = GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS"))) {
+		fill = false;
+		pointV2FillFailed = true;
+		logger::warn("[RayTracing] PointDenoiseV2FixCS did not compile: Penumbra v2: Short-History Fill is off this session");
+	}
+	if ((stab || fill) && !EnsurePointV2Scratch(pending.width, pending.height)) {
+		pointV2StabFailed = stab || pointV2StabFailed;
+		pointV2FillFailed = fill || pointV2FillFailed;
+		stab = fill = false;
+		logger::warn("[RayTracing] Penumbra v2: the textures of History Clamp From Filtered Neighbourhood / Short-History Fill could not be created: off this session");
+	}
+	if (stab || fill) {
+		if (auto* combined = PointDenoiseV2Shader(wide, clean, match, stab, fill))
+			shader = combined;
+		else {
+			pointV2StabFailed = stab || pointV2StabFailed;
+			pointV2FillFailed = fill || pointV2FillFailed;
+			stab = fill = false;
+			logger::warn("[RayTracing] PointDenoiseV2CS (PL_STAB / PL_FILL) did not compile: History Clamp From Filtered Neighbourhood / Short-History Fill are off this session");
+		}
+	}
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
@@ -6427,28 +6577,78 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		lenHistory ? pointLen[read].srv.get() : nullptr };
 	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
 	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
-	ID3D11UnorderedAccessView* uavs[9] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
-		wide ? pointWide[write].uav.get() : nullptr, pointLen[write].uav.get(), rr ? pointRaw.uav.get() : nullptr, rr && wide ? pointRawWide.uav.get() : nullptr, counterUAV };
+	// The final outputs (also what the capture records after the last pass).
+	ID3D11UnorderedAccessView* uavs[11] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
+		wide ? pointWide[write].uav.get() : nullptr, pointLen[write].uav.get(), rr ? pointRaw.uav.get() : nullptr, rr && wide ? pointRawWide.uav.get() : nullptr, counterUAV,
+		nullptr, nullptr };
 	const UINT uavCount = counterUAV ? 9u : 8u;
+	// (50i) PL_STAB: the first pass writes this frame's filtered result (u0), slots 4 - 5 (u4) and the history (u9) into scratch textures,
+	// the history length code into OutLen; PL_FILL: + the wide-pass radius (u10).
+	ID3D11UnorderedAccessView* passUavs[11];
+	std::copy_n(uavs, 11, passUavs);
+	UINT passUavCount = uavCount;
+	if (stab) {
+		passUavs[0] = pointV2Spatial.uav.get();
+		passUavs[4] = wide ? pointV2SpatialWide.uav.get() : nullptr;
+		passUavs[9] = pointV2Hist.uav.get();
+		passUavCount = 10u;
+	}
+	if (fill) {
+		passUavs[10] = pointV2Radius.uav.get();
+		passUavCount = 11u;
+	}
 	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
 		std::string defines;
-		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" } })
+		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" }, std::pair{ stab, "PL_STAB" },
+				 std::pair{ fill, "PL_FILL" } })
 			if (on)
 				defines += (defines.empty() ? "" : ",") + std::string(name);
 		CapturePointDispatch(cb, true, defines, srvs, 10, uavs, uavCount, a_mode, flags);
 	}
 	context->CSSetConstantBuffers(0, 2, cbs);
 	context->CSSetShaderResources(0, 10, srvs);
-	context->CSSetUnorderedAccessViews(0, uavCount, uavs, nullptr);
+	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
 	ID3D11ShaderResourceView* nullSrvs[10]{};
-	ID3D11UnorderedAccessView* nullUavs[9]{};
+	ID3D11UnorderedAccessView* nullUavs[11]{};
 	ID3D11Buffer* nullCbs[2]{};
 	context->CSSetShaderResources(0, 10, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, uavCount, nullUavs, nullptr);
+	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
 	if (counterUAV)
 		PointCleanCounterEnd();
+	if (stab) {
+		// (50i) PointDenoiseV2StabCS: the history clamped to the 5x5 moments of the filtered results (NRD SIGMA_TemporalStabilization).
+		ID3D11ShaderResourceView* stabSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointV2Hist.srv.get(),
+			wide ? pointV2SpatialWide.srv.get() : nullptr, wide ? backend.PointWideSRV() : nullptr };
+		ID3D11UnorderedAccessView* stabUavs[4] = { pointVis[write].uav.get(), pointLen[write].uav.get(), wide ? pointWide[write].uav.get() : nullptr,
+			plDebug ? debugColorUAV.get() : nullptr };
+		context->CSSetShaderResources(0, 6, stabSrvs);
+		context->CSSetUnorderedAccessViews(0, 4, stabUavs, nullptr);
+		context->CSSetShader(stabShader, nullptr, 0);
+		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
+		context->CSSetShaderResources(0, 6, nullSrvs);
+		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+	}
+	if (fill) {
+		// (50i) PointDenoiseV2FixCS: slots with a history of at most 3 frames rebuilt from a copy of this frame's result (NRD history fix and
+		// anti-firefly); the scratch textures are free again after PointDenoiseV2StabCS.
+		const D3D11_BOX box{ 0, 0, 0, pending.width, pending.height, 1 };
+		context->CopySubresourceRegion(pointV2Spatial.texture.get(), 0, 0, 0, 0, pointVis[write].texture.get(), 0, &box);
+		if (wide)
+			context->CopySubresourceRegion(pointV2SpatialWide.texture.get(), 0, 0, 0, 0, pointWide[write].texture.get(), 0, &box);
+		ID3D11ShaderResourceView* fixSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointLen[write].srv.get(),
+			wide ? pointV2SpatialWide.srv.get() : nullptr, pointV2Radius.srv.get() };
+		ID3D11UnorderedAccessView* fixUavs[4] = { pointVis[write].uav.get(), nullptr, wide ? pointWide[write].uav.get() : nullptr, plDebug ? debugColorUAV.get() : nullptr };
+		context->CSSetShaderResources(0, 6, fixSrvs);
+		context->CSSetUnorderedAccessViews(0, 4, fixUavs, nullptr);
+		context->CSSetShader(fixShader, nullptr, 0);
+		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
+		context->CSSetShaderResources(0, 6, nullSrvs);
+		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+	}
+	pointV2StabUsed = stab;
+	pointV2FillUsed = fill;
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
@@ -6531,6 +6731,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	m["interior"] = pending.interior;
 	m["debug_view"] = static_cast<int>(debugView);
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
+		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill },
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
 		{ "PointDenoiser", settings.PointDenoiser } };
 	{
@@ -6575,6 +6776,14 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 		m["emitter_radius"] = pointEmitterRadius;
 	}
 	pointCapture.BeforeDispatch(globals::state->frameCount, d);
+	// (50i) The trace's near-skip record (TracePointLightsCS PL_NEARSKIP): per pixel, the slots whose ray was lit only because the character
+	// ray ignored a character hit nearer than its TMin. Read after the D3D12 work completed (a CPU wait: captures stutter anyway).
+	if (backend.PointNearSkipRecorded()) {
+		backend.WaitSubmitted(2000);
+		std::vector<std::uint8_t> words;
+		if (backend.ReadPointNearSkip(pending.width, pending.height, words))
+			pointCapture.AttachData(globals::state->frameCount, "NearSkip", "x1", DXGI_FORMAT_R32_UINT, pending.width, pending.height, std::move(words));
+	}
 }
 
 json RayTracing::PointCaptureFrameState() const
@@ -6651,6 +6860,148 @@ std::uint64_t RayTracing::PointCaptureBytesPerFrame() const
 		perPixel += pointWide[0].texture ? 8 : 4;
 	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
 	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
+}
+
+// ---------------------------------------------------------------------------------------------
+// (50i) Capture Sun Shadow (SIGMA) Frames (Sun Shadows > Diagnostics): NRD SIGMA's real inputs and output for offline inspection
+// ---------------------------------------------------------------------------------------------
+
+void RayTracing::CaptureSigmaDispatch(const nrd::CommonSettings& a_common, const nrd::SigmaSettings& a_sigma)
+{
+	// Before SIGMA's dispatches: what SigmaPrepCS read (the sun trace's Visibility, DepthMask) and wrote (SIGMA's four inputs), and SIGMA's
+	// history (its output texture before it is overwritten); after them (AfterDispatch): OUT_SHADOW_TRANSLUCENCY. The NRD settings exactly as
+	// passed, the RayTracingCB bytes (b0 of SigmaPrepCS), the presented frame (the shared final-image tap).
+	static constexpr const char* kSrvNames[7] = { "Visibility", "DepthMask", "IN_VIEWZ", "IN_NORMAL_ROUGHNESS", "IN_MV", "IN_PENUMBRA",
+		"OUT_SHADOW_TRANSLUCENCY_prev" };
+	static constexpr const char* kUavNames[1] = { "OUT_SHADOW_TRANSLUCENCY" };
+	ID3D11ShaderResourceView* srvs[7] = { backend.VisibilitySRV(), backend.DepthMaskSRV(), sigmaViewZ.srv.get(), sigmaNormal.srv.get(), sigmaMotion.srv.get(),
+		sigmaPenumbra.srv.get(), sigmaHistoryValid ? sigmaOut.srv.get() : nullptr };
+	ID3D11UnorderedAccessView* uavs[1] = { sigmaOut.uav.get() };
+	RayTracingPointCapture::Dispatch d;
+	d.shaderFile = "SigmaPrepCS.hlsl + NRD SIGMA_SHADOW";
+	d.defines = sigmaThinUsed ? "SIGMA_THIN_TRACE" : "";
+	d.width = pending.width;
+	d.height = pending.height;
+	d.cb0 = lastCombineCB.data();
+	d.cb0Bytes = sizeof(CombineCB);
+	d.srvs = srvs;
+	d.srvCount = 7;
+	d.uavs = uavs;
+	d.uavCount = 1;
+	d.srvNames = kSrvNames;
+	d.uavNames = kUavNames;
+	d.skipUav = -1;
+	json& m = d.meta;
+	json c;
+	c["view_to_clip"] = Matrix16(a_common.viewToClipMatrix);
+	c["view_to_clip_prev"] = Matrix16(a_common.viewToClipMatrixPrev);
+	c["world_to_view"] = Matrix16(a_common.worldToViewMatrix);
+	c["world_to_view_prev"] = Matrix16(a_common.worldToViewMatrixPrev);
+	c["world_prev_to_world"] = Matrix16(a_common.worldPrevToWorldMatrix);
+	c["motion_vector_scale"] = { a_common.motionVectorScale[0], a_common.motionVectorScale[1], a_common.motionVectorScale[2] };
+	c["camera_jitter"] = { a_common.cameraJitter[0], a_common.cameraJitter[1] };
+	c["camera_jitter_prev"] = { a_common.cameraJitterPrev[0], a_common.cameraJitterPrev[1] };
+	c["resource_size"] = { a_common.resourceSize[0], a_common.resourceSize[1] };
+	c["resource_size_prev"] = { a_common.resourceSizePrev[0], a_common.resourceSizePrev[1] };
+	c["rect_size"] = { a_common.rectSize[0], a_common.rectSize[1] };
+	c["rect_size_prev"] = { a_common.rectSizePrev[0], a_common.rectSizePrev[1] };
+	c["rect_origin"] = { a_common.rectOrigin[0], a_common.rectOrigin[1] };
+	c["view_z_scale"] = a_common.viewZScale;
+	c["time_delta_between_frames"] = a_common.timeDeltaBetweenFrames;
+	c["denoising_range"] = a_common.denoisingRange;
+	c["disocclusion_threshold"] = a_common.disocclusionThreshold;
+	c["frame_index"] = a_common.frameIndex;
+	c["accumulation_mode"] = static_cast<int>(a_common.accumulationMode);
+	c["accumulation_mode_name"] = a_common.accumulationMode == nrd::AccumulationMode::CONTINUE ? "CONTINUE" :
+	                              (a_common.accumulationMode == nrd::AccumulationMode::RESTART ? "RESTART" : "CLEAR_AND_RESTART");
+	c["is_motion_vector_in_world_space"] = a_common.isMotionVectorInWorldSpace;
+	m["nrd_common_settings"] = std::move(c);
+	m["nrd_sigma_settings"] = { { "light_direction", { a_sigma.lightDirection[0], a_sigma.lightDirection[1], a_sigma.lightDirection[2] } },
+		{ "plane_distance_sensitivity", a_sigma.planeDistanceSensitivity }, { "max_stabilized_frame_num", a_sigma.maxStabilizedFrameNum } };
+	m["sigma_history_valid"] = sigmaHistoryValid;
+	m["sigma_frame"] = sigmaFrame;
+	m["frame_index"] = frameIndex;
+	m["frame_count"] = globals::state->frameCount;
+	m["frame_time_ms_engine"] = RE::GetSecondsSinceLastFrame() * 1000.0f;
+	m["internal_resolution"] = { pending.width, pending.height };
+	m["output_resolution"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+	m["interior"] = pending.interior;
+	m["sun_trace_flags"] = pending.sunTraceFlags;
+	m["settings"] = { { "SigmaStabilizedFrames", settings.SigmaStabilizedFrames }, { "SigmaNearestCharacter", settings.SigmaNearestCharacter },
+		{ "SigmaThinBackFacing", settings.SigmaThinBackFacing }, { "SunSize", settings.SunSize }, { "QualityLevel", settings.QualityLevel } };
+	m["note"] =
+		"Visibility (TraceShadowsCS u0): x visibility, y coverage, z sqrt(blocker distance / 4096) (blocker distance mode), w flags / 255. "
+		"DepthMask: |value| = depth, negative = the engine's sun mask already 0 (trace skipped). IN_* as SigmaPrepCS wrote them (see its header).";
+	sunCapture.BeforeDispatch(globals::state->frameCount, d);
+}
+
+std::uint64_t RayTracing::SunCaptureBytesPerFrame() const
+{
+	// Per pixel of the render size: Visibility 4, DepthMask 4, IN_VIEWZ 4, IN_NORMAL_ROUGHNESS 4, IN_MV 4, IN_PENUMBRA 2, the output twice
+	// (history and result) 1 + 1; plus the final PNG (~1.5 bytes per output pixel) and the small files.
+	std::uint64_t w = pending.width, h = pending.height;
+	if (w == 0 || h == 0) {
+		w = static_cast<std::uint64_t>(globals::state->screenSize.x);
+		h = static_cast<std::uint64_t>(globals::state->screenSize.y);
+	}
+	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
+	return w * h * 24 + output * 3 / 2 + 64 * 1024;
+}
+
+void RayTracing::DrawSunCapture()
+{
+	// Capture Sun Shadow (SIGMA) Frames: N consecutive frames of NRD SIGMA's inputs and output (only while the sun's denoiser is NRD SIGMA).
+	using CS = RayTracingPointCapture::Capture::State;
+	const CS state = sunCapture.GetState();
+	const bool busy = sunCapture.Busy();
+	const bool sigmaOn = settings.SunShadows && settings.Denoiser == static_cast<int>(DenoiserMode::Sigma) && sigmaFault.empty();
+	ImGui::BeginDisabled(busy);
+	ImGui::SliderInt("Sun Capture Frame Count", &sunCaptureFrames, 4, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat("Sun Capture Start Delay", &sunCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+	const std::uint64_t perFrame = SunCaptureBytesPerFrame();
+	const double totalGb = static_cast<double>(perFrame) * sunCaptureFrames / 1e9;
+	if (!busy) {
+		ImGui::BeginDisabled(!sigmaOn || pointCapture.Busy());
+		if (ImGui::Button("Capture Sun Shadow (SIGMA) Frames")) {
+			json header;
+			header["what"] = "Sun shadow NRD SIGMA capture (50i)";
+			header["ray_tracing"] = DescribeJson();
+			header["render_size"] = { pending.width, pending.height };
+			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+			header["interior"] = Util::IsInterior();
+			header["format_note"] =
+				"frameNNN/frame.json lists every texture: file, register (tN before SIGMA's dispatches, uN after them), DXGI format, width x height "
+				"(cropped to the render size), rows tightly packed, top row first. t0 Visibility / t1 DepthMask = what SigmaPrepCS read; t2 - t5 = "
+				"SIGMA's inputs as SigmaPrepCS wrote them; t6 = SIGMA's history (its output of the last frame); u0 = its output this frame. cb0 = "
+				"RayTracingCB (Common.hlsli). nrd_common_settings / nrd_sigma_settings = the values passed to NRD.";
+			sunCaptureError.clear();
+			if (!sunCapture.Start(static_cast<std::uint32_t>(sunCaptureFrames), sunCaptureDelay, perFrame, std::move(header), sunCaptureError))
+				logger::warn("[RayTracing] Sun SIGMA capture not started: {}", sunCaptureError);
+		}
+		ImGui::EndDisabled();
+	} else if (state == CS::Armed || state == CS::Capturing) {
+		if (ImGui::Button("Stop Sun Capture"))
+			sunCapture.Stop("stopped from the menu");
+	} else {
+		ImGui::TextDisabled("Writing the files...");
+	}
+	ImGui::SameLine();
+	ImGui::TextDisabled("about %.0f MB per frame, %.1f GB in total", static_cast<double>(perFrame) / 1e6, totalGb);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Records NVIDIA SIGMA's inputs and output of the next frames for diagnosis (nothing in the picture changes):");
+		ImGui::Text("  the sun rays' result, the depth, what SIGMA is given (depth, normal, motion, penumbra width), its history and its result,");
+		ImGui::Text("  the settings passed to it, and the finished frame as a picture.");
+		ImGui::Text("Only with Denoiser = NRD SIGMA. Press it, close this menu, and look at the problem area (move a little) for about 2 s.");
+		ImGui::Text("Files: Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\sun-<date-time>. Needs twice the size shown free.");
+	}
+	const std::string line = sunCapture.StatusLine();
+	if (!sigmaOn && !busy)
+		ImGui::TextDisabled("Available with Sun Shadows on and Denoiser = NRD SIGMA.");
+	if (!sunCaptureError.empty() && !busy)
+		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Not started: %s", sunCaptureError.c_str());
+	else if (!line.empty())
+		ImGui::TextWrapped("%s", line.c_str());
 }
 
 void RayTracing::DrawPointCapture()
@@ -9726,6 +10077,23 @@ void RayTracing::DrawSunPage()
 					ImGui::Text("Frames SIGMA's last stage averages. More = calmer shadows, but shadows of moving characters trail a little.");
 					ImGui::Text("  0 = no trailing at all (a little more flicker).");
 				}
+				// (50i) SIGMA input fixes (inferred causes of the stair-stepped self-shadow on hair / body and of lit leaves turning dark).
+				ImGui::Checkbox("SIGMA: Nearest Character Blocker", &settings.SigmaNearestCharacter);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("On (default): where a character (hair, arm, body) shades itself or something else, SIGMA is told the distance to the");
+					ImGui::Text("  NEAREST part of the character in the sun's direction, as NVIDIA requires (before: the first part the ray happened to");
+					ImGui::Text("  find, which can be far away: SIGMA then blurred a sharp self-shadow over a wide area in blocky steps).");
+					ImGui::Text("  Only the blur width changes, not what is lit. Costs a little more ray time near characters. Off: as in 50h.");
+				}
+				ImGui::Checkbox("SIGMA: Back-Facing From Trace on Thin Surfaces", &settings.SigmaThinBackFacing);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("On (default): on leaves, grass, hair and other thin or ragged surfaces (where the surface direction estimated from");
+					ImGui::Text("  depth is unreliable) SIGMA takes the sun ray's own result instead of forcing \"facing away from the sun = shadow\".");
+					ImGui::Text("  Fixes sunlit leaves and bushes turning darker with SIGMA than with Off. Flat, solid surfaces keep NVIDIA's rule.");
+					ImGui::Text("  Lighting still darkens surfaces that really face away from the sun (it uses the true surface direction). Off: as in 50h.");
+					if (sigmaThinFailed)
+						ImGui::Text("Not available this session (its shader did not compile).");
+				}
 				if (!sigmaFault.empty())
 					ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "SIGMA could not start: %s", sigmaFault.c_str());
 				ImGui::Unindent();
@@ -9842,6 +10210,11 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
 			}
 			ImGui::EndDisabled();
+			ImGui::TreePop();
+		}
+		// (50i) Diagnostics (collapsed): Capture Sun Shadow (SIGMA) Frames.
+		if (ImGui::TreeNodeEx("Diagnostics")) {
+			DrawSunCapture();
 			ImGui::TreePop();
 		}
 		ImGui::TreePop();
@@ -10044,6 +10417,26 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("Grass, leaves and hair (no flat surface at pixel scale) keep the old, looser match. Off: Penumbra v2 exactly as in 50f.");
 				if (pointV2MatchFailed)
 					ImGui::Text("Not available this session (its shader did not compile): Penumbra v2 runs without it.");
+			}
+			// (50i) Penumbra v2: History Clamp From Filtered Neighbourhood (PL_STAB + PointDenoiseV2StabCS).
+			ImGui::Checkbox("Penumbra v2: History Clamp From Filtered Neighbourhood", &settings.PointV2FilteredClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Penumbra v2 only. On (default): last frame's shadow may differ from this frame only as much as this frame's smoothed");
+				ImGui::Text("  shadow varies around the pixel (NVIDIA SIGMA's method). Fixes the white blotches where a character moves under a");
+				ImGui::Text("  window's shadow edge: the old \"lit\" result that came along with the moving body is no longer kept on skin that is now");
+				ImGui::Text("  in shadow. Also a little less flicker in penumbrae. Off: Penumbra v2 exactly as in 50h.");
+				if (pointV2StabFailed)
+					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
+			}
+			// (50i) Penumbra v2: Short-History Fill (PL_FILL + PointDenoiseV2FixCS).
+			ImGui::Checkbox("Penumbra v2: Short-History Fill", &settings.PointV2ShortHistoryFill);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Penumbra v2 only. On (default): a pixel with less than 3 frames of history (moving hair, cloth and limbs; edges that");
+				ImGui::Text("  just came into view) no longer shows its few rays as they are: a pixel brighter than everything around it is held to");
+				ImGui::Text("  its surroundings, and inside a soft shadow edge it is filled from its neighbours (NVIDIA's \"history fix\" and");
+				ImGui::Text("  \"anti-firefly\"). Fixes the white sparkles on hair in a window beam. Off: Penumbra v2 exactly as in 50h.");
+				if (pointV2FillFailed)
+					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
 			}
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
@@ -10961,6 +11354,10 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", point RR white noise {}, v2 clean shadow history {}", settings.PointRRWhiteNoise ? "on" : "off",
 		settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off");  // (50e)
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
+	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
+		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
+	text += std::format(", SIGMA nearest character blocker {}, SIGMA thin back-facing from trace {}", settings.SigmaNearestCharacter ? "on" : "off",
+		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
 	text += std::format(", buildings kept in the sun shadow map: {} draws", RayTracingCasterFilter::KeptLastFrame());
 	text += std::format(", lights per pixel this frame {}{}",
@@ -11066,6 +11463,10 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";
 	j["point_v2_precise_match"] = settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off";  // (50g)
+	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
+	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
+	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)
+	j["sigma_thin_back_facing"] = settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off";  // (50i)
 	j["point_v2_mb"] = static_cast<double>(pointV2D3D11Bytes + backend.PointBlueNoiseBytes()) / (1024.0 * 1024.0);
 	j["rt_contact_scale"] = settings.RtContactScale;
 	// (48o) The fixed switches (47n - 48m) are no longer written; their measurements stay.

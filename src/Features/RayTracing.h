@@ -298,6 +298,15 @@ public:
 		// same surface, history length by the matching share, moving receivers keep accumulating, uncovered background not "moving";
 		// off: the 50f shaders exactly). Outside the settings macro.
 		bool PointV2PreciseMatch = true;
+		// (50i) Penumbra v2: History Clamp From Filtered Neighbourhood (PL_STAB: spatial pass, then PointDenoiseV2StabCS clamps the history to the
+		// 5x5 moments of the filtered result, NRD SIGMA_TemporalStabilization) and Short-History Fill (PointDenoiseV2FixCS: NRD RELAX / REBLUR
+		// HistoryFix + RELAX anti-firefly for slots with history length <= 3). Off: the 50h passes exactly. Outside the settings macro.
+		bool PointV2FilteredClamp = true;
+		bool PointV2ShortHistoryFill = true;
+		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
+		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
+		bool SigmaNearestCharacter = true;
+		bool SigmaThinBackFacing = true;
 		bool PointRRWhiteNoise = true;
 		bool ParticlesRTShadows = true;
 		// (50a) "Smooth Shadows on Smoke and Water Sheets": lit effects interpolate the point-light visibility between the fog grid's cells
@@ -924,6 +933,7 @@ private:
 	std::unique_ptr<NRDReblurIntegration> sigma;
 	DenoiseTexture sigmaViewZ, sigmaNormal, sigmaMotion, sigmaPenumbra, sigmaOut;
 	winrt::com_ptr<ID3D11ComputeShader> sigmaPrepCS;
+	winrt::com_ptr<ID3D11ComputeShader> sigmaThinPrepCS;  // (50i) SIGMA_THIN_TRACE: SIGMA: Back-Facing From Trace on Thin Surfaces
 	std::uint64_t sigmaBytes = 0;
 	std::uint32_t sigmaFrame = 0;
 	bool sigmaHistoryValid = false;
@@ -944,6 +954,7 @@ private:
 		std::uint32_t width = 0, height = 0;
 		bool writeSSS = false, debug = false, penumbra = false, spatial = false, half = false, sigma = false, sssNonRT = false;
 		bool interior = false;  // (46c) point lights only: no sun combine
+		std::uint32_t sunTraceFlags = 0;  // (50i) TraceShadowsCS flags of this frame (the sun capture's record)
 		bool noSun = false;     // (47n) outdoors with the sun "Off": point lights / RTAO only (no combine, no mask channels)
 		bool traceSync = true;  // (46h) FinishFrame waits for the trace (false: an interior frame with RTAO only; the AO wait covers it)
 		bool splitSun = false;  // (46m) Split Trace Sync: the sun fence first (shadow mask passes), the rest before the point lights' denoiser
@@ -1331,7 +1342,19 @@ private:
 	// pointWide (BindEffectPointVisibility / RestoreEffectPointVisibility around every effect draw).
 	// (50e) [2] / [3]: the PL_CLEAN twins (Moving Characters: Clean Shadow History for v2, or its Moving Pixels view).
 	// (50g) [4] - [7]: the same four with PL_MATCH (Penumbra v2: Precise Surface Match); index = wide | clean << 1 | match << 2.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2CS[8];
+	// (50i) [8] - [31]: with PL_STAB (+ 8) / PL_FILL (+ 16).
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2CS[32];
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabCS;  // (50i) History Clamp From Filtered Neighbourhood: the temporal step
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FixCS;   // (50i) Short-History Fill
+	// (50i) Their scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their history), the
+	// reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT); the first two also hold the copy of OutVis / OutWide for the fill.
+	DenoiseTexture pointV2Spatial, pointV2SpatialWide, pointV2Hist, pointV2Radius;
+	std::uint64_t pointV2ScratchBytes = 0;
+	bool pointV2StabFailed = false;  // (50i) a PL_STAB shader did not compile: off this session
+	bool pointV2FillFailed = false;  // (50i) a PL_FILL shader did not compile: off this session
+	bool pointV2StabUsed = false, pointV2FillUsed = false;  // (50i) they ran in the last Penumbra v2 dispatch (status line)
+	bool EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleasePointV2Scratch();
 	DenoiseTexture pointLen[2], pointRaw, pointRawWide;
 	std::uint64_t pointV2D3D11Bytes = 0;
 	bool pointLenValid = false;   // pointLen[read] holds last frame's lengths (written by PointDenoiseV2CS)
@@ -1342,6 +1365,7 @@ private:
 	bool pointV2MatchFailed = false;  // (50g) a PL_MATCH variant did not compile: v2 without Precise Surface Match this session
 	int pointModeThisFrame = -1;  // the point denoiser that ran this frame (PointDenoiserMode), -1 none
 	ID3D11ComputeShader* PointDenoiseV2Shader(bool a_wide, bool a_clean = false, bool a_match = false);
+	ID3D11ComputeShader* PointDenoiseV2Shader(bool a_wide, bool a_clean, bool a_match, bool a_stab, bool a_fill);  // (50i)
 	bool EnsurePointV2(std::uint32_t a_width, std::uint32_t a_height, bool a_rr, bool a_wide);
 	void ReleasePointV2();
 	void FinishPointLightsV2(int a_mode);
@@ -1351,6 +1375,16 @@ private:
 	int pointCaptureFrames = 24;
 	float pointCaptureDelay = 1.0f;
 	std::string pointCaptureError;
+	// (50i) Sun Shadows > Diagnostics: Capture Sun Shadow (SIGMA) Frames (the same capture class, its own folder prefix "sun"). Not saved.
+	mutable RayTracingPointCapture::Capture sunCapture{ "sun", "Sun SIGMA", "NRD SIGMA" };
+	int sunCaptureFrames = 24;
+	float sunCaptureDelay = 1.0f;
+	std::string sunCaptureError;
+	bool sigmaThinUsed = false;  // (50i) SigmaPrepCS SIGMA_THIN_TRACE ran this frame (SIGMA: Back-Facing From Trace on Thin Surfaces)
+	bool sigmaThinFailed = false;  // (50i) its variant did not compile: off this session
+	void CaptureSigmaDispatch(const nrd::CommonSettings& a_common, const nrd::SigmaSettings& a_sigma);
+	std::uint64_t SunCaptureBytesPerFrame() const;
+	void DrawSunCapture();
 	std::array<std::uint8_t, sizeof(CombineCB)> lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0; bytes: no alignment padding here)
 	/// combineCB->Update with the copy kept for the capture.
 	void UpdateCombineCB(const CombineCB& a_cb);

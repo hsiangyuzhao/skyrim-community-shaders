@@ -59,6 +59,11 @@ namespace RayTracingPointCapture
 		ID3D11UnorderedAccessView* const* uavs = nullptr;  // u0 ..
 		std::uint32_t uavCount = 0;
 		json meta;  // mode, flags, camera, light table, ...
+		// (50i) Other pipelines (the sun's NRD SIGMA capture): their own slot names (null = the point denoiser's above, counts capped at
+		// kSrvSlots / kUavSlots) and the UAV slot left out (-1 = none; the point denoiser's u3 DebugColor).
+		const char* const* srvNames = nullptr;
+		const char* const* uavNames = nullptr;
+		int skipUav = 3;
 	};
 
 	class Capture
@@ -74,6 +79,11 @@ namespace RayTracingPointCapture
 			Failed
 		};
 
+		/// (50i) a_prefix: the folder prefix ("pl", "sun"); a_label: the log name ("Point-light", "Sun SIGMA"); a_what: the denoiser named in the
+		/// automatic stop reasons.
+		explicit Capture(const char* a_prefix = "pl", const char* a_label = "Point-light", const char* a_what = "the point-light denoiser") :
+			prefix_(a_prefix), label_(a_label), idleReason_(std::string(a_what) + " did not run for 900 frames"),
+			tooManyReason_(std::string("too many frames without ") + a_what) {}
 		~Capture();
 
 		/// Arms a capture of a_frames denoised frames, starting a_delaySeconds after the CS menu is closed. a_bytesPerFrame: the estimate
@@ -103,6 +113,9 @@ namespace RayTracingPointCapture
 			json a_info);
 		/// Adds a_value under a_key to the record of a_frame (still in flight; nothing otherwise).
 		void Annotate(std::uint32_t a_frame, const char* a_key, json a_value);
+		/// (50i) Data read back elsewhere for a_frame (still in flight), written as a texture of the record (file <a_register>_<a_name>.bin).
+		void AttachData(std::uint32_t a_frame, const char* a_name, const char* a_register, DXGI_FORMAT a_format, std::uint32_t a_width, std::uint32_t a_height,
+			std::vector<std::uint8_t> a_data);
 		/// A light tag handed to Lighting (any thread).
 		void NoteTag(std::uint32_t a_frame, json a_entry);
 
@@ -115,6 +128,7 @@ namespace RayTracingPointCapture
 		{
 			std::string name;
 			int slot = -1;
+			std::string reg;  // (50i) "" = t<slot> / u<slot>; else this register name (AttachData)
 			bool uav = false;
 			DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;      // the resource's
 			DXGI_FORMAT viewFormat = DXGI_FORMAT_UNKNOWN;  // the shader's view
@@ -146,6 +160,7 @@ namespace RayTracingPointCapture
 			json traceInfo;
 			json tags = json::array();
 			std::vector<ID3D11UnorderedAccessView*> uavs;  // AfterDispatch's (valid within the frame only)
+			std::vector<const char*> uavNames;  // (50i) their names (static strings)
 		};
 
 		winrt::com_ptr<ID3D11Texture2D> AcquireStaging(const D3D11_TEXTURE2D_DESC& a_desc);
@@ -160,6 +175,7 @@ namespace RayTracingPointCapture
 		void Finish(bool a_failed, std::string a_reason);
 		void UninstallTap();
 
+		std::string prefix_, label_, idleReason_, tooManyReason_;  // (50i)
 		std::atomic<State> state_{ State::Idle };
 		std::uint32_t target_ = 24;
 		float delaySeconds_ = 1.0f;

@@ -21,6 +21,8 @@
 #include "RayTracing/TracePointLightsCS.dxil.h"
 // (46c) The same with RT_ALPHA: alpha-tested instances (Window Shadows Ultimate's window masks) tested against their cut-out.
 #include "RayTracing/TracePointLightsAlphaCS.dxil.h"
+#include "RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"  // (50i)
+#include "RayTracing/TracePointLightsNearSkipCS.dxil.h"       // (50i)
 // (46f) RTAO (TraceAOCS) and its alpha-tested variant.
 #include "RayTracing/TraceAOAlphaCS.dxil.h"
 #include "RayTracing/TraceAOCS.dxil.h"
@@ -656,6 +658,78 @@ namespace RayTracingRT
 		return true;
 	}
 
+	bool Backend::EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha)
+	{
+		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP pipelines (the point root signature, unchanged: the record goes into a larger
+		// buffer bound at the existing root UAV u2, so no root-signature change) and the buffers at the trace's size. Created on the first
+		// captured frame; a failure leaves the capture without the record (never the normal trace).
+		if (pointNearSkipFailed_ || !pointRootSignature_ || !pointCounter_ || a_width == 0 || a_height == 0)
+			return false;
+		if (!pointNearSkipPipeline_) {
+			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+			psoDesc.pRootSignature = pointRootSignature_.Get();
+			psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipCS;
+			psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipCS);
+			HRESULT hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointNearSkipPipeline_));
+			if (SUCCEEDED(hr)) {
+				psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipAlphaCS;
+				psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipAlphaCS);
+				hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointNearSkipAlphaPipeline_));
+			}
+			if (FAILED(hr)) {
+				logger::warn("[RayTracing] The point-light near-skip capture shader was rejected ({}); captures go on without that record", HrString(hr));
+				pointNearSkipPipeline_.Reset();
+				pointNearSkipAlphaPipeline_.Reset();
+				pointNearSkipFailed_ = true;
+				return false;
+			}
+		}
+		if (a_alpha && !pointNearSkipAlphaPipeline_)
+			return false;
+		if (!pointNearSkip_ || pointNearSkipWidth_ != a_width || pointNearSkipHeight_ != a_height) {
+			if (pointNearSkip_)
+				Retire(pointNearSkip_, 0, nullptr);
+			if (pointNearSkipReadback_)
+				Retire(pointNearSkipReadback_, 0, nullptr);
+			pointNearSkip_.Reset();
+			pointNearSkipReadback_.Reset();
+			const std::uint64_t pixels = static_cast<std::uint64_t>(a_width) * a_height;
+			pointNearSkip_ = CreateBuffer((kPointCounterWords + pixels) * sizeof(std::uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+			pointNearSkipReadback_ = CreateBuffer(pixels * sizeof(std::uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+			if (!pointNearSkip_ || !pointNearSkipReadback_) {
+				pointNearSkip_.Reset();
+				pointNearSkipReadback_.Reset();
+				pointNearSkipFailed_ = true;
+				logger::warn("[RayTracing] The point-light near-skip capture buffers could not be created; captures go on without that record");
+				return false;
+			}
+			pointNearSkipWidth_ = a_width;
+			pointNearSkipHeight_ = a_height;
+		}
+		return true;
+	}
+
+	bool Backend::ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words)
+	{
+		// (50i) The last PL_NEARSKIP trace's words (after it completed): the slot bits where the word carries that trace's frame tag, else 0
+		// (pixels that trace did not reach keep an older frame's word).
+		if (!pointNearSkipRecorded_ || !pointNearSkipReadback_ || a_width != pointNearSkipWidth_ || a_height != pointNearSkipHeight_)
+			return false;
+		const std::size_t pixels = static_cast<std::size_t>(a_width) * a_height;
+		void* mapped = nullptr;
+		const D3D12_RANGE range{ 0, pixels * sizeof(std::uint32_t) };
+		if (FAILED(pointNearSkipReadback_->Map(0, &range, &mapped)) || !mapped)
+			return false;
+		o_words.resize(pixels * sizeof(std::uint32_t));
+		const auto* src = static_cast<const std::uint32_t*>(mapped);
+		auto* dst = reinterpret_cast<std::uint32_t*>(o_words.data());
+		for (std::size_t i = 0; i < pixels; ++i)
+			dst[i] = (src[i] >> 16u) == pointNearSkipTag_ ? (src[i] & 0x3Fu) : 0u;
+		const D3D12_RANGE none{ 0, 0 };
+		pointNearSkipReadback_->Unmap(0, &none);
+		return true;
+	}
+
 	void Backend::SetPointFault(std::string a_reason)
 	{
 		if (pointFault_.empty()) {
@@ -883,6 +957,13 @@ namespace RayTracingRT
 			Retire(pointCounter_, 0, nullptr);
 		if (pointCounterReadback_)
 			Retire(pointCounterReadback_, 0, nullptr);
+		if (pointNearSkip_)  // (50i)
+			Retire(pointNearSkip_, 0, nullptr);
+		if (pointNearSkipReadback_)
+			Retire(pointNearSkipReadback_, 0, nullptr);
+		pointNearSkip_.Reset();
+		pointNearSkipReadback_.Reset();
+		pointNearSkipRecorded_ = false;
 		pointCounter_.Reset();
 		pointCounterReadback_.Reset();
 		pointVis_ = {};
@@ -1026,13 +1107,30 @@ namespace RayTracingRT
 		// records are in this context's copy (a_alphaFrame); every other frame runs exactly the 46b shader (cut-outs culled).
 		const bool alpha = pl.alpha && a_alphaFrame && pointAlphaPipeline_ && alphaUv_ && a_context.alphaInfoBuffer;
 		pointAlphaLastFrame_ = alpha;
+		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP variant (same root signature: the larger counter copy at root u2). The counter
+		// words are copied in before and back after, so the F7 counts go on as with the normal variant.
+		const bool nearSkip = pl.nearSkip && EnsurePointNearSkip(a_input.renderWidth, a_input.renderHeight, alpha);
+		pointNearSkipRecorded_ = nearSkip;
+		if (nearSkip) {
+			pointNearSkipTag_ = static_cast<std::uint32_t>(pl.constants.params[1]) & 0xFFFFu;
+			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
+			a_list->ResourceBarrier(2, pre);
+			a_list->CopyBufferRegion(pointNearSkip_.Get(), 0, pointCounter_.Get(), 0, sizeof(std::uint32_t) * kPointCounterWords);
+			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
+			a_list->ResourceBarrier(2, post);
+		}
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
-		a_list->SetPipelineState(alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get());
+		if (nearSkip)
+			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
+		else
+			a_list->SetPipelineState(alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get());
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &pl.constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);  // (46f) this context's copy of the point table
 		a_list->SetComputeRootShaderResourceView(3, a_context.pointBuffer->GetGPUVirtualAddress());
-		a_list->SetComputeRootUnorderedAccessView(4, pointCounter_->GetGPUVirtualAddress());
+		a_list->SetComputeRootUnorderedAccessView(4, (nearSkip ? pointNearSkip_ : pointCounter_)->GetGPUVirtualAddress());
 		// (50b) Blue-Noise Sampling: the upload buffer of a copy recorded in an earlier list goes now (this list orders after it on our
 		// queue); a pending copy goes out first in this list (the buffer is promoted from COMMON to COPY_DEST, then made a shader resource).
 		// (50d) t10 is in the point table (a null raw view until the buffer exists; the shader reads t10 only with kFlagBlueNoise).
@@ -1123,6 +1221,18 @@ namespace RayTracingRT
 		}
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 1);
+		if (nearSkip) {
+			// (50i) The counter words back into the real counter, the per-pixel words into the read-back.
+			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
+			a_list->ResourceBarrier(2, pre);
+			a_list->CopyBufferRegion(pointCounter_.Get(), 0, pointNearSkip_.Get(), 0, sizeof(std::uint32_t) * kPointCounterWords);
+			a_list->CopyBufferRegion(pointNearSkipReadback_.Get(), 0, pointNearSkip_.Get(), sizeof(std::uint32_t) * kPointCounterWords,
+				sizeof(std::uint32_t) * static_cast<std::uint64_t>(pointNearSkipWidth_) * pointNearSkipHeight_);
+			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
+			a_list->ResourceBarrier(2, post);
+		}
 		// The ray counter's value after this frame, into this context's read-back slot.
 		D3D12_RESOURCE_BARRIER toCopy = Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
@@ -2297,6 +2407,11 @@ namespace RayTracingRT
 		if (pointCounterReadback_ && pointCounterMapped_)
 			pointCounterReadback_->Unmap(0, nullptr);
 		pointCounterMapped_ = nullptr;
+		pointNearSkip_.Reset();  // (50i)
+		pointNearSkipReadback_.Reset();
+		pointNearSkipPipeline_.Reset();
+		pointNearSkipAlphaPipeline_.Reset();
+		pointNearSkipRecorded_ = false;
 		pointCounter_.Reset();
 		pointCounterReadback_.Reset();
 		pointVis_ = {};

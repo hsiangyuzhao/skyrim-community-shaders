@@ -104,6 +104,14 @@ static const float kRankWrap = 0.4;
 // where the light grazes the ranking normal (N.L 0.3 -> 0: the terminator, where facets of the body itself would shadow it).
 static const uint kFlagCloseContact = 2048u;
 static const float kCloseContactTMin = 2.0;
+#if defined(PL_NEARSKIP)
+// (50i) Capture-only variant (Point Lights > Diagnostics > Capture Shadow Pipeline Frames; the normal variants are compiled without it): per
+// pixel and slot, was this frame's ray lit only because the character ray ignored a character hit nearer than its TMin (charTMin)? The
+// unblocked character ray is tested again from min(kCloseContactTMin, Bias.z) to charTMin. Written to RayCounter (Backend binds a larger
+// copy of the counter buffer for these frames) from word kNearSkipWordBase: one word per pixel, (frame & 0xFFFF) << 16 | slot bits.
+static const uint kNearSkipWordBase = 384u;  // Backend kPointCounterWords
+static bool g_nearSkip = false;
+#endif
 static const float kCloseContactGraze = 0.3;
 // (47z) Window Beams: Respect Their Range: a window beam ranks 0 past its radius (PosRadius.w; the per-group sphere test already used it, so
 // whole 8x8 tiles gained / lost a full-strength beam: stair steps in the candidate / traced-light regions) and stays out of the share
@@ -648,6 +656,17 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			else
 				blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, RAY_FLAG_NONE, tHit);
 			rays += 1u;
+#if defined(PL_NEARSKIP)
+			const float nearTMin = min(kCloseContactTMin, C.Bias.z);
+			[branch] if (!blocked && g.charTMin > nearTMin)
+			{
+				float tNear;
+				if (owner != 0u)
+					g_nearSkip = BlockedExcept(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, owner, ownerTMax, tNear);
+				else
+					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
+			}
+#endif
 		}
 	}
 	o_tHit = tHit;
@@ -970,6 +989,9 @@ groupshared uint gsMask[2];
 	// (49m) Kept small (registers): per slot 3 bits of blocked rays (bits 3s..3s+2), the Soft Hand-Off
 	// fade-in per slot in 8 bits (255 = full shadow; slots 0 - 3 / 4 - 5). The first blocked ray's distance ratio is in visA (49j encoding).
 	uint hitBits = 0u;
+#if defined(PL_NEARSKIP)
+	uint nearSkipBits = 0u;  // (50i) capture only
+#endif
 	uint fadeLo = 0xFFFFFFFFu, fadeHi = 0xFFFFu;
 	bool extraUsed = false;      // (48c) an extra rank traced here
 	bool extraWideWant = false;  // (48c) an extra rank 4 - 5 passed its cut (traced with PLWide, else left out)
@@ -1023,8 +1045,15 @@ groupshared uint gsMask[2];
 		}
 		float tHit, len;
 		bool skip;
+#if defined(PL_NEARSKIP)
+		g_nearSkip = false;
+#endif
 		const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 			darkProbed, darkTraced, rays, tHit, len, skip);
+#if defined(PL_NEARSKIP)
+		if (!blocked && !skip && g_nearSkip)
+			nearSkipBits |= 1u << k;
+#endif
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
@@ -1138,6 +1167,9 @@ groupshared uint gsMask[2];
 	if (rtSurface)
 		idx[3] |= 0x80u;
 	PLVis[p] = vis;
+#if defined(PL_NEARSKIP)
+	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, ((uint(C.Params.y) & 0xFFFFu) << 16u) | nearSkipBits);
+#endif
 	PLIdx[p] = float4(idx) / 255.0;
 	[branch] if (wide)  // (48a) slots 4 - 5
 		PLWide[p] = float4(float2(idx2) / 255.0, visA[4], visA[5]);

@@ -368,6 +368,8 @@ namespace RayTracingRT
 		// (48a) Lights per pixel 5 - 6 (the caller sets the shader's wide flags): slots 4 - 5 are written to the wide texture (u4; with
 		// reproject, last frame's is copied to t9 first). Only when PointWideReady().
 		bool wide = false;
+		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP variant this frame (near-skip record; ReadPointNearSkip).
+		bool nearSkip = false;
 	};
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 
@@ -1036,6 +1038,10 @@ namespace RayTracingRT
 		bool EnsurePointWideTextures();
 		void ReleasePointWideTextures();
 		[[nodiscard]] bool PointWideReady() const { return pointWide_.resource12 != nullptr; }
+		/// (50i) The last point trace wrote the near-skip record (PL_NEARSKIP). ReadPointNearSkip: its per-pixel slot bits (R32_UINT, 0 where
+		/// the pixel was not written by that trace), after the trace completed (the caller waits: WaitSubmitted).
+		[[nodiscard]] bool PointNearSkipRecorded() const { return pointNearSkipRecorded_; }
+		bool ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words);
 		[[nodiscard]] ID3D11ShaderResourceView* PointWideSRV() const { return pointWide_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointWideBytes() const { return pointWideBytes_; }
 		/// (50b) Point Light Shadows > Blue-Noise Sampling: Skylighting's spatiotemporal blue noise (RGBA8, 64 slices of 128 x 128) as a raw
@@ -1985,6 +1991,13 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> pointRootSignature_;
 		ComPtr<ID3D12PipelineState> pointPipeline_;
 		ComPtr<ID3D12PipelineState> pointAlphaPipeline_;  // (46c) TracePointLightsCS with RT_ALPHA
+		// (50i) Capture Shadow Pipeline Frames: the near-skip record (TracePointLightsCS PL_NEARSKIP, same root signature, created on first use),
+		// a copy of the ray counter followed by one word per pixel (bound at root u2 for those traces), and its read-back.
+		ComPtr<ID3D12PipelineState> pointNearSkipPipeline_, pointNearSkipAlphaPipeline_;
+		ComPtr<ID3D12Resource> pointNearSkip_, pointNearSkipReadback_;
+		std::uint32_t pointNearSkipWidth_ = 0, pointNearSkipHeight_ = 0, pointNearSkipTag_ = 0;
+		bool pointNearSkipRecorded_ = false, pointNearSkipFailed_ = false;
+		bool EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha);
 		bool pointAlphaLastFrame_ = false;
 		SharedTexture pointVis_, pointIdx_;
 		// (47z) Stable Light Choice When the Camera Moves: last frame's PLIdx, copied in the point list right before the trace (D3D12 only;

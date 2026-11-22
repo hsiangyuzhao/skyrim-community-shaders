@@ -1,0 +1,202 @@
+// (50i) Ray-traced point-light shadows, Penumbra v2: "History Clamp From Filtered Neighbourhood" (Point Light Shadows page): the temporal
+// step of PointDenoiseV2CS's PL_STAB variants, done the way NRD's SIGMA_TemporalStabilization.cs.hlsl does it (NRD 4.x, extern\NRD\Shaders):
+//   1. local moments m1 / m2 of the SPATIALLY FILTERED current result (PointDenoiseV2CS's 3x3 / wide pass, written to Spatial) over a 5x5
+//      neighbourhood (SIGMA_5X5_TEMPORAL_KERNEL = 1, NRD_BORDER 2), Gaussian weights GetGaussianWeight(|offset| / 2) = exp(-0.66 r^2), the
+//      centre with weight 1. NRD's neighbour mask is AreBothLitOrUnlit (penumbra vs not); ours: the same source in that pixel and the same
+//      surface (PointDenoiseV2CS's 3x3 plane gate: exp(-|N.(X - P)| / (1 % of the distance + 2)) >= 0.05);
+//   2. sigma = GetStdDev(m1, m2) x lerp(SIGMA_TS_SIGMA_SCALE = 3, 1, 1 / (1 + historyLength));
+//   3. history clamped to [m1 - sigma, m1 + sigma]; antilag = sqrt01(|clamped - history|), antilag = saturate(1 - antilag), historyLength x=
+//      antilag (SIGMA_ADJUST_HISTORY_LENGTH_BY_ANTILAG = 1); historyWeight = historyLength / (1 + historyLength), at most 1 - kMinWeight (v2's
+//      own floor on this frame's weight, the role of NRD's gStabilizationStrength); "street magic": clamped = lerp(clamped, history,
+//      0.6 x historyWeight x antilag); result = lerp(cur, clamped, historyWeight); the new length min(historyLength + 1, kLenMax).
+// The same idea: Karis 2014 (UE4 TAA neighbourhood clamp), Salvi 2016 (variance clipping). Every slot, window beams included.
+// Why: the 50h clamp band came from the binomial spread of this frame's samples (m (1 - m) + 1 / Neff) / Neff: at m = 0 it still left
+// +-2 / Neff (+-0.26 .. 0.67 for the few same-surface taps of a limb's edge), so a "lit" history reprojected along a moving body under a
+// fixed window shadow survived as a white blotch brighter than every ray around it.
+//
+// Inputs (PointDenoiseV2CS PL_STAB): t0 Spatial (filtered result, slots 0 - 3), t1 PLIdx, t2 DepthMask, t3 History (reprojected history,
+// slots 0 - 3), t4 SpatialWide (slots 4 - 5: filtered xy, history zw), t5 PLWide (slots 4 - 5 ids); u1 OutLen holds per slot 5 bits:
+// the history length x 2 (31 = none). Outputs: u0 OutVis, u1 OutLen (4 bits per slot, as PointDenoiseV2CS), u2 OutWide, u3 DebugColor.
+
+#include "RayTracing/Common.hlsli"
+
+cbuffer PointDenoiseCB : register(b1)
+{
+	float4 PLParams;  // z flags (asuint); the rest of PointDenoiseCB is not read here
+};
+
+Texture2D<unorm float4> Spatial : register(t0);
+Texture2D<unorm float4> PLIdx : register(t1);
+Texture2D<float> DepthMask : register(t2);
+Texture2D<unorm float4> History : register(t3);
+Texture2D<unorm float4> SpatialWide : register(t4);
+Texture2D<unorm float4> PLWide : register(t5);
+
+RWTexture2D<unorm float4> OutVis : register(u0);
+RWTexture2D<uint> OutLen : register(u1);
+RWTexture2D<unorm float4> OutWide : register(u2);
+RWTexture2D<unorm float4> DebugColor : register(u3);
+
+static const uint kPLFlagDebug = 2u;
+static const uint kPLFlagWide = 32u;
+static const uint kViewPLDenoised = 15u;
+static const uint kViewPLFilterPath = 18u;
+static const float kLenMax = 15.0;          // PointDenoiseV2CS
+static const float kMinWeight = 0.1;        // PointDenoiseV2CS: this frame weighs at least 0.1
+static const float kTSSigmaScale = 3.0;     // SIGMA_TS_SIGMA_SCALE
+static const float kStreetMagic = 0.6;      // SIGMA_TemporalStabilization
+static const int kBorder = 2;               // SIGMA_5X5_TEMPORAL_KERNEL: NRD_BORDER 2
+static const uint kNoHistory = 31u;
+
+uint4 Ids(float4 a_value)
+{
+	return uint4(a_value * 255.0 + 0.5) & 0x7Fu;
+}
+
+// The value of source a_id in a pixel (slots 0 - 3 in a_vis, 4 - 5 in a_wideVis with ids a_wideIds), -1 = not there.
+float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, uint a_id)
+{
+	float v = -1.0;
+	[unroll] for (int s = 3; s >= 0; --s)
+		if (a_ids[s] == a_id)
+			v = a_vis[s];
+	if (v < 0.0)
+		v = a_wideIds.x == a_id ? a_wideVis.x : (a_wideIds.y == a_id ? a_wideVis.y : -1.0);
+	return v;
+}
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+	const int2 p = int2(dtid.xy);
+	if (any(dtid.xy >= Size.xy))
+		return;
+	const uint flags = asuint(PLParams.z);
+	const bool wide = (flags & kPLFlagWide) != 0u;
+	const uint4 ids = Ids(PLIdx[p]);
+	const float4 wideRaw = wide ? PLWide[p] : float4(0.0, 0.0, 1.0, 1.0);
+	const uint2 wideIds = wide ? Ids(wideRaw.xyxy).xy : uint2(0u, 0u);
+	const uint code = OutLen[p];
+	float result[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+	float len[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+	float weight0 = 1.0;  // slot 0's weight of this frame (Filter Path view)
+	const float depth = abs(DepthMask[p]);
+
+	[branch] if (!RTIsSky(depth) && (any(ids != 0u) || any(wideIds != 0u)))
+	{
+		const int2 maxP = int2(Size.xy) - 1;
+		const float3 P = RTPosition(p, depth);
+		const float dist = length(P);
+		float3 N;
+		{
+			// PointDenoiseV2CS's depth normal (per axis the neighbour with the smaller depth step).
+			const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
+			const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
+			const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+			const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
+			const float3 dy = abs(du - depth) < abs(dd - depth) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
+			N = cross(dy, dx);
+			const float nl = length(N);
+			N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
+		}
+		const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
+		const uint allIds[6] = { ids.x, ids.y, ids.z, ids.w, wideIds.x, wideIds.y };
+		const float4 centre = Spatial[p];
+		const float4 centreWide = wide ? SpatialWide[p] : float4(1.0, 1.0, 1.0, 1.0);
+		const float cur[6] = { centre.x, centre.y, centre.z, centre.w, centreWide.x, centreWide.y };
+
+		// 1. Local moments of the filtered results (the centre with weight 1).
+		float m1[6], m2[6], wsum[6];
+		[unroll] for (uint s0 = 0u; s0 < 6u; ++s0)
+		{
+			m1[s0] = cur[s0];
+			m2[s0] = cur[s0] * cur[s0];
+			wsum[s0] = 1.0;
+		}
+		[loop] for (int j = -kBorder; j <= kBorder; ++j)
+		{
+			[loop] for (int i = -kBorder; i <= kBorder; ++i)
+			{
+				if (i == 0 && j == 0)
+					continue;
+				const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
+				const float dq = abs(DepthMask[q]);
+				[branch] if (!RTIsSky(dq) && exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance) >= 0.05)
+				{
+					const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));  // GetGaussianWeight(|o| / NRD_BORDER)
+					const uint4 idq = Ids(PLIdx[q]);
+					const float4 vq = Spatial[q];
+					uint2 widq = uint2(0u, 0u);
+					float2 wvq = 1.0;
+					[branch] if (wide)
+					{
+						widq = Ids(PLWide[q].xyxy).xy;
+						wvq = SpatialWide[q].xy;
+					}
+					[unroll] for (uint s = 0u; s < 6u; ++s)
+					{
+						if (allIds[s] == 0u)
+							continue;
+						const float v = SourceValue(idq, vq, widq, wvq, allIds[s]);
+						if (v >= 0.0) {
+							m1[s] += v * w;
+							m2[s] += v * v * w;
+							wsum[s] += w;
+						}
+					}
+				}
+			}
+		}
+
+		// 2. - 3. Per slot: the clamp, antilag, the blend.
+		const float4 hist = History[p];
+		const float hists[6] = { hist.x, hist.y, hist.z, hist.w, centreWide.z, centreWide.w };
+		[unroll] for (uint s = 0u; s < 6u; ++s)
+		{
+			if (allIds[s] == 0u)
+				continue;
+			const uint c = (code >> (5u * s)) & 31u;
+			if (c == kNoHistory) {
+				result[s] = cur[s];
+				len[s] = 1.0;
+				continue;
+			}
+			const float n0 = float(c) * 0.5;
+			const float mean = m1[s] / wsum[s];
+			const float sigma = sqrt(abs(m2[s] / wsum[s] - mean * mean)) * lerp(kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
+			const float h = hists[s];
+			float clamped = clamp(h, mean - sigma, mean + sigma);
+			const float antilag = saturate(1.0 - sqrt(saturate(abs(clamped - h))));
+			const float n = n0 * antilag;
+			const float historyWeight = min(n / (1.0 + n), 1.0 - kMinWeight);
+			clamped = lerp(clamped, h, kStreetMagic * historyWeight * antilag);
+			result[s] = lerp(cur[s], clamped, historyWeight);
+			len[s] = min(n + 1.0, kLenMax);
+			if (s == 0u)
+				weight0 = 1.0 - historyWeight;
+		}
+	}
+
+	OutVis[p] = saturate(float4(result[0], result[1], result[2], result[3]));
+	[branch] if (wide)
+		OutWide[p] = float4(wideRaw.xy, saturate(float2(result[4], result[5])));
+	{
+		const uint4 l4 = uint4(round(float4(len[0], len[1], len[2], len[3])));
+		const uint2 l2 = uint2(round(float2(len[4], len[5])));
+		OutLen[p] = (l4.x & 15u) | ((l4.y & 15u) << 4u) | ((l4.z & 15u) << 8u) | ((l4.w & 15u) << 12u) | ((l2.x & 15u) << 16u) | ((l2.y & 15u) << 20u);
+	}
+	[branch] if (flags & kPLFlagDebug)
+	{
+		const uint view = Size.z;
+		if (view == kViewPLDenoised && (any(ids != 0u) || any(wideIds != 0u))) {
+			float v = 1.0;
+			[unroll] for (uint s = 0u; s < 4u; ++s)
+				if (ids[s] != 0u)
+					v *= saturate(result[s]);
+			[unroll] for (uint s2 = 0u; s2 < 2u; ++s2)
+				if (wideIds[s2] != 0u)
+					v *= saturate(result[4u + s2]);
+			DebugColor[p] = float4(v.xxx, 1.0);
+		} else if (view == kViewPLFilterPath && ids.x != 0u && (p.y & 1) != 0) {
+			DebugColor[p] = float4(saturate(weight0).xxx, 1.0);  // odd rows: this frame's weight (as PointDenoiseV2CS)
+		}
+	}
+}
