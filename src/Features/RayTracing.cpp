@@ -6500,33 +6500,33 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// (50i) Penumbra v2 only (not Off, not the DLSS RR copy): History Clamp From Filtered Neighbourhood (PL_STAB, then PointDenoiseV2StabCS)
 	// and Short-History Fill (PL_FILL, then PointDenoiseV2FixCS on a copy of OutVis / OutWide). Both off: the 50h dispatch exactly. A shader
 	// or a scratch texture failing: that switch off this session.
-	bool stab = settings.PointV2FilteredClamp && a_mode == kPointV2 && !pointV2StabFailed;
-	bool fill = settings.PointV2ShortHistoryFill && a_mode == kPointV2 && !pointV2FillFailed;
+	bool v2Stab = settings.PointV2FilteredClamp && a_mode == kPointV2 && !pointV2StabFailed;
+	bool v2Fill = settings.PointV2ShortHistoryFill && a_mode == kPointV2 && !pointV2FillFailed;
 	ID3D11ComputeShader* stabShader = nullptr;
 	ID3D11ComputeShader* fixShader = nullptr;
-	if (stab && !(stabShader = GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS"))) {
-		stab = false;
+	if (v2Stab && !(stabShader = GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS"))) {
+		v2Stab = false;
 		pointV2StabFailed = true;
 		logger::warn("[RayTracing] PointDenoiseV2StabCS did not compile: Penumbra v2: History Clamp From Filtered Neighbourhood is off this session");
 	}
-	if (fill && !(fixShader = GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS"))) {
-		fill = false;
+	if (v2Fill && !(fixShader = GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS"))) {
+		v2Fill = false;
 		pointV2FillFailed = true;
 		logger::warn("[RayTracing] PointDenoiseV2FixCS did not compile: Penumbra v2: Short-History Fill is off this session");
 	}
-	if ((stab || fill) && !EnsurePointV2Scratch(pending.width, pending.height)) {
-		pointV2StabFailed = stab || pointV2StabFailed;
-		pointV2FillFailed = fill || pointV2FillFailed;
-		stab = fill = false;
+	if ((v2Stab || v2Fill) && !EnsurePointV2Scratch(pending.width, pending.height)) {
+		pointV2StabFailed = v2Stab || pointV2StabFailed;
+		pointV2FillFailed = v2Fill || pointV2FillFailed;
+		v2Stab = v2Fill = false;
 		logger::warn("[RayTracing] Penumbra v2: the textures of History Clamp From Filtered Neighbourhood / Short-History Fill could not be created: off this session");
 	}
-	if (stab || fill) {
-		if (auto* combined = PointDenoiseV2Shader(wide, clean, match, stab, fill))
+	if (v2Stab || v2Fill) {
+		if (auto* combined = PointDenoiseV2Shader(wide, clean, match, v2Stab, v2Fill))
 			shader = combined;
 		else {
-			pointV2StabFailed = stab || pointV2StabFailed;
-			pointV2FillFailed = fill || pointV2FillFailed;
-			stab = fill = false;
+			pointV2StabFailed = v2Stab || pointV2StabFailed;
+			pointV2FillFailed = v2Fill || pointV2FillFailed;
+			v2Stab = v2Fill = false;
 			logger::warn("[RayTracing] PointDenoiseV2CS (PL_STAB / PL_FILL) did not compile: History Clamp From Filtered Neighbourhood / Short-History Fill are off this session");
 		}
 	}
@@ -6587,20 +6587,20 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ID3D11UnorderedAccessView* passUavs[11];
 	std::copy_n(uavs, 11, passUavs);
 	UINT passUavCount = uavCount;
-	if (stab) {
+	if (v2Stab) {
 		passUavs[0] = pointV2Spatial.uav.get();
 		passUavs[4] = wide ? pointV2SpatialWide.uav.get() : nullptr;
 		passUavs[9] = pointV2Hist.uav.get();
 		passUavCount = 10u;
 	}
-	if (fill) {
+	if (v2Fill) {
 		passUavs[10] = pointV2Radius.uav.get();
 		passUavCount = 11u;
 	}
 	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
 		std::string defines;
-		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" }, std::pair{ stab, "PL_STAB" },
-				 std::pair{ fill, "PL_FILL" } })
+		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" }, std::pair{ v2Stab, "PL_STAB" },
+				 std::pair{ v2Fill, "PL_FILL" } })
 			if (on)
 				defines += (defines.empty() ? "" : ",") + std::string(name);
 		CapturePointDispatch(cb, true, defines, srvs, 10, uavs, uavCount, a_mode, flags);
@@ -6617,7 +6617,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
 	if (counterUAV)
 		PointCleanCounterEnd();
-	if (stab) {
+	if (v2Stab) {
 		// (50i) PointDenoiseV2StabCS: the history clamped to the 5x5 moments of the filtered results (NRD SIGMA_TemporalStabilization).
 		ID3D11ShaderResourceView* stabSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointV2Hist.srv.get(),
 			wide ? pointV2SpatialWide.srv.get() : nullptr, wide ? backend.PointWideSRV() : nullptr };
@@ -6630,7 +6630,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->CSSetShaderResources(0, 6, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
 	}
-	if (fill) {
+	if (v2Fill) {
 		// (50i) PointDenoiseV2FixCS: slots with a history of at most 3 frames rebuilt from a copy of this frame's result (NRD history fix and
 		// anti-firefly); the scratch textures are free again after PointDenoiseV2StabCS.
 		const D3D11_BOX box{ 0, 0, 0, pending.width, pending.height, 1 };
@@ -6647,8 +6647,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->CSSetShaderResources(0, 6, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
 	}
-	pointV2StabUsed = stab;
-	pointV2FillUsed = fill;
+	pointV2StabUsed = v2Stab;
+	pointV2FillUsed = v2Fill;
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
