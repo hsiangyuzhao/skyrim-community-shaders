@@ -98,12 +98,17 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 			N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 		}
 		const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
+		const float planeGate = planeTolerance * 2.9957323;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
 		const uint allIds[6] = { ids.x, ids.y, ids.z, ids.w, wideIds.x, wideIds.y };
 		const float4 centre = Spatial[p];
 		const float4 centreWide = wide ? SpatialWide[p] : float4(1.0, 1.0, 1.0, 1.0);
 		const float cur[6] = { centre.x, centre.y, centre.z, centre.w, centreWide.x, centreWide.y };
 
-		// 1. Local moments of the filtered results (the centre with weight 1).
+		// 1. Local moments of the filtered results (the centre with weight 1), for the slots with a history (the others take this frame alone).
+		uint histMask = 0u;
+		[unroll] for (uint sm = 0u; sm < 6u; ++sm)
+			if (allIds[sm] != 0u && ((code >> (5u * sm)) & 31u) != kNoHistory)
+				histMask |= 1u << sm;
 		float m1[6], m2[6], wsum[6];
 		[unroll] for (uint s0 = 0u; s0 < 6u; ++s0)
 		{
@@ -119,7 +124,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 					continue;
 				const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 				const float dq = abs(DepthMask[q]);
-				[branch] if (!RTIsSky(dq) && exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance) >= 0.05)
+				[branch] if (!RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
 				{
 					const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));  // GetGaussianWeight(|o| / NRD_BORDER)
 					const uint4 idq = Ids(PLIdx[q]);
@@ -133,7 +138,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 					}
 					[unroll] for (uint s = 0u; s < 6u; ++s)
 					{
-						if (allIds[s] == 0u)
+						if ((histMask & (1u << s)) == 0u)
 							continue;
 						const float v = SourceValue(idq, vq, widq, wvq, allIds[s]);
 						if (v >= 0.0) {

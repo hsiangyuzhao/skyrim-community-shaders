@@ -55,6 +55,8 @@
 // blocks (the variants without it are the 50h shaders). This pass then stops before the temporal step and writes this frame's filtered
 // result, the reprojected history and its length to scratch textures; PointDenoiseV2StabCS does the temporal step the way NRD's
 // SIGMA_TemporalStabilization does it (history clamped to the moments of the filtered results around the pixel, antilag).
+// (50i) PL_FILL = "Penumbra v2: Short-History Fill": this pass also writes each slot's wide-pass radius (u10, OutRadius); PointDenoiseV2FixCS
+// rebuilds the slots with a history of at most 3 frames from a copy of the result (NRD history fix + anti-firefly), never wider than it.
 
 #include "RayTracing/Common.hlsli"
 

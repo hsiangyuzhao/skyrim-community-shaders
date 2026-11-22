@@ -18,6 +18,12 @@
 //     8 neighbours (the same source; RELAX compares material IDs, we use v2's 3x3 same-surface gate). RELAX runs it as a later pass on the
 //     history-fixed signal; in this single pass it is applied to the centre sample before it enters the reconstruction (the neighbours'
 //     fixed values do not exist yet), so a short-history pixel never shows its single ray.
+//   - REBLUR's anti-firefly on the rebuilt value (REBLUR_HistoryFix.cs.hlsl): clamped to m1 + REBLUR_ANTI_FIREFLY_SIGMA_SCALE (2) sigma of
+//     the ring between the 3x3 and REBLUR_ANTI_FIREFLY_FILTER_RADIUS (4): a strand-shaped cluster of lit rays widens a 3x3 range but not
+//     the ring's statistics;
+//   - deviation from NRD (measured): both clamps act on the upper side only. NRD clamps both ways (luminance); for a shadow a dark young
+//     pixel is usually right (a surface that just moved into shadow), and the two-sided clamps raised it towards its lit neighbours:
+//     white leaks +50 % on the moving-character capture. A firefly is a bright outlier, which the upper side alone removes.
 // Why: on moving hair, cloth and limbs (and on edges just uncovered) a slot keeps a history of 0 - 1 frames, so v2 showed that pixel's few
 // rays almost unaveraged: a rare lit ray of a very bright window beam on dark hair became a white sparkle.
 //
@@ -67,29 +73,88 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	return v;
 }
 
-[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+// The anti-firefly sweep reads the (8 + 2 R)^2 neighbourhood of the group from shared memory (positions, ids, values), loaded only by
+// groups that hold a pixel to rebuild.
+static const int kTile = 8 + 2 * kAntiFireflyRadius;
+groupshared float3 gsPos[kTile * kTile];
+groupshared uint gsIds[kTile * kTile];   // slots 0 - 3 ids (8 bits each; 0 = none / off screen / sky)
+groupshared uint gsVals[kTile * kTile];  // slots 0 - 3 values (8 bits each)
+groupshared uint gsWide[kTile * kTile];  // slots 4 - 5: ids (bits 0 - 15), values (bits 16 - 31)
+groupshared uint gsAnyYoung;
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+	// No early return before the barriers: every thread reaches them.
 	const int2 p = int2(dtid.xy);
-	if (any(dtid.xy >= Size.xy))
-		return;
+	const bool inside = all(dtid.xy < Size.xy);
+	const int2 maxP = int2(Size.xy) - 1;
+	const int2 pc = min(p, maxP);
 	const uint flags = asuint(PLParams.z);
 	const bool wide = (flags & kPLFlagWide) != 0u;
-	const uint4 ids = Ids(PLIdx[p]);
-	const float4 wideC = wide ? AccumWide[p] : float4(0.0, 0.0, 1.0, 1.0);
+	const uint4 ids = Ids(PLIdx[pc]);
+	const float4 wideC = wide ? AccumWide[pc] : float4(0.0, 0.0, 1.0, 1.0);
 	const uint2 wideIds = wide ? Ids(wideC.xyxy).xy : uint2(0u, 0u);
 	const uint allIds[6] = { ids.x, ids.y, ids.z, ids.w, wideIds.x, wideIds.y };
-	const uint lenBits = Len[p];
-	bool young = false;
+	const uint lenBits = Len[pc];
+	const uint radiusBits = Radius[pc];
+	const float4 c4 = Accum[pc];
+	float value[6] = { c4.x, c4.y, c4.z, c4.w, wideC.z, wideC.w };
+	// The slots to rebuild. A young slot at 0 with no reconstruction (stride < 1) is left out: the anti-firefly clamps only lower a value,
+	// so nothing could change there (same result, less work).
+	uint youngMask = 0u;
 	[unroll] for (uint s0 = 0u; s0 < 6u; ++s0)
 	{
 		const uint l = (lenBits >> (4u * s0)) & 15u;
-		young = young || (allIds[s0] != 0u && l >= 1u && l <= kHistoryFixFrameNum);
+		const float stride = min(round(kHistoryFixBasePixelStride / (1.0 + float(l))), floor(float((radiusBits >> (5u * s0)) & 31u) * 0.5));
+		if (allIds[s0] != 0u && l >= 1u && l <= kHistoryFixFrameNum && (value[s0] > 0.0 || stride >= 1.0))
+			youngMask |= 1u << s0;
 	}
-	const float depth = abs(DepthMask[p]);
-	[branch] if (!young || RTIsSky(depth))
+	const float depth = abs(DepthMask[pc]);
+	const bool work = inside && youngMask != 0u && !RTIsSky(depth);
+	if (gi == 0u)
+		gsAnyYoung = 0u;
+	GroupMemoryBarrierWithGroupSync();
+	uint previousYoung;
+	if (work)
+		InterlockedOr(gsAnyYoung, 1u, previousYoung);
+	GroupMemoryBarrierWithGroupSync();
+	[branch] if (gsAnyYoung == 0u)
 	{
-		return;  // nothing rebuilt: OutVis / OutWide already hold this frame's values (the Denoised view as the pass before wrote it)
+		return;  // (uniform) nothing rebuilt here: OutVis / OutWide already hold this frame's values (and the Denoised view the pass before wrote)
 	}
-	const int2 maxP = int2(Size.xy) - 1;
+	{
+		const int2 origin = int2(gid.xy) * 8 - kAntiFireflyRadius;
+		for (uint t = gi; t < uint(kTile * kTile); t += 64u) {
+			const int2 q = origin + int2(t % uint(kTile), t / uint(kTile));
+			uint idWord = 0u, valWord = 0u, wideWord = 0u;
+			float3 pos = 0.0;
+			if (all(q >= 0) && all(q <= maxP)) {
+				const float dq = abs(DepthMask[q]);
+				if (!RTIsSky(dq)) {
+					pos = RTPosition(q, dq);
+					const uint4 iq = Ids(PLIdx[q]);
+					const uint4 vq = uint4(Accum[q] * 255.0 + 0.5);
+					idWord = iq.x | (iq.y << 8u) | (iq.z << 16u) | (iq.w << 24u);
+					valWord = vq.x | (vq.y << 8u) | (vq.z << 16u) | (vq.w << 24u);
+					[branch] if (wide)
+					{
+						const float4 wq = AccumWide[q];
+						const uint2 wi = Ids(wq.xyxy).xy;
+						const uint2 wv = uint2(wq.zw * 255.0 + 0.5);
+						wideWord = wi.x | (wi.y << 8u) | (wv.x << 16u) | (wv.y << 24u);
+					}
+				}
+			}
+			gsPos[t] = pos;
+			gsIds[t] = idWord;
+			gsVals[t] = valWord;
+			gsWide[t] = wideWord;
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	[branch] if (!work)
+	{
+		return;
+	}
 	const float2 size = float2(Size.xy);
 	const float3 P = RTPosition(p, depth);
 	const float dist = length(P);
@@ -105,9 +170,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 		N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 	}
 	const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
-	const uint radiusBits = Radius[p];
-	const float4 c4 = Accum[p];
-	float value[6] = { c4.x, c4.y, c4.z, c4.w, wideC.z, wideC.w };
+	const float planeGate = planeTolerance * 2.9957323;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
@@ -117,23 +180,25 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	{
 		[loop] for (int kx = -kAntiFireflyRadius; kx <= kAntiFireflyRadius; ++kx)
 		{
-			const int2 o = int2(kx, ky);
-			const int2 q = p + o;
-			if (all(o == 0) || any(q < 0) || any(q > maxP))
-				continue;  // (RELAX: neighbours off the screen are skipped)
+			if (kx == 0 && ky == 0)
+				continue;
 			const bool inner = abs(kx) <= 1 && abs(ky) <= 1;
-			const float dq = abs(DepthMask[q]);
-			[branch] if (!RTIsSky(dq) && exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance) >= 0.05)
+			const uint t = uint((int(gtid.y) + kAntiFireflyRadius + ky) * kTile + int(gtid.x) + kAntiFireflyRadius + kx);
+			const uint idWord = gsIds[t];
+			const uint wideWord = gsWide[t];
+			// (RELAX: neighbours off the screen are skipped; here they, and the sky, carry no ids)
+			[branch] if ((idWord | (wideWord & 0xFFFFu)) != 0u && abs(dot(N, gsPos[t] - P)) <= planeGate)
 			{
-				const float4 wq = wide ? AccumWide[q] : float4(0.0, 0.0, 1.0, 1.0);
-				const uint4 idq = Ids(PLIdx[q]);
-				const float4 vq = Accum[q];
-				const uint2 widq = wide ? Ids(wq.xyxy).xy : uint2(0u, 0u);
+				const uint4 idq = uint4(idWord, idWord >> 8u, idWord >> 16u, idWord >> 24u) & 0xFFu;
+				const uint valWord = gsVals[t];
+				const float4 vq = float4(uint4(valWord, valWord >> 8u, valWord >> 16u, valWord >> 24u) & 0xFFu) / 255.0;
+				const uint2 widq = uint2(wideWord, wideWord >> 8u) & 0xFFu;
+				const float2 wvq = float2(uint2(wideWord >> 16u, wideWord >> 24u) & 0xFFu) / 255.0;
 				[unroll] for (uint s = 0u; s < 6u; ++s)
 				{
-					if (allIds[s] == 0u)
+					if ((youngMask & (1u << s)) == 0u)
 						continue;
-					const float v = SourceValue(idq, vq, widq, wq.zw, allIds[s]);
+					const float v = SourceValue(idq, vq, widq, wvq, allIds[s]);
 					if (v < 0.0)
 						continue;
 					if (inner) {
@@ -153,7 +218,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	[unroll] for (uint s = 0u; s < 6u; ++s)
 	{
 		const uint l = (lenBits >> (4u * s)) & 15u;
-		if (allIds[s] == 0u || l < 1u || l > kHistoryFixFrameNum)
+		if ((youngMask & (1u << s)) == 0u)
 			continue;
 		const uint id = allIds[s];
 		float centreValue = value[s];
@@ -163,6 +228,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 		const float nrdStride = round(kHistoryFixBasePixelStride / (1.0 + float(l)));
 		const float r = min(nrdStride, floor(penumbraRadius * 0.5));
 		float sum = centreValue, wsum = 1.0;
+		[branch] if (r >= 1.0)
 		[loop] for (int j = -2; j <= 2; ++j)
 		{
 			[loop] for (int i = -2; i <= 2; ++i)
