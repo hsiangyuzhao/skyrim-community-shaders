@@ -83,6 +83,8 @@ Texture2D<unorm float4> PLWidePrev : register(t9);  // (48a) last frame's PLWide
 ByteAddressBuffer BlueNoise : register(t10);
 // (50l) Stable Light Choice: Same Surface Only (kFlagStickySameSurface): the last traced frame's DepthMask (|value| = depth), render size.
 Texture2D<float> DepthPrev : register(t11);
+// (50n) Remainder Ray (kFlagRemainder): the remainder sample per pixel (see kFlagRemainder). Not touched (a null view) without the flag.
+RWTexture2D<unorm float4> PLRem : register(u5);
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -181,16 +183,32 @@ static const uint kFlagBlueNoise = 16777216u;
 static const uint kFlagWhiteNoise = 33554432u;
 // (50k) "Window Beams: No Soft Hand-Off" (with kFlagSoftCut): window-beam slots keep their full shadow (fade 1). Off: exactly as before.
 static const uint kFlagBeamNoSoftCut = 67108864u;
-// (50l) "Weak-Light Cut: Hysteresis at the Floor" (kFlagFloorHysteresis): last frame's sources of the pixel (the sticky ones) pass at half the
-// absolute minimum (Extra.y) and at half the sun gate too, as they already do at half the share cut; without it both floors were the same for
-// sticky and new sources (no hysteresis wherever the floor, not the share cut, decided: dim pixels, sunlit pixels). Off: exactly as before.
-static const uint kFlagFloorHysteresis = 134217728u;
+// (50n) 134217728u was (50l) "Weak-Light Cut: Hysteresis at the Floor" (the user saw no effect): deleted (the sticky floors equal the new ones).
 // (50l) "Stable Light Choice: Same Surface Only" (kFlagStickySameSurface, with kFlagStickyReproject): last frame's sources at the reprojected
 // pixel count as sticky only when that pixel showed this surface last frame: last frame's depth there (DepthPrev, t11: a copy of the last
 // traced frame's DepthMask) taken to that camera's view depth through rows 2 / 3 of the reprojection record (z = p22 + p23 / w) must match the
 // reprojected w within 2 % + 8 units (the denoiser's history test). Else no sticky bonus there (47z inherited another surface's sources, with
 // the x 1.5 rank bonus and the half cut, where a turning third-person camera uncovered this surface). Off: exactly as before.
 static const uint kFlagStickySameSurface = 268435456u;
+// (50n) "Memoryless Per-Pixel Choice (GPU)" (kFlagMemoryless): the per-pixel set depends only on this frame's geometry and light data (research
+// Option 2; RTG1 ch. 13 moves hysteresis from the output to the cost, ReSTIR / MegaLights keep history only in the sampling probability): no
+// sticky x kStickyBonus rank bonus, no half share cut for last frame's sources, no half extra-rank share for a light traced here last frame
+// (equal contributions: the lower source id wins, as the strict comparison of the insertion already does -- not a history tie-break, which
+// would bring back the history dependence exactly at the near-tie pixels), and the sun gate takes a spatially filtered sun visibility
+// (FilteredSunVisibility: this frame's sun rays over a 5 x 5 footprint on the same surface) instead of the pixel's own binary sun ray. Off:
+// exactly as before (kFlagSticky decides).
+static const uint kFlagMemoryless = 536870912u;
+// (50n) "Remainder Ray (Ratio Estimator)" (kFlagRemainder): Heitz, Hill & McGuire, "Combining Analytic Direct Illumination and Stochastic
+// Shadows" (I3D 2018). Every source that lights the pixel (Contribution > 0) and holds no slot of the pixel -- ranks past K, lights under the
+// share cut / absolute minimum, extra ranks under their share -- forms the remainder group R (engine shadow-map lights and spots excluded: their
+// fallback is the engine's shadow map, never "no shadow"). One more ray per pixel goes to ONE light j of R picked with p_j = C_j / sum_R C (the
+// ranking's contribution, CDF walk over the tile mask); its visibility V_j (0 / 1) is an unbiased estimate of the group's shadow ratio
+// E[V_j] = sum_R C_i V_i / sum_R C_i. Written to PLRem (u5): x V_j (1 = lit), y 1 = R is not empty (a sample was taken), z an 8-bit hash of the
+// pixel's traced set (R's composition: the denoiser's same-group test), w the blocked ray's sqrt(blocker distance / light distance) (1 = lit).
+// The remainder denoiser (PointRemainderCS) denoises x per pixel.
+// The slots' Soft Hand-Off is off with it: a light under the cut is no longer "no shadow" but part of R (the hand-over is mean-preserving).
+// Where sum_R C is under the absolute minimum / the sun gate (the whole group invisible by the per-light rule) no sample is taken (y = 0).
+static const uint kFlagRemainder = 1073741824u;
 static const float kSoftCutRange = 1.5;
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
@@ -349,6 +367,24 @@ float2 WhiteNoiseSample(uint2 p, uint frame, uint k, uint source)
 	const uint h = PcgHash(p.x ^ PcgHash(p.y ^ PcgHash(frame ^ PcgHash(k * 131u + source * 7919u + 0x9E3779B9u))));
 	const uint h2 = PcgHash(h ^ 0x85EBCA6Bu);
 	return float2(float(h >> 8u), float(h2 >> 8u)) * (1.0 / 16777216.0);
+}
+
+// (50n) Remainder Ray: the light-selection number (one per pixel and frame), independent of every slot's disc sample: the blue noise's third
+// channel at its own texel shift (k = 7) with kFlagBlueNoise, else a PCG hash of (pixel, frame) of its own.
+float RemainderPick(uint2 p, uint frame, bool blueNoise)
+{
+	float u;
+	[branch] if (blueNoise)
+	{
+		const uint2 t = (p + uint2(37u, 71u) * 7u) & 127u;
+		const uint word = BlueNoise.Load(((((frame & 63u) << 7u) + t.y) << 7u | t.x) << 2u);
+		u = (float((word >> 16u) & 0xFFu) + 0.5) * (1.0 / 256.0);
+	}
+	else
+	{
+		u = float(PcgHash(p.x ^ PcgHash(p.y ^ PcgHash(frame ^ 0x6A09E667u))) >> 8u) * (1.0 / 16777216.0);
+	}
+	return u;
 }
 
 // Lighting.hlsl's attenuation (InverseSquareLighting::GetAttenuation, or 1 - (d / r)^2).
@@ -753,6 +789,32 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	return vis;
 }
 
+// (50n) Memoryless Per-Pixel Choice: the sun gate's sun visibility, spatially filtered: the mean of this frame's sun rays (SunVisibility.x, one
+// binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
+// the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
+// in sun penumbrae (a point light passing / failing it with the noise); the filtered value is this frame's data only (no history).
+float FilteredSunVisibility(int2 p, float dist, int2 maxP)
+{
+	float sum = 0.0, count = 0.0;
+	[unroll] for (int dy = -2; dy <= 2; dy += 2)
+	{
+		[unroll] for (int dx = -2; dx <= 2; dx += 2)
+		{
+			const int2 q = clamp(p + int2(dx, dy), int2(0, 0), maxP);
+			const float dq = abs(DepthMask[q]);
+			[branch] if (dq > 0.0 && dq < 0.999999)
+			{
+				const float distQ = length(PositionAt(q, dq));
+				if (abs(distQ - dist) <= dist * 0.02 + 4.0) {
+					sum += SunVisibility[q].x;
+					count += 1.0;
+				}
+			}
+		}
+	}
+	return count > 0.0 ? sum / count : SunVisibility[p].x;
+}
+
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
 groupshared uint gsMask[2];
@@ -844,13 +906,18 @@ groupshared uint gsMask[2];
 		[branch] if (widePrev)
 			prevIdx2 = uint2(PLWide[p].xy * 255.0 + 0.5) & 0x7Fu;
 	}
-	const bool sticky = (flags & kFlagSticky) != 0u;
+	// (50n) Memoryless Per-Pixel Choice: last frame's sources are read only for the churn count, never for the choice.
+	const bool memoryless = (flags & kFlagMemoryless) != 0u;
+	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless;
+	const bool remainder = (flags & kFlagRemainder) != 0u;  // (50n)
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
 	if (!valid || all(mask == 0u)) {
 		PLVis[p] = 1.0;
 		PLIdx[p] = 0.0;
 		[branch] if (wide)
 			PLWide[p] = float4(0.0, 0.0, 1.0, 1.0);
+		[branch] if (remainder)
+			PLRem[p] = float4(1.0, 0.0, 0.0, 1.0);  // (50n) no remainder sample
 		const uint emptied = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
 		if (WaveIsFirstLane() && emptied > 0u) {
 			uint previousChurn;
@@ -975,15 +1042,16 @@ groupshared uint gsMask[2];
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), uint(C.Params.y) * 7u + 3u);
 	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
 	float threshold = max(total * C.Extra.x, C.Extra.y);
-	// (50l) Hysteresis at the Floor: the sticky sources' floors (absolute minimum, sun gate) at half; off: the same floors as new sources.
-	const float stickyFloorScale = (flags & kFlagFloorHysteresis) ? 0.5 : 1.0;
-	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y * stickyFloorScale);  // (46g) last frame's sources: half the share cut
-	// The sun gate (outside the traced area the sun trace wrote 1: lit).
+	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut ((50n) the floors as new ones)
+	// The sun gate (outside the traced area the sun trace wrote 1: lit). (50n) Memoryless Per-Pixel Choice: the filtered sun visibility.
+	float sunGate = 0.0;
 	[branch] if (C.Sun.w > 0.0)
 	{
-		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * SunVisibility[p].x;
-		threshold = max(threshold, sunTerm * C.Extra.z);
-		stickyThreshold = max(stickyThreshold, sunTerm * C.Extra.z * stickyFloorScale);
+		const float sunVisibility = memoryless ? FilteredSunVisibility(p, dist, maxP) : SunVisibility[p].x;
+		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * sunVisibility;
+		sunGate = sunTerm * C.Extra.z;
+		threshold = max(threshold, sunGate);
+		stickyThreshold = max(stickyThreshold, sunGate);
 	}
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
 	uint rays = ((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u;  // (46y) the surface probe above
@@ -1034,7 +1102,7 @@ groupshared uint gsMask[2];
 		// frame); its slot is its rank, slots 4 - 5 only with PLWide. (Without kFlagExtra bestIdx is 0 past K: never reached.)
 		[branch] if (k >= K)
 		{
-			const bool wasHere = any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]);
+			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
 			if (bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))
 				continue;
 			if (k >= 4u) {
@@ -1071,6 +1139,11 @@ groupshared uint gsMask[2];
 			// (50k) Window Beams: No Soft Hand-Off: a window beam's fallback is the engine's spot shadow map (PointMaskCS), not "no shadow":
 			// its shadow is never faded (blocked rays stay blocked, 0..127; lit 255).
 			if ((flags & kFlagBeamNoSoftCut) && g.isBeam)
+				fade = 255u;
+			// (50n) Remainder Ray: no fade at all. A light under the cut is part of the remainder group (its shadow from the remainder ray), so
+			// fading its own shadow toward the cut would only lighten it (a leak); the hand-over between the own ray and the remainder ratio keeps
+			// the mean (both are unbiased estimates of the same visibility).
+			if (remainder)
 				fade = 255u;
 			if (k < 4u)
 				fadeLo = (fadeLo & ~(0xFFu << (8u * k))) | (fade << (8u * k));
@@ -1120,6 +1193,99 @@ groupshared uint gsMask[2];
 			else
 				visA[fs] = (128.0 + round((1.0 - shadow) * 126.0)) / 255.0;
 		}
+	}
+	// (50n) Remainder Ray (Ratio Estimator, Heitz et al. 2018; see kFlagRemainder): R = the sources of the tile that light P and hold no slot here
+	// (engine shadow-map lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with
+	// sum_{i<=j} C_i >= u x sum_R C (p_j = C_j / sum_R C), whose ray (the slot rays' geometry, disc sample of its own) gives V_j.
+	[branch] if (remainder)
+	{
+		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
+		float sumR = 0.0;
+		[loop] for (uint rw = 0u; rw < 2u; ++rw)
+		{
+			uint rbits = mask[rw];
+			[loop] while (rbits != 0u)
+			{
+				const uint rbit = firstbitlow(rbits);
+				rbits &= rbits - 1u;
+				const uint ri = rw * 32u + rbit;
+				const PLSource rsrc = Sources[ri];
+				if ((rsrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
+					continue;
+				const uint rid = ri + 1u;
+				if (idxA[0] == rid || idxA[1] == rid || idxA[2] == rid || idxA[3] == rid || idxA[4] == rid || idxA[5] == rid)
+					continue;
+				sumR += max(Contribution(rsrc, P, NRank, rankWrap), 0.0);
+			}
+		}
+		// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
+		[branch] if (sumR > max(C.Extra.y, sunGate))
+		{
+			const float target = RemainderPick(uint2(p), uint(C.Params.y), (flags & kFlagBlueNoise) != 0u) * sumR;
+			float acc = 0.0;
+			uint pick = 0u;  // source + 1
+			[loop] for (uint pw = 0u; pw < 2u; ++pw)
+			{
+				uint pbits = mask[pw];
+				[loop] while (pbits != 0u)
+				{
+					const uint pbit = firstbitlow(pbits);
+					pbits &= pbits - 1u;
+					const uint pIndex = pw * 32u + pbit;
+					const PLSource psrc = Sources[pIndex];
+					if ((psrc.Info.x & (kSourceNative | kSourceSpot)) != 0u)
+						continue;
+					const uint pid = pIndex + 1u;
+					if (idxA[0] == pid || idxA[1] == pid || idxA[2] == pid || idxA[3] == pid || idxA[4] == pid || idxA[5] == pid)
+						continue;
+					const float pc = Contribution(psrc, P, NRank, rankWrap);
+					if (pc <= 0.0)
+						continue;
+					acc += pc;
+					pick = pid;  // the last light with a contribution, should rounding leave acc just under the target
+					if (acc >= target)
+						pbits = 0u;
+				}
+				if (acc >= target)
+					break;
+			}
+			[branch] if (pick != 0u)
+			{
+				const PLSource src = Sources[pick - 1u];
+				const SlotGeom g = MakeSlotGeom(src, P, N, NRank, bias, flags);
+				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
+				float2 u = BeamSample(float2(p), uint(C.Params.y), 6u);
+				[branch] if (flags & kFlagBlueNoise)
+				{
+					u = BlueNoiseSample(uint2(p), uint(C.Params.y), 6u);
+				}
+				[branch] if (flags & kFlagWhiteNoise)
+				{
+					u = WhiteNoiseSample(uint2(p), uint(C.Params.y), 6u, pick);
+				}
+				float tHit, len;
+				bool skip;
+#if defined(PL_NEARSKIP)
+				g_nearSkip = false;
+#endif
+				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+					darkProbed, darkTraced, rays, tHit, len, skip);
+				const bool shadowed = blocked && !skip;
+				rem.x = shadowed ? 0.0 : 1.0;
+				rem.y = 1.0;
+				// z: an 8-bit hash of the pixel's traced set (order-free): the remainder group's composition changes only where it changes,
+				// and the remainder denoiser filters only across pixels of the same group (the ratio jumps where the group changes).
+				uint setHash = 0u;
+				[unroll] for (uint hs = 0u; hs < 6u; ++hs)
+				{
+					if (idxA[hs] != 0u)
+						setHash ^= PcgHash(idxA[hs] * 0x9E3779B9u);
+				}
+				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
+				rem.w = shadowed ? min(sqrt(saturate(tHit / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
+			}
+		}
+		PLRem[p] = rem;
 	}
 	// (50f) Per wave, the pixels with a traced light (a non-zero id), on every trace (was only with kFlagExtra): Ray Tracing's per-frame
 	// count of them (F7 rt_pl_id_pixels; a trace that came out empty shows 0).

@@ -1594,6 +1594,11 @@ namespace Util::LightCensus
 			auto& t = e.traits;
 			t.lighResolved = r.lighId != 0;
 			t.moveAmplitude = r.lighMoveAmplitude;
+			// (50n) The LIGH's flicker / pulse flags (TESObjectLIGH::GetNoFlicker's set): the runtime fade of a light without them is steady.
+			using LF = RE::TES_LIGHT_FLAGS;
+			constexpr std::uint32_t kFlickerFlags = static_cast<std::uint32_t>(LF::kFlicker) | static_cast<std::uint32_t>(LF::kFlickerSlow) |
+			                                        static_cast<std::uint32_t>(LF::kPulse) | static_cast<std::uint32_t>(LF::kPulseSlow);
+			t.flickers = (static_cast<std::uint32_t>(r.lighFlags) & kFlickerFlags) != 0;
 			t.lightPlacer = r.lightPlacer;
 			const bool lighNoMesh = r.lighModel.empty() || Lower(r.lighModel).find("marker") != std::string::npos;
 			t.meshlessNamedFixture = !r.readError && r.baseIsLight && lighNoMesh && !r.shadow && e.category == Category::Fixture;

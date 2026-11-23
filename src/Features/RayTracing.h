@@ -310,16 +310,25 @@ public:
 		bool PointV2ShortHistoryFill = false;  // (50k) default off: the corrected replay showed white edges on fast turns
 		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
 		bool PointBeamNoSoftCut = true;
-		// (50l) RTPLS long-standing bugs, one switch per confirmed cause, all default off (off = 50k exactly):
+		// (50l) RTPLS long-standing bugs, one switch per confirmed cause (off = 50k exactly):
 		//   PointSteadyRange        "Steady Light Range" (PointLights Config::steadyRange; flicker of candle-lit areas)
-		//   PointFloorHysteresis    "Weak-Light Cut: Hysteresis at the Floor" (TracePointLightsCS kFlagFloorHysteresis; same bug)
 		//   PointStickySameSurface  "Stable Light Choice: Same Surface Only" (TracePointLightsCS kFlagStickySameSurface + the previous depth copy;
-		//                           shadows missing for a moment after a fast turn)
+		//                           shadows missing for a moment after a fast turn); (50n) default on
 		//   PointKeepThroughTurns   "Keep Light Choice Through Turns" (PointLights Config::keepThroughTurns; same bug)
+		// (50n) "Weak-Light Cut: Hysteresis at the Floor" (PointFloorHysteresis) deleted (no visible effect).
 		bool PointSteadyRange = false;
-		bool PointFloorHysteresis = false;
-		bool PointStickySameSurface = false;
+		bool PointStickySameSurface = true;
 		bool PointKeepThroughTurns = false;
+		// (50n) RTPLS light selection redesign, three independent switches (research-rtpls-light-selection-2026-11 options 1 - 3):
+		//   PointSteadySelection   "Steady Light Selection (CPU)" (PointLights Config::steadySelection): time-based steady light data (flicker
+		//                          ceiling), memoryless admission (no 80 % cuts, no Keep Through Turns), no frustum culling of the table
+		//   PointMemorylessChoice  "Memoryless Per-Pixel Choice (GPU)" (TracePointLightsCS kFlagMemoryless): no sticky rank bonus / half cuts,
+		//                          the sun gate from a filtered sun visibility
+		//   PointRemainderRay      "Remainder Ray (Ratio Estimator)" (TracePointLightsCS kFlagRemainder + PointRemainderCS + Lighting t44): one
+		//                          more ray per pixel for the lights without a slot there (Heitz et al. 2018)
+		bool PointSteadySelection = true;
+		bool PointMemorylessChoice = true;
+		bool PointRemainderRay = true;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		bool SigmaNearestCharacter = true;
@@ -1359,6 +1368,21 @@ private:
 	bool pointNoiseFixFailed = false;  // (48k) the PL_FIX denoiser variant did not compile this session: the 48j variants run
 	bool EnsurePointWide(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointWide();
+	// (50n) Remainder Ray (Ratio Estimator): the denoised remainder ratio (RGBA8, ping-pong with pointWrite: Lighting's t44 and next frame's
+	// history), pass 1's scratch (RGBA16F), its shaders and constants. Created on first use with the switch on, released when it goes off.
+	DenoiseTexture pointRem[2], pointRemScratch;
+	std::uint64_t pointRemD3D11Bytes = 0;
+	bool pointRemThisFrame = false;      // this frame's trace samples the remainder (also: the light tags carry kTagRemainder once denoised)
+	bool pointRemHistoryValid = false;   // pointRem[read] holds last frame's denoised remainder
+	bool pointRemFailed = false;         // PointRemainderCS did not compile / its textures failed: off this session
+	bool pointRemBound = false;          // t44 holds pointRem this frame
+	winrt::com_ptr<ID3D11ComputeShader> pointRemCS, pointRemTemporalCS;
+	std::unique_ptr<ConstantBuffer> pointRemCB;
+	bool EnsurePointRemainder(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleasePointRemainder();
+	/// After the slot denoiser (FinishPointLights / FinishPointLightsV2, before pointWrite flips): denoises this frame's remainder samples into
+	/// pointRem[a_write] and binds it at t44 (null when the remainder did not run). a_mode: the point denoiser of this frame.
+	void DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_read, bool a_history, int a_mode);
 	std::unique_ptr<ConstantBuffer> pointDenoiseCB;
 	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseCS;
 	// (48a) Variants: Window Beams: Smooth Edges (PL_BEAM; only on frames with soft beam slots), slots 4 - 5 (PL_WIDE; K > 4), both.
@@ -1662,6 +1686,13 @@ private:
 	/// Checks what this frame culled against a_exact (null: everything is reachable) and updates what is reachable before the trace.
 	/// a_world: the rect a character redo takes (null: none possible).
 	void ResolveRelevance(const RayTracingRelevance::Region* a_exact, const float* a_world = nullptr);
+
+	// (50n) PointRemainderCS b1.
+	struct alignas(16) PointRemainderCB
+	{
+		float Params[4]{};  // x emitter radius (Light Size), y flags (uint bits: 1 history, 2 Off, 4 DLSS RR raw), z unused, w frame (uint bits)
+	};
+	STATIC_ASSERT_ALIGNAS_16(PointRemainderCB);
 
 	// (46c) Interiors: the interior cell's capture, its point lights and window beams, and the engine's shadow maps.
 	struct alignas(16) PointMaskCB

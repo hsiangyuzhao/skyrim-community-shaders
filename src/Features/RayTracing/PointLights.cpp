@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace RayTracingPointLights
 {
@@ -554,6 +555,14 @@ namespace RayTracingPointLights
 		return (it != decisions_.end() && it->first == a_light) ? it->second : 0u;
 	}
 
+	double Selector::SecondsSince(std::uint32_t a_frame) const
+	{
+		if (a_frame == 0)
+			return std::numeric_limits<double>::infinity();
+		const auto& e = frameClock_[a_frame & (kFrameClockSize - 1)];
+		return e.first == a_frame ? std::max(clock_ - e.second, 0.0) : std::numeric_limits<double>::infinity();
+	}
+
 	std::uint32_t Selector::TagFor(const RE::BSLight* a_light) const
 	{
 		if (!published_ || tags_.empty() || !a_light)
@@ -578,10 +587,20 @@ namespace RayTracingPointLights
 		lastSelectQpc_ = start;
 		stats_ = {};
 		std::fill_n(o_sources, kMaxSources, GpuSource{});
+		// (50n) Steady Light Selection: its clock (real time), this frame's entry for the time-based windows.
+		clock_ += selectDt;
+		frameClock_[a_frame & (kFrameClockSize - 1)] = { a_frame, clock_ };
+		const bool steadySelection = a_config.steadySelection;
+		// A window since frame a_then: a_frames frames (off: exactly as before) or a_seconds of real time (Steady Light Selection).
+		const auto within = [&](std::uint32_t a_then, std::uint32_t a_frames, double a_seconds) {
+			return steadySelection ? SecondsSince(a_then) <= a_seconds : a_frame - a_then <= a_frames;
+		};
+		// (46s) The steady position's average: 0.05 per frame; (50n) Steady Light Selection: the same as a time constant.
+		const double steadyAlpha = steadySelection ? 1.0 - std::exp(-selectDt / kSteadyPositionSeconds) : 0.05;
 
 		// (46s) Steady Flickering Lights: the light's rest point (its parent node) when its local offset is within the LIGH's flicker
 		// movement (2 x amplitude + 1); else an average of its position (EMA 0.05 per frame, snapping on a jump over 128 units).
-		const auto updateSteady = [a_frame](History& h, const LightRead& r, const Util::LightCensus::Traits& t) {
+		const auto updateSteady = [a_frame, steadyAlpha](History& h, const LightRead& r, const Util::LightCensus::Traits& t) {
 			const double limit = 2.0 * static_cast<double>(t.moveAmplitude) + 1.0;
 			const double local2 = static_cast<double>(r.local[0]) * r.local[0] + static_cast<double>(r.local[1]) * r.local[1] +
 			                      static_cast<double>(r.local[2]) * r.local[2];
@@ -595,7 +614,7 @@ namespace RayTracingPointLights
 					std::copy_n(raw, 3, h.steady);
 				} else {
 					for (int k = 0; k < 3; ++k)
-						h.steady[k] += (raw[k] - h.steady[k]) * 0.05;
+						h.steady[k] += (raw[k] - h.steady[k]) * steadyAlpha;
 				}
 				h.steadyParent = false;
 			}
@@ -854,7 +873,54 @@ namespace RayTracingPointLights
 				}
 				hist->seen = a_frame;
 			}
-			if (hist) {
+			if (hist && steadySelection) {
+				// (50n) Steady Light Selection: the held flicker ceiling (see Config::steadySelection); no "was traced" memory.
+				auto& h = *hist;
+				const bool fresh = h.frame == 0 || SecondsSince(h.frame) > kSteadyForgetSeconds;
+				// Authored data where it is known (the classifier's cache, no new read): a LIGH without a flicker / pulse flag is steady as it is.
+				bool authoredSteady = false;
+				{
+					std::uint32_t noBudget = 0;
+					Util::LightCensus::Category cachedCategory;
+					Util::LightCensus::Traits cachedTraits;
+					if (Util::LightCensus::ClassifyCached(light, r.radius, a_frame, noBudget, cachedCategory, &cachedTraits))
+						authoredSteady = cachedTraits.lighResolved && !cachedTraits.flickers;
+				}
+				const float rawRadius = r.radius;
+				// Spot shadow lights: the engine's values (their cone and range do not flicker).
+				if (fresh || authoredSteady || spot) {
+					h.peakRadius = rawRadius;
+					h.peakIntensity = rawIntensity;
+					h.peakClock = clock_;
+				} else if (h.frame != a_frame) {
+					if (rawRadius >= h.peakRadius * kSteadyRefreshShare || rawIntensity >= h.peakIntensity * kSteadyRefreshShare)
+						h.peakClock = clock_;  // at (or near) the ceiling: the hold is renewed
+					if (rawRadius > h.peakRadius)
+						h.peakRadius = rawRadius;
+					if (rawIntensity > h.peakIntensity)
+						h.peakIntensity = rawIntensity;
+					if (clock_ - h.peakClock > kSteadyHoldSeconds) {
+						// Past the hold: toward the current value (a light that really dimmed, or moved away: lodDimmer).
+						const float decay = static_cast<float>(1.0 - std::exp(-std::clamp(clock_ - h.peakUpdated, 0.0, 0.25) / kSteadyDecaySeconds));
+						h.peakRadius += (rawRadius - h.peakRadius) * decay;
+						h.peakIntensity += (rawIntensity - h.peakIntensity) * decay;
+					}
+				}
+				h.peakUpdated = clock_;
+				// The 46g / 50l values follow the light too, so switching Steady Light Selection off starts from now, not from stale numbers.
+				h.intensity = rawIntensity;
+				h.radius = rawRadius;
+				h.radiusEma = rawRadius;
+				h.frame = a_frame;
+				h.tagged = false;
+				smoothIntensity = h.peakIntensity;
+				if (!spot) {
+					r.radius = h.peakRadius;
+					r.invRadius = 1.0f / std::max(r.radius, 1.0f);
+					if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
+						r.fadeZone = 1.0f / (r.radius * std::clamp(kIslFadeZoneBase / r.radius, 0.0f, 1.0f));
+				}
+			} else if (hist) {
 				auto& h = *hist;
 				if (h.frame == 0 || a_frame - h.frame > 30u) {
 					h.intensity = rawIntensity;
@@ -880,7 +946,8 @@ namespace RayTracingPointLights
 			double pos[3] = { r.pos[0], r.pos[1], r.pos[2] };
 			if (hist && hist->steadyValid && a_frame - hist->steadyFrame <= 2u)
 				std::copy_n(hist->steady, 3, pos);
-			const float cutScale = wasTagged ? 0.8f : 1.0f;
+			// (50n) Steady Light Selection: no memory in the cuts (wasTagged stays false); with the remainder ray the band below them is admitted.
+			const float cutScale = steadySelection ? (a_config.remainder ? kBandShare : 1.0f) : (wasTagged ? 0.8f : 1.0f);
 			const bool limits = !forced && !beam;
 			if (limits && r.lodDimmer < a_config.minLodDimmer) {
 				++stats_.byReason[kRejectFaded];
@@ -906,8 +973,8 @@ namespace RayTracingPointLights
 				++stats_.byReason[kRejectOutside];
 				continue;
 			}
-			// Off screen: its whole sphere outside one of the side / near planes.
-			if (limits) {
+			// Off screen: its whole sphere outside one of the side / near planes. (50n) Not with Steady Light Selection (no view dependence).
+			if (limits && !steadySelection) {
 				bool outside = false;
 				for (const auto& p : planes) {
 					const float d = p[0] * static_cast<float>(dx) + p[1] * static_cast<float>(dy) + p[2] * static_cast<float>(dz) + p[3];
@@ -941,7 +1008,7 @@ namespace RayTracingPointLights
 			}
 			// (50l) Steady Light Range: from here on (the GPU source's reach / fade zone, the screen-influence score) the smoothed radius; the rules
 			// above kept the 46g one. Not for spots / beams (their cone and range are the engine's, no flicker).
-			if (a_config.steadyRange && hist && !spot && !beam && std::isfinite(hist->radiusEma) && hist->radiusEma > 1.0f) {
+			if (a_config.steadyRange && !steadySelection && hist && !spot && !beam && std::isfinite(hist->radiusEma) && hist->radiusEma > 1.0f) {
 				r.radius = hist->radiusEma;
 				r.invRadius = 1.0f / std::max(r.radius, 1.0f);
 				if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
@@ -1020,7 +1087,7 @@ namespace RayTracingPointLights
 					std::copy_n(spot->pos, 3, f.hist->aim);
 					f.hist->aimFrame = a_frame;
 				}
-			} else if (f.hist && f.hist->aimFrame && a_frame - f.hist->aimFrame <= 120u) {
+			} else if (f.hist && f.hist->aimFrame && within(f.hist->aimFrame, 120u, 2.0)) {
 				std::copy_n(f.hist->aim, 3, aim);  // its spot is not in this frame's lights: the last one seen
 				paired = true;
 			}
@@ -1127,9 +1194,12 @@ namespace RayTracingPointLights
 					if (!s.reaches) {
 						++stats_.portalAway;
 						// Behind a portal and its rooms' box wholly outside the view: no source. (47m) Per-Pixel Room Box always on (the
-						// drop-all-behind-portal path is gone).
+						// drop-all-behind-portal path is gone). (50n) Steady Light Selection: never (no view dependence; the per-pixel room box
+						// below keeps it to its rooms' pixels on the GPU).
 						bool drop = false;
 						for (const auto& p : planes) {
+							if (steadySelection)
+								break;
 							double d = p[3];
 							for (int a = 0; a < 3; ++a)
 								d += static_cast<double>(p[a]) * ((p[a] >= 0.0f ? s.hi[a] : s.lo[a]) - a_camera[a]);
@@ -1190,7 +1260,7 @@ namespace RayTracingPointLights
 				}
 				auto* h = static_cast<History*>(c.hist);
 				std::uint32_t best = UINT32_MAX;
-				if (h && h->anchor && a_frame - h->anchorFrame <= 30u) {
+				if (h && h->anchor && within(h->anchorFrame, 30u, 0.5)) {
 					for (std::uint32_t j = 0; j < candidates.size(); ++j) {
 						if (candidates[j].light != h->anchor)
 							continue;
@@ -1236,7 +1306,7 @@ namespace RayTracingPointLights
 				auto* h = static_cast<History*>(c.hist);
 				std::uint32_t best = UINT32_MAX;
 				double bestSq = searchSq;
-				if (h && h->fillAnchor && a_frame - h->fillAnchorFrame <= 30u) {
+				if (h && h->fillAnchor && within(h->fillAnchorFrame, 30u, 0.5)) {
 					for (std::uint32_t j = 0; j < candidates.size(); ++j) {
 						if (candidates[j].light != h->fillAnchor)
 							continue;
@@ -1264,7 +1334,7 @@ namespace RayTracingPointLights
 				if (h) {
 					h->fillAnchor = best != UINT32_MAX ? candidates[best].light : nullptr;
 					h->fillAnchorFrame = a_frame;
-					if (h->fillEmitterFrame != 0 && a_frame - h->fillEmitterFrame <= 30u && std::isfinite(h->fillEmitter))
+					if (h->fillEmitterFrame != 0 && within(h->fillEmitterFrame, 30u, 0.5) && std::isfinite(h->fillEmitter))
 						radius = h->fillEmitter + (target - h->fillEmitter) * alpha;
 					h->fillEmitter = radius;
 					h->fillEmitterFrame = a_frame;
@@ -1456,8 +1526,21 @@ namespace RayTracingPointLights
 		order.resize(groups.size());
 		for (std::uint32_t g = 0; g < groups.size(); ++g)
 			order[g] = g;
-		std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return groups[a].score > groups[b].score; });
 		const std::uint32_t cap = std::clamp<std::uint32_t>(a_config.maxSources, 1u, kMaxSources);
+		if (steadySelection && order.size() > cap) {
+			// (50n) Steady Light Selection: the steady score, with a time-based tie hysteresis on the cap only (a group that made the cap within
+			// kCapHoldSeconds ranks x kCapHoldBonus: two groups of about the same score do not swap places at the cap from frame to frame).
+			static thread_local std::vector<float> capKey;
+			capKey.assign(groups.size(), 0.0f);
+			for (std::uint32_t g = 0; g < groups.size(); ++g) {
+				const auto mem = groupMemory_.find(groups[g].id);
+				const bool held = mem != groupMemory_.end() && mem->second.capClock >= 0.0 && clock_ - mem->second.capClock <= kCapHoldSeconds;
+				capKey[g] = groups[g].score * (held && groups[g].score < FLT_MAX ? kCapHoldBonus : 1.0f);
+			}
+			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return capKey[a] > capKey[b] || (capKey[a] == capKey[b] && groups[a].id < groups[b].id); });
+		} else {
+			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return groups[a].score > groups[b].score; });
+		}
 		if (order.size() > cap) {
 			stats_.capped = static_cast<std::uint32_t>(order.size() - cap);
 			order.resize(cap);
@@ -1549,6 +1632,8 @@ namespace RayTracingPointLights
 			mem.owner = group.owner;
 			mem.kind = group.kind;
 			mem.fill = group.fill;  // (50a)
+			if (group.slot != UINT32_MAX)
+				mem.capClock = clock_;  // (50n) made the cap (the cap's tie hysteresis)
 		}
 		std::erase_if(groupMemory_, [&](const auto& a_entry) { return a_frame - a_entry.second.frame > 2u; });
 
@@ -1716,7 +1801,7 @@ namespace RayTracingPointLights
 		}
 		// (46g) Lights not seen for a while leave the history. (46s) By the last frame any rule looked at them.
 		if (a_frame % 300u == 0u)
-			std::erase_if(history_, [&](const auto& a_entry) { return a_frame - a_entry.second.seen > 600u; });
+			std::erase_if(history_, [&](const auto& a_entry) { return !within(a_entry.second.seen, 600u, 10.0); });  // (50n) 10 s with Steady Light Selection
 		if (a_config.forced) {
 			for (const auto* light : *a_config.forced)
 				if (std::none_of(maskEntries_.begin(), maskEntries_.end(), [&](const MaskEntry& a_entry) { return a_entry.light == light; }))

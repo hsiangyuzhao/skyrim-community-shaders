@@ -114,6 +114,9 @@ namespace Util::LightCensus
 		/// as the census does: the placed reference's base, else Inverse Square Lighting's LIGH form ID (Light Placer, NIF lights).
 		float moveAmplitude = 0.0f;
 		bool lighResolved = false;
+		/// (50n) The LIGH has a flicker / pulse flag (only meaningful with lighResolved): its runtime fade (and an Inverse Square Lighting
+		/// radius derived from it) varies frame to frame. Steady Light Selection takes the runtime value as it is for a resolved LIGH without one.
+		bool flickers = false;
 		/// A placed LIGH reference without a mesh (model "" or a marker), classified a fixture by its editor ID only (a vanilla
 		/// "...Torch..." light that is not at any visible fire), not shadow-casting.
 		bool meshlessNamedFixture = false;

@@ -33,6 +33,14 @@ namespace RTPointShadows
 	// with K <= 4 the branch is never taken and WideSlots (null then) is never read.
 	static const uint kWide = 1u << 14;
 	Texture2D<unorm float4> WideSlots : register(t46);
+	// (50n) Remainder Ray (Ratio Estimator; Heitz, Hill & McGuire, I3D 2018): this frame's trace also took one ray toward one of the lights that
+	// light the pixel but hold none of its slots (picked in proportion to their contribution); PointRemainderCS denoised it into the shadow ratio
+	// of those lights' summed light (x; y >= 16 / 255: the pixel had such a sample). A light with a source that is not in the pixel's slots then takes
+	// that ratio instead of no shadow / Screen Space Point Light Shadows. Not for engine shadow-map lights (kNative: their shadow map stays
+	// their fallback). The bit is the same for all lights of the frame (only set while the remainder runs; t44 is null otherwise).
+	// Caveat of the estimator: one ratio for the group's summed light (the weaker lights' colours and directions are not told apart).
+	static const uint kRemainder = 1u << 15;
+	Texture2D<unorm float4> RemainderVisibility : register(t44);
 
 	/// True when this pixel has a ray-traced visibility for the light with this tag (o_visibility, 0..1).
 	/// a_position: SV_Position.xy (render-target pixel); a_screenUV: the shader's screen UV; a_viewDepth:
@@ -57,7 +65,15 @@ namespace RTPointShadows
 				traced = wideIds.x == source || wideIds.y == source;
 				wideVisibility = wideIds.x == source ? wide.z : wide.w;
 			}
-			[branch] if (traced)
+			// (50n) Not in the slots: the remainder ratio, where this pixel had a remainder sample.
+			bool remainder = false;
+			[branch] if (!traced && (a_tag & kRemainder) && !(a_tag & kNative))
+			{
+				const float2 rem = RemainderVisibility.Load(pixel).xy;
+				remainder = rem.y > (15.5 / 255.0);  // byte >= 16: a remainder sample here (the low 4 bits: its history length)
+				wideVisibility = rem.x;
+			}
+			[branch] if (traced || remainder)
 			{
 				// The traced surface is the one in the depth buffer.
 				const float sceneDepth = SharedData::GetScreenDepth(a_screenUV, a_eyeIndex);

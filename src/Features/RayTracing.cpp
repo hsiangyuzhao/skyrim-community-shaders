@@ -333,7 +333,9 @@ namespace
 	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop).
 	constexpr std::uint32_t kPointFlagDarkTolerant = 1048576u, kPointFlagGrazeOffset = 2097152u, kPointFlagSoftCut = 8388608u;
 	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
-	constexpr std::uint32_t kPointFlagFloorHysteresis = 134217728u;   // (50l) TracePointLightsCS: Weak-Light Cut: Hysteresis at the Floor
+	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted.)
+	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
+	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
 	constexpr std::uint32_t kPointFlagBlueNoise = 16777216u;  // (50b) TracePointLightsCS: Blue-Noise Sampling (t10)
 	constexpr std::uint32_t kPointFlagWhiteNoise = 33554432u;  // (50e) TracePointLightsCS: RR: White-Noise Sampling (the DLSS RR route only)
@@ -2122,9 +2124,12 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
 		settings.PointBeamNoSoftCut = read("PointBeamNoSoftCut", defaults.PointBeamNoSoftCut);  // (50k)
 		settings.PointSteadyRange = read("PointSteadyRange", defaults.PointSteadyRange);  // (50l)
-		settings.PointFloorHysteresis = read("PointFloorHysteresis", defaults.PointFloorHysteresis);
-		settings.PointStickySameSurface = read("PointStickySameSurface", defaults.PointStickySameSurface);
+		// (50n) Default on from 50n: a new key, so a 50l "off" saved while it defaulted off does not keep it off.
+		settings.PointStickySameSurface = read("PointStickySameSurface50n", defaults.PointStickySameSurface);
 		settings.PointKeepThroughTurns = read("PointKeepThroughTurns", defaults.PointKeepThroughTurns);
+		settings.PointSteadySelection = read("PointSteadySelection", defaults.PointSteadySelection);  // (50n)
+		settings.PointMemorylessChoice = read("PointMemorylessChoice", defaults.PointMemorylessChoice);
+		settings.PointRemainderRay = read("PointRemainderRay", defaults.PointRemainderRay);
 		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
 		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
@@ -2383,9 +2388,11 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
 	o_json["PointBeamNoSoftCut"] = settings.PointBeamNoSoftCut;  // (50k)
 	o_json["PointSteadyRange"] = settings.PointSteadyRange;  // (50l)
-	o_json["PointFloorHysteresis"] = settings.PointFloorHysteresis;
-	o_json["PointStickySameSurface"] = settings.PointStickySameSurface;
+	o_json["PointStickySameSurface50n"] = settings.PointStickySameSurface;  // (50n) new key (default on)
 	o_json["PointKeepThroughTurns"] = settings.PointKeepThroughTurns;
+	o_json["PointSteadySelection"] = settings.PointSteadySelection;  // (50n)
+	o_json["PointMemorylessChoice"] = settings.PointMemorylessChoice;
+	o_json["PointRemainderRay"] = settings.PointRemainderRay;
 	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
 	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
@@ -2507,6 +2514,7 @@ void RayTracing::SetupResources()
 {
 	combineCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CombineCB>());
 	pointDenoiseCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PointDenoiseCB>());  // (46b)
+	pointRemCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PointRemainderCB>());    // (50n)
 	pointMaskCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PointMaskCB>());        // (46c)
 	aoCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AOCompositeCB>());            // (46f)
 	specOccCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SpecOccCompositeCB>());  // (49a)
@@ -2540,6 +2548,8 @@ void RayTracing::ClearShaderCache()
 		cleanShader = nullptr;
 	pointDenoiseV2StabCS = nullptr;  // (50i)
 	pointDenoiseV2FixCS = nullptr;
+	pointRemCS = nullptr;  // (50n)
+	pointRemTemporalCS = nullptr;
 	for (auto& v2Shader : pointDenoiseV2CS)  // (50b)
 		v2Shader = nullptr;
 	aoNormalReflectCS = nullptr;
@@ -2608,6 +2618,10 @@ void RayTracing::PrecompileShaders()
 			}
 		}
 		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
+	}
+	if (settings.PointLights && settings.PointRemainderRay && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser)
+		GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
+		GetShaderDefined(pointRemTemporalCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal)", "REM_TEMPORAL");
 	}
 	if (settings.PointLights && settings.PointDenoiser == kPointPenumbra) {
 		GetShader(pointDenoiseCS, L"Data\\Shaders\\RayTracing\\PointDenoiseCS.hlsl", "PointDenoiseCS");
@@ -3402,6 +3416,7 @@ void RayTracing::Prepass()
 	pointK = 0;
 	pointWideThisFrame = false;  // (48a)
 	pointExtraThisFrame = false;  // (48c)
+	pointRemThisFrame = false;  // (50n)
 	waterTraced = false;  // (47i)
 	waterLodSkip = false;  // (47l) set again by this frame's point-light preparation
 	pointCpuMs = 0.0f;
@@ -4675,6 +4690,7 @@ void RayTracing::RunFrame()
 		pointK = 0;
 		pointWideThisFrame = false;  // (48a)
 		pointExtraThisFrame = false;  // (48c)
+		pointRemThisFrame = false;  // (50n)
 	}
 
 	// (45l) The D3D11 side of this frame: FinishFrame (now, or after the other prepasses with Late Sync).
@@ -4911,6 +4927,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 		pointK = 0;
 		pointWideThisFrame = false;  // (48a)
 		pointExtraThisFrame = false;  // (48c)
+		pointRemThisFrame = false;  // (50n)
 	}
 	aoThisFrame = input.ao != nullptr && backend.GetStats().aoTracedLastFrame;
 	reflectThisFrame = input.reflect != nullptr && backend.GetStats().reflectSubmittedLastFrame;  // (48d)
@@ -5282,7 +5299,9 @@ void RayTracing::UnbindPointLights()
 	ID3D11ShaderResourceView* nulls[4]{};
 	globals::d3d::context->PSSetShaderResources(40, 4, nulls);  // (47i) + the water's t42 / t43
 	globals::d3d::context->PSSetShaderResources(46, 1, nulls);  // (48a) slots 4 - 5
+	globals::d3d::context->PSSetShaderResources(44, 1, nulls);  // (50n) the remainder ratio
 	pointBound = false;
+	pointRemBound = false;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5778,6 +5797,130 @@ void RayTracing::ReleasePointDenoiser()
 	pointD3D11Bytes = 0;
 	ReleasePointWide();  // (48a)
 	ReleasePointV2();    // (50b)
+	ReleasePointRemainder();  // (50n)
+}
+
+void RayTracing::ReleasePointRemainder()
+{
+	// (50n) Both sides: the denoised ratio and scratch here, the trace's texture in the backend. The pixel shaders' t44 is unbound first.
+	if (pointRemBound) {
+		ID3D11ShaderResourceView* nullSrv = nullptr;
+		globals::d3d::context->PSSetShaderResources(44, 1, &nullSrv);
+		pointRemBound = false;
+	}
+	pointRem[0] = {};
+	pointRem[1] = {};
+	pointRemScratch = {};
+	d3d11Bytes -= std::min(d3d11Bytes, pointRemD3D11Bytes);
+	pointRemD3D11Bytes = 0;
+	if (backend.IsReady() && backend.PointRemainderReady())
+		backend.ReleasePointRemainderTexture();
+	pointRemThisFrame = false;
+	pointRemHistoryValid = false;
+}
+
+bool RayTracing::EnsurePointRemainder(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (50n) Remainder Ray: the trace's texture (backend, shared) and the denoiser's (render size). A fresh output holds no history.
+	if (pointRemFailed)
+		return false;
+	if (!backend.EnsurePointRemainderTexture())
+		return false;
+	if (pointRem[0].texture && pointRem[1].texture && pointRemScratch.texture) {
+		D3D11_TEXTURE2D_DESC d{};
+		pointRem[0].texture->GetDesc(&d);
+		if (d.Width == a_width && d.Height == a_height)
+			return true;
+	}
+	pointRem[0] = {};
+	pointRem[1] = {};
+	pointRemScratch = {};
+	d3d11Bytes -= std::min(d3d11Bytes, pointRemD3D11Bytes);
+	pointRemD3D11Bytes = 0;
+	pointRemHistoryValid = false;
+	bool ok = true;
+	for (int i = 0; i < 2 && ok; ++i)
+		ok = CreateDenoiseTexture(this, pointRem[i].texture, pointRem[i].srv, pointRem[i].uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing PointRemainder");
+	if (ok)
+		ok = CreateDenoiseTexture(this, pointRemScratch.texture, pointRemScratch.srv, pointRemScratch.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM,
+			"RayTracing PointRemainderScratch");
+	if (!ok) {
+		pointRem[0] = {};
+		pointRem[1] = {};
+		pointRemScratch = {};
+		pointRemFailed = true;
+		backend.ReleasePointRemainderTexture();
+		logger::warn("[RayTracing] Remainder Ray: could not create the denoiser's textures; off this session");
+		return false;
+	}
+	pointRemD3D11Bytes = static_cast<std::uint64_t>(a_width) * a_height * (4 + 4 + 4);
+	d3d11Bytes += pointRemD3D11Bytes;
+	return true;
+}
+
+void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_read, bool a_history, int a_mode)
+{
+	// (50n) Remainder Ray (Ratio Estimator): PointRemainderCS pass 1 (reprojection + spatial) into the scratch, pass 2 (the 50i temporal step)
+	// into pointRem[a_write]; t44 for this frame's pixel shaders. Not this frame (switch off, no texture, a failure): t44 null (Lighting's
+	// branch is never taken then: the tags carry kTagRemainder only on remainder frames; a null t44 reads 0 = no sample anyway).
+	auto* context = globals::d3d::context;
+	ID3D11ComputeShader* pass1 = nullptr;
+	ID3D11ComputeShader* pass2 = nullptr;
+	if (pointRemThisFrame && backend.PointRemainderSRV() && pointRem[a_write].texture && pointRemScratch.texture) {
+		pass1 = GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
+		pass2 = GetShaderDefined(pointRemTemporalCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal)", "REM_TEMPORAL");
+		if (!pass1 || !pass2) {
+			pointRemFailed = true;
+			logger::warn("[RayTracing] PointRemainderCS did not compile: Remainder Ray is off this session");
+		}
+	}
+	if (!pass1 || !pass2) {
+		ID3D11ShaderResourceView* nullSrv = nullptr;
+		context->PSSetShaderResources(44, 1, &nullSrv);
+		pointRemBound = false;
+		pointRemHistoryValid = false;
+		return;
+	}
+	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u;  // PointRemainderCS
+	const bool history = a_history && pointRemHistoryValid && a_mode != kPointOff && a_mode != kPointRR;
+	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u);
+	PointRemainderCB cb{};
+	cb.Params[0] = std::max(settings.PointLightsSize, 0.5f);
+	std::memcpy(&cb.Params[1], &flags, sizeof(float));
+	std::memcpy(&cb.Params[3], &frameIndex, sizeof(float));
+	pointRemCB->Update(cb);
+	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointRemCB->CB() };
+	ID3D11Buffer* nullCbs[2]{};
+	ID3D11ShaderResourceView* nullSrvs[3]{};
+	ID3D11UnorderedAccessView* nullUav = nullptr;
+	const UINT groupsX = (pending.width + 7) / 8, groupsY = (pending.height + 7) / 8;
+	context->CSSetConstantBuffers(0, 2, cbs);
+	{
+		ID3D11ShaderResourceView* srvs[3] = { backend.PointRemainderSRV(), backend.DepthMaskSRV(), history ? pointRem[a_read].srv.get() : nullptr };
+		ID3D11UnorderedAccessView* uav = pointRemScratch.uav.get();
+		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(pass1, nullptr, 0);
+		context->Dispatch(groupsX, groupsY, 1);
+		context->CSSetShaderResources(0, 3, nullSrvs);
+		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+	}
+	{
+		ID3D11ShaderResourceView* srvs[3] = { pointRemScratch.srv.get(), backend.DepthMaskSRV(), backend.PointRemainderSRV() };
+		ID3D11UnorderedAccessView* uav = pointRem[a_write].uav.get();
+		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(pass2, nullptr, 0);
+		context->Dispatch(groupsX, groupsY, 1);
+		context->CSSetShaderResources(0, 3, nullSrvs);
+		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+	}
+	context->CSSetConstantBuffers(0, 2, nullCbs);
+	context->CSSetShader(nullptr, nullptr, 0);
+	ID3D11ShaderResourceView* view = pointRem[a_write].srv.get();
+	context->PSSetShaderResources(44, 1, &view);
+	pointRemBound = true;
+	pointRemHistoryValid = a_mode != kPointOff && a_mode != kPointRR;
 }
 
 void RayTracing::ReleasePointV2()
@@ -5982,6 +6125,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointK = 0;
 	pointWideThisFrame = false;  // (48a)
 	pointExtraThisFrame = false;  // (48c)
+	pointRemThisFrame = false;  // (50n)
 	waterTraced = false;  // (47i)
 	waterGateLights.clear();  // (47p)
 	if (!PointLightsOn() || !backend.PointAvailable())  // (47n) no MaskTemp needed (the sun may be "Off")
@@ -6020,6 +6164,13 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
 	config.steadyRange = settings.PointSteadyRange;          // (50l) Steady Light Range
 	config.keepThroughTurns = settings.PointKeepThroughTurns;  // (50l) Keep Light Choice Through Turns
+	config.steadySelection = settings.PointSteadySelection;  // (50n) Steady Light Selection (CPU)
+	// (50n) Remainder Ray: this frame's trace samples the remainder (both textures made on first use; failing that: off this frame). Decided here,
+	// before the selection: the admission band and the light tags (kTagRemainder, LLF reads them before the denoiser) follow it.
+	pointRemThisFrame = settings.PointRemainderRay && !pointRemFailed && EnsurePointRemainder(width, height);
+	if (!settings.PointRemainderRay && (pointRem[0].texture || backend.PointRemainderReady()))
+		ReleasePointRemainder();  // switched off: its memory goes (made again on the next use)
+	config.remainder = pointRemThisFrame;
 	double reachPoint[3]{};
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		const auto p = player->GetPosition();
@@ -6160,8 +6311,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		flags |= kPointFlagSoftCut;
 	if (Settings::PointSoftCut && settings.PointBeamNoSoftCut)  // (50k)
 		flags |= kPointFlagBeamNoSoftCut;
-	if (settings.PointFloorHysteresis)  // (50l) Weak-Light Cut: Hysteresis at the Floor
-		flags |= kPointFlagFloorHysteresis;
+	if (settings.PointMemorylessChoice)  // (50n) Memoryless Per-Pixel Choice (GPU)
+		flags |= kPointFlagMemoryless;
+	pointInput.remainder = pointRemThisFrame;  // (50n) Remainder Ray (Ratio Estimator)
+	if (pointRemThisFrame)
+		flags |= kPointFlagRemainder;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
@@ -6227,13 +6381,15 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// trace has left its depth (the copy of the last trace that went out, matching the reprojection's "last trace").
 	pointInput.depthPrevCopy = false;
 	pointInput.depthPrevRead = false;
-	if (settings.PointStickySameSurface && backend.EnsurePointDepthPrev()) {
+	// (50n) Not with Memoryless Per-Pixel Choice: no sticky choice to check (the depth copy and its memory are not needed).
+	const bool sameSurface = settings.PointStickySameSurface && !settings.PointMemorylessChoice;
+	if (sameSurface && backend.EnsurePointDepthPrev()) {
 		pointInput.depthPrevCopy = true;
 		if (pointInput.reproject && backend.PointDepthPrevValid()) {
 			pointInput.depthPrevRead = true;
 			flags |= kPointFlagStickySameSurface;
 		}
-	} else if (!settings.PointStickySameSurface && backend.PointDepthPrevBytes() != 0) {
+	} else if (!sameSurface && backend.PointDepthPrevBytes() != 0) {
 		backend.ReleasePointDepthPrev();  // switched off: its memory goes (made again on the next use)
 	}
 	// (50f) This trace's camera becomes the next one's "last trace" only once it is submitted (CommitPointTraceState): 47z kept it here, so
@@ -6464,6 +6620,7 @@ void RayTracing::FinishPointLights()
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
 	if (pointCapture.Wants()) [[unlikely]]
 		pointCapture.AfterDispatch();  // (50h) the outputs
+	DenoisePointRemainder(write, read, (flags & kPointDenoiseHistory) != 0u, kPointPenumbra);  // (50n) t44
 
 	// For the pixel shaders of this frame (RayTracing/PointLightShadows.hlsli).
 	// (47i) t42 / t43: the visibility traced from last frame's water and that water's distance (null: GetWater falls back).
@@ -6702,6 +6859,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
 	if (pointCapture.Wants()) [[unlikely]]
 		pointCapture.AfterDispatch();  // (50h) the outputs
+	DenoisePointRemainder(write, read, history, a_mode);  // (50n) t44
 
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
 	const bool water = waterTraced && backend.PointWaterReady();
@@ -6781,8 +6939,10 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
 		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill }, { "PointBeamNoSoftCut", settings.PointBeamNoSoftCut },
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
-		{ "PointDenoiser", settings.PointDenoiser }, { "PointSteadyRange", settings.PointSteadyRange }, { "PointFloorHysteresis", settings.PointFloorHysteresis },
-		{ "PointStickySameSurface", settings.PointStickySameSurface }, { "PointKeepThroughTurns", settings.PointKeepThroughTurns } };  // (50l)
+		{ "PointDenoiser", settings.PointDenoiser }, { "PointSteadyRange", settings.PointSteadyRange },
+		{ "PointStickySameSurface", settings.PointStickySameSurface }, { "PointKeepThroughTurns", settings.PointKeepThroughTurns },  // (50l)
+		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
+		{ "PointRemainderRay", settings.PointRemainderRay }, { "point_rem_this_frame", pointRemThisFrame } };  // (50n)
 	{
 		const auto& fb = globals::game::frameBufferCached;
 		json cam;
@@ -9442,6 +9602,7 @@ void RayTracing::RunInteriorFrame()
 		pointK = 0;
 		pointWideThisFrame = false;  // (48a)
 		pointExtraThisFrame = false;  // (48c)
+		pointRemThisFrame = false;  // (50n)
 	}
 	// (46h) RTAO went out right behind it (second fence): DrawAmbientOcclusion uses it after Screen Space GI.
 	aoThisFrame = input.ao != nullptr && backend.GetStats().aoTracedLastFrame;
@@ -10671,33 +10832,63 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  side has the game's own window shadow instead, so fading it only turned shadowed rays half-lit: white dots on hair");
 				ImGui::Text("  and skin in a window beam. Other lights keep the soft hand-off. Off: as in 50j.");
 			}
-			// (50l) Four A/B switches for long-standing point-light bugs (default off: off = 50k exactly).
+			// (50n) The light selection redesign: three independent switches (every combination works).
+			ImGui::Checkbox("Steady Light Selection (CPU)", &settings.PointSteadySelection);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): which lights get a ray-traced shadow source no longer depends on the flicker, on where you looked or on what");
+				ImGui::Text("  happened a moment ago. Each light's range and brightness are its flicker ceiling held over ~2 s (a steady light: its own");
+				ImGui::Text("  value), the limits are the same for every light every frame (no looser limits for lights traced recently), and lights");
+				ImGui::Text("  behind you are not left out (they cost almost nothing; a candle you turn back to is already there). Off: as in 50l.");
+				ImGui::Text("Replaces Steady Light Range and Keep Light Choice Through Turns while on (they have no effect then).");
+			}
+			ImGui::Checkbox("Memoryless Per-Pixel Choice (GPU)", &settings.PointMemorylessChoice);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): which lights a pixel traces depends only on this frame (where the pixel is, which way it faces, the lights):");
+				ImGui::Text("  no bonus for the lights it traced last frame. The same view then always shows the same shadows, however you got there.");
+				ImGui::Text("  Outdoors the sun check uses the sun shadow smoothed over a few pixels (not one noisy ray). Off: as in 50l.");
+				ImGui::Text("Stable Light Choice: Same Surface Only has no effect while on (there is no carried-over choice to check).");
+			}
+			ImGui::Checkbox("Remainder Ray (Ratio Estimator)", &settings.PointRemainderRay);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): one more ray per pixel covers every light that lights the pixel but got no ray of its own there (too many");
+				ImGui::Text("  lights, too weak): each frame it goes to one of them, picked by how much it lights the pixel, and the cleaned-up result is");
+				ImGui::Text("  their shared shadow. A light that is not among a pixel's strongest then still casts a (softer) shadow instead of none;");
+				ImGui::Text("  when it becomes one of the strongest it just gets its own sharper shadow (method: Heitz et al., I3D 2018). Weak-light");
+				ImGui::Text("  shadows are no longer faded in (nothing to hide any more). Limitation: those lights share one shadow value, their");
+				ImGui::Text("  colours are not told apart. Costs one ray per pixel near lights (about 0.2 - 0.5 ms) and ~12 bytes per pixel of memory.");
+				if (pointRemFailed)
+					ImGui::Text("Not available this session (its shader or textures failed): off.");
+			}
+			// (50l) A/B switches for long-standing point-light bugs. (50n) Weak-Light Cut: Hysteresis at the Floor deleted; Same Surface Only on.
+			ImGui::BeginDisabled(settings.PointSteadySelection);
 			ImGui::Checkbox("Steady Light Range", &settings.PointSteadyRange);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Off (default): as in 50k. On: which lights are traced at a pixel, and how strongly a weak light's shadow is faded in, are");
 				ImGui::Text("  worked out with each light's range smoothed over time. Inverse Square Lighting makes a candle's range follow its flicker");
 				ImGui::Text("  (about 124 - 132 units for a small candle); the light choice used that flickering range, so near the edge of a candle's");
 				ImGui::Text("  reach its traced shadow switched on and off with the flicker. Brightness and colour of the light are not changed.");
+				ImGui::Text("No effect while Steady Light Selection (CPU) is on.");
 			}
-			ImGui::Checkbox("Weak-Light Cut: Hysteresis at the Floor", &settings.PointFloorHysteresis);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Off (default): as in 50k. On: a light traced at a pixel last frame keeps being traced down to half of the minimum");
-				ImGui::Text("  brightness (and half of the sun gate outdoors) as it already does for the minimum share. Without it, in dim corners and");
-				ImGui::Text("  in sunlight a light hovering at that minimum switched between traced and not traced from frame to frame.");
-			}
+			ImGui::EndDisabled();
+			ImGui::BeginDisabled(settings.PointMemorylessChoice);
 			ImGui::Checkbox("Stable Light Choice: Same Surface Only", &settings.PointStickySameSurface);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Off (default): as in 50k. On: last frame's light choice is carried over to a pixel only where that pixel showed the same");
+				ImGui::Text("On (default since 50n): last frame's light choice is carried over to a pixel only where that pixel showed the same");
 				ImGui::Text("  surface last frame (a depth check, as the denoiser does). After a fast turn the surface that comes into view no longer");
 				ImGui::Text("  inherits the lights of what was in front of it, which could keep the right light (a candle) untraced there.");
-				ImGui::Text("  Costs one depth copy per frame (a few MB of memory while on).");
+				ImGui::Text("  Costs one depth copy per frame (a few MB of memory while on). Off: as in 50k.");
+				ImGui::Text("No effect while Memoryless Per-Pixel Choice (GPU) is on.");
 			}
+			ImGui::EndDisabled();
+			ImGui::BeginDisabled(settings.PointSteadySelection);
 			ImGui::Checkbox("Keep Light Choice Through Turns", &settings.PointKeepThroughTurns);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Off (default): as in 50k. On: a light that was traced in the last ~3 s keeps its looser entry limits while it is out of");
 				ImGui::Text("  view. Without it a small candle that left the view (turned away) had to pass the full 128-unit range limit again when");
 				ImGui::Text("  it came back, which its flickering range only does now and then: its shadow appeared up to half a second late.");
+				ImGui::Text("No effect while Steady Light Selection (CPU) is on.");
 			}
+			ImGui::EndDisabled();
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -11244,7 +11435,7 @@ void RayTracing::DrawDiagnostics()
 	const std::uint64_t vram = rt.blasBytes + rt.scratchBytes + rt.tlasBytes + rt.uploadBytes + rt.sharedTextureBytes + d3d11Bytes +
 	                           alphaBytes.uvBytes + alphaBytes.layerBytes + alphaBytes.infoBytes +
 	                           backend.GetSkinStats().bytes + backend.GetSkinStats().scratchBytes + backend.GetSkinStats().boneBytes +
-	                           backend.PointWideBytes() + backend.ReflectBytes() + backend.PointBlueNoiseBytes();  // (48a) (50b)
+	                           backend.PointWideBytes() + backend.ReflectBytes() + backend.PointBlueNoiseBytes() + backend.PointRemainderBytes();  // (48a) (50b) (50n)
 
 	// Summary for players: where the settings are, what is on, what it costs.
 	ImGui::TextWrapped("The settings are on the Sun Shadows, Point Light Shadows and Ambient Occlusion pages (below this one in the list).");
@@ -11632,8 +11823,10 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
-	text += std::format(", steady light range {}, floor hysteresis {}, same-surface sticky {}, keep choice through turns {}", settings.PointSteadyRange ? "on" : "off",
-		settings.PointFloorHysteresis ? "on" : "off", settings.PointStickySameSurface ? "on" : "off", settings.PointKeepThroughTurns ? "on" : "off");  // (50l)
+	text += std::format(", steady light range {}, same-surface sticky {}, keep choice through turns {}", settings.PointSteadyRange ? "on" : "off",
+		settings.PointStickySameSurface ? "on" : "off", settings.PointKeepThroughTurns ? "on" : "off");  // (50l)
+	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
+		settings.PointMemorylessChoice ? "on" : "off", settings.PointRemainderRay ? (pointRemFailed ? "failed" : "on") : "off");  // (50n)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
@@ -11747,9 +11940,12 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_range"] = settings.PointSteadyRange;  // (50l)
-	j["point_floor_hysteresis"] = settings.PointFloorHysteresis;
 	j["point_sticky_same_surface"] = settings.PointStickySameSurface;
 	j["point_keep_through_turns"] = settings.PointKeepThroughTurns;
+	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
+	j["point_memoryless_choice"] = settings.PointMemorylessChoice;
+	j["point_remainder_ray"] = settings.PointRemainderRay ? (pointRemFailed ? "failed" : (pointRemBound ? "on" : "on (not running)")) : "off";
+	j["point_remainder_mb"] = static_cast<double>(backend.PointRemainderBytes() + pointRemD3D11Bytes) / (1024.0 * 1024.0);
 	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)
 	j["sigma_thin_back_facing"] = settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off";  // (50i)
 	j["point_v2_mb"] = static_cast<double>(pointV2D3D11Bytes + backend.PointBlueNoiseBytes()) / (1024.0 * 1024.0);
@@ -11927,6 +12123,9 @@ std::uint32_t RayTracing::PointLightTag(const RE::BSLight* a_light) const
 	// (48a) Lights per pixel 5 - 6 this frame: Lighting also looks in slots 4 - 5 (t46, bound by FinishPointLights).
 	if (pointWideThisFrame && (tag & RayTracingPointLights::kTagSourceMask))
 		tag |= RayTracingPointLights::kTagWide;
+	// (50n) Remainder Ray this frame: Lighting gives a light with a source that is not in the pixel's slots the remainder ratio (t44).
+	if (pointRemThisFrame && (tag & RayTracingPointLights::kTagSourceMask))
+		tag |= RayTracingPointLights::kTagRemainder;
 	if (pointCapture.InSession() && a_light) [[unlikely]] {
 		// (50h) Capture: the tag Lighting gets for this light this frame (source id = tag & 0x7F, 0 = no ray-traced shadow).
 		json e;

@@ -60,6 +60,9 @@ namespace RayTracingPointLights
 	// (48a) Lights per pixel 5 - 6 this frame: set by RayTracing::PointLightTag on every light with a source; PointLightShadows.hlsli then
 	// also looks in slots 4 - 5 (t46). Never set with K <= 4 (the shader's branch is not taken, t46 is null).
 	inline constexpr std::uint32_t kTagWide = 1u << 14;
+	// (50n) Remainder Ray this frame: set by RayTracing::PointLightTag on every light with a source while the remainder ratio is bound (t44);
+	// PointLightShadows.hlsli then gives a non-native light that is not in the pixel's slots the remainder ratio.
+	inline constexpr std::uint32_t kTagRemainder = 1u << 15;
 
 	// GpuSource::info[0] bits (TracePointLightsCS).
 	inline constexpr std::uint32_t kSourceISL = 1u;     // inverse-square attenuation (InverseSquareLighting)
@@ -191,12 +194,42 @@ namespace RayTracingPointLights
 		// behind the camera) lost it, and coming back it had to pass the full 128-unit radius cut again, which a candle whose Inverse Square
 		// Lighting radius flickers around it (124 - 132 units) only does on a flicker peak: its shadow came back late. Off: exactly as before.
 		bool keepThroughTurns = false;
+		// (50n) "Steady Light Selection (CPU)" (research-rtpls-light-selection-2026-11 option 1). Off: exactly as before.
+		//   - Steady inputs: each light's radius and intensity (brightest channel x fade, lodDimmer included) are its runtime values held at their
+		//     peak (kSteadyHoldSeconds; then decaying toward the current value with time constant kSteadyDecaySeconds; a sample within
+		//     kSteadyRefreshShare of the peak renews the hold), so a flickering light reads as its flicker ceiling, a steady number; a light whose
+		//     LIGH resolves without a flicker / pulse flag (authored data: Util::LightCensus Traits::flickers, the classifier's cache) takes its
+		//     runtime value as it is. Every rule (radius / intensity cuts), the score, the cap, the snap anchors, the merge and the GPU source
+		//     (reach, ISL fade zone, intensity) use them. Spot shadow lights keep the engine's radius (their cone and range do not flicker).
+		//   - Memoryless admission: no 80 % cuts for recently traced lights, keepThroughTurns and steadyRange ignored. A hard cut; with the
+		//     remainder (below) the cuts are kBandShare x lower (the band [kBandShare x cut, cut) is admitted so the remainder ray covers it).
+		//   - No view dependence: no frustum test (the trace's per-8x8-tile sphere test drops off-screen sources for nothing; they keep their slot
+		//     and denoiser history through a turn), so lights in range are classified whichever way the camera faces.
+		//   - Time-based constants (seconds of real time, not frames): the history's reset, the steady position's average, the snap / fill
+		//     anchors' memory, the direct fills' aim memory, and a tie hysteresis on the cap only (kCapHoldSeconds, x kCapHoldBonus).
+		bool steadySelection = false;
+		// (50n) Remainder Ray (Ratio Estimator) this frame (with steadySelection: the admission band).
+		bool remainder = false;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
 		// readable rooms is ranked only at pixels inside its rooms' box (kSourceRoomBox). The camera in no known room: nothing changes.
 	};
 	inline constexpr std::uint32_t kMeshlessOwn = 0, kMeshlessSnap = 1, kMeshlessSkip = 2, kMeshlessSoft = 3;
+	/// (50n) Steady Light Selection: the peak hold (covers a candle's flicker cycles of 0.2 - 1 s several times), its decay time constant
+	/// afterwards, the share of the peak that renews the hold, and how long a light may go unseen before its history starts over.
+	inline constexpr double kSteadyHoldSeconds = 2.0;
+	inline constexpr double kSteadyDecaySeconds = 1.0;
+	inline constexpr float kSteadyRefreshShare = 0.97f;
+	inline constexpr double kSteadyForgetSeconds = 5.0;
+	/// (50n) With the remainder ray: the admission cuts (radius, intensity) x this (128 -> 96 units; UE's distance / screen-size fade band and
+	/// Cyberpunk's separate steady shadow radius: a band below the hard limit, here handed to the remainder ray instead of fading).
+	inline constexpr float kBandShare = 0.75f;
+	/// (50n) Cap tie hysteresis (the only memory of the steady selection): a group that made the cap within this long ranks x kCapHoldBonus.
+	inline constexpr double kCapHoldSeconds = 0.5;
+	inline constexpr float kCapHoldBonus = 1.25f;
+	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
+	inline constexpr double kSteadyPositionSeconds = 0.325;
 	/// (50a) A fixture mesh this close to a meshless light (its reference) makes the light that mesh's own (not a fill): the 46s
 	/// "flame sits above the mesh's origin" allowance.
 	inline constexpr float kOwnMeshTolerance = 64.0f;
@@ -341,6 +374,11 @@ namespace RayTracingPointLights
 			bool tagged = false;
 			float radiusEma = 0.0f;         // (50l) Steady Light Range: the radius smoothed like the intensity (EMA 0.1 per frame)
 			std::uint32_t taggedFrame = 0;  // (50l) Keep Light Choice Through Turns: the last frame it was traced (0 = never)
+			// (50n) Steady Light Selection: the held peaks, when the hold was last renewed and when they were last updated (Selector clock).
+			float peakRadius = 0.0f;
+			float peakIntensity = 0.0f;
+			double peakClock = 0.0;
+			double peakUpdated = 0.0;
 			// (46s) Steady position.
 			bool steadyValid = false;
 			bool steadyParent = false;
@@ -373,10 +411,18 @@ namespace RayTracingPointLights
 			std::uint32_t owner = 0;
 			std::uint8_t kind = 0;
 			bool fill = false;  // (50a) a Soft fill group (fills merge only with fills)
+			double capClock = -1.0;  // (50n) Steady Light Selection: the Selector clock when it last made the cap (-1 = never)
 		};
 		std::unordered_map<std::uint32_t, GroupMemory> groupMemory_;
 		std::array<std::uint8_t, kMaxSources> fillEmitter_{};  // (50a)
 		std::int64_t lastSelectQpc_ = 0;                        // (50a) the fill radius smoothing's clock
+		// (50n) Steady Light Selection's clock: real seconds summed over the selections (each step at most 0.25 s: pauses, loading screens),
+		// and per frame (a_frame & mask) the clock of that frame's selection, for the time-based windows (SecondsSince).
+		double clock_ = 0.0;
+		static constexpr std::uint32_t kFrameClockSize = 4096;
+		std::array<std::pair<std::uint32_t, double>, kFrameClockSize> frameClock_{};
+		/// Seconds between the selection of frame a_frame and the current one (+inf when unknown: never, or older than the table).
+		[[nodiscard]] double SecondsSince(std::uint32_t a_frame) const;
 		std::uint32_t nextGroupId_ = 1;
 		std::vector<Reach> reach_;  // (46s)
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer

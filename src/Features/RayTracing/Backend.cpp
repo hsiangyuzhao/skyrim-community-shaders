@@ -470,6 +470,9 @@ namespace RayTracingRT
 			// (50l) The point trace's previous depth (t11; filled while its texture exists, EnsurePointDepthPrev).
 			nullSrv.Format = kDepthMaskFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointDepthPrev));
+			// (50n) The point trace's remainder sample (u5; filled while its texture exists, EnsurePointRemainderTexture).
+			nullUav.Format = kPointFormat;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
 		}
 
 		// (45h) Null views in every alpha slot (the copy layers and the bindless table are filled on use).
@@ -549,9 +552,14 @@ namespace RayTracingRT
 		// (50d) + the blue noise (t10, raw buffer) in the same table (the last slot of the block). 50b had it as a root SRV, which made the
 		// signature 66 DWORDs: the driver refused it and point-light shadows switched themselves off.
 		// (50l) + the previous depth (t11, raw R32F texture) in the same table (one more range: the table stays 1 DWORD; 64 in all).
+		// (50n) + the remainder sample (u5) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		static constexpr RootSignatureBudget kBudget{ sizeof(PointTraceConstants) / 4, 5, 2 };
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the point-light trace root signature is over 64 DWORDs");
-		D3D12_DESCRIPTOR_RANGE ranges[9]{};
+		D3D12_DESCRIPTOR_RANGE ranges[10]{};
+		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[9].NumDescriptors = 1;
+		ranges[9].BaseShaderRegister = 5;
+		ranges[9].OffsetInDescriptorsFromTableStart = kDynPointRemainder - kDynPoint;
 		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[8].NumDescriptors = 1;
 		ranges[8].BaseShaderRegister = 11;
@@ -1001,10 +1009,50 @@ namespace RayTracingRT
 		}
 	}
 
+	bool Backend::EnsurePointRemainderTexture()
+	{
+		// (50n) Remainder Ray (Ratio Estimator): shared with D3D11 (the remainder denoiser reads it), render area of the point textures.
+		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
+			return false;
+		if (PointRemainderReady()) {
+			D3D11_TEXTURE2D_DESC d{};
+			pointRem_.resource11->GetDesc(&d);
+			if (d.Width == pointWidth_ && d.Height == pointHeight_)
+				return true;
+		}
+		ReleasePointRemainderTexture();
+		if (!CreateSharedTexture(pointWidth_, pointHeight_, kPointFormat, false, true, pointRem_, "RayTracing PointRemainder", false)) {
+			pointRem_ = {};
+			logger::warn("[RayTracing] Point lights: could not create the remainder-ray texture; Remainder Ray is not available");
+			return false;
+		}
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = kPointFormat;
+		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(pointRem_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPointRemainder));
+		logger::info("[RayTracing] Point lights: remainder-ray texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_,
+			static_cast<double>(PointRemainderBytes()) / (1024.0 * 1024.0));
+		return true;
+	}
+
+	void Backend::ReleasePointRemainderTexture()
+	{
+		if (pointRem_.resource12)
+			Retire(pointRem_.resource12, 0, nullptr);
+		pointRem_ = {};
+		if (stagingHeap_ && device_) {
+			D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav{};
+			nullUav.Format = kPointFormat;
+			nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
+		}
+	}
+
 	void Backend::ReleasePointResources()
 	{
 		ReleasePointWaterTextures();  // (47i) sized like them
 		ReleasePointWideTextures();   // (48a) likewise
+		ReleasePointRemainderTexture();  // (50n) likewise
 		// A submission in flight may still use them: D3D12 keeps them until it is done.
 		if (pointVis_.resource12)
 			Retire(pointVis_.resource12, 0, nullptr);
@@ -1264,6 +1312,12 @@ namespace RayTracingRT
 				a_list->ResourceBarrier(1, &widePre);
 			}
 		}
+		// (50n) Remainder Ray: the remainder sample written (u5); COMMON again after the dispatch (D3D11's remainder denoiser reads it).
+		const bool remainder = pl.remainder && PointRemainderReady();
+		if (remainder) {
+			D3D12_RESOURCE_BARRIER remPre = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			a_list->ResourceBarrier(1, &remPre);
+		}
 		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's depth read at t11 (only with the shader's flag: it was copied after
 		// that trace, below).
 		const bool depthPrevRead = pl.depthPrevRead && pointDepthPrev_ && pointDepthPrevValid_;
@@ -1315,6 +1369,10 @@ namespace RayTracingRT
 				Transition(pointWidePrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 			};
 			a_list->ResourceBarrier(widePrevCopy ? 2 : 1, widePost);
+		}
+		if (remainder) {
+			D3D12_RESOURCE_BARRIER remPost = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &remPost);
 		}
 		if (water) {
 			D3D12_RESOURCE_BARRIER waterPost[2] = {
@@ -2521,6 +2579,7 @@ namespace RayTracingRT
 		pointVis_ = {};
 		pointIdx_ = {};
 		pointWide_ = {};  // (48a)
+		pointRem_ = {};   // (50n)
 		pointWidePrev_.Reset();
 		pointBlueNoise_.Reset();  // (50b)
 		pointBlueNoiseUpload_.Reset();
@@ -2778,7 +2837,7 @@ namespace RayTracingRT
 		}
 		for (auto* resource : { tlas_.Get(), scratch_.Get(), skinScratch_.Get(), alphaUv_.Get(), alphaLayers12_.Get(), postbuild_.Get(), pointCounter_.Get(),
 				 aoCounter_.Get(), depthMask_.resource12.Get(), visibility_.resource12.Get(), pointVis_.resource12.Get(), pointIdx_.resource12.Get(),
-				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointWidePrev_.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
+				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointWidePrev_.Get(), pointRem_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
 				 fogLightVis_[0].resource12.Get(), fogLightVis_[1].resource12.Get(), fogLightId_[0].resource12.Get(), fogLightId_[1].resource12.Get() })
 			if (resource)
 				objects.push_back(resource);
