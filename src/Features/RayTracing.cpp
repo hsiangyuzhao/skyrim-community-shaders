@@ -2130,6 +2130,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointSteadySelection = read("PointSteadySelection", defaults.PointSteadySelection);  // (50n)
 		settings.PointMemorylessChoice = read("PointMemorylessChoice", defaults.PointMemorylessChoice);
 		settings.PointRemainderRay = read("PointRemainderRay", defaults.PointRemainderRay);
+		settings.PointRemainderMergeDistance = read("PointRemainderMergeDistance", defaults.PointRemainderMergeDistance);  // (50o)
+		if (!std::isfinite(settings.PointRemainderMergeDistance))
+			settings.PointRemainderMergeDistance = defaults.PointRemainderMergeDistance;
+		settings.PointRemainderMergeDistance = std::clamp(settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax);
 		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
 		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
@@ -2393,6 +2397,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointSteadySelection"] = settings.PointSteadySelection;  // (50n)
 	o_json["PointMemorylessChoice"] = settings.PointMemorylessChoice;
 	o_json["PointRemainderRay"] = settings.PointRemainderRay;
+	o_json["PointRemainderMergeDistance"] = settings.PointRemainderMergeDistance;  // (50o)
 	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
 	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
@@ -6198,6 +6203,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (!settings.PointRemainderRay && (pointRem[0].texture || backend.PointRemainderReady()))
 		ReleasePointRemainder();  // switched off: its memory goes (made again on the next use)
 	config.remainder = pointRemThisFrame;
+	// (50o) With the remainder ray: the history-free merge within this distance; merged groups cast as an area light (at least the Light Size).
+	config.remainderMergeDistance = settings.PointRemainderMergeDistance;
+	config.emitter = std::max(settings.PointLightsSize, 0.0f);
 	double reachPoint[3]{};
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		const auto p = player->GetPosition();
@@ -6969,7 +6977,8 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 		{ "PointDenoiser", settings.PointDenoiser }, { "PointSteadyRange", settings.PointSteadyRange },
 		{ "PointStickySameSurface", settings.PointStickySameSurface }, { "PointKeepThroughTurns", settings.PointKeepThroughTurns },  // (50l)
 		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
-		{ "PointRemainderRay", settings.PointRemainderRay }, { "point_rem_this_frame", pointRemThisFrame } };  // (50n)
+		{ "PointRemainderRay", settings.PointRemainderRay }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
+		{ "PointRemainderMergeDistance", settings.PointRemainderMergeDistance } };  // (50o)
 	{
 		const auto& fb = globals::game::frameBufferCached;
 		json cam;
@@ -10886,6 +10895,7 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  shadows are no longer faded in (nothing to hide any more). Limitation: those lights share one shadow value, their");
 				ImGui::Text("  colours are not told apart. Costs one ray per pixel near lights (about 0.2 - 0.5 ms) and 16 bytes per render pixel of");
 				ImGui::Text("  video memory (about 33 MB at 1920 x 1080, 59 MB at 2560 x 1440).");
+				ImGui::Text("While on, separate fixtures keep separate shadows: lights share one only within Light Merge Distance (under Advanced).");
 				if (pointRemFailed)
 					ImGui::Text("Not available this session (its shader or textures failed): off.");
 			}
@@ -11012,7 +11022,8 @@ void RayTracing::DrawPointLightPage()
 				// (48c) Extra Lights Where Crowded: (48o) fixed on (no switch).
 				changed |= ImGui::SliderInt("Max Lights", &v.maxSources, 8, static_cast<int>(RayTracingPointLights::kMaxSources));
 				if (auto _tt = Util::HoverTooltipWrapper())
-					ImGui::Text("Shadow-casting lights per frame at most (the ones that matter most on screen). Lights within 64 units count as one.");
+					ImGui::Text("Shadow-casting lights per frame at most (the ones that matter most on screen). Lights within 64 units count as one"
+								" (with the Remainder Ray on: within Light Merge Distance, below).");
 				changed |= ImGui::SliderFloat("Max Distance", &v.distance, 512.0f, 8192.0f, "%.0f units");
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("Lights farther from the camera keep their old shadows. 70 units = 1 m. High: 3500 (about 50 m).");
@@ -11038,6 +11049,19 @@ void RayTracing::DrawPointLightPage()
 					if (v.alphaOutdoors != cur.alphaOutdoors)
 						settings.PointLightsAlphaOutdoors = v.alphaOutdoors;
 				}
+			}
+			// (50o) Light Merge Distance (with Remainder Ray): not a tier value (editing it does not switch to Custom).
+			ImGui::BeginDisabled(!settings.PointRemainderRay);
+			ImGui::SliderFloat("Light Merge Distance (with Remainder Ray)", &settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax,
+				"%.0f units", ImGuiSliderFlags_AlwaysClamp);
+			ImGui::EndDisabled();
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Only while Remainder Ray (Ratio Estimator) is on. Lights closer together than this share one shadow (default 16: the");
+				ImGui::Text("  flames of one candle plate or one chandelier arm are a few units apart, separate plates or sconces about 40 and more).");
+				ImGui::Text("  The grouping depends only on where the lights are now, not on what was seen before, so walking around never changes it;");
+				ImGui::Text("  a shared shadow is cast from an area as wide as its lights are spread (soft, never from an empty point between them).");
+				ImGui::Text("  0 = every light its own shadow. Larger = fewer shadows to trace (cheaper), but neighbouring fixtures start to share one.");
+				ImGui::Text("Remainder Ray off: lights within 64 units count as one, as before (fewer shadows: more lights keep their old shadows).");
 			}
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
 			// Close-Contact Shadows on Characters on, Smooth Hard Edges on, Steady Edges on, Dark Side Test Tolerant, Grazing-Angle Offset on,
@@ -11137,6 +11161,10 @@ void RayTracing::DrawPointLightPage()
 				// (46s)
 				ImGui::Text("Steady positions: %u at the rest point, %u averaged; merge kept %u; meshless lights: %u snapped, %u own, %u skipped",
 					ps.steadyParent, ps.steadyAverage, ps.mergeKept, ps.snapped, ps.meshlessOwn, ps.meshlessSkipped);
+				// (50o)
+				if (ps.fixedMerge)
+					ImGui::Text("Merging (Remainder Ray): within %.0f units, no history; %u lights merged, %u sources traced as an area light (largest %.0f units)",
+						ps.fixedMergeDistance, ps.merged, ps.areaGroups, ps.areaEmitterMax);
 				// (50a)
 				ImGui::Text("Lights without a visible flame (data test): %u; not picked by the old name rule %u, picked only by it %u; "
 							"Soft: %u with a fire / lamp in range, %u without, largest emitter %.0f units",
@@ -11919,7 +11947,8 @@ nlohmann::json RayTracing::PointSelectionJson() const
 		{ "beamsWider", ps.beamsWider }, { "portalCameraInRoom", ps.cameraInRoom }, { "portalStrict", ps.portalStrict }, { "portalAway", ps.portalAway },
 		{ "portalDropped", ps.portalDropped }, { "portalBoxed", ps.portalBoxed }, { "portalBadRooms", ps.portalBadRooms },
 		{ "flamelessLights", ps.fillLights }, { "flamelessNotByName", ps.fillNewVsName }, { "flamelessByNameOnly", ps.fillNameOnly },
-		{ "flamelessSoftNear", ps.fillSoftNear }, { "flamelessSoftFar", ps.fillSoftFar }, { "flamelessEmitterMax", ps.fillEmitterMax } };  // (50a)
+		{ "flamelessSoftNear", ps.fillSoftNear }, { "flamelessSoftFar", ps.fillSoftFar }, { "flamelessEmitterMax", ps.fillEmitterMax },  // (50a)
+		{ "fixedMerge", ps.fixedMerge }, { "fixedMergeDistance", ps.fixedMergeDistance }, { "areaGroups", ps.areaGroups }, { "areaEmitterMax", ps.areaEmitterMax } };  // (50o)
 }
 
 nlohmann::json RayTracing::PointSourcesReachingPlayerJson() const
@@ -11975,6 +12004,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;
 	j["point_remainder_ray"] = settings.PointRemainderRay ? (pointRemFailed ? "failed" : (pointRemBound ? "on" : "on (not running)")) : "off";
+	j["point_remainder_merge_distance"] = settings.PointRemainderMergeDistance;  // (50o)
 	j["point_remainder_mb"] = static_cast<double>(backend.PointRemainderBytes() + pointRemD3D11Bytes) / (1024.0 * 1024.0);
 	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)
 	j["sigma_thin_back_facing"] = settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off";  // (50i)

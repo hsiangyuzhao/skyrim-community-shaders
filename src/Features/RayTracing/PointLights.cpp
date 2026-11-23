@@ -414,6 +414,8 @@ namespace RayTracingPointLights
 			double anchor[3]{};
 			double sum[3]{};
 			std::uint32_t count = 0;
+			// (50o) Remainder ray merge: the distance from the centre to its farthest merged (not snapped) member (its area emitter).
+			float spread = 0.0f;
 		};
 
 		/// (46x) Grows a group's room box by a member's (a member without one: the group has none).
@@ -1235,7 +1237,16 @@ namespace RayTracingPointLights
 		std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
 			return a.intensity > b.intensity || (a.intensity == b.intensity && a.light < b.light);  // (46g) a stable seed order
 		});
-		const double mergeSq = static_cast<double>(a_config.mergeDistance) * a_config.mergeDistance;
+		// (50o) With the remainder ray: the history-free merge within remainderMergeDistance (below). The slots keep matching last frame's
+		// sources within the old merge distance (slotSq: the denoiser's history, not the grouping).
+		const bool fixedMerge = a_config.remainder;
+		const double slotSq = static_cast<double>(a_config.mergeDistance) * a_config.mergeDistance;
+		const double fixedMergeDistance = std::isfinite(a_config.remainderMergeDistance) ?
+		                                      std::clamp(static_cast<double>(a_config.remainderMergeDistance), 0.0, static_cast<double>(kRemainderMergeMax)) :
+		                                      16.0;
+		const double mergeSq = fixedMerge ? fixedMergeDistance * fixedMergeDistance : slotSq;
+		stats_.fixedMerge = fixedMerge;
+		stats_.fixedMergeDistance = fixedMerge ? static_cast<float>(fixedMergeDistance) : 0.0f;
 		memberGroup.assign(candidates.size(), UINT32_MAX);
 
 		// (46s) Snap: a meshless light named like a fixture takes the source of the nearest visible fixture (Light Placer, a light in a
@@ -1398,8 +1409,73 @@ namespace RayTracingPointLights
 			memberGroup[a_index] = a_group;
 			++stats_.merged;
 		};
+		if (fixedMerge) {
+			// (50o) Remainder ray on: no history in the grouping. The membership merge above kept two candle plates 52 units apart as one
+			// source at their mean (behind a post: a false hard shadow band) and chained three plates 39 - 43 units apart one way or the other
+			// depending on what came before. Now the candidates go in a fixed order (light pointer: stable while the light exists, unlike the
+			// brightness order), each joins the nearest compatible group seed (its first light) within the merge distance, else seeds a new
+			// group: the same light positions always give the same groups, whatever the history or the camera path. Members are within the
+			// merge distance of the seed; the centre is their mean (an area emitter of the members' spread, below).
+			static constexpr std::uint32_t kPendingId = UINT32_MAX;
+			static thread_local std::vector<std::uint32_t> keyOrder;
+			keyOrder.clear();
+			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+				if (candidates[i].anchor == UINT32_MAX)  // (46s) snapped: after the groups exist
+					keyOrder.push_back(i);
+			}
+			std::sort(keyOrder.begin(), keyOrder.end(), [](std::uint32_t a, std::uint32_t b) { return candidates[a].light < candidates[b].light; });
+			for (const std::uint32_t i : keyOrder) {
+				const auto& c = candidates[i];
+				std::uint32_t found = UINT32_MAX;
+				double best = mergeSq;
+				for (std::uint32_t g = 0; g < groups.size() && !c.spot && !c.direct; ++g) {
+					const auto& group = groups[g];
+					if (group.spot || group.direct || group.kind != c.kind || group.owner != c.owner || group.fill != c.fill)
+						continue;
+					const double d = DistSq(group.anchor, c.pos);
+					if (d < best || (d == best && found == UINT32_MAX)) {
+						best = d;
+						found = g;
+					}
+				}
+				if (found == UINT32_MAX)
+					newGroup(i, kPendingId, c.pos);
+				else
+					joinGroup(i, found);
+			}
+			// Identities (only the slots, the cap's tie hysteresis and the denoiser's history follow them, not the grouping): the first member
+			// (pointer order) whose last-frame group is still known and not yet claimed this frame lends its identity, else a new one.
+			static thread_local std::vector<std::uint32_t> claimed;
+			claimed.clear();
+			for (std::uint32_t g = 0; g < groups.size(); ++g) {
+				auto& group = groups[g];
+				std::uint32_t id = 0;
+				for (const std::uint32_t i : keyOrder) {
+					if (memberGroup[i] != g)
+						continue;
+					const auto* h = static_cast<const History*>(candidates[i].hist);
+					if (!h || h->groupId == 0 || h->groupId == kPendingId || a_frame - h->groupFrame > 2u)
+						continue;
+					const auto mem = groupMemory_.find(h->groupId);
+					if (mem == groupMemory_.end() || a_frame - mem->second.frame > 2u || mem->second.kind != group.kind ||
+						mem->second.owner != group.owner || mem->second.fill != group.fill)
+						continue;
+					if (std::find(claimed.begin(), claimed.end(), h->groupId) != claimed.end())
+						continue;
+					id = h->groupId;
+					break;
+				}
+				if (id == 0) {
+					id = nextGroupId_++;
+					if (nextGroupId_ == 0 || nextGroupId_ == kPendingId)
+						nextGroupId_ = 1;  // 0 means "none"
+				}
+				group.id = id;
+				claimed.push_back(id);
+			}
+		}
 		// Pass 1: last frame's groups, by identity.
-		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+		for (std::uint32_t i = 0; i < candidates.size() && !fixedMerge; ++i) {
 			const auto& c = candidates[i];
 			if (c.anchor != UINT32_MAX)
 				continue;  // (46s) snapped: after the groups exist
@@ -1432,7 +1508,7 @@ namespace RayTracingPointLights
 			stats_.mergeKept += d > mergeSq ? 1 : 0;
 		}
 		// Pass 2: the rest, brightest first.
-		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+		for (std::uint32_t i = 0; i < candidates.size() && !fixedMerge; ++i) {
 			const auto& c = candidates[i];
 			if (c.anchor != UINT32_MAX || memberGroup[i] != UINT32_MAX)
 				continue;
@@ -1459,6 +1535,23 @@ namespace RayTracingPointLights
 					group.pos[k] = group.sum[k] / static_cast<double>(group.count);
 			}
 		}
+		if (fixedMerge) {
+			// (50o) A merged group is an area light covering its members (many-light methods never collapse near lights into one point for
+			// visibility: Lightcuts clusters only within an error bound; here the cluster casts as an emitter of its members' spread): the
+			// distance from the centre to the farthest merged member. A Soft fill group takes the larger of that and its own radius.
+			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+				const std::uint32_t g = memberGroup[i];
+				if (g == UINT32_MAX || candidates[i].anchor != UINT32_MAX || groups[g].count < 2)
+					continue;
+				const float d = static_cast<float>(std::sqrt(DistSq(groups[g].pos, candidates[i].pos)));
+				if (std::isfinite(d))
+					groups[g].spread = std::max(groups[g].spread, d);
+			}
+			for (auto& group : groups) {
+				if (group.fill)
+					group.fillEmitter = std::max(group.fillEmitter, group.spread);
+			}
+		}
 		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 			const std::uint32_t g = memberGroup[i];
 			if (g == UINT32_MAX || candidates[i].anchor != UINT32_MAX)
@@ -1467,7 +1560,7 @@ namespace RayTracingPointLights
 			if (group.strongest && candidates[i].intensity > group.strongest->intensity)
 				group.strongest = &candidates[i];
 		}
-		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+		for (std::uint32_t i = 0; i < candidates.size() && !fixedMerge; ++i) {  // (50o) no kept representative with the remainder ray
 			const std::uint32_t g = memberGroup[i];
 			if (g == UINT32_MAX || candidates[i].anchor != UINT32_MAX)
 				continue;
@@ -1572,7 +1665,7 @@ namespace RayTracingPointLights
 			auto& group = groups[g];
 			if (group.slot != UINT32_MAX)
 				continue;  // (47w) kept its own slot
-			double best = mergeSq;
+			double best = slotSq;  // (50o) the old merge distance (= mergeSq without the remainder ray)
 			std::uint32_t bestSlot = UINT32_MAX;
 			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
 				if (!slots_[s].live || taken[s] || slots_[s].kind != group.kind)
@@ -1712,6 +1805,19 @@ namespace RayTracingPointLights
 					h[4] | (static_cast<std::uint32_t>(h[5]) << 16) };
 				std::memcpy(out.spot, packed, sizeof(packed));
 				out.info[0] |= kSourceRoomBox;
+			}
+			// (50o) Remainder ray merge: a merged group wider than the Light Size casts from an emitter of its members' spread (spot[3]; a room
+			// box keeps spot[0..2]); the denoiser gets that radius per slot (its penumbra width), as for a Soft fill. Fills: below.
+			if (fixedMerge && group.count > 1 && !group.fill && !group.spot && !group.direct) {
+				const float lightSize = std::isfinite(a_config.emitter) ? std::max(a_config.emitter, 0.0f) : 0.0f;
+				if (std::isfinite(group.spread) && group.spread > lightSize) {
+					const float radius = std::clamp(group.spread, 1.0f, 255.0f * kFillEmitterByteUnits);
+					out.info[0] |= kSourceEmitter;
+					out.spot[3] = radius;
+					fillEmitter_[group.slot] = static_cast<std::uint8_t>(std::clamp(std::lround(radius / kFillEmitterByteUnits), 1l, 255l));
+					++stats_.areaGroups;
+					stats_.areaEmitterMax = std::max(stats_.areaEmitterMax, radius);
+				}
 			}
 			// (50a) A Soft fill: its own emitter (spot[3]; a room box keeps spot[0..2]); the denoiser gets the radius per slot.
 			if (group.fill && !group.spot && !group.direct) {

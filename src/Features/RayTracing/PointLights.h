@@ -210,6 +210,15 @@ namespace RayTracingPointLights
 		bool steadySelection = false;
 		// (50n) Remainder Ray (Ratio Estimator) this frame (with steadySelection: the admission band).
 		bool remainder = false;
+		// (50o) With the remainder ray (every light outside a pixel's top K still gets a shadow, the source cap is far from reached): distinct
+		// fixtures are no longer merged. Merge distance remainderMergeDistance (default 16 units: flames on the same plate are a few units apart,
+		// separate plates >= ~40); no history in the grouping (no 1.5 x membership hysteresis, no kept representative): candidates in a fixed
+		// order (light pointer), each joins the nearest compatible group seed within that distance, else seeds a new group, so the same light
+		// positions always give the same groups. A merged group is an area light: its emitter radius = max(emitter, the distance from the group
+		// centre to its farthest member) (kSourceEmitter / spot[3]; the denoiser gets it per slot in FillEmitterBytes). Off: mergeDistance and the
+		// 47w membership merge exactly as before.
+		float remainderMergeDistance = 16.0f;
+		float emitter = 0.0f;  // (50o) Light Size (the trace's Bias.w): a merged group's emitter radius is at least this
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -233,6 +242,8 @@ namespace RayTracingPointLights
 	/// (50a) A fixture mesh this close to a meshless light (its reference) makes the light that mesh's own (not a fill): the 46s
 	/// "flame sits above the mesh's origin" allowance.
 	inline constexpr float kOwnMeshTolerance = 64.0f;
+	/// (50o) The slider range of Config::remainderMergeDistance (units).
+	inline constexpr float kRemainderMergeMax = 64.0f;
 	/// (50a) Fill emitter radius smoothing time constant (seconds) and its encoding for the denoiser (one byte per slot, x this many units).
 	inline constexpr float kFillEmitterSeconds = 0.5f;
 	inline constexpr float kFillEmitterByteUnits = 2.0f;
@@ -288,6 +299,12 @@ namespace RayTracingPointLights
 		std::uint32_t fillSoftNear = 0;
 		std::uint32_t fillSoftFar = 0;
 		float fillEmitterMax = 0.0f;  // the largest fill emitter radius in use (units)
+		// (50o) With the remainder ray: whether the history-free merge ran and its distance (off: the 64-unit membership merge), the
+		// sources that are a merged group traced as an area light, and the largest such emitter radius (units).
+		bool fixedMerge = false;
+		float fixedMergeDistance = 0.0f;
+		std::uint32_t areaGroups = 0;
+		float areaEmitterMax = 0.0f;
 		// (46x) Fill lights and negative lights (at the category rule: past the radius / intensity / distance / area rules).
 		std::uint32_t negative = 0;         // negative lights (never traced)
 		std::uint32_t fillAmbient = 0;      // fill lights left untraced
@@ -348,6 +365,7 @@ namespace RayTracingPointLights
 		/// (46x) Slots of this frame's sources with their own emitter radius (kSourceEmitter), for the denoiser.
 		[[nodiscard]] std::uint64_t EmitterSlots() const { return emitterSlots_; }
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.
+		/// (50o) + with the remainder ray, a merged group's area emitter radius (same encoding).
 		[[nodiscard]] const std::array<std::uint8_t, kMaxSources>& FillEmitterBytes() const { return fillEmitter_; }
 
 	private:

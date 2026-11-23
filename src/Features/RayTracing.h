@@ -329,6 +329,10 @@ public:
 		bool PointSteadySelection = true;
 		bool PointMemorylessChoice = true;
 		bool PointRemainderRay = true;
+		// (50o) "Light Merge Distance (with Remainder Ray)" (PointLights Config::remainderMergeDistance, 0 - 64 units): while the remainder ray
+		// runs, lights merge into one shadow source only within this distance, without history, a merged group casting as an area light.
+		// The remainder ray off: the 64-unit membership merge exactly as before. Outside the settings macro.
+		float PointRemainderMergeDistance = 16.0f;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		bool SigmaNearestCharacter = true;
