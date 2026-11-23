@@ -1284,6 +1284,7 @@ private:
 	std::uint32_t pointMissLogLines = 0, pointMissLogSuppressed = 0;
 	void LogPointMiss();
 	static const char* PointDropName(int a_code);
+	static constexpr std::uint32_t kPointMissLogRun = 4;  // (50l) frames of one gap that are logged (the 4th says the rest is not)
 	int pointDrop = kPLDropNotRunning;
 	bool pointHistoryUsed = false;   // this frame's denoiser had last frame's history
 	bool pointEarlySkin = false;     // this frame's trace went out without the characters (Backend earlySkinMismatchFrames moved)

@@ -7353,7 +7353,10 @@ void RayTracing::NotePointOutcome()
 		if (pointDropRun < 3)
 			pointDropRunReasons[pointDropRun] = pointDrop;
 		++pointDropRun;
-		LogPointMiss();  // (50l) one line per such frame (rate-limited)
+		// (50l) One line per such frame (rate-limited), for the first kPointMissLogRun frames of a gap: a longer gap is a state (no light in
+		// view, a switch, a cell being captured), not a one-frame fall-back; its last line says so and the rest of it is not logged.
+		if (pointDropRun <= kPointMissLogRun)
+			LogPointMiss();
 	} else if (!dropped) {
 		pointGoodLast = false;  // not wanted this frame: no gap to report
 		pointDropRun = 0;
@@ -7404,9 +7407,9 @@ void RayTracing::LogPointMiss()
 		suppressed = std::format("; {} earlier such frame(s) not logged", pointMissLogSuppressed);
 		pointMissLogSuppressed = 0;
 	}
-	logger::info("[RayTracing] Point-light shadows not used: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}), frame {} of this gap{}{}", local.tm_hour,
+	logger::info("[RayTracing] Point-light shadows not used: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}), frame {} of this gap{}{}{}", local.tm_hour,
 		local.tm_min, local.tm_sec, ms, gameTime, globals::state->frameCount, pointDrop, PointDropName(pointDrop), pointDropRun,
-		interiorThisFrame ? ", interior" : "", suppressed);
+		interiorThisFrame ? ", interior" : "", suppressed, pointDropRun == kPointMissLogRun ? "; a longer gap: not logged further until they are used again" : "");
 }
 
 // ---------------------------------------------------------------------------------------------
