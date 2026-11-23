@@ -39,6 +39,8 @@ namespace RayTracingPointLights
 	inline constexpr double kMotionFullUnits = 24.0;
 	/// (50l) Keep Light Choice Through Turns: frames after a light was last traced during which it keeps the 80 % cuts (about 2 - 3 s).
 	inline constexpr std::uint32_t kKeepTaggedFrames = 180;
+	/// (50l) Steady Light Range: InverseSquareLighting::FadeZoneBase (4.5 m x Scale 0.8 x 70 units; private there), ISL's fade-zone formula.
+	inline constexpr float kIslFadeZoneBase = 4.5f * 0.8f * 70.0f;
 
 	// LightLimitFix::LightData::rtShadow (RayTracing/PointLightShadows.hlsli).
 	inline constexpr std::uint32_t kTagSourceMask = 0x7Fu;  // source slot + 1 (0 = none)

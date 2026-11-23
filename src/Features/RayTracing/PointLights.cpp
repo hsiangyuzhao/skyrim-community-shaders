@@ -1,6 +1,5 @@
 #include "PointLights.h"
 
-#include "Features/InverseSquareLighting.h"
 #include "Features/LightLimitFix.h"
 #include "State.h"
 #include "Utils/LightCensus.h"
@@ -946,7 +945,7 @@ namespace RayTracingPointLights
 				r.radius = hist->radiusEma;
 				r.invRadius = 1.0f / std::max(r.radius, 1.0f);
 				if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
-					r.fadeZone = 1.0f / (r.radius * std::clamp(InverseSquareLighting::FadeZoneBase / r.radius, 0.0f, 1.0f));
+					r.fadeZone = 1.0f / (r.radius * std::clamp(kIslFadeZoneBase / r.radius, 0.0f, 1.0f));
 			}
 			const bool window = category == C::WindowBeam || category == C::WindowGlow || category == C::WindowFill;
 			// (46d) The player's own lights and ownerless spell / effect lights, each with its switch.
