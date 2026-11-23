@@ -333,6 +333,13 @@ public:
 		// runs, lights merge into one shadow source only within this distance, without history, a merged group casting as an area light.
 		// The remainder ray off: the 64-unit membership merge exactly as before. Outside the settings macro.
 		float PointRemainderMergeDistance = 16.0f;
+		// (50p) "Characters: Keep Shadows While Rebuilding" (Objects in Ray Tracing > Characters; Backend::SetSkinKeep, Characters::SetRankHysteresis):
+		// F1 a character whose merged BLAS must be rebuilt (its parts changed) but cannot be this frame (build budget / cap, pool allocation) keeps
+		// its last built BLAS in the TLAS (new parts stay in the shadow map until built; a removed part lingers at most kSkinHoldMaxFrames
+		// frames, then the build is forced); F2 changed part lists are built before periodic rebuilds, which never take the guaranteed slot
+		// while one waits; F4 the 16-character cap ranks tracked characters at kRankHysteresis x their distance. Off: exactly 50o.
+		// Outside the settings macro.
+		bool CharactersKeepWhileRebuilding = true;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		bool SigmaNearestCharacter = true;
@@ -1302,7 +1309,13 @@ private:
 	// (50l) The per-frame log line of frames that wanted point lights but did not use them (NotePointOutcome): rate limit.
 	std::int64_t pointMissLogWindowQpc = 0;
 	std::uint32_t pointMissLogLines = 0, pointMissLogSuppressed = 0;
-	void LogPointMiss();
+	void LogPointMiss(bool a_earlySkin = false);  // (50p) D3: a_earlySkin = reason 3 on a denoised frame
+	/// (50p) "HH:MM:SS.mmm (game HH:MM), frame N" (the 50l lines' prefix).
+	static std::string LogStamp();
+	/// (50p) D1 / D2: the backend's character-group events and Characters' events, rate-limited (12 lines / 10 s). ReportFrame.
+	void LogCharacterEvents();
+	std::int64_t charLogWindowQpc = 0;
+	std::uint32_t charLogLines = 0, charLogSuppressed = 0;
 	static const char* PointDropName(int a_code);
 	static constexpr std::uint32_t kPointMissLogRun = 4;  // (50l) frames of one gap that are logged (the 4th says the rest is not)
 	int pointDrop = kPLDropNotRunning;

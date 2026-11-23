@@ -610,10 +610,50 @@ namespace RayTracingCharacters
 			ReleaseActor(a_backend, *actor);
 		retiring_.clear();
 		for (auto& actor : actors_) {
+			if (!actor->retiringShapes.empty() && events_.size() < 64) {
+				// (50p) D2: shapes replaced (equip, a changed part): whether the parts captured for it in the last 2 frames were built by the time
+				// the old ones go (not built yet: its merged BLAS must change while the new parts wait for their upload / build).
+				std::uint32_t fresh = 0, ready = 0;
+				for (const auto& shape : actor->shapes) {
+					if (shape->capturedFrame + 1 >= frame_) {
+						++fresh;
+						ready += a_backend.IsSkinShapeReady(shape->handle) ? 1 : 0;
+					}
+				}
+				events_.push_back(std::format("Character {}: {} shape(s) replaced and released now; new shapes captured in the last 2 frames: {}, of which built: {}",
+					ActorName(actor->ref.get()), actor->retiringShapes.size(), fresh, ready));
+			}
 			for (auto& shape : actor->retiringShapes)
 				ReleaseShape(a_backend, *shape);
 			actor->retiringShapes.clear();
 		}
+	}
+
+	/// (50p) The reference's display name, SEH-protected (no C++ objects here: __try cannot unwind them).
+	static const char* SafeDisplayName(RE::TESObjectREFR* a_ref)
+	{
+		__try {
+			return a_ref->GetDisplayFullName();
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return nullptr;
+		}
+	}
+
+	std::string Characters::ActorName(const RE::TESObjectREFR* a_ref)
+	{
+		if (!a_ref)
+			return "(none)";
+		const char* name = SafeDisplayName(const_cast<RE::TESObjectREFR*>(a_ref));
+		return std::format("'{}' ({:08X})", name ? name : "?", a_ref->GetFormID());
+	}
+
+	std::string Characters::DescribeSerial(std::uint32_t a_serial) const
+	{
+		for (const auto* list : { &actors_, &retiring_ })
+			for (const auto& actor : *list)
+				if (actor->serial == a_serial)
+					return ActorName(actor->ref.get());
+		return {};
 	}
 
 	void Characters::Enumerate(Actor& a_actor, std::vector<Found>& o_found, bool a_content)
@@ -1284,7 +1324,8 @@ namespace RayTracingCharacters
 			const float limit = tracked ? kLeaveDistance : kEnterDistance;
 			if (!std::isfinite(d2) || d2 > limit * limit)
 				return;
-			candidates.emplace_back(d2, a_actor);
+			// (50p) F4: a tracked actor ranks at kRankHysteresis x its distance (squared here). Off: the distance (50o).
+			candidates.emplace_back(rankHysteresis_ && tracked ? d2 * (kRankHysteresis * kRankHysteresis) : d2, a_actor);
 		};
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		consider(player);
@@ -1297,8 +1338,11 @@ namespace RayTracingCharacters
 		}
 		std::sort(candidates.begin(), candidates.end(), [](const auto& a_lhs, const auto& a_rhs) { return a_lhs.first < a_rhs.first; });
 		stats_.inRange = static_cast<std::uint32_t>(candidates.size());
-		if (candidates.size() > kMaxActors)
+		ranked_.clear();
+		if (candidates.size() > kMaxActors) {
+			ranked_ = candidates;  // (50p) D2: who the cap cut
 			candidates.resize(kMaxActors);
+		}
 
 		// 2. Actors that left (or got new 3D) retire: traced this frame with their last matrices.
 		{
@@ -1307,7 +1351,20 @@ namespace RayTracingCharacters
 				auto& actor = actors_[a];
 				auto* ref = actor->ref.get();
 				const bool wanted = std::any_of(candidates.begin(), candidates.end(), [&](const auto& a_candidate) { return a_candidate.second == ref; });
-				if (wanted && ref->Get3D(false) == actor->root.get()) {
+				const bool same3D = wanted && ref->Get3D(false) == actor->root.get();
+				// (50p) D2: an actor cut by the 16-character cap while still within the leave distance, or one with a new 3D (a new entry: its
+				// parts are captured and built again).
+				if (!wanted && ref && events_.size() < 64) {
+					const auto it = std::find_if(ranked_.begin(), ranked_.end(), [&](const auto& a_entry) { return a_entry.second == ref; });
+					if (it != ranked_.end()) {
+						const float d = std::sqrt(std::max(eye.GetSquaredDistance(ref->GetPosition()), 0.0f));
+						events_.push_back(std::format("Character {} left the ray-traced scene: cut by the {}-character cap (rank {} of {} in range, {:.1f} m)",
+							ActorName(ref), kMaxActors, (it - ranked_.begin()) + 1, ranked_.size(), d / 70.0f));
+					}
+				} else if (wanted && !same3D && events_.size() < 64) {
+					events_.push_back(std::format("Character {} got new 3D: re-captured as a new entry (its ray-traced shapes are built again)", ActorName(ref)));
+				}
+				if (same3D) {
 					if (keep != a)
 						actors_[keep] = std::move(actor);
 					++keep;
@@ -1561,8 +1618,13 @@ namespace RayTracingCharacters
 			// shapes go back to the shadow map (still traced this frame if they had left it).
 			const auto position = actor->ref->GetPosition();
 			const auto translate = actor->root->world.translate;
-			const bool stale = !(position.GetSquaredDistance(translate) <= kStaleDistance * kStaleDistance) ||
-			                   (actor->player && firstPerson && !firstPersonPlayer_);
+			const bool staleSkeleton = !(position.GetSquaredDistance(translate) <= kStaleDistance * kStaleDistance);
+			const bool stale = staleSkeleton || (actor->player && firstPerson && !firstPersonPlayer_);
+			// (50p) D2: a skeleton not where its actor is for 2 Updates in a row (its parts went back to the shadow map).
+			actor->staleFrames = staleSkeleton ? actor->staleFrames + 1 : 0;
+			if (actor->staleFrames == 2 && events_.size() < 64)
+				events_.push_back(std::format("Character {}: skeleton not at the actor for 2 frames ({:.0f} units away): back to the shadow map while it lasts",
+					ActorName(actor->ref.get()), std::sqrt(std::max(position.GetSquaredDistance(translate), 0.0f))));
 			for (auto& shape : actor->shapes) {
 				// (47q) A body-only NPC's physics parts, hair and cut-out parts: back to the engine cascades and out of the TLAS (as a stale
 				// skeleton's: still traced this frame if they had left the cascades, so no frame without their shadow).

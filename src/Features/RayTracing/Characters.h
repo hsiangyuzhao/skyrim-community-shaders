@@ -196,8 +196,29 @@ namespace RayTracingCharacters
 		[[nodiscard]] bool CulledReachable(const RayTracingRelevance::Region& a_exact) const;
 		/// (47u) NPCs culled by the last Update.
 		[[nodiscard]] std::uint32_t CulledLastUpdate() const { return culledActors_; }
+		/// (50p) F4 "Characters: Keep Shadows While Rebuilding": over kMaxActors in range, an actor already tracked ranks at kRankHysteresis x its
+		/// distance, so rank 16 / 17 actors at about the same distance do not swap (a returning actor is a new entry: a full re-capture and a
+		/// first build). Off: the 50o order (distance only).
+		void SetRankHysteresis(bool a_on) { rankHysteresis_ = a_on; }
+		/// 0.85: a tracked actor keeps its place until an untracked one is 15 % nearer -- a little wider than the enter / leave distance
+		/// band (kEnterDistance / kLeaveDistance = 0.89), so two NPCs walking side by side near the cut no longer trade places every few frames,
+		/// while a clearly nearer newcomer (at 20 m: 3 m nearer) still takes the slot.
+		static constexpr float kRankHysteresis = 0.85f;
+		/// (50p) D2: this Update's / EndFrame's events (an actor cut by the cap within the leave distance, new 3D, a stale skeleton for 2 frames,
+		/// shapes replaced and whether the new ones were built when the old ones went), as log text. Render thread.
+		std::vector<std::string> TakeEvents()
+		{
+			std::vector<std::string> events;
+			events.swap(events_);
+			return events;
+		}
+		/// (50p) D1: "name (form id)" of the actor whose merged BLAS key (serial) this is, "" when no tracked / retiring actor has it.
+		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 
 	private:
+		bool rankHysteresis_ = false;          // (50p) F4
+		std::vector<std::string> events_;      // (50p) D2
+		std::vector<std::pair<float, RE::Actor*>> ranked_;  // (50p) D2: this Update's candidates before the cap (rank key, actor)
 		static constexpr std::uint32_t kCullAfterFrames = 8;  // (47u)
 		const RayTracingRelevance::Region* relevance_ = nullptr;
 		std::uint32_t culledActors_ = 0;
@@ -265,7 +286,10 @@ namespace RayTracingCharacters
 			bool skinBoundValid = false;
 			double skinBoundOffset[3]{};
 			double skinBoundRadius = 0.0;
+			std::uint32_t staleFrames = 0;  // (50p) D2: consecutive Updates with a stale skeleton
 		};
+		/// (50p) D2: "name (form id)" of a tracked actor.
+		static std::string ActorName(const RE::TESObjectREFR* a_ref);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).
 		static bool ActorBoxes(const Actor& a_actor, double o_lo[2][3], double o_hi[2][3]);
 

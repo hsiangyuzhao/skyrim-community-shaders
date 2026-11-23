@@ -4265,7 +4265,8 @@ namespace RayTracingRT
 			check_.written[kCategoryCharacter] += group.members;
 			if (instanceAttrs) {
 				// (48g) The group entry points at one entry per member geometry (CommittedGeometryIndex order = the build's member order).
-				if (group.members > 0 && geometryEntries + group.members <= skinDraws.size() &&
+				// (50p) A held BLAS (F1): its geometry order is the last build's, not this frame's members: no per-member records.
+				if (!group.held && group.members > 0 && geometryEntries + group.members <= skinDraws.size() &&
 					static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size()) {
 					WriteInstanceAttr(instanceAttrs, instanceCount, geometryBase + geometryEntries, group.members, kNoMaterial, kInstanceAttrCharacterGroup);
 					for (std::uint32_t m = 0; m < group.members; ++m) {

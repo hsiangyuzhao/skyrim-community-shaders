@@ -970,6 +970,43 @@ namespace RayTracingRT
 		[[nodiscard]] const std::string& SkinFault() const { return skinFault_; }
 		void ClearSkinFault() { skinFault_.clear(); }
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
+		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
+		/// frame keeps the group's last built BLAS in the TLAS (at most kSkinHoldMaxFrames frames of budget waits, then its build is forced);
+		/// F2 changed lists first, no periodic rebuild while one waits. Off: the 50o scheduling exactly.
+		void SetSkinKeep(bool a_on) { skinKeep_ = a_on; }
+		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
+		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
+		enum class SkinGroupMiss : std::uint8_t
+		{
+			None = 0,
+			BuildBudget,   // the GPU-time triangle budget of merged builds was used up
+			BuildCap,      // kGroupBuildCap merged builds this frame already
+			PoolAlloc,     // its grown BLAS could not be allocated (the pool grows on its thread)
+			Prebuild,      // the driver's prebuild info was empty
+			NotUploaded,   // no member uploaded / skinned this frame
+			Other
+		};
+		struct SkinGroupEvent
+		{
+			std::uint32_t key = 0;    // Characters' actor serial (SkinDraw::group)
+			std::uint32_t owner = 0;  // SkinDraw::owner
+			bool npc = false;
+			bool held = false;        // F1 kept the last built BLAS (else: no instance this frame)
+			SkinGroupMiss reason = SkinGroupMiss::None;
+			std::uint32_t groupBuildsNow = 0;
+			std::uint64_t trisUsed = 0, triBudget = 0, trisNeeded = 0;
+			bool periodicTookSlot = false;  // a periodic rebuild took this frame's first (guaranteed) merged build
+			std::uint32_t holdFrames = 0;
+			std::uint64_t recordFrame = 0;
+		};
+		/// The events since the last call (render thread; RecordSkinning may run on the recording thread).
+		std::vector<SkinGroupEvent> TakeSkinGroupEvents()
+		{
+			std::scoped_lock lock(skinEventMutex_);
+			std::vector<SkinGroupEvent> events;
+			events.swap(skinEvents_);
+			return events;
+		}
 		/// Instance mask of character instances (TraceShadowsCS kCharacterMask); every other instance is 0xFF.
 		static constexpr std::uint32_t kCharacterMask = 0x02;
 		/// (45l) Instance mask of the other actors' parts (TraceShadowsCS kNpcMask): the player keeps kCharacterMask.
@@ -1703,6 +1740,12 @@ namespace RayTracingRT
 			bool seen = false;  // drawn this frame (unseen groups are released)
 			std::uint32_t refits = 0;
 			std::int64_t lastSeenQpc = 0;  // (46q) the grace period of Budget Builds by GPU Time
+			// (50p) F1 consecutive frames its old BLAS was held for a changed member list; D1 the last record frame it had an instance and why
+			// it has none this frame.
+			std::uint32_t holdFrames = 0;
+			std::uint64_t instancedFrame = 0;
+			SkinGroupMiss miss = SkinGroupMiss::None;
+			std::uint64_t missTris = 0;
 		};
 		struct SkinGroupInstance
 		{
@@ -1712,7 +1755,12 @@ namespace RayTracingRT
 			std::uint32_t owner = 0;
 			std::uint32_t members = 0;
 			std::uint32_t firstMember = 0;  // (48g) its member draws (geometry order) at skinGroupMembers_[firstMember ..]
+			bool held = false;  // (50p) F1: the last built BLAS (its geometry order is not this frame's member list: no per-member records)
 		};
+		bool skinKeep_ = false;  // (50p)
+		std::uint64_t skinRecordFrame_ = 0;  // (50p) RecordSkinning calls that reached the merged groups
+		std::mutex skinEventMutex_;
+		std::vector<SkinGroupEvent> skinEvents_;
 		static constexpr float kSkinGroupSlack = 1.25f;  // a merged BLAS is allocated this much above its need
 
 		bool CreateSkinPipelines();

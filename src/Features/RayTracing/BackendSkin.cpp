@@ -571,6 +571,8 @@ namespace RayTracingRT
 			bool build, update;
 			std::uint64_t scratchOffset;
 			std::size_t firstMember, memberCount;
+			bool held;             // (50p) F1: the last built BLAS kept (firstMember / memberCount: the members it holds; may be 0)
+			std::size_t leadDraw;  // (50p) the draw whose origin the instance takes (the group's first member)
 		};
 		std::vector<GroupOp> groupOps;
 		// (46q) Builds budgeted by GPU time: merged builds this frame and the triangles the whole budget allows.
@@ -598,6 +600,17 @@ namespace RayTracingRT
 			desc.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			return desc;
 		};
+		// (50p) Two steps: every group's member list first (GroupPlan), then the build decisions -- in key order as before, or with
+		// "Characters: Keep Shadows While Rebuilding" (skinKeep_) changed member lists first (F2). A dropped group's members stay in
+		// skinGroupMembers_ unreferenced (50o shrank the list; the ranges in use are the same).
+		struct GroupPlan
+		{
+			std::size_t group, first, count;
+			bool anySkinned, same;
+		};
+		std::vector<GroupPlan> plans;
+		++skinRecordFrame_;
+		const std::uint64_t recordFrame = skinRecordFrame_;
 		for (std::size_t i = 0; i < skinGroupDraws_.size();) {
 			const std::uint32_t key = skinGroupDraws_[i].first;
 			std::size_t end = i;
@@ -611,6 +624,8 @@ namespace RayTracingRT
 				skinGroups_.back().key = key;
 			}
 			skinGroups_[g].seen = true;
+			skinGroups_[g].miss = SkinGroupMiss::None;
+			skinGroups_[g].missTris = 0;
 			const std::size_t first = skinGroupMembers_.size();
 			const SkinDraw* lead = nullptr;
 			bool anySkinned = false;
@@ -639,36 +654,100 @@ namespace RayTracingRT
 			}
 			i = end;
 			const std::size_t count = skinGroupMembers_.size() - first;
-			if (count == 0)
+			if (count == 0) {
+				skinGroups_[g].miss = SkinGroupMiss::NotUploaded;  // (50p) D1
 				continue;
+			}
 			// By serial: a member that only moved in the character's list (equip changes the order) keeps the BLAS.
 			std::sort(skinGroupMembers_.begin() + static_cast<std::ptrdiff_t>(first), skinGroupMembers_.end(),
 				[&](std::uint32_t a_lhs, std::uint32_t a_rhs) { return skins_[draws[a_lhs].shape].serial < skins_[draws[a_rhs].shape].serial; });
-			auto& group = skinGroups_[g];
+			const auto& group = skinGroups_[g];
 			bool same = group.built && group.serials.size() == count;
 			for (std::size_t m = 0; same && m < count; ++m)
 				same = skins_[draws[skinGroupMembers_[first + m]].shape].serial == group.serials[m];
+			plans.push_back(GroupPlan{ g, first, count, anySkinned, same });
+		}
+		// (50p) F2: changed member lists before the rest (stable: key order within each part). Off: key order (50o).
+		if (skinKeep_)
+			std::stable_partition(plans.begin(), plans.end(), [](const GroupPlan& a_plan) { return !a_plan.same; });
+		bool changedWaiting = false;     // (50p) F2: a changed member list could not be built this frame
+		bool periodicTookSlot = false;   // (50p) D1: this frame's first merged build was a periodic rebuild
+		auto noteEvent = [&](const SkinGroup& a_group, std::size_t a_leadDraw, bool a_held, SkinGroupMiss a_reason, std::uint64_t a_tris) {
+			SkinGroupEvent e;
+			e.key = a_group.key;
+			e.owner = draws[a_leadDraw].owner;
+			e.npc = draws[a_leadDraw].npc;
+			e.held = a_held;
+			e.reason = a_reason;
+			e.groupBuildsNow = groupBuildsNow;
+			e.trisUsed = frameTrisUsed_;
+			e.triBudget = groupTriBudget;
+			e.trisNeeded = a_tris;
+			e.periodicTookSlot = periodicTookSlot;
+			e.holdFrames = a_group.holdFrames;
+			e.recordFrame = recordFrame;
+			std::scoped_lock lock(skinEventMutex_);
+			if (skinEvents_.size() < 256)
+				skinEvents_.push_back(e);
+		};
+		for (const auto& plan : plans) {
+			const std::size_t g = plan.group, first = plan.first, count = plan.count;
+			const bool same = plan.same, anySkinned = plan.anySkinned;
+			auto& group = skinGroups_[g];
+			std::uint64_t triangles = 0;
+			for (std::size_t m = 0; m < count; ++m)
+				triangles += skins_[draws[skinGroupMembers_[first + m]].shape].triangles;
+			// (50p) F1: a changed member list that cannot be built now keeps the last built BLAS (allocated, its own copy of the geometry) in
+			// the TLAS at this frame's origin, without a refit (its pose is the last build / refit's; removed members still in it) -- as a
+			// body-only NPC's off frame (47q). Only the members it holds count as traced; new members keep their shadow-map shadow. False: no
+			// BLAS to keep (first build, released), or the switch is off: no instance this frame (50o).
+			auto hold = [&](SkinGroupMiss a_reason) {
+				group.miss = a_reason;
+				group.missTris = triangles;
+				if (!skinKeep_ || !group.built || !group.blas.Valid() || group.serials.empty())
+					return false;
+				const std::size_t heldFirst = skinGroupMembers_.size();
+				for (std::size_t m = 0; m < count; ++m) {
+					const std::uint32_t d = skinGroupMembers_[first + m];
+					if (std::find(group.serials.begin(), group.serials.end(), skins_[draws[d].shape].serial) != group.serials.end())
+						skinGroupMembers_.push_back(d);
+				}
+				++group.holdFrames;
+				skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count - (skinGroupMembers_.size() - heldFirst));  // the new members
+				groupOps.push_back(GroupOp{ g, false, false, scratchTotal, heldFirst, skinGroupMembers_.size() - heldFirst, true, skinGroupMembers_[first] });
+				noteEvent(group, skinGroupMembers_[first], true, a_reason, triangles);
+				changedWaiting = true;
+				return true;
+			};
 			bool build = !same;
-			if (!build && anySkinned && group.refits >= kSkinRebuildFrames && rebuilds < kSkinRebuildsPerFrame) {
-				build = true;  // periodic rebuild (a refit loosens the BVH as the pose drifts)
+			bool periodic = false;
+			if (same)
+				group.holdFrames = 0;
+			if (!build && anySkinned && group.refits >= kSkinRebuildFrames && rebuilds < kSkinRebuildsPerFrame && !(skinKeep_ && changedWaiting)) {
+				build = true;  // periodic rebuild (a refit loosens the BVH as the pose drifts); (50p) F2: not while a changed list waits
+				periodic = true;
 				++rebuilds;
 			}
 			if (build) {
 				// (46q) Builds budgeted by GPU time: at most kGroupBuildCap merged builds a frame, within the GPU-time budget left after the
 				// static builds (the first one always goes). A periodic rebuild put off is a refit; a changed member list waits (its
-				// character is not traced this frame, as a shape over kSkinBuildsPerFrame).
-				std::uint64_t triangles = 0;
-				for (std::size_t m = 0; m < count; ++m)
-					triangles += skins_[draws[skinGroupMembers_[first + m]].shape].triangles;
+				// character is not traced this frame, as a shape over kSkinBuildsPerFrame; (50p) F1: or keeps its last built BLAS, and after
+				// kSkinHoldMaxFrames such frames its build is forced: a removed part lingers at most that long).
+				const bool forced = skinKeep_ && !same && group.holdFrames >= kSkinHoldMaxFrames;
 				const bool fits = groupBuildsNow == 0 || (groupBuildsNow < kGroupBuildCap && frameTrisUsed_ + triangles <= groupTriBudget);
-				if (fits) {
+				if (fits || forced) {
+					if (groupBuildsNow == 0)
+						periodicTookSlot = periodic;
 					++groupBuildsNow;
 					frameTrisUsed_ += triangles;
 				} else {
 					++budget_.groupsDeferred;
 					if (!same) {
+						const SkinGroupMiss reason = groupBuildsNow >= kGroupBuildCap ? SkinGroupMiss::BuildCap : SkinGroupMiss::BuildBudget;
+						if (hold(reason))
+							continue;
+						changedWaiting = true;
 						skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
-						skinGroupMembers_.resize(first);
 						continue;
 					}
 					build = false;
@@ -689,8 +768,10 @@ namespace RayTracingRT
 				device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
 				const std::uint64_t need = AlignUp(info.ResultDataMaxSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 				if (need == 0 || info.ScratchDataSizeInBytes == 0) {
+					if (!same && hold(SkinGroupMiss::Prebuild))
+						continue;
+					group.miss = SkinGroupMiss::Prebuild;
 					skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
-					skinGroupMembers_.resize(first);
 					continue;
 				}
 				if (!group.blas.Valid() || group.blasBytes < need) {
@@ -700,8 +781,10 @@ namespace RayTracingRT
 					if (!asPool_.Allocate(bytes, fresh)) {
 						// The pool grows on its thread: tried again next frame (the old BLAS, if any, stays allocated).
 						++stats_.pools.allocFailsLastFrame;
+						if (hold(SkinGroupMiss::PoolAlloc))  // (50p) F1: a periodic rebuild never gets here (it fits in place: same list)
+							continue;
+						group.miss = SkinGroupMiss::PoolAlloc;
 						skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count);
-						skinGroupMembers_.resize(first);
 						continue;
 					}
 					if (group.blas.Valid()) {
@@ -716,10 +799,26 @@ namespace RayTracingRT
 				group.buildScratch = AlignUp(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 				group.updateScratch =
 					AlignUp(std::max<std::uint64_t>(info.UpdateScratchDataSizeInBytes, 256), D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+				group.holdFrames = 0;  // (50p)
 			}
-			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count });
+			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count, false, skinGroupMembers_[first] });
 			if (build || update)
 				scratchTotal += AlignUp(build ? group.buildScratch : group.updateScratch, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
+		}
+		// (50p) D1: a group traced on the last recorded frame that is drawn now but has no instance (a hold is reported where it happens).
+		for (const auto& op : groupOps)
+			skinGroups_[op.group].instancedFrame = recordFrame;
+		for (const auto& group : skinGroups_) {
+			if (!group.seen || group.instancedFrame == 0 || group.instancedFrame == recordFrame || group.instancedFrame + 1 != recordFrame)
+				continue;
+			std::size_t leadDraw = SIZE_MAX;
+			for (const auto& [key, d] : skinGroupDraws_)
+				if (key == group.key) {
+					leadDraw = d;
+					break;
+				}
+			if (leadDraw != SIZE_MAX)
+				noteEvent(group, leadDraw, false, group.miss == SkinGroupMiss::None ? SkinGroupMiss::Other : group.miss, group.missTris);
 		}
 
 		auto finishGroups = [&]() {
@@ -914,8 +1013,9 @@ namespace RayTracingRT
 			}
 			for (std::size_t m = 0; m < op.memberCount; ++m)
 				o_ready[skinGroupMembers_[op.firstMember + m]] = 1;
-			const auto& lead = draws[skinGroupMembers_[op.firstMember]];
+			const auto& lead = draws[op.leadDraw];  // (50p) the group's first member (50o: the same draw)
 			SkinGroupInstance instance;
+			instance.held = op.held;
 			instance.blas = asPool_.Address(group.blas);
 			instance.x = lead.x;
 			instance.y = lead.y;

@@ -1832,6 +1832,9 @@ void RayTracing::UpdateCharacters()
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
+	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
+	backend.SetSkinKeep(settings.CharactersKeepWhileRebuilding);
+	characters.SetRankHysteresis(settings.CharactersKeepWhileRebuilding);
 }
 
 
@@ -2135,6 +2138,7 @@ void RayTracing::LoadSettings(json& o_json)
 		if (!std::isfinite(settings.PointRemainderMergeDistance))
 			settings.PointRemainderMergeDistance = defaults.PointRemainderMergeDistance;
 		settings.PointRemainderMergeDistance = std::clamp(settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax);
+		settings.CharactersKeepWhileRebuilding = read("CharactersKeepWhileRebuilding", defaults.CharactersKeepWhileRebuilding);  // (50p)
 		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
 		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
@@ -2399,6 +2403,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointMemorylessChoice"] = settings.PointMemorylessChoice;
 	o_json["PointRemainderRay"] = settings.PointRemainderRay;
 	o_json["PointRemainderMergeDistance"] = settings.PointRemainderMergeDistance;  // (50o)
+	o_json["CharactersKeepWhileRebuilding"] = settings.CharactersKeepWhileRebuilding;  // (50p)
 	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
 	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
@@ -3779,6 +3784,7 @@ void RayTracing::ReportFrame()
 {
 	NotePointOutcome();     // (50f) F7 rt_pl_drop_reason, the short drop-out log line
 	ReadPointCleanStats();  // (50f) the moving-pixel counts of a few frames ago
+	LogCharacterEvents();   // (50p) D1 / D2
 	if (pointCapture.Busy()) [[unlikely]] {
 		// (50h) Capture Shadow Pipeline Frames: this frame's end (a frame without the denoiser is recorded with its reason), the read-backs.
 		const std::uint32_t frame = globals::state->frameCount;
@@ -7640,6 +7646,8 @@ void RayTracing::NotePointOutcome()
 		return;  // a loading-screen frame: no world rendered
 	if (pointDenoised)
 		pointDrop = pointEarlySkin ? kPLDropEarlySkin : (pointHistoryUsed ? kPLDropOk : kPLDropNoHistory);
+	if (pointDenoised && pointEarlySkin)
+		LogPointMiss(true);  // (50p) D3: used, but without the characters this frame (one line, rate-limited as the 50l ones)
 	const bool dropped = !pointDenoised && pointDrop >= kPLDropNotTraced;
 	if (pointDenoised) {
 		if (pointGoodLast && pointDropRun > 0 && pointDropRun <= 3) {
@@ -7681,7 +7689,73 @@ const char* RayTracing::PointDropName(int a_code)
 	return kNames[std::clamp(a_code + 1, 0, static_cast<int>(std::size(kNames)) - 1)];
 }
 
-void RayTracing::LogPointMiss()
+std::string RayTracing::LogStamp()
+{
+	// (50p) Local time (to match "it flickered around HH:MM:SS"), the in-game hour and the frame number (the 50l lines' prefix).
+	std::tm local{};
+	const auto wall = std::chrono::system_clock::now();
+	const std::time_t t = std::chrono::system_clock::to_time_t(wall);
+	localtime_s(&local, &t);
+	const auto ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(wall.time_since_epoch()).count() % 1000);
+	float gameHour = -1.0f;
+	if (auto* calendar = RE::Calendar::GetSingleton())
+		gameHour = calendar->GetHour();
+	std::string gameTime = "?";
+	if (gameHour >= 0.0f && std::isfinite(gameHour)) {
+		const int minutes = static_cast<int>(gameHour * 60.0f) % (24 * 60);
+		gameTime = std::format("{:02}:{:02}", minutes / 60, minutes % 60);
+	}
+	return std::format("{:02}:{:02}:{:02}.{:03} (game {}), frame {}", local.tm_hour, local.tm_min, local.tm_sec, ms, gameTime, globals::state->frameCount);
+}
+
+void RayTracing::LogCharacterEvents()
+{
+	// (50p) D1 (the backend's merged character groups: no instance this frame, or F1 holding the last built BLAS) and D2 (Characters::Update /
+	// EndFrame events). Rate-limited as LogPointMiss: at most kLines lines per kWindowMs, the rest counted and reported with the next line.
+	static constexpr std::uint32_t kLines = 12;
+	static constexpr double kWindowMs = 10000.0;
+	std::vector<std::string> lines;
+	static constexpr const char* kMiss[] = { "-", "build budget (GPU time of merged builds used up)", "build cap (3 merged builds this frame already)",
+		"pool allocation (the BLAS pool is growing)", "empty prebuild info", "not uploaded / skinned this frame", "other" };
+	for (const auto& e : backend.TakeSkinGroupEvents()) {
+		std::string who = characters.DescribeSerial(e.key);
+		if (who.empty())
+			who = std::format("group {} (owner key {})", e.key, e.owner);
+		const char* reason = kMiss[std::min<std::size_t>(static_cast<std::size_t>(e.reason), std::size(kMiss) - 1)];
+		const std::string numbers = std::format("merged builds this frame {}, triangles {} / {} (needed {}), periodic rebuild took the first slot: {}", e.groupBuildsNow,
+			e.trisUsed, e.triBudget, e.trisNeeded, e.periodicTookSlot ? "yes" : "no");
+		if (e.held)
+			lines.push_back(std::format("Character {} kept its last ray-traced shape (rebuild waiting, {} of {} frames): {}; {}", who, e.holdFrames,
+				RayTracingRT::Backend::kSkinHoldMaxFrames, reason, numbers));
+		else
+			lines.push_back(std::format("Character {} not in the RT scene this frame: {}; {}", who, reason, numbers));
+	}
+	for (auto& text : characters.TakeEvents())
+		lines.push_back(std::move(text));
+	if (lines.empty())
+		return;
+	const std::int64_t now = Qpc();
+	const std::string stamp = LogStamp();
+	for (const auto& line : lines) {
+		if (charLogWindowQpc == 0 || static_cast<double>(now - charLogWindowQpc) * QpcMs() > kWindowMs) {
+			charLogWindowQpc = now;
+			charLogLines = 0;
+		}
+		if (charLogLines >= kLines) {
+			++charLogSuppressed;
+			continue;
+		}
+		++charLogLines;
+		std::string suppressed;
+		if (charLogSuppressed != 0) {
+			suppressed = std::format(" ({} earlier character line(s) not logged)", charLogSuppressed);
+			charLogSuppressed = 0;
+		}
+		logger::info("[RayTracing] {}: {}{}", stamp, line, suppressed);
+	}
+}
+
+void RayTracing::LogPointMiss(bool a_earlySkin)
 {
 	// (50l) A frame that wanted the point-light shadows after a denoised one but did not use them (every light took its old shadow): one line,
 	// with the local time (to match "it flickered around HH:MM:SS"), the in-game hour, the frame number and the reason code. At most
@@ -7715,6 +7789,13 @@ void RayTracing::LogPointMiss()
 	if (pointMissLogSuppressed != 0) {
 		suppressed = std::format("; {} earlier such frame(s) not logged", pointMissLogSuppressed);
 		pointMissLogSuppressed = 0;
+	}
+	if (a_earlySkin) {
+		// (50p) D3: reason 3 on a denoised frame: the point-light shadows were used, but the trace ran without the characters (the early
+		// prep's character draws did not match this frame's): every character's ray-traced point-light shadow is missing for this frame.
+		logger::info("[RayTracing] Point-light shadows without characters: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}){}{}", local.tm_hour, local.tm_min,
+			local.tm_sec, ms, gameTime, globals::state->frameCount, kPLDropEarlySkin, PointDropName(kPLDropEarlySkin), interiorThisFrame ? ", interior" : "", suppressed);
+		return;
 	}
 	logger::info("[RayTracing] Point-light shadows not used: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}), frame {} of this gap{}{}{}", local.tm_hour,
 		local.tm_min, local.tm_sec, ms, gameTime, globals::state->frameCount, pointDrop, PointDropName(pointDrop), pointDropRun,
@@ -11037,6 +11118,15 @@ void RayTracing::DrawObjectRows()
 			ImGui::Text("  from a traced shadow). On: the player is ray traced in first person too.");
 		}
 		// (49m) Refresh Changed Character Shapes: (50b) retired, always on.
+		ImGui::Checkbox("Characters: Keep Shadows While Rebuilding", &settings.CharactersKeepWhileRebuilding);  // (50p)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): a character's ray-traced shadow no longer vanishes for a moment when its parts change (equip, a part");
+			ImGui::Text("  swapped) and the rebuild has to wait for its turn: the last built shape keeps casting until the new one is ready");
+			ImGui::Text("  (new parts use the game's shadow until then; a removed part may linger for up to 4 frames). Changed characters are");
+			ImGui::Text("  rebuilt before routine rebuilds, and with more than 16 characters in range the ones already traced keep their place");
+			ImGui::Text("  unless another is clearly nearer (15 %%).");
+			ImGui::Text("Off: exactly as 50o.");
+		}
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}
@@ -12303,6 +12393,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["particles_smooth_sheets"] = settings.ParticlesSmoothSheets;  // (50a)
 	j["lights_without_flame"] = settings.PointLightsMeshless;     // (50a) 0 own, 1 snap (old), 2 skip, 3 soft
 	j["first_person_player_rt"] = settings.FirstPersonPlayer;
+	j["characters_keep_while_rebuilding"] = settings.CharactersKeepWhileRebuilding;  // (50p)
 	j["denoiser"] = settings.Denoiser;
 	j["point_denoiser"] = settings.PointDenoiser;  // (50b) 0 off, 1 penumbra, 2 penumbra v2, 3 DLSS RR
 	j["point_denoiser_effective"] = pointModeThisFrame;
