@@ -10855,7 +10855,8 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  their shared shadow. A light that is not among a pixel's strongest then still casts a (softer) shadow instead of none;");
 				ImGui::Text("  when it becomes one of the strongest it just gets its own sharper shadow (method: Heitz et al., I3D 2018). Weak-light");
 				ImGui::Text("  shadows are no longer faded in (nothing to hide any more). Limitation: those lights share one shadow value, their");
-				ImGui::Text("  colours are not told apart. Costs one ray per pixel near lights (about 0.2 - 0.5 ms) and ~12 bytes per pixel of memory.");
+				ImGui::Text("  colours are not told apart. Costs one ray per pixel near lights (about 0.2 - 0.5 ms) and 16 bytes per render pixel of");
+				ImGui::Text("  video memory (about 33 MB at 1920 x 1080, 59 MB at 2560 x 1440).");
 				if (pointRemFailed)
 					ImGui::Text("Not available this session (its shader or textures failed): off.");
 			}
