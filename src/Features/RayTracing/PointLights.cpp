@@ -912,7 +912,6 @@ namespace RayTracingPointLights
 				// The 46g / 50l values follow the light too, so switching Steady Light Selection off starts from now, not from stale numbers.
 				h.intensity = rawIntensity;
 				h.radius = rawRadius;
-				h.radiusEma = rawRadius;
 				h.frame = a_frame;
 				h.tagged = false;
 				smoothIntensity = h.peakIntensity;
@@ -927,17 +926,12 @@ namespace RayTracingPointLights
 				if (h.frame == 0 || a_frame - h.frame > 30u) {
 					h.intensity = rawIntensity;
 					h.radius = r.radius;
-					h.radiusEma = r.radius;  // (50l)
 					h.tagged = false;
 				} else if (h.frame != a_frame) {
 					h.intensity += (rawIntensity - h.intensity) * 0.1f;
 					h.radius = std::max(r.radius, h.radius * 0.98f);
-					h.radiusEma += (r.radius - h.radiusEma) * 0.1f;  // (50l) Steady Light Range
 				}
-				wasTagged = h.tagged && a_frame - h.frame <= 2u;
-				// (50l) Keep Light Choice Through Turns: traced within the last kKeepTaggedFrames frames (also across frames it was not looked at).
-				if (a_config.keepThroughTurns && h.taggedFrame != 0 && a_frame - h.taggedFrame <= kKeepTaggedFrames)
-					wasTagged = true;
+				wasTagged = h.tagged && a_frame - h.frame <= 2u;  // (50p) (50l) Keep Light Choice Through Turns removed
 				h.frame = a_frame;
 				h.tagged = false;
 				smoothIntensity = h.intensity;
@@ -1008,14 +1002,7 @@ namespace RayTracingPointLights
 				decide(light, Decision::Negative, 0);
 				continue;
 			}
-			// (50l) Steady Light Range: from here on (the GPU source's reach / fade zone, the screen-influence score) the smoothed radius; the rules
-			// above kept the 46g one. Not for spots / beams (their cone and range are the engine's, no flicker).
-			if (a_config.steadyRange && !steadySelection && hist && !spot && !beam && std::isfinite(hist->radiusEma) && hist->radiusEma > 1.0f) {
-				r.radius = hist->radiusEma;
-				r.invRadius = 1.0f / std::max(r.radius, 1.0f);
-				if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
-					r.fadeZone = 1.0f / (r.radius * std::clamp(kIslFadeZoneBase / r.radius, 0.0f, 1.0f));
-			}
+			// (50p) (50l) Steady Light Range removed (superseded by Steady Light Selection, now always on).
 			const bool window = category == C::WindowBeam || category == C::WindowGlow || category == C::WindowFill;
 			// (46d) The player's own lights and ownerless spell / effect lights, each with its switch.
 			const bool own = category == C::Player || category == C::Effect;
@@ -1841,7 +1828,6 @@ namespace RayTracingPointLights
 				continue;
 			if (const auto it = history_.find(candidates[i].light); it != history_.end()) {
 				it->second.tagged = true;  // (46g) hysteresis next frame
-				it->second.taggedFrame = a_frame;  // (50l) Keep Light Choice Through Turns
 			}
 			const auto& c = candidates[i];
 			// (46c) Spot lights are not tagged: Lighting reads their shadow mask channel, which Ray Tracing writes (with the cone).

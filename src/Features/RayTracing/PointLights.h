@@ -37,9 +37,7 @@ namespace RayTracingPointLights
 	inline constexpr std::uint32_t kMaxSlotsPerPixel = 4;
 	/// (46d) A source that moved this far (world units) since last frame drops all of its denoiser history.
 	inline constexpr double kMotionFullUnits = 24.0;
-	/// (50l) Keep Light Choice Through Turns: frames after a light was last traced during which it keeps the 80 % cuts (about 2 - 3 s).
-	inline constexpr std::uint32_t kKeepTaggedFrames = 180;
-	/// (50l) Steady Light Range: InverseSquareLighting::FadeZoneBase (4.5 m x Scale 0.8 x 70 units; private there), ISL's fade-zone formula.
+	/// (50l) InverseSquareLighting::FadeZoneBase (4.5 m x Scale 0.8 x 70 units; private there), ISL's fade-zone formula.
 	inline constexpr float kIslFadeZoneBase = 4.5f * 0.8f * 70.0f;
 
 	// LightLimitFix::LightData::rtShadow (RayTracing/PointLightShadows.hlsli).
@@ -191,16 +189,7 @@ namespace RayTracingPointLights
 		// "ambient" plugin made them fills) named like a fire / candle / torch, or within 128 units of a fixture light, are fixtures
 		// (the meshless rules: Snap / Own / Skip).
 		float directEmitter = 24.0f;
-		// (50l) "Steady Light Range": the GPU source's range (reach) and Inverse Square Lighting fade zone, and the screen-influence score, come
-		// from the light's radius smoothed like its intensity (EMA 0.1 per frame) instead of the 46g radius (rises at once, shrinks 2 % per
-		// frame) and this frame's fade zone: ISL derives both from the flickering fade, so the ranking contribution and the Soft Hand-Off fade of
-		// a small candle followed its flicker. The inclusion rules (radius / frustum / ...) keep the 46g radius. Off: exactly as before.
-		bool steadyRange = false;
-		// (50l) "Keep Light Choice Through Turns": the 46g hysteresis (80 % of the radius / brightness cuts for a light traced recently) holds for
-		// kKeepTaggedFrames frames after the light was last traced, not only while it is traced every frame: a light that left the view (frustum,
-		// behind the camera) lost it, and coming back it had to pass the full 128-unit radius cut again, which a candle whose Inverse Square
-		// Lighting radius flickers around it (124 - 132 units) only does on a flicker peak: its shadow came back late. Off: exactly as before.
-		bool keepThroughTurns = false;
+		// (50p) (50l) "Steady Light Range" and "Keep Light Choice Through Turns" removed (superseded by Steady Light Selection).
 		// (50n) "Steady Light Selection (CPU)" (research-rtpls-light-selection-2026-11 option 1). Off: exactly as before.
 		//   - Steady inputs: each light's radius and intensity (brightest channel x fade, lodDimmer included) are its runtime values held at their
 		//     peak (kSteadyHoldSeconds; then decaying toward the current value with time constant kSteadyDecaySeconds; a sample within
@@ -208,7 +197,7 @@ namespace RayTracingPointLights
 		//     LIGH resolves without a flicker / pulse flag (authored data: Util::LightCensus Traits::flickers, the classifier's cache) takes its
 		//     runtime value as it is. Every rule (radius / intensity cuts), the score, the cap, the snap anchors, the merge and the GPU source
 		//     (reach, ISL fade zone, intensity) use them. Spot shadow lights keep the engine's radius (their cone and range do not flicker).
-		//   - Memoryless admission: no 80 % cuts for recently traced lights, keepThroughTurns and steadyRange ignored. A hard cut; with the
+		//   - Memoryless admission: no 80 % cuts for recently traced lights, (the 50l Keep Through Turns / Steady Light Range: removed in 50p). A hard cut; with the
 		//     remainder (below) the cuts are kBandShare x lower (the band [kBandShare x cut, cut) is admitted so the remainder ray covers it).
 		//   - No view dependence: no frustum test (the trace's per-8x8-tile sphere test drops off-screen sources for nothing; they keep their slot
 		//     and denoiser history through a turn), so lights in range are classified whichever way the camera faces.
@@ -397,8 +386,6 @@ namespace RayTracingPointLights
 			float radius = 0.0f;
 			std::uint32_t frame = 0;        // (46g) last frame of the smoothed intensity / radius (0 = none)
 			bool tagged = false;
-			float radiusEma = 0.0f;         // (50l) Steady Light Range: the radius smoothed like the intensity (EMA 0.1 per frame)
-			std::uint32_t taggedFrame = 0;  // (50l) Keep Light Choice Through Turns: the last frame it was traced (0 = never)
 			// (50n) Steady Light Selection: the held peaks, when the hold was last renewed and when they were last updated (Selector clock).
 			float peakRadius = 0.0f;
 			float peakIntensity = 0.0f;
