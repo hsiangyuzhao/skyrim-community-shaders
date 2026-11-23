@@ -64,6 +64,9 @@ namespace RayTracingPointCapture
 		const char* const* srvNames = nullptr;
 		const char* const* uavNames = nullptr;
 		int skipUav = 3;
+		// (50p) The constant buffers' file names (cb0_<name>.bin / cb1_<name>.bin; static strings): the RTAO capture's are its own.
+		const char* cb0Name = "RayTracingCB";
+		const char* cb1Name = "PointDenoiseCB";
 	};
 
 	class Capture
@@ -173,6 +176,8 @@ namespace RayTracingPointCapture
 			bool imagePq = false;
 			float paperWhite = 203.0f, peak = 1000.0f;
 			std::vector<std::uint8_t> cb0, cb1, traceConstants, traceSources;
+			const char* cb0Name = "RayTracingCB";  // (50p)
+			const char* cb1Name = "PointDenoiseCB";
 			json traceInfo;
 			json tags = json::array();
 			std::vector<ID3D11UnorderedAccessView*> uavs;  // AfterDispatch's (valid within the frame only)

@@ -93,6 +93,17 @@ static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Nea
 static const uint kMovingKey = 0x800000u;       // (47n) Backend kMovingInstanceKey: a scene instance that moved since last frame
 static const uint kFlagQuarterFar = 4096u;      // (47q) two scales: the far part on one pixel of each 2x2, rotating every frame
 static const uint kFlagBent = 8192u;            // (49a) RT Specular Occlusion: write the bent normal (AOBentOut, see main)
+// (50p) Capture RTAO Frames (only while a capture records this frame; never otherwise): AOBentOut holds the long ray's blocker instead of
+// the bent normal (the C++ then skips RT Specular Occlusion for the frame): rg = its distance / Params.z in 16 bits (r high byte, g low;
+// 1 = not blocked), b = kCap* bits / 255, a = 1 where the pixel was traced (0 elsewhere). Nothing else of the trace changes.
+static const uint kFlagCaptureHit = 16384u;
+static const uint kCapLongRay = 1u;    // the single long closest-hit ray ran here (farHere, its result complete)
+static const uint kCapCharacter = 2u;  // the recorded blocker is a character
+static const uint kCapFarHere = 4u;    // this pixel carries the broad (far) sample this frame (the lattice)
+static const uint kCapSegments = 8u;   // the two-segment fallback ran (past the alpha budget, or no far sample here): the distance is the
+                                       // segment's blocker (near [0, D], then far [D, L] where the near one was open)
+static const uint kCapNearBlocked = 16u;
+static const uint kCapDynamic = 32u;   // a character / moving instance blocked one of the pixel's rays
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = 4.0;          // (47h) CharacterAt: the probe reaches this far to either side of the pixel (units)
 static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
@@ -551,6 +562,8 @@ uint2 SwizzledGroup(uint2 a_group)
 	uint rays = 0u;
 	float4 result = float4(1.0, 0.0, 0.4, 1.0);  // (47n) .b: far weight 1 (x 0.4), not traced
 	float4 bentResult = float4(0.5, 0.5, 0.5, 0.0);  // (49a) kFlagBent: not traced
+	float capT = -1.0;   // (50p) kFlagCaptureHit: the recorded blocker distance (-1 = the pixel was not traced)
+	uint capBits = 0u;
 	[branch] if (depth < 0.999999 && depth > 0.0)
 	{
 		const float3 P = PositionAt(p, depth);
@@ -667,6 +680,10 @@ uint2 SwizzledGroup(uint2 a_group)
 					far = (!nearBlocked && (sceneHit || charHit)) ? 0.0 : 1.0;
 					dyn = sceneDyn || charHit;
 					traced = true;
+					// (50p) kFlagCaptureHit: the nearer of the scene / character blockers.
+					const bool charNearer = charHit && (!sceneHit || tChar < tScene);
+					capT = charNearer ? tChar : (sceneHit ? tScene : rayLength);
+					capBits = kCapLongRay | (charNearer ? kCapCharacter : 0u);
 				}
 			}
 			[branch] if (!traced)
@@ -674,12 +691,15 @@ uint2 SwizzledGroup(uint2 a_group)
 				float tNear;
 				near0 = Segment(origin0, dir, 0.0, shortLength, footprint, flags, characters, self, rays, tNear, dyn);
 				far = 1.0;
+				float tFar = rayLength;
 				[branch] if (near0 > 0.0 && shortLength < rayLength && farHere)
 				{
-					float tFar;
 					far = Segment(origin0, dir, shortLength, rayLength, footprint, flags, characters, self, rays, tFar, dyn);
 				}
+				capT = near0 < 1.0 ? tNear : (far < 1.0 ? tFar : rayLength);  // (50p) kFlagCaptureHit
+				capBits = kCapSegments;
 			}
+			capBits |= (farHere ? kCapFarHere : 0u) | (near0 < 1.0 ? kCapNearBlocked : 0u);
 			float nearSum = near0;
 			float3 bentSum = dir * near0;  // (49a) kFlagBent: open directions (the near segments, as the detail term)
 			const uint extra = min(uint(C.Extra.z), kMaxDetailRays);
@@ -697,6 +717,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			bentResult = float4(saturate(bentSum / float(extra + 1u) * 0.5 + 0.5), 1.0);
 			// .b: the far weight x 0.4, + 0.6 for a pixel with a moving occluder (kFlagDynamic; see the top).
 			const bool dynamicHere = dyn && (flags & kFlagDynamic) != 0u;
+			capBits |= dyn ? kCapDynamic : 0u;  // (50p) kFlagCaptureHit
 			result = float4(far, weight, (farHere ? near0 : 0.0) * 0.4 + (dynamicHere ? 0.6 : 0.0), nearSum / float(extra + 1u));			// (47h) RGBA8 output: the weight's distance fade gets a +-0.5 LSB triangular dither (two uniform numbers), only inside
 			// the fade (exactly 0 and 1 stay exact).
 			[branch] if ((flags & kFlagDither8) && result.g > 0.0 && result.g < 1.0)
@@ -708,7 +729,13 @@ uint2 SwizzledGroup(uint2 a_group)
 		}
 	}
 	AOOut[p] = result;
-	[branch] if (flags & kFlagBent)
+	[branch] if (flags & kFlagCaptureHit)
+	{
+		// (50p) Capture RTAO Frames: the blocker record instead of the bent normal (see kFlagCaptureHit).
+		const uint q = capT >= 0.0 ? uint(round(saturate(capT / max(C.Params.z, 1e-3)) * 65535.0)) : 65535u;
+		AOBentOut[p] = float4(float(q >> 8) / 255.0, float(q & 0xFFu) / 255.0, float(capBits) / 255.0, capT >= 0.0 ? 1.0 : 0.0);
+	}
+	else if (flags & kFlagBent)
 		AOBentOut[p] = bentResult;
 	// One atomic per wave.
 	const uint waveRays = WaveActiveSum(rays);

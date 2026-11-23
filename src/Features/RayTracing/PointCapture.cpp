@@ -544,9 +544,9 @@ namespace RayTracingPointCapture
 			}
 			j["textures"] = std::move(textures);
 			if (!a_record.cb0.empty())
-				j["cb0_file"] = writeFile("cb0_RayTracingCB.bin", a_record.cb0.data(), a_record.cb0.size());
+				j["cb0_file"] = writeFile(std::format("cb0_{}.bin", a_record.cb0Name), a_record.cb0.data(), a_record.cb0.size());
 			if (!a_record.cb1.empty())
-				j["cb1_file"] = writeFile("cb1_PointDenoiseCB.bin", a_record.cb1.data(), a_record.cb1.size());
+				j["cb1_file"] = writeFile(std::format("cb1_{}.bin", a_record.cb1Name), a_record.cb1.data(), a_record.cb1.size());
 			if (!a_record.traceConstants.empty())
 				j["trace_constants_file"] = writeFile("trace_constants.bin", a_record.traceConstants.data(), a_record.traceConstants.size());
 			if (!a_record.traceSources.empty())
@@ -678,6 +678,8 @@ namespace RayTracingPointCapture
 			record->cb0.assign(static_cast<const std::uint8_t*>(a_dispatch.cb0), static_cast<const std::uint8_t*>(a_dispatch.cb0) + a_dispatch.cb0Bytes);
 		if (a_dispatch.cb1 && a_dispatch.cb1Bytes)
 			record->cb1.assign(static_cast<const std::uint8_t*>(a_dispatch.cb1), static_cast<const std::uint8_t*>(a_dispatch.cb1) + a_dispatch.cb1Bytes);
+		record->cb0Name = a_dispatch.cb0Name ? a_dispatch.cb0Name : "cb0";  // (50p)
+		record->cb1Name = a_dispatch.cb1Name ? a_dispatch.cb1Name : "cb1";
 		record->traceConstants = traceConstants_;
 		record->traceSources = traceSources_;
 		record->traceInfo = traceInfo_.is_object() ? traceInfo_ : json::object();

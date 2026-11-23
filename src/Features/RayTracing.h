@@ -1448,6 +1448,23 @@ private:
 	void CaptureSigmaDispatch(const nrd::CommonSettings& a_common, const nrd::SigmaSettings& a_sigma);
 	std::uint64_t SunCaptureBytesPerFrame() const;
 	void DrawSunCapture();
+	// (50p) Ray Tracing > Ambient Occlusion > Diagnostics: Capture RTAO Frames (the same capture class, folder prefix "ao"). Not saved; nothing
+	// runs while idle. Per frame: the raw trace (and, capture-only, the long ray's blocker in the bent-normal texture: TraceAOCS
+	// kFlagCaptureHit; RT Specular Occlusion pauses for those frames), its inputs, every filter stage's output, the other filter path's output
+	// on the same input (capture-only textures below), the settings and the camera.
+	mutable RayTracingPointCapture::Capture aoCapture{ "ao", "RTAO", "the RTAO filter" };
+	int aoCaptureFrames = 300;
+	float aoCaptureDuration = 2.0f;
+	float aoCaptureDelay = 1.0f;
+	std::string aoCaptureError;
+	bool aoCapHitThisFrame = false;   // this frame's trace wrote the blocker record (PrepareAO)
+	std::uint32_t aoCapTraceFlags = 0;  // this frame's TraceAOCS flags (Params.y)
+	DenoiseTexture aoCapAltFiltered, aoCapLoW, aoCapLoWBlur, aoCapFullTemp;  // the other filter path, only during a capture
+	std::uint64_t aoCapBytes = 0;
+	bool EnsureAOCaptureTextures(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleaseAOCaptureTextures();
+	std::uint64_t AOCaptureBytesPerFrame() const;
+	void DrawAOCapture();
 	std::array<std::uint8_t, sizeof(CombineCB)> lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0; bytes: no alignment padding here)
 	/// combineCB->Update with the copy kept for the capture.
 	void UpdateCombineCB(const CombineCB& a_cb);

@@ -381,6 +381,7 @@ namespace
 	constexpr std::uint32_t kAOTraceDynamicFlag = 2048u;     // (47n) TraceAOCS: mark pixels whose rays hit characters / moving objects (.b + 0.6)
 	constexpr std::uint32_t kAOTraceQuarterFar = 4096u;      // (47q) TraceAOCS: the broad ray on one pixel of each 2x2, rotating
 	constexpr std::uint32_t kAOTraceBent = 8192u;            // (49a) TraceAOCS: RT Specular Occlusion (the bent normal, u2)
+	constexpr std::uint32_t kAOTraceCaptureHit = 16384u;     // (50p) TraceAOCS: Capture RTAO Frames: u2 holds the long ray's blocker record instead
 	constexpr std::uint32_t kAOFlagNormalDebug = 128u;       // (47k) RTAOCompositeCS: t5 holds this frame's Smooth Normals debug view
 	// (47l) RTAO: Temporal v2. (TraceAOCS 2048 = the removed Blue-Noise Rays: never set since 47m.)
 	constexpr std::uint32_t kAOFlagTemporalV2 = 256u;        // RTAOCommon.hlsli: Temporal v2 (RTAOTemporalCS RTAO_TEMPORAL_V2, the filters' world sigma)
@@ -7217,7 +7218,7 @@ void RayTracing::DrawSunCapture()
 	const std::uint64_t perFrame = SunCaptureBytesPerFrame();
 	const double totalGb = static_cast<double>(perFrame) * sunCaptureFrames / 1e9;
 	if (!busy) {
-		ImGui::BeginDisabled(!sigmaOn || pointCapture.Busy());
+		ImGui::BeginDisabled(!sigmaOn || pointCapture.Busy() || aoCapture.Busy());  // (50p) + the RTAO capture
 		if (ImGui::Button("Capture Sun Shadow (SIGMA) Frames")) {
 			json header;
 			header["what"] = "Sun shadow NRD SIGMA capture (50i)";
@@ -7279,7 +7280,10 @@ void RayTracing::DrawPointCapture()
 	const std::uint32_t expectedFrames = RayTracingPointCapture::Capture::ExpectedFrames(static_cast<std::uint32_t>(pointCaptureFrames), pointCaptureDuration);  // (50k)
 	const double totalGb = static_cast<double>(perFrame) * expectedFrames / 1e9;
 	if (!busy) {
-		if (ImGui::Button("Capture Shadow Pipeline Frames")) {
+		ImGui::BeginDisabled(sunCapture.Busy() || aoCapture.Busy());  // (50p) one capture at a time
+		const bool pressed = ImGui::Button("Capture Shadow Pipeline Frames");
+		ImGui::EndDisabled();
+		if (pressed) {
 			json header;
 			header["what"] = "Point Light Shadows pipeline capture (50h)";
 			header["duration_s"] = pointCaptureDuration;  // (50k) frames until this much game time is covered (frame_time_ms_engine per record)
@@ -7312,6 +7316,99 @@ void RayTracing::DrawPointCapture()
 	const std::string line = pointCapture.StatusLine();
 	if (!pointCaptureError.empty() && !busy)
 		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Not started: %s", pointCaptureError.c_str());
+	else if (!line.empty())
+		ImGui::TextWrapped("%s", line.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------
+// (50p) Capture RTAO Frames (Ambient Occlusion > Diagnostics): the RTAO pipeline's real data for offline inspection (tools\aocap)
+// ---------------------------------------------------------------------------------------------
+
+std::uint64_t RayTracing::AOCaptureBytesPerFrame() const
+{
+	// Per pixel of the render size: AORaw 8 (RGBA16F; 4 when RGBA8), AOHit 4, DepthMask 4, NormalRoughness 4, Motion 4, AONormals 4; outputs
+	// ResolveOut 4, FilteredBroad 2, FilteredBroadOtherPath 2, TemporalOut 2, HistoryLength 2, DetailOut 2, FinalAO 2. Plus the final PNG
+	// (~1.5 bytes per output pixel) and the small files.
+	std::uint64_t w = aoWidth, h = aoHeight;
+	if (w == 0 || h == 0) {
+		w = pending.width;
+		h = pending.height;
+	}
+	if (w == 0 || h == 0) {
+		w = static_cast<std::uint64_t>(globals::state->screenSize.x);
+		h = static_cast<std::uint64_t>(globals::state->screenSize.y);
+	}
+	const std::uint64_t perPixel = (backend.AOIs8Bit() ? 4 : 8) + 4 * 5 + 4 + 2 * 6;
+	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
+	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
+}
+
+void RayTracing::DrawAOCapture()
+{
+	// Capture RTAO Frames: consecutive frames of the RTAO pipeline (the raw rays and the long ray's blocker, the inputs, every filter stage, the
+	// other filter path on the same rays, the settings and camera, the presented frame). One capture at a time (the point / sun ones too).
+	using CS = RayTracingPointCapture::Capture::State;
+	const CS state = aoCapture.GetState();
+	const bool busy = aoCapture.Busy();
+	const bool otherBusy = pointCapture.Busy() || sunCapture.Busy();
+	ImGui::BeginDisabled(busy);
+	ImGui::SliderFloat("RTAO Capture Duration", &aoCaptureDuration, 0.5f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Game time to record: consecutive frames are captured until their frame times add up to this.");
+		ImGui::Text("  RTAO Capture Frame Cap stops it earlier if needed.");
+	}
+	ImGui::SliderInt("RTAO Capture Frame Cap", &aoCaptureFrames, 4, static_cast<int>(RayTracingPointCapture::Capture::kMaxFrames), "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat("RTAO Capture Start Delay", &aoCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+	const std::uint64_t perFrame = AOCaptureBytesPerFrame();
+	const std::uint32_t expectedFrames = RayTracingPointCapture::Capture::ExpectedFrames(static_cast<std::uint32_t>(aoCaptureFrames), aoCaptureDuration);
+	const double totalGb = static_cast<double>(perFrame) * expectedFrames / 1e9;
+	const bool aoRunning = AOOn() && settings.Enabled;
+	if (!busy) {
+		ImGui::BeginDisabled(otherBusy || !aoRunning);
+		if (ImGui::Button("Capture RTAO Frames")) {
+			json header;
+			header["what"] = "RTAO pipeline capture (50p)";
+			header["duration_s"] = aoCaptureDuration;
+			header["frame_cap"] = aoCaptureFrames;
+			header["ray_tracing"] = DescribeJson();
+			header["render_size"] = { aoWidth, aoHeight };
+			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+			header["interior"] = Util::IsInterior();
+			header["format_note"] =
+				"frameNNN/frame.json lists every texture: file, register (tN = input copied before the RTAO filter passes, uN = output copied after "
+				"the composite, x0 = AONormals), DXGI format, width x height (render size; the quarter textures are not recorded), rows tightly "
+				"packed, top row first. cb0_AOCompositeCB.bin = the filter / composite constants (RayTracing.h AOCompositeCB), cb1_AOTraceConstants.bin "
+				"= the trace's root constants (Backend.h AOTraceConstants). A record with denoised = false is a frame without the RTAO filter "
+				"(frame_end says why). tools\\aocap reads it.";
+			aoCaptureError.clear();
+			if (!aoCapture.Start(static_cast<std::uint32_t>(aoCaptureFrames), aoCaptureDelay, perFrame, std::move(header), aoCaptureError, aoCaptureDuration))
+				logger::warn("[RayTracing] RTAO capture not started: {}", aoCaptureError);
+		}
+		ImGui::EndDisabled();
+	} else if (state == CS::Armed || state == CS::Capturing) {
+		if (ImGui::Button("Stop RTAO Capture"))
+			aoCapture.Stop("stopped from the menu");
+	} else {
+		ImGui::TextDisabled("Writing the files...");
+	}
+	ImGui::SameLine();
+	ImGui::TextDisabled("about %.0f MB per frame, ~%u frames at the current frame rate, %.1f GB in total", static_cast<double>(perFrame) / 1e6, expectedFrames, totalGb);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Records the ray-traced AO of the next frames for diagnosis (the AO itself does not change):");
+		ImGui::Text("  the rays' raw result and where the long ray hit something, which pixels traced the long ray, the depth and normals,");
+		ImGui::Text("  every blur / history stage, the other blur (quarter or full resolution) on the same rays, and the finished frame.");
+		ImGui::Text("Stand still in front of the flickering spot, press it, close this menu and wait (about 2 s). RT Specular Occlusion");
+		ImGui::Text("  pauses during the capture (its data texture is borrowed); the game stutters while it captures and writes (expected).");
+		ImGui::Text("Files: Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\ao-<date-time>. Needs twice the size shown free.");
+	}
+	const std::string line = aoCapture.StatusLine();
+	if (!busy && otherBusy)
+		ImGui::TextDisabled("Another capture (point lights or sun) is running.");
+	else if (!busy && !aoRunning)
+		ImGui::TextDisabled("Available while RT ambient occlusion runs.");
+	if (!aoCaptureError.empty() && !busy)
+		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Not started: %s", aoCaptureError.c_str());
 	else if (!line.empty())
 		ImGui::TextWrapped("%s", line.c_str());
 }
@@ -8010,6 +8107,8 @@ bool RayTracing::EnsureAOFilter(std::uint32_t a_width, std::uint32_t a_height)
 
 bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_traceRect[4], bool a_interior)
 {
+	aoCapHitThisFrame = false;  // (50p)
+	aoCapTraceFlags = 0;
 	if (!AOOn() || !backend.AOAvailable())
 		return false;
 	if (a_interior && !AOInteriorsOn())  // (46h)
@@ -8076,11 +8175,23 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 			specOccFault = "could not create its shared bent-normal texture";
 			logger::warn("[RayTracing] RT Specular Occlusion: {}", specOccFault);
 		}
-	} else if (backend.AOBentSRV()) {
+	} else if (backend.AOBentSRV() && !aoCapture.Wants()) {  // (50p) kept while a capture uses it
 		backend.ReleaseAOBentTexture();
+	}
+	// (50p) Capture RTAO Frames: the bent-normal texture carries the long ray's blocker record this frame (TraceAOCS kFlagCaptureHit; the
+	// D3D12 root signature is unchanged). RT Specular Occlusion pauses for the captured frames (its blur is skipped, the composite keeps the
+	// scalar specular AO); without a capture nothing changes. Made for the capture when RT Specular Occlusion is off (released after it).
+	if (aoCapture.Wants()) [[unlikely]] {
+		if (backend.EnsureAOBentTexture(width, height)) {
+			aoCapHitThisFrame = true;
+			specOccTracedThisFrame = false;
+		}
 	}
 	if (specOccTracedThisFrame)
 		flags |= kAOTraceBent;
+	if (aoCapHitThisFrame)
+		flags |= kAOTraceCaptureHit;
+	aoCapTraceFlags = flags;
 	shape.broadRate = tier.broadRate;                                // (50m) RTAOResolveCS: which pixels carry this frame's far sample
 	shape.traceFrame = static_cast<std::uint32_t>(frameIndex % 1024);
 	aoShapeThisFrame = shape;
@@ -8691,6 +8802,7 @@ void RayTracing::DrawReflectionDebug()
 void RayTracing::DrawAmbientOcclusion()
 {
 	// (46t) A render hook: nothing may escape it. On an exception only RTAO goes off (SSGI's own AO is used).
+	const bool composited = aoThisFrame;  // (50p) the capture's frame state: whether this frame had an RTAO trace to filter
 	try {
 		DrawAmbientOcclusionImpl();
 	} catch (const std::exception& e) {
@@ -8698,6 +8810,63 @@ void RayTracing::DrawAmbientOcclusion()
 	} catch (...) {
 		SwitchOffAO("its filter failed (unknown error)");
 	}
+	if (aoCapture.Busy()) [[unlikely]] {
+		// (50p) Capture RTAO Frames: this frame's end (a frame without the filter is recorded with the reason), the read-backs. Only members
+		// are touched after Tick (it may finish the session; the final-image tap is the class's own concern).
+		const std::uint32_t frame = globals::state->frameCount;
+		json state;
+		state["rtao_trace_this_frame"] = composited;
+		state["rtao_on"] = AOOn();
+		state["rtao_off_reason"] = aoOffReason;
+		state["ssgi_ran"] = globals::features::screenSpaceGI.loaded && globals::features::screenSpaceGI.ranThisFrame;
+		state["status"] = static_cast<int>(status);
+		aoCapture.FrameEnd(frame, std::move(state));
+		aoCapture.Tick(frame);
+		if (!aoCapture.Busy())
+			ReleaseAOCaptureTextures();
+	}
+}
+
+bool RayTracing::EnsureAOCaptureTextures(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (50p) The other filter path's textures, only during a capture (released when it ends): the full-resolution path's temp, or the quarter
+	// chain's two half-size textures (it borrows aoLoDepth / aoLoNormal, unused by the full-resolution path), and the output.
+	D3D11_TEXTURE2D_DESC desc{};
+	if (aoCapAltFiltered.texture) {
+		aoCapAltFiltered.texture->GetDesc(&desc);
+		if (desc.Width == a_width && desc.Height == a_height)
+			return true;
+	}
+	ReleaseAOCaptureTextures();
+	const std::uint32_t lw = (a_width + 1) / 2, lh = (a_height + 1) / 2;
+	std::uint64_t bytes = 0;
+	auto create = [&](DenoiseTexture& o_texture, std::uint32_t a_w, std::uint32_t a_h, DXGI_FORMAT a_format, std::uint32_t a_bytesPerPixel, const char* a_name) {
+		if (!CreateDenoiseTexture(this, o_texture.texture, o_texture.srv, o_texture.uav, a_w, a_h, a_format, a_name))
+			return false;
+		bytes += static_cast<std::uint64_t>(a_w) * a_h * a_bytesPerPixel;
+		return true;
+	};
+	const bool ok = create(aoCapAltFiltered, a_width, a_height, DXGI_FORMAT_R16_UNORM, 2, "RayTracing RTAO Capture Other Path") &&
+	                create(aoCapFullTemp, a_width, a_height, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture FullTemp") &&
+	                create(aoCapLoW, lw, lh, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture LoW") &&
+	                create(aoCapLoWBlur, lw, lh, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture LoWBlur");
+	aoCapBytes = bytes;
+	d3d11Bytes += bytes;
+	if (!ok) {
+		ReleaseAOCaptureTextures();
+		logger::warn("[RayTracing] RTAO capture: could not create the other filter path's textures (recorded without it)");
+	}
+	return ok;
+}
+
+void RayTracing::ReleaseAOCaptureTextures()
+{
+	if (!aoCapAltFiltered.texture && !aoCapFullTemp.texture && !aoCapLoW.texture && !aoCapLoWBlur.texture && aoCapBytes == 0)
+		return;
+	for (auto* t : { &aoCapAltFiltered, &aoCapFullTemp, &aoCapLoW, &aoCapLoWBlur })
+		*t = {};
+	d3d11Bytes -= std::min(d3d11Bytes, aoCapBytes);
+	aoCapBytes = 0;
 }
 
 void RayTracing::DrawAmbientOcclusionImpl()
@@ -8957,6 +9126,113 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	aoPrevCamera.camera[2] = cameraPos.z;
 	std::copy_n(forward, 3, aoPrevCamera.forward);
 
+	// (50p) Capture RTAO Frames: this frame's inputs now (copied before any pass), every stage's output after the composite (AfterDispatch),
+	// the other filter path on the same input (capture-only textures), the settings and the camera. Nothing of it without a capture.
+	const bool capture = aoCapture.Wants();
+	const bool captureAlt = capture && EnsureAOCaptureTextures(width, height);
+	if (capture) [[unlikely]] {
+		static constexpr const char* kSrvNames[5] = { "AORaw", "AOHit", "DepthMask", "NormalRoughness", "Motion" };
+		static constexpr const char* kUavNames[7] = { "ResolveOut", "FilteredBroad", "FilteredBroadOtherPath", "TemporalOut", "HistoryLength", "DetailOut",
+			"FinalAO" };
+		ID3D11ShaderResourceView* srvs[5] = { backend.AORawSRV(), aoCapHitThisFrame ? backend.AOBentSRV() : nullptr, backend.DepthMaskSRV(), normal.SRV,
+			motion.SRV };
+		// The write targets of this frame (the ping-pong indices before the passes flip them). Temporal (47k / v2) is always on: aoHistory[write].
+		ID3D11UnorderedAccessView* uavs[7] = { resolve ? aoCbHistory[aoCbIndex ^ 1u].uav.get() : nullptr, aoFiltered.uav.get(),
+			captureAlt ? aoCapAltFiltered.uav.get() : nullptr, aoHistory[write].uav.get(), v2 ? aoV2Length[aoV2Index ^ 1u].uav.get() : nullptr,
+			detail ? aoDetailHistory[detailWrite].uav.get() : nullptr, aoOut.uav.get() };
+		RayTracingPointCapture::Dispatch d;
+		d.shaderFile = "TraceAOCS (D3D12) + RTAOResolveCS / RTAOFilterCS / RTAOTemporalCS / RTAOCompositeCS";
+		d.defines = fullRes ? "RTAO_FULL" : "RTAO_DOWN,RTAO_BLUR,RTAO_UP";
+		d.width = width;
+		d.height = height;
+		d.cb0 = &cb;
+		d.cb0Bytes = sizeof(cb);
+		d.cb0Name = "AOCompositeCB";
+		d.cb1 = &aoInput.constants;
+		d.cb1Bytes = sizeof(aoInput.constants);
+		d.cb1Name = "AOTraceConstants";
+		d.srvs = srvs;
+		d.srvCount = 5;
+		d.uavs = uavs;
+		d.uavCount = 7;
+		d.srvNames = kSrvNames;
+		d.uavNames = kUavNames;
+		d.skipUav = -1;
+		json& m = d.meta;
+		m["frame_index"] = frameIndex;
+		m["frame_count"] = frameNow;
+		m["frame_time_ms_engine"] = RE::GetSecondsSinceLastFrame() * 1000.0f;
+		m["trace_frame"] = shape.traceFrame;  // TraceAOCS Params.x (frameIndex % 1024): the lattice and the noise
+		m["broad_rate"] = shape.broadRate;     // 0 every pixel, 1 half, 2 one in four
+		m["lattice_rule"] =
+			"broad (far) sample at pixel (x, y): rate 0 always; rate 1 ((x + y + trace_frame) & 1) == 0; rate 2 quad == [0, 3, 1, 2][trace_frame & 3] "
+			"with quad = (x & 1) | ((y & 1) << 1) (TraceAOCS main farHere). AOHit .b bit 4 (kCapFarHere) records it per pixel.";
+		m["trace_flags"] = aoCapTraceFlags;
+		m["trace_flags_hex"] = std::format("0x{:08X}", aoCapTraceFlags);
+		m["hit_record_this_frame"] = aoCapHitThisFrame;
+		m["filter_path"] = fullRes ? "full" : "quarter";
+		m["other_path_recorded"] = captureAlt;
+		m["other_path"] = fullRes ? "quarter" : "full";
+		m["resolve_ran"] = resolve;
+		m["resolve_history_valid"] = resolve && (static_cast<std::uint32_t>(cb.Detail[3]) & 4u) != 0u;
+		m["temporal_v2"] = v2;
+		m["v2_geometry_valid"] = geometryValid;
+		m["history_valid"] = historyValid;
+		m["detail"] = detail;
+		m["detail_history_valid"] = detailHistoryValid;
+		m["tile_skip"] = tileSkip;
+		m["composite_flags"] = cb.Size[2];
+		m["composite_flags_hex"] = std::format("0x{:08X}", cb.Size[2]);
+		m["internal_resolution"] = { width, height };
+		m["output_resolution"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+		m["interior"] = Util::IsInterior();
+		m["spec_occ_paused"] = aoCapHitThisFrame && settings.AOSpecOcc;
+		{
+			const auto jitter = globals::features::upscaling.jitter;
+			m["jitter"] = { jitter.x, jitter.y };  // Upscaling's this frame (pixels, as NRD gets it)
+		}
+		{
+			json cam;
+			float mat[16];
+			cam["position_world"] = { cameraPos.x, cameraPos.y, cameraPos.z };
+			cam["forward"] = { forward[0], forward[1], forward[2] };
+			std::memcpy(mat, &fbAO.GetCameraView(0), sizeof(mat));
+			cam["view"] = Matrix16(mat);
+			std::memcpy(mat, &fbAO.GetCameraProj(0), sizeof(mat));
+			cam["proj"] = Matrix16(mat);
+			std::memcpy(mat, &fbAO.GetCameraViewProj(0), sizeof(mat));
+			cam["view_proj"] = Matrix16(mat);
+			std::memcpy(mat, &fbAO.GetCameraViewProjUnjittered(0), sizeof(mat));
+			cam["view_proj_unjittered"] = Matrix16(mat);
+			cam["inv_view_proj"] = Matrix16(cb.InvViewProj);
+			cam["prev_view_proj"] = Matrix16(cb.PrevViewProj);  // last frame's (jittered, relative to its own camera); this frame's when none
+			cam["prev_usable"] = prevCameraUsable;
+			cam["camera_delta"] = { cb.CameraDelta[0], cb.CameraDelta[1], cb.CameraDelta[2] };
+			m["camera"] = std::move(cam);
+		}
+		const auto& tc = aoInput.constants;
+		m["trace_constants"] = { { "params", { tc.params[0], tc.params[1], tc.params[2], tc.params[3] } }, { "fade", { tc.fade[0], tc.fade[1], tc.fade[2], tc.fade[3] } },
+			{ "extra", { tc.extra[0], tc.extra[1], tc.extra[2], tc.extra[3] } }, { "rect", { tc.rect[0], tc.rect[1], tc.rect[2], tc.rect[3] } },
+			{ "render_size", { tc.renderSize[0], tc.renderSize[1] } } };
+		m["settings"] = { { "AOQuality", settings.AOQuality }, { "AOBroadRate", aoTier.broadRate }, { "AODetailRays", aoTier.detailRays },
+			{ "AODistance", aoTier.distance }, { "AOTemporalV2", aoTier.temporalV2 }, { "AOSmoothNormals", aoTier.smoothNormals },
+			{ "AOFullResFilter", aoTier.fullResFilter }, { "AOCheckerboardResolve", settings.AOCheckerboardResolve }, { "AORayLength", settings.AORayLength },
+			{ "AODetailLength", settings.AODetailLength }, { "AOStrength", settings.AOStrength }, { "AODetailStrength", settings.AODetailStrength },
+			{ "AOAlphaBudget", settings.AOAlphaBudget }, { "AOSpecOcc", settings.AOSpecOcc }, { "AOMode", settings.AOMode }, { "AOModeInterior", settings.AOModeInterior },
+			{ "ao_mode_this_frame", aoModeThisFrame }, { "debug_view", static_cast<int>(aoDebugView) } };
+		m["note"] =
+			"AORaw (TraceAOCS u0): r far sample (1 open, 0 blocked; 1 not traced), g RT weight, b 0.4 x far weight (near segment open) + 0.6 if a moving "
+			"occluder (RTAOCommon RawFarWeight / RawDynamic), a near visibility (open share of the detail rays). AOHit (capture only, RGBA8): rg = blocker "
+			"distance / ray length in 16 bits (r high byte), 65535 = not blocked; b = bits (1 long ray ran, 2 character, 4 far sample here, 8 segment "
+			"fallback, 16 near blocked, 32 dynamic) / 255; a = 1 traced. DepthMask: |value| = depth after the prepass (the trace's input). AONormals (x0, "
+			"R32): packed octahedral smooth normal (TraceAOCS t5). Outputs (after the composite): ResolveOut (50m), FilteredBroad (the path that ran), "
+			"FilteredBroadOtherPath (the other path on the same input; capture only), TemporalOut (v2 / 47k history = the broad term mixed in), "
+			"HistoryLength (v2), DetailOut, FinalAO (what the lighting reads).";
+		aoCapture.BeforeDispatch(frameNow, d);
+		if (backend.HasAONormalTexture() && backend.AONormalUAV())
+			aoCapture.CopyExtra(backend.AONormalUAV(), true, "AONormals", "x0");
+	}
+
 	ID3D11ShaderResourceView* nullSrvs[6]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
 	auto clear = [&]() {
@@ -9022,6 +9298,30 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		dispatch(blurV, { nullptr, nullptr, nullptr, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoWBlur.srv.get() }, { aoLoW.uav.get() }, loX, loY);
 		dispatch(up, { farInput, depth.depthSRV, normal.SRV, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoW.srv.get() }, { aoFiltered.uav.get() },
 			groupsX, groupsY);
+	}
+	if (captureAlt) [[unlikely]] {
+		// (50p) Capture RTAO Frames: the other filter path on the same far input, into capture-only textures (nothing below reads them). The
+		// quarter chain borrows aoLoDepth / aoLoNormal, which the full-resolution path that ran does not use.
+		if (fullRes) {
+			auto* altDown = GetShaderDefined(aoFDownCS, kFilter, "RTAOFilterCS (down)", "RTAO_DOWN");
+			auto* altBlurH = GetShaderDefined(aoFBlurHCS, kFilter, "RTAOFilterCS (blur)", "RTAO_BLUR");
+			auto* altBlurV = GetShaderDefined(aoFBlurVCS, kFilter, "RTAOFilterCS (blur, vertical)", "RTAO_BLUR,RTAO_VERTICAL");
+			auto* altUp = GetShaderDefined(aoFUpCS, kFilter, "RTAOFilterCS (up)", "RTAO_UP");
+			if (altDown && altBlurH && altBlurV && altUp) {
+				dispatch(altDown, { farInput, depth.depthSRV, normal.SRV }, { aoCapLoW.uav.get(), aoLoDepth.uav.get(), aoLoNormal.uav.get() }, loX, loY);
+				dispatch(altBlurH, { nullptr, nullptr, nullptr, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoCapLoW.srv.get() }, { aoCapLoWBlur.uav.get() }, loX, loY);
+				dispatch(altBlurV, { nullptr, nullptr, nullptr, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoCapLoWBlur.srv.get() }, { aoCapLoW.uav.get() }, loX, loY);
+				dispatch(altUp, { farInput, depth.depthSRV, normal.SRV, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoCapLoW.srv.get() }, { aoCapAltFiltered.uav.get() },
+					groupsX, groupsY);
+			}
+		} else {
+			auto* altH = GetShaderDefined(aoFFullHCS, kFilter, "RTAOFilterCS (full, horizontal)", "RTAO_FULL");
+			auto* altV = GetShaderDefined(aoFFullVCS, kFilter, "RTAOFilterCS (full, vertical)", "RTAO_FULL,RTAO_VERTICAL");
+			if (altH && altV) {
+				dispatch(altH, { farInput, depth.depthSRV, normal.SRV }, { aoCapFullTemp.uav.get() }, groupsX, groupsY);
+				dispatch(altV, { nullptr, depth.depthSRV, normal.SRV, nullptr, nullptr, aoCapFullTemp.srv.get() }, { aoCapAltFiltered.uav.get() }, groupsX, groupsY);
+			}
+		}
 	}
 	// 3. Optional: the clamped history (after the spatial filter; the history is held inside this frame's filtered
 	//    3x3 range plus a small slack). Temporal off: the filtered result is used as it is.
@@ -9106,6 +9406,8 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	dispatch(composite, { blended->srv.get(), backend.AORawSRV(), ssgi.GetOwnAoSRV(), contact, detailBlended ? detailBlended->srv.get() : nullptr,
 							normalDebug ? aoNormalDebug.srv.get() : nullptr },
 		{ aoOut.uav.get(), debugOverlay ? debugColorUAV.get() : nullptr }, groupsX, groupsY);
+	if (capture) [[unlikely]]
+		aoCapture.AfterDispatch();  // (50p) every stage's output of this frame
 	if (tileSkip) {
 		ID3D11ShaderResourceView* nullTile = nullptr;
 		context->CSSetShaderResources(10, 1, &nullTile);
@@ -11489,6 +11791,9 @@ void RayTracing::DrawAOPage()
 			} else {
 				ImGui::TextDisabled("Not tracing ambient occlusion right now.");
 			}
+			// (50p) Capture RTAO Frames.
+			ImGui::Spacing();
+			DrawAOCapture();
 			ImGui::TreePop();
 		}
 		ImGui::TreePop();
