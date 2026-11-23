@@ -2101,6 +2101,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// Non-RT Casters are permanent (their keys are ignored and dropped on the next save); Keep Screen-Space Contact Shadows is gone.
 		settings.AOSmoothNormals = read("AOSmoothNormals", defaults.AOSmoothNormals);  // (47j)
 		settings.AOTemporalV2 = read("AOTemporalV2", defaults.AOTemporalV2);  // (47l)
+		settings.AOCheckerboardResolve = read("AOCheckerboardResolve", defaults.AOCheckerboardResolve);  // (50m)
 		settings.FoliageSway = read("FoliageSway", defaults.FoliageSway);  // (47l)
 		// (47n)
 		settings.SunShadows = read("SunShadows", defaults.SunShadows);
@@ -2363,6 +2364,7 @@ void RayTracing::SaveSettings(json& o_json)
 	}
 	o_json["AOSmoothNormals"] = settings.AOSmoothNormals;  // (47j)
 	o_json["AOTemporalV2"] = settings.AOTemporalV2;  // (47l)
+	o_json["AOCheckerboardResolve"] = settings.AOCheckerboardResolve;  // (50m)
 	o_json["FoliageSway"] = settings.FoliageSway;  // (47l)
 	o_json["SunShadows"] = settings.SunShadows;  // (47n)
 	o_json["PointQuality"] = settings.PointQuality;
@@ -2663,6 +2665,8 @@ void RayTracing::PrecompileShaders()
 		GetShaderDefined(aoTileDistVCS, kFilter, "RTAOFilterCS (tile distance, vertical)", "RTAO_TILE_DIST,RTAO_VERTICAL");
 		if (settings.AOTemporal && aoTier.temporalV2)
 			GetShaderDefined(aoTemporalV2WideCS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (v2, 16x16)", "RTAO_TEMPORAL_V2,RTAO_WIDE");
+		if (settings.AOCheckerboardResolve && aoTier.broadRate > 0)  // (50m)
+			GetShader(aoResolveCS, L"Data\\Shaders\\RayTracing\\RTAOResolveCS.hlsl", "RTAOResolveCS");
 	}
 }
 
@@ -7472,6 +7476,7 @@ void RayTracing::ReleaseAOFilter()
 	aoD3D11Bytes = 0;
 	ReleaseAOExtras();  // (46t)
 	ReleaseAOTemporalV2();  // (47l)
+	ReleaseAOCheckerboard();  // (50m)
 	ReleaseAOTiles();  // (47r)
 	ReleaseSpecOcc();  // (49a)
 	if (aoPrevDepth) {  // (47u)
@@ -7481,6 +7486,62 @@ void RayTracing::ReleaseAOFilter()
 	}
 	aoPrevDepthFrame = UINT32_MAX;
 	aoNormalDeferred.active = false;
+}
+
+void RayTracing::ReleaseAOCheckerboard()
+{
+	// (50m)
+	for (auto* t : { &aoCbHistory[0], &aoCbHistory[1], &aoCbGeometry[0], &aoCbGeometry[1] })
+		*t = {};
+	aoCbWidth = aoCbHeight = 0;
+	aoCbValid = false;
+	d3d11Bytes -= std::min(d3d11Bytes, aoCbBytes);
+	aoCbBytes = 0;
+}
+
+bool RayTracing::EnsureAOCheckerboard(bool a_ownGeometry)
+{
+	// (50m) Broad Term: Temporal Checkerboard Reconstruction. Optional: failing its textures this session keeps the 50l fill (aoCbFault).
+	if (!aoCbFault.empty())
+		return false;
+	const std::uint32_t width = aoWidth, height = aoHeight;
+	if (!width || !height)
+		return false;
+	if (aoCbWidth != width || aoCbHeight != height)
+		ReleaseAOCheckerboard();
+	auto create = [&](DenoiseTexture& o_texture, DXGI_FORMAT a_format, std::uint32_t a_bytesPerPixel, const char* a_name) {
+		DenoiseTexture t;
+		if (!CreateDenoiseTexture(this, t.texture, t.srv, t.uav, width, height, a_format, a_name))
+			return false;
+		o_texture = std::move(t);
+		const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * a_bytesPerPixel;
+		aoCbBytes += bytes;
+		d3d11Bytes += bytes;
+		return true;
+	};
+	bool ok = true;
+	for (auto& t : aoCbHistory)
+		ok = ok && (t.texture || create(t, DXGI_FORMAT_R8G8B8A8_UNORM, 4, "RayTracing RTAO Checkerboard History"));
+	if (a_ownGeometry) {
+		for (auto& t : aoCbGeometry)
+			ok = ok && (t.texture || create(t, DXGI_FORMAT_R32_UINT, 4, "RayTracing RTAO Checkerboard Geometry"));
+	} else if (aoCbGeometry[0].texture || aoCbGeometry[1].texture) {
+		// Temporal v2 provides the geometry: its own pair goes.
+		const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4 * ((aoCbGeometry[0].texture ? 1 : 0) + (aoCbGeometry[1].texture ? 1 : 0));
+		aoCbGeometry[0] = {};
+		aoCbGeometry[1] = {};
+		aoCbBytes -= std::min(aoCbBytes, bytes);
+		d3d11Bytes -= std::min(d3d11Bytes, bytes);
+	}
+	if (!ok) {
+		ReleaseAOCheckerboard();
+		aoCbFault = "could not create its textures (the neighbour fill of 50l is used)";
+		logger::warn("[RayTracing] RTAO: Broad Term: Temporal Checkerboard Reconstruction: {}", aoCbFault);
+		return false;
+	}
+	aoCbWidth = width;
+	aoCbHeight = height;
+	return true;
 }
 
 void RayTracing::ReleaseAOTemporalV2()
@@ -7812,6 +7873,8 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	}
 	if (specOccTracedThisFrame)
 		flags |= kAOTraceBent;
+	shape.broadRate = tier.broadRate;                                // (50m) RTAOResolveCS: which pixels carry this frame's far sample
+	shape.traceFrame = static_cast<std::uint32_t>(frameIndex % 1024);
 	aoShapeThisFrame = shape;
 	c.params[0] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[1], &flags, sizeof(float));
@@ -8647,6 +8710,36 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	cb.Clamp[0] = kAOClampK;
 	cb.Clamp[1] = kAOClampMinDetail;
 	cb.Clamp[2] = kAOClampMinLarge;
+	// (50m) Broad Term: Temporal Checkerboard Reconstruction (RTAOResolveCS), only with a partial broad rate this frame. Its history is
+	// last frame's output when that frame ran it at this size and rate, the trace's frame value advanced by one (the lattice sequence),
+	// the camera is continuous (no cut) and the geometry it validates against is last frame's (Temporal v2's, or its own without v2).
+	// Off (or failed): no pass, no textures, the filters read the raw trace (50l).
+	ID3D11ComputeShader* resolveCS = nullptr;
+	bool resolve = false;
+	if (settings.AOCheckerboardResolve && shape.broadRate > 0 && aoCbFault.empty()) {
+		resolveCS = GetShader(aoResolveCS, L"Data\\Shaders\\RayTracing\\RTAOResolveCS.hlsl", "RTAOResolveCS");
+		if (!resolveCS) {
+			aoCbFault = "its shader did not compile (the neighbour fill of 50l is used)";
+			logger::warn("[RayTracing] RTAO: Broad Term: Temporal Checkerboard Reconstruction: {}", aoCbFault);
+		} else {
+			resolve = EnsureAOCheckerboard(!v2);
+		}
+	}
+	if (!resolve && (aoCbHistory[0].texture || aoCbHistory[1].texture))
+		ReleaseAOCheckerboard();
+	if (resolve) {
+		bool cut = false;
+		if (prevCameraUsable) {
+			const double dx = cameraPos.x - aoPrevCamera.camera[0], dy = cameraPos.y - aoPrevCamera.camera[1], dz = cameraPos.z - aoPrevCamera.camera[2];
+			const float turn = forward[0] * aoPrevCamera.forward[0] + forward[1] * aoPrevCamera.forward[1] + forward[2] * aoPrevCamera.forward[2];
+			cut = dx * dx + dy * dy + dz * dz > static_cast<double>(kAOCutDistance) * kAOCutDistance || turn < kAOCutCos;
+		}
+		const bool geometryOk = v2 ? geometryValid : aoCbLastOwnGeometry;
+		const bool resolveHistory = aoCbValid && aoCbFrame + 1 == frameNow && aoCbRate == shape.broadRate && shape.traceFrame == (aoCbTraceFrame + 1u) % 1024u &&
+		                            prevCameraUsable && !cut && geometryOk;
+		cb.Detail[2] = static_cast<float>(shape.traceFrame);
+		cb.Detail[3] = static_cast<float>(static_cast<std::uint32_t>(shape.broadRate) | (resolveHistory ? 4u : 0u) | (v2 ? 0u : 8u));
+	}
 	aoCB->Update(cb);
 	aoPrevCamera.valid = true;
 	aoPrevCamera.frame = frameNow;
@@ -8689,17 +8782,37 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		ID3D11ShaderResourceView* distView = aoTileDist.srv.get();
 		context->CSSetShaderResources(10, 1, &distView);
 	}
+	// 1c. (50m) Broad Term: Temporal Checkerboard Reconstruction: the far input of the filters below (down / up / full horizontal) with
+	//     every pixel filled (traced: this frame's sample; not traced: its own reprojected sample, or weight 0 = 50l's neighbour fill).
+	//     The detail filter, the history pass and the composite keep reading the raw trace.
+	ID3D11ShaderResourceView* farInput = backend.AORawSRV();
+	if (resolve) {
+		const std::uint32_t cbRead = aoCbIndex, cbWrite = aoCbIndex ^ 1u;
+		dispatch(resolveCS,
+			{ backend.AORawSRV(), aoCbHistory[cbRead].srv.get(), motion.SRV, v2 ? aoV2Geometry[aoV2Index].srv.get() : aoCbGeometry[cbRead].srv.get(), depth.depthSRV,
+				normal.SRV },
+			{ aoCbHistory[cbWrite].uav.get(), v2 ? nullptr : aoCbGeometry[cbWrite].uav.get() }, groupsX, groupsY);
+		farInput = aoCbHistory[cbWrite].srv.get();
+		aoCbIndex = cbWrite;
+		aoCbValid = true;
+		aoCbFrame = frameNow;
+		aoCbTraceFrame = shape.traceFrame;
+		aoCbRate = shape.broadRate;
+		aoCbLastOwnGeometry = !v2;
+	} else {
+		aoCbValid = false;
+	}
 	if (fullRes) {
 		// 2. (46t) Full render resolution: a separable 21-tap edge-aware filter (plane-predicted depth, normal), with two
 		//    scales weighted by the far samples' weights.
-		dispatch(fullH, { backend.AORawSRV(), depth.depthSRV, normal.SRV }, { aoFullTemp.uav.get() }, groupsX, groupsY);
+		dispatch(fullH, { farInput, depth.depthSRV, normal.SRV }, { aoFullTemp.uav.get() }, groupsX, groupsY);
 		dispatch(fullV, { nullptr, depth.depthSRV, normal.SRV, nullptr, nullptr, aoFullTemp.srv.get() }, { aoFiltered.uav.get() }, groupsX, groupsY);
 	} else {
 		// 2. (46t) The quarter-resolution chain with the far samples' weights (two scales) and normal-guided taps.
-		dispatch(down, { backend.AORawSRV(), depth.depthSRV, normal.SRV }, { aoLoW.uav.get(), aoLoDepth.uav.get(), aoLoNormal.uav.get() }, loX, loY);
+		dispatch(down, { farInput, depth.depthSRV, normal.SRV }, { aoLoW.uav.get(), aoLoDepth.uav.get(), aoLoNormal.uav.get() }, loX, loY);
 		dispatch(blurH, { nullptr, nullptr, nullptr, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoW.srv.get() }, { aoLoWBlur.uav.get() }, loX, loY);
 		dispatch(blurV, { nullptr, nullptr, nullptr, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoWBlur.srv.get() }, { aoLoW.uav.get() }, loX, loY);
-		dispatch(up, { backend.AORawSRV(), depth.depthSRV, normal.SRV, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoW.srv.get() }, { aoFiltered.uav.get() },
+		dispatch(up, { farInput, depth.depthSRV, normal.SRV, aoLoDepth.srv.get(), aoLoNormal.srv.get(), aoLoW.srv.get() }, { aoFiltered.uav.get() },
 			groupsX, groupsY);
 	}
 	// 3. Optional: the clamped history (after the spatial filter; the history is held inside this frame's filtered
@@ -11011,6 +11124,21 @@ void RayTracing::DrawAOPage()
 				if (!aoSmoothFault.empty())
 					RtErrorLine("Smooth Normals was switched off for this session", aoSmoothFault);
 			}
+			// (50m) Broad Term: Temporal Checkerboard Reconstruction (RTAOResolveCS). Only with a partial Broad Ray Rate (Half / One in four).
+			{
+				ImGui::BeginDisabled(ResolveAOTier().broadRate == 0);
+				ImGui::Checkbox("Broad Term: Temporal Checkerboard Reconstruction", &settings.AOCheckerboardResolve);
+				ImGui::EndDisabled();
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Only with Broad Ray Rate Half (Medium, High) or One in four (Low): the broad ray skips half (or three quarters) of");
+					ImGui::Text("  the pixels each frame. On (default): a skipped pixel keeps its own broad ray from the frame it was last traced (moved");
+					ImGui::Text("  with the camera, checked against its depth and direction, at most a frame old next to moving things), so every blur sees");
+					ImGui::Text("  all pixels: no 2- (or 4-) frame pulsing of the broad AO near corners, chairs and walls. Same rays, no extra tracing.");
+					ImGui::Text("Off: the skipped pixels are filled only from this frame's neighbours (50l).");
+				}
+				if (!aoCbFault.empty())
+					RtErrorLine("Temporal Checkerboard Reconstruction was switched off for this session", aoCbFault);
+			}
 			ImGui::Separator();
 			ImGui::SliderFloat("Detail Ray Length", &settings.AODetailLength, kAODetailLengthMin, kAODetailLengthMax, "%.0f units");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11533,6 +11661,8 @@ std::string RayTracing::DescribeForProfile() const
 		aoExtrasFault.empty() ? "" : ", detail / full-res filter switched off: " + aoExtrasFault);
 	// (46y)
 	text += std::format(", RTAO broad ray rate {}", kBroadRateNames[std::clamp(at.broadRate, 0, 2)]);
+	if (at.broadRate > 0)  // (50m)
+		text += std::format(", temporal checkerboard reconstruction {}", settings.AOCheckerboardResolve ? (aoCbFault.empty() ? "on" : "failed") : "off");
 	// (47q)
 	text += std::format(", NPCs all parts within {}", NpcFullDistance() > 0.0f ? std::format("{:.0f}", NpcFullDistance()) : std::string("no limit"));
 	// (47l) (47n)

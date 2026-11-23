@@ -266,6 +266,11 @@ public:
 		// RTAO_TEMPORAL_V2, RTAOFilterCS). Off = 47k. (47m) The 47l Blue-Noise Rays option is gone (interleaved gradient noise only).
 		// (47n) The RTAO Custom tier's value.
 		bool AOTemporalV2 = true;
+		// (50m) Outside the settings macro too. AOCheckerboardResolve "Broad Term: Temporal Checkerboard Reconstruction" (RT Ambient Occlusion >
+		// Advanced): with a Half or One-in-four broad ray rate, the pixels the broad ray skipped this frame take their own sample from the frame
+		// they were traced (reprojected, validated like Temporal v2, clamped to this frame's traced neighbours) instead of only the neighbours'
+		// (RTAOResolveCS before RTAOFilterCS). Off = 50l exactly (no pass, no textures).
+		bool AOCheckerboardResolve = true;
 		// (47n) Quality tiers, outside the settings macro. SunShadows false = the sun's "Off" (QualityLevel is kept, so turning the sun
 		// back on returns to its tier). PointQuality / AOQuality: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Custom; their Custom values are
 		// the older keys (PointLightsPerPixel, -PerPixelInterior, -MaxSources, -Distance, -AlphaOutdoors; AODetailRays, AODistance,
@@ -1850,6 +1855,8 @@ private:
 		int detailRays = 0;      // near rays per pixel
 		float detailLength = 0;  // the near / far split (units)
 		int alphaBudget = 0;     // AOAlphaBudget in effect
+		int broadRate = 0;       // (50m) the broad ray rate traced (0 every pixel, 1 half, 2 one in four)
+		std::uint32_t traceFrame = 0;  // (50m) TraceAOCS Params.x (frameIndex % 1024): which lattice carried the far sample
 	};
 	AOTraceShape aoShapeThisFrame{};  // what PrepareAO put into this frame's trace (DrawAmbientOcclusion filters accordingly)
 	DenoiseTexture aoLoW, aoLoWBlur;                            // quarter resolution (value, weight), R8G8
@@ -1883,6 +1890,23 @@ private:
 	std::uint64_t aoV2Bytes = 0;
 	std::string aoV2Fault;
 	winrt::com_ptr<ID3D11ComputeShader> aoTemporalV2CS;
+	// (50m) "Broad Term: Temporal Checkerboard Reconstruction" (Settings::AOCheckerboardResolve, RTAOResolveCS): with a partial broad rate a
+	// pixel not traced this frame takes its own reprojected sample from the frame(s) it was traced; the filters read that full-resolution far
+	// input instead of the raw trace. Ping-pong R8G8B8A8_UNORM at render size (this frame's input = next frame's history) and, only without
+	// Temporal v2 (whose geometry it reuses), its own R32_UINT geometry pair. Made only while the switch is on and the rate is partial;
+	// failing them this session: the 50l fill (aoCbFault).
+	bool EnsureAOCheckerboard(bool a_ownGeometry);
+	void ReleaseAOCheckerboard();
+	DenoiseTexture aoCbHistory[2], aoCbGeometry[2];
+	std::uint32_t aoCbIndex = 0;
+	std::uint32_t aoCbWidth = 0, aoCbHeight = 0;
+	bool aoCbValid = false;            // aoCbHistory[aoCbIndex] holds last frame's output (frame aoCbFrame, trace frame aoCbTraceFrame)
+	bool aoCbLastOwnGeometry = false;  // last frame wrote its own geometry (aoCbGeometry[aoCbIndex])
+	std::uint32_t aoCbFrame = 0, aoCbTraceFrame = 0;
+	int aoCbRate = 0;
+	std::uint64_t aoCbBytes = 0;
+	std::string aoCbFault;
+	winrt::com_ptr<ID3D11ComputeShader> aoResolveCS;
 	// (47r) RTAO: Filter Only Where Traced (Settings::AOPostTracedOnly). Per 8x8 tile of the render size: traced or not (RTAO_TILE_MARK),
 	// then the Chebyshev distance in tiles to the nearest traced tile (RTAO_TILE_DIST, separable, capped; R8_UINT, 255 = farther); each
 	// filter / history pass skips the groups farther than the reach it needs. Made on first use; failing that: 47q this session.
