@@ -4315,8 +4315,19 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool ssplsHairOff = false;
 #				endif
 	const bool ssplsBeyond = Perf47p::On(Perf47p::kSsplsDist) && viewPosition.z >= SharedData::ssplsSettings.MaxDistance;
+	// (50p) SSPLS: Only Where Ray Tracing Has No Answer. R2: a light Ray Tracing answers at this pixel (ScreenSpacePointLightShadows::
+	// RtSkips: R1 indoors, R3) takes no place in the ranking, so the budget's marches go to the lights without a traced shadow (fills,
+	// window fills, lights outside the pixel's traced set). The pixel's trace is read once here (one Sources load + one depth load; the
+	// slot 4 - 5 / remainder texels only on the first light that needs them); per light only an id compare. Skip Weak Lights keeps the
+	// pixel's strongest light of all as its reference (ssplsSkippedTop): a light 5 % of a traced one is as invisible as before.
+	// Precedent: UE5 MegaLights (the screen-space ray is the first segment of the traced ray, never a second shadow beside it).
+	const bool ssplsRtOnly = ScreenSpacePointLightShadows::RtNoAnswerOnly();
+	ScreenSpacePointLightShadows::RtPixel ssplsRtPixel = ScreenSpacePointLightShadows::NoRtPixel();
+	float ssplsSkippedTop = 0.0;
 	[branch] if (SharedData::ssplsSettings.Enable && inWorld && ssplsHere && !ssplsBeyond && !ssplsHairOff)
 	{
+		[branch] if (ssplsRtOnly)
+			ssplsRtPixel = ScreenSpacePointLightShadows::LoadRtPixel(input.Position.xy, screenUV, viewPosition.z, eyeIndex);
 		[loop] for (uint scoreIndex = 0; scoreIndex < totalLightCount; scoreIndex++)
 		{
 			LightLimitFix::Light scoreLight;
@@ -4343,12 +4354,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				endif
 			const float3 scoreColor = Color::PointLight(scoreLight.color.xyz, (scoreLight.lightFlags & LightLimitFix::LightFlags::Linear) != 0) * scoreIntensity * scoreLight.fade;
 			const float scoreAngle = dot(worldNormal.xyz, normalize(scoreDirection));  // as the lighting loop (the same score there)
+			// (50p) R2: a light Ray Tracing answers here is left out of the ranking (inserting 0 changes nothing: every score is >= 0).
+			const bool scoreRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(scoreLight.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
+			if (scoreAngle > 0.0 && scoreRtSkip)
+				ssplsSkippedTop = max(ssplsSkippedTop, ScreenSpacePointLightShadows::LightScore(scoreColor, scoreAngle));
 			if (scoreAngle > 0.0)
-				ScreenSpacePointLightShadows::InsertScore(ssplsTopA, ssplsTopB, ScreenSpacePointLightShadows::LightScore(scoreColor, scoreAngle));
+				ScreenSpacePointLightShadows::InsertScore(ssplsTopA, ssplsTopB, scoreRtSkip ? 0.0 : ScreenSpacePointLightShadows::LightScore(scoreColor, scoreAngle));
 		}
 	}
 	const float ssplsBudgetLast = ssplsBudget > 0u ? ScreenSpacePointLightShadows::ScoreAt(ssplsTopA, ssplsTopB, ssplsBudget - 1u) : 0.0;
 	const float ssplsBudgetNext = ssplsBudget > 0u ? ScreenSpacePointLightShadows::ScoreAt(ssplsTopA, ssplsTopB, ssplsBudget) : 0.0;
+	const float ssplsStrongest = max(ssplsTopA.x, ssplsSkippedTop);  // (50p) = ssplsTopA.x when off (scores are >= 0)
 #			endif
 
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
@@ -4417,12 +4433,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const bool ssplsNonRT = false;
 #				endif
 		// (47k) The light budget's share of this light.
-		const float ssplsWeight = ScreenSpacePointLightShadows::BudgetWeight(ScreenSpacePointLightShadows::LightScore(lightColor, lightAngle), ssplsBudget, ssplsBudgetLast, ssplsBudgetNext, ssplsTopA.x);
+		const float ssplsWeight = ScreenSpacePointLightShadows::BudgetWeight(ScreenSpacePointLightShadows::LightScore(lightColor, lightAngle), ssplsBudget, ssplsBudgetLast, ssplsBudgetNext, ssplsStrongest);
+		// (50p) R1 indoors (the tag has no kSSPLSNonRT there: the line above's rtShadow test already skips the light) and R3 (a spot shadow
+		// light / window beam whose mask channel is traced at this pixel; before: its 24-unit contact march multiplied onto the traced mask).
+		const bool ssplsRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(light.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
 		const bool ssplsRun = SharedData::ssplsSettings.Enable && inWorld && ssplsHere && !ssplsHairOff &&
 		                      !(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 		                      shadowComponent != 0.0 &&
 		                      lightAngle > 0.0 &&
 		                      (!rtShadow || ssplsNonRT) &&
+		                      !ssplsRtSkip &&
 		                      ssplsWeight > 0.0;
 		[branch] if (ssplsRun)
 		{

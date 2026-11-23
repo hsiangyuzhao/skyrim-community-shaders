@@ -798,6 +798,8 @@ public:
 	[[nodiscard]] std::uint32_t PointLightTag(const RE::BSLight* a_light) const;
 	/// (46y) Debug view SSPLS Coverage: Screen Space Point Light Shadows asks Lighting.hlsl to draw it (SSPLS.hlsli CoverageView).
 	[[nodiscard]] bool SSPLSCoverageView() const { return debugView == DebugView::PLSsplsCoverage; }
+	/// (50p) Ray-traced point-light shadows are switched on and running (not auto-off): SSPLS's "Only Where Ray Tracing Has No Answer" applies.
+	[[nodiscard]] bool PointShadowsWanted() const { return loaded && RtWanted() && PointLightsOn(); }
 	/// (46x) Light Census: this frame's 46x class of a light (RayTracingPointLights::Decision | why << 8; 0 = none). Render thread.
 	[[nodiscard]] std::uint16_t PointLightDecision(const RE::BSLight* a_light) const { return pointSelector.DecisionFor(a_light); }
 	/// (46x) Light Census: this frame's point-light selection counts (fill classes, portals).

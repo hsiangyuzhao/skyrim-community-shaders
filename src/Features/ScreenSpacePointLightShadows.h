@@ -43,9 +43,17 @@ struct ScreenSpacePointLightShadows : Feature
 		// faded (bit 5). SmarterSteps: the march starts past the receiver's own 2 pixels, steps at least 2 px apart, the 24-unit contact
 		// rays of shadow-map lights 2-3 steps (bit 6). SkipOnWater: no screen-space light shadows on water (bit 7).
 		uint MaxShadowedLights = 3;
+		// (50p) "Only Where Ray Tracing Has No Answer" (default on; off = exactly 50o). With ray-traced point-light shadows on: R1 indoors no
+		// SSPLS for a light at the pixels where it has a traced shadow (outdoors only the non-RT casters, contact length 0; RayTracing.cpp
+		// PreparePointLights), R2 those lights leave the budget's ranking (Lighting.hlsl), R3 spot / beam lights whose mask channel is traced
+		// at the pixel get none either (light tag bits 24-30), R4 what still runs takes a thin, conservative ray (SSPLS.hlsli). Travels as
+		// Enable bit 12, set only while ray-traced point-light shadows are on (without them SSPLS is the only point-light shadow: as 50o).
+		uint RtNoAnswerOnly = true;
 	} settings;
 	/// (47k) For the F7 trace header.
 	std::string DescribeForTrace() const;
+	/// (50p) The switch is on and SSPLS runs (Ray Tracing's light tags follow it: R1 / R3).
+	[[nodiscard]] bool RtNoAnswerOnlyWanted() const { return loaded && settings.Enable && settings.RtNoAnswerOnly; }
 
 	/// Mirrors SharedData::SSPLSSettings (package/Shaders/Common/SharedData.hlsli). Its size is pinned
 	/// by the FeatureData layout asserts in FeatureBuffer.cpp, so new switches travel as bits in Enable.

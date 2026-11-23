@@ -1848,6 +1848,9 @@ namespace RayTracingPointLights
 			if (!c.spot) {
 				const std::uint32_t tag = ((groups[g].slot + 1) & kTagSourceMask) | (c.native ? kTagNative : 0u) | tagFlags;
 				tags_.emplace_back(c.light, tag);
+			} else if (a_config.maskSourceTags && a_config.interior && c.native && c.read.shadowIndex < 4) {
+				// (50p) R3: its mask channel is written below (the same condition as its MaskEntry): Lighting learns its source.
+				tags_.emplace_back(c.light, ((groups[g].slot + 1) & kTagSourceMask) << kTagMaskSourceShift);
 			}
 			// (46c) Interiors: every engine shadow light with a source gets its mask channel written.
 			if (a_config.interior && c.native && c.read.shadowIndex < 4) {

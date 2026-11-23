@@ -63,6 +63,12 @@ namespace RayTracingPointLights
 	// (50n) Remainder Ray this frame: set by RayTracing::PointLightTag on every light with a source while the remainder ratio is bound (t44);
 	// PointLightShadows.hlsli then gives a non-native light that is not in the pixel's slots the remainder ratio.
 	inline constexpr std::uint32_t kTagRemainder = 1u << 15;
+	// (50p) SSPLS: Only Where Ray Tracing Has No Answer (R3): an engine spot shadow light / window beam whose shadow mask channel Ray Tracing
+	// writes this frame (a MaskEntry; spots get no source in the low bits) carries its source + 1 here (bits 24-30), so Lighting can tell
+	// where that channel holds the traced visibility (the pixel traced the source: SSPLS.hlsli RtSkips) and march no SSPLS there. Only set
+	// while that switch is on (Config::maskSourceTags).
+	inline constexpr std::uint32_t kTagMaskSourceShift = 24u;
+	inline constexpr std::uint32_t kTagMaskSourceMask = kTagSourceMask << kTagMaskSourceShift;
 
 	// GpuSource::info[0] bits (TracePointLightsCS).
 	inline constexpr std::uint32_t kSourceISL = 1u;     // inverse-square attenuation (InverseSquareLighting)
@@ -131,6 +137,7 @@ namespace RayTracingPointLights
 		// (47m) The engine's shadow-map lights are always included (RT replaces their shadow map in Lighting).
 		bool ssplsNonRT = false;    // (46y) tag: SSPLS beside RT for occluders the ray tracer does not see
 		bool waterBed = false;      // (47h) tag: Point Light Shadows on Water
+		bool maskSourceTags = false;  // (50p) R3: spot / beam lights with a written mask channel carry their source in kTagMaskSourceShift
 		float ssplsContact = 8.0f;  // (46y) their contact length for traced occluders, x the ray start offset (0 - 31.875)
 		std::uint32_t maxSources = 64;
 		float maxDistance = 4000.0f;  // light centre to camera

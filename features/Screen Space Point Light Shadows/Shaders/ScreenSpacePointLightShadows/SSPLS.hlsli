@@ -29,12 +29,92 @@ namespace ScreenSpacePointLightShadows
 		// Steps) and 7 (Skip SSPLS on Water; 47k) are permanent and no longer read; the C++ still sets them (reserved).
 		static const uint CoverageView = (1 << 3);  // (46y) Ray Tracing debug view SSPLS Coverage, drawn by Lighting.hlsl
 		static const uint MaxLightsShift = 8;       // (47k) bits 8-11: Max Shadowed Lights per Pixel (0 = unlimited)
+		// (50p) "Only Where Ray Tracing Has No Answer" is on AND ray-traced point-light shadows are on (C++ sets it only then; off: every
+		// path below is exactly 50o's). R2 / R3 / R4 read it here; R1 is the light tags themselves (RayTracing.cpp PreparePointLights).
+		static const uint RtNoAnswerOnly = (1 << 12);
 	}
 
 	/// (47k) Max Shadowed Lights per Pixel (1..7; 0 = unlimited, 47j).
 	uint MaxShadowedLights()
 	{
 		return (SharedData::ssplsSettings.Enable >> SettingFlags::MaxLightsShift) & 0xFu;
+	}
+
+	/// (50p) "SSPLS: Only Where Ray Tracing Has No Answer" (see SettingFlags::RtNoAnswerOnly).
+	bool RtNoAnswerOnly()
+	{
+		return (SharedData::ssplsSettings.Enable & SettingFlags::RtNoAnswerOnly) != 0u;
+	}
+
+	// (50p) R3: the tag of an engine spot shadow light / window beam whose shadow mask channel Ray Tracing writes this frame (PointMaskCS)
+	// carries its source + 1 in bits 24-30 (RayTracing/PointLights.h kTagMaskSourceShift; set only while RtNoAnswerOnly is on). Spot lights
+	// have no source in the low bits: Lighting reads their mask channel (traced visibility x cone), not RTPointShadows::Get.
+	static const uint kTagMaskSourceShift = 24u;
+
+	/// (50p) This pixel's point-light trace, read once per pixel for the light budget's ranking pre-pass (R2) and the light loop (R3).
+	/// The slot 4 - 5 ids and the remainder sample are read only for a light that is not in slots 0 - 3 and whose tag asks for them
+	/// (the same texel the light loop's RTPointShadows::Get reads for that light; kept out of this struct so it stays loop-invariant).
+	struct RtPixel
+	{
+		uint4 ids;     // slots 0 - 3: source + 1 (RTPointShadows::Sources)
+		bool surface;  // the shaded fragment is the depth buffer's surface (RTPointShadows::Get's 2 % + 4 units test)
+		bool valid;    // read at all (false: no light is taken as answered by RT, every path as 50o)
+	};
+
+	RtPixel NoRtPixel()
+	{
+		RtPixel p;
+		p.ids = 0u;
+		p.surface = false;
+		p.valid = false;
+		return p;
+	}
+
+	RtPixel LoadRtPixel(float2 a_position, float2 a_screenUV, float a_viewDepth, uint a_eyeIndex)
+	{
+		RtPixel p = NoRtPixel();
+#if defined(RT_POINT_LIGHT_SHADOWS_HLSLI)
+		const int3 pixel = int3(int2(a_position), 0);
+		p.ids = uint4(RTPointShadows::Sources.Load(pixel) * 255.0 + 0.5) & RTPointShadows::kSourceMask;
+		p.surface = abs(SharedData::GetScreenDepth(a_screenUV, a_eyeIndex) - a_viewDepth) <= a_viewDepth * 0.02 + 4.0;
+		p.valid = true;
+#endif
+		return p;
+	}
+
+	/// (50p) Does Ray Tracing answer this light's shadow at this pixel, so that Screen Space Point Light Shadows are not marched for it?
+	///   R1: a light with a source in the pixel's slots (0 - 5) or the remainder ratio (non-native, kRemainder): exactly the cases where
+	///       RTPointShadows::Get returns true (cases A / B / D of the 50p analysis) -- but only indoors: outdoors the tag keeps
+	///       kSSPLSNonRT (grass / terrain / LOD are not in the ray tracer's scene, so SSPLS still shadows those, with contact length 0)
+	///       and the light is not skipped here.
+	///   R3: an engine spot shadow light / window beam whose mask channel holds the traced visibility at this pixel (PointMaskCS: its
+	///       source in the pixel's slots 0 - 5; case F, double shadow before).
+	/// Precedent: UE5 MegaLights / Contact Shadows (the screen-space ray only bridges what the ray-traced ray cannot see) and FidelityFX
+	/// Hybrid Shadows (screen / ray-traced classification per pixel: a pixel gets one answer, not two multiplied).
+	bool RtSkips(uint a_tag, RtPixel p, float2 a_position, float2 a_screenUV)
+	{
+		bool skip = false;
+#if defined(RT_POINT_LIGHT_SHADOWS_HLSLI)
+		const uint source = a_tag & RTPointShadows::kSourceMask;
+		const uint maskSource = (a_tag >> kTagMaskSourceShift) & RTPointShadows::kSourceMask;
+		const uint wanted = source != 0u ? source : maskSource;
+		// Outdoors (kSSPLSNonRT): an answered light still runs SSPLS for the non-RT casters (R1); a mask source is never outdoors.
+		const bool candidate = source != 0u ? (a_tag & RTPointShadows::kSSPLSNonRT) == 0u : maskSource != 0u;
+		[branch] if (p.valid && p.surface && candidate && !((a_tag & RTPointShadows::kSplit) && a_screenUV.x >= 0.5))
+		{
+			const int3 pixel = int3(int2(a_position), 0);
+			bool traced = any(p.ids == wanted.xxxx);
+			[branch] if (!traced && (a_tag & RTPointShadows::kWide))
+			{
+				const uint2 wideIds = uint2(RTPointShadows::WideSlots.Load(pixel).xy * 255.0 + 0.5) & RTPointShadows::kSourceMask;
+				traced = wideIds.x == wanted || wideIds.y == wanted;
+			}
+			[branch] if (!traced && source != 0u && (a_tag & RTPointShadows::kRemainder) && !(a_tag & RTPointShadows::kNative))
+				traced = RTPointShadows::RemainderVisibility.Load(pixel).y > (15.5 / 255.0);
+			skip = traced;
+		}
+#endif
+		return skip;
 	}
 
 	/// (47k) How much one light matters at this pixel for the light budget: its colour's luminance (with falloff and fade) x N.L.
@@ -148,6 +228,22 @@ namespace ScreenSpacePointLightShadows
 		const float stepLength = (rayLength - tStart) / stepCount;
 		const float jitter = 0.5 + (noiseOffset - 0.5) * offsetAmplitude;
 		const float thicknessScale = 0.5 * SharedData::ssplsSettings.CompareToleranceScale;
+		// (50p) R4 "short conservative screen-space ray" (only with Only Where Ray Tracing Has No Answer + RT point lights; what still
+		// runs here is the fills / window fills / lights outside the pixel's traced set, and outdoors the non-RT casters):
+		//   - thickness kThinUnits + kThinFootprints pixel footprints at the sample's depth, instead of 0.5 x Compare Tolerance Scale x z
+		//     (0.2 z with the user's 0.4: 40 units at 2 m, 200 units at 10 m -- every object a wall). kThinUnits = 4 units (~6 cm):
+		//     the thin props that make the contact shadows (chair legs, shelf boards, table edges, books: 2 - 6 units); HDRP Contact
+		//     Shadows' thickness note: the thickness should match the casters', larger values stretch thin casters' shadows into
+		//     slabs. kThinFootprints = 2: the receiver lift (1.5 footprints toward the light + 1 toward the camera, above) and the
+		//     half-pixel depth error of a surface sloped up to ~75 degrees (the depth buffer holds the pixel centre's depth).
+		//   - the depth change of one step is kept as the floor (as UE's screen-space shadow ray: its compare tolerance follows the
+		//     step's depth), so a continuous surface is not stepped over;
+		//   - a sample behind the scene's surface by more than that ends the march (no hit): the ray went behind something whose
+		//     thickness the depth buffer does not know (UE5 MegaLights: the short screen-space ray stops where it becomes ambiguous;
+		//     there the ray-traced ray takes over, here no shadow -- the conservative answer).
+		static const float kThinUnits = 4.0;
+		static const float kThinFootprints = 2.0;
+		const bool shortRay = RtNoAnswerOnly();
 		const float stepDepth = abs(lightDir.z) * stepLength;
 		const float maxDistance = SharedData::ssplsSettings.MaxDistance;
 
@@ -179,8 +275,10 @@ namespace ScreenSpacePointLightShadows
 			if (sceneZ < 16.5 || sceneZ > maxDistance)
 				break;
 
-			const float thickness = max(thicknessScale * rayPosition.z, stepDepth);
+			const float thickness = max(shortRay ? kThinUnits + kThinFootprints * rayPosition.z * tanPerPixel : thicknessScale * rayPosition.z, stepDepth);
 			const float depthDelta = rayPosition.z - sceneZ;
+			if (shortRay && depthDelta > thickness)
+				break;  // (50p) R4: behind a surface of unknown thickness: stop, no hit
 			float hit = HitAmount(depthDelta, thickness);
 			// (46y) Non-RT casters: past the contact length a traced occluder is the ray tracer's (its soft taps too).
 			const bool rtFilter = a_rtContact >= 0.0 && t > a_rtContact;

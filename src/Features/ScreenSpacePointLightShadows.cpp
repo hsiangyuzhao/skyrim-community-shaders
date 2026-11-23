@@ -14,7 +14,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MaxDistance,
 	EnableSoftShadows,
 	SoftShadowScale,
-	MaxShadowedLights)
+	MaxShadowedLights,
+	RtNoAnswerOnly)
 
 void ScreenSpacePointLightShadows::DrawSettings()
 {
@@ -38,6 +39,28 @@ void ScreenSpacePointLightShadows::DrawSettings()
 	ImGui::SliderFloat("Max Distance", &settings.MaxDistance, 0.0f, 8192.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("Shadows fade out toward this distance from the camera (game units). Lower = cheaper.");
+
+	ImGui::Spacing();
+	// (50p) With Ray Tracing's point-light shadows.
+	ImGui::SeparatorText("With Ray-Traced Point Light Shadows");
+	{
+		bool rtOnly = settings.RtNoAnswerOnly != 0;
+		if (ImGui::Checkbox("Only Where Ray Tracing Has No Answer", &rtOnly))
+			settings.RtNoAnswerOnly = rtOnly ? 1u : 0u;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): these screen-space shadows only fill in where the ray-traced point-light shadows have nothing to say:");
+			ImGui::Text("  - indoors, a light that has a ray-traced shadow at a pixel gets no screen-space shadow there (no halos, no double");
+			ImGui::Text("    darkening); outdoors only grass, terrain and distant LOD shadow it this way (the ray tracer does not see those);");
+			ImGui::Text("  - window beams and spot lights whose shadow is ray traced at a pixel get none there either (before: shadowed twice);");
+			ImGui::Text("  - the \"Max Shadowed Lights per Pixel\" budget goes to the lights without a ray-traced shadow (fill lights,");
+			ImGui::Text("    window fills, lights the tracer left out at that pixel);");
+			ImGui::Text("  - what still runs uses a thin, careful search: objects count as about 4 units thick, and the search stops");
+			ImGui::Text("    where it passes behind something instead of calling it a shadow.");
+			ImGui::Text("Off: exactly as 50o. Without ray-traced point-light shadows this switch does nothing.");
+		}
+		if (!globals::features::rayTracing.PointShadowsWanted())
+			ImGui::TextDisabled("Ray-traced point-light shadows are off: this switch does nothing now.");
+	}
 
 	ImGui::Spacing();
 	// (47k) Cost
@@ -74,9 +97,11 @@ std::string ScreenSpacePointLightShadows::DescribeForTrace() const
 	const auto& s = settings;
 	const uint maxLights = std::clamp(s.MaxShadowedLights, 1u, 8u);
 	return std::format("SSPLS {} (strength {:.2f}, step limit {}, ray length {:.2f}, compare tolerance {:.2f}, max distance {:.0f}, soft shadows {} x{:.2f}; "
-					   "(47k) max shadowed lights per pixel {}; skip translucent / weak lights / smarter steps / skip on water permanent (47o))",
+					   "(47k) max shadowed lights per pixel {}; skip translucent / weak lights / smarter steps / skip on water permanent (47o); "
+					   "(50p) only where RT has no answer {}{})",
 		s.Enable ? "on" : "off", s.Strength, s.StepLimit, s.RayLength, s.CompareToleranceScale, s.MaxDistance, s.EnableSoftShadows ? "on" : "off", s.SoftShadowScale,
-		maxLights >= 8u ? std::string("unlimited") : std::to_string(maxLights));
+		maxLights >= 8u ? std::string("unlimited") : std::to_string(maxLights), s.RtNoAnswerOnly ? "on" : "off",
+		s.RtNoAnswerOnly && !globals::features::rayTracing.PointShadowsWanted() ? " (inactive: RT point lights off)" : "");
 }
 
 void ScreenSpacePointLightShadows::RestoreDefaultSettings()
@@ -102,8 +127,10 @@ ScreenSpacePointLightShadows::PerFrame ScreenSpacePointLightShadows::GetCommonBu
 		// (46y) bit 3: Ray Tracing debug view SSPLS Coverage (drawn by Lighting.hlsl; only while SSPLS is on).
 		// (47h) bit 4 Skip on Translucent Surfaces, (47k) bits 5-7 Skip Weak Lights, Smarter Steps, Skip SSPLS on Water: (47o) permanent in
 		// the shaders, still set (reserved); bits 8-11: Max Shadowed Lights per Pixel (0 = unlimited).
+		// (50p) bit 12: Only Where Ray Tracing Has No Answer, while ray-traced point-light shadows are on (SSPLS.hlsli SettingFlags::RtNoAnswerOnly).
 		.Enable = settings.Enable ? (1u | 2u | 4u | 16u | 32u | 64u | 128u |
-										((settings.MaxShadowedLights >= 1u && settings.MaxShadowedLights < 8u) ? (settings.MaxShadowedLights << 8) : 0u)) :
+										((settings.MaxShadowedLights >= 1u && settings.MaxShadowedLights < 8u) ? (settings.MaxShadowedLights << 8) : 0u) |
+										((settings.RtNoAnswerOnly && globals::features::rayTracing.PointShadowsWanted()) ? (1u << 12) : 0u)) :
 		                            0u,
 		.Strength = settings.Strength,
 		.StepLimit = settings.StepLimit,
