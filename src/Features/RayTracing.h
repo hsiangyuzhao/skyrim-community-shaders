@@ -305,6 +305,16 @@ public:
 		bool PointV2ShortHistoryFill = false;  // (50k) default off: the corrected replay showed white edges on fast turns
 		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
 		bool PointBeamNoSoftCut = true;
+		// (50l) RTPLS long-standing bugs, one switch per confirmed cause, all default off (off = 50k exactly):
+		//   PointSteadyRange        "Steady Light Range" (PointLights Config::steadyRange; flicker of candle-lit areas)
+		//   PointFloorHysteresis    "Weak-Light Cut: Hysteresis at the Floor" (TracePointLightsCS kFlagFloorHysteresis; same bug)
+		//   PointStickySameSurface  "Stable Light Choice: Same Surface Only" (TracePointLightsCS kFlagStickySameSurface + the previous depth copy;
+		//                           shadows missing for a moment after a fast turn)
+		//   PointKeepThroughTurns   "Keep Light Choice Through Turns" (PointLights Config::keepThroughTurns; same bug)
+		bool PointSteadyRange = false;
+		bool PointFloorHysteresis = false;
+		bool PointStickySameSurface = false;
+		bool PointKeepThroughTurns = false;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		bool SigmaNearestCharacter = true;
@@ -1257,7 +1267,23 @@ private:
 		kPLDropFinishFrame = 5,   // FinishFrame left before the point lights (results not bound)
 		kPLDropFinishPoints = 6,  // FinishPointLights left before the denoiser (results not bound)
 		kPLDropNoHistory = 7,     // denoised, but without history (the frame after a drop-out, a reset)
+		// (50l) The "not traced" frames split by where they stopped (50f counted them all as 1):
+		kPLDropNoTargets = 8,     // the frame's shadow mask / depth copy / D3D11 work textures / render size were not available
+		kPLDropNoScene = 9,       // nothing to trace in yet (interior not captured, cells not loaded, no sun light outdoors)
+		kPLDropSubmitFailed = 10, // the trace could not be recorded / handed to the D3D12 queue (not for want of a context: that is 2)
+		kPLDropNoPointList = 11,  // the trace went out without the point lights (their upload buffer or textures were missing)
 	};
+	/// (50l) A frame that wanted point lights (pointDrop still the default "not traced") stopped here: name the reason.
+	void NotePointStop(int a_code)
+	{
+		if (pointDrop == kPLDropNotTraced)
+			pointDrop = a_code;
+	}
+	// (50l) The per-frame log line of frames that wanted point lights but did not use them (NotePointOutcome): rate limit.
+	std::int64_t pointMissLogWindowQpc = 0;
+	std::uint32_t pointMissLogLines = 0, pointMissLogSuppressed = 0;
+	void LogPointMiss();
+	static const char* PointDropName(int a_code);
 	int pointDrop = kPLDropNotRunning;
 	bool pointHistoryUsed = false;   // this frame's denoiser had last frame's history
 	bool pointEarlySkin = false;     // this frame's trace went out without the characters (Backend earlySkinMismatchFrames moved)

@@ -370,6 +370,10 @@ namespace RayTracingRT
 		bool wide = false;
 		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP variant this frame (near-skip record; ReadPointNearSkip).
 		bool nearSkip = false;
+		// (50l) Stable Light Choice: Same Surface Only: this trace's DepthMask is copied (render area) into the previous-depth texture after
+		// the trace (the next trace reads it at t11 when the caller sets the shader's flag). Only when EnsurePointDepthPrev() succeeded.
+		bool depthPrevCopy = false;
+		bool depthPrevRead = false;  // (50l) the shader reads the previous depth this trace (its flag set; only when PointDepthPrevValid())
 	};
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 
@@ -1044,6 +1048,13 @@ namespace RayTracingRT
 		bool ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words);
 		[[nodiscard]] ID3D11ShaderResourceView* PointWideSRV() const { return pointWide_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointWideBytes() const { return pointWideBytes_; }
+		/// (50l) Stable Light Choice: Same Surface Only: a D3D12-only R32F copy of the last traced frame's DepthMask (render area), made on
+		/// first use (sized like the point textures, released with them). PointDepthPrevValid: a trace has recorded its copy since it was
+		/// made (the next trace may read it). False = not available (the caller leaves the shader's flag off).
+		bool EnsurePointDepthPrev();
+		void ReleasePointDepthPrev();
+		[[nodiscard]] bool PointDepthPrevValid() const { return pointDepthPrev_ && pointDepthPrevValid_; }
+		[[nodiscard]] std::uint64_t PointDepthPrevBytes() const { return pointDepthPrev_ ? static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4 : 0u; }
 		/// (50b) Point Light Shadows > Blue-Noise Sampling: Skylighting's spatiotemporal blue noise (RGBA8, 64 slices of 128 x 128) as a raw
 		/// buffer for the point trace (t10; TracePointLightsCS kFlagBlueNoise), loaded on first use and copied in the next point list. False =
 		/// not available (the trace keeps the 50a pattern).
@@ -2009,6 +2020,9 @@ namespace RayTracingRT
 		SharedTexture pointWide_;
 		ComPtr<ID3D12Resource> pointWidePrev_;
 		std::uint64_t pointWideBytes_ = 0;
+		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's DepthMask (render area; t11, D3D12 only, COMMON between frames).
+		ComPtr<ID3D12Resource> pointDepthPrev_;
+		bool pointDepthPrevValid_ = false;
 		// (50b) Blue-Noise Sampling: default-heap buffer (COMMON between frames), its upload buffer until the copy has run.
 		ComPtr<ID3D12Resource> pointBlueNoise_, pointBlueNoiseUpload_;
 		bool pointBlueNoiseCopyPending_ = false, pointBlueNoiseRetirePending_ = false, pointBlueNoiseFailed_ = false;
@@ -2045,7 +2059,7 @@ namespace RayTracingRT
 		// (47n) The 47l RTAO blue noise SRV (slot 11) is gone.
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
-		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynamicDescriptors = 30;  // (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynamicDescriptors = 31;  // (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

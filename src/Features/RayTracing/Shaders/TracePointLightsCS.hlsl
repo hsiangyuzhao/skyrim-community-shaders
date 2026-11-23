@@ -81,6 +81,8 @@ RWTexture2D<unorm float4> PLWide : register(u4);
 Texture2D<unorm float4> PLWidePrev : register(t9);  // (48a) last frame's PLWide (kFlagStickyReproject with kFlagWidePrev)
 // (50b) Blue-Noise Sampling (kFlagBlueNoise): Skylighting's spatiotemporal blue noise, RGBA8, 64 slices of 128 x 128 (the DDS data as it is).
 ByteAddressBuffer BlueNoise : register(t10);
+// (50l) Stable Light Choice: Same Surface Only (kFlagStickySameSurface): the last traced frame's DepthMask (|value| = depth), render size.
+Texture2D<float> DepthPrev : register(t11);
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -179,6 +181,16 @@ static const uint kFlagBlueNoise = 16777216u;
 static const uint kFlagWhiteNoise = 33554432u;
 // (50k) "Window Beams: No Soft Hand-Off" (with kFlagSoftCut): window-beam slots keep their full shadow (fade 1). Off: exactly as before.
 static const uint kFlagBeamNoSoftCut = 67108864u;
+// (50l) "Weak-Light Cut: Hysteresis at the Floor" (kFlagFloorHysteresis): last frame's sources of the pixel (the sticky ones) pass at half the
+// absolute minimum (Extra.y) and at half the sun gate too, as they already do at half the share cut; without it both floors were the same for
+// sticky and new sources (no hysteresis wherever the floor, not the share cut, decided: dim pixels, sunlit pixels). Off: exactly as before.
+static const uint kFlagFloorHysteresis = 134217728u;
+// (50l) "Stable Light Choice: Same Surface Only" (kFlagStickySameSurface, with kFlagStickyReproject): last frame's sources at the reprojected
+// pixel count as sticky only when that pixel showed this surface last frame: last frame's depth there (DepthPrev, t11: a copy of the last
+// traced frame's DepthMask) taken to that camera's view depth through rows 2 / 3 of the reprojection record (z = p22 + p23 / w) must match the
+// reprojected w within 2 % + 8 units (the denoiser's history test). Else no sticky bonus there (47z inherited another surface's sources, with
+// the x 1.5 rank bonus and the half cut, where a turning third-person camera uncovered this surface). Off: exactly as before.
+static const uint kFlagStickySameSurface = 268435456u;
 static const float kSoftCutRange = 1.5;
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
@@ -806,9 +818,23 @@ groupshared uint gsMask[2];
 			const float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
 			if (all(prevUv >= 0.0) && all(prevUv < 1.0)) {  // (false for NaN)
 				const int2 prevP = min(int2(prevUv * C.RenderSize.xy), int2(C.RenderSize.xy) - 1);
-				prevIdx = uint4(PLIdxPrev[prevP] * 255.0 + 0.5) & 0x7Fu;
-				[branch] if (widePrev)
-					prevIdx2 = uint2(PLWidePrev[prevP].xy * 255.0 + 0.5) & 0x7Fu;
+				// (50l) Same Surface Only: last frame's surface at prevP must be this one (its view depth vs the reprojected w).
+				bool sameSurface = true;
+				[branch] if (flags & kFlagStickySameSurface)
+				{
+					const float3 r3 = asfloat(m.Info.xyz);
+					const float p22 = dot(m.Spot.xyz, r3) / max(dot(r3, r3), 1e-20);
+					const float p23 = m.Spot.w - p22 * asfloat(m.Info.w);
+					const float zPrev = abs(DepthPrev[prevP]);
+					const float wPrev = (zPrev > 0.0 && zPrev < 0.999999 && abs(zPrev - p22) > 1e-12) ? p23 / (zPrev - p22) : -1.0;
+					sameSurface = wPrev > 0.0 && abs(wPrev - prevClip.w) <= prevClip.w * 0.02 + 8.0;
+				}
+				[branch] if (sameSurface)
+				{
+					prevIdx = uint4(PLIdxPrev[prevP] * 255.0 + 0.5) & 0x7Fu;
+					[branch] if (widePrev)
+						prevIdx2 = uint2(PLWidePrev[prevP].xy * 255.0 + 0.5) & 0x7Fu;
+				}
 			}
 		}
 	}
@@ -949,13 +975,15 @@ groupshared uint gsMask[2];
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), uint(C.Params.y) * 7u + 3u);
 	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
 	float threshold = max(total * C.Extra.x, C.Extra.y);
-	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut
+	// (50l) Hysteresis at the Floor: the sticky sources' floors (absolute minimum, sun gate) at half; off: the same floors as new sources.
+	const float stickyFloorScale = (flags & kFlagFloorHysteresis) ? 0.5 : 1.0;
+	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y * stickyFloorScale);  // (46g) last frame's sources: half the share cut
 	// The sun gate (outside the traced area the sun trace wrote 1: lit).
 	[branch] if (C.Sun.w > 0.0)
 	{
 		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * SunVisibility[p].x;
 		threshold = max(threshold, sunTerm * C.Extra.z);
-		stickyThreshold = max(stickyThreshold, sunTerm * C.Extra.z);
+		stickyThreshold = max(stickyThreshold, sunTerm * C.Extra.z * stickyFloorScale);
 	}
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
 	uint rays = ((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u;  // (46y) the surface probe above

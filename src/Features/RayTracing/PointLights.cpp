@@ -1,5 +1,6 @@
 #include "PointLights.h"
 
+#include "Features/InverseSquareLighting.h"
 #include "Features/LightLimitFix.h"
 #include "State.h"
 #include "Utils/LightCensus.h"
@@ -859,12 +860,17 @@ namespace RayTracingPointLights
 				if (h.frame == 0 || a_frame - h.frame > 30u) {
 					h.intensity = rawIntensity;
 					h.radius = r.radius;
+					h.radiusEma = r.radius;  // (50l)
 					h.tagged = false;
 				} else if (h.frame != a_frame) {
 					h.intensity += (rawIntensity - h.intensity) * 0.1f;
 					h.radius = std::max(r.radius, h.radius * 0.98f);
+					h.radiusEma += (r.radius - h.radiusEma) * 0.1f;  // (50l) Steady Light Range
 				}
 				wasTagged = h.tagged && a_frame - h.frame <= 2u;
+				// (50l) Keep Light Choice Through Turns: traced within the last kKeepTaggedFrames frames (also across frames it was not looked at).
+				if (a_config.keepThroughTurns && h.taggedFrame != 0 && a_frame - h.taggedFrame <= kKeepTaggedFrames)
+					wasTagged = true;
 				h.frame = a_frame;
 				h.tagged = false;
 				smoothIntensity = h.intensity;
@@ -933,6 +939,14 @@ namespace RayTracingPointLights
 				++stats_.byReason[kRejectCategory];
 				decide(light, Decision::Negative, 0);
 				continue;
+			}
+			// (50l) Steady Light Range: from here on (the GPU source's reach / fade zone, the screen-influence score) the smoothed radius; the rules
+			// above kept the 46g one. Not for spots / beams (their cone and range are the engine's, no flicker).
+			if (a_config.steadyRange && hist && !spot && !beam && std::isfinite(hist->radiusEma) && hist->radiusEma > 1.0f) {
+				r.radius = hist->radiusEma;
+				r.invRadius = 1.0f / std::max(r.radius, 1.0f);
+				if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
+					r.fadeZone = 1.0f / (r.radius * std::clamp(InverseSquareLighting::FadeZoneBase / r.radius, 0.0f, 1.0f));
 			}
 			const bool window = category == C::WindowBeam || category == C::WindowGlow || category == C::WindowFill;
 			// (46d) The player's own lights and ownerless spell / effect lights, each with its switch.
@@ -1635,8 +1649,10 @@ namespace RayTracingPointLights
 			const std::uint32_t g = memberGroup[i];
 			if (g == UINT32_MAX || groups[g].slot == UINT32_MAX)
 				continue;
-			if (const auto it = history_.find(candidates[i].light); it != history_.end())
+			if (const auto it = history_.find(candidates[i].light); it != history_.end()) {
 				it->second.tagged = true;  // (46g) hysteresis next frame
+				it->second.taggedFrame = a_frame;  // (50l) Keep Light Choice Through Turns
+			}
 			const auto& c = candidates[i];
 			// (46c) Spot lights are not tagged: Lighting reads their shadow mask channel, which Ray Tracing writes (with the cone).
 			if (!c.spot) {

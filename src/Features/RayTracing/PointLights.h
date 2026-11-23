@@ -37,6 +37,8 @@ namespace RayTracingPointLights
 	inline constexpr std::uint32_t kMaxSlotsPerPixel = 4;
 	/// (46d) A source that moved this far (world units) since last frame drops all of its denoiser history.
 	inline constexpr double kMotionFullUnits = 24.0;
+	/// (50l) Keep Light Choice Through Turns: frames after a light was last traced during which it keeps the 80 % cuts (about 2 - 3 s).
+	inline constexpr std::uint32_t kKeepTaggedFrames = 180;
 
 	// LightLimitFix::LightData::rtShadow (RayTracing/PointLightShadows.hlsli).
 	inline constexpr std::uint32_t kTagSourceMask = 0x7Fu;  // source slot + 1 (0 = none)
@@ -177,6 +179,16 @@ namespace RayTracingPointLights
 		// "ambient" plugin made them fills) named like a fire / candle / torch, or within 128 units of a fixture light, are fixtures
 		// (the meshless rules: Snap / Own / Skip).
 		float directEmitter = 24.0f;
+		// (50l) "Steady Light Range": the GPU source's range (reach) and Inverse Square Lighting fade zone, and the screen-influence score, come
+		// from the light's radius smoothed like its intensity (EMA 0.1 per frame) instead of the 46g radius (rises at once, shrinks 2 % per
+		// frame) and this frame's fade zone: ISL derives both from the flickering fade, so the ranking contribution and the Soft Hand-Off fade of
+		// a small candle followed its flicker. The inclusion rules (radius / frustum / ...) keep the 46g radius. Off: exactly as before.
+		bool steadyRange = false;
+		// (50l) "Keep Light Choice Through Turns": the 46g hysteresis (80 % of the radius / brightness cuts for a light traced recently) holds for
+		// kKeepTaggedFrames frames after the light was last traced, not only while it is traced every frame: a light that left the view (frustum,
+		// behind the camera) lost it, and coming back it had to pass the full 128-unit radius cut again, which a candle whose Inverse Square
+		// Lighting radius flickers around it (124 - 132 units) only does on a flicker peak: its shadow came back late. Off: exactly as before.
+		bool keepThroughTurns = false;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -325,6 +337,8 @@ namespace RayTracingPointLights
 			float radius = 0.0f;
 			std::uint32_t frame = 0;        // (46g) last frame of the smoothed intensity / radius (0 = none)
 			bool tagged = false;
+			float radiusEma = 0.0f;         // (50l) Steady Light Range: the radius smoothed like the intensity (EMA 0.1 per frame)
+			std::uint32_t taggedFrame = 0;  // (50l) Keep Light Choice Through Turns: the last frame it was traced (0 = never)
 			// (46s) Steady position.
 			bool steadyValid = false;
 			bool steadyParent = false;

@@ -1101,6 +1101,9 @@ namespace Util::FrameTrace
 				out << "# (50f) rt_pl_drop_reason = the point-light shadows of this frame: -1 not running, 0 ok, 1 not traced, 2 D3D12 busy (no free context),\n";
 				out << "#   3 traced without the characters (Early Prep skinning did not pair), 4 no light selected / no resources, 5 FinishFrame left early,\n";
 				out << "#   6 the denoiser left early, 7 denoised without history (1, 2, 4 - 6: every light took its old shadow this frame).\n";
+				out << "#   (50l) 1 is split: 8 no shadow mask / depth / work textures, 9 nothing to trace in yet (interior not captured, cells, sun),\n";
+				out << "#   10 the trace was not recorded / submitted (not for want of a context), 11 the trace went out without the point lights\n";
+				out << "#   (8 - 11 also: every light took its old shadow). Each such frame also writes a line to CommunityShaders.log.\n";
 				out << "#   rt_pl_moving_pct = Moving Characters: Clean Shadow History: pixels judged moving, percent of those its test ran on;\n";
 				out << "#   rt_pl_id_pixels = the point trace's pixels with a traced light (0 = it came out empty). Each is a read-back shown once; its\n";
 				out << "#   *_age = frames since the frame it measured (that many rows up); -1 = none on this row.\n";

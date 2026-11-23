@@ -467,6 +467,9 @@ namespace RayTracingRT
 			nullRaw.Buffer.NumElements = 1;
 			nullRaw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 			device_->CreateShaderResourceView(nullptr, &nullRaw, StagingCpu(kDynPointBlueNoise));
+			// (50l) The point trace's previous depth (t11; filled while its texture exists, EnsurePointDepthPrev).
+			nullSrv.Format = kDepthMaskFormat;
+			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointDepthPrev));
 		}
 
 		// (45h) Null views in every alpha slot (the copy layers and the bindless table are filled on use).
@@ -545,9 +548,14 @@ namespace RayTracingRT
 		// (48a) + the wide slots (u4) and last frame's copy (t9) in the same table (after the 47z SRV in the block).
 		// (50d) + the blue noise (t10, raw buffer) in the same table (the last slot of the block). 50b had it as a root SRV, which made the
 		// signature 66 DWORDs: the driver refused it and point-light shadows switched themselves off.
+		// (50l) + the previous depth (t11, raw R32F texture) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		static constexpr RootSignatureBudget kBudget{ sizeof(PointTraceConstants) / 4, 5, 2 };
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the point-light trace root signature is over 64 DWORDs");
-		D3D12_DESCRIPTOR_RANGE ranges[8]{};
+		D3D12_DESCRIPTOR_RANGE ranges[9]{};
+		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[8].NumDescriptors = 1;
+		ranges[8].BaseShaderRegister = 11;
+		ranges[8].OffsetInDescriptorsFromTableStart = kDynPointDepthPrev - kDynPoint;
 		ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[7].NumDescriptors = 1;
 		ranges[7].BaseShaderRegister = 10;
@@ -938,6 +946,61 @@ namespace RayTracingRT
 		}
 	}
 
+	bool Backend::EnsurePointDepthPrev()
+	{
+		// (50l) Stable Light Choice: Same Surface Only. D3D12 only (the trace alone reads it), render area of the point textures.
+		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
+			return false;
+		if (pointDepthPrev_)
+			return true;
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+		D3D12_RESOURCE_DESC desc{};
+		desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		desc.Width = pointWidth_;
+		desc.Height = pointHeight_;
+		desc.DepthOrArraySize = 1;
+		desc.MipLevels = 1;
+		desc.Format = kDepthMaskFormat;
+		desc.SampleDesc.Count = 1;
+		desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		const HRESULT hr = device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&pointDepthPrev_));
+		if (FAILED(hr)) {
+			pointDepthPrev_.Reset();
+			logger::warn("[RayTracing] Point lights: previous depth texture failed ({}); Stable Light Choice: Same Surface Only is not available", HrString(hr));
+			return false;
+		}
+		pointDepthPrev_->SetName(L"RayTracing PointDepthPrev");
+		if (ResidencyHigh())
+			ApplyResidency(pointDepthPrev_.Get());
+		pointDepthPrevValid_ = false;  // nothing copied into it yet
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = kDepthMaskFormat;
+		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srvDesc.Texture2D.MipLevels = 1;
+		device_->CreateShaderResourceView(pointDepthPrev_.Get(), &srvDesc, StagingCpu(kDynPointDepthPrev));
+		logger::info("[RayTracing] Point lights: previous depth texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_,
+			static_cast<double>(PointDepthPrevBytes()) / (1024.0 * 1024.0));
+		return true;
+	}
+
+	void Backend::ReleasePointDepthPrev()
+	{
+		if (pointDepthPrev_)
+			Retire(pointDepthPrev_, 0, nullptr);
+		pointDepthPrev_.Reset();
+		pointDepthPrevValid_ = false;
+		if (stagingHeap_ && device_) {
+			D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};
+			nullSrv.Format = kDepthMaskFormat;
+			nullSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			nullSrv.Texture2D.MipLevels = 1;
+			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynPointDepthPrev));
+		}
+	}
+
 	void Backend::ReleasePointResources()
 	{
 		ReleasePointWaterTextures();  // (47i) sized like them
@@ -950,6 +1013,7 @@ namespace RayTracingRT
 		if (pointIdxPrev_)  // (47z)
 			Retire(pointIdxPrev_, 0, nullptr);
 		pointIdxPrev_.Reset();
+		ReleasePointDepthPrev();  // (50l) sized like them
 		if (pointCounterReadback_ && pointCounterMapped_)
 			pointCounterReadback_->Unmap(0, nullptr);
 		pointCounterMapped_ = nullptr;
@@ -1200,10 +1264,50 @@ namespace RayTracingRT
 				a_list->ResourceBarrier(1, &widePre);
 			}
 		}
+		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's depth read at t11 (only with the shader's flag: it was copied after
+		// that trace, below).
+		const bool depthPrevRead = pl.depthPrevRead && pointDepthPrev_ && pointDepthPrevValid_;
+		if (depthPrevRead) {
+			D3D12_RESOURCE_BARRIER readPre = Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			a_list->ResourceBarrier(1, &readPre);
+		}
 		a_list->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
 		if (prevCopy) {
 			D3D12_RESOURCE_BARRIER prevPost = Transition(pointIdxPrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
 			a_list->ResourceBarrier(1, &prevPost);
+		}
+		// (50l) ... then this trace's depth (the render area of DepthMask, read-only here: a read-to-read state change, as the D3D11 queue may read
+		// it meanwhile with Split Trace Sync) copied into it for the next trace.
+		const bool depthPrevCopy = pl.depthPrevCopy && pointDepthPrev_ && depthMask_.resource12;
+		if (depthPrevCopy) {
+			constexpr auto kReadCopy = static_cast<D3D12_RESOURCE_STATES>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE);
+			D3D12_RESOURCE_BARRIER copyPre[2] = {
+				Transition(depthMask_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, kReadCopy),
+				Transition(pointDepthPrev_.Get(), depthPrevRead ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON,
+					D3D12_RESOURCE_STATE_COPY_DEST),
+			};
+			a_list->ResourceBarrier(2, copyPre);
+			D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+			dst.pResource = pointDepthPrev_.Get();
+			dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			dst.SubresourceIndex = 0;
+			src.pResource = depthMask_.resource12.Get();
+			src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+			src.SubresourceIndex = 0;
+			D3D12_BOX box{};
+			box.right = std::min(a_input.renderWidth, pointWidth_);
+			box.bottom = std::min(a_input.renderHeight, pointHeight_);
+			box.back = 1;
+			a_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+			D3D12_RESOURCE_BARRIER copyPost[2] = {
+				Transition(depthMask_.resource12.Get(), kReadCopy, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+				Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON),
+			};
+			a_list->ResourceBarrier(2, copyPost);
+			pointDepthPrevValid_ = true;
+		} else if (depthPrevRead) {
+			D3D12_RESOURCE_BARRIER readPost = Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &readPost);
 		}
 		if (wide) {
 			D3D12_RESOURCE_BARRIER widePost[2] = {

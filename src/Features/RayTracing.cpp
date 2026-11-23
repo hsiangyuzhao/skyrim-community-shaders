@@ -333,6 +333,8 @@ namespace
 	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop).
 	constexpr std::uint32_t kPointFlagDarkTolerant = 1048576u, kPointFlagGrazeOffset = 2097152u, kPointFlagSoftCut = 8388608u;
 	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
+	constexpr std::uint32_t kPointFlagFloorHysteresis = 134217728u;   // (50l) TracePointLightsCS: Weak-Light Cut: Hysteresis at the Floor
+	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
 	constexpr std::uint32_t kPointFlagBlueNoise = 16777216u;  // (50b) TracePointLightsCS: Blue-Noise Sampling (t10)
 	constexpr std::uint32_t kPointFlagWhiteNoise = 33554432u;  // (50e) TracePointLightsCS: RR: White-Noise Sampling (the DLSS RR route only)
 	// (49m) PointDenoiseCS: the trace wrote the fractional encoding (kFlagEdgeRays / kFlagSoftCut).
@@ -2118,6 +2120,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2FilteredClamp = read("PointV2FilteredClamp", defaults.PointV2FilteredClamp);  // (50i)
 		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
 		settings.PointBeamNoSoftCut = read("PointBeamNoSoftCut", defaults.PointBeamNoSoftCut);  // (50k)
+		settings.PointSteadyRange = read("PointSteadyRange", defaults.PointSteadyRange);  // (50l)
+		settings.PointFloorHysteresis = read("PointFloorHysteresis", defaults.PointFloorHysteresis);
+		settings.PointStickySameSurface = read("PointStickySameSurface", defaults.PointStickySameSurface);
+		settings.PointKeepThroughTurns = read("PointKeepThroughTurns", defaults.PointKeepThroughTurns);
 		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
 		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
@@ -2374,6 +2380,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2FilteredClamp"] = settings.PointV2FilteredClamp;  // (50i)
 	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
 	o_json["PointBeamNoSoftCut"] = settings.PointBeamNoSoftCut;  // (50k)
+	o_json["PointSteadyRange"] = settings.PointSteadyRange;  // (50l)
+	o_json["PointFloorHysteresis"] = settings.PointFloorHysteresis;
+	o_json["PointStickySameSurface"] = settings.PointStickySameSurface;
+	o_json["PointKeepThroughTurns"] = settings.PointKeepThroughTurns;
 	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
 	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
@@ -4212,6 +4222,7 @@ void RayTracing::RunFrame()
 	if (Util::IsInterior() || !sky || sky->mode.get() != RE::Sky::Mode::kFull) {
 		status = Status::Inactive;
 		statusReason = Util::IsInterior() ? "interior" : "no sky";
+		NotePointStop(kPLDropNoScene);  // (50l)
 		scene.Update(backend, kCaptureBudgetMs, globals::state->frameCount);  // drops exterior cells in interiors
 		if (!characters.Empty())
 			characters.ReleaseAll(backend);  // (45i) nothing is left out of the shadow maps here
@@ -4225,14 +4236,17 @@ void RayTracing::RunFrame()
 	if (!mask.texture || !mask.SRV || !depth.depthSRV) {
 		status = Status::Inactive;
 		statusReason = "shadow mask not available";
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
 	}
 	D3D11_TEXTURE2D_DESC desc{};
 	mask.texture->GetDesc(&desc);
 	ShrinkToRenderAlloc(desc);  // (46q) Size Buffers to Render Resolution
 	const bool sunOn = SunOn();  // (47n) Sun "Off": no MaskTemp, no sun trace / denoiser / combine (RunNoSunFrame)
-	if (!EnsureD3D11Resources(desc, sunOn))
+	if (!EnsureD3D11Resources(desc, sunOn)) {
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
+	}
 	std::string reason;
 	if (!backend.EnsureTextures(desc.Width, desc.Height, reason)) {
 		Disable(Status::Failed, reason);
@@ -4253,6 +4267,7 @@ void RayTracing::RunFrame()
 	if (!ComputeRects(traceRect, coreRect, camX, camY)) {
 		status = Status::Waiting;
 		statusReason = "waiting for loaded cells";
+		NotePointStop(kPLDropNoScene);  // (50l)
 		backend.Tick();
 		return;
 	}
@@ -4321,8 +4336,10 @@ void RayTracing::RunFrame()
 	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
 	const std::uint32_t width = std::min<std::uint32_t>(static_cast<std::uint32_t>(renderSize.x), desc.Width);
 	const std::uint32_t height = std::min<std::uint32_t>(static_cast<std::uint32_t>(renderSize.y), desc.Height);
-	if (width == 0 || height == 0)
+	if (width == 0 || height == 0) {
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
+	}
 	if (!sunOn) {
 		// (47n) Sun "Off": point lights and RTAO only (as indoors), the cascades and Screen Space Shadows untouched.
 		RunNoSunFrame(depth.depthSRV, mask.SRV, traceRect, camX, camY, camZ, width, height, validate);
@@ -4335,6 +4352,7 @@ void RayTracing::RunFrame()
 	if (!sunLight) {
 		status = Status::Inactive;
 		statusReason = "no sun light";
+		NotePointStop(kPLDropNoScene);  // (50l)
 		return;
 	}
 	auto direction = sunLight->GetWorldDirection();
@@ -4646,6 +4664,8 @@ void RayTracing::RunFrame()
 		aoHistoryValid = false;
 	// (46b) The point lights went out with it: Light Limit Fix (next in the prepass list) may tag its lights.
 	pointThisFrame = input.pointLights != nullptr && backend.GetStats().pointTracedLastFrame;
+	if (input.pointLights && !pointThisFrame)
+		NotePointStop(kPLDropNoPointList);  // (50l) the trace went out without the point lights
 	pointSelector.Publish(pointThisFrame);
 	if (!pointThisFrame) {
 		pointK = 0;
@@ -4880,6 +4900,8 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 		return;
 	}
 	pointThisFrame = input.pointLights != nullptr && backend.GetStats().pointTracedLastFrame;
+	if (input.pointLights && !pointThisFrame)
+		NotePointStop(kPLDropNoPointList);  // (50l) the trace went out without the point lights
 	pointSelector.Publish(pointThisFrame);
 	if (!pointThisFrame) {
 		pointK = 0;
@@ -5992,6 +6014,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
+	config.steadyRange = settings.PointSteadyRange;          // (50l) Steady Light Range
+	config.keepThroughTurns = settings.PointKeepThroughTurns;  // (50l) Keep Light Choice Through Turns
 	double reachPoint[3]{};
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		const auto p = player->GetPosition();
@@ -6132,6 +6156,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		flags |= kPointFlagSoftCut;
 	if (Settings::PointSoftCut && settings.PointBeamNoSoftCut)  // (50k)
 		flags |= kPointFlagBeamNoSoftCut;
+	if (settings.PointFloorHysteresis)  // (50l) Weak-Light Cut: Hysteresis at the Floor
+		flags |= kPointFlagFloorHysteresis;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
@@ -6192,6 +6218,19 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		}
 		pointInput.reproject = true;
 		flags |= kPointFlagStickyReproject;
+	}
+	// (50l) Stable Light Choice: Same Surface Only: this trace's depth is copied for the next one (made on first use); the check runs once a
+	// trace has left its depth (the copy of the last trace that went out, matching the reprojection's "last trace").
+	pointInput.depthPrevCopy = false;
+	pointInput.depthPrevRead = false;
+	if (settings.PointStickySameSurface && backend.EnsurePointDepthPrev()) {
+		pointInput.depthPrevCopy = true;
+		if (pointInput.reproject && backend.PointDepthPrevValid()) {
+			pointInput.depthPrevRead = true;
+			flags |= kPointFlagStickySameSurface;
+		}
+	} else if (!settings.PointStickySameSurface && backend.PointDepthPrevBytes() != 0) {
+		backend.ReleasePointDepthPrev();  // switched off: its memory goes (made again on the next use)
 	}
 	// (50f) This trace's camera becomes the next one's "last trace" only once it is submitted (CommitPointTraceState): 47z kept it here, so
 	// after a trace that did not go out the next one reprojected the older trace's PLIdx with the skipped frame's camera.
@@ -6738,7 +6777,8 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
 		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill }, { "PointBeamNoSoftCut", settings.PointBeamNoSoftCut },
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
-		{ "PointDenoiser", settings.PointDenoiser } };
+		{ "PointDenoiser", settings.PointDenoiser }, { "PointSteadyRange", settings.PointSteadyRange }, { "PointFloorHysteresis", settings.PointFloorHysteresis },
+		{ "PointStickySameSurface", settings.PointStickySameSurface }, { "PointKeepThroughTurns", settings.PointKeepThroughTurns } };  // (50l)
 	{
 		const auto& fb = globals::game::frameBufferCached;
 		json cam;
@@ -6793,8 +6833,6 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 
 json RayTracing::PointCaptureFrameState() const
 {
-	static constexpr const char* kDrops[] = { "not running", "ok", "not traced", "D3D12 busy", "early-prep skin mismatch", "no light selected / resources",
-		"FinishFrame early-out", "denoiser early-out", "no history" };
 	json j;
 	j["point_denoised"] = pointDenoised;
 	j["point_this_frame"] = pointThisFrame;
@@ -6804,7 +6842,7 @@ json RayTracing::PointCaptureFrameState() const
 	j["point_wide_this_frame"] = pointWideThisFrame;
 	j["point_history_valid"] = pointHistoryValid;
 	j["point_history_used"] = pointHistoryUsed;
-	j["drop_reason"] = kDrops[std::clamp(pointDrop + 1, 0, 8)];
+	j["drop_reason"] = PointDropName(pointDrop);  // (50l) codes 8 - 11 too
 	j["drop_code"] = pointDrop;
 	j["tags_published"] = pointSelector.Published();
 	j["interior"] = interiorThisFrame;
@@ -7211,7 +7249,8 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 	if (!a_input.pointLights)
 		return;  // nothing prepared (pointDrop says why)
 	if (!a_traced) {
-		pointDrop = st.skippedFramesBusy != a_busyBefore ? kPLDropBusy : kPLDropNotTraced;
+		// (50l) Not for want of a context: the recording / submission itself gave up (TLAS, alpha records, submit thread) -> its own code.
+		pointDrop = st.skippedFramesBusy != a_busyBefore ? kPLDropBusy : kPLDropSubmitFailed;
 		// Nothing of the denoiser's history was touched and FinishFrame will not run (prevViewProj stays the history's camera): the history
 		// stays valid into the next frame, with this selection's slot motion carried.
 		if (!backend.HasFailed()) {
@@ -7299,11 +7338,9 @@ void RayTracing::NotePointOutcome()
 			++pointShortDrops;
 			const std::int64_t now = Qpc();
 			if (pointDropLogQpc == 0 || static_cast<double>(now - pointDropLogQpc) * QpcMs() > 2000.0) {
-				static constexpr const char* kReasons[] = { "ok", "not traced", "D3D12 busy", "early-prep skin mismatch", "no light selected / resources",
-					"FinishFrame early-out", "denoiser early-out", "no history" };
 				std::string reasons;
 				for (std::uint32_t i = 0; i < pointDropRun; ++i)
-					reasons += std::format("{}{}", i ? ", " : "", kReasons[std::clamp(pointDropRunReasons[i], 0, 7)]);
+					reasons += std::format("{}{}", i ? ", " : "", PointDropName(pointDropRunReasons[i]));
 				logger::info("[RayTracing] Point-light shadows missing for {} frame(s) between denoised frames ({}); this frame {} history; {} such gaps so far ({} not logged)",
 					pointDropRun, reasons, pointHistoryUsed ? "kept the" : "without", pointShortDrops, pointShortDrops - 1 - pointShortDropsLogged);
 				++pointShortDropsLogged;
@@ -7316,10 +7353,60 @@ void RayTracing::NotePointOutcome()
 		if (pointDropRun < 3)
 			pointDropRunReasons[pointDropRun] = pointDrop;
 		++pointDropRun;
+		LogPointMiss();  // (50l) one line per such frame (rate-limited)
 	} else if (!dropped) {
 		pointGoodLast = false;  // not wanted this frame: no gap to report
 		pointDropRun = 0;
 	}
+}
+
+const char* RayTracing::PointDropName(int a_code)
+{
+	// (50l) kPLDrop* (F7 rt_pl_drop_reason, the capture's drop_reason, the log lines).
+	static constexpr const char* kNames[] = { "not running", "ok", "not traced", "D3D12 busy", "early-prep skin mismatch", "no light selected / resources",
+		"FinishFrame early-out", "denoiser early-out", "no history", "no shadow mask / depth / work textures", "nothing to trace in yet (interior not captured, cells, sun)",
+		"trace not recorded / submitted", "trace went out without the point lights" };
+	return kNames[std::clamp(a_code + 1, 0, static_cast<int>(std::size(kNames)) - 1)];
+}
+
+void RayTracing::LogPointMiss()
+{
+	// (50l) A frame that wanted the point-light shadows after a denoised one but did not use them (every light took its old shadow): one line,
+	// with the local time (to match "it flickered around HH:MM:SS"), the in-game hour, the frame number and the reason code. At most
+	// kPointMissLogLines lines per kPointMissLogWindowMs; the rest are counted and reported with the next line that is written.
+	static constexpr std::uint32_t kPointMissLogLines = 12;
+	static constexpr double kPointMissLogWindowMs = 10000.0;
+	const std::int64_t now = Qpc();
+	if (pointMissLogWindowQpc == 0 || static_cast<double>(now - pointMissLogWindowQpc) * QpcMs() > kPointMissLogWindowMs) {
+		pointMissLogWindowQpc = now;
+		pointMissLogLines = 0;
+	}
+	if (pointMissLogLines >= kPointMissLogLines) {
+		++pointMissLogSuppressed;
+		return;
+	}
+	++pointMissLogLines;
+	std::tm local{};
+	const auto wall = std::chrono::system_clock::now();
+	const std::time_t t = std::chrono::system_clock::to_time_t(wall);
+	localtime_s(&local, &t);
+	const auto ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(wall.time_since_epoch()).count() % 1000);
+	float gameHour = -1.0f;
+	if (auto* calendar = RE::Calendar::GetSingleton())
+		gameHour = calendar->GetHour();
+	std::string gameTime = "?";
+	if (gameHour >= 0.0f && std::isfinite(gameHour)) {
+		const int minutes = static_cast<int>(gameHour * 60.0f) % (24 * 60);
+		gameTime = std::format("{:02}:{:02}", minutes / 60, minutes % 60);
+	}
+	std::string suppressed;
+	if (pointMissLogSuppressed != 0) {
+		suppressed = std::format("; {} earlier such frame(s) not logged", pointMissLogSuppressed);
+		pointMissLogSuppressed = 0;
+	}
+	logger::info("[RayTracing] Point-light shadows not used: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}), frame {} of this gap{}{}", local.tm_hour,
+		local.tm_min, local.tm_sec, ms, gameTime, globals::state->frameCount, pointDrop, PointDropName(pointDrop), pointDropRun,
+		interiorThisFrame ? ", interior" : "", suppressed);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -9002,13 +9089,16 @@ void RayTracing::RunInteriorFrame()
 	if (!mask.texture || !mask.SRV || !depth.depthSRV) {
 		status = Status::Inactive;
 		statusReason = "shadow mask not available";
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
 	}
 	D3D11_TEXTURE2D_DESC desc{};
 	mask.texture->GetDesc(&desc);
 	ShrinkToRenderAlloc(desc);  // (46q) Size Buffers to Render Resolution
-	if (!EnsureD3D11Resources(desc))
+	if (!EnsureD3D11Resources(desc)) {
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
+	}
 	std::string reason;
 	if (!backend.EnsureTextures(desc.Width, desc.Height, reason)) {
 		Disable(Status::Failed, reason);
@@ -9051,6 +9141,7 @@ void RayTracing::RunInteriorFrame()
 		backend.Tick();
 		status = Status::Waiting;
 		statusReason = "capturing the interior";
+		NotePointStop(kPLDropNoScene);  // (50l)
 		LogInteriorProgress(false);
 		return;
 	}
@@ -9087,8 +9178,10 @@ void RayTracing::RunInteriorFrame()
 	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
 	const std::uint32_t width = std::min<std::uint32_t>(static_cast<std::uint32_t>(renderSize.x), desc.Width);
 	const std::uint32_t height = std::min<std::uint32_t>(static_cast<std::uint32_t>(renderSize.y), desc.Height);
-	if (width == 0 || height == 0)
+	if (width == 0 || height == 0) {
+		NotePointStop(kPLDropNoTargets);  // (50l)
 		return;
+	}
 
 	const auto& invViewProj = fb.GetCameraViewProjInverse(0);
 	RayTracingRT::FrameInput input;
@@ -9226,6 +9319,8 @@ void RayTracing::RunInteriorFrame()
 		return;
 	}
 	pointThisFrame = input.pointLights != nullptr && backend.GetStats().pointTracedLastFrame;
+	if (input.pointLights && !pointThisFrame)
+		NotePointStop(kPLDropNoPointList);  // (50l) the trace went out without the point lights
 	pointSelector.Publish(pointThisFrame);
 	if (!pointThisFrame) {
 		pointK = 0;
@@ -10460,6 +10555,33 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  side has the game's own window shadow instead, so fading it only turned shadowed rays half-lit: white dots on hair");
 				ImGui::Text("  and skin in a window beam. Other lights keep the soft hand-off. Off: as in 50j.");
 			}
+			// (50l) Four A/B switches for long-standing point-light bugs (default off: off = 50k exactly).
+			ImGui::Checkbox("Steady Light Range", &settings.PointSteadyRange);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default): as in 50k. On: which lights are traced at a pixel, and how strongly a weak light's shadow is faded in, are");
+				ImGui::Text("  worked out with each light's range smoothed over time. Inverse Square Lighting makes a candle's range follow its flicker");
+				ImGui::Text("  (about 124 - 132 units for a small candle); the light choice used that flickering range, so near the edge of a candle's");
+				ImGui::Text("  reach its traced shadow switched on and off with the flicker. Brightness and colour of the light are not changed.");
+			}
+			ImGui::Checkbox("Weak-Light Cut: Hysteresis at the Floor", &settings.PointFloorHysteresis);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default): as in 50k. On: a light traced at a pixel last frame keeps being traced down to half of the minimum");
+				ImGui::Text("  brightness (and half of the sun gate outdoors) as it already does for the minimum share. Without it, in dim corners and");
+				ImGui::Text("  in sunlight a light hovering at that minimum switched between traced and not traced from frame to frame.");
+			}
+			ImGui::Checkbox("Stable Light Choice: Same Surface Only", &settings.PointStickySameSurface);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default): as in 50k. On: last frame's light choice is carried over to a pixel only where that pixel showed the same");
+				ImGui::Text("  surface last frame (a depth check, as the denoiser does). After a fast turn the surface that comes into view no longer");
+				ImGui::Text("  inherits the lights of what was in front of it, which could keep the right light (a candle) untraced there.");
+				ImGui::Text("  Costs one depth copy per frame (a few MB of memory while on).");
+			}
+			ImGui::Checkbox("Keep Light Choice Through Turns", &settings.PointKeepThroughTurns);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default): as in 50k. On: a light that was traced in the last ~3 s keeps its looser entry limits while it is out of");
+				ImGui::Text("  view. Without it a small candle that left the view (turned away) had to pass the full 128-unit range limit again when");
+				ImGui::Text("  it came back, which its flickering range only does now and then: its shadow appeared up to half a second late.");
+			}
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -11379,6 +11501,8 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
+	text += std::format(", steady light range {}, floor hysteresis {}, same-surface sticky {}, keep choice through turns {}", settings.PointSteadyRange ? "on" : "off",
+		settings.PointFloorHysteresis ? "on" : "off", settings.PointStickySameSurface ? "on" : "off", settings.PointKeepThroughTurns ? "on" : "off");  // (50l)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
@@ -11489,6 +11613,10 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
+	j["point_steady_range"] = settings.PointSteadyRange;  // (50l)
+	j["point_floor_hysteresis"] = settings.PointFloorHysteresis;
+	j["point_sticky_same_surface"] = settings.PointStickySameSurface;
+	j["point_keep_through_turns"] = settings.PointKeepThroughTurns;
 	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)
 	j["sigma_thin_back_facing"] = settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off";  // (50i)
 	j["point_v2_mb"] = static_cast<double>(pointV2D3D11Bytes + backend.PointBlueNoiseBytes()) / (1024.0 * 1024.0);
