@@ -182,5 +182,6 @@ private:
 	bool opaqueWindow = false;  // between BeginOpaquePass and EndOpaquePass with the image bound
 	bool effectsWindow = false;  // (47p) from EndOpaquePass to the engine's image space: soft effects at 2x2
 	bool imageBound = false;
+	bool rrSuppressed = false;  // (50j) the last opaque pass ran without VRS because DLSS Ray Reconstruction was active
 	Table appliedTable = Table::Off;
 };

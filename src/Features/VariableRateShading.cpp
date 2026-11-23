@@ -1,6 +1,7 @@
 #include "VariableRateShading.h"
 
 #include "Deferred.h"
+#include "Features/RayTracing.h"
 #include "Menu.h"
 #include "ShaderCache.h"
 #include "State.h"
@@ -449,6 +450,14 @@ void VariableRateShading::BeginOpaquePass()
 		lastBuildFrame = frameIndex;
 	}
 
+	// (50j) Off while DLSS Ray Reconstruction is active (user decision 2026-11-23; reviews/research-vrs-dlssrr-2026-11.md, option 1): coarse
+	// shading copies one raw noise sample (RT shadows, IGN) to a 2x2 block, which RR keeps as detail and which then shimmers. The rate image
+	// is still built and the analysis still runs (it sees AppliedRatesValid = 0: everything shaded at full rate), so nothing stale is left
+	// for the first frame after RR is turned off; only the image is not bound (no opaque window: every draw at 1x1).
+	rrSuppressed = RayTracing::UpscalingRRActive();
+	if (rrSuppressed)
+		return;
+
 	const Nvapi& nvapi = GetNvapi();
 	if (const NvAPI_Status status = nvapi.setView(context, static_cast<ID3D11NvShadingRateResourceView*>(rateImageView[currentImage])); status != NVAPI_OK) {
 		DisableForSession(std::format("NvAPI_D3D11_RSSetShadingRateResourceView failed ({}).", static_cast<int>(status)));
@@ -734,6 +743,16 @@ void VariableRateShading::DrawSettings()
 		ImGui::Text("Lowers shading detail on flat, low-detail parts of the scene to save GPU time. Off by default because it can make parts of the image softer; needs an NVIDIA RTX 20-series or newer card.");
 	}
 
+	// (50j) Status: forced off while DLSS Ray Reconstruction runs (BeginOpaquePass).
+	const bool rrNow = RayTracing::UpscalingRRActive();
+	if (settings.Enabled && rrNow) {
+		ImGui::TextColored(palette.Warning, "Off while Ray Reconstruction is active");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("DLSS Ray Reconstruction needs every pixel shaded on its own: coarse 2x2 shading makes the shaded-down areas shimmer under it.");
+			ImGui::Text("VRS turns itself back on as soon as Ray Reconstruction is switched off in Upscaling (your settings here are kept).");
+		}
+	}
+
 	ImGui::BeginDisabled(!settings.Enabled);
 
 	// (44h) Mode, Protect Normal Detail, Coarsen Delay, Coarsest Rate, Include Grass and Include Other
@@ -762,7 +781,7 @@ void VariableRateShading::DrawSettings()
 	else
 		ImGui::TextDisabled("Never affected: the ground, cut-out objects other than grass, blended decals, shadows, sky, water, UI, post-processing. Soft effects: 2x2.");
 
-	if (IsActive() && hasRateCounts) {
+	if (IsActive() && hasRateCounts && !rrNow) {  // (50j) no tile counts while RR keeps VRS off
 		uint32_t total = 0;
 		float work = 0.0f;
 		for (uint32_t i = 0; i < kRateIndices; i++) {

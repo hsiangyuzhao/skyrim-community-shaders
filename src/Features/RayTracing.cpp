@@ -3020,16 +3020,16 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	// our own (not the NRD service's: its per-frame cache feeds the SSRT instances' history): matrices as
 	// the NRD service builds them, jitter from Upscaling, frameIndex +1 per SIGMA frame only (hard constraint
 	// #4; timeDeltaBetweenFrames is left to NRD).
-	// (50i) SIGMA: Back-Facing From Trace on Thin Surfaces: the SIGMA_THIN_TRACE variant (off, or it failing: the 50h shader exactly).
+	// (50i, 50j) SIGMA: Shadow From Trace Only (No N.L Forcing): the SIGMA_THIN_TRACE variant (off, or it failing: the 50h shader exactly).
 	ID3D11ComputeShader* prep = nullptr;
 	sigmaThinUsed = false;
 	if (settings.SigmaThinBackFacing && !sigmaThinFailed) {
-		prep = GetShaderDefined(sigmaThinPrepCS, L"Data\\Shaders\\RayTracing\\SigmaPrepCS.hlsl", "SigmaPrepCS (thin surfaces: trace result)", "SIGMA_THIN_TRACE");
+		prep = GetShaderDefined(sigmaThinPrepCS, L"Data\\Shaders\\RayTracing\\SigmaPrepCS.hlsl", "SigmaPrepCS (shadow from trace only)", "SIGMA_THIN_TRACE");
 		if (prep)
 			sigmaThinUsed = true;
 		else {
 			sigmaThinFailed = true;
-			logger::warn("[RayTracing] SigmaPrepCS (SIGMA_THIN_TRACE) did not compile: SIGMA: Back-Facing From Trace on Thin Surfaces is off this session");
+			logger::warn("[RayTracing] SigmaPrepCS (SIGMA_THIN_TRACE) did not compile: SIGMA: Shadow From Trace Only is off this session");
 		}
 	}
 	if (!prep)
@@ -10085,12 +10085,13 @@ void RayTracing::DrawSunPage()
 					ImGui::Text("  find, which can be far away: SIGMA then blurred a sharp self-shadow over a wide area in blocky steps).");
 					ImGui::Text("  Only the blur width changes, not what is lit. Costs a little more ray time near characters. Off: as in 50h.");
 				}
-				ImGui::Checkbox("SIGMA: Back-Facing From Trace on Thin Surfaces", &settings.SigmaThinBackFacing);
+				// (50j) Same switch (JSON key SigmaThinBackFacing), now everywhere: no N.L forcing at all.
+				ImGui::Checkbox("SIGMA: Shadow From Trace Only (No N.L Forcing)", &settings.SigmaThinBackFacing);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default): on leaves, grass, hair and other thin or ragged surfaces (where the surface direction estimated from");
-					ImGui::Text("  depth is unreliable) SIGMA takes the sun ray's own result instead of forcing \"facing away from the sun = shadow\".");
-					ImGui::Text("  Fixes sunlit leaves and bushes turning darker with SIGMA than with Off. Flat, solid surfaces keep NVIDIA's rule.");
-					ImGui::Text("  Lighting still darkens surfaces that really face away from the sun (it uses the true surface direction). Off: as in 50h.");
+					ImGui::Text("On (default): SIGMA is told exactly what the sun rays found, as Off and Penumbra show it. It no longer turns every pixel");
+					ImGui::Text("  whose depth-estimated surface faces away from the sun into hard shadow: hair, leaves and cloth (thin, see-through or");
+					ImGui::Text("  lit from behind) stop going dark with SIGMA. Solid objects still get their shadow side: the sun ray is blocked by the");
+					ImGui::Text("  object itself there, and Lighting still darkens surfaces that really face away (true surface direction). Off: as in 50h.");
 					if (sigmaThinFailed)
 						ImGui::Text("Not available this session (its shader did not compile).");
 				}
@@ -11356,7 +11357,7 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
-	text += std::format(", SIGMA nearest character blocker {}, SIGMA thin back-facing from trace {}", settings.SigmaNearestCharacter ? "on" : "off",
+	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
 	text += std::format(", buildings kept in the sun shadow map: {} draws", RayTracingCasterFilter::KeptLastFrame());

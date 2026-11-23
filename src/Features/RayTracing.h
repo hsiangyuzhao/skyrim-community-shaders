@@ -933,7 +933,7 @@ private:
 	std::unique_ptr<NRDReblurIntegration> sigma;
 	DenoiseTexture sigmaViewZ, sigmaNormal, sigmaMotion, sigmaPenumbra, sigmaOut;
 	winrt::com_ptr<ID3D11ComputeShader> sigmaPrepCS;
-	winrt::com_ptr<ID3D11ComputeShader> sigmaThinPrepCS;  // (50i) SIGMA_THIN_TRACE: SIGMA: Back-Facing From Trace on Thin Surfaces
+	winrt::com_ptr<ID3D11ComputeShader> sigmaThinPrepCS;  // (50i) SIGMA_THIN_TRACE: SIGMA: Shadow From Trace Only (No N.L Forcing)
 	std::uint64_t sigmaBytes = 0;
 	std::uint32_t sigmaFrame = 0;
 	bool sigmaHistoryValid = false;
@@ -1380,7 +1380,7 @@ private:
 	int sunCaptureFrames = 24;
 	float sunCaptureDelay = 1.0f;
 	std::string sunCaptureError;
-	bool sigmaThinUsed = false;  // (50i) SigmaPrepCS SIGMA_THIN_TRACE ran this frame (SIGMA: Back-Facing From Trace on Thin Surfaces)
+	bool sigmaThinUsed = false;  // (50i) SigmaPrepCS SIGMA_THIN_TRACE ran this frame (SIGMA: Shadow From Trace Only (No N.L Forcing))
 	bool sigmaThinFailed = false;  // (50i) its variant did not compile: off this session
 	void CaptureSigmaDispatch(const nrd::CommonSettings& a_common, const nrd::SigmaSettings& a_sigma);
 	std::uint64_t SunCaptureBytesPerFrame() const;

@@ -21,9 +21,6 @@ RWTexture2D<float2> OutMotion : register(u2);
 RWTexture2D<float> OutPenumbra : register(u3);
 
 static const float kFarViewZ = 3.402823466e+38;
-#if defined(SIGMA_THIN_TRACE)
-static const uint kThinResolved = 3u;  // (50i) PointDenoiseV2CS kMatchResolvedNeighbours
-#endif
 
 float PackPenumbra(float distanceToOccluder, float tanOfLightAngularRadius)
 {
@@ -75,33 +72,17 @@ float PackPenumbra(float distanceToOccluder, float tanOfLightAngularRadius)
 
 			const float4 v = Visibility[p];
 #if defined(SIGMA_THIN_TRACE)
-			// (50i) "SIGMA: Back-Facing From Trace on Thin Surfaces". NRD README ("NoL <= 0 - 0, it's very important") assumes the shading
-			// normal; ours comes from depth. Where it is unreliable the NoL test is skipped and SIGMA gets what the trace found (what Off /
-			// Penumbra show there):
-			//   - TraceShadowsCS kFlagStableNormal's own test (45j): both neighbours on one axis jump in distance (a leaf, a blade, a strand);
-			//     the trace itself already used the view direction as the normal there;
-			//   - a surface not resolved at pixel scale: fewer than kThinResolved of the 8 neighbours lie on this pixel's tangent plane within
-			//     one footprint / |N.V| (PointDenoiseV2CS PL_MATCH's resolved-surface test, 50g: kMatchResolvedNeighbours / kMatchTapNormalPx).
-			// Elsewhere the NRD rule stands. No light leak: Lighting multiplies the sun by its own N.L with the real normal.
-			bool thin = false;
-			{
-				const float tol = dist * 0.02 + 4.0;  // TraceShadowsCS kFlagStableNormal
-				const float3 Pl = RTPosition(pl, dl), Pr = RTPosition(pr, dr), Pu = RTPosition(pu, du), Pd = RTPosition(pd, dd);
-				const bool edgeX = abs(length(Pl) - dist) > tol && abs(length(Pr) - dist) > tol;
-				const bool edgeY = abs(length(Pu) - dist) > tol && abs(length(Pd) - dist) > tol;
-				const float footprint = max(length(RTPosition(pr, depth) - P), 1e-3);
-				const float planeTol = footprint / max(abs(dot(N, V)), 0.25);
-				uint coplanar = 0u;
-				[unroll] for (int k = 0; k < 9; ++k)
-				{
-					const int2 q = clamp(p + int2(k % 3 - 1, k / 3 - 1), int2(0, 0), maxP);
-					const float dq = abs(DepthMask[q]);
-					if (any(q != p) && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeTol)
-						++coplanar;
-				}
-				thin = edgeX || edgeY || coplanar < kThinResolved;
-			}
-			if (((flags & kFlagTraceSkipped) && sd < 0.0) || (!thin && dot(N, SunDirection.xyz) <= 0.0)) {
+			// (50j) "SIGMA: Shadow From Trace Only (No N.L Forcing)" (50i tried this only where the depth normal looked unreliable; hair cards
+			// and leaves are planar in depth, so 29-30 % of the trace's lit pixels still came out hard-dark in the user's sun capture). The
+			// penumbra input is exactly what the trace says: 0 only where the trace was skipped (engine mask already 0), lit -> NRD_FP16_MAX,
+			// blocked -> the blocker distance. NRD README ("NoL <= 0 - 0, it's very important") assumes the shading normal of an opaque surface;
+			// before the opaque pass we only have depth normals. Why this is safe:
+			//   (1) it is what the Off and Penumbra paths already show (CombineCS never forces N.L), and the user's raw image is correct;
+			//   (2) on closed opaque geometry a back-facing pixel's sun ray enters the object and is blocked at a tiny distance, so the trace
+			//       already gives a hard shadow there: the rule only changed thin two-sided / translucent surfaces, where it is wrong for our
+			//       materials (hair, leaves, cloth);
+			//   (3) Lighting applies its own N.L and translucency with the real normal.
+			if ((flags & kFlagTraceSkipped) && sd < 0.0) {
 #else
 			if (((flags & kFlagTraceSkipped) && sd < 0.0) || dot(N, SunDirection.xyz) <= 0.0) {
 #endif
