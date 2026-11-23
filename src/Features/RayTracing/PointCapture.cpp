@@ -149,7 +149,7 @@ namespace RayTracingPointCapture
 				worker.detach();
 	}
 
-	bool Capture::Start(std::uint32_t a_frames, float a_delaySeconds, std::uint64_t a_bytesPerFrame, json a_header, std::string& o_error)
+	bool Capture::Start(std::uint32_t a_frames, float a_delaySeconds, std::uint64_t a_bytesPerFrame, json a_header, std::string& o_error, float a_durationSeconds)
 	{
 		if (Busy()) {
 			o_error = "a capture is already running";
@@ -167,7 +167,7 @@ namespace RayTracingPointCapture
 		try {
 			const auto root = *dir / "CommunityShaders" / "Capture";
 			std::filesystem::create_directories(root);
-			const std::uint64_t need = 2ull * a_frames * a_bytesPerFrame;
+			const std::uint64_t need = 2ull * ExpectedFrames(a_frames, a_durationSeconds) * a_bytesPerFrame;  // (50k) by the duration when one is set
 			const auto space = std::filesystem::space(root);
 			if (space.available < need) {
 				o_error = std::format("not enough free disk space: {:.1f} GB needed (2x the estimate), {:.1f} GB free", static_cast<double>(need) / 1e9,
@@ -196,7 +196,9 @@ namespace RayTracingPointCapture
 			o_error = std::format("could not create the capture folder ({})", e.what());
 			return false;
 		}
-		target_ = std::clamp(a_frames, 1u, 64u);
+		target_ = std::clamp(a_frames, 1u, kMaxFrames);
+		durationMs_ = std::clamp(static_cast<double>(a_durationSeconds), 0.0, 10.0) * 1000.0;  // (50k)
+		capturedMs_ = 0.0;
 		delaySeconds_ = std::clamp(a_delaySeconds, 0.0f, 10.0f);
 		armedQpc_ = Qpc();
 		closedQpc_ = 0;
@@ -283,7 +285,7 @@ namespace RayTracingPointCapture
 				current_->frameEnded = true;
 				current_ = nullptr;
 			}
-			if (denoisedCount_ >= target_ && !current_) {
+			if (Enough() && !current_) {
 				state_ = State::Writing;
 				logger::info("[RayTracing] {} capture: {} frames captured, writing", label_, denoisedCount_);
 			} else if (++idleTicks_ > kIdleTicksStop) {
@@ -666,6 +668,7 @@ namespace RayTracingPointCapture
 		record->tick = tick_;
 		record->denoised = true;
 		record->ms = QpcToMs(Qpc() - startQpc_);
+		capturedMs_ += static_cast<double>(RE::GetSecondsSinceLastFrame()) * 1000.0;  // (50k) Capture Duration: the game time this record covers
 		record->meta = a_dispatch.meta.is_object() ? a_dispatch.meta : json::object();
 		record->meta["shader_file"] = a_dispatch.shaderFile;
 		record->meta["shader_defines"] = a_dispatch.defines;
@@ -747,6 +750,7 @@ namespace RayTracingPointCapture
 			record->tick = tick_;
 			record->denoised = false;
 			record->ms = QpcToMs(Qpc() - startQpc_);
+			capturedMs_ += static_cast<double>(RE::GetSecondsSinceLastFrame()) * 1000.0;  // (50k)
 			record->meta = json::object();
 			record->meta["frame_end"] = std::move(a_meta);
 			record->traceInfo = json::object();
@@ -756,7 +760,7 @@ namespace RayTracingPointCapture
 			record->outputsCopied = true;
 			inFlight_.push_back(std::move(record));
 		}
-		if (denoisedCount_ >= target_) {
+		if (Enough()) {
 			state_ = State::Writing;
 			logger::info("[RayTracing] {} capture: {} frames captured, writing", label_, denoisedCount_);
 		}
@@ -876,7 +880,8 @@ namespace RayTracingPointCapture
 		case State::Armed:
 			return std::format("Armed: close this menu; capturing starts {:.1f} s later (turn the camera then)", delaySeconds_);
 		case State::Capturing:
-			return std::format("Capturing {} / {} frames", denoisedCount_, target_);
+			return durationMs_ > 0.0 ? std::format("Capturing {:.1f} / {:.1f} s ({} frames, cap {})", capturedMs_ / 1000.0, durationMs_ / 1000.0, denoisedCount_, target_) :
+			                            std::format("Capturing {} / {} frames", denoisedCount_, target_);
 		case State::Writing:
 			{
 				std::scoped_lock lk(queueMutex_);

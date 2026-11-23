@@ -88,7 +88,19 @@ namespace RayTracingPointCapture
 
 		/// Arms a capture of a_frames denoised frames, starting a_delaySeconds after the CS menu is closed. a_bytesPerFrame: the estimate
 		/// (the disk must have twice the total free). a_header: written to capture.json. Returns false (o_error) when it cannot start.
-		bool Start(std::uint32_t a_frames, float a_delaySeconds, std::uint64_t a_bytesPerFrame, json a_header, std::string& o_error);
+		/// (50k) a_durationSeconds > 0: capture until the captured records' engine frame times add up to it (a_frames is then the cap).
+		bool Start(std::uint32_t a_frames, float a_delaySeconds, std::uint64_t a_bytesPerFrame, json a_header, std::string& o_error, float a_durationSeconds = 0.0f);
+		/// (50k) The frames a capture is expected to take: a_frames, or with a duration the frames that many seconds hold at the current frame
+		/// time (at most a_frames).
+		static constexpr std::uint32_t kMaxFrames = 300;  // (50k) the cap of a capture (was 64)
+		static std::uint32_t ExpectedFrames(std::uint32_t a_frames, float a_durationSeconds)
+		{
+			const std::uint32_t cap = std::clamp(a_frames, 1u, kMaxFrames);
+			if (a_durationSeconds <= 0.0f)
+				return cap;
+			const float frameSeconds = std::max(RE::GetSecondsSinceLastFrame(), 1.0f / 500.0f);
+			return std::clamp(static_cast<std::uint32_t>(std::ceil(a_durationSeconds / frameSeconds)), 1u, cap);
+		}
 		/// Stops a session (the frames already copied are still written).
 		void Stop(const char* a_reason);
 
@@ -178,6 +190,8 @@ namespace RayTracingPointCapture
 		std::string prefix_, label_, idleReason_, tooManyReason_;  // (50i)
 		std::atomic<State> state_{ State::Idle };
 		std::uint32_t target_ = 24;
+		double durationMs_ = 0.0, capturedMs_ = 0.0;  // (50k) Capture Duration: the game time to cover (0 = by frame count) and covered so far
+		[[nodiscard]] bool Enough() const { return denoisedCount_ >= target_ || (durationMs_ > 0.0 && capturedMs_ >= durationMs_); }
 		float delaySeconds_ = 1.0f;
 		std::int64_t armedQpc_ = 0, closedQpc_ = 0, startQpc_ = 0;
 		std::uint32_t lastTickFrame_ = UINT32_MAX;

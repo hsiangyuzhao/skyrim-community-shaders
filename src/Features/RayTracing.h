@@ -302,7 +302,9 @@ public:
 		// 5x5 moments of the filtered result, NRD SIGMA_TemporalStabilization) and Short-History Fill (PointDenoiseV2FixCS: NRD RELAX / REBLUR
 		// HistoryFix + RELAX anti-firefly for slots with history length <= 3). Off: the 50h passes exactly. Outside the settings macro.
 		bool PointV2FilteredClamp = true;
-		bool PointV2ShortHistoryFill = true;
+		bool PointV2ShortHistoryFill = false;  // (50k) default off: the corrected replay showed white edges on fast turns
+		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
+		bool PointBeamNoSoftCut = true;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		bool SigmaNearestCharacter = true;
@@ -1370,7 +1372,8 @@ private:
 	// (50h) Point Light Shadows > Point Lights > Diagnostics: Capture Shadow Pipeline Frames (PointCapture.h). Not saved; the capture itself
 	// costs nothing while idle (Wants() / InSession() are one load).
 	mutable RayTracingPointCapture::Capture pointCapture;
-	int pointCaptureFrames = 24;
+	int pointCaptureFrames = 300;  // (50k) the cap of a capture by duration
+	float pointCaptureDuration = 2.0f;  // (50k) Capture Duration (s): game time to cover
 	float pointCaptureDelay = 1.0f;
 	std::string pointCaptureError;
 	// (50i) Sun Shadows > Diagnostics: Capture Sun Shadow (SIGMA) Frames (the same capture class, its own folder prefix "sun"). Not saved.

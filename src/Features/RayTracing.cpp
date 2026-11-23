@@ -332,6 +332,7 @@ namespace
 	// (49m) TracePointLightsCS: Dark Side Test Tolerant, Grazing-Angle Offset, Soft Hand-Off for Weak Lights
 	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop).
 	constexpr std::uint32_t kPointFlagDarkTolerant = 1048576u, kPointFlagGrazeOffset = 2097152u, kPointFlagSoftCut = 8388608u;
+	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
 	constexpr std::uint32_t kPointFlagBlueNoise = 16777216u;  // (50b) TracePointLightsCS: Blue-Noise Sampling (t10)
 	constexpr std::uint32_t kPointFlagWhiteNoise = 33554432u;  // (50e) TracePointLightsCS: RR: White-Noise Sampling (the DLSS RR route only)
 	// (49m) PointDenoiseCS: the trace wrote the fractional encoding (kFlagEdgeRays / kFlagSoftCut).
@@ -2116,6 +2117,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2PreciseMatch = read("PointV2PreciseMatch", defaults.PointV2PreciseMatch);  // (50g)
 		settings.PointV2FilteredClamp = read("PointV2FilteredClamp", defaults.PointV2FilteredClamp);  // (50i)
 		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
+		settings.PointBeamNoSoftCut = read("PointBeamNoSoftCut", defaults.PointBeamNoSoftCut);  // (50k)
 		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
 		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
@@ -2371,6 +2373,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2PreciseMatch"] = settings.PointV2PreciseMatch;  // (50g)
 	o_json["PointV2FilteredClamp"] = settings.PointV2FilteredClamp;  // (50i)
 	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
+	o_json["PointBeamNoSoftCut"] = settings.PointBeamNoSoftCut;  // (50k)
 	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
 	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
@@ -6127,6 +6130,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		flags |= kPointFlagGrazeOffset;
 	if constexpr (Settings::PointSoftCut)
 		flags |= kPointFlagSoftCut;
+	if (Settings::PointSoftCut && settings.PointBeamNoSoftCut)  // (50k)
+		flags |= kPointFlagBeamNoSoftCut;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
@@ -6731,7 +6736,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	m["interior"] = pending.interior;
 	m["debug_view"] = static_cast<int>(debugView);
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
-		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill },
+		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill }, { "PointBeamNoSoftCut", settings.PointBeamNoSoftCut },
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
 		{ "PointDenoiser", settings.PointDenoiser } };
 	{
@@ -7012,22 +7017,30 @@ void RayTracing::DrawPointCapture()
 	const CS state = pointCapture.GetState();
 	const bool busy = pointCapture.Busy();
 	ImGui::BeginDisabled(busy);
-	ImGui::SliderInt("Capture Frame Count", &pointCaptureFrames, 4, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat("Capture Duration", &pointCaptureDuration, 0.5f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);  // (50k)
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Game time to record: consecutive frames are captured until their frame times add up to this (a whole flicker cycle).");
+		ImGui::Text("  Capture Frame Cap stops it earlier if needed.");
+	}
+	ImGui::SliderInt("Capture Frame Cap", &pointCaptureFrames, 4, static_cast<int>(RayTracingPointCapture::Capture::kMaxFrames), "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat("Capture Start Delay", &pointCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
 	const std::uint64_t perFrame = PointCaptureBytesPerFrame();
-	const double totalGb = static_cast<double>(perFrame) * pointCaptureFrames / 1e9;
+	const std::uint32_t expectedFrames = RayTracingPointCapture::Capture::ExpectedFrames(static_cast<std::uint32_t>(pointCaptureFrames), pointCaptureDuration);  // (50k)
+	const double totalGb = static_cast<double>(perFrame) * expectedFrames / 1e9;
 	if (!busy) {
 		if (ImGui::Button("Capture Shadow Pipeline Frames")) {
 			json header;
 			header["what"] = "Point Light Shadows pipeline capture (50h)";
+			header["duration_s"] = pointCaptureDuration;  // (50k) frames until this much game time is covered (frame_time_ms_engine per record)
+			header["frame_cap"] = pointCaptureFrames;
 			header["ray_tracing"] = DescribeJson();
 			header["denoiser_effective"] = EffectivePointDenoiser();
 			header["render_size"] = { pending.width, pending.height };
 			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
 			header["interior"] = Util::IsInterior();
 			pointCaptureError.clear();
-			if (!pointCapture.Start(static_cast<std::uint32_t>(pointCaptureFrames), pointCaptureDelay, perFrame, std::move(header), pointCaptureError))
+			if (!pointCapture.Start(static_cast<std::uint32_t>(pointCaptureFrames), pointCaptureDelay, perFrame, std::move(header), pointCaptureError, pointCaptureDuration))
 				logger::warn("[RayTracing] Point-light capture not started: {}", pointCaptureError);
 		}
 	} else if (state == CS::Armed || state == CS::Capturing) {
@@ -7037,7 +7050,7 @@ void RayTracing::DrawPointCapture()
 		ImGui::TextDisabled("Writing the files...");
 	}
 	ImGui::SameLine();
-	ImGui::TextDisabled("about %.0f MB per frame, %.1f GB in total", static_cast<double>(perFrame) / 1e6, totalGb);
+	ImGui::TextDisabled("about %.0f MB per frame, ~%u frames at the current frame rate, %.1f GB in total", static_cast<double>(perFrame) / 1e6, expectedFrames, totalGb);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Records the point-light shadow pipeline of the next frames for diagnosis (nothing in the picture changes):");
 		ImGui::Text("  what the ray tracer found per pixel and light, which lights it picked, the denoiser's inputs and outputs, the light table,");
@@ -10432,12 +10445,20 @@ void RayTracing::DrawPointLightPage()
 			// (50i) Penumbra v2: Short-History Fill (PL_FILL + PointDenoiseV2FixCS).
 			ImGui::Checkbox("Penumbra v2: Short-History Fill", &settings.PointV2ShortHistoryFill);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Penumbra v2 only. On (default): a pixel with less than 3 frames of history (moving hair, cloth and limbs; edges that");
-				ImGui::Text("  just came into view) no longer shows its few rays as they are: a pixel brighter than everything around it is held to");
-				ImGui::Text("  its surroundings, and inside a soft shadow edge it is filled from its neighbours (NVIDIA's \"history fix\" and");
-				ImGui::Text("  \"anti-firefly\"). Fixes the white sparkles on hair in a window beam. Off: Penumbra v2 exactly as in 50h.");
+				ImGui::Text("Penumbra v2 only. Off (default since 50k): Penumbra v2 exactly as in 50h. On: a pixel with less than 3 frames of history");
+				ImGui::Text("  (moving hair, cloth and limbs; edges that just came into view) no longer shows its few rays as they are: a pixel brighter");
+				ImGui::Text("  than everything around it is held to its surroundings, and inside a soft shadow edge it is filled from its neighbours");
+				ImGui::Text("  (NVIDIA's \"history fix\" and \"anti-firefly\"). Known issue: white edges along shadow borders while turning fast.");
 				if (pointV2FillFailed)
 					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
+			}
+			// (50k) Window Beams: No Soft Hand-Off (TracePointLightsCS kFlagBeamNoSoftCut).
+			ImGui::Checkbox("Window Beams: No Soft Hand-Off", &settings.PointBeamNoSoftCut);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): a window beam that is traced only just above its cut keeps its full shadow. Soft Hand-Off fades the shadow");
+				ImGui::Text("  of such weak lights towards \"no shadow\" so that the edge to the untraced lights does not show; a window beam's untraced");
+				ImGui::Text("  side has the game's own window shadow instead, so fading it only turned shadowed rays half-lit: white dots on hair");
+				ImGui::Text("  and skin in a window beam. Other lights keep the soft hand-off. Off: as in 50j.");
 			}
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
@@ -11357,6 +11378,7 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
+	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
@@ -11466,6 +11488,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_precise_match"] = settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off";  // (50g)
 	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
+	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)
 	j["sigma_thin_back_facing"] = settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off";  // (50i)
 	j["point_v2_mb"] = static_cast<double>(pointV2D3D11Bytes + backend.PointBlueNoiseBytes()) / (1024.0 * 1024.0);

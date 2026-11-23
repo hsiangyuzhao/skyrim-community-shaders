@@ -177,6 +177,8 @@ static const uint kFlagBlueNoise = 16777216u;
 // independent hash of (pixel, frame, slot, source): white noise, no screen-space pattern and nothing shared between lights, as Ray
 // Reconstruction asks of its input. Takes precedence over kFlagBlueNoise. Off: exactly as before.
 static const uint kFlagWhiteNoise = 33554432u;
+// (50k) "Window Beams: No Soft Hand-Off" (with kFlagSoftCut): window-beam slots keep their full shadow (fade 1). Off: exactly as before.
+static const uint kFlagBeamNoSoftCut = 67108864u;
 static const float kSoftCutRange = 1.5;
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
@@ -1037,7 +1039,11 @@ groupshared uint gsMask[2];
 		// (49m) Soft Hand-Off for Weak Lights: no shadow at the cut, the full shadow from kSoftCutRange x the cut.
 		[branch] if (softCut)
 		{
-			const uint fade = uint(round(smoothstep(softStart, softStart * kSoftCutRange, bestC[k]) * 255.0));
+			uint fade = uint(round(smoothstep(softStart, softStart * kSoftCutRange, bestC[k]) * 255.0));
+			// (50k) Window Beams: No Soft Hand-Off: a window beam's fallback is the engine's spot shadow map (PointMaskCS), not "no shadow":
+			// its shadow is never faded (blocked rays stay blocked, 0..127; lit 255).
+			if ((flags & kFlagBeamNoSoftCut) && g.isBeam)
+				fade = 255u;
 			if (k < 4u)
 				fadeLo = (fadeLo & ~(0xFFu << (8u * k))) | (fade << (8u * k));
 			else
