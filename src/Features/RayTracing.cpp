@@ -2124,23 +2124,15 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBlueNoise = read("PointBlueNoise", defaults.PointBlueNoise);
 		settings.PointV2CleanHistory = read("PointV2CleanHistory", defaults.PointV2CleanHistory);  // (50e)
 		settings.PointV2PreciseMatch = read("PointV2PreciseMatch", defaults.PointV2PreciseMatch);  // (50g)
-		settings.PointV2FilteredClamp = read("PointV2FilteredClamp", defaults.PointV2FilteredClamp);  // (50i)
 		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
-		settings.PointBeamNoSoftCut = read("PointBeamNoSoftCut", defaults.PointBeamNoSoftCut);  // (50k)
-		settings.PointSteadyRange = read("PointSteadyRange", defaults.PointSteadyRange);  // (50l)
-		// (50n) Default on from 50n: a new key, so a 50l "off" saved while it defaulted off does not keep it off.
-		settings.PointStickySameSurface = read("PointStickySameSurface50n", defaults.PointStickySameSurface);
-		settings.PointKeepThroughTurns = read("PointKeepThroughTurns", defaults.PointKeepThroughTurns);
-		settings.PointSteadySelection = read("PointSteadySelection", defaults.PointSteadySelection);  // (50n)
-		settings.PointMemorylessChoice = read("PointMemorylessChoice", defaults.PointMemorylessChoice);
+		// (50p) Fixed on / removed: PointV2FilteredClamp, PointBeamNoSoftCut, PointSteadySelection, PointMemorylessChoice, SigmaNearestCharacter,
+		// SigmaThinBackFacing (always on); PointSteadyRange, PointStickySameSurface50n, PointKeepThroughTurns (gone). Their keys are ignored.
 		settings.PointRemainderRay = read("PointRemainderRay", defaults.PointRemainderRay);
 		settings.PointRemainderMergeDistance = read("PointRemainderMergeDistance", defaults.PointRemainderMergeDistance);  // (50o)
 		if (!std::isfinite(settings.PointRemainderMergeDistance))
 			settings.PointRemainderMergeDistance = defaults.PointRemainderMergeDistance;
 		settings.PointRemainderMergeDistance = std::clamp(settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax);
 		settings.CharactersKeepWhileRebuilding = read("CharactersKeepWhileRebuilding", defaults.CharactersKeepWhileRebuilding);  // (50p)
-		settings.SigmaNearestCharacter = read("SigmaNearestCharacter", defaults.SigmaNearestCharacter);  // (50i)
-		settings.SigmaThinBackFacing = read("SigmaThinBackFacing", defaults.SigmaThinBackFacing);  // (50i)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
 		settings.LoadFinish = read("LoadFinish", defaults.LoadFinish);  // (49c) (49b Hitch* keys: no longer read)
 		settings.PointQuality = read("PointQuality", -1);
@@ -2393,19 +2385,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBlueNoise"] = settings.PointBlueNoise;
 	o_json["PointV2CleanHistory"] = settings.PointV2CleanHistory;  // (50e)
 	o_json["PointV2PreciseMatch"] = settings.PointV2PreciseMatch;  // (50g)
-	o_json["PointV2FilteredClamp"] = settings.PointV2FilteredClamp;  // (50i)
 	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
-	o_json["PointBeamNoSoftCut"] = settings.PointBeamNoSoftCut;  // (50k)
-	o_json["PointSteadyRange"] = settings.PointSteadyRange;  // (50l)
-	o_json["PointStickySameSurface50n"] = settings.PointStickySameSurface;  // (50n) new key (default on)
-	o_json["PointKeepThroughTurns"] = settings.PointKeepThroughTurns;
-	o_json["PointSteadySelection"] = settings.PointSteadySelection;  // (50n)
-	o_json["PointMemorylessChoice"] = settings.PointMemorylessChoice;
 	o_json["PointRemainderRay"] = settings.PointRemainderRay;
 	o_json["PointRemainderMergeDistance"] = settings.PointRemainderMergeDistance;  // (50o)
 	o_json["CharactersKeepWhileRebuilding"] = settings.CharactersKeepWhileRebuilding;  // (50p)
-	o_json["SigmaNearestCharacter"] = settings.SigmaNearestCharacter;  // (50i)
-	o_json["SigmaThinBackFacing"] = settings.SigmaThinBackFacing;  // (50i)
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
 	o_json["LoadFinish"] = settings.LoadFinish;  // (49c)
 }
@@ -2578,6 +2561,7 @@ void RayTracing::ClearShaderCache()
 	aoTemporalV2CS = nullptr;  // (47l)
 	specOccHCS = nullptr;  // (49a)
 	specOccVCS = nullptr;
+	aoCapPackCS = nullptr;  // (50p)
 	for (auto* shader : { &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoTemporalV2WideCS, &sssCasterTilesCS })  // (47r)
 		*shader = nullptr;
 }
@@ -6211,8 +6195,6 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
-	config.steadyRange = settings.PointSteadyRange;          // (50l) Steady Light Range
-	config.keepThroughTurns = settings.PointKeepThroughTurns;  // (50l) Keep Light Choice Through Turns
 	config.steadySelection = settings.PointSteadySelection;  // (50n) Steady Light Selection (CPU)
 	// (50n) Remainder Ray: this frame's trace samples the remainder (both textures made on first use; failing that: off this frame). Decided here,
 	// before the selection: the admission band and the light tags (kTagRemainder, LLF reads them before the denoiser) follow it.
@@ -6361,9 +6343,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		flags |= kPointFlagGrazeOffset;
 	if constexpr (Settings::PointSoftCut)
 		flags |= kPointFlagSoftCut;
-	if (Settings::PointSoftCut && settings.PointBeamNoSoftCut)  // (50k)
+	if constexpr (Settings::PointSoftCut && Settings::PointBeamNoSoftCut)  // (50k) (50p) fixed on
 		flags |= kPointFlagBeamNoSoftCut;
-	if (settings.PointMemorylessChoice)  // (50n) Memoryless Per-Pixel Choice (GPU)
+	if constexpr (Settings::PointMemorylessChoice)  // (50n) Memoryless Per-Pixel Choice (GPU) (50p) fixed on
 		flags |= kPointFlagMemoryless;
 	pointInput.remainder = pointRemThisFrame;  // (50n) Remainder Ray (Ratio Estimator)
 	if (pointRemThisFrame)
@@ -6429,21 +6411,12 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		pointInput.reproject = true;
 		flags |= kPointFlagStickyReproject;
 	}
-	// (50l) Stable Light Choice: Same Surface Only: this trace's depth is copied for the next one (made on first use); the check runs once a
-	// trace has left its depth (the copy of the last trace that went out, matching the reprojection's "last trace").
+	// (50p) (50l) Stable Light Choice: Same Surface Only removed (no sticky choice with Memoryless Per-Pixel Choice, fixed on): no depth copy,
+	// no check; a copy left from an earlier session state goes.
 	pointInput.depthPrevCopy = false;
 	pointInput.depthPrevRead = false;
-	// (50n) Not with Memoryless Per-Pixel Choice: no sticky choice to check (the depth copy and its memory are not needed).
-	const bool sameSurface = settings.PointStickySameSurface && !settings.PointMemorylessChoice;
-	if (sameSurface && backend.EnsurePointDepthPrev()) {
-		pointInput.depthPrevCopy = true;
-		if (pointInput.reproject && backend.PointDepthPrevValid()) {
-			pointInput.depthPrevRead = true;
-			flags |= kPointFlagStickySameSurface;
-		}
-	} else if (!sameSurface && backend.PointDepthPrevBytes() != 0) {
-		backend.ReleasePointDepthPrev();  // switched off: its memory goes (made again on the next use)
-	}
+	if (backend.PointDepthPrevBytes() != 0)
+		backend.ReleasePointDepthPrev();
 	// (50f) This trace's camera becomes the next one's "last trace" only once it is submitted (CommitPointTraceState): 47z kept it here, so
 	// after a trace that did not go out the next one reprojected the older trace's PLIdx with the skipped frame's camera.
 	std::copy_n(viewProjF, 16, pointNextViewProj);
@@ -6991,8 +6964,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 	m["settings"] = { { "PointV2CleanHistory", settings.PointV2CleanHistory }, { "PointV2PreciseMatch", settings.PointV2PreciseMatch },
 		{ "PointV2FilteredClamp", settings.PointV2FilteredClamp }, { "PointV2ShortHistoryFill", settings.PointV2ShortHistoryFill }, { "PointBeamNoSoftCut", settings.PointBeamNoSoftCut },
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
-		{ "PointDenoiser", settings.PointDenoiser }, { "PointSteadyRange", settings.PointSteadyRange },
-		{ "PointStickySameSurface", settings.PointStickySameSurface }, { "PointKeepThroughTurns", settings.PointKeepThroughTurns },  // (50l)
+		{ "PointDenoiser", settings.PointDenoiser },  // (50p) the 50l switches removed
 		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
 		{ "PointRemainderRay", settings.PointRemainderRay }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
 		{ "PointRemainderMergeDistance", settings.PointRemainderMergeDistance } };  // (50o)
@@ -7332,9 +7304,9 @@ void RayTracing::DrawPointCapture()
 
 std::uint64_t RayTracing::AOCaptureBytesPerFrame() const
 {
-	// Per pixel of the render size: AORaw 8 (RGBA16F; 4 when RGBA8), AOHit 4, DepthMask 4, NormalRoughness 4, Motion 4, AONormals 4; outputs
-	// ResolveOut 4, FilteredBroad 2, FilteredBroadOtherPath 2, TemporalOut 2, HistoryLength 2, DetailOut 2, FinalAO 2. Plus the final PNG
-	// (~1.5 bytes per output pixel) and the small files.
+	// The slim format (RTAOCapturePackCS): 14 bytes per render pixel per frame (Pack0 - 2 RGBA8, Pack3 RG8), the presented PNG on every 16th
+	// frame (~1.5 bytes per output pixel), the small files. The geometry set (DepthMask, NormalRoughness, Motion, AONormals: 16 bytes per pixel)
+	// comes on top on the first frame and after a camera move: AOCaptureBytesTotal.
 	std::uint64_t w = aoWidth, h = aoHeight;
 	if (w == 0 || h == 0) {
 		w = pending.width;
@@ -7344,51 +7316,62 @@ std::uint64_t RayTracing::AOCaptureBytesPerFrame() const
 		w = static_cast<std::uint64_t>(globals::state->screenSize.x);
 		h = static_cast<std::uint64_t>(globals::state->screenSize.y);
 	}
-	const std::uint64_t perPixel = (backend.AOIs8Bit() ? 4 : 8) + 4 * 5 + 4 + 2 * 6;
 	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
-	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
+	return w * h * 14 + output * 3 / 2 / kAOCapImageEvery + 64 * 1024;
+}
+
+std::uint64_t RayTracing::AOCaptureBytesTotal(std::uint32_t a_frames) const
+{
+	// A still camera: the geometry set once (16 bytes per render pixel), plus one presented PNG at full size for the first frame.
+	std::uint64_t w = aoWidth, h = aoHeight;
+	if (w == 0 || h == 0) {
+		w = static_cast<std::uint64_t>(globals::state->screenSize.x);
+		h = static_cast<std::uint64_t>(globals::state->screenSize.y);
+	}
+	return AOCaptureBytesPerFrame() * a_frames + w * h * 16;
 }
 
 void RayTracing::DrawAOCapture()
 {
-	// Capture RTAO Frames: consecutive frames of the RTAO pipeline (the raw rays and the long ray's blocker, the inputs, every filter stage, the
-	// other filter path on the same rays, the settings and camera, the presented frame). One capture at a time (the point / sun ones too).
+	// Capture RTAO Frames: a number of consecutive rendered frames of the RTAO pipeline (packed: the raw rays and the long ray's blocker, every
+	// filter stage, the other filter path on the same rays; the geometry inputs on the first frame and after a camera move; the settings and
+	// camera; a presented frame every 16th). One capture at a time (the point / sun ones too).
 	using CS = RayTracingPointCapture::Capture::State;
 	const CS state = aoCapture.GetState();
 	const bool busy = aoCapture.Busy();
 	const bool otherBusy = pointCapture.Busy() || sunCapture.Busy();
 	ImGui::BeginDisabled(busy);
-	ImGui::SliderFloat("RTAO Capture Duration", &aoCaptureDuration, 0.5f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderInt("RTAO Capture Frames", &aoCaptureFrames, 16, 256, "%d", ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("Game time to record: consecutive frames are captured until their frame times add up to this.");
-		ImGui::Text("  RTAO Capture Frame Cap stops it earlier if needed.");
+		ImGui::Text("Consecutive rendered frames to record (default 96). Every frame is kept even though the game stutters while it records:");
+		ImGui::Text("  the noise pattern repeats every 64 frames and the history settles over many frames, so the record must be unbroken.");
 	}
-	ImGui::SliderInt("RTAO Capture Frame Cap", &aoCaptureFrames, 4, static_cast<int>(RayTracingPointCapture::Capture::kMaxFrames), "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat("RTAO Capture Start Delay", &aoCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::EndDisabled();
+	const std::uint32_t frames = static_cast<std::uint32_t>(std::clamp(aoCaptureFrames, 16, 256));
 	const std::uint64_t perFrame = AOCaptureBytesPerFrame();
-	const std::uint32_t expectedFrames = RayTracingPointCapture::Capture::ExpectedFrames(static_cast<std::uint32_t>(aoCaptureFrames), aoCaptureDuration);
-	const double totalGb = static_cast<double>(perFrame) * expectedFrames / 1e9;
+	const double totalGb = static_cast<double>(AOCaptureBytesTotal(frames)) / 1e9;
 	const bool aoRunning = AOOn() && settings.Enabled;
 	if (!busy) {
 		ImGui::BeginDisabled(otherBusy || !aoRunning);
 		if (ImGui::Button("Capture RTAO Frames")) {
 			json header;
-			header["what"] = "RTAO pipeline capture (50p)";
-			header["duration_s"] = aoCaptureDuration;
-			header["frame_cap"] = aoCaptureFrames;
+			header["what"] = "RTAO pipeline capture (50p, slim format)";
+			header["frames_wanted"] = frames;
+			header["image_every"] = kAOCapImageEvery;
 			header["ray_tracing"] = DescribeJson();
 			header["render_size"] = { aoWidth, aoHeight };
 			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
 			header["interior"] = Util::IsInterior();
 			header["format_note"] =
-				"frameNNN/frame.json lists every texture: file, register (tN = input copied before the RTAO filter passes, uN = output copied after "
-				"the composite, x0 = AONormals), DXGI format, width x height (render size; the quarter textures are not recorded), rows tightly "
-				"packed, top row first. cb0_AOCompositeCB.bin = the filter / composite constants (RayTracing.h AOCompositeCB), cb1_AOTraceConstants.bin "
-				"= the trace's root constants (Backend.h AOTraceConstants). A record with denoised = false is a frame without the RTAO filter "
-				"(frame_end says why). tools\\aocap reads it.";
+				"frameNNN/frame.json lists every texture: file, register (u0 - u3 = Pack0 - Pack3, copied after the composite; t0 - t2 + x0 = the "
+				"geometry set, only where geometry_recorded is true), DXGI format, width x height (render size), rows tightly packed, top row first. "
+				"The packs' layout is in each frame's note (RTAOCapturePackCS.hlsl). cb0_AOCompositeCB.bin = the filter / composite constants "
+				"(RayTracing.h AOCompositeCB), cb1_AOTraceConstants.bin = the trace's root constants (Backend.h AOTraceConstants). A record with "
+				"denoised = false is a frame without the RTAO filter (frame_end says why). final.png on every image_every-th record. tools\\aocap reads it.";
 			aoCaptureError.clear();
-			if (!aoCapture.Start(static_cast<std::uint32_t>(aoCaptureFrames), aoCaptureDelay, perFrame, std::move(header), aoCaptureError, aoCaptureDuration))
+			aoCapture.SetImageEvery(kAOCapImageEvery);
+			if (!aoCapture.Start(frames, aoCaptureDelay, AOCaptureBytesTotal(frames) / frames, std::move(header), aoCaptureError))
 				logger::warn("[RayTracing] RTAO capture not started: {}", aoCaptureError);
 		}
 		ImGui::EndDisabled();
@@ -7399,13 +7382,14 @@ void RayTracing::DrawAOCapture()
 		ImGui::TextDisabled("Writing the files...");
 	}
 	ImGui::SameLine();
-	ImGui::TextDisabled("about %.0f MB per frame, ~%u frames at the current frame rate, %.1f GB in total", static_cast<double>(perFrame) / 1e6, expectedFrames, totalGb);
+	ImGui::TextDisabled("about %.0f MB per frame, %.1f GB for %u frames", static_cast<double>(perFrame) / 1e6, totalGb, frames);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Records the ray-traced AO of the next frames for diagnosis (the AO itself does not change):");
-		ImGui::Text("  the rays' raw result and where the long ray hit something, which pixels traced the long ray, the depth and normals,");
-		ImGui::Text("  every blur / history stage, the other blur (quarter or full resolution) on the same rays, and the finished frame.");
-		ImGui::Text("Stand still in front of the flickering spot, press it, close this menu and wait (about 2 s). RT Specular Occlusion");
-		ImGui::Text("  pauses during the capture (its data texture is borrowed); the game stutters while it captures and writes (expected).");
+		ImGui::Text("  the rays' raw result and where the long ray hit something, which pixels traced the long ray, every blur / history");
+		ImGui::Text("  stage, the other blur (quarter or full resolution) on the same rays, the depth and normals (first frame and after a");
+		ImGui::Text("  camera move), and every 16th finished frame as a picture.");
+		ImGui::Text("Stand still in front of the flickering spot, press it, close this menu and wait until the line below says Done. RT");
+		ImGui::Text("  Specular Occlusion pauses during the capture (its data texture is borrowed); the game stutters meanwhile (expected).");
 		ImGui::Text("Files: Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\ao-<date-time>. Needs twice the size shown free.");
 	}
 	const std::string line = aoCapture.StatusLine();
@@ -7418,7 +7402,6 @@ void RayTracing::DrawAOCapture()
 	else if (!line.empty())
 		ImGui::TextWrapped("%s", line.c_str());
 }
-
 // ---------------------------------------------------------------------------------------------
 // (50f) Point-light drop-outs: the moving test's interval, per-frame counts, history across a skipped trace
 // ---------------------------------------------------------------------------------------------
@@ -8903,8 +8886,10 @@ void RayTracing::DrawAmbientOcclusion()
 		state["status"] = static_cast<int>(status);
 		aoCapture.FrameEnd(frame, std::move(state));
 		aoCapture.Tick(frame);
-		if (!aoCapture.Busy())
+		if (!aoCapture.Busy()) {
 			ReleaseAOCaptureTextures();
+			aoCapGeomValid = false;  // the next capture records its geometry on its first frame
+		}
 	}
 }
 
@@ -8930,7 +8915,11 @@ bool RayTracing::EnsureAOCaptureTextures(std::uint32_t a_width, std::uint32_t a_
 	const bool ok = create(aoCapAltFiltered, a_width, a_height, DXGI_FORMAT_R16_UNORM, 2, "RayTracing RTAO Capture Other Path") &&
 	                create(aoCapFullTemp, a_width, a_height, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture FullTemp") &&
 	                create(aoCapLoW, lw, lh, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture LoW") &&
-	                create(aoCapLoWBlur, lw, lh, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture LoWBlur");
+	                create(aoCapLoWBlur, lw, lh, DXGI_FORMAT_R16G16_UNORM, 4, "RayTracing RTAO Capture LoWBlur") &&
+	                create(aoCapPack[0], a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, 4, "RayTracing RTAO Capture Pack0") &&
+	                create(aoCapPack[1], a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, 4, "RayTracing RTAO Capture Pack1") &&
+	                create(aoCapPack[2], a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, 4, "RayTracing RTAO Capture Pack2") &&
+	                create(aoCapPack[3], a_width, a_height, DXGI_FORMAT_R8G8_UNORM, 2, "RayTracing RTAO Capture Pack3");
 	aoCapBytes = bytes;
 	d3d11Bytes += bytes;
 	if (!ok) {
@@ -8942,9 +8931,9 @@ bool RayTracing::EnsureAOCaptureTextures(std::uint32_t a_width, std::uint32_t a_
 
 void RayTracing::ReleaseAOCaptureTextures()
 {
-	if (!aoCapAltFiltered.texture && !aoCapFullTemp.texture && !aoCapLoW.texture && !aoCapLoWBlur.texture && aoCapBytes == 0)
+	if (!aoCapAltFiltered.texture && !aoCapFullTemp.texture && !aoCapLoW.texture && !aoCapLoWBlur.texture && !aoCapPack[0].texture && aoCapBytes == 0)
 		return;
-	for (auto* t : { &aoCapAltFiltered, &aoCapFullTemp, &aoCapLoW, &aoCapLoWBlur })
+	for (auto* t : { &aoCapAltFiltered, &aoCapFullTemp, &aoCapLoW, &aoCapLoWBlur, &aoCapPack[0], &aoCapPack[1], &aoCapPack[2], &aoCapPack[3] })
 		*t = {};
 	d3d11Bytes -= std::min(d3d11Bytes, aoCapBytes);
 	aoCapBytes = 0;
@@ -9207,39 +9196,14 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	aoPrevCamera.camera[2] = cameraPos.z;
 	std::copy_n(forward, 3, aoPrevCamera.forward);
 
-	// (50p) Capture RTAO Frames: this frame's inputs now (copied before any pass), every stage's output after the composite (AfterDispatch),
-	// the other filter path on the same input (capture-only textures), the settings and the camera. Nothing of it without a capture.
+	// (50p) Capture RTAO Frames: the meta of this frame now (the constants as this frame's passes read them); after the composite the channels
+	// are packed into four small textures (RTAOCapturePackCS) and copied, the geometry inputs only on the capture's first frame and when the
+	// camera moved. The other filter path runs on the same input into capture-only textures. Nothing of it without a capture.
 	const bool capture = aoCapture.Wants();
 	const bool captureAlt = capture && EnsureAOCaptureTextures(width, height);
+	json captureMeta;
 	if (capture) [[unlikely]] {
-		static constexpr const char* kSrvNames[5] = { "AORaw", "AOHit", "DepthMask", "NormalRoughness", "Motion" };
-		static constexpr const char* kUavNames[7] = { "ResolveOut", "FilteredBroad", "FilteredBroadOtherPath", "TemporalOut", "HistoryLength", "DetailOut",
-			"FinalAO" };
-		ID3D11ShaderResourceView* srvs[5] = { backend.AORawSRV(), aoCapHitThisFrame ? backend.AOBentSRV() : nullptr, backend.DepthMaskSRV(), normal.SRV,
-			motion.SRV };
-		// The write targets of this frame (the ping-pong indices before the passes flip them). Temporal (47k / v2) is always on: aoHistory[write].
-		ID3D11UnorderedAccessView* uavs[7] = { resolve ? aoCbHistory[aoCbIndex ^ 1u].uav.get() : nullptr, aoFiltered.uav.get(),
-			captureAlt ? aoCapAltFiltered.uav.get() : nullptr, aoHistory[write].uav.get(), v2 ? aoV2Length[aoV2Index ^ 1u].uav.get() : nullptr,
-			detail ? aoDetailHistory[detailWrite].uav.get() : nullptr, aoOut.uav.get() };
-		RayTracingPointCapture::Dispatch d;
-		d.shaderFile = "TraceAOCS (D3D12) + RTAOResolveCS / RTAOFilterCS / RTAOTemporalCS / RTAOCompositeCS";
-		d.defines = fullRes ? "RTAO_FULL" : "RTAO_DOWN,RTAO_BLUR,RTAO_UP";
-		d.width = width;
-		d.height = height;
-		d.cb0 = &cb;
-		d.cb0Bytes = sizeof(cb);
-		d.cb0Name = "AOCompositeCB";
-		d.cb1 = &aoInput.constants;
-		d.cb1Bytes = sizeof(aoInput.constants);
-		d.cb1Name = "AOTraceConstants";
-		d.srvs = srvs;
-		d.srvCount = 5;
-		d.uavs = uavs;
-		d.uavCount = 7;
-		d.srvNames = kSrvNames;
-		d.uavNames = kUavNames;
-		d.skipUav = -1;
-		json& m = d.meta;
+		json& m = captureMeta;
 		m["frame_index"] = frameIndex;
 		m["frame_count"] = frameNow;
 		m["frame_time_ms_engine"] = RE::GetSecondsSinceLastFrame() * 1000.0f;
@@ -9247,7 +9211,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		m["broad_rate"] = shape.broadRate;     // 0 every pixel, 1 half, 2 one in four
 		m["lattice_rule"] =
 			"broad (far) sample at pixel (x, y): rate 0 always; rate 1 ((x + y + trace_frame) & 1) == 0; rate 2 quad == [0, 3, 1, 2][trace_frame & 3] "
-			"with quad = (x & 1) | ((y & 1) << 1) (TraceAOCS main farHere). AOHit .b bit 4 (kCapFarHere) records it per pixel.";
+			"with quad = (x & 1) | ((y & 1) << 1) (TraceAOCS main farHere). Pack1 .b bit 4 (kCapFarHere) records it per pixel.";
 		m["trace_flags"] = aoCapTraceFlags;
 		m["trace_flags_hex"] = std::format("0x{:08X}", aoCapTraceFlags);
 		m["hit_record_this_frame"] = aoCapHitThisFrame;
@@ -9302,16 +9266,13 @@ void RayTracing::DrawAmbientOcclusionImpl()
 			{ "AOAlphaBudget", settings.AOAlphaBudget }, { "AOSpecOcc", settings.AOSpecOcc }, { "AOMode", settings.AOMode }, { "AOModeInterior", settings.AOModeInterior },
 			{ "ao_mode_this_frame", aoModeThisFrame }, { "debug_view", static_cast<int>(aoDebugView) } };
 		m["note"] =
-			"AORaw (TraceAOCS u0): r far sample (1 open, 0 blocked; 1 not traced), g RT weight, b 0.4 x far weight (near segment open) + 0.6 if a moving "
-			"occluder (RTAOCommon RawFarWeight / RawDynamic), a near visibility (open share of the detail rays). AOHit (capture only, RGBA8): rg = blocker "
-			"distance / ray length in 16 bits (r high byte), 65535 = not blocked; b = bits (1 long ray ran, 2 character, 4 far sample here, 8 segment "
-			"fallback, 16 near blocked, 32 dynamic) / 255; a = 1 traced. DepthMask: |value| = depth after the prepass (the trace's input). AONormals (x0, "
-			"R32): packed octahedral smooth normal (TraceAOCS t5). Outputs (after the composite): ResolveOut (50m), FilteredBroad (the path that ran), "
-			"FilteredBroadOtherPath (the other path on the same input; capture only), TemporalOut (v2 / 47k history = the broad term mixed in), "
-			"HistoryLength (v2), DetailOut, FinalAO (what the lighting reads).";
-		aoCapture.BeforeDispatch(frameNow, d);
-		if (backend.HasAONormalTexture() && backend.AONormalUAV())
-			aoCapture.CopyExtra(backend.AONormalUAV(), true, "AONormals", "x0");
+			"Slim format (RTAOCapturePackCS): Pack0 RGBA8 = the raw trace (r far sample 1 open / 0 blocked, g RT weight, b 0.4 x far weight + 0.6 moving "
+			"flag, a near visibility); Pack1 RGBA8 = rg the long ray's blocker distance / ray length in 16 bits (r high byte, 65535 not blocked), b flags "
+			"(1 long ray, 2 character, 4 far sample here, 8 segment fallback, 16 near blocked, 32 dynamic, 64 traced) / 255, a Temporal v2 history "
+			"length; Pack2 RGBA8 = r RTAOResolveCS far sample, g its age / 255 (255 none), b the filtered broad term (filter_path), a the other filter "
+			"path; Pack3 RG8 = r the broad term after the history, g the final AO (occlusion = 1 - visibility, what the lighting reads). A pass that did "
+			"not run reads 0 (see resolve_ran / temporal_v2 / other_path_recorded / hit_record_this_frame). Geometry (geometry_recorded): t0 DepthMask "
+			"(|value| = the trace's depth), t1 NormalRoughness, t2 Motion, x0 AONormals (packed octahedral smooth normal, TraceAOCS t5).";
 	}
 
 	ID3D11ShaderResourceView* nullSrvs[6]{};
@@ -9487,8 +9448,69 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	dispatch(composite, { blended->srv.get(), backend.AORawSRV(), ssgi.GetOwnAoSRV(), contact, detailBlended ? detailBlended->srv.get() : nullptr,
 							normalDebug ? aoNormalDebug.srv.get() : nullptr },
 		{ aoOut.uav.get(), debugOverlay ? debugColorUAV.get() : nullptr }, groupsX, groupsY);
-	if (capture) [[unlikely]]
-		aoCapture.AfterDispatch();  // (50p) every stage's output of this frame
+	if (capture) [[unlikely]] {
+		// (50p) Capture RTAO Frames: pack this frame's channels (still under this frame's constants, b0), then record the packs and, on the first
+		// frame / after a camera move, the geometry inputs.
+		static constexpr float kAOCapMove = 0.5f;         // units (about 7 mm): a still camera's float noise stays below
+		static constexpr float kAOCapTurnCos = 0.9999996f;  // cos(0.05 degrees)
+		bool packed = false;
+		if (aoCapPack[0].uav && aoCapPack[3].uav) {
+			if (auto* pack = GetShader(aoCapPackCS, L"Data\\Shaders\\RayTracing\\RTAOCapturePackCS.hlsl", "RTAOCapturePackCS")) {
+				ID3D11ShaderResourceView* packIn[8] = { backend.AORawSRV(), aoCapHitThisFrame ? backend.AOBentSRV() : nullptr,
+					v2 ? aoV2Length[aoV2Index].srv.get() : nullptr, resolve ? aoCbHistory[aoCbIndex].srv.get() : nullptr, aoFiltered.srv.get(),
+					captureAlt ? aoCapAltFiltered.srv.get() : nullptr, blended->srv.get(), aoOut.srv.get() };
+				ID3D11UnorderedAccessView* packOut[4] = { aoCapPack[0].uav.get(), aoCapPack[1].uav.get(), aoCapPack[2].uav.get(), aoCapPack[3].uav.get() };
+				context->CSSetShaderResources(0, 8, packIn);
+				context->CSSetUnorderedAccessViews(0, 4, packOut, nullptr);
+				context->CSSetShader(pack, nullptr, 0);
+				context->Dispatch(groupsX, groupsY, 1);
+				ID3D11ShaderResourceView* nullIn[8]{};
+				ID3D11UnorderedAccessView* nullOut[4]{};
+				context->CSSetShaderResources(0, 8, nullIn);
+				context->CSSetUnorderedAccessViews(0, 4, nullOut, nullptr);
+				packed = true;
+			}
+		}
+		const float dx = cameraPos.x - aoCapGeomPos[0], dy = cameraPos.y - aoCapGeomPos[1], dz = cameraPos.z - aoCapGeomPos[2];
+		const float turn = forward[0] * aoCapGeomForward[0] + forward[1] * aoCapGeomForward[1] + forward[2] * aoCapGeomForward[2];
+		const bool geometry = !aoCapGeomValid || dx * dx + dy * dy + dz * dz > kAOCapMove * kAOCapMove || turn < kAOCapTurnCos;
+		if (geometry) {
+			aoCapGeomValid = true;
+			aoCapGeomPos[0] = cameraPos.x;
+			aoCapGeomPos[1] = cameraPos.y;
+			aoCapGeomPos[2] = cameraPos.z;
+			std::copy_n(forward, 3, aoCapGeomForward);
+		}
+		static constexpr const char* kSrvNames[3] = { "DepthMask", "NormalRoughness", "Motion" };
+		static constexpr const char* kUavNames[4] = { "Pack0", "Pack1", "Pack2", "Pack3" };
+		ID3D11ShaderResourceView* srvs[3] = { backend.DepthMaskSRV(), normal.SRV, motion.SRV };
+		ID3D11UnorderedAccessView* uavs[4] = { aoCapPack[0].uav.get(), aoCapPack[1].uav.get(), aoCapPack[2].uav.get(), aoCapPack[3].uav.get() };
+		RayTracingPointCapture::Dispatch d;
+		d.shaderFile = "TraceAOCS (D3D12) + RTAOResolveCS / RTAOFilterCS / RTAOTemporalCS / RTAOCompositeCS -> RTAOCapturePackCS";
+		d.defines = fullRes ? "RTAO_FULL" : "RTAO_DOWN,RTAO_BLUR,RTAO_UP";
+		d.width = width;
+		d.height = height;
+		d.cb0 = &cb;
+		d.cb0Bytes = sizeof(cb);
+		d.cb0Name = "AOCompositeCB";
+		d.cb1 = &aoInput.constants;
+		d.cb1Bytes = sizeof(aoInput.constants);
+		d.cb1Name = "AOTraceConstants";
+		d.srvs = srvs;
+		d.srvCount = geometry ? 3u : 0u;
+		d.uavs = uavs;
+		d.uavCount = packed ? 4u : 0u;
+		d.srvNames = kSrvNames;
+		d.uavNames = kUavNames;
+		d.skipUav = -1;
+		captureMeta["geometry_recorded"] = geometry;
+		captureMeta["packed"] = packed;
+		d.meta = std::move(captureMeta);
+		aoCapture.BeforeDispatch(frameNow, d);
+		if (geometry && backend.HasAONormalTexture() && backend.AONormalUAV())
+			aoCapture.CopyExtra(backend.AONormalUAV(), true, "AONormals", "x0");
+		aoCapture.AfterDispatch();  // the packs
+	}
 	if (tileSkip) {
 		ID3D11ShaderResourceView* nullTile = nullptr;
 		context->CSSetShaderResources(10, 1, &nullTile);
@@ -10893,24 +10915,9 @@ void RayTracing::DrawSunPage()
 					ImGui::Text("Frames SIGMA's last stage averages. More = calmer shadows, but shadows of moving characters trail a little.");
 					ImGui::Text("  0 = no trailing at all (a little more flicker).");
 				}
-				// (50i) SIGMA input fixes (inferred causes of the stair-stepped self-shadow on hair / body and of lit leaves turning dark).
-				ImGui::Checkbox("SIGMA: Nearest Character Blocker", &settings.SigmaNearestCharacter);
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default): where a character (hair, arm, body) shades itself or something else, SIGMA is told the distance to the");
-					ImGui::Text("  NEAREST part of the character in the sun's direction, as NVIDIA requires (before: the first part the ray happened to");
-					ImGui::Text("  find, which can be far away: SIGMA then blurred a sharp self-shadow over a wide area in blocky steps).");
-					ImGui::Text("  Only the blur width changes, not what is lit. Costs a little more ray time near characters. Off: as in 50h.");
-				}
-				// (50j) Same switch (JSON key SigmaThinBackFacing), now everywhere: no N.L forcing at all.
-				ImGui::Checkbox("SIGMA: Shadow From Trace Only (No N.L Forcing)", &settings.SigmaThinBackFacing);
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default): SIGMA is told exactly what the sun rays found, as Off and Penumbra show it. It no longer turns every pixel");
-					ImGui::Text("  whose depth-estimated surface faces away from the sun into hard shadow: hair, leaves and cloth (thin, see-through or");
-					ImGui::Text("  lit from behind) stop going dark with SIGMA. Solid objects still get their shadow side: the sun ray is blocked by the");
-					ImGui::Text("  object itself there, and Lighting still darkens surfaces that really face away (true surface direction). Off: as in 50h.");
-					if (sigmaThinFailed)
-						ImGui::Text("Not available this session (its shader did not compile).");
-				}
+				// (50p) Fixed on (switches removed): (50i) SIGMA: Nearest Character Blocker, (50j) SIGMA: Shadow From Trace Only (No N.L Forcing).
+				if (sigmaThinFailed)
+					ImGui::TextDisabled("SIGMA: Shadow From Trace Only: its shader did not compile this session.");
 				if (!sigmaFault.empty())
 					ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "SIGMA could not start: %s", sigmaFault.c_str());
 				ImGui::Unindent();
@@ -11244,16 +11251,9 @@ void RayTracing::DrawPointLightPage()
 				if (pointV2MatchFailed)
 					ImGui::Text("Not available this session (its shader did not compile): Penumbra v2 runs without it.");
 			}
-			// (50i) Penumbra v2: History Clamp From Filtered Neighbourhood (PL_STAB + PointDenoiseV2StabCS).
-			ImGui::Checkbox("Penumbra v2: History Clamp From Filtered Neighbourhood", &settings.PointV2FilteredClamp);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Penumbra v2 only. On (default): last frame's shadow may differ from this frame only as much as this frame's smoothed");
-				ImGui::Text("  shadow varies around the pixel (NVIDIA SIGMA's method). Fixes the white blotches where a character moves under a");
-				ImGui::Text("  window's shadow edge: the old \"lit\" result that came along with the moving body is no longer kept on skin that is now");
-				ImGui::Text("  in shadow. Also a little less flicker in penumbrae. Off: Penumbra v2 exactly as in 50h.");
-				if (pointV2StabFailed)
-					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
-			}
+			// (50p) Fixed on (switch removed): (50i) Penumbra v2: History Clamp From Filtered Neighbourhood.
+			if (pointV2StabFailed)
+				ImGui::TextDisabled("Penumbra v2: its history clamp (shader or textures) failed this session: Penumbra v2 runs without it.");
 			// (50i) Penumbra v2: Short-History Fill (PL_FILL + PointDenoiseV2FixCS).
 			ImGui::Checkbox("Penumbra v2: Short-History Fill", &settings.PointV2ShortHistoryFill);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11264,30 +11264,8 @@ void RayTracing::DrawPointLightPage()
 				if (pointV2FillFailed)
 					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
 			}
-			// (50k) Window Beams: No Soft Hand-Off (TracePointLightsCS kFlagBeamNoSoftCut).
-			ImGui::Checkbox("Window Beams: No Soft Hand-Off", &settings.PointBeamNoSoftCut);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): a window beam that is traced only just above its cut keeps its full shadow. Soft Hand-Off fades the shadow");
-				ImGui::Text("  of such weak lights towards \"no shadow\" so that the edge to the untraced lights does not show; a window beam's untraced");
-				ImGui::Text("  side has the game's own window shadow instead, so fading it only turned shadowed rays half-lit: white dots on hair");
-				ImGui::Text("  and skin in a window beam. Other lights keep the soft hand-off. Off: as in 50j.");
-			}
-			// (50n) The light selection redesign: three independent switches (every combination works).
-			ImGui::Checkbox("Steady Light Selection (CPU)", &settings.PointSteadySelection);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): which lights get a ray-traced shadow source no longer depends on the flicker, on where you looked or on what");
-				ImGui::Text("  happened a moment ago. Each light's range and brightness are its flicker ceiling held over ~2 s (a steady light: its own");
-				ImGui::Text("  value), the limits are the same for every light every frame (no looser limits for lights traced recently), and lights");
-				ImGui::Text("  behind you are not left out (they cost almost nothing; a candle you turn back to is already there). Off: as in 50l.");
-				ImGui::Text("Replaces Steady Light Range and Keep Light Choice Through Turns while on (they have no effect then).");
-			}
-			ImGui::Checkbox("Memoryless Per-Pixel Choice (GPU)", &settings.PointMemorylessChoice);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): which lights a pixel traces depends only on this frame (where the pixel is, which way it faces, the lights):");
-				ImGui::Text("  no bonus for the lights it traced last frame. The same view then always shows the same shadows, however you got there.");
-				ImGui::Text("  Outdoors the sun check uses the sun shadow smoothed over a few pixels (not one noisy ray). Off: as in 50l.");
-				ImGui::Text("Stable Light Choice: Same Surface Only has no effect while on (there is no carried-over choice to check).");
-			}
+			// (50p) Fixed on (switches removed): (50k) Window Beams: No Soft Hand-Off; (50n) Steady Light Selection (CPU) and Memoryless Per-Pixel
+			// Choice (GPU).
 			ImGui::Checkbox("Remainder Ray (Ratio Estimator)", &settings.PointRemainderRay);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default): one more ray per pixel covers every light that lights the pixel but got no ray of its own there (too many");
@@ -11301,36 +11279,7 @@ void RayTracing::DrawPointLightPage()
 				if (pointRemFailed)
 					ImGui::Text("Not available this session (its shader or textures failed): off.");
 			}
-			// (50l) A/B switches for long-standing point-light bugs. (50n) Weak-Light Cut: Hysteresis at the Floor deleted; Same Surface Only on.
-			ImGui::BeginDisabled(settings.PointSteadySelection);
-			ImGui::Checkbox("Steady Light Range", &settings.PointSteadyRange);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Off (default): as in 50k. On: which lights are traced at a pixel, and how strongly a weak light's shadow is faded in, are");
-				ImGui::Text("  worked out with each light's range smoothed over time. Inverse Square Lighting makes a candle's range follow its flicker");
-				ImGui::Text("  (about 124 - 132 units for a small candle); the light choice used that flickering range, so near the edge of a candle's");
-				ImGui::Text("  reach its traced shadow switched on and off with the flicker. Brightness and colour of the light are not changed.");
-				ImGui::Text("No effect while Steady Light Selection (CPU) is on.");
-			}
-			ImGui::EndDisabled();
-			ImGui::BeginDisabled(settings.PointMemorylessChoice);
-			ImGui::Checkbox("Stable Light Choice: Same Surface Only", &settings.PointStickySameSurface);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default since 50n): last frame's light choice is carried over to a pixel only where that pixel showed the same");
-				ImGui::Text("  surface last frame (a depth check, as the denoiser does). After a fast turn the surface that comes into view no longer");
-				ImGui::Text("  inherits the lights of what was in front of it, which could keep the right light (a candle) untraced there.");
-				ImGui::Text("  Costs one depth copy per frame (a few MB of memory while on). Off: as in 50k.");
-				ImGui::Text("No effect while Memoryless Per-Pixel Choice (GPU) is on.");
-			}
-			ImGui::EndDisabled();
-			ImGui::BeginDisabled(settings.PointSteadySelection);
-			ImGui::Checkbox("Keep Light Choice Through Turns", &settings.PointKeepThroughTurns);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Off (default): as in 50k. On: a light that was traced in the last ~3 s keeps its looser entry limits while it is out of");
-				ImGui::Text("  view. Without it a small candle that left the view (turned away) had to pass the full 128-unit range limit again when");
-				ImGui::Text("  it came back, which its flickering range only does now and then: its shadow appeared up to half a second late.");
-				ImGui::Text("No effect while Steady Light Selection (CPU) is on.");
-			}
-			ImGui::EndDisabled();
+			// (50p) (50l) Steady Light Range, Stable Light Choice: Same Surface Only and Keep Light Choice Through Turns removed.
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -12286,8 +12235,6 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
-	text += std::format(", steady light range {}, same-surface sticky {}, keep choice through turns {}", settings.PointSteadyRange ? "on" : "off",
-		settings.PointStickySameSurface ? "on" : "off", settings.PointKeepThroughTurns ? "on" : "off");  // (50l)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
 		settings.PointMemorylessChoice ? "on" : "off", settings.PointRemainderRay ? (pointRemFailed ? "failed" : "on") : "off");  // (50n)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
@@ -12404,9 +12351,6 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
-	j["point_steady_range"] = settings.PointSteadyRange;  // (50l)
-	j["point_sticky_same_surface"] = settings.PointStickySameSurface;
-	j["point_keep_through_turns"] = settings.PointKeepThroughTurns;
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;
 	j["point_remainder_ray"] = settings.PointRemainderRay ? (pointRemFailed ? "failed" : (pointRemBound ? "on" : "on (not running)")) : "off";

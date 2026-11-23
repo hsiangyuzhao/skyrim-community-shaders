@@ -783,6 +783,8 @@ namespace RayTracingPointCapture
 		if (!target)
 			return;
 		target->imagePending = false;
+		if (target->index % imageEvery_ != 0)
+			return;  // (50p) no image for this record
 		D3D11_TEXTURE2D_DESC desc{};
 		a_image->GetDesc(&desc);
 		Texture& image = target->image;

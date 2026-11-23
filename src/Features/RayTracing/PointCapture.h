@@ -104,6 +104,8 @@ namespace RayTracingPointCapture
 			const float frameSeconds = std::max(RE::GetSecondsSinceLastFrame(), 1.0f / 500.0f);
 			return std::clamp(static_cast<std::uint32_t>(std::ceil(a_durationSeconds / frameSeconds)), 1u, cap);
 		}
+		/// (50p) Only every a_every-th record keeps the presented image (1 = every record; the RTAO capture: 16, the PNG is ~12 MB at 4K).
+		void SetImageEvery(std::uint32_t a_every) { imageEvery_ = std::max(a_every, 1u); }
 		/// Stops a session (the frames already copied are still written).
 		void Stop(const char* a_reason);
 
@@ -197,6 +199,7 @@ namespace RayTracingPointCapture
 		void UninstallTap();
 
 		std::string prefix_, label_, idleReason_, tooManyReason_;  // (50i)
+		std::uint32_t imageEvery_ = 1;  // (50p)
 		std::atomic<State> state_{ State::Idle };
 		std::uint32_t target_ = 24;
 		double durationMs_ = 0.0, capturedMs_ = 0.0;  // (50k) Capture Duration: the game time to cover (0 = by frame count) and covered so far

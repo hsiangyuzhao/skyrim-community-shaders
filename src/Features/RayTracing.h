@@ -306,19 +306,17 @@ public:
 		// (50i) Penumbra v2: History Clamp From Filtered Neighbourhood (PL_STAB: spatial pass, then PointDenoiseV2StabCS clamps the history to the
 		// 5x5 moments of the filtered result, NRD SIGMA_TemporalStabilization) and Short-History Fill (PointDenoiseV2FixCS: NRD RELAX / REBLUR
 		// HistoryFix + RELAX anti-firefly for slots with history length <= 3). Off: the 50h passes exactly. Outside the settings macro.
-		bool PointV2FilteredClamp = true;
+		static constexpr bool PointV2FilteredClamp = true;  // (50p) fixed on (switch removed)
 		bool PointV2ShortHistoryFill = false;  // (50k) default off: the corrected replay showed white edges on fast turns
 		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
-		bool PointBeamNoSoftCut = true;
+		static constexpr bool PointBeamNoSoftCut = true;  // (50p) fixed on (switch removed)
 		// (50l) RTPLS long-standing bugs, one switch per confirmed cause (off = 50k exactly):
 		//   PointSteadyRange        "Steady Light Range" (PointLights Config::steadyRange; flicker of candle-lit areas)
 		//   PointStickySameSurface  "Stable Light Choice: Same Surface Only" (TracePointLightsCS kFlagStickySameSurface + the previous depth copy;
 		//                           shadows missing for a moment after a fast turn); (50n) default on
 		//   PointKeepThroughTurns   "Keep Light Choice Through Turns" (PointLights Config::keepThroughTurns; same bug)
 		// (50n) "Weak-Light Cut: Hysteresis at the Floor" (PointFloorHysteresis) deleted (no visible effect).
-		bool PointSteadyRange = false;
-		bool PointStickySameSurface = true;
-		bool PointKeepThroughTurns = false;
+		// (50p) All three removed (superseded by Steady Light Selection / Memoryless Per-Pixel Choice, both fixed on); their keys are ignored.
 		// (50n) RTPLS light selection redesign, three independent switches (research-rtpls-light-selection-2026-11 options 1 - 3):
 		//   PointSteadySelection   "Steady Light Selection (CPU)" (PointLights Config::steadySelection): time-based steady light data (flicker
 		//                          ceiling), memoryless admission (no 80 % cuts, no Keep Through Turns), no frustum culling of the table
@@ -326,8 +324,8 @@ public:
 		//                          the sun gate from a filtered sun visibility
 		//   PointRemainderRay      "Remainder Ray (Ratio Estimator)" (TracePointLightsCS kFlagRemainder + PointRemainderCS + Lighting t44): one
 		//                          more ray per pixel for the lights without a slot there (Heitz et al. 2018)
-		bool PointSteadySelection = true;
-		bool PointMemorylessChoice = true;
+		static constexpr bool PointSteadySelection = true;   // (50p) fixed on (switch removed)
+		static constexpr bool PointMemorylessChoice = true;  // (50p) fixed on (switch removed)
 		bool PointRemainderRay = true;
 		// (50o) "Light Merge Distance (with Remainder Ray)" (PointLights Config::remainderMergeDistance, 0 - 64 units): while the remainder ray
 		// runs, lights merge into one shadow source only within this distance, without history, a merged group casting as an area light.
@@ -342,8 +340,8 @@ public:
 		bool CharactersKeepWhileRebuilding = true;
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
-		bool SigmaNearestCharacter = true;
-		bool SigmaThinBackFacing = true;
+		static constexpr bool SigmaNearestCharacter = true;  // (50p) fixed on (switch removed)
+		static constexpr bool SigmaThinBackFacing = true;    // (50p) fixed on (switch removed)
 		bool PointRRWhiteNoise = true;
 		bool ParticlesRTShadows = true;
 		// (50a) "Smooth Shadows on Smoke and Water Sheets": lit effects interpolate the point-light visibility between the fog grid's cells
@@ -1466,17 +1464,25 @@ private:
 	// kFlagCaptureHit; RT Specular Occlusion pauses for those frames), its inputs, every filter stage's output, the other filter path's output
 	// on the same input (capture-only textures below), the settings and the camera.
 	mutable RayTracingPointCapture::Capture aoCapture{ "ao", "RTAO", "the RTAO filter" };
-	int aoCaptureFrames = 300;
-	float aoCaptureDuration = 2.0f;
+	// A frame count, not a duration: each recorded frame stalls the game, and the flicker needs many consecutive rendered frames.
+	int aoCaptureFrames = 96;
 	float aoCaptureDelay = 1.0f;
 	std::string aoCaptureError;
 	bool aoCapHitThisFrame = false;   // this frame's trace wrote the blocker record (PrepareAO)
 	std::uint32_t aoCapTraceFlags = 0;  // this frame's TraceAOCS flags (Params.y)
 	DenoiseTexture aoCapAltFiltered, aoCapLoW, aoCapLoWBlur, aoCapFullTemp;  // the other filter path, only during a capture
+	DenoiseTexture aoCapPack[4];  // RTAOCapturePackCS's outputs (RGBA8 x 3, RG8), only during a capture
+	winrt::com_ptr<ID3D11ComputeShader> aoCapPackCS;
+	// The geometry inputs (DepthMask, normals, motion, smooth normals) are recorded on a capture's first frame and whenever the camera moved
+	// beyond kAOCapMove units / kAOCapTurnCos since the last recorded set.
+	bool aoCapGeomValid = false;
+	float aoCapGeomPos[3]{}, aoCapGeomForward[3]{};
 	std::uint64_t aoCapBytes = 0;
 	bool EnsureAOCaptureTextures(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleaseAOCaptureTextures();
 	std::uint64_t AOCaptureBytesPerFrame() const;
+	std::uint64_t AOCaptureBytesTotal(std::uint32_t a_frames) const;
+	static constexpr std::uint32_t kAOCapImageEvery = 16;  // a presented frame (final.png) on every 16th record
 	void DrawAOCapture();
 	std::array<std::uint8_t, sizeof(CombineCB)> lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0; bytes: no alignment padding here)
 	/// combineCB->Update with the copy kept for the capture.
