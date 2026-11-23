@@ -866,8 +866,6 @@ private:
 	std::uint32_t sunOffFrames = 0;
 	bool sunOffReleased = false;
 	void ReleaseSunOnlyResources();
-	/// (45l) Upscaling's Ray Reconstruction is running (DLSS, RR switched on and available).
-	static bool UpscalingRRActive();
 	/// (45l) The denoiser in effect: DLSS RR whenever Upscaling's Ray Reconstruction runs, else the chosen one.
 	[[nodiscard]] DenoiserMode EffectiveDenoiser() const;
 	/// (50b) The point-light denoiser in effect (PointDenoiserMode): DLSS RR whenever Upscaling's Ray Reconstruction runs, else the chosen one.
@@ -1423,6 +1421,8 @@ public:
 	void OnDrawStatesApplied(ID3D11DeviceContext* a_context);
 	/// Deferred::EndDeferred: the opaque pass is over (water draws from here on count).
 	void OnEndDeferred();
+	/// (45l) Upscaling's Ray Reconstruction is running (DLSS, RR switched on and available). (50j) Public: Variable Rate Shading reads it.
+	static bool UpscalingRRActive();
 
 private:
 	void PrepWaterDistance(ID3D11DeviceContext* a_context);
