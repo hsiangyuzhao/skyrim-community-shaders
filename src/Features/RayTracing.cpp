@@ -7777,7 +7777,7 @@ void RayTracing::LogPointMiss(bool a_earlySkin)
 		// (50p) D3: reason 3 on a denoised frame: the point-light shadows were used, but the trace ran without the characters (the early
 		// prep's character draws did not match this frame's): every character's ray-traced point-light shadow is missing for this frame.
 		logger::info("[RayTracing] Point-light shadows without characters: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}){}{}", local.tm_hour, local.tm_min,
-			local.tm_sec, ms, gameTime, globals::state->frameCount, kPLDropEarlySkin, PointDropName(kPLDropEarlySkin), interiorThisFrame ? ", interior" : "", suppressed);
+			local.tm_sec, ms, gameTime, globals::state->frameCount, static_cast<int>(kPLDropEarlySkin), PointDropName(kPLDropEarlySkin), interiorThisFrame ? ", interior" : "", suppressed);
 		return;
 	}
 	logger::info("[RayTracing] Point-light shadows not used: {:02}:{:02}:{:02}.{:03} (game {}), frame {}, reason {} ({}), frame {} of this gap{}{}{}", local.tm_hour,
