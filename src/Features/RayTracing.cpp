@@ -5879,6 +5879,14 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 		context->PSSetShaderResources(44, 1, &nullSrv);
 		pointRemBound = false;
 		pointRemHistoryValid = false;
+		if (pointCapture.Wants()) [[unlikely]] {  // (50n) Capture: why there is no remainder this frame
+			json rem;
+			rem["this_frame"] = false;
+			rem["switch"] = settings.PointRemainderRay;
+			rem["failed"] = pointRemFailed;
+			rem["traced"] = pointRemThisFrame;
+			pointCapture.Annotate(globals::state->frameCount, "remainder", std::move(rem));
+		}
 		return;
 	}
 	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u;  // PointRemainderCS
@@ -5889,6 +5897,23 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	std::memcpy(&cb.Params[1], &flags, sizeof(float));
 	std::memcpy(&cb.Params[3], &frameIndex, sizeof(float));
 	pointRemCB->Update(cb);
+	const bool capture = pointCapture.Wants();
+	if (capture) [[unlikely]] {
+		// (50n) Capture: the remainder's inputs (the trace's raw samples, the history) and, after pass 2, its output; its constants (b0 is the
+		// record's cb0, the slot denoiser's RayTracingCB) and state.
+		pointCapture.CopyExtra(backend.PointRemainderSRV(), false, "PLRem", "r0");
+		if (history)
+			pointCapture.CopyExtra(pointRem[a_read].srv.get(), false, "HistRem", "r1");
+		json rem;
+		rem["this_frame"] = true;
+		rem["history"] = history;
+		rem["flags"] = flags;
+		rem["mode"] = a_mode;
+		rem["params"] = { cb.Params[0], flags, 0.0f, frameIndex };
+		rem["shader_file"] = "PointRemainderCS.hlsl";
+		rem["passes"] = { "PointRemainderCS (r0 PLRem t0, DepthMask t1, r1 HistRem t2 -> scratch)", "REM_TEMPORAL (scratch t0, DepthMask t1, r0 PLRem t2 -> r2 OutRem)" };
+		pointCapture.Annotate(globals::state->frameCount, "remainder", std::move(rem));
+	}
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointRemCB->CB() };
 	ID3D11Buffer* nullCbs[2]{};
 	ID3D11ShaderResourceView* nullSrvs[3]{};
@@ -5917,6 +5942,8 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	}
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
+	if (capture) [[unlikely]]
+		pointCapture.CopyExtra(pointRem[a_write].uav.get(), true, "OutRem", "r2");
 	ID3D11ShaderResourceView* view = pointRem[a_write].srv.get();
 	context->PSSetShaderResources(44, 1, &view);
 	pointRemBound = true;
@@ -7065,6 +7092,8 @@ std::uint64_t RayTracing::PointCaptureBytesPerFrame() const
 		perPixel += 12;
 	if (EffectivePointDenoiser() == kPointRR)
 		perPixel += pointWide[0].texture ? 8 : 4;
+	if (settings.PointRemainderRay && !pointRemFailed)
+		perPixel += 12;  // (50n) PLRem, HistRem, OutRem
 	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
 	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
 }

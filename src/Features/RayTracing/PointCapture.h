@@ -128,6 +128,10 @@ namespace RayTracingPointCapture
 		/// (50i) Data read back elsewhere for a_frame (still in flight), written as a texture of the record (file <a_register>_<a_name>.bin).
 		void AttachData(std::uint32_t a_frame, const char* a_name, const char* a_register, DXGI_FORMAT a_format, std::uint32_t a_width, std::uint32_t a_height,
 			std::vector<std::uint8_t> a_data);
+		/// (50n) One more texture of this frame's record (between BeforeDispatch and FrameEnd of a denoised frame; nothing otherwise), copied now
+		/// like the dispatch's views and written as <a_register>_<a_name>.bin (a_name / a_register: static strings). The remainder ray's raw
+		/// samples, its denoiser's history input and output.
+		void CopyExtra(ID3D11View* a_view, bool a_uav, const char* a_name, const char* a_register);
 		/// A light tag handed to Lighting (any thread).
 		void NoteTag(std::uint32_t a_frame, json a_entry);
 

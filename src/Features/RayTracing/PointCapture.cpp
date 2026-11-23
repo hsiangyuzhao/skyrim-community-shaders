@@ -852,6 +852,16 @@ namespace RayTracingPointCapture
 		}
 	}
 
+	void Capture::CopyExtra(ID3D11View* a_view, bool a_uav, const char* a_name, const char* a_register)
+	{
+		if (state_ != State::Capturing || !current_ || !current_->denoised || !a_view)
+			return;
+		Texture texture;
+		CopyView(a_view, a_name, -1, a_uav, currentWidth_, currentHeight_, texture);  // a failed copy is listed without data
+		texture.reg = a_register;
+		current_->textures.push_back(std::move(texture));
+	}
+
 	void Capture::NoteTag(std::uint32_t a_frame, json a_entry)
 	{
 		if (!InSession())
