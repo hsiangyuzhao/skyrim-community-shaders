@@ -104,6 +104,9 @@ static const uint kCapSegments = 8u;   // the two-segment fallback ran (past the
                                        // segment's blocker (near [0, D], then far [D, L] where the near one was open)
 static const uint kCapNearBlocked = 16u;
 static const uint kCapDynamic = 32u;   // a character / moving instance blocked one of the pixel's rays
+// (50q) "Broad Term: Noise on the Traced Pixels' Own Grid" (set only with kFlagHalfFar or kFlagQuarterFar): the ray-direction noise is
+// taken on the traced lattice's own dense grid instead of the screen pixel (see main). Not set: exactly 50p.
+static const uint kFlagNoiseGrid = 32768u;
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = 4.0;          // (47h) CharacterAt: the probe reaches this far to either side of the pixel (units)
 static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
@@ -588,8 +591,47 @@ uint2 SwizzledGroup(uint2 a_group)
 
 			// Cosine-weighted direction (noise changes every frame; the D3D11 filter averages it).
 			const uint frame = uint(C.Params.x);
-			const float u1 = InterleavedGradientNoise(float2(p), frame);
-			const float u2 = frac(InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), frame * 7u + 3u) + float(frame % 64u) * 0.6180339887);
+			// (46y, kFlagHalfFar) The far part on half the pixels (checkerboard, swapped every frame); the others write far weight 0
+			// (.b), which the filter's weighted mean already reads as "no far sample here" (as where the near part was blocked).
+			// (47q, kFlagQuarterFar) One pixel of each 2x2 block (the down filter's block), a different one every frame (all four in 4
+			// frames, in a crossing order); the others write far weight 0 as above. (50q) Moved up from below the ray start (unchanged):
+			// the noise needs it.
+			const uint quad = (uint(p.x) & 1u) | ((uint(p.y) & 1u) << 1);
+			static const uint kQuarterOrder[4] = { 0u, 3u, 1u, 2u };
+			const bool farHere = (flags & kFlagQuarterFar) ? quad == kQuarterOrder[frame & 3u] :
+			                                               (!(flags & kFlagHalfFar) || (((uint(p.x) + uint(p.y) + frame) & 1u) == 0u));
+			// (50q) kFlagNoiseGrid "Broad Term: Noise on the Traced Pixels' Own Grid": the noise's coordinate np. Interleaved gradient noise
+			// (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare", SIGGRAPH 2014) is built so that every 3 x 3
+			// neighbourhood of a DENSE pixel grid holds well spread values. Taken at the screen pixel, the far rays of a partial broad rate
+			// see it only on their lattice: Half traces the pixels with (x + y + frame) even, a lattice spanned by the steps (1, 1) and
+			// (1, -1), along which (u1, u2) move by (-0.135, -0.135) and (+0.246, -0.246) (u2 reads p.yx: both move together), so a region's
+			// far rays sample the hemisphere on a coarse clumped grid that drifts with the per-frame offset (capture ao-20261128-212309: a
+			// coherent blob holding ~9 frames, repeating every 64). Checkerboard renderers shade the checkerboard as a dense half-resolution
+			// target and take screen-space noise in its coordinates (El Mansouri, "Rendering Rainbow Six Siege", GDC 2016; Wihlidal, "4K
+			// Checkerboard in Battlefield 1 and Mass Effect Andromeda", GDC 2017); so does this, per frame:
+			//   Half:        np = (x >> 1, y): the traced pixel of row y (x = 2k + ((y + frame) & 1)) gets (k, y), a dense grid;
+			//   One in four: np = (x >> 1, y >> 1): this frame's traced pixel of each 2 x 2 block, a dense quarter-resolution grid;
+			// the other pixels (they trace the near term and the detail rays only) get the same grid moved by half a cell (Half: (0.5, 0);
+			// One in four: half a cell along each axis in which their 2 x 2 position differs from the traced one), so every set of pixels
+			// traced together is a dense IGN grid of its own. The frame index is unchanged. No flag (Every pixel, or switched off): np = p,
+			// bit-identical to 50p. The detail rays' directions derive from (u1, u2) (R2 offsets around the long direction: one pixel's set
+			// stays spread) and follow it. The weight's dither (d0, d1 below) keeps the screen pixel: a +-0.5 LSB dither of the distance
+			// fade, written on every pixel, not a direction.
+			float2 np = float2(p);
+			[branch] if (flags & kFlagNoiseGrid)
+			{
+				[branch] if (flags & kFlagQuarterFar)
+				{
+					const uint k = quad ^ kQuarterOrder[frame & 3u];  // 0 on this frame's traced pixel of the block
+					np = float2(uint2(p) >> 1) + 0.5 * float2(k & 1u, k >> 1);
+				}
+				else if (flags & kFlagHalfFar)
+				{
+					np = float2(uint(p.x) >> 1, p.y) + (farHere ? float2(0.0, 0.0) : float2(0.5, 0.0));
+				}
+			}
+			const float u1 = InterleavedGradientNoise(np, frame);
+			const float u2 = frac(InterleavedGradientNoise(np.yx + float2(29.0, 61.0), frame * 7u + 3u) + float(frame % 64u) * 0.6180339887);
 			// (47j) kFlagSmoothNormals: the hemisphere (every cosine direction, the Fine Detail ones too) is built around the smooth
 			// normal Ns (AONormalPrepCS: last frame's G-buffer normal reprojected, already blended toward Ng by its confidence), bent
 			// smoothly toward the depth normal N (= Ng) where they disagree; (47k, always since 47n) a direction below the Ng plane is
@@ -642,14 +684,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float3 origin0 = self.valid ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
-			// (46y, kFlagHalfFar) The far part on half the pixels (checkerboard, swapped every frame); the others write far weight 0
-			// (.b), which the filter's weighted mean already reads as "no far sample here" (as where the near part was blocked).
-			// (47q, kFlagQuarterFar) One pixel of each 2x2 block (the down filter's block), a different one every frame (all four in 4
-			// frames, in a crossing order); the others write far weight 0 as above.
-			const uint quad = (uint(p.x) & 1u) | ((uint(p.y) & 1u) << 1);
-			static const uint kQuarterOrder[4] = { 0u, 3u, 1u, 2u };
-			const bool farHere = (flags & kFlagQuarterFar) ? quad == kQuarterOrder[frame & 3u] :
-			                                               (!(flags & kFlagHalfFar) || (((uint(p.x) + uint(p.y) + frame) & 1u) == 0u));
+			// (50q) The lattice test (quad / farHere) is above the noise now.
 			float near0 = 1.0;
 			float far = 1.0;
 			bool traced = false;

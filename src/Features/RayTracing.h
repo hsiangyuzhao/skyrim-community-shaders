@@ -271,6 +271,11 @@ public:
 		// they were traced (reprojected, validated like Temporal v2, clamped to this frame's traced neighbours) instead of only the neighbours'
 		// (RTAOResolveCS before RTAOFilterCS). Off = 50l exactly (no pass, no textures).
 		bool AOCheckerboardResolve = true;
+		// (50q) Outside the settings macro too. AONoiseOnTracedGrid "Broad Term: Noise on the Traced Pixels' Own Grid" (RT Ambient Occlusion >
+		// Advanced): with a Half or One-in-four broad ray rate the ray-direction noise (IGN) is evaluated on the traced lattice's own dense
+		// grid instead of the screen pixel (TraceAOCS kFlagNoiseGrid), so the traced pixels' directions do not clump (capture
+		// ao-20261128-212309: a coherent blob holding ~9 frames). Every pixel: no effect. Off = 50p exactly.
+		bool AONoiseOnTracedGrid = true;
 		// (47n) Quality tiers, outside the settings macro. SunShadows false = the sun's "Off" (QualityLevel is kept, so turning the sun
 		// back on returns to its tier). PointQuality / AOQuality: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Custom; their Custom values are
 		// the older keys (PointLightsPerPixel, -PerPixelInterior, -MaxSources, -Distance, -AlphaOutdoors; AODetailRays, AODistance,

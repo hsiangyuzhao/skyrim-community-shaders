@@ -382,6 +382,7 @@ namespace
 	constexpr std::uint32_t kAOTraceQuarterFar = 4096u;      // (47q) TraceAOCS: the broad ray on one pixel of each 2x2, rotating
 	constexpr std::uint32_t kAOTraceBent = 8192u;            // (49a) TraceAOCS: RT Specular Occlusion (the bent normal, u2)
 	constexpr std::uint32_t kAOTraceCaptureHit = 16384u;     // (50p) TraceAOCS: Capture RTAO Frames: u2 holds the long ray's blocker record instead
+	constexpr std::uint32_t kAOTraceNoiseGrid = 32768u;      // (50q) TraceAOCS: Broad Term: Noise on the Traced Pixels' Own Grid (partial broad rates)
 	constexpr std::uint32_t kAOFlagNormalDebug = 128u;       // (47k) RTAOCompositeCS: t5 holds this frame's Smooth Normals debug view
 	// (47l) RTAO: Temporal v2. (TraceAOCS 2048 = the removed Blue-Noise Rays: never set since 47m.)
 	constexpr std::uint32_t kAOFlagTemporalV2 = 256u;        // RTAOCommon.hlsli: Temporal v2 (RTAOTemporalCS RTAO_TEMPORAL_V2, the filters' world sigma)
@@ -2108,6 +2109,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.AOSmoothNormals = read("AOSmoothNormals", defaults.AOSmoothNormals);  // (47j)
 		settings.AOTemporalV2 = read("AOTemporalV2", defaults.AOTemporalV2);  // (47l)
 		settings.AOCheckerboardResolve = read("AOCheckerboardResolve", defaults.AOCheckerboardResolve);  // (50m)
+		settings.AONoiseOnTracedGrid = read("AONoiseOnTracedGrid", defaults.AONoiseOnTracedGrid);  // (50q)
 		settings.FoliageSway = read("FoliageSway", defaults.FoliageSway);  // (47l)
 		// (47n)
 		settings.SunShadows = read("SunShadows", defaults.SunShadows);
@@ -2371,6 +2373,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["AOSmoothNormals"] = settings.AOSmoothNormals;  // (47j)
 	o_json["AOTemporalV2"] = settings.AOTemporalV2;  // (47l)
 	o_json["AOCheckerboardResolve"] = settings.AOCheckerboardResolve;  // (50m)
+	o_json["AONoiseOnTracedGrid"] = settings.AONoiseOnTracedGrid;  // (50q)
 	o_json["FoliageSway"] = settings.FoliageSway;  // (47l)
 	o_json["SunShadows"] = settings.SunShadows;  // (47n)
 	o_json["PointQuality"] = settings.PointQuality;
@@ -8226,6 +8229,11 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		flags |= kAOTraceHalfFar;
 	else if (tier.broadRate == 2)
 		flags |= kAOTraceQuarterFar;  // (47q) one pixel of each 2x2, rotating over 4 frames
+	// (50q) Broad Term: Noise on the Traced Pixels' Own Grid: with a partial rate the ray-direction noise is evaluated on the traced lattice's
+	// own dense grid (TraceAOCS kFlagNoiseGrid; capture ao-20261128-212309: the screen-pixel IGN clumps on the checkerboard). Every pixel:
+	// not set (the trace would use the screen pixel anyway). Off = 50p exactly.
+	if (tier.broadRate > 0 && settings.AONoiseOnTracedGrid)
+		flags |= kAOTraceNoiseGrid;
 	flags |= shape.alphaBudget == 1 ? kAOTraceAlphaHalf : (shape.alphaBudget == 2 ? kAOTraceAlphaOpen : 0u);
 	// (47h) The trace output fell back to RGBA8: dither its weight. Character Self-Occlusion Fix (always, 47n; only with characters in
 	// the TLAS).
@@ -9267,7 +9275,8 @@ void RayTracing::DrawAmbientOcclusionImpl()
 			{ "render_size", { tc.renderSize[0], tc.renderSize[1] } } };
 		m["settings"] = { { "AOQuality", settings.AOQuality }, { "AOBroadRate", aoTier.broadRate }, { "AODetailRays", aoTier.detailRays },
 			{ "AODistance", aoTier.distance }, { "AOTemporalV2", aoTier.temporalV2 }, { "AOSmoothNormals", aoTier.smoothNormals },
-			{ "AOFullResFilter", aoTier.fullResFilter }, { "AOCheckerboardResolve", settings.AOCheckerboardResolve }, { "AORayLength", settings.AORayLength },
+			{ "AOFullResFilter", aoTier.fullResFilter }, { "AOCheckerboardResolve", settings.AOCheckerboardResolve },
+			{ "AONoiseOnTracedGrid", settings.AONoiseOnTracedGrid }, { "AORayLength", settings.AORayLength },
 			{ "AODetailLength", settings.AODetailLength }, { "AOStrength", settings.AOStrength }, { "AODetailStrength", settings.AODetailStrength },
 			{ "AOAlphaBudget", settings.AOAlphaBudget }, { "AOSpecOcc", settings.AOSpecOcc }, { "AOMode", settings.AOMode }, { "AOModeInterior", settings.AOModeInterior },
 			{ "ao_mode_this_frame", aoModeThisFrame }, { "debug_view", static_cast<int>(aoDebugView) } };
@@ -11745,6 +11754,19 @@ void RayTracing::DrawAOPage()
 				if (!aoCbFault.empty())
 					RtErrorLine("Temporal Checkerboard Reconstruction was switched off for this session", aoCbFault);
 			}
+			// (50q) Broad Term: Noise on the Traced Pixels' Own Grid (TraceAOCS kFlagNoiseGrid). Only with a partial Broad Ray Rate.
+			{
+				ImGui::BeginDisabled(ResolveAOTier().broadRate == 0);
+				ImGui::Checkbox("Broad Term: Noise on the Traced Pixels' Own Grid", &settings.AONoiseOnTracedGrid);
+				ImGui::EndDisabled();
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Only with Broad Ray Rate Half (Medium, High) or One in four (Low). On (default): the random ray directions are picked as if");
+					ImGui::Text("  the pixels traced this frame were a full image of their own, so neighbouring traced pixels look in well spread");
+					ImGui::Text("  directions. Before, they were picked per screen pixel, and on the checkerboard the traced pixels' directions bunched");
+					ImGui::Text("  up: a soft dark patch next to chairs or walls that came and went about every 9 frames. Same rays, same cost.");
+					ImGui::Text("Off: exactly as 50p.");
+				}
+			}
 			ImGui::Separator();
 			ImGui::SliderFloat("Detail Ray Length", &settings.AODetailLength, kAODetailLengthMin, kAODetailLengthMax, "%.0f units");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -12270,8 +12292,10 @@ std::string RayTracing::DescribeForProfile() const
 		aoExtrasFault.empty() ? "" : ", detail / full-res filter switched off: " + aoExtrasFault);
 	// (46y)
 	text += std::format(", RTAO broad ray rate {}", kBroadRateNames[std::clamp(at.broadRate, 0, 2)]);
-	if (at.broadRate > 0)  // (50m)
+	if (at.broadRate > 0) {  // (50m) (50q)
 		text += std::format(", temporal checkerboard reconstruction {}", settings.AOCheckerboardResolve ? (aoCbFault.empty() ? "on" : "failed") : "off");
+		text += std::format(", broad noise on the traced grid {}", settings.AONoiseOnTracedGrid ? "on" : "off");
+	}
 	// (47q)
 	text += std::format(", NPCs all parts within {}", NpcFullDistance() > 0.0f ? std::format("{:.0f}", NpcFullDistance()) : std::string("no limit"));
 	// (47l) (47n)
