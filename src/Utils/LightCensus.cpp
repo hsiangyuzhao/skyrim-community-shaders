@@ -1003,7 +1003,7 @@ namespace Util::LightCensus
 				cs["screenSpacePointLightShadows"] = { { "loaded", sspls.loaded }, { "enable", sspls.settings.Enable != 0 },
 					{ "strength", sspls.settings.Strength }, { "stepLimit", sspls.settings.StepLimit }, { "rayLength", sspls.settings.RayLength },
 					{ "maxDistance", sspls.settings.MaxDistance }, { "softShadows", sspls.settings.EnableSoftShadows != 0 },
-					{ "rtNoAnswerOnly", sspls.settings.RtNoAnswerOnly != 0 } };  // (50p)
+					{ "rtNoAnswerOnly", sspls.settings.RtNoAnswerOnly != 0 }, { "keepBesideRtIndoors", sspls.settings.KeepBesideRtIndoors != 0 } };  // (50p, 50q)
 				auto& rt = globals::features::rayTracing;
 				cs["rayTracing"] = { { "loaded", rt.loaded }, { "enabled", rt.settings.Enabled }, { "profile", rt.loaded ? rt.DescribeForProfile() : std::string() } };
 				// (46s) The ray-traced point-light shadow sources whose range covers the player this frame.

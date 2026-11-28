@@ -6173,9 +6173,15 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// outdoors it keeps SSPLS only for the casters the ray tracer does not see (grass, terrain, LOD: not in the TLAS) with contact length 0
 	// (no traced caster counts at all: the 46y contact segment was wrong more often than right -- halos, view-dependent). R3: spot / beam
 	// lights carry their mask source. Off: exactly 50o.
+	// (50q) Diagnostics "Keep Screen-Space Shadows Beside Ray-Traced Lights Indoors" (SSPLS page, under the switch; default off): indoors the
+	// R1 tag change is not made, so traced lights keep kSSPLSNonRT (light tag bit 11) and the 50o contact length (tag bits 16-23): Lighting
+	// marches them beside RT exactly as 50o, and SSPLS.hlsli RtSkips never takes a light with kSSPLSNonRT out of the ranking (R2 only
+	// for those lights is undone). R3 (mask source tags) and the R2 skip of spot / beam lights stay; outdoors R1 stays. No new bit.
 	if (globals::features::screenSpacePointLightShadows.RtNoAnswerOnlyWanted()) {
-		config.ssplsNonRT = !a_interior;
-		config.ssplsContact = 0.0f;
+		if (!(a_interior && globals::features::screenSpacePointLightShadows.KeepBesideRtIndoorsWanted())) {
+			config.ssplsNonRT = !a_interior;
+			config.ssplsContact = 0.0f;
+		}
 		config.maskSourceTags = true;
 	}
 	const PointTierParams tier = ResolvePointTier();  // (47n)

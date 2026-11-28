@@ -30,7 +30,7 @@ namespace ScreenSpacePointLightShadows
 		static const uint CoverageView = (1 << 3);  // (46y) Ray Tracing debug view SSPLS Coverage, drawn by Lighting.hlsl
 		static const uint MaxLightsShift = 8;       // (47k) bits 8-11: Max Shadowed Lights per Pixel (0 = unlimited)
 		// (50p) "Only Where Ray Tracing Has No Answer" is on AND ray-traced point-light shadows are on (C++ sets it only then; off: every
-		// path below is exactly 50o's). R2 / R3 / R4 read it here; R1 is the light tags themselves (RayTracing.cpp PreparePointLights).
+		// path below is exactly 50o's). R2 / R3 read it here ((50q) R4 removed); R1 is the light tags themselves (RayTracing.cpp PreparePointLights).
 		static const uint RtNoAnswerOnly = (1 << 12);
 	}
 
@@ -228,22 +228,6 @@ namespace ScreenSpacePointLightShadows
 		const float stepLength = (rayLength - tStart) / stepCount;
 		const float jitter = 0.5 + (noiseOffset - 0.5) * offsetAmplitude;
 		const float thicknessScale = 0.5 * SharedData::ssplsSettings.CompareToleranceScale;
-		// (50p) R4 "short conservative screen-space ray" (only with Only Where Ray Tracing Has No Answer + RT point lights; what still
-		// runs here is the fills / window fills / lights outside the pixel's traced set, and outdoors the non-RT casters):
-		//   - thickness kThinUnits + kThinFootprints pixel footprints at the sample's depth, instead of 0.5 x Compare Tolerance Scale x z
-		//     (0.2 z with the user's 0.4: 40 units at 2 m, 200 units at 10 m -- every object a wall). kThinUnits = 4 units (~6 cm):
-		//     the thin props that make the contact shadows (chair legs, shelf boards, table edges, books: 2 - 6 units); HDRP Contact
-		//     Shadows' thickness note: the thickness should match the casters', larger values stretch thin casters' shadows into
-		//     slabs. kThinFootprints = 2: the receiver lift (1.5 footprints toward the light + 1 toward the camera, above) and the
-		//     half-pixel depth error of a surface sloped up to ~75 degrees (the depth buffer holds the pixel centre's depth).
-		//   - the depth change of one step is kept as the floor (as UE's screen-space shadow ray: its compare tolerance follows the
-		//     step's depth), so a continuous surface is not stepped over;
-		//   - a sample behind the scene's surface by more than that ends the march (no hit): the ray went behind something whose
-		//     thickness the depth buffer does not know (UE5 MegaLights: the short screen-space ray stops where it becomes ambiguous;
-		//     there the ray-traced ray takes over, here no shadow -- the conservative answer).
-		static const float kThinUnits = 4.0;
-		static const float kThinFootprints = 2.0;
-		const bool shortRay = RtNoAnswerOnly();
 		const float stepDepth = abs(lightDir.z) * stepLength;
 		const float maxDistance = SharedData::ssplsSettings.MaxDistance;
 
@@ -275,10 +259,8 @@ namespace ScreenSpacePointLightShadows
 			if (sceneZ < 16.5 || sceneZ > maxDistance)
 				break;
 
-			const float thickness = max(shortRay ? kThinUnits + kThinFootprints * rayPosition.z * tanPerPixel : thicknessScale * rayPosition.z, stepDepth);
+			const float thickness = max(thicknessScale * rayPosition.z, stepDepth);
 			const float depthDelta = rayPosition.z - sceneZ;
-			if (shortRay && depthDelta > thickness)
-				break;  // (50p) R4: behind a surface of unknown thickness: stop, no hit
 			float hit = HitAmount(depthDelta, thickness);
 			// (46y) Non-RT casters: past the contact length a traced occluder is the ray tracer's (its soft taps too).
 			const bool rtFilter = a_rtContact >= 0.0 && t > a_rtContact;

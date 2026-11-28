@@ -15,7 +15,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	EnableSoftShadows,
 	SoftShadowScale,
 	MaxShadowedLights,
-	RtNoAnswerOnly)
+	RtNoAnswerOnly,
+	KeepBesideRtIndoors)
 
 void ScreenSpacePointLightShadows::DrawSettings()
 {
@@ -54,10 +55,24 @@ void ScreenSpacePointLightShadows::DrawSettings()
 			ImGui::Text("  - window beams and spot lights whose shadow is ray traced at a pixel get none there either (before: shadowed twice);");
 			ImGui::Text("  - the \"Max Shadowed Lights per Pixel\" budget goes to the lights without a ray-traced shadow (fill lights,");
 			ImGui::Text("    window fills, lights the tracer left out at that pixel);");
-			ImGui::Text("  - what still runs uses a thin, careful search: objects count as about 4 units thick, and the search stops");
-			ImGui::Text("    where it passes behind something instead of calling it a shadow.");
 			ImGui::Text("Off: exactly as 50o. Without ray-traced point-light shadows this switch does nothing.");
 		}
+		// (50q) R1 diagnostic: under the switch (an investigation item of this switch; menu rule: investigation items are labelled Diagnostics).
+		ImGui::Indent();
+		ImGui::BeginDisabled(!rtOnly);
+		{
+			bool keep = settings.KeepBesideRtIndoors != 0;
+			if (ImGui::Checkbox("Diagnostics: Keep Screen-Space Shadows Beside Ray-Traced Lights Indoors", &keep))
+				settings.KeepBesideRtIndoors = keep ? 1u : 0u;
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("For testing only (default off). On: indoors, lights that have a ray-traced shadow get their screen-space shadow back,");
+				ImGui::Text("  exactly as in 50o (beside the ray-traced one), and count for \"Max Shadowed Lights per Pixel\" again.");
+				ImGui::Text("  Everything else of the switch above stays (fill lights, window beams, outdoors).");
+				ImGui::Text("Use it to see whether a brighter spot under furniture comes from that light's screen-space shadow being gone.");
+			}
+		}
+		ImGui::EndDisabled();
+		ImGui::Unindent();
 		if (!globals::features::rayTracing.PointShadowsWanted())
 			ImGui::TextDisabled("Ray-traced point-light shadows are off: this switch does nothing now.");
 	}
@@ -98,10 +113,11 @@ std::string ScreenSpacePointLightShadows::DescribeForTrace() const
 	const uint maxLights = std::clamp(s.MaxShadowedLights, 1u, 8u);
 	return std::format("SSPLS {} (strength {:.2f}, step limit {}, ray length {:.2f}, compare tolerance {:.2f}, max distance {:.0f}, soft shadows {} x{:.2f}; "
 					   "(47k) max shadowed lights per pixel {}; skip translucent / weak lights / smarter steps / skip on water permanent (47o); "
-					   "(50p) only where RT has no answer {}{})",
+					   "(50p) only where RT has no answer {}{}; (50q) keep SSPLS beside RT lights indoors {})",
 		s.Enable ? "on" : "off", s.Strength, s.StepLimit, s.RayLength, s.CompareToleranceScale, s.MaxDistance, s.EnableSoftShadows ? "on" : "off", s.SoftShadowScale,
 		maxLights >= 8u ? std::string("unlimited") : std::to_string(maxLights), s.RtNoAnswerOnly ? "on" : "off",
-		s.RtNoAnswerOnly && !globals::features::rayTracing.PointShadowsWanted() ? " (inactive: RT point lights off)" : "");
+		s.RtNoAnswerOnly && !globals::features::rayTracing.PointShadowsWanted() ? " (inactive: RT point lights off)" : "",
+		s.KeepBesideRtIndoors ? "on" : "off");
 }
 
 void ScreenSpacePointLightShadows::RestoreDefaultSettings()

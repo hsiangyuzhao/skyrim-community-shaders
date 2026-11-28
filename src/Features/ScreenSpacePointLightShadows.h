@@ -46,14 +46,21 @@ struct ScreenSpacePointLightShadows : Feature
 		// (50p) "Only Where Ray Tracing Has No Answer" (default on; off = exactly 50o). With ray-traced point-light shadows on: R1 indoors no
 		// SSPLS for a light at the pixels where it has a traced shadow (outdoors only the non-RT casters, contact length 0; RayTracing.cpp
 		// PreparePointLights), R2 those lights leave the budget's ranking (Lighting.hlsl), R3 spot / beam lights whose mask channel is traced
-		// at the pixel get none either (light tag bits 24-30), R4 what still runs takes a thin, conservative ray (SSPLS.hlsli). Travels as
-		// Enable bit 12, set only while ray-traced point-light shadows are on (without them SSPLS is the only point-light shadow: as 50o).
+		// at the pixel get none either (light tag bits 24-30). Travels as Enable bit 12, set only while ray-traced point-light shadows are on
+		// (without them SSPLS is the only point-light shadow: as 50o). (50q) R4 (thin thickness + stop behind a surface) removed: every
+		// march is 50o's again (it drew dark lines where objects touch walls and let light leak under furniture).
 		uint RtNoAnswerOnly = true;
+		// (50q) Diagnostics "Keep Screen-Space Shadows Beside Ray-Traced Lights Indoors" (default off = R1 active): with the switch above on,
+		// indoors the traced lights keep their 50o SSPLS beside RT (tag kSSPLSNonRT + 50o contact length; RayTracing.cpp PreparePointLights)
+		// and stay in the ranking; R2 for the other lights, R3 and outdoors R1 stay. No shader change, no new bit.
+		uint KeepBesideRtIndoors = false;
 	} settings;
 	/// (47k) For the F7 trace header.
 	std::string DescribeForTrace() const;
 	/// (50p) The switch is on and SSPLS runs (Ray Tracing's light tags follow it: R1 / R3).
 	[[nodiscard]] bool RtNoAnswerOnlyWanted() const { return loaded && settings.Enable && settings.RtNoAnswerOnly; }
+	/// (50q) The R1 diagnostic is on (only read while RtNoAnswerOnlyWanted()).
+	[[nodiscard]] bool KeepBesideRtIndoorsWanted() const { return settings.KeepBesideRtIndoors != 0; }
 
 	/// Mirrors SharedData::SSPLSSettings (package/Shaders/Common/SharedData.hlsli). Its size is pinned
 	/// by the FeatureData layout asserts in FeatureBuffer.cpp, so new switches travel as bits in Enable.
