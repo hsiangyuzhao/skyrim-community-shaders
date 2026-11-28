@@ -2108,8 +2108,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// Non-RT Casters are permanent (their keys are ignored and dropped on the next save); Keep Screen-Space Contact Shadows is gone.
 		settings.AOSmoothNormals = read("AOSmoothNormals", defaults.AOSmoothNormals);  // (47j)
 		settings.AOTemporalV2 = read("AOTemporalV2", defaults.AOTemporalV2);  // (47l)
-		settings.AOCheckerboardResolve = read("AOCheckerboardResolve", defaults.AOCheckerboardResolve);  // (50m)
-		settings.AONoiseOnTracedGrid = read("AONoiseOnTracedGrid", defaults.AONoiseOnTracedGrid);  // (50q)
+		// (50r) AOCheckerboardResolve (50m), AONoiseOnTracedGrid (50q): fixed on, their keys are ignored.
 		settings.FoliageSway = read("FoliageSway", defaults.FoliageSway);  // (47l)
 		// (47n)
 		settings.SunShadows = read("SunShadows", defaults.SunShadows);
@@ -2129,12 +2128,11 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
 		// (50p) Fixed on / removed: PointV2FilteredClamp, PointBeamNoSoftCut, PointSteadySelection, PointMemorylessChoice, SigmaNearestCharacter,
 		// SigmaThinBackFacing (always on); PointSteadyRange, PointStickySameSurface50n, PointKeepThroughTurns (gone). Their keys are ignored.
-		settings.PointRemainderRay = read("PointRemainderRay", defaults.PointRemainderRay);
+		// (50r) Fixed on: PointRemainderRay, CharactersKeepWhileRebuilding. Their keys are ignored.
 		settings.PointRemainderMergeDistance = read("PointRemainderMergeDistance", defaults.PointRemainderMergeDistance);  // (50o)
 		if (!std::isfinite(settings.PointRemainderMergeDistance))
 			settings.PointRemainderMergeDistance = defaults.PointRemainderMergeDistance;
 		settings.PointRemainderMergeDistance = std::clamp(settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax);
-		settings.CharactersKeepWhileRebuilding = read("CharactersKeepWhileRebuilding", defaults.CharactersKeepWhileRebuilding);  // (50p)
 		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
 		settings.LoadFinish = read("LoadFinish", defaults.LoadFinish);  // (49c) (49b Hitch* keys: no longer read)
 		settings.PointQuality = read("PointQuality", -1);
@@ -2372,8 +2370,7 @@ void RayTracing::SaveSettings(json& o_json)
 	}
 	o_json["AOSmoothNormals"] = settings.AOSmoothNormals;  // (47j)
 	o_json["AOTemporalV2"] = settings.AOTemporalV2;  // (47l)
-	o_json["AOCheckerboardResolve"] = settings.AOCheckerboardResolve;  // (50m)
-	o_json["AONoiseOnTracedGrid"] = settings.AONoiseOnTracedGrid;  // (50q)
+	// (50r) AOCheckerboardResolve, AONoiseOnTracedGrid: fixed on, not written.
 	o_json["FoliageSway"] = settings.FoliageSway;  // (47l)
 	o_json["SunShadows"] = settings.SunShadows;  // (47n)
 	o_json["PointQuality"] = settings.PointQuality;
@@ -2389,9 +2386,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2CleanHistory"] = settings.PointV2CleanHistory;  // (50e)
 	o_json["PointV2PreciseMatch"] = settings.PointV2PreciseMatch;  // (50g)
 	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
-	o_json["PointRemainderRay"] = settings.PointRemainderRay;
 	o_json["PointRemainderMergeDistance"] = settings.PointRemainderMergeDistance;  // (50o)
-	o_json["CharactersKeepWhileRebuilding"] = settings.CharactersKeepWhileRebuilding;  // (50p)
+	// (50r) PointRemainderRay, CharactersKeepWhileRebuilding: fixed on, not written.
 	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
 	o_json["LoadFinish"] = settings.LoadFinish;  // (49c)
 }
@@ -2617,7 +2613,7 @@ void RayTracing::PrecompileShaders()
 		}
 		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
 	}
-	if (settings.PointLights && settings.PointRemainderRay && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser)
+	if (settings.PointLights && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser); (50r) fixed on
 		GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
 		GetShaderDefined(pointRemTemporalCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal)", "REM_TEMPORAL");
 	}
@@ -2677,7 +2673,7 @@ void RayTracing::PrecompileShaders()
 		GetShaderDefined(aoTileDistVCS, kFilter, "RTAOFilterCS (tile distance, vertical)", "RTAO_TILE_DIST,RTAO_VERTICAL");
 		if (settings.AOTemporal && aoTier.temporalV2)
 			GetShaderDefined(aoTemporalV2WideCS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (v2, 16x16)", "RTAO_TEMPORAL_V2,RTAO_WIDE");
-		if (settings.AOCheckerboardResolve && aoTier.broadRate > 0)  // (50m)
+		if (aoTier.broadRate > 0)  // (50m) (50r) checkerboard reconstruction fixed on
 			GetShader(aoResolveCS, L"Data\\Shaders\\RayTracing\\RTAOResolveCS.hlsl", "RTAOResolveCS");
 	}
 }
@@ -5881,7 +5877,6 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 		if (pointCapture.Wants()) [[unlikely]] {  // (50n) Capture: why there is no remainder this frame
 			json rem;
 			rem["this_frame"] = false;
-			rem["switch"] = settings.PointRemainderRay;
 			rem["failed"] = pointRemFailed;
 			rem["traced"] = pointRemThisFrame;
 			pointCapture.Annotate(globals::state->frameCount, "remainder", std::move(rem));
@@ -6175,16 +6170,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// pixel gets no SSPLS there (no kSSPLSNonRT in its tag: Lighting's rtShadow test skips it; the RT scene holds the whole interior);
 	// outdoors it keeps SSPLS only for the casters the ray tracer does not see (grass, terrain, LOD: not in the TLAS) with contact length 0
 	// (no traced caster counts at all: the 46y contact segment was wrong more often than right -- halos, view-dependent). R3: spot / beam
-	// lights carry their mask source. Off: exactly 50o.
-	// (50q) Diagnostics "Keep Screen-Space Shadows Beside Ray-Traced Lights Indoors" (SSPLS page, under the switch; default off): indoors the
-	// R1 tag change is not made, so traced lights keep kSSPLSNonRT (light tag bit 11) and the 50o contact length (tag bits 16-23): Lighting
-	// marches them beside RT exactly as 50o, and SSPLS.hlsli RtSkips never takes a light with kSSPLSNonRT out of the ranking (R2 only
-	// for those lights is undone). R3 (mask source tags) and the R2 skip of spot / beam lights stay; outdoors R1 stays. No new bit.
+	// lights carry their mask source. (50r) Fixed on whenever SSPLS runs; the 50q R1 diagnostic (keep SSPLS beside traced lights indoors)
+	// is removed.
 	if (globals::features::screenSpacePointLightShadows.RtNoAnswerOnlyWanted()) {
-		if (!(a_interior && globals::features::screenSpacePointLightShadows.KeepBesideRtIndoorsWanted())) {
-			config.ssplsNonRT = !a_interior;
-			config.ssplsContact = 0.0f;
-		}
+		config.ssplsNonRT = !a_interior;
+		config.ssplsContact = 0.0f;
 		config.maskSourceTags = true;
 	}
 	const PointTierParams tier = ResolvePointTier();  // (47n)
@@ -6207,9 +6197,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.steadySelection = settings.PointSteadySelection;  // (50n) Steady Light Selection (CPU)
 	// (50n) Remainder Ray: this frame's trace samples the remainder (both textures made on first use; failing that: off this frame). Decided here,
 	// before the selection: the admission band and the light tags (kTagRemainder, LLF reads them before the denoiser) follow it.
-	pointRemThisFrame = settings.PointRemainderRay && !pointRemFailed && EnsurePointRemainder(width, height);
-	if (!settings.PointRemainderRay && (pointRem[0].texture || backend.PointRemainderReady()))
-		ReleasePointRemainder();  // switched off: its memory goes (made again on the next use)
+	// (50r) The switch is fixed on (its "switched off: release the memory" branch is gone).
+	pointRemThisFrame = !pointRemFailed && EnsurePointRemainder(width, height);
 	config.remainder = pointRemThisFrame;
 	// (50o) With the remainder ray: the history-free merge within this distance; merged groups cast as an area light (at least the Light Size).
 	config.remainderMergeDistance = settings.PointRemainderMergeDistance;
@@ -6975,7 +6964,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 		{ "PointBlueNoise", settings.PointBlueNoise }, { "PointRRWhiteNoise", settings.PointRRWhiteNoise }, { "PointLightsSize", settings.PointLightsSize },
 		{ "PointDenoiser", settings.PointDenoiser },  // (50p) the 50l switches removed
 		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
-		{ "PointRemainderRay", settings.PointRemainderRay }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
+		{ "PointRemainderRay", "(50r) fixed" }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
 		{ "PointRemainderMergeDistance", settings.PointRemainderMergeDistance } };  // (50o)
 	{
 		const auto& fb = globals::game::frameBufferCached;
@@ -7099,7 +7088,7 @@ std::uint64_t RayTracing::PointCaptureBytesPerFrame() const
 		perPixel += 12;
 	if (EffectivePointDenoiser() == kPointRR)
 		perPixel += pointWide[0].texture ? 8 : 4;
-	if (settings.PointRemainderRay && !pointRemFailed)
+	if (!pointRemFailed)  // (50r) Remainder Ray fixed on
 		perPixel += 12;  // (50n) PLRem, HistRem, OutRem
 	const std::uint64_t output = static_cast<std::uint64_t>(globals::state->screenSize.x) * static_cast<std::uint64_t>(globals::state->screenSize.y);
 	return w * h * perPixel + output * 3 / 2 + 64 * 1024;
@@ -8231,8 +8220,8 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		flags |= kAOTraceQuarterFar;  // (47q) one pixel of each 2x2, rotating over 4 frames
 	// (50q) Broad Term: Noise on the Traced Pixels' Own Grid: with a partial rate the ray-direction noise is evaluated on the traced lattice's
 	// own dense grid (TraceAOCS kFlagNoiseGrid; capture ao-20261128-212309: the screen-pixel IGN clumps on the checkerboard). Every pixel:
-	// not set (the trace would use the screen pixel anyway). Off = 50p exactly.
-	if (tier.broadRate > 0 && settings.AONoiseOnTracedGrid)
+	// not set (the trace would use the screen pixel anyway). (50r) Fixed on (switch removed).
+	if (tier.broadRate > 0)  // (50r) fixed on
 		flags |= kAOTraceNoiseGrid;
 	flags |= shape.alphaBudget == 1 ? kAOTraceAlphaHalf : (shape.alphaBudget == 2 ? kAOTraceAlphaOpen : 0u);
 	// (47h) The trace output fell back to RGBA8: dither its weight. Character Self-Occlusion Fix (always, 47n; only with characters in
@@ -9174,10 +9163,10 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	// (50m) Broad Term: Temporal Checkerboard Reconstruction (RTAOResolveCS), only with a partial broad rate this frame. Its history is
 	// last frame's output when that frame ran it at this size and rate, the trace's frame value advanced by one (the lattice sequence),
 	// the camera is continuous (no cut) and the geometry it validates against is last frame's (Temporal v2's, or its own without v2).
-	// Off (or failed): no pass, no textures, the filters read the raw trace (50l).
+	// (50r) Fixed on (switch removed). Failed: no pass, no textures, the filters read the raw trace (50l).
 	ID3D11ComputeShader* resolveCS = nullptr;
 	bool resolve = false;
-	if (settings.AOCheckerboardResolve && shape.broadRate > 0 && aoCbFault.empty()) {
+	if (shape.broadRate > 0 && aoCbFault.empty()) {  // (50r) fixed on
 		resolveCS = GetShader(aoResolveCS, L"Data\\Shaders\\RayTracing\\RTAOResolveCS.hlsl", "RTAOResolveCS");
 		if (!resolveCS) {
 			aoCbFault = "its shader did not compile (the neighbour fill of 50l is used)";
@@ -9275,8 +9264,8 @@ void RayTracing::DrawAmbientOcclusionImpl()
 			{ "render_size", { tc.renderSize[0], tc.renderSize[1] } } };
 		m["settings"] = { { "AOQuality", settings.AOQuality }, { "AOBroadRate", aoTier.broadRate }, { "AODetailRays", aoTier.detailRays },
 			{ "AODistance", aoTier.distance }, { "AOTemporalV2", aoTier.temporalV2 }, { "AOSmoothNormals", aoTier.smoothNormals },
-			{ "AOFullResFilter", aoTier.fullResFilter }, { "AOCheckerboardResolve", settings.AOCheckerboardResolve },
-			{ "AONoiseOnTracedGrid", settings.AONoiseOnTracedGrid }, { "AORayLength", settings.AORayLength },
+			{ "AOFullResFilter", aoTier.fullResFilter }, { "AOCheckerboardResolve", "(50r) fixed" },
+			{ "AONoiseOnTracedGrid", "(50r) fixed" }, { "AORayLength", settings.AORayLength },
 			{ "AODetailLength", settings.AODetailLength }, { "AOStrength", settings.AOStrength }, { "AODetailStrength", settings.AODetailStrength },
 			{ "AOAlphaBudget", settings.AOAlphaBudget }, { "AOSpecOcc", settings.AOSpecOcc }, { "AOMode", settings.AOMode }, { "AOModeInterior", settings.AOModeInterior },
 			{ "ao_mode_this_frame", aoModeThisFrame }, { "debug_view", static_cast<int>(aoDebugView) } };
@@ -11140,15 +11129,7 @@ void RayTracing::DrawObjectRows()
 			ImGui::Text("  from a traced shadow). On: the player is ray traced in first person too.");
 		}
 		// (49m) Refresh Changed Character Shapes: (50b) retired, always on.
-		ImGui::Checkbox("Characters: Keep Shadows While Rebuilding", &settings.CharactersKeepWhileRebuilding);  // (50p)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On (default): a character's ray-traced shadow no longer vanishes for a moment when its parts change (equip, a part");
-			ImGui::Text("  swapped) and the rebuild has to wait for its turn: the last built shape keeps casting until the new one is ready");
-			ImGui::Text("  (new parts use the game's shadow until then; a removed part may linger for up to 4 frames). Changed characters are");
-			ImGui::Text("  rebuilt before routine rebuilds, and with more than 16 characters in range the ones already traced keep their place");
-			ImGui::Text("  unless another is clearly nearer (15 %%).");
-			ImGui::Text("Off: exactly as 50o.");
-		}
+		// (50p) Characters: Keep Shadows While Rebuilding: (50r) fixed on (switch removed).
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}
@@ -11281,19 +11262,9 @@ void RayTracing::DrawPointLightPage()
 			}
 			// (50p) Fixed on (switches removed): (50k) Window Beams: No Soft Hand-Off; (50n) Steady Light Selection (CPU) and Memoryless Per-Pixel
 			// Choice (GPU).
-			ImGui::Checkbox("Remainder Ray (Ratio Estimator)", &settings.PointRemainderRay);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): one more ray per pixel covers every light that lights the pixel but got no ray of its own there (too many");
-				ImGui::Text("  lights, too weak): each frame it goes to one of them, picked by how much it lights the pixel, and the cleaned-up result is");
-				ImGui::Text("  their shared shadow. A light that is not among a pixel's strongest then still casts a (softer) shadow instead of none;");
-				ImGui::Text("  when it becomes one of the strongest it just gets its own sharper shadow (method: Heitz et al., I3D 2018). Weak-light");
-				ImGui::Text("  shadows are no longer faded in (nothing to hide any more). Limitation: those lights share one shadow value, their");
-				ImGui::Text("  colours are not told apart. Costs one ray per pixel near lights (about 0.2 - 0.5 ms) and 16 bytes per render pixel of");
-				ImGui::Text("  video memory (about 33 MB at 1920 x 1080, 59 MB at 2560 x 1440).");
-				ImGui::Text("While on, separate fixtures keep separate shadows: lights share one only within Light Merge Distance (under Advanced).");
-				if (pointRemFailed)
-					ImGui::Text("Not available this session (its shader or textures failed): off.");
-			}
+			// (50r) Fixed on (switch removed): (50n) Remainder Ray (Ratio Estimator).
+			if (pointRemFailed)
+				ImGui::TextDisabled("Remainder Ray: its shader or textures failed this session (see the log): it is off.");
 			// (50p) (50l) Steady Light Range, Stable Light Choice: Same Surface Only and Keep Light Choice Through Turns removed.
 		}
 		ImGui::SliderFloat("Light Size", &settings.PointLightsSize, 0.0f, 32.0f, "%.1f units");
@@ -11416,18 +11387,19 @@ void RayTracing::DrawPointLightPage()
 						settings.PointLightsAlphaOutdoors = v.alphaOutdoors;
 				}
 			}
-			// (50o) Light Merge Distance (with Remainder Ray): not a tier value (editing it does not switch to Custom).
-			ImGui::BeginDisabled(!settings.PointRemainderRay);
-			ImGui::SliderFloat("Light Merge Distance (with Remainder Ray)", &settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax,
+			// (50o) Light Merge Distance: not a tier value (editing it does not switch to Custom). (50r) The remainder ray is always on: no
+			// longer disabled with it, label without "(with Remainder Ray)".
+			ImGui::SliderFloat("Light Merge Distance", &settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax,
 				"%.0f units", ImGuiSliderFlags_AlwaysClamp);
-			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Only while Remainder Ray (Ratio Estimator) is on. Lights closer together than this share one shadow (default 16: the");
-				ImGui::Text("  flames of one candle plate or one chandelier arm are a few units apart, separate plates or sconces about 40 and more).");
+				ImGui::Text("Lights closer together than this share one shadow (default 16: the flames of one candle plate or one chandelier arm");
+				ImGui::Text("  are a few units apart, separate plates or sconces about 40 and more).");
 				ImGui::Text("  The grouping depends only on where the lights are now, not on what was seen before, so walking around never changes it;");
 				ImGui::Text("  a shared shadow is cast from an area as wide as its lights are spread (soft, never from an empty point between them).");
 				ImGui::Text("  0 = every light its own shadow. Larger = fewer shadows to trace (cheaper), but neighbouring fixtures start to share one.");
-				ImGui::Text("Remainder Ray off: lights within 64 units count as one, as before (fewer shadows: more lights keep their old shadows).");
+				ImGui::Text("  The lights without a ray of their own at a pixel still cast a softer, shared shadow through the remainder ray.");
+				if (pointRemFailed)
+					ImGui::Text("The remainder ray failed this session: lights within 64 units count as one instead.");
 			}
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
 			// Close-Contact Shadows on Characters on, Smooth Hard Edges on, Steady Edges on, Dark Side Test Tolerant, Grazing-Angle Offset on,
@@ -11739,34 +11711,10 @@ void RayTracing::DrawAOPage()
 				if (!aoSmoothFault.empty())
 					RtErrorLine("Smooth Normals was switched off for this session", aoSmoothFault);
 			}
-			// (50m) Broad Term: Temporal Checkerboard Reconstruction (RTAOResolveCS). Only with a partial Broad Ray Rate (Half / One in four).
-			{
-				ImGui::BeginDisabled(ResolveAOTier().broadRate == 0);
-				ImGui::Checkbox("Broad Term: Temporal Checkerboard Reconstruction", &settings.AOCheckerboardResolve);
-				ImGui::EndDisabled();
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Only with Broad Ray Rate Half (Medium, High) or One in four (Low): the broad ray skips half (or three quarters) of");
-					ImGui::Text("  the pixels each frame. On (default): a skipped pixel keeps its own broad ray from the frame it was last traced (moved");
-					ImGui::Text("  with the camera, checked against its depth and direction, at most a frame old next to moving things), so every blur sees");
-					ImGui::Text("  all pixels: no 2- (or 4-) frame pulsing of the broad AO near corners, chairs and walls. Same rays, no extra tracing.");
-					ImGui::Text("Off: the skipped pixels are filled only from this frame's neighbours (50l).");
-				}
-				if (!aoCbFault.empty())
-					RtErrorLine("Temporal Checkerboard Reconstruction was switched off for this session", aoCbFault);
-			}
-			// (50q) Broad Term: Noise on the Traced Pixels' Own Grid (TraceAOCS kFlagNoiseGrid). Only with a partial Broad Ray Rate.
-			{
-				ImGui::BeginDisabled(ResolveAOTier().broadRate == 0);
-				ImGui::Checkbox("Broad Term: Noise on the Traced Pixels' Own Grid", &settings.AONoiseOnTracedGrid);
-				ImGui::EndDisabled();
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Only with Broad Ray Rate Half (Medium, High) or One in four (Low). On (default): the random ray directions are picked as if");
-					ImGui::Text("  the pixels traced this frame were a full image of their own, so neighbouring traced pixels look in well spread");
-					ImGui::Text("  directions. Before, they were picked per screen pixel, and on the checkerboard the traced pixels' directions bunched");
-					ImGui::Text("  up: a soft dark patch next to chairs or walls that came and went about every 9 frames. Same rays, same cost.");
-					ImGui::Text("Off: exactly as 50p.");
-				}
-			}
+			// (50m) Broad Term: Temporal Checkerboard Reconstruction (RTAOResolveCS) and (50q) Broad Term: Noise on the Traced Pixels' Own
+			// Grid (TraceAOCS kFlagNoiseGrid): (50r) fixed on (switches removed). Both act only with a partial Broad Ray Rate.
+			if (!aoCbFault.empty())
+				RtErrorLine("Temporal Checkerboard Reconstruction was switched off for this session", aoCbFault);
 			ImGui::Separator();
 			ImGui::SliderFloat("Detail Ray Length", &settings.AODetailLength, kAODetailLengthMin, kAODetailLengthMax, "%.0f units");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -12264,7 +12212,7 @@ std::string RayTracing::DescribeForProfile() const
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
-		settings.PointMemorylessChoice ? "on" : "off", settings.PointRemainderRay ? (pointRemFailed ? "failed" : "on") : "off");  // (50n)
+		settings.PointMemorylessChoice ? "on" : "off", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
 	text += std::format(", SIGMA nearest character blocker {}, SIGMA shadow from trace only {}", settings.SigmaNearestCharacter ? "on" : "off",
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
@@ -12293,8 +12241,8 @@ std::string RayTracing::DescribeForProfile() const
 	// (46y)
 	text += std::format(", RTAO broad ray rate {}", kBroadRateNames[std::clamp(at.broadRate, 0, 2)]);
 	if (at.broadRate > 0) {  // (50m) (50q)
-		text += std::format(", temporal checkerboard reconstruction {}", settings.AOCheckerboardResolve ? (aoCbFault.empty() ? "on" : "failed") : "off");
-		text += std::format(", broad noise on the traced grid {}", settings.AONoiseOnTracedGrid ? "on" : "off");
+		text += std::format(", temporal checkerboard reconstruction {}", aoCbFault.empty() ? "(50r) fixed" : "(50r) fixed, failed");
+		text += ", broad noise on the traced grid (50r) fixed";
 	}
 	// (47q)
 	text += std::format(", NPCs all parts within {}", NpcFullDistance() > 0.0f ? std::format("{:.0f}", NpcFullDistance()) : std::string("no limit"));
@@ -12370,7 +12318,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["particles_smooth_sheets"] = settings.ParticlesSmoothSheets;  // (50a)
 	j["lights_without_flame"] = settings.PointLightsMeshless;     // (50a) 0 own, 1 snap (old), 2 skip, 3 soft
 	j["first_person_player_rt"] = settings.FirstPersonPlayer;
-	j["characters_keep_while_rebuilding"] = settings.CharactersKeepWhileRebuilding;  // (50p)
+	j["characters_keep_while_rebuilding"] = "(50r) fixed";  // (50p)
 	j["denoiser"] = settings.Denoiser;
 	j["point_denoiser"] = settings.PointDenoiser;  // (50b) 0 off, 1 penumbra, 2 penumbra v2, 3 DLSS RR
 	j["point_denoiser_effective"] = pointModeThisFrame;
@@ -12383,7 +12331,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;
-	j["point_remainder_ray"] = settings.PointRemainderRay ? (pointRemFailed ? "failed" : (pointRemBound ? "on" : "on (not running)")) : "off";
+	j["point_remainder_ray"] = pointRemFailed ? "(50r) fixed, failed" : (pointRemBound ? "(50r) fixed, on" : "(50r) fixed, not running");
 	j["point_remainder_merge_distance"] = settings.PointRemainderMergeDistance;  // (50o)
 	j["point_remainder_mb"] = static_cast<double>(backend.PointRemainderBytes() + pointRemD3D11Bytes) / (1024.0 * 1024.0);
 	j["sigma_nearest_character"] = settings.SigmaNearestCharacter;  // (50i)

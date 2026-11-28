@@ -270,12 +270,12 @@ public:
 		// Advanced): with a Half or One-in-four broad ray rate, the pixels the broad ray skipped this frame take their own sample from the frame
 		// they were traced (reprojected, validated like Temporal v2, clamped to this frame's traced neighbours) instead of only the neighbours'
 		// (RTAOResolveCS before RTAOFilterCS). Off = 50l exactly (no pass, no textures).
-		bool AOCheckerboardResolve = true;
+		static constexpr bool AOCheckerboardResolve = true;  // (50r) fixed on (switch removed)
 		// (50q) Outside the settings macro too. AONoiseOnTracedGrid "Broad Term: Noise on the Traced Pixels' Own Grid" (RT Ambient Occlusion >
 		// Advanced): with a Half or One-in-four broad ray rate the ray-direction noise (IGN) is evaluated on the traced lattice's own dense
 		// grid instead of the screen pixel (TraceAOCS kFlagNoiseGrid), so the traced pixels' directions do not clump (capture
 		// ao-20261128-212309: a coherent blob holding ~9 frames). Every pixel: no effect. Off = 50p exactly.
-		bool AONoiseOnTracedGrid = true;
+		static constexpr bool AONoiseOnTracedGrid = true;  // (50r) fixed on (switch removed)
 		// (47n) Quality tiers, outside the settings macro. SunShadows false = the sun's "Off" (QualityLevel is kept, so turning the sun
 		// back on returns to its tier). PointQuality / AOQuality: 0 Low, 1 Medium, 2 High, 3 Ultra, 4 Custom; their Custom values are
 		// the older keys (PointLightsPerPixel, -PerPixelInterior, -MaxSources, -Distance, -AlphaOutdoors; AODetailRays, AODistance,
@@ -331,10 +331,10 @@ public:
 		//                          more ray per pixel for the lights without a slot there (Heitz et al. 2018)
 		static constexpr bool PointSteadySelection = true;   // (50p) fixed on (switch removed)
 		static constexpr bool PointMemorylessChoice = true;  // (50p) fixed on (switch removed)
-		bool PointRemainderRay = true;
-		// (50o) "Light Merge Distance (with Remainder Ray)" (PointLights Config::remainderMergeDistance, 0 - 64 units): while the remainder ray
-		// runs, lights merge into one shadow source only within this distance, without history, a merged group casting as an area light.
-		// The remainder ray off: the 64-unit membership merge exactly as before. Outside the settings macro.
+		static constexpr bool PointRemainderRay = true;  // (50r) fixed on (switch removed)
+		// (50o) "Light Merge Distance" (PointLights Config::remainderMergeDistance, 0 - 64 units): while the remainder ray runs (always since
+		// 50r, unless its creation failed this session), lights merge into one shadow source only within this distance, without history, a
+		// merged group casting as an area light. Without the remainder ray: the 64-unit membership merge. Outside the settings macro.
 		float PointRemainderMergeDistance = 16.0f;
 		// (50p) "Characters: Keep Shadows While Rebuilding" (Objects in Ray Tracing > Characters; Backend::SetSkinKeep, Characters::SetRankHysteresis):
 		// F1 a character whose merged BLAS must be rebuilt (its parts changed) but cannot be this frame (build budget / cap, pool allocation) keeps
@@ -342,7 +342,7 @@ public:
 		// frames, then the build is forced); F2 changed part lists are built before periodic rebuilds, which never take the guaranteed slot
 		// while one waits; F4 the 16-character cap ranks tracked characters at kRankHysteresis x their distance. Off: exactly 50o.
 		// Outside the settings macro.
-		bool CharactersKeepWhileRebuilding = true;
+		static constexpr bool CharactersKeepWhileRebuilding = true;  // (50r) fixed on (switch removed)
 		// (50i) NRD SIGMA input fixes (Sun Shadows > Denoiser = NRD SIGMA): the character ray reports the nearest character blocker (closest
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		static constexpr bool SigmaNearestCharacter = true;  // (50p) fixed on (switch removed)
