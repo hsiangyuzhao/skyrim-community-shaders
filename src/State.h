@@ -185,6 +185,12 @@ public:
 	static constexpr uint32_t kContentStoreMinMB = 512;
 	static constexpr uint32_t kContentStoreMaxMB = 32768;
 
+	// (52c, upstream #3196) Compile Lighting pixel shaders without fxc's optimization (D3DCOMPILE_SKIP_OPTIMIZATION).
+	// Read by compilation pool workers; change it only through SetLightingPSSkipOptimization.
+	std::atomic_bool lightingPSSkipOptimization{ true };
+	/** @brief Sets the switch; a change drops the compiled Lighting shaders from memory so they reload or recompile with the new flags. */
+	void SetLightingPSSkipOptimization(bool a_enabled);
+
 	uint lastVertexDescriptor = 0;
 	uint lastPixelDescriptor = 0;
 	uint modifiedVertexDescriptor = 0;

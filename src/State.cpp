@@ -411,6 +411,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 
 			if (general["Enable Async"].is_boolean())
 				shaderCache->SetAsync(general["Enable Async"]);
+
+			// (52c) absent in older settings: the default (on) stays
+			if (general.contains("Compile Lighting PS Without Optimization") && general["Compile Lighting PS Without Optimization"].is_boolean())
+				SetLightingPSSkipOptimization(general["Compile Lighting PS Without Optimization"].get<bool>());
 		}
 
 		if (settings["Replace Original Shaders"].is_object()) {
@@ -564,6 +568,7 @@ void State::Save(ConfigMode a_configMode)
 	general["Enable Shaders"] = shaderCache->IsEnabled();
 	general["Enable Disk Cache"] = shaderCache->IsDiskCache();
 	general["Enable Async"] = shaderCache->IsAsync();
+	general["Compile Lighting PS Without Optimization"] = lightingPSSkipOptimization.load(std::memory_order_relaxed);
 
 	settings["General"] = general;
 
@@ -594,6 +599,17 @@ void State::Save(ConfigMode a_configMode)
 	} catch (const std::exception& e) {
 		logger::warn("Failed to write settings to file: {}. Error: {}", configPath, e.what());
 	}
+}
+
+void State::SetLightingPSSkipOptimization(bool a_enabled)
+{
+	if (lightingPSSkipOptimization.exchange(a_enabled, std::memory_order_relaxed) == a_enabled)
+		return;
+	logger::info("Compile Lighting PS Without Optimization: {}", a_enabled ? "on" : "off");
+	// The in-memory cache is keyed without the flags: drop Lighting so its shaders come back through the disk cache,
+	// whose file names do include the flags (a variant compiled before loads, the other one compiles once).
+	if (auto* shaderCache = globals::shaderCache)
+		shaderCache->Clear(RE::BSShader::Type::Lighting);
 }
 
 bool State::ValidateCache(CSimpleIniA& a_ini)

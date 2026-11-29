@@ -9,6 +9,7 @@
 #include "State.h"
 #include "Utils/CompileDedupe.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/ShaderCompileFlags.h"
 #include "Utils/WorldTiming.h"
 #include "Utils/ShaderContentStore.h"
 
@@ -1490,11 +1491,22 @@ namespace SIE
 			GetShaderDefines(a_shader, a_descriptor, std::span{ a_defines }.subspan(lastIndex));
 		}
 
-		/** @brief Compile flags; release disk-cache compiles skip fxc's validation pass on its own output (44j, upstream). */
-		static uint32_t GetCompileFlags(bool a_useDiskCache)
+		/**
+		 * @brief Compile flags; release disk-cache compiles skip fxc's validation pass on its own output (44j, upstream).
+		 * (52c, upstream #3196) Lighting pixel shaders skip fxc's optimization while the setting is on (default). The flags
+		 * feed the disk-cache file name, the dedupe and the content-store keys, so /O3 and /Od blobs never mix and coexist on disk.
+		 */
+		static uint32_t GetCompileFlags(bool a_useDiskCache, ShaderClass a_class, RE::BSShader::Type a_type)
 		{
-			uint32_t flags = !globals::state->IsDeveloperMode() ? D3DCOMPILE_OPTIMIZATION_LEVEL3 : D3DCOMPILE_DEBUG;
-			if (a_useDiskCache && !globals::state->IsDeveloperMode())
+			const bool developerMode = globals::state->IsDeveloperMode();
+			uint32_t flags = !developerMode ? D3DCOMPILE_OPTIMIZATION_LEVEL3 : D3DCOMPILE_DEBUG;
+			if (globals::state->lightingPSSkipOptimization.load(std::memory_order_relaxed) &&
+				Util::ShaderCompileFlags::SkipsOptimization(
+					a_class == ShaderClass::Pixel && a_type == RE::BSShader::Type::Lighting, developerMode,
+					(flags & D3DCOMPILE_PARTIAL_PRECISION) != 0, (flags & D3DCOMPILE_AVOID_FLOW_CONTROL) != 0)) {
+				flags = (flags & ~D3DCOMPILE_OPTIMIZATION_LEVEL3) | D3DCOMPILE_SKIP_OPTIMIZATION;
+			}
+			if (a_useDiskCache && !developerMode)
 				flags |= D3DCOMPILE_SKIP_VALIDATION;
 			return flags;
 		}
@@ -1532,7 +1544,7 @@ namespace SIE
 				return {};
 			std::array<D3D_SHADER_MACRO, 64> defines{};
 			BuildCompileDefines(shaderClass, shader, descriptor, defines);
-			return GetDiskPathForInputs(shader.fxpFilename, descriptor, shaderClass, defines.data(), GetCompileFlags(true));
+			return GetDiskPathForInputs(shader.fxpFilename, descriptor, shaderClass, defines.data(), GetCompileFlags(true, shaderClass, shader.shaderType.get()));
 		}
 
 		static uint64_t ElapsedNs(std::chrono::steady_clock::time_point a_start)
@@ -2093,7 +2105,7 @@ namespace SIE
 			std::array<D3D_SHADER_MACRO, 64> defines{};
 			BuildCompileDefines(shaderClass, shader, descriptor, defines);
 			// (44j, upstream) Release disk-cache compiles skip fxc's validation pass on its own output; bytecode is unchanged.
-			const uint32_t flags = GetCompileFlags(useDiskCache);
+			const uint32_t flags = GetCompileFlags(useDiskCache, shaderClass, type);
 
 			// check diskcache
 			const auto diskStart = std::chrono::steady_clock::now();
@@ -2156,12 +2168,45 @@ namespace SIE
 				stats.compiled++;
 			}
 			const auto compileStart = std::chrono::steady_clock::now();
-			const HRESULT compileResult = shared.compileFailed ? E_FAIL :
-			                              dedupeHit            ? S_OK :
-			                              fromSnapshot         ? D3DCompile(shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
-																	 GetShaderProfile(shaderClass), flags, 0, &shaderBlob, &errorBlob) :
-			                                                     D3DCompileFromFile(path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
-																	 GetShaderProfile(shaderClass), flags, 0, &shaderBlob, &errorBlob);
+			const auto compileWith = [&](uint32_t a_flags) {
+				return fromSnapshot ? D3DCompile(shared.source.data(), shared.source.size(), pathString.c_str(), nullptr, nullptr, "main",
+										  GetShaderProfile(shaderClass), a_flags, 0, &shaderBlob, &errorBlob) :
+				                      D3DCompileFromFile(path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
+										  GetShaderProfile(shaderClass), a_flags, 0, &shaderBlob, &errorBlob);
+			};
+			HRESULT compileResult = shared.compileFailed ? E_FAIL :
+			                        dedupeHit            ? S_OK :
+			                                               compileWith(flags);
+			// (52c) A shader that fails without fxc's optimization (#3196 rule) is compiled once more with /O3, so the rule never
+			// leaves a permutation uncompiled. The result is kept under the same keys (disk file, dedupe, store): it is what
+			// these inputs produce under the rule, so the next start loads it instead of failing again.
+			if ((FAILED(compileResult) || !shaderBlob) && !dedupeHit && !shared.compileFailed && (flags & D3DCOMPILE_SKIP_OPTIMIZATION) != 0) {
+				std::string firstError = "no error text";
+				if (errorBlob) {
+					const std::string_view text(static_cast<const char*>(errorBlob->GetBufferPointer()), errorBlob->GetBufferSize());
+					auto line = text.substr(0, text.find('\n'));
+					for (size_t pos = 0; pos < text.size();) {
+						const auto end = std::min(text.find('\n', pos), text.size());
+						if (text.substr(pos, end - pos).find("error") != std::string_view::npos) {
+							line = text.substr(pos, end - pos);
+							break;
+						}
+						pos = end + 1;
+					}
+					firstError.assign(line.data(), line.size());
+					while (!firstError.empty() && (firstError.back() == '\r' || firstError.back() == '\0'))
+						firstError.pop_back();
+					errorBlob->Release();
+					errorBlob = nullptr;
+				}
+				if (shaderBlob) {
+					shaderBlob->Release();
+					shaderBlob = nullptr;
+				}
+				compileResult = compileWith((flags & ~D3DCOMPILE_SKIP_OPTIMIZATION) | D3DCOMPILE_OPTIMIZATION_LEVEL3);
+				logger::warn("{} shader {}::{:X} failed to compile without optimization, {} with /O3: {}", magic_enum::enum_name(shaderClass),
+					magic_enum::enum_name(type), descriptor, SUCCEEDED(compileResult) && shaderBlob ? "compiled" : "also failed", firstError);
+			}
 			if (!dedupeHit)
 				stats.compileNs += ElapsedNs(compileStart);
 
