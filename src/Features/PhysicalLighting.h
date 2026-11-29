@@ -135,27 +135,48 @@ struct PhysicalLighting : OverlayFeature
 	};
 	EffectScalars GetEffectScalars();
 
-	// ---- light meter (stage 0) ----
+	// ---- light meter (stage 0; 52d: two passes, time window) ----
 	void SetupResources() override;
 	void ClearShaderCache() override;
-	/// After the deferred composite (Deferred::DeferredPasses): a 3x3 read of the composite's buffers at the crosshair into a readback
-	/// ring. Only while the meter is on, only in the world.
-	void DispatchMeter(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_albedo, ID3D11ShaderResourceView* a_normalRoughness,
-		ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_specular, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask);
+	/// (52d) Right before the deferred composite: Lighting's own deferred output, Masks.z, albedo and the sun's per-pixel visibility
+	/// terms (shadow mask, contact shadows, cloud / terrain shadows, weather fog) and the composite's screen AO at the crosshair.
+	void DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_albedo, ID3D11ShaderResourceView* a_normalRoughness,
+		ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask, ID3D11ShaderResourceView* a_ssgiAo);
+	/// After the deferred composite: the final picture and the direct specular; then the readback copy. Only while the meter is on,
+	/// only in the world, only when the pre pass ran this frame.
+	void DispatchMeterPost(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_specular);
+
+	/// (52d) Surface model for the direct / lamp estimate (debug, not saved): vanilla materials x VDM, True PBR x 1 / pi.
+	int meterSurface = 0;
+	static constexpr float kMeterWindowSeconds = 1.0f;
 
 	struct Reading
 	{
 		bool valid = false;
 		uint32_t frame = 0;
-		// raw buffer values (this frame's buffer units, i.e. x S)
-		float3 rawLit{}, rawAlbedo{}, rawSpecular{}, normalWS{};
+		// (52d) window: the numbers below are the mean over the window (components averaged before the divisions)
+		float windowSeconds = 0.f;  // configured window length
+		float windowSpan = 0.f;     // seconds the samples cover
+		int samples = 0;
+		bool full = false;          // the window covers its full length since the last reset
+		float spreadMeasured = 0.f, spreadSun = 0.f, spreadAmbient = 0.f, spreadLuminance = 0.f;  // std / mean, %
+		// raw buffer values: window mean, S removed (x 1 / S per frame before averaging)
+		float3 rawLitPre{}, rawAlbedo{}, rawLitPost{}, rawSpecular{}, normalWS{};
 		float rawMasksAmbientY = 0.f, rawShadow = 1.f, depth = 1.f, distance = 0.f;
+		// raw single frame (the newest sample, x S as the buffers hold them)
+		float3 lastLitPre{}, lastAlbedo{}, lastLitPost{}, lastSpecular{};
+		float lastMasksAmbientY = 0.f, lastCentreShadow = 1.f, lastS = 1.f;
 		float S = 1.f, P = 1.f;
+		// the sun's factors (window means)
+		float nl = 0.f, shadowMask = 1.f, contact = 1.f, cloud = 1.f, terrain = 1.f, fog = 1.f, visibility = 0.f;
+		float aoVisibility = 1.f, aoDirectKeep = 1.f, aoAmbientKeep = 1.f;
+		int surface = 0;
 		// illuminance in lux (provisional R0), split
-		float eMeasured = 0.f, eDirectional = 0.f, eAmbient = 0.f, eDalc = 0.f, eIbl = 0.f, eLamps = 0.f, eSplit = 0.f, residual = 0.f;
+		float eMeasured = 0.f, eTop = 0.f, eDirectional = 0.f, eAmbient = 0.f, eDalc = 0.f, eIbl = 0.f, eLamps = 0.f, eSplit = 0.f, residual = 0.f;
+		float residualPct = 0.f, residualPctOther = 0.f, transmittance = 1.f, materialMult = 1.f, eAfterAo = 0.f;
 		int lampCount = 0;
-		float luminance = 0.f;   // cd/m2 at the crosshair (lit diffuse + specular, before fog)
-		float emissive = 0.f;    // cd/m2 estimate: L - albedo x E / pi
+		float luminance = 0.f;   // cd/m2 at the crosshair (the final composite: diffuse + specular + reflections, before fog)
+		float emissive = 0.f;    // cd/m2 estimate: Lighting's output - albedo x E_split / pi
 		float ev100Reflected = 0.f, ev100Incident = 0.f;
 		float aeAdapted = 0.f, aeTarget = 0.f, aeDivisor = 0.f;  // adaptation buffer (cd/m2 of the eye's levels)
 		std::string adaptation;  // brighter / darker / steady
@@ -168,6 +189,7 @@ struct PhysicalLighting : OverlayFeature
 	};
 	Reading current;
 	std::deque<Reading> captured;  // "Capture Reading" (last 32)
+	bool capturePending = false;   // (52d) Capture Reading waits until the window is full
 	static constexpr size_t kMaxCaptured = 32;
 	static constexpr float kR0 = 25000.0f;  // provisional: cd/m2 per buffer unit at S = 1 (the 50a eye's kSceneToNits)
 
@@ -184,8 +206,30 @@ struct PhysicalLighting : OverlayFeature
 
 private:
 	void UpdatePreExposure(float a_dt);
+	/// (52d) One readback: S-free GPU values and the CPU estimate inputs of that frame.
+	struct MeterSample
+	{
+		double time = 0.0;  // wall clock, seconds
+		uint32_t frame = 0;
+		float S = 1.f, P = 1.f;
+		float4 raw[12]{};   // as read (x S where the buffer carries S)
+		// S-free GPU values
+		float3 litPre{}, albedo{}, litPost{}, spec{}, normal{}, position{};
+		float ambientY = 0.f, afterAoY = 0.f, depth = 1.f;
+		float nl = 0.f, shadowMask = 1.f, contact = 1.f, cloud = 1.f, terrain = 1.f, fog = 1.f, visibility = 0.f;
+		float ao = 1.f, directKeep = 1.f, ambientKeep = 1.f, centreShadow = 1.f;
+		// CPU
+		float sunLum = 0.f, sunTrLum = 0.f, lampSum = 0.f, dalcLum = 0.f, vdm = 1.f;
+		int lampCount = 0;
+		bool linearLighting = true, directionalIsSun = true;
+	};
+	std::deque<MeterSample> meterWindow;
+	double meterWindowStart = -1.0;
+
 	void ReadMeterResults();
-	void ComputeReading(const float4* a_raw);
+	bool BuildSample(const float4* a_raw, MeterSample& o_sample) const;
+	void AddSample(const MeterSample& a_sample);
+	void ComputeWindowReading();
 	void FillContext(Reading& a_reading) const;
 	bool MenuExcludes() const;
 	std::string PrerequisiteReason() const;
@@ -218,11 +262,15 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> meterCS;
 	bool meterCompileFailed = false;
 	std::unique_ptr<StructuredBuffer> meterOut;
+	std::unique_ptr<ConstantBuffer> meterCB;
+	winrt::com_ptr<ID3D11SamplerState> meterSampler;
+	uint32_t meterPreFrame = UINT32_MAX;  // frame of the last pre pass (the post pass copies only after one in the same frame)
+	bool EnsureMeterShader();
 	winrt::com_ptr<ID3D11Buffer> meterStaging[kRing];
 	bool meterPending[kRing] = {};
 	uint32_t meterFrameOf[kRing] = {};
 	float meterSOf[kRing] = {};
 	float meterPOf[kRing] = {};
 	int meterRingIndex = 0;
-	static constexpr uint32_t kMeterSlots = 8;
+	static constexpr uint32_t kMeterSlots = 12;
 };
