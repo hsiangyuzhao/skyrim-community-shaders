@@ -1703,7 +1703,7 @@ void DynamicSnow::GatherBodyAndObjectStamps(const RE::NiPoint3& a_center, std::v
 	bodyCurPositions.clear();
 	auto stampShapes = [&](RE::NiAVObject* a_root, uint32_t a_formID, float a_groundZ) {
 		uint32_t index = 0;
-		RE::BSVisit::TraverseScenegraphCollision(a_root, [&](RE::bhkNiCollisionObject* a_object) -> RE::BSVisit::BSVisitControl {
+		Util::TraverseCollision(a_root, [&](RE::bhkNiCollisionObject* a_object) -> RE::BSVisit::BSVisitControl {
 			RE::NiPoint3 centre;
 			float radius = 0.0f;
 			if (!Util::GetShapeBound(a_object, centre, radius))
