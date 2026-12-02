@@ -3,6 +3,7 @@
 #include <DDSTextureLoader.h>
 
 #include "Utils/Batch39Engine.h"
+#include "Utils/WaterReflections.h"
 
 void WaterEffects::SetupResources()
 {
@@ -27,4 +28,5 @@ bool WaterEffects::HasShaderDefine(RE::BSShader::Type)
 void WaterEffects::DrawSettings()
 {
 	Batch39Engine::DrawWaterReflectionSettings();
+	WaterReflections::DrawSettings();  // (52f)
 }

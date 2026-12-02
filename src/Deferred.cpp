@@ -1,5 +1,7 @@
 #include "Deferred.h"
 
+#include "Utils/WaterReflections.h"
+
 #include <DDSTextureLoader.h>
 
 #include "ShaderCache.h"
@@ -1051,6 +1053,7 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 
 	Util::WorldTiming::Scope worldTiming(Util::WorldTiming::Kind::OursOther);  // (46l) the end of the deferred pass and the depth copy
 	deferred->EndDeferred();
+	WaterReflections::NoteEndDeferred();  // (52f) draw-order diagnostics
 
 	// Copy depth from before water
 	auto renderer = globals::game::renderer;

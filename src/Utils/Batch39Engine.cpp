@@ -27,6 +27,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/PerfOptions.h"
 #include "Utils/UI.h"
+#include "Utils/WaterReflections.h"
 
 namespace Batch39Engine
 {
@@ -340,6 +341,15 @@ namespace Batch39Engine
 			settings.ReflHandOffToDynamicCubemaps = a_json["ReflHandOffToDynamicCubemaps"].get<bool>();
 		if (a_json.contains("ReflHandOffCaptureWeight") && a_json["ReflHandOffCaptureWeight"].is_number())
 			settings.ReflHandOffCaptureWeight = std::clamp(a_json["ReflHandOffCaptureWeight"].get<float>(), 0.25f, 1.0f);
+		// (52f) Water Reflections; missing keys keep the defaults (the fixes on).
+		if (a_json.contains("WaterReflFog") && a_json["WaterReflFog"].is_boolean())
+			settings.WaterReflFog = a_json["WaterReflFog"].get<bool>();
+		if (a_json.contains("WaterReflTracer") && a_json["WaterReflTracer"].is_number_unsigned())
+			settings.WaterReflTracer = std::min(a_json["WaterReflTracer"].get<uint32_t>(), 1u);
+		if (a_json.contains("WaterReflSkyHit") && a_json["WaterReflSkyHit"].is_boolean())
+			settings.WaterReflSkyHit = a_json["WaterReflSkyHit"].get<bool>();
+		if (a_json.contains("WaterReflAngleFade") && a_json["WaterReflAngleFade"].is_number_unsigned())
+			settings.WaterReflAngleFade = std::min(a_json["WaterReflAngleFade"].get<uint32_t>(), 2u);
 	}
 
 	json Save()
@@ -348,6 +358,10 @@ namespace Batch39Engine
 			{ "ReflSkipLODObjects", settings.ReflSkipLODObjects },
 			{ "ReflHandOffToDynamicCubemaps", settings.ReflHandOffToDynamicCubemaps },
 			{ "ReflHandOffCaptureWeight", settings.ReflHandOffCaptureWeight },
+			{ "WaterReflFog", settings.WaterReflFog },
+			{ "WaterReflTracer", settings.WaterReflTracer },
+			{ "WaterReflSkyHit", settings.WaterReflSkyHit },
+			{ "WaterReflAngleFade", settings.WaterReflAngleFade },
 		};
 	}
 
@@ -377,6 +391,8 @@ namespace Batch39Engine
 			flags |= ShaderFlag::StableSunShadowFilter;
 		if (vs.ShadowMapCutoutsNoMipBias)
 			flags |= ShaderFlag::ShadowMapNoMipBias;
+		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
+		flags |= WaterReflections::ShaderFlagBits();
 		return flags;
 	}
 

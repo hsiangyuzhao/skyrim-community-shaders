@@ -3,6 +3,9 @@
 #include "Common/MotionBlur.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
+#if !defined(VR)
+#	include "Common/GBuffer.hlsli"  // (52f) SSRT tracer: back-face test
+#endif
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -42,6 +45,124 @@ float2 ConvertRaySamplePrevious(float2 raySample, uint eyeIndex)
 {
 	return FrameBuffer::GetPreviousDynamicResolutionAdjustedScreenPosition(Stereo::ConvertToStereoUV(raySample, eyeIndex));
 }
+
+// (52f) Water reflections (Water > Water Effects > Water Reflections; runtime switches, SharedData::Batch39Flags bits named
+// here, SharedData.hlsli untouched; Batch39Engine::ShaderFlag::WaterRefl*):
+//   Tracer = SSRT: Screen Space Ray Tracing's Hi-Z march and hit validation (Common/SSRTHiZRaymarch.hlsli) replace the
+//     64-step linear march below, in the same slot with the same float4(colour, confidence) output; flat water normal, one
+//     deterministic mirror ray per pixel, no denoiser. Origin from the bound (water) depth, march on SSRT's opaque-only Hi-Z
+//     (t99, no water in it), colour from the engine's ColorTex as the vanilla tracer. Vanilla: the code below, unchanged.
+//   Sky Counts as a Hit: a ray that reaches the far plane over on-screen sky returns that (already fogged) sky colour.
+//   Debug view "Water Reflection Source": the hit colour is replaced by green (screen hit) / cyan (sky hit).
+static const uint kWaterReflSSRTFlag = (1u << 8);
+static const uint kWaterReflSkyHitFlag = (1u << 9);
+static const uint kWaterReflFadeShift = 10u;  // 2 bits: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only (Water.hlsl)
+static const uint kWaterReflDebugFlag = (1u << 12);
+
+uint WaterReflFlags()
+{
+	return SharedData::Batch39Flags;
+}
+
+#	if !defined(VR)
+// (52f) Bound by WaterReflections::OnDraw for this draw only while the SSRT tracer can run (else Active reads 0).
+Texture2D<unorm float3> WaterNormalRoughness : register(t98);  // the G-buffer normal / roughness SSRT reads (back-face test)
+Texture2D<float> DepthTextureMips : register(t99);             // SSRT's Hi-Z pyramid (this frame, opaque only)
+struct WaterSSRTParams
+{
+	uint Active;     // 1 = the Hi-Z was built this frame and the SSRT tracer is selected
+	uint MaxMips;    // top Hi-Z level built this frame
+	uint MaxSteps;   // traversal iterations
+	float Thickness; // hit validation thickness (game units; SSRT's own)
+};
+StructuredBuffer<WaterSSRTParams> WaterSSRT : register(t103);
+
+void GetNormalRoughness(uint2 dtid, out float3 normal, out float roughness)
+{
+	float3 normalGlossiness = WaterNormalRoughness[dtid];
+	normal = GBuffer::DecodeNormal(normalGlossiness.xy);
+	roughness = 1.0f - normalGlossiness.z;
+}
+
+#		define SSRT_OPTION_INVERTED_DEPTH 0
+#		define SSRT_FLOAT_MAX 3.402823466e+38
+#		define SSRT_DEPTH_HIERARCHY_MAX_MIP ((int)WaterSSRT[0].MaxMips)
+#		define SSRT_SELF_HIT_TEXELS 2.f
+#		include "Common/SSRTHiZRaymarch.hlsli"
+
+static const float3 kWaterReflDebugScreenHit = float3(0.0, 0.8, 0.0);
+static const float3 kWaterReflDebugSkyHit = float3(0.0, 0.8, 0.8);
+
+/// The screen colour at a hit, as the vanilla tracer takes it (+ the engine's alpha history term).
+float3 WaterSSRTScreenColor(float3 a_hit, uint eyeIndex)
+{
+	float3 color = ColorTex.SampleLevel(ColorSampler, ConvertRaySample(a_hit.xy, eyeIndex), 0).xyz;
+
+	float4 positionWS = float4(float2(a_hit.x, 1.0 - a_hit.y) * 2.0 - 1.0, a_hit.z, 1.0);
+	positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
+	positionWS.xyz = positionWS.xyz / positionWS.w;
+	positionWS.w = 1.0;
+	float2 cameraMotionVector = MotionBlur::GetSSMotionVector(positionWS, positionWS, eyeIndex);
+	float2 reprojectedRaySample = a_hit.xy + cameraMotionVector;
+	float4 alpha = 0.0;
+	if (!FrameBuffer::IsOutsideFrame(reprojectedRaySample.xy))
+		alpha = float4(AlphaTex.SampleLevel(AlphaSampler, ConvertRaySamplePrevious(reprojectedRaySample.xy, eyeIndex), 0).xyz, 1.0);
+	return color + SSRParams.z * alpha.xyz * alpha.w;
+}
+
+/// (52f) The SSRT tracer: float4(colour, confidence), 0 = nothing found (the water uses its cubemap).
+float4 WaterSSRTReflection(float2 uv, float depth, float3 reflectionDirection, uint eyeIndex, uint flags)
+{
+	// The render extent, as SSRT's ray march computes it (its Hi-Z grid).
+	const uint2 screenSizeTexels = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
+	const float2 screenSize = float2(screenSizeTexels);
+	const float thickness = WaterSSRT[0].Thickness;
+
+	// Screen-space direction of origin + t R at t = 0 (d(ndc)/dt x w; upstream #2847's analytic form): exact for any
+	// projection, no second point to project.
+	const float4 clipDirection = mul(FrameBuffer::CameraProj[eyeIndex], float4(reflectionDirection, 0.0));
+	const float3 ndcPosition = float3(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), depth);
+	float3 screenDirection = clipDirection.xyz - ndcPosition * clipDirection.w;
+	screenDirection.xy *= float2(0.5, -0.5);
+	const float lengthSquared = dot(screenDirection, screenDirection);
+	screenDirection *= rsqrt(max(lengthSquared, 1e-20));  // degenerate: no advance, a miss
+
+	bool validHit;
+	uint iterations;
+	const float3 hit = SSRT_HierarchicalRaymarch(float3(uv, depth), screenDirection, true, screenSize, 0, 0.0, thickness, WaterSSRT[0].MaxSteps, validHit, iterations);
+	const float3 directionWS = mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(reflectionDirection, 0.0)).xyz;
+	const bool debugView = (flags & kWaterReflDebugFlag) != 0;
+
+	float4 result = 0.0;
+	float confidence = 0.0;
+	[branch] if (validHit)
+	{
+		float occlusion;
+		confidence = SSRT_ValidateHit(hit, uv, directionWS, screenSize, thickness, eyeIndex, occlusion);
+		[branch] if (confidence > 0.0)
+			result = float4(debugView ? kWaterReflDebugScreenHit : WaterSSRTScreenColor(hit, eyeIndex), confidence);
+	}
+
+	// Sky Counts as a Hit: the march reached the far plane (a mip-0 "hit" on a far-plane texel, or the far-plane exit) on screen,
+	// over sky: nothing in the depth buffer blocks the ray there, and that pixel shows the sky in (very nearly) this direction,
+	// already fogged by the image-space fog. Not indoors / without a sky, not for rays going down (underwater).
+	[branch] if (!(confidence > 0.0) && (flags & kWaterReflSkyHitFlag) && !SharedData::InInterior && !SharedData::HideSky && directionWS.z > 0.0 &&
+				 all(hit.xy >= 0.0) && all(hit.xy <= 1.0) && hit.z >= 1.0 - 1e-4)
+	{
+		const float skyDepth = SSRT_LoadDepth(int2(screenSize * hit.xy), 0);
+		[branch] if (skyDepth >= 1.0 - 1e-4)
+		{
+			// A wider border band than for screen hits (5% of the height), so the hand-over to the cubemap sky at the screen edge
+			// is a gradient, not a seam.
+			const float2 band = 0.05 * float2(screenSize.y / screenSize.x, 1.0);
+			const float2 border = smoothstep(0.0, band, hit.xy) * (1.0 - smoothstep(1.0 - band, 1.0, hit.xy));
+			const float3 skyColor = debugView ? kWaterReflDebugSkyHit : ColorTex.SampleLevel(ColorSampler, ConvertRaySample(hit.xy, eyeIndex), 0).xyz;
+			result = float4(skyColor, border.x * border.y);
+		}
+	}
+	return result;
+}
+#	endif
 
 float4 GetReflectionColor(
 	float3 projReflectionDirection,
@@ -172,6 +293,20 @@ PS_OUTPUT main(PS_INPUT input)
 		return psout;
 	}
 
+#	if !defined(VR)
+	// (52f) Tracer = SSRT (the Hi-Z exists this frame): SSRT's march in this slot. The early-out above can never fire
+	// (saturate() >= 0); here it fires where the water would not use the result anyway: rays turning back toward the camera
+	// get weight 0 from the "Vanilla 45 deg" angle fade (Water.hlsl), so they are not traced while that fade is selected.
+	const uint waterReflFlags = WaterReflFlags();
+	[branch] if ((waterReflFlags & kWaterReflSSRTFlag) && WaterSSRT[0].Active)
+	{
+		[branch] if (((waterReflFlags >> kWaterReflFadeShift) & 3u) == 0u && dot(viewDirection, reflectionDirection) <= 0.0)
+			return psout;
+		psout.Color = WaterSSRTReflection(uv, depth, reflectionDirection, eyeIndex, waterReflFlags);
+		return psout;
+	}
+#	endif
+
 	float4 reflectionPosition = float4(viewPosition + reflectionDirection, 1.0);
 	float4 projReflectionPosition = mul(FrameBuffer::CameraProj[eyeIndex], reflectionPosition);
 	projReflectionPosition /= projReflectionPosition.w;
@@ -181,6 +316,11 @@ PS_OUTPUT main(PS_INPUT input)
 	float3 projReflectionDirection = normalize(projReflectionPosition.xyz - projPosition) * rayLength;
 
 	psout.Color = GetReflectionColor(projReflectionDirection, projPosition, eyeIndex);
+#	if !defined(VR)
+	// (52f) Debug view "Water Reflection Source" with the vanilla tracer: its hits show as screen hits.
+	[branch] if ((waterReflFlags & kWaterReflDebugFlag) && psout.Color.w > 0.0)
+		psout.Color.xyz = kWaterReflDebugScreenHit;
+#	endif
 
 	return psout;
 }

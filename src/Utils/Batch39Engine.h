@@ -55,6 +55,12 @@ namespace Batch39Engine
 		bool ReflSkipLODObjects = false;            ///< bReflectLODObjects = 0
 		bool ReflHandOffToDynamicCubemaps = false;  ///< no engine cubemap; water uses Dynamic Cubemaps at every distance
 		float ReflHandOffCaptureWeight = 0.75f;     ///< share of a new capture while handed off (Dynamic Cubemaps: 0.5)
+		// (52f) Water > Water Effects > Water Reflections (WaterReflections.h). Defaults: the fixes on.
+		bool WaterReflFog = true;         ///< Fog in Water Reflections
+		uint32_t WaterReflTracer = 1;     ///< WaterReflections::Tracer: 0 Vanilla, 1 SSRT
+		bool WaterReflSkyHit = true;      ///< Sky Counts as a Hit (SSRT tracer)
+		uint32_t WaterReflAngleFade = 1;  ///< WaterReflections::AngleFade: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only
+		bool WaterReflDebug = false;      ///< Diagnostics: debug view "Water Reflection Source" (not saved)
 	};
 
 	inline Settings settings{};
@@ -80,6 +86,13 @@ namespace Batch39Engine
 		inline constexpr uint32_t WaterDynamicCubemapOnly = 1u << 4;
 		inline constexpr uint32_t StableSunShadowFilter = 1u << 5;  ///< (52e) Utility.hlsl kStableSunShadowFilterFlag (Volumetric Shadows menu)
 		inline constexpr uint32_t ShadowMapNoMipBias = 1u << 6;     ///< (52e) Utility.hlsl kShadowMapNoMipBiasFlag (Volumetric Shadows menu)
+		// (52f) Water reflections (WaterReflections.h; Water.hlsl / ISReflectionsRayTracing.hlsl name them locally).
+		inline constexpr uint32_t WaterReflFog = 1u << 7;        ///< Fog in Water Reflections
+		inline constexpr uint32_t WaterReflSSRT = 1u << 8;       ///< Tracer = SSRT and it can run
+		inline constexpr uint32_t WaterReflSkyHit = 1u << 9;     ///< Sky Counts as a Hit
+		inline constexpr uint32_t WaterReflFadeShift = 10;       ///< 2 bits: Angle Fade
+		inline constexpr uint32_t WaterReflDebug = 1u << 12;     ///< debug view "Water Reflection Source"
+		inline constexpr uint32_t WaterReflBlurValid = 1u << 13; ///< the engine bound the blurred SSR texture last frame
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

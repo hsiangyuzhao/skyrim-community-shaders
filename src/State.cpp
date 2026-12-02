@@ -23,6 +23,7 @@
 #include "ShaderCache.h"
 #include "TruePBR.h"
 #include "Utils/Batch39Engine.h"
+#include "Utils/WaterReflections.h"
 #include "Utils/FileSystem.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
@@ -67,6 +68,9 @@ void State::Draw()
 		// (47j) F7 water_draw_gpu_ms: GPU stamps around the runs of water draws (only while recording).
 		if (Util::FrameTrace::IsRecording())
 			Util::FrameTrace::OnWaterDrawState(currentShader && currentShader->shaderType.get() == RE::BSShader::Type::Water);
+
+		// (52f) Water reflections: the SSRT tracer's inputs for the engine's water SSR pass, blurred-SSR check, diagnostics.
+		WaterReflections::OnDraw(currentShader, currentPixelDescriptor);
 
 		truePBR->SetShaderResouces(context);
 

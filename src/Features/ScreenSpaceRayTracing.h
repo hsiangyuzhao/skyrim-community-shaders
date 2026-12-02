@@ -1788,6 +1788,8 @@ struct ScreenSpaceRayTracing : Feature
     /// draw. Zero until the first pyramid build, which makes the traversal mip-0-only rather
     /// than letting it read the far-plane clear.
     uint hiZTopMipBuilt = 0;
+    /// (52f) globals::state->frameCount of the last Prepass that built the Hi-Z (the SSRT water reflection tracer uses it only then).
+    uint hiZBuiltFrame = UINT32_MAX;
 
     std::array<winrt::com_ptr<ID3D11ShaderResourceView>, maxMips> depthSRVs = { nullptr };
 	std::array<winrt::com_ptr<ID3D11UnorderedAccessView>, maxMips> depthUAVs = { nullptr };

@@ -6,6 +6,7 @@
 #include "JiayeStatement.h"
 #include "Menu.h"
 #include "State.h"
+#include "Utils/WaterReflections.h"
 #include "ShaderCache.h"
 
 #include "DynamicCubemaps.h"
@@ -2208,7 +2209,7 @@ void ScreenSpaceRayTracing::Prepass()
     // (audit P8) The Hi-Z pyramid this pass builds is only ever read by the two SSRT
     // raymarch passes, so with both switched off it was 1 copy + 8 downsample
     // dispatches of pure waste every frame.
-    if (!settings.EnableDiffuse && !settings.EnableSpecular)
+    if (!settings.EnableDiffuse && !settings.EnableSpecular && !WaterReflections::WantsHiZ())  // (52f) or for the SSRT water reflection tracer
         return;
     if (!texDepth || !texColor)  // (46q) the always-on set could not be made (video memory): nothing to build
         return;
@@ -2375,6 +2376,7 @@ void ScreenSpaceRayTracing::Prepass()
             resetViews();
         }
         hiZTopMipBuilt = hiZTopMip;
+        hiZBuiltFrame = globals::state->frameCount;  // (52f) the water reflection tracer reads it only in this frame
         state->EndPerfEvent();
     }
 

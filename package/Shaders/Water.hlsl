@@ -757,6 +757,41 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 	return result;
 }
 
+// (52f) Water reflections (F11 > Water > Water Effects > Water Reflections; Batch39Engine::ShaderFlag::WaterRefl*): runtime
+// switches as bits of the existing SharedData::Batch39Flags word, named here (SharedData.hlsli untouched). Every bit 0 = 52e.
+static const uint kWaterReflFogFlag = (1u << 7);       // Fog in Water Reflections
+static const uint kWaterReflSSRTFlag = (1u << 8);      // Tracer = SSRT (ISReflectionsRayTracing.hlsl); here: the blurred SSR texture is read
+static const uint kWaterReflFadeShift = 10u;           // 2 bits, Angle Fade: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only
+static const uint kWaterReflDebugFlag = (1u << 12);    // debug view "Water Reflection Source"
+static const uint kWaterReflBlurValidFlag = (1u << 13);  // the engine bound a blurred SSR texture (t10) last frame
+
+uint WaterReflFlags()
+{
+	return SharedData::Batch39Flags;
+}
+
+// (52f) Debug view "Water Reflection Source": GetWaterSpecularColor leaves the source colour here (blue = cubemap, green = screen
+// hit, cyan = sky hit, grey = the angle fade gives the screen reflection no weight; orange is reserved for a future ray-traced
+// hit in the same slot); main() shows it instead of the water colour while the view is on.
+static float3 gWaterReflDebugColor = float3(0.0, 0.0, 0.8);
+
+#			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
+/// (52f) Fog in Water Reflections: the cubemap fallback (Dynamic Cubemaps' capture and the engine's reflection cubemap both hold
+/// an unfogged sky: captured before the fog is drawn / drawn by the sky shader, which has no height fog) gets the fog of the
+/// reflected path from this water point out to the far plane, the way ISSAOComposite fogs on-screen sky pixels: the same
+/// height fog / "CS Fog Takes Over" weather layer (ExponentialHeightFog::GetFog), analytically (the volumetric fog's froxels
+/// cover camera rays only; its medium is the same layers). Screen hits of the screen-space reflection already carry the fog
+/// (their colour is the fogged scene), so only the fallback gets it.
+float3 ApplyWaterReflectionFog(PS_INPUT input, float3 a_color, float3 a_R, uint eyeIndex)
+{
+	float3 fogColor = Color::Fog(input.FogParam.xyz) * asfloat(SharedData::postProcessingSettings.pad0.x);  // (52a) x the fog class factor
+	const float3 originWS = FrameBuffer::CameraPosAdjust[eyeIndex].xyz + input.WPosition.xyz;  // the water point (absolute)
+	float weatherFogAmount;
+	const float4 fog = ExponentialHeightFog::GetFog(a_R * SharedData::CameraData.x, originWS, fogColor, Color::FogAlpha(input.FogParam.w), PosAdjust[eyeIndex].w, false, eyeIndex, input.HPosition.xy, weatherFogAmount);
+	return lerp(a_color, fog.xyz, fog.w);
+}
+#			endif
+
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection,
 	float distanceFactor, float refractionsDepthFactor, uint eyeIndex = 0)
 {
@@ -822,6 +857,13 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 #			else
 			reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz;
 #			endif
+#			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
+			// (52f) Fog in Water Reflections (not indoors: no sky, the room's cubemap is enclosed; only while the height fog runs,
+			// the only case in which the image-space fog also covers the sky).
+			[branch] if ((WaterReflFlags() & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior &&
+						 !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior))
+				reflectionColor = ApplyWaterReflectionFog(input, reflectionColor, R, eyeIndex);
+#			endif
 		} else {
 #			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
 			float4 reflectionNormalRaw = float4((VarAmounts.w * refractionsDepthFactor) * normal.xy + input.MPosition.xy, input.MPosition.z, 1);
@@ -838,16 +880,39 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 			float pointingDirection = dot(viewDirection, R);
 			float pointingAlignment = dot(reflect(viewDirection, float3(0, 0, 1)), R);
 			float ssrAmount = min(pointingAlignment, pointingDirection);
+			// (52f) Angle Fade. Vanilla 45 deg: the line above (flat water: cos 2x the downward view angle, 0.5 at 30 deg, 0 from
+			// 45 deg). Upstream: jiayev's curve (compendium-clean Water.hlsl since ee5037eaf, 2026-08-01): sqrt of the same terms
+			// remapped to [0, 1] (flat water: cos of the view angle, 0.87 at 30 deg, 0.71 at 45 deg, 0 straight down). Fresnel Only:
+			// no extra fade (the Fresnel term of the water already leaves ~2% reflection looking straight down).
+			const uint waterReflFlags = WaterReflFlags();
+			const float upstreamSsrAmount = sqrt(min(pointingAlignment * 0.5 + 0.5, pointingDirection * 0.5 + 0.5));
+			const uint waterReflFade = (waterReflFlags >> kWaterReflFadeShift) & 3u;
+			[flatten] if (waterReflFade == 1u)
+				ssrAmount = upstreamSsrAmount;
+			else if (waterReflFade == 2u)
+				ssrAmount = 1.0;
 			if (SSRParams.x > 0.0 && ssrAmount > 0.0) {
 				float2 ssrReflectionUv = ((FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy) * SSRParams.zw) + 0.05 * normal.xy;
 				float2 ssrReflectionUvDR = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(ssrReflectionUv);
 				float4 ssrReflectionColorBlurred = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
 				float4 ssrReflectionColorRaw = RawSSRReflectionTex.Sample(RawSSRReflectionSampler, ssrReflectionUvDR);
-				float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrAmount * 0.7);
+				float ssrBlurBlend = ssrAmount * 0.7;
+				// (52f) Tracer = SSRT: "blurred" really is the blurred SSR texture (t10, unread before: both samples were the raw one),
+				// and the blend follows the view angle (upstream curve) whatever the fade, so steep views stay sharp and grazing
+				// ones soften as before. Only while the engine binds the blurred texture (else the raw one, as before).
+				[branch] if ((waterReflFlags & kWaterReflSSRTFlag) && (waterReflFlags & kWaterReflBlurValidFlag))
+				{
+					ssrReflectionColorBlurred = SSRReflectionTex.Sample(SSRReflectionSampler, ssrReflectionUvDR);
+					ssrBlurBlend = upstreamSsrAmount * 0.7;
+				}
+				float4 ssrReflectionColor = lerp(ssrReflectionColorBlurred, ssrReflectionColorRaw, ssrBlurBlend);
 
 				finalSsrReflectionColor = max(0, ssrReflectionColor.xyz);
 				ssrFraction = saturate(ssrReflectionColor.w * distanceFactor * ssrAmount);
 			}
+			// (52f) Debug view: the cubemap's blue under the screen reflection's own colour (green / cyan from the tracer) by its
+			// weight; grey where the angle fade leaves the screen reflection nothing.
+			gWaterReflDebugColor = ssrAmount > 0.0 ? lerp(float3(0.0, 0.0, 0.8), finalSsrReflectionColor, ssrFraction) : float3(0.4, 0.4, 0.4);
 		}
 #			endif
 
@@ -1296,6 +1361,11 @@ PS_OUTPUT main(PS_INPUT input)
 #					endif
 
 #				endif
+#			endif
+#			if !defined(UNDERWATER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0))
+	// (52f) Debug view "Water Reflection Source" (main water passes; not the additive light passes, not underwater).
+	[branch] if (WaterReflFlags() & kWaterReflDebugFlag)
+		finalColor = gWaterReflDebugColor;
 #			endif
 	// (44b) Never hand a NaN / Inf on: the water is drawn into the fp16 scene (no clamp since
 	// upstream 2d3c1af68) and, with HDR on, the image-space chain after it is fp16 too.
