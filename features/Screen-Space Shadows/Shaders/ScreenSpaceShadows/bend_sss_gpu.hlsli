@@ -68,6 +68,8 @@ struct DispatchParameters
 	float RtContactScale;  // (45k) RT_CASTER_MASK: contact range of ray-traced occluders, in multiples of the ray tracer's bias
 	float2 RtBias;         // (45k) the ray tracer's bias: constant, per unit of distance
 	uint RtTileMask;       // (47r) RT_CASTER_MASK: RTCasterTiles holds the per-8x8-tile summary of RTCasterMask
+	float SoftShadowAngle;  // (52e) Soft Shadows: angle of the scaled sun disc in radians (0 = off); the penumbra radius goes to PenumbraTexture
+	float PenumbraNorm;     // (52e) 1 / the penumbra radius cap in pixels (PenumbraTexture holds radius x PenumbraNorm)
 
 	bool IgnoreEdgePixels;  // If an edge is detected, the edge pixel will not contribute to the shadow.
 							// If a very flat surface is being lit and rendered at an grazing angles, the edge detect may incorrectly detect multiple 'edge' pixels along that flat surface.
@@ -115,6 +117,8 @@ struct DispatchParameters
 		RtContactScale = 0;
 		RtBias = 0;
 		RtTileMask = 0;
+		SoftShadowAngle = 0;
+		PenumbraNorm = 0.125;
 	}
 
 	// Runtime data returned from BuildDispatchList():
@@ -138,6 +142,7 @@ struct DispatchParameters
 	Texture2D<unorm half> DepthTexture;  // Depth Buffer Texture (rasterized non-linear depth)
 #endif
 	RWTexture2D<unorm half> OutputTexture;  // Output screen-space shadow buffer (typically single-channel, 8bit)
+	RWTexture2D<unorm half> PenumbraTexture;  // (52e) Soft Shadows: penumbra radius x PenumbraNorm per shadowed pixel (written while SoftShadowAngle > 0)
 
 	SamplerState PointBorderSampler;  // A point sampler, with Wrap Mode set to Clamp-To-Border-Color (D3D12_TEXTURE_ADDRESS_MODE_BORDER), and Border Color set to "FarDepthValue" (typically zero), or some other far-depth value out of DepthBounds.
 									  // If you have issues where invalid shadows are appearing from off-screen, it is likely that this sampler is not correctly setup
@@ -452,22 +457,46 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	start_depth = start_depth * depth_scale - z_sign;
 
 	half result = 0;
+	// (52e) Soft Shadows: the first sample (nearest occluder along the light) that casts at least half a shadow after the contrast.
+	const bool soft = inParameters.SoftShadowAngle > 0.0;
+	half first_hit = SAMPLE_COUNT;
 
 	{
 		half4 shadow_value = 1;
 
-		[unroll] for (i = 0; i < SAMPLE_COUNT; i++)
-		{
-			half depth_delta = abs(start_depth - DepthData[sample_index + i] * depth_scale);
 #	if defined(RT_CASTER_MASK)
-			// (45k) A ray-traced occluder beyond its contact range casts nothing here.
-			if (RtCasterData[sample_index + i] && (i + 1) * world_per_sample > rt_contact)
+#		define SSS_RT_CASTER_FILTER(i)                                                       \
+			/* (45k) A ray-traced occluder beyond its contact range casts nothing here. */ \
+			if (RtCasterData[sample_index + i] && (i + 1) * world_per_sample > rt_contact) \
 				depth_delta = 1;
+#	else
+#		define SSS_RT_CASTER_FILTER(i)
 #	endif
 
-			// By using 4 values, the average shadow can be taken, which can help soften single-pixel shadows.
-			shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta);
+		[branch] if (soft)
+		{
+			// Shadow value after the contrast below 0.5 <=> depth_delta < (contrast - 0.5) / contrast.
+			const half hit_threshold = (inParameters.ShadowContrast - 0.5) / max(inParameters.ShadowContrast, 0.5);
+			[unroll] for (i = 0; i < SAMPLE_COUNT; i++)
+			{
+				half depth_delta = abs(start_depth - DepthData[sample_index + i] * depth_scale);
+				SSS_RT_CASTER_FILTER(i)
+				shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta);
+				first_hit = min(first_hit, depth_delta < hit_threshold ? (half)i : (half)SAMPLE_COUNT);
+			}
 		}
+		else
+		{
+			[unroll] for (i = 0; i < SAMPLE_COUNT; i++)
+			{
+				half depth_delta = abs(start_depth - DepthData[sample_index + i] * depth_scale);
+				SSS_RT_CASTER_FILTER(i)
+
+				// By using 4 values, the average shadow can be taken, which can help soften single-pixel shadows.
+				shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta);
+			}
+		}
+#	undef SSS_RT_CASTER_FILTER
 
 		// Apply the contrast value.
 		// A value of 0 indicates a sample was exactly matched to the reference depth (and the result is fully shadowed)
@@ -481,4 +510,21 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	// Asking the GPU to write scattered single-byte pixels isn't great,
 	// But thankfully the latency is hidden by all the work we're doing...
 	inParameters.OutputTexture[(int2)write_xy] = result;
+
+	// (52e) Soft Shadows: penumbra width at the receiver = occluder distance along the light x the (scaled) sun disc angle. The occluder is
+	// (first_hit + 1) samples away; on screen that distance x angle is (first_hit + 1) x pixels per sample x angle / screen rate (the view
+	// distance cancels; screen rate = |L.xy - s * L.z|, as the RT_CASTER_MASK range above). Stored as the radius (half the width), capped.
+	[branch] if (soft)
+	{
+		float penumbra = 0.0;
+		if (first_hit < SAMPLE_COUNT && result < 0.999) {
+			const float2 ndc = float2(2.0 * (write_xy.x + 0.5) * inParameters.InvDepthTextureSize.x - 1.0, 1.0 - 2.0 * (write_xy.y + 0.5) * inParameters.InvDepthTextureSize.y);
+			const float2 s = ndc * inParameters.ProjInfo.xy;
+			const float screen_rate = length(inParameters.SunDirVS.xy - s * inParameters.SunDirVS.z);
+			const float pixels_per_sample = length((float2)xy_delta) / WAVE_SIZE;
+			const float width = ((float)first_hit + 1.0) * pixels_per_sample * inParameters.SoftShadowAngle / max(screen_rate, 1e-3);
+			penumbra = saturate(0.5 * width * inParameters.PenumbraNorm);
+		}
+		inParameters.PenumbraTexture[(int2)write_xy] = penumbra;
+	}
 }

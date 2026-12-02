@@ -628,7 +628,7 @@ void Deferred::DeferredPasses()
 	// before the composite overwrites MAIN (only while the meter is on).
 	if (auto& physicalLighting = globals::features::physicalLighting; physicalLighting.loaded && physicalLighting.meterOn) {
 		auto shadowMask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kSHADOW_MASK];
-		physicalLighting.DispatchMeterPre(main.SRV, albedo.SRV, normalRoughness.SRV, masks.SRV, depth.depthSRV, shadowMask.SRV, ssgi_ao);
+		physicalLighting.DispatchMeterPre(main.SRV, albedo.SRV, normalRoughness.SRV, masks.SRV, depth.depthSRV, shadowMask.SRV, ssgi_ao, reflectance.SRV);
 	}
 
 	// Deferred Composite

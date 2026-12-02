@@ -15,6 +15,8 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/SkySync.h"
 #include "Features/TerrainShadows.h"
+#include "Features/VanillaFresnel.h"
+#include "Features/WetnessEffects.h"
 #include "Features/WindowLight.h"
 #include "State.h"
 #include "Util.h"
@@ -48,6 +50,67 @@ namespace
 		uint32_t pad[2] = {};
 	};
 	static_assert(sizeof(MeterCBData) == 16);
+
+	/// (52e) Every compute-stage binding the meter's passes touch, saved on construction and put back on destruction. The meter runs
+	/// between passes of Deferred::DeferredPasses that rely on bindings made once earlier in it: the deferred composite reads the
+	/// FrameBuffer (PerFrame, CS b12) that DeferredPasses binds at its top and never binds itself; 52d's pre pass set b12 to null after
+	/// its dispatch, so the composite ran without its frame constants (white picture). Nothing is left changed now.
+	class MeterCsBindings
+	{
+	public:
+		static constexpr UINT kSrvLow = 9;  // t0..t8
+		static constexpr UINT kSrvHigh[3] = { 25, 45, 60 };
+
+		explicit MeterCsBindings(ID3D11DeviceContext* a_context) :
+			context(a_context)
+		{
+			context->CSGetConstantBuffers(0, 1, &cb0);
+			context->CSGetConstantBuffers(12, 1, &cb12);
+			context->CSGetSamplers(0, 1, &sampler0);
+			context->CSGetShaderResources(0, kSrvLow, srvLow);
+			for (UINT i = 0; i < 3; ++i)
+				context->CSGetShaderResources(kSrvHigh[i], 1, &srvHigh[i]);
+			context->CSGetUnorderedAccessViews(0, 1, &uav0);
+			context->CSGetShader(&shader, nullptr, nullptr);
+		}
+		~MeterCsBindings()
+		{
+			// Ours off first (no SRV / UAV hazard while the previous views come back), then the previous UAV (initial count kept), SRVs.
+			ID3D11ShaderResourceView* nullSrvs[kSrvLow] = {};
+			context->CSSetShaderResources(0, kSrvLow, nullSrvs);
+			const UINT keep = static_cast<UINT>(-1);
+			context->CSSetUnorderedAccessViews(0, 1, &uav0, &keep);
+			context->CSSetShaderResources(0, kSrvLow, srvLow);
+			for (UINT i = 0; i < 3; ++i)
+				context->CSSetShaderResources(kSrvHigh[i], 1, &srvHigh[i]);
+			context->CSSetConstantBuffers(0, 1, &cb0);
+			context->CSSetConstantBuffers(12, 1, &cb12);
+			context->CSSetSamplers(0, 1, &sampler0);
+			context->CSSetShader(shader, nullptr, 0);
+			// The Get calls AddRef'd every non-null object; the bindings keep their own references.
+			for (IUnknown* object : std::initializer_list<IUnknown*>{ cb0, cb12, sampler0, uav0, shader })
+				if (object)
+					object->Release();
+			for (auto* view : srvLow)
+				if (view)
+					view->Release();
+			for (auto* view : srvHigh)
+				if (view)
+					view->Release();
+		}
+		MeterCsBindings(const MeterCsBindings&) = delete;
+		MeterCsBindings& operator=(const MeterCsBindings&) = delete;
+
+	private:
+		ID3D11DeviceContext* context;
+		ID3D11Buffer* cb0 = nullptr;
+		ID3D11Buffer* cb12 = nullptr;
+		ID3D11SamplerState* sampler0 = nullptr;
+		ID3D11ShaderResourceView* srvLow[kSrvLow] = {};
+		ID3D11ShaderResourceView* srvHigh[3] = {};
+		ID3D11UnorderedAccessView* uav0 = nullptr;
+		ID3D11ComputeShader* shader = nullptr;
+	};
 
 	bool SameTransform(const RE::NiTransform& a, const RE::NiTransform& b)
 	{
@@ -654,13 +717,17 @@ bool PhysicalLighting::EnsureMeterShader()
 }
 
 void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_albedo, ID3D11ShaderResourceView* a_normalRoughness,
-	ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask, ID3D11ShaderResourceView* a_ssgiAo)
+	ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask, ID3D11ShaderResourceView* a_ssgiAo,
+	ID3D11ShaderResourceView* a_reflectance)
 {
 	if (!meterOn || !meterOut || !meterCB || frame.menuExcluded || !globals::state->inWorld)
 		return;
 	if (!EnsureMeterShader())
 		return;
 	auto context = globals::d3d::context;
+	// (52e) Every CS slot this pass touches comes back as it was (the composite right after relies on b12 bound at the top of
+	// DeferredPasses; 52d nulled it).
+	const MeterCsBindings saved(context);
 
 	MeterCBData cb{};
 	cb.mode = 0;
@@ -668,6 +735,8 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 		cb.flags |= 1u;
 	if (globals::features::screenSpaceGI.loaded && !Batch37b::SsgiAoSparesDirectActive())
 		cb.flags |= 2u;  // DeferredCompositeCS: SSGI && !SSGI_AO_SPARES_DIRECT -> the rest of MAIN x sqrt(MultiBounceAO)
+	if (a_reflectance)
+		cb.flags |= 4u;  // (52e) t8 = the reflectance target (Vanilla Fresnel's 1 - R on the G-buffer albedo)
 	meterCB->Update(cb);
 
 	// What deferred Lighting read for its contact (t45), cloud (t25) and terrain (t60) shadows: the pixel-shader bindings of this frame.
@@ -677,10 +746,6 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 	context->PSGetShaderResources(45, 1, &sss);
 	context->PSGetShaderResources(25, 1, &cloud);
 	context->PSGetShaderResources(60, 1, &terrain);
-	ID3D11ShaderResourceView* csPrevious[3] = {};  // CS t25, t45, t60 before ours
-	context->CSGetShaderResources(25, 1, &csPrevious[0]);
-	context->CSGetShaderResources(45, 1, &csPrevious[1]);
-	context->CSGetShaderResources(60, 1, &csPrevious[2]);
 
 	ID3D11Buffer* perFrame = *globals::game::perFrame;
 	context->CSSetConstantBuffers(12, 1, &perFrame);
@@ -688,8 +753,8 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 	context->CSSetConstantBuffers(0, 1, &cbBuffer);
 	ID3D11SamplerState* sampler = meterSampler.get();
 	context->CSSetSamplers(0, 1, &sampler);
-	ID3D11ShaderResourceView* srvs[8] = { a_main, a_albedo, a_normalRoughness, a_masks, nullptr, a_depth, a_shadowMask, a_ssgiAo };
-	context->CSSetShaderResources(0, 8, srvs);
+	ID3D11ShaderResourceView* srvs[9] = { a_main, a_albedo, a_normalRoughness, a_masks, nullptr, a_depth, a_shadowMask, a_ssgiAo, a_reflectance };
+	context->CSSetShaderResources(0, 9, srvs);
 	context->CSSetShaderResources(25, 1, &cloud);
 	context->CSSetShaderResources(45, 1, &sss);
 	context->CSSetShaderResources(60, 1, &terrain);
@@ -698,25 +763,11 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 	context->CSSetShader(meterCS.get(), nullptr, 0);
 	context->Dispatch(1, 1, 1);
 
-	// Unbind ours; t25 / t45 / t60 go back to what the compute stage had (Cloud / Terrain Shadows bind them for CS too).
-	ID3D11ShaderResourceView* nullSrvs[8] = {};
-	context->CSSetShaderResources(0, 8, nullSrvs);
-	context->CSSetShaderResources(25, 1, &csPrevious[0]);
-	context->CSSetShaderResources(45, 1, &csPrevious[1]);
-	context->CSSetShaderResources(60, 1, &csPrevious[2]);
-	ID3D11UnorderedAccessView* nullUav = nullptr;
-	context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetConstantBuffers(12, 1, &nullCb);
-	ID3D11SamplerState* nullSampler = nullptr;
-	context->CSSetSamplers(0, 1, &nullSampler);
-	context->CSSetShader(nullptr, nullptr, 0);
-	for (auto* view : { sss, cloud, terrain, csPrevious[0], csPrevious[1], csPrevious[2] })
+	for (auto* view : { sss, cloud, terrain })
 		if (view)
 			view->Release();  // the Get calls AddRef'd them; the bindings keep their own references
 	meterPreFrame = frame.frame;
-}
+}  // `saved` puts back CB b0 / b12, s0, t0-t8, t25, t45, t60, u0 and the CS shader
 
 void PhysicalLighting::DispatchMeterPost(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_specular)
 {
@@ -725,27 +776,22 @@ void PhysicalLighting::DispatchMeterPost(ID3D11ShaderResourceView* a_main, ID3D1
 	if (!EnsureMeterShader())
 		return;
 	auto context = globals::d3d::context;
-	MeterCBData cb{};
-	cb.mode = 1;
-	meterCB->Update(cb);
-	ID3D11Buffer* perFrame = *globals::game::perFrame;
-	context->CSSetConstantBuffers(12, 1, &perFrame);
-	ID3D11Buffer* cbBuffer = meterCB->CB();
-	context->CSSetConstantBuffers(0, 1, &cbBuffer);
-	ID3D11ShaderResourceView* srvs[5] = { a_main, nullptr, nullptr, nullptr, a_specular };
-	context->CSSetShaderResources(0, 5, srvs);
 	ID3D11UnorderedAccessView* uav = meterOut->UAV();
-	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
-	context->CSSetShader(meterCS.get(), nullptr, 0);
-	context->Dispatch(1, 1, 1);
-	ID3D11ShaderResourceView* nullSrvs[5] = {};
-	context->CSSetShaderResources(0, 5, nullSrvs);
-	ID3D11UnorderedAccessView* nullUav = nullptr;
-	context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
-	ID3D11Buffer* nullCb = nullptr;
-	context->CSSetConstantBuffers(0, 1, &nullCb);
-	context->CSSetConstantBuffers(12, 1, &nullCb);
-	context->CSSetShader(nullptr, nullptr, 0);
+	{
+		const MeterCsBindings saved(context);  // (52e) as the pre pass: nothing the passes after it rely on is changed
+		MeterCBData cb{};
+		cb.mode = 1;
+		meterCB->Update(cb);
+		ID3D11Buffer* perFrame = *globals::game::perFrame;
+		context->CSSetConstantBuffers(12, 1, &perFrame);
+		ID3D11Buffer* cbBuffer = meterCB->CB();
+		context->CSSetConstantBuffers(0, 1, &cbBuffer);
+		ID3D11ShaderResourceView* srvs[5] = { a_main, nullptr, nullptr, nullptr, a_specular };
+		context->CSSetShaderResources(0, 5, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetShader(meterCS.get(), nullptr, 0);
+		context->Dispatch(1, 1, 1);
+	}
 
 	winrt::com_ptr<ID3D11Resource> source;
 	uav->GetResource(source.put());
@@ -808,13 +854,16 @@ bool PhysicalLighting::BuildSample(const float4* a_raw, MeterSample& s) const
 	s.terrain = a_raw[5].x;
 	s.fog = a_raw[5].y;
 	s.visibility = a_raw[5].z;
-	s.afterAoY = a_raw[6].x * invS;
+	s.restAfterAoY = a_raw[6].x * invS;
 	s.directKeep = a_raw[6].y;
 	s.ambientKeep = a_raw[6].z;
+	s.ambientAfterAoY = a_raw[6].w * invS;
+	s.albedoVf = f3(a_raw[11]);  // (52e)
+	s.reflectanceY = a_raw[11].w;
 	s.litPost = f3(a_raw[8]) * invS;
 	s.spec = f3(a_raw[9]) * invS;
 	s.centreShadow = std::clamp(a_raw[10].x, 0.f, 1.f);
-	for (const float v : { s.litPre.x, s.ambientY, s.albedo.y, s.position.x, s.visibility, s.litPost.y })
+	for (const float v : { s.litPre.x, s.ambientY, s.albedo.y, s.position.x, s.visibility, s.litPost.y, s.albedoVf.y })
 		if (!std::isfinite(v))
 			return false;
 
@@ -826,6 +875,30 @@ bool PhysicalLighting::BuildSample(const float4* a_raw, MeterSample& s) const
 	const auto ll = globals::features::linearLighting.GetCommonBufferData();
 	s.linearLighting = ll.enableLinearLighting != 0;
 	s.vdm = ll.enableLinearLighting ? ll.vanillaDiffuseMult : 1.0f;
+
+	// (52e) Vanilla Fresnel on (its G-buffer albedo carries 1 - R); wet surfaces: the reflectance target holds max(R, the water film's R).
+	{
+		auto& vf = globals::features::vanillaFresnel;
+		s.vanillaFresnel = vf.loaded && vf.settings.Enable;
+		auto& wet = globals::features::wetnessEffects;
+		if (s.vanillaFresnel && wet.loaded && wet.settings.EnableWetnessEffects) {
+			bool wetPossible = wet.GetCharacterRainIntensity() > 0.001f;
+			if (!wetPossible && !Util::IsInterior()) {
+				RE::NiPoint3 cam{};
+				if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->cameraRoot)
+					cam = pc->cameraRoot->world.translate;
+				const RE::NiPoint3 hit = { cam.x + s.position.x, cam.y + s.position.y, cam.z + s.position.z };
+				if (auto* tes = RE::TES::GetSingleton()) {
+					if (auto* cell = tes->GetCell(hit)) {
+						const float waterHeight = cell->GetExteriorWaterHeight();
+						// Lighting: shore wetness within ShoreRange of the water height (and everything below it).
+						wetPossible = std::isfinite(waterHeight) && waterHeight > -1e6f && hit.z - waterHeight < static_cast<float>(wet.settings.ShoreRange);
+					}
+				}
+			}
+			s.wetPossible = wetPossible;
+		}
+	}
 
 	// Directional: engine colour (unscaled) as Lighting converts it; the atmosphere's transmittance toward the light as PhysSky::SampleTr
 	// (Physical Sky's CPU copy of its transmittance LUT; 1 while Physical Sky is off). Shadows / N.L come per pixel from the GPU.
@@ -967,11 +1040,15 @@ void PhysicalLighting::ComputeWindowReading()
 	const auto surface = meterSurface == 1 ? M::Surface::TruePBR : M::Surface::Vanilla;
 	auto inputs = [](const MeterSample& s) {
 		M::Inputs in;
-		in.litPreY = Lum(s.litPre);
+		// (52e) G-buffer ratios in the YCoCg Y of Masks.z; the final picture stays Rec. 709 luminance.
+		in.litPreY = M::GBufferY(s.litPre.x, s.litPre.y, s.litPre.z);
 		in.ambientY = s.ambientY;
-		in.albedoY = Lum(s.albedo);
+		in.albedoY = M::GBufferY(s.albedo.x, s.albedo.y, s.albedo.z);
+		in.albedoVfY = M::GBufferY(s.albedoVf.x, s.albedoVf.y, s.albedoVf.z);
+		in.vanillaFresnel = s.vanillaFresnel;
 		in.litPostY = Lum(s.litPost);
-		in.afterAoY = s.afterAoY;
+		in.restAfterAoY = s.restAfterAoY;
+		in.ambientAfterAoY = s.ambientAfterAoY;
 		in.nl = s.nl;
 		in.visibility = s.visibility;
 		in.sunLum = s.sunLum;
@@ -990,15 +1067,18 @@ void PhysicalLighting::ComputeWindowReading()
 	mean.depth = mean.shadowMask = mean.contact = mean.cloud = mean.terrain = mean.fog = 0.f;
 	mean.ao = mean.directKeep = mean.ambientKeep = mean.centreShadow = mean.vdm = 0.f;
 	int lampCount = 0;
+	bool wetPossible = false;
 	for (const auto& s : meterWindow) {
 		mean.litPre += s.litPre;
 		mean.albedo += s.albedo;
+		mean.albedoVf += s.albedoVf;
 		mean.litPost += s.litPost;
 		mean.spec += s.spec;
 		mean.normal += s.normal;
 		mean.position += s.position;
 		using Item = std::pair<float*, float>;
-		const Item items[] = { { &mean.ambientY, s.ambientY }, { &mean.afterAoY, s.afterAoY }, { &mean.depth, s.depth }, { &mean.nl, s.nl },
+		const Item items[] = { { &mean.ambientY, s.ambientY }, { &mean.restAfterAoY, s.restAfterAoY }, { &mean.ambientAfterAoY, s.ambientAfterAoY },
+				 { &mean.reflectanceY, s.reflectanceY }, { &mean.depth, s.depth }, { &mean.nl, s.nl },
 				 { &mean.shadowMask, s.shadowMask }, { &mean.contact, s.contact }, { &mean.cloud, s.cloud }, { &mean.terrain, s.terrain },
 				 { &mean.fog, s.fog }, { &mean.visibility, s.visibility }, { &mean.ao, s.ao }, { &mean.directKeep, s.directKeep },
 				 { &mean.ambientKeep, s.ambientKeep }, { &mean.centreShadow, s.centreShadow }, { &mean.sunLum, s.sunLum },
@@ -1007,6 +1087,7 @@ void PhysicalLighting::ComputeWindowReading()
 		for (const auto& [dst, src] : items)
 			*dst += src;
 		lampCount = std::max(lampCount, s.lampCount);
+		wetPossible = wetPossible || s.wetPossible;
 		const auto o = M::Compute(inputs(s), surface, kR0);
 		spMeasured.Add(o.eMeasured);
 		spSun.Add(o.eDirectional);
@@ -1014,14 +1095,15 @@ void PhysicalLighting::ComputeWindowReading()
 		spLuminance.Add(o.luminance);
 	}
 	const float inv = 1.0f / static_cast<float>(meterWindow.size());
-	for (float3* v : { &mean.litPre, &mean.albedo, &mean.litPost, &mean.spec, &mean.normal, &mean.position })
+	for (float3* v : { &mean.litPre, &mean.albedo, &mean.albedoVf, &mean.litPost, &mean.spec, &mean.normal, &mean.position })
 		*v = *v * inv;
-	for (float* v : { &mean.ambientY, &mean.afterAoY, &mean.depth, &mean.nl, &mean.shadowMask, &mean.contact, &mean.cloud, &mean.terrain, &mean.fog,
+	for (float* v : { &mean.ambientY, &mean.restAfterAoY, &mean.ambientAfterAoY, &mean.reflectanceY, &mean.depth, &mean.nl, &mean.shadowMask, &mean.contact, &mean.cloud, &mean.terrain, &mean.fog,
 			 &mean.visibility, &mean.ao, &mean.directKeep, &mean.ambientKeep, &mean.centreShadow, &mean.sunLum, &mean.sunTrLum, &mean.lampSum,
 			 &mean.dalcLum, &mean.vdm, &mean.S, &mean.P })
 		*v *= inv;
 	const auto& last = meterWindow.back();
 	mean.linearLighting = last.linearLighting;
+	mean.vanillaFresnel = last.vanillaFresnel;
 	mean.directionalIsSun = last.directionalIsSun;
 
 	const auto o = M::Compute(inputs(mean), surface, kR0);
@@ -1083,6 +1165,15 @@ void PhysicalLighting::ComputeWindowReading()
 	r.transmittance = o.transmittance;
 	r.materialMult = o.materialMult;
 	r.eAfterAo = o.eAfterAo;
+	r.rawAlbedoVf = mean.albedoVf;
+	r.rawReflectanceY = mean.reflectanceY;
+	r.albedoDirect = o.albedoDirect;
+	r.albedoAmbient = o.albedoAmbient;
+	r.vfOneMinusR = o.vfOneMinusR;
+	r.vanillaFresnel = mean.vanillaFresnel;
+	r.vfApplied = o.vfApplied;
+	r.wetPossible = wetPossible && o.vfApplied;
+	r.lowAlbedo = o.lowAlbedo;
 	r.lampCount = lampCount;
 	r.luminance = o.luminance;
 	r.emissive = o.emissive;
@@ -1175,12 +1266,16 @@ nlohmann::json PhysicalLighting::ReadingJson(const Reading& r)
 							 { "shadow_mask", r.shadowMask }, { "contact_shadow", r.contact }, { "cloud_shadow", r.cloud }, { "terrain_shadow", r.terrain },
 							 { "weather_fog", r.fog }, { "visibility_product", r.visibility } } },
 		{ "screen_ao", { { "visibility", r.aoVisibility }, { "direct_keep", r.aoDirectKeep }, { "ambient_keep", r.aoAmbientKeep } } },
+		{ "albedo", { { "gbuffer", r.albedoAmbient }, { "direct", r.albedoDirect }, { "vanilla_fresnel_enabled", r.vanillaFresnel },
+						{ "vanilla_fresnel_applied", r.vfApplied }, { "vanilla_fresnel_one_minus_r", r.vfOneMinusR }, { "wet_possible", r.wetPossible },
+						{ "low_albedo", r.lowAlbedo }, { "floor", PhysicalLightingMeterMath::kAlbedoFloor }, { "luma_weights", "ycocg_y" } } },
 		{ "luminance_cd_m2", r.luminance },
 		{ "emissive_estimate_cd_m2", r.emissive },
 		{ "ev100_reflected", r.ev100Reflected },
 		{ "ev100_incident", r.ev100Incident },
 		{ "eye", { { "adapted_cd_m2", r.aeAdapted }, { "target_cd_m2", r.aeTarget }, { "divisor_cd_m2", r.aeDivisor }, { "state", r.adaptation } } },
 		{ "raw", { { "lit_pre_composite", v3(r.rawLitPre) }, { "lit", v3(r.rawLitPost) }, { "albedo", v3(r.rawAlbedo) }, { "specular", v3(r.rawSpecular) },
+					 { "albedo_vanilla_fresnel_removed", v3(r.rawAlbedoVf) }, { "reflectance_y", r.rawReflectanceY },
 					 { "normal_ws", v3(r.normalWS) }, { "masks_ambient_y", r.rawMasksAmbientY }, { "shadow", r.rawShadow }, { "depth", r.depth },
 					 { "distance_units", r.distance }, { "s_removed", true } } },
 		{ "raw_last_frame", { { "lit_pre_composite", v3(r.lastLitPre) }, { "lit", v3(r.lastLitPost) }, { "albedo", v3(r.lastAlbedo) },
@@ -1415,14 +1510,26 @@ void PhysicalLighting::DrawOverlay()
 			ImGui::SameLine();
 			ImGui::TextDisabled("[as %s: %+.0f %%]", other, r.residualPctOther);
 			ImGui::TextDisabled("  after the composite's screen AO: %.4g lx (direct x %.2f, ambient x %.2f)", r.eAfterAo, r.aoDirectKeep, r.aoAmbientKeep);
+			// (52e) The albedo the reading divides by: Vanilla Fresnel took (1 - R) out of the G-buffer albedo, not out of what lit the surface.
+			if (r.vfApplied) {
+				ImGui::TextDisabled("  Vanilla Fresnel 1-R = %.3f (direct light / lamps divided by albedo %.3f, ambient by the G-buffer albedo %.3f)", r.vfOneMinusR,
+					r.albedoDirect, r.albedoAmbient);
+				if (r.wetPossible)
+					ImGui::TextColored(orange, "  Wet or near water: the reflectance holds the water film too, so the Fresnel correction is approximate");
+			} else if (r.vanillaFresnel) {
+				ImGui::TextDisabled("  Vanilla Fresnel: not applied (True PBR surface model)");
+			}
+			if (r.lowAlbedo)
+				ImGui::TextDisabled("  Dark surface (albedo below 0.03) - reading less reliable");
 			if (r.spreadMeasured > 15.f)
 				ImGui::TextColored(orange, "Unsteady spot - move the crosshair to a flatter, matte place");
 			ImGui::Text("Luminance %.4g cd/m2 +-%.0f%%   EV100 %.2f   emissive estimate %.4g cd/m2", r.luminance, r.spreadLuminance, r.ev100Reflected, r.emissive);
 			ImGui::Text("Eye: adapted %.4g cd/m2, target %.4g cd/m2, %s", r.aeAdapted, r.aeTarget, r.adaptation.c_str());
 			ImGui::Text("P %.3f  S %.3f  distance %.0f units  shadow %.2f", r.P, r.S, r.distance, r.rawShadow);
 			ImGui::Text("%s / %s  %s  weather %08X", r.location.c_str(), r.cell.c_str(), r.time.c_str(), r.weather);
-			ImGui::TextDisabled("Raw (mean, S removed): lit %.4g (composite %.4g)  albedo %.3f  ambient Y %.4g  (provisional R0 %.0f cd/m2 per unit)",
-				Lum(r.rawLitPre), Lum(r.rawLitPost), Lum(r.rawAlbedo), r.rawMasksAmbientY, kR0);
+			ImGui::TextDisabled("Raw (mean, S removed; YCoCg Y as Masks.z): lit %.4g (composite %.4g)  albedo %.4f  ambient Y %.4g  R %.3f  (provisional R0 %.0f cd/m2 per unit)",
+				PhysicalLightingMeterMath::GBufferY(r.rawLitPre.x, r.rawLitPre.y, r.rawLitPre.z), Lum(r.rawLitPost),
+				PhysicalLightingMeterMath::GBufferY(r.rawAlbedo.x, r.rawAlbedo.y, r.rawAlbedo.z), r.rawMasksAmbientY, r.rawReflectanceY, kR0);
 			ImGui::TextDisabled("Captured %d (F11 > Sky > Physical Lighting > Physics > Debug > Capture Reading)", static_cast<int>(captured.size()));
 		}
 	}

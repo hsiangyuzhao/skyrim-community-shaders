@@ -78,6 +78,8 @@ namespace Batch39Engine
 		inline constexpr uint32_t MipBiasMaterials = 1u << 2;
 		inline constexpr uint32_t MipBiasSpecular = 1u << 3;
 		inline constexpr uint32_t WaterDynamicCubemapOnly = 1u << 4;
+		inline constexpr uint32_t StableSunShadowFilter = 1u << 5;  ///< (52e) Utility.hlsl kStableSunShadowFilterFlag (Volumetric Shadows menu)
+		inline constexpr uint32_t ShadowMapNoMipBias = 1u << 6;     ///< (52e) Utility.hlsl kShadowMapNoMipBiasFlag (Volumetric Shadows menu)
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

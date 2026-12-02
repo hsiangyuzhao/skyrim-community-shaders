@@ -23,7 +23,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SampleCount,
 	SurfaceThickness,
 	BilinearThreshold,
-	ShadowContrast)  // (47q) WorldSpaceThickness / MinThickness / ContactLength: gone (their keys are ignored and dropped on the next save)
+	ShadowContrast,  // (47q) WorldSpaceThickness / MinThickness / ContactLength: gone (their keys are ignored and dropped on the next save)
+	EnableSoftShadows,  // (52e)
+	SoftShadowScale)
 
 void ScreenSpaceShadows::DrawSettings()
 {
@@ -44,6 +46,22 @@ void ScreenSpaceShadows::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("Sharpens the fade into and out of shadow. Higher = harder, darker contact shadows.");
 		// (47q) World-Space Thickness (+ Min Thickness, Contact Length) removed.
+
+		// (52e) Soft Shadows, as Screen Space Point Light Shadows has them: sharp where the caster touches, softer the farther it is.
+		ImGui::Checkbox("Enable Soft Shadows", (bool*)&bendSettings.EnableSoftShadows);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text(
+				"On (default): these shadows get a soft edge that widens with the distance between the shadow and the object casting it,\n"
+				"like real sun shadows - still sharp where the object touches the ground, blurred a hand's width away from it. Close to the\n"
+				"softness of the normal (shadow map) sun shadows, so the contact shadows no longer show up as razor-sharp lines that appear\n"
+				"and vanish as the view turns. Off: the sharp 51x / 52d look.");
+		ImGui::BeginDisabled(!bendSettings.EnableSoftShadows);
+		ImGui::SliderFloat("Soft Shadow Scale", &bendSettings.SoftShadowScale, 0.0f, 20.0f, "%.1f");
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text(
+				"How soft: the size of the sun disc that makes the soft edge, in multiples of the real sun (1 = physically sharp, 6 = default,\n"
+				"about as soft as the shadow map shadows for casters 1-2 m away). The blur is capped at 8 pixels either side. 0 = sharp.");
+		ImGui::EndDisabled();
 
 		ImGui::Spacing();
 		ImGui::Spacing();
@@ -212,8 +230,17 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		context->ClearUnorderedAccessViewFloat(rawShadowsTexture->uav.get(), white);
 	}
 
-	auto uav = smoothShader ? rawShadowsTexture->uav.get() : screenSpaceShadowsTexture->uav.get();
-	context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+	// (52e) Soft Shadows: the ray march records each shadowed pixel's penumbra radius (u1), the smoothing pass blurs by it (t2). Needs the
+	// smoothing pass; the shaders see Soft Shadows off otherwise.
+	const bool soft = smoothShader && SoftShadowsActive() && EnsurePenumbraTexture();
+	if (soft) {
+		float zero[4] = { 0, 0, 0, 0 };
+		context->ClearUnorderedAccessViewFloat(penumbraTexture->uav.get(), zero);
+	}
+
+	ID3D11UnorderedAccessView* marchUavs[2] = { smoothShader ? rawShadowsTexture->uav.get() : screenSpaceShadowsTexture->uav.get(),
+		soft ? penumbraTexture->uav.get() : nullptr };
+	context->CSSetUnorderedAccessViews(0, 2, marchUavs, nullptr);
 
 	context->CSSetSamplers(0, 1, &pointBorderSampler);
 
@@ -234,6 +261,8 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 	common.settings = bendSettings;
 	common.settings.SampleCount = std::clamp(bendSettings.SampleCount, 1u, 4u);
 	common.settings.RtTileMask = (maskShader && a_rtTiles) ? 1u : 0u;  // (47r)
+	common.settings.EnableSoftShadows = soft ? 1u : 0u;                // (52e)
+	common.settings.SoftShadowScale = std::clamp(bendSettings.SoftShadowScale, 0.0f, 20.0f);
 	{
 		// (45 SSS) Linear depth, the sun in view space and the projection scale: Edge Smoothing and (45k) the RT_CASTER_MASK contact range.
 		const float4 cameraData = Util::GetCameraData();
@@ -316,8 +345,8 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		DispatchEye("Right Eye", GetComputeRaymarchRight(), lightProjectionRightF.data(), InvTexSizeX, InvTexSizeY);
 	}
 
-	ID3D11UnorderedAccessView* uavs[1]{ nullptr };
-	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+	ID3D11UnorderedAccessView* uavs[2]{ nullptr, nullptr };
+	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);  // (52e) u1 too
 
 	if (smoothShader) {
 		// (45 SSS) Edge Smoothing: 3x3 depth-aware blur, this frame's ray march only (no history).
@@ -326,8 +355,9 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 			globals::state->BeginPerfEvent("SSS - Edge Smoothing");
 
 		raymarchCB->Update(common);
-		ID3D11ShaderResourceView* smoothSrvs[2] = { depth.depthSRV, rawShadowsTexture->srv.get() };
-		context->CSSetShaderResources(0, 2, smoothSrvs);
+		// (52e) t2: the penumbra radii (null without Soft Shadows; also clears the RT caster tiles the march may have had there)
+		ID3D11ShaderResourceView* smoothSrvs[3] = { depth.depthSRV, rawShadowsTexture->srv.get(), soft ? penumbraTexture->srv.get() : nullptr };
+		context->CSSetShaderResources(0, 3, smoothSrvs);
 		auto finalUav = screenSpaceShadowsTexture->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &finalUav, nullptr);
 		context->CSSetShader(smoothShader, nullptr, 0);
@@ -489,4 +519,32 @@ void ScreenSpaceShadows::SetupResources()
 		rawShadowsTexture->CreateSRV(srvDesc);
 		rawShadowsTexture->CreateUAV(uavDesc);
 	}
+}
+bool ScreenSpaceShadows::EnsurePenumbraTexture()
+{
+	if (penumbraTexture)
+		return true;
+	if (!rawShadowsTexture)
+		return false;
+	try {
+		// (52e) Same size as the ray march output; R8_UNORM holds radius / 8 px (1/32 px steps).
+		D3D11_TEXTURE2D_DESC texDesc = rawShadowsTexture->desc;
+		texDesc.Format = DXGI_FORMAT_R8_UNORM;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = texDesc.Format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = texDesc.Format;
+		uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+		auto texture = std::make_unique<Texture2D>(texDesc);
+		texture->CreateSRV(srvDesc);
+		texture->CreateUAV(uavDesc);
+		penumbraTexture = std::move(texture);
+	} catch (const std::exception& e) {
+		logger::warn("[ScreenSpaceShadows] Soft Shadows unavailable: the penumbra texture could not be created ({})", e.what());
+		bendSettings.EnableSoftShadows = 0;
+		return false;
+	}
+	return true;
 }

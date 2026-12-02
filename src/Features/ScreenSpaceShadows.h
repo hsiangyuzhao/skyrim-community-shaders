@@ -40,8 +40,10 @@ public:
 		// (47q) World-Space Thickness, Min Thickness and Contact Length are gone (the original Bend math only): three unused slots keep
 		// the constant buffer's layout (RaymarchCB.hlsli Unused1-2; (47r) the first is RtTileMask).
 		uint RtTileMask = 0;  ///< (47r) set per frame by Ray Tracing, not saved: t2 holds the per-tile summary of the caster mask (RaymarchCB.hlsli)
-		float Unused1 = 0.0f;
-		float Unused2 = 0.0f;
+		// (52e) Soft Shadows, in the former Unused1 / Unused2 slots (the constant buffer layout stays): the penumbra widens with the distance
+		// to the occluder like the shadow of a sun disc SoftShadowScale x its real 0.53 degrees (Screen Space Point Light Shadows' pattern).
+		float SoftShadowScale = 6.0f;
+		uint EnableSoftShadows = 1;
 		uint EdgeSmoothing = 1;       ///< (45 SSS) 3x3 depth-aware blur of the mask, per frame only; (45o) always on, not saved
 		// (45k) Set per frame by Ray Tracing ("non-RT casters only"), not saved: contact range of
 		// ray-traced occluders in multiples of the ray tracer's start offset (constant + per unit).
@@ -95,6 +97,11 @@ public:
 	std::unique_ptr<Texture2D> screenSpaceShadowsTexture;
 	/// (45 SSS) Ray march output before Edge Smoothing (same format as screenSpaceShadowsTexture).
 	std::unique_ptr<Texture2D> rawShadowsTexture;
+	/// (52e) Soft Shadows: the ray march's penumbra radius per shadowed pixel (R8_UNORM, / 8 px); created on first use.
+	std::unique_ptr<Texture2D> penumbraTexture;
+	bool SoftShadowsActive() const { return bendSettings.EnableSoftShadows && bendSettings.SoftShadowScale > 0.0f; }
+	/// (52e) Creates penumbraTexture (same size as the shadow textures) on first use; false if it could not be created.
+	bool EnsurePenumbraTexture();
 
 	virtual void SetupResources() override;
 

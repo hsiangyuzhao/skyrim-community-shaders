@@ -25,8 +25,10 @@ cbuffer PerFrame : register(b1)
 	uint SettingsSampleCount;
 	// (47q) World-Space Thickness / Min Thickness / Contact Length are gone: unused slots (the layout stays); (47r) the first is RtTileMask.
 	uint RtTileMask;  // (47r) RT_CASTER_MASK: 1 = t2 holds the per-8x8-tile summary of RTCasterMask (bit 0 any traced caster, bit 1 any other)
-	float Unused1;
-	float Unused2;
+	// (52e) Soft Shadows, in the former Unused1 / Unused2 slots (the layout stays): the penumbra widens with the distance to the occluder
+	// like the shadow of a sun disc SoftShadowScale x its real size (0.53 degrees) - Screen Space Point Light Shadows' Soft Shadows for the sun.
+	float SoftShadowScale;
+	uint EnableSoftShadows;
 	uint EdgeSmoothing;
 	// (45k) Ray Tracing "non-RT casters only" (RT_CASTER_MASK variant): occluders that are ray-traced
 	// casters shadow only within RtContactScale x the ray tracer's start offset (bias) along the light ray.
@@ -39,5 +41,9 @@ cbuffer PerFrame : register(b1)
 	float4 SunDirVS;    // xyz: towards the sun, view space
 	float4 ProjInfo;    // 1 / P00, 1 / P11, render width, render height
 };
+
+// (52e) Soft Shadows constants (RaymarchCS writes, EdgeSmoothCS reads the penumbra texture).
+#define SSS_SUN_ANGULAR_DIAMETER 0.00925  // radians (0.53 degrees, the real sun)
+#define SSS_MAX_PENUMBRA_PIXELS 8.0       // penumbra radius cap in render pixels (Screen Space Point Light Shadows caps at 8 too)
 
 #endif  // SSS_RAYMARCH_CB

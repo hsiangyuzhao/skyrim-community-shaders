@@ -502,6 +502,33 @@ float GetPoissonDiskFilteredShadowVisibility(float noise, float2x2 rotationMatri
 }
 #	endif
 
+// (52e) Volumetric Shadows > Sun Shadow Map switches, as bits of SharedData::Batch39Flags (an existing uint the shader already reads; the
+// SharedData layout and SharedData.hlsli are unchanged). Mirrors Batch39Engine::ShaderFlag (C++).
+static const uint kStableSunShadowFilterFlag = (1u << 5);  // the sun shadow mask's filter rotation is anchored to the surface, not the frame
+static const uint kShadowMapNoMipBiasFlag = (1u << 6);     // shadow-map cut-outs sample without the upscaler's negative mip bias
+
+#	if defined(RENDER_SHADOWMASK) && SHADOWFILTER == 3
+/// (52e) Stable Sun Shadow Filter: the rotation of the 16-tap Poisson filter from a hash of the surface position quantised to one shadow
+/// texel of the cascade in use (instead of interleaved gradient noise x frame count). The pattern stays on the surface while the camera
+/// moves and does not change from frame to frame, so the upscaler sees it as fixed surface detail instead of noise to average.
+/// a_position: world position (camera position added) for the full-screen mask, model space for the per-object mask (static objects:
+/// also fixed in the world; moving ones carry their pattern along). Same tap count and radius as before.
+float2x2 StableShadowFilterRotation(float3 a_position, float4x3 a_lightProjection)
+{
+	uint width, height, elements;
+	TexShadowMapSamplerComp.GetDimensions(width, height, elements);
+	// Shadow-map UV per world unit along the map's two axes: the linear part of the light projection (positionLS = p x M).
+	const float3 axisU = float3(a_lightProjection[0].x, a_lightProjection[1].x, a_lightProjection[2].x);
+	const float3 axisV = float3(a_lightProjection[0].y, a_lightProjection[1].y, a_lightProjection[2].y);
+	const float texelSize = rcp(max(max(length(axisU), length(axisV)) * (float)width, 1e-6));
+	const int3 cell = (int3)floor(a_position / texelSize);
+	const float angle = Math::TAU * ((float)(Random::pcg3d(asuint(cell)).x >> 8) * (1.0 / 16777216.0));
+	float2 rotation;
+	sincos(angle, rotation.y, rotation.x);
+	return float2x2(rotation.x, rotation.y, -rotation.y, rotation.x);
+}
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -548,7 +575,14 @@ PS_OUTPUT main(PS_INPUT input)
 	baseTexCoord = input.TexCoord0.xy;
 #		endif
 #	endif
-	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, baseTexCoord, SharedData::MipBias);
+	float mipBias = SharedData::MipBias;
+#	if defined(RENDER_SHADOWMAP)
+	// (52e) Shadow Map Cut-outs Without Upscaler Mip Bias: the upscaler's negative mip bias is for the camera's view; in a shadow map it
+	// makes leaves / grass cut-outs sample sharper (more aliased) mips than the shadow map's own texel density needs.
+	if (SharedData::Batch39Flags & kShadowMapNoMipBiasFlag)
+		mipBias = 0.0;
+#	endif
+	float4 baseColor = TexBaseSampler.SampleBias(SampBaseSampler, baseTexCoord, mipBias);
 
 #	if defined(RENDER_SHADOWMAP_PB)
 	if (input.TexCoord1.z < 0) {
@@ -654,6 +688,16 @@ PS_OUTPUT main(PS_INPUT input)
 #			elif SHADOWFILTER == 1
 		shadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(positionLS.xy, cascadeIndex), positionLS.z - shadowMapThreshold).x;
 #			elif SHADOWFILTER == 3
+		// (52e) Stable Sun Shadow Filter (default on): the rotation from the surface, quantised to this cascade's texel (also used for the
+		// cascade-1 blend and the focus shadows below); off = the per-frame IGN rotation above.
+		[branch] if (SharedData::Batch39Flags & kStableSunShadowFilterFlag)
+		{
+#				if defined(RENDER_DEPTH)
+			rotationMatrix = StableShadowFilterRotation(positionMS.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, lightProjectionMatrix);
+#				else
+			rotationMatrix = StableShadowFilterRotation(positionMS.xyz, lightProjectionMatrix);
+#				endif
+		}
 		shadowVisibility = GetPoissonDiskFilteredShadowVisibility(noise, rotationMatrix, TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, positionLS.z - shadowMapThreshold, false);
 #			endif
 

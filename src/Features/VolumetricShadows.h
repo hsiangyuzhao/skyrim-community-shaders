@@ -50,6 +50,11 @@ public:
 		/// Only used while vanilla Volumetric Lighting is running, since the maps are not
 		/// re-rendered otherwise.
 		bool MergeGodRayMaps = true;
+		/// (52e) Sun Shadow Map (the engine path: leaves, grass, everything not ray traced). Runtime, through SharedData::Batch39Flags.
+		/// The deferred sun shadow mask turns its 16-tap filter by the surface position (one rotation per shadow texel), not per frame.
+		bool StableSunShadowFilter = true;
+		/// Leaf / grass cut-outs in the shadow maps sample their texture without the upscaler's negative mip bias.
+		bool ShadowMapCutoutsNoMipBias = true;
 	} settings;
 
 	/// Mirrors SharedData::VolumetricShadowsSettings (HLSL), appended to FeatureData.

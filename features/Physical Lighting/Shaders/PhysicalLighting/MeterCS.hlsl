@@ -6,6 +6,8 @@
 //    sun's visibility terms exactly as deferred Lighting multiplies them (N.L, the shadow mask, the contact / screen-space shadow
 //    texture, cloud and terrain shadows, the weather fog's sun attenuation) - each averaged over the 3x3 and their product averaged
 //    per pixel (so the estimate uses the mean of the product, not the product of the means). Also the composite's screen AO.
+// (52e) Also the reflectance target (t8): the albedo Vanilla Fresnel took out of the G-buffer (slot 11); the direct and ambient parts of
+//    Lighting's output kept apart, in the YCoCg Y of Masks.z (slot 6).
 //  - MeterMode 1 ("post"), after the composite: the final picture (luminance) and the direct specular.
 // Defines (C++, only for loaded features, as Lighting gets them): SCREEN_SPACE_SHADOWS, CLOUD_SHADOWS, TERRAIN_SHADOWS, EXP_HEIGHT_FOG.
 #include "Common/Color.hlsli"
@@ -36,11 +38,13 @@ Texture2D<float4> SpecularTexture : register(t4);         // direct specular (po
 Texture2D<float> DepthTexture : register(t5);
 Texture2D<float4> ShadowMaskTexture : register(t6);       // x = the sun's shadow visibility (engine / RT shadow mask)
 Texture2D<float4> SsgiAoTexture : register(t7);           // the composite's AO input (1 - x = visibility), may be unbound
+Texture2D<float4> ReflectanceTexture : register(t8);      // (52e) the reflectance target (Vanilla Fresnel: G-buffer albedo = base x (1 - R)), may be unbound
 
 cbuffer MeterCB : register(b0)
 {
 	uint MeterMode;   // 0 = pre (before the composite), 1 = post
-	uint MeterFlags;  // bit 0: AO texture bound; bit 1: the composite darkens direct light by sqrt(AO) (SSGI, not "AO Spares Direct")
+	uint MeterFlags;  // bit 0: AO texture bound; bit 1: the composite darkens direct light by sqrt(AO) (SSGI, not "AO Spares Direct");
+	                  // bit 2 (52e): t8 bound
 	uint2 MeterPad;
 };
 
@@ -53,6 +57,7 @@ groupshared float4 gD[9];
 groupshared float4 gE[9];
 groupshared float4 gF[9];
 groupshared float4 gG[9];
+groupshared float4 gH[9];
 
 [numthreads(3, 3, 1)] void main(uint3 gtid : SV_GroupThreadID) {
 	const uint index = gtid.y * 3 + gtid.x;
@@ -123,9 +128,17 @@ groupshared float4 gG[9];
 	const float albedoY = Color::RGBToLuminance(albedo);
 	const float mbao = Color::MultiBounceAO(albedoY.xxx, ao).x;
 	const float directKeep = (MeterFlags & 2u) ? sqrt(mbao) : 1.0;
-	const float litY = Color::RGBToLuminance(lit);
-	const float restY = max(litY - ambientY, 0.0);
-	const float finalY = restY * directKeep + min(ambientY, litY) * mbao;
+	// (52e) In the YCoCg Y of Masks.z, the direct part and the ambient part kept apart (the CPU divides each by its own albedo).
+	const float litY = Color::RGBToYCoCg(lit).x;
+	const float ambientPart = clamp(ambientY, 0.0, litY);
+	const float restY = litY - ambientPart;
+
+	// (52e) Vanilla Fresnel: the G-buffer albedo is base x vertex colour x (1 - R) with R the reflectance target (max(R, wet R) with the
+	// water film), while direct light and lamps were multiplied by base x vertex colour. Per pixel, per channel.
+	float3 reflectance = 0.0;
+	if (MeterFlags & 4u)
+		reflectance = saturate(ReflectanceTexture.Load(int3(pixel, 0)).rgb);
+	const float3 albedoVf = albedo / max(1.0 - reflectance, 0.05);
 
 	gA[index] = float4(lit, ambientY);
 	gB[index] = float4(albedo, ao);
@@ -133,13 +146,14 @@ groupshared float4 gG[9];
 	gD[index] = float4(positionWS.xyz, depth);
 	gE[index] = float4(nl, shadowMask, contact, cloud);
 	gF[index] = float4(terrain, fog, visibility, nl * shadowMask);
-	gG[index] = float4(finalY, directKeep, mbao, 0.0);
+	gG[index] = float4(restY * directKeep, directKeep, mbao, ambientPart * mbao);
+	gH[index] = float4(albedoVf, Color::RGBToYCoCg(reflectance).x);
 	GroupMemoryBarrierWithGroupSync();
 
 	if (index != 0)
 		return;
 
-	float4 a = 0.0, b = 0.0, c = 0.0, d = 0.0, e = 0.0, f = 0.0, g = 0.0;
+	float4 a = 0.0, b = 0.0, c = 0.0, d = 0.0, e = 0.0, f = 0.0, g = 0.0, h = 0.0;
 	[unroll] for (uint i = 0; i < 9; ++i)
 	{
 		a += gA[i];
@@ -149,6 +163,7 @@ groupshared float4 gG[9];
 		e += gE[i];
 		f += gF[i];
 		g += gG[i];
+		h += gH[i];
 	}
 	MeterOut[0] = a / 9.0;  // lit (pre-composite) rgb, Masks.z
 	MeterOut[1] = b / 9.0;  // albedo rgb, screen AO visibility
@@ -156,8 +171,9 @@ groupshared float4 gG[9];
 	MeterOut[3] = d / 9.0;  // camera-relative position, depth
 	MeterOut[4] = e / 9.0;  // N.L, shadow mask, contact shadow, cloud shadow
 	MeterOut[5] = f / 9.0;  // terrain shadow, weather fog, product of all six, N.L x shadow mask
-	MeterOut[6] = g / 9.0;  // after the composite's AO (luminance), direct keep, ambient keep
+	MeterOut[6] = g / 9.0;  // (52e) direct part x direct keep, direct keep, ambient keep, ambient part x ambient keep (YCoCg Y)
 	MeterOut[7] = float4(float2(centre), SharedData::BufferDim.xy);
 	// The single centre pixel (last-frame raw, for comparison with 52a-52c): shadow mask, linear depth.
 	MeterOut[10] = float4(gE[4].y, SharedData::GetScreenDepth(gD[4].w), float(MeterFlags), 0.0);
+	MeterOut[11] = h / 9.0;  // (52e) albedo / max(1 - R, 0.05) rgb, YCoCg Y of R
 }

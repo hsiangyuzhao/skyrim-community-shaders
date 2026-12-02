@@ -141,7 +141,8 @@ struct PhysicalLighting : OverlayFeature
 	/// (52d) Right before the deferred composite: Lighting's own deferred output, Masks.z, albedo and the sun's per-pixel visibility
 	/// terms (shadow mask, contact shadows, cloud / terrain shadows, weather fog) and the composite's screen AO at the crosshair.
 	void DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_albedo, ID3D11ShaderResourceView* a_normalRoughness,
-		ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask, ID3D11ShaderResourceView* a_ssgiAo);
+		ID3D11ShaderResourceView* a_masks, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_shadowMask, ID3D11ShaderResourceView* a_ssgiAo,
+		ID3D11ShaderResourceView* a_reflectance);
 	/// After the deferred composite: the final picture and the direct specular; then the readback copy. Only while the meter is on,
 	/// only in the world, only when the pre pass ran this frame.
 	void DispatchMeterPost(ID3D11ShaderResourceView* a_main, ID3D11ShaderResourceView* a_specular);
@@ -174,6 +175,10 @@ struct PhysicalLighting : OverlayFeature
 		// illuminance in lux (provisional R0), split
 		float eMeasured = 0.f, eTop = 0.f, eDirectional = 0.f, eAmbient = 0.f, eDalc = 0.f, eIbl = 0.f, eLamps = 0.f, eSplit = 0.f, residual = 0.f;
 		float residualPct = 0.f, residualPctOther = 0.f, transmittance = 1.f, materialMult = 1.f, eAfterAo = 0.f;
+		// (52e) albedo: G-buffer vs the one direct light was multiplied by (Vanilla Fresnel), the floors, the wet caveat
+		float3 rawAlbedoVf{};
+		float rawReflectanceY = 0.f, albedoDirect = 0.f, albedoAmbient = 0.f, vfOneMinusR = 1.f;
+		bool vanillaFresnel = false, vfApplied = false, wetPossible = false, lowAlbedo = false;
 		int lampCount = 0;
 		float luminance = 0.f;   // cd/m2 at the crosshair (the final composite: diffuse + specular + reflections, before fog)
 		float emissive = 0.f;    // cd/m2 estimate: Lighting's output - albedo x E_split / pi
@@ -215,7 +220,11 @@ private:
 		float4 raw[12]{};   // as read (x S where the buffer carries S)
 		// S-free GPU values
 		float3 litPre{}, albedo{}, litPost{}, spec{}, normal{}, position{};
-		float ambientY = 0.f, afterAoY = 0.f, depth = 1.f;
+		float ambientY = 0.f, restAfterAoY = 0.f, ambientAfterAoY = 0.f, depth = 1.f;
+		float3 albedoVf{};          // (52e) G-buffer albedo / max(1 - R, 0.05) (slot 11)
+		float reflectanceY = 0.f;   // (52e) YCoCg Y of the reflectance target
+		bool vanillaFresnel = false;  // (52e) Vanilla Fresnel enabled this frame
+		bool wetPossible = false;     // (52e) rain wetness or the hit point within the shore range: R may hold the water film
 		float nl = 0.f, shadowMask = 1.f, contact = 1.f, cloud = 1.f, terrain = 1.f, fog = 1.f, visibility = 0.f;
 		float ao = 1.f, directKeep = 1.f, ambientKeep = 1.f, centreShadow = 1.f;
 		// CPU

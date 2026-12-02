@@ -22,6 +22,9 @@ SamplerState PointBorderSampler : register(s0);        // A point sampler, with 
 
 #include "ScreenSpaceShadows/RaymarchCB.hlsli"
 
+// (52e) Soft Shadows: the penumbra radius of each shadowed pixel, / SSS_MAX_PENUMBRA_PIXELS (0 = lit or no occluder); EdgeSmoothCS blurs by it.
+RWTexture2D<unorm half> PenumbraTexture : register(u1);
+
 [numthreads(WAVE_SIZE, 1, 1)] void main(
 	int3 groupID
 	: SV_GroupID,
@@ -53,6 +56,10 @@ SamplerState PointBorderSampler : register(s0);        // A point sampler, with 
 	parameters.RtContactScale = RtContactScale;
 	parameters.RtBias = float2(RtBiasConstant, RtBiasPerUnit);
 	parameters.RtTileMask = RtTileMask;
+	// (52e) Soft Shadows: the angle of the scaled sun disc (radians), 0 = off; the march writes each pixel's penumbra radius into u1.
+	parameters.SoftShadowAngle = (EnableSoftShadows != 0u) ? max(SoftShadowScale, 0.0) * SSS_SUN_ANGULAR_DIAMETER : 0.0;
+	parameters.PenumbraTexture = PenumbraTexture;
+	parameters.PenumbraNorm = 1.0 / SSS_MAX_PENUMBRA_PIXELS;
 
 	WriteScreenSpaceShadow(parameters, groupID, groupThreadID);
 }

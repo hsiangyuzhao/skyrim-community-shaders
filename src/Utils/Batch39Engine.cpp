@@ -18,6 +18,7 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/VolumetricShadows.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
@@ -369,6 +370,13 @@ namespace Batch39Engine
 		uint32_t flags = ShaderFlag::TemporalLODDither | ShaderFlag::MipBiasMaterials | ShaderFlag::MipBiasSpecular;
 		if (ReflHandOffActive())
 			flags |= ShaderFlag::WaterDynamicCubemapOnly;
+		// (52e) Volumetric Shadows > Sun Shadow Map: two runtime switches for the engine sun shadow map path (Utility.hlsl), as bits of
+		// this existing SharedData word (no layout change, no recompile on a flip).
+		const auto& vs = globals::features::volumetricShadows.settings;
+		if (vs.StableSunShadowFilter)
+			flags |= ShaderFlag::StableSunShadowFilter;
+		if (vs.ShadowMapCutoutsNoMipBias)
+			flags |= ShaderFlag::ShadowMapNoMipBias;
 		return flags;
 	}
 
