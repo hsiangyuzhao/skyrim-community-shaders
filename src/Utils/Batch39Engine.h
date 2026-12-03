@@ -60,6 +60,7 @@ namespace Batch39Engine
 		uint32_t WaterReflTracer = 1;     ///< WaterReflections::Tracer: 0 Vanilla, 1 SSRT
 		bool WaterReflSkyHit = true;      ///< Sky Counts as a Hit (SSRT tracer)
 		uint32_t WaterReflAngleFade = 1;  ///< WaterReflections::AngleFade: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only
+		bool WaterReflEngineSkyOnly = true;  ///< (52g) Fog in Water Reflections: the engine cubemap share gets fog only where Dynamic Cubemaps sees sky
 		bool WaterReflDebug = false;      ///< Diagnostics: debug view "Water Reflection Source" (not saved)
 	};
 
@@ -84,7 +85,7 @@ namespace Batch39Engine
 		inline constexpr uint32_t MipBiasMaterials = 1u << 2;
 		inline constexpr uint32_t MipBiasSpecular = 1u << 3;
 		inline constexpr uint32_t WaterDynamicCubemapOnly = 1u << 4;
-		inline constexpr uint32_t StableSunShadowFilter = 1u << 5;  ///< (52e) Utility.hlsl kStableSunShadowFilterFlag (Volumetric Shadows menu)
+		inline constexpr uint32_t SmoothSunShadowFilter = 1u << 5;  ///< (52e/52g) Utility.hlsl kStableSunShadowFilterFlag (Volumetric Shadows menu)
 		inline constexpr uint32_t ShadowMapNoMipBias = 1u << 6;     ///< (52e) Utility.hlsl kShadowMapNoMipBiasFlag (Volumetric Shadows menu)
 		// (52f) Water reflections (WaterReflections.h; Water.hlsl / ISReflectionsRayTracing.hlsl name them locally).
 		inline constexpr uint32_t WaterReflFog = 1u << 7;        ///< Fog in Water Reflections

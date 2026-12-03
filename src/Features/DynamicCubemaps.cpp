@@ -41,6 +41,14 @@ void DynamicCubemaps::DrawSettings()
 				"Off: as in 49g (the cubemap's colour at the weather ambient's brightness, 2-5x too bright).");
 		if (reflectionBrightnessFix)
 			ImGui::TextDisabled("Cubemap warm-up: %.0f%%", CubemapTrust() * 100.0f);
+		ImGui::Checkbox("Reflection Tint Fix", &reflectionTintFix);  // (52g)
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text(
+				"On (default): with Screen Space GI and Screen Space Ray Tracing both installed, cubemap reflections (past about 80 m,\n"
+				"and where a traced reflection ray found nothing) no longer get an extra layer of their own main colour: a leftover\n"
+				"of SSGI's reflection term added half the cubemap's colour tint again although SSRT owns reflections there. Distant\n"
+				"shiny surfaces reflect the sky and trees about 15-20%% less saturated (less blue / green), as the cubemap shows them.\n"
+				"Off: as in 52f. No effect without both features.");
 		ImGui::TreePop();
 	}
 
@@ -153,6 +161,7 @@ void DynamicCubemaps::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	reflectionBrightnessFix = o_json.contains("ReflectionBrightnessFix") && o_json["ReflectionBrightnessFix"].is_boolean() ? o_json["ReflectionBrightnessFix"].get<bool>() : true;  // (49h)
+	reflectionTintFix = o_json.contains("ReflectionTintFix") && o_json["ReflectionTintFix"].is_boolean() ? o_json["ReflectionTintFix"].get<bool>() : true;  // (52g)
 	if (REL::Module::IsVR()) {
 		Util::LoadGameSettings(iniVRCubeMapSettings);
 	}
@@ -163,6 +172,7 @@ void DynamicCubemaps::SaveSettings(json& o_json)
 {
 	o_json = settings;
 	o_json["ReflectionBrightnessFix"] = reflectionBrightnessFix;  // (49h)
+	o_json["ReflectionTintFix"] = reflectionTintFix;              // (52g)
 	if (REL::Module::IsVR()) {
 		Util::SaveGameSettings(iniVRCubeMapSettings);
 	}
@@ -392,6 +402,9 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 		// (48d) What the positions of the plain capture are relative to from now on (read by the SSRT gap fill).
 		plainCaptureEye = { eyePosition.x, eyePosition.y, eyePosition.z };
 		plainCaptureValid = true;
+	} else {
+		reflectionsCaptureEye = { eyePosition.x, eyePosition.y, eyePosition.z };  // (52g)
+		reflectionsCaptureValid = true;
 	}
 
 	updateCubemapCB->Update(updateData);
@@ -766,7 +779,7 @@ void DynamicCubemaps::BindCompositeConstants(ID3D11DeviceContext* a_context)
 	if (!compositeFixCB)
 		return;
 	CompositeFixCB data{};
-	data.flags = reflectionBrightnessFix ? 1u : 0u;
+	data.flags = (reflectionBrightnessFix ? 1u : 0u) | (reflectionTintFix ? 2u : 0u);  // (52g) bit 1 = Reflection Tint Fix
 	data.cubemapTrust = reflectionBrightnessFix ? CubemapTrust() : 0.0f;
 	compositeFixCB->Update(data);
 	ID3D11Buffer* buffer = compositeFixCB->CB();

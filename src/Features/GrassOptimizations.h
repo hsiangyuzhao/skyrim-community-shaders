@@ -62,6 +62,9 @@ public:
 		bool EnableFarLOD = true;
 		float FarLODPixelSize = 4.0f;
 		float MeshLODBandPixels = 3.0f;
+		// (52g) The wind's "previous frame" is the previous frame even after frames that drew no grass (motion vectors of the first
+		// grass frame back no longer carry seconds of wind).
+		bool FreshWindMotion = true;
 		// (44h) removed DeferredCompaction / UploadBudget / UploadBudgetMB / MaxGrowthsPerFrame / GrowthHeadroom
 		// (44e load-spike toggles, see reviews/diag-grass-opt-frame-spikes-2026-10.md), now fixed: deferred
 		// compaction on, no upload / growth budget, no growth headroom.
@@ -261,6 +264,7 @@ public:
 	float fadeInTimeRcp = 0.0f;
 	float timeBase = 0.0f;
 	float prevTimeBase = 0.0f;
+	float windStepPerFrame = 0.0f;  ///< (52g) the wind time advance of the last pair of consecutive grass frames
 	float grassStartFadeDistance = 0.0f;
 	float vanillaMaxDistance = 0.0f;
 	float maxGrassDistance = 0.0f;

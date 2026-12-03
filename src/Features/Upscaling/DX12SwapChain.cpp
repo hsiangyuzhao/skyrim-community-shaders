@@ -746,11 +746,13 @@ bool DX12SwapChain::DLSSGResourcesReadyForFrame(uint32_t a_frameIndex) const
 bool DX12SwapChain::UpdateDLSSGPresentationState(bool a_frameGenerationRequested, bool a_mapMenuOpen, bool a_mapRenderingContext)
 {
 	auto& streamline = globals::features::upscaling.streamline;
+	bool holdEnded = false;  // (52g)
 	auto resourcesReadyForFrame = [&](uint32_t a_frameIndex) {
 		if (DLSSGResourcesReadyForFrame(a_frameIndex)) {
 			if (dlssGWaitingForResources) {
 				logger::info("[DLSS-G] Token {} has aligned extent, scene, and HUD-less resources; frame generation may resume", a_frameIndex);
 				dlssGWaitingForResources = false;
+				holdEnded = true;
 			}
 			return true;
 		}
@@ -821,6 +823,16 @@ bool DX12SwapChain::UpdateDLSSGPresentationState(bool a_frameGenerationRequested
 	const uint32_t tokenFrameIndex = streamline.GetLatchedFrameTokenIndex();
 	if (!resourcesReadyForFrame(tokenFrameIndex))
 		return false;
+
+	// (52g) "Reset Upscaler and Frame Generation on Camera Cuts": generation resuming after a hold (a menu, a missing HUD-less frame) would
+	// interpolate from the frame before the hold. This Present stays without generation (the map-close warm-up path) and the reset goes into
+	// the next frame's constants, the first one generated from again.
+	if (holdEnded && globals::features::upscaling.settings.resetOnCameraCuts && dlssGPresentationState == DLSSGPresentationState::kGameplay) {
+		streamline.RequestTemporalReset("frame generation resumes after a hold");
+		dlssGPresentationState = DLSSGPresentationState::kResumePending;
+		dlssGResumeWarmupFrameIndex = tokenFrameIndex;
+		return false;
+	}
 
 	if (dlssGPresentationState == DLSSGPresentationState::kResumePending) {
 		if (dlssGResumeWarmupFrameIndex == UINT32_MAX) {

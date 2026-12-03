@@ -350,6 +350,8 @@ namespace Batch39Engine
 			settings.WaterReflSkyHit = a_json["WaterReflSkyHit"].get<bool>();
 		if (a_json.contains("WaterReflAngleFade") && a_json["WaterReflAngleFade"].is_number_unsigned())
 			settings.WaterReflAngleFade = std::min(a_json["WaterReflAngleFade"].get<uint32_t>(), 2u);
+		if (a_json.contains("WaterReflEngineSkyOnly") && a_json["WaterReflEngineSkyOnly"].is_boolean())  // (52g)
+			settings.WaterReflEngineSkyOnly = a_json["WaterReflEngineSkyOnly"].get<bool>();
 	}
 
 	json Save()
@@ -362,6 +364,7 @@ namespace Batch39Engine
 			{ "WaterReflTracer", settings.WaterReflTracer },
 			{ "WaterReflSkyHit", settings.WaterReflSkyHit },
 			{ "WaterReflAngleFade", settings.WaterReflAngleFade },
+			{ "WaterReflEngineSkyOnly", settings.WaterReflEngineSkyOnly },  // (52g)
 		};
 	}
 
@@ -387,8 +390,8 @@ namespace Batch39Engine
 		// (52e) Volumetric Shadows > Sun Shadow Map: two runtime switches for the engine sun shadow map path (Utility.hlsl), as bits of
 		// this existing SharedData word (no layout change, no recompile on a flip).
 		const auto& vs = globals::features::volumetricShadows.settings;
-		if (vs.StableSunShadowFilter)
-			flags |= ShaderFlag::StableSunShadowFilter;
+		if (vs.SmoothSunShadowFilter)
+			flags |= ShaderFlag::SmoothSunShadowFilter;
 		if (vs.ShadowMapCutoutsNoMipBias)
 			flags |= ShaderFlag::ShadowMapNoMipBias;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).

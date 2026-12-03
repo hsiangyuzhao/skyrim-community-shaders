@@ -192,6 +192,15 @@ bool ReflectionFixOn()
 	return (CompositeFixFlags & 1u) != 0u;
 }
 
+// (52g) bit 1 "Reflection Tint Fix" (F11 > Materials > Dynamic Cubemaps > Reflections): with SSGI and SSRT both loaded, SSGI's specular
+// indirect light is 0 by design (SSRT owns the specular path), but the recombination below still added half the cubemap's chroma
+// (YCoCg CoCg) as "SSGI specular": a pure-chroma vector, clamped at 0 per channel, that tinted the composite's own cubemap reflection
+// (past SSRT's distance limit, or where SSRT returned 0). On: the recombination is skipped in SSRT builds. Off: 52f.
+bool ReflectionTintFixOn()
+{
+	return (CompositeFixFlags & 2u) != 0u;
+}
+
 #if defined(PHYSICAL_SKY)
 #	define PS_DEFERRED_RSRCS
 #	define PS_DEFERRED_SAMPLERS
@@ -579,10 +588,15 @@ bool ReflectionFixOn()
 
 		finalIrradiance = (finalIrradiance * ssgiAo);
 
-		ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
-		ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
+#		if defined(SSRT)
+		[branch] if (!ReflectionTintFixOn())  // (52g) ssgiIlSpecular is 0 here: only the chroma residue would be added
+#		endif
+		{
+			ssgiIlSpecular = Color::RGBToYCoCg(ssgiIlSpecular);
+			ssgiIlSpecular = max(0, Color::YCoCgToRGB(float3(ssgiIlSpecular.x, lerp(ssgiIlSpecular.yz, Color::RGBToYCoCg(finalIrradiance).yz, 0.5))));
 
-		finalIrradiance += ssgiIlSpecular;
+			finalIrradiance += ssgiIlSpecular;
+		}
 #	endif
 
 #	if defined(SSRT)

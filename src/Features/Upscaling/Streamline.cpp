@@ -1010,8 +1010,12 @@ void Streamline::CheckFrameConstantsForLatchedFrame()
 	SubmitFrameConstants();
 }
 
-void Streamline::RequestTemporalReset()
+void Streamline::RequestTemporalReset(std::string_view a_reason)
 {
+	if (!temporalResetRequested)
+		temporalResetReason = a_reason;
+	else if (temporalResetReason.find(a_reason) == std::string::npos)
+		temporalResetReason += std::format(" + {}", a_reason);
 	temporalResetRequested = true;
 }
 
@@ -1055,6 +1059,33 @@ void Streamline::SubmitFrameConstants()
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
 
+	// (52g) "Reset Upscaler and Frame Generation on Camera Cuts": a camera that jumped since the last submitted frame (cut, teleport,
+	// dialogue / kill camera, load) gets the reset in this very frame's constants. Thresholds per real frame: 300 units (about 4.3 m; sprinting
+	// moves 10-20 units per frame at 30-60 fps, a galloping horse about 30, a fast third-person orbit 100-150) or the view direction turned by
+	// more than 50 degrees (a fast mouse flick at the user's 45-55 real fps is 10-30 degrees per frame). The orthographic world map is left
+	// to the map's own resets.
+	{
+		const float pos[3] = { slConstants.cameraPos.x, slConstants.cameraPos.y, slConstants.cameraPos.z };
+		const float fwdLength = std::sqrt(slConstants.cameraFwd.x * slConstants.cameraFwd.x + slConstants.cameraFwd.y * slConstants.cameraFwd.y +
+										  slConstants.cameraFwd.z * slConstants.cameraFwd.z);
+		const float fwd[3] = { slConstants.cameraFwd.x / std::max(fwdLength, 1e-6f), slConstants.cameraFwd.y / std::max(fwdLength, 1e-6f),
+			slConstants.cameraFwd.z / std::max(fwdLength, 1e-6f) };
+		if (upscaling.settings.resetOnCameraCuts && cutCameraValid && !(std::abs(cameraViewToClip._44) > 0.5f)) {
+			const float dx = pos[0] - cutCameraPos[0], dy = pos[1] - cutCameraPos[1], dz = pos[2] - cutCameraPos[2];
+			const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+			const float cosTurn = fwd[0] * cutCameraFwd[0] + fwd[1] * cutCameraFwd[1] + fwd[2] * cutCameraFwd[2];
+			constexpr float kCutDistance = 300.0f;
+			constexpr float kCutCosAngle = 0.6427876f;  // cos 50 degrees
+			if (moved > kCutDistance)
+				RequestTemporalReset(std::format("camera cut (moved {:.0f} units in one frame)", moved));
+			else if (cosTurn < kCutCosAngle)
+				RequestTemporalReset(std::format("camera cut (turned {:.0f} degrees in one frame)", std::acos(std::clamp(cosTurn, -1.0f, 1.0f)) * 57.29578f));
+		}
+		std::copy(std::begin(pos), std::end(pos), cutCameraPos);
+		std::copy(std::begin(fwd), std::end(fwd), cutCameraFwd);
+		cutCameraValid = true;
+	}
+
 	slConstants.reset = temporalResetRequested ? sl::Boolean::eTrue : sl::Boolean::eFalse;
 
 	slConstants.mvecScale = { (globals::game::isVR ? 0.5f : 1.0f), 1 };
@@ -1074,8 +1105,9 @@ void Streamline::SubmitFrameConstants()
 	}
 
 	if (temporalResetRequested) {
-		logger::info("[Streamline] Submitted requested temporal reset for frame {}", currentFrame);
+		logger::info("[Upscaling] temporal reset: {} (DLSS SR / DLSS-G history, frame {})", temporalResetReason, currentFrame);
 		temporalResetRequested = false;
+		temporalResetReason.clear();
 	}
 	frameConstantsValid = true;
 }

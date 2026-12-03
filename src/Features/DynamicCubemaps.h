@@ -69,6 +69,10 @@ public:
 	/// (RT reflections gap fill: the off-screen hit's cubemap lookup and position check). False until a capture ran / after a reset.
 	float3 plainCaptureEye{ 0.0f, 0.0f, 0.0f };
 	bool plainCaptureValid = false;
+	/// (52g) The same for the "with sky" (reflections) capture: envCapturePositionReflectionsTexture is relative to it (water reflection fog:
+	/// the distance of what each cube texel shows). Was a function-static in UpdateCubemapCapture.
+	float3 reflectionsCaptureEye{ 0.0f, 0.0f, 0.0f };
+	bool reflectionsCaptureValid = false;
 
 	std::unique_ptr<Texture2D> envCaptureReflectionsTexture;
 	std::unique_ptr<Texture2D> envCaptureRawReflectionsTexture;
@@ -114,6 +118,7 @@ public:
 	/// brightness, as SSRT's miss fallback reads it, instead of its colour at 0.5 x weather ambient + IBL brightness (and the
 	/// weather ambient converted for Linear Lighting in that old formula). Saved under its own key (Settings is left as it is).
 	bool reflectionBrightnessFix = true;
+	bool reflectionTintFix = true;  ///< (52g) composite b3 bit 1: no SSGI chroma residue on the cubemap reflection in SSRT builds
 	/// (49h) Warm-up of the composite's raw cubemap brightness: irradiance passes of each chain since the capture was cleared
 	/// (loading screen) or the weather changed in one step (console / script); CubemapTrust() ramps 0 -> 1 from the 1st to the 5th.
 	uint32_t irradianceSinceReset[2] = { 0, 0 };
@@ -121,7 +126,7 @@ public:
 	[[nodiscard]] float CubemapTrust() const;
 	struct alignas(16) CompositeFixCB
 	{
-		uint flags = 0;  // bit 0 = Reflection Brightness Fix
+		uint flags = 0;  // bit 0 = Reflection Brightness Fix, bit 1 = (52g) Reflection Tint Fix
 		float cubemapTrust = 0.0f;
 		float pad[2]{};
 	};

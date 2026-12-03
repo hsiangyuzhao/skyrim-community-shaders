@@ -1,8 +1,10 @@
 // (52f) Water reflections: fogged cubemap fallback (E) and the SSRT tracer in the engine's water SSR slot (A).
-// See WaterReflections.h and specs/spec-batch52f.md.
+// (52g) The fog redone: every reflected colour gets the fog it has on screen (Common/WaterReflectionFog.hlsli).
+// See WaterReflections.h, specs/spec-batch52f.md and specs/spec-batch52g.md.
 #include "Utils/WaterReflections.h"
 
 #include <array>
+#include <d3d11_1.h>
 #include <format>
 #include <imgui.h>
 #include <string>
@@ -36,6 +38,22 @@ namespace WaterReflections
 		// Shader registers of the SSRT tracer's inputs (ISReflectionsRayTracing.hlsl). Above the engine's 16 tracked slots.
 		constexpr uint32_t kSlotNormalRoughness = 98;  // + 99: the Hi-Z (Screen Space Ray Tracing's own PS slot for it)
 		constexpr uint32_t kSlotParams = 103;
+		// (52g) Fog in Water Reflections (Common/WaterReflectionFog.hlsli): t112 Dynamic Cubemaps' reflections capture positions,
+		// t113 the copy of ISSAOComposite's fog constants, t114 WaterReflectionFogParamsGPU. Water draws and the water SSR draw only.
+		constexpr uint32_t kSlotFogInputs = 112;
+		constexpr uint32_t kFogInputCount = 3;
+		// ISSAOComposite's PerGeometry (PS b2): FogParam, FogNearColor, FogFarColor, CameraNearFar = the first 64 bytes.
+		constexpr uint32_t kCompositeFogBytes = 64;
+
+		// Mirrors WaterReflectionFog::ParamsData (Common/WaterReflectionFog.hlsli, t114).
+		struct WaterReflectionFogParamsGPU
+		{
+			float CaptureOffset[4] = { 0.0f, 0.0f, 0.0f, 0.0f };  // camera eye now - the reflections capture's eye
+			uint32_t Flags = 0;                                    // 1 fog copy valid, 2 positions valid, 4 engine cubemap: sky only
+			uint32_t Pad[3] = { 0, 0, 0 };
+			bool operator==(const WaterReflectionFogParamsGPU&) const = default;
+		};
+		static_assert(sizeof(WaterReflectionFogParamsGPU) == 32);
 		// Traversal iterations of a water mirror ray (the vanilla tracer: 64 steps + 6 bisections).
 		constexpr uint32_t kMaxSteps = 64;
 
@@ -49,7 +67,19 @@ namespace WaterReflections
 		std::unique_ptr<StructuredBuffer> g_params;
 		WaterSSRTParamsGPU g_paramsUploaded{};
 		bool g_paramsValid = false;
-		bool g_isBound = false;  // t98 / t103 bound for the water SSR draw, released on the next draw
+		bool g_isBound = false;  // t98 / t99 / t103 bound for the water SSR draw, released on the next draw
+
+		// (52g) Fog in Water Reflections inputs.
+		winrt::com_ptr<ID3D11Buffer> g_compositeFog;  // 64 bytes, GPU copy of ISSAOComposite's PS b2 head
+		winrt::com_ptr<ID3D11ShaderResourceView> g_compositeFogSRV;
+		bool g_compositeFogFailed = false;
+		uint32_t g_compositeFogFrame = UINT32_MAX;  // frame of the last copy
+		winrt::com_ptr<ID3D11DeviceContext1> g_context1;
+		bool g_context1Queried = false;
+		std::unique_ptr<StructuredBuffer> g_fogParams;
+		WaterReflectionFogParamsGPU g_fogParamsUploaded{};
+		bool g_fogParamsValid = false;
+		bool g_fogBound = false;  // t112-t114 bound (water draws / the water SSR draw), released on the next other draw
 
 		const RE::BSShader* g_reflectionsShader = nullptr;
 		std::array<const RE::BSShader*, 3> g_saoShaders{};
@@ -207,8 +237,115 @@ namespace WaterReflections
 				return;
 			g_isBound = false;
 			ID3D11ShaderResourceView* nullSrv = nullptr;
-			a_context->PSSetShaderResources(kSlotNormalRoughness, 1, &nullSrv);
+			// (52g) t98 and t99 (BindSSRTTracer binds both; 52f left the Hi-Z on t99), t103.
+			ID3D11ShaderResourceView* nullSrvs[2] = { nullptr, nullptr };
+			a_context->PSSetShaderResources(kSlotNormalRoughness, 2, nullSrvs);
 			a_context->PSSetShaderResources(kSlotParams, 1, &nullSrv);
+		}
+
+		void ReleaseFogInputs(ID3D11DeviceContext* a_context)
+		{
+			if (!g_fogBound)
+				return;
+			g_fogBound = false;
+			ID3D11ShaderResourceView* nullSrvs[kFogInputCount] = {};
+			a_context->PSSetShaderResources(kSlotFogInputs, kFogInputCount, nullSrvs);
+		}
+
+		/// (52g) At the ISSAOComposite draw (its states applied): its PS b2 head (the game's fog constants for the deferred fog) copied on
+		/// the GPU, so the water and the water SSR fog their reflections with exactly the values the on-screen sky gets.
+		void CopyCompositeFog(ID3D11DeviceContext* a_context)
+		{
+			if (g_compositeFogFailed)
+				return;
+			if (!g_compositeFog) {
+				D3D11_BUFFER_DESC desc{};
+				desc.ByteWidth = kCompositeFogBytes;
+				desc.Usage = D3D11_USAGE_DEFAULT;
+				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+				D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+				srv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+				srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+				srv.Buffer.FirstElement = 0;
+				srv.Buffer.NumElements = kCompositeFogBytes / 16;
+				auto device = globals::d3d::device;
+				if (FAILED(device->CreateBuffer(&desc, nullptr, g_compositeFog.put())) ||
+					FAILED(device->CreateShaderResourceView(g_compositeFog.get(), &srv, g_compositeFogSRV.put()))) {
+					g_compositeFog = nullptr;
+					g_compositeFogSRV = nullptr;
+					g_compositeFogFailed = true;
+					logger::warn("[52g water fog] could not create the fog constant copy; the water uses its own fog values");
+					return;
+				}
+			}
+			if (!g_context1Queried) {
+				g_context1Queried = true;
+				a_context->QueryInterface(IID_PPV_ARGS(g_context1.put()));
+			}
+			ID3D11Buffer* cb = nullptr;
+			UINT firstConstant = 0, numConstants = 0;
+			if (g_context1)
+				g_context1->PSGetConstantBuffers1(2, 1, &cb, &firstConstant, &numConstants);
+			else
+				a_context->PSGetConstantBuffers(2, 1, &cb);
+			if (!cb)
+				return;
+			D3D11_BUFFER_DESC desc{};
+			cb->GetDesc(&desc);
+			const UINT offset = firstConstant * 16;
+			if (offset + kCompositeFogBytes <= desc.ByteWidth) {
+				const D3D11_BOX box{ offset, 0, 0, offset + kCompositeFogBytes, 1, 1 };
+				a_context->CopySubresourceRegion(g_compositeFog.get(), 0, 0, 0, 0, cb, 0, &box);
+				g_compositeFogFrame = globals::state->frameCount;
+			}
+			cb->Release();
+		}
+
+		/// (52g) Binds t112-t114 for a water draw / the water SSR draw (only while Fog in Water Reflections is on).
+		void BindFogInputs(ID3D11DeviceContext* a_context)
+		{
+			const auto& s = Batch39Engine::settings;
+			if (!s.WaterReflFog)
+				return;
+			if (!g_fogParams) {
+				try {
+					g_fogParams = std::make_unique<StructuredBuffer>(StructuredBufferDesc<WaterReflectionFogParamsGPU>(1ull, false, true), 1);
+					g_fogParams->CreateSRV();
+				} catch (...) {
+					g_fogParams.reset();
+					logger::warn("[52g water fog] could not create the fog parameter buffer; reflections are fogged as sky");
+					return;
+				}
+				g_fogParamsValid = false;
+			}
+			const uint32_t frame = globals::state->frameCount;
+			auto& dc = globals::features::dynamicCubemaps;
+			WaterReflectionFogParamsGPU params{};
+			// The SSR draw comes before ISSAOComposite (last frame's copy), the water surfaces after it (this frame's).
+			if (g_compositeFogSRV && g_compositeFogFrame != UINT32_MAX && frame - g_compositeFogFrame <= 2u)
+				params.Flags |= 1u;
+			ID3D11ShaderResourceView* positions = nullptr;
+			if (dc.loaded && dc.reflectionsCaptureValid && dc.envCapturePositionReflectionsTexture && dc.envCapturePositionReflectionsTexture->srv) {
+				positions = dc.envCapturePositionReflectionsTexture->srv.get();
+				const auto eye = Util::GetEyePosition(0);
+				params.CaptureOffset[0] = eye.x - dc.reflectionsCaptureEye.x;
+				params.CaptureOffset[1] = eye.y - dc.reflectionsCaptureEye.y;
+				params.CaptureOffset[2] = eye.z - dc.reflectionsCaptureEye.z;
+				params.CaptureOffset[3] = 1.0f;
+				params.Flags |= 2u;
+			}
+			if (s.WaterReflEngineSkyOnly)
+				params.Flags |= 4u;
+			if (!g_fogParamsValid || !(params == g_fogParamsUploaded)) {
+				g_fogParams->Update(&params, sizeof(params));
+				g_fogParamsUploaded = params;
+				g_fogParamsValid = true;
+			}
+			if (g_fogBound)
+				return;
+			ID3D11ShaderResourceView* srvs[kFogInputCount] = { positions, (params.Flags & 1u) ? g_compositeFogSRV.get() : nullptr, g_fogParams->SRV() };
+			a_context->PSSetShaderResources(kSlotFogInputs, kFogInputCount, srvs);
+			g_fogBound = true;
 		}
 
 		void BindSSRTTracer(ID3D11DeviceContext* a_context)
@@ -305,6 +442,7 @@ namespace WaterReflections
 		++g_ordinal;
 		if (!a_shader) {
 			ReleaseISBindings(context);
+			ReleaseFogInputs(context);
 			return;
 		}
 		const auto type = a_shader->shaderType.get();
@@ -314,17 +452,22 @@ namespace WaterReflections
 				if (g_ordSSR < 0)
 					g_ordSSR = g_ordinal;
 				BindSSRTTracer(context);
+				ReleaseFogInputs(context);  // (52g) rebound with this frame's parameters
+				BindFogInputs(context);
 				if (!g_loggedBindings)
 					LogReflectionsBindings(context);
 				return;
 			case ISKind::SAOComposite:
 				if (g_ordSAO < 0)
 					g_ordSAO = g_ordinal;
+				CopyCompositeFog(context);  // (52g)
 				break;
 			default:
 				break;
 			}
 		} else if (type == RE::BSShader::Type::Water) {
+			ReleaseISBindings(context);
+			BindFogInputs(context);  // (52g) every water draw (main, LOD, simple, the light passes; unused where the shader has no fog)
 			const uint32_t technique = (a_pixelDescriptor >> 11) & 0xF;
 			constexpr uint32_t kStencil = static_cast<uint32_t>(SIE::ShaderCache::WaterShaderTechniques::Stencil);
 			if (technique == kStencil) {
@@ -340,8 +483,10 @@ namespace WaterReflections
 					LogOrderIfComplete(g_orderFramesSeen > 600);
 				}
 			}
+			return;
 		}
 		ReleaseISBindings(context);
+		ReleaseFogInputs(context);
 	}
 
 	void NoteEndDeferred()
@@ -358,10 +503,21 @@ namespace WaterReflections
 			ImGui::Checkbox("Fog in Water Reflections", &s.WaterReflFog);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted(
-					"On (default): the sky and distant scenery the water reflects from its cubemaps get the same height fog / weather\n"
-					"fog as the sky on screen, along the reflected path. In fog the water turns grey and misty like the sky instead\n"
-					"of reflecting a clear blue sky. No change without fog, indoors, or while Exponential Height Fog is off.\n"
-					"Off: as in 52e (the cubemaps' unfogged sky).");
+					"On (default): everything the water reflects gets the fog it has on screen. Reflected sky = the fogged sky you see\n"
+					"(also where the reflection comes from the screen); reflected banks, trees and buildings = as foggy as they look on\n"
+					"screen at their distance, so near ones stay clear on a clear day and turn grey in fog. No change indoors or while\n"
+					"Exponential Height Fog is off. Off: as in 52e (unfogged reflections).");
+			ImGui::Indent();
+			ImGui::BeginDisabled(!s.WaterReflFog);
+			ImGui::Checkbox("Engine Cubemap: Fog Only Its Sky", &s.WaterReflEngineSkyOnly);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(
+					"Water farther than about 15 m reflects mostly the game's small cubemap (distant land and sky), unless \"Hand off to\n"
+					"Dynamic Cubemaps\" is on. Its distant land was already fogged when the game drew it.\n"
+					"On (default): only its sky gets the fog (where Dynamic Cubemaps sees sky in that direction).\n"
+					"Off: all of it is fogged like sky (as 52f did), for comparison.");
+			ImGui::EndDisabled();
+			ImGui::Unindent();
 
 			static constexpr const char* kTracers[] = { "Vanilla", "SSRT" };
 			int tracer = static_cast<int>(std::min(s.WaterReflTracer, 1u));
@@ -372,7 +528,7 @@ namespace WaterReflections
 				ImGui::TextUnformatted(
 					"How the water's screen-space reflection looks for what to reflect.\n"
 					"SSRT (default): Screen Space Ray Tracing's ray march (the one its reflections use), one exact mirror ray per\n"
-					"pixel. Banks, trees and buildings on screen show up in the water with the fog they have on screen, also when\n"
+					"pixel. Banks, trees and buildings on screen show up in the water (with their on-screen fog while Fog in Water Reflections is on), also when\n"
 					"looking down near the shore, with only a thin fade at the screen edges.\n"
 					"Vanilla: the game's own tracer, exactly as in 52e.");
 			if (s.WaterReflTracer == static_cast<uint32_t>(Tracer::SSRT) && !SSRTTracerAvailable()) {
@@ -386,8 +542,8 @@ namespace WaterReflections
 			ImGui::Checkbox("Sky Counts as a Hit", &s.WaterReflSkyHit);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted(
-					"SSRT tracer only. On (default): a reflected ray that reaches the sky on screen takes that sky's colour (already\n"
-					"fogged) instead of the cubemap's. Off: such rays fall back to the cubemap, as all sky reflections did before.");
+					"SSRT tracer only. On (default): a reflected ray that reaches the sky on screen takes that sky's colour (with its\n"
+					"fog while Fog in Water Reflections is on) instead of the cubemap's. Off: such rays fall back to the cubemap.");
 			ImGui::EndDisabled();
 
 			static constexpr const char* kFades[] = { "Vanilla 45 deg", "Upstream", "Fresnel Only" };

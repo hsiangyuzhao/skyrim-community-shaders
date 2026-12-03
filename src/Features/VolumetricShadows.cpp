@@ -12,7 +12,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ParticleShadows,
 	ForwardSoftShadows,
 	MergeGodRayMaps,
-	StableSunShadowFilter,  // (52e)
+	SmoothSunShadowFilter,  // (52g; 52e: StableSunShadowFilter)
 	ShadowMapCutoutsNoMipBias)
 
 bool VolumetricShadows::HasShaderDefine(RE::BSShader::Type shaderType)
@@ -297,13 +297,13 @@ void VolumetricShadows::DrawSettings()
 	// Both are runtime bits of SharedData::Batch39Flags read by Utility.hlsl: a flip shows on the next frame, nothing recompiles.
 	ImGui::SeparatorText("Sun Shadow Map");
 
-	ImGui::Checkbox("Stable Sun Shadow Filter", &settings.StableSunShadowFilter);
+	ImGui::Checkbox("Smooth Sun Shadow Filter", &settings.SmoothSunShadowFilter);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"On (default): the soft edge of the normal sun shadows is made with a sample pattern that is fixed to the surface (one pattern\n"
-			"per shadow-map texel) instead of a new random pattern every frame. Against shimmering / flicker in tree canopies and ground\n"
-			"plants in sunlight, where the upscaler (DLSS) cannot average a pattern that changes every frame on thin, swaying leaves.\n"
-			"Same softness; at most a fine still grain on shadow edges. Off: the previous per-frame pattern.");
+			"On (default): the soft edge of the normal sun shadows is a smooth, fixed blur of the shadow map (the same width as before)\n"
+			"instead of 16 samples in a random pattern that changes every frame. No noise for the upscaler (DLSS) to average, so less\n"
+			"shimmer in tree canopies and ground plants, smooth shadow edges, and no blotches on skin (52e's version gave every shadow\n"
+			"texel its own pattern). Off: the previous per-frame random pattern.");
 
 	ImGui::Checkbox("Shadow Map Cut-outs Without Upscaler Mip Bias", &settings.ShadowMapCutoutsNoMipBias);
 	if (auto _tt = Util::HoverTooltipWrapper())

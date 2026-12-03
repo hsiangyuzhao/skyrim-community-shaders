@@ -5,6 +5,17 @@
 
 /// (52d) Physical Lighting > Light Meter: the arithmetic of one reading, free of game and D3D types so that an offline harness can
 /// feed it numbers (spec-batch52a.md sections 13, 14). Every buffer value here is S-free (already divided by the frame's scene scale S).
+///
+/// (52g) Spot readings (spec-batch52g.md): the GPU values are means over the N pixels of the spot it used. For pixel i Lighting wrote
+///   lit_i = aD_i x (m x C x Tr x vis_i + lamps_i) + amb_i,   amb_i = aG_i x A_i,
+/// with aD the albedo direct light was multiplied by (the G-buffer albedo aG, or aG / (1 - R) under Vanilla Fresnel), vis the per-pixel
+/// visibility (N.L x shadows), A the ambient irradiance. Over an area the consistent reading is a ratio of sums (= ratio of means):
+///   measured  = pi x [sum(lit - amb) / sum(aD) + sum(amb) / sum(aG)] x R0
+///   sun       = pi x m x C x Tr x [sum(aD x vis) / sum(aD)] x R0      (each pixel weighted by its albedo, as in the measurement)
+///   ambient   = pi x sum(amb) / sum(aG) x R0
+/// so that measured - sun - ambient - lamps = 0 exactly when Lighting did what the model says, whatever the texture, normals and shadows
+/// across the spot (a plain mean of vis would weight a dark crack like a bright plank). The GPU gives both albedo weightings
+/// (visibility = aG-weighted, visibilityVf = aVf-weighted; nl likewise); Compute picks the one the surface model divides by.
 namespace PhysicalLightingMeterMath
 {
 	constexpr float kPi = 3.14159265f;
@@ -34,8 +45,10 @@ namespace PhysicalLightingMeterMath
 		float litPostY = 0.f;         // the final picture after the composite (Rec. 709 luminance: what the eye sees, before fog / post)
 		float restAfterAoY = 0.f;     // (52e) (litPre - Masks.z) x the composite's direct keep (sqrt(MultiBounceAO) or 1)
 		float ambientAfterAoY = 0.f;  // (52e) Masks.z x MultiBounceAO
-		float nl = 0.f;               // mean N.L (sun), no shadows
-		float visibility = 0.f;       // mean of N.L x shadow mask x contact x cloud x terrain x weather fog, per pixel
+		float nl = 0.f;               // N.L (sun), no shadows; (52g) sum(aG x N.L) / sum(aG) over the spot
+		float visibility = 0.f;       // N.L x shadow mask x contact x cloud x terrain x weather fog per pixel; (52g) sum(aG x vis) / sum(aG)
+		float nlVf = 0.f;             // (52g) sum(aVf x N.L) / sum(aVf) (Vanilla Fresnel albedo weighting)
+		float visibilityVf = 0.f;     // (52g) sum(aVf x vis) / sum(aVf)
 		// CPU (unscaled engine values, as Lighting converts them)
 		float sunLum = 0.f;    // luminance of the directional light colour after Linear Lighting's conversion, before the atmosphere
 		float sunTrLum = 0.f;  // the same colour x the atmosphere's transmittance toward the light (Physical Sky), luminance
@@ -105,8 +118,11 @@ namespace PhysicalLightingMeterMath
 		const float m = MaterialMult(a_surface, a_in);
 		o.materialMult = m;
 		o.eMeasured = Measured(a_in, a_surface, a_r0);
-		o.eTop = kPi * m * a_in.sunLum * a_in.nl * a_r0;
-		o.eDirectional = kPi * m * a_in.sunTrLum * a_in.visibility * a_r0;
+		// (52g) The visibility / N.L weighted by the albedo the direct part is divided by.
+		const float nl = o.vfApplied ? a_in.nlVf : a_in.nl;
+		const float visibility = o.vfApplied ? a_in.visibilityVf : a_in.visibility;
+		o.eTop = kPi * m * a_in.sunLum * nl * a_r0;
+		o.eDirectional = kPi * m * a_in.sunTrLum * visibility * a_r0;
 		o.transmittance = a_in.sunLum > 0.f ? a_in.sunTrLum / a_in.sunLum : 1.f;
 		o.eAmbient = kPi * std::max(a_in.ambientY, 0.f) / aG * a_r0;
 		o.eDalc = kPi * a_in.dalcLum * a_r0;
@@ -119,7 +135,8 @@ namespace PhysicalLightingMeterMath
 			const Surface other = a_surface == Surface::Vanilla ? Surface::TruePBR : Surface::Vanilla;
 			const float m2 = MaterialMult(other, a_in);
 			const float measured2 = Measured(a_in, other, a_r0);
-			const float split2 = kPi * m2 * (a_in.sunTrLum * a_in.visibility + a_in.lampSum) * a_r0 + o.eAmbient;
+			const float visibility2 = VanillaFresnelApplies(other, a_in) ? a_in.visibilityVf : a_in.visibility;  // (52g)
+			const float split2 = kPi * m2 * (a_in.sunTrLum * visibility2 + a_in.lampSum) * a_r0 + o.eAmbient;
 			o.residualPctOther = measured2 > 0.f ? 100.f * (measured2 - split2) / measured2 : 0.f;
 		}
 		o.eAfterAo = kPi * (std::max(a_in.restAfterAoY, 0.f) / aD + std::max(a_in.ambientAfterAoY, 0.f) / aG) * a_r0;

@@ -13,6 +13,7 @@
 #include "Features/PostProcessing/HistogramAutoExposure.h"
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/SubsurfaceScattering.h"
 #include "Features/SkySync.h"
 #include "Features/TerrainShadows.h"
 #include "Features/VanillaFresnel.h"
@@ -22,6 +23,7 @@
 #include "Util.h"
 #include "Utils/Batch37b.h"
 #include "Utils/FrameTrace.h"
+#include "BuildLabel.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PhysicalLighting::Settings,
@@ -42,14 +44,21 @@ namespace
 	float Lum(float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; }
 	float Lum(const float3& c) { return Lum(c.x, c.y, c.z); }
 
-	/// (52d) MeterCS b0.
+	/// (52d) MeterCS b0. (52g) + the spot.
 	struct MeterCBData
 	{
 		uint32_t mode = 0;   // 0 = pre (before the composite), 1 = post
-		uint32_t flags = 0;  // bit 0: AO texture bound; bit 1: the composite darkens direct light by sqrt(AO)
-		uint32_t pad[2] = {};
+		uint32_t flags = 0;  // bit 0: AO texture bound; bit 1: the composite darkens direct light by sqrt(AO); bit 2: t8 bound;
+		                     // (52g) bit 3: t9 water mask bound; bit 4: Masks.xy mark skin; bit 5: direct part / Vanilla Fresnel albedo;
+		                     // bit 6: waterHeight valid
+		float spotRadius = 0.f;      // render pixels
+		uint32_t sampleStep = 1;     // pixels between grid points
+		float depthTolerance = 0.f;  // relative to the median view depth
+		float waterHeight = 0.f;     // absolute world z
+		float sunScale = 0.f;        // x S
+		float lampScale = 0.f;       // x S
 	};
-	static_assert(sizeof(MeterCBData) == 16);
+	static_assert(sizeof(MeterCBData) == 32);
 
 	/// (52e) Every compute-stage binding the meter's passes touch, saved on construction and put back on destruction. The meter runs
 	/// between passes of Deferred::DeferredPasses that rely on bindings made once earlier in it: the deferred composite reads the
@@ -58,7 +67,7 @@ namespace
 	class MeterCsBindings
 	{
 	public:
-		static constexpr UINT kSrvLow = 9;  // t0..t8
+		static constexpr UINT kSrvLow = 10;  // t0..t9 ((52g) t9: the water mask)
 		static constexpr UINT kSrvHigh[3] = { 25, 45, 60 };
 
 		explicit MeterCsBindings(ID3D11DeviceContext* a_context) :
@@ -737,6 +746,43 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 		cb.flags |= 2u;  // DeferredCompositeCS: SSGI && !SSGI_AO_SPARES_DIRECT -> the rest of MAIN x sqrt(MultiBounceAO)
 	if (a_reflectance)
 		cb.flags |= 4u;  // (52e) t8 = the reflectance target (Vanilla Fresnel's 1 - R on the G-buffer albedo)
+	// (52g) The spot: a disk of meterSpotPercent of the render width, read on a grid of at most 129 x 129 points.
+	auto renderer = globals::game::renderer;
+	ID3D11ShaderResourceView* waterMask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kNORMAL_TAAMASK_SSRMASK_DOWNSAMPLED].SRV;
+	if (waterMask)
+		cb.flags |= 8u;  // last frame's water SSR normal / mask target: z > 0 on water (ISReflectionsRayTracing's own test)
+	if (globals::features::subsurfaceScattering.loaded)
+		cb.flags |= 16u;  // Lighting writes Masks.xy for skin only with Subsurface Scattering
+	if (globals::features::vanillaFresnel.loaded && globals::features::vanillaFresnel.settings.Enable && meterSurface == 0)
+		cb.flags |= 32u;
+	{
+		const float renderWidth = static_cast<float>(Util::ConvertToDynamic(globals::state->screenSize).x);
+		cb.spotRadius = std::max(0.5f * std::clamp(meterSpotPercent, 1.0f, 15.0f) * 0.01f * renderWidth, 1.0f);
+		cb.sampleStep = static_cast<uint32_t>(std::max(1.0f, std::ceil(cb.spotRadius / 64.0f)));
+		cb.depthTolerance = kMeterDepthTolerance;
+		cb.sunScale = meterSunScale * frame.S;
+		cb.lampScale = meterLampScale * frame.S;
+		// The cell's water height at the spot (the last reading's point, else the camera): what lies below it is under water.
+		if (!Util::IsInterior()) {
+			RE::NiPoint3 cam{};
+			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->cameraRoot)
+				cam = pc->cameraRoot->world.translate;
+			RE::NiPoint3 at = cam;
+			if (!meterWindow.empty()) {
+				const auto& p = meterWindow.back().position;
+				at = { cam.x + p.x, cam.y + p.y, cam.z + p.z };
+			}
+			if (auto* tes = RE::TES::GetSingleton()) {
+				if (auto* cell = tes->GetCell(at)) {
+					const float waterHeight = cell->GetExteriorWaterHeight();
+					if (std::isfinite(waterHeight) && waterHeight > -1e6f && waterHeight < 1e6f) {
+						cb.waterHeight = waterHeight;
+						cb.flags |= 64u;
+					}
+				}
+			}
+		}
+	}
 	meterCB->Update(cb);
 
 	// What deferred Lighting read for its contact (t45), cloud (t25) and terrain (t60) shadows: the pixel-shader bindings of this frame.
@@ -753,8 +799,8 @@ void PhysicalLighting::DispatchMeterPre(ID3D11ShaderResourceView* a_main, ID3D11
 	context->CSSetConstantBuffers(0, 1, &cbBuffer);
 	ID3D11SamplerState* sampler = meterSampler.get();
 	context->CSSetSamplers(0, 1, &sampler);
-	ID3D11ShaderResourceView* srvs[9] = { a_main, a_albedo, a_normalRoughness, a_masks, nullptr, a_depth, a_shadowMask, a_ssgiAo, a_reflectance };
-	context->CSSetShaderResources(0, 9, srvs);
+	ID3D11ShaderResourceView* srvs[10] = { a_main, a_albedo, a_normalRoughness, a_masks, nullptr, a_depth, a_shadowMask, a_ssgiAo, a_reflectance, waterMask };
+	context->CSSetShaderResources(0, 10, srvs);
 	context->CSSetShaderResources(25, 1, &cloud);
 	context->CSSetShaderResources(45, 1, &sss);
 	context->CSSetShaderResources(60, 1, &terrain);
@@ -781,13 +827,18 @@ void PhysicalLighting::DispatchMeterPost(ID3D11ShaderResourceView* a_main, ID3D1
 		const MeterCsBindings saved(context);  // (52e) as the pre pass: nothing the passes after it rely on is changed
 		MeterCBData cb{};
 		cb.mode = 1;
+		// (52g) the same spot as the pre pass (sky left out)
+		const float renderWidth = static_cast<float>(Util::ConvertToDynamic(globals::state->screenSize).x);
+		cb.spotRadius = std::max(0.5f * std::clamp(meterSpotPercent, 1.0f, 15.0f) * 0.01f * renderWidth, 1.0f);
+		cb.sampleStep = static_cast<uint32_t>(std::max(1.0f, std::ceil(cb.spotRadius / 64.0f)));
 		meterCB->Update(cb);
 		ID3D11Buffer* perFrame = *globals::game::perFrame;
 		context->CSSetConstantBuffers(12, 1, &perFrame);
 		ID3D11Buffer* cbBuffer = meterCB->CB();
 		context->CSSetConstantBuffers(0, 1, &cbBuffer);
-		ID3D11ShaderResourceView* srvs[5] = { a_main, nullptr, nullptr, nullptr, a_specular };
-		context->CSSetShaderResources(0, 5, srvs);
+		ID3D11ShaderResourceView* depth = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].depthSRV;
+		ID3D11ShaderResourceView* srvs[6] = { a_main, nullptr, nullptr, nullptr, a_specular, depth };
+		context->CSSetShaderResources(0, 6, srvs);
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(meterCS.get(), nullptr, 0);
 		context->Dispatch(1, 1, 1);
@@ -821,6 +872,10 @@ void PhysicalLighting::ReadMeterResults()
 		for (int k = 0; k < kRing; ++k)
 			if (meterFrameOf[k] <= meterFrameOf[index])
 				meterPending[k] = false;
+		// (52g) A spot with no usable pixel (all sky / water / skin) gives no sample; the panel says so.
+		meterNoPixels = !(raw[13].x >= 0.5f);
+		if (meterNoPixels)
+			return;
 		MeterSample sample;
 		sample.S = meterSOf[index] > 0.f ? meterSOf[index] : 1.f;
 		sample.P = meterPOf[index];
@@ -863,7 +918,23 @@ bool PhysicalLighting::BuildSample(const float4* a_raw, MeterSample& s) const
 	s.litPost = f3(a_raw[8]) * invS;
 	s.spec = f3(a_raw[9]) * invS;
 	s.centreShadow = std::clamp(a_raw[10].x, 0.f, 1.f);
-	for (const float v : { s.litPre.x, s.ambientY, s.albedo.y, s.position.x, s.visibility, s.litPost.y, s.albedoVf.y })
+	// (52g) The spot: albedo-weighted visibility / N.L (slot 12), counts and the per-pixel ratio (13-15).
+	s.visibility = a_raw[12].x;
+	s.visibilityVf = a_raw[12].y;
+	s.nl = a_raw[12].z;
+	s.nlVf = a_raw[12].w;
+	s.spotUsed = a_raw[13].x;
+	s.spotTotal = a_raw[13].y;
+	{
+		const float mean = a_raw[13].z, meanSq = a_raw[13].w;
+		s.spatialSpread = mean > 1e-6f ? 100.f * std::sqrt(std::max(meanSq - mean * mean, 0.f)) / mean : 0.f;
+	}
+	s.spotSky = a_raw[14].x;
+	s.spotWater = a_raw[14].y;
+	s.spotSkin = a_raw[14].z;
+	s.spotMedianDepth = a_raw[14].w;
+	s.spotRadiusPx = a_raw[15].x;
+	for (const float v : { s.litPre.x, s.ambientY, s.albedo.y, s.position.x, s.visibility, s.visibilityVf, s.litPost.y, s.albedoVf.y, s.spatialSpread })
 		if (!std::isfinite(v))
 			return false;
 
@@ -1019,7 +1090,16 @@ void PhysicalLighting::AddSample(const MeterSample& a_sample)
 		const float dMean = length(meanRel), dNow = length(a_sample.position);
 		if (dMean > 1e-3f && dNow > 1e-3f) {
 			const float cosAngle = (meanRel.x * a_sample.position.x + meanRel.y * a_sample.position.y + meanRel.z * a_sample.position.z) / (dMean * dNow);
-			reset = cosAngle < 0.99985f /* cos 1 degree */ || length(a_sample.position - meanRel) > 0.05f * dMean || std::abs(dNow - dMean) > 0.05f * dMean;
+			// (52g) With a spot the reading barely changes for a small aim movement: the window starts over only once the aim moved by more
+			// than a quarter of the spot's diameter (at least 1 degree), or the distance by more than 5 % (10 % with a large spot).
+			float fovDeg = 75.f;
+			if (auto* pc = RE::PlayerCamera::GetSingleton(); pc && pc->GetRuntimeData2().worldFOV > 1.f)
+				fovDeg = pc->GetRuntimeData2().worldFOV;
+			const float turnDeg = std::max(1.0f, 0.25f * std::clamp(meterSpotPercent, 1.0f, 15.0f) * 0.01f * fovDeg);
+			const float cosTurn = std::cos(turnDeg * 0.0174533f);
+			const float move = turnDeg > 1.5f ? 0.10f : 0.05f;
+			reset = cosAngle < cosTurn || length(a_sample.position - meanRel) > std::max(move, std::tan(turnDeg * 0.0174533f)) * dMean ||
+			        std::abs(dNow - dMean) > move * dMean;
 		}
 	}
 	if (reset) {
@@ -1051,6 +1131,8 @@ void PhysicalLighting::ComputeWindowReading()
 		in.ambientAfterAoY = s.ambientAfterAoY;
 		in.nl = s.nl;
 		in.visibility = s.visibility;
+		in.nlVf = s.nlVf;  // (52g)
+		in.visibilityVf = s.visibilityVf;
 		in.sunLum = s.sunLum;
 		in.sunTrLum = s.sunTrLum;
 		in.lampSum = s.lampSum;
@@ -1066,6 +1148,8 @@ void PhysicalLighting::ComputeWindowReading()
 	mean.S = mean.P = 0.f;
 	mean.depth = mean.shadowMask = mean.contact = mean.cloud = mean.terrain = mean.fog = 0.f;
 	mean.ao = mean.directKeep = mean.ambientKeep = mean.centreShadow = mean.vdm = 0.f;
+	mean.nlVf = mean.visibilityVf = mean.spotUsed = mean.spotTotal = mean.spotSky = mean.spotWater = mean.spotSkin = 0.f;  // (52g)
+	mean.spotMedianDepth = mean.spotRadiusPx = mean.spatialSpread = 0.f;
 	int lampCount = 0;
 	bool wetPossible = false;
 	for (const auto& s : meterWindow) {
@@ -1083,7 +1167,10 @@ void PhysicalLighting::ComputeWindowReading()
 				 { &mean.fog, s.fog }, { &mean.visibility, s.visibility }, { &mean.ao, s.ao }, { &mean.directKeep, s.directKeep },
 				 { &mean.ambientKeep, s.ambientKeep }, { &mean.centreShadow, s.centreShadow }, { &mean.sunLum, s.sunLum },
 				 { &mean.sunTrLum, s.sunTrLum }, { &mean.lampSum, s.lampSum }, { &mean.dalcLum, s.dalcLum }, { &mean.vdm, s.vdm },
-				 { &mean.S, s.S }, { &mean.P, s.P } };
+					 { &mean.S, s.S }, { &mean.P, s.P }, { &mean.nlVf, s.nlVf }, { &mean.visibilityVf, s.visibilityVf },
+					 { &mean.spotUsed, s.spotUsed }, { &mean.spotTotal, s.spotTotal }, { &mean.spotSky, s.spotSky }, { &mean.spotWater, s.spotWater },
+					 { &mean.spotSkin, s.spotSkin }, { &mean.spotMedianDepth, s.spotMedianDepth }, { &mean.spotRadiusPx, s.spotRadiusPx },
+					 { &mean.spatialSpread, s.spatialSpread } };
 		for (const auto& [dst, src] : items)
 			*dst += src;
 		lampCount = std::max(lampCount, s.lampCount);
@@ -1099,7 +1186,8 @@ void PhysicalLighting::ComputeWindowReading()
 		*v = *v * inv;
 	for (float* v : { &mean.ambientY, &mean.restAfterAoY, &mean.ambientAfterAoY, &mean.reflectanceY, &mean.depth, &mean.nl, &mean.shadowMask, &mean.contact, &mean.cloud, &mean.terrain, &mean.fog,
 			 &mean.visibility, &mean.ao, &mean.directKeep, &mean.ambientKeep, &mean.centreShadow, &mean.sunLum, &mean.sunTrLum, &mean.lampSum,
-			 &mean.dalcLum, &mean.vdm, &mean.S, &mean.P })
+			 &mean.dalcLum, &mean.vdm, &mean.S, &mean.P, &mean.nlVf, &mean.visibilityVf, &mean.spotUsed, &mean.spotTotal, &mean.spotSky,
+			 &mean.spotWater, &mean.spotSkin, &mean.spotMedianDepth, &mean.spotRadiusPx, &mean.spatialSpread })
 		*v *= inv;
 	const auto& last = meterWindow.back();
 	mean.linearLighting = last.linearLighting;
@@ -1140,13 +1228,27 @@ void PhysicalLighting::ComputeWindowReading()
 	r.lastS = last.S;
 	r.S = mean.S;
 	r.P = mean.P;
-	r.nl = mean.nl;
+	r.nl = o.vfApplied ? mean.nlVf : mean.nl;  // (52g) albedo-weighted over the spot, as the estimate uses it
 	r.shadowMask = mean.shadowMask;
 	r.contact = mean.contact;
 	r.cloud = mean.cloud;
 	r.terrain = mean.terrain;
 	r.fog = mean.fog;
-	r.visibility = mean.visibility;
+	r.visibility = o.vfApplied ? mean.visibilityVf : mean.visibility;
+	// (52g) The spot.
+	r.spotUsed = mean.spotUsed;
+	r.spotTotal = mean.spotTotal;
+	r.spotSky = mean.spotSky;
+	r.spotWater = mean.spotWater;
+	r.spotSkin = mean.spotSkin;
+	r.spotOutliers = std::max(mean.spotTotal - mean.spotUsed - mean.spotSky - mean.spotWater - mean.spotSkin, 0.f);
+	r.spotPercent = meterSpotPercent;
+	r.spotRadiusPx = mean.spotRadiusPx;
+	r.spotMedianDepth = mean.spotMedianDepth;
+	r.spatialSpread = mean.spatialSpread;
+	// The model per unit for the next frames' per-pixel ratio (S-free): direct light per unit visibility and the lamps.
+	meterSunScale = o.materialMult * mean.sunTrLum;
+	meterLampScale = o.materialMult * mean.lampSum;
 	r.aoVisibility = mean.ao;
 	r.aoDirectKeep = mean.directKeep;
 	r.aoAmbientKeep = mean.ambientKeep;
@@ -1278,6 +1380,10 @@ nlohmann::json PhysicalLighting::ReadingJson(const Reading& r)
 					 { "albedo_vanilla_fresnel_removed", v3(r.rawAlbedoVf) }, { "reflectance_y", r.rawReflectanceY },
 					 { "normal_ws", v3(r.normalWS) }, { "masks_ambient_y", r.rawMasksAmbientY }, { "shadow", r.rawShadow }, { "depth", r.depth },
 					 { "distance_units", r.distance }, { "s_removed", true } } },
+		{ "spot", { { "diameter_pct_of_render_width", r.spotPercent }, { "radius_px", r.spotRadiusPx }, { "pixels_used", r.spotUsed },
+					  { "pixels_total", r.spotTotal }, { "left_out_sky", r.spotSky }, { "left_out_water", r.spotWater }, { "left_out_skin", r.spotSkin },
+					  { "left_out_depth", r.spotOutliers }, { "median_view_depth_units", r.spotMedianDepth }, { "spatial_spread_pct", r.spatialSpread },
+					  { "depth_tolerance", kMeterDepthTolerance } } },
 		{ "raw_last_frame", { { "lit_pre_composite", v3(r.lastLitPre) }, { "lit", v3(r.lastLitPost) }, { "albedo", v3(r.lastAlbedo) },
 								{ "specular", v3(r.lastSpecular) }, { "masks_ambient_y", r.lastMasksAmbientY }, { "centre_shadow", r.lastCentreShadow },
 								{ "S", r.lastS } } },
@@ -1306,6 +1412,45 @@ nlohmann::json PhysicalLighting::MeterJson() const
 		reg[ClassName(static_cast<Class>(i))] = { { "factor", registry[i].lastFactor }, { "applied_recently", registry[i].lastFrame != UINT32_MAX && registry[i].lastFrame + 2 >= frame.frame } };
 	j["registry"] = std::move(reg);
 	return j;
+}
+
+void PhysicalLighting::SaveReadingsJson()
+{
+	// (52g) The meter's own file (the same block the F12 frame save writes as "physical_lighting"), next to the F12 saves.
+	try {
+		auto dir = logger::log_directory();
+		if (!dir) {
+			meterSavedFile = "failed: SKSE log folder not found";
+			return;
+		}
+		std::filesystem::path path = *dir / "CommunityShaders" / "Perf";
+		std::filesystem::create_directories(path);
+		const auto now = std::chrono::system_clock::now();
+		const std::time_t t = std::chrono::system_clock::to_time_t(now);
+		std::tm local{};
+		localtime_s(&local, &t);
+		char stamp[32];
+		std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+		const std::string name = std::format("meter-{}-{:03}.json", stamp, ms);
+		path /= name;
+		nlohmann::json j;
+		j["build"] = BuildLabel::kBuild;
+		j["saved"] = std::format("{}-{:03}", stamp, ms);
+		j["physical_lighting"] = MeterJson();
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		if (!out) {
+			meterSavedFile = "failed: cannot write " + name;
+			return;
+		}
+		out << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+		out.close();
+		meterSavedFile = name;
+		logger::info("[Physical Lighting] Light meter readings saved: {}", path.string());
+	} catch (const std::exception& e) {
+		meterSavedFile = std::string("failed: ") + e.what();
+		logger::error("[Physical Lighting] Saving the light meter readings failed: {}", e.what());
+	}
 }
 
 std::string PhysicalLighting::DescribeForTrace() const
@@ -1406,19 +1551,41 @@ void PhysicalLighting::DrawSettings()
 								"still settling (the aim just moved), the capture waits until it is full.",
 						kMeterWindowSeconds);
 				ImGui::SameLine();
-				ImGui::Text("%d captured (written into every F12 save)%s", static_cast<int>(captured.size()), capturePending ? "; waiting for the window to fill" : "");
+				ImGui::Text("%d captured%s", static_cast<int>(captured.size()), capturePending ? "; waiting for the window to fill" : "");
 				if (ImGui::Button("Clear Captured")) {
 					captured.clear();
 					capturePending = false;
 				}
+				// (52g) The readings into their own file (the F12 frame save writes them too: F12 = Performance Overlay "freeze + save";
+				// the Screenshot key, F8 by default, saves only a picture).
+				ImGui::SameLine();
+				if (ImGui::Button("Save Readings (JSON)"))
+					SaveReadingsJson();
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("Writes the current reading and every captured one into\n"
+								"Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Perf\\meter-<date>-<time>.json.\n"
+								"The Performance Overlay's freeze + save key (F12 by default) also writes them, inside perf-<date>-<time>.json;\n"
+								"the Screenshot key (F8 by default) saves only a picture (cs-<date>-<time>.png).");
+				if (!meterSavedFile.empty()) {
+					ImGui::SameLine();
+					ImGui::TextDisabled("saved %s", meterSavedFile.c_str());
+				}
+				// (52g) The spot.
+				ImGui::SetNextItemWidth(220.f);
+				ImGui::SliderFloat("Spot Size", &meterSpotPercent, 1.0f, 15.0f, "%.0f %% of the width");
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("Diameter of the metered spot (the circle at the screen centre), in %% of the render width. Every pixel in it counts,\n"
+								"except sky, water, skin and pixels much nearer or farther than the spot's middle depth (the edge of another object).\n"
+								"Larger = steadier when the aim moves; smaller = one object only. Not saved.");
 				// (52d) The surface model of the direct / lamp estimate.
 				ImGui::SetNextItemWidth(220.f);
 				const char* surfaces[] = { "Vanilla material", "True PBR material" };
 				ImGui::Combo("Surface Model", &meterSurface, surfaces, 2);
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("How the estimate expects the surface under the crosshair to turn light into brightness. Vanilla textures: light x the\n"
-								"vanilla diffuse multiplier of Linear Lighting; True PBR textures (PBR terrain such as Vanaheimr, PBR retextures): light / pi.\n"
-								"The meter panel always shows the residual for the other model too, in grey. Not saved.");
+								"vanilla diffuse multiplier of Linear Lighting; True PBR textures (PBR terrain such as Vanaheimr, PBR retextures, PGPatcher\n"
+								"patched meshes): light / pi. The G-buffer has no per-pixel PBR mark, so this stays a choice; the meter panel shows the\n"
+								"residual for both models and says which one fits. Not saved.");
 				if (ImGui::TreeNode("Reference Values")) {
 					if (ImGui::BeginTable("##refs", 2, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
 						for (const auto& ref : kReferences) {
@@ -1480,11 +1647,15 @@ void PhysicalLighting::DrawOverlay()
 	fg->AddLine({ c.x + 4.f, c.y }, { c.x + 14.f, c.y }, col, 2.f);
 	fg->AddLine({ c.x, c.y - 14.f }, { c.x, c.y - 4.f }, col, 2.f);
 	fg->AddLine({ c.x, c.y + 4.f }, { c.x, c.y + 14.f }, col, 2.f);
+	// (52g) The spot (its diameter in % of the render width, which fills the display width).
+	fg->AddCircle(c, std::max(0.5f * std::clamp(meterSpotPercent, 1.0f, 15.0f) * 0.01f * size.x, 4.f), col, 64, 1.5f);
 
 	const ImVec4 orange(1.f, 0.5f, 0.3f, 1.f);
 	ImGui::SetNextWindowPos({ c.x + 40.f, c.y + 40.f }, ImGuiCond_FirstUseEver);
 	ImGui::SetNextWindowBgAlpha(0.75f);
 	if (ImGui::Begin("Physical Lighting: Light Meter", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing)) {
+		if (meterNoPixels)
+			ImGui::TextColored(orange, "No usable pixel in the spot (sky, water or skin only) - aim at a surface");
 		if (!current.valid) {
 			ImGui::TextUnformatted(frame.menuExcluded ? "Paused in this menu" : "Waiting for a reading...");
 		} else {
@@ -1507,8 +1678,10 @@ void PhysicalLighting::DrawOverlay()
 				ImGui::TextColored(orange, "  residual %.4g lx (%+.0f %% as a %s surface): an unlisted light or shadow here", r.residual, r.residualPct, model);
 			else
 				ImGui::Text("  residual %.4g lx (%+.0f %% as a %s surface)", r.residual, r.residualPct, model);
-			ImGui::SameLine();
-			ImGui::TextDisabled("[as %s: %+.0f %%]", other, r.residualPctOther);
+			// (52g) No per-pixel PBR mark exists: both models, and which one fits better, in full view.
+			ImGui::Text("  as a %s surface: residual %+.0f %%", other, r.residualPctOther);
+			if (std::abs(r.residualPctOther) + 3.f < std::abs(r.residualPct))
+				ImGui::TextColored(orange, "  the %s model fits this spot better - is it a %s surface? (Surface Model in the meter's settings)", other, other);
 			ImGui::TextDisabled("  after the composite's screen AO: %.4g lx (direct x %.2f, ambient x %.2f)", r.eAfterAo, r.aoDirectKeep, r.aoAmbientKeep);
 			// (52e) The albedo the reading divides by: Vanilla Fresnel took (1 - R) out of the G-buffer albedo, not out of what lit the surface.
 			if (r.vfApplied) {
@@ -1521,8 +1694,14 @@ void PhysicalLighting::DrawOverlay()
 			}
 			if (r.lowAlbedo)
 				ImGui::TextDisabled("  Dark surface (albedo below 0.03) - reading less reliable");
+			// (52g) The spot: what it used, and how evenly lit / well modelled it is (spatial), apart from the 1 s spread (temporal).
+			ImGui::TextDisabled("  spot %.0f %% (%.0f px radius): %.0f of %.0f pixels used (left out: sky %.0f, water %.0f, skin %.0f, depth %.0f), median %.0f units",
+				r.spotPercent, r.spotRadiusPx, r.spotUsed, r.spotTotal, r.spotSky, r.spotWater, r.spotSkin, r.spotOutliers, r.spotMedianDepth);
+			ImGui::TextDisabled("  spread across the spot %.0f %% (per-pixel measured / estimated), over time %.0f %%", r.spatialSpread, r.spreadMeasured);
+			if (r.spatialSpread > kMeterUnevenPct)
+				ImGui::TextDisabled("  Uneven surface in the spot, aim at a flatter area");
 			if (r.spreadMeasured > 15.f)
-				ImGui::TextColored(orange, "Unsteady spot - move the crosshair to a flatter, matte place");
+				ImGui::TextColored(orange, "Unsteady over time - move the crosshair to a flatter, matte place");
 			ImGui::Text("Luminance %.4g cd/m2 +-%.0f%%   EV100 %.2f   emissive estimate %.4g cd/m2", r.luminance, r.spreadLuminance, r.ev100Reflected, r.emissive);
 			ImGui::Text("Eye: adapted %.4g cd/m2, target %.4g cd/m2, %s", r.aeAdapted, r.aeTarget, r.adaptation.c_str());
 			ImGui::Text("P %.3f  S %.3f  distance %.0f units  shadow %.2f", r.P, r.S, r.distance, r.rawShadow);

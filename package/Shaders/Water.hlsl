@@ -776,20 +776,9 @@ uint WaterReflFlags()
 static float3 gWaterReflDebugColor = float3(0.0, 0.0, 0.8);
 
 #			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
-/// (52f) Fog in Water Reflections: the cubemap fallback (Dynamic Cubemaps' capture and the engine's reflection cubemap both hold
-/// an unfogged sky: captured before the fog is drawn / drawn by the sky shader, which has no height fog) gets the fog of the
-/// reflected path from this water point out to the far plane, the way ISSAOComposite fogs on-screen sky pixels: the same
-/// height fog / "CS Fog Takes Over" weather layer (ExponentialHeightFog::GetFog), analytically (the volumetric fog's froxels
-/// cover camera rays only; its medium is the same layers). Screen hits of the screen-space reflection already carry the fog
-/// (their colour is the fogged scene), so only the fallback gets it.
-float3 ApplyWaterReflectionFog(PS_INPUT input, float3 a_color, float3 a_R, uint eyeIndex)
-{
-	float3 fogColor = Color::Fog(input.FogParam.xyz) * asfloat(SharedData::postProcessingSettings.pad0.x);  // (52a) x the fog class factor
-	const float3 originWS = FrameBuffer::CameraPosAdjust[eyeIndex].xyz + input.WPosition.xyz;  // the water point (absolute)
-	float weatherFogAmount;
-	const float4 fog = ExponentialHeightFog::GetFog(a_R * SharedData::CameraData.x, originWS, fogColor, Color::FogAlpha(input.FogParam.w), PosAdjust[eyeIndex].w, false, eyeIndex, input.HPosition.xy, weatherFogAmount);
-	return lerp(a_color, fog.xyz, fog.w);
-}
+/// (52g) Fog in Water Reflections: the cubemap fallback with the fog it has on screen (defined below, after the IBL include it needs).
+/// a_dynamicCubemap / a_engineCubemap: the two cubemaps' colours in direction a_R, mixed by a_engineWeight as before.
+float3 WaterReflectionFogMix(PS_INPUT input, float3 a_dynamicCubemap, float3 a_engineCubemap, float a_engineWeight, float3 a_R, uint eyeIndex);
 #			endif
 
 float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection,
@@ -860,9 +849,22 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 #			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
 			// (52f) Fog in Water Reflections (not indoors: no sky, the room's cubemap is enclosed; only while the height fog runs,
 			// the only case in which the image-space fog also covers the sky).
+			// (52g) Each cubemap fogged as its texels look on screen (WaterReflectionFogMix); recomputes the mix above from the two colours.
 			[branch] if ((WaterReflFlags() & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior &&
 						 !(Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior))
-				reflectionColor = ApplyWaterReflectionFog(input, reflectionColor, R, eyeIndex);
+			{
+#				if defined(DYNAMIC_CUBEMAPS)
+#					if defined(VR)
+				const bool engineCubemapDrawn = !((Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior) || SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly));
+#					else
+				const bool engineCubemapDrawn = !(SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly));
+#					endif
+				const float engineWeight = engineCubemapDrawn ? saturate(length(input.WPosition.xyz) / 1024.0) : 0.0;
+				reflectionColor = WaterReflectionFogMix(input, dynamicCubemap.xyz, CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz, engineWeight, R, eyeIndex);
+#				else
+				reflectionColor = WaterReflectionFogMix(input, reflectionColor, reflectionColor, 1.0, R, eyeIndex);
+#				endif
+			}
 #			endif
 		} else {
 #			if !defined(LOD) && NUM_SPECULAR_LIGHTS == 0
@@ -1065,6 +1067,51 @@ float3 GetSunColor(float3 normal, float3 viewDirection)
 
 #		if defined(IBL)
 #			include "IBL/IBL.hlsli"
+#		endif
+
+#		if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER) && (defined(SIMPLE) || defined(LOD) || defined(SPECULAR))
+#			include "Common/WaterReflectionFog.hlsli"
+/// (52g) Fog in Water Reflections (declared above GetWaterSpecularColor). Dynamic Cubemaps' "with sky" capture is the whole scene seen
+/// from the camera, captured before the fog: per texel its stored position says what it shows. Sky (or never captured: the capture
+/// shows the engine cubemap's sky / distant land there) gets the on-screen sky's fog in direction R; an object gets the fog it has on
+/// screen at its distance (WaterReflectionFog::GeometryQuery), so near banks and trees are no longer fogged as if at the horizon. The
+/// engine cubemap (distant LOD land, fogged when the engine drew it, and sky; no positions) gets the sky's fog where the capture shows
+/// sky, nothing elsewhere ("fog as sky everywhere" while "Engine Cubemap: Fog Only Its Sky" is off).
+float3 WaterReflectionFogMix(PS_INPUT input, float3 a_dynamicCubemap, float3 a_engineCubemap, float a_engineWeight, float3 a_R, uint eyeIndex)
+{
+	// The game's fog for when ISSAOComposite's constants are not there yet (first frames): the water's own, as 52f.
+	float3 fallbackColor = Color::Fog(input.FogParam.xyz) * asfloat(SharedData::postProcessingSettings.pad0.x);  // (52a) x the fog class factor
+#			if defined(IBL)
+	if (SharedData::iblSettings.EnableDiffuseIBL && !SharedData::InInterior)
+		fallbackColor = ImageBasedLighting::GetFogIBLColor(fallbackColor);
+#			endif
+	const float fallbackAmount = Color::FogAlpha(input.FogParam.w);
+	const float fallbackFade = PosAdjust[eyeIndex].w;
+
+	float distance;
+	const bool geometry = WaterReflectionFog::CapturedGeometry(a_R, CubeMapSampler, distance);
+	// The capture's texel (sky or geometry) and, only when "Engine Cubemap: Fog Only Its Sky" is off over a geometry texel, the sky for the
+	// engine cubemap: one fog evaluation in a loop (the fog chain once in the shader: compile time).
+	const bool engineNeedsSky = geometry && !(WaterReflectionFog::Flags() & WaterReflectionFog::kFlagEngineSkyOnly) && a_engineWeight > 0.0;
+	float4 captureFog = 0.0;
+	float4 engineFog = 0.0;
+	[loop] for (uint fogPass = 0; fogPass < (engineNeedsSky ? 2u : 1u); ++fogPass)
+	{
+		WaterReflectionFog::Query query = WaterReflectionFog::SkyQuery(a_R, eyeIndex);
+		[flatten] if (fogPass == 0 && geometry)
+			query = WaterReflectionFog::GeometryQuery(a_R, distance, eyeIndex);
+		const float4 fog = WaterReflectionFog::Evaluate(query, eyeIndex, input.HPosition.xy, fallbackColor, fallbackAmount, fallbackFade);
+		if (fogPass == 0)
+			captureFog = fog;
+		else
+			engineFog = fog;
+	}
+	if (!geometry)
+		engineFog = captureFog;  // sky: the same fog for both cubemaps
+	const float3 dynamicCubemap = lerp(a_dynamicCubemap, captureFog.rgb, captureFog.a);
+	const float3 engineCubemap = lerp(a_engineCubemap, engineFog.rgb, engineFog.a);
+	return lerp(dynamicCubemap, engineCubemap, a_engineWeight);
+}
 #		endif
 
 #		if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)

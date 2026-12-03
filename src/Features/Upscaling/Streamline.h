@@ -136,6 +136,11 @@ public:
 	uint32_t frameTokenIndex = UINT32_MAX;
 	bool frameConstantsValid = false;
 	bool temporalResetRequested = false;
+	std::string temporalResetReason;  ///< (52g) why, for the "[Upscaling] temporal reset: <reason>" log line
+	// (52g) Camera-cut detection in SubmitFrameConstants: the previous submitted camera.
+	bool cutCameraValid = false;
+	float cutCameraPos[3] = { 0.f, 0.f, 0.f };
+	float cutCameraFwd[3] = { 0.f, 0.f, 1.f };
 
 	/**
 	 * @brief Native D3D12 resources consumed by DLSS-G at Present time.
@@ -257,7 +262,8 @@ public:
 	bool BeginFrameToken();
 	void CheckFrameConstants();
 	void CheckFrameConstantsForLatchedFrame();
-	void RequestTemporalReset();
+	/// Resets DLSS SR / RR and DLSS-G history on the next submitted frame constants (sl::Constants::reset). (52g) a_reason is logged.
+	void RequestTemporalReset(std::string_view a_reason = "requested");
 	void SubmitFrameConstants();
 	const sl::FrameToken* GetFrameToken() const { return frameConstantsValid ? frameToken : nullptr; }
 	bool HasLatchedFrameToken() const { return frameConstantsValid && frameToken != nullptr; }

@@ -150,6 +150,13 @@ struct PhysicalLighting : OverlayFeature
 	/// (52d) Surface model for the direct / lamp estimate (debug, not saved): vanilla materials x VDM, True PBR x 1 / pi.
 	int meterSurface = 0;
 	static constexpr float kMeterWindowSeconds = 1.0f;
+	/// (52g) The spot's diameter in % of the render width (debug, not saved; slider 1-15).
+	float meterSpotPercent = 5.0f;
+	static constexpr float kMeterDepthTolerance = 0.25f;  ///< (52g) pixels further than this from the spot's median depth are left out
+	static constexpr float kMeterUnevenPct = 15.0f;       ///< (52g) spatial spread above this: the "uneven surface" note
+	/// (52g) "Save Readings (JSON)": the meter's block (current + captured) into its own file next to the F12 saves.
+	void SaveReadingsJson();
+	std::string meterSavedFile;  ///< last file written by SaveReadingsJson (name only)
 
 	struct Reading
 	{
@@ -186,6 +193,9 @@ struct PhysicalLighting : OverlayFeature
 		float aeAdapted = 0.f, aeTarget = 0.f, aeDivisor = 0.f;  // adaptation buffer (cd/m2 of the eye's levels)
 		std::string adaptation;  // brighter / darker / steady
 		bool directionalIsSun = true;
+		// (52g) the spot: pixels used of all in the disk, the ones left out by kind, size, median distance, spread of the per-pixel ratio
+		float spotUsed = 0.f, spotTotal = 0.f, spotSky = 0.f, spotWater = 0.f, spotSkin = 0.f, spotOutliers = 0.f;
+		float spotPercent = 0.f, spotRadiusPx = 0.f, spotMedianDepth = 0.f, spatialSpread = 0.f;
 		// context
 		std::string location, cell, time;
 		uint32_t weather = 0;
@@ -217,7 +227,7 @@ private:
 		double time = 0.0;  // wall clock, seconds
 		uint32_t frame = 0;
 		float S = 1.f, P = 1.f;
-		float4 raw[12]{};   // as read (x S where the buffer carries S)
+		float4 raw[16]{};   // as read (x S where the buffer carries S)
 		// S-free GPU values
 		float3 litPre{}, albedo{}, litPost{}, spec{}, normal{}, position{};
 		float ambientY = 0.f, restAfterAoY = 0.f, ambientAfterAoY = 0.f, depth = 1.f;
@@ -227,6 +237,10 @@ private:
 		bool wetPossible = false;     // (52e) rain wetness or the hit point within the shore range: R may hold the water film
 		float nl = 0.f, shadowMask = 1.f, contact = 1.f, cloud = 1.f, terrain = 1.f, fog = 1.f, visibility = 0.f;
 		float ao = 1.f, directKeep = 1.f, ambientKeep = 1.f, centreShadow = 1.f;
+		// (52g) the spot (slots 12-15)
+		float nlVf = 0.f, visibilityVf = 0.f;
+		float spotUsed = 0.f, spotTotal = 0.f, spotSky = 0.f, spotWater = 0.f, spotSkin = 0.f, spotMedianDepth = 0.f, spotRadiusPx = 0.f;
+		float spatialSpread = 0.f;  // std / mean of the per-pixel ratio measured / estimated across the spot, %
 		// CPU
 		float sunLum = 0.f, sunTrLum = 0.f, lampSum = 0.f, dalcLum = 0.f, vdm = 1.f;
 		int lampCount = 0;
@@ -281,5 +295,10 @@ private:
 	float meterSOf[kRing] = {};
 	float meterPOf[kRing] = {};
 	int meterRingIndex = 0;
-	static constexpr uint32_t kMeterSlots = 12;
+	static constexpr uint32_t kMeterSlots = 16;  // (52g) 12 -> 16: the spot's albedo-weighted visibility, ratio, counts
+	// (52g) The last reading's model per unit (S-free buffer units): direct light per unit visibility (m x colour x atmosphere) and lamps
+	// (m x lamp sum), for MeterCS's per-pixel ratio (the spot's spatial spread).
+	float meterSunScale = 0.f;
+	float meterLampScale = 0.f;
+	bool meterNoPixels = false;  // the last readback's spot had no usable pixel
 };

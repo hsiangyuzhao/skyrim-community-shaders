@@ -1,3 +1,4 @@
+#include "Common/Color.hlsli"
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
@@ -52,8 +53,9 @@ float2 ConvertRaySamplePrevious(float2 raySample, uint eyeIndex)
 //     64-step linear march below, in the same slot with the same float4(colour, confidence) output; flat water normal, one
 //     deterministic mirror ray per pixel, no denoiser. Origin from the bound (water) depth, march on SSRT's opaque-only Hi-Z
 //     (t99, no water in it), colour from the engine's ColorTex as the vanilla tracer. Vanilla: the code below, unchanged.
-//   Sky Counts as a Hit: a ray that reaches the far plane over on-screen sky returns that (already fogged) sky colour.
+//   Sky Counts as a Hit: a ray that reaches the far plane over on-screen sky returns that sky colour (52g: with its fog while Fog in Water Reflections is on; ColorTex is not fogged yet).
 //   Debug view "Water Reflection Source": the hit colour is replaced by green (screen hit) / cyan (sky hit).
+static const uint kWaterReflFogFlag = (1u << 7);  // (52g) Fog in Water Reflections: hits get ISSAOComposite's fog of their pixel
 static const uint kWaterReflSSRTFlag = (1u << 8);
 static const uint kWaterReflSkyHitFlag = (1u << 9);
 static const uint kWaterReflFadeShift = 10u;  // 2 bits: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only (Water.hlsl)
@@ -62,6 +64,30 @@ static const uint kWaterReflDebugFlag = (1u << 12);
 uint WaterReflFlags()
 {
 	return SharedData::Batch39Flags;
+}
+
+#	if defined(EXP_HEIGHT_FOG)
+// (52g) Fog in Water Reflections. This pass runs before ISSAOComposite (the 52f first-run log: water stencil, this SSR, then the
+// fog, then the water surface), so ColorTex is the unfogged scene: the hit colours (screen and sky hits) get the fog their pixel gets
+// on screen (WaterReflectionFog::FogScreenColor, ISSAOComposite's call with its constants of the previous frame).
+#		define SampColorSampler ColorSampler
+#		include "ExponentialHeightFog/ExponentialHeightFog.hlsli"
+#		if defined(IBL)
+#			include "IBL/IBL.hlsli"
+#		endif
+#		include "Common/WaterReflectionFog.hlsli"
+#	endif
+
+/// (52g) A hit's screen colour as it will look after the fog (Fog in Water Reflections; unchanged while off, indoors, without a sky or
+/// while the height fog is off: then ISSAOComposite does not fog the sky either).
+float3 WaterReflFogHit(float3 a_color, float2 a_uv, float a_depth, uint eyeIndex, uint flags)
+{
+	float3 color = a_color;
+#	if defined(EXP_HEIGHT_FOG)
+	[branch] if ((flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior)
+		color = WaterReflectionFog::FogScreenColor(a_color, a_uv, a_depth, eyeIndex);
+#	endif
+	return color;
 }
 
 #	if !defined(VR)
@@ -94,9 +120,10 @@ static const float3 kWaterReflDebugScreenHit = float3(0.0, 0.8, 0.0);
 static const float3 kWaterReflDebugSkyHit = float3(0.0, 0.8, 0.8);
 
 /// The screen colour at a hit, as the vanilla tracer takes it (+ the engine's alpha history term).
-float3 WaterSSRTScreenColor(float3 a_hit, uint eyeIndex)
+float3 WaterSSRTScreenColor(float3 a_hit, uint eyeIndex, uint flags)
 {
 	float3 color = ColorTex.SampleLevel(ColorSampler, ConvertRaySample(a_hit.xy, eyeIndex), 0).xyz;
+	color = WaterReflFogHit(color, a_hit.xy, a_hit.z, eyeIndex, flags);  // (52g)
 
 	float4 positionWS = float4(float2(a_hit.x, 1.0 - a_hit.y) * 2.0 - 1.0, a_hit.z, 1.0);
 	positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
@@ -140,12 +167,12 @@ float4 WaterSSRTReflection(float2 uv, float depth, float3 reflectionDirection, u
 		float occlusion;
 		confidence = SSRT_ValidateHit(hit, uv, directionWS, screenSize, thickness, eyeIndex, occlusion);
 		[branch] if (confidence > 0.0)
-			result = float4(debugView ? kWaterReflDebugScreenHit : WaterSSRTScreenColor(hit, eyeIndex), confidence);
+			result = float4(debugView ? kWaterReflDebugScreenHit : WaterSSRTScreenColor(hit, eyeIndex, flags), confidence);
 	}
 
 	// Sky Counts as a Hit: the march reached the far plane (a mip-0 "hit" on a far-plane texel, or the far-plane exit) on screen,
 	// over sky: nothing in the depth buffer blocks the ray there, and that pixel shows the sky in (very nearly) this direction,
-	// already fogged by the image-space fog. Not indoors / without a sky, not for rays going down (underwater).
+	// (52g: ColorTex precedes the image-space fog; WaterReflFogHit adds it). Not indoors / without a sky, not for rays going down (underwater).
 	[branch] if (!(confidence > 0.0) && (flags & kWaterReflSkyHitFlag) && !SharedData::InInterior && !SharedData::HideSky && directionWS.z > 0.0 &&
 				 all(hit.xy >= 0.0) && all(hit.xy <= 1.0) && hit.z >= 1.0 - 1e-4)
 	{
@@ -156,7 +183,7 @@ float4 WaterSSRTReflection(float2 uv, float depth, float3 reflectionDirection, u
 			// is a gradient, not a seam.
 			const float2 band = 0.05 * float2(screenSize.y / screenSize.x, 1.0);
 			const float2 border = smoothstep(0.0, band, hit.xy) * (1.0 - smoothstep(1.0 - band, 1.0, hit.xy));
-			const float3 skyColor = debugView ? kWaterReflDebugSkyHit : ColorTex.SampleLevel(ColorSampler, ConvertRaySample(hit.xy, eyeIndex), 0).xyz;
+			const float3 skyColor = debugView ? kWaterReflDebugSkyHit : WaterReflFogHit(ColorTex.SampleLevel(ColorSampler, ConvertRaySample(hit.xy, eyeIndex), 0).xyz, hit.xy, skyDepth, eyeIndex, flags);  // (52g) fogged as on screen
 			result = float4(skyColor, border.x * border.y);
 		}
 	}
@@ -225,6 +252,7 @@ float4 GetReflectionColor(
 
 			if (fadeFactor > 0.0) {
 				float3 color = ColorTex.SampleLevel(ColorSampler, ConvertRaySample(binaryRaySample.xy, eyeIndex), 0).xyz;
+				color = WaterReflFogHit(color, binaryRaySample.xy, iterationDepth, eyeIndex, WaterReflFlags());  // (52g) also for the vanilla tracer
 
 				// Final sample to world-space
 				float4 positionWS = float4(float2(binaryRaySample.x, 1.0 - binaryRaySample.y) * 2.0 - 1.0, iterationDepth, 1.0);
