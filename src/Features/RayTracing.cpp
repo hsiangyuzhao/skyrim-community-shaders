@@ -57,7 +57,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	PointLightsSize,
 	PointLightsInteriors,
 	PointLightsPerPixelInterior,
-	PointLightsWindowBeams,
 	PointLightsPlayer,
 	PointLightsEffects,
 	PointLightsAlphaOutdoors,
@@ -2103,16 +2102,7 @@ void RayTracing::LoadSettings(json& o_json)
 		};
 		settings.CellEventMs = read("CellEventMs", defaults.CellEventMs);
 		settings.PointLightsBeamSoftness = read("PointLightsBeamSoftness", defaults.PointLightsBeamSoftness);  // (46o)
-		// (50a) "Lights Without a Visible Flame": the new key; without it the 46s key, whose Snap (the old default, known to shatter the
-		// shadows on characters) migrates once to Soft.
-		if (o_json.contains("PointLightsFlameless")) {
-			settings.PointLightsMeshless = std::clamp(read("PointLightsFlameless", defaults.PointLightsMeshless), 0, 3);
-		} else if (o_json.contains("PointLightsMeshless")) {
-			const int old = std::clamp(read("PointLightsMeshless", 1), 0, 2);
-			settings.PointLightsMeshless = old == static_cast<int>(RayTracingPointLights::kMeshlessSnap) ? static_cast<int>(RayTracingPointLights::kMeshlessSoft) : old;
-			if (old == static_cast<int>(RayTracingPointLights::kMeshlessSnap))
-				logger::info("[RayTracing] Lights Without a Visible Flame: saved Snap migrated to Soft (50a)");
-		}
+		// (53b) "Lights Without a Visible Flame" fixed at Soft: "PointLightsFlameless" / "PointLightsMeshless" are ignored.
 		// (46t) RTAO ((47n) Fine Detail, Normal-Guided Filter, Single Long Ray, Character Self-Occlusion Fix and Smooth Normals v2
 		// are always on: their keys are ignored and dropped on the next save)
 		settings.AODetailStrength = read("AODetailStrength", defaults.AODetailStrength);
@@ -2134,17 +2124,17 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.AOSpecOcc = read("AOSpecOcc", defaults.AOSpecOcc);  // (49a)
 		settings.AOSpecOccStrength = std::clamp(read("AOSpecOccStrength", defaults.AOSpecOccStrength), 0.0f, 1.0f);
 		settings.ParticlesRTShadows = read("ParticlesRTShadows", defaults.ParticlesRTShadows);  // (49b)
-		settings.ParticlesSmoothSheets = read("ParticlesSmoothSheets", defaults.ParticlesSmoothSheets);  // (50a)
+		// (53b) ParticlesSmoothSheets (50a) fixed on: its key is ignored.
 		// (50b) Point Light Shadows > Denoiser (no key: Penumbra v2), the pages' last choices other than DLSS RR, Blue-Noise Sampling.
-		settings.PointDenoiser = std::clamp(read("PointDenoiser", defaults.PointDenoiser), 0, static_cast<int>(kPointModeCount) - 1);
-		settings.PointDenoiserNonRR = std::clamp(read("PointDenoiserNonRR", defaults.PointDenoiserNonRR), 0, static_cast<int>(kPointRR) - 1);
+		// (53b) The point list offers Penumbra v2 and DLSS RR only: a saved Off or Penumbra loads as Penumbra v2 (Penumbra stays v2's
+		// internal fallback, EffectivePointDenoiser); the last choice other than DLSS RR is then always Penumbra v2.
+		settings.PointDenoiser = std::clamp(read("PointDenoiser", defaults.PointDenoiser), static_cast<int>(kPointV2), static_cast<int>(kPointModeCount) - 1);
+		settings.PointDenoiserNonRR = kPointV2;
 		settings.SunDenoiserNonRR = ValidDenoiser(read("SunDenoiserNonRR", defaults.SunDenoiserNonRR));
 		if (settings.SunDenoiserNonRR == static_cast<int>(DenoiserMode::DLSSRR))
 			settings.SunDenoiserNonRR = static_cast<int>(DenoiserMode::Penumbra);
-		settings.PointBlueNoise = read("PointBlueNoise", defaults.PointBlueNoise);
-		settings.PointV2CleanHistory = read("PointV2CleanHistory", defaults.PointV2CleanHistory);  // (50e)
-		settings.PointV2PreciseMatch = read("PointV2PreciseMatch", defaults.PointV2PreciseMatch);  // (50g)
-		settings.PointV2ShortHistoryFill = read("PointV2ShortHistoryFill", defaults.PointV2ShortHistoryFill);  // (50i)
+		// (53b) PointBlueNoise, PointV2CleanHistory (50e), PointV2PreciseMatch (50g), PointV2ShortHistoryFill (50i, at the user's on) fixed:
+		// their keys are ignored.
 		// (50p) Fixed on / removed: PointV2FilteredClamp, PointBeamNoSoftCut, PointSteadySelection, PointMemorylessChoice, SigmaNearestCharacter,
 		// SigmaThinBackFacing (always on); PointSteadyRange, PointStickySameSurface50n, PointKeepThroughTurns (gone). Their keys are ignored.
 		// (50r) Fixed on: PointRemainderRay, CharactersKeepWhileRebuilding. Their keys are ignored.
@@ -2152,8 +2142,7 @@ void RayTracing::LoadSettings(json& o_json)
 		if (!std::isfinite(settings.PointRemainderMergeDistance))
 			settings.PointRemainderMergeDistance = defaults.PointRemainderMergeDistance;
 		settings.PointRemainderMergeDistance = std::clamp(settings.PointRemainderMergeDistance, 0.0f, RayTracingPointLights::kRemainderMergeMax);
-		settings.PointRRWhiteNoise = read("PointRRWhiteNoise", defaults.PointRRWhiteNoise);  // (50e)
-		settings.LoadFinish = read("LoadFinish", defaults.LoadFinish);  // (49c) (49b Hitch* keys: no longer read)
+		// (53b) PointRRWhiteNoise (50e), LoadFinish (49c) fixed on: their keys are ignored. (49b Hitch* keys: no longer read)
 		settings.PointQuality = read("PointQuality", -1);
 		settings.AOQuality = read("AOQuality", -1);
 		// (47q) The sun's size left the tiers. Saved before 47q (no key): the cone the tier in effect had -- High / Ultra 0.5, Very Low -
@@ -2345,11 +2334,7 @@ void RayTracing::SaveSettings(json& o_json)
 	// (46n) Outside the macro (it takes at most 64 members).
 	o_json["CellEventMs"] = settings.CellEventMs;
 	o_json["PointLightsBeamSoftness"] = settings.PointLightsBeamSoftness;  // (46o)
-	o_json["PointLightsFlameless"] = settings.PointLightsMeshless;  // (50a)
-	// (50a) The 46s key for a package before 50a (Soft has no value there: Snap, its old default).
-	o_json["PointLightsMeshless"] = settings.PointLightsMeshless == static_cast<int>(RayTracingPointLights::kMeshlessSoft) ?
-	                                    static_cast<int>(RayTracingPointLights::kMeshlessSnap) :
-	                                    std::clamp(settings.PointLightsMeshless, 0, 2);
+	// (53b) PointLightsFlameless / PointLightsMeshless: fixed at Soft, not written.
 	o_json["AODetailStrength"] = settings.AODetailStrength;  // (46t)
 	o_json["AODetailLength"] = settings.AODetailLength;
 	o_json["AODetailRays"] = settings.AODetailRays;
@@ -2397,18 +2382,12 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["AOSpecOcc"] = settings.AOSpecOcc;  // (49a)
 	o_json["AOSpecOccStrength"] = settings.AOSpecOccStrength;
 	o_json["ParticlesRTShadows"] = settings.ParticlesRTShadows;  // (49b)
-	o_json["ParticlesSmoothSheets"] = settings.ParticlesSmoothSheets;  // (50a)
 	o_json["PointDenoiser"] = settings.PointDenoiser;  // (50b)
 	o_json["PointDenoiserNonRR"] = settings.PointDenoiserNonRR;
 	o_json["SunDenoiserNonRR"] = settings.SunDenoiserNonRR;
-	o_json["PointBlueNoise"] = settings.PointBlueNoise;
-	o_json["PointV2CleanHistory"] = settings.PointV2CleanHistory;  // (50e)
-	o_json["PointV2PreciseMatch"] = settings.PointV2PreciseMatch;  // (50g)
-	o_json["PointV2ShortHistoryFill"] = settings.PointV2ShortHistoryFill;  // (50i)
 	o_json["PointRemainderMergeDistance"] = settings.PointRemainderMergeDistance;  // (50o)
-	// (50r) PointRemainderRay, CharactersKeepWhileRebuilding: fixed on, not written.
-	o_json["PointRRWhiteNoise"] = settings.PointRRWhiteNoise;  // (50e)
-	o_json["LoadFinish"] = settings.LoadFinish;  // (49c)
+	// (50r) PointRemainderRay, CharactersKeepWhileRebuilding: fixed on, not written. (53b) Likewise ParticlesSmoothSheets, PointBlueNoise,
+	// PointV2CleanHistory, PointV2PreciseMatch, PointV2ShortHistoryFill, PointRRWhiteNoise, LoadFinish, PointLightsWindowBeams.
 }
 
 void RayTracing::RestoreDefaultSettings()
@@ -10310,19 +10289,7 @@ void RayTracing::DrawFogParticlesPage()
 	globals::features::exponentialHeightFog.DrawRayTracedFogSettings();
 	ImGui::SeparatorText("Particles");
 	DrawParticlesSection();
-	// (50b) Smooth Shadows on Smoke and Water Sheets moved here (Diagnostics, collapsed), to be retired after a long quiet period.
-	if (ImGui::TreeNodeEx("Diagnostics")) {
-		ImGui::BeginDisabled(!settings.ParticlesRTShadows);
-		ImGui::Checkbox("Smooth Shadows on Smoke and Water Sheets", &settings.ParticlesSmoothSheets);
-		ImGui::EndDisabled();
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On (default): the lamp and torch shadows on smoke, mist and waterfall sheets are blended smoothly between the fog's");
-			ImGui::Text("  shadow samples and the shadow on the wall or ground right behind the sheet, by their real distances. No more lit / dark");
-			ImGui::Text("  squares (16 pixels at the default fog grid) on sheets that lie on a wall; the edges line up with the shadows on the wall.");
-			ImGui::Text("Off: as 49m (the nearest fog sample: the squares). Only with Particles Use RT Shadows on.");
-		}
-		ImGui::TreePop();
-	}
+	// (53b) Smooth Shadows on Smoke and Water Sheets (50a; this page's Diagnostics since 50b) retired: always on; the node is gone.
 	ImGui::PopID();
 }
 
@@ -10338,28 +10305,11 @@ void RayTracing::DrawParticlesSection()
 		ImGui::Text("Needs Exponential Height Fog's Volumetric Fog (its near grid holds the data; indoors also Skip Volumetric Fog Indoors off).");
 		ImGui::Text("Flames, magic and glowing effects are not lit and do not change. Off: as before.");
 	}
-	// (50a) Smooth Shadows on Smoke and Water Sheets: (50b) in this page's Diagnostics.
+	// (50a) Smooth Shadows on Smoke and Water Sheets: (53b) always on (switch removed).
 	if (settings.ParticlesRTShadows && settings.Enabled) {
 		auto& fog = globals::features::exponentialHeightFog;
 		if (!fog.loaded || !fog.VolumetricFogActive())
 			ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Volumetric Fog is not built here: particles keep their old lighting.");
-	}
-}
-
-void RayTracing::DrawLoadingScreens()
-{
-	// (49c) "Loading Screens" (replaces 49b's Hitch Fixes). (50b) Only the master is left, in the main page's Diagnostics as a kill switch;
-	// its three parts (Prepare When Arriving, Use the Loading Screen's Thread for GPU Copies, Reserve Shaders and Memory Up Front) are
-	// retired and always on with it. Master off = 48o / 49a.
-	ImGui::Checkbox("Finish Loading Work Behind the Loading Screen", &settings.LoadFinish);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("On (default): after fast travel or a door, Ray Tracing's preparation of the new place is done while the game's own loading");
-		ImGui::Text("  screen is still showing, instead of in the first seconds you can see. The loading screen may stay up about 0.5 - 1.5 s longer;");
-		ImGui::Text("  at most 3 s. Ray Tracing takes over from the shadow map once the place is complete (objects, trees and cut-outs included).");
-		ImGui::Text("  Includes: preparing when you arrive, GPU copies on the loading screen's thread (grass uploads too), shaders and memory");
-		ImGui::Text("  reserved up front (+16 MB point-light textures, the cut-out record buffers at full size).");
-		ImGui::Text("Save loads have no point to prepare at behind the loading screen: they work as before (the log says so).");
-		ImGui::Text("Off (emergency switch only, e.g. a loading screen that hangs): all of it off (48o / 49a).");
 	}
 }
 
@@ -11185,20 +11135,19 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::BeginDisabled(!settings.PointLights);
 		{
-			// (50b) Denoiser: Off / Penumbra / Penumbra v2 / DLSS RR (stored as PointDenoiserMode 0 - 3). DLSS RR is one choice with the sun's.
-			const char* kPointDenoisers[kPointModeCount] = { "Off", "Penumbra", "Penumbra v2", "DLSS RR" };
-			int pick = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
-			if (ImGui::Combo("Denoiser##Point", &pick, kPointDenoisers, kPointModeCount)) {
-				settings.PointDenoiser = std::clamp(pick, 0, kPointModeCount - 1);
+			// (50b) Denoiser, stored as PointDenoiserMode 0 - 3. DLSS RR is one choice with the sun's. (53b) The list offers Penumbra v2 and
+			// DLSS RR only (Off and Penumbra removed: a saved one loads as Penumbra v2; Penumbra stays v2's internal fallback).
+			const char* kPointDenoisers[2] = { "Penumbra v2", "DLSS RR" };
+			int pick = settings.PointDenoiser == kPointRR ? 1 : 0;
+			if (ImGui::Combo("Denoiser##Point", &pick, kPointDenoisers, IM_ARRAYSIZE(kPointDenoisers))) {
+				settings.PointDenoiser = pick == 1 ? kPointRR : kPointV2;
 				OnDenoiserPicked(true);
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How the grainy point-light shadows (one ray per light and pixel) are cleaned up.");
-				ImGui::Text("  Off: only a 3x3 blur, no history (grainy; a reference).");
-				ImGui::Text("  Penumbra: the denoiser of 50a (blurs each soft edge as wide as it is, blends the last frames).");
 				ImGui::Text("  Penumbra v2 (default): knows how many frames each pixel has gathered. Where a shadow just appeared or changed it blurs");
 				ImGui::Text("    wider (never wider than the real soft edge: contact shadows stay sharp) and catches up within a few frames, so no");
-				ImGui::Text("    black / white specks; a still picture looks as with Penumbra.");
+				ImGui::Text("    black / white specks.");
 				ImGui::Text("  DLSS RR: nothing of ours; DLSS Ray Reconstruction cleans the raw rays. One choice for the sun and the point lights:");
 				ImGui::Text("    picking it here sets the sun's denoiser to DLSS RR too and switches Ray Reconstruction on in Upscaling; picking");
 				ImGui::Text("    anything else on either page returns the other page to its last choice. While Ray Reconstruction is on in");
@@ -11216,69 +11165,20 @@ void RayTracing::DrawPointLightPage()
 				ImGui::PopStyleColor();
 			}
 			if (pointV2Failed)
-				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "Penumbra v2 / Off / DLSS RR could not start this session (see the log): Penumbra is used.");
-			ImGui::Checkbox("Blue-Noise Sampling", &settings.PointBlueNoise);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): the point on the flame each ray aims at comes from a spatiotemporal blue-noise pattern (spread evenly at every");
-				ImGui::Text("  scale and from frame to frame), so the same one ray per pixel leaves noise the denoiser (or DLSS RR) removes more easily.");
-				ImGui::Text("  Practically free. Off: the 50a pattern. Needs the blue-noise texture of Skylighting (installed with it).");
-				if (backend.PointBlueNoiseFailed())
-					ImGui::Text("Not available this session (the texture could not be loaded): the 50a pattern is used.");
-				ImGui::Text("With the DLSS RR route and RR: White-Noise Sampling on, the white noise is used instead.");
-			}
-			// (50e) RR: White-Noise Sampling (TracePointLightsCS kFlagWhiteNoise, only on the DLSS RR route).
-			ImGui::Checkbox("RR: White-Noise Sampling", &settings.PointRRWhiteNoise);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Only while the point lights take the DLSS RR route. On (default): the point on the flame each ray aims at is picked");
-				ImGui::Text("  independently per pixel, frame and light (white noise), as Ray Reconstruction wants its input: no screen-space pattern,");
-				ImGui::Text("  nothing shared between lights. Off: Blue-Noise Sampling (or the 50a pattern) as with the other denoisers.");
-				ImGui::Text("Penumbra, Penumbra v2 and Off are not affected (the blue noise suits them). Practically free.");
-			}
-			// (50e) Moving Characters: Clean Shadow History for Penumbra v2 (PointDenoiseV2CS PL_CLEAN).
-			ImGui::Checkbox("Moving Characters: Clean Shadow History", &settings.PointV2CleanHistory);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Penumbra v2 (and the DLSS RR route's copy for smoke and other lit effects). On (default): a surface that moves by itself");
-				ImGui::Text("  (a running character's legs and arms; the game's motion vectors) takes its last frame only from where it really was,");
-				ImGui::Text("  with a strict match, else starts fresh with v2's wide, smooth estimate; the blur keeps to the same surface; the old");
-				ImGui::Text("  result counts at most as much as this frame; a carried torch that moves lets its old shadow go faster. No more white");
-				ImGui::Text("  smears trailing on legs and arms. Off: Penumbra v2 exactly as in 50d.");
-				ImGui::Text("Penumbra (the old denoiser) always has its own version of this. Debug View \"Point Lights: Moving Pixels\" shows");
-				ImGui::Text("  which pixels count as moving. Practically free.");
-				// (50f)
-				ImGui::Text("(50f) \"Moving\" compares the game's motion vectors with the camera's own motion over the same frame (50e mixed two");
-				ImGui::Text("  frames: an uneven frame time or a fast turn could mark the whole screen as moving and wash the shadows out for a frame).");
-				if (pointV2CleanFailed)
-					ImGui::Text("Not available this session (its shader did not compile): Penumbra v2 runs without it.");
-			}
-			// (50g) Penumbra v2: Precise Surface Match (PointDenoiseV2CS PL_MATCH).
-			ImGui::Checkbox("Penumbra v2: Precise Surface Match", &settings.PointV2PreciseMatch);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Penumbra v2 (and the DLSS RR route's copy for smoke and other lit effects). On (default): last frame's shadow is reused");
-				ImGui::Text("  only where it was computed for the very same surface: each old sample is placed back in 3D and must lie on this pixel's");
-				ImGui::Text("  surface within about a pixel's width (before: within 2 %% of the distance + 8 units, so an arm, a strap or armour a few");
-				ImGui::Text("  units in front of the body could lend its lit result to the body behind it). Fixes the short white streaks on a");
-				ImGui::Text("  character's shadowed side during a fast camera turn. An old result that only half matches counts less.");
-				ImGui::Text("With Moving Characters: Clean Shadow History on (needed for this part): a moving body keeps building on its own last");
-				ImGui::Text("  frames for as long as it takes to cross its shadow edge, instead of starting over every frame (smoother, less blotchy");
-				ImGui::Text("  shadow edges on someone walking past a fire); the background a moving character uncovers is no longer marked");
-				ImGui::Text("  \"moving\" (cyan in Debug View \"Point Lights: Moving Pixels\").");
-				ImGui::Text("Grass, leaves and hair (no flat surface at pixel scale) keep the old, looser match. Off: Penumbra v2 exactly as in 50f.");
-				if (pointV2MatchFailed)
-					ImGui::Text("Not available this session (its shader did not compile): Penumbra v2 runs without it.");
-			}
+				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "Penumbra v2 / DLSS RR could not start this session (see the log): Penumbra is used.");
+			// (53b) Fixed on (switches removed, keys ignored): (50b) Blue-Noise Sampling, (50e) RR: White-Noise Sampling, (50e) Moving Characters:
+			// Clean Shadow History, (50g) Penumbra v2: Precise Surface Match, (50i) Penumbra v2: Short-History Fill (at the user's on).
+			if (backend.PointBlueNoiseFailed())
+				ImGui::TextDisabled("Blue-noise sampling: its texture could not be loaded this session (the 50a pattern is used).");
+			if (pointV2CleanFailed)
+				ImGui::TextDisabled("Penumbra v2: Clean Shadow History did not compile this session: Penumbra v2 runs without it.");
+			if (pointV2MatchFailed)
+				ImGui::TextDisabled("Penumbra v2: Precise Surface Match did not compile this session: Penumbra v2 runs without it.");
 			// (50p) Fixed on (switch removed): (50i) Penumbra v2: History Clamp From Filtered Neighbourhood.
 			if (pointV2StabFailed)
 				ImGui::TextDisabled("Penumbra v2: its history clamp (shader or textures) failed this session: Penumbra v2 runs without it.");
-			// (50i) Penumbra v2: Short-History Fill (PL_FILL + PointDenoiseV2FixCS).
-			ImGui::Checkbox("Penumbra v2: Short-History Fill", &settings.PointV2ShortHistoryFill);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Penumbra v2 only. Off (default since 50k): Penumbra v2 exactly as in 50h. On: a pixel with less than 3 frames of history");
-				ImGui::Text("  (moving hair, cloth and limbs; edges that just came into view) no longer shows its few rays as they are: a pixel brighter");
-				ImGui::Text("  than everything around it is held to its surroundings, and inside a soft shadow edge it is filled from its neighbours");
-				ImGui::Text("  (NVIDIA's \"history fix\" and \"anti-firefly\"). Known issue: white edges along shadow borders while turning fast.");
-				if (pointV2FillFailed)
-					ImGui::Text("Not available this session (its shader or textures failed): Penumbra v2 runs without it.");
-			}
+			if (pointV2FillFailed)
+				ImGui::TextDisabled("Penumbra v2: Short-History Fill (shader or textures) failed this session: Penumbra v2 runs without it.");
 			// (50p) Fixed on (switches removed): (50k) Window Beams: No Soft Hand-Off; (50n) Steady Light Selection (CPU) and Memoryless Per-Pixel
 			// Choice (GPU).
 			// (50r) Fixed on (switch removed): (50n) Remainder Ray (Ratio Estimator).
@@ -11297,7 +11197,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  when you come in (behind the loading screen) and the lights cast ray-traced shadows there too.");
 			ImGui::Text("Off: indoors the lights' shadows are exactly as before (RT Ambient Occlusion has its own Indoors Too).");
 		}
-		ImGui::BeginDisabled(!settings.PointLightsInteriors || !settings.PointLightsWindowBeams);  // (50b) Window Light Beams: in Diagnostics
+		ImGui::BeginDisabled(!settings.PointLightsInteriors);  // (53b) Window Light Beams fixed on
 		ImGui::SliderFloat("Window Beam Softness", &settings.PointLightsBeamSoftness, 0.0f, 3.0f, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How wide the sun looks through the window (degrees, like the sun's own size): soft edges on the beam's window pattern,");
@@ -11439,40 +11339,7 @@ void RayTracing::DrawPointLightPage()
 		if (ImGui::TreeNodeEx("Diagnostics")) {
 			// (50h) Capture Shadow Pipeline Frames: first, not disabled with the point lights off (it then records why nothing ran).
 			DrawPointCapture();
-			ImGui::Separator();
-			// (50b) Moved here from the page: Window Light Beams (from Indoors) and (50a) Lights Without a Visible Flame (from Which Lights).
-			ImGui::BeginDisabled(!settings.PointLights);
-			ImGui::BeginDisabled(!settings.PointLightsInteriors);
-			ImGui::Checkbox("Window Light Beams", &settings.PointLightsWindowBeams);
-			ImGui::EndDisabled();
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): Window Shadows Ultimate's beams of sunlight through the windows (and the game's other spot lights");
-				ImGui::Text("  indoors) get a ray-traced shadow, the window frames give the pattern on the floor. Off: they keep the game's shadow maps.");
-				ImGui::Text("  Needs Indoors Too. Window Beam Softness (on the page) applies while this is on.");
-			}
-			{
-				// (50a) "Lights Without a Visible Flame" (was "Meshless Lights Near Fires"): shown Soft, Own, Skip, Snap (old); stored as the
-				// selector's mode (RayTracingPointLights::kMeshless*: 0 Own, 1 Snap, 2 Skip, 3 Soft).
-				const char* kFlameless[4] = { "Soft", "Own", "Skip", "Snap (old)" };
-				constexpr int kModeOfItem[4] = { 3, 0, 2, 1 };
-				constexpr int kItemOfMode[4] = { 1, 3, 2, 0 };
-				int item = kItemOfMode[std::clamp(settings.PointLightsMeshless, 0, 3)];
-				if (ImGui::Combo("Lights Without a Visible Flame", &item, kFlameless, 4))
-					settings.PointLightsMeshless = kModeOfItem[std::clamp(item, 0, 3)];
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("Some placed lights have nothing visible that burns: an invisible light near braziers and fires that stands for");
-					ImGui::Text("  the fire's light bouncing off the surroundings.");
-					ImGui::Text("  Soft (default): its shadow comes from where its light comes from (its own spot), but from a big, soft light:");
-					ImGui::Text("    as big as the distance to the nearest visible fire or lamp (up to about 4.5 m). A broad, soft darkening");
-					ImGui::Text("    instead of a sharp extra shadow.");
-					ImGui::Text("  Own: a sharp shadow from its own spot (an extra shadow between two braziers).");
-					ImGui::Text("  Skip: no ray-traced shadow for these lights (the old screen-space shadow, if any).");
-					ImGui::Text("  Snap (old): the shadow comes from the nearest visible fire instead. Known to break the shadows on characters");
-					ImGui::Text("    into dark patches; kept for comparison only.");
-					ImGui::Text("A light right next to a candle / torch holder / brazier model is that model's own light and keeps a normal shadow.");
-				}
-			}
-			ImGui::EndDisabled();
+			// (53b) Window Light Beams (fixed on) and Lights Without a Visible Flame (fixed at Soft) retired: switches removed, keys ignored.
 			ImGui::Separator();
 			if (PointLightsOn() && InteriorsOn() && settings.Enabled && Util::IsInterior()) {
 				const auto& sc = scene.GetStats();
@@ -11904,8 +11771,7 @@ void RayTracing::DrawDiagnostics()
 	}
 
 	if (ImGui::TreeNodeEx("Diagnostics")) {
-		DrawLoadingScreens();  // (50b) the loading-screen kill switch, first in Diagnostics
-		ImGui::Separator();
+		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
 			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path" };  // (48m) + 2

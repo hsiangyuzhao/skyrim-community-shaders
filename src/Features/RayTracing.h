@@ -181,7 +181,8 @@ public:
 		// (46c) Interiors: the interior cell is captured and its point lights (and window beams) traced; no sun trace.
 		bool PointLightsInteriors = true;
 		int PointLightsPerPixelInterior = 4;    // K indoors: 1, 2 or 4
-		bool PointLightsWindowBeams = true;     // Window Shadows Ultimate's window beams traced (their shadow mask channel written)
+		// Window Shadows Ultimate's window beams traced (their shadow mask channel written). (53b) Switch removed: fixed on (key ignored).
+		static constexpr bool PointLightsWindowBeams = true;
 		// The engine does not draw shadow maps for lights fully handled by RT (interiors); (47m) default on; (47x) default off again.
 		static constexpr bool PointLightsSkipShadowMaps = false;  // (48o) fixed off (no switch, key ignored)
 		// (47w) Adaptive: a light's shadow map is skipped only while its traced shadow covers (nearly) every pixel it lights; off = 47v.
@@ -226,7 +227,9 @@ public:
 		// (vanilla "torch" lights at no visible fire) -- 0 Own (46r), 1 Snap to the nearest visible fixture's source, 2 Skip.
 		// (50a) "Lights Without a Visible Flame" (RayTracingPointLights::kMeshless*): 3 Soft (default: a fill light, own position, large
 		// emitter), 0 Own, 2 Skip, 1 Snap (old). Saved as "PointLightsFlameless"; a saved 49m "PointLightsMeshless" Snap migrates once to Soft.
-		int PointLightsMeshless = 3;
+		// (53b) Switch removed: fixed at Soft (keys "PointLightsFlameless" / "PointLightsMeshless" ignored, no longer written). The Own / Skip /
+		// Snap paths of the CPU selector are unreachable.
+		static constexpr int PointLightsMeshless = 3;
 		// (46t) RTAO, outside the settings macro too. Two scales (AODetail): the long ray split at AODetailLength (its far part
 		// counted only where the near part is open) plus near-only rays (AODetailRays near rays per pixel in all, the long ray's near part included), the near visibility filtered at full
 		// resolution and multiplied in with AODetailStrength (AOStrength is then the far / large-scale term's). AONormalGuided: the
@@ -298,21 +301,22 @@ public:
 		int PointDenoiser = kPointV2;
 		int PointDenoiserNonRR = kPointV2;
 		int SunDenoiserNonRR = static_cast<int>(DenoiserMode::Penumbra);
-		bool PointBlueNoise = true;
+		static constexpr bool PointBlueNoise = true;  // (53b) fixed on (switch removed, key ignored)
 		// (50e) PointV2CleanHistory "Moving Characters: Clean Shadow History" for Penumbra v2 (PointDenoiseV2CS PL_CLEAN: 48m's moving-
 		// receiver handling fitted to v2; off: the 50d shader exactly). PointRRWhiteNoise "RR: White-Noise Sampling": on the DLSS RR route the
 		// point rays' disc samples from an independent per pixel / frame / slot / source hash (TracePointLightsCS kFlagWhiteNoise) instead
 		// of the blue noise; the other denoisers unchanged. Outside the settings macro.
-		bool PointV2CleanHistory = true;
+		static constexpr bool PointV2CleanHistory = true;  // (53b) fixed on (switch removed, key ignored)
 		// (50g) PointV2PreciseMatch "Penumbra v2: Precise Surface Match" (PointDenoiseV2CS PL_MATCH: last frame's result taken only from the
 		// same surface, history length by the matching share, moving receivers keep accumulating, uncovered background not "moving";
 		// off: the 50f shaders exactly). Outside the settings macro.
-		bool PointV2PreciseMatch = true;
+		static constexpr bool PointV2PreciseMatch = true;  // (53b) fixed on (switch removed, key ignored)
 		// (50i) Penumbra v2: History Clamp From Filtered Neighbourhood (PL_STAB: spatial pass, then PointDenoiseV2StabCS clamps the history to the
 		// 5x5 moments of the filtered result, NRD SIGMA_TemporalStabilization) and Short-History Fill (PointDenoiseV2FixCS: NRD RELAX / REBLUR
 		// HistoryFix + RELAX anti-firefly for slots with history length <= 3). Off: the 50h passes exactly. Outside the settings macro.
 		static constexpr bool PointV2FilteredClamp = true;  // (50p) fixed on (switch removed)
-		bool PointV2ShortHistoryFill = false;  // (50k) default off: the corrected replay showed white edges on fast turns
+		// (50k) default off: the corrected replay showed white edges on fast turns. (53b) Switch removed: fixed at the user's value, on (key ignored).
+		static constexpr bool PointV2ShortHistoryFill = true;
 		// (50k) "Window Beams: No Soft Hand-Off" (TracePointLightsCS kFlagBeamNoSoftCut): window-beam slots keep their full shadow at their cut.
 		static constexpr bool PointBeamNoSoftCut = true;  // (50p) fixed on (switch removed)
 		// (50l) RTPLS long-standing bugs, one switch per confirmed cause (off = 50k exactly):
@@ -347,12 +351,12 @@ public:
 		// hit); back-facing (depth normal) pixels of unreliable-normal surfaces take the trace's own result. Off: the 50h inputs exactly.
 		static constexpr bool SigmaNearestCharacter = true;  // (50p) fixed on (switch removed)
 		static constexpr bool SigmaThinBackFacing = true;    // (50p) fixed on (switch removed)
-		bool PointRRWhiteNoise = true;
+		static constexpr bool PointRRWhiteNoise = true;  // (53b) fixed on (switch removed, key ignored)
 		bool ParticlesRTShadows = true;
 		// (50a) "Smooth Shadows on Smoke and Water Sheets": lit effects interpolate the point-light visibility between the fog grid's cells
 		// and the opaque surface behind them (Effect.hlsl RTFogVis::SmoothVisibility) instead of the nearest cell (49b: 16-px blocks).
 		// Outside the settings macro (read / written in Load / SaveSettings).
-		bool ParticlesSmoothSheets = true;
+		static constexpr bool ParticlesSmoothSheets = true;  // (53b) fixed on (switch removed, key ignored)
 		// (49c) "Loading Screens" (replaces 49b's Hitch Fixes): the master "Finish Loading Work Behind the Loading Screen" and its three parts.
 		// LoadPrepareArrival "Prepare When Arriving": at the teleport's end (PositionPlayer finish, main thread, the game's loading screen still up)
 		// the destination is captured and built before the loading screen closes (at most 3 s). LoadThreadCopies "Use the Loading Screen's Thread
@@ -360,7 +364,7 @@ public:
 		// ReserveUpFront "Reserve Shaders and Memory Up Front": 49b D (point-denoiser wide variants at the main menu, slot 4 - 5 kept), E (alpha
 		// record buffers at full size); (49h) F (Advanced Skin remembers missing skin-mod textures) is always on now. Master off = 48o / 49a.
 		// (50b) The master moved to the main page's Diagnostics (kill switch); its three parts are retired, fixed on (keys ignored).
-		bool LoadFinish = true;
+		static constexpr bool LoadFinish = true;  // (53b) fixed on (the kill switch removed, key ignored)
 		static constexpr bool LoadPrepareArrival = true;
 		static constexpr bool LoadThreadCopies = true;
 		static constexpr bool ReserveUpFront = true;
@@ -695,7 +699,6 @@ public:
 	void BindSpecOccComposite(ID3D11DeviceContext* a_context);
 	/// (49b) Particles Use RT Shadows (49f: on the Fog & Particles page). (49c) Main page: "Loading Screens".
 	void DrawParticlesSection();
-	void DrawLoadingScreens();
 	/// (49b) E: the backend switch of this frame.
 	void UpdateHitchState();
 	// (49c) "Prepare When Arriving": the main thread at PositionPlayer finish, the game's loading screen still up (see ArrivalPrepare).

@@ -986,43 +986,25 @@ void LandscapeSeamsFix::GenerateShaderPermutations(RE::BSShader* a_shader)
 	logger::info("[Landscape Seams] Requested seams pixel shaders for {} vanilla landscape permutations (forward + deferred)", requested);
 }
 
-void LandscapeSeamsFix::Load(const nlohmann::json& a_featureJson)
+void LandscapeSeamsFix::Load(const nlohmann::json&)
 {
-	if (!a_featureJson.is_object())
-		return;
-	if (a_featureJson.contains(kSettingKey) && a_featureJson[kSettingKey].is_boolean())
-		SetEnabled(a_featureJson[kSettingKey].get<bool>());
-	if (a_featureJson.contains(kRMAOSFixSettingKey) && a_featureJson[kRMAOSFixSettingKey].is_boolean())
-		SetRMAOSFixEnabled(a_featureJson[kRMAOSFixSettingKey].get<bool>());
+	// (53b) "Blend Terrain Seams" and "Fix Dark Bands Between Textures" retired: always on, their keys are ignored.
 }
 
-void LandscapeSeamsFix::LoadLegacy(const nlohmann::json& a_json)
+void LandscapeSeamsFix::LoadLegacy(const nlohmann::json&)
 {
-	if (a_json.is_object() && a_json.contains("Enabled") && a_json["Enabled"].is_boolean())
-		SetEnabled(a_json["Enabled"].get<bool>());
+	// (53b) Advanced."Landscape Seams".Enabled is ignored (Blend Terrain Seams is always on).
 }
 
-void LandscapeSeamsFix::Save(nlohmann::json& a_featureJson) const
+void LandscapeSeamsFix::Save(nlohmann::json&) const
 {
-	a_featureJson[kSettingKey] = IsEnabled();
-	a_featureJson[kRMAOSFixSettingKey] = IsRMAOSFixEnabled();
+	// (53b) Nothing to save: both switches are retired (always on).
 }
 
 void LandscapeSeamsFix::DrawSettings()
 {
 	ImGui::SeparatorText("Terrain Seams");
-
-	bool on = IsEnabled();
-	if (ImGui::Checkbox("Blend Terrain Seams", &on))
-		enabled.store(on, std::memory_order_relaxed);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"Land is built from square pieces (four per cell), each painted with at most six ground textures of its own. "
-			"Where two pieces use different textures the ground changes in a straight line along the piece edge.\n"
-			"On: the textures fade into each other over a few metres at those edges, and a piece may borrow up to two "
-			"textures from its neighbour there. Off: exactly the old ground.\n"
-			"The blending is prepared while land loads, never during a frame; takes effect immediately.");
-	}
+	// (53b) "Blend Terrain Seams" retired: always on (switch removed, key ignored). The readouts below stay.
 
 	size_t loaded = 0;
 	size_t blended = 0;
@@ -1153,18 +1135,4 @@ void LandscapeSeamsFix::DrawSettings()
 	}
 }
 
-void LandscapeSeamsFix::DrawPbrTerrainSettings()
-{
-	ImGui::SeparatorText("PBR Terrain");
-
-	bool on = IsRMAOSFixEnabled();
-	if (ImGui::Checkbox("Fix Dark Bands Between Textures", &on))
-		SetRMAOSFixEnabled(on);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"True PBR land only. Where a normal (non-PBR) ground texture fades into another one, the old code counted its share twice, "
-			"so half-way through the fade the ground got darker and shinier in a band.\n"
-			"On: each texture counts once, and a non-PBR texture takes its shininess from its own normal map (as official Community "
-			"Shaders does). Off: exactly the old ground. Takes effect immediately.");
-	}
-}
+// (53b) The "PBR Terrain" section (Fix Dark Bands Between Textures, 49g) is gone: the fix is always on.

@@ -39,8 +39,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	UseSSS,
 	FuzzStrength,
 	FuzzRoughness,
-	FuzzF0,
-	SkinAOOnDirectLight);
+	FuzzF0);
 
 void Skin::DrawSettings()
 {
@@ -143,13 +142,7 @@ void Skin::DrawSettings()
 		ImGui::Text("Multiply the tiling for the body to match the face");
 	}
 
-	// (49h) "Skin AO on Direct Light" (default on = before 49a).
-	ImGui::Checkbox("Skin AO on Direct Light", &settings.SkinAOOnDirectLight);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("On (default, as before 49a): the shading baked into the skin texture (creases, cleavage, folds) also darkens sunlight\n"
-		            "and lamp light, so they stay visible in direct sun.");
-		ImGui::Text("Off (as 49b-49g): that shading only darkens the ambient light and reflections; in full sun creases look flatter.");
-	}
+	// (49h) "Skin AO on Direct Light": (53b) retired, always on (switch removed, key ignored; the Lighting gate stays runtime).
 
 	// (49b) The 49a fixes (pore detail, shading fixes, no direct-light AO) are fixed on; the _wet / _rfaos compare switch and its status
 	// line are gone (the textures are always used, as in 48n; the per-path log lines stay).
@@ -1673,7 +1666,7 @@ uint32_t Skin::Fix49aShaderFlags() const
 	uint32_t f = 0;
 	f |= settings.FixPoreDetail ? 1u : 0u;
 	f |= settings.SkinShadingFixes ? 2u : 0u;
-	f |= settings.SkinAOOnDirectLight ? 0u : 4u;  // (49h) a switch again: off = the 49b-49g kFix49aNoDirectAO
+	// (49h) bit 2 (kFix49aNoDirectAO) only with Skin AO on Direct Light off: (53b) always on, never set.
 	return f;
 }
 
@@ -2003,15 +1996,7 @@ void Skin::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 {
 	if (!settings.EnableSkin)
 		return;
-	const bool wanted = globals::features::wetSkin.settings.TranslucentUnderWater;
-	if (!wanted && !waterDepthSwapped) {
-		if (preWaterDepth) {
-			preWaterDepth = nullptr;
-			preWaterDSV = nullptr;
-			preWaterDepthFrame = UINT32_MAX;
-		}
-		return;
-	}
+	// (53b) Character Wetness "Show see-through clothes below the water surface" is always on (switch removed): no early-out.
 	auto* shader = globals::state->currentShader;
 	const uint32_t frame = globals::state->frameCount;
 	if (waterStatusFrame != frame) {
@@ -2024,7 +2009,7 @@ void Skin::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 		// Our depth outlived its pass (no RestoreGeometry): put the engine's back before this draw.
 		RestoreWaterDepth(a_context);
 	}
-	if (!wanted || !shader)
+	if (!shader)
 		return;
 
 	if (shader->shaderType.get() == RE::BSShader::Type::Water) {

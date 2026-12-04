@@ -53,7 +53,7 @@ struct VariableRateShading : Feature
 		// (49k) Soft blended effects (smoke, mist, the mountain clouds, steam, glows) at full rate. Off = the 47p effects window: every
 		// soft effect draw at 2x2, which shades the soft-particle depth fade and the alpha once per 2x2 block (blocky, flickering edges
 		// where bright mist meets a dark object behind or in front of it).
-		bool FullRateSoftEffects = true;
+		static constexpr bool FullRateSoftEffects = true;  // (53b) switch removed: always on (key ignored)
 		// (44h) removed RateMode, CoarsestRate, ProtectNormals, IncludeGrass, IncludeAlphaTested, PeripheryRadius
 		// and CoarsenFrames, now fixed: Adaptive mode (screen-edge modes gone), coarsest rate 2x2, normal detail
 		// protected, grass included, other cut-out objects excluded (they left holes), coarsen delay 8 frames.

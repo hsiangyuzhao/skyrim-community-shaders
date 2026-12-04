@@ -140,10 +140,10 @@ public:
 		// SnowOnLodTrees / LodTreeCoverage are ignored.
 		/// (44h) Accumulation only where the region is cold (the same snow share as Cold Region
 		/// Threshold, mapped over the whole worldspace). Off = the global amount everywhere.
-		bool ColdRegionsOnly = true;
+		static constexpr bool ColdRegionsOnly = true;  // (53b) switch removed: always on (key ignored)
 		/// (44h) LOD terrain, LOD objects and distant trees take no accumulation (their textures carry
 		/// snow already); near geometry thins out to none at the edge of the loaded cells.
-		bool NoLodSnow = true;
+		static constexpr bool NoLodSnow = true;  // (53b) switch removed: always on (key ignored)
 		/// (44i) Snow line: above this world height (game units) everything counts as cold, whatever
 		/// the regions say (Snow Only in Cold Regions and the player's cold-region test). 0 = off.
 		/// Snow is full at the line and fades out over SnowLineFade below it.

@@ -43,8 +43,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	TreeCoverage,
 	SnowOnGrass,
 	GrassCoverage,
-	ColdRegionsOnly,
-	NoLodSnow,
 	SnowLineHeight,
 	SnowLineFade,
 	BodyAndObjectTrails,
@@ -896,9 +894,7 @@ void DynamicSnow::UpdateRegionDiagnostics()
 
 	// What the map holds here.
 	const float line = SnowLineFactor(pos.z);
-	if (!settings.ColdRegionsOnly) {
-		lines.push_back("Map here: Snow Only in Cold Regions is off (same amount everywhere)");
-	} else if (!status.coldMapValid || coldShare.empty() || coldMapW == 0 || coldMapH == 0) {
+	if (!status.coldMapValid || coldShare.empty() || coldMapW == 0 || coldMapH == 0) {
 		lines.push_back(std::format("Map here: no map ({})", status.coldMapNote.empty() ? "not built yet" : status.coldMapNote));
 	} else {
 		const int ix = std::clamp(static_cast<int>(std::floor((pos.x - coldMapOriginX) / coldMapTexel)), 0, static_cast<int>(coldMapW) - 1);
@@ -973,8 +969,7 @@ void DynamicSnow::UpdateFrameState()
 	// (44h) Cold-region map (built per worldspace) and the loaded area around the player.
 	if (loaded && status.exterior && (AccumulationActive() || settings.ShowColdMap)) {
 		UpdateLoadedArea();
-		if (settings.ColdRegionsOnly)
-			UpdateColdMap();
+		UpdateColdMap();  // (53b) Snow Only in Cold Regions: always on
 	}
 
 	// (44i) With the debug map on, log the region diagnostics when the player's cell changes (at most
@@ -1049,19 +1044,16 @@ DynamicSnow::CommonBufferData DynamicSnow::GetCommonBufferData()
 			data.Flags |= FlagTrees;
 		if (settings.SnowOnGrass)
 			data.Flags |= FlagGrass;
-		// (44h) Distant trees only with "No Snow on Distant LOD" off (the old LOD-tree tint).
-		if (!settings.NoLodSnow)
-			data.Flags |= FlagLodTrees;
+		// (44h) Distant trees only with "No Snow on Distant LOD" off (the old LOD-tree tint). (53b) Always on: FlagLodTrees is never set.
 	}
 
 	// (44h) Cold-region mask and the near/LOD split. Only alongside something that reads them, so a
 	// frame with nothing to draw still has Flags == 0 (Lighting.hlsl skips its whole snow block).
 	const bool showColdMap = settings.ShowColdMap && loaded && status.exterior;
 	if ((data.Flags & FlagAccumulation) || showColdMap) {
-		if (settings.ColdRegionsOnly && status.coldMapValid && coldMaskSRV)
+		if (status.coldMapValid && coldMaskSRV)  // (53b) Snow Only in Cold Regions: always on
 			data.Flags |= FlagColdMap;
-		if (settings.NoLodSnow)
-			data.Flags |= FlagNoLodSnow;
+		data.Flags |= FlagNoLodSnow;  // (53b) No Snow on Distant LOD: always on
 		if (showColdMap)
 			data.Flags |= FlagShowColdMap;
 	}
@@ -2154,7 +2146,7 @@ void DynamicSnow::Prepass()
 	context->PSSetShaderResources(kTrailSlot, 1, &srv);
 
 	// (44h) Cold-region mask, read under FlagColdMap only.
-	ID3D11ShaderResourceView* maskSrv = (settings.ColdRegionsOnly && status.coldMapValid) ? coldMaskSRV.get() : nullptr;
+	ID3D11ShaderResourceView* maskSrv = status.coldMapValid ? coldMaskSRV.get() : nullptr;
 	context->PSSetShaderResources(kColdMaskSlot, 1, &maskSrv);
 }
 
@@ -2280,22 +2272,9 @@ void DynamicSnow::DrawSettings()
 				"- Snow weather, or any rain/snow in a cold region: also treats rain in a cold region as snow,\n"
 				"  for weather mods that rain in the north.");
 
-		ImGui::Checkbox("Snow Only in Cold Regions", &settings.ColdRegionsOnly);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted(
-				"Skyrim has one weather for the whole map, so when it snows up north the snow used to build up\n"
-				"everywhere you can see, Whiterun's plains included.\n"
-				"On (default): snow only builds up in cold regions (see Cold Region Threshold), with a soft edge.\n"
-				"Off: the same amount everywhere (the old behaviour).");
-		ImGui::Checkbox("No Snow on Distant LOD", &settings.NoLodSnow);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted(
-				"On (default): far-away terrain, buildings and trees (LOD) get no built-up snow; their own textures\n"
-				"already show snow where there should be some. Nearby snow thins out over the last cell before\n"
-				"the far-away terrain begins, so there is no line.\n"
-				"Off: far-away terrain and buildings take the snow too, and distant trees get a white tint (the old behaviour).");
+		// (53b) Snow Only in Cold Regions and No Snow on Distant LOD (44h) retired: always on (switches removed, keys ignored).
 
-		ImGui::BeginDisabled(settings.Condition == static_cast<int>(SnowCondition::SnowWeather) && !settings.ColdRegionsOnly);
+		// (53b) Snow Only in Cold Regions is always on: the threshold always applies (no longer greyed out).
 		ImGui::SliderFloat("Cold Region Threshold", &settings.ColdRegionSnowShare, 0.05f, 0.9f, "%.2f");
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(
@@ -2323,7 +2302,6 @@ void DynamicSnow::DrawSettings()
 			settings.SnowLineHeight = std::max(settings.SnowLineHeight, 0.0f);
 			settings.SnowLineFade = std::max(settings.SnowLineFade, 1.0f);
 		}
-		ImGui::EndDisabled();
 		// (47q) "Count Snow by Precipitation Particles" removed (always off: the weather's Snow classification decides).
 
 		if (ImGui::TreeNodeEx("Snow Look")) {
@@ -2409,16 +2387,13 @@ void DynamicSnow::DrawSettings()
 			ImGui::Text("Region: %s (%s)", status.region.empty() ? "-" : status.region.c_str(),
 				!status.coldRegion ? "not cold" : status.aboveSnowLine ? "cold: above the snow line" : "cold");
 		if (AccumulationActive() && status.exterior) {
-			if (!settings.ColdRegionsOnly)
-				ImGui::TextDisabled("Cold map: off (same amount everywhere)");
-			else if (status.coldMapValid)
+			if (status.coldMapValid)
 				ImGui::Text("Cold map: %u regions (%u cold), %.0f%% of the map cold, here %.0f%%",
 					status.coldMapRegions, status.coldMapColdRegions, status.coldMapColdPercent, status.playerMask * 100.0f);
 			else
 				ImGui::Text("Cold map: %s", status.coldMapNote.empty() ? "not built yet" : status.coldMapNote.c_str());
-			if (settings.NoLodSnow)
-				ImGui::TextDisabled("Near snow: %u x %u loaded cells, thins out %.0f..%.0f units from their centre",
-					status.gridsToLoad, status.gridsToLoad, status.fadeStart, status.fadeEnd);
+			ImGui::TextDisabled("Near snow: %u x %u loaded cells, thins out %.0f..%.0f units from their centre",
+				status.gridsToLoad, status.gridsToLoad, status.fadeStart, status.fadeEnd);
 		}
 		// (44i) Height readout for tuning the snow line, and what decides "cold" here.
 		if (auto* player = RE::PlayerCharacter::GetSingleton(); player && status.exterior) {

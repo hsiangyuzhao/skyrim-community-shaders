@@ -203,10 +203,10 @@ struct PhysicalSky final : public Feature
 		/// (49h) "Sun Highlight on Water Follows the Atmosphere" (Celestials, under Transmittance Mix; 49h stage 1 - 52g on the Scene Lighting
 		/// tab): Water.hlsl's sun highlight x the transmittance toward the light (PhysSky::SampleTr), as every surface gets it
 		/// (NightFlags kNightWaterSunTr). Off = 49g.
-		bool waterSunTransmittance = true;
+		static constexpr bool waterSunTransmittance = true;  // (53b) switch removed: always on (key ignored)
 		/// (49j, design 9-4) "Rain Without Colour" (Clouds tab, last; 49j-52g: Scene Lighting > Related): Particle.hlsl's precipitation keeps
 		/// only its texture's brightness (PhysLightFlags kPLRainNoColour). Off = 49i.
-		bool rainNoColour = true;
+		static constexpr bool rainNoColour = true;  // (53b) switch removed: always on (key ignored)
 		// (53a) The "Lighting Fixes" struct (49h stage 1, its own JSON object) is removed: S3a, S4a, S4b, S5, S6, S7 and S8 are always
 		// on, S3b is removed (PhysLightingFlags, UpstreamEngineFixes).
 		/// (48b) Its strength, 0-3. 1: Masser full and high on a clear night keeps about 40% of the Milky Way's light.

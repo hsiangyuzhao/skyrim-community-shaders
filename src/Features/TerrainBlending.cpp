@@ -11,7 +11,7 @@
 void TerrainBlending::DrawSettings()
 {
 	LandscapeSeamsFix::GetInstance().DrawSettings();
-	LandscapeSeamsFix::GetInstance().DrawPbrTerrainSettings();  // (49g) "PBR Terrain": Fix Dark Bands Between Textures
+	// (53b) (49g) "PBR Terrain" (Fix Dark Bands Between Textures) removed: always on.
 }
 
 void TerrainBlending::SaveSettings(json& o_json)

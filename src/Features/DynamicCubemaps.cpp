@@ -29,16 +29,7 @@ void DynamicCubemaps::DrawSettings()
 {
 	// (49h) Reflections: the cubemap reflection's brightness (composite).
 	if (ImGui::TreeNodeEx("Reflections", ImGuiTreeNodeFlags_DefaultOpen)) {
-		ImGui::Checkbox("Reflection Brightness Fix", &reflectionBrightnessFix);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::Text(
-				"On (default): reflections that come from the cubemap (with Screen Space Ray Tracing reflections off, past about\n"
-				"80 m, and where a traced ray found nothing) use the cubemap's own brightness, the same way the ray-traced\n"
-				"reflections' fallback does. Shiny stone, wood and metal stop looking washed out and there is no brighter band\n"
-				"at 80 m. Right after a loading screen it eases in over about half a second while the cubemap fills.\n"
-				"Off: as in 49g (the cubemap's colour at the weather ambient's brightness, 2-5x too bright).");
-		if (reflectionBrightnessFix)
-			ImGui::TextDisabled("Cubemap warm-up: %.0f%%", CubemapTrust() * 100.0f);
+		// (53b) Reflection Brightness Fix (49h) retired: always on (switch and its "Cubemap warm-up" readout removed, key ignored).
 		ImGui::Checkbox("Reflection Tint Fix", &reflectionTintFix);  // (52g)
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text(
@@ -158,7 +149,7 @@ void DynamicCubemaps::DrawSettings()
 void DynamicCubemaps::LoadSettings(json& o_json)
 {
 	settings = o_json;
-	reflectionBrightnessFix = o_json.contains("ReflectionBrightnessFix") && o_json["ReflectionBrightnessFix"].is_boolean() ? o_json["ReflectionBrightnessFix"].get<bool>() : true;  // (49h)
+	// (53b) "ReflectionBrightnessFix" (49h) is ignored: the fix is always on.
 	reflectionTintFix = o_json.contains("ReflectionTintFix") && o_json["ReflectionTintFix"].is_boolean() ? o_json["ReflectionTintFix"].get<bool>() : true;  // (52g)
 	if (REL::Module::IsVR()) {
 		Util::LoadGameSettings(iniVRCubeMapSettings);
@@ -169,7 +160,6 @@ void DynamicCubemaps::LoadSettings(json& o_json)
 void DynamicCubemaps::SaveSettings(json& o_json)
 {
 	o_json = settings;
-	o_json["ReflectionBrightnessFix"] = reflectionBrightnessFix;  // (49h)
 	o_json["ReflectionTintFix"] = reflectionTintFix;              // (52g)
 	if (REL::Module::IsVR()) {
 		Util::SaveGameSettings(iniVRCubeMapSettings);
@@ -179,7 +169,6 @@ void DynamicCubemaps::SaveSettings(json& o_json)
 void DynamicCubemaps::RestoreDefaultSettings()
 {
 	settings = {};
-	reflectionBrightnessFix = true;  // (49h)
 	if (REL::Module::IsVR()) {
 		Util::ResetGameSettingsToDefaults(iniVRCubeMapSettings);
 		Util::ResetGameSettingsToDefaults(hiddenVRCubeMapSettings);

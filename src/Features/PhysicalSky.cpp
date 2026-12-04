@@ -124,8 +124,7 @@ void PhysicalSky::LoadSettings(json& o_json)
 		// (47m) horizonFix (47f) removed; the old key is ignored.
 		settings.aerosolPreset = o_json.value("aerosolPreset", defaults.aerosolPreset);  // (47b)
 		settings.moonFadesStars = o_json.value("moonFadesStars", defaults.moonFadesStars);  // (48b)
-		settings.waterSunTransmittance = o_json.value("waterSunTransmittance", defaults.waterSunTransmittance);  // (49h)
-		settings.rainNoColour = o_json.value("rainNoColour", defaults.rainNoColour);  // (49j)
+		// (53b) waterSunTransmittance (49h) and rainNoColour (49j) are fixed on: their keys are ignored.
 		// (53a) "Lighting Fixes" (49h stage 1, its own JSON object) has no switches any more: its kept rules are always on
 		// (PhysLightingFlags); the old key is ignored and dropped on the next save.
 		settings.moonStarFadeStrength = o_json.value("moonStarFadeStrength", defaults.moonStarFadeStrength);
@@ -273,8 +272,6 @@ void PhysicalSky::SaveSettings(json& o_json)
 	o_json["moonCloudHalo"] = settings.moonCloudHalo;
 	o_json["aerosolPreset"] = settings.aerosolPreset;  // (47b)
 	o_json["moonFadesStars"] = settings.moonFadesStars;  // (48b)
-	o_json["waterSunTransmittance"] = settings.waterSunTransmittance;  // (49h)
-	o_json["rainNoColour"] = settings.rainNoColour;  // (49j)
 	o_json["moonStarFadeStrength"] = settings.moonStarFadeStrength;
 	o_json["moonPlanetshineStrength"] = settings.moonPlanetshineStrength;
 }
@@ -522,12 +519,7 @@ void PhysicalSky::SettingsCelestials()
 		ImGui::Text(
 			"Apply additional atmospheric tranmisttance on the directional light.\n"
 			"Introduces natural yellowening at sunset with white sunlight.");
-	// (49h) Back here from the Scene Lighting tab in 53a.
-	ImGui::Checkbox("Sun Highlight on Water Follows the Atmosphere", &settings.waterSunTransmittance);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text(
-			"On (default): the sun's bright highlight on water is reddened and dimmed by the atmosphere like the sunlight on the\n"
-			"ground (Transmittance Mix above), so at dusk and dawn it is no longer a white glare. Off: as in 49g.");
+	// (53b) Sun Highlight on Water Follows the Atmosphere (49h) retired: always on (switch removed, key ignored).
 
 	ImGui::SeparatorText("Sun");
 	{
@@ -758,13 +750,7 @@ void PhysicalSky::SettingsClouds()
 		ImGui::Text("Brightens clouds when looking toward the sun (bright cloud edges).");
 	ImGui::SliderFloat("Silver Lining Spread", &settings.silverLiningSpread, -0.99f, 0.99f, "%.2f");
 
-	// (49j 9-4) Here from the Scene Lighting tab in 53a (the weather's precipitation, next to its clouds).
-	ImGui::Checkbox("Rain Without Colour", &settings.rainNoColour);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text(
-			"On (default): rain and snow streaks keep only the brightness of their texture, tinted by the weather's precipitation colour.\n"
-			"Some weather mods paint the rain texture with refraction colours (cyan, brown, purple noise), which at night showed as\n"
-			"rainbow-coloured streaks. Off: as in 49i.");
+	// (53b) Rain Without Colour (49j) retired: always on (switch removed, key ignored).
 }
 
 void PhysicalSky::SettingsDebug()
@@ -1683,8 +1669,7 @@ void PhysicalSky::Reset()
 
 	// (47a) Sky brightness factor, LUT flags and star values (all neutral when off).
 	UpdateSkyFixes(skyFixes, lutSunDir);
-	if (settings.waterSunTransmittance)
-		nightCbData.flags |= kNightWaterSunTr;  // (49h)
+	nightCbData.flags |= kNightWaterSunTr;  // (49h) (53b) always on
 
 	// fixed (47m): Horizon Fix removed; anchorOffset, altitude and flags stay 0 (as with Horizon Fix off).
 	horizonFixCbData = {};
@@ -2114,8 +2099,8 @@ uint32_t PhysicalSky::PhysLightingFlags() const
 	// S4b, S5, S6, S7 and S8 are always on (S4a is C++ only, UpstreamEngineFixes); S3b "Canopies Block the Surroundings' Light"
 	// (kPLEnvOcclusion) is removed and never set (it could darken twice with RTAO under canopies; its shader branch stays dead).
 	uint32_t flags = kPLIblNoFeedback | kPLFarSkylight | kPLLodScale | kPLFarFog | kPLForwardCubemap | kPLSmallFixes;
-	// (49j, design 9-4) Rain Without Colour: its own switch.
-	if (loaded && settings.rainNoColour)
+	// (49j, design 9-4) Rain Without Colour: (53b) always on.
+	if (loaded)
 		flags |= kPLRainNoColour;
 	// True PBR land drawn in the last ~2 s (the near land's light scale is 1 / pi then).
 	const uint32_t frame = globals::state->frameCount;

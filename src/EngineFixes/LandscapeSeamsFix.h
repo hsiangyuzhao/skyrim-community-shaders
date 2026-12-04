@@ -205,16 +205,14 @@ struct LandscapeSeamsFix : EngineFix
 	void SetEnabled(bool a_enabled) { enabled.store(a_enabled, std::memory_order_relaxed); }
 	bool IsRMAOSFixEnabled() const { return rmaosFix.load(std::memory_order_relaxed); }
 	void SetRMAOSFixEnabled(bool a_enabled) { rmaosFix.store(a_enabled, std::memory_order_relaxed); }
-	/** @brief Reads kSettingKey and kRMAOSFixSettingKey from a "Terrain Blending" settings block (missing / not a bool: unchanged). */
+	/** @brief (53b) Both switches retired (always on): the keys are no longer read. */
 	void Load(const nlohmann::json& a_featureJson);
 	/** @brief 49d / 49e: Advanced."Landscape Seams" = { "Enabled": bool }. */
 	void LoadLegacy(const nlohmann::json& a_json);
-	/** @brief Writes kSettingKey and kRMAOSFixSettingKey into a "Terrain Blending" settings block. */
+	/** @brief (53b) Writes nothing (both switches retired). */
 	void Save(nlohmann::json& a_featureJson) const;
 	/** @brief (49f) F11 > Landscape & Textures > Terrain Blending: the "Terrain Seams" section (switch, status line, (49g) the land piece under the player). */
 	void DrawSettings();
-	/** @brief (49g) The "PBR Terrain" section below it: "Fix Dark Bands Between Textures". */
-	void DrawPbrTerrainSettings();
 	/** @brief (49g) BeginTechnique's decision for a seams pass (kNone = drawn with the seams shader). Render thread; logs each reason once. */
 	void NoteTechnique(TechniqueDrop a_reason);
 

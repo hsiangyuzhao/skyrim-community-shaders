@@ -58,7 +58,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LeatherRivulets,
 	MetalDroplets,
 	MetalRivulets,
-	TranslucentUnderWater,
 	UnderWaterTint)
 
 namespace
@@ -1083,23 +1082,18 @@ void WetSkin::DrawSettings()
 
 	// (46a) See-through clothes in water.
 	ImGui::SeparatorText("See-through clothes in water");
-	ImGui::Checkbox("Show see-through clothes below the water surface", &s.TranslucentUnderWater);
-	Tooltip({ "Sheer or see-through clothing (stockings, veils) of a character standing in water used to disappear below the",
-		"surface and near it: the game draws it after the water, and the water hides it.",
-		"On: it is drawn against the scene as it was before the water, and its part below the surface is tinted and faded",
-		"like seen through water (default on). Only for characters in water, seen from above the surface. Off: as the game does it.",
-		"Needs Advanced Skin enabled." });
-	ImGui::BeginDisabled(!s.TranslucentUnderWater);
+	// (53b) "Show see-through clothes below the water surface" retired: always on (switch removed, key ignored). Its readout is in Diagnostics.
 	ImGui::SliderFloat("Under-Water Tint", &s.UnderWaterTint, 0.0f, 1.0f, "%.2f");
-	Tooltip({ "How much the part below the surface is tinted and faded (0 = shown as above the water)." });
-	{
-		const auto& status = globals::features::skin.waterDepthStatus;
-		ImGui::TextDisabled("Last frame: %u draws shown through the water, %u skipped (%s)", status.swapped, status.skipped, status.note ? status.note : "-");
-	}
-	ImGui::EndDisabled();
+	Tooltip({ "Sheer or see-through clothing (stockings, veils) of a character standing in water is drawn against the scene as it was",
+		"before the water (the game used to hide it below the surface). How much its part below the surface is tinted and faded",
+		"(0 = shown as above the water). Only for characters in water, seen from above the surface. Needs Advanced Skin enabled." });
 
 	// 8. (47f) Status (read-only); (47m) with the material tint debug view, in a "Diagnostics" node closed by default.
 	if (ImGui::TreeNode("Diagnostics")) {
+		{
+			const auto& status = globals::features::skin.waterDepthStatus;  // (46a) see-through clothes in water
+			ImGui::TextDisabled("See-through clothes, last frame: %u draws shown through the water, %u skipped (%s)", status.swapped, status.skipped, status.note ? status.note : "-");
+		}
 		// (49h) "Debug: Tint by Material Class" is retired (its Lighting code is gone); the key still loads, unused.
 		DrawStatus();
 		ImGui::TreePop();
@@ -1191,12 +1185,7 @@ void WetSkin::LoadSettings(json& o_json)
 		} catch (...) {
 		}
 	}
-	// (47q) "Show see-through clothes below the water surface" is on by default: switched on once for settings saved before 47q.
-	if (o_json.is_object() && !o_json.contains("TranslucentUnderWater47q")) {
-		if (!settings.TranslucentUnderWater)
-			logger::info("[Character Wetness] See-through clothes below the water surface switched on (47q default)");
-		settings.TranslucentUnderWater = true;
-	}
+	// (47q) "Show see-through clothes below the water surface": (53b) retired, always on ("TranslucentUnderWater" / "...47q" ignored).
 	// Own settings exist: whatever 43b left in Advanced Skin / Wetness Effects is not used.
 	g_legacySkinPending = false;
 	g_legacyWetnessPending = false;
@@ -1206,7 +1195,6 @@ void WetSkin::SaveSettings(json& o_json)
 {
 	o_json = settings;
 	PhysicalToJson(o_json, settings);  // (47f)
-	o_json["TranslucentUnderWater47q"] = true;  // (47q) the one-time switch-on is done
 }
 
 void WetSkin::RestoreDefaultSettings()

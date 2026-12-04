@@ -113,8 +113,8 @@ public:
 
 	/// (49h) "Reflection Brightness Fix" (this page, Reflections): the composite's cubemap reflection at the cubemap's own
 	/// brightness, as SSRT's miss fallback reads it, instead of its colour at 0.5 x weather ambient + IBL brightness (and the
-	/// weather ambient converted for Linear Lighting in that old formula). Saved under its own key (Settings is left as it is).
-	bool reflectionBrightnessFix = true;
+	/// weather ambient converted for Linear Lighting in that old formula). (53b) Switch removed: always on (key ignored).
+	static constexpr bool reflectionBrightnessFix = true;
 	bool reflectionTintFix = true;  ///< (52g) composite b3 bit 1: no SSGI chroma residue on the cubemap reflection in SSRT builds
 	/// (49h) Warm-up of the composite's raw cubemap brightness: irradiance passes of each chain since the capture was cleared
 	/// (loading screen) or the weather changed in one step (console / script); CubemapTrust() ramps 0 -> 1 from the 1st to the 5th.
