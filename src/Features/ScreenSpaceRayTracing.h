@@ -1015,10 +1015,16 @@ struct ScreenSpaceRayTracing : Feature
         // --- row 6 ---
         /// @brief xyz: this frame's eye minus the eye of the last plain cubemap capture (units); w 1 = that capture is known.
         float RTCaptureOffset[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        // --- row 7 --- (53f) the RT weight's roughness ramp (1 - smoothstep(start, end, r); Full Roughness Range sends 2 / 3) and the band
+        // resolve (bit 0). Declared only by SSRT_RT_REFLECT, like rows 5-6.
+        float RTRoughStart = 0.0f;
+        float RTRoughEnd = 0.0f;
+        uint RTResolve = 0;
+        float RTPad = 0.0f;
     };
-    static_assert(sizeof(SSRTCB) == 112,
+    static_assert(sizeof(SSRTCB) == 128,
         "ScreenSpaceRayTracing::SSRTCB must stay whole 16-byte constant buffer rows; "
-        "ssrt_raymarch.hlsl (SSRT_RT_REFLECT: all seven rows; else five) and ssrt_diffuse_composite.hlsl mirror it.");
+        "ssrt_raymarch.hlsl (SSRT_RT_REFLECT: all eight rows; else five) and ssrt_diffuse_composite.hlsl mirror it.");
 
     /// @brief (batch 36f) DeferredCompositeCS's `SSRTCompositeCB` at b1. Written by
     /// BindCompositeConstants right before that dispatch, after the specular chain has run, so it

@@ -14,6 +14,7 @@
 #include "Deferred.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"
+#include "Features/RayTracing.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Globals.h"
 #include "State.h"
@@ -79,7 +80,14 @@ namespace WaterReflections
 			constexpr uint32_t CaptureValid = 8u;
 			constexpr uint32_t Counter = 16u;
 			constexpr uint32_t DynamicCubemaps = 32u;
+			constexpr uint32_t RT = 64u;  // (53f) layer (1): t118 / t119 bound for the water SSR draw
 		}
+		// (53f) Layer (1), the ray-traced hit (Common/WaterReflectionRT.hlsli): t118 the hit record, t119 the material colours; water SSR draw
+		// only, this frame's (RayTracing::AcquireWaterReflections), released on the next draw.
+		constexpr uint32_t kSlotRTInputs = 118;
+		RayTracing::WaterReflectionRT g_rt{};
+		uint32_t g_rtFrame = UINT32_MAX;
+		bool g_rtBound = false;
 
 		// Mirrors WaterCapture::ParamsData (Common/WaterReflectionCapture.hlsli, t117).
 		struct WaterChainParamsGPU
@@ -614,8 +622,18 @@ namespace WaterReflections
 			g_counterBound = true;
 		}
 
+		void ReleaseRTInputs(ID3D11DeviceContext* a_context)
+		{
+			if (!g_rtBound)
+				return;
+			g_rtBound = false;
+			ID3D11ShaderResourceView* nullSrvs[2] = {};
+			a_context->PSSetShaderResources(kSlotRTInputs, 2, nullSrvs);
+		}
+
 		void ReleaseChainInputs(ID3D11DeviceContext* a_context)
 		{
+			ReleaseRTInputs(a_context);  // (53f)
 			if (!g_chainBound)
 				return;
 			g_chainBound = false;
@@ -678,6 +696,14 @@ namespace WaterReflections
 				}
 			}
 			g_ssrInteriorCapture = interiorCapture;
+			// (53f) Layer (1) this frame (the water SSR draw acquired it; the water draws keep the same parameters: they do not read them).
+			const bool rt = g_rtFrame == globals::state->frameCount && g_rt.record;
+			if (rt) {
+				params.Flags |= ChainFlag::RT;
+				params.Reserved[0] = g_rt.packedSize;
+				params.Reserved[1] = g_rt.flags;
+				std::memcpy(&params.Reserved[2], &g_rt.brightness, sizeof(float));
+			}
 			if (!g_chainParamsValid || !(params == g_chainParamsUploaded)) {
 				g_chainParams->Update(&params, sizeof(params));
 				g_chainParamsUploaded = params;
@@ -769,6 +795,21 @@ namespace WaterReflections
 					notes.push_back("Cubemap march: no Dynamic Cubemaps capture yet (right after loading)");
 				else
 					chain += g_ssrInteriorCapture ? " -> Cubemap march (plain capture, interior)" : " -> Cubemap march";
+			}
+			// (53f) Layer (1), the ray-traced hit: first by default, after the screen tracer with "Screen First".
+			{
+				auto& rt = globals::features::rayTracing;
+				const std::string rtState = rt.WaterReflectionsState();
+				if (rtState.empty() && !chain.empty()) {
+					if (rt.settings.ReflectionsScreenFirst) {
+						const auto cut = chain.find(" -> ");
+						chain.insert(cut == std::string::npos ? chain.size() : cut, " -> Ray-traced hits");
+					} else {
+						chain = "Ray-traced hits -> " + chain;
+					}
+				} else {
+					notes.push_back("RT: " + (rtState.empty() ? std::string("off - the screen tracer has no water SSR pass to run in") : rtState));
+				}
 			}
 			std::string cube;
 			if (!dc.loaded) {
@@ -874,8 +915,24 @@ namespace WaterReflections
 					// (53e) Water Reflection Chain: t115-t117 (+ the pixel-share counter at u1 while the debug view is on).
 					ReleaseChainInputs(context);
 					PollCounter(context);
+					// (53f) Layer (1): this frame's water rays (the SSR image's width also sets which pixels the next frame traces).
+					if (ChainActive() && globals::features::rayTracing.loaded) {
+						D3D11_VIEWPORT vp{};
+						UINT vpCount = 1;
+						context->RSGetViewports(&vpCount, &vp);
+						RayTracing::WaterReflectionRT rt{};
+						if (globals::features::rayTracing.AcquireWaterReflections(context, vpCount ? static_cast<uint32_t>(vp.Width + 0.5f) : 0u, rt)) {
+							g_rt = rt;
+							g_rtFrame = globals::state->frameCount;
+						}
+					}
 					const bool counter = CounterWanted() && EnsureCounter();
 					g_ssrChainFlags = BindChainInputs(context, counter);
+					if ((g_ssrChainFlags & ChainFlag::RT) && !g_rtBound) {
+						ID3D11ShaderResourceView* rtSrvs[2] = { g_rt.record, g_rt.shade };
+						context->PSSetShaderResources(kSlotRTInputs, 2, rtSrvs);
+						g_rtBound = true;
+					}
 					if (counter && g_ssrChainFlags)
 						BindCounter(context);
 					g_ssrFrame = globals::state->frameCount;
@@ -1039,10 +1096,12 @@ namespace WaterReflections
 					"reflection no weight here. Mixed colours: a blend by the reflection's confidence.\n"
 					"With the Water Reflection Chain on (53e): magenta = cubemap march, blue = Dynamic Cubemaps,\n"
 					"purple = the game's small cubemap, and a pixel-share readout below.\n"
-					"(Orange is reserved for ray-traced reflections.) Not saved.");
+					"(53f) Ray-traced reflections on: yellow = a ray-traced hit coloured from the screen, orange = a ray-traced hit with its\n"
+					"own material colour (off screen or hidden on screen). Not saved.");
 			if (s.WaterReflDebug) {
 				if (ChainActive()) {
-					ImGui::TextDisabled("green = screen hit, cyan = sky hit, magenta = cubemap march, blue = Dynamic Cubemaps, purple = game cubemap, grey = angle fade 0");
+					ImGui::TextDisabled("yellow = ray-traced hit seen on screen, orange = ray-traced hit (its own material colour), green = screen hit, cyan = sky hit,");
+					ImGui::TextDisabled("magenta = cubemap march, blue = Dynamic Cubemaps, purple = game cubemap, grey = angle fade 0");
 					// (53e) Pixel-share readout: the water pixels of the SSR image (half resolution with iReflectionResolutionDivider=2),
 					// weighted as the water will blend them (the Angle Fade on flat water; the water's own distance fade not included).
 					const auto& t = g_counterTotals;
@@ -1050,7 +1109,7 @@ namespace WaterReflections
 					const uint32_t frame = globals::state->frameCount;
 					if (g_counterResultFrame != UINT32_MAX && frame - g_counterResultFrame < 30u && total > 0.0) {
 						auto pct = [&](uint32_t i) { return 100.0 * t[i] / total; };
-						ImGui::Text("Share of the water (%.0f px): screen hit %.0f%%, sky hit %.0f%%, cubemap march %.0f%%", total, pct(0), pct(1), pct(2));
+						ImGui::Text("Share of the water (%.0f px): ray-traced %.0f%%, screen hit %.0f%%, sky hit %.0f%%, cubemap march %.0f%%", total, pct(6), pct(0), pct(1), pct(2));
 						ImGui::Text("  rest from the cubemap: Dynamic Cubemaps %.0f%%, game cubemap %.0f%%; no weight %.0f%%", pct(3), pct(4), pct(5));
 					} else {
 						ImGui::TextDisabled("Share of the water: no water SSR pass seen (no reflecting water in view)");

@@ -1148,6 +1148,14 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11ShaderResourceView* ReflectDirSRV() const { return reflectDir_.srv11.Get(); }
 		[[nodiscard]] std::uint32_t ReflectWidth() const { return reflectWidth_; }
 		[[nodiscard]] std::uint32_t ReflectHeight() const { return reflectHeight_; }
+		/// (53f) RT water reflections: the shared R32_FLOAT texture of last frame's water surface world height per render pixel (3e38 = no
+		/// water), written by D3D11 (WaterPrepCS RT_REFLECT_WATER after the water draws), read by the next trace (t8, reflection table
+		/// offset kDynReflectWater - kDynReflect). Created while RT water reflections are wanted (cleared to "no water"), released with them.
+		bool EnsureReflectWaterTexture(std::uint32_t a_width, std::uint32_t a_height);
+		void ReleaseReflectWaterTexture();
+		[[nodiscard]] bool ReflectWaterReady() const { return reflectWater_.resource12 != nullptr; }
+		[[nodiscard]] ID3D11UnorderedAccessView* ReflectWaterUAV() const { return reflectWater_.uav11.Get(); }
+		[[nodiscard]] ID3D11ShaderResourceView* ReflectWaterSRV() const { return reflectWater_.srv11.Get(); }
 		/// (48d) The D3D11 queue waits (on the GPU) for the last reflection list (its own fence). No-op when nothing is pending; true
 		/// when a wait was issued now. Right before the first D3D11 pass that reads the hit record (the SSRT specular ray march, or the
 		/// reflection debug views).
@@ -2120,7 +2128,8 @@ namespace RayTracingRT
 		// (47n) The 47l RTAO blue noise SRV (slot 11) is gone.
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
-		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31, kDynamicDescriptors = 32;  // (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
+		                               kDynReflectWater = 32, kDynamicDescriptors = 33;  // (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
@@ -2171,6 +2180,8 @@ namespace RayTracingRT
 		ComPtr<ID3D12PipelineState> reflectAlphaPipeline_;
 		SharedTexture reflectPrep_, reflectOut_;
 		SharedTexture reflectDir_;  // (48d) the hit record's second word
+		SharedTexture reflectWater_;  // (53f) last frame's water surface world z (D3D11 WaterPrepCS writes, the trace reads t8)
+		std::uint32_t reflectWaterWidth_ = 0, reflectWaterHeight_ = 0;
 		// (48d) The third fence (shared like the RTAO one: D3D12 signals behind the reflection list, D3D11 waits before the ray march).
 		ComPtr<ID3D12Fence> reflectFence_;
 		ComPtr<ID3D11Fence> reflectFence11_;

@@ -211,6 +211,12 @@ cbuffer SSRTCB : register(b1)
     float RTShadeScale;       // (48g) "Off-screen Hit Brightness" (the material colour of off-screen hits, kRTFillMaterial)
     // --- row 6 ---
     float4 RTCaptureOffset;   // xyz: this frame's camera minus the camera of the last plain cubemap capture (units); w 1 = known
+    // --- row 7 --- (53f) the roughness ramp of the RT weight (1 - smoothstep(start, end, r); "Full Roughness Range" sends 2 / 3) and the
+    // band resolve.
+    float RTRoughStart;
+    float RTRoughEnd;
+    uint RTResolve;           // kRTResolve* bits
+    float RTPad;
 #endif
 };
 
@@ -234,6 +240,8 @@ static const uint kRTFillDebug = 1u, kRTFillBeyond = 2u, kRTFillLobe = 4u, kRTFi
 static const uint kRTFillMaterial = 64u;  // (48g) "Off-screen Hit Color: Material": RTShade holds the hit's own shaded colour
 static const uint kRTFillPreferBright = 128u;  // (48h) "Off-screen: Prefer Brighter Cubemap" (only with kRTFillMaterial)
 Texture2D<float4> RTShade : register(t18);  // (48g) ReflectShadeCS: rgb linear colour, a = how much of it to use (0 = no material data)
+static const uint kRTResolveOn = 1u;        // (53f) "Band Resolve": the band's pixels from this frame's traced neighbours (ray reuse)
+static const uint kRTRecordWater = 0x400u;  // (53f) a water mirror ray (the water SSR pass reads it, never the land)
 #else
 #   define SSRT_RT_FILL 0
 #endif
@@ -629,22 +637,25 @@ float3 SSRT_RTEnvColor(float3 a_dir, bool a_sky)
 
 // (48d) The gap fill of one pixel: its weight (0 = the old path), colour (linear, as the fallback's envColor after IrradianceToLinear),
 // what it used (1 screen, 2 cubemap matched, 3 cubemap without sky, 4 sky, (48g) 5 the material colour) and the hit distance (-1 = a miss / nothing).
-float SSRT_RTFill(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, out float3 o_color, out uint o_use,
+// (53f) a_src: the pixel whose ray is used (its record, direction and shaded colour); the band resolve reuses a neighbour's ray from this
+// pixel's own surface point (a_positionWS / a_normalWS / a_roughness). The weight also carries the smooth roughness ramp (no hard cutoff).
+float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, out float3 o_color, out uint o_use,
     out float o_hitDistance)
 {
     o_color = 0.0;
     o_use = 0u;
     o_hitDistance = -1.0;
-    const uint w0 = RTReflectHit[a_pixel];
-    if ((w0 & 0x80u) == 0u)
-        return 0.0;  // not traced (not selected, sky, no reprojected surface)
+    const uint w0 = RTReflectHit[a_src];
+    if ((w0 & (0x80u | kRTRecordWater)) != 0x80u)
+        return 0.0;  // not traced (not selected, sky, no reprojected surface), or (53f) a water ray
     const uint type = w0 & 7u;
     if (type == 6u)
         return 0.0;  // nothing within a rough ray's shortened range: unknown, the old path
-    const float3 R = SSRT_RTOctDecode(RTReflectDir[a_pixel]);
+    const float3 R = SSRT_RTOctDecode(RTReflectDir[a_src]);
     const float3 V = -normalize(a_positionWS);
-    // The prep's confidence in last frame's normal (0..7), and the ray above this frame's surface.
-    float weight = smoothstep(0.2, 0.7, float((w0 >> 3) & 7u) / 7.0) * smoothstep(0.0, 0.05, dot(a_normalWS, R));
+    // The prep's confidence in last frame's normal (0..7), and the ray above this frame's surface; (53f) x the roughness ramp.
+    float weight = smoothstep(0.2, 0.7, float((w0 >> 3) & 7u) / 7.0) * smoothstep(0.0, 0.05, dot(a_normalWS, R)) *
+                   (1.0 - smoothstep(RTRoughStart, RTRoughEnd, a_roughness));
     [branch] if (RTFlags & kRTFillLobe)
     {
         // Does the ray fit this frame's GGX lobe (a2 = r^4, as the trace and SSR sample it)? xi = the GGX CDF at the ray's half vector
@@ -730,7 +741,7 @@ float SSRT_RTFill(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a
         // availability (no material data / copy pending -> the cubemap path, fading in once the copy is ready; never a pop).
         [branch] if (RTFlags & kRTFillMaterial)
         {
-            const float4 shade = RTShade[a_pixel];
+            const float4 shade = RTShade[a_src];
             [branch] if (shade.a > 0.0)
             {
                 float3 material = filterInf(filterNaN(max(shade.rgb, 0.0))) * SharedData::ssrtSettings.SpecularMult * RTShadeScale;
@@ -757,6 +768,81 @@ float SSRT_RTFill(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a
     o_color = lerp(offColor, screenColor, screenWeight);
     o_use = screenWeight >= 0.5 ? 1u : offUse;
     return weight;
+}
+
+// (53f) "Band Resolve" (no denoiser needed): a band pixel (roughness >= 0.15, or any pixel that did not trace this frame) takes up to four of
+// THIS frame's traced rays from its 3x3 (its own first, then the 4 sides, then the corners), each reused from this pixel's own surface point
+// (its direction and hit distance: SSRT_RTFill with a_src = the neighbour), weighted by how surely the neighbour is the same surface: the
+// distance from this pixel's plane (tolerance 4 units + 2 % of the distance), the normals' agreement and the roughness difference, times a
+// small spatial tent. Purely spatial, current frame only (nothing multiplies ambient: hard constraint #3 untouched); the result is radiance
+// for the specular chain like any gap fill. Mirrors that traced keep their own ray (deterministic, no blur). Off: the own ray only (the prep
+// then traces every selected pixel).
+float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, out float3 o_color, out uint o_use,
+    out float o_hitDistance)
+{
+    o_color = 0.0;
+    o_use = 0u;
+    o_hitDistance = -1.0;
+    float result = 0.0;
+    const bool selfTraced = (RTReflectHit[a_pixel] & (0x80u | kRTRecordWater)) == 0x80u;
+    [branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && a_roughness < 0.15))
+    {
+        result = SSRT_RTFill(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
+    }
+    else
+    {
+        static const int2 kOffsets[9] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
+        static const float kTent[9] = { 1.0, 0.6, 0.6, 0.6, 0.6, 0.35, 0.35, 0.35, 0.35 };
+        const float tolerance = 4.0 + 0.02 * length(a_positionWS);
+        const int2 maxQ = int2(a_screenSize) - 1;
+        float sumB = 0.0, sumBF = 0.0, best = 0.0;
+        float3 sumC = 0.0;
+        uint taken = 0u;
+        [loop] for (uint k = 0u; k < 9u; ++k)
+        {
+            const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
+            float b = 0.0;
+            [branch] if (taken < 4u && (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u)
+                b = kTent[k];
+            [branch] if (b > 0.0 && k > 0u)
+            {
+                const float dq = DepthTexture[q].x;
+                const float2 uvq = (float2(q) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+                float4 Pq = mul(FrameBuffer::CameraViewProjInverse[a_eye], float4(2.0 * float2(uvq.x, 1.0 - uvq.y) - 1.0, dq, 1.0));
+                Pq.xyz /= Pq.w;
+                float3 nq;
+                float rq;
+                GetNormalRoughness(uint2(q), nq, rq);
+                nq = normalize(mul(FrameBuffer::CameraViewInverse[a_eye], float4(nq, 0.0)).xyz);
+                const float plane = abs(dot(Pq.xyz - a_positionWS, a_normalWS));
+                b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * (1.0 - smoothstep(0.5 * tolerance, tolerance, plane)) * smoothstep(0.8, 0.95, dot(nq, a_normalWS)) *
+                     (1.0 - smoothstep(0.08, 0.2, abs(clamp(rq, 0.02, 1.0) - a_roughness)));
+            }
+            [branch] if (b >= 0.01)
+            {
+                ++taken;
+                float3 c;
+                uint u;
+                float hd;
+                const float f = SSRT_RTFill(uint2(q), a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, c, u, hd);
+                sumB += b;
+                sumBF += b * f;
+                sumC += (b * f) * c;
+                [flatten] if (b * f > best)
+                {
+                    best = b * f;
+                    o_use = u;
+                    o_hitDistance = hd;
+                }
+            }
+        }
+        [branch] if (sumB > 0.0 && sumBF > 0.0)
+        {
+            o_color = sumC / sumBF;
+            result = sumBF / sumB;
+        }
+    }
+    return result;
 }
 #endif
 
@@ -1356,7 +1442,7 @@ float SSRT_RTFill(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a
                 float3 rtColor;
                 uint rtUse;
                 float rtHitDistance;
-                const float rtWeight = SSRT_RTFill(coords.xy, positionWS.xyz, world_space_normal, roughness, screen_size, eyeIndex, rtColor, rtUse, rtHitDistance);
+                const float rtWeight = SSRT_RTResolve(coords.xy, positionWS.xyz, world_space_normal, roughness, screen_size, eyeIndex, rtColor, rtUse, rtHitDistance);  // (53f)
                 [branch] if (rtWeight > 0.0)
                 {
                     envColor = lerp(envColor, rtColor, rtWeight);

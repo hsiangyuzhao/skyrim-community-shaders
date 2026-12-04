@@ -141,7 +141,8 @@ std::vector<FeatureListRenderer::MenuFuncInfo> FeatureListRenderer::BuildMenuLis
 					menuList.push_back(BuiltInMenu{ "Ambient Occlusion", []() { globals::features::rayTracing.DrawAOPage(); } });
 					// (49f) RT Sun Shafts / RT Light Shadows in Fog and Particles Use RT Shadows (were on the fog page and the main page).
 					menuList.push_back(BuiltInMenu{ "Fog & Particles", []() { globals::features::rayTracing.DrawFogParticlesPage(); } });
-					// (48k) No Reflections entry: RT reflections are hidden and always Off (DrawReflectionsPage stays in the source, unreachable).
+					// (53f) The Reflections entry is back (hidden 48k-53e): water layer + land Gap Fill.
+					menuList.push_back(BuiltInMenu{ "Reflections", []() { globals::features::rayTracing.DrawReflectionsPage(); } });
 				}
 			}
 		}

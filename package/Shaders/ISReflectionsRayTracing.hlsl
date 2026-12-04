@@ -202,6 +202,7 @@ float4 WaterSSRTReflection(float2 uv, float depth, float3 reflectionDirection, u
 // (53e) Water Reflection Chain: Dynamic Cubemaps' capture (t115-t117) and the chain's layers (cubemap march, composition, readout).
 #		include "Common/WaterReflectionCapture.hlsli"
 #		include "Common/WaterReflectionChain.hlsli"
+#		include "Common/WaterReflectionRT.hlsli"  // (53f) layer (1): the ray-traced hit
 #	endif
 
 float4 GetReflectionColor(
@@ -297,7 +298,7 @@ float4 GetReflectionColor(
 
 #	if !defined(VR)
 static const float3 kWaterReflDebugMarchHit = float3(0.8, 0.0, 0.8);  // (53e) magenta: cubemap march
-// (53f) orange, reserved for the ray-traced layer: float3(1.0, 0.5, 0.0).
+// (53f) the ray-traced layer: yellow (from the screen) / orange (material colour), WaterRT::kDebugOnScreen / kDebugOffScreen.
 
 /// (53e) Water Reflection Chain (F11 > Water > Water Effects > Water Reflections, main switch on; t117 bound): one fallback chain, each
 /// layer only fills what the previous ones left (Common/WaterReflectionChain.hlsli). Output float4(colour, alpha = the summed weights);
@@ -308,15 +309,33 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	const bool debugView = (flags & kWaterReflDebugFlag) != 0;
 	const float3 directionWS = normalize(mul(FrameBuffer::CameraViewInverse[eyeIndex], float4(reflectionDirection, 0.0)).xyz);
 
-	// ---- (53f) insertion point, layer (1): the ray-traced hit ----------------------------------------------------------------------
-	// With WaterCapture::kFlagRT: read the RT result for this pixel at t118 (colour, confidence c1); w1 = c1; layers (2) and (3) are
-	// then weighted by (1 - c1) in WaterReflectionChain::Compose; debug colour orange; readout layer kLayerRT. "Screen First" (user
-	// decision) swaps (1) and (2). Not implemented in 53e (t118 unbound, kFlagRT never set).
+	// ---- (53f) layer (1): the ray-traced hit (WaterCapture::kFlagRT: t118 / t119 bound) ------------------------------------------------
+	// RT first (default): it owns its hits (correct occlusion, objects off screen); "Screen First": the screen tracer owns its confident
+	// hits and RT fills what it leaves. Debug: yellow = RT hit coloured from the screen, orange = RT hit with its material colour.
+	const bool rtActive = WaterRT::Active();
+	const bool screenFirst = rtActive && WaterRT::ScreenFirst();
+	WaterReflectionChain::Layer rt;
+	rt.color = 0.0;
+	rt.conf = 0.0;
+	float rtOnScreen = 0.0;
+	[branch] if (rtActive)
+	{
+		float4 rtWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0));
+		const bool rtFog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
+		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen);
+	}
+	// RT first and fully sure: nothing below can show, skip it.
+	const bool rtOwns = rtActive && !screenFirst && rt.conf >= 0.999;
 
 	// ---- layer (2): the screen tracer (the 53d tracers, unchanged) -------------------------------------------------------------------
 	WaterReflectionChain::Layer screen;
 	bool skyHit = false;
-	[branch] if ((flags & kWaterReflSSRTFlag) && WaterSSRT[0].Active)
+	[branch] if (rtOwns)
+	{
+		screen.color = 0.0;
+		screen.conf = 0.0;
+	}
+	else if ((flags & kWaterReflSSRTFlag) && WaterSSRT[0].Active)
 	{
 		const float4 r = WaterSSRTReflectionKind(uv, depth, reflectionDirection, eyeIndex, flags, skyHit);
 		screen.color = r.xyz;
@@ -335,14 +354,14 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 		screen.conf = r.w;
 	}
 
-	// ---- layer (3): the cubemap march, where the screen tracer was not sure ---------------------------------------------------------
+	// ---- layer (3): the cubemap march, where the layers before were not sure ---------------------------------------------------------
 	float4 positionWS = float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0);
 	positionWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], positionWS);
 	const float3 waterWS = positionWS.xyz / positionWS.w;  // camera-relative
 	WaterReflectionChain::Layer march;
 	march.color = 0.0;
 	march.conf = 0.0;
-	[branch] if ((chainFlags & WaterCapture::kFlagMarch) && saturate(screen.conf) < 0.999)
+	[branch] if ((chainFlags & WaterCapture::kFlagMarch) && saturate(screen.conf) < 0.999 && !(rtActive && saturate(rt.conf) + saturate(screen.conf) * (1.0 - saturate(rt.conf)) >= 0.999))
 	{
 		const bool fog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
 		march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
@@ -350,8 +369,12 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 			march.color = kWaterReflDebugMarchHit;
 	}
 
-	float w2, w3;
-	const float4 result = WaterReflectionChain::Compose(screen, march, w2, w3);
+	float w1 = 0.0, w2, w3;
+	float4 result;
+	[branch] if (rtActive)
+		result = WaterReflectionChain::Compose3(rt, screen, march, screenFirst, w1, w2, w3);
+	else
+		result = WaterReflectionChain::Compose(screen, march, w2, w3);
 
 	// ---- the pixel-share readout (Diagnostics, while the debug view is on) ---------------------------------------------------------
 	[branch] if (chainFlags & WaterCapture::kFlagCounter)
@@ -375,7 +398,10 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 			else
 				engineWeight = WaterCapture::EngineWeight(waterWS, directionWS, chainFlags);
 		}
-		WaterReflectionChain::Count(pixel, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
+		[branch] if (rtActive)
+			WaterReflectionChain::CountRT(pixel, w1, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
+		else
+			WaterReflectionChain::Count(pixel, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
 	}
 	return result;
 }

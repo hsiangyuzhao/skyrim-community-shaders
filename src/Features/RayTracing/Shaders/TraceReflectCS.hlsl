@@ -38,12 +38,25 @@
 // BLASes through one entry per member geometry; the normal faces the ray, no skinned positions are readable here), and a sun visibility ray
 // from every hit whose face turns towards the sun (Sun.w = 1): any-hit, cut-outs solid, scene + terrain as occluders; ReflectOut bit 9 =
 // tested, bit 8 = lit. ReflectShadeCS (D3D11) shades the hits from this record.
+//
+// (53f) RT reflections revived (water layer + land Gap Fill, no denoiser):
+//  - Land pixels: AONormalPrepCS now selects deterministically by a density class (bits 30-31 of the prep word: 1 every pixel, 2 a
+//    checkerboard, 3 one pixel of each 2x2, the phase rotating per frame; 0 = not traced) instead of a stochastic IGN pick, and the GGX
+//    direction's random numbers are drawn on the traced pixels' own dense grid (the 50q lesson: screen-space IGN evaluated on a subset
+//    clusters into blotches). The prep's confidence is 2 bits now (bits 28-29), written to the record as 0 / 2 / 5 / 7.
+//  - Water pixels (kFlagWater): last frame's water surface height (WaterHeight t8, absolute world z; WaterPrepCS RT_REFLECT_WATER after the
+//    water draws), intersected with THIS frame's view ray (camera motion safe); where that point lies in front of this frame's opaque depth
+//    (the riverbed / ground in the prepass depth) one deterministic mirror ray (flat water normal, as the engine's water SSR) is traced from
+//    it, range 2 x Params.z; every s-th pixel (s = flag bits 8-11, the stride the water SSR image reads). The record gets kWaterRecord
+//    (bit 10); the land consumer ignores such records, the water SSR pass (ISReflectionsRayTracing, t118) reads only them.
+//  - kFlagLeavesSolid: cut-outs count as solid for every ray ("Leaves See-through" off); kFlagNoPlayer: the player is not traced
+//    (first person, "Show Yourself" off).
 
 struct RFConstants
 {
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse (jittered, as the depth)
 	float4 RenderSize;               // xy render size, zw 1 / size
-	float4 Params;                   // x frame, y flags (asuint), z max ray length (units), w unused
+	float4 Params;                   // x frame, y flags (asuint), z max ray length (units), w (53f) camera world z (water heights are absolute)
 	float4 Bias;                     // x constant ray offset, y per unit of distance, z character ray TMin, w unused
 	float4 Spheres[2];               // character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the others
 #if defined(RT_MATERIAL)
@@ -58,6 +71,7 @@ Texture2D<uint> ReflectPrep : register(t5);
 RWTexture2D<uint> ReflectOut : register(u0);
 RWByteAddressBuffer RayCounter : register(u1);
 RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
+Texture2D<float> WaterHeight : register(t8);   // (53f) last frame's water surface world z per pixel (|value| >= 1e30: no water)
 
 #if defined(RT_MATERIAL)
 static const uint kMatNone = 0xFFFFu, kMatNoAttr = 0xFFFEu, kMatCharacter = 0xFFFDu;  // Backend: kNoMaterial, markers past kMaterialMaxIds
@@ -74,6 +88,11 @@ static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the cha
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
 static const uint kFlagTerrain = 4u;      // terrain instances exist (kTerrainMask): include them
 static const uint kFlagRoughSolid = 8u;   // (48d) "Rough Rays: Leaves Solid"
+static const uint kFlagWater = 16u;       // (53f) water mirror rays (WaterHeight holds last frame's water)
+static const uint kFlagLeavesSolid = 64u; // (53f) "Leaves See-through" off: every cut-out counts as solid
+static const uint kFlagNoPlayer = 128u;   // (53f) first person, "Show Yourself" off: the player is not in any reflection
+static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
+static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
 static const uint kTerrainMask = 0x08u;      // Backend::kTerrainMask
@@ -347,6 +366,42 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 	return dot(closest, closest) <= sphere.w * sphere.w;
 }
 
+// (53f) Interleaved gradient noise (Jimenez 2014) at a dense grid coordinate.
+float IGN(float2 g)
+{
+	return frac(52.9829189 * frac(dot(g, float2(0.06711056, 0.00583715))));
+}
+
+// (53f) The water surface this frame's view ray D (unit, camera-relative) meets: last frame's water height at pixel p (or at a neighbour one
+// stride away: a water body is one plane), intersected with D. False: no water there last frame, the camera is not above it, the ray does
+// not go down, or the point lies behind this frame's opaque surface (a_opaqueDist). o_dist: the camera-to-water distance.
+bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, out float o_dist)
+{
+	o_dist = 0.0;
+	const int2 maxP = int2(C.RenderSize.xy) - 1;
+	float h = WaterHeight[p];
+	[branch] if (!(abs(h) < 1e30))
+	{
+		const int2 offsets[4] = { int2(a_stride, 0), int2(-a_stride, 0), int2(0, a_stride), int2(0, -a_stride) };
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+		{
+			const float hk = WaterHeight[clamp(p + offsets[k], int2(0, 0), maxP)];
+			if (!(abs(h) < 1e30) && abs(hk) < 1e30)
+				h = hk;
+		}
+	}
+	if (!(abs(h) < 1e30))
+		return false;
+	const float rel = h - C.Params.w;  // the water's height relative to the camera
+	if (!(rel < -0.5) || !(D.z < -1e-4))
+		return false;
+	const float t = rel / D.z;
+	if (!(t < a_opaqueDist - max(1.0, 0.002 * a_opaqueDist)))
+		return false;
+	o_dist = t;
+	return true;
+}
+
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const int2 p = int2(dtid.xy);
 	const bool inside = all(float2(p) < C.RenderSize.xy);
@@ -357,58 +412,94 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 	{
 		const float depth = abs(DepthMask[p]);
 		const uint prep = ReflectPrep[p];
-		[branch] if ((prep & 0x80000000u) != 0u && depth > 0.0 && depth < 0.999999)
+		const bool hasSurface = depth > 0.0 && depth < 0.999999;
+		const float3 Pd = PositionAt(p, hasSurface ? depth : 0.999999);
+		const float distD = length(Pd);
+		const float3 D = distD > 0.0 ? Pd / distD : float3(0, 0, -1);  // camera to pixel
+		// (53f) Which ray, if any: a water mirror ray (water class), a land ray (the prep's density class), or none.
+		bool water = false;
+		float waterDist = 0.0;
+		[branch] if (flags & kFlagWater)
 		{
-			const float3 P = PositionAt(p, depth);
-			const float dist = length(P);
-			const float3 D = dist > 0.0 ? P / dist : float3(0, 0, -1);  // camera to surface
-			// This frame's depth normal (the ray start's offset, as the other traces).
-			const int2 maxP = int2(C.RenderSize.xy) - 1;
-			const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
-			const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
-			const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
-			const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
-			const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
-			float3 Ng = cross(dy, dx);
-			const float nLen = length(Ng);
-			Ng = nLen > 1e-12 ? Ng / nLen : -D;
-			if (dot(Ng, D) > 0.0)
-				Ng = -Ng;
-			// Last frame's smooth normal and roughness (AONormalPrepCS RT_REFLECT): 11 + 11 bits octahedral (0..1 = -1..1), 6 bits
-			// roughness, 3 bits confidence, bit 31 valid.
-			const float2 e = float2(prep & 0x7FFu, (prep >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0;
-			float3 N = OctDecode(e);
-			if (dot(N, Ng) < 0.1)
-				N = Ng;  // a normal that disagrees with the surface (stale, wrong reprojection): the facet
-			const float roughness = float((prep >> 22) & 0x3Fu) / 63.0;
-			const uint confidence = (prep >> 28) & 0x7u;
-			float3 R = reflect(D, N);
-			[branch] if (roughness >= 0.001)
-			{
-				// The GGX half vector around N (a basis built from N; any rotation about N is as good for one isotropic sample).
-				const float3 helper = abs(N.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
-				const float3 T = normalize(cross(helper, N));
-				const float3 B = cross(N, T);
-				const uint frame = uint(C.Params.x);
-				const float a = frac(52.9829189 * frac(dot(float2(p) + float2(23.0, 71.0), float2(0.06711056, 0.00583715))));
-				const float b = frac(52.9829189 * frac(dot(float2(p) + float2(47.0, 13.0), float2(0.00583715, 0.06711056))));
-				const float2 E = frac(float2(a, b) + float(frame % 1024u) * float2(0.7548776662, 0.5698402910));
-				const float r2 = roughness * roughness;
-				const float3 H = ImportanceSampleGGX(E, r2 * r2);
-				const float3 Rg = reflect(D, normalize(T * H.x + B * H.y + N * H.z));
-				if (dot(Rg, Ng) > 0.0)
-					R = Rg;
-			}
-			R = normalize(R);
-			const float3 origin = P + Ng * (C.Bias.x + C.Bias.y * dist);
-			// (48d) Rough Rays: Leaves Solid: the cut-out budget and the range fall smoothly with the roughness (no hard step).
+			const int stride = int(max((flags >> 8) & 0xFu, 1u));
+			[branch] if (all((p % stride) == (stride >> 1)))
+				water = WaterOrigin(p, D, hasSurface ? distD : 1e30, stride, waterDist);
+		}
+		const uint landClass = prep >> 30;
+		[branch] if (water || (landClass != 0u && hasSurface))
+		{
+			float3 origin;
+			float3 R;
+			float3 Ng;
+			float dist;
+			float roughness = 0.0;
+			uint confidence = 7u;
 			float tMax = C.Params.z;
 			uint budget = 16u;
-			[branch] if (flags & kFlagRoughSolid)
+			[branch] if (water)
 			{
-				budget = uint(round(16.0 * (1.0 - smoothstep(0.35, 0.5, roughness))));
-				tMax *= lerp(1.0, 0.3, smoothstep(0.4, 0.9, roughness));
+				// (53f) One deterministic mirror ray off the flat water surface (Water.hlsl's ripples stay its own uv offset).
+				Ng = float3(0.0, 0.0, 1.0);
+				dist = waterDist;
+				R = reflect(D, Ng);
+				origin = D * waterDist + Ng * (C.Bias.x + C.Bias.y * dist);
+				tMax = C.Params.z * 2.0;
 			}
+			else
+			{
+				const float3 P = Pd;
+				dist = distD;
+				// This frame's depth normal (the ray start's offset, as the other traces).
+				const int2 maxP = int2(C.RenderSize.xy) - 1;
+				const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
+				const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
+				const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+				const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
+				const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
+				Ng = cross(dy, dx);
+				const float nLen = length(Ng);
+				Ng = nLen > 1e-12 ? Ng / nLen : -D;
+				if (dot(Ng, D) > 0.0)
+					Ng = -Ng;
+				// Last frame's smooth normal and roughness (AONormalPrepCS RT_REFLECT): 11 + 11 bits octahedral (0..1 = -1..1), 6 bits
+				// roughness, (53f) 2 bits confidence (0..3), 2 bits density class.
+				const float2 e = float2(prep & 0x7FFu, (prep >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0;
+				float3 N = OctDecode(e);
+				if (dot(N, Ng) < 0.1)
+					N = Ng;  // a normal that disagrees with the surface (stale, wrong reprojection): the facet
+				roughness = float((prep >> 22) & 0x3Fu) / 63.0;
+				confidence = (((prep >> 28) & 0x3u) * 7u + 1u) / 3u;  // 0 / 2 / 5 / 7 (the record keeps 3 bits)
+				R = reflect(D, N);
+				[branch] if (roughness >= 0.001)
+				{
+					// The GGX half vector around N (a basis built from N; any rotation about N is as good for one isotropic sample).
+					const float3 helper = abs(N.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+					const float3 T = normalize(cross(helper, N));
+					const float3 B = cross(N, T);
+					const uint frame = uint(C.Params.x);
+					// (53f) The random numbers on the traced pixels' own dense grid: every pixel (class 1), one per column pair of a row
+					// (class 2, the checkerboard), one per 2x2 block (class 3); evenly spread over exactly the pixels that trace.
+					const float2 g = float2(landClass == 2u ? int2(p.x >> 1, p.y) : (landClass == 3u ? (p >> 1) : p));
+					const float a = IGN(g + float2(23.0, 71.0));
+					const float b = IGN(g.yx + float2(47.0, 13.0));
+					const float2 E = frac(float2(a, b) + float(frame % 1024u) * float2(0.7548776662, 0.5698402910));
+					const float r2 = roughness * roughness;
+					const float3 H = ImportanceSampleGGX(E, r2 * r2);
+					const float3 Rg = reflect(D, normalize(T * H.x + B * H.y + N * H.z));
+					if (dot(Rg, Ng) > 0.0)
+						R = Rg;
+				}
+				R = normalize(R);
+				origin = P + Ng * (C.Bias.x + C.Bias.y * dist);
+				// (48d) Rough Rays: Leaves Solid: the cut-out budget and the range fall smoothly with the roughness (no hard step).
+				[branch] if (flags & kFlagRoughSolid)
+				{
+					budget = uint(round(16.0 * (1.0 - smoothstep(0.35, 0.5, roughness))));
+					tMax *= lerp(1.0, 0.3, smoothstep(0.4, 0.9, roughness));
+				}
+			}
+			if (flags & kFlagLeavesSolid)
+				budget = 0u;  // (53f) "Leaves See-through" off
 			const bool shortened = tMax < C.Params.z * 0.999;
 			const float footprint = dist * 2.0 * C.RenderSize.w;
 			uint type = kHitMiss;
@@ -420,8 +511,12 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 #else
 			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit);
 #endif
-			const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
-			[branch] if (characters && (SphereOnSegment(origin, R, tHit, C.Spheres[0]) || SphereOnSegment(origin, R, tHit, C.Spheres[1])))
+			// Characters: (53f) the player only when allowed (first person: "Show Yourself"); in first person never for land pixels near the
+			// camera (it sits inside the body); water rays start on the water.
+			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
+			const uint characterMask = noPlayer ? kNpcMask : kCharacterMasks;
+			const bool characters = (flags & kFlagCharacters) && (water || !((flags & kFlagFirstPerson) && dist < kFirstPersonNear));
+			[branch] if (characters && ((!noPlayer && SphereOnSegment(origin, R, tHit, C.Spheres[0])) || SphereOnSegment(origin, R, tHit, C.Spheres[1])))
 			{
 				RayDesc ray;
 				ray.Origin = origin;
@@ -429,7 +524,7 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 				ray.TMin = C.Bias.z;
 				ray.TMax = tHit;
 				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-				q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
+				q.TraceRayInline(Scene, RAY_FLAG_NONE, characterMask, ray);
 				q.Proceed();
 				if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 					type = kHitCharacter;
@@ -444,7 +539,7 @@ bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
 			if (type == kHitMiss && shortened)
 				type = kHitRangeEnd;  // (48d) nothing within the shortened range: unknown, not the sky
 			const float distance = (type == kHitMiss || type == kHitRangeEnd) ? 0.0 : min(tHit, 65000.0);
-			result = kTraced | type | (min(confidence, 7u) << 3) | (f32tof16(distance) << 16);
+			result = kTraced | type | (min(confidence, 7u) << 3) | (f32tof16(distance) << 16) | (water ? kWaterRecord : 0u);
 #if defined(RT_MATERIAL)
 			// (48g) Sun visibility at the hit (the shading pass's direct sun): only where the hit's face turns towards the sun; bit 9 = tested,
 			// bit 8 = lit (facing and nothing in the way). Characters: their record's normal faces the ray.

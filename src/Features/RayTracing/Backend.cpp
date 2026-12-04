@@ -451,6 +451,9 @@ namespace RayTracingRT
 			// (48f) The surface record (u3, u4; filled while Capture Materials has its textures).
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynReflect + 4));
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynReflect + 5));
+			// (53f) The water height SRV (t8; filled while RT water reflections have their texture; a null view reads 0, never used then).
+			nullSrv.Format = kPointWaterDistFormat;
+			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynReflectWater));
 			// (49b) RT fog: per set the depth SRV (t5, copied from the sun table each frame) and the three atlas UAVs (filled while they exist).
 			for (std::uint32_t set = 0; set < 2; ++set) {
 				nullSrv.Format = kDepthMaskFormat;
@@ -1819,11 +1822,17 @@ namespace RayTracingRT
 		// 36 + 2 + 1 + 2 + 2 + 2 + 1 = 46 DWORDs. (48d) The table also holds the direction word's UAV (u2, offset 3).
 		// (48f) + the surface record (u3 / u4, table offsets 4, 5), the instance table t6 and the attributes t7 (root SRVs): 50 DWORDs. Only the
 		// RT_MATERIAL variants reference them; the 48e variants run unchanged with this root signature.
-		D3D12_DESCRIPTOR_RANGE ranges[6]{};
+		// (53f) + the water height SRV (t8, table offset kDynReflectWater - kDynReflect): one more range in the same table, so the root
+		// signature stays 54 DWORDs.
+		D3D12_DESCRIPTOR_RANGE ranges[7]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
 		ranges[0].OffsetInDescriptorsFromTableStart = 0;
+		ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[6].NumDescriptors = 1;
+		ranges[6].BaseShaderRegister = 8;
+		ranges[6].OffsetInDescriptorsFromTableStart = kDynReflectWater - kDynReflect;
 		ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[1].NumDescriptors = 1;
 		ranges[1].BaseShaderRegister = 0;
@@ -1865,7 +1874,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 6;
+		params[2].DescriptorTable.NumDescriptorRanges = 7;
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -1994,6 +2003,7 @@ namespace RayTracingRT
 		if (reflectDir_.resource12)
 			Retire(reflectDir_.resource12, 0, nullptr);  // (48d)
 		ReleaseReflectSurfaceTextures();  // (48f) sized with them
+		ReleaseReflectWaterTexture();     // (53f)
 		if (reflectCounterReadback_ && reflectCounterMapped_)
 			reflectCounterReadback_->Unmap(0, nullptr);
 		reflectCounterMapped_ = nullptr;
@@ -2047,6 +2057,55 @@ namespace RayTracingRT
 		srvDesc.Format = kReflectFormat;
 		device_->CreateShaderResourceView(reflectPrep_.resource12.Get(), &srvDesc, StagingCpu(kDynReflect + 2));
 		device_->CreateUnorderedAccessView(reflectDir_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynReflect + 3));  // (48d)
+	}
+
+	bool Backend::EnsureReflectWaterTexture(std::uint32_t a_width, std::uint32_t a_height)
+	{
+		// (53f) RT water reflections: last frame's water surface height (R32_FLOAT, the format Point Light Shadows on Water already shares).
+		if (!ReflectAvailable() || !stagingHeap_ || a_width == 0 || a_height == 0)
+			return false;
+		if (reflectWater_.resource12 && reflectWaterWidth_ == a_width && reflectWaterHeight_ == a_height)
+			return true;
+		ReleaseReflectWaterTexture();
+		if (!CreateSharedTexture(a_width, a_height, kPointWaterDistFormat, true, false, reflectWater_, "RayTracing ReflectWaterHeight", false)) {
+			reflectWater_ = {};
+			logger::warn("[RayTracing] RT water reflections: could not create the water height texture; no water rays");
+			return false;
+		}
+		// No water known yet.
+		const float none[4] = { 3.0e38f, 3.0e38f, 3.0e38f, 3.0e38f };
+		if (device11_) {
+			ComPtr<ID3D11DeviceContext> context11;
+			device11_->GetImmediateContext(&context11);
+			if (context11)
+				context11->ClearUnorderedAccessViewFloat(reflectWater_.uav11.Get(), none);
+		}
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = kPointWaterDistFormat;
+		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srvDesc.Texture2D.MipLevels = 1;
+		device_->CreateShaderResourceView(reflectWater_.resource12.Get(), &srvDesc, StagingCpu(kDynReflectWater));
+		reflectWaterWidth_ = a_width;
+		reflectWaterHeight_ = a_height;
+		logger::info("[RayTracing] RT water reflections: water height texture {}x{}", a_width, a_height);
+		return true;
+	}
+
+	void Backend::ReleaseReflectWaterTexture()
+	{
+		if (reflectWater_.resource12)
+			Retire(reflectWater_.resource12, 0, nullptr);
+		reflectWater_ = {};
+		reflectWaterWidth_ = reflectWaterHeight_ = 0;
+		if (stagingHeap_ && device_) {
+			D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};
+			nullSrv.Format = kPointWaterDistFormat;
+			nullSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+			nullSrv.Texture2D.MipLevels = 1;
+			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynReflectWater));
+		}
 	}
 
 	bool Backend::EnsureReflectFence()
@@ -2121,6 +2180,12 @@ namespace RayTracingRT
 			Transition(reflectDir_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 		};
 		a_list->ResourceBarrier(4, pre);
+		// (53f) The water height (written by D3D11 after last frame's water draws): read by the water class.
+		ID3D12Resource* water = reflectWater_.resource12.Get();
+		if (water) {
+			D3D12_RESOURCE_BARRIER waterPre = Transition(water, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			a_list->ResourceBarrier(1, &waterPre);
+		}
 		const UINT queryBase = static_cast<UINT>(kContexts * 8 + a_index * 2);
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
@@ -2174,6 +2239,10 @@ namespace RayTracingRT
 			Transition(reflectDir_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 		};
 		a_list->ResourceBarrier(4, post);
+		if (water) {
+			D3D12_RESOURCE_BARRIER waterPost = Transition(water, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &waterPost);
+		}
 		D3D12_RESOURCE_BARRIER toCopy = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
 		a_list->CopyBufferRegion(reflectCounterReadback_.Get(), sizeof(std::uint32_t) * a_index, reflectCounter_.Get(), 0, sizeof(std::uint32_t));

@@ -2644,6 +2644,9 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
                 ssrCBData.RTCaptureOffset[1] = dynamicCubemaps.plainCaptureValid ? eye.y - capture.y : 0.0f;
                 ssrCBData.RTCaptureOffset[2] = dynamicCubemaps.plainCaptureValid ? eye.z - capture.z : 0.0f;
                 ssrCBData.RTCaptureOffset[3] = dynamicCubemaps.plainCaptureValid ? 1.0f : 0.0f;
+                ssrCBData.RTRoughStart = fill.roughStart;  // (53f)
+                ssrCBData.RTRoughEnd = fill.roughEnd;
+                ssrCBData.RTResolve = fill.resolve;
                 ssrtCB->Update(ssrCBData);
                 rtBeyondThisFrame = (fill.flags & RayTracing::kGapFillBeyond) != 0 && DistanceLimitOnChain(true);
             }

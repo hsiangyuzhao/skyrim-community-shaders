@@ -44,11 +44,13 @@
 cbuffer ReflectShadeCB : register(b0)
 {
 	uint4 Size;     // render width, height, frame counter (as MaterialCopy readyFrame), flags (kFlag*)
-	float4 Params;  // x fade-in frames, y global fade (0..1), z light count, w unused
+	float4 Params;  // x fade-in frames, y global fade (0..1), z light count, w (53f) the camera's world z (water heights are absolute)
 };
 
 static const uint kFlagSkylighting = 1u, kFlagLights = 2u, kFlagDebug = 4u, kFlagStats = 8u, kFlagSunVisibility = 16u;
 static const uint kFlagGlow = 32u;                                           // (48h) "Material Hits: Glow"
+static const uint kFlagWater = 64u;  // (53f) water mirror rays in the record: their origin from WaterHeight (t16); bits 8-11 the water stride
+static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10
 static const uint kEmitOn = 1u, kEmitGlowMap = 2u, kEmitGlowPending = 4u;  // (48h) Materials[].Glow.z (Backend kEmit*)
 
 Texture2D<uint> ReflectOut : register(t0);
@@ -97,6 +99,7 @@ struct ShadeLight  // Light Limit Fix's Light (LightLimitFix/Common.hlsli, 96 by
 StructuredBuffer<ShadeLight> Lights : register(t13);
 Texture2D<float> SceneDepth : register(t14);
 Texture2D<float4> ScreenColor : register(t15);
+Texture2D<float> WaterHeight : register(t16);  // (53f) last frame's water surface world z (WaterPrepCS RT_REFLECT_WATER), kFlagWater only
 SamplerState LinearWrap : register(s0);
 
 RWTexture2D<float4> ShadeOut : register(u0);
@@ -158,6 +161,29 @@ float3 PositionAt(uint2 p, float depth)
 	const float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
 	const float4 pos = mul(FrameBuffer::CameraViewProjInverse[0], clip);
 	return pos.xyz / pos.w;
+}
+
+// (53f) A water mirror ray's origin (ReflectOut bit 10): this frame's view ray through pixel p meets last frame's water height there (or one
+// stride away), exactly as TraceReflectCS WaterOrigin found it (the same texture, read before this frame's WaterPrepCS rewrites it).
+float3 WaterOriginAt(uint2 p)
+{
+	const float3 far = PositionAt(p, 0.999999);
+	const float3 D = normalize(far);
+	const int stride = int(max((Size.w >> 8) & 0xFu, 1u));
+	const int2 maxP = int2(Size.xy) - 1;
+	float h = WaterHeight[p];
+	[branch] if (!(abs(h) < 1e30))
+	{
+		const int2 offsets[4] = { int2(stride, 0), int2(-stride, 0), int2(0, stride), int2(0, -stride) };
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+		{
+			const float hk = WaterHeight[clamp(int2(p) + offsets[k], int2(0, 0), maxP)];
+			if (!(abs(h) < 1e30) && abs(hk) < 1e30)
+				h = hk;
+		}
+	}
+	const float rel = abs(h) < 1e30 ? h - Params.w : -1.0;
+	return D * (D.z < -1e-4 ? rel / D.z : 0.0);
 }
 
 // The hit's albedo (game texture values as stored) and whether it is known (0 = no data / pending). (48h) o_uv / o_lod: where the copy was
@@ -309,7 +335,12 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 		{
 			const float distance = f16tof32(w0 >> 16);
 			const float3 R = OctDecode16(ReflectDir[p]);
-			const float3 P = PositionAt(p, SceneDepth[p]);
+			// (53f) Water mirror rays start on last frame's water plane (Size.w & kFlagWater, t16); land rays on this frame's surface.
+			float3 P;
+			[branch] if ((Size.w & kFlagWater) && (w0 & kWaterRecord))
+				P = WaterOriginAt(p);
+			else
+				P = PositionAt(p, SceneDepth[p]);
 			const float3 hitPos = P + R * distance;
 			const uint s1 = ReflectSurf1[p];
 			const uint material = s1 & 0xFFFFu;

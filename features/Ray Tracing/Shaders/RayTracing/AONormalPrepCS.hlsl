@@ -38,6 +38,8 @@ cbuffer AONormalCB : register(b0)
 	// sends 2 / 3, so g = 1), z the SSR distance limit along the view axis (units; 0 = none: no limit or "Also Beyond SSR Distance").
 	float4 ReflectSelect;
 	uint4 ReflectFlags;                  // (48d) x frame (the rolling noise), y bit 0: material from the more confident candidate
+	                                     // (53f) z bit 0: land pixels trace at all (the Gap Fill consumer runs), bit 1: Band Resolve (reduced
+	                                     // density in the band; off = every selected pixel traces)
 #endif
 };
 
@@ -56,6 +58,11 @@ RWTexture2D<unorm float4> DebugOut : register(u1);  // (47k) only bound while a 
 // pixel keeps the cubemap, so over a few frames p is the RT / cubemap blend. Not past the SSR distance limit (unless "Also Beyond SSR
 // Distance"). The material (reflectance, roughness) comes from the more confident of the two reprojection candidates (ReflectFlags.y
 // bit 0; 48a always took the camera candidate, so a moving character read the background behind it).
+// (53f) No stochastic pick any more (it needed a denoiser): the selection is deterministic by a density class, smooth in roughness through
+// the consumer's own weight ramp. Bits 28-29 = confidence (0..3), bits 30-31 = class (0 not traced, 1 every pixel, 2 checkerboard, 3 one
+// pixel of each 2x2; the phase rotates per frame). p >= 0.6: class 1 (smooth surfaces, dense and deterministic); 0.25 <= p < 0.6: class 2;
+// 1/32 <= p < 0.25: class 3. With Band Resolve off every selected pixel is class 1. The consumer (SSRT_RTFill + its band resolve) fills
+// the untraced pixels from traced neighbours of this frame.
 #if defined(RT_REFLECT)
 Texture2D<float4> PrevReflectance : register(t4);  // last frame's REFLECTANCE (Deferred.h)
 RWTexture2D<uint> ReflectPrep : register(u2);
@@ -345,11 +352,20 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 				const float3 forward = normalize(PositionAt(float2(0.5, 0.5), 0.5, InvViewProj));
 				inRange = dot(P, forward) < ReflectSelect.z * 1.01;
 			}
-			const float2 np = float2(p) + 5.588238 * float(ReflectFlags.x & 63u);
-			const float noise = frac(52.9829189 * frac(dot(np, float2(0.06711056, 0.00583715))));
-			if (importance >= 1.0 / 32.0 && inRange && noise < importance) {
+			// (53f) The density class and whether this pixel traces this frame (deterministic, rotating phase).
+			const uint frame = ReflectFlags.x;
+			const bool resolve = (ReflectFlags.z & 2u) != 0u;
+			uint densityClass = 0u;
+			if ((ReflectFlags.z & 1u) && importance >= 1.0 / 32.0 && inRange)
+				densityClass = (!resolve || importance >= 0.6) ? 1u : (importance >= 0.25 ? 2u : 3u);
+			bool traces = densityClass == 1u;
+			[flatten] if (densityClass == 2u)
+				traces = ((uint(p.x) + uint(p.y) + frame) & 1u) == 0u;
+			else if (densityClass == 3u)
+				traces = (uint(p.x) & 1u) == (frame & 1u) && (uint(p.y) & 1u) == ((frame >> 1) & 1u);
+			if (traces) {
 				const uint2 o = uint2(round(saturate(OctEncode(n) * 0.5 + 0.5) * 2047.0));
-				reflectPacked = o.x | (o.y << 11) | (uint(round(roughness * 63.0)) << 22) | (uint(round(saturate(c) * 7.0)) << 28) | 0x80000000u;
+				reflectPacked = o.x | (o.y << 11) | (uint(round(roughness * 63.0)) << 22) | (uint(round(saturate(c) * 3.0)) << 28) | (densityClass << 30);
 			}
 		}
 #endif

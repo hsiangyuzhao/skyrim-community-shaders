@@ -19,6 +19,7 @@
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
+#include "Utils/WaterReflections.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	RayTracing::Settings,
@@ -296,6 +297,13 @@ namespace
 		float InvViewProj[16];  // row-major, as the trace's
 		float RenderSize[4];    // xy size, zw 1 / size
 	};
+	// (53f) WaterPrepCS RT_REFLECT_WATER (RT water reflections: + the water height).
+	struct alignas(16) WaterPrepReflectConstants
+	{
+		float InvViewProj[16];
+		float RenderSize[4];
+		float Camera[4];  // z: the camera's world z of InvViewProj's frame
+	};
 
 	// (46b) Point-light shadows.
 	// (47q) 3 too (High indoors); (48a) up to 6: slots 4 - 5 in a second texture set, allocated only while K > 4.
@@ -360,6 +368,7 @@ namespace
 	// (46f) RTAO.
 	// (48a) RT reflections step 1: TraceReflectCS flags, and how far a reflection ray looks (about 117 m; past it: a miss).
 	constexpr std::uint32_t kReflectTraceCharacters = 1u, kReflectTraceFirstPerson = 2u, kReflectTraceTerrain = 4u, kReflectTraceRoughSolid = 8u;  // (48d) + Rough Rays: Leaves Solid
+	constexpr std::uint32_t kReflectTraceWater = 16u, kReflectTraceLeavesSolid = 64u, kReflectTraceNoPlayer = 128u;  // (53f) + water class (stride in bits 8-11), leaves solid, no player
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAOFadeStartShare = 0.75f;  // the RT weight falls from 75 % of the distance to 0 at it (back to SSGI AO)
@@ -1620,7 +1629,7 @@ void RayTracing::UpdateAlphaCasters()
 		switchOff("the GPU driver did not accept the alpha-tested ray query shader");
 	alphaRequested = settings.Foliage != static_cast<int>(RayTracingScene::FoliageMode::ShadowMap) || settings.Cutouts;
 	// (48f) Capture Materials: the backend accepts materials / attributes before the scene captures with them (its config below).
-	settings.ReflectionsMode = 0;  // (48k) RT reflections hidden: always Off (the 48j Off path)
+	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 2);  // (53f) the 48k forced Off is gone
 	if (backend.IsReady())
 		backend.SetMaterialsEnabled(MaterialsWanted());
 	if (backend.IsReady() && backend.MaterialsEnabled())
@@ -1649,7 +1658,6 @@ void RayTracing::UpdateAlphaCasters()
 
 	// (48a) RT reflections step 1. Turned on (again): an earlier automatic switch-off is forgotten. Off: no terrain (the next scene
 	// Update releases every terrain BLAS), no textures, no dispatch.
-	settings.ReflectionsMode = 0;  // (48k) RT reflections hidden: always Off ((48d) was 0 - 2)
 	if (settings.ReflectionsMode != 0 && !reflectRequested) {
 		backend.ClearReflectFault();
 		reflectOffReason.clear();
@@ -1659,6 +1667,10 @@ void RayTracing::UpdateAlphaCasters()
 	scene.SetTerrainLoadingPrep(settings.ReflectionsLoadingPrep);  // (48e)
 	if (!ReflectionsWanted() && backend.IsReady() && backend.ReflectBytes())
 		backend.ReleaseReflectResources();
+	if (!ReflectWaterWanted() && backend.IsReady() && backend.ReflectWaterReady()) {
+		backend.ReleaseReflectWaterTexture();  // (53f)
+		reflWaterValid = false;
+	}
 	// (48f) Capture Materials off (or RT Reflections Off): no surface record; the rest goes once the re-captured scene no longer uses it.
 	if (backend.IsReady()) {
 		if (!ShadeWanted() && shadeTexture)
@@ -2160,9 +2172,22 @@ void RayTracing::LoadSettings(json& o_json)
 		// sun's uniform-tile fast path, the SSS tile mask, smooth blur width, keep buildings in the sun map, RTAO tight history and
 		// filter only where traced) are fixed on; Spatial Static Chunks and Skip the Game's Shadow Maps (with Adaptive) fixed off.
 		// Their keys (and 48l's PointNoiseFastHistory) are ignored and dropped on the next save.
-		// (48k) RT reflections hidden: the saved mode is only kept for writing back; the renderer always runs Off.
-		reflectionsModeSaved = std::clamp(read("ReflectionsMode", defaults.ReflectionsMode), 0, 2);
-		settings.ReflectionsMode = 0;
+		// (53f) RT reflections revived. 48k-53e forced the mode to 0 (Off) and wrote the loaded value back, so a saved 0 without
+		// "ReflectionsModeChosen" was never the user's choice: it becomes Gap Fill (2) once; from then on the saved mode is the user's own.
+		settings.ReflectionsModeChosen = read("ReflectionsModeChosen", false);
+		settings.ReflectionsMode = std::clamp(read("ReflectionsMode", 2), 0, 2);
+		if (!settings.ReflectionsModeChosen && settings.ReflectionsMode == 0) {
+			settings.ReflectionsMode = 2;
+			logger::info("[RayTracing] RT Reflections: the saved Off dates from before 53f (forced since 48k): Gap Fill");
+		}
+		settings.ReflectionsModeChosen = true;
+		settings.ReflectionsWater = read("ReflectionsWater", defaults.ReflectionsWater);
+		settings.ReflectionsScreenFirst = read("ReflectionsScreenFirst", defaults.ReflectionsScreenFirst);
+		settings.ReflectionsCharacters = read("ReflectionsCharacters", defaults.ReflectionsCharacters);
+		settings.ReflectionsLeavesSeeThrough = read("ReflectionsLeavesSeeThrough", defaults.ReflectionsLeavesSeeThrough);
+		settings.ReflectionsShowYourself = read("ReflectionsShowYourself", defaults.ReflectionsShowYourself);
+		settings.ReflectionsWaterHalf = read("ReflectionsWaterHalf", defaults.ReflectionsWaterHalf);
+		settings.ReflectionsBandResolve = read("ReflectionsBandResolve", defaults.ReflectionsBandResolve);
 		settings.ReflectionsTerrain = read("ReflectionsTerrain", defaults.ReflectionsTerrain);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
@@ -2349,7 +2374,15 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["AOBroadRate"] = settings.AOBroadRate;  // (47q) replaces AOHalfResFar
 	o_json["SunSize"] = settings.SunSize;          // (47q)
 	o_json["CustomNpcFullDistance"] = settings.CustomNpcFullDistance;
-	o_json["ReflectionsMode"] = reflectionsModeSaved;  // (48k) as loaded (the runtime value is always 0)
+	o_json["ReflectionsMode"] = settings.ReflectionsMode;  // (53f) the user's again (48k-53e wrote the loaded value back)
+	o_json["ReflectionsModeChosen"] = true;
+	o_json["ReflectionsWater"] = settings.ReflectionsWater;
+	o_json["ReflectionsScreenFirst"] = settings.ReflectionsScreenFirst;
+	o_json["ReflectionsCharacters"] = settings.ReflectionsCharacters;
+	o_json["ReflectionsLeavesSeeThrough"] = settings.ReflectionsLeavesSeeThrough;
+	o_json["ReflectionsShowYourself"] = settings.ReflectionsShowYourself;
+	o_json["ReflectionsWaterHalf"] = settings.ReflectionsWaterHalf;
+	o_json["ReflectionsBandResolve"] = settings.ReflectionsBandResolve;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
 	o_json["ReflectionsRoughEnd"] = settings.ReflectionsRoughEnd;
@@ -5327,7 +5360,9 @@ bool RayTracing::WaterTracking() const
 
 void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 {
-	if (!WaterTracking())
+	// (53f) RT water reflections need the same prep (the water height for the next frame's water rays), with or without the point lights.
+	const bool reflWater = ReflectWaterWanted() && backend.ReflectWaterReady();
+	if (!WaterTracking() && !reflWater)
 		return;
 	const uint32_t frame = globals::state->frameCount;
 	const auto* shader = globals::state->currentShader;
@@ -5354,6 +5389,11 @@ void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 	}
 	if (waterPrepPending && waterSeenFrame == frame) {
 		waterPrepPending = false;
+		// (53f) Without the point lights' part only the water height is made (the point gate below does not apply to it).
+		if (!WaterTracking()) {
+			PrepWaterDistance(a_context, false, true);
+			return;
+		}
 		// (47p) Skipped while no traced point light reaches any water drawn, this frame or the last (the next frame then traces
 		// nothing from the water: exactly what it would trace when no light reaches it).
 		if (PerfOptions::settings.WaterPrepGate) {
@@ -5379,20 +5419,30 @@ void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 			waterGateReachLast = reach;
 			if (skip) {
 				++waterGateSkips;
+				if (reflWater)
+					PrepWaterDistance(a_context, false, true);  // (53f) the water height still
 				return;
 			}
 		} else {
 			waterGateReachLast = true;
 		}
-		PrepWaterDistance(a_context);
+		PrepWaterDistance(a_context, true, reflWater);
 	}
 }
 
-void RayTracing::PrepWaterDistance(ID3D11DeviceContext* a_context)
+void RayTracing::PrepWaterDistance(ID3D11DeviceContext* a_context, bool a_point, bool a_reflect)
 {
+	// (53f) a_point: the point lights' water distance (47i); a_reflect: the water height of RT water reflections (WaterPrepCS RT_REFLECT_WATER,
+	// u1). One dispatch for both; the plain variant (point only) is unchanged.
 	auto& main = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-	if (!main.texture || !main.depthSRV || !backend.PointWaterDistUAV() || !backend.DepthMaskSRV() || waterRenderWidth == 0 || waterRenderHeight == 0)
+	a_point = a_point && backend.PointWaterDistUAV() && waterRenderWidth != 0 && waterRenderHeight != 0;
+	a_reflect = a_reflect && backend.ReflectWaterUAV() && reflWaterWidth != 0 && reflWaterHeight != 0 && !waterPrepReflectFailed;
+	if (a_point && a_reflect && (waterRenderWidth != reflWaterWidth || waterRenderHeight != reflWaterHeight))
+		a_reflect = false;  // sizes differ for a frame (a resize): the point part first
+	if (!main.texture || !main.depthSRV || !backend.DepthMaskSRV() || (!a_point && !a_reflect))
 		return;
+	const std::uint32_t prepWidth = a_point ? waterRenderWidth : reflWaterWidth;
+	const std::uint32_t prepHeight = a_point ? waterRenderHeight : reflWaterHeight;
 	D3D11_TEXTURE2D_DESC desc{};
 	main.texture->GetDesc(&desc);
 	if (desc.SampleDesc.Count != 1)
@@ -5418,50 +5468,93 @@ void RayTracing::PrepWaterDistance(ID3D11DeviceContext* a_context)
 		}
 		waterDepthCopyDesc = desc;
 	}
-	if (!waterPrepCS) {
-		waterPrepCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", {}, "cs_5_0")));
-		if (!waterPrepCS) {
-			logger::warn("[RayTracing] Point Light Shadows on Water: WaterPrepCS did not compile; switched off");
-			pointWaterOn = false;
-			return;
+	ID3D11ComputeShader* shader = nullptr;
+	ID3D11Buffer* constants = nullptr;
+	if (a_reflect) {
+		// (53f) The RT_REFLECT_WATER variant (the point distance at u0 too when a_point; unbound u0 drops its writes).
+		if (!waterPrepReflectCS) {
+			waterPrepReflectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", { { "RT_REFLECT_WATER", "" } }, "cs_5_0")));
+			if (!waterPrepReflectCS) {
+				logger::warn("[RayTracing] RT water reflections: WaterPrepCS (RT_REFLECT_WATER) did not compile; no water rays");
+				waterPrepReflectFailed = true;
+				reflWaterValid = false;
+				if (!a_point)
+					return;
+				a_reflect = false;
+			}
 		}
 	}
-	if (!waterPrepCB)
-		waterPrepCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterPrepConstants>());
-	WaterPrepConstants cb{};
-	std::memcpy(cb.InvViewProj, waterInvViewProj, sizeof(cb.InvViewProj));
-	cb.RenderSize[0] = static_cast<float>(waterRenderWidth);
-	cb.RenderSize[1] = static_cast<float>(waterRenderHeight);
-	cb.RenderSize[2] = 1.0f / static_cast<float>(waterRenderWidth);
-	cb.RenderSize[3] = 1.0f / static_cast<float>(waterRenderHeight);
-	waterPrepCB->Update(cb);
+	if (a_reflect) {
+		if (!waterPrepReflectCB)
+			waterPrepReflectCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterPrepReflectConstants>());
+		WaterPrepReflectConstants cb{};
+		std::memcpy(cb.InvViewProj, reflWaterInvViewProj, sizeof(cb.InvViewProj));
+		cb.RenderSize[0] = static_cast<float>(prepWidth);
+		cb.RenderSize[1] = static_cast<float>(prepHeight);
+		cb.RenderSize[2] = 1.0f / static_cast<float>(prepWidth);
+		cb.RenderSize[3] = 1.0f / static_cast<float>(prepHeight);
+		cb.Camera[2] = static_cast<float>(reflWaterCamZ);
+		waterPrepReflectCB->Update(cb);
+		shader = waterPrepReflectCS.get();
+		constants = waterPrepReflectCB->CB();
+	} else {
+		if (!waterPrepCS) {
+			waterPrepCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", {}, "cs_5_0")));
+			if (!waterPrepCS) {
+				logger::warn("[RayTracing] Point Light Shadows on Water: WaterPrepCS did not compile; switched off");
+				pointWaterOn = false;
+				return;
+			}
+		}
+		if (!waterPrepCB)
+			waterPrepCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<WaterPrepConstants>());
+		WaterPrepConstants cb{};
+		std::memcpy(cb.InvViewProj, waterInvViewProj, sizeof(cb.InvViewProj));
+		cb.RenderSize[0] = static_cast<float>(waterRenderWidth);
+		cb.RenderSize[1] = static_cast<float>(waterRenderHeight);
+		cb.RenderSize[2] = 1.0f / static_cast<float>(waterRenderWidth);
+		cb.RenderSize[3] = 1.0f / static_cast<float>(waterRenderHeight);
+		waterPrepCB->Update(cb);
+		shader = waterPrepCS.get();
+		constants = waterPrepCB->CB();
+	}
 
 	GpuBucketScope waterTimer(Util::GpuBucket::RayTracingWaterPrep);  // (47j) F7 water_prep_gpu_ms
+	// (53f) This frame's reflection trace reads the water height texture: it must be done before it is rewritten (normally long done:
+	// the water SSR draw already waited; no-op then).
+	if (a_reflect)
+		backend.WaitForReflections();
 	// The depth as it is after the water (GPU copy in command order), then the water's distance where it lies in front of the
 	// opaque depth (the trace's DepthMask).
 	a_context->CopyResource(waterDepthCopy.get(), main.texture);
-	ID3D11Buffer* cbs[1] = { waterPrepCB->CB() };
+	ID3D11Buffer* cbs[1] = { constants };
 	ID3D11ShaderResourceView* srvs[2] = { waterDepthCopySRV.get(), backend.DepthMaskSRV() };
-	ID3D11UnorderedAccessView* uavs[1] = { backend.PointWaterDistUAV() };
+	ID3D11UnorderedAccessView* uavs[2] = { a_point ? backend.PointWaterDistUAV() : nullptr, a_reflect ? backend.ReflectWaterUAV() : nullptr };
 	a_context->CSSetConstantBuffers(0, 1, cbs);
 	a_context->CSSetShaderResources(0, 2, srvs);
-	a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-	a_context->CSSetShader(waterPrepCS.get(), nullptr, 0);
-	a_context->Dispatch((waterRenderWidth + 7) / 8, (waterRenderHeight + 7) / 8, 1);
+	a_context->CSSetUnorderedAccessViews(0, a_reflect ? 2 : 1, uavs, nullptr);
+	a_context->CSSetShader(shader, nullptr, 0);
+	a_context->Dispatch((prepWidth + 7) / 8, (prepHeight + 7) / 8, 1);
 	ID3D11ShaderResourceView* nullSrvs[2]{};
-	ID3D11UnorderedAccessView* nullUavs[1]{};
+	ID3D11UnorderedAccessView* nullUavs[2]{};
 	ID3D11Buffer* nullCbs[1]{};
 	a_context->CSSetShaderResources(0, 2, nullSrvs);
-	a_context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+	a_context->CSSetUnorderedAccessViews(0, a_reflect ? 2 : 1, nullUavs, nullptr);
 	a_context->CSSetConstantBuffers(0, 1, nullCbs);
 	a_context->CSSetShader(nullptr, nullptr, 0);
 	// Binding the UAV unbound the pixel shaders' view of it: back for any later water draw this frame.
-	if (pointBound && waterTraced) {
+	if (a_point && pointBound && waterTraced) {
 		ID3D11ShaderResourceView* views[2] = { backend.PointWaterVisSRV(), backend.PointWaterDistSRV() };
 		a_context->PSSetShaderResources(42, 2, views);
 	}
-	waterPrepFrame = globals::state->frameCount;
-	waterDistValid = true;
+	if (a_point) {
+		waterPrepFrame = globals::state->frameCount;
+		waterDistValid = true;
+	}
+	if (a_reflect) {
+		reflWaterPrepFrame = globals::state->frameCount;
+		reflWaterValid = true;
+	}
 }
 
 // (47j) RTAO: Smooth Normals. The trace runs after the depth prepass, before this frame's G-buffer: last frame's normals
@@ -5746,6 +5839,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		cb.ReflectSelect[2] = settings.ReflectionsBeyondSSR ? 0.0f : ReflectionDistanceLimit();
 		cb.ReflectFlags[0] = static_cast<std::uint32_t>(frameIndex % 1024u);
 		cb.ReflectFlags[1] = settings.ReflectionsBestCandidate ? 1u : 0u;
+		cb.ReflectFlags[2] = (ReflectLandWanted() ? 1u : 0u) | (settings.ReflectionsBandResolve ? 2u : 0u);  // (53f) land on, Band Resolve
 	}
 	// (47p) Pixels the trace does not read (its weight is 0 there: outside its rect or beyond the fade end) keep "no smooth normal".
 	if (PerfOptions::settings.RtaoNormalFold && !writeDebug) {
@@ -8318,11 +8412,26 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 
 bool RayTracing::ReflectionsWanted() const
 {
-	// (48d) Trace Only (1) or Gap Fill (2). Gap Fill without a consumer (SSRT specular off, its cubemap fallback off, no Dynamic Cubemaps)
-	// traces nothing: the textures and terrain go as with Off.
-	if (settings.ReflectionsMode == 2 && !GapFillConsumer())
+	// (48d) Trace Only (1) or Gap Fill (2). (53f) The consumers: the water reflection chain's layer (1) and / or the land Gap Fill (SSRT
+	// specular + its cubemap fallback + Dynamic Cubemaps). Neither: nothing is traced; the textures and terrain go as with Off.
+	if (!(settings.ReflectionsMode == 1 || settings.ReflectionsMode == 2) || !backend.ReflectAvailable() || !reflectOffReason.empty())
 		return false;
-	return (settings.ReflectionsMode == 1 || settings.ReflectionsMode == 2) && backend.ReflectAvailable() && reflectOffReason.empty();
+	return ReflectWaterWanted() || ReflectLandWanted();
+}
+
+bool RayTracing::ReflectLandWanted() const
+{
+	// (53f) Land pixels trace for the Gap Fill consumer (Trace Only: always, to measure).
+	return settings.ReflectionsMode == 1 || (settings.ReflectionsMode == 2 && GapFillConsumer());
+}
+
+bool RayTracing::ReflectWaterWanted() const
+{
+	// (53f) Water mirror rays: the Water switch, the 53e water reflection chain on (layer (1) lives in it), and the engine's water SSR pass
+	// able to run (Dynamic Cubemaps' Enable Screen Space Reflections: without it the pass returns nothing and the chain never runs).
+	const auto& dc = globals::features::dynamicCubemaps;
+	return settings.ReflectionsMode != 0 && settings.ReflectionsWater && WaterReflections::ChainActive() && dc.loaded && dc.settings.EnabledSSR &&
+	       backend.ReflectAvailable() && reflectOffReason.empty();
 }
 
 bool RayTracing::MaterialsWanted() const
@@ -8403,19 +8512,48 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	std::memcpy(c.invViewProj, a_input.constants.invViewProj, sizeof(c.invViewProj));
 	std::copy_n(a_input.constants.renderSize, 4, c.renderSize);
 	std::uint32_t flags = 0;
-	if (!skinDraws.empty()) {
+	const bool firstPerson = [] {
+		auto* playerCamera = RE::PlayerCamera::GetSingleton();
+		return playerCamera && playerCamera->IsInFirstPerson();
+	}();
+	if (!skinDraws.empty() && settings.ReflectionsCharacters) {  // (53f) "Characters in Reflections"
 		flags |= kReflectTraceCharacters;
-		if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->IsInFirstPerson())
+		if (firstPerson)
 			flags |= kReflectTraceFirstPerson;
 	}
+	if (firstPerson && !settings.ReflectionsShowYourself)
+		flags |= kReflectTraceNoPlayer;  // (53f) "Show Yourself (first person)" off
+	if (!settings.ReflectionsLeavesSeeThrough)
+		flags |= kReflectTraceLeavesSolid;  // (53f)
 	if (scene.Terrain() && scene.GetStats().terrainBuilt > 0)
 		flags |= kReflectTraceTerrain;
 	if (settings.ReflectionsRoughSolid)
 		flags |= kReflectTraceRoughSolid;  // (48d)
+	// (53f) Water mirror rays: last frame's water height prep (after last frame's water draws) is this frame's input; with no prep last frame
+	// (no water drawn, or the texture just made) the water class stays off (a stale height is never traced).
+	reflWaterTraced = false;
+	reflWaterCamZ = a_input.cameraZ;
+	std::memcpy(reflWaterInvViewProj, a_input.constants.invViewProj, sizeof(reflWaterInvViewProj));
+	reflWaterWidth = width;
+	reflWaterHeight = height;
+	if (ReflectWaterWanted() && backend.EnsureReflectWaterTexture(width, height)) {
+		const std::uint32_t frame = globals::state->frameCount;
+		// The stride: the water SSR image reads every (render / SSR width)-th pixel (iReflectionResolutionDivider); Half Resolution doubles it.
+		std::uint32_t stride = 1;
+		if (waterSSRWidth > 0 && waterSSRFrame != UINT32_MAX && frame - waterSSRFrame < 120u)
+			stride = std::clamp(static_cast<std::uint32_t>(std::lround(static_cast<double>(width) / waterSSRWidth)), 1u, 2u);
+		if (settings.ReflectionsWaterHalf)
+			stride *= 2;
+		reflWaterStride = stride;
+		if (reflWaterValid && reflWaterPrepFrame != UINT32_MAX && frame - reflWaterPrepFrame == 1u) {
+			flags |= kReflectTraceWater | (stride << 8);
+			reflWaterTraced = true;
+		}
+	}
 	c.params[0] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[1], &flags, sizeof(float));
 	c.params[2] = kReflectMaxRayLength;
-	c.params[3] = 0.0f;
+	c.params[3] = static_cast<float>(a_input.cameraZ);  // (53f) water heights are absolute world z
 	c.bias[0] = kRayBiasConstant;
 	c.bias[1] = kRayBiasPerUnit;
 	c.bias[2] = kCharacterSelfShadowOffset;
@@ -8532,16 +8670,16 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		o_fill.flags |= kGapFillHitDistance;
 	if (settings.ReflectionsCubemapWarmUp)
 		o_fill.flags |= kGapFillWarmUp;  // (48e)
+	// (53f) The RT weight's roughness ramp (the prep's selection ramp; Full Roughness Range: g = 1) and the band resolve.
+	{
+		const float start = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
+		o_fill.roughStart = settings.ReflectionsFullRange ? 2.0f : start;
+		o_fill.roughEnd = settings.ReflectionsFullRange ? 3.0f : std::max(std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f), start + 0.05f);
+		o_fill.resolve = settings.ReflectionsBandResolve ? 1u : 0u;
+	}
 	// (48g) Off-screen Hit Color: the switch fades over ~0.4 s (no pop either way); the shading pass runs while it is above 0 (or for the
 	// "RT Shading vs Screen" view) and the ray march blends the shaded colours in by their availability x this fade.
-	{
-		const std::int64_t now = Qpc();
-		const double dtMs = shadeFadeQpc != 0 ? std::clamp(static_cast<double>(now - shadeFadeQpc) * QpcMs(), 0.0, 100.0) : 0.0;
-		shadeFadeQpc = now;
-		const float target = settings.ReflectionsOffscreenColor == 1 && MaterialsWanted() ? 1.0f : 0.0f;
-		const float step = static_cast<float>(dtMs / kShadeFadeMs);
-		shadeFade = target > shadeFade ? std::min(target, shadeFade + step) : std::max(target, shadeFade - step);
-	}
+	UpdateShadeFade();
 	if (ShadeWanted() && backend.ReflectMaterialLastFrame() && ShadeReflections(a_width, a_height, a_screenColor, a_depth)) {
 		o_fill.shade = shadeSRV.get();
 		o_fill.shadeScale = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
@@ -8553,6 +8691,98 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	}
 	reflectGapFillUsed = true;
 	return true;
+}
+
+void RayTracing::UpdateShadeFade()
+{
+	// (48g) moved here in 53f: the Off-screen Hit Color fade, advanced once a frame by whichever consumer comes first.
+	const std::uint32_t frame = globals::state->frameCount;
+	if (shadeFadeFrame == frame)
+		return;
+	shadeFadeFrame = frame;
+	const std::int64_t now = Qpc();
+	const double dtMs = shadeFadeQpc != 0 ? std::clamp(static_cast<double>(now - shadeFadeQpc) * QpcMs(), 0.0, 100.0) : 0.0;
+	shadeFadeQpc = now;
+	const float target = settings.ReflectionsOffscreenColor == 1 && MaterialsWanted() ? 1.0f : 0.0f;
+	const float step = static_cast<float>(dtMs / kShadeFadeMs);
+	shadeFade = target > shadeFade ? std::min(target, shadeFade + step) : std::max(target, shadeFade - step);
+}
+
+bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt)
+{
+	// (53f) The engine's water SSR draw. Records the SSR image width (the next frame's water stride); with this frame's water rays traced
+	// and RT Reflections = Gap Fill: the GPU wait for the reflection list, the material colours (ReflectShadeCS, unless the land Gap Fill
+	// already ran it this frame) and layer (1)'s inputs.
+	(void)a_context;
+	o_rt = {};
+	const std::uint32_t frame = globals::state->frameCount;
+	if (a_ssrWidth > 0) {
+		waterSSRWidth = a_ssrWidth;
+		waterSSRFrame = frame;
+	}
+	try {
+		if (settings.ReflectionsMode != 2 || !reflWaterTraced || !reflectThisFrame || !RtWanted() || !ReflectWaterWanted() || !backend.ReflectOutSRV())
+			return false;
+		const std::uint32_t width = backend.ReflectWidth(), height = backend.ReflectHeight();
+		if (width == 0 || height == 0 || width > 0xFFFFu || height > 0xFFFFu)
+			return false;
+		auto* timers = Util::GpuPassTimers::GetSingleton();
+		timers->Begin(Util::GpuBucket::RayTracingReflectSync);
+		backend.WaitForReflections();  // no-op when the land Gap Fill / a debug view / the water prep already took it
+		timers->End(Util::GpuBucket::RayTracingReflectSync);
+		if (backend.HasFailed())
+			return false;
+		UpdateShadeFade();
+		bool shaded = shadeFrame == frame && shadeThisFrame;
+		if (!shaded && ShadeWanted() && backend.ReflectMaterialLastFrame()) {
+			auto& main = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+			shaded = main.depthSRV && ShadeReflections(width, height, nullptr, main.depthSRV, true);
+		}
+		o_rt.record = backend.ReflectOutSRV();
+		o_rt.shade = shaded && shadeFade > 0.0f ? shadeSRV.get() : nullptr;
+		o_rt.packedSize = width | (height << 16);
+		o_rt.flags = (settings.ReflectionsScreenFirst ? 1u : 0u) | (o_rt.shade ? 2u : 0u) | (std::clamp(reflWaterStride, 1u, 15u) << 8);
+		o_rt.brightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
+		reflWaterUsedFrame = frame;
+		return true;
+	} catch (const std::exception& e) {
+		logger::warn("[RayTracing] RT water reflections failed: {}", e.what());
+		return false;
+	}
+}
+
+std::string RayTracing::WaterReflectionsState() const
+{
+	// (53f) Why layer (1) does not run (empty = it runs). Menu paths checked against DrawReflectionsPage / the RT master header.
+	if (!loaded)
+		return "off - Ray Tracing is not loaded (F11 > Advanced > Disable at Boot: Ray Tracing)";
+	if (!settings.Enabled)
+		return "off - Ray Tracing master off (F11 > Ray Tracing > Ray Tracing > checkbox \"Ray Tracing\")";
+	if (settings.ReflectionsMode == 0)
+		return "off - F11 > Ray Tracing > Reflections > RT Reflections is Off";
+	if (settings.ReflectionsMode == 1)
+		return "off - Trace Only is ticked (F11 > Ray Tracing > Reflections > Diagnostics)";
+	if (!settings.ReflectionsWater)
+		return "off - F11 > Ray Tracing > Reflections > Water is unticked";
+	if (!WaterReflections::ChainActive())
+		return "off - needs F11 > Water > Water Effects > Water Reflections > Water Reflection Chain";
+	{
+		const auto& dc = globals::features::dynamicCubemaps;
+		if (!dc.loaded)
+			return "off - needs Dynamic Cubemaps (F11 > Advanced > Disable at Boot: Dynamic Cubemaps is ticked)";
+		if (!dc.settings.EnabledSSR)
+			return "off - needs F11 > Materials > Dynamic Cubemaps > Enable Screen Space Reflections";
+	}
+	if (!reflectOffReason.empty())
+		return "off - switched off: " + reflectOffReason;
+	if (!backend.IsReady())
+		return "off - Ray Tracing is not running (see F11 > Ray Tracing > Ray Tracing, Status)";
+	if (!backend.ReflectAvailable())
+		return "off - the GPU driver did not accept the reflection ray query shader";
+	const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+	if (reflWaterUsedFrame == UINT32_MAX || frame - reflWaterUsedFrame > 60u)
+		return "waiting - no water rays in the last second (no water in view, a loading screen, or the frame after a resize)";
+	return {};
 }
 
 bool RayTracing::ShadeWanted() const
@@ -8639,7 +8869,8 @@ void RayTracing::ReleaseShadeResources()
 	shadeThisFrame = false;
 }
 
-bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth)
+bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth,
+	bool a_bindShared)
 {
 	// (48g) After the reflection list's wait (AcquireReflectionGapFill), right before the SSRT specular ray march. Never blocks: the shader
 	// compiles in the background (until then the ray march keeps the cubemap path); the stats are read back a few frames late.
@@ -8682,11 +8913,14 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	cb.Size[0] = a_width;
 	cb.Size[1] = a_height;
 	cb.Size[2] = globals::state->frameCount;
+	const bool water = reflWaterTraced && backend.ReflectWaterSRV();  // (53f) water mirror rays in this frame's record
 	cb.Size[3] = (sky ? 1u : 0u) | (lamps ? 2u : 0u) | (debug && a_screenColor ? 4u : 0u) | (stats && a_screenColor ? 8u : 0u) | (reflectSunRayThisFrame ? 16u : 0u) |
-	              (settings.ReflectionsShadeGlow ? 32u : 0u);  // (48h) Material Hits: Glow
+	              (settings.ReflectionsShadeGlow ? 32u : 0u) |  // (48h) Material Hits: Glow
+	              (water ? (64u | (reflWaterStride << 8)) : 0u);  // (53f)
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
 	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
+	cb.Params[3] = static_cast<float>(reflWaterCamZ);  // (53f)
 	reflectShadeCB->Update(cb);
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
@@ -8695,8 +8929,9 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadeStatsUAV.get(), zero);
 	}
-	ID3D11ShaderResourceView* srvs[16] = { backend.ReflectOutSRV(), backend.ReflectDirSRV(), backend.ReflectSurf0SRV(), backend.ReflectSurf1SRV(),
+	ID3D11ShaderResourceView* srvs[17] = { backend.ReflectOutSRV(), backend.ReflectDirSRV(), backend.ReflectSurf0SRV(), backend.ReflectSurf1SRV(),
 		backend.MaterialTableSRV() };
+	srvs[16] = water ? backend.ReflectWaterSRV() : nullptr;  // (53f)
 	for (std::uint32_t page = 0; page < RayTracingRT::kMaterialMaxPages; ++page)
 		srvs[5 + page] = backend.MaterialPageSRV(page);
 	srvs[11] = sky ? skylighting.texProbeArray->srv.get() : nullptr;
@@ -8710,22 +8945,40 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	winrt::com_ptr<ID3D11SamplerState> previousSampler;
 	context->CSGetConstantBuffers(0, 1, previousCb.put());
 	context->CSGetSamplers(0, 1, previousSampler.put());
+	// (53f) At the water SSR draw (a pixel-shader pass) the CS stage may hold anything at b5 / b6 / b12: bind SharedData and this frame's
+	// FrameBuffer for the dispatch and put the previous ones back.
+	std::array<winrt::com_ptr<ID3D11Buffer>, 3> previousShared{};
+	if (a_bindShared) {
+		context->CSGetConstantBuffers(5, 1, previousShared[0].put());
+		context->CSGetConstantBuffers(6, 1, previousShared[1].put());
+		context->CSGetConstantBuffers(12, 1, previousShared[2].put());
+		ID3D11Buffer* shared[2] = { globals::state->sharedDataCB->CB(), globals::state->featureDataCB->CB() };
+		context->CSSetConstantBuffers(5, 2, shared);
+		ID3D11Buffer* frameBuffer[1] = { *globals::game::perFrame.get() };
+		context->CSSetConstantBuffers(12, 1, frameBuffer);
+	}
 	ID3D11Buffer* cbs[1] = { reflectShadeCB->CB() };
 	ID3D11SamplerState* sampler = reflectDebugSampler.get();
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetSamplers(0, 1, &sampler);
-	context->CSSetShaderResources(0, 16, srvs);
+	context->CSSetShaderResources(0, 17, srvs);
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	context->CSSetShader(reflectShadeCS.get(), nullptr, 0);
 	context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[16]{};
+	ID3D11ShaderResourceView* nullSrvs[17]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
-	context->CSSetShaderResources(0, 16, nullSrvs);
+	context->CSSetShaderResources(0, 17, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 	ID3D11Buffer* restoreCb = previousCb.get();
 	ID3D11SamplerState* restoreSampler = previousSampler.get();
 	context->CSSetConstantBuffers(0, 1, &restoreCb);
 	context->CSSetSamplers(0, 1, &restoreSampler);
+	if (a_bindShared) {
+		ID3D11Buffer* restoreShared[2] = { previousShared[0].get(), previousShared[1].get() };
+		context->CSSetConstantBuffers(5, 2, restoreShared);
+		ID3D11Buffer* restoreFrame = previousShared[2].get();
+		context->CSSetConstantBuffers(12, 1, &restoreFrame);
+	}
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (stats) {
 		const std::uint32_t slot = shadeStatsCursor % kShadeStatsRing;
@@ -8737,6 +8990,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	if (debug)
 		reflectDebugDrawn = true;
 	shadeThisFrame = true;
+	shadeFrame = globals::state->frameCount;  // (53f) once a frame
 	return true;
 }
 
@@ -10404,49 +10658,68 @@ void RayTracing::DrawReflectionsPage()
 	settings.ReflectionsRoughEnd = std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f);
 	settings.ReflectionsOffscreenBrightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
 	if (ImGui::TreeNodeEx("Reflections", ImGuiTreeNodeFlags_DefaultOpen)) {
-		// Off / On (Gap Fill). Trace Only (the same rays, nothing in the picture) is under Diagnostics.
+		// (53f) Off / Gap Fill. Trace Only (the same rays, nothing in the picture) is under Diagnostics.
 		{
-			const char* preview = settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 2 ? "On (Gap Fill)" : "Trace Only (see Diagnostics)");
+			const char* preview = settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 2 ? "Gap Fill" : "Trace Only (see Diagnostics)");
 			if (ImGui::BeginCombo("RT Reflections", preview)) {
 				if (ImGui::Selectable("Off", settings.ReflectionsMode == 0))
 					settings.ReflectionsMode = 0;
-				if (ImGui::Selectable("On (Gap Fill)", settings.ReflectionsMode == 2))
+				if (ImGui::Selectable("Gap Fill", settings.ReflectionsMode == 2))
 					settings.ReflectionsMode = 2;
 				ImGui::EndCombo();
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Ray-traced reflections fill the gaps of screen-space reflections (SSR).");
-				ImGui::Text("  On (Gap Fill): where SSR finds nothing and the old path shows the cubemap (eaves, indoors, the screen edge, wet ground),");
-				ImGui::Text("  a reflection ray says what is really there: the sky (cubemap with sky), a point on screen (its colour), or a point off");
-				ImGui::Text("  screen (its own shaded colour, or the dynamic cubemap where its stored position matches).");
-				ImGui::Text("  Needs Screen Space Ray Tracing specular on with its Dynamic Cubemaps fallback; otherwise nothing is traced.");
-				ImGui::Text("Off (default): exactly as 48c (no terrain in the scene, no textures, no rays).");
+				ImGui::Text("Ray-traced reflections fill what the screen cannot show.");
+				ImGui::Text("  Gap Fill (default): water - rivers and lakes reflect banks, trees and buildings above the screen edge or behind");
+				ImGui::Text("  something, with the same fog as on screen (the first step of the water's reflection chain); land - where Screen Space");
+				ImGui::Text("  Ray Tracing's reflections find nothing and the cubemap would be shown (eaves, indoors, wet stone, polished floors), a");
+				ImGui::Text("  reflection ray says what is really there. Land needs Screen Space Ray Tracing > Enable Specular with its Dynamic");
+				ImGui::Text("  Cubemaps fallback; without it only the water uses rays.");
+				ImGui::Text("Off: exactly as 53e (no terrain in the scene, no textures, no rays).");
 				ImGui::Text("Trace Only (the same rays, results only in the debug views and F7) is under Diagnostics.");
 			}
 		}
+		// (53f) What the rays do (each switch on its own; changes apply on the next frame).
 		ImGui::BeginDisabled(settings.ReflectionsMode == 0);
-		{
-			int pick = settings.ReflectionsQuality;
-			if (ImGui::Combo("Quality##Reflections", &pick, kReflectionQualityNames, IM_ARRAYSIZE(kReflectionQualityNames))) {
-				pick = std::clamp(pick, 0, kReflectionCustom);
-				if (pick != settings.ReflectionsQuality) {
-					if (settings.ReflectionsQuality == kReflectionCustom)
-						settings.ReflectionsCustom = CurrentReflectionValues();  // kept for when Custom is picked again
-					settings.ReflectionsQuality = pick;
-					ApplyReflectionValues(pick == kReflectionCustom ? settings.ReflectionsCustom : kReflectionPresets[pick]);
-				}
-			}
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Reflections pay off on smooth surfaces (polished floors, calm water, metal, wet stone); the cost grows with how many");
-				ImGui::Text("  rougher surfaces also trace, with the material shading, reflected characters and the sun shadow ray.");
-				for (const auto& lines : kReflectionPresetTooltips)
-					for (const char* line : lines)
-						if (line[0] != '\0')
-							ImGui::Text("%s", line);
-				ImGui::Text("Custom: the values under Advanced (kept when you pick a preset; picking Custom brings them back).");
-				ImGui::Text("Changing a value under Advanced switches to Custom. A preset never changes RT Reflections (Off / On), Off-screen Hit");
-				ImGui::Text("  Brightness or anything under Diagnostics. Picking one that changes Capture Materials or Characters captures the scene again.");
-			}
+		ImGui::Checkbox("Water", &settings.ReflectionsWater);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): rivers and lakes get one exact mirror ray per pixel (no noise, no denoiser), the first step of the water's");
+			ImGui::Text("  reflection chain (F11 > Water > Water Effects > Water Reflections). Banks, trees and buildings above the screen edge or behind");
+			ImGui::Text("  something appear in the water, fogged as on screen. Where the ray finds sky, the chain's later steps answer as before.");
+			ImGui::Text("  Needs the Water Reflection Chain and Dynamic Cubemaps > Enable Screen Space Reflections.");
+		}
+		ImGui::Indent();
+		ImGui::BeginDisabled(!settings.ReflectionsWater);
+		ImGui::Checkbox("Screen First", &settings.ReflectionsScreenFirst);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Off (default): the ray-traced hit comes first (correct hiding, objects off screen); the screen tracer only fills what it leaves.");
+			ImGui::Text("On: the screen tracer comes first (keeps grass and distant LOD it can see on screen); rays fill what it misses.");
+		}
+		ImGui::Checkbox("Water: Half Resolution", &settings.ReflectionsWaterHalf);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Off (default): one ray for every pixel the water's reflection image has.");
+			ImGui::Text("On: one ray per 2x2 of those pixels (about a third of the water cost); reflections a little softer at edges.");
+		}
+		ImGui::EndDisabled();
+		ImGui::Unindent();
+		ImGui::Checkbox("Characters in Reflections", &settings.ReflectionsCharacters);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("On (default): people and creatures appear in ray-traced reflections. Off: rays pass through them (a little cheaper).");
+		ImGui::Checkbox("Leaves See-through", &settings.ReflectionsLeavesSeeThrough);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): leaves and other cut-outs are tested against their texture, so reflections show the gaps between leaves.");
+			ImGui::Text("Off: cut-outs count as solid (cheaper; tree crowns look like solid blobs in reflections).");
+		}
+		ImGui::Checkbox("Show Yourself (first person)", &settings.ReflectionsShowYourself);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Off (default): in first person your own body is left out of ray-traced reflections (it is not drawn on screen either).");
+			ImGui::Text("On: it is reflected in water and floors. Third person: always reflected.");
+		}
+		ImGui::Checkbox("Band Resolve", &settings.ReflectionsBandResolve);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Land only. On (default): semi-rough surfaces (satin, worn stone) trace every second or fourth pixel and every pixel there");
+			ImGui::Text("  takes this frame's rays of its neighbours on the same surface (by depth, normal and roughness). Cheaper and calmer.");
+			ImGui::Text("Off: every such pixel traces its own ray (more rays, more grain); for comparing. Mirror-like surfaces always trace every pixel.");
 		}
 		ImGui::EndDisabled();
 		ImGui::BeginDisabled(settings.ReflectionsMode != 2 || !settings.ReflectionsMaterials);
@@ -10490,8 +10763,15 @@ void RayTracing::DrawReflectionsPage()
 			const bool fillCompiling = settings.ReflectionsMode == 2 && ssrtFeature.raymarchSpecularRTAsync.GetStatus() == Util::AsyncComputeShader::Status::Compiling;
 			if (prepCompiling || fillCompiling)
 				ImGui::TextDisabled("Preparing the reflection shaders in the background (the picture uses the old path until they are ready)...");
+			// (53f) Which consumers run.
 			if (settings.ReflectionsMode == 2 && !GapFillConsumer())
-				ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Gap Fill needs Screen Space Ray Tracing specular with its Dynamic Cubemaps fallback: nothing is traced.");
+				ImGui::TextDisabled("Land: off - needs F11 > Lighting > Screen Space Ray Tracing > Enable Specular (with its Dynamic Cubemaps fallback).");
+			else if (settings.ReflectionsMode == 2)
+				ImGui::TextDisabled("Land: on (where Screen Space Ray Tracing's reflections find nothing).");
+			{
+				const std::string waterState = WaterReflectionsState();
+				ImGui::TextDisabled("Water: %s", waterState.empty() ? "on (first step of the water's reflection chain)" : waterState.c_str());
+			}
 			if (!reflectOffReason.empty())
 				RtErrorLine("RT reflections were switched off automatically", reflectOffReason);
 			else if (backend.IsReady() && !backend.ReflectAvailable())
@@ -10500,6 +10780,31 @@ void RayTracing::DrawReflectionsPage()
 
 		// Advanced (collapsed): what the presets set. Any change switches the Quality to Custom.
 		if (ImGui::TreeNodeEx("Advanced")) {
+			ImGui::BeginDisabled(settings.ReflectionsMode == 0);
+			{
+				int pick = settings.ReflectionsQuality;
+				if (ImGui::Combo("Quality##Reflections", &pick, kReflectionQualityNames, IM_ARRAYSIZE(kReflectionQualityNames))) {
+					pick = std::clamp(pick, 0, kReflectionCustom);
+					if (pick != settings.ReflectionsQuality) {
+						if (settings.ReflectionsQuality == kReflectionCustom)
+							settings.ReflectionsCustom = CurrentReflectionValues();  // kept for when Custom is picked again
+						settings.ReflectionsQuality = pick;
+						ApplyReflectionValues(pick == kReflectionCustom ? settings.ReflectionsCustom : kReflectionPresets[pick]);
+					}
+				}
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Reflections pay off on smooth surfaces (polished floors, calm water, metal, wet stone); the cost grows with how many");
+					ImGui::Text("  rougher surfaces also trace, with the material shading, reflected characters and the sun shadow ray.");
+					for (const auto& lines : kReflectionPresetTooltips)
+						for (const char* line : lines)
+							if (line[0] != '\0')
+								ImGui::Text("%s", line);
+					ImGui::Text("Custom: the values under Advanced (kept when you pick a preset; picking Custom brings them back).");
+					ImGui::Text("Changing a value under Advanced switches to Custom. A preset never changes RT Reflections (Off / On), Off-screen Hit");
+					ImGui::Text("  Brightness or anything under Diagnostics. Picking one that changes Capture Materials or Characters captures the scene again.");
+				}
+			}
+			ImGui::EndDisabled();
 			const ReflectionPresetValues before = CurrentReflectionValues();
 			ImGui::BeginDisabled(settings.ReflectionsMode == 0);
 			ImGui::Checkbox("Terrain in RT Scene (reflections only)", &settings.ReflectionsTerrain);
@@ -10512,9 +10817,9 @@ void RayTracing::DrawReflectionsPage()
 			// (48d) Which pixels trace a ray.
 			ImGui::Checkbox("Full Roughness Range", &settings.ReflectionsFullRange);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Off (all presets): rough surfaces trace fewer rays, fading smoothly between the two roughness values below (a pixel in the");
-				ImGui::Text("  fade traces on some frames and keeps the cubemap on the others; the denoiser blends the two). Reflections never stop at");
-				ImGui::Text("  a hard roughness edge. On: every reflecting surface traces, whatever its roughness (much more cost; for comparing).");
+				ImGui::Text("Off (all presets): the ray's share of the reflection fades smoothly between the two roughness values below, and rougher");
+				ImGui::Text("  pixels trace at reduced density (Band Resolve). Reflections never stop at a hard roughness edge.");
+				ImGui::Text("  On: every reflecting surface traces with full weight, whatever its roughness (much more cost; for comparing).");
 			}
 			ImGui::BeginDisabled(settings.ReflectionsFullRange);
 			ImGui::SliderFloat("Rough Fade Start", &settings.ReflectionsRoughStart, 0.0f, 0.9f, "%.2f");
@@ -11757,12 +12062,13 @@ void RayTracing::DrawDiagnostics()
 	                           backend.PointWideBytes() + backend.ReflectBytes() + backend.PointBlueNoiseBytes() + backend.PointRemainderBytes();  // (48a) (50b) (50n)
 
 	// Summary for players: where the settings are, what is on, what it costs.
-	ImGui::TextWrapped("The settings are on the Sun Shadows, Point Light Shadows and Ambient Occlusion pages (below this one in the list).");
+	ImGui::TextWrapped("The settings are on the Sun Shadows, Point Light Shadows, Ambient Occlusion and Reflections pages (below this one in the list).");
 	if (settings.Enabled) {
-		// (48k) RT reflections are hidden and always Off: no "reflections" part in this line any more (48i showed its preset).
-		ImGui::Text("In use: sun shadows %s, point-light shadows %s, ambient occlusion %s",
+		// (53f) Reflections are back in this line (hidden 48k-53e).
+		ImGui::Text("In use: sun shadows %s, point-light shadows %s, ambient occlusion %s, reflections %s",
 			settings.SunShadows ? kQualityNames[std::clamp(settings.QualityLevel, 0, 5)] : "Off", settings.PointLights ? kTierNames[std::clamp(settings.PointQuality, 0, kTierCustom) + 1] : "Off",
-			settings.AO ? kTierNames[std::clamp(settings.AOQuality, 0, kTierCustom) + 1] : "Off");
+			settings.AO ? kTierNames[std::clamp(settings.AOQuality, 0, kTierCustom) + 1] : "Off",
+			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
 		if (status == Status::Active || status == Status::Inactive || status == Status::Waiting)
 			ImGui::Text("Cost: %.1f ms on the graphics card, %s of video memory", rt.smoothedGpuMs, Megabytes(vram).c_str());
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -12154,8 +12460,15 @@ std::string RayTracing::DescribeForProfile() const
 		text += ", point lights noise fix: its denoiser variant did not compile (denoiser parts off)";
 	if (pointCleanFailed)
 		text += ", clean shadow history: its denoiser variant did not compile (off)";
-	// (48k) RT reflections are hidden and always Off (48a - 48j listed their settings here).
-	text += ", RT reflections off (hidden)";
+	// (53f) RT reflections (water layer + land Gap Fill).
+	if (settings.ReflectionsMode == 0)
+		text += ", RT reflections off";
+	else
+		text += std::format(", RT reflections {} (quality {}; water {}{}{}, land {}, band resolve {}, characters {}, leaves see-through {})",
+			settings.ReflectionsMode == 2 ? "gap fill" : "trace only", kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
+			settings.ReflectionsWater ? "on" : "off", settings.ReflectionsScreenFirst ? ", screen first" : "", settings.ReflectionsWaterHalf ? ", half res" : "",
+			GapFillConsumer() ? "on" : "off (needs SSRT specular)", settings.ReflectionsBandResolve ? "on" : "off", settings.ReflectionsCharacters ? "on" : "off",
+			settings.ReflectionsLeavesSeeThrough ? "on" : "off");
 	// (46f)
 	static constexpr const char* kAOModes[] = { "RTAO (keeps SSGI contact AO)", "darker of RTAO and SSGI AO" };
 	static constexpr const char* kAOViews[] = { "off", "raw", "filtered", "split", "raw detail", "filtered detail", "final", "normal confidence", "normal Ns", "normal Ng", "specular occlusion" };
@@ -12305,7 +12618,12 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "gap_fill_consumer", GapFillConsumer() }, { "gap_fill_used_last_frame", reflectGapFillUsedLastFrame },  // (48d)
 			{ "cubemap_warm_up_fix", settings.ReflectionsCubemapWarmUp }, { "loading_prep", settings.ReflectionsLoadingPrep },  // (48e)
 			{ "terrain_pending", scene.TerrainPending() }, { "prep_shader_ms", aoNormalReflectAsync.CompileMs() },
-			{ "gap_fill_shader_ms", globals::features::screenSpaceRayTracing.raymarchSpecularRTAsync.CompileMs() } };
+			{ "gap_fill_shader_ms", globals::features::screenSpaceRayTracing.raymarchSpecularRTAsync.CompileMs() },
+			// (53f) Water layer + land density / resolve.
+			{ "water", settings.ReflectionsWater }, { "water_state", WaterReflectionsState() }, { "water_traced", reflWaterTraced },
+			{ "water_stride", reflWaterStride }, { "water_ssr_width", waterSSRWidth }, { "screen_first", settings.ReflectionsScreenFirst },
+			{ "band_resolve", settings.ReflectionsBandResolve }, { "characters", settings.ReflectionsCharacters },
+			{ "leaves_see_through", settings.ReflectionsLeavesSeeThrough }, { "show_yourself", settings.ReflectionsShowYourself } };
 		// (48f) Capture Materials.
 		const auto& ms = backend.GetMaterialStats();
 		j["reflections"]["materials"] = { { "on", settings.ReflectionsMaterials }, { "wanted", MaterialsWanted() }, { "record_last_frame", backend.ReflectMaterialLastFrame() },

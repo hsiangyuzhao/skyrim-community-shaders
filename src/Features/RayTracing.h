@@ -534,7 +534,7 @@ public:
 		// exactly: no terrain, no textures, no dispatch), 1 Trace Only (reflection rays in the RTAO batch, no shading, debug views and F7
 		// only; needs RTAO). ReflectionsTerrain "Terrain in RT Scene (reflections only)": with the rays on, the landscape of the captured
 		// cells is in the TLAS under its own instance mask, which no shadow or AO ray includes.
-		int ReflectionsMode = 0;
+		int ReflectionsMode = 2;  // (53f) default Gap Fill (48a-53e: 0)
 		bool ReflectionsTerrain = true;
 		// (48d) ReflectionsMode 2 Gap Fill: the SSRT specular ray march uses the hit record where SSR found nothing (RTAO no longer needed:
 		// their own list and fence). Which pixels trace: importance g(roughness) x saturate(lum(reflectance) / 0.04), g = 1 - smoothstep(
@@ -589,6 +589,31 @@ public:
 		// values do not match the saved ones shows as Custom; settings saved without the key get the preset they match (else Custom).
 		int ReflectionsQuality = 2;
 		ReflectionPresetValues ReflectionsCustom{};
+		// (53f) RT reflections revived (F11 > Ray Tracing > Reflections): ReflectionsMode 0 Off / 2 Gap Fill (1 Trace Only = Diagnostics).
+		// Saved 0 before 53f (forced since 48k) counts as "never chosen" and becomes Gap Fill once (ReflectionsModeChosen marks a later choice).
+		// ReflectionsWater "Water": layer (1) of the 53e water reflection chain (mirror rays from last frame's water plane); ReflectionsScreenFirst
+		// "Screen First": the screen tracer owns its confident hits, RT fills the rest (off: RT first). ReflectionsCharacters "Characters in
+		// Reflections": the character ray. ReflectionsLeavesSeeThrough "Leaves See-through": cut-outs tested against their alpha (off: solid).
+		// ReflectionsShowYourself "Show Yourself (first person)": the player in reflections while in first person. ReflectionsWaterHalf "Water:
+		// Half Resolution": one water ray per 2x2 of what the water SSR image reads. ReflectionsBandResolve "Band Resolve": the semi-rough band
+		// traces at reduced density and every band pixel takes this frame's traced neighbours' rays (off: every selected pixel traces, own ray).
+		bool ReflectionsModeChosen = false;
+		bool ReflectionsWater = true;
+		bool ReflectionsScreenFirst = false;
+		bool ReflectionsCharacters = true;
+		bool ReflectionsLeavesSeeThrough = true;
+		bool ReflectionsShowYourself = false;
+		bool ReflectionsWaterHalf = false;
+		bool ReflectionsBandResolve = true;
+	};
+	/// (53f) What the engine's water SSR draw binds for layer (1) of the water reflection chain (AcquireWaterReflections).
+	struct WaterReflectionRT
+	{
+		ID3D11ShaderResourceView* record = nullptr;  // t118: the hit record (word 0), render size
+		ID3D11ShaderResourceView* shade = nullptr;   // t119: ReflectShadeCS output (null: no material colours this frame)
+		std::uint32_t packedSize = 0;                // record width | height << 16
+		std::uint32_t flags = 0;                     // WaterRT::kRT* | stride << 8
+		float brightness = 1.0f;                     // "Off-screen Hit Brightness"
 	};
 	/// (48d) What the SSRT specular ray march needs for the gap fill this frame (AcquireReflectionGapFill).
 	struct ReflectionGapFill
@@ -599,6 +624,8 @@ public:
 		std::uint32_t flags = 0;                   // kGapFill* bits
 		ID3D11ShaderResourceView* shade = nullptr;   // (48g) ReflectShadeCS output (kGapFillMaterial; t18 of the ray march)
 		float shadeScale = 1.0f;                   // (48g) "Off-screen Hit Brightness"
+		float roughStart = 0.30f, roughEnd = 0.65f;  // (53f) the RT weight's roughness ramp (Full Roughness Range: 2 / 3)
+		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve
 	};
 	static constexpr std::uint32_t kGapFillDebug = 1u, kGapFillBeyond = 2u, kGapFillLobe = 4u, kGapFillMatch = 8u, kGapFillHitDistance = 16u,
 	                                 kGapFillWarmUp = 32u,   // (48e)
@@ -812,6 +839,12 @@ public:
 		ID3D11ShaderResourceView* a_depth = nullptr);
 	/// (48d) Gap Fill has a consumer: SSRT specular on with its cubemap fallback (Dynamic Cubemaps loaded). Without it nothing is traced.
 	[[nodiscard]] static bool GapFillConsumer();
+	/// (53f) The engine's water SSR draw (WaterReflections::OnDraw): when this frame traced water mirror rays, the D3D11 queue waits for the
+	/// reflection list (GPU-side), the hits get their material colour (ReflectShadeCS, once a frame) and o_rt the inputs of layer (1).
+	/// a_ssrWidth: the SSR image's width (its stride over the render width decides which pixels the next frame's water rays take).
+	bool AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt);
+	/// (53f) Layer (1)'s state for the water reflection status line: empty = running, else why not ("off - Ray Tracing master off", ...).
+	[[nodiscard]] std::string WaterReflectionsState() const;
 
 	/// (46b) Light Limit Fix, for each light it uploads: the ray-traced shadow tag (LightData::rtShadow), 0 unless
 	/// this frame's trace has a shadow source for the light.
@@ -1557,7 +1590,7 @@ public:
 	static bool UpscalingRRActive();
 
 private:
-	void PrepWaterDistance(ID3D11DeviceContext* a_context);
+	void PrepWaterDistance(ID3D11DeviceContext* a_context, bool a_point, bool a_reflect);  // (53f) + the RT water height
 	bool WaterTracking() const;
 	uint32_t waterEndDeferredFrame = UINT32_MAX;
 	uint32_t waterSeenFrame = UINT32_MAX;     // a water draw after the opaque pass this frame
@@ -1663,9 +1696,25 @@ private:
 	bool reflectGapFillUsedLastFrame = false;  // (48d) for the F7 row (written before this frame's SSRT pass)
 	std::string reflectOffReason;
 	bool reflectRequested = false;
-	// (48k) RT reflections are hidden (no menu page) and always Off: settings.ReflectionsMode stays 0 at runtime; the saved value is kept
-	// here only so SettingsUser.json keeps its "ReflectionsMode" key as it was (the code stays compiled for later).
-	int reflectionsModeSaved = 0;
+	// (53f) RT water reflections: wanted (mode not Off, Water on, the water chain on); last frame's water height prep (its frame, valid), this
+	// frame's trace input (camera world z for WaterPrepCS, the water stride), what the water SSR draw saw (its width, frame) and whether
+	// this frame's trace traced water. shadeFrame: the frame ReflectShadeCS last ran (land Gap Fill or the water SSR draw, once a frame).
+	[[nodiscard]] bool ReflectWaterWanted() const;
+	[[nodiscard]] bool ReflectLandWanted() const;
+	std::uint32_t reflWaterPrepFrame = UINT32_MAX;
+	bool reflWaterValid = false;
+	double reflWaterCamZ = 0.0;        // this frame's trace camera world z (WaterPrepCS adds it to the camera-relative height)
+	float reflWaterInvViewProj[16]{};  // this frame's (the trace's) inverse view-projection
+	std::uint32_t reflWaterWidth = 0, reflWaterHeight = 0;
+	std::uint32_t reflWaterStride = 1;
+	bool reflWaterTraced = false;      // this frame's trace has the water class
+	std::uint32_t waterSSRWidth = 0;   // the water SSR image width (last SSR draw)
+	std::uint32_t waterSSRFrame = UINT32_MAX;
+	std::uint32_t shadeFrame = UINT32_MAX;
+	std::uint32_t reflWaterUsedFrame = UINT32_MAX;  // the last frame layer (1) ran (status line)
+	winrt::com_ptr<ID3D11ComputeShader> waterPrepReflectCS;
+	std::unique_ptr<ConstantBuffer> waterPrepReflectCB;
+	bool waterPrepReflectFailed = false;
 	winrt::com_ptr<ID3D11ComputeShader> aoNormalReflectCS, reflectDebugCS;
 	// (48e) Both compiled on a background thread (no first-use freeze): until ready the reflection rays are simply not prepared (the frame
 	// runs as without reflections) / the debug view is not drawn. The prep variant is started early (PrewarmReflectionShaders).
@@ -1698,7 +1747,10 @@ private:
 	[[nodiscard]] bool ShadeWanted() const;
 	bool EnsureShadeResources(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleaseShadeResources();
-	bool ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth);
+	bool ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth,
+		bool a_bindShared = false);  // (53f) a_bindShared: bind SharedData / FrameBuffer for the CS stage (the water SSR draw)
+	void UpdateShadeFade();         // (53f) the Off-screen Hit Color fade, once a frame (land Gap Fill or the water SSR draw)
+	std::uint32_t shadeFadeFrame = UINT32_MAX;
 	void ReadShadeStats();
 	winrt::com_ptr<ID3D11ComputeShader> reflectShadeCS;
 	Util::AsyncComputeShader reflectShadeAsync;

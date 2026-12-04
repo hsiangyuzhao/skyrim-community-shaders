@@ -145,6 +145,32 @@ namespace WaterReflectionChain
 		return float4(color, alpha);
 	}
 
+	/// (53f) With layer (1), the ray-traced hit: RT first (default) w1 = c1, w2 = c2 (1 - w1), w3 = c3 (1 - w1 - w2); "Screen First" w2 = c2,
+	/// w1 = c1 (1 - w2), w3 = c3 (1 - w1 - w2). Colour = sum(c w) / sum(w) in linear irradiance, alpha = sum(w) <= 1.
+	float4 Compose3(Layer a_rt, Layer a_screen, Layer a_march, bool a_screenFirst, out float a_w1, out float a_w2, out float a_w3)
+	{
+		const float c1 = saturate(a_rt.conf);
+		const float c2 = saturate(a_screen.conf);
+		[flatten] if (a_screenFirst)
+		{
+			a_w2 = c2;
+			a_w1 = c1 * (1.0 - a_w2);
+		}
+		else
+		{
+			a_w1 = c1;
+			a_w2 = c2 * (1.0 - a_w1);
+		}
+		a_w3 = saturate(a_march.conf) * saturate(1.0 - a_w1 - a_w2);
+		const float alpha = a_w1 + a_w2 + a_w3;
+		float3 color = 0.0;
+		[branch] if (alpha > 0.0)
+			color = Color::IrradianceToGamma((Color::IrradianceToLinear(max(a_rt.color, 0.0)) * a_w1 + Color::IrradianceToLinear(max(a_screen.color, 0.0)) * a_w2 +
+												 Color::IrradianceToLinear(max(a_march.color, 0.0)) * a_w3) /
+											 alpha);
+		return float4(color, alpha);
+	}
+
 	void CountLayer(uint a_layer, uint a_bucket, float a_weight)
 	{
 		const uint v = (uint)(saturate(a_weight) * kCounterScale + 0.5);
@@ -167,6 +193,25 @@ namespace WaterReflectionChain
 		CountLayer(kLayerSky, bucket, a_wSky * a_fade);
 		CountLayer(kLayerMarch, bucket, a_wMarch * a_fade);
 		const float remainder = saturate(1.0 - (a_wScreen + a_wSky + a_wMarch) * a_fade);
+		CountLayer(kLayerDCCube, bucket, remainder * (1.0 - a_engineWeight));
+		CountLayer(kLayerEngineCube, bucket, remainder * a_engineWeight);
+	}
+
+	/// (53f) The readout with layer (1): its weight a_wRT counted as kLayerRT and taken out of the cubemap remainder.
+	void CountRT(uint2 a_pixel, float a_wRT, float a_wScreen, float a_wSky, float a_wMarch, float a_fade, float a_engineWeight)
+	{
+		const uint bucket = (a_pixel.x & 7u) | ((a_pixel.y & 3u) << 3);
+		CountLayer(kLayerTotal, bucket, 1.0);
+		[branch] if (!(a_fade > 0.0))
+		{
+			CountLayer(kLayerNoWeight, bucket, 1.0);
+			return;
+		}
+		CountLayer(kLayerRT, bucket, a_wRT * a_fade);
+		CountLayer(kLayerScreen, bucket, a_wScreen * a_fade);
+		CountLayer(kLayerSky, bucket, a_wSky * a_fade);
+		CountLayer(kLayerMarch, bucket, a_wMarch * a_fade);
+		const float remainder = saturate(1.0 - (a_wRT + a_wScreen + a_wSky + a_wMarch) * a_fade);
 		CountLayer(kLayerDCCube, bucket, remainder * (1.0 - a_engineWeight));
 		CountLayer(kLayerEngineCube, bucket, remainder * a_engineWeight);
 	}
