@@ -91,6 +91,11 @@ public:
 	uint32_t capturedShadowFrame = UINT32_MAX;
 	/// True if the capture was taken this frame or the previous one.
 	[[nodiscard]] bool HasFreshShadowCapture() const;
+	/// (53b) The engine's own sun cascades (PS t4 at the shadow-mask draw), not Ray Tracing's merge for the forward readers (t18):
+	/// Volumetric Shadows' Soft Sun Shadows by Blocker Distance reads the blocker distances from the array the mask was drawn from.
+	/// engineShadowFrame = State::frameCount at capture.
+	winrt::com_ptr<ID3D11ShaderResourceView> engineShadowMap;
+	uint32_t engineShadowFrame = UINT32_MAX;
 
 	struct Hooks
 	{

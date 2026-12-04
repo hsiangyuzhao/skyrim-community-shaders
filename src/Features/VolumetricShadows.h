@@ -14,6 +14,9 @@
  * Built from the shared capture in Deferred::CopyShadowData (the engine's shadow-mask draw),
  * which Volumetric Fog also reads. Unlike upstream we keep our own SharedShadowData (t19)
  * cascade matrices (VR-aware, camera-relative, per eye) rather than upstream's t98 buffer.
+ *
+ * (53b) Also owns "Soft Sun Shadows by Blocker Distance" (Sun Shadow Map section): Ray Tracing's Penumbra filter over the engine's
+ * sun shadow mask, the blocker distance read from the engine's cascades (SoftSunPrepass, VolumetricShadows/SoftSunShadowsCS.hlsl).
 
  */
 struct VolumetricShadows : Feature
@@ -50,7 +53,35 @@ public:
 		/// Only used while vanilla Volumetric Lighting is running, since the maps are not
 		/// re-rendered otherwise.
 		bool MergeGodRayMaps = true;
+		/// (53b) Sun Shadow Map: "Soft Sun Shadows by Blocker Distance" (default on). The engine's sun shadow mask gets Ray Tracing's
+		/// Penumbra filter: the penumbra widens with the distance to the blocker (read from the engine's cascades), sized by Ray
+		/// Tracing's "Shadow Edge Softness (sun size)". Runs with Ray Tracing on or off (on: before its merge, for the casters left to
+		/// the shadow map).
+		bool SoftSunShadows = true;
+		/// (53b) Under it: Screen Space Shadows keep only contact shadows (occluders within Ray Tracing's RT Caster Contact Length) and
+		/// combine with the mask as min(), while the sun is not merged with Ray Tracing (default on).
+		bool SssContactOnly = true;
+		/// (53b) Under it: the mask's smooth filter keeps a 1.25-texel half-width (Utility.hlsl, Batch39Flags bit 14), so contacts stay
+		/// as sharp as Ray Tracing's (default on).
+		bool SharpContactBaseFilter = true;
 	} settings;
+
+	// ---- (53b) Soft Sun Shadows by Blocker Distance ----
+	/// Deferred::PrepassPasses, before every other prepass: the penumbra pass over the engine's sun shadow mask (red channel).
+	void SoftSunPrepass();
+	/// Deferred, after the deferred composite: Diagnostics > Show Penumbra Radius over the lit scene (no-op unless ticked).
+	void DrawSoftSunDebugOverlay();
+	/// The switch is on and the pass can run (loaded, not VR, its shaders compiled).
+	[[nodiscard]] bool SoftSunWanted() const;
+	/// The pass wrote this frame's mask.
+	[[nodiscard]] bool SoftSunRanThisFrame() const;
+	/// Screen Space Shadows: Contact Only applies to this frame's ray march (the caller checks that Ray Tracing does not merge the sun).
+	[[nodiscard]] bool SssContactOnlyThisFrame() const;
+	/// Batch39Engine::ShaderFlag::SharpContactBaseFilter: the sub-switch is on and the pass is running (not after it was skipped).
+	[[nodiscard]] bool SharpContactBaseActive() const;
+	/// The F12 snapshot's "soft_sun_shadows" section.
+	[[nodiscard]] nlohmann::json SoftSunJson() const;
+	bool softSunDebugView = false;  ///< Diagnostics > Show Penumbra Radius (not saved)
 
 	/// Mirrors SharedData::VolumetricShadowsSettings (HLSL), appended to FeatureData.
 	struct alignas(16) CommonBufferData
@@ -107,4 +138,58 @@ private:
 	winrt::com_ptr<ID3D11ShaderResourceView> blurMipSRV[2];
 	winrt::com_ptr<ID3D11UnorderedAccessView> blurMipUAV[2];
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
+
+	// ---- (53b) Soft Sun Shadows by Blocker Distance ----
+	/// Mirrors SoftSunCB in VolumetricShadows/SoftSunShadowsCS.hlsl.
+	struct alignas(16) SoftSunCB
+	{
+		float InvViewProj[16];  ///< row-major, camera-relative (FrameBuffer::CameraViewProjInverse)
+		uint32_t Size[4];       ///< render width, height, flags, unused
+		float Penumbra[4];      ///< tan(sun cone), max radius (full px), max taps per side, max blocker distance
+		float Falloff[4];       ///< distance fall-off start, end, radius scale beyond the end, unused
+	};
+	static_assert(sizeof(SoftSunCB) == 112);
+
+	struct SoftSunTexture
+	{
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+	};
+	void CompileSoftSunShaders();
+	void ReleaseSoftSunShaders();
+	bool EnsureSoftSunResources(uint32_t a_width, uint32_t a_height, DXGI_FORMAT a_maskFormat);
+	bool EnsureSoftSunDebug();
+	void ReadSoftSunDiagnostics();
+	/// Skipped this frame: the reason (status line / F12) and whether the Sharp Contact Base Filter bit stays on.
+	void SkipSoftSun(const char* a_reason, bool a_keepSharpBase);
+
+	ID3D11ComputeShader* softTilesCS = nullptr;
+	ID3D11ComputeShader* softBlurHCS = nullptr;
+	ID3D11ComputeShader* softBlurVCS = nullptr;
+	ID3D11ComputeShader* softUpsampleCS = nullptr;
+	ID3D11ComputeShader* softOverlayCS = nullptr;
+	bool softSunCompileFailed = false;
+	std::unique_ptr<ConstantBuffer> softSunCB;
+	winrt::com_ptr<ID3D11SamplerState> pointSampler;
+	SoftSunTexture softTiles, softHalf, softHalfH, softHalfOut, softMaskTemp, softDebug;
+	uint32_t softAllocWidth = 0, softAllocHeight = 0;
+	DXGI_FORMAT softMaskFormat = DXGI_FORMAT_UNKNOWN;
+	uint64_t softBytes = 0;
+	winrt::com_ptr<ID3D11Buffer> softDiagBuffer;
+	winrt::com_ptr<ID3D11UnorderedAccessView> softDiagUAV;
+	static constexpr uint32_t kDiagReadback = 3;
+	winrt::com_ptr<ID3D11Buffer> softDiagStaging[kDiagReadback];
+	uint32_t softDiagWrite = 0;
+	uint32_t softDiagPending = 0;  ///< bit per staging slot holding a copy not read yet
+	float softDiag[16]{};          ///< last read: per cascade texel x / y, units per depth unit, -; cascades, size, slices, Poisson radius (texels)
+	bool softDiagValid = false;
+	uint32_t softSunFrame = UINT32_MAX;       ///< State::frameCount of the last run
+	uint32_t softDebugFrame = UINT32_MAX;     ///< ... in which the debug colour was written
+	uint64_t softSunRuns = 0;
+	bool softSunLastOk = true;                ///< the last attempt ran (or was skipped only for want of a sun mask)
+	const char* softSunSkipReason = "not run yet";
+	uint32_t softLastWidth = 0, softLastHeight = 0;
+	float softLastConeDegrees = 0.0f, softLastMaxRadius = 0.0f;  ///< Ray Tracing's sun size and denoiser radius used last
+	uint32_t softLastTaps = 0;
 };

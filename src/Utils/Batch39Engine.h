@@ -94,6 +94,7 @@ namespace Batch39Engine
 		inline constexpr uint32_t WaterReflFadeShift = 10;       ///< 2 bits: Angle Fade
 		inline constexpr uint32_t WaterReflDebug = 1u << 12;     ///< debug view "Water Reflection Source"
 		inline constexpr uint32_t WaterReflBlurValid = 1u << 13; ///< the engine bound the blurred SSR texture last frame
+		inline constexpr uint32_t SharpContactBaseFilter = 1u << 14;  ///< (53b) Utility.hlsl kSharpContactBaseFilterFlag (Volumetric Shadows)
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

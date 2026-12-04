@@ -506,6 +506,10 @@ float GetPoissonDiskFilteredShadowVisibility(float noise, float2x2 rotationMatri
 // SharedData layout and SharedData.hlsli are unchanged). Mirrors Batch39Engine::ShaderFlag (C++).
 static const uint kStableSunShadowFilterFlag = (1u << 5);  // (52g) "Smooth Sun Shadow Filter": the sun shadow mask uses the smooth PCF below
 static const uint kShadowMapNoMipBiasFlag = (1u << 6);     // shadow-map cut-outs sample without the upscaler's negative mip bias
+// (53b) Volumetric Shadows > Sun Shadow Map > Sharp Contact Base Filter (set only while Soft Sun Shadows by Blocker Distance is on):
+// the smooth PCF below keeps a half-width of 1.25 texels, so contact shadows are as sharp as Ray Tracing's; the soft pass adds the
+// penumbra that grows with the blocker distance.
+static const uint kSharpContactBaseFilterFlag = (1u << 14);
 
 #	if defined(RENDER_SHADOWMASK) && SHADOWFILTER == 3
 /// (52g) Smooth Sun Shadow Filter (replaces 52e's per-texel rotation of the Poisson disk, which gave neighbouring shadow texels
@@ -529,7 +533,9 @@ float GetSmoothShadowVisibility(Texture2DArray<float4> tex, SamplerComparisonSta
 	uint onePlusLayerIndex = 1.0 + layerIndex;  // as GetPoissonDiskFilteredShadowVisibility (RENDER_SHADOWMASK)
 	const float radiusUV = ShadowSampleParam.z * rcp(onePlusLayerIndex);
 	const float2 radius = radiusUV * size;                                                    // R in texels, per axis
-	const float2 halfWidth = clamp(sqrt(1.703 * radius * radius + 1.0), 1.0, 4.0);            // tent half-width h in texels
+	float2 halfWidth = clamp(sqrt(1.703 * radius * radius + 1.0), 1.0, 4.0);                  // tent half-width h in texels
+	[flatten] if (SharedData::Batch39Flags & kSharpContactBaseFilterFlag)
+		halfWidth = 1.25;  // (53b) Sharp Contact Base Filter
 	const float2 rcpHalfWidth = rcp(halfWidth);
 
 	const float2 position = baseUV * size - 0.5;  // texel-centre coordinates (texel i's centre at i)

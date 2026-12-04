@@ -2,6 +2,7 @@
 
 #include "Features/RayTracing.h"
 #include "Features/TerrainBlending.h"
+#include "Features/VolumetricShadows.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
 
@@ -84,6 +85,11 @@ void ScreenSpaceShadows::ReleaseRaymarchShaders()
 		raymarchMaskCS = nullptr;
 	}
 	g_maskCompileFailed = false;
+	if (raymarchContactCS) {  // (53b) compiled with the same SAMPLE_COUNT
+		raymarchContactCS->Release();
+		raymarchContactCS = nullptr;
+	}
+	contactCompileFailed = false;
 }
 
 void ScreenSpaceShadows::ClearShaderCache()
@@ -93,6 +99,40 @@ void ScreenSpaceShadows::ClearShaderCache()
 		edgeSmoothCS->Release();
 		edgeSmoothCS = nullptr;
 	}
+	if (edgeSmoothMinCS) {  // (53b)
+		edgeSmoothMinCS->Release();
+		edgeSmoothMinCS = nullptr;
+	}
+	contactCompileFailed = false;
+}
+
+ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarchContact()
+{
+	// (53b) Contact Only: the ray march with SSS_CONTACT_ONLY (every occluder limited to the contact range). Compiled on first use,
+	// with the render-size SAMPLE_COUNT (CompileRaymarchShaders releases it when that changes); not retried after a failure.
+	CompileRaymarchShaders();
+	if (!raymarchContactCS && !contactCompileFailed) {
+		const auto sampleCount = std::format("{}", lastCompiledSampleCount);
+		std::vector<std::pair<const char*, const char*>> defines{ { "SAMPLE_COUNT", sampleCount.c_str() }, { "SSS_CONTACT_ONLY", "" } };
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", "" });
+		raymarchContactCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", defines, "cs_5_0");
+		contactCompileFailed = raymarchContactCS == nullptr;
+	}
+	return raymarchContactCS;
+}
+
+ID3D11ComputeShader* ScreenSpaceShadows::GetComputeEdgeSmoothMin()
+{
+	// (53b) Contact Only: Edge Smoothing writing min(mask, sss) / mask (SSS_MASK_MIN, the shadow mask at t3).
+	if (!edgeSmoothMinCS && !contactCompileFailed) {
+		std::vector<std::pair<const char*, const char*>> defines{ { "SSS_MASK_MIN", "" } };
+		if (globals::features::terrainBlending.loaded)
+			defines.push_back({ "TERRAIN_BLENDING", "" });
+		edgeSmoothMinCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\ScreenSpaceShadows\\EdgeSmoothCS.hlsl", defines, "cs_5_0");
+		contactCompileFailed = edgeSmoothMinCS == nullptr;
+	}
+	return edgeSmoothMinCS;
 }
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeEdgeSmooth()
@@ -230,6 +270,26 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		context->ClearUnorderedAccessViewFloat(rawShadowsTexture->uav.get(), white);
 	}
 
+	// (53b) Volumetric Shadows > Soft Sun Shadows by Blocker Distance > Screen Space Shadows: Contact Only. While Ray Tracing does not
+	// merge the sun (no caster mask here) and the soft pass wrote this frame's mask: occluders beyond Ray Tracing's contact range cast
+	// nothing (SSS_CONTACT_ONLY), and the smoothing writes min(mask, sss) / mask (SSS_MASK_MIN) as Ray Tracing's CombineCS does.
+	// Needs the smoothing pass; otherwise (or if a variant does not compile) the normal ray march as before.
+	ID3D11ComputeShader* contactShader = nullptr;
+	ID3D11ComputeShader* smoothMinShader = nullptr;
+	if (!a_rtMask && smoothShader && globals::features::volumetricShadows.SssContactOnlyThisFrame()) {
+		contactShader = GetComputeRaymarchContact();
+		smoothMinShader = contactShader ? GetComputeEdgeSmoothMin() : nullptr;
+		if (!smoothMinShader)
+			contactShader = nullptr;
+	}
+	contactOnlyLastFrame = contactShader != nullptr;
+	auto& shadowMask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
+	if (contactShader && !shadowMask.SRV) {
+		contactShader = nullptr;
+		smoothMinShader = nullptr;
+		contactOnlyLastFrame = false;
+	}
+
 	// (52e) Soft Shadows: the ray march records each shadowed pixel's penumbra radius (u1), the smoothing pass blurs by it (t2). Needs the
 	// smoothing pass; the shaders see Soft Shadows off otherwise.
 	const bool soft = smoothShader && SoftShadowsActive() && EnsurePenumbraTexture();
@@ -263,6 +323,13 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 	common.settings.RtTileMask = (maskShader && a_rtTiles) ? 1u : 0u;  // (47r)
 	common.settings.EnableSoftShadows = soft ? 1u : 0u;                // (52e)
 	common.settings.SoftShadowScale = std::clamp(bendSettings.SoftShadowScale, 0.0f, 20.0f);
+	if (contactShader) {
+		// (53b) Contact Only: the contact range of Ray Tracing's "non-RT casters only" (RT Caster Contact Length x its ray start offset).
+		const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
+		common.settings.RtContactScale = pen.contactScale;
+		common.settings.RtBiasConstant = pen.biasConstant;
+		common.settings.RtBiasPerUnit = pen.biasPerUnit;
+	}
 	{
 		// (45 SSS) Linear depth, the sun in view space and the projection scale: Edge Smoothing and (45k) the RT_CASTER_MASK contact range.
 		const float4 cameraData = Util::GetCameraData();
@@ -336,7 +403,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 	float InvTexSizeY = 1.0f / (float)viewportSize[1];
 
 	if (!globals::game::isVR) {
-		DispatchEye(nullptr, maskShader ? maskShader : GetComputeRaymarch(), lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
+		DispatchEye(nullptr, maskShader ? maskShader : (contactShader ? contactShader : GetComputeRaymarch()), lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
 	} else {
 		DispatchEye("Left Eye", GetComputeRaymarch(), lightProjectionF.data(), InvTexSizeX, InvTexSizeY);
 
@@ -356,11 +423,13 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 
 		raymarchCB->Update(common);
 		// (52e) t2: the penumbra radii (null without Soft Shadows; also clears the RT caster tiles the march may have had there)
-		ID3D11ShaderResourceView* smoothSrvs[3] = { depth.depthSRV, rawShadowsTexture->srv.get(), soft ? penumbraTexture->srv.get() : nullptr };
-		context->CSSetShaderResources(0, 3, smoothSrvs);
+		// (53b) t3: the shadow mask (Contact Only's min()), null otherwise
+		ID3D11ShaderResourceView* smoothSrvs[4] = { depth.depthSRV, rawShadowsTexture->srv.get(), soft ? penumbraTexture->srv.get() : nullptr,
+			smoothMinShader ? shadowMask.SRV : nullptr };
+		context->CSSetShaderResources(0, 4, smoothSrvs);
 		auto finalUav = screenSpaceShadowsTexture->uav.get();
 		context->CSSetUnorderedAccessViews(0, 1, &finalUav, nullptr);
-		context->CSSetShader(smoothShader, nullptr, 0);
+		context->CSSetShader(smoothMinShader ? smoothMinShader : smoothShader, nullptr, 0);
 		context->Dispatch(((uint)viewportSize[0] + 7) / 8, ((uint)viewportSize[1] + 7) / 8, 1);
 
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
@@ -369,8 +438,8 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 			globals::state->EndPerfEvent();
 	}
 
-	ID3D11ShaderResourceView* views[3]{ nullptr, nullptr, nullptr };
-	context->CSSetShaderResources(0, 3, views);  // (47r) t2 too
+	ID3D11ShaderResourceView* views[4]{ nullptr, nullptr, nullptr, nullptr };
+	context->CSSetShaderResources(0, 4, views);  // (47r) t2 too, (53b) t3
 
 	context->CSSetShader(nullptr, nullptr, 0);
 

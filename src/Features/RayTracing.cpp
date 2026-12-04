@@ -1883,6 +1883,25 @@ RayTracing::QualityParams RayTracing::ResolveQuality() const
 	return q;
 }
 
+RayTracing::SunPenumbraParams RayTracing::GetSunPenumbraParams() const
+{
+	// (53b) The same values RunFrame puts into the Penumbra denoiser's constants (cb.Denoise / Extra.w / Falloff) for this tier.
+	const QualityParams q = ResolveQuality();
+	SunPenumbraParams p;
+	p.coneDegrees = q.coneDegrees;
+	p.tanCone = std::tan(q.coneDegrees * 3.14159265f / 180.0f);
+	p.maxRadiusPx = q.denoiseRadius;
+	p.taps = q.denoiseTaps;
+	p.falloff = q.falloffEnd > q.falloffStart;
+	p.falloffStart = p.falloff ? q.falloffStart : 0.0f;
+	p.falloffEnd = p.falloff ? q.falloffEnd : 0.0f;
+	p.farScale = q.farDenoiseScale;
+	p.contactScale = std::isfinite(settings.RtContactScale) ? std::clamp(settings.RtContactScale, 0.0f, 32.0f) : 8.0f;
+	p.biasConstant = kRayBiasConstant;
+	p.biasPerUnit = kRayBiasPerUnit;
+	return p;
+}
+
 void RayTracing::CopyTierToCustom(int a_tier)
 {
 	const auto& t = kTiers[std::clamp(a_tier, 0, 4)];

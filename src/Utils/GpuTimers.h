@@ -106,6 +106,8 @@ namespace Util
 		RayTracingReflectSync,
 		// (48g) RT reflections: ReflectShadeCS (the hits' shaded colours, right before the SSRT specular ray march).
 		RayTracingReflectShade,
+		// (53b) Volumetric Shadows: Soft Sun Shadows by Blocker Distance (tiles + blocker search, the two blur passes, upsample + copy).
+		SoftSunShadows,
 		Count
 	};
 

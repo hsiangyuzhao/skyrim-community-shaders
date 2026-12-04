@@ -425,7 +425,8 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	// Start by reading the next value
 	int sample_index = inGroupThreadID.x + 1;
 
-#	if defined(RT_CASTER_MASK)
+#	if defined(RT_CASTER_MASK) || defined(SSS_CONTACT_ONLY)
+	// (53b) SSS_CONTACT_ONLY (Volumetric Shadows' Soft Sun Shadows on, Ray Tracing not merging the sun): the same range for every occluder.
 	// (45k) RT_CASTER_MASK: the contact range of ray-traced occluders (game units) and the game units travelled along the light ray per
 	// sample. (47q) Only this variant computes them now (the World-Space Thickness path that shared the block is gone; unchanged math).
 	float world_per_sample = 0;
@@ -468,6 +469,11 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 #		define SSS_RT_CASTER_FILTER(i)                                                       \
 			/* (45k) A ray-traced occluder beyond its contact range casts nothing here. */ \
 			if (RtCasterData[sample_index + i] && (i + 1) * world_per_sample > rt_contact) \
+				depth_delta = 1;
+#	elif defined(SSS_CONTACT_ONLY)
+#		define SSS_RT_CASTER_FILTER(i)                                                              \
+			/* (53b) Contact only: an occluder beyond the contact range casts nothing (the soft shadow map has it). */ \
+			if ((i + 1) * world_per_sample > rt_contact)                                          \
 				depth_delta = 1;
 #	else
 #		define SSS_RT_CASTER_FILTER(i)

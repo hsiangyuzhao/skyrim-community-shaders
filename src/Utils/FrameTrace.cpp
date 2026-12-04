@@ -563,6 +563,7 @@ namespace Util::FrameTrace
 			float gpuWaterMs = -1.0f;      // (47j) GPU wall time of the water draws (stamp pairs; -1 = not read back)
 			float waterPrepGpuMs = -1.0f;  // (47j) WaterPrepCS (GpuPassTimers RayTracingWaterPrep)
 			float aoNormalPrepGpuMs = -1.0f;  // (47l) AONormalPrepCS (GpuPassTimers RayTracingAONormalPrep)
+			float softSunGpuMs = -1.0f;  // (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance (GpuPassTimers SoftSunShadows)
 			float postGpuMs = -1.0f;  // (46p) our post-processing chain, last GPU sample (GpuPassTimers PostProcessing)
 			float gpuSpikeMs = 0.0f;  // (47p) GPU work over the usual (spike watch), 0 = none
 			uint32_t jobs = 0;        // (47p) our periodic jobs that ran in this frame (bit per FrameTrace::Job)
@@ -876,6 +877,7 @@ namespace Util::FrameTrace
 			// (47j, 47l) (47q) -1 unless the pass ran this frame or the last (47p: the last value stayed for 8 frames after RT was switched off).
 			a_row.waterPrepGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingWaterPrep);
 			a_row.aoNormalPrepGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingAONormalPrep);
+			a_row.softSunGpuMs = timers->LastSampleMsIfRan(Util::GpuBucket::SoftSunShadows);  // (53b)
 			if (vf) {
 				a_row.vfGrid[0] = ehf.currentGridSize.x;
 				a_row.vfGrid[1] = ehf.currentGridSize.y;
@@ -1223,7 +1225,8 @@ namespace Util::FrameTrace
 					   "rt_refl_shade_ratio_smoothed,"  // (48h)
 					   "grass_deferred,rt_hitch_mode,rt_builds_waiting,rt_fog_sun,rt_fog_lights,"  // (49b)
 					   "rt_arrival_ms,rt_loadthread_copies,rt_handoff_pending,grass_pool_hits,grass_pool_misses,"  // (49c)
-					   "rt_pl_drop_reason,rt_pl_moving_pct,rt_pl_moving_age,rt_pl_id_pixels,rt_pl_id_age\n";  // (50f) the last one
+					   "rt_pl_drop_reason,rt_pl_moving_pct,rt_pl_moving_age,rt_pl_id_pixels,rt_pl_id_age,"  // (50f)
+					   "soft_sun_gpu_ms\n";  // (53b) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1446,6 +1449,9 @@ namespace Util::FrameTrace
 					// (50f) Point-light drop-outs, after grass_pool_misses (the old last column).
 					extra.pop_back();
 					extra += std::format(",{},{:.2f},{},{},{}\n", r.rt.plDropReason, r.rt.plMovingPct, r.rt.plMovingAge, r.rt.plIdPixels, r.rt.plIdAge);
+					// (53b) Soft Sun Shadows GPU time (-1 = not run lately), after rt_pl_id_age (the old last column).
+					extra.pop_back();
+					extra += std::format(",{:.3f}\n", r.softSunGpuMs);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

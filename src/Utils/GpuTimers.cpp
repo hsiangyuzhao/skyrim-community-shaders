@@ -171,6 +171,9 @@ namespace Util
 			{ "RT Reflections: Shading",
 				"With Off-screen Hit Color = Material: GPU time of the off-screen hits' shaded colours (ReflectShadeCS), right before the screen-space "
 				"reflection pass. F7 column rt_refl_shade_gpu_ms." },  // (48j) missing since 48g: a null label crashed the F10 overlay
+			{ "Soft Sun Shadows",
+				"GPU time of Volumetric Shadows' Soft Sun Shadows by Blocker Distance: the blocker search in the sun shadow map, the two blur passes "
+				"that widen each shadow edge with the distance to what casts it, and writing the result back into the shadow mask. F7 column soft_sun_gpu_ms." },  // (53b)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),

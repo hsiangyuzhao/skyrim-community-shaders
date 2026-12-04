@@ -325,6 +325,8 @@ void Deferred::CopyShadowData()
 		// (batch 38) Shared capture for Volumetric Fog / Volumetric Shadows (see Deferred.h).
 		capturedShadowMap.copy_from(forwardView);
 		capturedShadowFrame = globals::state->frameCount;
+		engineShadowMap.copy_from(shadowView);  // (53b)
+		engineShadowFrame = globals::state->frameCount;
 
 		// Release COM object to prevent memory leak
 		if (shadowView)
@@ -421,6 +423,13 @@ void Deferred::PrepassPasses()
 	{
 		Util::CpuPassScope timer("TruePBR");
 		globals::truePBR->PrePass();
+	}
+	// (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance: the engine's sun shadow mask gets its penumbra first, before
+	// every reader of the mask among the prepasses -- Screen Space Shadows (Contact Only: min with this mask) and Ray Tracing (its
+	// depth copy marks the shadowed pixels it skips, its combine takes min(mask, traced) and copies its work texture over the mask).
+	if (auto& volumetricShadows = globals::features::volumetricShadows; volumetricShadows.loaded) {
+		Util::CpuPassScope timer("Soft Sun Shadows");
+		volumetricShadows.SoftSunPrepass();
 	}
 	for (auto* feature : Feature::GetFeatureList()) {
 		if (feature->loaded) {
@@ -776,6 +785,11 @@ void Deferred::EndDeferred()
 		if (globals::features::rayTracing.loaded) {
 			Util::EngineTiming::PassScope pass("RayTracing.DebugOverlay");
 			globals::features::rayTracing.DrawDebugOverlay();
+		}
+		// (53b) Volumetric Shadows > Sun Shadow Map > Diagnostics > Show Penumbra Radius (no-op unless ticked).
+		if (globals::features::volumetricShadows.loaded) {
+			Util::EngineTiming::PassScope pass("VolumetricShadows.DebugOverlay");
+			globals::features::volumetricShadows.DrawSoftSunDebugOverlay();
 		}
 
 		// Measures the lit opaque scene for next frame's shading rates. Our work, so it stays

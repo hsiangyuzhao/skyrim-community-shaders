@@ -80,38 +80,16 @@ float SmallFilter(int2 p, float dist, uint flags)
 	return weights > 0.0 ? sum / weights : Visibility[p].x;
 }
 
-// (45l) The half-resolution penumbra filter brought back to this pixel: bilinear over the four
-// nearest half samples, each weighted by how close its depth is to this pixel's. Where the filter
-// radius is under a pixel (contact shadows) this pixel's own traced value is kept.
-float PenumbraUpsample(int2 p, float dist, out float radiusFull)
-{
-	radiusFull = 0.0;
-	const float raw = Visibility[p].x;
-	const float2 hp = (float2(p) + 0.5) * 0.5 - 0.5;
-	const int2 base = int2(floor(hp));
-	const float2 f = hp - float2(base);
-	const int2 maxH = HalfSize() - 1;
-	float sum = 0.0, weights = 0.0;
-	[unroll] for (int t = 0; t < 4; ++t)
-	{
-		const int2 o = int2(t & 1, t >> 1);
-		const int2 q = clamp(base + o, int2(0, 0), maxH);
-		const float2 v = Denoised[q];
-		if (v.x < 0.0)
-			continue;
-		const int2 fq = q * 2;
-		const float distQ = length(RTPosition(fq, abs(DepthMask[fq])));
-		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		const float w = max(bw, 1e-3) * exp(-abs(distQ - dist) / (dist * 0.02 + 4.0));
-		sum += v.x * w;
-		weights += w;
-		radiusFull = max(radiusFull, v.y * 2.0);
-	}
-	if (weights < 1e-4)
-		return raw;
-	return lerp(raw, sum / weights, saturate(radiusFull - 0.5));
-}
-
+// (45l) The half-resolution penumbra filter brought back to this pixel (PenumbraUpsample): bilinear over the four nearest half samples,
+// each weighted by how close its depth is to this pixel's; where the filter radius is under a pixel (contact shadows) this pixel's own
+// traced value is kept. (53b) Common/PenumbraFilter.hlsli, shared with Volumetric Shadows' Soft Sun Shadows; these name its inputs.
+#define PF_UPSAMPLE
+#define PF_UP_RAW(p) Visibility[p].x
+#define PF_UP_HALF_SIZE HalfSize
+#define PF_UP_DENOISED Denoised
+#define PF_POSITION RTPosition
+#define PF_DEPTH(f) abs(DepthMask[f])
+#include "Common/PenumbraFilter.hlsli"
 // (45k) This frame's 3x3 statistics for the history clamp: the penumbra filter's values (full or
 // half resolution), or (Temporal) the traced values themselves.
 void TemporalStats(int2 p, uint flags, out float mean, out float sigma, out float n)

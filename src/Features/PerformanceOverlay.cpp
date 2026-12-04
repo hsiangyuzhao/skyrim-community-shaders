@@ -23,6 +23,7 @@
 #include "Features/GrassOptimizations.h"
 #include "Features/NRD.h"
 #include "Features/RayTracing.h"
+#include "Features/VolumetricShadows.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/Upscaling.h"
 #include "Features/Upscaling/NeuralRendering/Integration.h"
@@ -354,6 +355,8 @@ namespace
 			return "Ray-traced reflections: hit shading";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
+		case B::SoftSunShadows:  // (53b)
+			return "Soft sun shadows (shadow map)";
 		default:
 			return nullptr;
 		}
@@ -5107,6 +5110,9 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		}
 		m["location"] = std::move(loc);
 		m["ray_tracing"] = globals::features::rayTracing.DescribeJson();
+		// (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance: switches, whether it ran, cascade texel sizes from the matrices.
+		if (globals::features::volumetricShadows.loaded)
+			m["soft_sun_shadows"] = globals::features::volumetricShadows.SoftSunJson();
 
 		m["resolution"] = { { "render", { view.renderWidth, view.renderHeight } }, { "output", { view.outputWidth, view.outputHeight } } };
 		auto& up = globals::features::upscaling;

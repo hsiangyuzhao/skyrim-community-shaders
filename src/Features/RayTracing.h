@@ -819,6 +819,21 @@ public:
 
 	/// True when this frame's shadow mask is (being) ray traced.
 	[[nodiscard]] bool IsActiveThisFrame() const { return activeThisFrame; }
+	/// (53b) What Volumetric Shadows' "Soft Sun Shadows by Blocker Distance" takes from Ray Tracing, read with Ray Tracing off too:
+	/// the sun's Penumbra denoiser parameters of the tier in effect (or Custom), the cone from the one "Shadow Edge Softness (sun
+	/// size)" slider, and (Screen Space Shadows: Contact Only) the RT Caster Contact Length with the ray start offset it multiplies.
+	struct SunPenumbraParams
+	{
+		float coneDegrees = 0.27f;
+		float tanCone = 0.0f;
+		float maxRadiusPx = 16.0f;  ///< full-resolution pixels (the tier's denoiser radius)
+		std::uint32_t taps = 6;     ///< filter taps per side
+		bool falloff = false;       ///< the tier shrinks the radius with distance
+		float falloffStart = 0.0f, falloffEnd = 0.0f, farScale = 1.0f;
+		float contactScale = 8.0f;                         ///< RT Caster Contact Length (x the ray start offset)
+		float biasConstant = 2.0f, biasPerUnit = 0.0015f;  ///< the ray start offset: units + per unit of distance
+	};
+	[[nodiscard]] SunPenumbraParams GetSunPenumbraParams() const;
 	/// (47h) This frame's sun shadow mask was written by the trace (outdoors) and "Sun Shadow: Depth Check for Translucent Surfaces" is
 	/// on: forward Lighting surfaces that are not the depth buffer's take the cascades at their own position (LightLimitFix strict flags).
 	[[nodiscard]] bool SunMaskDepthCheckActive() const;

@@ -18,6 +18,7 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/VolumetricShadows.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
@@ -389,6 +390,9 @@ namespace Batch39Engine
 		// (52e/52g) The engine sun shadow map path (Utility.hlsl): smooth tent filter and shadow-map cut-outs without the upscaler's mip
 		// bias. Switches removed in 53a: always on (bits of this existing SharedData word, the shader keeps both paths).
 		flags |= ShaderFlag::SmoothSunShadowFilter | ShaderFlag::ShadowMapNoMipBias;
+		// (53b) Volumetric Shadows > Sun Shadow Map > Sharp Contact Base Filter: only while Soft Sun Shadows by Blocker Distance runs.
+		if (globals::features::volumetricShadows.SharpContactBaseActive())
+			flags |= ShaderFlag::SharpContactBaseFilter;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
 		return flags;
