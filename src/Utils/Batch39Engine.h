@@ -62,6 +62,10 @@ namespace Batch39Engine
 		uint32_t WaterReflAngleFade = 1;  ///< WaterReflections::AngleFade: 0 Vanilla 45 deg, 1 Upstream, 2 Fresnel Only
 		bool WaterReflEngineSkyOnly = true;  ///< (52g) Fog in Water Reflections: the engine cubemap share gets fog only where Dynamic Cubemaps sees sky
 		bool WaterReflDebug = false;      ///< Diagnostics: debug view "Water Reflection Source" (not saved)
+		// (53e) Water Reflection Chain (WaterReflections.h). Off = 53d exactly.
+		bool WaterReflChain = true;          ///< main switch: screen tracer -> cubemap march -> cubemap chosen by parallax
+		bool WaterReflChainMarch = true;     ///< Cubemap March (off-screen objects)
+		bool WaterReflChainParallax = true;  ///< Choose Cubemap by Parallax (+ interior fix)
 	};
 
 	inline Settings settings{};

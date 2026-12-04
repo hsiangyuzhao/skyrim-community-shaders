@@ -352,6 +352,13 @@ namespace Batch39Engine
 			settings.WaterReflAngleFade = std::min(a_json["WaterReflAngleFade"].get<uint32_t>(), 2u);
 		if (a_json.contains("WaterReflEngineSkyOnly") && a_json["WaterReflEngineSkyOnly"].is_boolean())  // (52g)
 			settings.WaterReflEngineSkyOnly = a_json["WaterReflEngineSkyOnly"].get<bool>();
+		// (53e) Water Reflection Chain; missing keys keep the defaults (on).
+		if (a_json.contains("WaterReflChain") && a_json["WaterReflChain"].is_boolean())
+			settings.WaterReflChain = a_json["WaterReflChain"].get<bool>();
+		if (a_json.contains("WaterReflChainMarch") && a_json["WaterReflChainMarch"].is_boolean())
+			settings.WaterReflChainMarch = a_json["WaterReflChainMarch"].get<bool>();
+		if (a_json.contains("WaterReflChainParallax") && a_json["WaterReflChainParallax"].is_boolean())
+			settings.WaterReflChainParallax = a_json["WaterReflChainParallax"].get<bool>();
 	}
 
 	json Save()
@@ -365,6 +372,9 @@ namespace Batch39Engine
 			{ "WaterReflSkyHit", settings.WaterReflSkyHit },
 			{ "WaterReflAngleFade", settings.WaterReflAngleFade },
 			{ "WaterReflEngineSkyOnly", settings.WaterReflEngineSkyOnly },  // (52g)
+			{ "WaterReflChain", settings.WaterReflChain },                  // (53e)
+			{ "WaterReflChainMarch", settings.WaterReflChainMarch },
+			{ "WaterReflChainParallax", settings.WaterReflChainParallax },
 		};
 	}
 

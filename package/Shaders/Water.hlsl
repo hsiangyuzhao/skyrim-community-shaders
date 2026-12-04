@@ -593,6 +593,8 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #			if defined(DYNAMIC_CUBEMAPS)
 #				include "DynamicCubemaps/DynamicCubemaps.hlsli"
 #			endif
+// (53e) Water Reflection Chain: Dynamic Cubemaps' capture for "Choose Cubemap by Parallax" (t115-t117, bound only while the chain is on).
+#			include "Common/WaterReflectionCapture.hlsli"
 
 #			if defined(WETNESS_EFFECTS)
 #				include "WetnessEffects/WetnessEffects.hlsli"
@@ -775,6 +777,36 @@ uint WaterReflFlags()
 // hit in the same slot); main() shows it instead of the water colour while the view is on.
 static float3 gWaterReflDebugColor = float3(0.0, 0.0, 0.8);
 
+// (53e) Water Reflection Chain: the debug view's cubemap colour, blue = Dynamic Cubemaps, purple = the engine cubemap, mixed by the
+// engine cubemap's share (only while the chain is on; off: blue as in 53d).
+static const float3 kWaterReflDebugEngineCube = float3(0.45, 0.0, 0.8);
+
+bool WaterChainDebugActive()
+{
+	return (WaterCapture::Flags() & WaterCapture::kFlagChain) && (WaterReflFlags() & kWaterReflDebugFlag);
+}
+
+void WaterChainDebugCube(float a_engineWeight)
+{
+	gWaterReflDebugColor = lerp(float3(0.0, 0.0, 0.8), kWaterReflDebugEngineCube, a_engineWeight);
+}
+
+#			if defined(DYNAMIC_CUBEMAPS) && !defined(VR)
+/// (53e) "Choose Cubemap by Parallax" (+ interior fix): indoors the engine cubemap is never mixed in (non-VR; the engine draws no water
+/// cubemap there, the VR branch already left it out). False while the switch / the chain is off (53d).
+bool WaterChainSkipsEngineCube()
+{
+	return (WaterCapture::Flags() & WaterCapture::kFlagParallax) && (SharedData::InInterior || (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior));
+}
+
+/// (53e) The engine cubemap's share of the cubemap fallback (non-VR, outdoors): by parallax with "Choose Cubemap by Parallax"
+/// (WaterCapture::EngineWeight); off: 53d's lerp by water distance over 1024 units.
+float WaterCubemapEngineWeight(PS_INPUT input, float3 R)
+{
+	return WaterCapture::EngineWeight(input.WPosition.xyz, R, WaterCapture::Flags());
+}
+#			endif
+
 #			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
 /// (52g) Fog in Water Reflections: the cubemap fallback with the fog it has on screen (defined below, after the IBL include it needs).
 /// a_dynamicCubemap / a_engineCubemap: the two cubemaps' colours in direction a_R, mixed by a_engineWeight as before.
@@ -838,13 +870,25 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 				reflectionColor = lerp(dynamicCubemap.xyz, CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz, saturate(length(input.WPosition.xyz) / 1024.0));
 #				else
 			// (batch 39, item 1) Hand-off: the engine cubemap is not drawn, Dynamic Cubemaps at every distance.
-			if (SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly))
+			// (53e) Choose Cubemap by Parallax (+ interior fix): never the engine cubemap indoors (the engine draws none there; the VR
+			// branch above already leaves it out), elsewhere its share by parallax (WaterCubemapEngineWeight; 53d's distance rule while off).
+			if (SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly) || WaterChainSkipsEngineCube())
+			{
 				reflectionColor = dynamicCubemap.xyz;
+				if (WaterChainDebugActive())
+					WaterChainDebugCube(0.0);
+			}
 			else
-				reflectionColor = lerp(dynamicCubemap.xyz, CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz, saturate(length(input.WPosition.xyz) / 1024.0));
+			{
+				reflectionColor = lerp(dynamicCubemap.xyz, CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz, WaterCubemapEngineWeight(input, R));
+				[branch] if (WaterChainDebugActive())
+					WaterChainDebugCube(WaterCubemapEngineWeight(input, R));
+			}
 #				endif
 #			else
 			reflectionColor = CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz;
+			if (WaterChainDebugActive())
+				WaterChainDebugCube(1.0);  // (53e) without Dynamic Cubemaps: the engine cubemap only
 #			endif
 #			if defined(EXP_HEIGHT_FOG) && !defined(UNDERWATER)
 			// (52f) Fog in Water Reflections (not indoors: no sky, the room's cubemap is enclosed; only while the height fog runs,
@@ -859,7 +903,11 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 #					else
 				const bool engineCubemapDrawn = !(SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly));
 #					endif
+#					if defined(VR)
 				const float engineWeight = engineCubemapDrawn ? saturate(length(input.WPosition.xyz) / 1024.0) : 0.0;
+#					else
+				const float engineWeight = engineCubemapDrawn ? WaterCubemapEngineWeight(input, R) : 0.0;  // (53e) the same share as the mix above (never indoors here)
+#					endif
 				reflectionColor = WaterReflectionFogMix(input, dynamicCubemap.xyz, CubeMapTex.SampleLevel(CubeMapSampler, R, 0).xyz, engineWeight, R, eyeIndex);
 #				else
 				reflectionColor = WaterReflectionFogMix(input, reflectionColor, reflectionColor, 1.0, R, eyeIndex);
@@ -914,7 +962,8 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 			}
 			// (52f) Debug view: the cubemap's blue under the screen reflection's own colour (green / cyan from the tracer) by its
 			// weight; grey where the angle fade leaves the screen reflection nothing.
-			gWaterReflDebugColor = ssrAmount > 0.0 ? lerp(float3(0.0, 0.0, 0.8), finalSsrReflectionColor, ssrFraction) : float3(0.4, 0.4, 0.4);
+			// (53e) The cubemap's colour is blue / purple by the engine cubemap's share while the chain is on (WaterChainDebugCube).
+			gWaterReflDebugColor = ssrAmount > 0.0 ? lerp(gWaterReflDebugColor, finalSsrReflectionColor, ssrFraction) : float3(0.4, 0.4, 0.4);
 		}
 #			endif
 

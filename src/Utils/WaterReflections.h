@@ -20,6 +20,10 @@ namespace RE
  *    prepass also for this, see WantsHiZ); without it the vanilla tracer runs.
  *  - Sky Counts as a Hit, Angle Fade (Vanilla 45 / Upstream / Fresnel Only), debug view "Water Reflection Source".
  * The ray-traced reflections (frozen) would fill the same colour + confidence slot later (spec-batch52f.md, "the RT door").
+ * (53e) Water Reflection Chain (specs/spec-batch53e.md): one fallback chain in the water SSR slot (screen tracer -> Dynamic Cubemaps
+ * position-cube march), the rest to Water.hlsl's cubemap chosen by parallax; t115-t117 bound for the water draws and the water SSR
+ * draw while it is on; status line, per-layer debug colours, pixel-share readout (u1, Diagnostics only); one-time descriptor census.
+ * The ray-traced layer (53f) slots in first (t118, marked insertion point in ISReflectionsRayTracing.hlsl).
  */
 namespace WaterReflections
 {
@@ -44,6 +48,10 @@ namespace WaterReflections
 
 	/// @brief The SSRT tracer can run (selected, Dynamic Cubemaps' water SSR on, Screen Space Ray Tracing loaded).
 	bool SSRTTracerAvailable();
+
+	/// @brief (53e) The Water Reflection Chain is on (main switch; not in VR): screen tracer -> cubemap march -> cubemap chosen by
+	/// parallax (Common/WaterReflectionChain.hlsli, Common/WaterReflectionCapture.hlsli). While on, Angle Fade is forced to Fresnel Only.
+	bool ChainActive();
 
 	/// @brief State::Draw, after the engine applied the draw's states: binds the SSRT tracer's inputs for the engine's water SSR
 	/// pass, notes the blurred SSR texture binding of the main water pass, and records the one-time diagnostics.
