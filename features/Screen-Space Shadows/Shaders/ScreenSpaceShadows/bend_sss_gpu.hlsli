@@ -244,6 +244,117 @@ bool IsRtCaster(half2 uv, float2 uvToPixel, uint a_tileMask)
 	}
 	return (uint(RTCasterMask.Load(int3(texel, 0)).w * 255.0 + 0.5) & 4u) != 0u;
 }
+#	elif defined(SSS_CONTACT_ONLY)
+// (53g) Contact Only by shadow-map casters (the analogue of RtCasterData): an occluder sample the engine's sun cascades also hold
+// ("map caster") shadows only within the contact length the shadow map itself loses (its depth bias plus its filter footprint); farther
+// along the light the (soft) shadow map has its shadow. Occluders the map does not hold (terrain with land shadows off, needles thinner
+// than a texel, anything past the cascades) keep the full Screen Space Shadows length, at every distance.
+// RtTileMask bits in this variant (RaymarchCB layout unchanged): bit 0 = map-caster test on (else the 53d mask-value gate), bit 1 = the
+// Sharp Contact Base Filter is in the mask (half-width 2 texels in the sun cascades, Utility.hlsl).
+static const uint kSssContactMapCasters = 1u;
+static const uint kSssContactSharpBase = 2u;
+groupshared uint MapCasterData[READ_COUNT * WAVE_SIZE];
+
+/// Camera-relative world position of a render-area uv and device depth, with the mask draw's own inverse (Utility.hlsl RENDER_SHADOWMASK).
+float3 SssContactPosition(float2 uvRender, float depth)
+{
+	const float4 clip = float4(uvRender.x * 2.0 - 1.0, 1.0 - uvRender.y * 2.0, depth, 1.0);
+	const float4 p = mul(SunShadowData[0].CameraViewProjInverse[0], clip);
+	return p.xyz / p.w;
+}
+
+/// Inside the cascades with some map shadow left (the mask's own tests: device depth against the last split; the fade not yet at 0).
+bool SssContactInCascades(float depth, float3 P)
+{
+	if (depth >= 0.999999 || depth <= 0.0 || !(SunShadowData[0].EndSplitDistances.z >= depth))
+		return false;
+	return 1.0 - pow(saturate(dot(P, P) / SunShadowData[0].ShadowLightParam.z), 8) > 0.0;
+}
+
+/// Cascade c holds the occluder at P: at least 2 of the 4 texels around its lookup are at or in front of it along the light (within the
+/// mask's depth threshold plus 1.5 texels of depth, for surfaces slanted to the light).
+bool SssContactInCascade(uint c, float threshold, float3 P, SamplerState samp)
+{
+	const float4x3 m = SunShadowData[0].ShadowMapProj[0][c];
+	const float3 ls = mul(transpose(m), float4(P, 1.0));
+	if (any(ls.xy < 0.0) || any(ls.xy > 1.0))
+		return false;
+	uint w, h, e;
+	SunShadowCascades.GetDimensions(w, h, e);
+	const float uvPerUnit = length(float3(m[0][0], m[1][0], m[2][0]));
+	const float depthPerUnit = length(float3(m[0][2], m[1][2], m[2][2]));
+	const float texelDepth = depthPerUnit / max(uvPerUnit * float(w), 1e-20);  // one texel, in depth units
+	const float4 z = SunShadowCascades.GatherRed(samp, float3(ls.xy, float(c)));
+	const float4 front = z <= ls.z + (threshold + 1.5 * texelDepth) ? 1.0 : 0.0;
+	return dot(front, 1.0) >= 2.0;
+}
+
+/// The occluder sample (render-area uv, device depth) is a shadow-map caster: its cascade by the mask's rules (Utility.hlsl); in the
+/// cascade 0 / 1 blend either cascade; past the last split or where the fade has removed the map's shadow, never.
+bool SssContactIsMapCaster(float2 uvRender, float depth, SamplerState samp)
+{
+	const float3 P = SssContactPosition(uvRender, depth);
+	if (!SssContactInCascades(depth, P))
+		return false;
+	uint c = 0;
+	float threshold = SunShadowData[0].AlphaTestRef.y;
+	if (2.5 < SunShadowData[0].EndSplitDistances.w && SunShadowData[0].EndSplitDistances.y < depth) {
+		c = 2;
+		threshold = SunShadowData[0].AlphaTestRef.z;
+	} else if (SunShadowData[0].EndSplitDistances.x < depth) {
+		c = 1;
+		threshold = SunShadowData[0].AlphaTestRef.z;
+	}
+	bool inMap = SssContactInCascade(c, threshold, P, samp);
+	[branch] if (!inMap && c == 0 && SunShadowData[0].StartSplitDistances.y < depth)
+		inMap = SssContactInCascade(1, SunShadowData[0].AlphaTestRef.z, P, samp);
+	return inMap;
+}
+
+/// Contact length of cascade c in game units, before the scale: its depth bias in units plus its filter's half-width in units.
+float SssContactCascadeLength(uint c, float threshold, bool sharpBase)
+{
+	const float4x3 m = SunShadowData[0].ShadowMapProj[0][c];
+	uint w, h, e;
+	SunShadowCascades.GetDimensions(w, h, e);
+	const float ux = length(float3(m[0][0], m[1][0], m[2][0])), uy = length(float3(m[0][1], m[1][1], m[2][1]));
+	const float depthPerUnit = length(float3(m[0][2], m[1][2], m[2][2]));
+	const float texelUnits = 0.5 * (1.0 / max(ux * float(w), 1e-20) + 1.0 / max(uy * float(h), 1e-20));
+	const float biasUnits = threshold / max(depthPerUnit, 1e-20);
+	// The mask's tent half-width in texels (Utility.hlsl GetSmoothShadowVisibility): 2 with the Sharp Contact Base Filter, else from the
+	// Poisson radius R = fPoissonRadiusScale / (1 + c) texels: sqrt(1.703 R^2 + 1), 1 to 4.
+	const float radius = SunShadowData[0].ShadowSampleParam.z / (1.0 + float(c)) * float(w);
+	const float halfWidth = sharpBase ? 2.0 : clamp(sqrt(1.703 * radius * radius + 1.0), 1.0, 4.0);
+	return biasUnits + halfWidth * texelUnits;
+}
+
+/// The receiver's contact length L (game units): (scale / 2) x its cascade's length, blended across the cascade 0 / 1 seam like the mask,
+/// at least scale x the constant bias, / the fade; no limit (1e30) where the mask has no map shadow.
+float SssContactLength(float depth, float3 P, float scale, float floorLength, bool sharpBase)
+{
+	if (depth >= 0.999999 || depth <= 0.0 || !(SunShadowData[0].EndSplitDistances.z >= depth))
+		return 1e30;
+	const float fade = 1.0 - pow(saturate(dot(P, P) / SunShadowData[0].ShadowLightParam.z), 8);
+	if (!(fade > 0.0))
+		return 1e30;
+	uint c = 0;
+	float threshold = SunShadowData[0].AlphaTestRef.y;
+	if (2.5 < SunShadowData[0].EndSplitDistances.w && SunShadowData[0].EndSplitDistances.y < depth) {
+		c = 2;
+		threshold = SunShadowData[0].AlphaTestRef.z;
+	} else if (SunShadowData[0].EndSplitDistances.x < depth) {
+		c = 1;
+		threshold = SunShadowData[0].AlphaTestRef.z;
+	}
+	float L = SssContactCascadeLength(c, threshold, sharpBase);
+	[branch] if (c == 0 && SunShadowData[0].StartSplitDistances.y < depth)
+	{
+		const float blend = smoothstep(0.0, 1.0, (depth - SunShadowData[0].StartSplitDistances.y) / (SunShadowData[0].EndSplitDistances.x - SunShadowData[0].StartSplitDistances.y));
+		L = lerp(L, SssContactCascadeLength(1, SunShadowData[0].AlphaTestRef.z, sharpBase), blend);
+	}
+	L = max(0.5 * scale * L, floorLength);
+	return min(L / fade, 1e30);
+}
 #	endif
 
 // Generate the shadow
@@ -267,6 +378,10 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 	half sample_distance[READ_COUNT];
 #	if defined(RT_CASTER_MASK)
 	bool rt_caster[READ_COUNT];
+#	elif defined(SSS_CONTACT_ONLY)
+	// (53g) Off (RtTileMask bit 0 clear): every sample counts as a map caster, i.e. the 53d cut of all occluders beyond the gated range.
+	const bool map_casters = (inParameters.RtTileMask & kSssContactMapCasters) != 0u;
+	bool map_caster[READ_COUNT];
 #	endif
 
 	const half direction = -inParameters.LightCoordinate.w;
@@ -365,6 +480,12 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 		inParameters.DepthTexture.GetDimensions(depthWidth, depthHeight);
 		const float2 uvToPixel = float2(depthWidth, depthHeight);
 		rt_caster[i] = IsRtCaster(coord, uvToPixel, inParameters.RtTileMask) || IsRtCaster(coord_with_offset, uvToPixel, inParameters.RtTileMask);
+#	elif defined(SSS_CONTACT_ONLY)
+		// (53g) The sample's main tap (its shadowing depth is this tap's, or farther with the bilinear offset); coord is over the full
+		// depth texture, the render area its top-left DynamicRes.
+		map_caster[i] = true;
+		[branch] if (map_casters)
+			map_caster[i] = SssContactIsMapCaster(float2(coord) / float2(inParameters.DynamicRes), depths.x, inParameters.PointBorderSampler);
 #	endif
 
 		// Store for later
@@ -391,6 +512,8 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 		DepthData[idx] = stored_depth;
 #	if defined(RT_CASTER_MASK)
 		RtCasterData[idx] = rt_caster[i] ? 1u : 0u;
+#	elif defined(SSS_CONTACT_ONLY)
+		MapCasterData[idx] = map_caster[i] ? 1u : 0u;
 #	endif
 	}
 
@@ -436,10 +559,21 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 		const float view_z = max(cam.w / (-sampling_depth[0] * cam.z + cam.x), 1.0);
 		rt_contact = inParameters.RtContactScale * (inParameters.RtBias.x + inParameters.RtBias.y * view_z);
 #		if defined(SSS_CONTACT_ONLY) && !defined(RT_CASTER_MASK)
-		// (53d) Contact Only cuts only inside the shadow map's shadow: where the (softened) sun mask says lit, the shadow map does not have
-		// what Screen Space Shadows finds there (canopy self-shading, slopes, small clutter), so it keeps its full length (as before 53b);
-		// in soft shadow (mask <= 0.90) only contacts; between, the range grows smoothly. SunShadowMask: RaymarchCS t1, same top-left origin.
+		// (53g) Map casters shadow within the receiver's contact length L: what the shadow map loses at this receiver (its cascade's depth
+		// bias and filter half-width, blended across the cascade seam, / the fade), at least RtContactScale x the constant bias. No mask gate.
+		[branch] if (map_casters)
 		{
+			const float2 uv_render = (float2(write_xy) + 0.5) * float2(inParameters.InvDepthTextureSize);
+			const float3 P = SssContactPosition(uv_render, sampling_depth[0]);
+			const bool sharp_base = (inParameters.RtTileMask & kSssContactSharpBase) != 0u;
+			rt_contact = SssContactLength(sampling_depth[0], P, inParameters.RtContactScale, inParameters.RtContactScale * inParameters.RtBias.x,
+				sharp_base);
+		}
+		else
+		{
+			// (53d, fallback) Contact Only cuts only inside the shadow map's shadow: where the (softened) sun mask says lit, the shadow map does
+			// not have what Screen Space Shadows finds there, so it keeps its full length; in soft shadow (mask <= 0.90) only contacts; between,
+			// the range grows smoothly. SunShadowMask: RaymarchCS t3, same top-left origin.
 			const float m = SunShadowMask.Load(int3(int2(write_xy), 0)).x;
 			const float lit = smoothstep(0.90, 0.99, m);
 			rt_contact /= max(1.0 - lit, 1e-20);  // lit = 1: no cut anywhere (also where the march's units per sample explode)
@@ -481,9 +615,9 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 			if (RtCasterData[sample_index + i] && (i + 1) * world_per_sample > rt_contact) \
 				depth_delta = 1;
 #	elif defined(SSS_CONTACT_ONLY)
-#		define SSS_RT_CASTER_FILTER(i)                                                              \
-			/* (53b) Contact only: an occluder beyond the contact range casts nothing (the soft shadow map has it). */ \
-			if ((i + 1) * world_per_sample > rt_contact)                                          \
+#		define SSS_RT_CASTER_FILTER(i)                                                                                  \
+			/* (53g) Contact only: a shadow-map caster beyond the contact length casts nothing (the soft shadow map has it). */ \
+			if (MapCasterData[sample_index + i] && (i + 1) * world_per_sample > rt_contact)                                   \
 				depth_delta = 1;
 #	else
 #		define SSS_RT_CASTER_FILTER(i)

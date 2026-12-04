@@ -6,8 +6,29 @@ Texture2D<unorm float4> RTCasterMask : register(t1);
 // (47r) Per 8x8 tile of RTCasterMask: bit 0 some traced caster, bit 1 some other pixel (RtTileMask; RayTracing DenoiseTileCS SSS_CASTER_TILES).
 Texture2D<uint> RTCasterTiles : register(t2);
 #elif defined(SSS_CONTACT_ONLY)
-// (53d) Volumetric Shadows' Contact Only: the sun shadow mask (r, after the soft pass); no contact cut where it says lit.
-Texture2D<unorm float4> SunShadowMask : register(t1);
+// (53g) Volumetric Shadows' Contact Only, decided by shadow-map casters: each occluder sample is looked up in the engine's sun cascades
+// (the array the mask was drawn from, Deferred::engineShadowMap) with the mask draw's constants (Deferred::perShadow, the capture of
+// CopyShadowDataCS; the same struct as Volumetric Shadows' SoftSunShadowsCS / Common/ShadowSampling.hlsli).
+struct SssShadowData
+{
+	float4 VPOSOffset;
+	float4 ShadowSampleParam;    // fPoissonRadiusScale / iShadowMapResolution in z and w
+	float4 EndSplitDistances;    // cascade end distances in xyz, cascade count in w
+	float4 StartSplitDistances;  // cascade start distances in xyz
+	float4 FocusShadowFadeParam;
+	float4 DebugColor;
+	float4 PropertyColor;
+	float4 AlphaTestRef;      // y: cascade 0 depth threshold (bias), z: the other cascades'
+	float4 ShadowLightParam;  // Falloff in x, ShadowDistance squared in z
+	float4x3 FocusShadowMapProj[4];
+	float4x3 ShadowMapProj[2][3];
+	float4x4 CameraViewProjInverse[2];
+};
+Texture2DArray<float> SunShadowCascades : register(t1);
+StructuredBuffer<SssShadowData> SunShadowData : register(t2);
+// (53d) the sun shadow mask (r, after the soft pass): the mask-value gate, used only when the map-caster test is off (RtTileMask bit 0
+// clear: "Decide by Shadow-Map Casters" off, or no engine shadow capture this frame).
+Texture2D<unorm float4> SunShadowMask : register(t3);
 #endif
 
 #include "ScreenSpaceShadows/bend_sss_gpu.hlsli"

@@ -62,6 +62,10 @@ public:
 		/// the sun is not merged with Ray Tracing (default on). (53d) Only where the sun mask is in shadow (full length where it says lit),
 		/// and multiplied with the mask as always (53b: min()).
 		bool SssContactOnly = true;
+		/// (53g) Under Contact Only: which occluders keep only their contact shadow is decided per occluder by the engine's sun cascades
+		/// (default on): one the shadow map holds shadows only within the contact length that map loses at the receiver (its bias plus
+		/// filter footprint, per cascade); occluders the map does not hold keep full Screen Space Shadows. Off: 53d's gate by the mask value.
+		bool SssMapCasters = true;
 		/// (53b) Under it: the mask's smooth filter keeps a narrow half-width in the sun cascades (Utility.hlsl, Batch39Flags bit 14), so
 		/// contacts stay sharp (default on). (53d) 2 texels (53b: 1.25, which shimmered); focus maps keep their own width.
 		bool SharpContactBaseFilter = true;
@@ -83,6 +87,10 @@ public:
 	[[nodiscard]] bool SssContactOnlyThisFrame() const;
 	/// Batch39Engine::ShaderFlag::SharpContactBaseFilter: the sub-switch is on and the pass is running (not after it was skipped).
 	[[nodiscard]] bool SharpContactBaseActive() const;
+	/// (53g) Contact Only decides by shadow-map casters (the sub-switch; the caller checks the engine capture is this frame's).
+	[[nodiscard]] bool SssMapCastersWanted() const { return settings.SssMapCasters; }
+	/// (53g) Screen Space Shadows reports this frame's Contact Only ray march (diagnostics): a_mapCasters = decided by the cascades.
+	void ReportSssContact(bool a_mapCasters);
 	/// The F12 snapshot's "soft_sun_shadows" section.
 	[[nodiscard]] nlohmann::json SoftSunJson() const;
 	bool softSunDebugView = false;  ///< Diagnostics > Show Penumbra Radius (not saved)
@@ -191,6 +199,14 @@ private:
 	uint32_t softDiagPending = 0;  ///< bit per staging slot holding a copy not read yet
 	float softDiag[16]{};          ///< last read: per cascade texel x / y, units per depth unit, -; cascades, size, slices, Poisson radius (texels)
 	bool softDiagValid = false;
+	/// (53g) Copies of the mask draw's constants (Deferred::perShadow) with each diagnostics slot: the cascades' depth thresholds.
+	winrt::com_ptr<ID3D11Buffer> softShadowDataStaging[kDiagReadback];
+	float softAlphaTestRef[4]{};  ///< last read: the mask draw's AlphaTestRef (y: cascade 0 threshold, z: the others)
+	bool softShadowDataValid = false;
+	uint32_t sssContactFrame = UINT32_MAX;  ///< (53g) State::frameCount of the last Contact Only ray march
+	bool sssContactMapCasters = false;      ///< (53g) ... decided by the cascades (else the 53d gate)
+	/// (53g) Per cascade: depth bias in game units and Contact Only's contact length (from the last diagnostics read); false if not known.
+	bool CascadeContactNumbers(int a_cascade, float& o_biasUnits, float& o_contactLength) const;
 	uint32_t softSunFrame = UINT32_MAX;       ///< State::frameCount of the last run
 	uint32_t softDebugFrame = UINT32_MAX;     ///< ... in which the debug colour was written
 	uint64_t softSunRuns = 0;

@@ -17,7 +17,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SoftSunShadows,  // (53b)
 	SssContactOnly,
 	SharpContactBaseFilter,
-	RtMatchedPenumbraWidth)  // (53d)
+	RtMatchedPenumbraWidth,  // (53d)
+	SssMapCasters)           // (53g)
 
 bool VolumetricShadows::HasShaderDefine(RE::BSShader::Type shaderType)
 {
@@ -188,6 +189,31 @@ bool VolumetricShadows::SharpContactBaseActive() const
 	return settings.SharpContactBaseFilter && SoftSunWanted() && softSunLastOk;
 }
 
+void VolumetricShadows::ReportSssContact(bool a_mapCasters)
+{
+	if (!globals::state)
+		return;
+	sssContactFrame = globals::state->frameCount;
+	sssContactMapCasters = a_mapCasters;
+}
+
+bool VolumetricShadows::CascadeContactNumbers(int a_cascade, float& o_biasUnits, float& o_contactLength) const
+{
+	// The Screen Space Shadows contact variant's numbers (bend_sss_gpu.hlsli SssContactCascadeLength / SssContactLength), from the last
+	// diagnostics read: bias = threshold x units per depth unit; L = (contact scale / 2) x (bias + h x texel), at least scale x the
+	// constant bias (before the cascade blend and the fade).
+	if (!softDiagValid || !softShadowDataValid || a_cascade < 0 || a_cascade > 2)
+		return false;
+	const float threshold = a_cascade == 0 ? softAlphaTestRef[1] : softAlphaTestRef[2];
+	o_biasUnits = threshold * softDiag[a_cascade * 4 + 2];
+	const float texel = 0.5f * (softDiag[a_cascade * 4] + softDiag[a_cascade * 4 + 1]);
+	const float radius = softDiag[15] / (1.0f + static_cast<float>(a_cascade));
+	const float halfWidth = SharpContactBaseActive() ? 2.0f : std::clamp(std::sqrt(1.703f * radius * radius + 1.0f), 1.0f, 4.0f);
+	const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
+	o_contactLength = std::max(0.5f * pen.contactScale * (o_biasUnits + halfWidth * texel), pen.contactScale * pen.biasConstant);
+	return true;
+}
+
 void VolumetricShadows::SkipSoftSun(const char* a_reason, bool a_keepSharpBase)
 {
 	softSunSkipReason = a_reason;
@@ -307,6 +333,14 @@ void VolumetricShadows::ReadSoftSunDiagnostics()
 			std::memcpy(softDiag, mapped.pData, sizeof(softDiag));
 			context->Unmap(softDiagStaging[slot].get(), 0);
 			softDiagValid = true;
+			// (53g) The mask draw's constants copied at the same moment (AlphaTestRef: the cascades' depth thresholds).
+			D3D11_MAPPED_SUBRESOURCE sdMapped{};
+			if (softShadowDataStaging[slot] &&
+				SUCCEEDED(context->Map(softShadowDataStaging[slot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &sdMapped))) {
+				std::memcpy(softAlphaTestRef, static_cast<const char*>(sdMapped.pData) + offsetof(Deferred::PerGeometry, AlphaTestRef), sizeof(softAlphaTestRef));
+				context->Unmap(softShadowDataStaging[slot].get(), 0);
+				softShadowDataValid = true;
+			}
 			softDiagPending = 0;  // older copies are older than this one
 			return;
 		}
@@ -375,10 +409,21 @@ void VolumetricShadows::SoftSunPrepass()
 		          SUCCEEDED(device->CreateUnorderedAccessView(softDiagBuffer.get(), &ud, softDiagUAV.put()));
 		for (auto& staging : softDiagStaging)
 			ok = ok && SUCCEEDED(device->CreateBuffer(&sd, nullptr, staging.put()));
+		// (53g) Same-shape staging copies of Deferred::perShadow (diagnostics: the cascades' depth thresholds).
+		D3D11_BUFFER_DESC ssd = deferred->perShadow->desc;
+		ssd.Usage = D3D11_USAGE_STAGING;
+		ssd.BindFlags = 0;
+		ssd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		ssd.MiscFlags = 0;  // as the D3D11 BasicCompute11 read-back of a structured buffer
+		ssd.StructureByteStride = 0;
+		for (auto& staging : softShadowDataStaging)
+			ok = ok && SUCCEEDED(device->CreateBuffer(&ssd, nullptr, staging.put()));
 		if (!ok) {
 			softDiagBuffer = nullptr;
 			softDiagUAV = nullptr;
 			for (auto& staging : softDiagStaging)
+				staging = nullptr;
+			for (auto& staging : softShadowDataStaging)
 				staging = nullptr;
 		}
 	}
@@ -498,6 +543,8 @@ void VolumetricShadows::SoftSunPrepass()
 	if (softDiagBuffer) {
 		ReadSoftSunDiagnostics();
 		context->CopyResource(softDiagStaging[softDiagWrite].get(), softDiagBuffer.get());
+		if (softShadowDataStaging[softDiagWrite])  // (53g)
+			context->CopyResource(softShadowDataStaging[softDiagWrite].get(), deferred->perShadow->resource.get());
 		softDiagPending |= 1u << softDiagWrite;
 		softDiagWrite = (softDiagWrite + 1) % kDiagReadback;
 	}
@@ -543,6 +590,9 @@ nlohmann::json VolumetricShadows::SoftSunJson() const
 	json j;
 	j["enabled"] = settings.SoftSunShadows;
 	j["sss_contact_only"] = settings.SssContactOnly;
+	j["sss_map_casters"] = settings.SssMapCasters;  // (53g)
+	j["sss_contact_this_frame"] = globals::state && sssContactFrame == globals::state->frameCount;
+	j["sss_contact_decided_by"] = sssContactFrame == UINT32_MAX ? "not run" : (sssContactMapCasters ? "shadow-map casters" : "mask gate (53d)");
 	j["sharp_contact_base_filter"] = settings.SharpContactBaseFilter;
 	j["sharp_contact_base_filter_bit"] = SharpContactBaseActive();
 	j["rt_matched_penumbra_width"] = settings.RtMatchedPenumbraWidth;  // (53d)
@@ -563,9 +613,18 @@ nlohmann::json VolumetricShadows::SoftSunJson() const
 		// Per cascade, from its matrix: texel size in game units (x / y) and game units per shadow depth unit.
 		json cascades = json::array();
 		const int count = std::clamp(static_cast<int>(softDiag[12] + 0.5f), 0, 3);
-		for (int c = 0; c < count; ++c)
-			cascades.push_back({ { "texel_units_x", softDiag[c * 4] }, { "texel_units_y", softDiag[c * 4 + 1] }, { "units_per_depth", softDiag[c * 4 + 2] } });
+		for (int c = 0; c < count; ++c) {
+			json entry = { { "texel_units_x", softDiag[c * 4] }, { "texel_units_y", softDiag[c * 4 + 1] }, { "units_per_depth", softDiag[c * 4 + 2] } };
+			float biasUnits = 0.0f, contactLength = 0.0f;
+			if (CascadeContactNumbers(c, biasUnits, contactLength)) {  // (53g)
+				entry["bias_units"] = biasUnits;
+				entry["sss_contact_length_units"] = contactLength;
+			}
+			cascades.push_back(std::move(entry));
+		}
 		j["cascades"] = std::move(cascades);
+		if (softShadowDataValid)
+			j["alpha_test_ref"] = { softAlphaTestRef[0], softAlphaTestRef[1], softAlphaTestRef[2], softAlphaTestRef[3] };
 		j["shadow_map_size"] = softDiag[13];
 		j["shadow_map_slices"] = softDiag[14];
 		j["mask_filter_radius_texels"] = softDiag[15];
@@ -780,11 +839,22 @@ void VolumetricShadows::DrawSettings()
 	ImGui::Checkbox("Screen Space Shadows: Contact Only", &settings.SssContactOnly);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"On (default), while the sun is not ray traced: inside the sun's shadow-map shadow, Screen Space Shadows only add the small\n"
-			"shadows right where something touches (as far as Ray Tracing's RT Caster Contact Length reaches), so they do not put sharp\n"
-			"leaf shadows over the soft ones. Where the shadow map says sunlit they work in full as before: the shading of distant\n"
-			"hillsides, tree canopies and cliffs that the shadow map is too coarse for stays. Contact shadows inside tree shade still darken.\n"
+			"On (default), while the sun is not ray traced: for anything the sun's shadow map also holds (trees, rocks, buildings), Screen\n"
+			"Space Shadows only add the small shadow right where it touches -- as long as the gap the shadow map itself loses there -- so\n"
+			"they do not put sharp leaf shadows over the soft ones. Things the shadow map does not hold (the ground and hills, thin\n"
+			"twigs and grass blades, everything beyond the shadow map's range) keep their full Screen Space Shadows, near and far alike.\n"
 			"Off: Screen Space Shadows everywhere at full length (as before 53b). With the sun ray traced: no change.");
+	ImGui::Indent();
+	ImGui::BeginDisabled(!settings.SssContactOnly);
+	ImGui::Checkbox("Decide by Shadow-Map Casters", &settings.SssMapCasters);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"On (default): Contact Only looks up every shadow-casting thing in the sun's shadow map; only what the map holds is cut back\n"
+			"to its contact shadow, by a length that follows the shadow map's own detail at that distance -- so the split between the soft\n"
+			"shadow map and Screen Space Shadows looks the same up close and 40 m away. Off: the 53d rule (cut by how dark the shadow\n"
+			"map is at the pixel), for comparison: it changes with distance (flat, patchy rocks and canopies in the middle distance).");
+	ImGui::EndDisabled();
+	ImGui::Unindent();
 	ImGui::Checkbox("Sharp Contact Base Filter", &settings.SharpContactBaseFilter);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
@@ -823,12 +893,29 @@ void VolumetricShadows::DrawSettings()
 		if (softDiagValid) {
 			const int count = std::clamp(static_cast<int>(softDiag[12] + 0.5f), 0, 3);
 			std::string line = std::format("Shadow map texel (from the matrices, {:.0f} px):", softDiag[13]);
-			for (int c = 0; c < count; ++c)
+			std::string contact = "Contact Only contact length (before the seam blend / fade):";
+			bool haveContact = false;
+			for (int c = 0; c < count; ++c) {
 				line += std::format(" cascade {} = {:.2f} units", c, 0.5f * (softDiag[c * 4] + softDiag[c * 4 + 1]));
+				float biasUnits = 0.0f, contactLength = 0.0f;
+				if (CascadeContactNumbers(c, biasUnits, contactLength)) {  // (53g)
+					line += std::format(" (bias {:.1f} units)", biasUnits);
+					contact += std::format(" cascade {} = {:.1f} units", c, contactLength);
+					haveContact = true;
+				}
+				if (c + 1 < count)
+					line += ",";
+			}
 			ImGui::TextUnformatted(line.c_str());
+			if (haveContact)
+				ImGui::TextUnformatted(contact.c_str());
 		} else {
 			ImGui::TextUnformatted("Shadow map texel: not measured yet");
 		}
+		if (globals::state && sssContactFrame == globals::state->frameCount)  // (53g)
+			ImGui::Text("Screen Space Shadows: Contact Only this frame, decided by %s", sssContactMapCasters ? "shadow-map casters" : "the mask value (53d rule)");
+		else
+			ImGui::TextUnformatted("Screen Space Shadows: Contact Only not used this frame");
 		ImGui::Text("Sharp Contact Base Filter in the mask: %s", SharpContactBaseActive() ? "on" : "off");
 		ImGui::TreePop();
 	}

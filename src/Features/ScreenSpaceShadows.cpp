@@ -1,5 +1,6 @@
 #include "ScreenSpaceShadows.h"
 
+#include "Deferred.h"
 #include "Features/RayTracing.h"
 #include "Features/TerrainBlending.h"
 #include "Features/VolumetricShadows.h"
@@ -255,17 +256,30 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 
 	// (53b) Volumetric Shadows > Soft Sun Shadows by Blocker Distance > Screen Space Shadows: Contact Only. While Ray Tracing does not
 	// merge the sun (no caster mask here) and the soft pass wrote this frame's mask: occluders beyond Ray Tracing's contact range cast
-	// nothing (SSS_CONTACT_ONLY). (53d) Only inside the mask's shadow: the ray march reads the (softened) sun mask at t1 and keeps its full
-	// length where the mask says lit (what the shadow map does not have: canopy self-shading, slopes, clutter); and the result multiplies
-	// the mask as always (the normal smoothing, no min(): a small contact shadow inside tree shade darkens it).
+	// nothing (SSS_CONTACT_ONLY). (53d) The result multiplies the mask as always (the normal smoothing, no min(): a small contact shadow
+	// inside tree shade darkens it). (53g) Which occluders are cut: those the shadow map holds (below), beyond the length that map loses;
+	// the 53d gate by the mask value (cut only inside its shadow) remains as the fallback.
 	// Needs the smoothing pass; otherwise (or if the variant does not compile) the normal ray march as before.
+	// (53g) Decided by shadow-map casters ("Decide by Shadow-Map Casters", default on): t1 the engine's sun cascades and t2 the mask draw's
+	// constants, both of this frame (else the 53d gate by the mask value); t3 the mask (the gate's input, bound either way). RtTileMask
+	// carries the two bits of this variant (bend_sss_gpu.hlsli kSssContactMapCasters / kSssContactSharpBase).
 	ID3D11ComputeShader* contactShader = nullptr;
+	uint contactBits = 0;
 	auto& shadowMask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
-	if (!a_rtMask && smoothShader && shadowMask.SRV && globals::features::volumetricShadows.SssContactOnlyThisFrame())
+	auto& volumetricShadows = globals::features::volumetricShadows;
+	if (!a_rtMask && smoothShader && shadowMask.SRV && volumetricShadows.SssContactOnlyThisFrame())
 		contactShader = GetComputeRaymarchContact();
 	contactOnlyLastFrame = contactShader != nullptr;
-	if (contactShader)
-		context->CSSetShaderResources(1, 1, &shadowMask.SRV);  // (53d) t1 (no caster mask in this case)
+	if (contactShader) {
+		auto* deferred = globals::deferred;
+		const bool mapCasters = volumetricShadows.SssMapCastersWanted() && deferred->engineShadowMap && deferred->engineShadowFrame == state->frameCount &&
+		                        deferred->perShadow && deferred->perShadow->srv;
+		ID3D11ShaderResourceView* contactSrvs[3] = { mapCasters ? deferred->engineShadowMap.get() : nullptr, mapCasters ? deferred->perShadow->srv.get() : nullptr,
+			shadowMask.SRV };
+		context->CSSetShaderResources(1, 3, contactSrvs);
+		contactBits = (mapCasters ? 1u : 0u) | (volumetricShadows.SharpContactBaseActive() ? 2u : 0u);
+		volumetricShadows.ReportSssContact(mapCasters);
+	}
 
 	// (52e) Soft Shadows: the ray march records each shadowed pixel's penumbra radius (u1), the smoothing pass blurs by it (t2). Needs the
 	// smoothing pass; the shaders see Soft Shadows off otherwise.
@@ -303,6 +317,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 	if (contactShader) {
 		// (53b) Contact Only: the contact range of Ray Tracing's "non-RT casters only" (RT Caster Contact Length x its ray start offset).
 		const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
+		common.settings.RtTileMask = contactBits;  // (53g) this variant's bits (no caster tiles here)
 		common.settings.RtContactScale = pen.contactScale;
 		common.settings.RtBiasConstant = pen.biasConstant;
 		common.settings.RtBiasPerUnit = pen.biasPerUnit;
@@ -400,7 +415,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 
 		raymarchCB->Update(common);
 		// (52e) t2: the penumbra radii (null without Soft Shadows; also clears the RT caster tiles the march may have had there)
-		// t1 replaces the march's caster mask / (53d) sun mask; t3 cleared (53b's min() input, gone in 53d)
+		// t1 replaces the march's caster mask / (53g) cascades; t3 the (53g) gate's mask: cleared
 		ID3D11ShaderResourceView* smoothSrvs[4] = { depth.depthSRV, rawShadowsTexture->srv.get(), soft ? penumbraTexture->srv.get() : nullptr, nullptr };
 		context->CSSetShaderResources(0, 4, smoothSrvs);
 		auto finalUav = screenSpaceShadowsTexture->uav.get();
