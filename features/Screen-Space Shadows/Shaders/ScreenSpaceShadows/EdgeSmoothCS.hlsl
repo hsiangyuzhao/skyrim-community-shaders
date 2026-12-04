@@ -17,24 +17,6 @@ RWTexture2D<unorm float> OutputTexture : register(u0);   // ScreenSpaceShadows t
 
 #include "ScreenSpaceShadows/RaymarchCB.hlsli"
 
-#if defined(SSS_MASK_MIN)
-// (53b) Volumetric Shadows' Soft Sun Shadows on and Ray Tracing not merging the sun (the contact-only ray march): written as
-// min(mask, sss) / mask, as Ray Tracing's CombineCS does inside its traced area, so that Lighting's mask * sss' = min(mask, sss) --
-// a contact shadow inside the soft shadow is not darkened twice.
-Texture2D<unorm float4> ShadowMask : register(t3);  // kSHADOW_MASK (r = sun, after the soft pass)
-
-float FinalShadow(uint2 dtid, float a_shadow)
-{
-	const float m = ShadowMask.Load(int3(dtid, 0)).x;
-	return m > (1.0 / 255.0) ? saturate(min(m, a_shadow) / m) : 1.0;
-}
-#else
-float FinalShadow(uint2 dtid, float a_shadow)
-{
-	return a_shadow;
-}
-#endif
-
 float LinearDepth(float depth)
 {
 	return CameraData.w / (-depth * CameraData.z + CameraData.x);
@@ -97,7 +79,7 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 	const float centerShadow = RawShadowTexture.Load(int3(dtid, 0));
 	const float centerDepth = DepthTexture.Load(int3(dtid, 0));
 	if (centerDepth <= 0.0 || centerDepth >= 1.0) {
-		OutputTexture[dtid] = FinalShadow(dtid, centerShadow);
+		OutputTexture[dtid] = centerShadow;
 		return;
 	}
 
@@ -110,7 +92,7 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 	{
 		const float soft = SoftBlur(dtid, size, centerShadow, centerZ, invTolerance);
 		if (soft >= 0.0) {
-			OutputTexture[dtid] = FinalShadow(dtid, soft);
+			OutputTexture[dtid] = soft;
 			return;
 		}
 	}
@@ -134,5 +116,5 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 		}
 	}
 
-	OutputTexture[dtid] = FinalShadow(dtid, sum / weightSum);
+	OutputTexture[dtid] = sum / weightSum;
 }

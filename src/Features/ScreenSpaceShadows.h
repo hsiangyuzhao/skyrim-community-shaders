@@ -93,12 +93,10 @@ public:
 	ID3D11ComputeShader* raymarchRightCS = nullptr;
 	ID3D11ComputeShader* edgeSmoothCS = nullptr;  ///< (45 SSS) Edge Smoothing
 	ID3D11ComputeShader* raymarchMaskCS = nullptr;  ///< (45k) RT_CASTER_MASK variant (Ray Tracing "non-RT casters only")
-	/// (53b) Volumetric Shadows' Soft Sun Shadows: Contact Only: the SSS_CONTACT_ONLY ray march and the SSS_MASK_MIN smoothing (first use).
+	/// (53b) Volumetric Shadows' Soft Sun Shadows: Contact Only: the SSS_CONTACT_ONLY ray march (first use); (53d) the normal smoothing.
 	ID3D11ComputeShader* raymarchContactCS = nullptr;
-	ID3D11ComputeShader* edgeSmoothMinCS = nullptr;
 	bool contactCompileFailed = false;
 	ID3D11ComputeShader* GetComputeRaymarchContact();
-	ID3D11ComputeShader* GetComputeEdgeSmoothMin();
 	bool contactOnlyLastFrame = false;  ///< (53b) diagnostics: the last ray march was Contact Only
 
 	std::unique_ptr<Texture2D> screenSpaceShadowsTexture;

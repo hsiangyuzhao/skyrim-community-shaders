@@ -5,6 +5,9 @@
 Texture2D<unorm float4> RTCasterMask : register(t1);
 // (47r) Per 8x8 tile of RTCasterMask: bit 0 some traced caster, bit 1 some other pixel (RtTileMask; RayTracing DenoiseTileCS SSS_CASTER_TILES).
 Texture2D<uint> RTCasterTiles : register(t2);
+#elif defined(SSS_CONTACT_ONLY)
+// (53d) Volumetric Shadows' Contact Only: the sun shadow mask (r, after the soft pass); no contact cut where it says lit.
+Texture2D<unorm float4> SunShadowMask : register(t1);
 #endif
 
 #include "ScreenSpaceShadows/bend_sss_gpu.hlsli"

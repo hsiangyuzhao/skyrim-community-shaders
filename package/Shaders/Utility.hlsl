@@ -507,8 +507,8 @@ float GetPoissonDiskFilteredShadowVisibility(float noise, float2x2 rotationMatri
 static const uint kStableSunShadowFilterFlag = (1u << 5);  // (52g) "Smooth Sun Shadow Filter": the sun shadow mask uses the smooth PCF below
 static const uint kShadowMapNoMipBiasFlag = (1u << 6);     // shadow-map cut-outs sample without the upscaler's negative mip bias
 // (53b) Volumetric Shadows > Sun Shadow Map > Sharp Contact Base Filter (set only while Soft Sun Shadows by Blocker Distance is on):
-// the smooth PCF below keeps a half-width of 1.25 texels, so contact shadows are as sharp as Ray Tracing's; the soft pass adds the
-// penumbra that grows with the blocker distance.
+// the smooth PCF below keeps a half-width of (53d) 2 texels in the sun cascades (53b: 1.25, which let texel aliasing through: shimmer),
+// so contact shadows stay sharp; the soft pass adds the penumbra that grows with the blocker distance. Focus (character) maps: unchanged.
 static const uint kSharpContactBaseFilterFlag = (1u << 14);
 
 #	if defined(RENDER_SHADOWMASK) && SHADOWFILTER == 3
@@ -523,7 +523,7 @@ static const uint kSharpContactBaseFilterFlag = (1u << 14);
 /// hardware bilinear comparison of each tap. A tent of half-width h has variance h^2 / 6, so h^2 = 6 (0.2838 R^2 + 1/6) =
 /// 1.703 R^2 + 1 (R -> 0: h = 1, the plain bilinear PCF). The 8-texel window holds every texel within 4 texels of the lookup, so h is
 /// capped at 4 (R up to 2.99 texels exactly; beyond, the penumbra stays at that width).
-float GetSmoothShadowVisibility(Texture2DArray<float4> tex, SamplerComparisonState samp, float2 baseUV, float layerIndex, float compareValue)
+float GetSmoothShadowVisibility(Texture2DArray<float4> tex, SamplerComparisonState samp, float2 baseUV, float layerIndex, float compareValue, bool a_sunCascade)
 {
 	uint width, height, elements;
 	tex.GetDimensions(width, height, elements);
@@ -534,8 +534,8 @@ float GetSmoothShadowVisibility(Texture2DArray<float4> tex, SamplerComparisonSta
 	const float radiusUV = ShadowSampleParam.z * rcp(onePlusLayerIndex);
 	const float2 radius = radiusUV * size;                                                    // R in texels, per axis
 	float2 halfWidth = clamp(sqrt(1.703 * radius * radius + 1.0), 1.0, 4.0);                  // tent half-width h in texels
-	[flatten] if (SharedData::Batch39Flags & kSharpContactBaseFilterFlag)
-		halfWidth = 1.25;  // (53b) Sharp Contact Base Filter
+	[flatten] if (a_sunCascade && (SharedData::Batch39Flags & kSharpContactBaseFilterFlag))
+		halfWidth = 2.0;  // (53b) Sharp Contact Base Filter; (53d) 2 texels (an integer width: zero response at 1 cycle per texel)
 	const float2 rcpHalfWidth = rcp(halfWidth);
 
 	const float2 position = baseUV * size - 0.5;  // texel-centre coordinates (texel i's centre at i)
@@ -738,7 +738,7 @@ PS_OUTPUT main(PS_INPUT input)
 		// (52g) Smooth Sun Shadow Filter (default on): the deterministic tent PCF (also for the cascade-1 blend and the focus shadows
 		// below); off = the 16-tap Poisson disk turned by the per-frame IGN rotation above.
 		[branch] if (smoothSunShadowFilter)
-			shadowVisibility = GetSmoothShadowVisibility(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, positionLS.z - shadowMapThreshold);
+			shadowVisibility = GetSmoothShadowVisibility(TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, positionLS.z - shadowMapThreshold, true);
 		else
 			shadowVisibility = GetPoissonDiskFilteredShadowVisibility(noise, rotationMatrix, TexShadowMapSamplerComp, SampShadowMapSamplerComp, positionLS.xy, cascadeIndex, positionLS.z - shadowMapThreshold, false);
 #			endif
@@ -757,7 +757,7 @@ PS_OUTPUT main(PS_INPUT input)
 			cascade1ShadowVisibility = TexShadowMapSamplerComp.SampleCmpLevelZero(SampShadowMapSamplerComp, float3(cascade1PositionLS.xy, 1), cascade1PositionLS.z - AlphaTestRef.z).x;
 #			elif SHADOWFILTER == 3
 			[branch] if (smoothSunShadowFilter)
-				cascade1ShadowVisibility = GetSmoothShadowVisibility(TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1PositionLS.z - AlphaTestRef.z);
+				cascade1ShadowVisibility = GetSmoothShadowVisibility(TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1PositionLS.z - AlphaTestRef.z, true);
 			else
 				cascade1ShadowVisibility = GetPoissonDiskFilteredShadowVisibility(noise, rotationMatrix, TexShadowMapSamplerComp, SampShadowMapSamplerComp, cascade1PositionLS.xy, 1, cascade1PositionLS.z - AlphaTestRef.z, false);
 #			endif
@@ -776,7 +776,7 @@ PS_OUTPUT main(PS_INPUT input)
 #			if SHADOWFILTER == 3
 			float focusShadowVisibility;
 			[branch] if (smoothSunShadowFilter)
-				focusShadowVisibility = GetSmoothShadowVisibility(TexFocusShadowMapSamplerComp, SampFocusShadowMapSamplerComp, focusShadowMapUv.xy, focusShadowMapUv.z, focusShadowMapCompareValue);
+				focusShadowVisibility = GetSmoothShadowVisibility(TexFocusShadowMapSamplerComp, SampFocusShadowMapSamplerComp, focusShadowMapUv.xy, focusShadowMapUv.z, focusShadowMapCompareValue, false);
 			else
 				focusShadowVisibility = GetPoissonDiskFilteredShadowVisibility(noise, rotationMatrix, TexFocusShadowMapSamplerComp, SampFocusShadowMapSamplerComp, focusShadowMapUv.xy, focusShadowMapUv.z, focusShadowMapCompareValue, false).x;
 #			else

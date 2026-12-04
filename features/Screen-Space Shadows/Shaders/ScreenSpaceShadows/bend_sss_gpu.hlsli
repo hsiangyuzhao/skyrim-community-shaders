@@ -435,6 +435,16 @@ void WriteScreenSpaceShadow(DispatchParameters inParameters, int3 inGroupID, int
 		const float4 cam = inParameters.CameraData;
 		const float view_z = max(cam.w / (-sampling_depth[0] * cam.z + cam.x), 1.0);
 		rt_contact = inParameters.RtContactScale * (inParameters.RtBias.x + inParameters.RtBias.y * view_z);
+#		if defined(SSS_CONTACT_ONLY) && !defined(RT_CASTER_MASK)
+		// (53d) Contact Only cuts only inside the shadow map's shadow: where the (softened) sun mask says lit, the shadow map does not have
+		// what Screen Space Shadows finds there (canopy self-shading, slopes, small clutter), so it keeps its full length (as before 53b);
+		// in soft shadow (mask <= 0.90) only contacts; between, the range grows smoothly. SunShadowMask: RaymarchCS t1, same top-left origin.
+		{
+			const float m = SunShadowMask.Load(int3(int2(write_xy), 0)).x;
+			const float lit = smoothstep(0.90, 0.99, m);
+			rt_contact /= max(1.0 - lit, 1e-20);  // lit = 1: no cut anywhere (also where the march's units per sample explode)
+		}
+#		endif
 
 		// Game units travelled along the light ray per sample: screen motion of P + t*L is
 		// |L.xy - s * L.z| / z in tan units per unit t, with s this pixel's view ray (x/z, y/z).

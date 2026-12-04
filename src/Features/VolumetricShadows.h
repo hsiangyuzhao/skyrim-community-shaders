@@ -58,12 +58,16 @@ public:
 		/// Tracing's "Shadow Edge Softness (sun size)". Runs with Ray Tracing on or off (on: before its merge, for the casters left to
 		/// the shadow map).
 		bool SoftSunShadows = true;
-		/// (53b) Under it: Screen Space Shadows keep only contact shadows (occluders within Ray Tracing's RT Caster Contact Length) and
-		/// combine with the mask as min(), while the sun is not merged with Ray Tracing (default on).
+		/// (53b) Under it: Screen Space Shadows keep only contact shadows (occluders within Ray Tracing's RT Caster Contact Length) while
+		/// the sun is not merged with Ray Tracing (default on). (53d) Only where the sun mask is in shadow (full length where it says lit),
+		/// and multiplied with the mask as always (53b: min()).
 		bool SssContactOnly = true;
-		/// (53b) Under it: the mask's smooth filter keeps a 1.25-texel half-width (Utility.hlsl, Batch39Flags bit 14), so contacts stay
-		/// as sharp as Ray Tracing's (default on).
+		/// (53b) Under it: the mask's smooth filter keeps a narrow half-width in the sun cascades (Utility.hlsl, Batch39Flags bit 14), so
+		/// contacts stay sharp (default on). (53d) 2 texels (53b: 1.25, which shimmered); focus maps keep their own width.
 		bool SharpContactBaseFilter = true;
+		/// (53d) Under it: the penumbra as wide as Ray Tracing's whole sun-disc penumbra plus its denoiser (default on); off = 53b's width
+		/// (the denoiser stage only, at most the tier's denoiser radius).
+		bool RtMatchedPenumbraWidth = true;
 	} settings;
 
 	// ---- (53b) Soft Sun Shadows by Blocker Distance ----
@@ -144,9 +148,9 @@ private:
 	struct alignas(16) SoftSunCB
 	{
 		float InvViewProj[16];  ///< row-major, camera-relative (FrameBuffer::CameraViewProjInverse)
-		uint32_t Size[4];       ///< render width, height, flags, unused
-		float Penumbra[4];      ///< tan(sun cone), max radius (full px), max taps per side, max blocker distance
-		float Falloff[4];       ///< distance fall-off start, end, radius scale beyond the end, unused
+		uint32_t Size[4];       ///< render width, height, flags, (53d) dilation radius in tiles
+		float Penumbra[4];      ///< tan(sun cone), denoiser max radius (full px), max taps per side, max blocker distance
+		float Falloff[4];       ///< distance fall-off start, end, radius scale beyond the end, (53d) RT-matched blur cap (full px)
 	};
 	static_assert(sizeof(SoftSunCB) == 112);
 
@@ -169,10 +173,13 @@ private:
 	ID3D11ComputeShader* softBlurVCS = nullptr;
 	ID3D11ComputeShader* softUpsampleCS = nullptr;
 	ID3D11ComputeShader* softOverlayCS = nullptr;
+	ID3D11ComputeShader* softDilateHCS = nullptr;  ///< (53d) RT-Matched Penumbra Width: the tiles over +-Size.w tiles
+	ID3D11ComputeShader* softDilateVCS = nullptr;
 	bool softSunCompileFailed = false;
 	std::unique_ptr<ConstantBuffer> softSunCB;
 	winrt::com_ptr<ID3D11SamplerState> pointSampler;
 	SoftSunTexture softTiles, softHalf, softHalfH, softHalfOut, softMaskTemp, softDebug;
+	SoftSunTexture softWideH, softWide;  ///< (53d) the dilated tiles (horizontal pass, final)
 	uint32_t softAllocWidth = 0, softAllocHeight = 0;
 	DXGI_FORMAT softMaskFormat = DXGI_FORMAT_UNKNOWN;
 	uint64_t softBytes = 0;
@@ -192,4 +199,5 @@ private:
 	uint32_t softLastWidth = 0, softLastHeight = 0;
 	float softLastConeDegrees = 0.0f, softLastMaxRadius = 0.0f;  ///< Ray Tracing's sun size and denoiser radius used last
 	uint32_t softLastTaps = 0;
+	bool softLastRtMatched = false;  ///< (53d) the last run used the RT-matched width
 };

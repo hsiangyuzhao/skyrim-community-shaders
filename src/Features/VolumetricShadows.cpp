@@ -16,7 +16,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MergeGodRayMaps,
 	SoftSunShadows,  // (53b)
 	SssContactOnly,
-	SharpContactBaseFilter)
+	SharpContactBaseFilter,
+	RtMatchedPenumbraWidth)  // (53d)
 
 bool VolumetricShadows::HasShaderDefine(RE::BSShader::Type shaderType)
 {
@@ -121,6 +122,9 @@ namespace
 	constexpr uint32_t kSoftFlagSmoothTileRadius = 1u;  // SoftSunShadowsCS.hlsl
 	constexpr uint32_t kSoftFlagFalloff = 2u;
 	constexpr uint32_t kSoftFlagDebug = 4u;
+	constexpr uint32_t kSoftFlagRtMatched = 8u;      // (53d) RT-Matched Penumbra Width
+	constexpr float kSoftRtMatchedCapPx = 64.0f;     // (53d) its blur radius cap (full px)
+	constexpr uint32_t kSoftDilateTiles = 8u;        // (53d) +-tiles of the dilated tiles: ceil(cap / 8), the cap's reach
 	constexpr float kSoftMaxBlockerDistance = 4096.0f;  // units; Ray Tracing's blocker range (kBlockerRange)
 	constexpr const wchar_t* kSoftSunShader = L"Data\\Shaders\\VolumetricShadows\\SoftSunShadowsCS.hlsl";
 }
@@ -142,7 +146,11 @@ void VolumetricShadows::CompileSoftSunShaders()
 		softUpsampleCS = compile({ { "SOFT_SUN_UPSAMPLE", "" } });
 	if (!softOverlayCS)
 		softOverlayCS = compile({ { "SOFT_SUN_OVERLAY", "" } });
-	if (!softTilesCS || !softBlurHCS || !softBlurVCS || !softUpsampleCS) {
+	if (!softDilateHCS)
+		softDilateHCS = compile({ { "SOFT_SUN_DILATE", "" } });
+	if (!softDilateVCS)
+		softDilateVCS = compile({ { "SOFT_SUN_DILATE", "" }, { "SOFT_SUN_VERTICAL", "" } });
+	if (!softTilesCS || !softBlurHCS || !softBlurVCS || !softUpsampleCS || !softDilateHCS || !softDilateVCS) {
 		softSunCompileFailed = true;
 		logger::warn("[VolumetricShadows] Soft Sun Shadows by Blocker Distance: a shader did not compile; the pass is off this session");
 	}
@@ -150,7 +158,7 @@ void VolumetricShadows::CompileSoftSunShaders()
 
 void VolumetricShadows::ReleaseSoftSunShaders()
 {
-	for (auto** cs : { &softTilesCS, &softBlurHCS, &softBlurVCS, &softUpsampleCS, &softOverlayCS }) {
+	for (auto** cs : { &softTilesCS, &softBlurHCS, &softBlurVCS, &softUpsampleCS, &softOverlayCS, &softDilateHCS, &softDilateVCS }) {
 		if (*cs) {
 			(*cs)->Release();
 			*cs = nullptr;
@@ -162,7 +170,7 @@ void VolumetricShadows::ReleaseSoftSunShaders()
 bool VolumetricShadows::SoftSunWanted() const
 {
 	return loaded && settings.SoftSunShadows && !globals::game::isVR && !softSunCompileFailed && softTilesCS && softBlurHCS && softBlurVCS &&
-	       softUpsampleCS && softSunCB;
+	       softUpsampleCS && softDilateHCS && softDilateVCS && softSunCB;
 }
 
 bool VolumetricShadows::SoftSunRanThisFrame() const
@@ -191,7 +199,7 @@ bool VolumetricShadows::EnsureSoftSunResources(uint32_t a_width, uint32_t a_heig
 {
 	if (softTiles.texture && softAllocWidth == a_width && softAllocHeight == a_height && softMaskFormat == a_maskFormat)
 		return true;
-	for (auto* t : { &softTiles, &softHalf, &softHalfH, &softHalfOut, &softMaskTemp, &softDebug })
+	for (auto* t : { &softTiles, &softHalf, &softHalfH, &softHalfOut, &softMaskTemp, &softDebug, &softWideH, &softWide })
 		*t = {};
 	softAllocWidth = softAllocHeight = 0;
 	softBytes = 0;
@@ -241,9 +249,14 @@ bool VolumetricShadows::EnsureSoftSunResources(uint32_t a_width, uint32_t a_heig
 	                create(softHalf, hw, hh, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, true, 4, "VolumetricShadows SoftSun HalfIn") &&
 	                create(softHalfH, hw, hh, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, true, 4, "VolumetricShadows SoftSun HalfH") &&
 	                create(softHalfOut, hw, hh, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_FLOAT, true, 4, "VolumetricShadows SoftSun Denoised") &&
-	                create(softMaskTemp, a_width, a_height, a_maskFormat, uavFormat, false, 4, "VolumetricShadows SoftSun MaskTemp");
+	                create(softMaskTemp, a_width, a_height, a_maskFormat, uavFormat, false, 4, "VolumetricShadows SoftSun MaskTemp") &&
+	                // (53d) RT-Matched Penumbra Width: the dilated tiles (float: distance sums over up to 17 x 17 tiles)
+	                create(softWideH, (a_width + 7) / 8, (a_height + 7) / 8, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, true, 16,
+						"VolumetricShadows SoftSun WideH") &&
+	                create(softWide, (a_width + 7) / 8, (a_height + 7) / 8, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, true, 16,
+						"VolumetricShadows SoftSun Wide");
 	if (!ok) {
-		for (auto* t : { &softTiles, &softHalf, &softHalfH, &softHalfOut, &softMaskTemp })
+		for (auto* t : { &softTiles, &softHalf, &softHalfH, &softHalfOut, &softMaskTemp, &softWideH, &softWide })
 			*t = {};
 		softBytes = 0;
 		return false;
@@ -377,9 +390,11 @@ void VolumetricShadows::SoftSunPrepass()
 	const auto& invViewProj = globals::game::frameBufferCached.GetCameraViewProjInverse(0);
 	static_assert(sizeof(invViewProj) == sizeof(cb.InvViewProj));
 	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
+	const bool rtMatched = settings.RtMatchedPenumbraWidth;  // (53d)
 	cb.Size[0] = width;
 	cb.Size[1] = height;
-	cb.Size[2] = kSoftFlagSmoothTileRadius | (pen.falloff ? kSoftFlagFalloff : 0u) | (debug ? kSoftFlagDebug : 0u);
+	cb.Size[2] = kSoftFlagSmoothTileRadius | (pen.falloff ? kSoftFlagFalloff : 0u) | (debug ? kSoftFlagDebug : 0u) | (rtMatched ? kSoftFlagRtMatched : 0u);
+	cb.Size[3] = kSoftDilateTiles;
 	cb.Penumbra[0] = pen.tanCone;
 	cb.Penumbra[1] = pen.maxRadiusPx;
 	cb.Penumbra[2] = static_cast<float>(pen.taps);
@@ -387,10 +402,12 @@ void VolumetricShadows::SoftSunPrepass()
 	cb.Falloff[0] = pen.falloffStart;
 	cb.Falloff[1] = pen.falloffEnd;
 	cb.Falloff[2] = pen.farScale;
+	cb.Falloff[3] = kSoftRtMatchedCapPx;
 	softSunCB->Update(cb);
 	softLastConeDegrees = pen.coneDegrees;
-	softLastMaxRadius = pen.maxRadiusPx;
-	softLastTaps = pen.taps;
+	softLastMaxRadius = rtMatched ? kSoftRtMatchedCapPx : pen.maxRadiusPx;
+	softLastTaps = rtMatched ? 16u : pen.taps;
+	softLastRtMatched = rtMatched;
 
 	auto* context = globals::d3d::context;
 	auto timers = Util::GpuPassTimers::GetSingleton();
@@ -406,6 +423,7 @@ void VolumetricShadows::SoftSunPrepass()
 	ID3D11UnorderedAccessView* nullUavs[3]{};
 	const UINT gx = (width + 7) / 8, gy = (height + 7) / 8;
 	const UINT hx = ((width + 1) / 2 + 7) / 8, hy = ((height + 1) / 2 + 7) / 8;
+	const UINT tx = (gx + 7) / 8, ty = (gy + 7) / 8;
 
 	// 1. Blocker distances, tiles and the half-resolution input (+ the cascade texel sizes for the diagnostics).
 	{
@@ -418,16 +436,29 @@ void VolumetricShadows::SoftSunPrepass()
 		context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 		context->CSSetShaderResources(0, 4, nullSrvs);
 	}
-	// 2. / 3. Ray Tracing's penumbra filter, horizontal then vertical, at half resolution.
+	// 1b. (53d) RT-Matched Penumbra Width: the tiles over +-kSoftDilateTiles tiles, horizontal then vertical (tile grid).
+	if (rtMatched) {
+		for (int pass = 0; pass < 2; ++pass) {
+			ID3D11ShaderResourceView* srv = pass == 0 ? softTiles.srv.get() : softWideH.srv.get();
+			ID3D11UnorderedAccessView* uav = pass == 0 ? softWideH.uav.get() : softWide.uav.get();
+			context->CSSetShaderResources(0, 1, &srv);
+			context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+			context->CSSetShader(pass == 0 ? softDilateHCS : softDilateVCS, nullptr, 0);
+			context->Dispatch(tx, ty, 1);
+			context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+			context->CSSetShaderResources(0, 1, nullSrvs);
+		}
+	}
+	// 2. / 3. Ray Tracing's penumbra filter (this pass's copy), horizontal then vertical, at half resolution; (53d) t3 the dilated tiles.
 	{
-		ID3D11ShaderResourceView* srvs[3] = { softHalf.srv.get(), depth.depthSRV, softTiles.srv.get() };
+		ID3D11ShaderResourceView* srvs[4] = { softHalf.srv.get(), depth.depthSRV, softTiles.srv.get(), rtMatched ? softWide.srv.get() : nullptr };
 		ID3D11UnorderedAccessView* uav = softHalfH.uav.get();
-		context->CSSetShaderResources(0, 3, srvs);
+		context->CSSetShaderResources(0, 4, srvs);
 		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 		context->CSSetShader(softBlurHCS, nullptr, 0);
 		context->Dispatch(hx, hy, 1);
 		context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
-		context->CSSetShaderResources(0, 3, nullSrvs);
+		context->CSSetShaderResources(0, 4, nullSrvs);
 	}
 	{
 		ID3D11ShaderResourceView* srvs[3] = { softHalfH.srv.get(), depth.depthSRV, softTiles.srv.get() };
@@ -514,6 +545,9 @@ nlohmann::json VolumetricShadows::SoftSunJson() const
 	j["sss_contact_only"] = settings.SssContactOnly;
 	j["sharp_contact_base_filter"] = settings.SharpContactBaseFilter;
 	j["sharp_contact_base_filter_bit"] = SharpContactBaseActive();
+	j["rt_matched_penumbra_width"] = settings.RtMatchedPenumbraWidth;  // (53d)
+	j["rt_matched_last_run"] = softLastRtMatched;
+	j["dilate_tiles"] = kSoftDilateTiles;
 	j["ran_this_frame"] = SoftSunRanThisFrame();
 	j["runs"] = softSunRuns;
 	j["skip_reason"] = softSunSkipReason;
@@ -740,32 +774,47 @@ void VolumetricShadows::DrawSettings()
 			"ray-traced sun shadows: leaf shadows from high branches land as soft, steady dapple instead of sharp, shimmering specks;\n"
 			"feet, rock bases and posts stay sharp; no softness step where the near and far shadow maps meet. Works with Ray Tracing\n"
 			"on (for everything left to the shadow map) and off. How soft: Ray Tracing > Sun Shadows > Shadow Edge Softness (sun size),\n"
-			"one setting for both. Water, particles and glass keep their own shadow softness. About 0.2-0.3 ms.");
+			"one setting for both. Water, particles and glass keep their own shadow softness. About 0.3-0.5 ms.");
 	ImGui::Indent();
 	ImGui::BeginDisabled(!settings.SoftSunShadows);
 	ImGui::Checkbox("Screen Space Shadows: Contact Only", &settings.SssContactOnly);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"On (default), while the sun is not ray traced: Screen Space Shadows only add the small shadows right where something touches\n"
-			"(as far as Ray Tracing's RT Caster Contact Length reaches), and do not darken a shadow that is already there a second time.\n"
-			"Off: they also draw their own sharp leaf shadows over the soft ones (as before 53b). With the sun ray traced: no change.");
+			"On (default), while the sun is not ray traced: inside the sun's shadow-map shadow, Screen Space Shadows only add the small\n"
+			"shadows right where something touches (as far as Ray Tracing's RT Caster Contact Length reaches), so they do not put sharp\n"
+			"leaf shadows over the soft ones. Where the shadow map says sunlit they work in full as before: the shading of distant\n"
+			"hillsides, tree canopies and cliffs that the shadow map is too coarse for stays. Contact shadows inside tree shade still darken.\n"
+			"Off: Screen Space Shadows everywhere at full length (as before 53b). With the sun ray traced: no change.");
 	ImGui::Checkbox("Sharp Contact Base Filter", &settings.SharpContactBaseFilter);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"On (default): the shadow map's own blur stays narrow (about one texel), so contact shadows are as sharp as the ray-traced ones;\n"
-			"the softness then comes from the distance to the blocker alone. Off: the wider fixed blur of before (up to 8 texels) stays under it.");
+			"On (default): the shadow map's own blur stays narrow (2 texels), so contact shadows stay sharp; the softness then comes from\n"
+			"the distance to the blocker. Wide enough that small leaf shadows do not shimmer while you walk. Character shadows keep\n"
+			"their own blur. Off: the wider fixed blur of before (up to 8 texels) stays under it.");
+	ImGui::Checkbox("RT-Matched Penumbra Width", &settings.RtMatchedPenumbraWidth);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"On (default): the soft edge is as wide as the ray-traced sun shadow's: the whole sun disc plus Ray Tracing's own blur, up to\n"
+			"64 pixels, so the dapple under tall trees is as soft and low-contrast as with Ray Tracing on. Off: the narrower 53b width\n"
+			"(Ray Tracing's blur alone, at most 16 pixels at High), for comparison.");
 	ImGui::EndDisabled();
 	ImGui::Unindent();
 	{
 		const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
-		ImGui::TextDisabled("Softness: Ray Tracing > Sun Shadows > Shadow Edge Softness (sun size) = %.2f deg", pen.coneDegrees);
+		if (settings.RtMatchedPenumbraWidth)
+			ImGui::TextDisabled("Softness: Ray Tracing > Sun Shadows > Shadow Edge Softness (sun size) = %.2f deg; width as Ray Tracing's, up to %.0f px",
+				pen.coneDegrees, kSoftRtMatchedCapPx);
+		else
+			ImGui::TextDisabled("Softness: Ray Tracing > Sun Shadows > Shadow Edge Softness (sun size) = %.2f deg; 53b width, up to %.0f px", pen.coneDegrees,
+				pen.maxRadiusPx);
 	}
 	if (ImGui::TreeNode("Diagnostics##SoftSun")) {
 		ImGui::Checkbox("Show Penumbra Radius", &softSunDebugView);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text(
-				"Tints every pixel the soft sun shadows blur: blue = a narrow soft edge, through green, to red = the widest (the same colours as\n"
-				"Ray Tracing's Penumbra debug view). Untinted = left as it was (contact shadows, open light, deep shadow). Not saved.");
+				"Tints every pixel the soft sun shadows blur: blue = a narrow soft edge, through green, to red = the widest (the cap shown in the\n"
+				"status line below: 64 px with RT-Matched Penumbra Width; the same colours as Ray Tracing's Penumbra debug view). Untinted = left\n"
+				"as it was (contact shadows, open light, deep shadow). Not saved.");
 		if (SoftSunRanThisFrame())
 			ImGui::Text("Status: ran this frame (%u x %u, sun size %.2f deg, up to %.0f px, %u taps)", softLastWidth, softLastHeight, softLastConeDegrees,
 				softLastMaxRadius, softLastTaps);
