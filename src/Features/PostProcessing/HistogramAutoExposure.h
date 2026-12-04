@@ -60,10 +60,7 @@ struct HistogramAutoExposure : public PostProcessFeature
 		float PurkinjeMaxEV;
 		float PurkinjeStrength;
 
-		// (52a) Physical Lighting: 1 / S (the frame's pre-exposure x wobble): the histogram meters luminance x this and the exposure applies x this.
-		// Exactly 1 with the master off (a multiply by 1.0f). HLSL: after PurkinjeStrength in both variants (offset 36).
-		float SceneScaleInv = 1.0f;
-		float pad[2];  // HLSL: float pad[2] (Classic variants) / float2 pad (EYE_MODE variants, R5): the eye fields start at offset 48 either way
+		float pad[3];  // HLSL: float pad[3] (Classic variants) / float3 pad (EYE_MODE variants, R5): the eye fields start at offset 48 either way
 
 		// (50a) Eye Model (common.hlsli, EYE_MODE). Not read by the classic shaders.
 		float EyeLogLo;
@@ -94,11 +91,7 @@ struct HistogramAutoExposure : public PostProcessFeature
 
 	/// (50a) Eye Model in effect this frame (switch on and its shaders compiled).
 	[[nodiscard]] bool EyeActive() const { return settings.EyeModel && histogramEyeCS && histogramAvgEyeCS && adaptEyeCS; }
-	/// (50a) Scene Scale Wobble self-test (Developer; not saved): the frame x 2^sin(2 pi t / 4 s) before the histogram, adaptation instant.
-	bool eyeWobble = false;
-	double eyeWobbleStart = 0.0;
-	/// (50b) Physical Sky's "Sky Light Wobble" self-test: the adaptation holds its level (classic: no lerp; eye: no change, no snap) while set.
-	static inline bool freezeAdaptation = false;
+
 	/// (50a) Snap bookkeeping: a loading screen seen since the last Draw, the game hour of the last Draw, the eye mode of the last Draw.
 	int eyeSnapFrames = 3;
 	float eyeLastGameHours = -1.0f;
@@ -140,6 +133,5 @@ struct HistogramAutoExposure : public PostProcessFeature
 	void GetUserExposureParameters(float& exposureCompensation, float2& adaptationRange) const;
 	static constexpr float kEyePassThroughEV = 60.0f;  // +- this many EV of 0.125: the consumers' clamp never acts
 };
-static_assert(offsetof(HistogramAutoExposure::AutoExposureCB, SceneScaleInv) == 36, "(52a) AutoExposureCB SceneScaleInv must match common.hlsli");
 static_assert(offsetof(HistogramAutoExposure::AutoExposureCB, EyeLogLo) == 48 && sizeof(HistogramAutoExposure::AutoExposureCB) == 96,
 	"AutoExposureCB must match common.hlsli (EYE_MODE layout)");

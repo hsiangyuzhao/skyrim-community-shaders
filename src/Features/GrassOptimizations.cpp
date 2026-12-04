@@ -31,8 +31,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MidLODPixelSize,
 	EnableFarLOD,
 	FarLODPixelSize,
-	MeshLODBandPixels,
-	FreshWindMotion)
+	MeshLODBandPixels)
 
 namespace
 {
@@ -100,15 +99,6 @@ void GrassOptimizations::DrawSettings()
 	// (49h) Pointer: the grass buffer pool and the loading-screen uploads are switched on Ray Tracing's Loading Screens page (49c).
 	ImGui::TextDisabled("Grass buffer pool and loading-screen uploads: Ray Tracing > Ray Tracing > Loading Screens >");
 	ImGui::TextDisabled("  \"Finish Loading Work Behind the Loading Screen\"");
-
-	// (52g)
-	ImGui::Checkbox("Fresh Wind Motion After Grass Was Off Screen", &settings.FreshWindMotion);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text(
-			"On (default): when grass comes back on screen after frames without any (looking at the sky, a camera cut), its first frame\n"
-			"gets one frame of wind movement for the upscaler and frame generation, not the whole sway since grass was last drawn, which\n"
-			"made the whole lawn jump once. Off: as before. Only matters while Optimized Grass Rendering is on.");
-	}
 
 	ImGui::SeparatorText("Culling & LOD");
 
@@ -362,13 +352,13 @@ void GrassOptimizations::UpdateGrass()
 	timeAccum += globals::game::smState->timerValues[1];
 	// (52g) UpdateGrass runs on the first grass draw of a frame only, so after frames without grass (looking at the sky, a cut) the
 	// "previous" wind time was the last grass frame's, seconds old: every blade's motion vector of the first frame back held that whole
-	// sway (a one-frame jump, smeared by frame generation). With "Fresh Wind Motion" the previous time is this frame's minus one frame's
-	// wind advance (the last consecutive pair's) whenever the last update was not the previous frame.
+	// sway (a one-frame jump, smeared by frame generation). The previous time is this frame's minus one frame's wind advance (the last
+	// consecutive pair's) whenever the last update was not the previous frame (52g "Fresh Wind Motion", always on since 53a).
 	{
 		const uint32_t frame = globals::game::graphicsState->frameCount;
 		const bool consecutive = lastFrame == UINT32_MAX || frame == lastFrame + 1;
 		const float newTimeBase = globals::game::smState->timerValues[4] * 0.0016666667f * 6.2831802f;
-		if (consecutive || !settings.FreshWindMotion) {
+		if (consecutive) {
 			prevTimeBase = timeBase;
 		} else {
 			prevTimeBase = newTimeBase - windStepPerFrame;

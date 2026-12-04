@@ -11,7 +11,6 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/IBL.h"
 #include "Features/NRD.h"
-#include "Features/PhysicalLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
 #include "Features/ScreenSpaceGI.h"
@@ -626,13 +625,6 @@ void Deferred::DeferredPasses()
 	ReflectionCensus::Poll();
 	ReflectionCensus::Dispatch(context, normalRoughness.SRV, reflectance.SRV, renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV);
 
-	// (52d) Physical Lighting > Light Meter, pre pass: Lighting's own deferred output and the sun's visibility terms at the crosshair,
-	// before the composite overwrites MAIN (only while the meter is on).
-	if (auto& physicalLighting = globals::features::physicalLighting; physicalLighting.loaded && physicalLighting.meterOn) {
-		auto shadowMask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kSHADOW_MASK];
-		physicalLighting.DispatchMeterPre(main.SRV, albedo.SRV, normalRoughness.SRV, masks.SRV, depth.depthSRV, shadowMask.SRV, ssgi_ao, reflectance.SRV);
-	}
-
 	// Deferred Composite
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "Deferred Composite");
@@ -728,10 +720,6 @@ void Deferred::DeferredPasses()
 
 		context->CSSetShader(nullptr, nullptr, 0);
 	}
-
-	// (52a) Physical Lighting > Light Meter: the composite's result at the crosshair (only while the meter is on). (52d) Post pass.
-	if (auto& physicalLighting = globals::features::physicalLighting; physicalLighting.loaded && physicalLighting.meterOn)
-		physicalLighting.DispatchMeterPost(main.SRV, specular.SRV);
 
 	if (dynamicCubemaps.loaded) {
 		Util::CpuPassScope timer("DynamicCubemaps");

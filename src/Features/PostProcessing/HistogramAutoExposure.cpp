@@ -4,7 +4,6 @@
 #include "Util.h"
 #include "Utils/GpuTimers.h"
 
-#include "Features/PhysicalLighting.h"
 #include "Features/PostProcessing.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -38,7 +37,7 @@ void HistogramAutoExposure::DrawSettings()
 	ImGui::SeparatorText("Eye Model (new)");
 	ImGui::Checkbox("Eye Model", &settings.EyeModel);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("A new eye for the auto exposure (first step of the physical lighting redo: only the eye and the screen change, no light).");
+		ImGui::Text("A new eye for the auto exposure (only the eye and the screen change, no light).");
 		ImGui::Text("  On with the settings below at their defaults: the picture should look the same as with it off.");
 		ImGui::Text("  It measures the scene more robustly (ignores the darkest 5%% and very bright spots), can lift dark scenes (Night");
 		ImGui::Text("  Darkness), keep a minimum visibility, show mesopic (night) colour vision, and adapts at once after a loading screen.");
@@ -90,16 +89,6 @@ void HistogramAutoExposure::DrawSettings()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Off (default): after a loading screen, waiting or sleeping, the eye is adapted to the new place at once.");
 			ImGui::Text("  On: it adapts gradually from where it was (as the classic auto exposure always did).");
-		}
-		ImGui::TreePop();
-	}
-	if (ImGui::TreeNodeEx("Developer", ImGuiTreeNodeFlags_None)) {
-		if (ImGui::Checkbox("Scene Scale Wobble", &eyeWobble))
-			eyeWobbleStart = static_cast<double>(GetTickCount64()) * 1e-3;
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Self-test (not saved): the measured frame is scaled by 2^sin(2 pi t / 4 s) (up to 2x brighter / darker, every 4 s) before");
-			ImGui::Text("  the eye measures it, with adaptation instant. The picture must stay perfectly still: anything that pulses means the");
-			ImGui::Text("  eye's measurement is not scale-invariant. Needs Eye Model on.");
 		}
 		ImGui::TreePop();
 	}
@@ -387,11 +376,7 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		.PurkinjeStartEV = settings.PurkinjeStartEV,
 		.PurkinjeMaxEV = settings.PurkinjeMaxEV,
 		.PurkinjeStrength = settings.PurkinjeStrength,
-		.SceneScaleInv = globals::features::physicalLighting.SceneScaleInv(),  // (52a) 1.0f with the master off
 	};
-	if (freezeAdaptation)
-		cbData.AdaptLerp = 0.f;  // (50b) Sky Light Wobble: the classic adaptation holds its level
-
 	// (50a) Eye Model. Snap after a loading screen, a time skip (wait, sleep, fast travel: the game clock jumped over 15 min in one frame) or
 	// when the mode was switched on, unless Keep Adapting After Load. The classic path and its constants are unchanged.
 	const bool eye = EyeActive();
@@ -415,11 +400,6 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		const bool localExposure = lePipe && lePipe->enabled && lePipe->RuntimeGateOpen();
 		const float dt = std::clamp(RE::BSTimer::GetSingleton()->realTimeDelta, 0.0f, 0.25f);
 		const float tauBright = 1.0f / std::max(settings.AdaptSpeed, 1e-3f);
-		float wobble = 1.0f;
-		if (eyeWobble) {
-			const double t = static_cast<double>(GetTickCount64()) * 1e-3 - eyeWobbleStart;
-			wobble = static_cast<float>(std::exp2(std::sin(2.0 * 3.14159265358979 * t / 4.0)));
-		}
 		// The consumers' range: pass-through (buffer [0] = the eye's divisor); the user's range goes to the eye itself.
 		cbData.AdaptationRange = { exp2(-kEyePassThroughEV) * 0.125f, exp2(kEyePassThroughEV) * 0.125f };
 		cbData.EyeLogLo = adaptationRange.x + std::log2(0.125f);
@@ -430,16 +410,11 @@ void HistogramAutoExposure::Draw(TextureInfo& inout_tex)
 		cbData.EyeTauDark = tauBright * std::clamp(settings.EyeDarkAdaptSlower, 1.0f, 20.0f);
 		cbData.EyeMaxRate = std::max(settings.EyeMaxChangeEVps, 0.0f);
 		cbData.EyeDeadband = std::clamp(settings.EyeIgnoreSmallEV, 0.0f, 0.5f);
-		cbData.EyeWobble = wobble;
+		cbData.EyeWobble = 1.0f;  // (53a) the Scene Scale Wobble self-test is removed: always 1 (the shader's factor is a no-op)
 		cbData.EyeMesopic = std::clamp(settings.EyeMesopic, 0.0f, 1.0f);
 		cbData.EyeDt = dt;
-		const bool snap = eyeSwitchedOn || (eyeSnapFrames > 0 && !settings.EyeKeepAdaptingAfterLoad && !freezeAdaptation);
-		cbData.EyeFlags = (snap ? kEyeSnap : 0u) | (localExposure ? 0u : kEyeGlobalFloor) | (eyeWobble && !freezeAdaptation ? kEyeInstant : 0u);
-		if (freezeAdaptation && !eyeSwitchedOn) {
-			// (50b) Sky Light Wobble: the eye holds its level (no time passes for it).
-			cbData.EyeDt = 0.f;
-			cbData.EyeTauBright = cbData.EyeTauDark = 1e9f;
-		}
+		const bool snap = eyeSwitchedOn || (eyeSnapFrames > 0 && !settings.EyeKeepAdaptingAfterLoad);
+		cbData.EyeFlags = (snap ? kEyeSnap : 0u) | (localExposure ? 0u : kEyeGlobalFloor);
 		eyeLocalMinVisibility = localExposure ? cbData.EyeMinVisibility : 0.0f;
 	} else {
 		eyeLocalMinVisibility = 0.0f;

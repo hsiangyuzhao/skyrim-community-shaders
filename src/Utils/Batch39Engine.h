@@ -85,8 +85,8 @@ namespace Batch39Engine
 		inline constexpr uint32_t MipBiasMaterials = 1u << 2;
 		inline constexpr uint32_t MipBiasSpecular = 1u << 3;
 		inline constexpr uint32_t WaterDynamicCubemapOnly = 1u << 4;
-		inline constexpr uint32_t SmoothSunShadowFilter = 1u << 5;  ///< (52e/52g) Utility.hlsl kStableSunShadowFilterFlag (Volumetric Shadows menu)
-		inline constexpr uint32_t ShadowMapNoMipBias = 1u << 6;     ///< (52e) Utility.hlsl kShadowMapNoMipBiasFlag (Volumetric Shadows menu)
+		inline constexpr uint32_t SmoothSunShadowFilter = 1u << 5;  ///< (52e/52g) Utility.hlsl kStableSunShadowFilterFlag (always set since 53a)
+		inline constexpr uint32_t ShadowMapNoMipBias = 1u << 6;     ///< (52e) Utility.hlsl kShadowMapNoMipBiasFlag (always set since 53a)
 		// (52f) Water reflections (WaterReflections.h; Water.hlsl / ISReflectionsRayTracing.hlsl name them locally).
 		inline constexpr uint32_t WaterReflFog = 1u << 7;        ///< Fog in Water Reflections
 		inline constexpr uint32_t WaterReflSSRT = 1u << 8;       ///< Tracer = SSRT and it can run

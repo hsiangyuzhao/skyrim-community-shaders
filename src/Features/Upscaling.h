@@ -189,8 +189,6 @@ public:
 		// Keeps generation running while a paused menu is open. Off by default because a menu
 		// is where the added input latency is most noticeable and the smoothness least useful.
 		bool frameGenerationAllowInMenus = false;
-		// (52g) Reset DLSS SR / DLSS-G history on loads, menu closes, FG resumes, POV switches and camera jumps.
-		bool resetOnCameraCuts = true;
 		uint streamlineLogLevel = 0;  // 0=Off, 1=Default, 2=Verbose
 		float sharpnessFSR = 1.0f;
 		// DLSS output sharpening (RCAS) strength 0..1, mapped like FSR's slider: con = exp2(2s - 2). 0 = off.

@@ -61,7 +61,6 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	frameGenerationBackend,
 	frameGenerationMultiplier,
 	frameGenerationAllowInMenus,
-	resetOnCameraCuts,
 	streamlineLogLevel,
 	sharpnessFSR,
 	sharpnessRCAS,
@@ -479,16 +478,6 @@ void Upscaling::DrawFrameGenerationSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted("Keeps frame generation on in pause menus (inventory, journal, system menu), so FPS doesn't drop when one opens.");
 		ImGui::TextUnformatted("Main menu and loading screens are always excluded. Off by default: menus feel laggier with it.");
-	}
-
-	// (52g)
-	ImGui::Checkbox("Reset Upscaler and Frame Generation on Camera Cuts", &settings.resetOnCameraCuts);
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted("On (default): DLSS (upscaling and frame generation) forgets the previous frame when it has nothing to do with the new one:");
-		ImGui::TextUnformatted("a loading screen ends, a menu closes, frame generation resumes after a pause, first / third person switches, or the");
-		ImGui::TextUnformatted("camera jumps (dialogue / kill camera, teleport: more than 300 units or 50 degrees in one frame). Without it the first");
-		ImGui::TextUnformatted("frames after such a cut can show a region jumping or smeared once. Each reset writes a line to CommunityShaders.log:");
-		ImGui::TextUnformatted("\"[Upscaling] temporal reset: <reason>\". Off: as before (resets only when the map opens / closes).");
 	}
 
 	ImGui::SeparatorText("Backend (restart)");
@@ -1292,7 +1281,7 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		dlssGMapRenderingContextActive = mapRenderingContext;
 	}
 
-	// (52g) "Reset Upscaler and Frame Generation on Camera Cuts": the events after which the previous frame has nothing to do with this one.
+	// (52g; always on since 53a) Temporal reset on camera cuts: the events after which the previous frame has nothing to do with this one.
 	// ConfigureUpscaling runs before this frame's constants are submitted, so the reset lands in this frame. (Camera jumps are detected
 	// in Streamline::SubmitFrameConstants; frame generation resuming after a hold in DX12SwapChain::UpdateDLSSGPresentationState.)
 	{
@@ -1301,14 +1290,12 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		const bool paused = ui && ui->GameIsPaused();
 		auto* camera = RE::PlayerCamera::GetSingleton();
 		const int firstPerson = camera ? (camera->IsInFirstPerson() ? 1 : 0) : -1;
-		if (settings.resetOnCameraCuts) {
-			if (cutWasLoading && !loading)
-				streamline.RequestTemporalReset("loading screen ended");
-			else if (cutWasPaused && !paused)
-				streamline.RequestTemporalReset("menu closed");
-			if (cutFirstPerson >= 0 && firstPerson >= 0 && firstPerson != cutFirstPerson)
-				streamline.RequestTemporalReset(firstPerson ? "switched to first person" : "switched to third person");
-		}
+		if (cutWasLoading && !loading)
+			streamline.RequestTemporalReset("loading screen ended");
+		else if (cutWasPaused && !paused)
+			streamline.RequestTemporalReset("menu closed");
+		if (cutFirstPerson >= 0 && firstPerson >= 0 && firstPerson != cutFirstPerson)
+			streamline.RequestTemporalReset(firstPerson ? "switched to first person" : "switched to third person");
 		cutWasLoading = loading;
 		cutWasPaused = paused;
 		cutFirstPerson = firstPerson;

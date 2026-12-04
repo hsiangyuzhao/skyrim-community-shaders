@@ -200,36 +200,15 @@ struct PhysicalSky final : public Feature
 		/// from the glow above (Moon Sky Glow Strength). Faint stars and the Milky Way go first. Off = 48a exactly.
 		/// Saved outside the NLOHMANN macro.
 		bool moonFadesStars = true;
-		/// (49h) "Sun Highlight on Water Follows the Atmosphere" (Celestials, under Transmittance Mix): Water.hlsl's sun highlight x the
-		/// transmittance toward the light (PhysSky::SampleTr), as every surface gets it (NightFlags kNightWaterSunTr). Off = 49g.
+		/// (49h) "Sun Highlight on Water Follows the Atmosphere" (Celestials, under Transmittance Mix; 49h stage 1 - 52g on the Scene Lighting
+		/// tab): Water.hlsl's sun highlight x the transmittance toward the light (PhysSky::SampleTr), as every surface gets it
+		/// (NightFlags kNightWaterSunTr). Off = 49g.
 		bool waterSunTransmittance = true;
-		/// (49j, design 9-4) "Rain Without Colour" (Scene Lighting > Related): Particle.hlsl's precipitation keeps only its texture's brightness
-		/// (PhysLightFlags kPLRainNoColour). Independent of the Lighting Fixes master. Off = 49i.
+		/// (49j, design 9-4) "Rain Without Colour" (Clouds tab, last; 49j-52g: Scene Lighting > Related): Particle.hlsl's precipitation keeps
+		/// only its texture's brightness (PhysLightFlags kPLRainNoColour). Off = 49i.
 		bool rainNoColour = true;
-		/// (49h stage 1; 50a redo base) "Lighting Fixes" (Scene Lighting tab): one master and one checkbox per rule (S3a-S8; the 49h
-		/// S1/S2 light-unit rules are retired). Master off = 49h groups 1-7. Saved outside the NLOHMANN macro (key "physicalLighting").
-		struct PhysicalLighting
-		{
-			bool enabled = true;
-			bool iblNoFeedback = true;     // S3a: the screen probe is captured without the IBL ambient already in the frame
-			bool iblEnvOcclusion = true;   // S3b: the environment probe's upper hemisphere is blocked by skylighting
-			bool farShadows = true;        // S4a: with RT sun shadows, full objects are shadow-tagged out to the RT trace extent
-			bool farSkylight = true;       // S4b: beyond the skylighting probe volume, a fallback visibility instead of open sky
-			bool lodScale = true;          // S5: LOD land in the near land's light scale (PBR land), LOD gamma on both LOD land techniques
-			bool farFog = true;            // S6: the far height fog continues the volumetric fog's light
-			bool forwardCubemap = true;    // S7: forward cubemap reflections at the cubemap's own brightness, ambient converted
-			bool smallFixes = true;        // S8: small consistency fixes
-		} physicalLighting;
-		/// (50b) Physical lighting redo, stage 2 ("one sun, one moon, one sky", Physical Sky > Scene Lighting, first section). Master off =
-		/// 50a exactly (every value below uploads as before). Saved outside the NLOHMANN macro (key "lightingStage2").
-		struct LightingStage2
-		{
-			bool enabled = true;           // the master
-			bool skyAnchor = true;         // one factor k_sky for the physical sky family (replaces Sky Fixes' zenith-only factor)
-			bool cloudsLikeGround = true;  // clouds: the ground's moonlight (no strength / greying, alpha once) and the ground's ambient
-			bool weatherHidesMoon = true;  // the ground's moonlight follows the moon visibility the sky and clouds use (weather x -2..3 deg)
-			bool starExtinction = true;    // Sky.hlsl: stars and the Milky Way x T(dir) / T(zenith) toward the horizon
-		} lightingStage2;
+		// (53a) The "Lighting Fixes" struct (49h stage 1, its own JSON object) is removed: S3a, S4a, S4b, S5, S6, S7 and S8 are always
+		// on, S3b is removed (PhysLightingFlags, UpstreamEngineFixes).
 		/// (48b) Its strength, 0-3. 1: Masser full and high on a clear night keeps about 40% of the Milky Way's light.
 		float moonStarFadeStrength = 1.f;
 		/// (48b) "Moon Planetshine": a faint grey fill on the unlit side of each moon disc (strongest at crescent, none at
@@ -444,10 +423,8 @@ struct PhysicalSky final : public Feature
 		kNightPlanetshine = 1u << 7,     // "Moon Planetshine": MoonCbData::planetshineHalves
 		// (49h) Water.hlsl only: its sun highlight x the transmittance toward the light ("Sun Highlight on Water Follows the Atmosphere").
 		kNightWaterSunTr = 1u << 8,
-		// (50b) Sky.hlsl only (HORIZFADE): stars and the Milky Way x the transmittance toward them / toward the zenith ("Star Extinction").
-		kNightStarExtinction = 1u << 9,
 	};
-	/// (49h stage 1) Physical Lighting rule bits in SharedData::horizonFixData.Flags (HorizonFixCbData::flags, unused since 47m).
+	/// (49h stage 1) Lighting Fixes rule bits in SharedData::horizonFixData.Flags (HorizonFixCbData::flags, unused since 47m).
 	/// Mirrored by Common/PhysicalLighting.hlsli.
 	enum PhysLightFlags : uint32_t
 	{
@@ -461,7 +438,7 @@ struct PhysicalSky final : public Feature
 		kPLSmallFixes = 1u << 9,
 		kPLLandPbr = 1u << 10,  // information: the loaded land uses True PBR texture sets
 		// bits 11-14: unused (49h stage 2 / 49j information bits, not in the base)
-		kPLRainNoColour = 1u << 15,  // (49j 9-4) Particle.hlsl: precipitation without the texture's colour (independent of the master)
+		kPLRainNoColour = 1u << 15,  // (49j 9-4) Particle.hlsl: precipitation without the texture's colour (its own switch)
 	};
 	struct NightCbData
 	{
@@ -531,7 +508,6 @@ struct PhysicalSky final : public Feature
 		kCloudMultiLight = 1u << 0,        // "Cloud Lighting: Sun + Moons + Sky"
 		kCloudMoonDaylightFade = 1u << 1,  // "Moons Fade in Daylight" (fixed on since 44h)
 		kCloudMoonDirect = 1u << 2,        // (44h) "Moonlight on Clouds": moons added after the weather cloud colour
-		kCloudLikeGround = 1u << 3,        // (50b) Sky.hlsl: the moons and the ground's ambient on clouds as on the ground (stage 2)
 	};
 	struct CloudCbData
 	{
@@ -563,35 +539,8 @@ struct PhysicalSky final : public Feature
 	/// (47g) The clear physical sky's light on a white surface facing up (its cosine-weighted mean radiance, as drawn:
 	/// Sky Fixes' brightness factor, the moons' glow, the night base light), from the CPU model; 0 when it cannot be had.
 	float ComputeFogSkyLight(const RE::NiPoint3& a_lutSunDir);
-	/// (49h stage 1) The Physical Lighting rule bits in effect (0 with the master off).
+	/// (49h stage 1) The Lighting Fixes rule bits (53a: always the kept rules, plus Rain Without Colour and the PBR land information bit).
 	[[nodiscard]] uint32_t PhysLightingFlags() const;
-	/// (49h stage 1) A Physical Lighting rule in effect (master and its checkbox) -- for the C++ side of S1 / S4a.
-	[[nodiscard]] bool PhysLightingOn(bool a_rule) const { return loaded && settings.physicalLighting.enabled && a_rule; }
-	/// (50b) A stage-2 item in effect (Physical Sky on, the stage-2 master and its checkbox).
-	[[nodiscard]] bool Stage2On(bool a_item) const { return loaded && settings.enabled && settings.lightingStage2.enabled && a_item; }
-	/// (50b) k_sky: E_v / E_phys of a white horizontal surface now, normalised by the same ratio for the current weather's day key with the sun at
-	/// kAnchorRefElevationDeg (so k = 1 at a clear noon of every weather), clamped to [1 / kAnchorCap, kAnchorCap], smoothed (log2, 1.5 s,
-	/// snaps as Sky Fixes). Inputs before k: a_sun = sunlightColor x exposure, the glows as UpdateMoonData gave them. Sets skyAnchorTarget.
-	void UpdateSkyAnchor(const RE::NiPoint3& a_lutSunDir, const float3& a_sun, const float3& a_masserGlow, const float3& a_secundaGlow, float a_exposure);
-	static constexpr float kAnchorCap = 32.f;
-	static constexpr float kAnchorRefElevationDeg = 50.f;
-	float skyAnchorK = 1.f;        // smoothed k_sky (1 while off)
-	float skyAnchorTarget = 1.f;
-	float skyAnchorApplied = 1.f;  // what this frame's uploads carry (k x the wobble)
-	bool skyAnchorSnap = true;
-	float skyAnchorLastHours = -1.f;
-	uint32_t skyAnchorLastWarp = 0;
-	uint32_t skyAnchorFrame = UINT32_MAX;
-	struct SkyAnchorDebug
-	{
-		bool valid = false;
-		float eVanilla = 0.f, ePhys = 0.f, eVanillaRef = 0.f, ePhysRef = 0.f, dalc = 0.f, skyPhys = 0.f;
-	} skyAnchorDebug;
-	/// (50b) "Sky Light Wobble" self-test (not saved): k x 2^sin(2 pi t / 4 s), eye adaptation frozen.
-	bool skyLightWobble = false;
-	double skyLightWobbleStart = 0.0;
-	void SettingsStage2();
-	void SettingsSceneLighting();
 	/// (49h) EHF "Stable Fog Colour": Physical Sky's transmittance from the camera toward a_dir (towards the light) as
 	/// PhysSky::SampleTr gives the shaders (Transmittance Mix applied), from the CPU model; 1 while Physical Sky is off or the
 	/// model cannot be had.

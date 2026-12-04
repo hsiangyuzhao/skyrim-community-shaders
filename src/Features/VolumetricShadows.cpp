@@ -11,9 +11,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	VolumetricShadows::Settings,
 	ParticleShadows,
 	ForwardSoftShadows,
-	MergeGodRayMaps,
-	SmoothSunShadowFilter,  // (52g; 52e: StableSunShadowFilter)
-	ShadowMapCutoutsNoMipBias)
+	MergeGodRayMaps)
 
 bool VolumetricShadows::HasShaderDefine(RE::BSShader::Type shaderType)
 {
@@ -292,25 +290,6 @@ void VolumetricShadows::DrawSettings()
 			"same soft blurred shadow map as smoke. Cheaper and softer, but it can let a little\n"
 			"light through where an object touches the thing shadowing it, and small shadows\n"
 			"(thin branches) get washed out.");
-
-	// (52e) The engine's sun shadow map path (everything the ray tracer does not shadow: leaves, bushes, grass with RT off or Trunks only).
-	// Both are runtime bits of SharedData::Batch39Flags read by Utility.hlsl: a flip shows on the next frame, nothing recompiles.
-	ImGui::SeparatorText("Sun Shadow Map");
-
-	ImGui::Checkbox("Smooth Sun Shadow Filter", &settings.SmoothSunShadowFilter);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text(
-			"On (default): the soft edge of the normal sun shadows is a smooth, fixed blur of the shadow map (the same width as before)\n"
-			"instead of 16 samples in a random pattern that changes every frame. No noise for the upscaler (DLSS) to average, so less\n"
-			"shimmer in tree canopies and ground plants, smooth shadow edges, and no blotches on skin (52e's version gave every shadow\n"
-			"texel its own pattern). Off: the previous per-frame random pattern.");
-
-	ImGui::Checkbox("Shadow Map Cut-outs Without Upscaler Mip Bias", &settings.ShadowMapCutoutsNoMipBias);
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text(
-			"On (default): leaves and grass are cut out of the sun / lamp shadow maps from the texture detail the shadow map can hold,\n"
-			"not the sharper detail the upscaler asks for on screen (its negative mip bias), so their shadows alias less as they sway.\n"
-			"Off: the previous behaviour.");
 
 	if (ImGui::TreeNode("Advanced")) {
 		ImGui::Checkbox("Merge Vanilla God-Ray Shadow Maps", &settings.MergeGodRayMaps);

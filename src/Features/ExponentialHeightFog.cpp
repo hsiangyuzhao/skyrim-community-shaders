@@ -6,7 +6,6 @@
 #include "Features/InverseSquareLighting.h"
 #include "Features/LightLimitFix.h"
 #include "Features/LinearLighting.h"
-#include "Features/PhysicalLighting.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
 #include "Features/Skylighting.h"
@@ -894,16 +893,6 @@ void ExponentialHeightFog::Prepass()
             const float invRange = 1.0f / std::max(vanillaFogState.fogFar - fogNear, 1.0f);
             cb.weatherNearColor = { nearColor.red, nearColor.green, nearColor.blue, 1.0f };
             cb.weatherFarColor = { farColor.red, farColor.green, farColor.blue, std::max(vanillaFogState.fogPower, 0.05f) };
-            // (52a) Physical Lighting: the weather's fog colours are light here (fog class; 1 with the master off).
-            {
-                const float fogUnits = globals::features::physicalLighting.Scale(PhysicalLighting::Class::Fog);
-                cb.weatherNearColor.x *= fogUnits;
-                cb.weatherNearColor.y *= fogUnits;
-                cb.weatherNearColor.z *= fogUnits;
-                cb.weatherFarColor.x *= fogUnits;
-                cb.weatherFarColor.y *= fogUnits;
-                cb.weatherFarColor.z *= fogUnits;
-            }
             cb.weatherFogParams = { fogNear * invRange, invRange, std::clamp(vanillaFogState.fogClamp, 0.0f, 1.0f), 0.0f };
             for (auto* value : { &cb.weatherNearColor.x, &cb.weatherNearColor.y, &cb.weatherNearColor.z, &cb.weatherFarColor.x, &cb.weatherFarColor.y,
                      &cb.weatherFarColor.z, &cb.weatherFarColor.w, &cb.weatherFogParams.x, &cb.weatherFogParams.y, &cb.weatherFogParams.z }) {
@@ -1222,7 +1211,6 @@ void ExponentialHeightFog::DrawRayTracedFogSettings()
 
 void ExponentialHeightFog::DrawSettings()
 {
-	ImGui::TextDisabled("Lighting Fixes: Sky > Physical Sky > Scene Lighting");  // (49h stage 1) pointer to the Lighting Fixes rules
     ImGui::Checkbox("Enable Exponential Height Fog", (bool*)&settings.enabled);
     ImGui::SliderFloat("Start Distance", &settings.startDistance, 0.0f, 100000.0f, "%.1f");
     if (auto _tt = Util::HoverTooltipWrapper())
@@ -1242,9 +1230,12 @@ void ExponentialHeightFog::DrawSettings()
     ImGui::SliderFloat("Directional Light Inscattering Exponent", &settings.directionalInscatteringExponent, 1.0f, 128.0f, "%.2f");
     if (auto _tt = Util::HoverTooltipWrapper())
         ImGui::Text("Size of that glow. Higher = tighter glow around the sun/moon.");
+    // (53a) Lighting Fixes S6 "Far Fog Continues the Near Fog" is always on and replaces this path in the shader (EHF.hlsli kFarFog).
+    ImGui::BeginDisabled();
     ImGui::Checkbox("Use Dynamic Cubemaps for Inscattering", (bool*)&settings.useDynamicCubemaps);
+    ImGui::EndDisabled();
     if (auto _tt = Util::HoverTooltipWrapper())
-        ImGui::Text("Colours the fog with the surroundings (needs Dynamic Cubemaps) instead of a flat fog colour.");
+        ImGui::Text("Not used: replaced by the far-fog fix (the far fog continues the near fog's colour), which is always on.");
     ImGui::ColorEdit3("Inscattering Cubemap Tint", (float*)&settings.inscatteringTint);
     if (auto _tt = Util::HoverTooltipWrapper())
         ImGui::Text("Tint colour for the cubemap-coloured fog.");

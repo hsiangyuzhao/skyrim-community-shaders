@@ -6,7 +6,6 @@
 #include <intrin.h>
 
 #include "Globals.h"
-#include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
@@ -295,8 +294,8 @@ namespace UpstreamEngineFixes
 			}
 			sunLightMask.store(mask, std::memory_order_relaxed);
 			float distance = shadowDistance ? *shadowDistance : 0.0f;
-			const auto& physicalSky = globals::features::physicalSky;
-			if (mask && physicalSky.PhysLightingOn(physicalSky.settings.physicalLighting.farShadows) && globals::features::rayTracing.SunTracingActive()) {
+			// (49h S4a, Lighting Fixes "Far Objects Keep Their Shadows"; always on since 53a)
+			if (mask && globals::features::rayTracing.SunTracingActive()) {
 				const auto* tes = RE::TES::GetSingleton();
 				uint32_t grids = (tes && tes->gridCells) ? tes->gridCells->length : 0;
 				if (grids == 0 || grids > 63) {

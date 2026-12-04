@@ -18,7 +18,6 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
-#include "Features/VolumetricShadows.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
@@ -387,13 +386,9 @@ namespace Batch39Engine
 		uint32_t flags = ShaderFlag::TemporalLODDither | ShaderFlag::MipBiasMaterials | ShaderFlag::MipBiasSpecular;
 		if (ReflHandOffActive())
 			flags |= ShaderFlag::WaterDynamicCubemapOnly;
-		// (52e) Volumetric Shadows > Sun Shadow Map: two runtime switches for the engine sun shadow map path (Utility.hlsl), as bits of
-		// this existing SharedData word (no layout change, no recompile on a flip).
-		const auto& vs = globals::features::volumetricShadows.settings;
-		if (vs.SmoothSunShadowFilter)
-			flags |= ShaderFlag::SmoothSunShadowFilter;
-		if (vs.ShadowMapCutoutsNoMipBias)
-			flags |= ShaderFlag::ShadowMapNoMipBias;
+		// (52e/52g) The engine sun shadow map path (Utility.hlsl): smooth tent filter and shadow-map cut-outs without the upscaler's mip
+		// bias. Switches removed in 53a: always on (bits of this existing SharedData word, the shader keeps both paths).
+		flags |= ShaderFlag::SmoothSunShadowFilter | ShaderFlag::ShadowMapNoMipBias;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
 		return flags;

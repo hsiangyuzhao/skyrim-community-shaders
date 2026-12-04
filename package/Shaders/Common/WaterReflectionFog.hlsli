@@ -44,8 +44,8 @@ namespace WaterReflectionFog
 		return p.xyz / a_farDistance;
 	}
 
-	/// The game's fog as ISSAOComposite builds it for a pixel at NDC depth a_depth: colour (lerp of near / far by the amount, the fog class
-	/// factor, IBL's fog colour), amount after Color::FogAlpha, fade.
+	/// The game's fog as ISSAOComposite builds it for a pixel at NDC depth a_depth: colour (lerp of near / far by the amount, IBL's fog
+	/// colour), amount after Color::FogAlpha, fade.
 	void CompositeVanillaFog(float a_depth, out float3 a_color, out float a_amount, out float a_fade)
 	{
 		const float4 fogParam = CompositeFog[0];
@@ -54,7 +54,7 @@ namespace WaterReflectionFog
 		const float4 cameraNearFar = CompositeFog[3];
 		const float fogDistanceFactor = (2 * cameraNearFar.x * cameraNearFar.y) / ((cameraNearFar.y + cameraNearFar.x) - (2 * (1.01 * a_depth - 0.01) - 1) * (cameraNearFar.y - cameraNearFar.x));
 		const float fogFactor = min(fogParam.w, pow(saturate(fogDistanceFactor * fogParam.y - fogParam.x), fogParam.z));
-		a_color = Color::Fog(lerp(nearColor.xyz, farColor.xyz, fogFactor)) * asfloat(SharedData::postProcessingSettings.pad0.x);
+		a_color = Color::Fog(lerp(nearColor.xyz, farColor.xyz, fogFactor));
 #	if defined(IBL)
 		if (SharedData::iblSettings.EnableDiffuseIBL && !SharedData::InInterior)
 			a_color = ImageBasedLighting::GetFogIBLColor(a_color);

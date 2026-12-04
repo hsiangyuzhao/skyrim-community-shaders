@@ -1,5 +1,4 @@
 #include "DynamicCubemaps.h"
-#include "Features/PhysicalLighting.h"
 
 #include <DDSTextureLoader.h>
 #include <DirectXTex.h>
@@ -28,7 +27,6 @@ std::vector<std::pair<std::string_view, std::string_view>> DynamicCubemaps::GetS
 
 void DynamicCubemaps::DrawSettings()
 {
-	ImGui::TextDisabled("Lighting Fixes: Sky > Physical Sky > Scene Lighting");  // (49h stage 1) pointer to the Lighting Fixes rules
 	// (49h) Reflections: the cubemap reflection's brightness (composite).
 	if (ImGui::TreeNodeEx("Reflections", ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::Checkbox("Reflection Brightness Fix", &reflectionBrightnessFix);
@@ -392,8 +390,6 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	updateData.CameraPreviousPosAdjust = cameraPreviousPosAdjust[index];
 	// (batch 39b) Faster convergence while Dynamic Cubemaps alone feeds the water reflections.
 	updateData.CaptureWeight = a_reflections ? Batch39Engine::DynamicCubemapCaptureWeight() : 0.5f;
-	// (52a) Physical Lighting: the capture's history (seconds to minutes old) is rescaled to this frame's S.
-	updateData.HistoryScale = globals::features::physicalLighting.CubemapHistoryScale(static_cast<int>(index));
 
 	auto eyePosition = Util::GetEyePosition(0);
 

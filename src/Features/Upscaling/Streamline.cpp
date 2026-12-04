@@ -9,7 +9,6 @@
 #include "../../Util.h"
 #include "Utils/FrameTrace.h"
 #include "../RenderDoc.h"
-#include "../PhysicalLighting.h"
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
 
@@ -1059,7 +1058,7 @@ void Streamline::SubmitFrameConstants()
 	auto jitter = upscaling.jitter;
 	slConstants.jitterOffset = { -jitter.x, -jitter.y };
 
-	// (52g) "Reset Upscaler and Frame Generation on Camera Cuts": a camera that jumped since the last submitted frame (cut, teleport,
+	// (52g; always on since 53a) Temporal reset on camera cuts: a camera that jumped since the last submitted frame (cut, teleport,
 	// dialogue / kill camera, load) gets the reset in this very frame's constants. Thresholds per real frame: 300 units (about 4.3 m; sprinting
 	// moves 10-20 units per frame at 30-60 fps, a galloping horse about 30, a fast third-person orbit 100-150) or the view direction turned by
 	// more than 50 degrees (a fast mouse flick at the user's 45-55 real fps is 10-30 degrees per frame). The orthographic world map is left
@@ -1070,7 +1069,7 @@ void Streamline::SubmitFrameConstants()
 										  slConstants.cameraFwd.z * slConstants.cameraFwd.z);
 		const float fwd[3] = { slConstants.cameraFwd.x / std::max(fwdLength, 1e-6f), slConstants.cameraFwd.y / std::max(fwdLength, 1e-6f),
 			slConstants.cameraFwd.z / std::max(fwdLength, 1e-6f) };
-		if (upscaling.settings.resetOnCameraCuts && cutCameraValid && !(std::abs(cameraViewToClip._44) > 0.5f)) {
+		if (cutCameraValid && !(std::abs(cameraViewToClip._44) > 0.5f)) {
 			const float dx = pos[0] - cutCameraPos[0], dy = pos[1] - cutCameraPos[1], dz = pos[2] - cutCameraPos[2];
 			const float moved = std::sqrt(dx * dx + dy * dy + dz * dz);
 			const float cosTurn = fwd[0] * cutCameraFwd[0] + fwd[1] * cutCameraFwd[1] + fwd[2] * cutCameraFwd[2];
@@ -1573,8 +1572,7 @@ void Streamline::SetDLSSOptions()
 	dlssOptions.colorBuffersHDR = sl::Boolean::eTrue;
 	dlssOptions.useAutoExposure = sl::Boolean::eTrue;
 
-	// (52a) Physical Lighting: the colour input is pre-exposed by S (exactly 1 with the master off).
-	dlssOptions.preExposure = globals::features::physicalLighting.SceneScale();
+	dlssOptions.preExposure = 1.0f;
 	dlssOptions.sharpness = 0.0f;
 
 	auto& settings = globals::features::upscaling.settings;
@@ -1750,8 +1748,6 @@ void Streamline::SetDLSSRROptions()
 	dlssdOptions.colorBuffersHDR = sl::Boolean::eTrue;
 	dlssdOptions.normalRoughnessMode = sl::DLSSDNormalRoughnessMode::ePacked;
 	dlssdOptions.alphaUpscalingEnabled = sl::Boolean::eFalse;
-	// (52a) Physical Lighting: the colour input is pre-exposed by S (exactly 1 with the master off; sl_dlss_d.h DLSSDOptions::preExposure).
-	dlssdOptions.preExposure = globals::features::physicalLighting.SceneScale();
 
 	dlssdOptions.worldToCameraView = sl::float4x4{
 		sl::float4{ worldToCameraView._11, worldToCameraView._12, worldToCameraView._13, worldToCameraView._14 },

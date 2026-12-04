@@ -179,8 +179,7 @@ PS_OUTPUT main(PS_INPUT input)
 #	if defined(APPLY_FOG)
 	float fogDistanceFactor = (2 * CameraNearFar.x * CameraNearFar.y) / ((CameraNearFar.y + CameraNearFar.x) - (2 * (1.01 * depth - 0.01) - 1) * (CameraNearFar.y - CameraNearFar.x));
 	float fogFactor = min(FogParam.w, pow(saturate(fogDistanceFactor * FogParam.y - FogParam.x), FogParam.z));
-	// (52a) Physical Lighting: x the fog class factor (PostProcessingSettings.pad0.x, unread before 52a; 1.0 off).
-	float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor)) * asfloat(SharedData::postProcessingSettings.pad0.x);
+	float3 fogColor = Color::Fog(lerp(FogNearColor.xyz, FogFarColor.xyz, fogFactor));
 	fogFactor = Color::FogAlpha(fogFactor);
 #		if defined(IBL)
 	if (SharedData::iblSettings.EnableDiffuseIBL && !SharedData::InInterior) {
@@ -237,8 +236,7 @@ PS_OUTPUT main(PS_INPUT input)
 		sparklesInput *= sparklesAttenuation;
 	}
 	sparklesInput *= snowMask;
-	// (52a) Physical Lighting: the sparkles' colour x the snow sparkle class factor (VolumetricLightingSettings.pad0.y; 1.0 off). Alpha unchanged.
-	float4 sparklesColor = float4(SparklesParameters4.yzw * sparklesInput * SharedData::volumetricLightingSettings.pad0.y, sparklesInput);
+	float4 sparklesColor = float4(SparklesParameters4.yzw * sparklesInput, sparklesInput);
 
 	composedColor *= 1 - SparklesParameters2.w;
 	composedColor += sparklesColor;
