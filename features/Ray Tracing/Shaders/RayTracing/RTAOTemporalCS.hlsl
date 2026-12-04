@@ -25,8 +25,11 @@
 //   character or a moving object this frame (TraceAOCS .b, t9), or that was such a pixel last frame (bit 7 of its stored large-scale
 //   length), keeps at most 1 frame of history (n <= 1) and is clamped to mean +- 1 sd of this frame's 3x3 (at least the usual
 //   minimum half width): the dark trail a walking character or a swinging door left behind is gone within a frame or two.
+// (53c) kFlagDetailNearDynamic "Only Near Hits Shorten the Detail History": the detail term's rule above uses its own flag: a hit nearer
+//   than the detail length in the 3x3 this frame (RawDynamicNear) or, last frame, bit 7 of the stored detail length; the broad term keeps
+//   the flag of any range (RawDynamic, bit 7 of the large-scale length). Off: both terms use the broad term's flag, as 47n.
 // (47n) Without Temporal v2 (the 47k history) kFlagDynamicHistory makes a pixel with the flag in its 3x3 take half of this frame and
-//   no clamp slack (t3: the raw trace).
+//   no clamp slack (t3: the raw trace). (53c) The detail variant (RTAO_DETAIL_HISTORY) reads the near flag with kFlagDetailNearDynamic.
 // (47n) Debug view "Temporal v2: History" (Size.w == kViewHistory, u4): red = no usable history (rejected), green = the clamp moved
 //   the history, blue = history length / 32, whitened = the moving-occluder flag of this frame.
 
@@ -70,7 +73,7 @@ groupshared float g_large[kTileCount];
 groupshared float g_detail[kTileCount];
 groupshared float g_z[kTileCount];
 groupshared float3 g_n[kTileCount];
-groupshared uint g_dyn[kTileCount];  // (47n) this frame's moving-occluder flag per tile pixel
+groupshared uint g_dyn[kTileCount];  // (47n) this frame's moving-occluder flag per tile pixel: 1 any range, (53c) 2 near (the detail term's)
 
 float LinearDepth(float a_depth)
 {
@@ -156,7 +159,9 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 			const float d = DepthTexture[q];
 			g_z[slot] = (d > 0.0 && d < 1.0) ? LinearDepth(d) : 0.0;
 			g_n[slot] = float3(GBuffer::DecodeNormal(NormalRoughness[q].xy));
-			g_dyn[slot] = ((Size.z & kFlagDynamicHistory) != 0u && RawDynamic(Raw[q].b)) ? 1u : 0u;
+			const float rawB = Raw[q].b;
+			const bool nearOwn = (Size.z & kFlagDetailNearDynamic) != 0u;  // (53c)
+			g_dyn[slot] = (Size.z & kFlagDynamicHistory) != 0u ? ((RawDynamic(rawB) ? 1u : 0u) | ((nearOwn ? RawDynamicNear(rawB) : RawDynamic(rawB)) ? 2u : 0u)) : 0u;
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -164,6 +169,7 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		return;
 	const int2 p = int2(dtid.xy);
 	const int c = (int(gtid.y) + kTileRadius) * kTile + int(gtid.x) + kTileRadius;
+	const bool detailNear = (Size.z & kFlagDetailNearDynamic) != 0u;  // (53c)
 	const float z = g_z[c];
 	const float3 nView = g_n[c];
 	float3 n = mul((float3x3)ViewInverse, nView);
@@ -195,13 +201,15 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	float halfWidthDetail = max(Clamp.x * sqrt(max(d2 / 25.0 - d1 * d1, 0.0)), Clamp.y);
 	// (47n) The moving-occluder flag of this frame in the 3x3 around the pixel, and the 3x3 statistics for its tight clamp.
 	bool dynNow = false;
+	bool dynNowNear = false;  // (53c) the detail term's (= dynNow without kFlagDetailNearDynamic)
 	float s1 = 0.0, s2 = 0.0, t1 = 0.0, t2 = 0.0;
 	[unroll] for (int fy = -1; fy <= 1; ++fy)
 	{
 		[unroll] for (int fx = -1; fx <= 1; ++fx)
 		{
 			const int slot = c + fy * kTile + fx;
-			dynNow = dynNow || g_dyn[slot] != 0u;
+			dynNow = dynNow || (g_dyn[slot] & 1u) != 0u;
+			dynNowNear = dynNowNear || (g_dyn[slot] & 2u) != 0u;
 			s1 += g_large[slot];
 			s2 += g_large[slot] * g_large[slot];
 			t1 += g_detail[slot];
@@ -214,6 +222,7 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	float histLarge = current, histDetail = currentDetail;
 	float nLarge = 0.0, nDetail = 0.0;
 	bool dynPrev = false;  // (47n) last frame's flag at an agreeing history tap
+	bool dynPrevNear = false;  // (53c) the detail term's: bit 7 of the stored detail length (kFlagDetailNearDynamic)
 	// This point (camera-relative) and its view depth by the matrices (1 / w of the inverse: the same measure as last frame's
 	// clip.w below, so no near / far convention can bias the comparison). Stored for next frame.
 	const float2 uv = (float2(p) + 0.5) / float2(Size.xy);
@@ -250,6 +259,11 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 				const bool tapDyn = len.x >= 127.5;
 				len.x = tapDyn ? len.x - 128.0 : len.x;
 				dynPrev = dynPrev || (tapDyn && w > 0.0);
+				// (53c) Bit 7 of the detail length: that pixel's near flag last frame (written only with kFlagDetailNearDynamic; always
+				// stripped, so a frame after switching it off reads a plain length).
+				const bool tapDynNear = len.y >= 127.5;
+				len.y = tapDynNear ? len.y - 128.0 : len.y;
+				dynPrevNear = dynPrevNear || (tapDynNear && w > 0.0);
 				sumW += w;
 				sumL += w * History[q];
 				sumNL += w * len.x;
@@ -271,24 +285,34 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	}
 
 	// (47n) Tight history near moving things: at most 1 frame of history and mean +- 1 sd of the 3x3 (at least the minimum widths).
+	// (53c) Each term by its own flag: the broad term by a moving occluder at any range, the detail term (kFlagDetailNearDynamic) only by
+	// one nearer than the detail length. Off: dynNowNear = dynNow (g_dyn bit 2 = bit 1) and dynPrevNear is replaced by dynPrev: as 47n.
 	const bool dynamicPixel = (Size.z & kFlagDynamicHistory) != 0u && (dynNow || dynPrev);
+	const bool dynamicDetail = (Size.z & kFlagDynamicHistory) != 0u && (dynNowNear || (detailNear ? dynPrevNear : dynPrev));
 	float lo, hi, dLo, dHi;
 	[branch] if (dynamicPixel)
 	{
 		nLarge = min(nLarge, 1.0);
-		nDetail = min(nDetail, 1.0);
-		const float mean = s1 / 9.0, meanD = t1 / 9.0;
+		const float mean = s1 / 9.0;
 		halfWidth = max(sqrt(max(s2 / 9.0 - mean * mean, 0.0)), Clamp.z);
-		halfWidthDetail = max(sqrt(max(t2 / 9.0 - meanD * meanD, 0.0)), Clamp.y);
 		lo = min(mean - halfWidth, current);
 		hi = max(mean + halfWidth, current);
-		dLo = min(meanD - halfWidthDetail, currentDetail);
-		dHi = max(meanD + halfWidthDetail, currentDetail);
 	}
 	else
 	{
 		lo = min(m1 - halfWidth, current);
 		hi = max(m1 + halfWidth, current);
+	}
+	[branch] if (dynamicDetail)
+	{
+		nDetail = min(nDetail, 1.0);
+		const float meanD = t1 / 9.0;
+		halfWidthDetail = max(sqrt(max(t2 / 9.0 - meanD * meanD, 0.0)), Clamp.y);
+		dLo = min(meanD - halfWidthDetail, currentDetail);
+		dHi = max(meanD + halfWidthDetail, currentDetail);
+	}
+	else
+	{
 		dLo = min(d1 - halfWidthDetail, currentDetail);
 		dHi = max(d1 + halfWidthDetail, currentDetail);
 	}
@@ -314,8 +338,9 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		OutputDetail[p] = lerp(clamp(histDetail, dLo, dHi), useDetail, aDetail);
 		nDetailNew = min(nDetail + 1.0, Temporal.w);
 	}
-	// (47n) Bit 7 of the large-scale length: this pixel's moving-occluder flag (n stays <= Temporal.w = 32).
-	LengthOut[p] = float2(min(nLarge + 1.0, Temporal.w) + (dynNow ? 128.0 : 0.0), nDetailNew) / 255.0;
+	// (47n) Bit 7 of the large-scale length: this pixel's moving-occluder flag (n stays <= Temporal.w = 32). (53c) Bit 7 of the detail
+	// length: its near flag, only with kFlagDetailNearDynamic (off: the 47n lengths exactly).
+	LengthOut[p] = float2(min(nLarge + 1.0, Temporal.w) + (dynNow ? 128.0 : 0.0), nDetailNew + ((detailNear && dynNowNear) ? 128.0 : 0.0)) / 255.0;
 	[branch] if (Size.w == kViewHistory)
 	{
 		const bool clampActive = abs(histLarge - clampedLarge) > 0.002;
@@ -364,7 +389,13 @@ RWTexture2D<unorm float> Output : register(u0);
 			const float s = Current[q];
 			lo = min(lo, s);
 			hi = max(hi, s);
+#	if defined(RTAO_DETAIL_HISTORY)
+			// (53c) kFlagDetailNearDynamic: the detail history only by a moving occluder nearer than the detail length.
+			const float rawB = Raw[q].b;
+			dyn = dyn || ((Size.z & kFlagDynamicHistory) != 0u && ((Size.z & kFlagDetailNearDynamic) ? RawDynamicNear(rawB) : RawDynamic(rawB)));
+#	else
 			dyn = dyn || ((Size.z & kFlagDynamicHistory) != 0u && RawDynamic(Raw[q].b));
+#	endif
 		}
 	}
 	float result = current;

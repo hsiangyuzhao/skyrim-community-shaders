@@ -42,14 +42,30 @@ static const uint kViewHistory = 10u;          // (47n) Temporal v2: history rej
 static const uint kFlagDynamicHistory = 1024u; // (47n) RTAO: Tight History Near Moving Things (RTAOTemporalCS RTAO_TEMPORAL_V2)
 
 // (47n) TraceAOCS .b: the far sample's weight w (0, 0.5, 1) stored as 0.4 w, plus 0.6 where one of the pixel's rays was blocked by a
-// character or a moving object (exact in 8 bits too).
+// character or a moving object (exact in 8 bits too). RTAOResolveCS writes the same layout with a continuous w.
+// (53c) "Only Near Hits Shorten the Detail History" (TraceAOCS kFlagNearDynamic): a pixel flagged only by a hit beyond the detail length
+// is written as (115 + 24 w) / 255 (115, 127, 139 / 255), inside the gap (0.42, 0.58) that no 47n code and no resolve output uses (those
+// are <= 0.4 or >= 0.6). Such a pixel is "dynamic" for the broad term (RawDynamic) but not for the detail term (RawDynamicNear). Every
+// 47n value decodes exactly as before (the gap test is false for it): with the switch off nothing changes.
+bool RawFarOnly(float a_b)
+{
+	return a_b > 0.42 && a_b < 0.58;
+}
 float RawFarWeight(float a_b)
 {
+	[flatten] if (RawFarOnly(a_b))
+		return saturate(round((a_b * 255.0 - 115.0) / 12.0) * 0.5);
 	return saturate((a_b > 0.5 ? a_b - 0.6 : a_b) * 2.5);
 }
+// A moving occluder at any range (the broad term's flag).
 bool RawDynamic(float a_b)
 {
-	return a_b > 0.5;
+	return a_b > 0.5 || RawFarOnly(a_b);
+}
+// (53c) A moving occluder nearer than the detail length (the detail term's flag; = RawDynamic without kFlagNearDynamic).
+bool RawDynamicNear(float a_b)
+{
+	return a_b > 0.5 && !RawFarOnly(a_b);
 }
 
 // (47r) "RTAO: Filter Only Where Traced" (kFlagTileSkip): t10 holds, per 8x8 tile of the render size, the Chebyshev distance in tiles to the
@@ -60,6 +76,9 @@ static const uint kFlagTileSkip = 2048u;
 // (49h) "RTAO: Count Contact Once" (KeepContact mode): the contact AO and the RTAO detail term see the same centimetre-scale creases; the
 // darker of the two is taken instead of their product (large scale x min(detail, contact)).
 static const uint kFlagContactOnce = 4096u;
+// (53c) "Only Near Hits Shorten the Detail History": the detail term's moving-occluder rule reads RawDynamicNear (this frame) and bit 7 of
+// its own stored history length (last frame) instead of the broad term's flag (RTAOTemporalCS). Off: the 47n rule exactly.
+static const uint kFlagDetailNearDynamic = 8192u;
 Texture2D<uint> TileDist : register(t10);
 
 bool TilesFar(int2 a_lo, int2 a_hi, uint a_reach)

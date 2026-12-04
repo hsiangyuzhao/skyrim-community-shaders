@@ -382,6 +382,8 @@ namespace
 	constexpr std::uint32_t kAOTraceBent = 8192u;            // (49a) TraceAOCS: RT Specular Occlusion (the bent normal, u2)
 	constexpr std::uint32_t kAOTraceCaptureHit = 16384u;     // (50p) TraceAOCS: Capture RTAO Frames: u2 holds the long ray's blocker record instead
 	constexpr std::uint32_t kAOTraceNoiseGrid = 32768u;      // (50q) TraceAOCS: Broad Term: Noise on the Traced Pixels' Own Grid (partial broad rates)
+	constexpr std::uint32_t kAOTraceOwnNotDynamic = 65536u;  // (53c) TraceAOCS: Own Body Is Not a Moving Occluder
+	constexpr std::uint32_t kAOTraceNearDynamic = 131072u;   // (53c) TraceAOCS: Only Near Hits Shorten the Detail History (.b far-only code)
 	constexpr std::uint32_t kAOFlagNormalDebug = 128u;       // (47k) RTAOCompositeCS: t5 holds this frame's Smooth Normals debug view
 	// (47l) RTAO: Temporal v2. (TraceAOCS 2048 = the removed Blue-Noise Rays: never set since 47m.)
 	constexpr std::uint32_t kAOFlagTemporalV2 = 256u;        // RTAOCommon.hlsli: Temporal v2 (RTAOTemporalCS RTAO_TEMPORAL_V2, the filters' world sigma)
@@ -389,6 +391,7 @@ namespace
 	constexpr std::uint32_t kAOFlagDynamicHistory = 1024u;   // (47n) RTAOCommon.hlsli: RTAO: Tight History Near Moving Things
 	constexpr std::uint32_t kAOFlagTileSkip = 2048u;          // (47r) RTAOCommon.hlsli: RTAO: Filter Only Where Traced (t10 = the tile distances)
 	constexpr std::uint32_t kAOFlagContactOnce = 4096u;       // (49h) RTAOCommon.hlsli: RTAO: Count Contact Once
+	constexpr std::uint32_t kAOFlagDetailNearDynamic = 8192u; // (53c) RTAOCommon.hlsli: Only Near Hits Shorten the Detail History
 	constexpr float kAOMinHistoryWeight = 0.1f;   // this frame's weight never below 1 / 10 (a = max(1 / (n + 1), 0.1))
 	constexpr float kAOHistoryFixFrames = 4.0f;   // the history fix fades out over the first 4 frames of a pixel's history
 	constexpr float kAOMaxHistoryLength = 32.0f;  // n is stored up to this (only n < 9 changes the weight)
@@ -2123,6 +2126,9 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.SunShadows = read("SunShadows", defaults.SunShadows);
 		settings.AOSpecOcc = read("AOSpecOcc", defaults.AOSpecOcc);  // (49a)
 		settings.AOSpecOccStrength = std::clamp(read("AOSpecOccStrength", defaults.AOSpecOccStrength), 0.0f, 1.0f);
+		settings.AOSteadyDetail = read("AOSteadyDetail", defaults.AOSteadyDetail);  // (53c)
+		settings.AOSteadyOwnBody = read("AOSteadyOwnBody", defaults.AOSteadyOwnBody);
+		settings.AOSteadyNearHits = read("AOSteadyNearHits", defaults.AOSteadyNearHits);
 		settings.ParticlesRTShadows = read("ParticlesRTShadows", defaults.ParticlesRTShadows);  // (49b)
 		// (53b) ParticlesSmoothSheets (50a) fixed on: its key is ignored.
 		// (50b) Point Light Shadows > Denoiser (no key: Penumbra v2), the pages' last choices other than DLSS RR, Blue-Noise Sampling.
@@ -2381,6 +2387,9 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["AOQuality"] = settings.AOQuality;
 	o_json["AOSpecOcc"] = settings.AOSpecOcc;  // (49a)
 	o_json["AOSpecOccStrength"] = settings.AOSpecOccStrength;
+	o_json["AOSteadyDetail"] = settings.AOSteadyDetail;  // (53c)
+	o_json["AOSteadyOwnBody"] = settings.AOSteadyOwnBody;
+	o_json["AOSteadyNearHits"] = settings.AOSteadyNearHits;
 	o_json["ParticlesRTShadows"] = settings.ParticlesRTShadows;  // (49b)
 	o_json["PointDenoiser"] = settings.PointDenoiser;  // (50b)
 	o_json["PointDenoiserNonRR"] = settings.PointDenoiserNonRR;
@@ -8230,6 +8239,11 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		flags |= kAOTraceSelfFix;
 	// (47n) RTAO: Tight History Near Moving Things: the trace marks pixels whose rays hit a character or a moving object (.b).
 	flags |= kAOTraceDynamicFlag;  // (48o) always on
+	// (53c) Steady Detail AO on Characters (both parts off, or the main switch off: 53b exactly).
+	if (settings.AOSteadyDetail && settings.AOSteadyOwnBody)
+		flags |= kAOTraceOwnNotDynamic;
+	if (settings.AOSteadyDetail && settings.AOSteadyNearHits)
+		flags |= kAOTraceNearDynamic;
 	// (49a) RT Specular Occlusion: the trace also writes the bent normal (its shared texture at render size). Off (or failed): the
 	// texture goes, the trace writes nothing there (null UAV) and the composite keeps the scalar specular AO.
 	specOccTracedThisFrame = false;
@@ -9121,6 +9135,10 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	if (v2)
 		cb.Size[2] |= kAOFlagTemporalV2 | (geometryValid ? kAOFlagGeometryValid : 0u);
 	cb.Size[2] |= kAOFlagDynamicHistory;  // (48o) always on;  // (47n) v2: n <= 1 and a 3x3 clamp; the 47k history: half of this frame, no slack
+	// (53c) Only Near Hits Shorten the Detail History: the detail term's own flag (this frame's trace wrote the far-only code with the same
+	// setting, kAOTraceNearDynamic).
+	if (settings.AOSteadyDetail && settings.AOSteadyNearHits)
+		cb.Size[2] |= kAOFlagDetailNearDynamic;
 	// (47r) RTAO: Filter Only Where Traced: the tile passes' shaders and textures (failing them: everywhere, as 47q); never with a debug view.
 	ID3D11ComputeShader *tileMarkCS = nullptr, *tileDistHCS = nullptr, *tileDistVCS = nullptr, *temporalWide = nullptr;
 	bool tileSkip = aoDebugView == AODebugView::Off && !debugOverlay && EnsureAOTiles();
@@ -9266,10 +9284,12 @@ void RayTracing::DrawAmbientOcclusionImpl()
 			{ "AONoiseOnTracedGrid", "(50r) fixed" }, { "AORayLength", settings.AORayLength },
 			{ "AODetailLength", settings.AODetailLength }, { "AOStrength", settings.AOStrength }, { "AODetailStrength", settings.AODetailStrength },
 			{ "AOAlphaBudget", settings.AOAlphaBudget }, { "AOSpecOcc", settings.AOSpecOcc }, { "AOMode", settings.AOMode }, { "AOModeInterior", settings.AOModeInterior },
+			{ "AOSteadyDetail", settings.AOSteadyDetail }, { "AOSteadyOwnBody", settings.AOSteadyOwnBody }, { "AOSteadyNearHits", settings.AOSteadyNearHits },
 			{ "ao_mode_this_frame", aoModeThisFrame }, { "debug_view", static_cast<int>(aoDebugView) } };
 		m["note"] =
 			"Slim format (RTAOCapturePackCS): Pack0 RGBA8 = the raw trace (r far sample 1 open / 0 blocked, g RT weight, b 0.4 x far weight + 0.6 moving "
-			"flag, a near visibility); Pack1 RGBA8 = rg the long ray's blocker distance / ray length in 16 bits (r high byte, 65535 not blocked), b flags "
+			"flag (53c: or 115 / 127 / 139 = far weight 0 / 0.5 / 1 with a moving occluder beyond the detail length only, trace flag 0x20000), a near "
+			"visibility); Pack1 RGBA8 = rg the long ray's blocker distance / ray length in 16 bits (r high byte, 65535 not blocked), b flags "
 			"(1 long ray, 2 character, 4 far sample here, 8 segment fallback, 16 near blocked, 32 dynamic, 64 traced) / 255, a Temporal v2 history "
 			"length; Pack2 RGBA8 = r RTAOResolveCS far sample, g its age / 255 (255 none), b the filtered broad term (filter_path), a the other filter "
 			"path; Pack3 RG8 = r the broad term after the history, g the final AO (occlusion = 1 - visibility, what the lighting reads). A pass that did "
@@ -11636,6 +11656,31 @@ void RayTracing::DrawAOPage()
 					ImGui::Text("  Half Open: half darkened. Open: not darkened (dense foliage may come out too light).");
 				}
 			}
+			// (53c) Steady Detail AO on Characters: the A/B main switch and its two parts (TraceAOCS kFlagOwnNotDynamic / kFlagNearDynamic,
+			// RTAOTemporalCS kFlagDetailNearDynamic). Off: 53b exactly.
+			ImGui::Checkbox("Steady Detail AO on Characters", &settings.AOSteadyDetail);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): the fine AO on people's skin and clothes keeps its history like the walls around them, so it stops");
+				ImGui::Text("  breaking up into small boiling blotches when a character walks or runs.");
+				ImGui::Text("Before, any AO ray that touched a character marked the spot as \"something moving here\" and threw its history");
+				ImGui::Text("  away every frame, even when the ray only touched the character's own body (the other leg, an arm).");
+				ImGui::Text("Off: exactly as 53b. Costs nothing (no extra rays).");
+			}
+			ImGui::BeginDisabled(!settings.AOSteadyDetail);
+			ImGui::Indent();
+			ImGui::Checkbox("Own Body Is Not a Moving Occluder", &settings.AOSteadyOwnBody);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A ray from a character's skin that hits the same character (the other leg, an arm, hair) no longer counts as");
+				ImGui::Text("  \"something moving\": the body moves together with the skin, so its old AO is still right after following the motion.");
+				ImGui::Text("  Other people and moving objects (doors, carts) still count.");
+			}
+			ImGui::Checkbox("Only Near Hits Shorten the Detail History", &settings.AOSteadyNearHits);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The fine AO (the short rays) throws its history away only when the moving thing is within the Detail Ray Length.");
+				ImGui::Text("  A character passing farther away still refreshes the broad AO at once, but no longer roughens the fine AO.");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
 			if (!aoExtrasFault.empty())
 				RtErrorLine("Fine Detail could not start (RTAO is off this session)", aoExtrasFault);
 			ImGui::EndDisabled();
@@ -12192,6 +12237,9 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_quality"] = settings.PointQuality;
 	j["ao_quality"] = settings.AOQuality;
 	j["ao_spec_occ"] = settings.AOSpecOcc ? (specOccFault.empty() ? std::format("on, strength {:.2f}", settings.AOSpecOccStrength) : std::string("failed")) : std::string("off");  // (49a)
+	j["ao_steady_detail"] = settings.AOSteadyDetail ? std::format("on (own body {}, near hits {})", settings.AOSteadyOwnBody ? "on" : "off",
+	                                                      settings.AOSteadyNearHits ? "on" : "off") :
+	                                                  std::string("off");  // (53c)
 	j["buildings_rt"] = settings.Buildings;
 	j["objects_rt"] = settings.Objects;
 	j["trees_rt"] = settings.Trees;

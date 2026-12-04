@@ -49,7 +49,9 @@
 //
 // Output (R8G8B8A8_UNORM, also next frame's history): r the far sample, g the sample's age in frames (/ 255; 0 = traced this frame,
 // 255 = none), b the far weight x 0.4 + 0.6 for this frame's moving-occluder flag (TraceAOCS' encoding: RTAOCommon.hlsli RawFarWeight /
-// RawDynamic), a 1.
+// RawDynamic), a 1. (53c) A traced pixel passes the trace's .b on as it is, so it may also hold the trace's far-only code ((115 + 24 w) /
+// 255, "Only Near Hits Shorten the Detail History"); RawFarWeight / RawDynamic read it (a broad-term flag: this pass, like the broad term,
+// treats a moving occluder at any range as moving). A held pixel writes the 47n layout (a continuous weight, + 0.6 when flagged).
 //
 // Constants (RTAOCB): Detail.z the trace's frame value (TraceAOCS Params.x), Detail.w = broad rate (1 half, 2 one in four) + 4 (history
 // valid) + 8 (write this pass's own geometry: Temporal v2 off); the camera matrices / delta as Temporal v2 reads them.
@@ -161,7 +163,7 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 			const float d = DepthTexture[q];
 			g_z[slot] = (d > 0.0 && d < 1.0) ? LinearDepth(d) : 0.0;
 			g_n[slot] = float3(GBuffer::DecodeNormal(NormalRoughness[q].xy));
-			g_dyn[slot] = RawDynamic(raw.b) ? 1u : 0u;
+			g_dyn[slot] = RawDynamic(raw.b) ? 1u : 0u;  // (53c) any range (the far-only code included)
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();

@@ -289,6 +289,14 @@ public:
 		// (47n) RTAO ghosting: "RTAO: Tight History Near Moving Things" (AODynamicFlag): pixels whose AO rays hit a character or a moving
 		// object (this frame or last) keep at most 1 frame of Temporal v2 history and a tight 3x3 clamp.
 		static constexpr bool AODynamicFlag = true;  // (48o) fixed (no switch, key ignored)
+		// (53c) "Steady Detail AO on Characters" (RT Ambient Occlusion > Advanced; AOSteadyDetail, the A/B main switch; off = 53b exactly) and
+		// its two parts: AOSteadyOwnBody "Own Body Is Not a Moving Occluder" (TraceAOCS kFlagOwnNotDynamic: a character pixel's rays blocked by
+		// its own body do not set the moving-occluder flag) and AOSteadyNearHits "Only Near Hits Shorten the Detail History" (TraceAOCS
+		// kFlagNearDynamic + RTAOCommon kFlagDetailNearDynamic: the detail term's tight history only for a moving occluder nearer than the
+		// detail length; the broad term keeps the flag of any range). Outside the settings macro (read / written in Load / SaveSettings).
+		bool AOSteadyDetail = true;
+		bool AOSteadyOwnBody = true;
+		bool AOSteadyNearHits = true;
 		// (49a) "RT Specular Occlusion" (S1): the RTAO rays also record a bent normal; the deferred composite intersects its visibility cone
 		// with the reflection cone instead of the scalar (Lagarde) specular AO. Off = the 48n composite exactly (its RT_SPECOCC define off).
 		bool AOSpecOcc = true;

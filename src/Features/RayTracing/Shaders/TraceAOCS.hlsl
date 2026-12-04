@@ -46,6 +46,20 @@
 // character (the character rays) or a moving scene instance (InstanceContributionToHitGroupIndex == kMovingKey): the far weight
 // w (0, 0.5 or 1) is stored as 0.4 w, plus 0.6 for such a pixel (exact in 8 bits too; RTAOCommon.hlsli RawFarWeight / RawDynamic).
 //
+// (53c) "Steady Detail AO on Characters" (RT Ambient Occlusion > Advanced; both flags off = 53b exactly, bit for bit in .b):
+//   kFlagOwnNotDynamic "Own Body Is Not a Moving Occluder": at a character pixel (SelfInfo valid) a character ray blocked by that
+//     same character (CharacterVisibilitySelf / CharacterClosestSelf report the owner: the committed hit's key == self.owner, or the
+//     own inner-side hit) does not set the moving-occluder flag: the receiver moves with its own body and the motion vectors carry
+//     both, so there is no trail to cut. Another character's hits and kMovingKey scene instances still set it.
+//   kFlagNearDynamic "Only Near Hits Shorten the Detail History": the flag is kept per range: dynNear = such a hit nearer than the
+//     detail length D (the near segments, the detail rays, the long ray's hits before D), dynFar = one in [D, L]. The broad term keeps
+//     the flag of either range; the detail term (RTAOTemporalCS) only dynNear. A pixel flagged by a far hit only is written as a code of
+//     its own (see .b below). Off: one flag for both ranges (the 47n codes only).
+//   .b, every code exact in 8 bits (w = the far weight 0 / 0.5 / 1, RTAOCommon.hlsli RawFarWeight / RawDynamic / RawDynamicNear):
+//     no flag 0.4 w (0, 51, 102 / 255); a near hit (or kFlagNearDynamic off and any hit) 0.4 w + 0.6 (153, 204, 255 / 255) = 47n;
+//     a far hit only (115 + 24 w) / 255 (115, 127, 139 / 255): inside the gap (0.42, 0.58) that no 47n code and no RTAOResolveCS
+//     output (0.4 x a continuous weight, + 0.6 when flagged) ever uses, so one decoder reads the trace and the resolve output alike.
+//
 // (47h) kFlagSelfFix "RTAO: Character Self-Occlusion Fix": the character ray already starts Extra.x (6 units) along, yet near a
 // character's silhouette the ray-traced (GPU-skinned) mesh is a little off the drawn one, so a ray from a body pixel can start just
 // inside its own traced mesh and leave it through the inside of the surface (a dark band along the sides of the legs, strongest
@@ -107,6 +121,8 @@ static const uint kCapDynamic = 32u;   // a character / moving instance blocked 
 // (50q) "Broad Term: Noise on the Traced Pixels' Own Grid" (set only with kFlagHalfFar or kFlagQuarterFar): the ray-direction noise is
 // taken on the traced lattice's own dense grid instead of the screen pixel (see main). Not set: exactly 50p.
 static const uint kFlagNoiseGrid = 32768u;
+static const uint kFlagOwnNotDynamic = 65536u;  // (53c) Own Body Is Not a Moving Occluder (see the top)
+static const uint kFlagNearDynamic = 131072u;   // (53c) Only Near Hits Shorten the Detail History (see the top)
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = 4.0;          // (47h) CharacterAt: the probe reaches this far to either side of the pixel (units)
 static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
@@ -358,9 +374,12 @@ bool PointInSphere(float3 P, float4 sphere)
 // ray started inside its own traced mesh (the traced copy sits a little off the drawn one) and is leaving it, a false hit. With an
 // entry before the TMin it is the far side of a nearby part of the same body (the other leg, an arm), real contact, as in 47g. The
 // candidates come in no order, so such inner-side hits wait for the end. Alpha-tested instances as in Visibility / ClosestBlocker.
-float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, uint flags, SelfInfo self, out float tHit)
+// (53c) o_own: the blocking hit is on the pixel's own character (the committed hit's key, the own inner-side hit, or, past the alpha
+// budget, the candidate it stopped at).
+float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, uint flags, SelfInfo self, out float tHit, out bool o_own)
 {
 	tHit = tMax;
+	o_own = false;
 	if (!(tStart < tMax))
 		return 1.0;
 	RayDesc ray;
@@ -376,6 +395,7 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 	bool exceeded = false;
+	bool exceededOwn = false;  // (53c)
 #endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -403,6 +423,7 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 		if (budget == 0u) {
 			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
 				exceeded = true;
+				exceededOwn = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
 			} else {
 				q.CommitNonOpaqueTriangleHit();
 			}
@@ -417,23 +438,28 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 	}
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		tHit = q.CommittedRayT();
+		o_own = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
 		return 0.0;
 	}
 	if (enteredSelf && innerT <= tMax) {
 		tHit = innerT;
+		o_own = true;
 		return 0.0;
 	}
 #if defined(RT_ALPHA)
+	o_own = exceeded && exceededOwn;
 	return exceeded ? ((flags & kFlagAlphaOpen) ? 1.0 : 0.5) : 1.0;
 #else
 	return 1.0;
 #endif
 }
 
-bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, SelfInfo self, out bool o_hit, out float o_tHit)
+// (53c) o_own: the nearest blocker is on the pixel's own character (its committed hit's key, or the own inner-side hit).
+bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, SelfInfo self, out bool o_hit, out float o_tHit, out bool o_own)
 {
 	o_hit = false;
 	o_tHit = tMax;
+	o_own = false;
 	if (!(tStart < tMax))
 		return true;
 	RayDesc ray;
@@ -484,13 +510,19 @@ bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, f
 	if (!complete)
 		return false;
 	float best = tMax + 1.0;
-	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+	bool bestOwn = false;
+	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		best = q.CommittedRayT();
-	if (enteredSelf)
+		bestOwn = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
+	}
+	if (enteredSelf) {
+		bestOwn = innerT < best ? true : bestOwn;
 		best = min(best, innerT);
+	}
 	if (best <= tMax) {
 		o_hit = true;
 		o_tHit = best;
+		o_own = bestOwn;
 	}
 	return true;
 }
@@ -498,6 +530,8 @@ bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, f
 
 // One segment [tMin, tMax] of a direction: the scene, then (still open and passing a character's bounds) the characters
 // (their ray starts at least Extra.x along). The darker of the two; tHit = where it was blocked. Counts its rays.
+// (53c) dyn: the caller passes the flag of the segment's range (dynNear for [0, D]; for [D, L] a local that goes to dynFar, or to the
+// one 47n flag without kFlagNearDynamic); with kFlagOwnNotDynamic a block by the pixel's own character does not set it.
 float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint, uint flags, bool characters, SelfInfo self, inout uint rays, out float tHit,
 	inout bool dyn)
 {
@@ -507,14 +541,15 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	{
 		float tCharacter;
 		bool unused = false;
-		const float vc = self.valid ? CharacterVisibilitySelf(origin, dir, max(tMin, C.Extra.x), tMax, footprint, flags, self, tCharacter) :
+		bool own = false;  // (53c)
+		const float vc = self.valid ? CharacterVisibilitySelf(origin, dir, max(tMin, C.Extra.x), tMax, footprint, flags, self, tCharacter, own) :
 		                              Visibility(origin, dir, max(tMin, C.Extra.x), tMax, kCharacterMasks, footprint, flags, tCharacter, unused);
 		rays += 1u;
 		if (vc < v) {
 			v = vc;
 			tHit = tCharacter;
 		}
-		dyn = dyn || vc < 1.0;  // (47n) a character blocked it
+		dyn = dyn || (vc < 1.0 && !(own && (flags & kFlagOwnNotDynamic) != 0u));  // (47n) a character blocked it; (53c) not the own one
 
 	}
 	return v;
@@ -688,7 +723,9 @@ uint2 SwizzledGroup(uint2 a_group)
 			float near0 = 1.0;
 			float far = 1.0;
 			bool traced = false;
-			bool dyn = false;  // (47n) a ray of this pixel was blocked by a character or a moving object
+			// (47n) a ray of this pixel was blocked by a character or a moving object; (53c) kept per range: nearer than D / in [D, L]
+			bool dynNear = false;
+			bool dynFar = false;
 			// (46y, Single Long Ray: always, 47n) One closest-hit ray over [0, L]: blocked before D = near blocked (no far sample),
 			// between D and L = near open and far blocked, nothing = both open: the two segments' result with one ray. The character ray
 			// likewise, over [Extra.x, D] when the scene already blocks the far part, else over [Extra.x, L].
@@ -701,10 +738,11 @@ uint2 SwizzledGroup(uint2 a_group)
 				rays += 1u;
 				const bool nearBlockedByScene = sceneHit && tScene < shortLength;
 				const float charEnd = sceneHit ? shortLength : rayLength;
+				bool charOwn = false;  // (53c)
 				[branch] if (complete && !nearBlockedByScene && characters && (SphereOnSegment(origin0, dir, charEnd, C.Spheres[0]) || SphereOnSegment(origin0, dir, charEnd, C.Spheres[1])))
 				{
 					bool unused = false;
-					complete = self.valid ? CharacterClosestSelf(origin0, dir, max(0.0, C.Extra.x), charEnd, footprint, self, charHit, tChar) :
+					complete = self.valid ? CharacterClosestSelf(origin0, dir, max(0.0, C.Extra.x), charEnd, footprint, self, charHit, tChar, charOwn) :
 					                        ClosestBlocker(origin0, dir, max(0.0, C.Extra.x), charEnd, kCharacterMasks, footprint, charHit, tChar, unused);
 					rays += 1u;
 				}
@@ -713,7 +751,16 @@ uint2 SwizzledGroup(uint2 a_group)
 					const bool nearBlocked = nearBlockedByScene || (charHit && tChar < shortLength);
 					near0 = nearBlocked ? 0.0 : 1.0;
 					far = (!nearBlocked && (sceneHit || charHit)) ? 0.0 : 1.0;
-					dyn = sceneDyn || charHit;
+					// (47n) sceneDyn || charHit; (53c) the own character's hit not counted (kFlagOwnNotDynamic) and, with kFlagNearDynamic,
+					// each by its own hit distance (off: one flag, kept in dynNear).
+					const bool charDyn = charHit && !(charOwn && (flags & kFlagOwnNotDynamic) != 0u);
+					[flatten] if (flags & kFlagNearDynamic)
+					{
+						dynNear = (sceneDyn && tScene < shortLength) || (charDyn && tChar < shortLength);
+						dynFar = (sceneDyn && !(tScene < shortLength)) || (charDyn && !(tChar < shortLength));
+					}
+					else
+						dynNear = sceneDyn || charDyn;
 					traced = true;
 					// (50p) kFlagCaptureHit: the nearer of the scene / character blockers.
 					const bool charNearer = charHit && (!sceneHit || tChar < tScene);
@@ -724,12 +771,16 @@ uint2 SwizzledGroup(uint2 a_group)
 			[branch] if (!traced)
 			{
 				float tNear;
-				near0 = Segment(origin0, dir, 0.0, shortLength, footprint, flags, characters, self, rays, tNear, dyn);
+				near0 = Segment(origin0, dir, 0.0, shortLength, footprint, flags, characters, self, rays, tNear, dynNear);
 				far = 1.0;
 				float tFar = rayLength;
 				[branch] if (near0 > 0.0 && shortLength < rayLength && farHere)
 				{
-					far = Segment(origin0, dir, shortLength, rayLength, footprint, flags, characters, self, rays, tFar, dyn);
+					// (53c) The far segment's flag goes to dynFar with kFlagNearDynamic, else to the one flag (dynNear) as 47n.
+					bool segDyn = false;
+					far = Segment(origin0, dir, shortLength, rayLength, footprint, flags, characters, self, rays, tFar, segDyn);
+					dynFar = dynFar || (segDyn && (flags & kFlagNearDynamic) != 0u);
+					dynNear = dynNear || (segDyn && (flags & kFlagNearDynamic) == 0u);
 				}
 				capT = near0 < 1.0 ? tNear : (far < 1.0 ? tFar : rayLength);  // (50p) kFlagCaptureHit
 				capBits = kCapSegments;
@@ -745,15 +796,20 @@ uint2 SwizzledGroup(uint2 a_group)
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
 				const float3 originExtra = self.valid ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;
 				float tExtra;
-				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dyn);
+				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;
 				bentSum += dirExtra * openExtra;
 			}
 			bentResult = float4(saturate(bentSum / float(extra + 1u) * 0.5 + 0.5), 1.0);
-			// .b: the far weight x 0.4, + 0.6 for a pixel with a moving occluder (kFlagDynamic; see the top).
+			// .b: the far weight x 0.4, + 0.6 for a pixel with a moving occluder (kFlagDynamic; see the top). (53c) kFlagNearDynamic: a pixel
+			// flagged only by a hit beyond D gets the far-only code (115 + 24 w) / 255 instead (see the top); off, or a near hit: as 47n.
+			const bool dyn = dynNear || dynFar;
 			const bool dynamicHere = dyn && (flags & kFlagDynamic) != 0u;
+			const bool farOnly = dynamicHere && !dynNear && (flags & kFlagNearDynamic) != 0u;
 			capBits |= dyn ? kCapDynamic : 0u;  // (50p) kFlagCaptureHit
-			result = float4(far, weight, (farHere ? near0 : 0.0) * 0.4 + (dynamicHere ? 0.6 : 0.0), nearSum / float(extra + 1u));			// (47h) RGBA8 output: the weight's distance fade gets a +-0.5 LSB triangular dither (two uniform numbers), only inside
+			const float farWeight = farHere ? near0 : 0.0;
+			const float code = farOnly ? (115.0 + 24.0 * farWeight) / 255.0 : farWeight * 0.4 + (dynamicHere ? 0.6 : 0.0);
+			result = float4(far, weight, code, nearSum / float(extra + 1u));			// (47h) RGBA8 output: the weight's distance fade gets a +-0.5 LSB triangular dither (two uniform numbers), only inside
 			// the fade (exactly 0 and 1 stay exact).
 			[branch] if ((flags & kFlagDither8) && result.g > 0.0 && result.g < 1.0)
 			{

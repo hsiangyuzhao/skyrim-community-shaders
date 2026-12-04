@@ -4,6 +4,8 @@
 //
 //   Pack0 (RGBA8): the raw trace (TraceAOCS u0): r far sample, g RT weight, b far weight x 0.4 + 0.6 moving flag, a near visibility.
 //                  The far sample is 0 / 1 (0.5 past the alpha budget), the near visibility k / (1 .. 4): exact in 8 bits.
+//                  (53c) b may also be the far-only code (115 + 24 w) / 255 = 115 / 127 / 139 (a moving occluder beyond the detail length
+//                  only, "Only Near Hits Shorten the Detail History"): decode with RTAOCommon.hlsli RawFarWeight / RawDynamic / RawDynamicNear.
 //   Pack1 (RGBA8): the long ray's blocker (the capture-only record, TraceAOCS kFlagCaptureHit): rg its distance / ray length in 16 bits
 //                  (r high byte, 65535 = not blocked), b its flags (1 long ray, 2 character, 4 far sample here, 8 segment fallback,
 //                  16 near blocked, 32 dynamic) + 64 where the pixel was traced; a Temporal v2's history length (RTAOTemporalCS .r).
