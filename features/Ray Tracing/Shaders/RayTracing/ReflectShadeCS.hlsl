@@ -449,24 +449,27 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 // each side within half of 16 u + 3 % (no silhouette there: a neighbour's ray reused from a pixel up to 2 px away lands on the same surface).
 bool ClearlyOnScreen(float3 hitPos)
 {
+	bool ok = false;
 	const float4 clip = mul(FrameBuffer::CameraViewProj[0], float4(hitPos, 1.0));
-	[branch] if (clip.w <= 1e-4)
-		return false;
-	const float3 ndc = clip.xyz / clip.w;
-	const float2 uvHit = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-	[branch] if (any(uvHit < 0.06) || any(uvHit > 0.94) || ndc.z <= 0.0 || ndc.z >= 1.0)
-		return false;
-	const int2 q = int2(min(uint2(uvHit * float2(Size.xy)), Size.xy - 1u));
-	const float d = length(hitPos);
-	const float tight = 0.5 * (4.0 + 0.005 * d);
-	const float wide = 0.5 * (16.0 + 0.03 * d);
-	const int2 maxQ = int2(Size.xy) - 1;
-	bool ok = abs(length(PositionAt(uint2(q), SceneDepth[q])) - d) < tight;
-	const int2 offsets[4] = { int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3) };
-	[unroll] for (uint k = 0u; k < 4u; ++k)
+	[branch] if (clip.w > 1e-4)
 	{
-		const uint2 qk = uint2(clamp(q + offsets[k], int2(0, 0), maxQ));
-		ok = ok && abs(length(PositionAt(qk, SceneDepth[qk])) - d) < wide;
+		const float3 ndc = clip.xyz / clip.w;
+		const float2 uvHit = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+		[branch] if (all(uvHit >= 0.06) && all(uvHit <= 0.94) && ndc.z > 0.0 && ndc.z < 1.0)
+		{
+			const int2 q = int2(min(uint2(uvHit * float2(Size.xy)), Size.xy - 1u));
+			const float d = length(hitPos);
+			const float tight = 0.5 * (4.0 + 0.005 * d);
+			const float wide = 0.5 * (16.0 + 0.03 * d);
+			const int2 maxQ = int2(Size.xy) - 1;
+			ok = abs(length(PositionAt(uint2(q), SceneDepth[q])) - d) < tight;
+			const int2 offsets[4] = { int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3) };
+			[unroll] for (uint k = 0u; k < 4u; ++k)
+			{
+				const uint2 qk = uint2(clamp(q + offsets[k], int2(0, 0), maxQ));
+				ok = ok && abs(length(PositionAt(qk, SceneDepth[qk])) - d) < wide;
+			}
+		}
 	}
 	return ok;
 }
