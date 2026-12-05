@@ -50,8 +50,10 @@
 
 cbuffer ReflectShadeCB : register(b0)
 {
-	uint4 Size;     // render width, height, frame counter (as MaterialCopy readyFrame), flags (kFlag*)
-	float4 Params;  // x fade-in frames, y global fade (0..1), z light count, w (53f) the camera's world z (water heights are absolute)
+	uint4 Size;         // render width, height, frame counter (as MaterialCopy readyFrame), flags (kFlag*)
+	float4 Params;      // x fade-in frames, y global fade (0..1), z light count, w (53f) the camera's world z (water heights are absolute)
+	float4 LampBound;   // (53k) kFlagLampNear: a sphere (camera-relative centre, radius) holding every listed light's radius sphere
+	float4 LampParams;  // (53k) x kFlagLampNear: a lamp adding less than this share of the hit's other light (shadowed sun + ambient) is left out
 };
 
 static const uint kFlagSkylighting = 1u, kFlagLights = 2u, kFlagDebug = 4u, kFlagStats = 8u, kFlagSunVisibility = 16u;
@@ -61,6 +63,19 @@ static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10
 static const uint kFlagBrightFix = 0x1000u;   // (53h) "Brightness Fix" (bits 8-11 are the water stride)
 static const uint kFlagLampShadow = 0x2000u;  // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (ReflectOut bits 11 / 12)
 static const uint kFlagIsl = 0x4000u;         // (53h) Inverse Square Lighting is loaded (Lighting.hlsl compiled with ISL)
+// (53k) "Lamps in Reflections: Nearest 16 Only": t13 is the CPU's copy of at most the 16 lights nearest the camera (Light Limit Fix's entries
+//   in LLF's order: with <= 16 lights the same list as 53j); a hit outside LampBound (every listed light's radius) has no lamp light at all (the
+//   loop's own answer), and a lamp under LampParams.x of the hit's shadowed sun + ambient is left out (invisible next to it).
+static const uint kFlagLampNear = 0x8000u;
+// (53k) "Shading: Skip Hits Seen on Screen": a hit that every consumer takes from the screen (well inside the screen, the scene there at the
+//   hit's own distance within half of the strictest consumer's full-weight window, no silhouette within 3 px) is not shaded (output 0). With
+//   the brightness statistics on, one pixel of each 2x2 (rotating) is still shaded for them. kFlagSkipWater: water records too (only with the
+//   water's Strict On-screen Test, whose direction is the trace's own).
+static const uint kFlagSkipOnScreen = 0x10000u, kFlagSkipWater = 0x20000u;
+// (53k) "Reflections One Frame Late": kFlagWaterOnly = the dispatch at the water SSR draw shades only this frame's water records (the land's
+//   reprojected record was shaded before the march).
+static const uint kFlagWaterOnly = 0x40000u;
+static const uint kRoughRecord = 0x2000u;  // (53k) ReflectOut bit 13: TraceReflectCS "Lamps Only on Smooth Surfaces" (a rough land pixel's hit)
 static const uint kLampTested = 0x800u, kLampLit = 0x1000u;  // (53h) ReflectOut bits 11 / 12
 static const uint kEmitOn = 1u, kEmitGlowMap = 2u, kEmitGlowPending = 4u;  // (48h) Materials[].Glow.z (Backend kEmit*)
 
@@ -338,7 +353,18 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 	}
 	light += ambient;
 
-	[branch] if (Size.w & kFlagLights)
+	// (53k) Nearest 16 Only: outside every listed light's radius no lamp adds anything (skip the loop, same result); the floor is relative to
+	// this hit's own shadowed sun + ambient.
+	// (53k) Lamps Only on Smooth Surfaces: the trace marked a rough land pixel's record (bit 13, only with that switch): sun + ambient only.
+	bool lampsHere = (Size.w & kFlagLights) != 0u && !(w0 & kRoughRecord);
+	float lampFloor = 0.0;
+	[branch] if (lampsHere && (Size.w & kFlagLampNear))
+	{
+		const float3 toBound = hitPos - LampBound.xyz;
+		lampsHere = dot(toBound, toBound) < LampBound.w * LampBound.w;
+		lampFloor = LampParams.x * Color::RGBToLuminance(max(light, 0.0));
+	}
+	[branch] if (lampsHere)
 	{
 		const uint count = (uint)Params.z;
 		// (53h) Shadows for Off-screen Hits: the strongest lamp (TraceReflectCS's LampScore over the same list) and what it added.
@@ -365,11 +391,21 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 				{
 					bestScore = score;
 					bestLight = (nl <= 0.0 || attenuation <= 0.0) ? 0.0 : Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl * directMult;
+					// (53k) Left out below the floor (not added below): nothing of it to take away either.
+					if (lampFloor > 0.0 && Color::RGBToLuminance(bestLight) < lampFloor)
+						bestLight = 0.0;
 				}
 			}
 			if (nl <= 0.0 || attenuation <= 0.0)
 				continue;
-			light += Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl * directMult;
+			const float3 lampLight = Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl * directMult;
+			[branch] if (lampFloor > 0.0)
+			{
+				// (53k) Invisible next to the hit's other light: left out (the strongest-lamp choice above already saw it).
+				if (Color::RGBToLuminance(lampLight) < lampFloor)
+					continue;
+			}
+			light += lampLight;
 		}
 		if (lampShadow)
 			light = max(light - bestLight, 0.0);  // (53h) the strongest lamp is hidden from the hit
@@ -380,6 +416,35 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 	else
 		color = diffuse * light + max(m.Emissive.rgb, 0.0);  // 48g
 	return Color::IrradianceToLinear(max(0.0, color));
+}
+
+// (53k) Skip Hits Seen on Screen: true only where every consumer gives the screen colour full weight (and so never reads this pixel's shade).
+// Land march (SSRT_RTFill): |view-z difference| < 16 u + 3 % with a 2 % border band; water (WaterRT::Fetch, strict): scene in front by less than
+// 4 u + 0.5 % and behind by less than 16 u + 3 %, 5 % border band. Here: inside 6 % .. 94 % of the screen, the scene at the projected pixel
+// within half of 4 u + 0.25 % of the hit's distance along the view ray (|distance difference| >= |view-z difference|), and the scene 3 px to
+// each side within half of 16 u + 3 % (no silhouette there: a neighbour's ray reused from a pixel up to 2 px away lands on the same surface).
+bool ClearlyOnScreen(float3 hitPos)
+{
+	const float4 clip = mul(FrameBuffer::CameraViewProj[0], float4(hitPos, 1.0));
+	[branch] if (clip.w <= 1e-4)
+		return false;
+	const float3 ndc = clip.xyz / clip.w;
+	const float2 uvHit = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+	[branch] if (any(uvHit < 0.06) || any(uvHit > 0.94) || ndc.z <= 0.0 || ndc.z >= 1.0)
+		return false;
+	const int2 q = int2(min(uint2(uvHit * float2(Size.xy)), Size.xy - 1u));
+	const float d = length(hitPos);
+	const float tight = 0.5 * (4.0 + 0.005 * d);
+	const float wide = 0.5 * (16.0 + 0.03 * d);
+	const int2 maxQ = int2(Size.xy) - 1;
+	bool ok = abs(length(PositionAt(uint2(q), SceneDepth[q])) - d) < tight;
+	const int2 offsets[4] = { int2(3, 0), int2(-3, 0), int2(0, 3), int2(0, -3) };
+	[unroll] for (uint k = 0u; k < 4u; ++k)
+	{
+		const uint2 qk = uint2(clamp(q + offsets[k], int2(0, 0), maxQ));
+		ok = ok && abs(length(PositionAt(qk, SceneDepth[qk])) - d) < wide;
+	}
+	return ok;
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
@@ -393,7 +458,9 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 	{
 		const uint w0 = ReflectOut[p];
 		const uint type = w0 & 7u;
-		[branch] if ((w0 & 0x80u) && type != 0u && type != 6u)
+		// (53k) One Frame Late: the dispatch at the water SSR draw shades only this frame's water records.
+		const bool shadeThis = !(Size.w & kFlagWaterOnly) || (w0 & kWaterRecord);
+		[branch] if ((w0 & 0x80u) && type != 0u && type != 6u && shadeThis)
 		{
 			const float distance = f16tof32(w0 >> 16);
 			const float3 R = OctDecode16(ReflectDir[p]);
@@ -408,7 +475,14 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 			const uint material = s1 & 0xFFFFu;
 			float use = 0.0;
 			float3 color = 0.0;
-			[branch] if (material < kMatMarkers)
+			// (53k) Skip Hits Seen on Screen (never with the debug view; the statistics keep one pixel of each 2x2, rotating).
+			bool skip = false;
+			[branch] if ((Size.w & kFlagSkipOnScreen) && !(Size.w & kFlagDebug) && (!(w0 & kWaterRecord) || (Size.w & kFlagSkipWater)))
+			{
+				const bool statsPixel = (Size.w & kFlagStats) && (p.x & 1u) == (Size.z & 1u) && (p.y & 1u) == ((Size.z >> 1) & 1u);
+				skip = !statsPixel && ClearlyOnScreen(hitPos);
+			}
+			[branch] if (material < kMatMarkers && !skip)
 			{
 				const MaterialGpu m = Materials[material];
 				float3 albedo;
@@ -433,8 +507,8 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 				}
 			}
 			shade = float4(color, use);
-			withMaterial = use > 0.5 ? 1u : 0u;
-			without = use > 0.5 ? 0u : 1u;
+			withMaterial = (use > 0.5 && !skip) ? 1u : 0u;
+			without = (use > 0.5 || skip) ? 0u : 1u;
 			// On screen as well (projected, the depth there is the hit's): the brightness comparison and the debug view.
 			[branch] if ((Size.w & (kFlagDebug | kFlagStats)) && use > 0.0)
 			{

@@ -131,6 +131,11 @@ namespace RayTracingRT
 		// (46m) Merge Character Parts: an opaque shape traced only inside its character's merged BLAS (SkinDraw::group);
 		// it gets no BLAS of its own.
 		bool grouped = false;
+		// (53k) Keep Materials When Characters Refresh: a content-only re-capture of this live shape takes over its attribute range (same
+		// triangle count; attributes left empty: nothing uploaded). Character Refresh: Update in Place: the rest vertices stay on the CPU after
+		// the upload (UpdateSkinRest re-uploads them with new positions).
+		std::uint32_t inheritAttr = UINT32_MAX;  // a SkinHandle (declared below)
+		bool keepRest = false;
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(vertices.size()); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -154,6 +159,9 @@ namespace RayTracingRT
 		// x / y / z, npc and owner; the group's opaque shapes are one BLAS (one geometry each), one TLAS instance.
 		std::uint32_t group = 0;
 		std::uint16_t material = kNoMaterial;  // (48g) Capture Materials: the shape's material (its diffuse texture; per NPC for faces)
+		// (53k) Character Refresh: a retiring shape's replacement: the merged BLAS leaves this draw out once that shape is uploaded (one merged
+		// build for the change, not one now and one when this shape is released). kInvalidSkin = none.
+		SkinHandle supersededBy = UINT32_MAX;
 	};
 
 	struct SkinStats
@@ -183,6 +191,13 @@ namespace RayTracingRT
 		std::uint64_t boneBytes = 0;          // per-context bone matrix uploads
 		std::uint64_t overBudget = 0;         // shapes refused: VRAM budget
 		std::uint64_t refused = 0;            // shapes refused: too big / bad data
+		// (53k) Merged builds last frame because a member list changed (not the periodic rebuilds); retiring draws left out of a merged BLAS
+		// because their replacement was uploaded; rest-position re-uploads (Update in Place) last frame / total; attribute ranges taken over.
+		std::uint32_t groupChangeBuildsLastFrame = 0;
+		std::uint32_t supersededLastFrame = 0;
+		std::uint32_t restUploadsLastFrame = 0;
+		std::uint64_t restUploadsTotal = 0;
+		std::uint64_t attrInheritedTotal = 0;
 	};
 
 	// (47l) Foliage sway: a tree-animated mesh posed every frame on our queue (WindFoliageCS: the game's wind formula from the
@@ -967,6 +982,16 @@ namespace RayTracingRT
 		[[nodiscard]] bool IsSkinShapeReady(SkinHandle a_shape) const;
 		/// The record of an alpha-tested skinned shape (texture, threshold), as CreateAlphaInfo.
 		std::uint32_t CreateSkinAlphaInfo(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material);
+		/// (53k) Character Refresh: Update in Place. New rest positions (3 floats per vertex, the mesh's own space as captured) for a live shape made
+		/// with SkinGeometry::keepRest: not uploaded yet -> into its pending geometry; else re-uploaded into its rest range by the next RecordSkinning
+		/// (before the skinning). Same handle, serial, BLAS / merged member list. False: not possible (other vertex count, no CPU copy).
+		bool UpdateSkinRest(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount);
+		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no still-pose / off-frame reuse).
+		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
+		/// (53k) Whether a live shape could take UpdateSkinRest (made with keepRest).
+		[[nodiscard]] bool SkinRestKept(SkinHandle a_shape) const;
+		/// (53k) Keep Materials When Characters Refresh: one more user of a live material (the replacement shape); false when it is not live.
+		bool RetainMaterial(std::uint16_t a_material);
 		[[nodiscard]] bool SkinIdle() const { return skinLive_ == 0; }
 		/// Scratch and bone uploads (only when SkinIdle()).
 		void ReleaseSkinResources();
@@ -1563,6 +1588,16 @@ namespace RayTracingRT
 		std::int64_t materialsEnabledQpc_ = 0;
 		static constexpr std::uint64_t kAttrGrowStep = 32ull << 20;
 		static constexpr std::uint64_t kAttrMaxBytes = 128ull << 20;
+		// (53k) "Attribute Buffer: Cap at 96 MB": no growth past 96 MB (a range that does not fit: that BLAS has no attributes, its hits take the
+		// cubemap colour as with materials unavailable). An already larger buffer is kept until the materials are switched off.
+		static constexpr std::uint64_t kAttrCappedBytes = 96ull << 20;
+		bool attrCap_ = false;
+		[[nodiscard]] std::uint64_t AttrMaxBytes() const { return attrCap_ ? kAttrCappedBytes : kAttrMaxBytes; }
+
+	public:
+		void SetAttrCap(bool a_on) { attrCap_ = a_on; }
+
+	private:
 		static constexpr double kAttrEnableWindowMs = 15000.0;  // growth allowed this long after the switch-on (its re-capture)
 		bool AttrGrowthAllowed() const;
 		bool GrowAttributes(const char* a_why);
@@ -1739,6 +1774,14 @@ namespace RayTracingRT
 			bool grouped = false;
 			bool skinned = false;
 			std::uint64_t serial = 0;
+			// (53k) attrOwned: its attribute range is its own (false: a replacement took it over; not freed with this shape). restCpu: the rest
+			// vertices kept after the upload (keepRest); restVersion counts UpdateSkinRest calls, restApplied the version uploaded, restSkinned the
+			// version its last skinning read; restQueued: in skinRestQueue_.
+			bool attrOwned = true;
+			std::vector<SkinVertex> restCpu;
+			bool keepRest = false;
+			std::uint32_t restVersion = 0, restApplied = 0, restSkinned = 0;
+			bool restQueued = false;
 			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes; }
 		};
 
@@ -1786,6 +1829,10 @@ namespace RayTracingRT
 		/// (46m) Every merged BLAS (characters released, switched off).
 		void ReleaseSkinGroups();
 		void UploadSkinShapes(ID3D12GraphicsCommandList4* a_list, float a_cpuMs);
+		/// (53k) Update in Place: the queued rest re-uploads (before the skinning that reads them).
+		void UploadSkinRest(ID3D12GraphicsCommandList4* a_list);
+		std::vector<SkinHandle> skinRestQueue_;
+		static constexpr std::uint64_t kSkinRestBytesPerFrame = 8ull << 20;
 		/// Skins this frame's draws, builds / refits their BLASes; o_ready[i] = draw i can be traced.
 		void RecordSkinning(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input,
 			std::vector<std::uint8_t>& o_ready);

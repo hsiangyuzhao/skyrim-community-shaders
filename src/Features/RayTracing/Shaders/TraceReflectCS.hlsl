@@ -100,6 +100,16 @@ static const uint kFlagWaterFill = 32u;   // (53j) "Water: Fill Newly Uncovered 
 static const uint kFlagLeavesSolid = 64u; // (53f) "Leaves See-through" off: every cut-out counts as solid
 static const uint kFlagNoPlayer = 128u;   // (53f) first person, "Show Yourself" off: the player is not in any reflection
 static const uint kFlagLampRay = 4096u;   // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (RT_MATERIAL; t9 bound)
+static const uint kFlagLampNear = 8192u;  // (53k) "Lamps in Reflections: Nearest 16 Only": at most 16 lamps + the reach bound entry after them
+// (53k) "RT Reflection Max Distance" / "Water: RT Max Distance": Bias.w = asfloat(land limit | water limit << 16) in units; a ray that finds
+// nothing within its limit is kHitRangeEnd (no RT answer: the cubemap / screen answers), never a sky miss.
+static const uint kFlagRangeLimit = 16384u;
+// (53k) "Rough Rays: Leaves Solid" from roughness 0.25: land rays of rougher pixels take cut-outs as opaque (mirrors and water keep the test).
+static const uint kFlagRoughSolid25 = 32768u;
+// (53k) "Lamps Only on Smooth Surfaces": no lamp shadow ray for land pixels with roughness >= 0.3; their record gets kRoughRecord (bit 13),
+// so ReflectShadeCS lights those hits with sun + ambient only.
+static const uint kFlagLampsSmooth = 65536u;
+static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
 static const uint kSceneMask = 0x01u;
@@ -300,12 +310,23 @@ bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
 
 // (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
 // N.L) and whether it is worth a ray: its share of (all lamps + the sun at the hit + the ambient) reaches the gate. o_toLamp = from the hit.
-bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, out float3 o_toLamp, out float o_dist)
+// (53k) kFlagLampNear: the CPU sent at most the 16 lamps nearest the camera (by distance - radius) and, after them, one entry with a sphere
+// holding every lamp's reach: the distance past which that lamp's score stays below gate x ambient. A hit outside it can not pass the gate
+// (best >= gate x (sum + sun + ambient) >= gate x ambient is impossible there, whatever its shadowed sun term is), so it skips the loop with
+// exactly the answer the loop would give. Inside, the loop and the gate are 53j's (the 0.25 share of the hit's own light is the floor).
+bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out float3 o_toLamp, out float o_dist)
 {
 	o_toLamp = 0.0;
 	o_dist = 0.0;
 	const uint4 header = Lamps[0];
 	const uint count = header.x;
+	[branch] if (traceFlags & kFlagLampNear)
+	{
+		const float4 reach = asfloat(Lamps[1u + 3u * count]);
+		const float3 toCenter = hitPos - reach.xyz;
+		if (dot(toCenter, toCenter) >= reach.w * reach.w)
+			return false;
+	}
 	float best = 0.0, sum = 0.0;
 	[loop] for (uint i = 0u; i < count; ++i)
 	{
@@ -586,10 +607,20 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					budget = uint(round(16.0 * (1.0 - smoothstep(0.35, 0.5, roughness))));
 					tMax *= lerp(1.0, 0.3, smoothstep(0.4, 0.9, roughness));
 				}
+				// (53k) Leaves solid from roughness 0.25 (smoothly over 0.2 - 0.25).
+				[branch] if (flags & kFlagRoughSolid25)
+					budget = min(budget, uint(round(16.0 * (1.0 - smoothstep(0.2, 0.25, roughness)))));
 			}
 			if (flags & kFlagLeavesSolid)
 				budget = 0u;  // (53f) "Leaves See-through" off
-			const bool shortened = tMax < C.Params.z * 0.999;
+			// (53k) Max Distance: the land / water limit (a miss within it is range end, below).
+			const float fullRange = water ? C.Params.z * 2.0 : C.Params.z;
+			[branch] if (flags & kFlagRangeLimit)
+			{
+				const uint limits = asuint(C.Bias.w);
+				tMax = min(tMax, float(water ? (limits >> 16) : (limits & 0xFFFFu)));
+			}
+			const bool shortened = tMax < fullRange * 0.999 && (!water || (flags & kFlagRangeLimit));  // water: 53j never shortened
 			const float footprint = dist * 2.0 * C.RenderSize.w;
 			uint type = kHitMiss;
 			float tHit = tMax;
@@ -645,7 +676,11 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			}
 			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
 			// bit 12 lit). The sun's part in the gate: its raw luminance x N.L, x its ray's answer when traced.
-			[branch] if ((flags & kFlagLampRay) && type != kHitMiss && type != kHitRangeEnd)
+			// (53k) Lamps Only on Smooth Surfaces: rough land pixels' hits get no lamp (ReflectShadeCS reads kRoughRecord), so no lamp ray either.
+			const bool roughNoLamps = (flags & kFlagLampsSmooth) && !water && roughness >= 0.3;
+			if (roughNoLamps)
+				result |= kRoughRecord;
+			[branch] if ((flags & kFlagLampRay) && type != kHitMiss && type != kHitRangeEnd && !roughNoLamps)
 			{
 				const float3 n = OctDecode8(surf1 >> 16);
 				const float3 hitPos = origin + R * tHit;
@@ -653,7 +688,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				const float sunTerm = asfloat(Lamps[0].z) * saturate(dot(n, C.Sun.xyz)) * ((sunKnown && !(result & kSunLit)) ? 0.0 : 1.0);
 				float3 toLamp;
 				float lampDist;
-				[branch] if (StrongestLamp(hitPos, n, sunTerm, toLamp, lampDist))
+				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
 					if (LampVisible(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))

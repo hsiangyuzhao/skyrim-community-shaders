@@ -109,32 +109,65 @@ namespace RayTracingCharacters
 		}
 
 		/// Identity of what a shape looks like now: a change (equip, dismember, new skin) recaptures it.
-		std::uint64_t Signature(RE::BSGeometry* a_geometry)
+		/// (53k) o_parts: what went into it (the refresh log names the part that changed).
+		std::uint64_t Signature(RE::BSGeometry* a_geometry, SigParts* o_parts = nullptr)
 		{
+			SigParts parts{};
 			const auto& runtime = a_geometry->GetGeometryRuntimeData();
 			std::uint64_t hash = Mix(0, reinterpret_cast<std::uintptr_t>(a_geometry));
 			hash = Mix(hash, reinterpret_cast<std::uintptr_t>(runtime.rendererData));
+			parts.renderer = reinterpret_cast<std::uintptr_t>(runtime.rendererData);
 			if (auto* skin = runtime.skinInstance.get()) {
 				hash = Mix(hash, reinterpret_cast<std::uintptr_t>(skin));
+				parts.skin = reinterpret_cast<std::uintptr_t>(skin);
 				SkinRefs refs;
 				if (ReadSkinRefs(skin, refs)) {
 					hash = Mix(hash, reinterpret_cast<std::uintptr_t>(refs.partition));
 					hash = Mix(hash, refs.vertexCount);
-					hash = Mix(hash, PartitionMask(skin, refs.partitions));
+					parts.partitionMask = PartitionMask(skin, refs.partitions);
+					hash = Mix(hash, parts.partitionMask);
+					parts.partition = reinterpret_cast<std::uintptr_t>(refs.partition);
+					parts.vertexCount = refs.vertexCount;
 				}
 			} else if (a_geometry->GetType().get() == RE::BSGeometry::Type::kTriShape) {
-				if (auto* triShape = a_geometry->AsTriShape())
+				if (auto* triShape = a_geometry->AsTriShape()) {
 					hash = Mix(hash, triShape->GetTrishapeRuntimeData().vertexCount);
+					parts.vertexCount = triShape->GetTrishapeRuntimeData().vertexCount;
+				}
 			}
+			if (o_parts)
+				*o_parts = parts;
 			return hash;
+		}
+
+		/// (53k) The first part of a signature that differs, as log text.
+		const char* SigChange(const SigParts& a_old, const SigParts& a_new)
+		{
+			if (a_old.renderer != a_new.renderer)
+				return "vertex data (renderer data)";
+			if (a_old.skin != a_new.skin)
+				return "skin instance";
+			if (a_old.partition != a_new.partition)
+				return "skin partition";
+			if (a_old.vertexCount != a_new.vertexCount)
+				return "vertex count";
+			if (a_old.partitionMask != a_new.partitionMask)
+				return "visible partitions (dismember)";
+			return "identity";
 		}
 
 		/// (49m) Refresh Changed Character Shapes: a sample of the positions Capture reads, kContentSamples vertices spread over the shape
 		/// (a face's morphed positions; else the skin partition's CPU vertex copy, 8 bytes at the position: half3 + one more half, or the
 		/// first two floats). 0 = none (a rigid shape, or nothing readable). Read without the engine's lock: a torn read only means one early
 		/// re-capture.
-		std::uint64_t ContentHash(RE::BSGeometry* a_geometry)
+		/// (53k) o_samples (optional, kContentSamples x 3 floats): the sampled positions decoded (face: x y z; skin partition: half x y z, or the
+		/// float x y of a full-precision layout with z 0), for the refresh log's "largest sample move". o_face: the face's morphed positions were read.
+		std::uint64_t ContentHash(RE::BSGeometry* a_geometry, float* o_samples = nullptr, bool* o_face = nullptr)
 		{
+			if (o_samples)
+				std::fill_n(o_samples, kContentSamples * 3, 0.0f);
+			if (o_face)
+				*o_face = false;
 			const auto& runtime = a_geometry->GetGeometryRuntimeData();
 			auto* skin = runtime.skinInstance.get();
 			if (!skin)
@@ -155,8 +188,12 @@ namespace RayTracingCharacters
 						if (SafeCopy(bits, base + v * 16, 12)) {
 							hash = Mix(Mix(hash, bits[0]), bits[1]);
 							any = true;
+							if (o_samples)
+								std::memcpy(o_samples + i * 3, bits, sizeof(float) * 3);
 						}
 					}
+					if (o_face)
+						*o_face = any;
 				}
 			}
 			if (!any) {
@@ -172,16 +209,103 @@ namespace RayTracingCharacters
 				const std::uint32_t offset = buffer.vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
 				if (stride == 0 || !(buffer.vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_VERTEX) || offset + 8 > stride)
 					return 0;
+				const bool fullPrecision = (buffer.vertexDesc.GetFlags() & RE::BSGraphics::Vertex::VF_FULLPREC) != 0;
 				for (std::uint32_t i = 0; i < kContentSamples; ++i) {
 					const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * count / (kContentSamples * 2);
 					std::uint64_t bits = 0;
 					if (SafeCopy(&bits, buffer.rawVertexData + v * stride + offset, 8)) {
 						hash = Mix(hash, bits);
 						any = true;
+						if (o_samples) {
+							if (fullPrecision) {
+								std::memcpy(o_samples + i * 3, &bits, sizeof(float) * 2);
+							} else {
+								DirectX::PackedVector::HALF h[4];
+								std::memcpy(h, &bits, sizeof(h));
+								for (int a = 0; a < 3; ++a)
+									o_samples[i * 3 + a] = DirectX::PackedVector::XMConvertHalfToFloat(h[a]);
+							}
+						}
 					}
 				}
 			}
 			return any ? (hash == 0 ? 1 : hash) : 0;
+		}
+
+		/// (53k) Character Refresh: Update in Place. The rest positions Capture would read now (a face's morphed positions under its lock, else
+		/// the skin partition's CPU vertex copy at the position attribute, float3 or half3), a_vertexCount x 3 floats. False: not readable.
+		bool ReadRestPositions(RE::BSGeometry* a_geometry, std::uint32_t a_vertexCount, std::vector<float>& o_positions)
+		{
+			const auto& runtime = a_geometry->GetGeometryRuntimeData();
+			auto* skin = runtime.skinInstance.get();
+			if (!skin || a_vertexCount == 0)
+				return false;
+			SkinRefs refs;
+			if (!ReadSkinRefs(skin, refs) || refs.vertexCount != a_vertexCount || refs.partitions == 0)
+				return false;
+			o_positions.resize(static_cast<std::size_t>(a_vertexCount) * 3);
+			if (a_geometry->GetType().get() == RE::BSGeometry::Type::kDynamicTriShape) {
+				auto& dynamicData = static_cast<RE::BSDynamicTriShape*>(a_geometry)->GetDynamicTrishapeRuntimeData();
+				static thread_local std::vector<float> morphed;
+				morphed.resize(static_cast<std::size_t>(a_vertexCount) * 4);
+				bool copied = false;
+				{
+					RE::BSSpinLockGuard lock(dynamicData.lock);
+					if (dynamicData.dynamicData && dynamicData.dataSize >= morphed.size() * sizeof(float))
+						copied = SafeCopy(morphed.data(), dynamicData.dynamicData, morphed.size() * sizeof(float));
+				}
+				if (copied) {
+					for (std::uint32_t v = 0; v < a_vertexCount; ++v)
+						std::copy_n(morphed.data() + static_cast<std::size_t>(v) * 4, 3, o_positions.data() + static_cast<std::size_t>(v) * 3);
+					return true;
+				}
+				// Capture falls back to the partition's copy too.
+			}
+			RE::NiSkinPartition::Partition partition{};
+			if (!SafeCopy(&partition, refs.partitionData, sizeof(partition)) || !partition.buffData)
+				return false;
+			RE::BSGraphics::TriShape buffer{};
+			if (!SafeCopy(&buffer, partition.buffData, sizeof(buffer)) || !buffer.rawVertexData)
+				return false;
+			const auto& desc = buffer.vertexDesc;
+			std::uint64_t descBits = 0;
+			std::memcpy(&descBits, &desc, sizeof(descBits));
+			const std::uint32_t stride = static_cast<std::uint32_t>(descBits & 0xF) * 4;
+			const auto flags = desc.GetFlags();
+			if (stride == 0 || !(flags & RE::BSGraphics::Vertex::VF_VERTEX))
+				return false;
+			const std::uint32_t offset = desc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
+			// Capture's blockSize rule: the position block is full precision when the next attribute starts >= 12 bytes later.
+			std::uint32_t next = stride;
+			for (std::uint32_t attribute = 0; attribute < RE::BSGraphics::Vertex::VA_COUNT; ++attribute) {
+				if (!(flags & (1u << attribute)))
+					continue;
+				const std::uint32_t o = desc.GetAttributeOffset(static_cast<RE::BSGraphics::Vertex::Attribute>(attribute));
+				if (o > offset && o < next)
+					next = o;
+			}
+			const bool full = next > offset && next - offset >= 12;
+			if (offset + (full ? 12u : 6u) > stride)
+				return false;
+			static thread_local std::vector<std::uint8_t> bytes;
+			bytes.resize(static_cast<std::size_t>(a_vertexCount) * stride);
+			if (!SafeCopy(bytes.data(), buffer.rawVertexData, bytes.size()))
+				return false;
+			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+				const std::uint8_t* p = bytes.data() + static_cast<std::size_t>(v) * stride + offset;
+				if (full) {
+					std::memcpy(o_positions.data() + static_cast<std::size_t>(v) * 3, p, sizeof(float) * 3);
+				} else {
+					DirectX::PackedVector::HALF h[3];
+					std::memcpy(h, p, sizeof(h));
+					for (int a = 0; a < 3; ++a)
+						o_positions[static_cast<std::size_t>(v) * 3 + a] = DirectX::PackedVector::XMConvertHalfToFloat(h[a]);
+				}
+			}
+			for (const float value : o_positions)
+				if (!std::isfinite(value) || std::abs(value) > 1.0e6f)
+					return false;
+			return true;
 		}
 
 		bool HasHdtData(RE::NiAVObject* a_node)
@@ -647,6 +771,30 @@ namespace RayTracingCharacters
 		return std::format("'{}' ({:08X})", name ? name : "?", a_ref->GetFormID());
 	}
 
+	void Characters::NoteRefresh(const Actor& a_actor, const Shape& a_shape, const char* a_reason, float a_move, const char* a_action)
+	{
+		// (53k) Per-reason refresh lines (at most kChurnLines per window; the rest only counted) and the window's per-shape counts for the summary.
+		static constexpr std::uint32_t kChurnLines = 8;
+		auto& entry = churn_[a_shape.geometry.get()];
+		if (entry.label.empty()) {
+			const char* name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
+			entry.label = std::format("{} '{}'", ActorName(a_actor.ref.get()), name ? name : "");
+		}
+		const bool sig = std::strcmp(a_reason, "face morph") != 0 && std::strcmp(a_reason, "body shape") != 0;
+		if (sig)
+			++entry.sig;
+		else if (std::strcmp(a_reason, "face morph") == 0)
+			++entry.face;
+		else
+			++entry.body;
+		entry.maxMove = std::max(entry.maxMove, a_move);
+		if (churnLogged_ < kChurnLines && events_.size() < 64) {
+			++churnLogged_;
+			events_.push_back(sig ? std::format("Character shape {} changed its {}: {}", entry.label, a_reason, a_action) :
+			                        std::format("Character shape {} refreshed ({}, largest sample move {:.2f} units): {}", entry.label, a_reason, a_move, a_action));
+		}
+	}
+
 	std::string Characters::DescribeSerial(std::uint32_t a_serial) const
 	{
 		for (const auto* list : { &actors_, &retiring_ })
@@ -688,10 +836,11 @@ namespace RayTracingCharacters
 			if (type != RE::BSGeometry::Type::kTriShape && type != RE::BSGeometry::Type::kDynamicTriShape)
 				continue;
 			// (49m) Refresh Changed Character Shapes: the vertex sample of the shapes already captured (a new one is sampled at its capture).
-			std::uint64_t content = 0;
+			Found entry{ geometry, 0, 0 };
 			if (a_content && std::any_of(a_actor.shapes.begin(), a_actor.shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
-				content = ContentHash(geometry);
-			o_found.push_back(Found{ geometry, Signature(geometry), content });
+				entry.content = ContentHash(geometry, entry.samples, &entry.face);  // (53k) + the decoded sample
+			entry.signature = Signature(geometry, &entry.parts);
+			o_found.push_back(entry);
 		}
 	}
 
@@ -723,8 +872,11 @@ namespace RayTracingCharacters
 			a_actor.found.clear();
 			for (const auto& shape : a_actor.shapes) {
 				RE::BSGeometry* geometry = shape->geometry.get();
-				if (geometry && Attached(geometry, root, a_actor.player))
-					a_actor.found.push_back(Found{ geometry, Signature(geometry), 0 });  // (49m) no content sample between full scans
+				if (geometry && Attached(geometry, root, a_actor.player)) {
+					Found entry{ geometry, 0, 0 };  // (49m) no content sample between full scans
+					entry.signature = Signature(geometry, &entry.parts);
+					a_actor.found.push_back(entry);
+				}
 			}
 		}
 		for (auto& shape : a_actor.shapes) {
@@ -736,7 +888,7 @@ namespace RayTracingCharacters
 	}
 
 	std::unique_ptr<Characters::Shape> Characters::Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry,
-		std::uint64_t a_signature)
+		std::uint64_t a_signature, const Shape* a_inherit)
 	{
 		auto logOther = [&](const char* a_what) {
 			if (loggedOther_ < kLogLimit) {
@@ -1185,7 +1337,17 @@ namespace RayTracingCharacters
 		// (48g) Capture Materials: every triangle corner's texcoord (the trace interpolates it at the hit) and the shape's material (its diffuse
 		// texture: faces have their own per NPC). No face normal (the trace faces the ray: the skinned positions are not readable there).
 		std::uint16_t shapeMaterial = RayTracingRT::kNoMaterial;
-		if (materials_ && a_backend.MaterialsEnabled()) {
+		// (53k) Keep Materials When Characters Refresh: a content-only re-capture (same signature: geometry, partition, vertex count) with the
+		// same triangle count keeps the old shape's material (one more user) and takes over its attribute range in the backend (no texcoords
+		// re-read, nothing allocated, uploaded or retired for them).
+		const bool inherit = a_inherit && materials_ && a_backend.MaterialsEnabled() && a_inherit->material != RayTracingRT::kNoMaterial &&
+		                     a_inherit->signature == a_signature && a_inherit->triangles == geometry->indices.size() / 3 &&
+		                     a_inherit->handle != RayTracingRT::kInvalidSkin && a_backend.RetainMaterial(a_inherit->material);
+		if (inherit) {
+			shapeMaterial = a_inherit->material;
+			geometry->inheritAttr = a_inherit->handle;
+			++stats_.refreshKeptMaterial;
+		} else if (materials_ && a_backend.MaterialsEnabled()) {
 			const std::uint32_t uvOffset0 = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
 			RawAlpha rawMaterial{};
 			if ((flags & RE::BSGraphics::Vertex::VF_UV) && uvOffset0 + 4 <= stride && rawVertices && lighting && ReadAlpha(lighting, rawMaterial)) {
@@ -1253,6 +1415,9 @@ namespace RayTracingCharacters
 		}
 
 		shape->vertices = vertexCount;
+		shape->triangles = static_cast<std::uint32_t>(geometry->indices.size() / 3);  // (53k)
+		// (53k) Update in Place: skinned shapes keep their rest vertices on the CPU (the refresh re-uploads them with new positions).
+		geometry->keepRest = inPlace_ && refreshShapes_ && skin != nullptr;
 		// (46m) Merge Character Parts (always, 47m): an opaque shape goes into its actor's merged BLAS; an alpha-tested one keeps
 		// its own BLAS.
 		shape->grouped = !alphaTested;
@@ -1287,6 +1452,29 @@ namespace RayTracingCharacters
 		auto msSince = [](std::int64_t a_from) { return static_cast<float>(static_cast<double>(Qpc() - a_from) * QpcMs()); };
 		stats_.candidatesMs = stats_.readsMs = stats_.captureMs = stats_.commitMs = stats_.filterMs = 0.0f;
 		stats_.bonesRead = stats_.rescans = stats_.lanes = 0;
+		stats_.refreshFaceNow = stats_.refreshBodyNow = stats_.refreshSigNow = 0;  // (53k)
+		// (53k) Every 10 s: the shapes refreshed most often in that window (one line), then a new window.
+		{
+			const double windowMs = churnWindowStart_ != 0 ? static_cast<double>(start - churnWindowStart_) * QpcMs() : 0.0;
+			if (churnWindowStart_ == 0) {
+				churnWindowStart_ = start;
+			} else if (windowMs >= 10000.0) {
+				if (!churn_.empty() && events_.size() < 64) {
+					std::vector<const ChurnEntry*> top;
+					for (const auto& [key, entry] : churn_)
+						top.push_back(&entry);
+					std::sort(top.begin(), top.end(), [](const ChurnEntry* a, const ChurnEntry* b) { return a->face + a->body + a->sig > b->face + b->body + b->sig; });
+					std::string text = std::format("Top churning character shapes, last {:.0f} s ({} shapes):", windowMs / 1000.0, churn_.size());
+					for (std::size_t i = 0; i < top.size() && i < 5; ++i)
+						text += std::format(" {} x{} (face {}, body {}, signature {}, largest move {:.2f} u);", top[i]->label, top[i]->face + top[i]->body + top[i]->sig,
+							top[i]->face, top[i]->body, top[i]->sig, top[i]->maxMove);
+					events_.push_back(std::move(text));
+				}
+				churn_.clear();
+				churnLogged_ = 0;
+				churnWindowStart_ = start;
+			}
+		}
 		if (flushRequested_.exchange(false))
 			ReleaseAll(a_backend);
 		// The scene dropped the caster filter (its own flush): registrations are made again.
@@ -1467,16 +1655,52 @@ namespace RayTracingCharacters
 					auto& shape = actor->shapes[s];
 					const auto it = std::find_if(found.begin(), found.end(), [&](const Found& a_found) { return a_found.geometry == shape->geometry.get(); });
 					bool same = it != found.end() && it->signature == shape->signature;
+					// (53k) A known shape whose signature changed (equip / dismember / new skin on the same geometry): re-captured below.
+					if (it != found.end() && !same) {
+						++stats_.refreshSig;
+						++stats_.refreshSigNow;
+						NoteRefresh(*actor, *shape, SigChange(shape->parts, it->parts), 0.0f, "re-captured");
+					}
 					// (49m) Refresh Changed Character Shapes: same identity, but its vertex sample (read on this full scan) differs from the one
 					// it was captured with -> re-captured below (rate-limited; the old one is still traced this frame).
+					// (53k) Update in Place: the new rest positions into the shape's own range instead (same handle, serial, merged member list:
+					// the next skin + refit picks them up; no capture budget used). Keep Materials: a re-capture keeps material and attributes.
 					if (same && refreshShapes_ && it->content != 0) {
 						if (shape->content == 0) {
 							shape->content = it->content;  // captured without a sample (switch turned on later): adopt this one
-						} else if (it->content != shape->content && refreshes == 0 && frame_ >= shape->capturedFrame + kRefreshMinFrames &&
-								   captures == 0) {
-							same = false;
-							++refreshes;
-							++stats_.refreshedShapes;
+							std::copy_n(it->samples, kContentSamples * 3, shape->samples);
+							shape->face = it->face;
+						} else if (it->content != shape->content && refreshes == 0 && frame_ >= shape->capturedFrame + kRefreshMinFrames) {
+							const bool inPlace = inPlace_ && a_backend.SkinRestKept(shape->handle);
+							if (inPlace || captures == 0) {
+								float move = 0.0f;
+								for (std::uint32_t k = 0; k < kContentSamples * 3; ++k)
+									move = std::max(move, std::abs(it->samples[k] - shape->samples[k]));
+								const bool face = it->face;
+								bool updated = false;
+								if (inPlace) {
+									static thread_local std::vector<float> positions;
+									if (ReadRestPositions(shape->geometry.get(), shape->vertices, positions) &&
+										a_backend.UpdateSkinRest(shape->handle, positions.data(), shape->vertices)) {
+										updated = true;
+										shape->content = it->content;
+										std::copy_n(it->samples, kContentSamples * 3, shape->samples);
+										shape->capturedFrame = frame_;  // the per-shape rate limit as for a re-capture
+										++stats_.refreshInPlace;
+									}
+								}
+								if (!updated && captures == 0)
+									same = false;
+								// Neither (no capture budget left this frame): tried again on a later scan, not counted.
+								if (updated || !same) {
+									++(face ? stats_.refreshFace : stats_.refreshBody);
+									++(face ? stats_.refreshFaceNow : stats_.refreshBodyNow);
+									++refreshes;
+									++stats_.refreshedShapes;
+									NoteRefresh(*actor, *shape, face ? "face morph" : "body shape", move,
+										updated ? "updated in place" : (keepMaterials_ && materials_ ? "re-captured (material kept)" : "re-captured"));
+								}
+							}
 						}
 					}
 					if (same) {
@@ -1506,11 +1730,20 @@ namespace RayTracingCharacters
 					break;
 				}
 				++captures;
-				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature);
+				// (53k) The shape this one replaces (retired this frame from the same geometry): Keep Materials (content-only refresh) and, with
+				// Update in Place, the old one leaves the merged BLAS once this one is uploaded (SkinDraw::supersededBy).
+				Shape* replaced = nullptr;
+				for (auto& old : actor->retiringShapes)
+					if (old->geometry.get() == entry.geometry)
+						replaced = old.get();
+				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature, replaced && keepMaterials_ ? replaced : nullptr);
 				if (shape) {
-					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with.
-					shape->content = refreshShapes_ ? ContentHash(entry.geometry) : 0;
+					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with ((53k) and its decoded positions).
+					shape->content = refreshShapes_ ? ContentHash(entry.geometry, shape->samples, &shape->face) : 0;
+					shape->parts = entry.parts;
 					shape->capturedFrame = frame_;
+					if (replaced && inPlace_ && shape->grouped && replaced->grouped)
+						replaced->replacedBy = shape->handle;
 					actor->shapes.push_back(std::move(shape));  // its matrices are this frame's (read at capture)
 				}
 				else
@@ -1552,6 +1785,13 @@ namespace RayTracingCharacters
 				if (!shape->freshOk)
 					continue;  // not read (captured this frame: read at capture; or a bad read: the last ones)
 				shape->freshOk = false;
+				// (53k) Update in Place: new rest positions not skinned yet -> skinned this frame (no culled / off-frame / still-pose reuse), so the
+				// face in the BLAS is never the old one.
+				if (a_backend.SkinRestStale(shape->handle)) {
+					shape->matrices.swap(shape->fresh);
+					std::copy_n(actor->origin, 3, shape->origin);
+					continue;
+				}
 				if (cullActor && shape->drawable && !shape->matrices.empty() && shape->fresh.size() == shape->matrices.size() &&
 					a_backend.IsSkinShapeReady(shape->handle)) {
 					std::copy_n(actor->origin, 3, shape->origin);  // (47u) the pose it holds (its matrices stay), at the root
@@ -1683,6 +1923,7 @@ namespace RayTracingCharacters
 			draw.boneOffset = static_cast<std::uint32_t>(o_bones.size() / 12);
 			draw.alphaInfo = a_shape.alpha ? a_shape.info : RayTracingRT::kInvalidAlphaInfo;
 			draw.material = a_shape.material;  // (48g)
+			draw.supersededBy = a_shape.replacedBy;  // (53k) a retiring shape's replacement (Update in Place); kInvalidSkin otherwise
 			draw.npc = a_npc;
 			draw.owner = a_owner;
 			draw.reuse = a_shape.reuse && !rebase;  // (45l) last frame's BLAS: no bones uploaded

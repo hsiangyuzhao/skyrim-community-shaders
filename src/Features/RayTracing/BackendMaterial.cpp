@@ -86,7 +86,7 @@ namespace RayTracingRT
 	{
 		// (48g) Never mid-play: behind a loading screen / in the black screen and fade-in (transition_), or in the first seconds after Capture
 		// Materials was switched on (its own re-capture runs then).
-		if (!attr_ || attrNext_ || attrBytes_ >= kAttrMaxBytes || attrGrowFailed_)
+		if (!attr_ || attrNext_ || attrBytes_ >= AttrMaxBytes() || attrGrowFailed_)
 			return false;
 		return transition_ || MatQpcToMs(MatQpc() - materialsEnabledQpc_) < kAttrEnableWindowMs;
 	}
@@ -96,7 +96,7 @@ namespace RayTracingRT
 		// (48g) A bigger buffer (64 -> 96 -> 128 MB). The ranges keep their offsets: the old content is copied into it at the start of the next
 		// BuildQueued (before any attribute upload of that batch), then the old buffer is retired behind the fence. The new range at the end is
 		// free right away (its uploads all happen after that copy).
-		const std::uint64_t bytes = std::min<std::uint64_t>(attrBytes_ + kAttrGrowStep, kAttrMaxBytes);
+		const std::uint64_t bytes = std::min<std::uint64_t>(attrBytes_ + kAttrGrowStep, AttrMaxBytes());
 		const std::int64_t start = MatQpc();
 		auto next = CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
 		if (!next) {
@@ -451,6 +451,15 @@ namespace RayTracingRT
 			entry.textures[i] = AcquireMatTexture(a_layers.texture[i], a_layers.view[i]);
 		matTableDirty_ = true;
 		return id;
+	}
+
+	bool Backend::RetainMaterial(std::uint16_t a_material)
+	{
+		// (53k) Keep Materials When Characters Refresh: the replacement shape becomes one more user (its old shape releases its own later).
+		if (a_material >= materials_.size() || !materials_[a_material].live || materials_[a_material].retired || materials_[a_material].users == 0)
+			return false;
+		++materials_[a_material].users;
+		return true;
 	}
 
 	void Backend::ReleaseMaterial(std::uint16_t a_material)

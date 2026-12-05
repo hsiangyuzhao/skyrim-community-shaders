@@ -241,6 +241,11 @@ namespace Util::FrameTrace
 		int plMovingAge = -1;
 		std::int64_t plIdPixels = -1;
 		int plIdAge = -1;
+		// (53k) Character refreshes this frame by reason (face morph, body shape, changed identity), merged character builds for a changed
+		// member list (not the periodic ones); the reflection shading's lamp count (of LLF's list), One Frame Late used (1) / waited (0), the
+		// land prep traced only near last frame's screen misses (1 / 0). -1 = not run.
+		int chRefreshFace = -1, chRefreshBody = -1, chRefreshSig = -1, chChangeGroupBuilds = -1;
+		int reflShadeLamps = -1, reflShadeLampsAll = -1, reflLate = -1, reflMissMask = -1;
 	};
 	void OnRayTracingDetail(const RayTracingDetail& a_detail);
 

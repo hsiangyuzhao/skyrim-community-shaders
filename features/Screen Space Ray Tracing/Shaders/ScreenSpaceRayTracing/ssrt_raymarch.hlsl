@@ -239,6 +239,10 @@ RWTexture2D<unorm float4> RTUseDebug : register(u2);    // "RT Reflection Use" (
 static const uint kRTFillDebug = 1u, kRTFillBeyond = 2u, kRTFillLobe = 4u, kRTFillMatch = 8u, kRTFillHitDistance = 16u, kRTFillWarmUp = 32u;
 static const uint kRTFillMaterial = 64u;  // (48g) "Off-screen Hit Color: Material": RTShade holds the hit's own shaded colour
 static const uint kRTFillPreferBright = 128u;  // (48h) "Off-screen: Prefer Brighter Cubemap" (only with kRTFillMaterial)
+// (53k) "Trace Only Where the Screen Missed": the march marks u7 (cleared to 0 by the CPU) where its own screen hit was not confident
+// (confidence < 0.9) on a pixel the RT weight can reach (roughness < RTRoughEnd); next frame's reflection prep traces only near such pixels.
+static const uint kRTFillMissMask = 256u;
+RWTexture2D<uint> RTMissMask : register(u7);
 Texture2D<float4> RTShade : register(t18);  // (48g) ReflectShadeCS: rgb linear colour, a = how much of it to use (0 = no material data)
 static const uint kRTResolveOn = 1u;        // (53f) "Band Resolve": the band's pixels from this frame's traced neighbours (ray reuse)
 static const uint kRTRecordWater = 0x400u;  // (53f) a water mirror ray (the water SSR pass reads it, never the land)
@@ -1630,6 +1634,8 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
                 float rtHitDistance;
                 float rtWeight;
                 float rtNormHit = 1.0;  // (53h) the stable normalised hit distance (RT Smoothing's, else from the resolve's distance)
+                [branch] if ((RTFlags & kRTFillMissMask) && confidence < 0.9 && roughness < RTRoughEnd)
+                    RTMissMask[coords.xy] = 1u;  // (53k) next frame's rays are wanted around here
                 [branch] if (RTResolve & kRTResolveSmooth)
                 {
                     // (53h) RT Smoothing: ssrt_rt_smooth.hlsl's pass A (spatial) + pass B (temporal) result of this pixel.

@@ -1226,7 +1226,9 @@ namespace Util::FrameTrace
 					   "grass_deferred,rt_hitch_mode,rt_builds_waiting,rt_fog_sun,rt_fog_lights,"  // (49b)
 					   "rt_arrival_ms,rt_loadthread_copies,rt_handoff_pending,grass_pool_hits,grass_pool_misses,"  // (49c)
 					   "rt_pl_drop_reason,rt_pl_moving_pct,rt_pl_moving_age,rt_pl_id_pixels,rt_pl_id_age,"  // (50f)
-					   "soft_sun_gpu_ms\n";  // (53b) the last one
+					   "soft_sun_gpu_ms,"  // (53b)
+					   "rt_ch_refresh_face,rt_ch_refresh_body,rt_ch_refresh_sig,rt_ch_change_group_builds,rt_refl_shade_lamps,rt_refl_shade_lamps_all,"
+					   "rt_refl_late,rt_refl_miss_mask\n";  // (53k) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1452,6 +1454,10 @@ namespace Util::FrameTrace
 					// (53b) Soft Sun Shadows GPU time (-1 = not run lately), after rt_pl_id_age (the old last column).
 					extra.pop_back();
 					extra += std::format(",{:.3f}\n", r.softSunGpuMs);
+					// (53k) Character refresh churn, the reflection lamp count, One Frame Late, the screen-miss mask, after soft_sun_gpu_ms.
+					extra.pop_back();
+					extra += std::format(",{},{},{},{},{},{},{},{}\n", r.rt.chRefreshFace, r.rt.chRefreshBody, r.rt.chRefreshSig, r.rt.chChangeGroupBuilds, r.rt.reflShadeLamps,
+						r.rt.reflShadeLampsAll, r.rt.reflLate, r.rt.reflMissMask);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

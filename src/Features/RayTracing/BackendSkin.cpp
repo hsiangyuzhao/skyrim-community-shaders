@@ -142,6 +142,7 @@ namespace RayTracingRT
 		SkinShape shape;
 		shape.live = true;
 		shape.grouped = grouped;
+		shape.keepRest = geometry.keepRest;  // (53k)
 		shape.serial = ++skinSerial_;
 		shape.vertices = vertices;
 		shape.triangles = triangles;
@@ -183,7 +184,17 @@ namespace RayTracingRT
 				return refuse();
 		}
 		// (48g) Capture Materials: the shape's per-triangle texcoords get an attribute range for its life (none: the hits show no material).
-		if (materialsEnabled_ && a_geometry->attributes.size() == static_cast<std::size_t>(triangles) * kAttributeWords && AllocateAttributes(triangles, shape.attrOffset))
+		// (53k) Keep Materials When Characters Refresh: a content-only re-capture takes over the live old shape's range (same triangles, same
+		// corner texcoords: nothing re-read or uploaded); the old shape, still traced this frame, reads the same range and no longer frees it.
+		const SkinHandle inherit = a_geometry->inheritAttr;
+		if (materialsEnabled_ && inherit < skins_.size() && skins_[inherit].live && skins_[inherit].attrOwned && skins_[inherit].attrOffset != UINT32_MAX &&
+			skins_[inherit].attrCount == triangles && skins_[inherit].triangles == triangles) {
+			shape.attrOffset = skins_[inherit].attrOffset;
+			shape.attrCount = triangles;
+			skins_[inherit].attrOwned = false;
+			a_geometry->attributes = {};
+			++skinStats_.attrInheritedTotal;
+		} else if (materialsEnabled_ && a_geometry->attributes.size() == static_cast<std::size_t>(triangles) * kAttributeWords && AllocateAttributes(triangles, shape.attrOffset))
 			shape.attrCount = triangles;
 		else {
 			shape.attrOffset = UINT32_MAX;
@@ -219,6 +230,8 @@ namespace RayTracingRT
 			std::erase(skinUploadQueue_, a_shape);
 			skinStats_.pending = static_cast<std::uint32_t>(skinUploadQueue_.size());
 		}
+		if (shape.restQueued)
+			std::erase(skinRestQueue_, a_shape);  // (53k)
 		// (46g) Pool ranges, back once every submission that may use them completed.
 		skinStaticPool_.Free(shape.rest, RetireValue());
 		skinStaticPool_.Free(shape.index, RetireValue());
@@ -226,8 +239,8 @@ namespace RayTracingRT
 		asPool_.Free(shape.blas, RetireValue());
 		if (shape.uvOffset != UINT32_MAX)
 			FreeAlphaUv(shape.uvOffset, shape.uvCount);
-		if (shape.attrOffset != UINT32_MAX)
-			FreeAttributes(shape.attrOffset, shape.attrCount);  // (48g)
+		if (shape.attrOffset != UINT32_MAX && shape.attrOwned)
+			FreeAttributes(shape.attrOffset, shape.attrCount);  // (48g); (53k) not when its replacement took the range over
 		skinStats_.bytes -= std::min(skinStats_.bytes, shape.Bytes());
 		skinStats_.vertices -= std::min<std::uint64_t>(skinStats_.vertices, shape.vertices);
 		skinStats_.triangles -= std::min<std::uint64_t>(skinStats_.triangles, shape.triangles);
@@ -247,6 +260,110 @@ namespace RayTracingRT
 		if (a_shape >= skins_.size() || !skins_[a_shape].live || skins_[a_shape].uvOffset == UINT32_MAX)
 			return kInvalidAlphaInfo;
 		return CreateAlphaInfoAt(skins_[a_shape].uvOffset, skins_[a_shape].triangles, a_texture, a_material);
+	}
+
+	bool Backend::UpdateSkinRest(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount)
+	{
+		// (53k) Character Refresh: Update in Place.
+		if (a_shape >= skins_.size() || !a_positions || !skinFault_.empty() || failed_)
+			return false;
+		auto& shape = skins_[a_shape];
+		if (!shape.live || !shape.keepRest || a_vertexCount != shape.vertices)
+			return false;
+		for (std::uint32_t i = 0; i < a_vertexCount * 3; ++i)
+			if (!std::isfinite(a_positions[i]) || std::abs(a_positions[i]) > 1.0e6f)
+				return false;
+		std::vector<SkinVertex>* target = nullptr;
+		if (!shape.uploaded) {
+			if (!shape.geometry || shape.geometry->vertices.size() != a_vertexCount)
+				return false;
+			target = &shape.geometry->vertices;  // the pending upload carries them
+		} else {
+			if (shape.restCpu.size() != a_vertexCount)
+				return false;
+			target = &shape.restCpu;
+		}
+		for (std::uint32_t v = 0; v < a_vertexCount; ++v)
+			std::copy_n(a_positions + static_cast<std::size_t>(v) * 3, 3, (*target)[v].position);
+		if (shape.uploaded) {
+			++shape.restVersion;
+			if (!shape.restQueued) {
+				shape.restQueued = true;
+				skinRestQueue_.push_back(a_shape);
+			}
+		}
+		return true;
+	}
+
+	bool Backend::SkinRestStale(SkinHandle a_shape) const
+	{
+		return a_shape < skins_.size() && skins_[a_shape].live && skins_[a_shape].restVersion != skins_[a_shape].restSkinned;
+	}
+
+	bool Backend::SkinRestKept(SkinHandle a_shape) const
+	{
+		return a_shape < skins_.size() && skins_[a_shape].live && skins_[a_shape].keepRest;
+	}
+
+	void Backend::UploadSkinRest(ID3D12GraphicsCommandList4* a_list)
+	{
+		// (53k) Update in Place: the queued shapes' rest vertices into their own rest ranges (the pools' blocks to copy dest and back, as the
+		// first upload). Read by this frame's skinning, which follows in the same list. Within kSkinRestBytesPerFrame (the rest waits).
+		skinStats_.restUploadsLastFrame = 0;
+		if (skinRestQueue_.empty())
+			return;
+		struct Pending
+		{
+			SkinHandle handle;
+			ArenaAlloc upload;
+		};
+		std::vector<Pending> batch;
+		std::uint64_t bytes = 0;
+		std::size_t taken = 0;
+		for (; taken < skinRestQueue_.size(); ++taken) {
+			const SkinHandle handle = skinRestQueue_[taken];
+			if (handle >= skins_.size() || !skins_[handle].live || !skins_[handle].uploaded || skins_[handle].restCpu.empty()) {
+				if (handle < skins_.size())
+					skins_[handle].restQueued = false;
+				continue;
+			}
+			auto& shape = skins_[handle];
+			const std::uint64_t size = shape.restCpu.size() * sizeof(SkinVertex);
+			if (!batch.empty() && bytes + size > kSkinRestBytesPerFrame)
+				break;
+			Pending entry{ handle, {} };
+			if (!uploadPool_.Allocate(size, entry.upload)) {
+				++stats_.pools.allocFailsLastFrame;
+				break;  // next frame (the shape keeps being skinned with its old rest positions meanwhile: stale, so never reused)
+			}
+			std::memcpy(uploadPool_.Mapped(entry.upload), shape.restCpu.data(), size);
+			bytes += size;
+			batch.push_back(entry);
+		}
+		skinRestQueue_.erase(skinRestQueue_.begin(), skinRestQueue_.begin() + static_cast<std::ptrdiff_t>(taken));  // the rest stay queued
+		if (batch.empty())
+			return;
+		std::vector<std::uint32_t> blocks;
+		for (const auto& entry : batch)
+			blocks.push_back(skins_[entry.handle].rest.block);
+		std::sort(blocks.begin(), blocks.end());
+		blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
+		TransitionBlocks(a_list, skinStaticPool_, blocks, D3D12_RESOURCE_STATE_COPY_DEST);
+		for (const auto& entry : batch) {
+			auto& shape = skins_[entry.handle];
+			a_list->CopyBufferRegion(skinStaticPool_.Resource(shape.rest), shape.rest.offset, uploadPool_.Resource(entry.upload), entry.upload.offset,
+				shape.restCpu.size() * sizeof(SkinVertex));
+		}
+		TransitionBlocks(a_list, skinStaticPool_, blocks, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		skinRecorded_ = true;
+		for (const auto& entry : batch) {
+			auto& shape = skins_[entry.handle];
+			uploadPool_.Free(entry.upload, RetireValue());
+			shape.restApplied = shape.restVersion;
+			shape.restQueued = false;
+			++skinStats_.restUploadsLastFrame;
+			++skinStats_.restUploadsTotal;
+		}
 	}
 
 	void Backend::ReleaseSkinResources()
@@ -274,6 +391,7 @@ namespace RayTracingRT
 			any = true;
 		}
 		skinUploadQueue_.clear();
+		skinRestQueue_.clear();  // (53k)
 		skinStats_.pending = 0;
 		if (any)
 			logger::info("[RayTracing] Characters: buffers released");
@@ -424,6 +542,8 @@ namespace RayTracingRT
 			auto& shape = skins_[entry.handle];
 			uploadPool_.Free(entry.upload, RetireValue());  // read by this submission only
 			shape.uploaded = true;
+			if (shape.keepRest)
+				shape.restCpu = std::move(shape.geometry->vertices);  // (53k) Update in Place re-uploads them with new positions
 			shape.geometry.reset();
 			++skinUploadsTotal_;
 		}
@@ -470,8 +590,11 @@ namespace RayTracingRT
 		skinStats_.verticesLastFrame = 0;
 		skinStats_.groupsLastFrame = skinStats_.groupBuildsLastFrame = skinStats_.groupRefitsLastFrame = skinStats_.groupKeptLastFrame = 0;
 		skinStats_.groupShapesLastFrame = skinStats_.dispatchesLastFrame = 0;
+		skinStats_.groupChangeBuildsLastFrame = skinStats_.supersededLastFrame = 0;  // (53k)
 		skinGroupFrame_.clear();
 		UploadSkinShapes(a_list, a_input.skinUploadCpuMs > 0.0f ? a_input.skinUploadCpuMs : kPlaySkinUploadCpuMs);
+		if (skinFault_.empty() && !failed_)
+			UploadSkinRest(a_list);  // (53k) Update in Place: before the skinning that reads the new rest positions
 		if (!skinFault_.empty() || failed_) {
 			if (!skinGroups_.empty())
 				ReleaseSkinGroups();
@@ -640,6 +763,13 @@ namespace RayTracingRT
 				const bool skinnedNow = !draw.reuse && shape.lastSubmission == submission;
 				if (!skinnedNow && !(draw.reuse && shape.skinned))
 					continue;  // counted above (not ready)
+				// (53k) Character Refresh: a retiring shape whose replacement is uploaded and skinned now (a member of this frame's list) leaves
+				// the list now: the change costs one merged build, not a second one when the old shape is released.
+				if (draw.supersededBy < skins_.size() && skins_[draw.supersededBy].live && skins_[draw.supersededBy].uploaded && skins_[draw.supersededBy].grouped &&
+					skins_[draw.supersededBy].lastSubmission == submission) {
+					++skinStats_.supersededLastFrame;
+					continue;
+				}
 				if (std::find_if(skinGroupMembers_.begin() + first, skinGroupMembers_.end(), [&](std::uint32_t a_member) { return draws[a_member].shape == draw.shape; }) !=
 					skinGroupMembers_.end())
 					continue;  // the same shape twice: one geometry
@@ -802,6 +932,8 @@ namespace RayTracingRT
 				group.holdFrames = 0;  // (50p)
 			}
 			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count, false, skinGroupMembers_[first] });
+			if (build && !same)
+				++skinStats_.groupChangeBuildsLastFrame;  // (53k) F7 rt_ch_change_group_builds
 			if (build || update)
 				scratchTotal += AlignUp(build ? group.buildScratch : group.updateScratch, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);
 		}
@@ -922,6 +1054,7 @@ namespace RayTracingRT
 				a_list->SetComputeRootUnorderedAccessView(3, skinOutputPool_.Address(shape.output));
 				a_list->Dispatch((shape.vertices + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
 				shape.skinned = true;
+				shape.restSkinned = shape.restApplied;  // (53k) the rest positions this skinning read
 				skinStats_.verticesLastFrame += shape.vertices;
 				++skinStats_.dispatchesLastFrame;
 			};

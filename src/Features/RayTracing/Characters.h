@@ -65,6 +65,14 @@ namespace RayTracingCharacters
 	// (47q) The NPC rule: an NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
 	inline constexpr float kBodyOnlyHysteresis = 105.0f;  // 1.5 m
 
+	/// (53k) What went into a shape's signature (the refresh log names the part that changed).
+	struct SigParts
+	{
+		std::uintptr_t renderer = 0, skin = 0, partition = 0;
+		std::uint32_t vertexCount = 0;
+		std::uint64_t partitionMask = 0;
+	};
+
 	struct Stats
 	{
 		std::uint32_t actors = 0;          // tracked now
@@ -78,6 +86,12 @@ namespace RayTracingCharacters
 		std::uint64_t vertices = 0;        // of the captured shapes
 		std::uint32_t retiredShapes = 0;   // total: equip / dismember / unload changes
 		std::uint32_t refreshedShapes = 0;  // (49m) total: re-captured because their vertex sample changed (Refresh Changed Character Shapes)
+		// (53k) Refreshes by reason, totals and this Update's (F7 rt_ch_refresh_face / body / sig): a face's morphed positions changed, a body
+		// part's skin-partition positions changed, a known shape's signature changed (equip, dismember, new skin); of the first two, updated in
+		// place (no re-capture) and re-captured with the material / attribute range kept.
+		std::uint32_t refreshFace = 0, refreshBody = 0, refreshSig = 0;
+		std::uint32_t refreshFaceNow = 0, refreshBodyNow = 0, refreshSigNow = 0;
+		std::uint32_t refreshInPlace = 0, refreshKeptMaterial = 0;
 		// Left to the shadow map (totals since the scene was dropped; each distinct shape once).
 		std::uint32_t skipPhysicsOff = 0;  // physics part with the switch off
 		std::uint32_t skipHairOff = 0;     // (45j) hair with Hair on Shadow map
@@ -140,6 +154,12 @@ namespace RayTracingCharacters
 		/// (49m) "Refresh Changed Character Shapes": a sparse vertex sample per skinned / face shape on each full scan; a changed one is re-captured
 		/// (kRefreshMinFrames, one shape per frame).
 		void SetRefreshShapes(bool a_on) { refreshShapes_ = a_on; }
+		/// (53k) "Character Refresh: Update in Place": a content-only refresh re-uploads the rest positions into the shape's own range (backend
+		/// UpdateSkinRest; the shape's next draw is skinned, never reused, until that upload was skinned); a real re-capture's retiring shape names
+		/// its replacement (SkinDraw::supersededBy). Shapes captured while it is on keep their rest vertices on the CPU (backend keepRest).
+		void SetRefreshInPlace(bool a_on) { inPlace_ = a_on; }
+		/// (53k) "Keep Materials When Characters Refresh": a content-only re-capture keeps the old shape's material and attribute range.
+		void SetKeepMaterials(bool a_on) { keepMaterials_ = a_on; }
 		/// (49h) "Hair: Ignore Faint Strands in RT": strict kGreater alpha thresholds and hair cards cut at alpha 0.5. A change re-captures
 		/// every character (next Update).
 		void SetStrictAlpha(bool a_on)
@@ -252,6 +272,13 @@ namespace RayTracingCharacters
 			std::vector<float> fresh;
 			bool freshOk = false;
 			bool grouped = false;  // (46m) in its actor's merged BLAS (opaque, Merge Character Parts when captured)
+			// (53k) Its signature's parts, its triangle count, its content sample decoded (the refresh log's largest move; face = morphed
+			// positions), and the replacement a real re-capture made for it (while retiring: SkinDraw::supersededBy).
+			SigParts parts{};
+			std::uint32_t triangles = 0;
+			float samples[kContentSamples * 3]{};
+			bool face = false;
+			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
 			/// (47q) Part of a body-only NPC's trace: in the merged BLAS and neither a physics part nor hair.
 			[[nodiscard]] bool BodyPart() const { return grouped && !physics && !hair; }
 		};
@@ -260,6 +287,9 @@ namespace RayTracingCharacters
 			RE::BSGeometry* geometry;
 			std::uint64_t signature;
 			std::uint64_t content = 0;  // (49m) its vertex sample (full scans with Refresh Changed Character Shapes; 0 = not read)
+			SigParts parts{};           // (53k)
+			float samples[kContentSamples * 3]{};  // (53k) the content sample decoded (valid with content)
+			bool face = false;
 		};
 		struct Actor
 		{
@@ -300,7 +330,22 @@ namespace RayTracingCharacters
 		/// check of the known ones: still attached under the root, not hidden, signature), its known shapes' bone matrices.
 		static void ReadActor(Actor& a_actor, bool a_scan, bool a_content);
 		/// Reads, checks and hands a shape to the backend; nullptr when it is not taken (counted).
-		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry, std::uint64_t a_signature);
+		/// (53k) a_inherit: a content-only re-capture of this (retiring) shape: its material and attribute range are kept (Keep Materials).
+		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry, std::uint64_t a_signature,
+			const Shape* a_inherit = nullptr);
+		/// (53k) The refresh log and the 10 s "top churning shapes" summary.
+		void NoteRefresh(const Actor& a_actor, const Shape& a_shape, const char* a_reason, float a_move, const char* a_action);
+		struct ChurnEntry
+		{
+			std::string label;
+			std::uint32_t face = 0, body = 0, sig = 0;
+			float maxMove = 0.0f;
+		};
+		ankerl::unordered_dense::map<const void*, ChurnEntry> churn_;
+		std::int64_t churnWindowStart_ = 0;
+		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
+		bool inPlace_ = true;            // (53k)
+		bool keepMaterials_ = true;      // (53k)
 		/// This frame's bone matrices; false when a bone could not be read (the last ones are kept).
 		static bool ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices);
 

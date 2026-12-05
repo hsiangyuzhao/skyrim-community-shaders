@@ -2711,6 +2711,7 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     // exactly the bindings and constants it always had.
     std::array<ID3D11ShaderResourceView*, 4> rtSrvs = { nullptr };
     ID3D11ShaderResourceView* rtShadeSrv = nullptr;  // (48g) t18: the shaded colours of the hits (t17 stays SharedData's)
+    ID3D11UnorderedAccessView* rtMissMask = nullptr;  // (53k) u7: Trace Only Where the Screen Missed
     bool gapFill = false;
     {
         RayTracing::ReflectionGapFill fill{};
@@ -2733,6 +2734,7 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
                 gapFill = true;
                 rtSrvs = { fill.hit, fill.dir, dynamicCubemaps.envCapturePositionTexture->srv.get(), dynamicCubemaps.envCaptureRawTexture->srv.get() };
                 rtShadeSrv = fill.shade;
+                rtMissMask = fill.missMask;  // (53k)
                 uavs.at(2) = fill.debug;
                 ssrCBData.RTFlags = fill.flags;
                 ssrCBData.RTShadeScale = fill.shadeScale;  // (48g)
@@ -2811,8 +2813,20 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
     context->CSSetShader(gapFill ? raymarchSpecularRTCS.get() : raymarchSpecularCS.get(), nullptr, 0);
     context->CSSetConstantBuffers(1, 1, &buffer);
+    // (53k) Trace Only Where the Screen Missed: the miss mask at u7, cleared first (only the gap-fill permutation writes it).
+    if (gapFill && rtMissMask) {
+        const UINT zero[4] = { 0, 0, 0, 0 };
+        context->ClearUnorderedAccessViewUint(rtMissMask, zero);
+        context->CSSetUnorderedAccessViews(7, 1, &rtMissMask, nullptr);
+    }
 
     context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
+
+    if (gapFill && rtMissMask) {
+        ID3D11UnorderedAccessView* nullMask = nullptr;
+        context->CSSetUnorderedAccessViews(7, 1, &nullMask, nullptr);
+        globals::features::rayTracing.NoteMissMaskWritten(static_cast<std::uint32_t>(size.x), static_cast<std::uint32_t>(size.y));
+    }
 
     state->EndPerfEvent();
     Util::GpuPassTimers::GetSingleton()->End(Util::GpuBucket::SSRTTraceSpecular);

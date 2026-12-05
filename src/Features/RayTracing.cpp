@@ -373,6 +373,8 @@ namespace
 	constexpr std::uint32_t kReflectTraceWater = 16u, kReflectTraceLeavesSolid = 64u, kReflectTraceNoPlayer = 128u;  // (53f) + water class (stride in bits 8-11), leaves solid, no player
 	constexpr std::uint32_t kReflectTraceWaterFill = 32u;  // (53j) Water: Fill Newly Uncovered Water (TraceReflectCS kFlagWaterFill)
 	constexpr std::uint32_t kReflectTraceLampRay = 4096u;  // (53h) Shadows for Off-screen Hits: the strongest lamp's shadow ray (RT_MATERIAL, t9)
+	constexpr std::uint32_t kReflectTraceLampNear = 8192u;  // (53k) Lamps in Reflections: Nearest 16 Only (TraceReflectCS kFlagLampNear)
+	constexpr std::uint32_t kReflectTraceRangeLimit = 16384u, kReflectTraceRoughSolid25 = 32768u, kReflectTraceLampsSmooth = 65536u;  // (53k)
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAOFadeStartShare = 0.75f;  // the RT weight falls from 75 % of the distance to 0 at it (back to SSGI AO)
@@ -1633,7 +1635,8 @@ void RayTracing::UpdateAlphaCasters()
 		switchOff("the GPU driver did not accept the alpha-tested ray query shader");
 	alphaRequested = settings.Foliage != static_cast<int>(RayTracingScene::FoliageMode::ShadowMap) || settings.Cutouts;
 	// (48f) Capture Materials: the backend accepts materials / attributes before the scene captures with them (its config below).
-	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 2);  // (53f) the 48k forced Off is gone
+	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 3);  // (53f) the 48k forced Off is gone; (53k) 3 = Water Only
+	backend.SetAttrCap(settings.ReflectionsAttrCap);  // (53k) Attribute Buffer: Cap at 96 MB (future growth only)
 	if (backend.IsReady())
 		backend.SetMaterialsEnabled(MaterialsWanted());
 	if (backend.IsReady() && backend.MaterialsEnabled())
@@ -1850,6 +1853,8 @@ void RayTracing::UpdateCharacters()
 	characters.Configure(settings.PhysicsParts, settings.Hair, backend.SkinAlphaAvailable(), settings.FirstPersonPlayer, PerfOptions::settings.RtDropTinyParts);
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
+	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
+	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
 	backend.SetSkinKeep(settings.CharactersKeepWhileRebuilding);
@@ -2179,7 +2184,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53f) RT reflections revived. 48k-53e forced the mode to 0 (Off) and wrote the loaded value back, so a saved 0 without
 		// "ReflectionsModeChosen" was never the user's choice: it becomes Gap Fill (2) once; from then on the saved mode is the user's own.
 		settings.ReflectionsModeChosen = read("ReflectionsModeChosen", false);
-		settings.ReflectionsMode = std::clamp(read("ReflectionsMode", 2), 0, 2);
+		settings.ReflectionsMode = std::clamp(read("ReflectionsMode", 2), 0, 3);  // (53k) 3 = Water Only
 		if (!settings.ReflectionsModeChosen && settings.ReflectionsMode == 0) {
 			settings.ReflectionsMode = 2;
 			logger::info("[RayTracing] RT Reflections: the saved Off dates from before 53f (forced since 48k): Gap Fill");
@@ -2201,6 +2206,21 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsSmoothing = read("ReflectionsSmoothing", defaults.ReflectionsSmoothing);
 		settings.ReflectionsFireflyClamp = read("ReflectionsFireflyClamp", defaults.ReflectionsFireflyClamp);
 		settings.ReflectionsStableHitDistance = read("ReflectionsStableHitDistance", defaults.ReflectionsStableHitDistance);
+		// (53k)
+		settings.ReflectionsLampsNearest16 = read("ReflectionsLampsNearest16", defaults.ReflectionsLampsNearest16);
+		settings.ReflectionsSkipScreenHits = read("ReflectionsSkipScreenHits", defaults.ReflectionsSkipScreenHits);
+		settings.ReflectionsKeepMaterials = read("ReflectionsKeepMaterials", defaults.ReflectionsKeepMaterials);
+		settings.ReflectionsOneFrameLate = read("ReflectionsOneFrameLate", defaults.ReflectionsOneFrameLate);
+		settings.ReflectionsSpreadPhases = read("ReflectionsSpreadPhases", defaults.ReflectionsSpreadPhases);
+		settings.ReflectionsAttrCap = read("ReflectionsAttrCap", defaults.ReflectionsAttrCap);
+		settings.CharRefreshInPlace = read("CharRefreshInPlace", defaults.CharRefreshInPlace);
+		settings.ReflectionsTraceMissed = read("ReflectionsTraceMissed", defaults.ReflectionsTraceMissed);
+		settings.ReflectionsWaterTraceMissed = read("ReflectionsWaterTraceMissed", defaults.ReflectionsWaterTraceMissed);
+		settings.ReflectionsRoughLeavesSolid25 = read("ReflectionsRoughLeavesSolid25", defaults.ReflectionsRoughLeavesSolid25);
+		settings.ReflectionsLampsSmoothOnly = read("ReflectionsLampsSmoothOnly", defaults.ReflectionsLampsSmoothOnly);
+		settings.ReflectionsRoughLimit = std::clamp(read("ReflectionsRoughLimit", defaults.ReflectionsRoughLimit), 0.2f, 1.0f);
+		settings.ReflectionsMaxDistance = std::clamp(read("ReflectionsMaxDistance", defaults.ReflectionsMaxDistance), 500.0f, 16384.0f);
+		settings.ReflectionsWaterMaxDistance = std::clamp(read("ReflectionsWaterMaxDistance", defaults.ReflectionsWaterMaxDistance), 1000.0f, 32768.0f);
 		settings.ReflectionsTerrain = read("ReflectionsTerrain", defaults.ReflectionsTerrain);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
@@ -2404,6 +2424,20 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsSmoothing"] = settings.ReflectionsSmoothing;
 	o_json["ReflectionsFireflyClamp"] = settings.ReflectionsFireflyClamp;
 	o_json["ReflectionsStableHitDistance"] = settings.ReflectionsStableHitDistance;
+	o_json["ReflectionsLampsNearest16"] = settings.ReflectionsLampsNearest16;  // (53k)
+	o_json["ReflectionsSkipScreenHits"] = settings.ReflectionsSkipScreenHits;
+	o_json["ReflectionsKeepMaterials"] = settings.ReflectionsKeepMaterials;
+	o_json["ReflectionsOneFrameLate"] = settings.ReflectionsOneFrameLate;
+	o_json["ReflectionsSpreadPhases"] = settings.ReflectionsSpreadPhases;
+	o_json["ReflectionsAttrCap"] = settings.ReflectionsAttrCap;
+	o_json["CharRefreshInPlace"] = settings.CharRefreshInPlace;
+	o_json["ReflectionsTraceMissed"] = settings.ReflectionsTraceMissed;
+	o_json["ReflectionsWaterTraceMissed"] = settings.ReflectionsWaterTraceMissed;
+	o_json["ReflectionsRoughLeavesSolid25"] = settings.ReflectionsRoughLeavesSolid25;
+	o_json["ReflectionsLampsSmoothOnly"] = settings.ReflectionsLampsSmoothOnly;
+	o_json["ReflectionsRoughLimit"] = settings.ReflectionsRoughLimit;
+	o_json["ReflectionsMaxDistance"] = settings.ReflectionsMaxDistance;
+	o_json["ReflectionsWaterMaxDistance"] = settings.ReflectionsWaterMaxDistance;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
 	o_json["ReflectionsRoughEnd"] = settings.ReflectionsRoughEnd;
@@ -3506,6 +3540,11 @@ void RayTracing::Prepass()
 	aoComposited = false;
 	aoDebugDrawn = false;
 	reflectDebugDrawn = false;  // (48a)
+	// (53k) One Frame Late: the record that went out last frame and the camera it was traced with (reprojected at RunFrame's start).
+	lateRecordPrev = reflectThisFrame && reflectRecordCam.valid && reflectRecordCam.frame + 1 == globals::state->frameCount ? reflectRecordCam : RecordCamera{};
+	lateValidThisFrame = false;
+	lateUsedThisFrame = false;
+	missMaskUsedThisFrame = false;
 	reflectThisFrame = false;   // (48d)
 	reflectGapFillUsedLastFrame = reflectGapFillUsed;
 	reflectGapFillUsed = false;
@@ -4176,6 +4215,16 @@ void RayTracing::PublishCpuSplit()
 			detail.skinGroupRefits = sk.groupRefitsLastFrame;
 			detail.skinInstances = sk.instancesLastFrame;
 			detail.skinDispatches = sk.dispatchesLastFrame;
+			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
+			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
+			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
+			detail.chChangeGroupBuilds = static_cast<int>(sk.groupChangeBuildsLastFrame);
+		}
+		if (activeThisFrame && settings.ReflectionsMode != 0) {  // (53k)
+			detail.reflShadeLamps = shadeLastFrame ? static_cast<int>(shadeLampCount) : -1;
+			detail.reflShadeLampsAll = shadeLastFrame ? static_cast<int>(shadeLampAll) : -1;
+			detail.reflLate = settings.ReflectionsOneFrameLate ? (lateUsedThisFrame ? 1 : 0) : -1;
+			detail.reflMissMask = settings.ReflectionsTraceMissed ? (missMaskUsedThisFrame ? 1 : 0) : -1;
 		}
 		if (combined && pending.traceSync) {
 			const float sun = passMs(true, Util::GpuBucket::RayTracingSync);
@@ -4275,6 +4324,7 @@ void RayTracing::RunFrame()
 	backend.WaitForTrace();
 	backend.WaitForAO();
 	backend.WaitForReflections();  // (48d) the reflection list reads the same depth copy and the reflection prep
+	ReprojectLateRecord();  // (53k) One Frame Late: last frame's (now complete) record into this frame's pixels, before this frame's trace
 	UpdateAlphaCasters();  // (45h, 45j) per-kind choices: a change re-captures the scene
 	UpdateCharacters();                                // (45i)
 	UpdatePointLights();                               // (46b)
@@ -5494,11 +5544,16 @@ void RayTracing::PrepWaterDistance(ID3D11DeviceContext* a_context, bool a_point,
 	ID3D11Buffer* constants = nullptr;
 	if (a_reflect) {
 		// (53f) The RT_REFLECT_WATER variant (the point distance at u0 too when a_point; unbound u0 drops its writes).
+		// (53k) Compiled in the background (started by PrewarmReflectionShaders at the main menu / loading screens), never synchronously on a
+		// visible frame: until it is ready there is no water height (no water rays this frame), as on a frame without water.
 		if (!waterPrepReflectCS) {
-			waterPrepReflectCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", { { "RT_REFLECT_WATER", "" } }, "cs_5_0")));
-			if (!waterPrepReflectCS) {
-				logger::warn("[RayTracing] RT water reflections: WaterPrepCS (RT_REFLECT_WATER) did not compile; no water rays");
-				waterPrepReflectFailed = true;
+			bool failed = false;
+			if (!PollAsyncShader(waterPrepReflectAsync, waterPrepReflectCS, L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", { { "RT_REFLECT_WATER", "" } },
+					"Ray Tracing WaterPrepCS (RT_REFLECT_WATER)", failed)) {
+				if (failed) {
+					logger::warn("[RayTracing] RT water reflections: WaterPrepCS (RT_REFLECT_WATER) did not compile; no water rays");
+					waterPrepReflectFailed = true;
+				}
 				reflWaterValid = false;
 				if (!a_point)
 					return;
@@ -5602,17 +5657,18 @@ void RayTracing::DispatchAONormal(ID3D11DeviceContext* a_context, ID3D11ShaderRe
 	// (48a) RT reflections: the RT_REFLECT variant also reads last frame's REFLECTANCE (t4) and writes the reflection prep (u2).
 	const bool reflect = a_reflect && aoNormalReflectCS && backend.ReflectPrepUAV();
 	if (reflect) {
-		ID3D11ShaderResourceView* reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE].SRV;
+		// (53k) t5: last frame's screen-miss mask (only read with ReflectFlags.w bit 1).
+		ID3D11ShaderResourceView* reflectSrvs[2] = { renderer->GetRuntimeData().renderTargets[REFLECTANCE].SRV, missMaskUsedThisFrame ? missMask.srv.get() : nullptr };
 		ID3D11UnorderedAccessView* prep = backend.ReflectPrepUAV();
-		a_context->CSSetShaderResources(4, 1, &reflectance);
+		a_context->CSSetShaderResources(4, 2, reflectSrvs);
 		a_context->CSSetUnorderedAccessViews(2, 1, &prep, nullptr);
 	}
 	a_context->CSSetShader(reflect ? aoNormalReflectCS.get() : aoNormalCS.get(), nullptr, 0);
 	a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[5]{};
+	ID3D11ShaderResourceView* nullSrvs[6]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
 	ID3D11Buffer* nullCbs[1]{};
-	a_context->CSSetShaderResources(0, reflect ? 5 : 4, nullSrvs);
+	a_context->CSSetShaderResources(0, reflect ? 6 : 4, nullSrvs);
 	a_context->CSSetUnorderedAccessViews(0, reflect ? 3 : 2, nullUavs, nullptr);
 	gpuTimers->End(Util::GpuBucket::RayTracingAONormalPrep);
 	gpuTimers->Begin(Util::GpuBucket::RayTracing);
@@ -5855,13 +5911,17 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	cb.Flags[1] = writeDebug ? static_cast<std::uint32_t>(normalView) : 0u;
 	// (48d) The reflection pixel selection (RT_REFLECT only reads it).
 	if (reflectPrep) {
-		const float start = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
+		// (53k) RT Reflection Roughness Limit: the fade from limit - 0.25 to the limit, never past the saved Rough Fade Start / End.
+		const float start = EffectiveRoughStart();
 		cb.ReflectSelect[0] = settings.ReflectionsFullRange ? 2.0f : start;
-		cb.ReflectSelect[1] = settings.ReflectionsFullRange ? 3.0f : std::max(std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f), start + 0.05f);
+		cb.ReflectSelect[1] = settings.ReflectionsFullRange ? 3.0f : std::max(EffectiveRoughEnd(), start + 0.05f);
 		cb.ReflectSelect[2] = settings.ReflectionsBeyondSSR ? 0.0f : ReflectionDistanceLimit();
 		cb.ReflectFlags[0] = static_cast<std::uint32_t>(frameIndex % 1024u);
 		cb.ReflectFlags[1] = settings.ReflectionsBestCandidate ? 1u : 0u;
 		cb.ReflectFlags[2] = (ReflectLandWanted() ? 1u : 0u) | (settings.ReflectionsBandResolve ? 2u : 0u);  // (53f) land on, Band Resolve
+		// (53k) Spread Phases; Trace Only Where the Screen Missed (last frame's mask at this size, no camera cut since).
+		missMaskUsedThisFrame = settings.ReflectionsTraceMissed && ReflectLandWanted() && MissMaskValid(a_width, a_height, cb.CameraDelta);
+		cb.ReflectFlags[3] = (settings.ReflectionsSpreadPhases ? 1u : 0u) | (missMaskUsedThisFrame ? 2u : 0u);
 	}
 	// (47p) Pixels the trace does not read (its weight is 0 there: outside its rect or beyond the fade end) keep "no smooth normal".
 	if (PerfOptions::settings.RtaoNormalFold && !writeDebug) {
@@ -8436,7 +8496,7 @@ bool RayTracing::ReflectionsWanted() const
 {
 	// (48d) Trace Only (1) or Gap Fill (2). (53f) The consumers: the water reflection chain's layer (1) and / or the land Gap Fill (SSRT
 	// specular + its cubemap fallback + Dynamic Cubemaps). Neither: nothing is traced; the textures and terrain go as with Off.
-	if (!(settings.ReflectionsMode == 1 || settings.ReflectionsMode == 2) || !backend.ReflectAvailable() || !reflectOffReason.empty())
+	if (!(settings.ReflectionsMode == 1 || settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) || !backend.ReflectAvailable() || !reflectOffReason.empty())
 		return false;
 	return ReflectWaterWanted() || ReflectLandWanted();
 }
@@ -8582,6 +8642,22 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	c.bias[1] = kRayBiasPerUnit;
 	c.bias[2] = kCharacterSelfShadowOffset;
 	c.bias[3] = 0.0f;
+	// (53k) Max Distance (land / water; at 8192 / 16384 = 53j's ranges: the flag stays off), Rough Rays: Leaves Solid from 0.25, Lamps Only on
+	// Smooth Surfaces.
+	{
+		const auto land = static_cast<std::uint32_t>(std::clamp(settings.ReflectionsMaxDistance, 500.0f, 16384.0f));
+		const auto waterLimit = static_cast<std::uint32_t>(std::clamp(settings.ReflectionsWaterMaxDistance, 1000.0f, 32768.0f));
+		if (land < static_cast<std::uint32_t>(kReflectMaxRayLength) || waterLimit < static_cast<std::uint32_t>(2.0f * kReflectMaxRayLength)) {
+			const std::uint32_t packed = std::min(land, 65535u) | (std::min(waterLimit, 65535u) << 16);
+			std::memcpy(&c.bias[3], &packed, sizeof(float));
+			flags |= kReflectTraceRangeLimit;
+		}
+		if (settings.ReflectionsRoughLeavesSolid25)
+			flags |= kReflectTraceRoughSolid25;
+		if (settings.ReflectionsLampsSmoothOnly)
+			flags |= kReflectTraceLampsSmooth;
+		std::memcpy(&c.params[1], &flags, sizeof(float));
+	}
 	std::copy_n(a_input.constants.spheres, 8, c.spheres);
 	reflectInput.alpha = backend.AOAlphaAvailable();
 	a_input.reflectTags = true;
@@ -8603,7 +8679,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	reflectInput.lampWords = nullptr;
 	reflectInput.lampWordCount = 0;
 	if (a_input.materials && settings.ReflectionsOffscreenShadows && settings.ReflectionsShadeLights && BuildReflectLamps(a_input, sunLength > 0.5f ? 1.0f : 0.0f)) {
-		flags |= kReflectTraceLampRay;
+		flags |= kReflectTraceLampRay | (settings.ReflectionsLampsNearest16 ? kReflectTraceLampNear : 0u);  // (53k) + the reach bound entry
 		std::memcpy(&c.params[1], &flags, sizeof(float));
 		reflectInput.lampWords = reflectLampWords.data();
 		reflectInput.lampWordCount = static_cast<std::uint32_t>(reflectLampWords.size());
@@ -8612,6 +8688,16 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	if (a_input.materials && ShadeWanted())
 		EnsureShadeResources(width, height);
 	reflectWantedThisFrame = true;
+	// (53k) One Frame Late: the camera this record is traced with (next frame reprojects it).
+	reflectRecordCam.valid = ReflectLandWanted();
+	reflectRecordCam.frame = globals::state->frameCount;
+	reflectRecordCam.width = width;
+	reflectRecordCam.height = height;
+	std::memcpy(reflectRecordCam.invViewProj, a_input.constants.invViewProj, sizeof(reflectRecordCam.invViewProj));
+	std::memcpy(reflectRecordCam.viewProj, &globals::game::frameBufferCached.GetCameraViewProj(0), sizeof(reflectRecordCam.viewProj));
+	reflectRecordCam.camera[0] = a_input.cameraX;
+	reflectRecordCam.camera[1] = a_input.cameraY;
+	reflectRecordCam.camera[2] = a_input.cameraZ;
 }
 
 bool RayTracing::PollAsyncShader(Util::AsyncComputeShader& a_async, winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path,
@@ -8645,8 +8731,20 @@ void RayTracing::PrewarmReflectionShaders()
 	}
 	if (settings.ReflectionsMode == 2)
 		globals::features::screenSpaceRayTracing.PrewarmRTGapFill();
+	// (53k) The water height variant (was a synchronous compile on the first water frame) and One Frame Late's reprojection.
+	if (settings.ReflectionsWater && !waterPrepReflectCS && !waterPrepReflectFailed) {
+		bool failed = false;
+		PollAsyncShader(waterPrepReflectAsync, waterPrepReflectCS, L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", { { "RT_REFLECT_WATER", "" } },
+			"Ray Tracing WaterPrepCS (RT_REFLECT_WATER)", failed);
+		if (failed)
+			waterPrepReflectFailed = true;
+	}
+	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !reflectReprojectCS) {
+		bool failed = false;
+		PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
+	}
 	// (48g) The shading pass (Gap Fill + Capture Materials + Off-screen Hit Color: Material), in the background as well.
-	if (settings.ReflectionsMode == 2 && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
+	if ((settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
 		bool failed = false;
 		PollAsyncShader(reflectShadeAsync, reflectShadeCS, L"Data\\Shaders\\RayTracing\\ReflectShadeCS.hlsl", {}, "Ray Tracing ReflectShadeCS", failed);
 		if (failed)
@@ -8678,20 +8776,28 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	// (48d) Only this frame's record, at the ray march's size; anything else (not traced, first frame after a resize / load, Trace Only,
 	// Off, a failure) leaves the ray march on its old path.
 	o_fill = {};
-	if (settings.ReflectionsMode != 2 || !reflectThisFrame || !RtWanted() || !backend.ReflectDirSRV() || !backend.ReflectOutSRV())
-		return false;
-	if (backend.ReflectWidth() != a_width || backend.ReflectHeight() != a_height)
-		return false;
-	if (static_cast<std::uint32_t>(reflectInput.constants.renderSize[0]) != a_width || static_cast<std::uint32_t>(reflectInput.constants.renderSize[1]) != a_height)
-		return false;
-	auto* timers = Util::GpuPassTimers::GetSingleton();
-	timers->Begin(Util::GpuBucket::RayTracingReflectSync);
-	backend.WaitForReflections();  // no-op when a debug view already took it
-	timers->End(Util::GpuBucket::RayTracingReflectSync);
-	if (backend.HasFailed())
-		return false;
-	o_fill.hit = backend.ReflectOutSRV();
-	o_fill.dir = backend.ReflectDirSRV();
+	// (53k) Reflections One Frame Late: last frame's record, reprojected at this frame's start (ReprojectLateRecord), at this size: no wait.
+	// Otherwise (off, a camera cut, a resize, no record last frame) this frame's record as 53j.
+	const bool late = settings.ReflectionsOneFrameLate && lateValidThisFrame && lateWidth == a_width && lateHeight == a_height && settings.ReflectionsMode == 2 &&
+	                  RtWanted() && !backend.HasFailed();
+	if (!late) {
+		if (settings.ReflectionsMode != 2 || !reflectThisFrame || !RtWanted() || !backend.ReflectDirSRV() || !backend.ReflectOutSRV())
+			return false;
+		if (backend.ReflectWidth() != a_width || backend.ReflectHeight() != a_height)
+			return false;
+		if (static_cast<std::uint32_t>(reflectInput.constants.renderSize[0]) != a_width || static_cast<std::uint32_t>(reflectInput.constants.renderSize[1]) != a_height)
+			return false;
+		auto* timers = Util::GpuPassTimers::GetSingleton();
+		timers->Begin(Util::GpuBucket::RayTracingReflectSync);
+		backend.WaitForReflections();  // no-op when a debug view already took it
+		timers->End(Util::GpuBucket::RayTracingReflectSync);
+		if (backend.HasFailed())
+			return false;
+	}
+	lateUsedThisFrame = late;
+	const RecordViews record = late ? LateRecordViews() : CurrentRecordViews();
+	o_fill.hit = record.out;
+	o_fill.dir = record.dir;
 	if (reflectDebugView == ReflectDebugView::Use && EnsureDebugColor() && debugColorUAV) {
 		o_fill.debug = debugColorUAV.get();
 		o_fill.flags |= kGapFillDebug;
@@ -8709,9 +8815,14 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		o_fill.flags |= kGapFillWarmUp;  // (48e)
 	// (53f) The RT weight's roughness ramp (the prep's selection ramp; Full Roughness Range: g = 1) and the band resolve.
 	{
-		const float start = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
+		const float start = EffectiveRoughStart();  // (53k) RT Reflection Roughness Limit
 		o_fill.roughStart = settings.ReflectionsFullRange ? 2.0f : start;
-		o_fill.roughEnd = settings.ReflectionsFullRange ? 3.0f : std::max(std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f), start + 0.05f);
+		o_fill.roughEnd = settings.ReflectionsFullRange ? 3.0f : std::max(EffectiveRoughEnd(), start + 0.05f);
+		// (53k) Trace Only Where the Screen Missed: the march marks its misses for next frame's prep.
+		if (settings.ReflectionsTraceMissed && EnsureMissMask(a_width, a_height)) {
+			o_fill.missMask = missMask.uav.get();
+			o_fill.flags |= kGapFillMissMask;
+		}
 		o_fill.resolve = (settings.ReflectionsBandResolve ? kGapFillResolveOn : 0u) |
 		                 (settings.ReflectionsFireflyClamp ? kGapFillResolveFirefly : 0u) |  // (53h)
 		                 (settings.ReflectionsSmoothing ? kGapFillResolveSmooth : 0u) |
@@ -8720,7 +8831,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	// (48g) Off-screen Hit Color: the switch fades over ~0.4 s (no pop either way); the shading pass runs while it is above 0 (or for the
 	// "RT Shading vs Screen" view) and the ray march blends the shaded colours in by their availability x this fade.
 	UpdateShadeFade();
-	if (ShadeWanted() && backend.ReflectMaterialLastFrame() && ShadeReflections(a_width, a_height, a_screenColor, a_depth)) {
+	if (ShadeWanted() && backend.ReflectMaterialLastFrame() && ShadeReflections(a_width, a_height, a_screenColor, a_depth, false, late ? &record : nullptr)) {
 		o_fill.shade = shadeSRV.get();
 		o_fill.shadeScale = OffscreenBrightness();  // (53h) x Automatic Brightness
 		if (shadeFade > 0.0f) {
@@ -8822,11 +8933,19 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 			continue;
 		picks.push_back({ static_cast<float>(d - l.radius), i });
 	}
+	reflectLampAll = static_cast<std::uint32_t>(picks.size());
+	reflectLampReach = 0.0f;
 	if (picks.empty())
 		return false;
-	if (picks.size() > kMaxLamps) {
-		std::nth_element(picks.begin(), picks.begin() + kMaxLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
-		picks.resize(kMaxLamps);
+	// (53k) Lamps in Reflections: Nearest 16 Only: the kReflectNearLamps nearest (same key), kept in LLF's order (with <= 16 lamps the list is
+	// exactly 53j's, entry for entry).
+	const bool nearOnly = settings.ReflectionsLampsNearest16;
+	const std::size_t maxLamps = nearOnly ? kReflectNearLamps : kMaxLamps;
+	if (picks.size() > maxLamps) {
+		std::nth_element(picks.begin(), picks.begin() + static_cast<std::ptrdiff_t>(maxLamps), picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
+		picks.resize(maxLamps);
+		if (nearOnly)
+			std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.index < b.index; });
 	}
 	float sunRaw = 0.0f, ambientRaw = 0.0f;
 	{
@@ -8847,7 +8966,51 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 			ambientRaw = 0.0f;
 	}
 	const std::uint32_t count = static_cast<std::uint32_t>(picks.size());
-	reflectLampWords.assign(4 + count * 12, 0u);
+	// (53k) Each lamp's reach: past it its score (raw luminance x fade x the 48g attenuation x N.L <= raw luminance x fade x attenuation) stays
+	// below gate x ambient, and no hit can pass the gate with it (TraceReflectCS: best >= gate x (sum + sun + ambient)). A box around every reach
+	// sphere -> the bound sphere after the list. No lamp reaches anywhere: no lamp ray this frame (the loop's own answer at every hit).
+	float reachBound[4]{};
+	if (nearOnly) {
+		const float floorScore = kGateShare * ambientRaw;
+		double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+		bool any = false;
+		for (const auto& pick : picks) {
+			const auto& l = llf.lastLights[pick.index];
+			const double lum = (0.2125 * l.color.x + 0.7154 * l.color.y + 0.0721 * l.color.z) * l.fade;
+			if (!(lum > 0.0) || !std::isfinite(lum))
+				continue;
+			double reach = l.radius;
+			if (floorScore > 0.0f) {
+				const bool isl = (static_cast<std::uint32_t>(l.lightFlags.underlying()) & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare)) != 0;
+				if (isl) {
+					// 0.8 x 70^2 / (d^2 + sizeBias) x smoothstep <= floor  <=>  d^2 >= lum x 3920 / floor - sizeBias
+					reach = std::min(reach, std::sqrt(std::max(lum * 3920.0 / floorScore - static_cast<double>(l.sizeBias), 0.0)));
+				} else if (l.invRadius > 0.0f) {
+					// 1 - (d / r')^2 <= floor / lum
+					reach = std::min(reach, std::sqrt(std::max(1.0 - floorScore / lum, 0.0)) / static_cast<double>(l.invRadius));
+				}
+			}
+			if (!(reach > 0.5))
+				continue;
+			reach = reach * 1.01 + 1.0;  // float slack (the shader compares in floats)
+			const double c[3] = { l.positionWS[0].data.x + offset[0], l.positionWS[0].data.y + offset[1], l.positionWS[0].data.z + offset[2] };
+			for (int a = 0; a < 3; ++a) {
+				lo[a] = std::min(lo[a], c[a] - reach);
+				hi[a] = std::max(hi[a], c[a] + reach);
+			}
+			any = true;
+		}
+		if (!any)
+			return false;
+		double r2 = 0.0;
+		for (int a = 0; a < 3; ++a) {
+			reachBound[a] = static_cast<float>(0.5 * (lo[a] + hi[a]));
+			r2 += 0.25 * (hi[a] - lo[a]) * (hi[a] - lo[a]);
+		}
+		reachBound[3] = static_cast<float>(std::sqrt(r2) + 1.0);
+		reflectLampReach = reachBound[3];
+	}
+	reflectLampWords.assign(4 + count * 12 + (nearOnly ? 4u : 0u), 0u);
 	auto put = [&](std::size_t a_at, float a_value) { std::memcpy(&reflectLampWords[a_at], &a_value, sizeof(float)); };
 	reflectLampWords[0] = count;
 	put(1, kGateShare);
@@ -8866,6 +9029,11 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 		put(at + 7, l.sizeBias);
 		reflectLampWords[at + 8] = static_cast<std::uint32_t>(l.lightFlags.underlying());
 	}
+	if (nearOnly) {
+		const std::size_t at = 4 + static_cast<std::size_t>(count) * 12;  // (53k) the reach bound entry (TraceReflectCS kFlagLampNear)
+		for (int a = 0; a < 4; ++a)
+			put(at + a, reachBound[a]);
+	}
 	reflectLampCount = count;
 	return true;
 }
@@ -8883,7 +9051,7 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		waterSSRFrame = frame;
 	}
 	try {
-		if (settings.ReflectionsMode != 2 || !reflWaterTraced || !reflectThisFrame || !RtWanted() || !ReflectWaterWanted() || !backend.ReflectOutSRV())
+		if ((settings.ReflectionsMode != 2 && settings.ReflectionsMode != 3) || !reflWaterTraced || !reflectThisFrame || !RtWanted() || !ReflectWaterWanted() || !backend.ReflectOutSRV())
 			return false;
 		const std::uint32_t width = backend.ReflectWidth(), height = backend.ReflectHeight();
 		if (width == 0 || height == 0 || width > 0xFFFFu || height > 0xFFFFu)
@@ -8895,10 +9063,10 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		if (backend.HasFailed())
 			return false;
 		UpdateShadeFade();
-		bool shaded = shadeFrame == frame && shadeThisFrame;
+		bool shaded = shadeFrame == frame && shadeThisFrame && !lateUsedThisFrame;  // (53k) One Frame Late: the land shaded last frame's record
 		if (!shaded && ShadeWanted() && backend.ReflectMaterialLastFrame()) {
 			auto& main = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-			shaded = main.depthSRV && ShadeReflections(width, height, nullptr, main.depthSRV, true);
+			shaded = main.depthSRV && ShadeReflections(width, height, nullptr, main.depthSRV, true, nullptr, lateUsedThisFrame);
 		}
 		o_rt.record = backend.ReflectOutSRV();
 		o_rt.shade = shaded && shadeFade > 0.0f ? shadeSRV.get() : nullptr;
@@ -8952,7 +9120,7 @@ std::string RayTracing::WaterReflectionsState() const
 bool RayTracing::ShadeWanted() const
 {
 	// (48g) Gap Fill with materials, and the Material colour selected (or still fading out), or the comparison view.
-	if (settings.ReflectionsMode != 2 || !MaterialsWanted() || reflectShadeFailed)
+	if ((settings.ReflectionsMode != 2 && settings.ReflectionsMode != 3) || !MaterialsWanted() || reflectShadeFailed)
 		return false;
 	return settings.ReflectionsOffscreenColor == 1 || shadeFade > 0.0f || reflectDebugView == ReflectDebugView::ShadeVsScreen;
 }
@@ -9031,15 +9199,18 @@ void RayTracing::ReleaseShadeResources()
 	shadeStatsFrame.fill(0);
 	shadeWidth = shadeHeight = 0;
 	shadeThisFrame = false;
+	ReleaseMissMask();  // (53k)
+	ReleaseLateRecord();  // (53k) One Frame Late
 }
 
 bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth,
-	bool a_bindShared)
+	bool a_bindShared, const RecordViews* a_record, bool a_waterOnly)
 {
 	// (48g) After the reflection list's wait (AcquireReflectionGapFill), right before the SSRT specular ray march. Never blocks: the shader
 	// compiles in the background (until then the ray march keeps the cubemap path); the stats are read back a few frames late.
 	shadeThisFrame = false;
-	if (!a_depth || !backend.ReflectSurf0SRV() || !backend.ReflectSurf1SRV() || !backend.MaterialTableSRV() || !EnsureShadeResources(a_width, a_height))
+	const RecordViews record = a_record ? *a_record : CurrentRecordViews();
+	if (!a_depth || !record.out || !record.dir || !record.surf0 || !record.surf1 || !backend.MaterialTableSRV() || !EnsureShadeResources(a_width, a_height))
 		return false;
 	if (!reflectShadeCS) {
 		bool failed = false;
@@ -9056,6 +9227,8 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	{
 		std::uint32_t Size[4];
 		float Params[4];
+		float LampBound[4];   // (53k)
+		float LampParams[4];  // (53k)
 	};
 	if (!reflectShadeCB)
 		reflectShadeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ReflectShadeConstants>());
@@ -9070,7 +9243,16 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	auto& skylighting = globals::features::skylighting;
 	auto& llf = globals::features::lightLimitFix;
 	const bool sky = skylighting.loaded && skylighting.texProbeArray && skylighting.texProbeArray->srv && skylighting.stbn_vec3_2Dx1D_128x128x64;
-	const bool lamps = settings.ReflectionsShadeLights && llf.loaded && llf.lights && llf.lights->srv && llf.lightCount > 0;
+	bool lamps = settings.ReflectionsShadeLights && llf.loaded && llf.lights && llf.lights->srv && llf.lightCount > 0;
+	// (53k) Lamps in Reflections: Nearest 16 Only: this dispatch's own list (at most 16 of LLF's lights); none of them lights anything -> no lamps.
+	// BuildShadeLamps false (no buffer): LLF's whole list as 53j.
+	shadeLampAll = lamps ? llf.lightCount : 0u;
+	shadeLampCount = shadeLampAll;
+	bool nearLamps = false;
+	if (lamps && settings.ReflectionsLampsNearest16 && BuildShadeLamps()) {
+		nearLamps = shadeLampCount > 0;
+		lamps = nearLamps;  // every light disabled: 53j's loop would skip each of them
+	}
 	const bool debug = reflectDebugView == ReflectDebugView::ShadeVsScreen && EnsureDebugColor() && debugColorUAV;
 	const bool stats = shadeStats && shadeStatsUAV;
 	ReflectShadeConstants cb{};
@@ -9083,11 +9265,19 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	              (water ? (64u | (reflWaterStride << 8)) : 0u) |  // (53f)
 	              (settings.ReflectionsBrightnessFix ? 0x1000u : 0u) |  // (53h) Brightness Fix
 	              (reflectLampRayThisFrame && lamps ? 0x2000u : 0u) |  // (53h) the strongest lamp's shadow ray ran (ReflectOut bits 11 / 12)
-	              (globals::features::inverseSquareLighting.loaded ? 0x4000u : 0u);  // (53h) Lighting.hlsl has ISL
+	              (globals::features::inverseSquareLighting.loaded ? 0x4000u : 0u) |  // (53h) Lighting.hlsl has ISL
+	              (nearLamps ? 0x8000u : 0u) |  // (53k) Nearest 16 Only: t13 = shadeLampSRV, LampBound / LampParams
+	              (settings.ReflectionsSkipScreenHits ? 0x10000u : 0u) |  // (53k) Skip Hits Seen on Screen
+	              (settings.ReflectionsSkipScreenHits && settings.ReflectionsWaterStrict ? 0x20000u : 0u) |  // ... water records too (strict test)
+	              (a_waterOnly ? 0x40000u : 0u);  // (53k) One Frame Late: this frame's water records only
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
-	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
+	cb.Params[2] = lamps ? static_cast<float>(shadeLampCount) : 0.0f;
 	cb.Params[3] = static_cast<float>(reflWaterCamZ);  // (53f)
+	if (nearLamps) {
+		std::copy_n(shadeLampBound, 4, cb.LampBound);
+		cb.LampParams[0] = kShadeLampFloor;
+	}
 	reflectShadeCB->Update(cb);
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
@@ -9096,14 +9286,13 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadeStatsUAV.get(), zero);
 	}
-	ID3D11ShaderResourceView* srvs[17] = { backend.ReflectOutSRV(), backend.ReflectDirSRV(), backend.ReflectSurf0SRV(), backend.ReflectSurf1SRV(),
-		backend.MaterialTableSRV() };
+	ID3D11ShaderResourceView* srvs[17] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
 	srvs[16] = water ? backend.ReflectWaterSRV() : nullptr;  // (53f)
 	for (std::uint32_t page = 0; page < RayTracingRT::kMaterialMaxPages; ++page)
 		srvs[5 + page] = backend.MaterialPageSRV(page);
 	srvs[11] = sky ? skylighting.texProbeArray->srv.get() : nullptr;
 	srvs[12] = sky ? skylighting.stbn_vec3_2Dx1D_128x128x64.get() : nullptr;
-	srvs[13] = lamps ? llf.lights->srv.get() : nullptr;
+	srvs[13] = lamps ? (nearLamps ? shadeLampSRV.get() : llf.lights->srv.get()) : nullptr;
 	srvs[14] = a_depth;
 	srvs[15] = a_screenColor;
 	ID3D11UnorderedAccessView* uavs[3] = { shadeUAV.get(), stats ? shadeStatsUAV.get() : nullptr, debug ? debugColorUAV.get() : nullptr };
@@ -9158,6 +9347,341 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		reflectDebugDrawn = true;
 	shadeThisFrame = true;
 	shadeFrame = globals::state->frameCount;  // (53f) once a frame
+	return true;
+}
+
+float RayTracing::EffectiveRoughEnd() const
+{
+	// (53k) RT Reflection Roughness Limit (0.50 default): the end never past the saved Rough Fade End; at 0.65 with the 0.30 / 0.65 preset = 53j.
+	const float end = std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f);
+	return std::min(end, std::clamp(settings.ReflectionsRoughLimit, 0.2f, 1.0f));
+}
+
+float RayTracing::EffectiveRoughStart() const
+{
+	// (53k) The fade starts 0.25 below the limit (or at the saved Rough Fade Start, whichever is lower).
+	const float start = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
+	return std::min(start, std::max(std::clamp(settings.ReflectionsRoughLimit, 0.2f, 1.0f) - 0.25f, 0.0f));
+}
+
+bool RayTracing::EnsureMissMask(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53k) Made with the gap fill at render size (2227x1253: 2.7 MB); a new size starts without a valid mask.
+	if (missMask.texture && missMaskWidth == a_width && missMaskHeight == a_height)
+		return true;
+	ReleaseMissMask();
+	if (a_width == 0 || a_height == 0)
+		return false;
+	auto* device = globals::d3d::device;
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = a_width;
+	desc.Height = a_height;
+	desc.MipLevels = 1;
+	desc.ArraySize = 1;
+	desc.Format = DXGI_FORMAT_R8_UINT;
+	desc.SampleDesc.Count = 1;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	if (FAILED(device->CreateTexture2D(&desc, nullptr, missMask.texture.put())) || FAILED(device->CreateShaderResourceView(missMask.texture.get(), nullptr, missMask.srv.put())) ||
+		FAILED(device->CreateUnorderedAccessView(missMask.texture.get(), nullptr, missMask.uav.put()))) {
+		ReleaseMissMask();
+		return false;
+	}
+	missMaskWidth = a_width;
+	missMaskHeight = a_height;
+	return true;
+}
+
+void RayTracing::ReleaseMissMask()
+{
+	missMask = {};
+	missMaskWidth = missMaskHeight = 0;
+	missMaskFrame = UINT32_MAX;
+}
+
+void RayTracing::NoteMissMaskWritten(std::uint32_t a_width, std::uint32_t a_height)
+{
+	if (a_width == missMaskWidth && a_height == missMaskHeight)
+		missMaskFrame = globals::state->frameCount;
+}
+
+bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, const float a_cameraDelta[4])
+{
+	// (53k) Written by last frame's march at this size, and no camera cut since (moved more than kAOCutDistance or turned more than 60
+	// degrees): otherwise this frame traces as 53j (the next march writes a fresh mask).
+	bool valid = missMask.srv && missMaskFrame != UINT32_MAX && missMaskFrame + 1 == globals::state->frameCount && missMaskWidth == a_width &&
+	             missMaskHeight == a_height && aoNormalPrev.frame + 1 == globals::state->frameCount;
+	if (valid) {
+		const double moved = std::sqrt(static_cast<double>(a_cameraDelta[0]) * a_cameraDelta[0] + static_cast<double>(a_cameraDelta[1]) * a_cameraDelta[1] +
+										static_cast<double>(a_cameraDelta[2]) * a_cameraDelta[2]);
+		// The centre ray's direction through both frames' inverse view-projections (row-major, as the shaders read them).
+		auto forward = [](const float* a_m, double o_dir[3]) {
+			double p[2][3]{};
+			for (int k = 0; k < 2; ++k) {
+				const double v[4] = { 0.0, 0.0, k == 0 ? 0.25 : 0.75, 1.0 };
+				double h[4]{};
+				for (int r = 0; r < 4; ++r)
+					h[r] = a_m[r * 4 + 0] * v[0] + a_m[r * 4 + 1] * v[1] + a_m[r * 4 + 2] * v[2] + a_m[r * 4 + 3] * v[3];
+				for (int a = 0; a < 3; ++a)
+					p[k][a] = std::abs(h[3]) > 1e-12 ? h[a] / h[3] : 0.0;
+			}
+			double len = 0.0;
+			for (int a = 0; a < 3; ++a) {
+				o_dir[a] = p[1][a] - p[0][a];
+				len += o_dir[a] * o_dir[a];
+			}
+			len = std::sqrt(len);
+			for (int a = 0; a < 3; ++a)
+				o_dir[a] = len > 1e-12 ? o_dir[a] / len : 0.0;
+		};
+		float now[16];
+		std::memcpy(now, &globals::game::frameBufferCached.GetCameraViewProjInverse(0), sizeof(now));
+		double a[3], b[3];
+		forward(now, a);
+		forward(aoNormalPrev.invViewProj, b);
+		const double cosTurn = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+		valid = std::isfinite(moved) && moved <= kAOCutDistance && cosTurn >= kAOCutCos;
+	}
+	++(valid ? missMaskUsedFrames : missMaskFallbackFrames);
+	return valid;
+}
+
+RayTracing::RecordViews RayTracing::LateRecordViews() const
+{
+	return RecordViews{ lateRecord[0].srv.get(), lateRecord[1].srv.get(), lateRecord[2].srv.get(), lateRecord[3].srv.get() };
+}
+
+void RayTracing::ReleaseLateRecord()
+{
+	for (auto& t : lateRecord)
+		t = {};
+	lateWidth = lateHeight = 0;
+	lateValidThisFrame = false;
+}
+
+void RayTracing::ReprojectLateRecord()
+{
+	// (53k) Reflections One Frame Late. Off / not Gap Fill / no land consumer: its textures go. A camera cut (moved more than kAOCutDistance or
+	// turned more than 60 degrees), a resize, a frame without last frame's land record, a missing input: lateValidThisFrame stays false and the
+	// land Gap Fill waits for this frame's record as 53j.
+	if (!settings.ReflectionsOneFrameLate || settings.ReflectionsMode != 2 || !ReflectLandWanted() || !reflectOffReason.empty()) {
+		if (lateRecord[0].texture)
+			ReleaseLateRecord();
+		return;
+	}
+	const auto& prev = lateRecordPrev;
+	auto* renderer = globals::game::renderer;
+	auto depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
+	const std::uint32_t width = prev.width, height = prev.height;
+	if (!prev.valid || width == 0 || height == 0 || !depth.depthSRV || !backend.ReflectOutSRV() || !backend.ReflectDirSRV() || !backend.DepthMaskSRV() ||
+		backend.ReflectWidth() != width || backend.ReflectHeight() != height) {
+		++lateFallbackFrames;
+		return;
+	}
+	const auto& fb = globals::game::frameBufferCached;
+	const float4 camera = fb.GetCameraPosAdjust(0);
+	const double delta[3] = { camera.x - prev.camera[0], camera.y - prev.camera[1], camera.z - prev.camera[2] };
+	float invViewProj[16];
+	std::memcpy(invViewProj, &fb.GetCameraViewProjInverse(0), sizeof(invViewProj));
+	{
+		// Camera cut: the centre rays of both frames (as MissMaskValid).
+		auto forward = [](const float* a_m, double o_dir[3]) {
+			double p[2][3]{};
+			for (int k = 0; k < 2; ++k) {
+				const double v[4] = { 0.0, 0.0, k == 0 ? 0.25 : 0.75, 1.0 };
+				double h[4]{};
+				for (int r = 0; r < 4; ++r)
+					h[r] = a_m[r * 4 + 0] * v[0] + a_m[r * 4 + 1] * v[1] + a_m[r * 4 + 2] * v[2] + a_m[r * 4 + 3] * v[3];
+				for (int a = 0; a < 3; ++a)
+					p[k][a] = std::abs(h[3]) > 1e-12 ? h[a] / h[3] : 0.0;
+			}
+			double len = 0.0;
+			for (int a = 0; a < 3; ++a) {
+				o_dir[a] = p[1][a] - p[0][a];
+				len += o_dir[a] * o_dir[a];
+			}
+			len = std::sqrt(len);
+			for (int a = 0; a < 3; ++a)
+				o_dir[a] = len > 1e-12 ? o_dir[a] / len : 0.0;
+		};
+		double a[3], b[3];
+		forward(invViewProj, a);
+		forward(prev.invViewProj, b);
+		const double moved = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
+		if (!std::isfinite(moved) || moved > kAOCutDistance || a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < kAOCutCos) {
+			++lateFallbackFrames;
+			return;
+		}
+	}
+	if (!reflectReprojectCS) {
+		bool failed = false;
+		if (!PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed)) {
+			if (failed) {
+				logger::warn("[RayTracing] Reflections One Frame Late: ReflectReprojectCS did not compile; the land Gap Fill keeps waiting for this frame's record");
+				settings.ReflectionsOneFrameLate = false;
+			}
+			++lateFallbackFrames;
+			return;
+		}
+	}
+	if (!lateRecord[0].texture || lateWidth != width || lateHeight != height) {
+		ReleaseLateRecord();
+		auto* device = globals::d3d::device;
+		for (auto& t : lateRecord) {
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = width;
+			desc.Height = height;
+			desc.MipLevels = 1;
+			desc.ArraySize = 1;
+			desc.Format = DXGI_FORMAT_R32_UINT;
+			desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, t.texture.put())) || FAILED(device->CreateShaderResourceView(t.texture.get(), nullptr, t.srv.put())) ||
+				FAILED(device->CreateUnorderedAccessView(t.texture.get(), nullptr, t.uav.put()))) {
+				ReleaseLateRecord();
+				++lateFallbackFrames;
+				return;
+			}
+		}
+		lateWidth = width;
+		lateHeight = height;
+		logger::info("[RayTracing] Reflections One Frame Late: record copies {}x{} ({:.1f} MB)", width, height, static_cast<double>(width) * height * 16.0 / (1024.0 * 1024.0));
+	}
+	struct alignas(16) ReprojectConstants
+	{
+		float InvViewProj[16];
+		float PrevViewProj[16];
+		float PrevInvViewProj[16];
+		float CameraDelta[4];
+		std::uint32_t Size[4];
+	};
+	if (!reflectReprojectCB)
+		reflectReprojectCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ReprojectConstants>());
+	ReprojectConstants cb{};
+	std::copy_n(invViewProj, 16, cb.InvViewProj);
+	std::copy_n(prev.viewProj, 16, cb.PrevViewProj);
+	std::copy_n(prev.invViewProj, 16, cb.PrevInvViewProj);
+	for (int a = 0; a < 3; ++a)
+		cb.CameraDelta[a] = static_cast<float>(delta[a]);
+	cb.Size[0] = width;
+	cb.Size[1] = height;
+	reflectReprojectCB->Update(cb);
+	auto* context = globals::d3d::context;
+	ID3D11Buffer* cbs[1] = { reflectReprojectCB->CB() };
+	ID3D11ShaderResourceView* srvs[6] = { depth.depthSRV, backend.DepthMaskSRV(), backend.ReflectOutSRV(), backend.ReflectDirSRV(), backend.ReflectSurf0SRV(),
+		backend.ReflectSurf1SRV() };
+	ID3D11UnorderedAccessView* uavs[4] = { lateRecord[0].uav.get(), lateRecord[1].uav.get(), lateRecord[2].uav.get(), lateRecord[3].uav.get() };
+	auto* timers = Util::GpuPassTimers::GetSingleton();
+	timers->End(Util::GpuBucket::RayTracing);
+	timers->Begin(Util::GpuBucket::RayTracingReflectSync);  // (its own small cost, on the reflection rows)
+	context->CSSetConstantBuffers(0, 1, cbs);
+	context->CSSetShaderResources(0, 6, srvs);
+	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+	context->CSSetShader(reflectReprojectCS.get(), nullptr, 0);
+	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[6]{};
+	ID3D11UnorderedAccessView* nullUavs[4]{};
+	ID3D11Buffer* nullCb = nullptr;
+	context->CSSetShaderResources(0, 6, nullSrvs);
+	context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+	context->CSSetConstantBuffers(0, 1, &nullCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+	timers->End(Util::GpuBucket::RayTracingReflectSync);
+	timers->Begin(Util::GpuBucket::RayTracing);
+	lateValidThisFrame = true;
+	++lateUsedFrames;
+}
+
+RayTracing::RecordViews RayTracing::CurrentRecordViews() const
+{
+	return RecordViews{ backend.ReflectOutSRV(), backend.ReflectDirSRV(), backend.ReflectSurf0SRV(), backend.ReflectSurf1SRV() };
+}
+
+bool RayTracing::BuildShadeLamps()
+{
+	// (53k) Lamps in Reflections: Nearest 16 Only. Light Limit Fix's list as uploaded this frame (lastLights mirrors its buffer; positions relative
+	// to its eye = this frame's camera, as ReflectShadeCS reads them), the kReflectNearLamps nearest by (distance - radius) -- the key the
+	// trace's lamp list uses -- copied in LLF's order (with <= 16 lights: the 53j list), and a sphere holding every copied light's radius sphere
+	// (outside it the loop adds nothing). Disabled lights are left out (the loop skips them). False: no buffer (the caller uses LLF's list).
+	auto& llf = globals::features::lightLimitFix;
+	shadeLampCount = 0;
+	std::fill_n(shadeLampBound, 4, 0.0f);
+	const std::uint32_t total = std::min<std::uint32_t>(static_cast<std::uint32_t>(llf.lastLights.size()), llf.lightCount);
+	if (!llf.loaded || total == 0)
+		return false;
+	auto* device = globals::d3d::device;
+	auto* context = globals::d3d::context;
+	if (!shadeLampBuffer) {
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = static_cast<UINT>(sizeof(LightLimitFix::LightData) * kReflectNearLamps);
+		desc.Usage = D3D11_USAGE_DYNAMIC;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = sizeof(LightLimitFix::LightData);
+		if (FAILED(device->CreateBuffer(&desc, nullptr, shadeLampBuffer.put()))) {
+			shadeLampBuffer = nullptr;
+			return false;
+		}
+		D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_UNKNOWN;
+		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srv.Buffer.FirstElement = 0;
+		srv.Buffer.NumElements = kReflectNearLamps;
+		if (FAILED(device->CreateShaderResourceView(shadeLampBuffer.get(), &srv, shadeLampSRV.put()))) {
+			shadeLampBuffer = nullptr;
+			shadeLampSRV = nullptr;
+			return false;
+		}
+	}
+	struct Pick
+	{
+		float key;
+		std::uint32_t index;
+	};
+	static thread_local std::vector<Pick> picks;
+	picks.clear();
+	for (std::uint32_t i = 0; i < total; ++i) {
+		const auto& l = llf.lastLights[i];
+		const std::uint32_t flags = static_cast<std::uint32_t>(l.lightFlags.underlying());
+		if (flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Disabled))
+			continue;
+		const double x = l.positionWS[0].data.x, y = l.positionWS[0].data.y, z = l.positionWS[0].data.z;
+		const double d = std::sqrt(x * x + y * y + z * z);
+		const float key = static_cast<float>(d - static_cast<double>(l.radius));
+		picks.push_back({ std::isfinite(key) ? key : 3.0e38f, i });
+	}
+	if (picks.size() > kReflectNearLamps) {
+		std::nth_element(picks.begin(), picks.begin() + kReflectNearLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
+		picks.resize(kReflectNearLamps);
+		std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.index < b.index; });
+	}
+	if (picks.empty())
+		return true;  // every light disabled: shadeLampCount 0
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	if (FAILED(context->Map(shadeLampBuffer.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
+		return false;
+	auto* out = static_cast<LightLimitFix::LightData*>(mapped.pData);
+	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+	for (std::size_t k = 0; k < picks.size(); ++k) {
+		const auto& l = llf.lastLights[picks[k].index];
+		out[k] = l;
+		const double c[3] = { l.positionWS[0].data.x, l.positionWS[0].data.y, l.positionWS[0].data.z };
+		const double r = std::isfinite(l.radius) ? std::max(static_cast<double>(l.radius), 0.0) * 1.01 + 1.0 : 1e30;
+		for (int a = 0; a < 3; ++a) {
+			lo[a] = std::min(lo[a], c[a] - r);
+			hi[a] = std::max(hi[a], c[a] + r);
+		}
+	}
+	context->Unmap(shadeLampBuffer.get(), 0);
+	double r2 = 0.0;
+	for (int a = 0; a < 3; ++a) {
+		shadeLampBound[a] = static_cast<float>(0.5 * (lo[a] + hi[a]));
+		r2 += 0.25 * (hi[a] - lo[a]) * (hi[a] - lo[a]);
+	}
+	shadeLampBound[3] = static_cast<float>(std::min(std::sqrt(r2) + 1.0, 3.0e37));
+	shadeLampCount = static_cast<std::uint32_t>(picks.size());
 	return true;
 }
 
@@ -10835,19 +11359,25 @@ void RayTracing::DrawReflectionsPage()
 	// and the detailed status.
 	ImGui::PushID("rtReflectPage");
 	DrawMasterHeader();
-	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 2);
+	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 3);
 	settings.ReflectionsQuality = std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom);
 	settings.ReflectionsOffscreenColor = std::clamp(settings.ReflectionsOffscreenColor, 0, 1);
 	settings.ReflectionsRoughStart = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
 	settings.ReflectionsRoughEnd = std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f);
 	settings.ReflectionsOffscreenBrightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
+	settings.ReflectionsRoughLimit = std::clamp(settings.ReflectionsRoughLimit, 0.2f, 1.0f);  // (53k)
+	settings.ReflectionsMaxDistance = std::clamp(settings.ReflectionsMaxDistance, 500.0f, 16384.0f);
+	settings.ReflectionsWaterMaxDistance = std::clamp(settings.ReflectionsWaterMaxDistance, 1000.0f, 32768.0f);
 	if (ImGui::TreeNodeEx("Reflections", ImGuiTreeNodeFlags_DefaultOpen)) {
-		// (53f) Off / Gap Fill. Trace Only (the same rays, nothing in the picture) is under Diagnostics.
+		// (53f) Off / Gap Fill. Trace Only (the same rays, nothing in the picture) is under Diagnostics. (53k) + Water Only.
 		{
-			const char* preview = settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 2 ? "Gap Fill" : "Trace Only (see Diagnostics)");
+			const char* preview = settings.ReflectionsMode == 0 ? "Off" :
+			                      (settings.ReflectionsMode == 2 ? "Gap Fill" : (settings.ReflectionsMode == 3 ? "Water Only" : "Trace Only (see Diagnostics)"));
 			if (ImGui::BeginCombo("RT Reflections", preview)) {
 				if (ImGui::Selectable("Off", settings.ReflectionsMode == 0))
 					settings.ReflectionsMode = 0;
+				if (ImGui::Selectable("Water Only", settings.ReflectionsMode == 3))
+					settings.ReflectionsMode = 3;
 				if (ImGui::Selectable("Gap Fill", settings.ReflectionsMode == 2))
 					settings.ReflectionsMode = 2;
 				ImGui::EndCombo();
@@ -10859,6 +11389,9 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("  Ray Tracing's reflections find nothing and the cubemap would be shown (eaves, indoors, wet stone, polished floors), a");
 				ImGui::Text("  reflection ray says what is really there. Land needs Screen Space Ray Tracing > Enable Specular with its Dynamic");
 				ImGui::Text("  Cubemaps fallback; without it only the water uses rays.");
+				ImGui::Text("  Water Only (53k): just the water part. No land rays, no land smoothing (its textures are released), and the land's");
+				ImGui::Text("  Screen Space Ray Tracing pass never waits for the ray-tracing queue. Land reflections show the cubemap where the screen");
+				ImGui::Text("  finds nothing (as with Off).");
 				ImGui::Text("Off: exactly as 53e (no terrain in the scene, no textures, no rays).");
 				ImGui::Text("Trace Only (the same rays, results only in the debug views and F7) is under Diagnostics.");
 			}
@@ -10923,6 +11456,30 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("Land only. On (default): semi-rough surfaces (satin, worn stone) trace every second or fourth pixel and every pixel there");
 			ImGui::Text("  takes this frame's rays of its neighbours on the same surface (by depth, normal and roughness). Cheaper and calmer.");
 			ImGui::Text("Off: every such pixel traces its own ray (more rays, more grain); for comparing. Mirror-like surfaces always trace every pixel.");
+		}
+		// (53k)
+		ImGui::Indent();
+		ImGui::BeginDisabled(!settings.ReflectionsBandResolve);
+		ImGui::Checkbox("Band Resolve: Spread Phases", &settings.ReflectionsSpreadPhases);
+		ImGui::EndDisabled();
+		ImGui::Unindent();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default, 53k): on the roughest surfaces that trace one pixel of every 2x2, neighbouring 2x2 blocks take turns at");
+			ImGui::Text("  different corners, instead of the whole screen switching corners together every frame (that lockstep repeated every 4");
+			ImGui::Text("  frames). Off: as 53j.");
+		}
+		ImGui::Checkbox("Trace Only Where the Screen Missed", &settings.ReflectionsTraceMissed);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Land only. On (default, 53k): a surface gets reflection rays only where the screen's own reflection (Screen Space Ray");
+			ImGui::Text("  Tracing) found nothing reliable there last frame (and 2 pixels around it). Elsewhere the ray result was never used, so");
+			ImGui::Text("  most rays are saved. A spot that just came into view keeps the cubemap for one frame; after a camera cut or a");
+			ImGui::Text("  resolution change every candidate pixel traces for that frame. Off: as 53j (every candidate pixel traces).");
+		}
+		ImGui::Checkbox("Lamps Only on Smooth Surfaces", &settings.ReflectionsLampsSmoothOnly);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default, 53k): lamps light off-screen reflected surfaces (and get their shadow ray) only for reflections on smooth");
+			ImGui::Text("  surfaces (roughness below 0.3) and on water. Blurry reflections on rougher surfaces get the sun and the sky light");
+			ImGui::Text("  only: slightly darker near lamps at night there, much cheaper. Off: as 53j.");
 		}
 		// (53h) The fixes after the 53f feedback, one switch each (default on; off = exactly 53g for that part).
 		ImGui::Checkbox("Brightness Fix", &settings.ReflectionsBrightnessFix);
@@ -11044,6 +11601,54 @@ void RayTracing::DrawReflectionsPage()
 				}
 			}
 			ImGui::EndDisabled();
+			// (53k) Cheaper / steadier (not part of the presets; each off or at its 53j value = 53j).
+			ImGui::BeginDisabled(settings.ReflectionsMode == 0);
+			ImGui::SliderFloat("RT Reflection Roughness Limit", &settings.ReflectionsRoughLimit, 0.2f, 1.0f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Land: how rough a surface may be and still get ray-traced reflections (default 0.50, 53j: 0.65). The ray-traced part");
+				ImGui::Text("  fades out smoothly from 0.25 below this value up to it (never past Rough Fade Start / End below); rougher surfaces");
+				ImGui::Text("  keep the cubemap as without rays. Lower = fewer rays, slightly duller reflections on satin surfaces. 0.65 = as 53j.");
+				ImGui::Text("Now in use: fade %.2f - %.2f.", EffectiveRoughStart(), EffectiveRoughEnd());
+			}
+			ImGui::SliderFloat("RT Reflection Max Distance", &settings.ReflectionsMaxDistance, 500.0f, 8192.0f, "%.0f units");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Land: a reflection ray that hits nothing within this distance gives no ray-traced answer (default 4000 units, about");
+				ImGui::Text("  57 m); the screen or the cubemap answers there, as without rays. 8192 = as 53j.");
+			}
+			ImGui::SliderFloat("Water: RT Max Distance", &settings.ReflectionsWaterMaxDistance, 1000.0f, 16384.0f, "%.0f units");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Water mirror rays: the same limit for the water (default 8000 units, about 114 m; water shows distant banks and cliffs).");
+				ImGui::Text("  Beyond it the water's later steps answer (the screen, the cubemap with its distant-content fix). 16384 = as 53j.");
+			}
+			ImGui::Checkbox("Keep Materials When Characters Refresh", &settings.ReflectionsKeepMaterials);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53k): when a character's face or body shape is captured again only because its vertices moved (a blink,");
+				ImGui::Text("  an expression), the new copy keeps the old one's material and texture coordinates instead of reading, allocating and");
+				ImGui::Text("  uploading them again. Off: as 53j.");
+			}
+			ImGui::Checkbox("Shade Only Used Hits", &settings.ReflectionsSkipScreenHits);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53k): the shading pass leaves out reflection hits that are plainly visible on screen (well inside the");
+				ImGui::Text("  screen, the screen shows that very spot, no edge nearby): land and water take those from the screen and never used");
+				ImGui::Text("  the shaded colour. Misses were never shaded. For the brightness measurement one pixel in four is still shaded.");
+				ImGui::Text("  Water hits only with Water: Strict On-screen Test. Off: as 53j.");
+			}
+			ImGui::Checkbox("Reflections One Frame Late", &settings.ReflectionsOneFrameLate);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default). On (53k, for A/B): the land part uses the previous frame's reflection rays, moved to this frame's pixels,");
+				ImGui::Text("  so the screen reflections never wait for the ray-tracing queue. Moving characters and doors show in floor reflections");
+				ImGui::Text("  one frame late; after a camera cut or a resolution change it waits as before for that frame. Water always uses this");
+				ImGui::Text("  frame's rays (no ghosting on mirrors and water). Costs about 16 bytes per render pixel while on.");
+				if (settings.ReflectionsOneFrameLate)
+					ImGui::Text("Frames using it: %u, waited instead: %u.", lateUsedFrames, lateFallbackFrames);
+			}
+			ImGui::Checkbox("Attribute Buffer: Cap at 96 MB", &settings.ReflectionsAttrCap);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53k): the buffer of texture coordinates for reflected materials grows to 96 MB at most (53j: 128 MB).");
+				ImGui::Text("  Objects that do not fit any more show the cubemap colour in off-screen reflections (as with materials off). A buffer");
+				ImGui::Text("  that already grew larger stays until materials or reflections are switched off. Off: as 53j.");
+			}
+			ImGui::EndDisabled();
 			const ReflectionPresetValues before = CurrentReflectionValues();
 			ImGui::BeginDisabled(settings.ReflectionsMode == 0);
 			ImGui::Checkbox("Terrain in RT Scene (reflections only)", &settings.ReflectionsTerrain);
@@ -11086,6 +11691,15 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("On (all presets): rays from rough surfaces (roughness above about 0.35, fading in smoothly) treat leaves and other cut-outs");
 				ImGui::Text("  as solid instead of testing up to 16 of them, and look less far (down to 30 %% of the range at roughness 0.9). A rough");
 				ImGui::Text("  ray that finds nothing in its shorter range keeps the old cubemap. Off: as 48c (every ray tests its cut-outs, full range).");
+			}
+			// (53k) Not part of the presets (the preset comparison below ignores it).
+			ImGui::Indent();
+			ImGui::Checkbox("Rough Rays: Leaves Solid from 0.25", &settings.ReflectionsRoughLeavesSolid25);
+			ImGui::Unindent();
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53k): land rays from surfaces rougher than 0.25 (fading in from 0.2) already treat leaves and other cut-outs as");
+				ImGui::Text("  solid (blurry reflections cannot show the gaps between leaves anyway). Mirror-like surfaces and water keep testing them.");
+				ImGui::Text("  Off: as 53j (from about 0.35, with the switch above).");
 			}
 			// (48f) The data half of the material step.
 			ImGui::Checkbox("Reflections: Capture Materials", &settings.ReflectionsMaterials);
@@ -11137,6 +11751,21 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("  more ray per hit, only where that lamp carries a real share of the light there, so rain outdoors costs little), and in");
 					ImGui::Text("  Interior Sun cells the sun ray above runs indoors too (sunlight through windows). Needs Material Hits: Lamps / Sun");
 					ImGui::Text("  Shadow Ray. Off: as 53g (lamps unshadowed, no sun ray indoors).");
+				}
+				// (53k) Both lamp loops (the strongest-lamp search for the shadow ray and the shading of the hits).
+				ImGui::Indent();
+				ImGui::BeginDisabled(!settings.ReflectionsShadeLights);
+				ImGui::Checkbox("Lamps in Reflections: Nearest 16 Only", &settings.ReflectionsLampsNearest16);
+				ImGui::EndDisabled();
+				ImGui::Unindent();
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("On (default, 53k): reflected off-screen surfaces are lit by (and their lamp shadow ray chooses among) the 16 lamps");
+					ImGui::Text("  nearest you instead of every lamp in Light Limit Fix's list (towns at night: often 40 - 128), and a surface far from");
+					ImGui::Text("  every one of them skips the lamps at once. A lamp adding less than 0.5 %% of what the sun (in its shadow: none) and");
+					ImGui::Text("  the sky give that surface is left out. With 16 lamps or fewer the result is as before.");
+					ImGui::Text("Off: as 53j (every lamp, every hit).");
+					if (shadeLampAll > 0)
+						ImGui::Text("Last shading pass: %u of %u lamps in the list.", shadeLampCount, shadeLampAll);
 				}
 				// (48h)
 				ImGui::Checkbox("Material Hits: Glow", &settings.ReflectionsShadeGlow);
@@ -11673,6 +12302,17 @@ void RayTracing::DrawObjectRows()
 		}
 		// (49m) Refresh Changed Character Shapes: (50b) retired, always on.
 		// (50p) Characters: Keep Shadows While Rebuilding: (50r) fixed on (switch removed).
+		ImGui::Checkbox("Character Refresh: Update in Place", &settings.CharRefreshInPlace);  // (53k)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default, 53k): when a face or body changes shape (blinks, expressions, talking; about 4 times a second near a follower),");
+			ImGui::Text("  only its new vertex positions are uploaded into the copy the ray tracer already has, and the next posing picks them up:");
+			ImGui::Text("  no new copy and no rebuild of the character's ray-tracing structure. A real change (equip, dismember) still makes a new");
+			ImGui::Text("  copy, but the character's structure is rebuilt once for it instead of twice. Shapes captured before switching it on");
+			ImGui::Text("  keep the old way until they are captured again. Off: as 53j.");
+			const auto& ch = characters.GetStats();
+			ImGui::Text("Refreshes so far: face %u, body %u, changed identity %u; updated in place %u, re-captured with the material kept %u.", ch.refreshFace,
+				ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial);
+		}
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}
@@ -12317,7 +12957,7 @@ void RayTracing::DrawDiagnostics()
 		ImGui::Text("In use: sun shadows %s, point-light shadows %s, ambient occlusion %s, reflections %s",
 			settings.SunShadows ? kQualityNames[std::clamp(settings.QualityLevel, 0, 5)] : "Off", settings.PointLights ? kTierNames[std::clamp(settings.PointQuality, 0, kTierCustom) + 1] : "Off",
 			settings.AO ? kTierNames[std::clamp(settings.AOQuality, 0, kTierCustom) + 1] : "Off",
-			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
+			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : settings.ReflectionsMode == 3 ? "Water Only" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
 		if (status == Status::Active || status == Status::Inactive || status == Status::Waiting)
 			ImGui::Text("Cost: %.1f ms on the graphics card, %s of video memory", rt.smoothedGpuMs, Megabytes(vram).c_str());
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -12563,6 +13203,11 @@ void RayTracing::DrawDiagnostics()
 					ImGui::Text("Each distinct shape is counted once. Placement: its skinned vertices did not fit the game's own bounds (details in the log).");
 					ImGui::Text("Shader: decals, effect shaders, alpha-blended only, does not cast shadows. Changes (equip, dismember) so far: %u.", ch.retiredShapes);
 				ImGui::Text("  Of those re-captured because their shape changed (Refresh Changed Character Shapes, 49m): %u.", ch.refreshedShapes);
+				// (53k) The churn counters (F7 rt_ch_refresh_face / body / sig, rt_ch_change_group_builds).
+				ImGui::Text("  (53k) Refreshes: face %u, body %u, identity %u; updated in place %u, material kept %u; rest re-uploads %llu, retiring parts", ch.refreshFace,
+					ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial, static_cast<unsigned long long>(sk.restUploadsTotal));
+				ImGui::Text("    left out of a merged rebuild (last frame) %u, merged builds for changed parts (last frame) %u, attribute ranges kept %llu.",
+					sk.supersededLastFrame, sk.groupChangeBuildsLastFrame, static_cast<unsigned long long>(sk.attrInheritedTotal));
 				}
 			}
 			ImGui::Text("BLAS: %u built (%.2f M triangles), %u queued, %u instances, %llu builds total", rt.blasCount,
@@ -12715,7 +13360,7 @@ std::string RayTracing::DescribeForProfile() const
 		text += ", RT reflections off";
 	else
 		text += std::format(", RT reflections {} (quality {}; water {}{}{}{}{}, land {}, band resolve {}, characters {}, leaves see-through {})",
-			settings.ReflectionsMode == 2 ? "gap fill" : "trace only", kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
+			settings.ReflectionsMode == 2 ? "gap fill" : (settings.ReflectionsMode == 3 ? "water only" : "trace only"), kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
 			settings.ReflectionsWater ? "on" : "off", settings.ReflectionsScreenFirst ? ", screen first" : "", settings.ReflectionsWaterHalf ? ", half res" : "",
 			settings.ReflectionsWaterFill ? ", fill uncovered" : "", settings.ReflectionsWaterStrict ? ", strict on-screen test" : "",
 			GapFillConsumer() ? "on" : "off (needs SSRT specular)", settings.ReflectionsBandResolve ? "on" : "off", settings.ReflectionsCharacters ? "on" : "off",
@@ -12879,7 +13524,16 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "auto_brightness", settings.ReflectionsAutoBrightness }, { "auto_brightness_factor", autoBrightness }, { "smoothing", settings.ReflectionsSmoothing },
 			{ "smoothing_ran", globals::features::screenSpaceRayTracing.rtSmoothRanThisFrame }, { "smoothing_mb", globals::features::screenSpaceRayTracing.RTSmoothMegabytes() },
 			{ "firefly_clamp", settings.ReflectionsFireflyClamp }, { "stable_hit_distance", settings.ReflectionsStableHitDistance },
-			{ "lamp_ray", reflectLampRayThisFrame }, { "lamp_count", reflectLampCount }, { "interior_sun_ray", reflectInteriorSun && reflectSunRayThisFrame },
+			{ "lamp_ray", reflectLampRayThisFrame }, { "lamp_count", reflectLampCount },
+			// (53k)
+			{ "lamps_nearest16", settings.ReflectionsLampsNearest16 }, { "lamp_list_all", reflectLampAll }, { "lamp_reach_radius", reflectLampReach },
+			{ "shade_lamps", shadeLampCount }, { "shade_lamps_all", shadeLampAll }, { "shade_only_used_hits", settings.ReflectionsSkipScreenHits },
+			{ "keep_materials", settings.ReflectionsKeepMaterials }, { "one_frame_late", settings.ReflectionsOneFrameLate }, { "late_used_frames", lateUsedFrames },
+			{ "late_fallback_frames", lateFallbackFrames }, { "spread_phases", settings.ReflectionsSpreadPhases }, { "attr_cap_96", settings.ReflectionsAttrCap },
+			{ "trace_missed", settings.ReflectionsTraceMissed }, { "miss_mask_frames", missMaskUsedFrames }, { "miss_mask_fallback_frames", missMaskFallbackFrames },
+			{ "rough_leaves_solid_25", settings.ReflectionsRoughLeavesSolid25 }, { "lamps_smooth_only", settings.ReflectionsLampsSmoothOnly },
+			{ "rough_limit", settings.ReflectionsRoughLimit }, { "max_distance", settings.ReflectionsMaxDistance }, { "water_max_distance", settings.ReflectionsWaterMaxDistance },
+			{ "char_refresh_in_place", settings.CharRefreshInPlace }, { "interior_sun_ray", reflectInteriorSun && reflectSunRayThisFrame },
 			{ "leaves_see_through", settings.ReflectionsLeavesSeeThrough }, { "show_yourself", settings.ReflectionsShowYourself } };
 		// (48f) Capture Materials.
 		const auto& ms = backend.GetMaterialStats();

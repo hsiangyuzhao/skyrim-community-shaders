@@ -66,6 +66,22 @@ RWTexture2D<unorm float4> DebugOut : register(u1);  // (47k) only bound while a 
 #if defined(RT_REFLECT)
 Texture2D<float4> PrevReflectance : register(t4);  // last frame's REFLECTANCE (Deferred.h)
 RWTexture2D<uint> ReflectPrep : register(u2);
+// (53k) ReflectFlags.w: bit 0 "Band Resolve: Spread Phases" (class 3's 2x2 phase offset per 2x2 block over a 4x4-block tile instead
+// of every block in lockstep); bit 1 "Trace Only Where the Screen Missed": ScreenMiss (t5, last frame's march: 1 = its
+// screen hit was not confident) holds valid data for last frame at this size -- a land pixel traces only where it or a pixel within 2 px
+// of its reprojected position (last frame's grid, the material's own candidate) was marked.
+Texture2D<uint> ScreenMiss : register(t5);
+static const uint kSpreadPhases = 1u, kMissMask = 2u;
+bool ScreenMissedNear(int2 q)
+{
+	const int2 maxQ = int2(RenderSize.xy) - 1;
+	const int2 taps[13] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1),
+		int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2) };
+	uint any = 0u;
+	[unroll] for (uint k = 0u; k < 13u; ++k)
+		any |= ScreenMiss[clamp(q + taps[k], int2(0, 0), maxQ)];
+	return any != 0u;
+}
 #endif
 
 float3 PositionAt(float2 uv, float depth, float4x4 invViewProj)
@@ -359,10 +375,23 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 			if ((ReflectFlags.z & 1u) && importance >= 1.0 / 32.0 && inRange)
 				densityClass = (!resolve || importance >= 0.6) ? 1u : (importance >= 0.25 ? 2u : 3u);
 			bool traces = densityClass == 1u;
+			// (53k) Spread Phases: the 2x2 block's phase is offset per block over a 4x4-block tile (a Latin square: every row, column and
+			// every 2x2 group of blocks holds all four offsets), so neighbouring blocks trace different corners in the same frame instead of
+			// the whole screen stepping in lockstep. Each pixel still traces once every 4 frames, in the same corner order.
+			uint phase3 = frame;
+			[branch] if (ReflectFlags.w & kSpreadPhases)
+			{
+				static const uint kBlockPhase[16] = { 0u, 2u, 1u, 3u, 3u, 1u, 2u, 0u, 1u, 3u, 0u, 2u, 2u, 0u, 3u, 1u };
+				const uint2 block = (uint2(p) >> 1) & 3u;
+				phase3 = frame + kBlockPhase[block.y * 4u + block.x];
+			}
 			[flatten] if (densityClass == 2u)
 				traces = ((uint(p.x) + uint(p.y) + frame) & 1u) == 0u;
 			else if (densityClass == 3u)
-				traces = (uint(p.x) & 1u) == (frame & 1u) && (uint(p.y) & 1u) == ((frame >> 1) & 1u);
+				traces = (uint(p.x) & 1u) == (phase3 & 1u) && (uint(p.y) & 1u) == ((phase3 >> 1) & 1u);
+			// (53k) Trace Only Where the Screen Missed (land): only near last frame's screen misses.
+			[branch] if (traces && (ReflectFlags.w & kMissMask))
+				traces = ScreenMissedNear(reflectQ);
 			if (traces) {
 				const uint2 o = uint2(round(saturate(OctEncode(n) * 0.5 + 0.5) * 2047.0));
 				reflectPacked = o.x | (o.y << 11) | (uint(round(roughness * 63.0)) << 22) | (uint(round(saturate(c) * 3.0)) << 28) | (densityClass << 30);

@@ -599,7 +599,7 @@ public:
 		// traces at reduced density and every band pixel takes this frame's traced neighbours' rays (off: every selected pixel traces, own ray).
 		bool ReflectionsModeChosen = false;
 		bool ReflectionsWater = true;
-		bool ReflectionsScreenFirst = false;
+		bool ReflectionsScreenFirst = true;  // (53k) default on for new installs (a saved value is kept)
 		bool ReflectionsCharacters = true;
 		bool ReflectionsLeavesSeeThrough = true;
 		bool ReflectionsShowYourself = false;
@@ -623,6 +623,42 @@ public:
 		bool ReflectionsSmoothing = true;
 		bool ReflectionsFireflyClamp = true;
 		bool ReflectionsStableHitDistance = true;
+		// (53k) Cheaper, steadier RT reflections (each off = 53j for that item):
+		// ReflectionsLampsNearest16 "Lamps in Reflections: Nearest 16 Only" (Advanced, under Shadows for Off-screen Hits): TraceReflectCS's
+		//   strongest-lamp search and ReflectShadeCS's lamp loop see at most the 16 lamps nearest the camera, both skip hits outside every lamp's
+		//   reach, the shading drops lamps below 0.5 % of the hit's other light. ReflectionsSkipScreenHits "Shading: Skip Hits Seen on Screen"
+		//   (Advanced): ReflectShadeCS leaves out hits every consumer takes from the screen. ReflectionsKeepMaterials "Keep Materials When
+		//   Characters Refresh" (Advanced): a content-only re-capture keeps the shape's material and attribute range. ReflectionsOneFrameLate
+		//   "Reflections One Frame Late" (Advanced, off): land Gap Fill reads last frame's record, reprojected (no wait). ReflectionsSpreadPhases
+		//   "Band Resolve: Spread Phases": the one-per-2x2 class rotates with a per-block offset (16 phases) instead of in lockstep.
+		//   ReflectionsAttrCap "Attribute Buffer: Cap at 96 MB" (Advanced).
+		bool ReflectionsLampsNearest16 = true;
+		bool ReflectionsSkipScreenHits = true;
+		bool ReflectionsKeepMaterials = true;
+		bool ReflectionsOneFrameLate = false;
+		bool ReflectionsSpreadPhases = true;
+		bool ReflectionsAttrCap = true;
+		// (53k) CharRefreshInPlace "Character Refresh: Update in Place" (Objects in Ray Tracing > Characters): a content-only refresh (face
+		// morphs) re-uploads the rest positions into the shape's own range (same handle and serial: the next skin + refit picks it up, no
+		// merged build); a real re-capture drops the old shape from the merged BLAS once the new one is uploaded (one build, not two).
+		bool CharRefreshInPlace = true;
+		// (53k addendum 3, "RT reflections may be a bit lazy"; each off / at its 53j value = 53j):
+		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
+		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.
+		// ReflectionsWaterTraceMissed "Water: Trace Only Where the Screen Missed": water pixels likewise from the water SSR pass's screen hits.
+		// ReflectionsRoughLeavesSolid25 "Rough Rays: Leaves Solid" (from roughness 0.25, land only; mirrors and water keep the cut-out test).
+		// ReflectionsLampsSmoothOnly "Lamps Only on Smooth Surfaces": lamps (and the lamp shadow ray) only for hits of pixels with roughness < 0.3
+		//   and water rays; rougher pixels' hits get sun + ambient.
+		// ReflectionsRoughLimit "RT Reflection Roughness Limit" (Advanced, 0.50; 53j 0.65): the land fade runs from limit - 0.25 to the limit
+		//   (never past the saved Rough Fade Start / End). ReflectionsMaxDistance "RT Reflection Max Distance" (land, 4000 u) and
+		//   ReflectionsWaterMaxDistance "Water: RT Max Distance" (8000 u): hits beyond count as no RT answer (range end).
+		bool ReflectionsTraceMissed = true;
+		bool ReflectionsWaterTraceMissed = true;
+		bool ReflectionsRoughLeavesSolid25 = true;
+		bool ReflectionsLampsSmoothOnly = true;
+		float ReflectionsRoughLimit = 0.5f;
+		float ReflectionsMaxDistance = 4000.0f;
+		float ReflectionsWaterMaxDistance = 8000.0f;
 	};
 	/// (53f) What the engine's water SSR draw binds for layer (1) of the water reflection chain (AcquireWaterReflections).
 	struct WaterReflectionRT
@@ -644,13 +680,17 @@ public:
 		float shadeScale = 1.0f;                   // (48g) "Off-screen Hit Brightness"
 		float roughStart = 0.30f, roughEnd = 0.65f;  // (53f) the RT weight's roughness ramp (Full Roughness Range: 2 / 3)
 		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve; (53h) kGapFillResolve* bits
+		ID3D11UnorderedAccessView* missMask = nullptr;  // (53k) Trace Only Where the Screen Missed: u7 of the march (flags kGapFillMissMask)
 	};
+	/// (53k) The march wrote the miss mask at this size (next frame's prep may use it).
+	void NoteMissMaskWritten(std::uint32_t a_width, std::uint32_t a_height);
 	/// (53h) ReflectionGapFill::resolve bits (ssrt_raymarch.hlsl kRTResolve*).
 	static constexpr std::uint32_t kGapFillResolveOn = 1u, kGapFillResolveFirefly = 2u, kGapFillResolveSmooth = 4u, kGapFillResolveStableDist = 8u;
 	static constexpr std::uint32_t kGapFillDebug = 1u, kGapFillBeyond = 2u, kGapFillLobe = 4u, kGapFillMatch = 8u, kGapFillHitDistance = 16u,
 	                                 kGapFillWarmUp = 32u,   // (48e)
 	                                 kGapFillMaterial = 64u,  // (48g)
-	                                 kGapFillPreferBright = 128u;  // (48h) only together with kGapFillMaterial
+	                                 kGapFillPreferBright = 128u,  // (48h) only together with kGapFillMaterial
+	                                 kGapFillMissMask = 256u;      // (53k) the march writes the miss mask (u7)
 	/// (46f) RTAO modes (Settings::AOMode); with RTAO off the AO is SSGI's, exactly as before.
 	enum class AOModeKind : int
 	{
@@ -1733,6 +1773,7 @@ private:
 	std::uint32_t shadeFrame = UINT32_MAX;
 	std::uint32_t reflWaterUsedFrame = UINT32_MAX;  // the last frame layer (1) ran (status line)
 	winrt::com_ptr<ID3D11ComputeShader> waterPrepReflectCS;
+	Util::AsyncComputeShader waterPrepReflectAsync;  // (53k) compiled in the background (PrewarmReflectionShaders), never on a visible frame
 	std::unique_ptr<ConstantBuffer> waterPrepReflectCB;
 	bool waterPrepReflectFailed = false;
 	winrt::com_ptr<ID3D11ComputeShader> aoNormalReflectCS, reflectDebugCS;
@@ -1767,8 +1808,19 @@ private:
 	[[nodiscard]] bool ShadeWanted() const;
 	bool EnsureShadeResources(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleaseShadeResources();
+	/// (53k) The hit record a pass reads: the D3D12 trace's shared textures (this frame) or One Frame Late's reprojected copies.
+	struct RecordViews
+	{
+		ID3D11ShaderResourceView* out = nullptr;
+		ID3D11ShaderResourceView* dir = nullptr;
+		ID3D11ShaderResourceView* surf0 = nullptr;
+		ID3D11ShaderResourceView* surf1 = nullptr;
+	};
+	[[nodiscard]] RecordViews CurrentRecordViews() const;
 	bool ShadeReflections(std::uint32_t a_width, std::uint32_t a_height, ID3D11ShaderResourceView* a_screenColor, ID3D11ShaderResourceView* a_depth,
-		bool a_bindShared = false);  // (53f) a_bindShared: bind SharedData / FrameBuffer for the CS stage (the water SSR draw)
+		bool a_bindShared = false, const RecordViews* a_record = nullptr, bool a_waterOnly = false);  // (53f) a_bindShared: bind SharedData /
+	// FrameBuffer for the CS stage (the water SSR draw); (53k) a_record: null = this frame's trace record; a_waterOnly: its water records only.
+	static constexpr float kShadeLampFloor = 0.005f;  // (53k) Nearest 16 Only: a lamp under 0.5 % of the hit's shadowed sun + ambient is left out
 	void UpdateShadeFade();         // (53f) the Off-screen Hit Color fade, once a frame (land Gap Fill or the water SSR draw)
 	std::uint32_t shadeFadeFrame = UINT32_MAX;
 	void ReadShadeStats();
@@ -1799,6 +1851,64 @@ private:
 	bool reflectInteriorSun = false;
 	float reflectInteriorToSun[3]{};
 	bool BuildReflectLamps(const RayTracingRT::FrameInput& a_input, float a_sunRaw);
+	// (53k) "Lamps in Reflections: Nearest 16 Only": the lamp list's reach bound (TraceReflectCS) and ReflectShadeCS's own list of at most 16
+	// Light Limit Fix lights (a D3D11 copy of the nearest ones, in LLF's order) with the sphere holding their radii.
+	// (53k) RT Reflection Roughness Limit: the land fade actually used (prep selection and the march's RT weight).
+	[[nodiscard]] float EffectiveRoughStart() const;
+	[[nodiscard]] float EffectiveRoughEnd() const;
+	// (53k) Trace Only Where the Screen Missed: R8_UINT at render size, written by the gap-fill march (u7), read by the next prep (t5).
+	struct MissMaskTexture
+	{
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+	} missMask;
+	std::uint32_t missMaskWidth = 0, missMaskHeight = 0;
+	std::uint32_t missMaskFrame = UINT32_MAX;  // the frame whose march wrote it
+	bool missMaskUsedThisFrame = false;
+	std::uint32_t missMaskUsedFrames = 0, missMaskFallbackFrames = 0;  // F12: prep frames with / without a valid mask (switch on, land on)
+	bool EnsureMissMask(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleaseMissMask();
+	[[nodiscard]] bool MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, const float a_cameraDelta[4]);
+	// (53k) Reflections One Frame Late: last frame's record reprojected into this frame's pixels (ReflectReprojectCS at RunFrame's start), read by
+	// the land Gap Fill (march, RT Smoothing, ReflectShadeCS) instead of this frame's record; the water SSR pass still waits for this frame's.
+	struct RecordCamera
+	{
+		bool valid = false;  // a land record was traced with this camera
+		std::uint32_t frame = UINT32_MAX, width = 0, height = 0;
+		float invViewProj[16]{};
+		float viewProj[16]{};
+		double camera[3]{};
+	};
+	RecordCamera reflectRecordCam;  // this frame's trace (PrepareReflectionsImpl)
+	RecordCamera lateRecordPrev;    // last frame's, if its record went out (Prepass start)
+	struct LateTexture
+	{
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+	};
+	std::array<LateTexture, 4> lateRecord;  // out, dir, surf0, surf1 (R32_UINT, render size)
+	std::uint32_t lateWidth = 0, lateHeight = 0;
+	bool lateValidThisFrame = false;  // the reprojected record of this frame is ready
+	bool lateUsedThisFrame = false;   // the land Gap Fill used it (the water SSR pass then shades its own water records)
+	std::uint32_t lateUsedFrames = 0, lateFallbackFrames = 0;  // F12
+	winrt::com_ptr<ID3D11ComputeShader> reflectReprojectCS;
+	Util::AsyncComputeShader reflectReprojectAsync;
+	std::unique_ptr<ConstantBuffer> reflectReprojectCB;
+	void ReprojectLateRecord();
+	void ReleaseLateRecord();
+	[[nodiscard]] RecordViews LateRecordViews() const;
+	static constexpr std::uint32_t kReflectNearLamps = 16;
+	winrt::com_ptr<ID3D11Buffer> shadeLampBuffer;
+	winrt::com_ptr<ID3D11ShaderResourceView> shadeLampSRV;
+	std::uint32_t shadeLampCount = 0;     // this frame's ReflectShadeCS lamp count (LLF's count with the switch off)
+	std::uint32_t shadeLampAll = 0;       // LLF's light count this frame
+	float shadeLampBound[4]{};            // camera-relative centre + radius (0 = none)
+	std::vector<std::uint32_t> lampPickScratch;
+	bool BuildShadeLamps();
+	std::uint32_t reflectLampAll = 0;     // lamps in LLF's list when BuildReflectLamps ran (F12)
+	float reflectLampReach = 0.0f;        // the reach bound's radius (F12; 0 = no lamp can pass the gate)
 	// (53h) Automatic Brightness: the factor on Off-screen Hit Brightness (1 = none), eased towards clamp(1 / ratio, 0.5, 2) while >= 1000
 	// samples, back to 1 after kAutoBrightnessIdleS without samples; reset on a cell change.
 	float autoBrightness = 1.0f;
