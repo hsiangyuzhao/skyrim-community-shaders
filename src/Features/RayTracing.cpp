@@ -5406,7 +5406,7 @@ void RayTracing::DrawLateReflectionOverlay()
 	// (53o) Only for RT Shading vs Screen written this frame by the water SSR draw (Water Only): over the finished scene (water included).
 	if (reflectDebugView != ReflectDebugView::ShadeVsScreen || reflectDebugWaterFrame != globals::state->frameCount || !RtWanted() || !debugColorSRV)
 		return;
-	auto* overlay = GetShader(overlayCS, L"Data\Shaders\RayTracing\OverlayCS.hlsl", "OverlayCS");
+	auto* overlay = GetShader(overlayCS, L"Data\\Shaders\\RayTracing\\OverlayCS.hlsl", "OverlayCS");
 	const auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	if (!overlay || !main.UAV || !combineCB)
 		return;
