@@ -5099,6 +5099,16 @@ namespace
 			s["sky_sync"]["strengths_sun_masser_secunda"] = { st[0], st[1], st[2] };
 			s["sky_sync"]["dominant"] = ss.LastDominant();
 		}
+		// (53n) The moons' day fade (one value for the directional light, cloud moonlight, star fade and planetshine), the sun's
+		// true elevation it is read at, whether the sun is setting or rising, and whether the dusk formula (full at -4 deg) is in effect.
+		{
+			const float sunElevationDeg = ss.SunTrueElevationDeg();
+			s["sky_sync"]["sun_true_elevation_deg"] = sunElevationDeg;
+			s["sky_sync"]["sun_phase"] = SkySync::SunIsSetting() ? "setting" : "rising";
+			s["sky_sync"]["moon_day_fade"] = SkySync::MoonDayFade(sunElevationDeg);
+			s["sky_sync"]["moon_dusk_quick_handover"] = ss.settings.MoonDuskQuickHandover;
+			s["sky_sync"]["moon_dusk_quick_active"] = SkySync::MoonDuskQuickActive();
+		}
 
 		// The directional light as State::UpdateSharedData hands it to the shaders (diffuse x fade x the image space's sunlight scale).
 		if (const auto* sm = globals::game::smState; sm && sm->shadowSceneNode[0] && sm->shadowSceneNode[0]->GetRuntimeData().sunLight) {

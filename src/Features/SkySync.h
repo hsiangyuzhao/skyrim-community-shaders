@@ -47,6 +47,10 @@ public:
 		/// (47a2, upstream) Worldspaces where Sky Sync leaves the light to the game (editor IDs, any case).
 		/// Editable in the JSON only. Realms whose weathers keep the same light round the clock.
 		std::vector<std::string> DisabledWorldspaces = { "Blackreach", "AlftandWorld", "Sovngarde", "DLC01SoulCairn", "DLC01Boneyard", "DLC2ApocryphaWorld" };
+		/// (53n) "Moonlight at Dusk: Quick Hand-over" (Physical Sky's Sky Fixes on): while the sun is setting the moonlight comes
+		/// in over 3 degrees of sun depression (full at -4, where the sun's 10 % leftover ends) instead of the dawn retreat's 7
+		/// (full at -8). Dawn is unchanged. Off = 53m.
+		bool MoonDuskQuickHandover = true;
 	};
 
 	Settings settings;
@@ -276,6 +280,11 @@ public:
 	/// (53i) F12 "sky_light": the Combined model's strengths this frame (sun, Masser, Secunda), the dominant body (3 = none) and the sun's angle.
 	[[nodiscard]] const float* LastStrengths() const { return lastStrength; }
 	[[nodiscard]] int LastDominant() const { return lastDominant; }
+	/// (53n) F12 "sky_light": the sun's true elevation (degrees) the Combined model and MoonDayFade use (rawDirections).
+	[[nodiscard]] float SunTrueElevationDeg() const
+	{
+		return DirectX::XMConvertToDegrees(std::asin(std::clamp(rawDirections[static_cast<int>(Caster::Sun)].z, -1.0f, 1.0f)));
+	}
 
 	/// (40d) Brightness factor of the moon's current phase picture (new 0.05 .. full 1), read
 	/// from the texture on its disc, as the phase factor above.
@@ -290,7 +299,19 @@ public:
 	/// Physical Sky's cloud lighting.
 	/// (47a) With Physical Sky's "Sky Fixes" on: 1 below -8 degrees, falling linearly to 0 at -1
 	/// (upstream's timing: 7 degrees below its -1 degree effective horizon).
+	/// (53n) With "Moonlight at Dusk: Quick Hand-over" on and the sun setting (SunIsSetting): 1 below -4 degrees,
+	/// 0 at -1 (MoonDuskFadeSpan). One function for every user (the directional light, the cloud moonlight, the
+	/// star fade and planetshine), so they stay in step; the moon glow in the sky LUTs has no day fade.
 	static float MoonDayFade(float sunElevationDeg);
+	static constexpr float MoonDawnFadeSpan = 7.0f;  // (47a) degrees below the -1 degree horizon to full moonlight, dawn
+	static constexpr float MoonDuskFadeSpan = 3.0f;  // (53n) ... at dusk with the quick hand-over
+	/// (53n) The sun is on its way down: the clock is in [noon, noon + 12 h) on the current sun path (noon = the warp's
+	/// (midR + midS) / 2 with Sky Fixes and the alternate path, else the middle of the climate's sunrise and sunset). The
+	/// switch back to "rising" falls in the middle of the night (01:00 with NAT's climate, sun about -55 degrees), where
+	/// both fades are 1. False without a sky or climate.
+	static bool SunIsSetting();
+	/// (53n) The dusk formula is in effect now (setting on, Sky Fixes on, sun setting).
+	static bool MoonDuskQuickActive();
 
 	/// (47a) Physical Sky's "Sky Fixes" is on (Physical Sky loaded and enabled).
 	static bool SkyFixesActive();

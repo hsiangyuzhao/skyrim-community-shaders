@@ -12,7 +12,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MoonLightSource,
 	SunPath,
 	CustomAngle,
-	DisabledWorldspaces)  // (47a2)
+	DisabledWorldspaces,    // (47a2)
+	MoonDuskQuickHandover)  // (53n)
 // (44h) removed MoonOrbit, MasserNightPosition, SecundaNightPosition, NightArc, KeepMoonPosition,
 // LightSourceModel, BothMoonsLight from the JSON (old keys are ignored on load). (47m) Fixed in the
 // code: Stable orbit, discs kept, Combined light model, both moons (see Settings).
@@ -49,6 +50,16 @@ void SkySync::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("Which moon casts the shadows at night (both moons still add their light). If the chosen moon is not up, the other one takes over.");
 
+	// (53n) Dusk only; the dawn retreat keeps upstream's timing.
+	ImGui::Checkbox("Moonlight at Dusk: Quick Hand-over", &settings.MoonDuskQuickHandover);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"With Physical Sky's Sky Fixes on. On: after sunset the moonlight is at full strength once the sun is 4 degrees below the horizon\n"
+			"(where the sun's last light ends), so a full moon no longer leaves dusk darker than the night.\n"
+			"Off: as at dawn, full only at 8 degrees below (the sun lingers near there for about an hour at dusk).\n"
+			"The ground and character light, the moonlight on clouds, the stars fading in moonlight and planetshine all follow it.\n"
+			"Dawn is the same either way.");
+
 	// (44h) removed "Light Source Model", "Both Moons Light the Scene", "Moon Orbit" (with the Night Sky
 	// sliders) and "Keep Moons Where the Game Puts Them": fixed in the code (47m).
 
@@ -62,7 +73,11 @@ void SkySync::DrawSettings()
 			return fmt::format("{:02}:{:02}", minutes / 60, minutes % 60);
 		};
 		const auto& sunDir = rawDirections[static_cast<int>(Caster::Sun)];
-		ImGui::Text("Sun true elevation: %.1f deg", DirectX::XMConvertToDegrees(std::asin(std::clamp(sunDir.z, -1.0f, 1.0f))));
+		const float sunElevationDeg = DirectX::XMConvertToDegrees(std::asin(std::clamp(sunDir.z, -1.0f, 1.0f)));
+		ImGui::Text("Sun true elevation: %.1f deg", sunElevationDeg);
+		// (53n) The moons' day fade and which formula is in effect.
+		ImGui::Text("Sun %s; moonlight day fade %.2f (%s)", SunIsSetting() ? "setting" : "rising", MoonDayFade(sunElevationDeg),
+			!SkyFixesActive() ? "Sky Fixes off" : (MoonDuskQuickActive() ? "dusk, full at -4 deg" : "full at -8 deg"));
 		if (!SkyFixesActive() || !settings.UseAlternateSunPath)
 			ImGui::Text("Timing: 46y (Sky Fixes off or alternate path off)");
 		else if (!sunWarp.valid)
@@ -240,9 +255,48 @@ float SkySync::MoonDayFade(const float sunElevationDeg)
 	// (47a) Sky Fixes: upstream's moonlight retreat. Its moonlight cap before sunrise is
 	// (effective horizon - sun height) / 7 degrees with the effective horizon at -1 degree: full
 	// at -8, gone at -1 (by then the real sky is already far brighter than any full moon).
-	if (SkyFixesActive())
-		return std::clamp((-1.0f - sunElevationDeg) / 7.0f, 0.0f, 1.0f);
+	// (53n) "Moonlight at Dusk: Quick Hand-over": we applied that dawn retreat at dusk too, where the warp holds the sun at
+	// -5..-6 degrees for about an hour, so a full Masser (up from 18:00) gave only 25-69 % of its light until about 20:40 and
+	// dusk was darker than the night. While the sun sets the moonlight is full at -4 degrees instead, where the sun's 10 %
+	// leftover (SunResidual) ends; upstream reaches full moonlight about 42 minutes after the hand-over.
+	if (SkyFixesActive()) {
+		const float span = MoonDuskQuickActive() ? MoonDuskFadeSpan : MoonDawnFadeSpan;
+		return std::clamp((-1.0f - sunElevationDeg) / span, 0.0f, 1.0f);
+	}
 	return 1.0f - SmoothStep(MoonDayFadeStart, MoonDayFadeEnd, sunElevationDeg);
+}
+
+bool SkySync::SunIsSetting()
+{
+	const auto* sky = globals::game::sky;
+	if (!sky || !sky->currentClimate || !std::isfinite(sky->currentGameHour))
+		return false;
+	const auto& skySync = globals::features::skySync;
+	double noon;
+	if (skySync.settings.UseAlternateSunPath && SkyFixesActive() && skySync.sunWarp.valid) {
+		// The warp's uniform path peaks half way between its horizon crossings.
+		noon = (skySync.sunWarp.midR + skySync.sunWarp.midS) * 0.5;
+	} else {
+		// The 46y path and the game's own arc are symmetric about the middle of sunrise and sunset (read here: timings is
+		// only refreshed while Sky Sync is on).
+		ClimateTimings t{};
+		t.Update(sky->currentClimate);
+		double sunrise = t.sunrise, sunset = t.sunset;
+		if (!(sunset - sunrise > 0.1) || !std::isfinite(sunrise) || !std::isfinite(sunset)) {
+			sunrise = 6.0;
+			sunset = 18.0;
+		}
+		noon = (sunrise + sunset) * 0.5;
+	}
+	double sinceNoon = std::fmod(static_cast<double>(sky->currentGameHour) - noon, 24.0);
+	if (sinceNoon < 0.0)
+		sinceNoon += 24.0;
+	return sinceNoon < 12.0;
+}
+
+bool SkySync::MoonDuskQuickActive()
+{
+	return globals::features::skySync.settings.MoonDuskQuickHandover && SkyFixesActive() && SunIsSetting();
 }
 
 bool SkySync::SkyFixesActive()
