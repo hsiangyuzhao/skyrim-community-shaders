@@ -1,5 +1,6 @@
 #include "DynamicCubemaps.h"
 #include "IBL.h"
+#include "PhysicalSky.h"
 
 #include <DDSTextureLoader.h>
 #include <DirectXPackedVector.h>
@@ -272,6 +273,10 @@ void DynamicCubemaps::ClearShaderCache()
 	if (specularIrradianceCS) {
 		specularIrradianceCS->Release();
 		specularIrradianceCS = nullptr;
+	}
+	if (previewCubeCS) {  // (53i)
+		previewCubeCS->Release();
+		previewCubeCS = nullptr;
 	}
 }
 
@@ -786,20 +791,23 @@ void DynamicCubemaps::BindCompositeConstants(ID3D11DeviceContext* a_context)
 
 namespace
 {
-	/// RGB of one texel of a mapped surface in the formats Dynamic Cubemaps uses (the engine cube's format, R11G11B10). False if unknown.
+	/// RGBA of one texel of a mapped surface in the formats the cubes use. False if the format is unknown.
 	bool DiagDecode(DXGI_FORMAT a_format, const uint8_t* a_texel, float a_rgba[4])
 	{
 		using namespace DirectX::PackedVector;
 		a_rgba[3] = 1.0f;
 		switch (a_format) {
 		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
 			{
-				const auto* h = reinterpret_cast<const HALF*>(a_texel);
+				HALF h[4];
+				std::memcpy(h, a_texel, 8);
 				for (int i = 0; i < 4; ++i)
 					a_rgba[i] = XMConvertHalfToFloat(h[i]);
 				return true;
 			}
 		case DXGI_FORMAT_R32G32B32A32_FLOAT:
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
 			std::memcpy(a_rgba, a_texel, 16);
 			return true;
 		case DXGI_FORMAT_R11G11B10_FLOAT:
@@ -807,7 +815,7 @@ namespace
 				XMFLOAT3PK pk;
 				std::memcpy(&pk.v, a_texel, 4);
 				DirectX::XMFLOAT3 f;
-				DirectX::XMStoreFloat3(&f, DirectX::PackedVector::XMLoadFloat3PK(&pk));
+				DirectX::XMStoreFloat3(&f, XMLoadFloat3PK(&pk));
 				a_rgba[0] = f.x;
 				a_rgba[1] = f.y;
 				a_rgba[2] = f.z;
@@ -815,10 +823,12 @@ namespace
 			}
 		case DXGI_FORMAT_R8G8B8A8_UNORM:
 		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
 			for (int i = 0; i < 4; ++i)
 				a_rgba[i] = a_texel[i] / 255.0f;
 			return true;
 		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
 			{
 				uint32_t v;
 				std::memcpy(&v, a_texel, 4);
@@ -837,23 +847,27 @@ namespace
 	{
 		switch (a_format) {
 		case DXGI_FORMAT_R16G16B16A16_FLOAT:
+		case DXGI_FORMAT_R16G16B16A16_TYPELESS:
 			return 8;
 		case DXGI_FORMAT_R32G32B32A32_FLOAT:
+		case DXGI_FORMAT_R32G32B32A32_TYPELESS:
 			return 16;
 		case DXGI_FORMAT_R11G11B10_FLOAT:
 		case DXGI_FORMAT_R8G8B8A8_UNORM:
 		case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+		case DXGI_FORMAT_R8G8B8A8_TYPELESS:
 		case DXGI_FORMAT_R10G10B10A2_UNORM:
+		case DXGI_FORMAT_R10G10B10A2_TYPELESS:
 			return 4;
 		default:
 			return 0;
 		}
 	}
 
-	/// World z of the direction a cube texel shows: UpdateCubemapCS stores at sampling vector v (GetSamplingVector) what lies towards -v.
+	/// Sign of the world z of what a cube texel shows: UpdateCubemapCS stores at sampling vector v (GetSamplingVector) what lies towards
+	/// -v, and InferCubemapCS reads the engine cube with the same v.
 	float DiagShownDirectionZ(uint32_t a_face, float a_u, float a_v)
 	{
-		// uv as GetSamplingVector: 2 * (s, 1 - t) - 1
 		const float x = 2.0f * a_u - 1.0f;
 		const float y = 2.0f * (1.0f - a_v) - 1.0f;
 		float vz = 0.0f;
@@ -877,75 +891,154 @@ namespace
 			vz = -1.0f;
 			break;
 		}
-		return -vz;  // unnormalised; only its sign is used
+		return -vz;
 	}
 
 	constexpr float DiagLuminance(const float a_rgb[4]) { return 0.2126f * a_rgb[0] + 0.7152f * a_rgb[1] + 0.0722f * a_rgb[2]; }
+
+	struct alignas(16) PreviewCubeData
+	{
+		float scale;
+		uint32_t faceSize;
+		uint32_t showAlpha;
+		float pad;
+	};
+}
+
+namespace
+{
+	const char* SkyObjectName(int a_object)
+	{
+		static const char* kNames[] = { "Sun", "Sun glare", "Atmosphere", "Clouds", "Sky quad", "Stars", "Moon", "Moon shadow" };
+		return a_object >= 0 && a_object < 8 ? kNames[a_object] : "?";
+	}
+
+	const char* SkyTechniqueName(uint32_t a_descriptor)
+	{
+		static const char* kNames[] = { "SunOcclude", "SunGlare", "MoonAndStarsMask", "Stars (HORIZFADE)", "Clouds", "CloudsLerp", "CloudsFade", "Texture", "Sky" };
+		const uint32_t t = a_descriptor & 255u;
+		return t < 9 ? kNames[t] : "?";
+	}
+
+	const char* BlendName(int a_mode)
+	{
+		static const char* kNames[] = { "ONE", "ZERO", "SRCCOLOR", "INVSRCCOLOR", "DESTCOLOR", "INVDESTCOLOR", "SRCALPHA", "INVSRCALPHA", "DESTALPHA", "INVDESTALPHA", "SRCALPHASAT" };
+		return a_mode >= 0 && a_mode < 11 ? kNames[a_mode] : "?";
+	}
+
+	/// The Physical Sky cloud relighting (Sky.hlsl PS_CLOUDS) runs: our shader, Physical Sky loaded, a Clouds technique (TEX + CLOUDS).
+	bool HasPhysicalCloudPath(const DynamicCubemaps::SkyDraw& a_d)
+	{
+		const uint32_t t = a_d.pixelDescriptor & 255u;
+		return a_d.csShader && globals::features::physicalSky.loaded && t >= 4u && t <= 6u;
+	}
 }
 
 void DynamicCubemaps::UpdateDiagnostics()
 {
 	++diagFrame;
-	if (!envCaptureTexture || !envTexture)
+	UpdateSkyCensus();
+	if (!envCaptureTexture || !envTexture || !envReflectionsTexture)
 		return;
 	const bool nodeOpen = static_cast<int32_t>(diagWantedUntil - diagFrame) >= 0;
 	const bool wanted = diagKeepMeasuring || nodeOpen;
+	if (!wanted && !diagPending)
+		return;
 	auto* context = globals::d3d::context;
 	auto* device = globals::d3d::device;
+	auto& engineCube = globals::game::renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
 
-	ID3D11Texture2D* sources[6] = {
+	ID3D11Texture2D* sources[7] = {
 		envCaptureRawTexture ? envCaptureRawTexture->resource.get() : nullptr,
 		envCapturePositionTexture ? envCapturePositionTexture->resource.get() : nullptr,
 		envTexture->resource.get(),
 		envCaptureRawReflectionsTexture ? envCaptureRawReflectionsTexture->resource.get() : nullptr,
 		envCapturePositionReflectionsTexture ? envCapturePositionReflectionsTexture->resource.get() : nullptr,
-		envReflectionsTexture ? envReflectionsTexture->resource.get() : nullptr,
+		envReflectionsTexture->resource.get(),
+		engineCube.texture,
 	};
 	for (auto* s : sources)
 		if (!s)
 			return;
 
-	// Face preview (one copy of mip 0 per face, while the node is open).
+	// Face preview: PreviewCubeCS writes two 3 x 2 atlases (the chosen Dynamic Cubemaps cube, the engine cube) with the preview exposure.
 	if (nodeOpen) {
-		const int src = std::clamp(diagPreviewSource, 0, 3);
-		ID3D11Texture2D* previewSrc = src == 0 ? sources[2] : src == 1 ? sources[5] : src == 2 ? sources[0] : sources[3];
-		D3D11_TEXTURE2D_DESC sd;
-		previewSrc->GetDesc(&sd);
-		for (uint32_t face = 0; face < 6; ++face) {
-			auto& p = diagPreview[face];
-			if (!p || p->desc.Format != sd.Format || p->desc.Width != sd.Width || p->desc.Height != sd.Height) {
-				D3D11_TEXTURE2D_DESC d = sd;
-				d.MipLevels = 1;
-				d.ArraySize = 1;
-				d.Usage = D3D11_USAGE_DEFAULT;
-				d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-				d.CPUAccessFlags = 0;
-				d.MiscFlags = 0;
-				try {
-					p = std::make_unique<Texture2D>(d);
-					D3D11_SHADER_RESOURCE_VIEW_DESC v{};
-					v.Format = d.Format;
-					v.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-					v.Texture2D.MipLevels = 1;
-					p->CreateSRV(v);
-				} catch (const std::exception&) {
-					p.reset();
-					continue;
-				}
+		if (!previewCubeCS)
+			previewCubeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DynamicCubemaps\\PreviewCubeCS.hlsl", {}, "cs_5_0"));
+		if (!previewCubeCB)
+			previewCubeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PreviewCubeData>());
+		const uint32_t faceSize = std::clamp(envTexture->desc.Width, 16u, 256u);
+		for (auto& a : diagAtlas) {
+			if (a && a->desc.Width == faceSize * 3)
+				continue;
+			D3D11_TEXTURE2D_DESC d{};
+			d.Width = faceSize * 3;
+			d.Height = faceSize * 2;
+			d.MipLevels = 1;
+			d.ArraySize = 1;
+			d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+			d.SampleDesc.Count = 1;
+			d.Usage = D3D11_USAGE_DEFAULT;
+			d.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			try {
+				a = std::make_unique<Texture2D>(d);
+				D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+				sv.Format = d.Format;
+				sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				sv.Texture2D.MipLevels = 1;
+				a->CreateSRV(sv);
+				D3D11_UNORDERED_ACCESS_VIEW_DESC uv{};
+				uv.Format = d.Format;
+				uv.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+				a->CreateUAV(uv);
+			} catch (const std::exception&) {
+				a.reset();
 			}
-			context->CopySubresourceRegion(p->resource.get(), 0, 0, 0, 0, previewSrc, D3D11CalcSubresource(0, face, sd.MipLevels), nullptr);
+		}
+		float scale = std::exp2(std::clamp(diagPreviewEV, -12.0f, 12.0f));
+		if (diagPreviewAuto && diagProbe[1].valid && diagProbe[1].probeAll > 1e-6f)
+			scale *= 0.18f / diagProbe[1].probeAll;
+		diagPreviewScale = scale;
+		const int src = std::clamp(diagPreviewSource, 0, 3);
+		ID3D11ShaderResourceView* left = src == 0 ? envTexture->srv.get() : src == 1 ? envReflectionsTexture->srv.get() :
+		                                 src == 2                         ? (envCaptureRawTexture ? envCaptureRawTexture->srv.get() : nullptr) :
+		                                                                    (envCaptureRawReflectionsTexture ? envCaptureRawReflectionsTexture->srv.get() : nullptr);
+		ID3D11ShaderResourceView* cubes[2] = { left, engineCube.SRV };
+		if (previewCubeCS && previewCubeCB && diagAtlas[0] && diagAtlas[1]) {
+			PreviewCubeData data{ scale, faceSize, diagPreviewAlpha ? 1u : 0u, 0.0f };
+			previewCubeCB->Update(data);
+			ID3D11Buffer* cb = previewCubeCB->CB();
+			context->CSSetConstantBuffers(0, 1, &cb);
+			context->CSSetSamplers(0, 1, &computeSampler);
+			context->CSSetShader(previewCubeCS, nullptr, 0);
+			for (int i = 0; i < 2; ++i) {
+				if (!cubes[i])
+					continue;
+				ID3D11UnorderedAccessView* uav = diagAtlas[i]->uav.get();
+				context->CSSetShaderResources(0, 1, &cubes[i]);
+				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+				context->Dispatch((faceSize * 3 + 7) / 8, (faceSize * 2 + 7) / 8, 1);
+			}
+			ID3D11ShaderResourceView* nullSrv = nullptr;
+			ID3D11UnorderedAccessView* nullUav = nullptr;
+			ID3D11Buffer* nullCb = nullptr;
+			ID3D11SamplerState* nullSampler = nullptr;
+			context->CSSetShaderResources(0, 1, &nullSrv);
+			context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+			context->CSSetConstantBuffers(0, 1, &nullCb);
+			context->CSSetSamplers(0, 1, &nullSampler);
+			context->CSSetShader(nullptr, nullptr, 0);
 		}
 	}
 
-	// Readback: mip 0 of the six sources into staging copies, mapped without waiting a few frames later.
+	// Readback: mip 0 of the seven sources into staging copies, mapped without waiting a few frames later.
 	if (diagPending) {
-		D3D11_MAPPED_SUBRESOURCE maps[6][6] = {};
+		D3D11_MAPPED_SUBRESOURCE maps[7][6] = {};
 		bool ready = true;
 		int mapped = 0;
-		for (int t = 0; t < 6 && ready; ++t) {
+		for (int t = 0; t < 7 && ready; ++t) {
 			for (uint32_t face = 0; face < 6; ++face) {
-				const HRESULT hr = context->Map(diagStaging[t].get(), face, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &maps[t][face]);
-				if (FAILED(hr)) {
+				if (FAILED(context->Map(diagStaging[t].get(), face, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &maps[t][face]))) {
 					ready = false;
 					break;
 				}
@@ -955,20 +1048,23 @@ void DynamicCubemaps::UpdateDiagnostics()
 		if (!ready) {
 			for (int i = 0; i < mapped; ++i)
 				context->Unmap(diagStaging[i / 6].get(), i % 6);
-			if (diagFrame - diagLastReadback > 600) {  // something is wrong: start over
+			if (diagFrame - diagLastReadback > 600) {
 				diagPending = false;
 				diagStatus = "readback timed out";
 			}
 			return;
 		}
 
-		D3D11_TEXTURE2D_DESC rawDesc, finalDesc;
+		D3D11_TEXTURE2D_DESC rawDesc, finalDesc, engineDesc;
 		diagStaging[0]->GetDesc(&rawDesc);
 		diagStaging[2]->GetDesc(&finalDesc);
+		diagStaging[6]->GetDesc(&engineDesc);
 		const uint32_t rawBytes = DiagTexelBytes(rawDesc.Format);
 		const uint32_t finalBytes = DiagTexelBytes(finalDesc.Format);
+		const uint32_t engineBytes = DiagTexelBytes(engineDesc.Format);
+		std::string status = "ok";
 		if (rawBytes == 0 || finalBytes == 0) {
-			diagStatus = std::format("unsupported cube format ({} / {})", static_cast<int>(rawDesc.Format), static_cast<int>(finalDesc.Format));
+			status = std::format("unsupported probe format ({} / {})", static_cast<int>(rawDesc.Format), static_cast<int>(finalDesc.Format));
 		} else {
 			for (int k = 0; k < 2; ++k) {
 				double count[3] = {}, capSum[2] = {}, probeSum[3] = {}, all = 0.0, upper = 0.0, lower = 0.0;
@@ -1016,9 +1112,41 @@ void DynamicCubemaps::UpdateDiagnostics()
 				d.probeUpper = nUpper > 0.0 ? static_cast<float>(upper / nUpper) : 0.0f;
 				d.probeLower = nLower > 0.0 ? static_cast<float>(lower / nLower) : 0.0f;
 			}
-			diagStatus = "ok";
 		}
-		for (int t = 0; t < 6; ++t)
+		if (engineBytes == 0) {
+			diagEngine = {};
+			status += std::format("; engine cube format {} not read", static_cast<int>(engineDesc.Format));
+		} else {
+			double all = 0.0, upper = 0.0, lower = 0.0, nAll = 0.0, nUpper = 0.0, nLower = 0.0;
+			const uint32_t w = engineDesc.Width, h = engineDesc.Height;
+			const uint32_t step = std::max(1u, w / 32u);
+			for (uint32_t face = 0; face < 6; ++face) {
+				const auto& m = maps[6][face];
+				for (uint32_t y = step / 2; y < h; y += step) {
+					for (uint32_t x = step / 2; x < w; x += step) {
+						float c[4];
+						DiagDecode(engineDesc.Format, static_cast<const uint8_t*>(m.pData) + y * m.RowPitch + x * engineBytes, c);
+						const float Y = DiagLuminance(c);
+						all += Y;
+						nAll += 1.0;
+						const float z = DiagShownDirectionZ(face, (x + 0.5f) / w, (y + 0.5f) / h);
+						if (z > 0.0f) {
+							upper += Y;
+							nUpper += 1.0;
+						} else if (z < 0.0f) {
+							lower += Y;
+							nLower += 1.0;
+						}
+					}
+				}
+			}
+			diagEngine.valid = nAll > 0.0;
+			diagEngine.all = nAll > 0.0 ? static_cast<float>(all / nAll) : 0.0f;
+			diagEngine.upper = nUpper > 0.0 ? static_cast<float>(upper / nUpper) : 0.0f;
+			diagEngine.lower = nLower > 0.0 ? static_cast<float>(lower / nLower) : 0.0f;
+		}
+		diagStatus = status;
+		for (int t = 0; t < 7; ++t)
 			for (uint32_t face = 0; face < 6; ++face)
 				context->Unmap(diagStaging[t].get(), face);
 		diagPending = false;
@@ -1028,7 +1156,7 @@ void DynamicCubemaps::UpdateDiagnostics()
 
 	if (!wanted || (diagFrame - diagLastReadback) < 30u)
 		return;
-	for (int t = 0; t < 6; ++t) {
+	for (int t = 0; t < 7; ++t) {
 		D3D11_TEXTURE2D_DESC sd;
 		sources[t]->GetDesc(&sd);
 		D3D11_TEXTURE2D_DESC cur{};
@@ -1043,8 +1171,9 @@ void DynamicCubemaps::UpdateDiagnostics()
 			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 			d.MiscFlags = 0;
 			diagStaging[t] = nullptr;
-			if (FAILED(device->CreateTexture2D(&d, nullptr, diagStaging[t].put()))) {
-				diagStatus = "could not create the readback copies";
+			if (sd.ArraySize < 6 || FAILED(device->CreateTexture2D(&d, nullptr, diagStaging[t].put()))) {
+				diagStaging[t] = nullptr;
+				diagStatus = std::format("could not create the readback copy {}", t);
 				return;
 			}
 		}
@@ -1077,80 +1206,172 @@ void DynamicCubemaps::DrawDiagnostics()
 	else
 		ImGui::Text("Cubemap trust: 1.00 - settled (last rebuild: %s)", rebuildReason);
 
-	ImGui::SeparatorText("Probe brightness (mean luminance, linear)");
+	auto& ibl = globals::features::ibl;
+	if (ibl.loaded && ibl.shValid)
+		ImGui::Text("IBL SH L0 (mean radiance, luminance): sky probe %.4f | env (plain) probe %.4f | sky term %.4f", ibl.shMeanLuminance[1], ibl.shMeanLuminance[0],
+			std::max(ibl.shMeanLuminance[1] - ibl.shMeanLuminance[0], 0.0f));
+	else
+		ImGui::TextDisabled("IBL SH L0: %s", ibl.loaded ? "not read yet" : "Image Based Lighting not loaded");
+
+	ImGui::SeparatorText("Cube brightness (mean luminance, linear)");
 	ImGui::TextDisabled("Read every 30 frames while this node is open. Status: %s", diagStatus.c_str());
 	ImGui::Checkbox("Keep Measuring With the Menu Closed", &diagKeepMeasuring);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"For the F12 snapshot: keeps reading the probes every 30 frames after the menu is closed, so F12 records current numbers.\n"
+			"For the F12 snapshot: keeps reading the cubes every 30 frames after the menu is closed, so F12 records current numbers.\n"
 			"Costs a short CPU pause (well under a millisecond) every 30 frames: leave off while measuring performance. Not saved.");
-	if (ImGui::BeginTable("##dcdiag", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
-		ImGui::TableSetupColumn("Part");
-		ImGui::TableSetupColumn("Share");
-		ImGui::TableSetupColumn("Capture");
-		ImGui::TableSetupColumn("Probe");
+	if (ImGui::BeginTable("##dchemi", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
+		ImGui::TableSetupColumn("Cube");
+		ImGui::TableSetupColumn("Above horizon (sky side)");
+		ImGui::TableSetupColumn("Below horizon");
+		ImGui::TableSetupColumn("All");
 		ImGui::TableHeadersRow();
-		static const char* kProbe[2] = { "Plain (no sky)", "Reflections (with sky)" };
-		static const char* kClass[3] = { "sky / past 146 m", "geometry", "filled (off screen)" };
-		for (int k = 0; k < 2; ++k) {
-			const auto& d = diagProbe[k];
+		auto row = [](const char* a_name, bool a_valid, float a_up, float a_down, float a_all) {
 			ImGui::TableNextRow();
 			ImGui::TableNextColumn();
-			ImGui::Text("%s", kProbe[k]);
-			ImGui::TableNextColumn();
-			ImGui::TextDisabled("%s", d.valid ? "all" : "-");
-			ImGui::TableNextColumn();
-			ImGui::TextDisabled("-");
-			ImGui::TableNextColumn();
-			if (d.valid)
-				ImGui::Text("%.4f (up %.4f, down %.4f)", d.probeAll, d.probeUpper, d.probeLower);
-			else
-				ImGui::TextDisabled("-");
-			for (int c = 0; c < 3; ++c) {
-				ImGui::TableNextRow();
+			ImGui::Text("%s", a_name);
+			for (float v : { a_up, a_down, a_all }) {
 				ImGui::TableNextColumn();
-				ImGui::Text("  %s", kClass[c]);
-				ImGui::TableNextColumn();
-				ImGui::Text("%3.0f%%", d.share[c] * 100.0f);
-				ImGui::TableNextColumn();
-				if (c < 2)
-					ImGui::Text("%.4f", d.captureMean[c]);
+				if (a_valid)
+					ImGui::Text("%.4f", v);
 				else
 					ImGui::TextDisabled("-");
-				ImGui::TableNextColumn();
-				ImGui::Text("%.4f", d.probeMean[c]);
 			}
-		}
+		};
+		row("Reflections probe (with sky)", diagProbe[1].valid, diagProbe[1].probeUpper, diagProbe[1].probeLower, diagProbe[1].probeAll);
+		row("Plain probe (no sky)", diagProbe[0].valid, diagProbe[0].probeUpper, diagProbe[0].probeLower, diagProbe[0].probeAll);
+		row("Engine reflection cube", diagEngine.valid, diagEngine.upper, diagEngine.lower, diagEngine.all);
 		ImGui::EndTable();
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text(
-			"Capture: what the last screen capture holds (before the off-screen fill). Probe: the finished cubemap that Image Based Lighting\n"
-			"and the cubemap reflections read. Filled: directions never on screen, taken from the game's own reflection cubemap.\n"
-			"'up' / 'down': the finished probe above / below the horizon.");
+			"Reflections probe: the finished cube Image Based Lighting's sky light and the cubemap reflections read.\n"
+			"Engine reflection cube: the game's own 128 x 128 water-reflection cube; directions never on screen are filled from it.\n"
+			"Above / below: as Dynamic Cubemaps reads the cubes (the same direction convention for all three).");
 
-	auto& ibl = globals::features::ibl;
-	if (ibl.loaded && ibl.shValid)
-		ImGui::Text("IBL sky light (SH L0 mean radiance, luminance): sky probe %.4f - plain probe %.4f = sky term %.4f", ibl.shMeanLuminance[1], ibl.shMeanLuminance[0],
-			std::max(ibl.shMeanLuminance[1] - ibl.shMeanLuminance[0], 0.0f));
+	if (ImGui::TreeNodeEx("By Part (Sky / Geometry / Off Screen)")) {
+		if (ImGui::BeginTable("##dcdiag", 4, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit)) {
+			ImGui::TableSetupColumn("Part");
+			ImGui::TableSetupColumn("Share");
+			ImGui::TableSetupColumn("Capture");
+			ImGui::TableSetupColumn("Probe");
+			ImGui::TableHeadersRow();
+			static const char* kProbe[2] = { "Plain (no sky)", "Reflections (with sky)" };
+			static const char* kClass[3] = { "sky / past 146 m", "geometry", "filled (off screen)" };
+			for (int k = 1; k >= 0; --k) {
+				const auto& d = diagProbe[k];
+				ImGui::TableNextRow();
+				ImGui::TableNextColumn();
+				ImGui::Text("%s", kProbe[k]);
+				for (int c = 0; c < 3; ++c)
+					ImGui::TableNextColumn();
+				for (int c = 0; c < 3; ++c) {
+					ImGui::TableNextRow();
+					ImGui::TableNextColumn();
+					ImGui::Text("  %s", kClass[c]);
+					ImGui::TableNextColumn();
+					ImGui::Text("%3.0f%%", d.share[c] * 100.0f);
+					ImGui::TableNextColumn();
+					if (c < 2)
+						ImGui::Text("%.4f", d.captureMean[c]);
+					else
+						ImGui::TextDisabled("-");
+					ImGui::TableNextColumn();
+					ImGui::Text("%.4f", d.probeMean[c]);
+				}
+			}
+			ImGui::EndTable();
+		}
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text(
+				"Capture: what the last screen capture holds. Probe: the finished cube over the same texels.\n"
+				"Filled: directions never on screen, taken from the engine reflection cube (reflections probe) or the default cube (plain).");
+		ImGui::TreePop();
+	}
 
 	ImGui::SeparatorText("Faces");
 	static const char* kSources[4] = { "Plain probe", "Reflections probe", "Plain capture (raw)", "Reflections capture (raw)" };
-	ImGui::SetNextItemWidth(220.0f);
-	ImGui::Combo("Show", &diagPreviewSource, kSources, IM_ARRAYSIZE(kSources));
-	static const char* kFace[6] = { "shows -X", "shows +X", "shows -Y", "shows +Y", "shows -Z (down)", "shows +Z (up)" };
-	for (uint32_t face = 0; face < 6; ++face) {
-		if (face % 3 != 0)
-			ImGui::SameLine();
+	ImGui::SetNextItemWidth(200.0f);
+	ImGui::Combo("Left Cube", &diagPreviewSource, kSources, IM_ARRAYSIZE(kSources));
+	ImGui::Checkbox("Auto Exposure", &diagPreviewAuto);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("On: both previews are scaled so the reflections probe's mean shows as mid grey (the same factor for both cubes).");
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(200.0f);
+	ImGui::SliderFloat("Exposure (stops)", &diagPreviewEV, -10.0f, 10.0f, "%+.1f");
+	ImGui::SameLine();
+	ImGui::Checkbox("Show Alpha", &diagPreviewAlpha);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text("Shows the alpha channel instead of the colour (raw captures: white = captured from the screen).");
+	ImGui::TextDisabled("Preview factor x%.3g (the same for both cubes). Layout of each: faces 0 1 2 / 3 4 5.", diagPreviewScale);
+	const float cell = 80.0f;
+	for (int i = 0; i < 2; ++i) {
+		if (i == 1)
+			ImGui::SameLine(0.0f, 16.0f);
 		ImGui::BeginGroup();
-		if (diagPreview[face] && diagPreview[face]->srv)
-			ImGui::Image(diagPreview[face]->srv.get(), { 96.0f, 96.0f });
+		ImGui::Text("%s", i == 0 ? kSources[std::clamp(diagPreviewSource, 0, 3)] : "Engine reflection cube");
+		if (diagAtlas[i] && diagAtlas[i]->srv)
+			ImGui::Image(diagAtlas[i]->srv.get(), { cell * 3.0f, cell * 2.0f });
 		else
-			ImGui::Dummy({ 96.0f, 96.0f });
-		ImGui::TextDisabled("%s", kFace[face]);
+			ImGui::Dummy({ cell * 3.0f, cell * 2.0f });
 		ImGui::EndGroup();
 	}
-	ImGui::TextDisabled("Linear values shown as they are (no exposure): dark at night.");
+	ImGui::TextDisabled(
+		"As Dynamic Cubemaps reads them, face 0 shows -X, 1 +X, 2 -Y, 3 +Y, 4 down (-Z), 5 up (+Z).\n"
+		"So the sky should be in face 5 and the upper halves of faces 0-3 of both cubes.");
+
+	// (53i) Sky draw census.
+	ImGui::SeparatorText("Sky Draws");
+	ImGui::BeginDisabled(skyCensusArmed.load());
+	if (ImGui::Button("Count Sky Draws for 1 Frame")) {
+		skyCensus.clear();
+		skyCensusPhase = 0;
+		skyCensusArmFrame = 0;
+		skyCensusStatus = "counting...";
+		skyCensusArmed = true;
+	}
+	ImGui::EndDisabled();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"Lists every sky draw (sun, moons, stars, atmosphere, each cloud layer) of one frame, and of the next frame that draws the\n"
+			"engine's reflection cube if the first one did not. Also written to CommunityShaders.log.\n"
+			"CS: the Community Shaders sky shader was used. Phys: Physical Sky relights this draw (a Clouds technique in our shader);\n"
+			"cloud layers without it are drawn in the weather's own colour. Colour: the layer's colour and alpha as the game set them.");
+	ImGui::SameLine();
+	ImGui::TextDisabled("%s", skyCensusStatus.c_str());
+	if (!skyCensus.empty() && !skyCensusArmed &&
+		ImGui::BeginTable("##skycensus", 9, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY, { 0.0f, 260.0f })) {
+		ImGui::TableSetupScrollFreeze(0, 1);
+		for (const char* h : { "Target", "Object", "Layer", "Technique", "CS", "Phys", "Blend", "Colour (r g b a)", "Texture" })
+			ImGui::TableSetupColumn(h);
+		ImGui::TableHeadersRow();
+		for (const auto& d : skyCensus) {
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(d.target.c_str());
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(SkyObjectName(d.object));
+			ImGui::TableNextColumn();
+			if (d.cloudLayer >= 0)
+				ImGui::Text("%d", d.cloudLayer);
+			ImGui::TableNextColumn();
+			ImGui::Text("%s%s", SkyTechniqueName(d.pixelDescriptor), (d.pixelDescriptor & 0x100u) ? " (deferred)" : "");
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(d.csShader ? "yes" : "no");
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(HasPhysicalCloudPath(d) ? "yes" : "-");
+			ImGui::TableNextColumn();
+			if (d.blend)
+				ImGui::Text("%s / %s", BlendName(d.srcBlend), BlendName(d.dstBlend));
+			else
+				ImGui::TextDisabled("off");
+			ImGui::TableNextColumn();
+			ImGui::Text("%.2f %.2f %.2f  a %.2f", d.color[0], d.color[1], d.color[2], d.color[3]);
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(d.texture.c_str());
+		}
+		ImGui::EndTable();
+	}
 }
 
 nlohmann::json DynamicCubemaps::DiagnosticsJson() const
@@ -1166,19 +1387,158 @@ nlohmann::json DynamicCubemaps::DiagnosticsJson() const
 	j["irradiance_passes"] = { irradianceSinceReset[0], irradianceSinceReset[1] };
 	j["readback_status"] = diagStatus;
 	j["readback_age_frames"] = diagLastReadback ? diagFrame - diagLastReadback : 0u;
-	static const char* kProbe[2] = { "plain", "reflections" };
+	static const char* kProbe[2] = { "plain_probe", "reflections_probe" };
 	for (int k = 0; k < 2; ++k) {
 		const auto& d = diagProbe[k];
 		if (!d.valid)
 			continue;
 		j[kProbe[k]] = {
+			{ "upper", d.probeUpper },
+			{ "lower", d.probeLower },
+			{ "all", d.probeAll },
 			{ "share", { { "sky", d.share[0] }, { "geometry", d.share[1] }, { "filled", d.share[2] } } },
 			{ "capture_mean", { { "sky", d.captureMean[0] }, { "geometry", d.captureMean[1] } } },
 			{ "probe_mean", { { "sky", d.probeMean[0] }, { "geometry", d.probeMean[1] }, { "filled", d.probeMean[2] } } },
-			{ "probe_all", d.probeAll },
-			{ "probe_upper", d.probeUpper },
-			{ "probe_lower", d.probeLower },
 		};
 	}
+	if (diagEngine.valid)
+		j["engine_cube"] = { { "upper", diagEngine.upper }, { "lower", diagEngine.lower }, { "all", diagEngine.all } };
 	return j;
+}
+
+
+// ---- (53i) Sky draw census ----
+
+void DynamicCubemaps::OnSkyDraw(RE::BSShader* a_shader, RE::BSRenderPass* a_pass)
+{
+	if (!a_pass || !a_pass->geometry)
+		return;
+	const uint32_t frame = globals::state->frameCount;
+	if (skyCensusPhase == 0) {
+		skyCensusPhase = 1;
+		skyCensusStartFrame = frame;
+		skyCensus.clear();
+		skyCensusCubeSeen = false;
+		skyCensusLastCubeFrame = 0;
+	}
+	UpdateSkyCensus();
+	if (!skyCensusArmed)
+		return;
+
+	SkyDraw d;
+	d.frame = frame;
+	auto* context = globals::d3d::context;
+	auto* renderer = globals::game::renderer;
+	{
+		ID3D11RenderTargetView* rtv = nullptr;
+		context->OMGetRenderTargets(1, &rtv, nullptr);
+		if (rtv) {
+			ID3D11Resource* res = nullptr;
+			rtv->GetResource(&res);
+			auto& cube = renderer->GetRendererData().cubemapRenderTargets[RE::RENDER_TARGETS_CUBEMAP::kREFLECTIONS];
+			auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+			if (res && res == static_cast<ID3D11Resource*>(cube.texture))
+				d.target = "reflection cube";
+			else if (res && res == static_cast<ID3D11Resource*>(main.texture))
+				d.target = "main";
+			else {
+				D3D11_TEXTURE2D_DESC td{};
+				ID3D11Texture2D* tex = nullptr;
+				if (res && SUCCEEDED(res->QueryInterface(IID_PPV_ARGS(&tex)))) {
+					tex->GetDesc(&td);
+					tex->Release();
+				}
+				d.target = std::format("other {}x{}", td.Width, td.Height);
+			}
+			if (res)
+				res->Release();
+			rtv->Release();
+		} else {
+			d.target = "none";
+		}
+	}
+	const bool cube = d.target == "reflection cube";
+	if (skyCensusPhase == 2 && !cube)
+		return;
+
+	auto* state = globals::state;
+	d.pixelDescriptor = state->currentPixelDescriptor;
+	auto* shaderCache = globals::shaderCache;
+	if (shaderCache && shaderCache->IsEnabled() && a_shader && globals::game::currentPixelShader) {
+		auto* bound = *globals::game::currentPixelShader;
+		d.csShader = bound != nullptr && bound == shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor);
+	}
+	const auto& props = a_pass->geometry->GetGeometryRuntimeData().properties;
+	if (auto* alpha = static_cast<const RE::NiAlphaProperty*>(props[RE::BSGeometry::States::kProperty].get())) {
+		d.blend = alpha->GetAlphaBlending();
+		d.srcBlend = static_cast<int>(alpha->GetSrcBlendMode());
+		d.dstBlend = static_cast<int>(alpha->GetDestBlendMode());
+	}
+	if (auto* sky = netimmerse_cast<RE::BSSkyShaderProperty*>(props[1].get())) {
+		d.object = static_cast<int>(sky->uiSkyObjectType.underlying());
+		if (d.object == RE::BSSkyShaderProperty::SO_CLOUDS)
+			d.cloudLayer = sky->usCloudLayer;
+		d.color[0] = sky->kBlendColor.red;
+		d.color[1] = sky->kBlendColor.green;
+		d.color[2] = sky->kBlendColor.blue;
+		d.color[3] = sky->kBlendColor.alpha;
+		d.blendValue = sky->fBlendValue;
+		if (sky->pBaseTexture)
+			d.texture = sky->pBaseTexture->name.c_str() ? sky->pBaseTexture->name.c_str() : "";
+	}
+	d.geometry = a_pass->geometry->name.c_str() ? a_pass->geometry->name.c_str() : "";
+	if (cube) {
+		skyCensusCubeSeen = true;
+		skyCensusLastCubeFrame = frame;
+	}
+	if (skyCensus.size() < 512)
+		skyCensus.push_back(std::move(d));
+}
+
+void DynamicCubemaps::UpdateSkyCensus()
+{
+	if (!skyCensusArmed)
+		return;
+	const uint32_t frame = globals::state->frameCount;
+	if (skyCensusPhase == 0) {
+		if (skyCensusArmFrame == 0)
+			skyCensusArmFrame = frame;
+		else if (frame - skyCensusArmFrame > 120) {
+			skyCensus.clear();
+			FinishSkyCensus("no sky drawn within 120 frames");
+		}
+		return;
+	}
+	if (skyCensusPhase == 1 && frame != skyCensusStartFrame) {
+		if (skyCensusCubeSeen) {
+			FinishSkyCensus("one frame");
+			return;
+		}
+		skyCensusPhase = 2;  // the first frame drew nothing into the reflection cube: wait for one that does
+	}
+	if (skyCensusPhase == 2) {
+		if (skyCensusCubeSeen && frame != skyCensusLastCubeFrame)
+			FinishSkyCensus("one frame + the next reflection-cube frame");
+		else if (frame - skyCensusStartFrame > 120)
+			FinishSkyCensus("one frame (no reflection-cube sky draw within 120 frames)");
+	}
+}
+
+void DynamicCubemaps::FinishSkyCensus(const char* a_why)
+{
+	skyCensusArmed = false;
+	skyCensusPhase = 0;
+	skyCensusArmFrame = 0;
+	const auto* sky = globals::game::sky;
+	const auto* weather = sky ? sky->currentWeather : nullptr;
+	const auto* calendar = RE::Calendar::GetSingleton();
+	skyCensusStatus = std::format("{} sky draws ({}), weather {:08X} {} at {:.2f} h", skyCensus.size(), a_why, weather ? weather->formID : 0u,
+		weather && weather->GetFormEditorID() ? weather->GetFormEditorID() : "", calendar ? calendar->GetHour() : 0.0f);
+	logger::info("[DynamicCubemaps] Sky draw census: {}", skyCensusStatus);
+	for (const auto& d : skyCensus) {
+		logger::info("[DynamicCubemaps]   f{} {:<15} {:<11} layer {:>2} {:<17} desc 0x{:04X} {} cs {} physCloud {} blend {} {}/{} colour ({:.3f}, {:.3f}, {:.3f}, a {:.3f}) blendValue {:.3f} tex '{}' geom '{}'",
+			d.frame, d.target, SkyObjectName(d.object), d.cloudLayer, SkyTechniqueName(d.pixelDescriptor), d.pixelDescriptor, (d.pixelDescriptor & 0x100u) ? "deferred" : "forward",
+			d.csShader ? "yes" : "no", HasPhysicalCloudPath(d) ? "yes" : "no", d.blend ? "on" : "off", BlendName(d.srcBlend), BlendName(d.dstBlend),
+			d.color[0], d.color[1], d.color[2], d.color[3], d.blendValue, d.texture, d.geometry);
+	}
 }

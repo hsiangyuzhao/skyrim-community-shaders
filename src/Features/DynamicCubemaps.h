@@ -147,16 +147,60 @@ public:
 		float probeLower = 0.0f;    ///< ... directions below the horizon
 	};
 	DiagProbe diagProbe[2];
+	/// The engine's water-reflection cube (cubemapRenderTargets[kREFLECTIONS], what InferCubemapCS fills off-screen directions of the
+	/// reflections probe from), read with Dynamic Cubemaps' convention (the texel at sampling vector v shows the world towards -v).
+	struct DiagCube
+	{
+		bool valid = false;
+		float all = 0.0f, upper = 0.0f, lower = 0.0f;  ///< mean luminance: all directions, above / below the horizon
+	} diagEngine;
 	uint32_t diagFrame = 0;               ///< frames counted by UpdateCubemap
 	uint32_t diagWantedUntil = 0;         ///< the node was drawn recently (readback and preview run until this frame)
 	uint32_t diagLastReadback = 0;        ///< frame of the last finished readback
 	bool diagPending = false;             ///< copies issued, waiting to map
 	bool diagKeepMeasuring = false;       ///< "Keep Measuring With the Menu Closed" (not saved)
 	std::string diagStatus = "not read yet (open this node)";
-	std::array<winrt::com_ptr<ID3D11Texture2D>, 6> diagStaging = {};  ///< raw, position, final for plain then reflections (mip 0, 6 faces)
-	std::array<std::unique_ptr<Texture2D>, 6> diagPreview = {};       ///< one 2D texture per face for ImGui
+	/// raw, position, final for plain then reflections, then the engine cube (mip 0, 6 faces)
+	std::array<winrt::com_ptr<ID3D11Texture2D>, 7> diagStaging = {};
+	/// Face preview: two 3 x 2 atlases (left: the chosen Dynamic Cubemaps cube, right: the engine cube), PreviewCubeCS.
+	std::array<std::unique_ptr<Texture2D>, 2> diagAtlas = {};
+	ID3D11ComputeShader* previewCubeCS = nullptr;
+	std::unique_ptr<ConstantBuffer> previewCubeCB;
 	int diagPreviewSource = 1;            ///< 0 plain probe, 1 reflections probe, 2 plain capture, 3 reflections capture
+	bool diagPreviewAuto = true;          ///< exposure from the reflections probe's mean (0.18 / mean)
+	float diagPreviewEV = 0.0f;           ///< exposure offset in stops (on top of auto, or alone)
+	bool diagPreviewAlpha = false;        ///< show alpha (capture coverage) instead of colour
+	float diagPreviewScale = 1.0f;        ///< the factor used this frame (readout)
 	const char* rebuildReason = "loading screen";  ///< why CubemapTrust last dropped (weather change in one step / loading screen)
+
+	/// (53i) Sky draw census ("Count Sky Draws for 1 Frame", this node): every BSSkyShader draw of one frame (all targets), then, if that
+	/// frame drew nothing into the engine reflection cube, its next frame that does (up to 120 frames). Logged and shown as a table.
+	struct SkyDraw
+	{
+		uint32_t frame = 0;
+		std::string target;     ///< "main", "reflection cube", or "other WxH"
+		int object = -1;        ///< BSSkyShaderProperty::SkyObject
+		int cloudLayer = -1;    ///< usCloudLayer (clouds only)
+		uint32_t pixelDescriptor = 0;
+		bool csShader = false;  ///< the Community Shaders pixel shader was bound (else the game's)
+		bool blend = false;
+		int srcBlend = -1, dstBlend = -1;
+		float color[4] = {};    ///< kBlendColor (the layer's colour and alpha as the engine set them)
+		float blendValue = 0.0f;
+		std::string texture;
+		std::string geometry;
+	};
+	std::atomic<bool> skyCensusArmed = false;  ///< checked first by the hook (cheap while off)
+	int skyCensusPhase = 0;                    ///< 1 = the whole first frame, 2 = waiting for a reflection-cube frame
+	uint32_t skyCensusStartFrame = 0;
+	uint32_t skyCensusArmFrame = 0;
+	uint32_t skyCensusLastCubeFrame = 0;
+	bool skyCensusCubeSeen = false;
+	std::vector<SkyDraw> skyCensus;
+	std::string skyCensusStatus = "not run";
+	void OnSkyDraw(RE::BSShader* a_shader, RE::BSRenderPass* a_pass);
+	void UpdateSkyCensus();  ///< frame boundary (UpdateDiagnostics)
+	void FinishSkyCensus(const char* a_why);
 	void UpdateDiagnostics();
 	void DrawDiagnostics();
 	[[nodiscard]] nlohmann::json DiagnosticsJson() const;
