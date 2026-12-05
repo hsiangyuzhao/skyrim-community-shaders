@@ -67,7 +67,7 @@ namespace WaterReflections
 		constexpr uint32_t kChainInputCount = 3;
 		constexpr uint32_t kCounterUAVSlot = 1;
 		constexpr float kParallaxRatio = 10.0f;  // the DC texel is used when its content is >= 10 x the water distance away (< ~6 deg error)
-		constexpr uint32_t kCounterLayers = 8;
+		constexpr uint32_t kCounterLayers = 13;  // (53j) 8 -> 13: + the ray-traced layer's own answer (WaterReflectionChain::kLayerRT*)
 		constexpr uint32_t kCounterBuckets = 32;
 		constexpr uint32_t kCounterBytes = kCounterLayers * kCounterBuckets * 4;
 		constexpr uint32_t kCounterRing = 3;
@@ -82,6 +82,7 @@ namespace WaterReflections
 			constexpr uint32_t DynamicCubemaps = 32u;
 			constexpr uint32_t RT = 64u;  // (53f) layer (1): t118 / t119 bound for the water SSR draw
 			constexpr uint32_t MarchClean = 128u;  // (53h) WaterReflectionChain::kFlagMarchClean: "Cubemap March: Clean Edges"
+			constexpr uint32_t DistantCapture = 256u;  // (53j) WaterCapture::kFlagDistantCapture: "Off-screen Distant Reflections: Use Capture"
 		}
 		// (53f) Layer (1), the ray-traced hit (Common/WaterReflectionRT.hlsli): t118 the hit record, t119 the material colours; water SSR draw
 		// only, this frame's (RayTracing::AcquireWaterReflections), released on the next draw.
@@ -666,6 +667,8 @@ namespace WaterReflections
 			params.ParallaxRatio = kParallaxRatio;
 			if (s.WaterReflChainParallax)
 				params.Flags |= ChainFlag::Parallax;
+			if (s.WaterReflChainDistantCapture)
+				params.Flags |= ChainFlag::DistantCapture;  // (53j)
 			if (a_counter)
 				params.Flags |= ChainFlag::Counter;
 			ID3D11ShaderResourceView* srvs[kChainInputCount] = {};
@@ -1008,7 +1011,8 @@ namespace WaterReflections
 			ImGui::Checkbox("Cubemap March (off-screen objects)", &s.WaterReflChainMarch);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted(
-					"On (default): where the screen tracer finds nothing, the reflected ray is followed through Dynamic Cubemaps'\n"
+					"Off by default since 53j (it can look choppy as you move).\n"
+					"On: where the screen tracer finds nothing, the reflected ray is followed through Dynamic Cubemaps'\n"
 					"capture (it remembers where everything it saw is), so banks, trees and buildings that are off screen still\n"
 					"show up in the water, softer than on-screen ones (the capture is 128 pixels per side). Magenta in the debug view.\n"
 					"Off: those places fall back to the cubemap.");
@@ -1035,6 +1039,18 @@ namespace WaterReflections
 					"Indoors the game's cubemap is never mixed in (it is not drawn there; 53d still mixed it into water farther\n"
 					"than about 15 m). Blue / purple in the debug view.\n"
 					"Off: as in 53d (Dynamic Cubemaps near, the game's cubemap from about 15 m on, also indoors).");
+			// (53j)
+			ImGui::Checkbox("Off-screen Distant Reflections: Use Capture", &s.WaterReflChainDistantCapture);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(
+					"On (default): distant cliffs and mountains stay in the water when you look down and they leave the screen.\n"
+					"Dynamic Cubemaps forgets the colour of anything farther than about 30 m once it is off screen (it fades it out\n"
+					"and fills the gap with a blur of the game's small cubemap, which has only sky and far land). Now the water uses\n"
+					"the colour Dynamic Cubemaps last saw there instead. The game's small cubemap is used only where nothing was ever\n"
+					"seen, for far land (past the loaded area) on far water, and where Dynamic Cubemaps' content is so near that it\n"
+					"would show up far from its real place. With Cubemap March on, a ray-traced ray that found nothing no longer stops\n"
+					"the march where Dynamic Cubemaps saw land in that direction (the water ray's range ends at about 230 m).\n"
+					"Off: as in 53i.");
 			ImGui::EndDisabled();
 			ImGui::Unindent();
 
@@ -1128,6 +1144,17 @@ namespace WaterReflections
 						auto pct = [&](uint32_t i) { return 100.0 * t[i] / total; };
 						ImGui::Text("Share of the water (%.0f px): ray-traced %.0f%%, screen hit %.0f%%, sky hit %.0f%%, cubemap march %.0f%%", total, pct(6), pct(0), pct(1), pct(2));
 						ImGui::Text("  rest from the cubemap: Dynamic Cubemaps %.0f%%, game cubemap %.0f%%; no weight %.0f%%", pct(3), pct(4), pct(5));
+						// (53j) What the ray-traced layer itself answered (before the chain's blending; zero while RT water is off).
+						if (t[8] + t[9] + t[10] + t[11] + t[12] > 0.0) {
+							ImGui::Text("  RT water rays: coloured from the screen %.0f%%, material colour %.0f%%, no colour %.0f%% (hit, hidden, no material),", pct(8), pct(9), pct(12));
+							ImGui::Text("                 found nothing (sky / range end) %.0f%%, no ray near the pixel %.0f%%", pct(11), pct(10));
+							if (auto _tt = Util::HoverTooltipWrapper())
+								ImGui::TextUnformatted(
+									"Per water pixel, what the ray-traced layer answered on its own (yellow / orange in the debug view are the first two).\n"
+									"Material colour 0% everywhere means the off-screen colour is not available (F11 > Ray Tracing > Reflections >\n"
+									"Advanced > Reflections: Capture Materials and Off-screen Hit Color = Material). No ray near the pixel: the trail case that Water: Fill Newly\n"
+									"Uncovered Water fixes.");
+						}
 					} else {
 						ImGui::TextDisabled("Share of the water: no water SSR pass seen (no reflecting water in view)");
 					}

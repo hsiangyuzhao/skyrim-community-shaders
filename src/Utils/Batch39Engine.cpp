@@ -361,6 +361,8 @@ namespace Batch39Engine
 			settings.WaterReflChainParallax = a_json["WaterReflChainParallax"].get<bool>();
 		if (a_json.contains("WaterReflChainMarchClean") && a_json["WaterReflChainMarchClean"].is_boolean())  // (53h)
 			settings.WaterReflChainMarchClean = a_json["WaterReflChainMarchClean"].get<bool>();
+		if (a_json.contains("WaterReflChainDistantCapture") && a_json["WaterReflChainDistantCapture"].is_boolean())  // (53j)
+			settings.WaterReflChainDistantCapture = a_json["WaterReflChainDistantCapture"].get<bool>();
 	}
 
 	json Save()
@@ -378,6 +380,7 @@ namespace Batch39Engine
 			{ "WaterReflChainMarch", settings.WaterReflChainMarch },
 			{ "WaterReflChainParallax", settings.WaterReflChainParallax },
 			{ "WaterReflChainMarchClean", settings.WaterReflChainMarchClean },  // (53h)
+			{ "WaterReflChainDistantCapture", settings.WaterReflChainDistantCapture },  // (53j)
 		};
 	}
 

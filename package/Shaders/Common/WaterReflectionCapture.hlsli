@@ -13,7 +13,7 @@
 // that point relative to the capture eye x 0.001, its raw colour = (Color::IrradianceToLinear(colour), 1); both lerped by the same
 // capture weight, so after a reset (all 0) the first capture leaves pos = 0.5 P and raw.a = 0.5: P = pos / raw.a (exact for static
 // content). Never captured: pos = 0, raw.a = 0. Sky (reflections capture only): on the far plane.
-// Includer contract: Common/FrameBuffer.hlsli.
+// Includer contract: Common/FrameBuffer.hlsli, (53j) Common/Color.hlsli (DistantColor).
 namespace WaterCapture
 {
 	Texture2DArray<float4> Position : register(t115);
@@ -36,6 +36,9 @@ namespace WaterCapture
 	static const uint kFlagCounter = 16u;          // the pixel-share counter is bound (u1, water SSR pass, Diagnostics only)
 	static const uint kFlagDynamicCubemaps = 32u;  // Dynamic Cubemaps is loaded (the water's cubemap fallback mixes it in)
 	static const uint kFlagRT = 64u;               // (53f) reserved: the ray-traced layer's result is bound at t118
+	// (128 = WaterReflectionChain::kFlagMarchClean, 53h)
+	static const uint kFlagDistantCapture = 256u;  // (53j) "Off-screen Distant Reflections: Use Capture" (DistantColor, EngineWeight, the RT miss rule)
+	static const float kLoadedRadius = 10240.0;    // UpdateCubemapCS's position.w limit (4096 x 2.5, the loaded cells): past it only LOD
 
 	static const float kMinWeight = 0.25;  // raw.a below this: never (or barely) captured, no information
 
@@ -119,10 +122,97 @@ namespace WaterCapture
 			{
 				const float d = length(t.P - Params[0].CaptureOffset.xyz);
 				const float k = Params[0].ParallaxRatio;
-				weight = d >= 0.5 * FarDistance() ? 0.0 : 1.0 - smoothstep(0.5 * k, k, d / max(length(a_W), 1.0));
+				const float ratio = d / max(length(a_W), 1.0);
+				weight = d >= 0.5 * FarDistance() ? 0.0 : 1.0 - smoothstep(0.5 * k, k, ratio);
+				// (53j) "Off-screen Distant Reflections: Use Capture": the engine cubemap holds only sky and LOD, so it cannot show a cliff or a
+				// tree of the loaded cells at all. Content within the loaded radius keeps Dynamic Cubemaps unless it is nearer than ~2x the
+				// water's distance (misplaced by more than ~27 deg); content past it (LOD, which the engine cube has too, live) takes the engine
+				// cubemap below a ratio of 5 as the brief asks. Sky: unchanged.
+				[branch] if ((a_flags & kFlagDistantCapture) && d < 0.5 * FarDistance())
+					weight = d > kLoadedRadius ? 1.0 - smoothstep(2.5, 5.0, ratio) : 1.0 - smoothstep(1.0, 2.0, ratio);
 			}
 		}
 		return weight;
+	}
+
+	float SmoothBumpStep(float a_edge0, float a_edge1, float a_x)  // UpdateCubemapCS's smoothbumpstep
+	{
+		float x = 1.0 - abs(saturate((a_x - a_edge0) / (a_edge1 - a_edge0)) - 0.5) * 2.0;
+		return x * x * (3.0 - x - x);
+	}
+
+	/// (53j) "Off-screen Distant Reflections: Use Capture" (Water.hlsl's cubemap fallback, every branch incl. the hand-off): Dynamic Cubemaps'
+	/// finished cube loses a texel's own colour when the texel is off screen and its content is farther than its keep band (UpdateCubemapCS
+	/// multiplies the stored colour by smoothbumpstep(0, 2, distance / 1000 units) at every capture: 0 from 2000 units on); InferCubemapCS
+	/// then fills it with blurred neighbours blended toward the engine cubemap (sky and LOD only), so distant cliffs and mountains vanished
+	/// from the water when looking down. There the raw capture colour (raw / raw.a: what the screen showed last time that direction was on
+	/// screen) is used, as a bilinear over the 2 x 2 nearest texels of the same surface (weights 0 for texels never captured or showing a
+	/// different surface). Unchanged: texels on screen now (fresh), never captured, sky, and content within 1000 units. a_dc = the cube colour
+	/// as Water.hlsl sampled it (IrradianceToGamma units), a_R = the reflected direction. Off / no capture: a_dc.
+	float3 DistantColor(float3 a_dc, float3 a_R)
+	{
+		const uint flags = Flags();
+		[branch] if (!(flags & kFlagChain) || !(flags & kFlagDistantCapture) || !(flags & kFlagCaptureValid))
+			return a_dc;
+		// On screen now (UpdateCubemapCS's rule for the texel showing a_R): Dynamic Cubemaps has the fresh colour.
+		const float3 v = FrameBuffer::WorldToView(a_R, false);
+		[branch] if (v.z > 0.0 && !FrameBuffer::IsOutsideFrame(FrameBuffer::ViewToUV(v, false)))
+			return a_dc;
+		const uint size = Params[0].CubeSize;
+		const float3 a = abs(a_R);
+		uint face;
+		float2 sc;
+		float ma;
+		[flatten] if (a.x >= a.y && a.x >= a.z)
+		{
+			face = a_R.x > 0.0 ? 0u : 1u;
+			ma = a.x;
+			sc = float2(a_R.x > 0.0 ? -a_R.z : a_R.z, -a_R.y);
+		}
+		else if (a.y >= a.z)
+		{
+			face = a_R.y > 0.0 ? 2u : 3u;
+			ma = a.y;
+			sc = float2(a_R.x, a_R.y > 0.0 ? a_R.z : -a_R.z);
+		}
+		else
+		{
+			face = a_R.z > 0.0 ? 4u : 5u;
+			ma = a.z;
+			sc = float2(a_R.z > 0.0 ? a_R.x : -a_R.x, -a_R.y);
+		}
+		// Texel i of a face shows st = i / size (TexelOf): the bilinear footprint starts at floor(st x size).
+		const float2 f = (0.5 * sc / max(ma, 1e-20) + 0.5) * (float)size;
+		const int2 i0 = int2(floor(f));
+		const float2 w = f - floor(f);
+		const int2 nearest = clamp(int2(floor(f + 0.5)), 0, (int)size - 1);
+		const float4 rawC = Raw.Load(int4(nearest, (int)face, 0));
+		[branch] if (!(rawC.a >= kMinWeight))
+			return a_dc;  // never captured: the engine cubemap's fill is all there is
+		const float3 Pc = Position.Load(int4(nearest, (int)face, 0)).xyz * (1000.0 / rawC.a);
+		const float dc = length(Pc - Params[0].CaptureOffset.xyz);
+		[branch] if (dc >= 0.5 * FarDistance())
+			return a_dc;  // sky: unchanged
+		// How much of its own colour the cube kept there (UpdateCubemapCS: the stored distance |pos| ~ raw.a x distance / 1000).
+		const float dk = rawC.a * dc * 0.001;
+		const float keep = dk < 1.0 ? 1.0 : SmoothBumpStep(0.0, 2.0, dk);
+		[branch] if (keep >= 1.0)
+			return a_dc;
+		float3 sum = 0.0;
+		float sumW = 0.0;
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+		{
+			const int2 o = int2(k & 1u, k >> 1);
+			const int2 c = clamp(i0 + o, 0, (int)size - 1);
+			const float4 raw = Raw.Load(int4(c, (int)face, 0));
+			const float3 P = Position.Load(int4(c, (int)face, 0)).xyz * (1000.0 * (raw.a > 1e-3 ? rcp(raw.a) : 0.0));
+			const float bw = (o.x ? w.x : 1.0 - w.x) * (o.y ? w.y : 1.0 - w.y);
+			const float same = raw.a >= kMinWeight && length(P - Pc) <= 0.05 * dc + 64.0 ? 1.0 : 0.0;
+			sum += max(raw.rgb, 0.0) * (rcp(max(raw.a, 1e-3)) * bw * same);
+			sumW += bw * same;
+		}
+		const float3 capture = sumW > 1e-4 ? sum / sumW : max(rawC.rgb, 0.0) / rawC.a;
+		return lerp(Color::IrradianceToGamma(capture), a_dc, keep);
 	}
 }
 

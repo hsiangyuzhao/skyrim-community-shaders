@@ -371,6 +371,7 @@ namespace
 	// (48a) RT reflections step 1: TraceReflectCS flags, and how far a reflection ray looks (about 117 m; past it: a miss).
 	constexpr std::uint32_t kReflectTraceCharacters = 1u, kReflectTraceFirstPerson = 2u, kReflectTraceTerrain = 4u, kReflectTraceRoughSolid = 8u;  // (48d) + Rough Rays: Leaves Solid
 	constexpr std::uint32_t kReflectTraceWater = 16u, kReflectTraceLeavesSolid = 64u, kReflectTraceNoPlayer = 128u;  // (53f) + water class (stride in bits 8-11), leaves solid, no player
+	constexpr std::uint32_t kReflectTraceWaterFill = 32u;  // (53j) Water: Fill Newly Uncovered Water (TraceReflectCS kFlagWaterFill)
 	constexpr std::uint32_t kReflectTraceLampRay = 4096u;  // (53h) Shadows for Off-screen Hits: the strongest lamp's shadow ray (RT_MATERIAL, t9)
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
@@ -2191,6 +2192,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsShowYourself = read("ReflectionsShowYourself", defaults.ReflectionsShowYourself);
 		settings.ReflectionsWaterHalf = read("ReflectionsWaterHalf", defaults.ReflectionsWaterHalf);
 		settings.ReflectionsBandResolve = read("ReflectionsBandResolve", defaults.ReflectionsBandResolve);
+		settings.ReflectionsWaterFill = read("ReflectionsWaterFill", defaults.ReflectionsWaterFill);  // (53j)
+		settings.ReflectionsWaterStrict = read("ReflectionsWaterStrict", defaults.ReflectionsWaterStrict);
 		// (53h)
 		settings.ReflectionsBrightnessFix = read("ReflectionsBrightnessFix", defaults.ReflectionsBrightnessFix);
 		settings.ReflectionsOffscreenShadows = read("ReflectionsOffscreenShadows", defaults.ReflectionsOffscreenShadows);
@@ -2393,6 +2396,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsShowYourself"] = settings.ReflectionsShowYourself;
 	o_json["ReflectionsWaterHalf"] = settings.ReflectionsWaterHalf;
 	o_json["ReflectionsBandResolve"] = settings.ReflectionsBandResolve;
+	o_json["ReflectionsWaterFill"] = settings.ReflectionsWaterFill;  // (53j)
+	o_json["ReflectionsWaterStrict"] = settings.ReflectionsWaterStrict;
 	o_json["ReflectionsBrightnessFix"] = settings.ReflectionsBrightnessFix;  // (53h)
 	o_json["ReflectionsOffscreenShadows"] = settings.ReflectionsOffscreenShadows;
 	o_json["ReflectionsAutoBrightness"] = settings.ReflectionsAutoBrightness;
@@ -8564,6 +8569,8 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 		reflWaterStride = stride;
 		if (reflWaterValid && reflWaterPrepFrame != UINT32_MAX && frame - reflWaterPrepFrame == 1u) {
 			flags |= kReflectTraceWater | (stride << 8);
+			if (settings.ReflectionsWaterFill)
+				flags |= kReflectTraceWaterFill;  // (53j)
 			reflWaterTraced = true;
 		}
 	}
@@ -8897,7 +8904,8 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		o_rt.shade = shaded && shadeFade > 0.0f ? shadeSRV.get() : nullptr;
 		o_rt.packedSize = width | (height << 16);
 		o_rt.flags = (settings.ReflectionsScreenFirst ? 1u : 0u) | (o_rt.shade ? 2u : 0u) | (std::clamp(reflWaterStride, 1u, 15u) << 8) |
-		              (settings.ReflectionsFireflyClamp ? 4u : 0u);  // (53h) WaterRT::kRTFirefly
+		              (settings.ReflectionsFireflyClamp ? 4u : 0u) |  // (53h) WaterRT::kRTFirefly
+		              (settings.ReflectionsWaterFill ? 8u : 0u) | (settings.ReflectionsWaterStrict ? 16u : 0u);  // (53j) WaterRT::kRTFill / kRTStrict
 		o_rt.brightness = OffscreenBrightness();  // (53h) x Automatic Brightness
 		reflWaterUsedFrame = frame;
 		return true;
@@ -10876,6 +10884,25 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("Off (default): one ray for every pixel the water's reflection image has.");
 			ImGui::Text("On: one ray per 2x2 of those pixels (about a third of the water cost); reflections a little softer at edges.");
 		}
+		// (53j)
+		ImGui::Checkbox("Water: Fill Newly Uncovered Water", &settings.ReflectionsWaterFill);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): water that a walking person (or the screen edge while turning) uncovered this frame gets its ray right away.");
+			ImGui::Text("  The rays start from last frame's water surface; where a character stood on it last frame there was none, so those");
+			ImGui::Text("  pixels fell back to the screen tracer and the cubemap and left a band (a trail) behind the person. Now the nearest water");
+			ImGui::Text("  up to 32 pixels away gives the height. Whether there is water there is still decided by this frame's picture.");
+			ImGui::Text("Off: as in 53i (for comparing).");
+		}
+		ImGui::Checkbox("Water: Strict On-screen Test", &settings.ReflectionsWaterStrict);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): a ray-traced hit takes its colour from the screen only where the screen really shows that point. Before,");
+			ImGui::Text("  a hit hidden behind something on screen (a person, a bridge deck, your own body) took that thing's colour if it was");
+			ImGui::Text("  within about 16 units + 3 % of the distance (ghost copies of people in the water). Now anything in front of the hit");
+			ImGui::Text("  by more than 4 units + 0.5 % counts as hiding it: the hit's own material colour is used (or nothing). The water");
+			ImGui::Text("  pass also uses exactly the ray's own direction now.");
+			ImGui::Text("  Shares: F11 > Water > Water Effects > Settings > Water Reflections > Diagnostics, with the debug view on.");
+			ImGui::Text("Off: as in 53i (for comparing).");
+		}
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 		ImGui::Checkbox("Characters in Reflections", &settings.ReflectionsCharacters);
@@ -11023,7 +11050,8 @@ void RayTracing::DrawReflectionsPage()
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (all presets): the ground of the loaded cells goes into the ray-traced scene for the reflection rays only (a separate");
 				ImGui::Text("  layer no shadow or ambient-occlusion ray sees: sun shadows, lamp shadows and RTAO stay exactly the same).");
-				ImGui::Text("  Takes effect only while RT Reflections is not Off. It also shows in the BLAS Coverage debug view.");
+				ImGui::Text("  Takes effect only while RT Reflections is not Off. (53j) It does NOT show in the BLAS Coverage debug view: that view tests the");
+				ImGui::Text("  shadow scene, which has no terrain, so the ground stays magenta there even while it is in the reflection scene.");
 				ImGui::Text("  Off: reflection rays pass through hills (on water they may show sky where a hill should be); saves its video memory.");
 			}
 			// (48d) Which pixels trace a ray.
@@ -12371,7 +12399,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Terrain shadows are applied later by the lighting and are not shown.");
 			ImGui::Text("RT vs Shadow Map: inside the ray-traced area, red = only RT sees a shadow, blue = only the shadow map does.");
 			ImGui::Text("  While this view is on, the shadow map keeps every caster so the two can be compared.");
-			ImGui::Text("BLAS Coverage: green = the surface is in the ray-traced scene, magenta = it is not (character, leaves, grass, terrain, skipped object),");
+			ImGui::Text("BLAS Coverage: green = the surface is in the ray-traced scene, magenta = it is not (character, leaves, grass, terrain, skipped object;");
+			ImGui::Text("  terrain is always magenta here: the probe tests the shadow scene, the reflection-only terrain layer is not tested),");
 			ImGui::Text("  yellow/orange = the ray-traced scene has a surface up to a few metres IN FRONT of the depth the game wrote here:");
 			ImGui::Text("  something the game does not draw (faded out, switched off), a part that moved since capture, or a surface");
 			ImGui::Text("  missing from the depth buffer (seen through alpha-tested cut-outs). Small yellow seams along edges are harmless.");
@@ -12685,9 +12714,10 @@ std::string RayTracing::DescribeForProfile() const
 	if (settings.ReflectionsMode == 0)
 		text += ", RT reflections off";
 	else
-		text += std::format(", RT reflections {} (quality {}; water {}{}{}, land {}, band resolve {}, characters {}, leaves see-through {})",
+		text += std::format(", RT reflections {} (quality {}; water {}{}{}{}{}, land {}, band resolve {}, characters {}, leaves see-through {})",
 			settings.ReflectionsMode == 2 ? "gap fill" : "trace only", kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
 			settings.ReflectionsWater ? "on" : "off", settings.ReflectionsScreenFirst ? ", screen first" : "", settings.ReflectionsWaterHalf ? ", half res" : "",
+			settings.ReflectionsWaterFill ? ", fill uncovered" : "", settings.ReflectionsWaterStrict ? ", strict on-screen test" : "",
 			GapFillConsumer() ? "on" : "off (needs SSRT specular)", settings.ReflectionsBandResolve ? "on" : "off", settings.ReflectionsCharacters ? "on" : "off",
 			settings.ReflectionsLeavesSeeThrough ? "on" : "off");
 	// (46f)
@@ -12843,6 +12873,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			// (53f) Water layer + land density / resolve.
 			{ "water", settings.ReflectionsWater }, { "water_state", WaterReflectionsState() }, { "water_traced", reflWaterTraced },
 			{ "water_stride", reflWaterStride }, { "water_ssr_width", waterSSRWidth }, { "screen_first", settings.ReflectionsScreenFirst },
+			{ "water_fill", settings.ReflectionsWaterFill }, { "water_strict", settings.ReflectionsWaterStrict },  // (53j)
 			{ "band_resolve", settings.ReflectionsBandResolve }, { "characters", settings.ReflectionsCharacters },
 			{ "brightness_fix", settings.ReflectionsBrightnessFix }, { "offscreen_shadows", settings.ReflectionsOffscreenShadows },  // (53h)
 			{ "auto_brightness", settings.ReflectionsAutoBrightness }, { "auto_brightness_factor", autoBrightness }, { "smoothing", settings.ReflectionsSmoothing },

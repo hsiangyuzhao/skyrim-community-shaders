@@ -860,6 +860,11 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 #				else
 			float3 dynamicCubemap = DynamicCubemaps::EnvReflectionsTexture.SampleLevel(CubeMapSampler, R, 0);
 #				endif
+#				if !defined(VR)
+			// (53j) "Off-screen Distant Reflections: Use Capture": the raw capture's colour where the finished cube dropped it (off screen, past
+			// its keep band); the same colour feeds the mix, the hand-off branch and the fog mix below. Off / chain off: unchanged.
+			dynamicCubemap.xyz = WaterCapture::DistantColor(dynamicCubemap.xyz, R);
+#				endif
 
 #				if defined(VR)
 			// Reflection cubemap is incorrect for interiors in VR, ignore it

@@ -64,9 +64,10 @@ namespace Batch39Engine
 		bool WaterReflDebug = false;      ///< Diagnostics: debug view "Water Reflection Source" (not saved)
 		// (53e) Water Reflection Chain (WaterReflections.h). Off = 53d exactly.
 		bool WaterReflChain = true;          ///< main switch: screen tracer -> cubemap march -> cubemap chosen by parallax
-		bool WaterReflChainMarch = true;     ///< Cubemap March (off-screen objects)
+		bool WaterReflChainMarch = false;    ///< Cubemap March (off-screen objects); (53j) default off (choppy; the user's saved value is off)
 		bool WaterReflChainMarchClean = true;  ///< (53h) Cubemap March: Clean Edges (smooth confidence, silhouette rejection, filtered colour, RT first)
 		bool WaterReflChainParallax = true;  ///< Choose Cubemap by Parallax (+ interior fix)
+		bool WaterReflChainDistantCapture = true;  ///< (53j) Off-screen Distant Reflections: Use Capture (raw capture colour where the cube dropped it, engine cube rule, RT miss rule)
 	};
 
 	inline Settings settings{};

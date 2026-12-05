@@ -605,6 +605,12 @@ public:
 		bool ReflectionsShowYourself = false;
 		bool ReflectionsWaterHalf = false;
 		bool ReflectionsBandResolve = true;
+		// (53j) ReflectionsWaterFill "Water: Fill Newly Uncovered Water": TraceReflectCS WaterOrigin and the water SSR pass's record lookup search a
+		// wider ring (+-4 / 8 / 16 / 32 px) where last frame had no water (behind moving characters, the leading screen edge). ReflectionsWaterStrict
+		// "Water: Strict On-screen Test": WaterRT::Fetch uses the trace's own mirror direction and a one-sided occlusion test (scene in front of the
+		// hit by more than 4 u + 0.5 % = hidden: material colour or nothing). Each off = 53i.
+		bool ReflectionsWaterFill = true;
+		bool ReflectionsWaterStrict = true;
 		// (53h) RT reflection fixes (F11 > Ray Tracing > Reflections, one checkbox each, default on; each off = 53g's arithmetic for it):
 		// ReflectionsBrightnessFix "Brightness Fix" (ReflectShadeCS: VanillaDiffuseMult on sun / lamps, dirLightMult outdoors only, Lighting's
 		// lamp attenuation); ReflectionsOffscreenShadows "Shadows for Off-screen Hits" (Advanced: the sun ray also in Interior Sun cells, one

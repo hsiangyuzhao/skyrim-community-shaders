@@ -27,7 +27,7 @@ namespace WaterReflectionChain
 	// Pixel-share readout (Diagnostics; bound only while the debug view and the chain are on): kLayers x kBuckets uints, fixed point
 	// weight x kCounterScale, spread over buckets by the pixel's position in a 8 x 4 tile (no single hot address).
 	RWByteAddressBuffer Counter : register(u1);
-	static const uint kLayers = 8u;
+	static const uint kLayers = 13u;  // (53j) 8 -> 13: the ray-traced layer's own answer (kLayerRTScreen .. kLayerRTNoColour)
 	static const uint kBuckets = 32u;
 	static const float kCounterScale = 1024.0;
 	static const uint kLayerScreen = 0u;     // green: screen hit
@@ -38,6 +38,12 @@ namespace WaterReflectionChain
 	static const uint kLayerNoWeight = 5u;   // grey: the Angle Fade leaves the slot nothing
 	static const uint kLayerRT = 6u;         // orange: (53f) ray-traced hit
 	static const uint kLayerTotal = 7u;      // water pixels
+	// (53j) What the ray-traced layer itself answered per water pixel (before the chain's blending; the readout's "RT water" line):
+	static const uint kLayerRTScreen = 8u;    // a hit coloured from the screen (yellow)
+	static const uint kLayerRTMaterial = 9u;  // a hit with its material colour (orange)
+	static const uint kLayerRTNoRay = 10u;    // no water ray near this pixel
+	static const uint kLayerRTMiss = 11u;     // the ray found nothing (sky, or past its range)
+	static const uint kLayerRTNoColour = 12u; // a hit without a usable colour (hidden on screen and no material colour)
 
 	struct Layer
 	{
@@ -416,6 +422,19 @@ namespace WaterReflectionChain
 		const float remainder = saturate(1.0 - (a_wRT + a_wScreen + a_wSky + a_wMarch) * a_fade);
 		CountLayer(kLayerDCCube, bucket, remainder * (1.0 - a_engineWeight));
 		CountLayer(kLayerEngineCube, bucket, remainder * a_engineWeight);
+	}
+
+	/// (53j) The ray-traced layer's own answer at this pixel (before the chain's blending): a_conf its confidence, a_onScreen the screen
+	/// share of it, a_status WaterRT::kStatus* (0 no water ray, 1 a miss, 2 a hit).
+	void CountRTAnswer(uint2 a_pixel, float a_conf, float a_onScreen, uint a_status)
+	{
+		const uint bucket = (a_pixel.x & 7u) | ((a_pixel.y & 3u) << 3);
+		const float c = saturate(a_conf);
+		CountLayer(kLayerRTScreen, bucket, c * a_onScreen);
+		CountLayer(kLayerRTMaterial, bucket, c * (1.0 - a_onScreen));
+		CountLayer(kLayerRTNoRay, bucket, a_status == 0u ? 1.0 : 0.0);
+		CountLayer(kLayerRTMiss, bucket, a_status == 1u ? 1.0 : 0.0);
+		CountLayer(kLayerRTNoColour, bucket, a_status == 2u ? 1.0 - c : 0.0);
 	}
 }
 

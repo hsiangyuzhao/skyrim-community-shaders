@@ -96,6 +96,7 @@ static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near th
 static const uint kFlagTerrain = 4u;      // terrain instances exist (kTerrainMask): include them
 static const uint kFlagRoughSolid = 8u;   // (48d) "Rough Rays: Leaves Solid"
 static const uint kFlagWater = 16u;       // (53f) water mirror rays (WaterHeight holds last frame's water)
+static const uint kFlagWaterFill = 32u;   // (53j) "Water: Fill Newly Uncovered Water": WaterOrigin searches a wider ring of last frame's heights
 static const uint kFlagLeavesSolid = 64u; // (53f) "Leaves See-through" off: every cut-out counts as solid
 static const uint kFlagNoPlayer = 128u;   // (53f) first person, "Show Yourself" off: the player is not in any reflection
 static const uint kFlagLampRay = 4096u;   // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (RT_MATERIAL; t9 bound)
@@ -443,7 +444,10 @@ float IGN(float2 g)
 // (53f) The water surface this frame's view ray D (unit, camera-relative) meets: last frame's water height at pixel p (or at a neighbour one
 // stride away: a water body is one plane), intersected with D. False: no water there last frame, the camera is not above it, the ray does
 // not go down, or the point lies behind this frame's opaque surface (a_opaqueDist). o_dist: the camera-to-water distance.
-bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, out float o_dist)
+// (53j) a_fill ("Water: Fill Newly Uncovered Water"): where neither this pixel nor its stride neighbours held water last frame (a character
+// or the screen edge covered it then), the nearest ring of +-4 / 8 / 16 / 32 pixels that did (at most 16 more loads, only for such pixels).
+// Whether there is water here is still this frame's opaque test below (a borrowed height never puts a ray on a surface in front of it).
+bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill, out float o_dist)
 {
 	o_dist = 0.0;
 	const int2 maxP = int2(C.RenderSize.xy) - 1;
@@ -456,6 +460,24 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, out float o
 			const float hk = WaterHeight[clamp(p + offsets[k], int2(0, 0), maxP)];
 			if (!(abs(h) < 1e30) && abs(hk) < 1e30)
 				h = hk;
+		}
+	}
+	[branch] if (a_fill && !(abs(h) < 1e30))
+	{
+		const int kRadii[4] = { 4, 8, 16, 32 };
+		[loop] for (uint r = 0u; r < 4u && !(abs(h) < 1e30); ++r)
+		{
+			const int d = kRadii[r];
+			[branch] if (d > a_stride)
+			{
+				const int2 offsets[4] = { int2(d, 0), int2(-d, 0), int2(0, d), int2(0, -d) };
+				[unroll] for (uint k = 0u; k < 4u; ++k)
+				{
+					const float hk = WaterHeight[clamp(p + offsets[k], int2(0, 0), maxP)];
+					if (!(abs(h) < 1e30) && abs(hk) < 1e30)
+						h = hk;
+				}
+			}
 		}
 	}
 	if (!(abs(h) < 1e30))
@@ -491,7 +513,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, out float o
 		{
 			const int stride = int(max((flags >> 8) & 0xFu, 1u));
 			[branch] if (all((p % stride) == (stride >> 1)))
-				water = WaterOrigin(p, D, hasSurface ? distD : 1e30, stride, waterDist);
+				water = WaterOrigin(p, D, hasSurface ? distD : 1e30, stride, (flags & kFlagWaterFill) != 0u, waterDist);
 		}
 		const uint landClass = prep >> 30;
 		[branch] if (water || (landClass != 0u && hasSurface))

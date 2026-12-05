@@ -25,6 +25,9 @@ namespace WaterRT
 	static const uint kRTScreenFirst = 1u;  // "Screen First": layer (2) owns its confident hits, RT fills what it leaves
 	static const uint kRTShade = 2u;        // t119 holds this frame's shaded hit colours
 	static const uint kRTFirefly = 4u;      // (53h) "Firefly Clamp": an off-screen material colour at most 4x the cubemap capture's luminance at R
+	static const uint kRTFill = 8u;         // (53j) "Water: Fill Newly Uncovered Water": RecordPixel also searches +-4 / 8 / 16 / 32 px
+	static const uint kRTStrict = 16u;      // (53j) "Water: Strict On-screen Test": the trace's own direction + one-sided occlusion test
+	static const uint kStatusNoRay = 0u, kStatusMiss = 1u, kStatusHit = 2u;  // (53j) Fetch's o_status (the readout)
 	static const uint kRecordTraced = 0x80u;
 	static const uint kRecordWater = 0x400u;
 	static const float3 kDebugOnScreen = float3(1.0, 0.9, 0.1);   // yellow: RT hit, colour from the screen
@@ -49,6 +52,8 @@ namespace WaterRT
 
 	/// The record pixel this pass's pixel reads: the traced pixel of its stride cell (the same rule TraceReflectCS traces by). Mask-aware:
 	/// where that pixel holds no water ray (the water's edge, a pixel newly showing water), the traced pixel of a side cell that does.
+	/// (53j) kRTFill: where the side cells hold none either, the nearest ring of cells about +-4 / 8 / 16 / 32 px away that does (at most 16
+	/// more loads, only for such pixels).
 	int2 RecordPixel(float2 a_uv)
 	{
 		const uint packedSize = WaterCapture::Params[0].Reserved.x;
@@ -66,6 +71,27 @@ namespace WaterRT
 					q = qk;
 			}
 		}
+		[branch] if ((WaterCapture::Params[0].Reserved.y & kRTFill) && (Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater))
+		{
+			const int kRadii[4] = { 4, 8, 16, 32 };
+			int done = 1;  // cells already searched (the side cells above)
+			[loop] for (uint r = 0u; r < 4u && (Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater); ++r)
+			{
+				const int cells = max(kRadii[r] / stride, 1);
+				[branch] if (cells > done)
+				{
+					done = cells;
+					const int d = cells * stride;
+					const int2 offsets[4] = { int2(d, 0), int2(-d, 0), int2(0, d), int2(0, -d) };
+					[unroll] for (uint k = 0u; k < 4u; ++k)
+					{
+						const int2 qk = clamp(cell * stride + (stride >> 1) + offsets[k], int2(0, 0), size - 1);
+						if ((Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) && (Record[qk] & (kRecordTraced | kRecordWater)) == (kRecordTraced | kRecordWater))
+							q = qk;
+					}
+				}
+			}
+		}
 		return q;
 	}
 
@@ -73,19 +99,24 @@ namespace WaterRT
 	/// o_onScreen = the share of the result that came from the screen (debug colour, readout). (53h) o_rtDistance = what the ray answered
 	/// for the cubemap march (-1 no water ray / range end, 0 a miss = sky, > 0 the hit distance).
 	WaterReflectionChain::Layer Fetch(float2 a_uv, float3 a_waterWS, float3 a_R, uint eyeIndex, uint flags, bool a_fog, bool a_debug, out float o_onScreen,
-		out float o_rtDistance)
+		out float o_rtDistance, out uint o_status)
 	{
 		WaterReflectionChain::Layer result;
 		result.color = 0.0;
 		result.conf = 0.0;
 		o_onScreen = 0.0;
+		// (53j) "Water: Strict On-screen Test": the trace's own direction rule (TraceReflectCS: reflect(camera-to-water, world up)) instead of the
+		// engine's DefaultNormal in view space, and a one-sided occlusion test below.
+		const bool strict = (WaterCapture::Params[0].Reserved.y & kRTStrict) != 0u;
+		const float3 R = strict ? reflect(normalize(a_waterWS), float3(0.0, 0.0, 1.0)) : a_R;
 		const int2 q = RecordPixel(a_uv);
 		const uint w0 = Record[q];
 		// A water ray that hit something (a miss / no water ray: confidence 0, layers (2) and (3) answer).
 		const bool valid = (w0 & (kRecordTraced | kRecordWater)) == (kRecordTraced | kRecordWater) && (w0 & 7u) != 0u && (w0 & 7u) != 6u;
 		const float distance = f16tof32(w0 >> 16);
 		o_rtDistance = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) || (w0 & 7u) == 6u ? -1.0 : (valid ? max(distance, 1.0) : 0.0);
-		const float3 hitWS = a_waterWS + a_R * distance;
+		o_status = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) ? kStatusNoRay : (valid ? kStatusHit : kStatusMiss);
+		const float3 hitWS = a_waterWS + R * distance;
 		// On screen: the projected hit, where the scene depth there is the hit's.
 		float screenWeight = 0.0;
 		float3 screenColor = 0.0;
@@ -103,7 +134,14 @@ namespace WaterRT
 				const float tolerance = 16.0 + 0.03 * hitDistance;
 				const float band = 0.05;
 				const float2 border = smoothstep(0.0, band, uvHit) * smoothstep(0.0, band, 1.0 - uvHit);
-				screenWeight = (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(length(scene.xyz) - hitDistance))) * border.x * border.y;
+				// 53i: a symmetric window. (53j) Strict: the scene in front of the hit by more than 4 u + 0.5 % hides it (the hit is behind a person, a
+				// bridge deck, your body: their colour must not be pasted); behind it by more than the 53i window, the screen does not show the hit
+				// there either. Hidden: the material colour below (or nothing).
+				const float front = hitDistance - length(scene.xyz);
+				const float tolFront = 4.0 + 0.005 * hitDistance;
+				const float match = strict ? (1.0 - smoothstep(tolFront, 2.0 * tolFront, front)) * (1.0 - smoothstep(tolerance, 2.0 * tolerance, -front)) :
+				                             (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(front)));
+				screenWeight = match * border.x * border.y;
 				[branch] if (screenWeight > 0.0)
 					screenColor = a_debug ? kDebugOnScreen : WaterSSRTScreenColor(float3(uvHit, sceneDepth), eyeIndex, flags);
 			}

@@ -319,11 +319,12 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	rt.conf = 0.0;
 	float rtOnScreen = 0.0;
 	float rtDistance = -1.0;  // (53h) the ray's answer for the clean march (-1 none, 0 sky, > 0 its hit distance)
+	uint rtStatus = 0u;       // (53j) WaterRT::kStatus* (the readout)
 	[branch] if (rtActive)
 	{
 		float4 rtWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0));
 		const bool rtFog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
-		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen, rtDistance);
+		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen, rtDistance, rtStatus);
 	}
 	// RT first and fully sure: nothing below can show, skip it.
 	const bool rtOwns = rtActive && !screenFirst && rt.conf >= 0.999;
@@ -366,8 +367,16 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	{
 		const bool fog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
 		// (53h) "Cubemap March: Clean Edges": smooth confidence, silhouette / mixed-depth rejection, filtered colour, RT answers first.
+		// (53j) "Off-screen Distant Reflections: Use Capture": a ray that found nothing counts as sky only where the capture also shows sky
+		// (or never saw) that direction; where it holds geometry (past the ray's range, LOD the scene lacks) the march may answer.
+		[branch] if (rtActive && rtDistance == 0.0 && (chainFlags & WaterCapture::kFlagDistantCapture) && (chainFlags & WaterCapture::kFlagCaptureValid))
+		{
+			const WaterCapture::Texel t = WaterCapture::Fetch(directionWS);
+			if (t.weight >= WaterCapture::kMinWeight && length(t.P - WaterCapture::Params[0].CaptureOffset.xyz) < 0.5 * WaterCapture::FarDistance())
+				rtDistance = -1.0;
+		}
 		[branch] if (chainFlags & WaterReflectionChain::kFlagMarchClean)
-			march = WaterReflectionChain::MarchClean(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog, rtActive ? rtDistance : -1.0);
+			march =WaterReflectionChain::MarchClean(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog, rtActive ? rtDistance : -1.0);
 		else
 			march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
 		if (debugView && march.conf > 0.0)
@@ -404,7 +413,10 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 				engineWeight = WaterCapture::EngineWeight(waterWS, directionWS, chainFlags);
 		}
 		[branch] if (rtActive)
+		{
 			WaterReflectionChain::CountRT(pixel, w1, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
+			WaterReflectionChain::CountRTAnswer(pixel, rt.conf, rtOnScreen, rtStatus);  // (53j) the "RT water" readout line
+		}
 		else
 			WaterReflectionChain::Count(pixel, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
 	}
