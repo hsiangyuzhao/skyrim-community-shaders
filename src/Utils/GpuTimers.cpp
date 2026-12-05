@@ -174,6 +174,9 @@ namespace Util
 			{ "Soft Sun Shadows",
 				"GPU time of Volumetric Shadows' Soft Sun Shadows by Blocker Distance: the blocker search in the sun shadow map, the two blur passes "
 				"that widen each shadow edge with the distance to what casts it, and writing the result back into the shadow mask. F7 column soft_sun_gpu_ms." },  // (53b)
+			{ "RT Reflections: Smoothing",
+				"With RT Reflections = Gap Fill and RT Smoothing on: GPU time of the two smoothing passes of the land reflection rays (neighbours, then "
+				"the last frames), right before the screen-space reflection pass." },  // (53h)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),

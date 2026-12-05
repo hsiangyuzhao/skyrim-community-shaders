@@ -34,6 +34,13 @@
 // the per-pixel log2(shaded / screen) (each clamped to +-4) x 32 as a signed 32-bit integer (rounded per group, two's complement adds; at
 // most 64 x 4 x 32 = 8192 a group, so even a 4K render size stays far inside int32), [6] its pixel count: the geometric mean the panel shows.
 // Debug (Size.w & kFlagDebug, u2): "RT Shading vs Screen".
+// (53h) "Brightness Fix" (kFlagBrightFix): the direct diffuse as Lighting.hlsl's vanilla path has it - sun and lamps x Linear Lighting's
+//   VanillaDiffuseMult (48g left it out: 1 / 0.28 = 3.6x too bright with the user's values), the sun's dirLightMult only outdoors
+//   (Lighting: !InInterior), the lamps' attenuation as Lighting computes it (with Inverse Square Lighting loaded, kFlagIsl: its
+//   GetAttenuation incl. the 50c Lamp Falloff term; without it 1 - (d / r)^2 for every light). Off: 48g's lines exactly.
+// (53h) "Shadows for Off-screen Hits" (kFlagLampShadow): TraceReflectCS traced one shadow ray from the hit to the strongest lamp
+//   (ReflectOut bit 11 tested, bit 12 lit; the same score as LampScore below over the same Light Limit Fix list): a blocked strongest
+//   lamp adds nothing. LLF's per-object room / shadow-pass masks have no meaning for an off-screen hit: the ray answers that question.
 
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -51,6 +58,10 @@ static const uint kFlagSkylighting = 1u, kFlagLights = 2u, kFlagDebug = 4u, kFla
 static const uint kFlagGlow = 32u;                                           // (48h) "Material Hits: Glow"
 static const uint kFlagWater = 64u;  // (53f) water mirror rays in the record: their origin from WaterHeight (t16); bits 8-11 the water stride
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10
+static const uint kFlagBrightFix = 0x1000u;   // (53h) "Brightness Fix" (bits 8-11 are the water stride)
+static const uint kFlagLampShadow = 0x2000u;  // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (ReflectOut bits 11 / 12)
+static const uint kFlagIsl = 0x4000u;         // (53h) Inverse Square Lighting is loaded (Lighting.hlsl compiled with ISL)
+static const uint kLampTested = 0x800u, kLampLit = 0x1000u;  // (53h) ReflectOut bits 11 / 12
 static const uint kEmitOn = 1u, kEmitGlowMap = 2u, kEmitGlowPending = 4u;  // (48h) Materials[].Glow.z (Backend kEmit*)
 
 Texture2D<uint> ReflectOut : register(t0);
@@ -256,19 +267,57 @@ float3 VanillaEmission(MaterialGpu m, float2 uv, float lod)
 	return emit;
 }
 
+// (53h) The 53g attenuation (Inverse Square flag: its smooth inverse square, else 1 - (d / r)^2): the lamp score's, and the Brightness Fix
+// off path's.
+float LampAttenuation48g(ShadeLight l, float d)
+{
+	float attenuation;
+	[branch] if (l.lightFlags & kLightInverseSquare)
+	{
+		const float t = saturate((l.radius - d) * l.fadeZone);
+		attenuation = kIslScaledUnitsSq / (d * d + l.sizeBias) * (t * t * (3.0 - 2.0 * t));
+	}
+	else
+	{
+		const float f = saturate(d * l.invRadius);
+		attenuation = 1.0 - f * f;
+	}
+	return attenuation;
+}
+
+// (53h) Brightness Fix: Lighting.hlsl's attenuation. With ISL: InverseSquareLighting::GetAttenuation (lerp by the flag + the 50c Lamp
+// Falloff term, pad1 = half floats t << 16 | t x k); without: 1 - (d / r)^2 for every light (Lighting's !ISL branch).
+float LampAttenuationLighting(ShadeLight l, float d)
+{
+	const float f = saturate(d * l.invRadius);
+	const float reg = 1.0 - f * f;
+	float attenuation = reg;
+	[branch] if (Size.w & kFlagIsl)
+	{
+		const float t = saturate((l.radius - d) * l.fadeZone);
+		const float invSq = kIslScaledUnitsSq * rcp(d * d + l.sizeBias) * (t * t * (3.0 - 2.0 * t));
+		const float2 falloff = f16tof32(uint2(l.pad1 >> 16, l.pad1));
+		attenuation = lerp(reg, invSq, (l.lightFlags & kLightInverseSquare) ? 1.0 : 0.0) + (falloff.y * invSq - falloff.x * reg);
+	}
+	return attenuation;
+}
+
 float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, MaterialGpu m, float2 uv, float lod)
 {
 	// The game's lighting space (as Lighting.hlsl before its output; linear lighting aware through Color::*).
 	const float3 diffuse = Color::Diffuse(albedo);
-	const float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear) ?
+	const bool brightFix = (Size.w & kFlagBrightFix) != 0u;
+	// (53h) Brightness Fix: Lighting's rule (dirLightMult only outdoors) and VanillaDiffuseMult on the direct diffuse; off: 48g.
+	const float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && !(brightFix && SharedData::InInterior)) ?
 	                                 SharedData::linearLightingSettings.dirLightMult :
 	                                 1.0;
+	const float directMult = brightFix ? Color::VanillaDiffuseMult() : 1.0;
 	const float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) *
 	                             llDirLightMult;
 	float sunVisibility = 1.0;
 	if ((Size.w & kFlagSunVisibility) && (w0 & 0x200u))
 		sunVisibility = (w0 & 0x100u) ? 1.0 : 0.0;
-	float3 light = dirLightColor * saturate(dot(N, normalize(SharedData::DirLightDirection.xyz))) * sunVisibility;
+	float3 light = dirLightColor * saturate(dot(N, normalize(SharedData::DirLightDirection.xyz))) * sunVisibility * directMult;
 
 	float3 ambient = Color::Ambient(max(0.0, mul(SharedData::DirectionalAmbient, float4(N, 1.0))));
 	[branch] if ((Size.w & kFlagSkylighting) && !SharedData::InInterior)
@@ -286,6 +335,10 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 	[branch] if (Size.w & kFlagLights)
 	{
 		const uint count = (uint)Params.z;
+		// (53h) Shadows for Off-screen Hits: the strongest lamp (TraceReflectCS's LampScore over the same list) and what it added.
+		const bool lampShadow = (Size.w & kFlagLampShadow) && (w0 & kLampTested) && !(w0 & kLampLit);
+		float bestScore = 0.0;
+		float3 bestLight = 0.0;
 		[loop] for (uint i = 0u; i < count; ++i)
 		{
 			const ShadeLight l = Lights[i];
@@ -295,22 +348,25 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 			const float d = length(toLight);
 			if (d >= l.radius || d <= 1e-3)
 				continue;
-			float attenuation;
-			[branch] if (l.lightFlags & kLightInverseSquare)
-			{
-				const float t = saturate((l.radius - d) * l.fadeZone);
-				attenuation = kIslScaledUnitsSq / (d * d + l.sizeBias) * (t * t * (3.0 - 2.0 * t));
-			}
-			else
-			{
-				const float f = saturate(d * l.invRadius);
-				attenuation = 1.0 - f * f;
-			}
+			const float attenuation48g = LampAttenuation48g(l, d);
+			const float attenuation = brightFix ? LampAttenuationLighting(l, d) : attenuation48g;
 			const float nl = saturate(dot(N, toLight / d));
+			[branch] if (lampShadow)
+			{
+				// The score is TraceReflectCS's (raw colour, 48g attenuation): the same lamp on both sides.
+				const float score = (attenuation48g > 0.0 && nl > 0.0) ? dot(l.color, float3(0.2125, 0.7154, 0.0721)) * l.fade * attenuation48g * nl : 0.0;
+				[flatten] if (score > bestScore)
+				{
+					bestScore = score;
+					bestLight = (nl <= 0.0 || attenuation <= 0.0) ? 0.0 : Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl * directMult;
+				}
+			}
 			if (nl <= 0.0 || attenuation <= 0.0)
 				continue;
-			light += Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl;
+			light += Color::PointLight(l.color, (l.lightFlags & kLightLinear) != 0) * attenuation * l.fade * nl * directMult;
 		}
+		if (lampShadow)
+			light = max(light - bestLight, 0.0);  // (53h) the strongest lamp is hidden from the hit
 	}
 	float3 color;
 	[branch] if (Size.w & kFlagGlow)

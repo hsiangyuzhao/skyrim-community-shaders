@@ -24,6 +24,7 @@ namespace WaterRT
 
 	static const uint kRTScreenFirst = 1u;  // "Screen First": layer (2) owns its confident hits, RT fills what it leaves
 	static const uint kRTShade = 2u;        // t119 holds this frame's shaded hit colours
+	static const uint kRTFirefly = 4u;      // (53h) "Firefly Clamp": an off-screen material colour at most 4x the cubemap capture's luminance at R
 	static const uint kRecordTraced = 0x80u;
 	static const uint kRecordWater = 0x400u;
 	static const float3 kDebugOnScreen = float3(1.0, 0.9, 0.1);   // yellow: RT hit, colour from the screen
@@ -114,7 +115,18 @@ namespace WaterRT
 			{
 				offConf = saturate(shade.a);
 				const float brightness = asfloat(WaterCapture::Params[0].Reserved.z);
-				offColor = a_debug ? kDebugOffScreen : HitQuery(Color::IrradianceToGamma(max(shade.rgb, 0.0) * brightness), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
+				float3 offLinear = max(shade.rgb, 0.0) * brightness;
+				// (53h) Firefly Clamp: a water ray is always alone, so the limit is the cubemap: 4x the capture's luminance in the mirror
+				// direction (where the capture saw that direction; else no limit).
+				[branch] if ((WaterCapture::Params[0].Reserved.y & kRTFirefly) && (WaterCapture::Flags() & WaterCapture::kFlagCaptureValid))
+				{
+					const WaterCapture::Texel cube = WaterCapture::Fetch(a_R);
+					const float L = Color::RGBToLuminance(offLinear);
+					const float limit = 4.0 * max(Color::RGBToLuminance(max(cube.color, 0.0)), 1e-4);
+					[flatten] if (cube.weight >= WaterCapture::kMinWeight && L > limit)
+						offLinear *= limit / L;
+				}
+				offColor = a_debug ? kDebugOffScreen : HitQuery(Color::IrradianceToGamma(offLinear), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
 			}
 		}
 		const float wOff = (1.0 - screenWeight) * offConf;

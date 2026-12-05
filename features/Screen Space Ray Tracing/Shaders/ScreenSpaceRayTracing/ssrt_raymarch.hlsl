@@ -242,6 +242,14 @@ static const uint kRTFillPreferBright = 128u;  // (48h) "Off-screen: Prefer Brig
 Texture2D<float4> RTShade : register(t18);  // (48g) ReflectShadeCS: rgb linear colour, a = how much of it to use (0 = no material data)
 static const uint kRTResolveOn = 1u;        // (53f) "Band Resolve": the band's pixels from this frame's traced neighbours (ray reuse)
 static const uint kRTRecordWater = 0x400u;  // (53f) a water mirror ray (the water SSR pass reads it, never the land)
+// (53h) RTResolve bits: "Firefly Clamp", "RT Smoothing" (the march reads ssrt_rt_smooth.hlsl's result at t19 / t20), "Stable Hit
+// Distance for NRD", and (pass B only) "the history at t21 / t22 belongs to the previous frame at this size".
+static const uint kRTResolveFirefly = 2u, kRTResolveSmooth = 4u, kRTResolveStableDist = 8u, kRTResolveHistory = 16u;
+static const float kRTFireflyRatio = 4.0;
+// (53h) RT Smoothing's result (the march; pass B reads pass A's here): rgb the RT colour (as SSRT_RTFill's), a its weight; aux .x =
+// f16 mean hit distance (bits 0-15, -1 = no hit) | unorm16 the stable normalised hit distance for REBLUR (bits 16-31).
+Texture2D<float4> RTSmoothColor : register(t19);
+Texture2D<uint4> RTSmoothAux : register(t20);
 #else
 #   define SSRT_RT_FILL 0
 #endif
@@ -844,8 +852,180 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     }
     return result;
 }
+
+// (53h) The band resolve with the new parts, shared by the ray march (Firefly Clamp without RT Smoothing: a_smooth false) and RT
+// Smoothing's pass A (ssrt_rt_smooth.hlsl, a_smooth true):
+//  - taps: 53g's 3x3 (own, sides, corners; tent 1 / 0.6 / 0.35, same plane / normal / roughness test, at most 4); a_smooth: at most 9,
+//    and where the 3x3 holds fewer than 3 traced rays (one ray per 2x2: the class-3 lattice) also the 5x5 ring (stride-2 grid taps, 0.25
+//    on the axes, 0.15 else), so a 2x2-traced pixel sees 4-9 rays instead of 1-4;
+//  - a_firefly: each sample's luminance at most 4x the (b f weighted) mean of the other samples; a sample on its own at most 4x a_envLum
+//    (the cubemap there; a_envLum < 0: no limit);
+//  - a_smooth: the colour average weighted by b f / (1 + L / mean L) (bright rays count less; scale-free), the weight as 53g (sum b f / sum b);
+//  - o_hitDistance: the b f weighted mean distance of the samples that hit (-1 none), o_hitShare their share of sum b f.
+// Purely spatial, this frame's rays only (hard constraint #3 untouched: nothing here multiplies ambient).
+float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, bool a_smooth, bool a_firefly,
+    float a_envLum, out float3 o_color, out uint o_use, out float o_hitDistance, out float o_hitShare)
+{
+    o_color = 0.0;
+    o_use = 0u;
+    o_hitDistance = -1.0;
+    o_hitShare = 0.0;
+    static const int2 kOffsets[25] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1),
+        int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2), int2(2, 1), int2(2, -1), int2(-2, 1), int2(-2, -1), int2(1, 2), int2(-1, 2), int2(1, -2), int2(-1, -2),
+        int2(2, 2), int2(-2, 2), int2(2, -2), int2(-2, -2) };
+    const uint maxTaken = a_smooth ? 9u : 4u;
+    const float tolerance = 4.0 + 0.02 * length(a_positionWS);
+    const int2 maxQ = int2(a_screenSize) - 1;
+    float3 sampleColor[9];
+    float sampleBF[9];
+    float sampleDistance[9];
+    uint sampleUse[9];
+    [unroll] for (uint s0 = 0u; s0 < 9u; ++s0)
+    {
+        sampleColor[s0] = 0.0;
+        sampleBF[s0] = 0.0;
+        sampleDistance[s0] = -1.0;
+        sampleUse[s0] = 0u;
+    }
+    float sumB = 0.0;
+    uint taken = 0u;
+    uint ring1Traced = 0u;
+    [loop] for (uint k = 0u; k < 25u; ++k)
+    {
+        [branch] if (k == 9u && !(a_smooth && ring1Traced < 3u))
+            break;  // the 5x5 ring only for the class-3 lattice (RT Smoothing)
+        const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
+        const bool traced = (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u;
+        if (k < 9u && traced)
+            ++ring1Traced;
+        float b = 0.0;
+        [branch] if (taken < maxTaken && traced)
+            b = k == 0u ? 1.0 : (k < 5u ? 0.6 : (k < 9u ? 0.35 : (k < 13u ? 0.25 : 0.15)));
+        [branch] if (b > 0.0 && k > 0u)
+        {
+            const float dq = DepthTexture[q].x;
+            const float2 uvq = (float2(q) + 0.5) * SharedData::BufferDim.zw * FrameBuffer::DynamicResolutionParams2.xy;
+            float4 Pq = mul(FrameBuffer::CameraViewProjInverse[a_eye], float4(2.0 * float2(uvq.x, 1.0 - uvq.y) - 1.0, dq, 1.0));
+            Pq.xyz /= Pq.w;
+            float3 nq;
+            float rq;
+            GetNormalRoughness(uint2(q), nq, rq);
+            nq = normalize(mul(FrameBuffer::CameraViewInverse[a_eye], float4(nq, 0.0)).xyz);
+            const float plane = abs(dot(Pq.xyz - a_positionWS, a_normalWS));
+            b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * (1.0 - smoothstep(0.5 * tolerance, tolerance, plane)) * smoothstep(0.8, 0.95, dot(nq, a_normalWS)) *
+                 (1.0 - smoothstep(0.08, 0.2, abs(clamp(rq, 0.02, 1.0) - a_roughness)));
+        }
+        [branch] if (b >= 0.01)
+        {
+            float3 c;
+            uint u;
+            float hd;
+            const float f = SSRT_RTFill(uint2(q), a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, c, u, hd);
+            sumB += b;
+            sampleColor[taken] = c;
+            sampleBF[taken] = b * f;
+            sampleDistance[taken] = hd;
+            sampleUse[taken] = u;
+            ++taken;
+        }
+    }
+    float sumBF = 0.0, sumL = 0.0;
+    [loop] for (uint s1 = 0u; s1 < taken; ++s1)
+    {
+        sumBF += sampleBF[s1];
+        sumL += sampleBF[s1] * Color::RGBToLuminance(sampleColor[s1]);
+    }
+    float result = 0.0;
+    [branch] if (sumB > 0.0 && sumBF > 0.0 && a_firefly)
+    {
+        uint carrying = 0u;
+        [loop] for (uint s2 = 0u; s2 < taken; ++s2)
+            carrying += sampleBF[s2] > 0.0 ? 1u : 0u;
+        float clampedSumL = 0.0;
+        [loop] for (uint s3 = 0u; s3 < taken; ++s3)
+        {
+            const float L = Color::RGBToLuminance(sampleColor[s3]);
+            float limit = 3.0e38;
+            [branch] if (carrying >= 2u)
+            {
+                const float others = sumBF - sampleBF[s3];
+                limit = others > 1e-6 ? kRTFireflyRatio * max(sumL - sampleBF[s3] * L, 0.0) / others : 3.0e38;
+            }
+            else if (a_envLum >= 0.0)
+            {
+                limit = kRTFireflyRatio * max(a_envLum, 1e-4);
+            }
+            [flatten] if (L > limit)
+                sampleColor[s3] *= limit / L;
+            clampedSumL += sampleBF[s3] * min(L, limit);
+        }
+        sumL = clampedSumL;
+    }
+    [branch] if (sumB > 0.0 && sumBF > 0.0)
+    {
+        const float meanL = max(sumL / sumBF, 1e-4);
+        float3 sumC = 0.0;
+        float sumU = 0.0, best = 0.0, sumHit = 0.0, sumHitD = 0.0;
+        [loop] for (uint s4 = 0u; s4 < taken; ++s4)
+        {
+            const float u = a_smooth ? sampleBF[s4] / (1.0 + Color::RGBToLuminance(sampleColor[s4]) / meanL) : sampleBF[s4];
+            sumC += u * sampleColor[s4];
+            sumU += u;
+            [flatten] if (sampleBF[s4] > best)
+            {
+                best = sampleBF[s4];
+                o_use = sampleUse[s4];
+            }
+            [flatten] if (sampleDistance[s4] > 0.0)
+            {
+                sumHit += sampleBF[s4];
+                sumHitD += sampleBF[s4] * sampleDistance[s4];
+            }
+        }
+        o_color = sumU > 0.0 ? sumC / sumU : 0.0;
+        o_hitDistance = sumHit > 0.0 ? sumHitD / sumHit : -1.0;
+        o_hitShare = sumHit / sumBF;
+        result = sumBF / sumB;
+    }
+    return result;
+}
+
+// (53h) The ray march's RT colour of one pixel: 53g's SSRT_RTResolve exactly unless Firefly Clamp is on (then SSRT_RTGather's 3x3 with
+// the clamp; the pixel's own-ray path keeps 53g's rule: mirrors that traced use their own ray, clamped only from roughness 0.1).
+float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, float a_envLum, out float3 o_color,
+    out uint o_use, out float o_hitDistance, out float o_hitShare)
+{
+    o_hitShare = 1.0;
+    float result;
+    [branch] if (!(RTResolve & kRTResolveFirefly))
+    {
+        result = SSRT_RTResolve(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
+        o_hitShare = o_hitDistance > 0.0 ? 1.0 : 0.0;
+    }
+    else
+    {
+        const bool selfTraced = (RTReflectHit[a_pixel] & (0x80u | kRTRecordWater)) == 0x80u;
+        [branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && a_roughness < 0.15))
+        {
+            result = SSRT_RTFill(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
+            const float L = Color::RGBToLuminance(o_color);
+            const float limit = kRTFireflyRatio * max(a_envLum, 1e-4);
+            [flatten] if (a_roughness >= 0.1 && L > limit)
+                o_color *= limit / L;
+            o_hitShare = o_hitDistance > 0.0 ? 1.0 : 0.0;
+        }
+        else
+        {
+            result = SSRT_RTGather(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, false, true, a_envLum, o_color, o_use, o_hitDistance, o_hitShare);
+        }
+    }
+    return result;
+}
 #endif
 
+// (53h) ssrt_rt_smooth.hlsl includes this file for its declarations and helpers (SSRT_RT_SMOOTH 1 = pass A, 2 = pass B) and has its own
+// entry point.
+#if !defined(SSRT_RT_SMOOTH)
 [numthreads(8, 8, SAMPLES_PER_PIXEL)] void main(uint3 groupID : SV_GroupID,
                                                 uint3 groupThreadID : SV_GroupThreadID,
                                                 uint3 DTid : SV_DispatchThreadID)
@@ -1157,6 +1337,10 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
 #endif
 #if defined(SSRT_SPECULAR)
     float hit_distance = 65536;  // "no hit"; fed to DLSS-RR as the specular hit distance
+#   if SSRT_RT_FILL
+    // (53h) Stable Hit Distance for NRD: REBLUR's normalised hit distance = lerp(SSR's, rtNormValue, rtNormBlend); the R32 guide's distance.
+    float rtNormBlend = 0.0, rtNormValue = 1.0, rtGuideDistance = -1.0;
+#   endif
 #endif
 
     if (valid_ray)
@@ -1442,14 +1626,44 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
                 float3 rtColor;
                 uint rtUse;
                 float rtHitDistance;
-                const float rtWeight = SSRT_RTResolve(coords.xy, positionWS.xyz, world_space_normal, roughness, screen_size, eyeIndex, rtColor, rtUse, rtHitDistance);  // (53f)
+                float rtWeight;
+                float rtNormHit = 1.0;  // (53h) the stable normalised hit distance (RT Smoothing's, else from the resolve's distance)
+                [branch] if (RTResolve & kRTResolveSmooth)
+                {
+                    // (53h) RT Smoothing: ssrt_rt_smooth.hlsl's pass A (spatial) + pass B (temporal) result of this pixel.
+                    const float4 smoothed = RTSmoothColor[coords.xy];
+                    const uint aux = RTSmoothAux[coords.xy].x;
+                    rtColor = filterInf(filterNaN(max(smoothed.rgb, 0.0)));
+                    rtWeight = saturate(smoothed.a);
+                    rtHitDistance = f16tof32(aux & 0xFFFFu);
+                    rtNormHit = float(aux >> 16) / 65535.0;
+                    rtUse = 6u;
+                }
+                else
+                {
+                    float rtHitShare;
+                    rtWeight = SSRT_RTResolveMarch(coords.xy, positionWS.xyz, world_space_normal, roughness, screen_size, eyeIndex, Color::RGBToLuminance(envColor), rtColor,
+                        rtUse, rtHitDistance, rtHitShare);  // (53f) (53h)
+                    [branch] if (RTResolve & kRTResolveStableDist)
+                        rtNormHit = lerp(1.0, rtHitDistance > 0.0 ? REBLUR_FrontEnd_GetNormHitDist(rtHitDistance, SSRT_NRDViewZ(depth), SSRT_NRDHitDistParams(), nrdFrontEndRoughness) : 1.0,
+                            rtHitShare);
+                }
                 [branch] if (rtWeight > 0.0)
                 {
                     envColor = lerp(envColor, rtColor, rtWeight);
                     // REBLUR's hit distance: the ray's real one where it carries the pixel (SSR found nothing, the ray hit something).
-                    if ((RTFlags & kRTFillHitDistance) && confidence <= 0.0 && rtHitDistance > 0.0 && rtWeight >= 0.5)
+                    // (53h) Stable Hit Distance for NRD: REBLUR gets lerp(SSR's, the stable normalised distance, rtWeight) (below); the R32 guide
+                    // (DLSS-RR) keeps the 53g switch with the (smoothed) distance.
+                    [branch] if ((RTFlags & kRTFillHitDistance) && (RTResolve & kRTResolveStableDist) && confidence <= 0.0)
+                    {
+                        rtNormBlend = rtWeight;
+                        rtNormValue = rtNormHit;
+                        if (rtHitDistance > 0.0 && rtWeight >= 0.5)
+                            rtGuideDistance = rtHitDistance;
+                    }
+                    else if ((RTFlags & kRTFillHitDistance) && confidence <= 0.0 && rtHitDistance > 0.0 && rtWeight >= 0.5)
                         hit_distance = rtHitDistance;
-                    const float3 useColor = rtUse == 1u ? float3(0.1, 0.95, 0.2) : (rtUse == 2u ? float3(0.1, 0.9, 0.95) : (rtUse == 3u ? float3(1.0, 0.55, 0.1) : (rtUse == 5u ? float3(1.0, 0.95, 0.35) : float3(0.2, 0.4, 1.0))));  // (48g) 5 = material: pale yellow
+                    const float3 useColor = rtUse == 1u ? float3(0.1, 0.95, 0.2) : (rtUse == 2u ? float3(0.1, 0.9, 0.95) : (rtUse == 3u ? float3(1.0, 0.55, 0.1) : (rtUse == 5u ? float3(1.0, 0.95, 0.35) : (rtUse == 6u ? float3(0.85, 0.45, 1.0) : float3(0.2, 0.4, 1.0)))));  // (48g) 5 = material: pale yellow; (53h) 6 = RT Smoothing: lilac
                     rtDebug = float4(useColor, 0.2 + 0.6 * rtWeight * (1.0 - confidence));
                 }
             }
@@ -1596,7 +1810,11 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     // (batch 11, item A) Written on both paths and unchanged: this is the R32_FLOAT surface
     // Upscaling.cpp hands DLSS-RR as its specular hit-distance guide, so it is not the pack
     // pass's private input and cannot be traded away for the packed layout.
+#   if SSRT_RT_FILL
+    SSRTHitDistanceOutput[coords.xy] = rtGuideDistance > 0.0 ? rtGuideDistance : hit_distance;  // (53h)
+#   else
     SSRTHitDistanceOutput[coords.xy] = hit_distance;
+#   endif
 #   if SSRT_RT_FILL
     [branch] if ((RTFlags & kRTFillDebug) && all(coords.xy < screen_size))
         RTUseDebug[coords.xy] = rtDebug;  // (48d) "RT Reflection Use"; transparent where nothing of the ray was used
@@ -1606,8 +1824,13 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
         // an exact round trip, so no re-quantisation is owed here, unlike the diffuse case.
         // 65536 is the ray march's "no hit" sentinel, which GetNormHitDist saturates to 1.
         const float nrdViewZ = SSRT_NRDViewZ(depth);
+#   if SSRT_RT_FILL
+        const float normHitDist = lerp(REBLUR_FrontEnd_GetNormHitDist(
+            hit_distance, nrdViewZ, SSRT_NRDHitDistParams(), nrdFrontEndRoughness), rtNormValue, rtNormBlend);  // (53h)
+#   else
         const float normHitDist = REBLUR_FrontEnd_GetNormHitDist(
             hit_distance, nrdViewZ, SSRT_NRDHitDistParams(), nrdFrontEndRoughness);
+#   endif
         SSRColorOutput[coords.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(
             SSRT_Fp16RoundTrip3(outColor.rgb), normHitDist, true);
     } else {
@@ -1697,3 +1920,4 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     }
 #endif
 }
+#endif  // !SSRT_RT_SMOOTH

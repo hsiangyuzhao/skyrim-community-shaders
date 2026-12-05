@@ -558,6 +558,9 @@ void LightLimitFix::UpdateLights()
 	size_t bytes = sizeof(LightData) * lightCount;
 	memcpy_s(mapped.pData, bytes, lightsData.data(), bytes);
 	context->Unmap(lights->resource.get(), 0);
+	// (53h) Ray Tracing's reflection lamp list reads these (the next trace; relative to this eye).
+	lastLights.assign(lightsData.begin(), lightsData.begin() + lightCount);
+	lastLightsEye = eyePositionCached[0];
 	if (fogLightIds) {  // (49b)
 		fogIdsData.resize(lightCount, 0u);  // one id per light (0 = none)
 		DX::ThrowIfFailed(context->Map(fogLightIds->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));

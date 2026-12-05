@@ -74,6 +74,13 @@ RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
 Texture2D<float> WaterHeight : register(t8);   // (53f) last frame's water surface world z per pixel (|value| >= 1e30: no water)
 
 #if defined(RT_MATERIAL)
+// (53h) "Shadows for Off-screen Hits": the lamp list (one more range in the reflection table, t9; RayTracing::BuildReflectLamps):
+// [0] = (count, asuint(gate share), asuint(sun raw luminance), asuint(ambient raw luminance)); lamp i at 1 + 3 i:
+// (camera-relative position, radius), (raw luminance x fade, inverse radius, ISL fade zone, ISL size bias), (Light Limit Fix flags, -, -, -).
+StructuredBuffer<uint4> Lamps : register(t9);
+static const uint kLampTested = 0x800u, kLampLit = 0x1000u;  // ReflectOut bits 11 / 12
+static const uint kLightInverseSquare = 1u << 10;              // LightLimitFix::LightFlags::InverseSquare
+static const float kIslScaledUnitsSq = 0.8 * 70.0 * 70.0;      // InverseSquareLighting::SCALED_UNITS_SQ
 static const uint kMatNone = 0xFFFFu, kMatNoAttr = 0xFFFEu, kMatCharacter = 0xFFFDu;  // Backend: kNoMaterial, markers past kMaterialMaxIds
 static const uint kInstTerrain = 1u;                                                   // Backend.cpp kInstanceAttrTerrain
 static const uint kInstCharacterGroup = 3u;                                            // (48g) Backend.cpp kInstanceAttrCharacterGroup
@@ -91,6 +98,7 @@ static const uint kFlagRoughSolid = 8u;   // (48d) "Rough Rays: Leaves Solid"
 static const uint kFlagWater = 16u;       // (53f) water mirror rays (WaterHeight holds last frame's water)
 static const uint kFlagLeavesSolid = 64u; // (53f) "Leaves See-through" off: every cut-out counts as solid
 static const uint kFlagNoPlayer = 128u;   // (53f) first person, "Show Yourself" off: the player is not in any reflection
+static const uint kFlagLampRay = 4096u;   // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (RT_MATERIAL; t9 bound)
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
 static const uint kSceneMask = 0x01u;
@@ -283,6 +291,66 @@ bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
 	ray.Direction = L;
 	ray.TMin = 0.0;
 	ray.TMax = C.Params.z * 4.0;
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
+	q.Proceed();
+	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+
+// (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
+// N.L) and whether it is worth a ray: its share of (all lamps + the sun at the hit + the ambient) reaches the gate. o_toLamp = from the hit.
+bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, out float3 o_toLamp, out float o_dist)
+{
+	o_toLamp = 0.0;
+	o_dist = 0.0;
+	const uint4 header = Lamps[0];
+	const uint count = header.x;
+	float best = 0.0, sum = 0.0;
+	[loop] for (uint i = 0u; i < count; ++i)
+	{
+		const uint4 a = Lamps[1u + 3u * i];
+		const uint4 b = Lamps[2u + 3u * i];
+		const uint flags = Lamps[3u + 3u * i].x;
+		const float3 toLight = asfloat(a.xyz) - hitPos;
+		const float d = length(toLight);
+		const float radius = asfloat(a.w);
+		if (d >= radius || d <= 1e-3)
+			continue;
+		float attenuation;
+		[branch] if (flags & kLightInverseSquare)
+		{
+			const float t = saturate((radius - d) * asfloat(b.z));
+			attenuation = kIslScaledUnitsSq / (d * d + asfloat(b.w)) * (t * t * (3.0 - 2.0 * t));
+		}
+		else
+		{
+			const float f = saturate(d * asfloat(b.y));
+			attenuation = 1.0 - f * f;
+		}
+		const float nl = saturate(dot(n, toLight / d));
+		const float score = (attenuation > 0.0 && nl > 0.0) ? asfloat(b.x) * attenuation * nl : 0.0;
+		sum += score;
+		[flatten] if (score > best)
+		{
+			best = score;
+			o_toLamp = toLight;
+			o_dist = d;
+		}
+	}
+	return best > 0.0 && best >= asfloat(header.y) * (sum + sunTerm + asfloat(header.w));
+}
+
+// (53h) Is the lamp seen from the hit? Any-hit, cut-outs solid, the scene (+ terrain); the ray stops short of the lamp by its fixture's
+// clearance (lantern glass, sconce: 24 units + 3 %).
+bool LampVisible(float3 hitPos, float3 n, float3 toLamp, float lampDist, float dist, uint sceneMask)
+{
+	RayDesc ray;
+	ray.Origin = hitPos + n * (C.Bias.x + C.Bias.y * dist);
+	ray.Direction = toLamp / lampDist;
+	ray.TMin = 0.0;
+	ray.TMax = max(lampDist - (24.0 + 0.03 * lampDist), 0.0);
+	if (ray.TMax <= 1.0)
+		return true;
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
 	q.Proceed();
@@ -552,6 +620,23 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, out float o
 				{
 					if (SunVisible(origin + R * tHit, n, L, dist + tHit, sceneMask))
 						result |= kSunLit;
+				}
+			}
+			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
+			// bit 12 lit). The sun's part in the gate: its raw luminance x N.L, x its ray's answer when traced.
+			[branch] if ((flags & kFlagLampRay) && type != kHitMiss && type != kHitRangeEnd)
+			{
+				const float3 n = OctDecode8(surf1 >> 16);
+				const float3 hitPos = origin + R * tHit;
+				const bool sunKnown = (result & kSunTested) != 0u;
+				const float sunTerm = asfloat(Lamps[0].z) * saturate(dot(n, C.Sun.xyz)) * ((sunKnown && !(result & kSunLit)) ? 0.0 : 1.0);
+				float3 toLamp;
+				float lampDist;
+				[branch] if (StrongestLamp(hitPos, n, sunTerm, toLamp, lampDist))
+				{
+					result |= kLampTested;
+					if (LampVisible(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
+						result |= kLampLit;
 				}
 			}
 #endif

@@ -1818,6 +1818,27 @@ struct ScreenSpaceRayTracing : Feature
     bool PollRTGapFillShader();
     /// @brief (48e) Present hook (main menu, loading screens, every frame): starts the background compile when Gap Fill is selected.
     void PrewarmRTGapFill();
+    /// @brief (53h) RT Smoothing (Ray Tracing > Reflections): ssrt_rt_smooth.hlsl pass A (spatial) and pass B (temporal) right before the
+    /// gap fill ray march, at render size. Textures: pass A colour RGBA16F + aux R32_UINT, two history sets (colour RGBA16F + aux
+    /// R32G32_UINT) = 44 bytes per render pixel; made while it runs, released when RT Smoothing / Gap Fill stops or the size changes.
+    struct RTSmoothTexture
+    {
+        winrt::com_ptr<ID3D11Texture2D> texture;
+        winrt::com_ptr<ID3D11ShaderResourceView> srv;
+        winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+    };
+    RTSmoothTexture rtSmoothA, rtSmoothAAux;
+    std::array<RTSmoothTexture, 2> rtSmoothHistory, rtSmoothHistoryAux;
+    std::uint32_t rtSmoothWidth = 0, rtSmoothHeight = 0, rtSmoothSlot = 0;
+    std::uint32_t rtSmoothFrame = UINT32_MAX;  // frameCount of the last pass B (the history is valid only the next frame)
+    winrt::com_ptr<ID3D11ComputeShader> rtSmoothACS, rtSmoothBCS;
+    Util::AsyncComputeShader rtSmoothAAsync, rtSmoothBAsync;
+    bool rtSmoothFailed = false;
+    bool rtSmoothRanThisFrame = false;
+    bool PollRTSmoothShaders();
+    bool EnsureRTSmooth(std::uint32_t a_width, std::uint32_t a_height);
+    void ReleaseRTSmooth();
+    [[nodiscard]] double RTSmoothMegabytes() const;
     /// @brief (48d) This frame's specular ray march used the gap fill with "Also Beyond SSR Distance": the composite and REBLUR then lift
     /// the specular distance limit for this frame (SpecularCapActive).
     bool rtBeyondThisFrame = false;

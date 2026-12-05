@@ -143,6 +143,10 @@ public:
 	eastl::unique_ptr<Buffer> lightGrid = nullptr;
 
 	std::uint32_t lightCount = 0;
+	// (53h) The lights last uploaded (lights buffer order) and the eye they are relative to: Ray Tracing's reflection lamp list (Shadows
+	// for Off-screen Hits) is built from the same numbers ReflectShadeCS reads.
+	eastl::vector<LightData> lastLights;
+	RE::NiPoint3 lastLightsEye{};
 	float lightsNear = 1;
 	float lightsFar = 16384;
 

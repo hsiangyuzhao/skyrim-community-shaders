@@ -454,6 +454,8 @@ namespace RayTracingRT
 			// (53f) The water height SRV (t8; filled while RT water reflections have their texture; a null view reads 0, never used then).
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynReflectWater));
+			// (53h) The lamp list SRV (t9; written per context by StageReflectLamps; a null view reads count 0).
+			StageNullReflectLamps();
 			// (49b) RT fog: per set the depth SRV (t5, copied from the sun table each frame) and the three atlas UAVs (filled while they exist).
 			for (std::uint32_t set = 0; set < 2; ++set) {
 				nullSrv.Format = kDepthMaskFormat;
@@ -1209,6 +1211,61 @@ namespace RayTracingRT
 		return true;
 	}
 
+	void Backend::StageNullReflectLamps()
+	{
+		if (!stagingHeap_ || !device_)
+			return;
+		D3D12_SHADER_RESOURCE_VIEW_DESC nullSrv{};
+		nullSrv.Format = DXGI_FORMAT_UNKNOWN;
+		nullSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		nullSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		nullSrv.Buffer.NumElements = 1;
+		nullSrv.Buffer.StructureByteStride = 16;
+		device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynReflectLamps));
+	}
+
+	void Backend::StageReflectLamps(CommandContext& a_context, const FrameInput& a_input)
+	{
+		// (53h) Shadows for Off-screen Hits: this frame's lamp list into the context's upload buffer (the context is recorded only once its
+		// last submission completed, so the GPU no longer reads it), its SRV into the staging slot; PublishDescriptors copies it into the block.
+		const auto* reflect = a_input.reflect;
+		const std::uint32_t words = reflect && reflect->lampWords ? reflect->lampWordCount : 0u;
+		if (words < 4 || (words & 3u) != 0) {
+			StageNullReflectLamps();
+			return;
+		}
+		const std::uint32_t bytes = words * 4u;
+		if (!a_context.reflectLampBuffer || !a_context.reflectLampMapped || a_context.reflectLampCapacity < bytes) {
+			if (a_context.reflectLampBuffer) {
+				if (a_context.reflectLampMapped)
+					a_context.reflectLampBuffer->Unmap(0, nullptr);
+				Retire(a_context.reflectLampBuffer, 0, nullptr);
+			}
+			a_context.reflectLampBuffer.Reset();
+			a_context.reflectLampMapped = nullptr;
+			a_context.reflectLampCapacity = 0;
+			const std::uint32_t capacity = std::max(bytes, 16u * 1024u);
+			auto buffer = CreateBuffer(capacity, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
+			void* mapped = nullptr;
+			if (!buffer || FAILED(buffer->Map(0, nullptr, &mapped)) || !mapped) {
+				StageNullReflectLamps();
+				return;
+			}
+			a_context.reflectLampBuffer = buffer;
+			a_context.reflectLampMapped = mapped;
+			a_context.reflectLampCapacity = capacity;
+		}
+		std::memcpy(a_context.reflectLampMapped, reflect->lampWords, bytes);
+		D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+		srv.Format = DXGI_FORMAT_UNKNOWN;
+		srv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srv.Buffer.FirstElement = 0;
+		srv.Buffer.NumElements = words / 4u;
+		srv.Buffer.StructureByteStride = 16;
+		device_->CreateShaderResourceView(a_context.reflectLampBuffer.Get(), &srv, StagingCpu(kDynReflectLamps));
+	}
+
 	void Backend::RecordPointTrace(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame,
 		D3D12_GPU_DESCRIPTOR_HANDLE a_table)
 	{
@@ -1823,8 +1880,13 @@ namespace RayTracingRT
 		// (48f) + the surface record (u3 / u4, table offsets 4, 5), the instance table t6 and the attributes t7 (root SRVs): 50 DWORDs. Only the
 		// RT_MATERIAL variants reference them; the 48e variants run unchanged with this root signature.
 		// (53f) + the water height SRV (t8, table offset kDynReflectWater - kDynReflect): one more range in the same table, so the root
-		// signature stays 54 DWORDs.
-		D3D12_DESCRIPTOR_RANGE ranges[7]{};
+		// signature stays 54 DWORDs. (53h) + the lamp list SRV (t9, table offset kDynReflectLamps - kDynReflect = 19): again one more range in
+		// the same table, still 54 DWORDs (verified offline: tools\aocap\reflectrootsig53h).
+		D3D12_DESCRIPTOR_RANGE ranges[8]{};
+		ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[7].NumDescriptors = 1;
+		ranges[7].BaseShaderRegister = 9;
+		ranges[7].OffsetInDescriptorsFromTableStart = kDynReflectLamps - kDynReflect;
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -1874,7 +1936,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 7;
+		params[2].DescriptorTable.NumDescriptorRanges = 8;
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -2630,6 +2692,8 @@ namespace RayTracingRT
 				context.boneBuffer->Unmap(0, nullptr);
 			if (context.pointBuffer && context.pointMapped)
 				context.pointBuffer->Unmap(0, nullptr);
+			if (context.reflectLampBuffer && context.reflectLampMapped)
+				context.reflectLampBuffer->Unmap(0, nullptr);  // (53h)
 			if (context.instanceAttrBuffer && context.instanceAttrMapped)
 				context.instanceAttrBuffer->Unmap(0, nullptr);  // (48f)
 			context = {};
@@ -4455,6 +4519,8 @@ namespace RayTracingRT
 			device_->CopyDescriptorsSimple(1, StagingCpu(kDynFog), StagingCpu(kDynSun), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			device_->CopyDescriptorsSimple(1, StagingCpu(kDynFog + 4), StagingCpu(kDynSun), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		}
+		// (53h) The reflection lamp list of this context (its SRV goes into the block below).
+		StageReflectLamps(context, a_input);
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)

@@ -605,6 +605,18 @@ public:
 		bool ReflectionsShowYourself = false;
 		bool ReflectionsWaterHalf = false;
 		bool ReflectionsBandResolve = true;
+		// (53h) RT reflection fixes (F11 > Ray Tracing > Reflections, one checkbox each, default on; each off = 53g's arithmetic for it):
+		// ReflectionsBrightnessFix "Brightness Fix" (ReflectShadeCS: VanillaDiffuseMult on sun / lamps, dirLightMult outdoors only, Lighting's
+		// lamp attenuation); ReflectionsOffscreenShadows "Shadows for Off-screen Hits" (Advanced: the sun ray also in Interior Sun cells, one
+		// ray to the strongest lamp, gated by its share); ReflectionsAutoBrightness "Automatic Brightness" (Off-screen Hit Brightness x
+		// clamp(1 / measured ratio, 0.5, 2)); ReflectionsSmoothing "RT Smoothing" (land: spatial pass A + temporal pass B before the march);
+		// ReflectionsFireflyClamp "Firefly Clamp"; ReflectionsStableHitDistance "Stable Hit Distance for NRD".
+		bool ReflectionsBrightnessFix = true;
+		bool ReflectionsOffscreenShadows = true;
+		bool ReflectionsAutoBrightness = true;
+		bool ReflectionsSmoothing = true;
+		bool ReflectionsFireflyClamp = true;
+		bool ReflectionsStableHitDistance = true;
 	};
 	/// (53f) What the engine's water SSR draw binds for layer (1) of the water reflection chain (AcquireWaterReflections).
 	struct WaterReflectionRT
@@ -625,8 +637,10 @@ public:
 		ID3D11ShaderResourceView* shade = nullptr;   // (48g) ReflectShadeCS output (kGapFillMaterial; t18 of the ray march)
 		float shadeScale = 1.0f;                   // (48g) "Off-screen Hit Brightness"
 		float roughStart = 0.30f, roughEnd = 0.65f;  // (53f) the RT weight's roughness ramp (Full Roughness Range: 2 / 3)
-		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve
+		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve; (53h) kGapFillResolve* bits
 	};
+	/// (53h) ReflectionGapFill::resolve bits (ssrt_raymarch.hlsl kRTResolve*).
+	static constexpr std::uint32_t kGapFillResolveOn = 1u, kGapFillResolveFirefly = 2u, kGapFillResolveSmooth = 4u, kGapFillResolveStableDist = 8u;
 	static constexpr std::uint32_t kGapFillDebug = 1u, kGapFillBeyond = 2u, kGapFillLobe = 4u, kGapFillMatch = 8u, kGapFillHitDistance = 16u,
 	                                 kGapFillWarmUp = 32u,   // (48e)
 	                                 kGapFillMaterial = 64u,  // (48g)
@@ -1771,6 +1785,22 @@ private:
 	bool shadeThisFrame = false;     // ReflectShadeCS ran this frame (its output is valid for the ray march)
 	bool shadeLastFrame = false;
 	bool reflectSunRayThisFrame = false;  // (48g) this frame's material trace casts sun visibility rays (ReflectOut bits 8 / 9 valid)
+	// (53h) Shadows for Off-screen Hits: this frame's trace casts the strongest-lamp ray (ReflectOut bits 11 / 12 valid), the lamp list it
+	// reads (header + 3 uint4 per lamp, BuildReflectLamps) and, in Interior Sun cells, the direction to the interior's sun (RunInteriorFrame).
+	bool reflectLampRayThisFrame = false;
+	std::vector<std::uint32_t> reflectLampWords;
+	std::uint32_t reflectLampCount = 0;
+	bool reflectInteriorSun = false;
+	float reflectInteriorToSun[3]{};
+	bool BuildReflectLamps(const RayTracingRT::FrameInput& a_input, float a_sunRaw);
+	// (53h) Automatic Brightness: the factor on Off-screen Hit Brightness (1 = none), eased towards clamp(1 / ratio, 0.5, 2) while >= 1000
+	// samples, back to 1 after kAutoBrightnessIdleS without samples; reset on a cell change.
+	float autoBrightness = 1.0f;
+	std::int64_t autoBrightnessQpc = 0;
+	const void* autoBrightnessCell = nullptr;
+	static constexpr double kAutoBrightnessIdleS = 5.0;
+	float UpdateAutoBrightness();
+	[[nodiscard]] float OffscreenBrightness() const;
 	float shadeGpuMs = -1.0f;        // its GPU time (GpuPassTimers RayTracingReflectShade; -1 = not run / not timed)
 	float shadeMaterialShare = -1.0f;  // share of the traced hits with material data (last read-back; -1 = none)
 	float shadeRatio = -1.0f;        // (48h) geometric mean of shaded / screen brightness where hits are also on screen, last read-back (-1 = no sample)

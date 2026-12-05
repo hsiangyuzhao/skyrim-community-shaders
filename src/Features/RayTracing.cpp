@@ -7,6 +7,8 @@
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
 #include "Features/LightLimitFix.h"  // (48g) the hit shading reads its light list
+#include "Features/InteriorSun.h"    // (53h) Interior Sun cells: the reflection hits' sun ray
+#include "Features/InverseSquareLighting.h"  // (53h) Brightness Fix: Lighting's attenuation follows whether ISL is loaded
 #include "Features/Skylighting.h"    // (48g) and its probes
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
@@ -369,6 +371,7 @@ namespace
 	// (48a) RT reflections step 1: TraceReflectCS flags, and how far a reflection ray looks (about 117 m; past it: a miss).
 	constexpr std::uint32_t kReflectTraceCharacters = 1u, kReflectTraceFirstPerson = 2u, kReflectTraceTerrain = 4u, kReflectTraceRoughSolid = 8u;  // (48d) + Rough Rays: Leaves Solid
 	constexpr std::uint32_t kReflectTraceWater = 16u, kReflectTraceLeavesSolid = 64u, kReflectTraceNoPlayer = 128u;  // (53f) + water class (stride in bits 8-11), leaves solid, no player
+	constexpr std::uint32_t kReflectTraceLampRay = 4096u;  // (53h) Shadows for Off-screen Hits: the strongest lamp's shadow ray (RT_MATERIAL, t9)
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAOFadeStartShare = 0.75f;  // the RT weight falls from 75 % of the distance to 0 at it (back to SSGI AO)
@@ -2188,6 +2191,13 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsShowYourself = read("ReflectionsShowYourself", defaults.ReflectionsShowYourself);
 		settings.ReflectionsWaterHalf = read("ReflectionsWaterHalf", defaults.ReflectionsWaterHalf);
 		settings.ReflectionsBandResolve = read("ReflectionsBandResolve", defaults.ReflectionsBandResolve);
+		// (53h)
+		settings.ReflectionsBrightnessFix = read("ReflectionsBrightnessFix", defaults.ReflectionsBrightnessFix);
+		settings.ReflectionsOffscreenShadows = read("ReflectionsOffscreenShadows", defaults.ReflectionsOffscreenShadows);
+		settings.ReflectionsAutoBrightness = read("ReflectionsAutoBrightness", defaults.ReflectionsAutoBrightness);
+		settings.ReflectionsSmoothing = read("ReflectionsSmoothing", defaults.ReflectionsSmoothing);
+		settings.ReflectionsFireflyClamp = read("ReflectionsFireflyClamp", defaults.ReflectionsFireflyClamp);
+		settings.ReflectionsStableHitDistance = read("ReflectionsStableHitDistance", defaults.ReflectionsStableHitDistance);
 		settings.ReflectionsTerrain = read("ReflectionsTerrain", defaults.ReflectionsTerrain);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
@@ -2383,6 +2393,12 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsShowYourself"] = settings.ReflectionsShowYourself;
 	o_json["ReflectionsWaterHalf"] = settings.ReflectionsWaterHalf;
 	o_json["ReflectionsBandResolve"] = settings.ReflectionsBandResolve;
+	o_json["ReflectionsBrightnessFix"] = settings.ReflectionsBrightnessFix;  // (53h)
+	o_json["ReflectionsOffscreenShadows"] = settings.ReflectionsOffscreenShadows;
+	o_json["ReflectionsAutoBrightness"] = settings.ReflectionsAutoBrightness;
+	o_json["ReflectionsSmoothing"] = settings.ReflectionsSmoothing;
+	o_json["ReflectionsFireflyClamp"] = settings.ReflectionsFireflyClamp;
+	o_json["ReflectionsStableHitDistance"] = settings.ReflectionsStableHitDistance;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
 	o_json["ReflectionsRoughEnd"] = settings.ReflectionsRoughEnd;
@@ -4263,6 +4279,7 @@ void RayTracing::RunFrame()
 
 	auto* sky = globals::game::sky;
 	// (46c) Indoors with the point lights on: the interior's own frame (no sun).
+	reflectInteriorSun = false;  // (53h) set by RunInteriorFrame in Interior Sun cells
 	scene.SetInteriorEnabled(InteriorWanted());
 	if (Util::IsInterior() && InteriorWanted()) {
 		try {
@@ -8565,13 +8582,26 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	a_input.materials = MaterialsWanted() && backend.MaterialsEnabled() && backend.EnsureReflectSurfaceTextures(width, height);
 	// (48g) The sun visibility ray of the material variant (sun path only: interiors and the sun-off path have no sun trace), and the shading
 	// pass's output, made with the surface record (enable time / a resize).
-	const float* toSun = a_input.constants.toSun;
+	// (53h) Shadows for Off-screen Hits: in Interior Sun cells the same ray with the interior's sun (RunInteriorFrame noted its direction).
+	const bool interiorSun = !a_input.sun && reflectInteriorSun && settings.ReflectionsOffscreenShadows;
+	const float* toSun = interiorSun ? reflectInteriorToSun : a_input.constants.toSun;
 	const float sunLength = std::sqrt(toSun[0] * toSun[0] + toSun[1] * toSun[1] + toSun[2] * toSun[2]);
-	const bool sunRay = a_input.materials && a_input.sun && settings.ReflectionsSunRay && sunLength > 0.5f;
+	const bool sunRay = a_input.materials && (a_input.sun || interiorSun) && settings.ReflectionsSunRay && sunLength > 0.5f;
 	for (int a = 0; a < 3; ++a)
 		c.sun[a] = sunLength > 1e-6f ? toSun[a] / sunLength : 0.0f;
 	c.sun[3] = sunRay ? 1.0f : 0.0f;
 	reflectSunRayThisFrame = sunRay;
+	// (53h) The strongest lamp's shadow ray (material variant, with Material Hits: Lamps): the lamp list for t9 and the flag.
+	reflectLampRayThisFrame = false;
+	reflectInput.lampWords = nullptr;
+	reflectInput.lampWordCount = 0;
+	if (a_input.materials && settings.ReflectionsOffscreenShadows && settings.ReflectionsShadeLights && BuildReflectLamps(a_input, sunLength > 0.5f ? 1.0f : 0.0f)) {
+		flags |= kReflectTraceLampRay;
+		std::memcpy(&c.params[1], &flags, sizeof(float));
+		reflectInput.lampWords = reflectLampWords.data();
+		reflectInput.lampWordCount = static_cast<std::uint32_t>(reflectLampWords.size());
+		reflectLampRayThisFrame = true;
+	}
 	if (a_input.materials && ShadeWanted())
 		EnsureShadeResources(width, height);
 	reflectWantedThisFrame = true;
@@ -8675,14 +8705,17 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		const float start = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
 		o_fill.roughStart = settings.ReflectionsFullRange ? 2.0f : start;
 		o_fill.roughEnd = settings.ReflectionsFullRange ? 3.0f : std::max(std::clamp(settings.ReflectionsRoughEnd, 0.05f, 1.0f), start + 0.05f);
-		o_fill.resolve = settings.ReflectionsBandResolve ? 1u : 0u;
+		o_fill.resolve = (settings.ReflectionsBandResolve ? kGapFillResolveOn : 0u) |
+		                 (settings.ReflectionsFireflyClamp ? kGapFillResolveFirefly : 0u) |  // (53h)
+		                 (settings.ReflectionsSmoothing ? kGapFillResolveSmooth : 0u) |
+		                 (settings.ReflectionsStableHitDistance ? kGapFillResolveStableDist : 0u);
 	}
 	// (48g) Off-screen Hit Color: the switch fades over ~0.4 s (no pop either way); the shading pass runs while it is above 0 (or for the
 	// "RT Shading vs Screen" view) and the ray march blends the shaded colours in by their availability x this fade.
 	UpdateShadeFade();
 	if (ShadeWanted() && backend.ReflectMaterialLastFrame() && ShadeReflections(a_width, a_height, a_screenColor, a_depth)) {
 		o_fill.shade = shadeSRV.get();
-		o_fill.shadeScale = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
+		o_fill.shadeScale = OffscreenBrightness();  // (53h) x Automatic Brightness
 		if (shadeFade > 0.0f) {
 			o_fill.flags |= kGapFillMaterial;
 			if (settings.ReflectionsPreferBrightCubemap)
@@ -8706,6 +8739,128 @@ void RayTracing::UpdateShadeFade()
 	const float target = settings.ReflectionsOffscreenColor == 1 && MaterialsWanted() ? 1.0f : 0.0f;
 	const float step = static_cast<float>(dtMs / kShadeFadeMs);
 	shadeFade = target > shadeFade ? std::min(target, shadeFade + step) : std::max(target, shadeFade - step);
+	UpdateAutoBrightness();  // (53h) once a frame as well
+}
+
+float RayTracing::UpdateAutoBrightness()
+{
+	// (53h) "Automatic Brightness": Off-screen Hit Brightness x clamp(1 / the measured shading / screen ratio, 0.5, 2). The ratio is measured
+	// before the slider and this factor (ReflectShadeCS's stats), so there is no feedback loop. Used only while the 2 s average rests on
+	// >= 1000 compared pixels; 5 s without samples: back to 1. Eased with a 1 s time constant (the ratio is already a 2 s average). A new
+	// interior cell or worldspace (not every exterior cell border) starts afresh at 1, the ratio's average too.
+	const std::int64_t now = Qpc();
+	const double dt = autoBrightnessQpc != 0 ? std::clamp(static_cast<double>(now - autoBrightnessQpc) * QpcMs() / 1000.0, 0.0, 0.5) : 0.0;
+	autoBrightnessQpc = now;
+	const void* place = nullptr;
+	if (auto* tes = RE::TES::GetSingleton(); tes && tes->interiorCell)
+		place = tes->interiorCell;
+	else if (auto* player = RE::PlayerCharacter::GetSingleton(); player)
+		place = player->GetWorldspace();
+	if (place != autoBrightnessCell) {
+		autoBrightnessCell = place;
+		autoBrightness = 1.0f;
+		shadeSmoothValid = false;
+		shadeRatioSmoothed = -1.0f;
+		return autoBrightness;
+	}
+	if (!settings.ReflectionsAutoBrightness) {
+		autoBrightness = 1.0f;
+		return autoBrightness;
+	}
+	const bool recent = shadeSmoothQpc != 0 && static_cast<double>(now - shadeSmoothQpc) * QpcMs() / 1000.0 < kAutoBrightnessIdleS;
+	const bool usable = shadeSmoothValid && recent && shadeRatioSmoothed > 0.0f && shadeSmoothPixels >= 1000.0;
+	const float target = usable ? std::clamp(1.0f / shadeRatioSmoothed, 0.5f, 2.0f) : 1.0f;
+	autoBrightness += (target - autoBrightness) * static_cast<float>(1.0 - std::exp(-dt / 1.0));
+	if (!std::isfinite(autoBrightness))
+		autoBrightness = 1.0f;
+	autoBrightness = std::clamp(autoBrightness, 0.5f, 2.0f);
+	return autoBrightness;
+}
+
+float RayTracing::OffscreenBrightness() const
+{
+	// (53h) The slider (a trim now) x the automatic factor (1 with Automatic Brightness off).
+	return std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f) * (settings.ReflectionsAutoBrightness ? autoBrightness : 1.0f);
+}
+
+bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, float a_sunPresent)
+{
+	// (53h) Shadows for Off-screen Hits: Light Limit Fix's last uploaded lights (the list ReflectShadeCS shades with), relative to this trace's
+	// camera, the kMaxLamps nearest by (distance - radius); header = (count, gate share, sun raw luminance, ambient raw luminance). The gate
+	// is a rough "does this lamp carry a real part of the hit's light" test in the game's raw colour units (exterior rain: the sky light and
+	// the sun dominate most hits, so few rays go out).
+	static constexpr std::uint32_t kMaxLamps = 128;
+	static constexpr float kGateShare = 0.25f;
+	reflectLampCount = 0;
+	auto& llf = globals::features::lightLimitFix;
+	if (!llf.loaded || llf.lastLights.empty())
+		return false;
+	const double offset[3] = { static_cast<double>(llf.lastLightsEye.x) - a_input.cameraX, static_cast<double>(llf.lastLightsEye.y) - a_input.cameraY,
+		static_cast<double>(llf.lastLightsEye.z) - a_input.cameraZ };
+	struct Pick
+	{
+		float key;
+		std::uint32_t index;
+	};
+	std::vector<Pick> picks;
+	picks.reserve(llf.lastLights.size());
+	for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(llf.lastLights.size()); ++i) {
+		const auto& l = llf.lastLights[i];
+		const std::uint32_t flags = static_cast<std::uint32_t>(l.lightFlags.underlying());
+		if ((flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Disabled)) || !(l.radius > 1e-3f) || !std::isfinite(l.radius))
+			continue;
+		const double x = l.positionWS[0].data.x + offset[0], y = l.positionWS[0].data.y + offset[1], z = l.positionWS[0].data.z + offset[2];
+		const double d = std::sqrt(x * x + y * y + z * z);
+		if (!std::isfinite(d))
+			continue;
+		picks.push_back({ static_cast<float>(d - l.radius), i });
+	}
+	if (picks.empty())
+		return false;
+	if (picks.size() > kMaxLamps) {
+		std::nth_element(picks.begin(), picks.begin() + kMaxLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
+		picks.resize(kMaxLamps);
+	}
+	float sunRaw = 0.0f, ambientRaw = 0.0f;
+	{
+		auto* accumulator = *globals::game::currentAccumulator.get();
+		auto* shadowSceneNode = accumulator ? accumulator->GetRuntimeData().activeShadowSceneNode : nullptr;
+		auto* sunLight = shadowSceneNode && shadowSceneNode->GetRuntimeData().sunLight ? skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get()) : nullptr;
+		if (sunLight && a_sunPresent > 0.0f) {
+			const auto& data = sunLight->GetLightRuntimeData();
+			sunRaw = (0.2125f * data.diffuse.red + 0.7154f * data.diffuse.green + 0.0721f * data.diffuse.blue) * data.fade;
+		}
+		if (auto* smState = globals::game::smState) {
+			const auto& t = smState->directionalAmbientTransform.translate;  // the ambient's average over the sphere
+			ambientRaw = 0.2125f * t.x + 0.7154f * t.y + 0.0721f * t.z;
+		}
+		if (!std::isfinite(sunRaw) || sunRaw < 0.0f)
+			sunRaw = 0.0f;
+		if (!std::isfinite(ambientRaw) || ambientRaw < 0.0f)
+			ambientRaw = 0.0f;
+	}
+	const std::uint32_t count = static_cast<std::uint32_t>(picks.size());
+	reflectLampWords.assign(4 + count * 12, 0u);
+	auto put = [&](std::size_t a_at, float a_value) { std::memcpy(&reflectLampWords[a_at], &a_value, sizeof(float)); };
+	reflectLampWords[0] = count;
+	put(1, kGateShare);
+	put(2, sunRaw);
+	put(3, ambientRaw);
+	for (std::uint32_t k = 0; k < count; ++k) {
+		const auto& l = llf.lastLights[picks[k].index];
+		const std::size_t at = 4 + static_cast<std::size_t>(k) * 12;
+		put(at + 0, static_cast<float>(l.positionWS[0].data.x + offset[0]));
+		put(at + 1, static_cast<float>(l.positionWS[0].data.y + offset[1]));
+		put(at + 2, static_cast<float>(l.positionWS[0].data.z + offset[2]));
+		put(at + 3, l.radius);
+		put(at + 4, (0.2125f * l.color.x + 0.7154f * l.color.y + 0.0721f * l.color.z) * l.fade);
+		put(at + 5, l.invRadius);
+		put(at + 6, l.fadeZone);
+		put(at + 7, l.sizeBias);
+		reflectLampWords[at + 8] = static_cast<std::uint32_t>(l.lightFlags.underlying());
+	}
+	reflectLampCount = count;
+	return true;
 }
 
 bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt)
@@ -8741,8 +8896,9 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		o_rt.record = backend.ReflectOutSRV();
 		o_rt.shade = shaded && shadeFade > 0.0f ? shadeSRV.get() : nullptr;
 		o_rt.packedSize = width | (height << 16);
-		o_rt.flags = (settings.ReflectionsScreenFirst ? 1u : 0u) | (o_rt.shade ? 2u : 0u) | (std::clamp(reflWaterStride, 1u, 15u) << 8);
-		o_rt.brightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
+		o_rt.flags = (settings.ReflectionsScreenFirst ? 1u : 0u) | (o_rt.shade ? 2u : 0u) | (std::clamp(reflWaterStride, 1u, 15u) << 8) |
+		              (settings.ReflectionsFireflyClamp ? 4u : 0u);  // (53h) WaterRT::kRTFirefly
+		o_rt.brightness = OffscreenBrightness();  // (53h) x Automatic Brightness
 		reflWaterUsedFrame = frame;
 		return true;
 	} catch (const std::exception& e) {
@@ -8916,7 +9072,10 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	const bool water = reflWaterTraced && backend.ReflectWaterSRV();  // (53f) water mirror rays in this frame's record
 	cb.Size[3] = (sky ? 1u : 0u) | (lamps ? 2u : 0u) | (debug && a_screenColor ? 4u : 0u) | (stats && a_screenColor ? 8u : 0u) | (reflectSunRayThisFrame ? 16u : 0u) |
 	              (settings.ReflectionsShadeGlow ? 32u : 0u) |  // (48h) Material Hits: Glow
-	              (water ? (64u | (reflWaterStride << 8)) : 0u);  // (53f)
+	              (water ? (64u | (reflWaterStride << 8)) : 0u) |  // (53f)
+	              (settings.ReflectionsBrightnessFix ? 0x1000u : 0u) |  // (53h) Brightness Fix
+	              (reflectLampRayThisFrame && lamps ? 0x2000u : 0u) |  // (53h) the strongest lamp's shadow ray ran (ReflectOut bits 11 / 12)
+	              (globals::features::inverseSquareLighting.loaded ? 0x4000u : 0u);  // (53h) Lighting.hlsl has ISL
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
 	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
@@ -10088,6 +10247,23 @@ void RayTracing::RunInteriorFrame()
 	// Indoors: no sun. The interior cell is captured (Scene, interior mode) and only the point lights are traced,
 	// then denoised and their engine shadow lights' mask channels written (FinishFrame, pending.interior).
 	interiorThisFrame = true;
+	// (53h) Shadows for Off-screen Hits: an Interior Sun cell (sunlight through its windows) gives the reflection hits' sun ray its direction.
+	reflectInteriorSun = false;
+	if (globals::features::interiorSun.loaded && globals::features::interiorSun.isInteriorWithSun) {
+		auto* accumulator = *globals::game::currentAccumulator.get();
+		auto* shadowSceneNode = accumulator ? accumulator->GetRuntimeData().activeShadowSceneNode : nullptr;
+		auto* sunLight = shadowSceneNode && shadowSceneNode->GetRuntimeData().sunLight ? skyrim_cast<RE::NiDirectionalLight*>(shadowSceneNode->GetRuntimeData().sunLight->light.get()) : nullptr;
+		if (sunLight) {
+			const auto direction = sunLight->GetWorldDirection();
+			const float length = std::sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z);
+			if (std::isfinite(length) && length > 1e-6f) {
+				reflectInteriorToSun[0] = -direction.x / length;
+				reflectInteriorToSun[1] = -direction.y / length;
+				reflectInteriorToSun[2] = -direction.z / length;
+				reflectInteriorSun = true;
+			}
+		}
+	}
 	auto* renderer = globals::game::renderer;
 	auto& mask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
 	auto depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
@@ -10721,14 +10897,45 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("  takes this frame's rays of its neighbours on the same surface (by depth, normal and roughness). Cheaper and calmer.");
 			ImGui::Text("Off: every such pixel traces its own ray (more rays, more grain); for comparing. Mirror-like surfaces always trace every pixel.");
 		}
+		// (53h) The fixes after the 53f feedback, one switch each (default on; off = exactly 53g for that part).
+		ImGui::Checkbox("Brightness Fix", &settings.ReflectionsBrightnessFix);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): off-screen hits are lit the way the game lights the real surface: the sun and lamps get Linear Lighting's");
+			ImGui::Text("  diffuse multiplier (53f left it out, so reflective floors and wet stone came out about 2.5x too bright), the sun's extra");
+			ImGui::Text("  multiplier only outdoors, and lamp fall-off exactly as the game's lighting. Off: as 53g.");
+		}
+		ImGui::Checkbox("Automatic Brightness", &settings.ReflectionsAutoBrightness);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): the measured shading / screen ratio (the line below) sets the brightness of off-screen hits by itself");
+			ImGui::Text("  (between 0.5x and 2x; only once enough hits are also on screen; back to 1x after 5 s without any; starts at 1x in a new");
+			ImGui::Text("  interior or worldspace). Off-screen Hit Brightness becomes a trim on top: leave it at 1.00. Off: the slider alone (53g).");
+		}
+		ImGui::Checkbox("RT Smoothing", &settings.ReflectionsSmoothing);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Land only. On (default): the rays of semi-rough surfaces are averaged over neighbouring pixels of the same surface (bright");
+			ImGui::Text("  rays count less), then over the last frames (about 8 on rough surfaces, held inside what this frame shows, so moving");
+			ImGui::Text("  things do not smear). Mirror-like surfaces (roughness below 0.1) use only this frame. No denoiser needed.");
+			ImGui::Text("Off: as 53g (Band Resolve inside the ray march, this frame only).");
+		}
+		ImGui::Checkbox("Firefly Clamp", &settings.ReflectionsFireflyClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): a single ray much brighter than its neighbours (more than 4x their average; a ray on its own: more than 4x");
+			ImGui::Text("  the cubemap there) is brought down to that limit, so lone bright specks stop flickering. Land and water. Off: as 53g.");
+		}
+		ImGui::Checkbox("Stable Hit Distance for NRD", &settings.ReflectionsStableHitDistance);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Land only; matters only with the SSRT denoiser on REBLUR. On (default): REBLUR gets the smoothed hit distance of the");
+			ImGui::Text("  rays, blended in by how much of the pixel they carry, so its blur no longer switches width from frame to frame (it can then");
+			ImGui::Text("  remove the remaining specks). Off: as 53g (the ray's own distance where it carries at least half of the pixel).");
+		}
 		ImGui::EndDisabled();
 		ImGui::BeginDisabled(settings.ReflectionsMode != 2 || !settings.ReflectionsMaterials);
 		ImGui::SliderFloat("Off-screen Hit Brightness", &settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f, "%.2f");
 		settings.ReflectionsOffscreenBrightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Default 1.00. Scales the Material colour of off-screen hits, to match it by eye to what the screen shows (the shading is");
-			ImGui::Text("  simplified: no fog, no shine of the hit surface). Reflection Debug View > RT Shading vs Screen (Diagnostics) and the line");
-			ImGui::Text("  below show how much brighter (> 1) or darker (< 1) it measures where a hit is also on screen. Not part of the presets.");
+			ImGui::Text("Default 1.00. Scales the Material colour of off-screen hits. With Automatic Brightness on it is only a trim on top of the");
+			ImGui::Text("  automatic value: leave it at 1.00. Reflection Debug View > RT Shading vs Screen (Diagnostics) and the line below show how");
+			ImGui::Text("  much brighter (> 1) or darker (< 1) the shading measures where a hit is also on screen. Not part of the presets.");
 			ImGui::Text("  Needs Off-screen Hit Color: Material (Advanced).");
 		}
 		ImGui::EndDisabled();
@@ -10740,16 +10947,21 @@ void RayTracing::DrawReflectionsPage()
 			} else {
 				if (shadeRatioSmoothed > 0.0f) {
 					const float suggested = std::clamp(1.0f / shadeRatioSmoothed, 0.25f, 4.0f);
-					ImGui::Text("Brightness shading / screen (2 s average): %.2f (%.0f px per frame) -> set Off-screen Hit Brightness to about %.2f",
-						shadeRatioSmoothed, shadeSmoothPixels, suggested);
+					if (settings.ReflectionsAutoBrightness)
+						ImGui::Text("Brightness shading / screen (2 s average): %.2f (%.0f px per frame); automatic brightness x%.2f (in use: x%.2f)",
+							shadeRatioSmoothed, shadeSmoothPixels, autoBrightness, OffscreenBrightness());
+					else
+						ImGui::Text("Brightness shading / screen (2 s average): %.2f (%.0f px per frame) -> set Off-screen Hit Brightness to about %.2f",
+							shadeRatioSmoothed, shadeSmoothPixels, suggested);
 				} else {
-					ImGui::TextDisabled("Brightness shading / screen: - (no hit that is also on screen yet)");
+					ImGui::TextDisabled("Brightness shading / screen: - (no hit that is also on screen yet)%s",
+						settings.ReflectionsAutoBrightness ? std::format("; automatic brightness x{:.2f}", autoBrightness).c_str() : "");
 				}
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("Where a ray's hit is also visible on screen, how bright the shading is against the screen there (1.00 = equal), as a");
 					ImGui::Text("  typical value (geometric mean of the per-pixel ratios, each limited to 16x either way) averaged over about 2 seconds,");
-					ImGui::Text("  so single bright spots no longer make it jump. Measured before Off-screen Hit Brightness: the suggested slider");
-					ImGui::Text("  value is 1 / this ratio (look around a little and wait 2-3 s for it to settle).");
+					ImGui::Text("  so single bright spots no longer make it jump. Measured before Off-screen Hit Brightness and the automatic factor:");
+					ImGui::Text("  with Brightness Fix on it should read about 1. Automatic Brightness uses 1 / this ratio (limited to 0.5 - 2).");
 					ImGui::Text("  This frame: %s; 48g's old formula (ratio of the means, outlier-prone): %s (%u groups).",
 						shadeRatio > 0.0f ? std::format("{:.2f} over {} px", shadeRatio, shadeRatioPixels).c_str() : "-",
 						shadeRatioArith >= 0.0f ? std::format("{:.2f}", shadeRatioArith).c_str() : "-", shadeRatioGroups);
@@ -10890,6 +11102,14 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("On (Medium - Ultra): lamps, torches and fires (Light Limit Fix's lights) light the hits too (no lamp shadows). Off: only");
 					ImGui::Text("  the sun and the sky light (cheaper in towns at night).");
 				}
+				// (53h) Not part of the presets.
+				ImGui::Checkbox("Shadows for Off-screen Hits", &settings.ReflectionsOffscreenShadows);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("On (default; not part of the presets): reflected off-screen surfaces get shadows from the strongest lamp near them (one");
+					ImGui::Text("  more ray per hit, only where that lamp carries a real share of the light there, so rain outdoors costs little), and in");
+					ImGui::Text("  Interior Sun cells the sun ray above runs indoors too (sunlight through windows). Needs Material Hits: Lamps / Sun");
+					ImGui::Text("  Shadow Ray. Off: as 53g (lamps unshadowed, no sun ray indoors).");
+				}
 				// (48h)
 				ImGui::Checkbox("Material Hits: Glow", &settings.ReflectionsShadeGlow);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -10983,6 +11203,7 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("  captured without material data, red-orange = no readable texture, yellow / black checks = its copy is still pending,");
 					ImGui::Text("  purple = a character without material data, dim blue / grey = nothing hit. Dark magenta everywhere = no material data this frame.");
 					ImGui::Text("RT Reflection Use also shows pale yellow = the hit's own Material colour (Off-screen Hit Color: Material).");
+					ImGui::Text("  (53h) With RT Smoothing on: lilac = the smoothed ray colour (which source each ray used is not kept after smoothing).");
 					ImGui::Text("RT Shading vs Screen (Gap Fill + Capture Materials): where a ray's hit is also visible on screen, the shaded colour against");
 					ImGui::Text("  the screen's: green = within about 20 %%, red = shading brighter, blue = shading darker (stronger = up to 4x). Elsewhere the");
 					ImGui::Text("  shaded colour itself (hits off screen). The mean ratio is on the page's top, under Off-screen Hit Brightness.");
@@ -12623,6 +12844,11 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "water", settings.ReflectionsWater }, { "water_state", WaterReflectionsState() }, { "water_traced", reflWaterTraced },
 			{ "water_stride", reflWaterStride }, { "water_ssr_width", waterSSRWidth }, { "screen_first", settings.ReflectionsScreenFirst },
 			{ "band_resolve", settings.ReflectionsBandResolve }, { "characters", settings.ReflectionsCharacters },
+			{ "brightness_fix", settings.ReflectionsBrightnessFix }, { "offscreen_shadows", settings.ReflectionsOffscreenShadows },  // (53h)
+			{ "auto_brightness", settings.ReflectionsAutoBrightness }, { "auto_brightness_factor", autoBrightness }, { "smoothing", settings.ReflectionsSmoothing },
+			{ "smoothing_ran", globals::features::screenSpaceRayTracing.rtSmoothRanThisFrame }, { "smoothing_mb", globals::features::screenSpaceRayTracing.RTSmoothMegabytes() },
+			{ "firefly_clamp", settings.ReflectionsFireflyClamp }, { "stable_hit_distance", settings.ReflectionsStableHitDistance },
+			{ "lamp_ray", reflectLampRayThisFrame }, { "lamp_count", reflectLampCount }, { "interior_sun_ray", reflectInteriorSun && reflectSunRayThisFrame },
 			{ "leaves_see_through", settings.ReflectionsLeavesSeeThrough }, { "show_yourself", settings.ReflectionsShowYourself } };
 		// (48f) Capture Materials.
 		const auto& ms = backend.GetMaterialStats();

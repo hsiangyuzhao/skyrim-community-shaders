@@ -108,6 +108,8 @@ namespace Util
 		RayTracingReflectShade,
 		// (53b) Volumetric Shadows: Soft Sun Shadows by Blocker Distance (tiles + blocker search, the two blur passes, upsample + copy).
 		SoftSunShadows,
+		// (53h) RT reflections: RT Smoothing (ssrt_rt_smooth.hlsl pass A + pass B, right before the SSRT specular ray march).
+		RayTracingReflectSmooth,
 		Count
 	};
 

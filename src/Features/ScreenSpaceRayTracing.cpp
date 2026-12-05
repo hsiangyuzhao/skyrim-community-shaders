@@ -1851,6 +1851,11 @@ void ScreenSpaceRayTracing::ClearShaderCache()
 
     rtGapFillFailed = false;  // (48d) tried again
     raymarchSpecularRTAsync.Reset();  // (48e) compiled again (in the background) on the next request
+    rtSmoothACS = nullptr;  // (53h) likewise
+    rtSmoothBCS = nullptr;
+    rtSmoothAAsync.Reset();
+    rtSmoothBAsync.Reset();
+    rtSmoothFailed = false;
     CompileComputeShaders();
 }
 
@@ -1900,6 +1905,101 @@ void ScreenSpaceRayTracing::PrewarmRTGapFill()
     if (!settings.EnableSpecular || !settings.UseDynamicCubemapsAsFallbackSpecular || !globals::features::dynamicCubemaps.loaded)
         return;
     PollRTGapFillShader();
+    if (rayTracing.settings.ReflectionsSmoothing)
+        PollRTSmoothShaders();  // (53h)
+}
+
+bool ScreenSpaceRayTracing::PollRTSmoothShaders()
+{
+    // (53h) Both passes in the background (non-blocking, as the gap fill permutation); until both are ready the march keeps 53g's resolve.
+    if (rtSmoothFailed)
+        return false;
+    const auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceRayTracing") / "ssrt_rt_smooth.hlsl";
+    bool ready = true;
+    auto poll = [&](Util::AsyncComputeShader& a_async, winrt::com_ptr<ID3D11ComputeShader>& a_shader, const char* a_pass, const char* a_label) {
+        auto defines = RTGapFillDefines();
+        defines.push_back({ "SSRT_RT_SMOOTH", a_pass });
+        a_async.Request(path.c_str(), defines, a_label);
+        switch (a_async.GetStatus()) {
+        case Util::AsyncComputeShader::Status::Ready:
+            if (auto* shader = a_async.Poll(); shader != a_shader.get())
+                a_shader.copy_from(shader);
+            ready = ready && a_shader != nullptr;
+            break;
+        case Util::AsyncComputeShader::Status::Failed:
+            a_shader = nullptr;
+            rtSmoothFailed = true;
+            ready = false;
+            logger::warn("[SSRT] RT Smoothing ({}) did not compile; the gap fill keeps its in-march resolve", a_label);
+            break;
+        default:
+            a_shader = nullptr;
+            ready = false;
+            break;
+        }
+    };
+    poll(rtSmoothAAsync, rtSmoothACS, "1", "SSRT RT Smoothing pass A");
+    poll(rtSmoothBAsync, rtSmoothBCS, "2", "SSRT RT Smoothing pass B");
+    return ready && !rtSmoothFailed;
+}
+
+bool ScreenSpaceRayTracing::EnsureRTSmooth(std::uint32_t a_width, std::uint32_t a_height)
+{
+    // (53h) At render size; a new size starts without history.
+    if (rtSmoothA.texture && rtSmoothWidth == a_width && rtSmoothHeight == a_height)
+        return true;
+    ReleaseRTSmooth();
+    auto* device = globals::d3d::device;
+    if (!device || a_width == 0 || a_height == 0)
+        return false;
+    auto make = [&](RTSmoothTexture& o_tex, DXGI_FORMAT a_format, const char* a_name) {
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = a_width;
+        desc.Height = a_height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = a_format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, o_tex.texture.put())) || FAILED(device->CreateShaderResourceView(o_tex.texture.get(), nullptr, o_tex.srv.put())) ||
+            FAILED(device->CreateUnorderedAccessView(o_tex.texture.get(), nullptr, o_tex.uav.put())))
+            return false;
+        Util::SetResourceName(o_tex.texture.get(), a_name);
+        return true;
+    };
+    bool ok = make(rtSmoothA, DXGI_FORMAT_R16G16B16A16_FLOAT, "SSRT::RTSmoothA") && make(rtSmoothAAux, DXGI_FORMAT_R32_UINT, "SSRT::RTSmoothAAux");
+    for (std::uint32_t i = 0; i < 2 && ok; ++i)
+        ok = make(rtSmoothHistory[i], DXGI_FORMAT_R16G16B16A16_FLOAT, i ? "SSRT::RTSmoothHistory1" : "SSRT::RTSmoothHistory0") &&
+             make(rtSmoothHistoryAux[i], DXGI_FORMAT_R32G32_UINT, i ? "SSRT::RTSmoothHistoryAux1" : "SSRT::RTSmoothHistoryAux0");
+    if (!ok) {
+        ReleaseRTSmooth();
+        rtSmoothFailed = true;
+        logger::warn("[SSRT] RT Smoothing: could not create its textures; the gap fill keeps its in-march resolve");
+        return false;
+    }
+    rtSmoothWidth = a_width;
+    rtSmoothHeight = a_height;
+    rtSmoothFrame = UINT32_MAX;
+    logger::info("[SSRT] RT Smoothing: textures {}x{} ({:.1f} MB)", a_width, a_height, RTSmoothMegabytes());
+    return true;
+}
+
+void ScreenSpaceRayTracing::ReleaseRTSmooth()
+{
+    rtSmoothA = {};
+    rtSmoothAAux = {};
+    for (auto& t : rtSmoothHistory)
+        t = {};
+    for (auto& t : rtSmoothHistoryAux)
+        t = {};
+    rtSmoothWidth = rtSmoothHeight = 0;
+    rtSmoothFrame = UINT32_MAX;
+}
+
+double ScreenSpaceRayTracing::RTSmoothMegabytes() const
+{
+    return static_cast<double>(rtSmoothWidth) * rtSmoothHeight * 44.0 / (1024.0 * 1024.0);
 }
 
 void ScreenSpaceRayTracing::CompileComputeShaders()
@@ -2658,6 +2758,54 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         context->CSSetShaderResources(13, (uint)rtSrvs.size(), rtSrvs.data());
     if (rtShadeSrv)
         context->CSSetShaderResources(18, 1, &rtShadeSrv);
+    // (53h) RT Smoothing: pass A (spatial) and pass B (temporal) with the march's bindings, then the march reads pass B's result at t19 / t20.
+    // Not ready / not wanted: the Smooth bit is cleared and the march runs 53g's in-march resolve.
+    bool rtSmooth = false;
+    rtSmoothRanThisFrame = false;
+    if (gapFill && (ssrCBData.RTResolve & RayTracing::kGapFillResolveSmooth)) {
+        const std::uint32_t width = static_cast<std::uint32_t>(size.x), height = static_cast<std::uint32_t>(size.y);
+        rtSmooth = PollRTSmoothShaders() && rtSmoothACS && rtSmoothBCS && EnsureRTSmooth(width, height);
+        if (!rtSmooth) {
+            ssrCBData.RTResolve &= ~RayTracing::kGapFillResolveSmooth;
+            ssrtCB->Update(ssrCBData);
+        } else {
+            Util::GpuPassTimers::GetSingleton()->End(Util::GpuBucket::SSRTTraceSpecular);
+            Util::GpuPassTimers::GetSingleton()->Begin(Util::GpuBucket::RayTracingReflectSmooth);
+            const std::uint32_t frame = globals::state->frameCount;
+            const std::uint32_t read = rtSmoothSlot, write = rtSmoothSlot ^ 1u;
+            const bool history = rtSmoothFrame != UINT32_MAX && frame - rtSmoothFrame == 1u;
+            ssrCBData.RTResolve = (ssrCBData.RTResolve & ~16u) | (history ? 16u : 0u);  // kRTResolveHistory (pass B only)
+            ssrtCB->Update(ssrCBData);
+            context->CSSetConstantBuffers(1, 1, &buffer);
+            // Pass A.
+            ID3D11UnorderedAccessView* passAUavs[2] = { rtSmoothA.uav.get(), rtSmoothAAux.uav.get() };
+            context->CSSetUnorderedAccessViews(3, 2, passAUavs, nullptr);
+            context->CSSetShader(rtSmoothACS.get(), nullptr, 0);
+            context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
+            // Pass B.
+            ID3D11UnorderedAccessView* passBUavs[2] = { rtSmoothHistory[write].uav.get(), rtSmoothHistoryAux[write].uav.get() };
+            context->CSSetUnorderedAccessViews(3, 2, passBUavs, nullptr);
+            ID3D11ShaderResourceView* passBSrvs[4] = { rtSmoothA.srv.get(), rtSmoothAAux.srv.get(), rtSmoothHistory[read].srv.get(), rtSmoothHistoryAux[read].srv.get() };
+            context->CSSetShaderResources(19, 4, passBSrvs);
+            context->CSSetShader(rtSmoothBCS.get(), nullptr, 0);
+            context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
+            ID3D11UnorderedAccessView* nullUavs[2] = {};
+            context->CSSetUnorderedAccessViews(3, 2, nullUavs, nullptr);
+            // The march's input.
+            ID3D11ShaderResourceView* marchSrvs[4] = { rtSmoothHistory[write].srv.get(), rtSmoothHistoryAux[write].srv.get(), nullptr, nullptr };
+            context->CSSetShaderResources(19, 4, marchSrvs);
+            rtSmoothSlot = write;
+            rtSmoothFrame = frame;
+            rtSmoothRanThisFrame = true;
+            Util::GpuPassTimers::GetSingleton()->End(Util::GpuBucket::RayTracingReflectSmooth);
+            Util::GpuPassTimers::GetSingleton()->Begin(Util::GpuBucket::SSRTTraceSpecular);
+        }
+    }
+    if (!rtSmooth && rtSmoothA.texture) {
+        const auto& rayTracing = globals::features::rayTracing;
+        if (!rayTracing.loaded || rayTracing.settings.ReflectionsMode != 2 || !rayTracing.settings.ReflectionsSmoothing)
+            ReleaseRTSmooth();  // (53h) RT Smoothing / Gap Fill switched off: its textures go (a frame without a record keeps them)
+    }
     context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
     context->CSSetShader(gapFill ? raymarchSpecularRTCS.get() : raymarchSpecularCS.get(), nullptr, 0);
     context->CSSetConstantBuffers(1, 1, &buffer);
@@ -2673,6 +2821,10 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         if (rtShadeSrv) {
             ID3D11ShaderResourceView* nullShade = nullptr;
             context->CSSetShaderResources(18, 1, &nullShade);
+        }
+        if (rtSmooth) {
+            ID3D11ShaderResourceView* nullSmooth[4] = {};
+            context->CSSetShaderResources(19, 4, nullSmooth);  // (53h)
         }
     }
     resetViews();

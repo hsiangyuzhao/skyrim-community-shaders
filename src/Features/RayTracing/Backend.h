@@ -331,6 +331,10 @@ namespace RayTracingRT
 	{
 		ReflectTraceConstants constants{};
 		bool alpha = false;  // alpha-tested instances tested against their cut-out (else culled), as RTAO
+		/// (53h) "Shadows for Off-screen Hits": the lamp list TraceReflectCS reads at t9 (uint4 words: a header + 3 per lamp, see the shader);
+		/// null / 0 = none (a null SRV: the shader reads count 0). Copied into the context's upload buffer before its descriptor block is published.
+		const std::uint32_t* lampWords = nullptr;
+		std::uint32_t lampWordCount = 0;
 	};
 
 	/// (47w) Adaptive skip: an engine shadow-map light and its source slot this frame (PointLightInput::coverage).
@@ -1339,6 +1343,10 @@ namespace RayTracingRT
 			ComPtr<ID3D12Resource> pointBuffer;
 			void* pointMapped = nullptr;
 			std::uint32_t pointCapacity = 0;  // bytes
+			// (53h) This context's reflection lamp list (upload heap, persistently mapped; t9 of the reflection table).
+			ComPtr<ID3D12Resource> reflectLampBuffer;
+			void* reflectLampMapped = nullptr;
+			std::uint32_t reflectLampCapacity = 0;  // bytes
 			bool pointPending = false;
 			std::uint64_t pointFrame = 0;     // pointFrame_ when it was submitted
 			// (47w) Adaptive skip: the lights whose coverage this submission counted (PointLightInput::coverage).
@@ -2115,6 +2123,9 @@ namespace RayTracingRT
 		bool CreatePointPipeline();
 		void SetPointFault(std::string a_reason);
 		bool EnsurePointBuffer(CommandContext& a_context, std::uint32_t a_bytes);
+		/// (53h) The reflection lamp list: this context's upload buffer, then its SRV into the staging slot kDynReflectLamps (null when none).
+		void StageReflectLamps(CommandContext& a_context, const FrameInput& a_input);
+		void StageNullReflectLamps();
 		void WritePointDescriptors();
 		void RecordPointTrace(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame,
 			D3D12_GPU_DESCRIPTOR_HANDLE a_table);
@@ -2129,7 +2140,7 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynamicDescriptors = 33;  // (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynamicDescriptors = 34;  // (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
