@@ -376,7 +376,7 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 				rtDistance = -1.0;
 		}
 		[branch] if (chainFlags & WaterReflectionChain::kFlagMarchClean)
-			march =WaterReflectionChain::MarchClean(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog, rtActive ? rtDistance : -1.0);
+			march = WaterReflectionChain::MarchClean(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog, rtActive ? rtDistance : -1.0);
 		else
 			march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
 		if (debugView && march.conf > 0.0)
