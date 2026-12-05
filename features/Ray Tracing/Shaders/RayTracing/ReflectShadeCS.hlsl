@@ -391,11 +391,14 @@ float3 IBLColor(float3 a_rayDir, float a_skylighting)
 {
 	const float3 envRaw = EvalProbe(DiffuseIBLTexture, a_rayDir);
 	const float3 envTerm = TrimSaturation(envRaw, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale;
-	[branch] if (SharedData::InInterior)
-		return envTerm;
-	const float3 skyRaw = max(EvalProbe(DiffuseSkyIBLTexture, a_rayDir) - envRaw, 0.0);
-	const float3 skyTerm = TrimSaturation(skyRaw, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
-	return envTerm + skyTerm * a_skylighting;
+	float3 color = envTerm;
+	[branch] if (!SharedData::InInterior)
+	{
+		const float3 skyRaw = max(EvalProbe(DiffuseSkyIBLTexture, a_rayDir) - envRaw, 0.0);
+		const float3 skyTerm = TrimSaturation(skyRaw, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+		color = envTerm + skyTerm * a_skylighting;
+	}
+	return color;
 }
 
 // (53o) CloudShadows::GetCloudShadowMult (camera-relative position, Cloud Shadows' cube at t20).
@@ -407,11 +410,14 @@ float CloudShadow(float3 a_positionWS)
 	const float3 q = (a_positionWS + float3(0.0, 0.0, planetRadius)) / (cloudHeight + planetRadius);
 	const float b = dot(q, L);
 	const float c = dot(q, q);
-	[branch] if (c > 1.0)
-		return 1.0;
-	const float dist = (-b + sqrt(max(b * b - c + 1.0, 0.0))) * (planetRadius + cloudHeight);
-	const float occlusion = CloudShadowsTexture.SampleLevel(LinearWrap, a_positionWS + dist * L, 0).x;
-	return lerp(1.0, 1.0 - occlusion, SharedData::cloudShadowsSettings.Opacity);
+	float shadow = 1.0;
+	[branch] if (c <= 1.0)
+	{
+		const float dist = (-b + sqrt(max(b * b - c + 1.0, 0.0))) * (planetRadius + cloudHeight);
+		const float occlusion = CloudShadowsTexture.SampleLevel(LinearWrap, a_positionWS + dist * L, 0).x;
+		shadow = lerp(1.0, 1.0 - occlusion, SharedData::cloudShadowsSettings.Opacity);
+	}
+	return shadow;
 }
 
 // (53o) The vertex-colour factor of the hit (ReflectOut bits 6 / 14 / 15: b = 7 sqrt(1 - luminance), 0 = white).

@@ -5401,6 +5401,34 @@ void RayTracing::DrawDebugOverlay()
 	context->CSSetShader(nullptr, nullptr, 0);
 }
 
+void RayTracing::DrawLateReflectionOverlay()
+{
+	// (53o) Only for RT Shading vs Screen written this frame by the water SSR draw (Water Only): over the finished scene (water included).
+	if (reflectDebugView != ReflectDebugView::ShadeVsScreen || reflectDebugWaterFrame != globals::state->frameCount || !RtWanted() || !debugColorSRV)
+		return;
+	auto* overlay = GetShader(overlayCS, L"Data\Shaders\RayTracing\OverlayCS.hlsl", "OverlayCS");
+	const auto& main = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	if (!overlay || !main.UAV || !combineCB)
+		return;
+	auto* context = globals::d3d::context;
+	ID3D11Buffer* cbs[1] = { combineCB->CB() };
+	ID3D11ShaderResourceView* srvs[1] = { debugColorSRV.get() };
+	ID3D11UnorderedAccessView* uavs[1] = { main.UAV };
+	context->CSSetConstantBuffers(0, 1, cbs);
+	context->CSSetShaderResources(0, 1, srvs);
+	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+	context->CSSetShader(overlay, nullptr, 0);
+	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
+	context->Dispatch((static_cast<UINT>(renderSize.x) + 7) / 8, (static_cast<UINT>(renderSize.y) + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[1]{};
+	ID3D11UnorderedAccessView* nullUavs[1]{};
+	ID3D11Buffer* nullCb[1]{};
+	context->CSSetShaderResources(0, 1, nullSrvs);
+	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+	context->CSSetConstantBuffers(0, 1, nullCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
 // ---------------------------------------------------------------------------------------------
 // (46b) Point-light shadows
 // ---------------------------------------------------------------------------------------------
@@ -9481,8 +9509,11 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	}
 	timers->End(Util::GpuBucket::RayTracingReflectShade);
 	// (53o) Only when the view was really written (it needs the screen colour): the overlay never shows a stale texture (another view's colours).
-	if (debug && a_screenColor)
+	if (debug && a_screenColor) {
 		reflectDebugDrawn = true;
+		if (shadeStatsWaterDispatch && settings.ReflectionsMode == 3)
+			reflectDebugWaterFrame = globals::state->frameCount;  // (53o) composited by DrawLateReflectionOverlay
+	}
 	shadeThisFrame = true;
 	shadeFrame = globals::state->frameCount;  // (53f) once a frame
 	return true;

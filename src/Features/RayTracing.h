@@ -780,6 +780,10 @@ public:
 	void LatchFrame();
 	/// Deferred::EndDeferred, after the deferred composite: the debug views (no-op when off).
 	void DrawDebugOverlay();
+	/// (53o) RT Shading vs Screen in Water Only: the water SSR draw's dispatch writes the view after the deferred overlay ran (and the water
+	/// surface would cover anything drawn before it), so this composites it once more over the finished scene, right before upscaling.
+	void DrawLateReflectionOverlay();
+	std::uint32_t reflectDebugWaterFrame = UINT32_MAX;  // (53o) frame the water SSR draw's dispatch wrote RT Shading vs Screen (Water Only)
 	/// A loading screen opened (any thread): every captured cell is dropped on the next frame.
 	/// (45k) a_open false: it closed (the warm-up starts).
 	void OnLoadingScreen(bool a_open);

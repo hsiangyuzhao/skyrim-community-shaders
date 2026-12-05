@@ -18,6 +18,7 @@
 
 #include "Features/PostProcessing.h"
 
+#include "Features/RayTracing.h"  // (53o) the late RT reflection debug overlay
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/SubsurfaceScattering.h"
 #include "Utils/EngineTiming.h"
@@ -2199,6 +2200,10 @@ void Upscaling::Upscale()
 
 	auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+
+	// (53o) RT reflections' RT Shading vs Screen in Water Only (written at the water SSR draw, after the deferred overlay): over the finished scene.
+	if (globals::features::rayTracing.loaded)
+		globals::features::rayTracing.DrawLateReflectionOverlay();
 
 	auto dispatchCount = Util::GetScreenDispatchCount(true);
 

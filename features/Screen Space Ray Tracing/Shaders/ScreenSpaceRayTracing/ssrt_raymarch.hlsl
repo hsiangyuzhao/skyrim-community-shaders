@@ -660,33 +660,36 @@ float SSRT_RTRememberTrust(float3 a_dirC, float4 a_stored, float3 a_storedRaw, f
 {
     const float geo = saturate(a_stored.w / max(a_rawWeight, 1e-3));
     const float trust = smoothstep(0.7, 0.95, geo) * smoothstep(0.3, 0.75, a_rawWeight);
-    [branch] if (trust <= 0.0)
-        return 0.0;
-    uint size, sizeY;
-    RTCubemapPosition.GetDimensions(size, sizeY);
-    const float texel = 2.0 / max(float(size), 1.0);
-    const float3 helper = abs(a_dirC.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
-    const float3 T = normalize(cross(helper, a_dirC));
-    const float3 B = cross(a_dirC, T);
-    const float dHit = length(a_storedRaw) * 1000.0;
-    float dMin = dHit;
-    uint sky = 0u, geometry = 0u;
-    [unroll] for (uint k = 0u; k < 4u; ++k)
+    float result = 0.0;
+    [branch] if (trust > 0.0)
     {
-        const float3 offset = (k == 0u ? T : (k == 1u ? -T : (k == 2u ? B : -B))) * texel;
-        const float4 n = RTCubemapPosition.SampleLevel(LinearSampler, normalize(a_dirC + offset), 0);
-        [flatten] if (n.w >= 0.5)
+        uint size, sizeY;
+        RTCubemapPosition.GetDimensions(size, sizeY);
+        const float texel = 2.0 / max(float(size), 1.0);
+        const float3 helper = abs(a_dirC.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+        const float3 T = normalize(cross(helper, a_dirC));
+        const float3 B = cross(a_dirC, T);
+        const float dHit = length(a_storedRaw) * 1000.0;
+        float dMin = dHit;
+        uint sky = 0u, geometry = 0u;
+        [unroll] for (uint k = 0u; k < 4u; ++k)
         {
-            dMin = min(dMin, length(n.xyz / max(n.w, 1e-3)) * 1000.0);
-            ++geometry;
+            const float3 offset = (k == 0u ? T : (k == 1u ? -T : (k == 2u ? B : -B))) * texel;
+            const float4 n = RTCubemapPosition.SampleLevel(LinearSampler, normalize(a_dirC + offset), 0);
+            [flatten] if (n.w >= 0.5)
+            {
+                dMin = min(dMin, length(n.xyz / max(n.w, 1e-3)) * 1000.0);
+                ++geometry;
+            }
+            else
+                ++sky;
         }
-        else
-            ++sky;
+        const float jump = smoothstep(1.15, 1.5, dHit / max(dMin, 1.0));
+        const float silhouette = 1.0 - jump * (sky > 0u ? 1.0 : 0.5);
+        const float isolated = smoothstep(0.0, 1.5, float(geometry));
+        result = trust * silhouette * isolated;
     }
-    const float jump = smoothstep(1.15, 1.5, dHit / max(dMin, 1.0));
-    const float silhouette = 1.0 - jump * (sky > 0u ? 1.0 : 0.5);
-    const float isolated = smoothstep(0.0, 1.5, float(geometry));
-    return trust * silhouette * isolated;
+    return result;
 }
 
 // (48d) The gap fill of one pixel: its weight (0 = the old path), colour (linear, as the fallback's envColor after IrradianceToLinear),
