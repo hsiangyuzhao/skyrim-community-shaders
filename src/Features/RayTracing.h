@@ -599,7 +599,7 @@ public:
 		// traces at reduced density and every band pixel takes this frame's traced neighbours' rays (off: every selected pixel traces, own ray).
 		bool ReflectionsModeChosen = false;
 		bool ReflectionsWater = true;
-		bool ReflectionsScreenFirst = true;  // (53k) default on for new installs (a saved value is kept)
+		bool ReflectionsScreenFirst = false;
 		bool ReflectionsCharacters = true;
 		bool ReflectionsLeavesSeeThrough = true;
 		bool ReflectionsShowYourself = false;
@@ -645,20 +645,18 @@ public:
 		// (53k addendum 3, "RT reflections may be a bit lazy"; each off / at its 53j value = 53j):
 		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
 		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.
-		// ReflectionsWaterTraceMissed "Water: Trace Only Where the Screen Missed": water pixels likewise from the water SSR pass's screen hits.
 		// ReflectionsRoughLeavesSolid25 "Rough Rays: Leaves Solid" (from roughness 0.25, land only; mirrors and water keep the cut-out test).
 		// ReflectionsLampsSmoothOnly "Lamps Only on Smooth Surfaces": lamps (and the lamp shadow ray) only for hits of pixels with roughness < 0.3
 		//   and water rays; rougher pixels' hits get sun + ambient.
 		// ReflectionsRoughLimit "RT Reflection Roughness Limit" (Advanced, 0.50; 53j 0.65): the land fade runs from limit - 0.25 to the limit
 		//   (never past the saved Rough Fade Start / End). ReflectionsMaxDistance "RT Reflection Max Distance" (land, 4000 u) and
-		//   ReflectionsWaterMaxDistance "Water: RT Max Distance" (8000 u): hits beyond count as no RT answer (range end).
+		//   ReflectionsWaterMaxDistance "Water: RT Max Distance" (16384 u = 53j: water unchanged by default): hits beyond count as no RT answer (range end).
 		bool ReflectionsTraceMissed = true;
-		bool ReflectionsWaterTraceMissed = true;
 		bool ReflectionsRoughLeavesSolid25 = true;
 		bool ReflectionsLampsSmoothOnly = true;
 		float ReflectionsRoughLimit = 0.5f;
 		float ReflectionsMaxDistance = 4000.0f;
-		float ReflectionsWaterMaxDistance = 8000.0f;
+		float ReflectionsWaterMaxDistance = 16384.0f;  // 53j (water composition unchanged in 53k)
 	};
 	/// (53f) What the engine's water SSR draw binds for layer (1) of the water reflection chain (AcquireWaterReflections).
 	struct WaterReflectionRT

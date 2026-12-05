@@ -2216,7 +2216,6 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsAttrCap = read("ReflectionsAttrCap", defaults.ReflectionsAttrCap);
 		settings.CharRefreshInPlace = read("CharRefreshInPlace", defaults.CharRefreshInPlace);
 		settings.ReflectionsTraceMissed = read("ReflectionsTraceMissed", defaults.ReflectionsTraceMissed);
-		settings.ReflectionsWaterTraceMissed = read("ReflectionsWaterTraceMissed", defaults.ReflectionsWaterTraceMissed);
 		settings.ReflectionsRoughLeavesSolid25 = read("ReflectionsRoughLeavesSolid25", defaults.ReflectionsRoughLeavesSolid25);
 		settings.ReflectionsLampsSmoothOnly = read("ReflectionsLampsSmoothOnly", defaults.ReflectionsLampsSmoothOnly);
 		settings.ReflectionsRoughLimit = std::clamp(read("ReflectionsRoughLimit", defaults.ReflectionsRoughLimit), 0.2f, 1.0f);
@@ -2433,7 +2432,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsAttrCap"] = settings.ReflectionsAttrCap;
 	o_json["CharRefreshInPlace"] = settings.CharRefreshInPlace;
 	o_json["ReflectionsTraceMissed"] = settings.ReflectionsTraceMissed;
-	o_json["ReflectionsWaterTraceMissed"] = settings.ReflectionsWaterTraceMissed;
 	o_json["ReflectionsRoughLeavesSolid25"] = settings.ReflectionsRoughLeavesSolid25;
 	o_json["ReflectionsLampsSmoothOnly"] = settings.ReflectionsLampsSmoothOnly;
 	o_json["ReflectionsRoughLimit"] = settings.ReflectionsRoughLimit;
@@ -9326,7 +9324,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	              (globals::features::inverseSquareLighting.loaded ? 0x4000u : 0u) |  // (53h) Lighting.hlsl has ISL
 	              (nearLamps ? 0x8000u : 0u) |  // (53k) Nearest 16 Only: the lamp grid at t17, LampParams.x the floor
 	              (settings.ReflectionsSkipScreenHits ? 0x10000u : 0u) |  // (53k) Skip Hits Seen on Screen
-	              (settings.ReflectionsSkipScreenHits && settings.ReflectionsWaterStrict ? 0x20000u : 0u) |  // ... water records too (strict test)
+	              // (53k) water records are never skipped (water stays as 53j; kFlagSkipWater unused)
 	              (a_waterOnly ? 0x40000u : 0u);  // (53k) One Frame Late: this frame's water records only
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
@@ -11648,8 +11646,8 @@ void RayTracing::DrawReflectionsPage()
 			}
 			ImGui::SliderFloat("Water: RT Max Distance", &settings.ReflectionsWaterMaxDistance, 1000.0f, 16384.0f, "%.0f units");
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Water mirror rays: the same limit for the water (default 8000 units, about 114 m; water shows distant banks and cliffs).");
-				ImGui::Text("  Beyond it the water's later steps answer (the screen, the cubemap with its distant-content fix). 16384 = as 53j.");
+				ImGui::Text("Water mirror rays: the same kind of limit for the water (default 16384 units = as 53j: water reflections are unchanged in 53k).");
+				ImGui::Text("  Lower it only to compare costs; beyond it the water's later steps answer (the screen, the cubemap with its distant-content fix).");
 			}
 			ImGui::Checkbox("Keep Materials When Characters Refresh", &settings.ReflectionsKeepMaterials);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11660,9 +11658,9 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Checkbox("Shade Only Used Hits", &settings.ReflectionsSkipScreenHits);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default, 53k): the shading pass leaves out reflection hits that are plainly visible on screen (well inside the");
-				ImGui::Text("  screen, the screen shows that very spot, no edge nearby): land and water take those from the screen and never used");
+				ImGui::Text("  screen, the screen shows that very spot, no edge nearby): the land takes those from the screen and never used");
 				ImGui::Text("  the shaded colour. Misses were never shaded. For the brightness measurement one pixel in four is still shaded.");
-				ImGui::Text("  Water hits only with Water: Strict On-screen Test. Off: as 53j.");
+				ImGui::Text("  Land hits only (water reflections stay as in 53j). Off: as 53j.");
 			}
 			ImGui::Checkbox("Reflections One Frame Late", &settings.ReflectionsOneFrameLate);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
