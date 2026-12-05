@@ -14,10 +14,13 @@
 // Include the real RenderDoc API and Windows headers only in the implementation
 #include <Renderdoc/renderdoc_app.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <d3d11.h>
 #include <dxgi.h>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <shellapi.h>
 #include <thread>
 #include <vector>
@@ -32,6 +35,74 @@ namespace
 		return a_entry.is_regular_file(ec) && _wcsicmp(a_entry.path().extension().c_str(), L".rdc") == 0;
 	}
 
+	// (53m) "module.dll+0x1234" for a code address (the caller of a hooked D3D call), or the raw address.
+	std::string DescribeAddress(const void* a_address)
+	{
+		if (!a_address)
+			return "unknown";
+		HMODULE module = nullptr;
+		if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+				static_cast<LPCWSTR>(a_address), &module) &&
+			module) {
+			wchar_t buf[MAX_PATH]{};
+			if (GetModuleFileNameW(module, buf, static_cast<DWORD>(std::size(buf))) != 0)
+				return std::format("{}+0x{:X}", Util::WStringToString(std::filesystem::path(buf).filename().wstring()),
+					reinterpret_cast<uintptr_t>(a_address) - reinterpret_cast<uintptr_t>(module));
+		}
+		return std::format("0x{:X}", reinterpret_cast<uintptr_t>(a_address));
+	}
+
+	// (53m) Names of the HRESULTs a D3D11 call / Present can return under RenderDoc.
+	std::string HrName(HRESULT a_hr)
+	{
+		const char* name = nullptr;
+		switch (a_hr) {
+		case S_OK:
+			name = "S_OK";
+			break;
+		case DXGI_ERROR_DEVICE_REMOVED:
+			name = "DXGI_ERROR_DEVICE_REMOVED";
+			break;
+		case DXGI_ERROR_DEVICE_HUNG:
+			name = "DXGI_ERROR_DEVICE_HUNG";
+			break;
+		case DXGI_ERROR_DEVICE_RESET:
+			name = "DXGI_ERROR_DEVICE_RESET";
+			break;
+		case DXGI_ERROR_DRIVER_INTERNAL_ERROR:
+			name = "DXGI_ERROR_DRIVER_INTERNAL_ERROR";
+			break;
+		case DXGI_ERROR_INVALID_CALL:
+			name = "DXGI_ERROR_INVALID_CALL";
+			break;
+		case E_INVALIDARG:
+			name = "E_INVALIDARG";
+			break;
+		case E_OUTOFMEMORY:
+			name = "E_OUTOFMEMORY";
+			break;
+		case E_FAIL:
+			name = "E_FAIL";
+			break;
+		default:
+			break;
+		}
+		return name ? std::format("{} (0x{:08X})", name, static_cast<uint32_t>(a_hr)) : std::format("0x{:08X}", static_cast<uint32_t>(a_hr));
+	}
+
+	std::string WindowDescription(HWND a_window)
+	{
+		if (!a_window)
+			return "no window";
+		wchar_t cls[128]{};
+		wchar_t title[128]{};
+		GetClassNameW(a_window, cls, static_cast<int>(std::size(cls)));
+		GetWindowTextW(a_window, title, static_cast<int>(std::size(title)));
+		DWORD pid = 0;
+		const DWORD tid = GetWindowThreadProcessId(a_window, &pid);
+		return std::format("HWND 0x{:X}, class \"{}\", title \"{}\", owner thread {}{}", reinterpret_cast<uintptr_t>(a_window),
+			Util::WStringToString(cls), Util::WStringToString(title), tid, IsWindowVisible(a_window) ? ", visible" : ", hidden");
+	}
 }
 
 // Global feature instance implementation
@@ -67,10 +138,31 @@ void RenderDoc::EarlyLoad()
 		logger::info("[RenderDoc] {}", loadStatus);
 		return;
 	}
+	// (53m) Crash-safety marker (see the header).
+	const std::filesystem::path markerPath = GetStartupMarkerPath();
+	std::error_code markerEc;
+	const bool markerFound = !markerPath.empty() && std::filesystem::exists(markerPath, markerEc);
+
 	// Only load RenderDoc if the user has enabled capture
 	if (!enableRenderDocCapture) {
 		s_loaded = 0;
 		logger::debug("[RenderDoc] RenderDoc capture disabled, skipping initialization");
+		// (53m) RenderDoc turned off since the crashed start: the marker has done its job; ticking it again later is a fresh attempt.
+		if (markerFound)
+			RemoveStartupMarker("RenderDoc capture is off at this start");
+		return;
+	}
+
+	// (53m) The last start with RenderDoc did not reach kStartupMarkerFrames frames: skip RenderDoc this session so the game starts normally
+	// (DLSS / frame generation / ray tracing as usual). The setting is not changed; Retry in the menu deletes the marker.
+	if (markerFound) {
+		s_loaded = 0;
+		skippedAfterCrash = true;
+		loadStatus = "not loaded: the last start with RenderDoc crashed (or was closed before the main menu)";
+		logger::warn("[RenderDoc] NOT LOADED this session: the startup marker {} is still there, so the last start with RenderDoc crashed or "
+					 "was closed before {} frames in the main menu / in game. The game starts normally; \"Enable RenderDoc Capture\" stays on. "
+					 "F11 > Debug > RenderDoc > Retry deletes the marker (RenderDoc then loads at the next start).",
+			markerPath.string(), kStartupMarkerFrames);
 		return;
 	}
 
@@ -83,6 +175,32 @@ void RenderDoc::EarlyLoad()
 		return;
 	}
 
+	// (53m) The marker goes down before renderdoc.dll is loaded (a crash from here on leaves it behind).
+	if (!markerPath.empty()) {
+		std::error_code dirEc;
+		std::filesystem::create_directories(markerPath.parent_path(), dirEc);
+		std::ofstream marker(markerPath, std::ios::trunc);
+		if (marker) {
+			std::time_t now = std::time(nullptr);
+			std::tm local{};
+			localtime_s(&local, &now);
+			char stamp[32]{};
+			std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &local);
+			marker << "Community Shaders: RenderDoc startup marker, written " << stamp << ".\n"
+				   << "Deleted after " << kStartupMarkerFrames << " frames in the main menu or in game. If it is still here at the next start,\n"
+				   << "RenderDoc is not loaded for that start (F11 > Debug > RenderDoc > Retry deletes it).\n";
+			marker.close();
+		}
+		if (marker.fail()) {
+			logger::warn("[RenderDoc] Could not write the startup marker {} (crash safety off for this start)", markerPath.string());
+		} else {
+			s_markerPending = true;
+			s_markerFrames = 0;
+			logger::info("[RenderDoc] Startup marker written: {} (deleted after {} frames in the main menu or in game)", markerPath.string(),
+				kStartupMarkerFrames);
+		}
+	}
+
 	std::wstring widePath = renderdocPath.wstring();
 	logger::info("[RenderDoc] Loading renderdoc.dll from {} (before Community Shaders' device hooks)", renderdocPath.string());
 	HMODULE moduleHandle = LoadLibraryW(widePath.c_str());
@@ -92,6 +210,10 @@ void RenderDoc::EarlyLoad()
 	if (!renderDocModule) {
 		loadStatus = std::format("LoadLibrary failed (error {}) for {}", GetLastError(), renderdocPath.string());
 		logger::error("[RenderDoc] Not loaded: {}", loadStatus);
+		if (!s_loaded && s_markerPending) {  // (53m) no RenderDoc in the process: nothing for the marker to guard
+			s_markerPending = false;
+			RemoveStartupMarker("renderdoc.dll did not load");
+		}
 		return;
 	}
 
@@ -173,9 +295,9 @@ void RenderDoc::EarlyLoad()
 	loggedCaptureCount = lastCaptureCount;
 
 	loadStatus = "loaded (renderdoc.dll before the device hooks)";
-	logger::info("[RenderDoc] Successfully initialized: {}. RenderDoc mode: native D3D11 swap chain, no DLSS / DLSS-G / RR, FSR -> TAA. "
+	logger::info("[RenderDoc] Successfully initialized: {}. RenderDoc mode: native D3D11 swap chain, no DLSS / DLSS-G / RR, FSR -> TAA, ray tracing {}. "
 				 "RenderDoc's own log: %TEMP%\\RenderDoc",
-		loadStatus);
+		loadStatus, keepRayTracing ? "allowed (Keep Ray Tracing on)" : "not started (Keep Ray Tracing off)");
 }
 
 void RenderDoc::ApplyCaptureKey()
@@ -224,6 +346,107 @@ void RenderDoc::LogNewCaptures()
 	}
 }
 
+std::filesystem::path RenderDoc::GetStartupMarkerPath() const
+{
+	// (53m) Documents\My Games\Skyrim Special Edition\SKSE\CommunityShaders (the CS log folder, next to Perf and Captures): outside the
+	// mod manager's virtual Data folder, and never inside the user's settings JSON.
+	if (auto dir = logger::log_directory())
+		return *dir / "CommunityShaders" / "RenderDocStartup.marker";
+	return Util::PathHelpers::GetCommunityShaderPath() / "RenderDocStartup.marker";
+}
+
+void RenderDoc::RemoveStartupMarker(const char* a_why)
+{
+	const auto path = GetStartupMarkerPath();
+	std::error_code ec;
+	const bool removed = !path.empty() && std::filesystem::remove(path, ec);
+	if (ec)
+		logger::warn("[RenderDoc] Could not delete the startup marker {}: {}", path.string(), ec.message());
+	else if (removed)
+		logger::info("[RenderDoc] Startup marker deleted ({}): {}", a_why, path.string());
+}
+
+bool RenderDoc::RayTracingAllowed()
+{
+	return !IsLoaded() || GetSingleton()->keepRayTracing;
+}
+
+void RenderDoc::OnGamePresent(HRESULT a_hr)
+{
+	if (FAILED(a_hr)) {
+		NoteDeviceFailure("Present (the game's swap chain)", a_hr, globals::d3d::device, nullptr);
+		return;
+	}
+	if (!s_markerPending)
+		return;
+	// Frames in the main menu, or in game (not behind the loading screen, the player loaded).
+	bool counts = false;
+	if (auto* ui = globals::game::ui) {
+		if (ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) {
+			counts = true;
+		} else if (!ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			counts = player && player->Is3DLoaded();
+		}
+	}
+	if (counts && ++s_markerFrames >= kStartupMarkerFrames) {
+		s_markerPending = false;
+		GetSingleton()->RemoveStartupMarker("the game ran 300 frames in the main menu or in game with RenderDoc loaded");
+	}
+}
+
+void RenderDoc::OnForeignPresent(IDXGISwapChain* a_swapChain, const void* a_caller)
+{
+	static std::atomic<uint32_t> s_count{ 0 };
+	if (s_count.fetch_add(1, std::memory_order_relaxed) != 0 || !a_swapChain)
+		return;
+	DXGI_SWAP_CHAIN_DESC desc{};
+	const bool haveDesc = SUCCEEDED(a_swapChain->GetDesc(&desc));
+	bool gameDevice = false;
+	bool isD3D11 = false;
+	ID3D11Device* device = nullptr;
+	if (SUCCEEDED(a_swapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device))) && device) {
+		isD3D11 = true;
+		gameDevice = device == globals::d3d::device;
+		device->Release();
+	}
+	HWND gameWindow = nullptr;
+	DXGI_SWAP_CHAIN_DESC gameDesc{};
+	if (globals::d3d::swapChain && SUCCEEDED(globals::d3d::swapChain->GetDesc(&gameDesc)))
+		gameWindow = gameDesc.OutputWindow;
+	logger::warn("[RenderDoc] Present on a swap chain that is not the game's (0x{:X}, the game's is 0x{:X}); our per-frame work skipped it. "
+				 "Caller {}, thread {}; window: {}{}; {}x{}; device: {}",
+		reinterpret_cast<uintptr_t>(a_swapChain), reinterpret_cast<uintptr_t>(globals::d3d::swapChain), DescribeAddress(a_caller),
+		GetCurrentThreadId(), haveDesc ? WindowDescription(desc.OutputWindow) : std::string("GetDesc failed"),
+		haveDesc && desc.OutputWindow == gameWindow ? " (the game's window)" : "", haveDesc ? desc.BufferDesc.Width : 0,
+		haveDesc ? desc.BufferDesc.Height : 0, isD3D11 ? (gameDevice ? "the game's" : "another D3D11 device") : "not a D3D11 device");
+}
+
+void RenderDoc::NoteDeviceFailure(const char* a_call, HRESULT a_hr, ID3D11Device* a_device, const void* a_caller)
+{
+	static std::atomic<uint32_t> s_failures{ 0 };
+	static std::atomic<bool> s_reasonLogged{ false };
+	static std::atomic<bool> s_removedLogged{ false };
+	constexpr uint32_t kLoggedFailures = 16;
+	const uint32_t n = s_failures.fetch_add(1, std::memory_order_relaxed) + 1;
+	ID3D11Device* device = a_device ? a_device : globals::d3d::device;
+	const bool gameDevice = device && device == globals::d3d::device;
+	if (n <= kLoggedFailures)
+		logger::warn("[RenderDoc] {} failed: {} (failure #{}, {} device, caller {}){}", a_call, HrName(a_hr), n,
+			gameDevice ? "the game's" : "another", a_caller ? DescribeAddress(a_caller) : std::string("-"),
+			n == kLoggedFailures ? "; later failures are not logged" : "");
+	if (!device || s_removedLogged.load(std::memory_order_relaxed))
+		return;
+	const HRESULT reason = device->GetDeviceRemovedReason();
+	const bool first = !s_reasonLogged.exchange(true);
+	if (first)
+		logger::warn("[RenderDoc] First failed Present / Create: GetDeviceRemovedReason() = {}{}", HrName(reason),
+			reason == S_OK ? " (the device itself is fine at this point; the call was refused)" : "");
+	if (FAILED(reason) && !s_removedLogged.exchange(true) && !first)  // (on the first failure the line above already has it)
+		logger::error("[RenderDoc] The graphics device was removed: GetDeviceRemovedReason() = {}, noticed at {} (failure #{})", HrName(reason),
+			a_call, n);
+}
+
 void RenderDoc::DrawSettings()
 {
 	// Track section visibility for intelligent cache refreshing
@@ -247,14 +470,45 @@ void RenderDoc::DrawSettings()
 		// (53k) RenderDoc mode
 		ImGui::Text("Needs a restart (RenderDoc is loaded at startup, before the game's graphics device is made).");
 		ImGui::Text("While it is loaded: no DLSS, DLSS-G frame generation or Ray Reconstruction, no FSR (TAA instead), no Streamline;");
-		ImGui::Text("  the game presents through its own D3D11 swap chain, so a capture holds the whole D3D11 frame. Ray tracing keeps running");
-		ImGui::Text("  (its D3D12 work is not in the capture; its results appear as inputs of the D3D11 passes).");
+		ImGui::Text("  the game presents through its own D3D11 swap chain, so a capture holds the whole D3D11 frame. Ray tracing does not start");
+		ImGui::Text("  unless \"RenderDoc: Keep Ray Tracing\" is ticked (its D3D12 work is never in a capture).");
 		ImGui::Text("Captures: the capture key below or the Create Capture button; files in Documents\\My Games\\Skyrim Special Edition\\SKSE\\");
 		ImGui::Text("  CommunityShaders\\Captures. If the game crashes: CommunityShaders.log and the logs in %%TEMP%%\\RenderDoc.");
+		ImGui::Text("If a start with RenderDoc crashes, the next start skips RenderDoc by itself (the game starts normally); Retry below tries again.");
+	}
+	// (53m) Ray tracing in RenderDoc mode.
+	ImGui::Checkbox("RenderDoc: Keep Ray Tracing", &keepRayTracing);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Off (default): while RenderDoc is loaded, ray tracing does not start (no D3D12 device in the session), so a RenderDoc");
+		ImGui::Text("  start is as simple as it can be. The game's shadow maps and screen-space effects are used instead.");
+		ImGui::Text("On: ray tracing starts as usual; its D3D12 work is not in a capture (its results appear as inputs of the D3D11 passes).");
+		ImGui::Text("Only matters while RenderDoc is loaded. Ticked during a session: press Try Again on the Ray Tracing page (or restart).");
+	}
+	// (53m) Crash safety: the last start with RenderDoc did not get through.
+	if (skippedAfterCrash) {
+		const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+		if (!retryArmed) {
+			ImGui::TextColored(palette.Warning, "RenderDoc was not loaded because the last start with it crashed; press Retry to try again.");
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Retry")) {
+				RemoveStartupMarker("Retry pressed in the menu");
+				retryArmed = true;
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Deletes the crash marker. RenderDoc then loads at the next start (restart the game).");
+				ImGui::Text("If that start crashes again, the start after it skips RenderDoc again.");
+			}
+		} else {
+			ImGui::TextColored(palette.RestartNeeded, "Retry armed: RenderDoc loads at the next start (restart the game).");
+		}
 	}
 	// (53k) Status and capture key.
 	if (IsLoaded() || !loadStatus.empty())
 		ImGui::TextWrapped("Status: %s", loadStatus.empty() ? (IsLoaded() ? "renderdoc.dll is loaded" : "not loaded") : loadStatus.c_str());
+	if (IsLoaded())  // (53m)
+		ImGui::TextWrapped("Ray Tracing this session: %s", keepRayTracing ?
+		                                                       "allowed (Keep Ray Tracing is on; its D3D12 work is not in captures)" :
+		                                                       "not started (Keep Ray Tracing is off; the game's shadow maps are used)");
 	{
 		// (53l) Any key, numpad included (as the F7 / F12 key rows); Esc keeps the old one.
 		ImGui::PushID("RenderDocCaptureKey");
@@ -288,7 +542,8 @@ void RenderDoc::DrawSettings()
 	const auto& themeSettings = Menu::GetSingleton()->GetTheme();
 
 	if (renderDocCaptureEnabled && !renderDocActive) {
-		ImGui::TextColored(themeSettings.StatusPalette.RestartNeeded, "Requires restart to enable RenderDoc capture.");
+		if (!skippedAfterCrash)  // (53m) the crash notice above says why instead
+			ImGui::TextColored(themeSettings.StatusPalette.RestartNeeded, "Requires restart to enable RenderDoc capture.");
 		return;
 	}
 
@@ -684,12 +939,15 @@ void RenderDoc::SaveSettings(json& o_json)
 	o_json["Enable RenderDoc Capture"] = enableRenderDocCapture;
 	// (53l) A virtual-key code under a new name; the 53k index key ("Capture Key") is dropped, so its migration below runs once.
 	o_json["Capture Key VK"] = captureKey;
+	o_json["Keep Ray Tracing"] = keepRayTracing;  // (53m)
 	if (o_json.is_object())
 		o_json.erase("Capture Key");
 }
 
 void RenderDoc::LoadSettings(json& o_json)
 {
+	if (o_json.contains("Keep Ray Tracing") && o_json["Keep Ray Tracing"].is_boolean())  // (53m)
+		keepRayTracing = o_json["Keep Ray Tracing"];
 	if (o_json.contains("Enable RenderDoc Capture") && o_json["Enable RenderDoc Capture"].is_boolean()) {
 		enableRenderDocCapture = o_json["Enable RenderDoc Capture"];
 	}
@@ -708,6 +966,7 @@ void RenderDoc::RestoreDefaultSettings()
 {
 	enableRenderDocCapture = false;
 	captureKey = kDefaultCaptureKey;
+	keepRayTracing = false;  // (53m)
 }
 
 void RenderDoc::ClearShaderCache()

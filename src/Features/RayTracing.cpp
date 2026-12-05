@@ -13,6 +13,7 @@
 #include "Features/Skylighting.h"    // (48g) and its probes
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
+#include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
@@ -2909,6 +2910,17 @@ bool RayTracing::EnsureBackend()
 {
 	if (backend.IsReady())
 		return true;
+	// (53m) RenderDoc mode: no D3D12 device unless "RenderDoc: Keep Ray Tracing" is ticked (F11 > Debug > RenderDoc). The same path as a
+	// start-up that could not create its device: the game's shadows, Try Again on the page (after ticking it) starts it.
+	if (!RenderDoc::RayTracingAllowed()) {
+		if (status != Status::Unavailable) {
+			status = Status::Unavailable;
+			statusReason = "RenderDoc is loaded and \"RenderDoc: Keep Ray Tracing\" (F11 > Debug > RenderDoc) is off, so ray tracing does not start this session";
+			lastFailureReason = statusReason;
+			logger::info("[RayTracing] Not started: RenderDoc is loaded and \"RenderDoc: Keep Ray Tracing\" is off (no D3D12 device)");
+		}
+		return false;
+	}
 	if (backendTried) {
 		// Never sit at "Starting": a start-up that already failed shows its reason (and Try Again).
 		if (status != Status::Unavailable && status != Status::Failed) {

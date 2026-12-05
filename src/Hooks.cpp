@@ -430,6 +430,25 @@ struct IDXGISwapChain_Present
 {
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
+		// (53m) Present identity guard: the hook sits in a vtable that other swap chains can share (every RenderDoc-wrapped swap chain; every
+		// native DXGI swap chain on the native path). Only the game's own swap chain -- globals::d3d::swapChain, read from the renderer's
+		// window, i.e. exactly the pointer the game presents through (the D3D12 proxy, or its Streamline upgrade, on the proxy path) -- runs
+		// our per-frame work; any other one goes straight to the real Present (RenderDoc mode: its first call is logged).
+		if (This != globals::d3d::swapChain) [[unlikely]] {
+			if (!RenderDoc::IsLoaded())
+				return func(This, SyncInterval, Flags);
+			RenderDoc::OnForeignPresent(This, _ReturnAddress());
+			const HRESULT foreignHr = func(This, SyncInterval, Flags);
+			if (FAILED(foreignHr)) {
+				ID3D11Device* foreignDevice = nullptr;
+				if (FAILED(This->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&foreignDevice))))
+					foreignDevice = nullptr;
+				RenderDoc::NoteDeviceFailure("Present (a swap chain that is not the game's)", foreignHr, foreignDevice, _ReturnAddress());
+				if (foreignDevice)
+					foreignDevice->Release();
+			}
+			return foreignHr;
+		}
 		auto state = globals::state;
 		auto menu = globals::menu;
 		state->Reset();
@@ -479,6 +498,9 @@ struct IDXGISwapChain_Present
 		Util::GpuFrameTimer::GetSingleton()->MarkPresentEnd();
 		gpuTimeline->BeginFrame();
 		denoiserTimers->BeginFrame();
+		// (53m) RenderDoc mode: startup-marker frame count, first failed Present logged with the device-removed reason.
+		if (RenderDoc::IsLoaded())
+			RenderDoc::OnGamePresent(retval);
 
 		TracyD3D11Collect(state->tracyCtx);
 
@@ -583,6 +605,12 @@ struct ID3D11Device_CreateSamplerState
 		D3D11_SAMPLER_DESC descCopy = *pSamplerDesc;  // make a copy, pSamplerDesc is supposed to be immutable
 		descCopy.MaxAnisotropy = std::min(descCopy.MaxAnisotropy, 8u);
 		const HRESULT hr = func(This, &descCopy, ppSamplerState);
+		// (53m) RenderDoc mode: null-on-failure, as the Create guards below (the native runtime nulls it already).
+		if (FAILED(hr) && RenderDoc::IsLoaded()) [[unlikely]] {
+			if (ppSamplerState)
+				*ppSamplerState = nullptr;
+			RenderDoc::NoteDeviceFailure("CreateSamplerState", hr, This, _ReturnAddress());
+		}
 		// (batch 39, item 4) Samplers that asked for more than 8x also get an unclamped twin,
 		// swapped in at PSSetSamplers while "Anisotropic filtering up to 16x" is on.
 		if (SUCCEEDED(hr) && pSamplerDesc && ppSamplerState && *ppSamplerState)
@@ -596,19 +624,50 @@ struct ID3D11Device_CreateSamplerState
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
-/// (53k, upstream 15dc9d0de) Nulls the output buffer on failure like the native runtime; RenderDoc leaves it untouched and the game uses it
-/// unchecked (e.g. zero-triangle skin partitions). Installed only while renderdoc.dll is in the process.
-struct ID3D11Device_CreateBuffer
+/// (53k, upstream 15dc9d0de) Nulls the output object on failure like the native runtime; RenderDoc leaves it untouched and the game (or a
+/// plugin) uses it unchecked (e.g. zero-triangle skin partitions). (53k) CreateBuffer; (53m) also CreateTexture1D / 2D / 3D and the four view
+/// kinds (CreateSamplerState: in its own hook below), and each failure goes to RenderDoc::NoteDeviceFailure (first few logged with the
+/// caller, the device-removed reason once). Installed only while renderdoc.dll is in the process, after EngineTiming's Create hooks, so
+/// these are the outermost ones and _ReturnAddress() is the real caller.
+template <std::size_t Index, class A, class B, class Out>
+struct ID3D11Device_NullOnFailure
 {
-	static HRESULT STDMETHODCALLTYPE thunk(ID3D11Device* This, const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer)
+	static HRESULT STDMETHODCALLTYPE thunk(ID3D11Device* This, A a, B b, Out** ppOut)
 	{
-		const HRESULT hr = func(This, pDesc, pInitialData, ppBuffer);
-		if (FAILED(hr) && ppBuffer)
-			*ppBuffer = nullptr;
+		const HRESULT hr = func(This, a, b, ppOut);
+		if (FAILED(hr)) [[unlikely]] {
+			if (ppOut)
+				*ppOut = nullptr;
+			RenderDoc::NoteDeviceFailure(Name(), hr, This, _ReturnAddress());
+		}
 		return hr;
+	}
+	static constexpr const char* Name()
+	{
+		constexpr const char* kNames[] = { "CreateBuffer", "CreateTexture1D", "CreateTexture2D", "CreateTexture3D", "CreateShaderResourceView",
+			"CreateUnorderedAccessView", "CreateRenderTargetView", "CreateDepthStencilView" };
+		static_assert(Index >= 3 && Index <= 10);
+		return kNames[Index - 3];
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
+
+namespace
+{
+	/// (53m) RenderDoc mode: the null-on-failure guards above on ID3D11Device vtable slots 3-10 (Create{Buffer, Texture1D/2D/3D,
+	/// ShaderResourceView, UnorderedAccessView, RenderTargetView, DepthStencilView}).
+	void InstallRenderDocCreateGuards(ID3D11Device* a_device)
+	{
+		stl::detour_vfunc<3, ID3D11Device_NullOnFailure<3, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer>>(a_device);
+		stl::detour_vfunc<4, ID3D11Device_NullOnFailure<4, const D3D11_TEXTURE1D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture1D>>(a_device);
+		stl::detour_vfunc<5, ID3D11Device_NullOnFailure<5, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D>>(a_device);
+		stl::detour_vfunc<6, ID3D11Device_NullOnFailure<6, const D3D11_TEXTURE3D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture3D>>(a_device);
+		stl::detour_vfunc<7, ID3D11Device_NullOnFailure<7, ID3D11Resource*, const D3D11_SHADER_RESOURCE_VIEW_DESC*, ID3D11ShaderResourceView>>(a_device);
+		stl::detour_vfunc<8, ID3D11Device_NullOnFailure<8, ID3D11Resource*, const D3D11_UNORDERED_ACCESS_VIEW_DESC*, ID3D11UnorderedAccessView>>(a_device);
+		stl::detour_vfunc<9, ID3D11Device_NullOnFailure<9, ID3D11Resource*, const D3D11_RENDER_TARGET_VIEW_DESC*, ID3D11RenderTargetView>>(a_device);
+		stl::detour_vfunc<10, ID3D11Device_NullOnFailure<10, ID3D11Resource*, const D3D11_DEPTH_STENCIL_VIEW_DESC*, ID3D11DepthStencilView>>(a_device);
+	}
+}
 
 struct BSShaderRenderTargets_Create
 {
@@ -745,13 +804,15 @@ namespace Hooks
 			}
 
 			stl::detour_vfunc<23, ID3D11Device_CreateSamplerState>(globals::d3d::device);
-			// (53k) RenderDoc mode: CreateBuffer's out-pointer nulled on failure (upstream's crash fix).
-			if (RenderDoc::IsLoaded()) {
-				stl::detour_vfunc<3, ID3D11Device_CreateBuffer>(globals::d3d::device);
-				logger::info("[RenderDoc] CreateBuffer failure guard installed");
-			}
 			// (44f) Device Create* timing for the frame trace (measurement only).
 			Util::EngineTiming::InstallDeviceHooks(globals::d3d::device);
+			// (53k) RenderDoc mode: CreateBuffer's out-pointer nulled on failure (upstream's crash fix). (53m) Also the textures and views,
+			// installed after EngineTiming's hooks (outermost: they see the real caller).
+			if (RenderDoc::IsLoaded()) {
+				InstallRenderDocCreateGuards(globals::d3d::device);
+				logger::info("[RenderDoc] Create failure guards installed (CreateBuffer, CreateTexture1D/2D/3D, the four view kinds; "
+							 "CreateSamplerState in its own hook); the Present identity guard skips swap chains that are not the game's");
+			}
 
 			globals::InstallD3DHooks(globals::d3d::context);
 			Util::FrameTrace::InstallContextHooks(globals::d3d::context);

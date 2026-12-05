@@ -14,6 +14,7 @@ using json = nlohmann::json;
 
 // Forward declarations
 struct ID3D11Device;
+struct IDXGISwapChain;
 struct RENDERDOC_API_1_6_0;
 
 // Structure to hold capture file information for UI display
@@ -142,6 +143,33 @@ public:
 	uint32_t loggedCaptureCount = 0;
 	void LogNewCaptures();
 	static inline int s_loaded = -1;  // (53k) IsLoaded() cache: -1 not decided yet
+
+	// (53m) "RenderDoc: Keep Ray Tracing" (default off): while RenderDoc is loaded and this is off, RayTracing::EnsureBackend refuses to
+	// start (no D3D12 device in the session). Only gates the start; a backend that is already running keeps running.
+	bool keepRayTracing = false;
+	/// (53m) RayTracing::EnsureBackend's gate: false only while RenderDoc is loaded and Keep Ray Tracing is off.
+	static bool RayTracingAllowed();
+
+	// (53m) Crash safety. EarlyLoad writes a marker file before it loads renderdoc.dll; the game's own Present deletes it after
+	// kStartupMarkerFrames frames in the main menu or in game. A marker still there at the next start means that start crashed (or was
+	// closed early): RenderDoc is not loaded that session (the setting itself is left as it is) and the menu shows a notice and Retry.
+	static constexpr uint32_t kStartupMarkerFrames = 300;
+	std::filesystem::path GetStartupMarkerPath() const;
+	bool skippedAfterCrash = false;              // this session: the marker was there, RenderDoc was not loaded
+	bool retryArmed = false;                     // Retry pressed: marker deleted, RenderDoc loads at the next start
+	static inline bool s_markerPending = false;  // set by EarlyLoad (before the device exists), then render thread only
+	static inline uint32_t s_markerFrames = 0;
+	void RemoveStartupMarker(const char* a_why);
+
+	/// (53m) RenderDoc mode only (callers check IsLoaded()): the game's own Present returned. Counts the startup-marker frames and logs the
+	/// first failure (with the device-removed reason).
+	static void OnGamePresent(HRESULT a_hr);
+	/// (53m) RenderDoc mode only: a Present on a swap chain that is not the game's (all RenderDoc-wrapped swap chains share one vtable, so our
+	/// Present hook sees them). The first one is logged with its window and the calling module; it never runs our per-frame work.
+	static void OnForeignPresent(IDXGISwapChain* a_swapChain, const void* a_caller);
+	/// (53m) RenderDoc mode only: a D3D11 Create* call (or a Present) failed. The first few are logged with the caller module; the device-removed
+	/// reason is logged on the first failure and again the first time it turns into a real removal.
+	static void NoteDeviceFailure(const char* a_call, HRESULT a_hr, ID3D11Device* a_device, const void* a_caller);
 
 	// Track the last capture count we've processed for automatic comments
 	uint32_t lastCaptureCount = 0;

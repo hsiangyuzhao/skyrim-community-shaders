@@ -643,7 +643,10 @@ void Streamline::LoadInterposer()
 	// Gated on the persisted *setting*, not on IsAvailable(): Upscaling loads before
 	// RenderDoc in the feature list, so at this point the RenderDoc API is never up yet,
 	// while the setting was read by State::Load before any feature's Load() ran.
-	if (RenderDoc::GetSingleton()->IsCaptureEnabled()) {
+	// (53m) Gated on IsLoaded() instead: RenderDoc::EarlyLoad has decided it before any feature Load() and before device creation (this
+	// runs from the device hook). The same as the setting in a RenderDoc session, plus UI injection; but a start where RenderDoc was
+	// skipped after a crash (setting still on, renderdoc.dll not loaded) gets Streamline / DLSS / DLSS-G as usual.
+	if (RenderDoc::IsLoaded()) {
 		logger::info("[Streamline] RenderDoc capture is active, skipping interposer load for this session");
 		triedInitialization = true;
 		initialized = false;
