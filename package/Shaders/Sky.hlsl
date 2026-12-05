@@ -472,7 +472,7 @@ namespace MoonSky
 // g <= L (1 + (K - 1) / a). Opaque layers: g <= K L; thin ones keep more (clear-weather sunset clouds unchanged). Clouds only.
 namespace CloudGlow
 {
-	static const uint Flag = (1 << 3);
+	static const uint Flag = (1u << 3);
 	static const float K = 3.0;  // PhysicalSky::kCloudGlowLimit
 
 	bool On() { return SharedData::physSkyData.enabled && (SharedData::physSkyCloudData.Flags & Flag) != 0; }

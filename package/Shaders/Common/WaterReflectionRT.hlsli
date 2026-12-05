@@ -76,7 +76,7 @@ namespace WaterRT
 			[loop] for (uint r = 0u; r < 4u && (Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater); ++r)
 			{
 				// the trace's ring radii (2 / 4 / 8 / 16 x max(stride, 2) px) in whole cells: always 2 cells or more
-				const int cells = (max(stride, 2) << (r + 1u)) / stride;
+				const int cells = int((uint(max(stride, 2)) << (r + 1u)) / uint(stride));
 				{
 					const int d = cells * stride;
 					const int2 offsets[4] = { int2(d, 0), int2(-d, 0), int2(0, d), int2(0, -d) };
