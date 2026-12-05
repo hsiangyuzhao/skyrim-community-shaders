@@ -2777,9 +2777,11 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
             ssrCBData.RTResolve = (ssrCBData.RTResolve & ~16u) | (history ? 16u : 0u);  // kRTResolveHistory (pass B only)
             ssrtCB->Update(ssrCBData);
             context->CSSetConstantBuffers(1, 1, &buffer);
-            // Pass A.
+            // Pass A (reads last frame's result at t21 / t22 for the Firefly Clamp's reference).
             ID3D11UnorderedAccessView* passAUavs[2] = { rtSmoothA.uav.get(), rtSmoothAAux.uav.get() };
             context->CSSetUnorderedAccessViews(3, 2, passAUavs, nullptr);
+            ID3D11ShaderResourceView* passASrvs[2] = { rtSmoothHistory[read].srv.get(), rtSmoothHistoryAux[read].srv.get() };
+            context->CSSetShaderResources(21, 2, passASrvs);
             context->CSSetShader(rtSmoothACS.get(), nullptr, 0);
             context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
             // Pass B.

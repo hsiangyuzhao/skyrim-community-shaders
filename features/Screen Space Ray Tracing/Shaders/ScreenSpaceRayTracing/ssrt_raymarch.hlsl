@@ -859,12 +859,14 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
 //    and where the 3x3 holds fewer than 3 traced rays (one ray per 2x2: the class-3 lattice) also the 5x5 ring (stride-2 grid taps, 0.25
 //    on the axes, 0.15 else), so a 2x2-traced pixel sees 4-9 rays instead of 1-4;
 //  - a_firefly: each sample's luminance at most 4x the (b f weighted) mean of the other samples; a sample on its own at most 4x a_envLum
-//    (the cubemap there; a_envLum < 0: no limit);
-//  - a_smooth: the colour average weighted by b f / (1 + L / mean L) (bright rays count less; scale-free), the weight as 53g (sum b f / sum b);
+//    (the cubemap there; a_envLum < 0: no limit); a_historyLum (>= 0: this pixel's smoothed value last frame, RT Smoothing) raises both limits to
+//    4x it: a bright reflection that comes back every frame keeps its light, a lone speck does not;
+//  - the colour average weighted by b f (53h measured a luminance weighting at -8 .. -60 % on bright reflections: left out, the clamp does it);
+//    the weight as 53g (sum b f / sum b);
 //  - o_hitDistance: the b f weighted mean distance of the samples that hit (-1 none), o_hitShare their share of sum b f.
 // Purely spatial, this frame's rays only (hard constraint #3 untouched: nothing here multiplies ambient).
 float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, bool a_smooth, bool a_firefly,
-    float a_envLum, out float3 o_color, out uint o_use, out float o_hitDistance, out float o_hitShare)
+    float a_envLum, float a_historyLum, out float3 o_color, out uint o_use, out float o_hitDistance, out float o_hitShare)
 {
     o_color = 0.0;
     o_use = 0u;
@@ -892,8 +894,8 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
     uint ring1Traced = 0u;
     [loop] for (uint k = 0u; k < 25u; ++k)
     {
-        [branch] if (k == 9u && !(a_smooth && ring1Traced < 3u))
-            break;  // the 5x5 ring only for the class-3 lattice (RT Smoothing)
+        [branch] if (k == 9u && !(a_smooth && ring1Traced >= 1u && ring1Traced < 3u))
+            break;  // the 5x5 ring only for the class-3 lattice (RT Smoothing; at least one ray in the 3x3, else nothing traces here)
         const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
         const bool traced = (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u;
         if (k < 9u && traced)
@@ -949,11 +951,11 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
             [branch] if (carrying >= 2u)
             {
                 const float others = sumBF - sampleBF[s3];
-                limit = others > 1e-6 ? kRTFireflyRatio * max(sumL - sampleBF[s3] * L, 0.0) / others : 3.0e38;
+                limit = others > 1e-6 ? kRTFireflyRatio * max(max(sumL - sampleBF[s3] * L, 0.0) / others, a_historyLum) : 3.0e38;
             }
             else if (a_envLum >= 0.0)
             {
-                limit = kRTFireflyRatio * max(a_envLum, 1e-4);
+                limit = kRTFireflyRatio * max(max(a_envLum, 1e-4), a_historyLum);
             }
             [flatten] if (L > limit)
                 sampleColor[s3] *= limit / L;
@@ -968,7 +970,7 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
         float sumU = 0.0, best = 0.0, sumHit = 0.0, sumHitD = 0.0;
         [loop] for (uint s4 = 0u; s4 < taken; ++s4)
         {
-            const float u = a_smooth ? sampleBF[s4] / (1.0 + Color::RGBToLuminance(sampleColor[s4]) / meanL) : sampleBF[s4];
+            const float u = sampleBF[s4];  // (53h) not luminance-weighted: measured -8 .. -60 % on bright reflections (rt53h-offline); the clamp does it
             sumC += u * sampleColor[s4];
             sumU += u;
             [flatten] if (sampleBF[s4] > best)
@@ -991,7 +993,7 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
 }
 
 // (53h) The ray march's RT colour of one pixel: 53g's SSRT_RTResolve exactly unless Firefly Clamp is on (then SSRT_RTGather's 3x3 with
-// the clamp; the pixel's own-ray path keeps 53g's rule: mirrors that traced use their own ray, clamped only from roughness 0.1).
+// the clamp; the pixel's own-ray path keeps 53g's rule: mirrors that traced use their own ray, never clamped; Band Resolve off: a rough pixel's own ray is alone: 4x the cubemap).
 float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float a_roughness, uint2 a_screenSize, uint a_eye, float a_envLum, out float3 o_color,
     out uint o_use, out float o_hitDistance, out float o_hitShare)
 {
@@ -1010,13 +1012,13 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
             result = SSRT_RTFill(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
             const float L = Color::RGBToLuminance(o_color);
             const float limit = kRTFireflyRatio * max(a_envLum, 1e-4);
-            [flatten] if (a_roughness >= 0.1 && L > limit)
+            [flatten] if (a_roughness >= 0.15 && L > limit)
                 o_color *= limit / L;
             o_hitShare = o_hitDistance > 0.0 ? 1.0 : 0.0;
         }
         else
         {
-            result = SSRT_RTGather(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, false, true, a_envLum, o_color, o_use, o_hitDistance, o_hitShare);
+            result = SSRT_RTGather(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, false, true, a_envLum, -1.0, o_color, o_use, o_hitDistance, o_hitShare);
         }
     }
     return result;

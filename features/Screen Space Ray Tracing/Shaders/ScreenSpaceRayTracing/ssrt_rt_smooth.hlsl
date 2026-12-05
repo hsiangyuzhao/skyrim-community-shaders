@@ -4,16 +4,18 @@
 //
 // Pass A (spatial, this frame's rays only): every band pixel takes SSRT_RTGather's resolve - up to 9 of this frame's traced rays from its
 // 3x3 (and, on the one-ray-per-2x2 lattice, the 5x5 ring: the stride-2 grid taps), each reused from this pixel's own surface point, with
-// the Firefly Clamp and the luminance-weighted average; mirrors that traced keep their own ray (as 53g). Output u3 RGBA16F (rgb the RT colour
-// as SSRT_RTFill gives it, a its weight), u4 R32_UINT (f16 mean hit distance | unorm16 the normalised hit distance REBLUR would get:
-// lerp(1, NormHitDist(mean), share of the rays that hit)).
+// the Firefly Clamp (each ray at most 4x the mean of the others, or 4x what this pixel showed last frame if that is brighter: a real bright
+// reflection that comes back every frame keeps its light, a lone speck does not); mirrors that traced keep their own ray (as 53g).
+// Output u3 RGBA16F (rgb the RT colour as SSRT_RTFill gives it, a its weight), u4 R32_UINT (f16 mean hit distance | unorm16 the normalised
+// hit distance REBLUR would get: lerp(1, NormHitDist(mean), share of the rays that hit)).
 // Pass B (temporal, after the spatial pass - the rule-3 pattern): this pixel's pass-A result, the previous frame's pass-B result reprojected
 // by the motion vector (nearest texel), accepted only where its view depth (5 % + 4 units) and world normal (dot > 0.9) match this frame's
-// surface, clamped to this frame's pass-A 3x3 neighbourhood (YCoCg mean +- 1.25 sigma), blended with 1 / N, N <= Nmax = 1 + 7 x
-// smoothstep(0.1, 0.25, roughness): rough surfaces about 8 frames, below roughness 0.1 this frame alone (mirrors never smear). The Firefly
-// Clamp also limits this pixel's pass-A luminance to 4x its neighbours' mean. No NRD output is read anywhere. Output u3 RGBA16F (as pass A),
-// u4 R32G32_UINT (x: as pass A's word; y: f16 view depth | 6 + 6 bit octahedral world normal << 16 | N << 28): the march's input (t19 /
-// t20) and the next frame's history (t21 / t22).
+// surface, clamped to this frame's pass-A neighbourhood (YCoCg mean +- 1.25 sigma over the 3x3 at stride 2: neighbours that share fewer
+// rays, so sigma is not underestimated), blended with 1 / N, N <= Nmax = 1 + 7 x smoothstep(0.1, 0.25, roughness): rough surfaces about 8
+// frames, below roughness 0.1 this frame alone (mirrors never smear). From roughness 0.1 the Firefly Clamp also limits this pixel's
+// pass-A luminance to 4x max(its 8 neighbours' mean, its history). No NRD output is read anywhere. Output u3 RGBA16F (as pass A), u4
+// R32G32_UINT (x: as pass A's word; y: f16 view depth | 6 + 6 bit octahedral world normal << 16 | N << 28): the march's input (t19 / t20)
+// and the next frame's history (t21 / t22).
 #if !defined(SSRT_RT_SMOOTH)
 #	define SSRT_RT_SMOOTH 1
 #endif
@@ -21,11 +23,11 @@
 
 #if SSRT_RT_FILL
 RWTexture2D<float4> RTSmoothOutColor : register(u3);
+Texture2D<float4> RTHistoryColor : register(t21);  // the previous frame's pass B (valid with kRTResolveHistory)
+Texture2D<uint2> RTHistoryAux : register(t22);
 #	if SSRT_RT_SMOOTH == 1
 RWTexture2D<uint> RTSmoothOutAux : register(u4);
 #	else
-Texture2D<float4> RTHistoryColor : register(t21);
-Texture2D<uint2> RTHistoryAux : register(t22);
 RWTexture2D<uint2> RTSmoothOutAux : register(u4);
 #	endif
 
@@ -62,51 +64,6 @@ uint RTSmoothPackAux(float a_distance, float a_normHit)
 	return f32tof16(a_distance) | (uint(round(saturate(a_normHit) * 65535.0)) << 16);
 }
 
-#	if SSRT_RT_SMOOTH == 1
-[numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
-	const uint2 screen_size = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
-	const uint2 p = DTid.xy;
-	[branch] if (any(p >= screen_size))
-		return;
-	const RTSmoothPixel s = RTSmoothSurface(p, screen_size);
-	float4 result = 0.0;
-	float distance = -1.0;
-	float normHit = 1.0;
-	[branch] if (s.valid)
-	{
-		const bool firefly = (RTResolve & kRTResolveFirefly) != 0u;
-		const bool selfTraced = (RTReflectHit[p] & (0x80u | kRTRecordWater)) == 0x80u;
-		float envLum = -1.0;
-		[branch] if (firefly)
-		{
-			const float3 V = -normalize(s.positionWS);
-			envLum = Color::RGBToLuminance(SSRT_RTEnvColor(reflect(-V, s.normalWS), true));
-		}
-		float3 color;
-		uint use;
-		float share;
-		float weight;
-		[branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && s.roughness < 0.15))
-		{
-			// As 53g: a mirror that traced keeps its own ray (deterministic); clamped (alone: 4x the cubemap) only from roughness 0.1.
-			weight = SSRT_RTFill(p, s.positionWS, s.normalWS, s.roughness, screen_size, s.eye, color, use, distance);
-			share = distance > 0.0 ? 1.0 : 0.0;
-			const float L = Color::RGBToLuminance(color);
-			const float limit = kRTFireflyRatio * max(envLum, 1e-4);
-			[flatten] if (firefly && s.roughness >= 0.1 && L > limit)
-				color *= limit / L;
-		}
-		else
-		{
-			weight = SSRT_RTGather(p, s.positionWS, s.normalWS, s.roughness, screen_size, s.eye, true, firefly, envLum, color, use, distance, share);
-		}
-		result = float4(color, weight);
-		normHit = lerp(1.0, distance > 0.0 ? REBLUR_FrontEnd_GetNormHitDist(distance, SSRT_NRDViewZ(s.depth), SSRT_NRDHitDistParams(), s.rawRoughness) : 1.0, share);
-	}
-	RTSmoothOutColor[p] = result;
-	RTSmoothOutAux[p] = RTSmoothPackAux(distance, normHit);
-}
-#	else
 // 6 + 6 bit octahedral world normal (enough for the dot > 0.9 history test).
 uint RTSmoothOctEncode6(float3 n)
 {
@@ -127,6 +84,85 @@ float3 RTSmoothOctDecode6(uint w)
 	return normalize(n);
 }
 
+// The previous frame's pass-B result at this surface point: reprojected by the motion vector (nearest texel), accepted only where its view
+// depth and world normal match this frame's surface. False: no history (first frame at this size, disocclusion, off screen last frame).
+bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, out uint2 o_aux)
+{
+	o_color = 0.0;
+	o_aux = 0u;
+	bool valid = false;
+	[branch] if ((RTResolve & kRTResolveHistory) && a_s.valid)
+	{
+		float2 prevUV;
+		ReprojectHit(MotionVectorTexture, float3(a_s.uv, a_s.depth), a_s.eye, prevUV);
+		const int2 hp = int2(floor(prevUV * FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy));
+		[branch] if (all(hp >= 0) && all(hp < int2(a_screenSize)))
+		{
+			o_aux = RTHistoryAux[hp];
+			const float viewZ = SSRT_NRDViewZ(a_s.depth);
+			const float historyN = float(o_aux.y >> 28);
+			const float historyZ = f16tof32(o_aux.y & 0xFFFFu);
+			const float3 historyNormal = RTSmoothOctDecode6((o_aux.y >> 16) & 0xFFFu);
+			valid = historyN >= 1.0 && abs(historyZ - min(viewZ, 65000.0)) <= 0.05 * viewZ + 4.0 && dot(historyNormal, a_s.normalWS) > 0.9;
+			[branch] if (valid)
+				o_color = RTHistoryColor[hp];
+		}
+	}
+	return valid;
+}
+
+#	if SSRT_RT_SMOOTH == 1
+[numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
+	const uint2 screen_size = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
+	const uint2 p = DTid.xy;
+	[branch] if (any(p >= screen_size))
+		return;
+	const RTSmoothPixel s = RTSmoothSurface(p, screen_size);
+	float4 result = 0.0;
+	float distance = -1.0;
+	float normHit = 1.0;
+	// Past the RT weight's roughness ramp (Rough Fade End) every ray would get weight 0 here: nothing to gather.
+	[branch] if (s.valid && s.roughness < RTRoughEnd)
+	{
+		const bool firefly = (RTResolve & kRTResolveFirefly) != 0u;
+		const bool selfTraced = (RTReflectHit[p] & (0x80u | kRTRecordWater)) == 0x80u;
+		float envLum = -1.0;
+		float historyLum = -1.0;
+		[branch] if (firefly)
+		{
+			const float3 V = -normalize(s.positionWS);
+			envLum = Color::RGBToLuminance(SSRT_RTEnvColor(reflect(-V, s.normalWS), true));
+			float4 history;
+			uint2 historyAux;
+			[branch] if (RTSmoothHistory(s, screen_size, history, historyAux))
+				historyLum = Color::RGBToLuminance(max(history.rgb, 0.0));
+		}
+		float3 color;
+		uint use;
+		float share;
+		float weight;
+		[branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && s.roughness < 0.15))
+		{
+			// As 53g: a mirror that traced keeps its own ray (deterministic), never clamped; with Band Resolve off a rough pixel's own ray
+			// is alone: 4x max(the cubemap, its history).
+			weight = SSRT_RTFill(p, s.positionWS, s.normalWS, s.roughness, screen_size, s.eye, color, use, distance);
+			share = distance > 0.0 ? 1.0 : 0.0;
+			const float L = Color::RGBToLuminance(color);
+			const float limit = kRTFireflyRatio * max(max(envLum, 1e-4), historyLum);
+			[flatten] if (firefly && s.roughness >= 0.15 && L > limit)
+				color *= limit / L;
+		}
+		else
+		{
+			weight = SSRT_RTGather(p, s.positionWS, s.normalWS, s.roughness, screen_size, s.eye, true, firefly, envLum, historyLum, color, use, distance, share);
+		}
+		result = float4(color, weight);
+		normHit = lerp(1.0, distance > 0.0 ? REBLUR_FrontEnd_GetNormHitDist(distance, SSRT_NRDViewZ(s.depth), SSRT_NRDHitDistParams(), s.rawRoughness) : 1.0, share);
+	}
+	RTSmoothOutColor[p] = result;
+	RTSmoothOutAux[p] = RTSmoothPackAux(distance, normHit);
+}
+#	else
 [numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
 	const uint2 screen_size = uint2(SharedData::BufferDim.xy * FrameBuffer::DynamicResolutionParams1.xy);
 	const uint2 p = DTid.xy;
@@ -142,7 +178,8 @@ float3 RTSmoothOctDecode6(uint w)
 	const float viewZ = SSRT_NRDViewZ(s.depth);
 	[branch] if (s.valid)
 	{
-		// This frame's pass-A neighbourhood (pixels with an RT weight): the clamp box, the weight range, the others' mean luminance.
+		// This frame's pass-A neighbourhood (pixels with an RT weight): the clamp box (3x3 at stride 2), the weight range and the 8 direct
+		// neighbours' mean luminance (firefly reference).
 		const int2 maxQ = int2(screen_size) - 1;
 		float3 m1 = 0.0, m2 = 0.0;
 		float n = 0.0, lumOthers = 0.0, nOthers = 0.0, wMin = 1.0, wMax = 0.0;
@@ -150,61 +187,50 @@ float3 RTSmoothOctDecode6(uint w)
 		{
 			[unroll] for (int dx = -1; dx <= 1; ++dx)
 			{
-				const int2 q = clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ);
-				const float4 a = RTSmoothColor[q];
+				const float4 a = RTSmoothColor[clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ)];
+				const float4 b = RTSmoothColor[clamp(int2(p) + 2 * int2(dx, dy), int2(0, 0), maxQ)];
 				wMin = min(wMin, a.a);
 				wMax = max(wMax, a.a);
-				[branch] if (a.a > 1e-3)
+				[branch] if (b.a > 1e-3)
 				{
-					const float3 y = Color::RGBToYCoCg(a.rgb);
+					const float3 y = Color::RGBToYCoCg(b.rgb);
 					m1 += y;
 					m2 += y * y;
 					n += 1.0;
-					[flatten] if (dx != 0 || dy != 0)
-					{
-						lumOthers += Color::RGBToLuminance(a.rgb);
-						nOthers += 1.0;
-					}
+				}
+				[flatten] if ((dx != 0 || dy != 0) && a.a > 1e-3)
+				{
+					lumOthers += Color::RGBToLuminance(a.rgb);
+					nOthers += 1.0;
 				}
 			}
 		}
+		float4 history;
+		uint2 historyAux;
+		const bool historyValid = RTSmoothHistory(s, screen_size, history, historyAux);
 		float3 color = current.rgb;
-		[branch] if ((RTResolve & kRTResolveFirefly) && nOthers >= 2.0)
+		// (mirrors below roughness 0.1: a lone bright point there is a real reflected lamp, kept)
+		[branch] if ((RTResolve & kRTResolveFirefly) && nOthers >= 2.0 && s.roughness >= 0.1)
 		{
 			const float L = Color::RGBToLuminance(color);
-			const float limit = kRTFireflyRatio * max(lumOthers / nOthers, 1e-4);
+			const float limit = kRTFireflyRatio * max(max(lumOthers / nOthers, 1e-4), historyValid ? Color::RGBToLuminance(max(history.rgb, 0.0)) : 0.0);
 			[flatten] if (L > limit)
 				color *= limit / L;
 		}
 		result.rgb = color;
 		const float nMax = 1.0 + 7.0 * smoothstep(0.1, 0.25, s.roughness);
-		[branch] if ((RTResolve & kRTResolveHistory) && nMax > 1.001 && n >= 1.0)
+		[branch] if (historyValid && nMax > 1.001 && n >= 1.0)
 		{
-			float2 prevUV;
-			ReprojectHit(MotionVectorTexture, float3(s.uv, s.depth), s.eye, prevUV);
-			const int2 hp = int2(floor(prevUV * FrameBuffer::DynamicResolutionParams1.xy * SharedData::BufferDim.xy));
-			[branch] if (all(hp >= 0) && all(hp < int2(screen_size)))
-			{
-				const uint2 historyAux = RTHistoryAux[hp];
-				const float historyN = float(historyAux.y >> 28);
-				const float historyZ = f16tof32(historyAux.y & 0xFFFFu);
-				const float3 historyNormal = RTSmoothOctDecode6((historyAux.y >> 16) & 0xFFFu);
-				const bool sameSurface = historyN >= 1.0 && abs(historyZ - min(viewZ, 65000.0)) <= 0.05 * viewZ + 4.0 && dot(historyNormal, s.normalWS) > 0.9;
-				[branch] if (sameSurface)
-				{
-					float4 history = RTHistoryColor[hp];
-					const float3 mean = m1 / n;
-					const float3 sigma = sqrt(max(m2 / n - mean * mean, 0.0));
-					history.rgb = max(Color::YCoCgToRGB(clamp(Color::RGBToYCoCg(history.rgb), mean - 1.25 * sigma, mean + 1.25 * sigma)), 0.0);
-					N = min(historyN + 1.0, nMax);
-					const float alpha = 1.0 / N;
-					result.rgb = lerp(history.rgb, color, alpha);
-					result.a = lerp(clamp(history.a, wMin, wMax), current.a, alpha);
-					const float historyDistance = f16tof32(historyAux.x & 0xFFFFu);
-					distance = (historyDistance > 0.0 && distance > 0.0) ? lerp(historyDistance, distance, alpha) : distance;
-					normHit = lerp(float(historyAux.x >> 16) / 65535.0, normHit, alpha);
-				}
-			}
+			const float3 mean = m1 / n;
+			const float3 sigma = sqrt(max(m2 / n - mean * mean, 0.0));
+			history.rgb = max(Color::YCoCgToRGB(clamp(Color::RGBToYCoCg(history.rgb), mean - 1.25 * sigma, mean + 1.25 * sigma)), 0.0);
+			N = min(float(historyAux.y >> 28) + 1.0, nMax);
+			const float alpha = 1.0 / N;
+			result.rgb = lerp(history.rgb, color, alpha);
+			result.a = lerp(clamp(history.a, wMin, wMax), current.a, alpha);
+			const float historyDistance = f16tof32(historyAux.x & 0xFFFFu);
+			distance = (historyDistance > 0.0 && distance > 0.0) ? lerp(historyDistance, distance, alpha) : distance;
+			normHit = lerp(float(historyAux.x >> 16) / 65535.0, normHit, alpha);
 		}
 	}
 	RTSmoothOutColor[p] = result;
