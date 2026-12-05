@@ -52,8 +52,8 @@ namespace WaterRT
 
 	/// The record pixel this pass's pixel reads: the traced pixel of its stride cell (the same rule TraceReflectCS traces by). Mask-aware:
 	/// where that pixel holds no water ray (the water's edge, a pixel newly showing water), the traced pixel of a side cell that does.
-	/// (53j) kRTFill: where the side cells hold none either, the nearest ring of cells about +-4 / 8 / 16 / 32 px away that does (at most 16
-	/// more loads, only for such pixels).
+	/// (53j) kRTFill: where the side cells hold none either, the nearest ring of cells about 2 / 4 / 8 / 16 x max(stride, 2) px away that does
+	/// (+-4 / 8 / 16 / 32 px at stride 2; at most 16 more loads, only for such pixels).
 	int2 RecordPixel(float2 a_uv)
 	{
 		const uint packedSize = WaterCapture::Params[0].Reserved.x;
@@ -73,14 +73,11 @@ namespace WaterRT
 		}
 		[branch] if ((WaterCapture::Params[0].Reserved.y & kRTFill) && (Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater))
 		{
-			const int kRadii[4] = { 4, 8, 16, 32 };
-			int done = 1;  // cells already searched (the side cells above)
 			[loop] for (uint r = 0u; r < 4u && (Record[q] & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater); ++r)
 			{
-				const int cells = max(kRadii[r] / stride, 1);
-				[branch] if (cells > done)
+				// the trace's ring radii (2 / 4 / 8 / 16 x max(stride, 2) px) in whole cells: always 2 cells or more
+				const int cells = (max(stride, 2) << (r + 1u)) / stride;
 				{
-					done = cells;
 					const int d = cells * stride;
 					const int2 offsets[4] = { int2(d, 0), int2(-d, 0), int2(0, d), int2(0, -d) };
 					[unroll] for (uint k = 0u; k < 4u; ++k)

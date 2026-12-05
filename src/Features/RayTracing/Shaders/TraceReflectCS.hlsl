@@ -445,7 +445,8 @@ float IGN(float2 g)
 // stride away: a water body is one plane), intersected with D. False: no water there last frame, the camera is not above it, the ray does
 // not go down, or the point lies behind this frame's opaque surface (a_opaqueDist). o_dist: the camera-to-water distance.
 // (53j) a_fill ("Water: Fill Newly Uncovered Water"): where neither this pixel nor its stride neighbours held water last frame (a character
-// or the screen edge covered it then), the nearest ring of +-4 / 8 / 16 / 32 pixels that did (at most 16 more loads, only for such pixels).
+// or the screen edge covered it then), the nearest ring of 2 / 4 / 8 / 16 x max(stride, 2) pixels that did (+-4 / 8 / 16 / 32 at stride 1-2;
+// at stride 4, where +-4 is the stride ring itself, 8 / 16 / 32 / 64; at most 16 more loads, only for such pixels).
 // Whether there is water here is still this frame's opaque test below (a borrowed height never puts a ray on a surface in front of it).
 bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill, out float o_dist)
 {
@@ -464,11 +465,9 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 	}
 	[branch] if (a_fill && !(abs(h) < 1e30))
 	{
-		const int kRadii[4] = { 4, 8, 16, 32 };
 		[loop] for (uint r = 0u; r < 4u && !(abs(h) < 1e30); ++r)
 		{
-			const int d = kRadii[r];
-			[branch] if (d > a_stride)
+			const int d = max(a_stride, 2) << (r + 1u);
 			{
 				const int2 offsets[4] = { int2(d, 0), int2(-d, 0), int2(0, d), int2(0, -d) };
 				[unroll] for (uint k = 0u; k < 4u; ++k)
