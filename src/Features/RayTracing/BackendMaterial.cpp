@@ -326,7 +326,8 @@ namespace RayTracingRT
 		return id;
 	}
 
-	std::uint16_t Backend::AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission)
+	std::uint16_t Backend::AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission,
+		std::uint32_t a_pad)
 	{
 		if (!materialsEnabled_ || !ready_ || failed_ || !a_texture || !a_view)
 			return kNoMaterial;
@@ -340,12 +341,14 @@ namespace RayTracingRT
 		// (48h) The Glow path's emission. The glow texture is acquired first (one user for this call); a refused glow texture keeps the glow-map
 		// flag with no copy (ReflectShadeCS then gives that shape no emission). Released again below when the material already exists.
 		MatEntry emit{};
+		emit.pad = a_pad;  // (53o) part of the key
 		if (a_emission && a_emission->emits) {
 			emit.emitFlags = kEmitOn | (a_emission->glowMap ? kEmitGlowMap : 0u) | (a_emission->source ? kEmitSourced : 0u);
 			for (int i = 0; i < 3; ++i)
 				emit.emitColor[i] = std::isfinite(a_emission->color[i]) ? std::clamp(a_emission->color[i], 0.0f, 64.0f) : 0.0f;
 			emit.emitMult = std::isfinite(a_emission->mult) ? std::clamp(a_emission->mult, 0.0f, 64.0f) : 0.0f;
 			emit.emitSource = a_emission->source;
+			emit.emitRegion = a_emission->source ? a_emission->region : nullptr;  // (53o)
 			if (a_emission->glowMap && a_emission->glowTexture && a_emission->glowView)
 				emit.textures[1] = AcquireMatTexture(a_emission->glowTexture, a_emission->glowView);
 		}
@@ -388,6 +391,8 @@ namespace RayTracingRT
 		std::copy_n(emit.emitColor, 3, entry.emitColor);
 		entry.emitMult = emit.emitMult;
 		entry.emitSource = emit.emitSource;
+		entry.emitRegion = emit.emitRegion;  // (53o)
+		entry.pad = a_pad;
 		materialIndex_[MakeMatKey(texture, uv, emissive, entry)] = id;
 		matTableDirty_ = true;
 		return id;
@@ -422,7 +427,11 @@ namespace RayTracingRT
 			if (!entry.live || entry.retired || !entry.emitSource || entry.emitSourceDead)
 				continue;
 			float color[3];
-			if (!ReadEmitSource(entry.emitSource, color)) {
+			// (53o) Window Light Glass: a region's glass takes Window Light's colour of this frame where it gives one.
+			if (emitOverride_ && entry.emitRegion && emitOverride_(entry.emitRegion, color)) {
+				for (int i = 0; i < 3; ++i)
+					color[i] = std::isfinite(color[i]) ? std::clamp(color[i], 0.0f, 64.0f) : 0.0f;
+			} else if (!ReadEmitSource(entry.emitSource, color)) {
 				entry.emitSourceDead = true;  // never read again; keeps its last colour (the key, which holds the pointer, is unchanged)
 				continue;
 			}
@@ -437,7 +446,7 @@ namespace RayTracingRT
 		}
 	}
 
-	std::uint16_t Backend::AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint)
+	std::uint16_t Backend::AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad)
 	{
 		if (!materialsEnabled_ || !ready_ || failed_)
 			return kNoMaterial;
@@ -447,6 +456,7 @@ namespace RayTracingRT
 		auto& entry = materials_[id];
 		entry.terrain = true;
 		entry.tint = a_tint;
+		entry.pad = a_pad;  // (53o)
 		for (int i = 0; i < 6; ++i)
 			entry.textures[i] = AcquireMatTexture(a_layers.texture[i], a_layers.view[i]);
 		matTableDirty_ = true;
@@ -660,6 +670,7 @@ namespace RayTracingRT
 			if (entry.live) {
 				std::copy_n(entry.uvTransform, 4, gpu.uvTransform);
 				gpu.tint = entry.tint;
+				gpu.pad = entry.pad;  // (53o)
 				std::copy_n(entry.emissive, 3, gpu.emissive);  // (48g)
 				// (48h) The Glow path: EmitColor = colour x multiplier (clamped as 48g's product), the multiplier, the glow copy.
 				gpu.glow[0] = 0xFFFFu;

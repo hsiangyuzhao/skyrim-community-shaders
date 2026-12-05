@@ -505,6 +505,19 @@ namespace WindowLight
 		a_property->emissiveColor = &region->glass;
 	}
 
+	bool GlassColor(const void* a_region, float o_rgb[3])
+	{
+		if (!g.active || !a_region)
+			return false;
+		auto* region = Region(const_cast<RE::TESRegion*>(static_cast<const RE::TESRegion*>(a_region)));
+		if (!region)
+			return false;
+		o_rgb[0] = region->glass.red;
+		o_rgb[1] = region->glass.green;
+		o_rgb[2] = region->glass.blue;
+		return true;
+	}
+
 	void RestoreGlass()
 	{
 		if (g.swapProperty) {

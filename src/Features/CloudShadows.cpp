@@ -53,6 +53,16 @@ uint32_t CloudShadows::FramesSinceCapture() const
 	return globals::state->frameCount - lastCaptureFrame;
 }
 
+ID3D11ShaderResourceView* CloudShadows::ReflectionShadowSRV() const
+{
+	// (53o) RT reflections' off-screen shading: the same copy and the same conditions as EarlyPrepass's binding.
+	if (!loaded || !texCubemapCloudOccCopy || !globals::game::sky || globals::game::sky->mode.get() != RE::Sky::Mode::kFull || !globals::game::sky->currentClimate)
+		return nullptr;
+	if (FramesSinceCapture() > kCaptureMaxAgeFrames)
+		return nullptr;
+	return texCubemapCloudOccCopy->srv.get();
+}
+
 void CloudShadows::CheckResourcesSide(int side)
 {
 	static Util::FrameChecker frame_checker[6];

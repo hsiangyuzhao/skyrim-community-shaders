@@ -1228,7 +1228,8 @@ namespace Util::FrameTrace
 					   "rt_pl_drop_reason,rt_pl_moving_pct,rt_pl_moving_age,rt_pl_id_pixels,rt_pl_id_age,"  // (50f)
 					   "soft_sun_gpu_ms,"  // (53b)
 					   "rt_ch_refresh_face,rt_ch_refresh_body,rt_ch_refresh_sig,rt_ch_change_group_builds,rt_refl_shade_lamps,rt_refl_shade_lamps_all,"
-					   "rt_refl_late,rt_refl_miss_mask\n";  // (53k) the last one
+					   "rt_refl_late,rt_refl_miss_mask,"  // (53k)
+					   "rt_refl_ratio_geo_2s,rt_refl_ratio_arith_2s,rt_refl_clamp_pct,rt_refl_sun_disagree_pct,rt_refl_ratio_classes\n";  // (53o) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1458,6 +1459,10 @@ namespace Util::FrameTrace
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{},{},{},{}\n", r.rt.chRefreshFace, r.rt.chRefreshBody, r.rt.chRefreshSig, r.rt.chChangeGroupBuilds, r.rt.reflShadeLamps,
 						r.rt.reflShadeLampsAll, r.rt.reflLate, r.rt.reflMissMask);
+					// (53o) The shading / screen readout by class, after rt_refl_miss_mask (the old last column).
+					extra.pop_back();
+					extra += std::format(",{:.3f},{:.3f},{:.1f},{:.1f},{}\n", r.rt.reflRatioGeo2s, r.rt.reflRatioArith2s, r.rt.reflClampPct, r.rt.reflSunDisagreePct,
+						r.rt.reflRatioClasses);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

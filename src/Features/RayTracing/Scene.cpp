@@ -3,6 +3,7 @@
 #include "CasterFilter.h"
 #include "Wind.h"
 #include "Utils/FrameTrace.h"
+#include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"  // (53o) Shading Matches Screen: True PBR landscape tiles
 
 #include <DirectXPackedVector.h>
 #include <bit>
@@ -566,6 +567,10 @@ namespace RayTracingScene
 			RayTracingRT::Attributes::AppendStagedShape(a_cell.stagePositions.data(), shape.firstVertex, shape.vertices, a_cell.stageIndices.data(), shape.firstIndex,
 				shape.indices, attributes ? a_cell.stageAttributes.data() : nullptr, shape.firstTriangle, chunk.positions, chunk.indices,
 				attributes ? &chunk.attributes : nullptr);
+			for (int k = 0; k < 3; ++k)  // (53o) its vertex colours go with it
+				chunk.colorSum[k] += shape.colorSum[k];
+			chunk.colorVertices += shape.colorVertices;
+			chunk.plainVertices += shape.plainVertices;
 			a_cell.currentGeometries[side].push_back(shape.geometry);
 			if (chunk.Triangles() >= kChunkTriangles)
 				CloseChunk(a_backend, a_cell, side);
@@ -941,6 +946,37 @@ namespace RayTracingScene
 		return true;
 	}
 
+	namespace
+	{
+		/// (53o) Shading Matches Screen: Vertex Colour. A shape's vertex colours as the Lighting shader applies them (the mesh has colours and the
+		/// material the Vertex Colors flag): summed into io_sum / io_colored; any other shape counts its vertices as white (io_plain). SEH-guarded.
+		void AddVertexColors(RE::BSGeometry* a_shape, const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_colorOffset, std::uint32_t a_vertices,
+			double io_sum[3], double& io_colored, double& io_plain)
+		{
+			bool colored = false;
+			__try {
+				auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
+				colored = lighting && a_colorOffset != UINT32_MAX && a_colorOffset + 3 <= a_stride &&
+				          lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				colored = false;
+			}
+			if (!colored) {
+				io_plain += static_cast<double>(a_vertices);
+				return;
+			}
+			double sum[3] = { 0.0, 0.0, 0.0 };
+			for (std::uint32_t v = 0; v < a_vertices; ++v) {
+				const std::uint8_t* c = a_bytes + static_cast<std::size_t>(v) * a_stride + a_colorOffset;
+				for (int k = 0; k < 3; ++k)
+					sum[k] += static_cast<double>(c[k]) / 255.0;
+			}
+			for (int k = 0; k < 3; ++k)
+				io_sum[k] += sum[k];
+			io_colored += static_cast<double>(a_vertices);
+		}
+	}
+
 	bool Scene::AppendShape(Cell& a_cell, RE::BSTriShape* a_shape, bool a_landscape)
 	{
 		static thread_local RawMesh mesh;
@@ -990,6 +1026,8 @@ namespace RayTracingScene
 						mesh.indices.data(), mesh.indices.size(), material, a_cell.stageAttributes))
 					staged.firstTriangle = UINT32_MAX;
 			}
+			if (config_.vertexColors && !a_landscape)  // (53o)
+				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices);
 			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
 			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
 			a_cell.staged.push_back(staged);
@@ -1014,6 +1052,8 @@ namespace RayTracingScene
 					mesh.indices.data(), mesh.indices.size(), material, chunk.attributes))
 				chunk.attributes.clear();
 		}
+		if (config_.vertexColors && !a_landscape)  // (53o)
+			AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices);
 		const std::uint32_t base = chunk.Vertices();
 		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
 		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
@@ -1199,8 +1239,10 @@ namespace RayTracingScene
 
 		/// (48h) External Emittance: the colour of the reference's emittance source (XEMI: a light or a region). Forms live for the session,
 		/// so the pointer can be re-read at runtime (the time of day changes the colour). Null when the shape has no such source.
-		const float* FindEmittanceSource(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting)
+		const float* FindEmittanceSource(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, const void** o_region = nullptr)
 		{
+			if (o_region)
+				*o_region = nullptr;
 			auto* ref = a_geometry->GetUserData();
 			if (!ref)
 				return nullptr;
@@ -1210,8 +1252,11 @@ namespace RayTracingScene
 			const float* source = nullptr;
 			if (auto* light = extra->source->As<RE::TESObjectLIGH>())
 				source = &light->emittanceColor.red;
-			else if (auto* region = extra->source->As<RE::TESRegion>())
+			else if (auto* region = extra->source->As<RE::TESRegion>()) {
 				source = &region->emittanceColor.red;
+				if (o_region)
+					*o_region = region;  // (53o) Window Light Glass
+			}
 			// Diagnostics: the first few, with whether the game pointed the property's colour at that source.
 			static std::atomic<std::uint32_t> logged{ 0 };
 			if (source && logged.fetch_add(1) < 8)
@@ -1228,9 +1273,52 @@ namespace RayTracingScene
 			if (!a_geometry || !a_lighting)
 				return;
 			const float* source = nullptr;
+			const void* region = nullptr;
 			if (a_lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kExternalEmittance))
-				source = FindEmittanceSource(a_geometry, a_lighting);
+				source = FindEmittanceSource(a_geometry, a_lighting, &region);
 			ReadEmission(a_lighting, source, o_emission);
+			if (o_emission.source == source && source)
+				o_emission.region = region;  // (53o)
+		}
+
+		/// (53o) TruePBR.cpp's rule: a True PBR shape carries kVertexLighting and a material of feature default or landscape LOD blend (SEH-guarded).
+		bool IsTruePbr(RE::BSLightingShaderProperty* a_lighting)
+		{
+			__try {
+				if (!a_lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexLighting) || !a_lighting->material)
+					return false;
+				const auto feature = a_lighting->material->GetFeature();
+				return feature == RE::BSShaderMaterial::Feature::kDefault || feature == RE::BSShaderMaterial::Feature::kMultiTexLandLODBlend;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
+
+		/// (53o) A True PBR landscape quad's six tiles (BSLightingShaderMaterialPBRLandscape::landscapeBaseColorTextures, tile 0 first) and o_pad =
+		/// kMatPadPbrQuad | the PBR tiles' bits. False when the material is not of that class (SEH-guarded).
+		bool ReadPbrLandscapeTextures(RE::BSLightingShaderProperty* a_lighting, RayTracingRT::TerrainLayerSource& o_layers, std::uint32_t& o_pad)
+		{
+			__try {
+				if (!BSLightingShaderMaterialPBRLandscape::IsInstance(a_lighting->material))
+					return false;
+				auto* land = static_cast<BSLightingShaderMaterialPBRLandscape*>(a_lighting->material);
+				const std::uint32_t tiles = std::min<std::uint32_t>(land->numLandscapeTextures, BSLightingShaderMaterialPBRLandscape::NumTiles);
+				std::uint32_t pad = RayTracingRT::Backend::kMatPadPbrQuad;
+				for (std::uint32_t i = 0; i < tiles && i < 6; ++i) {
+					RE::NiSourceTexture* source = land->landscapeBaseColorTextures[i].get();
+					if (source && source->rendererTexture && source->rendererTexture->texture && source->rendererTexture->resourceView) {
+						o_layers.texture[i] = source->rendererTexture->texture;
+						o_layers.view[i] = source->rendererTexture->resourceView;
+					}
+					if (land->isPbr[i])
+						pad |= 1u << (RayTracingRT::Backend::kMatPadPbrLayerShift + i);
+				}
+				o_pad = pad;
+				return o_layers.texture[0] != nullptr;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				o_layers = {};
+				return false;
+			}
 		}
 
 		/// (48f) A landscape quadrant's six layer textures: the material's base diffuse and its blended layers (SEH-guarded).
@@ -1274,7 +1362,11 @@ namespace RayTracingScene
 		// map for "Material Hits: Glow" (External Emittance windows, glow-map shapes; the glow texture gets its own copy).
 		RayTracingRT::MaterialEmission emission;
 		ReadShapeEmission(a_geometry, lighting, emission);
-		return a_backend.AcquireMaterial(raw.texture, raw.view, raw.uv, &emission);
+		// (53o) Shading Matches Screen: True PBR (TruePBR.cpp's test: kVertexLighting marks a PBR material, feature default / landscape LOD blend).
+		std::uint32_t pad = 0;
+		if (config_.pbrMaterials && IsTruePbr(lighting))
+			pad |= RayTracingRT::Backend::kMatPadPbr;
+		return a_backend.AcquireMaterial(raw.texture, raw.view, raw.uv, &emission, pad);
 	}
 
 	std::uint16_t Scene::AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const
@@ -1283,8 +1375,16 @@ namespace RayTracingScene
 			return RayTracingRT::kNoMaterial;
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
 		RayTracingRT::TerrainLayerSource layers{};
-		if (!lighting || !ReadLandscapeTextures(lighting, layers))
-			return RayTracingRT::kNoMaterial;
+		// (53o) Shading Matches Screen: True PBR. A PBR landscape quad (BSLightingShaderMaterialPBRLandscape) keeps its six tiles in its own list
+		// (the vanilla layout read below shifts them by one there) and which of them are PBR.
+		std::uint32_t pad = 0;
+		const bool pbrQuad = config_.pbrMaterials && lighting && ReadPbrLandscapeTextures(lighting, layers, pad);
+		if (!pbrQuad) {
+			layers = {};
+			pad = 0;
+			if (!lighting || !ReadLandscapeTextures(lighting, layers))
+				return RayTracingRT::kNoMaterial;
+		}
 		// The quadrant's average vertex colour (the landscape shader tints its layers with it).
 		double sum[3]{};
 		for (std::uint32_t i = 0; i < 289; ++i)
@@ -1293,7 +1393,7 @@ namespace RayTracingScene
 		std::uint32_t tint = 0xFF000000u;
 		for (int c = 0; c < 3; ++c)
 			tint |= static_cast<std::uint32_t>(std::clamp(std::lround(sum[c] / 289.0), 0l, 255l)) << (8 * c);
-		return a_backend.AcquireTerrainMaterial(layers, tint);
+		return a_backend.AcquireTerrainMaterial(layers, tint, pad);
 	}
 
 	const char* Scene::ShapeRejectReason(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, SkipCounts* o_counts,
@@ -1641,6 +1741,9 @@ namespace RayTracingScene
 			if (config_.materials && a_backend.MaterialsEnabled())
 				RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(), mesh.indices.data(),
 					mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
+			if (config_.vertexColors)  // (53o)
+				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
+					geometry->plainVertices);
 			const auto handle = a_backend.CreateBlas(std::move(geometry));
 			if (handle == RayTracingRT::kInvalidBlas) {
 				++alphaStats.failedRecord;
@@ -1849,6 +1952,9 @@ namespace RayTracingScene
 				if (config_.materials && a_backend.MaterialsEnabled())
 					RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(),
 						mesh.indices.data(), mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
+				if (config_.vertexColors)  // (53o)
+					AddVertexColors(shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
+						geometry->plainVertices);
 				const auto handle = a_backend.CreateBlas(std::move(geometry));
 				if (handle == RayTracingRT::kInvalidBlas)
 					continue;

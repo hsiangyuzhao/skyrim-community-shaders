@@ -657,7 +657,24 @@ public:
 		float ReflectionsRoughLimit = 0.5f;
 		float ReflectionsMaxDistance = 4000.0f;
 		float ReflectionsWaterMaxDistance = 16384.0f;  // 53j (water composition unchanged in 53k)
+		// (53o) "Shading Matches Screen" (Advanced; the master and its parts, each default on; master off or a part off = 53n for it):
+		// ReflectionsMatchPbr "True PBR" (PBR flag per material / landscape layer at capture: a change re-captures; ReflectShadeCS shades them
+		//   as Lighting's TRUE_PBR path), ReflectionsMatchAmbient "Ambient as on Screen" (DALC x DALCAmount + IBL diffuse SH x DiffuseIBLScale,
+		//   MultiBounceAO), ReflectionsMatchVertexColor "Vertex Colour" (per-instance average, re-captures), ReflectionsMatchGlass "Window
+		//   Light Glass" (glass tied to a region takes Window Light's colour), ReflectionsMatchFoliage "Leaves" (alpha-tested sun ray from leaf
+		//   cards, light through leaves turned away from the sun), ReflectionsMatchCloud "Cloud Shadows" (one cloud-shadow sample on the sun).
+		// ReflectionsRememberColor "Use Remembered Screen Colour" (land march: a trusted cubemap position match wins over the material colour).
+		bool ReflectionsMatchScreen = true;
+		bool ReflectionsMatchPbr = true;
+		bool ReflectionsMatchAmbient = true;
+		bool ReflectionsMatchVertexColor = true;
+		bool ReflectionsMatchGlass = true;
+		bool ReflectionsMatchFoliage = true;
+		bool ReflectionsMatchCloud = true;
+		bool ReflectionsRememberColor = true;
 	};
+	/// (53o) A part of Shading Matches Screen is on (the master and the part).
+	[[nodiscard]] bool MatchOn(bool a_part) const { return settings.ReflectionsMatchScreen && a_part; }
 	/// (53f) What the engine's water SSR draw binds for layer (1) of the water reflection chain (AcquireWaterReflections).
 	struct WaterReflectionRT
 	{
@@ -688,7 +705,8 @@ public:
 	                                 kGapFillWarmUp = 32u,   // (48e)
 	                                 kGapFillMaterial = 64u,  // (48g)
 	                                 kGapFillPreferBright = 128u,  // (48h) only together with kGapFillMaterial
-	                                 kGapFillMissMask = 256u;      // (53k) the march writes the miss mask (u7)
+	                                 kGapFillMissMask = 256u,      // (53k) the march writes the miss mask (u7)
+	                                 kGapFillRemember = 512u;      // (53o) Use Remembered Screen Colour (ssrt_raymarch.hlsl kRTFillRemember)
 	/// (46f) RTAO modes (Settings::AOMode); with RTAO off the AO is SSGI's, exactly as before.
 	enum class AOModeKind : int
 	{
@@ -900,7 +918,8 @@ public:
 	/// (53f) The engine's water SSR draw (WaterReflections::OnDraw): when this frame traced water mirror rays, the D3D11 queue waits for the
 	/// reflection list (GPU-side), the hits get their material colour (ReflectShadeCS, once a frame) and o_rt the inputs of layer (1).
 	/// a_ssrWidth: the SSR image's width (its stride over the render width decides which pixels the next frame's water rays take).
-	bool AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt);
+	bool AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt,
+		ID3D11ShaderResourceView* a_screenColor = nullptr);  // (53o) the water SSR draw's ColorTex: water records' brightness comparison / debug view
 	/// (53f) Layer (1)'s state for the water reflection status line: empty = running, else why not ("off - Ray Tracing master off", ...).
 	[[nodiscard]] std::string WaterReflectionsState() const;
 
@@ -1936,6 +1955,30 @@ private:
 	// (48h) The stable number: the per-pixel log2 ratio's mean, smoothed over ~2 s of time (frame-rate independent EMA, weighted by the
 	// sample count; restarts after kShadeSmoothResetS without samples). shadeRatioArith = 48g's ratio of summed means (tooltip / F12 only).
 	float shadeRatioArith = -1.0f;
+	// (53o) The ratio readout by hit class (ReflectShadeCS words 8..69), summed over windows of kShadeClassWindowS and shown from the last
+	// complete one: [class][pbr] (class 0 terrain, 1 static, 2 cut-out, 3 object, 4 character, 5 water record). Land dispatches and the
+	// water SSR draw's dispatch both add to it; only the land dispatch feeds Automatic Brightness (as 53n).
+	static constexpr std::uint32_t kShadeStatsWords = 72;
+	static constexpr std::uint32_t kShadeClasses = 6;
+	static constexpr double kShadeClassWindowS = 2.0;
+	struct ShadeClassSums
+	{
+		double n = 0.0, sumLog = 0.0, sumRatio = 0.0, low = 0.0, high = 0.0;
+	};
+	struct ShadeClassWindow
+	{
+		std::array<ShadeClassSums, kShadeClasses * 2> bucket{};
+		double sunTested = 0.0, sunDisagree = 0.0;
+		double frames = 0.0;
+		[[nodiscard]] ShadeClassSums Total(int a_class = -1, int a_pbr = -1) const;
+	};
+	ShadeClassWindow shadeClassAccum{}, shadeClassShown{};
+	std::int64_t shadeClassWindowQpc = 0;
+	bool shadeClassValid = false;
+	std::array<std::uint8_t, kShadeStatsRing> shadeStatsWater{};  // (53o) the slot was written by the water SSR draw's dispatch
+	bool shadeStatsWaterDispatch = false;                          // set around that dispatch
+	void DrawShadeClassReadout();
+	[[nodiscard]] std::string ShadeClassCompact() const;
 	std::uint32_t shadeRatioPixels = 0;   // pixels in the last read-back's mean
 	double shadeSmoothLog = 0.0;          // smoothed log2 ratio
 	double shadeSmoothPixels = 0.0;       // smoothed pixels per read-back

@@ -51,6 +51,13 @@
 //    (bit 10); the land consumer ignores such records, the water SSR pass (ISReflectionsRayTracing, t118) reads only them.
 //  - kFlagLeavesSolid: cut-outs count as solid for every ray ("Leaves See-through" off); kFlagNoPlayer: the player is not traced
 //    (first person, "Show Yourself" off).
+// (53o) Shading Matches Screen (RT_MATERIAL):
+//  - kFlagVertexColor: the hit instance's average vertex colour (InstanceAttrs.w = RGB8 | 1 << 24 when known; Backend from the captured
+//    meshes) as 3 bits of ReflectOut (b = round(7 sqrt(1 - luminance)): bits 0-1 -> 14-15, bit 2 -> 6; 0 = white, also for characters,
+//    terrain and instances without data). ReflectShadeCS multiplies it in (1 - (b / 7)^2).
+//  - kFlagSunAlpha (RT_ALPHA): the sun ray of a cut-out hit (a leaf card) tests the cut-outs it passes against their alpha (the primary
+//    ray's budget: Rough Rays / Leaves Solid apply to it as well), and a leaf turned away from the sun traces from its far side (leaf
+//    cards are lit through; ReflectShadeCS adds the back light).
 
 struct RFConstants
 {
@@ -109,6 +116,8 @@ static const uint kFlagRoughSolid25 = 32768u;
 // (53k) "Lamps Only on Smooth Surfaces": no lamp shadow ray for land pixels with roughness >= 0.3; their record gets kRoughRecord (bit 13),
 // so ReflectShadeCS lights those hits with sun + ambient only.
 static const uint kFlagLampsSmooth = 65536u;
+static const uint kFlagSunAlpha = 0x20000u;     // (53o) Shading Matches Screen: Foliage (alpha-tested sun ray of cut-out hits)
+static const uint kFlagVertexColor = 0x40000u;  // (53o) Shading Matches Screen: Vertex Colour (InstanceAttrs.w into ReflectOut bits 6 / 14 / 15)
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
@@ -231,9 +240,20 @@ float2 UnpackHalf2(uint packed)
 }
 
 // (48f) The hit surface record of a committed scene hit.
-void SurfaceRecord(uint instanceIndex, uint primitive, float2 bary, float3x3 objectToWorld, float3 R, out uint o_surf0, out uint o_surf1)
+// (53o) The instance's average vertex colour as ReflectOut's 3 vertex-colour bits (0 = white / unknown).
+uint VertexColorBits(uint a_word)
+{
+	if (!(a_word & 0x1000000u))
+		return 0u;
+	const float3 c = float3(a_word & 0xFFu, (a_word >> 8) & 0xFFu, (a_word >> 16) & 0xFFu) / 255.0;
+	const uint b = min(uint(round(7.0 * sqrt(saturate(1.0 - dot(c, float3(0.2125, 0.7154, 0.0721)))))), 7u);
+	return ((b & 3u) << 14) | (((b >> 2) & 1u) << 6);
+}
+
+void SurfaceRecord(uint instanceIndex, uint primitive, float2 bary, float3x3 objectToWorld, float3 R, out uint o_surf0, out uint o_surf1, out uint o_vertexColor)
 {
 	const uint4 inst = InstanceAttrs[instanceIndex];
+	o_vertexColor = (inst.z >> 16) == kInstTerrain ? 0u : VertexColorBits(inst.w);
 	if (inst.x == 0xFFFFFFFFu || primitive >= inst.y) {
 		o_surf0 = 0u;
 		o_surf1 = kMatNoAttr | (OctEncode8(-R) << 16);
@@ -307,6 +327,31 @@ bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
 	q.Proceed();
 	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 }
+
+#if defined(RT_ALPHA)
+// (53o) Foliage: the sun ray of a cut-out hit with the cut-outs it passes tested against their alpha (a_budget candidates, then they
+// count as solid, as ClosestHit); n: the side the ray leaves from (the face normal, or minus it for the far side).
+bool SunVisibleAlpha(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask, float footprint, uint a_budget)
+{
+	RayDesc ray;
+	ray.Origin = hitPos + n * (C.Bias.x + C.Bias.y * dist);
+	ray.Direction = L;
+	ray.TMin = 0.0;
+	ray.TMax = C.Params.z * 4.0;
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
+	uint budget = min(a_budget, kAlphaCandidateBudget);
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * 0.002))
+			q.CommitNonOpaqueTriangleHit();
+		else
+			budget -= 1u;
+	}
+	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+}
+#endif
 
 // (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
 // N.L) and whether it is worth a ray: its share of (all lamps + the sun at the hit + the ambient) reaches the gate. o_toLamp = from the hit.
@@ -415,7 +460,7 @@ float3 ImportanceSampleGGX(float2 E, float a2)
 // candidates tested against their alpha before the next one counts as a hit (16 = 48a; 0 = cut-outs solid).
 bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, float footprint, uint a_budget, out uint o_type, out float o_t
 #if defined(RT_MATERIAL)
-	, out uint o_surf0, out uint o_surf1
+	, out uint o_surf0, out uint o_surf1, out uint o_vertexColor
 #endif
 )
 {
@@ -424,6 +469,7 @@ bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, fl
 #if defined(RT_MATERIAL)
 	o_surf0 = 0u;
 	o_surf1 = kMatNone;
+	o_vertexColor = 0u;
 #endif
 	RayDesc ray;
 	ray.Origin = origin;
@@ -461,7 +507,7 @@ bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, fl
 			o_type = kHitStatic;
 #if defined(RT_MATERIAL)
 		SurfaceRecord(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), (float3x3)q.CommittedObjectToWorld3x4(), dir,
-			o_surf0, o_surf1);
+			o_surf0, o_surf1, o_vertexColor);
 #endif
 	}
 	return hit;
@@ -648,8 +694,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			float tHit = tMax;
 			const uint sceneMask = kSceneMask | ((flags & kFlagTerrain) ? kTerrainMask : 0u);
 #if defined(RT_MATERIAL)
-			uint surf0 = 0u, surf1 = kMatNone;
-			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1);
+			uint surf0 = 0u, surf1 = kMatNone, vertexColor = 0u;
+			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);
 #else
 			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit);
 #endif
@@ -672,6 +718,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					type = kHitCharacter;
 					tHit = q.CommittedRayT();
 #if defined(RT_MATERIAL)
+					vertexColor = 0u;  // (53o) characters: no vertex colour
 					// (48g) The shape's texcoords and material (no attributes: kMatCharacter as in 48f).
 					CharacterSurfaceRecord(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), R,
 						surf0, surf1);
@@ -683,6 +730,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const float distance = (type == kHitMiss || type == kHitRangeEnd) ? 0.0 : min(tHit, 65000.0);
 			result = kTraced | type | (min(confidence, 7u) << 3) | (f32tof16(distance) << 16) | (water ? kWaterRecord : 0u);
 #if defined(RT_MATERIAL)
+			if ((flags & kFlagVertexColor) && type != kHitMiss && type != kHitRangeEnd)
+				result |= vertexColor;  // (53o)
 			// (48g) Sun visibility at the hit (the shading pass's direct sun): only where the hit's face turns towards the sun; bit 9 = tested,
 			// bit 8 = lit (facing and nothing in the way). Characters: their record's normal faces the ray.
 			[branch] if (C.Sun.w > 0.5 && type != kHitMiss && type != kHitRangeEnd)
@@ -690,11 +739,26 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				const float3 n = OctDecode8(surf1 >> 16);
 				const float3 L = C.Sun.xyz;
 				result |= kSunTested;
+#	if defined(RT_ALPHA)
+				// (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and traces from the far side when it faces away).
+				const bool leaf = (flags & kFlagSunAlpha) && type == kHitCutout;
+				[branch] if (leaf)
+				{
+					const float side = dot(n, L) > 0.0 ? 1.0 : -1.0;
+					if (SunVisibleAlpha(origin + R * tHit, n * side, L, dist + tHit, sceneMask, footprint + tHit * 0.002, budget))
+						result |= kSunLit;
+				}
+				else
+				{
+#	endif
 				[branch] if (dot(n, L) > 0.0)
 				{
 					if (SunVisible(origin + R * tHit, n, L, dist + tHit, sceneMask))
 						result |= kSunLit;
 				}
+#	if defined(RT_ALPHA)
+				}
+#	endif
 			}
 			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
 			// bit 12 lit). The sun's part in the gate: its raw luminance x N.L, x its ray's answer when traced.

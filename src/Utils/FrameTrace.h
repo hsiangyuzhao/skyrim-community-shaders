@@ -246,6 +246,10 @@ namespace Util::FrameTrace
 		// land prep traced only near last frame's screen misses (1 / 0). -1 = not run.
 		int chRefreshFace = -1, chRefreshBody = -1, chRefreshSig = -1, chChangeGroupBuilds = -1;
 		int reflShadeLamps = -1, reflShadeLampsAll = -1, reflLate = -1, reflMissMask = -1;
+		// (53o) The RT reflection shading / screen readout over the last 2 s: geometric and arithmetic mean, share at the 16x limit, sun-shadow
+		// disagreement (%), and per class ("T0.31/0.29 S.. C.. O.. H.. W.."; not PBR / PBR; - = too few samples). -1 / "-" = none.
+		float reflRatioGeo2s = -1.0f, reflRatioArith2s = -1.0f, reflClampPct = -1.0f, reflSunDisagreePct = -1.0f;
+		std::string reflRatioClasses = "-";
 	};
 	void OnRayTracingDetail(const RayTracingDetail& a_detail);
 

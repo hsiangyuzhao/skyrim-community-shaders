@@ -18,6 +18,10 @@ namespace WindowLight
 	/// (the engine writes EmitColor = *emissiveColor x emissiveMult there); RestoreGlass puts the engine's pointer back after it.
 	void SetupGlass(RE::BSRenderPass* a_pass, RE::BSLightingShaderProperty* a_property);
 	void RestoreGlass();
+	/// (53o) RT reflections (Shading Matches Screen: Window Light Glass): this frame's glass colour of a region (what SetupGlass points the
+	/// shape's emissive colour at; gamma-space units like the engine's emittance colour). False when Window Light does not act here (not active,
+	/// no region): the caller keeps the engine's colour. a_region: an RE::TESRegion*.
+	bool GlassColor(const void* a_region, float o_rgb[3]);
 	/// Menu status lines (Linear Lighting > Window Light).
 	void DrawStatus();
 }

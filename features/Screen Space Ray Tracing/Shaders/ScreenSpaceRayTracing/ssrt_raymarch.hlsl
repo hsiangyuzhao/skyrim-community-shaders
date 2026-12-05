@@ -243,6 +243,10 @@ static const uint kRTFillPreferBright = 128u;  // (48h) "Off-screen: Prefer Brig
 // (confidence < 0.9) on a pixel the RT weight can reach (roughness < RTRoughEnd); next frame's reflection prep traces only near such pixels.
 static const uint kRTFillMissMask = 256u;
 RWTexture2D<uint> RTMissMask : register(u7);
+// (53o) "Use Remembered Screen Colour" (land): where the cubemap's stored position matches the hit (match from 0.4, full at 0.6) and the
+// stored texel can be trusted (53h Clean Edges' rules: geometry share, convergence, no silhouette next to sky, not isolated), the colour
+// the screen showed there when it was captured wins over the shaded material colour (RTShade). Off: 53n.
+static const uint kRTFillRemember = 512u;
 Texture2D<float4> RTShade : register(t18);  // (48g) ReflectShadeCS: rgb linear colour, a = how much of it to use (0 = no material data)
 static const uint kRTResolveOn = 1u;        // (53f) "Band Resolve": the band's pixels from this frame's traced neighbours (ray reuse)
 static const uint kRTRecordWater = 0x400u;  // (53f) a water mirror ray (the water SSR pass reads it, never the land)
@@ -647,6 +651,44 @@ float3 SSRT_RTEnvColor(float3 a_dir, bool a_sky)
     return Color::IrradianceToLinear(color);
 }
 
+// (53o) How far the cubemap texel the land fill matched can be trusted (WaterReflectionChain::CleanTrust's rules on the direction-sampled
+// cube): geometry share smoothstep(0.7, 0.95, position w / raw a), convergence smoothstep(0.3, 0.75, raw a), and against its four
+// neighbours one texel away: farther than its nearest geometry neighbour (x 1.15 .. 1.5) next to sky = a mixed depth on a silhouette
+// (-> 0; without sky beside it a real step: x 0.5), no geometry neighbour at all = a lone speck. a_storedRaw: its position from the
+// capture point (units / 1000, as stored).
+float SSRT_RTRememberTrust(float3 a_dirC, float4 a_stored, float3 a_storedRaw, float a_rawWeight)
+{
+    const float geo = saturate(a_stored.w / max(a_rawWeight, 1e-3));
+    const float trust = smoothstep(0.7, 0.95, geo) * smoothstep(0.3, 0.75, a_rawWeight);
+    [branch] if (trust <= 0.0)
+        return 0.0;
+    uint size, sizeY;
+    RTCubemapPosition.GetDimensions(size, sizeY);
+    const float texel = 2.0 / max(float(size), 1.0);
+    const float3 helper = abs(a_dirC.z) < 0.9 ? float3(0.0, 0.0, 1.0) : float3(1.0, 0.0, 0.0);
+    const float3 T = normalize(cross(helper, a_dirC));
+    const float3 B = cross(a_dirC, T);
+    const float dHit = length(a_storedRaw) * 1000.0;
+    float dMin = dHit;
+    uint sky = 0u, geometry = 0u;
+    [unroll] for (uint k = 0u; k < 4u; ++k)
+    {
+        const float3 offset = (k == 0u ? T : (k == 1u ? -T : (k == 2u ? B : -B))) * texel;
+        const float4 n = RTCubemapPosition.SampleLevel(LinearSampler, normalize(a_dirC + offset), 0);
+        [flatten] if (n.w >= 0.5)
+        {
+            dMin = min(dMin, length(n.xyz / max(n.w, 1e-3)) * 1000.0);
+            ++geometry;
+        }
+        else
+            ++sky;
+    }
+    const float jump = smoothstep(1.15, 1.5, dHit / max(dMin, 1.0));
+    const float silhouette = 1.0 - jump * (sky > 0u ? 1.0 : 0.5);
+    const float isolated = smoothstep(0.0, 1.5, float(geometry));
+    return trust * silhouette * isolated;
+}
+
 // (48d) The gap fill of one pixel: its weight (0 = the old path), colour (linear, as the fallback's envColor after IrradianceToLinear),
 // what it used (1 screen, 2 cubemap matched, 3 cubemap without sky, 4 sky, (48g) 5 the material colour) and the hit distance (-1 = a miss / nothing).
 // (53f) a_src: the pixel whose ray is used (its record, direction and shaded colour); the band resolve reuses a neighbour's ray from this
@@ -720,6 +762,7 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
     float3 offColor = 0.0;
     uint offUse = 3u;
     float cubeMatch = 0.0;      // (48h) the position check's match, for Prefer Brighter Cubemap
+    float remember = 0.0;       // (53o) Use Remembered Screen Colour: how much the matched capture wins over the material colour
     [branch] if (screenWeight < 1.0)
     {
         // Off screen: the dynamic cubemap in the direction of the hit point from the cubemap's capture position.
@@ -747,6 +790,8 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
                 offColor = lerp(offColor, matched, match);
                 offUse = match >= 0.5 ? 2u : 3u;
                 cubeMatch = match;
+                [branch] if (RTFlags & kRTFillRemember)
+                    remember = smoothstep(0.4, 0.6, match) * SSRT_RTRememberTrust(dirC, stored, storedRaw, raw.a);
             }
         }
         // (48g) "Off-screen Hit Color: Material": the hit's own shaded colour (ReflectShadeCS), faded against the cubemap path above by its
@@ -771,8 +816,10 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
                     const float prefer = brighter * smoothstep(0.4, 0.6, cubeMatch);
                     material = lerp(material, cubeMatched, prefer);
                 }
-                offColor = lerp(offColor, material, saturate(shade.a));
-                if (shade.a >= 0.5)
+                // (53o) Use Remembered Screen Colour: the material only where the remembered colour cannot be trusted.
+                const float materialShare = saturate(shade.a) * (1.0 - remember);
+                offColor = lerp(offColor, material, materialShare);
+                if (materialShare >= 0.5)
                     offUse = 5u;
             }
         }

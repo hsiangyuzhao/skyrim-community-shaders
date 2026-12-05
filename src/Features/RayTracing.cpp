@@ -10,6 +10,9 @@
 #include "Features/LightLimitFix.h"  // (48g) the hit shading reads its light list
 #include "Features/InteriorSun.h"    // (53h) Interior Sun cells: the reflection hits' sun ray
 #include "Features/InverseSquareLighting.h"  // (53h) Brightness Fix: Lighting's attenuation follows whether ISL is loaded
+#include "Features/IBL.h"           // (53o) Shading Matches Screen: Ambient as on Screen (its SH probes)
+#include "Features/CloudShadows.h"  // (53o) Shading Matches Screen: Cloud Shadows
+#include "Features/WindowLight.h"   // (53o) Shading Matches Screen: Window Light Glass
 #include "Features/Skylighting.h"    // (48g) and its probes
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
@@ -377,6 +380,7 @@ namespace
 	constexpr std::uint32_t kReflectTraceLampRay = 4096u;  // (53h) Shadows for Off-screen Hits: the strongest lamp's shadow ray (RT_MATERIAL, t9)
 	constexpr std::uint32_t kReflectTraceLampNear = 8192u;  // (53k) Lamps in Reflections: Nearest 16 Only (TraceReflectCS kFlagLampNear)
 	constexpr std::uint32_t kReflectTraceRangeLimit = 16384u, kReflectTraceRoughSolid25 = 32768u, kReflectTraceLampsSmooth = 65536u;  // (53k)
+	constexpr std::uint32_t kReflectTraceSunAlpha = 0x20000u, kReflectTraceVertexColor = 0x40000u;  // (53o) Shading Matches Screen: Leaves, Vertex Colour
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAOFadeStartShare = 0.75f;  // the RT weight falls from 75 % of the distance to 0 at it (back to SSGI AO)
@@ -1820,6 +1824,9 @@ RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 	config.spatialChunks = settings.SpatialStaticChunks;  // (47u) a change re-captures the scene
 	config.materials = MaterialsWanted();                 // (48f) likewise
 	config.strictAlpha = settings.HairFaintStrands;        // (49h) likewise
+	// (53o) Shading Matches Screen: True PBR / Vertex Colour are captured with the scene (likewise re-captured on a change).
+	config.pbrMaterials = config.materials && MatchOn(settings.ReflectionsMatchPbr);
+	config.vertexColors = config.materials && MatchOn(settings.ReflectionsMatchVertexColor);
 	return config;
 }
 
@@ -2223,6 +2230,15 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsMaxDistance = std::clamp(read("ReflectionsMaxDistance", defaults.ReflectionsMaxDistance), 500.0f, 16384.0f);
 		settings.ReflectionsWaterMaxDistance = std::clamp(read("ReflectionsWaterMaxDistance", defaults.ReflectionsWaterMaxDistance), 1000.0f, 32768.0f);
 		settings.ReflectionsTerrain = read("ReflectionsTerrain", defaults.ReflectionsTerrain);
+		// (53o) Shading Matches Screen, Use Remembered Screen Colour.
+		settings.ReflectionsMatchScreen = read("ReflectionsMatchScreen", defaults.ReflectionsMatchScreen);
+		settings.ReflectionsMatchPbr = read("ReflectionsMatchPbr", defaults.ReflectionsMatchPbr);
+		settings.ReflectionsMatchAmbient = read("ReflectionsMatchAmbient", defaults.ReflectionsMatchAmbient);
+		settings.ReflectionsMatchVertexColor = read("ReflectionsMatchVertexColor", defaults.ReflectionsMatchVertexColor);
+		settings.ReflectionsMatchGlass = read("ReflectionsMatchGlass", defaults.ReflectionsMatchGlass);
+		settings.ReflectionsMatchFoliage = read("ReflectionsMatchFoliage", defaults.ReflectionsMatchFoliage);
+		settings.ReflectionsMatchCloud = read("ReflectionsMatchCloud", defaults.ReflectionsMatchCloud);
+		settings.ReflectionsRememberColor = read("ReflectionsRememberColor", defaults.ReflectionsRememberColor);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
 		settings.ReflectionsRoughEnd = std::clamp(read("ReflectionsRoughEnd", defaults.ReflectionsRoughEnd), 0.05f, 1.0f);
@@ -2438,6 +2454,14 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsRoughLimit"] = settings.ReflectionsRoughLimit;
 	o_json["ReflectionsMaxDistance"] = settings.ReflectionsMaxDistance;
 	o_json["ReflectionsWaterMaxDistance"] = settings.ReflectionsWaterMaxDistance;
+	o_json["ReflectionsMatchScreen"] = settings.ReflectionsMatchScreen;  // (53o)
+	o_json["ReflectionsMatchPbr"] = settings.ReflectionsMatchPbr;
+	o_json["ReflectionsMatchAmbient"] = settings.ReflectionsMatchAmbient;
+	o_json["ReflectionsMatchVertexColor"] = settings.ReflectionsMatchVertexColor;
+	o_json["ReflectionsMatchGlass"] = settings.ReflectionsMatchGlass;
+	o_json["ReflectionsMatchFoliage"] = settings.ReflectionsMatchFoliage;
+	o_json["ReflectionsMatchCloud"] = settings.ReflectionsMatchCloud;
+	o_json["ReflectionsRememberColor"] = settings.ReflectionsRememberColor;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
 	o_json["ReflectionsRoughEnd"] = settings.ReflectionsRoughEnd;
@@ -4236,6 +4260,18 @@ void RayTracing::PublishCpuSplit()
 			detail.reflShadeLampsAll = shadeLastFrame ? static_cast<int>(shadeLampAll) : -1;
 			detail.reflLate = settings.ReflectionsOneFrameLate ? (lateUsedThisFrame ? 1 : 0) : -1;
 			detail.reflMissMask = settings.ReflectionsTraceMissed ? (missMaskUsedThisFrame ? 1 : 0) : -1;
+			// (53o) The readout by hit class (last complete 2 s window).
+			if (shadeClassValid) {
+				const auto all = shadeClassShown.Total();
+				if (all.n > 0.0) {
+					detail.reflRatioGeo2s = static_cast<float>(std::exp2(all.sumLog / all.n));
+					detail.reflRatioArith2s = static_cast<float>(all.sumRatio / all.n);
+					detail.reflClampPct = static_cast<float>(100.0 * (all.low + all.high) / all.n);
+				}
+				if (shadeClassShown.sunTested > 0.0)
+					detail.reflSunDisagreePct = static_cast<float>(100.0 * shadeClassShown.sunDisagree / shadeClassShown.sunTested);
+				detail.reflRatioClasses = ShadeClassCompact();
+			}
 		}
 		if (combined && pending.traceSync) {
 			const float sun = passMs(true, Util::GpuBucket::RayTracingSync);
@@ -5931,7 +5967,9 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		cb.ReflectFlags[1] = settings.ReflectionsBestCandidate ? 1u : 0u;
 		cb.ReflectFlags[2] = (ReflectLandWanted() ? 1u : 0u) | (settings.ReflectionsBandResolve ? 2u : 0u);  // (53f) land on, Band Resolve
 		// (53k) Spread Phases; Trace Only Where the Screen Missed (last frame's mask at this size, no camera cut since).
-		missMaskUsedThisFrame = settings.ReflectionsTraceMissed && ReflectLandWanted() && MissMaskValid(a_width, a_height, cb.CameraDelta);
+		// (53o) Not while RT Shading vs Screen is shown: it compares exactly the hits the screen also has, which the mask leaves out.
+		missMaskUsedThisFrame = settings.ReflectionsTraceMissed && reflectDebugView != ReflectDebugView::ShadeVsScreen && ReflectLandWanted() &&
+		                        MissMaskValid(a_width, a_height, cb.CameraDelta);
 		cb.ReflectFlags[3] = (settings.ReflectionsSpreadPhases ? 1u : 0u) | (missMaskUsedThisFrame ? 2u : 0u);
 	}
 	// (47p) Pixels the trace does not read (its weight is 0 there: outside its rect or beyond the fade end) keep "no smooth normal".
@@ -8549,6 +8587,8 @@ void RayTracing::RunMaterialCopies(bool a_transition)
 			logger::error("[RayTracing] Reflection materials: MaterialCopyCS did not compile; textures stay uncopied (RT Albedo shows them as pending)");
 		}
 	}
+	// (53o) Shading Matches Screen: Window Light Glass (the emission refresh asks Window Light for a region's glass colour).
+	backend.SetEmitOverride(MatchOn(settings.ReflectionsMatchGlass) ? &WindowLight::GlassColor : nullptr);
 	const std::uint32_t copies = a_transition ? kMaterialCopiesTransition : kMaterialCopiesPerFrame;
 	const float cpuMs = a_transition ? kMaterialCopyCpuMsTransition : kMaterialCopyCpuMs;
 	backend.UpdateMaterials(materialCopyCS.get(), copies, cpuMs, globals::state->frameCount, a_transition);
@@ -8667,6 +8707,11 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 			flags |= kReflectTraceRoughSolid25;
 		if (settings.ReflectionsLampsSmoothOnly)
 			flags |= kReflectTraceLampsSmooth;
+		// (53o) Shading Matches Screen: the leaf cards' alpha-tested sun ray, the instances' vertex colour into the record.
+		if (MatchOn(settings.ReflectionsMatchFoliage))
+			flags |= kReflectTraceSunAlpha;
+		if (MatchOn(settings.ReflectionsMatchVertexColor))
+			flags |= kReflectTraceVertexColor;
 		std::memcpy(&c.params[1], &flags, sizeof(float));
 	}
 	std::copy_n(a_input.constants.spheres, 8, c.spheres);
@@ -8824,6 +8869,8 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		o_fill.flags |= kGapFillHitDistance;
 	if (settings.ReflectionsCubemapWarmUp)
 		o_fill.flags |= kGapFillWarmUp;  // (48e)
+	if (settings.ReflectionsRememberColor)
+		o_fill.flags |= kGapFillRemember;  // (53o) Use Remembered Screen Colour (acts only with Cubemap Match and the material colour)
 	// (53f) The RT weight's roughness ramp (the prep's selection ramp; Full Roughness Range: g = 1) and the band resolve.
 	{
 		const float start = EffectiveRoughStart();  // (53k) RT Reflection Roughness Limit
@@ -9111,7 +9158,7 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 	return true;
 }
 
-bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt)
+bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::uint32_t a_ssrWidth, WaterReflectionRT& o_rt, ID3D11ShaderResourceView* a_screenColor)
 {
 	// (53f) The engine's water SSR draw. Records the SSR image width (the next frame's water stride); with this frame's water rays traced
 	// and RT Reflections = Gap Fill: the GPU wait for the reflection list, the material colours (ReflectShadeCS, unless the land Gap Fill
@@ -9139,7 +9186,11 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		bool shaded = shadeFrame == frame && shadeThisFrame && !lateUsedThisFrame;  // (53k) One Frame Late: the land shaded last frame's record
 		if (!shaded && ShadeWanted() && backend.ReflectMaterialLastFrame()) {
 			auto& main = globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-			shaded = main.depthSRV && ShadeReflections(width, height, nullptr, main.depthSRV, true, nullptr, lateUsedThisFrame);
+			// (53o) With the draw's ColorTex (the colour the water shows on screen): the water records' brightness comparison (readout by
+			// class, not Automatic Brightness: that stays the land dispatch's, as 53n) and the RT Shading vs Screen view in Water Only.
+			shadeStatsWaterDispatch = true;
+			shaded = main.depthSRV && ShadeReflections(width, height, a_screenColor, main.depthSRV, true, nullptr, lateUsedThisFrame);
+			shadeStatsWaterDispatch = false;
 		}
 		o_rt.record = backend.ReflectOutSRV();
 		o_rt.shade = shaded && shadeFade > 0.0f ? shadeSRV.get() : nullptr;
@@ -9224,7 +9275,7 @@ bool RayTracing::EnsureShadeResources(std::uint32_t a_width, std::uint32_t a_hei
 		hr = device->CreateUnorderedAccessView(shadeTexture.get(), nullptr, shadeUAV.put());
 	if (SUCCEEDED(hr)) {
 		D3D11_BUFFER_DESC statsDesc{};
-		statsDesc.ByteWidth = 32;
+		statsDesc.ByteWidth = kShadeStatsWords * 4;  // (53o) 8 words (48g) + the class split and the sun check
 		statsDesc.Usage = D3D11_USAGE_DEFAULT;
 		statsDesc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
 		statsDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
@@ -9233,12 +9284,12 @@ bool RayTracing::EnsureShadeResources(std::uint32_t a_width, std::uint32_t a_hei
 			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 			uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
 			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
-			uavDesc.Buffer.NumElements = 8;
+			uavDesc.Buffer.NumElements = kShadeStatsWords;
 			uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
 			hr = device->CreateUnorderedAccessView(shadeStats.get(), &uavDesc, shadeStatsUAV.put());
 		}
 		D3D11_BUFFER_DESC stagingDesc{};
-		stagingDesc.ByteWidth = 32;
+		stagingDesc.ByteWidth = kShadeStatsWords * 4;
 		stagingDesc.Usage = D3D11_USAGE_STAGING;
 		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 		for (auto& staging : shadeStatsStaging)
@@ -9256,6 +9307,7 @@ bool RayTracing::EnsureShadeResources(std::uint32_t a_width, std::uint32_t a_hei
 	shadeWidth = a_width;
 	shadeHeight = a_height;
 	shadeStatsFrame.fill(0);
+	shadeStatsWater.fill(0);  // (53o)
 	logger::info("[RayTracing] Reflection shading: output {}x{} ({:.1f} MB)", a_width, a_height, static_cast<double>(a_width) * a_height * 8.0 / (1024.0 * 1024.0));
 	return true;
 }
@@ -9270,6 +9322,7 @@ void RayTracing::ReleaseShadeResources()
 	for (auto& staging : shadeStatsStaging)
 		staging = nullptr;
 	shadeStatsFrame.fill(0);
+	shadeStatsWater.fill(0);  // (53o)
 	shadeWidth = shadeHeight = 0;
 	shadeThisFrame = false;
 	ReleaseMissMask();  // (53k)
@@ -9323,6 +9376,13 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	const bool nearLamps = lamps && settings.ReflectionsLampsNearest16 && BuildShadeLamps();
 	const bool debug = reflectDebugView == ReflectDebugView::ShadeVsScreen && EnsureDebugColor() && debugColorUAV;
 	const bool stats = shadeStats && shadeStatsUAV;
+	// (53o) Shading Matches Screen: IBL's two SH probes (t18 / t19) and Cloud Shadows' cube (t20) where their features run.
+	auto& ibl = globals::features::ibl;
+	const bool iblBound = MatchOn(settings.ReflectionsMatchAmbient) && ibl.loaded && ibl.diffuseIBLTexture && ibl.diffuseSkyIBLTexture &&
+	                      ibl.diffuseIBLTexture->srv && ibl.diffuseSkyIBLTexture->srv;
+	ID3D11ShaderResourceView* cloudSrv = nullptr;
+	if (MatchOn(settings.ReflectionsMatchCloud))
+		cloudSrv = globals::features::cloudShadows.ReflectionShadowSRV();
 	ReflectShadeConstants cb{};
 	cb.Size[0] = a_width;
 	cb.Size[1] = a_height;
@@ -9337,7 +9397,12 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	              (nearLamps ? 0x8000u : 0u) |  // (53k) Nearest 16 Only: the lamp grid at t17, LampParams.x the floor
 	              (settings.ReflectionsSkipScreenHits ? 0x10000u : 0u) |  // (53k) Skip Hits Seen on Screen
 	              // (53k) water records are never skipped (water stays as 53j; kFlagSkipWater unused)
-	              (a_waterOnly ? 0x40000u : 0u);  // (53k) One Frame Late: this frame's water records only
+	              (a_waterOnly ? 0x40000u : 0u) |  // (53k) One Frame Late: this frame's water records only
+	              (MatchOn(settings.ReflectionsMatchPbr) ? 0x80000u : 0u) |  // (53o) Shading Matches Screen: True PBR
+	              (MatchOn(settings.ReflectionsMatchAmbient) ? 0x100000u : 0u) | (iblBound ? 0x200000u : 0u) |  // Ambient as on Screen, IBL bound
+	              (MatchOn(settings.ReflectionsMatchVertexColor) ? 0x400000u : 0u) |  // Vertex Colour
+	              (MatchOn(settings.ReflectionsMatchFoliage) ? 0x800000u : 0u) |  // Leaves
+	              (cloudSrv ? 0x1000000u : 0u);  // Cloud Shadows
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
 	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
@@ -9353,7 +9418,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadeStatsUAV.get(), zero);
 	}
-	ID3D11ShaderResourceView* srvs[18] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
+	ID3D11ShaderResourceView* srvs[21] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
 	srvs[16] = water ? backend.ReflectWaterSRV() : nullptr;  // (53f)
 	for (std::uint32_t page = 0; page < RayTracingRT::kMaterialMaxPages; ++page)
 		srvs[5 + page] = backend.MaterialPageSRV(page);
@@ -9363,6 +9428,9 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	srvs[17] = nearLamps ? shadeLampSRV.get() : nullptr;  // (53k) the lamp grid
 	srvs[14] = a_depth;
 	srvs[15] = a_screenColor;
+	srvs[18] = iblBound ? ibl.diffuseIBLTexture->srv.get() : nullptr;  // (53o)
+	srvs[19] = iblBound ? ibl.diffuseSkyIBLTexture->srv.get() : nullptr;
+	srvs[20] = cloudSrv;
 	ID3D11UnorderedAccessView* uavs[3] = { shadeUAV.get(), stats ? shadeStatsUAV.get() : nullptr, debug ? debugColorUAV.get() : nullptr };
 	// The ray march's constant buffers (SharedData b5 / b6, FrameBuffer b12) stay; b0 and s0 are put back afterwards.
 	winrt::com_ptr<ID3D11Buffer> previousCb;
@@ -9385,13 +9453,13 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	ID3D11SamplerState* sampler = reflectDebugSampler.get();
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetSamplers(0, 1, &sampler);
-	context->CSSetShaderResources(0, 18, srvs);
+	context->CSSetShaderResources(0, 21, srvs);
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	context->CSSetShader(reflectShadeCS.get(), nullptr, 0);
 	context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[18]{};
+	ID3D11ShaderResourceView* nullSrvs[21]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
-	context->CSSetShaderResources(0, 18, nullSrvs);
+	context->CSSetShaderResources(0, 21, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 	ID3D11Buffer* restoreCb = previousCb.get();
 	ID3D11SamplerState* restoreSampler = previousSampler.get();
@@ -9408,10 +9476,12 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const std::uint32_t slot = shadeStatsCursor % kShadeStatsRing;
 		context->CopyResource(shadeStatsStaging[slot].get(), shadeStats.get());
 		shadeStatsFrame[slot] = std::max(globals::state->frameCount, 1u);
+		shadeStatsWater[slot] = shadeStatsWaterDispatch ? 1u : 0u;  // (53o)
 		shadeStatsCursor = (shadeStatsCursor + 1) % kShadeStatsRing;
 	}
 	timers->End(Util::GpuBucket::RayTracingReflectShade);
-	if (debug)
+	// (53o) Only when the view was really written (it needs the screen colour): the overlay never shows a stale texture (another view's colours).
+	if (debug && a_screenColor)
 		reflectDebugDrawn = true;
 	shadeThisFrame = true;
 	shadeFrame = globals::state->frameCount;  // (53f) once a frame
@@ -9739,10 +9809,39 @@ void RayTracing::ReadShadeStats()
 		D3D11_MAPPED_SUBRESOURCE mapped{};
 		if (context->Map(shadeStatsStaging[slot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) != S_OK || !mapped.pData)
 			continue;
-		std::uint32_t values[8]{};
+		std::uint32_t values[kShadeStatsWords]{};
 		std::memcpy(values, mapped.pData, sizeof(values));
 		context->Unmap(shadeStatsStaging[slot].get(), 0);
 		shadeStatsFrame[slot] = 0;
+		// (53o) The class split and the sun check, summed into the current window (both dispatches).
+		{
+			for (std::uint32_t b = 0; b < kShadeClasses * 2; ++b) {
+				const std::uint32_t* w = values + 8 + b * 5;
+				auto& s = shadeClassAccum.bucket[b];
+				s.n += static_cast<double>(w[0]);
+				s.sumLog += static_cast<double>(static_cast<std::int32_t>(w[1])) / 32.0;
+				s.sumRatio += static_cast<double>(w[2]) / 64.0;
+				s.low += static_cast<double>(w[3]);
+				s.high += static_cast<double>(w[4]);
+			}
+			shadeClassAccum.sunTested += static_cast<double>(values[68]);
+			shadeClassAccum.sunDisagree += static_cast<double>(values[69]);
+			shadeClassAccum.frames += 1.0;
+			const std::int64_t nowQpc = Qpc();
+			if (shadeClassWindowQpc == 0)
+				shadeClassWindowQpc = nowQpc;
+			if (static_cast<double>(nowQpc - shadeClassWindowQpc) * QpcMs() / 1000.0 >= kShadeClassWindowS) {
+				shadeClassShown = shadeClassAccum;
+				shadeClassValid = true;
+				shadeClassAccum = {};
+				shadeClassWindowQpc = nowQpc;
+			}
+		}
+		// (53o) The water SSR draw's dispatch adds to the class readout only: the 48g / 48h numbers and Automatic Brightness stay the land's.
+		if (shadeStatsWater[slot]) {
+			shadeStatsWater[slot] = 0;
+			break;
+		}
 		const double hits = static_cast<double>(values[0]) + static_cast<double>(values[1]);
 		shadeMaterialShare = hits > 0.0 ? static_cast<float>(static_cast<double>(values[0]) / hits) : -1.0f;
 		shadeRatioGroups = values[4];
@@ -9775,6 +9874,88 @@ void RayTracing::ReadShadeStats()
 			}
 		}
 		break;
+	}
+}
+
+RayTracing::ShadeClassSums RayTracing::ShadeClassWindow::Total(int a_class, int a_pbr) const
+{
+	// (53o) a_class / a_pbr -1 = all.
+	ShadeClassSums sum{};
+	for (std::uint32_t b = 0; b < kShadeClasses * 2; ++b) {
+		if ((a_class >= 0 && static_cast<int>(b / 2) != a_class) || (a_pbr >= 0 && static_cast<int>(b % 2) != a_pbr))
+			continue;
+		sum.n += bucket[b].n;
+		sum.sumLog += bucket[b].sumLog;
+		sum.sumRatio += bucket[b].sumRatio;
+		sum.low += bucket[b].low;
+		sum.high += bucket[b].high;
+	}
+	return sum;
+}
+
+std::string RayTracing::ShadeClassCompact() const
+{
+	// (53o) F7: "T0.31/0.29 S0.52/- ..." per class: geometric mean not PBR / PBR (- = under 50 samples), no commas.
+	if (!shadeClassValid)
+		return "-";
+	static constexpr const char* kLetters[kShadeClasses] = { "T", "S", "C", "O", "H", "W" };
+	std::string s;
+	for (std::uint32_t c = 0; c < kShadeClasses; ++c) {
+		if (!s.empty())
+			s += ' ';
+		s += kLetters[c];
+		for (std::uint32_t p = 0; p < 2; ++p) {
+			const auto& b = shadeClassShown.bucket[c * 2 + p];
+			s += p ? "/" : "";
+			s += b.n >= 50.0 ? std::format("{:.2f}", std::exp2(b.sumLog / b.n)) : std::string("-");
+		}
+	}
+	return s;
+}
+
+void RayTracing::DrawShadeClassReadout()
+{
+	// (53o) Under the brightness line: all classes (geometric and arithmetic mean, share at the 16x limit, the sun check), then one line per
+	// class with samples, split into not PBR / PBR. The last complete 2 s window; land Gap Fill and water records alike.
+	if (!shadeClassValid) {
+		ImGui::TextDisabled("By hit class: - (no hit that is also on screen yet)");
+		return;
+	}
+	const auto all = shadeClassShown.Total();
+	if (all.n < 1.0) {
+		ImGui::TextDisabled("By hit class: - (no hit that is also on screen in the last 2 s)");
+		return;
+	}
+	const double frames = std::max(shadeClassShown.frames, 1.0);
+	ImGui::Text("All hits (2 s): typical %.2f, average %.2f, at the 16x limit %.0f%% (darker %.0f%%, brighter %.0f%%), %.0f px per frame",
+		std::exp2(all.sumLog / all.n), all.sumRatio / all.n, 100.0 * (all.low + all.high) / all.n, 100.0 * all.low / all.n, 100.0 * all.high / all.n, all.n / frames);
+	if (shadeClassShown.sunTested >= 1.0)
+		ImGui::Text("Sun shadow disagrees with the screen: %.0f%% of %.0f px per frame where the sun matters", 100.0 * shadeClassShown.sunDisagree / shadeClassShown.sunTested,
+			shadeClassShown.sunTested / frames);
+	else
+		ImGui::TextDisabled("Sun shadow disagrees with the screen: - (no sunlit comparison)");
+	static constexpr const char* kNames[kShadeClasses] = { "Terrain", "Static", "Cut-out (leaves)", "Object", "Character", "Water reflection" };
+	for (std::uint32_t c = 0; c < kShadeClasses; ++c) {
+		const auto total = shadeClassShown.Total(static_cast<int>(c));
+		if (total.n < 1.0)
+			continue;
+		std::string line = std::format("  {}: {:.2f} (avg {:.2f}, limit {:.0f}%, {:.0f} px)", kNames[c], std::exp2(total.sumLog / total.n), total.sumRatio / total.n,
+			100.0 * (total.low + total.high) / total.n, total.n / frames);
+		for (std::uint32_t p = 0; p < 2; ++p) {
+			const auto& b = shadeClassShown.bucket[c * 2 + p];
+			if (b.n >= 1.0)
+				line += std::format("; {} {:.2f}", p ? "PBR" : "not PBR", std::exp2(b.sumLog / b.n));
+		}
+		ImGui::TextUnformatted(line.c_str());
+	}
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Where a ray's hit is also visible on screen: shaded / screen brightness, summed over the last 2 seconds.");
+		ImGui::Text("  typical = geometric mean of the per-pixel ratios (each limited to 16x either way), average = their arithmetic mean,");
+		ImGui::Text("  limit = share of pixels at that 16x limit (very dark or very bright shading: missing light or a wrong shadow).");
+		ImGui::Text("  Sun shadow: where the sun is at least half of a hit's light, how often the ray-traced sun shadow says lit while the screen");
+		ImGui::Text("  looks shadowed there, or the other way round.");
+		ImGui::Text("  Water reflection: the hits of water rays (compared with the colour the water shows); its numbers do not drive Automatic");
+		ImGui::Text("  Brightness (the land's do, as before).");
 	}
 }
 
@@ -11593,6 +11774,14 @@ void RayTracing::DrawReflectionsPage()
 				}
 			}
 		}
+		// (53o) The readout by hit class (Gap Fill: land + water records; Water Only: the water records, measured at the water SSR draw).
+		if (settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) {
+			const bool shading = settings.ReflectionsMaterials && MaterialsWanted() && ShadeWanted() && !reflectShadeFailed && reflectShadeCS;
+			if (shading)
+				DrawShadeClassReadout();
+			else if (settings.ReflectionsMode == 3)
+				ImGui::TextDisabled("By hit class: - (only while Off-screen Hit Color: Material is shading)");
+		}
 		// (48e) Background compiles of the reflection shaders (no first-use freeze).
 		if (settings.ReflectionsMode != 0) {
 			auto& ssrtFeature = globals::features::screenSpaceRayTracing;
@@ -11688,6 +11877,53 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("On (default, 53k): the buffer of texture coordinates for reflected materials grows to 96 MB at most (53j: 128 MB).");
 				ImGui::Text("  Objects that do not fit any more show the cubemap colour in off-screen reflections (as with materials off). A buffer");
 				ImGui::Text("  that already grew larger stays until materials or reflections are switched off. Off: as 53j.");
+			}
+			// (53o) Shading Matches Screen and its parts; Use Remembered Screen Colour.
+			ImGui::Checkbox("Shading Matches Screen", &settings.ReflectionsMatchScreen);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53o): reflected things the screen cannot show (off screen, behind you) are lit the way the screen lights");
+				ImGui::Text("  them, so a reflection keeps its brightness when its object leaves the screen. Water uses the same shading for its");
+				ImGui::Text("  off-screen hits. The parts below can be switched one by one. Off: as 53n.");
+			}
+			ImGui::BeginDisabled(!settings.ReflectionsMatchScreen);
+			ImGui::Indent();
+			ImGui::Checkbox("True PBR", &settings.ReflectionsMatchPbr);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("PBR materials and PBR landscape (e.g. Vanaheimr) take their colour as the screen does (53n made them several times too");
+				ImGui::Text("  dark) and get the PBR light level; PBR landscape also reads its layers in the right order. Changing it captures the scene again.");
+			}
+			ImGui::Checkbox("Ambient as on Screen", &settings.ReflectionsMatchAmbient);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The soft light from all around as the screen has it: the game's ambient x DALC Amount plus Image-Based Lighting's");
+				ImGui::Text("  surroundings / sky light x Diffuse IBL Scale (follows the IBL page; IBL off: the game's ambient only), with");
+				ImGui::Text("  Skylighting's darkening of corners. Matters most indoors (e.g. the Blue Palace).");
+			}
+			ImGui::Checkbox("Vertex Colour", &settings.ReflectionsMatchVertexColor);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Meshes darkened or tinted by their vertex colours (corners, dirt) are darkened in reflections too, by each object's");
+				ImGui::Text("  average (grey only: the reflection record has room for 8 levels). Changing it captures the scene again.");
+			}
+			ImGui::Checkbox("Window Light Glass", &settings.ReflectionsMatchGlass);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Window glass tied to the outdoor light (Window Shadows Ultimate style) glows in reflections with Window Light's colour,");
+				ImGui::Text("  the colour the screen shows (Linear Lighting > Window Light), not the game's raw one. Interiors only.");
+			}
+			ImGui::Checkbox("Leaves", &settings.ReflectionsMatchFoliage);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Reflected leaves: their sun shadow lets light through the gaps between leaves (as the screen's shadows do), and leaves");
+				ImGui::Text("  turned away from the sun are lit through (40 %%) instead of going black. Needs Leaves See-through for the gaps.");
+			}
+			ImGui::Checkbox("Cloud Shadows", &settings.ReflectionsMatchCloud);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Reflected sunlight is dimmed under passing clouds as on screen (needs the Cloud Shadows feature).");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
+			ImGui::Checkbox("Use Remembered Screen Colour", &settings.ReflectionsRememberColor);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53o): land reflections of things that just left the screen keep the colour the screen showed them with");
+				ImGui::Text("  (the dynamic cubemap remembers it by position) where that memory is reliable (not at a silhouette against the sky);");
+				ImGui::Text("  the shaded material colour only where nothing reliable was seen. Land only (water comes later). Off: as 53n.");
 			}
 			ImGui::EndDisabled();
 			const ReflectionPresetValues before = CurrentReflectionValues();
@@ -13603,6 +13839,37 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "glow", settings.ReflectionsShadeGlow }, { "prefer_bright_cubemap", settings.ReflectionsPreferBrightCubemap },  // (48h)
 			{ "shader_ms", reflectShadeAsync.CompileMs() }, { "output_mb", static_cast<double>(shadeWidth) * shadeHeight * 8.0 / (1024.0 * 1024.0) },
 			{ "late_eviction_priorities", Util::FrameTrace::DeferredEvictionPriorities() } };
+		// (53o) Shading Matches Screen and the readout by hit class (the last complete 2 s window).
+		{
+			auto& match = j["reflections"]["shading_matches_screen"];
+			match = { { "master", settings.ReflectionsMatchScreen }, { "pbr", settings.ReflectionsMatchPbr }, { "ambient", settings.ReflectionsMatchAmbient },
+				{ "vertex_color", settings.ReflectionsMatchVertexColor }, { "glass", settings.ReflectionsMatchGlass }, { "foliage", settings.ReflectionsMatchFoliage },
+				{ "cloud", settings.ReflectionsMatchCloud }, { "remember_screen_colour", settings.ReflectionsRememberColor },
+				{ "ibl_loaded", globals::features::ibl.loaded }, { "cloud_shadows_bound", globals::features::cloudShadows.ReflectionShadowSRV() != nullptr } };
+			auto& byClass = j["reflections"]["ratio_by_class"];
+			byClass = nlohmann::json::object();
+			byClass["valid"] = shadeClassValid;
+			if (shadeClassValid) {
+				static constexpr const char* kKeys[kShadeClasses] = { "terrain", "static", "cutout", "object", "character", "water" };
+				const double frames = std::max(shadeClassShown.frames, 1.0);
+				auto entry = [&](const ShadeClassSums& a_s) {
+					return nlohmann::json{ { "geometric", a_s.n > 0.0 ? std::exp2(a_s.sumLog / a_s.n) : -1.0 }, { "arithmetic", a_s.n > 0.0 ? a_s.sumRatio / a_s.n : -1.0 },
+						{ "at_clamp_low_pct", a_s.n > 0.0 ? 100.0 * a_s.low / a_s.n : -1.0 }, { "at_clamp_high_pct", a_s.n > 0.0 ? 100.0 * a_s.high / a_s.n : -1.0 },
+						{ "px_per_frame", a_s.n / frames } };
+				};
+				byClass["all"] = entry(shadeClassShown.Total());
+				byClass["pbr"] = entry(shadeClassShown.Total(-1, 1));
+				byClass["not_pbr"] = entry(shadeClassShown.Total(-1, 0));
+				for (std::uint32_t c = 0; c < kShadeClasses; ++c) {
+					byClass[kKeys[c]] = entry(shadeClassShown.Total(static_cast<int>(c)));
+					byClass[kKeys[c]]["pbr"] = entry(shadeClassShown.bucket[c * 2 + 1]);
+					byClass[kKeys[c]]["not_pbr"] = entry(shadeClassShown.bucket[c * 2]);
+				}
+				byClass["sun_tested_px_per_frame"] = shadeClassShown.sunTested / frames;
+				byClass["sun_disagree_pct"] = shadeClassShown.sunTested > 0.0 ? 100.0 * shadeClassShown.sunDisagree / shadeClassShown.sunTested : -1.0;
+				byClass["frames"] = shadeClassShown.frames;
+			}
+		}
 	}
 	j["denoiser_effective"] = static_cast<int>(EffectiveDenoiser());
 	j["upscaling_rr_active"] = UpscalingRRActive();

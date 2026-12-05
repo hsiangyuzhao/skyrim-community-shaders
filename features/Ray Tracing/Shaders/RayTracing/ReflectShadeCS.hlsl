@@ -41,6 +41,23 @@
 // (53h) "Shadows for Off-screen Hits" (kFlagLampShadow): TraceReflectCS traced one shadow ray from the hit to the strongest lamp
 //   (ReflectOut bit 11 tested, bit 12 lit; the same score as LampScore below over the same Light Limit Fix list): a blocked strongest
 //   lamp adds nothing. LLF's per-object room / shadow-pass masks have no meaning for an off-screen hit: the ray answers that question.
+// (53o) "Shading Matches Screen" (F11 > Ray Tracing > Reflections > Advanced; each sub-switch its own flag, all off = 53n exactly):
+//   kFlagPbr       True PBR hits (MaterialGpu.Pad bit 0; terrain: bit 7 = the quad uses the True PBR landscape shader, bits 8-13 = which of
+//                  its six layers are PBR tiles) take the page colour as Lighting's TRUE_PBR path sees it (no pow 2.2; non-PBR tiles of a
+//                  PBR quad GammaToTrueLinear as Lighting does), direct light x PBRLightingCompensation / pi instead of VanillaDiffuseMult,
+//                  everything x PBRLightingScale.
+//   kFlagScreenAmbient  Lighting.hlsl's forward ambient: DALC (x DALCAmount where IBL applies) + IBL diffuse SH (env probe indoors,
+//                  env + sky x skylighting outdoors, IBL's saturation / scale knobs, x DiffuseIBLScale; t18 / t19 = IBL's two SH textures,
+//                  kFlagIblBound), the DALC part x MultiBounceAO(albedo, skylighting) as Skylighting::applySkylighting.
+//   kFlagVertexColor  the hit instance's average vertex colour (TraceReflectCS: 3 bits of ReflectOut, bits 6 / 14 / 15) x the whole
+//                  colour, with Lighting's "brighten skylighting on vertex AO" outdoors.
+//   kFlagFoliage   cut-out hits (leaf cards): sun x (saturate(N.L) + kLeafBackLight x saturate(-N.L)); TraceReflectCS traced their sun ray
+//                  alpha-tested and from the lit side.
+//   kFlagCloud     one cloud-shadow sample on the sun (t20, Cloud Shadows' cube; outdoors with a sky).
+// (53o) Statistics: words [8..67] the brightness comparison by hit class (terrain, static, cut-out, object, character, water record) x
+//   (not PBR, PBR): per bucket n, sum log2 ratio x 32 (signed), sum ratio (clamped 1/16..16) x 64, n at -4, n at +4; [68] / [69] compared
+//   hits whose sun term matters and whose traced sun answer disagrees with what the screen shows (the screen closer to the shadowed than to
+//   the lit shading, or the other way round). kFlagWaterOnly dispatches write the debug colour only on water records (the land's is kept).
 
 #include "Common/Color.hlsli"
 #include "Common/FrameBuffer.hlsli"
@@ -76,6 +93,13 @@ static const uint kFlagSkipOnScreen = 0x10000u, kFlagSkipWater = 0x20000u;
 // (53k) "Reflections One Frame Late": kFlagWaterOnly = the dispatch at the water SSR draw shades only this frame's water records (the land's
 //   reprojected record was shaded before the march).
 static const uint kFlagWaterOnly = 0x40000u;
+// (53o) Shading Matches Screen (see the header).
+static const uint kFlagPbr = 0x80000u, kFlagScreenAmbient = 0x100000u, kFlagIblBound = 0x200000u, kFlagVertexColor = 0x400000u;
+static const uint kFlagFoliage = 0x800000u, kFlagCloud = 0x1000000u;
+static const uint kPadPbr = 1u, kPadPbrQuad = 0x80u, kPadPbrLayerShift = 8u;  // (53o) MaterialGpu.Pad (Backend kMatPad*)
+static const float kLeafBackLight = 0.4;                                        // (53o) leaf cards lit from behind (translucency)
+static const uint kHitCutoutType = 3u;
+static const uint kStatsClassBase = 8u, kStatsClassWords = 5u, kStatsSunBase = 68u;  // (53o) word offsets
 static const uint kRoughRecord = 0x2000u;  // (53k) ReflectOut bit 13: TraceReflectCS "Lamps Only on Smooth Surfaces" (a rough land pixel's hit)
 static const uint kLampTested = 0x800u, kLampLit = 0x1000u;  // (53h) ReflectOut bits 11 / 12
 static const uint kEmitOn = 1u, kEmitGlowMap = 2u, kEmitGlowPending = 4u;  // (48h) Materials[].Glow.z (Backend kEmit*)
@@ -93,7 +117,7 @@ struct MaterialGpu
 	uint Terrain2;
 	uint Tint;
 	uint ReadyFrame;
-	uint Pad;
+	uint Pad;  // (53o) kPadPbr / kPadPbrQuad / PBR layer bits (0 before 53o and with the PBR switch off at capture)
 	float4 UvTransform;
 	float4 Emissive;  // (48g) rgb own emissive colour x multiplier (OwnEmit only): the Glow switch's off path
 	float4 Emit;      // (48h) rgb the emissive colour x multiplier (EmitColor; External Emittance refreshed), w the multiplier
@@ -134,6 +158,9 @@ uint LampGridWord(uint a_index)
 	const uint k = a_index & 3u;
 	return k == 0u ? v.x : (k == 1u ? v.y : (k == 2u ? v.z : v.w));
 }
+Texture2D<sh2> DiffuseIBLTexture : register(t18);     // (53o) IBL's environment probe (SH, R / G / B at x = 0 / 1 / 2), kFlagIblBound
+Texture2D<sh2> DiffuseSkyIBLTexture : register(t19);  // (53o) IBL's sky probe
+TextureCube<float> CloudShadowsTexture : register(t20);  // (53o) Cloud Shadows' occlusion cube, kFlagCloud
 SamplerState LinearWrap : register(s0);
 
 RWTexture2D<float4> ShadeOut : register(u0);
@@ -149,6 +176,8 @@ groupshared float gsShaded[64];
 groupshared float gsScreen[64];
 groupshared uint gsCounts[64];
 groupshared float gsLog[64];  // (48h) per-pixel log2(shaded / screen), clamped; only where gsShaded >= 0
+groupshared float gsRatio[64];  // (53o) shaded / screen (clamped 1/16 .. 16) where gsClass holds a bucket
+groupshared uint gsClass[64];  // (53o) the compared pixel's bucket (class x 2 + PBR) | 0x100 at -4 | 0x200 at +4 | 0x400 sun matters | 0x800 sun disagrees; 0xFF none
 
 float3 OctDecode(float2 e)
 {
@@ -222,17 +251,22 @@ float3 WaterOriginAt(uint2 p)
 
 // The hit's albedo (game texture values as stored) and whether it is known (0 = no data / pending). (48h) o_uv / o_lod: where the copy was
 // read (the glow copy is read at the same place: Lighting.hlsl samples the glow map with the diffuse texcoord).
-float Albedo(uint s0, MaterialGpu m, float distance, out float3 o_albedo, out float2 o_uv, out float o_lod)
+// (53o) o_pbr: the hit is shaded like Lighting's TRUE_PBR path (kFlagPbr and a PBR material / a PBR landscape quad); the terrain layers
+// of a PBR quad are already in its colour space here (non-PBR tiles GammaToTrueLinear(c / PBRLightingScale), as Lighting.hlsl).
+float Albedo(uint s0, MaterialGpu m, float distance, out float3 o_albedo, out float2 o_uv, out float o_lod, out bool o_pbr)
 {
 	float3 albedo = 0.0;
 	float known = 0.0;
 	o_uv = 0.0;
 	o_lod = 0.0;
+	o_pbr = false;
 	[branch] if (m.Flags & 1u)
 	{
 		float3 sum = 0.0;
 		float total = 0.0;
 		float missing = 0.0;
+		const bool pbrQuad = (Size.w & kFlagPbr) && (m.Pad & kPadPbrQuad);
+		o_pbr = pbrQuad;
 		[unroll] for (uint i = 0u; i < 6u; ++i)
 		{
 			const uint word = i < 2u ? m.Terrain0 : (i < 4u ? m.Terrain1 : m.Terrain2);
@@ -240,7 +274,10 @@ float Albedo(uint s0, MaterialGpu m, float distance, out float3 o_albedo, out fl
 			const float w = float((s0 >> (5u * i)) & 31u) / 31.0;
 			[branch] if (w > 0.0 && layer != 0xFFFFu)
 			{
-				sum += w * SamplePage(layer, float2(0.5, 0.5), 7.0);
+				float3 c = SamplePage(layer, float2(0.5, 0.5), 7.0);
+				[branch] if (pbrQuad && !(m.Pad & (1u << (kPadPbrLayerShift + i))))
+					c = Color::GammaToTrueLinear(c / Color::PBRLightingScale);  // (53o) a non-PBR tile in the PBR landscape shader
+				sum += w * c;
 				total += w;
 			}
 			else
@@ -262,6 +299,7 @@ float Albedo(uint s0, MaterialGpu m, float distance, out float3 o_albedo, out fl
 		o_uv = uv;
 		albedo = SamplePage(m.Layer, uv, o_lod);
 		known = 1.0;
+		o_pbr = (Size.w & kFlagPbr) && (m.Pad & kPadPbr);
 	}
 	o_albedo = albedo;
 	return known;
@@ -331,35 +369,132 @@ float LampAttenuationLighting(ShadeLight l, float d)
 	return attenuation;
 }
 
-float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, MaterialGpu m, float2 uv, float lod)
+// (53o) IBL's diffuse probes (IBL.hlsli GetDiffuseIBL / GetSkyDiffuseIBL with this pass's registers).
+float3 EvalProbe(Texture2D<sh2> a_probe, float3 a_dir)
+{
+	const sh2 shR = a_probe.Load(int3(0, 0, 0));
+	const sh2 shG = a_probe.Load(int3(1, 0, 0));
+	const sh2 shB = a_probe.Load(int3(2, 0, 0));
+	return float3(SphericalHarmonics::SHHallucinateZH3Irradiance(shR, a_dir), SphericalHarmonics::SHHallucinateZH3Irradiance(shG, a_dir),
+			   SphericalHarmonics::SHHallucinateZH3Irradiance(shB, a_dir)) /
+	       Math::PI;
+}
+
+float3 TrimSaturation(float3 a_color, float a_saturation)
+{
+	return a_saturation == 1.0 ? a_color : Color::Saturation(a_color, a_saturation);
+}
+
+// (53o) ImageBasedLighting::GetIBLColor (IBL.hlsli, the SKYLIGHTING overload): interiors the environment probe only; outdoors the
+// environment probe + the sky probe's excess x the skylighting visibility (subtract-and-add on the evaluated RGB).
+float3 IBLColor(float3 a_rayDir, float a_skylighting)
+{
+	const float3 envRaw = EvalProbe(DiffuseIBLTexture, a_rayDir);
+	const float3 envTerm = TrimSaturation(envRaw, SharedData::iblSettings.EnvIBLSaturation) * SharedData::iblSettings.EnvIBLScale;
+	[branch] if (SharedData::InInterior)
+		return envTerm;
+	const float3 skyRaw = max(EvalProbe(DiffuseSkyIBLTexture, a_rayDir) - envRaw, 0.0);
+	const float3 skyTerm = TrimSaturation(skyRaw, SharedData::iblSettings.SkyIBLSaturation) * SharedData::iblSettings.SkyIBLScale;
+	return envTerm + skyTerm * a_skylighting;
+}
+
+// (53o) CloudShadows::GetCloudShadowMult (camera-relative position, Cloud Shadows' cube at t20).
+float CloudShadow(float3 a_positionWS)
+{
+	const float cloudHeight = (2e3 / 1.428e-2) * 0.25;
+	const float planetRadius = (6371e3 / 1.428e-2);
+	const float3 L = SharedData::DirLightDirection.xyz;
+	const float3 q = (a_positionWS + float3(0.0, 0.0, planetRadius)) / (cloudHeight + planetRadius);
+	const float b = dot(q, L);
+	const float c = dot(q, q);
+	[branch] if (c > 1.0)
+		return 1.0;
+	const float dist = (-b + sqrt(max(b * b - c + 1.0, 0.0))) * (planetRadius + cloudHeight);
+	const float occlusion = CloudShadowsTexture.SampleLevel(LinearWrap, a_positionWS + dist * L, 0).x;
+	return lerp(1.0, 1.0 - occlusion, SharedData::cloudShadowsSettings.Opacity);
+}
+
+// (53o) The vertex-colour factor of the hit (ReflectOut bits 6 / 14 / 15: b = 7 sqrt(1 - luminance), 0 = white).
+float VertexColorOf(uint w0)
+{
+	const uint b = ((w0 >> 14) & 3u) | (((w0 >> 6) & 1u) << 2);
+	const float k = float(b) / 7.0;
+	return 1.0 - k * k;
+}
+
+// o_litLum / o_shadowLum (53o): the final luminance with the sun fully visible / fully hidden (the statistics' sun check).
+float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, bool a_pbr, MaterialGpu m, float2 uv, float lod, out float o_litLum, out float o_shadowLum)
 {
 	// The game's lighting space (as Lighting.hlsl before its output; linear lighting aware through Color::*).
-	const float3 diffuse = Color::Diffuse(albedo);
+	// (53o) True PBR: the page colour is Lighting's TRUE_PBR base colour (Color::Diffuse of the TRUE_PBR permutation).
+	float3 diffuse = a_pbr ? (SharedData::linearLightingSettings.enableLinearLighting ? albedo : Color::TrueLinearToGamma(albedo)) : Color::Diffuse(albedo);
 	const bool brightFix = (Size.w & kFlagBrightFix) != 0u;
 	// (53h) Brightness Fix: Lighting's rule (dirLightMult only outdoors) and VanillaDiffuseMult on the direct diffuse; off: 48g.
 	const float llDirLightMult = (SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && !(brightFix && SharedData::InInterior)) ?
 	                                 SharedData::linearLightingSettings.dirLightMult :
 	                                 1.0;
-	const float directMult = brightFix ? Color::VanillaDiffuseMult() : 1.0;
+	// (53o) True PBR direct light: Color::Light x PBRLightingCompensation, Lambert 1 / pi (BRDF::Diffuse_Lambert), no VanillaDiffuseMult.
+	const float directMult = brightFix ? (a_pbr ? Color::PBRLightingCompensation / Math::PI : Color::VanillaDiffuseMult()) : 1.0;
 	const float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) *
 	                             llDirLightMult;
 	float sunVisibility = 1.0;
 	if ((Size.w & kFlagSunVisibility) && (w0 & 0x200u))
 		sunVisibility = (w0 & 0x100u) ? 1.0 : 0.0;
-	float3 light = dirLightColor * saturate(dot(N, normalize(SharedData::DirLightDirection.xyz))) * sunVisibility * directMult;
+	[branch] if ((Size.w & kFlagCloud) && !SharedData::InInterior && !SharedData::HideSky && !SharedData::InMapMenu)
+		sunVisibility *= CloudShadow(hitPos);  // (53o) as ShadowSampling::GetWorldShadow
+	const float nl = dot(N, normalize(SharedData::DirLightDirection.xyz));
+	float sunGeometry = saturate(nl);
+	[flatten] if ((Size.w & kFlagFoliage) && (w0 & 7u) == kHitCutoutType)
+		sunGeometry += kLeafBackLight * saturate(-nl);  // (53o) leaf cards facing away from the sun: lit through
+	float3 light = dirLightColor * sunGeometry * sunVisibility * directMult;
+	const float3 sunUnshadowed = dirLightColor * sunGeometry * directMult;  // (53o) statistics only
 
-	float3 ambient = Color::Ambient(max(0.0, mul(SharedData::DirectionalAmbient, float4(N, 1.0))));
-	[branch] if ((Size.w & kFlagSkylighting) && !SharedData::InInterior)
+	// (53o) Shading Matches Screen: Lighting.hlsl's forward ambient (below); the DALC part gets MultiBounceAO after the lamps.
+	const bool screenAmbient = (Size.w & kFlagScreenAmbient) != 0u;
+	float3 dalcPart = 0.0;
+	float skyDiffuse = 1.0;
+	[branch] if (!screenAmbient)
 	{
-		// As DeferredCompositeCS's ambientSkyVisibility (folded normal, upward gain, fade at the probe grid's edge, MinDiffuseVisibility).
-		const sh2 sh = Skylighting::sample(SharedData::skylightingSettings, SkylightingProbeArray, stbn_vec3_2Dx1D_128x128x64, p, hitPos, N);
-		const float3 folded = normalize(float3(N.xy, max(0.0, N.z)));
-		float visibility = saturate(SphericalHarmonics::FuncProductIntegral(sh, SphericalHarmonics::EvaluateCosineLobe(folded)) / Math::PI);
-		visibility = lerp(1.0, visibility, Skylighting::getFadeOutFactor(hitPos));
-		visibility *= 1.0 + saturate(N.z) * (1.0 - SharedData::skylightingSettings.MinDiffuseVisibility);
-		ambient *= Skylighting::mixDiffuse(SharedData::skylightingSettings, visibility);
+		float3 ambient = Color::Ambient(max(0.0, mul(SharedData::DirectionalAmbient, float4(N, 1.0))));
+		[branch] if ((Size.w & kFlagSkylighting) && !SharedData::InInterior)
+		{
+			// As DeferredCompositeCS's ambientSkyVisibility (folded normal, upward gain, fade at the probe grid's edge, MinDiffuseVisibility).
+			const sh2 sh = Skylighting::sample(SharedData::skylightingSettings, SkylightingProbeArray, stbn_vec3_2Dx1D_128x128x64, p, hitPos, N);
+			const float3 folded = normalize(float3(N.xy, max(0.0, N.z)));
+			float visibility = saturate(SphericalHarmonics::FuncProductIntegral(sh, SphericalHarmonics::EvaluateCosineLobe(folded)) / Math::PI);
+			visibility = lerp(1.0, visibility, Skylighting::getFadeOutFactor(hitPos));
+			visibility *= 1.0 + saturate(N.z) * (1.0 - SharedData::skylightingSettings.MinDiffuseVisibility);
+			ambient *= Skylighting::mixDiffuse(SharedData::skylightingSettings, visibility);
+		}
+		light += ambient;
 	}
-	light += ambient;
+	else
+	{
+		float3 dalc = Color::Ambient(max(0.0, mul(SharedData::DirectionalAmbient, float4(N, 1.0))));
+		const bool ibl = (Size.w & kFlagIblBound) && SharedData::iblSettings.EnableDiffuseIBL && (!SharedData::InInterior || SharedData::iblSettings.EnableInterior);
+		if (ibl)
+			dalc *= SharedData::iblSettings.DALCAmount;
+		[branch] if ((Size.w & kFlagSkylighting) && !SharedData::InInterior)
+		{
+			// Lighting.hlsl: the cosine-lobe visibility at the normal, faded at the probe grid's edge, MinDiffuseVisibility.
+			const sh2 sh = Skylighting::sample(SharedData::skylightingSettings, SkylightingProbeArray, stbn_vec3_2Dx1D_128x128x64, p, hitPos, N);
+			skyDiffuse = saturate(SphericalHarmonics::FuncProductIntegral(sh, SphericalHarmonics::EvaluateCosineLobe(N)) / Math::PI);
+			skyDiffuse = lerp(1.0, skyDiffuse, Skylighting::getFadeOutFactor(hitPos));
+			skyDiffuse = Skylighting::mixDiffuse(SharedData::skylightingSettings, skyDiffuse);
+		}
+		float3 iblColor = 0.0;
+		[branch] if (ibl)
+			iblColor = Color::IrradianceToGamma(Color::Saturation(IBLColor(-N, skyDiffuse), SharedData::iblSettings.IBLSaturation) * SharedData::iblSettings.DiffuseIBLScale);
+		dalcPart = dalc;
+		light += dalc + iblColor;
+	}
+	// (53o) Vertex colour: Lighting.hlsl color *= vertexColor (x 1 + (1 - AO)(1 - skylighting) outdoors), on everything incl. emission.
+	[branch] if (Size.w & kFlagVertexColor)
+	{
+		const float vc = VertexColorOf(w0);
+		diffuse *= vc * (SharedData::InInterior ? 1.0 : 1.0 + (1.0 - vc) * (1.0 - skyDiffuse));
+	}
+
 
 	// (53k) Lamps Only on Smooth Surfaces: the trace marked a rough land pixel's record (bit 13, only with that switch): sun + ambient only.
 	// (53k) Nearest 16 Only: the lamp grid (t17) gives the lamps whose radius reaches this hit's cell (outside the grid: none, the loop's own
@@ -439,6 +574,19 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 		color = diffuse * (light + VanillaEmission(m, uv, lod));  // (48h) Lighting.hlsl: diffuseColor += emitColor; color = diffuseColor x baseColor
 	else
 		color = diffuse * light + max(m.Emissive.rgb, 0.0);  // 48g
+	[branch] if (screenAmbient)
+	{
+		// (53o) Skylighting::applySkylighting: the DALC part x MultiBounceAO(albedo, skylighting) in linear (IBL's part is not).
+		const float3 ambientColor = diffuse * dalcPart;
+		color = max(0.0, color - ambientColor) +
+		        Color::IrradianceToGamma(Color::IrradianceToLinear(ambientColor) * Color::MultiBounceAO(Color::IrradianceToLinear(diffuse / Color::PBRLightingScale), skyDiffuse));
+	}
+	if (a_pbr)
+		color *= Color::PBRLightingScale;  // (53o) Lighting.hlsl: color.xyz *= PBRLightingScale (TRUE_PBR)
+	const float3 sunNow = diffuse * sunUnshadowed * sunVisibility * (a_pbr ? Color::PBRLightingScale : 1.0);
+	const float3 sunFull = diffuse * sunUnshadowed * (a_pbr ? Color::PBRLightingScale : 1.0);
+	o_litLum = Color::RGBToLuminance(Color::IrradianceToLinear(max(0.0, color - sunNow + sunFull)));
+	o_shadowLum = Color::RGBToLuminance(Color::IrradianceToLinear(max(0.0, color - sunNow)));
 	return Color::IrradianceToLinear(max(0.0, color));
 }
 
@@ -481,6 +629,8 @@ bool ClearlyOnScreen(float3 hitPos)
 	float4 debug = 0.0;
 	float shadedLum = -1.0, screenLum = -1.0, logRatio = 0.0;
 	uint withMaterial = 0u, without = 0u;
+	uint classWord = 0xFFu;  // (53o) the compared pixel's bucket and markers (gsClass)
+	float ratioLinear = 0.0;  // (53o) shaded / screen, clamped to 1/16 .. 16
 	[branch] if (inside)
 	{
 		const uint w0 = ReflectOut[p];
@@ -502,6 +652,8 @@ bool ClearlyOnScreen(float3 hitPos)
 			const uint material = s1 & 0xFFFFu;
 			float use = 0.0;
 			float3 color = 0.0;
+			bool pbrHit = false;
+			float litLum = 0.0, shadowLum = 0.0;
 			// (53k) Skip Hits Seen on Screen (never with the debug view; the statistics keep one pixel of each 2x2, rotating).
 			bool skip = false;
 			[branch] if ((Size.w & kFlagSkipOnScreen) && !(Size.w & kFlagDebug) && (!(w0 & kWaterRecord) || (Size.w & kFlagSkipWater)))
@@ -515,7 +667,8 @@ bool ClearlyOnScreen(float3 hitPos)
 				float3 albedo;
 				float2 uv;
 				float lod;
-				float known = Albedo(ReflectSurf0[p], m, distance, albedo, uv, lod);
+				bool pbr;
+				float known = Albedo(ReflectSurf0[p], m, distance, albedo, uv, lod, pbr);
 				uint readyFrame = m.ReadyFrame;
 				[branch] if ((Size.w & kFlagGlow) && (m.Glow.z & (kEmitOn | kEmitGlowMap)) == (kEmitOn | kEmitGlowMap))
 				{
@@ -530,7 +683,8 @@ bool ClearlyOnScreen(float3 hitPos)
 				{
 					const float fade = saturate(float(Size.z - readyFrame) / max(Params.x, 1.0));
 					use = known * fade * Params.y;
-					color = ShadeHit(p, w0, hitPos, OctDecode8(s1 >> 16), albedo, m, uv, lod);
+					color = ShadeHit(p, w0, hitPos, OctDecode8(s1 >> 16), albedo, pbr, m, uv, lod, litLum, shadowLum);
+					pbrHit = pbr;
 				}
 			}
 			shade = float4(color, use);
@@ -562,7 +716,26 @@ bool ClearlyOnScreen(float3 hitPos)
 					const float b = Color::RGBToLuminance(screen);
 					shadedLum = min(a, 64.0);
 					screenLum = min(b, 64.0);
-					logRatio = clamp(log2(max(a, 1e-4) / max(b, 1e-4)), -4.0, 4.0);  // (48h) the robust (geometric) mean's sample
+					const float rawLog = log2(max(a, 1e-4) / max(b, 1e-4));
+					logRatio = clamp(rawLog, -4.0, 4.0);  // (48h) the robust (geometric) mean's sample
+					ratioLinear = exp2(logRatio);
+					// (53o) The class split: terrain / static / cut-out / object / character, water records their own class; x PBR.
+					const uint hitClass = (w0 & kWaterRecord) ? 5u : (type == 5u ? 0u : (type == 1u ? 1u : (type == 3u ? 2u : (type == 2u ? 3u : 4u))));
+					classWord = hitClass * 2u + (pbrHit ? 1u : 0u);
+					if (rawLog <= -4.0)
+						classWord |= 0x100u;
+					if (rawLog >= 4.0)
+						classWord |= 0x200u;
+					// (53o) The sun check: where the sun is at least half of the lit shading and the trace answered (tested), which of lit /
+					// shadowed the screen is closer to (in log), against the trace's answer.
+					[branch] if ((Size.w & kFlagSunVisibility) && (w0 & 0x200u) && litLum >= 2.0 * shadowLum && litLum > 1e-4)
+					{
+						classWord |= 0x400u;
+						const bool screenLit = abs(log2(max(b, 1e-4) / max(litLum, 1e-4))) < abs(log2(max(b, 1e-4) / max(shadowLum, 1e-4)));
+						const bool traceLit = (w0 & 0x100u) != 0u;
+						if (screenLit != traceLit)
+							classWord |= 0x800u;
+					}
 					const float ratio = clamp(log2(max(a, 1e-4) / max(b, 1e-4)), -2.0, 2.0);
 					// Green = within about 20 %, red = RT brighter, blue = RT darker (full colour at 4x).
 					debug = abs(ratio) < 0.25 ? float4(0.1, 0.9, 0.2, 0.75) : (ratio > 0.0 ? float4(1.0, 0.25 * (1.0 - ratio * 0.5), 0.1, 0.4 + 0.2 * ratio) : float4(0.1, 0.35 * (1.0 + ratio * 0.5), 1.0, 0.4 - 0.2 * ratio));
@@ -574,7 +747,8 @@ bool ClearlyOnScreen(float3 hitPos)
 			}
 		}
 		ShadeOut[p] = shade;
-		if (Size.w & kFlagDebug)
+		// (53o) The water SSR draw's dispatch of One Frame Late writes only its own (water) records: the land dispatch's colours stay.
+		if ((Size.w & kFlagDebug) && (!(Size.w & kFlagWaterOnly) || (w0 & kWaterRecord)))
 			DebugColor[p] = debug;
 	}
 	[branch] if (Size.w & kFlagStats)
@@ -583,6 +757,8 @@ bool ClearlyOnScreen(float3 hitPos)
 		gsScreen[gi] = screenLum;
 		gsCounts[gi] = withMaterial | (without << 16);
 		gsLog[gi] = logRatio;
+		gsClass[gi] = classWord;
+		gsRatio[gi] = ratioLinear;
 		GroupMemoryBarrierWithGroupSync();
 		[branch] if (gi == 0u)
 		{
@@ -609,6 +785,52 @@ bool ClearlyOnScreen(float3 hitPos)
 				Stats.InterlockedAdd(20, asuint(int(round(sumLog * 32.0))), previous);  // (48h) signed, two's complement
 				Stats.InterlockedAdd(24, n, previous);
 			}
+		}
+		else if (gi <= 12u)
+		{
+			// (53o) Bucket gi - 1: n, sum log2 x 32 (signed), sum ratio x 64, n at -4, n at +4.
+			const uint bucket = gi - 1u;
+			uint n = 0u, low = 0u, high = 0u;
+			float sumLog = 0.0, sumRatio = 0.0;
+			for (uint k = 0u; k < 64u; ++k) {
+				const uint c = gsClass[k];
+				if ((c & 0xFFu) == bucket) {
+					++n;
+					sumLog += gsLog[k];
+					sumRatio += gsRatio[k];
+					low += (c >> 8) & 1u;
+					high += (c >> 9) & 1u;
+				}
+			}
+			[branch] if (n > 0u)
+			{
+				uint previous;
+				const uint at = (kStatsClassBase + bucket * kStatsClassWords) * 4u;
+				Stats.InterlockedAdd(at, n, previous);
+				Stats.InterlockedAdd(at + 4u, asuint(int(round(sumLog * 32.0))), previous);
+				Stats.InterlockedAdd(at + 8u, uint(round(sumRatio * 64.0)), previous);
+				if (low)
+					Stats.InterlockedAdd(at + 12u, low, previous);
+				if (high)
+					Stats.InterlockedAdd(at + 16u, high, previous);
+			}
+		}
+		else if (gi == 13u)
+		{
+			// (53o) The sun check: compared hits where it mattered, and where trace and screen disagree.
+			uint tested = 0u, disagree = 0u;
+			for (uint k = 0u; k < 64u; ++k) {
+				const uint c = gsClass[k];
+				if ((c & 0xFFu) != 0xFFu) {
+					tested += (c >> 10) & 1u;
+					disagree += (c >> 11) & 1u;
+				}
+			}
+			uint previous;
+			if (tested)
+				Stats.InterlockedAdd(kStatsSunBase * 4u, tested, previous);
+			if (disagree)
+				Stats.InterlockedAdd(kStatsSunBase * 4u + 4u, disagree, previous);
 		}
 	}
 }

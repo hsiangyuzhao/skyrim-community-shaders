@@ -67,15 +67,17 @@ namespace RayTracingRT
 		std::uint64_t Align(std::uint64_t a_value, std::uint64_t a_alignment) { return (a_value + a_alignment - 1) & ~(a_alignment - 1); }
 
 		// (48f) The per-instance attribute table (TraceReflectCS RT_MATERIAL InstanceAttrs, uint4 per TLAS instance): attribute base (uint4
-		// elements; UINT32_MAX = none), its triangle count, the instance material | type << 16, unused.
+		// elements; UINT32_MAX = none), its triangle count, the instance material | type << 16, (53o) its BLAS's average vertex colour (RGB8 |
+		// 1 << 24; 0 = none: TraceReflectCS kFlagVertexColor).
 		constexpr std::uint32_t kInstanceAttrTerrain = 1u, kInstanceAttrCharacter = 2u, kInstanceAttrCharacterGroup = 3u;  // (48g) group
-		void WriteInstanceAttr(std::uint32_t* a_table, std::uint32_t a_index, std::uint32_t a_base, std::uint32_t a_triangles, std::uint16_t a_material, std::uint32_t a_type)
+		void WriteInstanceAttr(std::uint32_t* a_table, std::uint32_t a_index, std::uint32_t a_base, std::uint32_t a_triangles, std::uint16_t a_material, std::uint32_t a_type,
+			std::uint32_t a_vertexColor = 0)
 		{
 			std::uint32_t* entry = a_table + static_cast<std::size_t>(a_index) * 4;
 			entry[0] = a_base;
 			entry[1] = a_triangles;
 			entry[2] = static_cast<std::uint32_t>(a_material) | (a_type << 16);
-			entry[3] = 0;
+			entry[3] = a_vertexColor;
 		}
 
 		std::int64_t QpcNow()
@@ -3485,6 +3487,7 @@ namespace RayTracingRT
 		blas.uvCount = uvCount;
 		blas.attrOffset = attrOffset;
 		blas.attrCount = attrCount;
+		blas.vertexColor = a_geometry->AverageColor();  // (53o)
 		// (45f) Local box of the vertices the triangles use (for the TLAS self-check).
 		for (int a = 0; a < 3; ++a) {
 			blas.boundsMin[a] = FLT_MAX;
@@ -4328,7 +4331,9 @@ namespace RayTracingRT
 					attrBase = blas_[attrHandle].attrOffset;
 					attrTriangles = blas_[attrHandle].attrCount;
 				}
-				WriteInstanceAttr(instanceAttrs, instanceCount, attrBase, attrTriangles, instance.material, category == kCategoryTerrain ? kInstanceAttrTerrain : 0u);
+				const std::uint32_t vertexColor = (attrHandle < blas_.size() && blas_[attrHandle].state != BlasState::Free) ? blas_[attrHandle].vertexColor : 0u;  // (53o)
+				WriteInstanceAttr(instanceAttrs, instanceCount, attrBase, attrTriangles, instance.material, category == kCategoryTerrain ? kInstanceAttrTerrain : 0u,
+					category == kCategoryTerrain ? 0u : vertexColor);
 			}
 			descs[instanceCount++] = desc;
 		}

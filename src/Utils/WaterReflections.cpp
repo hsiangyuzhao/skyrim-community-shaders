@@ -927,7 +927,10 @@ namespace WaterReflections
 						UINT vpCount = 1;
 						context->RSGetViewports(&vpCount, &vp);
 						RayTracing::WaterReflectionRT rt{};
-						if (globals::features::rayTracing.AcquireWaterReflections(context, vpCount ? static_cast<uint32_t>(vp.Width + 0.5f) : 0u, rt)) {
+						// (53o) The draw's ColorTex (t1): the screen side of the water records' brightness comparison / RT Shading vs Screen.
+						winrt::com_ptr<ID3D11ShaderResourceView> colorTex;
+						context->PSGetShaderResources(1, 1, colorTex.put());
+						if (globals::features::rayTracing.AcquireWaterReflections(context, vpCount ? static_cast<uint32_t>(vp.Width + 0.5f) : 0u, rt, colorTex.get())) {
 							g_rt = rt;
 							g_rtFrame = globals::state->frameCount;
 						}

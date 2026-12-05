@@ -168,6 +168,11 @@ namespace RayTracingScene
 		// (49h) "Hair: Ignore Faint Strands in RT" (same switch): a kGreater alpha test keeps alpha > threshold (half an 8-bit step up), not
 		// alpha >= threshold. A change re-captures the scene.
 		bool strictAlpha = false;
+		// (53o) Shading Matches Screen (RT reflections): "True PBR" -- materials / landscape quads record whether they are True PBR (and the PBR
+		// landscape's layers are read from its own texture list); "Vertex Colour" -- each BLAS records its shapes' average vertex colour. Both
+		// only with materials; a change re-captures the scene.
+		bool pbrMaterials = false;
+		bool vertexColors = false;
 		bool operator==(const SceneConfig&) const = default;
 	};
 
@@ -593,6 +598,8 @@ namespace RayTracingScene
 				float lo[3]{}, hi[3]{};
 				std::uint8_t side = 0;
 				std::uint32_t firstTriangle = UINT32_MAX;  // (48f) into stageAttributes (kAttributeWords per triangle); UINT32_MAX = none
+				double colorSum[3] = { 0.0, 0.0, 0.0 };     // (53o) vertex colours (ChunkGeometry::colorSum)
+				double colorVertices = 0.0, plainVertices = 0.0;
 			};
 			bool spatial = false;  // captured with Spatial Static Chunks (fixed for the capture)
 			std::vector<float> stagePositions;

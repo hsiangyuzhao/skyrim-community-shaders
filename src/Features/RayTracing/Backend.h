@@ -68,6 +68,24 @@ namespace RayTracingRT
 		/// (every BLAS before 48f, and every BLAS while RT Reflections is Off or Capture Materials is off). Kept in their own buffer for the
 		/// BLAS's life (Backend::CreateBlas); a wrong size is ignored (no attributes).
 		std::vector<std::uint32_t> attributes;
+		/// (53o) Shading Matches Screen: Vertex Colour. The vertex colours of the shapes in it (sum over vertices of shapes the Lighting shader
+		/// colours: kVertexColors), and the vertices of shapes it does not colour (white). Nothing added = unknown (white).
+		double colorSum[3] = { 0.0, 0.0, 0.0 };
+		double colorVertices = 0.0;
+		double plainVertices = 0.0;
+		/// (53o) The average as RGB8 | 1 << 24 (InstanceAttrs.w; TraceReflectCS), 0 = none.
+		[[nodiscard]] std::uint32_t AverageColor() const
+		{
+			if (colorVertices <= 0.0)
+				return 0u;
+			const double total = colorVertices + plainVertices;
+			std::uint32_t packed = 1u << 24;
+			for (int c = 0; c < 3; ++c) {
+				const double v = (colorSum[c] + plainVertices) / total;
+				packed |= static_cast<std::uint32_t>(std::clamp(std::lround(v * 255.0), 0l, 255l)) << (8 * c);
+			}
+			return packed;
+		}
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(positions.size() / 3); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -578,6 +596,7 @@ namespace RayTracingRT
 		float color[3]{};               // the emissive colour (EmitColor / multiplier)
 		float mult = 0.0f;              // the emissive multiplier
 		const float* source = nullptr;  // External Emittance: the source form's NiColor (r, g, b; refreshed at runtime; forms live all session)
+		const void* region = nullptr;   // (53o) ... when that form is a region (RE::TESRegion; Window Light Glass)
 		bool glowMap = false;           // the glow-map technique (EmitColor x glow texture)
 		ID3D11Texture2D* glowTexture = nullptr;
 		ID3D11ShaderResourceView* glowView = nullptr;
@@ -1242,10 +1261,18 @@ namespace RayTracingRT
 		/// texcoord transform (offset xy, scale zw). kNoMaterial when not enabled / refused (counted). Counted per user (ReleaseMaterial).
 		/// (48g) / (48h) a_emission: the shape's emission (null = none): 48g's own-emit product plus the EmitColor / glow map of Lighting.hlsl;
 		/// the glow texture gets its own copy layer (same pages and budget). External Emittance colours are refreshed in UpdateMaterials.
-		std::uint16_t AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission = nullptr);
+		std::uint16_t AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission = nullptr,
+			std::uint32_t a_pad = 0);  // (53o) a_pad: MaterialGpu::pad (kMatPadPbr; part of the key)
 		/// A terrain quadrant's material: its six layer textures (their copies' last mip is the layer's average colour) and the quadrant's
 		/// average vertex colour (RGBA8). Never shared.
-		std::uint16_t AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint);
+		std::uint16_t AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad = 0);  // (53o) PBR quad / layer bits
+		/// (53o) Shading Matches Screen: Window Light Glass. Called at each emission refresh for a material whose External Emittance source is a
+		/// region (MaterialEmission::region): true = o_rgb is the colour to use (Window Light's glass colour this frame); null = the engine's.
+		using EmitOverride = bool (*)(const void* a_region, float o_rgb[3]);
+		void SetEmitOverride(EmitOverride a_override) { emitOverride_ = a_override; }
+		/// (53o) MaterialGpu::pad bits (ReflectShadeCS kPad*): a True PBR material; a landscape quad drawn by the PBR landscape shader, and which of
+		/// its six layers are PBR tiles (bit 8 + layer).
+		static constexpr std::uint32_t kMatPadPbr = 1u, kMatPadPbrQuad = 0x80u, kMatPadPbrLayerShift = 8u;
 		/// Drops one user; the id (and its table entry) is recycled kMaterialRetireFrames later (a hit record of a frame in flight may name it).
 		void ReleaseMaterial(std::uint16_t a_material);
 		/// D3D11, render thread, never while the loading screen is presented: takes finished pages (created on a worker thread), starts the
@@ -1440,6 +1467,7 @@ namespace RayTracingRT
 			std::uint32_t attrCount = 0;
 			// (47l) A wind BLAS: its WindMesh (winds_); never in the build queue, never compacted (Ready once first built).
 			std::uint32_t wind = UINT32_MAX;
+			std::uint32_t vertexColor = 0;  // (53o) ChunkGeometry::AverageColor at creation (InstanceAttrs.w)
 		};
 
 		// (47l) Foliage sway (BackendWind.cpp).
@@ -1651,7 +1679,9 @@ namespace RayTracingRT
 			float emitColor[3] = { 0.0f, 0.0f, 0.0f };  // colour (not multiplied); for a sourced one the last value read
 			float emitMult = 0.0f;
 			const float* emitSource = nullptr;
+			const void* emitRegion = nullptr;         // (53o) the source is this region's emittance (Window Light Glass)
 			bool emitSourceDead = false;              // a read of the source faulted: not read again
+			std::uint32_t pad = 0;                    // (53o) MaterialGpu::pad (kMatPad*)
 			std::uint32_t users = 0;
 			bool terrain = false;
 			bool live = false;      // allocated (also while retired)
@@ -1667,6 +1697,7 @@ namespace RayTracingRT
 			std::uint32_t emitFlags;
 			std::uint32_t emit[4];
 			std::uint64_t source;
+			std::uint32_t pad;  // (53o)
 			bool operator==(const MatKey&) const = default;
 		};
 		static MatKey MakeMatKey(std::uint32_t a_texture, const float a_uv[4], const float a_emissive[3], const MatEntry& a_emit)
@@ -1683,6 +1714,7 @@ namespace RayTracingRT
 				key.emit[i] = a_emit.emitSource ? 0u : std::bit_cast<std::uint32_t>(a_emit.emitColor[i]);
 			key.emit[3] = std::bit_cast<std::uint32_t>(a_emit.emitMult);
 			key.source = reinterpret_cast<std::uintptr_t>(a_emit.emitSource);
+			key.pad = a_emit.pad;
 			return key;
 		}
 		struct MatKeyHash
@@ -1697,6 +1729,7 @@ namespace RayTracingRT
 				for (const auto v : a_key.emit)
 					h = h * 1000003u ^ v;
 				h = h * 1000003u ^ static_cast<std::size_t>(a_key.source);
+				h = h * 1000003u ^ a_key.pad;  // (53o)
 				return h;
 			}
 		};
@@ -1704,6 +1737,7 @@ namespace RayTracingRT
 		/// colour marks the table dirty (never the key: the material keeps its id).
 		void RefreshEmission();
 		std::uint32_t emitRefreshTick_ = 0;
+		EmitOverride emitOverride_ = nullptr;  // (53o)
 		std::vector<std::uint8_t> glowMarks_;  // (48h) UpdateMaterialStats scratch (distinct glow textures)
 		struct MatPage
 		{

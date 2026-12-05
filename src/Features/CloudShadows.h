@@ -64,6 +64,8 @@ public:
 	void CaptureFromViewIfPending();
 	/** @brief Frames since the last capture from either source, or UINT32_MAX before the first. */
 	uint32_t FramesSinceCapture() const;
+	/** @brief (53o) The occlusion copy this frame's draws read (as EarlyPrepass binds it), or null (not loaded, no full sky, a stale capture). */
+	ID3D11ShaderResourceView* ReflectionShadowSRV() const;
 
 	std::unique_ptr<Texture2D> texCubemapCloudOcc;
 	std::unique_ptr<Texture2D> texCubemapCloudOccCopy;
