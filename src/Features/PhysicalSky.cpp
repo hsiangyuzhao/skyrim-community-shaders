@@ -118,6 +118,7 @@ void PhysicalSky::LoadSettings(json& o_json)
 		// (44h) moonsFadeInDaylight no longer loaded: fixed on (47m: in the code).
 		settings.moonDaylightFade = o_json.value("moonDaylightFade", defaults.moonDaylightFade);
 		settings.moonCloudLight = o_json.value("moonCloudLight", defaults.moonCloudLight);
+		settings.cloudGlowFollowsSky = o_json.value("cloudGlowFollowsSky", defaults.cloudGlowFollowsSky);  // (53j)
 		settings.moonCloudStrength = o_json.value("moonCloudStrength", defaults.moonCloudStrength);
 		settings.moonCloudHalo = o_json.value("moonCloudHalo", defaults.moonCloudHalo);
 		// (48o) skyFixes (47a), skyPrecision (47b) and moonPlanetshine (48b) are always on; their keys are ignored.
@@ -268,6 +269,7 @@ void PhysicalSky::SaveSettings(json& o_json)
 	// (44h) moonsFadeInDaylight no longer saved: fixed on (47m: in the code).
 	o_json["moonDaylightFade"] = settings.moonDaylightFade;
 	o_json["moonCloudLight"] = settings.moonCloudLight;
+	o_json["cloudGlowFollowsSky"] = settings.cloudGlowFollowsSky;  // (53j)
 	o_json["moonCloudStrength"] = settings.moonCloudStrength;
 	o_json["moonCloudHalo"] = settings.moonCloudHalo;
 	o_json["aerosolPreset"] = settings.aerosolPreset;  // (47b)
@@ -738,6 +740,20 @@ void PhysicalSky::SettingsClouds()
 				ImGui::Text("Extra glow on thin clouds right around the moon. 0 = none. Default 1.");
 		}
 	}
+	// (53j)
+	ImGui::Checkbox("Cloud Glow Follows Sky Brightness", &settings.cloudGlowFollowsSky);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"On (default): overcast skies no longer glow brighter than a clear sky at dusk.\n"
+			"The game adds a flat glow to every cloud, set by the weather's image space (its Sky Scale, 0.8 x that value).\n"
+			"Physical Sky lights the clouds itself, but this glow stayed: after sunset the clear sky darkens while the\n"
+			"glow keeps its sunset value, so an overcast sky (clouds everywhere) came out about 6x brighter than a clear\n"
+			"one around 19:30, and through the sky light it brightened the ground and the reflections too.\n"
+			"Now the glow is limited so a cloud layer makes the sky at most %.0fx as bright as the clear sky behind it (thin\n"
+			"clouds keep more of it, so clear-weather sunset clouds stay as they were). By day nothing changes (the sky is far\n"
+			"brighter than the glow); at night overcast clouds get somewhat darker.\n"
+			"Off: as in 53i.",
+			kCloudGlowLimit);
 
 	ImGui::SliderFloat("Vanilla Mix", &settings.cloudOriginalMix, 0.f, 2.f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -1427,6 +1443,9 @@ void PhysicalSky::UpdateCloudData(float a_exposure, float a_sunElevation)
 	// fixed (47m, pinned since 44h): "Moons Fade in Daylight" on.
 	cloudCbData.flags |= kCloudMoonDaylightFade;
 	cloudCbData.moonDaylightFade = std::clamp(s.moonDaylightFade, 0.f, 100.f);
+	// (53j) "Cloud Glow Follows Sky Brightness": independent of the Cloud Lighting mode (the glow term is added in both).
+	if (s.cloudGlowFollowsSky)
+		cloudCbData.flags |= kCloudGlowFollowsSky;
 
 	if (s.cloudLighting != kCloudLightingAll)
 		return;  // no flag: Sky.hlsl runs the 42a RelightCloud exactly

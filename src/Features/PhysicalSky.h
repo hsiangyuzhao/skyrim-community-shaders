@@ -243,6 +243,10 @@ struct PhysicalSky final : public Feature
 		/// (near black at night) instead of through it. Off = the 42b picture exactly. Needs
 		/// Cloud Lighting "Sun + Moons + Sky".
 		bool moonCloudLight = true;
+		/// (53j) "Cloud Glow Follows Sky Brightness": the engine's flat cloud glow (Sky.hlsl yyy = Sky(PParams.y), PParams.y = 0.833 x the
+		/// image space's HDR Sky Scale) is limited per pixel so a cloud layer never makes the sky brighter than kCloudGlowLimit x the
+		/// clear physical sky behind it. Off = 53i.
+		bool cloudGlowFollowsSky = true;
 		/// (44h) "Moonlight Strength", 0-3.
 		float moonCloudStrength = 0.5f;
 		/// (44h) "Moon Halo": forward-scatter glow on thin cloud near the moon, 0-4.
@@ -508,7 +512,9 @@ struct PhysicalSky final : public Feature
 		kCloudMultiLight = 1u << 0,        // "Cloud Lighting: Sun + Moons + Sky"
 		kCloudMoonDaylightFade = 1u << 1,  // "Moons Fade in Daylight" (fixed on since 44h)
 		kCloudMoonDirect = 1u << 2,        // (44h) "Moonlight on Clouds": moons added after the weather cloud colour
+		kCloudGlowFollowsSky = 1u << 3,    // (53j) "Cloud Glow Follows Sky Brightness" (Sky.hlsl CloudGlow::Flag)
 	};
+	static constexpr float kCloudGlowLimit = 3.f;  // (53j) Sky.hlsl CloudGlow::K (the tooltip's number)
 	struct CloudCbData
 	{
 		float3 sunColor = {};  // DirLightColor units, before transmittance

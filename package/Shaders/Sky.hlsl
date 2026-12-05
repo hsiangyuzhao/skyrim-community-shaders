@@ -462,6 +462,33 @@ namespace MoonSky
 		return drown;
 	}
 }
+
+// (53j) "Cloud Glow Follows Sky Brightness" (F11 > Sky > Physical Sky > Clouds): PhysSkyCloudFlags bit 3 (PhysicalSky::kCloudGlowFollowsSky),
+// named here so SharedData.hlsli stays byte-identical. The engine adds yyy = Sky(PParams.y) to every cloud pixel; PParams.y = 0.833 x the
+// image space's HDR Sky Scale (BSSkyShader::SetupGeometry, SkyrimSE 1.5.97: global 513233 (1 / 1.2) x ImageSpaceManager data.baseData.hdr
+// .skyScale; 0 for the moons and the sun glare). Under Physical Sky that flat glow keeps its sunset value while the clear sky darkens after
+// sunset, so an overcast dome (alpha ~0.8) was ~6x the clear sky at 19:30. Limited per pixel so the layer, blended over the clear sky L
+// behind it (the sky-view LUT as drawn, Sky Fixes' brightness included), makes it at most K x L: a g + (1 - a) L <= K L, i.e.
+// g <= L (1 + (K - 1) / a). Opaque layers: g <= K L; thin ones keep more (clear-weather sunset clouds unchanged). Clouds only.
+namespace CloudGlow
+{
+	static const uint Flag = (1 << 3);
+	static const float K = 3.0;  // PhysicalSky::kCloudGlowLimit
+
+	bool On() { return SharedData::physSkyData.enabled && (SharedData::physSkyCloudData.Flags & Flag) != 0; }
+
+	float3 Limit(float3 a_glow, float3 a_dir, float a_alpha)
+	{
+		float3 sky = max(PhysSky::TexSvLut.SampleLevel(PhysSky::SampSv, PhysSky::SkyViewLutUv(a_dir), 0).rgb, 0.0);
+		[flatten] if (SharedData::physSkyData.tonemapper == 1)
+			sky = Color::LinearToGamma(sky);  // as SampleSky draws it without Linear Lighting
+		else if (SharedData::physSkyData.tonemapper == 2)
+			sky = sky / (1.0 + sky);
+		const float limit = Color::RGBToLuminance(sky) * (1.0 + (K - 1.0) / max(saturate(a_alpha), 0.05));
+		const float glow = Color::RGBToLuminance(max(a_glow, 0.0));
+		return glow > limit ? a_glow * (limit / glow) : a_glow;
+	}
+}
 #	endif
 
 PS_OUTPUT main(PS_INPUT input)
@@ -518,6 +545,11 @@ PS_OUTPUT main(PS_INPUT input)
 		} else
 			baseColor.rgb = PhysSky::RelightCloud(baseColor, viewDir, float3(0, 0, 0) + viewDir * psCloudDist, PhysSky::SampTr, SampBaseSampler);
 	}
+#		endif
+#		if defined(PS_CLOUDS)
+	// (53j) "Cloud Glow Follows Sky Brightness": the engine's flat cloud glow limited by the clear sky behind this pixel.
+	[branch] if (CloudGlow::On())
+		yyy = CloudGlow::Limit(yyy, viewDir, input.Color.w * baseColor.w);
 #		endif
 
 #		if defined(DITHER)
