@@ -148,11 +148,12 @@ public:
 	};
 	DiagProbe diagProbe[2];
 	/// The engine's water-reflection cube (cubemapRenderTargets[kREFLECTIONS], what InferCubemapCS fills off-screen directions of the
-	/// reflections probe from), read with Dynamic Cubemaps' convention (the texel at sampling vector v shows the world towards -v).
+	/// reflections probe from), read with Dynamic Cubemaps' convention ((53j) the texel at sampling vector v shows the world towards v).
 	struct DiagCube
 	{
 		bool valid = false;
 		float all = 0.0f, upper = 0.0f, lower = 0.0f;  ///< mean luminance: all directions, above / below the horizon
+		float band[3] = {};  ///< (53j) mean luminance above the horizon by elevation: 0-10, 10-45, 45-90 degrees
 	} diagEngine;
 	uint32_t diagFrame = 0;               ///< frames counted by UpdateCubemap
 	uint32_t diagWantedUntil = 0;         ///< the node was drawn recently (readback and preview run until this frame)
@@ -182,13 +183,20 @@ public:
 		int object = -1;        ///< BSSkyShaderProperty::SkyObject
 		int cloudLayer = -1;    ///< usCloudLayer (clouds only)
 		uint32_t pixelDescriptor = 0;
-		bool csShader = false;  ///< the Community Shaders pixel shader was bound (else the game's)
+		bool csShader = false;  ///< the Community Shaders pixel shader was bound (else the game's); (53j) compared with the bound PS (PSGetShader)
 		bool blend = false;
 		int srcBlend = -1, dstBlend = -1;
 		float color[4] = {};    ///< kBlendColor (the layer's colour and alpha as the engine set them)
 		float blendValue = 0.0f;
 		std::string texture;
 		std::string geometry;
+		/// (53j) The engine's constants of this draw (GPU copies of the bound PS / VS b2 right after SetupGeometry, read back after the frame):
+		/// PParams (x texture fade / lerp, y the flat glow: 0.833 x the image space's HDR Sky Scale), VParams (0.833), BlendColor[0..2].
+		bool constantsValid = false;
+		float pparams[2] = {};
+		float vparams = 0.0f;
+		float blendColor[3][4] = {};
+		int constantSlot = -1;  ///< 80-byte slot in skyCensusStaging (-1 = not copied)
 	};
 	std::atomic<bool> skyCensusArmed = false;  ///< checked first by the hook (cheap while off)
 	int skyCensusPhase = 0;                    ///< 1 = the whole first frame, 2 = waiting for a reflection-cube frame
@@ -198,6 +206,13 @@ public:
 	bool skyCensusCubeSeen = false;
 	std::vector<SkyDraw> skyCensus;
 	std::string skyCensusStatus = "not run";
+	/// (53j) Staging buffer for the census' constant copies (512 slots x 80 bytes: PS b2 c0, VS b2 c12..c15) and the readback state.
+	winrt::com_ptr<ID3D11Buffer> skyCensusStaging;
+	bool skyCensusReadbackPending = false;
+	uint32_t skyCensusReadbackFrame = 0;
+	std::string skyCensusWhy;
+	void ReadSkyCensusConstants();
+	void LogSkyCensus();
 	void OnSkyDraw(RE::BSShader* a_shader, RE::BSRenderPass* a_pass);
 	void UpdateSkyCensus();  ///< frame boundary (UpdateDiagnostics)
 	void FinishSkyCensus(const char* a_why);

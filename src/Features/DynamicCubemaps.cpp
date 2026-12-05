@@ -864,8 +864,9 @@ namespace
 		}
 	}
 
-	/// Sign of the world z of what a cube texel shows: UpdateCubemapCS stores at sampling vector v (GetSamplingVector) what lies towards
-	/// -v, and InferCubemapCS reads the engine cube with the same v.
+	/// World z of what a cube texel shows (unnormalised sampling-vector z): the texel at sampling vector v (GetSamplingVector) shows what lies
+	/// towards v (UpdateCubemapCS writes the screen point in direction v there; InferCubemapCS, the specular sampling, DiffuseIBLCS and IBL
+	/// read it with the same v). (53j) 53i returned -vz, which swapped the above / below columns, the F12 upper / lower keys and the legend.
 	float DiagShownDirectionZ(uint32_t a_face, float a_u, float a_v)
 	{
 		const float x = 2.0f * a_u - 1.0f;
@@ -891,7 +892,17 @@ namespace
 			vz = -1.0f;
 			break;
 		}
-		return -vz;
+		return vz;
+	}
+
+	/// (53j) Elevation (degrees) of what a cube texel shows: asin of the unit sampling vector's z (the other two components are 1 and one of
+	/// x, y in every face, so |v| = sqrt(1 + x^2 + y^2)).
+	float DiagShownElevation(uint32_t a_face, float a_u, float a_v)
+	{
+		const float x = 2.0f * a_u - 1.0f;
+		const float y = 2.0f * (1.0f - a_v) - 1.0f;
+		const float z = DiagShownDirectionZ(a_face, a_u, a_v);
+		return DirectX::XMConvertToDegrees(std::asin(std::clamp(z / std::sqrt(1.0f + x * x + y * y), -1.0f, 1.0f)));
 	}
 
 	constexpr float DiagLuminance(const float a_rgb[4]) { return 0.2126f * a_rgb[0] + 0.7152f * a_rgb[1] + 0.0722f * a_rgb[2]; }
@@ -1118,6 +1129,7 @@ void DynamicCubemaps::UpdateDiagnostics()
 			status += std::format("; engine cube format {} not read", static_cast<int>(engineDesc.Format));
 		} else {
 			double all = 0.0, upper = 0.0, lower = 0.0, nAll = 0.0, nUpper = 0.0, nLower = 0.0;
+			double band[3] = {}, nBand[3] = {};  // (53j) above the horizon: 0-10, 10-45, 45-90 degrees
 			const uint32_t w = engineDesc.Width, h = engineDesc.Height;
 			const uint32_t step = std::max(1u, w / 32u);
 			for (uint32_t face = 0; face < 6; ++face) {
@@ -1133,6 +1145,10 @@ void DynamicCubemaps::UpdateDiagnostics()
 						if (z > 0.0f) {
 							upper += Y;
 							nUpper += 1.0;
+							const float elevation = DiagShownElevation(face, (x + 0.5f) / w, (y + 0.5f) / h);
+							const int b = elevation < 10.0f ? 0 : (elevation < 45.0f ? 1 : 2);
+							band[b] += Y;
+							nBand[b] += 1.0;
 						} else if (z < 0.0f) {
 							lower += Y;
 							nLower += 1.0;
@@ -1144,6 +1160,8 @@ void DynamicCubemaps::UpdateDiagnostics()
 			diagEngine.all = nAll > 0.0 ? static_cast<float>(all / nAll) : 0.0f;
 			diagEngine.upper = nUpper > 0.0 ? static_cast<float>(upper / nUpper) : 0.0f;
 			diagEngine.lower = nLower > 0.0 ? static_cast<float>(lower / nLower) : 0.0f;
+			for (int b = 0; b < 3; ++b)
+				diagEngine.band[b] = nBand[b] > 0.0 ? static_cast<float>(band[b] / nBand[b]) : 0.0f;
 		}
 		diagStatus = status;
 		for (int t = 0; t < 7; ++t)
@@ -1286,6 +1304,12 @@ void DynamicCubemaps::DrawDiagnostics()
 			ImGui::Text(
 				"Capture: what the last screen capture holds. Probe: the finished cube over the same texels.\n"
 				"Filled: directions never on screen, taken from the engine reflection cube (reflections probe) or the default cube (plain).");
+		// (53j) The engine cube's sky side by elevation (where the overcast-dusk excess sits: low dome layers vs the zenith).
+		if (diagEngine.valid)
+			ImGui::Text("Engine reflection cube above the horizon, by elevation: 0-10 deg %.4f | 10-45 deg %.4f | 45-90 deg %.4f", diagEngine.band[0], diagEngine.band[1],
+				diagEngine.band[2]);
+		else
+			ImGui::TextDisabled("Engine reflection cube by elevation: not read yet");
 		ImGui::TreePop();
 	}
 
@@ -1317,12 +1341,12 @@ void DynamicCubemaps::DrawDiagnostics()
 		ImGui::EndGroup();
 	}
 	ImGui::TextDisabled(
-		"As Dynamic Cubemaps reads them, face 0 shows -X, 1 +X, 2 -Y, 3 +Y, 4 down (-Z), 5 up (+Z).\n"
-		"So the sky should be in face 5 and the upper halves of faces 0-3 of both cubes.");
+		"As Dynamic Cubemaps reads them, face 0 shows +X, 1 -X, 2 +Y, 3 -Y, 4 up (+Z), 5 down (-Z).\n"
+		"So the sky should be in face 4 and the upper halves of faces 0-3 of both cubes.");
 
 	// (53i) Sky draw census.
 	ImGui::SeparatorText("Sky Draws");
-	ImGui::BeginDisabled(skyCensusArmed.load());
+	ImGui::BeginDisabled(skyCensusArmed.load() || skyCensusReadbackPending);
 	if (ImGui::Button("Count Sky Draws for 1 Frame")) {
 		skyCensus.clear();
 		skyCensusPhase = 0;
@@ -1336,13 +1360,15 @@ void DynamicCubemaps::DrawDiagnostics()
 			"Lists every sky draw (sun, moons, stars, atmosphere, each cloud layer) of one frame, and of the next frame that draws the\n"
 			"engine's reflection cube if the first one did not. Also written to CommunityShaders.log.\n"
 			"CS: the Community Shaders sky shader was used. Phys: Physical Sky relights this draw (a Clouds technique in our shader);\n"
-			"cloud layers without it are drawn in the weather's own colour. Colour: the layer's colour and alpha as the game set them.");
+			"cloud layers without it are drawn in the weather's own colour. Colour: the layer's colour and alpha as the game set them.\n"
+			"PParams.y (53j): the flat glow the game adds to the draw (0.833 x the image space's HDR Sky Scale; 0 for the moons and the sun\n"
+			"glare); Physical Sky > Clouds > Cloud Glow Follows Sky Brightness limits it on clouds. The log line has all the constants.");
 	ImGui::SameLine();
 	ImGui::TextDisabled("%s", skyCensusStatus.c_str());
-	if (!skyCensus.empty() && !skyCensusArmed &&
-		ImGui::BeginTable("##skycensus", 9, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY, { 0.0f, 260.0f })) {
+	if (!skyCensus.empty() && !skyCensusArmed && !skyCensusReadbackPending &&
+		ImGui::BeginTable("##skycensus", 10, ImGuiTableFlags_Borders | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY, { 0.0f, 260.0f })) {
 		ImGui::TableSetupScrollFreeze(0, 1);
-		for (const char* h : { "Target", "Object", "Layer", "Technique", "CS", "Phys", "Blend", "Colour (r g b a)", "Texture" })
+		for (const char* h : { "Target", "Object", "Layer", "Technique", "CS", "Phys", "Blend", "Colour (r g b a)", "PParams.y (glow)", "Texture" })
 			ImGui::TableSetupColumn(h);
 		ImGui::TableHeadersRow();
 		for (const auto& d : skyCensus) {
@@ -1367,6 +1393,11 @@ void DynamicCubemaps::DrawDiagnostics()
 				ImGui::TextDisabled("off");
 			ImGui::TableNextColumn();
 			ImGui::Text("%.2f %.2f %.2f  a %.2f", d.color[0], d.color[1], d.color[2], d.color[3]);
+			ImGui::TableNextColumn();  // (53j)
+			if (d.constantsValid)
+				ImGui::Text("%.4f", d.pparams[1]);
+			else
+				ImGui::TextDisabled("-");
 			ImGui::TableNextColumn();
 			ImGui::TextUnformatted(d.texture.c_str());
 		}
@@ -1402,7 +1433,8 @@ nlohmann::json DynamicCubemaps::DiagnosticsJson() const
 		};
 	}
 	if (diagEngine.valid)
-		j["engine_cube"] = { { "upper", diagEngine.upper }, { "lower", diagEngine.lower }, { "all", diagEngine.all } };
+		j["engine_cube"] = { { "upper", diagEngine.upper }, { "lower", diagEngine.lower }, { "all", diagEngine.all },
+			{ "upper_by_elevation", { { "0_10", diagEngine.band[0] }, { "10_45", diagEngine.band[1] }, { "45_90", diagEngine.band[2] } } } };  // (53j)
 	return j;
 }
 
@@ -1464,9 +1496,53 @@ void DynamicCubemaps::OnSkyDraw(RE::BSShader* a_shader, RE::BSRenderPass* a_pass
 	auto* state = globals::state;
 	d.pixelDescriptor = state->currentPixelDescriptor;
 	auto* shaderCache = globals::shaderCache;
-	if (shaderCache && shaderCache->IsEnabled() && a_shader && globals::game::currentPixelShader) {
-		auto* bound = *globals::game::currentPixelShader;
-		d.csShader = bound != nullptr && bound == shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor);
+	// (53j) The PS actually bound: the SetPixelShader hook binds ours but leaves the game's object in currentPixelShader, so 53i's comparison
+	// with that was always false ("CS no", "Phys no").
+	if (shaderCache && shaderCache->IsEnabled() && a_shader) {
+		ID3D11PixelShader* bound = nullptr;
+		context->PSGetShader(&bound, nullptr, nullptr);
+		if (bound) {
+			auto* ours = shaderCache->GetPixelShader(*a_shader, state->modifiedPixelDescriptor);
+			d.csShader = ours && reinterpret_cast<ID3D11PixelShader*>(ours->shader) == bound;
+			bound->Release();
+		}
+	}
+	// (53j) The engine's constants of this draw: copy PS b2 c0 (PParams) and VS b2 c12..c15 (EyePosition + VParams, BlendColor[0..2]) into a
+	// staging slot now (GPU order keeps the contents of this draw), read back after the census.
+	if (skyCensus.size() < 512 && !REL::Module::IsVR()) {  // VR: other VS constant offsets (BlendColor at c26)
+		if (!skyCensusStaging) {
+			D3D11_BUFFER_DESC bd{};
+			bd.ByteWidth = 512 * 80;
+			bd.Usage = D3D11_USAGE_STAGING;
+			bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			if (FAILED(globals::d3d::device->CreateBuffer(&bd, nullptr, skyCensusStaging.put())))
+				skyCensusStaging = nullptr;
+		}
+		winrt::com_ptr<ID3D11DeviceContext1> context1;
+		if (skyCensusStaging && SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(context1.put())))) {
+			const UINT slot = static_cast<UINT>(skyCensus.size());
+			ID3D11Buffer* ps = nullptr;
+			ID3D11Buffer* vs = nullptr;
+			UINT psFirst = 0, psNum = 0, vsFirst = 0, vsNum = 0;
+			context1->PSGetConstantBuffers1(2, 1, &ps, &psFirst, &psNum);
+			context1->VSGetConstantBuffers1(2, 1, &vs, &vsFirst, &vsNum);
+			auto sizeOf = [](ID3D11Buffer* a_buffer) {
+				D3D11_BUFFER_DESC desc{};
+				a_buffer->GetDesc(&desc);
+				return desc.ByteWidth;
+			};
+			if (ps && vs && sizeOf(ps) >= psFirst * 16 + 16 && sizeOf(vs) >= vsFirst * 16 + 16 * 16) {
+				const D3D11_BOX psBox{ psFirst * 16, 0, 0, psFirst * 16 + 16, 1, 1 };
+				const D3D11_BOX vsBox{ vsFirst * 16 + 12 * 16, 0, 0, vsFirst * 16 + 16 * 16, 1, 1 };
+				context->CopySubresourceRegion(skyCensusStaging.get(), 0, slot * 80, 0, 0, ps, 0, &psBox);
+				context->CopySubresourceRegion(skyCensusStaging.get(), 0, slot * 80 + 16, 0, 0, vs, 0, &vsBox);
+				d.constantSlot = static_cast<int>(slot);
+			}
+			if (ps)
+				ps->Release();
+			if (vs)
+				vs->Release();
+		}
 	}
 	const auto& props = a_pass->geometry->GetGeometryRuntimeData().properties;
 	if (auto* alpha = static_cast<const RE::NiAlphaProperty*>(props[RE::BSGeometry::States::kProperty].get())) {
@@ -1497,6 +1573,7 @@ void DynamicCubemaps::OnSkyDraw(RE::BSShader* a_shader, RE::BSRenderPass* a_pass
 
 void DynamicCubemaps::UpdateSkyCensus()
 {
+	ReadSkyCensusConstants();  // (53j) the finished census' constant copies (no-op unless pending)
 	if (!skyCensusArmed)
 		return;
 	const uint32_t frame = globals::state->frameCount;
@@ -1534,11 +1611,63 @@ void DynamicCubemaps::FinishSkyCensus(const char* a_why)
 	const auto* calendar = RE::Calendar::GetSingleton();
 	skyCensusStatus = std::format("{} sky draws ({}), weather {:08X} {} at {:.2f} h", skyCensus.size(), a_why, weather ? weather->formID : 0u,
 		weather && weather->GetFormEditorID() ? weather->GetFormEditorID() : "", calendar ? calendar->GetHour() : 0.0f);
+	// (53j) Log once the constant copies are read back (a frame or two later; ReadSkyCensusConstants, at most 120 frames).
+	skyCensusReadbackPending = true;
+	skyCensusReadbackFrame = globals::state->frameCount;
+	ReadSkyCensusConstants();
+}
+
+void DynamicCubemaps::ReadSkyCensusConstants()
+{
+	if (!skyCensusReadbackPending)
+		return;
+	bool anyCopy = false;
+	for (const auto& d : skyCensus)
+		anyCopy |= d.constantSlot >= 0;
+	if (anyCopy && skyCensusStaging) {
+		const uint32_t frame = globals::state->frameCount;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		const HRESULT hr = frame == skyCensusReadbackFrame ? DXGI_ERROR_WAS_STILL_DRAWING :
+		                                                      globals::d3d::context->Map(skyCensusStaging.get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+		if (hr == DXGI_ERROR_WAS_STILL_DRAWING && frame - skyCensusReadbackFrame < 120u)
+			return;
+		if (SUCCEEDED(hr) && mapped.pData) {
+			const auto* base = static_cast<const uint8_t*>(mapped.pData);
+			for (auto& d : skyCensus) {
+				if (d.constantSlot < 0)
+					continue;
+				float v[20];
+				std::memcpy(v, base + static_cast<size_t>(d.constantSlot) * 80, sizeof(v));
+				d.pparams[0] = v[0];
+				d.pparams[1] = v[1];
+				d.vparams = v[4 + 3];  // c12.w
+				for (int c = 0; c < 3; ++c)
+					for (int i = 0; i < 4; ++i)
+						d.blendColor[c][i] = v[8 + c * 4 + i];
+				d.constantsValid = true;
+			}
+			globals::d3d::context->Unmap(skyCensusStaging.get(), 0);
+		}
+	}
+	skyCensusReadbackPending = false;
+	LogSkyCensus();
+}
+
+void DynamicCubemaps::LogSkyCensus()
+{
+	float skyScale = -1.0f;  // the image space's HDR Sky Scale now (PParams.y should be VParams x this for every sky draw but the moons / glare)
+	if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton())
+		skyScale = !REL::Module::IsVR() ? imageSpaceManager->GetRuntimeData().data.baseData.hdr.skyScale : imageSpaceManager->GetVRRuntimeData().data.baseData.hdr.skyScale;
+	skyCensusStatus += std::format("; image space HDR Sky Scale {:.4f}", skyScale);
 	logger::info("[DynamicCubemaps] Sky draw census: {}", skyCensusStatus);
 	for (const auto& d : skyCensus) {
-		logger::info("[DynamicCubemaps]   f{} {:<15} {:<11} layer {:>2} {:<17} desc 0x{:04X} {} cs {} physCloud {} blend {} {}/{} colour ({:.3f}, {:.3f}, {:.3f}, a {:.3f}) blendValue {:.3f} tex '{}' geom '{}'",
+		logger::info("[DynamicCubemaps]   f{} {:<15} {:<11} layer {:>2} {:<17} desc 0x{:04X} {} cs {} physCloud {} blend {} {}/{} colour ({:.3f}, {:.3f}, {:.3f}, a {:.3f}) blendValue {:.3f} tex '{}' geom '{}'{}",
 			d.frame, d.target, SkyObjectName(d.object), d.cloudLayer, SkyTechniqueName(d.pixelDescriptor), d.pixelDescriptor, (d.pixelDescriptor & 0x100u) ? "deferred" : "forward",
 			d.csShader ? "yes" : "no", HasPhysicalCloudPath(d) ? "yes" : "no", d.blend ? "on" : "off", BlendName(d.srcBlend), BlendName(d.dstBlend),
-			d.color[0], d.color[1], d.color[2], d.color[3], d.blendValue, d.texture, d.geometry);
+			d.color[0], d.color[1], d.color[2], d.color[3], d.blendValue, d.texture, d.geometry,
+			d.constantsValid ? std::format(" | PParams ({:.4f}, {:.4f}) VParams {:.4f} BlendColor0 ({:.3f}, {:.3f}, {:.3f}, {:.3f}) 1 ({:.3f}, {:.3f}, {:.3f}) 2 ({:.3f}, {:.3f}, {:.3f})",
+									   d.pparams[0], d.pparams[1], d.vparams, d.blendColor[0][0], d.blendColor[0][1], d.blendColor[0][2], d.blendColor[0][3],
+									   d.blendColor[1][0], d.blendColor[1][1], d.blendColor[1][2], d.blendColor[2][0], d.blendColor[2][1], d.blendColor[2][2]) :
+								 std::string(" | constants not read"));
 	}
 }
