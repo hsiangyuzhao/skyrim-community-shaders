@@ -5086,6 +5086,10 @@ namespace
 				{ "z_day", d.zDay },
 			};
 			s["physical_sky"]["fog_sky_light"] = ps.horizonFixCbData.fogSkyLight;
+			// (53l) "Cloud Glow Follows Sky Brightness" and its "Cloud Glow Limit" K (as uploaded: cbData.cloudGlowLimit = Sky.hlsl CloudGlow::K).
+			s["physical_sky"]["cloud_glow_follows_sky"] = (ps.cloudCbData.flags & PhysicalSky::kCloudGlowFollowsSky) != 0;
+			s["physical_sky"]["cloud_glow_limit"] = ps.cbData.cloudGlowLimit;
+			s["physical_sky"]["cloud_glow_limit_setting"] = ps.settings.cloudGlowLimit;
 		}
 
 		auto& ss = globals::features::skySync;

@@ -244,9 +244,12 @@ struct PhysicalSky final : public Feature
 		/// Cloud Lighting "Sun + Moons + Sky".
 		bool moonCloudLight = true;
 		/// (53j) "Cloud Glow Follows Sky Brightness": the engine's flat cloud glow (Sky.hlsl yyy = Sky(PParams.y), PParams.y = 0.833 x the
-		/// image space's HDR Sky Scale) is limited per pixel so a cloud layer never makes the sky brighter than kCloudGlowLimit x the
+		/// image space's HDR Sky Scale) is limited per pixel so a cloud layer never makes the sky brighter than cloudGlowLimit x the
 		/// clear physical sky behind it. Off = 53i.
 		bool cloudGlowFollowsSky = true;
+		/// (53l) "Cloud Glow Limit" K, 0.5-3 (53j / 53k: a constant 3): with the switch above on, one cloud layer makes the sky at most K x
+		/// the clear sky behind it (opaque layers; thin ones keep more). Below 1 even opaque layers end up darker than the clear sky.
+		float cloudGlowLimit = 1.5f;
 		/// (44h) "Moonlight Strength", 0-3.
 		float moonCloudStrength = 0.5f;
 		/// (44h) "Moon Halo": forward-scatter glow on thin cloud near the moon, 0-4.
@@ -337,7 +340,7 @@ struct PhysicalSky final : public Feature
 		float aerosolFalloff;
 		float aerosolPhaseG;  //
 		float3 aerosolScatter;
-		float _pad5;  //
+		float cloudGlowLimit;  // (53l) "Cloud Glow Limit" K (Sky.hlsl CloudGlow::K reads it as SharedData physSkyData._pad5; nothing else reads the slot)
 		float3 aerosolAbsorption;
 
 		float rayleighFalloff;
@@ -514,7 +517,7 @@ struct PhysicalSky final : public Feature
 		kCloudMoonDirect = 1u << 2,        // (44h) "Moonlight on Clouds": moons added after the weather cloud colour
 		kCloudGlowFollowsSky = 1u << 3,    // (53j) "Cloud Glow Follows Sky Brightness" (Sky.hlsl CloudGlow::Flag)
 	};
-	static constexpr float kCloudGlowLimit = 3.f;  // (53j) Sky.hlsl CloudGlow::K (the tooltip's number)
+	static constexpr float kCloudGlowLimitMin = 0.5f, kCloudGlowLimitMax = 3.f;  // (53l) "Cloud Glow Limit" range (Sky.hlsl CloudGlow::K clamps the same)
 	struct CloudCbData
 	{
 		float3 sunColor = {};  // DirLightColor units, before transmittance

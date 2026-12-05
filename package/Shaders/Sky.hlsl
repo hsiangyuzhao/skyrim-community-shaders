@@ -470,10 +470,14 @@ namespace MoonSky
 // sunset, so an overcast dome (alpha ~0.8) was ~6x the clear sky at 19:30. Limited per pixel so the layer, blended over the clear sky L
 // behind it (the sky-view LUT as drawn, Sky Fixes' brightness included), makes it at most K x L: a g + (1 - a) L <= K L, i.e.
 // g <= L (1 + (K - 1) / a). Opaque layers: g <= K L; thin ones keep more (clear-weather sunset clouds unchanged). Clouds only.
+// (53l) K is the "Cloud Glow Limit" slider (0.5-3, default 1.5; 53j / 53k: a constant 3). It travels in physSkyData._pad5 (a float
+// between aerosolScatter and aerosolAbsorption that no shader reads; C++ fills it as PhysicalSky::CbData::cloudGlowLimit), so
+// SharedData.hlsli and PhysicalSky/Common.hlsli stay byte-identical. K < 1 makes even an opaque layer darker than the clear sky; for
+// thin layers (a < 1 - K) the bound falls below 0 (the clear sky showing through alone is already above K L), so the glow is 0 there.
 namespace CloudGlow
 {
 	static const uint Flag = (1u << 3);
-	static const float K = 3.0;  // PhysicalSky::kCloudGlowLimit
+	float K() { return clamp(SharedData::physSkyData._pad5, 0.5, 3.0); }  // PhysicalSky::CbData::cloudGlowLimit
 
 	bool On() { return SharedData::physSkyData.enabled && (SharedData::physSkyCloudData.Flags & Flag) != 0; }
 
@@ -484,7 +488,7 @@ namespace CloudGlow
 			sky = Color::LinearToGamma(sky);  // as SampleSky draws it without Linear Lighting
 		else if (SharedData::physSkyData.tonemapper == 2)
 			sky = sky / (1.0 + sky);
-		const float limit = Color::RGBToLuminance(sky) * (1.0 + (K - 1.0) / max(saturate(a_alpha), 0.05));
+		const float limit = max(Color::RGBToLuminance(sky) * (1.0 + (K() - 1.0) / max(saturate(a_alpha), 0.05)), 0.0);
 		const float glow = Color::RGBToLuminance(max(a_glow, 0.0));
 		return glow > limit ? a_glow * (limit / glow) : a_glow;
 	}

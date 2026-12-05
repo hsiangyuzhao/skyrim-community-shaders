@@ -119,6 +119,7 @@ void PhysicalSky::LoadSettings(json& o_json)
 		settings.moonDaylightFade = o_json.value("moonDaylightFade", defaults.moonDaylightFade);
 		settings.moonCloudLight = o_json.value("moonCloudLight", defaults.moonCloudLight);
 		settings.cloudGlowFollowsSky = o_json.value("cloudGlowFollowsSky", defaults.cloudGlowFollowsSky);  // (53j)
+		settings.cloudGlowLimit = std::clamp(o_json.value("cloudGlowLimit", defaults.cloudGlowLimit), kCloudGlowLimitMin, kCloudGlowLimitMax);  // (53l)
 		settings.moonCloudStrength = o_json.value("moonCloudStrength", defaults.moonCloudStrength);
 		settings.moonCloudHalo = o_json.value("moonCloudHalo", defaults.moonCloudHalo);
 		// (48o) skyFixes (47a), skyPrecision (47b) and moonPlanetshine (48b) are always on; their keys are ignored.
@@ -270,6 +271,7 @@ void PhysicalSky::SaveSettings(json& o_json)
 	o_json["moonDaylightFade"] = settings.moonDaylightFade;
 	o_json["moonCloudLight"] = settings.moonCloudLight;
 	o_json["cloudGlowFollowsSky"] = settings.cloudGlowFollowsSky;  // (53j)
+	o_json["cloudGlowLimit"] = settings.cloudGlowLimit;  // (53l)
 	o_json["moonCloudStrength"] = settings.moonCloudStrength;
 	o_json["moonCloudHalo"] = settings.moonCloudHalo;
 	o_json["aerosolPreset"] = settings.aerosolPreset;  // (47b)
@@ -749,11 +751,29 @@ void PhysicalSky::SettingsClouds()
 			"Physical Sky lights the clouds itself, but this glow stayed: after sunset the clear sky darkens while the\n"
 			"glow keeps its sunset value, so an overcast sky (clouds everywhere) came out about 6x brighter than a clear\n"
 			"one around 19:30, and through the sky light it brightened the ground and the reflections too.\n"
-			"Now the glow is limited so a cloud layer makes the sky at most %.0fx as bright as the clear sky behind it (thin\n"
-			"clouds keep more of it, so clear-weather sunset clouds stay as they were). By day nothing changes (the sky is far\n"
-			"brighter than the glow); at night overcast clouds get somewhat darker.\n"
-			"Off: as in 53i.",
-			kCloudGlowLimit);
+			"Now the glow is limited so a cloud layer makes the sky at most \"Cloud Glow Limit\" times as bright as the clear\n"
+			"sky behind it (thin clouds keep more of it). By day little changes (the sky is far brighter than the glow;\n"
+			"storm weather is the exception, see Cloud Glow Limit); at night overcast clouds get darker.\n"
+			"Off: as in 53i.");
+	// (53l) K of the limit above (53j / 53k: a constant 3).
+	ImGui::BeginDisabled(!settings.cloudGlowFollowsSky);
+	ImGui::SliderFloat("Cloud Glow Limit", &settings.cloudGlowLimit, kCloudGlowLimitMin, kCloudGlowLimitMax, "%.2f\xC3\x97", ImGuiSliderFlags_AlwaysClamp);
+	// Step 0.05: the slider drags freely; snap the stored value.
+	settings.cloudGlowLimit = std::clamp(std::round(settings.cloudGlowLimit * 20.f) / 20.f, kCloudGlowLimitMin, kCloudGlowLimitMax);
+	ImGui::EndDisabled();
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"How bright a cloud layer may make the sky, compared with the clear sky behind it (needs the switch above).\n"
+			"Lower = darker overcast skies at dusk and at night (and, through the sky light, a darker ground and darker\n"
+			"reflections then).\n"
+			"1.00 = a fully covering cloud layer is never brighter than the clear sky behind it. Below 1 even thick clouds end\n"
+			"up darker than the clear sky.\n"
+			"Side effects of low values (offline estimates, compared with the switch off):\n"
+			"- clear weather at dusk: the warm sunset cloud bands low on the horizon get dimmer too (about 14-24%% at 2.00,\n"
+			"  28-39%% at 1.50), and the whole clear dusk sky a little (0-10%% at 2.00, 18-25%% at 1.50);\n"
+			"- storm weather by day: its very bright cloud glow is limited too (sky about 7%% darker at 2.00, 17%% at 1.50,\n"
+			"  33%% at 1.00); other weathers by day: unchanged down to 1.50.\n"
+			"Default 1.50. 53j / 53k used 3.00.");
 
 	ImGui::SliderFloat("Vanilla Mix", &settings.cloudOriginalMix, 0.f, 2.f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper())
@@ -1655,6 +1675,7 @@ void PhysicalSky::Reset()
 		.aerosolFalloff = settings.aerosolFalloff * Util::Units::GAME_UNIT_TO_KM,
 		.aerosolPhaseG = aerosolPhaseG,
 		.aerosolScatter = aerosolScatter * 1e-3 * Util::Units::GAME_UNIT_TO_KM,
+		.cloudGlowLimit = std::clamp(settings.cloudGlowLimit, kCloudGlowLimitMin, kCloudGlowLimitMax),  // (53l) Sky.hlsl CloudGlow::K
 		.aerosolAbsorption = aerosolAbsorption * 1e-3 * Util::Units::GAME_UNIT_TO_KM,
 		.rayleighFalloff = settings.rayleighFalloff * Util::Units::GAME_UNIT_TO_KM,
 		.rayleighScatter = settings.rayleighScatter * 1e-3 * Util::Units::GAME_UNIT_TO_KM,
