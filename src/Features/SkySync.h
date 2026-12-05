@@ -273,6 +273,10 @@ private:
 	static void SetMoonAngle(RE::Moon* moon, const RE::Sky* sky);
 
 public:
+	/// (53i) F12 "sky_light": the Combined model's strengths this frame (sun, Masser, Secunda), the dominant body (3 = none) and the sun's angle.
+	[[nodiscard]] const float* LastStrengths() const { return lastStrength; }
+	[[nodiscard]] int LastDominant() const { return lastDominant; }
+
 	/// (40d) Brightness factor of the moon's current phase picture (new 0.05 .. full 1), read
 	/// from the texture on its disc, as the phase factor above.
 	static float PhaseFactorFromTexture(const RE::Moon* moon);

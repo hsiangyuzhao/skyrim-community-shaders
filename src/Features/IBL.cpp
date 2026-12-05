@@ -7,6 +7,7 @@
 #include "State.h"
 
 #include <DDSTextureLoader.h>
+#include <DirectXPackedVector.h>
 #include <DirectXTex.h>
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -184,6 +185,55 @@ void IBL::Prepass()
 		ID3D11ShaderResourceView* views[2]{ diffuseIBLTexture->srv.get(), diffuseSkyIBLTexture->srv.get() };
 		context->PSSetShaderResources(76, 2, views);
 	}
+
+	ReadBackSH();  // (53i)
+}
+
+void IBL::ReadBackSH()
+{
+	auto* context = globals::d3d::context;
+	++shFrame;
+	if (!diffuseIBLTexture || !diffuseSkyIBLTexture)
+		return;
+	if (shPending) {
+		D3D11_MAPPED_SUBRESOURCE maps[2] = {};
+		if (FAILED(context->Map(shStaging[0].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &maps[0])))
+			return;
+		if (FAILED(context->Map(shStaging[1].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &maps[1]))) {
+			context->Unmap(shStaging[0].get(), 0);
+			return;
+		}
+		// R16G16B16A16 sh2 per channel (texel 0 R, 1 G, 2 B); .x = L0. Mean radiance = c0 x Y00 (c0 = 4 pi Y00 x mean).
+		constexpr float kY00 = 0.28209479f;
+		for (int k = 0; k < 2; ++k) {
+			const auto* h = static_cast<const DirectX::PackedVector::HALF*>(maps[k].pData);
+			for (int c = 0; c < 3; ++c)
+				shMeanRGB[k][c] = DirectX::PackedVector::XMConvertHalfToFloat(h[c * 4]) * kY00;
+			shMeanLuminance[k] = 0.2126f * shMeanRGB[k][0] + 0.7152f * shMeanRGB[k][1] + 0.0722f * shMeanRGB[k][2];
+		}
+		context->Unmap(shStaging[1].get(), 0);
+		context->Unmap(shStaging[0].get(), 0);
+		shPending = false;
+		shValid = true;
+		return;
+	}
+	if (shFrame - shLastCopy < 30u)
+		return;
+	for (int k = 0; k < 2; ++k) {
+		if (!shStaging[k]) {
+			D3D11_TEXTURE2D_DESC d = diffuseIBLTexture->desc;
+			d.Usage = D3D11_USAGE_STAGING;
+			d.BindFlags = 0;
+			d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			d.MiscFlags = 0;
+			if (FAILED(globals::d3d::device->CreateTexture2D(&d, nullptr, shStaging[k].put())))
+				return;
+		}
+	}
+	context->CopyResource(shStaging[0].get(), diffuseIBLTexture->resource.get());
+	context->CopyResource(shStaging[1].get(), diffuseSkyIBLTexture->resource.get());
+	shLastCopy = shFrame;
+	shPending = true;
 }
 
 void IBL::SetupResources()

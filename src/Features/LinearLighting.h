@@ -69,6 +69,9 @@ struct LinearLighting : Feature
 		float fireMagicEffectMult = 1.0f;
 		float litSmokeEffectMult = 1.0f;
 		float unlitSmokeEffectMult = 1.0f;
+		// (53i) "Rain and Snow Follow Scene Light" (Effects tree, independent of the switch above): precipitation x the same scene scale
+		// as unlit smoke and mist (ambient now / this weather's midday, 0.05..1). Off: the rain and snow of 53h exactly.
+		bool precipFollowScene = true;
 
 		// (50c) Window Light (lights and glass tied to a region's emittance; WindowLight.h). Three switches off + Mod's Keys: the engine's colour exactly.
 		bool windowNoExtraSaturation = true;  ///< the light gamma on each key's luminance only (its colour is not saturated further)
@@ -77,22 +80,25 @@ struct LinearLighting : Feature
 		bool windowFollowWeather = true;      ///< x outdoor direct light now / the same under a clear sky (moon phase and height at night)
 	} settings;
 
-	/** (49g) Effect.hlsl EffectSceneCB (PS b7), bound for every effect draw. */
+	/** (49g) Effect.hlsl EffectSceneCB (PS b7), bound for every effect draw; (53i) also for every particle draw (Particle.hlsl). */
 	struct alignas(16) EffectSceneData
 	{
-		uint flags;  // 1 master, 2 lit, 4 unlit (0 while Linear Lighting is off)
+		uint flags;  // 1 master, 2 lit, 4 unlit, 8 (53i) rain and snow (0 while Linear Lighting is off)
 		float fireMagicMult;
 		float litSmokeMult;
 		float unlitSmokeMult;
 		float unlitSceneScale;
-		float pad[3];
+		float precipSceneScale;  ///< (53i) Particle.hlsl ENVCUBE (Effect.hlsl's EffectScenePad.x)
+		float pad[2];
 	};
+	static constexpr uint kEffectScenePrecip = 8u;
 	static_assert(sizeof(EffectSceneData) == 32);
 	std::unique_ptr<ConstantBuffer> EffectSceneCB;
 
 	/** Lowest scale for unlit smoke and mist (very dark scenes keep a trace of it). */
 	static constexpr float kMinUnlitSceneScale = 0.05f;
 	float unlitSceneScale = 1.0f;        ///< this frame's value (menu status)
+	float precipSceneScale = 1.0f;       ///< (53i) this frame's rain and snow scale (menu status, F12)
 	float unlitAmbientNow = 0.0f;        ///< luminance of the ambient now (menu status)
 	float unlitAmbientMidday = -1.0f;    ///< this weather's midday ambient luminance; last exterior value indoors (< 0: none yet)
 
@@ -102,6 +108,10 @@ struct LinearLighting : Feature
 	void UnbindEffectScene();
 	/** @brief (49g) The unlit smoke and mist scale: ambient luminance now / the current weather's midday ambient, clamped. */
 	float ComputeUnlitSceneScale();
+	/** @brief (53i) Binds / unbinds EffectSceneCB at PS b7 around a particle draw (Hooks.cpp, BSParticleShader Setup/RestoreGeometry). */
+	void BindParticleScene();
+	void UnbindParticleScene();
+	bool particleSceneBound = false;
 
 	struct alignas(16) PerFrameData
 	{

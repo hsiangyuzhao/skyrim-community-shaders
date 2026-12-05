@@ -22,7 +22,13 @@
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/NRD.h"
+#include "Features/DynamicCubemaps.h"
+#include "Features/ExponentialHeightFog.h"
+#include "Features/IBL.h"
+#include "Features/LinearLighting.h"
+#include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
+#include "Features/SkySync.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/Upscaling.h"
@@ -5052,6 +5058,101 @@ void PerformanceOverlay::DrawShadowInfo()
 	}
 }
 
+namespace
+{
+	/// (53i) F12 meta "sky_light": the numbers behind the ambient sky light at the moment of the snapshot (dusk overcast analysis).
+	nlohmann::json BuildSkyLightJson()
+	{
+		using nlohmann::json;
+		json s;
+		auto rgb = [](float r, float g, float b) { return json{ r, g, b }; };
+		auto lum = [](float r, float g, float b) { return 0.2126f * r + 0.7152f * g + 0.0722f * b; };
+
+		auto& ps = globals::features::physicalSky;
+		s["physical_sky"] = { { "loaded", ps.loaded } };
+		if (ps.loaded) {
+			const auto& d = ps.skyFixesDebug;
+			const float sinEl = std::clamp(ps.nightCbData.lutSunDir.z, -1.0f, 1.0f);
+			s["physical_sky"]["sun_elevation_deg"] = DirectX::XMConvertToDegrees(std::asin(sinEl));
+			s["physical_sky"]["sky_fixes"] = {
+				{ "valid", d.valid },
+				{ "sky_scale", ps.nightCbData.skyScale },
+				{ "target", d.target },
+				{ "g", d.g },
+				{ "z_scatter", d.zScatter },
+				{ "z_moon", d.zMoon },
+				{ "z_base", d.zBase },
+				{ "z_night", d.zNight },
+				{ "z_day", d.zDay },
+			};
+			s["physical_sky"]["fog_sky_light"] = ps.horizonFixCbData.fogSkyLight;
+		}
+
+		auto& ss = globals::features::skySync;
+		s["sky_sync"] = { { "loaded", ss.loaded } };
+		if (ss.loaded) {
+			const float* st = ss.LastStrengths();
+			s["sky_sync"]["strengths_sun_masser_secunda"] = { st[0], st[1], st[2] };
+			s["sky_sync"]["dominant"] = ss.LastDominant();
+		}
+
+		// The directional light as State::UpdateSharedData hands it to the shaders (diffuse x fade x the image space's sunlight scale).
+		if (const auto* sm = globals::game::smState; sm && sm->shadowSceneNode[0] && sm->shadowSceneNode[0]->GetRuntimeData().sunLight) {
+			if (auto* dirLight = skyrim_cast<RE::NiDirectionalLight*>(sm->shadowSceneNode[0]->GetRuntimeData().sunLight->light.get())) {
+				const auto& l = dirLight->GetLightRuntimeData();
+				float scale = l.fade;
+				if (auto* ism = RE::ImageSpaceManager::GetSingleton())
+					scale *= !globals::game::isVR ? ism->GetRuntimeData().data.baseData.hdr.sunlightScale : ism->GetVRRuntimeData().data.baseData.hdr.sunlightScale;
+				const float r = l.diffuse.red * scale, g = l.diffuse.green * scale, b = l.diffuse.blue * scale;
+				s["dir_light_color"] = { { "rgb", rgb(r, g, b) }, { "luminance", lum(r, g, b) } };
+			}
+			const auto& t = sm->directionalAmbientTransform.translate;
+			s["dalc_mean"] = rgb(t.x, t.y, t.z);
+		}
+
+		auto& ll = globals::features::linearLighting;
+		s["linear_lighting"] = {
+			{ "unlit_scene_scale", ll.unlitSceneScale },
+			{ "precip_scene_scale", ll.precipSceneScale },
+			{ "ambient_now", ll.unlitAmbientNow },
+			{ "ambient_midday", ll.unlitAmbientMidday },
+		};
+
+		auto& ehf = globals::features::exponentialHeightFog;
+		if (ehf.loaded) {
+			const auto f = ehf.GetVanillaFogState();
+			s["ehf_game_fog"] = {
+				{ "weight", f.weight },
+				{ "takeover", f.takeover },
+				{ "fog_near", f.fogNear },
+				{ "fog_far", f.fogFar },
+				{ "reason", f.reason ? f.reason : "" },
+			};
+		}
+
+		auto& ibl = globals::features::ibl;
+		s["ibl"] = { { "loaded", ibl.loaded } };
+		if (ibl.loaded) {
+			s["ibl"]["diffuse_ibl_scale"] = ibl.settings.DiffuseIBLScale;
+			s["ibl"]["sky_ibl_scale"] = ibl.settings.SkyIBLScale;
+			s["ibl"]["env_ibl_scale"] = ibl.settings.EnvIBLScale;
+			s["ibl"]["dalc_amount"] = ibl.settings.DALCAmount;
+			s["ibl"]["sh_valid"] = ibl.shValid;
+			if (ibl.shValid) {
+				s["ibl"]["sh_l0_mean_plain"] = { { "rgb", rgb(ibl.shMeanRGB[0][0], ibl.shMeanRGB[0][1], ibl.shMeanRGB[0][2]) }, { "luminance", ibl.shMeanLuminance[0] } };
+				s["ibl"]["sh_l0_mean_sky_probe"] = { { "rgb", rgb(ibl.shMeanRGB[1][0], ibl.shMeanRGB[1][1], ibl.shMeanRGB[1][2]) }, { "luminance", ibl.shMeanLuminance[1] } };
+				s["ibl"]["sh_l0_sky_term_luminance"] = std::max(ibl.shMeanLuminance[1] - ibl.shMeanLuminance[0], 0.0f);
+			}
+		}
+		s["t3_cap"] = "not implemented (T3 on hold, brief 53i revision)";
+
+		auto& dc = globals::features::dynamicCubemaps;
+		if (dc.loaded)
+			s["dynamic_cubemaps"] = dc.DiagnosticsJson();
+		return s;
+	}
+}
+
 nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_cfg)
 {
 	using nlohmann::json;
@@ -5116,6 +5217,8 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		// (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance: switches, whether it ran, cascade texel sizes from the matrices.
 		if (globals::features::volumetricShadows.loaded)
 			m["soft_sun_shadows"] = globals::features::volumetricShadows.SoftSunJson();
+		// (53i) Ambient sky light chain at the snapshot: Sky Fixes, Sky Sync, the directional light, scene scales, EHF takeover, IBL SH, Dynamic Cubemaps.
+		m["sky_light"] = BuildSkyLightJson();
 
 		m["resolution"] = { { "render", { view.renderWidth, view.renderHeight } }, { "output", { view.outputWidth, view.outputHeight } } };
 		auto& up = globals::features::upscaling;

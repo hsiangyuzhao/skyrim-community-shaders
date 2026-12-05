@@ -238,6 +238,19 @@ cbuffer PerGeometry : register(b2)
 	float3 TextureSize : packoffset(c1);
 };
 
+#	if defined(ENVCUBE)
+// (53i) Linear Lighting > Effects "Rain and Snow Follow Scene Light": Effect.hlsl's EffectSceneCB (LinearLighting.cpp), bound at PS b7
+// around each particle draw by Hooks.cpp while the switch is on. Unbound, it reads 0: flag clear, rain and snow unchanged.
+cbuffer EffectSceneCB : register(b7)
+{
+	uint EffectSceneFlags;          // 8 = rain and snow follow the scene light
+	float3 EffectSceneUnused;       // the effect multipliers (Effect.hlsl)
+	float EffectUnlitSceneScale;    // Effect.hlsl only
+	float EffectPrecipSceneScale;   // the sky light now / this weather's midday, 0.05..1 (C++)
+	float2 EffectScenePad;
+};
+#	endif
+
 PS_OUTPUT main(PS_INPUT input)
 {
 	PS_OUTPUT psout;
@@ -283,6 +296,10 @@ PS_OUTPUT main(PS_INPUT input)
 #	endif
 
 	psout.Color.xyz = ColorScale * baseColor.xyz;
+#	if defined(ENVCUBE)
+	if ((EffectSceneFlags & 8u) != 0u)
+		psout.Color.xyz *= saturate(EffectPrecipSceneScale);  // never brighter than before
+#	endif
 	psout.Color.w = baseColor.w;
 	psout.Normal.w = baseColor.w;
 	psout.Normal.xyz = float3(0, 1, 0);

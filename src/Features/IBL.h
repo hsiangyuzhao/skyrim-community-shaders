@@ -71,4 +71,15 @@ public:
 	eastl::unique_ptr<Texture2D> staticSpecularIBLTexture = nullptr;
 
 	ID3D11ComputeShader* GetDiffuseIBLCS();
+
+	/// (53i) Diagnostics (Dynamic Cubemaps > Diagnostics, F12 "sky_light"): the L0 band of the two diffuse SH as a mean radiance
+	/// (c0 x Y00), read back every 30 frames without waiting. [0] the plain probe (envTexture), [1] the sky probe (envReflectionsTexture).
+	bool shValid = false;
+	float shMeanRGB[2][3] = {};
+	float shMeanLuminance[2] = {};
+	std::array<winrt::com_ptr<ID3D11Texture2D>, 2> shStaging = {};
+	bool shPending = false;
+	uint32_t shFrame = 0;
+	uint32_t shLastCopy = 0;
+	void ReadBackSH();
 };

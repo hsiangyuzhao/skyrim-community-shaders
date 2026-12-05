@@ -37,6 +37,9 @@ public:
 		/// in between the two curves are blended. Light Limit Fix lights only; lights already authored for inverse square and window light
 		/// (WindowLight) keep their own curve.
 		float lampFalloff = 0.0f;
+		/// (53i) Cap Brightness Near Lamps: lights on the inverse-square curve (mod-flagged and Lamp Falloff blends) never get brighter than
+		/// the same light's peak on the game curve (colour x fade at the bulb). Far from the bulb nothing changes. Off: 53h.
+		bool capNearLamps = true;
 	} settings;
 
 	virtual void DrawSettings() override;
@@ -56,6 +59,10 @@ public:
 	/// (50c) Lamp Falloff on a light ProcessLight filled: sets its falloffBlend (and the inverse-square shape it blends to: sizeBias, fadeZone)
 	/// for game-curve lights while the knob is above 0. Nothing changes at 0 or for inverse-square lights.
 	void ApplyLampFalloff(LightLimitFix::LightData& light) const;
+	/// (53i) Cap Brightness Near Lamps on a light ProcessLight / ApplyLampFalloff filled (not window light). a_rawPeak: the brightest channel
+	/// of the light's colour before ProcessLight (inverse-square lights get their colour normalised there). Writes falloffBlend (hlsli pad1):
+	/// inverse-square lights the cap in attenuation units (float bits), Lamp Falloff blends the sign bit of t (cap at 1).
+	void ApplyNearLampCap(LightLimitFix::LightData& light, float a_rawPeak) const;
 
 	static float GetAttenuation(float distance, float radius, float size);
 

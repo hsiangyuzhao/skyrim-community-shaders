@@ -1,12 +1,14 @@
 #include "InverseSquareLighting.h"
 #include "Features/InverseSquareLighting/Common.h"
 #include "LightLimitFix.h"
+#include "LinearLighting.h"
 #include <DirectXPackedVector.h>
 #include <numbers>
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	InverseSquareLighting::Settings,
-	lampFalloff)  // (50c)
+	lampFalloff,  // (50c)
+	capNearLamps)  // (53i)
 
 void InverseSquareLighting::DrawSettings()
 {
@@ -21,6 +23,15 @@ void InverseSquareLighting::DrawSettings()
 			"at half the radius, so a room's overall brightness changes little. In between: a blend of the two.\n"
 			"For torches, candles, lamps and spells handled by Light Limit Fix. Lights a mod already made inverse-square and window light keep "
 			"their own curve.");
+	// (53i)
+	ImGui::Checkbox("Cap Brightness Near Lamps", &settings.capNearLamps);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::Text(
+			"Lights on the inverse-square curve (lamps a mod made inverse-square, e.g. True Light, and lamps blended by Lamp Falloff above) "
+			"never get brighter than the same light at its brightest on the game's curve.\n"
+			"Removes the blown-out hotspot right next to candles, chandeliers and lanterns (before: up to about 3 to 13 times the game's "
+			"brightest). From about half the light's radius outwards nothing changes, so a room stays as bright.\n"
+			"Off: as before. Window light keeps its own curve.");
 	ImGui::Spacing();
 	ImGui::Separator();
 	ImGui::Spacing();
@@ -140,6 +151,29 @@ void InverseSquareLighting::ApplyLampFalloff(LightLimitFix::LightData& light) co
 	const uint32_t hi = DirectX::PackedVector::XMConvertFloatToHalf(blend);
 	const uint32_t lo = DirectX::PackedVector::XMConvertFloatToHalf(std::min(blend * k, 65000.0f));
 	light.falloffBlend = (hi << 16) | lo;
+}
+
+void InverseSquareLighting::ApplyNearLampCap(LightLimitFix::LightData& light, const float a_rawPeak) const
+{
+	// (53i) Lighting shades a lamp as Color::PointLight(colour) x attenuation x fade. On the game curve the attenuation peaks at 1 (d = 0),
+	// so the light is never brighter than PointLight(raw colour) x fade. An inverse-square light (ProcessLight) is shaded with its colour
+	// divided by its brightest channel m and fade x 4, so PointLight(colour / m) x 4 fade x att stays within that peak, channel by channel,
+	// exactly when att <= PointLight(m) / 4 (PointLight = x^lightGamma under Linear Lighting for lights not flagged Linear, else x; the
+	// light and point-light multipliers and lodDimmer are common to both). A Lamp Falloff blend keeps the game's colour and fade: att <= 1.
+	// The shader (InverseSquareLighting.hlsli GetAttenuation) takes min(attenuation, cap); everything below the cap is unchanged.
+	if (!settings.capNearLamps)
+		return;
+	if (light.lightFlags.any(LightLimitFix::LightFlags::InverseSquare)) {
+		const float peak = std::isfinite(a_rawPeak) ? std::max(a_rawPeak, 0.0f) : 0.0f;
+		const auto& ll = globals::features::linearLighting.settings;
+		const bool menu = globals::game::ui && (globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || globals::game::ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME));
+		const bool gammaOn = ll.enableLinearLighting && !menu && light.lightFlags.none(LightLimitFix::LightFlags::Linear);
+		const float lightPeak = gammaOn ? std::pow(peak, std::isfinite(ll.lightGamma) ? ll.lightGamma : 1.0f) : peak;
+		const float cap = std::clamp(lightPeak * 0.25f, std::numeric_limits<float>::min(), 1e30f);  // nonzero: 0 means "no cap"
+		light.falloffBlend = std::bit_cast<uint32_t>(cap);
+	} else if (light.falloffBlend != 0u) {
+		light.falloffBlend |= 0x80000000u;  // the sign bit of t: cap at 1
+	}
 }
 
 float InverseSquareLighting::CalculateRadius(const float intensity, const bool shadowCaster, const float cutoffOverride, const float size)

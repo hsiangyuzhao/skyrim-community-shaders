@@ -296,8 +296,14 @@ float LampAttenuationLighting(ShadeLight l, float d)
 	{
 		const float t = saturate((l.radius - d) * l.fadeZone);
 		const float invSq = kIslScaledUnitsSq * rcp(d * d + l.sizeBias) * (t * t * (3.0 - 2.0 * t));
-		const float2 falloff = f16tof32(uint2(l.pad1 >> 16, l.pad1));
-		attenuation = lerp(reg, invSq, (l.lightFlags & kLightInverseSquare) ? 1.0 : 0.0) + (falloff.y * invSq - falloff.x * reg);
+		// (53i) + Cap Brightness Near Lamps, as InverseSquareLighting::GetAttenuation: inverse-square lights pad1 = the cap (float bits,
+		// 0 = none); game-curve lights the sign bit of t = cap at 1.
+		const bool invSqLight = (l.lightFlags & kLightInverseSquare) != 0u;
+		const uint falloffBits = invSqLight ? 0u : l.pad1;
+		float2 falloff = f16tof32(uint2(falloffBits >> 16, falloffBits));
+		const float cap = (invSqLight && l.pad1 != 0u) ? asfloat(l.pad1) : (falloff.x < 0.0 ? 1.0 : 3.0e38);
+		falloff.x = abs(falloff.x);
+		attenuation = min(lerp(reg, invSq, invSqLight ? 1.0 : 0.0) + (falloff.y * invSq - falloff.x * reg), cap);
 	}
 	return attenuation;
 }

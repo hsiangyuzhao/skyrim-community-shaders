@@ -41,6 +41,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	fireMagicEffectMult,
 	litSmokeEffectMult,
 	unlitSmokeEffectMult,
+	precipFollowScene,
 	windowNoExtraSaturation,
 	windowFollowSun,
 	windowBrightness,
@@ -182,6 +183,17 @@ void LinearLighting::DrawSettings()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Brightness of all remaining effects (shown while \"Effects Follow Scene Light\" is off).");
 		}
+
+		// (53i) Rain and snow (BSParticleShader precipitation, Particle.hlsl ENVCUBE): independent of "Effects Follow Scene Light".
+		ImGui::Checkbox("Rain and Snow Follow Scene Light", &settings.precipFollowScene);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text(
+				"Rain streaks and snowflakes get as bright as the sky light around them: unchanged at midday, dimmer at dusk and much dimmer at "
+				"night (about a quarter of the daytime brightness under NAT), never brighter than before.\n"
+				"The scale is the same as for unlit smoke and mist: the sky light now compared with this weather at midday (at least 0.05).\n"
+				"Off: rain and snow exactly as before (always drawn at full daytime brightness).");
+		if (settings.precipFollowScene)
+			ImGui::TextDisabled("Rain and snow now: x%.2f", precipSceneScale);
 		ImGui::TreePop();
 	}
 
@@ -269,6 +281,26 @@ void LinearLighting::UnbindEffectScene()
 	globals::d3d::context->PSSetConstantBuffers(7, 1, &buffer);
 }
 
+void LinearLighting::BindParticleScene()
+{
+	// Particle PS b7 is free (Particle.hlsl reads b2, b5, b6, b8, b12, b13). Bound only while the precipitation flag is in use.
+	particleSceneBound = false;
+	if (!EffectSceneCB || !settings.enableLinearLighting || !settings.precipFollowScene)
+		return;
+	ID3D11Buffer* buffer = EffectSceneCB->CB();
+	globals::d3d::context->PSSetConstantBuffers(7, 1, &buffer);
+	particleSceneBound = true;
+}
+
+void LinearLighting::UnbindParticleScene()
+{
+	if (!particleSceneBound)
+		return;
+	ID3D11Buffer* buffer = nullptr;
+	globals::d3d::context->PSSetConstantBuffers(7, 1, &buffer);
+	particleSceneBound = false;
+}
+
 float LinearLighting::ComputeUnlitSceneScale()
 {
 	// Ambient luminance as the shaders see it: the directional ambient's isotropic part (DALC x (0,0,0,1) = its translation, the mean of
@@ -315,18 +347,24 @@ void LinearLighting::Prepass()
 	bool isMainLoadingMenu = globals::game::ui && (globals::game::ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || globals::game::ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME));
 
 	// (49g) Effects Follow Scene Light: this frame's effect constants (Effect.hlsl EffectSceneCB).
+	// (53i) plus Rain and Snow Follow Scene Light (flag 8, Particle.hlsl), which takes the same scene scale.
 	if (EffectSceneCB) {
 		EffectSceneData effectScene{};
-		if (settings.enableLinearLighting && settings.effectsFollowScene && !isMainLoadingMenu) {
+		const bool llOn = settings.enableLinearLighting && !isMainLoadingMenu;
+		const bool unlitOn = llOn && settings.effectsFollowScene && settings.effectsFollowUnlit;
+		const bool precipOn = llOn && settings.precipFollowScene;
+		const float sceneScale = (unlitOn || precipOn) ? ComputeUnlitSceneScale() : 1.0f;
+		if (llOn && settings.effectsFollowScene)
 			effectScene.flags = 1u | (settings.effectsFollowLit ? 2u : 0u) | (settings.effectsFollowUnlit ? 4u : 0u);
-			unlitSceneScale = settings.effectsFollowUnlit ? ComputeUnlitSceneScale() : 1.0f;
-		} else {
-			unlitSceneScale = 1.0f;
-		}
+		if (precipOn)
+			effectScene.flags |= kEffectScenePrecip;
+		unlitSceneScale = unlitOn ? sceneScale : 1.0f;
+		precipSceneScale = precipOn ? sceneScale : 1.0f;
 		effectScene.fireMagicMult = settings.fireMagicEffectMult;
 		effectScene.litSmokeMult = settings.litSmokeEffectMult;
 		effectScene.unlitSmokeMult = settings.unlitSmokeEffectMult;
 		effectScene.unlitSceneScale = unlitSceneScale;
+		effectScene.precipSceneScale = precipSceneScale;
 		EffectSceneCB->Update(effectScene);
 	}
 

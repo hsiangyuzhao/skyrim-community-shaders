@@ -132,6 +132,35 @@ public:
 	/// (49h) Updates and binds DeferredCompositeCS's b3 (flags, cubemap trust).
 	void BindCompositeConstants(ID3D11DeviceContext* a_context);
 
+	/// (53i) Diagnostics (this page, Diagnostics node; F12 meta "sky_light"): read back while the node is open, about twice a second.
+	/// Index 0 = the plain probe (no sky, envTexture), 1 = the reflections probe (with sky, envReflectionsTexture; IBL's sky probe).
+	struct DiagProbe
+	{
+		bool valid = false;
+		/// Texel classes of the last capture: the sky (or past ~146 m), geometry within ~146 m, and texels no capture reached (filled by
+		/// InferCubemapCS from the engine's reflection cube / the default cubemap).
+		float share[3] = {};        ///< sky, geometry, filled: share of the cube's texels
+		float captureMean[2] = {};  ///< mean luminance of the raw capture: sky, geometry
+		float probeMean[3] = {};    ///< mean luminance of the final probe (what IBL samples) over the same classes
+		float probeAll = 0.0f;      ///< mean luminance of the final probe, all directions
+		float probeUpper = 0.0f;    ///< ... directions above the horizon
+		float probeLower = 0.0f;    ///< ... directions below the horizon
+	};
+	DiagProbe diagProbe[2];
+	uint32_t diagFrame = 0;               ///< frames counted by UpdateCubemap
+	uint32_t diagWantedUntil = 0;         ///< the node was drawn recently (readback and preview run until this frame)
+	uint32_t diagLastReadback = 0;        ///< frame of the last finished readback
+	bool diagPending = false;             ///< copies issued, waiting to map
+	bool diagKeepMeasuring = false;       ///< "Keep Measuring With the Menu Closed" (not saved)
+	std::string diagStatus = "not read yet (open this node)";
+	std::array<winrt::com_ptr<ID3D11Texture2D>, 6> diagStaging = {};  ///< raw, position, final for plain then reflections (mip 0, 6 faces)
+	std::array<std::unique_ptr<Texture2D>, 6> diagPreview = {};       ///< one 2D texture per face for ImGui
+	int diagPreviewSource = 1;            ///< 0 plain probe, 1 reflections probe, 2 plain capture, 3 reflections capture
+	const char* rebuildReason = "loading screen";  ///< why CubemapTrust last dropped (weather change in one step / loading screen)
+	void UpdateDiagnostics();
+	void DrawDiagnostics();
+	[[nodiscard]] nlohmann::json DiagnosticsJson() const;
+
 	void UpdateCubemap();
 
 	void PostDeferred();

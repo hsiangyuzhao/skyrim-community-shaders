@@ -272,9 +272,12 @@ void LightLimitFix::BSLightingShader_SetupGeometry_GeometrySetupConstantPointLig
 		WindowLight::ApplyToLight(niLight, light.color);  // (50c) window light: this frame's window colour (others untouched)
 
 		if (isl.loaded) {
+			const float rawPeak = std::max({ light.color.x, light.color.y, light.color.z });  // (53i) before ProcessLight normalises it
 			isl.ProcessLight(light, bsLight, niLight);
-			if (!WindowLight::IsWindowLight(niLight))
-				isl.ApplyLampFalloff(light);  // (50c) Lamp Falloff (0 = Game: nothing changes)
+			if (!WindowLight::IsWindowLight(niLight)) {
+				isl.ApplyLampFalloff(light);           // (50c) Lamp Falloff (0 = Game: nothing changes)
+				isl.ApplyNearLampCap(light, rawPeak);  // (53i) Cap Brightness Near Lamps
+			}
 		} else {
 			light.radius = runtimeData.radius.x;
 			// light.color *= runtimeData.fade;
@@ -350,9 +353,12 @@ void LightLimitFix::FillLightData(RE::BSLight* a_bsLight, RE::NiLight* a_niLight
 	WindowLight::ApplyToLight(a_niLight, o_light.color);  // (50c) window light: this frame's window colour (others untouched)
 
 	if (isl.loaded) {
+		const float rawPeak = std::max({ o_light.color.x, o_light.color.y, o_light.color.z });  // (53i) before ProcessLight normalises it
 		isl.ProcessLight(o_light, a_bsLight, a_niLight);
-		if (!WindowLight::IsWindowLight(a_niLight))
-			isl.ApplyLampFalloff(o_light);  // (50c) Lamp Falloff (0 = Game: nothing changes)
+		if (!WindowLight::IsWindowLight(a_niLight)) {
+			isl.ApplyLampFalloff(o_light);           // (50c) Lamp Falloff (0 = Game: nothing changes)
+			isl.ApplyNearLampCap(o_light, rawPeak);  // (53i) Cap Brightness Near Lamps
+		}
 	} else {
 		o_light.radius = runtimeData.radius.x;
 		// light.color *= runtimeData.fade;
