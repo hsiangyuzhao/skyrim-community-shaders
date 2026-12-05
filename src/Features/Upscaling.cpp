@@ -9,6 +9,7 @@
 #include "Upscaling/NeuralRendering/Renderer.h"
 #include "Upscaling/NeuralRendering/Runtime.h"
 #include "Upscaling/Streamline.h"
+#include "RenderDoc.h"  // (53k) RenderDoc mode
 #include "VR.h"
 #include <Windows.h>
 #include <algorithm>
@@ -129,6 +130,12 @@ HRESULT WINAPI hk_D3D11CreateDeviceAndSwapChainUpscaling(
 	// }
 
 	bool shouldProxy = true;
+	// (53k) RenderDoc mode: the native D3D11 swap chain (no D3D12 proxy, no Streamline / FidelityFX frame generation), so the D3D11 device
+	// presents and a capture holds the whole D3D11 frame. Off (renderdoc.dll not in the process): unchanged.
+	if (RenderDoc::IsLoaded()) {
+		shouldProxy = false;
+		logger::info("[Upscaling] RenderDoc is loaded: native D3D11 swap chain (no DLSS / DLSS-G / RR / FSR frame generation this session)");
+	}
 
 	upscaling.lowRefreshRate = refreshRate < 120;
 	upscaling.isWindowed = pSwapChainDesc->Windowed;
@@ -1000,9 +1007,9 @@ void Upscaling::PostPostLoad()
 
 Upscaling::UpscaleMethod Upscaling::GetUpscaleMethod()
 {
-	if (streamline.featureDLSS)
-		return (UpscaleMethod)settings.upscaleMethod;
-	return (UpscaleMethod)settings.upscaleMethodNoDLSS;
+	const auto method = (UpscaleMethod)(streamline.featureDLSS ? settings.upscaleMethod : settings.upscaleMethodNoDLSS);
+	// (53k, upstream 15dc9d0de) FSR 3 does not work under RenderDoc: TAA while renderdoc.dll is in the process.
+	return method == UpscaleMethod::kFSR && RenderDoc::IsLoaded() ? UpscaleMethod::kTAA : method;
 }
 
 void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod, bool a_enableDLSSRR)
@@ -1956,6 +1963,11 @@ void Upscaling::LoadUpscalingSDKs()
 	// Initialize upscaling SDK components during plugin startup
 	// This ensures all SDKs are available before any D3D device creation
 	LatchFrameGenerationBackend();
+	// (53k) RenderDoc mode: neither Streamline nor the FidelityFX frame-generation runtime (both hook / own the swap chain).
+	if (RenderDoc::IsLoaded()) {
+		logger::info("[Upscaling] RenderDoc is loaded: Streamline and the FidelityFX frame-generation runtime are not loaded this session");
+		return;
+	}
 	streamline.SelectDLSSGBackendAtBoot(IsDLSSGBackend());
 	streamline.LoadInterposer();
 	if (!IsDLSSGBackend())
@@ -1970,7 +1982,7 @@ void Upscaling::LatchFrameGenerationBackend()
 		return;
 
 	frameGenerationBackendAtStartup = GetConfiguredFrameGenerationBackend();
-	frameGenerationEnabledAtStartup = settings.frameGenerationMode != 0;
+	frameGenerationEnabledAtStartup = settings.frameGenerationMode != 0 && !RenderDoc::IsLoaded();  // (53k) RenderDoc mode: no frame generation
 	frameGenerationBackendLatched = true;
 
 	logger::info("[Upscaling] Frame generation backend latched at startup: {} (enabled={})",

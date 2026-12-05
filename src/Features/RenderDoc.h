@@ -40,6 +40,13 @@ public:
 	/// right gate for load-order-sensitive decisions like skipping the Streamline
 	/// interposer (Upscaling loads before RenderDoc in the feature list).
 	bool IsCaptureEnabled() const { return enableRenderDocCapture; }
+	/// (53k, upstream 15dc9d0de) renderdoc.dll is in the process, loaded by us (EarlyLoad) or injected by the RenderDoc UI. Fixed once
+	/// EarlyLoad ran (before any IAT patch and any feature Load); before that it asks the OS each time.
+	static bool IsLoaded();
+	/// (53k) RenderDoc mode: called from SKSEPlugin_Load right after State::Load (the setting is known), BEFORE Hooks::InstallEarlyHooks and
+	/// every feature's Load() patch SkyrimSE.exe's IAT -- RenderDoc's DllMain overwrites every matching IAT slot, so loading it later orphaned our
+	/// device-creation hooks. Our later PatchIAT calls then chain on top of RenderDoc's hooks.
+	void EarlyLoad();
 	void TriggerCapture();
 	void SetCaptureFilePathTemplate(const std::string& a_template);
 	std::string GetCapturesDirectory() const;
@@ -77,6 +84,7 @@ public:
 
 	// Lifecycle
 	void Load() override;
+	void Prepass() override;  // (53k) logs each new capture's path
 
 	// Helper methods
 	std::filesystem::path GetCapturesPath() const;
@@ -117,6 +125,16 @@ public:
 
 	// RenderDoc capture enable setting
 	bool enableRenderDocCapture = false;
+	// (53k) Our capture key (RenderDoc's SetCaptureKeys; never F12 = perf JSON, nor F6 / F7 / F8 / F9 / F10 / F11): an index into kCaptureKeys.
+	int captureKey = 0;
+	static constexpr const char* kCaptureKeyNames[] = { "Home", "Pause", "Insert", "Print Screen" };
+	void ApplyCaptureKey();
+	bool earlyLoadDone = false;
+	std::string loadStatus;          // (53k) the menu's status line (load success / failure, why)
+	std::string lastCapturePath;     // (53k) the newest capture file (logged once)
+	uint32_t loggedCaptureCount = 0;
+	void LogNewCaptures();
+	static inline int s_loaded = -1;  // (53k) IsLoaded() cache: -1 not decided yet
 
 	// Track the last capture count we've processed for automatic comments
 	uint32_t lastCaptureCount = 0;

@@ -23,16 +23,55 @@
 #include <vector>
 #include <windows.h>
 
+namespace
+{
+	// (53k, upstream f5e10cc90) Only RenderDoc capture files are counted, listed and deleted.
+	bool IsCaptureFile(const std::filesystem::directory_entry& a_entry)
+	{
+		std::error_code ec;
+		return a_entry.is_regular_file(ec) && _wcsicmp(a_entry.path().extension().c_str(), L".rdc") == 0;
+	}
+
+	// (53k) The capture keys offered in the menu (RenderDoc's own key codes); index = RenderDoc::captureKey.
+	constexpr RENDERDOC_InputButton kCaptureKeyCodes[] = { eRENDERDOC_Key_Home, eRENDERDOC_Key_Pause, eRENDERDOC_Key_Insert, eRENDERDOC_Key_PrtScrn };
+}
+
 // Global feature instance implementation
 RenderDoc* RenderDoc::GetSingleton()
 {
 	return &globals::features::renderDoc;
 }
 
+bool RenderDoc::IsLoaded()
+{
+	// (53k) Decided by EarlyLoad (after its own LoadLibrary, before any of our IAT patches); RenderDoc cannot attach meaningfully later.
+	if (s_loaded >= 0)
+		return s_loaded != 0;
+	return GetModuleHandleW(L"renderdoc.dll") != nullptr;
+}
+
 void RenderDoc::Load()
 {
+	// (53k) Done in EarlyLoad (SKSEPlugin_Load, before the IAT patches). Kept as a fallback should that call ever be skipped.
+	if (!earlyLoadDone)
+		EarlyLoad();
+}
+
+void RenderDoc::EarlyLoad()
+{
+	if (earlyLoadDone)
+		return;
+	earlyLoadDone = true;
+	// Injected by the RenderDoc UI already: treat the session as RenderDoc mode, but do not load a second copy.
+	if (GetModuleHandleW(L"renderdoc.dll") && !enableRenderDocCapture) {
+		s_loaded = 1;
+		loadStatus = "renderdoc.dll was injected by another program (the RenderDoc UI): RenderDoc mode (no DLSS / frame generation)";
+		logger::info("[RenderDoc] {}", loadStatus);
+		return;
+	}
 	// Only load RenderDoc if the user has enabled capture
 	if (!enableRenderDocCapture) {
+		s_loaded = 0;
 		logger::debug("[RenderDoc] RenderDoc capture disabled, skipping initialization");
 		return;
 	}
@@ -40,17 +79,21 @@ void RenderDoc::Load()
 	// Load RenderDoc only from our expected location. Do not fall back to system PATH.
 	std::filesystem::path renderdocPath = GetRenderDocDllPath();
 	if (renderdocPath.empty() || !std::filesystem::exists(renderdocPath)) {
-		logger::debug("[RenderDoc] renderdoc.dll not found at expected path: {}", renderdocPath.string());
+		s_loaded = GetModuleHandleW(L"renderdoc.dll") ? 1 : 0;
+		loadStatus = std::format("renderdoc.dll not found at {}", renderdocPath.string());
+		logger::error("[RenderDoc] Not loaded: {}", loadStatus);
 		return;
 	}
 
 	std::wstring widePath = renderdocPath.wstring();
+	logger::info("[RenderDoc] Loading renderdoc.dll from {} (before Community Shaders' device hooks)", renderdocPath.string());
 	HMODULE moduleHandle = LoadLibraryW(widePath.c_str());
-	logger::debug("[RenderDoc] Attempting to load renderdoc.dll from {}", renderdocPath.string());
 
 	renderDocModule = moduleHandle;
+	s_loaded = GetModuleHandleW(L"renderdoc.dll") ? 1 : 0;
 	if (!renderDocModule) {
-		logger::debug("[RenderDoc] Failed to load renderdoc.dll from {}", renderdocPath.string());
+		loadStatus = std::format("LoadLibrary failed (error {}) for {}", GetLastError(), renderdocPath.string());
+		logger::error("[RenderDoc] Not loaded: {}", loadStatus);
 		return;
 	}
 
@@ -83,20 +126,20 @@ void RenderDoc::Load()
 
 	// Get the API function pointer
 	auto RENDERDOC_GetAPI = (pRENDERDOC_GetAPI)GetProcAddress((HMODULE)renderDocModule, "RENDERDOC_GetAPI");
+	// (53k) The DLL stays loaded on an API failure: its DllMain already hooked every module (unloading it now would leave dangling IAT
+	// entries); the session still runs in RenderDoc mode, only our capture controls are missing.
 	if (!RENDERDOC_GetAPI) {
-		logger::warn("[RenderDoc] Failed to get RENDERDOC_GetAPI function");
-		FreeLibrary((HMODULE)renderDocModule);
-		renderDocModule = nullptr;
+		loadStatus = "loaded, but RENDERDOC_GetAPI is missing (wrong renderdoc.dll?)";
+		logger::error("[RenderDoc] {}", loadStatus);
 		return;
 	}
 
 	// Get the API interface
 	int ret = RENDERDOC_GetAPI(eRENDERDOC_API_Version_1_6_0, (void**)&renderDocApi);
 	if (ret != 1 || !renderDocApi) {
-		logger::warn("[RenderDoc] Failed to get API interface");
-		FreeLibrary((HMODULE)renderDocModule);
-		renderDocModule = nullptr;
 		renderDocApi = nullptr;
+		loadStatus = "loaded, but the 1.6.0 API interface was refused";
+		logger::error("[RenderDoc] {}", loadStatus);
 		return;
 	}
 
@@ -109,19 +152,59 @@ void RenderDoc::Load()
 		auto runtimeName = std::string{ magic_enum::enum_name(REL::Module::GetRuntime()) };
 		auto gameVersion = Util::GetFormattedVersion(REL::Module::get().version());
 
+		// (53k, upstream a9bb7ddd9) RenderDoc numbers captures per process: stamp the session so older captures are not overwritten.
+		std::time_t now = std::time(nullptr);
+		std::tm local{};
+		localtime_s(&local, &now);
+		char stamp[32]{};
+		std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+
 		// Build the path using std::filesystem so we don't hardcode separators
-		std::filesystem::path fileBase = capturesDir / std::format("Skyrim_{}_{}", runtimeName, gameVersion);
+		std::filesystem::path fileBase = capturesDir / std::format("Skyrim_{}_{}_{}", runtimeName, gameVersion, stamp);
 		renderDocApi->SetCaptureFilePathTemplate(fileBase.string().c_str());
+		logger::info("[RenderDoc] Captures go to {}*.rdc", fileBase.string());
 	} catch (const std::exception& e) {
 		logger::warn("[RenderDoc] Failed to prepare capture directory/template: {}", e.what());
 	}
 
 	renderDocApi->MaskOverlayBits(eRENDERDOC_Overlay_None, eRENDERDOC_Overlay_None);
+	ApplyCaptureKey();  // (53k) our key instead of RenderDoc's F12 / Print Screen defaults (F12 is the perf JSON)
 
 	// Initialize capture count tracking
 	lastCaptureCount = renderDocApi->GetNumCaptures();
+	loggedCaptureCount = lastCaptureCount;
 
-	logger::info("[RenderDoc] Successfully initialized");
+	loadStatus = std::format("loaded (renderdoc.dll before the device hooks); capture key {}", kCaptureKeyNames[std::clamp(captureKey, 0, 3)]);
+	logger::info("[RenderDoc] Successfully initialized: {}. RenderDoc mode: native D3D11 swap chain, no DLSS / DLSS-G / RR, FSR -> TAA. "
+				 "RenderDoc's own log: %TEMP%\\RenderDoc",
+		loadStatus);
+}
+
+void RenderDoc::ApplyCaptureKey()
+{
+	if (!renderDocApi)
+		return;
+	RENDERDOC_InputButton key = kCaptureKeyCodes[std::clamp(captureKey, 0, static_cast<int>(std::size(kCaptureKeyCodes)) - 1)];
+	renderDocApi->SetCaptureKeys(&key, 1);
+	logger::info("[RenderDoc] Capture key: {}", kCaptureKeyNames[std::clamp(captureKey, 0, 3)]);
+}
+
+void RenderDoc::Prepass()
+{
+	LogNewCaptures();  // (53k)
+}
+
+void RenderDoc::LogNewCaptures()
+{
+	// (53k) Each new capture (our button or the capture key) once in the log, with its path. One API call a frame while RenderDoc is loaded.
+	if (!renderDocApi)
+		return;
+	const uint32_t count = renderDocApi->GetNumCaptures();
+	for (; loggedCaptureCount < count; ++loggedCaptureCount) {
+		lastCapturePath = GetCapturePath(loggedCaptureCount);
+		logger::info("[RenderDoc] Capture {} written: {}", loggedCaptureCount + 1, lastCapturePath);
+		InvalidateCaptureCache();
+	}
 }
 
 void RenderDoc::DrawSettings()
@@ -144,7 +227,29 @@ void RenderDoc::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Enable RenderDoc frame capture for providing debug captures to the Community Shaders team.");
 		ImGui::Text("Enabling capture will force-enable frame annotations for easier debugging and will restore the previous setting when disabled.");
+		// (53k) RenderDoc mode
+		ImGui::Text("Needs a restart (RenderDoc is loaded at startup, before the game's graphics device is made).");
+		ImGui::Text("While it is loaded: no DLSS, DLSS-G frame generation or Ray Reconstruction, no FSR (TAA instead), no Streamline;");
+		ImGui::Text("  the game presents through its own D3D11 swap chain, so a capture holds the whole D3D11 frame. Ray tracing keeps running");
+		ImGui::Text("  (its D3D12 work is not in the capture; its results appear as inputs of the D3D11 passes).");
+		ImGui::Text("Captures: the capture key below or the Create Capture button; files in Documents\\My Games\\Skyrim Special Edition\\SKSE\\");
+		ImGui::Text("  CommunityShaders\\Captures. If the game crashes: CommunityShaders.log and the logs in %%TEMP%%\\RenderDoc.");
 	}
+	// (53k) Status and capture key.
+	if (IsLoaded() || !loadStatus.empty())
+		ImGui::TextWrapped("Status: %s", loadStatus.empty() ? (IsLoaded() ? "renderdoc.dll is loaded" : "not loaded") : loadStatus.c_str());
+	{
+		int key = std::clamp(captureKey, 0, 3);
+		if (ImGui::Combo("Capture Key", &key, kCaptureKeyNames, IM_ARRAYSIZE(kCaptureKeyNames))) {
+			captureKey = key;
+			ApplyCaptureKey();
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Captures the next frame (default Home). F12 stays the performance JSON, F6 - F11 their own tools.");
+		}
+	}
+	if (!lastCapturePath.empty())
+		ImGui::TextWrapped("Last capture: %s", lastCapturePath.c_str());
 
 	// The rest of the UI renders only when capture is active
 	bool renderDocCaptureEnabled = enableRenderDocCapture;
@@ -475,7 +580,7 @@ uint32_t RenderDoc::CalculateCapturesDiskUsage()
 				break;
 			}
 
-			if (entry.is_regular_file()) {
+			if (IsCaptureFile(entry)) {  // (53k) .rdc only
 				totalSize += entry.file_size(ec);
 				if (ec) {
 					logger::warn("[RenderDoc] Failed to get file size for '{}': {}", entry.path().string(), ec.message());
@@ -506,7 +611,7 @@ void RenderDoc::ClearFrameCaptures()
 				break;
 			}
 
-			if (entry.is_regular_file()) {
+			if (IsCaptureFile(entry)) {  // (53k) .rdc only
 				// Use safe delete with proper error handling and logging
 				auto deleteResult = Util::FileHelpers::SafeDelete(entry.path().string(), "capture file");
 				if (!deleteResult.success) {
@@ -527,6 +632,9 @@ void RenderDoc::ClearFrameCaptures()
 
 std::filesystem::path RenderDoc::GetCapturesPath() const
 {
+	// (53k) Documents\My Games\Skyrim Special Edition\SKSE\CommunityShaders\Captures (next to Perf), not inside the mod's Data folder.
+	if (auto dir = logger::log_directory())
+		return *dir / "CommunityShaders" / "Captures";
 	return Util::PathHelpers::GetCommunityShaderPath() / "Captures";
 }
 
@@ -544,6 +652,7 @@ void RenderDoc::SetupResources()
 void RenderDoc::SaveSettings(json& o_json)
 {
 	o_json["Enable RenderDoc Capture"] = enableRenderDocCapture;
+	o_json["Capture Key"] = captureKey;  // (53k)
 }
 
 void RenderDoc::LoadSettings(json& o_json)
@@ -551,11 +660,14 @@ void RenderDoc::LoadSettings(json& o_json)
 	if (o_json.contains("Enable RenderDoc Capture") && o_json["Enable RenderDoc Capture"].is_boolean()) {
 		enableRenderDocCapture = o_json["Enable RenderDoc Capture"];
 	}
+	if (o_json.contains("Capture Key") && o_json["Capture Key"].is_number_integer())
+		captureKey = std::clamp(o_json["Capture Key"].get<int>(), 0, 3);  // (53k)
 }
 
 void RenderDoc::RestoreDefaultSettings()
 {
 	enableRenderDocCapture = false;
+	captureKey = 0;
 }
 
 void RenderDoc::ClearShaderCache()
@@ -572,7 +684,7 @@ void RenderDoc::RefreshCaptureFileCache()
 		auto capturesPath = GetCapturesPath();
 		std::error_code ec;
 		for (const auto& entry : std::filesystem::directory_iterator(capturesPath, ec)) {
-			if (ec || !entry.is_regular_file())
+			if (ec || !IsCaptureFile(entry))  // (53k) .rdc only
 				continue;
 
 			CaptureFileInfo info;

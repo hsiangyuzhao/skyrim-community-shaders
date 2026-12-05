@@ -37,6 +37,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Deferred.h"                       // (46p) Precompile Lazy Shaders
 #include "Features/RayTracing.h"
+#include "Features/RenderDoc.h"  // (53k)
 #include "Features/ScreenSpaceShadows.h"
 
 #include "ShaderTools/BSShaderHooks.h"
@@ -595,6 +596,20 @@ struct ID3D11Device_CreateSamplerState
 	static inline REL::Relocation<decltype(thunk)> func;
 };
 
+/// (53k, upstream 15dc9d0de) Nulls the output buffer on failure like the native runtime; RenderDoc leaves it untouched and the game uses it
+/// unchecked (e.g. zero-triangle skin partitions). Installed only while renderdoc.dll is in the process.
+struct ID3D11Device_CreateBuffer
+{
+	static HRESULT STDMETHODCALLTYPE thunk(ID3D11Device* This, const D3D11_BUFFER_DESC* pDesc, const D3D11_SUBRESOURCE_DATA* pInitialData, ID3D11Buffer** ppBuffer)
+	{
+		const HRESULT hr = func(This, pDesc, pInitialData, ppBuffer);
+		if (FAILED(hr) && ppBuffer)
+			*ppBuffer = nullptr;
+		return hr;
+	}
+	static inline REL::Relocation<decltype(thunk)> func;
+};
+
 struct BSShaderRenderTargets_Create
 {
 	/**
@@ -730,6 +745,11 @@ namespace Hooks
 			}
 
 			stl::detour_vfunc<23, ID3D11Device_CreateSamplerState>(globals::d3d::device);
+			// (53k) RenderDoc mode: CreateBuffer's out-pointer nulled on failure (upstream's crash fix).
+			if (RenderDoc::IsLoaded()) {
+				stl::detour_vfunc<3, ID3D11Device_CreateBuffer>(globals::d3d::device);
+				logger::info("[RenderDoc] CreateBuffer failure guard installed");
+			}
 			// (44f) Device Create* timing for the frame trace (measurement only).
 			Util::EngineTiming::InstallDeviceHooks(globals::d3d::device);
 

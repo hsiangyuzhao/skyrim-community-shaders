@@ -2,6 +2,7 @@
 #include "EngineFixes/UpstreamEngineFixes.h"
 #include "EngineFixes/WndProcPseudoHandleFix.h"
 #include "Features/RayTracing.h"  // (49c) post-load-game probe
+#include "Features/RenderDoc.h"   // (53k) RenderDoc mode: loaded before the IAT patches
 #include "Features/Skin.h"
 #include "Features/SkySync.h"
 #include "Features/Upscaling.h"
@@ -194,6 +195,11 @@ bool Load()
 
 	auto log = spdlog::default_logger();
 	log->set_level(state->GetLogLevel());
+
+	// (53k) RenderDoc mode: renderdoc.dll before ANY of our IAT patches (WndProcPseudoHandleFix, Hooks::InstallEarlyHooks, Upscaling::Load):
+	// its DllMain rewrites every matching IAT slot of every loaded module, which orphaned our device-creation hooks when it was loaded from
+	// the feature list. Loaded first, our later PatchIAT calls chain on top of its hooks. Setting off: nothing happens here.
+	globals::features::renderDoc.EarlyLoad();
 
 	// Before the game window exists, so every later GWLP_WNDPROC query is covered.
 	WndProcPseudoHandleFix::Install();
