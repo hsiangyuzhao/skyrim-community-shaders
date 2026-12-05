@@ -32,8 +32,6 @@ namespace
 		return a_entry.is_regular_file(ec) && _wcsicmp(a_entry.path().extension().c_str(), L".rdc") == 0;
 	}
 
-	// (53k) The capture keys offered in the menu (RenderDoc's own key codes); index = RenderDoc::captureKey.
-	constexpr RENDERDOC_InputButton kCaptureKeyCodes[] = { eRENDERDOC_Key_Home, eRENDERDOC_Key_Pause, eRENDERDOC_Key_Insert, eRENDERDOC_Key_PrtScrn };
 }
 
 // Global feature instance implementation
@@ -174,7 +172,7 @@ void RenderDoc::EarlyLoad()
 	lastCaptureCount = renderDocApi->GetNumCaptures();
 	loggedCaptureCount = lastCaptureCount;
 
-	loadStatus = std::format("loaded (renderdoc.dll before the device hooks); capture key {}", kCaptureKeyNames[std::clamp(captureKey, 0, 3)]);
+	loadStatus = "loaded (renderdoc.dll before the device hooks)";
 	logger::info("[RenderDoc] Successfully initialized: {}. RenderDoc mode: native D3D11 swap chain, no DLSS / DLSS-G / RR, FSR -> TAA. "
 				 "RenderDoc's own log: %TEMP%\\RenderDoc",
 		loadStatus);
@@ -184,9 +182,28 @@ void RenderDoc::ApplyCaptureKey()
 {
 	if (!renderDocApi)
 		return;
-	RENDERDOC_InputButton key = kCaptureKeyCodes[std::clamp(captureKey, 0, static_cast<int>(std::size(kCaptureKeyCodes)) - 1)];
-	renderDocApi->SetCaptureKeys(&key, 1);
-	logger::info("[RenderDoc] Capture key: {}", kCaptureKeyNames[std::clamp(captureKey, 0, 3)]);
+	// (53l) RenderDoc's own keys off (its key enum has no numpad keys); our key goes through Menu's hotkey path (OnCaptureKey).
+	renderDocApi->SetCaptureKeys(nullptr, 0);
+	logger::info("[RenderDoc] Capture key: {} (through the CS hotkey path; RenderDoc's own capture keys are off)", CaptureKeyName(captureKey));
+}
+
+std::string RenderDoc::CaptureKeyName(uint32_t a_key)
+{
+	if (a_key == 0)
+		return "none";
+	if (a_key >= VK_NUMPAD0 && a_key <= VK_NUMPAD9)
+		return std::format("Num {}", a_key - VK_NUMPAD0);
+	const char* name = Util::Input::KeyIdToString(a_key);
+	return (name && *name) ? std::string(name) : std::format("key 0x{:02X}", a_key);
+}
+
+void RenderDoc::OnCaptureKey()
+{
+	// (53l) Only while RenderDoc is loaded; not while typing (e.g. the capture comment field).
+	if (!renderDocApi || captureKey == 0 || ImGui::GetIO().WantTextInput)
+		return;
+	logger::info("[RenderDoc] Capture key {} pressed", CaptureKeyName(captureKey));
+	TriggerCapture();
 }
 
 void RenderDoc::Prepass()
@@ -239,14 +256,27 @@ void RenderDoc::DrawSettings()
 	if (IsLoaded() || !loadStatus.empty())
 		ImGui::TextWrapped("Status: %s", loadStatus.empty() ? (IsLoaded() ? "renderdoc.dll is loaded" : "not loaded") : loadStatus.c_str());
 	{
-		int key = std::clamp(captureKey, 0, 3);
-		if (ImGui::Combo("Capture Key", &key, kCaptureKeyNames, IM_ARRAYSIZE(kCaptureKeyNames))) {
-			captureKey = key;
-			ApplyCaptureKey();
+		// (53l) Any key, numpad included (as the F7 / F12 key rows); Esc keeps the old one.
+		ImGui::PushID("RenderDocCaptureKey");
+		ImGui::TextUnformatted("Capture Key:");
+		ImGui::SameLine();
+		const auto& palette = Menu::GetSingleton()->GetTheme().StatusPalette;
+		if (capturingCaptureKey) {
+			ImGui::TextColored(palette.CurrentHotkey, "press a key... (Esc = keep)");
+		} else {
+			ImGui::TextColored(palette.CurrentHotkey, "%s", CaptureKeyName(captureKey).c_str());
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Change"))
+				capturingCaptureKey = true;
+			ImGui::SameLine();
+			if (ImGui::SmallButton("Default"))
+				captureKey = kDefaultCaptureKey;
 		}
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Captures the next frame (default Home). F12 stays the performance JSON, F6 - F11 their own tools.");
+			ImGui::Text("Captures the next frame (default Num 1, the 1 on the number pad). F12 stays the performance JSON, F6 - F11 their own tools.");
+			ImGui::Text("Avoid keys the game or another tool already uses: the game still gets the key.");
 		}
+		ImGui::PopID();
 	}
 	if (!lastCapturePath.empty())
 		ImGui::TextWrapped("Last capture: %s", lastCapturePath.c_str());
@@ -652,7 +682,10 @@ void RenderDoc::SetupResources()
 void RenderDoc::SaveSettings(json& o_json)
 {
 	o_json["Enable RenderDoc Capture"] = enableRenderDocCapture;
-	o_json["Capture Key"] = captureKey;  // (53k)
+	// (53l) A virtual-key code under a new name; the 53k index key ("Capture Key") is dropped, so its migration below runs once.
+	o_json["Capture Key VK"] = captureKey;
+	if (o_json.is_object())
+		o_json.erase("Capture Key");
 }
 
 void RenderDoc::LoadSettings(json& o_json)
@@ -660,14 +693,21 @@ void RenderDoc::LoadSettings(json& o_json)
 	if (o_json.contains("Enable RenderDoc Capture") && o_json["Enable RenderDoc Capture"].is_boolean()) {
 		enableRenderDocCapture = o_json["Enable RenderDoc Capture"];
 	}
-	if (o_json.contains("Capture Key") && o_json["Capture Key"].is_number_integer())
-		captureKey = std::clamp(o_json["Capture Key"].get<int>(), 0, 3);  // (53k)
+	if (o_json.contains("Capture Key VK") && o_json["Capture Key VK"].is_number_integer()) {
+		const int vk = o_json["Capture Key VK"].get<int>();
+		captureKey = (vk >= 0 && vk < 256) ? static_cast<uint32_t>(vk) : kDefaultCaptureKey;  // (53l)
+	} else if (o_json.contains("Capture Key") && o_json["Capture Key"].is_number_integer()) {
+		// (53l) The 53k menu index (Home / Pause / Insert / Print Screen): Home (its default) becomes Num 1, the others keep their key.
+		constexpr uint32_t kOld[] = { kDefaultCaptureKey, VK_PAUSE, VK_INSERT, VK_SNAPSHOT };
+		captureKey = kOld[std::clamp(o_json["Capture Key"].get<int>(), 0, 3)];
+		logger::info("[RenderDoc] Capture key migrated from the 53k setting: {}", CaptureKeyName(captureKey));
+	}
 }
 
 void RenderDoc::RestoreDefaultSettings()
 {
 	enableRenderDocCapture = false;
-	captureKey = 0;
+	captureKey = kDefaultCaptureKey;
 }
 
 void RenderDoc::ClearShaderCache()
@@ -940,10 +980,13 @@ void RenderDoc::ApplyAutomaticCommentsToNewCaptures()
 
 std::string RenderDoc::GetOverlayWarningMessage() const
 {
-	return "WARNING: RenderDoc capture is active, performance will be severely impacted.\n"
-		   "Upscaling and Framegeneration may be incompatible.\n"
-		   "Press F12, Print Screen or press the Capture button in the RenderDoc feature settings.\n"
-		   "Disable RenderDoc capture in the RenderDoc feature settings.";
+	// (53l) The real capture key (53k still named RenderDoc's old F12 / Print Screen defaults).
+	return std::format(
+		"WARNING: RenderDoc capture is active, performance will be severely impacted.\n"
+		"Upscaling and Framegeneration may be incompatible.\n"
+		"Press {} or the Create Capture button in the RenderDoc feature settings.\n"
+		"Disable RenderDoc capture in the RenderDoc feature settings.",
+		CaptureKeyName(captureKey));
 }
 
 void RenderDoc::ClearFailedDeletions()

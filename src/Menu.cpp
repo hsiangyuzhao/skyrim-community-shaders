@@ -45,6 +45,7 @@
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
+#include "Features/RenderDoc.h"
 #include "Features/VR.h"
 #include "Features/WeatherPicker.h"
 
@@ -714,6 +715,8 @@ void Menu::ProcessInputEventQueue()
 					{ &globals::features::performanceOverlay.settings.TraceKey, &globals::features::performanceOverlay.capturingTraceKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::performanceOverlay.settings.TraceKey = key; globals::features::performanceOverlay.capturingTraceKey = false; } },
 					// (45o) Light Census capture key, set from Light Limit Fix > Diagnostics. Esc cancels.
 					{ &globals::features::lightLimitFix.settings.LightCensusKey, &globals::features::lightLimitFix.capturingLightCensusKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::lightLimitFix.settings.LightCensusKey = key; globals::features::lightLimitFix.capturingLightCensusKey = false; } },
+					// (53l) RenderDoc capture key (default Num 1), set from Debug > RenderDoc. Esc cancels.
+					{ &globals::features::renderDoc.captureKey, &globals::features::renderDoc.capturingCaptureKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::renderDoc.captureKey = key; globals::features::renderDoc.capturingCaptureKey = false; } },
 				};
 				bool handled = false;
 				for (auto& h : hotkeyActions) {
@@ -775,6 +778,8 @@ void Menu::ProcessInputEventQueue()
 							 if (Menu::GetSingleton()->GetSettings().ABCompareKey != 0)
 								 ABCompare::RequestToggle();
 						 } },
+						// (53l) RenderDoc: capture the next frame (RenderDoc's own capture keys are off; its key enum has no numpad keys).
+						{ globals::features::renderDoc.captureKey, []() { globals::features::renderDoc.OnCaptureKey(); } },
 					};
 					for (const auto& ka : keyActions) {
 						if (key == ka.settingKey) {

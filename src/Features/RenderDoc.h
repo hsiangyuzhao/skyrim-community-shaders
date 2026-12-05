@@ -125,9 +125,16 @@ public:
 
 	// RenderDoc capture enable setting
 	bool enableRenderDocCapture = false;
-	// (53k) Our capture key (RenderDoc's SetCaptureKeys; never F12 = perf JSON, nor F6 / F7 / F8 / F9 / F10 / F11): an index into kCaptureKeys.
-	int captureKey = 0;
-	static constexpr const char* kCaptureKeyNames[] = { "Home", "Pause", "Insert", "Print Screen" };
+	// (53k) Our capture key (never F12 = perf JSON, nor F6 / F7 / F8 / F9 / F10 / F11). (53l) A Windows virtual-key code, default Numpad 1
+	// (RenderDoc's own SetCaptureKeys has no numpad keys): RenderDoc's keys are turned off (SetCaptureKeys(nullptr, 0)) and Menu's hotkey
+	// path calls OnCaptureKey on its release. 0 = none. Rebound in the menu like the F7 / F12 keys (capturingCaptureKey; Esc = keep).
+	static constexpr uint32_t kDefaultCaptureKey = 0x61;  // VK_NUMPAD1
+	uint32_t captureKey = kDefaultCaptureKey;
+	bool capturingCaptureKey = false;
+	/// (53l) The capture key's name for the menu: "Num 1" for the numpad digits, else Util::Input::KeyIdToString; "none" for 0.
+	static std::string CaptureKeyName(uint32_t a_key);
+	/// (53l) Menu hotkey path: the capture key was released (ignored while RenderDoc is not loaded or a text field has focus).
+	void OnCaptureKey();
 	void ApplyCaptureKey();
 	bool earlyLoadDone = false;
 	std::string loadStatus;          // (53k) the menu's status line (load success / failure, why)
