@@ -81,6 +81,7 @@ namespace WaterReflections
 			constexpr uint32_t Counter = 16u;
 			constexpr uint32_t DynamicCubemaps = 32u;
 			constexpr uint32_t RT = 64u;  // (53f) layer (1): t118 / t119 bound for the water SSR draw
+			constexpr uint32_t MarchClean = 128u;  // (53h) WaterReflectionChain::kFlagMarchClean: "Cubemap March: Clean Edges"
 		}
 		// (53f) Layer (1), the ray-traced hit (Common/WaterReflectionRT.hlsli): t118 the hit record, t119 the material colours; water SSR draw
 		// only, this frame's (RayTracing::AcquireWaterReflections), released on the next draw.
@@ -691,6 +692,8 @@ namespace WaterReflections
 					params.Flags |= ChainFlag::CaptureValid;
 					if (s.WaterReflChainMarch)
 						params.Flags |= ChainFlag::March;
+					if (s.WaterReflChainMarch && s.WaterReflChainMarchClean)
+						params.Flags |= ChainFlag::MarchClean;  // (53h)
 				} else {
 					srvs[0] = srvs[1] = nullptr;
 				}
@@ -794,7 +797,7 @@ namespace WaterReflections
 				else if (!(g_ssrChainFlags & ChainFlag::CaptureValid))
 					notes.push_back("Cubemap march: no Dynamic Cubemaps capture yet (right after loading)");
 				else
-					chain += g_ssrInteriorCapture ? " -> Cubemap march (plain capture, interior)" : " -> Cubemap march";
+					chain += std::string(g_ssrInteriorCapture ? " -> Cubemap march (plain capture, interior, " : " -> Cubemap march (") + (s.WaterReflChainMarchClean ? "clean edges)" : "53g edges)");  // (53h)
 			}
 			// (53f) Layer (1), the ray-traced hit: first by default, after the screen tracer with "Screen First".
 			{
@@ -1009,6 +1012,20 @@ namespace WaterReflections
 					"capture (it remembers where everything it saw is), so banks, trees and buildings that are off screen still\n"
 					"show up in the water, softer than on-screen ones (the capture is 128 pixels per side). Magenta in the debug view.\n"
 					"Off: those places fall back to the cubemap.");
+			// (53h)
+			ImGui::Indent();
+			ImGui::BeginDisabled(!s.WaterReflChainMarch);
+			ImGui::Checkbox("Cubemap March: Clean Edges", &s.WaterReflChainMarchClean);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::TextUnformatted(
+					"On (default): the march no longer shows blocky shapes that are not there. It drops capture pixels on outlines\n"
+					"(half tree, half sky: their stored distance is a mix that floats behind the tree, which made dark tree-like\n"
+					"blocks on the sky's reflection and white sky blobs on dark water), fades its hits in by how well they fit\n"
+					"instead of all-or-nothing, and takes a smoothed colour, so nothing flips on and off as you move. With RT\n"
+					"Reflections on, the march only answers where the ray had no answer (a ray that saw sky keeps the sky).\n"
+					"Off: as in 53g (for comparing).");
+			ImGui::EndDisabled();
+			ImGui::Unindent();
 			ImGui::Checkbox("Choose Cubemap by Parallax (+ interior fix)", &s.WaterReflChainParallax);
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted(

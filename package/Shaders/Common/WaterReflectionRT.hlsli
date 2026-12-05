@@ -70,8 +70,10 @@ namespace WaterRT
 	}
 
 	/// Layer (1). a_uv = this pass's (non-DR) uv, a_waterWS = its water point (camera-relative), a_R = the mirror direction (world, unit).
-	/// o_onScreen = the share of the result that came from the screen (debug colour, readout).
-	WaterReflectionChain::Layer Fetch(float2 a_uv, float3 a_waterWS, float3 a_R, uint eyeIndex, uint flags, bool a_fog, bool a_debug, out float o_onScreen)
+	/// o_onScreen = the share of the result that came from the screen (debug colour, readout). (53h) o_rtDistance = what the ray answered
+	/// for the cubemap march (-1 no water ray / range end, 0 a miss = sky, > 0 the hit distance).
+	WaterReflectionChain::Layer Fetch(float2 a_uv, float3 a_waterWS, float3 a_R, uint eyeIndex, uint flags, bool a_fog, bool a_debug, out float o_onScreen,
+		out float o_rtDistance)
 	{
 		WaterReflectionChain::Layer result;
 		result.color = 0.0;
@@ -82,6 +84,7 @@ namespace WaterRT
 		// A water ray that hit something (a miss / no water ray: confidence 0, layers (2) and (3) answer).
 		const bool valid = (w0 & (kRecordTraced | kRecordWater)) == (kRecordTraced | kRecordWater) && (w0 & 7u) != 0u && (w0 & 7u) != 6u;
 		const float distance = f16tof32(w0 >> 16);
+		o_rtDistance = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) || (w0 & 7u) == 6u ? -1.0 : (valid ? max(distance, 1.0) : 0.0);
 		const float3 hitWS = a_waterWS + a_R * distance;
 		// On screen: the projected hit, where the scene depth there is the hit's.
 		float screenWeight = 0.0;

@@ -65,6 +65,7 @@ namespace Batch39Engine
 		// (53e) Water Reflection Chain (WaterReflections.h). Off = 53d exactly.
 		bool WaterReflChain = true;          ///< main switch: screen tracer -> cubemap march -> cubemap chosen by parallax
 		bool WaterReflChainMarch = true;     ///< Cubemap March (off-screen objects)
+		bool WaterReflChainMarchClean = true;  ///< (53h) Cubemap March: Clean Edges (smooth confidence, silhouette rejection, filtered colour, RT first)
 		bool WaterReflChainParallax = true;  ///< Choose Cubemap by Parallax (+ interior fix)
 	};
 

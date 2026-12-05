@@ -318,11 +318,12 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	rt.color = 0.0;
 	rt.conf = 0.0;
 	float rtOnScreen = 0.0;
+	float rtDistance = -1.0;  // (53h) the ray's answer for the clean march (-1 none, 0 sky, > 0 its hit distance)
 	[branch] if (rtActive)
 	{
 		float4 rtWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0));
 		const bool rtFog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
-		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen);
+		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen, rtDistance);
 	}
 	// RT first and fully sure: nothing below can show, skip it.
 	const bool rtOwns = rtActive && !screenFirst && rt.conf >= 0.999;
@@ -364,7 +365,11 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	[branch] if ((chainFlags & WaterCapture::kFlagMarch) && saturate(screen.conf) < 0.999 && !(rtActive && saturate(rt.conf) + saturate(screen.conf) * (1.0 - saturate(rt.conf)) >= 0.999))
 	{
 		const bool fog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
-		march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
+		// (53h) "Cubemap March: Clean Edges": smooth confidence, silhouette / mixed-depth rejection, filtered colour, RT answers first.
+		[branch] if (chainFlags & WaterReflectionChain::kFlagMarchClean)
+			march = WaterReflectionChain::MarchClean(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog, rtActive ? rtDistance : -1.0);
+		else
+			march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
 		if (debugView && march.conf > 0.0)
 			march.color = kWaterReflDebugMarchHit;
 	}

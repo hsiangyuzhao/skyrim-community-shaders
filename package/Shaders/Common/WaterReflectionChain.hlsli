@@ -131,6 +131,208 @@ namespace WaterReflectionChain
 		return result;
 	}
 
+	// ---- (53h) "Cubemap March: Clean Edges" (WaterCapture flag kFlagMarchClean) ------------------------------------------------------
+	// 53e's march decided per 128^2 capture texel, hit or miss (a binary < tolerance test), and took that one texel's colour: blocky
+	// reflections that flip as the camera or the ripples move. Worse, the capture's position of a texel on a silhouette is a single
+	// bilinear depth sample (UpdateCubemapCS): half tree, half sky gives a point floating behind the tree (or, lerped over captures with
+	// sky, a texel whose position says "geometry" while its colour is mostly sky) - the dark tree blocks on the sky's reflection and the
+	// white sky blobs on dark water. The clean march:
+	//  - hit quality: 1 - smoothstep(0.5, 1, behind / tolerance) after the bisection (no binary edge);
+	//  - the texel must be what it claims: its geometry share (position w / raw a: the share of captures that saw geometry within 10240
+	//    units there) smoothstep(0.7, 0.95), its convergence smoothstep(0.3, 0.75, raw a) (after a loading screen half-captured texels fade);
+	//  - silhouette rejection: against its 3x3 neighbours on the face: a texel farther than its nearest geometry neighbour (x 1.15 .. 1.5)
+	//    next to sky / never-captured texels is a mixed depth (a point floating behind the silhouette): confidence -> 0; with no such
+	//    neighbour the same depth jump only halves it (a real step, e.g. a trunk in front of a cliff);
+	//  - colour: bilinear over the 2x2 texels around the hit direction, each weighted by its geometry share (sky colour does not bleed in);
+	//  - a weak hit (confidence < 0.05) does not end the march (the ray goes on, as past a thickness failure);
+	//  - (53h) with the ray-traced layer active, the march only answers where RT had none: an RT miss (sky) is an answer (no march); an RT hit
+	//    without a material colour lets the march colour it only where the march finds the same point (8 % + 64 units).
+	static const uint kFlagMarchClean = 128u;
+
+	struct CleanTexel
+	{
+		float3 P;
+		float3 color;
+		float weight;  // raw.a
+		float geo;     // position w / raw a: the share of captures that saw geometry (within 10240 units) here
+		bool info;     // captured and not sky
+	};
+
+	CleanTexel LoadClean(int4 a_c, float a_far)
+	{
+		const float4 pos = WaterCapture::Position.Load(a_c);
+		const float4 raw = WaterCapture::Raw.Load(a_c);
+		const float inv = raw.a > 1e-3 ? rcp(raw.a) : 0.0;
+		CleanTexel t;
+		t.P = pos.xyz * (1000.0 * inv);
+		t.color = raw.rgb * inv;
+		t.weight = raw.a;
+		t.geo = saturate(pos.w * inv);
+		t.info = raw.a >= WaterCapture::kMinWeight && length(t.P) < a_far;
+		return t;
+	}
+
+	/// The face and the continuous texel coordinate of direction a_d (WaterCapture::TexelOf before rounding).
+	uint FaceCoord(float3 a_d, uint a_size, out float2 o_xy)
+	{
+		const float3 a = abs(a_d);
+		uint face;
+		float2 sc;
+		float ma;
+		[flatten] if (a.x >= a.y && a.x >= a.z)
+		{
+			face = a_d.x > 0.0 ? 0u : 1u;
+			ma = a.x;
+			sc = float2(a_d.x > 0.0 ? -a_d.z : a_d.z, -a_d.y);
+		}
+		else if (a.y >= a.z)
+		{
+			face = a_d.y > 0.0 ? 2u : 3u;
+			ma = a.y;
+			sc = float2(a_d.x, a_d.y > 0.0 ? a_d.z : -a_d.z);
+		}
+		else
+		{
+			face = a_d.z > 0.0 ? 4u : 5u;
+			ma = a.z;
+			sc = float2(a_d.z > 0.0 ? a_d.x : -a_d.x, -a_d.y);
+		}
+		o_xy = (0.5 * sc / max(ma, 1e-20) + 0.5) * (float)a_size;
+		return face;
+	}
+
+	/// How much the hit texel a_c can be trusted (geometry share x convergence x silhouette test against its 3x3 neighbours).
+	float CleanTrust(int4 a_c, CleanTexel a_hit, float a_far)
+	{
+		const int size = (int)WaterCapture::Params[0].CubeSize;
+		const float dHit = length(a_hit.P);
+		float dMin = dHit;
+		uint sky = 0u, geometry = 0u;
+		[unroll] for (int dy = -1; dy <= 1; ++dy)
+		{
+			[unroll] for (int dx = -1; dx <= 1; ++dx)
+			{
+				[branch] if (dx != 0 || dy != 0)
+				{
+					const int4 c = int4(clamp(a_c.xy + int2(dx, dy), 0, size - 1), a_c.z, 0);
+					const CleanTexel n = LoadClean(c, a_far);
+					[flatten] if (n.info && n.geo > 0.5)
+					{
+						dMin = min(dMin, length(n.P));
+						++geometry;
+					}
+					else
+						++sky;
+				}
+			}
+		}
+		const float jump = smoothstep(1.15, 1.5, dHit / max(dMin, 1.0));
+		const float silhouette = 1.0 - jump * (sky > 0u ? 1.0 : 0.5);
+		const float isolated = smoothstep(0.0, 3.0, (float)geometry);  // a lone texel among sky: a speck, not an object
+		return smoothstep(0.7, 0.95, a_hit.geo) * smoothstep(0.3, 0.75, a_hit.weight) * silhouette * isolated;
+	}
+
+	/// The colour at direction a_d: bilinear over the 2x2 texels, each weighted by its geometry share (and capture weight); w = the bilinear
+	/// coverage of texels that show the hit's surface (geometry within 20 % of the hit's distance): it falls to 0.5 exactly where the nearest
+	/// texel turns into sky, so (coverage - 0.5) x 2 takes the edge to 0 without a step (the outline eroded by half a texel, soft).
+	float4 CleanSample(float3 a_d, CleanTexel a_hit, float a_far)
+	{
+		const int size = (int)WaterCapture::Params[0].CubeSize;
+		float2 xy;
+		const uint face = FaceCoord(a_d, (uint)size, xy);
+		// texel i shows st = i / size: the continuous index is xy itself; bilinear between floor and floor + 1.
+		const float2 base = floor(xy);
+		const float2 f = xy - base;
+		const float dHit = length(a_hit.P);
+		float3 sum = 0.0;
+		float total = 0.0, coverage = 0.0;
+		[unroll] for (int k = 0; k < 4; ++k)
+		{
+			const int2 o = int2(k & 1, k >> 1);
+			const int4 c = int4(clamp(int2(base) + o, 0, size - 1), (int)face, 0);
+			const CleanTexel t = LoadClean(c, a_far);
+			const float bilinear = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+			const float w = bilinear * (t.info ? t.geo : 0.0) * saturate(t.weight);
+			sum += w * max(t.color, 0.0);
+			total += w;
+			coverage += (t.info && abs(length(t.P) - dHit) <= 0.2 * dHit) ? bilinear * t.geo : 0.0;
+		}
+		return float4(total > 1e-4 ? sum / total : max(a_hit.color, 0.0), coverage);
+	}
+
+	/// (53h) The clean march. a_rtDistance: the ray-traced layer's answer for this pixel (-1 none, 0 a miss = sky, > 0 its hit distance).
+	Layer MarchClean(float3 a_Wc, float3 a_R, uint eyeIndex, float2 a_pixel, bool a_fog, float a_rtDistance)
+	{
+		Layer result;
+		result.color = 0.0;
+		result.conf = 0.0;
+		const float3 captureOffset = WaterCapture::Params[0].CaptureOffset.xyz;
+		const float3 origin = a_Wc + captureOffset;
+		const float far = 0.5 * WaterCapture::FarDistance();
+		float tPrev = 0.0;
+		float behindPrev = -1.0;
+		float t = kStart;
+		uint crossings = 0u;
+		// RT saw sky in this direction (a_rtDistance 0): nothing for the march to find, no step runs.
+		const uint steps = a_rtDistance == 0.0 ? 0u : kSteps;
+		[loop] for (uint i = 0u; i < steps; ++i)
+		{
+			WaterCapture::Texel texel;
+			const float behind = Behind(origin + t * a_R, far, texel);
+			[branch] if (behind >= 0.0 && behindPrev < 0.0)
+			{
+				float lo = tPrev;
+				float hi = t;
+				float behindHi = behind;
+				[loop] for (uint b = 0u; b < kBisections; ++b)
+				{
+					const float mid = 0.5 * (lo + hi);
+					WaterCapture::Texel texelMid;
+					const float behindMid = Behind(origin + mid * a_R, far, texelMid);
+					[flatten] if (behindMid >= 0.0)
+					{
+						hi = mid;
+						behindHi = behindMid;
+					}
+					else
+						lo = mid;
+				}
+				const float3 S = origin + hi * a_R;
+				const float tolerance = max(kMinTolerance, kRelTolerance * length(S));
+				const float quality = 1.0 - smoothstep(0.5 * tolerance, tolerance, behindHi);
+				const int4 c = WaterCapture::TexelOf(S, WaterCapture::Params[0].CubeSize);
+				const CleanTexel hit = LoadClean(c, far);
+				float conf = quality * (hit.info ? CleanTrust(c, hit, far) : 0.0) * (1.0 - smoothstep(0.6 * kEnd, kEnd, hi));
+				const float3 hitWS = hit.P - captureOffset;  // camera-relative
+				[branch] if (a_rtDistance > 0.0)
+				{
+					// RT hit this direction without a colour: the march may colour that very point only.
+					const float3 rtHit = a_Wc + a_R * a_rtDistance;
+					conf *= 1.0 - smoothstep(0.5, 1.0, length(hitWS - rtHit) / max(64.0, 0.08 * a_rtDistance));
+				}
+				float4 sampled = 0.0;
+				[branch] if (conf > 0.0)
+				{
+					sampled = CleanSample(S, hit, far);
+					conf *= saturate(2.0 * sampled.w - 1.0);
+				}
+				[branch] if (conf >= 0.05)
+				{
+					const float3 color = Color::IrradianceToGamma(sampled.rgb);
+					result.color = FogHit(color, hitWS, eyeIndex, a_pixel, a_fog);
+					result.conf = conf;
+					break;
+				}
+				if (++crossings >= kMaxCrossings)
+					break;
+			}
+			behindPrev = behind;
+			tPrev = t;
+			t *= kGrowth;
+		}
+		return result;
+	}
+
 	/// The chain's composition over (2) and (3): w2 = c2, w3 = c3 (1 - c2); colour = sum(c w) / sum(w) (in linear irradiance, as Water.hlsl
 	/// blends the slot), alpha = sum(w) <= 1, w3 <= c3, w2 <= c2.
 	/// (53f) Layer (1) enters here first: w1 = c1, and w2, w3 are multiplied by (1 - c1).
