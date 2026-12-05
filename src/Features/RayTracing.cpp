@@ -12174,6 +12174,8 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("RT Shading vs Screen (Gap Fill + Capture Materials): where a ray's hit is also visible on screen, the shaded colour against");
 					ImGui::Text("  the screen's: green = within about 20 %%, red = shading brighter, blue = shading darker (stronger = up to 4x). Elsewhere the");
 					ImGui::Text("  shaded colour itself (hits off screen). The mean ratio is on the page's top, under Off-screen Hit Brightness.");
+					ImGui::Text("  (53o) While shown, every candidate pixel is traced (Trace Only Where the Screen Missed pauses), so there is something to compare;");
+					ImGui::Text("  with Water Only it shows on the water (its reflection hits), drawn over the finished picture.");
 				}
 			}
 			ImGui::EndDisabled();
