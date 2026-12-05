@@ -9837,13 +9837,14 @@ void RayTracing::ReadShadeStats()
 				shadeClassWindowQpc = nowQpc;
 			}
 		}
-		// (53o) The water SSR draw's dispatch adds to the class readout only: the 48g / 48h numbers and Automatic Brightness stay the land's.
+		const double hits = static_cast<double>(values[0]) + static_cast<double>(values[1]);
+		shadeMaterialShare = hits > 0.0 ? static_cast<float>(static_cast<double>(values[0]) / hits) : -1.0f;
+		// (53o) The water SSR draw's dispatch (with its screen colour) adds to the class readout only: the 48g / 48h ratio and Automatic
+		// Brightness stay the land dispatch's (53n had no comparison there).
 		if (shadeStatsWater[slot]) {
 			shadeStatsWater[slot] = 0;
 			break;
 		}
-		const double hits = static_cast<double>(values[0]) + static_cast<double>(values[1]);
-		shadeMaterialShare = hits > 0.0 ? static_cast<float>(static_cast<double>(values[0]) / hits) : -1.0f;
 		shadeRatioGroups = values[4];
 		shadeRatioArith = values[4] > 0 && values[3] > 0 ? static_cast<float>(static_cast<double>(values[2]) / static_cast<double>(values[3])) : -1.0f;
 		// (48h) The geometric mean (per-pixel log2 ratios, clamped to +-4 on the GPU; [5] signed x 32, [6] pixels), then smoothed over ~2 s of

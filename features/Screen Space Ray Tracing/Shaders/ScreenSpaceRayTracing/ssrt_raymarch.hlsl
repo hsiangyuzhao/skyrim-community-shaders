@@ -817,9 +817,9 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
                     material = lerp(material, cubeMatched, prefer);
                 }
                 // (53o) Use Remembered Screen Colour: the material only where the remembered colour cannot be trusted.
-                const float materialShare = saturate(shade.a) * (1.0 - remember);
-                offColor = lerp(offColor, material, materialShare);
-                if (materialShare >= 0.5)
+                const float keep = 1.0 - remember;
+                offColor = lerp(offColor, material, saturate(shade.a) * keep);
+                if (shade.a * keep >= 0.5)
                     offUse = 5u;
             }
         }
