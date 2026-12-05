@@ -100,7 +100,7 @@ static const uint kFlagWaterFill = 32u;   // (53j) "Water: Fill Newly Uncovered 
 static const uint kFlagLeavesSolid = 64u; // (53f) "Leaves See-through" off: every cut-out counts as solid
 static const uint kFlagNoPlayer = 128u;   // (53f) first person, "Show Yourself" off: the player is not in any reflection
 static const uint kFlagLampRay = 4096u;   // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (RT_MATERIAL; t9 bound)
-static const uint kFlagLampNear = 8192u;  // (53k) "Lamps in Reflections: Nearest 16 Only": at most 16 lamps + the reach bound entry after them
+static const uint kFlagLampNear = 8192u;  // (53k) "Lamps in Reflections: Nearest 16 Only": the lamp grid after the list (StrongestLamp)
 // (53k) "RT Reflection Max Distance" / "Water: RT Max Distance": Bias.w = asfloat(land limit | water limit << 16) in units; a ray that finds
 // nothing within its limit is kHitRangeEnd (no RT answer: the cubemap / screen answers), never a sky miss.
 static const uint kFlagRangeLimit = 16384u;
@@ -310,54 +310,76 @@ bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
 
 // (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
 // N.L) and whether it is worth a ray: its share of (all lamps + the sun at the hit + the ambient) reaches the gate. o_toLamp = from the hit.
-// (53k) kFlagLampNear: the CPU sent at most the 16 lamps nearest the camera (by distance - radius) and, after them, one entry with a sphere
-// holding every lamp's reach: the distance past which that lamp's score stays below gate x ambient. A hit outside it can not pass the gate
-// (best >= gate x (sum + sun + ambient) >= gate x ambient is impossible there, whatever its shadowed sun term is), so it skips the loop with
-// exactly the answer the loop would give. Inside, the loop and the gate are 53j's (the 0.25 share of the hit's own light is the floor).
+// (53k) Lamp grid (Lamps in Reflections: Nearest 16 Only). After the lamp list: G0 = (origin xyz, cell size) camera-relative, G1 = (cells x, y, z,
+// -), then one word per cell (first index << 8 | count, 4 per uint4), then the lamp indices (4 per uint4). A cell lists every lamp of the list
+// whose radius sphere touches it (in list order, at most 16: past that the 16 with the most light at the cell's centre), so the lamps a hit
+// is looped over are exactly the ones with a non-zero score there: the same best and the same sum as the full loop.
+uint LampWord(uint a_index)
+{
+	const uint4 v = Lamps[a_index >> 2];
+	const uint k = a_index & 3u;
+	return k == 0u ? v.x : (k == 1u ? v.y : (k == 2u ? v.z : v.w));
+}
+
+void LampScore(uint i, float3 hitPos, float3 n, inout float best, inout float sum, inout float3 o_toLamp, inout float o_dist)
+{
+	const uint4 a = Lamps[1u + 3u * i];
+	const uint4 b = Lamps[2u + 3u * i];
+	const uint flags = Lamps[3u + 3u * i].x;
+	const float3 toLight = asfloat(a.xyz) - hitPos;
+	const float d = length(toLight);
+	const float radius = asfloat(a.w);
+	if (d >= radius || d <= 1e-3)
+		return;
+	float attenuation;
+	[branch] if (flags & kLightInverseSquare)
+	{
+		const float t = saturate((radius - d) * asfloat(b.z));
+		attenuation = kIslScaledUnitsSq / (d * d + asfloat(b.w)) * (t * t * (3.0 - 2.0 * t));
+	}
+	else
+	{
+		const float f = saturate(d * asfloat(b.y));
+		attenuation = 1.0 - f * f;
+	}
+	const float nl = saturate(dot(n, toLight / d));
+	const float score = (attenuation > 0.0 && nl > 0.0) ? asfloat(b.x) * attenuation * nl : 0.0;
+	sum += score;
+	[flatten] if (score > best)
+	{
+		best = score;
+		o_toLamp = toLight;
+		o_dist = d;
+	}
+}
+
 bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out float3 o_toLamp, out float o_dist)
 {
 	o_toLamp = 0.0;
 	o_dist = 0.0;
 	const uint4 header = Lamps[0];
 	const uint count = header.x;
+	float best = 0.0, sum = 0.0;
 	[branch] if (traceFlags & kFlagLampNear)
 	{
-		const float4 reach = asfloat(Lamps[1u + 3u * count]);
-		const float3 toCenter = hitPos - reach.xyz;
-		if (dot(toCenter, toCenter) >= reach.w * reach.w)
-			return false;
+		const uint gridBase = 1u + 3u * count;
+		const float4 g0 = asfloat(Lamps[gridBase]);
+		const uint4 g1 = Lamps[gridBase + 1u];
+		const int3 cell = int3(floor((hitPos - g0.xyz) / g0.w));
+		if (any(cell < 0) || any(cell >= int3(g1.xyz)))
+			return false;  // outside every lamp's radius
+		const uint cellIndex = (uint(cell.z) * g1.y + uint(cell.y)) * g1.x + uint(cell.x);
+		const uint cellsWord = (gridBase + 2u) * 4u;
+		const uint indexWord = (gridBase + 2u + ((g1.x * g1.y * g1.z + 3u) >> 2)) * 4u;
+		const uint w = LampWord(cellsWord + cellIndex);
+		const uint first = w >> 8, listed = w & 0xFFu;
+		[loop] for (uint k = 0u; k < listed; ++k)
+			LampScore(LampWord(indexWord + first + k), hitPos, n, best, sum, o_toLamp, o_dist);
 	}
-	float best = 0.0, sum = 0.0;
-	[loop] for (uint i = 0u; i < count; ++i)
+	else
 	{
-		const uint4 a = Lamps[1u + 3u * i];
-		const uint4 b = Lamps[2u + 3u * i];
-		const uint flags = Lamps[3u + 3u * i].x;
-		const float3 toLight = asfloat(a.xyz) - hitPos;
-		const float d = length(toLight);
-		const float radius = asfloat(a.w);
-		if (d >= radius || d <= 1e-3)
-			continue;
-		float attenuation;
-		[branch] if (flags & kLightInverseSquare)
-		{
-			const float t = saturate((radius - d) * asfloat(b.z));
-			attenuation = kIslScaledUnitsSq / (d * d + asfloat(b.w)) * (t * t * (3.0 - 2.0 * t));
-		}
-		else
-		{
-			const float f = saturate(d * asfloat(b.y));
-			attenuation = 1.0 - f * f;
-		}
-		const float nl = saturate(dot(n, toLight / d));
-		const float score = (attenuation > 0.0 && nl > 0.0) ? asfloat(b.x) * attenuation * nl : 0.0;
-		sum += score;
-		[flatten] if (score > best)
-		{
-			best = score;
-			o_toLamp = toLight;
-			o_dist = d;
-		}
+		[loop] for (uint i = 0u; i < count; ++i)
+			LampScore(i, hitPos, n, best, sum, o_toLamp, o_dist);
 	}
 	return best > 0.0 && best >= asfloat(header.y) * (sum + sunTerm + asfloat(header.w));
 }

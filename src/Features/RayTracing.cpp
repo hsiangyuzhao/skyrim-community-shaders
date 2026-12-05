@@ -1,4 +1,5 @@
 #include "RayTracing.h"
+#include <bit>  // (53k) std::bit_ceil
 
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
@@ -8901,6 +8902,107 @@ float RayTracing::OffscreenBrightness() const
 	return std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f) * (settings.ReflectionsAutoBrightness ? autoBrightness : 1.0f);
 }
 
+RayTracing::LampGridInfo RayTracing::BuildLampGrid(const std::vector<LampSphere>& a_lamps, std::vector<std::uint32_t>& io_words)
+{
+	// (53k) Lamps in Reflections: Nearest 16 Only. A uniform grid over every lamp's radius sphere (camera-relative), at most 16 x 16 x 8 cells of
+	// at least 128 units; each cell lists the lamps whose sphere touches its box (in list order) -- at most kReflectNearLamps: past that the
+	// ones with the most light at the cell's centre (luminance / distance^2), counted as overflow. Appended to io_words (uint4-aligned):
+	// G0 (origin xyz, cell size as floats), G1 (cells x, y, z, total), the cell words (first << 8 | count; 4 per uint4), the indices (4 per uint4).
+	// A hit outside the grid touches no sphere; inside, its cell holds every lamp with light there (unless the cell overflowed).
+	LampGridInfo info{};
+	while (io_words.size() % 4)
+		io_words.push_back(0u);
+	auto putF = [&](float a_value) {
+		std::uint32_t bits;
+		std::memcpy(&bits, &a_value, sizeof(bits));
+		io_words.push_back(bits);
+	};
+	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+	for (const auto& l : a_lamps) {
+		if (!(l.r > 0.0f) || !std::isfinite(l.r) || !std::isfinite(l.x) || !std::isfinite(l.y) || !std::isfinite(l.z))
+			continue;
+		const double c[3] = { l.x, l.y, l.z };
+		for (int a = 0; a < 3; ++a) {
+			lo[a] = std::min(lo[a], c[a] - l.r * 1.001 - 1.0);
+			hi[a] = std::max(hi[a], c[a] + l.r * 1.001 + 1.0);
+		}
+	}
+	std::uint32_t dims[3] = { 0, 0, 0 };
+	double cell = 128.0;
+	if (lo[0] < hi[0]) {
+		cell = std::max({ (hi[0] - lo[0]) / 16.0, (hi[1] - lo[1]) / 16.0, (hi[2] - lo[2]) / 8.0, 128.0 });
+		for (int a = 0; a < 3; ++a)
+			dims[a] = std::clamp(static_cast<std::uint32_t>(std::ceil((hi[a] - lo[a]) / cell)), 1u, a == 2 ? 8u : 16u);
+	} else {
+		lo[0] = lo[1] = lo[2] = 0.0;
+	}
+	const std::uint32_t cells = dims[0] * dims[1] * dims[2];
+	putF(static_cast<float>(lo[0]));
+	putF(static_cast<float>(lo[1]));
+	putF(static_cast<float>(lo[2]));
+	putF(static_cast<float>(cell));
+	io_words.push_back(dims[0]);
+	io_words.push_back(dims[1]);
+	io_words.push_back(dims[2]);
+	io_words.push_back(cells);
+	std::vector<std::vector<std::uint32_t>> lists(cells);
+	for (std::uint32_t i = 0; i < static_cast<std::uint32_t>(a_lamps.size()); ++i) {
+		const auto& l = a_lamps[i];
+		if (!(l.r > 0.0f) || !std::isfinite(l.r) || cells == 0)
+			continue;
+		const double c[3] = { l.x, l.y, l.z };
+		std::uint32_t c0[3], c1[3];
+		for (int a = 0; a < 3; ++a) {
+			c0[a] = static_cast<std::uint32_t>(std::clamp(std::floor((c[a] - l.r * 1.001 - 1.0 - lo[a]) / cell), 0.0, static_cast<double>(dims[a] - 1)));
+			c1[a] = static_cast<std::uint32_t>(std::clamp(std::floor((c[a] + l.r * 1.001 + 1.0 - lo[a]) / cell), 0.0, static_cast<double>(dims[a] - 1)));
+		}
+		const double r2 = (static_cast<double>(l.r) * 1.001 + 1.0) * (static_cast<double>(l.r) * 1.001 + 1.0);
+		for (std::uint32_t z = c0[2]; z <= c1[2]; ++z)
+			for (std::uint32_t y = c0[1]; y <= c1[1]; ++y)
+				for (std::uint32_t x = c0[0]; x <= c1[0]; ++x) {
+					// The sphere touches the cell's box (closest point within the radius).
+					const std::uint32_t xyz[3] = { x, y, z };
+					double d2 = 0.0;
+					for (int a = 0; a < 3; ++a) {
+						const double b0 = lo[a] + xyz[a] * cell, b1 = b0 + cell;
+						const double q = std::clamp(c[a], b0, b1) - c[a];
+						d2 += q * q;
+					}
+					if (d2 <= r2)
+						lists[(static_cast<std::size_t>(z) * dims[1] + y) * dims[0] + x].push_back(i);
+				}
+	}
+	std::vector<std::uint32_t> indices;
+	const std::size_t cellsAt = io_words.size();
+	io_words.resize(cellsAt + ((cells + 3) / 4) * 4, 0u);
+	for (std::uint32_t k = 0; k < cells; ++k) {
+		auto& list = lists[k];
+		if (list.size() > kReflectNearLamps) {
+			// Overflow: the lamps with the most light at the cell's centre, back in list order.
+			const std::uint32_t z = k / (dims[0] * dims[1]), y = (k / dims[0]) % dims[1], x = k % dims[0];
+			const double centre[3] = { lo[0] + (x + 0.5) * cell, lo[1] + (y + 0.5) * cell, lo[2] + (z + 0.5) * cell };
+			auto weight = [&](std::uint32_t a_i) {
+				const auto& l = a_lamps[a_i];
+				const double dx = l.x - centre[0], dy = l.y - centre[1], dz = l.z - centre[2];
+				return static_cast<double>(l.lum) / std::max(dx * dx + dy * dy + dz * dz, 1.0);
+			};
+			std::nth_element(list.begin(), list.begin() + kReflectNearLamps, list.end(), [&](std::uint32_t a, std::uint32_t b) { return weight(a) > weight(b); });
+			list.resize(kReflectNearLamps);
+			std::sort(list.begin(), list.end());
+			++info.overflowCells;
+		}
+		info.maxPerCell = std::max<std::uint32_t>(info.maxPerCell, static_cast<std::uint32_t>(list.size()));
+		io_words[cellsAt + k] = (static_cast<std::uint32_t>(indices.size()) << 8) | static_cast<std::uint32_t>(list.size());
+		indices.insert(indices.end(), list.begin(), list.end());
+	}
+	io_words.insert(io_words.end(), indices.begin(), indices.end());
+	while (io_words.size() % 4)
+		io_words.push_back(0u);
+	info.cells = cells;
+	info.cellSize = static_cast<float>(cell);
+	return info;
+}
+
 bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, float a_sunPresent)
 {
 	// (53h) Shadows for Off-screen Hits: Light Limit Fix's last uploaded lights (the list ReflectShadeCS shades with), relative to this trace's
@@ -8937,15 +9039,11 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 	reflectLampReach = 0.0f;
 	if (picks.empty())
 		return false;
-	// (53k) Lamps in Reflections: Nearest 16 Only: the kReflectNearLamps nearest (same key), kept in LLF's order (with <= 16 lamps the list is
-	// exactly 53j's, entry for entry).
+	// (53k) Lamps in Reflections: Nearest 16 Only keeps 53j's list (the lamp grid appended below limits each hit to the lamps that reach it).
 	const bool nearOnly = settings.ReflectionsLampsNearest16;
-	const std::size_t maxLamps = nearOnly ? kReflectNearLamps : kMaxLamps;
-	if (picks.size() > maxLamps) {
-		std::nth_element(picks.begin(), picks.begin() + static_cast<std::ptrdiff_t>(maxLamps), picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
-		picks.resize(maxLamps);
-		if (nearOnly)
-			std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.index < b.index; });
+	if (picks.size() > kMaxLamps) {
+		std::nth_element(picks.begin(), picks.begin() + kMaxLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
+		picks.resize(kMaxLamps);
 	}
 	float sunRaw = 0.0f, ambientRaw = 0.0f;
 	{
@@ -8966,51 +9064,7 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 			ambientRaw = 0.0f;
 	}
 	const std::uint32_t count = static_cast<std::uint32_t>(picks.size());
-	// (53k) Each lamp's reach: past it its score (raw luminance x fade x the 48g attenuation x N.L <= raw luminance x fade x attenuation) stays
-	// below gate x ambient, and no hit can pass the gate with it (TraceReflectCS: best >= gate x (sum + sun + ambient)). A box around every reach
-	// sphere -> the bound sphere after the list. No lamp reaches anywhere: no lamp ray this frame (the loop's own answer at every hit).
-	float reachBound[4]{};
-	if (nearOnly) {
-		const float floorScore = kGateShare * ambientRaw;
-		double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
-		bool any = false;
-		for (const auto& pick : picks) {
-			const auto& l = llf.lastLights[pick.index];
-			const double lum = (0.2125 * l.color.x + 0.7154 * l.color.y + 0.0721 * l.color.z) * l.fade;
-			if (!(lum > 0.0) || !std::isfinite(lum))
-				continue;
-			double reach = l.radius;
-			if (floorScore > 0.0f) {
-				const bool isl = (static_cast<std::uint32_t>(l.lightFlags.underlying()) & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare)) != 0;
-				if (isl) {
-					// 0.8 x 70^2 / (d^2 + sizeBias) x smoothstep <= floor  <=>  d^2 >= lum x 3920 / floor - sizeBias
-					reach = std::min(reach, std::sqrt(std::max(lum * 3920.0 / floorScore - static_cast<double>(l.sizeBias), 0.0)));
-				} else if (l.invRadius > 0.0f) {
-					// 1 - (d / r')^2 <= floor / lum
-					reach = std::min(reach, std::sqrt(std::max(1.0 - floorScore / lum, 0.0)) / static_cast<double>(l.invRadius));
-				}
-			}
-			if (!(reach > 0.5))
-				continue;
-			reach = reach * 1.01 + 1.0;  // float slack (the shader compares in floats)
-			const double c[3] = { l.positionWS[0].data.x + offset[0], l.positionWS[0].data.y + offset[1], l.positionWS[0].data.z + offset[2] };
-			for (int a = 0; a < 3; ++a) {
-				lo[a] = std::min(lo[a], c[a] - reach);
-				hi[a] = std::max(hi[a], c[a] + reach);
-			}
-			any = true;
-		}
-		if (!any)
-			return false;
-		double r2 = 0.0;
-		for (int a = 0; a < 3; ++a) {
-			reachBound[a] = static_cast<float>(0.5 * (lo[a] + hi[a]));
-			r2 += 0.25 * (hi[a] - lo[a]) * (hi[a] - lo[a]);
-		}
-		reachBound[3] = static_cast<float>(std::sqrt(r2) + 1.0);
-		reflectLampReach = reachBound[3];
-	}
-	reflectLampWords.assign(4 + count * 12 + (nearOnly ? 4u : 0u), 0u);
+	reflectLampWords.assign(4 + count * 12, 0u);
 	auto put = [&](std::size_t a_at, float a_value) { std::memcpy(&reflectLampWords[a_at], &a_value, sizeof(float)); };
 	reflectLampWords[0] = count;
 	put(1, kGateShare);
@@ -9030,9 +9084,18 @@ bool RayTracing::BuildReflectLamps(const RayTracingRT::FrameInput& a_input, floa
 		reflectLampWords[at + 8] = static_cast<std::uint32_t>(l.lightFlags.underlying());
 	}
 	if (nearOnly) {
-		const std::size_t at = 4 + static_cast<std::size_t>(count) * 12;  // (53k) the reach bound entry (TraceReflectCS kFlagLampNear)
-		for (int a = 0; a < 4; ++a)
-			put(at + a, reachBound[a]);
+		// (53k) The lamp grid (TraceReflectCS kFlagLampNear): the listed lamps' radius spheres, camera-relative.
+		std::vector<LampSphere> spheres(count);
+		for (std::uint32_t k = 0; k < count; ++k) {
+			const auto& l = llf.lastLights[picks[k].index];
+			spheres[k] = { static_cast<float>(l.positionWS[0].data.x + offset[0]), static_cast<float>(l.positionWS[0].data.y + offset[1]),
+				static_cast<float>(l.positionWS[0].data.z + offset[2]), l.radius, (0.2125f * l.color.x + 0.7154f * l.color.y + 0.0721f * l.color.z) * l.fade };
+		}
+		const auto grid = BuildLampGrid(spheres, reflectLampWords);
+		reflectLampReach = grid.cellSize;
+		reflectLampGridCells = grid.cells;
+		reflectLampGridMax = grid.maxPerCell;
+		reflectLampGridOverflow = grid.overflowCells;
 	}
 	reflectLampCount = count;
 	return true;
@@ -9244,15 +9307,10 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	auto& llf = globals::features::lightLimitFix;
 	const bool sky = skylighting.loaded && skylighting.texProbeArray && skylighting.texProbeArray->srv && skylighting.stbn_vec3_2Dx1D_128x128x64;
 	bool lamps = settings.ReflectionsShadeLights && llf.loaded && llf.lights && llf.lights->srv && llf.lightCount > 0;
-	// (53k) Lamps in Reflections: Nearest 16 Only: this dispatch's own list (at most 16 of LLF's lights); none of them lights anything -> no lamps.
-	// BuildShadeLamps false (no buffer): LLF's whole list as 53j.
+	// (53k) Lamps in Reflections: Nearest 16 Only: the lamp grid over LLF's list (t17); BuildShadeLamps false (no buffer): the full loop as 53j.
 	shadeLampAll = lamps ? llf.lightCount : 0u;
 	shadeLampCount = shadeLampAll;
-	bool nearLamps = false;
-	if (lamps && settings.ReflectionsLampsNearest16 && BuildShadeLamps()) {
-		nearLamps = shadeLampCount > 0;
-		lamps = nearLamps;  // every light disabled: 53j's loop would skip each of them
-	}
+	const bool nearLamps = lamps && settings.ReflectionsLampsNearest16 && BuildShadeLamps();
 	const bool debug = reflectDebugView == ReflectDebugView::ShadeVsScreen && EnsureDebugColor() && debugColorUAV;
 	const bool stats = shadeStats && shadeStatsUAV;
 	ReflectShadeConstants cb{};
@@ -9266,16 +9324,15 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	              (settings.ReflectionsBrightnessFix ? 0x1000u : 0u) |  // (53h) Brightness Fix
 	              (reflectLampRayThisFrame && lamps ? 0x2000u : 0u) |  // (53h) the strongest lamp's shadow ray ran (ReflectOut bits 11 / 12)
 	              (globals::features::inverseSquareLighting.loaded ? 0x4000u : 0u) |  // (53h) Lighting.hlsl has ISL
-	              (nearLamps ? 0x8000u : 0u) |  // (53k) Nearest 16 Only: t13 = shadeLampSRV, LampBound / LampParams
+	              (nearLamps ? 0x8000u : 0u) |  // (53k) Nearest 16 Only: the lamp grid at t17, LampParams.x the floor
 	              (settings.ReflectionsSkipScreenHits ? 0x10000u : 0u) |  // (53k) Skip Hits Seen on Screen
 	              (settings.ReflectionsSkipScreenHits && settings.ReflectionsWaterStrict ? 0x20000u : 0u) |  // ... water records too (strict test)
 	              (a_waterOnly ? 0x40000u : 0u);  // (53k) One Frame Late: this frame's water records only
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
-	cb.Params[2] = lamps ? static_cast<float>(shadeLampCount) : 0.0f;
+	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
 	cb.Params[3] = static_cast<float>(reflWaterCamZ);  // (53f)
 	if (nearLamps) {
-		std::copy_n(shadeLampBound, 4, cb.LampBound);
 		cb.LampParams[0] = kShadeLampFloor;
 	}
 	reflectShadeCB->Update(cb);
@@ -9286,13 +9343,14 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadeStatsUAV.get(), zero);
 	}
-	ID3D11ShaderResourceView* srvs[17] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
+	ID3D11ShaderResourceView* srvs[18] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
 	srvs[16] = water ? backend.ReflectWaterSRV() : nullptr;  // (53f)
 	for (std::uint32_t page = 0; page < RayTracingRT::kMaterialMaxPages; ++page)
 		srvs[5 + page] = backend.MaterialPageSRV(page);
 	srvs[11] = sky ? skylighting.texProbeArray->srv.get() : nullptr;
 	srvs[12] = sky ? skylighting.stbn_vec3_2Dx1D_128x128x64.get() : nullptr;
-	srvs[13] = lamps ? (nearLamps ? shadeLampSRV.get() : llf.lights->srv.get()) : nullptr;
+	srvs[13] = lamps ? llf.lights->srv.get() : nullptr;
+	srvs[17] = nearLamps ? shadeLampSRV.get() : nullptr;  // (53k) the lamp grid
 	srvs[14] = a_depth;
 	srvs[15] = a_screenColor;
 	ID3D11UnorderedAccessView* uavs[3] = { shadeUAV.get(), stats ? shadeStatsUAV.get() : nullptr, debug ? debugColorUAV.get() : nullptr };
@@ -9317,13 +9375,13 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	ID3D11SamplerState* sampler = reflectDebugSampler.get();
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetSamplers(0, 1, &sampler);
-	context->CSSetShaderResources(0, 17, srvs);
+	context->CSSetShaderResources(0, 18, srvs);
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	context->CSSetShader(reflectShadeCS.get(), nullptr, 0);
 	context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[17]{};
+	ID3D11ShaderResourceView* nullSrvs[18]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
-	context->CSSetShaderResources(0, 17, nullSrvs);
+	context->CSSetShaderResources(0, 18, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 	ID3D11Buffer* restoreCb = previousCb.get();
 	ID3D11SamplerState* restoreSampler = previousSampler.get();
@@ -9600,26 +9658,39 @@ RayTracing::RecordViews RayTracing::CurrentRecordViews() const
 
 bool RayTracing::BuildShadeLamps()
 {
-	// (53k) Lamps in Reflections: Nearest 16 Only. Light Limit Fix's list as uploaded this frame (lastLights mirrors its buffer; positions relative
-	// to its eye = this frame's camera, as ReflectShadeCS reads them), the kReflectNearLamps nearest by (distance - radius) -- the key the
-	// trace's lamp list uses -- copied in LLF's order (with <= 16 lights: the 53j list), and a sphere holding every copied light's radius sphere
-	// (outside it the loop adds nothing). Disabled lights are left out (the loop skips them). False: no buffer (the caller uses LLF's list).
+	// (53k) Lamps in Reflections: Nearest 16 Only. The lamp grid over Light Limit Fix's list as uploaded this frame (lastLights mirrors its buffer;
+	// positions relative to its eye = this frame's camera, as ReflectShadeCS reads them). The shader indexes LLF's own buffer (t13) through it,
+	// so with <= 16 lamps reaching a hit it adds exactly the lamps 53j added, in the same order. Disabled lights are left out (the loop skips
+	// them). False: no buffer (the caller keeps 53j's full loop).
 	auto& llf = globals::features::lightLimitFix;
 	shadeLampCount = 0;
-	std::fill_n(shadeLampBound, 4, 0.0f);
 	const std::uint32_t total = std::min<std::uint32_t>(static_cast<std::uint32_t>(llf.lastLights.size()), llf.lightCount);
 	if (!llf.loaded || total == 0)
 		return false;
+	std::vector<LampSphere> spheres(total);
+	for (std::uint32_t i = 0; i < total; ++i) {
+		const auto& l = llf.lastLights[i];
+		const bool disabled = (static_cast<std::uint32_t>(l.lightFlags.underlying()) & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Disabled)) != 0;
+		spheres[i] = { l.positionWS[0].data.x, l.positionWS[0].data.y, l.positionWS[0].data.z, disabled ? 0.0f : l.radius,
+			(0.2125f * l.color.x + 0.7154f * l.color.y + 0.0721f * l.color.z) * l.fade };
+	}
+	shadeLampWords.clear();
+	shadeLampGrid = BuildLampGrid(spheres, shadeLampWords);
+	const auto elements = static_cast<std::uint32_t>(shadeLampWords.size() / 4);
 	auto* device = globals::d3d::device;
 	auto* context = globals::d3d::context;
-	if (!shadeLampBuffer) {
+	if (!shadeLampBuffer || shadeLampCapacity < elements) {
+		shadeLampBuffer = nullptr;
+		shadeLampSRV = nullptr;
+		shadeLampCapacity = 0;
+		const std::uint32_t capacity = std::max<std::uint32_t>(std::bit_ceil(elements), 1024u);
 		D3D11_BUFFER_DESC desc{};
-		desc.ByteWidth = static_cast<UINT>(sizeof(LightLimitFix::LightData) * kReflectNearLamps);
+		desc.ByteWidth = capacity * 16u;
 		desc.Usage = D3D11_USAGE_DYNAMIC;
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		desc.StructureByteStride = sizeof(LightLimitFix::LightData);
+		desc.StructureByteStride = 16;
 		if (FAILED(device->CreateBuffer(&desc, nullptr, shadeLampBuffer.put()))) {
 			shadeLampBuffer = nullptr;
 			return false;
@@ -9628,60 +9699,20 @@ bool RayTracing::BuildShadeLamps()
 		srv.Format = DXGI_FORMAT_UNKNOWN;
 		srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
 		srv.Buffer.FirstElement = 0;
-		srv.Buffer.NumElements = kReflectNearLamps;
+		srv.Buffer.NumElements = capacity;
 		if (FAILED(device->CreateShaderResourceView(shadeLampBuffer.get(), &srv, shadeLampSRV.put()))) {
 			shadeLampBuffer = nullptr;
 			shadeLampSRV = nullptr;
 			return false;
 		}
+		shadeLampCapacity = capacity;
 	}
-	struct Pick
-	{
-		float key;
-		std::uint32_t index;
-	};
-	static thread_local std::vector<Pick> picks;
-	picks.clear();
-	for (std::uint32_t i = 0; i < total; ++i) {
-		const auto& l = llf.lastLights[i];
-		const std::uint32_t flags = static_cast<std::uint32_t>(l.lightFlags.underlying());
-		if (flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Disabled))
-			continue;
-		const double x = l.positionWS[0].data.x, y = l.positionWS[0].data.y, z = l.positionWS[0].data.z;
-		const double d = std::sqrt(x * x + y * y + z * z);
-		const float key = static_cast<float>(d - static_cast<double>(l.radius));
-		picks.push_back({ std::isfinite(key) ? key : 3.0e38f, i });
-	}
-	if (picks.size() > kReflectNearLamps) {
-		std::nth_element(picks.begin(), picks.begin() + kReflectNearLamps, picks.end(), [](const Pick& a, const Pick& b) { return a.key < b.key; });
-		picks.resize(kReflectNearLamps);
-		std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.index < b.index; });
-	}
-	if (picks.empty())
-		return true;  // every light disabled: shadeLampCount 0
 	D3D11_MAPPED_SUBRESOURCE mapped{};
 	if (FAILED(context->Map(shadeLampBuffer.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
 		return false;
-	auto* out = static_cast<LightLimitFix::LightData*>(mapped.pData);
-	double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
-	for (std::size_t k = 0; k < picks.size(); ++k) {
-		const auto& l = llf.lastLights[picks[k].index];
-		out[k] = l;
-		const double c[3] = { l.positionWS[0].data.x, l.positionWS[0].data.y, l.positionWS[0].data.z };
-		const double r = std::isfinite(l.radius) ? std::max(static_cast<double>(l.radius), 0.0) * 1.01 + 1.0 : 1e30;
-		for (int a = 0; a < 3; ++a) {
-			lo[a] = std::min(lo[a], c[a] - r);
-			hi[a] = std::max(hi[a], c[a] + r);
-		}
-	}
+	std::memcpy(mapped.pData, shadeLampWords.data(), shadeLampWords.size() * sizeof(std::uint32_t));
 	context->Unmap(shadeLampBuffer.get(), 0);
-	double r2 = 0.0;
-	for (int a = 0; a < 3; ++a) {
-		shadeLampBound[a] = static_cast<float>(0.5 * (lo[a] + hi[a]));
-		r2 += 0.25 * (hi[a] - lo[a]) * (hi[a] - lo[a]);
-	}
-	shadeLampBound[3] = static_cast<float>(std::min(std::sqrt(r2) + 1.0, 3.0e37));
-	shadeLampCount = static_cast<std::uint32_t>(picks.size());
+	shadeLampCount = total;
 	return true;
 }
 
@@ -11464,9 +11495,9 @@ void RayTracing::DrawReflectionsPage()
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On (default, 53k): on the roughest surfaces that trace one pixel of every 2x2, neighbouring 2x2 blocks take turns at");
-			ImGui::Text("  different corners, instead of the whole screen switching corners together every frame (that lockstep repeated every 4");
-			ImGui::Text("  frames). Off: as 53j.");
+			ImGui::Text("Off (default; 53k, for A/B): on the roughest surfaces that trace one pixel of every 2x2, the corner order repeats every 8");
+			ImGui::Text("  frames in a scattered order (diagonal corners in turn) instead of the 4-frame raster order. Offline about 1 %% more grain on");
+			ImGui::Text("  plain scenes, none on bright lamps; try it if you see a steady 4-frame shimmer or 4-frame stutter. Off: as 53j.");
 		}
 		ImGui::Checkbox("Trace Only Where the Screen Missed", &settings.ReflectionsTraceMissed);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11759,13 +11790,14 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::EndDisabled();
 				ImGui::Unindent();
 				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("On (default, 53k): reflected off-screen surfaces are lit by (and their lamp shadow ray chooses among) the 16 lamps");
-					ImGui::Text("  nearest you instead of every lamp in Light Limit Fix's list (towns at night: often 40 - 128), and a surface far from");
-					ImGui::Text("  every one of them skips the lamps at once. A lamp adding less than 0.5 %% of what the sun (in its shadow: none) and");
-					ImGui::Text("  the sky give that surface is left out. With 16 lamps or fewer the result is as before.");
-					ImGui::Text("Off: as 53j (every lamp, every hit).");
+					ImGui::Text("On (default, 53k): each reflected off-screen surface looks only at the lamps whose light reaches its spot (a coarse");
+					ImGui::Text("  grid sorts the lamps by area; at most the 16 strongest there), instead of every lamp in Light Limit Fix's list (towns at");
+					ImGui::Text("  night: often 40 - 128) for every surface. A surface no lamp reaches skips the lamps at once. A lamp adding less than");
+					ImGui::Text("  0.5 %% of what the sun (in its shadow: none) and the sky give that surface is left out. Where 16 lamps or fewer reach a");
+					ImGui::Text("  spot, the same lamps light it as before. Off: as 53j (every lamp, every surface).");
 					if (shadeLampAll > 0)
-						ImGui::Text("Last shading pass: %u of %u lamps in the list.", shadeLampCount, shadeLampAll);
+						ImGui::Text("Last shading pass: %u lamps in the list; at most %u reach one grid cell (%u cells over 16).", shadeLampAll,
+							shadeLampGrid.maxPerCell, shadeLampGrid.overflowCells);
 				}
 				// (48h)
 				ImGui::Checkbox("Material Hits: Glow", &settings.ReflectionsShadeGlow);
@@ -13526,7 +13558,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "firefly_clamp", settings.ReflectionsFireflyClamp }, { "stable_hit_distance", settings.ReflectionsStableHitDistance },
 			{ "lamp_ray", reflectLampRayThisFrame }, { "lamp_count", reflectLampCount },
 			// (53k)
-			{ "lamps_nearest16", settings.ReflectionsLampsNearest16 }, { "lamp_list_all", reflectLampAll }, { "lamp_reach_radius", reflectLampReach },
+			{ "lamps_nearest16", settings.ReflectionsLampsNearest16 }, { "lamp_list_all", reflectLampAll }, { "lamp_grid_cell_size", reflectLampReach }, { "lamp_grid_cells", reflectLampGridCells }, { "lamp_grid_max_per_cell", reflectLampGridMax }, { "lamp_grid_overflow_cells", reflectLampGridOverflow }, { "shade_grid_max_per_cell", shadeLampGrid.maxPerCell }, { "shade_grid_overflow_cells", shadeLampGrid.overflowCells },
 			{ "shade_lamps", shadeLampCount }, { "shade_lamps_all", shadeLampAll }, { "shade_only_used_hits", settings.ReflectionsSkipScreenHits },
 			{ "keep_materials", settings.ReflectionsKeepMaterials }, { "one_frame_late", settings.ReflectionsOneFrameLate }, { "late_used_frames", lateUsedFrames },
 			{ "late_fallback_frames", lateFallbackFrames }, { "spread_phases", settings.ReflectionsSpreadPhases }, { "attr_cap_96", settings.ReflectionsAttrCap },

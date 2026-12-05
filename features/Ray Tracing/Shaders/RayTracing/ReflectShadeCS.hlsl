@@ -52,7 +52,7 @@ cbuffer ReflectShadeCB : register(b0)
 {
 	uint4 Size;         // render width, height, frame counter (as MaterialCopy readyFrame), flags (kFlag*)
 	float4 Params;      // x fade-in frames, y global fade (0..1), z light count, w (53f) the camera's world z (water heights are absolute)
-	float4 LampBound;   // (53k) kFlagLampNear: a sphere (camera-relative centre, radius) holding every listed light's radius sphere
+	float4 LampBound;   // (53k) unused (kept: the C++ constant layout)
 	float4 LampParams;  // (53k) x kFlagLampNear: a lamp adding less than this share of the hit's other light (shadowed sun + ambient) is left out
 };
 
@@ -63,9 +63,10 @@ static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10
 static const uint kFlagBrightFix = 0x1000u;   // (53h) "Brightness Fix" (bits 8-11 are the water stride)
 static const uint kFlagLampShadow = 0x2000u;  // (53h) "Shadows for Off-screen Hits": the strongest lamp's shadow ray (ReflectOut bits 11 / 12)
 static const uint kFlagIsl = 0x4000u;         // (53h) Inverse Square Lighting is loaded (Lighting.hlsl compiled with ISL)
-// (53k) "Lamps in Reflections: Nearest 16 Only": t13 is the CPU's copy of at most the 16 lights nearest the camera (Light Limit Fix's entries
-//   in LLF's order: with <= 16 lights the same list as 53j); a hit outside LampBound (every listed light's radius) has no lamp light at all (the
-//   loop's own answer), and a lamp under LampParams.x of the hit's shadowed sun + ambient is left out (invisible next to it).
+// (53k) "Lamps in Reflections: Nearest 16 Only": LampGrid (t17, RayTracing::BuildLampGrid over Light Limit Fix's list): G0 (origin xyz, cell
+//   size), G1 (cells x, y, z, total), then one word per cell (first index << 8 | count), then LLF indices. A hit loops over its cell's lamps
+//   (every lamp whose radius reaches the cell, LLF order, at most 16): with <= 16 the same lamps as 53j; outside the grid none (the loop's
+//   own answer); a lamp under LampParams.x of the hit's shadowed sun + ambient is left out (invisible next to it).
 static const uint kFlagLampNear = 0x8000u;
 // (53k) "Shading: Skip Hits Seen on Screen": a hit that every consumer takes from the screen (well inside the screen, the scene there at the
 //   hit's own distance within half of the strictest consumer's full-weight window, no silhouette within 3 px) is not shaded (output 0). With
@@ -126,6 +127,13 @@ StructuredBuffer<ShadeLight> Lights : register(t13);
 Texture2D<float> SceneDepth : register(t14);
 Texture2D<float4> ScreenColor : register(t15);
 Texture2D<float> WaterHeight : register(t16);  // (53f) last frame's water surface world z (WaterPrepCS RT_REFLECT_WATER), kFlagWater only
+StructuredBuffer<uint4> LampGrid : register(t17);  // (53k) kFlagLampNear: the lamp grid (RayTracing::BuildLampGrid)
+uint LampGridWord(uint a_index)
+{
+	const uint4 v = LampGrid[a_index >> 2];
+	const uint k = a_index & 3u;
+	return k == 0u ? v.x : (k == 1u ? v.y : (k == 2u ? v.z : v.w));
+}
 SamplerState LinearWrap : register(s0);
 
 RWTexture2D<float4> ShadeOut : register(u0);
@@ -353,26 +361,42 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, Materi
 	}
 	light += ambient;
 
-	// (53k) Nearest 16 Only: outside every listed light's radius no lamp adds anything (skip the loop, same result); the floor is relative to
-	// this hit's own shadowed sun + ambient.
 	// (53k) Lamps Only on Smooth Surfaces: the trace marked a rough land pixel's record (bit 13, only with that switch): sun + ambient only.
+	// (53k) Nearest 16 Only: the lamp grid (t17) gives the lamps whose radius reaches this hit's cell (outside the grid: none, the loop's own
+	// answer); the floor is relative to this hit's own shadowed sun + ambient.
 	bool lampsHere = (Size.w & kFlagLights) != 0u && !(w0 & kRoughRecord);
 	float lampFloor = 0.0;
+	uint count = (uint)Params.z;
+	bool gridded = false;
+	uint gridIndexWord = 0u;
 	[branch] if (lampsHere && (Size.w & kFlagLampNear))
 	{
-		const float3 toBound = hitPos - LampBound.xyz;
-		lampsHere = dot(toBound, toBound) < LampBound.w * LampBound.w;
+		const float4 g0 = asfloat(LampGrid[0]);
+		const uint4 g1 = LampGrid[1];
+		const int3 cell = int3(floor((hitPos - g0.xyz) / max(g0.w, 1.0)));
+		[branch] if (any(cell < 0) || any(cell >= int3(g1.xyz)))
+		{
+			lampsHere = false;
+		}
+		else
+		{
+			const uint cellIndex = (uint(cell.z) * g1.y + uint(cell.y)) * g1.x + uint(cell.x);
+			const uint w = LampGridWord(8u + cellIndex);
+			gridIndexWord = (2u + ((g1.x * g1.y * g1.z + 3u) >> 2)) * 4u + (w >> 8);
+			count = w & 0xFFu;
+			gridded = true;
+		}
 		lampFloor = LampParams.x * Color::RGBToLuminance(max(light, 0.0));
 	}
 	[branch] if (lampsHere)
 	{
-		const uint count = (uint)Params.z;
 		// (53h) Shadows for Off-screen Hits: the strongest lamp (TraceReflectCS's LampScore over the same list) and what it added.
 		const bool lampShadow = (Size.w & kFlagLampShadow) && (w0 & kLampTested) && !(w0 & kLampLit);
 		float bestScore = 0.0;
 		float3 bestLight = 0.0;
-		[loop] for (uint i = 0u; i < count; ++i)
+		[loop] for (uint k = 0u; k < count; ++k)
 		{
+			const uint i = gridded ? LampGridWord(gridIndexWord + k) : k;
 			const ShadeLight l = Lights[i];
 			if (l.lightFlags & kLightDisabled)
 				continue;

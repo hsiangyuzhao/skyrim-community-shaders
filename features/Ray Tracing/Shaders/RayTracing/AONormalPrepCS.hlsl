@@ -66,8 +66,8 @@ RWTexture2D<unorm float4> DebugOut : register(u1);  // (47k) only bound while a 
 #if defined(RT_REFLECT)
 Texture2D<float4> PrevReflectance : register(t4);  // last frame's REFLECTANCE (Deferred.h)
 RWTexture2D<uint> ReflectPrep : register(u2);
-// (53k) ReflectFlags.w: bit 0 "Band Resolve: Spread Phases" (class 3's 2x2 phase offset per 2x2 block over a 4x4-block tile instead
-// of every block in lockstep); bit 1 "Trace Only Where the Screen Missed": ScreenMiss (t5, last frame's march: 1 = its
+// (53k) ReflectFlags.w: bit 0 "Band Resolve: Spread Phases" (class 3: an 8-frame low-discrepancy corner order instead of the period-4
+// raster order); bit 1 "Trace Only Where the Screen Missed": ScreenMiss (t5, last frame's march: 1 = its
 // screen hit was not confident) holds valid data for last frame at this size -- a land pixel traces only where it or a pixel within 2 px
 // of its reprojected position (last frame's grid, the material's own candidate) was marked.
 Texture2D<uint> ScreenMiss : register(t5);
@@ -375,15 +375,14 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 			if ((ReflectFlags.z & 1u) && importance >= 1.0 / 32.0 && inRange)
 				densityClass = (!resolve || importance >= 0.6) ? 1u : (importance >= 0.25 ? 2u : 3u);
 			bool traces = densityClass == 1u;
-			// (53k) Spread Phases: the 2x2 block's phase is offset per block over a 4x4-block tile (a Latin square: every row, column and
-			// every 2x2 group of blocks holds all four offsets), so neighbouring blocks trace different corners in the same frame instead of
-			// the whole screen stepping in lockstep. Each pixel still traces once every 4 frames, in the same corner order.
+			// (53k) Spread Phases: the corner order runs over 8 frames, low-discrepancy (0 3 1 2 3 0 2 1: diagonal corners follow each
+			// other), instead of the period-4 raster order; the screen still steps together (the 53h smoothing's stride-2 taps assume one
+			// lattice per frame: per-block offsets measured 7-18 % more temporal noise offline and were dropped). Each corner twice per 8 frames.
 			uint phase3 = frame;
 			[branch] if (ReflectFlags.w & kSpreadPhases)
 			{
-				static const uint kBlockPhase[16] = { 0u, 2u, 1u, 3u, 3u, 1u, 2u, 0u, 1u, 3u, 0u, 2u, 2u, 0u, 3u, 1u };
-				const uint2 block = (uint2(p) >> 1) & 3u;
-				phase3 = frame + kBlockPhase[block.y * 4u + block.x];
+				static const uint kOrder8[8] = { 0u, 3u, 1u, 2u, 3u, 0u, 2u, 1u };
+				phase3 = kOrder8[frame & 7u];
 			}
 			[flatten] if (densityClass == 2u)
 				traces = ((uint(p.x) + uint(p.y) + frame) & 1u) == 0u;

@@ -636,7 +636,7 @@ public:
 		bool ReflectionsSkipScreenHits = true;
 		bool ReflectionsKeepMaterials = true;
 		bool ReflectionsOneFrameLate = false;
-		bool ReflectionsSpreadPhases = true;
+		bool ReflectionsSpreadPhases = false;  // (53k) off: the offline sigma check did not pass (see the spec)
 		bool ReflectionsAttrCap = true;
 		// (53k) CharRefreshInPlace "Character Refresh: Update in Place" (Objects in Ray Tracing > Characters): a content-only refresh (face
 		// morphs) re-uploads the rest positions into the shape's own range (same handle and serial: the next skin + refit picks it up, no
@@ -1899,16 +1899,30 @@ private:
 	void ReprojectLateRecord();
 	void ReleaseLateRecord();
 	[[nodiscard]] RecordViews LateRecordViews() const;
+	// (53k) Lamps in Reflections: Nearest 16 Only: a lamp grid (BuildLampGrid) after the trace's lamp list and, for ReflectShadeCS, over Light Limit
+	// Fix's list in its own buffer (t17): each hit loops only over the (at most 16) lamps whose radius reaches its cell.
 	static constexpr std::uint32_t kReflectNearLamps = 16;
-	winrt::com_ptr<ID3D11Buffer> shadeLampBuffer;
+	struct LampSphere
+	{
+		float x, y, z, r, lum;
+	};
+	struct LampGridInfo
+	{
+		std::uint32_t cells = 0, maxPerCell = 0, overflowCells = 0;
+		float cellSize = 0.0f;
+	};
+	static LampGridInfo BuildLampGrid(const std::vector<LampSphere>& a_lamps, std::vector<std::uint32_t>& io_words);
+	winrt::com_ptr<ID3D11Buffer> shadeLampBuffer;  // the shading pass's lamp grid (uint4 structured, dynamic)
 	winrt::com_ptr<ID3D11ShaderResourceView> shadeLampSRV;
-	std::uint32_t shadeLampCount = 0;     // this frame's ReflectShadeCS lamp count (LLF's count with the switch off)
+	std::uint32_t shadeLampCapacity = 0;  // uint4 elements
+	std::vector<std::uint32_t> shadeLampWords;
+	std::uint32_t shadeLampCount = 0;     // this frame's ReflectShadeCS lamp count (LLF's)
 	std::uint32_t shadeLampAll = 0;       // LLF's light count this frame
-	float shadeLampBound[4]{};            // camera-relative centre + radius (0 = none)
-	std::vector<std::uint32_t> lampPickScratch;
+	LampGridInfo shadeLampGrid{};
 	bool BuildShadeLamps();
 	std::uint32_t reflectLampAll = 0;     // lamps in LLF's list when BuildReflectLamps ran (F12)
-	float reflectLampReach = 0.0f;        // the reach bound's radius (F12; 0 = no lamp can pass the gate)
+	float reflectLampReach = 0.0f;        // the trace grid's cell size (F12)
+	std::uint32_t reflectLampGridCells = 0, reflectLampGridMax = 0, reflectLampGridOverflow = 0;  // F12
 	// (53h) Automatic Brightness: the factor on Off-screen Hit Brightness (1 = none), eased towards clamp(1 / ratio, 0.5, 2) while >= 1000
 	// samples, back to 1 after kAutoBrightnessIdleS without samples; reset on a cell change.
 	float autoBrightness = 1.0f;
