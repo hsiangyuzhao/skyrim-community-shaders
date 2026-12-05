@@ -431,13 +431,27 @@ struct IDXGISwapChain_Present
 	static HRESULT WINAPI thunk(IDXGISwapChain* This, UINT SyncInterval, UINT Flags)
 	{
 		// (53m) Present identity guard: the hook sits in a vtable that other swap chains can share (every RenderDoc-wrapped swap chain; every
-		// native DXGI swap chain on the native path). Only the game's own swap chain -- globals::d3d::swapChain, read from the renderer's
-		// window, i.e. exactly the pointer the game presents through (the D3D12 proxy, or its Streamline upgrade, on the proxy path) -- runs
-		// our per-frame work; any other one goes straight to the real Present (RenderDoc mode: its first call is logged).
-		if (This != globals::d3d::swapChain) [[unlikely]] {
+		// native DXGI swap chain on the native path). Only the game's own swap chain runs our per-frame work: `This` is ours if it is the
+		// renderer's window swap chain as it is NOW (read every Present: the pointer the game presents through -- the D3D12 proxy, or its
+		// Streamline upgrade, on the proxy path) or the cached globals::d3d::swapChain (ReInit's copy of that same field). A live pointer
+		// that differs from the cache (swap chain recreated by the game or a mod) replaces the cache (logged once). Any other swap chain goes
+		// straight to the real Present; its first call is logged in every mode (RenderDoc mode also notes a failed foreign Present).
+		IDXGISwapChain* liveSwapChain = nullptr;
+		if (auto* renderer = globals::game::renderer)
+			liveSwapChain = reinterpret_cast<IDXGISwapChain*>(renderer->GetRuntimeData().renderWindows->swapChain);
+		IDXGISwapChain* const cachedSwapChain = globals::d3d::swapChain;
+		const bool gameSwapChain = This == cachedSwapChain || (liveSwapChain && This == liveSwapChain);
+		if (liveSwapChain && liveSwapChain != cachedSwapChain) [[unlikely]] {
+			static std::atomic<bool> s_cacheUpdateLogged{ false };
+			if (!s_cacheUpdateLogged.exchange(true))
+				logger::warn("[Present] The renderer's swap chain changed (0x{:X} -> 0x{:X}); the cached pointer follows it (logged once)",
+					reinterpret_cast<uintptr_t>(cachedSwapChain), reinterpret_cast<uintptr_t>(liveSwapChain));
+			globals::d3d::swapChain = liveSwapChain;
+		}
+		if (!gameSwapChain) [[unlikely]] {
+			RenderDoc::OnForeignPresent(This, _ReturnAddress());  // logs the first one only (any mode)
 			if (!RenderDoc::IsLoaded())
 				return func(This, SyncInterval, Flags);
-			RenderDoc::OnForeignPresent(This, _ReturnAddress());
 			const HRESULT foreignHr = func(This, SyncInterval, Flags);
 			if (FAILED(foreignHr)) {
 				ID3D11Device* foreignDevice = nullptr;

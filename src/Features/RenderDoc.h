@@ -164,8 +164,8 @@ public:
 	/// (53m) RenderDoc mode only (callers check IsLoaded()): the game's own Present returned. Counts the startup-marker frames and logs the
 	/// first failure (with the device-removed reason).
 	static void OnGamePresent(HRESULT a_hr);
-	/// (53m) RenderDoc mode only: a Present on a swap chain that is not the game's (all RenderDoc-wrapped swap chains share one vtable, so our
-	/// Present hook sees them). The first one is logged with its window and the calling module; it never runs our per-frame work.
+	/// (53m) Any mode: a Present on a swap chain that is not the game's (all RenderDoc-wrapped swap chains share one vtable, as do native DXGI
+	/// ones, so our Present hook sees them). The first one is logged with its window and the calling module; it never runs our per-frame work.
 	static void OnForeignPresent(IDXGISwapChain* a_swapChain, const void* a_caller);
 	/// (53m) RenderDoc mode only: a D3D11 Create* call (or a Present) failed. The first few are logged with the caller module; the device-removed
 	/// reason is logged on the first failure and again the first time it turns into a real removal.
