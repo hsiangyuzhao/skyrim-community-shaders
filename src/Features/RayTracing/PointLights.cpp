@@ -1923,6 +1923,74 @@ namespace RayTracingPointLights
 		// (53q) B1: a static faded group's traced position glides over kFadeSeconds when its centre jumps (a merge regrouped, a group split
 		// off): its shadow moves instead of jumping. Carried / player / spell lights, engine shadow-map lights, spots and aimed fills: as 53p.
 		const auto Glides = [fade](const Group& a_group) { return fade && a_group.kind == 0 && a_group.owner == 0 && !a_group.native && !a_group.spot && !a_group.direct; };
+		// (53q) B1 glide: each group's own motion this frame (its members' mean move since last frame; 0 for a light new this frame), which
+		// its traced position follows at once (a carried-along fixture keeps up); only the rest of the way (a regroup) is speed-capped.
+		static thread_local std::vector<std::array<double, 3>> groupMotion;
+		static thread_local std::vector<std::uint32_t> motionCount;
+		groupMotion.assign(groups.size(), { 0.0, 0.0, 0.0 });
+		motionCount.assign(groups.size(), 0u);
+		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+			auto* h = static_cast<History*>(candidates[i].hist);
+			if (!h)
+				continue;
+			const std::uint32_t g = memberGroup[i];
+			if (g != UINT32_MAX && h->prevPosFrame != 0 && h->prevPosFrame + 1u == a_frame) {
+				for (int k = 0; k < 3; ++k)
+					groupMotion[g][k] += candidates[i].pos[k] - h->prevPos[k];
+				++motionCount[g];
+			}
+			std::copy_n(candidates[i].pos, 3, h->prevPos);
+			h->prevPosFrame = a_frame;
+		}
+		for (std::uint32_t g = 0; g < groups.size(); ++g) {
+			for (int k = 0; k < 3; ++k)
+				groupMotion[g][k] = motionCount[g] ? groupMotion[g][k] / motionCount[g] : 0.0;
+		}
+		// (53q) B1 Retag Without a Jump: a world light (not a spot, an engine shadow-map light, a carried / player / spell light or a Give to
+		// Nearby Fires light) whose group changed keeps the source it read last frame (its group within the cap: else it fades out as
+		// before) until its new group's source is where that shadow came from: within kRetagDegrees seen from the camera and from anything
+		// farther away (and at least as strong: it never lightens); meanwhile a carrier (a free slot starting where its shadow came from)
+		// moves there at most kCarrierDegPerSecond, or (no free slot) it stays on its old group's source (delayed). One source at a time:
+		// never doubled, never a jump. Last frame's slot of such a light stays live as a carrier when its own group is gone.
+		static thread_local std::vector<char> inCap;
+		inCap.assign(groups.size(), 0);
+		for (const std::uint32_t g : order)
+			inCap[g] = 1;
+		const auto HoldEligible = [&](std::uint32_t a_index) {
+			const auto& c = candidates[a_index];
+			return fade && c.hist && !c.spot && !c.native && c.kind == 0 && c.owner == 0 && c.give[0] == UINT32_MAX && c.give[1] == UINT32_MAX &&
+			       memberGroup[a_index] != UINT32_MAX && inCap[memberGroup[a_index]];
+		};
+		const auto PrevRead = [&](const History* a_hist) -> std::uint32_t {
+			if (!a_hist || a_hist->readSlot >= kMaxSources || a_hist->readFrame + 1u != a_frame || a_hist->shownFrame != a_hist->readFrame)
+				return UINT32_MAX;
+			const auto& s = slots_[a_hist->readSlot];
+			return (s.live && !s.fading && !s.noFade && s.kind == 0) ? a_hist->readSlot : UINT32_MAX;
+		};
+		constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
+		// Moves a_pos toward a_to by at most a_degrees seen from the camera (and from anything farther away).
+		const auto Toward = [&](double* a_pos, const double* a_to, double a_degrees) {
+			const double rem = std::sqrt(DistSq(a_pos, a_to));
+			const double step = std::sin(std::clamp(a_degrees, 0.0, 10.0) * kDegToRad) * std::max(std::sqrt(DistSq(a_pos, a_camera)), 1.0);
+			if (!std::isfinite(rem) || !std::isfinite(step) || rem <= step) {
+				std::copy_n(a_to, 3, a_pos);
+				return;
+			}
+			for (int k = 0; k < 3; ++k)
+				a_pos[k] += (a_to[k] - a_pos[k]) * (step / rem);
+		};
+		const auto Close = [&](const double* a_from, const double* a_to) {
+			const double r = std::max(std::sqrt(DistSq(a_to, a_camera)), 1.0) * std::sin(kRetagDegrees * kDegToRad);
+			return DistSq(a_from, a_to) <= r * r;
+		};
+		std::uint64_t readLast = 0;
+		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+			if (!HoldEligible(i))
+				continue;
+			const std::uint32_t p = PrevRead(static_cast<const History*>(candidates[i].hist));
+			if (p != UINT32_MAX)
+				readLast |= 1ull << p;
+		}
 		// (47w) First a group's own slot from last frame (same identity: a member stayed), so membership changes do not move it to a
 		// new slot (the denoiser's history goes with the slot); the motion of its centre goes to the denoiser as below.
 		for (const std::uint32_t g : order) {
@@ -1974,6 +2042,13 @@ namespace RayTracingPointLights
 			auto& slot = slots_[s];
 			if (!slot.live || taken[s])
 				continue;
+			if (fade && !slot.noFade && !slot.fading && ((readLast >> s) & 1ull)) {
+				slot.carrier = true;  // (53q) a light of it moves to another group: it stays (a carrier) while that light reads it
+				slot.groupId = 0;
+				taken[s] = true;
+				continue;
+			}
+			slot.carrier = false;
 			if (fade && !slot.noFade) {
 				slot.fading = true;
 				slot.strength -= fadeStep;
@@ -2029,10 +2104,11 @@ namespace RayTracingPointLights
 			}
 			slots_[pick].strength = std::clamp(inherit, 0.0f, 1.0f);
 			slots_[pick].fresh = true;
-			slots_[pick].glideT = 1.0f;
+			slots_[pick].carrier = false;
+			slots_[pick].inherit = false;
 			if (inheritPos && Glides(group)) {
 				std::copy_n(inheritPos, 3, slots_[pick].glideFrom);
-				slots_[pick].glideT = 0.0f;
+				slots_[pick].inherit = true;
 			}
 			++stats_.slotChanges;
 		}
@@ -2104,30 +2180,21 @@ namespace RayTracingPointLights
 			if (!std::isfinite(slot.strength))
 				slot.strength = 1.0f;
 			// (53q) B1 glide: the traced position. A new slot starts where its inherited shadow came from (else at its centre); a kept slot
-			// whose centre jumped more than kGlideMin starts a new glide from where it is now; smaller changes follow at once.
+			// follows its members' own motion at once and closes the rest of the way to its centre at most kGlideDegPerSecond (seen from the
+			// camera): a regroup moves its shadow slowly instead of at once. moved: the share a carrier heading here follows too.
+			slot.carrier = false;
+			for (int k = 0; k < 3; ++k)
+				slot.moved[k] = slot.fresh ? 0.0 : groupMotion[g][k];
 			if (!Glides(group)) {
-				slot.glideT = 1.0f;
 				std::copy_n(group.pos, 3, slot.shown);
-				std::copy_n(group.pos, 3, slot.glideTo);
 			} else {
 				if (slot.fresh) {
-					if (slot.glideT < 1.0f)
-						std::copy_n(slot.glideFrom, 3, slot.shown);
-					else
-						std::copy_n(group.pos, 3, slot.shown);
-				} else if (DistSq(group.pos, slot.glideTo) > kGlideMin * kGlideMin) {
-					std::copy_n(slot.shown, 3, slot.glideFrom);  // the centre jumped: glide from where it is now
-					slot.glideT = 0.0f;
-				} else if (slot.glideT >= 1.0f) {
-					std::copy_n(group.pos, 3, slot.glideFrom);  // a small drift: at once
+					std::copy_n(slot.inherit ? slot.glideFrom : group.pos, 3, slot.shown);
+				} else {
+					for (int k = 0; k < 3; ++k)
+						slot.shown[k] += slot.moved[k];
 				}
-				std::copy_n(group.pos, 3, slot.glideTo);
-				slot.glideT = std::min(slot.glideT + fadeStep, 1.0f);
-				if (!std::isfinite(slot.glideT))
-					slot.glideT = 1.0f;
-				const double t = static_cast<double>(slot.glideT) * slot.glideT * (3.0 - 2.0 * slot.glideT);
-				for (int k = 0; k < 3; ++k)
-					slot.shown[k] = slot.glideFrom[k] + (slot.glideTo[k] - slot.glideFrom[k]) * t;
+				Toward(slot.shown, group.pos, kGlideDegPerSecond * selectDt);
 			}
 			slot.fresh = false;
 			const auto& s = *group.strongest;
@@ -2239,6 +2306,148 @@ namespace RayTracingPointLights
 			scan = std::max(scan, group.slot + 1);
 			++stats_.sources;
 		}
+		// (53q) B1 Retag Without a Jump (above): the source each light reads; carriers move and write their record (as a fading slot's, at
+		// its own position and strength); a carrier nobody reads any more fades out.
+		static thread_local std::vector<std::uint32_t> readSlot;
+		readSlot.assign(candidates.size(), UINT32_MAX);
+		for (std::uint32_t i = 0; i < candidates.size(); ++i)
+			if (memberGroup[i] != UINT32_MAX)
+				readSlot[i] = groups[memberGroup[i]].slot;
+		if (fade) {
+			for (auto& slot : slots_) {
+				slot.holders = 0;
+				if (slot.carrier)
+					slot.carrierTarget = UINT32_MAX;
+			}
+			struct NewCarrier
+			{
+				std::uint32_t from, to, slot;
+			};
+			static thread_local std::vector<NewCarrier> newCarriers;
+			newCarriers.clear();
+			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+				if (!HoldEligible(i))
+					continue;
+				const auto* h = static_cast<const History*>(candidates[i].hist);
+				const std::uint32_t prev = PrevRead(h);
+				const std::uint32_t target = groups[memberGroup[i]].slot;
+				if (prev == UINT32_MAX || prev == target)
+					continue;
+				if (target != UINT32_MAX && Close(h->shownPos, slots_[target].shown) && slots_[target].strength >= slots_[prev].strength - 1e-3f)
+					continue;  // its new source is where its shadow was: over at once (no visible change)
+				++stats_.retagHeld;
+				std::uint32_t read = prev;
+				if (target != UINT32_MAX && !slots_[prev].carrier) {
+					// Its old group's source stays with that group: a carrier of its own, shared with others from the same source to the same one.
+					std::uint32_t cs = UINT32_MAX;
+					for (const auto& n : newCarriers) {
+						if (n.from == prev && n.to == target) {
+							cs = n.slot;
+							break;
+						}
+					}
+					if (cs == UINT32_MAX) {
+						std::uint32_t fallback = UINT32_MAX;
+						for (std::uint32_t s = 0; s < kMaxSources; ++s) {
+							if (taken[s] || slots_[s].live)
+								continue;
+							if (a_frame - slots_[s].freedFrame >= 2u || slots_[s].freedFrame == 0) {
+								cs = s;
+								break;
+							}
+							if (fallback == UINT32_MAX)
+								fallback = s;
+						}
+						if (cs == UINT32_MAX)
+							cs = fallback;
+						if (cs != UINT32_MAX) {
+							taken[cs] = true;
+							auto& n = slots_[cs];
+							const auto& from = slots_[prev];
+							n.live = true;
+							n.carrier = true;
+							n.fading = false;
+							n.noFade = false;
+							n.fresh = false;
+							n.inherit = false;
+							n.kind = 0;
+							n.groupId = 0;
+							n.strength = from.strength;
+							n.tags.clear();
+							std::copy_n(h->shownPos, 3, n.shown);  // where its shadow came from last frame
+							std::copy_n(h->shownPos, 3, n.pos);
+							n.frozen = o_sources[prev];  // the old source's record (this frame's), at the carrier's own position below
+							std::copy_n(a_camera, 3, n.frozenCamera);
+							n.frozenBoxed = from.frozenBoxed;
+							std::copy_n(from.frozenBoxLo, 3, n.frozenBoxLo);
+							std::copy_n(from.frozenBoxHi, 3, n.frozenBoxHi);
+							n.frozenFill = fillEmitter_[prev];
+							n.frozenEmitter = ((emitterSlots_ >> prev) & 1ull) != 0;
+							newCarriers.push_back({ prev, target, cs });
+						}
+					}
+					if (cs != UINT32_MAX)
+						read = cs;
+					else
+						++stats_.retagDelayed;  // no free slot: it stays on its old group's source (which keeps moving smoothly)
+				}
+				auto& rs = slots_[read];
+				++rs.holders;
+				if (rs.carrier && rs.carrierTarget == UINT32_MAX)
+					rs.carrierTarget = target;  // UINT32_MAX while its group waits for a slot: the carrier stays where it is
+				readSlot[i] = read;
+			}
+			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
+				auto& slot = slots_[s];
+				if (!slot.live || !slot.carrier)
+					continue;
+				if (slot.holders == 0) {
+					// Nobody reads it any more: it fades out from here (its kept tags lent as any fading slot's).
+					slot.carrier = false;
+					slot.fading = true;
+					slot.strength -= fadeStep;
+					if (!(slot.strength > 0.0f)) {
+						slot.live = false;
+						slot.fading = false;
+						slot.strength = 1.0f;
+						slot.tags.clear();
+						slot.freedFrame = a_frame;
+					}
+					continue;
+				}
+				const double before[3] = { slot.shown[0], slot.shown[1], slot.shown[2] };
+				if (slot.carrierTarget < kMaxSources) {
+					const auto& to = slots_[slot.carrierTarget];
+					for (int k = 0; k < 3; ++k)
+						slot.shown[k] += to.moved[k];
+					Toward(slot.shown, to.shown, kCarrierDegPerSecond * selectDt);
+				}
+				std::copy_n(slot.shown, 3, slot.pos);
+				slot.strength = std::isfinite(slot.strength) ? std::min(slot.strength + fadeStep, 1.0f) : 1.0f;
+				auto& out = o_sources[s];
+				out = slot.frozen;
+				for (int k = 0; k < 3; ++k)
+					out.posRadius[k] = static_cast<float>(slot.shown[k] - a_camera[k]);
+				if (out.info[0] & kSourceAim) {
+					for (int k = 0; k < 3; ++k)
+						out.spot[k] = static_cast<float>(out.spot[k] + (slot.frozenCamera[k] - a_camera[k]));
+				}
+				std::copy_n(a_camera, 3, slot.frozenCamera);
+				out.info[0] &= ~(kSourceRoomBox | 0xFFFF0000u);
+				if (slot.frozenBoxed) {
+					packRoomBox(slot.frozenBoxLo, slot.frozenBoxHi, out.spot);
+					out.info[0] |= kSourceRoomBox;
+				}
+				out.info[0] |= strengthBits(slot.strength * distanceBand(slot.shown));
+				slot.frozen = out;
+				fillEmitter_[s] = slot.frozenFill;
+				if (slot.frozenEmitter)
+					emitterSlots_ |= 1ull << s;
+				motion_[s] = static_cast<std::uint8_t>(std::clamp(std::sqrt(DistSq(before, slot.shown)) / kMotionFullUnits * 255.0, 0.0, 255.0));
+				scan = std::max(scan, s + 1);
+				++stats_.carriers;
+			}
+		}
 		// (53q) B1: slots fading out trace their last record (moved with the camera; the room box dropped: its packed bounds were
 		// camera-relative), the strength ramping down, the denoiser's history kept.
 		for (std::uint32_t s = 0; s < kMaxSources; ++s) {
@@ -2319,9 +2528,10 @@ namespace RayTracingPointLights
 				tags_.emplace_back(c.light, tag);
 				continue;
 			}
-			// Capped groups never got a slot.
+			// Capped groups never got a slot. (53q) src: the source it reads (its group's, or the one it holds: Retag Without a Jump).
 			const std::uint32_t g = memberGroup[i];
-			if (g == UINT32_MAX || groups[g].slot == UINT32_MAX)
+			const std::uint32_t src = readSlot[i];
+			if (g == UINT32_MAX || src == UINT32_MAX)
 				continue;
 			if (const auto it = history_.find(candidates[i].light); it != history_.end()) {
 				it->second.tagged = true;  // (46g) hysteresis next frame
@@ -2329,19 +2539,19 @@ namespace RayTracingPointLights
 			const auto& c = candidates[i];
 			// (46c) Spot lights are not tagged: Lighting reads their shadow mask channel, which Ray Tracing writes (with the cone).
 			if (!c.spot) {
-				const std::uint32_t tag = ((groups[g].slot + 1) & kTagSourceMask) | (c.native ? kTagNative : 0u) | tagFlags |
+				const std::uint32_t tag = ((src + 1) & kTagSourceMask) | (c.native ? kTagNative : 0u) | tagFlags |
 				                          (c.windowFill && windowCode ? EncodeTagCode(windowCode) : 0u);  // (53p)
 				tags_.emplace_back(c.light, tag);
 			} else if (a_config.maskSourceTags && a_config.interior && c.native && c.read.shadowIndex < 4) {
 				// (50p) R3: its mask channel is written below (the same condition as its MaskEntry): Lighting learns its source.
-				tags_.emplace_back(c.light, ((groups[g].slot + 1) & kTagSourceMask) << kTagMaskSourceShift);
+				tags_.emplace_back(c.light, ((src + 1) & kTagSourceMask) << kTagMaskSourceShift);
 			}
 			// (46c) Interiors: every engine shadow light with a source gets its mask channel written.
 			if (a_config.interior && c.native && c.read.shadowIndex < 4) {
 				MaskEntry e;
 				e.light = c.light;
 				e.channel = c.read.shadowIndex;
-				e.source = groups[g].slot + 1;
+				e.source = src + 1;
 				e.spot = c.spot;
 				for (int k = 0; k < 3; ++k) {
 					e.pos[k] = static_cast<float>(c.pos[k] - a_camera[k]);
@@ -2409,6 +2619,8 @@ namespace RayTracingPointLights
 					it->second.shown = slots_[src - 1].strength;
 					it->second.shownFrame = a_frame;
 					std::copy_n(slots_[src - 1].shown, 3, it->second.shownPos);  // (53q) where that shadow came from (a new slot glides from there)
+					it->second.readSlot = src - 1;  // (53q) Retag Without a Jump: the source it read
+					it->second.readFrame = a_frame;
 				}
 			}
 		}

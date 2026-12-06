@@ -13219,7 +13219,8 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("A light's traced shadow fades in over about half a second when the light starts being traced, and fades out the same");
 			ImGui::Text("  way when it stops (the light is traced a little longer while its shadow fades), instead of appearing or vanishing at once.");
 			ImGui::Text("  Shadows within the screen-space shadows' short reach stay as they were during the fade.");
-			ImGui::Text("  A light's traced position glides (half a second) when nearby lights regroup, instead of jumping. Off: shadows switch at once.");
+			ImGui::Text("  When nearby lights regroup (a light joins or leaves a shared shadow), its shadow turns slowly to the new place (at most");
+			ImGui::Text("  0.4 degrees per frame at 60 fps) instead of jumping, never doubled or lighter on the way. Off: shadows switch at once.");
 		}
 		ImGui::Checkbox("No Hard Distance Cut", &settings.PointNoHardCut);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -13400,8 +13401,9 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  of which the player's own lights %u, spell / effect lights %u, carried by other characters %u; plants / cut-outs tested %s",
 					pointThisFrame ? ps.player : 0u, pointThisFrame ? ps.effects : 0u, pointThisFrame ? ps.carried : 0u, backend.PointAlphaLastFrame() ? "yes" : "no");
 				if (settings.PointSteadyShadows)  // (53q)
-					ImGui::Text("  Steady Light Shadows: %u fading out, %u waiting for a slot, %u merged by Merge Far Lights",
-						pointThisFrame ? ps.fading : 0u, pointThisFrame ? ps.fadeWaiting : 0u, ps.farMerged);
+					ImGui::Text("  Steady Light Shadows: %u fading out, %u waiting for a slot, %u merged by Merge Far Lights; %u moving to another group (%u carriers, %u on the old group)",
+						pointThisFrame ? ps.fading : 0u, pointThisFrame ? ps.fadeWaiting : 0u, ps.farMerged, pointThisFrame ? ps.retagHeld : 0u,
+						pointThisFrame ? ps.carriers : 0u, pointThisFrame ? ps.retagDelayed : 0u);
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
 					std::max(Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f), pointCpuMs);
@@ -14495,7 +14497,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "distance", pt.distance }, { "keep_sspls", false },
 			{ "sspls_non_rt", true },  // (46y) ((50b) sspls_contact retired: fixed 8)
 			{ "size", settings.PointLightsSize }, { "traced", pointThisFrame }, { "sources", ps.sources },
-			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
+			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
 			{ "rays_per_frame", stats.pointRaysPerFrame }, { "water_rays_per_frame", stats.pointWaterRaysPerFrame },  // (47j)
 			 { "denoise_gpu_ms", Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise) },
 			{ "cpu_ms", pointCpuMs }, { "off_reason", pointOffReason }, { "player", pt.player }, { "effects", pt.effects },

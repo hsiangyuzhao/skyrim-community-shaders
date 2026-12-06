@@ -295,9 +295,14 @@ namespace RayTracingPointLights
 	inline constexpr float kFarMergeStrengthMin = 0.05f;
 	inline constexpr float kFarMergeStrengthMax = 0.30f;
 	inline constexpr float kFarMergeStrengthDefault = 0.15f;
-	/// (53q) B1: a static group whose centre moved more than this since last frame (a merge regrouped) glides its traced position there over
-	/// kFadeSeconds (smaller moves: at once, as 53p; the steady positions' own slow drift stays below it).
-	inline constexpr double kGlideMin = 4.0;
+	/// (53q) B1: a static group's traced position follows its members' own motion at once and closes the rest of the way to its centre (a
+	/// merge regrouped, a group split off) at most this fast, as an angle seen from the camera (0.25 deg per frame at 60 fps).
+	inline constexpr double kGlideDegPerSecond = 15.0;
+	/// (53q) B1 Retag Without a Jump: a light whose group changed keeps the source it read last frame until its new group's source is within
+	/// kRetagDegrees of it (seen from the camera; and at least as strong), else a carrier (a slot of its own, starting where its shadow came
+	/// from) moves there at most kCarrierDegPerSecond (0.4 deg per frame at 60 fps). Its shadow direction never changes by more than 0.45 deg.
+	inline constexpr double kCarrierDegPerSecond = 24.0;
+	inline constexpr double kRetagDegrees = 0.45;
 	/// (53q) The kept tags' identity: a light seen more than this far from where it was last seen gets a new serial (another light).
 	inline constexpr double kIdentityJump = 256.0;
 	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
@@ -412,6 +417,10 @@ namespace RayTracingPointLights
 		std::uint32_t fading = 0;
 		std::uint32_t fadeWaiting = 0;
 		std::uint32_t farMerged = 0;
+		// (53q) Retag Without a Jump: lights still on an old source (of which with no free slot for a carrier: on their old group's), carriers.
+		std::uint32_t retagHeld = 0;
+		std::uint32_t retagDelayed = 0;
+		std::uint32_t carriers = 0;
 		float cpuMs = 0.0f;
 	};
 	inline constexpr const char* kRejectNames[8] = { "faded (lodDimmer)", "radius", "intensity", "distance", "outside traced area", "category",
@@ -484,13 +493,18 @@ namespace RayTracingPointLights
 				std::uint32_t serial;
 			};
 			std::vector<KeptTag> tags;
-			// (53q) B1 glide: the traced position (world) moving from glideFrom to glideTo (glideT 0 -> 1 over kFadeSeconds); fresh: taken
-			// this frame (glideFrom set by the pick when it inherits a shadow).
+			// (53q) B1 glide: the traced position (world: shown; moved: this frame's share of it that followed the members' motion); fresh:
+			// taken this frame (it starts at glideFrom when it inherits a shadow: inherit).
 			bool fresh = false;
-			float glideT = 1.0f;
+			bool inherit = false;
 			double glideFrom[3]{};
-			double glideTo[3]{};
 			double shown[3]{};
+			double moved[3]{};
+			// (53q) Retag Without a Jump: a carrier (no group; lights moving to another group read it) moving toward carrierTarget's position;
+			// holders: the lights reading it this frame.
+			bool carrier = false;
+			std::uint32_t carrierTarget = UINT32_MAX;
+			std::uint32_t holders = 0;
 			// (53q) Its rooms' box (world), kept while it fades out (repacked camera-relative each frame).
 			bool frozenBoxed = false;
 			double frozenBoxLo[3]{};
@@ -550,6 +564,11 @@ namespace RayTracingPointLights
 			std::uint32_t serial = 0;
 			double lastPos[3]{};
 			bool lastPosValid = false;
+			// (53q) Retag Without a Jump: the slot its tag read last time (and when), its position then (its group's motion).
+			std::uint32_t readSlot = UINT32_MAX;
+			std::uint32_t readFrame = 0;
+			double prevPos[3]{};
+			std::uint32_t prevPosFrame = 0;
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU
