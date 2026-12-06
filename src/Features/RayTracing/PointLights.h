@@ -67,6 +67,17 @@ namespace RayTracingPointLights
 	// while that switch is on (Config::maskSourceTags).
 	inline constexpr std::uint32_t kTagMaskSourceShift = 24u;
 	inline constexpr std::uint32_t kTagMaskSourceMask = kTagSourceMask << kTagMaskSourceShift;
+	// (53p) A light with a source in the low bits never carries a mask source (only spots do, and they have no low source), so for it
+	// bits 24-30 are free: "Lights Without a Visible Flame: Give to Nearby Fires" puts a SECOND source + 1 there (kTagSecondShift), and
+	// the 3-bit code in bits 7 / 9 / 31 is that source's weight: w2 = (code + 1) / 16 (0.0625 .. 0.5; the low source takes 1 - w2).
+	// Without a second source the code is the shadow strength of a window fill light (Window Fill Shadow Strength): strength =
+	// 1 - code / 7 (code 0 = full strength, as before). PointLightShadows.hlsli Get / GetWater decode both; a tag without them is 53o's.
+	inline constexpr std::uint32_t kTagSecondShift = 24u;
+	inline constexpr std::uint32_t kTagCodeBit0 = 1u << 7, kTagCodeBit1 = 1u << 9, kTagCodeBit2 = 1u << 31;
+	inline constexpr std::uint32_t EncodeTagCode(std::uint32_t a_code)
+	{
+		return ((a_code & 1u) ? kTagCodeBit0 : 0u) | ((a_code & 2u) ? kTagCodeBit1 : 0u) | ((a_code & 4u) ? kTagCodeBit2 : 0u);
+	}
 
 	// GpuSource::info[0] bits (TracePointLightsCS).
 	inline constexpr std::uint32_t kSourceISL = 1u;     // inverse-square attenuation (InverseSquareLighting)
@@ -86,6 +97,12 @@ namespace RayTracingPointLights
 	// (50a) A Soft fill light (Lights Without a Visible Flame: Soft), with kSourceEmitter: spot[3] = its emitter radius; the trace
 	// clamps the disc per pixel to kFillDiscFraction x the receiver-light distance (TracePointLightsCS).
 	inline constexpr std::uint32_t kSourceFill = 512u;
+	// (53p) A window fill light traced as a soft source (Window Fill Lights: Trace Soft; with kSourceEmitter | kSourceFill): the trace counts
+	// the pixels where it holds a slot while a non-window light ranked just past the pixel's K (the displacement readout).
+	inline constexpr std::uint32_t kSourceWindowFill = 1024u;
+	// (53p) Light Shafts: Soft: an aimed direct fill (kSourceAim) whose rays go to a disc of radius spot[3] around its aim (a skylight-sized
+	// opening) instead of the beams' tiny cone; encoded and denoised as a point source (not in the soft-beam mask).
+	inline constexpr std::uint32_t kSourceShaft = 2048u;
 
 	/// (46x) What the selection decided for a light of the 46x classes this frame (Light Census "rtClass" / "rtWhy").
 	enum class Decision : std::uint8_t
@@ -180,6 +197,17 @@ namespace RayTracingPointLights
 		// with fills (the group takes the largest radius). Skip uses the same data-only test; Snap (old) keeps the 46s name gate.
 		std::uint32_t meshless = 3;
 		float snapDistance = 320.0f;
+		// (53p) "Lights Without a Visible Flame: Give to Nearby Fires" (with Soft): a fill light with one or two visible fire / flame emitters
+		// within snapDistance (sticky to 1.25 x) casts from those fires' sources instead of its own disc: its tag names their slots with
+		// inverse-distance weights (smoothed over kFillEmitterSeconds; the disc fades out / in when fires come or go), its intensity counts
+		// for their ranking by the same weights, their reach grows to cover its sphere. No fire near: the Soft disc as before. Off = 53o.
+		bool giveToFires = false;
+		// (53p) "Window Fill Lights: Trace Soft": category window-fill (not native, not spot) lights become candidates, traced as soft fill
+		// sources (emitter radius from the ISL size / radius, kWindowFillMin..kWindowFillMax); windowFillStrength (0 - 1) their shadow strength
+		// (tag code; 0 = not traced). shaftSoft "Light Shafts: Soft": aimed direct fills cast from a skylight-sized disc at their aim.
+		bool windowFill = false;
+		float windowFillStrength = 1.0f;
+		bool shaftSoft = false;
 		// (46s) Diagnostics: the sources whose range covers this point (world; the player's chest). Not used when null.
 		const double* reachPoint = nullptr;
 		// (46x, always since 47m) Fill lights (placed, no mesh, named / from a plugin like fill lights; 46w: never traced). Trace Direct Fill Lights: a fill
@@ -243,6 +271,18 @@ namespace RayTracingPointLights
 	/// (50a) Fill emitter radius smoothing time constant (seconds) and its encoding for the denoiser (one byte per slot, x this many units).
 	inline constexpr float kFillEmitterSeconds = 0.5f;
 	inline constexpr float kFillEmitterByteUnits = 2.0f;
+	/// (53p) Window Fill Lights: Trace Soft: emitter radius = min(sqrt(ISL size bias) (the light's own size: ISL's softening distance),
+	/// kWindowFillRadiusShare x its radius), within [kWindowFillMin, kWindowFillMax] units.
+	inline constexpr float kWindowFillRadiusShare = 0.4f;
+	inline constexpr float kWindowFillMin = 16.0f;
+	inline constexpr float kWindowFillMax = 320.0f;
+	/// (53p) Light Shafts: Soft: the disc around the aim = kShaftRadiusShare x the fill light's radius (the floor patch ~ the opening's
+	/// image), at most the aim distance x min(the spot's cone, kShaftMaxTan) (12 degrees), at least kShaftMin units.
+	inline constexpr float kShaftRadiusShare = 0.5f;
+	inline constexpr float kShaftMaxTan = 0.2126f;
+	inline constexpr float kShaftMin = 32.0f;
+	/// (53p) Give to Nearby Fires: at most this many fires per light (the tag holds two sources); a weight under kGiveMinWeight is dropped.
+	inline constexpr float kGiveMinWeight = 1.0f / 32.0f;
 
 	/// (46s) A source whose range covers the player this frame (diagnostics).
 	struct Reach
@@ -295,6 +335,18 @@ namespace RayTracingPointLights
 		std::uint32_t fillSoftNear = 0;
 		std::uint32_t fillSoftFar = 0;
 		float fillEmitterMax = 0.0f;  // the largest fill emitter radius in use (units)
+		// (53p) Give to Nearby Fires: fill lights casting from fires (one / two fires), of which still fading their own disc; window fills:
+		// candidates, sources, the largest emitter radius; fixture groups that lost their source to window fill groups at the cap (the source
+		// list); soft shafts.
+		std::uint32_t giveLights = 0;
+		std::uint32_t giveTwo = 0;
+		std::uint32_t giveFading = 0;
+		std::uint32_t windowFillCandidates = 0;
+		std::uint32_t windowFillSources = 0;
+		std::uint32_t windowFillDisplaced = 0;
+		float windowEmitterMax = 0.0f;
+		std::uint32_t shaftSoft = 0;
+		float shaftEmitterMax = 0.0f;
 		// (50o) With the remainder ray: whether the history-free merge ran and its distance (off: the 64-unit membership merge), the
 		// sources that are a merged group traced as an area light, and the largest such emitter radius (units).
 		bool fixedMerge = false;
@@ -410,6 +462,13 @@ namespace RayTracingPointLights
 			std::uint32_t fillAnchorFrame = 0;
 			float fillEmitter = 0.0f;
 			std::uint32_t fillEmitterFrame = 0;  // 0 = none yet
+			// (53p) Give to Nearby Fires: the (at most two) fires it gives to (sticky), the smoothed weights (own disc, fire 0, fire 1), the
+			// last frame they were updated (0 = none yet: the targets at once).
+			const RE::BSLight* giveFire[2]{};
+			float giveW[3]{ 1.0f, 0.0f, 0.0f };
+			std::uint32_t giveFrame = 0;
+			// (46x / 53p) The aim's spot cone (tan of the larger half width; 0 = unknown), for Light Shafts: Soft.
+			float aimTan = 0.0f;
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU

@@ -63,6 +63,10 @@ static const uint kFlagProbeShare = 8192u;
 static const uint kFlagProbeShareOpaque = 16384u;
 // (50i) SIGMA: Nearest Character Blocker (RayTracing.cpp, NRD SIGMA only): the first ray's character test is a closest hit (SunRayBlocked).
 static const uint kFlagCharNearest = 32768u;
+// (53p) "Characters: RT vs Screen" (debug view): Output.y = the character class (with kFlagCoverage); kFlagSunOff = the probe only, no sun
+// rays (interiors and Sun Shadows Off: the pass runs for this view alone and nothing reads its .x).
+static const uint kFlagCharDebug = 65536u;
+static const uint kFlagSunOff = 131072u;
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -467,6 +471,13 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 }
 
 #if defined(RT_CHARACTERS)
+// (53p, kFlagCharDebug) Is P inside a character bounding sphere (camera-relative; r 0 = none)?
+bool CharSphereContains(float3 P, float4 sphere)
+{
+	const float3 d = P - sphere.xyz;
+	return sphere.w > 0.0 && dot(d, d) <= sphere.w * sphere.w;
+}
+
 // (45l, kFlagCharCull) Does the sun ray from origin pass a character's bounding sphere (the cone
 // widens it by tan * distance)? The character ray is skipped otherwise.
 bool SphereOnRay(float3 origin, float3 L, float4 sphere)
@@ -613,6 +624,21 @@ groupshared float gsT[64];
 			float tCharacter;
 			if (CharacterClosestHit(P + V * reach, -V, reach * 2.0, tCharacter) && abs(reach - tCharacter) <= tolerance)
 				coverage = 0.65;
+			// (53p, kFlagCharDebug) Characters: RT vs Screen. .y: 1 the RT character surface matches the visible one, 0.6 the RT character lies
+			// IN FRONT of the visible surface (a stale pose, a misplaced limb), 0.4 BEHIND it where the visible surface matches nothing
+			// ray-traced (an armour plate, a cloak not in the RT scene), 0.2 inside a character's bounds with nothing ray-traced there, 0 other.
+			[branch] if (flags & kFlagCharDebug)
+			{
+				const bool sceneMatch = coverage >= 0.79;  // 0.8 / 1: a scene surface matches (0.65 = a character, decided below)
+				float tChar;
+				if (CharacterClosestHit(P + V * reach, -V, reach * 2.0, tChar)) {
+					const float dc = reach - tChar;
+					coverage = abs(dc) <= tolerance ? 1.0 : (dc < 0.0 ? 0.6 : (sceneMatch ? 0.0 : 0.4));
+				} else {
+					const bool inBounds = CharSphereContains(P, C.Spheres[0]) || CharSphereContains(P, C.Spheres[1]);
+					coverage = (inBounds && !sceneMatch) ? 0.2 : 0.0;
+				}
+			}
 #endif
 		}
 
@@ -651,7 +677,7 @@ groupshared float gsT[64];
 			}
 		}
 
-		skipped = (flags & kFlagSkipShadowed) && dm < 0.0;
+		skipped = ((flags & kFlagSkipShadowed) && dm < 0.0) || (flags & kFlagSunOff) != 0u;  // (53p) kFlagSunOff: the probe only
 		filled = !skipped && !active;
 		[branch] if (!skipped && active)
 		{

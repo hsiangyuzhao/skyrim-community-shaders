@@ -9,7 +9,22 @@ RWTexture2D<float4> Scene : register(u0);
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= Size.xy))
 		return;
+#if defined(CHAR_VS_SCREEN)
+	// (53p) "Characters: RT vs Screen": t0 is the trace's visibility texture; .y the character class (TraceShadowsCS kFlagCharDebug):
+	// 1 green match, 0.6 orange RT in front, 0.4 blue RT behind, 0.2 magenta nothing ray-traced, 0 nothing drawn.
+	const float cls = DebugColor[dtid.xy].y;
+	float4 debug = 0.0;
+	if (cls > 0.9)
+		debug = float4(0.1, 1.0, 0.1, 0.7);
+	else if (cls > 0.5)
+		debug = float4(1.0, 0.5, 0.0, 0.85);
+	else if (cls > 0.3)
+		debug = float4(0.1, 0.35, 1.0, 0.85);
+	else if (cls > 0.1)
+		debug = float4(1.0, 0.0, 1.0, 0.85);
+#else
 	const float4 debug = DebugColor[dtid.xy];
+#endif
 	if (debug.a <= 0.0)
 		return;
 	float4 color = Scene[dtid.xy];

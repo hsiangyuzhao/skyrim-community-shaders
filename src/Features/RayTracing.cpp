@@ -370,6 +370,7 @@ namespace
 	constexpr std::uint32_t kFlagProbeShare = 8192u;    // (47q) TraceShadowsCS: write the probe as the point pass makes it (Output.w 64 / 128)
 	constexpr std::uint32_t kFlagProbeShareOpaque = 16384u;  // (47r) TraceShadowsCS: ... for the non-alpha point variant (no hit / opaque hit only)
 	constexpr std::uint32_t kFlagCharNearest = 32768u;  // (50i) TraceShadowsCS: SIGMA: Nearest Character Blocker (closest-hit character ray, SIGMA only)
+	constexpr std::uint32_t kFlagCharDebug = 65536u, kFlagSunOff = 131072u;  // (53p) TraceShadowsCS: Characters: RT vs Screen; the probe only (no sun rays)
 	constexpr std::uint32_t kPointDenoiseHistory = 1u, kPointDenoiseDebug = 2u;                             // PointDenoiseCS
 	constexpr float kBeamRayMargin = 64.0f;  // (46c) a window beam's ray goes this far past the interior's box
 	// (46f) RTAO.
@@ -2239,6 +2240,25 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsMatchFoliage = read("ReflectionsMatchFoliage", defaults.ReflectionsMatchFoliage);
 		settings.ReflectionsMatchCloud = read("ReflectionsMatchCloud", defaults.ReflectionsMatchCloud);
 		settings.ReflectionsRememberColor = read("ReflectionsRememberColor", defaults.ReflectionsRememberColor);
+		// (53p)
+		settings.PointGiveToFires = read("PointGiveToFires", defaults.PointGiveToFires);
+		settings.PointWindowFill = read("PointWindowFill", defaults.PointWindowFill);
+		settings.PointWindowFillStrength = std::clamp(read("PointWindowFillStrength", defaults.PointWindowFillStrength), 0.0f, 1.0f);
+		settings.PointShaftSoft = read("PointShaftSoft", defaults.PointShaftSoft);
+		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
+		settings.ReflectionsMirrorStart = std::clamp(read("ReflectionsMirrorStart", defaults.ReflectionsMirrorStart), 0.0f, 0.6f);
+		settings.ReflectionsMirrorEnd = std::clamp(read("ReflectionsMirrorEnd", defaults.ReflectionsMirrorEnd), 0.02f, 0.8f);
+		settings.ReflectionsMirrorScreenFirst = read("ReflectionsMirrorScreenFirst", defaults.ReflectionsMirrorScreenFirst);
+		settings.ReflectionsWaterClean = read("ReflectionsWaterClean", defaults.ReflectionsWaterClean);
+		settings.ReflectionsMatchLeafCopy = read("ReflectionsMatchLeafCopy", defaults.ReflectionsMatchLeafCopy);
+		settings.ReflectionsMatchTreeVertex = read("ReflectionsMatchTreeVertex", defaults.ReflectionsMatchTreeVertex);
+		settings.ReflectionsMatchLeafWrap = read("ReflectionsMatchLeafWrap", defaults.ReflectionsMatchLeafWrap);
+		settings.ReflectionsMatchCharNormal = read("ReflectionsMatchCharNormal", defaults.ReflectionsMatchCharNormal);
+		settings.ReflectionsMatchSunLeaves = read("ReflectionsMatchSunLeaves", defaults.ReflectionsMatchSunLeaves);
+		settings.ReflectionsMatchSnow = read("ReflectionsMatchSnow", defaults.ReflectionsMatchSnow);
+		settings.ReflectionsMatchWetBanks = read("ReflectionsMatchWetBanks", defaults.ReflectionsMatchWetBanks);
+		settings.ReflectionsMatchEmission = read("ReflectionsMatchEmission", defaults.ReflectionsMatchEmission);
+		settings.ReflectionsAttrGrow = read("ReflectionsAttrGrow", defaults.ReflectionsAttrGrow);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
 		settings.ReflectionsRoughEnd = std::clamp(read("ReflectionsRoughEnd", defaults.ReflectionsRoughEnd), 0.05f, 1.0f);
@@ -2462,6 +2482,24 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsMatchFoliage"] = settings.ReflectionsMatchFoliage;
 	o_json["ReflectionsMatchCloud"] = settings.ReflectionsMatchCloud;
 	o_json["ReflectionsRememberColor"] = settings.ReflectionsRememberColor;
+	o_json["PointGiveToFires"] = settings.PointGiveToFires;  // (53p)
+	o_json["PointWindowFill"] = settings.PointWindowFill;
+	o_json["PointWindowFillStrength"] = settings.PointWindowFillStrength;
+	o_json["PointShaftSoft"] = settings.PointShaftSoft;
+	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
+	o_json["ReflectionsMirrorStart"] = settings.ReflectionsMirrorStart;
+	o_json["ReflectionsMirrorEnd"] = settings.ReflectionsMirrorEnd;
+	o_json["ReflectionsMirrorScreenFirst"] = settings.ReflectionsMirrorScreenFirst;
+	o_json["ReflectionsWaterClean"] = settings.ReflectionsWaterClean;
+	o_json["ReflectionsMatchLeafCopy"] = settings.ReflectionsMatchLeafCopy;
+	o_json["ReflectionsMatchTreeVertex"] = settings.ReflectionsMatchTreeVertex;
+	o_json["ReflectionsMatchLeafWrap"] = settings.ReflectionsMatchLeafWrap;
+	o_json["ReflectionsMatchCharNormal"] = settings.ReflectionsMatchCharNormal;
+	o_json["ReflectionsMatchSunLeaves"] = settings.ReflectionsMatchSunLeaves;
+	o_json["ReflectionsMatchSnow"] = settings.ReflectionsMatchSnow;
+	o_json["ReflectionsMatchWetBanks"] = settings.ReflectionsMatchWetBanks;
+	o_json["ReflectionsMatchEmission"] = settings.ReflectionsMatchEmission;
+	o_json["ReflectionsAttrGrow"] = settings.ReflectionsAttrGrow;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
 	o_json["ReflectionsRoughEnd"] = settings.ReflectionsRoughEnd;
@@ -2642,6 +2680,7 @@ void RayTracing::ClearShaderCache()
 	prepareCS = nullptr;
 	combineCS = nullptr;
 	overlayCS = nullptr;
+	overlayCharCS = nullptr;
 	alphaMaskCS = nullptr;
 	denoiseTileCS = nullptr;
 	denoiseHCS = nullptr;
@@ -2807,6 +2846,30 @@ bool RayTracing::PointDenoiserDebugView() const
 {
 	return (debugView >= DebugView::PLCandidates && debugView <= DebugView::PLDenoised) || debugView == DebugView::PLMoving ||
 	       debugView == DebugView::PLFilterPath;  // (48m) + its two views
+}
+
+void RayTracing::SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters)
+{
+	// (53p) Only for the view and only with characters in the scene (the probe needs the character pipeline). The constants: the
+	// sun shader's view-ray probe (kFlagCoverage) with the character classes (kFlagCharDebug), no sun rays (kFlagSunOff); bias as outdoors.
+	if (debugView != DebugView::CharVsScreen || !a_characters)
+		return;
+	a_input.charProbe = true;
+	a_input.constants.toSun[0] = 0.0f;
+	a_input.constants.toSun[1] = 0.0f;
+	a_input.constants.toSun[2] = 1.0f;
+	a_input.constants.toSun[3] = 0.0f;
+	const std::uint32_t flags = kFlagCoverage | kFlagCharDebug | kFlagSunOff;
+	a_input.constants.params[0] = 1.0f;
+	a_input.constants.params[1] = static_cast<float>(frameIndex % 1024);
+	std::memcpy(&a_input.constants.params[2], &flags, sizeof(float));
+	a_input.constants.params[3] = kMaxRayLength;
+	a_input.constants.bias[0] = kRayBiasConstant;
+	a_input.constants.bias[1] = kRayBiasPerUnit;
+	a_input.constants.bias[2] = 8.0f;
+	a_input.constants.bias[3] = kCharacterSelfShadowOffset;
+	std::fill_n(a_input.constants.extra, 4, 0.0f);
+	charProbeFrame = globals::state->frameCount;
 }
 
 ID3D11ComputeShader* RayTracing::PointDenoiseShader(bool a_wide, bool a_beam, bool a_fix, bool a_clean)
@@ -4554,6 +4617,11 @@ void RayTracing::RunFrame()
 		traceFlags |= kFlagSkipShadowed;
 	if (debugView == DebugView::Coverage || debugView == DebugView::HitDepth)
 		traceFlags |= kFlagCoverage;
+	// (53p) Characters: RT vs Screen: the coverage probe with the character classes in .y (the sun result itself unchanged).
+	if (debugView == DebugView::CharVsScreen && !skinDraws.empty()) {
+		traceFlags |= kFlagCoverage | kFlagCharDebug;
+		charProbeFrame = globals::state->frameCount;
+	}
 	// (45i) First person: no character ray for the arms / weapon (inside the third-person body).
 	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); !skinDraws.empty() && playerCamera && playerCamera->IsInFirstPerson())
 		traceFlags |= kFlagFirstPerson;
@@ -4964,6 +5032,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	input.skinBones = &skinBones;
 	input.deferWait = true;
 	input.sun = false;
+	SetCharacterProbe(input, !skinDraws.empty());  // (53p) Characters: RT vs Screen
 	input.buildCpuMs = blackScreen ? kBlackBuildCpuMs : 0.0f;
 	input.skinUploadCpuMs = blackScreen ? kBlackSkinUploadCpuMs : 0.0f;
 	FillWind(input);
@@ -5369,6 +5438,41 @@ void RayTracing::FinishFrame()
 
 void RayTracing::DrawDebugOverlay()
 {
+	// (53p) "Characters: RT vs Screen": decoded straight from this frame's trace visibility (.y), outdoors, Sun Shadows Off and indoors
+	// alike (indoors the trace ran as the character probe alone: SetCharacterProbe). Nothing else draws for this view.
+	if (debugView == DebugView::CharVsScreen) {
+		if (!RtWanted() || charProbeFrame != globals::state->frameCount || !backend.VisibilitySRV() || !combineCB)
+			return;
+		auto* overlayChar = GetShaderDefined(overlayCharCS, L"Data\\Shaders\\RayTracing\\OverlayCS.hlsl", "OverlayCS CHAR_VS_SCREEN", "CHAR_VS_SCREEN");
+		const auto& target = globals::game::renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+		if (!overlayChar || !target.UAV)
+			return;
+		// The trace waited for (the point lights / RTAO read it earlier this frame); the overlay needs only Size from the constants.
+		backend.WaitForTrace();
+		const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
+		CombineCB cb{};
+		std::memcpy(&cb, lastCombineCB.data(), sizeof(CombineCB));
+		cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
+		cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+		UpdateCombineCB(cb);
+		auto* context = globals::d3d::context;
+		ID3D11Buffer* cbs[1] = { combineCB->CB() };
+		ID3D11ShaderResourceView* srvs[1] = { backend.VisibilitySRV() };
+		ID3D11UnorderedAccessView* uavs[1] = { target.UAV };
+		context->CSSetConstantBuffers(0, 1, cbs);
+		context->CSSetShaderResources(0, 1, srvs);
+		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+		context->CSSetShader(overlayChar, nullptr, 0);
+		context->Dispatch((static_cast<UINT>(renderSize.x) + 7) / 8, (static_cast<UINT>(renderSize.y) + 7) / 8, 1);
+		ID3D11ShaderResourceView* nullSrvs[1]{};
+		ID3D11UnorderedAccessView* nullUavs[1]{};
+		ID3D11Buffer* nullCb[1]{};
+		context->CSSetShaderResources(0, 1, nullSrvs);
+		context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+		context->CSSetConstantBuffers(0, 1, nullCb);
+		context->CSSetShader(nullptr, nullptr, 0);
+		return;
+	}
 	// (46f) RTAO's views (Raw / Filtered / the split line) wrote debugColor this frame, whatever the shadow view.
 	if (!(RtWanted() && (aoDebugDrawn || reflectDebugDrawn))) {  // (48a) or the reflection rays' view
 		if (!RtWanted() || debugView == DebugView::Off || !combinedThisFrame || lastOverlayFrame + 1 != frameIndex)
@@ -6451,6 +6555,12 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.effects = tier.effects;
 	// (46s)
 	config.meshless = static_cast<std::uint32_t>(std::clamp(settings.PointLightsMeshless, 0, 3));  // (50a) + Soft
+	// (53p) Give to Nearby Fires; Window Fill Lights: Trace Soft (+ strength, Light Shafts: Soft). Window fills only indoors (outdoors the
+	// window-fill category is the glow of panes seen from outside; nothing to shadow).
+	config.giveToFires = settings.PointGiveToFires;
+	config.windowFill = settings.PointWindowFill && config.interior;
+	config.windowFillStrength = settings.PointWindowFillStrength;
+	config.shaftSoft = settings.PointShaftSoft;
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
@@ -6709,7 +6819,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	c.bounds[3] = pointBeamTan;
 	pointBeamMask = 0;
 	for (std::uint32_t s = 0; s < scan && s < 64; ++s)
-		if (pointSources[s].info[0] & (RayTracingPointLights::kSourceBeam | RayTracingPointLights::kSourceAim))  // (46x) aimed direct fills: beam-like rays
+		if ((pointSources[s].info[0] & (RayTracingPointLights::kSourceBeam | RayTracingPointLights::kSourceAim)) &&
+			!(pointSources[s].info[0] & RayTracingPointLights::kSourceShaft))  // (46x) aimed direct fills: beam-like rays; (53p) soft shafts: point encoding
 			pointBeamMask |= 1ull << s;
 	if (a_interior) {
 		double lo[3], hi[3];
@@ -11174,6 +11285,7 @@ void RayTracing::RunInteriorFrame()
 	input.skinBones = &skinBones;
 	input.deferWait = true;
 	input.sun = false;
+	SetCharacterProbe(input, !skinDraws.empty());  // (53p) Characters: RT vs Screen (indoors with point lights only)
 	input.buildCpuMs = blackScreen ? kBlackBuildCpuMs : 0.0f;  // (46g)
 	input.skinUploadCpuMs = blackScreen ? kBlackSkinUploadCpuMs : 0.0f;
 	FillWind(input);  // (47l)
@@ -12764,6 +12876,42 @@ void RayTracing::DrawPointLightPage()
 				settings.PointLightsEffects = effects;
 			}
 		}
+		// (53p) Part A.
+		ImGui::Checkbox("Lights Without a Visible Flame: Give to Nearby Fires", &settings.PointGiveToFires);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A placed light with no flame of its own (a vanilla camp-fire / farmhouse light next to a brazier) casts its shadows from the");
+			ImGui::Text("  real fire(s) within 320 units instead of from a large soft disc in the air: its light is shared between up to two fires,");
+			ImGui::Text("  the nearer one getting more. Fires coming or going fade the shadow over (no jump). No fire near: the soft disc as before.");
+			ImGui::Text("Off: 53o (every such light is a soft disc of its own).");
+		}
+		ImGui::BeginDisabled(!settings.PointLightsInteriors);
+		ImGui::Checkbox("Window Fill Lights: Trace Soft", &settings.PointWindowFill);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Indoors: the lights a window spreads into the room (e.g. Window Shadows Ultimate's dome light in the Blue Palace) cast");
+			ImGui::Text("  ray-traced soft shadows, sized from the light (its Inverse Square size / radius). Before, only the screen-space shadows");
+			ImGui::Text("  shaded them. They compete with candles and fires for each pixel's traced lights (see Diagnostics: displaced).");
+			ImGui::Text("Off: 53o (window fill lights untraced). Plain bounce / ambient fill lights stay untraced either way.");
+		}
+		ImGui::BeginDisabled(!settings.PointWindowFill);
+		ImGui::Indent();
+		ImGui::SliderFloat("Window Fill Shadow Strength", &settings.PointWindowFillStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("1 = full shadow, lower = lighter shadow (steps of 1/7), 0 = not traced at all.");
+		ImGui::Checkbox("Light Shafts: Soft", &settings.PointShaftSoft);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The floor patch lights of a light shaft (aimed at the window spot high above) cast from an opening-sized disc there");
+			ImGui::Text("  instead of a tiny point: softer shadows under the shaft (faces, railings). Off: 53o (the beams' tiny cone).");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
+		ImGui::EndDisabled();
+		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Hair, glass and other surfaces drawn after the depth pre-pass take the ray-traced point-light / sun shadow only where they");
+			ImGui::Text("  are the traced surface themselves, so hair lying on the back no longer copies the body's shadow (the band of head");
+			ImGui::Text("  shadow on the back hair). Elsewhere they keep the old shadow-map / screen-space path.");
+			ImGui::Text("Off: 53o (accepted within 2 %% + 4 units of the surface behind).");
+		}
 		ImGui::EndDisabled();
 		if (!pointOffReason.empty()) {
 			RtErrorLine("Point-light shadows were switched off automatically", pointOffReason);
@@ -12919,6 +13067,17 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("Lights without a visible flame (data test): %u; not picked by the old name rule %u, picked only by it %u; "
 							"Soft: %u with a fire / lamp in range, %u without, largest emitter %.0f units",
 					ps.fillLights, ps.fillNewVsName, ps.fillNameOnly, ps.fillSoftNear, ps.fillSoftFar, ps.fillEmitterMax);
+				// (53p)
+				if (settings.PointGiveToFires)
+					ImGui::Text("  Given to nearby fires: %u (%u to two fires, %u still fading their own disc)", ps.giveLights, ps.giveTwo, ps.giveFading);
+				if (settings.PointWindowFill && Util::IsInterior()) {
+					const auto& bs = backend.GetStats();
+					ImGui::Text("Window fill lights traced soft: %u candidates, %u sources (largest emitter %.0f units), %u fixtures lost their source to them;",
+						ps.windowFillCandidates, pointThisFrame ? ps.windowFillSources : 0u, ps.windowEmitterMax, ps.windowFillDisplaced);
+					ImGui::Text("  per pixel: %s with a window fill traced, %s of them pushed a candle / fire out of the pixel's traced lights; soft shafts %u (%.0f units)",
+						bs.pointWindowPixelsPerFrame >= 0 ? std::format("{}", bs.pointWindowPixelsPerFrame).c_str() : "?",
+						bs.pointWindowDisplacePerFrame >= 0 ? std::format("{}", bs.pointWindowDisplacePerFrame).c_str() : "?", ps.shaftSoft, ps.shaftEmitterMax);
+				}
 				// (46x)
 				ImGui::Text("Fill lights: %u direct traced (%u aimed at a window spot, %u soft point), %u taken as fixtures, %u left untraced; "
 							"negative lights %u; beams by the wider rule %u",
@@ -13326,7 +13485,7 @@ void RayTracing::DrawDiagnostics()
 		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
-			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path" };  // (48m) + 2
+			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen" };  // (48m) + 2, (53p) + 1
 		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
 		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
 		if (debugView == DebugView::PLSsplsCoverage)
@@ -13380,6 +13539,12 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  as a normal pixel (it has no last frame of its own anyway).");
 			ImGui::Text("Point Lights: Filter Path: the strongest traced light per pixel. Even rows: red = window beam path, green = Stable Penumbra,");
 			ImGui::Text("  blue = standard path, brighter = wider blur (full at 12 px). Odd rows: how much of this frame goes in (dark = 10 %, white = all).");
+			// (53p)
+			ImGui::Text("Characters: RT vs Screen (indoors with point lights only too): per pixel on and around characters, green = the ray-traced");
+			ImGui::Text("  character surface sits where the game draws it, orange = the ray-traced character is IN FRONT of what you see (an old pose,");
+			ImGui::Text("  a limb in the wrong place), blue = it is BEHIND what you see (the visible part, e.g. an armour plate or a cloak, is not");
+			ImGui::Text("  ray-traced), magenta = a character pixel with nothing ray-traced there at all. Hair is drawn after this view and covers");
+			ImGui::Text("  it: hair pixels show what lies under the hair. The per-shape list is under Details > Characters.");
 			// (47h)
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
 			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
@@ -13520,6 +13685,24 @@ void RayTracing::DrawDiagnostics()
 					ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial, static_cast<unsigned long long>(sk.restUploadsTotal));
 				ImGui::Text("    left out of a merged rebuild (last frame) %u, merged builds for changed parts (last frame) %u, attribute ranges kept %llu.",
 					sk.supersededLastFrame, sk.groupChangeBuildsLastFrame, static_cast<unsigned long long>(sk.attrInheritedTotal));
+				}
+				// (53p) Per Shape: every part of the tracked characters, traced or not and why (the shapes behind "Characters: RT vs Screen").
+				if (ImGui::TreeNodeEx("Per Shape")) {
+					const auto shapeLines = characters.ShapeReport(backend);
+					if (ImGui::Button("Log Once")) {
+						logger::info("[RayTracing] (53p) Characters per shape ({} lines):", shapeLines.size());
+						for (const auto& line : shapeLines)
+							logger::info("[RayTracing]   {}", line);
+					}
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("Writes the list below into CommunityShaders.log once.");
+						ImGui::Text("TRACED = in the ray-traced scene. waiting = captured, not traced yet. NOT TRACED = left out (the reason as judged when");
+						ImGui::Text("  the part was first seen; it keeps its shadow-map shadow). Merged = in the character's one BLAS. Hair is listed but is");
+						ImGui::Text("  drawn after the debug views: judge it by this list, not by the colours.");
+					}
+					for (const auto& line : shapeLines)
+						ImGui::TextUnformatted(line.c_str());
+					ImGui::TreePop();
 				}
 			}
 			ImGui::Text("BLAS: %u built (%.2f M triangles), %u queued, %u instances, %llu builds total", rt.blasCount,

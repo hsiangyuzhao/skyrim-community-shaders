@@ -236,11 +236,17 @@ static const uint kSourceRoomBox = 256u;   // (46x) Spot.xyz (uint bits) = its r
 // sample behind its own plane (and a receiver closer than the radius does not sample the far side of the disc around itself).
 static const uint kSourceFill = 512u;
 static const float kFillDiscFraction = 0.5;
+// (53p) RayTracingPointLights::kSourceWindowFill (a window fill traced soft: the displacement count, words 6 / 7) and kSourceShaft (Light Shafts:
+// Soft, with kSourceAim | kSourceEmitter: the disc of radius Spot.w around the aim; not a soft beam: point encoding, own penumbra width).
+static const uint kSourceWindowFill = 1024u;
+static const uint kSourceShaft = 2048u;
+static const uint kWindowPixelWord = 6u;     // (53p) RayCounter words: [6] pixels with a window fill traced, [7] of which it displaced a non-window light
+static const uint kWindowDisplaceWord = 7u;
 
 /// The emitter disc radius of a source seen from a receiver at distance a_len0 (49j and earlier: the same expression without the fill clamp).
 float SourceEmitter(PLSource src, bool isAim, bool softBeam, float len0)
 {
-	float emitter = softBeam ? len0 * C.Bounds.w : (((src.Info.x & kSourceEmitter) && !isAim) ? src.Spot.w : C.Bias.w);
+	float emitter = softBeam ? len0 * C.Bounds.w : (((src.Info.x & kSourceEmitter) && (!isAim || (src.Info.x & kSourceShaft))) ? src.Spot.w : C.Bias.w);  // (53p) + soft shafts
 	[branch] if ((src.Info.x & kSourceFill) && !isAim && !softBeam)
 		emitter = min(emitter, kFillDiscFraction * len0);
 	return emitter;
@@ -606,7 +612,7 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 	const bool isAim = (src.Info.x & kSourceAim) != 0u;
 	g.beamLike = g.isBeam || isAim;
 	// (46o) A soft window beam: the disc subtends the beam's angular size seen from the surface (like the sun's cone).
-	g.softBeam = g.beamLike && C.Bounds.w > 0.0;
+	g.softBeam = g.beamLike && C.Bounds.w > 0.0 && !(src.Info.x & kSourceShaft);  // (53p) a soft shaft: its own disc
 	g.rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 	const float3 toTarget = g.rayTarget - P;
 	const float ndl = dot(NRank, toTarget) * rsqrt(max(dot(toTarget, toTarget), 1e-6));
@@ -741,7 +747,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		const PLSource src = Sources[id - 1u];
 		const bool isAim = (src.Info.x & kSourceAim) != 0u;
 		const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
-		const bool softBeam = beamLike && C.Bounds.w > 0.0;
+		const bool softBeam = beamLike && C.Bounds.w > 0.0 && !(src.Info.x & kSourceShaft);  // (53p)
 		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 		if (dot(N, rayTarget - W) <= 0.0)
 			continue;  // the light is below the water surface: no shadow from here (lit)
@@ -980,6 +986,8 @@ groupshared uint gsMask[2];
 	float best[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };   // ranking value (x kStickyBonus for last frame's sources)
 	float bestC[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };  // (46g) the contribution itself
 	uint bestIdx[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+	float outC = 0.0;  // (53p) the best contribution that did not make the ranking, and its source
+	uint outIdx = 0u;
 	float total = 0.0;
 	uint count = 0u;
 	[loop] for (uint word = 0u; word < 2u; ++word)
@@ -1033,6 +1041,11 @@ groupshared uint gsMask[2];
 						vi = ti;
 					}
 				}
+			}
+			// (53p) The best entry that fell out of the ranking (the window fill displacement count).
+			if (vi != 0u && vc > outC) {
+				outC = vc;
+				outIdx = vi;
 			}
 		}
 	}
@@ -1286,6 +1299,27 @@ groupshared uint gsMask[2];
 			}
 		}
 		PLRem[p] = rem;
+	}
+	// (53p) Window Fill Lights: Trace Soft: per wave, the pixels where a window fill holds a traced slot, and of those the pixels whose best
+	// light left out of the ranking is not a window fill and passes the pixel's cut (a fixture the window fill pushed out of the top K).
+	{
+		bool windowTraced = false;
+		[unroll] for (uint wk = 0u; wk < 6u; ++wk)
+		{
+			[branch] if (idxA[wk] != 0u)
+				windowTraced = windowTraced || (Sources[idxA[wk] - 1u].Info.x & kSourceWindowFill) != 0u;
+		}
+		bool displaced = false;
+		[branch] if (windowTraced && outIdx != 0u)
+			displaced = outC >= threshold && (Sources[outIdx - 1u].Info.x & kSourceWindowFill) == 0u;
+		const uint windowCount = WaveActiveCountBits(windowTraced);
+		const uint displaceCount = WaveActiveCountBits(displaced);
+		if (WaveIsFirstLane() && windowCount > 0u) {
+			uint previousWindow;
+			RayCounter.InterlockedAdd(kWindowPixelWord * 4u, windowCount, previousWindow);
+			if (displaceCount > 0u)
+				RayCounter.InterlockedAdd(kWindowDisplaceWord * 4u, displaceCount, previousWindow);
+		}
 	}
 	// (50f) Per wave, the pixels with a traced light (a non-zero id), on every trace (was only with kFlagExtra): Ray Tracing's per-frame
 	// count of them (F7 rt_pl_id_pixels; a trace that came out empty shows 0).

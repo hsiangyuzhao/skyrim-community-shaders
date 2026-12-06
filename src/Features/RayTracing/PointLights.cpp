@@ -360,6 +360,14 @@ namespace RayTracingPointLights
 			bool fillTest;
 			bool fill;
 			float fillEmitter;
+			// (53p) Give to Nearby Fires: the fires (candidate indices, UINT32_MAX none) and their weights (the disc's share is discW),
+			// giveOnly: the disc has faded out (not grouped: its tag goes to the fires' slots). windowFill: a window fill traced soft.
+			std::uint32_t give[2];
+			float giveW[2];
+			float discW;
+			float giveI, giveS;  // its full intensity / score (the fires get them x their weights)
+			bool giveOnly;
+			bool windowFill;
 			// (46x)
 			bool forced;           // its shadow map was not drawn (always a source)
 			bool direct;           // a direct fill light (a source of its own)
@@ -398,6 +406,7 @@ namespace RayTracingPointLights
 			bool spot = false;  // (46c) never merged with anything
 			bool fill = false;  // (50a) a Soft fill group: merged only with fills, the largest member's emitter radius
 			float fillEmitter = 0.0f;
+			bool window = false;  // (53p) holds a window fill traced soft
 			std::uint8_t kind = 0;  // (46d) merged only with lights of the same kind
 			std::uint32_t owner = 0;  // (46e) merged only with lights of the same carrier (or none)
 			std::uint32_t first = 0;  // first member in the member list
@@ -683,10 +692,13 @@ namespace RayTracingPointLights
 		struct WindowSpot
 		{
 			double pos[3];
+			float tan;  // (53p) the cone's larger half width (tan; 0 = unknown), for Light Shafts: Soft
 		};
 		static thread_local std::vector<WindowSpot> windowSpots;
 		windowSpots.clear();
-		const auto addWindowSpot = [](const LightRead& r) { windowSpots.push_back({ { r.pos[0], r.pos[1], r.pos[2] } }); };
+		const auto addWindowSpot = [](const LightRead& r) {
+			windowSpots.push_back({ { r.pos[0], r.pos[1], r.pos[2] }, r.spotValid ? std::max(r.semiWidth, r.semiHeight) : 0.0f });
+		};
 		// (46x) Fill lights past the generic rules: decided after the loop, once the frame's fixtures and window spots are known.
 		struct DeferredFill
 		{
@@ -723,6 +735,12 @@ namespace RayTracingPointLights
 			c.fillTest = false;
 			c.fill = false;
 			c.fillEmitter = 0.0f;
+			c.give[0] = c.give[1] = UINT32_MAX;  // (53p)
+			c.giveW[0] = c.giveW[1] = 0.0f;
+			c.discW = 1.0f;
+			c.giveI = c.giveS = 0.0f;
+			c.giveOnly = false;
+			c.windowFill = false;
 			c.forced = forced;  // (46x)
 			c.direct = false;
 			c.aimed = false;
@@ -1013,6 +1031,21 @@ namespace RayTracingPointLights
 				include = !window && (!own || ownWanted);  // omni / hemi / spot shadow lights
 			else
 				include = own ? ownWanted : IncludedCategory(category);
+			// (53p) Window Fill Lights: Trace Soft (not native, not a spot: those keep the rules above). Strength 0: not traced at all.
+			const bool windowFillHere = !include && !native && !spot && !forced && category == C::WindowFill && a_config.windowFill &&
+			                            a_config.windowFillStrength > 0.001f;
+			if (windowFillHere) {
+				if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, false, false, false, false)) {
+					c->windowFill = true;
+					c->fill = true;  // soft fill machinery (merged only with fills, the per-pixel disc clamp, the denoiser's per-slot radius)
+					const float own = std::sqrt(std::max(r.sizeBias, 0.0f));
+					const float radiusShare = kWindowFillRadiusShare * std::max(r.radius, 0.0f);
+					const float e = std::min(own > 0.0f ? own : radiusShare, radiusShare);
+					c->fillEmitter = std::isfinite(e) ? std::clamp(e, kWindowFillMin, kWindowFillMax) : kWindowFillMin;
+					++stats_.windowFillCandidates;
+				}
+				continue;
+			}
 			if (!include) {
 				// (46x) Fill lights: decided after the loop (direct light, a fixture's light, or left as they are).
 				if (category == C::Fill && !native && !forced) {
@@ -1075,6 +1108,7 @@ namespace RayTracingPointLights
 				if (f.hist) {
 					std::copy_n(spot->pos, 3, f.hist->aim);
 					f.hist->aimFrame = a_frame;
+					f.hist->aimTan = spot->tan;  // (53p)
 				}
 			} else if (f.hist && f.hist->aimFrame && within(f.hist->aimFrame, 120u, 2.0)) {
 				std::copy_n(f.hist->aim, 3, aim);  // its spot is not in this frame's lights: the last one seen
@@ -1299,7 +1333,7 @@ namespace RayTracingPointLights
 			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(kFillEmitterSeconds)));
 			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 				auto& c = candidates[i];
-				if (!c.fill)
+				if (!c.fill || c.windowFill)  // (53p) a window fill keeps the emitter of its own size
 					continue;
 				auto* h = static_cast<History*>(c.hist);
 				std::uint32_t best = UINT32_MAX;
@@ -1343,6 +1377,116 @@ namespace RayTracingPointLights
 			}
 		}
 
+		// (53p) Lights Without a Visible Flame: Give to Nearby Fires. A Soft fill light with visible fire / flame emitters (the Soft block's
+		// emitterLike lights) within the snap distance casts from those fires' sources: up to two fires (the tag holds two sources), sticky
+		// (last frame's fires kept while they are candidates within 1.25 x the snap distance; free places filled nearest first, ties by
+		// pointer), target weights by inverse distance (normalised), the own disc's target 0 with fires and 1 without. The weights move toward
+		// their targets with time constant kFillEmitterSeconds (real time): a fire coming or going fades the shadow over, never a jump. A fire
+		// that is no longer a candidate (its light is gone) drops out at once and the rest are renormalised. While the disc's weight is above
+		// kGiveMinWeight the light stays in its fill group (its intensity there x that weight); below, it is ungrouped (giveOnly) and only the
+		// fires carry it. Their ranking gets its intensity x their weights and their reach covers its sphere (below, with the snapped lights).
+		if (a_config.meshless == kMeshlessSoft && a_config.giveToFires) {
+			const double searchSq = static_cast<double>(a_config.snapDistance) * a_config.snapDistance;
+			const double keepSq = searchSq * 1.5625;
+			const auto fireLike = [](const Candidate& a) {
+				return a.traits.visibleFixture && !a.meshless && !a.fill && a.kind == 0 && a.owner == 0 && !a.spot && !a.beam && !a.direct;
+			};
+			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(kFillEmitterSeconds)));
+			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+				auto& c = candidates[i];
+				if (!c.fill || c.windowFill)
+					continue;
+				auto* h = static_cast<History*>(c.hist);
+				std::uint32_t fire[2] = { UINT32_MAX, UINT32_MAX };
+				float prevW[3] = { 1.0f, 0.0f, 0.0f };
+				const bool fresh = !h || h->giveFrame == 0 || !within(h->giveFrame, 30u, 0.5);
+				if (h && !fresh) {
+					std::copy_n(h->giveW, 3, prevW);
+					for (int k = 0; k < 2; ++k) {
+						if (!h->giveFire[k])
+							continue;
+						for (std::uint32_t j = 0; j < candidates.size(); ++j) {
+							if (candidates[j].light != h->giveFire[k])
+								continue;
+							if (fireLike(candidates[j]) && DistSq(candidates[j].pos, c.pos) <= keepSq)
+								fire[k] = j;
+							break;
+						}
+						if (fire[k] == UINT32_MAX)
+							prevW[1 + k] = 0.0f;  // gone (or out of reach): dropped at once
+					}
+				}
+				// Free places: the nearest new fires within the snap distance.
+				for (int k = 0; k < 2; ++k) {
+					if (fire[k] != UINT32_MAX)
+						continue;
+					std::uint32_t best = UINT32_MAX;
+					double bestSq = searchSq;
+					for (std::uint32_t j = 0; j < candidates.size(); ++j) {
+						if (j == i || j == fire[0] || j == fire[1] || !fireLike(candidates[j]))
+							continue;
+						const double d = DistSq(candidates[j].pos, c.pos);
+						if (d < bestSq || (d == bestSq && best != UINT32_MAX && candidates[j].light < candidates[best].light)) {
+							bestSq = d;
+							best = j;
+						}
+					}
+					fire[k] = best;
+					prevW[1 + k] = 0.0f;  // a new fire fades in
+				}
+				// Targets.
+				float target[3] = { 1.0f, 0.0f, 0.0f };
+				float inv[2] = { 0.0f, 0.0f };
+				for (int k = 0; k < 2; ++k)
+					if (fire[k] != UINT32_MAX)
+						inv[k] = 1.0f / std::max(static_cast<float>(std::sqrt(DistSq(candidates[fire[k]].pos, c.pos))), 16.0f);
+				const float invSum = inv[0] + inv[1];
+				if (invSum > 0.0f) {
+					target[0] = 0.0f;
+					target[1] = inv[0] / invSum;
+					target[2] = inv[1] / invSum;
+				}
+				float w[3];
+				for (int k = 0; k < 3; ++k)
+					w[k] = fresh ? target[k] : prevW[k] + (target[k] - prevW[k]) * alpha;
+				// A fire that just left took its share away: renormalise what remains (the disc keeps at least its own smoothed share).
+				const float sum = w[0] + w[1] + w[2];
+				if (sum > 1e-6f)
+					for (auto& v : w)
+						v /= sum;
+				else
+					w[0] = 1.0f, w[1] = w[2] = 0.0f;
+				for (int k = 0; k < 2; ++k)
+					if (w[1 + k] < kGiveMinWeight * 0.5f && target[1 + k] == 0.0f)
+						fire[k] = UINT32_MAX, w[1 + k] = 0.0f;
+				if (h) {
+					for (int k = 0; k < 2; ++k)
+						h->giveFire[k] = fire[k] != UINT32_MAX ? candidates[fire[k]].light : nullptr;
+					std::copy_n(w, 3, h->giveW);
+					h->giveFrame = a_frame;
+				}
+				if (fire[0] == UINT32_MAX && fire[1] == UINT32_MAX)
+					continue;  // the Soft disc as before
+				c.give[0] = fire[0];
+				c.give[1] = fire[1];
+				c.giveW[0] = fire[0] != UINT32_MAX ? w[1] : 0.0f;
+				c.giveW[1] = fire[1] != UINT32_MAX ? w[2] : 0.0f;
+				c.discW = w[0];
+				c.giveI = c.intensity;
+				c.giveS = c.score;
+				++stats_.giveLights;
+				stats_.giveTwo += (fire[0] != UINT32_MAX && fire[1] != UINT32_MAX) ? 1 : 0;
+				if (c.discW < kGiveMinWeight) {
+					c.giveOnly = true;
+					c.anchor = fire[0] != UINT32_MAX ? fire[0] : fire[1];  // ungrouped like a snapped light (joined below)
+				} else {
+					++stats_.giveFading;
+					c.intensity *= c.discW;  // its share in the fill group's ranking
+					c.score *= c.discW;
+				}
+			}
+		}
+
 		// (47w) Merge by membership. 47v keyed the hysteresis on the seed (the brightest member): flickering candles of about the same
 		// brightness swapped order, the seed changed, the hysteresis no longer applied and the groups (and their count, slots and the
 		// per-pixel selection) flipped from frame to frame. Now: pass 1 keeps every light in last frame's group (by identity) while it
@@ -1363,6 +1507,7 @@ namespace RayTracingPointLights
 			group.spot = c.spot;
 			group.fill = c.fill;  // (50a)
 			group.fillEmitter = c.fillEmitter;
+			group.window = c.windowFill;  // (53p)
 			group.kind = c.kind;
 			group.owner = c.owner;
 			group.direct = c.direct;  // (46x)
@@ -1392,6 +1537,7 @@ namespace RayTracingPointLights
 			group.score += c.score;
 			group.native = group.native || c.native;
 			group.fillEmitter = std::max(group.fillEmitter, c.fillEmitter);  // (50a) fills only join fills
+			group.window = group.window || c.windowFill;  // (53p)
 			JoinBox(group, c);  // (46x)
 			memberGroup[a_index] = a_group;
 			++stats_.merged;
@@ -1560,7 +1706,7 @@ namespace RayTracingPointLights
 		// (46s) Snapped lights join their fixture's group: their intensity counts, the centre stays the fixture's.
 		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 			const auto& c = candidates[i];
-			if (c.anchor == UINT32_MAX)
+			if (c.anchor == UINT32_MAX || c.giveOnly)  // (53p) giving lights below
 				continue;
 			const std::uint32_t g = memberGroup[c.anchor];
 			if (g == UINT32_MAX)
@@ -1570,6 +1716,25 @@ namespace RayTracingPointLights
 			JoinBox(groups[g], c);  // (46x)
 			memberGroup[i] = g;
 			++stats_.snapped;
+		}
+		// (53p) Give to Nearby Fires: each fire's group ranks with the light's intensity x that fire's weight (the disc's share stayed in its
+		// fill group); a light whose disc has faded out is tagged through its first fire's group (memberGroup), both fires below (the tags).
+		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+			const auto& c = candidates[i];
+			if (c.give[0] == UINT32_MAX && c.give[1] == UINT32_MAX)
+				continue;
+			for (int k = 0; k < 2; ++k) {
+				if (c.give[k] == UINT32_MAX)
+					continue;
+				const std::uint32_t g = memberGroup[c.give[k]];
+				if (g == UINT32_MAX)
+					continue;
+				groups[g].intensity += c.giveI * c.giveW[k];
+				groups[g].score += c.giveS * c.giveW[k];
+				JoinBox(groups[g], c);
+			}
+			if (c.giveOnly)
+				memberGroup[i] = memberGroup[c.anchor];
 		}
 		// (46t) Reach, once the centres are final: a snapped light (up to the snap distance away, its own radius) lit pixels
 		// outside its fixture's sphere, which then got no traced shadow -- the shadow ended in a hard line at the fixture's
@@ -1588,6 +1753,20 @@ namespace RayTracingPointLights
 			const float cover = static_cast<float>(std::sqrt(DistSq(group.pos, c.pos))) + c.read.radius;
 			if (std::isfinite(cover))
 				group.reach = std::max(group.reach, cover);
+		}
+		// (53p) Give to Nearby Fires: every fire it gives to covers its sphere (the pixels it lights get that fire's traced shadow).
+		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+			const auto& c = candidates[i];
+			for (int k = 0; k < 2; ++k) {
+				if (c.give[k] == UINT32_MAX)
+					continue;
+				const std::uint32_t g = memberGroup[c.give[k]];
+				if (g == UINT32_MAX || groups[g].spot)
+					continue;
+				const float cover = static_cast<float>(std::sqrt(DistSq(groups[g].pos, c.pos))) + c.read.radius;
+				if (std::isfinite(cover))
+					groups[g].reach = std::max(groups[g].reach, cover);
+			}
 		}
 		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 			const auto& c = candidates[i];
@@ -1623,6 +1802,16 @@ namespace RayTracingPointLights
 		}
 		if (order.size() > cap) {
 			stats_.capped = static_cast<std::uint32_t>(order.size() - cap);
+			// (53p) Window fills displacing fixtures at the cap: a non-window group past the cap that would have made it without the window
+			// groups (its rank among the non-window groups is under the cap).
+			std::uint32_t nonWindowRank = 0;
+			for (std::size_t r = 0; r < order.size(); ++r) {
+				if (groups[order[r]].window)
+					continue;
+				if (r >= cap && nonWindowRank < cap)
+					++stats_.windowFillDisplaced;
+				++nonWindowRank;
+			}
 			order.resize(cap);
 		}
 
@@ -1776,6 +1965,20 @@ namespace RayTracingPointLights
 					for (int k = 0; k < 3; ++k)
 						out.spot[k] = static_cast<float>(group.aim[k] - a_camera[k]);
 					clearance = 0.0f;
+					// (53p) Light Shafts: Soft: a disc around the aim sized like the skylight opening the shaft comes through (the floor patch the
+					// fill lights ~ the opening's image: kShaftRadiusShare x its radius), at most the aim distance x min(the spot's cone, 12 deg).
+					if (a_config.windowFill && a_config.shaftSoft) {
+						const auto* h = static_cast<const History*>(s.hist);
+						const float aimDistance = static_cast<float>(std::sqrt(DistSq(group.aim, group.pos)));
+						const float coneTan = (h && h->aimTan > 0.0f) ? std::min(h->aimTan, kShaftMaxTan) : kShaftMaxTan;
+						float radius = std::min(kShaftRadiusShare * group.radius, aimDistance * coneTan);
+						radius = std::isfinite(radius) ? std::clamp(radius, kShaftMin, 255.0f * kFillEmitterByteUnits) : kShaftMin;
+						out.info[0] |= kSourceShaft | kSourceEmitter;
+						out.spot[3] = radius;
+						fillEmitter_[group.slot] = static_cast<std::uint8_t>(std::clamp(std::lround(radius / kFillEmitterByteUnits), 1l, 255l));
+						++stats_.shaftSoft;
+						stats_.shaftEmitterMax = std::max(stats_.shaftEmitterMax, radius);
+					}
 				} else {
 					out.info[0] |= kSourceEmitter;
 					out.spot[3] = std::clamp(a_config.directEmitter, 0.0f, 64.0f);
@@ -1809,10 +2012,15 @@ namespace RayTracingPointLights
 			// (50a) A Soft fill: its own emitter (spot[3]; a room box keeps spot[0..2]); the denoiser gets the radius per slot.
 			if (group.fill && !group.spot && !group.direct) {
 				const float radius = std::clamp(std::isfinite(group.fillEmitter) ? group.fillEmitter : a_config.snapDistance, 1.0f, 255.0f * kFillEmitterByteUnits);
-				out.info[0] |= kSourceEmitter | kSourceFill;
+				out.info[0] |= kSourceEmitter | kSourceFill | (group.window ? kSourceWindowFill : 0u);
 				out.spot[3] = radius;
 				fillEmitter_[group.slot] = static_cast<std::uint8_t>(std::clamp(std::lround(radius / kFillEmitterByteUnits), 1l, 255l));
-				stats_.fillEmitterMax = std::max(stats_.fillEmitterMax, radius);
+				if (group.window) {
+					++stats_.windowFillSources;
+					stats_.windowEmitterMax = std::max(stats_.windowEmitterMax, radius);
+				} else {
+					stats_.fillEmitterMax = std::max(stats_.fillEmitterMax, radius);
+				}
 			}
 			std::memcpy(&clearanceBits, &clearance, sizeof(clearanceBits));
 			out.info[1] = clearanceBits;
@@ -1821,7 +2029,55 @@ namespace RayTracingPointLights
 			scan = std::max(scan, group.slot + 1);
 			++stats_.sources;
 		}
+		// (53p) Window Fill Shadow Strength as the tag's code (1 - code / 7; 0 = full strength = no code).
+		const std::uint32_t windowCode = static_cast<std::uint32_t>(std::clamp(std::lround((1.0f - std::clamp(std::isfinite(a_config.windowFillStrength) ? a_config.windowFillStrength : 1.0f, 0.0f, 1.0f)) * 7.0f), 0l, 7l));
 		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+			// (53p) Give to Nearby Fires: the light's members (its disc's fill group while it fades, its fires' groups) with their weights;
+			// those without a slot leave, the rest are renormalised; the two largest go into the tag (ties: the lower slot), the second's weight
+			// as the code. None with a slot: no tag (as a capped light).
+			if (candidates[i].give[0] != UINT32_MAX || candidates[i].give[1] != UINT32_MAX) {
+				const auto& c = candidates[i];
+				std::uint32_t slot[3] = { UINT32_MAX, UINT32_MAX, UINT32_MAX };
+				float w[3] = { c.giveOnly ? 0.0f : c.discW, c.giveW[0], c.giveW[1] };
+				if (!c.giveOnly && memberGroup[i] != UINT32_MAX)
+					slot[0] = groups[memberGroup[i]].slot;
+				for (int k = 0; k < 2; ++k)
+					if (c.give[k] != UINT32_MAX && memberGroup[c.give[k]] != UINT32_MAX)
+						slot[1 + k] = groups[memberGroup[c.give[k]]].slot;
+				float sum = 0.0f;
+				for (int k = 0; k < 3; ++k) {
+					if (slot[k] == UINT32_MAX)
+						w[k] = 0.0f;
+					sum += w[k];
+				}
+				if (!(sum > 1e-6f))
+					continue;
+				int a = -1, b = -1;
+				for (int k = 0; k < 3; ++k) {
+					if (w[k] <= 0.0f)
+						continue;
+					if (a < 0 || w[k] > w[a] || (w[k] == w[a] && slot[k] < slot[a])) {
+						b = a;
+						a = k;
+					} else if (b < 0 || w[k] > w[b] || (w[k] == w[b] && slot[k] < slot[b])) {
+						b = k;
+					}
+				}
+				if (a < 0)
+					continue;
+				if (const auto it = history_.find(c.light); it != history_.end())
+					it->second.tagged = true;
+				std::uint32_t tag = ((slot[a] + 1) & kTagSourceMask) | tagFlags;
+				if (b >= 0 && slot[b] != slot[a]) {
+					const float w2 = w[b] / (w[a] + w[b]);
+					if (w2 >= kGiveMinWeight) {
+						const std::uint32_t code = static_cast<std::uint32_t>(std::clamp(std::lround(w2 * 16.0f) - 1l, 0l, 7l));
+						tag |= (((slot[b] + 1) & kTagSourceMask) << kTagSecondShift) | EncodeTagCode(code);
+					}
+				}
+				tags_.emplace_back(c.light, tag);
+				continue;
+			}
 			// Capped groups never got a slot.
 			const std::uint32_t g = memberGroup[i];
 			if (g == UINT32_MAX || groups[g].slot == UINT32_MAX)
@@ -1832,7 +2088,8 @@ namespace RayTracingPointLights
 			const auto& c = candidates[i];
 			// (46c) Spot lights are not tagged: Lighting reads their shadow mask channel, which Ray Tracing writes (with the cone).
 			if (!c.spot) {
-				const std::uint32_t tag = ((groups[g].slot + 1) & kTagSourceMask) | (c.native ? kTagNative : 0u) | tagFlags;
+				const std::uint32_t tag = ((groups[g].slot + 1) & kTagSourceMask) | (c.native ? kTagNative : 0u) | tagFlags |
+				                          (c.windowFill && windowCode ? EncodeTagCode(windowCode) : 0u);  // (53p)
 				tags_.emplace_back(c.light, tag);
 			} else if (a_config.maskSourceTags && a_config.interior && c.native && c.read.shadowIndex < 4) {
 				// (50p) R3: its mask channel is written below (the same condition as its MaskEntry): Lighting learns its source.

@@ -3940,7 +3940,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				 (LightLimitFix::StrictFlags & LightLimitFix::kStrictFlagSunDepthCheck) && inWorld && !inReflection && !SharedData::InInterior)
 	{
 		const float sceneDepth = SharedData::GetScreenDepth(screenUV, eyeIndex);
-		[branch] if (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0))
+		// (53p) Own RT Shadow Only: the screen mask only where this fragment is the masked surface itself (its own depth within 0.25 + 0.05 %),
+		// so hair 1 - 6 units in front of the back takes the cascades at its own position instead of the back's traced shadow.
+		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
+		[branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
 #		if defined(VOLUMETRIC_SHADOWS)
 			float vsmSunShadow;
@@ -4402,7 +4405,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(RT_POINT_SHADOWS)
 		// (46b) Ray-traced visibility of this light at this pixel (false: the old path below, unchanged).
 		float rtVisibility = 1.0;
-		const bool rtShadow = RTPointShadows::Get(light.rtShadow, input.Position.xy, screenUV, viewPosition.z, eyeIndex, rtVisibility);
+		const bool rtShadow = RTPointShadows::GetEx(light.rtShadow, input.Position.xy, screenUV, viewPosition.z, input.Position.z, eyeIndex, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagOwnRtOnly) != 0u, rtVisibility);  // (53p) Own RT Shadow Only
 #			else
 		const bool rtShadow = false;
 		const float rtVisibility = 1.0;

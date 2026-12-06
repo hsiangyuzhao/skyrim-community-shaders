@@ -103,7 +103,9 @@ namespace ScreenSpacePointLightShadows
 		[branch] if (p.valid && p.surface && candidate && !((a_tag & RTPointShadows::kSplit) && a_screenUV.x >= 0.5))
 		{
 			const int3 pixel = int3(int2(a_position), 0);
-			bool traced = any(p.ids == wanted.xxxx);
+			// (53p) Give to Nearby Fires: a light with a low source may carry a second one in the mask-source bits (traced if either is).
+			const uint second = source != 0u ? maskSource : 0u;
+			bool traced = any(p.ids == wanted.xxxx) || (second != 0u && any(p.ids == second.xxxx));
 			[branch] if (!traced && (a_tag & RTPointShadows::kWide))
 			{
 				const uint2 wideIds = uint2(RTPointShadows::WideSlots.Load(pixel).xy * 255.0 + 0.5) & RTPointShadows::kSourceMask;

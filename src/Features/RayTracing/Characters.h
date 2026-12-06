@@ -234,6 +234,8 @@ namespace RayTracingCharacters
 		}
 		/// (50p) D1: "name (form id)" of the actor whose merged BLAS key (serial) this is, "" when no tracked / retiring actor has it.
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
+		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
+		[[nodiscard]] std::vector<std::string> ShapeReport(const RayTracingRT::Backend& a_backend) const;
 
 	private:
 		bool rankHysteresis_ = false;          // (50p) F4
@@ -371,6 +373,16 @@ namespace RayTracingCharacters
 		std::uint32_t filterEpoch_ = 0;
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
+		// (53p) Why a shape was left out (recorded when it was judged: Capture returned nothing, or past the shape cap), per geometry.
+		struct ShapeNote
+		{
+			std::uint32_t formID = 0;
+			std::string shape;
+			std::string why;
+		};
+		ankerl::unordered_dense::map<const void*, ShapeNote> shapeNotes_;
+		static constexpr std::size_t kShapeNotesMax = 1024;
+		void NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, const char* a_why);
 		Stats stats_{};
 	};
 }

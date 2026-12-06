@@ -518,6 +518,9 @@ namespace RayTracingRT
 		const PointLightInput* pointLights = nullptr;
 		// (46c) false = no sun trace (interiors): only the point lights are traced against the TLAS.
 		bool sun = true;
+		// (53p) "Characters: RT vs Screen" without a sun trace (interiors, Sun Shadows Off): the sun shader runs as the character probe only
+		// (constants.params flags kFlagCoverage | kFlagCharDebug | kFlagSunOff), on frames with character instances. false = nothing (53o).
+		bool charProbe = false;
 		// (46f) RTAO: recorded in its own list, submitted after the trace list, signalling the second fence (null = none).
 		const AOInput* ao = nullptr;
 		// (47u) "RT: Start Sun Trace Earlier": D3D11 work recorded right after the D3D11 ready signal (the sun / point traces wait for
@@ -694,6 +697,7 @@ namespace RayTracingRT
 		// (48c) Extra Lights Where Crowded (RayCounter words 3 - 5, counted only on frames that ran it; -1 = not known): pixels with a traced
 		// light, of which with an extra rank traced, and pixels where an extra rank 4 - 5 passed its cut (needs the slot 4 - 5 textures).
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
+		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
 		// submission order); the latest point trace submitted; the newest trace whose read-back had an extra rank 4 - 5 wanting slots 4 - 5.
@@ -1322,6 +1326,7 @@ namespace RayTracingRT
 			stats_.pointRaysPerFrame = -1;
 			stats_.pointWaterRaysPerFrame = -1;
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
+			stats_.pointWindowPixelsPerFrame = stats_.pointWindowDisplacePerFrame = -1;  // (53p)
 			stats_.pointExtraWideWantTrace = 0;  // (50f)
 			stats_.aoRaysPerFrame = -1;
 			stats_.pointTracedLastFrame = false;

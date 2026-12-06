@@ -718,6 +718,7 @@ namespace RayTracingCharacters
 
 	void Characters::ReleaseAll(RayTracingRT::Backend& a_backend)
 	{
+		shapeNotes_.clear();  // (53p)
 		for (auto* list : { &actors_, &retiring_ }) {
 			for (auto& actor : *list)
 				ReleaseActor(a_backend, *actor);
@@ -769,6 +770,93 @@ namespace RayTracingCharacters
 			return "(none)";
 		const char* name = SafeDisplayName(const_cast<RE::TESObjectREFR*>(a_ref));
 		return std::format("'{}' ({:08X})", name ? name : "?", a_ref->GetFormID());
+	}
+
+	namespace
+	{
+		// (53p) The skip counter Capture raised (the reason a shape was left out), for the per-shape list.
+		const char* SkipReason(const Stats& a_before, const Stats& a_after)
+		{
+			if (a_after.skipShader != a_before.skipShader)
+				return "shader rule (no Lighting shader, decal / refraction / LOD, does not cast shadows, alpha-blended only, or invisible helper)";
+			if (a_after.skipHairOff != a_before.skipHairOff)
+				return "hair with Hair on the shadow map";
+			if (a_after.skipPhysicsOff != a_before.skipPhysicsOff)
+				return "physics part (HDT) with physics parts off";
+			if (a_after.skipAlphaOff != a_before.skipAlphaOff)
+				return "alpha-tested with alpha-tested casters off";
+			if (a_after.skipTinyFace != a_before.skipTinyFace)
+				return "tiny face part (eyes, brows, mouth)";
+			if (a_after.skipNoCpuData != a_before.skipNoCpuData)
+				return "no CPU copy of its vertices / indices";
+			if (a_after.skipGeometryType != a_before.skipGeometryType)
+				return "geometry type not supported";
+			if (a_after.skipBadData != a_before.skipBadData)
+				return "bad data (index / bone out of range, unknown vertex layout)";
+			if (a_after.skipPlacement != a_before.skipPlacement)
+				return "placement (skinned vertices outside the game's bounds)";
+			if (a_after.skipBackend != a_before.skipBackend)
+				return "refused by the backend (VRAM budget, size)";
+			if (a_after.skipAlphaFailed != a_before.skipAlphaFailed)
+				return "alpha texture / record failed";
+			return "not capturable (other)";
+		}
+	}
+
+	void Characters::NoteSkipped(const Actor& a_actor, const RE::BSGeometry* a_geometry, const char* a_why)
+	{
+		if (!a_geometry || (shapeNotes_.size() >= kShapeNotesMax && !shapeNotes_.contains(a_geometry)))
+			return;
+		auto& note = shapeNotes_[a_geometry];
+		note.formID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
+		note.shape = a_geometry->name.c_str() ? a_geometry->name.c_str() : "";
+		note.why = a_why;
+	}
+
+	std::vector<std::string> Characters::ShapeReport(const RayTracingRT::Backend& a_backend) const
+	{
+		// (53p) Per actor: every captured shape with its kind and state, then the shapes left out (as judged when first seen; a part since
+		// unequipped may still be listed).
+		std::vector<std::string> lines;
+		for (const auto& actor : actors_) {
+			const std::uint32_t formID = actor->ref ? actor->ref->GetFormID() : 0u;
+			lines.push_back(std::format("{}{}{}{}", ActorName(actor->ref.get()), actor->player ? " [player]" : "", actor->bodyOnly ? " [NPC body only: far]" : "",
+				actor->culled ? " [pose held: outside the rays]" : ""));
+			for (const auto& shape : actor->shapes) {
+				const char* name = shape->geometry && shape->geometry->name.c_str() ? shape->geometry->name.c_str() : "";
+				std::string kind = shape->skin ? "skinned" : "rigid";
+				if (shape->grouped)
+					kind += ", merged";
+				if (shape->physics)
+					kind += ", physics";
+				if (shape->hair)
+					kind += ", hair";
+				if (shape->alpha)
+					kind += ", cut-out";
+				if (shape->face)
+					kind += ", face";
+				const char* state = "TRACED";
+				if (actor->bodyOnly && !shape->BodyPart())
+					state = "left out: NPC body only (far)";
+				else if (!shape->registered)
+					state = "waiting: not registered yet";
+				else if (!shape->drawable)
+					state = shape->alpha ? "waiting: cut-out texture not ready" : "waiting: not in the TLAS yet";
+				else if (!a_backend.IsSkinShapeReady(shape->handle))
+					state = "waiting: BLAS not built yet";
+				lines.push_back(std::format("    {} | {} | {} tris | {}{}", name, kind, shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
+			}
+			for (const auto& [geometry, note] : shapeNotes_) {
+				if (note.formID != formID)
+					continue;
+				if (std::any_of(actor->shapes.begin(), actor->shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == geometry; }))
+					continue;
+				lines.push_back(std::format("    {} | NOT TRACED: {}", note.shape, note.why));
+			}
+		}
+		if (lines.empty())
+			lines.push_back("(no characters tracked)");
+		return lines;
 	}
 
 	void Characters::NoteRefresh(const Actor& a_actor, const Shape& a_shape, const char* a_reason, float a_move, const char* a_action)
@@ -1723,6 +1811,7 @@ namespace RayTracingCharacters
 				if (actor->shapes.size() >= kMaxShapesPerActor) {
 					++stats_.skipShapeCap;
 					actor->refused.insert(entry.signature);
+					NoteSkipped(*actor, entry.geometry, "past the shape cap per actor");  // (53p)
 					continue;
 				}
 				if (captures >= a_maxCaptures || (captures > 0 && Qpc() >= deadline)) {
@@ -1736,6 +1825,7 @@ namespace RayTracingCharacters
 				for (auto& old : actor->retiringShapes)
 					if (old->geometry.get() == entry.geometry)
 						replaced = old.get();
+				const Stats skipsBefore = stats_;  // (53p) which skip counter Capture raises: the per-shape list's reason
 				auto shape = Capture(a_backend, *actor, entry.geometry, entry.signature, replaced && keepMaterials_ ? replaced : nullptr);
 				if (shape) {
 					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with ((53k) and its decoded positions).
@@ -1746,8 +1836,10 @@ namespace RayTracingCharacters
 						replaced->replacedBy = shape->handle;
 					actor->shapes.push_back(std::move(shape));  // its matrices are this frame's (read at capture)
 				}
-				else
+				else {
 					actor->refused.insert(entry.signature);  // judged once (a changed shape has a new signature)
+					NoteSkipped(*actor, entry.geometry, SkipReason(skipsBefore, stats_));  // (53p)
+				}
 			}
 			// A refused shape is judged again only when its geometry changes identity.
 			if (actor->refused.size() > 1024)

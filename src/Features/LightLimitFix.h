@@ -119,6 +119,7 @@ public:
 
 	static constexpr uint kStrictFlagSunDepthCheck = 1u;  // (47h) LightLimitFix.hlsli kStrictFlagSunDepthCheck
 	static constexpr uint kStrictFlagSkipWaterSpecular = 2u;  // (47i) LightLimitFix.hlsli kStrictFlagSkipWaterSpecular
+	static constexpr uint kStrictFlagOwnRtOnly = 4u;  // (53p) LightLimitFix.hlsli kStrictFlagOwnRtOnly (RayTracing::OwnRtShadowOnly)
 	uint previousStrictFlags = 0;
 	StrictLightDataCB strictLightDataTemp;
 

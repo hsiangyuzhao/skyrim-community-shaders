@@ -88,6 +88,7 @@ public:
 		PLSsplsCoverage, // (46y) drawn by Lighting.hlsl: per pixel, which shadows its point lights get (RT, SSPLS, both)
 		PLMoving,        // (48m) PointDenoiseCS PL_CLEAN: moving receivers (motion-vector history taken / none / detection only)
 		PLFilterPath,    // (48m) PointDenoiseCS PL_CLEAN: slot 0's denoise path, wide-pass radius and history weight
+		CharVsScreen,    // (53p) characters: the RT character surface vs the visible one (TraceShadowsCS kFlagCharDebug; indoors too)
 		Count
 	};
 
@@ -672,6 +673,37 @@ public:
 		bool ReflectionsMatchFoliage = true;
 		bool ReflectionsMatchCloud = true;
 		bool ReflectionsRememberColor = true;
+		// (53p) Part A (Point Light Shadows page; each off = 53o for its item):
+		// PointGiveToFires "Lights Without a Visible Flame: Give to Nearby Fires" (RayTracingPointLights::Config::giveToFires).
+		// PointWindowFill "Window Fill Lights: Trace Soft", PointWindowFillStrength "Window Fill Shadow Strength" (0 - 1), PointShaftSoft
+		//   "Light Shafts: Soft" (under it). PointOwnRtOnly "Hair and See-through Surfaces: Own RT Shadow Only" (Lighting.hlsl through Light
+		//   Limit Fix's strict flags: forward / hair fragments take the traced point / sun visibility only at their own depth).
+		bool PointGiveToFires = true;
+		bool PointWindowFill = true;
+		float PointWindowFillStrength = 1.0f;
+		bool PointShaftSoft = true;
+		bool PointOwnRtOnly = true;
+		// (53p) Part B: ReflectionsMode 4 = Mirrors. ReflectionsMirrorStart / End "RT Mirror Start / End" (roughness: RT owns below Start,
+		// fades to SSRT up to End, no RT work above). ReflectionsMirrorScreenFirst "Smooth Surfaces: Screen First (old)" (the mirror band keeps
+		// the screen-first / RT-fills-holes composition: a comparison). ReflectionsWaterClean "Water: One Clean Path" (RT on: the mirror ray
+		// decides, hit = the colour rule, miss = the engine cube; no screen tracer / march / parallax selection for water). Off = 53o.
+		float ReflectionsMirrorStart = 0.12f;
+		float ReflectionsMirrorEnd = 0.22f;
+		bool ReflectionsMirrorScreenFirst = false;
+		bool ReflectionsWaterClean = true;
+		// (53p addenda) Shading Matches Screen parts (each off = 53o): ReflectionsMatchLeafCopy "Leaf Colour (alpha-weighted copy)",
+		// ReflectionsMatchTreeVertex "Tree Vertex Colour as on Screen", ReflectionsMatchLeafWrap "Leaf Wrap Lighting", ReflectionsMatchCharNormal
+		// "Character Normals", ReflectionsMatchSunLeaves "Sun Through Leaves on Every Hit", ReflectionsMatchSnow "Snow", ReflectionsMatchWetBanks
+		// "Wet Banks (water hits)", ReflectionsMatchEmission "Emission as on Screen". ReflectionsAttrGrow "Attribute Buffer: Grow With Free VRAM".
+		bool ReflectionsMatchLeafCopy = true;
+		bool ReflectionsMatchTreeVertex = true;
+		bool ReflectionsMatchLeafWrap = true;
+		bool ReflectionsMatchCharNormal = true;
+		bool ReflectionsMatchSunLeaves = true;
+		bool ReflectionsMatchSnow = true;
+		bool ReflectionsMatchWetBanks = true;
+		bool ReflectionsMatchEmission = true;
+		bool ReflectionsAttrGrow = true;
 	};
 	/// (53o) A part of Shading Matches Screen is on (the master and the part).
 	[[nodiscard]] bool MatchOn(bool a_part) const { return settings.ReflectionsMatchScreen && a_part; }
@@ -962,6 +994,8 @@ public:
 	/// (47h) This frame's sun shadow mask was written by the trace (outdoors) and "Sun Shadow: Depth Check for Translucent Surfaces" is
 	/// on: forward Lighting surfaces that are not the depth buffer's take the cascades at their own position (LightLimitFix strict flags).
 	[[nodiscard]] bool SunMaskDepthCheckActive() const;
+	/// (53p) "Hair and See-through Surfaces: Own RT Shadow Only" is on while ray tracing runs (Light Limit Fix kStrictFlagOwnRtOnly).
+	[[nodiscard]] bool OwnRtShadowOnly() const { return settings.PointOwnRtOnly && RtWanted(); }
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's
 	/// cascade array: the array for the forward readers (t18, the shared capture) -- the merge with the kept casters when draws were
 	/// redirected this frame, else a_cascades itself.
@@ -1644,6 +1678,10 @@ private:
 	bool PointNoiseFixDenoiserWanted() const;
 	/// (48m) The point denoiser's debug views (PointDenoiseCS writes them).
 	bool PointDenoiserDebugView() const;
+	/// (53p) "Characters: RT vs Screen" without a sun trace: the sun shader as the character probe only (FrameInput::charProbe).
+	void SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters);
+	std::uint32_t charProbeFrame = UINT32_MAX;  // (53p) the frame (frameCount) whose visibility texture holds the character classes
+	winrt::com_ptr<ID3D11ComputeShader> overlayCharCS;  // (53p) OverlayCS CHAR_VS_SCREEN
 	bool pointCleanFailed = false;  // (48m) a PL_CLEAN variant did not compile this session: Clean Shadow History off
 	/// Turns the point lights off (not the rest of Ray Tracing) with a reason for the page.
 	void SwitchOffPointLights(std::string a_reason);

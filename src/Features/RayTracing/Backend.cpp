@@ -3310,6 +3310,8 @@ namespace RayTracingRT
 				stats_.pointTracedPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[3] - pointCounterWords_[3]) / frames);
 				stats_.pointExtraPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[4] - pointCounterWords_[4]) / frames);
 				stats_.pointExtraWideWantPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[5] - pointCounterWords_[5]) / frames);
+				stats_.pointWindowPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[6] - pointCounterWords_[6]) / frames);  // (53p)
+				stats_.pointWindowDisplacePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[7] - pointCounterWords_[7]) / frames);
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;
@@ -4529,7 +4531,7 @@ namespace RayTracingRT
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)
-		if (a_input.sun) {
+		if (a_input.sun || (a_input.charProbe && characterInstances > 0)) {  // (53p) or the character probe alone
 			traceList->SetComputeRootSignature(rootSignature_.Get());
 			// (45i) The character variants only on frames with character instances: every other frame
 			// runs exactly the 45h pipelines.

@@ -23,7 +23,7 @@ namespace RTPointShadows
 
 	static const uint kSourceMask = 0x7Fu;
 	static const uint kNative = 1u << 8;     // an engine shadow-map light: RT replaces its shadow map
-	// 1u << 9: (47o) reserved (was kKeepSSPLS, "Keep Screen-Space Contact Shadows", removed)
+	// 1u << 9: (47o) reserved (was kKeepSSPLS, "Keep Screen-Space Contact Shadows", removed); (53p) bit 1 of the tag code below
 	static const uint kSplit = 1u << 10;     // debug A/B: RT on the left half of the screen only
 	// (46y) Screen-Space Shadows for Non-RT Casters: SSPLS beside RT, an occluder that is a traced caster (Sources.w bit 7 at its
 	// pixel, TracePointLightsCS) counts only within the contact length; bits 16-23 = that length in eighths of the trace's start offset.
@@ -41,11 +41,59 @@ namespace RTPointShadows
 	// Caveat of the estimator: one ratio for the group's summed light (the weaker lights' colours and directions are not told apart).
 	static const uint kRemainder = 1u << 15;
 	Texture2D<unorm float4> RemainderVisibility : register(t44);
+	// (53p) A light with a low source never carries a mask source (spots only), so bits 24-30 may hold a SECOND source + 1 ("Lights Without
+	// a Visible Flame: Give to Nearby Fires": it casts from up to two fires' sources). The 3-bit code in bits 7 / 9 / 31 is then that source's
+	// weight, w2 = (code + 1) / 16 (the low source 1 - w2); without a second source it is a window fill light's shadow strength, 1 - code / 7
+	// (Window Fill Shadow Strength). Neither (the 53o tags): code 0, no second source = the old result exactly.
+	static const uint kSecondShift = 24u;
+	uint TagCode(uint a_tag)
+	{
+		return ((a_tag >> 7u) & 1u) | (((a_tag >> 9u) & 1u) << 1u) | (((a_tag >> 31u) & 1u) << 2u);
+	}
+	// (53p) "Hair and See-through Surfaces: Own RT Shadow Only": a fragment that is not the depth-prepass surface (every forward permutation,
+	// and hair in any pass: drawn after the prepass, the traced depth is the surface behind it) takes the traced visibility only where its
+	// own depth (SV_Position.z, the value it would have stored) matches the depth buffer within kOwnTolerance + kOwnTolerancePerUnit x depth:
+	// the same surface (decals on it included), not a hair card 1 - 6 units in front of the back it lies on. 53o: 2 % + 4 units of view depth.
+#if defined(DEFERRED) && !defined(HAIR)
+	static const bool kPrepassSurface = true;
+#else
+	static const bool kPrepassSurface = false;
+#endif
+	static const float kOwnTolerance = 0.25;
+	static const float kOwnTolerancePerUnit = 0.0005;
+	// Light Limit Fix's strict-light flag word (LightLimitFix::StrictFlags) bit for the switch (C++ LightLimitFix::kStrictFlagOwnRtOnly; kept
+	// here, not in LightLimitFix.hlsli, so the shaders that do not read it keep their source text).
+	static const uint kStrictFlagOwnRtOnly = 4u;
+
+	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
+	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		const bool4 match = a_ids == a_source.xxxx;
+		bool traced = any(match);
+		float other = 1.0;
+		[branch] if (!traced && (a_tag & kWide))
+		{
+			const float4 wide = WideSlots.Load(a_pixel);
+			const uint2 wideIds = uint2(wide.xy * 255.0 + 0.5) & kSourceMask;
+			traced = wideIds.x == a_source || wideIds.y == a_source;
+			other = wideIds.x == a_source ? wide.z : wide.w;
+		}
+		// (50n) Not in the slots: the remainder ratio, where this pixel had a remainder sample.
+		[branch] if (!traced && (a_tag & kRemainder) && !(a_tag & kNative))
+		{
+			const float2 rem = RemainderVisibility.Load(a_pixel).xy;
+			traced = rem.y > (15.5 / 255.0);  // byte >= 16: a remainder sample here (the low 4 bits: its history length)
+			other = rem.x;
+		}
+		o_visibility = match.x ? a_visibility.x : (match.y ? a_visibility.y : (match.z ? a_visibility.z : (match.w ? a_visibility.w : other)));
+		return traced;
+	}
 
 	/// True when this pixel has a ray-traced visibility for the light with this tag (o_visibility, 0..1).
-	/// a_position: SV_Position.xy (render-target pixel); a_screenUV: the shader's screen UV; a_viewDepth:
-	/// the fragment's view-space depth (viewPosition.z).
-	bool Get(uint a_tag, float2 a_position, float2 a_screenUV, float a_viewDepth, uint a_eyeIndex, out float o_visibility)
+	/// a_position: SV_Position.xy (render-target pixel); a_screenUV: the shader's screen UV; a_viewDepth: the fragment's view-space depth
+	/// (viewPosition.z); (53p) a_fragmentZ: SV_Position.z; a_own: Own RT Shadow Only is on (used only where kPrepassSurface is false).
+	bool GetEx(uint a_tag, float2 a_position, float2 a_screenUV, float a_viewDepth, float a_fragmentZ, uint a_eyeIndex, bool a_own, out float o_visibility)
 	{
 		// One exit (fxc warns about early returns from a function called inside a condition).
 		o_visibility = 1.0;
@@ -55,37 +103,46 @@ namespace RTPointShadows
 		{
 			const int3 pixel = int3(int2(a_position), 0);
 			const uint4 ids = uint4(Sources.Load(pixel) * 255.0 + 0.5) & kSourceMask;
-			const bool4 match = ids == source.xxxx;
-			bool traced = any(match);
-			float wideVisibility = 1.0;
-			[branch] if (!traced && (a_tag & kWide))
+			const uint second = (a_tag >> kSecondShift) & kSourceMask;
+			const uint code = TagCode(a_tag);
+			bool any2 = false;
+			float4 visibility = 0.0;
+			// The traced surface is the one in the depth buffer.
+			const float sceneDepth = SharedData::GetScreenDepth(a_screenUV, a_eyeIndex);
+			bool here;
+			[branch] if (a_own && !kPrepassSurface)
 			{
-				const float4 wide = WideSlots.Load(pixel);
-				const uint2 wideIds = uint2(wide.xy * 255.0 + 0.5) & kSourceMask;
-				traced = wideIds.x == source || wideIds.y == source;
-				wideVisibility = wideIds.x == source ? wide.z : wide.w;
+				const float fragmentDepth = SharedData::GetScreenDepth(a_fragmentZ);
+				here = abs(sceneDepth - fragmentDepth) <= kOwnTolerance + kOwnTolerancePerUnit * fragmentDepth;
 			}
-			// (50n) Not in the slots: the remainder ratio, where this pixel had a remainder sample.
-			bool remainder = false;
-			[branch] if (!traced && (a_tag & kRemainder) && !(a_tag & kNative))
+			else
 			{
-				const float2 rem = RemainderVisibility.Load(pixel).xy;
-				remainder = rem.y > (15.5 / 255.0);  // byte >= 16: a remainder sample here (the low 4 bits: its history length)
-				wideVisibility = rem.x;
+				here = abs(sceneDepth - a_viewDepth) <= a_viewDepth * 0.02 + 4.0;
 			}
-			[branch] if (traced || remainder)
+			[branch] if (here)
 			{
-				// The traced surface is the one in the depth buffer.
-				const float sceneDepth = SharedData::GetScreenDepth(a_screenUV, a_eyeIndex);
-				[branch] if (abs(sceneDepth - a_viewDepth) <= a_viewDepth * 0.02 + 4.0)
-				{
-					const float4 visibility = Visibility.Load(pixel);
-					o_visibility = match.x ? visibility.x : (match.y ? visibility.y : (match.z ? visibility.z : (match.w ? visibility.w : wideVisibility)));
-					found = true;
-				}
+				visibility = Visibility.Load(pixel);
+				float v1, v2;
+				const bool t1 = SlotVisibility(source, a_tag, pixel, ids, visibility, v1);
+				bool t2 = false;
+				v2 = 1.0;
+				[branch] if (second != 0u)
+					t2 = SlotVisibility(second, a_tag, pixel, ids, visibility, v2);
+				const float w2 = second != 0u ? float(code + 1u) / 16.0 : 0.0;
+				found = t1 || t2;
+				o_visibility = (t1 && t2) ? lerp(v1, v2, w2) : (t1 ? v1 : v2);
+				// Window Fill Shadow Strength.
+				[branch] if (second == 0u && code != 0u)
+					o_visibility = 1.0 - (1.0 - o_visibility) * (1.0 - float(code) / 7.0);
 			}
 		}
 		return found;
+	}
+
+	/// The 53o entry (Water, the other callers): the 2 % + 4-unit depth rule.
+	bool Get(uint a_tag, float2 a_position, float2 a_screenUV, float a_viewDepth, uint a_eyeIndex, out float o_visibility)
+	{
+		return GetEx(a_tag, a_position, a_screenUV, a_viewDepth, 0.0, a_eyeIndex, false, o_visibility);
 	}
 
 	// (47h) "Point Light Shadows on Water" (kWaterBed in the tag). Water is drawn after the depth prepass, so Get() never matches it
@@ -108,15 +165,20 @@ namespace RTPointShadows
 		{
 			const int3 pixel = int3(int2(a_position), 0);
 			const uint4 ids = uint4(Sources.Load(pixel) * 255.0 + 0.5) & kSourceMask;
+			const uint second = (a_tag >> kSecondShift) & kSourceMask;  // (53p) Give to Nearby Fires
 			const bool4 match = ids == source.xxxx;
-			[branch] if (any(match))
+			const bool4 match2 = second != 0u ? ids == second.xxxx : bool4(false, false, false, false);
+			[branch] if (any(match) || any(match2))
 			{
 				const float traced = WaterDistance.Load(pixel);
 				const float distance = length(a_viewPosition);
 				[branch] if (traced > 0.0 && abs(traced - distance) <= distance * 0.02 + 4.0)
 				{
 					const float4 visibility = WaterVisibility.Load(pixel);
-					o_visibility = match.x ? visibility.x : (match.y ? visibility.y : (match.z ? visibility.z : visibility.w));
+					const float v1 = match.x ? visibility.x : (match.y ? visibility.y : (match.z ? visibility.z : visibility.w));
+					const float v2 = match2.x ? visibility.x : (match2.y ? visibility.y : (match2.z ? visibility.z : visibility.w));
+					const float w2 = float(TagCode(a_tag) + 1u) / 16.0;
+					o_visibility = (any(match) && any(match2)) ? lerp(v1, v2, w2) : (any(match) ? v1 : v2);
 					found = true;
 				}
 			}

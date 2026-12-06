@@ -240,6 +240,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (47h) Ray Tracing wrote this frame's sun shadow mask and "Sun Shadow: Depth Check for Translucent Surfaces" is on.
 	strictLightDataTemp.Flags = globals::features::rayTracing.loaded && globals::features::rayTracing.SunMaskDepthCheckActive() ? kStrictFlagSunDepthCheck : 0u;
 	strictLightDataTemp.Flags |= kStrictFlagSkipWaterSpecular;  // (47i) fixed (47m): Skip Engine Water Point-Light Highlights is permanent
+	// (53p) Hair and See-through Surfaces: Own RT Shadow Only (Lighting.hlsl: forward / hair fragments, point and sun).
+	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtShadowOnly())
+		strictLightDataTemp.Flags |= kStrictFlagOwnRtOnly;
 
 	strictLightDataTemp.RoomIndex = -1;
 	if (!roomNodes.empty()) {
