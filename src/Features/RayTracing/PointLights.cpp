@@ -1038,9 +1038,9 @@ namespace RayTracingPointLights
 				if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, false, false, false, false)) {
 					c->windowFill = true;
 					c->fill = true;  // soft fill machinery (merged only with fills, the per-pixel disc clamp, the denoiser's per-slot radius)
-					const float own = std::sqrt(std::max(r.sizeBias, 0.0f));
+					const float islSize = std::sqrt(std::max(r.sizeBias, 0.0f));
 					const float radiusShare = kWindowFillRadiusShare * std::max(r.radius, 0.0f);
-					const float e = std::min(own > 0.0f ? own : radiusShare, radiusShare);
+					const float e = std::min(islSize > 0.0f ? islSize : radiusShare, radiusShare);
 					c->fillEmitter = std::isfinite(e) ? std::clamp(e, kWindowFillMin, kWindowFillMax) : kWindowFillMin;
 					++stats_.windowFillCandidates;
 				}
