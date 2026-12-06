@@ -528,9 +528,14 @@ float3 EmitBaseRT(MaterialGpu m)
 // the per-pixel mean for a window (bright glass where the glow is). Here the mean of the per-tap products: 4 taps at one level finer, each
 // Diffuse(base) x Glowmap(glow) (Color:: conversions per tap), x the emit colour; not x the object's average vertex colour (glass vertices
 // are white on screen).
+// (53p fix) The emission's lod is clamped to kEmitMaxLod: the albedo lod (log2(1 + d / 512)) blurs bright panes and dark leading together
+// before the product (and in gamma), which left a window off screen at 0.33 - 0.73 of the screen; the screen shows the panes resolved, so a
+// region of reflection pixels averages the per-texel products. With the clamp the taps read copy mip 0 (2 x 2 texels per hit): harness H8,
+// the user's Linear Lighting gammas, 0.94 (LL on) / 0.97 (LL off) at 1024 - 15872 u.
+static const float kEmitMaxLod = 1.0;
 float3 EmissionScreenRT(MaterialGpu m, float2 uv, float lod, float3 emit)
 {
-	const float fine = max(lod - 1.0, 0.0);
+	const float fine = max(min(lod, kEmitMaxLod) - 1.0, 0.0);
 	const float texel = exp2(fine) / 128.0;
 	const float2 offsets[4] = { float2(-0.25, -0.25), float2(0.25, -0.25), float2(-0.25, 0.25), float2(0.25, 0.25) };
 	const bool glowMap = (m.Glow.z & kEmitGlowMap) != 0u;
