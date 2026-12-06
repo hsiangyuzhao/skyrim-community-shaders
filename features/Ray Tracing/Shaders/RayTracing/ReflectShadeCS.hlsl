@@ -462,11 +462,30 @@ float SnowColdRT(float3 a_positionWS)
 
 // (53p) Snow: Lighting.hlsl's accumulated snow on a hit (non-actor, non-tree path): DynamicSnow::GetCoverage with the hit's normal as both
 // normals, its amount x AmountScale (no-LOD fade, the cold map), x the skylighting probes' up visibility squared (outdoors only).
+// DynamicSnow::GetCoverage with N as both normals and sky visibility 1, written with one exit (its early return warns X4000 when called inside a branch).
+float SnowGetCoverageRT(float3 a_positionWS, float3 N, float a_viewDistance, float a_amount)
+{
+	const SharedData::DynamicSnowSettings s = SharedData::dynamicSnowSettings;
+	const float slope = saturate((N.z - s.NormalThreshold) / max(1.0 - s.NormalThreshold, 1e-3));
+	float coverage = 0.0;
+	[branch] if (slope > 0.0)
+	{
+		const float2 q = a_positionWS.xy;
+		const float fine = lerp(0.5, DynamicSnow::ValueNoise(q * (1.0 / 37.0)), saturate(1.0 - a_viewDistance / 6144.0));
+		const float noise = DynamicSnow::ValueNoise(q * (1.0 / 300.0)) * 0.65 + fine * 0.35;
+		const float h = slope * 0.7 + noise * 0.3;
+		const float t = 1.1 - a_amount * 1.2;
+		coverage = smoothstep(t - 0.1, t + 0.1, h) * saturate(slope * 3.0) * s.MaxCoverage;
+	}
+	return coverage;
+}
+
 float SnowCoverageRT(uint2 p, float3 a_hitPos, float3 N, float a_viewDistance)
 {
 	const SharedData::DynamicSnowSettings s = SharedData::dynamicSnowSettings;
-	[branch] if (!(s.Flags & DynamicSnow::FlagAccumulation) || !(s.Amount > 0.0) || SharedData::InInterior)
-		return 0.0;
+	float coverage = 0.0;  // one exit (fxc X4000)
+	[branch] if ((s.Flags & DynamicSnow::FlagAccumulation) && s.Amount > 0.0 && !SharedData::InInterior)
+	{
 	const float3 absPos = a_hitPos + FrameBuffer::CameraPosAdjust[0].xyz;
 	float scale = 1.0;
 	[branch] if (s.Flags & DynamicSnow::FlagNoLodSnow)
@@ -477,13 +496,15 @@ float SnowCoverageRT(uint2 p, float3 a_hitPos, float3 N, float a_viewDistance)
 	[branch] if ((s.Flags & DynamicSnow::FlagColdMap) && scale > 0.0)
 		scale *= SnowColdRT(absPos);
 	const float amount = s.Amount * scale;
-	[branch] if (!(amount > 0.0))
-		return 0.0;
-	float coverage = DynamicSnow::GetCoverage(absPos, N, N, 1.0, a_viewDistance, amount);
+	[branch] if (amount > 0.0)
+	{
+	coverage = SnowGetCoverageRT(absPos, N, a_viewDistance, amount);
 	[branch] if (coverage > 0.0 && (Size.w & kFlagSkylighting))
 	{
 		const sh2 skySH = Skylighting::sampleNoBias(SharedData::skylightingSettings, SkylightingProbeArray, a_hitPos + N * Skylighting::CELL_SIZE);
 		coverage *= pow(saturate(SphericalHarmonics::Unproject(skySH, float3(0, 0, 1))), 2);
+	}
+	}
 	}
 	return saturate(coverage);
 }

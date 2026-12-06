@@ -116,10 +116,10 @@ namespace WaterCapture
 	/// the 53d rule, by water distance over 1024 units. a_W = the water point relative to the camera, a_R = the reflected direction.
 	float EngineWeight(float3 a_W, float3 a_R, uint a_flags)
 	{
-		[branch] if (a_flags & kFlagRTClean)
-			return 1.0;  // (53p) the clean path: no parallax selection
 		float weight = saturate(length(a_W) / 1024.0);
-		[branch] if ((a_flags & kFlagParallax) && (a_flags & kFlagCaptureValid))
+		[branch] if (a_flags & kFlagRTClean)
+			weight = 1.0;  // (53p) the clean path: no parallax selection (one exit: fxc X4000)
+		else if ((a_flags & kFlagParallax) && (a_flags & kFlagCaptureValid))
 		{
 			const Texel t = Fetch(a_R);
 			weight = 1.0;

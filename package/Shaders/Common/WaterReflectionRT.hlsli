@@ -151,8 +151,10 @@ namespace WaterRT
 				c = lerp(float3(0.1, 1.0, 0.1), float3(1.0, 0.1, 0.05), saturate(log2(max(distance, 64.0) / 64.0) / 8.0));  // green 64 u .. red 16384 u
 			result.color = c;
 			result.conf = 1.0;
-			return result;
 		}
+		else
+		{
+		// (53p) One exit (fxc X4000 with early returns): the rest of Fetch runs only without a debug sub-view.
 		// On screen: the projected hit, where the scene depth there is the hit's.
 		float screenWeight = 0.0;
 		float3 screenColor = 0.0;
@@ -245,14 +247,17 @@ namespace WaterRT
 				o_onScreen = screenWeight / result.conf;
 				o_remembered = wRemember / result.conf;
 			}
-			return result;
 		}
+		else
+		{
 		const float wOff = (1.0 - screenWeight) * offConf;
 		result.conf = screenWeight + wOff;
 		[branch] if (result.conf > 0.0)
 		{
 			result.color = Color::IrradianceToGamma((Color::IrradianceToLinear(max(screenColor, 0.0)) * screenWeight + Color::IrradianceToLinear(max(offColor, 0.0)) * wOff) / result.conf);
 			o_onScreen = screenWeight / result.conf;
+		}
+		}
 		}
 		return result;
 	}
