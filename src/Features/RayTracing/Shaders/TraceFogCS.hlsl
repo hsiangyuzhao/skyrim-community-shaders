@@ -353,7 +353,7 @@ float ExitDistance(float3 origin, float3 dir)
 				if (tMax <= 1.0)
 					continue;  // inside the fixture's clearance: lit
 				if (Blocked(origin, dir, tMax, kSceneMask, beamLike ? kBeamCull : RAY_FLAG_NONE, footprint))
-					vis[k] = 0.0;
+					vis[k] = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full, as before)
 			}
 		}
 		FogLightVis[outP] = vis;

@@ -243,6 +243,20 @@ static const uint kSourceShaft = 2048u;
 static const uint kWindowPixelWord = 6u;     // (53p) RayCounter words: [6] pixels with a window fill traced, [7] of which it displaced a non-window light
 static const uint kWindowDisplaceWord = 7u;
 
+// (53q) Steady Light Shadows (RayTracingPointLights::kSourceStrengthShift / kSourceKeepShift): Info.x bits 24 - 31 = (1 - strength) x 255
+// (0 = full strength, as 53p: B1 a source fading in / out, B2 the distance band), bits 16 - 23 = Screen Space Point Light Shadows' ray as a
+// share of the light distance. A blocker within that share keeps its full shadow (SSPLS shows it once the source is gone / before it comes),
+// the rest of the shadow is scaled by the strength: vis' = lerp(1, vis, strength).
+float SourceStrength(PLSource a_src, bool a_blocked, float a_tHit, float a_len)
+{
+	const uint weak = a_src.Info.x >> 24u;
+	if (weak == 0u)
+		return 1.0;
+	if (a_blocked && a_tHit < float((a_src.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * a_len)
+		return 1.0;
+	return 1.0 - float(weak) * (1.0 / 255.0);
+}
+
 /// The emitter disc radius of a source seen from a receiver at distance a_len0 (49j and earlier: the same expression without the fill clamp).
 float SourceEmitter(PLSource src, bool isAim, bool softBeam, float len0)
 {
@@ -790,7 +804,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 			}
 		}
 		if (blocked)
-			vis[k] = 0.0;
+			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0);  // (53q) 0 at full strength (no SSPLS on water: no kept share)
 	}
 	return vis;
 }
@@ -1180,6 +1194,18 @@ groupshared uint gsMask[2];
 			visA[k] = min(sqrt(saturate(tHit / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) * (254.0 / 255.0);
 			hitBits |= 1u << (3u * k);
 		}
+		// (53q) Steady Light Shadows: the source's strength scales its shadow (the fractional encoding below; Soft Hand-Off is fixed on).
+		[branch] if (softCut && (src.Info.x >> 24u) != 0u)
+		{
+			const float strength = SourceStrength(src, blocked, tHit, len);
+			if (k < 4u) {
+				const uint f = uint(round(float((fadeLo >> (8u * k)) & 0xFFu) * strength));
+				fadeLo = (fadeLo & ~(0xFFu << (8u * k))) | (f << (8u * k));
+			} else {
+				const uint f = uint(round(float((fadeHi >> (8u * (k - 4u))) & 0xFFu) * strength));
+				fadeHi = (fadeHi & ~(0xFFu << (8u * (k - 4u)))) | (f << (8u * (k - 4u)));
+			}
+		}
 		if (g.isBeam && beamSample) {
 			const uint word = kBeamWordBase + (bestIdx[k] - 1u) * 2u;
 			uint previousBeam;
@@ -1284,7 +1310,7 @@ groupshared uint gsMask[2];
 				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, rays, tHit, len, skip);
 				const bool shadowed = blocked && !skip;
-				rem.x = shadowed ? 0.0 : 1.0;
+				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) : 1.0;  // (53q) 0 at full strength, as before
 				rem.y = 1.0;
 				// z: an 8-bit hash of the pixel's traced set (order-free): the remainder group's composition changes only where it changes,
 				// and the remainder denoiser filters only across pixels of the same group (the ratio jumps where the group changes).

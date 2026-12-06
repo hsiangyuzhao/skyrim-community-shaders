@@ -252,6 +252,7 @@ namespace RayTracingPointLights
 		bool shadowFade = false;
 		bool noHardCut = false;
 		bool mergeFar = false;
+		float ssplsFraction = 0.0f;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -273,6 +274,20 @@ namespace RayTracingPointLights
 	/// (53q) Steady Light Shadows (A3): the cap tie hysteresis for static groups (world lights, not carried).
 	inline constexpr double kCapHoldSecondsSteady = 2.0;
 	inline constexpr float kCapHoldBonusSteady = 1.5f;
+	/// (53q) B1 Fade Shadows In and Out: the ramp time (0 -> 1 and back), the slots kept for sources fading out (the cap is at most
+	/// kMaxSources - kFadeReserve), the GpuSource info[0] bytes (24 - 31: (1 - strength) x 255, 0 = full = 53p; 16 - 23: the SSPLS share x 255).
+	inline constexpr double kFadeSeconds = 0.5;
+	inline constexpr std::uint32_t kFadeReserve = 4;
+	inline constexpr std::uint32_t kSourceStrengthShift = 24u;
+	inline constexpr std::uint32_t kSourceKeepShift = 16u;
+	/// (53q) B2 No Hard Distance Cut: admitted up to kNoCutBandHi x the distance limit, strength smoothstep(kNoCutBandHi, kNoCutBandLo, d / limit).
+	inline constexpr double kNoCutBandLo = 0.9;
+	inline constexpr double kNoCutBandHi = 1.15;
+	/// (53q) B3 Merge Far Lights: static groups merge within 16 << level units, level = round(4 x d / limit) (16 near, 256 at the limit), kept
+	/// while 4 x d / limit stays within kFarLevelHold of it.
+	inline constexpr double kFarMergeBase = 16.0;
+	inline constexpr int kFarLevels = 4;
+	inline constexpr double kFarLevelHold = 0.75;
 	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
 	inline constexpr double kSteadyPositionSeconds = 0.325;
 	/// (50a) A fixture mesh this close to a meshless light (its reference) makes the light that mesh's own (not a fill): the 46s
@@ -381,6 +396,10 @@ namespace RayTracingPointLights
 		std::uint32_t portalBoxed = 0;
 		std::uint32_t portalBadRooms = 0;
 		bool cameraInRoom = false;
+		// (53q) Steady Light Shadows: slots fading out, sources waiting for a free slot (every free slot fading), lights merged by the far rule only.
+		std::uint32_t fading = 0;
+		std::uint32_t fadeWaiting = 0;
+		std::uint32_t farMerged = 0;
 		float cpuMs = 0.0f;
 	};
 	inline constexpr const char* kRejectNames[8] = { "faded (lodDimmer)", "radius", "intensity", "distance", "outside traced area", "category",
@@ -436,6 +455,16 @@ namespace RayTracingPointLights
 			double pos[3]{};
 			std::uint32_t freedFrame = 0;
 			std::uint8_t kind = 0;  // (46d) 0 world light, 1 the player's, 2 spell / effect: a slot keeps its kind
+			// (53q) B1: the strength ramp; fading out (still live, its last record and tags kept); its group; never faded (native / spot).
+			float strength = 1.0f;
+			bool fading = false;
+			bool noFade = false;
+			std::uint32_t groupId = 0;
+			GpuSource frozen{};
+			double frozenCamera[3]{};
+			std::uint8_t frozenFill = 0;
+			bool frozenEmitter = false;
+			std::vector<std::pair<const RE::BSLight*, std::uint32_t>> tags;
 		};
 		std::array<Slot, kMaxSources> slots_{};
 		std::array<std::uint8_t, kMaxSources> motion_{};
@@ -481,6 +510,11 @@ namespace RayTracingPointLights
 			std::uint32_t giveFrame = 0;
 			// (46x / 53p) The aim's spot cone (tan of the larger half width; 0 = unknown), for Light Shafts: Soft.
 			float aimTan = 0.0f;
+			// (53q) B3 Merge Far Lights: the merge level kept by the hysteresis (-1 = none yet).
+			int farLevel = -1;
+			// (53q) B1: the strength of the source its tag pointed to last time (a new slot of its group starts there: a split group does not pop).
+			float shown = 0.0f;
+			std::uint32_t shownFrame = 0;
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU
