@@ -1033,12 +1033,13 @@ namespace RayTracingPointLights
 				include = own ? ownWanted : IncludedCategory(category);
 			// (53p) Window Fill Lights: Trace Soft (not native, not a spot: those keep the rules above). Strength 0: not traced at all.
 			const bool windowFillHere = !include && !native && !spot && !forced && category == C::WindowFill && a_config.windowFill &&
-			                            a_config.windowFillStrength > 0.001f;
+			                            a_config.windowFillStrength >= 1.0f / 14.0f;  // below: the strength code rounds to 7 (no shadow), so not traced
 			if (windowFillHere) {
 				if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, false, false, false, false)) {
 					c->windowFill = true;
 					c->fill = true;  // soft fill machinery (merged only with fills, the per-pixel disc clamp, the denoiser's per-slot radius)
-					const float islSize = std::sqrt(std::max(r.sizeBias, 0.0f));
+					const bool isl = (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare)) != 0u;  // Lamp Falloff's size on non-ISL lights is not an emitter size
+					const float islSize = isl ? std::sqrt(std::max(r.sizeBias, 0.0f)) : 0.0f;
 					const float radiusShare = kWindowFillRadiusShare * std::max(r.radius, 0.0f);
 					const float e = std::min(islSize > 0.0f ? islSize : radiusShare, radiusShare);
 					c->fillEmitter = std::isfinite(e) ? std::clamp(e, kWindowFillMin, kWindowFillMax) : kWindowFillMin;
@@ -1388,8 +1389,23 @@ namespace RayTracingPointLights
 		if (a_config.meshless == kMeshlessSoft && a_config.giveToFires) {
 			const double searchSq = static_cast<double>(a_config.snapDistance) * a_config.snapDistance;
 			const double keepSq = searchSq * 1.5625;
-			const auto fireLike = [](const Candidate& a) {
-				return a.traits.visibleFixture && !a.meshless && !a.fill && a.kind == 0 && a.owner == 0 && !a.spot && !a.beam && !a.direct;
+			// A flame: its editor ID names a fire / candle / torch ... (the census's fixture words; magic glows on tables do not); no label = accepted.
+			const auto flameName = [](const char* a_label) {
+				char lower[sizeof(Util::LightCensus::Traits::label)]{};
+				std::size_t n = 0;
+				for (; n + 1 < sizeof(lower) && a_label[n]; ++n)
+					lower[n] = static_cast<char>(std::tolower(static_cast<unsigned char>(a_label[n])));
+				if (n == 0)
+					return true;
+				const std::string_view s(lower, n);
+				for (const std::string_view w : { "candle", "torch", "brazier", "lantern", "sconce", "chandelier", "fire", "flame", "hearth", "lamp", "forge",
+						 "smelter", "ember", "cookpot" })
+					if (s.find(w) != std::string_view::npos)
+						return true;
+				return false;
+			};
+			const auto fireLike = [&](const Candidate& a) {
+				return a.traits.visibleFixture && !a.meshless && !a.fill && a.kind == 0 && a.owner == 0 && !a.spot && !a.beam && !a.direct && flameName(a.traits.label);
 			};
 			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(kFillEmitterSeconds)));
 			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
@@ -1398,6 +1414,7 @@ namespace RayTracingPointLights
 					continue;
 				auto* h = static_cast<History*>(c.hist);
 				std::uint32_t fire[2] = { UINT32_MAX, UINT32_MAX };
+				bool leaving[2] = { false, false };  // still a fire, but out of reach: fades out (target 0) instead of dropping at once
 				float prevW[3] = { 1.0f, 0.0f, 0.0f };
 				const bool fresh = !h || h->giveFrame == 0 || !within(h->giveFrame, 30u, 0.5);
 				if (h && !fresh) {
@@ -1408,12 +1425,14 @@ namespace RayTracingPointLights
 						for (std::uint32_t j = 0; j < candidates.size(); ++j) {
 							if (candidates[j].light != h->giveFire[k])
 								continue;
-							if (fireLike(candidates[j]) && DistSq(candidates[j].pos, c.pos) <= keepSq)
+							if (fireLike(candidates[j])) {
 								fire[k] = j;
+								leaving[k] = DistSq(candidates[j].pos, c.pos) > keepSq;
+							}
 							break;
 						}
 						if (fire[k] == UINT32_MAX)
-							prevW[1 + k] = 0.0f;  // gone (or out of reach): dropped at once
+							prevW[1 + k] = 0.0f;  // gone (its light is no longer a candidate): dropped at once
 					}
 				}
 				// Free places: the nearest new fires within the snap distance.
@@ -1438,7 +1457,7 @@ namespace RayTracingPointLights
 				float target[3] = { 1.0f, 0.0f, 0.0f };
 				float inv[2] = { 0.0f, 0.0f };
 				for (int k = 0; k < 2; ++k)
-					if (fire[k] != UINT32_MAX)
+					if (fire[k] != UINT32_MAX && !leaving[k])
 						inv[k] = 1.0f / std::max(static_cast<float>(std::sqrt(DistSq(candidates[fire[k]].pos, c.pos))), 16.0f);
 				const float invSum = inv[0] + inv[1];
 				if (invSum > 0.0f) {

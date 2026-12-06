@@ -179,6 +179,9 @@ namespace RTPointShadows
 					const float v2 = match2.x ? visibility.x : (match2.y ? visibility.y : (match2.z ? visibility.z : visibility.w));
 					const float w2 = float(TagCode(a_tag) + 1u) / 16.0;
 					o_visibility = (any(match) && any(match2)) ? lerp(v1, v2, w2) : (any(match) ? v1 : v2);
+					// (53p) Window Fill Shadow Strength on water too.
+					[branch] if (second == 0u && TagCode(a_tag) != 0u)
+						o_visibility = 1.0 - (1.0 - o_visibility) * (1.0 - float(TagCode(a_tag)) / 7.0);
 					found = true;
 				}
 			}
