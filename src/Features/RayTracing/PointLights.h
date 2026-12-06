@@ -243,6 +243,15 @@ namespace RayTracingPointLights
 		// 47w membership merge exactly as before.
 		float remainderMergeDistance = 16.0f;
 		float emitter = 0.0f;  // (50o) Light Size (the trace's Bias.w): a merged group's emitter radius is at least this
+		// (53q) "Steady Light Shadows" (RayTracing::Settings::PointSteadyShadows; each false = 53p): steadyShadows = the master (A3: a static group
+		// that made the cap ranks x kCapHoldBonusSteady for kCapHoldSecondsSteady); shadowFade = B1 Fade Shadows In and Out (per-slot strength
+		// ramp, slots fade out before they are given up); noHardCut = B2 No Hard Distance Cut (the distance band); mergeFar = B3 Merge Far
+		// Lights (static groups merge within a radius growing with distance). ssplsFraction: Screen Space Point Light Shadows' ray length as a
+		// share of the light distance (0 = SSPLS off): while a source fades, occluders that close keep their full shadow (B1).
+		bool steadyShadows = false;
+		bool shadowFade = false;
+		bool noHardCut = false;
+		bool mergeFar = false;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -261,6 +270,9 @@ namespace RayTracingPointLights
 	/// (50n) Cap tie hysteresis (the only memory of the steady selection): a group that made the cap within this long ranks x kCapHoldBonus.
 	inline constexpr double kCapHoldSeconds = 0.5;
 	inline constexpr float kCapHoldBonus = 1.25f;
+	/// (53q) Steady Light Shadows (A3): the cap tie hysteresis for static groups (world lights, not carried).
+	inline constexpr double kCapHoldSecondsSteady = 2.0;
+	inline constexpr float kCapHoldBonusSteady = 1.5f;
 	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
 	inline constexpr double kSteadyPositionSeconds = 0.325;
 	/// (50a) A fixture mesh this close to a meshless light (its reference) makes the light that mesh's own (not a fill): the 46s

@@ -287,8 +287,9 @@ namespace RayTracingPointLights
 				o.parentPos[2] = pp.z;
 				o.hasParent = std::isfinite(pp.x) && std::isfinite(pp.y) && std::isfinite(pp.z) && std::isfinite(l.x) && std::isfinite(l.y) && std::isfinite(l.z);
 			}
-			// Light Limit Fix's own test (UpdateLights): an active shadow slot, some colour, some radius.
-			o.used = o.shadowIndex != 255 && (o.color[0] + o.color[1] + o.color[2]) * o.fade > 1e-4f && o.radius > 1e-4f;
+			// Light Limit Fix's own test (UpdateLights): an active shadow slot, some colour, some radius. (53q) Lights Without a Shadow Slot: Keep
+			// Lit: a slotless omni / hemi shadow light has no Shadow flag (FillLightData): LLF uploads it as an ordinary light, so it is used too.
+			o.used = !(o.shadowIndex == 255 && (o.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Shadow))) && (o.color[0] + o.color[1] + o.color[2]) * o.fade > 1e-4f && o.radius > 1e-4f;
 		}
 
 		bool ReadLight(RE::BSLight* a_light, LightRead* o_read)
@@ -655,6 +656,12 @@ namespace RayTracingPointLights
 			stats_.cpuMs = static_cast<float>(QpcToMs(Qpc() - start));
 			return 0;
 		}
+		// (53q) Lights Without a Shadow Slot: Keep Lit: one entry per light, as Light Limit Fix uploads them (a light in both engine lists once).
+		if (LightLimitFix::KeepSlotlessLitActive()) {
+			static thread_local std::unordered_set<const RE::BSLight*> seen;
+			seen.clear();
+			std::erase_if(lights, [](const RE::BSLight* a_light) { return !seen.insert(a_light).second; });
+		}
 		stats_.lights = static_cast<std::uint32_t>(lights.size());
 
 		// Frustum planes (camera-relative): rows of the view-projection (clip = M * p, row-major).
@@ -1004,7 +1011,8 @@ namespace RayTracingPointLights
 			}
 			// The census category (cached per light; a few new lights read per frame, nearest first is not needed:
 			// the filters above leave only lit fixtures near the camera).
-			const bool native = r.shadow;
+			// (53q) A slotless shadow light (Keep Lit) has no engine shadow map: an ordinary light for the trace (not native).
+			const bool native = r.shadow && r.shadowIndex != 255;
 			bool include = false;
 			if (!classified && !Util::LightCensus::ClassifyCached(light, r.radius, a_frame, classifyBudget, category, &traits)) {
 				if (!forced) {
@@ -1812,8 +1820,12 @@ namespace RayTracingPointLights
 			capKey.assign(groups.size(), 0.0f);
 			for (std::uint32_t g = 0; g < groups.size(); ++g) {
 				const auto mem = groupMemory_.find(groups[g].id);
-				const bool held = mem != groupMemory_.end() && mem->second.capClock >= 0.0 && clock_ - mem->second.capClock <= kCapHoldSeconds;
-				capKey[g] = groups[g].score * (held && groups[g].score < FLT_MAX ? kCapHoldBonus : 1.0f);
+				// (53q) Steady Light Shadows (A3): static groups (world lights, not carried) hold longer and stronger.
+				const bool steadyHold = a_config.steadyShadows && groups[g].kind == 0 && groups[g].owner == 0;
+				const double holdSeconds = steadyHold ? kCapHoldSecondsSteady : kCapHoldSeconds;
+				const float holdBonus = steadyHold ? kCapHoldBonusSteady : kCapHoldBonus;
+				const bool held = mem != groupMemory_.end() && mem->second.capClock >= 0.0 && clock_ - mem->second.capClock <= holdSeconds;
+				capKey[g] = groups[g].score * (held && groups[g].score < FLT_MAX ? holdBonus : 1.0f);
 			}
 			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return capKey[a] > capKey[b] || (capKey[a] == capKey[b] && groups[a].id < groups[b].id); });
 		} else {

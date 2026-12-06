@@ -506,7 +506,8 @@ public:
 		// PointExtraSlots "Extra Lights Where Crowded" (Point Light Shadows > Advanced, under the lights-per-pixel controls): with fewer than
 		// 6 lights per pixel the trace still ranks the top 6 and traces ranks K..5 where that light holds at least 7 % of the pixel's point
 		// light (3.5 % where it was traced there last frame), into slots K..5 (4 - 5: the 48a slot textures, kept while such pixels exist).
-		static constexpr bool PointExtraSlots = true;  // (48o) fixed (no switch, key ignored)
+		// (53q) A saved switch again (default on; off: no extra ranks, no slot 4 - 5 textures for them).
+		bool PointExtraSlots = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -683,6 +684,18 @@ public:
 		float PointWindowFillStrength = 1.0f;
 		bool PointShaftSoft = true;
 		bool PointOwnRtOnly = true;
+		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
+		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
+		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
+		//     gives it up (the slot stays traced while it fades out); vis = lerp(1, vis, strength) in the trace, before the denoiser.
+		//   PointNoHardCut "No Hard Distance Cut": lights up to kDistanceBandFar x the distance limit are admitted, their shadow strength
+		//     smoothstep(kDistanceBandFar, kDistanceBandNear, distance / limit).
+		//   PointMergeFar "Merge Far Lights": High traces up to 64 sources; static groups merge within a radius growing with their distance
+		//     (16 units near to 256 at the limit, in steps with hysteresis), so the source cap is not reached.
+		bool PointSteadyShadows = true;
+		bool PointShadowFade = true;
+		bool PointNoHardCut = true;
+		bool PointMergeFar = true;
 		// (53p) Part B: ReflectionsMode 4 = Mirrors. ReflectionsMirrorStart / End "RT Mirror Start / End" (roughness: RT owns below Start,
 		// fades to SSRT up to End, no RT work above). ReflectionsMirrorScreenFirst "Smooth Surfaces: Screen First (old)" (the mirror band keeps
 		// the screen-first / RT-fills-holes composition: a comparison). ReflectionsWaterClean "Water: One Clean Path" (RT on: the mirror ray
@@ -971,6 +984,8 @@ public:
 	/// this frame's trace has a shadow source for the light.
 	/// (47z) Plus kTagMapSkipped when the light's engine shadow map was left out this frame (SSPLS Coverage view: red, not orange).
 	[[nodiscard]] std::uint32_t PointLightTag(const RE::BSLight* a_light) const;
+	/// (53q) Lights Fade In and Out: the tag of a light that left the engine's lists (its fading copy). The address is only a key (never read).
+	[[nodiscard]] std::uint32_t PointLightTagGone(const RE::BSLight* a_light) const;
 	/// (46y) Debug view SSPLS Coverage: Screen Space Point Light Shadows asks Lighting.hlsl to draw it (SSPLS.hlsli CoverageView).
 	[[nodiscard]] bool SSPLSCoverageView() const { return debugView == DebugView::PLSsplsCoverage; }
 	/// (50p) Ray-traced point-light shadows are switched on and running (not auto-off): SSPLS's "Only Where Ray Tracing Has No Answer" applies.
@@ -1077,6 +1092,9 @@ private:
 		bool fullResFilter = false, temporalV2 = true, smoothNormals = true;
 	};
 	[[nodiscard]] PointTierParams ResolvePointTier() const;
+	/// (53q) The slot 4 - 5 textures can be used with the current settings: lights per pixel above 4 (outdoors / indoors) or Extra Lights Where
+	/// Crowded on. Reserve Up Front keeps / makes them only then.
+	[[nodiscard]] bool PointWideMayBeUsed() const;
 	[[nodiscard]] AOTierParams ResolveAOTier() const;
 	void CopyPointTierToCustom(int a_tier);
 	void CopyAOTierToCustom(int a_tier);

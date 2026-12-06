@@ -11,14 +11,18 @@
 #include "Utils/LightCensus.h"
 #include "WindowLight.h"
 
-static constexpr uint CLUSTER_MAX_LIGHTS = 128;
+// (53q) 256 = MAX_CLUSTER_LIGHTS in LightLimitFix/Common.hlsli (ClusterCullingCS keeps up to that many per cluster; 128 here sized the
+// shared index pool for half of it: a full scene could run past its end, the excess indices lost).
+static constexpr uint CLUSTER_MAX_LIGHTS = 256;
 static constexpr uint MAX_LIGHTS = 1024;
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightLimitFix::Settings,
 	EnableContactShadows,
 	LightsVisualisationMode,
-	LightCensusKey)
+	LightCensusKey,
+	KeepSlotlessLit,
+	PresenceFade)
 
 void LightLimitFix::DrawSettings()
 {
@@ -27,8 +31,29 @@ void LightLimitFix::DrawSettings()
 	// (47m) Statistics closed by default.
 	if (ImGui::TreeNodeEx("Statistics")) {
 		ImGui::Text(std::format("Clustered Light Count : {}", lightCount).c_str());
+		// (53q)
+		ImGui::Text(std::format("Shadow Lights Kept Without a Slot : {}", slotlessKept).c_str());
+		ImGui::Text(std::format("Lights Fading : {} (of which copies of lights that left: {})", presenceFading, presenceCopies).c_str());
 
 		ImGui::TreePop();
+	}
+
+	// (53q) Pop-in fixes (each off = 53p for its item).
+	ImGui::Checkbox("Lights Without a Shadow Slot: Keep Lit", &settings.KeepSlotlessLit);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text(
+			"The game gives only a few shadow-casting lights a shadow map at a time. A shadow light that loses its slot\n"
+			"(you turn away, another light takes it) used to switch off completely, so the room's light jumped.\n"
+			"On: it stays lit as an ordinary light. With Ray Tracing point-light shadows it keeps a traced shadow.\n"
+			"While it has no slot and ray tracing is off, it has no shadow map and can shine through walls within its rooms.\n"
+			"Spot and window-beam shadow lights are not affected. Off: as before.");
+	}
+	ImGui::Checkbox("Lights Fade In and Out", &settings.PresenceFade);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text(
+			"Static lights (candles, braziers, lamps) fade in over about a quarter second when the game starts drawing them\n"
+			"or their distance fade jumps, and fade out when the game stops drawing them, instead of popping.\n"
+			"Lights carried by characters, the player's, spell lights and lights that move are not delayed. Off: as before.");
 	}
 
 	// (47i) (47m) "Skip Engine Water Point-Light Highlights" is permanent (its switch removed): Hooks.cpp skips the engine's
@@ -374,8 +399,25 @@ void LightLimitFix::FillLightData(RE::BSLight* a_bsLight, RE::NiLight* a_niLight
 		auto* shadowLight = static_cast<RE::BSShadowLight*>(a_bsLight);
 		GET_INSTANCE_MEMBER(shadowLightIndex, shadowLight);
 		o_light.shadowMaskIndex = shadowLightIndex;
-		o_light.lightFlags.set(LightFlags::Shadow);
+		// (53q) Lights Without a Shadow Slot: Keep Lit: an omni / hemi shadow light without a slot (255) is an ordinary light (no Shadow flag;
+		// the 255 stays as the mark, Lighting reads the index only with the flag). Spot / directional: the flag stays (dropped as before).
+		const bool keepLit = shadowLightIndex == 255 && KeepSlotlessLitActive() && !shadowLight->IsDirectionalLight() && !shadowLight->IsSpotLight();
+		if (!keepLit)
+			o_light.lightFlags.set(LightFlags::Shadow);
 	}
+}
+
+bool LightLimitFix::KeepSlotlessLitActive()
+{
+	const auto& llf = globals::features::lightLimitFix;
+	return llf.loaded && llf.settings.KeepSlotlessLit;
+}
+
+/// (53q) The census categories whose lights move with someone or are not static world lights (Lights Fade In and Out passes them through).
+static bool PresenceDynamicCategory(Util::LightCensus::Category a_category)
+{
+	using C = Util::LightCensus::Category;
+	return a_category == C::Actor || a_category == C::Player || a_category == C::Effect || a_category == C::WindowBeam;
 }
 
 void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPoint3 a_initialPosition, bool a_cached)
@@ -504,47 +546,166 @@ void LightLimitFix::UpdateLights()
 	};
 
 	auto& rayTracing = globals::features::rayTracing;
+	// (53q) A1 Lights Without a Shadow Slot: Keep Lit (one entry per light: the de-duplication); A2 Lights Fade In and Out (this frame's step).
+	const bool keepSlotless = settings.KeepSlotlessLit;
+	const bool presenceOn = settings.PresenceFade;
+	seenLights.clear();
+	slotlessKept = 0;
+	presenceCopies = 0;
+	presenceFading = 0;
+	const auto presenceNow = std::chrono::steady_clock::now();
+	const double presenceDt = presenceLast.time_since_epoch().count() != 0 ? std::chrono::duration<double>(presenceNow - presenceLast).count() : 1e9;
+	presenceLast = presenceNow;
+	if (++presenceFrame == 0)
+		presenceFrame = 1;
+	// No fades (copies cleared, every light at its lodDimmer): just switched on, after a pause / loading screen, on an interior / worldspace
+	// change, or a jump of the player (fast travel within a worldspace).
+	bool presenceSnap = !presenceWasOn || !(presenceDt <= kPresenceGapSeconds);
+	{
+		const void* cell = nullptr;
+		const void* world = nullptr;
+		bool interior = false;
+		RE::NiPoint3 playerPos = presencePlayer;
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			if (auto* parentCell = player->GetParentCell()) {
+				cell = parentCell;
+				interior = parentCell->IsInteriorCell();
+			}
+			world = player->GetWorldspace();
+			playerPos = player->GetPosition();
+		}
+		if ((cell != presenceCell && (interior || presenceInterior)) || world != presenceWorld || !(playerPos.GetDistance(presencePlayer) <= kPresenceJumpUnits))
+			presenceSnap = true;
+		presenceCell = cell;
+		presenceWorld = world;
+		presenceInterior = interior;
+		presencePlayer = playerPos;
+	}
+	presenceWasOn = presenceOn;
+	if (!presenceOn && !presence.empty())
+		presence.clear();
+	const float presenceAlpha = presenceSnap ? 1.0f : static_cast<float>(1.0 - std::exp(-std::clamp(presenceDt, 0.0, kPresenceGapSeconds) / kPresenceSeconds));
+	std::uint32_t presenceBudget = kPresenceClassifyBudget;
+	const std::uint32_t censusFrame = globals::state->frameCount;
+	const auto lit = [](const LightData& a_light) {
+		return (a_light.color.x + a_light.color.y + a_light.color.z) * a_light.fade > 1e-4 && a_light.radius > 1e-4;
+	};
+
 	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
-		if (auto bsLight = e.get()) {
-			if (auto niLight = bsLight->light.get(); !niLight) {
-				censusDrop(bsLight, Util::LightCensus::DropReason::NoNiLight);
-			} else if (!IsValidLight(bsLight)) {
-				censusDrop(bsLight, Util::LightCensus::DropReason::Hidden);
-			} else {
-				{
-					LightData light{};
-					FillLightData(bsLight, niLight, light);
+		auto bsLight = e.get();
+		if (!bsLight)
+			return;
+		auto niLight = bsLight->light.get();
+		if (!niLight) {
+			censusDrop(bsLight, Util::LightCensus::DropReason::NoNiLight);
+			return;
+		}
+		if (!IsValidLight(bsLight)) {
+			censusDrop(bsLight, Util::LightCensus::DropReason::Hidden);
+			return;
+		}
+		// (53q) A1: a light in both engine lists is uploaded once (a slotless shadow light is no longer dropped from one of them).
+		if (keepSlotless && !seenLights.insert(bsLight).second)
+			return;
+		LightData light{};
+		FillLightData(bsLight, niLight, light);
 
-					if (!IsGlobalLight(bsLight)) {
-						// List of BSMultiBoundRooms affected by a light
-						for (const auto& roomPtr : bsLight->rooms) {
-							addRoom(roomPtr, light);
-						}
-						// List of BSPortals affected by a light
-						for (const auto& portalPtr : bsLight->portals) {
-							addRoom(portalPtr->portalSharedNode.get(), light);
-						}
-						light.lightFlags.set(LightFlags::PortalStrict);
-					}
+		Presence* p = nullptr;
+		bool presenceFresh = false;
+		if (presenceOn) {
+			p = &presence[bsLight];
+			presenceFresh = p->niLight != niLight;
+			if (presenceFresh) {
+				*p = Presence{};
+				p->niLight = niLight;
+			}
+		}
 
-					// Check for inactive shadow light
-					if (light.shadowMaskIndex != 255) {
-						SetLightPosition(light, niLight->world.translate);
-						light.rtShadow = rayTracing.PointLightTag(bsLight);  // (46b) 0 unless this frame's trace has a shadow source for it
+		if (!IsGlobalLight(bsLight)) {
+			if (p)
+				p->roomCount = 0;
+			// List of BSMultiBoundRooms affected by a light
+			for (const auto& roomPtr : bsLight->rooms) {
+				addRoom(roomPtr, light);
+				if (p && p->roomCount < p->rooms.size())
+					p->rooms[p->roomCount++] = roomPtr;
+			}
+			// List of BSPortals affected by a light
+			for (const auto& portalPtr : bsLight->portals) {
+				RE::NiNode* node = portalPtr->portalSharedNode.get();
+				addRoom(node, light);
+				if (p && p->roomCount < p->rooms.size())
+					p->rooms[p->roomCount++] = node;
+			}
+			if (p)
+				p->roomsOverflow = bsLight->rooms.size() + bsLight->portals.size() > p->rooms.size();
+			light.lightFlags.set(LightFlags::PortalStrict);
+		}
 
-						if ((light.color.x + light.color.y + light.color.z) * light.fade > 1e-4 && light.radius > 1e-4) {
-							lightsData.push_back(light);
-							fogIdsData.push_back(rayTracing.FogLightId(bsLight));  // (49b)
-							if (census)
-								censusUsed.push_back(bsLight);
-						} else {
-							censusDrop(bsLight, Util::LightCensus::DropReason::FadedOut);
-						}
-					} else {
-						censusDrop(bsLight, Util::LightCensus::DropReason::InactiveShadow);
-					}
+		// Check for inactive shadow light. (53q) A slotless omni / hemi shadow light with Keep Lit has no Shadow flag (FillLightData): kept.
+		if (light.shadowMaskIndex == 255 && light.lightFlags.any(LightFlags::Shadow)) {
+			censusDrop(bsLight, Util::LightCensus::DropReason::InactiveShadow);
+			if (p)
+				p->frame = 0;  // not uploaded: no copy when it leaves (as before)
+			return;
+		}
+		if (light.shadowMaskIndex == 255 && bsLight->IsShadowLight())
+			++slotlessKept;
+
+		SetLightPosition(light, niLight->world.translate);
+		light.rtShadow = rayTracing.PointLightTag(bsLight);  // (46b) 0 unless this frame's trace has a shadow source for it
+
+		if (p) {
+			// (53q) A2: the light's lodDimmer smoothed (static lights), its last lit look kept for the frames it reads as faded out.
+			if (!p->classified) {
+				Util::LightCensus::Category category = Util::LightCensus::Category::Unknown;
+				if (Util::LightCensus::ClassifyCached(bsLight, light.radius, censusFrame, presenceBudget, category)) {
+					p->classified = true;
+					p->dynamic = PresenceDynamicCategory(category);
 				}
 			}
+			const RE::NiPoint3 anchor = niLight->parent ? niLight->parent->world.translate : niLight->world.translate;
+			const bool moved = !presenceFresh && !(anchor.GetDistance(p->anchor) <= kPresenceMoveUnits);
+			p->anchor = anchor;
+			const float lod = bsLight->lodDimmer;
+			float target = 0.0f;
+			if (lit(light) && std::isfinite(lod) && lod > 1e-3f) {
+				p->data = light;
+				p->data.fade = light.fade / lod;
+				p->hasData = true;
+				p->pos = niLight->world.translate;
+				p->portalStrict = light.lightFlags.any(LightFlags::PortalStrict);
+				target = lod;
+			} else if (p->hasData) {
+				// Faded out now: the kept look with this frame's rooms, shadow fields, tag and position.
+				LightData kept = p->data;
+				std::copy_n(light.positionWS, 2, kept.positionWS);
+				kept.roomFlags = light.roomFlags;
+				kept.lightFlags = light.lightFlags;
+				kept.shadowMaskIndex = light.shadowMaskIndex;
+				kept.rtShadow = light.rtShadow;
+				light = kept;
+			}
+			const bool pass = presenceSnap || p->dynamic || moved;
+			p->level = pass ? target : p->level + (target - p->level) * presenceAlpha;
+			p->frame = presenceFrame;
+			p->shadowFlag = light.lightFlags.any(LightFlags::Shadow);
+			if (!p->hasData) {
+				censusDrop(bsLight, Util::LightCensus::DropReason::FadedOut);
+				return;
+			}
+			light.fade = p->data.fade * p->level;
+			if (std::abs(p->level - target) > 0.01f * std::max(target, 0.05f))
+				++presenceFading;
+		}
+
+		if (lit(light)) {
+			lightsData.push_back(light);
+			fogIdsData.push_back(rayTracing.FogLightId(bsLight));  // (49b)
+			if (census)
+				censusUsed.push_back(bsLight);
+		} else {
+			censusDrop(bsLight, Util::LightCensus::DropReason::FadedOut);
 		}
 	};
 
@@ -553,6 +714,44 @@ void LightLimitFix::UpdateLights()
 	}
 	for (auto& e : shadowSceneNode->GetRuntimeData().activeShadowLights) {
 		addLight(e);
+	}
+
+	// (53q) A2: copies of static lights that left the engine's lists this frame fade out (their last look, position and rooms; the tag of a
+	// ray-traced source still fading out for them). The light itself may be gone: its address is only a key here.
+	if (presenceOn)
+		Util::LightCensus::TrimClassifierCache(censusFrame, 600);  // (also without Ray Tracing, which trims it too)
+	if (presenceOn) {
+		for (auto it = presence.begin(); it != presence.end();) {
+			auto& p = it->second;
+			if (p.frame == presenceFrame) {
+				++it;
+				continue;
+			}
+			if (presenceSnap || p.frame == 0 || p.dynamic || !p.hasData || p.shadowFlag || p.roomsOverflow) {
+				it = presence.erase(it);
+				continue;
+			}
+			p.level -= p.level * presenceAlpha;
+			if (!(p.level >= kPresenceDrop)) {
+				it = presence.erase(it);
+				continue;
+			}
+			LightData light = p.data;
+			light.fade = p.data.fade * p.level;
+			light.roomFlags = uint32_t(0);
+			if (p.portalStrict)
+				for (std::uint8_t r = 0; r < p.roomCount; ++r)
+					addRoom(p.rooms[r], light);
+			SetLightPosition(light, p.pos);
+			light.rtShadow = rayTracing.PointLightTagGone(it->first);
+			if (lit(light) && lightsData.size() < MAX_LIGHTS) {
+				lightsData.push_back(light);
+				fogIdsData.push_back(0u);
+				++presenceCopies;
+				++presenceFading;
+			}
+			++it;
+		}
 	}
 
 	auto context = globals::d3d::context;

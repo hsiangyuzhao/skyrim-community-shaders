@@ -1453,7 +1453,7 @@ void RayTracing::TransitionFrame()
 	if (ReserveOn())
 		backend.PreallocateAlphaInfoBuffers();
 	// (49b) Hitch fix D: the slot 4 - 5 textures while the picture is dark (not behind the loading screen: no D3D11 work there).
-	if (!loading && (!visible || lastFadeFactor > 0.0f) && ReserveOn() && settings.PointLights && !pointWideDenoiseFailed &&
+	if (!loading && (!visible || lastFadeFactor > 0.0f) && ReserveOn() && PointWideMayBeUsed() && settings.PointLights && !pointWideDenoiseFailed &&
 		pointVis[0].texture && !pointWide[0].texture) {
 		D3D11_TEXTURE2D_DESC d{};
 		pointVis[0].texture->GetDesc(&d);
@@ -2001,6 +2001,12 @@ RayTracing::PointTierParams RayTracing::ResolvePointTier() const
 	return p;
 }
 
+bool RayTracing::PointWideMayBeUsed() const
+{
+	const PointTierParams pt = ResolvePointTier();
+	return settings.PointExtraSlots || pt.k > 4 || (settings.PointLightsInteriors && pt.kInterior > 4);
+}
+
 float RayTracing::NpcFullDistance() const
 {
 	// (47q) The sun's tier decides; with the sun Off the point lights' tier (Low .. Ultra = the sun's Low .. Ultra), then RTAO's. Their
@@ -2268,6 +2274,12 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointWindowFillStrength = std::clamp(read("PointWindowFillStrength", defaults.PointWindowFillStrength), 0.0f, 1.0f);
 		settings.PointShaftSoft = read("PointShaftSoft", defaults.PointShaftSoft);
 		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
+		// (53q)
+		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
+		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
+		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
+		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
+		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
 		settings.ReflectionsMirrorStart = std::clamp(read("ReflectionsMirrorStart", defaults.ReflectionsMirrorStart), 0.0f, 0.6f);
 		settings.ReflectionsMirrorEnd = std::clamp(read("ReflectionsMirrorEnd", defaults.ReflectionsMirrorEnd), 0.02f, 0.8f);
 		settings.ReflectionsMirrorScreenFirst = read("ReflectionsMirrorScreenFirst", defaults.ReflectionsMirrorScreenFirst);
@@ -2510,6 +2522,11 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointWindowFillStrength"] = settings.PointWindowFillStrength;
 	o_json["PointShaftSoft"] = settings.PointShaftSoft;
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
+	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
+	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
+	o_json["PointShadowFade"] = settings.PointShadowFade;
+	o_json["PointNoHardCut"] = settings.PointNoHardCut;
+	o_json["PointMergeFar"] = settings.PointMergeFar;
 	o_json["ReflectionsMirrorStart"] = settings.ReflectionsMirrorStart;
 	o_json["ReflectionsMirrorEnd"] = settings.ReflectionsMirrorEnd;
 	o_json["ReflectionsMirrorScreenFirst"] = settings.ReflectionsMirrorScreenFirst;
@@ -2810,7 +2827,7 @@ void RayTracing::PrecompileShaders()
 		// (48a) The variants the current settings can use (window beams are indoor-only; K > 4 per the tier).
 		const PointTierParams pt = ResolvePointTier();
 		// (49b) Hitch fix D: Extra Lights Where Crowded (always on since 48o, K < 6) can ask for slots 4 - 5 at any tier: their variants too.
-		const bool wideK = pt.k > 4 || (settings.PointLightsInteriors && pt.kInterior > 4) || ReserveOn();
+		const bool wideK = pt.k > 4 || (settings.PointLightsInteriors && pt.kInterior > 4) || (ReserveOn() && settings.PointExtraSlots);  // (53q) Extra off: not for it
 		const bool beam = settings.PointLightsInteriors && settings.PointLightsWindowBeams;  // (48o) Window Beams: Smooth Edges always on
 		if (beam)
 			PointDenoiseShader(false, true);
@@ -6702,6 +6719,14 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (50o) With the remainder ray: the history-free merge within this distance; merged groups cast as an area light (at least the Light Size).
 	config.remainderMergeDistance = settings.PointRemainderMergeDistance;
 	config.emitter = std::max(settings.PointLightsSize, 0.0f);
+	// (53q) Steady Light Shadows (master off = 53p for every part).
+	config.steadyShadows = settings.PointSteadyShadows;
+	config.shadowFade = settings.PointSteadyShadows && settings.PointShadowFade;
+	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
+	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
+	// B3 Merge Far Lights: High traces up to the 64-source limit (Ultra already does; Low / Medium / Custom keep theirs).
+	if (config.mergeFar && settings.PointQuality == 2)
+		config.maxSources = RayTracingPointLights::kMaxSources;
 	double reachPoint[3]{};
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		const auto p = player->GetPosition();
@@ -6748,7 +6773,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (48c) Extra Lights Where Crowded (K < 6): the extra ranks K..3 go to the main slots; ranks 4 - 5 need the slot 4 - 5 textures, kept (made)
 	// while the trace reports pixels whose extra rank 4 - 5 passed its cut (read back a few frames late; counted also while the textures are
 	// missing), freed like 48a after kPointWideIdleFrames point frames without. (48c) After the slot 4 - 5 denoiser failed: 4 slots.
-	const bool extra = K < 6;  // (48c) Extra Lights Where Crowded: always on (48o)
+	const bool extra = settings.PointExtraSlots && K < 6;  // (48c) Extra Lights Where Crowded: (53q) a switch again (default on)
 	// (50f) Held over the read-back's blind window: the want of the trace about to go out is unknown for as many traces as are in flight
 	// (submitted, not read back yet: latency), so slots 4 - 5 stay on until the read-backs show no want for as many traces after the last
 	// one that had it. 48c followed each read-back alone: a want of a few pixels that came and went switched slots 4 - 5 per frame (ranks
@@ -6767,7 +6792,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		pointWideIdleFrames = 0;
 	} else if (backend.PointWideReady() || pointWide[0].texture) {
 		// (49b) Hitch fix D: kept for the session once made (no free / re-create churn: +15.8 MB at most).
-		if (!ReserveOn() && ++pointWideIdleFrames >= kPointWideIdleFrames) {
+		if ((!ReserveOn() || !PointWideMayBeUsed()) && ++pointWideIdleFrames >= kPointWideIdleFrames) {  // (53q) Extra off: not kept for it
 			logger::info("[RayTracing] Lights per pixel above 4: unused for {} frames, slot 4 - 5 textures freed", kPointWideIdleFrames);
 			ReleasePointWide();
 		}
@@ -13167,6 +13192,36 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  shadow on the back hair). Elsewhere they keep the old shadow-map / screen-space path.");
 			ImGui::Text("Off: 53o (accepted within 2 %% + 4 units of the surface behind).");
 		}
+		// (53q) Steady Light Shadows (master off = 53p for every part).
+		ImGui::Checkbox("Steady Light Shadows", &settings.PointSteadyShadows);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Ray-traced point-light shadows no longer pop in and out when you walk or turn:");
+			ImGui::Text("  a static light that just made the list of traced lights keeps its place for 2 s (was 0.5 s), and the three parts below.");
+			ImGui::Text("Off: 53p (every part below off too).");
+		}
+		ImGui::BeginDisabled(!settings.PointSteadyShadows);
+		ImGui::Indent();
+		ImGui::Checkbox("Fade Shadows In and Out", &settings.PointShadowFade);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A light's traced shadow fades in over about half a second when the light starts being traced, and fades out the same");
+			ImGui::Text("  way when it stops (the light is traced a little longer while its shadow fades), instead of appearing or vanishing at once.");
+			ImGui::Text("  Shadows within the screen-space shadows' short reach stay as they were during the fade. Indoors the game's own");
+			ImGui::Text("  shadow-map lights cross-fade between their shadow map and the traced shadow. Off: shadows switch at once.");
+		}
+		ImGui::Checkbox("No Hard Distance Cut", &settings.PointNoHardCut);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Lights near Max Distance fade their traced shadow out over a band (90 %% - 115 %% of Max Distance) instead of losing it");
+			ImGui::Text("  at one exact distance. The game's own shadow-map lights keep the old cut (their shadow map takes over there).");
+			ImGui::Text("Off: the hard cut at Max Distance.");
+		}
+		ImGui::Checkbox("Merge Far Lights", &settings.PointMergeFar);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Far-away static lights close to each other share one traced shadow (within 16 units near you, growing to 256 units at Max");
+			ImGui::Text("  Distance), so crowded halls stay under the light limit and lights stop swapping in and out of it. High traces up to 64");
+			ImGui::Text("  lights (was 48). Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 		if (!pointOffReason.empty()) {
 			RtErrorLine("Point-light shadows were switched off automatically", pointOffReason);
@@ -13204,7 +13259,26 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("  gain most from 4 and up). 5 or 6 trace up to 50 %% more rays than 4 and take extra video memory. 2 or 1 = cheaper.");
 				}
 				ImGui::EndDisabled();
-				// (48c) Extra Lights Where Crowded: (48o) fixed on (no switch).
+				// (48c) Extra Lights Where Crowded: (53q) a switch again (default on).
+				ImGui::Checkbox("Extra Lights Where Crowded", &settings.PointExtraSlots);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("With fewer than 6 lights per pixel: where another light still adds at least 7 %% of a pixel's point light, it is traced");
+					ImGui::Text("  there too (up to 6 in all). Slots 5 - 6 take extra video memory (about 16 bytes per pixel at the render resolution).");
+					ImGui::Text("Off: exactly Lights per Pixel lights per pixel; no extra rays, the slot 5 - 6 memory is freed after a while.");
+				}
+				{
+					const auto& rtStats = backend.GetStats();
+					const bool traced = PointLightsOn() && settings.Enabled && pointThisFrame;
+					const double extraPct = traced && pointExtraThisFrame && rtStats.pointTracedPixelsPerFrame > 0 && rtStats.pointExtraPixelsPerFrame >= 0 ?
+					                            100.0 * static_cast<double>(rtStats.pointExtraPixelsPerFrame) / static_cast<double>(rtStats.pointTracedPixelsPerFrame) :
+					                            -1.0;
+					ImGui::Indent();
+					if (extraPct >= 0.0)
+						ImGui::TextDisabled("Cost now: extra lights traced at %.1f %% of the lit pixels; point-light trace %.2f ms GPU", extraPct, std::max(rtStats.lastPointGpuMs, 0.0f));
+					else
+						ImGui::TextDisabled("Cost now: no extra lights this frame; point-light trace %.2f ms GPU", traced ? std::max(rtStats.lastPointGpuMs, 0.0f) : 0.0f);
+					ImGui::Unindent();
+				}
 				changed |= ImGui::SliderInt("Max Lights", &v.maxSources, 8, static_cast<int>(RayTracingPointLights::kMaxSources));
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text("Shadow-casting lights per frame at most (the ones that matter most on screen). Lights within 64 units count as one"
@@ -14475,6 +14549,19 @@ std::uint32_t RayTracing::PointLightTag(const RE::BSLight* a_light) const
 		}
 		pointCapture.NoteTag(globals::state->frameCount, std::move(e));
 	}
+	return tag;
+}
+
+std::uint32_t RayTracing::PointLightTagGone(const RE::BSLight* a_light) const
+{
+	// (53q) As PointLightTag without anything that reads the light (the capture record): the light may be gone.
+	if (!loaded)
+		return 0;
+	std::uint32_t tag = pointSelector.TagFor(a_light);
+	if (pointWideThisFrame && (tag & (RayTracingPointLights::kTagSourceMask | RayTracingPointLights::kTagMaskSourceMask)))
+		tag |= RayTracingPointLights::kTagWide;
+	if (pointRemThisFrame && (tag & RayTracingPointLights::kTagSourceMask))
+		tag |= RayTracingPointLights::kTagRemainder;
 	return tag;
 }
 
