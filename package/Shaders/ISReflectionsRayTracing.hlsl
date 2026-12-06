@@ -320,14 +320,16 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	float rtOnScreen = 0.0;
 	float rtDistance = -1.0;  // (53h) the ray's answer for the clean march (-1 none, 0 sky, > 0 its hit distance)
 	uint rtStatus = 0u;       // (53j) WaterRT::kStatus* (the readout)
+	float rtRemembered = 0.0;  // (53p) the remembered colour's share (the clean path; the readout)
+	const bool rtClean = rtActive && WaterRT::Clean();  // (53p) "Water: One Clean Path": no screen tracer, no march
 	[branch] if (rtActive)
 	{
 		float4 rtWS = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0));
 		const bool rtFog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
-		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen, rtDistance, rtStatus);
+		rt = WaterRT::Fetch(uv, rtWS.xyz / rtWS.w, directionWS, eyeIndex, flags, rtFog, debugView, rtOnScreen, rtDistance, rtStatus, rtRemembered);
 	}
 	// RT first and fully sure: nothing below can show, skip it.
-	const bool rtOwns = rtActive && !screenFirst && rt.conf >= 0.999;
+	const bool rtOwns = rtClean || (rtActive && !screenFirst && rt.conf >= 0.999);  // (53p) clean: RT alone
 
 	// ---- layer (2): the screen tracer (the 53d tracers, unchanged) -------------------------------------------------------------------
 	WaterReflectionChain::Layer screen;
@@ -363,7 +365,7 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 	WaterReflectionChain::Layer march;
 	march.color = 0.0;
 	march.conf = 0.0;
-	[branch] if ((chainFlags & WaterCapture::kFlagMarch) && saturate(screen.conf) < 0.999 && !(rtActive && saturate(rt.conf) + saturate(screen.conf) * (1.0 - saturate(rt.conf)) >= 0.999))
+	[branch] if ((chainFlags & WaterCapture::kFlagMarch) && !rtClean && saturate(screen.conf) < 0.999 && !(rtActive && saturate(rt.conf) + saturate(screen.conf) * (1.0 - saturate(rt.conf)) >= 0.999))
 	{
 		const bool fog = (flags & kWaterReflFogFlag) && SharedData::exponentialHeightFogSettings.enabled && !SharedData::InInterior;
 		// (53h) "Cubemap March: Clean Edges": smooth confidence, silhouette / mixed-depth rejection, filtered colour, RT answers first.
@@ -407,7 +409,7 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 		[branch] if (chainFlags & WaterCapture::kFlagDynamicCubemaps)
 		{
 			if (SharedData::HideSky || (SharedData::Batch39Flags & SharedData::Batch39Flag::WaterDynamicCubemapOnly) ||
-				((chainFlags & WaterCapture::kFlagParallax) && SharedData::InInterior))
+				((chainFlags & (WaterCapture::kFlagParallax | WaterCapture::kFlagRTClean)) && SharedData::InInterior))
 				engineWeight = 0.0;
 			else
 				engineWeight = WaterCapture::EngineWeight(waterWS, directionWS, chainFlags);
@@ -415,7 +417,7 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 		[branch] if (rtActive)
 		{
 			WaterReflectionChain::CountRT(pixel, w1, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);
-			WaterReflectionChain::CountRTAnswer(pixel, rt.conf, rtOnScreen, rtStatus);  // (53j) the "RT water" readout line
+			WaterReflectionChain::CountRTAnswer(pixel, rt.conf, rtOnScreen, rtStatus, rtRemembered);  // (53j) the "RT water" readout line
 		}
 		else
 			WaterReflectionChain::Count(pixel, skyHit ? 0.0 : w2, skyHit ? w2 : 0.0, w3, fade, engineWeight);

@@ -40,6 +40,8 @@ cbuffer AONormalCB : register(b0)
 	uint4 ReflectFlags;                  // (48d) x frame (the rolling noise), y bit 0: material from the more confident candidate
 	                                     // (53f) z bit 0: land pixels trace at all (the Gap Fill consumer runs), bit 1: Band Resolve (reduced
 	                                     // density in the band; off = every selected pixel traces)
+	                                     // (53p) z bit 2: Mirrors -- x / y are the mirror ramp (RT Mirror Start / End); every pixel below the end with
+	                                     // some reflectance traces (class 1, one deterministic mirror ray: roughness sent as 0), none above it
 #endif
 };
 
@@ -372,7 +374,14 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 			const uint frame = ReflectFlags.x;
 			const bool resolve = (ReflectFlags.z & 2u) != 0u;
 			uint densityClass = 0u;
-			if ((ReflectFlags.z & 1u) && importance >= 1.0 / 32.0 && inRange)
+			const bool mirrors = (ReflectFlags.z & 4u) != 0u;  // (53p)
+			[flatten] if (mirrors)
+			{
+				// (53p) Mirrors: below the ramp's end, reflectance as the importance's own gate; no density classes (the consumer's weight ramp fades it).
+				if ((ReflectFlags.z & 1u) && roughness < ReflectSelect.y && saturate(dot(reflectance, float3(0.2126, 0.7152, 0.0722)) / 0.04) >= 1.0 / 32.0 && inRange)
+					densityClass = 1u;
+			}
+			else if ((ReflectFlags.z & 1u) && importance >= 1.0 / 32.0 && inRange)
 				densityClass = (!resolve || importance >= 0.6) ? 1u : (importance >= 0.25 ? 2u : 3u);
 			bool traces = densityClass == 1u;
 			// (53k) Spread Phases: the corner order runs over 8 frames, low-discrepancy (0 3 1 2 3 0 2 1: diagonal corners follow each
@@ -393,7 +402,7 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 				traces = ScreenMissedNear(reflectQ);
 			if (traces) {
 				const uint2 o = uint2(round(saturate(OctEncode(n) * 0.5 + 0.5) * 2047.0));
-				reflectPacked = o.x | (o.y << 11) | (uint(round(roughness * 63.0)) << 22) | (uint(round(saturate(c) * 3.0)) << 28) | (densityClass << 30);
+				reflectPacked = o.x | (o.y << 11) | (uint(round((mirrors ? 0.0 : roughness) * 63.0)) << 22) | (uint(round(saturate(c) * 3.0)) << 28) | (densityClass << 30);
 			}
 		}
 #endif

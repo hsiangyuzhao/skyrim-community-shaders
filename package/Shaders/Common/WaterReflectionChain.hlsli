@@ -27,7 +27,7 @@ namespace WaterReflectionChain
 	// Pixel-share readout (Diagnostics; bound only while the debug view and the chain are on): kLayers x kBuckets uints, fixed point
 	// weight x kCounterScale, spread over buckets by the pixel's position in a 8 x 4 tile (no single hot address).
 	RWByteAddressBuffer Counter : register(u1);
-	static const uint kLayers = 13u;  // (53j) 8 -> 13: the ray-traced layer's own answer (kLayerRTScreen .. kLayerRTNoColour)
+	static const uint kLayers = 14u;  // (53j) 8 -> 13: the ray-traced layer's own answer (kLayerRTScreen .. kLayerRTNoColour); (53p) 14: + remembered
 	static const uint kBuckets = 32u;
 	static const float kCounterScale = 1024.0;
 	static const uint kLayerScreen = 0u;     // green: screen hit
@@ -44,6 +44,7 @@ namespace WaterReflectionChain
 	static const uint kLayerRTNoRay = 10u;    // no water ray near this pixel
 	static const uint kLayerRTMiss = 11u;     // the ray found nothing (sky, or past its range)
 	static const uint kLayerRTNoColour = 12u; // a hit without a usable colour (hidden on screen and no material colour)
+	static const uint kLayerRTRemembered = 13u; // (53p) a hit with the remembered screen colour (pink; the clean path)
 
 	struct Layer
 	{
@@ -426,12 +427,13 @@ namespace WaterReflectionChain
 
 	/// (53j) The ray-traced layer's own answer at this pixel (before the chain's blending): a_conf its confidence, a_onScreen the screen
 	/// share of it, a_status WaterRT::kStatus* (0 no water ray, 1 a miss, 2 a hit).
-	void CountRTAnswer(uint2 a_pixel, float a_conf, float a_onScreen, uint a_status)
+	void CountRTAnswer(uint2 a_pixel, float a_conf, float a_onScreen, uint a_status, float a_remembered)
 	{
 		const uint bucket = (a_pixel.x & 7u) | ((a_pixel.y & 3u) << 3);
 		const float c = saturate(a_conf);
 		CountLayer(kLayerRTScreen, bucket, c * a_onScreen);
-		CountLayer(kLayerRTMaterial, bucket, c * (1.0 - a_onScreen));
+		CountLayer(kLayerRTRemembered, bucket, c * a_remembered);  // (53p)
+		CountLayer(kLayerRTMaterial, bucket, c * saturate(1.0 - a_onScreen - a_remembered));
 		CountLayer(kLayerRTNoRay, bucket, a_status == 0u ? 1.0 : 0.0);
 		CountLayer(kLayerRTMiss, bucket, a_status == 1u ? 1.0 : 0.0);
 		CountLayer(kLayerRTNoColour, bucket, a_status == 2u ? 1.0 - c : 0.0);

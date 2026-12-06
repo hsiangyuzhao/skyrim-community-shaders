@@ -27,6 +27,15 @@ namespace WaterRT
 	static const uint kRTFirefly = 4u;      // (53h) "Firefly Clamp": an off-screen material colour at most 4x the cubemap capture's luminance at R
 	static const uint kRTFill = 8u;         // (53j) "Water: Fill Newly Uncovered Water": RecordPixel also searches +-4 / 8 / 16 / 32 px
 	static const uint kRTStrict = 16u;      // (53j) "Water: Strict On-screen Test": the trace's own direction + one-sided occlusion test
+	// (53p) "Water: One Clean Path" (RT water on): the mirror ray decides the geometry; a hit takes the screen colour (strict one-sided test),
+	// else the colour the capture remembered at that very point (Dynamic Cubemaps' position match + 53h Clean Edges' trust), else its material
+	// colour, else the capture's colour in that direction; a miss / no ray answers nothing (Water.hlsl: the engine cube, kFlagRTClean). The
+	// screen tracer and the cubemap march do not run (ISReflectionsRayTracing). Debug sub-view (bits 12-13, Water Reflection Source on):
+	// 0 the source colours, 1 the hit type, 2 the hit distance.
+	static const uint kRTClean = 32u;
+	static const uint kDebugShift = 12u;
+	static const float3 kDebugRemembered = float3(1.0, 0.55, 0.8);  // pink: RT hit, the remembered screen colour (capture match)
+	static const float3 kDebugCaptureDir = float3(0.0, 0.0, 0.8);   // blue: RT hit, only the capture's colour in its direction
 	static const uint kStatusNoRay = 0u, kStatusMiss = 1u, kStatusHit = 2u;  // (53j) Fetch's o_status (the readout)
 	static const uint kRecordTraced = 0x80u;
 	static const uint kRecordWater = 0x400u;
@@ -42,6 +51,18 @@ namespace WaterRT
 	bool ScreenFirst()
 	{
 		return (WaterCapture::Params[0].Reserved.y & kRTScreenFirst) != 0u;
+	}
+
+	/// (53p) The clean path (layer (1) active and "Water: One Clean Path").
+	bool Clean()
+	{
+		return Active() && (WaterCapture::Params[0].Reserved.y & kRTClean) != 0u;
+	}
+
+	/// (53p) The debug sub-view: 0 source colours, 1 hit type, 2 hit distance.
+	uint DebugMode()
+	{
+		return (WaterCapture::Params[0].Reserved.y >> kDebugShift) & 3u;
 	}
 
 	/// 52g's fog of an object at a_hitWS (camera-relative) as it looks on screen: GeometryQuery along its direction at its distance.
@@ -96,15 +117,18 @@ namespace WaterRT
 	/// o_onScreen = the share of the result that came from the screen (debug colour, readout). (53h) o_rtDistance = what the ray answered
 	/// for the cubemap march (-1 no water ray / range end, 0 a miss = sky, > 0 the hit distance).
 	WaterReflectionChain::Layer Fetch(float2 a_uv, float3 a_waterWS, float3 a_R, uint eyeIndex, uint flags, bool a_fog, bool a_debug, out float o_onScreen,
-		out float o_rtDistance, out uint o_status)
+		out float o_rtDistance, out uint o_status, out float o_remembered)
 	{
 		WaterReflectionChain::Layer result;
 		result.color = 0.0;
 		result.conf = 0.0;
 		o_onScreen = 0.0;
+		o_remembered = 0.0;
+		// (53p) The clean path: always the strict test below; the remembered colour and the capture's direction colour after the screen.
+		const bool clean = (WaterCapture::Params[0].Reserved.y & kRTClean) != 0u;
 		// (53j) "Water: Strict On-screen Test": the trace's own direction rule (TraceReflectCS: reflect(camera-to-water, world up)) instead of the
 		// engine's DefaultNormal in view space, and a one-sided occlusion test below.
-		const bool strict = (WaterCapture::Params[0].Reserved.y & kRTStrict) != 0u;
+		const bool strict = clean || (WaterCapture::Params[0].Reserved.y & kRTStrict) != 0u;
 		const float3 R = strict ? reflect(normalize(a_waterWS), float3(0.0, 0.0, 1.0)) : a_R;
 		const int2 q = RecordPixel(a_uv);
 		const uint w0 = Record[q];
@@ -114,6 +138,21 @@ namespace WaterRT
 		o_rtDistance = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) || (w0 & 7u) == 6u ? -1.0 : (valid ? max(distance, 1.0) : 0.0);
 		o_status = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) ? kStatusNoRay : (valid ? kStatusHit : kStatusMiss);
 		const float3 hitWS = a_waterWS + R * distance;
+		// (53p) Debug sub-views (Water Reflection Source on): the hit type / distance as the water's colour (drawn by the water pass itself).
+		[branch] if (a_debug && clean && DebugMode() != 0u)
+		{
+			const uint type = w0 & 7u;
+			float3 c = float3(0.35, 0.35, 0.35);  // grey: no water ray near this pixel
+			[branch] if (o_status == kStatusMiss)
+				c = float3(0.1, 0.3, 1.0);  // blue: the ray found nothing (sky / range end)
+			else if (o_status == kStatusHit && DebugMode() == 1u)
+				c = type == 1u ? float3(0.9, 0.9, 0.9) : (type == 2u ? float3(0.2, 0.9, 0.2) : (type == 3u ? float3(0.1, 0.8, 0.8) : (type == 4u ? float3(0.8, 0.2, 0.9) : float3(0.7, 0.45, 0.2))));
+			else if (o_status == kStatusHit)
+				c = lerp(float3(0.1, 1.0, 0.1), float3(1.0, 0.1, 0.05), saturate(log2(max(distance, 64.0) / 64.0) / 8.0));  // green 64 u .. red 16384 u
+			result.color = c;
+			result.conf = 1.0;
+			return result;
+		}
 		// On screen: the projected hit, where the scene depth there is the hit's.
 		float screenWeight = 0.0;
 		float3 screenColor = 0.0;
@@ -143,6 +182,30 @@ namespace WaterRT
 					screenColor = a_debug ? kDebugOnScreen : WaterSSRTScreenColor(float3(uvHit, sceneDepth), eyeIndex, flags);
 			}
 		}
+		// (53p) The clean path's second stage: the colour the capture remembered at this very point (its stored position matches the hit within
+		// 64 u + 5 %, smooth to 2x; the texel trusted as the clean march trusts it), fogged at the hit as the material colour below.
+		float rememberW = 0.0;
+		float3 rememberColor = 0.0;
+		float3 captureDirColor = 0.0;
+		bool captureDir = false;
+		[branch] if (clean && valid && screenWeight < 1.0 && (WaterCapture::Flags() & WaterCapture::kFlagCaptureValid))
+		{
+			const float3 captureOffset = WaterCapture::Params[0].CaptureOffset.xyz;
+			const float far = 0.5 * WaterCapture::FarDistance();
+			const int4 c = WaterCapture::TexelOf(hitWS + captureOffset, WaterCapture::Params[0].CubeSize);
+			const WaterReflectionChain::CleanTexel t = WaterReflectionChain::LoadClean(c, far);
+			[branch] if (t.info)
+			{
+				const float hitDistance = length(hitWS);
+				const float tol = 64.0 + 0.05 * hitDistance;
+				const float match = 1.0 - smoothstep(tol, 2.0 * tol, length(t.P - captureOffset - hitWS));
+				rememberW = smoothstep(0.4, 0.6, match) * WaterReflectionChain::CleanTrust(c, t, far);
+				const float3 captured = HitQuery(Color::IrradianceToGamma(max(t.color, 0.0)), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
+				rememberColor = a_debug ? kDebugRemembered : captured;
+				captureDirColor = a_debug ? kDebugCaptureDir : captured;
+				captureDir = true;
+			}
+		}
 		// Off screen (or hidden on screen): the hit's own material colour, fogged at the hit.
 		float offConf = 0.0;
 		float3 offColor = 0.0;
@@ -166,6 +229,23 @@ namespace WaterRT
 				}
 				offColor = a_debug ? kDebugOffScreen : HitQuery(Color::IrradianceToGamma(offLinear), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
 			}
+		}
+		[branch] if (clean)
+		{
+			// (53p) screen -> remembered -> material -> the capture's colour in the hit's direction (a hit always answers when the capture saw it).
+			const float wRemember = (1.0 - screenWeight) * rememberW;
+			const float wMat = (1.0 - screenWeight) * (1.0 - rememberW) * offConf;
+			const float wDir = valid && captureDir ? (1.0 - screenWeight) * (1.0 - rememberW) * (1.0 - offConf) : 0.0;
+			result.conf = screenWeight + wRemember + wMat + wDir;
+			[branch] if (result.conf > 0.0)
+			{
+				result.color = Color::IrradianceToGamma((Color::IrradianceToLinear(max(screenColor, 0.0)) * screenWeight + Color::IrradianceToLinear(max(rememberColor, 0.0)) * wRemember +
+															Color::IrradianceToLinear(max(offColor, 0.0)) * wMat + Color::IrradianceToLinear(max(captureDirColor, 0.0)) * wDir) /
+														result.conf);
+				o_onScreen = screenWeight / result.conf;
+				o_remembered = wRemember / result.conf;
+			}
+			return result;
 		}
 		const float wOff = (1.0 - screenWeight) * offConf;
 		result.conf = screenWeight + wOff;

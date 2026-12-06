@@ -796,7 +796,7 @@ void WaterChainDebugCube(float a_engineWeight)
 /// cubemap there, the VR branch already left it out). False while the switch / the chain is off (53d).
 bool WaterChainSkipsEngineCube()
 {
-	return (WaterCapture::Flags() & WaterCapture::kFlagParallax) && (SharedData::InInterior || (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior));
+	return (WaterCapture::Flags() & (WaterCapture::kFlagParallax | WaterCapture::kFlagRTClean)) && (SharedData::InInterior || (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior));  // (53p) + the clean path
 }
 
 /// (53e) The engine cubemap's share of the cubemap fallback (non-VR, outdoors): by parallax with "Choose Cubemap by Parallax"

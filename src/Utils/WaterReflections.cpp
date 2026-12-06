@@ -67,7 +67,7 @@ namespace WaterReflections
 		constexpr uint32_t kChainInputCount = 3;
 		constexpr uint32_t kCounterUAVSlot = 1;
 		constexpr float kParallaxRatio = 10.0f;  // the DC texel is used when its content is >= 10 x the water distance away (< ~6 deg error)
-		constexpr uint32_t kCounterLayers = 13;  // (53j) 8 -> 13: + the ray-traced layer's own answer (WaterReflectionChain::kLayerRT*)
+		constexpr uint32_t kCounterLayers = 14;  // (53j) 8 -> 13: + the ray-traced layer's own answer (WaterReflectionChain::kLayerRT*); (53p) + remembered
 		constexpr uint32_t kCounterBuckets = 32;
 		constexpr uint32_t kCounterBytes = kCounterLayers * kCounterBuckets * 4;
 		constexpr uint32_t kCounterRing = 3;
@@ -83,6 +83,7 @@ namespace WaterReflections
 			constexpr uint32_t RT = 64u;  // (53f) layer (1): t118 / t119 bound for the water SSR draw
 			constexpr uint32_t MarchClean = 128u;  // (53h) WaterReflectionChain::kFlagMarchClean: "Cubemap March: Clean Edges"
 			constexpr uint32_t DistantCapture = 256u;  // (53j) WaterCapture::kFlagDistantCapture: "Off-screen Distant Reflections: Use Capture"
+			constexpr uint32_t RTClean = 512u;  // (53p) WaterCapture::kFlagRTClean: layer (1) runs the clean path (WaterRT::kRTClean) this frame
 		}
 		// (53f) Layer (1), the ray-traced hit (Common/WaterReflectionRT.hlsli): t118 the hit record, t119 the material colours; water SSR draw
 		// only, this frame's (RayTracing::AcquireWaterReflections), released on the next draw.
@@ -126,6 +127,10 @@ namespace WaterReflections
 		uint32_t g_counterNext = 0;
 		bool g_counterBound = false;
 		bool g_counterFailed = false;
+		uint32_t g_counterBoundFrame = UINT32_MAX;     // (53p) the last frame the counter was bound for the water SSR draw
+		uint32_t g_counterDisplacedFrame = UINT32_MAX; // (53p) ... and found displaced from u1 after it (its copy skipped)
+		bool g_counterDisplacedLogged = false;
+		uint32_t g_rtDebugMode = 0;  // (53p) Water Reflection Source sub-view: 0 source, 1 RT hit type, 2 RT hit distance (not saved)
 		std::array<double, kCounterLayers> g_counterTotals{};
 		uint32_t g_counterResultFrame = UINT32_MAX;
 
@@ -576,13 +581,25 @@ namespace WaterReflections
 			g_counterBound = false;
 			ID3D11UnorderedAccessView* current = nullptr;
 			a_context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, kCounterUAVSlot, 1, &current);
+			const bool stillBound = current == g_counterUAV.get();
 			if (current) {
 				// Still at u1 (an engine render target at slot 1 would have displaced it): unbind it, the render targets stay.
-				if (current == g_counterUAV.get()) {
+				if (stillBound) {
 					ID3D11UnorderedAccessView* nullUav = nullptr;
 					a_context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kCounterUAVSlot, 1, &nullUav, nullptr);
 				}
 				current->Release();
+			}
+			// (53p) Displaced before the draw ended (the engine set its render targets after the bind, or another view took u1): what the counter
+			// holds is not this draw's count (zeros). Logged once; no copy (the readout says so instead of "no water SSR pass seen").
+			if (!stillBound) {
+				g_counterDisplacedFrame = globals::state->frameCount;
+				if (!g_counterDisplacedLogged) {
+					g_counterDisplacedLogged = true;
+					logger::warn("[53p water chain] the pixel-share counter was no longer bound at u{} after the water SSR draw ({}); the readout cannot count",
+						kCounterUAVSlot, current ? "another view took the slot" : "the slot was cleared, e.g. by the engine setting its render targets");
+				}
+				return;
 			}
 			const uint32_t slot = g_counterNext;
 			g_counterNext = (g_counterNext + 1) % kCounterRing;
@@ -622,6 +639,7 @@ namespace WaterReflections
 			ID3D11UnorderedAccessView* uav = g_counterUAV.get();
 			a_context->OMSetRenderTargetsAndUnorderedAccessViews(D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL, nullptr, nullptr, kCounterUAVSlot, 1, &uav, nullptr);
 			g_counterBound = true;
+			g_counterBoundFrame = globals::state->frameCount;  // (53p)
 		}
 
 		void ReleaseRTInputs(ID3D11DeviceContext* a_context)
@@ -707,7 +725,10 @@ namespace WaterReflections
 			if (rt) {
 				params.Flags |= ChainFlag::RT;
 				params.Reserved[0] = g_rt.packedSize;
-				params.Reserved[1] = g_rt.flags;
+				// (53p) + the debug sub-view (WaterRT::kDebugShift: hit type / distance, only with the source view on and the clean path)
+				params.Reserved[1] = g_rt.flags | (s.WaterReflDebug ? (std::min(g_rtDebugMode, 2u) << 12) : 0u);
+				if (g_rt.flags & 32u)
+					params.Flags |= ChainFlag::RTClean;
 				std::memcpy(&params.Reserved[2], &g_rt.brightness, sizeof(float));
 			}
 			if (!g_chainParamsValid || !(params == g_chainParamsUploaded)) {
@@ -1137,6 +1158,7 @@ namespace WaterReflections
 			if (s.WaterReflDebug) {
 				if (ChainActive()) {
 					ImGui::TextDisabled("yellow = ray-traced hit seen on screen, orange = ray-traced hit (its own material colour), green = screen hit, cyan = sky hit,");
+					ImGui::TextDisabled("(53p) clean path: pink = remembered screen colour, blue = only the capture's colour, purple = nothing hit (game cube)");
 					ImGui::TextDisabled("magenta = cubemap march, blue = Dynamic Cubemaps, purple = game cubemap, grey = angle fade 0");
 					// (53e) Pixel-share readout: the water pixels of the SSR image (half resolution with iReflectionResolutionDivider=2),
 					// weighted as the water will blend them (the Angle Fade on flat water; the water's own distance fade not included).
@@ -1148,8 +1170,9 @@ namespace WaterReflections
 						ImGui::Text("Share of the water (%.0f px): ray-traced %.0f%%, screen hit %.0f%%, sky hit %.0f%%, cubemap march %.0f%%", total, pct(6), pct(0), pct(1), pct(2));
 						ImGui::Text("  rest from the cubemap: Dynamic Cubemaps %.0f%%, game cubemap %.0f%%; no weight %.0f%%", pct(3), pct(4), pct(5));
 						// (53j) What the ray-traced layer itself answered (before the chain's blending; zero while RT water is off).
-						if (t[8] + t[9] + t[10] + t[11] + t[12] > 0.0) {
-							ImGui::Text("  RT water rays: coloured from the screen %.0f%%, material colour %.0f%%, no colour %.0f%% (hit, hidden, no material),", pct(8), pct(9), pct(12));
+						if (t[8] + t[9] + t[10] + t[11] + t[12] + t[13] > 0.0) {
+							ImGui::Text("  RT water rays: coloured from the screen %.0f%%, remembered colour %.0f%%, material colour %.0f%%, no colour %.0f%% (hit, hidden, no material),",
+								pct(8), pct(13), pct(9), pct(12));
 							ImGui::Text("                 found nothing (sky / range end) %.0f%%, no ray near the pixel %.0f%%", pct(11), pct(10));
 							if (auto _tt = Util::HoverTooltipWrapper())
 								ImGui::TextUnformatted(
@@ -1159,7 +1182,39 @@ namespace WaterReflections
 									"Uncovered Water fixes.");
 						}
 					} else {
-						ImGui::TextDisabled("Share of the water: no water SSR pass seen (no reflecting water in view)");
+						// (53p) Why there is no number: separate states instead of one message for all of them.
+						const bool ssrRecent = g_ssrFrame != UINT32_MAX && frame - g_ssrFrame < 60u;
+						const bool boundRecent = g_counterBoundFrame != UINT32_MAX && frame - g_counterBoundFrame < 60u;
+						const bool resultRecent = g_counterResultFrame != UINT32_MAX && frame - g_counterResultFrame < 30u;
+						if (g_counterFailed)
+							ImGui::TextDisabled("Share of the water: - (the counter could not be created; see CommunityShaders.log)");
+						else if (!ssrRecent)
+							ImGui::TextDisabled("Share of the water: - (no water SSR pass in the last second: no reflecting water in view, or a loading screen)");
+						else if (!boundRecent)
+							ImGui::TextDisabled("Share of the water: - (the water SSR pass ran but the counter was not bound for it)");
+						else if (g_counterDisplacedFrame != UINT32_MAX && frame - g_counterDisplacedFrame < 60u)
+							ImGui::TextDisabled("Share of the water: - (the counter was bound but taken off its slot before the draw ended: it cannot count here; logged once)");
+						else if (!resultRecent)
+							ImGui::TextDisabled("Share of the water: - (counting; no GPU readback yet)");
+						else
+							ImGui::TextDisabled("Share of the water: - (the counter was bound and read back, but counted 0 water pixels)");
+					}
+					// (53p) The sub-views of the clean path (RT water on with Water: One Clean Path).
+					{
+						const char* kModes[3] = { "Source", "RT Hit Type", "RT Hit Distance" };
+						int mode = static_cast<int>(std::min(g_rtDebugMode, 2u));
+						if (ImGui::Combo("Water Debug Sub-view", &mode, kModes, 3))
+							g_rtDebugMode = static_cast<uint32_t>(std::clamp(mode, 0, 2));
+						if (auto _tt = Util::HoverTooltipWrapper())
+							ImGui::TextUnformatted(
+								"Not saved. Only with ray-traced water reflections and F11 > Ray Tracing > Reflections > Water: One Clean Path on; drawn by the\n"
+								"water itself (after the water pass, nothing covers it).\n"
+								"Source: yellow = the reflected point is visible on screen (screen colour), pink = the colour remembered from the screen\n"
+								"(Dynamic Cubemaps' capture at that very point), orange = its own shading, blue = only the capture's colour in that direction,\n"
+								"purple = the ray found nothing: the game's own cube (far LOD and sky).\n"
+								"RT Hit Type: white = static, green = object, cyan = cut-out (leaves), violet = character, brown = terrain, blue = nothing hit,\n"
+								"grey = no water ray near the pixel.\n"
+								"RT Hit Distance: green (64 units) to red (16384 units and more), blue = nothing hit, grey = no water ray.");
 					}
 				} else {
 					ImGui::TextDisabled("green = screen hit, cyan = sky hit, blue = cubemap, grey = angle fade 0");

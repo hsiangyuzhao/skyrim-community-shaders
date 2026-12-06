@@ -1900,7 +1900,7 @@ bool ScreenSpaceRayTracing::PollRTGapFillShader()
 void ScreenSpaceRayTracing::PrewarmRTGapFill()
 {
     const auto& rayTracing = globals::features::rayTracing;
-    if (!loaded || rtGapFillFailed || !rayTracing.loaded || rayTracing.settings.ReflectionsMode != 2)
+    if (!loaded || rtGapFillFailed || !rayTracing.loaded || !rayTracing.LandFillMode())  // (53p) + Mirrors
         return;
     if (!settings.EnableSpecular || !settings.UseDynamicCubemapsAsFallbackSpecular || !globals::features::dynamicCubemaps.loaded)
         return;
@@ -2718,7 +2718,7 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         auto& rayTracing = globals::features::rayTracing;
         const bool cubemapsReady = dynamicCubemaps.loaded && dynamicCubemaps.envCapturePositionTexture && dynamicCubemaps.envCaptureRawTexture &&
                                    dynamicCubemaps.envCapturePositionTexture->srv && dynamicCubemaps.envCaptureRawTexture->srv;
-        if (rayTracing.loaded && cubemapsReady && ssrCBData.UseDynamicCubemapsAsFallback != 0 && !rtGapFillFailed && rayTracing.settings.ReflectionsMode == 2) {
+        if (rayTracing.loaded && cubemapsReady && ssrCBData.UseDynamicCubemapsAsFallback != 0 && !rtGapFillFailed && rayTracing.LandFillMode()) {  // (53p) + Mirrors
             // (48e) Compiled in the background (started at the main menu / loading screen when Gap Fill is selected); until it is ready the
             // plain permutation runs and the record is simply not used (as 48d without a record).
             const bool shaderReady = PollRTGapFillShader();

@@ -247,6 +247,11 @@ RWTexture2D<uint> RTMissMask : register(u7);
 // stored texel can be trusted (53h Clean Edges' rules: geometry share, convergence, no silhouette next to sky, not isolated), the colour
 // the screen showed there when it was captured wins over the shaded material colour (RTShade). Off: 53n.
 static const uint kRTFillRemember = 512u;
+// (53p) Mirrors (RT Reflections mode Mirrors): kRTFillMirrorOwn -- below RTRoughStart the RT colour owns the pixel (it replaces SSR's hit too, by the
+// ray's weight; the ramp to RTRoughEnd fades it out), and a fully owned pixel whose own mirror ray traced skips the screen march. kRTFillStrict --
+// the on-screen colour test is one-sided (hidden when the scene is in front of the hit by 4 u + 0.5 %, smooth to 2x; behind it the 16 u + 3 %
+// window) and the screen border band is 5 %. "Smooth Surfaces: Screen First (old)" sends neither: the 53o gap fill with the mirror ramp.
+static const uint kRTFillMirrorOwn = 1024u, kRTFillStrict = 2048u;
 Texture2D<float4> RTShade : register(t18);  // (48g) ReflectShadeCS: rgb linear colour, a = how much of it to use (0 = no material data)
 static const uint kRTResolveOn = 1u;        // (53f) "Band Resolve": the band's pixels from this frame's traced neighbours (ray reuse)
 static const uint kRTRecordWater = 0x400u;  // (53f) a water mirror ray (the water SSR pass reads it, never the land)
@@ -751,6 +756,14 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
             const float tolerance = 16.0 + 0.03 * hitZ;
             const float2 border = smoothstep(0.0, 0.02, uvHit) * smoothstep(0.0, 0.02, 1.0 - uvHit);
             screenWeight = (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(SSRT_NRDViewZ(DepthTexture[q]) - hitZ))) * border.x * border.y;
+            [branch] if (RTFlags & kRTFillStrict)
+            {
+                // (53p) One-sided: the scene in front of the hit hides it (4 u + 0.5 %, smooth to 2x); behind it the window above.
+                const float d = SSRT_NRDViewZ(DepthTexture[q]) - hitZ;
+                const float front = 4.0 + 0.005 * hitZ;
+                const float2 border5 = smoothstep(0.0, 0.05, uvHit) * smoothstep(0.0, 0.05, 1.0 - uvHit);
+                screenWeight = (1.0 - smoothstep(front, 2.0 * front, -d)) * (1.0 - smoothstep(tolerance, 2.0 * tolerance, d)) * border5.x * border5.y;
+            }
             [branch] if (screenWeight > 0.0)
             {
                 // As an SSR hit (the colour source may be render-sized: see the SSR read below).
@@ -1342,6 +1355,15 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
     // (48d) "Also Beyond SSR Distance": past the limit the march is skipped but the pixel still takes the fallback (+ gap fill).
     bool rtBeyond = false;
     float4 rtDebug = 0.0;
+    // (53p) Mirrors: the RT colour owns this pixel (below the ramp's end); a fully owned pixel whose own mirror ray traced (confidence 7, a real hit
+    // or miss) skips the screen march: its colour comes from that ray alone (the screen colour still wins where the hit is visible: SSRT_RTFill).
+    const bool rtOwn = (RTFlags & kRTFillMirrorOwn) && roughness < RTRoughEnd;
+    bool rtOwnSkip = false;
+    [branch] if (rtOwn && roughness < RTRoughStart)
+    {
+        const uint ownHit = RTReflectHit[coords.xy];
+        rtOwnSkip = (ownHit & (0x80u | kRTRecordWater)) == 0x80u && (ownHit & 7u) != 6u && ((ownHit >> 3) & 7u) == 7u;
+    }
     [branch] if (DistanceCapEnd > 0.0f)
     {
         const bool beyondCap = SSRT_NRDViewZ(depth) >= DistanceCapEnd;
@@ -1409,7 +1431,7 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
         valid_hit = false;
         numIterations = 0;
         hit = screen_uv_space_ray_origin;
-        [branch] if (!rtBeyond)
+        [branch] if (!rtBeyond && !rtOwnSkip)  // (53p) Mirrors: an owned pixel with its own ray skips the march
 #endif
         hit = SSRT_HierarchicalRaymarch(screen_uv_space_ray_origin,
                                             screen_space_ray_direction,
@@ -1526,7 +1548,11 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
         float ambientFillBlend = 0.0;
 #endif
 #if defined(DYNAMIC_CUBEMAPS)
+#   if SSRT_RT_FILL
+        if (UseDynamicCubemapsAsFallback != 0 && (confidence < 0.999f || rtOwn))  // (53p) Mirrors: RT owns it whatever SSR found
+#   else
         if (UseDynamicCubemapsAsFallback != 0 && (confidence < 0.999f))
+#   endif
         {
 #   if defined(SSRT_SPECULAR)            
             const uint sampleMip = 0;
@@ -1677,6 +1703,8 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
             ao = GetSpecularOcclusionFromAmbientOcclusion(NdotV, ao, roughness);
             envColor *= ao;
 #       if SSRT_RT_FILL
+            float3 rtOwnColor = 0.0;  // (53p) Mirrors: applied over SSR's result below
+            float rtOwnWeight = 0.0;
             {
                 // (48d) The gap fill: the ray's colour replaces the cubemap guess by its weight (SSR's own hits keep their confidence on top).
                 float3 rtColor;
@@ -1708,25 +1736,34 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
                 }
                 [branch] if (rtWeight > 0.0)
                 {
-                    envColor = lerp(envColor, rtColor, rtWeight);
+                    [flatten] if (rtOwn)
+                    {
+                        rtOwnColor = rtColor;  // (53p) Mirrors: over SSR's hit too (below), not only over the cubemap guess
+                        rtOwnWeight = rtWeight;
+                    }
+                    else
+                        envColor = lerp(envColor, rtColor, rtWeight);
                     // REBLUR's hit distance: the ray's real one where it carries the pixel (SSR found nothing, the ray hit something).
                     // (53h) Stable Hit Distance for NRD: REBLUR gets lerp(SSR's, the stable normalised distance, rtWeight) (below); the R32 guide
                     // (DLSS-RR) keeps the 53g switch with the (smoothed) distance.
-                    [branch] if ((RTFlags & kRTFillHitDistance) && (RTResolve & kRTResolveStableDist) && confidence <= 0.0)
+                    [branch] if ((RTFlags & kRTFillHitDistance) && (RTResolve & kRTResolveStableDist) && (confidence <= 0.0 || rtOwn))
                     {
                         rtNormBlend = rtWeight;
                         rtNormValue = rtNormHit;
                         if (rtHitDistance > 0.0 && rtWeight >= 0.5)
                             rtGuideDistance = rtHitDistance;
                     }
-                    else if ((RTFlags & kRTFillHitDistance) && confidence <= 0.0 && rtHitDistance > 0.0 && rtWeight >= 0.5)
+                    else if ((RTFlags & kRTFillHitDistance) && (confidence <= 0.0 || rtOwn) && rtHitDistance > 0.0 && rtWeight >= 0.5)
                         hit_distance = rtHitDistance;
                     const float3 useColor = rtUse == 1u ? float3(0.1, 0.95, 0.2) : (rtUse == 2u ? float3(0.1, 0.9, 0.95) : (rtUse == 3u ? float3(1.0, 0.55, 0.1) : (rtUse == 5u ? float3(1.0, 0.95, 0.35) : (rtUse == 6u ? float3(0.85, 0.45, 1.0) : float3(0.2, 0.4, 1.0)))));  // (48g) 5 = material: pale yellow; (53h) 6 = RT Smoothing: lilac
-                    rtDebug = float4(useColor, 0.2 + 0.6 * rtWeight * (1.0 - confidence));
+                    rtDebug = float4(useColor, 0.2 + 0.6 * rtWeight * (1.0 - (rtOwn ? 0.0 : confidence)));
                 }
             }
 #       endif
             sampleColor.xyz = lerp(envColor, sampleColor.xyz, confidence);
+#       if SSRT_RT_FILL
+            sampleColor.xyz = lerp(sampleColor.xyz, rtOwnColor, rtOwnWeight);  // (53p) Mirrors: the RT colour owns the pixel by its weight
+#       endif
             confidence = 1;
 #   else
             // (batch 8, cubemap fill) The fork between the legacy fallback and the beta fill.

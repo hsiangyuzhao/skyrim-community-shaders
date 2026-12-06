@@ -38,6 +38,9 @@ namespace WaterCapture
 	static const uint kFlagRT = 64u;               // (53f) reserved: the ray-traced layer's result is bound at t118
 	// (128 = WaterReflectionChain::kFlagMarchClean, 53h)
 	static const uint kFlagDistantCapture = 256u;  // (53j) "Off-screen Distant Reflections: Use Capture" (DistantColor, EngineWeight, the RT miss rule)
+	// (53p) "Water: One Clean Path" with layer (1) active this frame: the chain's remainder (RT misses = sky / range end, no ray) is the engine
+	// cube (far LOD + sky) outdoors, never picked by parallax (EngineWeight = 1); indoors Dynamic Cubemaps (the engine draws no cube there).
+	static const uint kFlagRTClean = 512u;
 	static const float kLoadedRadius = 10240.0;    // UpdateCubemapCS's position.w limit (4096 x 2.5, the loaded cells): past it only LOD
 
 	static const float kMinWeight = 0.25;  // raw.a below this: never (or barely) captured, no information
@@ -113,6 +116,8 @@ namespace WaterCapture
 	/// the 53d rule, by water distance over 1024 units. a_W = the water point relative to the camera, a_R = the reflected direction.
 	float EngineWeight(float3 a_W, float3 a_R, uint a_flags)
 	{
+		[branch] if (a_flags & kFlagRTClean)
+			return 1.0;  // (53p) the clean path: no parallax selection
 		float weight = saturate(length(a_W) / 1024.0);
 		[branch] if ((a_flags & kFlagParallax) && (a_flags & kFlagCaptureValid))
 		{

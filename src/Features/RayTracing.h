@@ -738,7 +738,14 @@ public:
 	                                 kGapFillMaterial = 64u,  // (48g)
 	                                 kGapFillPreferBright = 128u,  // (48h) only together with kGapFillMaterial
 	                                 kGapFillMissMask = 256u,      // (53k) the march writes the miss mask (u7)
-	                                 kGapFillRemember = 512u;      // (53o) Use Remembered Screen Colour (ssrt_raymarch.hlsl kRTFillRemember)
+	                                 kGapFillRemember = 512u,      // (53o) Use Remembered Screen Colour (ssrt_raymarch.hlsl kRTFillRemember)
+	                                 kGapFillMirrorOwn = 1024u,    // (53p) Mirrors: the RT colour owns the mirror band (kRTFillMirrorOwn)
+	                                 kGapFillStrict = 2048u;       // (53p) Mirrors: one-sided on-screen test, 5 % border (kRTFillStrict)
+	/// (53p) RT Reflections modes whose land pixels feed the SSRT march: Gap Fill (2) and Mirrors (4).
+	[[nodiscard]] bool LandFillMode() const { return settings.ReflectionsMode == 2 || settings.ReflectionsMode == 4; }
+	[[nodiscard]] bool MirrorsMode() const { return settings.ReflectionsMode == 4; }
+	[[nodiscard]] float MirrorStart() const { return std::clamp(settings.ReflectionsMirrorStart, 0.0f, 0.6f); }
+	[[nodiscard]] float MirrorEnd() const { return std::max(settings.ReflectionsMirrorEnd, MirrorStart() + 0.02f); }  // (53p) never a hard cut
 	/// (46f) RTAO modes (Settings::AOMode); with RTAO off the AO is SSGI's, exactly as before.
 	enum class AOModeKind : int
 	{

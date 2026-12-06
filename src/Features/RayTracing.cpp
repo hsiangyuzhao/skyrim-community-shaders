@@ -1642,7 +1642,7 @@ void RayTracing::UpdateAlphaCasters()
 		switchOff("the GPU driver did not accept the alpha-tested ray query shader");
 	alphaRequested = settings.Foliage != static_cast<int>(RayTracingScene::FoliageMode::ShadowMap) || settings.Cutouts;
 	// (48f) Capture Materials: the backend accepts materials / attributes before the scene captures with them (its config below).
-	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 3);  // (53f) the 48k forced Off is gone; (53k) 3 = Water Only
+	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 4);  // (53f) the 48k forced Off is gone; (53k) 3 = Water Only; (53p) 4 = Mirrors
 	backend.SetAttrCap(settings.ReflectionsAttrCap);  // (53k) Attribute Buffer: Cap at 96 MB (future growth only)
 	if (backend.IsReady())
 		backend.SetMaterialsEnabled(MaterialsWanted());
@@ -2194,7 +2194,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53f) RT reflections revived. 48k-53e forced the mode to 0 (Off) and wrote the loaded value back, so a saved 0 without
 		// "ReflectionsModeChosen" was never the user's choice: it becomes Gap Fill (2) once; from then on the saved mode is the user's own.
 		settings.ReflectionsModeChosen = read("ReflectionsModeChosen", false);
-		settings.ReflectionsMode = std::clamp(read("ReflectionsMode", 2), 0, 3);  // (53k) 3 = Water Only
+		settings.ReflectionsMode = std::clamp(read("ReflectionsMode", 2), 0, 4);  // (53k) 3 = Water Only; (53p) 4 = Mirrors (no migration)
 		if (!settings.ReflectionsModeChosen && settings.ReflectionsMode == 0) {
 			settings.ReflectionsMode = 2;
 			logger::info("[RayTracing] RT Reflections: the saved Off dates from before 53f (forced since 48k): Gap Fill");
@@ -4219,7 +4219,7 @@ void RayTracing::PublishCpuSplit()
 		}
 		// (48d) Gap Fill (the row is written before this frame's SSRT pass: last frame's): used by the ray march (1 / 0; -1 = mode not Gap
 		// Fill) and the game queue's wait for the reflection list right before it.
-		detail.reflFill = settings.ReflectionsMode == 2 ? (reflectGapFillUsedLastFrame ? 1 : 0) : -1;
+		detail.reflFill = LandFillMode() ? (reflectGapFillUsedLastFrame ? 1 : 0) : -1;
 		detail.reflSyncGpuMs = reflectGapFillUsedLastFrame ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingReflectSync), 0.0f) : -1.0f;
 		// (48f) Capture Materials (-1 = off).
 		if (backend.MaterialsEnabled()) {
@@ -6094,13 +6094,17 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		const float start = EffectiveRoughStart();
 		cb.ReflectSelect[0] = settings.ReflectionsFullRange ? 2.0f : start;
 		cb.ReflectSelect[1] = settings.ReflectionsFullRange ? 3.0f : std::max(EffectiveRoughEnd(), start + 0.05f);
+		if (MirrorsMode()) {  // (53p) the mirror ramp (AONormalPrepCS ReflectFlags.z bit 2)
+			cb.ReflectSelect[0] = MirrorStart();
+			cb.ReflectSelect[1] = MirrorEnd();
+		}
 		cb.ReflectSelect[2] = settings.ReflectionsBeyondSSR ? 0.0f : ReflectionDistanceLimit();
 		cb.ReflectFlags[0] = static_cast<std::uint32_t>(frameIndex % 1024u);
 		cb.ReflectFlags[1] = settings.ReflectionsBestCandidate ? 1u : 0u;
-		cb.ReflectFlags[2] = (ReflectLandWanted() ? 1u : 0u) | (settings.ReflectionsBandResolve ? 2u : 0u);  // (53f) land on, Band Resolve
+		cb.ReflectFlags[2] = (ReflectLandWanted() ? 1u : 0u) | (settings.ReflectionsBandResolve ? 2u : 0u) | (MirrorsMode() ? 4u : 0u);  // (53f) land on, Band Resolve; (53p) Mirrors
 		// (53k) Spread Phases; Trace Only Where the Screen Missed (last frame's mask at this size, no camera cut since).
 		// (53o) Not while RT Shading vs Screen is shown: it compares exactly the hits the screen also has, which the mask leaves out.
-		missMaskUsedThisFrame = settings.ReflectionsTraceMissed && reflectDebugView != ReflectDebugView::ShadeVsScreen && ReflectLandWanted() &&
+		missMaskUsedThisFrame = settings.ReflectionsTraceMissed && !MirrorsMode() && reflectDebugView != ReflectDebugView::ShadeVsScreen && ReflectLandWanted() &&
 		                        MissMaskValid(a_width, a_height, cb.CameraDelta);
 		cb.ReflectFlags[3] = (settings.ReflectionsSpreadPhases ? 1u : 0u) | (missMaskUsedThisFrame ? 2u : 0u);
 	}
@@ -8684,7 +8688,7 @@ bool RayTracing::ReflectionsWanted() const
 {
 	// (48d) Trace Only (1) or Gap Fill (2). (53f) The consumers: the water reflection chain's layer (1) and / or the land Gap Fill (SSRT
 	// specular + its cubemap fallback + Dynamic Cubemaps). Neither: nothing is traced; the textures and terrain go as with Off.
-	if (!(settings.ReflectionsMode == 1 || settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) || !backend.ReflectAvailable() || !reflectOffReason.empty())
+	if (!(settings.ReflectionsMode >= 1 && settings.ReflectionsMode <= 4) || !backend.ReflectAvailable() || !reflectOffReason.empty())
 		return false;
 	return ReflectWaterWanted() || ReflectLandWanted();
 }
@@ -8692,7 +8696,7 @@ bool RayTracing::ReflectionsWanted() const
 bool RayTracing::ReflectLandWanted() const
 {
 	// (53f) Land pixels trace for the Gap Fill consumer (Trace Only: always, to measure).
-	return settings.ReflectionsMode == 1 || (settings.ReflectionsMode == 2 && GapFillConsumer());
+	return settings.ReflectionsMode == 1 || (LandFillMode() && GapFillConsumer());  // (53p) + Mirrors
 }
 
 bool RayTracing::ReflectWaterWanted() const
@@ -8924,7 +8928,7 @@ void RayTracing::PrewarmReflectionShaders()
 		PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", { { "RT_REFLECT", "" } },
 			"Ray Tracing AONormalPrepCS (RT_REFLECT)", failed);
 	}
-	if (settings.ReflectionsMode == 2)
+	if (LandFillMode())  // (53p) + Mirrors
 		globals::features::screenSpaceRayTracing.PrewarmRTGapFill();
 	// (53k) The water height variant (was a synchronous compile on the first water frame) and One Frame Late's reprojection.
 	if (settings.ReflectionsWater && !waterPrepReflectCS && !waterPrepReflectFailed) {
@@ -8939,7 +8943,7 @@ void RayTracing::PrewarmReflectionShaders()
 		PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
 	}
 	// (48g) The shading pass (Gap Fill + Capture Materials + Off-screen Hit Color: Material), in the background as well.
-	if ((settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
+	if ((settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
 		bool failed = false;
 		PollAsyncShader(reflectShadeAsync, reflectShadeCS, L"Data\\Shaders\\RayTracing\\ReflectShadeCS.hlsl", {}, "Ray Tracing ReflectShadeCS", failed);
 		if (failed)
@@ -8976,7 +8980,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	const bool late = settings.ReflectionsOneFrameLate && lateValidThisFrame && lateWidth == a_width && lateHeight == a_height && settings.ReflectionsMode == 2 &&
 	                  RtWanted() && !backend.HasFailed();
 	if (!late) {
-		if (settings.ReflectionsMode != 2 || !reflectThisFrame || !RtWanted() || !backend.ReflectDirSRV() || !backend.ReflectOutSRV())
+		if (!LandFillMode() || !reflectThisFrame || !RtWanted() || !backend.ReflectDirSRV() || !backend.ReflectOutSRV())
 			return false;
 		if (backend.ReflectWidth() != a_width || backend.ReflectHeight() != a_height)
 			return false;
@@ -9015,8 +9019,16 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		const float start = EffectiveRoughStart();  // (53k) RT Reflection Roughness Limit
 		o_fill.roughStart = settings.ReflectionsFullRange ? 2.0f : start;
 		o_fill.roughEnd = settings.ReflectionsFullRange ? 3.0f : std::max(EffectiveRoughEnd(), start + 0.05f);
-		// (53k) Trace Only Where the Screen Missed: the march marks its misses for next frame's prep.
-		if (settings.ReflectionsTraceMissed && EnsureMissMask(a_width, a_height)) {
+		// (53p) Mirrors: the mirror ramp; the RT colour owns it (unless Screen First (old)); no miss mask, no band resolve, no RT Smoothing (every
+		// pixel of the ramp traced its own mirror ray).
+		const bool mirrors = MirrorsMode();
+		if (mirrors) {
+			o_fill.roughStart = MirrorStart();
+			o_fill.roughEnd = MirrorEnd();
+			if (!settings.ReflectionsMirrorScreenFirst)
+				o_fill.flags |= kGapFillMirrorOwn | kGapFillStrict;
+		}
+		if (!mirrors && settings.ReflectionsTraceMissed && EnsureMissMask(a_width, a_height)) {
 			o_fill.missMask = missMask.uav.get();
 			o_fill.flags |= kGapFillMissMask;
 		}
@@ -9024,6 +9036,8 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		                 (settings.ReflectionsFireflyClamp ? kGapFillResolveFirefly : 0u) |  // (53h)
 		                 (settings.ReflectionsSmoothing ? kGapFillResolveSmooth : 0u) |
 		                 (settings.ReflectionsStableHitDistance ? kGapFillResolveStableDist : 0u);
+		if (mirrors)
+			o_fill.resolve &= ~(kGapFillResolveOn | kGapFillResolveSmooth);  // (53p)
 	}
 	// (48g) Off-screen Hit Color: the switch fades over ~0.4 s (no pop either way); the shading pass runs while it is above 0 (or for the
 	// "RT Shading vs Screen" view) and the ray march blends the shaded colours in by their availability x this fade.
@@ -9310,7 +9324,7 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		waterSSRFrame = frame;
 	}
 	try {
-		if ((settings.ReflectionsMode != 2 && settings.ReflectionsMode != 3) || !reflWaterTraced || !reflectThisFrame || !RtWanted() || !ReflectWaterWanted() || !backend.ReflectOutSRV())
+		if (!(settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) || !reflWaterTraced || !reflectThisFrame || !RtWanted() || !ReflectWaterWanted() || !backend.ReflectOutSRV())
 			return false;
 		const std::uint32_t width = backend.ReflectWidth(), height = backend.ReflectHeight();
 		if (width == 0 || height == 0 || width > 0xFFFFu || height > 0xFFFFu)
@@ -9336,7 +9350,8 @@ bool RayTracing::AcquireWaterReflections(ID3D11DeviceContext* a_context, std::ui
 		o_rt.packedSize = width | (height << 16);
 		o_rt.flags = (settings.ReflectionsScreenFirst ? 1u : 0u) | (o_rt.shade ? 2u : 0u) | (std::clamp(reflWaterStride, 1u, 15u) << 8) |
 		              (settings.ReflectionsFireflyClamp ? 4u : 0u) |  // (53h) WaterRT::kRTFirefly
-		              (settings.ReflectionsWaterFill ? 8u : 0u) | (settings.ReflectionsWaterStrict ? 16u : 0u);  // (53j) WaterRT::kRTFill / kRTStrict
+		              (settings.ReflectionsWaterFill ? 8u : 0u) | (settings.ReflectionsWaterStrict ? 16u : 0u) |  // (53j) WaterRT::kRTFill / kRTStrict
+		              (settings.ReflectionsWaterClean ? 32u : 0u);  // (53p) WaterRT::kRTClean "Water: One Clean Path"
 		o_rt.brightness = OffscreenBrightness();  // (53h) x Automatic Brightness
 		reflWaterUsedFrame = frame;
 		return true;
@@ -9383,7 +9398,7 @@ std::string RayTracing::WaterReflectionsState() const
 bool RayTracing::ShadeWanted() const
 {
 	// (48g) Gap Fill with materials, and the Material colour selected (or still fading out), or the comparison view.
-	if ((settings.ReflectionsMode != 2 && settings.ReflectionsMode != 3) || !MaterialsWanted() || reflectShadeFailed)
+	if (!(settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) || !MaterialsWanted() || reflectShadeFailed)
 		return false;
 	return settings.ReflectionsOffscreenColor == 1 || shadeFade > 0.0f || reflectDebugView == ReflectDebugView::ShadeVsScreen;
 }
@@ -11725,7 +11740,7 @@ void RayTracing::DrawReflectionsPage()
 	// and the detailed status.
 	ImGui::PushID("rtReflectPage");
 	DrawMasterHeader();
-	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 3);
+	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 4);  // (53p) + Mirrors
 	settings.ReflectionsQuality = std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom);
 	settings.ReflectionsOffscreenColor = std::clamp(settings.ReflectionsOffscreenColor, 0, 1);
 	settings.ReflectionsRoughStart = std::clamp(settings.ReflectionsRoughStart, 0.0f, 0.95f);
@@ -11738,13 +11753,15 @@ void RayTracing::DrawReflectionsPage()
 		// (53f) Off / Gap Fill. Trace Only (the same rays, nothing in the picture) is under Diagnostics. (53k) + Water Only.
 		{
 			const char* preview = settings.ReflectionsMode == 0 ? "Off" :
-			                      (settings.ReflectionsMode == 2 ? "Gap Fill" : (settings.ReflectionsMode == 3 ? "Water Only" : "Trace Only (see Diagnostics)"));
+			                      (settings.ReflectionsMode == 2 ? "Gap Fill" : (settings.ReflectionsMode == 3 ? "Water Only" : (settings.ReflectionsMode == 4 ? "Mirrors" : "Trace Only (see Diagnostics)")));
 			if (ImGui::BeginCombo("RT Reflections", preview)) {
 				if (ImGui::Selectable("Off", settings.ReflectionsMode == 0))
 					settings.ReflectionsMode = 0;
 				if (ImGui::Selectable("Water Only", settings.ReflectionsMode == 3))
 					settings.ReflectionsMode = 3;
-				if (ImGui::Selectable("Gap Fill", settings.ReflectionsMode == 2))
+				if (ImGui::Selectable("Mirrors", settings.ReflectionsMode == 4))  // (53p)
+					settings.ReflectionsMode = 4;
+				if (ImGui::Selectable("Gap Fill (comparison)", settings.ReflectionsMode == 2))
 					settings.ReflectionsMode = 2;
 				ImGui::EndCombo();
 			}
@@ -11758,8 +11775,30 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("  Water Only (53k): just the water part. No land rays, no land smoothing (its textures are released), and the land's");
 				ImGui::Text("  Screen Space Ray Tracing pass never waits for the ray-tracing queue. Land reflections show the cubemap where the screen");
 				ImGui::Text("  finds nothing (as with Off).");
+				ImGui::Text("  Mirrors (53p): the water as Water Only, plus smooth land (polished floors, wet stone, metal): below RT Mirror Start the");
+				ImGui::Text("  ray-traced mirror owns the reflection (screen colour where the reflected point is visible, else the remembered screen");
+				ImGui::Text("  colour, else its own shading), fading to Screen Space Ray Tracing + cubemap up to RT Mirror End; rougher surfaces get no");
+				ImGui::Text("  rays at all. Gap Fill stays in the list as a comparison until the menu cleanup.");
 				ImGui::Text("Off: exactly as 53e (no terrain in the scene, no textures, no rays).");
 				ImGui::Text("Trace Only (the same rays, results only in the debug views and F7) is under Diagnostics.");
+			}
+		}
+		// (53p) Mirrors: the two ramp sliders and the comparison switch.
+		if (settings.ReflectionsMode == 4) {
+			ImGui::SliderFloat("RT Mirror Start", &settings.ReflectionsMirrorStart, 0.0f, 0.6f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Surfaces smoother than this (roughness, 0 = a perfect mirror) are reflected by ray tracing alone (default 0.12).");
+			}
+			ImGui::SliderFloat("RT Mirror End", &settings.ReflectionsMirrorEnd, 0.02f, 0.8f, "%.2f");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Between Start and End the ray-traced reflection fades smoothly into Screen Space Ray Tracing + cubemap (default 0.22).");
+				ImGui::Text("  Rougher than End: no rays at all. End is kept at least 0.02 above Start (never a hard cut).");
+			}
+			ImGui::Checkbox("Smooth Surfaces: Screen First (old)", &settings.ReflectionsMirrorScreenFirst);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default): on smooth surfaces the ray-traced mirror owns the reflection; its colour is the screen's where the");
+				ImGui::Text("  reflected point is visible on screen (one-sided hiding test), else the colour remembered from the screen, else its own shading.");
+				ImGui::Text("On: a comparison - the old order (the screen tracer first, rays only where it found nothing), with the same Start / End.");
 			}
 		}
 		// (53f) What the rays do (each switch on its own; changes apply on the next frame).
@@ -11791,6 +11830,16 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("  pixels fell back to the screen tracer and the cubemap and left a band (a trail) behind the person. Now the nearest water");
 			ImGui::Text("  up to 32 pixels away gives the height. Whether there is water there is still decided by this frame's picture.");
 			ImGui::Text("Off: as in 53i (for comparing).");
+		}
+		// (53p)
+		ImGui::Checkbox("Water: One Clean Path", &settings.ReflectionsWaterClean);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): the water's mirror ray alone decides what is reflected. Where it hits something, the colour is the screen's if");
+			ImGui::Text("  that point is visible on screen (strict test), else the colour Dynamic Cubemaps remembered at that very point, else the hit's");
+			ImGui::Text("  own shading; where it hits nothing, the game's own reflection cube (far LOD and sky). The screen tracer, the cubemap march and");
+			ImGui::Text("  the parallax cube choice do not run for water; strength by Fresnel only. Screen First and Strict On-screen Test are then");
+			ImGui::Text("  ignored (always strict). Off: the 53o chain (for comparing). Water Reflection Source (F11 > Water > Water Effects > Water");
+			ImGui::Text("  Reflections > Diagnostics) shows the source per pixel, with sub-views for the hit type and distance.");
 		}
 		ImGui::Checkbox("Water: Strict On-screen Test", &settings.ReflectionsWaterStrict);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11879,7 +11928,7 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Text("  remove the remaining specks). Off: as 53g (the ray's own distance where it carries at least half of the pixel).");
 		}
 		ImGui::EndDisabled();
-		ImGui::BeginDisabled(settings.ReflectionsMode != 2 || !settings.ReflectionsMaterials);
+		ImGui::BeginDisabled(!LandFillMode() || !settings.ReflectionsMaterials);
 		ImGui::SliderFloat("Off-screen Hit Brightness", &settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f, "%.2f");
 		settings.ReflectionsOffscreenBrightness = std::clamp(settings.ReflectionsOffscreenBrightness, 0.25f, 4.0f);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -11890,7 +11939,7 @@ void RayTracing::DrawReflectionsPage()
 		}
 		ImGui::EndDisabled();
 		// (48h) The stable brightness ratio and the slider value it suggests (only while the off-screen shading runs).
-		if (settings.ReflectionsMode == 2) {
+		if (LandFillMode()) {
 			const bool shading = settings.ReflectionsMaterials && MaterialsWanted() && ShadeWanted() && !reflectShadeFailed && reflectShadeCS;
 			if (!shading) {
 				ImGui::TextDisabled("Brightness shading / screen: - (only while Off-screen Hit Color: Material is shading)");
@@ -11919,7 +11968,7 @@ void RayTracing::DrawReflectionsPage()
 			}
 		}
 		// (53o) The readout by hit class (Gap Fill: land + water records; Water Only: the water records, measured at the water SSR draw).
-		if (settings.ReflectionsMode == 2 || settings.ReflectionsMode == 3) {
+		if (settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) {
 			const bool shading = settings.ReflectionsMaterials && MaterialsWanted() && ShadeWanted() && !reflectShadeFailed && reflectShadeCS;
 			if (shading)
 				DrawShadeClassReadout();
@@ -11930,13 +11979,13 @@ void RayTracing::DrawReflectionsPage()
 		if (settings.ReflectionsMode != 0) {
 			auto& ssrtFeature = globals::features::screenSpaceRayTracing;
 			const bool prepCompiling = aoNormalReflectAsync.GetStatus() == Util::AsyncComputeShader::Status::Compiling;
-			const bool fillCompiling = settings.ReflectionsMode == 2 && ssrtFeature.raymarchSpecularRTAsync.GetStatus() == Util::AsyncComputeShader::Status::Compiling;
+			const bool fillCompiling = LandFillMode() && ssrtFeature.raymarchSpecularRTAsync.GetStatus() == Util::AsyncComputeShader::Status::Compiling;
 			if (prepCompiling || fillCompiling)
 				ImGui::TextDisabled("Preparing the reflection shaders in the background (the picture uses the old path until they are ready)...");
 			// (53f) Which consumers run.
-			if (settings.ReflectionsMode == 2 && !GapFillConsumer())
+			if (LandFillMode() && !GapFillConsumer())
 				ImGui::TextDisabled("Land: off - needs F11 > Lighting > Screen Space Ray Tracing > Enable Specular (with its Dynamic Cubemaps fallback).");
-			else if (settings.ReflectionsMode == 2)
+			else if (LandFillMode())
 				ImGui::TextDisabled("Land: on (where Screen Space Ray Tracing's reflections find nothing).");
 			{
 				const std::string waterState = WaterReflectionsState();
@@ -12140,7 +12189,7 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("  of shadow-map shadows on them). Off (Low, Medium): as 48f (purple in RT Albedo, the cubemap colour in the picture).");
 			}
 			ImGui::EndDisabled();
-			ImGui::BeginDisabled(settings.ReflectionsMode != 2 || !settings.ReflectionsMaterials);
+			ImGui::BeginDisabled(!LandFillMode() || !settings.ReflectionsMaterials);
 			{
 				const char* kOffscreen[2] = { "Cubemap Approx", "Material" };
 				ImGui::Combo("Off-screen Hit Color", &settings.ReflectionsOffscreenColor, kOffscreen, 2);
@@ -12236,7 +12285,7 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("  moving character uses its own material. Off: as 48c (the camera match first: it read the background behind a walker).");
 			}
 			// (48d) Gap Fill only.
-			ImGui::BeginDisabled(settings.ReflectionsMode != 2);
+			ImGui::BeginDisabled(!LandFillMode());
 			ImGui::Checkbox("Gap Fill: Direction Check", &settings.ReflectionsLobeCheck);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("On (default): a ray is used only where its direction fits this frame's surface direction and roughness (it was aimed with");
@@ -12335,7 +12384,7 @@ void RayTracing::DrawReflectionsPage()
 							}
 						}
 						// (48g) The shading half.
-						if (settings.ReflectionsMode == 2) {
+						if (LandFillMode()) {
 							if (!ShadeWanted()) {
 								ImGui::TextDisabled("Off-screen shading: off (Off-screen Hit Color: Cubemap Approx)");
 							} else if (reflectShadeFailed) {
@@ -13428,7 +13477,7 @@ void RayTracing::DrawDiagnostics()
 		ImGui::Text("In use: sun shadows %s, point-light shadows %s, ambient occlusion %s, reflections %s",
 			settings.SunShadows ? kQualityNames[std::clamp(settings.QualityLevel, 0, 5)] : "Off", settings.PointLights ? kTierNames[std::clamp(settings.PointQuality, 0, kTierCustom) + 1] : "Off",
 			settings.AO ? kTierNames[std::clamp(settings.AOQuality, 0, kTierCustom) + 1] : "Off",
-			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : settings.ReflectionsMode == 3 ? "Water Only" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
+			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : settings.ReflectionsMode == 3 ? "Water Only" : settings.ReflectionsMode == 4 ? "Mirrors" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
 		if (status == Status::Active || status == Status::Inactive || status == Status::Waiting)
 			ImGui::Text("Cost: %.1f ms on the graphics card, %s of video memory", rt.smoothedGpuMs, Megabytes(vram).c_str());
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -13855,7 +13904,7 @@ std::string RayTracing::DescribeForProfile() const
 		text += ", RT reflections off";
 	else
 		text += std::format(", RT reflections {} (quality {}; water {}{}{}{}{}, land {}, band resolve {}, characters {}, leaves see-through {})",
-			settings.ReflectionsMode == 2 ? "gap fill" : (settings.ReflectionsMode == 3 ? "water only" : "trace only"), kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
+			settings.ReflectionsMode == 2 ? "gap fill" : (settings.ReflectionsMode == 3 ? "water only" : (settings.ReflectionsMode == 4 ? "mirrors" : "trace only")), kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)],
 			settings.ReflectionsWater ? "on" : "off", settings.ReflectionsScreenFirst ? ", screen first" : "", settings.ReflectionsWaterHalf ? ", half res" : "",
 			settings.ReflectionsWaterFill ? ", fill uncovered" : "", settings.ReflectionsWaterStrict ? ", strict on-screen test" : "",
 			GapFillConsumer() ? "on" : "off (needs SSRT specular)", settings.ReflectionsBandResolve ? "on" : "off", settings.ReflectionsCharacters ? "on" : "off",
