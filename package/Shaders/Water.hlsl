@@ -788,7 +788,9 @@ bool WaterChainDebugActive()
 
 void WaterChainDebugCube(float a_engineWeight)
 {
-	gWaterReflDebugColor = lerp(float3(0.0, 0.0, 0.8), kWaterReflDebugEngineCube, a_engineWeight);
+	// (53p) Reflection Owner: dynamic cubemap (not position-matched) blue / engine cube purple in the owner palette.
+	gWaterReflDebugColor = WaterCapture::OwnerView() ? lerp(ReflectionOwner::kCube, ReflectionOwner::kEngineSky, a_engineWeight) :
+	                                                   lerp(float3(0.0, 0.0, 0.8), kWaterReflDebugEngineCube, a_engineWeight);
 }
 
 #			if defined(DYNAMIC_CUBEMAPS) && !defined(VR)
@@ -968,7 +970,7 @@ float3 GetWaterSpecularColor(PS_INPUT input, float3 normal, float3 viewDirection
 			// (52f) Debug view: the cubemap's blue under the screen reflection's own colour (green / cyan from the tracer) by its
 			// weight; grey where the angle fade leaves the screen reflection nothing.
 			// (53e) The cubemap's colour is blue / purple by the engine cubemap's share while the chain is on (WaterChainDebugCube).
-			gWaterReflDebugColor = ssrAmount > 0.0 ? lerp(gWaterReflDebugColor, finalSsrReflectionColor, ssrFraction) : float3(0.4, 0.4, 0.4);
+			gWaterReflDebugColor = ssrAmount > 0.0 ? lerp(gWaterReflDebugColor, finalSsrReflectionColor, ssrFraction) : (WaterCapture::OwnerView() ? ReflectionOwner::kNone : float3(0.4, 0.4, 0.4));
 		}
 #			endif
 
@@ -1463,7 +1465,7 @@ PS_OUTPUT main(PS_INPUT input)
 #			if !defined(UNDERWATER) && !(defined(SPECULAR) && (NUM_SPECULAR_LIGHTS != 0))
 	// (52f) Debug view "Water Reflection Source" (main water passes; not the additive light passes, not underwater).
 	[branch] if (WaterReflFlags() & kWaterReflDebugFlag)
-		finalColor = gWaterReflDebugColor;
+		finalColor = WaterCapture::OwnerView() ? gWaterReflDebugColor * ReflectionOwner::Brightness(fresnel) : gWaterReflDebugColor;  // (53p) owner: x the Fresnel
 #			endif
 	// (44b) Never hand a NaN / Inf on: the water is drawn into the fp16 scene (no clamp since
 	// upstream 2d3c1af68) and, with HDR on, the image-space chain after it is fp16 too.

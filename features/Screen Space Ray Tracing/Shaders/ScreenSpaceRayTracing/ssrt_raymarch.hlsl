@@ -345,6 +345,20 @@ Texture2D<uint4> RTSmoothAux : register(t20);
 
 // (52f) ProjectPosition .. SSRT_ValidateHit live in Common/SSRTHiZRaymarch.hlsli (shared with the water reflection tracer).
 #include "Common/SSRTHiZRaymarch.hlsli"
+#if defined(SSRT_SPECULAR)
+#   include "Common/ReflectionOwner.hlsli"
+// (53p) "Reflection Owner" (Ray Tracing debug view): the owner mix of each pixel's reflection (Common/ReflectionOwner.hlsli palette, alpha 1 =
+// written). Bound only while the view is shown; otherwise u3 is null and the store is discarded.
+#   if !defined(SSRT_RT_SMOOTH)  // ssrt_rt_smooth.hlsl uses u3 itself (and never this file's main)
+RWTexture2D<unorm float4> ReflectOwner : register(u3);
+#   endif
+float3 SSRT_OwnerOfUse(uint a_use)
+{
+    // SSRT_RTFill's use codes: 1 screen, 2 cubemap matched, 3 cubemap without sky, 4 sky, 5 material, 6 RT Smoothing (its mix: shaded), 7 remembered.
+    return a_use == 1u ? ReflectionOwner::kRTScreen : (a_use == 2u ? ReflectionOwner::kCubeMatched : (a_use == 4u ? ReflectionOwner::kEngineSky :
+           (a_use == 5u || a_use == 6u ? ReflectionOwner::kRTShaded : (a_use == 7u ? ReflectionOwner::kRTRemembered : ReflectionOwner::kCube))));
+}
+#endif
 
 bool IsMirrorReflection(float roughness)
 {
@@ -840,6 +854,9 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
             }
         }
     }
+    // (53p) Reflection Owner: a matched hit whose remembered screen colour won is told apart (7; the Use view still shows it as 2).
+    if (remember >= 0.5 && offUse == 2u)
+        offUse = 7u;
     o_color = lerp(offColor, screenColor, screenWeight);
     o_use = screenWeight >= 0.5 ? 1u : offUse;
     return weight;
@@ -1415,6 +1432,12 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
 #endif
 #if defined(SSRT_SPECULAR)
     float hit_distance = 65536;  // "no hit"; fed to DLSS-RR as the specular hit distance
+    // (53p) Reflection Owner: not traced (sky lane aside) = DeferredCompositeCS takes the dynamic cubemap.
+#   if defined(DYNAMIC_CUBEMAPS)
+    float3 ownerMix = ReflectionOwner::kCube;
+#   else
+    float3 ownerMix = ReflectionOwner::kEngineSky;
+#   endif
 #   if SSRT_RT_FILL
     // (53h) Stable Hit Distance for NRD: REBLUR's normalised hit distance = lerp(SSR's, rtNormValue, rtNormBlend); the R32 guide's distance.
     float rtNormBlend = 0.0, rtNormValue = 1.0, rtGuideDistance = -1.0;
@@ -1525,6 +1548,11 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
             hit_distance = world_ray_length;
 #endif
         }
+#if defined(SSRT_SPECULAR)
+        // (53p) Reflection Owner: an SSR hit with no cubemap fallback below leaves the rest empty (the composite then uses the hit alone).
+        if (confidence > 0.0f)
+            ownerMix = lerp(ReflectionOwner::kNone, ReflectionOwner::kSSRT, saturate(confidence));
+#endif
         // NdotV is the cosine between the surface normal and the direction *towards the
         // camera*. view_space_ray is the view-space surface position, i.e. camera->surface
         // (see :758), so its normalized form points away from the camera and the previous
@@ -1702,9 +1730,11 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
 #   if defined(SSRT_SPECULAR)
             ao = GetSpecularOcclusionFromAmbientOcclusion(NdotV, ao, roughness);
             envColor *= ao;
+            float3 ownerEnv = ReflectionOwner::kCube;  // (53p) Reflection Owner: who supplies envColor
 #       if SSRT_RT_FILL
             float3 rtOwnColor = 0.0;  // (53p) Mirrors: applied over SSR's result below
             float rtOwnWeight = 0.0;
+            float3 rtOwnOwner = ReflectionOwner::kCube;
             {
                 // (48d) The gap fill: the ray's colour replaces the cubemap guess by its weight (SSR's own hits keep their confidence on top).
                 float3 rtColor;
@@ -1740,9 +1770,13 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
                     {
                         rtOwnColor = rtColor;  // (53p) Mirrors: over SSR's hit too (below), not only over the cubemap guess
                         rtOwnWeight = rtWeight;
+                        rtOwnOwner = SSRT_OwnerOfUse(rtUse);
                     }
                     else
+                    {
                         envColor = lerp(envColor, rtColor, rtWeight);
+                        ownerEnv = lerp(ownerEnv, SSRT_OwnerOfUse(rtUse), rtWeight);
+                    }
                     // REBLUR's hit distance: the ray's real one where it carries the pixel (SSR found nothing, the ray hit something).
                     // (53h) Stable Hit Distance for NRD: REBLUR gets lerp(SSR's, the stable normalised distance, rtWeight) (below); the R32 guide
                     // (DLSS-RR) keeps the 53g switch with the (smoothed) distance.
@@ -1755,7 +1789,7 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
                     }
                     else if ((RTFlags & kRTFillHitDistance) && (confidence <= 0.0 || rtOwn) && rtHitDistance > 0.0 && rtWeight >= 0.5)
                         hit_distance = rtHitDistance;
-                    const float3 useColor = rtUse == 1u ? float3(0.1, 0.95, 0.2) : (rtUse == 2u ? float3(0.1, 0.9, 0.95) : (rtUse == 3u ? float3(1.0, 0.55, 0.1) : (rtUse == 5u ? float3(1.0, 0.95, 0.35) : (rtUse == 6u ? float3(0.85, 0.45, 1.0) : float3(0.2, 0.4, 1.0)))));  // (48g) 5 = material: pale yellow; (53h) 6 = RT Smoothing: lilac
+                    const float3 useColor = rtUse == 1u ? float3(0.1, 0.95, 0.2) : (rtUse == 2u || rtUse == 7u ? float3(0.1, 0.9, 0.95) : (rtUse == 3u ? float3(1.0, 0.55, 0.1) : (rtUse == 5u ? float3(1.0, 0.95, 0.35) : (rtUse == 6u ? float3(0.85, 0.45, 1.0) : float3(0.2, 0.4, 1.0)))));  // (48g) 5 = material: pale yellow; (53h) 6 = RT Smoothing: lilac
                     rtDebug = float4(useColor, 0.2 + 0.6 * rtWeight * (1.0 - (rtOwn ? 0.0 : confidence)));
                 }
             }
@@ -1763,6 +1797,9 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
             sampleColor.xyz = lerp(envColor, sampleColor.xyz, confidence);
 #       if SSRT_RT_FILL
             sampleColor.xyz = lerp(sampleColor.xyz, rtOwnColor, rtOwnWeight);  // (53p) Mirrors: the RT colour owns the pixel by its weight
+            ownerMix = lerp(lerp(ownerEnv, ReflectionOwner::kSSRT, saturate(confidence)), rtOwnOwner, rtOwnWeight);
+#       else
+            ownerMix = lerp(ownerEnv, ReflectionOwner::kSSRT, saturate(confidence));
 #       endif
             confidence = 1;
 #   else
@@ -1902,6 +1939,8 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
 
 #if defined(SSRT_SPECULAR)
     outColor = SSRT_SanitiseRadianceOutput(localSample);  // (guard G2)
+    [branch] if (all(coords.xy < screen_size))
+        ReflectOwner[coords.xy] = float4(ownerMix, 1.0);  // (53p) Reflection Owner (null UAV unless the view is shown)
     // (batch 11, item A) Written on both paths and unchanged: this is the R32_FLOAT surface
     // Upscaling.cpp hands DLSS-RR as its specular hit-distance guide, so it is not the pack
     // pass's private input and cannot be traded away for the packed layout.

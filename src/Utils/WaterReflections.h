@@ -62,4 +62,8 @@ namespace WaterReflections
 
 	/// @brief Water > Water Effects: the "Water Reflections" section (+ its Diagnostics entry).
 	void DrawSettings();
+
+	/// @brief (53p) Ray Tracing's "Reflection Owner" view: while a_on, the water shows the source view in the owner palette (debug sub-mode 3),
+	/// whatever its own (saved) debug switch says. Called every frame by RayTracing (not saved).
+	void SetOwnerView(bool a_on);
 }

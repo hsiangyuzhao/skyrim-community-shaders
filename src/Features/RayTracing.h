@@ -1690,6 +1690,21 @@ private:
 	void SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters);
 	std::uint32_t charProbeFrame = UINT32_MAX;  // (53p) the frame (frameCount) whose visibility texture holds the character classes
 	winrt::com_ptr<ID3D11ComputeShader> overlayCharCS;  // (53p) OverlayCS CHAR_VS_SCREEN
+	// (53p) Reflection Owner: the SSRT march's owner mix (RGBA8, its size), cleared once per frame when handed out; OverlayCS REFLECTION_OWNER.
+	winrt::com_ptr<ID3D11ComputeShader> overlayOwnerCS;
+	winrt::com_ptr<ID3D11Texture2D> ownerTex;
+	winrt::com_ptr<ID3D11UnorderedAccessView> ownerUAV;
+	winrt::com_ptr<ID3D11ShaderResourceView> ownerSRV;
+	std::uint32_t ownerWidth = 0, ownerHeight = 0;
+	std::uint32_t ownerClearedFrame = UINT32_MAX;
+	void DrawReflectionOwnerOverlay();
+
+public:
+	/// (53p) The SSRT specular march's u3 for "Reflection Owner" (a_width x a_height = its output size): null unless the view is shown; the
+	/// texture is made at that size and cleared the first time it is handed out in a frame.
+	ID3D11UnorderedAccessView* ReflectOwnerUAV(std::uint32_t a_width, std::uint32_t a_height);
+
+private:
 	bool pointCleanFailed = false;  // (48m) a PL_CLEAN variant did not compile this session: Clean Shadow History off
 	/// Turns the point lights off (not the rest of Ray Tracing) with a reason for the page.
 	void SwitchOffPointLights(std::string a_reason);
@@ -1811,6 +1826,7 @@ private:
 		Use,               // (48d) what the gap fill used: on-screen hit / cubemap matched / unmatched / miss (written by the SSRT ray march)
 		Albedo,            // (48f) the hit's texture colour from the material copies (Capture Materials); missing data has its own colour
 		ShadeVsScreen,     // (48g) the shaded colour against the screen where a hit is also on screen (written by ReflectShadeCS)
+		Owner,             // (53p) "Reflection Owner": who supplied each pixel's reflection (land: the SSRT march, u3; water: the water chain's palette)
 		Count
 	};
 	ReflectDebugView reflectDebugView = ReflectDebugView::Off;  // not persisted

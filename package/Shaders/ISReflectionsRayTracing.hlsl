@@ -357,6 +357,9 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 		screen.color = (debugView && r.w > 0.0) ? kWaterReflDebugScreenHit : r.xyz;
 		screen.conf = r.w;
 	}
+	// (53p) Reflection Owner: the screen tracer's hits in the owner palette (a sky hit = the sky).
+	[branch] if (debugView && WaterCapture::OwnerView() && screen.conf > 0.0)
+		screen.color = skyHit ? ReflectionOwner::kEngineSky : ReflectionOwner::kSSRT;
 
 	// ---- layer (3): the cubemap march, where the layers before were not sure ---------------------------------------------------------
 	float4 positionWS = float4(2.0 * float2(uv.x, 1.0 - uv.y) - 1.0, depth, 1.0);
@@ -382,7 +385,7 @@ float4 WaterReflectionChainMain(float2 uv, float depth, float3 viewPosition, flo
 		else
 			march = WaterReflectionChain::March(waterWS, directionWS, eyeIndex, uv * SharedData::BufferDim.xy, fog);
 		if (debugView && march.conf > 0.0)
-			march.color = kWaterReflDebugMarchHit;
+			march.color = WaterCapture::OwnerView() ? ReflectionOwner::kCubeMatched : kWaterReflDebugMarchHit;  // (53p) owner: cyan
 	}
 
 	float w1 = 0.0, w2, w3;

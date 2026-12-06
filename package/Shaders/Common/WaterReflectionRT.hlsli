@@ -139,7 +139,7 @@ namespace WaterRT
 		o_status = (w0 & (kRecordTraced | kRecordWater)) != (kRecordTraced | kRecordWater) ? kStatusNoRay : (valid ? kStatusHit : kStatusMiss);
 		const float3 hitWS = a_waterWS + R * distance;
 		// (53p) Debug sub-views (Water Reflection Source on): the hit type / distance as the water's colour (drawn by the water pass itself).
-		[branch] if (a_debug && clean && DebugMode() != 0u)
+		[branch] if (a_debug && clean && (DebugMode() == 1u || DebugMode() == 2u))  // (53p) 3 = Reflection Owner (palette below)
 		{
 			const uint type = w0 & 7u;
 			float3 c = float3(0.35, 0.35, 0.35);  // grey: no water ray near this pixel
@@ -181,7 +181,7 @@ namespace WaterRT
 				                             (1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(front)));
 				screenWeight = match * border.x * border.y;
 				[branch] if (screenWeight > 0.0)
-					screenColor = a_debug ? kDebugOnScreen : WaterSSRTScreenColor(float3(uvHit, sceneDepth), eyeIndex, flags);
+					screenColor = a_debug ? (WaterCapture::OwnerView() ? ReflectionOwner::kRTScreen : kDebugOnScreen) : WaterSSRTScreenColor(float3(uvHit, sceneDepth), eyeIndex, flags);
 			}
 		}
 		// (53p) The clean path's second stage: the colour the capture remembered at this very point (its stored position matches the hit within
@@ -203,8 +203,8 @@ namespace WaterRT
 				const float match = 1.0 - smoothstep(tol, 2.0 * tol, length(t.P - captureOffset - hitWS));
 				rememberW = smoothstep(0.4, 0.6, match) * WaterReflectionChain::CleanTrust(c, t, far);
 				const float3 captured = HitQuery(Color::IrradianceToGamma(max(t.color, 0.0)), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
-				rememberColor = a_debug ? kDebugRemembered : captured;
-				captureDirColor = a_debug ? kDebugCaptureDir : captured;
+				rememberColor = a_debug ? (WaterCapture::OwnerView() ? ReflectionOwner::kRTRemembered : kDebugRemembered) : captured;
+				captureDirColor = a_debug ? (WaterCapture::OwnerView() ? ReflectionOwner::kCubeMatched : kDebugCaptureDir) : captured;
 				captureDir = true;
 			}
 		}
@@ -229,7 +229,7 @@ namespace WaterRT
 					[flatten] if (cube.weight >= WaterCapture::kMinWeight && L > limit)
 						offLinear *= limit / L;
 				}
-				offColor = a_debug ? kDebugOffScreen : HitQuery(Color::IrradianceToGamma(offLinear), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
+				offColor = a_debug ? (WaterCapture::OwnerView() ? ReflectionOwner::kRTShaded : kDebugOffScreen) : HitQuery(Color::IrradianceToGamma(offLinear), hitWS, eyeIndex, a_uv * SharedData::BufferDim.xy, a_fog);
 			}
 		}
 		[branch] if (clean)

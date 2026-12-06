@@ -14,6 +14,7 @@
 // capture weight, so after a reset (all 0) the first capture leaves pos = 0.5 P and raw.a = 0.5: P = pos / raw.a (exact for static
 // content). Never captured: pos = 0, raw.a = 0. Sky (reflections capture only): on the far plane.
 // Includer contract: Common/FrameBuffer.hlsli, (53j) Common/Color.hlsli (DistantColor).
+#include "Common/ReflectionOwner.hlsli"  // (53p) Reflection Owner palette
 namespace WaterCapture
 {
 	Texture2DArray<float4> Position : register(t115);
@@ -48,6 +49,13 @@ namespace WaterCapture
 	uint Flags()
 	{
 		return Params[0].Flags;
+	}
+
+	/// (53p) "Reflection Owner": the water's debug colours in ReflectionOwner's palette (debug sub-mode 3 in Reserved.y bits 12-13, set by
+	/// WaterReflections.cpp with the source view, RT or not).
+	bool OwnerView()
+	{
+		return ((Params[0].Reserved.y >> 12) & 3u) == 3u;
 	}
 
 	/// The far plane's distance along the view axis (sky texels sit there).

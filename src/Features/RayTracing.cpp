@@ -2705,6 +2705,11 @@ void RayTracing::ClearShaderCache()
 	combineCS = nullptr;
 	overlayCS = nullptr;
 	overlayCharCS = nullptr;
+	overlayOwnerCS = nullptr;  // (53p)
+	ownerTex = nullptr;
+	ownerUAV = nullptr;
+	ownerSRV = nullptr;
+	ownerWidth = ownerHeight = 0;
 	alphaMaskCS = nullptr;
 	denoiseTileCS = nullptr;
 	denoiseHCS = nullptr;
@@ -5462,6 +5467,12 @@ void RayTracing::FinishFrame()
 
 void RayTracing::DrawDebugOverlay()
 {
+	// (53p) Reflection Owner: the water follows this view (its chain colours in the owner palette; set before the water draws).
+	WaterReflections::SetOwnerView(reflectDebugView == ReflectDebugView::Owner);
+	if (reflectDebugView == ReflectDebugView::Owner) {
+		DrawReflectionOwnerOverlay();
+		return;
+	}
 	// (53p) "Characters: RT vs Screen": decoded straight from this frame's trace visibility (.y), outdoors, Sun Shadows Off and indoors
 	// alike (indoors the trace ran as the character probe alone: SetCharacterProbe). Nothing else draws for this view.
 	if (debugView == DebugView::CharVsScreen) {
@@ -5552,6 +5563,96 @@ void RayTracing::DrawLateReflectionOverlay()
 	ID3D11UnorderedAccessView* nullUavs[1]{};
 	ID3D11Buffer* nullCb[1]{};
 	context->CSSetShaderResources(0, 1, nullSrvs);
+	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+	context->CSSetConstantBuffers(0, 1, nullCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+}
+
+// (53p) "Reflection Owner" (Reflections > Diagnostics > Reflection Debug View): the land part. The SSRT specular march wrote its owner mix
+// into ownerTex (u3, ReflectOwnerUAV); OverlayCS REFLECTION_OWNER draws every non-sky pixel: that mix (or the dynamic cubemap where the march
+// did not run / found nothing: DeferredCompositeCS's fallback), grey where the surface has no reflectance, x the brightness of the
+// reflectance (Fresnel x strength). Water draws itself afterwards in the same palette (WaterReflections::SetOwnerView).
+ID3D11UnorderedAccessView* RayTracing::ReflectOwnerUAV(std::uint32_t a_width, std::uint32_t a_height)
+{
+	if (reflectDebugView != ReflectDebugView::Owner || a_width == 0 || a_height == 0)
+		return nullptr;
+	auto* device = globals::d3d::device;
+	auto* context = globals::d3d::context;
+	if (!device || !context)
+		return nullptr;
+	if (!ownerTex || ownerWidth != a_width || ownerHeight != a_height) {
+		ownerTex = nullptr;
+		ownerUAV = nullptr;
+		ownerSRV = nullptr;
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = a_width;
+		desc.Height = a_height;
+		desc.MipLevels = 1;
+		desc.ArraySize = 1;
+		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		desc.SampleDesc = { 1, 0 };
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11UnorderedAccessView> uav;
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		if (FAILED(device->CreateTexture2D(&desc, nullptr, texture.put())) || FAILED(device->CreateUnorderedAccessView(texture.get(), nullptr, uav.put())) ||
+			FAILED(device->CreateShaderResourceView(texture.get(), nullptr, srv.put()))) {
+			logger::warn("[RayTracing] Reflection Owner: could not create its {}x{} texture; the land part stays undrawn", a_width, a_height);
+			return nullptr;
+		}
+		Util::SetResourceName(texture.get(), "RayTracing ReflectionOwner");
+		ownerTex = texture;
+		ownerUAV = uav;
+		ownerSRV = srv;
+		ownerWidth = a_width;
+		ownerHeight = a_height;
+		ownerClearedFrame = UINT32_MAX;
+	}
+	if (ownerClearedFrame != globals::state->frameCount) {
+		const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		context->ClearUnorderedAccessViewFloat(ownerUAV.get(), zero);
+		ownerClearedFrame = globals::state->frameCount;
+	}
+	return ownerUAV.get();
+}
+
+void RayTracing::DrawReflectionOwnerOverlay()
+{
+	auto* overlay = GetShaderDefined(overlayOwnerCS, L"Data\Shaders\RayTracing\OverlayCS.hlsl", "OverlayCS REFLECTION_OWNER", "REFLECTION_OWNER");
+	auto* renderer = globals::game::renderer;
+	const auto& target = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
+	const auto& reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
+	const auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
+	if (!overlay || !target.UAV || !reflectance.SRV || !depth.depthSRV || !combineCB)
+		return;
+	// No march output this frame (SSRT specular off / not run): the texture is cleared so every reflecting pixel reads as the cubemap.
+	if (ownerClearedFrame != globals::state->frameCount && ownerUAV) {
+		const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		globals::d3d::context->ClearUnorderedAccessViewFloat(ownerUAV.get(), zero);
+		ownerClearedFrame = globals::state->frameCount;
+	}
+	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
+	CombineCB cb{};
+	std::memcpy(&cb, lastCombineCB.data(), sizeof(CombineCB));
+	cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
+	cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+	cb.Size[2] = globals::features::dynamicCubemaps.loaded ? 1u : 0u;  // OverlayCS REFLECTION_OWNER: the composite's fallback is the dynamic cubemap
+	cb.Size[3] = ownerSRV ? 1u : 0u;
+	UpdateCombineCB(cb);
+	auto* context = globals::d3d::context;
+	ID3D11Buffer* cbs[1] = { combineCB->CB() };
+	ID3D11ShaderResourceView* srvs[3] = { ownerSRV.get(), reflectance.SRV, depth.depthSRV };
+	ID3D11UnorderedAccessView* uavs[1] = { target.UAV };
+	context->CSSetConstantBuffers(0, 1, cbs);
+	context->CSSetShaderResources(0, 3, srvs);
+	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+	context->CSSetShader(overlay, nullptr, 0);
+	context->Dispatch((static_cast<UINT>(renderSize.x) + 7) / 8, (static_cast<UINT>(renderSize.y) + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[3]{};
+	ID3D11UnorderedAccessView* nullUavs[1]{};
+	ID3D11Buffer* nullCb[1]{};
+	context->CSSetShaderResources(0, 3, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 	context->CSSetConstantBuffers(0, 1, nullCb);
 	context->CSSetShader(nullptr, nullptr, 0);
@@ -8983,7 +9084,8 @@ void RayTracing::DrawReflectionDebugViews()
 {
 	// (48d) Right before the SSRT specular pass: the reflection list's wait (third fence), then the hit type / distance / confidence view.
 	// The "RT Reflection Use" view is written by the ray march itself (AcquireReflectionGapFill).
-	if (!reflectThisFrame || reflectDebugView == ReflectDebugView::Off || reflectDebugView == ReflectDebugView::Use || reflectDebugView == ReflectDebugView::ShadeVsScreen)
+	if (!reflectThisFrame || reflectDebugView == ReflectDebugView::Off || reflectDebugView == ReflectDebugView::Use || reflectDebugView == ReflectDebugView::ShadeVsScreen ||
+		reflectDebugView == ReflectDebugView::Owner)  // (53p) drawn by DrawReflectionOwnerOverlay
 		return;
 	try {
 		auto* timers = Util::GpuPassTimers::GetSingleton();
@@ -10159,7 +10261,8 @@ void RayTracing::DrawShadeClassReadout()
 void RayTracing::DrawReflectionDebug()
 {
 	// (48d) After the reflection list's own wait: the hit type / distance / normal confidence view into debugColor.
-	if (reflectDebugView == ReflectDebugView::Off || reflectDebugView == ReflectDebugView::Use || reflectDebugView == ReflectDebugView::ShadeVsScreen || !debugColorUAV ||
+	if (reflectDebugView == ReflectDebugView::Off || reflectDebugView == ReflectDebugView::Use || reflectDebugView == ReflectDebugView::ShadeVsScreen ||
+		reflectDebugView == ReflectDebugView::Owner || !debugColorUAV ||
 		!backend.ReflectOutSRV())
 		return;
 	if (!reflectDebugCS) {
@@ -12406,8 +12509,9 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("On (default): the ground (terrain) for the reflection rays is built while the loading screen is up, and the switch to");
 				ImGui::Text("  RT after it waits for it like for everything else. Off: as 48d (at most 4 cells of ground per frame, after the switch).");
 			}
+			ImGui::EndDisabled();  // (53p) the view combo works with RT Reflections Off too (Reflection Owner)
 			{
-				const char* kViews[] = { "Off", "Hit Type", "Hit Distance", "Normal Confidence", "RT Reflection Use", "RT Albedo", "RT Shading vs Screen" };
+				const char* kViews[] = { "Off", "Hit Type", "Hit Distance", "Normal Confidence", "RT Reflection Use", "RT Albedo", "RT Shading vs Screen", "Reflection Owner" };
 				static_assert(IM_ARRAYSIZE(kViews) == static_cast<int>(ReflectDebugView::Count));  // (48j) one name per view
 				int view = static_cast<int>(reflectDebugView);
 				if (ImGui::Combo("Reflection Debug View", &view, kViews, IM_ARRAYSIZE(kViews)))
@@ -12430,8 +12534,17 @@ void RayTracing::DrawReflectionsPage()
 					ImGui::Text("  shaded colour itself (hits off screen). The mean ratio is on the page's top, under Off-screen Hit Brightness.");
 					ImGui::Text("  (53o) While shown, every candidate pixel is traced (Trace Only Where the Screen Missed pauses), so there is something to compare;");
 					ImGui::Text("  with Water Only it shows on the water (its reflection hits), drawn over the finished picture.");
+					ImGui::Text("Reflection Owner (53p; works in every RT Reflections mode, Off included): who finally supplied each pixel's reflection, land and");
+					ImGui::Text("  water. Green = the screen-space march (SSRT / the water's screen tracer); yellow = RT hit, screen colour; pink = RT hit,");
+					ImGui::Text("  remembered screen colour (cubemap position match); orange = RT hit, its own shaded colour; cyan = dynamic cubemap at a");
+					ImGui::Text("  matching position (water: the cubemap march); blue = dynamic cubemap, position not matched (also where SSRT did not");
+					ImGui::Text("  run: too rough for it, past its distance); purple = the engine's cube or the sky; grey = no reflection (the surface has");
+					ImGui::Text("  none, or the water's angle fade gives it none). Mixed owners blend by their real weights (the RT Mirror Start..End band");
+					ImGui::Text("  shows as a gradient). Brightness = the reflection's weight (land: reflectance; water: Fresnel), at least 30 %%. Land is");
+					ImGui::Text("  drawn after the lighting (under later transparency), water by the water pass itself (needs the Water Reflection Chain).");
 				}
 			}
+			ImGui::BeginDisabled(settings.ReflectionsMode == 0);
 			ImGui::EndDisabled();
 			if (settings.ReflectionsMode != 0) {
 				const auto& rs = backend.GetStats();

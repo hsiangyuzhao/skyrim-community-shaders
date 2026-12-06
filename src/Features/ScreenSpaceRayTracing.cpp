@@ -2813,6 +2813,11 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
     context->CSSetShader(gapFill ? raymarchSpecularRTCS.get() : raymarchSpecularCS.get(), nullptr, 0);
     context->CSSetConstantBuffers(1, 1, &buffer);
+    // (53p) Ray Tracing's "Reflection Owner" view: the march writes who supplied each pixel's reflection at u3 (null otherwise).
+    ID3D11UnorderedAccessView* ownerUav = globals::features::rayTracing.loaded ?
+        globals::features::rayTracing.ReflectOwnerUAV(static_cast<std::uint32_t>(size.x), static_cast<std::uint32_t>(size.y)) : nullptr;
+    if (ownerUav)
+        context->CSSetUnorderedAccessViews(3, 1, &ownerUav, nullptr);
     // (53k) Trace Only Where the Screen Missed: the miss mask at u7, cleared first (only the gap-fill permutation writes it).
     if (gapFill && rtMissMask) {
         const UINT zero[4] = { 0, 0, 0, 0 };
@@ -2822,6 +2827,10 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
 
     context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
 
+    if (ownerUav) {
+        ID3D11UnorderedAccessView* nullOwner = nullptr;
+        context->CSSetUnorderedAccessViews(3, 1, &nullOwner, nullptr);
+    }
     if (gapFill && rtMissMask) {
         ID3D11UnorderedAccessView* nullMask = nullptr;
         context->CSSetUnorderedAccessViews(7, 1, &nullMask, nullptr);

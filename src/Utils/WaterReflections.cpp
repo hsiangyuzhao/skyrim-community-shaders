@@ -131,6 +131,10 @@ namespace WaterReflections
 		uint32_t g_counterDisplacedFrame = UINT32_MAX; // (53p) ... and found displaced from u1 after it (its copy skipped)
 		bool g_counterDisplacedLogged = false;
 		uint32_t g_rtDebugMode = 0;  // (53p) Water Reflection Source sub-view: 0 source, 1 RT hit type, 2 RT hit distance (not saved)
+		bool g_ownerForced = false;  // (53p) Ray Tracing's Reflection Owner view is shown (SetOwnerView; not saved)
+		/// (53p) The source view is on (its own switch, or forced by Reflection Owner) and its sub-mode (3 = owner palette).
+		bool DebugViewOn() { return Batch39Engine::settings.WaterReflDebug || g_ownerForced; }
+		uint32_t DebugSubMode() { return g_ownerForced ? 3u : std::min(g_rtDebugMode, 3u); }
 		std::array<double, kCounterLayers> g_counterTotals{};
 		uint32_t g_counterResultFrame = UINT32_MAX;
 
@@ -532,7 +536,7 @@ namespace WaterReflections
 
 		bool CounterWanted()
 		{
-			return ChainActive() && Batch39Engine::settings.WaterReflDebug && !g_counterFailed;
+			return ChainActive() && DebugViewOn() && !g_counterFailed;
 		}
 
 		bool EnsureCounter()
@@ -722,11 +726,13 @@ namespace WaterReflections
 			g_ssrInteriorCapture = interiorCapture;
 			// (53f) Layer (1) this frame (the water SSR draw acquired it; the water draws keep the same parameters: they do not read them).
 			const bool rt = g_rtFrame == globals::state->frameCount && g_rt.record;
+			// (53p) The debug sub-mode (bits 12-13) goes out with or without layer (1): Reflection Owner (3) colours the water in Off / Water Only too.
+			params.Reserved[1] = DebugViewOn() ? (DebugSubMode() << 12) : 0u;
 			if (rt) {
 				params.Flags |= ChainFlag::RT;
 				params.Reserved[0] = g_rt.packedSize;
 				// (53p) + the debug sub-view (WaterRT::kDebugShift: hit type / distance, only with the source view on and the clean path)
-				params.Reserved[1] = g_rt.flags | (s.WaterReflDebug ? (std::min(g_rtDebugMode, 2u) << 12) : 0u);
+				params.Reserved[1] = g_rt.flags | (DebugViewOn() ? (DebugSubMode() << 12) : 0u);
 				if (g_rt.flags & 32u)
 					params.Flags |= ChainFlag::RTClean;
 				std::memcpy(&params.Reserved[2], &g_rt.brightness, sizeof(float));
@@ -910,7 +916,7 @@ namespace WaterReflections
 		// saved value is kept and applies again when the chain is off.
 		const uint32_t fade = ChainActive() ? static_cast<uint32_t>(AngleFade::FresnelOnly) : std::min(s.WaterReflAngleFade, 2u);
 		flags |= (fade << ShaderFlag::WaterReflFadeShift);
-		if (s.WaterReflDebug)
+		if (DebugViewOn())  // (53p) + Reflection Owner
 			flags |= ShaderFlag::WaterReflDebug;
 		if (g_blurValid)
 			flags |= ShaderFlag::WaterReflBlurValid;
@@ -1011,6 +1017,11 @@ namespace WaterReflections
 		BeginFrameIfNeeded();
 		if (g_ordEndDeferred < 0)
 			g_ordEndDeferred = g_ordinal;
+	}
+
+	void SetOwnerView(bool a_on)
+	{
+		g_ownerForced = a_on;
 	}
 
 	void DrawSettings()
@@ -1201,10 +1212,10 @@ namespace WaterReflections
 					}
 					// (53p) The sub-views of the clean path (RT water on with Water: One Clean Path).
 					{
-						const char* kModes[3] = { "Source", "RT Hit Type", "RT Hit Distance" };
-						int mode = static_cast<int>(std::min(g_rtDebugMode, 2u));
-						if (ImGui::Combo("Water Debug Sub-view", &mode, kModes, 3))
-							g_rtDebugMode = static_cast<uint32_t>(std::clamp(mode, 0, 2));
+						const char* kModes[4] = { "Source", "RT Hit Type", "RT Hit Distance", "Owner" };
+						int mode = static_cast<int>(std::min(g_rtDebugMode, 3u));
+						if (ImGui::Combo("Water Debug Sub-view", &mode, kModes, 4))
+							g_rtDebugMode = static_cast<uint32_t>(std::clamp(mode, 0, 3));
 						if (auto _tt = Util::HoverTooltipWrapper())
 							ImGui::TextUnformatted(
 								"Not saved. Only with ray-traced water reflections and F11 > Ray Tracing > Reflections > Water: One Clean Path on; drawn by the\n"
@@ -1214,7 +1225,15 @@ namespace WaterReflections
 								"purple = the ray found nothing: the game's own cube (far LOD and sky).\n"
 								"RT Hit Type: white = static, green = object, cyan = cut-out (leaves), violet = character, brown = terrain, blue = nothing hit,\n"
 								"grey = no water ray near the pixel.\n"
-								"RT Hit Distance: green (64 units) to red (16384 units and more), blue = nothing hit, grey = no water ray.");
+								"RT Hit Distance: green (64 units) to red (16384 units and more), blue = nothing hit, grey = no water ray.
+"
+								"Owner: the same colours as F11 > Ray Tracing > Reflections > Diagnostics > Reflection Debug View > Reflection Owner (works with
+"
+								"or without ray-traced water; needs the Water Reflection Chain): green = screen tracer, yellow / pink / orange = RT screen / remembered /
+"
+								"shaded, cyan = cubemap march (position-matched), blue = dynamic cubemap, purple = engine cube or sky, grey = no reflection weight;
+"
+								"brightness = the water's Fresnel.");
 					}
 				} else {
 					ImGui::TextDisabled("green = screen hit, cyan = sky hit, blue = cubemap, grey = angle fade 0");
