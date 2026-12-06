@@ -412,7 +412,7 @@ namespace RayTracingPointLights
 			std::uint32_t owner = 0;  // (46e) merged only with lights of the same carrier (or none)
 			std::uint32_t first = 0;  // first member in the member list
 			std::uint32_t slot = UINT32_MAX;
-			int farLevel = 0;  // (53q) B3: its seed's far merge level
+			int farLevel = -1;  // (53q) B3: its seed's far merge level (-1: none)
 			// (46x) A direct fill (never merged), its aim; the rooms' box (every member boxed: the union; else none).
 			bool direct = false;
 			bool aimed = false;
@@ -902,6 +902,17 @@ namespace RayTracingPointLights
 					*hist = History{};  // a new light at the address of an old one
 					hist->niLight = r.niLight;
 				}
+				// (53q) The kept tags' identity: a new serial for a new history, or for a light seen far from where it was last seen.
+				{
+					const double here[3] = { static_cast<double>(r.pos[0]), static_cast<double>(r.pos[1]), static_cast<double>(r.pos[2]) };
+					if (hist->serial == 0 || (hist->lastPosValid && DistSq(hist->lastPos, here) > kIdentityJump * kIdentityJump)) {
+						hist->serial = nextSerial_++;
+						if (nextSerial_ == 0)
+							nextSerial_ = 1;
+					}
+					std::copy_n(here, 3, hist->lastPos);
+					hist->lastPosValid = true;
+				}
 				hist->seen = a_frame;
 			}
 			if (hist && steadySelection) {
@@ -973,7 +984,13 @@ namespace RayTracingPointLights
 				std::copy_n(hist->steady, 3, pos);
 			// (50n) Steady Light Selection: no memory in the cuts (wasTagged stays false); with the remainder ray the band below them is admitted.
 			const float cutScale = steadySelection ? (a_config.remainder ? kBandShare : 1.0f) : (wasTagged ? 0.8f : 1.0f);
-			const bool limits = !forced && !beam;
+			// (53q) A slotless shadow light (Keep Lit) has no engine shadow map: an ordinary light for the trace (not native).
+			const bool native = r.shadow && r.shadowIndex != 255;
+			// (53q) Steady Light Shadows: a light holding an engine shadow slot (omni / hemi / spot) is traced for as long as it holds it, as a
+			// forced one (no fade, distance, size, brightness, frustum or portal rule, never capped): its shadow never hands over from the
+			// trace to its shadow map while it holds the slot (at most a few lights; their shadow maps are left out while traced).
+			const bool nativeHold = native && a_config.steadyShadows;
+			const bool limits = !forced && !beam && !nativeHold;
 			if (limits && r.lodDimmer < a_config.minLodDimmer) {
 				++stats_.byReason[kRejectFaded];
 				continue;
@@ -984,7 +1001,7 @@ namespace RayTracingPointLights
 			}
 			const float intensity = smoothIntensity;
 			const float intensityBeforeFade = r.lodDimmer > 1e-4f ? intensity / r.lodDimmer : intensity;
-			if (!forced && intensityBeforeFade < a_config.minIntensity * cutScale) {
+			if (limits && !forced && intensityBeforeFade < a_config.minIntensity * cutScale) {
 				++stats_.byReason[kRejectIntensity];
 				continue;
 			}
@@ -994,7 +1011,9 @@ namespace RayTracingPointLights
 				++stats_.byReason[kRejectDistance];
 				continue;
 			}
-			if (limits && (pos[0] < a_rect[0] || pos[1] < a_rect[1] || pos[0] > a_rect[2] || pos[1] > a_rect[3])) {
+			// (53q) The traced area (the loaded cells; indoors the whole cell) applies to engine shadow lights too: outside it there is no
+			// geometry to trace (the game gives its shadow slots to lights near the camera, inside it).
+			if ((limits || nativeHold) && (pos[0] < a_rect[0] || pos[1] < a_rect[1] || pos[0] > a_rect[2] || pos[1] > a_rect[3])) {
 				++stats_.byReason[kRejectOutside];
 				continue;
 			}
@@ -1015,8 +1034,6 @@ namespace RayTracingPointLights
 			}
 			// The census category (cached per light; a few new lights read per frame, nearest first is not needed:
 			// the filters above leave only lit fixtures near the camera).
-			// (53q) A slotless shadow light (Keep Lit) has no engine shadow map: an ordinary light for the trace (not native).
-			const bool native = r.shadow && r.shadowIndex != 255;
 			bool include = false;
 			if (!classified && !Util::LightCensus::ClassifyCached(light, r.radius, a_frame, classifyBudget, category, &traits)) {
 				if (!forced) {
@@ -1068,7 +1085,8 @@ namespace RayTracingPointLights
 				++stats_.byReason[kRejectCategory];
 				continue;
 			}
-			addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, forced, native, spot, beam);
+			if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, forced, native, spot, beam); c && nativeHold)
+				c->score = FLT_MAX;  // (53q) never capped while it holds its engine shadow slot
 		}
 
 		// (46x) Fill lights, in the order of the rules: (b) a fill only by its "ambient" plugin, named like a fire / candle / torch or
@@ -1234,7 +1252,7 @@ namespace RayTracingPointLights
 						// below keeps it to its rooms' pixels on the GPU).
 						bool drop = false;
 						for (const auto& p : planes) {
-							if (steadySelection)
+							if (steadySelection || (c.native && a_config.steadyShadows))  // (53q) an engine shadow light: kept while it holds its slot
 								break;
 							double d = p[3];
 							for (int a = 0; a < 3; ++a)
@@ -1588,17 +1606,21 @@ namespace RayTracingPointLights
 					keyOrder.push_back(i);
 			}
 			std::sort(keyOrder.begin(), keyOrder.end(), [](std::uint32_t a, std::uint32_t b) { return candidates[a].light < candidates[b].light; });
-			// (53q) B3 Merge Far Lights: per static candidate (world light, not carried, not a spot / direct / fill) its far merge level
-			// (not an engine shadow-map light) round(4 x d / limit), held while 4 x d / limit stays within kFarLevelHold of it (no regrouping when the camera moves a little).
-			// A pair merges within max(the merge distance, 16 << the smaller of the two levels). Off: every level 0 and the merge distance alone.
+			// (53q) B3 Merge Far Lights: per static candidate (world light, not carried, not a spot / direct / fill, not an engine shadow-map
+			// light) its far merge radius clamp(k x d, kFarMergeMin, kFarMergeMax) (k: Far Light Merge Strength) as a half-octave level
+			// x = 2 log2(radius / 16), held while x stays within kFarLevelHold of it (no regrouping while the camera moves a little: the radius
+			// changes in steps of 1.41 x, each only after the distance changed by about 1.68 x half a step). A pair merges within
+			// max(the merge distance, the smaller of the two radii). Off (or not eligible): level -1, the merge distance alone.
 			static thread_local std::vector<int> farLevel;
-			farLevel.assign(candidates.size(), 0);
-			if (a_config.mergeFar && a_config.maxDistance > 1.0f) {
+			farLevel.assign(candidates.size(), -1);
+			if (a_config.mergeFar) {
+				const double k = std::isfinite(a_config.mergeFarStrength) ? std::clamp(static_cast<double>(a_config.mergeFarStrength), static_cast<double>(kFarMergeStrengthMin), static_cast<double>(kFarMergeStrengthMax)) : static_cast<double>(kFarMergeStrengthDefault);
 				for (const std::uint32_t i : keyOrder) {
 					const auto& c = candidates[i];
 					if (c.kind != 0 || c.owner != 0 || c.spot || c.direct || c.fill || c.native)
 						continue;
-					const double x = std::clamp(4.0 * std::sqrt(DistSq(c.pos, a_camera)) / a_config.maxDistance, 0.0, static_cast<double>(kFarLevels));
+					const double radius = std::clamp(k * std::sqrt(DistSq(c.pos, a_camera)), kFarMergeMin, kFarMergeMax);
+					const double x = std::clamp(2.0 * std::log2(radius / kFarMergeMin), 0.0, static_cast<double>(kFarLevels));
 					if (!std::isfinite(x))
 						continue;
 					auto* h = static_cast<History*>(c.hist);
@@ -1611,6 +1633,7 @@ namespace RayTracingPointLights
 					farLevel[i] = level;
 				}
 			}
+			const auto farRadius = [](int a_level) { return std::min(kFarMergeMin * std::exp2(0.5 * static_cast<double>(a_level)), kFarMergeMax); };
 			for (const std::uint32_t i : keyOrder) {
 				const auto& c = candidates[i];
 				std::uint32_t found = UINT32_MAX;
@@ -1621,9 +1644,8 @@ namespace RayTracingPointLights
 					if (group.spot || group.direct || group.kind != c.kind || group.owner != c.owner || group.fill != c.fill)
 						continue;
 					const double d = DistSq(group.anchor, c.pos);
-					const int level = std::min(farLevel[i], group.farLevel);
-					if (level > 0) {
-						const double r = std::max(fixedMergeDistance, kFarMergeBase * static_cast<double>(1 << level));
+					if (farLevel[i] >= 0 && group.farLevel >= 0) {
+						const double r = std::max(fixedMergeDistance, farRadius(std::min(farLevel[i], group.farLevel)));
 						if (d <= r * r && (found == UINT32_MAX || d < best)) {
 							best = d;
 							found = g;
@@ -1898,6 +1920,9 @@ namespace RayTracingPointLights
 		// source moved since last frame goes to the denoiser (SlotMotion): a moving light drops its history in proportion.
 		std::array<bool, kMaxSources> taken{};
 		motion_.fill(255);
+		// (53q) B1: a static faded group's traced position glides over kFadeSeconds when its centre jumps (a merge regrouped, a group split
+		// off): its shadow moves instead of jumping. Carried / player / spell lights, engine shadow-map lights, spots and aimed fills: as 53p.
+		const auto Glides = [fade](const Group& a_group) { return fade && a_group.kind == 0 && a_group.owner == 0 && !a_group.native && !a_group.spot && !a_group.direct; };
 		// (47w) First a group's own slot from last frame (same identity: a member stayed), so membership changes do not move it to a
 		// new slot (the denoiser's history goes with the slot); the motion of its centre goes to the denoiser as below.
 		for (const std::uint32_t g : order) {
@@ -1987,18 +2012,28 @@ namespace RayTracingPointLights
 			group.slot = pick;
 			taken[pick] = true;
 			// (53q) B1: a new source fades in (raised below; 1 at once without the fade) from the strongest shadow its lights showed last
-			// frame (0 for new lights; a group that split off keeps its lights' shadow instead of dropping to 0).
+			// frame (0 for new lights; a group that split off keeps its lights' shadow instead of dropping to 0), and its position glides from
+			// where that shadow came from (the old source) to its own centre (no jump of the shadow's direction).
 			float inherit = 0.0f;
+			const double* inheritPos = nullptr;
 			if (fade) {
 				for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 					if (memberGroup[i] != g)
 						continue;
 					const auto* h = static_cast<const History*>(candidates[i].hist);
-					if (h && h->shownFrame != 0 && a_frame - h->shownFrame <= 2u)
-						inherit = std::max(inherit, h->shown);
+					if (h && h->shownFrame != 0 && a_frame - h->shownFrame <= 2u && h->shown > inherit) {
+						inherit = h->shown;
+						inheritPos = h->shownPos;
+					}
 				}
 			}
 			slots_[pick].strength = std::clamp(inherit, 0.0f, 1.0f);
+			slots_[pick].fresh = true;
+			slots_[pick].glideT = 1.0f;
+			if (inheritPos && Glides(group)) {
+				std::copy_n(inheritPos, 3, slots_[pick].glideFrom);
+				slots_[pick].glideT = 0.0f;
+			}
 			++stats_.slotChanges;
 		}
 
@@ -2040,6 +2075,17 @@ namespace RayTracingPointLights
 			const std::uint32_t weak = static_cast<std::uint32_t>(std::lround((1.0f - s) * 255.0f));
 			return weak == 0u ? 0u : ((weak << kSourceStrengthShift) | (keepByte << kSourceKeepShift));
 		};
+		// (46x) A room box (world) as the trace reads it: camera-relative half floats rounded outward, 48 units more on each side, in spot[0..2].
+		const auto packRoomBox = [&](const double (&a_lo)[3], const double (&a_hi)[3], float* o_spot) {
+			std::uint16_t h[6];
+			for (int k = 0; k < 3; ++k) {
+				h[k] = HalfDirected(static_cast<float>(a_lo[k] - a_camera[k] - 48.0), true);
+				h[3 + k] = HalfDirected(static_cast<float>(a_hi[k] - a_camera[k] + 48.0), false);
+			}
+			const std::uint32_t packed[3] = { h[0] | (static_cast<std::uint32_t>(h[1]) << 16), h[2] | (static_cast<std::uint32_t>(h[3]) << 16),
+				h[4] | (static_cast<std::uint32_t>(h[5]) << 16) };
+			std::memcpy(o_spot, packed, sizeof(packed));
+		};
 		for (const std::uint32_t g : order) {
 			const auto& group = groups[g];
 			if (group.slot == UINT32_MAX || !group.strongest)
@@ -2057,11 +2103,38 @@ namespace RayTracingPointLights
 			slot.strength = (!fade || group.spot || (group.native && slot.strength <= 0.0f)) ? 1.0f : std::min(slot.strength + fadeStep, 1.0f);
 			if (!std::isfinite(slot.strength))
 				slot.strength = 1.0f;
+			// (53q) B1 glide: the traced position. A new slot starts where its inherited shadow came from (else at its centre); a kept slot
+			// whose centre jumped more than kGlideMin starts a new glide from where it is now; smaller changes follow at once.
+			if (!Glides(group)) {
+				slot.glideT = 1.0f;
+				std::copy_n(group.pos, 3, slot.shown);
+				std::copy_n(group.pos, 3, slot.glideTo);
+			} else {
+				if (slot.fresh) {
+					if (slot.glideT < 1.0f)
+						std::copy_n(slot.glideFrom, 3, slot.shown);
+					else
+						std::copy_n(group.pos, 3, slot.shown);
+				} else if (DistSq(group.pos, slot.glideTo) > kGlideMin * kGlideMin) {
+					std::copy_n(slot.shown, 3, slot.glideFrom);  // the centre jumped: glide from where it is now
+					slot.glideT = 0.0f;
+				} else if (slot.glideT >= 1.0f) {
+					std::copy_n(group.pos, 3, slot.glideFrom);  // a small drift: at once
+				}
+				std::copy_n(group.pos, 3, slot.glideTo);
+				slot.glideT = std::min(slot.glideT + fadeStep, 1.0f);
+				if (!std::isfinite(slot.glideT))
+					slot.glideT = 1.0f;
+				const double t = static_cast<double>(slot.glideT) * slot.glideT * (3.0 - 2.0 * slot.glideT);
+				for (int k = 0; k < 3; ++k)
+					slot.shown[k] = slot.glideFrom[k] + (slot.glideTo[k] - slot.glideFrom[k]) * t;
+			}
+			slot.fresh = false;
 			const auto& s = *group.strongest;
 			auto& out = o_sources[group.slot];
-			out.posRadius[0] = static_cast<float>(group.pos[0] - a_camera[0]);
-			out.posRadius[1] = static_cast<float>(group.pos[1] - a_camera[1]);
-			out.posRadius[2] = static_cast<float>(group.pos[2] - a_camera[2]);
+			out.posRadius[0] = static_cast<float>(slot.shown[0] - a_camera[0]);
+			out.posRadius[1] = static_cast<float>(slot.shown[1] - a_camera[1]);
+			out.posRadius[2] = static_cast<float>(slot.shown[2] - a_camera[2]);
 			// (46t) The reach: the trace's per-pixel source test and its ranking range (the shading of the engine's lights is
 			// their own; the trace only picks which sources to shadow-test at a pixel and returns a visibility mask).
 			out.posRadius[3] = group.reach;
@@ -2121,14 +2194,7 @@ namespace RayTracingPointLights
 				}
 			} else if (group.boxed) {
 				// (46x) Ranked only inside its rooms' box (camera-relative, half floats rounded outward, 48 units more on each side).
-				std::uint16_t h[6];
-				for (int k = 0; k < 3; ++k) {
-					h[k] = HalfDirected(static_cast<float>(group.boxLo[k] - a_camera[k] - 48.0), true);
-					h[3 + k] = HalfDirected(static_cast<float>(group.boxHi[k] - a_camera[k] + 48.0), false);
-				}
-				const std::uint32_t packed[3] = { h[0] | (static_cast<std::uint32_t>(h[1]) << 16), h[2] | (static_cast<std::uint32_t>(h[3]) << 16),
-					h[4] | (static_cast<std::uint32_t>(h[5]) << 16) };
-				std::memcpy(out.spot, packed, sizeof(packed));
+				packRoomBox(group.boxLo, group.boxHi, out.spot);
 				out.info[0] |= kSourceRoomBox;
 			}
 			// (50o) Remainder ray merge: a merged group wider than the Light Size casts from an emitter of its members' spread (spot[3]; a room
@@ -2164,6 +2230,9 @@ namespace RayTracingPointLights
 			out.info[0] |= strengthBits(slot.strength * (slot.noFade ? 1.0f : distanceBand(group.pos)));
 			slot.frozen = out;
 			std::copy_n(a_camera, 3, slot.frozenCamera);
+			slot.frozenBoxed = (out.info[0] & kSourceRoomBox) != 0u;
+			std::copy_n(group.boxLo, 3, slot.frozenBoxLo);
+			std::copy_n(group.boxHi, 3, slot.frozenBoxHi);
 			slot.frozenFill = fillEmitter_[group.slot];
 			slot.frozenEmitter = ((emitterSlots_ >> group.slot) & 1ull) != 0;
 			stats_.carried += group.owner ? 1 : 0;
@@ -2187,6 +2256,11 @@ namespace RayTracingPointLights
 			}
 			std::copy_n(a_camera, 3, slot.frozenCamera);
 			out.info[0] &= ~(kSourceRoomBox | 0xFFFF0000u);
+			// (53q) Its rooms' box stays (repacked camera-relative as above): a fading shadow is ranked only inside its rooms, as before.
+			if (slot.frozenBoxed) {
+				packRoomBox(slot.frozenBoxLo, slot.frozenBoxHi, out.spot);
+				out.info[0] |= kSourceRoomBox;
+			}
 			out.info[0] |= strengthBits(slot.strength * distanceBand(slot.pos));
 			slot.frozen = out;
 			fillEmitter_[s] = slot.frozenFill;
@@ -2289,20 +2363,36 @@ namespace RayTracingPointLights
 			if (!slots_[s].fading)
 				slots_[s].tags.clear();
 		if (fade) {
+			// Each kept tag carries its light's serial (History::serial).
 			for (const auto& t : tags_) {
 				const std::uint32_t src = t.second & kTagSourceMask;
-				if (src != 0 && src <= kMaxSources && slots_[src - 1].live && !slots_[src - 1].fading && !slots_[src - 1].noFade)
-					slots_[src - 1].tags.push_back(t);
+				if (src == 0 || src > kMaxSources || !slots_[src - 1].live || slots_[src - 1].fading || slots_[src - 1].noFade)
+					continue;
+				const auto h = history_.find(t.first);
+				if (h != history_.end() && h->second.serial != 0)
+					slots_[src - 1].tags.push_back({ t.first, t.second, h->second.serial });
 			}
+			// (53q) A kept tag goes only to the light it was taken from, never to another light at the same address: its history must still
+			// have that serial (a new NiLight or a light seen far from the old one's place starts a new serial), and the address is either a
+			// light this frame looked at (its serial is current) or in none of this frame's lists (Light Limit Fix's copy of a gone light,
+			// fading out: no other light holds the address this frame). A light in the lists that the rules did not look at gets none.
+			static thread_local std::vector<const RE::BSLight*> present;
+			present.assign(lights.begin(), lights.end());
+			std::sort(present.begin(), present.end());
 			const std::size_t own = tags_.size();
 			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
 				if (!slots_[s].live || !slots_[s].fading)
 					continue;
 				for (const auto& t : slots_[s].tags) {
-					const auto it = std::lower_bound(tags_.begin(), tags_.begin() + own, t.first, [](const auto& a_entry, const RE::BSLight* a_key) { return a_entry.first < a_key; });
-					if (it != tags_.begin() + own && it->first == t.first)
+					const auto it = std::lower_bound(tags_.begin(), tags_.begin() + own, t.light, [](const auto& a_entry, const RE::BSLight* a_key) { return a_entry.first < a_key; });
+					if (it != tags_.begin() + own && it->first == t.light)
 						continue;  // tagged this frame (its new source wins)
-					tags_.push_back(t);
+					const auto h = history_.find(t.light);
+					if (h == history_.end() || h->second.serial != t.serial)
+						continue;  // another light now (or forgotten)
+					if (h->second.seen != a_frame && std::binary_search(present.begin(), present.end(), t.light))
+						continue;  // in the lists but not looked at: its identity is not confirmed
+					tags_.emplace_back(t.light, t.tag);
 				}
 			}
 			if (tags_.size() != own) {
@@ -2318,6 +2408,7 @@ namespace RayTracingPointLights
 				if (const auto it = history_.find(t.first); it != history_.end()) {
 					it->second.shown = slots_[src - 1].strength;
 					it->second.shownFrame = a_frame;
+					std::copy_n(slots_[src - 1].shown, 3, it->second.shownPos);  // (53q) where that shadow came from (a new slot glides from there)
 				}
 			}
 		}

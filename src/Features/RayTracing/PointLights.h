@@ -253,6 +253,8 @@ namespace RayTracingPointLights
 		bool noHardCut = false;
 		bool mergeFar = false;
 		float ssplsFraction = 0.0f;
+		// (53q) B3 "Far Light Merge Strength" k: a static candidate's merge radius = clamp(k x distance, kFarMergeMin, kFarMergeMax).
+		float mergeFarStrength = 0.15f;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -283,11 +285,21 @@ namespace RayTracingPointLights
 	/// (53q) B2 No Hard Distance Cut: admitted up to kNoCutBandHi x the distance limit, strength smoothstep(kNoCutBandHi, kNoCutBandLo, d / limit).
 	inline constexpr double kNoCutBandLo = 0.9;
 	inline constexpr double kNoCutBandHi = 1.15;
-	/// (53q) B3 Merge Far Lights: static groups merge within 16 << level units, level = round(4 x d / limit) (16 near, 256 at the limit), kept
-	/// while 4 x d / limit stays within kFarLevelHold of it.
-	inline constexpr double kFarMergeBase = 16.0;
-	inline constexpr int kFarLevels = 4;
+	/// (53q) B3 Merge Far Lights: a static candidate's merge radius clamp(k x d, kFarMergeMin, kFarMergeMax) (k: Far Light Merge Strength),
+	/// held in half-octave levels (radius kFarMergeMin x 2^(level / 2), levels 0 - kFarLevels) that change only once 2 log2(k d / 16) is
+	/// kFarLevelHold past the held level (stable membership while the camera moves). A pair merges within the smaller of the two radii.
+	inline constexpr double kFarMergeMin = 16.0;
+	inline constexpr double kFarMergeMax = 512.0;
+	inline constexpr int kFarLevels = 10;  // 2 x log2(512 / 16)
 	inline constexpr double kFarLevelHold = 0.75;
+	inline constexpr float kFarMergeStrengthMin = 0.05f;
+	inline constexpr float kFarMergeStrengthMax = 0.30f;
+	inline constexpr float kFarMergeStrengthDefault = 0.15f;
+	/// (53q) B1: a static group whose centre moved more than this since last frame (a merge regrouped) glides its traced position there over
+	/// kFadeSeconds (smaller moves: at once, as 53p; the steady positions' own slow drift stays below it).
+	inline constexpr double kGlideMin = 4.0;
+	/// (53q) The kept tags' identity: a light seen more than this far from where it was last seen gets a new serial (another light).
+	inline constexpr double kIdentityJump = 256.0;
 	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
 	inline constexpr double kSteadyPositionSeconds = 0.325;
 	/// (50a) A fixture mesh this close to a meshless light (its reference) makes the light that mesh's own (not a fill): the 46s
@@ -464,7 +476,25 @@ namespace RayTracingPointLights
 			double frozenCamera[3]{};
 			std::uint8_t frozenFill = 0;
 			bool frozenEmitter = false;
-			std::vector<std::pair<const RE::BSLight*, std::uint32_t>> tags;
+			// (53q) The kept tags with their light's serial (History::serial): lent only to that same light, never to another at its address.
+			struct KeptTag
+			{
+				const RE::BSLight* light;
+				std::uint32_t tag;
+				std::uint32_t serial;
+			};
+			std::vector<KeptTag> tags;
+			// (53q) B1 glide: the traced position (world) moving from glideFrom to glideTo (glideT 0 -> 1 over kFadeSeconds); fresh: taken
+			// this frame (glideFrom set by the pick when it inherits a shadow).
+			bool fresh = false;
+			float glideT = 1.0f;
+			double glideFrom[3]{};
+			double glideTo[3]{};
+			double shown[3]{};
+			// (53q) Its rooms' box (world), kept while it fades out (repacked camera-relative each frame).
+			bool frozenBoxed = false;
+			double frozenBoxLo[3]{};
+			double frozenBoxHi[3]{};
 		};
 		std::array<Slot, kMaxSources> slots_{};
 		std::array<std::uint8_t, kMaxSources> motion_{};
@@ -515,6 +545,11 @@ namespace RayTracingPointLights
 			// (53q) B1: the strength of the source its tag pointed to last time (a new slot of its group starts there: a split group does not pop).
 			float shown = 0.0f;
 			std::uint32_t shownFrame = 0;
+			double shownPos[3]{};  // (53q) where that source was (a new slot inherits only from a source at about its place)
+			// (53q) The kept tags' identity: a new serial for another light at this address (another NiLight, or seen far from its last place).
+			std::uint32_t serial = 0;
+			double lastPos[3]{};
+			bool lastPosValid = false;
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU
@@ -541,6 +576,7 @@ namespace RayTracingPointLights
 		/// Seconds between the selection of frame a_frame and the current one (+inf when unknown: never, or older than the table).
 		[[nodiscard]] double SecondsSince(std::uint32_t a_frame) const;
 		std::uint32_t nextGroupId_ = 1;
+		std::uint32_t nextSerial_ = 1;  // (53q) History::serial (0 = none)
 		std::vector<Reach> reach_;  // (46s)
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer
 		std::uint64_t emitterSlots_ = 0;                                        // (46x)

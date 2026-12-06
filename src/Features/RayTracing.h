@@ -690,12 +690,14 @@ public:
 		//     gives it up (the slot stays traced while it fades out); vis = lerp(1, vis, strength) in the trace, before the denoiser.
 		//   PointNoHardCut "No Hard Distance Cut": lights up to kDistanceBandFar x the distance limit are admitted, their shadow strength
 		//     smoothstep(kDistanceBandFar, kDistanceBandNear, distance / limit).
-		//   PointMergeFar "Merge Far Lights": High traces up to 64 sources; static groups merge within a radius growing with their distance
-		//     (16 units near to 256 at the limit, in steps with hysteresis), so the source cap is not reached.
+		//   PointMergeFar "Merge Far Lights": High traces up to 64 sources; static groups merge within a radius growing with their distance:
+		//     clamp(PointMergeFarStrength x distance, 16, 512) units, in half-octave steps with hysteresis ("Far Light Merge Strength", 0.05 - 0.30).
+		//   The master also keeps every light holding an engine shadow slot traced while it holds it (no distance / cap hand-over to its shadow map).
 		bool PointSteadyShadows = true;
 		bool PointShadowFade = true;
 		bool PointNoHardCut = true;
 		bool PointMergeFar = true;
+		float PointMergeFarStrength = 0.15f;
 		// (53p) Part B: ReflectionsMode 4 = Mirrors. ReflectionsMirrorStart / End "RT Mirror Start / End" (roughness: RT owns below Start,
 		// fades to SSRT up to End, no RT work above). ReflectionsMirrorScreenFirst "Smooth Surfaces: Screen First (old)" (the mirror band keeps
 		// the screen-first / RT-fills-holes composition: a comparison). ReflectionsWaterClean "Water: One Clean Path" (RT on: the mirror ray

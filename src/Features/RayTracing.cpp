@@ -2280,6 +2280,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
 		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
+		{
+			const float k = read("PointMergeFarStrength", defaults.PointMergeFarStrength);
+			settings.PointMergeFarStrength = std::isfinite(k) ? std::clamp(k, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : defaults.PointMergeFarStrength;
+		}
 		settings.ReflectionsMirrorStart = std::clamp(read("ReflectionsMirrorStart", defaults.ReflectionsMirrorStart), 0.0f, 0.6f);
 		settings.ReflectionsMirrorEnd = std::clamp(read("ReflectionsMirrorEnd", defaults.ReflectionsMirrorEnd), 0.02f, 0.8f);
 		settings.ReflectionsMirrorScreenFirst = read("ReflectionsMirrorScreenFirst", defaults.ReflectionsMirrorScreenFirst);
@@ -2527,6 +2531,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointNoHardCut"] = settings.PointNoHardCut;
 	o_json["PointMergeFar"] = settings.PointMergeFar;
+	o_json["PointMergeFarStrength"] = settings.PointMergeFarStrength;
 	o_json["ReflectionsMirrorStart"] = settings.ReflectionsMirrorStart;
 	o_json["ReflectionsMirrorEnd"] = settings.ReflectionsMirrorEnd;
 	o_json["ReflectionsMirrorScreenFirst"] = settings.ReflectionsMirrorScreenFirst;
@@ -6724,6 +6729,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.shadowFade = settings.PointSteadyShadows && settings.PointShadowFade;
 	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
 	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
+	config.mergeFarStrength = settings.PointMergeFarStrength;
 	// B1: SSPLS's ray as a share of the light distance (Lighting: min(distance x RayLength, 0.95 x distance)); 0 when SSPLS does not run.
 	{
 		const auto& sspls = globals::features::screenSpacePointLightShadows;
@@ -13201,6 +13207,8 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Checkbox("Steady Light Shadows", &settings.PointSteadyShadows);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Ray-traced point-light shadows no longer pop in and out when you walk or turn:");
+			ImGui::Text("  a light the game gives one of its few shadow maps stays ray traced for as long as it has it (at any distance, never left out");
+			ImGui::Text("  by the light limit), so its shadow never switches between the traced one and the shadow map;");
 			ImGui::Text("  a static light that just made the list of traced lights keeps its place for 2 s (was 0.5 s), and the three parts below.");
 			ImGui::Text("Off: 53p (every part below off too).");
 		}
@@ -13210,20 +13218,34 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("A light's traced shadow fades in over about half a second when the light starts being traced, and fades out the same");
 			ImGui::Text("  way when it stops (the light is traced a little longer while its shadow fades), instead of appearing or vanishing at once.");
-			ImGui::Text("  Shadows within the screen-space shadows' short reach stay as they were during the fade. Indoors the game's own");
-			ImGui::Text("  shadow-map lights cross-fade between their shadow map and the traced shadow. Off: shadows switch at once.");
+			ImGui::Text("  Shadows within the screen-space shadows' short reach stay as they were during the fade.");
+			ImGui::Text("  A light's traced position glides (half a second) when nearby lights regroup, instead of jumping. Off: shadows switch at once.");
 		}
 		ImGui::Checkbox("No Hard Distance Cut", &settings.PointNoHardCut);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Lights near Max Distance fade their traced shadow out over a band (90 %% - 115 %% of Max Distance) instead of losing it");
-			ImGui::Text("  at one exact distance. The game's own shadow-map lights keep the old cut (their shadow map takes over there).");
+			ImGui::Text("  at one exact distance.");
 			ImGui::Text("Off: the hard cut at Max Distance.");
 		}
 		ImGui::Checkbox("Merge Far Lights", &settings.PointMergeFar);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Far-away static lights close to each other share one traced shadow (within 16 units near you, growing to 256 units at Max");
-			ImGui::Text("  Distance), so crowded halls stay under the light limit and lights stop swapping in and out of it. High traces up to 64");
-			ImGui::Text("  lights (was 48). Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
+			ImGui::Text("Far-away static lights close to each other share one traced shadow (within Far Light Merge Strength x their distance,");
+			ImGui::Text("  at least 16 and at most 512 units), so crowded halls stay under the light limit and lights stop swapping in and out of it.");
+			ImGui::Text("  High traces up to 64 lights (was 48). Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
+		}
+		{
+			ImGui::BeginDisabled(!settings.PointMergeFar);
+			ImGui::Indent();
+			ImGui::SliderFloat("Far Light Merge Strength", &settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax, "%.2f");
+			settings.PointMergeFarStrength = std::isfinite(settings.PointMergeFarStrength) ? std::clamp(settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : 0.15f;
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("How far apart far lights may be and still share one shadow, as a share of their distance from you (0.15: lights 2000 units");
+				ImGui::Text("  away merge within about 300 units). Higher: fewer traced lights, so fewer lights at the limit swap in and out (each swap fades),");
+				ImGui::Text("  but far shadows get softer and their direction is averaged over more lights. Lower: sharper far shadows, more swaps.");
+				ImGui::Text("  In very crowded halls some swapping at the light limit is expected at any setting; it always fades.");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
