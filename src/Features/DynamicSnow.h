@@ -49,6 +49,8 @@
 struct DynamicSnow : Feature
 {
 public:
+	/// (53p) The cold-region mask (R8, null until built), for Ray Tracing's reflection shading (Shading Matches Screen > Snow).
+	[[nodiscard]] ID3D11ShaderResourceView* ColdMaskSRV() const { return coldMaskSRV.get(); }
 	virtual inline std::string GetName() override { return "Dynamic Snow"; }
 	virtual inline std::string GetShortName() override { return "DynamicSnow"; }
 	virtual inline std::string_view GetShaderDefineName() override { return "DYNAMIC_SNOW"; }

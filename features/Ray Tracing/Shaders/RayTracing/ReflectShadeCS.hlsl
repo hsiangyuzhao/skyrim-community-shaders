@@ -64,6 +64,7 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
 #include "Skylighting/Skylighting.hlsli"
+#include "DynamicSnow/DynamicSnow.hlsli"  // (53p) Snow: GetCoverage (its cold mask is this pass's own t21 load)
 
 cbuffer ReflectShadeCB : register(b0)
 {
@@ -96,6 +97,13 @@ static const uint kFlagWaterOnly = 0x40000u;
 // (53o) Shading Matches Screen (see the header).
 static const uint kFlagPbr = 0x80000u, kFlagScreenAmbient = 0x100000u, kFlagIblBound = 0x200000u, kFlagVertexColor = 0x400000u;
 static const uint kFlagFoliage = 0x800000u, kFlagCloud = 0x1000000u;
+// (53p) Shading Matches Screen, more sub-switches (each off = 53o): kFlagLeafWrap leaf cards wrapped to the sun (max(N.L lit, 0.5 + 0.5 N.L)),
+// kFlagSnow Dynamic Snow's accumulation on the hit (t21 its cold mask), kFlagWetBanks water hits near the water line darkened as Wetness
+// Effects' shore wetness, kFlagEmissionScreen the emission as Lighting adds it (glow x diffuse averaged per tap in linear, not x the
+// object's average vertex colour), kFlagNearStats the brightness classes count only hits within 2048 units (beyond: fog on screen).
+static const uint kFlagLeafWrap = 0x2000000u, kFlagSnow = 0x4000000u, kFlagWetBanks = 0x8000000u, kFlagEmissionScreen = 0x10000000u;
+static const uint kFlagNearStats = 0x80u;
+static const float kNearStatsDistance = 2048.0;
 static const uint kPadPbr = 1u, kPadPbrQuad = 0x80u, kPadPbrLayerShift = 8u;  // (53o) MaterialGpu.Pad (Backend kMatPad*)
 static const float kLeafBackLight = 0.4;                                        // (53o) leaf cards lit from behind (translucency)
 static const uint kHitCutoutType = 3u;
@@ -161,6 +169,7 @@ uint LampGridWord(uint a_index)
 Texture2D<sh2> DiffuseIBLTexture : register(t18);     // (53o) IBL's environment probe (SH, R / G / B at x = 0 / 1 / 2), kFlagIblBound
 Texture2D<sh2> DiffuseSkyIBLTexture : register(t19);  // (53o) IBL's sky probe
 TextureCube<float> CloudShadowsTexture : register(t20);  // (53o) Cloud Shadows' occlusion cube, kFlagCloud
+Texture2D<float> SnowColdMaskRT : register(t21);  // (53p) Dynamic Snow's cold-region mask (kFlagSnow with its Cold Map; DynamicSnow::ColdMask is PS-only)
 SamplerState LinearWrap : register(s0);
 
 RWTexture2D<float4> ShadeOut : register(u0);
@@ -428,6 +437,95 @@ float VertexColorOf(uint w0)
 	return 1.0 - k * k;
 }
 
+// (53p) Snow: DynamicSnow::ColdMask with this pass's t21 (the PS version reads t102).
+float SnowColdRT(float3 a_positionWS)
+{
+	const SharedData::DynamicSnowMapData m = SharedData::dynamicSnowMapData;
+	const float snowLine = smoothstep(m.SnowLineStart, m.SnowLineEnd, a_positionWS.z);
+	float mask = 1.0;
+	[branch] if (snowLine < 1.0 && m.MaskSize.x > 0u && m.MaskSize.y > 0u)
+	{
+		const float2 t = (a_positionWS.xy - m.MaskOrigin) * m.MaskInvTexelSize - 0.5;
+		const float2 tf = floor(t);
+		const float2 f = t - tf;
+		const int2 hi = int2(m.MaskSize) - 1;
+		const int2 i0 = clamp(int2(tf), 0, hi);
+		const int2 i1 = clamp(int2(tf) + 1, 0, hi);
+		const float a = SnowColdMaskRT.Load(int3(i0.x, i0.y, 0));
+		const float b = SnowColdMaskRT.Load(int3(i1.x, i0.y, 0));
+		const float c = SnowColdMaskRT.Load(int3(i0.x, i1.y, 0));
+		const float d = SnowColdMaskRT.Load(int3(i1.x, i1.y, 0));
+		mask = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
+	}
+	return max(mask, snowLine);
+}
+
+// (53p) Snow: Lighting.hlsl's accumulated snow on a hit (non-actor, non-tree path): DynamicSnow::GetCoverage with the hit's normal as both
+// normals, its amount x AmountScale (no-LOD fade, the cold map), x the skylighting probes' up visibility squared (outdoors only).
+float SnowCoverageRT(uint2 p, float3 a_hitPos, float3 N, float a_viewDistance)
+{
+	const SharedData::DynamicSnowSettings s = SharedData::dynamicSnowSettings;
+	[branch] if (!(s.Flags & DynamicSnow::FlagAccumulation) || !(s.Amount > 0.0) || SharedData::InInterior)
+		return 0.0;
+	const float3 absPos = a_hitPos + FrameBuffer::CameraPosAdjust[0].xyz;
+	float scale = 1.0;
+	[branch] if (s.Flags & DynamicSnow::FlagNoLodSnow)
+	{
+		const float2 d = abs(absPos.xy - SharedData::dynamicSnowMapData.LoadedCenter);
+		scale = 1.0 - smoothstep(SharedData::dynamicSnowMapData.FadeStart, SharedData::dynamicSnowMapData.FadeEnd, max(d.x, d.y));
+	}
+	[branch] if ((s.Flags & DynamicSnow::FlagColdMap) && scale > 0.0)
+		scale *= SnowColdRT(absPos);
+	const float amount = s.Amount * scale;
+	[branch] if (!(amount > 0.0))
+		return 0.0;
+	float coverage = DynamicSnow::GetCoverage(absPos, N, N, 1.0, a_viewDistance, amount);
+	[branch] if (coverage > 0.0 && (Size.w & kFlagSkylighting))
+	{
+		const sh2 skySH = Skylighting::sampleNoBias(SharedData::skylightingSettings, SkylightingProbeArray, a_hitPos + N * Skylighting::CELL_SIZE);
+		coverage *= pow(saturate(SphericalHarmonics::Unproject(skySH, float3(0, 0, 1))), 2);
+	}
+	return saturate(coverage);
+}
+
+// (53p) VanillaEmission's emit colour before the glow map (Color::EmitColor with this material's multiplier).
+float3 EmitBaseRT(MaterialGpu m)
+{
+	float3 emit = 0.0;
+	[branch] if (m.Glow.z & kEmitOn)
+	{
+		const float mult = max(m.Emit.w, 0.0);
+		emit = max(m.Emit.rgb, 0.0);
+		if (SharedData::linearLightingSettings.enableLinearLighting)
+			emit = pow(abs(emit / max(mult, 1e-5)), SharedData::linearLightingSettings.emitColorGamma) * mult * SharedData::linearLightingSettings.emitColorMult;
+	}
+	return emit;
+}
+
+// (53p) Emission as on Screen: Lighting.hlsl adds emitColor x glow to the diffuse colour per pixel and multiplies by the base colour, all in
+// its lighting space; the averaged 128^2 copies (gamma values averaged per mip, then pow) and their product of averages give 0.45 - 0.70 of
+// the per-pixel mean for a window (bright glass where the glow is). Here the mean of the per-tap products: 4 taps at one level finer, each
+// Diffuse(base) x Glowmap(glow) (Color:: conversions per tap), x the emit colour; not x the object's average vertex colour (glass vertices
+// are white on screen).
+float3 EmissionScreenRT(MaterialGpu m, float2 uv, float lod, float3 emit)
+{
+	const float fine = max(lod - 1.0, 0.0);
+	const float texel = exp2(fine) / 128.0;
+	const float2 offsets[4] = { float2(-0.25, -0.25), float2(0.25, -0.25), float2(-0.25, 0.25), float2(0.25, 0.25) };
+	const bool glowMap = (m.Glow.z & kEmitGlowMap) != 0u;
+	const bool glowCopy = glowMap && (m.Glow.x & 0xFFFFu) != 0xFFFFu;
+	float3 sum = 0.0;
+	[unroll] for (uint k = 0u; k < 4u; ++k)
+	{
+		const float2 at = uv + offsets[k] * texel * 2.0;
+		float3 g = 1.0;
+		[branch] if (glowMap)
+			g = glowCopy ? Color::Glowmap(SamplePage(m.Glow.x & 0xFFFFu, at, fine)) : 0.0;
+		sum += Color::Diffuse(SamplePage(m.Layer, at, fine)) * g;
+	}
+	return sum * 0.25 * emit;
+}
+
 // o_litLum / o_shadowLum (53o): the final luminance with the sun fully visible / fully hidden (the statistics' sun check).
 float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, bool a_pbr, MaterialGpu m, float2 uv, float lod, out float o_litLum, out float o_shadowLum)
 {
@@ -452,6 +550,8 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, bool a
 	float sunGeometry = saturate(nl);
 	[flatten] if ((Size.w & kFlagFoliage) && (w0 & 7u) == kHitCutoutType)
 		sunGeometry += kLeafBackLight * saturate(-nl);  // (53o) leaf cards facing away from the sun: lit through
+	[flatten] if ((Size.w & kFlagLeafWrap) && (w0 & 7u) == kHitCutoutType)
+		sunGeometry = max(sunGeometry, 0.5 + 0.5 * nl);  // (53p) Leaf Wrap: a card's normal is not the canopy's (half-Lambert)
 	float3 light = dirLightColor * sunGeometry * sunVisibility * directMult;
 	const float3 sunUnshadowed = dirLightColor * sunGeometry * directMult;  // (53o) statistics only
 
@@ -576,7 +676,9 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, bool a
 			light = max(light - bestLight, 0.0);  // (53h) the strongest lamp is hidden from the hit
 	}
 	float3 color;
-	[branch] if (Size.w & kFlagGlow)
+	[branch] if ((Size.w & kFlagGlow) && (Size.w & kFlagEmissionScreen) && !a_pbr && (m.Glow.z & kEmitOn) && !(m.Flags & 1u) && m.Layer != 0xFFFFu)
+		color = diffuse * light + EmissionScreenRT(m, uv, lod, EmitBaseRT(m));  // (53p) Emission as on Screen
+	else if (Size.w & kFlagGlow)
 		color = diffuse * (light + VanillaEmission(m, uv, lod));  // (48h) Lighting.hlsl: diffuseColor += emitColor; color = diffuseColor x baseColor
 	else
 		color = diffuse * light + max(m.Emissive.rgb, 0.0);  // 48g
@@ -689,6 +791,23 @@ bool ClearlyOnScreen(float3 hitPos)
 				{
 					const float fade = saturate(float(Size.z - readyFrame) / max(Params.x, 1.0));
 					use = known * fade * Params.y;
+					// (53p) Snow: Dynamic Snow's accumulation on the hit's albedo (Lighting: baseColor = lerp(baseColor, SnowColor, coverage)).
+					[branch] if (Size.w & kFlagSnow)
+					{
+						const float snow = SnowCoverageRT(p, hitPos, OctDecode8(s1 >> 16), length(hitPos));
+						albedo = lerp(albedo, Color::ColorToLinear(SharedData::dynamicSnowSettings.SnowColor), snow);
+					}
+					// (53p) Wet Banks: a water ray's hit near its own water line takes Wetness Effects' shore darkening (Lighting: shoreFactorAlbedo x
+					// MaxShoreWetness, squared; baseColor = lerp(c, pow(c, 1 + porosity x w), 0.5), porosity 1; PBR metals keep theirs: not here).
+					[branch] if ((Size.w & kFlagWetBanks) && (Size.w & kFlagWater) && (w0 & kWaterRecord) && !pbr)
+					{
+						const float range = max(SharedData::wetnessEffectsSettings.ShoreRange, 1e-3);
+						const float shore = saturate(1.0 - abs(hitPos.z - P.z) / range);
+						const float shoreAlbedo = hitPos.z < P.z ? 1.0 : shore;
+						float wet = shoreAlbedo * SharedData::wetnessEffectsSettings.MaxShoreWetness;
+						wet *= wet;
+						albedo = lerp(albedo, pow(abs(albedo), 1.0 + wet), 0.5);
+					}
 					color = ShadeHit(p, w0, hitPos, OctDecode8(s1 >> 16), albedo, pbr, m, uv, lod, litLum, shadowLum);
 					pbrHit = pbr;
 				}
@@ -745,6 +864,15 @@ bool ClearlyOnScreen(float3 hitPos)
 					const float ratio = clamp(log2(max(a, 1e-4) / max(b, 1e-4)), -2.0, 2.0);
 					// Green = within about 20 %, red = RT brighter, blue = RT darker (full colour at 4x).
 					debug = abs(ratio) < 0.25 ? float4(0.1, 0.9, 0.2, 0.75) : (ratio > 0.0 ? float4(1.0, 0.25 * (1.0 - ratio * 0.5), 0.1, 0.4 + 0.2 * ratio) : float4(0.1, 0.35 * (1.0 + ratio * 0.5), 1.0, 0.4 - 0.2 * ratio));
+					// (53p) Readout Within 2048 Units: farther hits are drawn but not counted (the screen has their fog, the shading has none).
+					[branch] if ((Size.w & kFlagNearStats) && length(hitPos) >= kNearStatsDistance)
+					{
+						shadedLum = -1.0;
+						screenLum = -1.0;
+						logRatio = 0.0;
+						ratioLinear = 0.0;
+						classWord = 0xFFu;
+					}
 				}
 				else
 				{

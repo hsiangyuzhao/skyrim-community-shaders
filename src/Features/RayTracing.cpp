@@ -12,6 +12,8 @@
 #include "Features/InverseSquareLighting.h"  // (53h) Brightness Fix: Lighting's attenuation follows whether ISL is loaded
 #include "Features/IBL.h"           // (53o) Shading Matches Screen: Ambient as on Screen (its SH probes)
 #include "Features/CloudShadows.h"  // (53o) Shading Matches Screen: Cloud Shadows
+#include "Features/DynamicSnow.h"     // (53p) Shading Matches Screen: Snow
+#include "Features/WetnessEffects.h"  // (53p) Shading Matches Screen: Wet Banks
 #include "Features/WindowLight.h"   // (53o) Shading Matches Screen: Window Light Glass
 #include "Features/Skylighting.h"    // (48g) and its probes
 #include "Features/ScreenSpaceGI.h"
@@ -20,6 +22,7 @@
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
+#include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
 #include "State.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/PerfOptions.h"
@@ -382,6 +385,7 @@ namespace
 	constexpr std::uint32_t kReflectTraceLampNear = 8192u;  // (53k) Lamps in Reflections: Nearest 16 Only (TraceReflectCS kFlagLampNear)
 	constexpr std::uint32_t kReflectTraceRangeLimit = 16384u, kReflectTraceRoughSolid25 = 32768u, kReflectTraceLampsSmooth = 65536u;  // (53k)
 	constexpr std::uint32_t kReflectTraceSunAlpha = 0x20000u, kReflectTraceVertexColor = 0x40000u;  // (53o) Shading Matches Screen: Leaves, Vertex Colour
+	constexpr std::uint32_t kReflectTraceCharNormal = 0x80000u, kReflectTraceSunAlphaAll = 0x100000u;  // (53p) Characters Facing the Ray, Sun Through Leaves
 	constexpr float kReflectMaxRayLength = 8192.0f;
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAOFadeStartShare = 0.75f;  // the RT weight falls from 75 % of the distance to 0 at it (back to SSGI AO)
@@ -1644,6 +1648,22 @@ void RayTracing::UpdateAlphaCasters()
 	// (48f) Capture Materials: the backend accepts materials / attributes before the scene captures with them (its config below).
 	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 4);  // (53f) the 48k forced Off is gone; (53k) 3 = Water Only; (53p) 4 = Mirrors
 	backend.SetAttrCap(settings.ReflectionsAttrCap);  // (53k) Attribute Buffer: Cap at 96 MB (future growth only)
+	{
+		// (53p) Attribute Buffer: Grow With Free VRAM -- the free VRAM budget, read every 60 frames (DXGI, local segment).
+		static std::uint64_t vramFree = 0;
+		static std::uint32_t vramFrame = 0;
+		const std::uint32_t frame = globals::state->frameCount;
+		if (settings.ReflectionsAttrGrow && (vramFree == 0 || frame - vramFrame >= 60u)) {
+			vramFrame = frame;
+			vramFree = 0;
+			if (auto adapter = Menu::GetSingleton()->GetDXGIAdapter3()) {
+				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+				if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget > info.CurrentUsage)
+					vramFree = info.Budget - info.CurrentUsage;
+			}
+		}
+		backend.SetAttrAdaptive(settings.ReflectionsAttrGrow, settings.ReflectionsAttrGrow ? vramFree : 0);
+	}
 	if (backend.IsReady())
 		backend.SetMaterialsEnabled(MaterialsWanted());
 	if (backend.IsReady() && backend.MaterialsEnabled())
@@ -1828,6 +1848,8 @@ RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 	// (53o) Shading Matches Screen: True PBR / Vertex Colour are captured with the scene (likewise re-captured on a change).
 	config.pbrMaterials = config.materials && MatchOn(settings.ReflectionsMatchPbr);
 	config.vertexColors = config.materials && MatchOn(settings.ReflectionsMatchVertexColor);
+	config.treeVertexColors = config.vertexColors && MatchOn(settings.ReflectionsMatchTreeVertex);  // (53p)
+	config.leafCopy = config.materials && MatchOn(settings.ReflectionsMatchLeafCopy);  // (53p)
 	return config;
 }
 
@@ -2258,6 +2280,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsMatchSnow = read("ReflectionsMatchSnow", defaults.ReflectionsMatchSnow);
 		settings.ReflectionsMatchWetBanks = read("ReflectionsMatchWetBanks", defaults.ReflectionsMatchWetBanks);
 		settings.ReflectionsMatchEmission = read("ReflectionsMatchEmission", defaults.ReflectionsMatchEmission);
+		settings.ReflectionsMatchNearStats = read("ReflectionsMatchNearStats", defaults.ReflectionsMatchNearStats);
 		settings.ReflectionsAttrGrow = read("ReflectionsAttrGrow", defaults.ReflectionsAttrGrow);
 		// (48d)
 		settings.ReflectionsRoughStart = std::clamp(read("ReflectionsRoughStart", defaults.ReflectionsRoughStart), 0.0f, 0.95f);
@@ -2499,6 +2522,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsMatchSnow"] = settings.ReflectionsMatchSnow;
 	o_json["ReflectionsMatchWetBanks"] = settings.ReflectionsMatchWetBanks;
 	o_json["ReflectionsMatchEmission"] = settings.ReflectionsMatchEmission;
+	o_json["ReflectionsMatchNearStats"] = settings.ReflectionsMatchNearStats;
 	o_json["ReflectionsAttrGrow"] = settings.ReflectionsAttrGrow;
 	o_json["ReflectionsTerrain"] = settings.ReflectionsTerrain;
 	o_json["ReflectionsRoughStart"] = settings.ReflectionsRoughStart;  // (48d)
@@ -8855,6 +8879,10 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 			flags |= kReflectTraceSunAlpha;
 		if (MatchOn(settings.ReflectionsMatchVertexColor))
 			flags |= kReflectTraceVertexColor;
+		if (MatchOn(settings.ReflectionsMatchCharNormal))
+			flags |= kReflectTraceCharNormal;  // (53p)
+		if (MatchOn(settings.ReflectionsMatchSunLeaves))
+			flags |= kReflectTraceSunAlphaAll;  // (53p)
 		std::memcpy(&c.params[1], &flags, sizeof(float));
 	}
 	std::copy_n(a_input.constants.spheres, 8, c.spheres);
@@ -9537,6 +9565,11 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	ID3D11ShaderResourceView* cloudSrv = nullptr;
 	if (MatchOn(settings.ReflectionsMatchCloud))
 		cloudSrv = globals::features::cloudShadows.ReflectionShadowSRV();
+	// (53p) Snow: Dynamic Snow running (its cold mask at t21 when it uses one); Wet Banks: Wetness Effects running.
+	auto& dynamicSnow = globals::features::dynamicSnow;
+	const bool snowSrvOk = MatchOn(settings.ReflectionsMatchSnow) && dynamicSnow.loaded;
+	ID3D11ShaderResourceView* snowMaskSrv = snowSrvOk ? dynamicSnow.ColdMaskSRV() : nullptr;
+	const bool wetBanks = MatchOn(settings.ReflectionsMatchWetBanks) && globals::features::wetnessEffects.loaded;
 	ReflectShadeConstants cb{};
 	cb.Size[0] = a_width;
 	cb.Size[1] = a_height;
@@ -9556,7 +9589,12 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	              (MatchOn(settings.ReflectionsMatchAmbient) ? 0x100000u : 0u) | (iblBound ? 0x200000u : 0u) |  // Ambient as on Screen, IBL bound
 	              (MatchOn(settings.ReflectionsMatchVertexColor) ? 0x400000u : 0u) |  // Vertex Colour
 	              (MatchOn(settings.ReflectionsMatchFoliage) ? 0x800000u : 0u) |  // Leaves
-	              (cloudSrv ? 0x1000000u : 0u);  // Cloud Shadows
+	              (cloudSrv ? 0x1000000u : 0u) |  // Cloud Shadows
+	              (MatchOn(settings.ReflectionsMatchLeafWrap) ? 0x2000000u : 0u) |  // (53p) Leaf Wrap
+	              (snowSrvOk ? 0x4000000u : 0u) |  // (53p) Snow
+	              (wetBanks ? 0x8000000u : 0u) |  // (53p) Wet Banks
+	              (MatchOn(settings.ReflectionsMatchEmission) ? 0x10000000u : 0u) |  // (53p) Emission as on Screen
+	              (MatchOn(settings.ReflectionsMatchNearStats) ? 0x80u : 0u);  // (53p) Readout Within 2048 Units
 	cb.Params[0] = kShadeFadeInFrames;
 	cb.Params[1] = std::clamp(shadeFade, 0.0f, 1.0f);
 	cb.Params[2] = lamps ? static_cast<float>(llf.lightCount) : 0.0f;
@@ -9572,7 +9610,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		context->ClearUnorderedAccessViewUint(shadeStatsUAV.get(), zero);
 	}
-	ID3D11ShaderResourceView* srvs[21] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
+	ID3D11ShaderResourceView* srvs[22] = { record.out, record.dir, record.surf0, record.surf1, backend.MaterialTableSRV() };
 	srvs[16] = water ? backend.ReflectWaterSRV() : nullptr;  // (53f)
 	for (std::uint32_t page = 0; page < RayTracingRT::kMaterialMaxPages; ++page)
 		srvs[5 + page] = backend.MaterialPageSRV(page);
@@ -9585,6 +9623,7 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	srvs[18] = iblBound ? ibl.diffuseIBLTexture->srv.get() : nullptr;  // (53o)
 	srvs[19] = iblBound ? ibl.diffuseSkyIBLTexture->srv.get() : nullptr;
 	srvs[20] = cloudSrv;
+	srvs[21] = snowMaskSrv;  // (53p)
 	ID3D11UnorderedAccessView* uavs[3] = { shadeUAV.get(), stats ? shadeStatsUAV.get() : nullptr, debug ? debugColorUAV.get() : nullptr };
 	// The ray march's constant buffers (SharedData b5 / b6, FrameBuffer b12) stay; b0 and s0 are put back afterwards.
 	winrt::com_ptr<ID3D11Buffer> previousCb;
@@ -9607,13 +9646,13 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	ID3D11SamplerState* sampler = reflectDebugSampler.get();
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetSamplers(0, 1, &sampler);
-	context->CSSetShaderResources(0, 21, srvs);
+	context->CSSetShaderResources(0, 22, srvs);
 	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
 	context->CSSetShader(reflectShadeCS.get(), nullptr, 0);
 	context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[21]{};
+	ID3D11ShaderResourceView* nullSrvs[22]{};
 	ID3D11UnorderedAccessView* nullUavs[3]{};
-	context->CSSetShaderResources(0, 21, nullSrvs);
+	context->CSSetShaderResources(0, 22, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 3, nullUavs, nullptr);
 	ID3D11Buffer* restoreCb = previousCb.get();
 	ID3D11SamplerState* restoreSampler = previousSampler.get();
@@ -12071,6 +12110,14 @@ void RayTracing::DrawReflectionsPage()
 				ImGui::Text("  Objects that do not fit any more show the cubemap colour in off-screen reflections (as with materials off). A buffer");
 				ImGui::Text("  that already grew larger stays until materials or reflections are switched off. Off: as 53j.");
 			}
+			ImGui::Checkbox("Attribute Buffer: Grow With Free VRAM", &settings.ReflectionsAttrGrow);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default, 53p): while at least 1.5 GB of the graphics card's memory budget is free, the buffer above may grow up to");
+				ImGui::Text("  256 MB (32 MB at a time, only behind a loading screen), whatever the 96 MB cap says; with less free it keeps the old limit.");
+				ImGui::Text("  Shapes that found no room show their colour after their area is loaded again. Off: as 53o.");
+				ImGui::Text("Free budget now: %s, limit now: %s.", backend.AttrVramFree() ? Megabytes(backend.AttrVramFree()).c_str() : "unknown",
+					Megabytes(backend.AttrLimitBytes()).c_str());
+			}
 			// (53o) Shading Matches Screen and its parts; Use Remembered Screen Colour.
 			ImGui::Checkbox("Shading Matches Screen", &settings.ReflectionsMatchScreen);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -12109,6 +12156,52 @@ void RayTracing::DrawReflectionsPage()
 			ImGui::Checkbox("Cloud Shadows", &settings.ReflectionsMatchCloud);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Reflected sunlight is dimmed under passing clouds as on screen (needs the Cloud Shadows feature).");
+			}
+			// (53p) Addendum fixes (each off = 53o).
+			ImGui::Checkbox("Leaf Colour Without Gaps", &settings.ReflectionsMatchLeafCopy);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The small copy of a leaf texture the reflections read is made from the leaves only: the see-through gaps (often black in");
+				ImGui::Text("  the texture) no longer darken it. Changing it captures the scene again.");
+			}
+			ImGui::Checkbox("Tree Vertex Colour", &settings.ReflectionsMatchTreeVertex);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Animated trees always use their vertex colours on screen (the game forces them); reflections now do too (with Vertex");
+				ImGui::Text("  Colour on). Changing it captures the scene again.");
+			}
+			ImGui::Checkbox("Leaf Wrap", &settings.ReflectionsMatchLeafWrap);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A reflected leaf card is lit as part of a round canopy (half the sunlight even edge-on), not by its own flat card,");
+				ImGui::Text("  which faces the sun at random.");
+			}
+			ImGui::Checkbox("Characters Facing the Ray", &settings.ReflectionsMatchCharNormal);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Reflected people are lit as standing bodies (the side you see in the reflection faces you, level) instead of facing");
+				ImGui::Text("  straight down into the floor, where no sun reaches (they were about a third as bright as on screen).");
+			}
+			ImGui::Checkbox("Sun Through Leaves", &settings.ReflectionsMatchSunLeaves);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Everything reflected under a tree gets dappled sun through the gaps between leaves, as the screen's shadows show it");
+				ImGui::Text("  (before, only reflected leaves did; everything else under a canopy was fully shaded). Needs Leaves See-through.");
+			}
+			ImGui::Checkbox("Snow", &settings.ReflectionsMatchSnow);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Dynamic Snow's snow cover (up-facing surfaces, its cold-region map and settings) appears in reflections of things off");
+				ImGui::Text("  screen too. A material's own painted or projected snow is in its texture copy only where the texture has it.");
+			}
+			ImGui::Checkbox("Wet Banks", &settings.ReflectionsMatchWetBanks);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("In water reflections, banks near the water line are darkened as Wetness Effects makes them wet on screen (needs Wetness");
+				ImGui::Text("  Effects). Rain wetness and puddles are not included.");
+			}
+			ImGui::Checkbox("Emission as on Screen", &settings.ReflectionsMatchEmission);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Glowing surfaces (window glass, lamps) reflect as bright as on screen: the glow and the colour texture are combined per");
+				ImGui::Text("  sample as the screen does, not averaged first (a window off screen was a third to half as bright). Needs Material Hits: Glow.");
+			}
+			ImGui::Checkbox("Readout Within 2048 Units", &settings.ReflectionsMatchNearStats);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The brightness readout by hit class counts only hits within 2048 units (about 29 m): farther away the screen shows them");
+				ImGui::Text("  through fog, which the reflection shading has not got, so they read too dark. Changes the numbers only, not the picture.");
 			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();

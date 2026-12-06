@@ -951,13 +951,14 @@ namespace RayTracingScene
 		/// (53o) Shading Matches Screen: Vertex Colour. A shape's vertex colours as the Lighting shader applies them (the mesh has colours and the
 		/// material the Vertex Colors flag): summed into io_sum / io_colored; any other shape counts its vertices as white (io_plain). SEH-guarded.
 		void AddVertexColors(RE::BSGeometry* a_shape, const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_colorOffset, std::uint32_t a_vertices,
-			double io_sum[3], double& io_colored, double& io_plain)
+			double io_sum[3], double& io_colored, double& io_plain, bool a_treeForced)
 		{
 			bool colored = false;
 			__try {
 				auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
 				colored = lighting && a_colorOffset != UINT32_MAX && a_colorOffset + 3 <= a_stride &&
-				          lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors);
+				          (lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors) ||
+				              (a_treeForced && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim)));  // (53p) TREE_ANIM forces VC
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				colored = false;
 			}
@@ -1027,7 +1028,7 @@ namespace RayTracingScene
 					staged.firstTriangle = UINT32_MAX;
 			}
 			if (config_.vertexColors && !a_landscape)  // (53o)
-				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices);
+				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices, config_.treeVertexColors);
 			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
 			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
 			a_cell.staged.push_back(staged);
@@ -1053,7 +1054,7 @@ namespace RayTracingScene
 				chunk.attributes.clear();
 		}
 		if (config_.vertexColors && !a_landscape)  // (53o)
-			AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices);
+			AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices, config_.treeVertexColors);
 		const std::uint32_t base = chunk.Vertices();
 		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
 		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
@@ -1743,7 +1744,7 @@ namespace RayTracingScene
 					mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
 			if (config_.vertexColors)  // (53o)
 				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
-					geometry->plainVertices);
+					geometry->plainVertices, config_.treeVertexColors);
 			const auto handle = a_backend.CreateBlas(std::move(geometry));
 			if (handle == RayTracingRT::kInvalidBlas) {
 				++alphaStats.failedRecord;
@@ -1780,7 +1781,7 @@ namespace RayTracingScene
 			ReadShapeEmission(a_shape, netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get()),
 				emission);
 			std::fill_n(emission.ownProduct, 3, 0.0f);
-			o_shape.material = a_backend.AcquireMaterial(source.texture, source.view, source.material.uvTransform, &emission);
+			o_shape.material = a_backend.AcquireMaterial(source.texture, source.view, source.material.uvTransform, &emission, 0u, config_.leafCopy);  // (53p)
 		}
 		MarkWindCandidate(o_shape, a_shape);  // (47l)
 		return true;
@@ -1954,7 +1955,7 @@ namespace RayTracingScene
 						mesh.indices.data(), mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
 				if (config_.vertexColors)  // (53o)
 					AddVertexColors(shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
-						geometry->plainVertices);
+						geometry->plainVertices, config_.treeVertexColors);
 				const auto handle = a_backend.CreateBlas(std::move(geometry));
 				if (handle == RayTracingRT::kInvalidBlas)
 					continue;

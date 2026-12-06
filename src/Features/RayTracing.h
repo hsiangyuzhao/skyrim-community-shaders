@@ -703,6 +703,7 @@ public:
 		bool ReflectionsMatchSnow = true;
 		bool ReflectionsMatchWetBanks = true;
 		bool ReflectionsMatchEmission = true;
+		bool ReflectionsMatchNearStats = true;  // (53p) "Readout Within 2048 Units" (the brightness classes skip fogged far hits)
 		bool ReflectionsAttrGrow = true;
 	};
 	/// (53o) A part of Shading Matches Screen is on (the master and the part).

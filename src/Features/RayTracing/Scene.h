@@ -173,6 +173,11 @@ namespace RayTracingScene
 		// only with materials; a change re-captures the scene.
 		bool pbrMaterials = false;
 		bool vertexColors = false;
+		// (53p) "Tree Vertex Colour": tree-anim shapes count their vertex colours even without the material flag (Lighting.hlsl defines VC for
+		// TREE_ANIM). Only with vertexColors; a change re-captures the scene.
+		bool treeVertexColors = false;
+		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
+		bool leafCopy = false;
 		bool operator==(const SceneConfig&) const = default;
 	};
 

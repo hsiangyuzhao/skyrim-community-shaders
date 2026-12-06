@@ -1266,7 +1266,8 @@ namespace RayTracingRT
 		/// (48g) / (48h) a_emission: the shape's emission (null = none): 48g's own-emit product plus the EmitColor / glow map of Lighting.hlsl;
 		/// the glow texture gets its own copy layer (same pages and budget). External Emittance colours are refreshed in UpdateMaterials.
 		std::uint16_t AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission = nullptr,
-			std::uint32_t a_pad = 0);  // (53o) a_pad: MaterialGpu::pad (kMatPadPbr; part of the key)
+			std::uint32_t a_pad = 0,  // (53o) a_pad: MaterialGpu::pad (kMatPadPbr; part of the key)
+			bool a_alphaWeighted = false);  // (53p) "Leaf Colour Without Gaps": the texture copy averages by alpha (cut-outs; a copy not made yet is upgraded)
 		/// A terrain quadrant's material: its six layer textures (their copies' last mip is the layer's average colour) and the quadrant's
 		/// average vertex colour (RGBA8). Never shared.
 		std::uint16_t AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad = 0);  // (53o) PBR quad / layer bits
@@ -1625,10 +1626,29 @@ namespace RayTracingRT
 		// cubemap colour as with materials unavailable). An already larger buffer is kept until the materials are switched off.
 		static constexpr std::uint64_t kAttrCappedBytes = 96ull << 20;
 		bool attrCap_ = false;
-		[[nodiscard]] std::uint64_t AttrMaxBytes() const { return attrCap_ ? kAttrCappedBytes : kAttrMaxBytes; }
+		// (53p) "Attribute Buffer: Grow With Free VRAM": while at least kAttrAdaptiveFreeBytes of the VRAM budget are free, growth may go up to
+		// kAttrAdaptiveMaxBytes (overrides the 96 / 128 MB limits; growth still only behind a loading screen). Less free: the old limit.
+		static constexpr std::uint64_t kAttrAdaptiveMaxBytes = 256ull << 20;
+		static constexpr std::uint64_t kAttrAdaptiveFreeBytes = 1536ull << 20;
+		bool attrAdaptive_ = false;
+		std::uint64_t attrVramFree_ = 0;  // last reported free VRAM budget (bytes; 0 = unknown)
+		[[nodiscard]] std::uint64_t AttrMaxBytes() const
+		{
+			if (attrAdaptive_ && attrVramFree_ >= kAttrAdaptiveFreeBytes)
+				return kAttrAdaptiveMaxBytes;
+			return attrCap_ ? kAttrCappedBytes : kAttrMaxBytes;
+		}
 
 	public:
 		void SetAttrCap(bool a_on) { attrCap_ = a_on; }
+		/// (53p) Grow With Free VRAM: on/off and the free VRAM budget now (bytes, 0 = unknown).
+		void SetAttrAdaptive(bool a_on, std::uint64_t a_vramFree)
+		{
+			attrAdaptive_ = a_on;
+			attrVramFree_ = a_vramFree;
+		}
+		[[nodiscard]] std::uint64_t AttrLimitBytes() const { return AttrMaxBytes(); }
+		[[nodiscard]] std::uint64_t AttrVramFree() const { return attrVramFree_; }
 
 	private:
 		static constexpr double kAttrEnableWindowMs = 15000.0;  // growth allowed this long after the switch-on (its re-capture)
@@ -1672,6 +1692,7 @@ namespace RayTracingRT
 			bool live = false;
 			bool ready = false;
 			std::uint32_t readyFrame = 0;  // (48g)
+			bool alphaWeighted = false;    // (53p) MaterialCopyCS averages colour by alpha (transparent texels do not count)
 		};
 		struct MatEntry
 		{
@@ -1771,7 +1792,7 @@ namespace RayTracingRT
 		ComPtr<ID3D11SamplerState> matCopySampler_;
 		std::uint32_t matFrame_ = 0;
 		MaterialStats matStats_{};
-		std::uint32_t AcquireMatTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
+		std::uint32_t AcquireMatTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, bool a_alphaWeighted = false);
 		void ReleaseMatTexture(std::uint32_t a_texture);
 		std::uint16_t AllocateMaterial();
 		void RecycleMaterials(std::uint32_t a_frame, bool a_all);

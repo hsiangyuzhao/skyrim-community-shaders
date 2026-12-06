@@ -256,12 +256,14 @@ namespace RayTracingRT
 	// Materials (D3D11)
 	// ---------------------------------------------------------------------------------------------
 
-	std::uint32_t Backend::AcquireMatTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view)
+	std::uint32_t Backend::AcquireMatTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, bool a_alphaWeighted)
 	{
 		if (!a_texture || !a_view)
 			return UINT32_MAX;
 		if (const auto it = matTextureIndex_.find(a_texture); it != matTextureIndex_.end()) {
 			++matTextures_[it->second].users;
+			if (a_alphaWeighted && !matTextures_[it->second].ready)
+				matTextures_[it->second].alphaWeighted = true;  // (53p) copy not made yet: made alpha-weighted
 			return it->second;
 		}
 		D3D11_TEXTURE2D_DESC desc{};
@@ -276,6 +278,7 @@ namespace RayTracingRT
 		entry.view11 = a_view;
 		entry.sourceSize = std::max(desc.Width, desc.Height);
 		entry.sourceMips = std::max(desc.MipLevels, 1u);
+		entry.alphaWeighted = a_alphaWeighted;  // (53p)
 		entry.users = 1;
 		entry.live = true;
 		std::uint32_t handle;
@@ -327,7 +330,7 @@ namespace RayTracingRT
 	}
 
 	std::uint16_t Backend::AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission,
-		std::uint32_t a_pad)
+		std::uint32_t a_pad, bool a_alphaWeighted)
 	{
 		if (!materialsEnabled_ || !ready_ || failed_ || !a_texture || !a_view)
 			return kNoMaterial;
@@ -369,7 +372,7 @@ namespace RayTracingRT
 				return it->second;
 			}
 		}
-		const std::uint32_t texture = AcquireMatTexture(a_texture, a_view);
+		const std::uint32_t texture = AcquireMatTexture(a_texture, a_view, a_alphaWeighted);
 		if (texture == UINT32_MAX) {
 			if (emit.textures[1] != UINT32_MAX)
 				ReleaseMatTexture(emit.textures[1]);
@@ -839,7 +842,7 @@ namespace RayTracingRT
 					}
 					const float lod0 = std::log2(std::max(static_cast<float>(entry.sourceSize) / static_cast<float>(kMaterialTextureSize), 1.0f));
 					const std::uint32_t values[4] = { entry.layer % kMaterialPageLayers, std::bit_cast<std::uint32_t>(lod0),
-						std::bit_cast<std::uint32_t>(static_cast<float>(entry.sourceMips - 1)), 0 };
+						std::bit_cast<std::uint32_t>(static_cast<float>(entry.sourceMips - 1)), entry.alphaWeighted ? 1u : 0u };  // (53p) flags bit 0
 					std::memcpy(mapped.pData, values, sizeof(values));
 					context->Unmap(cb, 0);
 					ID3D11ShaderResourceView* source = entry.view11.Get();

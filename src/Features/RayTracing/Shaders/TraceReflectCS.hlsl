@@ -118,6 +118,13 @@ static const uint kFlagRoughSolid25 = 32768u;
 static const uint kFlagLampsSmooth = 65536u;
 static const uint kFlagSunAlpha = 0x20000u;     // (53o) Shading Matches Screen: Foliage (alpha-tested sun ray of cut-out hits)
 static const uint kFlagVertexColor = 0x40000u;  // (53o) Shading Matches Screen: Vertex Colour (InstanceAttrs.w into ReflectOut bits 6 / 14 / 15)
+// (53p) Shading Matches Screen, more sub-switches (each off = 53o):
+//  - kFlagCharNormal: a character hit's record normal is the horizontal of -R tilted by -0.25 R.z (a standing body's side facing the ray)
+//    instead of -R itself (looking down into a floor reflection -R points down: no sun on it, 0.29 of the screen);
+//  - kFlagSunAlphaAll (RT_ALPHA): every hit's sun ray tests the cut-outs on its way against their alpha (at least 8 candidates), not only a
+//    leaf's: canopies let the dappled sun through as the shadow map does.
+static const uint kFlagCharNormal = 0x80000u;
+static const uint kFlagSunAlphaAll = 0x100000u;
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
@@ -722,6 +729,12 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					// (48g) The shape's texcoords and material (no attributes: kMatCharacter as in 48f).
 					CharacterSurfaceRecord(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), R,
 						surf0, surf1);
+					[branch] if (flags & kFlagCharNormal)
+					{
+						const float2 h = -R.xy;
+						const float3 nc = dot(h, h) > 1e-6 ? normalize(float3(normalize(h), -0.25 * R.z)) : -R;
+						surf1 = (surf1 & 0xFFFFu) | (OctEncode8(nc) << 16);  // (53p)
+					}
 #endif
 				}
 			}
@@ -746,6 +759,12 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				{
 					const float side = dot(n, L) > 0.0 ? 1.0 : -1.0;
 					if (SunVisibleAlpha(origin + R * tHit, n * side, L, dist + tHit, sceneMask, footprint + tHit * 0.002, budget))
+						result |= kSunLit;
+				}
+				else if (flags & kFlagSunAlphaAll)
+				{
+					// (53p) Sun Through Leaves: any other hit's sun ray sees the cut-outs with their holes.
+					if (dot(n, L) > 0.0 && SunVisibleAlpha(origin + R * tHit, n, L, dist + tHit, sceneMask, footprint + tHit * 0.002, max(budget, 8u)))
 						result |= kSunLit;
 				}
 				else
