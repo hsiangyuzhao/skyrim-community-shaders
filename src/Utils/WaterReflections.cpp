@@ -1225,14 +1225,10 @@ namespace WaterReflections
 								"purple = the ray found nothing: the game's own cube (far LOD and sky).\n"
 								"RT Hit Type: white = static, green = object, cyan = cut-out (leaves), violet = character, brown = terrain, blue = nothing hit,\n"
 								"grey = no water ray near the pixel.\n"
-								"RT Hit Distance: green (64 units) to red (16384 units and more), blue = nothing hit, grey = no water ray.
-"
-								"Owner: the same colours as F11 > Ray Tracing > Reflections > Diagnostics > Reflection Debug View > Reflection Owner (works with
-"
-								"or without ray-traced water; needs the Water Reflection Chain): green = screen tracer, yellow / pink / orange = RT screen / remembered /
-"
-								"shaded, cyan = cubemap march (position-matched), blue = dynamic cubemap, purple = engine cube or sky, grey = no reflection weight;
-"
+								"RT Hit Distance: green (64 units) to red (16384 units and more), blue = nothing hit, grey = no water ray.\n"
+								"Owner: the same colours as F11 > Ray Tracing > Reflections > Diagnostics > Reflection Debug View > Reflection Owner (works with\n"
+								"or without ray-traced water; needs the Water Reflection Chain): green = screen tracer, yellow / pink / orange = RT screen / remembered /\n"
+								"shaded, cyan = cubemap march (position-matched), blue = dynamic cubemap, purple = engine cube or sky, grey = no reflection weight;\n"
 								"brightness = the water's Fresnel.");
 					}
 				} else {

@@ -5619,7 +5619,7 @@ ID3D11UnorderedAccessView* RayTracing::ReflectOwnerUAV(std::uint32_t a_width, st
 
 void RayTracing::DrawReflectionOwnerOverlay()
 {
-	auto* overlay = GetShaderDefined(overlayOwnerCS, L"Data\Shaders\RayTracing\OverlayCS.hlsl", "OverlayCS REFLECTION_OWNER", "REFLECTION_OWNER");
+	auto* overlay = GetShaderDefined(overlayOwnerCS, L"Data\\Shaders\\RayTracing\\OverlayCS.hlsl", "OverlayCS REFLECTION_OWNER", "REFLECTION_OWNER");
 	auto* renderer = globals::game::renderer;
 	const auto& target = renderer->GetRuntimeData().renderTargets[globals::deferred->forwardRenderTargets[0]];
 	const auto& reflectance = renderer->GetRuntimeData().renderTargets[REFLECTANCE];
