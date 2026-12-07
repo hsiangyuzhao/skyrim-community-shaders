@@ -13979,8 +13979,8 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Checkbox("Penumbra v2: Fast Plane Test", &settings.PointV2FastPlane);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Test, not exact: the denoiser decides whether a neighbour lies on the same surface with a cheaper formula (from the");
-				ImGui::Text("  screen depth directly, no 3D position per neighbour). In recorded frames about 0.004 %% of the shadow values change,");
-				ImGui::Text("  by at most 16 %% at single pixels on surface edges; the measured saving was within the noise.");
+				ImGui::Text("  screen depth directly, no 3D position per neighbour). In recorded frames about 0.01 %% of the shadow values change,");
+				ImGui::Text("  by up to about a quarter at single pixels on surface edges; the measured saving was within the noise.");
 				ImGui::Text("Off (default): the exact test.");
 			}
 			ImGui::Unindent();

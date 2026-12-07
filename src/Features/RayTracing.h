@@ -517,7 +517,7 @@ public:
 		// and Short-History Fill both running, the Penumbra v2 chain runs PointTapPackCS -> PointDenoiseV2FastCS -> PointDenoiseV2StabCS
 		// (PL_LDS) -> PointDenoiseV2FixCS (PL_NOCOPY): the same result bit for bit (offline replay of captured frames), faster.
 		// "Penumbra v2: Fast Plane Test" (under it, default off): PL_HPLANE, the spatial taps' plane distance from the clip-space depth
-		// (not exact: about 0.004 % of the values differ, by at most 0.16).
+		// (not exact: about 0.01 % of the values differ, by at most about 0.26).
 		bool PointV2FastPath = true;
 		bool PointV2FastPlane = false;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
