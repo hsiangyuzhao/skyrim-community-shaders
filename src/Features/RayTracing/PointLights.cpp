@@ -2988,6 +2988,19 @@ namespace RayTracingPointLights
 			}
 			if (tags_.size() != own) {
 				std::sort(tags_.begin(), tags_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+				if (noFlash) {
+					// (53s) Fade Without Flashes: a light two fading slots lend to keeps the one it read last frame, else the stronger (no switch
+					// between two fading shadows of different strength).
+					const auto pref = [&](const std::pair<const RE::BSLight*, std::uint32_t>& a_tag) -> float {
+						const std::uint32_t src = a_tag.second & kTagSourceMask;
+						if (src == 0 || src > kMaxSources)
+							return -1.0f;
+						const auto h = history_.find(a_tag.first);
+						const bool same = h != history_.end() && h->second.readSlot == src - 1 && h->second.readFrame + 1u == a_frame;
+						return (same ? 2.0f : 0.0f) + slots_[src - 1].sent;
+					};
+					std::stable_sort(tags_.begin(), tags_.end(), [&](const auto& a, const auto& b) { return a.first < b.first || (a.first == b.first && pref(a) > pref(b)); });
+				}
 				// Two fading slots holding the same light: one tag (the first).
 				tags_.erase(std::unique(tags_.begin(), tags_.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), tags_.end());
 			}
