@@ -177,6 +177,14 @@ namespace Util
 			{ "RT Reflections: Smoothing",
 				"With RT Reflections = Gap Fill and RT Smoothing on: GPU time of the two smoothing passes of the land reflection rays (neighbours, then "
 				"the last frames), right before the screen-space reflection pass." },  // (53h)
+			{ "RT Lamp Shadows: Denoiser Stabilise",
+				"Penumbra v2 with History Clamp From Filtered Neighbourhood: GPU time of the pass that clamps the shadow history to the filtered "
+				"neighbourhood. F7 column rt_pl_dn_stab_gpu_ms." },  // (53aa)
+			{ "RT Lamp Shadows: Denoiser Fill",
+				"Penumbra v2 with Short-History Fill: GPU time of the pass that rebuilds lamp shadows with a short history (with the Fast Path off: "
+				"also the two copies before it). F7 column rt_pl_dn_fix_gpu_ms." },  // (53aa)
+			{ "RT Lamp Shadows: Remainder Denoiser",
+				"GPU time of the Remainder Ray denoiser (the lamps beyond the per-pixel slots). F7 column rt_pl_dn_rem_gpu_ms." },  // (53aa)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),

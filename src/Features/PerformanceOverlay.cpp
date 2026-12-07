@@ -361,6 +361,12 @@ namespace
 			return "Ray-traced reflections: hit shading";
 		case B::RayTracingReflectSmooth:  // (53h)
 			return "Ray-traced reflections: smoothing";
+		case B::RayTracingPointStab:  // (53aa)
+			return "Ray-traced lamp shadows: denoiser stabilise";
+		case B::RayTracingPointFix:
+			return "Ray-traced lamp shadows: denoiser fill";
+		case B::RayTracingPointRemainder:
+			return "Ray-traced lamp shadows: remainder denoiser";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
 		case B::SoftSunShadows:  // (53b)
@@ -387,6 +393,9 @@ namespace
 		Util::GpuBucket::RayTracingReflectSync,   // (48d)
 		Util::GpuBucket::RayTracingReflectShade,  // (48g)
 		Util::GpuBucket::RayTracingReflectSmooth,  // (53h)
+		Util::GpuBucket::RayTracingPointStab,       // (53aa)
+		Util::GpuBucket::RayTracingPointFix,
+		Util::GpuBucket::RayTracingPointRemainder,
 	};
 
 	/// A table label without the ':' the tables append.

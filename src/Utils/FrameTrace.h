@@ -250,6 +250,9 @@ namespace Util::FrameTrace
 		// disagreement (%), and per class ("T0.31/0.29 S.. C.. O.. H.. W.."; not PBR / PBR; - = too few samples). -1 / "-" = none.
 		float reflRatioGeo2s = -1.0f, reflRatioArith2s = -1.0f, reflClampPct = -1.0f, reflSunDisagreePct = -1.0f;
 		std::string reflRatioClasses = "-";
+		// (53aa) Point-light denoiser GPU time per pass (ms, -1 = not run): RayTracingPointDenoise (tiles + tap pack + main), Stab, Fix (+ the 53w
+		// copies), Remainder; total = the four. plDenoiseGpuMs (rt_pl_denoise_gpu_ms) stays main + Stab + Fix.
+		float plDnMainGpuMs = -1.0f, plDnStabGpuMs = -1.0f, plDnFixGpuMs = -1.0f, plDnRemGpuMs = -1.0f, plDnTotalGpuMs = -1.0f;
 	};
 	void OnRayTracingDetail(const RayTracingDetail& a_detail);
 

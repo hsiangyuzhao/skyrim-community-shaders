@@ -143,7 +143,8 @@ namespace
 		{ 1, 3, 24, 2450.0f, false, true, false,
 			"1 light per pixel (3 indoors), at most 24 lights, up to about 35 m; plants and cut-outs do not block point lights outdoors; "
 			"spell / effect lights keep their old shadows." },
-		{ 2, 4, 48, 3500.0f, true, true, true, "2 lights per pixel (4 indoors), at most 48 lights, up to about 50 m; plants and cut-outs block point lights." },
+		// (53aa) 53x: High's 64-light cap is its own (before: 48, raised to 64 only with Merge Far Lights on).
+		{ 2, 4, 64, 3500.0f, true, true, true, "2 lights per pixel (4 indoors), at most 64 lights, up to about 50 m; plants and cut-outs block point lights." },
 		{ 4, 6, 64, 6000.0f, true, true, true, "4 lights per pixel (6 indoors), at most 64 lights, up to about 86 m." },
 	};
 	struct AOTier
@@ -2306,6 +2307,8 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
+		settings.PointV2FastPath = read("PointV2FastPath", defaults.PointV2FastPath);    // (53aa)
+		settings.PointV2FastPlane = read("PointV2FastPlane", defaults.PointV2FastPlane);
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
@@ -2480,7 +2483,9 @@ void RayTracing::LoadSettings(json& o_json)
 			// (48a) The tiers' indoor K before 48a (1 / 2 / 3 / 4) still identify a tier saved without the key; it then takes the new table.
 			constexpr int kLegacyInterior[4] = { 1, 2, 3, 4 };
 			const bool interiorMatches = settings.PointLightsPerPixelInterior == tier.kInterior || settings.PointLightsPerPixelInterior == kLegacyInterior[t];
-			if (settings.PointLightsPerPixel == tier.k && interiorMatches && settings.PointLightsMaxSources == tier.maxSources &&
+			// (53aa) High's cap before 53aa (48) still identifies High.
+			const bool sourcesMatch = settings.PointLightsMaxSources == tier.maxSources || (t == 2 && settings.PointLightsMaxSources == 48);
+			if (settings.PointLightsPerPixel == tier.k && interiorMatches && sourcesMatch &&
 				std::abs(settings.PointLightsDistance - tier.distance) < 0.5f && settings.PointLightsAlphaOutdoors == tier.alphaOutdoors) {
 				settings.PointQuality = t;
 				break;
@@ -2573,6 +2578,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
+	o_json["PointV2FastPath"] = settings.PointV2FastPath;  // (53aa)
+	o_json["PointV2FastPlane"] = settings.PointV2FastPlane;
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)
@@ -2801,6 +2808,11 @@ void RayTracing::ClearShaderCache()
 		cleanShader = nullptr;
 	pointDenoiseV2StabCS = nullptr;  // (50i)
 	pointDenoiseV2FixCS = nullptr;
+	for (auto& fastShader : pointDenoiseV2FastCS)  // (53aa)
+		fastShader = nullptr;
+	pointDenoiseV2StabLdsCS = nullptr;
+	pointDenoiseV2FixNoCopyCS = nullptr;
+	pointTapPackCS = nullptr;
 	pointRemCS = nullptr;  // (50n)
 	pointRemTemporalCS = nullptr;
 	for (auto& v2Shader : pointDenoiseV2CS)  // (50b)
@@ -2871,6 +2883,13 @@ void RayTracing::PrecompileShaders()
 					GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS");
 				if (fi)
 					GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS");
+				if (st && fi && settings.PointV2FastPath && !pointV2FastFailed) {  // (53aa) Penumbra v2: Fast Path (both widths)
+					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane);
+					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane);
+					GetShaderDefined(pointDenoiseV2StabLdsCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS (PL_LDS)", "PL_LDS");
+					GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
+					GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
+				}
 			}
 		}
 		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
@@ -3051,6 +3070,36 @@ ID3D11ComputeShader* RayTracing::PointDenoiseV2Shader(bool a_wide, bool a_clean,
 	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_stab ? 8u : 0u) | (a_fill ? 16u : 0u);
 	const std::string name = "PointDenoiseV2CS [" + kDefines[index] + "]";
 	return GetShaderDefined(pointDenoiseV2CS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2CS.hlsl", name.c_str(), kDefines[index].c_str());
+}
+
+float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
+{
+	auto* timers = Util::GpuPassTimers::GetSingleton();
+	if (a_smoothed)
+		return std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointStab), 0.0f) +
+		       std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointFix), 0.0f);
+	return std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointStab), 0.0f) +
+	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
+}
+
+ID3D11ComputeShader* RayTracing::PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane)
+{
+	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS, always with PL_STAB + PL_FILL (it only runs with both); the rest as PointDenoiseV2CS's.
+	static const std::array<std::string, 16> kDefines = [] {
+		std::array<std::string, 16> d;
+		for (std::uint32_t i = 0; i < 16; ++i) {
+			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" } })
+				if (i & bit)
+					d[i] += std::string(name) + ",";
+			d[i] += "PL_STAB,PL_FILL";
+			if (i & 8u)
+				d[i] += ",PL_HPLANE";
+		}
+		return d;
+	}();
+	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_hplane ? 8u : 0u);
+	const std::string name = "PointDenoiseV2FastCS [" + kDefines[index] + "]";
+	return GetShaderDefined(pointDenoiseV2FastCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FastCS.hlsl", name.c_str(), kDefines[index].c_str());
 }
 
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
@@ -4258,7 +4307,24 @@ void RayTracing::PublishCpuSplit()
 		detail.plSources = pointThisFrame ? ps.sources : 0;
 		detail.plCandidates = ps.candidates;
 		detail.plGpuMs = pointThisFrame ? stats.lastPointGpuMs : 0.0f;
-		detail.plDenoiseGpuMs = passMs(pointThisFrame && pointDenoised, Util::GpuBucket::RayTracingPointDenoise);
+		{
+			// (53aa) Per pass (disjoint buckets); rt_pl_denoise_gpu_ms keeps its old meaning: main (with the tiles / tap pack) + Stab + Fix.
+			const bool dn = pointThisFrame && pointDenoised;
+			const bool v2 = dn && pointModeThisFrame != kPointPenumbra;
+			detail.plDnMainGpuMs = passMs(dn, Util::GpuBucket::RayTracingPointDenoise);
+			detail.plDnStabGpuMs = v2 && pointV2StabUsed ? timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointStab) : -1.0f;
+			detail.plDnFixGpuMs = v2 && pointV2FillUsed ? timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix) : -1.0f;
+			detail.plDnRemGpuMs = dn ? timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointRemainder) : -1.0f;
+			auto sum = [](std::initializer_list<float> a_parts) {
+				float total = -1.0f;
+				for (const float part : a_parts)
+					if (part >= 0.0f)
+						total = std::max(total, 0.0f) + part;
+				return total;
+			};
+			detail.plDenoiseGpuMs = sum({ detail.plDnMainGpuMs, detail.plDnStabGpuMs, detail.plDnFixGpuMs });
+			detail.plDnTotalGpuMs = sum({ detail.plDnMainGpuMs, detail.plDnStabGpuMs, detail.plDnFixGpuMs, detail.plDnRemGpuMs });
+		}
 		detail.plRays = pointThisFrame ? stats.pointRaysPerFrame : 0u;
 		detail.plWaterRays = pointThisFrame ? stats.pointWaterRaysPerFrame : 0;  // (47j)
 		// (47l) Foliage sway (-1 = off): wind BLASes alive, their vertices, refits recorded for this frame's trace.
@@ -6856,6 +6922,7 @@ void RayTracing::ReleasePointV2()
 	if (pointBound && pointRRBound)
 		UnbindPointLights();
 	ReleasePointV2Scratch();  // (50i)
+	ReleasePointV2Fast();     // (53aa)
 	pointLen[0] = {};
 	pointLen[1] = {};
 	pointRaw = {};
@@ -6878,6 +6945,56 @@ void RayTracing::ReleasePointV2Scratch()
 	pointV2Radius = {};
 	d3d11Bytes -= std::min(d3d11Bytes, pointV2ScratchBytes);
 	pointV2ScratchBytes = 0;
+}
+
+void RayTracing::ReleasePointV2Fast()
+{
+	// (53aa) Penumbra v2: Fast Path textures (the shaders stay: the reset with the others).
+	pointTapPacked = {};
+	pointUnormRampSRV = nullptr;
+	pointUnormRamp = nullptr;
+	d3d11Bytes -= std::min(d3d11Bytes, pointV2FastBytes);
+	pointV2FastBytes = 0;
+}
+
+bool RayTracing::EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53aa) Penumbra v2: Fast Path: the packed taps (R32G32_UINT, 8 bytes per pixel at the render size: about 29.5 MB at 2560 x 1440; a
+	// size change recreates it, nothing in it outlives the frame) and the UNORM byte ramp (256 bytes: R8_UNORM texel b = byte b, which the
+	// fast shader reads into a table so a ray byte becomes exactly the float the UNORM view returns).
+	if (pointTapPacked.texture && pointUnormRampSRV) {
+		D3D11_TEXTURE2D_DESC d{};
+		pointTapPacked.texture->GetDesc(&d);
+		if (d.Width == a_width && d.Height == a_height)
+			return true;
+	}
+	ReleasePointV2Fast();
+	auto* device = globals::d3d::device;
+	std::array<std::uint8_t, 256> ramp{};
+	for (std::uint32_t b = 0; b < 256; ++b)
+		ramp[b] = static_cast<std::uint8_t>(b);
+	D3D11_TEXTURE2D_DESC rd{};
+	rd.Width = 256;
+	rd.Height = 1;
+	rd.MipLevels = 1;
+	rd.ArraySize = 1;
+	rd.Format = DXGI_FORMAT_R8_UNORM;
+	rd.SampleDesc = { 1, 0 };
+	rd.Usage = D3D11_USAGE_IMMUTABLE;
+	rd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	const D3D11_SUBRESOURCE_DATA init{ ramp.data(), 256, 0 };
+	const bool ok = SUCCEEDED(device->CreateTexture2D(&rd, &init, pointUnormRamp.put())) &&
+	                SUCCEEDED(device->CreateShaderResourceView(pointUnormRamp.get(), nullptr, pointUnormRampSRV.put())) &&
+	                CreateDenoiseTexture(this, pointTapPacked.texture, pointTapPacked.srv, pointTapPacked.uav, a_width, a_height, DXGI_FORMAT_R32G32_UINT,
+						"RayTracing PointTapPacked");
+	if (!ok) {
+		ReleasePointV2Fast();
+		return false;
+	}
+	Util::SetResourceName(pointUnormRamp.get(), "RayTracing PointUnormRamp");
+	pointV2FastBytes = static_cast<std::uint64_t>(a_width) * a_height * 8 + 256;
+	d3d11Bytes += pointV2FastBytes;
+	return true;
 }
 
 bool RayTracing::EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_height)
@@ -7174,9 +7291,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		const auto& sspls = globals::features::screenSpacePointLightShadows;
 		config.ssplsFraction = (sspls.loaded && sspls.settings.Enable) ? std::clamp(sspls.settings.RayLength, 0.0f, 0.95f) : 0.0f;
 	}
-	// B3 Merge Far Lights: High traces up to the 64-source limit (Ultra already does; Low / Medium / Custom keep theirs).
-	if (config.mergeFar && settings.PointQuality == 2)
-		config.maxSources = RayTracingPointLights::kMaxSources;
+	// (53aa) 53x: High's 64-source cap lives in kPointTiers; Merge Far Lights no longer raises it (it did from 48 here).
 	double reachPoint[3]{};
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		const auto p = player->GetPosition();
@@ -7662,7 +7777,9 @@ void RayTracing::FinishPointLights()
 	timers->End(Util::GpuBucket::RayTracingPointDenoise);
 	if (pointCapture.Wants()) [[unlikely]]
 		pointCapture.AfterDispatch();  // (50h) the outputs
+	timers->Begin(Util::GpuBucket::RayTracingPointRemainder);  // (53aa)
 	DenoisePointRemainder(write, read, (flags & kPointDenoiseHistory) != 0u, kPointPenumbra);  // (50n) t44
+	timers->End(Util::GpuBucket::RayTracingPointRemainder);
 
 	// For the pixel shaders of this frame (RayTracing/PointLightShadows.hlsli).
 	// (47i) t42 / t43: the visibility traced from last frame's water and that water's distance (null: GetWater falls back).
@@ -7777,6 +7894,30 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			logger::warn("[RayTracing] PointDenoiseV2CS (PL_STAB / PL_FILL) did not compile: History Clamp From Filtered Neighbourhood / Short-History Fill are off this session");
 		}
 	}
+	// (53aa) Penumbra v2: Fast Path (Point Light Shadows > Advanced): with both of the above running, PointTapPackCS -> PointDenoiseV2FastCS
+	// (into pointVis / pointWide of this frame) -> PointDenoiseV2StabCS PL_LDS (into the scratch textures) -> PointDenoiseV2FixCS PL_NOCOPY
+	// (back into pointVis / pointWide, every pixel): bit for bit the chain below, without the two copies. Not while a capture records (the
+	// capture describes the 53w chain). A shader or texture failing: the 53w chain from then on this session.
+	bool fast = settings.PointV2FastPath && v2Stab && v2Fill && !pointV2FastFailed && !pointCapture.Wants();
+	ID3D11ComputeShader* fastStab = nullptr;
+	ID3D11ComputeShader* fastFix = nullptr;
+	ID3D11ComputeShader* fastPack = nullptr;
+	if (fast) {
+		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane);
+		fastStab = GetShaderDefined(pointDenoiseV2StabLdsCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS (PL_LDS)", "PL_LDS");
+		fastFix = GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
+		fastPack = GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
+		if (fastMain && fastStab && fastFix && fastPack && EnsurePointV2Fast(pending.width, pending.height))
+			shader = fastMain;
+		else {
+			fast = false;
+			pointV2FastFailed = true;
+			ReleasePointV2Fast();
+			logger::warn("[RayTracing] Penumbra v2: Fast Path: {}: off this session (the 53w denoiser runs)",
+				(fastMain && fastStab && fastFix && fastPack) ? "its textures could not be created" : "a shader did not compile");
+		}
+	} else if (pointTapPacked.texture && !pointCapture.Wants())
+		ReleasePointV2Fast();  // switched off (or not used in this mode): the memory back
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
@@ -7847,9 +7988,25 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->CSSetShaderResources(0, 1, nullTileSrv);
 		context->CSSetUnorderedAccessViews(0, 1, nullTileUav, nullptr);
 	}
-	ID3D11ShaderResourceView* srvs[11] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
+	if (fast) {
+		// (53aa) PointTapPackCS: this frame's slot ids + ray bytes as one R32G32_UINT record per pixel (the fast main pass's spatial taps).
+		ID3D11ShaderResourceView* packSrv[2] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV() };
+		ID3D11UnorderedAccessView* packUav[1] = { pointTapPacked.uav.get() };
+		ID3D11ShaderResourceView* nullPackSrv[2]{};
+		ID3D11UnorderedAccessView* nullPackUav[1]{};
+		context->CSSetConstantBuffers(0, 2, cbs);
+		context->CSSetShaderResources(0, 2, packSrv);
+		context->CSSetUnorderedAccessViews(0, 1, packUav, nullptr);
+		context->CSSetShader(fastPack, nullptr, 0);
+		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
+		context->CSSetShaderResources(0, 2, nullPackSrv);
+		context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+	}
+	ID3D11ShaderResourceView* srvs[13] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
 		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr,
-		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr };
+		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr,
+		fast ? pointTapPacked.srv.get() : nullptr, fast ? pointUnormRampSRV.get() : nullptr };  // (53aa) t11 / t12: the Fast Path only
+	const UINT srvCount = fast ? 13u : 11u;
 	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
 	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
 	// The final outputs (also what the capture records after the last pass).
@@ -7863,8 +8020,11 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	std::copy_n(uavs, 11, passUavs);
 	UINT passUavCount = uavCount;
 	if (v2Stab) {
-		passUavs[0] = pointV2Spatial.uav.get();
-		passUavs[4] = wide ? pointV2SpatialWide.uav.get() : nullptr;
+		// (53aa) The Fast Path's main pass keeps writing pointVis / pointWide of this frame (its Stab pass then writes the scratch textures).
+		if (!fast) {
+			passUavs[0] = pointV2Spatial.uav.get();
+			passUavs[4] = wide ? pointV2SpatialWide.uav.get() : nullptr;
+		}
 		passUavs[9] = pointV2Hist.uav.get();
 		passUavCount = 10u;
 	}
@@ -7881,55 +8041,69 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		CapturePointDispatch(cb, true, defines, srvs, 11, uavs, uavCount, a_mode, flags);
 	}
 	context->CSSetConstantBuffers(0, 2, cbs);
-	context->CSSetShaderResources(0, 11, srvs);
+	context->CSSetShaderResources(0, srvCount, srvs);
 	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[11]{};
+	ID3D11ShaderResourceView* nullSrvs[13]{};
 	ID3D11UnorderedAccessView* nullUavs[11]{};
 	ID3D11Buffer* nullCbs[2]{};
-	context->CSSetShaderResources(0, 11, nullSrvs);
+	context->CSSetShaderResources(0, srvCount, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
 	if (counterUAV)
 		PointCleanCounterEnd();
+	// (53aa) Timestamps per pass: RayTracingPointDenoise = the tiles, the pack and the main pass; the Stab and the Fix pass (with the 53w copies)
+	// their own buckets (F7 rt_pl_dn_*; rt_pl_denoise_gpu_ms stays their sum).
+	timers->End(Util::GpuBucket::RayTracingPointDenoise);
 	if (v2Stab) {
 		// (50i) PointDenoiseV2StabCS: the history clamped to the 5x5 moments of the filtered results (NRD SIGMA_TemporalStabilization).
-		ID3D11ShaderResourceView* stabSrvs[7] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointV2Hist.srv.get(),
-			wide ? pointV2SpatialWide.srv.get() : nullptr, wide ? backend.PointWideSRV() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr };  // (53s) t6
-		ID3D11UnorderedAccessView* stabUavs[4] = { pointVis[write].uav.get(), pointLen[write].uav.get(), wide ? pointWide[write].uav.get() : nullptr,
-			plDebug ? debugColorUAV.get() : nullptr };
+		// (53aa) Fast Path (PL_LDS): reads the main pass's result in pointVis / pointWide of this frame, writes the scratch textures.
+		timers->Begin(Util::GpuBucket::RayTracingPointStab);
+		ID3D11ShaderResourceView* stabSrvs[7] = { fast ? pointVis[write].srv.get() : pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(),
+			pointV2Hist.srv.get(), wide ? (fast ? pointWide[write].srv.get() : pointV2SpatialWide.srv.get()) : nullptr, wide ? backend.PointWideSRV() : nullptr,
+			wideTiles ? pointWideTileNear.srv.get() : nullptr };  // (53s) t6
+		ID3D11UnorderedAccessView* stabUavs[4] = { fast ? pointV2Spatial.uav.get() : pointVis[write].uav.get(), pointLen[write].uav.get(),
+			wide ? (fast ? pointV2SpatialWide.uav.get() : pointWide[write].uav.get()) : nullptr, plDebug ? debugColorUAV.get() : nullptr };
 		context->CSSetShaderResources(0, 7, stabSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, stabUavs, nullptr);
-		context->CSSetShader(stabShader, nullptr, 0);
+		context->CSSetShader(fast ? fastStab : stabShader, nullptr, 0);
 		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
 		context->CSSetShaderResources(0, 7, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+		timers->End(Util::GpuBucket::RayTracingPointStab);
 	}
 	if (v2Fill) {
 		// (50i) PointDenoiseV2FixCS: slots with a history of at most 3 frames rebuilt from a copy of this frame's result (NRD history fix and
 		// anti-firefly); the scratch textures are free again after PointDenoiseV2StabCS.
-		const D3D11_BOX box{ 0, 0, 0, pending.width, pending.height, 1 };
-		context->CopySubresourceRegion(pointV2Spatial.texture.get(), 0, 0, 0, 0, pointVis[write].texture.get(), 0, &box);
-		if (wide)
-			context->CopySubresourceRegion(pointV2SpatialWide.texture.get(), 0, 0, 0, 0, pointWide[write].texture.get(), 0, &box);
+		// (53aa) Fast Path (PL_NOCOPY): the Stab pass already left this frame's result in the scratch textures: no copies; every pixel written.
+		timers->Begin(Util::GpuBucket::RayTracingPointFix);
+		if (!fast) {
+			const D3D11_BOX box{ 0, 0, 0, pending.width, pending.height, 1 };
+			context->CopySubresourceRegion(pointV2Spatial.texture.get(), 0, 0, 0, 0, pointVis[write].texture.get(), 0, &box);
+			if (wide)
+				context->CopySubresourceRegion(pointV2SpatialWide.texture.get(), 0, 0, 0, 0, pointWide[write].texture.get(), 0, &box);
+		}
 		ID3D11ShaderResourceView* fixSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointLen[write].srv.get(),
 			wide ? pointV2SpatialWide.srv.get() : nullptr, pointV2Radius.srv.get() };
 		ID3D11UnorderedAccessView* fixUavs[4] = { pointVis[write].uav.get(), nullptr, wide ? pointWide[write].uav.get() : nullptr, plDebug ? debugColorUAV.get() : nullptr };
 		context->CSSetShaderResources(0, 6, fixSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, fixUavs, nullptr);
-		context->CSSetShader(fixShader, nullptr, 0);
+		context->CSSetShader(fast ? fastFix : fixShader, nullptr, 0);
 		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
 		context->CSSetShaderResources(0, 6, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
+		timers->End(Util::GpuBucket::RayTracingPointFix);
 	}
 	pointV2StabUsed = v2Stab;
 	pointV2FillUsed = v2Fill;
+	pointV2FastUsed = fast;
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
-	timers->End(Util::GpuBucket::RayTracingPointDenoise);
 	if (pointCapture.Wants()) [[unlikely]]
 		pointCapture.AfterDispatch();  // (50h) the outputs
+	timers->Begin(Util::GpuBucket::RayTracingPointRemainder);  // (53aa)
 	DenoisePointRemainder(write, read, history, a_mode);  // (50n) t44
+	timers->End(Util::GpuBucket::RayTracingPointRemainder);
 
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
 	const bool water = waterTraced && backend.PointWaterReady();
@@ -13889,7 +14063,7 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Far-away static lights close to each other share one traced shadow (within Far Light Merge Strength x their distance,");
 			ImGui::Text("  at least 16 and at most 512 units), so crowded halls stay under the light limit and lights stop swapping in and out of it.");
-			ImGui::Text("  High traces up to 64 lights (was 48). Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
+			ImGui::Text("  Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
 		}
 		{
 			ImGui::BeginDisabled(!settings.PointMergeFar);
@@ -14046,6 +14220,29 @@ void RayTracing::DrawPointLightPage()
 				if (pointRemFailed)
 					ImGui::Text("The remainder ray failed this session: lights within 64 units count as one instead.");
 			}
+			// (53aa) Penumbra v2: Fast Path (off = 53w exactly) and, under it, Fast Plane Test (default off: not bit-exact).
+			ImGui::Checkbox("Penumbra v2: Fast Path", &settings.PointV2FastPath);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The Penumbra v2 shadow denoiser runs a faster version of its passes: fewer texture reads per neighbour, shared reads");
+				ImGui::Text("  between lights, its stabilise pass from on-chip memory, no copies before its fill pass. The picture is exactly the");
+				ImGui::Text("  same, bit for bit (checked by replaying recorded frames through both). Saves about 0.2 - 0.4 ms GPU at 1080p.");
+				ImGui::Text("  Takes about 8 bytes per pixel at the render resolution (about 30 MB at 2560 x 1440).");
+				ImGui::Text("  Only with Denoiser = Penumbra v2; Penumbra, Off and DLSS RR run as before.");
+				if (pointV2FastFailed)
+					ImGui::Text("Its shaders or textures failed this session: the old passes run.");
+				ImGui::Text("Off: 53w.");
+			}
+			ImGui::BeginDisabled(!settings.PointV2FastPath);
+			ImGui::Indent();
+			ImGui::Checkbox("Penumbra v2: Fast Plane Test", &settings.PointV2FastPlane);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Test, not exact: the denoiser decides whether a neighbour lies on the same surface with a cheaper formula (from the");
+				ImGui::Text("  screen depth directly, no 3D position per neighbour). In recorded frames about 0.01 %% of the shadow values change,");
+				ImGui::Text("  by up to about a quarter at single pixels on surface edges; the measured saving was within the noise.");
+				ImGui::Text("Off (default): the exact test.");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
 			// Close-Contact Shadows on Characters on, Smooth Hard Edges on, Steady Edges on, Dark Side Test Tolerant, Grazing-Angle Offset on,
 			// Soft Hand-Off for Weak Lights on; Smooth Shadow Edges (extra rays) deleted.
@@ -14114,7 +14311,7 @@ void RayTracing::DrawPointLightPage()
 				}
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
-					std::max(Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f), pointCpuMs);
+					PointDenoiserGpuMs(false), pointCpuMs);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("GPU times are the last samples (the denoiser's only while the Performance Overlay or an F7 trace runs).");
 					std::string reasons;
@@ -15275,7 +15472,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "size", settings.PointLightsSize }, { "traced", pointThisFrame }, { "sources", ps.sources },
 			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "far_refused_wall", ps.farRefusedWall }, { "far_refused_unknown", ps.farRefusedUnknown }, { "pair_rays", ps.pairRays }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
 			{ "rays_per_frame", stats.pointRaysPerFrame }, { "water_rays_per_frame", stats.pointWaterRaysPerFrame },  // (47j)
-			 { "denoise_gpu_ms", Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise) },
+			 { "denoise_gpu_ms", PointDenoiserGpuMs(true) },
 			{ "cpu_ms", pointCpuMs }, { "off_reason", pointOffReason }, { "player", pt.player }, { "effects", pt.effects },
 			{ "alpha_outdoors", pt.alphaOutdoors }, { "player_sources", ps.player }, { "effect_sources", ps.effects },
 			{ "alpha_last_frame", backend.PointAlphaLastFrame() } };

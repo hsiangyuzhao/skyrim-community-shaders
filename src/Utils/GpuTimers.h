@@ -110,6 +110,11 @@ namespace Util
 		SoftSunShadows,
 		// (53h) RT reflections: RT Smoothing (ssrt_rt_smooth.hlsl pass A + pass B, right before the SSRT specular ray march).
 		RayTracingReflectSmooth,
+		// (53aa) Ray-traced point-light shadows: the Penumbra v2 Stab pass, the Fix pass (with the 53w copies), the Remainder Ray denoiser (all
+		// outside RayTracingPointDenoise, which keeps the tiles, the tap pack and the main pass).
+		RayTracingPointStab,
+		RayTracingPointFix,
+		RayTracingPointRemainder,
 		Count
 	};
 
