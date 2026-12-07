@@ -2747,14 +2747,14 @@ namespace RayTracingPointLights
 					const float mw[3] = { gc.giveOnly ? 0.0f : gc.discW, gc.giveW[0], gc.giveW[1] };
 					float wSum = 0.0f, shownT = 0.0f, sBest = -1.0f;
 					std::uint32_t best = UINT32_MAX;
-					for (int m = 0; m < 3; ++m) {
-						if (ms[m] >= kMaxSources || !(mw[m] > 0.0f))
+					for (int q = 0; q < 3; ++q) {
+						if (ms[q] >= kMaxSources || !(mw[q] > 0.0f))
 							continue;
-						wSum += mw[m];
-						shownT += mw[m] * slots_[ms[m]].sent;
-						if (slots_[ms[m]].sent > sBest) {
-							sBest = slots_[ms[m]].sent;
-							best = ms[m];
+						wSum += mw[q];
+						shownT += mw[q] * slots_[ms[q]].sent;
+						if (slots_[ms[q]].sent > sBest) {
+							sBest = slots_[ms[q]].sent;
+							best = ms[q];
 						}
 					}
 					if (wSum > 1e-6f)
@@ -2773,9 +2773,9 @@ namespace RayTracingPointLights
 					} else {
 						gh->giveJoinSlot = UINT32_MAX;
 						const float presence = LightLimitFix::PresenceShare(gc.light);
-						const bool present = presence >= 0.0f ? presence >= 0.999f : (gh->prevSeen != 0 && gh->prevSeen + 1u == a_frame);
+						const bool inLists = presence >= 0.0f ? presence >= 0.999f : (gh->prevSeen != 0 && gh->prevSeen + 1u == a_frame);
 						const float showed = Remembered(gh);
-						if (best != UINT32_MAX && gh->readFrame + 1u != a_frame && present && shownT > showed + fadeStep) {
+						if (best != UINT32_MAX && gh->readFrame + 1u != a_frame && inLists && shownT > showed + fadeStep) {
 							const std::uint32_t cs = FreeSlot();
 							if (cs != UINT32_MAX) {
 								CopyCarrier(cs, best, gh, false);
@@ -2815,8 +2815,8 @@ namespace RayTracingPointLights
 				if (joinFade && inCapHold && prev == UINT32_MAX && target != UINT32_MAX) {
 					const float showed = Remembered(h);
 					const float presence = LightLimitFix::PresenceShare(candidates[i].light);
-					const bool present = presence >= 0.0f ? presence >= 0.999f : (h->prevSeen != 0 && h->prevSeen + 1u == a_frame);
-					if (present && slots_[target].sent > showed + fadeStep) {
+					const bool inLists = presence >= 0.0f ? presence >= 0.999f : (h->prevSeen != 0 && h->prevSeen + 1u == a_frame);
+					if (inLists && slots_[target].sent > showed + fadeStep) {
 						std::uint32_t cs = UINT32_MAX;
 						for (const auto& n : newCarriers) {
 							if (n.from == kJoinFrom && n.to == target) {
