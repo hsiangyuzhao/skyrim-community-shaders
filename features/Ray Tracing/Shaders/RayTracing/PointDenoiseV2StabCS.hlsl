@@ -31,6 +31,7 @@ Texture2D<float> DepthMask : register(t2);
 Texture2D<unorm float4> History : register(t3);
 Texture2D<unorm float4> SpatialWide : register(t4);
 Texture2D<unorm float4> PLWide : register(t5);
+Texture2D<uint> WideNear : register(t6);  // (53s) PointWideTilesCS's tile mask (with kPLFlagWideTiles): no slot 4 - 5 within 32 px = skip their reads
 
 RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<uint> OutLen : register(u1);
@@ -39,6 +40,7 @@ RWTexture2D<unorm float4> DebugColor : register(u3);
 
 static const uint kPLFlagDebug = 2u;
 static const uint kPLFlagWide = 32u;
+static const uint kPLFlagWideTiles = 1048576u;  // (53s) PointDenoiseV2CS
 static const uint kViewPLDenoised = 15u;
 static const uint kViewPLFilterPath = 18u;
 static const float kLenMax = 15.0;          // PointDenoiseV2CS
@@ -71,6 +73,8 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 		return;
 	const uint flags = asuint(PLParams.z);
 	const bool wide = (flags & kPLFlagWide) != 0u;
+	// (53s) No pixel within 32 px holds a source in slot 4 / 5: the neighbours' slot 4 - 5 reads below would return empty ids (same result).
+	const bool wideNear = wide && ((flags & kPLFlagWideTiles) == 0u || WideNear[uint2(p) >> 3] != 0u);
 	const uint4 ids = Ids(PLIdx[p]);
 	const float4 wideRaw = wide ? PLWide[p] : float4(0.0, 0.0, 1.0, 1.0);
 	const uint2 wideIds = wide ? Ids(wideRaw.xyxy).xy : uint2(0u, 0u);
@@ -131,7 +135,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 					const float4 vq = Spatial[q];
 					uint2 widq = uint2(0u, 0u);
 					float2 wvq = 1.0;
-					[branch] if (wide)
+					[branch] if (wideNear)
 					{
 						widq = Ids(PLWide[q].xyxy).xy;
 						wvq = SpatialWide[q].xy;

@@ -508,6 +508,10 @@ public:
 		// light (3.5 % where it was traced there last frame), into slots K..5 (4 - 5: the 48a slot textures, kept while such pixels exist).
 		// (53q) A saved switch again (default on; off: no extra ranks, no slot 4 - 5 textures for them).
 		bool PointExtraSlots = true;
+		// (53s) "Extra Lights: Skip Where Unused" (under Extra Lights Where Crowded; off = 53r): with K <= 4 the Penumbra v2 denoiser (and its
+		// temporal stabilisation) skips this frame's slot 4 - 5 reads in tiles with no slot 4 - 5 source within 32 px (PointWideTilesCS mask:
+		// the same result, bit for bit; nothing to hold or fade in).
+		bool PointExtraTileSkip = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1619,6 +1623,11 @@ private:
 	// this session traces 4 slots: no K 5 - 6, no extra ranks 4 - 5; 48b kept tagging kTagWide after such a fallback).
 	bool pointExtraThisFrame = false;
 	bool pointWideDenoiseFailed = false;
+	// (53s) Extra Lights: Skip Where Unused: the slot 4 - 5 tile masks (R32_UINT, one texel per 8 x 8 px tile), their shaders, failure latch.
+	DenoiseTexture pointWideTileRaw, pointWideTileNear;
+	winrt::com_ptr<ID3D11ComputeShader> pointWideTilesCS, pointWideDilateCS;
+	bool pointWideTilesFailed = false;
+	bool EnsurePointWideTiles(std::uint32_t a_width, std::uint32_t a_height);
 	bool pointNoiseFixFailed = false;  // (48k) the PL_FIX denoiser variant did not compile this session: the 48j variants run
 	bool EnsurePointWide(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointWide();

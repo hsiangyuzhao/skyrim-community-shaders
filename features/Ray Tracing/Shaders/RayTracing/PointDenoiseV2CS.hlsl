@@ -91,6 +91,9 @@ Texture2D<float2> PrevMotion : register(t6);
 Texture2D<unorm float4> PLWide : register(t7);
 Texture2D<unorm float4> HistWide : register(t8);
 Texture2D<uint> HistLen : register(t9);
+// (53s) Extra Lights Where Crowded: per 8 x 8 tile, 1 = some pixel within 32 px holds a source in slot 4 / 5 (PointWideTilesCS), with
+// kPLFlagWideTiles; elsewhere this frame's slot 4 - 5 reads are skipped (they would only return empty ids: the same result).
+Texture2D<uint> WideNear : register(t10);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<unorm float4> OutIdx : register(u1);
@@ -122,6 +125,8 @@ static const uint kPLFlagFractional = 65536u;  // (49m) the trace's fractional e
 static const uint kPLFlagV2Off = 131072u;      // (50b) Off
 static const uint kPLFlagV2RR = 262144u;       // (50b) DLSS RR
 static const uint kPLFlagLenHistory = 524288u; // (50b) t9 holds last frame's history lengths (else a history found counts kAssumedLen)
+static const uint kPLFlagWideTiles = 1048576u; // (53s) t10 holds the slot 4 - 5 tile mask
+static bool g_wideNear = true;                 // (53s) this pixel's tile mask (true without kPLFlagWideTiles)
 
 static const float kLenMax = 15.0;
 static const float kAssumedLen = 4.0;      // a history without its length (the frame after a switch from Penumbra)
@@ -260,7 +265,7 @@ float SlotValue(float4 a_vis, float4 a_wide, int a_slot)
 float4 WideAt(int2 a_q, uint a_flags)
 {
 	float4 w = float4(0.0, 0.0, 1.0, 1.0);
-	[branch] if (kVariantWide && (a_flags & kPLFlagWide))
+	[branch] if (kVariantWide && (a_flags & kPLFlagWide) && g_wideNear)
 		w = PLWide[a_q];
 	return w;
 }
@@ -753,6 +758,7 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 	const uint flags = asuint(PLParams.z);
 	const bool wide = kVariantWide && (flags & kPLFlagWide) != 0u;
 	const bool wideHistory = wide && (flags & kPLFlagWideHistory) != 0u;
+	g_wideNear = !wide || (flags & kPLFlagWideTiles) == 0u || WideNear[uint2(p) >> 3] != 0u;  // (53s)
 	const bool lenHistory = (flags & kPLFlagLenHistory) != 0u;
 	const bool rrMode = (flags & kPLFlagV2RR) != 0u;
 	const float4 idxRaw = PLIdx[p];

@@ -2290,6 +2290,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
+		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
@@ -2546,6 +2547,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
 	o_json["PointBodyLamp"] = settings.PointBodyLamp;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
+	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)
@@ -6543,6 +6545,8 @@ void RayTracing::ReleasePointV2()
 	pointLen[1] = {};
 	pointRaw = {};
 	pointRawWide = {};
+	pointWideTileRaw = {};   // (53s)
+	pointWideTileNear = {};
 	pointLenValid = false;
 	pointRRBound = false;
 	pointEffectSwapped = false;
@@ -6584,6 +6588,31 @@ bool RayTracing::EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_hei
 	}
 	pointV2ScratchBytes = static_cast<std::uint64_t>(a_width) * a_height * 16;
 	d3d11Bytes += pointV2ScratchBytes;
+	return true;
+}
+
+bool RayTracing::EnsurePointWideTiles(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53s) Extra Lights: Skip Where Unused: one texel per 8 x 8 px tile of the render area (recreated when that changes); the two shaders.
+	const std::uint32_t tw = (a_width + 7) / 8, th = (a_height + 7) / 8;
+	if (pointWideTileRaw.texture && pointWideTileNear.texture) {
+		D3D11_TEXTURE2D_DESC d{};
+		pointWideTileRaw.texture->GetDesc(&d);
+		if (d.Width == tw && d.Height == th)
+			return true;
+	}
+	pointWideTileRaw = {};
+	pointWideTileNear = {};
+	if (!GetShader(pointWideTilesCS, L"Data\\Shaders\\RayTracing\\PointWideTilesCS.hlsl", "PointWideTilesCS") ||
+		!GetShaderDefined(pointWideDilateCS, L"Data\\Shaders\\RayTracing\\PointWideTilesCS.hlsl", "PointWideTilesCS (PL_TILE_DILATE)", "PL_TILE_DILATE") ||
+		!CreateDenoiseTexture(this, pointWideTileRaw.texture, pointWideTileRaw.srv, pointWideTileRaw.uav, tw, th, DXGI_FORMAT_R32_UINT, "RayTracing PointWideTileRaw") ||
+		!CreateDenoiseTexture(this, pointWideTileNear.texture, pointWideTileNear.srv, pointWideTileNear.uav, tw, th, DXGI_FORMAT_R32_UINT, "RayTracing PointWideTileNear")) {
+		pointWideTileRaw = {};
+		pointWideTileNear = {};
+		pointWideTilesFailed = true;
+		logger::warn("[RayTracing] Extra Lights: Skip Where Unused: its shaders / textures failed: off this session (the denoiser reads slots 4 - 5 everywhere, as 53r)");
+		return false;
+	}
 	return true;
 }
 
@@ -7439,9 +7468,37 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 
 	timers->Begin(Util::GpuBucket::RayTracingPointDenoise);
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointDenoiseCB->CB() };
-	ID3D11ShaderResourceView* srvs[10] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
+	// (53s) Extra Lights: Skip Where Unused: with K <= 4 (slots 4 - 5 only from Extra Lights Where Crowded, mostly unused) the tile mask of this
+	// frame's slot 4 - 5 sources, dilated by 32 px; the denoisers skip the slot 4 - 5 reads where it is 0 (the same result). K > 4: not run.
+	const bool wideTiles = wide && pointK <= 4 && settings.PointExtraTileSkip && !pointWideTilesFailed && backend.PointWideSRV() &&
+	                       EnsurePointWideTiles(pending.width, pending.height);
+	if (wideTiles) {
+		constexpr std::uint32_t kV2WideTiles = 1048576u;  // PointDenoiseV2CS / PointDenoiseV2StabCS kPLFlagWideTiles
+		flags |= kV2WideTiles;
+		std::memcpy(&cb.Params[2], &flags, sizeof(float));
+		pointDenoiseCB->Update(cb);
+		const std::uint32_t tw = (pending.width + 7) / 8, th = (pending.height + 7) / 8;
+		ID3D11ShaderResourceView* tileSrv[1] = { backend.PointWideSRV() };
+		ID3D11UnorderedAccessView* tileUav[1] = { pointWideTileRaw.uav.get() };
+		context->CSSetShaderResources(0, 1, tileSrv);
+		context->CSSetUnorderedAccessViews(0, 1, tileUav, nullptr);
+		context->CSSetShader(pointWideTilesCS.get(), nullptr, 0);
+		context->Dispatch(tw, th, 1);
+		ID3D11ShaderResourceView* nullTileSrv[1]{};
+		ID3D11UnorderedAccessView* nullTileUav[1]{};
+		context->CSSetUnorderedAccessViews(0, 1, nullTileUav, nullptr);
+		tileSrv[0] = pointWideTileRaw.srv.get();
+		tileUav[0] = pointWideTileNear.uav.get();
+		context->CSSetShaderResources(0, 1, tileSrv);
+		context->CSSetUnorderedAccessViews(0, 1, tileUav, nullptr);
+		context->CSSetShader(pointWideDilateCS.get(), nullptr, 0);
+		context->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
+		context->CSSetShaderResources(0, 1, nullTileSrv);
+		context->CSSetUnorderedAccessViews(0, 1, nullTileUav, nullptr);
+	}
+	ID3D11ShaderResourceView* srvs[11] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
 		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr,
-		lenHistory ? pointLen[read].srv.get() : nullptr };
+		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr };
 	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
 	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
 	// The final outputs (also what the capture records after the last pass).
@@ -7470,31 +7527,31 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 				 std::pair{ v2Fill, "PL_FILL" } })
 			if (on)
 				defines += (defines.empty() ? "" : ",") + std::string(name);
-		CapturePointDispatch(cb, true, defines, srvs, 10, uavs, uavCount, a_mode, flags);
+		CapturePointDispatch(cb, true, defines, srvs, 11, uavs, uavCount, a_mode, flags);
 	}
 	context->CSSetConstantBuffers(0, 2, cbs);
-	context->CSSetShaderResources(0, 10, srvs);
+	context->CSSetShaderResources(0, 11, srvs);
 	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[10]{};
+	ID3D11ShaderResourceView* nullSrvs[11]{};
 	ID3D11UnorderedAccessView* nullUavs[11]{};
 	ID3D11Buffer* nullCbs[2]{};
-	context->CSSetShaderResources(0, 10, nullSrvs);
+	context->CSSetShaderResources(0, 11, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
 	if (counterUAV)
 		PointCleanCounterEnd();
 	if (v2Stab) {
 		// (50i) PointDenoiseV2StabCS: the history clamped to the 5x5 moments of the filtered results (NRD SIGMA_TemporalStabilization).
-		ID3D11ShaderResourceView* stabSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointV2Hist.srv.get(),
-			wide ? pointV2SpatialWide.srv.get() : nullptr, wide ? backend.PointWideSRV() : nullptr };
+		ID3D11ShaderResourceView* stabSrvs[7] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointV2Hist.srv.get(),
+			wide ? pointV2SpatialWide.srv.get() : nullptr, wide ? backend.PointWideSRV() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr };  // (53s) t6
 		ID3D11UnorderedAccessView* stabUavs[4] = { pointVis[write].uav.get(), pointLen[write].uav.get(), wide ? pointWide[write].uav.get() : nullptr,
 			plDebug ? debugColorUAV.get() : nullptr };
-		context->CSSetShaderResources(0, 6, stabSrvs);
+		context->CSSetShaderResources(0, 7, stabSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, stabUavs, nullptr);
 		context->CSSetShader(stabShader, nullptr, 0);
 		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-		context->CSSetShaderResources(0, 6, nullSrvs);
+		context->CSSetShaderResources(0, 7, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
 	}
 	if (v2Fill) {
@@ -13454,6 +13511,18 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("  there too (up to 6 in all). Slots 5 - 6 take extra video memory (about 16 bytes per pixel at the render resolution).");
 					ImGui::Text("Off: exactly Lights per Pixel lights per pixel; no extra rays, the slot 5 - 6 memory is freed after a while.");
 				}
+				// (53s) Extra Lights: Skip Where Unused (indented under Extra Lights Where Crowded; off = 53r).
+				ImGui::BeginDisabled(!settings.PointExtraSlots);
+				ImGui::Indent();
+				ImGui::Checkbox("Extra Lights: Skip Where Unused", &settings.PointExtraTileSkip);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("The shadow denoiser (Penumbra v2) no longer reads the 5th / 6th light's data where no pixel within 32 pixels uses");
+					ImGui::Text("  those slots (most of the screen: extra lights are traced at a few spots). The result is exactly the same; it only");
+					ImGui::Text("  saves work (up to about half a millisecond at 1080p). Only with 4 or fewer lights per pixel.");
+					ImGui::Text("Off: 53r.");
+				}
+				ImGui::Unindent();
+				ImGui::EndDisabled();
 				{
 					const auto& rtStats = backend.GetStats();
 					const bool traced = PointLightsOn() && settings.Enabled && pointThisFrame;
