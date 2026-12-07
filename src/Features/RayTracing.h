@@ -513,6 +513,13 @@ public:
 		// temporal stabilisation) skips this frame's slot 4 - 5 reads in tiles with no slot 4 - 5 source within 32 px (PointWideTilesCS mask:
 		// the same result, bit for bit; nothing to hold or fade in).
 		bool PointExtraTileSkip = true;
+		// (53aa) "Penumbra v2: Fast Path" (Point Light Shadows > Advanced; off = 53w exactly): with History Clamp From Filtered Neighbourhood
+		// and Short-History Fill both running, the Penumbra v2 chain runs PointTapPackCS -> PointDenoiseV2FastCS -> PointDenoiseV2StabCS
+		// (PL_LDS) -> PointDenoiseV2FixCS (PL_NOCOPY): the same result bit for bit (offline replay of captured frames), faster.
+		// "Penumbra v2: Fast Plane Test" (under it, default off): PL_HPLANE, the spatial taps' plane distance from the clip-space depth
+		// (not exact: about 0.004 % of the values differ, by at most 0.16).
+		bool PointV2FastPath = true;
+		bool PointV2FastPlane = false;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -741,7 +748,7 @@ public:
 		//     gives it up (the slot stays traced while it fades out); vis = lerp(1, vis, strength) in the trace, before the denoiser.
 		//   PointNoHardCut "No Hard Distance Cut": lights up to kDistanceBandFar x the distance limit are admitted, their shadow strength
 		//     smoothstep(kDistanceBandFar, kDistanceBandNear, distance / limit).
-		//   PointMergeFar "Merge Far Lights": High traces up to 64 sources; static groups merge within a radius growing with their distance:
+		//   PointMergeFar "Merge Far Lights" ((53aa) default off; High's 64-source cap no longer needs it): static groups merge within a radius growing with their distance:
 		//     clamp(PointMergeFarStrength x distance, 16, 512) units, in half-octave steps with hysteresis ("Far Light Merge Strength", 0.05 - 0.30).
 		//   The master also keeps every light holding an engine shadow slot traced while it holds it (no distance / cap hand-over to its shadow map).
 		bool PointSteadyShadows = true;
@@ -753,7 +760,7 @@ public:
 		bool PointGiveSmooth = true;
 		bool PointJoinFade = true;
 		bool PointNoHardCut = true;
-		bool PointMergeFar = true;
+		bool PointMergeFar = false;  // (53aa) default off (a saved value is kept)
 		float PointMergeFarStrength = RayTracingPointLights::kFarMergeStrengthDefault;  // (53s) 0.15 -> 0.05
 		// (53s) "Merge Far Lights: Not Through Walls" (under Merge Far Lights; off = 53r): see RayTracingPointLights::Config::mergeFarVisible.
 		bool PointMergeFarVisible = true;
@@ -1728,6 +1735,21 @@ private:
 	bool pointV2StabUsed = false, pointV2FillUsed = false;  // (50i) they ran in the last Penumbra v2 dispatch (status line)
 	bool EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointV2Scratch();
+	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS (always PL_STAB + PL_FILL; index wide | clean << 1 | match << 2 | hplane << 3), the
+	// LDS Stab and copy-free Fix variants, the tap pack; the packed taps (R32G32_UINT, render size) and the UNORM byte ramp (R8_UNORM 256 x 1).
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[16];
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabLdsCS, pointDenoiseV2FixNoCopyCS, pointTapPackCS;
+	DenoiseTexture pointTapPacked;
+	winrt::com_ptr<ID3D11Texture2D> pointUnormRamp;
+	winrt::com_ptr<ID3D11ShaderResourceView> pointUnormRampSRV;
+	std::uint64_t pointV2FastBytes = 0;
+	bool pointV2FastFailed = false;  // a Fast Path shader / texture failed: the 53w chain this session
+	bool pointV2FastUsed = false;    // the last Penumbra v2 dispatch ran the Fast Path (status line)
+	ID3D11ComputeShader* PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane);
+	bool EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleasePointV2Fast();
+	/// (53aa) The point-light denoiser GPU time as before the split buckets: main (tiles, tap pack) + Stab + Fix (last samples, or smoothed).
+	float PointDenoiserGpuMs(bool a_smoothed) const;
 	DenoiseTexture pointLen[2], pointRaw, pointRawWide;
 	std::uint64_t pointV2D3D11Bytes = 0;
 	bool pointLenValid = false;   // pointLen[read] holds last frame's lengths (written by PointDenoiseV2CS)
