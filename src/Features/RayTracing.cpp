@@ -14673,8 +14673,8 @@ void RayTracing::DrawDiagnostics()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Not saved. While on, a small crosshair marks the screen centre. Close the menu, aim at a spot, press the key: that pixel's");
 			ImGui::Text("  shadow rays (every traced point light and the sun) are traced once more by the real shaders with a recorder, and");
-			ImGui::Text("  every surface each ray met is written down with the rule that decided it. Files: Documents\My Games\Skyrim Special");
-			ImGui::Text("  Edition\SKSE\CommunityShaders\Perf\ray-probe-<time>.json and .txt. The probe checks itself against the real result at");
+			ImGui::Text("  every surface each ray met is written down with the rule that decided it. Files: Documents\\My Games\\Skyrim Special");
+			ImGui::Text("  Edition\\SKSE\\CommunityShaders\\Perf\\ray-probe-<time>.json and .txt. The probe checks itself against the real result at");
 			ImGui::Text("  that pixel: a mismatch is written at the top of the file and on the line below.");
 		}
 		ImGui::SameLine();
