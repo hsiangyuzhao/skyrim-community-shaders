@@ -1,14 +1,16 @@
-// (54a) "Penumbra v2: Fast Path" (Point Light Shadows > Advanced): the bit-exact twin of PointDenoiseV2CS.hlsl. Same inputs, same outputs,
+// (53aa) "Penumbra v2: Fast Path" (Point Light Shadows > Advanced): the bit-exact twin of PointDenoiseV2CS.hlsl. Same inputs, same outputs,
 // same arithmetic per value, less work; with the switch off PointDenoiseV2CS.hlsl runs unchanged. Proven identical bit for bit by replaying
 // the same captured inputs through both (tools\plreplay plfast). What differs:
 //   F1 packed taps (PointTapPackCS, t11): the 3x3, the probe and the wide pass read one R32G32_UINT texel per tap (ids, the four ray bytes)
 //      instead of PLIdx + PLVis, all loads of a tap issued together (no load behind the plane test). The byte goes back to the float the
 //      UNORM view returned through a 256-entry table read via an R8_UNORM view (UnormByte: the hardware's own conversion). Precedent: NRD / FidelityFX pack their
 //      per-pixel inputs (PackViewZAndHistoryLength, the shadow denoiser's tile bit masks) to cut fetches.
-//   F2 slots 4 - 5 in the same set as slots 0 - 3 (DenoiseSet6): one 3x3 sweep and one set of history taps for up to six ids, not two.
+//   F2 (measured, left out) slots 4 - 5 in the same set as slots 0 - 3: bit-exact, but on the replays the six-slot set was slower than two
+//      sets (+0.1 .. +0.4 ms on the PL_WIDE variant: twice the live per-slot state, lower occupancy), so slots 4 - 5 stay a second set of four
+//      (DenoiseSet6 with kSlots = 4; the per-slot values sit in float4 + float2 pairs, not float[6], which fxc kept in indexable registers).
 //   F3 shared gathers: slots whose probe radius (youth) or wide pass (radius, taps) are equal read the same taps once (the tap positions
 //      depend only on those and the per-pixel rotation); each slot keeps its own sums, added in the same order as before.
-// (54a) PL_HPLANE = "Penumbra v2: Fast Plane Test" (default off, not bit-exact): the plane distance of a tap from one homogeneous dot product
+// (53aa) PL_HPLANE = "Penumbra v2: Fast Plane Test" (default off, not bit-exact): the plane distance of a tap from one homogeneous dot product
 //   a . clip / m4 . clip (a = (N, -N.P) x InvViewProj, m4 its last row) instead of unprojecting the tap and dotting with N; equal in exact
 //   arithmetic, different rounding. Only the 3x3 / probe / wide-pass weights of this pass use it.
 //
@@ -108,7 +110,7 @@ Texture2D<uint> HistLen : register(t9);
 // (53s) Extra Lights Where Crowded: per 8 x 8 tile, 1 = some pixel within 32 px holds a source in slot 4 / 5 (PointWideTilesCS), with
 // kPLFlagWideTiles; elsewhere this frame's slot 4 - 5 reads are skipped (they would only return empty ids: the same result).
 Texture2D<uint> WideNear : register(t10);
-// (54a) F1: PointTapPackCS's per-pixel record of PLIdx / PLVis: x = the four slot ids (7 bits each, one byte per slot), y = the four ray bytes.
+// (53aa) F1: PointTapPackCS's per-pixel record of PLIdx / PLVis: x = the four slot ids (7 bits each, one byte per slot), y = the four ray bytes.
 Texture2D<uint2> PLPacked : register(t11);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
@@ -287,14 +289,10 @@ float4 WideAt(int2 a_q, uint a_flags)
 	return w;
 }
 
-// (54a) F2: the slots of one set (4, or 6 with PL_WIDE).
-#if defined(PL_WIDE)
-static const uint kSlots = 6u;
-#else
+// (53aa) The slots of one set: four (slots 4 - 5 are a second set, as in PointDenoiseV2CS; see F2 in the header).
 static const uint kSlots = 4u;
-#endif
 
-// (54a) F1: the float an R8G8B8A8_UNORM view returns for byte a_b, from a 256-entry table the group reads at its start through an R8_UNORM
+// (53aa) F1: the float an R8G8B8A8_UNORM view returns for byte a_b, from a 256-entry table the group reads at its start through an R8_UNORM
 // view of the bytes 0 - 255 (UnormRamp, t12): the hardware's own UNORM -> float conversion, so the value is the one PLVis gave, bit for bit,
 // whatever that conversion rounds to. (Arithmetic would not do: b x fl(1 / 255) is off by one ulp for 126 of the 256 bytes, and an exact
 // correction needs `precise`, which fxc then spreads over the whole shader and changes its other instructions.)
@@ -321,6 +319,57 @@ uint4 PackedIds(uint a_word)
 float SlotValueP(uint a_visWord, float4 a_wide, int a_slot)
 {
 	return a_slot < 4 ? UnormByte((a_visWord >> (8u * uint(min(a_slot, 3)))) & 0xFFu) : (a_slot == 4 ? a_wide.z : a_wide.w);
+}
+
+// (53aa) Per-slot values (slots 0 - 3 in a; b unused by the four-slot sets) as vectors, not a float[6]: fxc keeps local arrays in indexable
+// registers (x#) even where every index is a constant, which spilled on the PL_WIDE variant; with constant indices (every slot loop is
+// unrolled) G / Set / Add pick one component.
+struct S6
+{
+	float4 a;
+	float2 b;
+};
+struct U6
+{
+	uint4 a;
+	uint2 b;
+};
+S6 Fill6(float a_v)
+{
+	S6 r;
+	r.a = a_v;
+	r.b = a_v;
+	return r;
+}
+U6 MakeU6(uint4 a_a, uint2 a_b)
+{
+	U6 r;
+	r.a = a_a;
+	r.b = a_b;
+	return r;
+}
+float G(S6 a_v, uint a_s) { return a_s < 4u ? a_v.a[a_s & 3u] : a_v.b[a_s & 1u]; }
+uint GU(U6 a_v, uint a_s) { return a_s < 4u ? a_v.a[a_s & 3u] : a_v.b[a_s & 1u]; }
+void Set(inout S6 a_v, uint a_s, float a_x)
+{
+	if (a_s < 4u)
+		a_v.a[a_s & 3u] = a_x;
+	else
+		a_v.b[a_s & 1u] = a_x;
+}
+void Add(inout S6 a_v, uint a_s, float a_x)
+{
+	if (a_s < 4u)
+		a_v.a[a_s & 3u] += a_x;
+	else
+		a_v.b[a_s & 1u] += a_x;
+}
+void SetU(inout U6 a_v, uint a_s, uint a_x)
+{
+	if (a_s < 4u)
+		a_v.a[a_s & 3u] = a_x;
+	else
+		a_v.b[a_s & 1u] = a_x;
 }
 
 uint SourceByte(uint4 a_table[4], uint a_id)
@@ -365,17 +414,14 @@ float PhysicalRadius(uint a_id, float a_q, float a_footprint)
 
 // The history taps at prevPos: bilinear, each tap checked against the distance it should have; per slot of ids the sum of matching
 // values (hv), weights (hw) and history lengths (hn). Returns the weight of the taps that passed the distance test.
-// (54a) F2: all slots of the pixel (slots 4 - 5 = a_wideIds) in one set of taps; per slot the same sums in the same order as before.
-float HistoryTaps(float2 prevPos, float expected, float tolerance, uint4 a_ids, uint2 a_wideIds, bool a_wideHistory, bool a_len, int2 maxP, out float hv[6],
-	out float hw[6], out float hn[6])
+// (53aa) Per slot of the set (a_ids; a_wideIds is not read with kSlots = 4) the same sums in the same order as PointDenoiseV2CS.
+float HistoryTaps(float2 prevPos, float expected, float tolerance, uint4 a_ids, uint2 a_wideIds, bool a_wideHistory, bool a_len, int2 maxP, out S6 hv,
+	out S6 hw, out S6 hn)
 {
-	const uint ids[6] = { a_ids.x, a_ids.y, a_ids.z, a_ids.w, a_wideIds.x, a_wideIds.y };
-	[unroll] for (uint z = 0u; z < 6u; ++z)
-	{
-		hv[z] = 0.0;
-		hw[z] = 0.0;
-		hn[z] = 0.0;
-	}
+	const U6 ids = MakeU6(a_ids, a_wideIds);
+	hv = Fill6(0.0);
+	hw = Fill6(0.0);
+	hn = Fill6(0.0);
 	float valid = 0.0;
 	const int2 base = int2(floor(prevPos));
 	const float2 f = prevPos - float2(base);
@@ -396,11 +442,11 @@ float HistoryTaps(float2 prevPos, float expected, float tolerance, uint4 a_ids, 
 			const uint lenBits = a_len ? HistLen[q] : 0u;
 			[unroll] for (uint s = 0u; s < kSlots; ++s)
 			{
-				const int slot = FindSlot(hid, hwide, ids[s]);
+				const int slot = FindSlot(hid, hwide, GU(ids, s));
 				if (slot >= 0) {
-					hv[s] += SlotValue(hvis, hwide, slot) * bw;
-					hw[s] += bw;
-					hn[s] += (a_len ? float((lenBits >> (4u * uint(slot))) & 15u) : kAssumedLen) * bw;
+					Add(hv, s, SlotValue(hvis, hwide, slot) * bw);
+					Add(hw, s, bw);
+					Add(hn, s, (a_len ? float((lenBits >> (4u * uint(slot))) & 15u) : kAssumedLen) * bw);
 				}
 			}
 		}
@@ -427,15 +473,12 @@ float3 MatchHistPos(int2 a_q, float a_hd)
 // (how far the surface can have moved along its normal: a static surface whose taps all show a nearer one -- the torso pixel an arm hid
 // last frame -- finds nothing there either).
 float HistoryTapsMatch(float2 prevPos, float expected, float tolerance, bool a_anchored, float a_anchorMax, float3 a_P, float3 a_N, float a_planeTol,
-	bool a_resolved, uint4 a_ids, uint2 a_wideIds, bool a_wideHistory, bool a_len, int2 maxP, out float hv[6], out float hw[6], out float hn[6])
+	bool a_resolved, uint4 a_ids, uint2 a_wideIds, bool a_wideHistory, bool a_len, int2 maxP, out S6 hv, out S6 hw, out S6 hn)
 {
-	const uint ids[6] = { a_ids.x, a_ids.y, a_ids.z, a_ids.w, a_wideIds.x, a_wideIds.y };
-	[unroll] for (uint z = 0u; z < 6u; ++z)
-	{
-		hv[z] = 0.0;
-		hw[z] = 0.0;
-		hn[z] = 0.0;
-	}
+	const U6 ids = MakeU6(a_ids, a_wideIds);
+	hv = Fill6(0.0);
+	hw = Fill6(0.0);
+	hn = Fill6(0.0);
 	float valid = 0.0;
 	const int2 base = int2(floor(prevPos));
 	const float2 f = prevPos - float2(base);
@@ -477,11 +520,11 @@ float HistoryTapsMatch(float2 prevPos, float expected, float tolerance, bool a_a
 			const uint lenBits = a_len ? HistLen[q] : 0u;
 			[unroll] for (uint s = 0u; s < kSlots; ++s)
 			{
-				const int slot = FindSlot(hid, hwide, ids[s]);
+				const int slot = FindSlot(hid, hwide, GU(ids, s));
 				if (slot >= 0) {
-					hv[s] += SlotValue(hvis, hwide, slot) * bw;
-					hw[s] += bw;
-					hn[s] += (a_len ? float((lenBits >> (4u * uint(slot))) & 15u) : kAssumedLen) * bw;
+					Add(hv, s, SlotValue(hvis, hwide, slot) * bw);
+					Add(hw, s, bw);
+					Add(hn, s, (a_len ? float((lenBits >> (4u * uint(slot))) & 15u) : kAssumedLen) * bw);
 				}
 			}
 		}
@@ -570,11 +613,11 @@ struct PixelFrame
 	float ownMotion;  // (50g) a moving receiver's own motion (px per frame, CleanMoving's residual; 0 = not moving)
 #endif
 #if defined(PL_HPLANE)
-	float4 planeA;  // (54a) (N, -N.P) x InvViewProj: a tap's plane distance = planeA . clip / InvViewProj[3] . clip
+	float4 planeA;  // (53aa) (N, -N.P) x InvViewProj: a tap's plane distance = planeA . clip / InvViewProj[3] . clip
 #endif
 };
 
-// (54a) The plane distance N.(X - P) of the surface at pixel a_q (depth a_d). PL_HPLANE: from the homogeneous form (not bit-exact).
+// (53aa) The plane distance N.(X - P) of the surface at pixel a_q (depth a_d). PL_HPLANE: from the homogeneous form (not bit-exact).
 float PlaneDistance(PixelFrame a_px, int2 a_q, float a_d)
 {
 #if defined(PL_HPLANE)
@@ -586,38 +629,28 @@ float PlaneDistance(PixelFrame a_px, int2 a_q, float a_d)
 #endif
 }
 
-// (54a) F2: the set of all slots (0 - 3, and 4 - 5 with PL_WIDE: a_ids = slots 0 - 3, a_wideIds = slots 4 - 5) in one pass; per slot
+// (53aa) One set of four slots (a_ids: slots 0 - 3, or slots 4 - 5 with zw = 0; a_wideIds unused with kSlots = 4); per slot
 // exactly the steps of PointDenoiseV2CS's DenoiseSet. F3: the probes of slots with the same youth and the wide passes of slots with the same
 // (radius, taps) share their taps. Returns per slot the visibility (o_res), the new history length (o_len), the radius / weight for the views.
-void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], float hv[6], float hw[6], float hn[6], out float o_res[6], out float o_len[6],
-	out float o_radius[6], out float o_weight[6])
+void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S6 hw, S6 hn, out S6 o_res, out S6 o_len,
+	out S6 o_radius, out S6 o_weight)
 {
 	const int2 p = a_px.p;
 	const int2 maxP = a_px.maxP;
 	const uint flags = a_px.flags;
 	const bool offMode = (flags & kPLFlagV2Off) != 0u;
 	const bool rrMode = (flags & kPLFlagV2RR) != 0u;
-	const uint ids[6] = { a_ids.x, a_ids.y, a_ids.z, a_ids.w, a_wideIds.x, a_wideIds.y };
+	const U6 ids = MakeU6(a_ids, a_wideIds);
 #if defined(PL_CLEAN)
 	const bool cleanOn = (flags & kPLFlagClean) != 0u;
 	const bool cleanMoving = cleanOn && a_px.moving;  // (50e) the plane tolerance is already the strict one then
 #endif
 	// Per-slot results (indexable in the slot loops below).
-	float resA[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 }, lenA[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, radA[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
-		  wA[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
+	S6 resA = Fill6(1.0), lenA = Fill6(0.0), radA = Fill6(0.0),
+	   wA = Fill6(1.0);
 
 	// 1. 3x3: matching samples (plane weighted), their range and the blocked ones' distance ratio.
-	float sum[6], weights[6], weights2[6], lo[6], hi[6], qSum[6], qCount[6];
-	[unroll] for (uint z = 0u; z < 6u; ++z)
-	{
-		sum[z] = 0.0;
-		weights[z] = 0.0;
-		weights2[z] = 0.0;
-		lo[z] = 2.0;
-		hi[z] = -1.0;
-		qSum[z] = 0.0;
-		qCount[z] = 0.0;
-	}
+	S6 sum = Fill6(0.0), weights = Fill6(0.0), weights2 = Fill6(0.0), lo = Fill6(2.0), hi = Fill6(-1.0), qSum = Fill6(0.0), qCount = Fill6(0.0);
 	[unroll] for (int k = 0; k < 9; ++k)
 	{
 		const int2 o = int2(k % 3 - 1, k / 3 - 1);
@@ -634,19 +667,19 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 			const float w = wPlane / (1.0 + float(o.x * o.x + o.y * o.y));
 			[unroll] for (uint s = 0u; s < kSlots; ++s)
 			{
-				const int slot = FindSlot(idq, wq, ids[s]);
+				const int slot = FindSlot(idq, wq, GU(ids, s));
 				if (slot >= 0) {
 					const float r = SlotValueP(packed.y, wq, slot);
 					const float v = Lit(r);
-					sum[s] += v * w;
-					weights[s] += w;
-					weights2[s] += w * w;
-					lo[s] = min(lo[s], v);
-					hi[s] = max(hi[s], v);
+					Add(sum, s, v * w);
+					Add(weights, s, w);
+					Add(weights2, s, w * w);
+					Set(lo, s, min(G(lo, s), v));
+					Set(hi, s, max(G(hi, s), v));
 					float t;
 					if (BlockerT(r, t)) {
-						qSum[s] += t * t;
-						qCount[s] += 1.0;
+						Add(qSum, s, t * t);
+						Add(qCount, s, 1.0);
 					}
 				}
 			}
@@ -655,39 +688,39 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 
 	// 2a. Per slot: the spatial mean of the 3x3, the history, the youth, and whether the wide pass runs (its blocker ratio from the 3x3, or
 	// a probe below).
-	float mA[6], neffA[6], hA[6], n0A[6], youthA[6], qA[6];
+	S6 mA = Fill6(1.0), neffA = Fill6(1.0), hA = Fill6(0.0), n0A = Fill6(0.0), youthA = Fill6(0.0), qA = Fill6(-1.0);
 	uint histMask = 0u, probeMask = 0u;
 	[unroll] for (uint s = 0u; s < kSlots; ++s)
 	{
-		mA[s] = 1.0;
-		neffA[s] = 1.0;
-		hA[s] = 0.0;
-		n0A[s] = 0.0;
-		youthA[s] = 0.0;
-		qA[s] = -1.0;
-		const uint id = ids[s];
+		Set(mA, s, 1.0);
+		Set(neffA, s, 1.0);
+		Set(hA, s, 0.0);
+		Set(n0A, s, 0.0);
+		Set(youthA, s, 0.0);
+		Set(qA, s, -1.0);
+		const uint id = GU(ids, s);
 		[branch] if (id != 0u)
 		{
-			float m = weights[s] > 0.0 ? sum[s] / weights[s] : Lit(raw[s]);
-			float neff = weights2[s] > 0.0 ? weights[s] * weights[s] / weights2[s] : 1.0;
-			mA[s] = m;
-			neffA[s] = neff;
+			float m = G(weights, s) > 0.0 ? G(sum, s) / G(weights, s) : Lit(G(raw, s));
+			float neff = G(weights2, s) > 0.0 ? G(weights, s) * G(weights, s) / G(weights2, s) : 1.0;
+			Set(mA, s, m);
+			Set(neffA, s, neff);
 			[branch] if (offMode)
 			{
-				resA[s] = m;
+				Set(resA, s, m);
 			}
 			else
 			{
 #if defined(PL_MATCH)
 				// (50g) F2: a history only where the majority of the bilinear footprint passed; n0 x the passing share.
-				const bool hasHist = (flags & kPLFlagHistory) != 0u && hw[s] >= kMatchMinCoverage && SourceByte(PLMotion, id) < 255u;
-				const float coverage = saturate(hw[s]);
+				const bool hasHist = (flags & kPLFlagHistory) != 0u && G(hw, s) >= kMatchMinCoverage && SourceByte(PLMotion, id) < 255u;
+				const float coverage = saturate(G(hw, s));
 #else
-				const bool hasHist = (flags & kPLFlagHistory) != 0u && hw[s] >= 0.05 && SourceByte(PLMotion, id) < 255u;
+				const bool hasHist = (flags & kPLFlagHistory) != 0u && G(hw, s) >= 0.05 && SourceByte(PLMotion, id) < 255u;
 #endif
-				const float h = hasHist ? hv[s] / hw[s] : 0.0;
+				const float h = hasHist ? G(hv, s) / G(hw, s) : 0.0;
 #if defined(PL_CLEAN)
-				float n0 = hasHist ? clamp(hn[s] / hw[s], 0.0, kLenMax) : 0.0;
+				float n0 = hasHist ? clamp(G(hn, s) / G(hw, s), 0.0, kLenMax) : 0.0;
 #if defined(PL_MATCH)
 				n0 *= coverage;
 #endif
@@ -699,8 +732,8 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 					// (50g) F3: a moving receiver keeps its history for as many frames as it needs to cross its penumbra (radius from the 3x3's
 					// blocked samples, px / own motion, px per frame): an older history would show the shadow where the surface was. No blocked
 					// sample in the 3x3: no penumbra to cross here (the binomial clamp handles a shadow edge arriving).
-					if (cleanMoving && qCount[s] > 0.0)
-						n0 = min(n0, max(1.0, PhysicalRadius(id, qSum[s] / qCount[s], a_px.footprint) / max(a_px.ownMotion, kCleanResidualPx)));
+					if (cleanMoving && G(qCount, s) > 0.0)
+						n0 = min(n0, max(1.0, PhysicalRadius(id, G(qSum, s) / G(qCount, s), a_px.footprint) / max(a_px.ownMotion, kCleanResidualPx)));
 #else
 					if (cleanMoving)
 						n0 = min(n0, kCleanMovingLen);
@@ -708,27 +741,27 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 				}
 #else
 #if defined(PL_MATCH)
-				const float n0 = hasHist ? clamp(hn[s] / hw[s], 0.0, kLenMax) * coverage : 0.0;
+				const float n0 = hasHist ? clamp(G(hn, s) / G(hw, s), 0.0, kLenMax) * coverage : 0.0;
 #else
-				const float n0 = hasHist ? clamp(hn[s] / hw[s], 0.0, kLenMax) : 0.0;
+				const float n0 = hasHist ? clamp(G(hn, s) / G(hw, s), 0.0, kLenMax) : 0.0;
 #endif
 #endif
 				const float youth = saturate(1.0 - n0 / kYouthFrames);
 				histMask |= hasHist ? (1u << s) : 0u;
-				hA[s] = h;
-				n0A[s] = n0;
-				youthA[s] = youth;
+				Set(hA, s, h);
+				Set(n0A, s, n0);
+				Set(youthA, s, youth);
 
 				// 2. The wide pass (not in the DLSS RR copy): where the 3x3 disagrees, the history is partial or the slot is young.
 				[branch] if (!rrMode)
 				{
-					const bool disagree = hi[s] > lo[s];
+					const bool disagree = G(hi, s) > G(lo, s);
 					const bool partial = hasHist && h > kHistLo && h < kHistHi;
 					const bool young = youth > 0.0;
 					[branch] if (disagree || partial || young)
 					{
-						if (qCount[s] > 0.0)
-							qA[s] = qSum[s] / qCount[s];
+						if (G(qCount, s) > 0.0)
+							Set(qA, s, G(qSum, s) / G(qCount, s));
 						else
 							probeMask |= 1u << s;  // the probe: below, shared by the slots of the same youth (F3)
 					}
@@ -749,14 +782,47 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 		float youthLead = 0.0;
 		[unroll] for (uint gl = 0u; gl < kSlots; ++gl)
 			if (gl == lead)
-				youthLead = youthA[gl];  // static indices: the per-slot arrays stay in registers
+				youthLead = G(youthA, gl);  // static indices: the per-slot arrays stay in registers
 		uint group = 0u;
 		[unroll] for (uint g = 0u; g < kSlots; ++g)
-			if (((pending >> g) & 1u) != 0u && youthA[g] == youthLead)
+			if (((pending >> g) & 1u) != 0u && G(youthA, g) == youthLead)
 				group |= 1u << g;
 		pending &= ~group;
 		const float probeRadius = lerp(kProbeRadiusOld, kProbeRadiusYoung, youthLead);
-		float pqSum[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, pqCount[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		[branch] if (countbits(group) == 1u)
+		{
+			// One slot (the common case): the 50b probe as it was, for that slot alone.
+			uint id = 0u;
+			[unroll] for (uint gi = 0u; gi < kSlots; ++gi)
+				if (gi == lead)
+					id = GU(ids, gi);
+			float pqSum1 = 0.0, pqCount1 = 0.0;
+			[loop] for (uint k = 0u; k < kPoissonTaps; ++k)
+			{
+				const float2 d = kPoisson[k];
+				const int2 o = int2(round(float2(d.x * cs - d.y * sn, d.x * sn + d.y * cs) * probeRadius));
+				const int2 qp = clamp(p + o, int2(0, 0), maxP);
+				const float dq = abs(DepthMask[qp]);
+				const uint2 packed = PLPacked[qp];  // F1
+				[branch] if (!RTIsSky(dq))
+				{
+					const float wPlane = exp(-abs(PlaneDistance(a_px, qp, dq)) / a_px.planeTolerance);
+					const float4 wq = WideAt(qp, flags);
+					const int slot = wPlane >= 0.05 ? FindSlot(PackedIds(packed.x), wq, id) : -1;
+					float t;
+					if (slot >= 0 && BlockerT(SlotValueP(packed.y, wq, slot), t)) {
+						pqSum1 += t * t;
+						pqCount1 += 1.0;
+					}
+				}
+			}
+			const float q1 = pqCount1 > 0.0 ? pqSum1 / pqCount1 : -1.0;
+			[unroll] for (uint go = 0u; go < kSlots; ++go)
+				if (go == lead)
+					Set(qA, go, q1);
+			continue;
+		}
+		S6 pqSum = Fill6(0.0), pqCount = Fill6(0.0);
 		[loop] for (uint k = 0u; k < kPoissonTaps; ++k)
 		{
 			const float2 d = kPoisson[k];
@@ -773,11 +839,11 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 				{
 					[branch] if (((group >> s) & 1u) != 0u)
 					{
-						const int slot = wPlane >= 0.05 ? FindSlot(idq, wq, ids[s]) : -1;
+						const int slot = wPlane >= 0.05 ? FindSlot(idq, wq, GU(ids, s)) : -1;
 						float t;
 						if (slot >= 0 && BlockerT(SlotValueP(packed.y, wq, slot), t)) {
-							pqSum[s] += t * t;
-							pqCount[s] += 1.0;
+							Add(pqSum, s, t * t);
+							Add(pqCount, s, 1.0);
 						}
 					}
 				}
@@ -785,22 +851,22 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 		}
 		[unroll] for (uint s = 0u; s < kSlots; ++s)
 			if (((group >> s) & 1u) != 0u)
-				qA[s] = pqCount[s] > 0.0 ? pqSum[s] / pqCount[s] : -1.0;
+				Set(qA, s, G(pqCount, s) > 0.0 ? G(pqSum, s) / G(pqCount, s) : -1.0);
 	}
 
 	// 2c. The wide pass radius and taps per slot; (F3) one sweep per (radius, taps): the Vogel disc's taps depend only on them and the
 	// per-pixel rotation.
-	uint tapsA[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+	U6 tapsA = MakeU6(uint4(0u, 0u, 0u, 0u), uint2(0u, 0u));
 	uint wideMask = 0u;
 	[unroll] for (uint sr = 0u; sr < kSlots; ++sr)
 	{
-		[branch] if (ids[sr] != 0u && qA[sr] >= 0.0)
+		[branch] if (GU(ids, sr) != 0u && G(qA, sr) >= 0.0)
 		{
-			const float radius = min(PhysicalRadius(ids[sr], qA[sr], a_px.footprint), lerp(PLParams.w, kYoungMaxRadius, youthA[sr]));
-			radA[sr] = radius;
+			const float radius = min(PhysicalRadius(GU(ids, sr), G(qA, sr), a_px.footprint), lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr)));
+			Set(radA, sr, radius);
 			if (radius >= 1.5) {
-				const float youth = youthA[sr];
-				tapsA[sr] = youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps);
+				const float youth = G(youthA, sr);
+				SetU(tapsA, sr, youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps));
 				wideMask |= 1u << sr;
 			}
 		}
@@ -814,22 +880,68 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 		[unroll] for (uint gl = 0u; gl < kSlots; ++gl)
 		{
 			if (gl == lead) {
-				radius = radA[gl];
-				taps = tapsA[gl];
+				radius = G(radA, gl);
+				taps = GU(tapsA, gl);
 			}
 		}
 		uint group = 0u;
 		[unroll] for (uint g = 0u; g < kSlots; ++g)
-			if (((pending >> g) & 1u) != 0u && radA[g] == radius && tapsA[g] == taps)
+			if (((pending >> g) & 1u) != 0u && G(radA, g) == radius && GU(tapsA, g) == taps)
 				group |= 1u << g;
 		pending &= ~group;
 		const float invR2 = 1.0 / (radius * radius);
-		float wsum[6], wwt[6], wwt2[6];
+		[branch] if (countbits(group) == 1u)
+		{
+			// One slot (the common case): the 50b wide pass as it was, for that slot alone.
+			uint id = 0u;
+			float rawL = 1.0;
+			[unroll] for (uint gi = 0u; gi < kSlots; ++gi)
+			{
+				if (gi == lead) {
+					id = GU(ids, gi);
+					rawL = G(raw, gi);
+				}
+			}
+			float wsum1 = Lit(rawL), wwt1 = 1.0, wwt21 = 1.0;
+			float2 dir = float2(cs, sn);
+			[loop] for (uint k = 0u; k < taps; ++k)
+			{
+				const float2 r = dir * (sqrt((float(k) + 0.5) / float(taps)) * radius);
+				dir = float2(dir.x * kGoldenTurn.x - dir.y * kGoldenTurn.y, dir.x * kGoldenTurn.y + dir.y * kGoldenTurn.x);
+				const int2 o = int2(round(r));
+				const int2 qp = clamp(p + o, int2(0, 0), maxP);
+				const float dq = abs(DepthMask[qp]);
+				const uint2 packed = PLPacked[qp];  // F1
+				[branch] if (any(o != 0) && !RTIsSky(dq))
+				{
+					const float wPlane = exp(-abs(PlaneDistance(a_px, qp, dq)) / a_px.planeTolerance);
+					const float4 wq = WideAt(qp, flags);
+					const int slot = wPlane >= 0.05 ? FindSlot(PackedIds(packed.x), wq, id) : -1;
+					if (slot >= 0) {
+						const float w = wPlane * exp(-1.5 * dot(r, r) * invR2);
+						wsum1 += Lit(SlotValueP(packed.y, wq, slot)) * w;
+						wwt1 += w;
+						wwt21 += w * w;
+					}
+				}
+			}
+			const float m1 = wsum1 / wwt1;
+			const float neff1 = wwt1 * wwt1 / wwt21;
+			[unroll] for (uint go = 0u; go < kSlots; ++go)
+			{
+				if (go == lead) {
+					Set(mA, go, m1);
+					Set(neffA, go, neff1);
+				}
+			}
+			continue;
+		}
+		S6 wsum = Fill6(0.0), wwt = Fill6(1.0), wwt2 = Fill6(1.0);
 		[unroll] for (uint z = 0u; z < 6u; ++z)
 		{
-			wsum[z] = Lit(raw[z]);
-			wwt[z] = 1.0;
-			wwt2[z] = 1.0;
+			Set(wsum, z, Lit(G(raw, z)));
+			Set(wwt, z, 1.0);
+			Set(wwt2, z, 1.0);
 		}
 		// Vogel disc: tap k at radius sqrt((k + 0.5) / taps), angle k x the golden angle, the whole disc turned per pixel / frame.
 		float2 dir = float2(cs, sn);
@@ -850,12 +962,12 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 				{
 					[branch] if (((group >> s) & 1u) != 0u)
 					{
-						const int slot = wPlane >= 0.05 ? FindSlot(idq, wq, ids[s]) : -1;
+						const int slot = wPlane >= 0.05 ? FindSlot(idq, wq, GU(ids, s)) : -1;
 						if (slot >= 0) {
 							const float w = wPlane * exp(-1.5 * dot(r, r) * invR2);
-							wsum[s] += Lit(SlotValueP(packed.y, wq, slot)) * w;
-							wwt[s] += w;
-							wwt2[s] += w * w;
+							Add(wsum, s, Lit(SlotValueP(packed.y, wq, slot)) * w);
+							Add(wwt, s, w);
+							Add(wwt2, s, w * w);
 						}
 					}
 				}
@@ -864,8 +976,8 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 		[unroll] for (uint s = 0u; s < kSlots; ++s)
 		{
 			if (((group >> s) & 1u) != 0u) {
-				mA[s] = wsum[s] / wwt[s];
-				neffA[s] = wwt[s] * wwt[s] / wwt2[s];
+				Set(mA, s, G(wsum, s) / G(wwt, s));
+				Set(neffA, s, G(wwt, s) * G(wwt, s) / G(wwt2, s));
 			}
 		}
 	}
@@ -873,20 +985,20 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 	// 3. Per slot: the temporal step.
 	[unroll] for (uint st = 0u; st < kSlots; ++st)
 	{
-		[branch] if (ids[st] != 0u && !offMode)
+		[branch] if (GU(ids, st) != 0u && !offMode)
 		{
-			const float m = mA[st];
-			const float neff = neffA[st];
+			const float m = G(mA, st);
+			const float neff = G(neffA, st);
 			const bool hasHist = ((histMask >> st) & 1u) != 0u;
-			const float h = hA[st];
-			const float n0 = n0A[st];
+			const float h = G(hA, st);
+			const float n0 = G(n0A, st);
 #if defined(PL_STAB)
 			// 3. (50i) PL_STAB: no temporal step in this pass. This frame's spatially filtered result m, the reprojected history h and its length
 			// n0 go to PointDenoiseV2StabCS, which clamps h to the 5x5 moments of the FILTERED results (NRD SIGMA_TemporalStabilization: the
 			// blur passes first, then the history clamped to the neighbourhood of the blurred signal). o_len = n0 (-1: no history), o_weight = h.
-			resA[st] = m;
-			lenA[st] = hasHist ? n0 : -1.0;
-			wA[st] = h;
+			Set(resA, st, m);
+			Set(lenA, st, hasHist ? n0 : -1.0);
+			Set(wA, st, h);
 #else
 			// 3. The history: the binomial clamp; n decayed by how far it moved the history; this frame's weight max(1 / (n + 1), kMinWeight).
 			float n = 0.0;
@@ -906,7 +1018,7 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 					// frames), and snapping a now same-surface history to that is grain; the binomial band (the 3x3's Neff ~ 7.7: +-0.26 at m = 1) stays.
 					clamped = clamp(h, m - band, m + band);
 #else
-					clamped = (cleanMoving && weights[st] > 0.0 && hi[st] <= lo[st]) ? lo[st] : clamp(h, m - band, m + band);
+					clamped = (cleanMoving && G(weights, st) > 0.0 && G(hi, st) <= G(lo, st)) ? G(lo, st) : clamp(h, m - band, m + band);
 #endif
 				}
 				else
@@ -919,20 +1031,17 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, float raw[6], fl
 				n = n0 * saturate(1.0 - moved);
 				const float a = max(1.0 / (n + 1.0), kMinWeight);
 				value = lerp(clamped, m, a);
-				wA[st] = a;
+				Set(wA, st, a);
 			}
-			resA[st] = value;
-			lenA[st] = min(n + 1.0, kLenMax);
+			Set(resA, st, value);
+			Set(lenA, st, min(n + 1.0, kLenMax));
 #endif
 		}
 	}
-	[unroll] for (uint zo = 0u; zo < 6u; ++zo)
-	{
-		o_res[zo] = resA[zo];
-		o_len[zo] = lenA[zo];
-		o_radius[zo] = radA[zo];
-		o_weight[zo] = wA[zo];
-	}
+	o_res = resA;
+	o_len = lenA;
+	o_radius = radA;
+	o_weight = wA;
 }
 
 #if defined(PL_CLEAN)
@@ -944,7 +1053,7 @@ void DenoisePixel(uint3 dtid, inout uint4 o_count) {
 void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 #endif
 #else
-void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM table first
+void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM table first
 #endif
 	const int2 p = int2(dtid.xy);
 	if (any(dtid.xy >= Size.xy))
@@ -1002,7 +1111,7 @@ void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM tab
 		}
 		px.planeTolerance = dist * 0.01 + 2.0;
 #if defined(PL_HPLANE)
-		px.planeA = mul(float4(px.N, -dot(px.N, P)), InvViewProj);  // (54a) a_j = sum_i (N, -N.P)_i InvViewProj[i][j]
+		px.planeA = mul(float4(px.N, -dot(px.N, P)), InvViewProj);  // (53aa) a_j = sum_i (N, -N.P)_i InvViewProj[i][j]
 #endif
 #if defined(PL_CLEAN)
 		px.moving = false;
@@ -1031,7 +1140,7 @@ void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM tab
 #endif
 
 		// History taps: the camera reprojection, (47y) last frame's motion vectors where it finds (almost) nothing.
-		float hv[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, hw[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, hn[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };  // (54a) F2: all slots
+		S6 hv = Fill6(0.0), hw = Fill6(0.0), hn = Fill6(0.0);  // (53aa) F2: all slots
 		float2 histPos = 0.0;
 		float histExpected = 0.0, histTolerance = 0.0;
 		bool histTaken = false;
@@ -1076,7 +1185,7 @@ void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM tab
 					{
 						const float tolc = expected * kCleanTolScale + kCleanTolBase;
 						const float2 motionPos = mc * float2(Size.xy) - 0.5;
-						float mv[6], mw[6], mn[6];
+						S6 mv, mw, mn;
 #if defined(PL_MATCH)
 						// (50g) F1 anchored to the best tap; F2 replaces kCleanMinTapWeight (the majority of the footprint, then per slot).
 						// The surface moved along its normal by at most kMatchMotionAxes x its own motion (CleanMoving residual, px) x footprint.
@@ -1131,7 +1240,7 @@ void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM tab
 				}
 				[branch] if (all(m >= 0.0) && all(m < 1.0))
 				{
-					float mv[6], mw[6], mn[6];
+					S6 mv, mw, mn;
 					const float2 motionPos = m * float2(Size.xy) - 0.5;
 #if defined(PL_MATCH)
 					// (50g) Own motion here = the vectors' position minus the camera reprojection (px; none known behind the camera: 0, strict).
@@ -1158,23 +1267,48 @@ void DenoisePixel(uint3 dtid) {  // (54a) main (end of file) fills the UNORM tab
 			}
 		}
 
-		// (54a) F2: slots 0 - 5 in one set (the wide slots' history taps were taken with the others above).
-		const float raw6[6] = { raw.x, raw.y, raw.z, raw.w, wideRaw.z, wideRaw.w };
-		float res6[6], len6[6], rad6[6], w6[6];
+		// (53aa) Slots 0 - 3 (F3: shared gathers within the set); slots 4 - 5 below.
+		S6 raw6;
+		raw6.a = raw;
+		raw6.b = wideRaw.zw;
+		S6 res6, len6, rad6, w6;  // (outputs)
 		DenoiseSet6(px, ids, wideIds.xy, raw6, hv, hw, hn, res6, len6, rad6, w6);
-		result = float4(res6[0], res6[1], res6[2], res6[3]);
-		len = float4(len6[0], len6[1], len6[2], len6[3]);
-		dbgRadius = float4(rad6[0], rad6[1], rad6[2], rad6[3]);
-		dbgWeight = float4(w6[0], w6[1], w6[2], w6[3]);
+#if defined(PL_WIDE)
+		// Slots 4 - 5 as a second set of four (ids zw = 0), their history taps at the history position taken: the 50b order.
 		[branch] if (wide && any(wideIds != 0u))
 		{
-			wideResult = float2(res6[4], res6[5]);
-			wideLen = float2(len6[4], len6[5]);
+			S6 hv2 = Fill6(0.0), hw2 = Fill6(0.0), hn2 = Fill6(0.0);
+			const uint4 wideSet = uint4(wideIds.xy, 0u, 0u);
+			[branch] if (histTaken)
+#if defined(PL_MATCH)
+				HistoryTapsMatch(histPos, histExpected, histTolerance, histAnchored, histAnchorMax, P, px.N, matchTol, resolved, wideSet, uint2(0u, 0u), wideHistory,
+					lenHistory, maxP, hv2, hw2, hn2);
+#else
+				HistoryTaps(histPos, histExpected, histTolerance, wideSet, uint2(0u, 0u), wideHistory, lenHistory, maxP, hv2, hw2, hn2);
+#endif
+			S6 raw2 = Fill6(1.0);
+			raw2.a = float4(wideRaw.zw, 1.0, 1.0);
+			S6 r2, l2, d2, w2;
+			DenoiseSet6(px, wideSet, uint2(0u, 0u), raw2, hv2, hw2, hn2, r2, l2, d2, w2);
+			res6.b = r2.a.xy;
+			len6.b = l2.a.xy;
+			rad6.b = d2.a.xy;
+			w6.b = w2.a.xy;
+		}
+#endif
+		result = float4(G(res6, 0), G(res6, 1), G(res6, 2), G(res6, 3));
+		len = float4(G(len6, 0), G(len6, 1), G(len6, 2), G(len6, 3));
+		dbgRadius = float4(G(rad6, 0), G(rad6, 1), G(rad6, 2), G(rad6, 3));
+		dbgWeight = float4(G(w6, 0), G(w6, 1), G(w6, 2), G(w6, 3));
+		[branch] if (wide && any(wideIds != 0u))
+		{
+			wideResult = float2(G(res6, 4), G(res6, 5));
+			wideLen = float2(G(len6, 4), G(len6, 5));
 #if defined(PL_STAB)
-			wideHist = float2(w6[4], w6[5]);
+			wideHist = float2(G(w6, 4), G(w6, 5));
 #endif
 #if defined(PL_FILL)
-			wideRadius = float2(rad6[4], rad6[5]);
+			wideRadius = float2(G(rad6, 4), G(rad6, 5));
 #endif
 		}
 	}
@@ -1310,7 +1444,7 @@ groupshared uint gsCleanCount[4];
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 	if (gi < 4u)
 		gsCleanCount[gi] = 0u;
-	FillUnormTable(gi);  // (54a)
+	FillUnormTable(gi);  // (53aa)
 	GroupMemoryBarrierWithGroupSync();
 	uint4 count = 0u;
 	DenoisePixel(dtid, count);
@@ -1333,7 +1467,7 @@ groupshared uint gsCleanCount[3];
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 	if (gi < 3u)
 		gsCleanCount[gi] = 0u;
-	FillUnormTable(gi);  // (54a)
+	FillUnormTable(gi);  // (53aa)
 	GroupMemoryBarrierWithGroupSync();
 	uint3 count = 0u;
 	DenoisePixel(dtid, count);
@@ -1350,7 +1484,7 @@ groupshared uint gsCleanCount[3];
 }
 #endif
 #else
-// (54a) The UNORM table (F1) first; every thread reaches the barrier (DenoisePixel returns for threads past the edge).
+// (53aa) The UNORM table (F1) first; every thread reaches the barrier (DenoisePixel returns for threads past the edge).
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 	FillUnormTable(gi);
 	GroupMemoryBarrierWithGroupSync();

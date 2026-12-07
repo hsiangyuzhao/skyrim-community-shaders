@@ -17,7 +17,7 @@
 // Inputs (PointDenoiseV2CS PL_STAB): t0 Spatial (filtered result, slots 0 - 3), t1 PLIdx, t2 DepthMask, t3 History (reprojected history,
 // slots 0 - 3), t4 SpatialWide (slots 4 - 5: filtered xy, history zw), t5 PLWide (slots 4 - 5 ids); u1 OutLen holds per slot 5 bits:
 // the history length x 2 (31 = none). Outputs: u0 OutVis, u1 OutLen (4 bits per slot, as PointDenoiseV2CS), u2 OutWide, u3 DebugColor.
-// (54a) PL_LDS = Penumbra v2: Fast Path (Point Light Shadows > Advanced): the group's 12 x 12 neighbourhood (8 x 8 + NRD_BORDER 2, clamped
+// (53aa) PL_LDS = Penumbra v2: Fast Path (Point Light Shadows > Advanced): the group's 12 x 12 neighbourhood (8 x 8 + NRD_BORDER 2, clamped
 // at the screen edge as before) is read once into shared memory (depth, position, ids, filtered values), the 5 x 5 sweep reads it from
 // there: the same values, the same arithmetic, ~11 instead of up to 120 texture reads per pixel. Without PL_LDS: the 50i shader exactly.
 
