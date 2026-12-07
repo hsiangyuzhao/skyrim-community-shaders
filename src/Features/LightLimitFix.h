@@ -211,6 +211,9 @@ public:
 
 	/// (53q) KeepSlotlessLit while Light Limit Fix is loaded (FillLightData, Ray Tracing's selection).
 	[[nodiscard]] static bool KeepSlotlessLitActive();
+	/// (53s) Lights Fade In and Out: how far a light had faded in at the last UpdateLights (smoothed level / its target, 0 - 1; 0 for a light
+	/// not tracked: new to the lists); -1 when Lights Fade In and Out is off (Ray Tracing's Fade Without Flashes then has nothing to follow).
+	[[nodiscard]] static float PresenceShare(const RE::BSLight* a_light);
 
 	// (53q) Lights Fade In and Out: per light (BSLight address; the NiLight tells a new light at an old address apart).
 	static constexpr float kPresenceSeconds = 0.28f;    // time constant of the smoothed lodDimmer
@@ -236,6 +239,7 @@ public:
 		bool classified = false;
 		bool shadowFlag = false;  // uploaded with its engine shadow map last frame: no copy (the slot is someone else's next)
 		float level = 0.0f;       // the smoothed lodDimmer
+		float target = 0.0f;      // (53s) the lodDimmer it moves toward (PresenceShare)
 		std::uint32_t frame = 0;  // last UpdateLights it was in the engine's lists
 	};
 #pragma warning(pop)

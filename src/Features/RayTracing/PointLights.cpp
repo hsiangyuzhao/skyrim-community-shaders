@@ -604,6 +604,8 @@ namespace RayTracingPointLights
 		clock_ += selectDt;
 		frameClock_[a_frame & (kFrameClockSize - 1)] = { a_frame, clock_ };
 		const bool steadySelection = a_config.steadySelection;
+		// (53s) Fade Without Flashes (under Fade Shadows In and Out; off = 53r).
+		const bool noFlash = a_config.shadowFade && a_config.fadeNoFlash;
 		// A window since frame a_then: a_frames frames (off: exactly as before) or a_seconds of real time (Steady Light Selection).
 		const auto within = [&](std::uint32_t a_then, std::uint32_t a_frames, double a_seconds) {
 			return steadySelection ? SecondsSince(a_then) <= a_seconds : a_frame - a_then <= a_frames;
@@ -824,6 +826,12 @@ namespace RayTracingPointLights
 				continue;
 			}
 			if (!r.niLight || !r.used || r.directional) {
+				// (53s) Fade Without Flashes (N1): a light whose fade dropped to 0 at once (Light Limit Fix still shows its fading copy) is still the
+				// light it was: looked at (its kept tags and fading carrier reach it), not a stranger at its address.
+				if (noFlash && r.niLight && !r.directional) {
+					if (const auto it = history_.find(light); it != history_.end() && it->second.niLight == r.niLight)
+						it->second.seen = a_frame;
+				}
 				++stats_.byReason[kRejectUnused];
 				continue;
 			}
@@ -1855,10 +1863,22 @@ namespace RayTracingPointLights
 					groups[g].reach = std::max(groups[g].reach, cover);
 			}
 		}
+		// (53s) Fade Without Flashes: each candidate's group of last frame (the split-off part of a group that made the cap holds like it).
+		static thread_local std::vector<std::uint32_t> prevGroupId;
+		prevGroupId.assign(noFlash ? candidates.size() : 0, 0u);
 		for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 			const auto& c = candidates[i];
 			if (c.meshless && c.anchor == UINT32_MAX && !c.fill)  // (50a) not a Soft fill
 				++stats_.meshlessOwn;
+			if (noFlash) {
+				if (auto* h = static_cast<History*>(c.hist)) {
+					if (h->groupFrame != 0 && a_frame - h->groupFrame <= 2u)
+						prevGroupId[i] = h->groupId;
+					h->candFrame = a_frame;
+					h->candGroup = memberGroup[i];
+					h->fadeEligible = !c.spot && !c.native && c.kind == 0 && c.owner == 0 && c.give[0] == UINT32_MAX && c.give[1] == UINT32_MAX;
+				}
+			}
 			// (46s) Merge hysteresis; (47w) the identity of the group each light is in (seeds too; none for snapped lights).
 			if (auto* h = static_cast<History*>(c.hist)) {
 				const std::uint32_t g = memberGroup[i];
@@ -1881,13 +1901,27 @@ namespace RayTracingPointLights
 			// kCapHoldSeconds ranks x kCapHoldBonus: two groups of about the same score do not swap places at the cap from frame to frame).
 			static thread_local std::vector<float> capKey;
 			capKey.assign(groups.size(), 0.0f);
+			// (53s) Fade Without Flashes: the latest cap clock of the groups its members were in last frame (a group split off on approach holds
+			// like the group it came from, instead of falling under the cap at once: its lights' shadow would go with it).
+			static thread_local std::vector<double> inheritedCap;
+			inheritedCap.assign(noFlash ? groups.size() : 0, -1.0);
+			if (noFlash) {
+				for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+					const std::uint32_t g = memberGroup[i];
+					if (g == UINT32_MAX || prevGroupId[i] == 0 || prevGroupId[i] == groups[g].id)
+						continue;
+					if (const auto pm = groupMemory_.find(prevGroupId[i]); pm != groupMemory_.end())
+						inheritedCap[g] = std::max(inheritedCap[g], pm->second.capClock);
+				}
+			}
 			for (std::uint32_t g = 0; g < groups.size(); ++g) {
 				const auto mem = groupMemory_.find(groups[g].id);
 				// (53q) Steady Light Shadows (A3): static groups (world lights, not carried) hold longer and stronger.
 				const bool steadyHold = a_config.steadyShadows && groups[g].kind == 0 && groups[g].owner == 0;
 				const double holdSeconds = steadyHold ? kCapHoldSecondsSteady : kCapHoldSeconds;
 				const float holdBonus = steadyHold ? kCapHoldBonusSteady : kCapHoldBonus;
-				const bool held = mem != groupMemory_.end() && mem->second.capClock >= 0.0 && clock_ - mem->second.capClock <= holdSeconds;
+				const bool held = (mem != groupMemory_.end() && mem->second.capClock >= 0.0 && clock_ - mem->second.capClock <= holdSeconds) ||
+				                  (noFlash && inheritedCap[g] >= 0.0 && clock_ - inheritedCap[g] <= holdSeconds);
 				capKey[g] = groups[g].score * (held && groups[g].score < FLT_MAX ? holdBonus : 1.0f);
 			}
 			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return capKey[a] > capKey[b] || (capKey[a] == capKey[b] && groups[a].id < groups[b].id); });
@@ -1961,7 +1995,18 @@ namespace RayTracingPointLights
 			if (!a_hist || a_hist->readSlot >= kMaxSources || a_hist->readFrame + 1u != a_frame || a_hist->shownFrame != a_hist->readFrame)
 				return UINT32_MAX;
 			const auto& s = slots_[a_hist->readSlot];
-			return (s.live && !s.fading && !s.noFade && s.kind == 0) ? a_hist->readSlot : UINT32_MAX;
+			// (53s) Fade Without Flashes: also a slot fading out (the light was lent its kept tag): a weaker new source waits on a carrier from there.
+			return (s.live && (!s.fading || noFlash) && !s.noFade && s.kind == 0) ? a_hist->readSlot : UINT32_MAX;
+		};
+		// (53s) Fade Without Flashes: what a light's last shown strength has decayed to by now at the fade rate (0 past kShownMemorySeconds;
+		// a light looked at without a source remembers 0, so a new slot never starts darker than what it showed).
+		const auto Remembered = [&](const History* a_hist) -> float {
+			if (!a_hist || a_hist->shownClock < 0.0 || !(a_hist->shown > 0.0f))
+				return 0.0f;
+			const double age = clock_ - a_hist->shownClock;
+			if (!(age >= 0.0) || age > kShownMemorySeconds)
+				return 0.0f;
+			return std::clamp(a_hist->shown - static_cast<float>(std::max(age - selectDt, 0.0) / kFadeSeconds), 0.0f, 1.0f);
 		};
 		constexpr double kDegToRad = 3.14159265358979323846 / 180.0;
 		// Moves a_pos toward a_to by at most a_degrees seen from the camera (and from anything farther away).
@@ -2009,6 +2054,20 @@ namespace RayTracingPointLights
 			const double moved = std::sqrt(DistSq(slots_[s].pos, group.pos));
 			motion_[s] = static_cast<std::uint8_t>(std::clamp(moved / kMotionFullUnits * 255.0, 0.0, 255.0));
 		}
+		// (53s) Fade Without Flashes: per slot, the group of the lights that showed its shadow last frame (none, one group, or several / a light
+		// in no group this frame): the nearest-slot reuse below never takes a slot other lights still show (it fades out for them instead).
+		static constexpr std::uint32_t kReadersNone = UINT32_MAX, kReadersMixed = UINT32_MAX - 1;
+		std::array<std::uint32_t, kMaxSources> slotReaders;
+		slotReaders.fill(kReadersNone);
+		if (noFlash) {
+			for (const auto& [light, h] : history_) {
+				if (h.readSlot >= kMaxSources || h.readFrame + 1u != a_frame)
+					continue;
+				const std::uint32_t g = h.candFrame == a_frame ? h.candGroup : UINT32_MAX;
+				auto& r = slotReaders[h.readSlot];
+				r = g == UINT32_MAX ? kReadersMixed : (r == kReadersNone || r == g ? g : kReadersMixed);
+			}
+		}
 		for (const std::uint32_t g : order) {
 			auto& group = groups[g];
 			if (group.slot != UINT32_MAX)
@@ -2018,6 +2077,8 @@ namespace RayTracingPointLights
 			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
 				if (!slots_[s].live || taken[s] || slots_[s].kind != group.kind)
 					continue;
+				if (noFlash && slotReaders[s] != kReadersNone && slotReaders[s] != g)
+					continue;  // (53s) still showing other lights' shadow
 				const double ex = slots_[s].pos[0] - group.pos[0], ey = slots_[s].pos[1] - group.pos[1], ez = slots_[s].pos[2] - group.pos[2];
 				const double d = ex * ex + ey * ey + ez * ez;
 				if (d <= best) {
@@ -2045,6 +2106,7 @@ namespace RayTracingPointLights
 				continue;
 			}
 			slot.carrier = false;
+			slot.fadeOut = false;
 			if (fade && !slot.noFade) {
 				slot.fading = true;
 				slot.strength -= fadeStep;
@@ -2059,7 +2121,18 @@ namespace RayTracingPointLights
 			slot.tags.clear();
 			slot.freedFrame = a_frame;
 		}
-		for (const std::uint32_t g : order) {
+		// (53s) Fade Without Flashes: groups whose lights show a shadow (remembered) take the free slots first; a group new to the trace waits.
+		static thread_local std::vector<std::uint32_t> newOrder;
+		newOrder.assign(order.begin(), order.end());
+		if (noFlash) {
+			static thread_local std::vector<char> shows;
+			shows.assign(groups.size(), 0);
+			for (std::uint32_t i = 0; i < candidates.size(); ++i)
+				if (memberGroup[i] != UINT32_MAX && groups[memberGroup[i]].slot == UINT32_MAX && Remembered(static_cast<const History*>(candidates[i].hist)) > 0.0f)
+					shows[memberGroup[i]] = 1;
+			std::stable_sort(newOrder.begin(), newOrder.end(), [&](std::uint32_t a, std::uint32_t b) { return shows[a] > shows[b]; });
+		}
+		for (const std::uint32_t g : newOrder) {
 			auto& group = groups[g];
 			if (group.slot != UINT32_MAX)
 				continue;
@@ -2092,8 +2165,11 @@ namespace RayTracingPointLights
 					if (memberGroup[i] != g)
 						continue;
 					const auto* h = static_cast<const History*>(candidates[i].hist);
-					if (h && h->shownFrame != 0 && a_frame - h->shownFrame <= 2u && h->shown > inherit) {
-						inherit = h->shown;
+					// (53s) Fade Without Flashes: the remembered shown strength (time-stamped, decayed), not only the last two frames' (53r: a
+					// light without a source for three frames started again from 0).
+					const float v = noFlash ? Remembered(h) : ((h && h->shownFrame != 0 && a_frame - h->shownFrame <= 2u) ? h->shown : 0.0f);
+					if (h && v > inherit) {
+						inherit = v;
 						inheritPos = h->shownPos;
 					}
 				}
@@ -2101,6 +2177,7 @@ namespace RayTracingPointLights
 			slots_[pick].strength = std::clamp(inherit, 0.0f, 1.0f);
 			slots_[pick].fresh = true;
 			slots_[pick].carrier = false;
+			slots_[pick].fadeOut = false;
 			slots_[pick].inherit = false;
 			if (inheritPos && Glides(group)) {
 				std::copy_n(inheritPos, 3, slots_[pick].glideFrom);
@@ -2158,6 +2235,40 @@ namespace RayTracingPointLights
 				h[4] | (static_cast<std::uint32_t>(h[5]) << 16) };
 			std::memcpy(o_spot, packed, sizeof(packed));
 		};
+		// (53s) Fade Without Flashes: the strength sent to the trace (ramp x band) changes by at most one fade step a frame (a band step from a
+		// regroup, a carrier crossing the band: no jump), except upward to a_floor (N3 below). Always kept (slot.sent), limited only with noFlash.
+		const auto SentStrength = [&](Slot& a_slot, float a_target, bool a_limit, float a_floor) -> float {
+			float v = std::isfinite(a_target) ? std::clamp(a_target, 0.0f, 1.0f) : 1.0f;
+			if (noFlash && a_limit && std::isfinite(a_slot.sent))
+				v = std::clamp(v, a_slot.sent - fadeStep, std::max(a_slot.sent + fadeStep, a_floor));
+			a_slot.sent = v;
+			return v;
+		};
+		// (53s) Fade Without Flashes (N3): Light Limit Fix fades a light in (Lights Fade In and Out, kPresenceSeconds) faster than the 0.5 s shadow
+		// ramp, so occluded surfaces got up to ~30 % of its light unshadowed. The unshadowed light a light gives occluded surfaces (its presence
+		// share x (1 - its shown strength)) must not grow while its share rises: floor = 1 - share' x (1 - shown') / share (' = last frame;
+		// share = this frame's step of Light Limit Fix's fade). A light new to the lists (share' 0) casts its full shadow at once (light and shadow
+		// appear together); a light long present (share 1) keeps the gradual first-trace darkening (floor = what it showed).
+		static thread_local std::vector<float> groupFloor;
+		groupFloor.assign(groups.size(), 0.0f);
+		if (noFlash) {
+			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(LightLimitFix::kPresenceSeconds)));
+			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
+				const auto& c = candidates[i];
+				const std::uint32_t g = memberGroup[i];
+				if (g == UINT32_MAX || c.spot || groups[g].slot == UINT32_MAX)
+					continue;
+				const float sPrev = LightLimitFix::PresenceShare(c.light);  // < 0: Lights Fade In and Out off (nothing to follow)
+				if (!(sPrev >= 0.0f) || !(sPrev < 0.999f))
+					continue;
+				const float sNow = sPrev + (1.0f - sPrev) * alpha;
+				const auto* h = static_cast<const History*>(c.hist);
+				const float shownPrev = (h && h->shownClock >= 0.0 && clock_ - h->shownClock <= selectDt * 1.5 + 1e-6) ? h->shown : 0.0f;
+				const float f = std::clamp(1.0f - sPrev * (1.0f - shownPrev) / std::max(sNow, 1e-3f), 0.0f, 1.0f);
+				if (std::isfinite(f))
+					groupFloor[g] = std::max(groupFloor[g], f);
+			}
+		}
 		for (const std::uint32_t g : order) {
 			const auto& group = groups[g];
 			if (group.slot == UINT32_MAX || !group.strongest)
@@ -2172,13 +2283,19 @@ namespace RayTracingPointLights
 			slot.fading = false;
 			slot.groupId = group.id;
 			slot.noFade = group.native || group.spot;
-			slot.strength = (!fade || group.spot || (group.native && slot.strength <= 0.0f)) ? 1.0f : std::min(slot.strength + fadeStep, 1.0f);
+			// (53s) Fade Without Flashes (N6): an engine shadow-map light in a NEW slot starts from what its lights showed (0 if they had no traced
+			// shadow: the Keep Lit light that gains its engine slot fades its traced shadow in) instead of at full strength at once.
+			const bool freshSlot = slot.fresh;
+			slot.strength = (!fade || group.spot || (group.native && slot.strength <= 0.0f && !(noFlash && freshSlot))) ? 1.0f : std::min(slot.strength + fadeStep, 1.0f);
 			if (!std::isfinite(slot.strength))
 				slot.strength = 1.0f;
+			if (!group.spot && groupFloor[g] > slot.strength)
+				slot.strength = groupFloor[g];  // (53s) N3
 			// (53q) B1 glide: the traced position. A new slot starts where its inherited shadow came from (else at its centre); a kept slot
 			// follows its members' own motion at once and closes the rest of the way to its centre at most kGlideDegPerSecond (seen from the
 			// camera): a regroup moves its shadow slowly instead of at once. moved: the share a carrier heading here follows too.
 			slot.carrier = false;
+			slot.fadeOut = false;
 			for (int k = 0; k < 3; ++k)
 				slot.moved[k] = slot.fresh ? 0.0 : groupMotion[g][k];
 			if (!Glides(group)) {
@@ -2277,7 +2394,11 @@ namespace RayTracingPointLights
 			out.info[1] = clearanceBits;
 			out.info[3] = group.owner & 0xFFFFFFu;  // (46e) TracePointLightsCS: instances of this character are not tested
 			// (53q) B1 / B2: the strength (fade ramp x distance band) and the SSPLS share in info[0]'s high bytes (0 = full = 53p).
-			out.info[0] |= strengthBits(slot.strength * (slot.noFade ? 1.0f : distanceBand(group.pos)));
+			// (53s) Fade Without Flashes: the band at the traced (gliding) position, the sent value rate-limited.
+			{
+				const float band = slot.noFade ? 1.0f : distanceBand(noFlash ? slot.shown : group.pos);
+				out.info[0] |= strengthBits(SentStrength(slot, slot.strength * band, !freshSlot && !group.spot, groupFloor[g] * band));
+			}
 			slot.frozen = out;
 			std::copy_n(a_camera, 3, slot.frozenCamera);
 			slot.frozenBoxed = (out.info[0] & kSourceRoomBox) != 0u;
@@ -2293,6 +2414,17 @@ namespace RayTracingPointLights
 		// its own position and strength); a carrier nobody reads any more fades out.
 		static thread_local std::vector<std::uint32_t> readSlot;
 		readSlot.assign(candidates.size(), UINT32_MAX);
+		// (53s) Fade Without Flashes: lights the rules left out this frame that keep a fading carrier (light, slot, their last tag's flags).
+		struct ExtraRead
+		{
+			const RE::BSLight* light;
+			std::uint32_t slot;
+			std::uint32_t tag;
+		};
+		static thread_local std::vector<ExtraRead> extraReads;
+		extraReads.clear();
+		static thread_local std::vector<const RE::BSLight*> present;  // this frame's lights, sorted (the kept tags' identity rule)
+		present.clear();
 		for (std::uint32_t i = 0; i < candidates.size(); ++i)
 			if (memberGroup[i] != UINT32_MAX)
 				readSlot[i] = groups[memberGroup[i]].slot;
@@ -2308,15 +2440,95 @@ namespace RayTracingPointLights
 			};
 			static thread_local std::vector<NewCarrier> newCarriers;
 			newCarriers.clear();
+			// (53s) Fade Without Flashes: a free slot for a carrier (as below), and a carrier copied from slot a_from (its last record, wherever it was
+			// written: a group's this frame, a fading slot's or a carrier's last frame) starting where a_hist's shadow came from.
+			const auto FreeSlot = [&]() -> std::uint32_t {
+				std::uint32_t fallback = UINT32_MAX;
+				for (std::uint32_t s = 0; s < kMaxSources; ++s) {
+					if (taken[s] || slots_[s].live)
+						continue;
+					if (a_frame - slots_[s].freedFrame >= 2u || slots_[s].freedFrame == 0)
+						return s;
+					if (fallback == UINT32_MAX)
+						fallback = s;
+				}
+				return fallback;
+			};
+			const auto CopyCarrier = [&](std::uint32_t a_slot, std::uint32_t a_from, const History* a_hist, bool a_fadeOut) {
+				taken[a_slot] = true;
+				auto& n = slots_[a_slot];
+				const auto& from = slots_[a_from];
+				n.live = true;
+				n.carrier = true;
+				n.fadeOut = a_fadeOut;
+				n.fading = false;
+				n.noFade = false;
+				n.fresh = false;
+				n.inherit = false;
+				n.kind = 0;
+				n.groupId = 0;
+				n.strength = from.strength;
+				n.sent = from.sent;
+				n.tags.clear();
+				std::copy_n(a_hist->shownPos, 3, n.shown);
+				std::copy_n(a_hist->shownPos, 3, n.pos);
+				n.frozen = from.frozen;
+				std::copy_n(from.frozenCamera, 3, n.frozenCamera);
+				n.frozenBoxed = from.frozenBoxed;
+				std::copy_n(from.frozenBoxLo, 3, n.frozenBoxLo);
+				std::copy_n(from.frozenBoxHi, 3, n.frozenBoxHi);
+				n.frozenFill = from.frozenFill;
+				n.frozenEmitter = from.frozenEmitter;
+			};
+			// (53s) The source a light keeps when nothing else would show its shadow this frame (its group under the cap, or the rules left it out,
+			// while the source it read stays with other lights: no kept tag would reach it): a carrier copied from that source that only fades
+			// out where it is, shared by the lights that read the same source; no free slot: that source itself (no drop) until one is free.
+			const auto FadeOutRead = [&](const History* a_hist, std::uint32_t a_prev) -> std::uint32_t {
+				std::uint32_t read = a_prev;
+				if (!slots_[a_prev].fadeOut) {
+					std::uint32_t cs = UINT32_MAX;
+					for (const auto& n : newCarriers) {
+						if (n.from == a_prev && n.to == UINT32_MAX) {
+							cs = n.slot;
+							break;
+						}
+					}
+					if (cs == UINT32_MAX && (cs = FreeSlot()) != UINT32_MAX) {
+						CopyCarrier(cs, a_prev, a_hist, true);
+						newCarriers.push_back({ a_prev, UINT32_MAX, cs });
+					}
+					if (cs != UINT32_MAX)
+						read = cs;
+					else
+						++stats_.retagDelayed;
+				}
+				++stats_.fadeOutHeld;
+				++slots_[read].holders;
+				return read;
+			};
 			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
-				if (!HoldEligible(i))
+				const bool inCapHold = HoldEligible(i);
+				// (53s) Its group under the cap (split off on approach with a new identity, or capped out while its source stays with others).
+				const bool outHold = !inCapHold && noFlash && memberGroup[i] != UINT32_MAX && !inCap[memberGroup[i]] && candidates[i].hist &&
+				                     static_cast<const History*>(candidates[i].hist)->fadeEligible;
+				if (!inCapHold && !outHold)
 					continue;
 				const auto* h = static_cast<const History*>(candidates[i].hist);
 				const std::uint32_t prev = PrevRead(h);
-				const std::uint32_t target = groups[memberGroup[i]].slot;
+				const std::uint32_t target = inCapHold ? groups[memberGroup[i]].slot : UINT32_MAX;
 				if (prev == UINT32_MAX || prev == target)
 					continue;
-				if (target != UINT32_MAX && Close(h->shownPos, slots_[target].shown) && slots_[target].strength >= slots_[prev].strength - 1e-3f)
+				if (outHold) {
+					if (!slots_[prev].fading)  // a fading source lends it its kept tag below
+						readSlot[i] = FadeOutRead(h, prev);
+					continue;
+				}
+				if (noFlash && slots_[prev].fadeOut)
+					slots_[prev].fadeOut = false;  // (53s) back within the cap: the carrier holds (and moves to its group's slot when it has one)
+				// (53s) Fade Without Flashes: "at least as strong" by what the trace gets (ramp x band; the source it read: last frame's value), within
+				// one fade step (53r compared the ramps only: a band difference showed as a jump).
+				if (target != UINT32_MAX && Close(h->shownPos, slots_[target].shown) &&
+					(noFlash ? slots_[target].sent >= slots_[prev].sent - fadeStep : slots_[target].strength >= slots_[prev].strength - 1e-3f))
 					continue;  // its new source is where its shadow was: over at once (no visible change)
 				++stats_.retagHeld;
 				std::uint32_t read = prev;
@@ -2329,7 +2541,10 @@ namespace RayTracingPointLights
 							break;
 						}
 					}
-					if (cs == UINT32_MAX) {
+					if (cs == UINT32_MAX && noFlash && (cs = FreeSlot()) != UINT32_MAX) {
+						CopyCarrier(cs, prev, h, false);  // (53s) prev may be a fading slot: its own last record
+						newCarriers.push_back({ prev, target, cs });
+					} else if (cs == UINT32_MAX && !noFlash) {
 						std::uint32_t fallback = UINT32_MAX;
 						for (std::uint32_t s = 0; s < kMaxSources; ++s) {
 							if (taken[s] || slots_[s].live)
@@ -2380,6 +2595,22 @@ namespace RayTracingPointLights
 					rs.carrierTarget = target;  // UINT32_MAX while its group waits for a slot: the carrier stays where it is
 				readSlot[i] = read;
 			}
+			// (53s) Fade Without Flashes: a light the rules left out this frame (past the distance limit, its fade at 0 at once, gone from the lists
+			// while Light Limit Fix fades its copy out) that read a source still showing other lights' shadow keeps it, fading out.
+			extraReads.clear();
+			if (noFlash) {
+				present.assign(lights.begin(), lights.end());
+				std::sort(present.begin(), present.end());
+				for (const auto& [light, h] : history_) {
+					if (h.candFrame == a_frame || !h.fadeEligible || h.readFrame + 1u != a_frame)
+						continue;
+					if (h.seen != a_frame && std::binary_search(present.begin(), present.end(), light))
+						continue;  // in the lists but not looked at: its identity is not confirmed (as the kept tags)
+					const std::uint32_t prev = PrevRead(&h);
+					if (prev != UINT32_MAX && !slots_[prev].fading)
+						extraReads.push_back({ light, FadeOutRead(&h, prev), h.lastTag });
+				}
+			}
 			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
 				auto& slot = slots_[s];
 				if (!slot.live || !slot.carrier)
@@ -2387,6 +2618,7 @@ namespace RayTracingPointLights
 				if (slot.holders == 0) {
 					// Nobody reads it any more: it fades out from here (its kept tags lent as any fading slot's).
 					slot.carrier = false;
+					slot.fadeOut = false;
 					slot.fading = true;
 					slot.strength -= fadeStep;
 					if (!(slot.strength > 0.0f)) {
@@ -2406,7 +2638,27 @@ namespace RayTracingPointLights
 					Toward(slot.shown, to.shown, kCarrierDegPerSecond * selectDt);
 				}
 				std::copy_n(slot.shown, 3, slot.pos);
-				slot.strength = std::isfinite(slot.strength) ? std::min(slot.strength + fadeStep, 1.0f) : 1.0f;
+				if (slot.fadeOut) {
+					// (53s) Fade Without Flashes: it fades out where it is; at 0 it is free and its lights have no source (they showed ~0).
+					slot.strength -= fadeStep;
+					if (!(slot.strength > 0.0f)) {
+						slot.live = false;
+						slot.carrier = false;
+						slot.fadeOut = false;
+						slot.strength = 1.0f;
+						slot.tags.clear();
+						slot.freedFrame = a_frame;
+						for (auto& r : readSlot)
+							if (r == s)
+								r = UINT32_MAX;
+						for (auto& e : extraReads)
+							if (e.slot == s)
+								e.slot = UINT32_MAX;
+						continue;
+					}
+				} else {
+					slot.strength = std::isfinite(slot.strength) ? std::min(slot.strength + fadeStep, 1.0f) : 1.0f;
+				}
 				auto& out = o_sources[s];
 				out = slot.frozen;
 				for (int k = 0; k < 3; ++k)
@@ -2421,7 +2673,7 @@ namespace RayTracingPointLights
 					packRoomBox(slot.frozenBoxLo, slot.frozenBoxHi, out.spot);
 					out.info[0] |= kSourceRoomBox;
 				}
-				out.info[0] |= strengthBits(slot.strength * distanceBand(slot.shown));
+				out.info[0] |= strengthBits(SentStrength(slot, slot.strength * distanceBand(slot.shown), true, 0.0f));
 				slot.frozen = out;
 				fillEmitter_[s] = slot.frozenFill;
 				if (slot.frozenEmitter)
@@ -2453,7 +2705,8 @@ namespace RayTracingPointLights
 				packRoomBox(slot.frozenBoxLo, slot.frozenBoxHi, out.spot);
 				out.info[0] |= kSourceRoomBox;
 			}
-			out.info[0] |= strengthBits(slot.strength * distanceBand(slot.pos));
+			// (53s) Fade Without Flashes: the band at its traced position (= its record's), the sent value rate-limited.
+			out.info[0] |= strengthBits(SentStrength(slot, slot.strength * distanceBand(noFlash ? slot.shown : slot.pos), true, 0.0f));
 			slot.frozen = out;
 			fillEmitter_[s] = slot.frozenFill;
 			if (slot.frozenEmitter)
@@ -2549,6 +2802,12 @@ namespace RayTracingPointLights
 				maskEntries_.push_back(e);
 			}
 		}
+		// (53s) Fade Without Flashes: lights left out by the rules on their fading carrier (their last tag's flags, the carrier's slot).
+		for (const auto& e : extraReads) {
+			if (e.slot >= kMaxSources)
+				continue;
+			tags_.emplace_back(e.light, (e.tag & ~(kTagSourceMask | kTagMaskSourceMask | kTagNative)) | ((e.slot + 1) & kTagSourceMask));
+		}
 		std::sort(tags_.begin(), tags_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		// (53q) B1: each active slot keeps this frame's tags of its lights (by their own source); a slot fading out lends its kept tags to
 		// those of its lights without a tag this frame (capped, out of range, gone), so their traced shadow fades instead of vanishing.
@@ -2569,7 +2828,6 @@ namespace RayTracingPointLights
 			// have that serial (a new NiLight or a light seen far from the old one's place starts a new serial), and the address is either a
 			// light this frame looked at (its serial is current) or in none of this frame's lists (Light Limit Fix's copy of a gone light,
 			// fading out: no other light holds the address this frame). A light in the lists that the rules did not look at gets none.
-			static thread_local std::vector<const RE::BSLight*> present;
 			present.assign(lights.begin(), lights.end());
 			std::sort(present.begin(), present.end());
 			const std::size_t own = tags_.size();
@@ -2604,6 +2862,18 @@ namespace RayTracingPointLights
 					std::copy_n(slots_[src - 1].shown, 3, it->second.shownPos);  // (53q) where that shadow came from (a new slot glides from there)
 					it->second.readSlot = src - 1;  // (53q) Retag Without a Jump: the source it read
 					it->second.readFrame = a_frame;
+					it->second.shownClock = clock_;  // (53s)
+					it->second.lastTag = t.second;
+				}
+			}
+			if (noFlash) {
+				// (53s) Fade Without Flashes: a light looked at this frame without a source shows no traced shadow now: it remembers 0 (a new slot of
+				// its group then never starts darker than what was on screen).
+				for (auto& [light, h] : history_) {
+					if (h.seen == a_frame && h.shownClock != clock_) {
+						h.shown = 0.0f;
+						h.shownClock = clock_;
+					}
 				}
 			}
 		}

@@ -2288,6 +2288,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
+		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
 		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
 		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
 		{
@@ -2540,6 +2541,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
+	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)
 	o_json["PointNoHardCut"] = settings.PointNoHardCut;
 	o_json["PointMergeFar"] = settings.PointMergeFar;
 	o_json["PointMergeFarStrength"] = settings.PointMergeFarStrength;
@@ -6790,6 +6792,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (53q) Steady Light Shadows (master off = 53p for every part).
 	config.steadyShadows = settings.PointSteadyShadows;
 	config.shadowFade = settings.PointSteadyShadows && settings.PointShadowFade;
+	config.fadeNoFlash = settings.PointFadeNoFlash;  // (53s) Fade Without Flashes (with shadowFade)
 	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
 	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
 	config.mergeFarStrength = settings.PointMergeFarStrength;
@@ -13306,6 +13309,23 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  When nearby lights regroup (a light joins or leaves a shared shadow), its shadow turns slowly to the new place (at most");
 			ImGui::Text("  0.4 degrees per frame at 60 fps) instead of jumping, never doubled or lighter on the way. Off: shadows switch at once.");
 		}
+		// (53s) Fade Without Flashes (indented under Fade Shadows In and Out; off = 53r).
+		{
+			ImGui::BeginDisabled(!settings.PointShadowFade);
+			ImGui::Indent();
+			ImGui::Checkbox("Fade Without Flashes", &settings.PointFadeNoFlash);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Keeps every fade, but a shadow that has faded in never comes back lit at once and fades in a second time.");
+				ImGui::Text("  The cause: when you walk toward far lights, a shared far shadow splits into smaller ones; the part that split off");
+				ImGui::Text("  could fall under the light limit and lose its shadow in one frame, then fade it in again from nothing.");
+				ImGui::Text("  Now such a light keeps its old shadow and fades it out gently (or keeps it, if it stays traced); a light left out");
+				ImGui::Text("  past Max Distance fades the same way; a new shadow starts from what was on screen; a light that appears");
+				ImGui::Text("  (Light Limit Fix's fade-in) casts its shadow together with its light instead of shining through for a moment.");
+				ImGui::Text("Off: 53r.");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
+		}
 		ImGui::Checkbox("No Hard Distance Cut", &settings.PointNoHardCut);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Lights near Max Distance fade their traced shadow out over a band (90 %% - 115 %% of Max Distance) instead of losing it");
@@ -13488,6 +13508,8 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("  Steady Light Shadows: %u fading out, %u waiting for a slot, %u merged by Merge Far Lights; %u moving to another group (%u carriers, %u on the old group)",
 						pointThisFrame ? ps.fading : 0u, pointThisFrame ? ps.fadeWaiting : 0u, ps.farMerged, pointThisFrame ? ps.retagHeld : 0u,
 						pointThisFrame ? ps.carriers : 0u, pointThisFrame ? ps.retagDelayed : 0u);
+				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash)  // (53s)
+					ImGui::Text("  Fade Without Flashes: %u lights keep a shadow that fades out (their group under the light limit, or left out)", pointThisFrame ? ps.fadeOutHeld : 0u);
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
 					std::max(Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f), pointCpuMs);
@@ -14581,7 +14603,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "distance", pt.distance }, { "keep_sspls", false },
 			{ "sspls_non_rt", true },  // (46y) ((50b) sspls_contact retired: fixed 8)
 			{ "size", settings.PointLightsSize }, { "traced", pointThisFrame }, { "sources", ps.sources },
-			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
+			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
 			{ "rays_per_frame", stats.pointRaysPerFrame }, { "water_rays_per_frame", stats.pointWaterRaysPerFrame },  // (47j)
 			 { "denoise_gpu_ms", Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise) },
 			{ "cpu_ms", pointCpuMs }, { "off_reason", pointOffReason }, { "player", pt.player }, { "effects", pt.effects },

@@ -413,6 +413,20 @@ bool LightLimitFix::KeepSlotlessLitActive()
 	return llf.loaded && llf.settings.KeepSlotlessLit;
 }
 
+float LightLimitFix::PresenceShare(const RE::BSLight* a_light)
+{
+	const auto& llf = globals::features::lightLimitFix;
+	if (!llf.loaded || !llf.settings.PresenceFade || !llf.presenceWasOn)
+		return -1.0f;
+	const auto it = llf.presence.find(a_light);
+	if (it == llf.presence.end() || !it->second.hasData)
+		return 0.0f;  // new to the lists (or never lit): it fades in from 0 at its next update
+	const auto& p = it->second;
+	if (p.dynamic || !(p.target > 1e-3f) || !std::isfinite(p.level))
+		return 1.0f;  // passes through, or fading out (nothing to follow upward)
+	return std::clamp(p.level / p.target, 0.0f, 1.0f);
+}
+
 /// (53q) The census categories whose lights move with someone or are not static world lights (Lights Fade In and Out passes them through).
 static bool PresenceDynamicCategory(Util::LightCensus::Category a_category)
 {
@@ -688,6 +702,7 @@ void LightLimitFix::UpdateLights()
 			}
 			const bool pass = presenceSnap || p->dynamic || moved;
 			p->level = pass ? target : p->level + (target - p->level) * presenceAlpha;
+			p->target = target;  // (53s) PresenceShare
 			p->frame = presenceFrame;
 			p->shadowFlag = light.lightFlags.any(LightFlags::Shadow);
 			if (!p->hasData) {

@@ -252,6 +252,14 @@ namespace RayTracingPointLights
 		float ssplsFraction = 0.0f;
 		// (53q) B3 "Far Light Merge Strength" k: a static candidate's merge radius = clamp(k x distance, kFarMergeMin, kFarMergeMax).
 		float mergeFarStrength = 0.15f;
+		// (53s) "Fade Without Flashes" (with shadowFade; false = 53r): a light that shows a traced shadow never loses it at once. Its group split
+		// off on approach and fell under the cap, or the rules left it out while its source stays with other lights: it keeps that source's
+		// shadow on a carrier that only fades out (no free slot: on that source itself). A split-off group holds the cap like its old group;
+		// nearest-slot reuse never takes a slot other lights still show; a new slot starts from each light's remembered shown strength (decayed at
+		// the fade rate, kShownMemorySeconds); groups that showed a shadow get new slots first; an engine shadow-map light in a new slot fades in
+		// like the others; the strength sent changes by at most one fade step a frame (the distance band at the traced, gliding position); a light
+		// Light Limit Fix fades in never gets more unshadowed light on occluded surfaces than it had (LightLimitFix::PresenceShare).
+		bool fadeNoFlash = false;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -300,6 +308,8 @@ namespace RayTracingPointLights
 	/// from) moves there at most kCarrierDegPerSecond (0.4 deg per frame at 60 fps). Its shadow direction never changes by more than 0.45 deg.
 	inline constexpr double kCarrierDegPerSecond = 24.0;
 	inline constexpr double kRetagDegrees = 0.45;
+	/// (53s) Fade Without Flashes: how long a light's shown shadow strength is remembered (decaying at the fade rate) for a new slot of its group.
+	inline constexpr double kShownMemorySeconds = 3.0;
 	/// (53q) The kept tags' identity: a light seen more than this far from where it was last seen gets a new serial (another light).
 	inline constexpr double kIdentityJump = 256.0;
 	/// (50n) The 46s steady position's average: 0.05 per frame at 60 fps as a time constant (-1 / (60 ln 0.95) = 0.325 s).
@@ -411,6 +421,8 @@ namespace RayTracingPointLights
 		std::uint32_t retagHeld = 0;
 		std::uint32_t retagDelayed = 0;
 		std::uint32_t carriers = 0;
+		// (53s) Fade Without Flashes: lights keeping a source that only fades out (their group under the cap, or left out by the rules).
+		std::uint32_t fadeOutHeld = 0;
 		float cpuMs = 0.0f;
 	};
 	inline constexpr const char* kRejectNames[8] = { "faded (lodDimmer)", "radius", "intensity", "distance", "outside traced area", "category",
@@ -496,6 +508,9 @@ namespace RayTracingPointLights
 			std::uint32_t carrierTarget = UINT32_MAX;
 			std::uint32_t holders = 0;
 			// (53q) Its rooms' box (world), kept while it fades out (repacked camera-relative each frame).
+			// (53s) Fade Without Flashes: a carrier that only fades out where it is (no target); the strength sent last (ramp x band, the GPU value).
+			bool fadeOut = false;
+			float sent = 1.0f;
 			bool frozenBoxed = false;
 			double frozenBoxLo[3]{};
 			double frozenBoxHi[3]{};
@@ -557,6 +572,14 @@ namespace RayTracingPointLights
 			std::uint32_t readFrame = 0;
 			double prevPos[3]{};
 			std::uint32_t prevPosFrame = 0;
+			// (53s) Fade Without Flashes: when `shown` was last set (Selector clock; -1 never; 0 is written for a light looked at without a source),
+			// the last frame it was a candidate, its group index then, whether a carrier may hold it (world light, not native / spot / carried /
+			// player / spell / giving to fires), and its last tag (flags for a tag it keeps on a fading carrier).
+			double shownClock = -1.0;
+			std::uint32_t candFrame = 0;
+			std::uint32_t candGroup = UINT32_MAX;
+			bool fadeEligible = false;
+			std::uint32_t lastTag = 0;
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU

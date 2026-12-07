@@ -706,6 +706,8 @@ public:
 		//   The master also keeps every light holding an engine shadow slot traced while it holds it (no distance / cap hand-over to its shadow map).
 		bool PointSteadyShadows = true;
 		bool PointShadowFade = true;
+		// (53s) "Fade Without Flashes" (under Fade Shadows In and Out; off = 53r): see RayTracingPointLights::Config::fadeNoFlash.
+		bool PointFadeNoFlash = true;
 		bool PointNoHardCut = true;
 		bool PointMergeFar = true;
 		float PointMergeFarStrength = 0.15f;
