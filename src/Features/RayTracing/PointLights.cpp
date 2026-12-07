@@ -260,7 +260,7 @@ namespace RayTracingPointLights
 			o.sizeBias = d.sizeBias;
 			o.flags = d.lightFlags.underlying();
 			o.shadowIndex = d.shadowMaskIndex;
-			o.lodDimmer = a_light->lodDimmer;
+			o.lodDimmer = LightLimitFix::EffectiveLodDimmer(a_light);  // (53s) Keep Lit: Also Beyond Shadow Distance (as FillLightData)
 			o.portalStrict = a_light->portalStrict;          // (46x)
 			o.portalGraph = a_light->portalGraph != nullptr;
 			o.shadow = a_light->IsShadowLight();

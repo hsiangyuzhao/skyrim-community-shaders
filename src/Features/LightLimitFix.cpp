@@ -22,7 +22,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	LightsVisualisationMode,
 	LightCensusKey,
 	KeepSlotlessLit,
-	PresenceFade)
+	PresenceFade,
+	KeepLitBeyondShadowDistance)
 
 void LightLimitFix::DrawSettings()
 {
@@ -47,6 +48,23 @@ void LightLimitFix::DrawSettings()
 			"On: it stays lit as an ordinary light. With Ray Tracing point-light shadows it keeps a traced shadow.\n"
 			"While it has no slot and ray tracing is off, it has no shadow map and can shine through walls within its rooms.\n"
 			"Spot and window-beam shadow lights are not affected. Off: as before.");
+	}
+	// (53s) Keep Lit: Also Beyond Shadow Distance (indented under Keep Lit; off = 53r).
+	{
+		ImGui::BeginDisabled(!settings.KeepSlotlessLit);
+		ImGui::Indent();
+		ImGui::Checkbox("Keep Lit: Also Beyond Shadow Distance", &settings.KeepLitBeyondShadowDistance);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text(
+				"A room's main shadow-casting light (a hearth, a big fixture light) went dark when you were farther away than the game's\n"
+				"shadow distance, while the ordinary lights around it stayed lit: the game fades its shadow lights out there.\n"
+				"On: such a light fades with distance like an ordinary light instead (indoors by the cell's light fade distances,\n"
+				"outdoors by the game's light distance settings), so a far fireplace room stays lit. Inside the shadow distance\n"
+				"nothing changes. Ray Tracing traces it like the other lights when it is within reach.\n"
+				"Off: 53r.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 	}
 	ImGui::Checkbox("Lights Fade In and Out", &settings.PresenceFade);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -393,7 +411,7 @@ void LightLimitFix::FillLightData(RE::BSLight* a_bsLight, RE::NiLight* a_niLight
 		o_light.fade = runtimeData.fade;
 	}
 
-	o_light.fade *= a_bsLight->lodDimmer;
+	o_light.fade *= EffectiveLodDimmer(a_bsLight);  // (53s) Keep Lit: Also Beyond Shadow Distance (else the engine's lodDimmer)
 
 	if (a_bsLight->IsShadowLight()) {
 		auto* shadowLight = static_cast<RE::BSShadowLight*>(a_bsLight);
@@ -411,6 +429,85 @@ bool LightLimitFix::KeepSlotlessLitActive()
 {
 	const auto& llf = globals::features::lightLimitFix;
 	return llf.loaded && llf.settings.KeepSlotlessLit;
+}
+
+float LightLimitFix::EffectiveLodDimmer(RE::BSLight* a_light)
+{
+	const float lod = a_light->lodDimmer;
+	const auto& llf = globals::features::lightLimitFix;
+	if (!llf.loaded || !llf.settings.KeepSlotlessLit || !llf.settings.KeepLitBeyondShadowDistance || !a_light->IsShadowLight())
+		return lod;
+	auto* shadowLight = static_cast<RE::BSShadowLight*>(a_light);
+	if (shadowLight->IsDirectionalLight() || shadowLight->IsSpotLight())
+		return lod;
+	// The larger of the two: with a slot inside the shadow distance the engine's is 1 (the ordinary fade is 1 there too: light fade begins
+	// far beyond the shadow distance), past it the engine's falls to 0 and the ordinary one holds; no dip at the slot change either way.
+	const float ordinary = OrdinaryLodDimmer(a_light);
+	return std::max(std::isfinite(lod) ? lod : 0.0f, ordinary);
+}
+
+float LightLimitFix::OrdinaryLodDimmer(const RE::BSLight* a_light)
+{
+	struct FrameParams
+	{
+		std::uint32_t frame = UINT32_MAX;
+		bool valid = false;
+		bool interior = false;
+		float start = 0.0f, end = 0.0f;
+		RE::NiPoint3 camera{};
+	};
+	static FrameParams f;
+	const std::uint32_t now = globals::state->frameCount;
+	if (f.frame != now) {
+		f.frame = now;
+		f.valid = false;
+		const auto cam = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		f.camera = { cam.x, cam.y, cam.z };
+		auto* player = RE::PlayerCharacter::GetSingleton();
+		auto* cell = player ? player->GetParentCell() : nullptr;
+		if (cell && cell->IsInteriorCell()) {
+			// The cell's light fade distances, or its lighting template's when the cell inherits them (census: Avanchnzel's template 3000 / 4000
+			// matches its ordinary lights' lodDimmer; Fort Dawnguard 31000 / 41000: ordinary lights at 5700 units stay at 1).
+			const RE::INTERIOR_DATA* data = cell->GetLighting();
+			if (data && data->lightingTemplateInheritanceFlags.any(RE::INTERIOR_DATA::Inherit::kLightFadeDistances)) {
+				if (auto* tmpl = cell->GetRuntimeData().lightingTemplate)
+					data = &tmpl->data;
+			}
+			if (data) {
+				f.start = data->lightFadeStart;
+				f.end = data->lightFadeEnd;
+				f.interior = true;
+				f.valid = std::isfinite(f.start) && std::isfinite(f.end) && f.end > f.start && f.start >= 0.0f;
+			}
+		} else {
+			// The game's own light distance settings (the preference file's value wins, as in the game).
+			const auto iniFloat = [](const char* a_name, float& o_value) {
+				for (auto* collection : { static_cast<RE::INISettingCollection*>(globals::game::iniPrefSettingCollection), globals::game::iniSettingCollection }) {
+					if (!collection)
+						continue;
+					if (auto* setting = collection->GetSetting(a_name)) {
+						o_value = setting->data.f;
+						return true;
+					}
+				}
+				return false;
+			};
+			float start = 0.0f, range = 0.0f;
+			if (iniFloat("fLightLODStartFade:Display", start) && iniFloat("fLightLODRange:Display", range)) {
+				f.start = start;
+				f.end = start + range;
+				f.interior = false;
+				f.valid = std::isfinite(f.start) && std::isfinite(f.end) && f.end > f.start && f.start >= 0.0f;
+			}
+		}
+	}
+	if (!f.valid || !a_light || !a_light->light)
+		return 1.0f;
+	const float d = a_light->light->world.translate.GetDistance(f.camera);
+	if (!std::isfinite(d) || d <= f.start)
+		return 1.0f;
+	const float x = std::clamp((d - f.start) / (f.end - f.start), 0.0f, 1.0f);
+	return f.interior ? 1.0f - x : 1.0f - x * x;
 }
 
 float LightLimitFix::PresenceShare(const RE::BSLight* a_light)
@@ -681,7 +778,7 @@ void LightLimitFix::UpdateLights()
 			const RE::NiPoint3 anchor = niLight->parent ? niLight->parent->world.translate : niLight->world.translate;
 			const bool moved = !presenceFresh && !(anchor.GetDistance(p->anchor) <= kPresenceMoveUnits);
 			p->anchor = anchor;
-			const float lod = bsLight->lodDimmer;
+			const float lod = EffectiveLodDimmer(bsLight);  // (53s) the same value FillLightData used
 			float target = 0.0f;
 			if (lit(light) && std::isfinite(lod) && lod > 1e-3f) {
 				p->data = light;

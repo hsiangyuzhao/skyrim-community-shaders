@@ -200,6 +200,10 @@ public:
 		// (shadowLightIndex 255) is uploaded as an ordinary light (no Shadow flag) instead of being dropped; Ray Tracing traces it as a
 		// non-native source. Spot / window-beam / directional shadow lights keep 53p's rule (their cone exists only in the mask). Off = 53p.
 		bool KeepSlotlessLit = true;
+		// (53s) "Keep Lit: Also Beyond Shadow Distance" (with KeepSlotlessLit; off = 53r): an omni / hemi engine shadow light takes the larger of
+		// the engine's lodDimmer and the ordinary-light distance fade (EffectiveLodDimmer): the engine dims a slotless shadow light to 0 past
+		// fInteriorShadowDistance / fShadowDistance while ordinary lights at that distance stay at 1.
+		bool KeepLitBeyondShadowDistance = true;
 		// (53q) "Lights Fade In and Out": per light a smoothed lodDimmer (time constant kPresenceSeconds): a static light fades in when it
 		// appears or its lodDimmer jumps, and a copy of it fades out when it leaves the engine's lists. Actor / player / effect / window-beam
 		// lights and lights that move pass through. Cleared on interior / worldspace changes and after pauses. Off = 53p.
@@ -214,6 +218,13 @@ public:
 	/// (53s) Lights Fade In and Out: how far a light had faded in at the last UpdateLights (smoothed level / its target, 0 - 1; 0 for a light
 	/// not tracked: new to the lists); -1 when Lights Fade In and Out is off (Ray Tracing's Fade Without Flashes then has nothing to follow).
 	[[nodiscard]] static float PresenceShare(const RE::BSLight* a_light);
+	/// (53s) The lodDimmer Light Limit Fix (and Ray Tracing's selection) uses for a light: the engine's, or for an omni / hemi shadow light with
+	/// Keep Lit: Also Beyond Shadow Distance, max(engine, OrdinaryLodDimmer). Render thread.
+	[[nodiscard]] static float EffectiveLodDimmer(RE::BSLight* a_light);
+	/// (53s) The fade an ordinary (non-shadow) light gets at this light's distance from the camera: indoors the cell's light fade distances
+	/// (its lighting template's when it inherits them): 1 before Light Fade Begin, linear to 0 at Light Fade End; outdoors the game's
+	/// fLightLODStartFade / fLightLODRange (read at run time): 1 - ((d - start) / range)^2 past start.
+	[[nodiscard]] static float OrdinaryLodDimmer(const RE::BSLight* a_light);
 
 	// (53q) Lights Fade In and Out: per light (BSLight address; the NiLight tells a new light at an old address apart).
 	static constexpr float kPresenceSeconds = 0.28f;    // time constant of the smoothed lodDimmer
