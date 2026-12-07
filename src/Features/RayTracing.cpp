@@ -359,6 +359,8 @@ namespace
 	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
 	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: DepthMask's lowest bit, PrepareCS RT_BODY_MARK).
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
+	// (53t) TracePointLightsCS kBody2*: the second flag word, sent as Params.x = sources to scan + 256 x these (0 = 53s's value).
+	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Terminator = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u;
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -2288,6 +2290,11 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53r)
 		settings.PointBodyBeam = read("PointBodyBeam", defaults.PointBodyBeam);
 		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
+		// (53t)
+		settings.PointBodySide = read("PointBodySide", defaults.PointBodySide);
+		settings.PointBodyTerminator = read("PointBodyTerminator", defaults.PointBodyTerminator);
+		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
+		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
@@ -2546,6 +2553,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
 	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
 	o_json["PointBodyLamp"] = settings.PointBodyLamp;
+	o_json["PointBodySide"] = settings.PointBodySide;  // (53t)
+	o_json["PointBodyTerminator"] = settings.PointBodyTerminator;
+	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
+	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
@@ -7008,12 +7019,18 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
 	// (53r) Window Light / Lamp Light: No Patches on Bodies (their partial shadows ride the fractional encoding of kPointFlagSoftCut). The
 	// body mark (PrepareCS RT_BODY_MARK, in PrepareDepthMask right after this) is made only while one of them is on: off, DepthMask is 53q's.
+	// (53t) Items 1 - 4 inside the 53r rules (the shader applies them only with a 53r flag; the mark failing clears those).
+	std::uint32_t bodyRules = 0;
 	if constexpr (Settings::PointSoftCut) {
 		if (settings.PointBodyBeam)
 			flags |= kPointFlagBodyBeam;
 		if (settings.PointBodyLamp)
 			flags |= kPointFlagBodyLamp;
 		bodyMarkThisFrame = settings.PointBodyBeam || settings.PointBodyLamp;
+		if (bodyMarkThisFrame) {
+			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodyTerminator ? kPointBody2Terminator : 0u) |
+			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u);
+		}
 	}
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
@@ -7089,7 +7106,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextCamera[0] = a_camX;
 	pointNextCamera[1] = a_camY;
 	pointNextCamera[2] = a_camZ;
-	c.params[0] = static_cast<float>(scan);
+	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
 	c.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[2], &flags, sizeof(float));
 	c.params[3] = static_cast<float>(K);
@@ -11356,7 +11373,7 @@ void RayTracing::PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun)
 		std::copy_n(a_input.constants.rect, 4, c.rect);
 	else
 		std::copy_n(point->constants.rect, 4, c.rect);
-	c.lights[0] = point ? point->constants.params[0] : 0.0f;
+	c.lights[0] = point ? static_cast<float>(point->scan) : 0.0f;  // (53t) params[0] also carries the second flag word now
 	c.lights[1] = kHandOffBand;
 	c.lights[2] = 2.0f;  // ray start offset (units): the froxel point is in the air, this only steps off a surface it may sit on
 	c.lights[3] = point ? point->constants.bounds[2] : 0.0f;
@@ -13304,6 +13321,19 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Walls, floors and furniture are unchanged. Needs Subsurface Scattering on (it tells which pixels are skin).");
 			ImGui::Text("Off: 53q.");
 		}
+		// (53t) Item 3.
+		ImGui::BeginDisabled(!settings.PointBodyBeam);
+		ImGui::Indent();
+		ImGui::Checkbox("Window Light on Skin: No Ray-less Dark Side", &settings.PointBodyNoBack);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The side of the skin turned away from the window is no longer darkened by a guess made from the screen's depth (it");
+			ImGui::Text("  left fine vertical stripes, e.g. under the buttocks, even with no ray-traced body). That side is shaded by the lighting");
+			ImGui::Text("  itself (its normal and the skin's soft light); real shadows there come from the rays: other people and the room still");
+			ImGui::Text("  block them, the body's own inside does not.");
+			ImGui::Text("Off: 53s.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 		if (!interiorOffReason.empty()) {
 			RtErrorLine("Indoors was switched off automatically", interiorOffReason);
@@ -13387,6 +13417,33 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Works with Characters on Ray traced or Shadow map. Needs Subsurface Scattering on (it tells which pixels are skin).");
 			ImGui::Text("Off: 53q.");
 		}
+		// (53t) Items 1, 2, 4: inside the two No Patches on Bodies switches (window light and lamp light alike).
+		ImGui::BeginDisabled(!settings.PointBodyBeam && !settings.PointBodyLamp);
+		ImGui::Indent();
+		ImGui::Checkbox("Own Body: Only Outside Hits Shadow", &settings.PointBodySide);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A ray from a character's skin that meets the same character's body from outside always casts a full shadow, whatever");
+			ImGui::Text("  way the skin faces: the chin's shadow on the neck and the breasts' shadow on the belly under a light from above come back.");
+			ImGui::Text("  A ray that is only leaving the body it started into (the shadow side) is ignored: the lighting shades that side.");
+			ImGui::Text("Off: 53s (the own body's shadow faded by how much the skin faces the light).");
+		}
+		ImGui::Checkbox("Own Body: No Facet Edges at the Terminator", &settings.PointBodyTerminator);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The ray-traced body is made of flat triangles while the skin is shaded smooth: where the light grazes the skin, rays used");
+			ImGui::Text("  to hit the body's own neighbouring triangles and cut angular notches into the shadow edge. Hits that lie below the skin");
+			ImGui::Text("  where the ray starts no longer count; anything above it (an arm resting on the torso, the fold under the breasts) still");
+			ImGui::Text("  casts its shadow, right up to the contact.");
+			ImGui::Text("Off: 53s.");
+		}
+		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Hair, clothing and armour get the two rules above and no longer take dark patches from the screen's depth where they");
+			ImGui::Text("  turn away from the light. Needs Characters on Ray traced in Objects in Ray Tracing (it tells which pixels belong to a");
+			ImGui::Text("  person); with Shadow map they stay as in 53s.");
+			ImGui::Text("Off: 53s.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair, glass and other surfaces drawn after the depth pre-pass take the ray-traced point-light / sun shadow only where they");

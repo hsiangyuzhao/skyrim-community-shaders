@@ -703,6 +703,19 @@ public:
 		//     whole body: no RT / shadow-map seam), the dark-side samples ignore the receiver's own body.
 		bool PointBodyBeam = true;
 		bool PointBodyLamp = true;
+		// (53t) Characters' RT shadows without the shadow-terminator problem (Point Light Shadows page, under the 53r switches; each needs one
+		// of them and works within its scope; each off = 53s). TracePointLightsCS kBody2*, sent as Params.x bits 8+.
+		//   PointBodySide "Own Body: Only Outside Hits Shadow" (item 1): an own-body hit blocks by the side of the triangle (outer side = the ray
+		//     enters a part from outside: full shadow at any facing; inner side after an entry: ignored) instead of the 53r facing smoothstep.
+		//   PointBodyTerminator "Own Body: No Facet Edges at the Terminator" (item 2): own-body hits below the receiving facet's tangent plane
+		//     do not count (the flat body's own facets the smooth shading does not see); above it the own body blocks from t = 0.
+		//   PointBodyNoBack "Window Light on Skin: No Ray-less Dark Side" (item 3): no 53r back-face fade (depth-fit normal stripes).
+		//   PointBodyCloth "Hair and Clothing: Same as Skin" (item 4): pixels the skin mark misses inside a traced character's bounds take the
+		//     body rules where the receiver probe finds a character (needs Characters in the BVH).
+		bool PointBodySide = true;
+		bool PointBodyTerminator = true;
+		bool PointBodyNoBack = true;
+		bool PointBodyCloth = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it

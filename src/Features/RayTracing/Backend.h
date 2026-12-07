@@ -317,7 +317,7 @@ namespace RayTracingRT
 		float invViewProj[16];
 		float renderSize[4];  // w, h, 1/w, 1/h
 		float rect[4];        // camera-relative xy min / max
-		float params[4];      // sources to scan, frame, flags (bit pattern), K
+		float params[4];      // sources to scan ((53t) + 256 x the kBody2* word), frame, flags (bit pattern), K
 		float bias[4];        // constant, per unit distance, character ray TMin, emitter radius
 		float extra[4];       // least traced share, least absolute contribution, least share of the sun light at a sunlit pixel, unused
 		float spheres[8];     // character bounds, as TraceConstants::spheres
