@@ -707,13 +707,18 @@ public:
 		// of them and works within its scope; each off = 53s). TracePointLightsCS kBody2*, sent as Params.x bits 8+.
 		//   PointBodySide "Own Body: Only Outside Hits Shadow" (item 1): an own-body hit blocks by the side of the triangle (outer side = the ray
 		//     enters a part from outside: full shadow at any facing; inner side after an entry: ignored) instead of the 53r facing smoothstep.
-		//   PointBodyTerminator "Own Body: No Facet Edges at the Terminator" (item 2): own-body hits below the receiving facet's tangent plane
-		//     do not count (the flat body's own facets the smooth shading does not see); above it the own body blocks from t = 0.
+		//   (53v) PointBodySmooth "Own Body: Smooth-Surface Ray Start" (replaces 53t item 2): the own-body ray starts on the smooth surface lifted
+		//     from the receiver probe's triangle by its skinned vertex normals (Hanika 2021), the receiving triangle skipped; own hits count above
+		//     that smooth surface only (off = 53u with item 2 off). Needs Characters in the BVH (the character normals buffer).
+		//   (53v) PointBodyOnBody "No Shadow Ghost Next to Bodies" (item 6): the body rules only on pixels on a character: the receiver probe at
+		//     the pixel (characters in the BVH), PrepareCS's tight mark (no dilation across depth steps, no skin from where a nearer surface stood
+		//     last frame) otherwise.
 		//   PointBodyNoBack "Window Light on Skin: No Ray-less Dark Side" (item 3): no 53r back-face fade (depth-fit normal stripes).
 		//   PointBodyCloth "Hair and Clothing: Same as Skin" (item 4): pixels the skin mark misses inside a traced character's bounds take the
 		//     body rules where the receiver probe finds a character (needs Characters in the BVH).
 		bool PointBodySide = true;
-		bool PointBodyTerminator = true;
+		bool PointBodySmooth = true;
+		bool PointBodyOnBody = true;
 		bool PointBodyNoBack = true;
 		bool PointBodyCloth = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
@@ -1183,6 +1188,15 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
+	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
+	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
+	bool bodyMarkTight = false;
+	winrt::com_ptr<ID3D11Texture2D> bodyPrevDepth;
+	winrt::com_ptr<ID3D11ShaderResourceView> bodyPrevDepthSRV;
+	D3D11_TEXTURE2D_DESC bodyPrevDepthDesc{};
+	std::uint64_t depthMaskFrame = UINT64_MAX;
+	std::uint32_t depthMaskWidth = 0, depthMaskHeight = 0;
+	bool CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t a_width, std::uint32_t a_height);
 	winrt::com_ptr<ID3D11ComputeShader> combineCS;
 	winrt::com_ptr<ID3D11ComputeShader> overlayCS;
 	winrt::com_ptr<ID3D11ComputeShader> alphaMaskCS;  // (45h) 256x256 alpha copies

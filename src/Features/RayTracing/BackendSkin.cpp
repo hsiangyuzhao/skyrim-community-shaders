@@ -19,6 +19,8 @@
 
 // Generated at build time from Shaders/SkinCharactersCS.hlsl by the Windows SDK's dxc (CMakeLists.txt).
 #include "RayTracing/SkinCharactersCS.dxil.h"
+// (53v) The same source with SKIN_SURFACE: the surface record pass.
+#include "RayTracing/SkinSurfaceCS.dxil.h"
 
 namespace RayTracingRT
 {
@@ -95,6 +97,13 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Characters unavailable: the skinning shader was rejected by the driver ({})", Hr(hr));
 			return false;
 		}
+		// (53v) The surface record pass (same root signature): not fatal (characters are then traced without their smooth start).
+		psoDesc.CS.pShaderBytecode = g_SkinSurfaceCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
+		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinSurfacePipeline_)))) {
+			skinSurfacePipeline_.Reset();
+			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable", Hr(hr));
+		}
 		return true;
 	}
 
@@ -150,6 +159,13 @@ namespace RayTracingRT
 		shape.restBytes = AlignUp(static_cast<std::uint64_t>(vertices) * kSkinVertexBytes, 256);
 		shape.indexBytes = AlignUp(static_cast<std::uint64_t>(triangles) * 3 * sizeof(std::uint32_t), 256);
 		shape.outputBytes = AlignUp(static_cast<std::uint64_t>(vertices) * kSkinOutputStride, 256);
+		// (53v) Smooth-Surface Ray Start: the vertex normals after the rest vertices and after the skinned positions (4 bytes each).
+		shape.normals = geometry.normals.size() == vertices;
+		if (shape.normals) {
+			const std::uint64_t normalBytes = AlignUp(static_cast<std::uint64_t>(vertices) * sizeof(std::uint32_t), 256);
+			shape.restBytes = shape.RestNormalOffset() + normalBytes;
+			shape.outputBytes = shape.OutputNormalOffset() + normalBytes;
+		}
 		if (!grouped) {
 			// Sizes up front (the budget is checked before anything is created).
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
@@ -211,6 +227,8 @@ namespace RayTracingRT
 			skins_.emplace_back();
 		}
 		skinStats_.bytes += shape.Bytes();
+		if (shape.normals)
+			skinStats_.normalBytes += 2 * AlignUp(static_cast<std::uint64_t>(vertices) * sizeof(std::uint32_t), 256);  // (53v)
 		skinStats_.vertices += vertices;
 		skinStats_.triangles += triangles;
 		skins_[handle] = std::move(shape);
@@ -242,6 +260,8 @@ namespace RayTracingRT
 		if (shape.attrOffset != UINT32_MAX && shape.attrOwned)
 			FreeAttributes(shape.attrOffset, shape.attrCount);  // (48g); (53k) not when its replacement took the range over
 		skinStats_.bytes -= std::min(skinStats_.bytes, shape.Bytes());
+		if (shape.normals)
+			skinStats_.normalBytes -= std::min<std::uint64_t>(skinStats_.normalBytes, 2 * AlignUp(static_cast<std::uint64_t>(shape.vertices) * sizeof(std::uint32_t), 256));  // (53v)
 		skinStats_.vertices -= std::min<std::uint64_t>(skinStats_.vertices, shape.vertices);
 		skinStats_.triangles -= std::min<std::uint64_t>(skinStats_.triangles, shape.triangles);
 		shape = {};
@@ -433,7 +453,9 @@ namespace RayTracingRT
 			auto& shape = skins_[handle];
 			const auto& geometry = *shape.geometry;
 			Pending entry{ handle, {}, 0, 0, 0 };
-			entry.indexOffset = AlignUp(geometry.vertices.size() * sizeof(SkinVertex), 256);
+			// (53v) The rest range: the vertices, then (with normals) the vertex normals from RestNormalOffset.
+			const std::uint64_t restCopy = shape.normals ? shape.RestNormalOffset() + geometry.normals.size() * sizeof(std::uint32_t) : geometry.vertices.size() * sizeof(SkinVertex);
+			entry.indexOffset = AlignUp(restCopy, 256);
 			std::uint64_t uploadBytes = entry.indexOffset + geometry.indices.size() * sizeof(std::uint32_t);
 			if (!geometry.Opaque()) {
 				entry.uvOffset = AlignUp(uploadBytes, 256);
@@ -467,6 +489,8 @@ namespace RayTracingRT
 			}
 			std::byte* mapped = uploadPool_.Mapped(entry.upload);
 			std::memcpy(mapped, geometry.vertices.data(), geometry.vertices.size() * sizeof(SkinVertex));
+			if (shape.normals)
+				std::memcpy(mapped + shape.RestNormalOffset(), geometry.normals.data(), geometry.normals.size() * sizeof(std::uint32_t));  // (53v)
 			std::memcpy(mapped + entry.indexOffset, geometry.indices.data(), geometry.indices.size() * sizeof(std::uint32_t));
 			if (!geometry.Opaque())
 				std::memcpy(mapped + entry.uvOffset, geometry.alphaUV.data(), geometry.alphaUV.size() * sizeof(std::uint32_t));
@@ -499,7 +523,7 @@ namespace RayTracingRT
 			const auto& geometry = *shape.geometry;
 			ID3D12Resource* upload = uploadPool_.Resource(entry.upload);
 			a_list->CopyBufferRegion(skinStaticPool_.Resource(shape.rest), shape.rest.offset, upload, entry.upload.offset,
-				geometry.vertices.size() * sizeof(SkinVertex));
+				shape.normals ? shape.RestNormalOffset() + geometry.normals.size() * sizeof(std::uint32_t) : geometry.vertices.size() * sizeof(SkinVertex));  // (53v) + the normals
 			a_list->CopyBufferRegion(skinStaticPool_.Resource(shape.index), shape.index.offset, upload, entry.upload.offset + entry.indexOffset,
 				geometry.indices.size() * sizeof(std::uint32_t));
 			anyUv = anyUv || (!geometry.Opaque() && shape.uvOffset != UINT32_MAX);
@@ -1048,7 +1072,7 @@ namespace RayTracingRT
 			auto dispatch = [&](std::size_t a_draw) {
 				const auto& draw = draws[a_draw];
 				auto& shape = skins_[draw.shape];
-				const std::uint32_t constants[4] = { shape.vertices, draw.boneOffset, shape.boneCount, 0 };
+				const std::uint32_t constants[4] = { shape.vertices, draw.boneOffset, shape.boneCount, shape.normals ? 1u : 0u };  // (53v) w: skin the normals too
 				a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
 				a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.rest));
 				a_list->SetComputeRootUnorderedAccessView(3, skinOutputPool_.Address(shape.output));
@@ -1162,5 +1186,33 @@ namespace RayTracingRT
 			skinStats_.groupShapesLastFrame += instance.members;
 		}
 		finishGroups();
+	}
+}
+
+namespace RayTracingRT
+{
+	void Backend::RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list)
+	{
+		// (53v) Smooth-Surface Ray Start: one SkinSurfaceCS dispatch per job (a merged character's member shape with normals) into its records,
+		// from the shape's skinned output (the pose its merged BLAS holds: skinned this frame or kept) and its indices. Both pools stay shader
+		// resources (the skinning and the builds put them back); the record buffer goes to UAV and back.
+		if (!surfWanted_ || surfJobs_.empty() || !skinSurfacePipeline_ || !skinRootSignature_ || !charSurf_)
+			return;
+		auto toUav = SkinTransition(charSurf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		a_list->ResourceBarrier(1, &toUav);
+		a_list->SetComputeRootSignature(skinRootSignature_.Get());
+		a_list->SetPipelineState(skinSurfacePipeline_.Get());
+		const D3D12_GPU_VIRTUAL_ADDRESS surface = charSurf_->GetGPUVirtualAddress();
+		for (const auto& job : surfJobs_) {
+			const auto& shape = skins_[job.shape];
+			const std::uint32_t constants[4] = { shape.triangles, job.base, 0u, shape.vertices };
+			a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
+			a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.index));
+			a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.output));
+			a_list->SetComputeRootUnorderedAccessView(3, surface);
+			a_list->Dispatch((shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
+		}
+		auto back = SkinTransition(charSurf_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		a_list->ResourceBarrier(1, &back);
 	}
 }

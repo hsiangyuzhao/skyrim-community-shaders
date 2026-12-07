@@ -145,6 +145,9 @@ namespace RayTracingRT
 		// (48g) Capture Materials: kAttributeWords per triangle (MaterialAttributes.h: corner texcoords, no face normal: the trace faces the
 		// ray), kept in the attribute buffer for the shape's life. Empty = none.
 		std::vector<std::uint32_t> attributes;
+		// (53v) Smooth-Surface Ray Start: one octahedral snorm16 x 2 unit normal per vertex (the mesh's own space; skinned with the positions).
+		// Uploaded after the rest vertices; empty (or the wrong size) = none (the shape has no smooth start).
+		std::vector<std::uint32_t> normals;
 		std::uint32_t boneCount = 0;
 		// (46m) Merge Character Parts: an opaque shape traced only inside its character's merged BLAS (SkinDraw::group);
 		// it gets no BLAS of its own.
@@ -216,6 +219,13 @@ namespace RayTracingRT
 		std::uint32_t restUploadsLastFrame = 0;
 		std::uint64_t restUploadsTotal = 0;
 		std::uint64_t attrInheritedTotal = 0;
+		// (53v) Smooth-Surface Ray Start: surface records made last frame (triangles; SkinSurfaceCS), the record buffer (allocated), merged
+		// characters with records last frame and those left without (a held BLAS, a shape without normals, the buffer could not grow).
+		std::uint64_t surfaceTrianglesLastFrame = 0;
+		std::uint64_t surfaceBytes = 0;
+		std::uint32_t surfaceGroupsLastFrame = 0;
+		std::uint32_t surfaceGroupsMissingLastFrame = 0;
+		std::uint64_t normalBytes = 0;  // rest + skinned vertex normals of the live shapes (inside bytes)
 	};
 
 	// (47l) Foliage sway: a tree-animated mesh posed every frame on our queue (WindFoliageCS: the game's wind formula from the
@@ -544,6 +554,10 @@ namespace RayTracingRT
 		bool materials = false;
 		// (49b) RT fog: its own list and fence after the reflection list (null = none).
 		const FogInput* fog = nullptr;
+		// (53v) The scene's character normals buffer (spec-batch53v.md "Scene: skinned normals buffer"): the merged characters' per-triangle
+		// records (SkinSurfaceCS) and the TLAS-order table are made this frame and bound to the passes that read them (53v: the point trace, t12 /
+		// t13). Asked for by any consumer; false = not made (null views).
+		bool characterNormals = false;
 	};
 
 	/// (48f) RT reflections, Capture Materials: the per-triangle attributes (D3D12) and the material table + texture copies (D3D11).
@@ -1075,6 +1089,8 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kNpcMask = 0x04;
 		/// VRAM for skinned characters (buffers + BLASes); shapes past it keep their shadow-map shadow.
 		static constexpr std::uint64_t kSkinBudgetBytes = 512ull << 20;
+		static constexpr std::uint64_t kCharSurfMaxRecords = 4ull << 20;  // (53v) character normals records (128 MB at most; past it: no records)
+		static constexpr std::uint64_t kCharSurfRecordBytes = 32;       // (53v) SkinCharactersCS SKIN_SURFACE record
 
 		// (47l) Foliage sway (BackendWind.cpp). Its pipeline is created with the others; everything else on first use only.
 		/// The posing shader exists and nothing of the wind path failed.
@@ -1440,6 +1456,10 @@ namespace RayTracingRT
 			void* instanceAttrMapped = nullptr;
 			std::uint32_t instanceAttrCapacity = 0;
 			bool instanceAttrWritten = false;  // this submission's TLAS wrote it
+			// (53v) Smooth-Surface Ray Start: this frame's character surface table (TracePointLightsCS t13; uint2 entries, see Backend::StageCharSurface).
+			ComPtr<ID3D12Resource> charSurfTableBuffer;
+			void* charSurfTableMapped = nullptr;
+			std::uint32_t charSurfTableCapacity = 0;  // entries
 			// (46m) Split Trace Sync: the point lights' own list (same allocator, recorded after the sun list); the
 			// trace timestamps of this submission then end with the sun (the point lights have their own pair).
 			ComPtr<ID3D12GraphicsCommandList4> pointList;
@@ -1852,6 +1872,11 @@ namespace RayTracingRT
 			bool keepRest = false;
 			std::uint32_t restVersion = 0, restApplied = 0, restSkinned = 0;
 			bool restQueued = false;
+			// (53v) Smooth-Surface Ray Start: the rest range holds the vertex normals after the vertices (at RestNormalOffset), the output range the
+			// skinned ones after the skinned positions (at OutputNormalOffset); false = none (SkinCharactersCS skips them, no surface record).
+			bool normals = false;
+			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
+			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes; }
 		};
 
@@ -2140,6 +2165,23 @@ namespace RayTracingRT
 		// (45i) Skinned characters.
 		ComPtr<ID3D12RootSignature> skinRootSignature_;
 		ComPtr<ID3D12PipelineState> skinPipeline_;       // SkinCharactersCS
+		// (53v) Smooth-Surface Ray Start: SkinCharactersCS with SKIN_SURFACE (null: no surface records), the record buffer (kCharSurfRecordBytes per triangle,
+		// rewritten every frame for the merged characters in the TLAS, laid out in TLAS order), this frame's jobs and table (StageCharSurface).
+		ComPtr<ID3D12PipelineState> skinSurfacePipeline_;
+		ComPtr<ID3D12Resource> charSurf_;
+		std::uint64_t charSurfRecords_ = 0;  // capacity (triangles)
+		struct SurfaceJob
+		{
+			SkinHandle shape = kInvalidSkin;
+			std::uint32_t base = 0;  // first record
+		};
+		std::vector<SurfaceJob> surfJobs_;
+		std::vector<std::uint32_t> surfTable_;  // uint2 entries: [0] (first character instance, character instances), then per character instance
+		                                        // (first member entry, members), then per member (first record, triangles); 0 triangles = none
+		bool surfWanted_ = false;  // this frame asked for them (FrameInput::characterNormals)
+		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list);
+		void StageCharSurface(CommandContext& a_context);
+		void StageNullCharSurface();
 		ComPtr<ID3D12PipelineState> charPipeline_;       // TraceShadowsCS with RT_CHARACTERS
 		ComPtr<ID3D12PipelineState> charAlphaPipeline_;  // ... and RT_ALPHA
 		std::vector<SkinShape> skins_;
@@ -2258,7 +2300,7 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynamicDescriptors = 34;  // (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynamicDescriptors = 36;  // (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

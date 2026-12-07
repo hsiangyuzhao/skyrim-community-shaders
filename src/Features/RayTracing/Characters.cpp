@@ -3,6 +3,8 @@
 #include "CasterFilter.h"
 
 #include <DirectXPackedVector.h>
+#include <array>
+#include <unordered_map>
 #include <bit>
 #include <condition_variable>
 #include <mutex>
@@ -35,6 +37,109 @@ namespace RayTracingCharacters
 				return f.QuadPart > 0 ? 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
 			}();
 			return toMs;
+		}
+
+		/// (53v) A unit normal as two octahedral snorm16 halves (x low, y high; SkinCharactersCS OctDecode).
+		std::uint32_t OctEncode(float a_x, float a_y, float a_z)
+		{
+			const float s = std::abs(a_x) + std::abs(a_y) + std::abs(a_z);
+			float x = s > 1e-20f ? a_x / s : 0.0f, y = s > 1e-20f ? a_y / s : 0.0f;
+			if (a_z < 0.0f) {
+				const float ox = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
+				const float oy = (1.0f - std::abs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
+				x = ox;
+				y = oy;
+			}
+			auto q = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)) & 0xFFFF); };
+			return q(x) | (q(y) << 16);
+		}
+
+		/// (53v) Smooth-Surface Ray Start: the shape's vertex normals in its own space (SkinGeometry::normals): the mesh's own (VA_NORMAL, xyz UNORM8)
+		/// where it has them, else (no normal block, or a vertex with a degenerate one) the area-weighted face normals of the triangles using it,
+		/// summed over every vertex at the same position (UV seams split vertices; the surface is smooth across them), turned outward from the
+		/// shape's centre on the whole. Empty only when nothing could be made (the shape is traced without its smooth start).
+		std::vector<std::uint32_t> MakeVertexNormals(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::uint8_t* a_bytes,
+			std::uint32_t a_stride, std::uint32_t a_normalOffset, std::uint32_t a_vertexCount)
+		{
+			std::vector<float> n(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
+			std::vector<std::uint8_t> have(a_vertexCount, 0);
+			std::uint32_t missing = a_vertexCount;
+			if (a_bytes && a_normalOffset != UINT32_MAX && a_normalOffset + 3 <= a_stride) {
+				missing = 0;
+				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+					const std::uint8_t* p = a_bytes + static_cast<std::size_t>(v) * a_stride + a_normalOffset;
+					const float x = p[0] * (2.0f / 255.0f) - 1.0f, y = p[1] * (2.0f / 255.0f) - 1.0f, z = p[2] * (2.0f / 255.0f) - 1.0f;
+					const float len = std::sqrt(x * x + y * y + z * z);
+					if (len > 0.5f) {
+						n[v * 3 + 0] = x / len;
+						n[v * 3 + 1] = y / len;
+						n[v * 3 + 2] = z / len;
+						have[v] = 1;
+					} else
+						++missing;
+				}
+			}
+			if (missing > 0) {
+				// Face normals (the winding's own sign), welded by position.
+				std::vector<float> f(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
+				for (std::size_t t = 0; t + 2 < a_indices.size(); t += 3) {
+					const float* a = a_positions.data() + static_cast<std::size_t>(a_indices[t]) * 3;
+					const float* b = a_positions.data() + static_cast<std::size_t>(a_indices[t + 1]) * 3;
+					const float* c = a_positions.data() + static_cast<std::size_t>(a_indices[t + 2]) * 3;
+					const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+					const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+					for (int k = 0; k < 3; ++k)
+						for (int c3 = 0; c3 < 3; ++c3)
+							f[static_cast<std::size_t>(a_indices[t + k]) * 3 + c3] += g[c3];
+				}
+				std::unordered_map<std::uint64_t, std::array<float, 3>> welded;
+				welded.reserve(a_vertexCount);
+				auto key = [&](std::uint32_t v) {
+					const float* p = a_positions.data() + static_cast<std::size_t>(v) * 3;
+					auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
+					return q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42);
+				};
+				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+					auto& s = welded[key(v)];
+					for (int c3 = 0; c3 < 3; ++c3)
+						s[c3] += f[static_cast<std::size_t>(v) * 3 + c3];
+				}
+				// Outward on the whole: the sum of n . (p - centre) over the vertices positive.
+				double centre[3] = { 0.0, 0.0, 0.0 };
+				for (std::uint32_t v = 0; v < a_vertexCount; ++v)
+					for (int c3 = 0; c3 < 3; ++c3)
+						centre[c3] += a_positions[static_cast<std::size_t>(v) * 3 + c3];
+				for (double& c3 : centre)
+					c3 /= std::max<std::uint32_t>(a_vertexCount, 1);
+				double outward = 0.0;
+				std::vector<float> computed(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
+				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+					const auto& s = welded[key(v)];
+					const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
+					if (len <= 1e-20f)
+						continue;
+					for (int c3 = 0; c3 < 3; ++c3) {
+						computed[static_cast<std::size_t>(v) * 3 + c3] = s[c3] / len;
+						outward += computed[static_cast<std::size_t>(v) * 3 + c3] * (a_positions[static_cast<std::size_t>(v) * 3 + c3] - centre[c3]);
+					}
+				}
+				const float sign = outward < 0.0 ? -1.0f : 1.0f;
+				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+					if (have[v])
+						continue;
+					for (int c3 = 0; c3 < 3; ++c3)
+						n[static_cast<std::size_t>(v) * 3 + c3] = computed[static_cast<std::size_t>(v) * 3 + c3] * sign;
+				}
+			}
+			std::vector<std::uint32_t> packed(a_vertexCount);
+			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
+				const float* p = n.data() + static_cast<std::size_t>(v) * 3;
+				if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f))
+					packed[v] = OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
+				else
+					packed[v] = OctEncode(p[0], p[1], p[2]);
+			}
+			return packed;
 		}
 
 		/// Copies engine-owned memory; false instead of a crash if a mod left a bad pointer.
@@ -1419,6 +1524,11 @@ namespace RayTracingCharacters
 				out.bones |= bone << (8 * i);
 				out.weights[i] = w;
 			}
+		}
+		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS).
+		{
+			const std::uint32_t normalOffset = (flags & RE::BSGraphics::Vertex::VF_NORMAL) ? vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_NORMAL) : UINT32_MAX;
+			geometry->normals = MakeVertexNormals(positions, indices, rawVertices ? bytes.data() : nullptr, stride, normalOffset, vertexCount);
 		}
 		geometry->indices = std::move(indices);
 

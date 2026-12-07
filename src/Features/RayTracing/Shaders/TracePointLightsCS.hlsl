@@ -85,6 +85,11 @@ ByteAddressBuffer BlueNoise : register(t10);
 Texture2D<float> DepthPrev : register(t11);
 // (50n) Remainder Ray (kFlagRemainder): the remainder sample per pixel (see kFlagRemainder). Not touched (a null view) without the flag.
 RWTexture2D<unorm float4> PLRem : register(u5);
+// (53v) Own Body: Smooth-Surface Ray Start (kBody2Smooth): the merged characters' surface records (SkinSurfaceCS: 24 bytes per triangle) and
+// this frame's table (uint2 entries: [0] = first character TLAS instance, character instances; then per character instance (first member
+// entry, members; 0xFFFFFFFF = none); then per member geometry (first record, triangles; 0 = none)). Null views read 0: no record.
+ByteAddressBuffer CharSurface : register(t12);
+ByteAddressBuffer CharSurfaceTable : register(t13);
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -250,12 +255,20 @@ static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 // inside after a skinning mismatch) and alpha-tested parts (two-sided cards: the side means nothing) keep the 53r facing rule; so does every
 // inner side hit while item 2 is off (an entry before the TMin may then be a part in close contact). The own-body query starts at 0 (the
 // entries before the character TMin are seen); other actors still count from the TMin.
-// kBody2Terminator "Own Body: No Facet Edges at the Terminator" (item 2; Hanika 2021 "Hacking the Shadow Terminator", RTG II ch. 4): the
-// shading normal is smooth, the traced body flat. A ray that dips under the receiving facet's tangent plane (the plane through P with the
-// 1-pixel normal N the origin is offset along) meets only the body's own surface around P, which the smooth surface would not have there:
-// an own-body hit counts only while the ray is still at least kBodyPlaneTol x its start offset above that plane (no vertex normals in the RT
-// geometry, so the start cannot be moved onto the Phong surface; the plane test is the same cut without a guessed lift). Above the plane the
-// own body blocks from t = 0 (the TMin skip is not needed there): contact shadows (an arm on the torso, the breast fold) stay.
+// (53v) kBody2Smooth "Own Body: Smooth-Surface Ray Start" (replaces 53t item 2, the receiving facet's plane cut, which took the 1-pixel depth
+// normal: blocky patches on the backs of the thighs, notches when off; Hanika 2021 "Hacking the Shadow Terminator", RTG II ch. 4): the
+// receiver probe's triangle (instance / geometry / primitive, barycentrics) gives its record (t12 via the table t13, SkinSurfaceCS: the
+// corners' skinned vertex normals and tangent-plane heights); the own-body ray starts at the shading point lifted onto the smooth surface
+// (P' = P_hit - sum b_i min(0, dot(P_hit - p_i, n_i)) n_i) plus kBodySmoothEps along the interpolated normal Ns, the receiving triangle itself
+// skipped. An own-body hit counts only while the sample is above that smooth surface (Ns . dir >= 0: below it the smooth body is entered at once,
+// the lighting's soft term shades it), then by item 1's sides (outer: blocks at any facing, from t = 0: contact shadows; inner after an entry:
+// ignored; inner without one: the 53r facing rule). Other actors, the receiver's alpha-tested parts and the scene keep the old ray (P + N x
+// offset, the character TMin). No record (a shape without normals, a held BLAS, no surface buffer): the 53u own-body ray (item 2 off).
+// (53v) kBody2OnBody "No Shadow Ghost Next to Bodies" (item 6): the body rules only where the pixel lies on a character: with characters in the
+// BVH the receiver probe must find one within kBodyOnTolBase + kBodyOnTolPerUnit x distance of the pixel (along the view ray, else along the
+// normal), probed before the ranking (a wall pixel the reprojected / dilated skin mark spilled onto -- the body passing 2 - 10 units in front of it
+// -- found the body through the normal probe: natives ranked first and the character's own-body rules on the wall, a band following her
+// silhouette); without characters in the BVH, PrepareCS's tight mark alone (BodyParams.y).
 // kBody2NoBack "Window Light on Skin: No Ray-less Dark Side" (item 3): no back-face fade (53r bodyBack, made from the depth-fit normal: its
 // stripes) on body pixels: the dark side is Lighting's own N.L / soft term, the rays decide the rest (item 1: the own body does not block them).
 // kBody2Cloth "Hair and Clothing: Same as Skin" (item 4): a pixel the skin mark does not cover (hair, clothing, armour) inside a traced
@@ -263,10 +276,14 @@ static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 // Consistent Dark Side for the others), the own-body rules of items 1 - 2 (the 53r rule if both are off). Needs the character in the BVH (the
 // probe); with Characters = Shadow map nothing changes.
 static const uint kBody2Side = 1u;
-static const uint kBody2Terminator = 2u;
+static const uint kBody2Smooth = 2u;  // (53v) was (53t) kBody2Terminator
 static const uint kBody2NoBack = 4u;
 static const uint kBody2Cloth = 8u;
-static const float kBodyPlaneTol = 0.25;
+static const uint kBody2OnBody = 16u;  // (53v)
+static const float kBodySmoothEps = 0.02;     // (53v) the smooth start's lift along Ns (units)
+static const float kBodyOnTolBase = 0.75;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
+static const float kBodyOnTolPerUnit = 0.002; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
+static const float kBodyOnTolMax = 1.75;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kBodyFrontKnown = 0x40000000u;  // receiver code bits above the 24-bit key: the outer side's front-face value is known
 static const uint kBodyOuterFront = 0x80000000u;  //   ... and is true
@@ -617,28 +634,98 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// (53v) The receiving character as the receiver probe found it: code (key | kBodyFrontKnown | kBodyOuterFront as 53t; 0 = none; kBodyKeyUnknown
+// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its smooth start (smooth: 1 made, 0 none; made by the probe
+// when asked: kBody2Smooth).
+struct BodyRecv
+{
+	uint code;
+	uint inst;
+	uint geom;
+	uint prim;
+	uint smooth;
+	float3 origin;  // P' + Ns x kBodySmoothEps
+	float3 ns;
+};
+
+BodyRecv BodyRecvUnknown()
+{
+	BodyRecv r;
+	r.code = kBodyKeyUnknown;
+	r.inst = 0u;
+	r.geom = 0u;
+	r.prim = 0u;
+	r.smooth = 0u;
+	r.origin = 0.0;
+	r.ns = 0.0;
+	return r;
+}
+
+// (53v) An octahedral snorm16 x 2 normal (SkinCharactersCS OctEncode).
+float3 OctDecode(uint p)
+{
+	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
+	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+	const float t = max(-n.z, 0.0);
+	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+	return normalize(n);
+}
+
+// (53v) Own Body: Smooth-Surface Ray Start: a character triangle's surface record (the scene's character normals buffer, Backend: table t13 ->
+// records t12, 32 bytes each) -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i,
+// n_i)) n_i, with dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the
+// side the probe met (inverted mesh normals).
+bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
+{
+	o_origin = 0.0;
+	o_ns = 0.0;
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	if (a_inst < head.x || a_inst - head.x >= head.y)
+		return false;
+	const uint2 entry = CharSurfaceTable.Load2((1u + a_inst - head.x) * 8u);
+	if (entry.x == 0xFFFFFFFFu || a_geom >= entry.y)
+		return false;
+	const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
+	if (a_prim >= member.y)
+		return false;
+	const uint base = (member.x + a_prim) * 32u;
+	const uint3 np = CharSurface.Load3(base);
+	const uint3 ep = CharSurface.Load3(base + 16u);
+	const float3 n0 = OctDecode(np.x), n1 = OctDecode(np.y), n2 = OctDecode(np.z);
+	const float2 e0 = f16tof32(uint2(ep.x, ep.x >> 16u)), e1 = f16tof32(uint2(ep.y, ep.y >> 16u)), e2 = f16tof32(uint2(ep.z, ep.z >> 16u));
+	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
+	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y;
+	const float3 lifted = a_hitP - (b0 * min(d0, 0.0) * n0 + b1 * min(d1, 0.0) * n1 + b2 * min(d2, 0.0) * n2);
+	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;
+	const float len = length(ns);
+	if (!(len > 1e-4) || !all(isfinite(lifted)))
+		return false;
+	ns /= len;
+	if (dot(ns, -a_probeDir) < -0.25)
+		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
+	o_ns = ns;
+	o_origin = lifted + ns * kBodySmoothEps;
+	return true;
+}
+
 // (53r) No Patches on Bodies: the character ray of a body pixel. As BlockedExcept (owner: a carried light's carrier, 0 = none, its rule
 // first), and the receiving character's own instances (key receiver) never block: o_selfT = their nearest blocking hit (-1 = none), which
 // the caller weighs by the sample's facing. Other actors block as usual.
-// (53t) a_rules: kBody2Side / kBody2Terminator (0 = 53s exactly). receiverCode: the key (low 24 bits) and the outer side's front-face value
-// (kBodyFrontKnown / kBodyOuterFront); planeN / planeOffset: the receiving surface's 1-pixel normal and the origin's offset along it.
+// (53t) a_rules: kBody2Side (0 = 53s exactly). receiverCode: the key (low 24 bits) and the outer side's front-face value (kBodyFrontKnown /
+// kBodyOuterFront). (53v) The 53t plane rule (item 2) is gone: this is 53t with item 2 off. a_smoothOwn: the receiver's opaque triangles are
+// judged by the smooth-start ray (OwnBodySmooth) and skipped here (its alpha-tested parts keep the 53r rule here).
 bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiverCode,
-	uint a_rules, float3 planeN, float planeOffset, out float tHit, out float o_selfT)
+	uint a_rules, bool a_smoothOwn, out float tHit, out float o_selfT)
 {
 	o_selfT = -1.0;
 	const uint receiver = receiverCode & 0xFFFFFFu;
-	const bool side = (a_rules & kBody2Side) != 0u && (receiverCode & kBodyFrontKnown) != 0u;
-	const bool plane = (a_rules & kBody2Terminator) != 0u;
+	const bool side = (a_rules & kBody2Side) != 0u && (receiverCode & kBodyFrontKnown) != 0u && !a_smoothOwn;
 	const bool outerFront = (receiverCode & kBodyOuterFront) != 0u;
-	// (53t) The ray's height above the receiving plane at t: planeOffset + t x planeSlope; an own hit counts from planeLimit (item 2).
-	const float planeSlope = dot(planeN, dir);
-	const float planeLimit = kBodyPlaneTol * planeOffset;
-	float frontMin = 1e30;  // (53t item 1) the nearest own outer-side hit (any t): the ray's entry
-	float backMin = 1e30;   // ... the nearest own inner-side hit that counts
+	float backMin = 1e30;   // (53t item 1) the nearest own inner-side hit that counts
 	RayDesc ray;
 	ray.Origin = origin;
 	ray.Direction = dir;
-	ray.TMin = (side || plane) ? 0.0 : tMin;
+	ray.TMin = side ? 0.0 : tMin;
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
@@ -653,23 +740,16 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 		if (owner != 0u && key == owner && t >= ownerTMax)
 			continue;
 		const uint id = q.CandidateInstanceID();
-		// (53t) The own body's opaque triangles under items 1 / 2 (the query starts at 0 for them).
-		[branch] if ((side || plane) && key == receiver && id == 0u)
+		// (53t) The own body's opaque triangles under item 1 (the query starts at 0 for them); (53v) none with the smooth start.
+		[branch] if ((side || a_smoothOwn) && key == receiver && id == 0u)
 		{
-			const bool front = q.CandidateTriangleFrontFace() == outerFront;
-			if (side && front)
-				frontMin = min(frontMin, t);
-			const bool counts = plane ? (planeOffset + t * planeSlope >= planeLimit) : (t >= tMin);
-			if (!counts)
+			if (a_smoothOwn || t < tMin)
 				continue;
-			if (side) {
-				if (front) {
-					q.CommitNonOpaqueTriangleHit();  // an outer side: the ray enters a part of the body from outside
-					q.Abort();
-				} else
-					backMin = min(backMin, t);
+			if (q.CandidateTriangleFrontFace() == outerFront) {
+				q.CommitNonOpaqueTriangleHit();  // an outer side: the ray enters a part of the body from outside
+				q.Abort();
 			} else
-				o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
+				backMin = min(backMin, t);
 			continue;
 		}
 		if (t < tMin)
@@ -692,21 +772,67 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 		q.CommitNonOpaqueTriangleHit();
 		q.Abort();
 	}
-	// (53t item 1) An inner side with no entry before it: the 53r facing rule (with any alpha-tested own hit). Without item 2 an entry before the
-	// TMin is unseen as a blocker (it may be a part in close contact, the arm on the torso): its exit keeps the 53r rule too (as 53s).
-	if (backMin < 1e30 && (!plane || backMin < frontMin))
+	// (53t item 1) Every counting inner side (item 2 off: an entry before the TMin may be a part in close contact): the 53r facing rule.
+	if (backMin < 1e30)
 		o_selfT = o_selfT < 0.0 ? backMin : min(o_selfT, backMin);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// (53v) Own Body: Smooth-Surface Ray Start: the receiver's opaque triangles (its own one skipped) from the smooth start r.origin toward the same
+// sample (dir, tMax). The caller traces it only above the smooth surface (Ns . dir >= 0). a_side (item 1): an outer side blocks (true, o_tHit),
+// inner sides with no outer side on the ray go to o_selfT (the 53r facing rule); item 1 off: every hit goes to o_selfT. owner / ownerTMax: a
+// light the receiver carries (its hand and arm within the carrier clearance do not block).
+bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, uint owner, float ownerTMax, out float o_tHit, out float o_selfT)
+{
+	o_selfT = -1.0;
+	const uint receiver = r.code & 0xFFFFFFu;
+	const bool side = a_side && (r.code & kBodyFrontKnown) != 0u;
+	const bool outerFront = (r.code & kBodyOuterFront) != 0u;
+	float backMin = 1e30;
+	RayDesc ray;
+	ray.Origin = r.origin;
+	ray.Direction = dir;
+	ray.TMin = 0.0;
+	ray.TMax = tMax;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		if (q.CandidateInstanceContributionToHitGroupIndex() != receiver || q.CandidateInstanceID() != 0u)
+			continue;
+		const float t = q.CandidateTriangleRayT();
+		if (owner != 0u && receiver == owner && t >= ownerTMax)
+			continue;
+		if (q.CandidateInstanceIndex() == r.inst && q.CandidateGeometryIndex() == r.geom && q.CandidatePrimitiveIndex() == r.prim)
+			continue;  // the receiving triangle: the smooth surface lies above it
+		if (!side) {
+			o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
+			continue;
+		}
+		if (q.CandidateTriangleFrontFace() == outerFront) {
+			q.CommitNonOpaqueTriangleHit();
+			q.Abort();
+		} else
+			backMin = min(backMin, t);
+	}
+	o_tHit = q.CommittedRayT();
+	const bool blocked = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+	if (!blocked && backMin < 1e30)
+		o_selfT = backMin;
+	return blocked;
+}
+
+
 // (53r) The character a body pixel shows (its instances' key; 0 = none traced there): the nearest opaque character hit of a short probe
 // through P along the view ray, else along the normal (silhouettes), as TraceAOCS CharacterAt.
-// (53t) o_code: the key with kBodyFrontKnown and, if the hit triangle's front face was the one met (the outer side, seen from outside), kBodyOuterFront
-// (0 = none). a_alphaKey (item 4 only): with no opaque hit, an alpha-tested character candidate's key (no alpha test; front unknown).
-bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, out uint o_code)
+// (53t) The code: the key with kBodyFrontKnown and, if the hit triangle's front face was the one met (the outer side, seen from outside),
+// kBodyOuterFront. a_alphaKey (item 4 only): with no opaque hit, an alpha-tested character candidate's key (no alpha test; front unknown).
+// (53v) io_r takes the hit (instance, geometry, primitive; with a_smooth its smooth start) and is left as it was when nothing qualifies.
+// a_tol > 0 (item 6): the hit must lie within a_tol of the pixel (the probe starts kBodyProbe before it).
+bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_smooth, inout BodyRecv io_r)
 {
-	o_code = 0u;
 	RayDesc ray;
 	ray.Origin = origin;
 	ray.Direction = dir;
@@ -720,31 +846,46 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, out uint o_code)
 			continue;
 		if (q.CandidateInstanceID() == 0u)
 			q.CommitNonOpaqueTriangleHit();
-		else if (a_alphaKey && alphaKey == 0u)
+		else if (a_alphaKey && alphaKey == 0u && (a_tol <= 0.0 || abs(q.CandidateTriangleRayT() - kBodyProbe) <= a_tol))
 			alphaKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 	}
-	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) {
-		o_code = alphaKey;
-		return alphaKey != 0u;
+	const bool opaque = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && (a_tol <= 0.0 || abs(q.CommittedRayT() - kBodyProbe) <= a_tol);
+	if (!opaque) {
+		if (alphaKey == 0u)
+			return false;
+		io_r.code = alphaKey;
+		io_r.smooth = 0u;
+		return true;
 	}
-	o_code = (q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu) | kBodyFrontKnown | (q.CommittedTriangleFrontFace() ? kBodyOuterFront : 0u);
+	io_r.code = (q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu) | kBodyFrontKnown | (q.CommittedTriangleFrontFace() ? kBodyOuterFront : 0u);
+	io_r.inst = q.CommittedInstanceIndex();
+	io_r.geom = q.CommittedGeometryIndex();
+	io_r.prim = q.CommittedPrimitiveIndex();
+	io_r.smooth = 0u;
+	[branch] if (a_smooth)
+	{
+		io_r.smooth = SmoothStartAt(io_r.inst, io_r.geom, io_r.prim, q.CommittedTriangleBarycentrics(), origin + dir * q.CommittedRayT(), dir, io_r.origin, io_r.ns) ? 1u : 0u;
+	}
 	return true;
 }
 
-// (53r) The receiver's key (0 = none); (53t) as a receiver code (BodyProbe). a_alphaKey: (53t item 4) a third probe along the view ray accepts an
-// alpha-tested character (hair cards) for the key alone.
-uint BodyKeyAt(float3 P, float3 V, float3 N, bool a_alphaKey, inout uint rays)
+// (53r) The receiver (code 0 = none); (53t) as a receiver code (BodyProbe). a_alphaKey: (53t item 4) a third probe along the view ray accepts an
+// alpha-tested character (hair cards) for the key alone. (53v) a_onBody (item 6): every probe's hit within the pixel's tolerance; a_smooth:
+// the hit's smooth start (kBody2Smooth).
+BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bool a_onBody, bool a_smooth, inout uint rays)
 {
-	uint code = 0u;
+	BodyRecv r = BodyRecvUnknown();
+	r.code = 0u;
+	const float tol = a_onBody ? min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax) : 0.0;
 	rays += 1u;
-	if (BodyProbe(P + V * kBodyProbe, -V, false, code))
-		return code;
+	if (BodyProbe(P + V * kBodyProbe, -V, false, tol, a_smooth, r))
+		return r;
 	rays += 1u;
-	if (BodyProbe(P + N * kBodyProbe, -N, false, code) || !a_alphaKey)
-		return code;
+	if (BodyProbe(P + N * kBodyProbe, -N, false, tol, a_smooth, r) || !a_alphaKey)
+		return r;
 	rays += 1u;
-	BodyProbe(P + V * kBodyProbe, -V, true, code);
-	return code;
+	BodyProbe(P + V * kBodyProbe, -V, true, tol, a_smooth, r);
+	return r;
 }
 
 // (46y, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene, as the point-light rays see it? A short segment
@@ -862,13 +1003,14 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 // (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
 // the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
 // inside the fixture clearance (lit, no ray). darkN / darkLimit: Consistent Dark Side's normal and N.L limit (48k: NRank, 0).
-// (53r) bodyBeam / bodyLamp: this is a body pixel and No Patches on Bodies is on for beam-like / other sources (bodyN, bodyMargin; bodyKey:
-// the receiving character's key, probed on first need). o_shadow: the blocked verdict's shadow amount (1 = full; less only with those rules:
-// a back face's fade-in or a facing-weighted own-body hit). (53t) bodyRules: the second flag word's kBody2* bits (0 = 53s); clothCand: a pixel
-// item 4 may take (not skin, inside a traced character's bounds); bodyKey then holds the receiver code (BodyKeyAt), probed on first need.
+// (53r) bodyBeam / bodyLamp: this is a body pixel and No Patches on Bodies is on for beam-like / other sources (bodyN, bodyMargin). o_shadow:
+// the blocked verdict's shadow amount (1 = full; less only with those rules: a back face's fade-in or a facing-weighted own-body hit). (53t)
+// bodyRules: the second flag word's kBody2* bits (0 = 53s); clothCand: a pixel item 4 may take (not skin, inside a traced character's bounds).
+// (53v) recv: the receiving character (BodyRecv; probed on first need, or before the ranking with item 6) and its smooth start (made on first
+// need with kBody2Smooth).
 bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3 V, float3 N, float dist, uint flags, bool characters,
 	bool beamSmooth, bool darkSide, float3 darkN, float darkLimit, bool rtSurface, inout bool darkProbed, inout bool darkTraced,
-	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout uint bodyKey, inout uint rays,
+	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
 	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
 	float sn, cs;
@@ -895,11 +1037,11 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool clothRule = false;
 	[branch] if (!bodyRule && clothCand && (g.beamLike ? ((flags & kFlagBodyBeam) != 0u && beamSmooth) : (flags & kFlagBodyLamp) != 0u))
 	{
-		[branch] if (bodyKey == kBodyKeyUnknown)
+		[branch] if (recv.code == kBodyKeyUnknown)
 		{
-			bodyKey = BodyKeyAt(P, V, N, true, rays);
+			recv = BodyKeyAt(P, V, N, dist, true, (bodyRules & kBody2OnBody) != 0u, (bodyRules & kBody2Smooth) != 0u, rays);
 		}
-		clothRule = bodyKey != 0u;
+		clothRule = recv.code != 0u;
 	}
 	const bool ownRule = bodyRule || clothRule;
 	float bodyFacing = 1.0;
@@ -964,15 +1106,36 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			// (46q) Carrier Casts Shadows (Extra.w >= 0): its body blocks except within the carrier clearance of the light.
 			const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
 			// (53r) A body pixel under its rule: the receiver's own instances weighed by the facing (BlockedBody), once its key is known.
-			[branch] if (bodyRule && bodyKey == kBodyKeyUnknown)
+			[branch] if (bodyRule && recv.code == kBodyKeyUnknown)
 			{
-				bodyKey = BodyKeyAt(P, V, N, false, rays);
+				recv = BodyKeyAt(P, V, N, dist, false, false, (bodyRules & kBody2Smooth) != 0u, rays);
 			}
-			// (53t) Items 1 - 2 inside (bodyRules), the plane through P with the normal the origin is offset along (origin = P + N x g.offset).
-			[branch] if (ownRule && bodyKey != 0u)
+			// (53t) Item 1 inside (bodyRules). (53v) Smooth-Surface Ray Start: the receiver's opaque triangles from the smooth start instead.
+			[branch] if (ownRule && recv.code != 0u)
 			{
-				blocked = BlockedBody(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, bodyKey,
-					bodyRules, N, g.offset, tHit, selfT);
+				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
+				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u;
+				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, tHit, selfT);
+				[branch] if (!blocked && smoothOwn)
+				{
+					// The same sample point seen from the smooth start; above the smooth surface only (below it the smooth body is entered at once).
+					const float3 LS = target - recv.origin;
+					const float lenS = length(LS);
+					const float3 dirS = LS / max(lenS, 1e-3);
+					float tMaxS = lenS - asfloat(src.Info.y);
+					if (g.beamLike)
+						tMaxS = min(tMaxS, ExitDistance(recv.origin, dirS));
+					[branch] if (dot(recv.ns, dirS) >= 0.0 && tMaxS > 0.0)
+					{
+						float tOwn, selfOwn;
+						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, max(lenS - max(C.Extra.w, 0.0), 0.0), tOwn, selfOwn);
+						rays += 1u;
+						if (blocked)
+							tHit = tOwn;
+						else if (selfOwn >= 0.0)
+							selfT = selfT < 0.0 ? selfOwn : min(selfT, selfOwn);
+					}
+				}
 			}
 			else if (owner != 0u)
 				blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, tHit);
@@ -1290,7 +1453,17 @@ groupshared uint gsMask[2];
 	const bool softCut = (flags & kFlagSoftCut) != 0u;         // (49m)
 	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
 	// switch on is the bit a mark) and its switches.
-	const bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
+	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
+	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
+	// finds a character at the pixel itself (before the ranking, which the rules change); the probe's answer is the receiver for its rays.
+	BodyRecv recv = BodyRecvUnknown();  // (53r) the receiving character (probed on first need)
+	uint bodyProbeRays = 0u;
+	[branch] if (bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
+	{
+		recv = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & kBody2Smooth) != 0u, bodyProbeRays);
+		bodyPixel = recv.code != 0u;
+	}
 	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
 	const bool bodyLamp = bodyPixel && (flags & kFlagBodyLamp) != 0u;
 	// (48k) The dark side's normal and N.L limit; (49m) Dark Side Test: Tolerant: the mean of the 1- / 2- / 4- / 8-pixel fits and a margin
@@ -1399,7 +1572,6 @@ groupshared uint gsMask[2];
 	const float bias = C.Bias.x + C.Bias.y * dist;
 	const float n0 = InterleavedGradientNoise(float2(p), uint(C.Params.y));
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), uint(C.Params.y) * 7u + 3u);
-	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
 	// SlotRay, on first need).
 	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel && characters &&
@@ -1417,12 +1589,11 @@ groupshared uint gsMask[2];
 		stickyThreshold = max(stickyThreshold, sunGate);
 	}
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
-	uint rays = ((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u;  // (46y) the surface probe above
+	uint rays = (((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u) + bodyProbeRays;  // (46y) the surface probe above; (53v) the receiver probe
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
 	const bool noiseDecorrelate = (flags & kFlagNoiseDecorrelate) != 0u;  // (48k)
 	bool darkProbed = false;   // (48k) Consistent Dark Side: the traced-caster test made for this pixel (lazily, once)
 	bool darkTraced = false;   // ... its result
-	uint bodyKey = kBodyKeyUnknown;  // (53r) the receiving character's key (probed on first need)
 	// (48a) Six slots (4 - 5 only with K > 4: otherwise bestIdx is 0 there and the slot is skipped at once).
 	float visA[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 	uint idxA[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
@@ -1508,7 +1679,7 @@ groupshared uint gsMask[2];
 		g_nearSkip = false;
 #endif
 		const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, bodyKey, rays, tHit, len, skip, shadowAmount);
+			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
 		if (!blocked && !skip && g_nearSkip)
 			nearSkipBits |= 1u << k;
@@ -1635,7 +1806,7 @@ groupshared uint gsMask[2];
 				g_nearSkip = false;
 #endif
 				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, bodyKey, rays, tHit, len, skip, shadowAmount);
+					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
 				// (53q) 0 at full strength, as before. (53r) A body rule's partial shadow scales it (shadowAmount is 1 elsewhere).
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;

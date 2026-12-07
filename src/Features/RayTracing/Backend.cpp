@@ -480,6 +480,8 @@ namespace RayTracingRT
 			// (50n) The point trace's remainder sample (u5; filled while its texture exists, EnsurePointRemainderTexture).
 			nullUav.Format = kPointFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
+			// (53v) The character surface records / table (t12 / t13, raw; written per context by StageCharSurface; null: no record).
+			StageNullCharSurface();
 		}
 
 		// (45h) Null views in every alpha slot (the copy layers and the bindless table are filled on use).
@@ -562,7 +564,17 @@ namespace RayTracingRT
 		// (50n) + the remainder sample (u5) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		static constexpr RootSignatureBudget kBudget{ sizeof(PointTraceConstants) / 4, 5, 2 };
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the point-light trace root signature is over 64 DWORDs");
-		D3D12_DESCRIPTOR_RANGE ranges[10]{};
+		// (53v) + the character surface records (t12) and table (t13), raw buffers, in the same table (two more ranges: the table stays 1 DWORD;
+		// 64 in all).
+		D3D12_DESCRIPTOR_RANGE ranges[12]{};
+		ranges[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[10].NumDescriptors = 1;
+		ranges[10].BaseShaderRegister = 12;
+		ranges[10].OffsetInDescriptorsFromTableStart = kDynPointCharSurf - kDynPoint;
+		ranges[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[11].NumDescriptors = 1;
+		ranges[11].BaseShaderRegister = 13;
+		ranges[11].OffsetInDescriptorsFromTableStart = kDynPointCharTable - kDynPoint;
 		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[9].NumDescriptors = 1;
 		ranges[9].BaseShaderRegister = 5;
@@ -1266,6 +1278,63 @@ namespace RayTracingRT
 		srv.Buffer.NumElements = words / 4u;
 		srv.Buffer.StructureByteStride = 16;
 		device_->CreateShaderResourceView(a_context.reflectLampBuffer.Get(), &srv, StagingCpu(kDynReflectLamps));
+	}
+
+	void Backend::StageNullCharSurface()
+	{
+		if (!stagingHeap_ || !device_)
+			return;
+		D3D12_SHADER_RESOURCE_VIEW_DESC nullRaw{};
+		nullRaw.Format = DXGI_FORMAT_R32_TYPELESS;
+		nullRaw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		nullRaw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		nullRaw.Buffer.NumElements = 1;
+		nullRaw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+		device_->CreateShaderResourceView(nullptr, &nullRaw, StagingCpu(kDynPointCharSurf));
+		device_->CreateShaderResourceView(nullptr, &nullRaw, StagingCpu(kDynPointCharTable));
+	}
+
+	void Backend::StageCharSurface(CommandContext& a_context)
+	{
+		// (53v) Smooth-Surface Ray Start: this frame's character surface table into the context's upload buffer (the context is recorded only once
+		// its last submission completed), its raw SRV and the record buffer's into the staging slots t13 / t12; PublishDescriptors copies them into
+		// the block. No table (not wanted, no character): null views (the shader reads 0 characters: the 53u own-body ray).
+		if (!surfWanted_ || surfTable_.size() < 2 || !charSurf_) {
+			StageNullCharSurface();
+			return;
+		}
+		const std::uint32_t entries = static_cast<std::uint32_t>(surfTable_.size());
+		if (!a_context.charSurfTableBuffer || !a_context.charSurfTableMapped || a_context.charSurfTableCapacity < entries) {
+			if (a_context.charSurfTableBuffer) {
+				if (a_context.charSurfTableMapped)
+					a_context.charSurfTableBuffer->Unmap(0, nullptr);
+				Retire(a_context.charSurfTableBuffer, 0, nullptr);
+			}
+			a_context.charSurfTableBuffer.Reset();
+			a_context.charSurfTableMapped = nullptr;
+			a_context.charSurfTableCapacity = 0;
+			const std::uint32_t capacity = std::bit_ceil(std::max(entries, 4096u));
+			auto buffer = CreateBuffer(static_cast<std::uint64_t>(capacity) * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
+			void* mapped = nullptr;
+			if (!buffer || FAILED(buffer->Map(0, nullptr, &mapped)) || !mapped) {
+				StageNullCharSurface();
+				return;
+			}
+			buffer->SetName(L"CS RayTracing character surface table");
+			a_context.charSurfTableBuffer = buffer;
+			a_context.charSurfTableMapped = mapped;
+			a_context.charSurfTableCapacity = capacity;
+		}
+		std::memcpy(a_context.charSurfTableMapped, surfTable_.data(), static_cast<std::size_t>(entries) * 4);
+		D3D12_SHADER_RESOURCE_VIEW_DESC raw{};
+		raw.Format = DXGI_FORMAT_R32_TYPELESS;
+		raw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		raw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+		raw.Buffer.NumElements = entries;
+		device_->CreateShaderResourceView(a_context.charSurfTableBuffer.Get(), &raw, StagingCpu(kDynPointCharTable));
+		raw.Buffer.NumElements = static_cast<UINT>(charSurfRecords_ * (kCharSurfRecordBytes / 4));
+		device_->CreateShaderResourceView(charSurf_.Get(), &raw, StagingCpu(kDynPointCharSurf));
 	}
 
 	void Backend::RecordPointTrace(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame,
@@ -2698,6 +2767,8 @@ namespace RayTracingRT
 				context.reflectLampBuffer->Unmap(0, nullptr);  // (53h)
 			if (context.instanceAttrBuffer && context.instanceAttrMapped)
 				context.instanceAttrBuffer->Unmap(0, nullptr);  // (48f)
+			if (context.charSurfTableBuffer && context.charSurfTableMapped)
+				context.charSurfTableBuffer->Unmap(0, nullptr);  // (53v)
 			context = {};
 		}
 		// (46b)
@@ -2886,6 +2957,11 @@ namespace RayTracingRT
 		afterFenceFailed_ = false;
 		charAlphaPipeline_.Reset();
 		charPipeline_.Reset();
+		skinSurfacePipeline_.Reset();  // (53v)
+		charSurf_.Reset();
+		charSurfRecords_ = 0;
+		surfJobs_.clear();
+		surfTable_.clear();
 		skinPipeline_.Reset();
 		skinRootSignature_.Reset();
 		rootSignature_.Reset();
@@ -4349,6 +4425,18 @@ namespace RayTracingRT
 		// A frame with alpha-tested scene instances needs the character + alpha variant.
 		const bool charactersTraceable = charPipeline_ && (alphaInstances == 0 || charAlphaPipeline_);
 		std::uint32_t charactersTraced = 0;  // (46m) shapes (a merged BLAS counts its members)
+		// (53v) Smooth-Surface Ray Start: the character instances' surface table (TLAS order from the first character instance) and this frame's
+		// record jobs (the merged characters' member shapes with normals, laid out one after another). Only the merged BLASes take records: the
+		// receiver probe accepts opaque hits only, and every opaque character shape is merged (47m); a held BLAS's geometry order is the last
+		// build's, so it gets none.
+		surfWanted_ = a_input.characterNormals && skinSurfacePipeline_ && SkinAvailable();
+		surfJobs_.clear();
+		surfTable_.clear();
+		const std::uint32_t surfCharBase = instanceCount;
+		std::vector<std::uint32_t> surfInst;     // uint2 per character instance: (member entry relative to the member list, members)
+		std::vector<std::uint32_t> surfMembers;  // uint2 per member: (first record, triangles)
+		std::uint64_t surfRecords = 0;
+		skinStats_.surfaceGroupsLastFrame = skinStats_.surfaceGroupsMissingLastFrame = 0;
 		for (std::size_t d = 0; d < skinDraws.size(); ++d) {
 			if (!skinReady_[d] || !charactersTraceable) {
 				++check_.notBuilt[kCategoryCharacter];
@@ -4386,6 +4474,10 @@ namespace RayTracingRT
 			++check_.written[kCategoryCharacter];
 			if (instanceAttrs)
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter);  // (48g) its texcoords + material
+			if (surfWanted_) {
+				surfInst.push_back(UINT32_MAX);  // (53v) an alpha-tested shape: no record (the receiver probe never commits it)
+				surfInst.push_back(0);
+			}
 			descs[instanceCount++] = desc;
 			++characterInstances;
 			++charactersTraced;
@@ -4429,12 +4521,72 @@ namespace RayTracingRT
 					WriteInstanceAttr(instanceAttrs, instanceCount, UINT32_MAX, 0, kNoMaterial, kInstanceAttrCharacter);
 				}
 			}
+			if (surfWanted_) {
+				// (53v) One member entry per geometry (CommittedGeometryIndex = the build's member order, as the attribute entries above); a member
+				// without normals (or not skinned yet) has none. A held BLAS: none at all.
+				const bool listed = !group.held && group.members > 0 && static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size();
+				surfInst.push_back(listed ? static_cast<std::uint32_t>(surfMembers.size() / 2) : UINT32_MAX);
+				surfInst.push_back(listed ? group.members : 0u);
+				bool any = false;
+				for (std::uint32_t m = 0; listed && m < group.members; ++m) {
+					const std::uint32_t d = skinGroupMembers_[group.firstMember + m];
+					std::uint32_t base = 0, triangles = 0;
+					if (d < skinDraws.size() && skinDraws[d].shape < skins_.size()) {
+						const auto& member = skins_[skinDraws[d].shape];
+						if (member.live && member.uploaded && member.skinned && member.normals && member.output.Valid() && member.index.Valid()) {
+							base = static_cast<std::uint32_t>(surfRecords);
+							triangles = member.triangles;
+							surfJobs_.push_back(SurfaceJob{ skinDraws[d].shape, base });
+							surfRecords += member.triangles;
+							any = true;
+						}
+					}
+					surfMembers.push_back(base);
+					surfMembers.push_back(triangles);
+				}
+				++(any ? skinStats_.surfaceGroupsLastFrame : skinStats_.surfaceGroupsMissingLastFrame);
+			}
 			descs[instanceCount++] = desc;
 			++characterInstances;
 			charactersTraced += group.members;
 		}
 		skinStats_.drawsLastFrame = charactersTraced;
 		skinStats_.instancesLastFrame = characterInstances;
+		// (53v) The record buffer at this frame's size (grown in powers of two; the old one retires behind the fence), then the table: [0] (first
+		// character instance, character instances), the instance entries (member entry made absolute), the member entries.
+		skinStats_.surfaceTrianglesLastFrame = 0;
+		if (surfWanted_) {
+			if (surfRecords > 0 && (!charSurf_ || charSurfRecords_ < surfRecords)) {
+				if (charSurf_) {
+					Retire(charSurf_, charSurfRecords_ * kCharSurfRecordBytes, &skinStats_.surfaceBytes);
+					charSurf_.Reset();
+					charSurfRecords_ = 0;
+				}
+				const std::uint64_t records = std::bit_ceil(std::max<std::uint64_t>(surfRecords, 128 * 1024));
+				charSurf_ = records <= kCharSurfMaxRecords ? CreateBuffer(records * kCharSurfRecordBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, true) : nullptr;
+				if (charSurf_) {
+					charSurf_->SetName(L"CS RayTracing character surface records");
+					charSurfRecords_ = records;
+					skinStats_.surfaceBytes += records * kCharSurfRecordBytes;
+				}
+			}
+			if (!charSurf_ || charSurfRecords_ < surfRecords) {
+				surfJobs_.clear();  // no records this frame: every member reads "none"
+				for (std::size_t k = 1; k < surfMembers.size(); k += 2)
+					surfMembers[k] = 0;
+			} else
+				skinStats_.surfaceTrianglesLastFrame = surfRecords;
+			const std::uint32_t chars = static_cast<std::uint32_t>(surfInst.size() / 2);
+			surfTable_.reserve(2 + surfInst.size() + surfMembers.size());
+			surfTable_.push_back(surfCharBase);
+			surfTable_.push_back(chars);
+			for (std::size_t k = 0; k < surfInst.size(); k += 2) {
+				surfTable_.push_back(surfInst[k] == UINT32_MAX ? UINT32_MAX : surfInst[k] + 1 + chars);
+				surfTable_.push_back(surfInst[k + 1]);
+			}
+			surfTable_.insert(surfTable_.end(), surfMembers.begin(), surfMembers.end());
+			RecordSkinSurfaces(list);
+		}
 
 		stats_.instancesLastFrame = instanceCount;
 		context.instanceAttrWritten = instanceAttrs != nullptr;  // (48f)
@@ -4539,6 +4691,7 @@ namespace RayTracingRT
 		}
 		// (53h) The reflection lamp list of this context (its SRV goes into the block below).
 		StageReflectLamps(context, a_input);
+		StageCharSurface(context);  // (53v) the character surface records / table (t12 / t13)
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)

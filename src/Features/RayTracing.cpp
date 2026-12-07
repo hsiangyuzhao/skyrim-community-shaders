@@ -360,7 +360,7 @@ namespace
 	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: DepthMask's lowest bit, PrepareCS RT_BODY_MARK).
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
 	// (53t) TracePointLightsCS kBody2*: the second flag word, sent as Params.x = sources to scan + 256 x these (0 = 53s's value).
-	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Terminator = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u;
+	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -2292,7 +2292,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
 		// (53t)
 		settings.PointBodySide = read("PointBodySide", defaults.PointBodySide);
-		settings.PointBodyTerminator = read("PointBodyTerminator", defaults.PointBodyTerminator);
+		settings.PointBodySmooth = read("PointBodySmooth", defaults.PointBodySmooth);  // (53v) the 53t key PointBodyTerminator is ignored
+		settings.PointBodyOnBody = read("PointBodyOnBody", defaults.PointBodyOnBody);
 		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
 		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53q)
@@ -2556,7 +2557,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
 	o_json["PointBodyLamp"] = settings.PointBodyLamp;
 	o_json["PointBodySide"] = settings.PointBodySide;  // (53t)
-	o_json["PointBodyTerminator"] = settings.PointBodyTerminator;
+	o_json["PointBodySmooth"] = settings.PointBodySmooth;  // (53v)
+	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;
 	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
 	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
@@ -6132,6 +6134,51 @@ void RayTracing::FinishDepthMaskFrame(std::uint32_t a_width, std::uint32_t a_hei
 	aoPrevDepthFrame = globals::state->frameCount;
 }
 
+bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53v) No Shadow Ghost Next to Bodies: DepthMask still holds last frame's depth when PrepareCS wrote it last frame at this size; copied
+	// (read / read with the D3D12 traces) so the tight mark can read it while it overwrites DepthMask. False: no previous depth this frame.
+	auto* depthMask = backend.DepthMaskTexture();
+	auto* device = globals::d3d::device;
+	if (!depthMask || !device || !a_context || depthMaskFrame == UINT64_MAX || depthMaskFrame + 1 != globals::state->frameCount || depthMaskWidth != a_width ||
+		depthMaskHeight != a_height)
+		return false;
+	D3D11_TEXTURE2D_DESC desc{};
+	depthMask->GetDesc(&desc);
+	if (!bodyPrevDepth || desc.Width != bodyPrevDepthDesc.Width || desc.Height != bodyPrevDepthDesc.Height || desc.Format != bodyPrevDepthDesc.Format) {
+		if (bodyPrevDepth)
+			d3d11Bytes -= std::min<std::uint64_t>(d3d11Bytes, static_cast<std::uint64_t>(bodyPrevDepthDesc.Width) * bodyPrevDepthDesc.Height * 4);
+		bodyPrevDepth = nullptr;
+		bodyPrevDepthSRV = nullptr;
+		D3D11_TEXTURE2D_DESC copyDesc = desc;
+		copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		copyDesc.MiscFlags = 0;
+		copyDesc.CPUAccessFlags = 0;
+		copyDesc.Usage = D3D11_USAGE_DEFAULT;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = desc.Format;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		winrt::com_ptr<ID3D11Texture2D> texture;
+		winrt::com_ptr<ID3D11ShaderResourceView> srv;
+		if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), &srvDesc, srv.put()))) {
+			static bool warned = false;
+			if (!std::exchange(warned, true))
+				logger::warn("[RayTracing] No Shadow Ghost Next to Bodies: could not create the previous-depth copy ({}x{}); the mark runs without it", desc.Width, desc.Height);
+			return false;
+		}
+		Util::SetResourceName(texture.get(), "RayTracing Body PrevDepth");
+		bodyPrevDepth = texture;
+		bodyPrevDepthSRV = srv;
+		bodyPrevDepthDesc = desc;
+		d3d11Bytes += static_cast<std::uint64_t>(desc.Width) * desc.Height * 4;
+	}
+	if (!bodyPrevDepth)
+		return false;
+	a_context->CopyResource(bodyPrevDepth.get(), depthMask);
+	return true;
+}
+
 void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeShader* a_prepare, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_mask,
 	std::uint32_t a_width, std::uint32_t a_height, RayTracingRT::FrameInput& a_input)
 {
@@ -6155,6 +6202,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 		const bool bodyMark = std::exchange(bodyMarkThisFrame, false);
 		ID3D11ComputeShader* shader = a_prepare;
 		ID3D11ShaderResourceView* bodySrvs[2]{};
+		bool bodyPrevValid = false;  // (53v)
 		if (bodyMark) {
 			auto& runtime = globals::game::renderer->GetRuntimeData();
 			bodySrvs[0] = runtime.renderTargets[RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS].SRV;  // Deferred's MASKS
@@ -6184,6 +6232,10 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 						finite = finite && std::isfinite(cb.PrevViewProj[row * 4 + c]);
 				}
 				cb.Params[0] = finite ? 1.0f : 0.0f;  // not finite: the motion candidate alone
+				// (53v) No Shadow Ghost Next to Bodies: the tight mark, and last frame's depth for its static-pixel check (copied before this dispatch).
+				cb.Params[1] = bodyMarkTight ? 1.0f : 0.0f;
+				bodyPrevValid = bodyMarkTight && finite && CopyBodyPrevDepth(a_context, a_width, a_height);
+				cb.Params[2] = bodyPrevValid ? 1.0f : 0.0f;
 				bodyMarkCB->Update(cb);
 				shader = body;
 			}
@@ -6197,17 +6249,21 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
 		}
 		ID3D11Buffer* cbs[2] = { combineCB->CB(), marking ? bodyMarkCB->CB() : nullptr };
-		ID3D11ShaderResourceView* srvs[4] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr };
+		ID3D11ShaderResourceView* srvs[5] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
+			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr };  // (53v) t4
 		ID3D11UnorderedAccessView* uavs[1] = { backend.DepthMaskUAV() };
 		a_context->CSSetConstantBuffers(0, marking ? 2 : 1, cbs);
-		a_context->CSSetShaderResources(0, marking ? 4 : 2, srvs);
+		a_context->CSSetShaderResources(0, marking ? 5 : 2, srvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		a_context->CSSetShader(shader, nullptr, 0);
 		a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-		ID3D11ShaderResourceView* nullSrvs[4]{};
+		depthMaskFrame = globals::state->frameCount;  // (53v) DepthMask holds this frame's depth (the next tight mark's previous depth)
+		depthMaskWidth = a_width;
+		depthMaskHeight = a_height;
+		ID3D11ShaderResourceView* nullSrvs[5]{};
 		ID3D11UnorderedAccessView* nullUavs[1]{};
 		ID3D11Buffer* nullCbs[1]{};
-		a_context->CSSetShaderResources(0, marking ? 4 : 2, nullSrvs);
+		a_context->CSSetShaderResources(0, marking ? 5 : 2, nullSrvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 		if (marking)
 			a_context->CSSetConstantBuffers(1, 1, nullCbs);
@@ -7033,8 +7089,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		if (settings.PointBodyLamp)
 			flags |= kPointFlagBodyLamp;
 		bodyMarkThisFrame = settings.PointBodyBeam || settings.PointBodyLamp;
+		bodyMarkTight = bodyMarkThisFrame && settings.PointBodyOnBody;  // (53v) item 6
 		if (bodyMarkThisFrame) {
-			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodyTerminator ? kPointBody2Terminator : 0u) |
+			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodySmooth ? kPointBody2Smooth : 0u) | (settings.PointBodyOnBody ? kPointBody2OnBody : 0u) |
 			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u);
 		}
 	}
@@ -7155,6 +7212,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
 	a_input.pointLights = &pointInput;
+	// (53v) Own Body: Smooth-Surface Ray Start reads the scene's character normals buffer (made this frame only when asked).
+	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && (bodyRules & kPointBody2Smooth) != 0u;
 	pointK = K;
 	return true;
 }
@@ -13447,13 +13506,20 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  A ray that is only leaving the body it started into (the shadow side) is ignored: the lighting shades that side.");
 			ImGui::Text("Off: 53s (the own body's shadow faded by how much the skin faces the light).");
 		}
-		ImGui::Checkbox("Own Body: No Facet Edges at the Terminator", &settings.PointBodyTerminator);
+		// (53v) Replaces 53t's "Own Body: No Facet Edges at the Terminator".
+		ImGui::Checkbox("Own Body: Smooth-Surface Ray Start", &settings.PointBodySmooth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The ray-traced body is made of flat triangles while the skin is shaded smooth: where the light grazes the skin, rays used");
-			ImGui::Text("  to hit the body's own neighbouring triangles and cut angular notches into the shadow edge. Hits that lie below the skin");
-			ImGui::Text("  where the ray starts no longer count; anything above it (an arm resting on the torso, the fold under the breasts) still");
-			ImGui::Text("  casts its shadow, right up to the contact.");
-			ImGui::Text("Off: 53s.");
+			ImGui::Text("The ray-traced body is made of flat triangles while the skin is shaded smooth. The body's own shadow rays now start on");
+			ImGui::Text("  the smooth skin (worked out from the mesh's own vertex normals), not on the flat triangle: no notches or ragged patches");
+			ImGui::Text("  along the shadow edge, no blocky patches on the backs of the thighs, and the chin, breast and arm shadows stay, right");
+			ImGui::Text("  up to the contact. Needs Characters on Ray traced in Objects in Ray Tracing.");
+			ImGui::Text("Off: 53u with the old 'No Facet Edges at the Terminator' off.");
+		}
+		ImGui::Checkbox("No Shadow Ghost Next to Bodies", &settings.PointBodyOnBody);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The body rules above only act on the body itself: a wall right behind a character no longer takes them, so the band");
+			ImGui::Text("  that followed her outline on the wall as she walked past (her shadow missing there) is gone.");
+			ImGui::Text("Off: 53u.");
 		}
 		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -13734,6 +13800,12 @@ void RayTracing::DrawPointLightPage()
 				if (settings.PointSteadyShadows && settings.PointMergeFar && settings.PointMergeFarVisible)  // (53s)
 					ImGui::Text("  Not Through Walls: %u far merges refused (a wall between), %u waiting for their wall test; %u test rays this frame, %u pairs known",
 						ps.farRefusedWall, ps.farRefusedUnknown, ps.pairRays, ps.pairCached);
+				if ((settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointBodySmooth) {  // (53v)
+					const auto& sk = backend.GetSkinStats();
+					ImGui::Text("  Smooth-Surface Ray Start: %u characters with vertex normals (%u without), %.2f M triangles; normals %.1f MB, triangle records %.1f MB",
+						sk.surfaceGroupsLastFrame, sk.surfaceGroupsMissingLastFrame, static_cast<double>(sk.surfaceTrianglesLastFrame) / 1e6,
+						static_cast<double>(sk.normalBytes) / (1024.0 * 1024.0), static_cast<double>(sk.surfaceBytes) / (1024.0 * 1024.0));
+				}
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
 					std::max(Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f), pointCpuMs);

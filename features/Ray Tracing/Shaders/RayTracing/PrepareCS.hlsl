@@ -19,11 +19,13 @@ RWTexture2D<float> Output : register(u0);
 #if defined(RT_BODY_MARK)
 Texture2D<float4> PrevMasks : register(t2);   // RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS (MASKS): last frame's
 Texture2D<float2> PrevMotion : register(t3);  // kMOTION_VECTOR: last frame's
+Texture2D<float> PrevDepth : register(t4);    // (53v) a copy of last frame's DepthMask (BodyParams.z)
 
 cbuffer BodyMarkCB : register(b1)
 {
 	row_major float4x4 BodyPrevViewProj;  // last frame's unjittered view-projection, taking positions relative to this frame's camera
-	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid, yzw unused
+	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid, (53v) y 1 = the tight mark (No Shadow Ghost Next to Bodies), z 1 = PrevDepth
+	                                      // holds last frame's DepthMask, w unused
 };
 
 static const float kSkinThreshold = 0.004;  // about 1 / 255: any skin output
@@ -34,6 +36,23 @@ bool SkinAt(float2 uv)
 		return false;
 	const float2 m = PrevMasks[int2(uv * float2(Size.xy))].xy;
 	return m.x > kSkinThreshold || m.y > kSkinThreshold;
+}
+
+// (53v) The tight mark: a static surface's skin sample counts only where last frame showed this surface there, not a nearer one (the body that
+// stood in front of the wall last frame: its skin reprojected onto the wall it uncovered). a_w: the view depth the sample's surface had last
+// frame (its camera reprojection); last frame's view depth at uv from PrevDepth through rows 2 / 3 of BodyPrevViewProj (z = A + B / w).
+bool SameSurfaceLastFrame(float2 uv, float a_w)
+{
+	if (any(uv < 0.0) || any(uv >= 1.0))
+		return false;
+	const float z = abs(PrevDepth[int2(uv * float2(Size.xy))]);
+	if (RTIsSky(z))
+		return true;  // nothing nearer stood there
+	const float4 r2 = BodyPrevViewProj[2], r3 = BodyPrevViewProj[3];
+	const float a = dot(r2.xyz, r3.xyz) / max(dot(r3.xyz, r3.xyz), 1e-20);
+	const float b = r2.w - a * r3.w;
+	const float wPrev = abs(z - a) > 1e-12 ? b / (z - a) : -1.0;
+	return !(wPrev > 0.0) || wPrev >= a_w - (a_w * 0.005 + 1.0);
 }
 
 bool BodyAt(int2 p, float depth)
@@ -53,6 +72,29 @@ bool BodyAt(int2 p, float depth)
 	}
 	const float2 motionOffset = m - uv;
 	const bool camera = BodyParams.x > 0.0;
+	// (53v) The tight mark: taps on the pixel's own tangent plane only (its 1-pixel depth normal; a body 2 units in front of a wall is not the
+	// wall), and on a static pixel (its motion = the camera's) every skin sample checked against last frame's depth.
+	const bool tight = BodyParams.y > 0.0;
+	float3 n = 0.0;
+	bool still = false;
+	[branch] if (tight)
+	{
+		const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
+		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
+		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
+		const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
+		const float3 dy = abs(du - depth) < abs(dd - depth) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
+		const float3 c = cross(dy, dx);
+		n = dot(c, c) > 1e-24 ? normalize(c) : 0.0;
+		[branch] if (camera && BodyParams.z > 0.0)
+		{
+			const float4 clip = mul(BodyPrevViewProj, float4(P, 1.0));
+			if (clip.w > 1e-4) {
+				const float2 uvCam = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+				still = all(abs((uvCam - (uv + motionOffset)) * size) < 0.5);
+			}
+		}
+	}
 	[loop] for (uint k = 0u; k < 9u; ++k)
 	{
 		const int2 q = clamp(p + int2(int(k % 3u) * 2 - 2, int(k / 3u) * 2 - 2), int2(0, 0), maxP);
@@ -62,18 +104,24 @@ bool BodyAt(int2 p, float depth)
 		const float3 Pq = RTPosition(q, dq);
 		if (abs(length(Pq) - dist) > tolerance)
 			continue;
-		const float2 uvq = (float2(q) + 0.5) / size;
-		if (SkinAt(uvq + motionOffset))
-			return true;
+		if (tight && abs(dot(Pq - P, n)) > dist * 0.003 + 0.5)
+			continue;
+		float wq = 0.0;  // (53v) the tap's view depth last frame (camera reprojection)
+		float2 uvCamQ = -1.0;
 		[branch] if (camera)
 		{
 			const float4 clip = mul(BodyPrevViewProj, float4(Pq, 1.0));
 			[branch] if (clip.w > 1e-4)
 			{
-				if (SkinAt(float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5)))
-					return true;
+				uvCamQ = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+				wq = clip.w;
 			}
 		}
+		const float2 uvq = (float2(q) + 0.5) / size;
+		if (SkinAt(uvq + motionOffset) && (!still || SameSurfaceLastFrame(uvq + motionOffset, wq)))
+			return true;
+		if (wq > 0.0 && SkinAt(uvCamQ) && (!still || SameSurfaceLastFrame(uvCamQ, wq)))
+			return true;
 	}
 	return false;
 }
