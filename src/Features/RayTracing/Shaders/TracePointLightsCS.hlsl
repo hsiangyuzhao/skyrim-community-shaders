@@ -1037,15 +1037,11 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool intoSurface = beamSmooth && g.beamLike && dot(N, dir) <= 0.0;
 	// (53r) No Patches on Bodies: the body rules for this sample (beam-like: Window Light, with Smooth Edges; else Lamp Light).
 	const bool bodyRule = g.beamLike ? (bodyBeam && beamSmooth) : bodyLamp;
-	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the skin mark misses takes the body rules where the receiver probe finds a character
-	// (once per pixel), under the same 53r switch as skin for this kind of sample.
+	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the skin mark misses takes the body rules where the receiver probe finds a character,
+	// under the same 53r switch as skin for this kind of sample. (53v) recv is probed once per pixel before the slots (main).
 	bool clothRule = false;
 	[branch] if (!bodyRule && clothCand && (g.beamLike ? ((flags & kFlagBodyBeam) != 0u && beamSmooth) : (flags & kFlagBodyLamp) != 0u))
 	{
-		[branch] if (recv.code == kBodyKeyUnknown)
-		{
-			recv = BodyKeyAt(P, V, N, dist, true, (bodyRules & kBody2OnBody) != 0u, (bodyRules & kBody2Smooth) != 0u, rays);
-		}
 		clothRule = recv.code != 0u;
 	}
 	const bool ownRule = bodyRule || clothRule;
@@ -1110,11 +1106,6 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			const uint owner = src.Info.w & 0xFFFFFFu;
 			// (46q) Carrier Casts Shadows (Extra.w >= 0): its body blocks except within the carrier clearance of the light.
 			const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
-			// (53r) A body pixel under its rule: the receiver's own instances weighed by the facing (BlockedBody), once its key is known.
-			[branch] if (bodyRule && recv.code == kBodyKeyUnknown)
-			{
-				recv = BodyKeyAt(P, V, N, dist, false, false, (bodyRules & kBody2Smooth) != 0u, rays);
-			}
 			// (53t) Item 1 inside (bodyRules). (53v) Smooth-Surface Ray Start: the receiver's opaque triangles from the smooth start instead.
 			[branch] if (ownRule && recv.code != 0u)
 			{
@@ -1466,7 +1457,7 @@ groupshared uint gsMask[2];
 	uint bodyProbeRays = 0u;
 	[branch] if (bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
 	{
-		recv = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & kBody2Smooth) != 0u, bodyProbeRays);
+		recv = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
 		bodyPixel = recv.code != 0u;
 	}
 	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
@@ -1581,6 +1572,12 @@ groupshared uint gsMask[2];
 	// SlotRay, on first need).
 	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel && characters &&
 	                       (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin));
+	// (53r) The receiving character for the body rules' rays (53v: once per pixel, at this one probe site; with item 6 the skin pixels already
+	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
+	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))
+	{
+		recv = BodyKeyAt(P, V, N, dist, !bodyPixel, !bodyPixel && (bodyRules & kBody2OnBody) != 0u, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
+	}
 	float threshold = max(total * C.Extra.x, C.Extra.y);
 	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut ((50n) the floors as new ones)
 	// The sun gate (outside the traced area the sun trace wrote 1: lit). (50n) Memoryless Per-Pixel Choice: the filtered sun visibility.
@@ -1933,7 +1930,7 @@ groupshared uint gsMask[2];
 	// (53v) Debug view "Point Lights: Character Smooth Normal" (kBody2DebugNormal): this frame's shadows are not shown there.
 	[branch] if ((bodyRules & kBody2DebugNormal) != 0u && characters && (bodyPixel || clothCand))
 	{
-		const BodyRecv dr = BodyKeyAt(P, V, N, dist, true, (bodyRules & kBody2OnBody) != 0u, true, rays);
+		const BodyRecv dr = recv;  // probed above with its smooth start (kBody2DebugNormal)
 		[branch] if (dr.code != 0u)
 		{
 			float3 colour;
