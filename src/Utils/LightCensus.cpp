@@ -1527,6 +1527,24 @@ namespace Util::LightCensus
 		return g_status;
 	}
 
+	std::uint64_t StableIdOf(RE::BSLight* a_light)
+	{
+		if (!a_light)
+			return 0;
+		LightRecord r;
+		FillContext ctx;
+		ctx.player = RE::PlayerCharacter::GetSingleton();
+		if (ctx.player) {
+			ctx.player3D[0] = ctx.player->Get3D(false);
+			ctx.player3D[1] = ctx.player->Get3D(true);
+		}
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		ctx.camera = { eye.x, eye.y, eye.z };
+		if (!FillRecordSafe(a_light, &r, &ctx))
+			return 0;
+		return StableId(r);
+	}
+
 	const char* CategoryName(Category a_category)
 	{
 		static constexpr const char* kNames[] = { "unknown", "player", "actor", "effect", "window-beam", "window-glow", "window-fill", "fixture-shadow",

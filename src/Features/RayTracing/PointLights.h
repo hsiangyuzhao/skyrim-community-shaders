@@ -227,6 +227,8 @@ namespace RayTracingPointLights
 		bool windowFillStrong = false;
 		// (46s) Diagnostics: the sources whose range covers this point (world; the player's chest). Not used when null.
 		const double* reachPoint = nullptr;
+		// (53z) The Ray Probe: every source slot's strongest light this frame (SlotLabels). Only on a probe frame.
+		bool labelSlots = false;
 		// (46x, always since 47m) Fill lights (placed, no mesh, named / from a plugin like fill lights; 46w: never traced). Trace Direct Fill Lights: a fill
 		// named like direct light (sun / shaft / beam / ray) or lying on the axis of a window spot shadow light (within 128 units
 		// horizontally, the spot above it), at least 1.0 before the fade and near-neutral (max / min channel <= 1.3), is traced: aimed
@@ -387,6 +389,20 @@ namespace RayTracingPointLights
 		char label[40]{};           // strongest light's LIGH / base editor ID
 	};
 
+	/// (53z) A source slot's strongest light, for the Ray Probe's light list.
+	struct SlotLabel
+	{
+		std::uint32_t slot = 0;
+		std::uint8_t kind = 0;      // 0 world light, 1 the player's, 2 spell / effect
+		std::uint8_t category = 0;  // Util::LightCensus::Category
+		bool native = false, spot = false;
+		std::uint16_t members = 0;
+		float radius = 0.0f, intensity = 0.0f;
+		double pos[3]{};
+		std::uint64_t censusId = 0;  // Util::LightCensus::StableIdOf the strongest light (no duplicate numbering)
+		char label[40]{};
+	};
+
 	struct Stats
 	{
 		std::uint32_t lights = 0;        // in the engine's lists this frame
@@ -516,6 +532,8 @@ namespace RayTracingPointLights
 		[[nodiscard]] const std::array<const RE::BSLight*, kMaxSources>& SlotBeams() const { return slotBeams_; }
 		/// (46s) This frame's sources whose range covers Config::reachPoint (nearest first, at most 8).
 		[[nodiscard]] const std::vector<Reach>& Reaching() const { return reach_; }
+		/// (53z) The probe frame's source slots (Config::labelSlots; empty otherwise).
+		[[nodiscard]] const std::vector<SlotLabel>& SlotLabels() const { return slotLabels_; }
 		/// (46s) A transition (loading screen): the per-light history belongs to the place left behind.
 		void ForgetHistory()
 		{
@@ -722,6 +740,7 @@ namespace RayTracingPointLights
 		/// The wall-test state of two candidates (1 open, 2 blocked, 0 unknown: then requested, if this frame has room).
 		std::uint8_t PairState(const RE::BSLight* a_light0, const double a_pos0[3], float a_clear0, const RE::BSLight* a_light1, const double a_pos1[3], float a_clear1);
 		std::vector<Reach> reach_;  // (46s)
+		std::vector<SlotLabel> slotLabels_;  // (53z)
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer
 		std::uint64_t emitterSlots_ = 0;                                        // (46x)
 		bool published_ = false;

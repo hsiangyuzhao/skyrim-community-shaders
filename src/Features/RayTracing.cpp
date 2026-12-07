@@ -23,6 +23,7 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
+#include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/PerfOptions.h"
@@ -2955,7 +2956,8 @@ void RayTracing::SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_cha
 {
 	// (53p) Only for the view and only with characters in the scene (the probe needs the character pipeline). The constants: the
 	// sun shader's view-ray probe (kFlagCoverage) with the character classes (kFlagCharDebug), no sun rays (kFlagSunOff); bias as outdoors.
-	if (debugView != DebugView::CharVsScreen || !a_characters)
+	// (53z) "Characters: RT Geometry" too: its primary rays run in the sun shader's debug variant (the probe frame then carries them).
+	if ((debugView != DebugView::CharVsScreen && debugView != DebugView::CharRtGeometry) || !a_characters)
 		return;
 	a_input.charProbe = true;
 	a_input.constants.toSun[0] = 0.0f;
@@ -4967,7 +4969,9 @@ void RayTracing::RunFrame()
 	cpuLast.d3d11 = static_cast<float>(static_cast<double>(executeStart - d3d11Start) * QpcMs());
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
+	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	const bool traced = backend.ExecuteFrame(input);
+	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
 	FlushDeferredAONormal();  // (47u) the frame never reached its ready signal: the deferred normal prep now (nothing else reads it)
@@ -5230,7 +5234,9 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	cpuLast.d3d11 = static_cast<float>(static_cast<double>(executeStart - d3d11Start) * QpcMs());
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
+	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	const bool traced = backend.ExecuteFrame(input);
+	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
 	FlushDeferredAONormal();  // (47u)
@@ -5585,7 +5591,9 @@ void RayTracing::DrawDebugOverlay()
 	}
 	// (46f) RTAO's views (Raw / Filtered / the split line) wrote debugColor this frame, whatever the shadow view.
 	if (!(RtWanted() && (aoDebugDrawn || reflectDebugDrawn))) {  // (48a) or the reflection rays' view
-		if (!RtWanted() || debugView == DebugView::Off || !combinedThisFrame || lastOverlayFrame + 1 != frameIndex)
+		// (53z) The two character diagnostics draw late (DrawLateCharacterOverlay): nothing of theirs here.
+		if (!RtWanted() || debugView == DebugView::Off || debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry || !combinedThisFrame ||
+			lastOverlayFrame + 1 != frameIndex)
 			return;
 		// (46c) Indoors only the point-light views have content (nothing of the sun was traced or combined).
 		if (interiorThisFrame && (debugView < DebugView::PLCandidates || !pointDenoised))
@@ -5641,6 +5649,232 @@ void RayTracing::DrawLateReflectionOverlay()
 	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 	context->CSSetConstantBuffers(0, 1, nullCb);
 	context->CSSetShader(nullptr, nullptr, 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// (53z) Ray-tracing occluder diagnostics: Debug Views "Characters: Shadow Blockers" / "Characters: RT Geometry" and the Ray Probe.
+// The production traces' debug variants (Shaders/DebugTools.hlsli) record what they decided; this draws the per-pixel record over the
+// finished scene and writes the probe record. Precedent: UE5 ray-tracing debug view modes, Nsight AS viewer, PIX pixel history.
+// ---------------------------------------------------------------------------------------------
+
+namespace
+{
+	struct CharDebugConstants
+	{
+		float InvViewProj[16];     // the trace's (camera-relative)
+		float Spheres[8];          // the characters' bounds (camera-relative xyz, radius; 0 = none)
+		std::uint32_t Size[4];     // render width, height, view (RayProbe::kView*; 0 = crosshair only), flags (1 crosshair)
+		std::uint32_t Params[4];   // class filter (RT Geometry), unused
+	};
+	static_assert(sizeof(CharDebugConstants) % 16 == 0);
+}
+
+bool RayTracing::DebugToolsWanted() const
+{
+	return debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry || rayProbeEnabled;
+}
+
+void RayTracing::RequestRayProbe()
+{
+	rayProbeRequested.store(true);
+}
+
+void RayTracing::FillDebugTools(RayTracingRT::FrameInput& a_input)
+{
+	// Off: nothing (the normal variants run; the backend's debug resources are released once).
+	if (!DebugToolsWanted()) {
+		if (dbgToolsActive) {
+			backend.ReleaseDebugTools();
+			dbgToolsActive = false;
+		}
+		rayProbeRequested.store(false);
+		rayProbeWaiting = false;
+		return;
+	}
+	dbgToolsActive = true;
+	auto& d = a_input.debugTools;
+	d.on = true;
+	std::uint32_t view = RayProbe::kViewNone, light = 0, filter = 0;
+	if (debugView == DebugView::CharBlockers) {
+		view = RayProbe::kViewBlockers;
+		light = static_cast<std::uint32_t>(std::clamp(dbgBlockerLight, 0, 7));
+	} else if (debugView == DebugView::CharRtGeometry) {
+		view = RayProbe::kViewGeometry;
+		filter = static_cast<std::uint32_t>(std::clamp(dbgGeometryClass, 0, static_cast<int>(RayProbe::kPartPhysics)));
+	}
+	const bool probe = rayProbeEnabled && rayProbeRequested.load() && !rayProbeWaiting && !backend.ProbeInFlight() && a_input.renderWidth > 0 &&
+	                   a_input.renderHeight > 0;
+	if (probe) {
+		rayProbeRequested.store(false);
+		d.probe = true;
+		d.serial = ++rayProbeSerial;
+		d.probeX = a_input.renderWidth / 2;
+		d.probeY = a_input.renderHeight / 2;
+		rayProbeMeta.camera[0] = a_input.cameraX;
+		rayProbeMeta.camera[1] = a_input.cameraY;
+		rayProbeMeta.camera[2] = a_input.cameraZ;
+		if (rayProbeLabelFrame != globals::state->frameCount)
+			rayProbeMeta.lights.clear();  // no point selection this frame: no traced slot to name
+		rayProbeWaiting = true;
+		rayProbeWaitFrames = 0;
+		rayProbeStatus = std::format("Ray Probe #{}: traced, waiting for the read-back...", d.serial);
+	}
+	d.mode = RayProbe::MakeMode(view, light, probe, filter);
+	std::memcpy(dbgInvViewProj, a_input.constants.invViewProj, sizeof(dbgInvViewProj));
+	std::copy_n(a_input.constants.spheres, 8, dbgSpheres);
+	dbgRenderWidth = a_input.renderWidth;
+	dbgRenderHeight = a_input.renderHeight;
+}
+
+void RayTracing::NoteDebugTools(const RayTracingRT::FrameInput& a_input, bool a_traced)
+{
+	if (!a_input.debugTools.on)
+		return;
+	const std::uint32_t written = a_traced ? backend.DebugPixelWritten() : 0u;
+	if (written != 0u) {
+		dbgPixelFrame = globals::state->frameCount;
+		dbgPixelView = written;
+	}
+	// A probe frame that traced nothing (Ray Tracing not running at that pixel) comes back at once.
+	if (a_input.debugTools.probe && !backend.ProbeInFlight()) {
+		RayProbe::Capture none;
+		if (!backend.TakeProbeResult(none)) {
+			rayProbeWaiting = false;
+			rayProbeStatus = std::format("Ray Probe #{}: nothing was traced on that frame (no sun or point-light trace ran here); no file written",
+				a_input.debugTools.serial);
+		}
+	}
+}
+
+void RayTracing::PollRayProbe()
+{
+	if (!rayProbeWaiting)
+		return;
+	RayProbe::Capture capture;
+	if (!backend.TakeProbeResult(capture)) {
+		if (++rayProbeWaitFrames > 600) {
+			rayProbeWaiting = false;
+			rayProbeStatus = "Ray Probe: the read-back did not arrive (the trace was dropped); press the key again";
+		}
+		return;
+	}
+	rayProbeWaiting = false;
+	capture.lights = std::move(rayProbeMeta.lights);
+	std::copy_n(rayProbeMeta.camera, 3, capture.camera);
+	rayProbeMeta = {};
+	RayProbe::Header header;
+	header.build = BuildLabel::kBuild;
+	{
+		const auto now = std::chrono::system_clock::now();
+		const std::time_t t = std::chrono::system_clock::to_time_t(now);
+		std::tm local{};
+		localtime_s(&local, &t);
+		char text[32];
+		std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &local);
+		header.time = text;
+	}
+	const auto location = Util::FrameTrace::CurrentLocation();
+	header.location = std::format("{} {} ({}, {}, {}), weather {}, hour {:.2f}{}", location.interior ? "interior" : location.world, location.cell, location.x,
+		location.y, location.z, location.weather, location.hour, location.interior ? "" : " (exterior)");
+	header.rayTracing = DescribeForProfile();
+	try {
+		json settingsJson;
+		SaveSettings(settingsJson);
+		header.settings = settingsJson;
+	} catch (...) {
+	}
+	auto result = std::make_shared<RayProbe::Result>(RayProbe::Decode(capture, header));
+	rayProbeStatus = result->mismatches.empty() ? std::format("Ray Probe #{}: written (self-check OK)", capture.serial) :
+	                                              std::format("Ray Probe #{}: written -- SELF-CHECK MISMATCH: {}", capture.serial, result->mismatches.front());
+	if (!result->mismatches.empty())
+		logger::warn("[RayTracing] Ray Probe #{}: {} self-check mismatch(es): {}", capture.serial, result->mismatches.size(), result->mismatches.front());
+	const auto dir = logger::log_directory();
+	if (!dir) {
+		rayProbeStatus = "Ray Probe: no log directory; nothing written";
+		return;
+	}
+	std::filesystem::path path = *dir / "CommunityShaders" / "Perf";
+	char stamp[32];
+	{
+		const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+		std::tm local{};
+		localtime_s(&local, &t);
+		std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
+	}
+	// The files on a worker thread (the record can hold a few hundred candidates).
+	std::thread([result, path, name = std::string(stamp)]() {
+		std::string error;
+		if (!RayProbe::WriteFiles(*result, path, name, error))
+			logger::warn("[RayTracing] Ray Probe: {}", error);
+		else
+			logger::info("[RayTracing] Ray Probe written: ray-probe-{}.json / .txt ({})", name, result->summary);
+	}).detach();
+	rayProbeStatus += std::format(" -- ray-probe-{}.json / .txt in SKSE\\CommunityShaders\\Perf", stamp);
+}
+
+void RayTracing::DrawLateCharacterOverlay()
+{
+	// After the forward pass (hair, see-through surfaces) and before upscaling: the per-pixel record of this frame's trace (Shadow Blockers / RT
+	// Geometry) and the Ray Probe's crosshair. Afterwards the record is cleared, so pixels the next trace does not reach read "not written".
+	PollRayProbe();
+	if (!loaded || !globals::state)
+		return;
+	const bool view = (debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry) && dbgPixelFrame == globals::state->frameCount &&
+	                  backend.DebugPixelSRV() != nullptr;
+	const bool crosshair = rayProbeEnabled;
+	if (!view && !crosshair)
+		return;
+	auto* overlay = GetShaderDefined(overlayDbgCS, L"Data\\Shaders\\RayTracing\\OverlayCS.hlsl", "OverlayCS CHAR_DEBUG", "CHAR_DEBUG");
+	auto* renderer = globals::game::renderer;
+	const auto& main = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMAIN];
+	const auto& depth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+	if (!overlay || !main.UAV || !depth.depthSRV)
+		return;
+	if (!dbgOverlayCB)
+		dbgOverlayCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<CharDebugConstants>());
+	if (view)
+		backend.WaitForTrace();  // the record is this frame's trace output (normally waited for long before)
+	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
+	CharDebugConstants cb{};
+	std::memcpy(cb.InvViewProj, dbgInvViewProj, sizeof(cb.InvViewProj));
+	std::copy_n(dbgSpheres, 8, cb.Spheres);
+	cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
+	cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+	cb.Size[2] = view ? dbgPixelView : 0u;
+	cb.Size[3] = crosshair ? 1u : 0u;
+	cb.Params[0] = debugView == DebugView::CharRtGeometry ? static_cast<std::uint32_t>(std::clamp(dbgGeometryClass, 0, 15)) : 0u;
+	dbgOverlayCB->Update(cb);
+	auto* context = globals::d3d::context;
+	// The depth is read as an SRV: nothing of the output merger may hold it (or the scene) meanwhile.
+	ID3D11RenderTargetView* rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT]{};
+	ID3D11DepthStencilView* dsv = nullptr;
+	context->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
+	context->OMSetRenderTargets(0, nullptr, nullptr);
+	ID3D11Buffer* cbs[1] = { dbgOverlayCB->CB() };
+	ID3D11ShaderResourceView* srvs[2] = { view ? backend.DebugPixelSRV() : nullptr, depth.depthSRV };
+	ID3D11UnorderedAccessView* uavs[1] = { main.UAV };
+	context->CSSetConstantBuffers(1, 1, cbs);
+	context->CSSetShaderResources(1, 2, srvs);
+	context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+	context->CSSetShader(overlay, nullptr, 0);
+	context->Dispatch((cb.Size[0] + 7) / 8, (cb.Size[1] + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[2]{};
+	ID3D11UnorderedAccessView* nullUavs[1]{};
+	ID3D11Buffer* nullCb[1]{};
+	context->CSSetShaderResources(1, 2, nullSrvs);
+	context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+	context->CSSetConstantBuffers(1, 1, nullCb);
+	context->CSSetShader(nullptr, nullptr, 0);
+	context->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
+	for (auto* rtv : rtvs)
+		if (rtv)
+			rtv->Release();
+	if (dsv)
+		dsv->Release();
+	if (view && backend.DebugPixelUAV()) {
+		const UINT zero[4] = { 0, 0, 0, 0 };
+		context->ClearUnorderedAccessViewUint(backend.DebugPixelUAV(), zero);
+	}
 }
 
 // (53p) "Reflection Owner" (Reflections > Diagnostics > Reflection Debug View): the land part. The SSRT specular march wrote its owner mix
@@ -6963,6 +7197,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		auto* playerCamera = RE::PlayerCamera::GetSingleton();
 		config.playerCarrier = playerCamera && !playerCamera->IsInFirstPerson();
 	}
+	// (53z) The Ray Probe: a probe frame labels every source slot (its light list).
+	const bool labelSlots = rayProbeEnabled && rayProbeRequested.load();
+	config.labelSlots = labelSlots;
 	const double camera[3] = { a_camX, a_camY, a_camZ };
 	const float worldRect[4] = { static_cast<float>(a_traceRect[0] + a_camX), static_cast<float>(a_traceRect[1] + a_camY),
 		static_cast<float>(a_traceRect[2] + a_camX), static_cast<float>(a_traceRect[3] + a_camY) };
@@ -6971,6 +7208,25 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	const std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
+	if (labelSlots) {
+		rayProbeMeta.lights.clear();
+		rayProbeLabelFrame = globals::state->frameCount;
+		for (const auto& l : pointSelector.SlotLabels()) {
+			RayProbe::LightLabel label;
+			label.slot = l.slot;
+			label.label = l.label;
+			label.censusId = l.censusId;
+			label.kind = l.kind == 1 ? "the player's" : (l.kind == 2 ? "spell / effect" : "world light");
+			label.category = Util::LightCensus::CategoryName(static_cast<Util::LightCensus::Category>(l.category));
+			label.native = l.native;
+			label.spot = l.spot;
+			label.members = l.members;
+			label.radius = l.radius;
+			label.intensity = l.intensity;
+			std::copy_n(l.pos, 3, label.pos);
+			rayProbeMeta.lights.push_back(std::move(label));
+		}
+	}
 	lastSlotBeams = pointSelector.SlotBeams();  // (46g) the warm-up report reads the counters of these slots a few frames later
 	// (47p) The water prep gate's sources (world position, reach).
 	waterGateLights.clear();
@@ -11833,7 +12089,9 @@ void RayTracing::RunInteriorFrame()
 	cpuLast.d3d11 = static_cast<float>(static_cast<double>(executeStart - d3d11Start) * QpcMs());
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
+	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	const bool traced = backend.ExecuteFrame(input);
+	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
 	FlushDeferredAONormal();  // (47u)
@@ -14298,7 +14556,7 @@ void RayTracing::DrawDiagnostics()
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
 			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen",
-			"Point Lights: Character Smooth Normal" };  // (48m) + 2, (53p) + 1, (53v) + 1
+			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2
 		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
 		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
 		if (debugView == DebugView::PLSsplsCoverage)
@@ -14364,10 +14622,70 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  vertex normals (what Smooth-Surface Ray Start uses) and the normal guessed from the screen's depth. Colour = direction");
 			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
 			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character with no vertex normals there. Shadows are not shown.");
+			// (53z)
+			ImGui::Text("Characters: Shadow Blockers: what blocked each pixel's shadow ray, as the real trace decided it (the same shader with a");
+			ImGui::Text("  recorder). Light: the strongest traced lamp at the pixel (default), a traced slot 1-6, or the sun (outdoors, sun shadows on).");
+			ImGui::Text("  Solid colour = the part that blocked the ray: pink = body skin, orange = head / face, yellow = hair, white = eyes,");
+			ImGui::Text("  brown = brows / lashes / beard, peach = hands, blue = clothing / armour, purple = physics part, red = another actor,");
+			ImGui::Text("  grey = static world, green = tree / foliage, black = blocked by a rule without a ray (into the surface / dark side).");
+			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (facing rule).");
+			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: cyan = inside hit,");
+			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
+			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, red = other.");
+			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
+			ImGui::Text("  hair and other see-through surfaces (after them).");
+			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");
+			ImGui::Text("  seen straight from the camera. Fill colour = part class (as above), thin dark lines = triangle edges. Compared with the");
+			ImGui::Text("  picture (hair included): green edge = matches what you see, orange = the ray-traced surface is IN FRONT of what you see");
+			ImGui::Text("  (the occluder is fatter than the model), magenta = a character pixel on screen with no ray-traced surface (missing).");
+			ImGui::Text("  Only Part Class shows one class alone (e.g. Hair).");
 			// (47h)
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
 			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
 		}
+		// (53z) The two character views' own choices, and the Ray Probe (all not saved).
+		if (debugView == DebugView::CharBlockers) {
+			const char* lights[] = { "Strongest Traced Light", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Sun" };
+			ImGui::Combo("Blocker Light", &dbgBlockerLight, lights, IM_ARRAYSIZE(lights));
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Not saved. Which light's shadow ray the view shows: the strongest point light traced at each pixel, one traced slot");
+				ImGui::Text("  (slot order = the pixel's light ranking), or the sun (outdoors with Sun Shadows on; nothing is shown indoors).");
+			}
+		}
+		if (debugView == DebugView::CharRtGeometry) {
+			const char* classes[] = { "All", "Body Skin", "Head / Face", "Hair", "Eyes", "Brows / Lashes / Facial Hair", "Hands", "Clothing / Armour", "Physics Part" };
+			ImGui::Combo("Only Part Class", &dbgGeometryClass, classes, IM_ARRAYSIZE(classes));
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Not saved. Shows one part class of the ray-traced characters alone (the others are see-through), e.g. Hair.");
+		}
+		if (debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry) {
+			if (backend.DebugToolsFailed())
+				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "The debug variants could not be set up (see the log): this view stays empty.");
+			else if (dbgPixelFrame != UINT32_MAX && globals::state && globals::state->frameCount - dbgPixelFrame <= 2u)
+				ImGui::TextDisabled("Drawn this frame.");
+			else
+				ImGui::TextDisabled(debugView == DebugView::CharRtGeometry ? "Nothing drawn: no ray-traced character in the scene (or Ray Tracing not running here)." :
+				                    dbgBlockerLight == 7 ? "Nothing drawn: no sun trace here (indoors, or Sun Shadows Off)." :
+				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
+		}
+		ImGui::SeparatorText("Ray Probe");
+		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved. While on, a small crosshair marks the screen centre. Close the menu, aim at a spot, press the key: that pixel's");
+			ImGui::Text("  shadow rays (every traced point light and the sun) are traced once more by the real shaders with a recorder, and");
+			ImGui::Text("  every surface each ray met is written down with the rule that decided it. Files: Documents\My Games\Skyrim Special");
+			ImGui::Text("  Edition\SKSE\CommunityShaders\Perf\ray-probe-<time>.json and .txt. The probe checks itself against the real result at");
+			ImGui::Text("  that pixel: a mismatch is written at the top of the file and on the line below.");
+		}
+		ImGui::SameLine();
+		if (capturingRayProbeKey) {
+			ImGui::TextUnformatted("press a key (Esc cancels)");
+		} else {
+			if (ImGui::SmallButton(std::format("Key: {}##rayprobekey", Util::Input::KeyIdToString(rayProbeKey)).c_str()))
+				capturingRayProbeKey = true;
+		}
+		if (!rayProbeStatus.empty())
+			ImGui::TextWrapped("%s", rayProbeStatus.c_str());
 		if (!lastEventsSummary.empty())
 			ImGui::TextWrapped("Last transition: %s", lastEventsSummary.c_str());
 		{

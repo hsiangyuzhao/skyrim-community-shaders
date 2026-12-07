@@ -42,6 +42,7 @@
 #include "Utils/UI.h"
 
 #include "Features/LightLimitFix.h"
+#include "Features/RayTracing.h"  // (53z) the Ray Probe key
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTestAggregator.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
@@ -717,6 +718,8 @@ void Menu::ProcessInputEventQueue()
 					{ &globals::features::lightLimitFix.settings.LightCensusKey, &globals::features::lightLimitFix.capturingLightCensusKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::lightLimitFix.settings.LightCensusKey = key; globals::features::lightLimitFix.capturingLightCensusKey = false; } },
 					// (53l) RenderDoc capture key (default Num 1), set from Debug > RenderDoc. Esc cancels.
 					{ &globals::features::renderDoc.captureKey, &globals::features::renderDoc.capturingCaptureKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::renderDoc.captureKey = key; globals::features::renderDoc.capturingCaptureKey = false; } },
+					// (53z) Ray Probe key (default Home), set from Ray Tracing > Diagnostics > Ray Probe. Esc cancels. Not saved.
+					{ &globals::features::rayTracing.rayProbeKey, &globals::features::rayTracing.capturingRayProbeKey, [](uint32_t key) { if (key != VK_ESCAPE) globals::features::rayTracing.rayProbeKey = key; globals::features::rayTracing.capturingRayProbeKey = false; } },
 				};
 				bool handled = false;
 				for (auto& h : hotkeyActions) {
@@ -780,6 +783,12 @@ void Menu::ProcessInputEventQueue()
 						 } },
 						// (53l) RenderDoc: capture the next frame (RenderDoc's own capture keys are off; its key enum has no numpad keys).
 						{ globals::features::renderDoc.captureKey, []() { globals::features::renderDoc.OnCaptureKey(); } },
+						// (53z) Ray Probe: the next trace probes the screen centre (only while its option is on; the menu closed).
+						{ globals::features::rayTracing.rayProbeKey, [this]() {
+							 auto& rt = globals::features::rayTracing;
+							 if (rt.loaded && rt.rayProbeEnabled && rt.rayProbeKey != 0 && !IsEnabled)
+								 rt.RequestRayProbe();
+						 } },
 					};
 					for (const auto& ka : keyActions) {
 						if (key == ka.settingKey) {

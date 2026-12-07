@@ -13,7 +13,164 @@ Texture2D<float4> OwnerReflectance : register(t1);
 Texture2D<float> OwnerDepth : register(t2);
 #endif
 
+#if defined(CHAR_DEBUG)
+// (53z) Ray-tracing occluder diagnostics, drawn after the forward pass (RayTracing::DrawLateCharacterOverlay): t1 = the debug variants'
+// per-pixel record (Shaders/DebugTools.hlsli DbgPixel), t2 = the final depth (hair included). b1 = its own constants (b0 is not bound).
+Texture2D<uint2> DbgPixel : register(t1);
+Texture2D<float> DbgDepth : register(t2);
+cbuffer CharDebugCB : register(b1)
+{
+	row_major float4x4 DbgInvViewProj;  // the trace's (camera-relative)
+	float4 DbgSpheres[2];               // the characters' bounds (camera-relative xyz, radius; 0 = none)
+	uint4 DbgSize;                      // render width, height, view (1 Shadow Blockers, 2 RT Geometry, 0 crosshair only), flags (1 crosshair)
+	uint4 DbgParams;                    // class filter (RT Geometry), unused
+};
+
+// One colour per part class (RayProbe.h PartClass; the menu tooltip's legend).
+float3 DbgClassColour(uint c)
+{
+	switch (c) {
+	case 1u: return float3(1.0, 0.45, 0.7);   // body skin: pink
+	case 2u: return float3(1.0, 0.55, 0.1);   // head / face: orange
+	case 3u: return float3(1.0, 0.95, 0.15);  // hair: yellow
+	case 4u: return float3(1.0, 1.0, 1.0);    // eyes: white
+	case 5u: return float3(0.55, 0.3, 0.1);   // brows / lashes / facial hair: brown
+	case 6u: return float3(1.0, 0.8, 0.6);    // hands: peach
+	case 7u: return float3(0.2, 0.45, 1.0);   // clothing / armour: blue
+	case 8u: return float3(0.7, 0.3, 1.0);    // physics part: purple
+	case 9u: return float3(1.0, 0.1, 0.1);    // another actor: red
+	case 10u: return float3(0.6, 0.6, 0.6);   // static world: grey
+	case 11u: return float3(0.2, 0.85, 0.25); // tree / foliage: green
+	case 12u: return float3(0.0, 0.0, 0.0);   // blocked by a rule without a ray: black
+	default: return float3(0.4, 0.9, 0.9);    // unknown: pale cyan
+	}
+}
+
+// One colour per release rule (RayProbe.h ReleaseRule).
+float3 DbgRuleColour(uint r)
+{
+	switch (r) {
+	case 1u: return float3(0.0, 1.0, 1.0);   // inside hit: cyan
+	case 2u: return float3(1.0, 0.0, 1.0);   // primitive exclusion: magenta
+	case 3u: return float3(1.0, 1.0, 0.0);   // alpha / faint strand: yellow
+	case 4u: return float3(0.0, 1.0, 0.0);   // left to the smooth start: green
+	case 5u: return float3(1.0, 1.0, 1.0);   // nearer than the ray start: white
+	case 6u: return float3(1.0, 0.5, 0.0);   // the light's carrier: orange
+	case 7u: return float3(0.2, 0.4, 1.0);   // own-body facing rule: blue
+	default: return float3(1.0, 0.0, 0.0);   // other: red
+	}
+}
+
+float3 DbgPositionAt(uint2 p, float depth)
+{
+	const float2 uv = (float2(p) + 0.5) / float2(DbgSize.xy);
+	const float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+	const float4 pos = mul(DbgInvViewProj, clip);
+	return pos.xyz / pos.w;
+}
+
+bool DbgInCharacter(float3 P)
+{
+	[unroll] for (uint i = 0u; i < 2u; ++i)
+	{
+		const float3 d = P - DbgSpheres[i].xyz;
+		if (DbgSpheres[i].w > 0.0 && dot(d, d) <= DbgSpheres[i].w * DbgSpheres[i].w)
+			return true;
+	}
+	return false;
+}
+
+// RT Geometry: this pixel's record (written, character hit, its triangle hash).
+bool DbgGeomHit(uint2 p, out uint o_hash)
+{
+	o_hash = 0u;
+	if (any(p >= DbgSize.xy))
+		return false;
+	const uint x = DbgPixel[p].x;
+	o_hash = (x >> 8u) & 0x7Fu;
+	return (x & 0xA0u) == 0xA0u;
+}
+#endif
+
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+#if defined(CHAR_DEBUG)
+	if (any(dtid.xy >= DbgSize.xy))
+		return;
+	float4 color = Scene[dtid.xy];
+	const uint2 p = dtid.xy;
+	if (DbgSize.z == 1u) {
+		// Shadow Blockers: x = written | state << 16 | slot << 13 | partial << 12 | distance << 4 | class, y = rule | released class << 4 |
+		// released distance << 8 | shadow << 16 (DebugTools.hlsli DbgPixelRecord).
+		const uint2 rec = DbgPixel[p];
+		if ((rec.x & 0x80000000u) != 0u) {
+			const uint state = (rec.x >> 16u) & 3u;
+			if (state == 2u) {
+				const float dist = float((rec.x >> 4u) & 0xFFu) / 255.0;
+				const bool partial = ((rec.x >> 12u) & 1u) != 0u;
+				const float3 c = DbgClassColour(rec.x & 0xFu) * lerp(1.0, 0.3, dist);
+				color.rgb = lerp(color.rgb, c, partial ? 0.45 : 0.85);
+			} else if (state == 3u && (p.x & 3u) == 0u && (p.y & 3u) == 0u) {
+				color.rgb = lerp(color.rgb, float3(0.15, 0.15, 0.15), 0.8);
+			}
+			const uint rule = rec.y & 0xFu;
+			if (rule != 0u && ((p.x + p.y) / 3u) % 4u == 0u) {
+				const float relDist = float((rec.y >> 8u) & 0xFFu) / 255.0;
+				color.rgb = DbgRuleColour(rule) * lerp(1.0, 0.45, relDist);
+			}
+		}
+	} else if (DbgSize.z == 2u) {
+		// RT Geometry: x = class | front << 4 | character hit << 5 | scene hit << 6 | written << 7 | triangle hash << 8 | half(scene t) << 16,
+		// y = the character hit's distance (DbgSunGeometry); compared here with the final depth.
+		const uint2 rec = DbgPixel[p];
+		if ((rec.x & 0x80u) != 0u) {
+			const float depth = DbgDepth[p];
+			const bool sky = depth >= 0.99999;
+			const float3 P = DbgPositionAt(p, depth);
+			const float dRaster = sky ? 1.0e30 : length(P);
+			const float tol = max(4.0, 0.02 * (sky ? 0.0 : dRaster));
+			const bool charHit = (rec.x & 0x20u) != 0u;
+			const bool sceneHit = (rec.x & 0x40u) != 0u;
+			const float tc = asfloat(rec.y);
+			const float ts = f16tof32(rec.x >> 16u);
+			const bool sceneMatch = sceneHit && !sky && abs(ts - dRaster) <= tol;
+			const bool filtered = DbgParams.x != 0u;
+			if (charHit && tc < dRaster - tol) {
+				// The ray-traced surface is in front of what is drawn: the occluder is fatter than the model.
+				color.rgb = lerp(color.rgb, float3(1.0, 0.45, 0.0), 0.8);
+			} else if (charHit && abs(tc - dRaster) <= tol) {
+				color.rgb = lerp(color.rgb, DbgClassColour(rec.x & 0xFu), 0.6);
+				// Silhouette (a neighbour without a character hit): green = matches the picture.
+				uint h;
+				const bool l = DbgGeomHit(uint2(p.x - 1u, p.y), h), r = DbgGeomHit(uint2(p.x + 1u, p.y), h), u = DbgGeomHit(uint2(p.x, p.y - 1u), h),
+						   d = DbgGeomHit(uint2(p.x, p.y + 1u), h);
+				if (!(l && r && u && d))
+					color.rgb = float3(0.1, 1.0, 0.1);
+			} else if (!filtered && !sky && DbgInCharacter(P) && !sceneMatch) {
+				// A character pixel on screen with no ray-traced surface there (missing from the ray-traced scene).
+				color.rgb = lerp(color.rgb, float3(1.0, 0.0, 1.0), 0.75);
+			}
+			// Triangle edges: the triangle hash changes towards the right / lower neighbour.
+			if (charHit && tc <= dRaster + tol) {
+				uint hr, hd;
+				const uint hs = (rec.x >> 8u) & 0x7Fu;
+				const bool er = DbgGeomHit(uint2(p.x + 1u, p.y), hr) && hr != hs;
+				const bool ed = DbgGeomHit(uint2(p.x, p.y + 1u), hd) && hd != hs;
+				if (er || ed)
+					color.rgb *= 0.25;
+			}
+		}
+	}
+	// The Ray Probe's crosshair at the screen centre (the probed pixel): white with a dark outline.
+	if ((DbgSize.w & 1u) != 0u) {
+		const int2 c = int2(DbgSize.xy / 2u);
+		const int2 o = int2(p) - c;
+		const bool arm = (abs(o.x) <= 10 && abs(o.y) <= 1) || (abs(o.y) <= 10 && abs(o.x) <= 1);
+		const bool core = (abs(o.x) <= 9 && o.y == 0) || (abs(o.y) <= 9 && o.x == 0);
+		if (arm && !(abs(o.x) <= 2 && abs(o.y) <= 2))
+			color.rgb = core ? float3(1.0, 1.0, 1.0) : float3(0.0, 0.0, 0.0);
+	}
+	Scene[dtid.xy] = color;
+#else
 	if (any(dtid.xy >= Size.xy))
 		return;
 #if defined(REFLECTION_OWNER)
@@ -66,4 +223,5 @@ Texture2D<float> OwnerDepth : register(t2);
 	}
 	Scene[dtid.xy] = color;
 #endif  // REFLECTION_OWNER
+#endif  // CHAR_DEBUG
 }

@@ -90,6 +90,8 @@ public:
 		PLFilterPath,    // (48m) PointDenoiseCS PL_CLEAN: slot 0's denoise path, wide-pass radius and history weight
 		CharVsScreen,    // (53p) characters: the RT character surface vs the visible one (TraceShadowsCS kFlagCharDebug; indoors too)
 		PLCharNormal,    // (53v) Point Lights: the skinned smooth normal at the receiver vs the depth-fit normal (TracePointLightsCS kBody2DebugNormal)
+		CharBlockers,    // (53z) characters: what blocked each pixel's ray (the production trace's debug variant; part class, distance, released hits)
+		CharRtGeometry,  // (53z) characters: the ray-traced characters seen by primary rays (part class, triangles, vs the final depth)
 		Count
 	};
 
@@ -898,6 +900,17 @@ public:
 	/// surface would cover anything drawn before it), so this composites it once more over the finished scene, right before upscaling.
 	void DrawLateReflectionOverlay();
 	std::uint32_t reflectDebugWaterFrame = UINT32_MAX;  // (53o) frame the water SSR draw's dispatch wrote RT Shading vs Screen (Water Only)
+	/// (53z) Debug Views "Characters: Shadow Blockers" / "Characters: RT Geometry": the debug variants' per-pixel record drawn over the finished
+	/// scene (hair and other forward surfaces included), right before upscaling (Upscaling::Main_PostProcessing). No-op when neither runs.
+	void DrawLateCharacterOverlay();
+	/// (53z) The Ray Probe key (menu closed): the next trace probes the screen centre (Diagnostics > Ray Probe). Any thread (input).
+	void RequestRayProbe();
+	// (53z) Ray-tracing occluder diagnostics (RayProbe.h). Not saved.
+	int dbgBlockerLight = 0;   // Shadow Blockers: 0 the strongest traced point light, 1..6 traced slot, 7 the sun
+	int dbgGeometryClass = 0;  // RT Geometry: Only Part Class (0 = all, else RayProbe::PartClass)
+	bool rayProbeEnabled = false;
+	std::uint32_t rayProbeKey = VK_HOME;
+	bool capturingRayProbeKey = false;
 	/// A loading screen opened (any thread): every captured cell is dropped on the next frame.
 	/// (45k) a_open false: it closed (the warm-up starts).
 	void OnLoadingScreen(bool a_open);
@@ -1803,6 +1816,27 @@ private:
 	void SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters);
 	std::uint32_t charProbeFrame = UINT32_MAX;  // (53p) the frame (frameCount) whose visibility texture holds the character classes
 	winrt::com_ptr<ID3D11ComputeShader> overlayCharCS;  // (53p) OverlayCS CHAR_VS_SCREEN
+	// (53z) Ray-tracing occluder diagnostics: the frame's debug-tool input (FillDebugTools, before each ExecuteFrame), what it wrote (NoteDebugTools),
+	// the probe's labels and the late overlay's constants.
+	void FillDebugTools(RayTracingRT::FrameInput& a_input);
+	void NoteDebugTools(const RayTracingRT::FrameInput& a_input, bool a_traced);
+	void PollRayProbe();
+	[[nodiscard]] bool DebugToolsWanted() const;
+	std::atomic<bool> rayProbeRequested{ false };
+	std::uint32_t rayProbeSerial = 0;
+	bool rayProbeWaiting = false;       // a probe frame was submitted: its read-back is awaited
+	std::uint32_t rayProbeWaitFrames = 0;
+	RayProbe::Capture rayProbeMeta;     // the probe frame's labels and camera (the backend's capture is merged in)
+	std::uint32_t rayProbeLabelFrame = UINT32_MAX;  // the frame whose point selection labelled the slots (rayProbeMeta.lights)
+	std::string rayProbeStatus;
+	std::uint32_t dbgPixelFrame = UINT32_MAX;  // frameCount whose trace wrote the per-pixel record (view dbgPixelView)
+	std::uint32_t dbgPixelView = 0;
+	bool dbgToolsActive = false;               // the backend holds the debug resources (released when the tools go off)
+	float dbgInvViewProj[16]{};
+	float dbgSpheres[8]{};
+	std::uint32_t dbgRenderWidth = 0, dbgRenderHeight = 0;
+	winrt::com_ptr<ID3D11ComputeShader> overlayDbgCS;  // (53z) OverlayCS CHAR_DEBUG
+	std::unique_ptr<ConstantBuffer> dbgOverlayCB;
 	// (53p) Reflection Owner: the SSRT march's owner mix (RGBA8, its size), cleared once per frame when handed out; OverlayCS REFLECTION_OWNER.
 	winrt::com_ptr<ID3D11ComputeShader> overlayOwnerCS;
 	winrt::com_ptr<ID3D11Texture2D> ownerTex;

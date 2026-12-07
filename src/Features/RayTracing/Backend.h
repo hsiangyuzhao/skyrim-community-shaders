@@ -21,6 +21,7 @@
 
 #include "Utils/FrameTrace.h"  // (46p) VramOwner, RtPrepWork
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
+#include "RayProbe.h"           // (53z) the debug tools' probe capture
 
 /**
  * @brief (45, RT prototype) The ray tracer's own D3D12 side: device, queue, BLAS/TLAS, trace pass.
@@ -183,6 +184,10 @@ namespace RayTracingRT
 		// (53k) Character Refresh: a retiring shape's replacement: the merged BLAS leaves this draw out once that shape is uploaded (one merged
 		// build for the change, not one now and one when this shape is released). kInvalidSkin = none.
 		SkinHandle supersededBy = UINT32_MAX;
+		// (53z) Diagnostics: the shape's part class (RayProbe::PartClass; the debug variants' class table) and geometry name (the Ray Probe's
+		// shape names; the engine's pooled string, copied only on a probe frame). Read only while a 53z tool is on.
+		std::uint8_t partClass = 0;
+		const char* name = nullptr;
 	};
 
 	struct SkinStats
@@ -513,6 +518,17 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kTerrainInstanceKey = 0x400000u;
 	inline constexpr std::uint32_t kObjectInstanceKey = 0x200000u;
 
+	/// (53z) Ray-tracing occluder diagnostics (RayProbe.h, Shaders/DebugTools.hlsli): the debug variants (PL_DEBUG / SUN_DEBUG) of the traces that
+	/// run this frame, with the class table, the per-pixel record (Debug Views "Characters: Shadow Blockers" / "Characters: RT Geometry") and, on a
+	/// probe frame, the single-pixel record and the production outputs at that pixel copied for read-back (TakeProbeResult). Off: nothing of it.
+	struct DebugToolsInput
+	{
+		bool on = false;                       // run the debug variants this frame
+		std::uint32_t mode = 0;                // RayProbe::MakeMode (view, light, probe, class filter)
+		bool probe = false;                    // a probe frame (the record and the pixel outputs are read back)
+		std::uint32_t probeX = 0, probeY = 0;  // render pixel
+		std::uint32_t serial = 0;              // echoed into the record (stale records are told apart)
+	};
 	struct FrameInput
 	{
 		TraceConstants constants{};
@@ -558,6 +574,8 @@ namespace RayTracingRT
 		// records (SkinSurfaceCS) and the TLAS-order table are made this frame and bound to the passes that read them (53v: the point trace, t12 /
 		// t13). Asked for by any consumer; false = not made (null views).
 		bool characterNormals = false;
+		// (53z) Ray-tracing occluder diagnostics (zero cost while off: the normal variants run, nothing is uploaded).
+		DebugToolsInput debugTools{};
 	};
 
 	/// (48f) RT reflections, Capture Materials: the per-triangle attributes (D3D12) and the material table + texture copies (D3D11).
@@ -1164,6 +1182,20 @@ namespace RayTracingRT
 		/// the pixel was not written by that trace), after the trace completed (the caller waits: WaitSubmitted).
 		[[nodiscard]] bool PointNearSkipRecorded() const { return pointNearSkipRecorded_; }
 		bool ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words);
+		/// (53z) The debug tools' per-pixel record (Shaders/DebugTools.hlsli DbgPixel; D3D11 views, null until a debug frame made it). D3D11 reads it
+		/// after WaitForTrace and clears it (the UAV) once drawn, so pixels a later trace does not reach read "not written".
+		[[nodiscard]] ID3D11ShaderResourceView* DebugPixelSRV() const { return dbgPixel_.srv11.Get(); }
+		[[nodiscard]] ID3D11UnorderedAccessView* DebugPixelUAV() const { return dbgPixel_.uav11.Get(); }
+		/// (53z) The view (RayProbe::kView*) the last ExecuteFrame's debug dispatches wrote into the per-pixel record (0 = none).
+		[[nodiscard]] std::uint32_t DebugPixelWritten() const { return dbgPixelView_; }
+		/// (53z) A probe frame is recorded and not read back yet.
+		[[nodiscard]] bool ProbeInFlight() const { return dbgProbeInFlight_; }
+		/// (53z) The completed probe frame (read back once its submission completed), once; false when none is ready.
+		bool TakeProbeResult(RayProbe::Capture& o_capture);
+		/// (53z) The debug pipelines / per-pixel texture compiled and created (on the first debug frame); false after a failure (logged).
+		[[nodiscard]] bool DebugToolsFailed() const { return dbgFailed_; }
+		/// (53z) Frees the per-pixel texture and the probe buffers (the tools were switched off). Render thread.
+		void ReleaseDebugTools();
 		[[nodiscard]] ID3D11ShaderResourceView* PointWideSRV() const { return pointWide_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointWideBytes() const { return pointWideBytes_; }
 		/// (50l) Stable Light Choice: Same Surface Only: a D3D12-only R32F copy of the last traced frame's DepthMask (render area), made on
@@ -1460,6 +1492,12 @@ namespace RayTracingRT
 			ComPtr<ID3D12Resource> charSurfTableBuffer;
 			void* charSurfTableMapped = nullptr;
 			std::uint32_t charSurfTableCapacity = 0;  // entries
+			// (53z) The debug tools' class table of this submission (upload heap, persistently mapped; words) and whether it carries a probe frame
+			// (its record and pixel copies are read back with the timestamps).
+			ComPtr<ID3D12Resource> dbgTableBuffer;
+			void* dbgTableMapped = nullptr;
+			std::uint32_t dbgTableCapacity = 0;
+			bool probePending = false;
 			// (46m) Split Trace Sync: the point lights' own list (same allocator, recorded after the sun list); the
 			// trace timestamps of this submission then end with the sun (the point lights have their own pair).
 			ComPtr<ID3D12GraphicsCommandList4> pointList;
@@ -2243,6 +2281,32 @@ namespace RayTracingRT
 		std::uint32_t pointNearSkipWidth_ = 0, pointNearSkipHeight_ = 0, pointNearSkipTag_ = 0;
 		bool pointNearSkipRecorded_ = false, pointNearSkipFailed_ = false;
 		bool EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha);
+		// (53z) Ray-tracing occluder diagnostics (RayProbe.h). The debug variants share the sun / point root signatures (their extra views are
+		// more ranges in the existing tables: no root-signature DWORD added); made on the first debug frame, a failure only disables the tools.
+		ComPtr<ID3D12PipelineState> dbgPointPipeline_, dbgPointAlphaPipeline_;
+		ComPtr<ID3D12PipelineState> dbgSunPipeline_, dbgSunAlphaPipeline_, dbgSunCharPipeline_, dbgSunCharAlphaPipeline_;
+		bool dbgPipelinesMade_ = false, dbgFailed_ = false;
+		SharedTexture dbgPixel_;  // R32G32_UINT (or R32G32B32A32_UINT where the first is not shareable); COMMON between frames
+		DXGI_FORMAT dbgPixelFormat_ = DXGI_FORMAT_UNKNOWN;
+		std::uint32_t dbgPixelWidth_ = 0, dbgPixelHeight_ = 0;
+		ComPtr<ID3D12Resource> dbgProbe_;          // kProbeBytes, UNORDERED_ACCESS between frames
+		ComPtr<ID3D12Resource> dbgProbeReadback_;  // the record, then kDbgPixelSlots placed footprints of one texel each
+		ComPtr<ID3D12Resource> dbgZero_;           // kProbeBytes of zeros (upload heap): a probe frame starts from a clean record
+		std::uint32_t dbgPixelView_ = 0;
+		bool dbgFrameNow_ = false, dbgProbeNow_ = false;  // the frame ExecuteFrame records: debug variants / a probe frame (RecordPointTrace reads them)
+		std::vector<std::uint32_t> dbgTable_;               // this frame's class table (ExecuteFrame's instance loop)
+		bool dbgProbeInFlight_ = false, dbgProbeReady_ = false;
+		RayProbe::Capture dbgProbeRecording_, dbgProbeResult_;  // the probe frame in flight (names, flags) / completed
+		static constexpr std::uint32_t kDbgPixelSlots = 5, kDbgPixelSlotBytes = 512;  // PLVis, PLIdx, PLWide, PLRem, sun visibility
+		static constexpr std::uint32_t kDbgSlotPLVis = 0, kDbgSlotPLIdx = 1, kDbgSlotPLWide = 2, kDbgSlotPLRem = 3, kDbgSlotSun = 4;
+		bool EnsureDebugTools(std::uint32_t a_width, std::uint32_t a_height);
+		void StageNullDebugTools();
+		bool StageDebugTools(CommandContext& a_context, const FrameInput& a_input);
+		void RecordProbePixelCopy(ID3D12GraphicsCommandList4* a_list, ID3D12Resource* a_texture, D3D12_RESOURCE_STATES a_state, std::uint32_t a_slot, std::uint32_t a_x,
+			std::uint32_t a_y);
+		void RecordProbeRecordCopy(ID3D12GraphicsCommandList4* a_list, std::uint32_t a_firstWord, std::uint32_t a_words);
+		void RecordDebugPixelBarrier(ID3D12GraphicsCommandList4* a_list, bool a_toUav);
+		void CollectDebugProbe(std::size_t a_index);
 		bool pointAlphaLastFrame_ = false;
 		SharedTexture pointVis_, pointIdx_;
 		// (47z) Stable Light Choice When the Camera Moves: last frame's PLIdx, copied in the point list right before the trace (D3D12 only;
@@ -2300,7 +2364,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynamicDescriptors = 36;  // (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38,
+		                               kDynamicDescriptors = 39;  // (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

@@ -1,6 +1,7 @@
 #include "Characters.h"
 
 #include "CasterFilter.h"
+#include "RayProbe.h"
 
 #include <DirectXPackedVector.h>
 #include <array>
@@ -542,6 +543,105 @@ namespace RayTracingCharacters
 			return 0;
 		}
 
+		/// (53z) The BGSHeadPart type of the actor's head part (or extra part) whose editor ID is the shape's name (FaceGen names the head's
+		/// shapes after their head parts), -1 when none matches.
+		int HeadPartTypeOf(const char* a_name, RE::TESObjectREFR* a_ref)
+		{
+			if (!a_name || !a_name[0] || !a_ref)
+				return -1;
+			__try {
+				auto* actor = a_ref->As<RE::Actor>();
+				auto* npc = actor ? actor->GetActorBase() : nullptr;
+				if (!npc || !npc->headParts || npc->numHeadParts <= 0)
+					return -1;
+				for (std::int32_t i = 0; i < npc->numHeadParts; ++i) {
+					RE::BGSHeadPart* part = npc->headParts[i];
+					if (!part)
+						continue;
+					const char* edid = part->formEditorID.c_str();
+					if (edid && _stricmp(edid, a_name) == 0)
+						return static_cast<int>(part->type.underlying());
+					for (RE::BGSHeadPart* extra : part->extraParts) {
+						const char* extraId = extra ? extra->formEditorID.c_str() : nullptr;
+						if (extraId && _stricmp(extraId, a_name) == 0)
+							return static_cast<int>(extra->type.underlying());
+					}
+				}
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+			}
+			return -1;
+		}
+
+		/// (53z) The shader material's feature (kNone when unreadable).
+		RE::BSShaderMaterial::Feature MaterialFeature(RE::BSLightingShaderProperty* a_lighting)
+		{
+			if (!a_lighting)
+				return RE::BSShaderMaterial::Feature::kNone;
+			__try {
+				auto* material = a_lighting->material;
+				return material ? material->GetFeature() : RE::BSShaderMaterial::Feature::kNone;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return RE::BSShaderMaterial::Feature::kNone;
+			}
+		}
+
+		/// (53z) The diagnostics' part class of a captured shape (RayProbe::PartClass): hair and physics parts as the capture decided them, then
+		/// the FaceGen head parts by their BGSHeadPart type (kFace / kEyes / kHair / kEyebrows / kFacialHair / kScar / kMisc; FaceGen names the
+		/// head's shapes after them), FaceGen shapes by name, hands by name, the skin by its material (skin tint = body, FaceGen = head), else
+		/// clothing / armour. Only shown by the debug tools: nothing traced depends on it.
+		std::uint8_t PartClassOf(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, bool a_hair, bool a_physics, RE::TESObjectREFR* a_ref)
+		{
+			if (a_hair)
+				return RayProbe::kPartHair;
+			if (a_physics)
+				return RayProbe::kPartPhysics;
+			const char* raw = a_geometry->name.c_str();
+			std::string name(raw ? raw : "");
+			switch (HeadPartTypeOf(raw, a_ref)) {
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kFace):
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kScar):
+				return RayProbe::kPartHead;
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kEyes):
+				return RayProbe::kPartEyes;
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kHair):
+				return RayProbe::kPartHair;
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kEyebrows):
+			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kFacialHair):
+				return RayProbe::kPartBrows;
+			default:
+				break;
+			}
+			for (auto& c : name)
+				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+			auto has = [&](const char* a_key) { return name.find(a_key) != std::string::npos; };
+			bool underFace = false;
+			int depth = 0;
+			for (RE::NiAVObject* node = a_geometry->parent; node && depth < 3; node = node->parent, ++depth) {
+				if (netimmerse_cast<RE::BSFaceGenNiNode*>(node)) {
+					underFace = true;
+					break;
+				}
+			}
+			if (underFace || has("head") || has("face")) {
+				if (has("eyes") || has("eyeball"))
+					return RayProbe::kPartEyes;
+				if (has("brow") || has("lash") || has("beard") || has("mustache") || has("moustache") || has("goatee") || has("sideburn"))
+					return RayProbe::kPartBrows;
+				if (underFace || has("head"))
+					return RayProbe::kPartHead;
+			}
+			if (has("hand") && !has("glove") && !has("gauntlet"))
+				return RayProbe::kPartHands;
+			const RE::BSShaderMaterial::Feature feature = MaterialFeature(a_lighting);
+			if (feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint)
+				return RayProbe::kPartBody;
+			if (feature == RE::BSShaderMaterial::Feature::kFaceGen)
+				return RayProbe::kPartHead;
+			if (has("body") && !has("armor") && !has("armour") && !has("cloth"))
+				return RayProbe::kPartBody;
+			return RayProbe::kPartClothing;
+		}
+
 		struct RawAlpha
 		{
 			ID3D11Texture2D* texture;
@@ -949,7 +1049,7 @@ namespace RayTracingCharacters
 					state = shape->alpha ? "waiting: cut-out texture not ready" : "waiting: not in the TLAS yet";
 				else if (!a_backend.IsSkinShapeReady(shape->handle))
 					state = "waiting: BLAS not built yet";
-				lines.push_back(std::format("    {} | {} | {} tris | {}{}", name, kind, shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
+				lines.push_back(std::format("    {} | {} | class: {} | {} tris | {}{}", name, kind, RayProbe::PartClassName(shape->partClass), shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
 			}
 			for (const auto& [geometry, note] : shapeNotes_) {
 				if (note.formID != formID)
@@ -1140,6 +1240,7 @@ namespace RayTracingCharacters
 		shape->signature = a_signature;
 		shape->physics = physics;
 		shape->hair = hair;
+		shape->partClass = PartClassOf(a_geometry, lighting, hair, physics, a_actor.ref.get());  // (53z)
 
 		// --- Vertex data: the skin partition's (skinned) or the shape's own CPU copy (rigid).
 		auto* skin = runtime.skinInstance.get();
@@ -2125,6 +2226,8 @@ namespace RayTracingCharacters
 			draw.boneOffset = static_cast<std::uint32_t>(o_bones.size() / 12);
 			draw.alphaInfo = a_shape.alpha ? a_shape.info : RayTracingRT::kInvalidAlphaInfo;
 			draw.material = a_shape.material;  // (48g)
+			draw.partClass = a_shape.partClass;  // (53z) the debug tools' class table
+			draw.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
 			draw.supersededBy = a_shape.replacedBy;  // (53k) a retiring shape's replacement (Update in Place); kInvalidSkin otherwise
 			draw.npc = a_npc;
 			draw.owner = a_owner;

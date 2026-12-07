@@ -2533,6 +2533,11 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	auto* gpuTimeline = Util::GpuPhaseTimeline::GetSingleton();
 	gpuTimeline->Push(Util::GpuScope::CsUpscaling);
 
+	// (53z) Ray Tracing's character diagnostics (Shadow Blockers / RT Geometry, the Ray Probe crosshair): over the finished scene, after the
+	// forward pass (hair, see-through surfaces) and before anything is upscaled or post-processed. No-op unless one of them is on.
+	if (globals::features::rayTracing.loaded)
+		globals::features::rayTracing.DrawLateCharacterOverlay();
+
 	auto& postProcessing = globals::features::postProcessing;
 	if (postProcessing.loaded) {
 		Util::EngineTiming::PassScope pass("PostProcessing.BeforeUpscaling");  // (46n)

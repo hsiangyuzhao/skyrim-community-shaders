@@ -90,6 +90,39 @@ static const float kFirstPersonNear = 96.0;
 #else
 #	define RT_SCENE_MASK 0xF7  // (48a) every instance but terrain (Backend::kTerrainMask 0x08, RT reflections only); 0xFF before: identical without terrain
 #endif
+#if defined(SUN_DEBUG)
+// (53z) The diagnostics variant (Ray Tracing > Diagnostics: Characters: Shadow Blockers with the sun, Characters: RT Geometry, the Ray Probe):
+// this same trace with an output path (DebugTools.hlsli): t5 the part-class table, u1 the per-pixel record, u2 the probe record (sun table).
+#	define DBG_TABLE_REG t5
+#	define DBG_PIXEL_REG u1
+#	define DBG_PROBE_REG u2
+#	include "DebugTools.hlsli"
+static bool g_dbgProbePx = false;
+void DbgSunStore(uint a_word, uint a_value)
+{
+	if (g_dbgProbePx)
+		DbgProbe.Store((kProbeSun + a_word) * 4u, a_value);
+}
+void DbgSunStore3(uint a_word, float3 a_value)
+{
+	if (g_dbgProbePx)
+		DbgProbe.Store3((kProbeSun + a_word) * 4u, asuint(a_value));
+}
+/// The probe's record of sun ray i (RayProbe.h SunRay): its direction and the production verdict.
+void DbgSunRay(uint a_i, float3 a_dir, bool a_blocked, float a_tHit, bool a_closest, uint a_charMask)
+{
+	if (!g_dbgProbePx || a_i >= kProbeSunRays)
+		return;
+	const uint b = (kProbeSun + 64u + a_i * kProbeSunRayWords) * 4u;
+	DbgProbe.Store4(b, uint4(a_i + 1u, a_blocked ? 1u : 0u, asuint(a_tHit), a_closest ? 1u : 0u));
+	DbgProbe.Store4(b + 16u, uint4(asuint(a_dir), a_charMask));
+}
+#else
+#	define DBG_CAND(q, verdict, rule)
+#	define DBG_AFTER(q, logOpaque)
+#	define DBG_RAY(kind)
+#	define DBG_ALPHA(a, thr)
+#endif
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -206,6 +239,7 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
 	}
 	const float threshold = fineMips ? info.Threshold * saturate(1.0 - 0.06 * lod) : info.Threshold;
+	DBG_ALPHA(alpha * info.AlphaScale * vertexAlpha, threshold);
 	return alpha * info.AlphaScale * vertexAlpha >= threshold;
 }
 
@@ -226,10 +260,15 @@ bool AnyHit(float3 origin, float3 direction, float tMax, float footprint, inout 
 		// Opaque triangles end the search on their own; a kept cut-out triangle ends it too.
 		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 								footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		{
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
-		else
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 			budget -= 1u;
+		}
 	}
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -248,14 +287,21 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, float footprint, ui
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
 		if (budget == 0u) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 			q.Abort();
 			continue;
 		}
 		budget -= 1u;
 		if (AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		{
+			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+		}
 	}
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	alphaHit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && q.CommittedInstanceID() != 0u;
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -271,6 +317,7 @@ bool AnyHit(float3 origin, float3 direction, float tMax, out float tHit)
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, RT_SCENE_MASK, ray);
 	q.Proceed();
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -286,6 +333,7 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, uint mask, out floa
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	while (q.Proceed()) {
 	}
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -311,10 +359,15 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 			continue;
 		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 								footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		{
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
-		else
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 			budget -= 1u;
+		}
 	}
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -329,6 +382,7 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	q.Proceed();
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -368,19 +422,27 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
 		if (budget == 0u) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 			q.Abort();
 			continue;
 		}
 		budget -= 1u;
 		if (AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		{
+			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+		}
 	}
+	DBG_AFTER(q, true);
 #	else
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	while (q.Proceed()) {
 	}
+	DBG_AFTER(q, true);
 #	endif
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -430,6 +492,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 {
 	tHit = 0.0;
 	bool blocked;
+	DBG_RAY(kRaySunScene);
 #if defined(RT_ALPHA)
 	[branch] if (closest)
 	{
@@ -445,6 +508,10 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 		blocked = ClosestHit(origin, dir, C.Params.w, RT_SCENE_MASK, tHit);
 	else
 		blocked = AnyHit(origin, dir, C.Params.w, tHit);
+#endif
+#if defined(SUN_DEBUG)
+	DbgListRay(origin, dir, 0.0, C.Params.w, RT_SCENE_MASK, kRayListScene);
+	DBG_RAY(kRaySunChar);
 #endif
 #if defined(RT_CHARACTERS)
 	// (50i, kFlagCharNearest: SIGMA mode only, the closest-hit ray) The character ray reports the nearest character blocker: closest hit
@@ -466,6 +533,13 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 		blocked = CharacterAnyHit(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, tHit);
 		outFlags |= blocked ? kOutCharacter : 0u;
 	}
+#	if defined(SUN_DEBUG)
+	if (charMask != 0u) {
+		DbgListRay(origin, dir, 0.0, C.Params.w, charMask, kRayListChar);
+		if (!blocked)
+			DbgNearSkip(origin, dir, C.Bias.w, charMask, 0u, 0.0, 0u);  // the character ray starts at Bias.w: nearer character parts are not looked at
+	}
+#	endif
 #endif
 	return blocked;
 }
@@ -504,6 +578,66 @@ bool PatternActive(int2 p, uint frame, uint pattern)
 		return ((uint(p.x) & 1u) + (uint(p.y) & 1u) * 2u) == (frame & 3u);
 	return true;
 }
+
+#if defined(SUN_DEBUG)
+// (53z) "Characters: RT Geometry": a primary ray from the camera through the pixel against the ray-traced characters only (this frame's
+// skinned BLASes, the pose the shadow rays see), cut-out parts tested with the production AlphaBlocks; the nearest one of the selected part
+// class (filter 0 = all). x = class | front << 4 | character hit << 5 | scene hit << 6 | written << 7 | triangle hash << 8 | half(scene t) << 16,
+// y = the character hit's distance (float bits). OverlayCS CHAR_RT_GEOMETRY compares both with the final depth (hair included).
+uint2 DbgSunGeometry(int2 p)
+{
+#	if defined(RT_CHARACTERS)
+	const uint filter = (DbgTableMode() >> 16u) & 0xFFu;
+	const float3 dir = normalize(PositionAt(p, 0.5));
+	RayDesc r;
+	r.Origin = 0.0;
+	r.Direction = dir;
+	r.TMin = 0.0;
+	r.TMax = 1.0e5;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, kAllCharacters, r);
+	uint guard = 0u;
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		uint flags;
+		const uint cls = DbgClassOf(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), flags);
+		guard += 1u;
+		if (guard >= 512u)
+			q.Abort();
+		if (filter != 0u && cls != filter)
+			continue;
+		bool solid = q.CandidateInstanceID() == 0u;
+#		if defined(RT_ALPHA)
+		if (!solid)
+			solid = AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * C.RenderSize.w * 1.2);
+#		else
+		solid = true;  // without RT_ALPHA the character ray takes every part as solid (FORCE_OPAQUE)
+#		endif
+		if (solid)
+			q.CommitNonOpaqueTriangleHit();
+	}
+	uint x = 0x80u;
+	float tc = 0.0;
+	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+		uint flags;
+		const uint cls = DbgClassOf(q.CommittedInstanceIndex(), q.CommittedGeometryIndex(), flags);
+		tc = q.CommittedRayT();
+		const uint hash = (q.CommittedInstanceIndex() * 73856093u) ^ (q.CommittedGeometryIndex() * 19349663u) ^ (q.CommittedPrimitiveIndex() * 83492791u);
+		x |= (cls & 0xFu) | (q.CommittedTriangleFrontFace() ? 0x10u : 0u) | 0x20u | (((hash ^ (hash >> 7u) ^ (hash >> 14u)) & 0x7Fu) << 8u);
+	}
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> s;
+	s.TraceRayInline(Scene, RAY_FLAG_NONE, RT_SCENE_MASK, r);
+	while (s.Proceed()) {
+	}
+	if (s.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+		x |= 0x40u | (f32tof16(s.CommittedRayT()) << 16u);
+	return uint2(x, asuint(tc));
+#	else
+	return uint2(0x80u, 0u);  // no characters in this frame's scene
+#	endif
+}
+#endif
 
 // (45k) Per group: each pixel's class after its first rays (adaptive rays) and whether its
 // surface is a traced caster (mask dilation), with its distance to the camera.
@@ -554,6 +688,19 @@ groupshared float gsT[64];
 	// (45l) Blocker distance: closest hit on the first ray everywhere (45k), or only at the edges.
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
+#if defined(SUN_DEBUG)
+	// (53z) The diagnostics' mode (DebugTools.hlsli table header).
+	const uint dbgMode = DbgTableMode();
+	const bool dbgSunPixel = (dbgMode & 0xFu) == kDbgViewBlockers && ((dbgMode >> 4u) & 0xFu) == kDbgLightSun;
+	{
+		const uint dbgPx = DbgTable.Load(kDbgWordPixel * 4u);
+		g_dbgProbePx = (dbgMode & 0x100u) != 0u && uint(p.x) == (dbgPx & 0xFFFFu) && uint(p.y) == (dbgPx >> 16u);
+	}
+	g_dbgCandBase = kProbeSun + kProbeSunCandBase;
+	g_dbgCandStride = 0u;
+	g_dbgCandMax = kProbeSunCandMax;
+	uint2 dbgRec = uint2(0x80000000u, 0u);
+#endif
 
 	[branch] if (valid)
 	{
@@ -712,7 +859,19 @@ groupshared float gsT[64];
 			[loop] for (uint i = 0; i < baseRays; ++i)
 			{
 				float tHit;
+#if defined(SUN_DEBUG)
+				DbgPixelReset();
+				g_dbgPix = dbgSunPixel && i == 0u;
+				g_dbgLight = (g_dbgProbePx && i < kProbeSunRays) ? i : 0xFFFFFFFFu;
+#endif
 				const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, i, r2), footprint0, charMask, closestFirst && i == 0u, outFlags, tHit);
+#if defined(SUN_DEBUG)
+				DbgSunRay(i, SunRay(L, T, B, n0, n1, i, r2), blocked, tHit, closestFirst && i == 0u, charMask);
+				if (g_dbgPix)
+					dbgRec = DbgPixelRecord(blocked ? 2u : 1u, 0u, blocked ? 1.0 : 0.0);
+				g_dbgPix = false;
+				g_dbgLight = 0xFFFFFFFFu;
+#endif
 				if (blocked) {
 					hits += 1u;
 					// The first ray's blocker is the nearest one (closest hit): it alone sets the distance.
@@ -761,7 +920,14 @@ groupshared float gsT[64];
 			[loop] for (uint e = 0; e < extraRaysPx; ++e)
 			{
 				float tHit;
+#if defined(SUN_DEBUG)
+				g_dbgLight = (g_dbgProbePx && rays + e < kProbeSunRays) ? rays + e : 0xFFFFFFFFu;
+#endif
 				const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, rays + e, r2), footprint0, extraMask, closestExtra && e == 0u, outFlags, tHit);
+#if defined(SUN_DEBUG)
+				DbgSunRay(rays + e, SunRay(L, T, B, n0, n1, rays + e, r2), blocked, tHit, closestExtra && e == 0u, extraMask);
+				g_dbgLight = 0xFFFFFFFFu;
+#endif
 				if (blocked) {
 					hits += 1u;
 					tSumAny += tHit;
@@ -834,7 +1000,19 @@ groupshared float gsT[64];
 				charMask = kAllCharacters;
 #endif
 			float tHit;
+#if defined(SUN_DEBUG)
+			DbgPixelReset();
+			g_dbgPix = dbgSunPixel;
+			g_dbgLight = g_dbgProbePx ? 0u : 0xFFFFFFFFu;
+#endif
 			const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, 0u, r2), footprint0, charMask, false, outFlags, tHit);
+#if defined(SUN_DEBUG)
+			DbgSunRay(0u, SunRay(L, T, B, n0, n1, 0u, r2), blocked, tHit, false, charMask);
+			if (g_dbgPix)
+				dbgRec = DbgPixelRecord(blocked ? 2u : 1u, 0u, blocked ? 1.0 : 0.0);
+			g_dbgPix = false;
+			g_dbgLight = 0xFFFFFFFFu;
+#endif
 			hits = blocked ? 1u : 0u;
 			rays = 1u;
 			tBlocker = blocked ? tHit : 0.0;
@@ -863,6 +1041,44 @@ groupshared float gsT[64];
 
 	if (!inside)
 		return;
+#if defined(SUN_DEBUG)
+	// (53z) The per-pixel record of this frame's view, and the probe's header (what this pass decided at that pixel).
+	if (dbgSunPixel) {
+		if ((dbgRec.x & 0x30000u) == 0u && valid && (filled || skipped))
+			dbgRec.x |= 3u << 16u;  // not traced this frame: filled from its neighbours (pattern) or left to the engine's shadow map
+		DbgPixel[p] = valid ? dbgRec : uint2(0x80000000u, 0u);
+	}
+	if ((dbgMode & 0xFu) == kDbgViewGeometry)
+		DbgPixel[p] = DbgSunGeometry(p);
+	if (g_dbgProbePx) {
+		const float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - float(hits) / float(max(rays, 1u))));
+		DbgSunStore(0u, kProbeMagic);
+		DbgSunStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
+		DbgSunStore(2u, uint(p.x) | (uint(p.y) << 16u));
+		DbgSunStore(3u, (valid ? 1u : 0u) | (traced ? 2u : 0u) | (filled ? 4u : 0u) | (skipped ? 8u : 0u) | (charMask != 0u ? 16u : 0u) |
+							(rtSurface ? 32u : 0u) | ((flags & kFlagSunOff) != 0u ? 64u : 0u));
+		DbgSunStore3(4u, P);
+		DbgSunStore(7u, asuint(dist));
+		DbgSunStore3(8u, N);
+		DbgSunStore3(11u, L);
+		DbgSunStore(14u, rays);
+		DbgSunStore(15u, extraRaysPx);
+		DbgSunStore(16u, hits);
+		DbgSunStore(17u, rays);
+		DbgSunStore(18u, asuint(dbgVis));
+		DbgSunStore(19u, asuint(tBlocker));
+		DbgSunStore(20u, charMask);
+		DbgSunStore(21u, asuint(C.Bias.w));
+		DbgSunStore(22u, asuint(C.Params.w));
+		DbgSunStore3(23u, origin);
+		DbgSunStore(26u, g_dbgCount);
+		DbgSunStore(27u, g_dbgLost);
+		DbgSunStore(29u, asuint(filledVis));
+		DbgSunStore(30u, flags);
+		DbgSunStore(31u, asuint(DepthMask[p]));
+		DbgSunStore(32u, asuint(C.ToSun.w));
+	}
+#endif
 	outFlags |= rtSurface ? kOutRtSurface : 0u;
 	outFlags |= (charMask != 0u ? kOutCharRay : 0u) | (filled ? kOutFilled : 0u);
 	if (!valid) {

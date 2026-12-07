@@ -23,6 +23,12 @@
 #include "RayTracing/TracePointLightsAlphaCS.dxil.h"
 #include "RayTracing/TracePointLightsNearSkipAlphaCS.dxil.h"  // (50i)
 #include "RayTracing/TracePointLightsNearSkipCS.dxil.h"       // (50i)
+#include "RayTracing/TracePointLightsDebugAlphaCS.dxil.h"     // (53z)
+#include "RayTracing/TracePointLightsDebugCS.dxil.h"          // (53z)
+#include "RayTracing/TraceShadowsDebugAlphaCS.dxil.h"         // (53z)
+#include "RayTracing/TraceShadowsDebugCS.dxil.h"              // (53z)
+#include "RayTracing/TraceShadowsDebugCharAlphaCS.dxil.h"     // (53z)
+#include "RayTracing/TraceShadowsDebugCharCS.dxil.h"          // (53z)
 // (46f) RTAO (TraceAOCS) and its alpha-tested variant.
 #include "RayTracing/TraceAOAlphaCS.dxil.h"
 #include "RayTracing/TraceAOCS.dxil.h"
@@ -300,7 +306,9 @@ namespace RayTracingRT
 
 	bool Backend::CreatePipeline(std::string& o_reason)
 	{
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		// (53z) + the debug tools' views (SUN_DEBUG: class table t5, per-pixel record u1, probe record u2), more ranges of the same table (the
+		// table stays 1 DWORD: the signature is unchanged in size); the normal variants never read them (null views until the tools run).
+		D3D12_DESCRIPTOR_RANGE ranges[5]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -309,6 +317,18 @@ namespace RayTracingRT
 		ranges[1].NumDescriptors = 1;
 		ranges[1].BaseShaderRegister = 0;
 		ranges[1].OffsetInDescriptorsFromTableStart = 1;
+		ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[2].NumDescriptors = 1;
+		ranges[2].BaseShaderRegister = 5;
+		ranges[2].OffsetInDescriptorsFromTableStart = kDynDbgTable - kDynSun;
+		ranges[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[3].NumDescriptors = 1;
+		ranges[3].BaseShaderRegister = 1;
+		ranges[3].OffsetInDescriptorsFromTableStart = kDynDbgPixel - kDynSun;
+		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[4].NumDescriptors = 1;
+		ranges[4].BaseShaderRegister = 2;
+		ranges[4].OffsetInDescriptorsFromTableStart = kDynDbgProbe - kDynSun;
 
 		// (45h) Alpha-tested casters (only the RT_ALPHA variant uses them): t2 per-shape records,
 		// t3 texcoords, t4 the 256x256 copy layers, t0 space1 the bindless game textures, s0.
@@ -336,7 +356,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 2;
+		params[2].DescriptorTable.NumDescriptorRanges = static_cast<UINT>(std::extent_v<decltype(ranges)>);
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -482,6 +502,7 @@ namespace RayTracingRT
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
 			// (53v) The character surface records / table (t12 / t13, raw; written per context by StageCharSurface; null: no record).
 			StageNullCharSurface();
+			StageNullDebugTools();  // (53z) the debug tools' views (written per context by StageDebugTools while they run)
 		}
 
 		// (45h) Null views in every alpha slot (the copy layers and the bindless table are filled on use).
@@ -566,7 +587,21 @@ namespace RayTracingRT
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the point-light trace root signature is over 64 DWORDs");
 		// (53v) + the character surface records (t12) and table (t13), raw buffers, in the same table (two more ranges: the table stays 1 DWORD;
 		// 64 in all).
-		D3D12_DESCRIPTOR_RANGE ranges[12]{};
+		// (53z) + the debug tools' views (PL_DEBUG: class table t14, per-pixel record u6, probe record u7) in the same table (three more ranges:
+		// the table stays 1 DWORD; 64 in all, checked offline by tools/harness53z rootsig53z).
+		D3D12_DESCRIPTOR_RANGE ranges[15]{};
+		ranges[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[12].NumDescriptors = 1;
+		ranges[12].BaseShaderRegister = 14;
+		ranges[12].OffsetInDescriptorsFromTableStart = kDynDbgTable - kDynPoint;
+		ranges[13].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[13].NumDescriptors = 1;
+		ranges[13].BaseShaderRegister = 6;
+		ranges[13].OffsetInDescriptorsFromTableStart = kDynDbgPixel - kDynPoint;
+		ranges[14].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[14].NumDescriptors = 1;
+		ranges[14].BaseShaderRegister = 7;
+		ranges[14].OffsetInDescriptorsFromTableStart = kDynDbgProbe - kDynPoint;
 		ranges[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[10].NumDescriptors = 1;
 		ranges[10].BaseShaderRegister = 12;
@@ -1280,6 +1315,308 @@ namespace RayTracingRT
 		device_->CreateShaderResourceView(a_context.reflectLampBuffer.Get(), &srv, StagingCpu(kDynReflectLamps));
 	}
 
+	// ---------------------------------------------------------------------------------------------
+	// (53z) Ray-tracing occluder diagnostics (RayProbe.h, Shaders/DebugTools.hlsli)
+	// ---------------------------------------------------------------------------------------------
+
+	void Backend::StageNullDebugTools()
+	{
+		if (!stagingHeap_ || !device_)
+			return;
+		D3D12_SHADER_RESOURCE_VIEW_DESC nullRaw{};
+		nullRaw.Format = DXGI_FORMAT_R32_TYPELESS;
+		nullRaw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		nullRaw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		nullRaw.Buffer.NumElements = 1;
+		nullRaw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+		device_->CreateShaderResourceView(nullptr, &nullRaw, StagingCpu(kDynDbgTable));
+		D3D12_UNORDERED_ACCESS_VIEW_DESC nullTexture{};
+		nullTexture.Format = DXGI_FORMAT_R32G32_UINT;
+		nullTexture.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(nullptr, nullptr, &nullTexture, StagingCpu(kDynDbgPixel));
+		D3D12_UNORDERED_ACCESS_VIEW_DESC nullRawUav{};
+		nullRawUav.Format = DXGI_FORMAT_R32_TYPELESS;
+		nullRawUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		nullRawUav.Buffer.NumElements = 1;
+		nullRawUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+		device_->CreateUnorderedAccessView(nullptr, nullptr, &nullRawUav, StagingCpu(kDynDbgProbe));
+	}
+
+	bool Backend::EnsureDebugTools(std::uint32_t a_width, std::uint32_t a_height)
+	{
+		// The debug variants (same root signatures), the probe buffers once, the per-pixel texture at the shared textures' size. A failure turns the
+		// tools off for the session (logged); the traces go on with their normal variants.
+		if (dbgFailed_ || !device_ || a_width == 0 || a_height == 0)
+			return false;
+		if (!dbgPipelinesMade_) {
+			dbgPipelinesMade_ = true;
+			auto make = [&](ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size, ComPtr<ID3D12PipelineState>& o_pipeline, const char* a_name) {
+				if (!a_root)
+					return;
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+				desc.pRootSignature = a_root;
+				desc.CS.pShaderBytecode = a_code;
+				desc.CS.BytecodeLength = a_size;
+				const HRESULT hr = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(&o_pipeline));
+				if (FAILED(hr)) {
+					o_pipeline.Reset();
+					logger::warn("[RayTracing] Diagnostics: the {} debug variant was rejected by the driver ({}); that trace runs without the debug tools", a_name,
+						HrString(hr));
+				}
+			};
+			make(rootSignature_.Get(), g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS), dbgSunPipeline_, "sun");
+			make(rootSignature_.Get(), g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS), dbgSunAlphaPipeline_, "sun (cut-outs)");
+			make(rootSignature_.Get(), g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS), dbgSunCharPipeline_, "sun (characters)");
+			make(rootSignature_.Get(), g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), dbgSunCharAlphaPipeline_, "sun (characters, cut-outs)");
+			make(pointRootSignature_.Get(), g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), dbgPointPipeline_, "point-light");
+			make(pointRootSignature_.Get(), g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), dbgPointAlphaPipeline_, "point-light (cut-outs)");
+			if (!dbgSunPipeline_ && !dbgPointPipeline_) {
+				logger::warn("[RayTracing] Diagnostics: no debug variant was accepted; the debug tools stay off this session");
+				dbgFailed_ = true;
+				return false;
+			}
+			logger::info("[RayTracing] Diagnostics: debug variants ready (sun {}, point lights {})", dbgSunPipeline_ ? "yes" : "no", dbgPointPipeline_ ? "yes" : "no");
+		}
+		if (!dbgProbe_ || !dbgProbeReadback_ || !dbgZero_) {
+			dbgProbe_ = CreateBuffer(RayProbe::kProbeBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+			dbgProbeReadback_ = CreateBuffer(RayProbe::kProbeBytes + kDbgPixelSlots * kDbgPixelSlotBytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+			dbgZero_ = CreateBuffer(RayProbe::kProbeBytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
+			void* zero = nullptr;
+			if (dbgZero_ && SUCCEEDED(dbgZero_->Map(0, nullptr, &zero)) && zero) {
+				std::memset(zero, 0, RayProbe::kProbeBytes);
+				dbgZero_->Unmap(0, nullptr);
+			} else
+				dbgZero_.Reset();
+			if (dbgProbe_)
+				dbgProbe_->SetName(L"CS RayTracing debug probe record");
+			if (!dbgProbe_ || !dbgProbeReadback_ || !dbgZero_) {
+				logger::warn("[RayTracing] Diagnostics: the probe buffers could not be created; the debug tools stay off this session");
+				dbgFailed_ = true;
+				return false;
+			}
+		}
+		if (!dbgPixel_.resource12 || dbgPixelWidth_ != a_width || dbgPixelHeight_ != a_height) {
+			if (dbgPixel_.resource12)
+				Retire(dbgPixel_.resource12, 0, nullptr);
+			dbgPixel_ = {};
+			dbgPixelWidth_ = dbgPixelHeight_ = 0;
+			// R32G32_UINT where it is shareable, else the four-channel format (the shader writes .xy of either).
+			dbgPixelFormat_ = DXGI_FORMAT_R32G32_UINT;
+			bool made = CreateSharedTexture(a_width, a_height, dbgPixelFormat_, true, true, dbgPixel_, "RayTracing DebugPixel", false);
+			if (!made) {
+				dbgPixel_ = {};
+				dbgPixelFormat_ = DXGI_FORMAT_R32G32B32A32_UINT;
+				made = CreateSharedTexture(a_width, a_height, dbgPixelFormat_, true, true, dbgPixel_, "RayTracing DebugPixel", false);
+			}
+			if (!made) {
+				dbgPixel_ = {};
+				logger::warn("[RayTracing] Diagnostics: the per-pixel debug texture could not be created; the debug tools stay off this session");
+				dbgFailed_ = true;
+				return false;
+			}
+			dbgPixelWidth_ = a_width;
+			dbgPixelHeight_ = a_height;
+			const UINT zero[4] = { 0, 0, 0, 0 };
+			context11_->ClearUnorderedAccessViewUint(dbgPixel_.uav11.Get(), zero);  // before this frame's ready signal: ordered before the trace
+			logger::info("[RayTracing] Diagnostics: per-pixel debug texture {}x{} (format {})", a_width, a_height, static_cast<int>(dbgPixelFormat_));
+		}
+		return true;
+	}
+
+	bool Backend::StageDebugTools(CommandContext& a_context, const FrameInput& a_input)
+	{
+		// This frame's class table (built by the instance loop) with its header into the context's upload buffer, and the three views into the
+		// staging slots (PublishDescriptors copies them into the block).
+		if (dbgTable_.size() < RayProbe::kTableHeaderWords)
+			return false;
+		const bool probe = a_input.debugTools.probe && !dbgProbeInFlight_;
+		dbgTable_[RayProbe::kTableWordMode] = a_input.debugTools.mode & (probe ? ~0u : ~0x100u);
+		dbgTable_[RayProbe::kTableWordPixel] = (a_input.debugTools.probeX & 0xFFFFu) | ((a_input.debugTools.probeY & 0xFFFFu) << 16);
+		dbgTable_[RayProbe::kTableWordSerial] = a_input.debugTools.serial;
+		const std::uint32_t words = static_cast<std::uint32_t>(dbgTable_.size());
+		if (!a_context.dbgTableBuffer || !a_context.dbgTableMapped || a_context.dbgTableCapacity < words) {
+			if (a_context.dbgTableBuffer) {
+				if (a_context.dbgTableMapped)
+					a_context.dbgTableBuffer->Unmap(0, nullptr);
+				Retire(a_context.dbgTableBuffer, 0, nullptr);
+			}
+			a_context.dbgTableBuffer.Reset();
+			a_context.dbgTableMapped = nullptr;
+			a_context.dbgTableCapacity = 0;
+			const std::uint32_t capacity = std::bit_ceil(std::max(words, 4096u));
+			auto buffer = CreateBuffer(static_cast<std::uint64_t>(capacity) * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
+			void* mapped = nullptr;
+			if (!buffer || FAILED(buffer->Map(0, nullptr, &mapped)) || !mapped)
+				return false;
+			buffer->SetName(L"CS RayTracing debug class table");
+			a_context.dbgTableBuffer = buffer;
+			a_context.dbgTableMapped = mapped;
+			a_context.dbgTableCapacity = capacity;
+		}
+		std::memcpy(a_context.dbgTableMapped, dbgTable_.data(), static_cast<std::size_t>(words) * 4);
+		D3D12_SHADER_RESOURCE_VIEW_DESC raw{};
+		raw.Format = DXGI_FORMAT_R32_TYPELESS;
+		raw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		raw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+		raw.Buffer.NumElements = words;
+		device_->CreateShaderResourceView(a_context.dbgTableBuffer.Get(), &raw, StagingCpu(kDynDbgTable));
+		D3D12_UNORDERED_ACCESS_VIEW_DESC pixel{};
+		pixel.Format = dbgPixelFormat_;
+		pixel.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(dbgPixel_.resource12.Get(), nullptr, &pixel, StagingCpu(kDynDbgPixel));
+		D3D12_UNORDERED_ACCESS_VIEW_DESC record{};
+		record.Format = DXGI_FORMAT_R32_TYPELESS;
+		record.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		record.Buffer.NumElements = RayProbe::kProbeWords;
+		record.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+		device_->CreateUnorderedAccessView(dbgProbe_.Get(), nullptr, &record, StagingCpu(kDynDbgProbe));
+		return true;
+	}
+
+	void Backend::RecordDebugPixelBarrier(ID3D12GraphicsCommandList4* a_list, bool a_toUav)
+	{
+		const D3D12_RESOURCE_BARRIER barrier = a_toUav ? Transition(dbgPixel_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) :
+		                                                 Transition(dbgPixel_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+		a_list->ResourceBarrier(1, &barrier);
+	}
+
+	void Backend::RecordProbePixelCopy(ID3D12GraphicsCommandList4* a_list, ID3D12Resource* a_texture, D3D12_RESOURCE_STATES a_state, std::uint32_t a_slot,
+		std::uint32_t a_x, std::uint32_t a_y)
+	{
+		// One texel of a production output (RGBA8) into its placed footprint after the record (512-byte aligned, 256-byte rows).
+		if (!a_texture || !dbgProbeReadback_ || a_slot >= kDbgPixelSlots)
+			return;
+		const D3D12_RESOURCE_DESC desc = a_texture->GetDesc();
+		if (a_x >= desc.Width || a_y >= desc.Height)
+			return;
+		const D3D12_RESOURCE_BARRIER pre = Transition(a_texture, a_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		a_list->ResourceBarrier(1, &pre);
+		D3D12_TEXTURE_COPY_LOCATION dst{}, src{};
+		dst.pResource = dbgProbeReadback_.Get();
+		dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+		dst.PlacedFootprint.Offset = RayProbe::kProbeBytes + static_cast<UINT64>(a_slot) * kDbgPixelSlotBytes;
+		dst.PlacedFootprint.Footprint.Format = desc.Format;
+		dst.PlacedFootprint.Footprint.Width = 1;
+		dst.PlacedFootprint.Footprint.Height = 1;
+		dst.PlacedFootprint.Footprint.Depth = 1;
+		dst.PlacedFootprint.Footprint.RowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
+		src.pResource = a_texture;
+		src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		src.SubresourceIndex = 0;
+		D3D12_BOX box{ a_x, a_y, 0, a_x + 1, a_y + 1, 1 };
+		a_list->CopyTextureRegion(&dst, 0, 0, 0, &src, &box);
+		const D3D12_RESOURCE_BARRIER post = Transition(a_texture, D3D12_RESOURCE_STATE_COPY_SOURCE, a_state);
+		a_list->ResourceBarrier(1, &post);
+		switch (a_slot) {
+		case kDbgSlotPLVis:
+			dbgProbeRecording_.plVis.valid = true;
+			break;
+		case kDbgSlotPLIdx:
+			dbgProbeRecording_.plIdx.valid = true;
+			break;
+		case kDbgSlotPLWide:
+			dbgProbeRecording_.plWide.valid = true;
+			break;
+		case kDbgSlotPLRem:
+			dbgProbeRecording_.plRem.valid = true;
+			break;
+		default:
+			dbgProbeRecording_.sunVis.valid = true;
+			break;
+		}
+	}
+
+	void Backend::RecordProbeRecordCopy(ID3D12GraphicsCommandList4* a_list, std::uint32_t a_firstWord, std::uint32_t a_words)
+	{
+		if (!dbgProbe_ || !dbgProbeReadback_)
+			return;
+		const D3D12_RESOURCE_BARRIER pre = Transition(dbgProbe_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		a_list->ResourceBarrier(1, &pre);
+		a_list->CopyBufferRegion(dbgProbeReadback_.Get(), static_cast<UINT64>(a_firstWord) * 4, dbgProbe_.Get(), static_cast<UINT64>(a_firstWord) * 4,
+			static_cast<UINT64>(a_words) * 4);
+		const D3D12_RESOURCE_BARRIER post = Transition(dbgProbe_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		a_list->ResourceBarrier(1, &post);
+	}
+
+	void Backend::CollectDebugProbe(std::size_t a_index)
+	{
+		auto& context = contexts_[a_index];
+		if (!context.probePending)
+			return;
+		context.probePending = false;
+		dbgProbeInFlight_ = false;
+		if (!dbgProbeReadback_)
+			return;
+		void* mapped = nullptr;
+		const std::size_t bytes = RayProbe::kProbeBytes + kDbgPixelSlots * kDbgPixelSlotBytes;
+		const D3D12_RANGE range{ 0, bytes };
+		if (FAILED(dbgProbeReadback_->Map(0, &range, &mapped)) || !mapped)
+			return;
+		auto& capture = dbgProbeRecording_;
+		capture.words.resize(RayProbe::kProbeWords);
+		std::memcpy(capture.words.data(), mapped, RayProbe::kProbeBytes);
+		auto texel = [&](RayProbe::PixelReadback& o_pixel, std::uint32_t a_slot) {
+			if (o_pixel.valid)
+				std::memcpy(o_pixel.rgba.data(), static_cast<const std::byte*>(mapped) + RayProbe::kProbeBytes + a_slot * kDbgPixelSlotBytes, 4);
+		};
+		texel(capture.plVis, kDbgSlotPLVis);
+		texel(capture.plIdx, kDbgSlotPLIdx);
+		texel(capture.plWide, kDbgSlotPLWide);
+		texel(capture.plRem, kDbgSlotPLRem);
+		texel(capture.sunVis, kDbgSlotSun);
+		const D3D12_RANGE none{ 0, 0 };
+		dbgProbeReadback_->Unmap(0, &none);
+		dbgProbeResult_ = std::move(capture);
+		capture = {};
+		dbgProbeReady_ = true;
+	}
+
+	bool Backend::TakeProbeResult(RayProbe::Capture& o_capture)
+	{
+		if (!dbgProbeReady_)
+			return false;
+		dbgProbeReady_ = false;
+		o_capture = std::move(dbgProbeResult_);
+		dbgProbeResult_ = {};
+		return true;
+	}
+
+	void Backend::ReleaseDebugTools()
+	{
+		if (dbgPixel_.resource12)
+			Retire(dbgPixel_.resource12, 0, nullptr);
+		dbgPixel_ = {};
+		dbgPixelWidth_ = dbgPixelHeight_ = 0;
+		dbgPixelView_ = 0;
+		for (auto& context : contexts_) {
+			if (context.dbgTableBuffer) {
+				if (context.dbgTableMapped)
+					context.dbgTableBuffer->Unmap(0, nullptr);
+				Retire(context.dbgTableBuffer, 0, nullptr);
+			}
+			context.dbgTableBuffer.Reset();
+			context.dbgTableMapped = nullptr;
+			context.dbgTableCapacity = 0;
+			context.probePending = false;
+		}
+		if (dbgProbe_)
+			Retire(dbgProbe_, 0, nullptr);
+		if (dbgProbeReadback_)
+			Retire(dbgProbeReadback_, 0, nullptr);
+		if (dbgZero_)
+			Retire(dbgZero_, 0, nullptr);
+		dbgProbe_.Reset();
+		dbgProbeReadback_.Reset();
+		dbgZero_.Reset();
+		dbgProbeInFlight_ = dbgProbeReady_ = false;
+		dbgProbeRecording_ = {};
+		dbgProbeResult_ = {};
+		dbgTable_.clear();
+		dbgTable_.shrink_to_fit();
+		StageNullDebugTools();
+	}
+
 	void Backend::StageNullCharSurface()
 	{
 		if (!stagingHeap_ || !device_)
@@ -1365,8 +1702,13 @@ namespace RayTracingRT
 			a_list->ResourceBarrier(2, post);
 		}
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
+		// (53z) The debug variant of the same shader (PL_DEBUG: the production trace with its output path) while a debug tool runs (the capture-only
+		// near-skip record keeps precedence).
+		ID3D12PipelineState* dbgPoint = (dbgFrameNow_ && !nearSkip) ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
 		if (nearSkip)
 			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
+		else if (dbgPoint)
+			a_list->SetPipelineState(dbgPoint);
 		else
 			a_list->SetPipelineState(alpha ? pointAlphaPipeline_.Get() : pointPipeline_.Get());
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &pl.constants, 0);
@@ -1456,7 +1798,29 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER readPre = Transition(pointDepthPrev_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_list->ResourceBarrier(1, &readPre);
 		}
+		if (dbgPoint)
+			RecordDebugPixelBarrier(a_list, true);
 		a_list->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
+		if (dbgPoint) {
+			// (53z) The per-pixel record back to COMMON; on a probe frame the production outputs at the pixel (as this trace left them) and the
+			// point section of the record are copied for read-back.
+			RecordDebugPixelBarrier(a_list, false);
+			const std::uint32_t view = a_input.debugTools.mode & 0xFu;
+			const std::uint32_t light = (a_input.debugTools.mode >> 4) & 0xFu;
+			if (view == RayProbe::kViewBlockers && light != RayProbe::kLightSun)
+				dbgPixelView_ = view;
+			if (dbgProbeNow_) {
+				const std::uint32_t x = a_input.debugTools.probeX, y = a_input.debugTools.probeY;
+				RecordProbePixelCopy(a_list, pointVis_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotPLVis, x, y);
+				RecordProbePixelCopy(a_list, pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotPLIdx, x, y);
+				if (wide)
+					RecordProbePixelCopy(a_list, pointWide_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotPLWide, x, y);
+				if (remainder)
+					RecordProbePixelCopy(a_list, pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotPLRem, x, y);
+				RecordProbeRecordCopy(a_list, 0, RayProbe::kProbeSun);
+				dbgProbeRecording_.pointTraced = true;
+			}
+		}
 		if (prevCopy) {
 			D3D12_RESOURCE_BARRIER prevPost = Transition(pointIdxPrev_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
 			a_list->ResourceBarrier(1, &prevPost);
@@ -2769,6 +3133,8 @@ namespace RayTracingRT
 				context.instanceAttrBuffer->Unmap(0, nullptr);  // (48f)
 			if (context.charSurfTableBuffer && context.charSurfTableMapped)
 				context.charSurfTableBuffer->Unmap(0, nullptr);  // (53v)
+			if (context.dbgTableBuffer && context.dbgTableMapped)
+				context.dbgTableBuffer->Unmap(0, nullptr);  // (53z)
 			context = {};
 		}
 		// (46b)
@@ -2785,6 +3151,21 @@ namespace RayTracingRT
 		pointVis_ = {};
 		pointIdx_ = {};
 		pointWide_ = {};  // (48a)
+		// (53z) The debug tools.
+		dbgPointPipeline_.Reset();
+		dbgPointAlphaPipeline_.Reset();
+		dbgSunPipeline_.Reset();
+		dbgSunAlphaPipeline_.Reset();
+		dbgSunCharPipeline_.Reset();
+		dbgSunCharAlphaPipeline_.Reset();
+		dbgPipelinesMade_ = dbgFailed_ = false;
+		dbgPixel_ = {};
+		dbgPixelWidth_ = dbgPixelHeight_ = 0;
+		dbgProbe_.Reset();
+		dbgProbeReadback_.Reset();
+		dbgZero_.Reset();
+		dbgProbeInFlight_ = dbgProbeReady_ = false;
+		dbgPixelView_ = 0;
 		pointRem_ = {};   // (50n)
 		pointWidePrev_.Reset();
 		pointBlueNoise_.Reset();  // (50b)
@@ -3368,6 +3749,7 @@ namespace RayTracingRT
 	void Backend::CollectTimestamps(std::size_t a_index)
 	{
 		auto& context = contexts_[a_index];
+		CollectDebugProbe(a_index);  // (53z) a probe frame's record and pixel copies
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
 		const bool pointPending = context.pointPending;
@@ -4355,6 +4737,15 @@ namespace RayTracingRT
 		std::uint32_t geometryEntries = 0;
 		if (a_input.materials && attr_ && reflectMatPipeline_ && EnsureInstanceAttrBuffer(context, maxInstances + static_cast<std::uint32_t>(skinDraws.size())))
 			instanceAttrs = static_cast<std::uint32_t*>(context.instanceAttrMapped);
+		// (53z) The debug tools' class table (header, then one uint2 per written instance in TLAS order, then the merged characters' member words)
+		// and, on a probe frame, the instances' names. Nothing of it while the tools are off.
+		const bool dbgTable = a_input.debugTools.on && !dbgFailed_;
+		const bool dbgNames = dbgTable && a_input.debugTools.probe && !dbgProbeInFlight_;
+		std::vector<std::uint32_t> dbgMembers;
+		if (dbgTable)
+			dbgTable_.assign(RayProbe::kTableHeaderWords, 0u);
+		if (dbgNames)
+			dbgProbeRecording_ = {};
 		for (const auto& instance : instances) {
 			const auto category = std::min<std::uint32_t>(instance.category, kInstanceCategories - 1);
 			if (instance.blas >= blas_.size()) {
@@ -4415,6 +4806,18 @@ namespace RayTracingRT
 				const std::uint32_t vertexColor = (attrHandle < blas_.size() && blas_[attrHandle].state != BlasState::Free) ? blas_[attrHandle].vertexColor : 0u;  // (53o)
 				WriteInstanceAttr(instanceAttrs, instanceCount, attrBase, attrTriangles, instance.material, category == kCategoryTerrain ? kInstanceAttrTerrain : 0u,
 					category == kCategoryTerrain ? 0u : vertexColor);
+			}
+			if (dbgTable) {
+				dbgTable_.push_back(RayProbe::InstanceWord(category == kCategoryTree || category == kCategoryAlpha ? RayProbe::kPartFoliage : RayProbe::kPartStatic, 0, 0));
+				dbgTable_.push_back(0u);
+				if (dbgNames) {
+					RayProbe::InstanceName name;
+					name.name = instance.label ? instance.label : "";
+					name.refID = instance.refID;
+					name.category = kInstanceCategoryNames[category];
+					name.partClass = static_cast<std::uint8_t>(dbgTable_[dbgTable_.size() - 2] & 0xFFu);
+					dbgProbeRecording_.instances.push_back(std::move(name));
+				}
 			}
 			descs[instanceCount++] = desc;
 		}
@@ -4477,6 +4880,21 @@ namespace RayTracingRT
 			if (surfWanted_) {
 				surfInst.push_back(UINT32_MAX);  // (53v) an alpha-tested shape: no record (the receiver probe never commits it)
 				surfInst.push_back(0);
+			}
+			if (dbgTable) {
+				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
+				dbgTable_.push_back(RayProbe::InstanceWord(partClass, RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));
+				dbgTable_.push_back(0u);
+				if (dbgNames) {
+					RayProbe::InstanceName name;
+					name.name = draw.name ? draw.name : "";
+					name.category = kInstanceCategoryNames[kCategoryCharacter];
+					name.partClass = static_cast<std::uint8_t>(partClass);
+					name.character = true;
+					name.npc = draw.npc;
+					name.owner = draw.owner & 0xFFFFFFu;
+					dbgProbeRecording_.instances.push_back(std::move(name));
+				}
 			}
 			descs[instanceCount++] = desc;
 			++characterInstances;
@@ -4546,9 +4964,48 @@ namespace RayTracingRT
 				}
 				++(any ? skinStats_.surfaceGroupsLastFrame : skinStats_.surfaceGroupsMissingLastFrame);
 			}
+			if (dbgTable) {
+				// Per member geometry (GeometryIndex = the build's member order); a held BLAS's order is the last build's: no member classes.
+				const bool listed = !group.held && group.members > 0 && static_cast<std::size_t>(group.firstMember) + group.members <= skinGroupMembers_.size();
+				const std::uint32_t flags = RayProbe::kInstCharacter | (group.npc ? RayProbe::kInstNpc : 0u) | (listed ? RayProbe::kInstMembers : 0u);
+				dbgTable_.push_back(RayProbe::InstanceWord(listed ? RayProbe::kPartBody : RayProbe::kPartUnknown, flags, listed ? group.members : 0u));
+				dbgTable_.push_back(static_cast<std::uint32_t>(dbgMembers.size()));  // relative; made absolute after the loop
+				RayProbe::InstanceName name;
+				for (std::uint32_t m = 0; listed && m < group.members; ++m) {
+					const std::uint32_t d = skinGroupMembers_[group.firstMember + m];
+					const bool valid = d < skinDraws.size();
+					const std::uint32_t partClass = valid && skinDraws[d].partClass != 0 ? skinDraws[d].partClass : RayProbe::kPartUnknown;
+					dbgMembers.push_back(partClass);
+					if (dbgNames) {
+						name.members.emplace_back(valid && skinDraws[d].name ? skinDraws[d].name : "");
+						name.memberClasses.push_back(static_cast<std::uint8_t>(partClass));
+					}
+				}
+				if (dbgNames) {
+					name.name = listed ? "(merged character)" : "(merged character, held BLAS: member order unknown)";
+					name.category = kInstanceCategoryNames[kCategoryCharacter];
+					name.partClass = listed ? RayProbe::kPartBody : RayProbe::kPartUnknown;
+					name.character = true;
+					name.npc = group.npc;
+					name.owner = group.owner & 0xFFFFFFu;
+					dbgProbeRecording_.instances.push_back(std::move(name));
+				}
+			}
 			descs[instanceCount++] = desc;
 			++characterInstances;
 			charactersTraced += group.members;
+		}
+		// (53z) The class table's instance count and absolute member offsets.
+		if (dbgTable) {
+			const std::uint32_t count = static_cast<std::uint32_t>((dbgTable_.size() - RayProbe::kTableHeaderWords) / 2);
+			const std::uint32_t memberBase = static_cast<std::uint32_t>(dbgTable_.size());
+			for (std::uint32_t i = 0; i < count; ++i) {
+				const std::size_t at = RayProbe::kTableHeaderWords + i * 2;
+				if (((dbgTable_[at] >> 8) & RayProbe::kInstMembers) != 0u)
+					dbgTable_[at + 1] += memberBase;
+			}
+			dbgTable_[RayProbe::kTableWordCount] = count;
+			dbgTable_.insert(dbgTable_.end(), dbgMembers.begin(), dbgMembers.end());
 		}
 		skinStats_.drawsLastFrame = charactersTraced;
 		skinStats_.instancesLastFrame = characterInstances;
@@ -4692,6 +5149,25 @@ namespace RayTracingRT
 		// (53h) The reflection lamp list of this context (its SRV goes into the block below).
 		StageReflectLamps(context, a_input);
 		StageCharSurface(context);  // (53v) the character surface records / table (t12 / t13)
+		// (53z) The debug tools: their views into the block (class table, per-pixel record, probe record) for the debug variants below. A probe
+		// frame starts from a zeroed record (a shorter ray list than the last probe's leaves nothing stale behind).
+		dbgPixelView_ = 0;
+		dbgFrameNow_ = a_input.debugTools.on && !dbgTable_.empty() && EnsureDebugTools(textureWidth_, textureHeight_) && StageDebugTools(context, a_input);
+		dbgProbeNow_ = dbgFrameNow_ && a_input.debugTools.probe && !dbgProbeInFlight_;
+		if (!dbgFrameNow_ && a_input.debugTools.on)
+			StageNullDebugTools();
+		if (dbgProbeNow_) {
+			dbgProbeRecording_.serial = a_input.debugTools.serial;
+			dbgProbeRecording_.pixelX = a_input.debugTools.probeX;
+			dbgProbeRecording_.pixelY = a_input.debugTools.probeY;
+			dbgProbeRecording_.renderWidth = a_input.renderWidth;
+			dbgProbeRecording_.renderHeight = a_input.renderHeight;
+			D3D12_RESOURCE_BARRIER zeroPre = Transition(dbgProbe_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST);
+			traceList->ResourceBarrier(1, &zeroPre);
+			traceList->CopyBufferRegion(dbgProbe_.Get(), 0, dbgZero_.Get(), 0, RayProbe::kProbeBytes);
+			D3D12_RESOURCE_BARRIER zeroPost = Transition(dbgProbe_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			traceList->ResourceBarrier(1, &zeroPost);
+		}
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)
@@ -4700,7 +5176,14 @@ namespace RayTracingRT
 			// (45i) The character variants only on frames with character instances: every other frame
 			// runs exactly the 45h pipelines.
 			const bool characterFrame = characterInstances > 0;
-			if (characterFrame)
+			// (53z) The debug variant of the same shader (SUN_DEBUG: the production trace with its output path) while a debug tool runs.
+			ID3D12PipelineState* dbgSun = nullptr;
+			if (dbgFrameNow_)
+				dbgSun = characterFrame ? (alphaFrame ? dbgSunCharAlphaPipeline_.Get() : dbgSunCharPipeline_.Get()) :
+				                          (alphaFrame ? dbgSunAlphaPipeline_.Get() : dbgSunPipeline_.Get());
+			if (dbgSun)
+				traceList->SetPipelineState(dbgSun);
+			else if (characterFrame)
 				traceList->SetPipelineState(alphaFrame ? charAlphaPipeline_.Get() : charPipeline_.Get());
 			else
 				traceList->SetPipelineState(alphaFrame ? alphaPipeline_.Get() : pipeline_.Get());
@@ -4714,7 +5197,22 @@ namespace RayTracingRT
 				table.ptr += static_cast<UINT64>(descriptorSize_) * (kAlphaDescriptorBase - 1);
 				traceList->SetComputeRootDescriptorTable(5, table);
 			}
+			if (dbgSun)
+				RecordDebugPixelBarrier(traceList, true);
 			traceList->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
+			if (dbgSun) {
+				RecordDebugPixelBarrier(traceList, false);
+				const std::uint32_t view = a_input.debugTools.mode & 0xFu;
+				const std::uint32_t light = (a_input.debugTools.mode >> 4) & 0xFu;
+				if ((view == RayProbe::kViewBlockers && light == RayProbe::kLightSun && a_input.sun) || (view == RayProbe::kViewGeometry && characterFrame))
+					dbgPixelView_ = view;
+				if (dbgProbeNow_) {
+					RecordProbePixelCopy(traceList, visibility_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotSun, a_input.debugTools.probeX,
+						a_input.debugTools.probeY);
+					RecordProbeRecordCopy(traceList, RayProbe::kProbeSun, RayProbe::kProbeWords - RayProbe::kProbeSun);
+					dbgProbeRecording_.sunTraced = true;
+				}
+			}
 		}
 		if (pointsInTraceList) {
 			// (46b) The point lights read the sun's result (sunlit pixels skip weak point lights).
@@ -4779,6 +5277,10 @@ namespace RayTracingRT
 				return Fail("point-light command list Close", hr);
 		}
 		lap(split.record);
+		// (53z) A probe frame: read back once this context's submission completed (CollectDebugProbe).
+		context.probePending = dbgProbeNow_ && (dbgProbeRecording_.sunTraced || dbgProbeRecording_.pointTraced);
+		if (context.probePending)
+			dbgProbeInFlight_ = true;
 		// (46f) RTAO: its own list on this context (recorded now, submitted right behind the trace).
 		const bool aoFrame = a_input.ao && RecordAOTrace(context, index, a_input, alphaFrame, Offset(block, kDynAO, descriptorSize_));
 		if (failed_)

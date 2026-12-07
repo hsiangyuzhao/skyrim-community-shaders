@@ -3430,6 +3430,31 @@ namespace RayTracingPointLights
 			if (reach_.size() > 8)
 				reach_.resize(8);
 		}
+		// (53z) The Ray Probe: every slotted group's strongest light (the probe frame only).
+		slotLabels_.clear();
+		if (a_config.labelSlots) {
+			for (const std::uint32_t g : order) {
+				const auto& group = groups[g];
+				if (group.slot == UINT32_MAX || !group.strongest)
+					continue;
+				const auto& s = *group.strongest;
+				SlotLabel e;
+				e.slot = group.slot;
+				e.kind = group.kind;
+				e.category = static_cast<std::uint8_t>(s.category);
+				e.native = group.native;
+				e.spot = group.spot;
+				e.radius = group.reach;
+				e.intensity = group.intensity;
+				std::copy_n(group.pos, 3, e.pos);
+				e.censusId = Util::LightCensus::StableIdOf(s.light);
+				std::memcpy(e.label, s.traits.label, sizeof(e.label));
+				e.label[sizeof(e.label) - 1] = '\0';
+				for (std::uint32_t i = 0; i < candidates.size(); ++i)
+					e.members += memberGroup[i] == g ? 1 : 0;
+				slotLabels_.push_back(e);
+			}
+		}
 		// (46g) Lights not seen for a while leave the history. (46s) By the last frame any rule looked at them.
 		if (a_frame % 300u == 0u)
 			std::erase_if(history_, [&](const auto& a_entry) { return !within(a_entry.second.seen, 600u, 10.0); });  // (50n) 10 s with Steady Light Selection

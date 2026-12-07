@@ -90,6 +90,51 @@ RWTexture2D<unorm float4> PLRem : register(u5);
 // entry, members; 0xFFFFFFFF = none); then per member geometry (first record, triangles; 0 = none)). Null views read 0: no record.
 ByteAddressBuffer CharSurface : register(t12);
 ByteAddressBuffer CharSurfaceTable : register(t13);
+#if defined(PL_DEBUG)
+// (53z) The diagnostics variant (Ray Tracing > Diagnostics: Characters: Shadow Blockers, the Ray Probe): this same trace with an output path
+// (DebugTools.hlsli): t14 the part-class table, u6 the per-pixel record, u7 the probe record (point table, Backend kDynDbg*).
+#	define DBG_TABLE_REG t14
+#	define DBG_PIXEL_REG u6
+#	define DBG_PROBE_REG u7
+#	include "DebugTools.hlsli"
+static bool g_dbgProbePx = false;  // this thread is the probe pixel
+// The probe record's per-light words (RayProbe.h ProbeLight).
+static const uint kPLStatusTraced = 1u, kPLStatusSkip = 2u, kPLStatusInto = 4u, kPLStatusOwn = 8u, kPLStatusCloth = 16u, kPLStatusBody = 32u,
+				  kPLStatusSmoothOwn = 64u, kPLStatusBeam = 128u, kPLStatusCharTest = 256u, kPLStatusCharCulled = 512u, kPLStatusOwnLight = 1024u,
+				  kPLStatusBelowSmooth = 2048u, kPLStatusSmoothRay = 4096u, kPLStatusBlocked = 8192u, kPLStatusCut = 16384u, kPLStatusFirst = 32768u;
+void DbgLightStore(uint a_word, uint a_value)
+{
+	if (g_dbgLight < kProbeLights)
+		DbgProbe.Store((kProbeLightBase + g_dbgLight * kProbeLightWords + a_word) * 4u, a_value);
+}
+void DbgLightStore3(uint a_word, float3 a_value)
+{
+	if (g_dbgLight < kProbeLights)
+		DbgProbe.Store3((kProbeLightBase + g_dbgLight * kProbeLightWords + a_word) * 4u, asuint(a_value));
+}
+void DbgLightOr(uint a_bits)
+{
+	if (g_dbgLight < kProbeLights) {
+		const uint a = (kProbeLightBase + g_dbgLight * kProbeLightWords + 1u) * 4u;
+		DbgProbe.Store(a, DbgProbe.Load(a) | a_bits);
+	}
+}
+void DbgHeaderStore(uint a_word, uint a_value)
+{
+	if (g_dbgProbePx)
+		DbgProbe.Store(a_word * 4u, a_value);
+}
+void DbgHeaderStore3(uint a_word, float3 a_value)
+{
+	if (g_dbgProbePx)
+		DbgProbe.Store3(a_word * 4u, asuint(a_value));
+}
+#else
+#	define DBG_CAND(q, verdict, rule)
+#	define DBG_AFTER(q, logOpaque)
+#	define DBG_RAY(kind)
+#	define DBG_ALPHA(a, thr)
+#endif
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -429,6 +474,7 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
 	}
+	DBG_ALPHA(alpha * info.AlphaScale * vertexAlpha, info.Threshold);
 	return alpha * info.AlphaScale * vertexAlpha >= info.Threshold;
 }
 #endif
@@ -589,16 +635,20 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
+		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint)) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
-		else
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 			budget -= 1u;
+		}
 	}
 #else
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
 	q.TraceRayInline(Scene, rayFlags, mask, ray);
 	q.Proceed();
 #endif
+	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -624,19 +674,28 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (q.CandidateInstanceContributionToHitGroupIndex() == owner && q.CandidateTriangleRayT() >= ownerTMax)
+		if (q.CandidateInstanceContributionToHitGroupIndex() == owner && q.CandidateTriangleRayT() >= ownerTMax) {
+			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 			continue;
+		}
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
 		if (!blocks) {
 			if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
 				blocks = true;
-			else
+			else {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				budget -= 1u;
+			}
+		}
+#else
+		if (!blocks) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (53z note) a cut-out instance: not tested without RT_ALPHA (never blocks)
 		}
 #endif
 		if (blocks) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 			q.Abort();
 		}
@@ -712,6 +771,15 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	if (!(len > 1e-4) || !all(isfinite(lifted)))
 		return false;
 	ns /= len;
+#if defined(PL_DEBUG)
+	DbgHeaderStore(55u, asuint(length(lifted - a_hitP)));  // the probe's receiver: how far the smooth start lifted the hit point
+	DbgHeaderStore3(56u, a_hitP);
+	DbgHeaderStore3(72u, n0);
+	DbgHeaderStore3(75u, n1);
+	DbgHeaderStore3(78u, n2);
+	DbgHeaderStore3(81u, float3(b0, b1, b2));
+	DbgHeaderStore3(84u, ns);
+#endif
 	if (dot(ns, -a_probeDir) < -0.25)
 		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
 	o_ns = ns;
@@ -748,38 +816,55 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 			continue;
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex();
 		const float t = q.CandidateTriangleRayT();
-		if (owner != 0u && key == owner && t >= ownerTMax)
+		if (owner != 0u && key == owner && t >= ownerTMax) {
+			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 			continue;
+		}
 		const uint id = q.CandidateInstanceID();
 		// (53t) The own body's opaque triangles under item 1 (the query starts at 0 for them); (53v) none with the smooth start.
 		[branch] if ((side || a_smoothOwn) && key == receiver && id == 0u)
 		{
-			if (a_smoothOwn || t < tMin)
+			if (a_smoothOwn || t < tMin) {
+				DBG_CAND(q, kVerdictRejected, a_smoothOwn ? kRuleSmooth : kRuleTMin);
 				continue;
+			}
 			if (q.CandidateTriangleFrontFace() == outerFront) {
+				DBG_CAND(q, kVerdictCommitted, kRuleNone);
 				q.CommitNonOpaqueTriangleHit();  // an outer side: the ray enters a part of the body from outside
 				q.Abort();
-			} else
+			} else {
+				DBG_CAND(q, kVerdictNoted, kRuleInside);
 				backMin = min(backMin, t);
+			}
 			continue;
 		}
-		if (t < tMin)
+		if (t < tMin) {
+			DBG_CAND(q, kVerdictRejected, kRuleTMin);
 			continue;  // (53t) a query from 0: everything else from the TMin as before (no alpha budget spent)
+		}
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
 		if (!blocks) {
 			if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
 				blocks = true;
-			else
+			else {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				budget -= 1u;
+			}
 		}
 #endif
-		if (!blocks)
+		if (!blocks) {
+#if !defined(RT_ALPHA)
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (53z note) a cut-out instance: not tested without RT_ALPHA
+#endif
 			continue;
+		}
 		if (key == receiver) {
+			DBG_CAND(q, kVerdictNoted, kRuleFacing);
 			o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
 			continue;
 		}
+		DBG_CAND(q, kVerdictCommitted, kRuleNone);
 		q.CommitNonOpaqueTriangleHit();
 		q.Abort();
 	}
@@ -811,22 +896,32 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (q.CandidateInstanceContributionToHitGroupIndex() != receiver || q.CandidateInstanceID() != 0u)
+		if (q.CandidateInstanceContributionToHitGroupIndex() != receiver || q.CandidateInstanceID() != 0u) {
+			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
 			continue;
+		}
 		const float t = q.CandidateTriangleRayT();
-		if (owner != 0u && receiver == owner && t >= ownerTMax)
+		if (owner != 0u && receiver == owner && t >= ownerTMax) {
+			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 			continue;
-		if (q.CandidateInstanceIndex() == r.inst && q.CandidateGeometryIndex() == r.geom && q.CandidatePrimitiveIndex() == r.prim)
+		}
+		if (q.CandidateInstanceIndex() == r.inst && q.CandidateGeometryIndex() == r.geom && q.CandidatePrimitiveIndex() == r.prim) {
+			DBG_CAND(q, kVerdictRejected, kRulePrimitive);
 			continue;  // the receiving triangle: the smooth surface lies above it
+		}
 		if (!side) {
+			DBG_CAND(q, kVerdictNoted, kRuleFacing);
 			o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
 			continue;
 		}
 		if (q.CandidateTriangleFrontFace() == outerFront) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 			q.Abort();
-		} else
+		} else {
+			DBG_CAND(q, kVerdictNoted, kRuleInside);
 			backMin = min(backMin, t);
+		}
 	}
 	o_tHit = q.CommittedRayT();
 	const bool blocked = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -855,10 +950,15 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (q.CandidateInstanceID() == 0u)
+		if (q.CandidateInstanceID() == 0u) {
+			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
-		else if (a_alphaKey && alphaKey == 0u && (a_tol <= 0.0 || abs(q.CandidateTriangleRayT() - kBodyProbe) <= a_tol))
+		} else if (a_alphaKey && alphaKey == 0u && (a_tol <= 0.0 || abs(q.CandidateTriangleRayT() - kBodyProbe) <= a_tol)) {
+			DBG_CAND(q, kVerdictNoted, kRuleNone);
 			alphaKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+		}
 	}
 	const bool opaque = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && (a_tol <= 0.0 || abs(q.CommittedRayT() - kBodyProbe) <= a_tol);
 	if (!opaque) {
@@ -1038,6 +1138,20 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	// (46c) A window beam's light is far outside: the ray ends where it leaves the captured interior. (46x) So does an aimed fill's.
 	if (g.beamLike)
 		tMax = min(tMax, ExitDistance(origin, dir));
+#if defined(PL_DEBUG)
+	DbgLightStore3(2u, origin);
+	DbgLightStore3(5u, origin - P);
+	DbgLightStore(8u, asuint(length(origin - P)));
+	DbgLightStore(9u, asuint(tMax));
+	DbgLightStore(10u, asuint(g.charTMin));
+	DbgLightStore(11u, asuint(len));
+	DbgLightStore3(12u, target);
+	DbgLightStore3(15u, dir);
+	DbgLightStore(40u, asuint(u.x));
+	DbgLightStore(41u, asuint(u.y));
+	DbgLightStore(42u, asuint(g.emitter));
+	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u));
+#endif
 	// (48a) Window Beams: Smooth Edges: a beam ray into the surface it starts from (depth normal facing away from it) is blocked there,
 	// with no ray (47z traced it: front faces culled for beams, the character ray's first units skipped, so it often came out lit).
 	bool intoSurface = beamSmooth && g.beamLike && dot(N, dir) <= 0.0;
@@ -1088,6 +1202,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		}
 		intoSurface = darkTraced;
 	}
+#if defined(PL_DEBUG)
+	DbgLightOr((ownRule ? kPLStatusOwn : 0u) | (clothRule ? kPLStatusCloth : 0u) | (bodyRule ? kPLStatusBody : 0u) | (intoSurface ? kPLStatusInto : 0u) |
+			   ((tMax <= 1.0 && !intoSurface) ? kPLStatusSkip : 0u));
+	DbgLightStore(20u, asuint(bodyFacing));
+	DbgLightStore(22u, asuint(bodyBack));
+#endif
 	if (tMax <= 1.0 && !intoSurface) {
 		o_skip = true;  // the surface is inside the clearance: lit
 		return false;
@@ -1097,8 +1217,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool blocked = true;
 	[branch] if (!intoSurface)
 	{
+		DBG_RAY(kRayScene);
 		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 		rays += 1u;
+#if defined(PL_DEBUG)
+		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
+#endif
 	}
 	float selfT = -1.0;  // (53r) the receiver's own nearest hit (body rule only)
 	if (!blocked && characters) {
@@ -1107,6 +1231,9 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		bool test = true;
 		if (flags & kFlagCharCull)
 			test = (!ownLight && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) || SphereOnSegment(origin, dir, tMax, C.Spheres[1]);
+#if defined(PL_DEBUG)
+		DbgLightOr((test ? kPLStatusCharTest : kPLStatusCharCulled) | (ownLight ? kPLStatusOwnLight : 0u));
+#endif
 		if (test) {
 			// (46e) A light carried by a traced character (Info.w = its key): that character's body is not tested.
 			const uint owner = src.Info.w & 0xFFFFFFu;
@@ -1117,7 +1244,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			{
 				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
 				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u;
+				DBG_RAY(kRayBody);
 				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, tHit, selfT);
+#if defined(PL_DEBUG)
+				DbgLightOr(smoothOwn ? kPLStatusSmoothOwn : 0u);
+				DbgLightStore(23u, smoothOwn ? 1u : 0u);
+#endif
 				[branch] if (!blocked && smoothOwn)
 				{
 					// The same sample point seen from the smooth start; above the smooth surface only (below it the smooth body is entered at once).
@@ -1127,9 +1259,18 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 					float tMaxS = lenS - asfloat(src.Info.y);
 					if (g.beamLike)
 						tMaxS = min(tMaxS, ExitDistance(recv.origin, dirS));
+#if defined(PL_DEBUG)
+					DbgLightStore3(24u, recv.origin);
+					DbgLightStore3(28u, dirS);
+					DbgLightStore(31u, asuint(tMaxS));
+					DbgLightOr((dot(recv.ns, dirS) >= 0.0 && tMaxS > 0.0) ? kPLStatusSmoothRay : kPLStatusBelowSmooth);
+					if (!(dot(recv.ns, dirS) >= 0.0 && tMaxS > 0.0) && g_dbgRelRule == kRuleSmooth)
+						g_dbgRelRule = kRuleBelowSmooth;  // the own-body hits the raw ray left to the smooth start: below the smooth surface, never tested
+#endif
 					[branch] if (dot(recv.ns, dirS) >= 0.0 && tMaxS > 0.0)
 					{
 						float tOwn, selfOwn;
+						DBG_RAY(kRayOwnSmooth);
 						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, max(lenS - max(C.Extra.w, 0.0), 0.0), tOwn, selfOwn);
 						rays += 1u;
 						if (blocked)
@@ -1138,11 +1279,26 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 							selfT = selfT < 0.0 ? selfOwn : min(selfT, selfOwn);
 					}
 				}
+#if defined(PL_DEBUG)
+				DbgListRay(origin, dir, 0.0, tMax, charMask, kRayListChar);
+				if (!blocked)
+					DbgNearSkip(origin, dir, min(g.charTMin, tMax), charMask, owner, ownerTMax, recv.code & 0xFFFFFFu);
+#endif
 			}
-			else if (owner != 0u)
+			else if (owner != 0u) {
+				DBG_RAY(kRayCharacter);
 				blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, tHit);
-			else
+			} else {
+				DBG_RAY(kRayCharacter);
 				blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, RAY_FLAG_NONE, tHit);
+			}
+#if defined(PL_DEBUG)
+			if (!(ownRule && recv.code != 0u)) {
+				DbgListRay(origin, dir, 0.0, tMax, ownLight ? kNpcMask : kCharacterMasks, kRayListChar);
+				if (!blocked)
+					DbgNearSkip(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, owner, ownerTMax, 0u);
+			}
+#endif
 			rays += 1u;
 #if defined(PL_NEARSKIP)
 			const float nearTMin = min(kCloseContactTMin, C.Bias.z);
@@ -1170,7 +1326,29 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			tHit = self >= bodyBack ? selfT : 0.0;
 			o_shadow = shadow;
 		}
+#if defined(PL_DEBUG)
+		// (53z) The facing rule's outcome: the own-body hit (noted by BlockedBody / OwnBodySmooth) is released by the facing weight (fully when
+		// self = 0, partly below 1); a true back face blocks with no ray.
+		if (selfT >= 0.0 && self < 0.999)
+			DbgRelease(g_dbgSelfRule == kRuleInside ? kRuleInside : kRuleFacing, g_dbgSelfClass, selfT);
+		if (shadow > 0.0) {
+			g_dbgHit = g_dbgPix;
+			g_dbgHitClass = self >= bodyBack ? g_dbgSelfClass : kPartNoRay;
+			g_dbgHitT = tHit;
+		}
+#endif
 	}
+#if defined(PL_DEBUG)
+	if (intoSurface && g_dbgPix) {
+		g_dbgHit = true;
+		g_dbgHitClass = kPartNoRay;
+		g_dbgHitT = 0.0;
+	}
+	DbgLightStore(18u, asuint(tHit));
+	DbgLightStore(19u, asuint(o_shadow));
+	DbgLightStore(21u, asuint(selfT));
+	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
+#endif
 	o_tHit = tHit;
 	return blocked;
 }
@@ -1387,6 +1565,40 @@ groupshared uint gsMask[2];
 	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless;
 	const bool remainder = (flags & kFlagRemainder) != 0u;  // (50n)
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
+#if defined(PL_DEBUG)
+	// (53z) The diagnostics' mode (DebugTools.hlsli table header): which output this frame wants.
+	const uint dbgMode = DbgTableMode();
+	const uint dbgLightSel = (dbgMode >> 4u) & 0xFu;
+	const bool dbgPixelOut = (dbgMode & 0xFu) == kDbgViewBlockers && dbgLightSel != kDbgLightSun;
+	{
+		const uint dbgPx = DbgTable.Load(kDbgWordPixel * 4u);
+		g_dbgProbePx = (dbgMode & 0x100u) != 0u && uint(p.x) == (dbgPx & 0xFFFFu) && uint(p.y) == (dbgPx >> 16u);
+	}
+	g_dbgCandBase = kProbeCandBase;
+	g_dbgCandStride = kProbeCandPerLight;
+	g_dbgCandMax = kProbeCandMax;
+	if (g_dbgProbePx) {
+		DbgHeaderStore(0u, kProbeMagic);
+		DbgHeaderStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
+		DbgHeaderStore(2u, uint(p.x) | (uint(p.y) << 16u));
+		DbgHeaderStore(3u, (valid ? 1u : 0u) | (all(mask == 0u) ? 256u : 0u));
+		DbgHeaderStore3(4u, P);
+		DbgHeaderStore(7u, asuint(DepthMask[p]));
+		DbgHeaderStore(8u, asuint(length(P)));
+		DbgHeaderStore(30u, flags);
+		DbgHeaderStore(31u, scanWord >> 8u);
+		DbgHeaderStore(32u, K);
+		DbgHeaderStore(62u, asuint(C.Params.y));
+		[unroll] for (uint dl = 0u; dl < kProbeLights; ++dl)
+		{
+			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords) * 4u, 0u);  // no light in this record (yet)
+			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + 1u) * 4u, 0u);
+		}
+		DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, 0u);
+	}
+	if (dbgPixelOut && (!valid || all(mask == 0u)))
+		DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
+#endif
 	if (!valid || all(mask == 0u)) {
 		PLVis[p] = 1.0;
 		PLIdx[p] = 0.0;
@@ -1463,7 +1675,18 @@ groupshared uint gsMask[2];
 	uint bodyProbeRays = 0u;
 	[branch] if (bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
 	{
+#if defined(PL_DEBUG)
+		g_dbgLight = g_dbgProbePx ? kProbeRecvLight : 0xFFFFFFFFu;
+		g_dbgCount = 0u;
+		g_dbgListed = 0u;
+		g_dbgRay = kRayReceiver;
+#endif
 		recv = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
+#if defined(PL_DEBUG)
+		if (g_dbgProbePx)
+			DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, g_dbgCount);
+		g_dbgLight = 0xFFFFFFFFu;
+#endif
 		bodyPixel = recv.code != 0u;
 	}
 	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
@@ -1584,7 +1807,18 @@ groupshared uint gsMask[2];
 	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
 	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))
 	{
+#if defined(PL_DEBUG)
+		g_dbgLight = g_dbgProbePx ? kProbeRecvLight : 0xFFFFFFFFu;
+		g_dbgCount = 0u;
+		g_dbgListed = 0u;
+		g_dbgRay = kRayReceiver;
+#endif
 		recv = BodyKeyAt(P, V, N, dist, !bodyPixel, !bodyPixel && (bodyRules & kBody2OnBody) != 0u, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
+#if defined(PL_DEBUG)
+		if (g_dbgProbePx)
+			DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, g_dbgCount);
+		g_dbgLight = 0xFFFFFFFFu;
+#endif
 	}
 	float threshold = max(total * C.Extra.x, C.Extra.y);
 	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut ((50n) the floors as new ones)
@@ -1616,6 +1850,39 @@ groupshared uint gsMask[2];
 	uint fadeLo = 0xFFFFFFFFu, fadeHi = 0xFFFFu;
 	bool extraUsed = false;      // (48c) an extra rank traced here
 	bool extraWideWant = false;  // (48c) an extra rank 4 - 5 passed its cut (traced with PLWide, else left out)
+#if defined(PL_DEBUG)
+	// (53z) The receiver as the production code sees it (probe header), and the pixel record's choice (the strongest traced light or a slot).
+	g_dbgRecvKey = (recv.code != kBodyKeyUnknown) ? (recv.code & 0xFFFFFFu) : 0u;
+	if (g_dbgProbePx) {
+		DbgHeaderStore(3u, 1u | (bodyPixel ? 2u : 0u) | (clothCand ? 4u : 0u) | (characters ? 8u : 0u) | (rtSurface ? 16u : 0u) | (bodyBeam ? 32u : 0u) |
+							   (bodyLamp ? 64u : 0u));
+		DbgHeaderStore3(9u, N);
+		DbgHeaderStore3(12u, NRank);
+		DbgHeaderStore3(15u, bodyN);
+		DbgHeaderStore(18u, asuint(bodyMargin));
+		DbgHeaderStore(19u, recv.code);
+		DbgHeaderStore(20u, recv.inst);
+		DbgHeaderStore(21u, recv.geom);
+		DbgHeaderStore(22u, recv.prim);
+		DbgHeaderStore(23u, recv.smooth);
+		DbgHeaderStore3(24u, recv.origin);
+		DbgHeaderStore3(27u, recv.ns);
+		DbgHeaderStore(33u, asuint(threshold));
+		DbgHeaderStore(34u, asuint(total));
+		DbgHeaderStore(35u, asuint(sunGate));
+		[unroll] for (uint dh = 0u; dh < 6u; ++dh)
+		{
+			DbgHeaderStore(36u + dh, bestIdx[dh]);
+			DbgHeaderStore(42u + dh, asuint(bestC[dh]));
+		}
+		DbgHeaderStore(54u, count);
+		uint recvFlags;
+		DbgHeaderStore(59u, (recv.code != kBodyKeyUnknown && recv.code != 0u && (recv.code & kBodyFrontKnown) != 0u) ? DbgClassOf(recv.inst, recv.geom, recvFlags) : kPartNone);
+		DbgHeaderStore(63u, asuint(bias));
+	}
+	float dbgBestC = -1.0;
+	uint2 dbgRec = uint2(0x80000000u, 0u);
+#endif
 	[unroll] for (uint k = 0u; k < 6u; ++k)
 	{
 		// (53r) Lamp Light on a body pixel: a first-ranked light (engine shadow-map light / spot) skips the cuts (traced wherever it lights the skin).
@@ -1624,6 +1891,26 @@ groupshared uint gsMask[2];
 		{
 			firstK = (Sources[bestIdx[k] - 1u].Info.x & (kSourceNative | kSourceSpot)) != 0u;
 		}
+#if defined(PL_DEBUG)
+		g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
+		if (g_dbgProbePx && bestIdx[k] != 0u) {
+			const PLSource ds = Sources[bestIdx[k] - 1u];
+			DbgLightStore(0u, bestIdx[k]);
+			DbgLightStore(1u, kPLStatusCut | (firstK ? kPLStatusFirst : 0u));
+			DbgLightStore(35u, asuint(bestC[k]));
+			DbgLightStore(36u, asuint(threshold));
+			DbgLightStore(43u, ds.Info.x);
+			DbgLightStore(44u, ds.Info.w);
+			DbgLightStore3(45u, ds.PosRadius.xyz);
+			DbgLightStore(48u, asuint(ds.PosRadius.w));
+			DbgLightStore(49u, k);
+			DbgLightStore(32u, 0u);
+			DbgLightStore(33u, 0u);
+			DbgLightStore(34u, 0u);
+			DbgLightStore(39u, 255u);
+		}
+		g_dbgLight = 0xFFFFFFFFu;
+#endif
 		if (bestIdx[k] == 0u || (!firstK && bestC[k] < ((sticky && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]))) ? stickyThreshold : threshold)))
 			continue;
 		float softStart = threshold;  // (49m) Soft Hand-Off: the cut this light passed (the non-sticky one)
@@ -1642,6 +1929,15 @@ groupshared uint gsMask[2];
 			extraUsed = true;
 			softStart = max(softStart, total * kExtraShare);
 		}
+#if defined(PL_DEBUG)
+		g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
+		DbgLightStore(1u, firstK ? kPLStatusFirst : 0u);
+		g_dbgCount = 0u;
+		g_dbgListed = 0u;
+		g_dbgLost = 0u;
+		DbgPixelReset();
+		g_dbgPix = dbgPixelOut && (dbgLightSel == kDbgLightStrongest || dbgLightSel - 1u == k);
+#endif
 		const PLSource src = Sources[bestIdx[k] - 1u];
 		const SlotGeom g = MakeSlotGeom(src, P, N, NRank, bias, flags);
 		// A point on the emitter's disc (R2 step per slot: the slots decorrelate).
@@ -1694,6 +1990,20 @@ groupshared uint gsMask[2];
 		if (!blocked && !skip && g_nearSkip)
 			nearSkipBits |= 1u << k;
 #endif
+#if defined(PL_DEBUG)
+		DbgLightStore(32u, g_dbgCount);
+		DbgLightStore(33u, g_dbgListed);
+		DbgLightStore(34u, g_dbgLost);
+		if (g_dbgPix) {
+			const uint2 dr = DbgPixelRecord(skip ? 3u : (blocked ? 2u : 1u), k, blocked ? shadowAmount : 0.0);
+			if (dbgLightSel != kDbgLightStrongest || bestC[k] > dbgBestC) {
+				dbgRec = dr;
+				dbgBestC = bestC[k];
+			}
+		}
+		g_dbgPix = false;
+		g_dbgLight = 0xFFFFFFFFu;
+#endif
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
@@ -1740,6 +2050,21 @@ groupshared uint gsMask[2];
 				visA[fs] = (128.0 + round((1.0 - shadow) * 126.0)) / 255.0;
 		}
 	}
+#if defined(PL_DEBUG)
+	// (53z) The probe: each slot's value as written to PLVis / PLWide (the self-check compares the read-back texture with it) and its fade byte.
+	if (g_dbgProbePx) {
+		[unroll] for (uint dv = 0u; dv < 6u; ++dv)
+		{
+			g_dbgLight = dv;
+			if (idxA[dv] != 0u) {
+				DbgLightStore(39u, uint(saturate(visA[dv]) * 255.0 + 0.5));
+				DbgLightStore(37u, dv < 4u ? (fadeLo >> (8u * dv)) & 0xFFu : (fadeHi >> (8u * (dv - 4u))) & 0xFFu);
+				DbgLightStore(38u, (hitBits >> (3u * dv)) & 7u);
+			}
+		}
+		g_dbgLight = 0xFFFFFFFFu;
+	}
+#endif
 	// (50n) Remainder Ray (Ratio Estimator, Heitz et al. 2018; see kFlagRemainder): R = the sources of the tile that light P and hold no slot here
 	// (engine shadow-map lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with
 	// sum_{i<=j} C_i >= u x sum_R C (p_j = C_j / sum_R C), whose ray (the slot rays' geometry, disc sample of its own) gives V_j.
@@ -1815,8 +2140,28 @@ groupshared uint gsMask[2];
 #if defined(PL_NEARSKIP)
 				g_nearSkip = false;
 #endif
+#if defined(PL_DEBUG)
+				g_dbgLight = g_dbgProbePx ? 6u : 0xFFFFFFFFu;
+				g_dbgCount = 0u;
+				g_dbgListed = 0u;
+				g_dbgLost = 0u;
+				DbgLightStore(0u, pick);
+				DbgLightStore(1u, 0u);
+				DbgLightStore(43u, src.Info.x);
+				DbgLightStore(44u, src.Info.w);
+				DbgLightStore3(45u, src.PosRadius.xyz);
+				DbgLightStore(48u, asuint(src.PosRadius.w));
+				DbgLightStore(49u, 6u);
+				DbgLightStore(36u, asuint(sumR));
+#endif
 				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
+#if defined(PL_DEBUG)
+				DbgLightStore(32u, g_dbgCount);
+				DbgLightStore(33u, g_dbgListed);
+				DbgLightStore(34u, g_dbgLost);
+				g_dbgLight = 0xFFFFFFFFu;
+#endif
 				const bool shadowed = blocked && !skip;
 				// (53q) 0 at full strength, as before. (53r) A body rule's partial shadow scales it (shadowAmount is 1 elsewhere).
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
@@ -1834,6 +2179,10 @@ groupshared uint gsMask[2];
 			}
 		}
 		PLRem[p] = rem;
+#if defined(PL_DEBUG)
+		DbgHeaderStore(70u, asuint(rem.x));
+		DbgHeaderStore(71u, asuint(rem.y));
+#endif
 	}
 	// (53p) Window Fill Lights: Trace Soft: per wave, the pixels where a window fill holds a traced slot, and of those the pixels whose best
 	// light left out of the ranking is not a window fill and passes the pixel's cut (a fixture the window fill pushed out of the top K).
@@ -1950,6 +2299,12 @@ groupshared uint gsMask[2];
 			idx = 0xFFu;
 		}
 	}
+#if defined(PL_DEBUG)
+	if (dbgPixelOut)
+		DbgPixel[p] = dbgRec;
+	DbgHeaderStore(61u, rays);
+	DbgHeaderStore(3u, (g_dbgProbePx ? DbgProbe.Load(3u * 4u) : 0u) | (remainder ? 512u : 0u) | (wide ? 1024u : 0u) | (softCut ? 2048u : 0u));
+#endif
 	PLVis[p] = vis;
 #if defined(PL_NEARSKIP)
 	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, ((uint(C.Params.y) & 0xFFFFu) << 16u) | nearSkipBits);

@@ -103,6 +103,9 @@ namespace Util::LightCensus
 		Count
 	};
 	const char* CategoryName(Category a_category);
+	/// (53z) The capture's stable ID of one light (as a census file lists it, without the numbering of exact duplicates); 0 when unreadable.
+	/// Render thread (the Ray Probe).
+	std::uint64_t StableIdOf(RE::BSLight* a_light);
 
 	/// (46s) Radius of the fixture-mesh scan around a meshless "torch" light (Traits::nearMeshDistance).
 	inline constexpr float kMeshScanRadius = 400.0f;

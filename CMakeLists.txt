@@ -341,6 +341,41 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA and PL_NEARSKIP, cs_6_5)"
     VERBATIM
 )
+# (53z) Diagnostics-only variants (PL_DEBUG / SUN_DEBUG): the same production trace code with the blocker /
+# geometry / ray-probe recorders compiled in; dispatched only while a 53z debug tool is active.
+set(CS_RT_DEBUG_TOOLS_INCLUDE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/DebugTools.hlsli"
+)
+set(CS_RT_DEBUG_SHADER_HEADERS)
+foreach(
+    _cs_dbg_variant
+    "TracePointLightsDebug;POINT;-DPL_DEBUG=1"
+    "TracePointLightsDebugAlpha;POINT;-DPL_DEBUG=1;-DRT_ALPHA=1"
+    "TraceShadowsDebug;SUN;-DSUN_DEBUG=1"
+    "TraceShadowsDebugAlpha;SUN;-DSUN_DEBUG=1;-DRT_ALPHA=1"
+    "TraceShadowsDebugChar;SUN;-DSUN_DEBUG=1;-DRT_CHARACTERS=1"
+    "TraceShadowsDebugCharAlpha;SUN;-DSUN_DEBUG=1;-DRT_CHARACTERS=1;-DRT_ALPHA=1"
+)
+    list(GET _cs_dbg_variant 0 _cs_dbg_name)
+    list(GET _cs_dbg_variant 1 _cs_dbg_kind)
+    list(SUBLIST _cs_dbg_variant 2 -1 _cs_dbg_defines)
+    if(_cs_dbg_kind STREQUAL "POINT")
+        set(_cs_dbg_source "${CS_RT_POINT_SHADER_SOURCE}")
+    else()
+        set(_cs_dbg_source "${CS_RT_SHADER_SOURCE}")
+    endif()
+    set(_cs_dbg_header "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/${_cs_dbg_name}CS.dxil.h")
+    add_custom_command(
+        OUTPUT "${_cs_dbg_header}"
+        COMMAND
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_dbg_defines} -Fh
+            "${_cs_dbg_header}" -Vn g_${_cs_dbg_name}CS "${_cs_dbg_source}"
+        DEPENDS "${_cs_dbg_source}" "${CS_RT_DEBUG_TOOLS_INCLUDE}"
+        COMMENT "Compiling Ray Tracing DXIL (${_cs_dbg_name}CS, cs_6_5)"
+        VERBATIM
+    )
+    list(APPEND CS_RT_DEBUG_SHADER_HEADERS "${_cs_dbg_header}")
+endforeach()
 # (46f) RTAO: short cosine-weighted occlusion rays, its own list after the sun trace (second fence).
 set(CS_RT_AO_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceAOCS.hlsl"
@@ -453,6 +488,7 @@ target_sources(
     PRIVATE
         "${CS_RT_REFLECT_SHADER_HEADER}"
         ${CS_RT_FOG_SHADER_HEADERS}
+        ${CS_RT_DEBUG_SHADER_HEADERS}
         "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}"
         "${CS_RT_REFLECT_MAT_SHADER_HEADER}"
         "${CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER}"

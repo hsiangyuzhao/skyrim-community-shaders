@@ -281,6 +281,7 @@ namespace RayTracingCharacters
 			float samples[kContentSamples * 3]{};
 			bool face = false;
 			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
+			std::uint8_t partClass = 0;  // (53z) RayProbe::PartClass (Diagnostics: Shadow Blockers, RT Geometry, the Ray Probe; Per Shape list)
 			/// (47q) Part of a body-only NPC's trace: in the merged BLAS and neither a physics part nor hair.
 			[[nodiscard]] bool BodyPart() const { return grouped && !physics && !hair; }
 		};
