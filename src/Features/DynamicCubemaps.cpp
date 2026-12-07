@@ -364,15 +364,17 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 
 	uint index = a_reflections ? 1 : 0;
 
-	ID3D11UnorderedAccessView* uavs[3];
+	ID3D11UnorderedAccessView* uavs[4];
 	if (a_reflections) {
 		uavs[0] = envCaptureReflectionsTexture->uav.get();
 		uavs[1] = envCaptureRawReflectionsTexture->uav.get();
 		uavs[2] = envCapturePositionReflectionsTexture->uav.get();
+		uavs[3] = envCaptureValidityReflectionsTexture->uav.get();  // (53y)
 	} else {
 		uavs[0] = envCaptureTexture->uav.get();
 		uavs[1] = envCaptureRawTexture->uav.get();
 		uavs[2] = envCapturePositionTexture->uav.get();
+		uavs[3] = envCaptureValidityTexture->uav.get();  // (53y)
 	}
 
 	if (resetCapture[index]) {
@@ -380,14 +382,18 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 		context->ClearUnorderedAccessViewFloat(uavs[0], clearColor);
 		context->ClearUnorderedAccessViewFloat(uavs[1], clearColor);
 		context->ClearUnorderedAccessViewFloat(uavs[2], clearColor);
+		context->ClearUnorderedAccessViewFloat(uavs[3], clearColor);  // (53y) nothing captured from anywhere yet
+		++captureResetCount[index];
 		resetCapture[index] = false;
 		irradianceSinceReset[index] = 0;  // (49h) the composite's raw cubemap brightness warms up again
 		rebuildReason = "loading screen";  // (53i)
 	}
 
-	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 
 	UpdateCubemapCB updateData{};
+	updateData.CaptureAnchor = CaptureAnchor();  // (53y)
+	updateData.CaptureClock = static_cast<float>(captureClock);
 
 	static float3 cameraPreviousPosAdjust[2] = { { 0, 0, 0 }, { 0, 0, 0 } };
 	updateData.CameraPreviousPosAdjust = cameraPreviousPosAdjust[index];
@@ -420,7 +426,8 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	uavs[0] = nullptr;
 	uavs[1] = nullptr;
 	uavs[2] = nullptr;
-	context->CSSetUnorderedAccessViews(0, 3, uavs, nullptr);
+	uavs[3] = nullptr;
+	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
 
 	srvs[0] = nullptr;
 	srvs[1] = nullptr;
@@ -542,6 +549,9 @@ void DynamicCubemaps::UpdateCubemap()
 {
 	TracyD3D11Zone(globals::state->tracyCtx, "Cubemap Update");
 	UpdateDiagnostics();  // (53i) readback / preview of the previous frames' probes while the Diagnostics node is open
+	// (53y) The capture clock (envCaptureValidity*Texture.w): paused-aware seconds.
+	if (globals::game::deltaTime && globals::game::ui && !globals::game::ui->GameIsPaused())
+		captureClock += std::clamp(static_cast<double>(*globals::game::deltaTime), 0.0, 0.25);
 	// (49h) A weather that arrives in one step (console, script: the new weather already at full share) leaves the captures
 	// showing the old sky for ~5 captures; the composite's raw cubemap brightness warms up again (CubemapTrust). Normal
 	// transitions blend slowly enough for the captures to follow.
@@ -699,6 +709,28 @@ void DynamicCubemaps::SetupResources()
 		envCapturePositionReflectionsTexture->CreateSRV(srvDesc);
 		envCapturePositionReflectionsTexture->CreateUAV(uavDesc);
 
+		{
+			// (53y) Capture validity: world positions and a clock need 32-bit floats; one mip (read with a point sampler).
+			D3D11_TEXTURE2D_DESC validityDesc = texDesc;
+			validityDesc.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+			validityDesc.MipLevels = 1;
+			validityDesc.MiscFlags = D3D11_RESOURCE_MISC_TEXTURECUBE;
+			validityDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			D3D11_SHADER_RESOURCE_VIEW_DESC validitySrv = {};
+			validitySrv.Format = validityDesc.Format;
+			validitySrv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+			validitySrv.TextureCube.MostDetailedMip = 0;
+			validitySrv.TextureCube.MipLevels = 1;
+			D3D11_UNORDERED_ACCESS_VIEW_DESC validityUav = uavDesc;
+			validityUav.Format = validityDesc.Format;
+			envCaptureValidityTexture = std::make_unique<Texture2D>(validityDesc);
+			envCaptureValidityTexture->CreateSRV(validitySrv);
+			envCaptureValidityTexture->CreateUAV(validityUav);
+			envCaptureValidityReflectionsTexture = std::make_unique<Texture2D>(validityDesc);
+			envCaptureValidityReflectionsTexture->CreateSRV(validitySrv);
+			envCaptureValidityReflectionsTexture->CreateUAV(validityUav);
+		}
+
 		texDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;
 		srvDesc.Format = texDesc.Format;
 		uavDesc.Format = texDesc.Format;
@@ -762,6 +794,17 @@ void DynamicCubemaps::Reset()
 		activeReflections = true;
 		fakeReflections = true;
 	}
+}
+
+float3 DynamicCubemaps::CaptureAnchor()
+{
+	// (53y) Where the player stands: in third person the camera orbits the player, so the eye would count a look round as a move.
+	if (auto* player = RE::PlayerCharacter::GetSingleton(); player && player->Get3D()) {
+		const auto p = player->GetPosition();
+		return { p.x, p.y, p.z };
+	}
+	const auto eye = Util::GetEyePosition(0);
+	return { eye.x, eye.y, eye.z };
 }
 
 float DynamicCubemaps::CubemapTrust() const
