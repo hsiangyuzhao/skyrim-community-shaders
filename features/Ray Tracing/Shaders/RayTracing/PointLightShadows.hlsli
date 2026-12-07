@@ -64,6 +64,8 @@ namespace RTPointShadows
 	// Light Limit Fix's strict-light flag word (LightLimitFix::StrictFlags) bit for the switch (C++ LightLimitFix::kStrictFlagOwnRtOnly; kept
 	// here, not in LightLimitFix.hlsli, so the shaders that do not read it keep their source text).
 	static const uint kStrictFlagOwnRtOnly = 4u;
+	// (53w) "Hair and Eyes: Shadow of the Surface Just Behind" (C++ LightLimitFix::kStrictFlagNearby; with Own RT Shadow Only).
+	static const uint kStrictFlagNearby = 8u;
 
 	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
 	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
@@ -90,10 +92,83 @@ namespace RTPointShadows
 		return traced;
 	}
 
+	/// (53w) The light's visibility at a pixel whose slots are loaded (a_ids / a_visibility): its source, the second source (Give to Nearby
+	/// Fires) and the window fill strength -- the 53p - 53v "same surface" branch of GetEx, moved here unchanged so the nearby taps share it.
+	bool TagVisibility(uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
+	{
+		const uint source = a_tag & kSourceMask;
+		const uint second = (a_tag >> kSecondShift) & kSourceMask;
+		const uint code = TagCode(a_tag);
+		float v1, v2;
+		const bool t1 = SlotVisibility(source, a_tag, a_pixel, a_ids, a_visibility, v1);
+		bool t2 = false;
+		v2 = 1.0;
+		[branch] if (second != 0u)
+			t2 = SlotVisibility(second, a_tag, a_pixel, a_ids, a_visibility, v2);
+		const float w2 = second != 0u ? float(code + 1u) / 16.0 : 0.0;
+		o_visibility = (t1 && t2) ? lerp(v1, v2, w2) : (t1 ? v1 : v2);
+		// Window Fill Shadow Strength.
+		[branch] if (second == 0u && code != 0u)
+			o_visibility = 1.0 - (1.0 - o_visibility) * (1.0 - float(code) / 7.0);
+		return t1 || t2;
+	}
+
+	// (53w) "Hair and Eyes: Shadow of the Surface Just Behind" (kStrictFlagNearby, with Own RT Shadow Only; lights WITHOUT an engine shadow map
+	// only: an engine shadow-map light keeps its mask channel, as in 53v). A fragment that is not the depth-buffer surface (hair cards, eyes,
+	// glass) has no traced visibility of its own. Instead of none (53v: the light shone through the bear-head arch onto eyes and hair), it takes
+	// the traced visibility of the depth-buffer surfaces right around and behind it: five taps, its own pixel and four at +-r (camera x / y at
+	// the fragment, r = clamp(gap, kNearbyRadiusMin, kNearbyRadiusMax), gap = how far the surface behind lies behind it). A tap counts by how
+	// close its surface lies behind the fragment (full within kNearbyFull units, none past kNearbyNone; a surface up to kNearbyFront in front
+	// counts as touching) and only where the trace has this light there. Of the best-matching taps (weight >= 0.5 when any has it) the MOST
+	// LIT is taken (a hair card's own shadow on the skin under it is a thin stripe pattern: one lit neighbour is enough), so the head's shadow
+	// band on back hair (53o: the back's shadow copied 1 - 6 units in front of it) does not come back, while under a large caster (the arch)
+	// every tap is dark. Result lerp(1, best, weight): no tap = no answer (53v). Precedent: nearest-depth upsampling (choosing low-resolution
+	// samples by depth match, NVIDIA off-screen particles / opacity mapping), and a screen-space shadow buffer read only where the depth
+	// matches (UE contact shadows); the "most lit" pick is ours (harness H53w: against rays from the fragment itself).
+	static const float kNearbyFull = 4.0;
+	static const float kNearbyNone = 12.0;
+	static const float kNearbyRadiusMin = 1.5;
+	static const float kNearbyRadiusMax = 6.0;
+	static const float kNearbyFront = 1.0;
+
+	bool Nearby(uint a_tag, float3 a_viewPosition, float a_ownDepth, float a_gap, uint a_eyeIndex, out float o_visibility)
+	{
+		const float r = clamp(a_gap, kNearbyRadiusMin, kNearbyRadiusMax);
+		float weight = 0.0;
+		float bestHi = 0.0;  // the most lit tap of weight >= 0.5
+		float bestLo = 0.0;  // ... of any weight
+		[loop] for (uint t = 0u; t < 5u; ++t)
+		{
+			const float2 offset = t == 0u ? float2(0.0, 0.0) : (t == 1u ? float2(r, 0.0) : (t == 2u ? float2(-r, 0.0) : (t == 3u ? float2(0.0, r) : float2(0.0, -r))));
+			const float2 uv = FrameBuffer::ViewToUV(a_viewPosition + float3(offset, 0.0), true, a_eyeIndex);
+			[branch] if (all(uv > 0.0) && all(uv < 1.0))
+			{
+				const float behind = SharedData::GetScreenDepth(uv, a_eyeIndex) - a_ownDepth;
+				[branch] if (behind >= -kNearbyFront && behind < kNearbyNone)
+				{
+					const int3 tapPixel = SharedData::ConvertUVToSampleCoord(uv, a_eyeIndex);
+					const uint4 tapIds = uint4(Sources.Load(tapPixel) * 255.0 + 0.5) & kSourceMask;
+					float tapVisibility;
+					[branch] if (TagVisibility(a_tag, tapPixel, tapIds, Visibility.Load(tapPixel), tapVisibility))
+					{
+						const float w = 1.0 - smoothstep(kNearbyFull, kNearbyNone, max(behind, 0.0));
+						weight = max(weight, w);
+						bestLo = max(bestLo, tapVisibility);
+						if (w >= 0.5)
+							bestHi = max(bestHi, tapVisibility);
+					}
+				}
+			}
+		}
+		o_visibility = lerp(1.0, weight >= 0.5 ? bestHi : bestLo, weight);
+		return weight > 0.0;
+	}
+
 	/// True when this pixel has a ray-traced visibility for the light with this tag (o_visibility, 0..1).
-	/// a_position: SV_Position.xy (render-target pixel); a_screenUV: the shader's screen UV; a_viewDepth: the fragment's view-space depth
-	/// (viewPosition.z); (53p) a_fragmentZ: SV_Position.z; a_own: Own RT Shadow Only is on (used only where kPrepassSurface is false).
-	bool GetEx(uint a_tag, float2 a_position, float2 a_screenUV, float a_viewDepth, float a_fragmentZ, uint a_eyeIndex, bool a_own, out float o_visibility)
+	/// a_position: SV_Position.xy (render-target pixel); a_screenUV: the shader's screen UV; a_viewPosition: the fragment's view-space position
+	/// ((53w) was its depth only); (53p) a_fragmentZ: SV_Position.z; a_own: Own RT Shadow Only is on (used only where kPrepassSurface is false);
+	/// (53w) a_nearby: the nearby rule above (only with a_own, where kPrepassSurface is false; off = 53v).
+	bool GetEx(uint a_tag, float2 a_position, float2 a_screenUV, float3 a_viewPosition, float a_fragmentZ, uint a_eyeIndex, bool a_own, bool a_nearby, out float o_visibility)
 	{
 		// One exit (fxc warns about early returns from a function called inside a condition).
 		o_visibility = 1.0;
@@ -102,38 +177,27 @@ namespace RTPointShadows
 		[branch] if (source != 0u && !((a_tag & kSplit) && a_screenUV.x >= 0.5))
 		{
 			const int3 pixel = int3(int2(a_position), 0);
-			const uint4 ids = uint4(Sources.Load(pixel) * 255.0 + 0.5) & kSourceMask;
-			const uint second = (a_tag >> kSecondShift) & kSourceMask;
-			const uint code = TagCode(a_tag);
-			bool any2 = false;
-			float4 visibility = 0.0;
 			// The traced surface is the one in the depth buffer.
 			const float sceneDepth = SharedData::GetScreenDepth(a_screenUV, a_eyeIndex);
 			bool here;
+			float fragmentDepth = a_viewPosition.z;
 			[branch] if (a_own && !kPrepassSurface)
 			{
-				const float fragmentDepth = SharedData::GetScreenDepth(a_fragmentZ);
+				fragmentDepth = SharedData::GetScreenDepth(a_fragmentZ);
 				here = abs(sceneDepth - fragmentDepth) <= kOwnTolerance + kOwnTolerancePerUnit * fragmentDepth;
 			}
 			else
 			{
-				here = abs(sceneDepth - a_viewDepth) <= a_viewDepth * 0.02 + 4.0;
+				here = abs(sceneDepth - a_viewPosition.z) <= a_viewPosition.z * 0.02 + 4.0;
 			}
 			[branch] if (here)
 			{
-				visibility = Visibility.Load(pixel);
-				float v1, v2;
-				const bool t1 = SlotVisibility(source, a_tag, pixel, ids, visibility, v1);
-				bool t2 = false;
-				v2 = 1.0;
-				[branch] if (second != 0u)
-					t2 = SlotVisibility(second, a_tag, pixel, ids, visibility, v2);
-				const float w2 = second != 0u ? float(code + 1u) / 16.0 : 0.0;
-				found = t1 || t2;
-				o_visibility = (t1 && t2) ? lerp(v1, v2, w2) : (t1 ? v1 : v2);
-				// Window Fill Shadow Strength.
-				[branch] if (second == 0u && code != 0u)
-					o_visibility = 1.0 - (1.0 - o_visibility) * (1.0 - float(code) / 7.0);
+				const uint4 ids = uint4(Sources.Load(pixel) * 255.0 + 0.5) & kSourceMask;
+				found = TagVisibility(a_tag, pixel, ids, Visibility.Load(pixel), o_visibility);
+			}
+			else if (a_nearby && a_own && !kPrepassSurface && !(a_tag & kNative))
+			{
+				found = Nearby(a_tag, a_viewPosition, fragmentDepth, sceneDepth - fragmentDepth, a_eyeIndex, o_visibility);
 			}
 		}
 		return found;
@@ -142,7 +206,7 @@ namespace RTPointShadows
 	/// The 53o entry (Water, the other callers): the 2 % + 4-unit depth rule.
 	bool Get(uint a_tag, float2 a_position, float2 a_screenUV, float a_viewDepth, uint a_eyeIndex, out float o_visibility)
 	{
-		return GetEx(a_tag, a_position, a_screenUV, a_viewDepth, 0.0, a_eyeIndex, false, o_visibility);
+		return GetEx(a_tag, a_position, a_screenUV, float3(0.0, 0.0, a_viewDepth), 0.0, a_eyeIndex, false, false, o_visibility);
 	}
 
 	// (47h) "Point Light Shadows on Water" (kWaterBed in the tag). Water is drawn after the depth prepass, so Get() never matches it

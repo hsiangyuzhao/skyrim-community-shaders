@@ -12,11 +12,13 @@ namespace RayTracingCasterFilter
 		{
 			std::uint32_t count = 0;
 			bool keepable = false;
+			bool character = false;  // (53w) a traced character's shape (Keep Characters in the forward cascades)
 		};
 		ankerl::unordered_dense::map<const RE::BSGeometry*, Entry> g_geometries;
 		bool g_latched = false;
 		bool g_watch = false;
 		bool g_keep = false;  // (47z) Keep Buildings in the Game's Sun Shadow Map, this frame
+		bool g_keepCharacters = false;  // (53w) See-through Surfaces: Characters in the Sun Shadow Map, this frame
 		bool g_inSunCascade = false;
 		float g_rect[4]{};
 		std::uint32_t g_skipped = 0;
@@ -167,7 +169,7 @@ namespace RayTracingCasterFilter
 		}
 	}
 
-	void Latch(bool a_active, const float a_rectMinMax[4], bool a_watch, bool a_keep)
+	void Latch(bool a_active, const float a_rectMinMax[4], bool a_watch, bool a_keep, bool a_keepCharacters)
 	{
 		g_skippedLast = g_skipped;
 		g_skipped = 0;
@@ -182,6 +184,7 @@ namespace RayTracingCasterFilter
 		g_latched = a_active && !g_geometries.empty();
 		g_watch = a_watch;
 		g_keep = g_latched && a_keep;
+		g_keepCharacters = g_latched && a_keepCharacters;
 		if (a_rectMinMax)
 			std::copy_n(a_rectMinMax, 4, g_rect);
 	}
@@ -207,6 +210,10 @@ namespace RayTracingCasterFilter
 		const auto& bound = a_pass->geometry->worldBound;
 		if (!InsideRect(bound))
 			return Decision::kDraw;
+		// (53w) A traced character: kept for the forward readers too (any size: a head, an arm), so hair, eyes, glass, water, particles and fog
+		// get its sun shadow from the forward cascades; the engine's own cascades (its mask, every opaque surface) stay without it.
+		if (g_keepCharacters && it->second.character)
+			return Decision::kRedirect;
 		// (47z) Kept for the forward readers (drawn into the forward cascades, not the engine's).
 		if (g_keep && it->second.keepable && bound.radius >= kKeepMinRadius)
 			return Decision::kRedirect;
@@ -303,12 +310,13 @@ namespace RayTracingCasterFilter
 		g_keptFailed = false;
 	}
 
-	void Add(const RE::BSGeometry* a_geometry, bool a_keepable)
+	void Add(const RE::BSGeometry* a_geometry, bool a_keepable, bool a_character)
 	{
 		if (a_geometry) {
 			auto& entry = g_geometries[a_geometry];
 			++entry.count;
 			entry.keepable = entry.keepable || a_keepable;
+			entry.character = entry.character || a_character;
 		}
 	}
 
@@ -325,6 +333,7 @@ namespace RayTracingCasterFilter
 		++g_epoch;
 		g_latched = false;
 		g_watch = false;
+		g_keepCharacters = false;
 		g_keep = false;
 		g_missedQueue.clear();
 	}

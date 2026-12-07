@@ -2081,7 +2081,7 @@ namespace RayTracingCharacters
 				} else {
 					if (!shape->registered && a_backend.IsSkinShapeReady(shape->handle) &&
 						(!shape->alpha || a_backend.IsAlphaTextureReady(shape->texture))) {
-						RayTracingCasterFilter::Add(shape->geometry.get());
+						RayTracingCasterFilter::Add(shape->geometry.get(), false, true);  // (53w) a character shape (Characters in the Sun Shadow Map)
 						shape->registered = true;
 					}
 					shape->drawable = !shape->alpha || a_backend.IsAlphaTextureReady(shape->texture);

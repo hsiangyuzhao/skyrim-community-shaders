@@ -362,6 +362,7 @@ namespace
 	// (53t) TracePointLightsCS kBody2*: the second flag word, sent as Params.x = sources to scan + 256 x these (0 = 53s's value).
 	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
 	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
+	constexpr std::uint32_t kPointBody2ClothMark = 64u;    // (53w) Hair and Clothing: Works With Characters on Shadow Map (DepthMask bit 1)
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -2297,6 +2298,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodyOnBody = read("PointBodyOnBody", defaults.PointBodyOnBody);
 		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
 		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
+		// (53w)
+		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
+		settings.KeepCharactersInSunMap = read("KeepCharactersInSunMap", defaults.KeepCharactersInSunMap);
+		settings.PointBodyClothMark = read("PointBodyClothMark", defaults.PointBodyClothMark);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
@@ -2562,6 +2567,9 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;
 	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
 	o_json["PointBodyCloth"] = settings.PointBodyCloth;
+	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
+	o_json["KeepCharactersInSunMap"] = settings.KeepCharactersInSunMap;
+	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
@@ -3584,7 +3592,7 @@ void RayTracing::LatchFrame()
 	                    backend.HasFreeContext() && scene.HasCoverage();
 	// (45f) Watch for big casters the scene lacks while Ray Tracing runs (also when nothing is left out).
 	const bool watch = RtWanted() && SunOn() && status == Status::Active;
-	RayTracingCasterFilter::Latch(active, filterRect, watch, settings.KeepBuildingsInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map
+	RayTracingCasterFilter::Latch(active, filterRect, watch, settings.KeepBuildingsInSunMap, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
 	filterLatched = RayTracingCasterFilter::IsLatched();
 	RunEarlyPrep();
 }
@@ -6237,6 +6245,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 				cb.Params[1] = bodyMarkTight ? 1.0f : 0.0f;
 				bodyPrevValid = bodyMarkTight && finite && CopyBodyPrevDepth(a_context, a_width, a_height);
 				cb.Params[2] = bodyPrevValid ? 1.0f : 0.0f;
+				cb.Params[3] = bodyClothMark ? 1.0f : 0.0f;  // (53w) the actor mark (Lighting's Masks.y = 0.5) into DepthMask bit 1
 				bodyMarkCB->Update(cb);
 				shader = body;
 			}
@@ -7091,9 +7100,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			flags |= kPointFlagBodyLamp;
 		bodyMarkThisFrame = settings.PointBodyBeam || settings.PointBodyLamp;
 		bodyMarkTight = bodyMarkThisFrame && settings.PointBodyOnBody;  // (53v) item 6
+		bodyClothMark = bodyMarkThisFrame && settings.PointBodyCloth && settings.PointBodyClothMark;  // (53w)
 		if (bodyMarkThisFrame) {
 			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodySmooth ? kPointBody2Smooth : 0u) | (settings.PointBodyOnBody ? kPointBody2OnBody : 0u) |
 			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
+			            (bodyClothMark ? kPointBody2ClothMark : 0u) |  // (53w)
 			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
 		}
 	}
@@ -13068,6 +13079,15 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  widen with the distance to the caster. Larger = softer, wider shadow edges everywhere (until 47p High and Ultra used 0.5).");
 				ImGui::Text("  Not part of the quality tiers: picking a tier keeps it.");
 			}
+			// (53w) Characters in the forward cascades (CasterFilter).
+			ImGui::Checkbox("See-through Surfaces: Characters in the Sun Shadow Map", &settings.KeepCharactersInSunMap);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Hair, eyes, glass, water, smoke and fog read the game's sun shadow map, not the ray-traced shadow. Characters that are ray");
+				ImGui::Text("  traced were left out of that map, so their sun shadow was missing there: a face's shadow did not darken the hair and eyes");
+				ImGui::Text("  under it, and a person cast no shadow on water or into fog. They are now drawn into the copy of the map these surfaces read");
+				ImGui::Text("  (the opaque surfaces keep the ray-traced shadow; nothing is shadowed twice). Costs drawing the characters into 2 cascades.");
+				ImGui::Text("Off: 53v.");
+			}
 			// (47r) Sun: Fast Path for Uniform Tiles and Screen Space Shadows: Tile Mask for RT Casters: (48o) fixed on (no switches).
 		} else {
 			ImGui::TextDisabled("Sun shadows: the game's own. Objects in Ray Tracing (main page) still decide what blocks point lights and RT AO.");
@@ -13526,10 +13546,22 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair, clothing and armour get the two rules above and no longer take dark patches from the screen's depth where they");
-			ImGui::Text("  turn away from the light. Needs Characters on Ray traced in Objects in Ray Tracing (it tells which pixels belong to a");
-			ImGui::Text("  person); with Shadow map they stay as in 53s.");
+			ImGui::Text("  turn away from the light. With Characters on Ray traced the ray-traced body tells which pixels belong to a person;");
+			ImGui::Text("  with Shadow map the switch below does.");
 			ImGui::Text("Off: 53s.");
 		}
+		// (53w) The actor mark in the G-buffer masks.
+		ImGui::BeginDisabled(!settings.PointBodyCloth);
+		ImGui::Indent();
+		ImGui::Checkbox("Works With Characters on Shadow Map", &settings.PointBodyClothMark);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The screen remembers which pixels belong to a person (hair, clothing, armour), so the rule above also works with");
+			ImGui::Text("  Characters on Shadow map: no dark patches on hair and clothes where they turn away from a candle or window light.");
+			ImGui::Text("  With Characters on Ray traced nothing changes.");
+			ImGui::Text("Off: 53v (with Shadow map hair and clothes keep those patches).");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
@@ -13539,6 +13571,20 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  shadow on the back hair). Elsewhere they keep the old shadow-map / screen-space path.");
 			ImGui::Text("Off: 53o (accepted within 2 %% + 4 units of the surface behind).");
 		}
+		// (53w) Lighting.hlsl: RTPointShadows::Nearby (points) and the 47h block (sun).
+		ImGui::BeginDisabled(!settings.PointOwnRtOnly);
+		ImGui::Indent();
+		ImGui::Checkbox("Hair and Eyes: Shadow of the Surface Just Behind", &settings.PointOwnRtNearby);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Eyes and hair are drawn after the ray-traced surfaces, so they have no traced shadow of their own. They now take the");
+			ImGui::Text("  shadow of the skin, scalp or body right behind them (within 12 units, fully within 4), using the most lit spot around");
+			ImGui::Text("  it: eyes and hair no longer glow in the shadow of an arch, a wall or the head (candles and other lights without a game");
+			ImGui::Text("  shadow map, and the sun), and the band of head shadow on long back hair does not come back. Lights with a game shadow");
+			ImGui::Text("  map keep it as before. Glass right in front of a lit or shadowed surface takes that surface's shadow too.");
+			ImGui::Text("Off: 53v (no shadow from those lights; the sun from its shadow map only).");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		// (53q) Steady Light Shadows (master off = 53p for every part).
 		ImGui::Checkbox("Steady Light Shadows", &settings.PointSteadyShadows);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

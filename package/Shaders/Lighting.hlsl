@@ -3945,6 +3945,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
 		[branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
+			const float sunMaskHere = shadowColor.x;  // (53w) the screen mask at this pixel: the surface behind
 #		if defined(VOLUMETRIC_SHADOWS)
 			float vsmSunShadow;
 			[branch] if (VolumetricShadows::ForwardSoftShadowsEnabled())
@@ -3955,6 +3956,35 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			else
 #		endif
 				shadowColor.x = ShadowSampling::GetLightingShadow(screenNoise, input.WorldPosition.xyz, eyeIndex);
+			// (53w) "Hair and Eyes: Shadow of the Surface Just Behind" (strict flags 4 + 8): a fragment at most 12 units in front of the masked
+			// surface (eyes in their sockets, hair on the scalp, face or back) also takes that surface's ray-traced screen mask -- the most lit of
+			// it and four taps at +-min(gap, 6) units around it on that surface (a hair card's own stripe shadow on the skin is not copied),
+			// full weight within 4 units, none past 12: the cascades cannot hold a brow's shadow on an eye (bias, texel size; the Soft Sun
+			// Shadow on Forward Objects VSM is 256 - 512 texels, blurred). Precedent: screen-space / contact shadows for what shadow maps miss.
+			[branch] if ((LightLimitFix::StrictFlags & 12u) == 12u)
+			{
+				const float sunGap = sceneDepth - sunOwnDepth;
+				const float sunNearby = 1.0 - smoothstep(4.0, 12.0, sunGap);
+				[branch] if (sunNearby > 0.0)
+				{
+					const float sunTapRadius = min(sunGap, 6.0);
+					const float3 sunBehind = viewPosition * (sceneDepth / max(viewPosition.z, 1e-3));
+					float sunBest = sunMaskHere;
+					[loop] for (uint sunTap = 0u; sunTap < 4u; ++sunTap)
+					{
+						const float2 sunOffset = sunTap == 0u ? float2(sunTapRadius, 0.0) : (sunTap == 1u ? float2(-sunTapRadius, 0.0) : (sunTap == 2u ? float2(0.0, sunTapRadius) : float2(0.0, -sunTapRadius)));
+						const float3 sunTapView = sunBehind + float3(sunOffset, 0.0);
+						const float2 sunTapUV = FrameBuffer::ViewToUV(sunTapView, true, eyeIndex);
+						[branch] if (all(sunTapUV > 0.0) && all(sunTapUV < 1.0) && abs(SharedData::GetScreenDepth(sunTapUV, eyeIndex) - sunTapView.z) <= sunGap + sunTapRadius + 2.0 + 0.02 * sceneDepth)
+						{
+							const float2 sunTapPosition = input.Position.xy + (FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(sunTapUV) - FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV)) * SharedData::BufferDim.xy;
+							const float2 sunTapShadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition((sunTapPosition * FrameBuffer::DynamicResolutionParams2.xy) * VPOSOffset.xy + VPOSOffset.zw);
+							sunBest = max(sunBest, TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x);
+						}
+					}
+					shadowColor.x = lerp(shadowColor.x, sunBest, sunNearby);
+				}
+			}
 		}
 	}
 #	endif
@@ -4405,7 +4435,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(RT_POINT_SHADOWS)
 		// (46b) Ray-traced visibility of this light at this pixel (false: the old path below, unchanged).
 		float rtVisibility = 1.0;
-		const bool rtShadow = RTPointShadows::GetEx(light.rtShadow, input.Position.xy, screenUV, viewPosition.z, input.Position.z, eyeIndex, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagOwnRtOnly) != 0u, rtVisibility);  // (53p) Own RT Shadow Only
+		const bool rtShadow = RTPointShadows::GetEx(light.rtShadow, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagOwnRtOnly) != 0u, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagNearby) != 0u, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind
 #			else
 		const bool rtShadow = false;
 		const float rtVisibility = 1.0;
@@ -5483,7 +5513,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(SSS) && defined(SKIN)
 	psout.Masks = float4(saturate(baseColor.a), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
 #		else
-	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
+	// (53w) Masks.y = 0.5 on a character's non-skin pixels (hair, clothing, armour) while Ray Tracing's "Hair and Clothing: Works With Characters
+	// on Shadow Map" asks (bit 16 = State::ExtraShaderDescriptors::ActorMasksMark, set with IsActorGeometry; kept out of Permutation.hlsli).
+	// Readers: Subsurface Scattering reads .y only where .x > 0 (skin); PrepareCS RT_BODY_MARK tells it from skin (1.0) by its value.
+	psout.Masks = float4(0, (Permutation::ExtraShaderDescriptor & (1u << 16)) ? 0.5 : 0.0, Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
 #		endif
 
 	// (48n, official CS #3062) Additive layers (weapon blood sheen) only add light: keep the normal and glossiness beneath

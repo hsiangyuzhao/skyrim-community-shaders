@@ -25,17 +25,25 @@ cbuffer BodyMarkCB : register(b1)
 {
 	row_major float4x4 BodyPrevViewProj;  // last frame's unjittered view-projection, taking positions relative to this frame's camera
 	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid, (53v) y 1 = the tight mark (No Shadow Ghost Next to Bodies), z 1 = PrevDepth
-	                                      // holds last frame's DepthMask, w unused
+	                                      // holds last frame's DepthMask, (53w) w 1 = the actor mark (see MarkAt)
 };
 
 static const float kSkinThreshold = 0.004;  // about 1 / 255: any skin output
 
-bool SkinAt(float2 uv)
+// (53w) BodyParams.w 1, "Hair and Clothing: Works With Characters on Shadow Map": Lighting also marks a character's non-skin pixels (hair,
+// clothing, armour: its IsActorGeometry draws) with Masks.y = 0.5 (skin writes 1 or 0 there, with x = its alpha). Then skin = x above the
+// threshold or y > kSkinMarkMin, the actor mark = any other y > kActorMarkMin. Returns 1 skin, 2 actor (not skin), 0 none; w 0: 53v's test.
+static const float kSkinMarkMin = 0.75;
+static const float kActorMarkMin = 0.25;
+
+uint MarkAt(float2 uv)
 {
 	if (any(uv < 0.0) || any(uv >= 1.0))
-		return false;
+		return 0u;
 	const float2 m = PrevMasks[int2(uv * float2(Size.xy))].xy;
-	return m.x > kSkinThreshold || m.y > kSkinThreshold;
+	if (BodyParams.w > 0.0)
+		return (m.x > kSkinThreshold || m.y > kSkinMarkMin) ? 1u : (m.y > kActorMarkMin ? 2u : 0u);
+	return (m.x > kSkinThreshold || m.y > kSkinThreshold) ? 1u : 0u;
 }
 
 // (53v) The tight mark: a static surface's skin sample counts only where last frame showed this surface there, not a nearer one (the body that
@@ -55,7 +63,8 @@ bool SameSurfaceLastFrame(float2 uv, float a_w)
 	return !(wPrev > 0.0) || wPrev >= a_w - (a_w * 0.005 + 1.0);
 }
 
-bool BodyAt(int2 p, float depth)
+// (53w) 1 = skin, 2 = the actor mark only (BodyParams.w), 0 = none (was a bool: skin).
+uint BodyAt(int2 p, float depth)
 {
 	const float2 size = float2(Size.xy);
 	const int2 maxP = int2(Size.xy) - 1;
@@ -95,6 +104,7 @@ bool BodyAt(int2 p, float depth)
 			}
 		}
 	}
+	uint found = 0u;  // (53w) an actor-mark tap; a skin tap still wins (returns at once)
 	[loop] for (uint k = 0u; k < 9u; ++k)
 	{
 		const int2 q = clamp(p + int2(int(k % 3u) * 2 - 2, int(k / 3u) * 2 - 2), int2(0, 0), maxP);
@@ -118,12 +128,20 @@ bool BodyAt(int2 p, float depth)
 			}
 		}
 		const float2 uvq = (float2(q) + 0.5) / size;
-		if (SkinAt(uvq + motionOffset) && (!still || SameSurfaceLastFrame(uvq + motionOffset, wq)))
-			return true;
-		if (wq > 0.0 && SkinAt(uvCamQ) && (!still || SameSurfaceLastFrame(uvCamQ, wq)))
-			return true;
+		const uint markM = MarkAt(uvq + motionOffset);
+		if (markM != 0u && (!still || SameSurfaceLastFrame(uvq + motionOffset, wq))) {
+			if (markM == 1u)
+				return 1u;
+			found = 2u;
+		}
+		const uint markC = wq > 0.0 ? MarkAt(uvCamQ) : 0u;
+		if (markC != 0u && (!still || SameSurfaceLastFrame(uvCamQ, wq))) {
+			if (markC == 1u)
+				return 1u;
+			found = 2u;
+		}
 	}
-	return false;
+	return found;
 }
 #endif
 
@@ -132,11 +150,15 @@ bool BodyAt(int2 p, float depth)
 		return;
 	const float depth = Depth[dtid.xy];
 #if defined(RT_BODY_MARK)
-	uint bits = asuint(Mask[dtid.xy].x <= (0.5 / 255.0) ? -depth : depth) & ~1u;
+	// (53w) With the actor mark (BodyParams.w) bit 1 is a mark too: character but not skin (at most 3 ulps of the depth).
+	uint bits = asuint(Mask[dtid.xy].x <= (0.5 / 255.0) ? -depth : depth) & (BodyParams.w > 0.0 ? ~3u : ~1u);
 	[branch] if (!RTIsSky(depth))
 	{
-		if (BodyAt(int2(dtid.xy), depth))
+		const uint body = BodyAt(int2(dtid.xy), depth);
+		if (body == 1u)
 			bits |= 1u;
+		else if (body == 2u)
+			bits |= 2u;
 	}
 	Output[dtid.xy] = asfloat(bits);
 #else

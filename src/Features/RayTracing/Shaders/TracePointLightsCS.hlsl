@@ -285,6 +285,12 @@ static const uint kBody2OnBody = 16u;  // (53v)
 // 0xFF (source 127: no light, the denoisers' debug branch shows PLVis there); 16-pixel columns alternate between the skinned smooth normal at
 // the receiver probe's hit (Ns; magenta = a character but no surface record) and the depth-fit normal the 53r rules used (bodyN).
 static const uint kBody2DebugNormal = 32u;
+// (53w) kBody2ClothMark "Hair and Clothing: Works With Characters on Shadow Map": PrepareCS wrote the actor mark into DepthMask bit 1 (Lighting's
+// G-buffer masks .y = 0.5 on a character's non-skin draws, reprojected and dilated as the skin mark, the 53v tight rules included). Without
+// characters in the BVH a marked pixel is an item-4 candidate (kBody2Cloth): the body rules (no 1-pixel-normal into-surface block, no 48a
+// beam block past the margin, no Consistent Dark Side), with no receiver probe (nothing to probe; recv stays unknown, so the own-body ray
+// rules never run). With characters in the BVH: unchanged (the 53t probe decides).
+static const uint kBody2ClothMark = 64u;
 static const float kBodySmoothEps = 0.02;     // (53v) the smooth start's lift along Ns (units)
 static const float kBodyOnTolBase = 0.75;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
 static const float kBodyOnTolPerUnit = 0.002; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
@@ -1570,8 +1576,10 @@ groupshared uint gsMask[2];
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), uint(C.Params.y) * 7u + 3u);
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
 	// SlotRay, on first need).
-	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel && characters &&
-	                       (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin));
+	// (53w) Without characters in the BVH: the actor mark (kBody2ClothMark, DepthMask bit 1).
+	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
+	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
+	                                     ((bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
 	// (53r) The receiving character for the body rules' rays (53v: once per pixel, at this one probe site; with item 6 the skin pixels already
 	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
 	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))

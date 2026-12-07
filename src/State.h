@@ -245,7 +245,10 @@ public:
 		IsActorRigid = 1 << 14,
 		// (48n, official CS #3062) Set per draw by the BSLightingShader::SetupGeometry hook in Hooks.cpp when the geometry blends
 		// additively (dest = ONE, e.g. the blood sheen on weapons): Lighting then keeps the G-buffer normal and gloss beneath it.
-		AdditiveLighting = 1 << 15
+		AdditiveLighting = 1 << 15,
+		// (53w) Set with IsActorGeometry by the same hook while Ray Tracing's "Hair and Clothing: Works With Characters on Shadow Map" is on:
+		// Lighting writes 0.5 into the G-buffer masks' .y on non-skin pixels (PrepareCS RT_BODY_MARK reads it next frame).
+		ActorMasksMark = 1 << 16
 	};
 
 	enum class ExtraFeatureDescriptors : uint32_t

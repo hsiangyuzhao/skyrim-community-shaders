@@ -722,6 +722,19 @@ public:
 		bool PointBodyOnBody = true;
 		bool PointBodyNoBack = true;
 		bool PointBodyCloth = true;
+		// (53w) Lighting contract batch 1 (each off = 53v for its item):
+		//   PointOwnRtNearby "Hair and Eyes: Shadow of the Surface Just Behind" (under Own RT Shadow Only; LightLimitFix kStrictFlagNearby):
+		//     a forward / hair fragment that is not the depth-buffer surface takes, for lights without an engine shadow map, the traced
+		//     visibility of the surfaces right around and behind it (RTPointShadows::Nearby), and for the sun the screen mask of the surface
+		//     behind it within 12 units (Lighting.hlsl, the 47h block) instead of none / the cascades only.
+		//   KeepCharactersInSunMap "See-through Surfaces: Characters in the Sun Shadow Map" (Sun Shadows): traced characters are drawn into the
+		//     47z forward cascades (t18, the shared capture: forward Lighting, water, effects, VSM, fog) instead of being left out of them.
+		//   PointBodyClothMark "Hair and Clothing: Works With Characters on Shadow Map" (under Hair and Clothing: Same as Skin): Lighting marks
+		//     actor geometry in the G-buffer masks (.y = 0.5), PrepareCS turns it into DepthMask bit 1, TracePointLightsCS kBody2ClothMark takes
+		//     the item-4 rule there without a character in the BVH.
+		bool PointOwnRtNearby = true;
+		bool KeepCharactersInSunMap = true;
+		bool PointBodyClothMark = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
@@ -1067,6 +1080,13 @@ public:
 	[[nodiscard]] bool SunMaskDepthCheckActive() const;
 	/// (53p) "Hair and See-through Surfaces: Own RT Shadow Only" is on while ray tracing runs (Light Limit Fix kStrictFlagOwnRtOnly).
 	[[nodiscard]] bool OwnRtShadowOnly() const { return settings.PointOwnRtOnly && RtWanted(); }
+	// (53w) Shadow of the Surface Just Behind (with Own RT Shadow Only).
+	[[nodiscard]] bool OwnRtNearby() const { return settings.PointOwnRtOnly && settings.PointOwnRtNearby && RtWanted(); }
+	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
+	[[nodiscard]] bool ActorMasksMark() const
+	{
+		return loaded && settings.PointBodyClothMark && settings.PointBodyCloth && (settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointLights && RtWanted();
+	}
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's
 	/// cascade array: the array for the forward readers (t18, the shared capture) -- the merge with the kept casters when draws were
 	/// redirected this frame, else a_cascades itself.
@@ -1192,6 +1212,8 @@ private:
 	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
 	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
 	bool bodyMarkTight = false;
+	// (53w) Hair and Clothing: Works With Characters on Shadow Map: PrepareCS also writes the actor mark (BodyParams.w, DepthMask bit 1).
+	bool bodyClothMark = false;
 	winrt::com_ptr<ID3D11Texture2D> bodyPrevDepth;
 	winrt::com_ptr<ID3D11ShaderResourceView> bodyPrevDepthSRV;
 	D3D11_TEXTURE2D_DESC bodyPrevDepthDesc{};

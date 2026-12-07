@@ -41,7 +41,8 @@ namespace RayTracingCasterFilter
 	/// a_watch (45f): Ray Tracing is running; big casters drawn into the sun cascades inside the
 	/// rect that are NOT registered are noted (TakeMissed) so the scene can say why it lacks them.
 	/// a_keep (47z): Keep Buildings in the Game's Sun Shadow Map (only while the filter latches).
-	void Latch(bool a_active, const float a_rectMinMax[4], bool a_watch, bool a_keep = false);
+	/// a_keepCharacters (53w): See-through Surfaces: Characters in the Sun Shadow Map (registered characters redirected, any size).
+	void Latch(bool a_active, const float a_rectMinMax[4], bool a_watch, bool a_keep = false, bool a_keepCharacters = false);
 	[[nodiscard]] bool IsLatched();
 
 	/// Bracket of the sun-cascade RenderShadowmap call (GpuPhaseTimeline hook).
@@ -78,7 +79,7 @@ namespace RayTracingCasterFilter
 	/// the frame's trace was submitted (45e).
 	/// (47z) a_keepable: may stay in the near cascades with Keep Buildings in the Game's Sun Shadow Map (any capture holding it as
 	/// keepable makes it keepable).
-	void Add(const RE::BSGeometry* a_geometry, bool a_keepable = false);
+	void Add(const RE::BSGeometry* a_geometry, bool a_keepable = false, bool a_character = false);
 	void Remove(const RE::BSGeometry* a_geometry);
 	void Clear();
 	/// (45i) Changes on every Clear(): holders of registrations (characters) register again.
