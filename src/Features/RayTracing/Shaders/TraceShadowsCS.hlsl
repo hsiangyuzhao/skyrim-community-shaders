@@ -97,6 +97,7 @@ static const float kFirstPersonNear = 96.0;
 #	define DBG_PIXEL_REG u1
 #	define DBG_PROBE_REG u2
 #	include "DebugTools.hlsli"
+#	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside  // (53ac) Visibility.hlsli
 static bool g_dbgProbePx = false;
 void DbgSunStore(uint a_word, uint a_value)
 {
@@ -341,6 +342,23 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, uint mask, out floa
 
 
 #if defined(RT_CHARACTERS)
+// (53ac) "Sun: Own Body From the Smooth Surface" (kFlagSunOwnBody; audit #2 / #3): a pixel on an opaque traced character (the shared receiver
+// probe, Visibility.hlsli BodyKeyAt with the on-body tolerance) tests its OWN body from the smooth start (Hanika 2021) with the shared own-body
+// verdict -- the outer side blocks from t = 0, the receiving triangle by its side (kFlagSunOwnTriSide), own hair / cut-outs as ordinary
+// casters (kFlagSunHairCaster) -- instead of the 6-unit character TMin, which let every own-body hit nearer than 6 units through (lit stripes
+// along the dark-side terminator, seen through skin's soft / transmission light; bangs 2 - 6 units from the forehead cast nothing). Other actors
+// keep the character ray (TMin Bias.w). An own inner side met with no entry (an open garment's underside, a skinning mismatch) blocks only past
+// Bias.w, as before. No receiver, no surface record or the flag off: exactly 53aa. Bindings: the scene's character surface records / table
+// (t6 / t7: the point trace's t12 / t13 descriptors, more ranges of the sun table, no root DWORD).
+static const uint kFlagSunOwnBody = 262144u;
+static const uint kFlagSunOwnTriSide = 524288u;
+static const uint kFlagSunHairCaster = 1048576u;
+static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
+ByteAddressBuffer CharSurface : register(t6);
+ByteAddressBuffer CharSurfaceTable : register(t7);
+#	include "Visibility.hlsli"
+static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
+
 // (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne).
 #	if defined(RT_ALPHA)
 // Alpha-tested character parts (hair) are non-opaque: tested against their cut-out like AnyHit.
@@ -447,6 +465,84 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
+
+// (53ac) The character ray of an own-body pixel (kFlagSunOwnBody): as CharacterAnyHit / CharacterNearestHit (TMin, cut-outs tested with RT_ALPHA,
+// past the budget blocked), but the receiving character's instances (key a_skipKey) are not candidates: the smooth-start ray judges them.
+bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, uint a_skipKey, bool a_closest, out float tHit)
+{
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = direction;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+#	if defined(RT_ALPHA)
+	uint budget = kAlphaCandidateBudget;
+#	endif
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		if ((q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey) {
+			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
+			continue;
+		}
+		bool blocks = q.CandidateInstanceID() == 0u;
+#	if defined(RT_ALPHA)
+		if (!blocks) {
+			if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+				blocks = true;
+			else {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+				budget -= 1u;
+			}
+		}
+#	else
+		blocks = true;  // as the 53aa query (forced opaque); this variant runs only on frames without alpha-tested instances
+#	endif
+		if (blocks) {
+			DBG_CAND(q, a_closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
+			q.CommitNonOpaqueTriangleHit();
+			if (!a_closest)
+				q.Abort();
+		}
+	}
+	tHit = q.CommittedRayT();
+	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+// (53ac) The sun's character ray with the shared own-body rules: other actors from tMin, the own body from the smooth start (Visibility.hlsli
+// OwnBodySmooth); closest: the nearer of the two blockers. Without an own-body receiver: the 53aa ray, unchanged.
+bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float footprint, uint mask, bool a_closest, out float tHit)
+{
+	const uint flags = asuint(C.Params.z);
+	[branch] if ((flags & kFlagSunOwnBody) == 0u || !BodyRecvOpaque(g_sunRecv) || g_sunRecv.smooth != 1u)
+	{
+		if (a_closest)
+			return CharacterNearestHit(origin, dir, tMin, tMax, footprint, mask, tHit);
+		return CharacterAnyHit(origin, dir, tMin, tMax, footprint, mask, tHit);
+	}
+	const uint own = g_sunRecv.code & 0xFFFFFFu;
+	float tOther;
+	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, tOther);
+	tHit = tOther;
+	if (blocked && !a_closest)
+		return true;
+	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | ((flags & kFlagSunHairCaster) != 0u ? kVisHairCaster : 0u) |
+	                   (a_closest ? kVisClosest : 0u);
+	float tOwn, selfOwn;
+	DBG_RAY(kRayOwnSmooth);
+	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, tOwn, selfOwn);
+	if (!ownBlocked && selfOwn >= C.Bias.w) {  // an inner side with no entry: as before (past the character TMin)
+		ownBlocked = true;
+		tOwn = selfOwn;
+	}
+	if (ownBlocked) {
+		tHit = blocked ? min(tOther, tOwn) : tOwn;
+		return true;
+	}
+	return blocked;
+}
 #endif
 
 // (45k, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene? A short segment
@@ -520,24 +616,24 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	[branch] if (closest && (asuint(C.Params.z) & kFlagCharNearest) != 0u && charMask != 0u)
 	{
 		if (!blocked) {
-			blocked = CharacterNearestHit(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, tHit);
+			blocked = SunCharacterRay(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, true, tHit);  // (53ac) + the own-body rules
 			outFlags |= blocked ? kOutCharacter : 0u;
 		} else if (tHit > C.Bias.w) {
 			float tChar;
-			if (CharacterNearestHit(origin, dir, C.Bias.w, tHit, footprint, charMask, tChar))
+			if (SunCharacterRay(origin, dir, C.Bias.w, tHit, footprint, charMask, true, tChar))
 				tHit = tChar;
 		}
 	}
 	else if (!blocked && charMask != 0u)
 	{
-		blocked = CharacterAnyHit(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, tHit);
+		blocked = SunCharacterRay(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, false, tHit);  // (53ac) + the own-body rules
 		outFlags |= blocked ? kOutCharacter : 0u;
 	}
 #	if defined(SUN_DEBUG)
 	if (charMask != 0u) {
 		DbgListRay(origin, dir, 0.0, C.Params.w, charMask, kRayListChar);
 		if (!blocked)
-			DbgNearSkip(origin, dir, C.Bias.w, charMask, 0u, 0.0, 0u);  // the character ray starts at Bias.w: nearer character parts are not looked at
+			DbgNearSkip(origin, dir, C.Bias.w, charMask, 0u, 0.0, ((asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u) ? (g_sunRecv.code & 0xFFFFFFu) : 0u);  // the character ray starts at Bias.w: nearer character parts are not looked at
 	}
 #	endif
 #endif
@@ -701,6 +797,12 @@ groupshared float gsT[64];
 	g_dbgCandMax = kProbeSunCandMax;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
 #endif
+#if defined(RT_CHARACTERS)
+	g_sunRecv = BodyRecvUnknown();
+	g_sunRecv.code = 0u;
+#endif
+#if defined(SUN_DEBUG)
+#endif
 
 	[branch] if (valid)
 	{
@@ -731,6 +833,28 @@ groupshared float gsT[64];
 				N = V;
 		}
 
+#if defined(RT_CHARACTERS)
+		// (53ac) Sun: Own Body From the Smooth Surface: the receiving character at this pixel (only inside a character's bounds; the probe hit must lie
+		// at the pixel itself, 53v item 6) and its smooth start. Elsewhere code 0: every ray exactly as 53aa.
+		[branch] if ((flags & kFlagSunOwnBody) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		{
+			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
+			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
+			[branch] if ((C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1))
+			{
+				// Skin pixels only (DepthMask's skin mark, made whenever kFlagSunOwnBody is set): a hair / cut-out pixel over the scalp keeps 53aa
+				// (the probe would find the scalp beneath it and hand it the scalp's smooth start and own-body skip).
+				[branch] if ((asuint(dm) & 1u) != 0u)
+				{
+					uint probeRays = 0u;
+					g_sunRecv = BodyKeyAt(P, V, Nd, dist, false, true, true, probeRays);
+				}
+			}
+		}
+#	if defined(SUN_DEBUG)
+		g_dbgRecvKey = BodyRecvOpaque(g_sunRecv) ? (g_sunRecv.code & 0xFFFFFFu) : 0u;
+#	endif
+#endif
 		const float bias = C.Bias.x + C.Bias.y * dist;
 		L = normalize(C.ToSun.xyz);
 		// (45j, kFlagAlphaFootprint) The cut-out mip depends on the hit distance only, not on how far
@@ -1077,6 +1201,13 @@ groupshared float gsT[64];
 		DbgSunStore(30u, flags);
 		DbgSunStore(31u, asuint(DepthMask[p]));
 		DbgSunStore(32u, asuint(C.ToSun.w));
+#	if defined(RT_CHARACTERS)
+		// (53ac) The own-body receiver (RayProbe.h SunHeader: words 40 - 47).
+		DbgSunStore(40u, g_sunRecv.code);
+		DbgSunStore(41u, g_sunRecv.smooth | ((flags & kFlagSunOwnBody) != 0u ? 2u : 0u));
+		DbgSunStore3(42u, g_sunRecv.origin);
+		DbgSunStore3(45u, g_sunRecv.ns);
+#	endif
 	}
 #endif
 	outFlags |= rtSurface ? kOutRtSurface : 0u;

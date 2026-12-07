@@ -108,6 +108,7 @@ namespace RayTracingCharacters
 		std::uint32_t skipBackend = 0;     // refused by the backend (VRAM budget, size)
 		std::uint32_t skipShapeCap = 0;    // past kMaxShapesPerActor
 		std::uint32_t skipTinyFace = 0;    // (47p) eyes, brows, mouth left out (they cast nothing visible)
+		std::uint32_t skipOverlay = 0;     // (53ac) skin overlay / decal layers coincident with an opaque shape of the same actor (not traced)
 		// (47q) The NPC rule, this frame: NPCs traced with their merged body only, and of them those whose merged BLAS was not refit
 		// (their off frame: last frame's pose, moved with the actor).
 		std::uint32_t bodyOnlyActors = 0;
@@ -158,6 +159,14 @@ namespace RayTracingCharacters
 		/// UpdateSkinRest; the shape's next draw is skinned, never reused, until that upload was skinned); a real re-capture's retiring shape names
 		/// its replacement (SkinDraw::supersededBy). Shapes captured while it is on keep their rest vertices on the CPU (backend keepRest).
 		void SetRefreshInPlace(bool a_on) { inPlace_ = a_on; }
+		/// (53ac) "Skin Overlay Layers: Not Traced": an alpha-tested shape coincident with an opaque shape of the same actor (RaceMenu body / hand /
+		/// feet / face overlays: alpha-0 or tattoo layers on the body) is left out of the RT scene (OverlayOf). A change re-captures every character.
+		void SetSkipOverlays(bool a_on)
+		{
+			if (a_on != skipOverlays_)
+				RequestFlush();
+			skipOverlays_ = a_on;
+		}
 		/// (53k) "Keep Materials When Characters Refresh": a content-only re-capture keeps the old shape's material and attribute range.
 		void SetKeepMaterials(bool a_on) { keepMaterials_ = a_on; }
 		/// (49h) "Hair: Ignore Faint Strands in RT": strict kGreater alpha thresholds and hair cards cut at alpha 0.5. A change re-captures
@@ -329,6 +338,10 @@ namespace RayTracingCharacters
 		void ReleaseShape(RayTracingRT::Backend& a_backend, Shape& a_shape);
 		void ReleaseActor(RayTracingRT::Backend& a_backend, Actor& a_actor);
 		static void Enumerate(Actor& a_actor, std::vector<Found>& o_found, bool a_content);
+		/// (53ac) Is found entry a_index a skin overlay layer: alpha-tested, and coincident with an opaque (not alpha-tested) shape of the same actor --
+		/// the same skin partition or renderer data with the same vertex count, or the same vertex count with every sampled position equal
+		/// (ContentHash samples, within kOverlayEpsilon)? A name alone never qualifies. o_why: the reason (the log and the per-shape list).
+		static bool OverlayOf(const std::vector<Found>& a_found, std::size_t a_index, std::string& o_why);
 		/// (46m) One actor's reads (any read lane; touches nothing but this actor's entry): its shapes (a full scan, or a
 		/// check of the known ones: still attached under the root, not hidden, signature), its known shapes' bone matrices.
 		static void ReadActor(Actor& a_actor, bool a_scan, bool a_content);
@@ -348,6 +361,7 @@ namespace RayTracingCharacters
 		std::int64_t churnWindowStart_ = 0;
 		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
 		bool inPlace_ = true;            // (53k)
+		bool skipOverlays_ = true;       // (53ac)
 		bool keepMaterials_ = true;      // (53k)
 		/// This frame's bone matrices; false when a bone could not be read (the last ones are kept).
 		static bool ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices);

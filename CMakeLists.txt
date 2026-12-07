@@ -180,6 +180,10 @@ if(NOT CS_SDK_DXC)
     )
 endif()
 message("\tRay Tracing DXIL compiler: ${CS_SDK_DXC}")
+# (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
+set(CS_RT_VISIBILITY_INCLUDE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/Visibility.hlsli"
+)
 set(CS_RT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceShadowsCS.hlsl"
 )
@@ -191,7 +195,7 @@ add_custom_command(
     COMMAND
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SHADER_HEADER}" -Vn g_TraceShadowsCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS, cs_6_5)"
     VERBATIM
 )
@@ -205,7 +209,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_ALPHA=1 -Fh "${CS_RT_ALPHA_SHADER_HEADER}" -Vn g_TraceShadowsAlphaCS
         "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_ALPHA, cs_6_5)"
     VERBATIM
 )
@@ -219,7 +223,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_CHARACTERS=1 -Fh "${CS_RT_CHAR_SHADER_HEADER}" -Vn
         g_TraceShadowsCharCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_CHARACTERS, cs_6_5)"
     VERBATIM
 )
@@ -232,7 +236,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_CHARACTERS=1 -D RT_ALPHA=1 -Fh "${CS_RT_CHAR_ALPHA_SHADER_HEADER}" -Vn
         g_TraceShadowsCharAlphaCS "${CS_RT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TraceShadowsCS with RT_CHARACTERS and RT_ALPHA, cs_6_5)"
     VERBATIM
 )
@@ -296,7 +300,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_POINT_SHADER_HEADER}" -Vn g_TracePointLightsCS
         "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS, cs_6_5)"
     VERBATIM
 )
@@ -310,7 +314,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_ALPHA=1 -Fh "${CS_RT_POINT_ALPHA_SHADER_HEADER}" -Vn
         g_TracePointLightsAlphaCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA, cs_6_5)"
     VERBATIM
 )
@@ -324,7 +328,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}" -Vn
         g_TracePointLightsNearSkipCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with PL_NEARSKIP, cs_6_5)"
     VERBATIM
 )
@@ -337,7 +341,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_ALPHA=1 -D PL_NEARSKIP=1 -Fh "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}" -Vn
         g_TracePointLightsNearSkipAlphaCS "${CS_RT_POINT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_POINT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA and PL_NEARSKIP, cs_6_5)"
     VERBATIM
 )
@@ -370,7 +374,7 @@ foreach(
         COMMAND
             "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_dbg_defines} -Fh
             "${_cs_dbg_header}" -Vn g_${_cs_dbg_name}CS "${_cs_dbg_source}"
-        DEPENDS "${_cs_dbg_source}" "${CS_RT_DEBUG_TOOLS_INCLUDE}"
+        DEPENDS "${_cs_dbg_source}" "${CS_RT_DEBUG_TOOLS_INCLUDE}" "${CS_RT_VISIBILITY_INCLUDE}"
         COMMENT "Compiling Ray Tracing DXIL (${_cs_dbg_name}CS, cs_6_5)"
         VERBATIM
     )

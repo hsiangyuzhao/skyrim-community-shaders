@@ -744,6 +744,21 @@ public:
 		bool PointOwnRtNearby = true;
 		bool KeepCharactersInSunMap = true;
 		bool PointBodyClothMark = true;
+		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli; audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
+		// Master VisReferenceRules "Reference Rules (Debug)" (Point Light Shadows page, under the body rules): off = 53aa for every item below.
+		//   VisNoGate "Own Body: Tested Below the Smooth Surface Too" (#8a, TracePointLightsCS kBody2NoGate).
+		//   VisOwnTriSide "Own Body: Receiving Triangle by Its Side" (#6, kBody2OwnTriSide; the sun's kFlagSunOwnTriSide).
+		//   VisHairCaster "Own Hair Casts Like Any Caster" (#10, kBody2HairCaster; the sun's kFlagSunHairCaster).
+		//   VisWaterTMin0 "Water: Characters Shadow From the Surface" (#5, kBody2WaterTMin0).
+		//   VisSunOwnBody "Sun: Own Body From the Smooth Surface" (Sun Shadows page; (a), TraceShadowsCS kFlagSunOwnBody).
+		//   VisSkipOverlays "Skin Overlay Layers: Not Traced" (Objects in Ray Tracing > Characters; #15, Characters::SetSkipOverlays).
+		bool VisReferenceRules = true;
+		bool VisNoGate = true;
+		bool VisOwnTriSide = true;
+		bool VisHairCaster = true;
+		bool VisWaterTMin0 = true;
+		bool VisSunOwnBody = true;
+		bool VisSkipOverlays = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
@@ -1229,6 +1244,7 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
+	bool bodyMarkMade = false;  // (53ac) this frame's PrepareDepthMask wrote the skin mark (the sun's own-body rule reads it only then)
 	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
 	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
 	bool bodyMarkTight = false;

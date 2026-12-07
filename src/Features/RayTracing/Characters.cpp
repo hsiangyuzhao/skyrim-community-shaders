@@ -1137,6 +1137,77 @@ namespace RayTracingCharacters
 		}
 	}
 
+	namespace
+	{
+		/// (53ac) The shape's alpha mode as Capture judges it: 0 = opaque (no test, not blend-only), 1 = alpha-tested, 2 = other (blend-only,
+		/// no Lighting shader: never traced, so never the base of an overlay).
+		int AlphaMode(RE::BSGeometry* a_geometry)
+		{
+			__try {
+				const auto& runtime = a_geometry->GetGeometryRuntimeData();
+				if (!netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get()))
+					return 2;
+				auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
+				if (alpha && alpha->GetAlphaTesting())
+					return 1;
+				if (alpha && alpha->GetAlphaBlending())
+					return 2;
+				return 0;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return 2;
+			}
+		}
+
+		/// (53ac) RaceMenu's overlay shape names ("Body [Ovl3]", "Hands [SOvl0]"): logged, never a reason on their own.
+		bool OverlayName(const char* a_name)
+		{
+			if (!a_name)
+				return false;
+			const std::string_view name(a_name);
+			return name.find("[Ovl") != std::string_view::npos || name.find("[SOvl") != std::string_view::npos;
+		}
+	}
+
+	bool Characters::OverlayOf(const std::vector<Found>& a_found, std::size_t a_index, std::string& o_why)
+	{
+		static constexpr float kOverlayEpsilon = 1.0e-3f;  // units: a copy of the same vertex data (half or float), not a nearby surface
+		const Found& layer = a_found[a_index];
+		if (!layer.geometry || AlphaMode(layer.geometry) != 1 || layer.parts.vertexCount == 0)
+			return false;
+		float layerSamples[kContentSamples * 3]{};
+		bool layerFace = false;
+		bool layerRead = false;
+		for (std::size_t i = 0; i < a_found.size(); ++i) {
+			const Found& base = a_found[i];
+			if (i == a_index || !base.geometry || base.parts.vertexCount != layer.parts.vertexCount || AlphaMode(base.geometry) != 0)
+				continue;
+			const char* baseName = base.geometry->name.c_str() ? base.geometry->name.c_str() : "";
+			const char* tag = OverlayName(layer.geometry->name.c_str()) ? ", RaceMenu overlay name" : "";
+			if ((layer.parts.partition != 0 && layer.parts.partition == base.parts.partition) || (layer.parts.renderer != 0 && layer.parts.renderer == base.parts.renderer)) {
+				o_why = std::format("class: overlay (not traced) -- shares the vertex data of '{}' ({} vertices{})", baseName, layer.parts.vertexCount, tag);
+				return true;
+			}
+			if (!layerRead) {
+				layerRead = true;
+				if (ContentHash(layer.geometry, layerSamples, &layerFace) == 0)
+					return false;  // its positions cannot be read: never dropped on a guess
+			}
+			float baseSamples[kContentSamples * 3]{};
+			bool baseFace = false;
+			if (ContentHash(base.geometry, baseSamples, &baseFace) == 0 || baseFace != layerFace)
+				continue;
+			bool same = true;
+			for (std::uint32_t k = 0; k < kContentSamples * 3 && same; ++k)
+				same = std::abs(layerSamples[k] - baseSamples[k]) <= kOverlayEpsilon;
+			if (same) {
+				o_why = std::format("class: overlay (not traced) -- coincident with '{}' ({} vertices, {} sampled positions equal{})", baseName,
+					layer.parts.vertexCount, kContentSamples, tag);
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool Characters::ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices)
 	{
 		// (46m) One pass straight into the matrices (no copies of the nodes / transforms first).
@@ -2014,11 +2085,26 @@ namespace RayTracingCharacters
 				actor->shapes.resize(keep);
 			}
 			// New shapes.
-			for (const auto& entry : found) {
+			for (std::size_t fi = 0; fi < found.size(); ++fi) {
+				const auto& entry = found[fi];
 				if (std::any_of(actor->shapes.begin(), actor->shapes.end(), [&](const std::unique_ptr<Shape>& a_shape) { return a_shape->geometry.get() == entry.geometry; }))
 					continue;
 				if (actor->refused.contains(entry.signature))
 					continue;
+				// (53ac) Skin Overlay Layers: Not Traced -- decals are not ray-tracing geometry (UE5: deferred decals stay out of the RT scene); a layer
+				// coincident with the body adds no occluder of its own, only candidates (7 RaceMenu layers x 4 crossings filled the 24-candidate
+				// alpha budget of every own-body ray). Judged once per signature, like any refused shape.
+				if (skipOverlays_) {
+					std::string why;
+					if (OverlayOf(found, fi, why)) {
+						++stats_.skipOverlay;
+						actor->refused.insert(entry.signature);
+						logger::info("[RayTracing] Characters: '{}' of {} not traced: {}", entry.geometry->name.c_str() ? entry.geometry->name.c_str() : "",
+							ActorName(actor->ref.get()), why);
+						NoteSkipped(*actor, entry.geometry, why.c_str());
+						continue;
+					}
+				}
 				if (actor->shapes.size() >= kMaxShapesPerActor) {
 					++stats_.skipShapeCap;
 					actor->refused.insert(entry.signature);

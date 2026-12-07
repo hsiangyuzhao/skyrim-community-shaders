@@ -57,6 +57,8 @@ float3 DbgRuleColour(uint r)
 	case 5u: return float3(1.0, 1.0, 1.0);   // nearer than the ray start: white
 	case 6u: return float3(1.0, 0.5, 0.0);   // the light's carrier: orange
 	case 7u: return float3(0.2, 0.4, 1.0);   // own-body facing rule: blue
+	case 8u: return float3(0.55, 0.0, 1.0);  // (53ac) below the smooth surface, own body not tested: violet
+	case 10u: return float3(0.0, 0.55, 0.55); // (53ac) the receiving triangle met from inside: teal
 	default: return float3(1.0, 0.0, 0.0);   // other: red
 	}
 }

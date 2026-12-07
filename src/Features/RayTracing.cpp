@@ -198,6 +198,7 @@ namespace
 	constexpr std::uint32_t kFlagPenumbra = 128u, kFlagCombineBlockerDist = 256u;                                       // Common.hlsli
 	// (45l) Cost switches of the trace and the denoiser stages.
 	constexpr std::uint32_t kFlagBlockerEdges = 1024u, kFlagCharCull = 2048u, kFlagFalloff = 4096u;  // TraceShadowsCS
+	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) TraceShadowsCS: Sun: Own Body From the Smooth Surface
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
@@ -365,6 +366,10 @@ namespace
 	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
 	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
 	constexpr std::uint32_t kPointBody2ClothMark = 64u;    // (53w) Hair and Clothing: Works With Characters on Shadow Map (DepthMask bit 1)
+	constexpr std::uint32_t kPointBody2NoGate = 128u;      // (53ac) the shared Visibility rules (TracePointLightsCS kBody2*)
+	constexpr std::uint32_t kPointBody2OwnTriSide = 256u;
+	constexpr std::uint32_t kPointBody2HairCaster = 512u;
+	constexpr std::uint32_t kPointBody2WaterTMin0 = 1024u;
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -1902,6 +1907,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
+	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
@@ -2304,6 +2310,14 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
 		settings.KeepCharactersInSunMap = read("KeepCharactersInSunMap", defaults.KeepCharactersInSunMap);
 		settings.PointBodyClothMark = read("PointBodyClothMark", defaults.PointBodyClothMark);
+		// (53ac) the shared Visibility rules
+		settings.VisReferenceRules = read("VisReferenceRules", defaults.VisReferenceRules);
+		settings.VisNoGate = read("VisNoGate", defaults.VisNoGate);
+		settings.VisOwnTriSide = read("VisOwnTriSide", defaults.VisOwnTriSide);
+		settings.VisHairCaster = read("VisHairCaster", defaults.VisHairCaster);
+		settings.VisWaterTMin0 = read("VisWaterTMin0", defaults.VisWaterTMin0);
+		settings.VisSunOwnBody = read("VisSunOwnBody", defaults.VisSunOwnBody);
+		settings.VisSkipOverlays = read("VisSkipOverlays", defaults.VisSkipOverlays);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
@@ -2576,6 +2590,13 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
 	o_json["KeepCharactersInSunMap"] = settings.KeepCharactersInSunMap;
 	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
+	o_json["VisReferenceRules"] = settings.VisReferenceRules;  // (53ac)
+	o_json["VisNoGate"] = settings.VisNoGate;
+	o_json["VisOwnTriSide"] = settings.VisOwnTriSide;
+	o_json["VisHairCaster"] = settings.VisHairCaster;
+	o_json["VisWaterTMin0"] = settings.VisWaterTMin0;
+	o_json["VisSunOwnBody"] = settings.VisSunOwnBody;
+	o_json["VisSkipOverlays"] = settings.VisSkipOverlays;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
 	o_json["PointV2FastPath"] = settings.PointV2FastPath;  // (53aa)
@@ -4832,6 +4853,9 @@ void RayTracing::RunFrame()
 		const double cam[3] = { camX, camY, camZ };
 		characters.GetBounds(cam, &input.constants.spheres[0], &input.constants.spheres[4]);
 		traceFlags |= kFlagCharCull;
+		// (53ac) Sun: Own Body From the Smooth Surface (the shared Visibility rules; reads the character surface records, requested below).
+		if (settings.VisReferenceRules && settings.VisSunOwnBody)
+			traceFlags |= kFlagSunOwnBody | (settings.VisOwnTriSide ? kFlagSunOwnTriSide : 0u) | (settings.VisHairCaster ? kFlagSunHairCaster : 0u);
 	}
 	// (45k) Screen Space Shadows "non-RT casters only": the trace marks the surfaces that are traced casters.
 	const bool sssNonRT = sssClaimed;
@@ -4887,6 +4911,13 @@ void RayTracing::RunFrame()
 		// (50f) F7 rt_pl_drop_reason: nothing selected (or no resources), or prepared (not traced until the trace goes out).
 		if (PointLightsOn())
 			pointDrop = input.pointLights ? kPLDropNotTraced : kPLDropPrepare;
+	}
+	// (53ac) The sun's own-body rule reads the scene's character surface records too (made this frame only when someone asks).
+	// (53ac) and DepthMask's skin mark (PrepareCS RT_BODY_MARK): the rule is for opaque skin receivers only (a hair / cut-out pixel over the
+	// scalp would otherwise take the scalp's smooth start and own-body skip). Made for the sun too, the point flags untouched.
+	if (traceFlags & kFlagSunOwnBody) {
+		input.characterNormals = true;
+		bodyMarkThisFrame = true;
 	}
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
@@ -5028,6 +5059,11 @@ void RayTracing::RunFrame()
 	// 0b. (47j) RTAO: Smooth Normals, from last frame's depth still in DepthMask (before step 1 overwrites it); (47u) or, with Start Sun
 	// Trace Earlier, right behind the ready signal from its copy. 1. Depth + engine mask -> the tracer's shared texture.
 	PrepareDepthMask(context, prepare, depth.depthSRV, mask.SRV, width, height, input);
+	// (53ac) No skin mark this frame: the sun's own-body rule is off (its receivers would not be known to be skin).
+	if ((traceFlags & kFlagSunOwnBody) && !bodyMarkMade) {
+		traceFlags &= ~(kFlagSunOwnBody | kFlagSunOwnTriSide | kFlagSunHairCaster);
+		std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
+	}
 
 	// 2. D3D12: builds, skinning and the TLAS (not waiting for D3D11), then the trace (waiting for the
 	// depth copy above, GPU-side). The D3D11 queue waits for the trace in FinishFrame.
@@ -6551,6 +6587,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 			}
 		}
 		const bool marking = shader != a_prepare;
+		bodyMarkMade = marking;  // (53ac)
 		if (bodyMark && !marking) {
 			// No mark (no shader / target): the lowest bit is not a mark this frame, so the trace must not read it as one.
 			std::uint32_t pointFlags;
@@ -7477,8 +7514,15 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
 			            (bodyClothMark ? kPointBody2ClothMark : 0u) |  // (53w)
 			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
+			// (53ac) The shared Visibility rules (master Reference Rules (Debug); each item off = 53aa).
+			if (settings.VisReferenceRules)
+				bodyRules |= (settings.VisNoGate ? kPointBody2NoGate : 0u) | (settings.VisOwnTriSide ? kPointBody2OwnTriSide : 0u) |
+				             (settings.VisHairCaster ? kPointBody2HairCaster : 0u);
 		}
 	}
+	// (53ac) Water: Characters Shadow From the Surface (independent of the body rules: the water rays have no receiver character).
+	if (settings.VisReferenceRules && settings.VisWaterTMin0)
+		bodyRules |= kPointBody2WaterTMin0;
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
 		flags |= kPointFlagBlueNoise;
@@ -13520,6 +13564,17 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  (the opaque surfaces keep the ray-traced shadow; nothing is shadowed twice). Costs drawing the characters into 2 cascades.");
 				ImGui::Text("Off: 53v.");
 			}
+			// (53ac) The shared Visibility rules for the sun (master: Point Light Shadows > Reference Rules (Debug)).
+			ImGui::BeginDisabled(!settings.VisReferenceRules);
+			ImGui::Checkbox("Sun: Own Body From the Smooth Surface", &settings.VisSunOwnBody);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A character's skin tests her own body for the sun from the smooth skin, with the same rules as the point lights: the");
+				ImGui::Text("  side turned away from the sun is shadowed by the body itself (no thin lit stripes along the shadow line on skin), and");
+				ImGui::Text("  the own hair shadows the face right up to it. Other people and the world keep the old rays.");
+				ImGui::Text("  Follows Point Light Shadows > Reference Rules (Debug). Needs Characters on Ray traced.");
+				ImGui::Text("Off: 53aa (own-body hits nearer than 6 units ignored).");
+			}
+			ImGui::EndDisabled();
 			// (47r) Sun: Fast Path for Uniform Tiles and Screen Space Shadows: Tile Mask for RT Casters: (48o) fixed on (no switches).
 		} else {
 			ImGui::TextDisabled("Sun shadows: the game's own. Objects in Ray Tracing (main page) still decide what blocks point lights and RT AO.");
@@ -13708,6 +13763,18 @@ void RayTracing::DrawObjectRows()
 		row("Physics parts", settings.PhysicsParts, "Capes, skirts and other HDT-SMP / HDT-PE parts, not hair (default: Ray traced).", nullptr);
 		row("Hair", settings.Hair, "Hair and wigs (default: Shadow map: the hair shader's own shadowing looks better than solid cards).", nullptr);
 		// (49h) Hair: Ignore Faint Strands in RT: (50b) retired, always on.
+		// (53ac) Skin overlay layers (master: Point Light Shadows > Reference Rules (Debug)).
+		ImGui::BeginDisabled(!settings.VisReferenceRules);
+		ImGui::Checkbox("Skin Overlay Layers: Not Traced", &settings.VisSkipOverlays);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("RaceMenu puts up to 7 see-through copies of the body on a character for tattoos and paint ('Body [Ovl0]' and so on).");
+			ImGui::Text("  They sit exactly on the skin, so they cast nothing of their own, but every shadow ray had to test each of them and ran");
+			ImGui::Text("  out of its test budget on them. A see-through part that lies exactly on another part of the same character (same");
+			ImGui::Text("  vertex data, or every sampled vertex in the same place) is now left out; a name alone never decides. Listed under");
+			ImGui::Text("  Diagnostics > Details > Characters > Per Shape as 'class: overlay (not traced)'. Changing it rebuilds the characters.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::EndDisabled();
 		ImGui::Checkbox("Player in first person", &settings.FirstPersonPlayer);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Off (default): in first person the player keeps the shadow-map shadow (camera mods can hide the arms");
@@ -13994,6 +14061,47 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
+		ImGui::Unindent();
+		ImGui::EndDisabled();
+		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli): the master for an in-game A/B, its point items, water; the sun item is on
+		// the Sun Shadows page, the overlay item in Objects in Ray Tracing > Characters.
+		ImGui::Checkbox("Reference Rules (Debug)", &settings.VisReferenceRules);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("One set of rules for how a character shadows itself, shared by the sun and the point lights (53ac). Every item below,");
+			ImGui::Text("  'Sun: Own Body From the Smooth Surface' on the Sun Shadows page and 'Skin Overlay Layers: Not Traced' under Characters");
+			ImGui::Text("  follow this switch. Turn it off for a quick before / after look.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::BeginDisabled(!settings.VisReferenceRules);
+		ImGui::Indent();
+		ImGui::BeginDisabled(!settings.PointBodyBeam && !settings.PointBodyLamp);
+		ImGui::Checkbox("Own Body: Tested Below the Smooth Surface Too", &settings.VisNoGate);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The side of the body turned away from a lamp is shadowed by the body itself: its own-body ray now runs for every");
+			ImGui::Text("  sample, not only where the smooth skin still faces the light. Before, those samples were left out and came out lit:");
+			ImGui::Text("  the neck band, the patches under the breasts, the odd diamond on the belly.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::Checkbox("Own Body: Receiving Triangle by Its Side", &settings.VisOwnTriSide);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The skin triangle a ray starts from shadows it when the ray goes into the body through it (the light is behind the skin),");
+			ImGui::Text("  and is skipped when the light is in front of it. Before, it was always skipped. Also used by the sun.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::Checkbox("Own Hair Casts Like Any Caster", &settings.VisHairCaster);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A character's own hair (and other cut-out parts) shadows her face and body like anything else: the fringe shadows the");
+			ImGui::Text("  forehead and eyes under a lamp. Before, the own hair was skipped within 2 - 6 units and faded by how the skin faced.");
+			ImGui::Text("  Needs Hair on Ray traced. Also used by the sun.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::EndDisabled();
+		ImGui::Checkbox("Water: Characters Shadow From the Surface", &settings.VisWaterTMin0);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Point-light shadows on water: a character standing in the water shadows it right up to the legs (the first 6 units of");
+			ImGui::Text("  each ray used to skip characters, a rule meant only for a character's own skin).");
+			ImGui::Text("Off: 53aa.");
+		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
@@ -14828,7 +14936,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (facing rule).");
 			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: cyan = inside hit,");
 			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
-			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, red = other.");
+			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
+			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), red = other.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
 			ImGui::Text("  hair and other see-through surfaces (after them).");
 			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");
@@ -15451,7 +15560,7 @@ nlohmann::json RayTracing::DescribeJson() const
 		j["static_chunks"] = { { "cells", cells }, { "per_cell", perCell }, { "pairwise_overlap", overlap } };
 		const auto& ch = characters.GetStats();
 		j["npc_rule"] = { { "all_parts_within", NpcFullDistance() }, { "body_only", ch.bodyOnlyActors }, { "refits_skipped", ch.refitsSkipped },
-			{ "tiny_face_skipped", ch.skipTinyFace } };
+			{ "tiny_face_skipped", ch.skipTinyFace }, { "overlay_layers_skipped", ch.skipOverlay } };  // (53ac)
 		j["sun_size_deg"] = settings.SunSize;
 	}
 	{

@@ -134,6 +134,7 @@ namespace RayProbe
 			add(kStatusSmoothOwn, "own body tested from the smooth start");
 			add(kStatusSmoothRay, "smooth-start ray ran");
 			add(kStatusBelowSmooth, "below the smooth surface (own body not tested)");
+			add(kStatusBelowTested, "below the smooth surface, own body tested anyway (53ac)");
 			add(kStatusBlocked, "BLOCKED");
 			return out.empty() ? std::string("-") : out;
 		}
@@ -142,9 +143,10 @@ namespace RayProbe
 		{
 			const bool smooth = a_w.U(23) == 1u;  // header: recv.smooth
 			const float lift = a_w.F(55);
+			const char* below = (a_status & kStatusBelowTested) ? ", sample below the smooth surface (tested, 53ac)" : "";
 			if (a_status & kStatusSmoothRay)
-				return lift > 0.01f ? std::format("smooth start (convex: lifted {:.2f} units off the triangle)", lift) :
-				                      std::string("smooth start (concave / flat: no lift)");
+				return lift > 0.01f ? std::format("smooth start (convex: lifted {:.2f} units off the triangle){}", lift, below) :
+				                      std::format("smooth start (concave / flat: no lift){}", below);
 			if (a_status & kStatusBelowSmooth)
 				return "smooth start not used: the sample is below the smooth surface";
 			if ((a_status & kStatusSmoothOwn) || smooth)
@@ -231,6 +233,14 @@ namespace RayProbe
 			lines.push_back("");
 
 			point["flags"] = std::format("{:08X}", w.U(30));
+			// (53ac) The shared Visibility rules in this frame's second flag word (TracePointLightsCS kBody2NoGate / OwnTriSide / HairCaster / WaterTMin0).
+			{
+				const std::uint32_t body2 = w.U(31);
+				point["sharedRules"] = { { "ownBodyBelowSmoothTested", (body2 & 128u) != 0u }, { "receivingTriangleBySide", (body2 & 256u) != 0u },
+					{ "ownHairOrdinaryCaster", (body2 & 512u) != 0u }, { "waterCharactersFromSurface", (body2 & 1024u) != 0u } };
+				lines.push_back(std::format("  shared rules (53ac): below the smooth surface tested {}, receiving triangle by its side {}, own hair as caster {}, water from the surface {}",
+					(body2 & 128u) ? "on" : "off", (body2 & 256u) ? "on" : "off", (body2 & 512u) ? "on" : "off", (body2 & 1024u) ? "on" : "off"));
+			}
 			point["K"] = w.U(32);
 			point["threshold"] = w.F(33);
 			point["total"] = w.F(34);
@@ -399,11 +409,24 @@ namespace RayProbe
 			sun["maxRayLength"] = w.F(S + 22);
 			sun["rayOrigin"] = Vec(world(w.V(S + 23)));
 			sun["coneTan"] = w.F(S + 32);
+			// (53ac) Sun: Own Body From the Smooth Surface: the receiver (words 40 - 47).
+			const std::uint32_t sunRecv = w.U(S + 40), sunRecvFlags = w.U(S + 41);
+			const bool sunOwnRule = (sunRecvFlags & 2u) != 0u;
+			const bool sunRecvBody = sunRecv != 0u && sunRecv != 0xFFFFFFFFu && (sunRecv & 0x40000000u) != 0u;
+			sun["ownBodyRule"] = sunOwnRule;
+			sun["ownBodyReceiver"] = sunRecvBody;
+			sun["ownBodySmoothStart"] = (sunRecvFlags & 1u) != 0u;
+			if (sunRecvBody && (sunRecvFlags & 1u))
+				sun["ownBodyOrigin"] = Vec(world(w.V(S + 42)));
 			if (!(f & 64u)) {
 				lines.push_back(std::format("SUN -- {} rays ({} extra), {} blocked, visibility {:.3f}{}{}", w.U(S + 14), w.U(S + 15), w.U(S + 16), vis,
 					(f & 4u) ? " (filled from neighbours: not traced at this pixel this frame)" : "", (f & 8u) ? " (left to the engine shadow map)" : ""));
 				lines.push_back(std::format("  ray origin {}, to the sun {}, character tMin {:.2f}, character mask {}", VecText(world(w.V(S + 23))), VecText(w.V(S + 11)),
 					w.F(S + 21), w.U(S + 20)));
+				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "53aa rule (own hits nearer than the character tMin ignored)" :
+					(!sunRecvBody ? "rule on, the pixel is not on an opaque ray-traced character (53aa rays)" :
+					((sunRecvFlags & 1u) ? std::format("tested from the smooth start {} (53ac shared rules)", VecText(world(w.V(S + 42)))) :
+										   std::string("rule on, no smooth start (no surface record): 53aa rays")))));
 			} else {
 				lines.push_back("SUN -- not traced (no sun this frame: the trace ran for the RT Geometry view only)");
 			}

@@ -308,7 +308,9 @@ namespace RayTracingRT
 	{
 		// (53z) + the debug tools' views (SUN_DEBUG: class table t5, per-pixel record u1, probe record u2), more ranges of the same table (the
 		// table stays 1 DWORD: the signature is unchanged in size); the normal variants never read them (null views until the tools run).
-		D3D12_DESCRIPTOR_RANGE ranges[5]{};
+		// (53ac) + the character surface records / table (RT_CHARACTERS: t6 / t7; Sun: Own Body From the Smooth Surface): the point table's t12 /
+		// t13 descriptors (kDynPointCharSurf / kDynPointCharTable, staged per context by StageCharSurface), two more ranges of this table (no root DWORD).
+		D3D12_DESCRIPTOR_RANGE ranges[7]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -329,6 +331,14 @@ namespace RayTracingRT
 		ranges[4].NumDescriptors = 1;
 		ranges[4].BaseShaderRegister = 2;
 		ranges[4].OffsetInDescriptorsFromTableStart = kDynDbgProbe - kDynSun;
+		ranges[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[5].NumDescriptors = 1;
+		ranges[5].BaseShaderRegister = 6;
+		ranges[5].OffsetInDescriptorsFromTableStart = kDynPointCharSurf - kDynSun;
+		ranges[6].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[6].NumDescriptors = 1;
+		ranges[6].BaseShaderRegister = 7;
+		ranges[6].OffsetInDescriptorsFromTableStart = kDynPointCharTable - kDynSun;
 
 		// (45h) Alpha-tested casters (only the RT_ALPHA variant uses them): t2 per-shape records,
 		// t3 texcoords, t4 the 256x256 copy layers, t0 space1 the bindless game textures, s0.

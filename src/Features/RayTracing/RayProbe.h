@@ -56,12 +56,14 @@ namespace RayProbe
 		kRuleFacing = 7,
 		kRuleBelowSmooth = 8,
 		kRuleNotOwn = 9,
+		kRuleOwnTriInside = 10,  // (53ac)
 		kRules
 	};
 	inline constexpr const char* kRuleNames[kRules] = { "none", "inside hit (own body, leaving the body it entered)", "primitive exclusion (the receiving triangle)",
 		"alpha / faint strand (cut-out test let it through)", "left to the smooth-start ray", "nearer than the ray start (TMin / close contact)",
 		"the light's carrier (carrier clearance)", "own-body facing rule (released or partial)", "below the smooth surface (own body not tested)",
-		"not this query's (another actor / cut-out in the own-body query)" };
+		"not this query's (another actor / cut-out in the own-body query)",
+		"the receiving triangle met from inside (the light above it: skipped, 53ac)" };
 	[[nodiscard]] inline const char* RuleName(std::uint32_t a_rule) { return a_rule < kRules ? kRuleNames[a_rule] : "?"; }
 
 	enum Verdict : std::uint8_t
@@ -131,7 +133,8 @@ namespace RayProbe
 	// The point record's per-light status bits (TracePointLightsCS kPLStatus*).
 	inline constexpr std::uint32_t kStatusTraced = 1, kStatusSkip = 2, kStatusInto = 4, kStatusOwn = 8, kStatusCloth = 16, kStatusBody = 32, kStatusSmoothOwn = 64,
 								   kStatusBeam = 128, kStatusCharTest = 256, kStatusCharCulled = 512, kStatusOwnLight = 1024, kStatusBelowSmooth = 2048,
-								   kStatusSmoothRay = 4096, kStatusBlocked = 8192, kStatusCut = 16384, kStatusFirst = 32768;
+								   kStatusSmoothRay = 4096, kStatusBlocked = 8192, kStatusCut = 16384, kStatusFirst = 32768,
+								   kStatusBelowTested = 65536;  // (53ac) below the smooth surface, tested from the smooth start anyway
 
 	/// A TLAS instance as the probe frame wrote it (names copied on that frame only).
 	struct InstanceName
