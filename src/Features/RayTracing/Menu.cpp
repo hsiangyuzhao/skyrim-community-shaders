@@ -1,0 +1,986 @@
+// (53ae) R1: moved verbatim from RayTracing.cpp (no logic change); member definitions of class RayTracing.
+
+#include "Features/RayTracing.h"
+#include <bit>  // (53k) std::bit_ceil
+
+#include "Deferred.h"
+#include "Features/RayTracing/CasterFilter.h"
+#include "Features/RayTracing/Wind.h"
+#include "Features/DynamicCubemaps.h"
+#include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
+#include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
+#include "Features/LightLimitFix.h"  // (48g) the hit shading reads its light list
+#include "Features/InteriorSun.h"    // (53h) Interior Sun cells: the reflection hits' sun ray
+#include "Features/InverseSquareLighting.h"  // (53h) Brightness Fix: Lighting's attenuation follows whether ISL is loaded
+#include "Features/IBL.h"           // (53o) Shading Matches Screen: Ambient as on Screen (its SH probes)
+#include "Features/CloudShadows.h"  // (53o) Shading Matches Screen: Cloud Shadows
+#include "Features/DynamicSnow.h"     // (53p) Shading Matches Screen: Snow
+#include "Features/WetnessEffects.h"  // (53p) Shading Matches Screen: Wet Banks
+#include "Features/WindowLight.h"   // (53o) Shading Matches Screen: Window Light Glass
+#include "Features/Skylighting.h"    // (48g) and its probes
+#include "Features/ScreenSpaceGI.h"
+#include "Features/ScreenSpacePointLightShadows.h"
+#include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
+#include "Features/ScreenSpaceRayTracing.h"
+#include "Features/ScreenSpaceShadows.h"
+#include "Features/Upscaling.h"
+#include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
+#include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
+#include "BuildLabel.h"  // (53z) the Ray Probe's header
+#include "State.h"
+#include "Utils/FrameTrace.h"
+#include "Utils/PerfOptions.h"
+#include "Utils/Batch39Engine.h"
+#include "Utils/GpuTimers.h"
+#include "Utils/LightCensus.h"
+#include "Utils/WaterReflections.h"
+#include "Features/RayTracing/Internal.h"
+#include "Features/RayTracing/MenuCommon.h"
+
+// ---------------------------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------------------------
+
+
+void RayTracing::DrawSettings()
+{
+	// (46r) The "Ray Tracing" entry: the master switch and status, a one-line summary, Advanced (loading screens) and the
+	// diagnostics (both collapsed). Sun Shadows, Point Light Shadows, Ambient Occlusion and (48i) Reflections have their own entries in the
+	// Ray Tracing category (each shows the switch and the status on top).
+	ImGui::PushID("rtMainPage");  // tree-node open states of its own (other pages also have Advanced / Diagnostics)
+	DrawMasterHeader(true);
+	// (47y) Moving Characters: Keep Shadow History / Smooth When No History: (48o) fixed on (no switches).
+	DrawObjectRows();  // (47n) one per-kind choice for the sun, the point lights and RTAO
+	// (49f) Particles Use RT Shadows moved to the Fog & Particles entry. (50b) The loading-screen master is in Diagnostics (DrawDiagnostics).
+	DrawDiagnostics();
+	ImGui::PopID();
+}
+
+void RayTracing::DrawFogParticlesPage()
+{
+	// (49f) The "Fog & Particles" entry of the Ray Tracing category: what reads the volumetric fog's ray-traced visibility. The fog
+	// switches stay in Exponential Height Fog's settings, the particle switch in Ray Tracing's (saved values carry over).
+	ImGui::PushID("rtFogParticlesPage");
+	DrawMasterHeader();
+	ImGui::SeparatorText("Fog");
+	globals::features::exponentialHeightFog.DrawRayTracedFogSettings();
+	ImGui::SeparatorText("Particles");
+	DrawParticlesSection();
+	// (53b) Smooth Shadows on Smoke and Water Sheets (50a; this page's Diagnostics since 50b) retired: always on; the node is gone.
+	ImGui::PopID();
+}
+
+void RayTracing::DrawParticlesSection()
+{
+	// (49b) Particles Use RT Shadows (lit effects read the volumetric fog's ray-traced visibility). (49f) Section title by the caller.
+	ImGui::Checkbox("Particles Use RT Shadows", &settings.ParticlesRTShadows);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On (default): smoke, dust and mist sheets (lit effects) take the ray-traced shadows the volumetric fog traces: they darken in the");
+		ImGui::Text("  shade of trees, characters and objects (Ray Tracing took those out of the game's shadow map), and lights that Ray Tracing");
+		ImGui::Text("  shadows (torches, fireplaces, window beams) light them only where the light is not blocked. Fireplaces and chandeliers that");
+		ImGui::Text("  cast engine shadows now light smoke too (before, such lights were skipped for effects).");
+		ImGui::Text("Needs Exponential Height Fog's Volumetric Fog (its near grid holds the data; indoors also Skip Volumetric Fog Indoors off).");
+		ImGui::Text("Flames, magic and glowing effects are not lit and do not change. Off: as before.");
+	}
+	// (50a) Smooth Shadows on Smoke and Water Sheets: (53b) always on (switch removed).
+	if (settings.ParticlesRTShadows && settings.Enabled) {
+		auto& fog = globals::features::exponentialHeightFog;
+		if (!fog.loaded || !fog.VolumetricFogActive())
+			ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Volumetric Fog is not built here: particles keep their old lighting.");
+	}
+}
+
+void RayTracing::DrawSunCapture()
+{
+	// Capture Sun Shadow (SIGMA) Frames: N consecutive frames of NRD SIGMA's inputs and output (only while the sun's denoiser is NRD SIGMA).
+	using CS = RayTracingPointCapture::Capture::State;
+	const CS state = sunCapture.GetState();
+	const bool busy = sunCapture.Busy();
+	const bool sigmaOn = settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma && sigmaFault.empty();
+	ImGui::BeginDisabled(busy);
+	ImGui::SliderInt("Sun Capture Frame Count", &sunCaptureFrames, 4, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::SliderFloat("Sun Capture Start Delay", &sunCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
+	ImGui::EndDisabled();
+	const std::uint64_t perFrame = SunCaptureBytesPerFrame();
+	const double totalGb = static_cast<double>(perFrame) * sunCaptureFrames / 1e9;
+	if (!busy) {
+		ImGui::BeginDisabled(!sigmaOn || pointCapture.Busy() || aoCapture.Busy());  // (50p) + the RTAO capture
+		if (ImGui::Button("Capture Sun Shadow (SIGMA) Frames")) {
+			json header;
+			header["what"] = "Sun shadow NRD SIGMA capture (50i)";
+			header["ray_tracing"] = DescribeJson();
+			header["render_size"] = { pending.width, pending.height };
+			header["output_size"] = { globals::state->screenSize.x, globals::state->screenSize.y };
+			header["interior"] = Util::IsInterior();
+			header["format_note"] =
+				"frameNNN/frame.json lists every texture: file, register (tN before SIGMA's dispatches, uN after them), DXGI format, width x height "
+				"(cropped to the render size), rows tightly packed, top row first. t0 Visibility / t1 DepthMask = what SigmaPrepCS read; t2 - t5 = "
+				"SIGMA's inputs as SigmaPrepCS wrote them; t6 = SIGMA's history (its output of the last frame); u0 = its output this frame. cb0 = "
+				"RayTracingCB (Common.hlsli). nrd_common_settings / nrd_sigma_settings = the values passed to NRD.";
+			sunCaptureError.clear();
+			if (!sunCapture.Start(static_cast<std::uint32_t>(sunCaptureFrames), sunCaptureDelay, perFrame, std::move(header), sunCaptureError))
+				logger::warn("[RayTracing] Sun SIGMA capture not started: {}", sunCaptureError);
+		}
+		ImGui::EndDisabled();
+	} else if (state == CS::Armed || state == CS::Capturing) {
+		if (ImGui::Button("Stop Sun Capture"))
+			sunCapture.Stop("stopped from the menu");
+	} else {
+		ImGui::TextDisabled("Writing the files...");
+	}
+	ImGui::SameLine();
+	ImGui::TextDisabled("about %.0f MB per frame, %.1f GB in total", static_cast<double>(perFrame) / 1e6, totalGb);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Records NVIDIA SIGMA's inputs and output of the next frames for diagnosis (nothing in the picture changes):");
+		ImGui::Text("  the sun rays' result, the depth, what SIGMA is given (depth, normal, motion, penumbra width), its history and its result,");
+		ImGui::Text("  the settings passed to it, and the finished frame as a picture.");
+		ImGui::Text("Only with Denoiser = NRD SIGMA. Press it, close this menu, and look at the problem area (move a little) for about 2 s.");
+		ImGui::Text("Files: Documents\\My Games\\Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\sun-<date-time>. Needs twice the size shown free.");
+	}
+	const std::string line = sunCapture.StatusLine();
+	if (!sigmaOn && !busy)
+		ImGui::TextDisabled("Available with Sun Shadows on and Denoiser = NRD SIGMA.");
+	if (!sunCaptureError.empty() && !busy)
+		ImGui::TextColored(ImVec4(1.0f, 0.5f, 0.3f, 1.0f), "Not started: %s", sunCaptureError.c_str());
+	else if (!line.empty())
+		ImGui::TextWrapped("%s", line.c_str());
+}
+
+void RayTracing::DrawMasterHeader(bool a_switch)
+{
+	// (50b) The master checkbox only on the main "Ray Tracing" entry; the other entries show whether it is on (and the status).
+	if (a_switch) {
+		ImGui::Checkbox("Ray Tracing", &settings.Enabled);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: sun shadows of buildings, rocks, furniture, doors, items and characters inside the loaded area are ray traced.");
+			ImGui::Text("Trees, leaves, hair (unless changed under Objects in Ray Tracing), grass and the terrain itself (hills) keep their normal shadows;");
+			ImGui::Text("  the ground still receives traced shadows.");
+			ImGui::Text("Screen Space Shadows are switched off where ray tracing is in charge.");
+			ImGui::Text("Off: the game's shadows exactly as before (nothing of this feature runs).");
+		}
+	} else {
+		ImGui::TextDisabled("Ray Tracing: %s (the switch is on the Ray Tracing entry)", settings.Enabled ? "on" : "off");
+	}
+	const char* statusText = "Off";
+	ImVec4 color{ 0.7f, 0.7f, 0.7f, 1.0f };
+	switch (status) {
+	case Status::Off:
+		statusText = !settings.Enabled ? "Off" : (RtWanted() ? "Starting" : "Off (sun, point lights and RT AO are all Off)");
+		break;
+	case Status::Unavailable:
+		statusText = "Off, could not start (the game's shadows are used)";
+		color = { 1.0f, 0.4f, 0.3f, 1.0f };
+		break;
+	case Status::Failed:
+		statusText = "Off, stopped after an error (the game's shadows are used)";
+		color = { 1.0f, 0.4f, 0.3f, 1.0f };
+		break;
+	case Status::Inactive:
+		statusText = "Paused";
+		break;
+	case Status::Waiting:
+		statusText = "Loading the scene";
+		color = { 1.0f, 0.85f, 0.3f, 1.0f };
+		break;
+	case Status::Active:
+		statusText = "Active";
+		color = { 0.4f, 1.0f, 0.4f, 1.0f };
+		break;
+	}
+	ImGui::TextColored(color, "Status: %s", statusText);
+	if (!statusReason.empty()) {
+		if (status == Status::Unavailable || status == Status::Failed) {
+			// The reason is the whole point here (and can be long): its own wrapped line.
+			ImGui::PushStyleColor(ImGuiCol_Text, color);
+			ImGui::TextWrapped("Reason: %s", statusReason.c_str());
+			ImGui::PopStyleColor();
+		} else {
+			ImGui::SameLine();
+			ImGui::TextDisabled("(%s)", statusReason.c_str());
+		}
+	}
+	if (status == Status::Unavailable || status == Status::Failed) {
+		if (ImGui::Button("Try Again")) {
+			backendTried = false;
+			status = Status::Off;
+			statusReason.clear();
+		}
+	}
+	ImGui::Separator();
+}
+
+void RayTracing::DrawSunPage()
+{
+	ImGui::PushID("rtSunPage");
+	DrawMasterHeader();
+	if (ImGui::TreeNodeEx("Sun Shadows", ImGuiTreeNodeFlags_DefaultOpen)) {
+		// (47n) Off first (SunShadows false, QualityLevel kept), five tiers, Custom. Picking a tier never touches the Custom values.
+		settings.QualityLevel = std::clamp(settings.QualityLevel, 0, static_cast<int>(Quality::Count) - 1);
+		{
+			int pick = settings.SunShadows ? settings.QualityLevel + 1 : 0;
+			if (ImGui::Combo("Quality", &pick, kSunQualityNames, IM_ARRAYSIZE(kSunQualityNames))) {
+				pick = std::clamp(pick, 0, static_cast<int>(Quality::Count));
+				settings.SunShadows = pick != 0;
+				if (pick != 0)
+					settings.QualityLevel = pick - 1;
+			}
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			if (!settings.SunShadows) {
+				ImGui::Text("Off: the sun's shadows are the game's own (shadow cascades and Screen Space Shadows, exactly as with Ray Tracing off).");
+				ImGui::Text("  Point-light shadows and RT ambient occlusion keep working. Saves the sun trace, its denoiser and the merge.");
+			} else if (settings.QualityLevel < static_cast<int>(Quality::Custom)) {
+				ImGui::Text("%s", kTiers[settings.QualityLevel].tooltip);
+			} else {
+				ImGui::Text("Custom: the values under Advanced.");
+			}
+			ImGui::Text("Changing a value under Advanced switches to Custom (starting from the tier shown); picking a tier keeps your Custom values.");
+		}
+
+		if (settings.SunShadows) {
+			// Denoiser: Off / Penumbra / DLSS RR / NRD SIGMA (stored values 0 / 2 / 3 / 4).
+			SyncRRRoute();  // (53ad)
+			static constexpr DenoiserMode kOrder[] = { DenoiserMode::Off, DenoiserMode::Penumbra, DenoiserMode::DLSSRR, DenoiserMode::Sigma };
+			const char* denoisers[] = { "Off", "Penumbra", "DLSS RR", "NRD SIGMA" };
+			settings.Denoiser = ValidDenoiser(settings.Denoiser);
+			int denoiserIndex = 1;
+			for (int i = 0; i < IM_ARRAYSIZE(kOrder); ++i)
+				if (settings.Denoiser == static_cast<int>(kOrder[i]))
+					denoiserIndex = i;
+			if (Upscaling::RRCombo("Denoiser", &denoiserIndex, denoisers, IM_ARRAYSIZE(denoisers), 2)) {
+				const int previous = settings.Denoiser;
+				settings.Denoiser = static_cast<int>(kOrder[std::clamp(denoiserIndex, 0, IM_ARRAYSIZE(kOrder) - 1)]);
+				OnDenoiserPicked(false, previous);  // (53ad) the global RR route
+			}
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("How the grainy soft edges of the traced shadows are cleaned up.");
+				ImGui::Text("  Off: only a small blur.");
+				ImGui::Text("  Penumbra (default): blurs each soft edge as wide as it really is (wide under tall trees, none at");
+				ImGui::Text("    contact shadows), then blends the last ~12 frames; extra rays only at shadow edges.");
+				ImGui::Text("  DLSS RR: no cleanup of ours; DLSS Ray Reconstruction cleans up the raw noise.");
+				ImGui::Text("    One switch for everything (the same as Upscaling > Ray Reconstruction): picking it here switches RR on, and the");
+				ImGui::Text("    point-light shadows and the SSRT reflections go to RR too. Picking another one here keeps it for the sun, switches RR");
+				ImGui::Text("    off, and the others return to the denoiser they had before RR. RT ambient occlusion and SSRT bounce light keep their own.");
+				ImGui::Text("    While RR cannot run (Upscaling not on DLSS, RR unavailable), the sun uses its last other choice -- never raw grain.");
+				ImGui::Text("  NRD SIGMA: NVIDIA's shadow denoiser (one ray per pixel, its own blur and history).");
+			}
+			if (settings.Denoiser == static_cast<int>(DenoiserMode::DLSSRR) && !UpscalingRRActive()) {
+				auto& upscaling = globals::features::upscaling;
+				const char* why = upscaling.RRNotRunningReason();
+				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 0.85f, 0.3f, 1.0f });
+				ImGui::TextWrapped("Ray Reconstruction is not running: %s The sun uses %s until it does.", why ? why : "Upscaling is off.",
+					denoisers[ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Off) ? 0 :
+							  ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Sigma) ? 3 : 1]);
+				ImGui::PopStyleColor();
+			}
+			if (settings.Denoiser == static_cast<int>(DenoiserMode::Sigma)) {
+				ImGui::Indent();
+				ImGui::SliderInt("SIGMA Stabilisation", &settings.SigmaStabilizedFrames, 0, 5, "%d frames");
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Frames SIGMA's last stage averages. More = calmer shadows, but shadows of moving characters trail a little.");
+					ImGui::Text("  0 = no trailing at all (a little more flicker).");
+				}
+				// (50p) Fixed on (switches removed): (50i) SIGMA: Nearest Character Blocker, (50j) SIGMA: Shadow From Trace Only (No N.L Forcing).
+				if (sigmaThinFailed)
+					ImGui::TextDisabled("SIGMA: Shadow From Trace Only: its shader did not compile this session.");
+				if (!sigmaFault.empty())
+					ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "SIGMA could not start: %s", sigmaFault.c_str());
+				ImGui::Unindent();
+			}
+			if (!typedUavLoadR8)
+				ImGui::TextDisabled("This GPU cannot rewrite Screen Space Shadows; they are kept as with Ray Tracing off.");
+			// (47q) A look slider of its own, outside the tiers and Custom.
+			ImGui::SliderFloat("Shadow Edge Softness (sun size)", &settings.SunSize, kSunSizeMin, kSunSizeMax, "%.2f deg", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("How big the sun looks to the shadows (degrees, half angle). 0.27 (default) = the real sun: sharp contact edges that");
+				ImGui::Text("  widen with the distance to the caster. Larger = softer, wider shadow edges everywhere (until 47p High and Ultra used 0.5).");
+				ImGui::Text("  Not part of the quality tiers: picking a tier keeps it.");
+			}
+			// (53w) Characters in the forward cascades (CasterFilter).
+			ImGui::Checkbox("See-through Surfaces: Characters in the Sun Shadow Map", &settings.KeepCharactersInSunMap);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Hair, eyes, glass, water, smoke and fog read the game's sun shadow map, not the ray-traced shadow. Characters that are ray");
+				ImGui::Text("  traced were left out of that map, so their sun shadow was missing there: a face's shadow did not darken the hair and eyes");
+				ImGui::Text("  under it, and a person cast no shadow on water or into fog. They are now drawn into the copy of the map these surfaces read");
+				ImGui::Text("  (the opaque surfaces keep the ray-traced shadow; nothing is shadowed twice). Costs drawing the characters into 2 cascades.");
+				ImGui::Text("Off: 53v.");
+			}
+			// (53ac) The shared Visibility rules for the sun (master: Point Light Shadows > Reference Rules (Debug)).
+			ImGui::BeginDisabled(!settings.VisReferenceRules);
+			ImGui::Checkbox("Sun: Own Body From the Smooth Surface", &settings.VisSunOwnBody);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A character's skin tests her own body for the sun from the smooth skin, with the same rules as the point lights: the");
+				ImGui::Text("  side turned away from the sun is shadowed by the body itself (no thin lit stripes along the shadow line on skin), and");
+				ImGui::Text("  the own hair shadows the face right up to it. Other people and the world keep the old rays.");
+				ImGui::Text("  Follows Point Light Shadows > Reference Rules (Debug). Needs Characters on Ray traced.");
+				ImGui::Text("Off: 53aa (own-body hits nearer than 6 units ignored).");
+			}
+			ImGui::EndDisabled();
+			// (47r) Sun: Fast Path for Uniform Tiles and Screen Space Shadows: Tile Mask for RT Casters: (48o) fixed on (no switches).
+		} else {
+			ImGui::TextDisabled("Sun shadows: the game's own. Objects in Ray Tracing (main page) still decide what blocks point lights and RT AO.");
+		}
+
+		// Advanced (collapsed): every value of the quality in effect (editing one switches to Custom, started from the tier shown).
+		if (ImGui::TreeNodeEx("Advanced")) {
+			ImGui::BeginDisabled(!settings.SunShadows);
+			const QualityParams q = ResolveQuality();
+			const bool custom = settings.QualityLevel == static_cast<int>(Quality::Custom);
+			// The values in effect, in the Custom keys' form.
+			int baseRays = static_cast<int>(q.baseRays), extraRays = static_cast<int>(q.extraRays);
+			int traceRes = static_cast<int>(q.tracePattern), farQuality = static_cast<int>(q.farPattern);
+			float falloffStart = q.falloffStart, falloffEnd = q.falloffEnd, farScale = q.farDenoiseScale;
+			int npc = q.npcReduced ? 1 : 0;
+			float radius = q.denoiseRadius;
+			int taps = static_cast<int>(q.denoiseTaps);
+			bool half = q.denoiseHalf;
+			int history = static_cast<int>(q.history);
+			float clampSigma = q.clampSigma;
+			float npcFull = q.npcFullDistance;
+			bool changed = false;
+			changed |= ImGui::SliderInt("Rays per Pixel", &baseRays, 1, 4);
+			changed |= ImGui::SliderInt("Extra Rays at Shadow Edges", &extraRays, 0, 8);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Extra rays only where a shadow edge is (cleaner soft edges). 0 = none.");
+			changed |= ImGui::Combo("Trace Resolution", &traceRes, kPatternNames, 3);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Full: every pixel traced every frame. Checkerboard: half of them, alternating each frame. Half: one pixel of each 2x2, rotating.");
+				ImGui::Text("  The others are filled from their traced neighbours (and the denoiser's history averages the frames).");
+			}
+			changed |= ImGui::SliderFloat("Fall-off Start", &falloffStart, 0.0f, 16384.0f, "%.0f units");
+			changed |= ImGui::SliderFloat("Fall-off End", &falloffEnd, 0.0f, 32768.0f, "%.0f units");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("From the start to the end distance the extra rays fade out and the denoiser blur shrinks to Far Blur Scale;");
+				ImGui::Text("  beyond the end: 1 ray per pixel and the Far Quality pattern. 70 units = 1 m. End at or below the start = no fall-off.");
+			}
+			changed |= ImGui::Combo("Far Quality", &farQuality, kPatternNames, 3);
+			changed |= ImGui::SliderFloat("Far Blur Scale", &farScale, 0.0f, 1.0f, "%.2f");
+			const char* npcModes[] = { "Full", "Reduced" };
+			changed |= ImGui::Combo("Other Characters", &npc, npcModes, 2);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("The player always gets full quality. Reduced: other characters get no extra edge rays.");
+			changed |= ImGui::SliderFloat("Other Characters: All Parts Within", &npcFull, 0.0f, 8192.0f, npcFull > 0.0f ? "%.0f units" : "no limit");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Other characters farther than this from the camera are traced with their body and armour only (one merged shape):");
+				ImGui::Text("  capes / skirts with physics, hair and cut-out parts keep the game's shadow-map shadow, and the body is re-posed every");
+				ImGui::Text("  other frame (characters take turns). Closer ones and the player: every part, every frame. 0 = no limit (Ultra).");
+				ImGui::Text("  Very Low 700 (10 m), Low 1400 (20 m), Medium 2450 (35 m), High 3150 (45 m). Characters are traced up to 40 m at most.");
+				ImGui::Text("  With Sun Shadows Off the point-light quality decides (then RT AO's): Low 20 m, Medium 35 m, High 45 m, Ultra / Custom none.");
+			}
+			changed |= ImGui::SliderFloat("Denoiser Radius", &radius, 2.0f, 32.0f, "%.0f px");
+			changed |= ImGui::SliderInt("Denoiser Taps per Side", &taps, 1, 8);
+			changed |= ImGui::Checkbox("Denoiser at Half Resolution", &half);
+			changed |= ImGui::SliderInt("History Length", &history, 1, 32, "%d frames");
+			changed |= ImGui::SliderFloat("History Clamp", &clampSigma, 0.5f, 4.0f, "%.2f sigma");
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("How far the history may differ from this frame's neighbourhood: smaller = less ghosting, more grain.");
+			if (changed) {
+				// (47n) An edit: Custom, seeded from the tier in effect, then the edited value (only the one that differs).
+				if (!custom) {
+					CopyTierToCustom(settings.QualityLevel);
+					settings.QualityLevel = static_cast<int>(Quality::Custom);
+				}
+				const QualityParams seeded = ResolveQuality();
+				if (npcFull != seeded.npcFullDistance)
+					settings.CustomNpcFullDistance = std::clamp(npcFull, 0.0f, 8192.0f);
+				if (baseRays != static_cast<int>(seeded.baseRays))
+					settings.CustomBaseRays = std::clamp(baseRays, 1, 4);
+				if (extraRays != static_cast<int>(seeded.extraRays))
+					settings.CustomExtraRays = std::clamp(extraRays, 0, 8);
+				if (traceRes != static_cast<int>(seeded.tracePattern))
+					settings.CustomTraceResolution = std::clamp(traceRes, 0, 2);
+				if (farQuality != static_cast<int>(seeded.farPattern))
+					settings.CustomFarQuality = std::clamp(farQuality, 0, 2);
+				if (falloffStart != seeded.falloffStart)
+					settings.CustomFalloffStart = std::clamp(falloffStart, 0.0f, 32768.0f);
+				if (falloffEnd != seeded.falloffEnd)
+					settings.CustomFalloffEnd = std::clamp(falloffEnd, 0.0f, 65536.0f);
+				if (farScale != seeded.farDenoiseScale)
+					settings.CustomFarDenoiseScale = std::clamp(farScale, 0.0f, 1.0f);
+				if ((npc == 1) != seeded.npcReduced)
+					settings.CustomNpcQuality = std::clamp(npc, 0, 1);
+				if (radius != seeded.denoiseRadius)
+					settings.CustomDenoiseRadius = std::clamp(radius, 2.0f, 32.0f);
+				if (taps != static_cast<int>(seeded.denoiseTaps))
+					settings.CustomDenoiseTaps = std::clamp(taps, 1, 8);
+				if (half != seeded.denoiseHalf)
+					settings.CustomDenoiseHalf = half;
+				if (history != static_cast<int>(seeded.history))
+					settings.CustomHistory = std::clamp(history, 1, 32);
+				if (clampSigma != seeded.clampSigma)
+					settings.CustomDenoiseClamp = std::clamp(clampSigma, 0.5f, 4.0f);
+			}
+			ImGui::Separator();
+			// (47y) Smooth Blur Width Between Tiles and (47z) Keep Buildings in the Game's Sun Shadow Map: (48o) fixed on (no switches).
+			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x ray offset");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("How far (along the sun ray) a ray-traced object may still cast a small screen-space contact shadow at its base,");
+				ImGui::Text("  where the ray tracer cannot resolve it. Default 8 = about 16 units near the camera. 0 = none.");
+				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
+			}
+			ImGui::EndDisabled();
+			ImGui::TreePop();
+		}
+		// (50i) Diagnostics (collapsed): Capture Sun Shadow (SIGMA) Frames.
+		if (ImGui::TreeNodeEx("Diagnostics")) {
+			DrawSunCapture();
+			ImGui::TreePop();
+		}
+		ImGui::TreePop();
+	}
+	ImGui::PopID();
+}
+
+void RayTracing::DrawObjectRows()
+{
+	// (47n) What the ray tracer takes over, per kind of object: one choice for the sun, the point lights and RTAO (one scene, one
+	// TLAS). Moved here unchanged from Sun Shadows > Advanced.
+	if (!ImGui::TreeNodeEx("Objects in Ray Tracing", ImGuiTreeNodeFlags_DefaultOpen))
+		return;
+	ImGui::TextWrapped("What the ray tracer takes over, per kind of object, for the sun, the point lights and RT ambient occlusion alike. "
+					   "\"Shadow map\" = not ray traced: the sun's shadow comes from the game's shadow cascades and Screen Space Shadows, a point "
+					   "light's from Screen Space Point Light Shadows (the game's own shadow-casting lights keep their shadow maps). Changing a row "
+					   "re-captures the scene over the next frames.");
+	if (!alphaOffReason.empty())
+		RtErrorLine("Ray-traced foliage / cut-outs were switched off automatically", alphaOffReason);
+	if (!charactersOffReason.empty())
+		RtErrorLine("Characters was switched off automatically", charactersOffReason);
+	const char* twoModes[] = { "Shadow map", "Ray traced" };
+	auto row = [&](const char* a_label, bool& a_value, const char* a_tip1, const char* a_tip2) {
+		int value = a_value ? 1 : 0;
+		if (ImGui::Combo(a_label, &value, twoModes, 2))
+			a_value = value == 1;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("%s", a_tip1);
+			if (a_tip2)
+				ImGui::Text("%s", a_tip2);
+		}
+	};
+	row("Buildings", settings.Buildings, "Statics, furniture, containers, rocks, walls (default: Ray traced).",
+		"Also big one-sided shapes whose cut-out only trims their edges (roof tiles, plank ends), taken as solid.");
+	row("Objects", settings.Objects, "Doors, activators, movable objects, lights and loose items (default: Ray traced).", nullptr);
+	{
+		// (50b) Trees + Foliage merged: Shadow map (Trees off, Foliage 0) / Trunks only (on, 0) / Trunks and leaves (on, 1) / Both (on, 2).
+		const char* plantModes[] = { "Shadow map", "Trunks only", "Trunks and leaves", "Both" };
+		settings.Foliage = std::clamp(settings.Foliage, 0, 2);
+		int plants = settings.Trees ? settings.Foliage + 1 : 0;  // a saved Trees-off / Foliage-on pair loads with Trees on (LoadSettings)
+		if (ImGui::Combo("Trees and Plants", &plants, plantModes, 4)) {
+			plants = std::clamp(plants, 0, 3);
+			settings.Trees = plants != 0;
+			settings.Foliage = plants == 0 ? 0 : plants - 1;
+		}
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Trees and plants (default: Shadow map).");
+			ImGui::Text("  Shadow map: trunks, branches and leaves keep the game's shadows and their screen-space contact shadows.");
+			ImGui::Text("  Trunks only: trunks and branches ray traced; leaves, bushes and plants with a cut-out keep the game's shadows.");
+			ImGui::Text("  Trunks and leaves: the leaves are traced with their cut-out too (sharper; they sway with Sway in RT Shadows on).");
+			ImGui::Text("  Both: trunks and leaves traced AND the leaves kept in the shadow map; the darker of both wins (fullest shadow).");
+			ImGui::Text("(50b: was two rows, Trees and Foliage.)");
+		}
+		// (47l) Foliage sway; (47n) per plant, with each plant's own wind.
+		ImGui::Indent();
+		ImGui::BeginDisabled(settings.Foliage == static_cast<int>(RayTracingScene::FoliageMode::ShadowMap));
+		ImGui::Checkbox("Sway in RT Shadows", &settings.FoliageSway);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default): ray-traced leaves, bushes, swaying branches and banners move with the wind in their shadow, each plant");
+			ImGui::Text("  exactly as the game moves it (its own wind timer and strength, every frame), for the sun, point lights and RT AO.");
+			ImGui::Text("  Costs GPU time (F7: rt_wind_* columns, rt_prep_gpu_ms). Off: they are traced at rest.");
+			ImGui::Text("  No effect while the leaves are not ray traced (Trees and Plants: Shadow map or Trunks only).");
+		}
+		ImGui::EndDisabled();
+		// (47q) Keep Leaves Moving on Long Frames, (47r) Learn on Any Frame: (48o) fixed on (no switches). The sway stats line is in
+		// Developer (main page).
+		if (!windOffReason.empty())
+			RtErrorLine("Sway in RT Shadows was switched off automatically", windOffReason);
+		ImGui::Unindent();
+	}
+	row("Cut-outs", settings.Cutouts, "Fences, grilles, static (non-animated) banners and other non-plant cut-outs (default: Shadow map).",
+		"Ray traced: traced with their cut-out (the holes stay lit). (47h) Blended-only shapes with a fully opaque material (an arch, a trellis) are traced as cut-outs at half alpha.");
+	row("Characters", settings.Characters, "The player and nearby NPCs and creatures: body, clothes, armour, weapons (default: Ray traced).",
+		"Up to 16 characters within 40 m inside the ray-traced area, posed every frame.");
+	{
+		ImGui::Indent();
+		ImGui::BeginDisabled(!settings.Characters);
+		row("Physics parts", settings.PhysicsParts, "Capes, skirts and other HDT-SMP / HDT-PE parts, not hair (default: Ray traced).", nullptr);
+		row("Hair", settings.Hair, "Hair and wigs (default: Shadow map: the hair shader's own shadowing looks better than solid cards).", nullptr);
+		// (49h) Hair: Ignore Faint Strands in RT: (50b) retired, always on.
+		// (53ac) Skin overlay layers (master: Point Light Shadows > Reference Rules (Debug)).
+		ImGui::BeginDisabled(!settings.VisReferenceRules);
+		ImGui::Checkbox("Skin Overlay Layers: Not Traced", &settings.VisSkipOverlays);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("RaceMenu puts up to 7 see-through copies of the body on a character for tattoos and paint ('Body [Ovl0]' and so on).");
+			ImGui::Text("  They sit exactly on the skin, so they cast nothing of their own, but every shadow ray had to test each of them and ran");
+			ImGui::Text("  out of its test budget on them. A see-through part that lies exactly on another part of the same character (same");
+			ImGui::Text("  vertex data, or every sampled vertex in the same place) is now left out; a name alone never decides. Listed under");
+			ImGui::Text("  Diagnostics > Details > Characters > Per Shape as 'class: overlay (not traced)'. Changing it rebuilds the characters.");
+			ImGui::Text("Off: 53aa.");
+		}
+		ImGui::EndDisabled();
+		ImGui::Checkbox("Player in first person", &settings.FirstPersonPlayer);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Off (default): in first person the player keeps the shadow-map shadow (camera mods can hide the arms");
+			ImGui::Text("  from a traced shadow). On: the player is ray traced in first person too.");
+		}
+		// (49m) Refresh Changed Character Shapes: (50b) retired, always on.
+		// (50p) Characters: Keep Shadows While Rebuilding: (50r) fixed on (switch removed).
+		ImGui::Checkbox("Character Refresh: Update in Place", &settings.CharRefreshInPlace);  // (53k)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default, 53k): when a face or body changes shape (blinks, expressions, talking; about 4 times a second near a follower),");
+			ImGui::Text("  only its new vertex positions are uploaded into the copy the ray tracer already has, and the next posing picks them up:");
+			ImGui::Text("  no new copy and no rebuild of the character's ray-tracing structure. A real change (equip, dismember) still makes a new");
+			ImGui::Text("  copy, but the character's structure is rebuilt once for it instead of twice. Shapes captured before switching it on");
+			ImGui::Text("  keep the old way until they are captured again. Off: as 53j.");
+			const auto& ch = characters.GetStats();
+			ImGui::Text("Refreshes so far: face %u, body %u, changed identity %u; updated in place %u, re-captured with the material kept %u.", ch.refreshFace,
+				ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial);
+		}
+		ImGui::EndDisabled();
+		ImGui::Unindent();
+	}
+	// (47u) RT: Start Sun Trace Earlier, RT: Skip Updates That Cannot Affect the Image: (48o) fixed on; RT: Spatial Static Chunks:
+	// fixed off (no switches). The skipped-updates stats line is in Developer (main page).
+	ImGui::TreePop();
+}
+
+void RayTracing::DrawDiagnostics()
+{
+	const auto& rt = backend.GetStats();
+	const auto& alphaBytes = backend.GetAlphaStats();
+	const std::uint64_t vram = rt.blasBytes + rt.scratchBytes + rt.tlasBytes + rt.uploadBytes + rt.sharedTextureBytes + d3d11Bytes +
+	                           alphaBytes.uvBytes + alphaBytes.layerBytes + alphaBytes.infoBytes +
+	                           backend.GetSkinStats().bytes + backend.GetSkinStats().scratchBytes + backend.GetSkinStats().boneBytes +
+	                           backend.PointWideBytes() + backend.ReflectBytes() + backend.PointBlueNoiseBytes() + backend.PointRemainderBytes();  // (48a) (50b) (50n)
+
+	// Summary for players: where the settings are, what is on, what it costs.
+	ImGui::TextWrapped("The settings are on the Sun Shadows, Point Light Shadows, Ambient Occlusion and Reflections pages (below this one in the list).");
+	if (settings.Enabled) {
+		// (53f) Reflections are back in this line (hidden 48k-53e).
+		ImGui::Text("In use: sun shadows %s, point-light shadows %s, ambient occlusion %s, reflections %s",
+			settings.SunShadows ? kQualityNames[std::clamp(settings.QualityLevel, 0, 5)] : "Off", settings.PointLights ? kTierNames[std::clamp(settings.PointQuality, 0, kTierCustom) + 1] : "Off",
+			settings.AO ? kTierNames[std::clamp(settings.AOQuality, 0, kTierCustom) + 1] : "Off",
+			settings.ReflectionsMode == 0 ? "Off" : (settings.ReflectionsMode == 1 ? "Trace Only" : settings.ReflectionsMode == 3 ? "Water Only" : settings.ReflectionsMode == 4 ? "Mirrors" : kReflectionQualityNames[std::clamp(settings.ReflectionsQuality, 0, kReflectionCustom)]));
+		if (status == Status::Active || status == Status::Inactive || status == Status::Waiting)
+			ImGui::Text("Cost: %.1f ms on the graphics card, %s of video memory", rt.smoothedGpuMs, Megabytes(vram).c_str());
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("Graphics-card time of the ray-tracing work (scene updates and tracing, smoothed) and the video memory it holds.");
+		if (overVramBudget)
+			ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Over the 1.2 GB scene budget: no further cells are captured.");
+	}
+
+	// (48o) Developer (collapsed): the loading-screen preparation's budgets (the preparation itself is always on since 47m; this
+	// was "Advanced") and a few stats lines for bug hunting (they were shown on the pages before).
+	if (ImGui::TreeNodeEx("Developer")) {
+		ImGui::SeparatorText("Stats");
+		if (scene.SwayActive()) {
+			const auto& ws = scene.GetWindStats();
+			const auto& bs = backend.GetWindStats();
+			ImGui::TextDisabled("Foliage sway: %u of %u plants in reach (%u in all), %llu vertices, %.1f MB, %u refits this frame", ws.swaying, ws.inRadius,
+				ws.candidates, static_cast<unsigned long long>(bs.vertices), static_cast<double>(bs.bytes) / (1024.0 * 1024.0), bs.refitsLastFrame);
+		} else {
+			ImGui::TextDisabled("Foliage sway: not active");
+		}
+		{
+			// (47u) Skip Updates That Cannot Affect the Image (always on since 48o).
+			const auto& ws = backend.GetWindStats();
+			ImGui::TextDisabled("Skipped updates last frame: %u plant refits skipped, %u refit late; %u NPCs skipped; %llu character redos so far",
+				ws.culledLastFrame, ws.lateLastFrame, relNpcCulledThisFrame, static_cast<unsigned long long>(relFallbacks));
+		}
+		// (47z) Keep Buildings in the Game's Sun Shadow Map (always on since 48o).
+		ImGui::TextDisabled("Kept for see-through surfaces: %u draws last frame (%u could not be kept: left out; %u self-check misses), %.1f MB%s",
+			RayTracingCasterFilter::KeptLastFrame(), RayTracingCasterFilter::RedirectFailedLastFrame(), RayTracingCasterFilter::RedirectLostLastFrame(),
+			static_cast<double>(RayTracingCasterFilter::KeptBytes() + (forwardMerged ? static_cast<std::uint64_t>(forwardMergedDesc.Width) * forwardMergedDesc.Height * forwardMergedDesc.ArraySize * 4u : 0u)) / (1024.0 * 1024.0),
+			globals::state && forwardMergedFrame != UINT32_MAX && globals::state->frameCount - forwardMergedFrame <= 1u ? "" : " (not merged this frame)");
+		ImGui::SeparatorText("Loading screens");
+		ImGui::SliderFloat("Loading Screen Work (ms per frame)", &settings.LoadingPumpMs, 2.0f, 32.0f, "%.0f ms");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("While a loading screen is up, the place you arrive at is captured and built for ray tracing, so the first frames you");
+			ImGui::Text("  see do not have to do it. This is the CPU time Ray Tracing may use per loading-screen frame. More: ready sooner, but");
+			ImGui::Text("  the game's own loading gets less time.");
+		}
+		ImGui::SliderFloat("Black Screen Window (ms)", &settings.BlackWindowMs, 0.0f, 2000.0f, "%.0f ms");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("How long after the loading screen the picture still counts as black (large budgets; the switch to RT happens here).");
+			ImGui::Text("After it the budgets shrink over the fade-in to the small per-frame budgets of normal play.");
+		}
+		ImGui::SliderFloat("Work per Loaded Cell (ms)", &settings.CellEventMs, 2.0f, 50.0f, "%.0f ms");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Each cell of the place you arrive at is captured and built for ray tracing the moment it finishes loading, behind the");
+			ImGui::Text("  loading screen. CPU time per loaded cell: the loading screen gets longer by about this much per cell (about 25 cells");
+			ImGui::Text("  per fast travel).");
+		}
+		ImGui::TreePop();
+	}
+
+	if (ImGui::TreeNodeEx("Diagnostics")) {
+		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
+		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
+			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
+			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen",
+			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2
+		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
+		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
+		if (debugView == DebugView::PLSsplsCoverage)
+			debugView = DebugView::Off;
+		const char* shown[IM_ARRAYSIZE(views) - 1];
+		int shownView[IM_ARRAYSIZE(views) - 1];
+		int shownCount = 0, pick = 0;
+		for (int i = 0; i < IM_ARRAYSIZE(views); ++i) {
+			if (i == static_cast<int>(DebugView::PLSsplsCoverage))
+				continue;
+			if (i == static_cast<int>(debugView))
+				pick = shownCount;
+			shown[shownCount] = views[i];
+			shownView[shownCount++] = i;
+		}
+		if (ImGui::Combo("Debug View", &pick, shown, shownCount))
+			debugView = static_cast<DebugView>(shownView[std::clamp(pick, 0, shownCount - 1)]);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved.");
+			ImGui::Text("Shadow Source: red = ray-traced shadow, blue = shadow-map shadow (characters, trees, grass, terrain), green = lit,");
+			ImGui::Text("  grey = outside the ray-traced area (cascades and terrain shadows, unchanged), yellow = hand-off band.");
+			ImGui::Text("  Terrain shadows are applied later by the lighting and are not shown.");
+			ImGui::Text("RT vs Shadow Map: inside the ray-traced area, red = only RT sees a shadow, blue = only the shadow map does.");
+			ImGui::Text("  While this view is on, the shadow map keeps every caster so the two can be compared.");
+			ImGui::Text("BLAS Coverage: green = the surface is in the ray-traced scene, magenta = it is not (character, leaves, grass, terrain, skipped object;");
+			ImGui::Text("  terrain is always magenta here: the probe tests the shadow scene, the reflection-only terrain layer is not tested),");
+			ImGui::Text("  yellow/orange = the ray-traced scene has a surface up to a few metres IN FRONT of the depth the game wrote here:");
+			ImGui::Text("  something the game does not draw (faded out, switched off), a part that moved since capture, or a surface");
+			ImGui::Text("  missing from the depth buffer (seen through alpha-tested cut-outs). Small yellow seams along edges are harmless.");
+			ImGui::Text("  Cyan = an alpha-tested surface traced with its cut-out, purple = a ray-traced character.");
+			ImGui::Text("Raw RT Visibility: the traced result before smoothing and merging.");
+			ImGui::Text("RT Hit vs Depth: white = the ray-traced surface sits exactly where the game draws it,");
+			ImGui::Text("  red = it is in front (full red = 256 units), blue = behind, black = nothing there.");
+			ImGui::Text("Penumbra Radius (Denoiser Penumbra): blur width per pixel, clear = none (sharp), blue = small, red = 16 px.");
+			ImGui::Text("History Length (Denoiser Penumbra): red = this frame only (new, uncovered or fast camera), green = 12 frames.");
+			ImGui::Text("Adaptive Rays: magenta = extra rays were traced here (shadow edges).");
+			ImGui::Text("SSS: RT Casters (Screen-space shadows: Non-RT casters only): yellow = a ray-traced caster; its screen-space");
+			ImGui::Text("  contact shadow is limited to the contact length.");
+			ImGui::Text("Distance Quality: green = full quality, towards red = fewer extra rays and a smaller blur with distance,");
+			ImGui::Text("  blue = pixels not traced this frame (checkerboard / half pattern), filled from their neighbours.");
+			ImGui::Text("Character Rays: cyan = the extra ray against characters ran here, purple = a character shadows it.");
+			ImGui::Text("Point Lights: Candidates: shadow-casting lights that reach the pixel (its lit side): green 1, yellow 2, orange 3-4, red 5+.");
+			ImGui::Text("Point Lights: Traced Lights: a colour per light; stripes = a second (third, fourth) light traced there too.");
+			ImGui::Text("Point Lights: Raw Rays / Denoised: the point-light shadows before / after the clean-up (white = lit).");
+			// (48m)
+			ImGui::Text("Point Lights: Moving Pixels: where the lamp-shadow clean-up sees a moving surface (game motion vectors): red = it took that");
+			ImGui::Text("  surface's own last frame, yellow = none usable (this frame only), magenta = moving but Clean Shadow History is not running");
+			ImGui::Text("  (Penumbra v2: its switch on the Point Light Shadows page is off; Penumbra: its shader did not compile). (50e) Penumbra v2 too.");
+			// (50g)
+			ImGui::Text("  Cyan (Penumbra v2 with Precise Surface Match on) = background a moving character has just uncovered: not moving, treated");
+			ImGui::Text("  as a normal pixel (it has no last frame of its own anyway).");
+			ImGui::Text("Point Lights: Filter Path: the strongest traced light per pixel. Even rows: red = window beam path, green = Stable Penumbra,");
+			ImGui::Text("  blue = standard path, brighter = wider blur (full at 12 px). Odd rows: how much of this frame goes in (dark = 10 %, white = all).");
+			// (53p)
+			ImGui::Text("Characters: RT vs Screen (indoors with point lights only too): per pixel on and around characters, green = the ray-traced");
+			ImGui::Text("  character surface sits where the game draws it, orange = the ray-traced character is IN FRONT of what you see (an old pose,");
+			ImGui::Text("  a limb in the wrong place), blue = it is BEHIND what you see (the visible part, e.g. an armour plate or a cloak, is not");
+			ImGui::Text("  ray-traced), magenta = a character pixel with nothing ray-traced there at all. Hair is drawn after this view and covers");
+			ImGui::Text("  it: hair pixels show what lies under the hair. The per-shape list is under Details > Characters.");
+			// (53v)
+			ImGui::Text("Point Lights: Character Smooth Normal (needs a No Patches on Bodies switch on, Characters on Ray traced, and a lamp or window");
+			ImGui::Text("  light reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
+			ImGui::Text("  vertex normals (what Smooth-Surface Ray Start uses) and the normal guessed from the screen's depth. Colour = direction");
+			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
+			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character with no vertex normals there. Shadows are not shown.");
+			// (53z)
+			ImGui::Text("Characters: Shadow Blockers: what blocked each pixel's shadow ray, as the real trace decided it (the same shader with a");
+			ImGui::Text("  recorder). Light: the strongest traced lamp at the pixel (default), a traced slot 1-6, or the sun (outdoors, sun shadows on).");
+			ImGui::Text("  Solid colour = the part that blocked the ray: pink = body skin, orange = head / face, yellow = hair, white = eyes,");
+			ImGui::Text("  brown = brows / lashes / beard, peach = hands, blue = clothing / armour, purple = physics part, red = another actor,");
+			ImGui::Text("  grey = static world, green = tree / foliage, black = blocked by a rule without a ray (into the surface / dark side).");
+			ImGui::Text("  Bright = the blocker touches the surface, dim = about 2 m away. Half-strength colour = only a partial shadow (facing rule).");
+			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: cyan = inside hit,");
+			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
+			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
+			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), red = other.");
+			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
+			ImGui::Text("  hair and other see-through surfaces (after them).");
+			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");
+			ImGui::Text("  seen straight from the camera. Fill colour = part class (as above), thin dark lines = triangle edges. Compared with the");
+			ImGui::Text("  picture (hair included): green edge = matches what you see, orange = the ray-traced surface is IN FRONT of what you see");
+			ImGui::Text("  (the occluder is fatter than the model), magenta = a character pixel on screen with no ray-traced surface (missing).");
+			ImGui::Text("  Only Part Class shows one class alone (e.g. Hair).");
+			// (47h)
+			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
+			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
+		}
+		// (53z) The two character views' own choices, and the Ray Probe (all not saved).
+		if (debugView == DebugView::CharBlockers) {
+			const char* lights[] = { "Strongest Traced Light", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6", "Sun" };
+			ImGui::Combo("Blocker Light", &dbgBlockerLight, lights, IM_ARRAYSIZE(lights));
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Not saved. Which light's shadow ray the view shows: the strongest point light traced at each pixel, one traced slot");
+				ImGui::Text("  (slot order = the pixel's light ranking), or the sun (outdoors with Sun Shadows on; nothing is shown indoors).");
+			}
+		}
+		if (debugView == DebugView::CharRtGeometry) {
+			const char* classes[] = { "All", "Body Skin", "Head / Face", "Hair", "Eyes", "Brows / Lashes / Facial Hair", "Hands", "Clothing / Armour", "Physics Part" };
+			ImGui::Combo("Only Part Class", &dbgGeometryClass, classes, IM_ARRAYSIZE(classes));
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Not saved. Shows one part class of the ray-traced characters alone (the others are see-through), e.g. Hair.");
+		}
+		if (debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry) {
+			if (backend.DebugToolsFailed())
+				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "The debug variants could not be set up (see the log): this view stays empty.");
+			else if (dbgPixelFrame != UINT32_MAX && globals::state && globals::state->frameCount - dbgPixelFrame <= 2u)
+				ImGui::TextDisabled("Drawn this frame.");
+			else
+				ImGui::TextDisabled(debugView == DebugView::CharRtGeometry ? "Nothing drawn: no ray-traced character in the scene (or Ray Tracing not running here)." :
+				                    dbgBlockerLight == 7 ? "Nothing drawn: no sun trace here (indoors, or Sun Shadows Off)." :
+				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
+		}
+		ImGui::SeparatorText("Ray Probe");
+		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved. While on, a small crosshair marks the screen centre. Close the menu, aim at a spot, press the key: that pixel's");
+			ImGui::Text("  shadow rays (every traced point light and the sun) are traced once more by the real shaders with a recorder, and");
+			ImGui::Text("  every surface each ray met is written down with the rule that decided it. Files: Documents\\My Games\\Skyrim Special");
+			ImGui::Text("  Edition\\SKSE\\CommunityShaders\\Perf\\ray-probe-<time>.json and .txt. The probe checks itself against the real result at");
+			ImGui::Text("  that pixel: a mismatch is written at the top of the file and on the line below.");
+		}
+		ImGui::SameLine();
+		if (capturingRayProbeKey) {
+			ImGui::TextUnformatted("press a key (Esc cancels)");
+		} else {
+			if (ImGui::SmallButton(std::format("Key: {}##rayprobekey", Util::Input::KeyIdToString(rayProbeKey)).c_str()))
+				capturingRayProbeKey = true;
+		}
+		if (!rayProbeStatus.empty())
+			ImGui::TextWrapped("%s", rayProbeStatus.c_str());
+		if (!lastEventsSummary.empty())
+			ImGui::TextWrapped("Last transition: %s", lastEventsSummary.c_str());
+		{
+			// (46q) Builds budgeted by GPU time (always, 47m; F7 rt_bud_* columns).
+			const auto& bud = backend.GetBudgetSample();
+			ImGui::TextDisabled("Build budget: %.1f GPU ms per million triangles, prep base %.2f ms, budget %u triangles", bud.msPerMillionTris, bud.prepBaseMs,
+				bud.triBudget);
+		}
+
+		const auto& sc = scene.GetStats();
+		const auto& skip = sc.skipped;
+		const auto& check = backend.GetTlasCheck();
+		std::uint32_t mismatched = 0, notBuilt = 0;
+		for (int c = 0; c < RayTracingRT::kInstanceCategories; ++c) {
+			mismatched += check.mismatched[c];
+			notBuilt += check.notBuilt[c];
+		}
+		const float frameMs = Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracing);
+		ImGui::Text("GPU: %.2f ms on the RT queue (builds + trace)%s", rt.smoothedGpuMs,
+			frameMs > 0.0f ? std::format(", {:.2f} ms in the frame (Performance Overlay row)", frameMs).c_str() : "");
+		ImGui::Text("CPU: %.2f ms this frame, capture %.2f ms (worst %.2f ms, last cell %.1f ms in total)", lastCpuMs, sc.lastGatherMs,
+			sc.maxGatherMs, sc.lastCellMs);
+		ImGui::SameLine();
+		if (ImGui::SmallButton("Reset worst")) {
+			scene.ResetPeaks();
+			characters.ResetPeaks();
+			cpuWorst = {};
+		}
+		ImGui::Text("VRAM: %s total", Megabytes(vram).c_str());
+		const ImVec4 bad{ 1.0f, 0.5f, 0.3f, 1.0f }, good{ 0.6f, 0.9f, 0.6f, 1.0f };
+		ImGui::TextColored(mismatched ? bad : good, "Self-check: %u of %u instances outside the game's own bounds (%llu so far, should be 0)", mismatched,
+			check.checked, static_cast<unsigned long long>(check.mismatchedTotal));
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("Each ray-traced instance, exactly as handed to the GPU, must lie inside the bounds the game computed for its shapes. Details in the log.");
+		ImGui::TextColored(sc.missedConfirmed ? bad : good, "Missed casters: %u big shapes cast a shadow-map shadow inside the traced area but are not in the scene",
+			sc.missedConfirmed);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Shapes with a bound radius of %.0f units or more drawn into the sun shadow map inside the traced area.", RayTracingCasterFilter::kMissedMinRadius);
+			ImGui::Text("Counted once each, only after their cell finished capturing and their BLAS was built (%u were re-checked later).", sc.missedPending);
+			ImGui::Text("Each distinct one is described in the log (8 per 10 s, 200 per session; characters and tree leaves are not).");
+			ImGui::Text("A reference its cell did not have when captured gets one recapture first (%u requested so far).", sc.missedRecaptures);
+		}
+		{
+			static constexpr const char* kDenoiserNames[] = { "Off", "Penumbra", "Penumbra", "DLSS RR", "NRD SIGMA" };
+			const auto& q = lastQuality;
+			ImGui::Text("In effect: denoiser %s, %u+%u rays, pattern %s / far %s, fall-off %.0f-%.0f, other characters %s (%u of %u shapes re-used)",
+				kDenoiserNames[static_cast<int>(lastEffectiveDenoiser)], q.baseRays, q.extraRays, kPatternNames[std::min(q.tracePattern, 2u)],
+				kPatternNames[std::min(q.farPattern, 2u)], q.falloffStart, q.falloffEnd, q.npcReduced ? "reduced" : "full", backend.GetSkinStats().reusedLastFrame,
+				backend.GetSkinStats().drawsLastFrame);
+		}
+
+		if (ImGui::TreeNodeEx("Details")) {
+			if (!lastLoadingSummary.empty())
+				ImGui::TextWrapped("Last loading screen: %s", lastLoadingSummary.c_str());
+			{
+				const auto& pools = rt.pools;
+				ImGui::Text("  Pools: %s reserved in %u blocks, %s in use; blocks made behind loading / black screens %llu, on the pool thread %llu, released %llu",
+					Megabytes(pools.reservedBytes).c_str(), pools.blocks, Megabytes(pools.usedBytes).c_str(), static_cast<unsigned long long>(pools.syncBlocksTotal),
+					static_cast<unsigned long long>(pools.asyncBlocksTotal), static_cast<unsigned long long>(pools.blocksReleased));
+			}
+			if (!backend.AdapterDescription().empty())
+				ImGui::Text("GPU: %s", backend.AdapterDescription().c_str());
+			ImGui::Text("Cells: %u captured, %u loading, %u recaptured (total)", sc.cellsComplete, sc.cellsGathering, sc.recaptures);
+			ImGui::Text("Scene: %u shapes, %.2f M triangles (persistent references taken: %u statics, %u objects)", sc.shapes,
+				static_cast<double>(sc.triangles) / 1e6, sc.persistentRefs, sc.persistentObjects);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Persistent references are kept by the worldspace, not by the cell they stand in; they are taken with that cell.");
+			{
+				const auto& ob = sc.objects;
+				ImGui::Text("Objects: %u now (captured so far: doors/activators/movable %u, items %u, trees/plants %u), %u shapes in the scene,",
+					ob.captured, ob.refs[0], ob.refs[1], ob.refs[2], ob.registeredShapes);
+				ImGui::Text("  %u distinct meshes (%.2f M triangles)%s", ob.meshes, static_cast<double>(ob.meshTriangles) / 1e6,
+					ob.overBudget ? std::format(", {} new meshes left out (VRAM budget)", ob.overBudget).c_str() : "");
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Doors, activators, movable statics, lights, loose items and the opaque parts of trees and plants (trunks, branches).");
+					ImGui::Text("Each is traced where it is this frame. Leaves and other alpha-tested parts keep their shadow-map shadow");
+					ImGui::Text("  unless Foliage / Cut-outs are ray traced.");
+				}
+			}
+			{
+				// Alpha-tested casters.
+				const auto& al = sc.alpha;
+				const auto& ab = alphaBytes;
+				ImGui::Text("Alpha-tested: %u shapes traced with their cut-out (%u captured, %u meshes, %.2f M triangles, %u instances last frame)",
+					al.registered, al.captured, al.meshes, static_cast<double>(al.meshTriangles) / 1e6, ab.instancesLastFrame);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Captured shapes wait until their BLAS is built and their texture is ready; then they leave the shadow map.");
+					ImGui::Text("Cyan in BLAS Coverage = an alpha-tested surface the ray tracer sees with its cut-out.");
+				}
+				ImGui::Text("  Textures: %u as 256x256 alpha copies (%u being made)", ab.texturesFallback, ab.texturesPending);
+				ImGui::Text("  VRAM: texcoords %s of %s, copies %s, records %s; left to the shadow map: %u mesh, %u texture, %u buffer full",
+					Megabytes(ab.uvBytesUsed).c_str(), Megabytes(ab.uvBytes).c_str(), Megabytes(ab.layerBytes).c_str(), Megabytes(ab.infoBytes).c_str(),
+					al.failedMesh, al.failedTexture, al.failedRecord);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Texcoords: 24 bytes per alpha-tested triangle (one buffer of %s, allocated on first use). Copies: 256x256 alpha layers.",
+						Megabytes(64ull << 20).c_str());
+					ImGui::Text("Left to the shadow map (since start): mesh unreadable or too big, texture not registrable, texcoord buffer / copy layers / records full");
+					ImGui::Text("  (copy layers full %llu, texcoords full %llu, records full %llu).", static_cast<unsigned long long>(ab.layersFull),
+						static_cast<unsigned long long>(ab.uvFull), static_cast<unsigned long long>(ab.infosFull));
+				}
+			}
+			{
+				// Characters.
+				const auto& ch = characters.GetStats();
+				const auto& sk = backend.GetSkinStats();
+				ImGui::Text("Characters: %u actors (%u in range), %u shapes traced of %u captured (%u skinned, %u rigid, %u physics, %u hair, %u alpha-tested)",
+					ch.actors, ch.inRange, ch.registered, ch.shapes, ch.skinnedShapes, ch.rigidShapes, ch.physicsShapes, ch.hairShapes, ch.alphaShapes);
+				ImGui::Text("  Hair recognised (since capture): %u by the hair tint material, %u by name / texture; left to the shadow map (Hair off) %u",
+					ch.hairByTint, ch.hairByName, ch.skipHairOff);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Traced = in the TLAS and left out of the shadow map. Rigid = weapons, shields, quivers (one bone: the shape itself).");
+					ImGui::Text("Purple in BLAS Coverage = a character surface the ray tracer sees.");
+				}
+				ImGui::Text("  Skinned %.2f M vertices last frame, %u in the TLAS; refits %u, builds %u (%llu total), %u not ready; %u waiting for upload",
+					static_cast<double>(sk.verticesLastFrame) / 1e6, sk.drawsLastFrame, sk.refitsLastFrame, sk.buildsLastFrame,
+					static_cast<unsigned long long>(sk.buildsTotal), sk.notReadyLastFrame, sk.pending);
+				ImGui::Text("  VRAM: %s (of %s budget), scratch %s, bones %s; CPU %.2f ms (worst %.2f ms)", Megabytes(sk.bytes).c_str(),
+					Megabytes(RayTracingRT::Backend::kSkinBudgetBytes).c_str(), Megabytes(sk.scratchBytes).c_str(), Megabytes(sk.boneBytes).c_str(), ch.lastMs, ch.maxMs);
+				ImGui::Text("  CPU ms: actors %.2f, reads %.2f (%u lanes, %u bones, %u full scans), captures %.2f, still check %.2f, filter %.2f, draw list %.2f",
+					ch.candidatesMs, ch.readsMs, ch.lanes, ch.bonesRead, ch.rescans, ch.captureMs, ch.commitMs, ch.filterMs, characters.LastCollectMs());
+				ImGui::Text("  Merged: %u characters (%u parts), %u built, %u refit, %u kept; %u TLAS instances, %u skinning dispatches", sk.groupsLastFrame,
+					sk.groupShapesLastFrame, sk.groupBuildsLastFrame, sk.groupRefitsLastFrame, sk.groupKeptLastFrame, sk.instancesLastFrame, sk.dispatchesLastFrame);
+				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
+					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
+				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: palette %u, global %u; faces (morphs at capture) %u",
+					ch.skipPlacement, ch.skipBackend, static_cast<unsigned long long>(sk.overBudget), ch.skipShapeCap, ch.paletteMode, ch.globalMode,
+					ch.dynamicShapes);
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Each distinct shape is counted once. Placement: its skinned vertices did not fit the game's own bounds (details in the log).");
+					ImGui::Text("Shader: decals, effect shaders, alpha-blended only, does not cast shadows. Changes (equip, dismember) so far: %u.", ch.retiredShapes);
+				ImGui::Text("  Of those re-captured because their shape changed (Refresh Changed Character Shapes, 49m): %u.", ch.refreshedShapes);
+				// (53k) The churn counters (F7 rt_ch_refresh_face / body / sig, rt_ch_change_group_builds).
+				ImGui::Text("  (53k) Refreshes: face %u, body %u, identity %u; updated in place %u, material kept %u; rest re-uploads %llu, retiring parts", ch.refreshFace,
+					ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial, static_cast<unsigned long long>(sk.restUploadsTotal));
+				ImGui::Text("    left out of a merged rebuild (last frame) %u, merged builds for changed parts (last frame) %u, attribute ranges kept %llu.",
+					sk.supersededLastFrame, sk.groupChangeBuildsLastFrame, static_cast<unsigned long long>(sk.attrInheritedTotal));
+				}
+				// (53p) Per Shape: every part of the tracked characters, traced or not and why (the shapes behind "Characters: RT vs Screen").
+				if (ImGui::TreeNodeEx("Per Shape")) {
+					const auto shapeLines = characters.ShapeReport(backend);
+					if (ImGui::Button("Log Once")) {
+						logger::info("[RayTracing] (53p) Characters per shape ({} lines):", shapeLines.size());
+						for (const auto& line : shapeLines)
+							logger::info("[RayTracing]   {}", line);
+					}
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("Writes the list below into CommunityShaders.log once.");
+						ImGui::Text("TRACED = in the ray-traced scene. waiting = captured, not traced yet. NOT TRACED = left out (the reason as judged when");
+						ImGui::Text("  the part was first seen; it keeps its shadow-map shadow). Merged = in the character's one BLAS. Hair is listed but is");
+						ImGui::Text("  drawn after the debug views: judge it by this list, not by the colours.");
+					}
+					for (const auto& line : shapeLines)
+						ImGui::TextUnformatted(line.c_str());
+					ImGui::TreePop();
+				}
+			}
+			ImGui::Text("BLAS: %u built (%.2f M triangles), %u queued, %u instances, %llu builds total", rt.blasCount,
+				static_cast<double>(rt.blasTriangles) / 1e6, rt.blasQueued, rt.instancesLastFrame, static_cast<unsigned long long>(rt.buildsTotal));
+			ImGui::Text("VRAM: BLAS %s, scratch %s, TLAS %s, uploads %s, textures %s", Megabytes(rt.blasBytes).c_str(), Megabytes(rt.scratchBytes).c_str(),
+				Megabytes(rt.tlasBytes).c_str(), Megabytes(rt.uploadBytes).c_str(), Megabytes(rt.sharedTextureBytes + d3d11Bytes).c_str());
+			if (rt.compactedSavedBytes)
+				ImGui::Text("  Compaction saved %s so far", Megabytes(rt.compactedSavedBytes).c_str());
+			{
+				// Last samples per pass (the GPU timers run while the overlay table or an F7 trace is on).
+				auto* timers = Util::GpuPassTimers::GetSingleton();
+				auto ms = [&](Util::GpuBucket a_bucket) { return std::max(timers->LastSampleMs(a_bucket), 0.0f); };
+				ImGui::Text("GPU last frame: builds/skinning/TLAS %.2f, trace %.2f; denoiser tiles %.2f, filter %.2f, SIGMA %.2f; combine %.2f; game queue waiting %.2f ms",
+					std::max(rt.lastPrepGpuMs, 0.0f), std::max(rt.lastTraceGpuMs, 0.0f), ms(Util::GpuBucket::RayTracingDenoise), ms(Util::GpuBucket::RayTracingDenoiseFilter),
+					ms(Util::GpuBucket::RayTracingSigma), ms(Util::GpuBucket::RayTracingCombine), ms(Util::GpuBucket::RayTracingSync));
+			}
+			{
+				// Where the CPU goes (average / worst since reset); every frame of it is in the F7 trace (rt_* columns).
+				const auto& a = cpuSmoothed;
+				const auto& w = cpuWorst;
+				ImGui::Text("  avg / worst ms: scene %.2f / %.1f, characters %.2f / %.1f, instances %.2f / %.1f, missed casters %.2f / %.1f", a.scene, w.scene,
+					a.characters, w.characters, a.instances, w.instances, a.missed, w.missed);
+				ImGui::Text("  D3D12 record + submit %.2f / %.1f, D3D11 passes %.2f / %.1f, end of frame %.2f / %.1f; engine objects waiting to be dropped %u",
+					a.execute, w.execute, a.d3d11, w.d3d11, a.endFrame, w.endFrame, scene.GetFrameTimes().releasePending);
+			}
+			ImGui::Text("Shadow map: %u casters handed to RT, %u draws left out last frame%s", RayTracingCasterFilter::RegisteredCount(),
+				RayTracingCasterFilter::SkippedLastFrame(), filterLatched ? "" : " (not active)");
+			// (47z) Keep Buildings in the Game's Sun Shadow Map: (48o) its "Kept for see-through surfaces" line is in Developer.
+			ImGui::Text("TLAS: %u cell chunks, %u doors/activators, %u items, %u trees, %u alpha-tested, %u character parts (%u not built yet)",
+				check.written[RayTracingRT::kCategoryCell], check.written[RayTracingRT::kCategoryMovable], check.written[RayTracingRT::kCategoryItem],
+				check.written[RayTracingRT::kCategoryTree], check.written[RayTracingRT::kCategoryAlpha], check.written[RayTracingRT::kCategoryCharacter], notBuilt);
+			{
+				// Missed casters by reason (this area).
+				std::string reasons;
+				for (int r = 0; r < static_cast<int>(RayTracingScene::MissReason::Count); ++r) {
+					if (sc.missedByReason[r])
+						reasons += std::format("{}{} {}", reasons.empty() ? "" : ", ", RayTracingScene::kMissReasonNames[r], sc.missedByReason[r]);
+				}
+				if (!reasons.empty())
+					ImGui::TextWrapped("  By reason: %s", reasons.c_str());
+			}
+			if (rt.skippedFramesBusy || latchedWithoutTrace)
+				ImGui::Text("Frames without a trace (D3D12 busy): %u, of which with casters left out of the shadow map: %u (should be 0)",
+					rt.skippedFramesBusy, latchedWithoutTrace);
+			// (50f) Point-light drop-outs: frames traced without the characters (Early Prep), the D3D11 steps that left before binding the
+			// result, short gaps between denoised frames, and the newest per-frame counts (also F7 rt_pl_*).
+			ImGui::Text("Traced without characters (Early Prep mismatch): %u; point lights left early: FinishFrame %u, denoiser %u; short gaps %u",
+				rt.earlySkinMismatchFrames, finishFrameEarlyOuts, finishPointEarlyOuts, pointShortDrops);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("All should stay 0 (short gaps: 1 - 3 frames without the point-light result between two frames that had it; each is");
+				ImGui::Text("described in the log with its reason, at most one line every 2 s).");
+			}
+			if (pointCleanStatsFrame != 0) {
+				ImGui::Text("Point lights, newest read-back: %u pixels with a traced light, moving-pixel test on %u, moving %u (%.1f %%), uncovered %u", pointCleanStats[0],
+					pointCleanStats[1], pointCleanStats[2],
+					pointCleanStats[1] ? 100.0 * static_cast<double>(pointCleanStats[2]) / static_cast<double>(pointCleanStats[1]) : 0.0, pointCleanStats[3]);
+				if (auto _tt = Util::HoverTooltipWrapper())  // (50g)
+					ImGui::Text("Uncovered: background a moving character has just uncovered (Penumbra v2: Precise Surface Match; not counted as moving).");
+			}
+			if (ImGui::TreeNodeEx("Skipped objects")) {
+				ImGui::Text("Characters %u, markers/other %u, disabled/no 3D %u, tree-animated parts of static objects %u",
+					skip.actors, skip.markers, skip.disabled, skip.foliage);
+				ImGui::Text("Shapes: hidden %u, alpha-tested %u, alpha-blended %u, decals %u, skinned %u, no shadow %u",
+					skip.hidden, skip.alphaTested, skip.alphaBlended, skip.decals, skip.skinned, skip.noShadow);
+				ImGui::Text("Shapes: not Lighting shader %u, other geometry types %u, no CPU vertex copy %u, bad data %u",
+					skip.notLighting, skip.otherGeometry, skip.noCpuData, skip.badData);
+				ImGui::Text("Shapes: camera-facing billboards %u, refraction (heat haze) %u, switched-off children %u; alpha-tested taken as opaque %u",
+					skip.billboard, skip.refraction, skip.switchedOff, skip.cutoutAsOpaque);
+				ImGui::Text("Statics with a Havok-driven part (hinged signs) traced as moving objects: %u", skip.physicsParts);
+				ImGui::Text("Alpha-tested traced with their cut-out %u, alpha-tested that could not be (small, no texture / texcoords, test) %u",
+					skip.alphaAnyHit, skip.alphaUnusable);
+				ImGui::Text("Alpha-blended traced as cut-outs (fully opaque material, Cut-outs on) %u", skip.alphaBlendedTraced);  // (47h)
+				ImGui::Text("Placement check: %u shapes checked, %u fixed (other vertex format), %u left out (wrong place), %u without bound",
+					sc.placementChecked, sc.placementFixed, sc.placementRejected, sc.placementUnchecked);
+				if (auto _tt = Util::HoverTooltipWrapper())
+					ImGui::Text("Each captured shape must fit inside the bound sphere the game computed for it. Details of the first misfits are in the log.");
+				ImGui::TreePop();
+			}
+			ImGui::TreePop();
+		}
+		ImGui::TreePop();
+	}
+}
