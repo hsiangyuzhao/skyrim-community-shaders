@@ -684,6 +684,17 @@ public:
 		bool PointWindowFill = true;
 		float PointWindowFillStrength = 1.0f;
 		bool PointOwnRtOnly = true;
+		// (53r) "No Patches on Bodies" (Point Light Shadows page; each off = 53q). Both work on character skin pixels only (PrepareCS
+		// RT_BODY_MARK marks them in DepthMask from last frame's G-buffer masks: Lighting's SSS + SKIN output, so Subsurface Scattering must
+		// be on; no ray, so it holds with Characters = Shadow map too).
+		//   PointBodyBeam "Window Light: No Patches on Bodies" (Indoors, under Window Beam Softness): a window-beam / aimed-fill sample is
+		//     blocked without a ray only past the smooth (multi-scale) normal's margin, faded in; in the band the ray is traced and the
+		//     receiving character's own body ignored where the sample faces away. Static surfaces keep 48a.
+		//   PointBodyLamp "Lamp Light: No Patches on Bodies" (Which Lights): the ranking takes the smooth normal with a facing wrap of 1 (the
+		//     skin's dark-side light reaches N.L = -1), the engine shadow-map lights and spots rank first and skip the cuts (the same slots on the
+		//     whole body: no RT / shadow-map seam), the dark-side samples ignore the receiver's own body.
+		bool PointBodyBeam = true;
+		bool PointBodyLamp = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
@@ -1137,6 +1148,12 @@ private:
 	std::vector<RayTracingRT::Instance> instances;
 
 	winrt::com_ptr<ID3D11ComputeShader> prepareCS;
+	// (53r) No Patches on Bodies: PrepareCS RT_BODY_MARK (the skin mark in DepthMask's lowest bit), its constants (b1: last frame's
+	// view-projection taking this frame's camera-relative positions), and whether this frame's point flags asked for it (PreparePointLights;
+	// used and reset by PrepareDepthMask).
+	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
+	std::unique_ptr<ConstantBuffer> bodyMarkCB;
+	bool bodyMarkThisFrame = false;
 	winrt::com_ptr<ID3D11ComputeShader> combineCS;
 	winrt::com_ptr<ID3D11ComputeShader> overlayCS;
 	winrt::com_ptr<ID3D11ComputeShader> alphaMaskCS;  // (45h) 256x256 alpha copies

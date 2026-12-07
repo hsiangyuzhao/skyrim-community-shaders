@@ -314,6 +314,12 @@ namespace
 		float RenderSize[4];
 		float Camera[4];  // z: the camera's world z of InvViewProj's frame
 	};
+	// (53r) PrepareCS RT_BODY_MARK (b1).
+	struct alignas(16) BodyMarkConstants
+	{
+		float PrevViewProj[16];  // row-major: last frame's unjittered view-projection, taking this frame's camera-relative positions
+		float Params[4];         // x 1 = PrevViewProj valid
+	};
 
 	// (46b) Point-light shadows.
 	// (47q) 3 too (High indoors); (48a) up to 6: slots 4 - 5 in a second texture set, allocated only while K > 4.
@@ -347,10 +353,12 @@ namespace
 	// Decorrelated Sampling (taps rotated by a hash), Stable Penumbra (the beam path for every point slot), Close Blockers: Minimum Blur.
 	constexpr std::uint32_t kPointFlagNoiseDecorrelate = 262144u, kPointFlagNoiseDarkSide = 524288u;
 	// (49m) TracePointLightsCS: Dark Side Test Tolerant, Grazing-Angle Offset, Soft Hand-Off for Weak Lights
-	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop).
+	// ((50b) 4194304u was Smooth Shadow Edges (extra rays), deleted with its trace loop; (53r) reused below).
 	constexpr std::uint32_t kPointFlagDarkTolerant = 1048576u, kPointFlagGrazeOffset = 2097152u, kPointFlagSoftCut = 8388608u;
 	constexpr std::uint32_t kPointFlagBeamNoSoftCut = 67108864u;  // (50k) TracePointLightsCS: Window Beams: No Soft Hand-Off
-	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted.)
+	// ((50n) 134217728u was (50l) Weak-Light Cut: Hysteresis at the Floor, deleted; (53r) reused below.)
+	// (53r) TracePointLightsCS: Window Light / Lamp Light: No Patches on Bodies (body pixels: DepthMask's lowest bit, PrepareCS RT_BODY_MARK).
+	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -2273,6 +2281,9 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointWindowFill = read("PointWindowFill", defaults.PointWindowFill);
 		settings.PointWindowFillStrength = std::clamp(read("PointWindowFillStrength", defaults.PointWindowFillStrength), 0.0f, 1.0f);
 		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
+		// (53r)
+		settings.PointBodyBeam = read("PointBodyBeam", defaults.PointBodyBeam);
+		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
@@ -2524,6 +2535,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointWindowFill"] = settings.PointWindowFill;
 	o_json["PointWindowFillStrength"] = settings.PointWindowFillStrength;
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
+	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
+	o_json["PointBodyLamp"] = settings.PointBodyLamp;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
@@ -2722,6 +2735,7 @@ void RayTracing::SetupResources()
 void RayTracing::ClearShaderCache()
 {
 	prepareCS = nullptr;
+	prepareBodyCS = nullptr;  // (53r)
 	combineCS = nullptr;
 	overlayCS = nullptr;
 	overlayCharCS = nullptr;
@@ -2778,6 +2792,8 @@ void RayTracing::PrecompileShaders()
 	if (!loaded || !RtWanted())
 		return;
 	GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
+	if (PointLightsOn() && (settings.PointBodyBeam || settings.PointBodyLamp))  // (53r)
+		GetShaderDefined(prepareBodyCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS (body mark)", "RT_BODY_MARK");
 	if (SunOn())
 		GetShader(combineCS, L"Data\\Shaders\\RayTracing\\CombineCS.hlsl", "CombineCS");
 	if (SunOn())  // (47z) Keep Buildings in the Game's Sun Shadow Map (always on since 48o)
@@ -3638,6 +3654,7 @@ void RayTracing::Prepass()
 	activeThisFrame = false;
 	combinedThisFrame = false;
 	sunMaskWrittenThisFrame = false;  // (47h)
+	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights
 	pending.active = false;
 	frameStart = Qpc();
 	RecordMotionFrame();  // (50f) the matrices of this frame's motion vectors (next frame's moving test)
@@ -6105,19 +6122,68 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (48a) RT reflections: their rays go out only on a frame whose prep wrote their input. (48d) Their own list: RTAO not needed.
 	a_input.reflect = (reflectWantedThisFrame && reflectPrepThisFrame) ? &reflectInput : nullptr;
 	// Depth + engine mask -> the tracer's shared texture (combineCB holds this frame's constants).
+	// (53r) With No Patches on Bodies on (this frame's point flags): the RT_BODY_MARK variant also writes the skin mark (DepthMask's lowest
+	// bit) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
 	{
-		ID3D11Buffer* cbs[1] = { combineCB->CB() };
-		ID3D11ShaderResourceView* srvs[2] = { a_depth, a_mask };
+		const bool bodyMark = std::exchange(bodyMarkThisFrame, false);
+		ID3D11ComputeShader* shader = a_prepare;
+		ID3D11ShaderResourceView* bodySrvs[2]{};
+		if (bodyMark) {
+			auto& runtime = globals::game::renderer->GetRuntimeData();
+			bodySrvs[0] = runtime.renderTargets[RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS].SRV;  // Deferred's MASKS
+			bodySrvs[1] = runtime.renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
+			ID3D11ComputeShader* body = (bodySrvs[0] && bodySrvs[1]) ?
+			                                GetShaderDefined(prepareBodyCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS (body mark)", "RT_BODY_MARK") :
+			                                nullptr;
+			if (body) {
+				if (!bodyMarkCB)
+					bodyMarkCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BodyMarkConstants>());
+				// Last frame's unjittered view-projection takes positions relative to last frame's camera: this frame's camera-relative
+				// position + (camera now - camera then) folded into its translation column (FillCleanMotion's fold).
+				const auto& fb = globals::game::frameBufferCached;
+				BodyMarkConstants cb{};
+				float prev[16];
+				std::memcpy(prev, &fb.GetCameraPreviousViewProjUnjittered(0), sizeof(prev));
+				const float4 posNow = fb.GetCameraPosAdjust(0), posPrev = fb.GetCameraPreviousPosAdjust(0);
+				const double d[3] = { static_cast<double>(posNow.x) - posPrev.x, static_cast<double>(posNow.y) - posPrev.y, static_cast<double>(posNow.z) - posPrev.z };
+				bool finite = true;
+				for (int row = 0; row < 4; ++row) {
+					const float* m = prev + row * 4;
+					cb.PrevViewProj[row * 4 + 0] = m[0];
+					cb.PrevViewProj[row * 4 + 1] = m[1];
+					cb.PrevViewProj[row * 4 + 2] = m[2];
+					cb.PrevViewProj[row * 4 + 3] = static_cast<float>(static_cast<double>(m[3]) + m[0] * d[0] + m[1] * d[1] + m[2] * d[2]);
+					for (int c = 0; c < 4; ++c)
+						finite = finite && std::isfinite(cb.PrevViewProj[row * 4 + c]);
+				}
+				cb.Params[0] = finite ? 1.0f : 0.0f;  // not finite: the motion candidate alone
+				bodyMarkCB->Update(cb);
+				shader = body;
+			}
+		}
+		const bool marking = shader != a_prepare;
+		if (bodyMark && !marking) {
+			// No mark (no shader / target): the lowest bit is not a mark this frame, so the trace must not read it as one.
+			std::uint32_t pointFlags;
+			std::memcpy(&pointFlags, &pointInput.constants.params[2], sizeof(pointFlags));
+			pointFlags &= ~(kPointFlagBodyBeam | kPointFlagBodyLamp);
+			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
+		}
+		ID3D11Buffer* cbs[2] = { combineCB->CB(), marking ? bodyMarkCB->CB() : nullptr };
+		ID3D11ShaderResourceView* srvs[4] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr };
 		ID3D11UnorderedAccessView* uavs[1] = { backend.DepthMaskUAV() };
-		a_context->CSSetConstantBuffers(0, 1, cbs);
-		a_context->CSSetShaderResources(0, 2, srvs);
+		a_context->CSSetConstantBuffers(0, marking ? 2 : 1, cbs);
+		a_context->CSSetShaderResources(0, marking ? 4 : 2, srvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
-		a_context->CSSetShader(a_prepare, nullptr, 0);
+		a_context->CSSetShader(shader, nullptr, 0);
 		a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
-		ID3D11ShaderResourceView* nullSrvs[2]{};
+		ID3D11ShaderResourceView* nullSrvs[4]{};
 		ID3D11UnorderedAccessView* nullUavs[1]{};
-		a_context->CSSetShaderResources(0, 2, nullSrvs);
+		ID3D11Buffer* nullCbs[1]{};
+		a_context->CSSetShaderResources(0, marking ? 4 : 2, nullSrvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
+		if (marking)
+			a_context->CSSetConstantBuffers(1, 1, nullCbs);
 		a_context->CSSetShader(nullptr, nullptr, 0);
 	}
 	if (defer)
@@ -6881,6 +6947,15 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (pointRemThisFrame)
 		flags |= kPointFlagRemainder;
 	pointFractionalThisFrame = settings.PointSoftCut;  // (50b) Smooth Shadow Edges (extra rays) deleted
+	// (53r) Window Light / Lamp Light: No Patches on Bodies (their partial shadows ride the fractional encoding of kPointFlagSoftCut). The
+	// body mark (PrepareCS RT_BODY_MARK, in PrepareDepthMask right after this) is made only while one of them is on: off, DepthMask is 53q's.
+	if constexpr (Settings::PointSoftCut) {
+		if (settings.PointBodyBeam)
+			flags |= kPointFlagBodyBeam;
+		if (settings.PointBodyLamp)
+			flags |= kPointFlagBodyLamp;
+		bodyMarkThisFrame = settings.PointBodyBeam || settings.PointBodyLamp;
+	}
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
 	if (settings.PointBlueNoise && backend.EnsurePointBlueNoise())
 		flags |= kPointFlagBlueNoise;
@@ -13129,6 +13204,15 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  growing with the distance to the window frame. 0 = hard, grainy pattern.");
 		}
 		// (48a) Window Beams: Smooth Edges: (48o) fixed on (no switch).
+		// (53r) Window Light: No Patches on Bodies.
+		ImGui::Checkbox("Window Light: No Patches on Bodies", &settings.PointBodyBeam);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On a character's skin, sunlight through a window fades smoothly into the shadow side, following the body's round shape,");
+			ImGui::Text("  instead of breaking into dark and lit patches where the skin turns away from the window. The character's own body");
+			ImGui::Text("  no longer shades the side turned away; other people and the room still cast shadows on it.");
+			ImGui::Text("Walls, floors and furniture are unchanged. Needs Subsurface Scattering on (it tells which pixels are skin).");
+			ImGui::Text("Off: 53q.");
+		}
 		ImGui::EndDisabled();
 		if (!interiorOffReason.empty()) {
 			RtErrorLine("Indoors was switched off automatically", interiorOffReason);
@@ -13187,6 +13271,15 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
+		// (53r) Lamp Light: No Patches on Bodies.
+		ImGui::Checkbox("Lamp Light: No Patches on Bodies", &settings.PointBodyLamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On a character's skin, candles, torches and fires beside or behind the body light it evenly up to the shadow side:");
+			ImGui::Text("  the same lights are ray traced over the whole body (no hard line where one part switches to the old shadow), and");
+			ImGui::Text("  the body's own shape no longer cuts dark islands into the softly lit side. Other people and the room still cast shadows.");
+			ImGui::Text("Works with Characters on Ray traced or Shadow map. Needs Subsurface Scattering on (it tells which pixels are skin).");
+			ImGui::Text("Off: 53q.");
+		}
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair, glass and other surfaces drawn after the depth pre-pass take the ray-traced point-light / sun shadow only where they");

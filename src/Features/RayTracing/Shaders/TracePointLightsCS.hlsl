@@ -169,7 +169,7 @@ static const float kDarkMarginMax = 0.35;
 // N.L 0.3 - 0.5). Off: exactly 49j.
 static const uint kFlagGrazeOffset = 2097152u;
 static const float kGrazeStart = 0.5;
-// (50b) 4194304u was (49m) "Smooth Shadow Edges (extra rays)" (3 more rays from sub-pixel positions at sharp edges): deleted.
+// (50b) 4194304u was (49m) "Smooth Shadow Edges (extra rays)" (3 more rays from sub-pixel positions at sharp edges): deleted; (53r) kFlagBodyBeam.
 // (49m) "Soft Hand-Off for Weak Lights": a light traced only just above its cut (the share cut / absolute minimum / sun gate, or the 7 % of an
 // extra rank) has its shadow faded in: full only from kSoftCutRange x that cut up; at the cut it is lit, as on the untraced side next to it.
 static const uint kFlagSoftCut = 8388608u;
@@ -183,7 +183,8 @@ static const uint kFlagBlueNoise = 16777216u;
 static const uint kFlagWhiteNoise = 33554432u;
 // (50k) "Window Beams: No Soft Hand-Off" (with kFlagSoftCut): window-beam slots keep their full shadow (fade 1). Off: exactly as before.
 static const uint kFlagBeamNoSoftCut = 67108864u;
-// (50n) 134217728u was (50l) "Weak-Light Cut: Hysteresis at the Floor" (the user saw no effect): deleted (the sticky floors equal the new ones).
+// (50n) 134217728u was (50l) "Weak-Light Cut: Hysteresis at the Floor" (the user saw no effect): deleted (the sticky floors equal the new ones);
+// (53r) kFlagBodyLamp.
 // (50l) "Stable Light Choice: Same Surface Only" (kFlagStickySameSurface, with kFlagStickyReproject): last frame's sources at the reprojected
 // pixel count as sticky only when that pixel showed this surface last frame: last frame's depth there (DepthPrev, t11: a copy of the last
 // traced frame's DepthMask) taken to that camera's view depth through rows 2 / 3 of the reprojection record (z = p22 + p23 / w) must match the
@@ -212,6 +213,31 @@ static const uint kFlagRemainder = 1073741824u;
 static const float kSoftCutRange = 1.5;
 // (49m) Encoding with kFlagSoftCut (PointDenoiseCS kPLFlagFractional): 255 = lit; 128..254 = partly lit, (b - 128) / 126 the
 // lit fraction (no blocker distance); 0..127 = blocked, b / 127 = sqrt(blocker distance / light distance). Without them: as before.
+// (53r) "No Patches on Bodies" (Point Light Shadows page; both with kFlagSoftCut, whose fractional encoding carries their partial shadows).
+// A body pixel = character skin: DepthMask's lowest mantissa bit, set by PrepareCS RT_BODY_MARK from last frame's G-buffer masks (Lighting's
+// SSS + SKIN output) reprojected with last frame's motion -- no ray, so it holds when Characters is Shadow map too. On a body pixel the facing
+// tests use bodyN (the mean of the 1- / 2- / 4- / 8-pixel depth fits, Dark Side Test: Tolerant's normal) and bodyMargin (its margin), and the
+// character ray ignores the receiving character's own instances where the sample faces away: an own-body hit shadows by
+// smoothstep(kBodySelfStart, kBodySelfFull, bodyN . L) (none on the dark side, full from N.L 0.25 up: the arm on the torso stays), other actors
+// and the scene as before. Skin's dark-side light (Advanced Skin transmission over the whole back hemisphere, vanilla soft lighting down to
+// N.L = -fSubSurfaceLightRolloff) is multiplied by this visibility: the own body is exactly the blocker that term fakes light through.
+// kFlagBodyBeam "Window Light: No Patches on Bodies": a beam / aimed-fill sample on a body pixel is blocked without a ray only on a true back
+// face, faded in over kBodyBackFade below N.L = -bodyMargin (48a: the 1-pixel normal at 0, a ragged facet mosaic on skin, and that with no
+// instance at all); in the band it is traced. Static surfaces keep 48a exactly (their back faces must not light up through culled faces).
+// kFlagBodyLamp "Lamp Light: No Patches on Bodies": the ranking, the remainder and the coverage count take bodyN with a facing wrap of 1
+// (kBodyRankWrap: every light Lighting lights skin with, the transmission reaching N.L = -1), the engine shadow-map lights and spots (no remainder
+// fallback) rank first in a pixel-independent order (their intensity) and skip the cuts, so a body's slots for them are the same on every pixel
+// (no RT / shadow-map seam), the rest is ranked as before and covered by the remainder; the Consistent Dark Side block is replaced by the
+// own-body rule above. Off (each): exactly 53q.
+static const uint kFlagBodyBeam = 4194304u;
+static const uint kFlagBodyLamp = 134217728u;
+static const float kBodyBackFade = 0.25;
+static const float kBodySelfStart = 0.0;
+static const float kBodySelfFull = 0.25;
+static const float kBodyRankWrap = 1.0;
+static const float kBodyFirst = 1.0e30;  // the rank value of a first-ranked light (x 1 + intensity / 1000, capped)
+static const float kBodyProbe = 4.0;     // the receiver probe reaches this far to either side of the pixel (TraceAOCS kSelfProbe)
+static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
 static const uint kExtraWideWantWord = 5u;   //   [5] pixels where an extra rank 4 - 5 passed its cut (traced, or not for want of PLWide)
@@ -552,6 +578,86 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
+// (53r) No Patches on Bodies: the character ray of a body pixel. As BlockedExcept (owner: a carried light's carrier, 0 = none, its rule
+// first), and the receiving character's own instances (key receiver) never block: o_selfT = their nearest blocking hit (-1 = none), which
+// the caller weighs by the sample's facing. Other actors block as usual.
+bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiver,
+	out float tHit, out float o_selfT)
+{
+	o_selfT = -1.0;
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = dir;
+	ray.TMin = tMin;
+	ray.TMax = tMax;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+#if defined(RT_ALPHA)
+	uint budget = kAlphaCandidateBudget;
+#endif
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		const uint key = q.CandidateInstanceContributionToHitGroupIndex();
+		const float t = q.CandidateTriangleRayT();
+		if (owner != 0u && key == owner && t >= ownerTMax)
+			continue;
+		const uint id = q.CandidateInstanceID();
+		bool blocks = id == 0u;
+#if defined(RT_ALPHA)
+		if (!blocks) {
+			if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
+				blocks = true;
+			else
+				budget -= 1u;
+		}
+#endif
+		if (!blocks)
+			continue;
+		if (key == receiver) {
+			o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
+			continue;
+		}
+		q.CommitNonOpaqueTriangleHit();
+		q.Abort();
+	}
+	tHit = q.CommittedRayT();
+	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}
+
+// (53r) The character a body pixel shows (its instances' key; 0 = none traced there): the nearest opaque character hit of a short probe
+// through P along the view ray, else along the normal (silhouettes), as TraceAOCS CharacterAt.
+bool BodyProbe(float3 origin, float3 dir, out uint o_key)
+{
+	o_key = 0u;
+	RayDesc ray;
+	ray.Origin = origin;
+	ray.Direction = dir;
+	ray.TMin = 0.0;
+	ray.TMax = 2.0 * kBodyProbe;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
+	while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceID() == 0u)
+			q.CommitNonOpaqueTriangleHit();
+	}
+	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return false;
+	o_key = q.CommittedInstanceContributionToHitGroupIndex();
+	return true;
+}
+
+uint BodyKeyAt(float3 P, float3 V, float3 N, inout uint rays)
+{
+	uint key = 0u;
+	rays += 1u;
+	if (BodyProbe(P + V * kBodyProbe, -V, key))
+		return key;
+	rays += 1u;
+	BodyProbe(P + N * kBodyProbe, -N, key);
+	return key;
+}
+
 // (46y, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene, as the point-light rays see it? A short segment
 // through P along the view ray, any hit (TraceShadowsCS SurfaceProbe; tight, so grass on traced ground is not the ground). Without
 // RT_ALPHA the alpha-tested instances are culled, as in Blocked(): they block no point light, so they are not traced casters.
@@ -659,9 +765,13 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 // (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
 // the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
 // inside the fixture clearance (lit, no ray). darkN / darkLimit: Consistent Dark Side's normal and N.L limit (48k: NRank, 0).
+// (53r) bodyBeam / bodyLamp: this is a body pixel and No Patches on Bodies is on for beam-like / other sources (bodyN, bodyMargin; bodyKey:
+// the receiving character's key, probed on first need). o_shadow: the blocked verdict's shadow amount (1 = full; less only with those rules:
+// a back face's fade-in or a facing-weighted own-body hit).
 bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3 V, float3 N, float dist, uint flags, bool characters,
-	bool beamSmooth, bool darkSide, float3 darkN, float darkLimit, bool rtSurface, inout bool darkProbed, inout bool darkTraced, inout uint rays,
-	out float o_tHit, out float o_len, out bool o_skip)
+	bool beamSmooth, bool darkSide, float3 darkN, float darkLimit, bool rtSurface, inout bool darkProbed, inout bool darkTraced,
+	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, inout uint bodyKey, inout uint rays,
+	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
 	float sn, cs;
 	sincos(6.2831853 * u.y, sn, cs);
@@ -672,6 +782,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	o_len = len;
 	o_tHit = 0.0;
 	o_skip = false;
+	o_shadow = 1.0;
 	float tMax = len - asfloat(src.Info.y);
 	// (46c) A window beam's light is far outside: the ray ends where it leaves the captured interior. (46x) So does an aimed fill's.
 	if (g.beamLike)
@@ -679,9 +790,24 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	// (48a) Window Beams: Smooth Edges: a beam ray into the surface it starts from (depth normal facing away from it) is blocked there,
 	// with no ray (47z traced it: front faces culled for beams, the character ray's first units skipped, so it often came out lit).
 	bool intoSurface = beamSmooth && g.beamLike && dot(N, dir) <= 0.0;
+	// (53r) No Patches on Bodies: the body rules for this sample (beam-like: Window Light, with Smooth Edges; else Lamp Light).
+	const bool bodyRule = g.beamLike ? (bodyBeam && beamSmooth) : bodyLamp;
+	float bodyFacing = 1.0;
+	float bodyBack = 0.0;  // Window Light: 1 = a true back face (blocked without a ray), the fade-in below N.L = -bodyMargin
+	[branch] if (bodyRule)
+	{
+		bodyFacing = dot(bodyN, dir);
+		[branch] if (g.beamLike)
+		{
+			const float b = saturate((-bodyMargin - bodyFacing) / kBodyBackFade);
+			bodyBack = b * b * (3.0 - 2.0 * b);
+			intoSurface = bodyBack >= 1.0;
+		}
+	}
 	// (48k) Consistent Dark Side: the smoothed surface faces away from this sample of the light -> blocked, on traced casters only (not
-	// inside the fixture clearance: lit there as before). (49m) Tolerant: darkN / darkLimit as set by the pixel.
-	[branch] if (darkSide && !g.beamLike && tMax > 1.0 && dot(darkN, dir) <= darkLimit)
+	// inside the fixture clearance: lit there as before). (49m) Tolerant: darkN / darkLimit as set by the pixel. (53r) Not under Lamp Light's
+	// body rule (the own body does not shadow the dark side there).
+	[branch] if (darkSide && !g.beamLike && !bodyRule && tMax > 1.0 && dot(darkN, dir) <= darkLimit)
 	{
 		if (!darkProbed) {
 			darkProbed = true;
@@ -709,6 +835,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 		rays += 1u;
 	}
+	float selfT = -1.0;  // (53r) the receiver's own nearest hit (body rule only)
 	if (!blocked && characters) {
 		// (46d) The player's own light: the player's body (torch, arm, torso) is not tested, only the other actors.
 		const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
@@ -720,7 +847,16 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			const uint owner = src.Info.w & 0xFFFFFFu;
 			// (46q) Carrier Casts Shadows (Extra.w >= 0): its body blocks except within the carrier clearance of the light.
 			const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
-			if (owner != 0u)
+			// (53r) A body pixel under its rule: the receiver's own instances weighed by the facing (BlockedBody), once its key is known.
+			[branch] if (bodyRule && bodyKey == kBodyKeyUnknown)
+			{
+				bodyKey = BodyKeyAt(P, V, N, rays);
+			}
+			[branch] if (bodyRule && bodyKey != 0u)
+			{
+				blocked = BlockedBody(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, bodyKey, tHit, selfT);
+			}
+			else if (owner != 0u)
 				blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, owner, ownerTMax, tHit);
 			else
 				blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, g.charTMin, footprint, RAY_FLAG_NONE, tHit);
@@ -736,6 +872,19 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
 			}
 #endif
+		}
+	}
+	// (53r) A lit verdict under a body rule: the back face's fade-in and the facing-weighted own-body hit as a partial shadow.
+	[branch] if (bodyRule && !blocked)
+	{
+		const float s = saturate((bodyFacing - kBodySelfStart) / (kBodySelfFull - kBodySelfStart));
+		const float self = selfT >= 0.0 ? s * s * (3.0 - 2.0 * s) : 0.0;
+		const float shadow = max(bodyBack, self);
+		[branch] if (shadow > 0.0)
+		{
+			blocked = true;
+			tHit = self >= bodyBack ? selfT : 0.0;
+			o_shadow = shadow;
 		}
 	}
 	o_tHit = tHit;
@@ -994,6 +1143,45 @@ groupshared uint gsMask[2];
 		probeShared = (sunFlags & kSunOutProbed) != 0u;
 		rtSurface = probeShared ? (sunFlags & kSunOutRtSurfaceRaw) != 0u : SurfaceProbe(P, V, N, dist);
 	}
+	const bool darkSide = (flags & kFlagNoiseDarkSide) != 0u;  // (48k)
+	const bool softCut = (flags & kFlagSoftCut) != 0u;         // (49m)
+	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
+	// switch on is the bit a mark) and its switches.
+	const bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
+	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
+	const bool bodyLamp = bodyPixel && (flags & kFlagBodyLamp) != 0u;
+	// (48k) The dark side's normal and N.L limit; (49m) Dark Side Test: Tolerant: the mean of the 1- / 2- / 4- / 8-pixel fits and a margin
+	// growing with their spread (kFlagDarkTolerant). (53r) The same fit is a body pixel's bodyN / bodyMargin (made here, before the ranking).
+	float3 darkN = NRank;
+	float darkLimit = 0.0;
+	float3 bodyN = NRank;
+	float bodyMargin = kDarkMarginBase;
+	const bool tolerant = darkSide && (flags & kFlagDarkTolerant);
+	[branch] if (tolerant || bodyPixel)
+	{
+		float3 nSum = N;
+		float minCos = 1.0;
+		[unroll] for (uint ds = 0u; ds < 3u; ++ds)
+		{
+			float3 nf;
+			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && dot(nf, N) > 0.5) {
+				nSum += nf;
+				minCos = min(minCos, dot(nf, N));
+			}
+		}
+		const float3 fitN = normalize(nSum);
+		const float spread = sqrt(max(2.0 * (1.0 - minCos), 0.0));  // the chord of the largest angle (about the angle in radians)
+		const float margin = clamp(kDarkMarginBase + kDarkMarginSpread * spread, kDarkMarginBase, kDarkMarginMax);
+		if (tolerant) {
+			darkN = fitN;
+			darkLimit = -margin;
+		}
+		bodyN = fitN;
+		bodyMargin = margin;
+	}
+	// (53r) Lamp Light: the ranking's normal and facing wrap on a body pixel.
+	const float3 rankN = bodyLamp ? bodyN : NRank;
+	const float rankW = bodyLamp ? kBodyRankWrap : rankWrap;
 
 	// Top K by contribution. (48a) Up to 6 (K <= 4 leaves entries 4 - 5 empty: their insertion steps are behind a uniform branch).
 	float best[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };   // ranking value (x kStickyBonus for last frame's sources)
@@ -1012,16 +1200,18 @@ groupshared uint gsMask[2];
 			bits &= bits - 1u;
 			const uint i = word * 32u + bit;
 			const PLSource src = Sources[i];
-			const float contribution = Contribution(src, P, NRank, rankWrap);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
+			const float contribution = Contribution(src, P, rankN, rankW);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
 			if (contribution <= 0.0)
 				continue;
 			// (47z, kFlagBeamRange) A window beam does not raise the share cut of the pixel's other lights.
 			if (!(beamRange && (src.Info.x & kSourceBeam)))
 				total += contribution;
 			count += 1u;
+			// (53r) Lamp Light on a body pixel: an engine shadow-map light / spot ranks first, by its intensity alone (no sticky bonus).
+			const bool first = bodyLamp && (src.Info.x & (kSourceNative | kSourceSpot)) != 0u;
 			// Insert into the sorted top K. (46g) Last frame's sources of the pixel rank higher (stable selection).
-			const bool wasThere = sticky && (any(prevIdx == (i + 1u)) || any(prevIdx2 == (i + 1u)));
-			float v = contribution * (wasThere ? kStickyBonus : 1.0);
+			const bool wasThere = !first && sticky && (any(prevIdx == (i + 1u)) || any(prevIdx2 == (i + 1u)));
+			float v = first ? kBodyFirst * (1.0 + min(src.Atten.w, 1000.0) * 0.001) : contribution * (wasThere ? kStickyBonus : 1.0);
 			float vc = contribution;
 			uint vi = i + 1u;
 			[unroll] for (uint k = 0u; k < 4u; ++k)
@@ -1083,30 +1273,9 @@ groupshared uint gsMask[2];
 	uint rays = ((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u;  // (46y) the surface probe above
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
 	const bool noiseDecorrelate = (flags & kFlagNoiseDecorrelate) != 0u;  // (48k)
-	const bool darkSide = (flags & kFlagNoiseDarkSide) != 0u;              // (48k)
 	bool darkProbed = false;   // (48k) Consistent Dark Side: the traced-caster test made for this pixel (lazily, once)
 	bool darkTraced = false;   // ... its result
-	// (48k) The dark side's normal and N.L limit; (49m) Dark Side Test: Tolerant: the mean of the 1- / 2- / 4- / 8-pixel fits and a margin
-	// growing with their spread (kFlagDarkTolerant).
-	float3 darkN = NRank;
-	float darkLimit = 0.0;
-	[branch] if (darkSide && (flags & kFlagDarkTolerant))
-	{
-		float3 nSum = N;
-		float minCos = 1.0;
-		[unroll] for (uint ds = 0u; ds < 3u; ++ds)
-		{
-			float3 nf;
-			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && dot(nf, N) > 0.5) {
-				nSum += nf;
-				minCos = min(minCos, dot(nf, N));
-			}
-		}
-		darkN = normalize(nSum);
-		const float spread = sqrt(max(2.0 * (1.0 - minCos), 0.0));  // the chord of the largest angle (about the angle in radians)
-		darkLimit = -clamp(kDarkMarginBase + kDarkMarginSpread * spread, kDarkMarginBase, kDarkMarginMax);
-	}
-	const bool softCut = (flags & kFlagSoftCut) != 0u;  // (49m)
+	uint bodyKey = kBodyKeyUnknown;  // (53r) the receiving character's key (probed on first need)
 	// (48a) Six slots (4 - 5 only with K > 4: otherwise bestIdx is 0 there and the slot is skipped at once).
 	float visA[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };
 	uint idxA[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
@@ -1121,7 +1290,13 @@ groupshared uint gsMask[2];
 	bool extraWideWant = false;  // (48c) an extra rank 4 - 5 passed its cut (traced with PLWide, else left out)
 	[unroll] for (uint k = 0u; k < 6u; ++k)
 	{
-		if (bestIdx[k] == 0u || bestC[k] < ((sticky && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]))) ? stickyThreshold : threshold))
+		// (53r) Lamp Light on a body pixel: a first-ranked light (engine shadow-map light / spot) skips the cuts (traced wherever it lights the skin).
+		bool firstK = false;
+		[branch] if (bodyLamp && bestIdx[k] != 0u)
+		{
+			firstK = (Sources[bestIdx[k] - 1u].Info.x & (kSourceNative | kSourceSpot)) != 0u;
+		}
+		if (bestIdx[k] == 0u || (!firstK && bestC[k] < ((sticky && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]))) ? stickyThreshold : threshold)))
 			continue;
 		float softStart = threshold;  // (49m) Soft Hand-Off: the cut this light passed (the non-sticky one)
 		// (48c) Extra Lights Where Crowded: a rank past K only with kExtraShare of the pixel's point light (half where it was traced here last
@@ -1129,7 +1304,7 @@ groupshared uint gsMask[2];
 		[branch] if (k >= K)
 		{
 			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))
+			if (!firstK && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))
 				continue;
 			if (k >= 4u) {
 				extraWideWant = true;
@@ -1171,6 +1346,9 @@ groupshared uint gsMask[2];
 			// the mean (both are unbiased estimates of the same visibility).
 			if (remainder)
 				fade = 255u;
+			// (53r) A first-ranked light on a body pixel: its full shadow (it passed no cut to fade from).
+			if (firstK)
+				fade = 255u;
 			if (k < 4u)
 				fadeLo = (fadeLo & ~(0xFFu << (8u * k))) | (fade << (8u * k));
 			else
@@ -1178,11 +1356,12 @@ groupshared uint gsMask[2];
 		}
 		float tHit, len;
 		bool skip;
+		float shadowAmount;  // (53r) 1, or a body rule's partial shadow
 #if defined(PL_NEARSKIP)
 		g_nearSkip = false;
 #endif
 		const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-			darkProbed, darkTraced, rays, tHit, len, skip);
+			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyKey, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
 		if (!blocked && !skip && g_nearSkip)
 			nearSkipBits |= 1u << k;
@@ -1194,9 +1373,10 @@ groupshared uint gsMask[2];
 			hitBits |= 1u << (3u * k);
 		}
 		// (53q) Steady Light Shadows: the source's strength scales its shadow (the fractional encoding below; Soft Hand-Off is fixed on).
-		[branch] if (softCut && (src.Info.x >> 24u) != 0u)
+		// (53r) So does a body rule's partial shadow (shadowAmount < 1 only on a body pixel, which needs kFlagSoftCut).
+		[branch] if (softCut && ((src.Info.x >> 24u) != 0u || shadowAmount < 1.0))
 		{
-			const float strength = SourceStrength(src, blocked, tHit, len);
+			const float strength = SourceStrength(src, blocked, tHit, len) * shadowAmount;
 			if (k < 4u) {
 				const uint f = uint(round(float((fadeLo >> (8u * k)) & 0xFFu) * strength));
 				fadeLo = (fadeLo & ~(0xFFu << (8u * k))) | (f << (8u * k));
@@ -1253,7 +1433,7 @@ groupshared uint gsMask[2];
 				const uint rid = ri + 1u;
 				if (idxA[0] == rid || idxA[1] == rid || idxA[2] == rid || idxA[3] == rid || idxA[4] == rid || idxA[5] == rid)
 					continue;
-				sumR += max(Contribution(rsrc, P, NRank, rankWrap), 0.0);
+				sumR += max(Contribution(rsrc, P, rankN, rankW), 0.0);  // (53r) the ranking's normal and wrap (the body's on a body pixel)
 			}
 		}
 		// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
@@ -1276,7 +1456,7 @@ groupshared uint gsMask[2];
 					const uint pid = pIndex + 1u;
 					if (idxA[0] == pid || idxA[1] == pid || idxA[2] == pid || idxA[3] == pid || idxA[4] == pid || idxA[5] == pid)
 						continue;
-					const float pc = Contribution(psrc, P, NRank, rankWrap);
+					const float pc = Contribution(psrc, P, rankN, rankW);
 					if (pc <= 0.0)
 						continue;
 					acc += pc;
@@ -1303,13 +1483,15 @@ groupshared uint gsMask[2];
 				}
 				float tHit, len;
 				bool skip;
+				float shadowAmount;
 #if defined(PL_NEARSKIP)
 				g_nearSkip = false;
 #endif
 				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
-					darkProbed, darkTraced, rays, tHit, len, skip);
+					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyKey, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
-				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) : 1.0;  // (53q) 0 at full strength, as before
+				// (53q) 0 at full strength, as before. (53r) A body rule's partial shadow scales it (shadowAmount is 1 elsewhere).
+				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
 				rem.y = 1.0;
 				// z: an 8-bit hash of the pixel's traced set (order-free): the remainder group's composition changes only where it changes,
 				// and the remainder denoiser filters only across pixels of the same group (the ratio jumps where the group changes).
@@ -1406,7 +1588,7 @@ groupshared uint gsMask[2];
 				const PLSource csrc = Sources[ci];
 				if (!(csrc.Info.x & kSourceNative))
 					continue;
-				const float cc = Contribution(csrc, P, NRank, rankWrap);  // (47x) as the ranking
+				const float cc = Contribution(csrc, P, rankN, rankW);  // (47x) as the ranking; (53r) its normal and wrap
 				const bool covered = any(idx == (ci + 1u).xxxx) || any(idx2 == (ci + 1u).xx);
 				const bool lit = cc > 0.0 && (covered || cc >= threshold);
 				const uint litCount = WaveActiveCountBits(lit);
