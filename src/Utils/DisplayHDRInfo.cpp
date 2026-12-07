@@ -308,7 +308,14 @@ namespace DisplayHDRInfo
 					QuerySwapChain(snap, "D3D12 (FidelityFX / proxy)", front);
 				}
 			} else {
-				QuerySwapChain(snap, "D3D11 native", globals::d3d::swapChain);
+				// (53t) Crash fix: the game's swap chain may still be the D3D12 proxy (DXGISwapChainProxy: an IDXGISwapChain vtable
+				// only) while the D3D12 path is not active (e.g. a display change mid-switch): ask its inner chain for the higher
+				// interfaces, never the proxy itself.
+				auto* proxy = Upscaling::dx12SwapChain.swapChainProxy;
+				if (proxy && static_cast<IDXGISwapChain*>(proxy) == globals::d3d::swapChain)
+					QuerySwapChain(snap, "D3D12 proxy (inner chain)", proxy->swapChain);
+				else
+					QuerySwapChain(snap, "D3D11 native", globals::d3d::swapChain);
 			}
 
 			snap.valid = true;

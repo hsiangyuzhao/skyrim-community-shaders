@@ -581,11 +581,21 @@ DXGISwapChainProxy::DXGISwapChainProxy(IDXGISwapChain4* a_swapChain)
 }
 
 /****IUknown****/
+// (53t) Crash fix: the proxy's vtable is IDXGISwapChain's only (slots 0 - 17). It used to hand itself out for every interface the inner
+// chain supports, so a caller asking for IDXGISwapChain1 - 4 (DisplayHDRInfo's IDXGISwapChain3::GetDesc1, slot 18, after a display change)
+// called past the end of the vtable. Now the proxy comes back only for the interfaces it implements; any other request gets the inner
+// chain's own interface (its QueryInterface result, unchanged: the caller holds a reference on the inner chain) or its failure. No code of
+// ours asks the proxy for a higher interface (the D3D12 paths use DX12SwapChain::swapChain / GetNativeSwapChain directly).
 HRESULT STDMETHODCALLTYPE DXGISwapChainProxy::QueryInterface(REFIID riid, void** ppvObj)
 {
-	auto ret = swapChain->QueryInterface(riid, ppvObj);
-	if (*ppvObj)
-		*ppvObj = this;
+	if (!ppvObj)
+		return E_POINTER;
+	*ppvObj = nullptr;
+	const bool proxyInterface = riid == __uuidof(IUnknown) || riid == __uuidof(IDXGIObject) || riid == __uuidof(IDXGIDeviceSubObject) ||
+	                            riid == __uuidof(IDXGISwapChain);
+	const HRESULT ret = swapChain->QueryInterface(riid, ppvObj);
+	if (SUCCEEDED(ret) && *ppvObj && proxyInterface)
+		*ppvObj = this;  // the inner chain's reference stands for the proxy's (AddRef / Release forward to the inner chain)
 	return ret;
 }
 
