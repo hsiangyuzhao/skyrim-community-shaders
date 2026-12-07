@@ -48,6 +48,10 @@ public:
 		float CaptureWeight;  ///< (batch 39b) share of a new capture (was a fixed 0.5 in the shader)
 		float3 CaptureAnchor;  ///< (53y) the player's world position (envCaptureValidity*Texture.xyz)
 		float CaptureClock;    ///< (53y) captureClock (envCaptureValidity*Texture.w)
+		float3 CaptureEye;       ///< (53ab) the eye position (the capture's positions are relative to it)
+		float LocalResetRatio;   ///< (53ab) envCaptureLocal*Texture: history restarts beyond this x the stored hit distance
+		float LocalMinDistance;  ///< (53ab) hit distances below this count as this far
+		float3 UpdatePad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(UpdateCubemapCB);
 
@@ -80,6 +84,10 @@ public:
 	/// capture without sky; 0 = not captured since the last reset). R32G32B32A32, one mip. Read by IBL's "Ambient Follows Position, Not View".
 	std::unique_ptr<Texture2D> envCaptureValidityTexture;
 	std::unique_ptr<Texture2D> envCaptureValidityReflectionsTexture;
+	/// (53ab) Per texel: the capture's colour (linear) whose history restarts when the capture position moved (rgb), and the exact distance
+	/// from that capture's anchor to the hit (a, game units). R16G16B16A16, one mip. Read by IBL's "Forget Colour From Other Rooms".
+	std::unique_ptr<Texture2D> envCaptureLocalTexture;
+	std::unique_ptr<Texture2D> envCaptureLocalReflectionsTexture;
 	/// (53y) Paused-aware seconds (starts at 1; advanced in UpdateCubemap) and capture clears per chain (IBL resets its history on a change).
 	double captureClock = 1.0;
 	uint32_t captureResetCount[2] = { 0, 0 };

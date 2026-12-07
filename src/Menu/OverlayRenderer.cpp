@@ -18,6 +18,7 @@
 
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
+#include "Features/IBL.h"
 #include "Features/VR.h"
 
 void OverlayRenderer::RenderOverlay(
@@ -200,6 +201,9 @@ void OverlayRenderer::RenderFeatureOverlays()
 			}
 		}
 	}
+	// (53ab) Image Based Lighting > Diagnostics > Show Validity Map In Screen Corner (nothing unless ticked).
+	if (globals::features::ibl.loaded && !Menu::GetSingleton()->IsEnabled)
+		globals::features::ibl.DrawCornerMap();
 }
 
 void OverlayRenderer::HandleABTesting()
