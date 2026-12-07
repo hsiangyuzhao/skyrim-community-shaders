@@ -2102,7 +2102,18 @@ namespace RayTracingPointLights
 					++stats_.windowFillDisplaced;
 				++nonWindowRank;
 			}
-			order.resize(cap);
+			// (53s) Window Fills After Candles: up to kWindowExtraSlots window-fill groups past the cap (the strongest by their own ranking and
+			// hold) take physical slots the cap leaves unused (below kMaxSources - kFadeReserve with fades): a window fill never displaces a candle
+			// and still keeps its traced shadow at a low Max Lights. No spare slot (the cap already at that limit): only the space left, as above.
+			const std::uint32_t slotLimit = fade ? kMaxSources - kFadeReserve : kMaxSources;
+			const std::uint32_t extra = windowAfter && slotLimit > cap ? std::min(kWindowExtraSlots, slotLimit - cap) : 0u;
+			std::uint32_t kept = cap;
+			for (std::size_t r = cap; r < order.size() && kept < cap + extra; ++r) {
+				if (groups[order[r]].window)
+					order[kept++] = order[r];
+			}
+			stats_.windowExtra = kept - cap;
+			order.resize(kept);
 		}
 
 		// Slots: a source keeps the slot of last frame's source nearest to it (within the merge distance);

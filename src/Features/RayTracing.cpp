@@ -13371,7 +13371,8 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("A window light never takes a candle's or fire's place among the traced lights: window lights only use the room left");
 			ImGui::Text("  after every other light. Before, a bright window light far away could push a nearby candelabra out of the list, and its");
-			ImGui::Text("  shadow on the wall vanished until you walked closer. In a crowded hall the window lights may then get no traced shadow.");
+			ImGui::Text("  shadow on the wall vanished until you walked closer. Up to 4 window lights left over then use spare slots above Max Lights");
+			ImGui::Text("  (when the limit of 60 is not reached), so the strong ones keep their traced shadow without taking a candle's place.");
 			ImGui::Text("Off: 53r.");
 		}
 		ImGui::Unindent();

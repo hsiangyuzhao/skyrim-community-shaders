@@ -353,6 +353,8 @@ namespace RayTracingPointLights
 	/// 49 window fills 26 - 127; Dragonsreach's great window 216 - 3575 with the time of day; other window fills <= 57.
 	inline constexpr float kWindowStrongEnter = 400.0f;
 	inline constexpr float kWindowStrongLeave = 300.0f;
+	/// (53s) Window Fills After Candles: window-fill groups that may use physical slots past the Max Lights cap (unused by any other group).
+	inline constexpr std::uint32_t kWindowExtraSlots = 4;
 
 	/// (46s) A source whose range covers the player this frame (diagnostics).
 	struct Reach
@@ -414,6 +416,7 @@ namespace RayTracingPointLights
 		std::uint32_t windowFillCandidates = 0;
 		std::uint32_t windowFillSources = 0;
 		std::uint32_t windowFillDisplaced = 0;
+		std::uint32_t windowExtra = 0;  // (53s) window-fill sources on slots past the Max Lights cap (Window Fills After Candles)
 		float windowEmitterMax = 0.0f;
 		// (50o) With the remainder ray: whether the history-free merge ran and its distance (off: the 64-unit membership merge), the
 		// sources that are a merged group traced as an area light, and the largest such emitter radius (units).
