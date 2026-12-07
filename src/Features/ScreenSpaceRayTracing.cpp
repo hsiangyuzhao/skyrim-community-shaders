@@ -272,7 +272,7 @@ void ScreenSpaceRayTracing::DrawSettings()
             int nonRR = (int)settings.DenoiserMethodNonRR;
             auto& upscaling = globals::features::upscaling;
             const bool routeOn = upscaling.loaded && upscaling.settings.enableDLSSRR;
-            const RRRoute::Want want = RRRoute::Pick(choice, nonRR, kDenoiserRR, kDenoiserREBLUR, (int)settings.DenoiserMethod, routeOn);
+            const RRRoute::Want want = RRRoute::Pick(choice, nonRR, (int)kDenoiserRR, (int)kDenoiserREBLUR, (int)settings.DenoiserMethod, routeOn);
             settings.DenoiserMethod = (uint)choice;
             settings.DenoiserMethodNonRR = (uint)nonRR;
             if (want != RRRoute::Want::kNothing && upscaling.loaded)
@@ -738,7 +738,7 @@ void ScreenSpaceRayTracing::SyncRRRoute()
     const std::uint32_t epoch = upscaling.loaded ? upscaling.RREpoch() : 0u;
     int choice = static_cast<int>(std::min(settings.DenoiserMethod, (uint)kDenoiserRR));
     int nonRR = static_cast<int>(std::min(settings.DenoiserMethodNonRR, (uint)kDenoiserRR));
-    if (RRRoute::Reconcile(choice, nonRR, kDenoiserRR, kDenoiserREBLUR, on, epoch, rrSeenEpoch)) {
+    if (RRRoute::Reconcile(choice, nonRR, static_cast<int>(kDenoiserRR), static_cast<int>(kDenoiserREBLUR), on, epoch, rrSeenEpoch)) {
         settings.DenoiserMethod = static_cast<uint>(choice);
         settings.DenoiserMethodNonRR = static_cast<uint>(nonRR);
         logger::info("SSRT: Ray Reconstruction route {}: denoiser {} (non-RR {}; diffuse always the non-RR one)", on ? "on" : "off", choice, nonRR);
