@@ -280,6 +280,11 @@ static const uint kBody2Smooth = 2u;  // (53v) was (53t) kBody2Terminator
 static const uint kBody2NoBack = 4u;
 static const uint kBody2Cloth = 8u;
 static const uint kBody2OnBody = 16u;  // (53v)
+// (53v) Debug view "Point Lights: Character Smooth Normal" (RayTracing::DebugView::PLCharNormal): on character pixels (the skin mark or a
+// hair / clothing candidate the receiver probe confirms) PLVis = a normal as colour (n x 0.5 + 0.5, camera-relative world axes), PLIdx all
+// 0xFF (source 127: no light, the denoisers' debug branch shows PLVis there); 16-pixel columns alternate between the skinned smooth normal at
+// the receiver probe's hit (Ns; magenta = a character but no surface record) and the depth-fit normal the 53r rules used (bodyN).
+static const uint kBody2DebugNormal = 32u;
 static const float kBodySmoothEps = 0.02;     // (53v) the smooth start's lift along Ns (units)
 static const float kBodyOnTolBase = 0.75;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
 static const float kBodyOnTolPerUnit = 0.002; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
@@ -1871,7 +1876,7 @@ groupshared uint gsMask[2];
 		}
 	}
 	uint4 idx = uint4(idxA[0], idxA[1], idxA[2], idxA[3]);
-	const float4 vis = float4(visA[0], visA[1], visA[2], visA[3]);
+	float4 vis = float4(visA[0], visA[1], visA[2], visA[3]);
 	const uint2 idx2 = uint2(idxA[4], idxA[5]);  // (48a) 0 unless K > 4
 	// (46g) Churn: the pixel's source set (order aside) differs from last frame's. (48a) Slots 4 - 5 too.
 	bool changed = false;
@@ -1925,6 +1930,21 @@ groupshared uint gsMask[2];
 		idx[b] |= ((count >> b) & 1u) << 7;
 	if (rtSurface)
 		idx[3] |= 0x80u;
+	// (53v) Debug view "Point Lights: Character Smooth Normal" (kBody2DebugNormal): this frame's shadows are not shown there.
+	[branch] if ((bodyRules & kBody2DebugNormal) != 0u && characters && (bodyPixel || clothCand))
+	{
+		const BodyRecv dr = BodyKeyAt(P, V, N, dist, true, (bodyRules & kBody2OnBody) != 0u, true, rays);
+		[branch] if (dr.code != 0u)
+		{
+			float3 colour;
+			if (((uint(p.x) >> 4u) & 1u) != 0u)
+				colour = bodyN * 0.5 + 0.5;
+			else
+				colour = dr.smooth == 1u ? dr.ns * 0.5 + 0.5 : float3(1.0, 0.0, 1.0);
+			vis = float4(colour, 1.0);
+			idx = 0xFFu;
+		}
+	}
 	PLVis[p] = vis;
 #if defined(PL_NEARSKIP)
 	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, ((uint(C.Params.y) & 0xFFFFu) << 16u) | nearSkipBits);
@@ -1937,7 +1957,7 @@ groupshared uint gsMask[2];
 	[branch] if (flags & kFlagWater)
 	{
 		const float waterDist = WaterDist[p];
-		if (waterDist > 1.0 && waterDist < dist - max(2.0, 0.01 * dist) && any((idx & 0x7Fu) != 0u))
+		if (waterDist > 1.0 && waterDist < dist - max(2.0, 0.01 * dist) && any((idx & 0x7Fu) != 0u) && idx.x != 0xFFu)  // (53v) not a debug-view pixel
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, waterRays);
 	}
 	rays += waterRays;

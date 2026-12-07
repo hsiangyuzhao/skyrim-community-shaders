@@ -89,6 +89,7 @@ public:
 		PLMoving,        // (48m) PointDenoiseCS PL_CLEAN: moving receivers (motion-vector history taken / none / detection only)
 		PLFilterPath,    // (48m) PointDenoiseCS PL_CLEAN: slot 0's denoise path, wide-pass radius and history weight
 		CharVsScreen,    // (53p) characters: the RT character surface vs the visible one (TraceShadowsCS kFlagCharDebug; indoors too)
+		PLCharNormal,    // (53v) Point Lights: the skinned smooth normal at the receiver vs the depth-fit normal (TracePointLightsCS kBody2DebugNormal)
 		Count
 	};
 

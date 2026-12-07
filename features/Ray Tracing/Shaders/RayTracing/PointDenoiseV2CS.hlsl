@@ -151,6 +151,7 @@ static const uint kViewPLCandidates = 12u;
 static const uint kViewPLSources = 13u;
 static const uint kViewPLRaw = 14u;
 static const uint kViewPLDenoised = 15u;
+static const uint kViewPLCharNormal = 20u;  // (53v) RayTracing::DebugView::PLCharNormal: TracePointLightsCS wrote a normal colour into PLVis (PLIdx all 0xFF)
 static const uint kViewPLFilterPath = 18u;
 #if defined(PL_CLEAN)
 static const uint kPLFlagClean = 4096u;        // (50e) the values PointDenoiseCS's PL_CLEAN uses
@@ -1060,6 +1061,10 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 				else if (wideIds.y != 0u && d == 11u)
 					debug = float4(Hue(wideIds.y), 0.6);
 			}
+		} else if (view == kViewPLCharNormal) {
+			// (53v) Character Smooth Normal: the trace's colour where it marked the pixel (every PLIdx byte 0xFF), nothing elsewhere.
+			if (all(uint4(PLIdx[p] * 255.0 + 0.5) == 255u))
+				debug = float4(PLVis[p].rgb, 1.0);
 		} else if (view == kViewPLRaw || view == kViewPLDenoised) {
 			if (any(ids != 0u) || any(wideIds != 0u)) {
 				float v = 1.0;

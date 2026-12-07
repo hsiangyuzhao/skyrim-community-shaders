@@ -361,6 +361,7 @@ namespace
 	constexpr std::uint32_t kPointFlagBodyBeam = 4194304u, kPointFlagBodyLamp = 134217728u;
 	// (53t) TracePointLightsCS kBody2*: the second flag word, sent as Params.x = sources to scan + 256 x these (0 = 53s's value).
 	constexpr std::uint32_t kPointBody2Side = 1u, kPointBody2Smooth = 2u, kPointBody2NoBack = 4u, kPointBody2Cloth = 8u, kPointBody2OnBody = 16u;  // (53v) Smooth (was 53t Terminator), OnBody
+	constexpr std::uint32_t kPointBody2DebugNormal = 32u;  // (53v) Debug View "Point Lights: Character Smooth Normal"
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -2939,7 +2940,7 @@ bool RayTracing::PointNoiseFixDenoiserWanted() const
 bool RayTracing::PointDenoiserDebugView() const
 {
 	return (debugView >= DebugView::PLCandidates && debugView <= DebugView::PLDenoised) || debugView == DebugView::PLMoving ||
-	       debugView == DebugView::PLFilterPath;  // (48m) + its two views
+	       debugView == DebugView::PLFilterPath || debugView == DebugView::PLCharNormal;  // (48m) + its two views; (53v) + Character Smooth Normal
 }
 
 void RayTracing::SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters)
@@ -7092,7 +7093,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		bodyMarkTight = bodyMarkThisFrame && settings.PointBodyOnBody;  // (53v) item 6
 		if (bodyMarkThisFrame) {
 			bodyRules = (settings.PointBodySide ? kPointBody2Side : 0u) | (settings.PointBodySmooth ? kPointBody2Smooth : 0u) | (settings.PointBodyOnBody ? kPointBody2OnBody : 0u) |
-			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u);
+			            (settings.PointBodyNoBack ? kPointBody2NoBack : 0u) | (settings.PointBodyCloth ? kPointBody2Cloth : 0u) |
+			            (debugView == DebugView::PLCharNormal ? kPointBody2DebugNormal : 0u);  // (53v) the debug view
 		}
 	}
 	// (50b) Blue-Noise Sampling (loaded on first use; its copy goes out in this frame's point list before the trace).
@@ -7213,7 +7215,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
 	a_input.pointLights = &pointInput;
 	// (53v) Own Body: Smooth-Surface Ray Start reads the scene's character normals buffer (made this frame only when asked).
-	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && (bodyRules & kPointBody2Smooth) != 0u;
+	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && (bodyRules & (kPointBody2Smooth | kPointBody2DebugNormal)) != 0u;
 	pointK = K;
 	return true;
 }
@@ -14249,7 +14251,8 @@ void RayTracing::DrawDiagnostics()
 		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
-			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen" };  // (48m) + 2, (53p) + 1
+			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen",
+			"Point Lights: Character Smooth Normal" };  // (48m) + 2, (53p) + 1, (53v) + 1
 		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
 		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
 		if (debugView == DebugView::PLSsplsCoverage)
@@ -14309,6 +14312,12 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  a limb in the wrong place), blue = it is BEHIND what you see (the visible part, e.g. an armour plate or a cloak, is not");
 			ImGui::Text("  ray-traced), magenta = a character pixel with nothing ray-traced there at all. Hair is drawn after this view and covers");
 			ImGui::Text("  it: hair pixels show what lies under the hair. The per-shape list is under Details > Characters.");
+			// (53v)
+			ImGui::Text("Point Lights: Character Smooth Normal (needs a No Patches on Bodies switch on, Characters on Ray traced, and a lamp or window");
+			ImGui::Text("  light reaching the body): on a character, 16-pixel columns alternate between the body's own smooth normal from its");
+			ImGui::Text("  vertex normals (what Smooth-Surface Ray Start uses) and the normal guessed from the screen's depth. Colour = direction");
+			ImGui::Text("  (red = +x, green = +y, blue = up). Right: neighbouring columns of the same body area show nearly the same colour and the");
+			ImGui::Text("  smooth columns change gently, without facets. Magenta = a character with no vertex normals there. Shadows are not shown.");
 			// (47h)
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
 			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
