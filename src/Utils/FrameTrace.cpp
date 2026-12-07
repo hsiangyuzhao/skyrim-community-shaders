@@ -2,6 +2,7 @@
 
 #include "Features/ExponentialHeightFog.h"
 #include "Features/PerformanceOverlay.h"
+#include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
 #include "Features/ScreenSpaceGI.h"
@@ -845,6 +846,8 @@ namespace Util::FrameTrace
 			}
 			text += "; " + globals::features::screenSpacePointLightShadows.DescribeForTrace();  // (47k)
 			text += "; " + globals::features::physicalSky.DescribeForTrace();  // (48b)
+			if (globals::features::ibl.loaded)
+				text += "; " + globals::features::ibl.DescribeForTrace();  // (53ab)
 			return text;
 		}
 

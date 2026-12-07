@@ -95,8 +95,58 @@ public:
 		float LevelClamp;
 		float CoverageFull;
 		uint FillNeverSeen;
+		float HereRadius;  ///< (53ab) readout / validity map: captured within this of the player = "fresh"
+		uint FaceSize;     ///< (53ab) validity map cell size
+		float2 FollowPad;
 	};
 	STATIC_ASSERT_ALIGNAS_16(FollowCB);
+	/// (53ab) "Forget Colour From Other Rooms" (under the main switch, default on): DiffuseIBLCS IBL_FOLLOW_LOCAL. Captured texels use the
+	/// local capture (colour history restarted on a move, exact hit distance for the parallax test); never-captured directions keep the infill
+	/// brightness with the valid texels' colour. Off = 53y exactly. Saved as "FollowLocal".
+	bool followLocal = true;
+	ID3D11ComputeShader* diffuseIBLFollowLocalCS = nullptr;
+	ID3D11ComputeShader* diffuseIBLFollowDebugCS = nullptr;
+	ID3D11ComputeShader* followViewCS = nullptr;
+	bool followLocalCompileFailed = false;
+	bool followDebugCompileFailed = false;
+	bool followViewCompileFailed = false;
+	ID3D11ComputeShader* GetDiffuseIBLFollowLocalCS(bool a_debug);
+
+	/// (53ab) Readout (Image Based Lighting > Diagnostics, F12 "sky_light.ibl.follow", F7 header): this frame's diffuse integrand of each probe
+	/// split by source and direction group (IBL_FOLLOW_DEBUG, only while wanted), read back every 30 frames without waiting.
+	struct FollowReadout
+	{
+		bool valid = false;
+		float total[3] = {};       ///< mean radiance of the integrand
+		float coverage = 0.0f;     ///< valid share of the sphere
+		float parts[5][3] = {};    ///< fresh, captured elsewhere (valid), stale -> fallback, never seen, sky
+		float groups[3][3] = {};   ///< up, down, horizontal
+		float level[3] = {};       ///< the fallback level
+		bool levelValid = false;
+		float output[3] = {};      ///< the smoothed output's L0 mean radiance
+		bool fillNeverSeen = false;
+	};
+	FollowReadout followReadout[2];
+	uint32_t followReadoutFrame = 0;  ///< shFrame of the last readback
+	bool diagKeepMeasuring = false;   ///< not saved: keep the debug variant running with the menu closed (for F12 snapshots)
+	bool diagCornerMap = false;       ///< not saved: draw the validity map in the screen corner with the menu closed
+	uint32_t diagWantedUntil = 0;     ///< shFrame until which the Diagnostics node counts as open
+	std::unique_ptr<StructuredBuffer> followStats;  ///< 32 float4: 16 per probe (DiffuseIBLCS IBL_FOLLOW_DEBUG)
+	winrt::com_ptr<ID3D11Buffer> followStatsStaging;
+	bool followStatsPending = false;
+	uint32_t followStatsLastCopy = 0;
+	std::unique_ptr<Texture2D> followAtlas;  ///< validity map (3 x 2 faces, RGBA8)
+	uint32_t followAtlasFace = 0;
+	bool followAtlasValid = false;
+	[[nodiscard]] bool FollowDebugWanted() const;
+	[[nodiscard]] bool FollowLocalActive() const;
+	void ReadBackFollowStats();
+	void DispatchValidityMap(ID3D11DeviceContext* a_context);
+	void DrawDiagnostics();
+	/// (53ab) The corner validity map with the menu closed (OverlayRenderer::RenderFeatureOverlays); nothing unless "Show Validity Map" is on.
+	void DrawCornerMap();
+	[[nodiscard]] nlohmann::json FollowJson() const;
+	[[nodiscard]] std::string DescribeForTrace() const;
 	std::unique_ptr<ConstantBuffer> followCB[2];
 	std::unique_ptr<StructuredBuffer> followHistory;  ///< 16 float4: 8 per probe (output sh2 R G B, level, shape mean / output valid)
 	winrt::com_ptr<ID3D11SamplerState> pointSampler;
