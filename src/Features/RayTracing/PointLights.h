@@ -205,6 +205,12 @@ namespace RayTracingPointLights
 		// (tag code; 0 = not traced). (53r) Light Shafts: Soft (53p) deleted.
 		bool windowFill = false;
 		float windowFillStrength = 1.0f;
+		// (53s) "Window Fills After Candles" (with windowFill; false = 53r): at the cap every non-window group ranks first; window-fill groups take
+		// only the cap space left (their own cap hold among themselves). "Window Fill Lights: Only Strong Ones" (false = 53r): only window fills
+		// whose power intensity (before the fade) x (radius / 100)^2 reaches kWindowStrongEnter are traced (held in History until it falls under
+		// kWindowStrongLeave); the rest stay untraced, as with Trace Soft off.
+		bool windowFillAfter = false;
+		bool windowFillStrong = false;
 		// (46s) Diagnostics: the sources whose range covers this point (world; the player's chest). Not used when null.
 		const double* reachPoint = nullptr;
 		// (46x, always since 47m) Fill lights (placed, no mesh, named / from a plugin like fill lights; 46w: never traced). Trace Direct Fill Lights: a fill
@@ -343,6 +349,10 @@ namespace RayTracingPointLights
 	inline constexpr float kWindowFillMax = 320.0f;
 	/// (53p) Give to Nearby Fires: at most this many fires per light (the tag holds two sources); a weight under kGiveMinWeight is dropped.
 	inline constexpr float kGiveMinWeight = 1.0f / 32.0f;
+	/// (53s) Window Fill Lights: Only Strong Ones: the power test's thresholds (enter / leave). Censuses: Blue Palace dome fills 1336, its other
+	/// 49 window fills 26 - 127; Dragonsreach's great window 216 - 3575 with the time of day; other window fills <= 57.
+	inline constexpr float kWindowStrongEnter = 400.0f;
+	inline constexpr float kWindowStrongLeave = 300.0f;
 
 	/// (46s) A source whose range covers the player this frame (diagnostics).
 	struct Reach
@@ -612,6 +622,7 @@ namespace RayTracingPointLights
 			std::uint32_t candGroup = UINT32_MAX;
 			bool fadeEligible = false;
 			std::uint32_t lastTag = 0;
+			std::int8_t windowStrong = -1;  // (53s) Only Strong Ones: -1 not decided yet, 0 weak, 1 strong (hysteresis)
 		};
 		std::unordered_map<const RE::BSLight*, History> history_;
 		// (47w) Merge groups by identity: last frame's centre (the members' unweighted mean, world), representative light (the GPU

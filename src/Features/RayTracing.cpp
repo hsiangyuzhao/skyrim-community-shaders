@@ -2282,6 +2282,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointGiveToFires = read("PointGiveToFires", defaults.PointGiveToFires);
 		settings.PointWindowFill = read("PointWindowFill", defaults.PointWindowFill);
 		settings.PointWindowFillStrength = std::clamp(read("PointWindowFillStrength", defaults.PointWindowFillStrength), 0.0f, 1.0f);
+		settings.PointWindowFillAfter = read("PointWindowFillAfter", defaults.PointWindowFillAfter);    // (53s)
+		settings.PointWindowFillStrong = read("PointWindowFillStrong", defaults.PointWindowFillStrong);  // (53s)
 		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
 		// (53r)
 		settings.PointBodyBeam = read("PointBodyBeam", defaults.PointBodyBeam);
@@ -2538,6 +2540,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointGiveToFires"] = settings.PointGiveToFires;  // (53p)
 	o_json["PointWindowFill"] = settings.PointWindowFill;
 	o_json["PointWindowFillStrength"] = settings.PointWindowFillStrength;
+	o_json["PointWindowFillAfter"] = settings.PointWindowFillAfter;    // (53s)
+	o_json["PointWindowFillStrong"] = settings.PointWindowFillStrong;  // (53s)
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
 	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
 	o_json["PointBodyLamp"] = settings.PointBodyLamp;
@@ -6781,6 +6785,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.giveToFires = settings.PointGiveToFires;
 	config.windowFill = settings.PointWindowFill && config.interior;
 	config.windowFillStrength = settings.PointWindowFillStrength;
+	config.windowFillAfter = settings.PointWindowFillAfter;    // (53s) Window Fills After Candles
+	config.windowFillStrong = settings.PointWindowFillStrong;  // (53s) Window Fill Lights: Only Strong Ones
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
@@ -13296,6 +13302,21 @@ void RayTracing::DrawPointLightPage()
 		ImGui::SliderFloat("Window Fill Shadow Strength", &settings.PointWindowFillStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("1 = full shadow, lower = lighter shadow (steps of 1/7), 0 = not traced at all.");
+		// (53s) Only Strong Ones / Window Fills After Candles (each off = 53r).
+		ImGui::Checkbox("Window Fill Lights: Only Strong Ones", &settings.PointWindowFillStrong);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Only the strong window lights are ray traced (the Blue Palace's dome light: bright and far-reaching); the many small window");
+			ImGui::Text("  lights stay untraced, as with Trace Soft off (they cost about half the point-light rays there and shadowed almost nothing).");
+			ImGui::Text("  The choice uses the light's own brightness and reach, decided once and held, so a light near the line never flips.");
+			ImGui::Text("Off: 53r (every window fill light traced).");
+		}
+		ImGui::Checkbox("Window Fills After Candles", &settings.PointWindowFillAfter);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A window light never takes a candle's or fire's place among the traced lights: window lights only use the room left");
+			ImGui::Text("  after every other light. Before, a bright window light far away could push a nearby candelabra out of the list, and its");
+			ImGui::Text("  shadow on the wall vanished until you walked closer. In a crowded hall the window lights may then get no traced shadow.");
+			ImGui::Text("Off: 53r.");
+		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();

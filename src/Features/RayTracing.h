@@ -683,6 +683,10 @@ public:
 		bool PointGiveToFires = true;
 		bool PointWindowFill = true;
 		float PointWindowFillStrength = 1.0f;
+		// (53s) "Window Fills After Candles" / "Window Fill Lights: Only Strong Ones" (under Trace Soft; off = 53r): see
+		// RayTracingPointLights::Config::windowFillAfter / windowFillStrong.
+		bool PointWindowFillAfter = true;
+		bool PointWindowFillStrong = true;
 		bool PointOwnRtOnly = true;
 		// (53r) "No Patches on Bodies" (Point Light Shadows page; each off = 53q). Both work on character skin pixels only (PrepareCS
 		// RT_BODY_MARK marks them in DepthMask from last frame's G-buffer masks: Lighting's SSS + SKIN output, so Subsurface Scattering must

@@ -1165,8 +1165,20 @@ namespace RayTracingPointLights
 			else
 				include = own ? ownWanted : IncludedCategory(category);
 			// (53p) Window Fill Lights: Trace Soft (not native, not a spot: those keep the rules above). Strength 0: not traced at all.
-			const bool windowFillHere = !include && !native && !spot && !forced && category == C::WindowFill && a_config.windowFill &&
-			                            a_config.windowFillStrength >= 1.0f / 14.0f;  // below: the strength code rounds to 7 (no shadow), so not traced
+			bool windowFillHere = !include && !native && !spot && !forced && category == C::WindowFill && a_config.windowFill &&
+			                      a_config.windowFillStrength >= 1.0f / 14.0f;  // below: the strength code rounds to 7 (no shadow), so not traced
+			if (windowFillHere && a_config.windowFillStrong) {
+				// (53s) Only Strong Ones: the light's power, intensity before the fade x (radius / 100)^2 (the dome / sun fills, not the many small
+				// window lights); entered at kWindowStrongEnter, left under kWindowStrongLeave (a light near the threshold never toggles).
+				const float power = intensityBeforeFade * (r.radius / 100.0f) * (r.radius / 100.0f);
+				bool strong = std::isfinite(power) && power >= kWindowStrongEnter;
+				if (hist) {
+					if (hist->windowStrong == 1 && std::isfinite(power) && power >= kWindowStrongLeave)
+						strong = true;
+					hist->windowStrong = strong ? 1 : 0;
+				}
+				windowFillHere = strong;
+			}
 			if (windowFillHere) {
 				if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, false, false, false, false)) {
 					c->windowFill = true;
@@ -2036,6 +2048,7 @@ namespace RayTracingPointLights
 		const bool fade = a_config.shadowFade;
 		const float fadeStep = static_cast<float>(selectDt / kFadeSeconds);
 		const std::uint32_t cap = std::clamp<std::uint32_t>(a_config.maxSources, 1u, fade ? kMaxSources - kFadeReserve : kMaxSources);
+		const bool windowAfter = a_config.windowFill && a_config.windowFillAfter;  // (53s)
 		if (steadySelection && order.size() > cap) {
 			// (50n) Steady Light Selection: the steady score, with a time-based tie hysteresis on the cap only (a group that made the cap within
 			// kCapHoldSeconds ranks x kCapHoldBonus: two groups of about the same score do not swap places at the cap from frame to frame).
@@ -2064,9 +2077,18 @@ namespace RayTracingPointLights
 				                  (noFlash && inheritedCap[g] >= 0.0 && clock_ - inheritedCap[g] <= holdSeconds);
 				capKey[g] = groups[g].score * (held && groups[g].score < FLT_MAX ? holdBonus : 1.0f);
 			}
-			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return capKey[a] > capKey[b] || (capKey[a] == capKey[b] && groups[a].id < groups[b].id); });
+			// (53s) Window Fills After Candles: every non-window group first (a window fill never pushes a candle out of the cap).
+			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+				if (windowAfter && groups[a].window != groups[b].window)
+					return !groups[a].window;
+				return capKey[a] > capKey[b] || (capKey[a] == capKey[b] && groups[a].id < groups[b].id);
+			});
 		} else {
-			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) { return groups[a].score > groups[b].score; });
+			std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
+				if (windowAfter && groups[a].window != groups[b].window)
+					return !groups[a].window;
+				return groups[a].score > groups[b].score;
+			});
 		}
 		if (order.size() > cap) {
 			stats_.capped = static_cast<std::uint32_t>(order.size() - cap);
