@@ -1231,6 +1231,7 @@ void RayTracing::UpdatePhase()
 		inTransition = true;
 		fade = 0.0f;
 		pointSelector.ForgetHistory();  // (46s) per-light positions / groups of the place left behind
+		++pairEpoch;                    // (53s) and the wall tests' scene
 		ClearCoverage();                // (47w) the adaptive skip states belong to it too
 		scene.SetHold(true);
 		for (auto& entry : transitionLog)
@@ -1366,6 +1367,7 @@ void RayTracing::HandOffNow(const char* a_when)
 	const std::int64_t now = Qpc();
 	const auto counts = scene.HandOff(backend);
 	handedOff = true;
+	++pairEpoch;  // (53s) the wall tests' scene changed
 	handOffQpc = now;
 	handOffThisFrame = true;
 	lateHold = true;
@@ -2291,6 +2293,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
 		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
 		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
+		settings.PointMergeFarVisible = read("PointMergeFarVisible", defaults.PointMergeFarVisible);  // (53s)
 		{
 			const float k = read("PointMergeFarStrength", defaults.PointMergeFarStrength);
 			settings.PointMergeFarStrength = std::isfinite(k) ? std::clamp(k, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : defaults.PointMergeFarStrength;
@@ -2545,6 +2548,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointNoHardCut"] = settings.PointNoHardCut;
 	o_json["PointMergeFar"] = settings.PointMergeFar;
 	o_json["PointMergeFarStrength"] = settings.PointMergeFarStrength;
+	o_json["PointMergeFarVisible"] = settings.PointMergeFarVisible;  // (53s)
 	o_json["ReflectionsMirrorStart"] = settings.ReflectionsMirrorStart;
 	o_json["ReflectionsMirrorEnd"] = settings.ReflectionsMirrorEnd;
 	o_json["ReflectionsMirrorScreenFirst"] = settings.ReflectionsMirrorScreenFirst;
@@ -6796,6 +6800,23 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
 	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
 	config.mergeFarStrength = settings.PointMergeFarStrength;
+	// (53s) Merge Far Lights: Not Through Walls: the wall tests answered since the last selection, and the scene they belong to (the transition
+	// epoch, the interior cell / worldspace, the interior captured or not).
+	config.mergeFarVisible = settings.PointMergeFarVisible;
+	{
+		std::uint64_t key = pairEpoch * 0x9E3779B97F4A7C15ull;
+		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			auto* cell = player->GetParentCell();
+			key ^= (a_interior && cell) ? reinterpret_cast<std::uintptr_t>(cell) : reinterpret_cast<std::uintptr_t>(player->GetWorldspace());
+		}
+		key ^= scene.HasCoverage() ? 0x5bd1e995ull : 0ull;
+		config.pairSceneKey = key;
+		const auto& bs = backend.GetStats();
+		if (bs.pairSamples != pointPairSamplesSeen) {
+			pointPairSamplesSeen = bs.pairSamples;
+			pointSelector.FeedPairResults(bs.pairWords.data(), static_cast<std::uint32_t>(bs.pairWords.size()));
+		}
+	}
 	// B1: SSPLS's ray as a share of the light distance (Lighting: min(distance x RayLength, 0.95 x distance)); 0 when SSPLS does not run.
 	{
 		const auto& sspls = globals::features::screenSpacePointLightShadows;
@@ -7070,6 +7091,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	}
 	pointInput.sources = pointSources.data();
 	pointInput.sourceBytes = static_cast<std::uint32_t>(sizeof(pointSources));
+	pointSelector.PairRecords(pointPairs.data());  // (53s) Not Through Walls (zero records: none)
+	pointInput.pairs = pointPairs.data();
 	pointInput.scan = scan;
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
@@ -8170,11 +8193,13 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 			// (50h) Capture: this trace's constants and its source buffer exactly as Backend uploads it (the sources, then the Stable Light
 			// Choice reprojection matrix at record kPointReprojectRecord when reproject is set).
 			const auto& pl = *a_input.pointLights;
-			std::vector<std::uint8_t> upload(std::max<std::size_t>(pl.sourceBytes, (RayTracingRT::kPointReprojectRecord + 1) * 64), 0);
+			std::vector<std::uint8_t> upload(std::max<std::size_t>(pl.sourceBytes, RayTracingRT::kPointSourceBufferBytes), 0);
 			if (pl.sources)
 				std::memcpy(upload.data(), pl.sources, pl.sourceBytes);
 			if (pl.reproject && pl.sourceBytes <= RayTracingRT::kPointReprojectRecord * 64)
 				std::memcpy(upload.data() + RayTracingRT::kPointReprojectRecord * 64, pl.reprojectMatrix, 64);
+			if (pl.pairs && pl.sourceBytes <= RayTracingRT::kPointPairRecord * 64)  // (53s) the wall-test records
+				std::memcpy(upload.data() + RayTracingRT::kPointPairRecord * 64, pl.pairs, RayTracingRT::kPointPairs * 64);
 			std::uint32_t traceFlags = 0;
 			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
 			json info;
@@ -13342,12 +13367,22 @@ void RayTracing::DrawPointLightPage()
 			ImGui::BeginDisabled(!settings.PointMergeFar);
 			ImGui::Indent();
 			ImGui::SliderFloat("Far Light Merge Strength", &settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax, "%.2f");
-			settings.PointMergeFarStrength = std::isfinite(settings.PointMergeFarStrength) ? std::clamp(settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : 0.15f;
+			settings.PointMergeFarStrength = std::isfinite(settings.PointMergeFarStrength) ? std::clamp(settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : RayTracingPointLights::kFarMergeStrengthDefault;
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("How far apart far lights may be and still share one shadow, as a share of their distance from you (0.15: lights 2000 units");
-				ImGui::Text("  away merge within about 300 units). Higher: fewer traced lights, so fewer lights at the limit swap in and out (each swap fades),");
+				ImGui::Text("How far apart far lights may be and still share one shadow, as a share of their distance from you (0.05: lights 2000 units");
+				ImGui::Text("  away merge within about 100 units). Higher: fewer traced lights, so fewer lights at the limit swap in and out (each swap fades),");
 				ImGui::Text("  but far shadows get softer and their direction is averaged over more lights. Lower: sharper far shadows, more swaps.");
-				ImGui::Text("  In very crowded halls some swapping at the light limit is expected at any setting; it always fades.");
+				ImGui::Text("  In very crowded halls some swapping at the light limit is expected at any setting; it always fades. Default 0.05 (was 0.15).");
+			}
+			// (53s) Not Through Walls (indented under Merge Far Lights; off = 53r).
+			ImGui::Checkbox("Merge Far Lights: Not Through Walls", &settings.PointMergeFarVisible);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Two far lights share one shadow only if they can see each other: one ray between them must not hit a wall.");
+				ImGui::Text("  Without it, lamps in the next room could merge with lamps in this one through the wall, and their shared shadow lit");
+				ImGui::Text("  a dark room from far away. A pair is tested once (a few frames after it first comes up; up to 64 rays a frame,");
+				ImGui::Text("  then nothing while the lights stay put) and does not merge until the answer is back.");
+				ImGui::Text("  It does not change how two lamps in the same open space merge: that is what the strength slider sets.");
+				ImGui::Text("Off: 53r.");
 			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
@@ -13510,6 +13545,9 @@ void RayTracing::DrawPointLightPage()
 						pointThisFrame ? ps.carriers : 0u, pointThisFrame ? ps.retagDelayed : 0u);
 				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash)  // (53s)
 					ImGui::Text("  Fade Without Flashes: %u lights keep a shadow that fades out (their group under the light limit, or left out)", pointThisFrame ? ps.fadeOutHeld : 0u);
+				if (settings.PointSteadyShadows && settings.PointMergeFar && settings.PointMergeFarVisible)  // (53s)
+					ImGui::Text("  Not Through Walls: %u far merges refused (a wall between), %u waiting for their wall test; %u test rays this frame, %u pairs known",
+						ps.farRefusedWall, ps.farRefusedUnknown, ps.pairRays, ps.pairCached);
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
 					std::max(Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f), pointCpuMs);
@@ -14603,7 +14641,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "distance", pt.distance }, { "keep_sspls", false },
 			{ "sspls_non_rt", true },  // (46y) ((50b) sspls_contact retired: fixed 8)
 			{ "size", settings.PointLightsSize }, { "traced", pointThisFrame }, { "sources", ps.sources },
-			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
+			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "far_refused_wall", ps.farRefusedWall }, { "far_refused_unknown", ps.farRefusedUnknown }, { "pair_rays", ps.pairRays }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
 			{ "rays_per_frame", stats.pointRaysPerFrame }, { "water_rays_per_frame", stats.pointWaterRaysPerFrame },  // (47j)
 			 { "denoise_gpu_ms", Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise) },
 			{ "cpu_ms", pointCpuMs }, { "off_reason", pointOffReason }, { "player", pt.player }, { "effects", pt.effects },

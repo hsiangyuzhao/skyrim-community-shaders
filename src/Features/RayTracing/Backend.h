@@ -414,8 +414,15 @@ namespace RayTracingRT
 		// (50n) Remainder Ray (Ratio Estimator): the trace writes the remainder sample (u5) into the remainder texture. Only when
 		// PointRemainderReady() (the caller sets the shader's flag).
 		bool remainder = false;
+		// (53s) Merge Far Lights: Not Through Walls: kPointPairs wall-test records (RayTracingPointLights::Selector::PairRecords; zero = none),
+		// appended to the sources at record kPointPairRecord; the trace's first 8 x 8 group answers them into counter words kPointPairWordBase..
+		const void* pairs = nullptr;
 	};
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
+	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
+	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
+	inline constexpr std::uint32_t kPointPairWordBase = 192;    // (53s) TracePointLightsCS kPairWordBase (free words 192 - 255 of the counter)
+	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointPairRecord + kPointPairs) * 64;
 
 	/// (49b) RT fog (TraceFogCS root constants b0, 48 DWORDs): the volumetric fog's near froxel grid seen from this frame's camera.
 	struct FogTraceConstants
@@ -711,6 +718,9 @@ namespace RayTracingRT
 		std::array<PointCoverage, kPointCoverageLights> coverage{};
 		std::uint32_t coverageCount = 0;
 		std::uint64_t coverageSamples = 0;
+		// (53s) Not Through Walls: the last read-back's wall-test words (token << 2 | 1 open / 2 blocked), pairSamples counts the read-backs.
+		std::array<std::uint32_t, kPointPairs> pairWords{};
+		std::uint64_t pairSamples = 0;
 		// (46f) RTAO: GPU ms of its dispatch (not inside lastGpuMs' trace), rays per frame (read back late; -1 = not known), last frame traced or not.
 		float lastAOGpuMs = -1.0f;
 		std::int64_t aoRaysPerFrame = -1;
@@ -2221,6 +2231,7 @@ namespace RayTracingRT
 		// (47w) From kPointCoverageBase per slot: an engine shadow-map light's lit pixels / of which not in the pixel's top K.
 		static constexpr std::uint32_t kPointCounterWords = 384, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointCoverageBase && kPointCoverageBase + kPointBeamSlots * 2 <= kPointCounterWords);
+		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointPairWordBase && kPointPairWordBase + kPointPairs <= kPointCoverageBase);  // (53s)
 		std::array<std::uint32_t, kPointCounterWords> pointCounterWords_{};
 		std::uint64_t pointCounterLastFrame_ = 0;
 		bool pointCounterValid_ = false;

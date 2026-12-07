@@ -267,6 +267,13 @@ static const float kFillDiscFraction = 0.5;
 static const uint kSourceWindowFill = 1024u;
 static const uint kWindowPixelWord = 6u;     // (53p) RayCounter words: [6] pixels with a window fill traced, [7] of which it displaced a non-window light
 static const uint kWindowDisplaceWord = 7u;
+// (53s) Merge Far Lights: Not Through Walls (RayTracingPointLights::Selector::PairRecords): the first 8 x 8 group's threads each answer one
+// wall test before their pixel work: Sources[kPairRecordBase + gi] = PosRadius (one light, camera-relative; w its clearance), Atten (the
+// other light; w its clearance), Info.x = token (0 = none). The ray between them, each end its clearance short of its light, against the
+// static scene (kSceneMask, cut-outs culled in every variant): RayCounter word kPairWordBase + gi = token << 2 | (2 blocked, 1 open).
+static const uint kPairRecordBase = 65u;  // Backend kPointPairRecord
+static const uint kPairRecords = 64u;     // Backend kPointPairs
+static const uint kPairWordBase = 192u;   // Backend kPointPairWordBase
 
 // (53q) Steady Light Shadows (RayTracingPointLights::kSourceStrengthShift / kSourceKeepShift): Info.x bits 24 - 31 = (1 - strength) x 255
 // (0 = full strength, as 53p: B1 a source fading in / out, B2 the distance band), bits 16 - 23 = Screen Space Point Light Shadows' ray as a
@@ -989,6 +996,28 @@ groupshared uint gsMask[2];
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
+	// (53s) Merge Far Lights: Not Through Walls: the first group answers this frame's wall tests (kPairRecordBase), one per thread.
+	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords) {
+		const PLSource pr = Sources[kPairRecordBase + gi];
+		if (pr.Info.x != 0u) {
+			const float3 pd = pr.Atten.xyz - pr.PosRadius.xyz;
+			const float plen = length(pd);
+			const float pt0 = max(pr.PosRadius.w, 0.0), pt1 = plen - max(pr.Atten.w, 0.0);
+			bool pairBlocked = false;
+			if (plen > 1e-3 && pt1 > pt0) {
+				RayDesc pray;
+				pray.Origin = pr.PosRadius.xyz;
+				pray.Direction = pd / plen;
+				pray.TMin = pt0;
+				pray.TMax = pt1;
+				RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> pq;
+				pq.TraceRayInline(Scene, RAY_FLAG_NONE, kSceneMask, pray);
+				pq.Proceed();
+				pairBlocked = pq.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+			}
+			RayCounter.Store((kPairWordBase + gi) * 4u, ((pr.Info.x & 0x3FFFFFFFu) << 2u) | (pairBlocked ? 2u : 1u));
+		}
+	}
 	// No early return before the barriers: every thread reaches them.
 	const int2 p = int2(dtid.xy);
 	const uint flags = asuint(C.Params.z);

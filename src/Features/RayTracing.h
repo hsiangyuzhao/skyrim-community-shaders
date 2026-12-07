@@ -710,7 +710,9 @@ public:
 		bool PointFadeNoFlash = true;
 		bool PointNoHardCut = true;
 		bool PointMergeFar = true;
-		float PointMergeFarStrength = 0.15f;
+		float PointMergeFarStrength = RayTracingPointLights::kFarMergeStrengthDefault;  // (53s) 0.15 -> 0.05
+		// (53s) "Merge Far Lights: Not Through Walls" (under Merge Far Lights; off = 53r): see RayTracingPointLights::Config::mergeFarVisible.
+		bool PointMergeFarVisible = true;
 		// (53p) Part B: ReflectionsMode 4 = Mirrors. ReflectionsMirrorStart / End "RT Mirror Start / End" (roughness: RT owns below Start,
 		// fades to SSRT up to End, no RT work above). ReflectionsMirrorScreenFirst "Smooth Surfaces: Screen First (old)" (the mirror band keeps
 		// the screen-first / RT-fills-holes composition: a comparison). ReflectionsWaterClean "Water: One Clean Path" (RT on: the mirror ray
@@ -1576,6 +1578,11 @@ private:
 	void CommitPointTraceState();
 	RayTracingPointLights::Selector pointSelector;
 	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kMaxSources> pointSources{};
+	// (53s) Merge Far Lights: Not Through Walls: this frame's wall-test records, the last read-back fed to the selection, and the scene epoch
+	// (a transition / hand-off: the cached results are for the old scene).
+	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kPairRays> pointPairs{};
+	std::uint64_t pointPairSamplesSeen = 0;
+	std::uint64_t pairEpoch = 0;
 	RayTracingRT::PointLightInput pointInput{};
 	bool pointThisFrame = false;      // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session

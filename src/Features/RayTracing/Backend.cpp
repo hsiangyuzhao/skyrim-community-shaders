@@ -3339,6 +3339,9 @@ namespace RayTracingRT
 				if (context.coverageCount > 0)
 					++stats_.coverageSamples;
 			}
+			// (53s) Not Through Walls: this submission's wall-test answers (the words hold their tokens: any read-back may carry them).
+			std::copy_n(words + kPointPairWordBase, kPointPairs, stats_.pairWords.begin());
+			++stats_.pairSamples;
 			if (!pointCounterValid_ || context.pointFrame > pointCounterLastFrame_) {
 				pointCounterLast_ = value;
 				std::copy_n(words, kPointCounterWords, pointCounterWords_.begin());
@@ -4494,12 +4497,20 @@ namespace RayTracingRT
 		// (46b) Point lights this frame: textures, counter and this context's copy of the sources.
 		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && PointAvailable() && pointVis_.resource12 &&
 		                        pointIdx_.resource12 && pointCounter_ && pointCounterMapped_ &&
-		                        EnsurePointBuffer(context, std::max<std::uint32_t>(a_input.pointLights->sourceBytes, (kPointReprojectRecord + 1) * 64));
+		                        EnsurePointBuffer(context, std::max<std::uint32_t>(a_input.pointLights->sourceBytes, kPointSourceBufferBytes));  // (53s) + the wall tests
 		if (pointFrame) {
 			std::memcpy(context.pointMapped, a_input.pointLights->sources, a_input.pointLights->sourceBytes);
 			// (47z) Stable Light Choice When the Camera Moves: the reprojection matrix after the sources (TracePointLightsCS kReprojectRecord).
 			if (a_input.pointLights->reproject && a_input.pointLights->sourceBytes <= kPointReprojectRecord * 64)
 				std::memcpy(static_cast<std::byte*>(context.pointMapped) + kPointReprojectRecord * 64, a_input.pointLights->reprojectMatrix, 64);
+			// (53s) Not Through Walls: the wall-test records, every frame (zero = none: this context's buffer keeps older frames' otherwise).
+			if (a_input.pointLights->sourceBytes <= kPointPairRecord * 64) {
+				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointPairRecord * 64;
+				if (a_input.pointLights->pairs)
+					std::memcpy(dst, a_input.pointLights->pairs, kPointPairs * 64);
+				else
+					std::memset(dst, 0, kPointPairs * 64);
+			}
 		}
 		stats_.pointTracedLastFrame = pointFrame;
 		// (46m) Split Trace Sync: the sun alone in this list (the sun fence is signalled behind it), the point lights in

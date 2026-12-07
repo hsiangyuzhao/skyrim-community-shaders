@@ -251,7 +251,7 @@ namespace RayTracingPointLights
 		bool mergeFar = false;
 		float ssplsFraction = 0.0f;
 		// (53q) B3 "Far Light Merge Strength" k: a static candidate's merge radius = clamp(k x distance, kFarMergeMin, kFarMergeMax).
-		float mergeFarStrength = 0.15f;
+		float mergeFarStrength = 0.05f;
 		// (53s) "Fade Without Flashes" (with shadowFade; false = 53r): a light that shows a traced shadow never loses it at once. Its group split
 		// off on approach and fell under the cap, or the rules left it out while its source stays with other lights: it keeps that source's
 		// shadow on a carrier that only fades out (no free slot: on that source itself). A split-off group holds the cap like its old group;
@@ -260,6 +260,12 @@ namespace RayTracingPointLights
 		// like the others; the strength sent changes by at most one fade step a frame (the distance band at the traced, gliding position); a light
 		// Light Limit Fix fades in never gets more unshadowed light on occluded surfaces than it had (LightLimitFix::PresenceShare).
 		bool fadeNoFlash = false;
+		// (53s) "Merge Far Lights: Not Through Walls" (with mergeFar; false = 53r): a far merge (the B3 radius, beyond the fixed merge distance)
+		// needs the two lights to see each other: a ray between them (each end its clearance short of the light) that hits no static geometry
+		// (TracePointLightsCS, the scene mask, cut-outs culled), read back a few frames later and kept per light pair (Selector::FeedPairResults).
+		// A pair without a result yet does not merge. pairSceneKey: the cached results go when it changes (cell / worldspace, the scene rebuilt).
+		bool mergeFarVisible = false;
+		std::uint64_t pairSceneKey = 0;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -299,7 +305,15 @@ namespace RayTracingPointLights
 	inline constexpr double kFarLevelHold = 0.75;
 	inline constexpr float kFarMergeStrengthMin = 0.05f;
 	inline constexpr float kFarMergeStrengthMax = 0.30f;
-	inline constexpr float kFarMergeStrengthDefault = 0.15f;
+	inline constexpr float kFarMergeStrengthDefault = 0.05f;  // (53s) 0.15 -> 0.05 (the user's value; fewer, smaller far merges)
+	/// (53s) Merge Far Lights: Not Through Walls: wall-test rays per frame (the trace's first 8 x 8 group, one ray per thread; records after the
+	/// sources and the reprojection record, results in counter words kPairWordBase..), a pair's position tolerance, a request with no answer is
+	/// sent again after kPairRetrySeconds, a result is tested again after kPairRetestSeconds (kept meanwhile), unused pairs go after kPairForgetSeconds.
+	inline constexpr std::uint32_t kPairRays = 64;
+	inline constexpr double kPairMoveUnits = 8.0;
+	inline constexpr double kPairRetrySeconds = 1.0;
+	inline constexpr double kPairRetestSeconds = 30.0;
+	inline constexpr double kPairForgetSeconds = 30.0;
 	/// (53q) B1: a static group's traced position follows its members' own motion at once and closes the rest of the way to its centre (a
 	/// merge regrouped, a group split off) at most this fast, as an angle seen from the camera (0.25 deg per frame at 60 fps).
 	inline constexpr double kGlideDegPerSecond = 15.0;
@@ -423,6 +437,11 @@ namespace RayTracingPointLights
 		std::uint32_t carriers = 0;
 		// (53s) Fade Without Flashes: lights keeping a source that only fades out (their group under the cap, or left out by the rules).
 		std::uint32_t fadeOutHeld = 0;
+		// (53s) Not Through Walls: far merges refused (a wall between the pair / no result yet), wall-test rays sent this frame, pairs cached.
+		std::uint32_t farRefusedWall = 0;
+		std::uint32_t farRefusedUnknown = 0;
+		std::uint32_t pairRays = 0;
+		std::uint32_t pairCached = 0;
 		float cpuMs = 0.0f;
 	};
 	inline constexpr const char* kRejectNames[8] = { "faded (lodDimmer)", "radius", "intensity", "distance", "outside traced area", "category",
@@ -444,6 +463,18 @@ namespace RayTracingPointLights
 		[[nodiscard]] std::uint32_t TagFor(const RE::BSLight* a_light) const;
 		/// Forget every slot (feature off, loading screen, error).
 		void Clear();
+		/// (53s) Merge Far Lights: Not Through Walls: the trace's wall-test results (counter words: token << 2 | 1 open / 2 blocked), before Select.
+		void FeedPairResults(const std::uint32_t* a_words, std::uint32_t a_count);
+		/// (53s) This frame's wall-test requests as trace records (posRadius = one light's camera-relative position + its clearance, atten = the
+		/// other's, info[0] = token; unused records zero). Writes kPairRays records; returns how many are requests.
+		std::uint32_t PairRecords(GpuSource* o_records) const;
+		/// (53s) Forget every wall-test result (a transition: the scene is rebuilt).
+		void ClearPairs()
+		{
+			pairs_.clear();
+			pairTokens_.clear();
+			pairRequests_.clear();
+		}
 		[[nodiscard]] const Stats& GetStats() const { return stats_; }
 		/// (46c) This frame's engine shadow lights with a source (interiors only; empty outdoors).
 		[[nodiscard]] const std::vector<MaskEntry>& MaskEntries() const { return maskEntries_; }
@@ -461,6 +492,7 @@ namespace RayTracingPointLights
 			reach_.clear();
 			decisions_.clear();
 			groupMemory_.clear();  // (47w)
+			ClearPairs();          // (53s) the scene is rebuilt
 		}
 		/// (46x) This frame's decision for a light of the 46x classes (Decision | why << 8; 0 = none). Render thread.
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
@@ -607,6 +639,38 @@ namespace RayTracingPointLights
 		[[nodiscard]] double SecondsSince(std::uint32_t a_frame) const;
 		std::uint32_t nextGroupId_ = 1;
 		std::uint32_t nextSerial_ = 1;  // (53q) History::serial (0 = none)
+		// (53s) Not Through Walls: per light pair (pointers in address order) the wall-test result for these positions (world, in key order).
+		struct PairKey
+		{
+			const RE::BSLight* a;
+			const RE::BSLight* b;
+			bool operator==(const PairKey& o) const { return a == o.a && b == o.b; }
+		};
+		struct PairKeyHash
+		{
+			std::size_t operator()(const PairKey& k) const { return std::hash<const void*>{}(k.a) * 31u ^ std::hash<const void*>{}(k.b); }
+		};
+		struct PairEntry
+		{
+			double pa[3]{}, pb[3]{};
+			std::uint8_t state = 0;     // 0 unknown, 1 open, 2 blocked
+			std::uint32_t token = 0;    // a request in flight (0 = none)
+			double requestClock = -1.0, resultClock = -1.0, usedClock = 0.0;
+		};
+		struct PairRequest
+		{
+			std::uint32_t token;
+			double pa[3], pb[3];
+			float ca, cb;
+		};
+		std::unordered_map<PairKey, PairEntry, PairKeyHash> pairs_;
+		std::unordered_map<std::uint32_t, PairKey> pairTokens_;
+		std::vector<PairRequest> pairRequests_;
+		std::uint32_t nextPairToken_ = 1;
+		std::uint64_t pairSceneKey_ = 0;
+		double pairCamera_[3]{};
+		/// The wall-test state of two candidates (1 open, 2 blocked, 0 unknown: then requested, if this frame has room).
+		std::uint8_t PairState(const RE::BSLight* a_light0, const double a_pos0[3], float a_clear0, const RE::BSLight* a_light1, const double a_pos1[3], float a_clear1);
 		std::vector<Reach> reach_;  // (46s)
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer
 		std::uint64_t emitterSlots_ = 0;                                        // (46x)
