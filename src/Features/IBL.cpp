@@ -68,6 +68,15 @@ void IBL::DrawSettings()
 	ImGui::Checkbox("Enable Interior", (bool*)&settings.EnableInterior);
 	if (auto _tt = Util::HoverTooltipWrapper())
 		ImGui::Text("Also use IBL indoors. Off = interiors keep vanilla ambient light.");
+	// (53y)
+	ImGui::Checkbox("Ambient Follows Position, Not View", &followPosition);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text(
+			"The IBL ambient is built from what the camera has seen around you. On: only what was seen from near where you stand\n"
+			"counts, at its own brightness; directions not seen from here use the average of what was (with the usual up / down shading).\n"
+			"So the same spot looks the same after a walk, after a load or after staring at a dark wall, and changes glide over about a second.\n"
+			"Off: as before (the ambient followed where you had been and what was on screen).");
+	}
 	ImGui::Checkbox("Use Static IBL For Out-of-World Objects", (bool*)&settings.UseStaticIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Enables the use of static IBL textures for objects that are not in the world (e.g. inventory items).");
@@ -95,16 +104,19 @@ void IBL::DrawSettings()
 void IBL::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	followPosition = o_json.value("FollowPosition", true);  // (53y)
 }
 
 void IBL::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["FollowPosition"] = followPosition;  // (53y)
 }
 
 void IBL::RestoreDefaultSettings()
 {
 	settings = {};
+	followPosition = true;  // (53y)
 }
 
 void IBL::EarlyPrepass()
@@ -146,26 +158,45 @@ void IBL::Prepass()
 	std::array<ID3D11UnorderedAccessView*, 1> uavs = { diffuseIBLTexture->uav.get() };
 	std::array<ID3D11SamplerState*, 1> samplers = { Deferred::GetSingleton()->linearSampler.get() };
 
-	// IBL
-	{
-		samplers[0] = Deferred::GetSingleton()->linearSampler.get();
+	// (53y) Ambient Follows Position, Not View.
+	const bool follow = followPosition && dynamicCubemaps.loaded && envTexture && envReflectionsTexture && dynamicCubemaps.envCaptureRawTexture &&
+	                    dynamicCubemaps.envCapturePositionTexture && dynamicCubemaps.envCaptureValidityTexture && dynamicCubemaps.envCaptureRawReflectionsTexture &&
+	                    dynamicCubemaps.envCapturePositionReflectionsTexture && dynamicCubemaps.envCaptureValidityReflectionsTexture &&
+	                    dynamicCubemaps.defaultCubemap && followHistory && pointSampler && followCB[0] && followCB[1] && GetDiffuseIBLFollowCS();
+	if (follow) {
+		if (!followWasActive) {
+			// Switched on (or first frame): no history yet.
+			const UINT zero[4] = { 0, 0, 0, 0 };
+			context->ClearUnorderedAccessViewUint(followHistory->UAV(), zero);
+			followSeenReset[0] = followSeenReset[1] = ~0u;
+		}
+		const bool paused = !globals::game::ui || globals::game::ui->GameIsPaused();
+		const float dt = (paused || !globals::game::deltaTime) ? 0.0f : std::clamp(*globals::game::deltaTime, 0.0f, 0.25f);
+		DispatchFollow(context, 0, diffuseIBLTexture->uav.get(), dt);
+		DispatchFollow(context, 1, diffuseSkyIBLTexture->uav.get(), dt);
+	} else {
+		// IBL
+		{
+			samplers[0] = Deferred::GetSingleton()->linearSampler.get();
 
-		context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
-		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
-		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-		context->CSSetShader(GetDiffuseIBLCS(), nullptr, 0);
-		context->Dispatch(1, 1, 1);
+			context->CSSetSamplers(0, (uint)samplers.size(), samplers.data());
+			context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
+			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
+			context->CSSetShader(GetDiffuseIBLCS(), nullptr, 0);
+			context->Dispatch(1, 1, 1);
+		}
+
+		// IBL with sky
+		{
+			srvs.at(0) = (dynamicCubemaps.loaded && envReflectionsTexture) ? envReflectionsTexture->srv.get() : nullptr;
+			uavs.at(0) = diffuseSkyIBLTexture->uav.get();
+
+			context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
+			context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
+			context->Dispatch(1, 1, 1);
+		}
 	}
-
-	// IBL with sky
-	{
-		srvs.at(0) = (dynamicCubemaps.loaded && envReflectionsTexture) ? envReflectionsTexture->srv.get() : nullptr;
-		uavs.at(0) = diffuseSkyIBLTexture->uav.get();
-
-		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
-		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
-		context->Dispatch(1, 1, 1);
-	}
+	followWasActive = follow;
 
 	// Reset
 	{
@@ -187,6 +218,56 @@ void IBL::Prepass()
 	}
 
 	ReadBackSH();  // (53i)
+}
+
+void IBL::DispatchFollow(ID3D11DeviceContext* a_context, int a_probe, ID3D11UnorderedAccessView* a_output, float a_dt)
+{
+	// (53y) One probe: 0 = the plain capture (envTexture -> DiffuseIBLTexture), 1 = the capture with sky (envReflectionsTexture -> sky probe).
+	auto& dc = globals::features::dynamicCubemaps;
+	const bool sky = a_probe == 1;
+
+	FollowCB data{};
+	data.CaptureEye = sky ? dc.reflectionsCaptureEye : dc.plainCaptureEye;
+	data.ProbeIndex = static_cast<uint>(a_probe);
+	data.AnchorNow = DynamicCubemaps::CaptureAnchor();
+	// The capture was cleared (loading screen) since this probe last ran: the level starts again from the first valid frame.
+	data.ResetHistory = followSeenReset[a_probe] != dc.captureResetCount[a_probe] ? 1u : 0u;
+	followSeenReset[a_probe] = dc.captureResetCount[a_probe];
+	data.LevelAlpha = 1.0f - std::exp(-a_dt / 1.0f);   // level: tau 1 s (x coverage / 0.2 in the shader)
+	data.OutputAlpha = 1.0f - std::exp(-a_dt / 0.5f);  // output: tau 0.5 s
+	data.ParallaxStart = 1.0f;  // |anchor now - anchor then| / |hit - anchor then|: full weight up to 1 ...
+	data.ParallaxEnd = 2.5f;    // ... none from 2.5
+	data.MinDistance = 384.0f;  // game units: walls closer than this count as this far
+	data.LevelClamp = 4.0f;     // x the log-average
+	data.CoverageFull = 0.2f;   // share of the sphere valid for the level to follow at full rate
+	followCB[a_probe]->Update(data);
+
+	ID3D11ShaderResourceView* srvs[5] = {
+		(sky ? dc.envReflectionsTexture : dc.envTexture)->srv.get(),
+		(sky ? dc.envCaptureRawReflectionsTexture : dc.envCaptureRawTexture)->srv.get(),
+		(sky ? dc.envCapturePositionReflectionsTexture : dc.envCapturePositionTexture)->srv.get(),
+		(sky ? dc.envCaptureValidityReflectionsTexture : dc.envCaptureValidityTexture)->srv.get(),
+		dc.defaultCubemap
+	};
+	ID3D11UnorderedAccessView* uavs[2] = { a_output, followHistory->UAV() };
+	ID3D11SamplerState* samplers[2] = { Deferred::GetSingleton()->linearSampler.get(), pointSampler.get() };
+	ID3D11Buffer* cb = followCB[a_probe]->CB();
+
+	a_context->CSSetSamplers(0, 2, samplers);
+	a_context->CSSetShaderResources(0, 5, srvs);
+	a_context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+	a_context->CSSetConstantBuffers(0, 1, &cb);
+	a_context->CSSetShader(GetDiffuseIBLFollowCS(), nullptr, 0);
+	a_context->Dispatch(1, 1, 1);
+
+	ID3D11ShaderResourceView* nullSrvs[5] = {};
+	ID3D11UnorderedAccessView* nullUavs[2] = {};
+	ID3D11SamplerState* nullSamplers[2] = {};
+	ID3D11Buffer* nullCb = nullptr;
+	a_context->CSSetShaderResources(0, 5, nullSrvs);
+	a_context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+	a_context->CSSetSamplers(0, 2, nullSamplers);
+	a_context->CSSetConstantBuffers(0, 1, &nullCb);
 }
 
 void IBL::ReadBackSH()
@@ -239,6 +320,25 @@ void IBL::ReadBackSH()
 void IBL::SetupResources()
 {
 	GetDiffuseIBLCS();
+
+	{
+		// (53y) Ambient Follows Position, Not View: per-probe constants, the history (8 float4 per probe) and a point sampler.
+		auto* device = globals::d3d::device;
+		followCB[0] = std::make_unique<ConstantBuffer>(ConstantBufferDesc<FollowCB>());
+		followCB[1] = std::make_unique<ConstantBuffer>(ConstantBufferDesc<FollowCB>());
+		followHistory = std::make_unique<StructuredBuffer>(StructuredBufferDesc<float4>(uint64_t{ 16 }, true, false), 16u);
+		followHistory->CreateUAV();
+		D3D11_SAMPLER_DESC pointDesc = {};
+		pointDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+		pointDesc.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP;
+		pointDesc.AddressV = D3D11_TEXTURE_ADDRESS_CLAMP;
+		pointDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		pointDesc.MaxLOD = D3D11_FLOAT32_MAX;
+		DX::ThrowIfFailed(device->CreateSamplerState(&pointDesc, pointSampler.put()));
+		followWasActive = false;
+	}
+	if (globals::features::dynamicCubemaps.loaded)
+		GetDiffuseIBLFollowCS();  // (53y) compile with the other one, not on the first frame it is used
 
 	{
 		D3D11_TEXTURE2D_DESC texDesc{
@@ -358,6 +458,10 @@ void IBL::ClearShaderCache()
 	if (diffuseIBLCS)
 		diffuseIBLCS->Release();
 	diffuseIBLCS = nullptr;
+	if (diffuseIBLFollowCS)  // (53y)
+		diffuseIBLFollowCS->Release();
+	diffuseIBLFollowCS = nullptr;
+	followCompileFailed = false;
 }
 
 ID3D11ComputeShader* IBL::GetDiffuseIBLCS()
@@ -368,4 +472,15 @@ ID3D11ComputeShader* IBL::GetDiffuseIBLCS()
 	if (!diffuseIBLCS)
 		diffuseIBLCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl", defines, "cs_5_0"));
 	return diffuseIBLCS;
+}
+
+ID3D11ComputeShader* IBL::GetDiffuseIBLFollowCS()
+{
+	// (53y) Only meaningful with Dynamic Cubemaps (the capture it weighs); Prepass checks that before asking.
+	if (!diffuseIBLFollowCS && !followCompileFailed) {
+		std::vector<std::pair<const char*, const char*>> defines = { { "DYNAMIC_CUBEMAPS", nullptr }, { "IBL_FOLLOW_POSITION", nullptr } };
+		diffuseIBLFollowCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl", defines, "cs_5_0"));
+		followCompileFailed = diffuseIBLFollowCS == nullptr;  // the 53u integral then (no retry every frame)
+	}
+	return diffuseIBLFollowCS;
 }

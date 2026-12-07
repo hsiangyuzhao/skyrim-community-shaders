@@ -46,6 +46,8 @@ public:
 	{
 		float3 CameraPreviousPosAdjust;
 		float CaptureWeight;  ///< (batch 39b) share of a new capture (was a fixed 0.5 in the shader)
+		float3 CaptureAnchor;  ///< (53y) the player's world position (envCaptureValidity*Texture.xyz)
+		float CaptureClock;    ///< (53y) captureClock (envCaptureValidity*Texture.w)
 	};
 	STATIC_ASSERT_ALIGNAS_16(UpdateCubemapCB);
 
@@ -74,6 +76,15 @@ public:
 	std::unique_ptr<Texture2D> envCaptureReflectionsTexture;
 	std::unique_ptr<Texture2D> envCaptureRawReflectionsTexture;
 	std::unique_ptr<Texture2D> envCapturePositionReflectionsTexture;
+	/// (53y) Per texel: where it was captured from (xyz = the player's world position then, w = captureClock; -w = seen as sky by a
+	/// capture without sky; 0 = not captured since the last reset). R32G32B32A32, one mip. Read by IBL's "Ambient Follows Position, Not View".
+	std::unique_ptr<Texture2D> envCaptureValidityTexture;
+	std::unique_ptr<Texture2D> envCaptureValidityReflectionsTexture;
+	/// (53y) Paused-aware seconds (starts at 1; advanced in UpdateCubemap) and capture clears per chain (IBL resets its history on a change).
+	double captureClock = 1.0;
+	uint32_t captureResetCount[2] = { 0, 0 };
+	/// (53y) The anchor of the capture validity: the player's world position (the eye when there is no player).
+	[[nodiscard]] static float3 CaptureAnchor();
 
 	std::unique_ptr<Texture2D> envInferredTexture;
 

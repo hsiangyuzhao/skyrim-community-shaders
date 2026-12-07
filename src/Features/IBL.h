@@ -72,6 +72,36 @@ public:
 
 	ID3D11ComputeShader* GetDiffuseIBLCS();
 
+	/// (53y) "Ambient Follows Position, Not View" (this page): the diffuse IBL integrates the Dynamic Cubemaps capture with each texel weighted
+	/// by where it was captured from (DiffuseIBLCS, IBL_FOLLOW_POSITION). Off = the 53u integral exactly. Saved as "FollowPosition", kept out
+	/// of Settings because Settings is mirrored byte for byte in SharedData's IBLSettings (Lighting).
+	bool followPosition = true;
+	ID3D11ComputeShader* diffuseIBLFollowCS = nullptr;
+	bool followCompileFailed = false;
+	struct alignas(16) FollowCB
+	{
+		float3 CaptureEye;
+		uint ProbeIndex;
+		float3 AnchorNow;
+		uint ResetHistory;
+		float LevelAlpha;
+		float OutputAlpha;
+		float ParallaxStart;
+		float ParallaxEnd;
+		float MinDistance;
+		float LevelClamp;
+		float CoverageFull;
+		float pad0;
+	};
+	STATIC_ASSERT_ALIGNAS_16(FollowCB);
+	std::unique_ptr<ConstantBuffer> followCB[2];
+	std::unique_ptr<StructuredBuffer> followHistory;  ///< 16 float4: 8 per probe (output sh2 R G B, level, shape mean / output valid)
+	winrt::com_ptr<ID3D11SamplerState> pointSampler;
+	uint32_t followSeenReset[2] = { ~0u, ~0u };  ///< DynamicCubemaps::captureResetCount last seen per probe
+	bool followWasActive = false;
+	ID3D11ComputeShader* GetDiffuseIBLFollowCS();
+	void DispatchFollow(ID3D11DeviceContext* a_context, int a_probe, ID3D11UnorderedAccessView* a_output, float a_dt);
+
 	/// (53i) Diagnostics (Dynamic Cubemaps > Diagnostics, F12 "sky_light"): the L0 band of the two diffuse SH as a mean radiance
 	/// (c0 x Y00), read back every 30 frames without waiting. [0] the plain probe (envTexture), [1] the sky probe (envReflectionsTexture).
 	bool shValid = false;

@@ -7,6 +7,10 @@
 RWTexture2DArray<float4> DynamicCubemap : register(u0);
 RWTexture2DArray<float4> DynamicCubemapRaw : register(u1);
 RWTexture2DArray<float4> DynamicCubemapPosition : register(u2);
+// (53y) Where each texel was captured from: xyz = the capture anchor (the player's world position), w = the capture clock (s, > 0), or
+// minus it for a direction seen as sky by a capture that rejects the sky; 0 = not captured since the last reset. Read by IBL's
+// "Ambient Follows Position, Not View" (DiffuseIBLCS). Nothing else in this shader reads it.
+RWTexture2DArray<float4> DynamicCubemapValidity : register(u3);
 
 Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> ColorTexture : register(t1);
@@ -78,6 +82,8 @@ cbuffer UpdateData : register(b0)
 {
 	float3 CameraPreviousPosAdjust2;
 	float CaptureWeight;  // (batch 39b) share of a new capture; Dynamic Cubemaps always used 0.5
+	float3 CaptureAnchor;  // (53y) the player's world position this capture (DynamicCubemapValidity.xyz)
+	float CaptureClock;    // (53y) paused-aware seconds, >= 1 (DynamicCubemapValidity.w)
 }
 
 float smoothbumpstep(float edge0, float edge1, float x)
@@ -117,6 +123,12 @@ float smoothbumpstep(float edge0, float edge1, float x)
 			color += RemoveIblFeedback(ColorTexture.SampleLevel(LinearSampler, uv, 0).rgb, uv);  // (49h stage 1, S3a)
 			weight++;
 		}
+#if !defined(REFLECTIONS)
+		// (53y) The sky seen in this direction: this capture keeps no colour for it (the hole is filled by InferCubemapCS by design), but the
+		// direction was looked at from here now (DiffuseIBLCS keeps the filled texel, as in 53u). Marked with a negative clock.
+		else if (linearDepth > 16.5)
+			DynamicCubemapValidity[ThreadID] = float4(CaptureAnchor, -CaptureClock);
+#endif
 
 		if (weight > 0.0) {
 			position /= weight;
@@ -133,6 +145,7 @@ float smoothbumpstep(float edge0, float edge1, float x)
 			colorFinal *= sqrt(saturate(0.5 * length(position.xyz)));
 
 			DynamicCubemap[ThreadID] = max(0, lerp(DynamicCubemap[ThreadID], colorFinal, lerpFactor));
+			DynamicCubemapValidity[ThreadID] = float4(CaptureAnchor, CaptureClock);  // (53y)
 
 			return;
 		}
