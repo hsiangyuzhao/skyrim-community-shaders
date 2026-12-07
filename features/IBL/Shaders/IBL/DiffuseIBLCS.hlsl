@@ -15,7 +15,8 @@ SamplerState LinearSampler : register(s0);
 // This variant integrates 4096 samples; per sample a validity v from where the texel was captured (DynamicCubemapValidity: the capture
 // anchor, i.e. the player's position then) against where the player stands now, as a parallax ratio |anchor now - anchor then| /
 // |hit point - anchor then|; the captured colour itself is the capture's own (Raw / coverage), not the on-screen-weighted infill.
-// The rest (1 - v, and texels never captured since the reset) goes to a fallback: the valid texels' own level (a mean clamped against
+// The rest (1 - v; texels never captured since the reset only with "Fill Directions Never Seen", else they keep the 53u infill) goes to
+// a fallback: the valid texels' own level (a mean clamped against
 // their log-average, so one bright patch cannot set it), distributed with the DefaultCubemap's directional shape (the shape 53u's infill
 // already uses). The level and the output are smoothed in time (History). See specs/spec-batch53y.md.
 TextureCube<float4> RawTexture : register(t1);       // envCaptureRaw(Reflections)Texture: linear colour, a = coverage (blended)
@@ -38,10 +39,13 @@ cbuffer FollowData : register(b0)
 	float MinDistance;
 	float LevelClamp;
 	float CoverageFull;
-	float pad0;
+	uint FillNeverSeen;  // "Fill Directions Never Seen": 0 = never-captured texels keep the 53u infill (default), 1 = they take the fallback
 };
 
-#	define SUB 4
+#	ifndef IBL_FOLLOW_SUB
+#		define IBL_FOLLOW_SUB 4  // sub-samples per thread and axis (4 -> 4096 samples)
+#	endif
+#	define SUB IBL_FOLLOW_SUB
 #	define SUBS (SUB * SUB)
 groupshared sh2 sharedFR[256];
 groupshared sh2 sharedFG[256];
@@ -151,6 +155,9 @@ void main(uint3 dispatchID : SV_DispatchThreadID, uint groupIndex : SV_GroupInde
 				}
 			}
 		}
+		float statWeight = v;  // weight in the level statistics (never-captured texels kept as in 53u do not count)
+		[flatten] if (validity.w == 0.0 && FillNeverSeen == 0)
+			v = 1.0;  // the 53u infill, as is
 		color = max(color, 0.0);
 		float3 shape = DefaultCubemap.SampleLevel(LinearSampler, cubeDir, 0).xyz;
 
@@ -161,10 +168,10 @@ void main(uint3 dispatchID : SV_DispatchThreadID, uint groupIndex : SV_GroupInde
 		fR += sh * ((1.0 - v) * shape.r * shFactor);
 		fG += sh * ((1.0 - v) * shape.g * shFactor);
 		fB += sh * ((1.0 - v) * shape.b * shFactor);
-		coverage += v;
-		logSum += v * log(Color::RGBToLuminance(color) + 1e-4);
-		shapeSum += v * Color::RGBToLuminance(shape);
-		local[s] = float4(color, v);
+		coverage += statWeight;
+		logSum += statWeight * log(Color::RGBToLuminance(color) + 1e-4);
+		shapeSum += statWeight * Color::RGBToLuminance(shape);
+		local[s] = float4(color, statWeight);
 	}
 
 	sharedR[groupIndex] = vR;

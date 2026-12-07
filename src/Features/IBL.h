@@ -76,6 +76,9 @@ public:
 	/// by where it was captured from (DiffuseIBLCS, IBL_FOLLOW_POSITION). Off = the 53u integral exactly. Saved as "FollowPosition", kept out
 	/// of Settings because Settings is mirrored byte for byte in SharedData's IBLSettings (Lighting).
 	bool followPosition = true;
+	/// (53y) "Fill Directions Never Seen" (under it, default off, speculative): never-captured texels take the fallback level instead of the
+	/// 53u infill. Saved as "FillNeverSeen".
+	bool fillNeverSeen = false;
 	ID3D11ComputeShader* diffuseIBLFollowCS = nullptr;
 	bool followCompileFailed = false;
 	struct alignas(16) FollowCB
@@ -91,7 +94,7 @@ public:
 		float MinDistance;
 		float LevelClamp;
 		float CoverageFull;
-		float pad0;
+		uint FillNeverSeen;
 	};
 	STATIC_ASSERT_ALIGNAS_16(FollowCB);
 	std::unique_ptr<ConstantBuffer> followCB[2];

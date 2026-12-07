@@ -73,9 +73,21 @@ void IBL::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text(
 			"The IBL ambient is built from what the camera has seen around you. On: only what was seen from near where you stand\n"
-			"counts, at its own brightness; directions not seen from here use the average of what was (with the usual up / down shading).\n"
-			"So the same spot looks the same after a walk, after a load or after staring at a dark wall, and changes glide over about a second.\n"
+			"counts, at its own brightness; what was seen from somewhere else (another room) is replaced by the average of what was\n"
+			"seen here. So the same spot looks the same after a walk or after staring at a dark wall, and changes glide over about a second.\n"
 			"Off: as before (the ambient followed where you had been and what was on screen).");
+	}
+	{
+		ImGui::Indent();
+		ImGui::BeginDisabled(!followPosition);
+		ImGui::Checkbox("Fill Directions Never Seen", &fillNeverSeen);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text(
+				"Directions the camera never looked at since the last loading screen (often straight up and down) are kept dark-ish as before.\n"
+				"On: they get the average brightness of what was seen here instead. Brighter where you never looked up or down.");
+		}
+		ImGui::EndDisabled();
+		ImGui::Unindent();
 	}
 	ImGui::Checkbox("Use Static IBL For Out-of-World Objects", (bool*)&settings.UseStaticIBL);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -105,18 +117,21 @@ void IBL::LoadSettings(json& o_json)
 {
 	settings = o_json;
 	followPosition = o_json.value("FollowPosition", true);  // (53y)
+	fillNeverSeen = o_json.value("FillNeverSeen", false);
 }
 
 void IBL::SaveSettings(json& o_json)
 {
 	o_json = settings;
 	o_json["FollowPosition"] = followPosition;  // (53y)
+	o_json["FillNeverSeen"] = fillNeverSeen;
 }
 
 void IBL::RestoreDefaultSettings()
 {
 	settings = {};
 	followPosition = true;  // (53y)
+	fillNeverSeen = false;
 }
 
 void IBL::EarlyPrepass()
@@ -240,6 +255,7 @@ void IBL::DispatchFollow(ID3D11DeviceContext* a_context, int a_probe, ID3D11Unor
 	data.MinDistance = 384.0f;  // game units: walls closer than this count as this far
 	data.LevelClamp = 4.0f;     // x the log-average
 	data.CoverageFull = 0.2f;   // share of the sphere valid for the level to follow at full rate
+	data.FillNeverSeen = fillNeverSeen ? 1u : 0u;
 	followCB[a_probe]->Update(data);
 
 	ID3D11ShaderResourceView* srvs[5] = {
