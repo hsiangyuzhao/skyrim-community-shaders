@@ -10,6 +10,7 @@
 #include "Upscaling/NeuralRendering/Runtime.h"
 #include "Upscaling/Streamline.h"
 #include "RenderDoc.h"  // (53k) RenderDoc mode
+#include "RRRoute.h"    // (53ad) the RR evaluate debounce
 #include "VR.h"
 #include <Windows.h>
 #include <algorithm>
@@ -331,9 +332,17 @@ void Upscaling::DrawUpscalingSettings()
 			}
 
 			if (streamline.featureDLSS_RR) {
-				ImGui::Checkbox("Ray Reconstruction", &settings.enableDLSSRR);
-				if (auto _tt = Util::HoverTooltipWrapper())
+				bool rr = settings.enableDLSSRR;
+				if (ImGui::Checkbox("Ray Reconstruction", &rr))
+					SetRayReconstruction(rr);  // (53ad) the global route
+				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::TextUnformatted("Swaps regular DLSS for Ray Reconstruction (RR), which also cleans up noisy reflections and lighting. Costs more GPU time than regular DLSS.");
+					ImGui::TextUnformatted("One switch for everything that can use RR: on, the RT sun and point-light shadows and the SSRT reflections (specular) all go to RR;");
+					ImGui::TextUnformatted("off, each returns to the denoiser it had before (Penumbra / Penumbra v2 / REBLUR ...). Picking DLSS RR in any of their Denoiser lists");
+					ImGui::TextUnformatted("does the same as this box. SSRT bounce light (diffuse) and RT ambient occlusion always keep their own denoiser.");
+				}
+				if (const char* why = RRNotRunningReason())
+					ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Ray Reconstruction is not running: %s Everything uses its own denoiser meanwhile.", why);
 				if (settings.enableDLSSRR) {
 					// (45k) D, E and F are offered; the combo index maps onto the stable enum values.
 					const char* dlssdPresets[] = {
@@ -874,6 +883,9 @@ void Upscaling::LoadSettings(json& o_json)
 	// (44a) HDR Output is its own feature now; 43b saved its settings here (hdrOutput).
 	HDROutput::StashLegacyUpscalingJson(o_json);
 	settings = o_json;
+	// (53ad) Every RR participant reconciles with the loaded route once (RRRoute::Reconcile).
+	rrEvaluateOk = true;
+	++rrEpoch;
 	PinNeuralRenderingOptions(settings.neuralRendering);
 
 	// (45o) Sharpening is one RCAS strength (0 = off). Once, from a profile that still has the old method
@@ -950,6 +962,8 @@ void Upscaling::RestoreDefaultSettings()
 {
 	settings = {};
 	PinNeuralRenderingOptions(settings.neuralRendering);
+	rrEvaluateOk = true;
+	++rrEpoch;  // (53ad)
 }
 
 void Upscaling::DataLoaded()
@@ -1011,6 +1025,70 @@ Upscaling::UpscaleMethod Upscaling::GetUpscaleMethod()
 	const auto method = (UpscaleMethod)(streamline.featureDLSS ? settings.upscaleMethod : settings.upscaleMethodNoDLSS);
 	// (53k, upstream 15dc9d0de) FSR 3 does not work under RenderDoc: TAA while renderdoc.dll is in the process.
 	return method == UpscaleMethod::kFSR && RenderDoc::IsLoaded() ? UpscaleMethod::kTAA : method;
+}
+
+void Upscaling::SetRayReconstruction(bool a_on)
+{
+	// (53ad) The global RR route: every participant (RT sun / point lights, SSRT specular) follows on the epoch change (RRRoute::Reconcile).
+	if (settings.enableDLSSRR == a_on)
+		return;
+	settings.enableDLSSRR = a_on;
+	rrEvaluateOk = true;
+	++rrEpoch;
+	logger::info("[Upscaling] Ray Reconstruction {} (global route, epoch {})", a_on ? "on" : "off", rrEpoch);
+}
+
+bool Upscaling::RRRunning()
+{
+	return loaded && settings.enableDLSSRR && streamline.featureDLSS_RR && GetUpscaleMethod() == UpscaleMethod::kDLSS && d3d12SwapChainActive &&
+	       rrEvaluateOk;
+}
+
+const char* Upscaling::RRUnavailableReason() const
+{
+	if (!loaded)
+		return "Upscaling is not loaded.";
+	if (RenderDoc::IsLoaded())
+		return "RenderDoc mode: no DLSS this session.";
+	if (!streamline.featureDLSS_RR)
+		return "DLSS Ray Reconstruction is not available on this setup (needs an NVIDIA RTX GPU and the DLSS RR files).";
+	return nullptr;
+}
+
+const char* Upscaling::RRNotRunningReason()
+{
+	if (!settings.enableDLSSRR || RRRunning())
+		return nullptr;
+	if (const char* reason = RRUnavailableReason())
+		return reason;
+	if (GetUpscaleMethod() != UpscaleMethod::kDLSS)
+		return "Upscaling is not set to DLSS.";
+	if (!d3d12SwapChainActive)
+		return "the DLSS interop is not active.";
+	return "the last Ray Reconstruction evaluate failed (see the log).";
+}
+
+bool Upscaling::RRCombo(const char* a_label, int* a_index, const char* const a_items[], int a_count, int a_rrIndex)
+{
+	auto& upscaling = globals::features::upscaling;
+	const char* unavailable = upscaling.RRUnavailableReason();
+	const int current = std::clamp(*a_index, 0, a_count - 1);
+	bool picked = false;
+	if (ImGui::BeginCombo(a_label, a_items[current])) {
+		for (int i = 0; i < a_count; ++i) {
+			const bool disabled = i == a_rrIndex && unavailable != nullptr;
+			if (ImGui::Selectable(a_items[i], i == current, disabled ? ImGuiSelectableFlags_Disabled : 0) && i != current) {
+				*a_index = i;
+				picked = true;
+			}
+			if (disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+				ImGui::SetTooltip("%s", unavailable);
+			if (i == current)
+				ImGui::SetItemDefaultFocus();
+		}
+		ImGui::EndCombo();
+	}
+	return picked;
 }
 
 void Upscaling::CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod, bool a_enableDLSSRR)
@@ -2308,7 +2386,7 @@ void Upscaling::Upscale()
 				);
 			} else if (dx12SwapChain.RRResourcesPresent()) {  // (46p) created with RR (Save GPU Memory)
 				logger::debug("Call DLSS RR");
-				streamline.RayReconstruction(
+				const auto rrResult = streamline.RayReconstruction(
 					dx12SwapChain.inputColorBufferShared12->resource.get(),
 					dx12SwapChain.motionVectorBufferShared12->resource.get(),
 					dx12SwapChain.depthBufferShared12->resource.get(),
@@ -2321,6 +2399,11 @@ void Upscaling::Upscale()
 					dx12SwapChain.outputColorBufferShared12->resource.get(),
 					dx12SwapChain.dlssCommandList[frameIndex].get()
 				);
+				// (53ad) A failed evaluate: RRRunning() is false at once (the participants run their own denoisers); back on RR only after
+				// RRRoute::kRecoverEvaluates consecutive good evaluates (no frame-to-frame flipping on intermittent failures).
+				if (rrResult.has_value() && RRRoute::Debounce(rrEvaluateOk, rrEvaluateOkStreak, *rrResult))
+					logger::info("[Upscaling] Ray Reconstruction evaluate {}: RR participants {}",
+						rrEvaluateOk ? "healthy again (30 good frames)" : "failed", rrEvaluateOk ? "back on RR" : "use their own denoisers");
 			}
 
 			lap.Skip();  // the Streamline call itself is split inside it (sl_setopts / sl_evaluate)
