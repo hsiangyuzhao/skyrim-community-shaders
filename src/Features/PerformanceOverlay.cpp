@@ -5157,6 +5157,7 @@ namespace
 				s["ibl"]["sh_l0_mean_sky_probe"] = { { "rgb", rgb(ibl.shMeanRGB[1][0], ibl.shMeanRGB[1][1], ibl.shMeanRGB[1][2]) }, { "luminance", ibl.shMeanLuminance[1] } };
 				s["ibl"]["sh_l0_sky_term_luminance"] = std::max(ibl.shMeanLuminance[1] - ibl.shMeanLuminance[0], 0.0f);
 			}
+			s["ibl"]["follow"] = ibl.FollowJson();  // (53ab) the ambient's sources (Image Based Lighting > Diagnostics)
 		}
 		s["t3_cap"] = "not implemented (T3 on hold, brief 53i revision)";
 

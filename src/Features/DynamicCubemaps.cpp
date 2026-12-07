@@ -364,17 +364,19 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 
 	uint index = a_reflections ? 1 : 0;
 
-	ID3D11UnorderedAccessView* uavs[4];
+	ID3D11UnorderedAccessView* uavs[5];
 	if (a_reflections) {
 		uavs[0] = envCaptureReflectionsTexture->uav.get();
 		uavs[1] = envCaptureRawReflectionsTexture->uav.get();
 		uavs[2] = envCapturePositionReflectionsTexture->uav.get();
 		uavs[3] = envCaptureValidityReflectionsTexture->uav.get();  // (53y)
+		uavs[4] = envCaptureLocalReflectionsTexture->uav.get();     // (53ab)
 	} else {
 		uavs[0] = envCaptureTexture->uav.get();
 		uavs[1] = envCaptureRawTexture->uav.get();
 		uavs[2] = envCapturePositionTexture->uav.get();
 		uavs[3] = envCaptureValidityTexture->uav.get();  // (53y)
+		uavs[4] = envCaptureLocalTexture->uav.get();     // (53ab)
 	}
 
 	if (resetCapture[index]) {
@@ -383,13 +385,14 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 		context->ClearUnorderedAccessViewFloat(uavs[1], clearColor);
 		context->ClearUnorderedAccessViewFloat(uavs[2], clearColor);
 		context->ClearUnorderedAccessViewFloat(uavs[3], clearColor);  // (53y) nothing captured from anywhere yet
+		context->ClearUnorderedAccessViewFloat(uavs[4], clearColor);  // (53ab)
 		++captureResetCount[index];
 		resetCapture[index] = false;
 		irradianceSinceReset[index] = 0;  // (49h) the composite's raw cubemap brightness warms up again
 		rebuildReason = "loading screen";  // (53i)
 	}
 
-	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+	context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 
 	UpdateCubemapCB updateData{};
 	updateData.CaptureAnchor = CaptureAnchor();  // (53y)
@@ -401,6 +404,9 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	updateData.CaptureWeight = a_reflections ? Batch39Engine::DynamicCubemapCaptureWeight() : 0.5f;
 
 	auto eyePosition = Util::GetEyePosition(0);
+	updateData.CaptureEye = { eyePosition.x, eyePosition.y, eyePosition.z };  // (53ab)
+	updateData.LocalResetRatio = 0.5f;
+	updateData.LocalMinDistance = 384.0f;
 
 	cameraPreviousPosAdjust[index] = { eyePosition.x, eyePosition.y, eyePosition.z };
 	if (!a_reflections) {
@@ -427,7 +433,8 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	uavs[1] = nullptr;
 	uavs[2] = nullptr;
 	uavs[3] = nullptr;
-	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
+	uavs[4] = nullptr;
+	context->CSSetUnorderedAccessViews(0, 5, uavs, nullptr);
 
 	srvs[0] = nullptr;
 	srvs[1] = nullptr;
@@ -729,6 +736,19 @@ void DynamicCubemaps::SetupResources()
 			envCaptureValidityReflectionsTexture = std::make_unique<Texture2D>(validityDesc);
 			envCaptureValidityReflectionsTexture->CreateSRV(validitySrv);
 			envCaptureValidityReflectionsTexture->CreateUAV(validityUav);
+			// (53ab) The local capture: a colour and a distance, half floats are enough (distance clamped to 60000 units in the shader).
+			D3D11_TEXTURE2D_DESC localDesc = validityDesc;
+			localDesc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+			D3D11_SHADER_RESOURCE_VIEW_DESC localSrv = validitySrv;
+			localSrv.Format = localDesc.Format;
+			D3D11_UNORDERED_ACCESS_VIEW_DESC localUav = validityUav;
+			localUav.Format = localDesc.Format;
+			envCaptureLocalTexture = std::make_unique<Texture2D>(localDesc);
+			envCaptureLocalTexture->CreateSRV(localSrv);
+			envCaptureLocalTexture->CreateUAV(localUav);
+			envCaptureLocalReflectionsTexture = std::make_unique<Texture2D>(localDesc);
+			envCaptureLocalReflectionsTexture->CreateSRV(localSrv);
+			envCaptureLocalReflectionsTexture->CreateUAV(localUav);
 		}
 
 		texDesc.Format = DXGI_FORMAT_R11G11B10_FLOAT;

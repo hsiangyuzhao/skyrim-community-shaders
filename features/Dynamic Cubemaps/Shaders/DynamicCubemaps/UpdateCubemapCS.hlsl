@@ -11,6 +11,11 @@ RWTexture2DArray<float4> DynamicCubemapPosition : register(u2);
 // minus it for a direction seen as sky by a capture that rejects the sky; 0 = not captured since the last reset. Read by IBL's
 // "Ambient Follows Position, Not View" (DiffuseIBLCS). Nothing else in this shader reads it.
 RWTexture2DArray<float4> DynamicCubemapValidity : register(u3);
+// (53ab) The local capture: rgb = this direction's colour (linear, like Raw) whose history restarts when the capture position moved by more than
+// LocalResetRatio x the stored hit distance (history rejection: one room's colour is never blended into another's), a = the exact distance
+// from the capture anchor to the hit (game units). Cleared at the loading-screen reset with the others. Read by IBL's "Forget Colour From
+// Other Rooms" (DiffuseIBLCS IBL_FOLLOW_LOCAL); nothing else reads it.
+RWTexture2DArray<float4> DynamicCubemapLocal : register(u4);
 
 Texture2D<float> DepthTexture : register(t0);
 Texture2D<float4> ColorTexture : register(t1);
@@ -84,6 +89,10 @@ cbuffer UpdateData : register(b0)
 	float CaptureWeight;  // (batch 39b) share of a new capture; Dynamic Cubemaps always used 0.5
 	float3 CaptureAnchor;  // (53y) the player's world position this capture (DynamicCubemapValidity.xyz)
 	float CaptureClock;    // (53y) paused-aware seconds, >= 1 (DynamicCubemapValidity.w)
+	float3 CaptureEye;       // (53ab) the eye position this capture's positions are relative to
+	float LocalResetRatio;   // (53ab) DynamicCubemapLocal: restart when the anchor moved more than this x the stored hit distance
+	float LocalMinDistance;  // (53ab) ... with hit distances below this counted as this far
+	float3 UpdatePad;
 }
 
 float smoothbumpstep(float edge0, float edge1, float x)
@@ -141,6 +150,16 @@ float smoothbumpstep(float edge0, float edge1, float x)
 
 			DynamicCubemapPosition[ThreadID] = lerp(DynamicCubemapPosition[ThreadID], positionFinal, lerpFactor);
 			DynamicCubemapRaw[ThreadID] = max(0, lerp(DynamicCubemapRaw[ThreadID], colorFinal, lerpFactor));
+
+			{
+				// (53ab) the local capture (before DynamicCubemapValidity below is overwritten: its anchor is the previous capture's)
+				const float4 previousValidity = DynamicCubemapValidity[ThreadID];
+				const float4 previousLocal = DynamicCubemapLocal[ThreadID];
+				const float hitDistance = min(length(position.xyz + CaptureEye - CaptureAnchor), 60000.0);
+				const bool restart = previousValidity.w <= 0.0 || length(CaptureAnchor - previousValidity.xyz) > LocalResetRatio * max(previousLocal.a, LocalMinDistance);
+				const float localWeight = restart ? 1.0 : lerpFactor;
+				DynamicCubemapLocal[ThreadID] = float4(max(0, lerp(previousLocal.rgb, colorFinal.rgb, localWeight)), hitDistance);
+			}
 
 			colorFinal *= sqrt(saturate(0.5 * length(position.xyz)));
 
