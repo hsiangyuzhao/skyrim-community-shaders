@@ -10,6 +10,7 @@
 #include "Upscaling/NeuralRendering/Runtime.h"
 #include "Upscaling/Streamline.h"
 #include "RenderDoc.h"  // (53k) RenderDoc mode
+#include "RRRoute.h"    // (53ad) the RR evaluate debounce
 #include "VR.h"
 #include <Windows.h>
 #include <algorithm>
@@ -2398,12 +2399,11 @@ void Upscaling::Upscale()
 					dx12SwapChain.outputColorBufferShared12->resource.get(),
 					dx12SwapChain.dlssCommandList[frameIndex].get()
 				);
-				// (53ad) A failed evaluate: RRRunning() is false (the participants run their own denoisers) until one succeeds.
-				if (rrResult.has_value() && *rrResult != rrEvaluateOk) {
-					rrEvaluateOk = *rrResult;
-					logger::info("[Upscaling] Ray Reconstruction evaluate {}: RR participants {}", rrEvaluateOk ? "recovered" : "failed",
-						rrEvaluateOk ? "back on RR" : "use their own denoisers");
-				}
+				// (53ad) A failed evaluate: RRRunning() is false at once (the participants run their own denoisers); back on RR only after
+				// RRRoute::kRecoverEvaluates consecutive good evaluates (no frame-to-frame flipping on intermittent failures).
+				if (rrResult.has_value() && RRRoute::Debounce(rrEvaluateOk, rrEvaluateOkStreak, *rrResult))
+					logger::info("[Upscaling] Ray Reconstruction evaluate {}: RR participants {}",
+						rrEvaluateOk ? "healthy again (30 good frames)" : "failed", rrEvaluateOk ? "back on RR" : "use their own denoisers");
 			}
 
 			lap.Skip();  // the Streamline call itself is split inside it (sl_setopts / sl_evaluate)

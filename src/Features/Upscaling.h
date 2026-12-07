@@ -334,7 +334,8 @@ public:
 	/// (53ad) A combo with a DLSS RR entry: the entry is disabled (with the reason as tooltip) while RR is unavailable. Returns true on a pick.
 	static bool RRCombo(const char* a_label, int* a_index, const char* const a_items[], int a_count, int a_rrIndex);
 	std::uint32_t rrEpoch = 0;
-	bool rrEvaluateOk = true;  // (53ad) the last RR evaluate's result (an attempt that did not run leaves it)
+	bool rrEvaluateOk = true;  // (53ad) RR evaluates healthy, debounced (RRRoute::Debounce; an attempt that did not run leaves it)
+	std::uint32_t rrEvaluateOkStreak = 0;
 
 	void CheckResources(UpscaleMethod a_upscalemethod);
 	void CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod, bool a_enableDLSSRR);

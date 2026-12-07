@@ -52,6 +52,28 @@ namespace RRRoute
 		return a_running ? a_rr : NonRR(a_nonRR, a_rr, a_fallback);
 	}
 
+	// Evaluate-failure debounce: a failed RR evaluate drops "running" at once; it comes back only after kRecoverEvaluates consecutive
+	// successful evaluates, so an intermittent failure cannot flip the participants' denoisers frame to frame. Returns true when the
+	// healthy state changed (the caller logs the transition once).
+	inline constexpr std::uint32_t kRecoverEvaluates = 30;
+	constexpr bool Debounce(bool& a_healthy, std::uint32_t& a_okStreak, bool a_evaluateOk)
+	{
+		if (!a_evaluateOk) {
+			a_okStreak = 0;
+			if (!a_healthy)
+				return false;
+			a_healthy = false;
+			return true;
+		}
+		if (a_healthy)
+			return false;
+		if (++a_okStreak < kRecoverEvaluates)
+			return false;
+		a_healthy = true;
+		a_okStreak = 0;
+		return true;
+	}
+
 	enum class Want : int
 	{
 		kNothing = -1,

@@ -29,6 +29,8 @@ namespace
 			evalOk = true;
 			++epoch;
 		}
+		std::uint32_t okStreak = 0;
+		void Evaluate(bool a_ok) { RRRoute::Debounce(evalOk, okStreak, a_ok); }  // as Upscaling's RR evaluate result
 		bool Running() const { return flag && available && dlss && evalOk; }
 	} up;
 
@@ -153,10 +155,35 @@ int main()
 	Row("RR on, Upscaling FSR/TAA (not running)");
 	up.dlss = true;
 	Row("back to DLSS");
-	up.evalOk = false;
-	Row("RR evaluate failed");
-	up.evalOk = true;
-	Row("RR evaluate recovered");
+	up.Evaluate(false);
+	Row("RR evaluate failed (immediate fallback)");
+	{
+		// Intermittent failures (good / bad alternating): must stay on the non-RR denoisers every frame, no flipping.
+		int flips = 0;
+		for (int i = 0; i < 60; ++i) {
+			const bool before = up.Running();
+			up.Evaluate(i % 2 == 0);
+			flips += before != up.Running() ? 1 : 0;
+		}
+		std::printf("  intermittent evaluates (60 frames alternating): %d flips\n", flips);
+		if (flips != 0 || up.Running()) {
+			std::printf("  FAIL: intermittent failure flipped the denoisers\n");
+			++failures;
+		}
+		for (std::uint32_t i = 0; i + 1 < RRRoute::kRecoverEvaluates; ++i)
+			up.Evaluate(true);
+		Row("29 consecutive good evaluates (still non-RR)");
+		if (up.Running()) {
+			std::printf("  FAIL: recovered before 30 good evaluates\n");
+			++failures;
+		}
+	}
+	up.Evaluate(true);
+	Row("30th consecutive good evaluate (back on RR)");
+	if (!up.Running()) {
+		std::printf("  FAIL: not recovered after 30 good evaluates\n");
+		++failures;
+	}
 	up.available = false;
 	Row("RR unavailable (no RR / RenderDoc), flag saved on");
 	up.available = true;
