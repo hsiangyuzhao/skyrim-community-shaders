@@ -825,14 +825,16 @@ namespace Util::FrameTrace
 				text += std::format("; render {}x{}, output {}x{}", static_cast<int>(std::floor(render.x)), static_cast<int>(std::floor(render.y)),
 					static_cast<int>(output.x), static_cast<int>(output.y));
 			}
-			static constexpr const char* kDenoisers[] = { "off", "SVGF", "REBLUR" };
+			static constexpr const char* kDenoisers[] = { "off", "SVGF", "REBLUR", "DLSS RR" };
 			const auto& ssrt = globals::features::screenSpaceRayTracing;
 			if (ssrt.loaded) {
 				const auto& s = ssrt.settings;
-				const auto dn = [](std::uint32_t a_value) { return a_value < 3 ? kDenoisers[a_value] : "?"; };
-				text += std::format("; SSRT {} (diffuse {}, specular {}, denoiser asked {}, in effect diffuse {} / specular {}, diffuse sampling {}, SPP {})",
+				const auto dn = [](std::uint32_t a_value) { return a_value < 4 ? kDenoisers[a_value] : "?"; };
+				// (53ad) Under the RR route the specular chain is handed to DLSS RR (its dispatch path is Off).
+				text += std::format("; SSRT {} (diffuse {}, specular {}, denoiser asked {} (non-RR {}), in effect diffuse {} / specular {}, diffuse sampling {}, SPP {})",
 					(s.EnableDiffuse || s.EnableSpecular) ? "on" : "off", s.EnableDiffuse ? "on" : "off", s.EnableSpecular ? "on" : "off", dn(s.DenoiserMethod),
-					dn(ssrt.EffectiveDenoiser(false)), dn(ssrt.EffectiveDenoiser(true)), s.DiffuseSamplingMode, s.DiffuseSPP);
+					dn(s.DenoiserMethodNonRR), dn(ssrt.EffectiveDenoiser(false)), ssrt.SpecularUnderRR() ? "DLSS RR" : dn(ssrt.EffectiveDenoiser(true)),
+					s.DiffuseSamplingMode, s.DiffuseSPP);
 			} else {
 				text += "; SSRT not loaded";
 			}

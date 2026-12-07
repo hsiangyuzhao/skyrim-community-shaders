@@ -320,6 +320,22 @@ public:
 
 	UpscaleMethod GetUpscaleMethod();
 
+	/// (53ad) The global DLSS RR route (RRRoute.h). The only writer of settings.enableDLSSRR besides load; every change bumps rrEpoch.
+	void SetRayReconstruction(bool a_on);
+	/// (53ad) RR selected and actually running: the flag, RR available (Streamline loaded it; not in RenderDoc mode), Upscaling on DLSS
+	/// through the D3D12 interop, and the last evaluate did not fail. While false, every participant runs its NonRR choice.
+	[[nodiscard]] bool RRRunning();
+	/// (53ad) Whether RR can be picked at all (else the RR entries are disabled with RRUnavailableReason()).
+	[[nodiscard]] bool RRAvailable() const { return loaded && streamline.featureDLSS_RR; }
+	[[nodiscard]] const char* RRUnavailableReason() const;
+	/// (53ad) Why RR is selected but not running (nullptr when it runs or is not selected).
+	[[nodiscard]] const char* RRNotRunningReason();
+	[[nodiscard]] std::uint32_t RREpoch() const { return rrEpoch; }
+	/// (53ad) A combo with a DLSS RR entry: the entry is disabled (with the reason as tooltip) while RR is unavailable. Returns true on a pick.
+	static bool RRCombo(const char* a_label, int* a_index, const char* const a_items[], int a_count, int a_rrIndex);
+	std::uint32_t rrEpoch = 0;
+	bool rrEvaluateOk = true;  // (53ad) the last RR evaluate's result (an attempt that did not run leaves it)
+
 	void CheckResources(UpscaleMethod a_upscalemethod);
 	void CreateUpscalingTextureResources(UpscaleMethod a_upscalemethod, bool a_enableDLSSRR);
 	void DestroyUpscalingTextureResources(UpscaleMethod a_upscalemethod);

@@ -50,6 +50,10 @@ struct ScreenSpaceRayTracing : Feature
         kDenoiserOff = 0,
         kDenoiserSVGF = 1,
         kDenoiserREBLUR = 2,
+        /// (53ad) DLSS RR: the global RR route (RRRoute.h). Only the specular chain goes to RR (and only while RR runs); the diffuse
+        /// chain always keeps DenoiserMethodNonRR (the user saw bright specks with diffuse under RR). Never an effective value: under RR
+        /// the specular chain takes the Off dispatch path (raw signal for RR) and specularUnderRR is set.
+        kDenoiserRR = 3,
     };
 
     /// @brief (batch 12) Values of Settings::DiffuseSamplingMode: how densely the diffuse ray
@@ -398,6 +402,9 @@ struct ScreenSpaceRayTracing : Feature
         /// content by its own motion, which is the root fix for the "surface MV is
         /// wrong for what a mirror shows" defect the SVGF chain carries.
         uint DenoiserMethod = kDenoiserREBLUR;
+        /// @brief (53ad) The choice before DLSS RR (Off / SVGF / REBLUR): the diffuse chain's denoiser while DenoiserMethod is RR, and
+        /// the specular chain's while RR is selected but not running. Restored when the RR route turns off.
+        uint DenoiserMethodNonRR = kDenoiserREBLUR;
         /// @brief (S1.1) Feed texSSRTDiffuseConfidence to REBLUR's IN_DIFF_CONFIDENCE.
         ///
         /// **Default off, and off is the honest setting.** Batch C1 wired this input up on the
@@ -1176,8 +1183,27 @@ struct ScreenSpaceRayTracing : Feature
 
     /// @brief (batch C1) Convenience predicates over Settings::DenoiserMethod — what the
     /// *user asked for*. The UI reads these; the dispatch gates read EffectiveDenoiser().
-    [[nodiscard]] bool SVGFSelected() const { return settings.DenoiserMethod == kDenoiserSVGF; }
-    [[nodiscard]] bool ReblurSelected() const { return settings.DenoiserMethod == kDenoiserREBLUR; }
+    /// (53ad) Per chain: either chain asks for it (RequestedDenoiser).
+    [[nodiscard]] bool SVGFSelected() const { return RequestedDenoiser(false) == kDenoiserSVGF || RequestedDenoiser(true) == kDenoiserSVGF; }
+    [[nodiscard]] bool ReblurSelected() const { return RequestedDenoiser(false) == kDenoiserREBLUR || RequestedDenoiser(true) == kDenoiserREBLUR; }
+    /// @brief (53ad) What a chain asks for: DenoiserMethod, except under DLSS RR -- specular: RR while RR runs, else NonRR;
+    /// diffuse: always NonRR (diffuse never goes to RR).
+    [[nodiscard]] uint RequestedDenoiser(bool a_specular) const
+    {
+        if (settings.DenoiserMethod != kDenoiserRR)
+            return settings.DenoiserMethod;
+        if (a_specular && rrRunningThisFrame)
+            return kDenoiserRR;
+        return settings.DenoiserMethodNonRR == kDenoiserRR ? kDenoiserREBLUR : settings.DenoiserMethodNonRR;
+    }
+    /// @brief (53ad) The specular chain is handed to DLSS RR this frame (resolved by ResolveDenoisers; its effective value is then Off:
+    /// no NRD pack, no REBLUR, no SVGF; white-noise rays).
+    [[nodiscard]] bool SpecularUnderRR() const { return specularUnderRR; }
+    bool specularUnderRR = false;
+    bool rrRunningThisFrame = false;
+    std::uint32_t rrSeenEpoch = 0xFFFFFFFFu;
+    /// @brief (53ad) The global RR route, once per epoch (RRRoute::Reconcile).
+    void SyncRRRoute();
 
     /// @brief (S1.3) The denoiser that will actually process a chain this frame, resolved
     /// once per frame by ResolveDenoisers() before anything allocates or dispatches.

@@ -22,6 +22,7 @@
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
+#include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
 #include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
@@ -2084,77 +2085,62 @@ void RayTracing::CopyAOTierToCustom(int a_tier)
 bool RayTracing::UpscalingRRActive()
 {
 	auto& upscaling = globals::features::upscaling;
-	return upscaling.loaded && upscaling.settings.enableDLSSRR && Upscaling::streamline.featureDLSS_RR &&
-	       upscaling.GetUpscaleMethod() == Upscaling::UpscaleMethod::kDLSS;
+	return upscaling.RRRunning();
 }
 
 RayTracing::DenoiserMode RayTracing::EffectiveDenoiser() const
 {
-	// Ray Reconstruction cleans the whole image, shadows included, but only raw per-frame noise:
-	// whenever it runs, the shadows take the DLSS RR route whatever the dropdown says.
-	if (UpscalingRRActive())
-		return DenoiserMode::DLSSRR;
-	return CurrentDenoiser();
+	// (53ad) The global RR route: DLSS RR when it is the choice (Ray Reconstruction on in Upscaling or picked on a page) and actually runs;
+	// selected but not running (FSR / TAA, RR unavailable, a failed evaluate), the last other choice -- never the grainy raw rays.
+	const int rr = static_cast<int>(DenoiserMode::DLSSRR);
+	return static_cast<DenoiserMode>(RRRoute::Effective(ValidDenoiser(settings.Denoiser), ValidDenoiser(settings.SunDenoiserNonRR), rr,
+		static_cast<int>(DenoiserMode::Penumbra), UpscalingRRActive()));
 }
 
 int RayTracing::EffectivePointDenoiser() const
 {
-	// (50b) As the sun's: while Upscaling's Ray Reconstruction runs, the point lights take the DLSS RR route too. A failed v2 shader /
-	// texture set falls back to Penumbra for the session.
-	if (UpscalingRRActive())
-		return pointV2Failed ? kPointPenumbra : kPointRR;
-	const int mode = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
+	// (50b) A failed v2 shader / texture set falls back to Penumbra for the session. (53ad) RR as the sun's.
+	const int choice = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
+	const int mode = RRRoute::Effective(choice, std::clamp(settings.PointDenoiserNonRR, 0, kPointModeCount - 1), kPointRR, kPointV2, UpscalingRRActive());
 	return pointV2Failed && mode != kPointPenumbra ? kPointPenumbra : mode;
 }
 
-void RayTracing::OnDenoiserPicked(bool a_point)
+void RayTracing::SyncRRRoute()
 {
-	// (50b) DLSS RR is global for the sun and the point lights. The page that was picked on already holds its new value.
-	const bool sunRR = CurrentDenoiser() == DenoiserMode::DLSSRR;
-	const bool pointRR = settings.PointDenoiser == kPointRR;
-	if (a_point ? pointRR : sunRR) {
-		// RR on this page: the other page follows (its last other choice remembered).
-		if (a_point && !sunRR) {
-			settings.SunDenoiserNonRR = ValidDenoiser(settings.Denoiser);
-			settings.Denoiser = static_cast<int>(DenoiserMode::DLSSRR);
-		} else if (!a_point && !pointRR) {
-			settings.PointDenoiserNonRR = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
-			settings.PointDenoiser = kPointRR;
-		}
-	} else {
-		// Something else on this page: remember it; the other page leaves RR for its last other choice.
-		if (a_point) {
-			settings.PointDenoiserNonRR = settings.PointDenoiser;
-			if (sunRR) {
-				const int back = ValidDenoiser(settings.SunDenoiserNonRR);
-				settings.Denoiser = back == static_cast<int>(DenoiserMode::DLSSRR) ? static_cast<int>(DenoiserMode::Penumbra) : back;
-			}
-		} else {
-			settings.SunDenoiserNonRR = ValidDenoiser(settings.Denoiser);
-			if (pointRR) {
-				const int back = std::clamp(settings.PointDenoiserNonRR, 0, kPointModeCount - 1);
-				settings.PointDenoiser = back == kPointRR ? kPointV2 : back;
-			}
-		}
-	}
-	OnDenoiserPicked();
+	// (53ad) Once per change of Upscaling's Ray Reconstruction (checkbox, a pick on any page, load): on = every participant to DLSS RR (its
+	// choice remembered as NonRR), off = back to its NonRR. Replaces 50b's "a saved RR on either page loads as RR on both".
+	auto& upscaling = globals::features::upscaling;
+	const bool on = upscaling.loaded && upscaling.settings.enableDLSSRR;
+	const std::uint32_t epoch = upscaling.loaded ? upscaling.RREpoch() : 0u;
+	if (rrSeenEpoch == epoch)
+		return;
+	std::uint32_t pointSeen = rrSeenEpoch;
+	settings.Denoiser = ValidDenoiser(settings.Denoiser);
+	settings.SunDenoiserNonRR = ValidDenoiser(settings.SunDenoiserNonRR);
+	RRRoute::Reconcile(settings.Denoiser, settings.SunDenoiserNonRR, static_cast<int>(DenoiserMode::DLSSRR), static_cast<int>(DenoiserMode::Penumbra), on,
+		epoch, rrSeenEpoch);
+	settings.PointDenoiser = std::clamp(settings.PointDenoiser, static_cast<int>(kPointV2), kPointModeCount - 1);
+	settings.PointDenoiserNonRR = kPointV2;  // (53b) the point list offers Penumbra v2 and DLSS RR only
+	RRRoute::Reconcile(settings.PointDenoiser, settings.PointDenoiserNonRR, kPointRR, kPointV2, on, epoch, pointSeen);
+	logger::info("[RayTracing] Ray Reconstruction route {}: sun denoiser {} (non-RR {}), point lights {} (non-RR {})", on ? "on" : "off",
+		settings.Denoiser, settings.SunDenoiserNonRR, settings.PointDenoiser, settings.PointDenoiserNonRR);
 }
 
-void RayTracing::OnDenoiserPicked()
+void RayTracing::OnDenoiserPicked(bool a_point, int a_previous)
 {
-	// The same setting as Upscaling's "Ray Reconstruction" checkbox (Upscaling rebuilds its resources on its next frame).
+	// (53ad) The global RR route (RRRoute::Pick); the other participants follow on the epoch change.
 	auto& upscaling = globals::features::upscaling;
-	if (!upscaling.loaded)
-		return;
-	if (CurrentDenoiser() == DenoiserMode::DLSSRR) {
-		if (Upscaling::streamline.featureDLSS_RR && !upscaling.settings.enableDLSSRR) {
-			upscaling.settings.enableDLSSRR = true;
-			logger::info("[RayTracing] Denoiser DLSS RR: Ray Reconstruction switched on in Upscaling");
-		}
-	} else if (upscaling.settings.enableDLSSRR) {
-		upscaling.settings.enableDLSSRR = false;
-		logger::info("[RayTracing] Denoiser changed away from DLSS RR: Ray Reconstruction switched off in Upscaling");
+	const bool routeOn = upscaling.loaded && upscaling.settings.enableDLSSRR;
+	const RRRoute::Want want = a_point ?
+	                               RRRoute::Pick(settings.PointDenoiser, settings.PointDenoiserNonRR, kPointRR, kPointV2, a_previous, routeOn) :
+	                               RRRoute::Pick(settings.Denoiser, settings.SunDenoiserNonRR, static_cast<int>(DenoiserMode::DLSSRR),
+									   static_cast<int>(DenoiserMode::Penumbra), ValidDenoiser(a_previous), routeOn);
+	if (want != RRRoute::Want::kNothing && upscaling.loaded) {
+		upscaling.SetRayReconstruction(want == RRRoute::Want::kOn);
+		logger::info("[RayTracing] {} denoiser picked: Ray Reconstruction switched {} (global route)", a_point ? "Point-light" : "Sun",
+			want == RRRoute::Want::kOn ? "on" : "off");
 	}
+	SyncRRRoute();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2416,16 +2402,9 @@ void RayTracing::LoadSettings(json& o_json)
 	if (settings.Denoiser == 1)
 		logger::info("[RayTracing] Denoiser Temporal was removed: Penumbra");
 	settings.Denoiser = ValidDenoiser(settings.Denoiser);
-	// (50b) DLSS RR is one choice for the sun and the point lights: a saved RR on either page means both (the other page's own value is
-	// kept as its last other choice).
-	if (settings.Denoiser == static_cast<int>(DenoiserMode::DLSSRR) && settings.PointDenoiser != kPointRR) {
-		settings.PointDenoiserNonRR = settings.PointDenoiser;
-		settings.PointDenoiser = kPointRR;
-		logger::info("[RayTracing] Point Light Shadows denoiser: DLSS RR (the sun's denoiser is DLSS RR; 50b: one choice for both)");
-	} else if (settings.PointDenoiser == kPointRR && settings.Denoiser != static_cast<int>(DenoiserMode::DLSSRR)) {
-		settings.SunDenoiserNonRR = settings.Denoiser;
-		settings.Denoiser = static_cast<int>(DenoiserMode::DLSSRR);
-	}
+	// (53ad) The sun and point-light denoisers follow the global RR route (Upscaling's Ray Reconstruction) once on the next frame / menu
+	// draw (SyncRRRoute), replacing 50b's "a saved RR on either page loads as RR on both".
+	rrSeenEpoch = RRRoute::kNeverSeen;
 	settings.SettingsVersion = Settings{}.SettingsVersion;
 	settings.QualityLevel = std::clamp(settings.QualityLevel, 0, static_cast<int>(Quality::Count) - 1);
 	settings.CustomBaseRays = std::clamp(settings.CustomBaseRays, 1, 4);
@@ -2657,6 +2636,7 @@ void RayTracing::RestoreDefaultSettings()
 	settings = {};
 	debugView = DebugView::Off;
 	aoDebugView = AODebugView::Off;
+	rrSeenEpoch = RRRoute::kNeverSeen;  // (53ad) the defaults follow the global RR route
 }
 
 void RayTracing::DataLoaded()
@@ -2849,7 +2829,8 @@ void RayTracing::PrecompileShaders()
 		GetShader(combineCS, L"Data\\Shaders\\RayTracing\\CombineCS.hlsl", "CombineCS");
 	if (SunOn())  // (47z) Keep Buildings in the Game's Sun Shadow Map (always on since 48o)
 		GetShader(forwardMergeCS, L"Data\\Shaders\\RayTracing\\ForwardShadowMergeCS.hlsl", "ForwardShadowMergeCS");
-	if (SunOn() && ValidDenoiser(settings.Denoiser) == static_cast<int>(DenoiserMode::Penumbra)) {
+	if (SunOn() && (ValidDenoiser(settings.Denoiser) == static_cast<int>(DenoiserMode::Penumbra) ||
+	                 (ValidDenoiser(settings.Denoiser) == static_cast<int>(DenoiserMode::DLSSRR) && ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Penumbra)))) {  // (53ad) + RR selected, not running
 		GetShader(denoiseTileCS, L"Data\\Shaders\\RayTracing\\DenoiseTileCS.hlsl", "DenoiseTileCS");
 		GetShaderDefined(denoiseHalfHCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (half)", "DENOISE_HALF");
 		GetShaderDefined(denoiseHCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS", nullptr);
@@ -3746,6 +3727,7 @@ void RayTracing::Prepass()
 	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights
 	pending.active = false;
 	frameStart = Qpc();
+	SyncRRRoute();  // (53ad) the global RR route, before this frame's denoiser choices
 	RecordMotionFrame();  // (50f) the matrices of this frame's motion vectors (next frame's moving test)
 	UpdateHitchState();  // (49b)
 	// (46n) A step of the cell-event preparation faulted behind the loading screen: off here, on the world's frame.
@@ -8407,7 +8389,7 @@ void RayTracing::DrawSunCapture()
 	using CS = RayTracingPointCapture::Capture::State;
 	const CS state = sunCapture.GetState();
 	const bool busy = sunCapture.Busy();
-	const bool sigmaOn = settings.SunShadows && settings.Denoiser == static_cast<int>(DenoiserMode::Sigma) && sigmaFault.empty();
+	const bool sigmaOn = settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma && sigmaFault.empty();
 	ImGui::BeginDisabled(busy);
 	ImGui::SliderInt("Sun Capture Frame Count", &sunCaptureFrames, 4, 64, "%d", ImGuiSliderFlags_AlwaysClamp);
 	ImGui::SliderFloat("Sun Capture Start Delay", &sunCaptureDelay, 0.0f, 5.0f, "%.1f s", ImGuiSliderFlags_AlwaysClamp);
@@ -13451,6 +13433,7 @@ void RayTracing::DrawSunPage()
 
 		if (settings.SunShadows) {
 			// Denoiser: Off / Penumbra / DLSS RR / NRD SIGMA (stored values 0 / 2 / 3 / 4).
+			SyncRRRoute();  // (53ad)
 			static constexpr DenoiserMode kOrder[] = { DenoiserMode::Off, DenoiserMode::Penumbra, DenoiserMode::DLSSRR, DenoiserMode::Sigma };
 			const char* denoisers[] = { "Off", "Penumbra", "DLSS RR", "NRD SIGMA" };
 			settings.Denoiser = ValidDenoiser(settings.Denoiser);
@@ -13458,10 +13441,10 @@ void RayTracing::DrawSunPage()
 			for (int i = 0; i < IM_ARRAYSIZE(kOrder); ++i)
 				if (settings.Denoiser == static_cast<int>(kOrder[i]))
 					denoiserIndex = i;
-			const bool rrActive = UpscalingRRActive();
-			if (ImGui::Combo("Denoiser", &denoiserIndex, denoisers, IM_ARRAYSIZE(denoisers))) {
+			if (Upscaling::RRCombo("Denoiser", &denoiserIndex, denoisers, IM_ARRAYSIZE(denoisers), 2)) {
+				const int previous = settings.Denoiser;
 				settings.Denoiser = static_cast<int>(kOrder[std::clamp(denoiserIndex, 0, IM_ARRAYSIZE(kOrder) - 1)]);
-				OnDenoiserPicked(false);  // (50b) DLSS RR: one choice for the sun and the point lights
+				OnDenoiserPicked(false, previous);  // (53ad) the global RR route
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How the grainy soft edges of the traced shadows are cleaned up.");
@@ -13469,23 +13452,19 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  Penumbra (default): blurs each soft edge as wide as it really is (wide under tall trees, none at");
 				ImGui::Text("    contact shadows), then blends the last ~12 frames; extra rays only at shadow edges.");
 				ImGui::Text("  DLSS RR: no cleanup of ours; DLSS Ray Reconstruction cleans up the raw noise.");
-				ImGui::Text("    Picking it switches Ray Reconstruction on in Upscaling; picking any other one switches it off there.");
-				ImGui::Text("    (50b) One choice for the sun and the point lights: picking it here sets Point Light Shadows > Denoiser to DLSS RR too;");
-				ImGui::Text("    picking another one here returns the point lights to their last choice. RT ambient occlusion keeps its own denoiser.");
-				ImGui::Text("    While Ray Reconstruction is on in Upscaling, the shadows always take this route.");
+				ImGui::Text("    One switch for everything (the same as Upscaling > Ray Reconstruction): picking it here switches RR on, and the");
+				ImGui::Text("    point-light shadows and the SSRT reflections go to RR too. Picking another one here keeps it for the sun, switches RR");
+				ImGui::Text("    off, and the others return to the denoiser they had before RR. RT ambient occlusion and SSRT bounce light keep their own.");
+				ImGui::Text("    While RR cannot run (Upscaling not on DLSS, RR unavailable), the sun uses its last other choice -- never raw grain.");
 				ImGui::Text("  NRD SIGMA: NVIDIA's shadow denoiser (one ray per pixel, its own blur and history).");
 			}
-			auto& upscaling = globals::features::upscaling;
-			if (rrActive && settings.Denoiser != static_cast<int>(DenoiserMode::DLSSRR)) {
-				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 0.5f, 0.85f, 1.0f, 1.0f });
-				ImGui::TextWrapped("Following Upscaling: Ray Reconstruction is on, so the shadows use the DLSS RR route.");
-				ImGui::PopStyleColor();
-			} else if (settings.Denoiser == static_cast<int>(DenoiserMode::DLSSRR) && !rrActive) {
+			if (settings.Denoiser == static_cast<int>(DenoiserMode::DLSSRR) && !UpscalingRRActive()) {
+				auto& upscaling = globals::features::upscaling;
+				const char* why = upscaling.RRNotRunningReason();
 				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 0.85f, 0.3f, 1.0f });
-				if (!upscaling.loaded || !Upscaling::streamline.featureDLSS_RR)
-					ImGui::TextWrapped("Ray Reconstruction is not available on this setup: the shadows stay grainy. Pick another denoiser.");
-				else
-					ImGui::TextWrapped("Ray Reconstruction is switched on but not running: set Upscaling to DLSS. Until then the shadows stay grainy.");
+				ImGui::TextWrapped("Ray Reconstruction is not running: %s The sun uses %s until it does.", why ? why : "Upscaling is off.",
+					denoisers[ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Off) ? 0 :
+							  ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Sigma) ? 3 : 1]);
 				ImGui::PopStyleColor();
 			}
 			if (settings.Denoiser == static_cast<int>(DenoiserMode::Sigma)) {
@@ -13762,33 +13741,31 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::BeginDisabled(!settings.PointLights);
 		{
-			// (50b) Denoiser, stored as PointDenoiserMode 0 - 3. DLSS RR is one choice with the sun's. (53b) The list offers Penumbra v2 and
-			// DLSS RR only (Off and Penumbra removed: a saved one loads as Penumbra v2; Penumbra stays v2's internal fallback).
+			// (50b) Denoiser, stored as PointDenoiserMode 0 - 3. (53b) The list offers Penumbra v2 and DLSS RR only (Off and Penumbra removed:
+			// a saved one loads as Penumbra v2; Penumbra stays v2's internal fallback). (53ad) DLSS RR is the global route.
+			SyncRRRoute();
 			const char* kPointDenoisers[2] = { "Penumbra v2", "DLSS RR" };
 			int pick = settings.PointDenoiser == kPointRR ? 1 : 0;
-			if (ImGui::Combo("Denoiser##Point", &pick, kPointDenoisers, IM_ARRAYSIZE(kPointDenoisers))) {
+			if (Upscaling::RRCombo("Denoiser##Point", &pick, kPointDenoisers, IM_ARRAYSIZE(kPointDenoisers), 1)) {
+				const int previous = settings.PointDenoiser;
 				settings.PointDenoiser = pick == 1 ? kPointRR : kPointV2;
-				OnDenoiserPicked(true);
+				OnDenoiserPicked(true, previous);
 			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How the grainy point-light shadows (one ray per light and pixel) are cleaned up.");
 				ImGui::Text("  Penumbra v2 (default): knows how many frames each pixel has gathered. Where a shadow just appeared or changed it blurs");
 				ImGui::Text("    wider (never wider than the real soft edge: contact shadows stay sharp) and catches up within a few frames, so no");
 				ImGui::Text("    black / white specks.");
-				ImGui::Text("  DLSS RR: nothing of ours; DLSS Ray Reconstruction cleans the raw rays. One choice for the sun and the point lights:");
-				ImGui::Text("    picking it here sets the sun's denoiser to DLSS RR too and switches Ray Reconstruction on in Upscaling; picking");
-				ImGui::Text("    anything else on either page returns the other page to its last choice. While Ray Reconstruction is on in");
-				ImGui::Text("    Upscaling, both always take this route. Smoke and other lit effects keep a cheap filtered copy (not the raw rays).");
+				ImGui::Text("  DLSS RR: nothing of ours; DLSS Ray Reconstruction cleans the raw rays. One switch for everything (the same as");
+				ImGui::Text("    Upscaling > Ray Reconstruction): picking it here switches RR on and the sun's shadows and the SSRT reflections go to RR");
+				ImGui::Text("    too; picking Penumbra v2 here switches RR off and the others return to the denoiser they had before RR. While RR cannot");
+				ImGui::Text("    run, Penumbra v2 is used. Smoke and other lit effects keep a cheap filtered copy (not the raw rays).");
 				ImGui::Text("RT ambient occlusion always keeps its own denoiser (it darkens the ambient light: it must be filtered in the same frame).");
 			}
-			const int effective = EffectivePointDenoiser();
-			if (effective == kPointRR && settings.PointDenoiser != kPointRR) {
-				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 0.5f, 0.85f, 1.0f, 1.0f });
-				ImGui::TextWrapped("Following Upscaling: Ray Reconstruction is on, so the point-light shadows use the DLSS RR route.");
-				ImGui::PopStyleColor();
-			} else if (settings.PointDenoiser == kPointRR && !UpscalingRRActive()) {
+			if (settings.PointDenoiser == kPointRR && !UpscalingRRActive()) {
+				const char* why = globals::features::upscaling.RRNotRunningReason();
 				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 0.85f, 0.3f, 1.0f });
-				ImGui::TextWrapped("Ray Reconstruction is not running (Upscaling must be DLSS with Ray Reconstruction available): the point-light shadows stay grainy.");
+				ImGui::TextWrapped("Ray Reconstruction is not running: %s The point-light shadows use Penumbra v2 until it does.", why ? why : "Upscaling is off.");
 				ImGui::PopStyleColor();
 			}
 			if (pointV2Failed)

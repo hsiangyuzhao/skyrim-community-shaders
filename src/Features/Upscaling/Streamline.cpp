@@ -1787,7 +1787,7 @@ void Streamline::SetDLSSRROptions()
 	}
 }
 
-void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
+std::optional<bool> Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 	ID3D12Resource* a_motionVectorTexture,
 	ID3D12Resource* a_depthTexture,
 	ID3D12Resource* a_albedoTexture,
@@ -1800,7 +1800,7 @@ void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 	ID3D12GraphicsCommandList* a_commandList)
 {
 	if (!featureDLSS_RR)
-		return;
+		return std::nullopt;
 
 	logger::debug("[DLSS RR] Starting Ray Reconstruction");
 
@@ -1809,7 +1809,7 @@ void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 	logger::debug("[DLSS RR] Frame constants set");
 	if (!frameConstantsValid || frameToken == nullptr) {
 		logger::error("[DLSS RR] Cannot evaluate without constants and a frame token");
-		return;
+		return std::nullopt;
 	}
 	SetDLSSRROptions();
 	logger::debug("[DLSS RR] DLSS RR options set");
@@ -1866,7 +1866,7 @@ void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 			Util::FrameTrace::OnOutOfVram();
 		if (result != sl::Result::eOk) {
 			logger::error("[DLSS RR] Local-tag evaluation failed ({})", magic_enum::enum_name(result));
-			return;
+			return false;
 		}
 		if (!dlssRRLocalTagsLogged) {
 			logger::info("[DLSS RR] Uses evaluate-local tags at token {}: input={}x{}, output={}x{}; global tags remain reserved for DLSS-G",
@@ -1877,13 +1877,13 @@ void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 				outputExtent.height);
 			dlssRRLocalTagsLogged = true;
 		}
-		return;
+		return true;
 	}
 
 	sl::ResourceTag resourceTags[] = { colorInTag, colorOutTag, depthTag, mvecTag, diffuseAlbedoTag, specularAlbedoTag, normalRoughnessTag, specHitDistanceTag, colorBeforeTransparencyTag, sssGuideTag };
 	if (SL_FAILED(result, SetTagsForCurrentFrame(resourceTags, _countof(resourceTags), a_commandList))) {
 		logger::error("[DLSS RR] Failed to set DLSS RR tags, error code: {}", (int)result);
-		return;
+		return false;
 	}
 	const sl::BaseStructure* inputs[] = { &view };
 	const auto evalResult = slEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, _countof(inputs), a_commandList);
@@ -1892,10 +1892,11 @@ void Streamline::RayReconstruction(ID3D12Resource* a_inputColorTexture,
 		Util::FrameTrace::OnOutOfVram();
 	if (evalResult != sl::Result::eOk) {
 		logger::error("[DLSS RR] Failed to evaluate DLSS RR feature, error code: {}", (int)evalResult);
-		return;
+		return false;
 	}
 	logger::debug("[DLSS RR] slEvaluateFeature executed successfully, output texture updated");
 	logger::debug("[DLSS RR] slEvaluateFeature completed");
+	return true;
 }
 
 float2 Streamline::GetInputResolutionScale(uint32_t outputWidth, uint32_t outputHeight, uint32_t qualityMode)

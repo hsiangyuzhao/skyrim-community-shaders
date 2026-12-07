@@ -1196,10 +1196,13 @@ private:
 	std::uint32_t sunOffFrames = 0;
 	bool sunOffReleased = false;
 	void ReleaseSunOnlyResources();
-	/// (45l) The denoiser in effect: DLSS RR whenever Upscaling's Ray Reconstruction runs, else the chosen one.
+	/// (45l) The denoiser in effect. (53ad) DLSS RR only while it is chosen (the global route) and running; else the last non-RR choice.
 	[[nodiscard]] DenoiserMode EffectiveDenoiser() const;
-	/// (50b) The point-light denoiser in effect (PointDenoiserMode): DLSS RR whenever Upscaling's Ray Reconstruction runs, else the chosen one.
+	/// (50b) The point-light denoiser in effect (PointDenoiserMode); (53ad) as EffectiveDenoiser.
 	[[nodiscard]] int EffectivePointDenoiser() const;
+	/// (53ad) The global RR route: the sun and the point lights follow Upscaling's Ray Reconstruction once per epoch (RRRoute::Reconcile).
+	void SyncRRRoute();
+	std::uint32_t rrSeenEpoch = 0xFFFFFFFFu;
 
 	bool EnsureBackend();
 	bool EnsureD3D11Resources(const D3D11_TEXTURE2D_DESC& a_maskDesc, bool a_maskTemp = true);
@@ -1468,13 +1471,10 @@ private:
 		return (a_value == 0 || (a_value >= 2 && a_value < static_cast<int>(DenoiserMode::Count))) ? a_value : static_cast<int>(DenoiserMode::Penumbra);
 	}
 	[[nodiscard]] DenoiserMode CurrentDenoiser() const { return static_cast<DenoiserMode>(ValidDenoiser(settings.Denoiser)); }
-	/// (45o) Picking a denoiser in the dropdown: DLSS RR switches Upscaling's Ray Reconstruction on, any other
-	/// one switches it off while it is on (the same setting as Upscaling's checkbox).
-	void OnDenoiserPicked();
-	/// (50b) DLSS RR is one choice for the sun and the point lights: picking it on either page sets both (remembering each page's last other
-	/// choice) and switches Upscaling's Ray Reconstruction on; picking anything else on either page while it was RR returns the other page to
-	/// its last other choice and switches it off. a_point: the pick was on the point-light page.
-	void OnDenoiserPicked(bool a_point);
+	/// (53ad) A pick in the sun (a_point false) or point-light Denoiser list, a_previous the value before: the global RR route
+	/// (RRRoute::Pick). DLSS RR turns Upscaling's Ray Reconstruction on (every participant follows); anything else is remembered as this
+	/// page's choice and, while RR was on, turns it off (the other participants return to their last non-RR choice).
+	void OnDenoiserPicked(bool a_point, int a_previous);
 	// (45j) CPU split of the last frame (also in the F7 trace), smoothed and worst for the page.
 	struct CpuSplit
 	{
@@ -1897,7 +1897,7 @@ public:
 	void OnDrawStatesApplied(ID3D11DeviceContext* a_context);
 	/// Deferred::EndDeferred: the opaque pass is over (water draws from here on count).
 	void OnEndDeferred();
-	/// (45l) Upscaling's Ray Reconstruction is running (DLSS, RR switched on and available). (50j) Public: Variable Rate Shading reads it.
+	/// (45l) Upscaling's Ray Reconstruction is running (53ad: Upscaling::RRRunning). (50j) Public: Variable Rate Shading reads it.
 	static bool UpscalingRRActive();
 
 private:

@@ -14,6 +14,7 @@
 #include "RayTracing.h"
 #include "Skylighting.h"
 #include "Upscaling.h"
+#include "RRRoute.h"  // (53ad) the global DLSS RR route
 
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
@@ -44,6 +45,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     OcclusionStrength,
     CubemapNormalization,
     DenoiserMethod,
+    DenoiserMethodNonRR,
     ReblurFeedHitCoverageConfidence,
     ReblurDiffuse,
     ReblurSpecular,
@@ -260,10 +262,22 @@ void ScreenSpaceRayTracing::DrawSettings()
     // (batch C1) The A/B switch. Both chains stay resident and hot-switch; the one
     // not selected dispatches nothing at all.
     {
-        static const char* denoiserModes[] = { "Off", "SVGF", "REBLUR (NRD)" };
-        int dm = (int)std::min(settings.DenoiserMethod, (uint)kDenoiserREBLUR);
-        if (ImGui::Combo("Denoiser", &dm, denoiserModes, 3)) {
-            settings.DenoiserMethod = (uint)dm;
+        // (53ad) + DLSS RR, the global RR route: picking it switches Upscaling's Ray Reconstruction on (the RT shadows follow); picking
+        // another entry while RR is on keeps it here and switches RR off (the others return to their own choices).
+        SyncRRRoute();
+        static const char* denoiserModes[] = { "Off", "SVGF", "REBLUR (NRD)", "DLSS RR (reflections only)" };
+        int dm = (int)std::min(settings.DenoiserMethod, (uint)kDenoiserRR);
+        if (Upscaling::RRCombo("Denoiser", &dm, denoiserModes, 4, kDenoiserRR)) {
+            int choice = dm;
+            int nonRR = (int)settings.DenoiserMethodNonRR;
+            auto& upscaling = globals::features::upscaling;
+            const bool routeOn = upscaling.loaded && upscaling.settings.enableDLSSRR;
+            const RRRoute::Want want = RRRoute::Pick(choice, nonRR, kDenoiserRR, kDenoiserREBLUR, (int)settings.DenoiserMethod, routeOn);
+            settings.DenoiserMethod = (uint)choice;
+            settings.DenoiserMethodNonRR = (uint)nonRR;
+            if (want != RRRoute::Want::kNothing && upscaling.loaded)
+                upscaling.SetRayReconstruction(want == RRRoute::Want::kOn);
+            SyncRRRoute();
             // Both transitions latch their own reset through UpdateHistoryValidity
             // next frame; nothing else to do here.
         }
@@ -271,7 +285,27 @@ void ScreenSpaceRayTracing::DrawSettings()
             ImGui::Text(
                 "What cleans up the grainy traced light. REBLUR (NVIDIA) = default, stable with clean reflections, slightly softer; "
                 "SVGF = the older built-in one, sharper in places but longer trails behind moving objects; Off = raw, noisy result.\n"
+                "DLSS RR = NVIDIA Ray Reconstruction cleans the reflections (specular) only. Bounce light (diffuse) always keeps its own "
+                "denoiser (chosen below), because RR leaves flickering bright specks in it. One switch for everything (the same as "
+                "Upscaling > Ray Reconstruction): the RT sun and point-light shadows go to RR too; picking another entry switches RR off "
+                "and they return to their own denoisers. While RR cannot run, the reflections use the diffuse denoiser's choice.\n"
                 "Takes about a second to settle after switching.");
+        if (settings.DenoiserMethod == kDenoiserRR) {
+            ImGui::Indent();
+            static const char* diffuseModes[] = { "Off", "SVGF", "REBLUR (NRD)" };
+            int nonRR = (int)std::min(settings.DenoiserMethodNonRR, (uint)kDenoiserREBLUR);
+            if (ImGui::Combo("Bounce Light (Diffuse) Denoiser", &nonRR, diffuseModes, 3))
+                settings.DenoiserMethodNonRR = (uint)nonRR;
+            if (auto _tt = Util::HoverTooltipWrapper())
+                ImGui::Text(
+                    "Under DLSS RR the bounce light keeps this denoiser (RR is used for the reflections only). It is also what the reflections "
+                    "return to when Ray Reconstruction is switched off or cannot run.");
+            ImGui::TextColored({ 0.5f, 0.85f, 1.0f, 1.0f }, "Reflections: %s. Bounce light: %s (never RR).",
+                specularUnderRR ? "DLSS RR" : "not RR right now (see below)", diffuseModes[nonRR]);
+            if (const char* why = globals::features::upscaling.RRNotRunningReason())
+                ImGui::TextColored({ 1.0f, 0.85f, 0.3f, 1.0f }, "Ray Reconstruction is not running: %s The reflections use %s until it does.", why, diffuseModes[nonRR]);
+            ImGui::Unindent();
+        }
     }
 
     // (S1.3) One line of truth about what is actually running, whatever was asked for.
@@ -691,6 +725,24 @@ void ScreenSpaceRayTracing::DrawSettings()
 void ScreenSpaceRayTracing::RestoreDefaultSettings()
 {
     settings = {};
+    rrSeenEpoch = RRRoute::kNeverSeen;  // (53ad) the defaults follow the global RR route
+}
+
+// (53ad) The global DLSS RR route (RRRoute.h): once per change of Upscaling's Ray Reconstruction (its checkbox, a pick in any
+// participant's Denoiser list, load), on = DenoiserMethod to DLSS RR (the old choice kept as DenoiserMethodNonRR), off = back to it.
+// Only the specular chain then uses RR (RequestedDenoiser); the diffuse chain keeps NonRR.
+void ScreenSpaceRayTracing::SyncRRRoute()
+{
+    auto& upscaling = globals::features::upscaling;
+    const bool on = upscaling.loaded && upscaling.settings.enableDLSSRR;
+    const std::uint32_t epoch = upscaling.loaded ? upscaling.RREpoch() : 0u;
+    int choice = static_cast<int>(std::min(settings.DenoiserMethod, (uint)kDenoiserRR));
+    int nonRR = static_cast<int>(std::min(settings.DenoiserMethodNonRR, (uint)kDenoiserRR));
+    if (RRRoute::Reconcile(choice, nonRR, kDenoiserRR, kDenoiserREBLUR, on, epoch, rrSeenEpoch)) {
+        settings.DenoiserMethod = static_cast<uint>(choice);
+        settings.DenoiserMethodNonRR = static_cast<uint>(nonRR);
+        logger::info("SSRT: Ray Reconstruction route {}: denoiser {} (non-RR {}; diffuse always the non-RR one)", on ? "on" : "off", choice, nonRR);
+    }
 }
 
 // (S1.4) One clamp site for every setting whose out-of-range value is a hazard rather than
@@ -710,7 +762,9 @@ void ScreenSpaceRayTracing::SanitizeSettings()
 {
     // (batch C1) An out-of-range value must not fall through the dispatch gates as
     // "neither SVGF nor REBLUR but not Off either".
-    settings.DenoiserMethod = std::min(settings.DenoiserMethod, (uint)kDenoiserREBLUR);
+    settings.DenoiserMethod = std::min(settings.DenoiserMethod, (uint)kDenoiserRR);
+    // (53ad) The non-RR choice is never RR itself.
+    settings.DenoiserMethodNonRR = settings.DenoiserMethodNonRR > (uint)kDenoiserREBLUR ? (uint)kDenoiserREBLUR : settings.DenoiserMethodNonRR;
 
     // DIFFUSE_SPP is a compile-time macro and the ray march's sample loop divides by it.
     // 0 is a divide by zero in the estimator; the 16 ceiling is the Hammersley table's.
@@ -770,6 +824,11 @@ void ScreenSpaceRayTracing::LoadSettings(json& o_json)
 {
     settings = o_json;
     SanitizeSettings();
+    // (53ad) Reconciled with the global RR route on the next frame / menu draw (SyncRRRoute). Saved before 53ad (no DenoiserMethodNonRR):
+    // the saved choice is the non-RR one.
+    if (o_json.is_object() && !o_json.contains("DenoiserMethodNonRR") && settings.DenoiserMethod <= (uint)kDenoiserREBLUR)
+        settings.DenoiserMethodNonRR = settings.DenoiserMethod;
+    rrSeenEpoch = RRRoute::kNeverSeen;
     // (S1.4) DiffuseSPP is a compile-time macro. The UI path set recompileFlag; this one did
     // not, so a loaded value the compiled permutation does not implement was traced silently.
     // Prepass now compares settings.DiffuseSPP against compiledDiffuseSPP directly, which
@@ -1705,6 +1764,12 @@ bool ScreenSpaceRayTracing::SvgfChainReady(bool a_specular) const
 void ScreenSpaceRayTracing::ResolveDenoisers()
 {
     denoiserFallbackReason = nullptr;
+    // (53ad) The global RR route first: RequestedDenoiser (and so ReblurSelected / SVGFSelected below) reads this frame's answer.
+    SyncRRRoute();
+    {
+        auto& upscaling = globals::features::upscaling;
+        rrRunningThisFrame = settings.DenoiserMethod == kDenoiserRR && upscaling.loaded && upscaling.RRRunning();
+    }
 
     // If REBLUR is wanted and could work for either chain, bring its resources up *now* —
     // before the readiness question is asked and long before the dispatch gate. The old
@@ -1749,7 +1814,11 @@ void ScreenSpaceRayTracing::ResolveDenoisers()
     const bool svgfSpecular = SvgfChainReady(true);
 
     auto resolve = [&](bool a_specular, bool a_svgfOk) -> uint {
-        switch (settings.DenoiserMethod) {
+        switch (RequestedDenoiser(a_specular)) {
+        case kDenoiserRR:
+            // (53ad) Specular only (RequestedDenoiser never answers RR for diffuse): the raw signal goes to DLSS RR, i.e. the
+            // existing Off dispatch path (no NRD pack, no REBLUR, no SVGF); the composite and the hit-distance guide are unchanged.
+            return kDenoiserOff;
         case kDenoiserOff:
             return kDenoiserOff;
         case kDenoiserSVGF:
@@ -1779,6 +1848,7 @@ void ScreenSpaceRayTracing::ResolveDenoisers()
 
     effectiveDenoiserDiffuse = resolve(false, svgfDiffuse);
     effectiveDenoiserSpecular = resolve(true, svgfSpecular);
+    specularUnderRR = RequestedDenoiser(true) == kDenoiserRR;
 }
 
 // (S4.15) Extents, history validity and the lazily built REBLUR path are one state machine.
@@ -1794,6 +1864,7 @@ void ScreenSpaceRayTracing::ResetFrameState()
     lastEffectiveDenoiserSpecular = kDenoiserOff;
     effectiveDenoiserDiffuse = kDenoiserOff;
     effectiveDenoiserSpecular = kDenoiserOff;
+    specularUnderRR = false;  // (53ad)
     lastEnableDiffuse = false;
     lastEnableSpecular = false;
     lastCell = nullptr;
@@ -2605,7 +2676,9 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         // share SampleRandomVector2DBaked, so freezing the phase has to freeze both or the
         // experiment is confounded by whichever one is still animating.
         ssrCBData.FreezeNoisePhase = settings.FreezeNoisePhase ? 1u : 0u;
-        ssrCBData.UseBlueNoise = (settings.UseBlueNoise && noiseSRV) ? 1u : 0u;  // (S3.10)
+        // (S3.10) (53ad) Under DLSS RR the specular rays take the white-noise (pcg3d) branch: RR expects uncorrelated per-frame noise
+        // (as the RT point lights' RR white noise, 50e). The diffuse dispatch keeps its blue noise.
+        ssrCBData.UseBlueNoise = (settings.UseBlueNoise && noiseSRV && !specularUnderRR) ? 1u : 0u;
         // (reinjection noise) Diffuse-only mechanism, and the specular chain has no composite
         // pass that reads it. Zeroed rather than left uninitialised so the buffer is fully
         // written on both paths.
