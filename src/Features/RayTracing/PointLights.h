@@ -100,9 +100,7 @@ namespace RayTracingPointLights
 	// (53p) A window fill light traced as a soft source (Window Fill Lights: Trace Soft; with kSourceEmitter | kSourceFill): the trace counts
 	// the pixels where it holds a slot while a non-window light ranked just past the pixel's K (the displacement readout).
 	inline constexpr std::uint32_t kSourceWindowFill = 1024u;
-	// (53p) Light Shafts: Soft: an aimed direct fill (kSourceAim) whose rays go to a disc of radius spot[3] around its aim (a skylight-sized
-	// opening) instead of the beams' tiny cone; encoded and denoised as a point source (not in the soft-beam mask).
-	inline constexpr std::uint32_t kSourceShaft = 2048u;
+	// 2048u: (53p) kSourceShaft (Light Shafts: Soft), deleted in 53r.
 
 	/// (46x) What the selection decided for a light of the 46x classes this frame (Light Census "rtClass" / "rtWhy").
 	enum class Decision : std::uint8_t
@@ -204,10 +202,9 @@ namespace RayTracingPointLights
 		bool giveToFires = false;
 		// (53p) "Window Fill Lights: Trace Soft": category window-fill (not native, not spot) lights become candidates, traced as soft fill
 		// sources (emitter radius from the ISL size / radius, kWindowFillMin..kWindowFillMax); windowFillStrength (0 - 1) their shadow strength
-		// (tag code; 0 = not traced). shaftSoft "Light Shafts: Soft": aimed direct fills cast from a skylight-sized disc at their aim.
+		// (tag code; 0 = not traced). (53r) Light Shafts: Soft (53p) deleted.
 		bool windowFill = false;
 		float windowFillStrength = 1.0f;
-		bool shaftSoft = false;
 		// (46s) Diagnostics: the sources whose range covers this point (world; the player's chest). Not used when null.
 		const double* reachPoint = nullptr;
 		// (46x, always since 47m) Fill lights (placed, no mesh, named / from a plugin like fill lights; 46w: never traced). Trace Direct Fill Lights: a fill
@@ -320,11 +317,6 @@ namespace RayTracingPointLights
 	inline constexpr float kWindowFillRadiusShare = 0.4f;
 	inline constexpr float kWindowFillMin = 16.0f;
 	inline constexpr float kWindowFillMax = 320.0f;
-	/// (53p) Light Shafts: Soft: the disc around the aim = kShaftRadiusShare x the fill light's radius (the floor patch ~ the opening's
-	/// image), at most the aim distance x min(the spot's cone, kShaftMaxTan) (12 degrees), at least kShaftMin units.
-	inline constexpr float kShaftRadiusShare = 0.5f;
-	inline constexpr float kShaftMaxTan = 0.2126f;
-	inline constexpr float kShaftMin = 32.0f;
 	/// (53p) Give to Nearby Fires: at most this many fires per light (the tag holds two sources); a weight under kGiveMinWeight is dropped.
 	inline constexpr float kGiveMinWeight = 1.0f / 32.0f;
 
@@ -389,8 +381,6 @@ namespace RayTracingPointLights
 		std::uint32_t windowFillSources = 0;
 		std::uint32_t windowFillDisplaced = 0;
 		float windowEmitterMax = 0.0f;
-		std::uint32_t shaftSoft = 0;
-		float shaftEmitterMax = 0.0f;
 		// (50o) With the remainder ray: whether the history-free merge ran and its distance (off: the 64-unit membership merge), the
 		// sources that are a merged group traced as an area light, and the largest such emitter radius (units).
 		bool fixedMerge = false;
@@ -552,8 +542,6 @@ namespace RayTracingPointLights
 			const RE::BSLight* giveFire[2]{};
 			float giveW[3]{ 1.0f, 0.0f, 0.0f };
 			std::uint32_t giveFrame = 0;
-			// (46x / 53p) The aim's spot cone (tan of the larger half width; 0 = unknown), for Light Shafts: Soft.
-			float aimTan = 0.0f;
 			// (53q) B3 Merge Far Lights: the merge level kept by the hysteresis (-1 = none yet).
 			int farLevel = -1;
 			// (53q) B1: the strength of the source its tag pointed to last time (a new slot of its group starts there: a split group does not pop).

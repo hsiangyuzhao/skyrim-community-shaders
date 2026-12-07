@@ -676,13 +676,13 @@ public:
 		bool ReflectionsRememberColor = true;
 		// (53p) Part A (Point Light Shadows page; each off = 53o for its item):
 		// PointGiveToFires "Lights Without a Visible Flame: Give to Nearby Fires" (RayTracingPointLights::Config::giveToFires).
-		// PointWindowFill "Window Fill Lights: Trace Soft", PointWindowFillStrength "Window Fill Shadow Strength" (0 - 1), PointShaftSoft
-		//   "Light Shafts: Soft" (under it). PointOwnRtOnly "Hair and See-through Surfaces: Own RT Shadow Only" (Lighting.hlsl through Light
-		//   Limit Fix's strict flags: forward / hair fragments take the traced point / sun visibility only at their own depth).
+		// PointWindowFill "Window Fill Lights: Trace Soft", PointWindowFillStrength "Window Fill Shadow Strength" (0 - 1). (53r) Light
+		//   Shafts: Soft (PointShaftSoft) deleted; its old json key is ignored. PointOwnRtOnly "Hair and See-through Surfaces: Own RT Shadow
+		//   Only" (Lighting.hlsl through Light Limit Fix's strict flags: forward / hair fragments take the traced point / sun visibility only at
+		//   their own depth).
 		bool PointGiveToFires = true;
 		bool PointWindowFill = true;
 		float PointWindowFillStrength = 1.0f;
-		bool PointShaftSoft = true;
 		bool PointOwnRtOnly = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).

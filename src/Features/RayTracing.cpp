@@ -2272,7 +2272,6 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointGiveToFires = read("PointGiveToFires", defaults.PointGiveToFires);
 		settings.PointWindowFill = read("PointWindowFill", defaults.PointWindowFill);
 		settings.PointWindowFillStrength = std::clamp(read("PointWindowFillStrength", defaults.PointWindowFillStrength), 0.0f, 1.0f);
-		settings.PointShaftSoft = read("PointShaftSoft", defaults.PointShaftSoft);
 		settings.PointOwnRtOnly = read("PointOwnRtOnly", defaults.PointOwnRtOnly);
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -2524,7 +2523,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointGiveToFires"] = settings.PointGiveToFires;  // (53p)
 	o_json["PointWindowFill"] = settings.PointWindowFill;
 	o_json["PointWindowFillStrength"] = settings.PointWindowFillStrength;
-	o_json["PointShaftSoft"] = settings.PointShaftSoft;
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
@@ -6706,12 +6704,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.effects = tier.effects;
 	// (46s)
 	config.meshless = static_cast<std::uint32_t>(std::clamp(settings.PointLightsMeshless, 0, 3));  // (50a) + Soft
-	// (53p) Give to Nearby Fires; Window Fill Lights: Trace Soft (+ strength, Light Shafts: Soft). Window fills only indoors (outdoors the
+	// (53p) Give to Nearby Fires; Window Fill Lights: Trace Soft (+ strength). Window fills only indoors (outdoors the
 	// window-fill category is the glow of panes seen from outside; nothing to shadow).
 	config.giveToFires = settings.PointGiveToFires;
 	config.windowFill = settings.PointWindowFill && config.interior;
 	config.windowFillStrength = settings.PointWindowFillStrength;
-	config.shaftSoft = settings.PointShaftSoft;
 	// (46x) Direct fills' emitter. (47m) Native shadow lights, stable selection, steady flickering lights, merge hysteresis, direct
 	// fills, plugin-only fill fixtures, wider window beams, portals and room boxes are always on.
 	config.directEmitter = std::min(std::max(settings.PointLightsSize, 0.0f) * 4.0f, 64.0f);
@@ -6984,8 +6981,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	c.bounds[3] = pointBeamTan;
 	pointBeamMask = 0;
 	for (std::uint32_t s = 0; s < scan && s < 64; ++s)
-		if ((pointSources[s].info[0] & (RayTracingPointLights::kSourceBeam | RayTracingPointLights::kSourceAim)) &&
-			!(pointSources[s].info[0] & RayTracingPointLights::kSourceShaft))  // (46x) aimed direct fills: beam-like rays; (53p) soft shafts: point encoding
+		if (pointSources[s].info[0] & (RayTracingPointLights::kSourceBeam | RayTracingPointLights::kSourceAim))  // (46x) aimed direct fills: beam-like rays
 			pointBeamMask |= 1ull << s;
 	if (a_interior) {
 		double lo[3], hi[3];
@@ -13188,11 +13184,6 @@ void RayTracing::DrawPointLightPage()
 		ImGui::SliderFloat("Window Fill Shadow Strength", &settings.PointWindowFillStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::Text("1 = full shadow, lower = lighter shadow (steps of 1/7), 0 = not traced at all.");
-		ImGui::Checkbox("Light Shafts: Soft", &settings.PointShaftSoft);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The floor patch lights of a light shaft (aimed at the window spot high above) cast from an opening-sized disc there");
-			ImGui::Text("  instead of a tiny point: softer shadows under the shaft (faces, railings). Off: 53o (the beams' tiny cone).");
-		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
@@ -13435,9 +13426,9 @@ void RayTracing::DrawPointLightPage()
 					const auto& bs = backend.GetStats();
 					ImGui::Text("Window fill lights traced soft: %u candidates, %u sources (largest emitter %.0f units), %u fixtures lost their source to them;",
 						ps.windowFillCandidates, pointThisFrame ? ps.windowFillSources : 0u, ps.windowEmitterMax, ps.windowFillDisplaced);
-					ImGui::Text("  per pixel: %s with a window fill traced, %s of them pushed a candle / fire out of the pixel's traced lights; soft shafts %u (%.0f units)",
+					ImGui::Text("  per pixel: %s with a window fill traced, %s of them pushed a candle / fire out of the pixel's traced lights",
 						bs.pointWindowPixelsPerFrame >= 0 ? std::format("{}", bs.pointWindowPixelsPerFrame).c_str() : "?",
-						bs.pointWindowDisplacePerFrame >= 0 ? std::format("{}", bs.pointWindowDisplacePerFrame).c_str() : "?", ps.shaftSoft, ps.shaftEmitterMax);
+						bs.pointWindowDisplacePerFrame >= 0 ? std::format("{}", bs.pointWindowDisplacePerFrame).c_str() : "?");
 				}
 				// (46x)
 				ImGui::Text("Fill lights: %u direct traced (%u aimed at a window spot, %u soft point), %u taken as fixtures, %u left untraced; "

@@ -236,10 +236,9 @@ static const uint kSourceRoomBox = 256u;   // (46x) Spot.xyz (uint bits) = its r
 // sample behind its own plane (and a receiver closer than the radius does not sample the far side of the disc around itself).
 static const uint kSourceFill = 512u;
 static const float kFillDiscFraction = 0.5;
-// (53p) RayTracingPointLights::kSourceWindowFill (a window fill traced soft: the displacement count, words 6 / 7) and kSourceShaft (Light Shafts:
-// Soft, with kSourceAim | kSourceEmitter: the disc of radius Spot.w around the aim; not a soft beam: point encoding, own penumbra width).
+// (53p) RayTracingPointLights::kSourceWindowFill (a window fill traced soft: the displacement count, words 6 / 7). 2048u: (53p) kSourceShaft
+// (Light Shafts: Soft), deleted in 53r.
 static const uint kSourceWindowFill = 1024u;
-static const uint kSourceShaft = 2048u;
 static const uint kWindowPixelWord = 6u;     // (53p) RayCounter words: [6] pixels with a window fill traced, [7] of which it displaced a non-window light
 static const uint kWindowDisplaceWord = 7u;
 
@@ -260,7 +259,7 @@ float SourceStrength(PLSource a_src, bool a_blocked, float a_tHit, float a_len)
 /// The emitter disc radius of a source seen from a receiver at distance a_len0 (49j and earlier: the same expression without the fill clamp).
 float SourceEmitter(PLSource src, bool isAim, bool softBeam, float len0)
 {
-	float emitter = softBeam ? len0 * C.Bounds.w : (((src.Info.x & kSourceEmitter) && (!isAim || (src.Info.x & kSourceShaft))) ? src.Spot.w : C.Bias.w);  // (53p) + soft shafts
+	float emitter = softBeam ? len0 * C.Bounds.w : (((src.Info.x & kSourceEmitter) && !isAim) ? src.Spot.w : C.Bias.w);
 	[branch] if ((src.Info.x & kSourceFill) && !isAim && !softBeam)
 		emitter = min(emitter, kFillDiscFraction * len0);
 	return emitter;
@@ -626,7 +625,7 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 	const bool isAim = (src.Info.x & kSourceAim) != 0u;
 	g.beamLike = g.isBeam || isAim;
 	// (46o) A soft window beam: the disc subtends the beam's angular size seen from the surface (like the sun's cone).
-	g.softBeam = g.beamLike && C.Bounds.w > 0.0 && !(src.Info.x & kSourceShaft);  // (53p) a soft shaft: its own disc
+	g.softBeam = g.beamLike && C.Bounds.w > 0.0;
 	g.rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 	const float3 toTarget = g.rayTarget - P;
 	const float ndl = dot(NRank, toTarget) * rsqrt(max(dot(toTarget, toTarget), 1e-6));
@@ -761,7 +760,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		const PLSource src = Sources[id - 1u];
 		const bool isAim = (src.Info.x & kSourceAim) != 0u;
 		const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
-		const bool softBeam = beamLike && C.Bounds.w > 0.0 && !(src.Info.x & kSourceShaft);  // (53p)
+		const bool softBeam = beamLike && C.Bounds.w > 0.0;
 		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 		if (dot(N, rayTarget - W) <= 0.0)
 			continue;  // the light is below the water surface: no shadow from here (lit)

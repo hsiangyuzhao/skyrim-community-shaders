@@ -703,13 +703,10 @@ namespace RayTracingPointLights
 		struct WindowSpot
 		{
 			double pos[3];
-			float tan;  // (53p) the cone's larger half width (tan; 0 = unknown), for Light Shafts: Soft
 		};
 		static thread_local std::vector<WindowSpot> windowSpots;
 		windowSpots.clear();
-		const auto addWindowSpot = [](const LightRead& r) {
-			windowSpots.push_back({ { r.pos[0], r.pos[1], r.pos[2] }, r.spotValid ? std::max(r.semiWidth, r.semiHeight) : 0.0f });
-		};
+		const auto addWindowSpot = [](const LightRead& r) { windowSpots.push_back({ { r.pos[0], r.pos[1], r.pos[2] } }); };
 		// (46x) Fill lights past the generic rules: decided after the loop, once the frame's fixtures and window spots are known.
 		struct DeferredFill
 		{
@@ -1139,7 +1136,6 @@ namespace RayTracingPointLights
 				if (f.hist) {
 					std::copy_n(spot->pos, 3, f.hist->aim);
 					f.hist->aimFrame = a_frame;
-					f.hist->aimTan = spot->tan;  // (53p)
 				}
 			} else if (f.hist && f.hist->aimFrame && within(f.hist->aimFrame, 120u, 2.0)) {
 				std::copy_n(f.hist->aim, 3, aim);  // its spot is not in this frame's lights: the last one seen
@@ -2240,20 +2236,7 @@ namespace RayTracingPointLights
 					for (int k = 0; k < 3; ++k)
 						out.spot[k] = static_cast<float>(group.aim[k] - a_camera[k]);
 					clearance = 0.0f;
-					// (53p) Light Shafts: Soft: a disc around the aim sized like the skylight opening the shaft comes through (the floor patch the
-					// fill lights ~ the opening's image: kShaftRadiusShare x its radius), at most the aim distance x min(the spot's cone, 12 deg).
-					if (a_config.windowFill && a_config.shaftSoft) {
-						const auto* h = static_cast<const History*>(s.hist);
-						const float aimDistance = static_cast<float>(std::sqrt(DistSq(group.aim, group.pos)));
-						const float coneTan = (h && h->aimTan > 0.0f) ? std::min(h->aimTan, kShaftMaxTan) : kShaftMaxTan;
-						float radius = std::min(kShaftRadiusShare * group.radius, aimDistance * coneTan);
-						radius = std::isfinite(radius) ? std::clamp(radius, kShaftMin, 255.0f * kFillEmitterByteUnits) : kShaftMin;
-						out.info[0] |= kSourceShaft | kSourceEmitter;
-						out.spot[3] = radius;
-						fillEmitter_[group.slot] = static_cast<std::uint8_t>(std::clamp(std::lround(radius / kFillEmitterByteUnits), 1l, 255l));
-						++stats_.shaftSoft;
-						stats_.shaftEmitterMax = std::max(stats_.shaftEmitterMax, radius);
-					}
+					// (53r) Light Shafts: Soft (53p) deleted: the shaft's rays go to the aim with the window beams' cone (the 53q path with it off).
 				} else {
 					out.info[0] |= kSourceEmitter;
 					out.spot[3] = std::clamp(a_config.directEmitter, 0.0f, 64.0f);
