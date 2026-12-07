@@ -2301,6 +2301,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
+		settings.PointGiveSmooth = read("PointGiveSmooth", defaults.PointGiveSmooth);      // (53u)
+		settings.PointJoinFade = read("PointJoinFade", defaults.PointJoinFade);            // (53u)
 		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
 		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
 		settings.PointMergeFarVisible = read("PointMergeFarVisible", defaults.PointMergeFarVisible);  // (53s)
@@ -2562,6 +2564,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)
+	o_json["PointGiveSmooth"] = settings.PointGiveSmooth;    // (53u)
+	o_json["PointJoinFade"] = settings.PointJoinFade;        // (53u)
 	o_json["PointNoHardCut"] = settings.PointNoHardCut;
 	o_json["PointMergeFar"] = settings.PointMergeFar;
 	o_json["PointMergeFarStrength"] = settings.PointMergeFarStrength;
@@ -6823,6 +6827,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (53p) Give to Nearby Fires; Window Fill Lights: Trace Soft (+ strength). Window fills only indoors (outdoors the
 	// window-fill category is the glow of panes seen from outside; nothing to shadow).
 	config.giveToFires = settings.PointGiveToFires;
+	config.giveSmooth = settings.PointGiveToFires && settings.PointGiveSmooth;  // (53u) Smooth Hand-overs
 	config.windowFill = settings.PointWindowFill && config.interior;
 	config.windowFillStrength = settings.PointWindowFillStrength;
 	config.windowFillAfter = settings.PointWindowFillAfter;    // (53s) Window Fills After Candles
@@ -6843,6 +6848,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.steadyShadows = settings.PointSteadyShadows;
 	config.shadowFade = settings.PointSteadyShadows && settings.PointShadowFade;
 	config.fadeNoFlash = settings.PointFadeNoFlash;  // (53s) Fade Without Flashes (with shadowFade)
+	config.joinFade = settings.PointJoinFade;        // (53u) Lights Joining a Group Fade In (with shadowFade and fadeNoFlash)
 	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
 	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
 	config.mergeFarStrength = settings.PointMergeFarStrength;
@@ -13376,6 +13382,20 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  the nearer one getting more. Fires coming or going fade the shadow over (no jump). No fire near: the soft disc as before.");
 			ImGui::Text("Off: 53o (every such light is a soft disc of its own).");
 		}
+		// (53u) Smooth Hand-overs (indented under Give to Nearby Fires; off = 53t).
+		ImGui::BeginDisabled(!settings.PointGiveToFires);
+		ImGui::Indent();
+		ImGui::Checkbox("Give to Nearby Fires: Smooth Hand-overs", &settings.PointGiveSmooth);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Such a light never lights up for a moment when its shadow moves from one fire to another: it moves its shadow to a fire");
+			ImGui::Text("  only once that fire's own traced shadow has fully faded in, a little at a time, and keeps a fire that stops being traced");
+			ImGui::Text("  until that fire's shadow has faded out. A fire it used recently gets its place back first, so walking about never swaps");
+			ImGui::Text("  two fires back and forth. (Before, it read a new fire's shadow at once while that shadow was still fading in from nothing:");
+			ImGui::Text("  the wall it should shade lit up, then darkened again.)");
+			ImGui::Text("Off: 53t.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::BeginDisabled(!settings.PointLightsInteriors);
 		ImGui::Checkbox("Window Fill Lights: Trace Soft", &settings.PointWindowFill);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -13519,6 +13539,22 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  then nothing while the lights stay put) and does not merge until the answer is back.");
 				ImGui::Text("  It does not change how two lamps in the same open space merge: that is what the strength slider sets.");
 				ImGui::Text("Off: 53r.");
+			}
+			ImGui::Unindent();
+			ImGui::EndDisabled();
+		}
+		// (53u) Lights Joining a Group Fade In (indented under Merge Far Lights, but for every shared shadow: also Light Merge Distance's).
+		{
+			ImGui::BeginDisabled(!settings.PointShadowFade || !settings.PointFadeNoFlash);
+			ImGui::Indent();
+			ImGui::Checkbox("Lights Joining a Group Fade In", &settings.PointJoinFade);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A light that starts sharing a shadow that is already shown (it joins a merged group as you walk) fades its shadow in");
+				ImGui::Text("  over about half a second from what it showed before, instead of getting the full shadow at once (a new shadow popping");
+				ImGui::Text("  in). A light moving from a weaker shadow to a stronger one ramps up the same way. A light that is itself just appearing");
+				ImGui::Text("  (Light Limit Fix fading it in) still casts its shadow together with its light. Works with Merge Far Lights on or off");
+				ImGui::Text("  (Light Merge Distance groups too). Needs Fade Shadows In and Out and Fade Without Flashes.");
+				ImGui::Text("Off: 53t.");
 			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
@@ -13693,6 +13729,8 @@ void RayTracing::DrawPointLightPage()
 						pointThisFrame ? ps.carriers : 0u, pointThisFrame ? ps.retagDelayed : 0u);
 				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash)  // (53s)
 					ImGui::Text("  Fade Without Flashes: %u lights keep a shadow that fades out (their group under the light limit, or left out)", pointThisFrame ? ps.fadeOutHeld : 0u);
+				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash && settings.PointJoinFade)  // (53u)
+					ImGui::Text("  Lights Joining a Group Fade In: %u lights fading their shadow in toward their new group's", pointThisFrame ? ps.joinFading : 0u);
 				if (settings.PointSteadyShadows && settings.PointMergeFar && settings.PointMergeFarVisible)  // (53s)
 					ImGui::Text("  Not Through Walls: %u far merges refused (a wall between), %u waiting for their wall test; %u test rays this frame, %u pairs known",
 						ps.farRefusedWall, ps.farRefusedUnknown, ps.pairRays, ps.pairCached);
@@ -13722,7 +13760,8 @@ void RayTracing::DrawPointLightPage()
 					ps.fillLights, ps.fillNewVsName, ps.fillNameOnly, ps.fillSoftNear, ps.fillSoftFar, ps.fillEmitterMax);
 				// (53p)
 				if (settings.PointGiveToFires)
-					ImGui::Text("  Given to nearby fires: %u (%u to two fires, %u still fading their own disc)", ps.giveLights, ps.giveTwo, ps.giveFading);
+					ImGui::Text("  Given to nearby fires: %u (%u to two fires, %u still fading their own disc; %u waiting for a fire's shadow to fade in or out)",
+						ps.giveLights, ps.giveTwo, ps.giveFading, ps.giveHeld);  // (53u)
 				if (settings.PointWindowFill && Util::IsInterior()) {
 					const auto& bs = backend.GetStats();
 					ImGui::Text("Window fill lights traced soft: %u candidates, %u sources (largest emitter %.0f units), %u fixtures lost their source to them;",

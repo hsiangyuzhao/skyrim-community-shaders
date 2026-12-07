@@ -200,6 +200,20 @@ namespace RayTracingPointLights
 		// inverse-distance weights (smoothed over kFillEmitterSeconds; the disc fades out / in when fires come or go), its intensity counts
 		// for their ranking by the same weights, their reach grows to cover its sphere. No fire near: the Soft disc as before. Off = 53o.
 		bool giveToFires = false;
+		// (53u) "Give to Nearby Fires: Smooth Hand-overs" (with giveToFires; false = 53t): the tag's weights live on slots (History::giveEff, the
+		// effective weights; a member moving to another slot is a hand-over between the two) and move toward the members' targets only into slots
+		// that show at least the strength of the slots giving the weight up (within one fade step), no faster than lets the shown shadow rise by
+		// one fade step a frame: a fire whose new slot is still fading in never takes the weight of a fully shown source (53t read it at once at
+		// its full weight: the light went unshadowed while that slot faded in -- the re-flash). A slot that fades out (or stops serving the
+		// source: Slot::gen) hands its weight on before it is gone. A free fire place prefers a fire it gave to within kGiveRecallSeconds, and
+		// the disc stays in its fill group while its effective weight needs it.
+		bool giveSmooth = false;
+		// (53u) "Lights Joining a Group Fade In" (with shadowFade and fadeNoFlash; false = 53t): a light that joins a group whose slot shows more
+		// than the light showed (Remembered) fades its shadow in from there on a carrier of its own (from the group's position, ramping at the B1
+		// rate) and moves to the group's slot once the two match within a fade step; a light that read another source moves over only when the
+		// new one is no stronger either (53t: at once when the new source was at least as strong: the shadow jumped darker). A light still fading
+		// in through Light Limit Fix (or not in the lists last frame) keeps 53s's rule (its shadow appears with its light, N3).
+		bool joinFade = false;
 		// (53p) "Window Fill Lights: Trace Soft": category window-fill (not native, not spot) lights become candidates, traced as soft fill
 		// sources (emitter radius from the ISL size / radius, kWindowFillMin..kWindowFillMax); windowFillStrength (0 - 1) their shadow strength
 		// (tag code; 0 = not traced). (53r) Light Shafts: Soft (53p) deleted.
@@ -349,6 +363,8 @@ namespace RayTracingPointLights
 	inline constexpr float kWindowFillMax = 320.0f;
 	/// (53p) Give to Nearby Fires: at most this many fires per light (the tag holds two sources); a weight under kGiveMinWeight is dropped.
 	inline constexpr float kGiveMinWeight = 1.0f / 32.0f;
+	/// (53u) Smooth Hand-overs: a free fire place prefers a fire this light gave to within this long (no back-and-forth between two fires).
+	inline constexpr double kGiveRecallSeconds = 2.0;
 	/// (53s) Window Fill Lights: Only Strong Ones: the power test's thresholds (enter / leave). Censuses: Blue Palace dome fills 1336, its other
 	/// 49 window fills 26 - 127; Dragonsreach's great window 216 - 3575 with the time of day; other window fills <= 57.
 	inline constexpr float kWindowStrongEnter = 400.0f;
@@ -413,6 +429,8 @@ namespace RayTracingPointLights
 		std::uint32_t giveLights = 0;
 		std::uint32_t giveTwo = 0;
 		std::uint32_t giveFading = 0;
+		std::uint32_t giveHeld = 0;    // (53u) Smooth Hand-overs: give lights whose weights wait for a member's slot (or keep a fading member)
+		std::uint32_t joinFading = 0;  // (53u) Lights Joining a Group Fade In: lights fading in on a join carrier this frame
 		std::uint32_t windowFillCandidates = 0;
 		std::uint32_t windowFillSources = 0;
 		std::uint32_t windowFillDisplaced = 0;
@@ -556,6 +574,9 @@ namespace RayTracingPointLights
 			// (53s) Fade Without Flashes: a carrier that only fades out where it is (no target); the strength sent last (ramp x band, the GPU value).
 			bool fadeOut = false;
 			float sent = 1.0f;
+			// (53u) A new number each time the slot is freed (Selector::nextSlotGen_): a light that read it remembers the number (History::readGen)
+			// and never holds it again once it serves another source (Lights Joining a Group Fade In).
+			std::uint32_t gen = 0;
 			bool frozenBoxed = false;
 			double frozenBoxLo[3]{};
 			double frozenBoxHi[3]{};
@@ -602,6 +623,19 @@ namespace RayTracingPointLights
 			const RE::BSLight* giveFire[2]{};
 			float giveW[3]{ 1.0f, 0.0f, 0.0f };
 			std::uint32_t giveFrame = 0;
+			// (53u) Smooth Hand-overs: the tag's effective weights per slot (the three largest: slot, its Slot::gen, weight), the disc's share of
+			// them, the frame they were made (0 = none); the fires that left a place lately (recall).
+			float giveEff[3]{ 0.0f, 0.0f, 0.0f };
+			float giveEffDisc = 0.0f;
+			float giveShown = 0.0f;  // (53u) what its tag showed (sum of weight x slot strength)
+			std::uint32_t giveEffSlot[3]{ UINT32_MAX, UINT32_MAX, UINT32_MAX };
+			std::uint32_t giveEffGen[3]{ 0, 0, 0 };
+			std::uint32_t giveEffFrame = 0;
+			std::uint32_t giveJoinSlot = UINT32_MAX;  // (53u) Lights Joining a Group Fade In: its join carrier (and that slot's Slot::gen)
+			std::uint32_t giveJoinGen = 0;
+			const RE::BSLight* giveRecent[2]{};
+			double giveRecentClock[2]{ -1.0, -1.0 };
+			std::uint32_t prevSeen = 0;  // (53u) the frame it was looked at before this one (Lights Joining a Group Fade In: in the lists last frame)
 			// (53q) B3 Merge Far Lights: the merge level kept by the hysteresis (-1 = none yet).
 			int farLevel = -1;
 			// (53q) B1: the strength of the source its tag pointed to last time (a new slot of its group starts there: a split group does not pop).
@@ -615,6 +649,7 @@ namespace RayTracingPointLights
 			// (53q) Retag Without a Jump: the slot its tag read last time (and when), its position then (its group's motion).
 			std::uint32_t readSlot = UINT32_MAX;
 			std::uint32_t readFrame = 0;
+			std::uint32_t readGen = 0;  // (53u) that slot's Slot::gen then
 			double prevPos[3]{};
 			std::uint32_t prevPosFrame = 0;
 			// (53s) Fade Without Flashes: when `shown` was last set (Selector clock; -1 never; 0 is written for a light looked at without a source),
@@ -653,6 +688,7 @@ namespace RayTracingPointLights
 		[[nodiscard]] double SecondsSince(std::uint32_t a_frame) const;
 		std::uint32_t nextGroupId_ = 1;
 		std::uint32_t nextSerial_ = 1;  // (53q) History::serial (0 = none)
+		std::uint32_t nextSlotGen_ = 1;  // (53u) Slot::gen
 		// (53s) Not Through Walls: per light pair (pointers in address order) the wall-test result for these positions (world, in key order).
 		struct PairKey
 		{

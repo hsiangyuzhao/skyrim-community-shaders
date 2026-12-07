@@ -729,6 +729,10 @@ public:
 		bool PointShadowFade = true;
 		// (53s) "Fade Without Flashes" (under Fade Shadows In and Out; off = 53r): see RayTracingPointLights::Config::fadeNoFlash.
 		bool PointFadeNoFlash = true;
+		// (53u) "Give to Nearby Fires: Smooth Hand-overs" (under Give to Nearby Fires) / "Lights Joining a Group Fade In" (under Merge Far Lights;
+		// needs Fade Without Flashes): RayTracingPointLights::Config::giveSmooth / joinFade. Each off = 53t.
+		bool PointGiveSmooth = true;
+		bool PointJoinFade = true;
 		bool PointNoHardCut = true;
 		bool PointMergeFar = true;
 		float PointMergeFarStrength = RayTracingPointLights::kFarMergeStrengthDefault;  // (53s) 0.15 -> 0.05
