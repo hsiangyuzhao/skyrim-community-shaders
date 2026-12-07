@@ -30,6 +30,9 @@
 // Inputs: t0 Accum (a copy of this frame's OutVis), t1 PLIdx, t2 DepthMask, t3 Len (this frame's OutLen, 4 bits per slot), t4 AccumWide (a
 // copy of OutWide: ids xy, values zw), t5 Radius (PointDenoiseV2CS PL_FILL: 5 bits per slot, px). Outputs: u0 OutVis, u2 OutWide (written only where a slot is rebuilt: elsewhere OutVis / OutWide
 // already hold the copied values), u3 DebugColor.
+// (54a) PL_NOCOPY = Penumbra v2: Fast Path (Point Light Shadows > Advanced): t0 / t4 are PointDenoiseV2StabCS's outputs themselves (it wrote
+// them into the scratch textures instead of OutVis / OutWide), and this pass writes every pixel of OutVis / OutWide: the pixels it does not
+// rebuild get t0 / t4 unchanged (the same bytes the two copies gave). Without PL_NOCOPY: the 50i shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -119,6 +122,14 @@ groupshared uint gsAnyYoung;
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (gsAnyYoung == 0u)
 	{
+#if defined(PL_NOCOPY)
+		[branch] if (inside)
+		{
+			OutVis[p] = c4;
+			[branch] if (wide)
+				OutWide[p] = wideC;
+		}
+#endif
 		return;  // (uniform) nothing rebuilt here: OutVis / OutWide already hold this frame's values (and the Denoised view the pass before wrote)
 	}
 	{
@@ -153,6 +164,14 @@ groupshared uint gsAnyYoung;
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (!work)
 	{
+#if defined(PL_NOCOPY)
+		[branch] if (inside)
+		{
+			OutVis[p] = c4;
+			[branch] if (wide)
+				OutWide[p] = wideC;
+		}
+#endif
 		return;
 	}
 	const float2 size = float2(Size.xy);

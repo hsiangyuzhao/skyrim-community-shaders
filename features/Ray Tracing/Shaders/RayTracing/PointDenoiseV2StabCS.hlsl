@@ -17,6 +17,9 @@
 // Inputs (PointDenoiseV2CS PL_STAB): t0 Spatial (filtered result, slots 0 - 3), t1 PLIdx, t2 DepthMask, t3 History (reprojected history,
 // slots 0 - 3), t4 SpatialWide (slots 4 - 5: filtered xy, history zw), t5 PLWide (slots 4 - 5 ids); u1 OutLen holds per slot 5 bits:
 // the history length x 2 (31 = none). Outputs: u0 OutVis, u1 OutLen (4 bits per slot, as PointDenoiseV2CS), u2 OutWide, u3 DebugColor.
+// (54a) PL_LDS = Penumbra v2: Fast Path (Point Light Shadows > Advanced): the group's 12 x 12 neighbourhood (8 x 8 + NRD_BORDER 2, clamped
+// at the screen edge as before) is read once into shared memory (depth, position, ids, filtered values), the 5 x 5 sweep reads it from
+// there: the same values, the same arithmetic, ~11 instead of up to 120 texture reads per pixel. Without PL_LDS: the 50i shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -67,6 +70,56 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	return v;
 }
 
+#if defined(PL_LDS)
+static const int kStabTile = 8 + 2 * kBorder;
+groupshared float gsDepth[kStabTile * kStabTile];      // |DepthMask|
+groupshared float3 gsPos[kStabTile * kStabTile];       // RTPosition (not sky)
+groupshared uint gsIds[kStabTile * kStabTile];         // Ids(PLIdx), slot s in byte s
+groupshared float4 gsVis[kStabTile * kStabTile];       // Spatial
+groupshared uint gsWideIds[kStabTile * kStabTile];     // Ids(PLWide.xy), bytes 0 / 1 (wideNear only)
+groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNear only)
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+	const int2 p = int2(dtid.xy);
+	const uint flags = asuint(PLParams.z);
+	const bool wide = (flags & kPLFlagWide) != 0u;
+	// (53s) The group is one 8 x 8 tile of WideNear (p >> 3 = gid for every thread of it).
+	const bool wideNear = wide && ((flags & kPLFlagWideTiles) == 0u || WideNear[gid.xy] != 0u);
+	{
+		const int2 maxT = int2(Size.xy) - 1;
+		const int2 origin = int2(gid.xy) * 8 - kBorder;
+		for (uint t = gi; t < uint(kStabTile * kStabTile); t += 64u) {
+			const int2 q = clamp(origin + int2(t % uint(kStabTile), t / uint(kStabTile)), int2(0, 0), maxT);
+			const float dq = abs(DepthMask[q]);
+			float3 pos = 0.0;
+			uint idWord = 0u, wideWord = 0u;
+			float4 vq = 0.0;
+			float2 wvq = 1.0;
+			[branch] if (!RTIsSky(dq))
+			{
+				pos = RTPosition(q, dq);
+				const uint4 iq = Ids(PLIdx[q]);
+				idWord = iq.x | (iq.y << 8u) | (iq.z << 16u) | (iq.w << 24u);
+				vq = Spatial[q];
+				[branch] if (wideNear)
+				{
+					const uint2 wi = Ids(PLWide[q].xyxy).xy;
+					wideWord = wi.x | (wi.y << 8u);
+					wvq = SpatialWide[q].xy;
+				}
+			}
+			gsDepth[t] = dq;
+			gsPos[t] = pos;
+			gsIds[t] = idWord;
+			gsVis[t] = vq;
+			gsWideIds[t] = wideWord;
+			gsWideVis[t] = wvq;
+		}
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if (any(dtid.xy >= Size.xy))
+		return;
+#else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const int2 p = int2(dtid.xy);
 	if (any(dtid.xy >= Size.xy))
@@ -75,6 +128,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	const bool wide = (flags & kPLFlagWide) != 0u;
 	// (53s) No pixel within 32 px holds a source in slot 4 / 5: the neighbours' slot 4 - 5 reads below would return empty ids (same result).
 	const bool wideNear = wide && ((flags & kPLFlagWideTiles) == 0u || WideNear[uint2(p) >> 3] != 0u);
+#endif
 	const uint4 ids = Ids(PLIdx[p]);
 	const float4 wideRaw = wide ? PLWide[p] : float4(0.0, 0.0, 1.0, 1.0);
 	const uint2 wideIds = wide ? Ids(wideRaw.xyxy).xy : uint2(0u, 0u);
@@ -126,6 +180,19 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 			{
 				if (i == 0 && j == 0)
 					continue;
+#if defined(PL_LDS)
+				const uint tq = uint((int(gtid.y) + kBorder + j) * kStabTile + int(gtid.x) + kBorder + i);
+				const float dq = gsDepth[tq];
+				[branch] if (!RTIsSky(dq) && abs(dot(N, gsPos[tq] - P)) <= planeGate)
+				{
+					const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));  // GetGaussianWeight(|o| / NRD_BORDER)
+					const uint idWord = gsIds[tq];
+					const uint4 idq = uint4(idWord, idWord >> 8u, idWord >> 16u, idWord >> 24u) & 0xFFu;
+					const float4 vq = gsVis[tq];
+					const uint wideWord = gsWideIds[tq];
+					const uint2 widq = uint2(wideWord, wideWord >> 8u) & 0xFFu;
+					const float2 wvq = gsWideVis[tq];
+#else
 				const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 				const float dq = abs(DepthMask[q]);
 				[branch] if (!RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
@@ -140,6 +207,7 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 						widq = Ids(PLWide[q].xyxy).xy;
 						wvq = SpatialWide[q].xy;
 					}
+#endif
 					[unroll] for (uint s = 0u; s < 6u; ++s)
 					{
 						if ((histMask & (1u << s)) == 0u)
