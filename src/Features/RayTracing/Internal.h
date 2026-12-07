@@ -113,4 +113,12 @@ namespace
 	constexpr float kAORayLengthMin = 35.0f, kAORayLengthMax = 210.0f;  // 0.5 - 3 m
 	constexpr float kAODetailLengthMin = 8.0f, kAODetailLengthMax = 48.0f;
 	constexpr int kAODetailRaysMax = 4;
+	/// (48i) Two sets of preset values equal (a_tolerance: for the saved roughness floats).
+	bool SameReflectionValues(const RayTracing::ReflectionPresetValues& a, const RayTracing::ReflectionPresetValues& b, float a_tolerance)
+	{
+		return a.terrain == b.terrain && a.fullRange == b.fullRange && std::abs(a.roughStart - b.roughStart) <= a_tolerance &&
+		       std::abs(a.roughEnd - b.roughEnd) <= a_tolerance && a.beyondSSR == b.beyondSSR && a.roughSolid == b.roughSolid &&
+		       a.materials == b.materials && a.characters == b.characters && a.offscreenColor == b.offscreenColor && a.sunRay == b.sunRay &&
+		       a.lamps == b.lamps && a.glow == b.glow && a.preferBright == b.preferBright;
+	}
 }

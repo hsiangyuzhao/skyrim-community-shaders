@@ -829,18 +829,6 @@ void RayTracing::RestoreDefaultSettings()
 	rrSeenEpoch = RRRoute::kNeverSeen;  // (53ad) the defaults follow the global RR route
 }
 
-namespace
-{
-	/// (48i) Two sets of preset values equal (a_tolerance: for the saved roughness floats).
-	bool SameReflectionValues(const RayTracing::ReflectionPresetValues& a, const RayTracing::ReflectionPresetValues& b, float a_tolerance)
-	{
-		return a.terrain == b.terrain && a.fullRange == b.fullRange && std::abs(a.roughStart - b.roughStart) <= a_tolerance &&
-		       std::abs(a.roughEnd - b.roughEnd) <= a_tolerance && a.beyondSSR == b.beyondSSR && a.roughSolid == b.roughSolid &&
-		       a.materials == b.materials && a.characters == b.characters && a.offscreenColor == b.offscreenColor && a.sunRay == b.sunRay &&
-		       a.lamps == b.lamps && a.glow == b.glow && a.preferBright == b.preferBright;
-	}
-}
-
 RayTracing::ReflectionPresetValues RayTracing::CurrentReflectionValues() const
 {
 	ReflectionPresetValues v;
