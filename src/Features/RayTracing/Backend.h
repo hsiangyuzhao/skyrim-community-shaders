@@ -439,6 +439,19 @@ namespace RayTracingRT
 		// appended to the sources at record kPointPairRecord; the trace's first 8 x 8 group answers them into counter words kPointPairWordBase..
 		const void* pairs = nullptr;
 	};
+	/// (53aj) Hair: Own Shadow Rays (TraceHairCS, the point root signature): its own copy of the point constants (TraceHairCS header comment
+	/// for the fields it reads) and what it traces. Recorded after the point trace (its list), or after the sun on a frame without one.
+	struct HairInput
+	{
+		PointTraceConstants constants{};
+		bool points = false;  // this frame's point trace runs: its slots (PLIdx) are traced from the hair (Params.x kHairPoints)
+		bool sun = false;     // the sun ray (Params.x kHairSun)
+	};
+	inline constexpr std::uint32_t kHairFlagPoints = 1u;  // TraceHairCS kHairPoints (cleared by Backend when the point trace does not run)
+	inline constexpr std::uint32_t kHairFlagSun = 2u;
+	inline constexpr std::uint32_t kHairFlagFirstPerson = 4u;
+	inline constexpr std::uint32_t kHairFlagFilter = 8u;
+	inline constexpr std::uint32_t kHairFlagStoch = 16u;
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
@@ -555,6 +568,8 @@ namespace RayTracingRT
 		bool deferWait = false;
 		// (46b) Point-light shadows traced right after the sun, same list and TLAS (null = none).
 		const PointLightInput* pointLights = nullptr;
+		// (53aj) Hair: Own Shadow Rays (null = none): needs character instances, the alpha records of this frame and the hair layer texture.
+		const HairInput* hair = nullptr;
 		// (46c) false = no sun trace (interiors): only the point lights are traced against the TLAS.
 		bool sun = true;
 		// (53p) "Characters: RT vs Screen" without a sun trace (interiors, Sun Shadows Off): the sun shader runs as the character probe only
@@ -743,6 +758,7 @@ namespace RayTracingRT
 		// light, of which with an extra rank traced, and pixels where an extra rank 4 - 5 passed its cut (needs the slot 4 - 5 textures).
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
 		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
+		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) words 8 / 9: Hair: Own Shadow Rays rays, hair pixels answered (per point-trace read-back)
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
 		// submission order); the latest point trace submitted; the newest trace whose read-back had an extra rank 4 - 5 wanting slots 4 - 5.
@@ -1168,6 +1184,15 @@ namespace RayTracingRT
 		[[nodiscard]] const std::string& PointFault() const { return pointFault_; }
 		void ClearPointFault() { pointFault_.clear(); }
 		[[nodiscard]] std::uint64_t PointBytes() const { return pointBytes_; }
+		// (53aj) Hair: Own Shadow Rays: the hair layer (R32G32_UINT, render size; D3D12 UAV in the point table, D3D11 SRV at Lighting t56).
+		bool EnsureHairLayer(std::uint32_t a_width, std::uint32_t a_height);
+		void ReleaseHairLayer();
+		[[nodiscard]] bool HairLayerReady() const { return hairLayer_.resource12 && hairPipeline_; }
+		[[nodiscard]] bool HairPassAvailable() const { return PointAlphaAvailable() && hairPipeline_; }
+		[[nodiscard]] ID3D11ShaderResourceView* HairLayerSRV() const { return hairLayer_.srv11.Get(); }
+		[[nodiscard]] std::uint64_t HairLayerBytes() const { return hairLayerBytes_; }
+		/// The last ExecuteFrame recorded the hair pass (its result is covered by WaitForTrace()).
+		[[nodiscard]] bool HairRecordedLastFrame() const { return hairRecorded_; }
 		/// (47i) Point Light Shadows on Water: last frame's water distance (R32F; D3D11 writes it after the water draws, the trace
 		/// reads it) and the visibility traced from the water (RGBA8, same slots as PLVis). Created on use, sized like the point
 		/// textures; false = not available.
@@ -1392,6 +1417,7 @@ namespace RayTracingRT
 			stats_.pointWaterRaysPerFrame = -1;
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
 			stats_.pointWindowPixelsPerFrame = stats_.pointWindowDisplacePerFrame = -1;  // (53p)
+			stats_.hairRaysPerFrame = stats_.hairPixelsPerFrame = -1;  // (53aj)
 			stats_.pointExtraWideWantTrace = 0;  // (50f)
 			stats_.aoRaysPerFrame = -1;
 			stats_.pointTracedLastFrame = false;
@@ -2320,6 +2346,11 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> pointIdxPrev_;
 		SharedTexture pointWaterDist_, pointWaterVis_;  // (47i) Point Light Shadows on Water
 		std::uint64_t pointWaterBytes_ = 0;
+		SharedTexture hairLayer_;  // (53aj) Hair: Own Shadow Rays
+		std::uint64_t hairLayerBytes_ = 0;
+		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
+		bool hairRecorded_ = false;
+		static constexpr DXGI_FORMAT kHairLayerFormat = DXGI_FORMAT_R32G32_UINT;
 		// (48a) Lights per pixel 5 - 6: slots 4 - 5 (u4) and last frame's copy (t9, D3D12 only, COMMON between frames).
 		SharedTexture pointWide_;
 		ComPtr<ID3D12Resource> pointWidePrev_;
@@ -2357,6 +2388,10 @@ namespace RayTracingRT
 		void StageReflectLamps(CommandContext& a_context, const FrameInput& a_input);
 		void StageNullReflectLamps();
 		void WritePointDescriptors();
+		// (53aj) Hair: Own Shadow Rays: the hair pass in a_list (DepthMask readable; a_pointRoot: the point trace was just recorded in this list, so the
+		// point root signature and its roots are set and PLIdx is in UAV state).
+		void RecordHairPass(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input, bool a_pointRoot, bool a_pointFrame,
+			bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_table);
 		void RecordPointTrace(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame,
 			D3D12_GPU_DESCRIPTOR_HANDLE a_table);
 
@@ -2370,8 +2405,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38,
-		                               kDynamicDescriptors = 39;  // (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39,
+		                               kDynamicDescriptors = 40;  // (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

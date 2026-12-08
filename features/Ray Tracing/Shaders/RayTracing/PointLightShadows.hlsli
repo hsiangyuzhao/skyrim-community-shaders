@@ -67,6 +67,87 @@ namespace RTPointShadows
 	// (53w) "Hair and Eyes: Shadow of the Surface Just Behind" (C++ LightLimitFix::kStrictFlagNearby; with Own RT Shadow Only).
 	static const uint kStrictFlagNearby = 8u;
 
+	// (53aj) "Hair: Own Shadow Rays" (C++ LightLimitFix::kStrictFlagHairOwn; bits 24 - 31 of the strict flags = this frame's hair-layer tag).
+	// Ray Tracing traced the hair the camera sees from the hair itself (TraceHairCS): per pixel the nearest drawn hair card's distance from the
+	// camera and, per slot of the pixel's point trace (the slots of Sources / t41), the visibility of that slot's source from the card, and the
+	// sun's. A fragment that is not the depth-buffer surface takes these where its own distance matches the recorded card (kHairTolerance +
+	// kHairTolerancePerUnit x distance) and the entry carries this frame's tag; otherwise (other hair layers, eyes, glass, a light not in the
+	// slots 0 - 3, a stale entry) the 53p / 53w rules as before. Slots 4 - 5 and the remainder ratio are not traced from the hair.
+	static const uint kStrictFlagHairOwn = 16u;
+	static const float kHairTolerance = 0.5;
+	static const float kHairTolerancePerUnit = 0.001;
+	static const uint kHairNone = 63u;
+	Texture2D<uint2> HairLayer : register(t56);
+
+	/// The hair-layer entry of this fragment's pixel (o_bits = its visibility word) when this fragment is the recorded hair card.
+	bool HairEntry(uint a_strict, float2 a_position, float3 a_viewPosition, out uint o_bits)
+	{
+		o_bits = 0xFFFFFFFFu;
+		bool found = false;
+		[branch] if (!kPrepassSurface && (a_strict & kStrictFlagHairOwn))
+		{
+			const uint2 entry = HairLayer.Load(int3(int2(a_position), 0));
+			const float recorded = asfloat(entry.x & 0xFFFFFF00u);
+			const float own = length(a_viewPosition);
+			[branch] if ((entry.x & 0xFFu) == (a_strict >> 24u) && recorded > 0.0 && abs(recorded - own) <= kHairTolerance + kHairTolerancePerUnit * own)
+			{
+				o_bits = entry.y;
+				found = true;
+			}
+		}
+		return found;
+	}
+
+	/// The visibility of source a_source traced from the hair card (slots 0 - 3 of this pixel), if it was.
+	bool HairSlotVisibility(uint a_source, uint4 a_ids, uint a_bits, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		bool traced = false;
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+		{
+			const uint b = (a_bits >> (6u * k)) & 63u;
+			[flatten] if (!traced && a_ids[k] == a_source && b != kHairNone)
+			{
+				o_visibility = float(b) / 62.0;
+				traced = true;
+			}
+		}
+		return traced;
+	}
+
+	/// TagVisibility from the hair card's rays (second source, window fill strength as there).
+	bool HairTagVisibility(uint a_tag, uint4 a_ids, uint a_bits, out float o_visibility)
+	{
+		const uint source = a_tag & kSourceMask;
+		const uint second = (a_tag >> kSecondShift) & kSourceMask;
+		const uint code = TagCode(a_tag);
+		float v1, v2;
+		const bool t1 = HairSlotVisibility(source, a_ids, a_bits, v1);
+		bool t2 = false;
+		v2 = 1.0;
+		[branch] if (second != 0u)
+			t2 = HairSlotVisibility(second, a_ids, a_bits, v2);
+		const float w2 = second != 0u ? float(code + 1u) / 16.0 : 0.0;
+		o_visibility = (t1 && t2) ? lerp(v1, v2, w2) : (t1 ? v1 : v2);
+		[branch] if (second == 0u && code != 0u)
+			o_visibility = 1.0 - (1.0 - o_visibility) * (1.0 - float(code) / 7.0);
+		return t1 || t2;
+	}
+
+	/// (53aj) The sun's visibility traced from the hair card (Lighting's 47h block), if this fragment is the recorded card and the sun was traced.
+	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		uint bits;
+		bool found = HairEntry(a_strict, a_position, a_viewPosition, bits);
+		const uint b = (bits >> 24u) & 63u;
+		found = found && b != kHairNone;
+		[flatten] if (found)
+			o_visibility = float(b) / 62.0;
+		return found;
+	}
+
+
 	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
 	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
 	{
@@ -200,6 +281,27 @@ namespace RTPointShadows
 				found = Nearby(a_tag, a_viewPosition, fragmentDepth, sceneDepth - fragmentDepth, a_eyeIndex, o_visibility);
 			}
 		}
+		return found;
+	}
+
+	/// (53aj) Lighting's entry: the hair card's own rays first (HairEntry), else GetEx with the strict flags' Own RT Shadow Only / Nearby bits.
+	/// Without kStrictFlagHairOwn (the switch off, no hair pass this frame) exactly GetEx.
+	bool GetEx2(uint a_tag, uint a_strict, float2 a_position, float2 a_screenUV, float3 a_viewPosition, float a_fragmentZ, uint a_eyeIndex, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		bool found = false;
+		bool hair = false;
+		const uint source = a_tag & kSourceMask;
+		uint bits;
+		[branch] if (source != 0u && !((a_tag & kSplit) && a_screenUV.x >= 0.5) && HairEntry(a_strict, a_position, a_viewPosition, bits))
+		{
+			const int3 pixel = int3(int2(a_position), 0);
+			const uint4 ids = uint4(Sources.Load(pixel) * 255.0 + 0.5) & kSourceMask;
+			hair = HairTagVisibility(a_tag, ids, bits, o_visibility);
+			found = hair;
+		}
+		[branch] if (!hair)
+			found = GetEx(a_tag, a_position, a_screenUV, a_viewPosition, a_fragmentZ, a_eyeIndex, (a_strict & kStrictFlagOwnRtOnly) != 0u, (a_strict & kStrictFlagNearby) != 0u, o_visibility);
 		return found;
 	}
 

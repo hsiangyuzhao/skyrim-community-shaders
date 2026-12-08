@@ -289,6 +289,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (53w) Hair and Eyes: Shadow of the Surface Just Behind (only with Own RT Shadow Only).
 	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtNearby())
 		strictLightDataTemp.Flags |= kStrictFlagNearby;
+	// (53aj) Hair: Own Shadow Rays: this frame's hair layer at t56 (kStrictFlagHairOwn and its tag; 0 when not bound).
+	if (globals::features::rayTracing.loaded)
+		strictLightDataTemp.Flags |= globals::features::rayTracing.HairOwnStrictBits();
 
 	strictLightDataTemp.RoomIndex = -1;
 	if (!roomNodes.empty()) {

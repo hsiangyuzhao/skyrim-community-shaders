@@ -67,6 +67,7 @@ struct Skin : Feature
 		float Translucency = 0.1f;
 		float sssWidth = 0.2f;
 		bool UseSSS = true;
+		bool TransmissionUnshadowed = true;  // (53aj) B5 "Transmission Not Cut by Shadows" (Lighting: sssParams.z)
 		float FuzzStrength = 1.0f;
 		float FuzzRoughness = 0.35f;
 		float FuzzF0 = 0.045f;

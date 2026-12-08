@@ -1109,6 +1109,16 @@ namespace Perf47p
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #		include "RayTracing/PointLightShadows.hlsli"
+#	elif defined(LIGHT_LIMIT_FIX)
+// (53aj) Without Ray Tracing: no hair layer (the 47h block calls this).
+namespace RTPointShadows
+{
+	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		return false;
+	}
+}
 #	endif
 
 #	if defined(SSPLS)
@@ -3943,7 +3953,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// (53p) Own RT Shadow Only: the screen mask only where this fragment is the masked surface itself (its own depth within 0.25 + 0.05 %),
 		// so hair 1 - 6 units in front of the back takes the cascades at its own position instead of the back's traced shadow.
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
-		[branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
+		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
+		float hairSunVisibility;
+		[branch] if (RTPointShadows::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
+		{
+			shadowColor.x = hairSunVisibility;
+		}
+		else [branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
 			const float sunMaskHere = shadowColor.x;  // (53w) the screen mask at this pixel: the surface behind
 #		if defined(VOLUMETRIC_SHADOWS)
@@ -3988,6 +4004,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 	}
 #	endif
+	// (53aj) B5 "Skin: Transmission Not Cut by Shadows": the sun's multiplier before its shadow (sky transmittance, fog, caustics kept).
+	const float3 dirLightUnshadowed = dirLightColorMultiplier;
 	if ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) {
 		dirLightColorMultiplier *= shadowColor.x;
 	}
@@ -4117,7 +4135,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 									  DirLightDirection,
 									  skinSurfaceProperties.Thickness) *
 		                          SharedData::skinData.sssParams.w;
-		transmissionColor += min(sssTransmittance * lightProperties.LightColor * skinSurfaceProperties.Albedo, dirLightColor * dirLightColorMultiplier);
+		// (53aj) B5 "Transmission Not Cut by Shadows" (sssParams.z): the light through a thin part (ears, nostrils, fingers) is not cut by the shadow
+		// of the side facing the light -- the thickness map is that occlusion (Barre-Brisebois & Bouchard, GDC 2011, local-thickness translucency:
+		// attenuation x thickness, no shadow); the unshadowed light (the world / cloud shadow kept) is also its cap. Off: 53ag exactly.
+		const float3 dirTransLight = SharedData::skinData.sssParams.z > 0.5 ? dirLightColor * dirLightUnshadowed * dirShadow : lightProperties.LightColor;
+		const float3 dirTransCap = SharedData::skinData.sssParams.z > 0.5 ? dirTransLight : dirLightColor * dirLightColorMultiplier;
+		transmissionColor += min(sssTransmittance * dirTransLight * skinSurfaceProperties.Albedo, dirTransCap);
 		specularColorPBR += dirSpecularColor * !SharedData::InInterior;
 #		if defined(WETNESS_EFFECTS)
 		// (42c) With the film on, the Advanced Skin BRDF above already drew it.
@@ -4257,7 +4280,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 										  normalizedLightDirection,
 										  skinSurfaceProperties.Thickness) *
 			                          SharedData::skinData.sssParams.w;
-			transmissionColor += min(sssTransmittance * lightProperties.LightColor * skinSurfaceProperties.Albedo, lightProperties.LightColor);
+			const float3 pointTransLight = SharedData::skinData.sssParams.z > 0.5 ? lightColor : lightProperties.LightColor;  // (53aj) B5: distance attenuation only, no shadow
+			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
 			specularColorPBR += pointSpecularColor;
 		} else {
 			lightColor *= lightShadow;
@@ -4435,7 +4459,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(RT_POINT_SHADOWS)
 		// (46b) Ray-traced visibility of this light at this pixel (false: the old path below, unchanged).
 		float rtVisibility = 1.0;
-		const bool rtShadow = RTPointShadows::GetEx(light.rtShadow, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagOwnRtOnly) != 0u, (LightLimitFix::StrictFlags & RTPointShadows::kStrictFlagNearby) != 0u, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind
+		const bool rtShadow = RTPointShadows::GetEx2(light.rtShadow, LightLimitFix::StrictFlags, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind; (53aj) Hair: Own Shadow Rays
 #			else
 		const bool rtShadow = false;
 		const float rtVisibility = 1.0;
@@ -4565,7 +4589,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 										  normalizedLightDirection,
 										  skinSurfaceProperties.Thickness) *
 			                          SharedData::skinData.sssParams.w;
-			transmissionColor += min(sssTransmittance * lightProperties.LightColor * skinSurfaceProperties.Albedo, lightProperties.LightColor);
+			const float3 pointTransLight = SharedData::skinData.sssParams.z > 0.5 ? lightColor : lightProperties.LightColor;  // (53aj) B5: distance attenuation only, no shadow
+			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
 			specularColorPBR += pointSpecularColor;
 #				if defined(WETNESS_EFFECTS)
 			if (waterRoughnessSpecular < 1.0 && !wetFilmInSkin && skinRainStrength <= 0.0)

@@ -37,6 +37,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	Translucency,
 	sssWidth,
 	UseSSS,
+	TransmissionUnshadowed,
 	FuzzStrength,
 	FuzzRoughness,
 	FuzzF0);
@@ -103,6 +104,14 @@ void Skin::DrawSettings()
 	ImGui::Spacing();
 
 	ImGui::Checkbox("Enable SSS Transmission", &settings.UseSSS);
+	// (53aj) B5
+	ImGui::Indent();
+	ImGui::Checkbox("Transmission Not Cut by Shadows", &settings.TransmissionUnshadowed);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Light shining through thin skin (ears, nostrils, fingers) is no longer cut off by the shadow of the side facing the light;");
+		ImGui::Text("the skin thickness alone decides how much gets through. Off = the old behaviour (the shadow also removes the glow).");
+	}
+	ImGui::Unindent();
 
 	ImGui::SliderFloat("Translucency", &settings.Translucency, 0.0f, 1.0f, "%.2f");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -569,7 +578,7 @@ Skin::SkinData Skin::GetCommonBufferData()
 	const auto& wet = globals::features::wetSkin.settings;
 	data.skinParams2 = float4(settings.SecondarySpecularStrength, std::clamp(wet.ExtraWetness, 0.0f, 2.0f), settings.F0, settings.BaseColorMultiplier);
 	data.skinDetailParams = float4(settings.SkinDetailTiling, settings.BodyTilingMultiplier, settings.SkinDetailStrength, float(settings.EnableSkinDetail && settings.EnableSkin));
-	data.sssParams = float4(settings.Translucency, settings.sssWidth, 0.0f, float(settings.UseSSS));
+	data.sssParams = float4(settings.Translucency, settings.sssWidth, settings.TransmissionUnshadowed ? 1.0f : 0.0f, float(settings.UseSSS));  // (53aj) z: B5
 	data.fuzzParams = float4(settings.FuzzStrength, settings.FuzzRoughness, settings.FuzzF0, settings.ExtraEdgeRoughness);
 	data.physicalParams = float4(settings.PhysicalMainRoughnessMultiplier, settings.PhysicalSecondRoughnessMultiplier, settings.PhysicalSpecularStrength, std::clamp(wet.FilmStrength, 0.0f, 3.0f));
 	data.wetParams = wet.WetParams;

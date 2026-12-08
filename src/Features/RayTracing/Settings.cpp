@@ -463,6 +463,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53w)
 		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
+		settings.HairOwnRays = read("HairOwnRays", defaults.HairOwnRays);  // (53aj)
 		settings.KeepCharactersInSunMap = read("KeepCharactersInSunMap", defaults.KeepCharactersInSunMap);
 		settings.PointBodyClothMark = read("PointBodyClothMark", defaults.PointBodyClothMark);
 		// (53ac) the shared Visibility rules
@@ -742,6 +743,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
 	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
+	o_json["HairOwnRays"] = settings.HairOwnRays;  // (53aj)
 	o_json["KeepCharactersInSunMap"] = settings.KeepCharactersInSunMap;
 	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
 	o_json["VisReferenceRules"] = settings.VisReferenceRules;  // (53ac)

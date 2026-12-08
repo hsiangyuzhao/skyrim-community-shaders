@@ -1347,6 +1347,8 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 	return count > 0.0 ? sum / count : SunVisibility[p].x;
 }
 
+// (53aj) TraceHairCS.hlsl includes this file for its helpers (PL_HAIR_PASS) and has a main of its own.
+#if !defined(PL_HAIR_PASS)
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
 groupshared uint gsMask[2];
@@ -2239,3 +2241,4 @@ groupshared uint gsMask[2];
 		RayCounter.InterlockedAdd(0, waveRays, previous);
 	}
 }
+#endif  // !PL_HAIR_PASS
