@@ -450,7 +450,7 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagPoints = 1u;  // TraceHairCS kHairPoints (cleared by Backend when the point trace does not run)
 	inline constexpr std::uint32_t kHairFlagSun = 2u;
 	inline constexpr std::uint32_t kHairFlagFirstPerson = 4u;
-	inline constexpr std::uint32_t kHairFlagFilter = 8u;
+	// 8u: (53aj draft) the 3 x 3 group filter, removed (TraceHairCS header).
 	inline constexpr std::uint32_t kHairFlagStoch = 16u;
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)

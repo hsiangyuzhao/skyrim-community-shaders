@@ -5237,6 +5237,10 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	}
 	if (!a_input.skinDraws || a_input.skinDraws->empty())  // no character in the BVH this frame
 		return;
+	// No alpha-tested hair-class shape this frame (bald, helmets, hoods): nothing to probe for (Lighting keeps the 53w rule).
+	if (std::none_of(a_input.skinDraws->begin(), a_input.skinDraws->end(),
+			[](const RayTracingRT::SkinDraw& d) { return d.partClass == RayProbe::kPartHair && d.alphaInfo != RayTracingRT::kInvalidAlphaInfo; }))
+		return;
 	const bool points = a_input.pointLights != nullptr;
 	const bool sun = a_input.sun;
 	if (!points && !sun)
@@ -5271,8 +5275,6 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	std::uint32_t flags = (points ? RayTracingRT::kHairFlagPoints : 0u) | (sun ? RayTracingRT::kHairFlagSun : 0u);
 	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->IsInFirstPerson())
 		flags |= RayTracingRT::kHairFlagFirstPerson;
-	if (EffectivePointDenoiser() != kPointRR)  // the DLSS RR route takes the raw rays (as the point trace's)
-		flags |= RayTracingRT::kHairFlagFilter;
 	if (settings.VisReferenceRules && settings.VisHairCaster && settings.VisHairStochastic)  // (53af) C. for the wearer's own hair cards
 		flags |= RayTracingRT::kHairFlagStoch;
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)

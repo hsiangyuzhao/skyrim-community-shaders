@@ -19,10 +19,10 @@
 //      except what the carrier / player's-own-light rules leave out; the wearer's own hair cards are tested like the 53af own-hair rule
 //      (Partial Transmission with kHairStoch), every other cut-out at its ray-tracing alpha test. Other hair cards of the same head do block:
 //      hair-on-hair shadow (depth) stays.
-//   3. Denoising: none of its own on the DLSS RR route (the raw rays are what Ray Reconstruction wants, as the point trace's rays there);
-//      otherwise (kHairFilter) a 3 x 3 box over this 8 x 8 group's hair pixels of the same hair layer (distance within kHairFilterTol +
-//      kHairFilterTolPerUnit x distance) that traced the same source -- one ray per light per pixel averaged over up to 9, then the
-//      upscaler's temporal accumulation (the water rays have no filter at all).
+//   3. Denoising: none of its own, on every route -- one ray per light per pixel and frame, accumulated by the upscaler's history (DLSS RR
+//      takes the raw rays as it does the point trace's on its route; the water rays likewise have no filter). A 3 x 3 same-layer box was
+//      tried: on the user's hair (tools/bodyrender aj) it halved the temporal std after accumulation but doubled the error against the
+//      reference (strand shadows smeared), so it was dropped.
 // Output HairLayer (u8, R32G32_UINT, the point table's offset kDynPointHair; Lighting reads it at t56):
 //   x = the receiver's distance from the camera (float bits, the low 8 mantissa bits replaced by the frame tag Params.w: a relative error
 //       below 3e-5) -- distance 0 = no hair answer at this pixel;
@@ -46,7 +46,8 @@ RWTexture2D<uint2> HairLayer : register(u8);
 static const uint kHairPoints = 1u;       // PLIdx holds this frame's slots: trace them
 static const uint kHairSun = 2u;          // trace the sun
 static const uint kHairFirstPerson = 4u;  // the player is in first person: nothing nearer than kFirstPersonNear (the third-person body)
-static const uint kHairFilter = 8u;       // not the RR route: the 3 x 3 group filter
+// 8u: (53aj draft) the 3 x 3 group filter -- removed (harness 53aj: it doubled the error of the accumulated result, the upscaler's history
+// already takes the noise of one ray per light per frame).
 static const uint kHairStoch = 16u;       // the wearer's own hair cards by Partial Transmission (53af C, Visibility.hlsli kVisHairStoch)
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
@@ -54,8 +55,6 @@ static const float kHairTMin = 0.02;      // the character ray's start (the rece
 static const float kHairNear = 1.0;       // the camera probe's start
 static const uint kHairProbeBudget = 32u; // rejected (undrawn) cut-out candidates of the camera probe; past it: no answer
 static const uint kHairNone = 63u;
-static const float kHairFilterTol = 0.5;
-static const float kHairFilterTolPerUnit = 0.002;
 static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the centre ray
 
 /// The hair surface on the camera ray of a pixel (step 1): true with its distance and triangle when the nearest drawn character surface in
@@ -179,14 +178,8 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	return u;
 }
 
-groupshared float gsHairT[64];    // the hair receiver's distance (0 = none)
-groupshared uint gsHairIds[64];   // the traced sources (4 x 8 bits; 0 = none)
-groupshared float4 gsHairVis[64]; // per slot: visibility, < 0 = none
-groupshared float gsHairSun[64];  // the sun: visibility, < 0 = none
-
-[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID)
 {
-	// No early return before the barrier: every thread reaches it.
 	const int2 p = int2(dtid.xy);
 	const uint hairFlags = asuint(C.Params.x);
 	const uint frame = uint(C.Params.y);
@@ -307,51 +300,6 @@ groupshared float gsHairSun[64];  // the sun: visibility, < 0 = none
 		}
 	}
 
-	// Step 3: the group's 3 x 3 filter (not on the RR route).
-	gsHairT[gi] = hair ? tHair : 0.0;
-	gsHairIds[gi] = idx.x | (idx.y << 8u) | (idx.z << 16u) | (idx.w << 24u);
-	gsHairVis[gi] = vis;
-	gsHairSun[gi] = sunVis;
-	GroupMemoryBarrierWithGroupSync();
-	[branch] if (hair && (hairFlags & kHairFilter))
-	{
-		const float tol = kHairFilterTol + kHairFilterTolPerUnit * tHair;
-		float4 sum = max(vis, 0.0);
-		float4 n = float4(vis >= 0.0);
-		float sunSum = max(sunVis, 0.0);
-		float sunN = sunVis >= 0.0 ? 1.0 : 0.0;
-		[loop] for (uint j = 0u; j < 9u; ++j)
-		{
-			const int2 g = int2(gtid.xy) + int2(int(j % 3u) - 1, int(j / 3u) - 1);
-			if (j == 4u || any(g < 0) || any(g > 7))
-				continue;
-			const uint gj = uint(g.y) * 8u + uint(g.x);
-			const float tj = gsHairT[gj];
-			if (!(tj > 0.0) || abs(tj - tHair) > tol)
-				continue;
-			const uint idsJ = gsHairIds[gj];
-			const float4 visJ = gsHairVis[gj];
-			[unroll] for (uint k = 0u; k < 4u; ++k)
-			{
-				if (idx[k] == 0u || !(vis[k] >= 0.0))
-					continue;
-				[unroll] for (uint m = 0u; m < 4u; ++m)
-				{
-					if (((idsJ >> (8u * m)) & 0xFFu) == idx[k] && visJ[m] >= 0.0) {
-						sum[k] += visJ[m];
-						n[k] += 1.0;
-					}
-				}
-			}
-			const float sunJ = gsHairSun[gj];
-			if (sunVis >= 0.0 && sunJ >= 0.0) {
-				sunSum += sunJ;
-				sunN += 1.0;
-			}
-		}
-		vis = select(n > 0.0, sum / max(n, 1.0), vis);
-		sunVis = sunN > 0.0 ? sunSum / sunN : sunVis;
-	}
 	[branch] if (write)
 	{
 		uint y = 0u;
