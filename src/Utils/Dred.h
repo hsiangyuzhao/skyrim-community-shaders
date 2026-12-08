@@ -13,7 +13,7 @@ namespace Util::Dred
 {
 	/// Before the first D3D12CreateDevice of the process (every creation site calls it; the first call does the work, once). Reads the
 	/// Ray Tracing setting "CrashDiagnostics" from SettingsUser.json directly (feature settings are not loaded yet at swap-chain creation);
-	/// default on. Logs once whether DRED was enabled.
+	/// default off. Logs once whether DRED was enabled.
 	void EnableBeforeDeviceCreation();
 
 	/// True when EnableBeforeDeviceCreation turned DRED on.

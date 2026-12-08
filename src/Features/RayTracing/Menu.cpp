@@ -617,8 +617,8 @@ void RayTracing::DrawDiagnostics()
 		ImGui::Checkbox("Crash Diagnostics (DRED)", &settings.CrashDiagnostics);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("If the graphics card crashes (the game freezes or closes with a device-removed error), the log names the GPU work that was");
-			ImGui::Text("  running and the memory it touched (Windows' DRED). No change to the picture; a very small cost. Takes effect after a");
-			ImGui::Text("  restart (save the settings first). Currently %s.", Util::Dred::Enabled() ? "on" : "off");
+			ImGui::Text("  running and the memory it touched (Windows' DRED). No change to the picture. Costs a few percent of the D3D12");
+			ImGui::Text("  work (Microsoft: 2-5%), so it is off by default: tick it, save, restart the game. Takes effect after a restart. Currently %s.", Util::Dred::Enabled() ? "on" : "off");
 		}
 		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",

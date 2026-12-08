@@ -15,26 +15,26 @@ namespace Util::Dred
 		std::atomic<bool> g_enabled{ false };
 		std::atomic<bool> g_reported{ false };
 
-		/// The Ray Tracing setting "CrashDiagnostics" as SettingsUser.json holds it (true when missing or unreadable).
+		/// The Ray Tracing setting "CrashDiagnostics" as SettingsUser.json holds it (false when missing or unreadable: default off).
 		bool SettingOn()
 		{
 			try {
 				const std::filesystem::path path = Util::PathHelpers::GetSettingsUserPath();
 				std::ifstream file(path);
 				if (!file.is_open())
-					return true;
+					return false;
 				const json j = json::parse(file, nullptr, false, true);
 				if (j.is_discarded() || !j.is_object())
-					return true;
+					return false;
 				const auto feature = j.find("Ray Tracing");
 				if (feature == j.end() || !feature->is_object())
-					return true;
+					return false;
 				const auto value = feature->find("CrashDiagnostics");
 				if (value == feature->end() || !value->is_boolean())
-					return true;
+					return false;
 				return value->get<bool>();
 			} catch (...) {
-				return true;
+				return false;
 			}
 		}
 
@@ -146,7 +146,7 @@ namespace Util::Dred
 
 	void Name(ID3D12Object* a_object, std::string_view a_name)
 	{
-		if (!a_object || a_name.empty())
+		if (!g_enabled.load() || !a_object || a_name.empty())  // off: no object names either (zero DRED-related calls)
 			return;
 		const int n = MultiByteToWideChar(CP_UTF8, 0, a_name.data(), static_cast<int>(a_name.size()), nullptr, 0);
 		if (n <= 0)
