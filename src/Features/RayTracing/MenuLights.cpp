@@ -331,6 +331,24 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  and is skipped when the light is in front of it. Before, it was always skipped. Also used by the sun.");
 			ImGui::Text("Off: 53aa.");
 		}
+		// (53ai) The character self-shadow terminator (shared by the sun and the point lights).
+		ImGui::Checkbox("Own Body: Facet-Scale Hits Ignored", &settings.VisNearRelease);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Where the skin turns away from a light, the game's coarse face and body mesh used to shadow itself with its own");
+			ImGui::Text("  neighbouring triangles: notched, jagged shadow edges on cheeks, under the nose, on the neck and the belly. A shadow");
+			ImGui::Text("  ray that meets the same stretch of skin again within about a unit is now let through. Real folds (under the breasts,");
+			ImGui::Text("  the jaw over the neck, an arm against the body) still shadow: there the skin met faces back toward the pixel.");
+			ImGui::Text("  Also used by the sun. In Characters: Shadow Blockers the let-through hits show as light-green stripes.");
+			ImGui::Text("Off: 53af.");
+		}
+		ImGui::Checkbox("Own Body: Shading Offset", &settings.VisShadingOffset);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Blender Cycles' 'Shading Offset' for the shadow terminator: the light on skin fades out a little before the skin turns");
+			ImGui::Text("  fully away from it, so the coarse mesh's own shadow edge falls where the light is already gone. Hides the remaining");
+			ImGui::Text("  notches, but every lit character gets a little darker where the light hits at a slant (about 4 - 15 % less light on");
+			ImGui::Text("  the skin, measured offline). Also used by the sun (not with the SIGMA denoiser).");
+			ImGui::Text("Off: 53af.");
+		}
 		ImGui::Checkbox("Own Hair Casts Like Any Caster", &settings.VisHairCaster);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("A character's own hair (and other cut-out parts) shadows her face and body like anything else: the fringe shadows the");

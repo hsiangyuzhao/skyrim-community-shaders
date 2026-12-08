@@ -135,6 +135,7 @@ namespace RayProbe
 			add(kStatusSmoothRay, "smooth-start ray ran");
 			add(kStatusBelowSmooth, "below the smooth surface (own body not tested)");
 			add(kStatusBelowTested, "below the smooth surface, own body tested anyway (53ac)");
+			add(kStatusShadeOffset, "shading offset applied (53ai)");
 			add(kStatusBlocked, "BLOCKED");
 			return out.empty() ? std::string("-") : out;
 		}
@@ -237,9 +238,11 @@ namespace RayProbe
 			{
 				const std::uint32_t body2 = w.U(31);
 				point["sharedRules"] = { { "ownBodyBelowSmoothTested", (body2 & 128u) != 0u }, { "receivingTriangleBySide", (body2 & 256u) != 0u },
-					{ "ownHairOrdinaryCaster", (body2 & 512u) != 0u }, { "waterCharactersFromSurface", (body2 & 1024u) != 0u } };
+					{ "ownHairOrdinaryCaster", (body2 & 512u) != 0u }, { "waterCharactersFromSurface", (body2 & 1024u) != 0u },
+					{ "facetScaleHitsIgnored", (body2 & 16384u) != 0u }, { "shadingOffset", (body2 & 32768u) != 0u } };  // (53ai)
 				lines.push_back(std::format("  shared rules (53ac): below the smooth surface tested {}, receiving triangle by its side {}, own hair as caster {}, water from the surface {}",
 					(body2 & 128u) ? "on" : "off", (body2 & 256u) ? "on" : "off", (body2 & 512u) ? "on" : "off", (body2 & 1024u) ? "on" : "off"));
+				lines.push_back(std::format("  terminator rules (53ai): facet-scale hits ignored {}, shading offset {}", (body2 & 16384u) ? "on" : "off", (body2 & 32768u) ? "on" : "off"));
 			}
 			point["K"] = w.U(32);
 			point["threshold"] = w.F(33);
@@ -282,6 +285,10 @@ namespace RayProbe
 				lines.push_back(std::format("  [{}] {} -- at {} radius {:.0f} -- contribution {:.4f}", k < 6 ? std::format("slot {}", k + 1) : std::string("remainder"),
 					lightText, VecText(world(lpos)), w.F(L + 48), w.F(L + 35)));
 				lines.push_back(std::format("    status: {}", StatusText(status)));
+				if (status & kStatusShadeOffset) {  // (53ai)
+					s["shadingOffsetFactor"] = w.F(L + 50);
+					lines.push_back(std::format("    shading offset (53ai): the sample's lit share x {:.3f} (the smooth skin turns away from this light)", w.F(L + 50)));
+				}
 				if (status & kStatusTraced) {
 					const auto origin = w.V(L + 2);
 					s["ray"] = { { "origin", Vec(world(origin)) }, { "offset", Vec(w.V(L + 5)) }, { "offsetLength", w.F(L + 8) }, { "tMin", 0.0f },
@@ -427,6 +434,11 @@ namespace RayProbe
 					(!sunRecvBody ? "rule on, the pixel is not on an opaque ray-traced character (53aa rays)" :
 					((sunRecvFlags & 1u) ? std::format("tested from the smooth start {} (53ac shared rules)", VecText(world(w.V(S + 42)))) :
 										   std::string("rule on, no smooth start (no surface record): 53aa rays")))));
+				// (53ai) Own Body: Shading Offset (header word 48, written with the receiver; 1 = not applied).
+				if (sunOwnRule && sunRecvBody && (sunRecvFlags & 1u) && w.F(S + 48) < 1.0f) {
+					sun["shadingOffsetFactor"] = w.F(S + 48);
+					lines.push_back(std::format("  shading offset (53ai): visibility x {:.3f} (the smooth skin turns away from the sun)", w.F(S + 48)));
+				}
 			} else {
 				lines.push_back("SUN -- not traced (no sun this frame: the trace ran for the RT Geometry view only)");
 			}

@@ -59,6 +59,7 @@ float3 DbgRuleColour(uint r)
 	case 7u: return float3(0.2, 0.4, 1.0);   // own-body facing rule: blue
 	case 8u: return float3(0.55, 0.0, 1.0);  // (53ac) below the smooth surface, own body not tested: violet
 	case 10u: return float3(0.0, 0.55, 0.55); // (53ac) the receiving triangle met from inside: teal
+	case 11u: return float3(0.6, 1.0, 0.6);   // (53ai) the same stretch of skin within the facet scale: light green
 	default: return float3(1.0, 0.0, 0.0);   // other: red
 	}
 }
