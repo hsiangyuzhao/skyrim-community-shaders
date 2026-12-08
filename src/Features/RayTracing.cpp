@@ -7530,7 +7530,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		if (regSweep) {
 			// (53au) Register Sweeps: both register variants or neither (a failure: the switch off this session, the variants below).
 			fastStab = PointV2FastStabShader(stabSkip, stab3x3, antiLag, true);
-			fastFix = fastStab ? PointV2FastFixShader(count, fixPerf, true) : nullptr;
+			fastFix = fastStab ? PointV2FastFixShader(count, fixPerf, true, false) : nullptr;
 			if (!fastStab || !fastFix) {
 				pointV2RegSweepFailed = true;
 				regSweep = false;
@@ -7545,12 +7545,12 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 				stabSkip = stab3x3 = antiLag = false;
 				fastStab = PointV2FastStabShader(false, false, false, false);
 			}
-			fastFix = PointV2FastFixShader(count, fixPerf, false);
+			fastFix = PointV2FastFixShader(count, fixPerf, false, false);
 			if (!fastFix && fixPerf) {
 				pointV2FixPerfFailed = true;
 				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
 				fixPerf = false;
-				fastFix = PointV2FastFixShader(count, false, false);
+				fastFix = PointV2FastFixShader(count, false, false, false);
 			}
 		}
 		liteFix = settings.PointV2LiteFix && !pointV2LiteFixFailed && fastFix != nullptr;  // (53av) the Fix variant above + PL_FIXLITE
