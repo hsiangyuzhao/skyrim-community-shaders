@@ -85,6 +85,9 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
 	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
 		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
+	text += std::format(", v2 fast path {}, v2 count work {}, v2 tile classification {}, v2 history-scaled wide {}, v2 entry without double work {}",
+		settings.PointV2FastPath ? (pointV2FastFailed ? "failed" : "on") : "off", settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : "on") : "off",
+		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2HistScale ? "on" : "off", settings.PointV2Entry ? "on" : "off");  // (53ah)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
 		settings.PointMemorylessChoice ? "on" : "off", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
@@ -214,6 +217,11 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_precise_match"] = settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off";  // (50g)
 	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
 	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
+	j["point_v2_fast_path"] = settings.PointV2FastPath ? (pointV2FastFailed ? "failed" : (pointV2FastUsed ? "on" : "on (not running)")) : "off";  // (53ah)
+	j["point_v2_count_work"] = settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : (pointV2CountUsed ? "on" : "on (not running)")) : "off";
+	j["point_v2_tile_classification"] = settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : (pointV2TileClassUsed ? "on" : "on (not running)")) : "off";
+	j["point_v2_history_scaled_wide"] = settings.PointV2HistScale ? (pointV2HistScaleUsed ? "on" : "on (not running)") : "off";
+	j["point_v2_entry_without_double_work"] = settings.PointV2Entry ? (pointV2EntryUsed ? "on" : "on (not running)") : "off";
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;

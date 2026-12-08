@@ -522,6 +522,18 @@ public:
 		// (not exact: about 0.01 % of the values differ, by at most about 0.26).
 		bool PointV2FastPath = true;
 		bool PointV2FastPlane = false;
+		// (53ah) Under the Fast Path (Point Light Shadows > Point Lights > Advanced; all off = 53ae exactly):
+		//   PointV2CountWork "Penumbra v2: Count Filter Work" (PL_COUNT): per-frame probe / wide-pass / Fix counts (Diagnostics line, F7);
+		//   PointV2TileClass "Penumbra v2: Tile Classification" (PL_TILECLASS + PointTileClassCS): per 8 x 8 tile and source the probe's
+		//     answer; tiles whose samples within 32 px are all lit or all blocked skip the wide pass (same result there);
+		//   PointV2HistScale "Penumbra v2: History-Scaled Wide Pass" (PL_HISTSCALE): converged slots with a partial history skip the wide pass
+		//     where the history agrees with the 3x3, else fewer taps on a smaller disc;
+		//   PointV2Entry "Penumbra v2: Entry Without Double Work" (PL_ENTRY + PL_TILEROT): slots the Fix pass rebuilds get no wide pass; one
+		//     tap rotation per 8 x 8 block.
+		bool PointV2CountWork = true;
+		bool PointV2TileClass = true;
+		bool PointV2HistScale = false;  // default off: measured +5 - 14 % error on a soft fill for -0.03 .. -0.1 ms (53ah)
+		bool PointV2Entry = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1784,15 +1796,46 @@ private:
 	void ReleasePointV2Scratch();
 	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS (always PL_STAB + PL_FILL; index wide | clean << 1 | match << 2 | hplane << 3), the
 	// LDS Stab and copy-free Fix variants, the tap pack; the packed taps (R32G32_UINT, render size) and the UNORM byte ramp (R8_UNORM 256 x 1).
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[16];
+	// (53ah) + count << 4 | tile classification << 5 | history scale << 6 | entry << 7.
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[256];
 	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabLdsCS, pointDenoiseV2FixNoCopyCS, pointTapPackCS;
+	// (53ah) Penumbra v2: Count Filter Work: the Fix pass's counting twin (PL_NOCOPY + PL_COUNT) and the counter (8 words: PointDenoiseV2FastCS
+	// PL_COUNT), read back a few frames late like the moving-pixel counter.
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FixNoCopyCountCS;
+	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
+	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
+	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;
+	std::array<std::uint32_t, kPointCleanRing> pointV2StatsStagingFrame{};
+	std::uint32_t pointV2StatsCursor = 0;
+	bool pointV2StatsFailed = false;
+	std::uint32_t pointV2StatsValues[8]{};   // the newest read-back (PointDenoiseV2FastCS PL_COUNT words)
+	std::uint32_t pointV2StatsFrame = 0;     // ... its frame (0 = none)
+	bool pointV2StatsNew = false;            // ... arrived this frame (F7 shows it once)
+	bool pointV2CountUsed = false;           // the last Penumbra v2 dispatch counted
+	ID3D11UnorderedAccessView* PointV2StatsBegin();
+	void PointV2StatsEnd();
+	void ReadPointV2Stats();
+	void ReleasePointV2Stats();
+	// (53ah) Penumbra v2: Tile Classification: PointTileClassCS (classify, dilate H, dilate V) and its two raw buffers (64 bytes per 8 x 8 tile:
+	// about 3.7 MB each at 2560 x 1440).
+	winrt::com_ptr<ID3D11ComputeShader> pointTileClassCS, pointTileClassHCS, pointTileClassVCS;
+	winrt::com_ptr<ID3D11Buffer> pointTileClassBuffer[2];
+	winrt::com_ptr<ID3D11ShaderResourceView> pointTileClassSRV[2];
+	winrt::com_ptr<ID3D11UnorderedAccessView> pointTileClassUAV[2];
+	std::uint32_t pointTileClassTiles = 0;
+	std::uint64_t pointTileClassBytes = 0;
+	bool pointTileClassFailed = false;  // its shaders or buffers failed: off this session
+	bool pointV2TileClassUsed = false, pointV2HistScaleUsed = false, pointV2EntryUsed = false;  // (status line)
+	bool EnsurePointTileClass(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleasePointTileClass();
 	DenoiseTexture pointTapPacked;
 	winrt::com_ptr<ID3D11Texture2D> pointUnormRamp;
 	winrt::com_ptr<ID3D11ShaderResourceView> pointUnormRampSRV;
 	std::uint64_t pointV2FastBytes = 0;
 	bool pointV2FastFailed = false;  // a Fast Path shader / texture failed: the 53w chain this session
 	bool pointV2FastUsed = false;    // the last Penumbra v2 dispatch ran the Fast Path (status line)
-	ID3D11ComputeShader* PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane);
+	ID3D11ComputeShader* PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count = false, bool a_tileClass = false,
+		bool a_histScale = false, bool a_entry = false);
 	bool EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointV2Fast();
 	/// (53aa) The point-light denoiser GPU time as before the split buckets: main (tiles, tap pack) + Stab + Fix (last samples, or smoothed).

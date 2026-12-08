@@ -253,6 +253,11 @@ namespace Util::FrameTrace
 		// (53aa) Point-light denoiser GPU time per pass (ms, -1 = not run): RayTracingPointDenoise (tiles + tap pack + main), Stab, Fix (+ the 53w
 		// copies), Remainder; total = the four. plDenoiseGpuMs (rt_pl_denoise_gpu_ms) stays main + Stab + Fix.
 		float plDnMainGpuMs = -1.0f, plDnStabGpuMs = -1.0f, plDnFixGpuMs = -1.0f, plDnRemGpuMs = -1.0f, plDnTotalGpuMs = -1.0f;
+		// (53ah) Penumbra v2: Count Filter Work, one read-back per row (-1 = none on this row / switch off): (pixel, slot) probes, wide passes,
+		// wide-pass taps read, wide passes skipped by Tile Classification / History-Scaled Wide Pass / Entry Without Double Work, pixels / slots
+		// the Fix pass rebuilt; age = frames since the frame it measured.
+		std::int64_t plDnProbe = -1, plDnWide = -1, plDnTaps = -1, plDnTileSkip = -1, plDnHistSkip = -1, plDnEntrySkip = -1, plDnFixPx = -1, plDnFixSlots = -1;
+		int plDnCountAge = -1;
 	};
 	void OnRayTracingDetail(const RayTracingDetail& a_detail);
 

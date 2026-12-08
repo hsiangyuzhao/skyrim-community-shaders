@@ -1915,6 +1915,10 @@ void RayTracing::ClearShaderCache()
 	pointDenoiseV2StabLdsCS = nullptr;
 	pointDenoiseV2FixNoCopyCS = nullptr;
 	pointTapPackCS = nullptr;
+	pointDenoiseV2FixNoCopyCountCS = nullptr;  // (53ah)
+	pointTileClassCS = nullptr;
+	pointTileClassHCS = nullptr;
+	pointTileClassVCS = nullptr;
 	pointRemCS = nullptr;  // (50n)
 	pointRemTemporalCS = nullptr;
 	for (auto& v2Shader : pointDenoiseV2CS)  // (50b)
@@ -1987,8 +1991,18 @@ void RayTracing::PrecompileShaders()
 				if (fi)
 					GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS");
 				if (st && fi && settings.PointV2FastPath && !pointV2FastFailed) {  // (53aa) Penumbra v2: Fast Path (both widths)
-					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane);
-					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane);
+					// (53ah) With the switches under it as they are.
+					const bool co = settings.PointV2CountWork && !pointV2StatsFailed, tc = settings.PointV2TileClass && !pointTileClassFailed;
+					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry);
+					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry);
+					if (co)
+						GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
+							"PL_NOCOPY,PL_COUNT");
+					if (tc) {
+						GetShaderDefined(pointTileClassCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS", nullptr);
+						GetShaderDefined(pointTileClassHCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate H)", "PL_TILE_DILATE_H");
+						GetShaderDefined(pointTileClassVCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate V)", "PL_TILE_DILATE_V");
+					}
 					GetShaderDefined(pointDenoiseV2StabLdsCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS (PL_LDS)", "PL_LDS");
 					GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
 					GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
@@ -2185,22 +2199,27 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
 }
 
-ID3D11ComputeShader* RayTracing::PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane)
+ID3D11ComputeShader* RayTracing::PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count, bool a_tileClass, bool a_histScale,
+	bool a_entry)
 {
 	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS, always with PL_STAB + PL_FILL (it only runs with both); the rest as PointDenoiseV2CS's.
-	static const std::array<std::string, 16> kDefines = [] {
-		std::array<std::string, 16> d;
-		for (std::uint32_t i = 0; i < 16; ++i) {
+	// (53ah) + PL_COUNT, PL_TILECLASS, PL_HISTSCALE, PL_ENTRY (with PL_TILEROT); none of them: the 53ae defines exactly.
+	static const std::array<std::string, 256> kDefines = [] {
+		std::array<std::string, 256> d;
+		for (std::uint32_t i = 0; i < 256; ++i) {
 			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" } })
 				if (i & bit)
 					d[i] += std::string(name) + ",";
 			d[i] += "PL_STAB,PL_FILL";
-			if (i & 8u)
-				d[i] += ",PL_HPLANE";
+			for (const auto& [bit, name] : { std::pair{ 8u, "PL_HPLANE" }, std::pair{ 16u, "PL_COUNT" }, std::pair{ 32u, "PL_TILECLASS" }, std::pair{ 64u, "PL_HISTSCALE" },
+					 std::pair{ 128u, "PL_ENTRY,PL_TILEROT" } })
+				if (i & bit)
+					d[i] += "," + std::string(name);
 		}
 		return d;
 	}();
-	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_hplane ? 8u : 0u);
+	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_hplane ? 8u : 0u) | (a_count ? 16u : 0u) | (a_tileClass ? 32u : 0u) |
+	                            (a_histScale ? 64u : 0u) | (a_entry ? 128u : 0u);
 	const std::string name = "PointDenoiseV2FastCS [" + kDefines[index] + "]";
 	return GetShaderDefined(pointDenoiseV2FastCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FastCS.hlsl", name.c_str(), kDefines[index].c_str());
 }
@@ -3224,6 +3243,7 @@ void RayTracing::ReportFrame()
 {
 	NotePointOutcome();     // (50f) F7 rt_pl_drop_reason, the short drop-out log line
 	ReadPointCleanStats();  // (50f) the moving-pixel counts of a few frames ago
+	ReadPointV2Stats();     // (53ah) the Penumbra v2 work counts of a few frames ago
 	LogCharacterEvents();   // (50p) D1 / D2
 	if (pointCapture.Busy()) [[unlikely]] {
 		// (50h) Capture Shadow Pipeline Frames: this frame's end (a frame without the denoiser is recorded with its reason), the read-backs.
@@ -3662,6 +3682,18 @@ void RayTracing::PublishCpuSplit()
 	handOffPendingTrace = -1;
 	// (50f) Point-light drop-outs: this frame's outcome; the moving-pixel share and the trace's lit-pixel count, each once on arrival.
 	detail.plDropReason = pumpThisFrame ? kPLDropNotRunning : pointDrop;
+	if (pointV2StatsNew) {  // (53ah) Penumbra v2: Count Filter Work
+		const auto& v = pointV2StatsValues;
+		detail.plDnProbe = v[0];
+		detail.plDnWide = v[1];
+		detail.plDnTaps = v[2];
+		detail.plDnTileSkip = v[3];
+		detail.plDnHistSkip = v[4];
+		detail.plDnEntrySkip = v[5];
+		detail.plDnFixPx = v[6];
+		detail.plDnFixSlots = v[7];
+		detail.plDnCountAge = static_cast<int>(globals::state->frameCount - pointV2StatsFrame);
+	}
 	if (pointCleanStatsNew) {
 		detail.plMovingPct = pointCleanStats[1] > 0 ? static_cast<float>(100.0 * static_cast<double>(pointCleanStats[2]) / static_cast<double>(pointCleanStats[1])) : 0.0f;
 		detail.plMovingAge = static_cast<int>(globals::state->frameCount - pointCleanStatsFrame);
@@ -5883,6 +5915,7 @@ void RayTracing::ReleasePointDenoiser()
 {
 	UnbindPointLights();
 	ReleasePointCleanCounter();  // (50f)
+	ReleasePointV2Stats();       // (53ah)
 	for (auto* t : { &pointVis[0], &pointVis[1], &pointIdx[0], &pointIdx[1], &pointDist[0], &pointDist[1] })
 		*t = {};
 	pointHistoryValid = false;
@@ -6049,6 +6082,7 @@ void RayTracing::ReleasePointV2()
 		UnbindPointLights();
 	ReleasePointV2Scratch();  // (50i)
 	ReleasePointV2Fast();     // (53aa)
+	ReleasePointTileClass();  // (53ah)
 	pointLen[0] = {};
 	pointLen[1] = {};
 	pointRaw = {};
@@ -7038,10 +7072,41 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ID3D11ComputeShader* fastStab = nullptr;
 	ID3D11ComputeShader* fastFix = nullptr;
 	ID3D11ComputeShader* fastPack = nullptr;
+	// (53ah) The switches under the Fast Path (all off: the 53ae shaders and dispatch exactly). Tile Classification: PointTileClassCS's three
+	// passes and two buffers; Count Filter Work: the counting Fix twin and the counter (cleared here, read back a few frames late).
+	bool tileClass = false, histScale = false, entry = false, count = false;
+	ID3D11UnorderedAccessView* statsUAV = nullptr;
 	if (fast) {
-		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane);
+		histScale = settings.PointV2HistScale;
+		entry = settings.PointV2Entry;
+		tileClass = settings.PointV2TileClass && !pointTileClassFailed;
+		if (tileClass &&
+			!(GetShaderDefined(pointTileClassCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS", nullptr) &&
+				GetShaderDefined(pointTileClassHCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate H)", "PL_TILE_DILATE_H") &&
+				GetShaderDefined(pointTileClassVCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate V)", "PL_TILE_DILATE_V") &&
+				EnsurePointTileClass(pending.width, pending.height))) {
+			tileClass = false;
+			pointTileClassFailed = true;
+			ReleasePointTileClass();
+			logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
+		}
+		count = settings.PointV2CountWork && !pointV2StatsFailed;
+		ID3D11ComputeShader* countFix = nullptr;
+		if (count) {
+			countFix = GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
+				"PL_NOCOPY,PL_COUNT");
+			statsUAV = countFix ? PointV2StatsBegin() : nullptr;
+			if (!statsUAV) {
+				count = false;
+				pointV2StatsFailed = true;
+				ReleasePointV2Stats();
+				logger::warn("[RayTracing] Penumbra v2: Count Filter Work: its shader or counter failed: off this session");
+			}
+		}
+		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry);
 		fastStab = GetShaderDefined(pointDenoiseV2StabLdsCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS (PL_LDS)", "PL_LDS");
-		fastFix = GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
+		fastFix = count ? countFix :
+		                  GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
 		fastPack = GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
 		if (fastMain && fastStab && fastFix && fastPack && EnsurePointV2Fast(pending.width, pending.height))
 			shader = fastMain;
@@ -7051,9 +7116,13 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			ReleasePointV2Fast();
 			logger::warn("[RayTracing] Penumbra v2: Fast Path: {}: off this session (the 53w denoiser runs)",
 				(fastMain && fastStab && fastFix && fastPack) ? "its textures could not be created" : "a shader did not compile");
+			tileClass = histScale = entry = count = false;
+			statsUAV = nullptr;
 		}
 	} else if (pointTapPacked.texture && !pointCapture.Wants())
 		ReleasePointV2Fast();  // switched off (or not used in this mode): the memory back
+	if (!tileClass && pointTileClassBuffer[0] && !pointCapture.Wants())
+		ReleasePointTileClass();  // (53ah) switched off / not used: the memory back
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
@@ -7137,12 +7206,36 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
 		context->CSSetShaderResources(0, 2, nullPackSrv);
 		context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+		if (tileClass) {
+			// (53ah) Tile Classification: per 8 x 8 tile and source the record (buffer 0), dilated by 4 tiles horizontally (-> buffer 1), then
+			// vertically (-> buffer 0, the main pass's t13).
+			const std::uint32_t gx = (pending.width + 7) / 8, gy = (pending.height + 7) / 8;
+			ID3D11ShaderResourceView* clsSrv[2] = { pointTapPacked.srv.get(), wide ? backend.PointWideSRV() : nullptr };
+			ID3D11UnorderedAccessView* clsUav[1] = { pointTileClassUAV[0].get() };
+			context->CSSetShaderResources(0, 2, clsSrv);
+			context->CSSetUnorderedAccessViews(0, 1, clsUav, nullptr);
+			context->CSSetShader(pointTileClassCS.get(), nullptr, 0);
+			context->Dispatch(gx, gy, 1);
+			context->CSSetShaderResources(0, 2, nullPackSrv);
+			context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+			for (std::uint32_t pass = 0; pass < 2; ++pass) {
+				ID3D11ShaderResourceView* inSrv[1] = { pointTileClassSRV[pass].get() };
+				ID3D11UnorderedAccessView* outUav[1] = { pointTileClassUAV[pass ^ 1u].get() };
+				context->CSSetShaderResources(0, 1, inSrv);
+				context->CSSetUnorderedAccessViews(0, 1, outUav, nullptr);
+				context->CSSetShader(pass == 0 ? pointTileClassHCS.get() : pointTileClassVCS.get(), nullptr, 0);
+				context->Dispatch((gx + 3) / 4, gy, 1);
+				context->CSSetShaderResources(0, 1, nullPackSrv);
+				context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+			}
+		}
 	}
-	ID3D11ShaderResourceView* srvs[13] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
+	ID3D11ShaderResourceView* srvs[14] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
 		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr,
 		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr,
-		fast ? pointTapPacked.srv.get() : nullptr, fast ? pointUnormRampSRV.get() : nullptr };  // (53aa) t11 / t12: the Fast Path only
-	const UINT srvCount = fast ? 13u : 11u;
+		fast ? pointTapPacked.srv.get() : nullptr, fast ? pointUnormRampSRV.get() : nullptr,  // (53aa) t11 / t12: the Fast Path only
+		tileClass ? pointTileClassSRV[0].get() : nullptr };                                     // (53ah) t13: Tile Classification only
+	const UINT srvCount = tileClass ? 14u : (fast ? 13u : 11u);
 	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
 	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
 	// The final outputs (also what the capture records after the last pass).
@@ -7152,7 +7245,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	const UINT uavCount = counterUAV ? 9u : 8u;
 	// (50i) PL_STAB: the first pass writes this frame's filtered result (u0), slots 4 - 5 (u4) and the history (u9) into scratch textures,
 	// the history length code into OutLen; PL_FILL: + the wide-pass radius (u10).
-	ID3D11UnorderedAccessView* passUavs[11];
+	ID3D11UnorderedAccessView* passUavs[12]{};
 	std::copy_n(uavs, 11, passUavs);
 	UINT passUavCount = uavCount;
 	if (v2Stab) {
@@ -7168,6 +7261,10 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		passUavs[10] = pointV2Radius.uav.get();
 		passUavCount = 11u;
 	}
+	if (count) {
+		passUavs[11] = statsUAV;  // (53ah) Count Filter Work (the Fast Path only: v2Fill is on)
+		passUavCount = 12u;
+	}
 	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
 		std::string defines;
 		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" }, std::pair{ v2Stab, "PL_STAB" },
@@ -7181,8 +7278,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[13]{};
-	ID3D11UnorderedAccessView* nullUavs[11]{};
+	ID3D11ShaderResourceView* nullSrvs[14]{};
+	ID3D11UnorderedAccessView* nullUavs[12]{};
 	ID3D11Buffer* nullCbs[2]{};
 	context->CSSetShaderResources(0, srvCount, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
@@ -7221,7 +7318,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		}
 		ID3D11ShaderResourceView* fixSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointLen[write].srv.get(),
 			wide ? pointV2SpatialWide.srv.get() : nullptr, pointV2Radius.srv.get() };
-		ID3D11UnorderedAccessView* fixUavs[4] = { pointVis[write].uav.get(), nullptr, wide ? pointWide[write].uav.get() : nullptr, plDebug ? debugColorUAV.get() : nullptr };
+		ID3D11UnorderedAccessView* fixUavs[4] = { pointVis[write].uav.get(), count ? statsUAV : nullptr, wide ? pointWide[write].uav.get() : nullptr, plDebug ? debugColorUAV.get() : nullptr };
 		context->CSSetShaderResources(0, 6, fixSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, fixUavs, nullptr);
 		context->CSSetShader(fast ? fastFix : fixShader, nullptr, 0);
@@ -7229,10 +7326,16 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->CSSetShaderResources(0, 6, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
 		timers->End(Util::GpuBucket::RayTracingPointFix);
+		if (count)
+			PointV2StatsEnd();  // (53ah) the main pass and the Fix pass counted
 	}
 	pointV2StabUsed = v2Stab;
 	pointV2FillUsed = v2Fill;
 	pointV2FastUsed = fast;
+	pointV2CountUsed = count;  // (53ah)
+	pointV2TileClassUsed = tileClass;
+	pointV2HistScaleUsed = histScale;
+	pointV2EntryUsed = entry;
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]
@@ -7705,6 +7808,138 @@ void RayTracing::ReleasePointCleanCounter()
 		staging = nullptr;
 	pointCleanStagingFrame.fill(0);
 	pointCleanCursor = 0;
+}
+
+ID3D11UnorderedAccessView* RayTracing::PointV2StatsBegin()
+{
+	// (53ah) Penumbra v2: Count Filter Work: 8 words (PointDenoiseV2FastCS PL_COUNT 0 - 5, PointDenoiseV2FixCS PL_COUNT 6 - 7), cleared every frame,
+	// copied to a ring of staging buffers after the Fix pass and read back a few frames late without waiting (as the moving-pixel counter).
+	if (!pointV2Stats) {
+		auto* device = globals::d3d::device;
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = 32;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+		HRESULT hr = device->CreateBuffer(&desc, nullptr, pointV2Stats.put());
+		if (SUCCEEDED(hr)) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uavDesc.Buffer.NumElements = 8;
+			uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+			hr = device->CreateUnorderedAccessView(pointV2Stats.get(), &uavDesc, pointV2StatsUAV.put());
+		}
+		D3D11_BUFFER_DESC stagingDesc{};
+		stagingDesc.ByteWidth = 32;
+		stagingDesc.Usage = D3D11_USAGE_STAGING;
+		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		for (auto& staging : pointV2StatsStaging)
+			if (SUCCEEDED(hr))
+				hr = device->CreateBuffer(&stagingDesc, nullptr, staging.put());
+		if (FAILED(hr)) {
+			ReleasePointV2Stats();
+			logger::warn("[RayTracing] Penumbra v2: could not create the work counter (0x{:08X})", static_cast<std::uint32_t>(hr));
+			return nullptr;
+		}
+	}
+	const UINT zero[4]{};
+	globals::d3d::context->ClearUnorderedAccessViewUint(pointV2StatsUAV.get(), zero);
+	return pointV2StatsUAV.get();
+}
+
+void RayTracing::PointV2StatsEnd()
+{
+	const std::uint32_t slot = pointV2StatsCursor % kPointCleanRing;
+	if (!pointV2Stats || !pointV2StatsStaging[slot])
+		return;
+	globals::d3d::context->CopyResource(pointV2StatsStaging[slot].get(), pointV2Stats.get());
+	pointV2StatsStagingFrame[slot] = std::max(globals::state->frameCount, 1u);
+	pointV2StatsCursor = (pointV2StatsCursor + 1) % kPointCleanRing;
+}
+
+void RayTracing::ReadPointV2Stats()
+{
+	// (53ah) The oldest written copy at least two frames old, without waiting (ReadPointCleanStats).
+	pointV2StatsNew = false;
+	auto* context = globals::d3d::context;
+	const std::uint32_t frame = globals::state->frameCount;
+	for (std::uint32_t i = 0; i < kPointCleanRing; ++i) {
+		const std::uint32_t slot = (pointV2StatsCursor + i) % kPointCleanRing;
+		if (pointV2StatsStagingFrame[slot] == 0 || frame - pointV2StatsStagingFrame[slot] < 2 || !pointV2StatsStaging[slot])
+			continue;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (context->Map(pointV2StatsStaging[slot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) != S_OK || !mapped.pData)
+			continue;
+		std::memcpy(pointV2StatsValues, mapped.pData, sizeof(pointV2StatsValues));
+		context->Unmap(pointV2StatsStaging[slot].get(), 0);
+		pointV2StatsFrame = pointV2StatsStagingFrame[slot];
+		pointV2StatsStagingFrame[slot] = 0;
+		pointV2StatsNew = true;
+		break;
+	}
+}
+
+void RayTracing::ReleasePointV2Stats()
+{
+	pointV2StatsUAV = nullptr;
+	pointV2Stats = nullptr;
+	for (auto& staging : pointV2StatsStaging)
+		staging = nullptr;
+	pointV2StatsStagingFrame.fill(0);
+	pointV2StatsCursor = 0;
+	pointV2StatsFrame = 0;
+}
+
+bool RayTracing::EnsurePointTileClass(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53ah) Penumbra v2: Tile Classification: two raw buffers of 16 uints per 8 x 8 tile of the render area (64 bytes: about 3.7 MB each at
+	// 2560 x 1440). A size change recreates them; nothing in them outlives the frame.
+	const std::uint32_t tiles = ((a_width + 7) / 8) * ((a_height + 7) / 8);
+	if (pointTileClassBuffer[0] && pointTileClassBuffer[1] && pointTileClassTiles == tiles)
+		return true;
+	ReleasePointTileClass();
+	auto* device = globals::d3d::device;
+	D3D11_BUFFER_DESC desc{};
+	desc.ByteWidth = tiles * 64;
+	desc.Usage = D3D11_USAGE_DEFAULT;
+	desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+	desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+	D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+	uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+	uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+	uavDesc.Buffer.NumElements = tiles * 16;
+	uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+	srvDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+	srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+	srvDesc.BufferEx.NumElements = tiles * 16;
+	srvDesc.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+	for (std::uint32_t i = 0; i < 2; ++i) {
+		if (FAILED(device->CreateBuffer(&desc, nullptr, pointTileClassBuffer[i].put())) ||
+			FAILED(device->CreateUnorderedAccessView(pointTileClassBuffer[i].get(), &uavDesc, pointTileClassUAV[i].put())) ||
+			FAILED(device->CreateShaderResourceView(pointTileClassBuffer[i].get(), &srvDesc, pointTileClassSRV[i].put()))) {
+			ReleasePointTileClass();
+			return false;
+		}
+		Util::SetResourceName(pointTileClassBuffer[i].get(), i == 0 ? "RayTracing PointTileClass" : "RayTracing PointTileClassTmp");
+	}
+	pointTileClassTiles = tiles;
+	pointTileClassBytes = static_cast<std::uint64_t>(tiles) * 64 * 2;
+	d3d11Bytes += pointTileClassBytes;
+	return true;
+}
+
+void RayTracing::ReleasePointTileClass()
+{
+	for (std::uint32_t i = 0; i < 2; ++i) {
+		pointTileClassSRV[i] = nullptr;
+		pointTileClassUAV[i] = nullptr;
+		pointTileClassBuffer[i] = nullptr;
+	}
+	pointTileClassTiles = 0;
+	d3d11Bytes -= std::min(d3d11Bytes, pointTileClassBytes);
+	pointTileClassBytes = 0;
 }
 
 void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_traced, std::uint32_t a_busyBefore, std::uint32_t a_skinBefore)

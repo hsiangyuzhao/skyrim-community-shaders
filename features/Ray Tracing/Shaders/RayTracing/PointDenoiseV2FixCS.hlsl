@@ -33,6 +33,8 @@
 // (53aa) PL_NOCOPY = Penumbra v2: Fast Path (Point Light Shadows > Advanced): t0 / t4 are PointDenoiseV2StabCS's outputs themselves (it wrote
 // them into the scratch textures instead of OutVis / OutWide), and this pass writes every pixel of OutVis / OutWide: the pixels it does not
 // rebuild get t0 / t4 unchanged (the same bytes the two copies gave). Without PL_NOCOPY: the 50i shader exactly.
+// (53ah) PL_COUNT = Penumbra v2: Count Filter Work (with PL_NOCOPY): u1 PLStats words 6 / 7 += the pixels / slots rebuilt here (per group, one
+// add each). Without it: the 53ae shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -49,6 +51,10 @@ Texture2D<unorm float4> AccumWide : register(t4);
 Texture2D<uint> Radius : register(t5);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
+#if defined(PL_COUNT)
+RWByteAddressBuffer PLStats : register(u1);  // (53ah) PointDenoiseV2FastCS PL_COUNT: words 6 / 7 = pixels / slots rebuilt here
+groupshared uint gsFixCount[2];
+#endif
 RWTexture2D<unorm float4> OutWide : register(u2);
 RWTexture2D<unorm float4> DebugColor : register(u3);
 
@@ -115,11 +121,25 @@ groupshared uint gsAnyYoung;
 	const bool work = inside && youngMask != 0u && !RTIsSky(depth);
 	if (gi == 0u)
 		gsAnyYoung = 0u;
+#if defined(PL_COUNT)
+	if (gi < 2u)
+		gsFixCount[gi] = 0u;
+#endif
 	GroupMemoryBarrierWithGroupSync();
 	uint previousYoung;
 	if (work)
 		InterlockedOr(gsAnyYoung, 1u, previousYoung);
+#if defined(PL_COUNT)
+	if (work) {
+		InterlockedAdd(gsFixCount[0], 1u, previousYoung);
+		InterlockedAdd(gsFixCount[1], countbits(youngMask), previousYoung);
+	}
+#endif
 	GroupMemoryBarrierWithGroupSync();
+#if defined(PL_COUNT)
+	if (gi < 2u && gsFixCount[gi] != 0u)
+		PLStats.InterlockedAdd((6u + gi) * 4u, gsFixCount[gi], previousYoung);
+#endif
 	[branch] if (gsAnyYoung == 0u)
 	{
 #if defined(PL_NOCOPY)
