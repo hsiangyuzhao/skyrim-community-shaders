@@ -1109,11 +1109,21 @@ namespace Perf47p
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #		include "RayTracing/PointLightShadows.hlsli"
-#	elif defined(LIGHT_LIMIT_FIX)
-// (53aj) Without Ray Tracing: no hair layer (the 47h block calls this).
+#	else
+// (53aj) Without Ray Tracing or Light Limit Fix: no hair layer (the 47h block and the B5 transmittance call these).
 namespace RTPointShadows
 {
 	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		return false;
+	}
+	bool TransmissionVisibility(uint a_tag, float2 a_position, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		return false;
+	}
+	bool TransmissionSun(float2 a_position, out float o_visibility)
 	{
 		o_visibility = 1.0;
 		return false;
@@ -4135,11 +4145,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 									  DirLightDirection,
 									  skinSurfaceProperties.Thickness) *
 		                          SharedData::skinData.sssParams.w;
-		// (53aj) B5 "Transmission Not Cut by Shadows" (sssParams.z): the light through a thin part (ears, nostrils, fingers) is not cut by the shadow
-		// of the side facing the light -- the thickness map is that occlusion (Barre-Brisebois & Bouchard, GDC 2011, local-thickness translucency:
-		// attenuation x thickness, no shadow); the unshadowed light (the world / cloud shadow kept) is also its cap. Off: 53ag exactly.
-		const float3 dirTransLight = SharedData::skinData.sssParams.z > 0.5 ? dirLightColor * dirLightUnshadowed * dirShadow : lightProperties.LightColor;
-		const float3 dirTransCap = SharedData::skinData.sssParams.z > 0.5 ? dirTransLight : dirLightColor * dirLightColorMultiplier;
+		// (53aj) B5 "Transmission Not Cut by Shadows" (sssParams.z): the light through a thin part (ears, nostrils, fingers) is cut by OUTSIDE occluders
+		// only, not by the receiving body itself (Jimenez et al., separable SSS transmittance: the thickness the light crosses is the body's own).
+		// TraceHairCS traced that visibility (scene, other actors, the game's shadow map for the casters left to it; own body skipped) into the hair
+		// layer; the unshadowed light (the world / cloud shadow kept) times it is the light and the cap. Not traced: 53ag exactly (shadowed light).
+		float transSunVisibility;
+		const bool transSun = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionSun(input.Position.xy, transSunVisibility);
+		const float3 dirTransLight = transSun ? dirLightColor * dirLightUnshadowed * dirShadow * transSunVisibility : lightProperties.LightColor;
+		const float3 dirTransCap = transSun ? dirTransLight : dirLightColor * dirLightColorMultiplier;
 		transmissionColor += min(sssTransmittance * dirTransLight * skinSurfaceProperties.Albedo, dirTransCap);
 		specularColorPBR += dirSpecularColor * !SharedData::InInterior;
 #		if defined(WETNESS_EFFECTS)
@@ -4280,8 +4293,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 										  normalizedLightDirection,
 										  skinSurfaceProperties.Thickness) *
 			                          SharedData::skinData.sssParams.w;
-			const float3 pointTransLight = SharedData::skinData.sssParams.z > 0.5 ? lightColor : lightProperties.LightColor;  // (53aj) B5: distance attenuation only, no shadow
-			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
+			transmissionColor += min(sssTransmittance * lightProperties.LightColor * skinSurfaceProperties.Albedo, lightProperties.LightColor);
 			specularColorPBR += pointSpecularColor;
 		} else {
 			lightColor *= lightShadow;
@@ -4589,7 +4601,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 										  normalizedLightDirection,
 										  skinSurfaceProperties.Thickness) *
 			                          SharedData::skinData.sssParams.w;
-			const float3 pointTransLight = SharedData::skinData.sssParams.z > 0.5 ? lightColor : lightProperties.LightColor;  // (53aj) B5: distance attenuation only, no shadow
+			// (53aj) B5: outside occluders only (the visibility TraceHairCS traced with the own body skipped); not traced: 53ag (shadowed light).
+			float transVisibility;
+			const bool transRt = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionVisibility(light.rtShadow, input.Position.xy, transVisibility);
+			const float3 pointTransLight = transRt ? lightColor * transVisibility : lightProperties.LightColor;
 			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
 			specularColorPBR += pointSpecularColor;
 #				if defined(WETNESS_EFFECTS)
