@@ -100,7 +100,10 @@ namespace RayTracingPointLights
 	// (53p) A window fill light traced as a soft source (Window Fill Lights: Trace Soft; with kSourceEmitter | kSourceFill): the trace counts
 	// the pixels where it holds a slot while a non-window light ranked just past the pixel's K (the displacement readout).
 	inline constexpr std::uint32_t kSourceWindowFill = 1024u;
-	// 2048u: (53p) kSourceShaft (Light Shafts: Soft), deleted in 53r.
+	// 2048u: (53p) kSourceShaft (Light Shafts: Soft), deleted in 53r; (53am) kSourceOpening.
+	// (53am) Window Beams: Softness From the Opening: this beam (or an aimed fill aiming at it) has an opening record at the trace's
+	// kPointOpeningRecord + its slot (BeamOpening.h); with the trace's kFlagBeamOpening its cone follows the opening's solid angle per receiver.
+	inline constexpr std::uint32_t kSourceOpening = 2048u;
 
 	/// (46x) What the selection decided for a light of the 46x classes this frame (Light Census "rtClass" / "rtWhy").
 	enum class Decision : std::uint8_t

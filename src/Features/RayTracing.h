@@ -4,6 +4,7 @@
 #include "Feature.h"
 
 #include "Features/NRDReblurIntegration.h"
+#include "Features/RayTracing/BeamOpening.h"
 #include "Features/RayTracing/Backend.h"
 #include "Features/RayTracing/Characters.h"
 #include "Features/RayTracing/PointCapture.h"
@@ -725,6 +726,11 @@ public:
 		//     whole body: no RT / shadow-map seam), the dark-side samples ignore the receiver's own body.
 		bool PointBodyBeam = true;
 		bool PointBodyLamp = true;
+		// (53am) "Window Beams: Softness From the Opening" (Indoors, under Window Beam Softness; off = 53ai): each window beam's opening (the roof
+		// hole / window the light comes through) is found by probe rays when the beam first appears (RayTracing/BeamOpening.h) and its cone
+		// per receiver takes the opening's solid angle (the sky seen through it is the emitter); the slider stays the minimum. Beams through
+		// cut-out window masks or a fragmented opening keep the slider (their pattern stays crisp); no opening found: the slider.
+		bool PointBeamOpening = true;
 		// (53t) Characters' RT shadows without the shadow-terminator problem (Point Light Shadows page, under the 53r switches; each needs one
 		// of them and works within its scope; each off = 53s). TracePointLightsCS kBody2*, sent as Params.x bits 8+.
 		//   PointBodySide "Own Body: Only Outside Hits Shadow" (item 1): an own-body hit blocks by the side of the triangle (outer side = the ray
@@ -1717,6 +1723,19 @@ private:
 	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kPairRays> pointPairs{};
 	std::uint64_t pointPairSamplesSeen = 0;
 	std::uint64_t pairEpoch = 0;
+	// (53am) Window Beams: Softness From the Opening: the per-beam fits of this interior, this frame's probe + opening records (Backend
+	// kPointOpeningProbeRecord..), the last read-back fed, and the readout (beams with a soft opening / kept crisp / none, this frame).
+	RayTracingBeamOpening::Tracker beamOpenings;
+	std::array<RayTracingBeamOpening::Record, RayTracingRT::kPointOpeningProbes + RayTracingRT::kPointOpenings> beamOpeningRecords{};
+	std::uint64_t beamOpeningSamplesSeen = 0;
+	bool beamOpeningThisFrame = false;  // some traced source has an opening record this frame (the trace's flag, the denoisers' reference tan)
+	struct BeamOpeningStats
+	{
+		std::uint32_t beams = 0, soft = 0, masked = 0, patterned = 0, none = 0, pending = 0, aimed = 0;
+	} beamOpeningStats;
+	void UpdateBeamOpenings(const float a_traceRect[4], double a_camX, double a_camY, double a_camZ, bool a_interior, std::uint32_t a_scan);
+	/// (53am) The tan the denoisers read for soft beams this frame (PLExtra.w): kTanMax with openings (samples encode their own tan), else the slider.
+	[[nodiscard]] float PointBeamDenoiseTan() const { return beamOpeningThisFrame ? static_cast<float>(RayTracingBeamOpening::kTanMax) : pointBeamTan; }
 	RayTracingRT::PointLightInput pointInput{};
 	bool pointThisFrame = false;      // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session

@@ -130,6 +130,17 @@ void RayTracing::DrawPointLightPage()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How wide the sun looks through the window (degrees, like the sun's own size): soft edges on the beam's window pattern,");
 			ImGui::Text("  growing with the distance to the window frame. 0 = hard, grainy pattern.");
+			ImGui::Text("With Softness From the Opening on, this is only the least softness: beams through a plain opening use the opening's size.");
+		}
+		// (53am)
+		ImGui::Checkbox("Window Beams: Softness From the Opening", &settings.PointBeamOpening);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Each window beam's opening (the roof hole or window the light comes through) is measured once when you enter, and the");
+			ImGui::Text("  beam's shadows are as soft as that opening looks from each spot: softest right under a large opening, sharper near");
+			ImGui::Text("  the walls and under small windows (the sky seen through the opening is the light source). The slider above stays the");
+			ImGui::Text("  least softness. Windows with a lattice / pattern mask keep the slider so the pattern stays sharp; where no opening");
+			ImGui::Text("  is found the slider is used too. F11 > Ray Tracing > Point Light Shadows > Point Lights > Diagnostics lists each beam.");
+			ImGui::Text("Off: 53ai (every beam uses the slider).");
 		}
 		// (48a) Window Beams: Smooth Edges: (48o) fixed on (no switch).
 		// (53r) Window Light: No Patches on Bodies.
@@ -712,6 +723,26 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("Fallback: a light whose shadow map was left out but whose ray-traced result was missing gets no shadow that frame (should stay 0).");
 					ImGui::Text("Box: %.0f x %.0f x %.0f units", sc.interiorBounds[3] - sc.interiorBounds[0], sc.interiorBounds[4] - sc.interiorBounds[1],
 						sc.interiorBounds[5] - sc.interiorBounds[2]);
+				}
+				// (53am)
+				if (settings.PointBeamOpening) {
+					const auto& bo = beamOpeningStats;
+					ImGui::Text("  Softness From the Opening: %u beams: %u soft from their opening, %u kept crisp (window masks), %u kept crisp (patterned), "
+								"%u no opening found, %u still measuring; %u aimed fills follow",
+						bo.beams, bo.soft, bo.masked, bo.patterned, bo.none, bo.pending, bo.aimed);
+					for (const auto& e : beamOpenings.Entries()) {
+						if (!e.done || !e.fit.Soft())
+							continue;
+						// The beam's cone as the trace takes it where the beam's axis through the opening meets the floor of the box (half angle).
+						double tanFloor = 0.0;
+						if (e.beam.dir[2] < -0.05) {
+							const double t = (static_cast<double>(sc.interiorBounds[2]) - e.centre[2]) / e.beam.dir[2];
+							const double p[3] = { e.centre[0] + e.beam.dir[0] * t, e.centre[1] + e.beam.dir[1] * t, e.centre[2] + e.beam.dir[2] * t };
+							tanFloor = RayTracingBeamOpening::PixelTan(e.centre, e.beam.dir, e.fit.rEq, p, 0.0);
+						}
+						ImGui::Text("    opening %.0f units across (equivalent disc), %.0f from the light; the beam's softness on the floor below it: %.1f deg (half angle)",
+							2.0 * e.fit.rEq, e.fit.h, std::atan(tanFloor) * 57.29578);
+					}
 				}
 			}
 			if (PointLightsOn() && settings.Enabled) {

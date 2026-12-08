@@ -438,12 +438,22 @@ namespace RayTracingRT
 		// (53s) Merge Far Lights: Not Through Walls: kPointPairs wall-test records (RayTracingPointLights::Selector::PairRecords; zero = none),
 		// appended to the sources at record kPointPairRecord; the trace's first 8 x 8 group answers them into counter words kPointPairWordBase..
 		const void* pairs = nullptr;
+		// (53am) Window Beams: Softness From the Opening: kPointOpeningProbes probe records, then kPointOpenings opening records (one per
+		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
+		const void* openings = nullptr;
 	};
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
 	inline constexpr std::uint32_t kPointPairWordBase = 192;    // (53s) TracePointLightsCS kPairWordBase (free words 192 - 255 of the counter)
-	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointPairRecord + kPointPairs) * 64;
+	inline constexpr std::uint32_t kPointOpeningProbeRecord = 129;  // (53am) TracePointLightsCS kOpeningProbeBase (after the wall tests)
+	inline constexpr std::uint32_t kPointOpeningProbes = 2;         // (53am) TracePointLightsCS kOpeningProbeSlots (= BeamOpening kProbeSlots)
+	inline constexpr std::uint32_t kPointOpeningRecord = 131;       // (53am) TracePointLightsCS kOpeningRecordBase (+ the source slot)
+	inline constexpr std::uint32_t kPointOpenings = 64;             // (53am) one per source slot
+	inline constexpr std::uint32_t kPointOpeningWordBase = 8;       // (53am) TracePointLightsCS kOpeningWordBase (free counter words 8 - 63)
+	inline constexpr std::uint32_t kPointOpeningWords = 46;         // (53am) kPointOpeningProbes x BeamOpening kWordsPerProbe
+	static_assert(kPointPairRecord + kPointPairs == kPointOpeningProbeRecord && kPointOpeningProbeRecord + kPointOpeningProbes == kPointOpeningRecord);
+	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointOpeningRecord + kPointOpenings) * 64;  // (53am) + the opening probes / records
 
 	/// (49b) RT fog (TraceFogCS root constants b0, 48 DWORDs): the volumetric fog's near froxel grid seen from this frame's camera.
 	struct FogTraceConstants
@@ -759,6 +769,9 @@ namespace RayTracingRT
 		// (53s) Not Through Walls: the last read-back's wall-test words (token << 2 | 1 open / 2 blocked), pairSamples counts the read-backs.
 		std::array<std::uint32_t, kPointPairs> pairWords{};
 		std::uint64_t pairSamples = 0;
+		// (53am) Softness From the Opening: the last read-back's probe words (BeamOpening.h layout), openingSamples counts the read-backs.
+		std::array<std::uint32_t, kPointOpeningWords> openingWords{};
+		std::uint64_t openingSamples = 0;
 		// (46f) RTAO: GPU ms of its dispatch (not inside lastGpuMs' trace), rays per frame (read back late; -1 = not known), last frame traced or not.
 		float lastAOGpuMs = -1.0f;
 		std::int64_t aoRaysPerFrame = -1;
@@ -2344,6 +2357,7 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kPointCounterWords = 384, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointCoverageBase && kPointCoverageBase + kPointBeamSlots * 2 <= kPointCounterWords);
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointPairWordBase && kPointPairWordBase + kPointPairs <= kPointCoverageBase);  // (53s)
+		static_assert(kPointOpeningWordBase >= 8 && kPointOpeningWordBase + kPointOpeningWords <= kPointBeamBase);  // (53am) words 0 - 7 are the counts
 		std::array<std::uint32_t, kPointCounterWords> pointCounterWords_{};
 		std::uint64_t pointCounterLastFrame_ = 0;
 		bool pointCounterValid_ = false;

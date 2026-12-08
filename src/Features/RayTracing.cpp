@@ -184,6 +184,7 @@ namespace
 	constexpr float kPointSunShare = 0.05f;          // at a sunlit pixel a point light under 5 % of the sun's light there is not traced
 	constexpr std::uint32_t kPointFlagCharacters = 1u, kPointFlagFirstPerson = 2u, kPointFlagCharCull = 4u;  // TracePointLightsCS
 	constexpr std::uint32_t kPointFlagSticky = 8u;  // (46g) TracePointLightsCS ((47q) 16 = cull front: always, 32 = cull back: gone since 47n)
+	constexpr std::uint32_t kPointFlagBeamOpening = 16u;  // (53am) TracePointLightsCS: Window Beams: Softness From the Opening (free since 47q)
 	constexpr std::uint32_t kPointFlagRtSurface = 64u;  // (46y) TracePointLightsCS: mark traced-caster surfaces for SSPLS
 	constexpr std::uint32_t kPointFlagWater = 128u;     // (47i) TracePointLightsCS: trace the sources from last frame's water too
 	constexpr std::uint32_t kPointFlagSunProbe = 256u;  // (47q) TracePointLightsCS: reuse the sun pass's surface probe (its alpha variant)
@@ -2881,6 +2882,7 @@ void RayTracing::Prepass()
 	pointSelector.Publish(false);
 	pointThisFrame = false;
 	pointK = 0;
+	beamOpeningThisFrame = false;  // (53am)
 	pointWideThisFrame = false;  // (48a)
 	pointExtraThisFrame = false;  // (48c)
 	pointRemThisFrame = false;  // (50n)
@@ -6356,10 +6358,120 @@ bool RayTracing::EnsurePointDenoiser(std::uint32_t a_width, std::uint32_t a_heig
 	return true;
 }
 
+// (53am) Window Beams: Softness From the Opening. Feeds the last read-back's probe answers, sends this frame's probes (records 0 - 1 of
+// beamOpeningRecords: up to two per trace, two passes per beam, a few frames each), and writes the opening record of every traced beam with
+// a soft opening (records 2 + slot; kSourceOpening on the source). Aimed fills aiming at such a beam take its record too. Off, outdoors, or
+// without window beams: no records (the trace reads none: 53ai). The fits belong to the interior (cell, transition epoch, capture state).
+void RayTracing::UpdateBeamOpenings(const float a_traceRect[4], double a_camX, double a_camY, double a_camZ, bool a_interior, std::uint32_t a_scan)
+{
+	beamOpeningThisFrame = false;
+	beamOpeningStats = {};
+	pointInput.openings = nullptr;
+	if (!a_interior) {
+		if (!beamOpenings.Entries().empty())
+			beamOpenings.Clear();
+		return;
+	}
+	if (!settings.PointBeamOpening || !settings.PointLightsWindowBeams)
+		return;
+	double lo[3], hi[3];
+	if (!scene.HasCoverage() || !scene.GetInteriorBounds(lo, hi))
+		return;  // the interior is not captured yet (the probes would measure a partial room): the slider meanwhile
+	{
+		std::uint64_t key = pairEpoch * 0x9E3779B97F4A7C15ull;
+		if (auto* player = RE::PlayerCharacter::GetSingleton())
+			if (auto* cell = player->GetParentCell())
+				key ^= reinterpret_cast<std::uintptr_t>(cell);
+		key ^= scene.HasCoverage() ? 0x5bd1e995ull : 0ull;
+		beamOpenings.SetScene(key | 1ull);
+	}
+	const std::uint32_t frame = globals::state->frameCount;
+	const auto& bs = backend.GetStats();
+	if (bs.openingSamples != beamOpeningSamplesSeen) {
+		beamOpeningSamplesSeen = bs.openingSamples;
+		beamOpenings.Feed(bs.openingWords.data(), frame);
+	}
+	const double camera[3] = { a_camX, a_camY, a_camZ };
+	// The box the trace's probe and beam rays use: the traced rect (camera-relative xy) and the interior's z.
+	RayTracingBeamOpening::Box box;
+	box.lo[0] = a_traceRect[0] + a_camX;
+	box.lo[1] = a_traceRect[1] + a_camY;
+	box.lo[2] = lo[2];
+	box.hi[0] = a_traceRect[2] + a_camX;
+	box.hi[1] = a_traceRect[3] + a_camY;
+	box.hi[2] = hi[2];
+	const auto& slotBeams = pointSelector.SlotBeams();
+	std::vector<RayTracingBeamOpening::BeamDesc> beams;
+	std::array<int, RayTracingPointLights::kMaxSources> beamOf{};
+	beamOf.fill(-1);
+	for (std::uint32_t s = 0; s < a_scan && s < RayTracingPointLights::kMaxSources; ++s) {
+		const auto& src = pointSources[s];
+		if (!(src.info[0] & RayTracingPointLights::kSourceBeam) || !slotBeams[s])
+			continue;
+		RayTracingBeamOpening::BeamDesc d;
+		d.key = slotBeams[s];
+		for (int k = 0; k < 3; ++k) {
+			d.pos[k] = static_cast<double>(src.posRadius[k]) + camera[k];
+			d.dir[k] = src.spot[k];
+		}
+		const double dl = std::sqrt(d.dir[0] * d.dir[0] + d.dir[1] * d.dir[1] + d.dir[2] * d.dir[2]);
+		if (!(dl > 1e-6) || !std::isfinite(src.spot[3]) || src.spot[3] <= 0.0f)
+			continue;
+		for (int k = 0; k < 3; ++k)
+			d.dir[k] /= dl;
+		d.tanW = src.spot[3];
+		d.radius = std::max(static_cast<double>(src.posRadius[3]), 1.0);
+		beamOf[s] = static_cast<int>(beams.size());
+		beams.push_back(d);
+	}
+	if (beams.empty())
+		return;
+	beamOpeningRecords.fill(RayTracingBeamOpening::Record{});
+	beamOpenings.Frame(beams, box, camera, frame, beamOpeningRecords.data());
+	beamOpeningStats.beams = static_cast<std::uint32_t>(beams.size());
+	for (std::uint32_t s = 0; s < a_scan && s < RayTracingPointLights::kMaxSources; ++s) {
+		if (beamOf[s] < 0)
+			continue;
+		const auto* e = beamOpenings.Find(slotBeams[s]);
+		if (beamOpenings.OpeningRecord(slotBeams[s], camera, frame, beamOpeningRecords[RayTracingRT::kPointOpeningProbes + s])) {
+			pointSources[s].info[0] |= RayTracingPointLights::kSourceOpening;
+			beamOpeningThisFrame = true;
+			++beamOpeningStats.soft;
+		} else if (!e || !e->done) {
+			++beamOpeningStats.pending;
+		} else if (e->fit.masked) {
+			++beamOpeningStats.masked;
+		} else if (e->fit.patterned) {
+			++beamOpeningStats.patterned;
+		} else {
+			++beamOpeningStats.none;
+		}
+	}
+	// Aimed fills (the floor patch of a light shaft: rays to a window spot) aiming at a beam with an opening: the same opening.
+	for (std::uint32_t s = 0; s < a_scan && s < RayTracingPointLights::kMaxSources; ++s) {
+		const auto& src = pointSources[s];
+		if (!(src.info[0] & RayTracingPointLights::kSourceAim))
+			continue;
+		for (std::uint32_t b = 0; b < a_scan && b < RayTracingPointLights::kMaxSources; ++b) {
+			if (!(pointSources[b].info[0] & RayTracingPointLights::kSourceOpening) || !(pointSources[b].info[0] & RayTracingPointLights::kSourceBeam))
+				continue;
+			const float dx = src.spot[0] - pointSources[b].posRadius[0], dy = src.spot[1] - pointSources[b].posRadius[1], dz = src.spot[2] - pointSources[b].posRadius[2];
+			if (dx * dx + dy * dy + dz * dz <= 4.0f) {
+				beamOpeningRecords[RayTracingRT::kPointOpeningProbes + s] = beamOpeningRecords[RayTracingRT::kPointOpeningProbes + b];
+				pointSources[s].info[0] |= RayTracingPointLights::kSourceOpening;
+				++beamOpeningStats.aimed;
+				break;
+			}
+		}
+	}
+	pointInput.openings = beamOpeningRecords.data();
+}
+
 bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const float a_traceRect[4], double a_camX, double a_camY, double a_camZ, float a_sunStrength,
 	bool a_interior)
 {
 	pointK = 0;
+	beamOpeningThisFrame = false;  // (53am) set again by UpdateBeamOpenings
 	pointWideThisFrame = false;  // (48a)
 	pointExtraThisFrame = false;  // (48c)
 	pointRemThisFrame = false;  // (50n)
@@ -6765,6 +6877,20 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			c.bounds[1] = static_cast<float>(hi[2] - a_camZ);
 		}
 	}
+	// (53am) Window Beams: Softness From the Opening: probes, fits and this frame's opening records (marks the sources). With openings the
+	// trace's flag; with the slider at 0 only the beams with an opening are soft (the others keep their 46n encoding), so the denoisers'
+	// beam mask holds just those.
+	UpdateBeamOpenings(a_traceRect, a_camX, a_camY, a_camZ, a_interior, scan);
+	if (beamOpeningThisFrame) {
+		flags |= kPointFlagBeamOpening;
+		std::memcpy(&c.params[2], &flags, sizeof(float));
+		if (pointBeamTan <= 0.0f) {
+			pointBeamMask = 0;
+			for (std::uint32_t s = 0; s < scan && s < 64; ++s)
+				if (pointSources[s].info[0] & RayTracingPointLights::kSourceOpening)
+					pointBeamMask |= 1ull << s;
+		}
+	}
 	pointInput.sources = pointSources.data();
 	pointInput.sourceBytes = static_cast<std::uint32_t>(sizeof(pointSources));
 	pointSelector.PairRecords(pointPairs.data());  // (53s) Not Through Walls (zero records: none)
@@ -6795,7 +6921,7 @@ void RayTracing::FinishPointLights()
 	// (48a) The shader variant this frame needs: slots 4 - 5 (K > 4) and / or Window Beams: Smooth Edges (only with soft beam slots; outdoors
 	// and without beams the plain 47z shader runs). A variant that fails to compile falls back to the plain one (its extras off).
 	bool wide = pointWideThisFrame && backend.PointWideSRV() && pointWide[0].texture && pointWide[1].texture;
-	bool beamSmooth = pointBeamMask != 0 && pointBeamTan > 0.0f;
+	bool beamSmooth = pointBeamMask != 0 && PointBeamDenoiseTan() > 0.0f;  // (53am) also with only opening beams soft
 	// (48k) Point Lights: Noise Fix: the PL_FIX twin of the variant below while a denoiser part is on; it failing to compile = the 48j variants
 	// from then on this session (the trace parts stay as set).
 	const bool noiseFixWanted = PointNoiseFixDenoiserWanted();
@@ -6900,7 +7026,7 @@ void RayTracing::FinishPointLights()
 		const std::uint32_t lo = static_cast<std::uint32_t>(pointBeamMask), hi = static_cast<std::uint32_t>(pointBeamMask >> 32);
 		std::memcpy(&cb.Extra[1], &lo, sizeof(float));
 		std::memcpy(&cb.Extra[2], &hi, sizeof(float));
-		cb.Extra[3] = pointBeamMask ? pointBeamTan : 0.0f;
+		cb.Extra[3] = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
 	}
 	{
 		// (46x) Direct fills without a window spot: their own (larger) emitter radius sets their penumbra width.
@@ -7156,7 +7282,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		const std::uint32_t lo = static_cast<std::uint32_t>(pointBeamMask), hi = static_cast<std::uint32_t>(pointBeamMask >> 32);
 		std::memcpy(&cb.Extra[1], &lo, sizeof(float));
 		std::memcpy(&cb.Extra[2], &hi, sizeof(float));
-		cb.Extra[3] = pointBeamMask ? pointBeamTan : 0.0f;
+		cb.Extra[3] = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
 	}
 	cb.Emitter[0] = static_cast<std::uint32_t>(pointEmitterMask);
 	cb.Emitter[1] = static_cast<std::uint32_t>(pointEmitterMask >> 32);
@@ -7472,6 +7598,8 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 		}
 		m["slots"] = std::move(slots);
 		m["beam_tan"] = pointBeamTan;
+		m["beam_denoise_tan"] = PointBeamDenoiseTan();  // (53am)
+		m["beam_opening"] = beamOpeningThisFrame;
 		m["emitter_radius"] = pointEmitterRadius;
 	}
 	pointCapture.BeforeDispatch(globals::state->frameCount, d);
@@ -7979,6 +8107,8 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 				std::memcpy(upload.data() + RayTracingRT::kPointReprojectRecord * 64, pl.reprojectMatrix, 64);
 			if (pl.pairs && pl.sourceBytes <= RayTracingRT::kPointPairRecord * 64)  // (53s) the wall-test records
 				std::memcpy(upload.data() + RayTracingRT::kPointPairRecord * 64, pl.pairs, RayTracingRT::kPointPairs * 64);
+			if (pl.openings && pl.sourceBytes <= RayTracingRT::kPointOpeningProbeRecord * 64)  // (53am) the opening probes / records
+				std::memcpy(upload.data() + RayTracingRT::kPointOpeningProbeRecord * 64, pl.openings, (RayTracingRT::kPointOpeningProbes + RayTracingRT::kPointOpenings) * 64);
 			std::uint32_t traceFlags = 0;
 			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
 			json info;

@@ -3828,6 +3828,9 @@ namespace RayTracingRT
 			// (53s) Not Through Walls: this submission's wall-test answers (the words hold their tokens: any read-back may carry them).
 			std::copy_n(words + kPointPairWordBase, kPointPairs, stats_.pairWords.begin());
 			++stats_.pairSamples;
+			// (53am) Softness From the Opening: this submission's probe answers (tokens in their first words: any read-back may carry them).
+			std::copy_n(words + kPointOpeningWordBase, kPointOpeningWords, stats_.openingWords.begin());
+			++stats_.openingSamples;
 			if (!pointCounterValid_ || context.pointFrame > pointCounterLastFrame_) {
 				pointCounterLast_ = value;
 				std::copy_n(words, kPointCounterWords, pointCounterWords_.begin());
@@ -5147,6 +5150,14 @@ namespace RayTracingRT
 					std::memcpy(dst, a_input.pointLights->pairs, kPointPairs * 64);
 				else
 					std::memset(dst, 0, kPointPairs * 64);
+			}
+			// (53am) Softness From the Opening: the probe and opening records, every frame (zero = none).
+			if (a_input.pointLights->sourceBytes <= kPointOpeningProbeRecord * 64) {
+				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointOpeningProbeRecord * 64;
+				if (a_input.pointLights->openings)
+					std::memcpy(dst, a_input.pointLights->openings, (kPointOpeningProbes + kPointOpenings) * 64);
+				else
+					std::memset(dst, 0, (kPointOpeningProbes + kPointOpenings) * 64);
 			}
 		}
 		stats_.pointTracedLastFrame = pointFrame;
