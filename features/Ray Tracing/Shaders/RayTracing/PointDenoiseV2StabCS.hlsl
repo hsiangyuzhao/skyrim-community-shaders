@@ -25,6 +25,13 @@
 //     the same result; camera cuts, new lights: about -0.2 ms at 1080p, tools/plreplay plsoft).
 //   PL_STAB3X3 "Penumbra v2: 3x3 Temporal Neighbourhood": NRD_BORDER 1, SIGMA_5X5_TEMPORAL_KERNEL = 0 (NRD's own option; REBLUR's
 //     TemporalStabilization uses 3x3 too). Measured: -0.27 ms at 1080p, +4 % flicker on a synthetic soft fill, entry error +3 %: default off.
+// (53an) PL_ANTILAG "Penumbra v2: Anti-Lag" (same page; with PL_LDS; off: the 53ak shader exactly): the history clamp band 1.5 sigma
+//   instead of SIGMA_TS_SIGMA_SCALE = 3 (scaled toward 1 sigma by the history length as before) and no "street magic" (the 0.6 x historyWeight
+//   x antilag pull back toward the unclamped history): the band and the rule PointRemainderCS has used since 50r (Karis 2014: 1 - 1.5 sigma,
+//   no pull-back). Why: a moving character's shadow edge kept 3 sigma of stale history (about 1.5 frames of lag at 4 px / frame, tools/plreplay
+//   plsoft --motion); this frame's motion vectors do not exist yet here (the G-buffer pass writes them and reads this output), so the
+//   clamp is the place to cut it. Measured: lag -33 % (moving blocker) and -71 % (moving receiver), error to truth -11 .. -27 %,
+//   frame-to-frame flicker +3 % (still camera) / +6.5 % (moving camera) on soft fills.
 
 #include "RayTracing/Common.hlsli"
 
@@ -53,8 +60,13 @@ static const uint kViewPLDenoised = 15u;
 static const uint kViewPLFilterPath = 18u;
 static const float kLenMax = 15.0;          // PointDenoiseV2CS
 static const float kMinWeight = 0.1;        // PointDenoiseV2CS: this frame weighs at least 0.1
+#if defined(PL_ANTILAG)
+static const float kTSSigmaScale = 1.5;     // (53an) the Remainder Ray's band (Karis 2014: 1 - 1.5 sigma; see the header)
+static const float kStreetMagic = 0.0;      // (53an) no pull back toward the unclamped history
+#else
 static const float kTSSigmaScale = 3.0;     // SIGMA_TS_SIGMA_SCALE
 static const float kStreetMagic = 0.6;      // SIGMA_TemporalStabilization
+#endif
 #if defined(PL_STAB3X3)
 static const int kBorder = 1;               // (53ak) SIGMA_5X5_TEMPORAL_KERNEL = 0: NRD_BORDER 1 (see the header)
 #else
