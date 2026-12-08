@@ -108,8 +108,9 @@ void Skin::DrawSettings()
 	ImGui::Indent();
 	ImGui::Checkbox("Transmission Not Cut by Shadows", &settings.TransmissionUnshadowed);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("Light shining through thin skin (ears, nostrils, fingers) is no longer cut off by the shadow of the side facing the light;");
-		ImGui::Text("the skin thickness alone decides how much gets through. Off = the old behaviour (the shadow also removes the glow).");
+		ImGui::Text("Light shining through thin skin (ears, nostrils, fingers) is no longer cut off by the character's own body (the ear's own shadow);");
+		ImGui::Text("walls, trees and other people between the light and the head still block it. Needs Ray Tracing point-light shadows;");
+		ImGui::Text("where a light is not ray traced the old behaviour is kept. Off = the old behaviour (any shadow removes the glow).");
 	}
 	ImGui::Unindent();
 

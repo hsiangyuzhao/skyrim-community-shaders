@@ -21,6 +21,7 @@
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/Skin.h"  // (53aj B5) Transmission Not Cut by Shadows: the skin receivers of the hair pass
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
@@ -5310,7 +5311,11 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	a_input.hair = nullptr;
 	hairTagThisFrame = 0;
 	// Hair in the BVH (Characters and Hair = Ray traced), the point root signature's resources (point-light shadows on), the shader.
-	const bool wanted = settings.HairOwnRays && settings.Characters && settings.Hair && PointLightsOn() && backend.HairPassAvailable();
+	// (53aj B5) Or Advanced Skin's "Transmission Not Cut by Shadows" (the skin receivers' transmission visibility; Characters = Ray traced).
+	const auto& skinFeature = globals::features::skin;
+	const bool trans = skinFeature.loaded && skinFeature.settings.EnableSkin && skinFeature.settings.UseSSS && skinFeature.settings.TransmissionUnshadowed;
+	const bool hairOwn = settings.HairOwnRays && settings.Hair;
+	const bool wanted = (hairOwn || trans) && settings.Characters && PointLightsOn() && backend.HairPassAvailable();
 	if (!wanted) {
 		if (backend.HairLayerBytes() != 0)
 			backend.ReleaseHairLayer();
@@ -5318,9 +5323,11 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	}
 	if (!a_input.skinDraws || a_input.skinDraws->empty())  // no character in the BVH this frame
 		return;
-	// No alpha-tested hair-class shape this frame (bald, helmets, hoods): nothing to probe for (Lighting keeps the 53w rule).
-	if (std::none_of(a_input.skinDraws->begin(), a_input.skinDraws->end(),
-			[](const RayTracingRT::SkinDraw& d) { return d.partClass == RayProbe::kPartHair && d.alphaInfo != RayTracingRT::kInvalidAlphaInfo; }))
+	// No alpha-tested hair-class shape this frame (bald, helmets, hoods): no hair receivers to probe for (Lighting keeps the 53w rule).
+	const bool hairFrame = hairOwn && std::any_of(a_input.skinDraws->begin(), a_input.skinDraws->end(), [](const RayTracingRT::SkinDraw& d) {
+		return d.partClass == RayProbe::kPartHair && d.alphaInfo != RayTracingRT::kInvalidAlphaInfo;
+	});
+	if (!hairFrame && !trans)
 		return;
 	const bool points = a_input.pointLights != nullptr;
 	const bool sun = a_input.sun;
@@ -5358,6 +5365,7 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		flags |= RayTracingRT::kHairFlagFirstPerson;
 	if (settings.VisReferenceRules && settings.VisHairCaster && settings.VisHairStochastic)  // (53af) C. for the wearer's own hair cards
 		flags |= RayTracingRT::kHairFlagStoch;
+	flags |= (hairFrame ? RayTracingRT::kHairFlagOwn : 0u) | (trans ? RayTracingRT::kHairFlagTrans : 0u);  // kHairFlagSkinMark: PrepareDepthMask
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
 	c.params[1] = static_cast<float>(frameIndex % 1024);
@@ -5859,6 +5867,13 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 		}
 		const bool marking = shader != a_prepare;
 		bodyMarkMade = marking;  // (53ac)
+		// (53aj B5) The hair pass's skin receivers: only the marked pixels while DepthMask holds this frame's skin mark, else every character surface.
+		if (a_input.hair) {
+			std::uint32_t hairFlags;
+			std::memcpy(&hairFlags, &hairInput.constants.params[0], sizeof(hairFlags));
+			hairFlags = marking ? (hairFlags | RayTracingRT::kHairFlagSkinMark) : (hairFlags & ~RayTracingRT::kHairFlagSkinMark);
+			std::memcpy(&hairInput.constants.params[0], &hairFlags, sizeof(hairFlags));
+		}
 		if (bodyMark && !marking) {
 			// No mark (no shader / target): the lowest bit is not a mark this frame, so the trace must not read it as one.
 			std::uint32_t pointFlags;

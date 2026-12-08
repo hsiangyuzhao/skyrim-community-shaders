@@ -148,6 +148,56 @@ namespace RTPointShadows
 	}
 
 
+	// (53aj B5) "Skin: Transmission Not Cut by Shadows": the hair pass also traced, from skin pixels (the depth-buffer surface, not hair), each slot's
+	// and the sun's TRANSMISSION visibility -- outside occluders (the scene, other actors, for the sun also the casters left to the game's shadow
+	// map) block, the receiving character's own body does not (Jimenez et al.'s separable-SSS transmittance: the light crosses the body only).
+	// Entry: HairLayer.x = kTransEntry | tag, y as for hair. Read by the Advanced Skin transmittance only; no entry = the 53ag (shadowed) path.
+	static const uint kTransEntry = 0x80000000u;
+
+	bool TransEntry(float2 a_position, out uint o_bits)
+	{
+		o_bits = 0xFFFFFFFFu;
+		bool found = false;
+		const uint strict = LightLimitFix::StrictFlags;
+		[branch] if (kPrepassSurface && (strict & kStrictFlagHairOwn))
+		{
+			const uint2 entry = HairLayer.Load(int3(int2(a_position), 0));
+			[flatten] if (entry.x == (kTransEntry | (strict >> 24u)))
+			{
+				o_bits = entry.y;
+				found = true;
+			}
+		}
+		return found;
+	}
+
+	/// The transmission visibility of the light with this tag at this skin pixel (slots 0 - 3), if it was traced.
+	bool TransmissionVisibility(uint a_tag, float2 a_position, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		bool found = false;
+		uint bits;
+		[branch] if ((a_tag & kSourceMask) != 0u && TransEntry(a_position, bits))
+		{
+			const uint4 ids = uint4(Sources.Load(int3(int2(a_position), 0)) * 255.0 + 0.5) & kSourceMask;
+			found = HairTagVisibility(a_tag, ids, bits, o_visibility);
+		}
+		return found;
+	}
+
+	/// The sun's transmission visibility at this skin pixel, if it was traced.
+	bool TransmissionSun(float2 a_position, out float o_visibility)
+	{
+		o_visibility = 1.0;
+		uint bits;
+		bool found = TransEntry(a_position, bits);
+		const uint b = (bits >> 24u) & 63u;
+		found = found && b != kHairNone;
+		[flatten] if (found)
+			o_visibility = float(b) / 62.0;
+		return found;
+	}
+
 	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
 	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
 	{
