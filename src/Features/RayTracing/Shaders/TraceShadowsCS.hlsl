@@ -397,14 +397,12 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, uint mask, out floa
 static const uint kFlagSunOwnBody = 262144u;
 static const uint kFlagSunOwnTriSide = 524288u;
 static const uint kFlagSunHairCaster = 1048576u;
-// (53af) Under kFlagSunHairCaster (Visibility.hlsli kVisHairClear / kVisHairOnly / kVisHairStoch; each off = 53ae): A. the own cut-out hits
-// nearer than kSunHairClearance / N.L (within [2, Bias.w], the point trace's close-contact clearance) are not counted and a receiver probed
-// kVisRecvOnCard behind the pixel is no skin receiver for them; B. hair class only (other own cut-outs: the character ray from its TMin, 53aa);
+// (53af) Under kFlagSunHairCaster (each off = 53ae): A. a receiver probed kVisRecvOnCard behind the pixel
+// (a card over the skin) takes no hair-caster rule; B. hair class only (other own cut-outs: the character ray from its TMin, 53aa);
 // C. stochastic alpha on own hair hits.
-static const uint kFlagSunHairClear = 2097152u;
+static const uint kFlagSunHairOnCard = 2097152u;
 static const uint kFlagSunHairOnly = 4194304u;
 static const uint kFlagSunHairStoch = 8388608u;
-static const float kSunHairClearance = 2.0;  // TracePointLightsCS kCloseContactTMin
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
@@ -579,9 +577,9 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	}
 	const uint own = g_sunRecv.code & 0xFFFFFFu;
 	// (53af) A.: a receiver probed behind the pixel (a card over the skin) takes no hair-caster rule; B. / C. as the flags say.
-	const bool hairCaster = (flags & kFlagSunHairCaster) != 0u && !((flags & kFlagSunHairClear) != 0u && g_sunRecv.behind > kVisRecvOnCard);
+	const bool hairCaster = (flags & kFlagSunHairCaster) != 0u && !((flags & kFlagSunHairOnCard) != 0u && g_sunRecv.behind > kVisRecvOnCard);
 	const uint hairRules = !hairCaster ? 0u :
-	                       (kVisHairCaster | ((flags & kFlagSunHairClear) != 0u ? kVisHairClear : 0u) | ((flags & kFlagSunHairOnly) != 0u ? kVisHairOnly : 0u) |
+	                       (kVisHairCaster | ((flags & kFlagSunHairOnly) != 0u ? kVisHairOnly : 0u) |
 	                        ((flags & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u));
 	float tOther;
 	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, (hairRules & kVisHairOnly) != 0u, tOther);
@@ -589,11 +587,9 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	if (blocked && !a_closest)
 		return true;
 	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | hairRules | (a_closest ? kVisClosest : 0u);
-	// (53af) A.: the clearance of the point trace's character ray (2 / N.L within [2, Bias.w]) with the receiver's smooth normal.
-	const float hairTMin = clamp(kSunHairClearance / max(dot(g_sunRecv.ns, dir), 1e-3), min(kSunHairClearance, C.Bias.w), C.Bias.w);
 	float tOwn, selfOwn;
 	DBG_RAY(kRayOwnSmooth);
-	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, hairTMin, tOwn, selfOwn);
+	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, tOwn, selfOwn);
 	if (!ownBlocked && selfOwn >= C.Bias.w) {  // an inner side with no entry: as before (past the character TMin)
 		ownBlocked = true;
 		tOwn = selfOwn;

@@ -357,10 +357,9 @@ static const uint kBody2NoGate = 128u;
 static const uint kBody2OwnTriSide = 256u;
 static const uint kBody2HairCaster = 512u;
 static const uint kBody2WaterTMin0 = 1024u;
-// (53af) Under kBody2HairCaster (Visibility.hlsli kVisHairClear / kVisHairOnly / kVisHairStoch; each off = 53ae): A. Clearance (own cut-out hits
-// nearer than charTMin not counted, the raw ray keeps its TMin for them; a receiver whose probe hit lies kVisRecvOnCard behind the pixel keeps
-// hairMode 0), B. Hair Only (non-hair own cut-outs keep 53aa), C. Partial Transmission (stochastic alpha on own hair hits).
-static const uint kBody2HairClear = 2048u;
+// (53af) Under kBody2HairCaster (each off = 53ae): A. Not on the Pixel's Own Card (a receiver whose probe hit lies
+// kVisRecvOnCard behind the pixel keeps hairMode 0), B. Hair Only (non-hair own cut-outs keep 53aa), C. Partial Transmission (stochastic alpha on own hair hits).
+static const uint kBody2HairOnCard = 2048u;
 static const uint kBody2HairOnly = 4096u;
 static const uint kBody2HairStoch = 8192u;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
@@ -775,8 +774,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 // judged by the smooth-start ray (OwnBodySmooth) and skipped here (its alpha-tested parts keep the 53r rule here).
 // (53ac) a_hairMode (kBody2HairCaster, opaque body receivers only): the receiver's own alpha-tested parts -- 0: the 53r rule (53aa); 1: ordinary
 // casters of this ray from t = 0 (no smooth start: alpha test, committed); 2: left to the smooth-start ray (it tests them: kVisHairCaster).
-// (53af) a_hairRules (with a_hairMode != 0): kVisHairClear (A: own cut-out hits nearer than tMin not counted, the query keeps its TMin for
-// them), kVisHairOnly (B: non-hair own cut-outs take the 53aa path below), kVisHairStoch (C: stochastic alpha); 0 = 53ae.
+// (53af) a_hairRules (with a_hairMode != 0): kVisHairOnly (B: non-hair own cut-outs take the 53aa path below), kVisHairStoch (C: stochastic alpha); 0 = 53ae.
 bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiverCode,
 	uint a_rules, bool a_smoothOwn, uint a_hairMode, uint a_hairRules, out float tHit, out float o_selfT)
 {
@@ -784,12 +782,11 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 	const uint receiver = receiverCode & 0xFFFFFFu;
 	const bool side = (a_rules & kBody2Side) != 0u && (receiverCode & kBodyFrontKnown) != 0u && !a_smoothOwn;
 	const bool outerFront = (receiverCode & kBodyOuterFront) != 0u;
-	const bool hairClear = (a_hairRules & kVisHairClear) != 0u;  // (53af) A.
 	float backMin = 1e30;   // (53t item 1) the nearest own inner-side hit that counts
 	RayDesc ray;
 	ray.Origin = origin;
 	ray.Direction = dir;
-	ray.TMin = (side || (a_hairMode != 0u && !hairClear)) ? 0.0 : tMin;
+	ray.TMin = (side || a_hairMode != 0u) ? 0.0 : tMin;
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
@@ -829,10 +826,6 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 		{
 			if (a_hairMode == 2u) {
 				DBG_CAND(q, kVerdictRejected, kRuleSmooth);
-				continue;
-			}
-			if (hairClear && t < tMin) {
-				DBG_CAND(q, kVerdictRejected, kRuleTMin);  // (53af) A.: inside the clearance (only reached under item 1's TMin 0)
 				continue;
 			}
 #if defined(RT_ALPHA)
@@ -1148,10 +1141,11 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				// card would otherwise block its rays from t = 0).
 				// (53af) A.: not where the probe's skin lies kVisRecvOnCard behind the pixel (the pixel shows a card over the skin: a hair pixel the mark
 				// took for skin, e.g. reprojected from last frame).
-				const bool onCard = (bodyRules & kBody2HairClear) != 0u && recv.behind > kVisRecvOnCard;
-				const uint hairMode = (bodyRule && (bodyRules & kBody2HairCaster) != 0u && (recv.code & kBodyFrontKnown) != 0u && !onCard) ? (smoothRuns ? 2u : 1u) : 0u;
+				const bool onCard = (bodyRules & kBody2HairOnCard) != 0u && recv.behind > kVisRecvOnCard;
+				const uint hairMode0 = (bodyRule && (bodyRules & kBody2HairCaster) != 0u && (recv.code & kBodyFrontKnown) != 0u) ? (smoothRuns ? 2u : 1u) : 0u;
+				const uint hairMode = onCard ? 0u : hairMode0;
 				const uint hairRules = hairMode == 0u ? 0u :
-				                       (((bodyRules & kBody2HairClear) != 0u ? kVisHairClear : 0u) | ((bodyRules & kBody2HairOnly) != 0u ? kVisHairOnly : 0u) |
+				                       (((bodyRules & kBody2HairOnly) != 0u ? kVisHairOnly : 0u) |
 				                        ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u));
 				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u);
 				DBG_RAY(kRayBody);
@@ -1177,7 +1171,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 						float tOwn, selfOwn;
 						DBG_RAY(kRayOwnSmooth);
 						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, max(lenS - max(C.Extra.w, 0.0), 0.0), visRules,
-							footprint, 0.0, g.charTMin, tOwn, selfOwn);
+							footprint, 0.0, tOwn, selfOwn);
 						rays += 1u;
 						if (blocked)
 							tHit = tOwn;

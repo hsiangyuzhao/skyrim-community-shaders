@@ -51,7 +51,7 @@ namespace
 	// (45l) Cost switches of the trace and the denoiser stages.
 	constexpr std::uint32_t kFlagBlockerEdges = 1024u, kFlagCharCull = 2048u, kFlagFalloff = 4096u;  // TraceShadowsCS
 	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) TraceShadowsCS: Sun: Own Body From the Smooth Surface
-	constexpr std::uint32_t kFlagSunHairClear = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) TraceShadowsCS: under kFlagSunHairCaster
+	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) TraceShadowsCS: under kFlagSunHairCaster
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
@@ -218,7 +218,7 @@ namespace
 	constexpr std::uint32_t kPointBody2OwnTriSide = 256u;
 	constexpr std::uint32_t kPointBody2HairCaster = 512u;
 	constexpr std::uint32_t kPointBody2WaterTMin0 = 1024u;
-	constexpr std::uint32_t kPointBody2HairClear = 2048u, kPointBody2HairOnly = 4096u, kPointBody2HairStoch = 8192u;  // (53af) under kPointBody2HairCaster
+	constexpr std::uint32_t kPointBody2HairOnCard = 2048u, kPointBody2HairOnly = 4096u, kPointBody2HairStoch = 8192u;  // (53af) under kPointBody2HairCaster
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -3939,7 +3939,7 @@ void RayTracing::RunFrame()
 		// (53ac) Sun: Own Body From the Smooth Surface (the shared Visibility rules; reads the character surface records, requested below).
 		if (settings.VisReferenceRules && settings.VisSunOwnBody)
 			traceFlags |= kFlagSunOwnBody | (settings.VisOwnTriSide ? kFlagSunOwnTriSide : 0u) | (settings.VisHairCaster ? kFlagSunHairCaster : 0u) |
-			              (settings.VisHairCaster && settings.VisHairClearance ? kFlagSunHairClear : 0u) |  // (53af) A. / B. / C.
+			              (settings.VisHairCaster && settings.VisHairOnCard ? kFlagSunHairOnCard : 0u) |  // (53af) A. / B. / C.
 			              (settings.VisHairCaster && settings.VisHairOnly ? kFlagSunHairOnly : 0u) | (settings.VisHairCaster && settings.VisHairStochastic ? kFlagSunHairStoch : 0u);
 	}
 	// (45k) Screen Space Shadows "non-RT casters only": the trace marks the surfaces that are traced casters.
@@ -4146,7 +4146,7 @@ void RayTracing::RunFrame()
 	PrepareDepthMask(context, prepare, depth.depthSRV, mask.SRV, width, height, input);
 	// (53ac) No skin mark this frame: the sun's own-body rule is off (its receivers would not be known to be skin).
 	if ((traceFlags & kFlagSunOwnBody) && !bodyMarkMade) {
-		traceFlags &= ~(kFlagSunOwnBody | kFlagSunOwnTriSide | kFlagSunHairCaster | kFlagSunHairClear | kFlagSunHairOnly | kFlagSunHairStoch);
+		traceFlags &= ~(kFlagSunOwnBody | kFlagSunOwnTriSide | kFlagSunHairCaster | kFlagSunHairOnCard | kFlagSunHairOnly | kFlagSunHairStoch);
 		std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
 	}
 
@@ -6607,7 +6607,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			if (settings.VisReferenceRules)
 				bodyRules |= (settings.VisNoGate ? kPointBody2NoGate : 0u) | (settings.VisOwnTriSide ? kPointBody2OwnTriSide : 0u) |
 				             (settings.VisHairCaster ? kPointBody2HairCaster : 0u) |
-				             (settings.VisHairCaster && settings.VisHairClearance ? kPointBody2HairClear : 0u) |  // (53af) A. / B. / C.
+				             (settings.VisHairCaster && settings.VisHairOnCard ? kPointBody2HairOnCard : 0u) |  // (53af) A. / B. / C.
 				             (settings.VisHairCaster && settings.VisHairOnly ? kPointBody2HairOnly : 0u) |
 				             (settings.VisHairCaster && settings.VisHairStochastic ? kPointBody2HairStoch : 0u);
 		}

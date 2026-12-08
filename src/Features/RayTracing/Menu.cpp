@@ -701,8 +701,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
 			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
 			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), red = other.");
-			ImGui::Text("  (53af) With Own Hair: Partial Transmission a strand lets a ray through by chance (yellow stripe = let through this frame;");
-			ImGui::Text("  white = within the skin's clearance): thin strands look speckled and change every frame -- the filter averages them.");
+			ImGui::Text("  (53af) With Own Hair: Partial Transmission a strand lets a ray through by chance (yellow stripe = let through this");
+			ImGui::Text("  frame): thin strands look speckled and change every frame -- the filter averages them.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
 			ImGui::Text("  hair and other see-through surfaces (after them).");
 			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");

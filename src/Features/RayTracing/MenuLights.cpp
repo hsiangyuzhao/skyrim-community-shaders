@@ -341,24 +341,25 @@ void RayTracing::DrawPointLightPage()
 		// (53af) A. / B. / C. under the hair-caster rule (shared by the sun and the point lights).
 		ImGui::BeginDisabled(!settings.VisHairCaster);
 		ImGui::Indent();
-		ImGui::Checkbox("Own Hair: Not Within the Skin's Clearance", &settings.VisHairClearance);
+		ImGui::Checkbox("Own Hair: Not on the Pixel's Own Card", &settings.VisHairOnCard);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A see-through layer lying right on the skin (a sheer bodysuit, a tight top) no longer turns the skin under it black on");
-			ImGui::Text("  the lit side: own cut-out parts within about 2 units of the skin (more where the light grazes) count as part of the skin,");
-			ImGui::Text("  as any own part does. A pixel that sits on a hair card over the skin is no longer treated as skin by this rule.");
+			ImGui::Text("A pixel that shows a hair strand lying over the skin (the skin found more than half a unit behind it) is not treated as");
+			ImGui::Text("  skin by the rule above: its own strand no longer shadows it from the inside. Removes most of the one-frame hair shadow");
+			ImGui::Text("  that grows over the face when the camera starts or stops zooming.");
 			ImGui::Text("Off: 53ae.");
 		}
 		ImGui::Checkbox("Own Hair: Hair Parts Only", &settings.VisHairOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("The rule above is for hair only (the parts the Per Shape list calls hair). Other cut-out parts of the character (lace,");
-			ImGui::Text("  see-through clothing) shadow the body as before 53ac.");
+			ImGui::Text("  see-through clothing) shadow the body as before 53ac: a sheer bodysuit no longer turns the skin under it black on the");
+			ImGui::Text("  side facing the light.");
 			ImGui::Text("Off: 53ae.");
 		}
 		ImGui::Checkbox("Own Hair: Partial Transmission", &settings.VisHairStochastic);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each ray lets a strand through");
-			ImGui::Text("  with a chance set by how see-through it is, and the shadow filter averages that into a soft, steady hair shadow. Stops");
-			ImGui::Text("  the forehead under the bangs flickering between solid and striped. In Characters: Shadow Blockers thin strands now");
+			ImGui::Text("  with a chance set by how see-through it is, and the shadow filter averages that into a soft hair shadow. Aimed at the");
+			ImGui::Text("  forehead under the bangs flickering between solid and striped. In Characters: Shadow Blockers thin strands now");
 			ImGui::Text("  look speckled frame to frame (that is the averaging at work).");
 			ImGui::Text("Off: 53ae.");
 		}

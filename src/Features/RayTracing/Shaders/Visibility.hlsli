@@ -39,10 +39,9 @@ static const uint kVisOwnTriSide = 1u;
 static const uint kVisHairCaster = 2u;
 static const uint kVisClosest = 4u;
 // (53af) Sub-rules of kVisHairCaster (each off = 53ae exactly; all three off = 53ae):
-//   kVisHairClear  A. Clearance: own cut-out hits nearer than the character clearance (the caller's a_hairTMin: the point trace's charTMin,
-//                     the sun's same 2 / N.L in [2, Bias.w]) are not counted -- a layer hugging the surface is part of it (the self-hit offset of
-//                     Cycles / UE; a see-through bodysuit 0.2 - 0.5 u above the skin is not a caster of that skin). Also: a receiver whose probe
-//                     hit lies more than kVisRecvOnCard behind the pixel is not taken for skin by the hair rule (the pixel shows a card).
+//   (A. Not on the pixel's own card is applied by the callers: a receiver whose probe hit lies more than kVisRecvOnCard behind the pixel
+//                     takes no hair-caster rule -- the pixel shows a card over the skin. The brief's clearance (own cut-out hits nearer than
+//                     charTMin not counted) is not implemented: the user's bangs lie within it -- specs/spec-batch53af.md.)
 //   kVisHairOnly   B. Hair only: the caster rule applies to own cut-outs of hair class (AlphaInfo.Flags kAlphaFlagHair, set by the capture from
 //                     the 53z part class); other own cut-outs keep the pre-53ac rule (point: selfT / facing; smooth ray: not own; sun: the
 //                     character ray from its TMin).
@@ -50,10 +49,9 @@ static const uint kVisClosest = 4u;
 //                     number xi (per pixel, ray, layer and frame) -- stochastic transparency (Enderton et al. 2010), the expected visibility
 //                     Prod(1 - alpha_i) that the denoisers average -- instead of the binary threshold. Coverage below the shape's raster alpha
 //                     test (what the picture never draws) still passes.
-static const uint kVisHairClear = 8u;
 static const uint kVisHairOnly = 16u;
 static const uint kVisHairStoch = 32u;
-// (53af) A.: the receiver probe found its opaque hit this far behind the pixel: the pixel lies on a card (hair) over the skin, not on the skin.
+// (53af) A. (callers): the receiver probe found its opaque hit this far behind the pixel: the pixel lies on a card (hair) over the skin, not on the skin.
 // Value: tools/bodyrender "af" measurement (specs/spec-batch53af.md): skin pixels sit at 0 (in game: the raster / BLAS agreement), the
 // hair-over-skin pixels of the user's hair from the measured card-to-skin offsets.
 static const float kVisRecvOnCard = 0.5;
@@ -269,9 +267,9 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 // a_side (53t item 1): an outer side blocks (true, o_tHit), inner sides with no outer side on the ray go to o_selfT (the caller's rule for them);
 // item 1 off: every hit goes to o_selfT. owner / ownerTMax: a light the receiver carries (its hand and arm within the carrier clearance do not
 // block). (53ac) a_rules: kVisOwnTriSide / kVisHairCaster / kVisClosest (0 = 53aa exactly); a_footprint + t x a_footprintPerT: the alpha mip
-// of the own cut-out parts (kVisHairCaster). (53af) a_hairTMin: the clearance of kVisHairClear (own cut-out hits nearer are not counted).
+// of the own cut-out parts (kVisHairCaster).
 bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, uint owner, float ownerTMax, uint a_rules, float a_footprint,
-	float a_footprintPerT, float a_hairTMin, out float o_tHit, out float o_selfT)
+	float a_footprintPerT, out float o_tHit, out float o_selfT)
 {
 	o_selfT = -1.0;
 	const uint receiver = r.code & 0xFFFFFFu;
@@ -283,7 +281,6 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool hairCaster = (a_rules & kVisHairCaster) != 0u;
 	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
 	const bool hairStoch = (a_rules & kVisHairStoch) != 0u;                     // (53af) C.
-	const float hairTMin = (a_rules & kVisHairClear) != 0u ? a_hairTMin : 0.0;  // (53af) A.
 	uint budget = kAlphaCandidateBudget;
 #endif
 	float backMin = 1e30;
@@ -306,15 +303,15 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 #if defined(RT_ALPHA)
 			// (53ac) Own hair / cut-outs as ordinary casters: from the smooth start, TMin 0, the alpha test at the footprint mip, committed.
 			// (53af) B.: hair class only (other own cut-outs: as 53aa, not candidates of this ray).
-			[branch] if (hairCaster && (!hairOnly || VisIsHair(id)))
+			[branch] if (hairCaster)
 			{
+				if (hairOnly && !VisIsHair(id)) {
+					DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
+					continue;
+				}
 				const float tc = q.CandidateTriangleRayT();
 				if (owner != 0u && receiver == owner && tc >= ownerTMax) {
 					DBG_CAND(q, kVerdictRejected, kRuleCarrier);
-					continue;
-				}
-				if (tc < hairTMin) {
-					DBG_CAND(q, kVerdictRejected, kRuleTMin);  // (53af) A.: inside the clearance (a layer hugging the surface is part of it)
 					continue;
 				}
 				if (budget == 0u || VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + tc * a_footprintPerT, dir, hairStoch)) {

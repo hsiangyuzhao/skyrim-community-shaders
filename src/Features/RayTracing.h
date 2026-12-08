@@ -761,13 +761,15 @@ public:
 		bool VisSkipOverlays = true;
 		// (53af) Under VisHairCaster (Point Light Shadows page, indented under "Own Hair Casts Like Any Caster"; shared by the sun and the points;
 		// each off = 53ae, specs/spec-batch53af.md):
-		//   VisHairClearance "Own Hair: Not Within the Skin's Clearance" (A, kBody2HairClear / kFlagSunHairClear).
+		//   VisHairOnCard "Own Hair: Not on the Pixel's Own Card" (A, kBody2HairOnCard / kFlagSunHairOnCard): a receiver whose probe hit lies
+		//     more than kVisRecvOnCard (0.5 u) behind the pixel (a hair card over the skin) takes no hair-caster rule. The brief's clearance is
+		//     not implemented (it removes the bangs' shadow on the forehead: spec-batch53af.md).
 		//   VisHairOnly "Own Hair: Hair Parts Only" (B, kBody2HairOnly / kFlagSunHairOnly).
 		//   VisHairStochastic "Own Hair: Partial Transmission" (C, kBody2HairStoch / kFlagSunHairStoch).
 		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
 		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
 		//   same-surface test (no constant-velocity guess accepted unchecked). Also feeds the sun's own-body rule.
-		bool VisHairClearance = true;
+		bool VisHairOnCard = true;
 		bool VisHairOnly = true;
 		bool VisHairStochastic = true;
 		bool PointBodyMarkCheck = true;

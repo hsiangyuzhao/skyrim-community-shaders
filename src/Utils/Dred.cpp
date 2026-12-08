@@ -186,14 +186,14 @@ namespace Util::Dred
 				if (done >= count || !node->pCommandHistory)
 					continue;
 				const std::uint32_t first = done >= 4u ? done - 4u : 0u;
-				const std::uint32_t last = std::min(count, done + 6u);
+				const std::uint32_t last = std::min(count, done + 6u);  // the history ring keeps the last 65536 ops (LastOpIndex = (count - 1) % 65536)
 				for (std::uint32_t i = first; i < last; ++i) {
 					std::string context;
 					for (UINT c = 0; c < node->BreadcrumbContextsCount && node->pBreadcrumbContexts; ++c)
 						if (node->pBreadcrumbContexts[c].BreadcrumbIndex == i && node->pBreadcrumbContexts[c].pContextString)
 							context = Narrow(node->pBreadcrumbContexts[c].pContextString, nullptr);
 					logger::critical("[DRED]     op {}{}: {}{}{}", i, i == done ? " <- the GPU stopped here (first op not completed)" : (i < done ? " (done)" : ""),
-						OpName(node->pCommandHistory[i]), context.empty() ? "" : " | context: ", context);
+						OpName(node->pCommandHistory[i % 65536u]), context.empty() ? "" : " | context: ", context);
 				}
 			}
 			if (lists == 0)
