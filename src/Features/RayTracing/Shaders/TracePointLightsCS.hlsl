@@ -374,6 +374,7 @@ static const uint kBody2ShadeOffset = 32768u;
 // (Visibility.hlsli g_visHairDensity / g_visClothCov; RayTracing.cpp kPointParamHairDensity / kPointParamClothCov). Both off = a16af90db.
 static const uint kParamHairDensity = 8u;
 static const uint kParamClothCov = 16u;
+static bool g_clothOnSmooth = false;  // (53al) this sample's smooth-start ray tests the own clothing cut-outs (BlockedBody leaves them to it)
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
@@ -855,6 +856,12 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 #endif
 			continue;
 		}
+		// (53al) Own Clothing Cut-outs: Average Coverage with the smooth-start ray running: its parts are that ray's (OwnBodySmooth), not this one's.
+		[branch] if (g_clothOnSmooth && key == receiver && id != 0u && !VisIsHair(id))
+		{
+			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
+			continue;
+		}
 		if (t < tMin) {
 			DBG_CAND(q, kVerdictRejected, kRuleTMin);
 			continue;  // (53t) a query from 0: everything else from the TMin as before (no alpha budget spent)
@@ -1167,6 +1174,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u) |
 				                      ((bodyRule && (bodyRules & kBody2NearRelease) != 0u) ? kVisNearRelease : 0u);  // (53ai) skin receivers only
 				g_visConePerT = g.emitter / max(len, 1.0);  // (53al) VisClothBlocks: the light cone's footprint growth per unit of t (emitter radius / distance)
+				g_clothOnSmooth = g_visClothCov && smoothRuns;
 				DBG_RAY(kRayBody);
 				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
 #if defined(PL_DEBUG)

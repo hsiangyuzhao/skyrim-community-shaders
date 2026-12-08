@@ -554,13 +554,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 		bool blocks = q.CandidateInstanceID() == 0u;
 #	if defined(RT_ALPHA)
 		if (!blocks) {
-			const uint cid = q.CandidateInstanceID();
-			const float ct = q.CandidateTriangleRayT();
-			// (53al) Own Clothing Cut-outs: Average Coverage: the receiver's own non-hair cut-out (kept above, B.) at its prefiltered coverage over the
-			// pixel's footprint plus the sun cone's growth; everything else as before (hair under Hair Shadow Density: VisCutBlocks).
-			const bool ownCloth = g_visClothCov && (q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey;
-			if (budget == 0u || (ownCloth ? VisClothBlocks(cid, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), g_visPixelFootprint + ct * C.ToSun.w, direction) :
-			                                VisCutBlocks(cid, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + ct * C.ToSun.w, direction)))
+			if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -599,7 +593,8 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	                       (kVisHairCaster | ((flags & kFlagSunHairOnly) != 0u ? kVisHairOnly : 0u) |
 	                        ((flags & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u));
 	float tOther;
-	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, (hairRules & kVisHairOnly) != 0u, tOther);
+	// (53al) Own Clothing Cut-outs: Average Coverage: the non-hair cut-outs are the smooth-start ray's (OwnBodySmooth), not kept here.
+	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, (hairRules & kVisHairOnly) != 0u && !g_visClothCov, tOther);
 	tHit = tOther;
 	if (blocked && !a_closest)
 		return true;

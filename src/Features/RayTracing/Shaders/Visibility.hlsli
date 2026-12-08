@@ -423,6 +423,29 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 		}
 		if (id != 0u) {
 #if defined(RT_ALPHA)
+			// (53al) Own Clothing Cut-outs: Average Coverage: the receiver's non-hair cut-outs (fishnet, lace, sheer fabric) are casters of this
+			// ray from the smooth start at their prefiltered coverage (VisClothBlocks): a net lying on the skin darkens all of it by its thread
+			// coverage instead of only where a ray happens to reach it past the character TMin (the blotches). The callers leave these parts to
+			// this ray (no second test). Footprint: the pixel's (the sun: g_visPixelFootprint) plus the light cone's growth.
+			[branch] if (g_visClothCov && !VisIsHair(id))
+			{
+				const float tc = q.CandidateTriangleRayT();
+				if (owner != 0u && receiver == owner && tc >= ownerTMax) {
+					DBG_CAND(q, kVerdictRejected, kRuleCarrier);
+					continue;
+				}
+				const float fp = (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + tc * (a_footprintPerT + g_visConePerT);
+				if (budget == 0u || VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), fp, dir)) {
+					DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
+					q.CommitNonOpaqueTriangleHit();
+					if (!closest)
+						q.Abort();
+				} else {
+					DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+					budget -= 1u;
+				}
+				continue;
+			}
 			// (53ac) Own hair / cut-outs as ordinary casters: from the smooth start, TMin 0, the alpha test at the footprint mip, committed.
 			// (53af) B.: hair class only (other own cut-outs: as 53aa, not candidates of this ray).
 			[branch] if (hairCaster)
