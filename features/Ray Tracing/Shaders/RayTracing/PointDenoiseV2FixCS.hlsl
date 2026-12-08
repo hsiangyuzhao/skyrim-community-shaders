@@ -49,6 +49,9 @@
 // 0.86 ms, +1.4 % / +2.1 %; torch 1.47 -> 1.21 ms, -0.4 % / +0.7 %; moving 0.31 -> 0.22 ms; contact edges MAD <= 0.3 / 255. (a) alone
 // measured no loss (error +-0.03 %, flicker <= +0.06 %, -0.26 .. -0.28 ms on cuts / new lights); (b) on 2 - 3-frame slots lost (torch:
 // flicker +15 %), so it stays at one frame (FIXLITE_GRID_LEN). Without it: the 53au shader exactly.
+// (53aw) PL_FIXRING = Penumbra v2: Smaller Sparkle Check (with PL_NOCOPY; default on; PL_FIXLITE implies it, the two are not defined
+// together): part (a) of PL_FIXLITE alone, the 5 x 5 anti-firefly ring on every rebuilt pixel. Not bit-exact, measured without loss
+// (see the 53aw numbers in RayTracing.h). Without both: the 53au shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -83,14 +86,18 @@ static const int kAntiFireflyRadius = 3;               // (53ak) REBLUR_PERFORMA
 static const int kAntiFireflyRadius = 4;               // REBLUR_ANTI_FIREFLY_FILTER_RADIUS
 #endif
 static const float kAntiFireflySigmaScale = 2.0;       // REBLUR_ANTI_FIREFLY_SIGMA_SCALE
-#if defined(PL_FIXLITE)
+#if defined(PL_FIXLITE) || defined(PL_FIXRING)
 // (53av) Penumbra v2: Light Rebuild (not exact; see the header). FIXLITE_RING_LEN / FIXLITE_GRID_LEN: the largest history length that gets
 // the smaller anti-firefly ring / the smaller grid (0 = never; tools/plreplay plsoft overrides them for measurements).
 #	ifndef FIXLITE_RING_LEN
 #		define FIXLITE_RING_LEN 3
 #	endif
 #	ifndef FIXLITE_GRID_LEN
-#		define FIXLITE_GRID_LEN 1
+#		if defined(PL_FIXLITE)
+#			define FIXLITE_GRID_LEN 1
+#		else
+#			define FIXLITE_GRID_LEN 0  // (53aw) PL_FIXRING: the ring alone
+#		endif
 #	endif
 static const int kLiteSweepRadius = 2;                    // the 5 x 5 ring (REBLUR_ANTI_FIREFLY_FILTER_RADIUS 2)
 static const uint kLiteRingMaxLen = FIXLITE_RING_LEN;     // all young slots (kHistoryFixFrameNum): measured without loss
@@ -244,7 +251,7 @@ groupshared uint gsAnyYoung;
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
-#if defined(PL_FIXLITE)
+#if defined(PL_FIXLITE) || defined(PL_FIXRING)
 	// (53av) PL_FIXLITE: a pixel whose young slots all have at most kLiteRingMaxLen frames of history (by default every pixel this pass
 	// rebuilds) sweeps the 5 x 5 ring (kLiteSweepRadius) instead of 7 x 7 / 9 x 9.
 	bool liteRing = kLiteRingMaxLen != 0u;

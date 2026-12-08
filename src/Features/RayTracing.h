@@ -568,6 +568,12 @@ public:
 		// from a 3 x 3 grid at NRD's stride instead of 5 x 5 (REBLUR_HistoryFix's footprint with fewer taps). Not exact (see the GUIDE numbers in
 		// PointDenoiseV2FixCS.hlsl's header): default off, for A/B. Off: the 53au shaders exactly.
 		bool PointV2LiteFix = false;
+		// (53aw) Under the Fast Path as well. PointV2RingFix "Penumbra v2: Smaller Sparkle Check" (PL_FIXRING): Light Rebuild's first half
+		// alone, the 5 x 5 anti-firefly ring on every rebuilt pixel (REBLUR's ring at radius 2). Measured (tools\plreplay plsoft, 1080p, vs
+		// 53au, all suites): error to truth unchanged to -2.4 % (moving receiver), flicker <= +0.06 %, contact edges MAD <= 0.18 / 255;
+		// Fix -0.32 ms on a camera cut, -0.31 a torch, -0.30 a light entering, -0.06 moving. Default on (no measured loss). Light Rebuild on
+		// includes it. Both off: the 53au shaders exactly.
+		bool PointV2RingFix = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1896,12 +1902,20 @@ private:
 	bool pointV2StabSkipUsed = false, pointV2Stab3x3Used = false, pointV2AntiLagUsed = false, pointV2FixPerfUsed = false, pointV2RemSharedUsed = false;  // (status line)
 	bool pointV2StabVarFailed = false, pointV2FixPerfFailed = false, pointV2RemSharedFailed = false;  // a variant failed: that switch off this session
 	// (53au) Register Sweeps: the Stab variants + PL_STABREG (same index bits; index 0 = PL_LDS,PL_STABREG), the Fix variants + PL_FIXREG
-	// (index: PL_COUNT bit 0, PL_FIXPERF bit 1, PL_FIXREG bit 2, (53av) PL_FIXLITE bit 3; used with PL_FIXREG or PL_FIXLITE).
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabRegCS[8], pointDenoiseV2FixVarCS[16];
+	// (index: PL_COUNT bit 0, PL_FIXPERF bit 1, PL_FIXREG bit 2, bits 3 - 4 the rebuild (53av / 53aw): 1 PL_FIXRING, 2 PL_FIXLITE; used with
+	// PL_FIXREG or either).
+	enum class PointV2Rebuild : std::uint32_t
+	{
+		kFull = 0,  // the full rebuild (neither define)
+		kRing = 1,  // (53aw) Smaller Sparkle Check: PL_FIXRING
+		kLight = 2  // (53av) Light Rebuild: PL_FIXLITE (implies the ring)
+	};
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabRegCS[8], pointDenoiseV2FixVarCS[24];
 	bool pointV2RegSweepUsed = false, pointV2RegSweepFailed = false;
 	bool pointV2LiteFixUsed = false, pointV2LiteFixFailed = false;  // (53av) Light Rebuild
+	bool pointV2RingFixUsed = false, pointV2RingFixFailed = false;  // (53aw) Smaller Sparkle Check
 	ID3D11ComputeShader* PointV2FastStabShader(bool a_skip, bool a_3x3, bool a_antiLag, bool a_reg);
-	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, bool a_lite);
+	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, PointV2Rebuild a_rebuild);
 	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
 	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;

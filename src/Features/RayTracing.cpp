@@ -2027,9 +2027,11 @@ void RayTracing::PrecompileShaders()
 					}
 					const bool rs = settings.PointV2RegSweep && !pointV2RegSweepFailed;  // (53au)
 					PointV2FastStabShader(settings.PointV2StabSkip, settings.PointV2Stab3x3, settings.PointV2AntiLag, rs);  // (53ak / 53an) the variants of the switches as they are
-					PointV2FastFixShader(co, settings.PointV2FixPerf, rs, false);
+					PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kFull);
 					if (settings.PointV2LiteFix && !pointV2LiteFixFailed)  // (53av)
-						PointV2FastFixShader(co, settings.PointV2FixPerf, rs, true);
+						PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kLight);
+					else if (settings.PointV2RingFix && !pointV2RingFixFailed)  // (53aw)
+						PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kRing);
 					GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
 					if (settings.PointV2RemShared && settings.PointLights && !pointRemFailed)
 						GetShaderDefined(pointRemTemporalLdsCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal, REM_LDS)", "REM_TEMPORAL,REM_LDS");
@@ -2281,13 +2283,14 @@ ID3D11ComputeShader* RayTracing::PointV2FastStabShader(bool a_skip, bool a_3x3, 
 	return GetShaderDefined(pointDenoiseV2StabVarCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", kNames[index], kDefines[index]);
 }
 
-ID3D11ComputeShader* RayTracing::PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, bool a_lite)
+ID3D11ComputeShader* RayTracing::PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, PointV2Rebuild a_rebuild)
 {
 	// (53ak) The Fast Path's Fix pass: PL_NOCOPY (53aa), + PL_COUNT (53ah), + PL_FIXPERF; without PL_FIXPERF: the 53ah variants exactly.
 	// (53au) + PL_FIXREG (Penumbra v2: Register Sweeps); off: the variants below exactly.
-	// (53av) + PL_FIXLITE (Penumbra v2: Light Rebuild); off: the 53au defines exactly (same cache entries).
-	if (a_reg || a_lite) {
-		const std::uint32_t index = (a_count ? 1u : 0u) | (a_perf ? 2u : 0u) | (a_reg ? 4u : 0u) | (a_lite ? 8u : 0u);
+	// (53av) + PL_FIXLITE (Penumbra v2: Light Rebuild); (53aw) or PL_FIXRING (Penumbra v2: Smaller Sparkle Check, the ring alone); neither:
+	// the 53au defines exactly (same cache entries).
+	if (a_reg || a_rebuild != PointV2Rebuild::kFull) {
+		const std::uint32_t index = (a_count ? 1u : 0u) | (a_perf ? 2u : 0u) | (a_reg ? 4u : 0u) | (static_cast<std::uint32_t>(a_rebuild) << 3u);
 		std::string defines = "PL_NOCOPY";
 		if (a_count)
 			defines += ",PL_COUNT";
@@ -2295,8 +2298,10 @@ ID3D11ComputeShader* RayTracing::PointV2FastFixShader(bool a_count, bool a_perf,
 			defines += ",PL_FIXPERF";
 		if (a_reg)
 			defines += ",PL_FIXREG";
-		if (a_lite)
+		if (a_rebuild == PointV2Rebuild::kLight)
 			defines += ",PL_FIXLITE";
+		else if (a_rebuild == PointV2Rebuild::kRing)
+			defines += ",PL_FIXRING";
 		const std::string name = "PointDenoiseV2FixCS [" + defines + "]";
 		return GetShaderDefined(pointDenoiseV2FixVarCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", name.c_str(), defines.c_str());
 	}
@@ -7474,6 +7479,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	bool halfWide = false;                                                     // (53at)
 	bool regSweep = false;                                                     // (53au)
 	bool liteFix = false;                                                      // (53av)
+	bool ringFix = false;                                                      // (53aw)
 	ID3D11UnorderedAccessView* statsUAV = nullptr;
 	if (fast) {
 		// (53at) Half-Resolution Wide Filter: PointWideMipCS + its texture; failing: off this session (the full-resolution wide pass).
@@ -7530,7 +7536,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		if (regSweep) {
 			// (53au) Register Sweeps: both register variants or neither (a failure: the switch off this session, the variants below).
 			fastStab = PointV2FastStabShader(stabSkip, stab3x3, antiLag, true);
-			fastFix = fastStab ? PointV2FastFixShader(count, fixPerf, true, false) : nullptr;
+			fastFix = fastStab ? PointV2FastFixShader(count, fixPerf, true, PointV2Rebuild::kFull) : nullptr;
 			if (!fastStab || !fastFix) {
 				pointV2RegSweepFailed = true;
 				regSweep = false;
@@ -7545,23 +7551,35 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 				stabSkip = stab3x3 = antiLag = false;
 				fastStab = PointV2FastStabShader(false, false, false, false);
 			}
-			fastFix = PointV2FastFixShader(count, fixPerf, false, false);
+			fastFix = PointV2FastFixShader(count, fixPerf, false, PointV2Rebuild::kFull);
 			if (!fastFix && fixPerf) {
 				pointV2FixPerfFailed = true;
 				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
 				fixPerf = false;
-				fastFix = PointV2FastFixShader(count, false, false, false);
+				fastFix = PointV2FastFixShader(count, false, false, PointV2Rebuild::kFull);
 			}
 		}
 		liteFix = settings.PointV2LiteFix && !pointV2LiteFixFailed && fastFix != nullptr;  // (53av) the Fix variant above + PL_FIXLITE
 		if (liteFix) {
-			ID3D11ComputeShader* const lite = PointV2FastFixShader(count, fixPerf, regSweep, true);
+			ID3D11ComputeShader* const lite = PointV2FastFixShader(count, fixPerf, regSweep, PointV2Rebuild::kLight);
 			if (lite)
 				fastFix = lite;
 			else {
 				pointV2LiteFixFailed = true;
 				liteFix = false;
 				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXLITE) did not compile: Light Rebuild is off this session");
+			}
+		}
+		// (53aw) Smaller Sparkle Check: the ring alone (PL_FIXRING); Light Rebuild includes it.
+		ringFix = !liteFix && settings.PointV2RingFix && !pointV2RingFixFailed && fastFix != nullptr;
+		if (ringFix) {
+			ID3D11ComputeShader* const ring = PointV2FastFixShader(count, fixPerf, regSweep, PointV2Rebuild::kRing);
+			if (ring)
+				fastFix = ring;
+			else {
+				pointV2RingFixFailed = true;
+				ringFix = false;
+				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
 			}
 		}
 		fastPack = GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
@@ -7574,7 +7592,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			logger::warn("[RayTracing] Penumbra v2: Fast Path: {}: off this session (the 53w denoiser runs)",
 				(fastMain && fastStab && fastFix && fastPack) ? "its textures could not be created" : "a shader did not compile");
 			tileClass = histScale = entry = count = false;
-			stabSkip = stab3x3 = fixPerf = antiLag = halfWide = regSweep = liteFix = false;
+			stabSkip = stab3x3 = fixPerf = antiLag = halfWide = regSweep = liteFix = ringFix = false;
 			statsUAV = nullptr;
 		}
 	} else if (pointTapPacked.texture && !pointCapture.Wants())
@@ -7815,6 +7833,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	pointV2FixPerfUsed = fixPerf;
 	pointV2RegSweepUsed = regSweep;  // (53au)
 	pointV2LiteFixUsed = liteFix;  // (53av)
+	pointV2RingFixUsed = ringFix;  // (53aw)
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]

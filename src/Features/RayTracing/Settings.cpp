@@ -505,6 +505,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2HalfWide = read("PointV2HalfWide", defaults.PointV2HalfWide);  // (53at)
 		settings.PointV2RegSweep = read("PointV2RegSweep", defaults.PointV2RegSweep);  // (53au)
 		settings.PointV2LiteFix = read("PointV2LiteFix", defaults.PointV2LiteFix);  // (53av)
+		settings.PointV2RingFix = read("PointV2RingFix", defaults.PointV2RingFix);  // (53aw)
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
@@ -801,6 +802,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2HalfWide"] = settings.PointV2HalfWide;  // (53at)
 	o_json["PointV2RegSweep"] = settings.PointV2RegSweep;  // (53au)
 	o_json["PointV2LiteFix"] = settings.PointV2LiteFix;  // (53av)
+	o_json["PointV2RingFix"] = settings.PointV2RingFix;  // (53aw)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)

@@ -777,6 +777,18 @@ void RayTracing::DrawPointLightPage()
 			}
 			if (pointV2RegSweepFailed)
 				ImGui::TextDisabled("Penumbra v2: Register Sweeps: its shader variants did not compile this session (off).");
+			// (53aw) Light Rebuild's smaller anti-firefly ring alone (measured no loss: default on); Light Rebuild includes it.
+			ImGui::BeginDisabled(settings.PointV2LiteFix);
+			ImGui::Checkbox("Penumbra v2: Smaller Sparkle Check", &settings.PointV2RingFix);
+			ImGui::EndDisabled();
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("When a shadow is rebuilt because it has little or no history (a camera cut, a new light, moving things), its check");
+				ImGui::Text("  for single bright sparkles looks 2 pixels around instead of 3. On recorded frames no measurable difference in the");
+				ImGui::Text("  picture; about 0.3 ms less at 1080p (about 0.55 ms at 1440p) on a camera cut or a new light. Included in Light");
+				ImGui::Text("  Rebuild (greyed out while that is on).");
+			}
+			if (pointV2RingFixFailed)
+				ImGui::TextDisabled("Penumbra v2: Smaller Sparkle Check: its shader variant did not compile this session (off).");
 			// (53av) The short-history rebuild with fewer reads (camera cuts, new lights).
 			ImGui::Checkbox("Penumbra v2: Light Rebuild", &settings.PointV2LiteFix);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
