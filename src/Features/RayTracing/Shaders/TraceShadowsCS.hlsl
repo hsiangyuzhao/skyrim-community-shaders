@@ -414,11 +414,20 @@ static const uint kFlagSunShadeOffset = 33554432u;
 // RayTracing.cpp kFlagSunHairDensity / kFlagSunClothCov). Each off = a16af90db. Stochastic per ray: the SIGMA route reads 0 / 1 visibility.
 static const uint kFlagSunHairDensity = 67108864u;
 static const uint kFlagSunClothCov = 134217728u;
+// (53ao) "Other Actors: No Character TMin" (audit #4; under the master Reference Rules, off = 53al2): the character ray skips every character
+// for its first Bias.w units from its offset origin, so another actor that near -- a hug, a hand on a shoulder, a body against a wall, feet on
+// the floor -- cast no sun shadow. g_sunTMinKey (main, from the receiver probe): the receiving character's key (its own instances keep the
+// TMin), 0 = a world surface, kSunTMinAll = unknown (the old rule). SunRayBlocked then tests that skipped range against the other characters
+// from the receiving surface (Visibility.hlsli VisNearOthers). TracePointLightsCS kParamOtherTMin0 is the point lights' half.
+static const uint kFlagSunOtherTMin0 = 268435456u;
+static const uint kSunTMinAll = 0xFFFFFFFFu;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
 #	include "Visibility.hlsli"
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
+static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
+static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving point and the near ray's start on it (P + N x kVisNearEps)
 
 // (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne).
 #	if defined(RT_ALPHA)
@@ -699,6 +708,25 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 		blocked = SunCharacterRay(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, false, tHit);  // (53ac) + the own-body rules
 		outFlags |= blocked ? kOutCharacter : 0u;
 	}
+	// (53ao) Other Actors: No Character TMin: the range the character ray skipped (its start's offset off the surface + Bias.w) against the
+	// other characters, from the receiving surface (VisNearOthers; cut-outs as the character ray: forced opaque without RT_ALPHA).
+	[branch] if (!blocked && charMask != 0u && g_sunTMinKey != kSunTMinAll)
+	{
+		// only where a character's bounds lie within the near ray's reach of the receiving point
+		const float reach = length(origin - g_sunP) + C.Bias.w;
+		const float3 d0 = g_sunP - C.Spheres[0].xyz, d1 = g_sunP - C.Spheres[1].xyz;
+		const float r0 = C.Spheres[0].w + reach, r1 = C.Spheres[1].w + reach;
+		[branch] if ((C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1))
+		{
+			float tNear;
+			DBG_RAY(kRayNear);
+			blocked = VisNearOthers(g_sunNearOrigin, dir, reach, charMask, g_sunTMinKey, 0u, 0.0, footprint, C.ToSun.w, true, tNear);
+			if (blocked) {
+				tHit = tNear;
+				outFlags |= kOutCharacter;
+			}
+		}
+	}
 #	if defined(SUN_DEBUG)
 	if (charMask != 0u) {
 		DbgListRay(origin, dir, 0.0, C.Params.w, charMask, kRayListChar);
@@ -934,6 +962,29 @@ groupshared float gsT[64];
 					}
 				}
 			}
+		}
+		// (53ao) Other Actors: No Character TMin: the character this pixel belongs to -- the skin probe above (a skin-marked pixel it missed keeps
+		// the old rule), else a probe that also accepts alpha-tested keys within the on-body tolerance (as the point lights' hair / clothing probe);
+		// none found, or outside every character's bounds (each traced character lies inside its sphere): a world surface (0).
+		[branch] if ((flags & kFlagSunOtherTMin0) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		{
+			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
+			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
+			const bool inBounds = (C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1);
+			const bool skinProbed = inBounds && (flags & kFlagSunOwnBody) != 0u && (asuint(dm) & 1u) != 0u;
+			uint code = 0u;
+			[branch] if (skinProbed)
+			{
+				code = g_sunRecv.code;
+			}
+			else if (inBounds)
+			{
+				uint keyRays = 0u;
+				code = BodyKeyAt(P, V, Nd, dist, true, true, false, keyRays).code;
+			}
+			g_sunTMinKey = code != 0u ? (code & 0xFFFFFFu) : (skinProbed ? kSunTMinAll : 0u);
+			g_sunP = P;
+			g_sunNearOrigin = P + N * kVisNearEps;
 		}
 #	if defined(SUN_DEBUG)
 		g_dbgRecvKey = BodyRecvOpaque(g_sunRecv) ? (g_sunRecv.code & 0xFFFFFFu) : 0u;

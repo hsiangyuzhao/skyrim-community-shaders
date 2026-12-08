@@ -485,6 +485,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisHairDensityOn = read("VisHairDensityOn", defaults.VisHairDensityOn);
 		settings.VisHairDensity = std::clamp(read("VisHairDensity", defaults.VisHairDensity), 0.0f, 1.0f);
 		settings.VisClothCoverage = read("VisClothCoverage", defaults.VisClothCoverage);
+		settings.VisOtherNoTMin = read("VisOtherNoTMin", defaults.VisOtherNoTMin);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -772,6 +773,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisHairDensityOn"] = settings.VisHairDensityOn;  // (53al)
 	o_json["VisHairDensity"] = settings.VisHairDensity;
 	o_json["VisClothCoverage"] = settings.VisClothCoverage;
+	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
