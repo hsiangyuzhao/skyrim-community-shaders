@@ -1922,6 +1922,7 @@ void RayTracing::ClearShaderCache()
 	pointDenoiseV2StabLdsCS = nullptr;
 	pointDenoiseV2FixNoCopyCS = nullptr;
 	pointTapPackCS = nullptr;
+	pointWideMipCS = nullptr;  // (53at)
 	pointDenoiseV2FixNoCopyCountCS = nullptr;  // (53ah)
 	for (auto& stabShader : pointDenoiseV2StabVarCS)  // (53ak)
 		stabShader = nullptr;
@@ -2005,8 +2006,11 @@ void RayTracing::PrecompileShaders()
 				if (st && fi && settings.PointV2FastPath && !pointV2FastFailed) {  // (53aa) Penumbra v2: Fast Path (both widths)
 					// (53ah) With the switches under it as they are.
 					const bool co = settings.PointV2CountWork && !pointV2StatsFailed, tc = settings.PointV2TileClass && !pointTileClassFailed;
-					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry);
-					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry);
+					const bool mi = settings.PointV2HalfWide && !pointWideMipFailed;  // (53at)
+					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry, mi);
+					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry, mi);
+					if (mi)
+						GetShaderDefined(pointWideMipCS, L"Data\\Shaders\\RayTracing\\PointWideMipCS.hlsl", "PointWideMipCS", nullptr);
 					if (co)
 						GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
 							"PL_NOCOPY,PL_COUNT");
@@ -2214,26 +2218,27 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 }
 
 ID3D11ComputeShader* RayTracing::PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count, bool a_tileClass, bool a_histScale,
-	bool a_entry)
+	bool a_entry, bool a_mip)
 {
 	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS, always with PL_STAB + PL_FILL (it only runs with both); the rest as PointDenoiseV2CS's.
 	// (53ah) + PL_COUNT, PL_TILECLASS, PL_HISTSCALE, PL_ENTRY (with PL_TILEROT); none of them: the 53ae defines exactly.
-	static const std::array<std::string, 256> kDefines = [] {
-		std::array<std::string, 256> d;
-		for (std::uint32_t i = 0; i < 256; ++i) {
+	// (53at) + PL_WIDEMIP (Half-Resolution Wide Filter); off: the 53aq defines exactly (same cache entries).
+	static const std::array<std::string, 512> kDefines = [] {
+		std::array<std::string, 512> d;
+		for (std::uint32_t i = 0; i < 512; ++i) {
 			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" } })
 				if (i & bit)
 					d[i] += std::string(name) + ",";
 			d[i] += "PL_STAB,PL_FILL";
 			for (const auto& [bit, name] : { std::pair{ 8u, "PL_HPLANE" }, std::pair{ 16u, "PL_COUNT" }, std::pair{ 32u, "PL_TILECLASS" }, std::pair{ 64u, "PL_HISTSCALE" },
-					 std::pair{ 128u, "PL_ENTRY,PL_TILEROT" } })
+					 std::pair{ 128u, "PL_ENTRY,PL_TILEROT" }, std::pair{ 256u, "PL_WIDEMIP" } })
 				if (i & bit)
 					d[i] += "," + std::string(name);
 		}
 		return d;
 	}();
 	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_hplane ? 8u : 0u) | (a_count ? 16u : 0u) | (a_tileClass ? 32u : 0u) |
-	                            (a_histScale ? 64u : 0u) | (a_entry ? 128u : 0u);
+	                            (a_histScale ? 64u : 0u) | (a_entry ? 128u : 0u) | (a_mip ? 256u : 0u);
 	const std::string name = "PointDenoiseV2FastCS [" + kDefines[index] + "]";
 	return GetShaderDefined(pointDenoiseV2FastCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FastCS.hlsl", name.c_str(), kDefines[index].c_str());
 }
@@ -6265,6 +6270,7 @@ void RayTracing::ReleasePointV2()
 		UnbindPointLights();
 	ReleasePointV2Scratch();  // (50i)
 	ReleasePointV2Fast();     // (53aa)
+	ReleasePointWideMip();    // (53at)
 	ReleasePointTileClass();  // (53ah)
 	pointLen[0] = {};
 	pointLen[1] = {};
@@ -6298,6 +6304,35 @@ void RayTracing::ReleasePointV2Fast()
 	pointUnormRamp = nullptr;
 	d3d11Bytes -= std::min(d3d11Bytes, pointV2FastBytes);
 	pointV2FastBytes = 0;
+}
+
+void RayTracing::ReleasePointWideMip()
+{
+	// (53at) Penumbra v2: Half-Resolution Wide Filter's texture (the shader stays: the reset with the others).
+	pointWideMip = {};
+	d3d11Bytes -= std::min(d3d11Bytes, pointWideMipBytes);
+	pointWideMipBytes = 0;
+}
+
+bool RayTracing::EnsurePointWideMip(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (53at) One R32G32B32A32_UINT texel per 2 x 2 block of the render area (about 3.7 MB at 2560 x 1440; a size change recreates it, nothing in
+	// it outlives the frame).
+	const std::uint32_t w = (a_width + 1) / 2, h = (a_height + 1) / 2;
+	if (pointWideMip.texture) {
+		D3D11_TEXTURE2D_DESC d{};
+		pointWideMip.texture->GetDesc(&d);
+		if (d.Width == w && d.Height == h)
+			return true;
+	}
+	ReleasePointWideMip();
+	if (!CreateDenoiseTexture(this, pointWideMip.texture, pointWideMip.srv, pointWideMip.uav, w, h, DXGI_FORMAT_R32G32B32A32_UINT, "RayTracing PointWideMip")) {
+		ReleasePointWideMip();
+		return false;
+	}
+	pointWideMipBytes = static_cast<std::uint64_t>(w) * h * 16;
+	d3d11Bytes += pointWideMipBytes;
+	return true;
 }
 
 bool RayTracing::EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height)
@@ -7390,8 +7425,18 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// passes and two buffers; Count Filter Work: the counting Fix twin and the counter (cleared here, read back a few frames late).
 	bool tileClass = false, histScale = false, entry = false, count = false;
 	bool stabSkip = false, stab3x3 = false, fixPerf = false, antiLag = false;  // (53ak; antiLag 53an)
+	bool halfWide = false;                                                     // (53at)
 	ID3D11UnorderedAccessView* statsUAV = nullptr;
 	if (fast) {
+		// (53at) Half-Resolution Wide Filter: PointWideMipCS + its texture; failing: off this session (the full-resolution wide pass).
+		halfWide = settings.PointV2HalfWide && !pointWideMipFailed;
+		if (halfWide && !(GetShaderDefined(pointWideMipCS, L"Data\\Shaders\\RayTracing\\PointWideMipCS.hlsl", "PointWideMipCS", nullptr) &&
+							 EnsurePointWideMip(pending.width, pending.height))) {
+			halfWide = false;
+			pointWideMipFailed = true;
+			ReleasePointWideMip();
+			logger::warn("[RayTracing] Penumbra v2: Half-Resolution Wide Filter: its shader or texture failed: off this session");
+		}
 		histScale = settings.PointV2HistScale;
 		entry = settings.PointV2Entry;
 		tileClass = settings.PointV2TileClass && !pointTileClassFailed;
@@ -7418,7 +7463,15 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 				logger::warn("[RayTracing] Penumbra v2: Count Filter Work: its shader or counter failed: off this session");
 			}
 		}
-		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry);
+		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry, halfWide);
+		if (!fastMain && halfWide) {
+			// (53at) The PL_WIDEMIP variant did not compile: the full-resolution wide pass from now on.
+			halfWide = false;
+			pointWideMipFailed = true;
+			ReleasePointWideMip();
+			logger::warn("[RayTracing] PointDenoiseV2FastCS (PL_WIDEMIP) did not compile: Half-Resolution Wide Filter is off this session");
+			fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry, false);
+		}
 		// (53ak) The Stab / Fix variants of the switches under the Fast Path (all off: the 53ah shaders exactly); a variant failing: that switch
 		// off this frame (the plain variant runs).
 		stabSkip = settings.PointV2StabSkip && !pointV2StabVarFailed;
@@ -7449,13 +7502,15 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			logger::warn("[RayTracing] Penumbra v2: Fast Path: {}: off this session (the 53w denoiser runs)",
 				(fastMain && fastStab && fastFix && fastPack) ? "its textures could not be created" : "a shader did not compile");
 			tileClass = histScale = entry = count = false;
-			stabSkip = stab3x3 = fixPerf = antiLag = false;
+			stabSkip = stab3x3 = fixPerf = antiLag = halfWide = false;
 			statsUAV = nullptr;
 		}
 	} else if (pointTapPacked.texture && !pointCapture.Wants())
 		ReleasePointV2Fast();  // switched off (or not used in this mode): the memory back
 	if (!tileClass && pointTileClassBuffer[0] && !pointCapture.Wants())
 		ReleasePointTileClass();  // (53ah) switched off / not used: the memory back
+	if (!halfWide && pointWideMip.texture && !pointCapture.Wants())
+		ReleasePointWideMip();  // (53at) switched off / not used: the memory back
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
@@ -7539,6 +7594,17 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
 		context->CSSetShaderResources(0, 2, nullPackSrv);
 		context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+		if (halfWide) {
+			// (53at) Half-Resolution Wide Filter: the 2 x 2 block means (the main pass's t14).
+			ID3D11ShaderResourceView* mipSrv[2] = { pointTapPacked.srv.get(), backend.DepthMaskSRV() };
+			ID3D11UnorderedAccessView* mipUav[1] = { pointWideMip.uav.get() };
+			context->CSSetShaderResources(0, 2, mipSrv);
+			context->CSSetUnorderedAccessViews(0, 1, mipUav, nullptr);
+			context->CSSetShader(pointWideMipCS.get(), nullptr, 0);
+			context->Dispatch(((pending.width + 1) / 2 + 7) / 8, ((pending.height + 1) / 2 + 7) / 8, 1);
+			context->CSSetShaderResources(0, 2, nullPackSrv);
+			context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
+		}
 		if (tileClass) {
 			// (53ah) Tile Classification: per 8 x 8 tile and source the record (buffer 0), dilated by 4 tiles horizontally (-> buffer 1), then
 			// vertically (-> buffer 0, the main pass's t13).
@@ -7563,12 +7629,13 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			}
 		}
 	}
-	ID3D11ShaderResourceView* srvs[14] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
+	ID3D11ShaderResourceView* srvs[15] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
 		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr,
 		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr,
 		fast ? pointTapPacked.srv.get() : nullptr, fast ? pointUnormRampSRV.get() : nullptr,  // (53aa) t11 / t12: the Fast Path only
-		tileClass ? pointTileClassSRV[0].get() : nullptr };                                     // (53ah) t13: Tile Classification only
-	const UINT srvCount = tileClass ? 14u : (fast ? 13u : 11u);
+		tileClass ? pointTileClassSRV[0].get() : nullptr,  // (53ah) t13: Tile Classification only
+		halfWide ? pointWideMip.srv.get() : nullptr };  // (53at) t14: Half-Resolution Wide Filter only
+	const UINT srvCount = halfWide ? 15u : (tileClass ? 14u : (fast ? 13u : 11u));
 	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
 	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
 	// The final outputs (also what the capture records after the last pass).
@@ -7611,7 +7678,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[14]{};
+	ID3D11ShaderResourceView* nullSrvs[15]{};
 	ID3D11UnorderedAccessView* nullUavs[12]{};
 	ID3D11Buffer* nullCbs[2]{};
 	context->CSSetShaderResources(0, srvCount, nullSrvs);
@@ -7672,6 +7739,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	pointV2StabSkipUsed = stabSkip;  // (53ak)
 	pointV2Stab3x3Used = stab3x3;
 	pointV2AntiLagUsed = antiLag;  // (53an)
+	pointV2HalfWideUsed = halfWide;  // (53at)
 	pointV2FixPerfUsed = fixPerf;
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);

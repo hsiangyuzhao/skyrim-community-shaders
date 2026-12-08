@@ -23,6 +23,9 @@
 // (53aa) PL_HPLANE = "Penumbra v2: Fast Plane Test" (default off, not bit-exact): the plane distance of a tap from one homogeneous dot product
 //   a . clip / m4 . clip (a = (N, -N.P) x InvViewProj, m4 its last row) instead of unprojecting the tap and dotting with N; equal in exact
 //   arithmetic, different rounding. Only the 3x3 / probe / wide-pass weights of this pass use it.
+// (53at) PL_WIDEMIP = "Penumbra v2: Half-Resolution Wide Filter" (Point Light Shadows > Point Lights > Advanced, default off): the wide pass of
+//   slots 0 - 3 reads PointWideMipCS's 2 x 2 block means (t14) for radii of at least 4 px, with half the taps (see kMipRadius). Without it:
+//   the 53aq shader exactly (all its code is inside #if defined(PL_WIDEMIP) blocks).
 //
 // (50b) Ray-traced point-light shadows: "Penumbra v2", the history-length-aware denoiser (Point Light Shadows > Denoiser), and the
 // passes of the Off and DLSS RR choices. The old Penumbra denoiser (PointDenoiseCS.hlsl) is left exactly as it was.
@@ -125,6 +128,35 @@ Texture2D<uint2> PLPacked : register(t11);
 #if defined(PL_TILECLASS)
 // (53ah) Penumbra v2: Tile Classification (PointTileClassCS, dilated by 4 tiles = 32 px): per 8 x 8 tile and source one byte (see there).
 ByteAddressBuffer TileClass : register(t13);
+#endif
+#if defined(PL_WIDEMIP)
+// (53at) Penumbra v2: Half-Resolution Wide Filter: PointWideMipCS's 2 x 2 block means (see there). The wide pass of slots 0 - 3 reads them
+// where its radius is at least kMipRadius (4 px), with taps / kMipTapDiv (2) taps, at least kMipMinTaps (6); each tap counts as its block's pixels
+// (the samples it averages). The block holding this pixel is skipped (this pixel's own sample has its centre weight). Measured (tools/plreplay
+// plsoft): soft fills error to truth -7 .. -25 %, flicker -2 .. -22 %; synthetic moving shadow edges error +0.8 .. +3.3 % (flicker -16 %);
+// main pass -0.1 .. -0.24 ms at 1080p where the wide pass runs. Default off (the moving-edge loss is measurable).
+Texture2D<uint4> WideMip : register(t14);
+static bool g_mipSet = false;  // the slot 0 - 3 set of this pixel (the slot 4 - 5 set keeps the full-resolution taps)
+#	ifndef PL_MIP_RADIUS
+#		define PL_MIP_RADIUS 4.0
+#	endif
+#	ifndef PL_MIP_TAPDIV
+#		define PL_MIP_TAPDIV 2u
+#	endif
+static const float kMipRadius = PL_MIP_RADIUS;
+static const uint kMipTapDiv = PL_MIP_TAPDIV;
+#	ifndef PL_MIP_MINTAPS
+#		define PL_MIP_MINTAPS 6u
+#	endif
+static const uint kMipMinTaps = PL_MIP_MINTAPS;
+int MipSlot(uint a_word, uint a_id)
+{
+	int slot = -1;
+	[unroll] for (int t = 3; t >= 0; --t)
+		if (((a_word >> (8u * uint(t))) & 0xFFu) == a_id)
+			slot = t;
+	return slot;
+}
 #endif
 #if defined(PL_COUNT)
 // (53ah) Per frame (cleared before the pass): [0] (pixel, slot) probes, [1] (pixel, slot) wide passes, [2] wide-pass taps read (shared sweeps
@@ -1037,6 +1069,9 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 		g_cTaps += taps;
 #endif
 		const float invR2 = 1.0 / (radius * radius);
+#if defined(PL_WIDEMIP)
+		const bool mipPass = g_mipSet && radius >= kMipRadius;
+#endif
 		[branch] if (countbits(group) == 1u)
 		{
 			// One slot (the common case): the 50b wide pass as it was, for that slot alone.
@@ -1049,6 +1084,45 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 					rawL = G(raw, gi);
 				}
 			}
+#if defined(PL_WIDEMIP)
+			[branch] if (mipPass)
+			{
+				float wsumM = Lit(rawL), wwtM = 1.0, wwt2M = 1.0;
+				const uint tapsM = max(taps / kMipTapDiv, kMipMinTaps);
+				const int2 ownB = p >> 1;
+				float2 dirM = float2(cs, sn);
+				[loop] for (uint k = 0u; k < tapsM; ++k)
+				{
+					const float2 r = dirM * (sqrt((float(k) + 0.5) / float(tapsM)) * radius);
+					dirM = float2(dirM.x * kGoldenTurn.x - dirM.y * kGoldenTurn.y, dirM.x * kGoldenTurn.y + dirM.y * kGoldenTurn.x);
+					const int2 b = clamp(p + int2(round(r)), int2(0, 0), maxP) >> 1;
+					const uint4 mt = WideMip[b];
+					const float dq = asfloat(mt.w);
+					[branch] if (any(b != ownB) && !RTIsSky(dq))
+					{
+						const int2 rep = b * 2;
+						const float wPlane = exp(-abs(PlaneDistance(a_px, rep, dq)) / a_px.planeTolerance);
+						const int slot = wPlane >= 0.05 ? MipSlot(mt.x, id) : -1;
+						if (slot >= 0) {
+							const float c = float((mt.z >> (8u * uint(slot))) & 0xFFu);
+							const float2 rr = float2(rep) + 0.5 - float2(p);
+							const float w = wPlane * exp(-1.5 * dot(rr, rr) * invR2) * c;
+							wsumM += float((mt.y >> (8u * uint(slot))) & 0xFFu) * (1.0 / 255.0) * w;
+							wwtM += w;
+							wwt2M += c > 0.0 ? w * w / c : 0.0;
+						}
+					}
+				}
+				[unroll] for (uint gm = 0u; gm < kSlots; ++gm)
+				{
+					if (gm == lead) {
+						Set(mA, gm, wsumM / wwtM);
+						Set(neffA, gm, wwtM * wwtM / wwt2M);
+					}
+				}
+				continue;
+			}
+#endif
 			float wsum1 = Lit(rawL), wwt1 = 1.0, wwt21 = 1.0;
 			float2 dir = float2(cs, sn);
 			[loop] for (uint k = 0u; k < taps; ++k)
@@ -1083,6 +1157,54 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 			}
 			continue;
 		}
+#if defined(PL_WIDEMIP)
+		[branch] if (mipPass)
+		{
+			S6 wsumM = Fill6(0.0), wwtM = Fill6(1.0), wwt2M = Fill6(1.0);
+			[unroll] for (uint zm = 0u; zm < 6u; ++zm)
+				Set(wsumM, zm, Lit(G(raw, zm)));
+			const uint tapsM = max(taps / kMipTapDiv, kMipMinTaps);
+			const int2 ownB = p >> 1;
+			float2 dirM = float2(cs, sn);
+			[loop] for (uint k = 0u; k < tapsM; ++k)
+			{
+				const float2 r = dirM * (sqrt((float(k) + 0.5) / float(tapsM)) * radius);
+				dirM = float2(dirM.x * kGoldenTurn.x - dirM.y * kGoldenTurn.y, dirM.x * kGoldenTurn.y + dirM.y * kGoldenTurn.x);
+				const int2 b = clamp(p + int2(round(r)), int2(0, 0), maxP) >> 1;
+				const uint4 mt = WideMip[b];
+				const float dq = asfloat(mt.w);
+				[branch] if (any(b != ownB) && !RTIsSky(dq))
+				{
+					const int2 rep = b * 2;
+					const float wPlane = exp(-abs(PlaneDistance(a_px, rep, dq)) / a_px.planeTolerance);
+					const float2 rr = float2(rep) + 0.5 - float2(p);
+					const float wBase = wPlane * exp(-1.5 * dot(rr, rr) * invR2);
+					[unroll] for (uint s = 0u; s < kSlots; ++s)
+					{
+						[branch] if (((group >> s) & 1u) != 0u)
+						{
+							const int slot = wPlane >= 0.05 ? MipSlot(mt.x, GU(ids, s)) : -1;
+							if (slot >= 0) {
+								const float c = float((mt.z >> (8u * uint(slot))) & 0xFFu);
+								const float w = wBase * c;
+								Add(wsumM, s, float((mt.y >> (8u * uint(slot))) & 0xFFu) * (1.0 / 255.0) * w);
+								Add(wwtM, s, w);
+								Add(wwt2M, s, c > 0.0 ? w * w / c : 0.0);
+							}
+						}
+					}
+				}
+			}
+			[unroll] for (uint sm = 0u; sm < kSlots; ++sm)
+			{
+				if (((group >> sm) & 1u) != 0u) {
+					Set(mA, sm, G(wsumM, sm) / G(wwtM, sm));
+					Set(neffA, sm, G(wwtM, sm) * G(wwtM, sm) / G(wwt2M, sm));
+				}
+			}
+			continue;
+		}
+#endif
 		S6 wsum = Fill6(0.0), wwt = Fill6(1.0), wwt2 = Fill6(1.0);
 		[unroll] for (uint z = 0u; z < 6u; ++z)
 		{
@@ -1425,6 +1547,9 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 		raw6.a = raw;
 		raw6.b = wideRaw.zw;
 		S6 res6, len6, rad6, w6;  // (outputs)
+#if defined(PL_WIDEMIP)
+		g_mipSet = true;
+#endif
 		DenoiseSet6(px, ids, wideIds.xy, raw6, hv, hw, hn, res6, len6, rad6, w6);
 #if defined(PL_WIDE)
 		// Slots 4 - 5 as a second set of four (ids zw = 0), their history taps at the history position taken: the 50b order.
@@ -1442,6 +1567,9 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 			S6 raw2 = Fill6(1.0);
 			raw2.a = float4(wideRaw.zw, 1.0, 1.0);
 			S6 r2, l2, d2, w2;
+#if defined(PL_WIDEMIP)
+			g_mipSet = false;
+#endif
 			DenoiseSet6(px, wideSet, uint2(0u, 0u), raw2, hv2, hw2, hn2, r2, l2, d2, w2);
 			res6.b = r2.a.xy;
 			len6.b = l2.a.xy;

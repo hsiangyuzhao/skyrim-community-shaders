@@ -553,6 +553,11 @@ public:
 		// shadow edge: lag -33 % (moving blocker) / -71 % (moving receiver), error to truth -11 .. -27 %, flicker +3 % (still) / +6.5 %
 		// (moving camera) on soft fills (tools\plreplay plsoft --motion). Off: the 53ak shaders exactly.
 		bool PointV2AntiLag = true;
+		// (53at) Under the Fast Path as well. PointV2HalfWide "Penumbra v2: Half-Resolution Wide Filter" (PL_WIDEMIP + PointWideMipCS): the wide
+		// pass of slots 0 - 3 reads 2 x 2 block means (same source, same surface) where its radius is at least 4 px, with half the taps. Measured
+		// (tools\plreplay plsoft): soft fills error to truth -7 .. -25 %, flicker -2 .. -22 %, -0.1 .. -0.24 ms at 1080p; synthetic moving shadow
+		// edges error +0.8 .. +3.3 %: default off (A/B). Off: the 53aq shaders exactly.
+		bool PointV2HalfWide = false;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1863,7 +1868,7 @@ private:
 	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS (always PL_STAB + PL_FILL; index wide | clean << 1 | match << 2 | hplane << 3), the
 	// LDS Stab and copy-free Fix variants, the tap pack; the packed taps (R32G32_UINT, render size) and the UNORM byte ramp (R8_UNORM 256 x 1).
 	// (53ah) + count << 4 | tile classification << 5 | history scale << 6 | entry << 7.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[256];
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[512];  // (53at) bit 256: PL_WIDEMIP
 	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabLdsCS, pointDenoiseV2FixNoCopyCS, pointTapPackCS;
 	// (53ah) Penumbra v2: Count Filter Work: the Fix pass's counting twin (PL_NOCOPY + PL_COUNT) and the counter (8 words: PointDenoiseV2FastCS
 	// PL_COUNT), read back a few frames late like the moving-pixel counter.
@@ -1908,9 +1913,17 @@ private:
 	bool pointV2FastFailed = false;  // a Fast Path shader / texture failed: the 53w chain this session
 	bool pointV2FastUsed = false;    // the last Penumbra v2 dispatch ran the Fast Path (status line)
 	ID3D11ComputeShader* PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count = false, bool a_tileClass = false,
-		bool a_histScale = false, bool a_entry = false);
+		bool a_histScale = false, bool a_entry = false, bool a_mip = false);
 	bool EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointV2Fast();
+	// (53at) Penumbra v2: Half-Resolution Wide Filter: PointWideMipCS and its half-resolution texture (R32G32B32A32_UINT, 16 bytes per 2 x 2 block).
+	winrt::com_ptr<ID3D11ComputeShader> pointWideMipCS;
+	DenoiseTexture pointWideMip;
+	std::uint64_t pointWideMipBytes = 0;
+	bool pointWideMipFailed = false;  // its shader / texture failed: off this session
+	bool pointV2HalfWideUsed = false;  // (status line)
+	bool EnsurePointWideMip(std::uint32_t a_width, std::uint32_t a_height);
+	void ReleasePointWideMip();
 	/// (53aa) The point-light denoiser GPU time as before the split buckets: main (tiles, tap pack) + Stab + Fix (last samples, or smoothed).
 	float PointDenoiserGpuMs(bool a_smoothed) const;
 	DenoiseTexture pointLen[2], pointRaw, pointRawWide;
