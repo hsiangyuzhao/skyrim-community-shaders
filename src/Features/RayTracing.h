@@ -534,6 +534,19 @@ public:
 		bool PointV2TileClass = true;
 		bool PointV2HistScale = false;  // default off: measured +5 - 14 % error on a soft fill for -0.03 .. -0.1 ms (53ah)
 		bool PointV2Entry = true;
+		// (53ak) Under the Fast Path as well (all off = 53ah exactly; measured offline, tools\plreplay plsoft):
+		//   PointV2StabSkip "Penumbra v2: Skip Temporal Sweep Without History" (PL_STABSKIP): the Stab pass's 5x5 sweep only where a slot has a
+		//     history (same result; a camera cut or a new light: about -0.2 ms at 1080p);
+		//   PointV2Stab3x3 "Penumbra v2: 3x3 Temporal Neighbourhood" (PL_STAB3X3, NRD SIGMA_5X5_TEMPORAL_KERNEL = 0): not exact; about
+		//     -0.27 ms at 1080p, +4 % frame-to-frame flicker on a soft fill: default off;
+		//   PointV2FixPerf "Penumbra v2: History Fix Performance Mode" (PL_FIXPERF, REBLUR_PERFORMANCE_MODE's anti-firefly radius 3 and
+		//     REBLUR_HistoryFix's 5x5 without corners): not exact, no measured loss;
+		//   PointV2RemShared "Penumbra v2: Shared-Memory Remainder" (REM_LDS): the Remainder Ray's temporal pass reads its 5x5 from shared
+		//     memory (same result).
+		bool PointV2StabSkip = true;
+		bool PointV2Stab3x3 = false;
+		bool PointV2FixPerf = true;
+		bool PointV2RemShared = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1784,6 +1797,13 @@ private:
 	// (53ah) Penumbra v2: Count Filter Work: the Fix pass's counting twin (PL_NOCOPY + PL_COUNT) and the counter (8 words: PointDenoiseV2FastCS
 	// PL_COUNT), read back a few frames late like the moving-pixel counter.
 	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FixNoCopyCountCS;
+	// (53ak) The Stab (PL_LDS) variants with PL_STABSKIP (bit 0) / PL_STAB3X3 (bit 1), index 0 unused (pointDenoiseV2StabLdsCS); the Fix
+	// (PL_NOCOPY) variants with PL_FIXPERF (index: PL_COUNT); the Remainder's temporal pass with REM_LDS.
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabVarCS[4], pointDenoiseV2FixPerfCS[2], pointRemTemporalLdsCS;
+	bool pointV2StabSkipUsed = false, pointV2Stab3x3Used = false, pointV2FixPerfUsed = false, pointV2RemSharedUsed = false;  // (status line)
+	bool pointV2StabVarFailed = false, pointV2FixPerfFailed = false, pointV2RemSharedFailed = false;  // a variant failed: that switch off this session
+	ID3D11ComputeShader* PointV2FastStabShader(bool a_skip, bool a_3x3);
+	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf);
 	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
 	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;

@@ -35,6 +35,10 @@
 // rebuild get t0 / t4 unchanged (the same bytes the two copies gave). Without PL_NOCOPY: the 50i shader exactly.
 // (53ah) PL_COUNT = Penumbra v2: Count Filter Work (with PL_NOCOPY): u1 PLStats words 6 / 7 += the pixels / slots rebuilt here (per group, one
 // add each). Without it: the 53ae shader exactly.
+// (53ak) PL_FIXPERF = Penumbra v2: History Fix Performance Mode (with PL_NOCOPY): NRD REBLUR_PERFORMANCE_MODE's anti-firefly radius
+// (REBLUR_ANTI_FIREFLY_FILTER_RADIUS 3 instead of 4: a 7x7 ring) and REBLUR_HistoryFix's 5x5 grid without its four corners (20 taps). Measured
+// (tools/plreplay plsoft, synthetic soft fill): -0.11 ms at 1080p moving, -0.65 ms on a camera cut / new light; error to the truth and
+// flicker within +-0.7 %. Without it: the 53ah shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -63,7 +67,11 @@ static const uint kPLFlagWide = 32u;
 static const uint kViewPLDenoised = 15u;
 static const uint kHistoryFixFrameNum = 3u;          // NRD historyFixFrameNum (default)
 static const float kHistoryFixBasePixelStride = 14.0;  // NRD historyFixBasePixelStride (default)
+#if defined(PL_FIXPERF)
+static const int kAntiFireflyRadius = 3;               // (53ak) REBLUR_PERFORMANCE_MODE: REBLUR_ANTI_FIREFLY_FILTER_RADIUS 3
+#else
 static const int kAntiFireflyRadius = 4;               // REBLUR_ANTI_FIREFLY_FILTER_RADIUS
+#endif
 static const float kAntiFireflySigmaScale = 2.0;       // REBLUR_ANTI_FIREFLY_SIGMA_SCALE
 
 uint4 Ids(float4 a_value)
@@ -272,7 +280,11 @@ groupshared uint gsAnyYoung;
 		{
 			[loop] for (int i = -2; i <= 2; ++i)
 			{
+#if defined(PL_FIXPERF)
+				if ((i == 0 && j == 0) || r < 1.0 || abs(i) + abs(j) == 4)  // (53ak) REBLUR_HistoryFix: the 5x5 without its corners
+#else
 				if ((i == 0 && j == 0) || r < 1.0)
+#endif
 					continue;
 				// MirrorUv (NRD Common.hlsli): taps off the screen are mirrored back into it.
 				float2 uv = (float2(p + int2(i, j) * int(r)) + 0.5) / size;

@@ -616,6 +616,31 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  widely; the wide filter no longer does the same work again on those pixels. The filters also turn their tap pattern");
 				ImGui::Text("  once per 8 x 8 block instead of per pixel (neighbouring pixels read neighbouring texels: faster).");
 			}
+			// (53ak) The fixed cost of the passes after the main one.
+			ImGui::Checkbox("Penumbra v2: Skip Temporal Sweep Without History", &settings.PointV2StabSkip);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The temporal pass compares each pixel's history with its 5 x 5 neighbours. Where no light at the pixel has a history");
+				ImGui::Text("  (right after a camera cut, a new light) that comparison is not used, so it is skipped. The same picture, about 0.2 ms");
+				ImGui::Text("  less at 1080p on those frames.");
+			}
+			ImGui::Checkbox("Penumbra v2: 3x3 Temporal Neighbourhood", &settings.PointV2Stab3x3);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The temporal pass compares the history with the 3 x 3 neighbours instead of 5 x 5 (an option NVIDIA's SIGMA has).");
+				ImGui::Text("  About 0.27 ms less at 1080p every frame, but on recorded frames soft shadows flickered about 4 %% more and a newly");
+				ImGui::Text("  appearing light's shadow was slightly less accurate. Off by default; for A/B only.");
+			}
+			ImGui::Checkbox("Penumbra v2: History Fix Performance Mode", &settings.PointV2FixPerf);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The rebuild of pixels with a short history (moving things, new lights, camera cuts) uses the smaller settings of");
+				ImGui::Text("  NVIDIA's REBLUR performance mode: its sparkle check looks 3 pixels around instead of 4, and its 5 x 5 grid skips");
+				ImGui::Text("  the four corners. About 0.1 ms less at 1080p while moving, about 0.65 ms less on a camera cut or a new light;");
+				ImGui::Text("  on recorded frames no measurable loss.");
+			}
+			ImGui::Checkbox("Penumbra v2: Shared-Memory Remainder", &settings.PointV2RemShared);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The temporal pass of the remainder ray (the lights that do not get a ray of their own) reads its 5 x 5 neighbours");
+				ImGui::Text("  once per 8 x 8 block into shared memory. The same picture, about 0.07 ms less at 1080p where many lights overlap.");
+			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
