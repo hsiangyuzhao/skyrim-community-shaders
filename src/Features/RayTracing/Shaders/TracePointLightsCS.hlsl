@@ -412,6 +412,22 @@ static const uint kWindowDisplaceWord = 7u;
 static const uint kPairRecordBase = 65u;  // Backend kPointPairRecord
 static const uint kPairRecords = 64u;     // Backend kPointPairs
 static const uint kPairWordBase = 192u;   // Backend kPointPairWordBase
+// (53am) "Window Beams: Softness From the Opening" (kFlagBeamOpening; RayTracing BeamOpening.h). The sky seen through a beam's opening is its
+// emitter: a beam source with kSourceOpening has an opening record at Sources[kOpeningRecordBase + its slot] (PosRadius: the opening's centre,
+// camera-relative, w its equivalent radius sqrt(area / pi); Atten.xyz: the opening plane's normal toward the room = the spot direction). Per
+// receiver the beam's cone (around the direction to the light, as before) takes the opening's solid angle: tan = R_eq x sqrt(cos gamma) / r
+// (OpeningTan), at least Bounds.w (the slider), at most kOpenTanMax. With the flag every soft beam-like sample encodes its blocker distance x
+// (its tan / kOpenTanMax) (the denoisers get PLExtra.w = kOpenTanMax, so their penumbra width = blocker distance x the sample's own tan).
+// The probe: groups (1, 0) and (2, 0) answer Sources[kOpeningProbeBase + j] (see OpeningProbe), 64 rays each, into counter words
+// kOpeningWordBase + j x kOpeningWordsPerProbe (token, then three 10-bit ray codes per word). Off: no record read, no probe (53ai exactly).
+static const uint kFlagBeamOpening = 16u;
+static const uint kSourceOpening = 2048u;            // RayTracingPointLights::kSourceOpening
+static const uint kOpeningProbeBase = 129u;          // Backend kPointOpeningProbeRecord
+static const uint kOpeningProbeSlots = 2u;           // BeamOpening kProbeSlots
+static const uint kOpeningRecordBase = 131u;         // Backend kPointOpeningRecord (+ the source's slot)
+static const uint kOpeningWordBase = 10u;            // BeamOpening kWordBase (free counter words 10 - 63; 8 / 9 = TraceHairCS kHairRayWord / kHairPixelWord)
+static const uint kOpeningWordsPerProbe = 23u;       // BeamOpening kWordsPerProbe
+static const float kOpenTanMax = 0.36397023;         // BeamOpening kTanMax (tan 20 deg)
 
 // (53q) Steady Light Shadows (RayTracingPointLights::kSourceStrengthShift / kSourceKeepShift): Info.x bits 24 - 31 = (1 - strength) x 255
 // (0 = full strength, as 53p: B1 a source fading in / out, B2 the distance band), bits 16 - 23 = Screen Space Point Light Shadows' ray as a
@@ -428,12 +444,32 @@ float SourceStrength(PLSource a_src, bool a_blocked, float a_tHit, float a_len)
 }
 
 /// The emitter disc radius of a source seen from a receiver at distance a_len0 (49j and earlier: the same expression without the fill clamp).
-float SourceEmitter(PLSource src, bool isAim, bool softBeam, float len0)
+/// (53am) a_beamTan: a soft beam's cone tan (BeamTan: Bounds.w, or the opening's).
+float SourceEmitter(PLSource src, bool isAim, bool softBeam, float len0, float a_beamTan)
 {
-	float emitter = softBeam ? len0 * C.Bounds.w : (((src.Info.x & kSourceEmitter) && !isAim) ? src.Spot.w : C.Bias.w);
+	float emitter = softBeam ? len0 * a_beamTan : (((src.Info.x & kSourceEmitter) && !isAim) ? src.Spot.w : C.Bias.w);
 	[branch] if ((src.Info.x & kSourceFill) && !isAim && !softBeam)
 		emitter = min(emitter, kFillDiscFraction * len0);
 	return emitter;
+}
+
+/// (53am) A beam-like source's cone tan at receiver P: Bounds.w (the slider), or with Softness From the Opening (kFlagBeamOpening and the
+/// source's kSourceOpening) its opening's equal-solid-angle cone (BeamOpening.h PixelTan: same expression), at least Bounds.w, at most
+/// kOpenTanMax. o_opening: the source has an opening this frame.
+float BeamTan(PLSource a_src, uint a_slot, float3 a_P, uint a_flags, out bool o_opening)
+{
+	o_opening = (a_flags & kFlagBeamOpening) != 0u && (a_src.Info.x & kSourceOpening) != 0u;
+	float t = C.Bounds.w;
+	[branch] if (o_opening)
+	{
+		const PLSource o = Sources[kOpeningRecordBase + a_slot];
+		const float3 d = a_P - o.PosRadius.xyz;
+		const float r = length(d);
+		const float cg = dot(o.Atten.xyz, d) / max(r, 1e-3);
+		const float tOpen = cg > 0.0 ? o.PosRadius.w * sqrt(cg) / max(r, 1.0) : 0.0;
+		t = min(max(t, tOpen), kOpenTanMax);
+	}
+	return t;
 }
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
@@ -974,9 +1010,10 @@ struct SlotGeom
 	bool isBeam;
 	bool beamLike;
 	bool softBeam;
+	float encScale;  // (53am) a soft beam sample's blocker-distance scale (its tan / kOpenTanMax with kFlagBeamOpening, else 1)
 };
 
-SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias, uint flags)
+SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank, float bias, uint flags)
 {
 	SlotGeom g;
 	g.isBeam = (src.Info.x & kSourceBeam) != 0u;
@@ -984,7 +1021,11 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 	const bool isAim = (src.Info.x & kSourceAim) != 0u;
 	g.beamLike = g.isBeam || isAim;
 	// (46o) A soft window beam: the disc subtends the beam's angular size seen from the surface (like the sun's cone).
-	g.softBeam = g.beamLike && C.Bounds.w > 0.0;
+	// (53am) Softness From the Opening: the cone of the opening's solid angle at this receiver (soft also with the slider at 0).
+	bool opening = false;
+	const float beamTan = g.beamLike ? BeamTan(src, slot, P, flags, opening) : C.Bounds.w;
+	g.softBeam = g.beamLike && (C.Bounds.w > 0.0 || opening);
+	g.encScale = (flags & kFlagBeamOpening) ? beamTan * (1.0 / kOpenTanMax) : 1.0;
 	g.rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 	const float3 toTarget = g.rayTarget - P;
 	const float ndl = dot(NRank, toTarget) * rsqrt(max(dot(toTarget, toTarget), 1e-6));
@@ -1001,7 +1042,7 @@ SlotGeom MakeSlotGeom(PLSource src, float3 P, float3 N, float3 NRank, float bias
 	g.T = normalize(cross(helper, Ln));
 	g.B = cross(Ln, g.T);
 	// (46x) A direct fill without a window spot: its own (larger) emitter.
-	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0);  // (50a) + the Soft fill's per-pixel disc clamp
+	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
 	// (47x) Close-Contact Shadows on Characters: TMin 2 units, back to Bias.z (6) where the light grazes the surface. (49m) Grazing-Angle
 	// Offset: 2 / N.L, within [2, Bias.z].
 	g.charTMin = C.Bias.z;
@@ -1328,7 +1369,9 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		const PLSource src = Sources[id - 1u];
 		const bool isAim = (src.Info.x & kSourceAim) != 0u;
 		const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
-		const bool softBeam = beamLike && C.Bounds.w > 0.0;
+		bool opening = false;  // (53am) Softness From the Opening at the water point
+		const float beamTan = beamLike ? BeamTan(src, id - 1u, W, flags, opening) : C.Bounds.w;
+		const bool softBeam = beamLike && (C.Bounds.w > 0.0 || opening);
 		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 		if (dot(N, rayTarget - W) <= 0.0)
 			continue;  // the light is below the water surface: no shadow from here (lit)
@@ -1342,7 +1385,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		const float u2 = frac(n1 + float(k) * 0.5698402910);
 		float sn, cs;
 		sincos(6.2831853 * u2, sn, cs);
-		const float emitter = SourceEmitter(src, isAim, softBeam, len0);  // (50a)
+		const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);  // (50a)
 		const float3 target = rayTarget + (T * cs + B * sn) * (sqrt(u1) * emitter);
 		const float3 L = target - origin;
 		const float len = length(L);
@@ -1407,6 +1450,67 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
 groupshared uint gsMask[2];
+groupshared uint gsOpening[64];  // (53am) the probe group's ray codes (OpeningProbe), packed after the first barrier
+
+// (53am) Softness From the Opening: one probe ray (thread a_i of probe group j) of the record pr = Sources[kOpeningProbeBase + j]:
+// PosRadius = the light (camera-relative), w the depth code's scale tNorm; Atten = the spot direction, w the cone's tan; Spot = the pass's
+// region in the cone's unit disc (x, y centre, z radius), w the pass (0 / 1); Info.x = token (0 = none), Info.y = the light's reach (float).
+// The ray (BeamOpening.h ProbePoint: Vogel point i of the pass, the same expression) runs from a margin before where it enters the interior's
+// box until its first hit, culling back faces: the mirror of the beam rays' kBeamCull (they run the other way), so it stops on exactly the
+// surfaces that block them. Cut-outs are see-through but counted (a patterned window). Returns the 10-bit code: bit 9 = crossed a cut-out,
+// bits 0 - 8: 0 = never entered the box, 511 = no hit (left the box or the reach), else 1 + t / tNorm x 509.
+uint OpeningProbe(PLSource pr, uint a_i)
+{
+	const float pass = pr.Spot.w;
+	const float r = sqrt((float(a_i) + (pass > 0.5 ? 0.75 : 0.25)) / 64.0);
+	const float phi = float(a_i) * 2.3999632 + (pass > 0.5 ? 3.14159265 : 0.0);
+	float sn, cs;
+	sincos(phi, sn, cs);
+	const float2 xy = pr.Spot.xy + pr.Spot.z * r * float2(cs, sn);
+	const float3 D = pr.Atten.xyz;
+	const float3 helper = abs(D.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+	const float3 T = normalize(cross(helper, D));
+	const float3 B = cross(D, T);
+	const float3 dir = normalize(D + (T * xy.x + B * xy.y) * pr.Atten.w);
+	const float3 lo = float3(C.Rect.x, C.Rect.y, C.Bounds.x);
+	const float3 hi = float3(C.Rect.z, C.Rect.w, C.Bounds.y);
+	float t0 = 0.0, t1 = 1e30;
+	bool inside = true;
+	[unroll] for (uint a = 0u; a < 3u; ++a)
+	{
+		if (abs(dir[a]) < 1e-9) {
+			inside = inside && pr.PosRadius[a] >= lo[a] && pr.PosRadius[a] <= hi[a];
+		} else {
+			float ta = (lo[a] - pr.PosRadius[a]) / dir[a], tb = (hi[a] - pr.PosRadius[a]) / dir[a];
+			t0 = max(t0, min(ta, tb));
+			t1 = min(t1, max(ta, tb));
+		}
+	}
+	const float tEnd = min(t1 + C.Bounds.z, asfloat(pr.Info.y));
+	if (!inside || t0 >= tEnd)
+		return 0u;
+	const float ts = max(t0 - C.Bounds.z, 0.0);  // a margin before the box: the room's own outer faces lie on its boundary
+	RayDesc ray;
+	ray.Origin = pr.PosRadius.xyz + dir * ts;
+	ray.Direction = dir;
+	ray.TMin = 0.0;
+	ray.TMax = tEnd - ts;
+	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, kSceneMask, ray);
+	bool cutout = false;
+	uint candidates = 0u;
+	while (q.Proceed()) {
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE) {
+			cutout = true;  // see-through (not committed), counted
+			if (++candidates >= 64u)
+				q.Abort();
+		}
+	}
+	uint code = 511u;
+	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+		code = 1u + uint(round(saturate((ts + q.CommittedRayT()) / max(pr.PosRadius.w, 1.0)) * 509.0));
+	return code | (cutout ? 512u : 0u);
+}
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
@@ -1431,6 +1535,16 @@ groupshared uint gsMask[2];
 			}
 			RayCounter.Store((kPairWordBase + gi) * 4u, ((pr.Info.x & 0x3FFFFFFFu) << 2u) | (pairBlocked ? 2u : 1u));
 		}
+	}
+	// (53am) Softness From the Opening: groups (1, 0) and (2, 0) answer this frame's opening probes, one ray per thread (packed after the
+	// first barrier). The record is zero (no probe) whenever the switch is off.
+	const bool openingGroup = dtid.y < 8u && dtid.x >= 8u && dtid.x < 8u + 8u * kOpeningProbeSlots;
+	const uint openingSlot = dtid.x / 8u - 1u;
+	PLSource openingRec = (PLSource)0;
+	[branch] if (openingGroup)
+	{
+		openingRec = Sources[kOpeningProbeBase + openingSlot];
+		gsOpening[gi] = openingRec.Info.x != 0u ? OpeningProbe(openingRec, gi) : 0u;
 	}
 	// No early return before the barriers: every thread reaches them.
 	const int2 p = int2(dtid.xy);
@@ -1469,6 +1583,16 @@ groupshared uint gsMask[2];
 	if (gi < 2u)
 		gsMask[gi] = 0u;
 	GroupMemoryBarrierWithGroupSync();
+	// (53am) The probe group's words: token, then three 10-bit ray codes per word (BeamOpening.h Unpack).
+	[branch] if (openingGroup && openingRec.Info.x != 0u && gi < kOpeningWordsPerProbe)
+	{
+		uint word = openingRec.Info.x;
+		if (gi > 0u) {
+			const uint r0 = (gi - 1u) * 3u;
+			word = gsOpening[r0] | (r0 + 1u < 64u ? gsOpening[min(r0 + 1u, 63u)] << 10u : 0u) | (r0 + 2u < 64u ? gsOpening[min(r0 + 2u, 63u)] << 20u : 0u);
+		}
+		RayCounter.Store((kOpeningWordBase + openingSlot * kOpeningWordsPerProbe + gi) * 4u, word);
+	}
 	[unroll] for (uint s = 32u; s > 0u; s >>= 1u)
 	{
 		if (gi < s) {
@@ -1909,7 +2033,7 @@ groupshared uint gsMask[2];
 		g_dbgPix = dbgPixelOut && (dbgLightSel == kDbgLightStrongest || dbgLightSel - 1u == k);
 #endif
 		const PLSource src = Sources[bestIdx[k] - 1u];
-		const SlotGeom g = MakeSlotGeom(src, P, N, NRank, bias, flags);
+		const SlotGeom g = MakeSlotGeom(src, bestIdx[k] - 1u, P, N, NRank, bias, flags);
 		// A point on the emitter's disc (R2 step per slot: the slots decorrelate).
 		float2 u = float2(frac(n0 + float(k) * 0.7548776662), frac(n1 + float(k) * 0.5698402910));
 		// (48a) Window Beams: Smooth Edges: the beam's disc sample from its own static pattern stepped along R2 per frame.
@@ -1977,7 +2101,7 @@ groupshared uint gsMask[2];
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
-			visA[k] = min(sqrt(saturate(tHit / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) * (254.0 / 255.0);
+			visA[k] = min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) * (254.0 / 255.0);
 			hitBits |= 1u << (3u * k);
 		}
 		// (53q) Steady Light Shadows: the source's strength scales its shadow (the fractional encoding below; Soft Hand-Off is fixed on).
@@ -2093,7 +2217,7 @@ groupshared uint gsMask[2];
 			[branch] if (pick != 0u)
 			{
 				const PLSource src = Sources[pick - 1u];
-				const SlotGeom g = MakeSlotGeom(src, P, N, NRank, bias, flags);
+				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
 				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
 				float2 u = BeamSample(float2(p), uint(C.Params.y), 6u);
 				[branch] if (flags & kFlagBlueNoise)
@@ -2145,7 +2269,7 @@ groupshared uint gsMask[2];
 						setHash ^= PcgHash(idxA[hs] * 0x9E3779B9u);
 				}
 				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
-				rem.w = shadowed ? min(sqrt(saturate(tHit / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
+				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
 			}
 		}
 		PLRem[p] = rem;

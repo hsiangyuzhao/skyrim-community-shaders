@@ -40,7 +40,7 @@
 //
 // Constants: the point trace's PLConstants (same root signature, Backend::RecordHairPass sets its own copy):
 //   InvViewProj, RenderSize, Rect, Spheres, Bounds, Bias.w (emitter radius), Extra.w (carrier clearance): as the point trace;
-//   Params.x = the kHair* flags (bit pattern), y = frame, z = the point trace's flags (only kFlagWhiteNoise / kFlagBlueNoise read), w = tag;
+//   Params.x = the kHair* flags (bit pattern), y = frame, z = the point trace's flags (only kFlagWhiteNoise / kFlagBlueNoise / (53am) kFlagBeamOpening read), w = tag;
 //   Sun.xyz = to the sun, Sun.w = tan of the sun cone's half angle; Extra.x = the sun ray's length.
 
 #define PL_HAIR_PASS 1
@@ -364,7 +364,9 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 				const PLSource src = Sources[id - 1u];
 				const bool isAim = (src.Info.x & kSourceAim) != 0u;
 				const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
-				const bool softBeam = beamLike && C.Bounds.w > 0.0;
+				bool opening = false;  // (53am) Softness From the Opening (the point trace's flag and records)
+				const float beamTan = beamLike ? BeamTan(src, id - 1u, P, pointFlags, opening) : C.Bounds.w;
+				const bool softBeam = beamLike && (C.Bounds.w > 0.0 || opening);
 				const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
 				const float3 L0 = rayTarget - P;
 				const float len0 = length(L0);
@@ -375,7 +377,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 				const float2 u = HairSample(p, frame, k, id, pointFlags);
 				float sn, cs;
 				sincos(6.2831853 * u.y, sn, cs);
-				const float emitter = SourceEmitter(src, isAim, softBeam, len0);
+				const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);
 				const float3 target = rayTarget + (T * cs + B * sn) * (sqrt(u.x) * emitter);
 				const float3 L = target - P;
 				const float len = length(L);

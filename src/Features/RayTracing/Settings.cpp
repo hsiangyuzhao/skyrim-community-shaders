@@ -455,6 +455,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53r)
 		settings.PointBodyBeam = read("PointBodyBeam", defaults.PointBodyBeam);
 		settings.PointBodyLamp = read("PointBodyLamp", defaults.PointBodyLamp);
+		settings.PointBeamOpening = read("PointBeamOpening", defaults.PointBeamOpening);  // (53am)
 		// (53t)
 		settings.PointBodySide = read("PointBodySide", defaults.PointBodySide);
 		settings.PointBodySmooth = read("PointBodySmooth", defaults.PointBodySmooth);  // (53v) the 53t key PointBodyTerminator is ignored
@@ -751,6 +752,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointOwnRtOnly"] = settings.PointOwnRtOnly;
 	o_json["PointBodyBeam"] = settings.PointBodyBeam;  // (53r)
 	o_json["PointBodyLamp"] = settings.PointBodyLamp;
+	o_json["PointBeamOpening"] = settings.PointBeamOpening;  // (53am)
 	o_json["PointBodySide"] = settings.PointBodySide;  // (53t)
 	o_json["PointBodySmooth"] = settings.PointBodySmooth;  // (53v)
 	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;

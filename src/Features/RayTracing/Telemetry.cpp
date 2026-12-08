@@ -76,6 +76,10 @@ std::string RayTracing::DescribeForProfile() const
 		pt.effects ? "on" : "off", pt.alphaOutdoors ? "on" : "off");
 	// (46o)
 	text += std::format(", window beam softness {:.2f} deg", settings.PointLightsBeamSoftness);
+	// (53am)
+	text += std::format(", window beam softness from the opening {} ({} beams: {} soft, {} crisp (window masks), {} crisp (patterned), {} no opening, {} waiting; {} aimed fills)",
+		settings.PointBeamOpening ? "on" : "off", beamOpeningStats.beams, beamOpeningStats.soft, beamOpeningStats.masked, beamOpeningStats.patterned,
+		beamOpeningStats.none, beamOpeningStats.pending, beamOpeningStats.aimed);
 	// (50b)
 	static constexpr const char* kPointDenoisers[5] = { "off", "penumbra", "penumbra v2", "DLSS RR", "-" };
 	text += std::format(", point denoiser {} (in effect {}), point blue noise {}", kPointDenoisers[std::clamp(settings.PointDenoiser, 0, 3)],
@@ -415,6 +419,19 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "fallback_frames", skipFallbackFrames }, { "off_reason", interiorOffReason },
 			{ "adaptive_maps_kept", restoredLastFrame }, { "adaptive_uncovered_share_max", coverageShareMax },
 			{ "adaptive_switches_to_kept", restoreEvents } };  // (47w)
+		// (53am) Window Beams: Softness From the Opening: this frame's counts and every fit of the interior.
+		nlohmann::json fits = nlohmann::json::array();
+		for (const auto& e : beamOpenings.Entries()) {
+			fits.push_back({ { "pos", { e.beam.pos[0], e.beam.pos[1], e.beam.pos[2] } }, { "dir", { e.beam.dir[0], e.beam.dir[1], e.beam.dir[2] } },
+				{ "cone_deg", std::atan(e.beam.tanW) * 57.29578 }, { "done", e.done }, { "status", static_cast<std::uint32_t>(e.fit.status) },
+				{ "soft", e.done && e.fit.Soft() }, { "centre", { e.centre[0], e.centre[1], e.centre[2] } }, { "depth", e.fit.h },
+				{ "radius_eq", e.fit.rEq }, { "axes", { e.fit.a, e.fit.b } }, { "fill", e.fit.fill }, { "cutout_share", e.fit.cutoutShare },
+				{ "edge_share", e.fit.edgeShare }, { "rays", e.fit.total }, { "near", e.fit.nearCount }, { "open", e.fit.farCount } });
+		}
+		j["window_beam_opening"] = { { "enabled", settings.PointBeamOpening }, { "this_frame", beamOpeningThisFrame }, { "beams", beamOpeningStats.beams },
+			{ "soft", beamOpeningStats.soft }, { "crisp_masks", beamOpeningStats.masked }, { "crisp_patterned", beamOpeningStats.patterned },
+			{ "no_opening", beamOpeningStats.none }, { "waiting", beamOpeningStats.pending }, { "aimed_fills", beamOpeningStats.aimed },
+			{ "denoise_tan", PointBeamDenoiseTan() }, { "fits", std::move(fits) } };
 	}
 	// (46f)
 	j["rtao"] = { { "enabled", settings.AO }, { "mode", settings.AOMode }, { "ray_length", settings.AORayLength }, { "strength", settings.AOStrength },
