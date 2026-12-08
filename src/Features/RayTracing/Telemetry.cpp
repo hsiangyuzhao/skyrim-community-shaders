@@ -88,6 +88,8 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", v2 fast path {}, v2 count work {}, v2 tile classification {}, v2 history-scaled wide {}, v2 entry without double work {}",
 		settings.PointV2FastPath ? (pointV2FastFailed ? "failed" : "on") : "off", settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : "on") : "off",
 		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2HistScale ? "on" : "off", settings.PointV2Entry ? "on" : "off");  // (53ah)
+	text += std::format(", v2 skip temporal sweep without history {}, v2 3x3 temporal {}, v2 history fix performance mode {}, v2 shared-memory remainder {}",
+		settings.PointV2StabSkip ? "on" : "off", settings.PointV2Stab3x3 ? "on" : "off", settings.PointV2FixPerf ? "on" : "off", settings.PointV2RemShared ? "on" : "off");  // (53ak)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
 		settings.PointMemorylessChoice ? "on" : "off", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
@@ -222,6 +224,10 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_tile_classification"] = settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : (pointV2TileClassUsed ? "on" : "on (not running)")) : "off";
 	j["point_v2_history_scaled_wide"] = settings.PointV2HistScale ? (pointV2HistScaleUsed ? "on" : "on (not running)") : "off";
 	j["point_v2_entry_without_double_work"] = settings.PointV2Entry ? (pointV2EntryUsed ? "on" : "on (not running)") : "off";
+	j["point_v2_skip_temporal_sweep"] = settings.PointV2StabSkip ? (pointV2StabSkipUsed ? "on" : "on (not running)") : "off";  // (53ak)
+	j["point_v2_3x3_temporal"] = settings.PointV2Stab3x3 ? (pointV2Stab3x3Used ? "on" : "on (not running)") : "off";
+	j["point_v2_history_fix_performance"] = settings.PointV2FixPerf ? (pointV2FixPerfUsed ? "on" : "on (not running)") : "off";
+	j["point_v2_shared_memory_remainder"] = settings.PointV2RemShared ? (pointV2RemSharedUsed ? "on" : "on (not running)") : "off";
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;

@@ -20,6 +20,11 @@
 // (53aa) PL_LDS = Penumbra v2: Fast Path (Point Light Shadows > Advanced): the group's 12 x 12 neighbourhood (8 x 8 + NRD_BORDER 2, clamped
 // at the screen edge as before) is read once into shared memory (depth, position, ids, filtered values), the 5 x 5 sweep reads it from
 // there: the same values, the same arithmetic, ~11 instead of up to 120 texture reads per pixel. Without PL_LDS: the 50i shader exactly.
+// (53ak) Under the Fast Path (Point Light Shadows > Point Lights > Advanced), with PL_LDS; neither: the 53ah shader exactly.
+//   PL_STABSKIP "Penumbra v2: Skip Temporal Sweep Without History": no 5x5 sweep where no slot has a history (its moments are not used:
+//     the same result; camera cuts, new lights: about -0.2 ms at 1080p, tools/plreplay plsoft).
+//   PL_STAB3X3 "Penumbra v2: 3x3 Temporal Neighbourhood": NRD_BORDER 1, SIGMA_5X5_TEMPORAL_KERNEL = 0 (NRD's own option; REBLUR's
+//     TemporalStabilization uses 3x3 too). Measured: -0.27 ms at 1080p, +4 % flicker on a synthetic soft fill, entry error +3 %: default off.
 
 #include "RayTracing/Common.hlsli"
 
@@ -50,7 +55,11 @@ static const float kLenMax = 15.0;          // PointDenoiseV2CS
 static const float kMinWeight = 0.1;        // PointDenoiseV2CS: this frame weighs at least 0.1
 static const float kTSSigmaScale = 3.0;     // SIGMA_TS_SIGMA_SCALE
 static const float kStreetMagic = 0.6;      // SIGMA_TemporalStabilization
+#if defined(PL_STAB3X3)
+static const int kBorder = 1;               // (53ak) SIGMA_5X5_TEMPORAL_KERNEL = 0: NRD_BORDER 1 (see the header)
+#else
 static const int kBorder = 2;               // SIGMA_5X5_TEMPORAL_KERNEL: NRD_BORDER 2
+#endif
 static const uint kNoHistory = 31u;
 
 uint4 Ids(float4 a_value)
@@ -174,6 +183,9 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			m2[s0] = cur[s0] * cur[s0];
 			wsum[s0] = 1.0;
 		}
+#if defined(PL_STABSKIP)
+		[branch] if (histMask != 0u)  // (53ak) no slot with a history: its moments are not used
+#endif
 		[loop] for (int j = -kBorder; j <= kBorder; ++j)
 		{
 			[loop] for (int i = -kBorder; i <= kBorder; ++i)

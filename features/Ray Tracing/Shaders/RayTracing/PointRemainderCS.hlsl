@@ -23,6 +23,9 @@
 // (16 bits, log-encoded: EncodeDist), the history's same-surface test (the slot denoiser's distance is written only where a slot was traced).
 // Flags (RemParams.y): kRemHistory = last frame's output is bound (t2); kRemOff = Point Light Shadows > Denoiser Off: the 3 x 3 only, no
 // history; kRemRaw = DLSS RR route: this frame's sample as it is (Ray Reconstruction cleans it).
+// (53ak) REM_LDS = Penumbra v2: Shared-Memory Remainder (under the Fast Path): pass 2 reads its 5 x 5 from the group's 12 x 12 neighbourhood in
+// shared memory (as PointDenoiseV2StabCS PL_LDS; filled only on frames with a history): the same result, about -0.07 ms at 1080p with a
+// remainder sample on every pixel. (A shared-memory pass 1 was measured: no gain, left out.) Without it: the 53ah shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -218,10 +221,49 @@ Texture2D<unorm float4> Scratch : register(t0);  // pass 1
 Texture2D<unorm float4> Raw : register(t2);      // TracePointLightsCS PLRem (the DLSS RR route reads it as it is)
 RWTexture2D<unorm float4> Output : register(u0);
 
+#if defined(REM_LDS)
+// (53ak) Penumbra v2: Shared-Memory Remainder (with the Fast Path): the group's 12 x 12 neighbourhood (8 x 8 + kBorder 2, clamped at the
+// screen edge as before) read once into shared memory, as PointDenoiseV2StabCS PL_LDS does: per texel the filtered mean, its position
+// and a key = the remainder group where it holds a sample and is not sky (else none). The 5 x 5 sweep reads it from there: the same values,
+// the same tests, the same order (bit for bit the pass without it).
+static const int kRemTile = 8 + 2 * kBorder;
+static const uint kRemNoKey = 0xFFFFFFFFu;
+groupshared float3 gsRemPos[kRemTile * kRemTile];
+groupshared float gsRemMean[kRemTile * kRemTile];
+groupshared uint gsRemKey[kRemTile * kRemTile];
+
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+	const int2 p = int2(dtid.xy);
+	// Only frames with a history sweep the 5 x 5 (uniform: the flags of the dispatch); the others skip the fill.
+	[branch] if ((asuint(RemParams.y) & (kRemHistory | kRemOff | kRemRaw)) == kRemHistory)
+	{
+		const int2 maxT = int2(Size.xy) - 1;
+		const int2 origin = int2(gid.xy) * 8 - kBorder;
+		for (uint t = gi; t < uint(kRemTile * kRemTile); t += 64u) {
+			const int2 q = clamp(origin + int2(t % uint(kRemTile), t / uint(kRemTile)), int2(0, 0), maxT);
+			const float4 sq = Scratch[q];
+			const float dq = abs(DepthMask[q]);
+			uint key = kRemNoKey;
+			float3 pos = 0.0;
+			[branch] if (sq.y > 0.5 && !RTIsSky(dq))
+			{
+				key = uint(Raw[q].z * 255.0 + 0.5);
+				pos = RTPosition(q, dq);
+			}
+			gsRemPos[t] = pos;
+			gsRemMean[t] = sq.x;
+			gsRemKey[t] = key;
+		}
+		GroupMemoryBarrierWithGroupSync();
+	}
+	if (any(dtid.xy >= Size.xy))
+		return;
+#else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const int2 p = int2(dtid.xy);
 	if (any(dtid.xy >= Size.xy))
 		return;
+#endif
 	const uint flags = asuint(RemParams.y);
 	const float4 s = Scratch[p];
 	float4 result = float4(1.0, 0.0, 0.0, 0.0);
@@ -250,11 +292,18 @@ RWTexture2D<unorm float4> Output : register(u0);
 				{
 					if (i == 0 && j == 0)
 						continue;
+#if defined(REM_LDS)
+					const uint tq = uint((int(gtid.y) + kBorder + j) * kRemTile + int(gtid.x) + kBorder + i);
+					const float4 sq = float4(gsRemMean[tq], 0.0, 0.0, 0.0);
+					[branch] if (gsRemKey[tq] == group && abs(dot(N, gsRemPos[tq] - P)) <= planeGate)
+					{
+#else
 					const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 					const float4 sq = Scratch[q];
 					const float dq = abs(DepthMask[q]);
 					[branch] if (sq.y > 0.5 && uint(Raw[q].z * 255.0 + 0.5) == group && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
 					{
+#endif
 						const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));
 						m1 += sq.x * w;
 						m2 += sq.x * sq.x * w;

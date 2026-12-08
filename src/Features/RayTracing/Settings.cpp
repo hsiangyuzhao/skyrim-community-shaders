@@ -495,6 +495,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2TileClass = read("PointV2TileClass", defaults.PointV2TileClass);
 		settings.PointV2HistScale = read("PointV2HistScale", defaults.PointV2HistScale);
 		settings.PointV2Entry = read("PointV2Entry", defaults.PointV2Entry);
+		settings.PointV2StabSkip = read("PointV2StabSkip", defaults.PointV2StabSkip);  // (53ak)
+		settings.PointV2Stab3x3 = read("PointV2Stab3x3", defaults.PointV2Stab3x3);
+		settings.PointV2FixPerf = read("PointV2FixPerf", defaults.PointV2FixPerf);
+		settings.PointV2RemShared = read("PointV2RemShared", defaults.PointV2RemShared);
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
 		settings.PointFadeNoFlash = read("PointFadeNoFlash", defaults.PointFadeNoFlash);  // (53s)
@@ -781,6 +785,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2HistScale"] = settings.PointV2HistScale;
 	o_json["PointV2Entry"] = settings.PointV2Entry;
+	o_json["PointV2StabSkip"] = settings.PointV2StabSkip;  // (53ak)
+	o_json["PointV2Stab3x3"] = settings.PointV2Stab3x3;
+	o_json["PointV2FixPerf"] = settings.PointV2FixPerf;
+	o_json["PointV2RemShared"] = settings.PointV2RemShared;
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;
 	o_json["PointFadeNoFlash"] = settings.PointFadeNoFlash;  // (53s)
