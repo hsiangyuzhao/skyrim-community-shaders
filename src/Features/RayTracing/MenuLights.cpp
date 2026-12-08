@@ -768,6 +768,15 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  (7 - 25 %% less error, up to 22 %% less flicker), about 0.1 - 0.24 ms less at 1080p; the edge of a moving character's");
 				ImGui::Text("  shadow 1 - 3 %% less accurate. Off by default; for A/B.");
 			}
+			// (53au) The Stab / Fix sweeps' per-slot sums in registers.
+			ImGui::Checkbox("Penumbra v2: Register Sweeps", &settings.PointV2RegSweep);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The temporal pass and the short-history rebuild keep their running sums in fast registers instead of slower");
+				ImGui::Text("  scratch memory. The same picture bit for bit; about 0.15 ms less at 1080p while moving and about 0.3 ms less on");
+				ImGui::Text("  a camera cut or a new light.");
+			}
+			if (pointV2RegSweepFailed)
+				ImGui::TextDisabled("Penumbra v2: Register Sweeps: its shader variants did not compile this session (off).");
 			ImGui::Unindent();
 			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,

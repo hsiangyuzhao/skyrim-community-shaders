@@ -39,6 +39,9 @@
 // (REBLUR_ANTI_FIREFLY_FILTER_RADIUS 3 instead of 4: a 7x7 ring) and REBLUR_HistoryFix's 5x5 grid without its four corners (20 taps). Measured
 // (tools/plreplay plsoft, synthetic soft fill): -0.11 ms at 1080p moving, -0.65 ms on a camera cut / new light; error to the truth and
 // flicker within +-0.7 %. Without it: the 53ah shader exactly.
+// (53au) PL_FIXREG = Penumbra v2: Register Sweeps (with PL_NOCOPY): the anti-firefly sweep keeps its per-slot statistics in vector registers
+// instead of the float[6] arrays fxc places in local memory (see the sweep). The same result bit for bit (tools/plreplay plsoft); at 1080p
+// -0.2 ms on a camera cut / new light, -0.035 ms moving. Without it: the 53ak shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -221,6 +224,75 @@ groupshared uint gsAnyYoung;
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
+#if defined(PL_FIXREG)
+	// (53au) PL_FIXREG: the same sweep with its per-slot statistics (and the slot ids) in vector registers. fxc keeps the float[6] arrays below
+	// in indexable temporaries (local memory: the history fix indexes them by a loop variable), and the sweep read-modify-wrote them per tap.
+	// Here the sweep works on float4 (slots 0 - 3) + float2 (slots 4 - 5) with constant components, the same operations in the same order,
+	// and copies the results into the arrays once: the same values bit for bit.
+	float lo[6], hi[6], rm1[6], rm2[6], rn[6];
+	{
+		float4 loA = 2.0, hiA = -1.0, m1A = 0.0, m2A = 0.0, nA = 0.0;
+		float2 loB = 2.0, hiB = -1.0, m1B = 0.0, m2B = 0.0, nB = 0.0;
+		[loop] for (int ky = -kAntiFireflyRadius; ky <= kAntiFireflyRadius; ++ky)
+		{
+			[loop] for (int kx = -kAntiFireflyRadius; kx <= kAntiFireflyRadius; ++kx)
+			{
+				if (kx == 0 && ky == 0)
+					continue;
+				const bool inner = abs(kx) <= 1 && abs(ky) <= 1;
+				const uint t = uint((int(gtid.y) + kAntiFireflyRadius + ky) * kTile + int(gtid.x) + kAntiFireflyRadius + kx);
+				const uint idWord = gsIds[t];
+				const uint wideWord = gsWide[t];
+				[branch] if ((idWord | (wideWord & 0xFFFFu)) != 0u && abs(dot(N, gsPos[t] - P)) <= planeGate)
+				{
+					const uint4 idq = uint4(idWord, idWord >> 8u, idWord >> 16u, idWord >> 24u) & 0xFFu;
+					const uint valWord = gsVals[t];
+					const float4 vq = float4(uint4(valWord, valWord >> 8u, valWord >> 16u, valWord >> 24u) & 0xFFu) / 255.0;
+					const uint2 widq = uint2(wideWord, wideWord >> 8u) & 0xFFu;
+					const float2 wvq = float2(uint2(wideWord >> 16u, wideWord >> 24u) & 0xFFu) / 255.0;
+#define FIX_SWEEP_SLOT(c_bit, c_id, c_lo, c_hi, c_m1, c_m2, c_n)              \
+	[branch] if ((youngMask & (c_bit)) != 0u)                                  \
+	{                                                                          \
+		const float v = SourceValue(idq, vq, widq, wvq, c_id);                 \
+		if (v >= 0.0) {                                                        \
+			if (inner) {                                                       \
+				c_lo = min(c_lo, v);                                           \
+				c_hi = max(c_hi, v);                                           \
+			} else {                                                           \
+				c_m1 += v;                                                     \
+				c_m2 += v * v;                                                 \
+				c_n += 1.0;                                                    \
+			}                                                                  \
+		}                                                                      \
+	}
+					FIX_SWEEP_SLOT(1u, ids.x, loA.x, hiA.x, m1A.x, m2A.x, nA.x)
+					FIX_SWEEP_SLOT(2u, ids.y, loA.y, hiA.y, m1A.y, m2A.y, nA.y)
+					FIX_SWEEP_SLOT(4u, ids.z, loA.z, hiA.z, m1A.z, m2A.z, nA.z)
+					FIX_SWEEP_SLOT(8u, ids.w, loA.w, hiA.w, m1A.w, m2A.w, nA.w)
+					FIX_SWEEP_SLOT(16u, wideIds.x, loB.x, hiB.x, m1B.x, m2B.x, nB.x)
+					FIX_SWEEP_SLOT(32u, wideIds.y, loB.y, hiB.y, m1B.y, m2B.y, nB.y)
+#undef FIX_SWEEP_SLOT
+				}
+			}
+		}
+		[unroll] for (uint s = 0u; s < 4u; ++s)
+		{
+			lo[s] = loA[s];
+			hi[s] = hiA[s];
+			rm1[s] = m1A[s];
+			rm2[s] = m2A[s];
+			rn[s] = nA[s];
+		}
+		[unroll] for (uint w = 0u; w < 2u; ++w)
+		{
+			lo[4u + w] = loB[w];
+			hi[4u + w] = hiB[w];
+			rm1[4u + w] = m1B[w];
+			rm2[4u + w] = m2B[w];
+			rn[4u + w] = nB[w];
+		}
+	}
+#else
 	float lo[6] = { 2.0, 2.0, 2.0, 2.0, 2.0, 2.0 }, hi[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	float rm1[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rm2[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rn[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
 	[loop] for (int ky = -kAntiFireflyRadius; ky <= kAntiFireflyRadius; ++ky)
@@ -260,6 +332,7 @@ groupshared uint gsAnyYoung;
 			}
 		}
 	}
+#endif
 
 	// History fix: per young slot, the sparse 5x5 grid at its own stride (the slots of one pixel can have different lengths).
 	[unroll] for (uint s = 0u; s < 6u; ++s)

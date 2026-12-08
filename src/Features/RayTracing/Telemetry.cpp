@@ -96,6 +96,7 @@ std::string RayTracing::DescribeForProfile() const
 		settings.PointV2StabSkip ? "on" : "off", settings.PointV2Stab3x3 ? "on" : "off", settings.PointV2FixPerf ? "on" : "off", settings.PointV2RemShared ? "on" : "off");  // (53ak)
 	text += std::format(", v2 anti-lag {}", settings.PointV2AntiLag ? "on" : "off");  // (53an)
 	text += std::format(", v2 half-resolution wide filter {}", settings.PointV2HalfWide ? (pointWideMipFailed ? "failed" : "on") : "off");  // (53at)
+	text += std::format(", v2 register sweeps {}", settings.PointV2RegSweep ? (pointV2RegSweepFailed ? "failed" : "on") : "off");  // (53au)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
 		settings.PointMemorylessChoice ? "on" : "off", pointRemFailed ? "(50r) fixed, failed" : "(50r) fixed");  // (50n)
@@ -236,6 +237,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_shared_memory_remainder"] = settings.PointV2RemShared ? (pointV2RemSharedUsed ? "on" : "on (not running)") : "off";
 	j["point_v2_anti_lag"] = settings.PointV2AntiLag ? (pointV2AntiLagUsed ? "on" : "on (not running)") : "off";  // (53an)
 	j["point_v2_half_resolution_wide"] = settings.PointV2HalfWide ? (pointWideMipFailed ? "failed" : (pointV2HalfWideUsed ? "on" : "on (not running)")) : "off";  // (53at)
+	j["point_v2_register_sweeps"] = settings.PointV2RegSweep ? (pointV2RegSweepFailed ? "failed" : (pointV2RegSweepUsed ? "on" : "on (not running)")) : "off";  // (53au)
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;

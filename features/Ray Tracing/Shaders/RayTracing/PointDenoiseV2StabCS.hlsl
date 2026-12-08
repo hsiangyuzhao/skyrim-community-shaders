@@ -32,6 +32,11 @@
 //   plsoft --motion); this frame's motion vectors do not exist yet here (the G-buffer pass writes them and reads this output), so the
 //   clamp is the place to cut it. Measured: lag -33 % (moving blocker) and -71 % (moving receiver), error to truth -11 .. -27 %,
 //   frame-to-frame flicker +3 % (still camera) / +6.5 % (moving camera) on soft fills.
+// (53au) PL_STABREG "Penumbra v2: Register Sweeps" (same page; with PL_LDS; off: the 53an shader exactly): the 5x5 moments per slot in
+//   float4 (slots 0 - 3) + float2 (slots 4 - 5) with constant components during the sweep, copied into the float[6] arrays after it. fxc keeps
+//   those arrays in indexable temporaries (local memory) because the clamp below indexes them by a loop variable; the sweep then
+//   read-modify-wrote local memory three times per slot and tap. The same operations in the same order: the same result bit for bit
+//   (tools/plreplay plsoft); -0.12 ms at 1080p (worst moving case), -23 %.
 
 #include "RayTracing/Common.hlsli"
 
@@ -195,6 +200,11 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			m2[s0] = cur[s0] * cur[s0];
 			wsum[s0] = 1.0;
 		}
+#if defined(PL_STABREG)
+		// (53au) PL_STABREG: the moments in float4 (slots 0 - 3) + float2 (slots 4 - 5) registers during the 5x5 (see the header).
+		float4 m1A = float4(m1[0], m1[1], m1[2], m1[3]), m2A = float4(m2[0], m2[1], m2[2], m2[3]), wsumA = 1.0;
+		float2 m1B = float2(m1[4], m1[5]), m2B = float2(m2[4], m2[5]), wsumB = 1.0;
+#endif
 #if defined(PL_STABSKIP)
 		[branch] if (histMask != 0u)  // (53ak) no slot with a history: its moments are not used
 #endif
@@ -232,6 +242,25 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 						wvq = SpatialWide[q].xy;
 					}
 #endif
+#if defined(PL_STABREG)
+#	define STAB_MOMENT_SLOT(c_bit, c_id, c_m1, c_m2, c_w)       \
+	[branch] if ((histMask & (c_bit)) != 0u)                     \
+	{                                                            \
+		const float v = SourceValue(idq, vq, widq, wvq, c_id);   \
+		if (v >= 0.0) {                                          \
+			c_m1 += v * w;                                       \
+			c_m2 += v * v * w;                                   \
+			c_w += w;                                            \
+		}                                                        \
+	}
+					STAB_MOMENT_SLOT(1u, ids.x, m1A.x, m2A.x, wsumA.x)
+					STAB_MOMENT_SLOT(2u, ids.y, m1A.y, m2A.y, wsumA.y)
+					STAB_MOMENT_SLOT(4u, ids.z, m1A.z, m2A.z, wsumA.z)
+					STAB_MOMENT_SLOT(8u, ids.w, m1A.w, m2A.w, wsumA.w)
+					STAB_MOMENT_SLOT(16u, wideIds.x, m1B.x, m2B.x, wsumB.x)
+					STAB_MOMENT_SLOT(32u, wideIds.y, m1B.y, m2B.y, wsumB.y)
+#	undef STAB_MOMENT_SLOT
+#else
 					[unroll] for (uint s = 0u; s < 6u; ++s)
 					{
 						if ((histMask & (1u << s)) == 0u)
@@ -243,9 +272,24 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 							wsum[s] += w;
 						}
 					}
+#endif
 				}
 			}
 		}
+#if defined(PL_STABREG)
+		[unroll] for (uint sA = 0u; sA < 4u; ++sA)
+		{
+			m1[sA] = m1A[sA];
+			m2[sA] = m2A[sA];
+			wsum[sA] = wsumA[sA];
+		}
+		[unroll] for (uint sB = 0u; sB < 2u; ++sB)
+		{
+			m1[4u + sB] = m1B[sB];
+			m2[4u + sB] = m2B[sB];
+			wsum[4u + sB] = wsumB[sB];
+		}
+#endif
 
 		// 2. - 3. Per slot: the clamp, antilag, the blend.
 		const float4 hist = History[p];
