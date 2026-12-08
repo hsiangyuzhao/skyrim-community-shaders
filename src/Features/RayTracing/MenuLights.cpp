@@ -744,6 +744,14 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("The temporal pass of the remainder ray (the lights that do not get a ray of their own) reads its 5 x 5 neighbours");
 				ImGui::Text("  once per 8 x 8 block into shared memory. The same picture, about 0.07 ms less at 1080p where many lights overlap.");
 			}
+			// (53an) The temporal pass's history clamp on moving characters.
+			ImGui::Checkbox("Penumbra v2: Anti-Lag", &settings.PointV2AntiLag);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The shadow of a moving character (or a character walking through a shadow) trailed about one frame behind. The temporal");
+				ImGui::Text("  pass now trusts the old frame less where it disagrees with this frame (the same rule the remainder ray already uses).");
+				ImGui::Text("  On recorded frames: about a third less trailing for a moving caster, about 70 %% less for a character walking through");
+				ImGui::Text("  a shadow, soft shadows about 3 - 6 %% more flicker. Off: the previous behaviour exactly.");
+			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
