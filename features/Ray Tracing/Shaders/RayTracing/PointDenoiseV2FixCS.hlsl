@@ -33,6 +33,8 @@
 // (53aa) PL_NOCOPY = Penumbra v2: Fast Path (Point Light Shadows > Advanced): t0 / t4 are PointDenoiseV2StabCS's outputs themselves (it wrote
 // them into the scratch textures instead of OutVis / OutWide), and this pass writes every pixel of OutVis / OutWide: the pixels it does not
 // rebuild get t0 / t4 unchanged (the same bytes the two copies gave). Without PL_NOCOPY: the 50i shader exactly.
+// (53ah) PL_COUNT = Penumbra v2: Count Filter Work (with PL_NOCOPY): u1 PLStats words 6 / 7 += the pixels / slots rebuilt here (per group, one
+// add each). Without it: the 53ae shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -263,11 +265,7 @@ groupshared uint gsAnyYoung;
 			centreValue = min(centreValue, hi[s]);  // upper side only (see the header)
 		const float penumbraRadius = float((radiusBits >> (5u * s)) & 31u);
 		const float nrdStride = round(kHistoryFixBasePixelStride / (1.0 + float(l)));
-#if defined(PL_ENTRYB)
-		const float r = penumbraRadius >= 2.0 ? 0.0 : min(nrdStride, floor(penumbraRadius * 0.5));  // (53ah experiment) the wide pass ran: no rebuild
-#else
 		const float r = min(nrdStride, floor(penumbraRadius * 0.5));
-#endif
 		float sum = centreValue, wsum = 1.0;
 		[branch] if (r >= 1.0)
 		[loop] for (int j = -2; j <= 2; ++j)

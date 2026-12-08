@@ -588,7 +588,7 @@ void RayTracing::DrawPointLightPage()
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Counts per frame how often the shadow denoiser ran its expensive steps (the search for nearby shadow, the wide filter,");
 				ImGui::Text("  the short-history rebuild) and how often the switches below skipped them. Shown under Diagnostics and written to F7");
-				ImGui::Text("  (rt_pl_dn_probe ... rt_pl_dn_fix_slots). Changes nothing in the picture; costs almost nothing.");
+				ImGui::Text("  (rt_pl_dn_probe ... rt_pl_dn_fix_slots). Changes nothing in the picture; about 0.01 - 0.02 ms GPU.");
 				if (pointV2StatsFailed)
 					ImGui::Text("Its shader or counter failed this session: off.");
 			}
@@ -607,6 +607,8 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("Once a light's shadow at a pixel has 8 or more frames of history, the wide filter does less (as NVIDIA's REBLUR does):");
 				ImGui::Text("  none where the history already agrees with this frame's 3 x 3 neighbours, otherwise 6 instead of 12 taps on a disc");
 				ImGui::Text("  that shrinks as the history grows. Mostly saves time with soft lights (window fills, large lamps) standing still.");
+				ImGui::Text("Off by default: on recorded frames it saved only 0.03 - 0.1 ms at 1080p but made a soft light's shadow measurably");
+				ImGui::Text("  noisier (5 - 14 %% further from the true value). For A/B only.");
 			}
 			ImGui::Checkbox("Penumbra v2: Entry Without Double Work", &settings.PointV2Entry);
 			if (auto _tt = Util::HoverTooltipWrapper()) {

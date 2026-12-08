@@ -532,7 +532,7 @@ public:
 		//     tap rotation per 8 x 8 block.
 		bool PointV2CountWork = true;
 		bool PointV2TileClass = true;
-		bool PointV2HistScale = true;
+		bool PointV2HistScale = false;  // default off: measured +5 - 14 % error on a soft fill for -0.03 .. -0.1 ms (53ah)
 		bool PointV2Entry = true;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.

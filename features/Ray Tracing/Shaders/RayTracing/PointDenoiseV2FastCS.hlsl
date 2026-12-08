@@ -10,6 +10,16 @@
 //      (DenoiseSet6 with kSlots = 4; the per-slot values sit in float4 + float2 pairs, not float[6], which fxc kept in indexable registers).
 //   F3 shared gathers: slots whose probe radius (youth) or wide pass (radius, taps) are equal read the same taps once (the tap positions
 //      depend only on those and the per-pixel rotation); each slot keeps its own sums, added in the same order as before.
+// (53ah) Soft-light cost switches under the Fast Path (Point Light Shadows > Point Lights > Advanced); none defined = the 53ae shader, same
+// bytecode. Measured offline (tools\plreplay plsoft) on captured frames with a synthetic Soft fill light:
+//   PL_COUNT      "Penumbra v2: Count Filter Work": per-frame counts in PLStats (u11; words 6 / 7 from PointDenoiseV2FixCS PL_COUNT).
+//   PL_TILECLASS  "Penumbra v2: Tile Classification" (NRD SIGMA ClassifyTiles, FidelityFX Shadows tile classification): PointTileClassCS's
+//                 per 8 x 8 tile and source record (t13, dilated 4 tiles = 32 px): no probe (its blocker ratio = the smallest blocked one
+//                 within 32 px), no wide-pass taps where all samples of the source within 32 px are lit or all blocked (the result there is
+//                 the 3x3's mean, 1 / 0, exactly; OutRadius unchanged).
+//   PL_HISTSCALE  "Penumbra v2: History-Scaled Wide Pass" (REBLUR): see kHistTaps / kHistAgree.
+//   PL_ENTRY      "Penumbra v2: Entry Without Double Work": no wide-pass taps on slots PointDenoiseV2FixCS rebuilds (kEntryLen); with
+//   PL_TILEROT    one tap rotation per 8 x 8 block (coherent reads).
 // (53aa) PL_HPLANE = "Penumbra v2: Fast Plane Test" (default off, not bit-exact): the plane distance of a tap from one homogeneous dot product
 //   a . clip / m4 . clip (a = (N, -N.P) x InvViewProj, m4 its last row) instead of unprojecting the tap and dotting with N; equal in exact
 //   arithmetic, different rounding. Only the 3x3 / probe / wide-pass weights of this pass use it.
