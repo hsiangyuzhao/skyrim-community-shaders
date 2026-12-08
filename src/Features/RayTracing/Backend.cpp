@@ -30,6 +30,8 @@
 #include "RayTracing/TraceShadowsDebugCS.dxil.h"              // (53z)
 #include "RayTracing/TraceShadowsDebugCharAlphaCS.dxil.h"     // (53z)
 #include "RayTracing/TraceShadowsDebugCharCS.dxil.h"          // (53z)
+// (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA).
+#include "RayTracing/TraceHairCS.dxil.h"
 // (46f) RTAO (TraceAOCS) and its alpha-tested variant.
 #include "RayTracing/TraceAOAlphaCS.dxil.h"
 #include "RayTracing/TraceAOCS.dxil.h"
@@ -467,6 +469,9 @@ namespace RayTracingRT
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynAO));
 			nullUav.Format = aoFormat_;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynAO + 1));
+			// (53aj) Hair: Own Shadow Rays: the hair layer UAV (u8; filled while its texture exists).
+			nullUav.Format = kHairLayerFormat;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointHair));
 			// (47i) Point Light Shadows on Water.
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynWater));
@@ -613,7 +618,13 @@ namespace RayTracingRT
 		// 64 in all).
 		// (53z) + the debug tools' views (PL_DEBUG: class table t14, per-pixel record u6, probe record u7) in the same table (three more ranges:
 		// the table stays 1 DWORD; 64 in all, checked offline by tools/harness53z rootsig53z).
-		D3D12_DESCRIPTOR_RANGE ranges[15]{};
+		// (53aj) + the hair layer (u8, TraceHairCS: Hair: Own Shadow Rays) in the same table (one more range: the table stays 1 DWORD; 64 in all,
+		// tools/harness53z rootsig53aj).
+		D3D12_DESCRIPTOR_RANGE ranges[16]{};
+		ranges[15].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[15].NumDescriptors = 1;
+		ranges[15].BaseShaderRegister = 8;
+		ranges[15].OffsetInDescriptorsFromTableStart = kDynPointHair - kDynPoint;
 		ranges[12].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[12].NumDescriptors = 1;
 		ranges[12].BaseShaderRegister = 14;
@@ -747,6 +758,13 @@ namespace RayTracingRT
 		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointAlphaPipeline_)))) {
 			logger::warn("[RayTracing] The alpha-tested point-light ray query shader was rejected by the driver ({}); window masks unavailable", HrString(hr));
 			pointAlphaPipeline_.Reset();
+		}
+		// (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA): not fatal (hair then keeps the 53w rule).
+		psoDesc.CS.pShaderBytecode = g_TraceHairCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairCS);
+		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&hairPipeline_)))) {
+			logger::warn("[RayTracing] The hair shadow ray shader (TraceHairCS) was rejected by the driver ({}); Hair: Own Shadow Rays unavailable", HrString(hr));
+			hairPipeline_.Reset();
 		}
 		// (46f) Its table's null views were written into the staging heap (CreatePipeline) until the textures exist.
 		return true;
@@ -954,6 +972,101 @@ namespace RayTracingRT
 		}
 	}
 
+	bool Backend::EnsureHairLayer(std::uint32_t a_width, std::uint32_t a_height)
+	{
+		// (53aj) Hair: Own Shadow Rays: the hair layer at render size (the point textures' size: the traced pixels are the same).
+		if (!HairPassAvailable() || a_width == 0 || a_height == 0)
+			return false;
+		if (hairLayer_.resource12) {
+			D3D11_TEXTURE2D_DESC d{};
+			hairLayer_.resource11->GetDesc(&d);
+			if (d.Width == a_width && d.Height == a_height)
+				return true;
+		}
+		ReleaseHairLayer();
+		if (!CreateSharedTexture(a_width, a_height, kHairLayerFormat, false, true, hairLayer_, "RayTracing HairLayer", false)) {
+			hairLayer_ = {};
+			logger::warn("[RayTracing] Hair: Own Shadow Rays: could not create the hair layer; hair keeps the 53w rule");
+			return false;
+		}
+		// Nothing traced yet: distance 0 everywhere (Lighting never matches it; the frame tag is 0, never a live tag either).
+		const UINT zero[4] = { 0, 0, 0, 0 };
+		if (device11_) {
+			ComPtr<ID3D11DeviceContext> context11;
+			device11_->GetImmediateContext(&context11);
+			if (context11)
+				context11->ClearUnorderedAccessViewUint(hairLayer_.uav11.Get(), zero);
+		}
+		hairLayerBytes_ = static_cast<std::uint64_t>(a_width) * a_height * 8;
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = kHairLayerFormat;
+		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(hairLayer_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPointHair));
+		logger::info("[RayTracing] Hair: Own Shadow Rays: hair layer {}x{}", a_width, a_height);
+		return true;
+	}
+
+	void Backend::ReleaseHairLayer()
+	{
+		if (hairLayer_.resource12)
+			Retire(hairLayer_.resource12, 0, nullptr);
+		hairLayer_ = {};
+		hairLayerBytes_ = 0;
+		hairRecorded_ = false;
+		if (stagingHeap_ && device_) {
+			D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav{};
+			nullUav.Format = kHairLayerFormat;
+			nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointHair));
+		}
+	}
+
+	void Backend::RecordHairPass(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input, bool a_pointRoot, bool a_pointFrame,
+		bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_table)
+	{
+		// (53aj) Hair: Own Shadow Rays (TraceHairCS header). Needs this frame's alpha records (the camera probe takes each hair candidate only where
+		// the picture draws it), the TLAS with the characters and the point root signature's resources; a frame without them leaves the hair layer as
+		// it is (its tag is then stale: Lighting keeps the 53w rule).
+		const HairInput* hair = a_input.hair;
+		if (!hair || !HairLayerReady() || !a_alphaFrame || !alphaUv_ || !a_context.alphaInfoBuffer || !a_context.pointBuffer || !pointCounter_ || !tlas_)
+			return;
+		const bool points = hair->points && a_pointFrame;
+		if (!points && !hair->sun)
+			return;
+		PointTraceConstants constants = hair->constants;
+		std::uint32_t flags = 0;
+		std::memcpy(&flags, &constants.params[0], sizeof(flags));
+		if (!points)
+			flags &= ~kHairFlagPoints;
+		std::memcpy(&constants.params[0], &flags, sizeof(flags));
+		if (a_pointRoot) {
+			// PLIdx: the point trace's writes before this pass reads them (same list).
+			D3D12_RESOURCE_BARRIER idxUav{};
+			idxUav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			idxUav.UAV.pResource = pointIdx_.resource12.Get();
+			a_list->ResourceBarrier(1, &idxUav);
+		}
+		D3D12_RESOURCE_BARRIER pre = Transition(hairLayer_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		a_list->ResourceBarrier(1, &pre);
+		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
+		a_list->SetComputeRootSignature(pointRootSignature_.Get());
+		a_list->SetPipelineState(hairPipeline_.Get());
+		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &constants, 0);
+		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
+		a_list->SetComputeRootDescriptorTable(2, a_table);
+		a_list->SetComputeRootShaderResourceView(3, a_context.pointBuffer->GetGPUVirtualAddress());
+		a_list->SetComputeRootUnorderedAccessView(4, pointCounter_->GetGPUVirtualAddress());
+		a_list->SetComputeRootShaderResourceView(5, a_context.alphaInfoBuffer->GetGPUVirtualAddress());
+		a_list->SetComputeRootShaderResourceView(6, alphaUv_->GetGPUVirtualAddress());
+		auto alphaTable = descriptorHeap_->GetGPUDescriptorHandleForHeapStart();
+		alphaTable.ptr += static_cast<UINT64>(descriptorSize_) * (kAlphaDescriptorBase - 1);
+		a_list->SetComputeRootDescriptorTable(7, alphaTable);
+		a_list->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
+		D3D12_RESOURCE_BARRIER post = Transition(hairLayer_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+		a_list->ResourceBarrier(1, &post);
+		hairRecorded_ = true;
+	}
+
 	bool Backend::EnsurePointWideTextures()
 	{
 		// (48a) Lights per pixel 5 - 6.
@@ -1131,6 +1244,7 @@ namespace RayTracingRT
 		ReleasePointWaterTextures();  // (47i) sized like them
 		ReleasePointWideTextures();   // (48a) likewise
 		ReleasePointRemainderTexture();  // (50n) likewise
+		ReleaseHairLayer();  // (53aj) likewise
 		// A submission in flight may still use them: D3D12 keeps them until it is done.
 		if (pointVis_.resource12)
 			Retire(pointVis_.resource12, 0, nullptr);
@@ -1900,6 +2014,8 @@ namespace RayTracingRT
 			};
 			a_list->ResourceBarrier(2, waterPost);
 		}
+		// (53aj) Hair: Own Shadow Rays: right behind the point trace (its slots in PLIdx), inside its timestamps (the F7 point-trace ms include it).
+		RecordHairPass(a_list, a_context, a_input, true, true, a_alphaFrame, a_table);
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 1);
 		if (nearSkip) {
@@ -3204,6 +3320,8 @@ namespace RayTracingRT
 		pointPipeline_.Reset();
 		pointAlphaPipeline_.Reset();
 		pointAlphaLastFrame_ = false;
+		hairPipeline_.Reset();  // (53aj)
+		hairRecorded_ = false;
 		pointRootSignature_.Reset();
 		// (46f)
 		if (aoCounterReadback_ && aoCounterMapped_)
@@ -3798,6 +3916,8 @@ namespace RayTracingRT
 				stats_.pointExtraWideWantPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[5] - pointCounterWords_[5]) / frames);
 				stats_.pointWindowPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[6] - pointCounterWords_[6]) / frames);  // (53p)
 				stats_.pointWindowDisplacePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[7] - pointCounterWords_[7]) / frames);
+				stats_.hairRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[8] - pointCounterWords_[8]) / frames);  // (53aj)
+				stats_.hairPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[9] - pointCounterWords_[9]) / frames);
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;
@@ -5131,6 +5251,7 @@ namespace RayTracingRT
 		if (timestampHeap_)
 			traceList->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 2);
 
+		hairRecorded_ = false;  // (53aj) set again by RecordHairPass
 		// (46b) Point lights this frame: textures, counter and this context's copy of the sources.
 		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && PointAvailable() && pointVis_.resource12 &&
 		                        pointIdx_.resource12 && pointCounter_ && pointCounterMapped_ &&
@@ -5250,6 +5371,10 @@ namespace RayTracingRT
 			RecordPointTrace(traceList, context, index, a_input, alphaFrame, Offset(block, kDynPoint, descriptorSize_));
 		} else if (!pointFrame) {
 			pointAlphaLastFrame_ = false;
+			// (53aj) Hair: Own Shadow Rays on a frame without a point trace: the sun ray alone, after the sun trace (depth readable, same list).
+			if (a_input.hair && a_input.hair->sun && a_input.sun && PointAvailable() && pointVis_.resource12 && pointIdx_.resource12 && pointCounter_ &&
+				EnsurePointBuffer(context, kPointSourceBufferBytes))
+				RecordHairPass(traceList, context, a_input, false, false, alphaFrame, Offset(block, kDynPoint, descriptorSize_));
 		}
 
 		D3D12_RESOURCE_BARRIER post[4] = {

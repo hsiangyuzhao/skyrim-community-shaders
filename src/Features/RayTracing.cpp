@@ -4034,6 +4034,7 @@ void RayTracing::RunFrame()
 		if (PointLightsOn())
 			pointDrop = input.pointLights ? kPLDropNotTraced : kPLDropPrepare;
 	}
+	PrepareHair(input, traceRect);  // (53aj) Hair: Own Shadow Rays (after the point lights: their slots are what the hair traces)
 	// (53ac) The sun's own-body rule reads the scene's character surface records too (made this frame only when someone asks).
 	// (53ac) and DepthMask's skin mark (PrepareCS RT_BODY_MARK): the rule is for opaque skin receivers only (a hair / cut-out pixel over the
 	// scalp would otherwise take the scalp's smooth start and own-body skip). Made for the sun too, the point flags untouched.
@@ -4383,6 +4384,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 		if (PointLightsOn())
 			pointDrop = input.pointLights ? kPLDropNotTraced : kPLDropPrepare;
 	}
+	PrepareHair(input, a_traceRect);  // (53aj) Hair: Own Shadow Rays (the point lights only: the sun is Off)
 	{
 		const std::int64_t aoStart = Qpc();
 		try {
@@ -4569,6 +4571,7 @@ void RayTracing::FinishFrame()
 				SwitchOffPointLights(std::format("exception in the denoiser: {}", e.what()));
 			}
 		}
+		BindHairLayer();  // (53aj) the trace was waited for in step 1
 		if (pending.interior)
 			WritePointMask(pointThisFrame && pointDenoised);
 		interiorTracedLastFrame = pending.interior && pointThisFrame && pointDenoised;
@@ -4759,6 +4762,7 @@ void RayTracing::FinishFrame()
 			SwitchOffPointLights(std::format("exception in the denoiser: {}", e.what()));
 		}
 	}
+	BindHairLayer();  // (53aj) after the whole trace was waited for (step 1, or step 5 with Split Trace Sync)
 	// This frame's camera is the history's next time.
 	std::copy_n(pending.viewProj, 16, prevViewProj);
 	std::copy_n(pending.invViewProj, 16, prevInvViewProj);  // (50g)
@@ -5239,6 +5243,11 @@ void RayTracing::UpdatePointLights()
 
 void RayTracing::UnbindPointLights()
 {
+	if (hairBound) {  // (53aj) t56
+		ID3D11ShaderResourceView* nullHair = nullptr;
+		globals::d3d::context->PSSetShaderResources(56, 1, &nullHair);
+		hairBound = false;
+	}
 	if (!pointBound)
 		return;
 	ID3D11ShaderResourceView* nulls[4]{};
@@ -5247,6 +5256,98 @@ void RayTracing::UnbindPointLights()
 	globals::d3d::context->PSSetShaderResources(44, 1, nulls);  // (50n) the remainder ratio
 	pointBound = false;
 	pointRemBound = false;
+}
+
+// ---------------------------------------------------------------------------------------------
+// (53aj) Hair: Own Shadow Rays (TraceHairCS; Lighting PointLightShadows.hlsli HairEntry / HairSun)
+// ---------------------------------------------------------------------------------------------
+
+void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_traceRect[4])
+{
+	a_input.hair = nullptr;
+	hairTagThisFrame = 0;
+	// Hair in the BVH (Characters and Hair = Ray traced), the point root signature's resources (point-light shadows on), the shader.
+	const bool wanted = settings.HairOwnRays && settings.Characters && settings.Hair && PointLightsOn() && backend.HairPassAvailable();
+	if (!wanted) {
+		if (backend.HairLayerBytes() != 0)
+			backend.ReleaseHairLayer();
+		return;
+	}
+	if (!a_input.skinDraws || a_input.skinDraws->empty())  // no character in the BVH this frame
+		return;
+	// No alpha-tested hair-class shape this frame (bald, helmets, hoods): nothing to probe for (Lighting keeps the 53w rule).
+	if (std::none_of(a_input.skinDraws->begin(), a_input.skinDraws->end(),
+			[](const RayTracingRT::SkinDraw& d) { return d.partClass == RayProbe::kPartHair && d.alphaInfo != RayTracingRT::kInvalidAlphaInfo; }))
+		return;
+	const bool points = a_input.pointLights != nullptr;
+	const bool sun = a_input.sun;
+	if (!points && !sun)
+		return;
+	const std::uint32_t width = std::max(a_input.renderWidth, 1u), height = std::max(a_input.renderHeight, 1u);
+	if (!backend.EnsureHairLayer(width, height))
+		return;
+	auto& c = hairInput.constants;
+	std::uint32_t pointFlags = 0;
+	if (points) {
+		// The point trace's constants (matrix, rect, spheres, emitter radius, carrier clearance, beam cone): its slots are what the hair traces.
+		c = pointInput.constants;
+		std::memcpy(&pointFlags, &c.params[2], sizeof(pointFlags));
+	} else {
+		// The sun alone: the fields TraceHairCS reads besides the sun's.
+		c = {};
+		std::memcpy(c.invViewProj, a_input.constants.invViewProj, sizeof(c.invViewProj));
+		std::copy_n(a_input.constants.renderSize, 4, c.renderSize);
+		std::copy_n(a_traceRect, 4, c.rect);
+		std::copy_n(a_input.constants.spheres, 8, c.spheres);
+		c.bias[0] = kRayBiasConstant;
+		c.bias[1] = kRayBiasPerUnit;
+		c.bias[2] = kCharacterSelfShadowOffset;
+		c.bias[3] = settings.PointLightsSize;
+		c.extra[3] = std::clamp(settings.CarrierClearance, 0.0f, 64.0f);
+		c.bounds[0] = -1e9f;
+		c.bounds[1] = 1e9f;
+		c.bounds[2] = kBeamRayMargin;
+		if (settings.PointRRWhiteNoise && EffectivePointDenoiser() == kPointRR)
+			pointFlags = kPointFlagWhiteNoise;
+	}
+	std::uint32_t flags = (points ? RayTracingRT::kHairFlagPoints : 0u) | (sun ? RayTracingRT::kHairFlagSun : 0u);
+	if (auto* playerCamera = RE::PlayerCamera::GetSingleton(); playerCamera && playerCamera->IsInFirstPerson())
+		flags |= RayTracingRT::kHairFlagFirstPerson;
+	if (settings.VisReferenceRules && settings.VisHairCaster && settings.VisHairStochastic)  // (53af) C. for the wearer's own hair cards
+		flags |= RayTracingRT::kHairFlagStoch;
+	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
+	std::memcpy(&c.params[0], &flags, sizeof(float));
+	c.params[1] = static_cast<float>(frameIndex % 1024);
+	std::memcpy(&c.params[2], &pointFlags, sizeof(float));
+	c.params[3] = static_cast<float>(tag);
+	std::copy_n(a_input.constants.toSun, 3, c.sun);
+	c.sun[3] = sun ? std::max(a_input.constants.toSun[3], 0.0f) : 0.0f;  // tan of the sun cone's half angle (the sun trace's)
+	c.extra[0] = kMaxRayLength;
+	hairInput.points = points;
+	hairInput.sun = sun;
+	hairTagThisFrame = tag;
+	a_input.hair = &hairInput;
+}
+
+void RayTracing::BindHairLayer()
+{
+	// After WaitForTrace (FinishFrame): the hair pass of this frame's submission is done.
+	if (hairTagThisFrame == 0 || !backend.HairRecordedLastFrame())
+		return;
+	ID3D11ShaderResourceView* view = backend.HairLayerSRV();
+	if (!view)
+		return;
+	globals::d3d::context->PSSetShaderResources(56, 1, &view);
+	hairBound = true;
+	hairBoundTag = hairTagThisFrame;
+	hairBoundFrame = globals::state ? globals::state->frameCount : 0u;
+}
+
+std::uint32_t RayTracing::HairOwnStrictBits() const
+{
+	if (!loaded || !hairBound || !globals::state || hairBoundFrame != globals::state->frameCount)
+		return 0u;
+	return 16u | (hairBoundTag << 24);  // PointLightShadows.hlsli kStrictFlagHairOwn, the tag in bits 24 - 31
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -11329,6 +11430,7 @@ void RayTracing::RunInteriorFrame()
 		if (PointLightsOn())
 			pointDrop = input.pointLights ? kPLDropNotTraced : kPLDropPrepare;
 	}
+	PrepareHair(input, traceRect);  // (53aj) Hair: Own Shadow Rays (the point lights only indoors)
 	// (46h) RTAO indoors: its own list right behind the point lights, its own fence (as outdoors). Traced whether or not a
 	// light is in view (else the AO would switch between RT and SSGI as lights come and go).
 	{

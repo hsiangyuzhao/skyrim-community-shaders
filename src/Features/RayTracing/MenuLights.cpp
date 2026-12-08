@@ -413,6 +413,15 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
+		// (53aj) TraceHairCS (Backend::RecordHairPass), Lighting t56.
+		ImGui::Checkbox("Hair: Own Shadow Rays", &settings.HairOwnRays);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The hair you see traces its own point-light and sun shadow rays, from the hair itself instead of borrowing the shadow of the");
+			ImGui::Text("  skin or back behind it: long back hair is no longer darkened by the body's own shadow, while other hair strands and the head");
+			ImGui::Text("  still shadow it. Needs Characters and Hair set to Ray traced. Where it has no answer (hair behind other hair, more than 4");
+			ImGui::Text("  lights on a pixel), the rule above is used as before. Costs a little GPU time when hair fills much of the screen.");
+			ImGui::Text("Off: 53ag.");
+		}
 		// (53q) Steady Light Shadows (master off = 53p for every part).
 		ImGui::Checkbox("Steady Light Shadows", &settings.PointSteadyShadows);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -775,6 +784,13 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("Lights without a visible flame (data test): %u; not picked by the old name rule %u, picked only by it %u; "
 							"Soft: %u with a fire / lamp in range, %u without, largest emitter %.0f units",
 					ps.fillLights, ps.fillNewVsName, ps.fillNameOnly, ps.fillSoftNear, ps.fillSoftFar, ps.fillEmitterMax);
+				// (53aj)
+				if (settings.HairOwnRays) {
+					const auto& hs = backend.GetStats();
+					ImGui::Text("Hair: Own Shadow Rays: %s; %s hair pixels, %s rays per frame (layer %.1f MB)", backend.HairRecordedLastFrame() ? "traced" : "not traced",
+						hs.hairPixelsPerFrame >= 0 ? std::format("{}", hs.hairPixelsPerFrame).c_str() : "?", hs.hairRaysPerFrame >= 0 ? std::format("{}", hs.hairRaysPerFrame).c_str() : "?",
+						static_cast<double>(backend.HairLayerBytes()) / (1024.0 * 1024.0));
+				}
 				// (53p)
 				if (settings.PointGiveToFires)
 					ImGui::Text("  Given to nearby fires: %u (%u to two fires, %u still fading their own disc; %u waiting for a fire's shadow to fade in or out)",

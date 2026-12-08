@@ -345,6 +345,23 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (TracePointLightsCS with RT_ALPHA and PL_NEARSKIP, cs_6_5)"
     VERBATIM
 )
+# (53aj) Hair: Own Shadow Rays: the hair pass (TraceHairCS includes TracePointLightsCS for its helpers; always RT_ALPHA).
+set(CS_RT_HAIR_SHADER_SOURCE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceHairCS.hlsl"
+)
+set(CS_RT_HAIR_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceHairCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_HAIR_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        RT_ALPHA=1 -Fh "${CS_RT_HAIR_SHADER_HEADER}" -Vn g_TraceHairCS
+        "${CS_RT_HAIR_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_HAIR_SHADER_SOURCE}" "${CS_RT_POINT_SHADER_SOURCE}" "${CS_RT_VISIBILITY_INCLUDE}"
+    COMMENT "Compiling Ray Tracing DXIL (TraceHairCS, cs_6_5)"
+    VERBATIM
+)
 # (53z) Diagnostics-only variants (PL_DEBUG / SUN_DEBUG): the same production trace code with the blocker /
 # geometry / ray-probe recorders compiled in; dispatched only while a 53z debug tool is active.
 set(CS_RT_DEBUG_TOOLS_INCLUDE
@@ -502,6 +519,7 @@ target_sources(
         "${CS_RT_POINT_ALPHA_SHADER_HEADER}"
         "${CS_RT_POINT_NEARSKIP_SHADER_HEADER}"
         "${CS_RT_POINT_NEARSKIP_ALPHA_SHADER_HEADER}"
+        "${CS_RT_HAIR_SHADER_HEADER}"
         "${CS_RT_SHADER_HEADER}"
         "${CS_RT_ALPHA_SHADER_HEADER}"
         "${CS_RT_CHAR_SHADER_HEADER}"

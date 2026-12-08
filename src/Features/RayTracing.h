@@ -754,6 +754,10 @@ public:
 		//     actor geometry in the G-buffer masks (.y = 0.5), PrepareCS turns it into DepthMask bit 1, TracePointLightsCS kBody2ClothMark takes
 		//     the item-4 rule there without a character in the BVH.
 		bool PointOwnRtNearby = true;
+		// (53aj) HairOwnRays "Hair: Own Shadow Rays" (Point Light Shadows page, after the 53w item; not under Own RT Shadow Only): TraceHairCS traces
+		//   point-light and sun shadow rays from the hair the camera sees (Backend::RecordHairPass); Lighting reads them at t56 (LightLimitFix
+		//   kStrictFlagHairOwn + the frame tag). Needs Characters and Hair = Ray traced and point-light shadows on; off = 53ag.
+		bool HairOwnRays = true;
 		bool KeepCharactersInSunMap = true;
 		bool PointBodyClothMark = true;
 		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli; audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
@@ -1153,6 +1157,8 @@ public:
 	[[nodiscard]] bool OwnRtShadowOnly() const { return settings.PointOwnRtOnly && RtWanted(); }
 	// (53w) Shadow of the Surface Just Behind (with Own RT Shadow Only).
 	[[nodiscard]] bool OwnRtNearby() const { return settings.PointOwnRtOnly && settings.PointOwnRtNearby && RtWanted(); }
+	// (53aj) Hair: Own Shadow Rays: Light Limit Fix strict-flag bits (kStrictFlagHairOwn | tag << 24) while this frame's hair layer is bound, else 0.
+	[[nodiscard]] std::uint32_t HairOwnStrictBits() const;
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
@@ -1718,6 +1724,12 @@ private:
 	std::uint64_t pointPairSamplesSeen = 0;
 	std::uint64_t pairEpoch = 0;
 	RayTracingRT::PointLightInput pointInput{};
+	// (53aj) Hair: Own Shadow Rays: this frame's hair-pass input (PrepareHair), its tag (0 = none), and what is bound at t56 for Lighting.
+	RayTracingRT::HairInput hairInput{};
+	std::uint32_t hairTagThisFrame = 0;
+	bool hairBound = false;
+	std::uint32_t hairBoundTag = 0;
+	std::uint32_t hairBoundFrame = UINT32_MAX;
 	bool pointThisFrame = false;      // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session
 	bool pointRequested = false;
@@ -1971,6 +1983,10 @@ private:
 	void FinishPointLights();
 	/// Pixel shader slots t40 / t41 back to null (before any pass writes those textures, and when nothing was traced).
 	void UnbindPointLights();
+	/// (53aj) Hair: Own Shadow Rays: this frame's hair-pass input (after PreparePointLights; a_input.hair or null), and once the trace is waited
+	/// for (FinishFrame) the hair layer bound at t56 for Lighting.
+	void PrepareHair(RayTracingRT::FrameInput& a_input, const float a_traceRect[4]);
+	void BindHairLayer();
 
 	// (47i) Point Light Shadows on Water: after this frame's water draws the depth (with the water) is copied and turned into the
 	// water's distance from the camera per pixel (WaterPrepCS, into the backend's shared texture); next frame's point trace traces
