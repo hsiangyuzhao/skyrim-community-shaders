@@ -248,7 +248,7 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 #	if defined(RT_CHARACTERS)
 /// (53af) Visibility.hlsli kVisHairStoch: the coverage AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha) and
 /// the record's flags; false where AlphaBlocks blocks without a test (no record / texcoord).
-bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, out float o_alpha, out uint o_flags)
+bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, bool noFloor, out float o_alpha, out uint o_flags)
 {
 	o_alpha = 1.0;
 	o_flags = 0u;
@@ -280,7 +280,8 @@ bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint
 	else
 	{
 		const float size = info.TextureSize;
-		const float maxLod = clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
+		// (53al) noFloor (VisClothBlocks): the footprint mip without the texel floor (the average coverage of a net's threads).
+		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
 		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
 	}
@@ -409,6 +410,10 @@ static const uint kFlagSunHairStoch = 8388608u;
 // pixel's visibility at the output; C++ sets it only without SIGMA, whose penumbra input reads the visibility as lit / shadowed).
 static const uint kFlagSunNearRelease = 16777216u;
 static const uint kFlagSunShadeOffset = 33554432u;
+// (53al) Hair Shadow Density (density: World.w) and Own Clothing Cut-outs: Average Coverage (Visibility.hlsli g_visHairDensity / g_visClothCov;
+// RayTracing.cpp kFlagSunHairDensity / kFlagSunClothCov). Each off = a16af90db. Stochastic per ray: the SIGMA route reads 0 / 1 visibility.
+static const uint kFlagSunHairDensity = 67108864u;
+static const uint kFlagSunClothCov = 134217728u;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
@@ -431,8 +436,8 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-								footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+								footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 		{
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
@@ -502,7 +507,7 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 			continue;
 		}
 		budget -= 1u;
-		if (AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		if (VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 		{
 			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
@@ -549,7 +554,13 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 		bool blocks = q.CandidateInstanceID() == 0u;
 #	if defined(RT_ALPHA)
 		if (!blocks) {
-			if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+			const uint cid = q.CandidateInstanceID();
+			const float ct = q.CandidateTriangleRayT();
+			// (53al) Own Clothing Cut-outs: Average Coverage: the receiver's own non-hair cut-out (kept above, B.) at its prefiltered coverage over the
+			// pixel's footprint plus the sun cone's growth; everything else as before (hair under Hair Shadow Density: VisCutBlocks).
+			const bool ownCloth = g_visClothCov && (q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey;
+			if (budget == 0u || (ownCloth ? VisClothBlocks(cid, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), g_visPixelFootprint + ct * C.ToSun.w, direction) :
+			                                VisCutBlocks(cid, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + ct * C.ToSun.w, direction)))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -864,6 +875,16 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 	g_sunRecv = BodyRecvUnknown();
 	g_sunRecv.code = 0u;
+	// (53al) Hair Shadow Density (the density in World.w) / Own Clothing Cut-outs: Average Coverage; their random numbers' pixel seed.
+	[branch] if ((flags & kFlagSunHairDensity) != 0u)
+	{
+		g_visHairDensity = saturate(C.World.w);
+	}
+	g_visClothCov = (flags & kFlagSunClothCov) != 0u;
+	[branch] if ((flags & (kFlagSunHairDensity | kFlagSunClothCov)) != 0u)
+	{
+		VisSetPixelSeed(uint2(p), frame);
+	}
 #endif
 #if defined(SUN_DEBUG)
 #endif
@@ -928,6 +949,9 @@ groupshared float gsT[64];
 		// (45j, kFlagAlphaFootprint) The cut-out mip depends on the hit distance only, not on how far
 		// the receiving pixel is from the camera.
 		footprint0 = (flags & kFlagAlphaFootprint) ? 0.5 : dist * C.RenderSize.w * 1.2;
+#if defined(RT_CHARACTERS)
+		g_visPixelFootprint = dist * C.RenderSize.w * 1.2;  // (53al) VisClothBlocks: the pixel's own footprint (whatever kFlagAlphaFootprint says)
+#endif
 
 		// (45e) Coverage = a primary ray along this pixel's view ray, compared with the game's depth.
 		// The segment starts `reach` in front of the visible surface (so first-person arms and the

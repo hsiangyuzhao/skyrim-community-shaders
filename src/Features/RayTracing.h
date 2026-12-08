@@ -791,6 +791,17 @@ public:
 		//   VisShadingOffset "Own Body: Shading Offset" (Cycles shift_cos_in; kBody2ShadeOffset / kFlagSunShadeOffset; the sun only without SIGMA).
 		bool VisNearRelease = true;
 		bool VisShadingOffset = false;
+		// (53al) Partial occlusion by thin see-through layers (Point Light Shadows page, under the Reference Rules; shared by the sun and the
+		// points; each off = a16af90db; specs/spec-batch53al.md):
+		//   VisHairDensityOn "Hair Shadow Density" + VisHairDensity (0 - 1, default 1 = Unreal's groom default): every hair layer a ray
+		//     crosses (own and other actors') lets 1 - density x coverage of the light through, resolved per ray (Visibility.hlsli
+		//     VisDensityBlocks; kPointParamHairDensity / kFlagSunHairDensity). Folds 53af C. in (density 1 = C.); C.'s checkbox applies only
+		//     while this is off.
+		//   VisClothCoverage "Own Clothing Cut-outs: Average Coverage": the receiver's own non-hair cut-outs (fishnet, lace) block with the
+		//     coverage prefiltered over the ray footprint, no 256-texel floor (VisClothBlocks; kPointParamClothCov / kFlagSunClothCov).
+		bool VisHairDensityOn = true;
+		float VisHairDensity = 1.0f;
+		bool VisClothCoverage = true;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.

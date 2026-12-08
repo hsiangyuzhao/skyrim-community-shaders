@@ -373,17 +373,46 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  side facing the light.");
 			ImGui::Text("Off: 53ae.");
 		}
+		ImGui::BeginDisabled(settings.VisHairDensityOn);  // (53al) folded into Hair Shadow Density (density 1 = this)
 		ImGui::Checkbox("Own Hair: Partial Transmission", &settings.VisHairStochastic);
+		ImGui::EndDisabled();
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each ray lets a strand through");
 			ImGui::Text("  with a chance set by how see-through it is, and the shadow filter averages that into a soft hair shadow. Aimed at the");
 			ImGui::Text("  forehead under the bangs flickering between solid and striped. In Characters: Shadow Blockers thin strands now");
 			ImGui::Text("  look speckled frame to frame (that is the averaging at work).");
+			ImGui::Text("  While Hair Shadow Density is on this is part of it (greyed out).");
 			ImGui::Text("Off: 53ae.");
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::EndDisabled();
+		// (53al) Partial occlusion by thin see-through layers (shared by the sun and the point lights).
+		ImGui::Checkbox("Hair Shadow Density", &settings.VisHairDensityOn);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Hair lets part of the light through, layer by layer: each layer of hair a shadow ray crosses (her own hair and other");
+			ImGui::Text("  people's) stops 'density x how much of it is strands' of the light. A thin fringe edge casts a faint shadow, three");
+			ImGui::Text("  stacked layers nearly a full one. The slider below sets the density (1 = as before, Unreal Engine's default; lower =");
+			ImGui::Text("  lighter hair shadows). Includes 'Own Hair: Partial Transmission' (greyed out while this is on). Also used by the sun.");
+			ImGui::Text("Off: 53ai.");
+		}
+		ImGui::BeginDisabled(!settings.VisHairDensityOn);
+		ImGui::Indent();
+		ImGui::SliderFloat("Hair Shadow Density##VisHairDensity", &settings.VisHairDensity, 0.0f, 1.0f, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("How much light one layer of hair stops where it is fully strands. 1: every strand stops all of it (as before).");
+			ImGui::Text("  0.5: a single layer lets half through, two layers a quarter, three an eighth.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
+		ImGui::Checkbox("Own Clothing Cut-outs: Average Coverage", &settings.VisClothCoverage);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Fishnet, lace and other see-through clothing drawn as a cut-out texture shadow the wearer by how much of the area is");
+			ImGui::Text("  thread (the texture's average over the size of a pixel), instead of hit-or-miss on threads thinner than a pixel,");
+			ImGui::Text("  which the shadow filter turned into blotchy patches on the arms and body. Only the wearer's own clothing; windows,");
+			ImGui::Text("  fences and other people keep their sharp cut-outs. Also used by the sun.");
+			ImGui::Text("Off: 53ai.");
+		}
 		ImGui::Checkbox("Water: Characters Shadow From the Surface", &settings.VisWaterTMin0);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Point-light shadows on water: a character standing in the water shadows it right up to the legs (the first 6 units of");

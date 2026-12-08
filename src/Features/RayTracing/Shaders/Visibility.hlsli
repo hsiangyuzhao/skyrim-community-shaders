@@ -14,7 +14,8 @@
 //
 // The includer declares before including: RaytracingAccelerationStructure Scene; ByteAddressBuffer CharSurface / CharSurfaceTable (the
 // scene's character surface records and table, Backend kDynPointCharSurf / kDynPointCharTable); with RT_ALPHA: bool AlphaBlocks(id, primitive,
-// bary, footprint) and kAlphaCandidateBudget; the DBG_CAND hook (an empty macro outside the debug variants); optionally VIS_DBG_SMOOTH(...)
+// bary, footprint) and kAlphaCandidateBudget, (53af / 53al) bool AlphaCoverage(id, primitive, bary, footprint, noFloor, out alpha, out flags);
+// the DBG_CAND hook (an empty macro outside the debug variants); optionally VIS_DBG_SMOOTH(...)
 // (the probe's record of the smooth start).
 
 #ifndef VIS_DBG_SMOOTH
@@ -116,6 +117,18 @@ float VisXi(float3 a_dir, uint a_id, uint a_prim)
 	return float(VisHash(ray ^ VisHash(a_id * 0x9E3779B9u ^ a_prim)) >> 8u) * (1.0 / 16777216.0);
 }
 
+// (53al) Partial occlusion by thin see-through layers; set once per pixel in the includer's main (with the pixel seed), each off = a16af90db:
+//   g_visHairDensity  Hair Shadow Density (>= 0: on, the density 0 - 1; < 0: off). Precedent: Unreal Engine groom "Hair Shadow Density"
+//                     (FHairShadowSettings::HairShadowDensity, a unitless scale of the hair's opacity in its shadow / transmittance pass);
+//                     its default 1 is ours: at 1 an own hair layer behaves exactly as 53af C.
+//   g_visClothCov     Own Clothing Cut-outs: Average Coverage (VisClothBlocks).
+//   g_visConePerT     the current ray's footprint growth per unit of t (the light's cone; set by the caller before its character ray).
+//   g_visPixelFootprint the sun's pixel footprint for VisClothBlocks (its own footprint0 is camera independent with kFlagAlphaFootprint).
+static float g_visHairDensity = -1.0;
+static bool g_visClothCov = false;
+static float g_visConePerT = 0.0;
+static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprint at the receiver (the points pass theirs)
+
 #if defined(RT_ALPHA)
 /// (53af) B.: the alpha record is hair class.
 bool VisIsHair(uint a_id)
@@ -123,17 +136,67 @@ bool VisIsHair(uint a_id)
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
 }
 
+/// (53al) Hair Shadow Density (g_visHairDensity >= 0): a hair-class candidate blocks with probability density x coverage -- every layer of
+/// hair a ray crosses lets 1 - density x coverage of the light through, so N layers transmit Prod(1 - d c_i) once the denoiser has averaged the
+/// rays (stochastic transparency, Enderton et al. 2010, as 53af C.). The coverage is the one AlphaBlocks tests (texel, mip, vertex alpha); its
+/// raster test still applies (what the picture never draws casts nothing). density 1 = 53af C. exactly.
+bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
+{
+	float alpha;
+	uint flags;
+	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
+		return true;  // as AlphaBlocks: no readable record / texcoord = solid
+	const float xi = VisXi(a_dir, a_id, a_prim);
+	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
+	DBG_ALPHA(alpha * g_visHairDensity, max(xi, raster));
+	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+	return drawn && alpha * g_visHairDensity > xi;
+}
+
+/// (53al) Any alpha-tested candidate outside the own-hair caster rule (other actors' hair, the scene's cut-outs): hair-class records under Hair
+/// Shadow Density take VisDensityBlocks, everything else the includer's AlphaBlocks (off: AlphaBlocks, a16af90db).
+bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
+{
+	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
+	{
+		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
+	}
+	return AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+}
+
+/// (53al) Own Clothing Cut-outs: Average Coverage (g_visClothCov): a non-hair cut-out of the receiving character (fishnet, lace) blocks with
+/// probability = its coverage prefiltered over the ray's footprint (a_footprint: the pixel's footprint plus the light cone's growth to the
+/// hit) -- the mip chain's average alpha is the fraction of the net's area that is thread, i.e. the fraction of a footprint's light it stops
+/// (texture prefiltering, Williams 1983; stochastic resolve as above). No raster test and no 256-texel floor: a net's threads are thinner than
+/// the floor's texels at a pixel's footprint and their binary hits alias into blotches on the skin. World cut-outs keep the floor (window
+/// lattices stay crisp); they never take this path.
+bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
+{
+	float alpha;
+	uint flags;
+	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, flags))
+		return true;
+	const float xi = VisXi(a_dir, a_id, a_prim);
+	DBG_ALPHA(alpha, xi);
+	return alpha > xi;
+}
+
 /// (53af) An own cut-out candidate of the hair-caster rule: blocks? a_stoch (C.): the stochastic test against VisXi (the includer's
 /// AlphaCoverage: the same texel / mip / vertex alpha as its AlphaBlocks); else the includer's AlphaBlocks (53ac).
+/// (53al) Hair Shadow Density on: hair-class candidates take VisDensityBlocks (C. folded in: density 1 = C.).
 bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir, bool a_stoch)
 {
+	[branch] if (g_visHairDensity >= 0.0 && VisIsHair(a_id))
+	{
+		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
+	}
 	[branch] if (!a_stoch)
 	{
 		return AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
 	}
 	float alpha;
 	uint flags;
-	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, alpha, flags))
+	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
 		return true;  // as AlphaBlocks: no readable record / texcoord = solid
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
