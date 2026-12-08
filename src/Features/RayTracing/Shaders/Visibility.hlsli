@@ -127,6 +127,25 @@ float VisXi(float3 a_dir, uint a_id, uint a_prim)
 static float g_visHairDensity = -1.0;
 static bool g_visClothCov = false;
 static float g_visConePerT = 0.0;
+// (53ax) "Own Clothing Cut-outs: Shadow Strength": the fraction of the prefiltered coverage that blocks (VisClothBlocks; 1 = 53al).
+static float g_visClothStrength = 1.0;
+// (53ax) Deterministic transmittance (point lights and the hair pass; Clothing and Hair Shadows: Stochastic (Old) off): while g_visTransmit is
+// set (only around one light sample's rays: TracePointLightsCS SlotRay, TraceHairCS's slot / sun rays) the coverage candidates -- own clothing
+// (VisClothBlocks), hair under Hair Shadow Density (VisDensityBlocks) and own hair under Partial Transmission (VisOwnCutBlocks) -- no longer
+// block with probability f (the per-ray coin flip that left 0 / 1 noise under a sheer bodysuit) but multiply the sample's transmittance by
+// 1 - f and let the ray go on: the expected value of the coin flip, without its variance. Precedent: DXR any-hit translucent shadows (the
+// any-hit shader scales the payload's transmittance and calls IgnoreHit; NO_DUPLICATE_ANYHIT_INVOCATION on the cut-out character geometry,
+// BackendSkin), Cycles' transparent shadows (shadow_transparency accumulated over the transparent intersections). Opaque hits still end the
+// ray; a transmittance below kVisTransOpaque counts as opaque (the candidate commits). The caller reads g_visTrans after the ray(s).
+static bool g_visTransmit = false;
+static float g_visTrans = 1.0;
+static const float kVisTransOpaque = 1.0 / 512.0;
+/// (53ax) One coverage candidate under g_visTransmit: true = the ray's light is used up (block as an opaque hit).
+bool VisTransmitThrough(float a_block)
+{
+	g_visTrans *= 1.0 - saturate(a_block);
+	return g_visTrans < kVisTransOpaque;
+}
 static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprint at the receiver (the points pass theirs)
 
 #if defined(RT_ALPHA)
@@ -150,6 +169,10 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
 	DBG_ALPHA(alpha * g_visHairDensity, max(xi, raster));
 	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+	[branch] if (g_visTransmit)
+	{
+		return VisTransmitThrough(drawn ? alpha * g_visHairDensity : 0.0);  // (53ax) the expected value of the test below
+	}
 	return drawn && alpha * g_visHairDensity > xi;
 }
 
@@ -177,8 +200,13 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, flags))
 		return true;
 	const float xi = VisXi(a_dir, a_id, a_prim);
-	DBG_ALPHA(alpha, xi);
-	return alpha > xi;
+	const float block = alpha * g_visClothStrength;  // (53ax) Shadow Strength: the fraction of the coverage that blocks
+	DBG_ALPHA(block, xi);
+	[branch] if (g_visTransmit)
+	{
+		return VisTransmitThrough(block);  // (53ax) the expected value of the test below
+	}
+	return block > xi;
 }
 
 /// (53af) An own cut-out candidate of the hair-caster rule: blocks? a_stoch (C.): the stochastic test against VisXi (the includer's
@@ -202,6 +230,10 @@ bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, f
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
 	DBG_ALPHA(alpha, max(xi, raster));
 	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+	[branch] if (g_visTransmit)
+	{
+		return VisTransmitThrough(drawn ? alpha : 0.0);  // (53ax) the expected value of the test below
+	}
 	return drawn && alpha > xi;
 }
 #else

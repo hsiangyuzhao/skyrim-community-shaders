@@ -197,6 +197,13 @@ static const uint kPLFlagV2Off = 131072u;      // (50b) Off
 static const uint kPLFlagV2RR = 262144u;       // (50b) DLSS RR
 static const uint kPLFlagLenHistory = 524288u; // (50b) t9 holds last frame's history lengths (else a history found counts kAssumedLen)
 static const uint kPLFlagWideTiles = 1048576u; // (53s) t10 holds the slot 4 - 5 tile mask
+// (53ax) "Penumbra v2: Follow Opening Softness": a soft window beam's slot (SoftBeam) under Softness From the Opening (53am: the cone up to
+// 20 deg, each blocked sample encodes its own tan) gets the spatial kernel of its physical penumbra (blocker distance x 2 x the sample's tan)
+// instead of the converged cap PLParams.w (12 px): the cap rises to the physical radius (still at most kYoungMaxRadius, never wider than the
+// penumbra: contact shadows stay sharp), the taps to at least kMidTaps where it is wider than the cap, the probe reaches kProbeRadiusYoung,
+// and the history-scaled shrink (53ah) shrinks from that radius rather than from the cap. NRD SIGMA's precedent: the blur radius is the
+// penumbra estimate from the light's angular size x the blocker distance (here the opening's, per sample). Off: 53aw.
+static const uint kPLFlagFollowOpening = 2097152u;
 static bool g_wideNear = true;                 // (53s) this pixel's tile mask (true without kPLFlagWideTiles)
 
 static const float kLenMax = 15.0;
@@ -924,6 +931,14 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 
 	// 2b. The probe: kPoissonTaps taps; the blocked ones' distance ratio gives the radius (none: outside every penumbra). (F3) One sweep per
 	// probe radius (= youth): the taps of slots with the same youth are the same pixels.
+	// (53ax) Follow Opening Softness: a soft beam's slot probes as far as a young one (its penumbra may be wider than the old probe radius).
+	S6 probeYA = youthA;
+	[branch] if (flags & kPLFlagFollowOpening)
+	{
+		[unroll] for (uint fs = 0u; fs < kSlots; ++fs)
+			if (((probeMask >> fs) & 1u) != 0u && SoftBeam(GU(ids, fs)))
+				Set(probeYA, fs, 1.0);
+	}
 	uint pending = probeMask;
 	[loop] while (pending != 0u)
 	{
@@ -931,10 +946,10 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 		float youthLead = 0.0;
 		[unroll] for (uint gl = 0u; gl < kSlots; ++gl)
 			if (gl == lead)
-				youthLead = G(youthA, gl);  // static indices: the per-slot arrays stay in registers
+				youthLead = G(probeYA, gl);  // static indices: the per-slot arrays stay in registers
 		uint group = 0u;
 		[unroll] for (uint g = 0u; g < kSlots; ++g)
-			if (((pending >> g) & 1u) != 0u && G(youthA, g) == youthLead)
+			if (((pending >> g) & 1u) != 0u && G(probeYA, g) == youthLead)
 				group |= 1u << g;
 		pending &= ~group;
 #if defined(PL_COUNT)
@@ -1014,16 +1029,21 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 	{
 		[branch] if (GU(ids, sr) != 0u && G(qA, sr) >= 0.0)
 		{
+			const float physical = PhysicalRadius(GU(ids, sr), G(qA, sr), a_px.footprint);
+			const bool follow = (flags & kPLFlagFollowOpening) && SoftBeam(GU(ids, sr));  // (53ax) the cap rises to the physical penumbra
 #if defined(PL_HISTSCALE)
 			float cap = lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr));
+			if (follow)
+				cap = max(cap, physical);
 			const bool shrink = ((histShrinkMask >> sr) & 1u) != 0u;
 #	if PL_HS_RSCALE
 			if (shrink)
-				cap = PLParams.w * kYouthFrames / max(G(n0A, sr), kYouthFrames);
+				cap = (follow ? max(PLParams.w, physical) : PLParams.w) * kYouthFrames / max(G(n0A, sr), kYouthFrames);  // (53ax) from the opening's penumbra
 #	endif
-			const float radius = min(PhysicalRadius(GU(ids, sr), G(qA, sr), a_px.footprint), cap);
+			const float radius = min(physical, cap);
 #else
-			const float radius = min(PhysicalRadius(GU(ids, sr), G(qA, sr), a_px.footprint), lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr)));
+			const float capY = lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr));
+			const float radius = min(physical, follow ? max(capY, physical) : capY);
 #endif
 			Set(radA, sr, radius);
 #if defined(PL_TILECLASS) || defined(PL_HISTSCALE) || defined(PL_ENTRY)
@@ -1037,6 +1057,8 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 #else
 				SetU(tapsA, sr, youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps));
 #endif
+				if (follow && radius > PLParams.w)
+					SetU(tapsA, sr, max(GU(tapsA, sr), kMidTaps));  // (53ax) a kernel wider than the cap: not undersampled
 				wideMask |= 1u << sr;
 			}
 		}

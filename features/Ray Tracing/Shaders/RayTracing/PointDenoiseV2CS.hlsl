@@ -126,6 +126,13 @@ static const uint kPLFlagV2Off = 131072u;      // (50b) Off
 static const uint kPLFlagV2RR = 262144u;       // (50b) DLSS RR
 static const uint kPLFlagLenHistory = 524288u; // (50b) t9 holds last frame's history lengths (else a history found counts kAssumedLen)
 static const uint kPLFlagWideTiles = 1048576u; // (53s) t10 holds the slot 4 - 5 tile mask
+// (53ax) "Penumbra v2: Follow Opening Softness": a soft window beam's slot (SoftBeam) under Softness From the Opening (53am: the cone up to
+// 20 deg, each blocked sample encodes its own tan) gets the spatial kernel of its physical penumbra (blocker distance x 2 x the sample's tan)
+// instead of the converged cap PLParams.w (12 px): the cap rises to the physical radius (still at most kYoungMaxRadius, never wider than the
+// penumbra: contact shadows stay sharp), the taps to at least kMidTaps where it is wider than the cap, the probe reaches kProbeRadiusYoung,
+// and the history-scaled shrink (53ah) shrinks from that radius rather than from the cap. NRD SIGMA's precedent: the blur radius is the
+// penumbra estimate from the light's angular size x the blocker distance (here the opening's, per sample). Off: 53aw.
+static const uint kPLFlagFollowOpening = 2097152u;
 static bool g_wideNear = true;                 // (53s) this pixel's tile mask (true without kPLFlagWideTiles)
 
 static const float kLenMax = 15.0;
@@ -631,7 +638,7 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 					q = qSum[s] / qCount[s];
 				} else {
 					// The probe: kPoissonTaps taps; the blocked ones' distance ratio gives the radius (none: outside every penumbra).
-					const float probeRadius = lerp(kProbeRadiusOld, kProbeRadiusYoung, youth);
+					const float probeRadius = ((flags & kPLFlagFollowOpening) && SoftBeam(id)) ? kProbeRadiusYoung : lerp(kProbeRadiusOld, kProbeRadiusYoung, youth);  // (53ax)
 					float pqSum = 0.0, pqCount = 0.0;
 					[loop] for (uint k = 0u; k < kPoissonTaps; ++k)
 					{
@@ -656,11 +663,16 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 			}
 			[branch] if (q >= 0.0)
 			{
-				const float radius = min(PhysicalRadius(id, q, a_px.footprint), lerp(PLParams.w, kYoungMaxRadius, youth));
+				const float physical = PhysicalRadius(id, q, a_px.footprint);
+				const bool follow = (flags & kPLFlagFollowOpening) && SoftBeam(id);  // (53ax)
+				const float cap = lerp(PLParams.w, kYoungMaxRadius, youth);
+				const float radius = min(physical, follow ? max(cap, physical) : cap);
 				radA[s] = radius;
 				[branch] if (radius >= 1.5)
 				{
-					const uint taps = youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps);
+					uint taps = youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps);
+					if (follow && radius > PLParams.w)
+						taps = max(taps, kMidTaps);  // (53ax) a kernel wider than the cap: not undersampled
 					const float invR2 = 1.0 / (radius * radius);
 					float wsum = Lit(raw[s]), wwt = 1.0, wwt2 = 1.0;
 					// Vogel disc: tap k at radius sqrt((k + 0.5) / taps), angle k x the golden angle, the whole disc turned per pixel / frame.

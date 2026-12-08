@@ -22,6 +22,7 @@
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Skin.h"  // (53aj B5) Transmission Not Cut by Shadows: the skin receivers of the hair pass
+#include "Utils/Screenshot.h"  // (53ax) the Ray Probe's centre crop
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
@@ -228,6 +229,9 @@ namespace
 	// (53al) TracePointLightsCS Params.w above K (bits 0 - 2; kParamHairDensity / kParamClothCov), the hair density x 255 in bits 5 - 12.
 	constexpr std::uint32_t kPointParamHairDensity = 8u, kPointParamClothCov = 16u;
 	constexpr std::uint32_t kPointParamOtherTMin0 = 8192u;  // (53ao) TracePointLightsCS kParamOtherTMin0 (above the density bits 5 - 12)
+	// (53ax) TracePointLightsCS kParamTransmit (bit 14) and Own Clothing Cut-outs: Shadow Strength x 255 in bits 15 - 22 (all exact in a float).
+	constexpr std::uint32_t kPointParamTransmit = 16384u, kPointParamClothStrengthShift = 15u;
+	constexpr std::uint32_t kPointParamAimOwnLamp = 8388608u;  // (53ax) bit 23: Direct Fills: Own-Body Shadow Toward the Lamp
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -4070,10 +4074,13 @@ void RayTracing::RunFrame()
 			              (settings.VisShadingOffset && !sigmaMode ? kFlagSunShadeOffset : 0u);
 		// (53al) Hair Shadow Density (other actors' hair too: not tied to the own-body rule) and Own Clothing Cut-outs: Average Coverage (needs
 		// the own-body receiver). Both resolved per ray (0 / 1), so they are right on the SIGMA route as well.
+		// (53ax) World.w = the hair density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15), exact in a float.
+		std::uint32_t sunWorldW = static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << 8;
 		if (settings.VisReferenceRules && settings.VisHairDensityOn) {
 			traceFlags |= kFlagSunHairDensity;
-			input.constants.world[3] = std::clamp(settings.VisHairDensity, 0.0f, 1.0f);
+			sunWorldW |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f));
 		}
+		input.constants.world[3] = static_cast<float>(sunWorldW);
 		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
 			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (the TMin for the receiving character only)
 		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
@@ -5049,6 +5056,11 @@ void RayTracing::FillDebugTools(RayTracingRT::FrameInput& a_input)
 		rayProbeWaiting = true;
 		rayProbeWaitFrames = 0;
 		rayProbeStatus = std::format("Ray Probe #{}: traced, waiting for the read-back...", d.serial);
+		// (53ax) Milliseconds in the name (presses within one second overwrote each other) and a 512 x 512 centre crop of this frame's
+		// presented image next to the txt / json, with the same base name.
+		rayProbeStamp = Util::Screenshot::MakeStamp();
+		if (const auto logDir = logger::log_directory())
+			Util::Screenshot::RequestCrop(*logDir / "CommunityShaders" / "Perf" / std::format("ray-probe-{}.png", rayProbeStamp), 512);
 	}
 	d.mode = RayProbe::MakeMode(view, light, probe, filter);
 	std::memcpy(dbgInvViewProj, a_input.constants.invViewProj, sizeof(dbgInvViewProj));
@@ -5125,22 +5137,18 @@ void RayTracing::PollRayProbe()
 		return;
 	}
 	std::filesystem::path path = *dir / "CommunityShaders" / "Perf";
-	char stamp[32];
-	{
-		const std::time_t t = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-		std::tm local{};
-		localtime_s(&local, &t);
-		std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local);
-	}
+	// (53ax) The stamp made when the probe frame was staged (milliseconds; the centre crop has the same base name).
+	const std::string stamp = rayProbeStamp.empty() ? Util::Screenshot::MakeStamp() : rayProbeStamp;
+	rayProbeStamp.clear();
 	// The files on a worker thread (the record can hold a few hundred candidates).
-	std::thread([result, path, name = std::string(stamp)]() {
+	std::thread([result, path, name = stamp]() {
 		std::string error;
 		if (!RayProbe::WriteFiles(*result, path, name, error))
 			logger::warn("[RayTracing] Ray Probe: {}", error);
 		else
 			logger::info("[RayTracing] Ray Probe written: ray-probe-{}.json / .txt ({})", name, result->summary);
 	}).detach();
-	rayProbeStatus += std::format(" -- ray-probe-{}.json / .txt in SKSE\\CommunityShaders\\Perf", stamp);
+	rayProbeStatus += std::format(" -- ray-probe-{}.json / .txt / .png in SKSE\\CommunityShaders\\Perf", stamp);
 }
 
 void RayTracing::DrawLateCharacterOverlay()
@@ -5377,23 +5385,43 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	if (!wanted) {
 		if (backend.HairLayerBytes() != 0)
 			backend.ReleaseHairLayer();
+		backend.ResetHairLayerFailure();  // (53ax) switching it off and on again retries a refused creation
+		// (53ax) The menu status line: why it does not run.
+		if (!(hairOwn || trans))
+			hairStatus = settings.HairOwnRays ? "not running: Hair is not set to Ray traced" : "off";
+		else if (!settings.Characters)
+			hairStatus = "not running: Characters is not set to Ray traced";
+		else if (!PointLightsOn())
+			hairStatus = "not running: point-light shadows are off";
+		else
+			hairStatus = "not running: the hair shader / cut-out records are not available (see CommunityShaders.log)";
 		return;
 	}
-	if (!a_input.skinDraws || a_input.skinDraws->empty())  // no character in the BVH this frame
+	if (!a_input.skinDraws || a_input.skinDraws->empty()) {  // no character in the BVH this frame
+		hairStatus = "waiting: no character in the ray-tracing scene this frame";
 		return;
+	}
 	// No alpha-tested hair-class shape this frame (bald, helmets, hoods): no hair receivers to probe for (Lighting keeps the 53w rule).
 	const bool hairFrame = hairOwn && std::any_of(a_input.skinDraws->begin(), a_input.skinDraws->end(), [](const RayTracingRT::SkinDraw& d) {
 		return d.partClass == RayProbe::kPartHair && d.alphaInfo != RayTracingRT::kInvalidAlphaInfo;
 	});
-	if (!hairFrame && !trans)
+	if (!hairFrame && !trans) {
+		hairStatus = "waiting: no cut-out hair on the characters this frame (bald, helmet, hood)";
 		return;
+	}
 	const bool points = a_input.pointLights != nullptr;
 	const bool sun = a_input.sun;
-	if (!points && !sun)
+	if (!points && !sun) {
+		hairStatus = "waiting: no traced point light or sun this frame";
 		return;
+	}
 	const std::uint32_t width = std::max(a_input.renderWidth, 1u), height = std::max(a_input.renderHeight, 1u);
-	if (!backend.EnsureHairLayer(width, height))
+	if (!backend.EnsureHairLayer(width, height)) {
+		hairStatus = backend.HairLayerFailure().empty() ? std::string("not running: the hair layer is not available") :
+		                                                  std::format("NOT RUNNING: the hair layer could not be created ({})", backend.HairLayerFailure());
 		return;
+	}
+	hairStatus = std::format("running: hair layer {}x{}{}{}", width, height, hairFrame ? ", hair receivers" : "", trans ? ", skin transmission receivers" : "");
 	auto& c = hairInput.constants;
 	std::uint32_t pointFlags = 0;
 	if (points) {
@@ -5427,6 +5455,8 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	// (53al2) Hair Shadow Density: other hair cards (and the own ones, VisOwnCutBlocks) shadow hair pixels by density x coverage, as everywhere else.
 	if (settings.VisReferenceRules && settings.VisHairDensityOn)
 		flags |= RayTracingRT::kHairFlagDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift);
+	if (!settings.VisCoverageStochastic)
+		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
 	c.params[1] = static_cast<float>(frameIndex % 1024);
@@ -7111,6 +7141,11 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		paramWord |= kPointParamOtherTMin0;  // (53ao) Other Actors: No Character TMin
 	if (settings.VisReferenceRules && settings.VisClothCoverage && bodyMarkThisFrame)
 		paramWord |= kPointParamClothCov;
+	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;  // (53ax)
+	if (!settings.VisCoverageStochastic)
+		paramWord |= kPointParamTransmit;  // (53ax) deterministic transmittance (off: the 53al coin flip)
+	if (settings.PointDirectFillOwnLamp)
+		paramWord |= kPointParamAimOwnLamp;  // (53ax)
 	c.params[3] = static_cast<float>(paramWord);
 	c.bias[0] = kRayBiasConstant;
 	c.bias[1] = kRayBiasPerUnit;
@@ -7620,6 +7655,10 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	flags |= a_mode == kPointOff ? kV2Off : (rr ? kV2RR : 0u);
 	const bool lenHistory = history && pointLenValid;
 	flags |= lenHistory ? kV2LenHistory : 0u;
+	// (53ax) Penumbra v2: Follow Opening Softness (PointDenoiseV2CS / PointDenoiseV2FastCS kPLFlagFollowOpening; only soft-beam slots read it).
+	constexpr std::uint32_t kV2FollowOpening = 2097152u;
+	if (settings.PointV2FollowOpening && beamOpeningThisFrame)
+		flags |= kV2FollowOpening;
 	std::memcpy(&cb.Params[2], &flags, sizeof(float));
 	cb.Params[3] = kPointMaxFilterRadius;  // a converged slot's largest radius (young slots up to the shader's kYoungMaxRadius)
 	cb.Extra[0] = static_cast<float>(pointK);

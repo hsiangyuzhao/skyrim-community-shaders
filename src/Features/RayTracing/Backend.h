@@ -461,6 +461,7 @@ namespace RayTracingRT
 	// (53al2) Hair Shadow Density: TraceHairCS kHairDensity, the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
 	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 - 128: Own / Trans / SkinMark; 8 - 15: the density)
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
+	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
@@ -1203,9 +1204,17 @@ namespace RayTracingRT
 		[[nodiscard]] const std::string& PointFault() const { return pointFault_; }
 		void ClearPointFault() { pointFault_.clear(); }
 		[[nodiscard]] std::uint64_t PointBytes() const { return pointBytes_; }
-		// (53aj) Hair: Own Shadow Rays: the hair layer (R32G32_UINT, render size; D3D12 UAV in the point table, D3D11 SRV at Lighting t56).
+		// (53aj) Hair: Own Shadow Rays: the hair layer (53ax: R16G16B16A16_UINT, render size; D3D12 UAV in the point table, D3D11 SRV at Lighting t56).
 		bool EnsureHairLayer(std::uint32_t a_width, std::uint32_t a_height);
 		void ReleaseHairLayer();
+		/// (53ax) A failed creation is not retried at the same size (53aj retried every frame: 14k log lines in 12 min); a size change or
+		/// ResetHairLayerFailure (the switches went off and on) retries. Empty = no failure.
+		[[nodiscard]] const std::string& HairLayerFailure() const { return hairLayerFailure_; }
+		void ResetHairLayerFailure()
+		{
+			hairLayerFailure_.clear();
+			hairLayerFailW_ = hairLayerFailH_ = 0;
+		}
 		[[nodiscard]] bool HairLayerReady() const { return hairLayer_.resource12 && hairPipeline_; }
 		[[nodiscard]] bool HairPassAvailable() const { return PointAlphaAvailable() && hairPipeline_; }
 		[[nodiscard]] ID3D11ShaderResourceView* HairLayerSRV() const { return hairLayer_.srv11.Get(); }
@@ -2369,7 +2378,13 @@ namespace RayTracingRT
 		std::uint64_t hairLayerBytes_ = 0;
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
 		bool hairRecorded_ = false;
-		static constexpr DXGI_FORMAT kHairLayerFormat = DXGI_FORMAT_R32G32_UINT;
+		// (53ax) Was R32G32_UINT (53aj): not D3D11-shareable (FORMAT_SUPPORT2 lacks SHAREABLE, CreateTexture2D E_INVALIDARG on the RTX 4070 Ti
+		// SUPER), so the layer was never created. The same 64 bits as four 16-bit halves: R16G16B16A16_UINT is on D3D11's shareable list
+		// (checked on the device: create shared NT, open on D3D12, D3D12 clear -> D3D11 readback). x = .x | .y << 16, y = .z | .w << 16.
+		static constexpr DXGI_FORMAT kHairLayerFormat = DXGI_FORMAT_R16G16B16A16_UINT;
+		std::string hairLayerFailure_;
+		std::uint32_t hairLayerFailW_ = 0, hairLayerFailH_ = 0;
+		std::string lastSharedError_;  // (53ax) the last non-fatal shared-texture refusal (CheckSharedFormat / CreateSharedTexture)
 		// (48a) Lights per pixel 5 - 6: slots 4 - 5 (u4) and last frame's copy (t9, D3D12 only, COMMON between frames).
 		SharedTexture pointWide_;
 		ComPtr<ID3D12Resource> pointWidePrev_;

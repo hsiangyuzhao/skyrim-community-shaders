@@ -52,4 +52,8 @@ namespace Util::Screenshot
 
 	/// "cs-YYYYMMDD-HHMMSS-mmm" for now; shared by the F12 JSON and its screenshot.
 	std::string MakeStamp();
+
+	/// (53ax) Queues a centre crop (a_size x a_size, at most the image) of the next presented frame, written as an SDR PNG to a_path with
+	/// the centre marked by four small brackets (the Ray Probe's crosshair pixel). Independent of Request (both may run on one frame).
+	void RequestCrop(const std::filesystem::path& a_path, std::uint32_t a_size);
 }

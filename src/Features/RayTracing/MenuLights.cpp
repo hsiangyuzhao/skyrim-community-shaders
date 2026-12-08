@@ -23,6 +23,7 @@
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/Skin.h"  // (53ax) the hair pass status line (Transmission Not Cut by Shadows uses the same layer)
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
@@ -165,6 +166,15 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
+		// (53ax) TracePointLightsCS SlotRay aimLamp (Params.w kParamAimOwnLamp). A diagnostic hypothesis: default off.
+		ImGui::Checkbox("Direct Fills: Own-Body Shadow Toward the Lamp", &settings.PointDirectFillOwnLamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Test switch (off by default). Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's");
+			ImGui::Text("  'FarmInteriorSunLight01'): its shadow rays go up to the window while its light is shaded from the lamp in front, so");
+			ImGui::Text("  on legs and arms the shadow rays graze the skin and leave comb-like teeth and streaks in bright light.");
+			ImGui::Text("On: for a character's own body, those shadow tests aim at the lamp instead (the direction the light is shaded from);");
+			ImGui::Text("  the room and other people still shadow toward the window. If the teeth on the thighs / ankles go away, this was it.");
+		}
 		ImGui::EndDisabled();
 		if (!interiorOffReason.empty()) {
 			RtErrorLine("Indoors was switched off automatically", interiorOffReason);
@@ -424,6 +434,19 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  fences and other people keep their sharp cut-outs. Also used by the sun.");
 			ImGui::Text("Off: 53ai.");
 		}
+		// (53ax) The fraction of the coverage that blocks (Visibility.hlsli VisClothBlocks: coverage x strength).
+		ImGui::BeginDisabled(!settings.VisClothCoverage);
+		ImGui::Indent();
+		ImGui::SliderFloat("Own Clothing Cut-outs: Shadow Strength", &settings.VisClothStrength, 0.0f, 1.0f, "%.2f");
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("How dark the shadow of see-through clothing (fishnet, lace, a sheer bodysuit) is on the skin under it: 1 = as dark as");
+			ImGui::Text("  the share of the area that is thread (as 53al), 0.5 = half of that, 0 = no shadow from it. Point lights and the sun.");
+			ImGui::Text("53ax: point lights no longer decide thread-or-gap per ray (that was the 0 / 1 noise under a sheer bodysuit): each ray");
+			ImGui::Text("  now loses exactly that share of its light (Diagnostics > 'Clothing and Hair Shadows: Stochastic (Old)' brings the");
+			ImGui::Text("  per-ray decision back for comparison). The sun still decides per ray (its shadow filter needs lit or shadowed).");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::Checkbox("Other Actors: No Character TMin", &settings.VisOtherNoTMin);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Two characters touching (a hug, a hand on a shoulder, someone standing right against you) shadow each other at the");
@@ -469,6 +492,22 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  still shadow it. Needs Characters and Hair set to Ray traced. Where it has no answer (hair behind other hair, more than 4");
 			ImGui::Text("  lights on a pixel), the rule above is used as before. Costs a little GPU time when hair fills much of the screen.");
 			ImGui::Text("Off: 53ag.");
+		}
+		// (53ax) Whether the hair pass runs (53aj never created its layer: R32G32_UINT is not shareable with D3D12).
+		{
+			const auto& skinFeature = globals::features::skin;
+			const bool trans = skinFeature.loaded && skinFeature.settings.EnableSkin && skinFeature.settings.UseSSS && skinFeature.settings.TransmissionUnshadowed;
+			if (settings.HairOwnRays || trans) {
+				ImGui::Indent();
+				const bool bad = hairStatus.starts_with("NOT") || hairStatus.starts_with("not");
+				ImGui::TextColored(bad ? ImVec4(1.0f, 0.55f, 0.35f, 1.0f) : ImVec4(0.6f, 0.9f, 0.6f, 1.0f), "Status: %s%s", hairStatus.empty() ? "not started yet" : hairStatus.c_str(),
+					hairStatus.starts_with("running") ? (backend.HairRecordedLastFrame() ? " (traced last frame)" : " (not traced last frame)") : "");
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Shows whether the hair pass of 'Hair: Own Shadow Rays' (and Advanced Skin's 'Transmission Not Cut by Shadows', which");
+					ImGui::Text("  uses the same layer) actually runs, and if not, why. 'waiting' only means there was nothing to trace this frame.");
+				}
+				ImGui::Unindent();
+			}
 		}
 		// (53q) Steady Light Shadows (master off = 53p for every part).
 		ImGui::Checkbox("Steady Light Shadows", &settings.PointSteadyShadows);
@@ -760,6 +799,14 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  On recorded frames: about a third less trailing for a moving caster, about 70 %% less for a character walking through");
 				ImGui::Text("  a shadow, soft shadows about 3 - 6 %% more flicker. Off: the previous behaviour exactly.");
 			}
+			// (53ax) PointDenoiseV2CS / PointDenoiseV2FastCS kPLFlagFollowOpening.
+			ImGui::Checkbox("Penumbra v2: Follow Opening Softness", &settings.PointV2FollowOpening);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("With 'Window Beams: Softness From the Opening' a window beam's shadow edge can be many times wider than before (the light");
+				ImGui::Text("  comes from the whole opening). The shadow denoiser now blurs such an edge as wide as it really is (up to 32 pixels) with");
+				ImGui::Text("  more samples, instead of at most 12 pixels: the grain under soft window light settles. Contact shadows stay sharp (the");
+				ImGui::Text("  blur is never wider than the edge itself). Only window beams; other lights as before. Off: 53aw.");
+			}
 			// (53at) The wide filter on half-resolution block means.
 			ImGui::Checkbox("Penumbra v2: Half-Resolution Wide Filter", &settings.PointV2HalfWide);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -821,6 +868,14 @@ void RayTracing::DrawPointLightPage()
 		if (ImGui::TreeNodeEx("Diagnostics")) {
 			// (50h) Capture Shadow Pipeline Frames: first, not disabled with the point lights off (it then records why nothing ran).
 			DrawPointCapture();
+			// (53ax) A/B for the deterministic transmittance of the coverage candidates (Visibility.hlsli g_visTransmit).
+			ImGui::Checkbox("Clothing and Hair Shadows: Stochastic (Old)", &settings.VisCoverageStochastic);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("For comparison only. On: point-light rays through see-through clothing (Own Clothing Cut-outs: Average Coverage) and");
+				ImGui::Text("  through hair (Hair Shadow Density, Own Hair: Partial Transmission) are again let through or stopped at random by");
+				ImGui::Text("  coverage, as in 53al - 53aw (the 0 / 1 noise under a sheer bodysuit with Penumbra v2). Off (53ax): each ray keeps");
+				ImGui::Text("  exactly the share of its light the layers let through. Also applies to Hair: Own Shadow Rays. The sun is unchanged.");
+			}
 			// (53b) Window Light Beams (fixed on) and Lights Without a Visible Flame (fixed at Soft) retired: switches removed, keys ignored.
 			ImGui::Separator();
 			if (PointLightsOn() && InteriorsOn() && settings.Enabled && Util::IsInterior()) {

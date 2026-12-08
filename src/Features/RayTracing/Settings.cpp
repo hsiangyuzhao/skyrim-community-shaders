@@ -461,6 +461,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodySmooth = read("PointBodySmooth", defaults.PointBodySmooth);  // (53v) the 53t key PointBodyTerminator is ignored
 		settings.PointBodyOnBody = read("PointBodyOnBody", defaults.PointBodyOnBody);
 		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
+		settings.PointDirectFillOwnLamp = read("PointDirectFillOwnLamp", defaults.PointDirectFillOwnLamp);  // (53ax)
 		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53w)
 		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
@@ -486,6 +487,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisHairDensityOn = read("VisHairDensityOn", defaults.VisHairDensityOn);
 		settings.VisHairDensity = std::clamp(read("VisHairDensity", defaults.VisHairDensity), 0.0f, 1.0f);
 		settings.VisClothCoverage = read("VisClothCoverage", defaults.VisClothCoverage);
+		settings.VisClothStrength = std::clamp(read("VisClothStrength", defaults.VisClothStrength), 0.0f, 1.0f);  // (53ax)
+		settings.VisCoverageStochastic = read("VisCoverageStochastic", defaults.VisCoverageStochastic);
 		settings.VisOtherNoTMin = read("VisOtherNoTMin", defaults.VisOtherNoTMin);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
@@ -502,6 +505,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointV2FixPerf = read("PointV2FixPerf", defaults.PointV2FixPerf);
 		settings.PointV2RemShared = read("PointV2RemShared", defaults.PointV2RemShared);
 		settings.PointV2AntiLag = read("PointV2AntiLag", defaults.PointV2AntiLag);  // (53an)
+		settings.PointV2FollowOpening = read("PointV2FollowOpening", defaults.PointV2FollowOpening);  // (53ax)
 		settings.PointV2HalfWide = read("PointV2HalfWide", defaults.PointV2HalfWide);  // (53at)
 		settings.PointV2RegSweep = read("PointV2RegSweep", defaults.PointV2RegSweep);  // (53au)
 		settings.PointV2LiteFix = read("PointV2LiteFix", defaults.PointV2LiteFix);  // (53av)
@@ -763,6 +767,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodySmooth"] = settings.PointBodySmooth;  // (53v)
 	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;
 	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
+	o_json["PointDirectFillOwnLamp"] = settings.PointDirectFillOwnLamp;  // (53ax)
 	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
 	o_json["HairOwnRays"] = settings.HairOwnRays;  // (53aj)
@@ -784,6 +789,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisHairDensityOn"] = settings.VisHairDensityOn;  // (53al)
 	o_json["VisHairDensity"] = settings.VisHairDensity;
 	o_json["VisClothCoverage"] = settings.VisClothCoverage;
+	o_json["VisClothStrength"] = settings.VisClothStrength;  // (53ax)
+	o_json["VisCoverageStochastic"] = settings.VisCoverageStochastic;
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
@@ -799,6 +806,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointV2FixPerf"] = settings.PointV2FixPerf;
 	o_json["PointV2RemShared"] = settings.PointV2RemShared;
 	o_json["PointV2AntiLag"] = settings.PointV2AntiLag;  // (53an)
+	o_json["PointV2FollowOpening"] = settings.PointV2FollowOpening;  // (53ax)
 	o_json["PointV2HalfWide"] = settings.PointV2HalfWide;  // (53at)
 	o_json["PointV2RegSweep"] = settings.PointV2RegSweep;  // (53au)
 	o_json["PointV2LiteFix"] = settings.PointV2LiteFix;  // (53av)

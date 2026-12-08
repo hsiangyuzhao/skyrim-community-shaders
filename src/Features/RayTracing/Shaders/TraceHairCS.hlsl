@@ -23,7 +23,7 @@
 //      takes the raw rays as it does the point trace's on its route; the water rays likewise have no filter). A 3 x 3 same-layer box was
 //      tried: on the user's hair (tools/bodyrender aj) it halved the temporal std after accumulation but doubled the error against the
 //      reference (strand shadows smeared), so it was dropped.
-// Output HairLayer (u8, R32G32_UINT, the point table's offset kDynPointHair; Lighting reads it at t56):
+// Output HairLayer (u8, 53ax: R16G16B16A16_UINT holding the two words below as 16-bit halves, the point table's offset kDynPointHair; Lighting reads it at t56):
 //   x = the receiver's distance from the camera (float bits, the low 8 mantissa bits replaced by the frame tag Params.w: a relative error
 //       below 3e-5) -- distance 0 = no hair answer at this pixel;
 //   y = per slot k = 0..3 six bits at 6k (0..62 = visibility x 62, 63 = no answer), the sun at bits 24 - 29 (63 = none).
@@ -49,7 +49,8 @@
 #endif
 #include "TracePointLightsCS.hlsl"
 
-RWTexture2D<uint2> HairLayer : register(u8);
+// (53ax) R16G16B16A16_UINT (R32G32_UINT is not shareable with D3D11, 53aj never created it): x = .x | .y << 16, y = .z | .w << 16.
+RWTexture2D<uint4> HairLayer : register(u8);
 
 static const uint kHairPoints = 1u;       // PLIdx holds this frame's slots: trace them
 static const uint kHairSun = 2u;          // trace the sun
@@ -66,6 +67,9 @@ static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmis
 // VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
 // (this pass has no character TMin split to fix: every cut-out is tested from kHairTMin at its ray-tracing alpha test, as before).
 static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 128 are kHairOwn / kHairTrans / kHairSkinMark, 8 - 15 the density
+// (53ax) bit 17: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; RayTracing.cpp kHairFlagTransmit):
+// hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light instead of the per-ray coin flip.
+static const uint kHairTransmit = 0x20000u;
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
 static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
@@ -283,6 +287,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
 	const bool stoch = (hairFlags & kHairStoch) != 0u;
+	const bool transmit = (hairFlags & kHairTransmit) != 0u;  // (53ax)
 	[branch] if ((hairFlags & kHairDensity) != 0u)
 	{
 		g_visHairDensity = float((hairFlags >> 8u) & 0xFFu) * (1.0 / 255.0);  // (53al2)
@@ -391,6 +396,8 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 				if (tMaxL <= kHairTMin)
 					continue;  // inside the fixture clearance: lit (as the point trace's skip)
 				float tHit;
+				g_visTrans = 1.0;  // (53ax) this ray's transmittance through the coverage candidates
+				g_visTransmit = transmit;
 				bool blocked = Blocked(P, rd, tMaxL, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 				rays += 1u;
 				[branch] if (!blocked)
@@ -409,6 +416,10 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 				}
 				if (blocked)
 					vis[k] = 1.0 - SourceStrength(src, true, tHit, len);  // (53q) a weak source's shadow scaled as the point trace's
+				else if (g_visTrans < 1.0)
+					vis[k] = 1.0 - (1.0 - g_visTrans) * SourceStrength(src, true, 0.0, len);  // (53ax) a partial shadow (a contact layer)
+				g_visTransmit = false;
+				g_visTrans = 1.0;
 			}
 		}
 		const float3 Ls = normalize(C.Sun.xyz);
@@ -429,6 +440,8 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 			// (B5) The casters left to the game's sun shadow map (not in the TLAS: trees, grass, cut-outs as the per-kind menu leaves them): the engine's
 			// mask, which holds only those (Ray Tracing keeps the traced kinds out of its cascades), at 0 here (DepthMask's sign, PrepareCS) blocks too.
 			const bool engineShadow = skin && (asuint(DepthMask[p]) & 0x80000000u) != 0u;
+			g_visTrans = 1.0;  // (53ax)
+			g_visTransmit = transmit;
 			bool blocked = engineShadow;
 			[branch] if (!blocked)
 			{
@@ -443,7 +456,9 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 					blocked = HairCharBlocked(P, sd, C.Extra.x, kCharacterMasks, 0u, 0.0, recvKey, recvInst, recvGeom, recvPrim, footprint, stoch, tHit);
 				rays += 1u;
 			}
-			sunVis = blocked ? 0.0 : 1.0;
+			sunVis = blocked ? 0.0 : g_visTrans;  // (53ax) g_visTrans 1 unless transmit
+			g_visTransmit = false;
+			g_visTrans = 1.0;
 		}
 	}
 
@@ -456,7 +471,8 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 			y |= b << (6u * k);
 		}
 		y |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
-		HairLayer[p] = uint2(hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag), y);
+		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag);
+		HairLayer[p] = uint4(word0 & 0xFFFFu, word0 >> 16u, y & 0xFFFFu, y >> 16u);
 	}
 	const uint waveRays = WaveActiveSum(rays);
 	const uint wavePixels = WaveActiveCountBits(hair);

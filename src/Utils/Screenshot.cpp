@@ -23,6 +23,7 @@ namespace Util::Screenshot
 			std::string companion;  // (49l) F12: the frame JSON saved with this screenshot ("" = plain screenshot)
 			float paperWhite = 203.0f;
 			float peak = 1000.0f;
+			std::filesystem::path cropPath;  // (53ax) a centre crop (RequestCrop): written here, centre marked, no notification
 		};
 
 		bool g_requested = false;
@@ -34,6 +35,9 @@ namespace Util::Screenshot
 		std::mutex g_fileMutex;
 		std::string g_lastFile;
 		std::atomic<FinalImageTap> g_tap{ nullptr };  // (50h)
+		bool g_cropRequested = false;  // (53ax) RequestCrop
+		std::filesystem::path g_cropPath;
+		uint32_t g_cropSize = 512;
 
 		/// (49l) Short on-screen confirmation once a screenshot has been written (or has failed): Skyrim's
 		/// own HUD notification, so it shows with the CS menu and the overlay closed, plus the overlay's
@@ -185,6 +189,43 @@ namespace Util::Screenshot
 		{
 			const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 			try {
+				[[maybe_unused]] const bool cropDone = [&]() {
+					if (a_p.cropPath.empty())
+						return false;
+					// (53ax) The Ray Probe's centre crop: the SDR conversion of the copied region, four brackets around the centre pixel.
+					std::filesystem::create_directories(a_p.cropPath.parent_path());
+					DirectX::ScratchImage sdr;
+					ConvertToSdr(a_pixels.data(), a_rowPitch, a_p.desc, a_p.pq, a_p.paperWhite, a_p.peak, sdr);
+					const DirectX::Image* out = sdr.GetImage(0, 0, 0);
+					const int w = static_cast<int>(a_p.desc.Width), h = static_cast<int>(a_p.desc.Height);
+					const int cx = w / 2, cy = h / 2;
+					auto put = [&](int x, int y, bool dark) {
+						if (x < 0 || y < 0 || x >= w || y >= h)
+							return;
+						uint8_t* px = out->pixels + static_cast<size_t>(y) * out->rowPitch + static_cast<size_t>(x) * 4;
+						px[0] = dark ? 0 : 255;
+						px[1] = dark ? 0 : 0;
+						px[2] = dark ? 0 : 255;
+					};
+					// Brackets 6 - 14 px from the centre on each side (the centre itself stays visible), magenta with a black outline.
+					for (int d = 6; d <= 14; ++d) {
+						for (int o = -1; o <= 1; ++o) {
+							const bool dark = o != 0;
+							put(cx - d, cy + o, dark);
+							put(cx + d, cy + o, dark);
+							put(cx + o, cy - d, dark);
+							put(cx + o, cy + d, dark);
+						}
+					}
+					DX::ThrowIfFailed(DirectX::SaveToWICFile(*out, DirectX::WIC_FLAGS_NONE, DirectX::GetWICCodec(DirectX::WIC_CODEC_PNG), a_p.cropPath.c_str()));
+					logger::info("[Screenshot] Ray Probe crop saved {} ({}x{}, {})", a_p.cropPath.string(), w, h, a_p.pq ? "HDR10 tone-mapped to SDR" : "SDR");
+					return true;
+				}();
+				if (cropDone) {
+					if (SUCCEEDED(co))
+						CoUninitialize();
+					return;
+				}
 				const auto folder = Folder();
 				if (folder.empty())
 					throw std::runtime_error("SKSE log folder not found");
@@ -267,6 +308,13 @@ namespace Util::Screenshot
 		g_requestedCompanion = a_companion;
 	}
 
+	void RequestCrop(const std::filesystem::path& a_path, std::uint32_t a_size)
+	{
+		g_cropRequested = true;
+		g_cropPath = a_path;
+		g_cropSize = std::clamp(a_size, 16u, 4096u);
+	}
+
 	void Poll()
 	{
 		++g_frame;
@@ -307,6 +355,45 @@ namespace Util::Screenshot
 		// (50h) The point-light pipeline capture's copy of the presented frame (set only while a capture runs).
 		if (const FinalImageTap tap = g_tap.load(std::memory_order_relaxed); tap && a_image)
 			tap(a_image, a_pq);
+		// (53ax) The Ray Probe's centre crop (its own request: a plain screenshot may be queued on the same frame).
+		if (g_cropRequested && a_image) {
+			g_cropRequested = false;
+			D3D11_TEXTURE2D_DESC desc{};
+			a_image->GetDesc(&desc);
+			float probe[3];
+			if (desc.SampleDesc.Count == 1 && ReadTexel(desc.Format, reinterpret_cast<const uint8_t*>(&probe), 0, probe)) {
+				const uint32_t cw = std::min(g_cropSize, desc.Width), ch = std::min(g_cropSize, desc.Height);
+				const uint32_t x0 = (desc.Width - cw) / 2, y0 = (desc.Height - ch) / 2;
+				Pending c;
+				c.desc = desc;
+				c.desc.Width = cw;
+				c.desc.Height = ch;
+				c.desc.MipLevels = 1;
+				c.desc.ArraySize = 1;
+				c.desc.Usage = D3D11_USAGE_STAGING;
+				c.desc.BindFlags = 0;
+				c.desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				c.desc.MiscFlags = 0;
+				if (SUCCEEDED(globals::d3d::device->CreateTexture2D(&c.desc, nullptr, c.staging.put()))) {
+					const D3D11_BOX box{ x0, y0, 0, x0 + cw, y0 + ch, 1 };
+					globals::d3d::context->CopySubresourceRegion(c.staging.get(), 0, 0, 0, 0, a_image, 0, &box);
+					c.pq = a_pq;
+					c.frame = g_frame;
+					c.stem = g_cropPath.stem().string();
+					c.cropPath = g_cropPath;
+					if (a_pq) {
+						const auto levels = HDROutput::GetDisplayLevels();
+						if (levels.paperWhiteNits > 0.0f)
+							c.paperWhite = levels.paperWhiteNits;
+						if (levels.peakNits > 0.0f)
+							c.peak = levels.peakNits;
+					}
+					g_inFlight.push_back(std::move(c));
+				} else
+					logger::warn("[Screenshot] Ray Probe crop: could not create the readback texture");
+			} else
+				logger::warn("[Screenshot] Ray Probe crop: unsupported image format {}", static_cast<uint32_t>(desc.Format));
+		}
 		if (!g_requested || g_capturedThisFrame || !a_image)
 			return;
 		g_capturedThisFrame = true;
@@ -359,7 +446,7 @@ namespace Util::Screenshot
 		if (!a_swapChain)
 			return;
 		// (50h) Also for the final-image tap (no screenshot queued).
-		if ((!g_requested || g_capturedThisFrame) && !g_tap.load(std::memory_order_relaxed))
+		if ((!g_requested || g_capturedThisFrame) && !g_cropRequested && !g_tap.load(std::memory_order_relaxed))
 			return;
 		auto* proxy = globals::features::upscaling.dx12SwapChain.swapChainProxy;
 		if (proxy && static_cast<IDXGISwapChain*>(proxy) == a_swapChain)

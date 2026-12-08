@@ -26,6 +26,11 @@ namespace RayTracingRT
 {
 	namespace
 	{
+		// (53ax) The cut-out (non-opaque) character geometry: each candidate reported once per ray (DXR NO_DUPLICATE_ANYHIT_INVOCATION, which inline
+		// RayQuery honours too). The coverage candidates multiply a ray's transmittance (Visibility.hlsli g_visTransmit): a triangle reported twice
+		// would darken twice (the DXR translucent-shadow precedent requires the flag). The same flags at the size query, the build and the refit.
+		constexpr D3D12_RAYTRACING_GEOMETRY_FLAGS kSkinCutoutGeometryFlags = D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION;
+
 		std::string Hr(HRESULT a_hr) { return std::format("0x{:08X}", static_cast<std::uint32_t>(a_hr)); }
 
 		std::uint64_t AlignUp(std::uint64_t a_value, std::uint64_t a_alignment) { return (a_value + a_alignment - 1) & ~(a_alignment - 1); }
@@ -170,7 +175,7 @@ namespace RayTracingRT
 			// Sizes up front (the budget is checked before anything is created).
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
 			geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-			geometryDesc.Flags = opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+			geometryDesc.Flags = opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kSkinCutoutGeometryFlags;  // (53ax) as the build below
 			geometryDesc.Triangles.VertexBuffer.StrideInBytes = kSkinOutputStride;
 			geometryDesc.Triangles.VertexCount = vertices;
 			geometryDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
@@ -1095,7 +1100,7 @@ namespace RayTracingRT
 			auto& shape = skins_[draws[op.draw].shape];
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
 			geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
-			geometryDesc.Flags = shape.uvOffset == UINT32_MAX ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+			geometryDesc.Flags = shape.uvOffset == UINT32_MAX ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kSkinCutoutGeometryFlags;  // (53ax)
 			geometryDesc.Triangles.VertexBuffer.StartAddress = skinOutputPool_.Address(shape.output);
 			geometryDesc.Triangles.VertexBuffer.StrideInBytes = kSkinOutputStride;
 			geometryDesc.Triangles.VertexCount = shape.vertices;

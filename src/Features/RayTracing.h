@@ -553,6 +553,11 @@ public:
 		// shadow edge: lag -33 % (moving blocker) / -71 % (moving receiver), error to truth -11 .. -27 %, flicker +3 % (still) / +6.5 %
 		// (moving camera) on soft fills (tools\plreplay plsoft --motion). Off: the 53ak shaders exactly.
 		bool PointV2AntiLag = true;
+		// (53ax) PointV2FollowOpening "Penumbra v2: Follow Opening Softness" (both v2 paths; runtime flag kPLFlagFollowOpening): soft window-beam
+		//   slots take the spatial kernel of their physical penumbra (blocker distance x 2 x the opening's tan, per sample since 53am) instead of the
+		//   converged cap kPointMaxFilterRadius; taps >= kMidTaps past the cap, the probe at kProbeRadiusYoung, the 53ah shrink from that radius.
+		//   Off: 53aw.
+		bool PointV2FollowOpening = true;
 		// (53at) Under the Fast Path as well. PointV2HalfWide "Penumbra v2: Half-Resolution Wide Filter" (PL_WIDEMIP + PointWideMipCS): the wide
 		// pass of slots 0 - 3 reads 2 x 2 block means (same source, same surface) where its radius is at least 4 px, with half the taps. Measured
 		// (tools\plreplay plsoft): soft fills error to truth -7 .. -25 %, flicker -2 .. -22 %, -0.1 .. -0.24 ms at 1080p; synthetic moving shadow
@@ -787,6 +792,10 @@ public:
 		bool PointBodySmooth = true;
 		bool PointBodyOnBody = true;
 		bool PointBodyNoBack = true;
+		// (53ax) PointDirectFillOwnLamp "Direct Fills: Own-Body Shadow Toward the Lamp" (Indoors; diagnostic hypothesis, default off): a character
+		//   receiver's own-body tests of an aimed direct fill (kSourceAim) aim at the lamp (its shading direction) instead of the window spot
+		//   (TracePointLightsCS SlotRay aimLamp; Params.w kParamAimOwnLamp). The scene ray keeps the window spot.
+		bool PointDirectFillOwnLamp = false;
 		bool PointBodyCloth = true;
 		// (53w) Lighting contract batch 1 (each off = 53v for its item):
 		//   PointOwnRtNearby "Hair and Eyes: Shadow of the Surface Just Behind" (under Own RT Shadow Only; LightLimitFix kStrictFlagNearby):
@@ -851,6 +860,13 @@ public:
 		bool VisHairDensityOn = true;
 		float VisHairDensity = 1.0f;
 		bool VisClothCoverage = true;
+		// (53ax) VisClothStrength "Own Clothing Cut-outs: Shadow Strength" (0 - 1): the fraction of the prefiltered coverage that blocks
+		//   (VisClothBlocks: coverage x strength; Params.w bits 15 - 22 / the sun's World.w bits 8 - 15). 1 = 53al.
+		// VisCoverageStochastic "Clothing and Hair Shadows: Stochastic (Old)" (Diagnostics): the coverage candidates (own clothing, Hair Shadow
+		//   Density, own hair Partial Transmission) block by a per-ray coin flip on the point lights and the hair pass (53al); off: their
+		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). The sun keeps the coin flip either way (SIGMA_SHADOW).
+		float VisClothStrength = 0.5f;
+		bool VisCoverageStochastic = false;
 		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; off = 53al2; specs/spec-batch53ao.md):
 		//   the character ray's TMin (points 2 - 6 u, sun 6 u: the acne guard for a character's own coarse mesh) is kept only by the receiving
 		//   character's own instances (the receiver probe's key): the range the character ray skips (its normal offset + TMin) is traced again
@@ -1806,7 +1822,8 @@ private:
 	bool hairBound = false;
 	std::uint32_t hairBoundTag = 0;
 	std::uint32_t hairBoundFrame = UINT32_MAX;
-	bool pointThisFrame = false;      // the point-light trace was submitted with this frame's trace
+	std::string hairStatus;  // (53ax) the menu status line under "Hair: Own Shadow Rays" (PrepareHair)
+	bool pointThisFrame = false;     // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session
 	bool pointRequested = false;
 	std::string pointOffReason;       // why they were switched off automatically
@@ -2050,6 +2067,7 @@ private:
 	RayProbe::Capture rayProbeMeta;     // the probe frame's labels and camera (the backend's capture is merged in)
 	std::uint32_t rayProbeLabelFrame = UINT32_MAX;  // the frame whose point selection labelled the slots (rayProbeMeta.lights)
 	std::string rayProbeStatus;
+	std::string rayProbeStamp;  // (53ax) the probe's file stamp (YYYYMMDD-HHMMSS-mmm), made when the probe frame is staged (its centre crop too)
 	std::uint32_t dbgPixelFrame = UINT32_MAX;  // frameCount whose trace wrote the per-pixel record (view dbgPixelView)
 	std::uint32_t dbgPixelView = 0;
 	bool dbgToolsActive = false;               // the backend holds the debug resources (released when the tools go off)

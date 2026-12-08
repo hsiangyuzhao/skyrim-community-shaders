@@ -77,7 +77,13 @@ namespace RTPointShadows
 	static const float kHairTolerance = 0.5;
 	static const float kHairTolerancePerUnit = 0.001;
 	static const uint kHairNone = 63u;
-	Texture2D<uint2> HairLayer : register(t56);
+	// (53ax) R16G16B16A16_UINT (53aj's R32G32_UINT is not shareable with D3D12: the layer was never created): the two words as 16-bit halves.
+	Texture2D<uint4> HairLayer : register(t56);
+	uint2 HairLayerLoad(float2 a_position)
+	{
+		const uint4 h = HairLayer.Load(int3(int2(a_position), 0));
+		return uint2(h.x | (h.y << 16u), h.z | (h.w << 16u));
+	}
 
 	/// The hair-layer entry of this fragment's pixel (o_bits = its visibility word) when this fragment is the recorded hair card.
 	bool HairEntry(uint a_strict, float2 a_position, float3 a_viewPosition, out uint o_bits)
@@ -86,7 +92,7 @@ namespace RTPointShadows
 		bool found = false;
 		[branch] if (!kPrepassSurface && (a_strict & kStrictFlagHairOwn))
 		{
-			const uint2 entry = HairLayer.Load(int3(int2(a_position), 0));
+			const uint2 entry = HairLayerLoad(a_position);
 			const float recorded = asfloat(entry.x & 0xFFFFFF00u);
 			const float own = length(a_viewPosition);
 			[branch] if ((entry.x & 0xFFu) == (a_strict >> 24u) && recorded > 0.0 && abs(recorded - own) <= kHairTolerance + kHairTolerancePerUnit * own)
@@ -161,7 +167,7 @@ namespace RTPointShadows
 		const uint strict = LightLimitFix::StrictFlags;
 		[branch] if (kPrepassSurface && (strict & kStrictFlagHairOwn))
 		{
-			const uint2 entry = HairLayer.Load(int3(int2(a_position), 0));
+			const uint2 entry = HairLayerLoad(a_position);
 			[flatten] if (entry.x == (kTransEntry | (strict >> 24u)))
 			{
 				o_bits = entry.y;

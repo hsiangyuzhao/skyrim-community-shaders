@@ -983,12 +983,22 @@ namespace RayTracingRT
 			if (d.Width == a_width && d.Height == a_height)
 				return true;
 		}
+		// (53ax) A refusal at this size is final until the size or the switches change (ResetHairLayerFailure).
+		if (!hairLayerFailure_.empty() && hairLayerFailW_ == a_width && hairLayerFailH_ == a_height)
+			return false;
 		ReleaseHairLayer();
+		lastSharedError_.clear();
 		if (!CreateSharedTexture(a_width, a_height, kHairLayerFormat, false, true, hairLayer_, "RayTracing HairLayer", false)) {
 			hairLayer_ = {};
-			logger::warn("[RayTracing] Hair: Own Shadow Rays: could not create the hair layer; hair keeps the 53w rule");
+			hairLayerFailure_ = lastSharedError_.empty() ? std::string("shared texture refused") : lastSharedError_;
+			hairLayerFailW_ = a_width;
+			hairLayerFailH_ = a_height;
+			logger::warn("[RayTracing] Hair: Own Shadow Rays: could not create the hair layer {}x{} ({}); hair keeps the 53w rule (not retried until the size or the switches change)",
+				a_width, a_height, hairLayerFailure_);
 			return false;
 		}
+		hairLayerFailure_.clear();
+		hairLayerFailW_ = hairLayerFailH_ = 0;
 		// Nothing traced yet: distance 0 everywhere (Lighting never matches it; the frame tag is 0, never a live tag either).
 		const UINT zero[4] = { 0, 0, 0, 0 };
 		if (device11_) {
@@ -3657,6 +3667,7 @@ namespace RayTracingRT
 			const std::string error = std::format("{}: the GPU / driver lacks {} ({})", a_name, missing, bits);
 			if (!a_fatal) {
 				logger::info("[RayTracing] {}", error);
+				lastSharedError_ = error;  // (53ax)
 				return false;
 			}
 			lastError_ = error;
@@ -3678,6 +3689,7 @@ namespace RayTracingRT
 			if (a_fatal)
 				return this->Fail(a_operation, a_result);
 			logger::warn("[RayTracing] {} failed ({})", a_operation, HrString(a_result));
+			lastSharedError_ = std::format("{} failed ({})", a_operation, HrString(a_result));  // (53ax)
 			return false;
 		};
 		// Same creation path as Neural Rendering's D3D12Interop (proven in game): D3D11 creates the

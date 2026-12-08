@@ -379,6 +379,14 @@ static bool g_clothOnSmooth = false;  // (53al) this sample's smooth-start ray t
 // instances keep the character ray's TMin; 0: a world surface, none keeps it; kTMinAll: unknown -- every character keeps it, as before). Set once
 // per pixel in main from the receiver probe; SlotRay then tests the skipped near range against the others (Visibility.hlsli VisNearOthers).
 static const uint kParamOtherTMin0 = 8192u;
+// (53ax) Params.w bit 14: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; off = "Clothing and Hair
+// Shadows: Stochastic (Old)", the 53al coin flip); bits 15 - 22: Own Clothing Cut-outs: Shadow Strength x 255 (g_visClothStrength).
+static const uint kParamTransmit = 16384u;
+static const uint kParamClothStrengthShift = 15u;
+static bool g_visTransmitOn = false;  // set once in main; SlotRay arms g_visTransmit around its rays only
+// (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRay aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
+static const uint kParamAimOwnLamp = 8388608u;
+static bool g_aimOwnLamp = false;
 static const uint kTMinAll = 0xFFFFFFFFu;
 static uint g_tminKey = 0xFFFFFFFFu;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
@@ -1116,11 +1124,35 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		clothRule = recv.code != 0u;
 	}
 	const bool ownRule = bodyRule || clothRule;
+	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp (diagnostic hypothesis, default off): an aimed direct fill (kSourceAim) sends its rays
+	// to its window spot while Lighting shades it from the lamp's own position, so on a character's vertical limbs the shadow rays graze the
+	// skin (comb teeth along the triangle columns) where the shading is bright. With the switch the own-body tests of a character receiver (the
+	// facing / back-face rule, the character ray and the smooth-start ray) aim at the lamp instead (the shading direction: shadow and shading
+	// directions agree); the scene ray and the other actors' near range keep aiming at the window spot.
+	const bool aimLamp = ownRule && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
+	float3 targetO = target;
+	float3 dirO = dir;
+	float tMaxO = tMax;
+	float lenO = len;
+	[branch] if (aimLamp)
+	{
+		const float3 Lc = src.PosRadius.xyz - origin;
+		const float lc = length(Lc);
+		const float3 nc = Lc / max(lc, 1e-3);
+		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+		const float3 Tc = normalize(cross(helperC, nc));
+		const float3 Bc = cross(nc, Tc);
+		targetO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc));
+		const float3 LO = targetO - origin;
+		lenO = length(LO);
+		dirO = LO / max(lenO, 1e-3);
+		tMaxO = lenO - asfloat(src.Info.y);
+	}
 	float bodyFacing = 1.0;
 	float bodyBack = 0.0;  // Window Light: 1 = a true back face (blocked without a ray), the fade-in below N.L = -bodyMargin
 	[branch] if (ownRule)
 	{
-		bodyFacing = dot(bodyN, dir);
+		bodyFacing = dot(bodyN, dirO);
 		[branch] if (g.beamLike)
 		{
 			// (53t item 3) Window Light on Skin: No Ray-less Dark Side: no back-face fade (and no 48a block); the rays decide.
@@ -1163,6 +1195,9 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		o_skip = true;  // the surface is inside the clearance: lit
 		return false;
 	}
+	// (53ax) This sample's transmittance through the coverage candidates of all its rays (scene, character, smooth start, near range).
+	g_visTrans = 1.0;
+	g_visTransmit = g_visTransmitOn;
 	float tHit = 0.0;
 	const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
 	bool blocked = true;
@@ -1194,15 +1229,16 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			[branch] if (ownRule && recv.code != 0u)
 			{
 				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
+				const float ownerTMaxO = aimLamp ? max(lenO - max(C.Extra.w, 0.0), 0.0) : ownerTMax;  // (53ax)
 				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u;
 				// The same sample point seen from the smooth start. 53v: above the smooth surface only (below it the smooth body was taken as entered
 				// at once and left to the lighting's soft term). (53ac) kBody2NoGate: every sample (Hanika 2021 / Cycles trace every shadow ray of a
 				// smooth-normal receiver from the lifted point; a sample below the smooth surface meets the own body there and is blocked by it).
-				const float3 LS = target - recv.origin;
+				const float3 LS = targetO - recv.origin;  // (53ax) the lamp with Own-Body Shadow Toward the Lamp
 				const float lenS = length(LS);
 				const float3 dirS = LS / max(lenS, 1e-3);
 				float tMaxS = lenS - asfloat(src.Info.y);
-				[branch] if (smoothOwn && g.beamLike)
+				[branch] if (smoothOwn && g.beamLike && !aimLamp)
 				{
 					tMaxS = min(tMaxS, ExitDistance(recv.origin, dirS));
 				}
@@ -1223,7 +1259,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				g_visConePerT = g.emitter / max(len, 1.0);  // (53al) VisClothBlocks: the light cone's footprint growth per unit of t (emitter radius / distance)
 				g_clothOnSmooth = g_visClothCov && smoothRuns;
 				DBG_RAY(kRayBody);
-				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
+				blocked = BlockedBody(origin, dirO, tMaxO, charMask, g.charTMin, footprint, owner, ownerTMaxO, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
 #if defined(PL_DEBUG)
 				DbgLightOr(smoothOwn ? kPLStatusSmoothOwn : 0u);
 				DbgLightStore(23u, smoothOwn ? 1u : 0u);
@@ -1254,9 +1290,9 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 					}
 				}
 #if defined(PL_DEBUG)
-				DbgListRay(origin, dir, 0.0, tMax, charMask, kRayListChar);
+				DbgListRay(origin, dirO, 0.0, tMaxO, charMask, kRayListChar);
 				if (!blocked)
-					DbgNearSkip(origin, dir, min(g.charTMin, tMax), charMask, owner, ownerTMax, recv.code & 0xFFFFFFu);
+					DbgNearSkip(origin, dirO, min(g.charTMin, tMaxO), charMask, owner, ownerTMaxO, recv.code & 0xFFFFFFu);
 #endif
 			}
 			else if (owner != 0u) {
@@ -1278,11 +1314,13 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			const float nearTMin = min(kCloseContactTMin, C.Bias.z);
 			[branch] if (!blocked && g.charTMin > nearTMin)
 			{
+				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
 				float tNear;
 				if (owner != 0u)
 					g_nearSkip = BlockedExcept(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, owner, ownerTMax, tNear);
 				else
 					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
+				g_visTransmit = g_visTransmitOn;
 			}
 #endif
 		}
@@ -1342,6 +1380,27 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		}
 #endif
 	}
+	// (53ax) The coverage candidates' transmittance (g_visTransmit): a lit or partly lit sample keeps that share of its light -- a partial
+	// shadow as the body rules' (the fractional encoding of kFlagSoftCut); tHit 0 when it was lit (no single blocker: the layers lie on or
+	// near the receiver, so the denoisers keep the pattern sharp). A full shadow stays full.
+	g_visTransmit = false;
+	[branch] if (g_visTrans < 1.0 && !(blocked && o_shadow >= 1.0))
+	{
+		const float lit = (blocked ? 1.0 - o_shadow : 1.0) * g_visTrans;
+		const bool wasLit = !blocked;
+		if (wasLit)
+			tHit = 0.0;
+		blocked = true;
+		o_shadow = 1.0 - lit;
+#if defined(PL_DEBUG)
+		if (g_dbgPix && wasLit) {
+			g_dbgHit = true;
+			g_dbgHitClass = kPartNoRay;  // the Shadow Blockers view: a partial shadow without one blocking hit
+			g_dbgHitT = 0.0;
+		}
+#endif
+	}
+	g_visTrans = 1.0;
 	// (53ai) Own Body: Shading Offset: a skin receiver with a smooth start (characters traced, the receiver probed): the sample's lit share
 	// times VisShadingOffset(Ns . dir) -- Cycles' eval *= shift_cos_in(cosNO) folded into the visibility Lighting multiplies in. A full
 	// shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: the factor is a property of the
@@ -1349,7 +1408,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	[branch] if ((bodyRules & kBody2ShadeOffset) != 0u && bodyRule && (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u && BodyRecvOpaque(recv) &&
 				 !(blocked && o_shadow >= 1.0))
 	{
-		const float factor = VisShadingOffset(dot(recv.ns, normalize(target - recv.origin)));
+		const float factor = VisShadingOffset(dot(recv.ns, normalize(targetO - recv.origin)));  // (53ax) targetO: the lamp with Own-Body Shadow Toward the Lamp
 		[branch] if (factor < 1.0)
 		{
 			const float lit = blocked ? 1.0 - o_shadow : 1.0;
@@ -1595,6 +1654,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
 	}
 	g_visClothCov = (paramWord & kParamClothCov) != 0u;
+	g_visClothStrength = float((paramWord >> kParamClothStrengthShift) & 0xFFu) * (1.0 / 255.0);  // (53ax)
+	g_visTransmitOn = (paramWord & kParamTransmit) != 0u;                                          // (53ax)
+	g_aimOwnLamp = (paramWord & kParamAimOwnLamp) != 0u;  // (53ax)
 	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u)
 	{
 		VisSetPixelSeed(uint2(p), uint(C.Params.y));  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)

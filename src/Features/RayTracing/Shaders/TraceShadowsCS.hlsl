@@ -899,11 +899,15 @@ groupshared float gsT[64];
 	g_sunRecv = BodyRecvUnknown();
 	g_sunRecv.code = 0u;
 	// (53al) Hair Shadow Density (the density in World.w) / Own Clothing Cut-outs: Average Coverage; their random numbers' pixel seed.
+	// (53ax) World.w = the density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15). The sun keeps the coin
+	// flip (g_visTransmit stays false): SIGMA_SHADOW takes a 0 / 1 penumbra input (NRD's SIGMA_SHADOW_TRANSLUCENCY would be a new instance).
+	const uint worldW = uint(max(C.World.w, 0.0) + 0.5);
 	[branch] if ((flags & kFlagSunHairDensity) != 0u)
 	{
-		g_visHairDensity = saturate(C.World.w);
+		g_visHairDensity = float(worldW & 0xFFu) * (1.0 / 255.0);
 	}
 	g_visClothCov = (flags & kFlagSunClothCov) != 0u;
+	g_visClothStrength = float((worldW >> 8u) & 0xFFu) * (1.0 / 255.0);
 	[branch] if ((flags & (kFlagSunHairDensity | kFlagSunClothCov)) != 0u)
 	{
 		VisSetPixelSeed(uint2(p), frame);

@@ -749,6 +749,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  every surface each ray met is written down with the rule that decided it. Files: Documents\\My Games\\Skyrim Special");
 			ImGui::Text("  Edition\\SKSE\\CommunityShaders\\Perf\\ray-probe-<time>.json and .txt. The probe checks itself against the real result at");
 			ImGui::Text("  that pixel: a mismatch is written at the top of the file and on the line below.");
+			ImGui::Text("53ax: the time in the name has milliseconds (quick presses no longer overwrite each other), and each probe also saves");
+			ImGui::Text("  ray-probe-<time>.png: the middle 512 x 512 of the picture on screen, the probed pixel between four magenta brackets.");
 		}
 		ImGui::SameLine();
 		if (capturingRayProbeKey) {
