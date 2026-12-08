@@ -62,6 +62,10 @@ static const uint kHairTrans = 64u;       // (53aj B5) skin receivers: the trans
 static const uint kHairSkinMark = 128u;   // DepthMask bit 0 (the skin mark) is valid this frame: only marked pixels are skin receivers
 static const float kTransFrontCos = 0.5;  // a light this far in front of the skin (N . L above it) transmits nothing: no ray (no answer)
 static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmission) entry: sign bit + tag (distance -0: never a hair match)
+// (53al2) Hair Shadow Density (RayTracing.cpp kHairFlagDensity): hair cards shadow a hair pixel (and, 53ap, the B5 skin receivers' transmission ray) by density x coverage (Visibility.hlsli
+// VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
+// (this pass has no character TMin split to fix: every cut-out is tested from kHairTMin at its ray-tracing alpha test, as before).
+static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 128 are kHairOwn / kHairTrans / kHairSkinMark, 8 - 15 the density
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
 static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
@@ -130,7 +134,7 @@ bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key
 
 /// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
-/// Transmission), other cut-outs by AlphaBlocks; past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
+/// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
 bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owner, float ownerTMax, uint recvKey, uint recvInst, uint recvGeom,
 	uint recvPrim, float footprint, bool a_stoch, out float o_tHit)
 {
@@ -162,7 +166,7 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 			}
 			else
 			{
-				blocks = AlphaBlocks(id, prim, bary, footprint);
+				blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53al2) other actors' hair under Hair Shadow Density; else AlphaBlocks
 			}
 			if (!blocks)
 				budget -= 1u;
@@ -213,7 +217,7 @@ bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
 		{
 			float alpha;
 			uint aflags;
-			[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, alpha, aflags))
+			[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))  // (53ap) the raster test keeps the floor, as HairProbe
 			{
 				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
 				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
@@ -258,7 +262,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 		{
 			const uint prim = q.CandidatePrimitiveIndex();
 			const float2 bary = q.CandidateTriangleBarycentrics();
-			blocks = own ? VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch) : AlphaBlocks(id, prim, bary, footprint);
+			blocks = own ? VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch) : VisCutBlocks(id, prim, bary, footprint, dir);  // (53ap) other actors' hair under Hair Shadow Density
 			if (!blocks)
 				budget -= 1u;
 		}
@@ -279,7 +283,11 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
 	const bool stoch = (hairFlags & kHairStoch) != 0u;
-	[branch] if (stoch)
+	[branch] if ((hairFlags & kHairDensity) != 0u)
+	{
+		g_visHairDensity = float((hairFlags >> 8u) & 0xFFu) * (1.0 / 255.0);  // (53al2)
+	}
+	[branch] if (stoch || (hairFlags & kHairDensity) != 0u)
 	{
 		VisSetPixelSeed(uint2(p), frame);
 	}

@@ -5366,6 +5366,9 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	if (settings.VisReferenceRules && settings.VisHairCaster && settings.VisHairStochastic)  // (53af) C. for the wearer's own hair cards
 		flags |= RayTracingRT::kHairFlagStoch;
 	flags |= (hairFrame ? RayTracingRT::kHairFlagOwn : 0u) | (trans ? RayTracingRT::kHairFlagTrans : 0u);  // kHairFlagSkinMark: PrepareDepthMask
+	// (53al2) Hair Shadow Density: other hair cards (and the own ones, VisOwnCutBlocks) shadow hair pixels by density x coverage, as everywhere else.
+	if (settings.VisReferenceRules && settings.VisHairDensityOn)
+		flags |= RayTracingRT::kHairFlagDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift);
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
 	c.params[1] = static_cast<float>(frameIndex % 1024);
