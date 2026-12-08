@@ -760,6 +760,14 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  On recorded frames: about a third less trailing for a moving caster, about 70 %% less for a character walking through");
 				ImGui::Text("  a shadow, soft shadows about 3 - 6 %% more flicker. Off: the previous behaviour exactly.");
 			}
+			// (53at) The wide filter on half-resolution block means.
+			ImGui::Checkbox("Penumbra v2: Half-Resolution Wide Filter", &settings.PointV2HalfWide);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The wide blur of soft shadow edges (4 px and wider) reads averages of 2 x 2 pixel blocks (same light, same surface)");
+				ImGui::Text("  instead of single pixels, with half the reads. On recorded frames: soft shadows calmer and closer to the true shape");
+				ImGui::Text("  (7 - 25 %% less error, up to 22 %% less flicker), about 0.1 - 0.24 ms less at 1080p; the edge of a moving character's");
+				ImGui::Text("  shadow 1 - 3 %% less accurate. Off by default; for A/B.");
+			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
