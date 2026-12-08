@@ -55,6 +55,7 @@ namespace
 	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) TraceShadowsCS: under kFlagSunHairCaster
 	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) TraceShadowsCS: own-body terminator rules
 	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
+	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) TraceShadowsCS: Other Actors: No Character TMin
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
@@ -226,6 +227,7 @@ namespace
 	constexpr std::uint32_t kPointBody2NearRelease = 16384u, kPointBody2ShadeOffset = 32768u;  // (53ai) the last bits params[0] (scan + 256 x bodyRules, a float) keeps exact
 	// (53al) TracePointLightsCS Params.w above K (bits 0 - 2; kParamHairDensity / kParamClothCov), the hair density x 255 in bits 5 - 12.
 	constexpr std::uint32_t kPointParamHairDensity = 8u, kPointParamClothCov = 16u;
+	constexpr std::uint32_t kPointParamOtherTMin0 = 8192u;  // (53ao) TracePointLightsCS kParamOtherTMin0 (above the density bits 5 - 12)
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -4025,6 +4027,8 @@ void RayTracing::RunFrame()
 			traceFlags |= kFlagSunHairDensity;
 			input.constants.world[3] = std::clamp(settings.VisHairDensity, 0.0f, 1.0f);
 		}
+		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
+			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (the TMin for the receiving character only)
 		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
 			traceFlags |= kFlagSunClothCov;
 	}
@@ -4087,6 +4091,8 @@ void RayTracing::RunFrame()
 	// (53ac) The sun's own-body rule reads the scene's character surface records too (made this frame only when someone asks).
 	// (53ac) and DepthMask's skin mark (PrepareCS RT_BODY_MARK): the rule is for opaque skin receivers only (a hair / cut-out pixel over the
 	// scalp would otherwise take the scalp's smooth start and own-body skip). Made for the sun too, the point flags untouched.
+	if (traceFlags & kFlagSunOtherTMin0)
+		input.characterNormals = true;  // (53ao) VisNearOthers reads the character surface records (the entering test)
 	if (traceFlags & kFlagSunOwnBody) {
 		input.characterNormals = true;
 		bodyMarkThisFrame = true;
@@ -7024,6 +7030,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::uint32_t paramWord = K;
 	if (settings.VisReferenceRules && settings.VisHairDensityOn)
 		paramWord |= kPointParamHairDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << 5);
+	if (settings.VisReferenceRules && settings.VisOtherNoTMin)
+		paramWord |= kPointParamOtherTMin0;  // (53ao) Other Actors: No Character TMin
 	if (settings.VisReferenceRules && settings.VisClothCoverage && bodyMarkThisFrame)
 		paramWord |= kPointParamClothCov;
 	c.params[3] = static_cast<float>(paramWord);
@@ -7081,7 +7089,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
 	a_input.pointLights = &pointInput;
 	// (53v) Own Body: Smooth-Surface Ray Start reads the scene's character normals buffer (made this frame only when asked).
-	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && (bodyRules & (kPointBody2Smooth | kPointBody2DebugNormal)) != 0u;
+	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && ((bodyRules & (kPointBody2Smooth | kPointBody2DebugNormal)) != 0u ||
+	                                                                 (paramWord & kPointParamOtherTMin0) != 0u);  // (53ao) VisNearOthers reads the records (the entering test)
 	pointK = K;
 	return true;
 }

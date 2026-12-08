@@ -424,6 +424,14 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  fences and other people keep their sharp cut-outs. Also used by the sun.");
 			ImGui::Text("Off: 53ai.");
 		}
+		ImGui::Checkbox("Other Actors: No Character TMin", &settings.VisOtherNoTMin);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Two characters touching (a hug, a hand on a shoulder, someone standing right against you) shadow each other at the");
+			ImGui::Text("  contact. The first 2 - 6 units of each shadow ray used to skip every character -- a guard meant only against a");
+			ImGui::Text("  character shadowing her own skin with her coarse ray-tracing mesh. Now only the character the pixel belongs to keeps");
+			ImGui::Text("  that guard; the floor under someone's feet and a wall they lean on keep none. Also used by the sun.");
+			ImGui::Text("Off: 53al2.");
+		}
 		ImGui::Checkbox("Water: Characters Shadow From the Surface", &settings.VisWaterTMin0);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Point-light shadows on water: a character standing in the water shadows it right up to the legs (the first 6 units of");

@@ -522,3 +522,75 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 		o_selfT = backMin;
 	return blocked;
 }
+
+// (53ao) Other Actors: No Character TMin (audit #4): the near segment of a shadow ray against the OTHER characters, from the receiving surface
+// itself. The character ray starts at the normal-offset origin (P + N x 2 - 4 units) and skips every character for its first Bias.z / Bias.w
+// units (45i: the acne guard for the receiver's own coarse mesh), so another actor nearer than that -- a hand on the shoulder, an arm over it,
+// a body against a wall or a floor, feet on the ground -- cast no shadow. This ray covers that range for the others only: from P + N x
+// kVisNearEps (the receiving surface, as the reference's start: Hanika 2021 / Cycles offset the shadow ray only by a hair), up to where the
+// character ray's TMin ends; the receiver's own instances (a_ownKey; 0 = a world surface: none) are not candidates, so its own mesh can't
+// shadow it here. Testing the others from the offset origin instead (measured, tools/bodyrender ao): the origin jumps over thin contact geometry
+// (fingers 0.5 units over the shoulder) and lands inside the other actor -- 20 - 40x the false shadows. An opaque hit blocks only where the ray
+// enters that actor (its interpolated vertex normal, the scene's character surface record, faces the ray): a start inside the other actor (the
+// two clip into each other, or P is off by the depth precision) exits through its surface and is not a shadow; no record: no block (the old
+// rule). Cut-outs: their alpha test, as the includer's character ray (a_cutoutsBlock: the variant without RT_ALPHA). Carrier rule as
+// BlockedExcept (owner != 0: its body within the clearance of the light, past ownerTMax, does not block).
+static const float kVisNearEps = 0.05;
+bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uint a_ownKey, uint a_owner, float a_ownerTMax, float a_footprint, float a_perT,
+	bool a_cutoutsBlock, out float o_tHit)
+{
+	RayDesc ray;
+	ray.Origin = a_origin;
+	ray.Direction = a_dir;
+	ray.TMin = 0.0;
+	ray.TMax = a_tMax;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
+#if defined(RT_ALPHA)
+	uint budget = kAlphaCandidateBudget;
+#endif
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+		const float t = q.CandidateTriangleRayT();
+		if (a_ownKey != 0u && key == a_ownKey) {
+			DBG_CAND(q, kVerdictRejected, kRuleTMin);  // the receiver's own instances keep the character ray's TMin
+			continue;
+		}
+		if (a_owner != 0u && key == a_owner && t >= a_ownerTMax) {
+			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
+			continue;
+		}
+		const uint id = q.CandidateInstanceID();
+		bool blocks;
+		if (id == 0u) {
+			float3 ns;
+			blocks = VisSmoothNormalAt(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), ns) &&
+			         dot(ns, a_dir) < 0.0;
+			if (!blocks) {
+				DBG_CAND(q, kVerdictRejected, kRuleInside);  // leaving the other actor (or no surface record)
+			}
+		} else {
+#if defined(RT_ALPHA)
+			blocks = budget == 0u || VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + t * a_perT, a_dir);
+			if (!blocks) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+				budget -= 1u;
+			}
+#else
+			blocks = a_cutoutsBlock;
+			if (!blocks) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			}
+#endif
+		}
+		if (blocks) {
+			DBG_CAND(q, kVerdictCommitted, kRuleNone);
+			q.CommitNonOpaqueTriangleHit();
+			q.Abort();
+		}
+	}
+	o_tHit = q.CommittedRayT();
+	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+}

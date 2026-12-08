@@ -375,6 +375,12 @@ static const uint kBody2ShadeOffset = 32768u;
 static const uint kParamHairDensity = 8u;
 static const uint kParamClothCov = 16u;
 static bool g_clothOnSmooth = false;  // (53al) this sample's smooth-start ray tests the own clothing cut-outs (BlockedBody leaves them to it)
+// (53ao) Other Actors: No Character TMin (Params.w bit 13 = 8192): g_tminKey = the receiving character at this pixel (its key: only its own
+// instances keep the character ray's TMin; 0: a world surface, none keeps it; kTMinAll: unknown -- every character keeps it, as before). Set once
+// per pixel in main from the receiver probe; SlotRay then tests the skipped near range against the others (Visibility.hlsli VisNearOthers).
+static const uint kParamOtherTMin0 = 8192u;
+static const uint kTMinAll = 0xFFFFFFFFu;
+static uint g_tminKey = 0xFFFFFFFFu;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
@@ -1280,6 +1286,36 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			}
 #endif
 		}
+		// (53ao) Other Actors: No Character TMin (g_tminKey: the receiver's key, 0 = a world surface; kTMinAll = not this pixel): the range the
+		// character ray skipped (its offset origin + TMin) against the other characters, from the receiving surface (Visibility.hlsli
+		// VisNearOthers). Its sphere test: the bounds that can hold another actor -- a pixel outside the others' bounds with a key is the player's
+		// own (the others' sphere holds every other actor), so the player's sphere is skipped there.
+		[branch] if (!blocked && g_tminKey != kTMinAll)
+		{
+			const float3 originN = P + N * kVisNearEps;
+			const float3 LN = target - originN;
+			const float lenN = length(LN);
+			const float3 dirN = LN / max(lenN, 1e-3);
+			// as far as the character ray's TMin reaches (its start lies length(origin - P) off the surface), within the light's clearance / the
+			// beam's interior as the main ray
+			float tMaxN = min(lenN - asfloat(src.Info.y), length(origin - P) + g.charTMin);
+			if (g.beamLike)
+				tMaxN = min(tMaxN, ExitDistance(originN, dirN));
+			const bool playerOwn = g_tminKey != 0u && !PointInSphere(P, C.Spheres[1], kClothBoundsMargin);
+			const bool nearTest = tMaxN > 0.0 && ((!ownLight && !playerOwn && SphereOnSegment(originN, dirN, tMaxN, C.Spheres[0])) ||
+			                                      SphereOnSegment(originN, dirN, tMaxN, C.Spheres[1]));
+			[branch] if (nearTest)
+			{
+				const uint owner = src.Info.w & 0xFFFFFFu;
+				const float ownerTMaxN = max(lenN - max(C.Extra.w, 0.0), 0.0);
+				float tNearHit;
+				DBG_RAY(kRayNear);
+				blocked = VisNearOthers(originN, dirN, tMaxN, ownLight ? kNpcMask : kCharacterMasks, g_tminKey, owner, ownerTMaxN, footprint, 0.0, false, tNearHit);
+				rays += 1u;
+				if (blocked)
+					tHit = tNearHit;
+			}
+		}
 	}
 	// (53r) A lit verdict under a body rule: the back face's fade-in and the facing-weighted own-body hit as a partial shadow. (53t) Or the
 	// hair / clothing rule.
@@ -1913,6 +1949,26 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, g_dbgCount);
 		g_dbgLight = 0xFFFFFFFFu;
 #endif
+	}
+	// (53ao) Other Actors: No Character TMin: which character this pixel belongs to. The receiver probe's answer (made above for skin pixels
+	// and for every pixel inside a traced character's bounds): a character's key = only its own instances keep the TMin; 0 = a world surface
+	// (the floor under her feet, a wall she leans on) = none keeps it, unless the raster marks (skin mark, actor mark) say the pixel is a
+	// character the probe missed (then kTMinAll: the old rule). A pixel inside the bounds the body rules did not probe (their switches off)
+	// gets its own key probe here (alpha-tested keys and the on-body tolerance, as item 4's hair / clothing probe), kept apart from recv so no
+	// other rule changes. Outside the bounds (every traced character lies inside its sphere): a world surface.
+	[branch] if ((paramWord & kParamOtherTMin0) != 0u && characters)
+	{
+		uint code = recv.code;
+		[branch] if (code == kBodyKeyUnknown && (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))
+		{
+			code = BodyKeyAt(P, V, N, dist, true, true, false, bodyProbeRays).code;
+		}
+		if (code == kBodyKeyUnknown)
+			code = 0u;
+		const uint dmBits = asuint(DepthMask[p]);
+		const bool markedActor = (softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (dmBits & 1u) != 0u) ||
+		                         ((bodyRules & kBody2ClothMark) != 0u && (dmBits & 2u) != 0u);
+		g_tminKey = code != 0u ? (code & 0xFFFFFFu) : (markedActor ? kTMinAll : 0u);
 	}
 	float threshold = max(total * C.Extra.x, C.Extra.y);
 	float stickyThreshold = max(total * C.Extra.x * 0.5, C.Extra.y);  // (46g) last frame's sources: half the share cut ((50n) the floors as new ones)

@@ -830,6 +830,13 @@ public:
 		bool VisHairDensityOn = true;
 		float VisHairDensity = 1.0f;
 		bool VisClothCoverage = true;
+		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; off = 53al2; specs/spec-batch53ao.md):
+		//   the character ray's TMin (points 2 - 6 u, sun 6 u: the acne guard for a character's own coarse mesh) is kept only by the receiving
+		//   character's own instances (the receiver probe's key): the range the character ray skips (its normal offset + TMin) is traced again
+		//   against the other actors from the receiving surface (Visibility.hlsli VisNearOthers; an opaque hit blocks where the ray enters
+		//   that actor, by the surface records -- requested while this is on). A world surface: every character is "other".
+		//   kPointParamOtherTMin0 / kFlagSunOtherTMin0.
+		bool VisOtherNoTMin = true;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
