@@ -53,6 +53,7 @@ namespace
 	constexpr std::uint32_t kFlagSunOwnBody = 262144u, kFlagSunOwnTriSide = 524288u, kFlagSunHairCaster = 1048576u;  // (53ac) TraceShadowsCS: Sun: Own Body From the Smooth Surface
 	constexpr std::uint32_t kFlagSunHairOnCard = 2097152u, kFlagSunHairOnly = 4194304u, kFlagSunHairStoch = 8388608u;  // (53af) TraceShadowsCS: under kFlagSunHairCaster
 	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) TraceShadowsCS: own-body terminator rules
+	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
@@ -221,6 +222,8 @@ namespace
 	constexpr std::uint32_t kPointBody2WaterTMin0 = 1024u;
 	constexpr std::uint32_t kPointBody2HairOnCard = 2048u, kPointBody2HairOnly = 4096u, kPointBody2HairStoch = 8192u;  // (53af) under kPointBody2HairCaster
 	constexpr std::uint32_t kPointBody2NearRelease = 16384u, kPointBody2ShadeOffset = 32768u;  // (53ai) the last bits params[0] (scan + 256 x bodyRules, a float) keeps exact
+	// (53al) TracePointLightsCS Params.w above K (bits 0 - 2; kParamHairDensity / kParamClothCov), the hair density x 255 in bits 5 - 12.
+	constexpr std::uint32_t kPointParamHairDensity = 8u, kPointParamClothCov = 16u;
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -3978,6 +3981,14 @@ void RayTracing::RunFrame()
 			              (settings.VisNearRelease ? kFlagSunNearRelease : 0u) |  // (53ai)
 			              // (53ai) not with SIGMA: its penumbra input reads the visibility as lit (>= 0.5) or shadowed, no partial light
 			              (settings.VisShadingOffset && !sigmaMode ? kFlagSunShadeOffset : 0u);
+		// (53al) Hair Shadow Density (other actors' hair too: not tied to the own-body rule) and Own Clothing Cut-outs: Average Coverage (needs
+		// the own-body receiver). Both resolved per ray (0 / 1), so they are right on the SIGMA route as well.
+		if (settings.VisReferenceRules && settings.VisHairDensityOn) {
+			traceFlags |= kFlagSunHairDensity;
+			input.constants.world[3] = std::clamp(settings.VisHairDensity, 0.0f, 1.0f);
+		}
+		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
+			traceFlags |= kFlagSunClothCov;
 	}
 	// (45k) Screen Space Shadows "non-RT casters only": the trace marks the surfaces that are traced casters.
 	const bool sssNonRT = sssClaimed;
@@ -6834,7 +6845,13 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
 	c.params[1] = static_cast<float>(frameIndex % 1024);
 	std::memcpy(&c.params[2], &flags, sizeof(float));
-	c.params[3] = static_cast<float>(K);
+	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter needs the body rules' receiver).
+	std::uint32_t paramWord = K;
+	if (settings.VisReferenceRules && settings.VisHairDensityOn)
+		paramWord |= kPointParamHairDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << 5);
+	if (settings.VisReferenceRules && settings.VisClothCoverage && bodyMarkThisFrame)
+		paramWord |= kPointParamClothCov;
+	c.params[3] = static_cast<float>(paramWord);
 	c.bias[0] = kRayBiasConstant;
 	c.bias[1] = kRayBiasPerUnit;
 	c.bias[2] = kCharacterSelfShadowOffset;
@@ -8084,7 +8101,8 @@ void RayTracing::NotePointTrace(const RayTracingRT::FrameInput& a_input, bool a_
 			std::memcpy(&traceFlags, &pl.constants.params[2], sizeof(traceFlags));
 			json info;
 			info["scan"] = pl.scan;
-			info["K"] = pl.constants.params[3];
+			info["K"] = static_cast<std::uint32_t>(pl.constants.params[3]) & 7u;  // (53al) params[3] also carries the 53al bits
+			info["param_word"] = static_cast<std::uint32_t>(pl.constants.params[3]);
 			info["trace_flags"] = traceFlags;
 			info["trace_flags_hex"] = std::format("0x{:08X}", traceFlags);
 			info["sticky"] = (traceFlags & kPointFlagSticky) != 0u;

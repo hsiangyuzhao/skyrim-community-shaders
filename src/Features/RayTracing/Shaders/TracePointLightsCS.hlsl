@@ -370,6 +370,11 @@ static const uint kBody2HairStoch = 8192u;
 // C++ packs bodyRules x 256 into a float (Params.x): bits up to 32768 stay exact (2^24), no room for more.
 static const uint kBody2NearRelease = 16384u;
 static const uint kBody2ShadeOffset = 32768u;
+// (53al) Params.w above K (bits 0 - 2): Hair Shadow Density (the density x 255 in bits 5 - 12) and Own Clothing Cut-outs: Average Coverage
+// (Visibility.hlsli g_visHairDensity / g_visClothCov; RayTracing.cpp kPointParamHairDensity / kPointParamClothCov). Both off = a16af90db.
+static const uint kParamHairDensity = 8u;
+static const uint kParamClothCov = 16u;
+static bool g_clothOnSmooth = false;  // (53al) this sample's smooth-start ray tests the own clothing cut-outs (BlockedBody leaves them to it)
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
@@ -508,7 +513,7 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 
 /// (53af) Visibility.hlsli kVisHairStoch: the coverage AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha) and
 /// the record's flags; false where AlphaBlocks blocks without a test (no record / texcoord).
-bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, out float o_alpha, out uint o_flags)
+bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, bool noFloor, out float o_alpha, out uint o_flags)
 {
 	o_alpha = 1.0;
 	o_flags = 0u;
@@ -537,7 +542,8 @@ bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint
 	else
 	{
 		const float size = info.TextureSize;
-		const float maxLod = clamp(log2(size / 256.0), 0.0, max(info.TextureLevels - 1.0, 0.0));
+		// (53al) noFloor (VisClothBlocks): the footprint mip without the 256-texel floor (the average coverage of a net's threads).
+		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / 256.0), 0.0, max(info.TextureLevels - 1.0, 0.0));
 		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
 	}
@@ -705,7 +711,7 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint)) {
+		if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)) {
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 		} else {
@@ -752,7 +758,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
 		if (!blocks) {
-			if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
+			if (budget == 0u || VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -850,6 +856,12 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 #endif
 			continue;
 		}
+		// (53al) Own Clothing Cut-outs: Average Coverage with the smooth-start ray running: its parts are that ray's (OwnBodySmooth), not this one's.
+		[branch] if (g_clothOnSmooth && key == receiver && id != 0u && !VisIsHair(id))
+		{
+			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
+			continue;
+		}
 		if (t < tMin) {
 			DBG_CAND(q, kVerdictRejected, kRuleTMin);
 			continue;  // (53t) a query from 0: everything else from the TMin as before (no alpha budget spent)
@@ -857,7 +869,11 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
 		if (!blocks) {
-			if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
+			// (53al) Own Clothing Cut-outs: Average Coverage: a non-hair cut-out of the receiver (fishnet, lace) at its coverage prefiltered over
+			// the pixel's footprint plus the light cone's growth to the hit (g_visConePerT); other cut-outs as before (hair: VisCutBlocks).
+			const bool ownCloth = g_visClothCov && key == receiver && !VisIsHair(id);
+			if (budget == 0u || (ownCloth ? VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + t * g_visConePerT, dir) :
+			                                VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -1157,6 +1173,8 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				                        ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u));
 				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u) |
 				                      ((bodyRule && (bodyRules & kBody2NearRelease) != 0u) ? kVisNearRelease : 0u);  // (53ai) skin receivers only
+				g_visConePerT = g.emitter / max(len, 1.0);  // (53al) VisClothBlocks: the light cone's footprint growth per unit of t (emitter radius / distance)
+				g_clothOnSmooth = g_visClothCov && smoothRuns;
 				DBG_RAY(kRayBody);
 				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
 #if defined(PL_DEBUG)
@@ -1420,12 +1438,19 @@ groupshared uint gsMask[2];
 	const uint scanWord = uint(C.Params.x);                // (53t) the sources to scan + 256 x the second flag word
 	const uint scan = min(scanWord & 0xFFu, 64u);
 	const uint bodyRules = scanWord >> 8u;
-	[branch] if ((bodyRules & kBody2HairStoch) != 0u)
+	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
+	const uint paramWord = uint(C.Params.w);
+	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
-		VisSetPixelSeed(uint2(p), uint(C.Params.y));  // (53af) C.: the own-hair random numbers' pixel seed
+		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
+	}
+	g_visClothCov = (paramWord & kParamClothCov) != 0u;
+	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u)
+	{
+		VisSetPixelSeed(uint2(p), uint(C.Params.y));  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
 	}
 	const bool wide = (flags & kFlagWide) != 0u;  // (48a) K 5 - 6: slots 4 - 5 in PLWide
-	const uint K = clamp(uint(C.Params.w), 1u, wide ? 6u : 4u);
+	const uint K = clamp(paramWord & 7u, 1u, wide ? 6u : 4u);
 	// (48c) Extra Lights Where Crowded: the ranking keeps 6 entries (ranks K..5 are the extra candidates); off: K, as 48b.
 	const bool extra = (flags & kFlagExtra) != 0u && K < 6u;
 	const uint KR = extra ? 6u : K;
