@@ -42,6 +42,13 @@
 // (53au) PL_FIXREG = Penumbra v2: Register Sweeps (with PL_NOCOPY): the anti-firefly sweep keeps its per-slot statistics in vector registers
 // instead of the float[6] arrays fxc places in local memory (see the sweep). The same result bit for bit (tools/plreplay plsoft); at 1080p
 // -0.2 ms on a camera cut / new light, -0.035 ms moving. Without it: the 53ak shader exactly.
+// (53av) PL_FIXLITE = Penumbra v2: Light Rebuild (with PL_NOCOPY; default off, not exact): (a) every rebuilt pixel (all its young slots
+// have 1 - 3 frames of history) sweeps a 5 x 5 anti-firefly ring (radius 2) instead of 7 x 7 / 9 x 9; (b) a slot with one frame of
+// history rebuilds from the 3 x 3 of REBLUR_HistoryFix's grid at the same NRD stride (8 taps) instead of the 5 x 5 (20 / 24 taps). Measured
+// (tools/plreplay plsoft, 1080p, vs 53au): camera cut Fix 1.61 -> 0.90 ms, error to truth +0.5 %, flicker +2.0 %; light entering 1.50 ->
+// 0.86 ms, +1.4 % / +2.1 %; torch 1.47 -> 1.21 ms, -0.4 % / +0.7 %; moving 0.31 -> 0.22 ms; contact edges MAD <= 0.3 / 255. (a) alone
+// measured no loss (error +-0.03 %, flicker <= +0.06 %, -0.26 .. -0.28 ms on cuts / new lights); (b) on 2 - 3-frame slots lost (torch:
+// flicker +15 %), so it stays at one frame (FIXLITE_GRID_LEN). Without it: the 53au shader exactly.
 
 #include "RayTracing/Common.hlsli"
 
@@ -76,6 +83,19 @@ static const int kAntiFireflyRadius = 3;               // (53ak) REBLUR_PERFORMA
 static const int kAntiFireflyRadius = 4;               // REBLUR_ANTI_FIREFLY_FILTER_RADIUS
 #endif
 static const float kAntiFireflySigmaScale = 2.0;       // REBLUR_ANTI_FIREFLY_SIGMA_SCALE
+#if defined(PL_FIXLITE)
+// (53av) Penumbra v2: Light Rebuild (not exact; see the header). FIXLITE_RING_LEN / FIXLITE_GRID_LEN: the largest history length that gets
+// the smaller anti-firefly ring / the smaller grid (0 = never; tools/plreplay plsoft overrides them for measurements).
+#	ifndef FIXLITE_RING_LEN
+#		define FIXLITE_RING_LEN 3
+#	endif
+#	ifndef FIXLITE_GRID_LEN
+#		define FIXLITE_GRID_LEN 1
+#	endif
+static const int kLiteSweepRadius = 2;                    // the 5 x 5 ring (REBLUR_ANTI_FIREFLY_FILTER_RADIUS 2)
+static const uint kLiteRingMaxLen = FIXLITE_RING_LEN;     // all young slots (kHistoryFixFrameNum): measured without loss
+static const uint kLiteGridMaxLen = FIXLITE_GRID_LEN;     // one-frame slots only: longer ones lost (torch: flicker +15 %)
+#endif
 
 uint4 Ids(float4 a_value)
 {
@@ -224,6 +244,17 @@ groupshared uint gsAnyYoung;
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
+#if defined(PL_FIXLITE)
+	// (53av) PL_FIXLITE: a pixel whose young slots all have at most kLiteRingMaxLen frames of history (by default every pixel this pass
+	// rebuilds) sweeps the 5 x 5 ring (kLiteSweepRadius) instead of 7 x 7 / 9 x 9.
+	bool liteRing = kLiteRingMaxLen != 0u;
+	[unroll] for (uint s3 = 0u; s3 < 6u; ++s3)
+		if ((youngMask & (1u << s3)) != 0u && ((lenBits >> (4u * s3)) & 15u) > kLiteRingMaxLen)
+			liteRing = false;
+	const int kSweepRadius = liteRing ? kLiteSweepRadius : kAntiFireflyRadius;
+#else
+#	define kSweepRadius kAntiFireflyRadius
+#endif
 #if defined(PL_FIXREG)
 	// (53au) PL_FIXREG: the same sweep with its per-slot statistics (and the slot ids) in vector registers. fxc keeps the float[6] arrays below
 	// in indexable temporaries (local memory: the history fix indexes them by a loop variable), and the sweep read-modify-wrote them per tap.
@@ -233,9 +264,9 @@ groupshared uint gsAnyYoung;
 	{
 		float4 loA = 2.0, hiA = -1.0, m1A = 0.0, m2A = 0.0, nA = 0.0;
 		float2 loB = 2.0, hiB = -1.0, m1B = 0.0, m2B = 0.0, nB = 0.0;
-		[loop] for (int ky = -kAntiFireflyRadius; ky <= kAntiFireflyRadius; ++ky)
+		[loop] for (int ky = -kSweepRadius; ky <= kSweepRadius; ++ky)
 		{
-			[loop] for (int kx = -kAntiFireflyRadius; kx <= kAntiFireflyRadius; ++kx)
+			[loop] for (int kx = -kSweepRadius; kx <= kSweepRadius; ++kx)
 			{
 				if (kx == 0 && ky == 0)
 					continue;
@@ -295,9 +326,9 @@ groupshared uint gsAnyYoung;
 #else
 	float lo[6] = { 2.0, 2.0, 2.0, 2.0, 2.0, 2.0 }, hi[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
 	float rm1[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rm2[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rn[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-	[loop] for (int ky = -kAntiFireflyRadius; ky <= kAntiFireflyRadius; ++ky)
+	[loop] for (int ky = -kSweepRadius; ky <= kSweepRadius; ++ky)
 	{
-		[loop] for (int kx = -kAntiFireflyRadius; kx <= kAntiFireflyRadius; ++kx)
+		[loop] for (int kx = -kSweepRadius; kx <= kSweepRadius; ++kx)
 		{
 			if (kx == 0 && ky == 0)
 				continue;
@@ -353,7 +384,11 @@ groupshared uint gsAnyYoung;
 		{
 			[loop] for (int i = -2; i <= 2; ++i)
 			{
-#if defined(PL_FIXPERF)
+#if defined(PL_FIXLITE) && defined(PL_FIXPERF)
+				if ((i == 0 && j == 0) || r < 1.0 || abs(i) + abs(j) == 4 || (l <= kLiteGridMaxLen && max(abs(i), abs(j)) == 2))  // (53av)
+#elif defined(PL_FIXLITE)
+				if ((i == 0 && j == 0) || r < 1.0 || (l <= kLiteGridMaxLen && max(abs(i), abs(j)) == 2))  // (53av)
+#elif defined(PL_FIXPERF)
 				if ((i == 0 && j == 0) || r < 1.0 || abs(i) + abs(j) == 4)  // (53ak) REBLUR_HistoryFix: the 5x5 without its corners
 #else
 				if ((i == 0 && j == 0) || r < 1.0)

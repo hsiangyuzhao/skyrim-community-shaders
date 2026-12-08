@@ -563,6 +563,11 @@ public:
 		// places in local memory). The same result bit for bit (tools\plreplay plsoft); measured at 1080p: Stab -0.12 ms, Fix -0.035 ms
 		// (moving) / -0.2 ms (camera cut, new light). Off: the 53as shaders exactly.
 		bool PointV2RegSweep = true;
+		// (53av) Under the Fast Path as well. PointV2LiteFix "Penumbra v2: Light Rebuild" (PL_FIXLITE): the Fix pass (pixels with 1 - 3 frames
+		// of history: camera cuts, new lights, moving things) sweeps a 5 x 5 anti-firefly ring instead of 7 x 7, and one-frame slots rebuild
+		// from a 3 x 3 grid at NRD's stride instead of 5 x 5 (REBLUR_HistoryFix's footprint with fewer taps). Not exact (see the GUIDE numbers in
+		// PointDenoiseV2FixCS.hlsl's header): default off, for A/B. Off: the 53au shaders exactly.
+		bool PointV2LiteFix = false;
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -1891,11 +1896,12 @@ private:
 	bool pointV2StabSkipUsed = false, pointV2Stab3x3Used = false, pointV2AntiLagUsed = false, pointV2FixPerfUsed = false, pointV2RemSharedUsed = false;  // (status line)
 	bool pointV2StabVarFailed = false, pointV2FixPerfFailed = false, pointV2RemSharedFailed = false;  // a variant failed: that switch off this session
 	// (53au) Register Sweeps: the Stab variants + PL_STABREG (same index bits; index 0 = PL_LDS,PL_STABREG), the Fix variants + PL_FIXREG
-	// (index: PL_COUNT bit 0, PL_FIXPERF bit 1).
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabRegCS[8], pointDenoiseV2FixRegCS[4];
+	// (index: PL_COUNT bit 0, PL_FIXPERF bit 1, PL_FIXREG bit 2, (53av) PL_FIXLITE bit 3; used with PL_FIXREG or PL_FIXLITE).
+	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabRegCS[8], pointDenoiseV2FixVarCS[16];
 	bool pointV2RegSweepUsed = false, pointV2RegSweepFailed = false;
+	bool pointV2LiteFixUsed = false, pointV2LiteFixFailed = false;  // (53av) Light Rebuild
 	ID3D11ComputeShader* PointV2FastStabShader(bool a_skip, bool a_3x3, bool a_antiLag, bool a_reg);
-	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg);
+	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, bool a_lite);
 	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
 	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;
