@@ -236,7 +236,7 @@ namespace RayTracingBeamOpening
 		// The occluder's depth from every pass's near hits; the opening (open set, area, moments) from the zoomed pass when there is one
 		// (its rays cover the zoom disc of radius zoom.s), else from all rays (each pass covers the whole cone once).
 		std::vector<double> nearAxial;
-		std::vector<const Hit*> far;
+		std::vector<const Hit*> farHits;
 		std::uint32_t areaRays = 0, ring = 0, ringOpen = 0;
 		for (const auto& h : hits) {
 			const bool isFar = h.open || h.t > thr;
@@ -246,7 +246,7 @@ namespace RayTracingBeamOpening
 				continue;
 			++areaRays;
 			if (isFar)
-				far.push_back(&h);
+				farHits.push_back(&h);
 			if (!anyZoom && std::sqrt(h.x * h.x + h.y * h.y) > 0.85) {
 				++ring;
 				ringOpen += isFar ? 1u : 0u;
@@ -265,7 +265,7 @@ namespace RayTracingBeamOpening
 			}
 		}
 		f.nearCount = static_cast<std::uint32_t>(nearAxial.size());
-		f.farCount = static_cast<std::uint32_t>(far.size());
+		f.farCount = static_cast<std::uint32_t>(farHits.size());
 		f.edgeShare = ring ? static_cast<double>(ringOpen) / ring : 0.0;
 		const bool layered = thr < 1e29 && f.nearCount >= 3;
 		if (!layered) {
@@ -306,7 +306,7 @@ namespace RayTracingBeamOpening
 		const double s = a_in.tanW * f.h;
 		double sx = 0.0, sy = 0.0;
 		std::uint32_t cut = 0;
-		for (const Hit* h : far) {
+		for (const Hit* h : farHits) {
 			sx += h->x * s;
 			sy += h->y * s;
 			cut += h->cutout ? 1u : 0u;
@@ -315,7 +315,7 @@ namespace RayTracingBeamOpening
 		f.mx = sx / n;
 		f.my = sy / n;
 		double cxx = 0.0, cyy = 0.0, cxy = 0.0;
-		for (const Hit* h : far) {
+		for (const Hit* h : farHits) {
 			const double dx = h->x * s - f.mx, dy = h->y * s - f.my;
 			cxx += dx * dx;
 			cyy += dy * dy;
