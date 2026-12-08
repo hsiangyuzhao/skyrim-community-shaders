@@ -583,6 +583,37 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  by up to about a quarter at single pixels on surface edges; the measured saving was within the noise.");
 				ImGui::Text("Off (default): the exact test.");
 			}
+			// (53ah) The soft-light cost switches (all off: 53ae exactly). Each measured offline on recorded frames (tools\plreplay plsoft).
+			ImGui::Checkbox("Penumbra v2: Count Filter Work", &settings.PointV2CountWork);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Counts per frame how often the shadow denoiser ran its expensive steps (the search for nearby shadow, the wide filter,");
+				ImGui::Text("  the short-history rebuild) and how often the switches below skipped them. Shown under Diagnostics and written to F7");
+				ImGui::Text("  (rt_pl_dn_probe ... rt_pl_dn_fix_slots). Changes nothing in the picture; costs almost nothing.");
+				if (pointV2StatsFailed)
+					ImGui::Text("Its shader or counter failed this session: off.");
+			}
+			ImGui::Checkbox("Penumbra v2: Tile Classification", &settings.PointV2TileClass);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("A small pass first notes, per 8 x 8 pixel block and per light, whether any ray nearby was blocked and how close the");
+				ImGui::Text("  nearest blocker was (as NVIDIA's SIGMA and AMD's shadow denoiser do). Then: where every ray of a light within 32 pixels");
+				ImGui::Text("  is lit, or every one is blocked, the wide filter is skipped (the result there is exactly the same), and the 12-ray");
+				ImGui::Text("  search for nearby shadow is replaced by that note (it takes the closest blocker: edges stay as sharp or sharper).");
+				ImGui::Text("  About 7 MB at 2560 x 1440.");
+				if (pointTileClassFailed)
+					ImGui::Text("Its shaders or buffers failed this session: off.");
+			}
+			ImGui::Checkbox("Penumbra v2: History-Scaled Wide Pass", &settings.PointV2HistScale);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Once a light's shadow at a pixel has 8 or more frames of history, the wide filter does less (as NVIDIA's REBLUR does):");
+				ImGui::Text("  none where the history already agrees with this frame's 3 x 3 neighbours, otherwise 6 instead of 12 taps on a disc");
+				ImGui::Text("  that shrinks as the history grows. Mostly saves time with soft lights (window fills, large lamps) standing still.");
+			}
+			ImGui::Checkbox("Penumbra v2: Entry Without Double Work", &settings.PointV2Entry);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("When a light's shadow appears at a pixel (a new light, a disocclusion), the short-history rebuild already filters it");
+				ImGui::Text("  widely; the wide filter no longer does the same work again on those pixels. The filters also turn their tap pattern");
+				ImGui::Text("  once per 8 x 8 block instead of per pixel (neighbouring pixels read neighbouring texels: faster).");
+			}
 			ImGui::Unindent();
 			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
@@ -663,6 +694,19 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("Left out this frame: %s", reasons.empty() ? "none" : reasons.c_str());
 					ImGui::Text("Not classified yet (asked again next frame): %u; classifier cache %u lights, %llu read so far; new slots this frame %u",
 						ps.pending, Util::LightCensus::ClassifierCacheSize(), static_cast<unsigned long long>(Util::LightCensus::ClassifierReads()), ps.slotChanges);
+				}
+				// (53ah) Penumbra v2: Count Filter Work (the newest read-back, a few frames old).
+				if (settings.PointV2CountWork && pointV2CountUsed && pointV2StatsFrame != 0) {
+					const auto& v = pointV2StatsValues;
+					auto m = [](std::uint32_t a_n) { return static_cast<double>(a_n) / 1e6; };
+					ImGui::Text("Penumbra v2 work (M per frame): search %.2f, wide filter %.2f (%.1f M taps), skipped by tiles %.2f / history %.2f / entry %.2f; "
+								"rebuilt %.2f M pixels (%.2f M lights)",
+						m(v[0]), m(v[1]), m(v[2]), m(v[3]), m(v[4]), m(v[5]), m(v[6]), m(v[7]));
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("Pixel-and-light pairs per frame: search = the 12-ray search for nearby shadow, wide filter = the wide pass (taps: texture");
+						ImGui::Text("  reads it made); skipped = wide passes left out by Tile Classification / History-Scaled Wide Pass / Entry Without Double");
+						ImGui::Text("  Work; rebuilt = the short-history rebuild (Short-History Fill). Same numbers as F7 rt_pl_dn_probe ... rt_pl_dn_fix_slots.");
+					}
 				}
 				// (46s)
 				ImGui::Text("Steady positions: %u at the rest point, %u averaged; merge kept %u; meshless lights: %u snapped, %u own, %u skipped",

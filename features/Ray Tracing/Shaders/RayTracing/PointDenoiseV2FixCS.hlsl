@@ -49,6 +49,10 @@ Texture2D<unorm float4> AccumWide : register(t4);
 Texture2D<uint> Radius : register(t5);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
+#if defined(PL_COUNT)
+RWByteAddressBuffer PLStats : register(u1);  // (53ah) PointDenoiseV2FastCS PL_COUNT: words 6 / 7 = pixels / slots rebuilt here
+groupshared uint gsFixCount[2];
+#endif
 RWTexture2D<unorm float4> OutWide : register(u2);
 RWTexture2D<unorm float4> DebugColor : register(u3);
 
@@ -115,11 +119,25 @@ groupshared uint gsAnyYoung;
 	const bool work = inside && youngMask != 0u && !RTIsSky(depth);
 	if (gi == 0u)
 		gsAnyYoung = 0u;
+#if defined(PL_COUNT)
+	if (gi < 2u)
+		gsFixCount[gi] = 0u;
+#endif
 	GroupMemoryBarrierWithGroupSync();
 	uint previousYoung;
 	if (work)
 		InterlockedOr(gsAnyYoung, 1u, previousYoung);
+#if defined(PL_COUNT)
+	if (work) {
+		InterlockedAdd(gsFixCount[0], 1u, previousYoung);
+		InterlockedAdd(gsFixCount[1], countbits(youngMask), previousYoung);
+	}
+#endif
 	GroupMemoryBarrierWithGroupSync();
+#if defined(PL_COUNT)
+	if (gi < 2u && gsFixCount[gi] != 0u)
+		PLStats.InterlockedAdd((6u + gi) * 4u, gsFixCount[gi], previousYoung);
+#endif
 	[branch] if (gsAnyYoung == 0u)
 	{
 #if defined(PL_NOCOPY)
@@ -245,7 +263,11 @@ groupshared uint gsAnyYoung;
 			centreValue = min(centreValue, hi[s]);  // upper side only (see the header)
 		const float penumbraRadius = float((radiusBits >> (5u * s)) & 31u);
 		const float nrdStride = round(kHistoryFixBasePixelStride / (1.0 + float(l)));
+#if defined(PL_ENTRYB)
+		const float r = penumbraRadius >= 2.0 ? 0.0 : min(nrdStride, floor(penumbraRadius * 0.5));  // (53ah experiment) the wide pass ran: no rebuild
+#else
 		const float r = min(nrdStride, floor(penumbraRadius * 0.5));
+#endif
 		float sum = centreValue, wsum = 1.0;
 		[branch] if (r >= 1.0)
 		[loop] for (int j = -2; j <= 2; ++j)

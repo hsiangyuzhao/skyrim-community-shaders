@@ -1114,6 +1114,10 @@ namespace Util::FrameTrace
 				out << "#   rt_pl_moving_pct = Moving Characters: Clean Shadow History: pixels judged moving, percent of those its test ran on;\n";
 				out << "#   rt_pl_id_pixels = the point trace's pixels with a traced light (0 = it came out empty). Each is a read-back shown once; its\n";
 				out << "#   *_age = frames since the frame it measured (that many rows up); -1 = none on this row.\n";
+				out << "# (53ah) rt_pl_dn_probe / _wide = Penumbra v2 (pixel, light) pairs that ran the 12-tap probe / the wide filter pass; _taps = wide-pass\n";
+				out << "#   texture taps read; _tile_skip / _hist_skip / _entry_skip = wide passes skipped by Tile Classification / History-Scaled Wide Pass /\n";
+				out << "#   Entry Without Double Work; _fix_px / _fix_slots = pixels / (pixel, light) pairs the Short-History Fill pass rebuilt. One read-back\n";
+				out << "#   per row, rt_pl_dn_count_age frames old; -1 = Count Filter Work off, Fast Path not running, or none on this row.\n";
 				out << "# (48c) rt_pl_extra_pct = Extra Lights Where Crowded: percent of the pixels with a ray-traced point light that also traced a light past\n";
 				out << "#   the lights-per-pixel count (read back a few frames late; -1 = switch off, 6 lights per pixel, or not known).\n";
 				out << "#   rt_pw_* = the work of the RT D3D12 prep submission whose GPU time is rt_prep_gpu_ms on the same row (1 = valid; early =\n";
@@ -1235,7 +1239,9 @@ namespace Util::FrameTrace
 					   "rt_ch_refresh_face,rt_ch_refresh_body,rt_ch_refresh_sig,rt_ch_change_group_builds,rt_refl_shade_lamps,rt_refl_shade_lamps_all,"
 					   "rt_refl_late,rt_refl_miss_mask,"  // (53k)
 					   "rt_refl_ratio_geo_2s,rt_refl_ratio_arith_2s,rt_refl_clamp_pct,rt_refl_sun_disagree_pct,rt_refl_ratio_classes,"  // (53o)
-					   "rt_pl_dn_main_gpu_ms,rt_pl_dn_stab_gpu_ms,rt_pl_dn_fix_gpu_ms,rt_pl_dn_rem_gpu_ms,rt_pl_dn_total\n";  // (53aa) the last one
+					   "rt_pl_dn_main_gpu_ms,rt_pl_dn_stab_gpu_ms,rt_pl_dn_fix_gpu_ms,rt_pl_dn_rem_gpu_ms,rt_pl_dn_total,"  // (53aa)
+					   "rt_pl_dn_probe,rt_pl_dn_wide,rt_pl_dn_taps,rt_pl_dn_tile_skip,rt_pl_dn_hist_skip,rt_pl_dn_entry_skip,rt_pl_dn_fix_px,rt_pl_dn_fix_slots,"
+					   "rt_pl_dn_count_age\n";  // (53ah) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1472,6 +1478,10 @@ namespace Util::FrameTrace
 					// (53aa) The point-light denoiser per pass, after rt_refl_ratio_classes (the old last column).
 					extra.pop_back();
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.plDnMainGpuMs, r.rt.plDnStabGpuMs, r.rt.plDnFixGpuMs, r.rt.plDnRemGpuMs, r.rt.plDnTotalGpuMs);
+					// (53ah) Penumbra v2: Count Filter Work, after rt_pl_dn_total (the old last column).
+					extra.pop_back();
+					extra += std::format(",{},{},{},{},{},{},{},{},{}\n", r.rt.plDnProbe, r.rt.plDnWide, r.rt.plDnTaps, r.rt.plDnTileSkip, r.rt.plDnHistSkip, r.rt.plDnEntrySkip,
+						r.rt.plDnFixPx, r.rt.plDnFixSlots, r.rt.plDnCountAge);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
