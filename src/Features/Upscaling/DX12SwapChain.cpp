@@ -1,4 +1,5 @@
 #include "DX12SwapChain.h"
+#include "Utils/Dred.h"  // (53af) E.
 #include "Utils/EngineTiming.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LatencyPacer.h"
@@ -14,8 +15,22 @@
 #include "HDROutput.h"
 #include "Streamline.h"
 
+namespace
+{
+	/// (53af) E.: DX::ThrowIfFailed, but a failure on a removed device first logs the DRED report (once per process; flushed before the throw).
+	void ThrowIfFailedDred(ID3D12Device* a_device, HRESULT a_hr, const char* a_where)
+	{
+		if (FAILED(a_hr)) {
+			if (a_device && FAILED(a_device->GetDeviceRemovedReason()))
+				Util::Dred::ReportDeviceRemoved(a_device, a_where);
+			DX::ThrowIfFailed(a_hr);
+		}
+	}
+}
+
 void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 {
+	Util::Dred::EnableBeforeDeviceCreation();  // (53af) E.: before the process's first D3D12 device
 	DX::ThrowIfFailed(D3D12CreateDevice(a_adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&d3d12Device)));
 
 	auto& upscaling = globals::features::upscaling;
@@ -54,6 +69,7 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 	} else {
 		commandQueue.copy_from(commandQueueProxy.get());
 	}
+	commandQueue->SetName(L"CS Upscaling / DLSS-G queue");  // (53af) E.
 
 	for (int i = 0; i < 2; i++) {
 		DX::ThrowIfFailed(d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&commandAllocators[i])));
@@ -63,6 +79,10 @@ void DX12SwapChain::CreateD3D12Device(IDXGIAdapter* a_adapter)
 		DX::ThrowIfFailed(d3d12Device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&dlssCommandAllocator[i])));
 		DX::ThrowIfFailed(d3d12Device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, dlssCommandAllocator[i].get(), nullptr, IID_PPV_ARGS(&dlssCommandList[i])));
 		dlssCommandList[i]->Close();
+		Util::Dred::Name(commandAllocators[i].get(), std::format("CS Upscaling present allocator {}", i));  // (53af) E.
+		Util::Dred::Name(commandLists[i].get(), std::format("CS Upscaling present list {}", i));
+		Util::Dred::Name(dlssCommandAllocator[i].get(), std::format("CS Upscaling DLSS allocator {}", i));
+		Util::Dred::Name(dlssCommandList[i].get(), std::format("CS Upscaling DLSS list {}", i));
 
 	}
 }
@@ -197,12 +217,14 @@ void DX12SwapChain::CreateInterop()
 		texDesc11.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
 
 	swapChainBufferWrapped = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(swapChainBufferWrapped->resource.get(), "CS Upscaling shared swapChainBufferWrapped");  // (53af) E.
 
 	// FSR uses this as a premultiplied UI target. DLSS-G uses it as a
 	// HUD-less snapshot, so CopyResource requires the final-color format.
 	if (!globals::features::upscaling.IsDLSSGBackend())
 		texDesc11.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	uiBufferWrapped = std::make_unique<WrappedResource>(texDesc11, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(uiBufferWrapped->resource.get(), "CS Upscaling shared uiBufferWrapped");  // (53af) E.
 
 	if (hdrSession) {
 		// The HDR10 image the swap chain is filled from while HDR output is on (the back buffer
@@ -211,6 +233,7 @@ void DX12SwapChain::CreateInterop()
 		outputDesc.Format = swapChainDesc.Format;
 		outputDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
 		hdrOutputWrapped = std::make_unique<WrappedResource>(outputDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(hdrOutputWrapped->resource.get(), "CS Upscaling shared hdrOutputWrapped");  // (53af) E.
 	}
 }
 
@@ -278,12 +301,12 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 	Util::LatencyPacer::OnD3D11Submitted();
 	DX::ThrowIfFailed(d3d11Context->Signal(d3d11Fence.get(), fenceValue));
 	lap.Mark(Util::FrameTrace::Split::PresentSignal11);
-	DX::ThrowIfFailed(commandQueue->Wait(d3d12Fence.get(), fenceValue));
+	ThrowIfFailedDred(d3d12Device.get(), commandQueue->Wait(d3d12Fence.get(), fenceValue), "DX12SwapChain::Present (queue wait)");
 	fenceValue++;
 
 	// New frame, reset
-	DX::ThrowIfFailed(commandAllocators[frameIndex]->Reset());
-	DX::ThrowIfFailed(commandLists[frameIndex]->Reset(commandAllocators[frameIndex].get(), nullptr));
+	ThrowIfFailedDred(d3d12Device.get(), commandAllocators[frameIndex]->Reset(), "DX12SwapChain::Present (allocator reset)");
+	ThrowIfFailedDred(d3d12Device.get(), commandLists[frameIndex]->Reset(commandAllocators[frameIndex].get(), nullptr), "DX12SwapChain::Present (list reset)");
 
 	// Copy shared texture to swap chain buffer
 	{
@@ -337,7 +360,7 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 		upscaling.streamline.TagDLSSGResources(frameResources, commandLists[frameIndex].get());
 	}
 
-	DX::ThrowIfFailed(commandLists[frameIndex]->Close());
+	ThrowIfFailedDred(d3d12Device.get(), commandLists[frameIndex]->Close(), "DX12SwapChain::Present (list close)");
 
 	// Marker placement follows PCL rather than the frame-generation backend. The simulation
 	// markers in Main_Update are no longer backend-gated either, and half a marker set is worse
@@ -430,10 +453,10 @@ HRESULT DX12SwapChain::Present(UINT SyncInterval, UINT Flags)
 			upscaling.streamline.RefreshDLSSGCapabilities();
 		}
 	}
-	DX::ThrowIfFailed(presentResult);
+	ThrowIfFailedDred(d3d12Device.get(), presentResult, "DX12SwapChain::Present (Present)");
 
 	// Wait for D3D12 to finish
-	DX::ThrowIfFailed(commandQueue->Signal(d3d12Fence.get(), fenceValue));
+	ThrowIfFailedDred(d3d12Device.get(), commandQueue->Signal(d3d12Fence.get(), fenceValue), "DX12SwapChain::Present (queue signal)");
 	DX::ThrowIfFailed(d3d11Context->Wait(d3d11Fence.get(), fenceValue));
 	// (45m) The next frame's D3D11 work cannot start on the GPU before this value: the pacer follows it.
 	Util::LatencyPacer::OnFrameEndSignaled(d3d12Fence.get(), fenceValue);
@@ -911,14 +934,19 @@ void DX12SwapChain::CreateSharedResources()
 	main.texture->GetDesc(&texDesc);
 	sharedMainDesc = texDesc;  // (46p)
 	inputColorBufferShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(inputColorBufferShared12->resource.get(), "CS Upscaling shared inputColorBufferShared12");  // (53af) E.
 	outputColorBufferShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(outputColorBufferShared12->resource.get(), "CS Upscaling shared outputColorBufferShared12");  // (53af) E.
 
 	texDesc.Format = DXGI_FORMAT_R32_FLOAT;
 	depthBufferShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(depthBufferShared12->resource.get(), "CS Upscaling shared depthBufferShared12");  // (53af) E.
 
 	texDesc.Format = DXGI_FORMAT_R8_UNORM;
 	reactiveMaskShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(reactiveMaskShared12->resource.get(), "CS Upscaling shared reactiveMaskShared12");  // (53af) E.
 	transparencyCompositionMaskShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(transparencyCompositionMaskShared12->resource.get(), "CS Upscaling shared transparencyCompositionMaskShared12");  // (53af) E.
 
 	// (46p) The Ray Reconstruction-only six: here as before when wanted (DLSS RR on), else none.
 	packedNormalShared12.reset();  // (46p) the old size's go first; a failed creation leaves none (logged once)
@@ -943,8 +971,10 @@ void DX12SwapChain::CreateSharedResources()
 	auto& motionVector = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
 	motionVector.texture->GetDesc(&texDesc);
 	motionVectorBufferShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+	Util::Dred::Name(motionVectorBufferShared12->resource.get(), "CS Upscaling shared motionVectorBufferShared12");  // (53af) E.
 	if (globals::features::upscaling.IsDLSSGBackend()) {
 		motionVectorFrameGenerationShared12 = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(motionVectorFrameGenerationShared12->resource.get(), "CS Upscaling shared motionVectorFrameGenerationShared12");  // (53af) E.
 		logger::info("[DLSS-G] Created an isolated original motion-vector buffer; DLSS SR keeps its existing depth-aware motion-vector path");
 	} else {
 		// (batch 16, item 3) Explicit, because this is the one resource here that is
@@ -964,15 +994,21 @@ bool DX12SwapChain::CreateRRResources()
 	try {
 		D3D11_TEXTURE2D_DESC texDesc = sharedMainDesc;
 		packedNormal = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(packedNormal->resource.get(), "CS Upscaling shared packedNormal");  // (53af) E.
 		snapshot = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(snapshot->resource.get(), "CS Upscaling shared snapshot");  // (53af) E.
 		texDesc.Format = DXGI_FORMAT_R32_FLOAT;
 		specHit = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(specHit->resource.get(), "CS Upscaling shared specHit");  // (53af) E.
 		texDesc.Format = DXGI_FORMAT_R16_FLOAT;
 		guide = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(guide->resource.get(), "CS Upscaling shared guide");  // (53af) E.
 		texDesc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
 		albedo = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(albedo->resource.get(), "CS Upscaling shared albedo");  // (53af) E.
 		texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 		reflectance = std::make_unique<WrappedResource>(texDesc, d3d11Device.get(), d3d12Device.get());
+		Util::Dred::Name(reflectance->resource.get(), "CS Upscaling shared reflectance");  // (53af) E.
 	} catch (const std::exception& e) {
 		if (!rrCreateFailed)
 			logger::error("[Upscaling] (46p) Ray Reconstruction interop textures could not be created ({}); tried again when RR is switched", e.what());

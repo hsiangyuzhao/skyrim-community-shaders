@@ -276,6 +276,15 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  that followed her outline on the wall as she walked past (her shadow missing there) is gone.");
 			ImGui::Text("Off: 53u.");
 		}
+		// (53af) D.
+		ImGui::Checkbox("Skin Mark: Checked Against Last Frame", &settings.PointBodyMarkCheck);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Which pixels are skin is carried over from the last frame. Before, when the camera started or stopped moving fast, the");
+			ImGui::Text("  guess of where each pixel came from was off by many pixels for one frame, and hair at the fringe was taken for skin:");
+			ImGui::Text("  the hair shadow on the face jumped for one frame. Now each pixel is checked against last frame's depth first.");
+			ImGui::Text("  Also used by the sun's own-body rule.");
+			ImGui::Text("Off: 53ae.");
+		}
 		ImGui::Checkbox("Hair and Clothing: Same as Skin", &settings.PointBodyCloth);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair, clothing and armour get the two rules above and no longer take dark patches from the screen's depth where they");
@@ -329,6 +338,32 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  Needs Hair on Ray traced. Also used by the sun.");
 			ImGui::Text("Off: 53aa.");
 		}
+		// (53af) A. / B. / C. under the hair-caster rule (shared by the sun and the point lights).
+		ImGui::BeginDisabled(!settings.VisHairCaster);
+		ImGui::Indent();
+		ImGui::Checkbox("Own Hair: Not Within the Skin's Clearance", &settings.VisHairClearance);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A see-through layer lying right on the skin (a sheer bodysuit, a tight top) no longer turns the skin under it black on");
+			ImGui::Text("  the lit side: own cut-out parts within about 2 units of the skin (more where the light grazes) count as part of the skin,");
+			ImGui::Text("  as any own part does. A pixel that sits on a hair card over the skin is no longer treated as skin by this rule.");
+			ImGui::Text("Off: 53ae.");
+		}
+		ImGui::Checkbox("Own Hair: Hair Parts Only", &settings.VisHairOnly);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The rule above is for hair only (the parts the Per Shape list calls hair). Other cut-out parts of the character (lace,");
+			ImGui::Text("  see-through clothing) shadow the body as before 53ac.");
+			ImGui::Text("Off: 53ae.");
+		}
+		ImGui::Checkbox("Own Hair: Partial Transmission", &settings.VisHairStochastic);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Thin and faint strands let part of the light through instead of being all-or-nothing: each ray lets a strand through");
+			ImGui::Text("  with a chance set by how see-through it is, and the shadow filter averages that into a soft, steady hair shadow. Stops");
+			ImGui::Text("  the forehead under the bangs flickering between solid and striped. In Characters: Shadow Blockers thin strands now");
+			ImGui::Text("  look speckled frame to frame (that is the averaging at work).");
+			ImGui::Text("Off: 53ae.");
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::EndDisabled();
 		ImGui::Checkbox("Water: Characters Shadow From the Surface", &settings.VisWaterTMin0);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

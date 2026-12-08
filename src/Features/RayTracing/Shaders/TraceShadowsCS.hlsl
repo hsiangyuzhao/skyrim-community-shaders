@@ -244,6 +244,50 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 	return alpha * info.AlphaScale * vertexAlpha >= threshold;
 }
 
+#	if defined(RT_CHARACTERS)
+/// (53af) Visibility.hlsli kVisHairStoch: the coverage AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha) and
+/// the record's flags; false where AlphaBlocks blocks without a test (no record / texcoord).
+bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, out float o_alpha, out uint o_flags)
+{
+	o_alpha = 1.0;
+	o_flags = 0u;
+	if (instanceID == 0u)
+		return false;
+	const AlphaInfo info = AlphaInfos[instanceID - 1u];
+	if (primitive >= info.Triangles)
+		return false;
+	o_flags = info.Flags;
+	const uint base = info.UvBase + primitive * 2u;
+	const uint2 c0 = AlphaUVs[base];
+	const uint2 c1 = AlphaUVs[base + 1u];
+	const float w0 = 1.0 - bary.x - bary.y;
+	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
+	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
+	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
+	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
+	if (!all(isfinite(uv)))
+		return false;
+	const bool fineMips = (asuint(C.Params.z) & kFlagAlphaFootprint) != 0u;
+	const float minTexels = fineMips ? 256.0 : 64.0;
+	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
+	float alpha;
+	[branch] if (info.Texture & kAlphaFallbackBit)
+	{
+		const float lod = fineMips ? 0.0 : clamp(log2(256.0 * footprintUV) + 0.5, 0.0, 2.0);
+		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), lod);
+	}
+	else
+	{
+		const float size = info.TextureSize;
+		const float maxLod = clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
+		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
+		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
+	}
+	o_alpha = alpha * info.AlphaScale * vertexAlpha;
+	return true;
+}
+#	endif
+
 bool AnyHit(float3 origin, float3 direction, float tMax, float footprint, inout uint outFlags, out float tHit)
 {
 	RayDesc ray;
@@ -353,6 +397,14 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, uint mask, out floa
 static const uint kFlagSunOwnBody = 262144u;
 static const uint kFlagSunOwnTriSide = 524288u;
 static const uint kFlagSunHairCaster = 1048576u;
+// (53af) Under kFlagSunHairCaster (Visibility.hlsli kVisHairClear / kVisHairOnly / kVisHairStoch; each off = 53ae): A. the own cut-out hits
+// nearer than kSunHairClearance / N.L (within [2, Bias.w], the point trace's close-contact clearance) are not counted and a receiver probed
+// kVisRecvOnCard behind the pixel is no skin receiver for them; B. hair class only (other own cut-outs: the character ray from its TMin, 53aa);
+// C. stochastic alpha on own hair hits.
+static const uint kFlagSunHairClear = 2097152u;
+static const uint kFlagSunHairOnly = 4194304u;
+static const uint kFlagSunHairStoch = 8388608u;
+static const float kSunHairClearance = 2.0;  // TracePointLightsCS kCloseContactTMin
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
@@ -468,7 +520,9 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 
 // (53ac) The character ray of an own-body pixel (kFlagSunOwnBody): as CharacterAnyHit / CharacterNearestHit (TMin, cut-outs tested with RT_ALPHA,
 // past the budget blocked), but the receiving character's instances (key a_skipKey) are not candidates: the smooth-start ray judges them.
-bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, uint a_skipKey, bool a_closest, out float tHit)
+// (53af) a_keepNonHair (B.): its non-hair cut-outs stay candidates of this ray (53aa: ordinary casters past the TMin).
+bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, uint a_skipKey, bool a_closest, bool a_keepNonHair,
+	out float tHit)
 {
 	RayDesc ray;
 	ray.Origin = origin;
@@ -483,7 +537,8 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if ((q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey) {
+		if ((q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey &&
+			!(a_keepNonHair && q.CandidateInstanceID() != 0u && !VisIsHair(q.CandidateInstanceID()))) {
 			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
 			continue;
 		}
@@ -523,16 +578,22 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 		return CharacterAnyHit(origin, dir, tMin, tMax, footprint, mask, tHit);
 	}
 	const uint own = g_sunRecv.code & 0xFFFFFFu;
+	// (53af) A.: a receiver probed behind the pixel (a card over the skin) takes no hair-caster rule; B. / C. as the flags say.
+	const bool hairCaster = (flags & kFlagSunHairCaster) != 0u && !((flags & kFlagSunHairClear) != 0u && g_sunRecv.behind > kVisRecvOnCard);
+	const uint hairRules = !hairCaster ? 0u :
+	                       (kVisHairCaster | ((flags & kFlagSunHairClear) != 0u ? kVisHairClear : 0u) | ((flags & kFlagSunHairOnly) != 0u ? kVisHairOnly : 0u) |
+	                        ((flags & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u));
 	float tOther;
-	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, tOther);
+	bool blocked = CharacterSkipOwn(origin, dir, tMin, tMax, footprint, mask, own, a_closest, (hairRules & kVisHairOnly) != 0u, tOther);
 	tHit = tOther;
 	if (blocked && !a_closest)
 		return true;
-	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | ((flags & kFlagSunHairCaster) != 0u ? kVisHairCaster : 0u) |
-	                   (a_closest ? kVisClosest : 0u);
+	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | hairRules | (a_closest ? kVisClosest : 0u);
+	// (53af) A.: the clearance of the point trace's character ray (2 / N.L within [2, Bias.w]) with the receiver's smooth normal.
+	const float hairTMin = clamp(kSunHairClearance / max(dot(g_sunRecv.ns, dir), 1e-3), min(kSunHairClearance, C.Bias.w), C.Bias.w);
 	float tOwn, selfOwn;
 	DBG_RAY(kRayOwnSmooth);
-	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, tOwn, selfOwn);
+	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, hairTMin, tOwn, selfOwn);
 	if (!ownBlocked && selfOwn >= C.Bias.w) {  // an inner side with no entry: as before (past the character TMin)
 		ownBlocked = true;
 		tOwn = selfOwn;
@@ -848,6 +909,10 @@ groupshared float gsT[64];
 				{
 					uint probeRays = 0u;
 					g_sunRecv = BodyKeyAt(P, V, Nd, dist, false, true, true, probeRays);
+					[branch] if ((flags & kFlagSunHairStoch) != 0u)
+					{
+						VisSetPixelSeed(uint2(p), frame);  // (53af) C.: the own-hair random numbers' pixel seed
+					}
 				}
 			}
 		}

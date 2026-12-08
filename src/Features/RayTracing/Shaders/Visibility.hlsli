@@ -38,6 +38,81 @@ static const float kBodyOnTolMax = 1.75;
 static const uint kVisOwnTriSide = 1u;
 static const uint kVisHairCaster = 2u;
 static const uint kVisClosest = 4u;
+// (53af) Sub-rules of kVisHairCaster (each off = 53ae exactly; all three off = 53ae):
+//   kVisHairClear  A. Clearance: own cut-out hits nearer than the character clearance (the caller's a_hairTMin: the point trace's charTMin,
+//                     the sun's same 2 / N.L in [2, Bias.w]) are not counted -- a layer hugging the surface is part of it (the self-hit offset of
+//                     Cycles / UE; a see-through bodysuit 0.2 - 0.5 u above the skin is not a caster of that skin). Also: a receiver whose probe
+//                     hit lies more than kVisRecvOnCard behind the pixel is not taken for skin by the hair rule (the pixel shows a card).
+//   kVisHairOnly   B. Hair only: the caster rule applies to own cut-outs of hair class (AlphaInfo.Flags kAlphaFlagHair, set by the capture from
+//                     the 53z part class); other own cut-outs keep the pre-53ac rule (point: selfT / facing; smooth ray: not own; sun: the
+//                     character ray from its TMin).
+//   kVisHairStoch  C. Partial transmission: an own hair hit blocks when its coverage alpha x scale x vertex alpha exceeds a uniform random
+//                     number xi (per pixel, ray, layer and frame) -- stochastic transparency (Enderton et al. 2010), the expected visibility
+//                     Prod(1 - alpha_i) that the denoisers average -- instead of the binary threshold. Coverage below the shape's raster alpha
+//                     test (what the picture never draws) still passes.
+static const uint kVisHairClear = 8u;
+static const uint kVisHairOnly = 16u;
+static const uint kVisHairStoch = 32u;
+// (53af) A.: the receiver probe found its opaque hit this far behind the pixel: the pixel lies on a card (hair) over the skin, not on the skin.
+// Value: tools/bodyrender "af" measurement (specs/spec-batch53af.md): skin pixels sit at 0 (in game: the raster / BLAS agreement), the
+// hair-over-skin pixels of the user's hair from the measured card-to-skin offsets.
+static const float kVisRecvOnCard = 0.5;
+// (53af) AlphaInfo.Flags (Backend kAlphaFlag*): bit 0 hair class, bit 1 the raster test is "greater" (else greater-or-equal), bits 8 - 15 the
+// raster alpha test threshold (0 - 255, NiAlphaProperty).
+static const uint kAlphaFlagHair = 1u;
+static const uint kAlphaFlagGreater = 2u;
+
+// (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
+// the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
+// same in the diagnostics variant) and the candidate (alpha record, primitive) -- independent of the light-sample numbers (own salt).
+static uint g_visPixelSeed = 0u;
+uint VisHash(uint a_v)
+{
+	const uint state = a_v * 747796405u + 2891336453u;
+	const uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+void VisSetPixelSeed(uint2 a_p, uint a_frame)
+{
+	g_visPixelSeed = VisHash(a_p.x ^ VisHash(a_p.y ^ VisHash(a_frame ^ 0x3C6EF372u)));
+}
+float VisXi(float3 a_dir, uint a_id, uint a_prim)
+{
+	const uint ray = VisHash(g_visPixelSeed ^ VisHash(asuint(a_dir.x) ^ VisHash(asuint(a_dir.y) ^ VisHash(asuint(a_dir.z) ^ 0xA54FF53Au))));
+	return float(VisHash(ray ^ VisHash(a_id * 0x9E3779B9u ^ a_prim)) >> 8u) * (1.0 / 16777216.0);
+}
+
+#if defined(RT_ALPHA)
+/// (53af) B.: the alpha record is hair class.
+bool VisIsHair(uint a_id)
+{
+	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
+}
+
+/// (53af) An own cut-out candidate of the hair-caster rule: blocks? a_stoch (C.): the stochastic test against VisXi (the includer's
+/// AlphaCoverage: the same texel / mip / vertex alpha as its AlphaBlocks); else the includer's AlphaBlocks (53ac).
+bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir, bool a_stoch)
+{
+	[branch] if (!a_stoch)
+	{
+		return AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+	}
+	float alpha;
+	uint flags;
+	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, alpha, flags))
+		return true;  // as AlphaBlocks: no readable record / texcoord = solid
+	const float xi = VisXi(a_dir, a_id, a_prim);
+	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
+	DBG_ALPHA(alpha, max(xi, raster));
+	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+	return drawn && alpha > xi;
+}
+#else
+bool VisIsHair(uint a_id)
+{
+	return true;
+}
+#endif
 
 // (53v) The receiving character as the receiver probe found it: code (key | kBodyFrontKnown | kBodyOuterFront as 53t; 0 = none; kBodyKeyUnknown
 // = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its smooth start (smooth: 1 made, 0 none).
@@ -50,6 +125,7 @@ struct BodyRecv
 	uint smooth;
 	float3 origin;  // P' + Ns x kBodySmoothEps
 	float3 ns;
+	float behind;   // (53af) the opaque probe hit's distance behind the pixel along the probe (0: none / alpha key)
 };
 
 BodyRecv BodyRecvUnknown()
@@ -62,6 +138,7 @@ BodyRecv BodyRecvUnknown()
 	r.smooth = 0u;
 	r.origin = 0.0;
 	r.ns = 0.0;
+	r.behind = 0.0;
 	return r;
 }
 
@@ -153,9 +230,11 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 			return false;
 		io_r.code = alphaKey;
 		io_r.smooth = 0u;
+		io_r.behind = 0.0;
 		return true;
 	}
 	io_r.code = (q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu) | kBodyFrontKnown | (q.CommittedTriangleFrontFace() ? kBodyOuterFront : 0u);
+	io_r.behind = q.CommittedRayT() - kBodyProbe;  // (53af)
 	io_r.inst = q.CommittedInstanceIndex();
 	io_r.geom = q.CommittedGeometryIndex();
 	io_r.prim = q.CommittedPrimitiveIndex();
@@ -190,9 +269,9 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 // a_side (53t item 1): an outer side blocks (true, o_tHit), inner sides with no outer side on the ray go to o_selfT (the caller's rule for them);
 // item 1 off: every hit goes to o_selfT. owner / ownerTMax: a light the receiver carries (its hand and arm within the carrier clearance do not
 // block). (53ac) a_rules: kVisOwnTriSide / kVisHairCaster / kVisClosest (0 = 53aa exactly); a_footprint + t x a_footprintPerT: the alpha mip
-// of the own cut-out parts (kVisHairCaster).
+// of the own cut-out parts (kVisHairCaster). (53af) a_hairTMin: the clearance of kVisHairClear (own cut-out hits nearer are not counted).
 bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, uint owner, float ownerTMax, uint a_rules, float a_footprint,
-	float a_footprintPerT, out float o_tHit, out float o_selfT)
+	float a_footprintPerT, float a_hairTMin, out float o_tHit, out float o_selfT)
 {
 	o_selfT = -1.0;
 	const uint receiver = r.code & 0xFFFFFFu;
@@ -202,6 +281,9 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool closest = (a_rules & kVisClosest) != 0u;
 #if defined(RT_ALPHA)
 	const bool hairCaster = (a_rules & kVisHairCaster) != 0u;
+	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
+	const bool hairStoch = (a_rules & kVisHairStoch) != 0u;                     // (53af) C.
+	const float hairTMin = (a_rules & kVisHairClear) != 0u ? a_hairTMin : 0.0;  // (53af) A.
 	uint budget = kAlphaCandidateBudget;
 #endif
 	float backMin = 1e30;
@@ -223,14 +305,19 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 		if (id != 0u) {
 #if defined(RT_ALPHA)
 			// (53ac) Own hair / cut-outs as ordinary casters: from the smooth start, TMin 0, the alpha test at the footprint mip, committed.
-			[branch] if (hairCaster)
+			// (53af) B.: hair class only (other own cut-outs: as 53aa, not candidates of this ray).
+			[branch] if (hairCaster && (!hairOnly || VisIsHair(id)))
 			{
 				const float tc = q.CandidateTriangleRayT();
 				if (owner != 0u && receiver == owner && tc >= ownerTMax) {
 					DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 					continue;
 				}
-				if (budget == 0u || AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + tc * a_footprintPerT)) {
+				if (tc < hairTMin) {
+					DBG_CAND(q, kVerdictRejected, kRuleTMin);  // (53af) A.: inside the clearance (a layer hugging the surface is part of it)
+					continue;
+				}
+				if (budget == 0u || VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + tc * a_footprintPerT, dir, hairStoch)) {
 					DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
 					q.CommitNonOpaqueTriangleHit();
 					if (!closest)

@@ -10,6 +10,7 @@
 
 #include <d3d12.h>
 
+#include "Utils/Dred.h"  // (53af) E.
 #include "Utils/EngineTiming.h"
 
 namespace Util::LatencyPacer
@@ -281,6 +282,11 @@ namespace Util::LatencyPacer
 				const uint64_t completed = fence->GetCompletedValue();
 				if (completed == UINT64_MAX) {
 					logger::warn("[LatencyPacer] Interop fence reports device removal; GPU completion tracking stopped");
+					{
+						winrt::com_ptr<ID3D12Device> device;  // (53af) E.
+						if (SUCCEEDED(fence->GetDevice(IID_PPV_ARGS(device.put()))))
+							Util::Dred::ReportDeviceRemoved(device.get(), "LatencyPacer (interop fence)");
+					}
 					std::scoped_lock lk(g_mutex);
 					g_pending.clear();
 					g_fence = nullptr;

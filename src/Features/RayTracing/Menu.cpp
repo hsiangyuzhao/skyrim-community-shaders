@@ -2,6 +2,7 @@
 
 #include "Features/RayTracing.h"
 #include <bit>  // (53k) std::bit_ceil
+#include "Utils/Dred.h"  // (53af) E.
 
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
@@ -612,6 +613,13 @@ void RayTracing::DrawDiagnostics()
 	}
 
 	if (ImGui::TreeNodeEx("Diagnostics")) {
+		// (53af) E. Crash Diagnostics (DRED): read from the saved settings at the next start (the D3D12 device is made before the menu exists).
+		ImGui::Checkbox("Crash Diagnostics (DRED)", &settings.CrashDiagnostics);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("If the graphics card crashes (the game freezes or closes with a device-removed error), the log names the GPU work that was");
+			ImGui::Text("  running and the memory it touched (Windows' DRED). No change to the picture; a very small cost. Takes effect after a");
+			ImGui::Text("  restart (save the settings first). Currently %s.", Util::Dred::Enabled() ? "on" : "off");
+		}
 		// (53b) The loading-screen kill switch (Finish Loading Work Behind the Loading Screen) retired: always on.
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
@@ -693,6 +701,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
 			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
 			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), red = other.");
+			ImGui::Text("  (53af) With Own Hair: Partial Transmission a strand lets a ray through by chance (yellow stripe = let through this frame;");
+			ImGui::Text("  white = within the skin's clearance): thin strands look speckled and change every frame -- the filter averages them.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");
 			ImGui::Text("  hair and other see-through surfaces (after them).");
 			ImGui::Text("Characters: RT Geometry: the ray-traced characters as the shadow rays see them this frame (this frame's skinned pose),");

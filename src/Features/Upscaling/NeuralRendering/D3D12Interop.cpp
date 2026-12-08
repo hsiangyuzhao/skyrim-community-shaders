@@ -5,6 +5,7 @@
 #include "D3D12Interop.h"
 
 #include "Utils/D3D.h"
+#include "Utils/Dred.h"  // (53af) E.
 
 #include <algorithm>
 #include <utility>
@@ -31,6 +32,7 @@ namespace NeuralRendering
 		if (FAILED(result)) return RecordFailure(result);
 		result = context->QueryInterface(IID_PPV_ARGS(&context11_));
 		if (FAILED(result)) return RecordFailure(result);
+		Util::Dred::EnableBeforeDeviceCreation();  // (53af) E.
 		result = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device12_));
 		if (FAILED(result)) return RecordFailure(result);
 
@@ -38,6 +40,7 @@ namespace NeuralRendering
 		queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
 		result = device12_->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue12_));
 		if (FAILED(result)) return RecordFailure(result);
+		queue12_->SetName(L"CS Neural Rendering queue");  // (53af) E.
 		for (auto& commandContext : commandContexts_) {
 			result = device12_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
 				IID_PPV_ARGS(&commandContext.allocator));
@@ -47,6 +50,8 @@ namespace NeuralRendering
 			if (FAILED(result)) return RecordFailure(result);
 			result = commandContext.commandList->Close();
 			if (FAILED(result)) return RecordFailure(result);
+			commandContext.allocator->SetName(L"CS Neural Rendering allocator");  // (53af) E.
+			commandContext.commandList->SetName(L"CS Neural Rendering list");
 		}
 
 		result = device12_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence12_));
@@ -176,6 +181,7 @@ namespace NeuralRendering
 		result = device12_->OpenSharedHandle(sharedTexture, IID_PPV_ARGS(&replacement.resource12));
 		CloseHandle(sharedTexture);
 		if (FAILED(result)) return RecordFailure(result);
+		replacement.resource12->SetName(L"CS Neural Rendering shared texture");  // (53af) E.
 
 		lastResourceFlags_ = static_cast<std::uint32_t>(replacement.resource12->GetDesc().Flags);
 		replacement.desc = desc;

@@ -430,7 +430,7 @@ namespace RayTracingRT
 		info.uvBase = a_uvOffset;
 		info.triangles = a_triangles;
 		info.texture = alphaTextures_[a_texture].gpuIndex;
-		info.flags = 0;
+		info.flags = a_material.flags;  // (53af)
 		info.threshold = std::clamp(finite(a_material.threshold, 0.5f), 0.0f, 1.0f);
 		info.alphaScale = std::clamp(finite(a_material.alphaScale, 1.0f), 0.0f, 4.0f);
 		info.textureSize = static_cast<float>(alphaTextures_[a_texture].sourceSize);  // (47q)

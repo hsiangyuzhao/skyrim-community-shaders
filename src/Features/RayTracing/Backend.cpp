@@ -1,6 +1,7 @@
 #include "Backend.h"
 
 #include "Utils/D3D.h"
+#include "Utils/Dred.h"  // (53af) E.
 
 #include <algorithm>
 #include <bit>
@@ -141,6 +142,8 @@ namespace RayTracingRT
 				lastError_ += std::format(", device removed reason {}", HrString(removed));
 		}
 		logger::error("[RayTracing] {}", lastError_);
+		if (device_ && FAILED(device_->GetDeviceRemovedReason()))
+			Util::Dred::ReportDeviceRemoved(device_.Get(), std::format("Ray Tracing ({})", a_operation));  // (53af) E.
 		failed_ = true;
 		return false;
 	}
@@ -176,6 +179,7 @@ namespace RayTracingRT
 
 		// Same adapter as the game (the LUID check guards against a hybrid-GPU surprise).
 		ComPtr<ID3D12Device> device;
+		Util::Dred::EnableBeforeDeviceCreation();  // (53af) E.: before the process's first D3D12 device
 		HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
 		if (FAILED(hr))
 			return fail(std::format("D3D12CreateDevice failed ({})", HrString(hr)));
@@ -215,6 +219,8 @@ namespace RayTracingRT
 			if (FAILED(list.As(&context.list)))
 				return fail("ID3D12GraphicsCommandList4 not available");
 			context.list->Close();
+			Util::Dred::Name(context.allocator.Get(), std::format("CS RayTracing allocator {}", &context - contexts_.data()));  // (53af) E.
+			Util::Dred::Name(context.list.Get(), std::format("CS RayTracing list {} (build)", &context - contexts_.data()));
 			// (45l) The trace's own list (same allocator, recorded after the first one is closed).
 			ComPtr<ID3D12GraphicsCommandList> traceList;
 			if (FAILED(hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context.allocator.Get(), nullptr, IID_PPV_ARGS(&traceList))))
@@ -222,6 +228,7 @@ namespace RayTracingRT
 			if (FAILED(traceList.As(&context.traceList)))
 				return fail("ID3D12GraphicsCommandList4 not available");
 			context.traceList->Close();
+			Util::Dred::Name(context.traceList.Get(), std::format("CS RayTracing list {} (sun trace)", &context - contexts_.data()));
 			// (46f) RTAO's own list (same allocator, recorded after the trace list is closed).
 			ComPtr<ID3D12GraphicsCommandList> aoList;
 			if (FAILED(hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context.allocator.Get(), nullptr, IID_PPV_ARGS(&aoList))))
@@ -229,6 +236,7 @@ namespace RayTracingRT
 			if (FAILED(aoList.As(&context.aoList)))
 				return fail("ID3D12GraphicsCommandList4 not available");
 			context.aoList->Close();
+			Util::Dred::Name(context.aoList.Get(), std::format("CS RayTracing list {} (RTAO)", &context - contexts_.data()));
 			// (48d) The reflection rays' own list (same allocator, recorded after the RTAO list is closed).
 			ComPtr<ID3D12GraphicsCommandList> reflectList;
 			if (FAILED(hr = device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context.allocator.Get(), nullptr, IID_PPV_ARGS(&reflectList))))
@@ -236,25 +244,31 @@ namespace RayTracingRT
 			if (FAILED(reflectList.As(&context.reflectList)))
 				return fail("ID3D12GraphicsCommandList4 not available");
 			context.reflectList->Close();
+			Util::Dred::Name(context.reflectList.Get(), std::format("CS RayTracing list {} (reflections)", &context - contexts_.data()));
 			// (49b) The fog list (same allocator, recorded after the reflection list is closed). Optional: without it there is no RT fog.
 			ComPtr<ID3D12GraphicsCommandList> fogList;
 			if (SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context.allocator.Get(), nullptr, IID_PPV_ARGS(&fogList))) &&
-				SUCCEEDED(fogList.As(&context.fogList)))
+				SUCCEEDED(fogList.As(&context.fogList))) {
 				context.fogList->Close();
+				Util::Dred::Name(context.fogList.Get(), std::format("CS RayTracing list {} (fog)", &context - contexts_.data()));
+			}
 			else
 				context.fogList.Reset();
 			// (46m) Split Trace Sync: the point lights' own list (same allocator, recorded after the sun list is closed).
 			// Optional: without it the trace is never split.
 			ComPtr<ID3D12GraphicsCommandList> pointList;
 			if (SUCCEEDED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, context.allocator.Get(), nullptr, IID_PPV_ARGS(&pointList))) &&
-				SUCCEEDED(pointList.As(&context.pointList)))
+				SUCCEEDED(pointList.As(&context.pointList))) {
 				context.pointList->Close();
+				Util::Dred::Name(context.pointList.Get(), std::format("CS RayTracing list {} (point lights)", &context - contexts_.data()));
+			}
 			else
 				context.pointList.Reset();
 		}
 
 		if (FAILED(hr = device_->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence_))))
 			return fail(std::format("CreateFence failed ({})", HrString(hr)));
+		fence_->SetName(L"CS RayTracing fence");  // (53af) E.
 		HANDLE sharedFence = nullptr;
 		if (FAILED(hr = device_->CreateSharedHandle(fence_.Get(), nullptr, GENERIC_ALL, nullptr, &sharedFence)))
 			return fail(std::format("shared fence handle failed ({})", HrString(hr)));
@@ -3388,6 +3402,9 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> resource;
 		if (FAILED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, a_state, nullptr, IID_PPV_ARGS(&resource))))
 			return nullptr;
+		// (53af) E.: a default debug name for DRED's page-fault report (callers that know better rename it).
+		Util::Dred::Name(resource.Get(), std::format("CS RayTracing buffer ({} heap{}, {} bytes)", a_heap == D3D12_HEAP_TYPE_UPLOAD ? "upload" : a_heap == D3D12_HEAP_TYPE_READBACK ? "readback" : "default",
+											  a_uav ? ", UAV" : "", desc.Width));
 		// (46p) Counted per owner (upload / read-back heaps are system memory: their own owners).
 		const auto owner = a_heap == D3D12_HEAP_TYPE_UPLOAD ? Util::FrameTrace::VramOwner::RtUpload :
 		                   a_heap == D3D12_HEAP_TYPE_READBACK ? Util::FrameTrace::VramOwner::RtReadback :
@@ -3576,6 +3593,7 @@ namespace RayTracingRT
 		CloseHandle(handle);
 		if (FAILED(hr))
 			return fail(std::format("OpenSharedHandle {}", what), hr);
+		Util::Dred::Name(texture.resource12.Get(), std::format("CS RayTracing shared {}", what));  // (53af) E.
 		if (ResidencyHigh())
 			ApplyResidency(texture.resource12.Get());  // (46p) the D3D11 side: FrameTrace's create hook (eviction priority)
 		o_texture = std::move(texture);
@@ -6038,6 +6056,8 @@ namespace RayTracingRT
 			return false;
 		}
 		list4->Close();
+		Util::Dred::Name(allocator.Get(), "CS RayTracing prep allocator");  // (53af) E.
+		Util::Dred::Name(list4.Get(), "CS RayTracing list (TLAS / early prep)");
 		a_context.prepAllocator = allocator;
 		a_context.tlasList = list4;
 		return true;

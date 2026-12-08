@@ -24,7 +24,7 @@ Texture2D<float> PrevDepth : register(t4);    // (53v) a copy of last frame's De
 cbuffer BodyMarkCB : register(b1)
 {
 	row_major float4x4 BodyPrevViewProj;  // last frame's unjittered view-projection, taking positions relative to this frame's camera
-	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid, (53v) y 1 = the tight mark (No Shadow Ghost Next to Bodies), z 1 = PrevDepth
+	float4 BodyParams;                    // x 1 = BodyPrevViewProj valid ((53af) 2 = valid + D. the mark checked against last frame), (53v) y 1 = the tight mark (No Shadow Ghost Next to Bodies), z 1 = PrevDepth
 	                                      // holds last frame's DepthMask, (53w) w 1 = the actor mark (see MarkAt)
 };
 
@@ -63,6 +63,24 @@ bool SameSurfaceLastFrame(float2 uv, float a_w)
 	return !(wPrev > 0.0) || wPrev >= a_w - (a_w * 0.005 + 1.0);
 }
 
+// (53af) D. "Skin Mark: Checked Against Last Frame" (BodyParams.x 2): the camera reprojection of a tap is consistent when last frame showed a
+// surface at the same view depth there (within the tolerance of SameSurfaceLastFrame, both sides): the tap's surface stood still in the world
+// and last frame's mark at that spot is its own -- history acceptance by depth agreement (TAA / NRD disocclusion test), not by the motion
+// guess. False off screen, on sky, or without a usable depth.
+bool SameDepthLastFrame(float2 uv, float a_w)
+{
+	if (any(uv < 0.0) || any(uv >= 1.0) || !(a_w > 0.0))
+		return false;
+	const float z = abs(PrevDepth[int2(uv * float2(Size.xy))]);
+	if (RTIsSky(z))
+		return false;
+	const float4 r2 = BodyPrevViewProj[2], r3 = BodyPrevViewProj[3];
+	const float a = dot(r2.xyz, r3.xyz) / max(dot(r3.xyz, r3.xyz), 1e-20);
+	const float b = r2.w - a * r3.w;
+	const float wPrev = abs(z - a) > 1e-12 ? b / (z - a) : -1.0;
+	return wPrev > 0.0 && abs(wPrev - a_w) <= a_w * 0.005 + 1.0;
+}
+
 // (53w) 1 = skin, 2 = the actor mark only (BodyParams.w), 0 = none (was a bool: skin).
 uint BodyAt(int2 p, float depth)
 {
@@ -81,6 +99,7 @@ uint BodyAt(int2 p, float depth)
 	}
 	const float2 motionOffset = m - uv;
 	const bool camera = BodyParams.x > 0.0;
+	const bool check = BodyParams.x > 1.5 && BodyParams.z > 0.0;  // (53af) D.: Skin Mark: Checked Against Last Frame (needs PrevDepth)
 	// (53v) The tight mark: taps on the pixel's own tangent plane only (its 1-pixel depth normal; a body 2 units in front of a wall is not the
 	// wall), and on a static pixel (its motion = the camera's) every skin sample checked against last frame's depth.
 	const bool tight = BodyParams.y > 0.0;
@@ -128,6 +147,35 @@ uint BodyAt(int2 p, float depth)
 			}
 		}
 		const float2 uvq = (float2(q) + 0.5) / size;
+		// (53af) D.: every tap checked against last frame's depth, whether or not the pixel is still. The camera reprojection first: when last
+		// frame showed this tap's surface there (same depth), its mark is the answer and the motion guess (constant velocity: wrong by many pixels
+		// on the frame the camera starts or stops) is not asked -- it stamped last frame's skin onto hair-fringe pixels for one frame on a fast
+		// dolly. Otherwise (a surface that moved on its own, uncovered or hidden) both candidates as before, each with the same-surface test.
+		[branch] if (check)
+		{
+			[branch] if (SameDepthLastFrame(uvCamQ, wq))
+			{
+				const uint markS = MarkAt(uvCamQ);
+				if (markS == 1u)
+					return 1u;
+				if (markS == 2u)
+					found = 2u;
+				continue;
+			}
+			const uint markMs = MarkAt(uvq + motionOffset);
+			if (markMs != 0u && SameSurfaceLastFrame(uvq + motionOffset, wq)) {
+				if (markMs == 1u)
+					return 1u;
+				found = 2u;
+			}
+			const uint markCs = wq > 0.0 ? MarkAt(uvCamQ) : 0u;
+			if (markCs != 0u && SameSurfaceLastFrame(uvCamQ, wq)) {
+				if (markCs == 1u)
+					return 1u;
+				found = 2u;
+			}
+			continue;
+		}
 		const uint markM = MarkAt(uvq + motionOffset);
 		if (markM != 0u && (!still || SameSurfaceLastFrame(uvq + motionOffset, wq))) {
 			if (markM == 1u)

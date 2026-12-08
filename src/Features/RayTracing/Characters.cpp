@@ -1766,6 +1766,11 @@ namespace RayTracingCharacters
 			}
 			material.alphaScale = rawAlpha.materialAlpha;
 			std::copy_n(rawAlpha.uv, 4, material.uvTransform);
+			// (53af) The own-hair caster rule: hair class (the same 53z classification as Diagnostics > Per Shape "class: hair") and the raster
+			// alpha test as the picture draws it (stochastic own-hair alpha passes what the picture never draws).
+			material.flags = (shape->partClass == RayProbe::kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) |
+			                 (test == RE::NiAlphaProperty::TestFunction::kGreater ? RayTracingRT::kAlphaFlagGreater : 0u) |
+			                 (static_cast<std::uint32_t>(alphaProperty->alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift);
 			const std::uint32_t colorOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_COLOR);
 			vertexAlpha = (flags & RE::BSGraphics::Vertex::VF_COLORS) && colorOffset + 4 <= stride && lighting->flags.any(F::kVertexColors) &&
 			              lighting->flags.none(F::kTreeAnim, F::kLODObjects, F::kHDLODObjects);

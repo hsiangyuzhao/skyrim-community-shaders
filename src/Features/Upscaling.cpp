@@ -22,6 +22,7 @@
 #include "Features/RayTracing.h"  // (53o) the late RT reflection debug overlay
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/SubsurfaceScattering.h"
+#include "Utils/Dred.h"  // (53af) E.
 #include "Utils/EngineTiming.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/GpuPhaseTimeline.h"
@@ -2343,6 +2344,7 @@ void Upscaling::Upscale()
 			HRESULT hr = dx12SwapChain.d3d12Device->GetDeviceRemovedReason();
 			if (hr != S_OK) {
 				logger::error("D3D12 device removed: 0x{:08X}", static_cast<uint32_t>(hr));
+				Util::Dred::ReportDeviceRemoved(dx12SwapChain.d3d12Device.get(), "Upscaling (DLSS)");  // (53af) E.
 				settings.upscaleMethod = (uint)UpscaleMethod::kTAA;
 				d3d12SwapChainActive = false;
 				return;

@@ -759,6 +759,21 @@ public:
 		bool VisWaterTMin0 = true;
 		bool VisSunOwnBody = true;
 		bool VisSkipOverlays = true;
+		// (53af) Under VisHairCaster (Point Light Shadows page, indented under "Own Hair Casts Like Any Caster"; shared by the sun and the points;
+		// each off = 53ae, specs/spec-batch53af.md):
+		//   VisHairClearance "Own Hair: Not Within the Skin's Clearance" (A, kBody2HairClear / kFlagSunHairClear).
+		//   VisHairOnly "Own Hair: Hair Parts Only" (B, kBody2HairOnly / kFlagSunHairOnly).
+		//   VisHairStochastic "Own Hair: Partial Transmission" (C, kBody2HairStoch / kFlagSunHairStoch).
+		// PointBodyMarkCheck "Skin Mark: Checked Against Last Frame" (D, under the body rules; PrepareCS BodyParams.x 2): the skin mark's taps
+		//   take last frame's mark through the camera reprojection where last frame showed the same depth there, else both candidates with the
+		//   same-surface test (no constant-velocity guess accepted unchecked). Also feeds the sun's own-body rule.
+		bool VisHairClearance = true;
+		bool VisHairOnly = true;
+		bool VisHairStochastic = true;
+		bool PointBodyMarkCheck = true;
+		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
+		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
+		bool CrashDiagnostics = true;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it

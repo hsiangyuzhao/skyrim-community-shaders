@@ -17,6 +17,7 @@
 #include "Backend.h"
 
 #include "Utils/D3D.h"
+#include "Utils/Dred.h"  // (53af) E.
 
 #include <bit>
 
@@ -604,6 +605,8 @@ namespace RayTracingRT
 		const HRESULT reason12 = device_ ? device_->GetDeviceRemovedReason() : E_POINTER;
 		logger::warn("[RayTracing] {} failed with 0x{:08X}; device removed reason: D3D11 0x{:08X}, D3D12 0x{:08X}", a_where, static_cast<std::uint32_t>(a_hr),
 			static_cast<std::uint32_t>(reason11), static_cast<std::uint32_t>(reason12));
+		if (device_ && FAILED(reason12))
+			Util::Dred::ReportDeviceRemoved(device_.Get(), std::format("Ray Tracing materials ({})", a_where));  // (53af) E.
 	}
 
 	void Backend::UploadMaterialTable()

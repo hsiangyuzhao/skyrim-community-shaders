@@ -473,6 +473,12 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisWaterTMin0 = read("VisWaterTMin0", defaults.VisWaterTMin0);
 		settings.VisSunOwnBody = read("VisSunOwnBody", defaults.VisSunOwnBody);
 		settings.VisSkipOverlays = read("VisSkipOverlays", defaults.VisSkipOverlays);
+		// (53af)
+		settings.VisHairClearance = read("VisHairClearance", defaults.VisHairClearance);
+		settings.VisHairOnly = read("VisHairOnly", defaults.VisHairOnly);
+		settings.VisHairStochastic = read("VisHairStochastic", defaults.VisHairStochastic);
+		settings.PointBodyMarkCheck = read("PointBodyMarkCheck", defaults.PointBodyMarkCheck);
+		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
@@ -745,6 +751,11 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisWaterTMin0"] = settings.VisWaterTMin0;
 	o_json["VisSunOwnBody"] = settings.VisSunOwnBody;
 	o_json["VisSkipOverlays"] = settings.VisSkipOverlays;
+	o_json["VisHairClearance"] = settings.VisHairClearance;  // (53af)
+	o_json["VisHairOnly"] = settings.VisHairOnly;
+	o_json["VisHairStochastic"] = settings.VisHairStochastic;
+	o_json["PointBodyMarkCheck"] = settings.PointBodyMarkCheck;
+	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
 	o_json["PointV2FastPath"] = settings.PointV2FastPath;  // (53aa)

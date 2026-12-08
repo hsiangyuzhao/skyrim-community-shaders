@@ -110,7 +110,13 @@ namespace RayTracingRT
 		float threshold = 0.5f;   // pass when alpha >= threshold (0-1)
 		float alphaScale = 1.0f;  // material alpha
 		float uvTransform[4] = { 0.0f, 0.0f, 1.0f, 1.0f };  // offset xy, scale zw
+		std::uint32_t flags = 0;  // (53af) AlphaInfoGpu::flags: kAlphaFlagHair | kAlphaFlagGreater | raster threshold (0-255) << 8
 	};
+	// (53af) AlphaMaterial::flags (Visibility.hlsli kAlphaFlag*): the shape is hair class (the 53z part class; the own-hair caster rule's "Hair
+	// Only"), its raster alpha test is "greater" (else greater-or-equal), and bits 8 - 15 its raster threshold (stochastic own-hair alpha).
+	inline constexpr std::uint32_t kAlphaFlagHair = 1u;
+	inline constexpr std::uint32_t kAlphaFlagGreater = 2u;
+	inline constexpr std::uint32_t kAlphaFlagRasterShift = 8u;
 
 	struct AlphaStats
 	{
