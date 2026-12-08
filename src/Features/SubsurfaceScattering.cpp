@@ -20,7 +20,13 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	HumanProfile,
 	BurleySamples,
 	MeanFreePathBase,
-	MeanFreePathHuman)
+	MeanFreePathHuman,
+	FixBurleyUnits,
+	FixBurleyProfile,
+	FixBurleyStratified,
+	FixRoundKernel,
+	FixSampleBounds,
+	FixSkinTaps)
 
 void SubsurfaceScattering::DrawSettings()
 {
@@ -115,6 +121,8 @@ void SubsurfaceScattering::DrawSettings()
 				ImGui::TreePop();
 			}
 		}
+
+		DrawFixes53ag();
 
 		ImGui::Spacing();
 		ImGui::Spacing();
@@ -241,7 +249,12 @@ void SubsurfaceScattering::DrawSSS()
 
 		blurCBData.SSSS_FOVY = atan(1.0f / cameraData.projMat.m[0][0]) * 2.0f * (180.0f / 3.14159265359f);
 
-		blurCBData.BaseProfile = { settings.BaseProfile.BlurRadius, settings.BaseProfile.Thickness, 0, 0 };
+		// (53ag) The fix switches (asuint in .z, SSSCommon.hlsli kSSSFix*) and, for the round kernel, P[1][1] / P[0][0] in .w (0 / 0 = 53af).
+		const std::uint32_t fixes = (settings.FixBurleyUnits ? 1u : 0u) | (settings.FixBurleyProfile ? 2u : 0u) | (settings.FixBurleyStratified ? 4u : 0u) |
+		                            (settings.FixRoundKernel ? 8u : 0u) | (settings.FixSampleBounds ? 16u : 0u) | (settings.FixSkinTaps ? 32u : 0u);
+		const float p00 = cameraData.projMat.m[0][0], p11 = cameraData.projMat.m[1][1];
+		const float verticalScale = (settings.FixRoundKernel && p00 > 0.0f && p11 > 0.0f) ? p11 / p00 : 0.0f;
+		blurCBData.BaseProfile = { settings.BaseProfile.BlurRadius, settings.BaseProfile.Thickness, std::bit_cast<float>(fixes), verticalScale };
 		blurCBData.HumanProfile = { settings.HumanProfile.BlurRadius, settings.HumanProfile.Thickness, 0, 0 };
 
 		blurCBData.BurleySamples = settings.BurleySamples;
@@ -299,6 +312,52 @@ void SubsurfaceScattering::DrawSSS()
 
 	ID3D11ComputeShader* shader = nullptr;
 	context->CSSetShader(shader, nullptr, 0);
+}
+
+void SubsurfaceScattering::DrawFixes53ag()
+{
+	// (53ag) Each off = 53af; all off = 53af exactly.
+	ImGui::SeparatorText("Fixes");
+	ImGui::Checkbox("Round Scatter (True Vertical Scale)", &settings.FixRoundKernel);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("The scatter is as wide up and down as left and right on the face. Before, the vertical width came from the screen's");
+		ImGui::Text("  horizontal field of view, so on a 16:9 screen it was about 1.8 times too narrow up and down. Both modes.");
+		ImGui::Text("Off: 53af.");
+	}
+	ImGui::Checkbox("Taps Kept Inside the Picture", &settings.FixSampleBounds);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Burley no longer reads one pixel past the picture's edge, and a skin amount above 1 no longer widens the scatter");
+		ImGui::Text("  (ports of upstream fixes #2978 and #3276). Both modes; rarely visible.");
+		ImGui::Text("Off: 53af.");
+	}
+	if (settings.SSMode == 1) {
+		ImGui::Checkbox("Burley: Correct Units", &settings.FixBurleyUnits);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The millimetre / game-unit conversion was the wrong way round: the scatter was about twice as wide as the Mean Free Path");
+			ImGui::Text("  asks, and light leaked across depth steps (nose onto cheek, chin onto neck) because the depth gap looked half its size.");
+			ImGui::Text("Off: 53af.");
+		}
+		ImGui::Checkbox("Burley: One Consistent Profile", &settings.FixBurleyProfile);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The scatter shape follows the Mean Free Path Color and Distance sliders and the skin colour, the same way everywhere");
+			ImGui::Text("  (Christensen & Burley 2015). Before, the samples were placed for a much narrower shape than the one they were weighted");
+			ImGui::Text("  by, so the wide red tail was hardly sampled and the Distance slider did little. Also counts the skin mask once.");
+			ImGui::Text("Off: 53af.");
+		}
+		ImGui::Checkbox("Burley: Stratified Samples", &settings.FixBurleyStratified);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The samples are spread evenly over distances and angles (a spiral) instead of at random: less grain at the same");
+			ImGui::Text("  sample count (port of upstream #3056).");
+			ImGui::Text("Off: 53af.");
+		}
+	} else {
+		ImGui::Checkbox("Separable: Skin Taps Only", &settings.FixSkinTaps);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Hair, eyes and clothing next to the skin no longer bleed their light into it: a blur tap that lands off the skin counts");
+			ImGui::Text("  as the centre pixel, as a tap across a depth step already did.");
+			ImGui::Text("Off: 53af.");
+		}
+	}
 }
 
 void SubsurfaceScattering::DrawBatch38Settings()

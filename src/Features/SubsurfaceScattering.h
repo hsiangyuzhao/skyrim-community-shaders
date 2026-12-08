@@ -40,6 +40,13 @@ public:
 		uint BurleySamples = 16;
 		float4 MeanFreePathBase = { 0.56f, 0.56f, 0.56f, 2.67f };
 		float4 MeanFreePathHuman = { 1.0f, 0.37f, 0.3f, 2.67f };
+		// (53ag) Fixes (each default on, all off = 53af; shader bits SSSCommon.hlsli kSSSFix*, sent in BaseProfile.z / .w):
+		bool FixBurleyUnits = true;       // B1 "Burley: Correct Units"
+		bool FixBurleyProfile = true;     // B3 "Burley: One Consistent Profile"
+		bool FixBurleyStratified = true;  // port cf579d611 "Burley: Stratified Samples"
+		bool FixRoundKernel = true;       // B2 "Round Scatter (True Vertical Scale)"
+		bool FixSampleBounds = true;      // ports 643c9ea4e / 01e6baa "Taps Kept Inside the Picture"
+		bool FixSkinTaps = true;          // B4 "Separable: Skin Taps Only"
 	};
 
 	Settings settings;
@@ -137,6 +144,7 @@ public:
 
 	/// @brief (batch 38) The upgraded chain: pre-pass, then Separable or Burley straight into MAIN (+ DLSS-RR guide).
 	void DrawSSSUpgrade(const Util::DispatchCount& a_dispatchCount);
+	void DrawFixes53ag();  // (53ag)
 	/// @brief (batch 38) Settings UI of the upgrade (Separable scatter mode).
 	void DrawBatch38Settings();
 

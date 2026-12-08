@@ -83,7 +83,8 @@ float4 SSSSBlurCSV2(
 
 	// Step in (one eye's) screen UVs.
 	float2 finalStep = scale * dir;
-	finalStep *= sssAmount;
+	const uint fixes = SSSFixes();  // (53ag)
+	finalStep *= (fixes & kSSSFixBounds) != 0u ? saturate(sssAmount) : sssAmount;  // (53ag) port 01e6baa (#3276)
 	finalStep *= profile.x;  // Modulate it using the profile
 
 	// Per-pixel rotation to break separable axis-aligned banding
@@ -92,6 +93,8 @@ float4 SSSSBlurCSV2(
 
 	// Screen UV -> texture UV: dynamic resolution, and in VR each eye is half the buffer wide.
 	float2 uvToTexture = FrameBuffer::DynamicResolutionParams1.xy;
+	const float2 roundScale = float2(1.0, SSSVerticalScale());  // (53ag) B2: after the rotation, so every direction is round in the world
+	const bool skinTaps = (fixes & kSSSFixSkinTaps) != 0u;     // (53ag) B4
 #if defined(VR)
 	uvToTexture.x *= 0.5;
 #endif
@@ -101,7 +104,7 @@ float4 SSSSBlurCSV2(
 		float2 offset = Kernels[i].a * finalStep;
 
 		// Apply randomized rotation (in screen space, before the anisotropic VR/DR scale)
-		offset = mul(offset, rotationMatrix) * uvToTexture;
+		offset = mul(offset, rotationMatrix) * roundScale * uvToTexture;
 
 		float2 sampleCoord = texcoord + offset;
 
@@ -116,6 +119,13 @@ float4 SSSSBlurCSV2(
 		// If the difference in depth is huge, we lerp color back to "colorM":
 		float s = saturate(profile.y * distanceToProjectionWindow * abs(depthM - depth));
 		color = lerp(color, colorM.rgb, s * s);
+		// (53ag) B4: a tap on hair, eyes or clothing (no skin mask) counts as the centre, like a tap across a depth step (UE: other profiles
+		// rejected), so their light does not bleed into the skin.
+		[branch] if (skinTaps)
+		{
+			if (MaskTexture.SampleLevel(PointSampler, sampleCoord, 0).x <= 0.0)
+				color = colorM.rgb;
+		}
 
 		// Accumulate:
 		colorBlurred.rgb += Kernels[i].rgb * color.rgb;

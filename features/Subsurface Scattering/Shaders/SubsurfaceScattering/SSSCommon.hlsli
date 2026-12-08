@@ -29,6 +29,18 @@ cbuffer PerFrameSSS : register(b1)
 	float4 MeanFreePathHuman;
 };
 
+// (53ag) Fix switches (Subsurface Scattering page; 0 = 53af exactly): asuint(BaseProfile.z). BaseProfile.w = P[1][1] / P[0][0] (the
+// projection's vertical / horizontal scale: the screen aspect for square pixels) for kSSSFixRound. BaseProfile.zw were unused (0).
+static const uint kSSSFixUnits = 1u;       // B1 Burley: mm -> game units divides by GAME_UNIT_TO_CM (spread), depth units -> mm multiplies
+static const uint kSSSFixProfile = 2u;     // B3 Burley: one consistent profile (real albedo, MFP colour x distance, pdf of the widest channel),
+                                           //    the tap mask applied once
+static const uint kSSSFixStratified = 4u;  // port jiayev cf579d611 (#3056): stratified radii on a golden-angle spiral
+static const uint kSSSFixRound = 8u;       // B2 both modes: the vertical scale from the projection's own vertical term (round in the world)
+static const uint kSSSFixBounds = 16u;     // ports 643c9ea4e (#2978) min() pixel bound / the Burley edge index, 01e6baa (#3276) saturate(sssAmount)
+static const uint kSSSFixSkinTaps = 32u;   // B4 Separable: a tap on a non-skin pixel counts as the centre (as the depth test does)
+uint SSSFixes() { return asuint(BaseProfile.z); }
+float SSSVerticalScale() { return (SSSFixes() & kSSSFixRound) != 0u ? BaseProfile.w : 1.0; }
+
 float3 SSSDecodeAlbedo(float3 encodedAlbedo)
 {
 	float3 albedo = encodedAlbedo / Color::PBRLightingScale;
