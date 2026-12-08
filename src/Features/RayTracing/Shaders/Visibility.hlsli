@@ -60,7 +60,7 @@ static const uint kVisHairStoch = 32u;
 //                     No published precedent for this exact test (Cycles / Hanika handle the convex case only); thresholds measured.
 static const uint kVisNearRelease = 64u;
 // Values: tools/bodyrender "ai" on the user's head and body, 4 views x 9 lights (specs/spec-batch53ai.md). kVisNearReleaseT: the largest
-// distance that leaves the own shadows from 1.5 u on (nose, chin, breasts) unchanged in every case (1.5 already lets some through);
+// distance that leaves the own shadows from 1.5 u on (nose, chin, breasts) unchanged in every case (1.5 already lets some through: 16 of 36 cases, up to +0.007);
 // the facet re-hits (2-ring blockers) lie at t p50 0.3 - 1.0, p90 0.6 - 2.0 (t / the pixel triangle's longest edge p90 1.6).
 // kVisNearReleaseCos: the folds (under the breasts, the armpit, the jaw over the neck) meet skin whose smooth normal is turned away
 // (Ns . Ns_blocker p50 -0.4 .. 0.0, p90 0.3 - 0.55), the facet re-hits face the same way (p50 0.6 - 0.99); without this test the near
