@@ -49,6 +49,10 @@ static const uint kHairFirstPerson = 4u;  // the player is in first person: noth
 // 8u: (53aj draft) the 3 x 3 group filter -- removed (harness 53aj: it doubled the error of the accumulated result, the upscaler's history
 // already takes the noise of one ray per light per frame).
 static const uint kHairStoch = 16u;       // the wearer's own hair cards by Partial Transmission (53af C, Visibility.hlsli kVisHairStoch)
+// (53al2) Hair Shadow Density (RayTracing.cpp kHairFlagDensity): hair cards shadow a hair pixel by density x coverage (Visibility.hlsli
+// VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
+// (this pass has no character TMin split to fix: every cut-out is tested from kHairTMin at its ray-tracing alpha test, as before).
+static const uint kHairDensity = 32u;
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
 static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
@@ -117,7 +121,7 @@ bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key
 
 /// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
-/// Transmission), other cut-outs by AlphaBlocks; past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
+/// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
 bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owner, float ownerTMax, uint recvKey, uint recvInst, uint recvGeom,
 	uint recvPrim, float footprint, bool a_stoch, out float o_tHit)
 {
@@ -149,7 +153,7 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 			}
 			else
 			{
-				blocks = AlphaBlocks(id, prim, bary, footprint);
+				blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53al2) other actors' hair under Hair Shadow Density; else AlphaBlocks
 			}
 			if (!blocks)
 				budget -= 1u;
@@ -186,7 +190,11 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
 	const bool stoch = (hairFlags & kHairStoch) != 0u;
-	[branch] if (stoch)
+	[branch] if ((hairFlags & kHairDensity) != 0u)
+	{
+		g_visHairDensity = float((hairFlags >> 8u) & 0xFFu) * (1.0 / 255.0);  // (53al2)
+	}
+	[branch] if (stoch || (hairFlags & kHairDensity) != 0u)
 	{
 		VisSetPixelSeed(uint2(p), frame);
 	}

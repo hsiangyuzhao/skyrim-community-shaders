@@ -452,6 +452,9 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagFirstPerson = 4u;
 	// 8u: (53aj draft) the 3 x 3 group filter, removed (TraceHairCS header).
 	inline constexpr std::uint32_t kHairFlagStoch = 16u;
+	// (53al2) Hair Shadow Density: TraceHairCS kHairDensity, the density x 255 in bits 8 - 15 of the same word (Params.x is a bit pattern).
+	inline constexpr std::uint32_t kHairFlagDensity = 32u;
+	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
