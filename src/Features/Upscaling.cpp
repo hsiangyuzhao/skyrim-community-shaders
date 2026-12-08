@@ -1041,8 +1041,10 @@ void Upscaling::SetRayReconstruction(bool a_on)
 
 bool Upscaling::RRRunning()
 {
+	// (53ar) + the RR interop textures exist: without them the evaluate is skipped (no result, so rrEvaluateOk stays true), and a failed
+	// creation is retried only when RR is switched; the participants must then run their own denoisers, not raw rays.
 	return loaded && settings.enableDLSSRR && streamline.featureDLSS_RR && GetUpscaleMethod() == UpscaleMethod::kDLSS && d3d12SwapChainActive &&
-	       rrEvaluateOk;
+	       dx12SwapChain.RRResourcesPresent() && rrEvaluateOk;
 }
 
 const char* Upscaling::RRUnavailableReason() const
@@ -1066,6 +1068,8 @@ const char* Upscaling::RRNotRunningReason()
 		return "Upscaling is not set to DLSS.";
 	if (!d3d12SwapChainActive)
 		return "the DLSS interop is not active.";
+	if (!dx12SwapChain.RRResourcesPresent())
+		return "its textures are not created yet, or could not be created (low video memory? see the log; switch RR off and on to retry).";
 	return "the last Ray Reconstruction evaluate failed (see the log).";
 }
 
