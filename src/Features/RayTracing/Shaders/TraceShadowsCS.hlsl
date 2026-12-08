@@ -174,6 +174,7 @@ float2 WorldNoise(float3 P, float dist)
 static const uint kAlphaTextureSlots = 4096u;    // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 32u;   // per ray; past it the ray counts as blocked (bounded cost)
+static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
 static const float kAlphaTextureWorld = 128.0;   // assumed world size of one texture repeat (mip estimate only)
 
 struct AlphaInfo
@@ -208,8 +209,10 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 	if (instanceID == 0u)
 		return true;
 	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles)
+	if (primitive >= info.Triangles) {
+		g_alphaUnread = true;  // (53az) no readable record here (Visibility.hlsli VisUnreadableBlocks)
 		return true;
+	}
 	const uint base = info.UvBase + primitive * 2u;
 	const uint2 c0 = AlphaUVs[base];
 	const uint2 c1 = AlphaUVs[base + 1u];
@@ -218,8 +221,10 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
 	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
 	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
+	if (!all(isfinite(uv))) {
+		g_alphaUnread = true;  // (53az)
 		return true;
+	}
 	// Never below 64 texels across: coarser mips average the cut-out away (alpha-test fade).
 	// (45j, kFlagAlphaFootprint) Never below 256 texels, the 256x256 copies always at their top
 	// mip, and the threshold eased a little with the mip so thin leaves keep their coverage.
@@ -446,7 +451,7 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+		if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 								footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 		{
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
@@ -511,9 +516,15 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
 		if (budget == 0u) {
-			DBG_CAND(q, kVerdictCommitted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
+			// (53az) kVisAzBudget: a character cut-out past the budget at its average coverage (closest hit goes on), else solid as before.
+			const bool past = (g_visAz & kVisAzBudget) != 0u && q.CandidateInstanceID() != 0u &&
+			                  (AlphaInfos[q.CandidateInstanceID() - 1u].Flags & kAlphaFlagCharacter) != 0u;
+			if (!past || VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction)) {
+				DBG_CAND(q, kVerdictCommitted, kRuleNone);
+				q.CommitNonOpaqueTriangleHit();
+				if (!past)
+					q.Abort();
+			}
 			continue;
 		}
 		budget -= 1u;
@@ -564,7 +575,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 		bool blocks = q.CandidateInstanceID() == 0u;
 #	if defined(RT_ALPHA)
 		if (!blocks) {
-			if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
+			if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -865,6 +876,7 @@ groupshared float gsT[64];
 	const uint frame = uint(C.Params.y) & 1023u;
 #if defined(RT_CHARACTERS)
 	g_visAy = uint(C.Params.y) >> 10u;
+	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;
@@ -926,7 +938,7 @@ groupshared float gsT[64];
 	}
 	g_visClothCov = (flags & kFlagSunClothCov) != 0u;
 	g_visClothStrength = float((worldW >> 8u) & 0xFFu) * (1.0 / 255.0);
-	[branch] if ((flags & (kFlagSunHairDensity | kFlagSunClothCov)) != 0u)
+	[branch] if ((flags & (kFlagSunHairDensity | kFlagSunClothCov)) != 0u || g_visAz != 0u)  // (53az) its stochastic resolve too
 	{
 		VisSetPixelSeed(uint2(p), frame);
 	}

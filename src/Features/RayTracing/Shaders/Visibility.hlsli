@@ -96,6 +96,14 @@ static const float kVisRecvOnCard = 0.5;
 // raster alpha test threshold (0 - 255, NiAlphaProperty).
 static const uint kAlphaFlagHair = 1u;
 static const uint kAlphaFlagGreater = 2u;
+static const uint kAlphaFlagCharacter = 4u;  // (53az) a character's cut-out (Backend kAlphaFlagCharacter; world records never have it)
+// (53az) The cut-out policy bits and counters (functions below, under RT_ALPHA: VisBudgetBlocks / VisUnreadableBlocks).
+static const uint kVisAzBudget = 1u;
+static const uint kVisAzUnreadable = 2u;
+static const float kVisUnreadableHair = 0.5;
+static uint g_visAz = 0u;
+static uint g_visCntUnreadable = 0u;
+static bool g_visRayBudget = false;
 
 // (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
 // the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
@@ -185,6 +193,60 @@ bool VisIsHair(uint a_id)
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
 }
 
+// (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
+//   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out no
+//                     longer blocks as solid (the next candidate in traversal order -- not the nearest -- used to stop the whole ray, so one
+//                     arbitrary hair triangle cast its full, straight-edged shape: the plates on dense hair). It keeps being evaluated at its
+//                     prefiltered average coverage (the record's coarsest mip x vertex alpha: one cheap fetch, Williams 1983), resolved as the
+//                     ray's other coverage candidates are: multiplied into the transmittance (g_visTransmit, 53ax) or by stochastic transparency
+//                     (Enderton et al. 2010: block with probability = coverage, the expected transmittance unchanged). The ray still ends on any
+//                     opaque hit or once its transmittance is used up, so the cost stays bounded (a few dozen layers at most). World cut-outs
+//                     (foliage, window lattices) keep the old rule (solid past the budget).
+//   kVisAzUnreadable  "Cut-outs Without Readable Alpha: Partly Transparent": a character cut-out whose record cannot be read at the hit (the
+//                     primitive past its record's triangles, a non-finite texcoord) is not a solid plate: hair class blocks kVisUnreadableHair x
+//                     Hair Shadow Density, other character cut-outs the clothing Shadow Strength; world records stay solid.
+// g_visCntUnreadable / g_visRayBudget: per-thread counts for the status line (RayCounter words 12 - 14).
+
+/// (53az) A character cut-out whose alpha cannot be read here: blocks? (counted; solid unless kVisAzUnreadable and a character record).
+bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
+{
+	g_visCntUnreadable += 1u;
+	if ((g_visAz & kVisAzUnreadable) == 0u || a_id == 0u)
+		return true;
+	const uint flags = AlphaInfos[a_id - 1u].Flags;
+	if ((flags & kAlphaFlagCharacter) == 0u)
+		return true;  // world cut-outs: solid as before
+	const float f = (flags & kAlphaFlagHair) != 0u ? kVisUnreadableHair * (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength;
+	[branch] if (g_visTransmit)
+	{
+		return VisTransmitThrough(f);
+	}
+	return f > VisXi(a_dir, a_id, a_prim);
+}
+
+/// (53az) A cut-out candidate past the ray's candidate budget: blocks? (old rule: always; kVisAzBudget: character cut-outs at their average coverage).
+bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
+{
+	if ((g_visAz & kVisAzBudget) == 0u || a_id == 0u)
+		return true;
+	const uint flags = AlphaInfos[a_id - 1u].Flags;
+	if ((flags & kAlphaFlagCharacter) == 0u)
+		return true;  // world cut-outs: solid past the budget, as before
+	g_visRayBudget = true;
+	float alpha;
+	uint aflags;
+	if (!AlphaCoverage(a_id, a_prim, a_bary, 1.0e6, true, alpha, aflags))
+		return VisUnreadableBlocks(a_id, a_prim, a_dir);
+	float f = alpha;  // the coarsest mip: the texture's average coverage there, x vertex alpha
+	if ((flags & kAlphaFlagHair) != 0u && g_visHairDensity >= 0.0)
+		f *= g_visHairDensity;
+	[branch] if (g_visTransmit)
+	{
+		return VisTransmitThrough(f);
+	}
+	return f > VisXi(a_dir, a_id, a_prim);
+}
+
 /// (53al) Hair Shadow Density (g_visHairDensity >= 0): a hair-class candidate blocks with probability density x coverage -- every layer of
 /// hair a ray crosses lets 1 - density x coverage of the light through, so N layers transmit Prod(1 - d c_i) once the denoiser has averaged the
 /// rays (stochastic transparency, Enderton et al. 2010, as 53af C.). The coverage is the one AlphaBlocks tests (texel, mip, vertex alpha); its
@@ -194,7 +256,7 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	float alpha;
 	uint flags;
 	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
-		return true;  // as AlphaBlocks: no readable record / texcoord = solid
+		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
 	DBG_ALPHA(alpha * g_visHairDensity, max(xi, raster));
@@ -214,7 +276,9 @@ bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, floa
 	{
 		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
 	}
-	return AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+	g_alphaUnread = false;
+	const bool solidTest = AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+	return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 }
 
 /// (53al) Own Clothing Cut-outs: Average Coverage (g_visClothCov): a non-hair cut-out of the receiving character (fishnet, lace) blocks with
@@ -228,7 +292,7 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 	float alpha;
 	uint flags;
 	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, flags))
-		return true;
+		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // (53az)
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float block = alpha * g_visClothStrength;  // (53ax) Shadow Strength: the fraction of the coverage that blocks
 	DBG_ALPHA(block, xi);
@@ -250,12 +314,14 @@ bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, f
 	}
 	[branch] if (!a_stoch)
 	{
-		return AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+		g_alphaUnread = false;
+		const bool solidTest = AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+		return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 	}
 	float alpha;
 	uint flags;
 	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
-		return true;  // as AlphaBlocks: no readable record / texcoord = solid
+		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
 	DBG_ALPHA(alpha, max(xi, raster));
@@ -556,7 +622,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 					continue;
 				}
 				const float fp = (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + tc * (a_footprintPerT + g_visConePerT);
-				if (budget == 0u || VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), fp, dir)) {
+				if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), fp, dir)) {
 					DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
 					q.CommitNonOpaqueTriangleHit();
 					if (!closest)
@@ -580,7 +646,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 					DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 					continue;
 				}
-				if (budget == 0u || VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + tc * a_footprintPerT, dir, hairStoch)) {
+				if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + tc * a_footprintPerT, dir, hairStoch)) {
 					DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
 					q.CommitNonOpaqueTriangleHit();
 					if (!closest)
@@ -707,7 +773,7 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 			}
 		} else {
 #if defined(RT_ALPHA)
-			blocks = budget == 0u || VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + t * a_perT, a_dir);
+			blocks = budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + t * a_perT, a_dir);
 			if (!blocks) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				budget -= 1u;

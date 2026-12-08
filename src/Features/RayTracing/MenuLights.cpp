@@ -337,6 +337,21 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::BeginDisabled(!settings.VisReferenceRules);
 		ImGui::Indent();
+		// (53az) Visibility.hlsli kVisAz* (point lights, the sun and the hair pass; character cut-outs only). Alphabetical position in this group.
+		ImGui::Checkbox("Cut-outs Without Readable Alpha: Partly Transparent", &settings.VisAzUnreadable);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A character's hair card or see-through clothing whose texture cannot be read at the spot a shadow ray meets it no longer");
+			ImGui::Text("  blocks like a solid plate: hair lets half the light through (times Hair Shadow Density), clothing as its Shadow Strength");
+			ImGui::Text("  says. Walls, windows and plants keep the old rule. How often it happens is shown under 'Hair: Own Shadow Rays'; the");
+			ImGui::Text("  shapes whose alpha could not be set up at all are named once each in CommunityShaders.log ('alpha unreadable').");
+		}
+		ImGui::Checkbox("Cut-outs: No Solid Cards Past the Layer Limit", &settings.VisAzBudget);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A shadow ray tests at most 24 - 32 see-through layers (hair cards, lace) at full detail. Past that, the next layer it met");
+			ImGui::Text("  used to block it completely -- one whole hair card acting as a solid plate, which cast straight-edged dark patches on");
+			ImGui::Text("  dense hair (and on the wall behind it). Now the remaining layers let light through by their average coverage instead.");
+			ImGui::Text("  Character cut-outs only; plants and windows keep the old rule.");
+		}
 		// (53ay) Visibility.hlsli kVisAy* (point lights and the sun; Params.y >> 10). Alphabetical position in this group; sub-switches alphabetical.
 		ImGui::Checkbox("Own Body Shadows: 53ay Rules", &settings.VisAy);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -558,6 +573,19 @@ void RayTracing::DrawPointLightPage()
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("Shows whether the hair pass of 'Hair: Own Shadow Rays' (and Advanced Skin's 'Transmission Not Cut by Shadows', which");
 					ImGui::Text("  uses the same layer) actually runs, and if not, why. 'waiting' only means there was nothing to trace this frame.");
+				}
+				// (53az) RayCounter words 12 - 14 (per frame).
+				{
+					const auto& zs = backend.GetStats();
+					auto num = [](std::int64_t a_v) { return a_v >= 0 ? std::format("{}", a_v) : std::string("?"); };
+					ImGui::TextDisabled("Per frame: %s hair rays and %s point-light samples past the layer limit; %s cut-out hits with unreadable alpha",
+						num(zs.azHairBudgetRaysPerFrame).c_str(), num(zs.azPointBudgetPerFrame).c_str(), num(zs.azUnreadablePerFrame).c_str());
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("Layer limit: shadow rays that crossed more see-through layers than are tested in full (before 53az the next layer");
+						ImGui::Text("  blocked them as a solid plate; see 'Cut-outs: No Solid Cards Past the Layer Limit'). Unreadable alpha: hits on a");
+						ImGui::Text("  cut-out whose texture could not be read there (solid unless 'Cut-outs Without Readable Alpha: Partly Transparent').");
+						ImGui::Text("  Both counted on the hair pass and the point lights (the sun is not counted).");
+					}
 				}
 				ImGui::Unindent();
 			}

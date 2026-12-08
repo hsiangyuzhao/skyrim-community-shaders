@@ -4,6 +4,7 @@
 #include "Relevance.h"  // (47u)
 
 #include <atomic>
+#include <set>
 
 /**
  * @brief (45i, RT characters) Skinned characters for the ray-traced sun shadows.
@@ -388,6 +389,7 @@ namespace RayTracingCharacters
 		std::uint32_t filterEpoch_ = 0;
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
+		std::set<std::string> alphaLogged_;  // (53az) shape names whose alpha / hair-without-alpha reason was logged once
 		// (53p) Why a shape was left out (recorded when it was judged: Capture returned nothing, or past the shape cap), per geometry.
 		struct ShapeNote
 		{

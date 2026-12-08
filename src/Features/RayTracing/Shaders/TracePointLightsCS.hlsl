@@ -387,6 +387,7 @@ static bool g_visTransmitOn = false;  // set once in main; SlotRay arms g_visTra
 // (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRay aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
 static const uint kParamAimOwnLamp = 8388608u;
 static bool g_aimOwnLamp = false;
+static uint g_cntBudgetRays = 0u;  // (53az) this pixel's samples whose rays went past the cut-out budget
 // (53ay) Params.y = the frame (0 - 1023) + 1024 x the "Own Body Shadows: 53ay Rules" word (Visibility.hlsli g_visAy; 5 bits, exact in a float).
 uint PLFrame()
 {
@@ -396,6 +397,9 @@ static const uint kTMinAll = 0xFFFFFFFFu;
 static uint g_tminKey = 0xFFFFFFFFu;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kAyBodyWord = 10u;   // (53ay) RayCounter words: [10] body receivers, [11] of which found by this frame's probe alone
+static const uint kAzHairBudgetWord = 12u;  // (53az) RayCounter words: [12] hair-pass rays past the cut-out budget (TraceHairCS),
+static const uint kAzBudgetWord = 13u;      //   [13] point samples past it, [14] unreadable cut-out records met (point + hair pass)
+static const uint kAzUnreadWord = 14u;
 static const uint kAyAddedWord = 11u;
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
@@ -507,6 +511,7 @@ static const float kBeamBlockerRange = 2048.0;
 static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 24u;  // per ray; past it the ray counts as blocked (bounded cost)
+static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
 static const float kAlphaTextureWorld = 128.0;  // assumed world size of one texture repeat (mip estimate only)
 
 struct AlphaInfo
@@ -538,8 +543,10 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 	if (instanceID == 0u)
 		return true;
 	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles)
+	if (primitive >= info.Triangles) {
+		g_alphaUnread = true;  // (53az) no readable record here (Visibility.hlsli VisUnreadableBlocks)
 		return true;
+	}
 	const uint base = info.UvBase + primitive * 2u;
 	const uint2 c0 = AlphaUVs[base];
 	const uint2 c1 = AlphaUVs[base + 1u];
@@ -548,8 +555,10 @@ bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
 	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
 	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
 	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
+	if (!all(isfinite(uv))) {
+		g_alphaUnread = true;  // (53az)
 		return true;
+	}
 	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
 	float alpha;
 	[branch] if (info.Texture & kAlphaFallbackBit)
@@ -768,7 +777,8 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)) {
+		if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) :
+		                     VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)) {
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
 		} else {
@@ -815,7 +825,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
 		if (!blocks) {
-			if (budget == 0u || VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir))
+			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir))
 				blocks = true;
 			else {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -909,7 +919,8 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 				continue;
 			}
 #if defined(RT_ALPHA)
-			if (budget == 0u || VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir, (a_hairRules & kVisHairStoch) != 0u)) {
+			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) :
+			                     VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir, (a_hairRules & kVisHairStoch) != 0u)) {
 				DBG_CAND(q, kVerdictCommitted, kRuleNone);
 				q.CommitNonOpaqueTriangleHit();
 				q.Abort();
@@ -938,7 +949,7 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 			// (53al) Own Clothing Cut-outs: Average Coverage: a non-hair cut-out of the receiver (fishnet, lace) at its coverage prefiltered over
 			// the pixel's footprint plus the light cone's growth to the hit (g_visConePerT); other cut-outs as before (hair: VisCutBlocks).
 			const bool ownCloth = g_visClothCov && key == receiver && !VisIsHair(id);
-			if (budget == 0u || (ownCloth ? VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + t * g_visConePerT, dir) :
+			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : (ownCloth ? VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + t * g_visConePerT, dir) :
 			                                VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)))
 				blocks = true;
 			else {
@@ -1406,6 +1417,9 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		}
 #endif
 	}
+	// (53az) This sample's rays went past the cut-out budget (status line: RayCounter word 13).
+	g_cntBudgetRays += g_visRayBudget ? 1u : 0u;
+	g_visRayBudget = false;
 	// (53ax) The coverage candidates' transmittance (g_visTransmit): a lit or partly lit sample keeps that share of its light -- a partial
 	// shadow as the body rules' (the fractional encoding of kFlagSoftCut); tHit 0 when it was lit (no single blocker: the layers lie on or
 	// near the receiver, so the denoisers keep the pattern sharp). A full shadow stays full.
@@ -1676,6 +1690,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
+	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
 		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
@@ -1684,7 +1699,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_visClothStrength = float((paramWord >> kParamClothStrengthShift) & 0xFFu) * (1.0 / 255.0);  // (53ax)
 	g_visTransmitOn = (paramWord & kParamTransmit) != 0u;                                          // (53ax)
 	g_aimOwnLamp = (paramWord & kParamAimOwnLamp) != 0u;  // (53ax)
-	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u)
+	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u || g_visAz != 0u)
 	{
 		VisSetPixelSeed(uint2(p), PLFrame());  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
 	}
@@ -2469,6 +2484,16 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		if (WaveIsFirstLane() && tracedCount > 0u) {
 			uint previousTraced;
 			RayCounter.InterlockedAdd(kTracedPixelWord * 4u, tracedCount, previousTraced);
+		}
+	}
+	// (53az) RayCounter words [13] point samples past the cut-out budget, [14] unreadable cut-out records met (point trace + hair pass).
+	{
+		const uint budgetSum = WaveActiveSum(g_cntBudgetRays);
+		const uint unreadSum = WaveActiveSum(g_visCntUnreadable);
+		if (WaveIsFirstLane() && (budgetSum | unreadSum) != 0u) {
+			uint previousAz;
+			RayCounter.InterlockedAdd(kAzBudgetWord * 4u, budgetSum, previousAz);
+			RayCounter.InterlockedAdd(kAzUnreadWord * 4u, unreadSum, previousAz);
 		}
 	}
 	// (53ay) RayCounter words [10] body receivers this frame, [11] of which found by this frame's probe alone (Receiver Found This Frame).

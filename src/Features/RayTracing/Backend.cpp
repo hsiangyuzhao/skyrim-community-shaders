@@ -3932,6 +3932,9 @@ namespace RayTracingRT
 				stats_.hairPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[9] - pointCounterWords_[9]) / frames);
 				stats_.ayBodyPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[10] - pointCounterWords_[10]) / frames);  // (53ay)
 				stats_.ayAddedPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[11] - pointCounterWords_[11]) / frames);
+				stats_.azHairBudgetRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[12] - pointCounterWords_[12]) / frames);  // (53az)
+				stats_.azPointBudgetPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[13] - pointCounterWords_[13]) / frames);
+				stats_.azUnreadablePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[14] - pointCounterWords_[14]) / frames);
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;

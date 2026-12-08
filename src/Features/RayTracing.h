@@ -877,6 +877,16 @@ public:
 		bool VisAyThisFrame = true;
 		bool VisAySelfId = true;
 		bool VisAyHorizon = true;
+		// (53az) Cut-out policies (Reference Rules group; Visibility.hlsli kVisAz*, the rules word's bits 5 - 6): VisAzBudget "Cut-outs: No Solid Cards
+		//   Past the Layer Limit", VisAzUnreadable "Cut-outs Without Readable Alpha: Partly Transparent" (both: character cut-outs only).
+		bool VisAzBudget = true;
+		bool VisAzUnreadable = true;
+		/// (53az) The traces' rules word: the 53ay bits | the 53az bits << 5 (Params.y >> 10).
+		[[nodiscard]] std::uint32_t RulesWord() const
+		{
+			const std::uint32_t az = VisReferenceRules ? ((VisAzBudget ? 1u : 0u) | (VisAzUnreadable ? 2u : 0u)) : 0u;
+			return AyWord() | (az << 5);
+		}
 		/// (53ay) The kVisAy* word for the traces (0 = the 53ax rules).
 		[[nodiscard]] std::uint32_t AyWord() const
 		{

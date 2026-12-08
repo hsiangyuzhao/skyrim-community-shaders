@@ -4096,7 +4096,7 @@ void RayTracing::RunFrame()
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u);
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
-	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.AyWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
+	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
 	std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
 	input.constants.params[3] = kMaxRayLength;
 	input.constants.renderSize[0] = static_cast<float>(width);
@@ -5459,7 +5459,7 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
-	c.params[1] = static_cast<float>(frameIndex % 1024);
+	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53az) + the rules word (TraceHairCS: the 53az cut-out policies)
 	std::memcpy(&c.params[2], &pointFlags, sizeof(float));
 	c.params[3] = static_cast<float>(tag);
 	std::copy_n(a_input.constants.toSun, 3, c.sun);
@@ -7131,7 +7131,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextCamera[1] = a_camY;
 	pointNextCamera[2] = a_camZ;
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
-	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.AyWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
+	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
 	std::memcpy(&c.params[2], &flags, sizeof(float));
 	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter needs the body rules' receiver).
 	std::uint32_t paramWord = K;

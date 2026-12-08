@@ -70,6 +70,7 @@ static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 128 are kHair
 // (53ax) bit 17: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; RayTracing.cpp kHairFlagTransmit):
 // hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light instead of the per-ray coin flip.
 static const uint kHairTransmit = 0x20000u;
+static uint g_hairBudgetRays = 0u;  // (53az) this pixel's character rays that went past the cut-out budget (RayCounter word 12)
 static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this pass (not in [0]: the point trace's count stays its own), [9] hair pixels answered
 static const uint kHairPixelWord = 9u;
 static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
@@ -159,8 +160,12 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
 			continue;  // the card the ray leaves
 		const uint id = q.CandidateInstanceID();
-		bool blocks = id == 0u || budget == 0u;
-		[branch] if (!blocks)
+		bool blocks = id == 0u;
+		[branch] if (!blocks && budget == 0u)
+		{
+			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
+		}
+		else if (!blocks)
 		{
 			const uint prim = q.CandidatePrimitiveIndex();
 			const float2 bary = q.CandidateTriangleBarycentrics();
@@ -180,6 +185,8 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 			q.Abort();
 		}
 	}
+	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
+	g_visRayBudget = false;
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -261,8 +268,12 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 			continue;  // the body itself (and its other cut-outs): crossed
 		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
 			continue;
-		bool blocks = id == 0u || budget == 0u;
-		[branch] if (!blocks)
+		bool blocks = id == 0u;
+		[branch] if (!blocks && budget == 0u)
+		{
+			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
+		}
+		else if (!blocks)
 		{
 			const uint prim = q.CandidatePrimitiveIndex();
 			const float2 bary = q.CandidateTriangleBarycentrics();
@@ -275,6 +286,8 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 			q.Abort();
 		}
 	}
+	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
+	g_visRayBudget = false;
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -283,7 +296,9 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 {
 	const int2 p = int2(dtid.xy);
 	const uint hairFlags = asuint(C.Params.x);
-	const uint frame = uint(C.Params.y);
+	const uint frame = uint(C.Params.y) & 1023u;  // (53az) + the rules word above it (RayTracing.cpp PrepareHair)
+	g_visAy = uint(C.Params.y) >> 10u;
+	g_visAz = (g_visAy >> 5u) & 3u;
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
 	const bool stoch = (hairFlags & kHairStoch) != 0u;
@@ -292,7 +307,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	{
 		g_visHairDensity = float((hairFlags >> 8u) & 0xFFu) * (1.0 / 255.0);  // (53al2)
 	}
-	[branch] if (stoch || (hairFlags & kHairDensity) != 0u)
+	[branch] if (stoch || (hairFlags & kHairDensity) != 0u || g_visAz != 0u)
 	{
 		VisSetPixelSeed(uint2(p), frame);
 	}
@@ -473,6 +488,16 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 		y |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
 		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag);
 		HairLayer[p] = uint4(word0 & 0xFFFFu, word0 >> 16u, y & 0xFFFFu, y >> 16u);
+	}
+	// (53az) RayCounter words [12] hair-pass rays past the cut-out budget, [14] unreadable cut-out records met.
+	{
+		const uint budgetSum = WaveActiveSum(g_hairBudgetRays);
+		const uint unreadSum = WaveActiveSum(g_visCntUnreadable);
+		if (WaveIsFirstLane() && (budgetSum | unreadSum) != 0u) {
+			uint previousAz;
+			RayCounter.InterlockedAdd(kAzHairBudgetWord * 4u, budgetSum, previousAz);
+			RayCounter.InterlockedAdd(kAzUnreadWord * 4u, unreadSum, previousAz);
+		}
 	}
 	const uint waveRays = WaveActiveSum(rays);
 	const uint wavePixels = WaveActiveCountBits(hair);

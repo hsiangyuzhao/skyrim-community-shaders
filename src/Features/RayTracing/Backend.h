@@ -116,6 +116,7 @@ namespace RayTracingRT
 	// Only"), its raster alpha test is "greater" (else greater-or-equal), and bits 8 - 15 its raster threshold (stochastic own-hair alpha).
 	inline constexpr std::uint32_t kAlphaFlagHair = 1u;
 	inline constexpr std::uint32_t kAlphaFlagGreater = 2u;
+	inline constexpr std::uint32_t kAlphaFlagCharacter = 4u;  // (53az) a character's record (Visibility.hlsli kAlphaFlagCharacter)
 	inline constexpr std::uint32_t kAlphaFlagRasterShift = 8u;
 
 	struct AlphaStats
@@ -777,6 +778,7 @@ namespace RayTracingRT
 		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
 		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) words 8 / 9: Hair: Own Shadow Rays rays, hair pixels answered (per point-trace read-back)
 		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body receivers, of which found by this frame's probe alone
+		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
 		// submission order); the latest point trace submitted; the newest trace whose read-back had an extra rank 4 - 5 wanting slots 4 - 5.

@@ -490,6 +490,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisClothStrength = std::clamp(read("VisClothStrength", defaults.VisClothStrength), 0.0f, 1.0f);  // (53ax)
 		settings.VisCoverageStochastic = read("VisCoverageStochastic", defaults.VisCoverageStochastic);
 		settings.VisAy = read("VisAy", defaults.VisAy);  // (53ay)
+		settings.VisAzBudget = read("VisAzBudget", defaults.VisAzBudget);  // (53az)
+		settings.VisAzUnreadable = read("VisAzUnreadable", defaults.VisAzUnreadable);
 		settings.VisAyProbeWindow = read("VisAyProbeWindow", defaults.VisAyProbeWindow);
 		settings.VisAyExit = read("VisAyExit", defaults.VisAyExit);
 		settings.VisAyThisFrame = read("VisAyThisFrame", defaults.VisAyThisFrame);
@@ -798,6 +800,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisClothStrength"] = settings.VisClothStrength;  // (53ax)
 	o_json["VisCoverageStochastic"] = settings.VisCoverageStochastic;
 	o_json["VisAy"] = settings.VisAy;  // (53ay)
+	o_json["VisAzBudget"] = settings.VisAzBudget;  // (53az)
+	o_json["VisAzUnreadable"] = settings.VisAzUnreadable;
 	o_json["VisAyProbeWindow"] = settings.VisAyProbeWindow;
 	o_json["VisAyExit"] = settings.VisAyExit;
 	o_json["VisAyThisFrame"] = settings.VisAyThisFrame;

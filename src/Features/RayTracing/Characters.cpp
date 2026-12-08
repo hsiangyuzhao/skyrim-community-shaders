@@ -1261,6 +1261,12 @@ namespace RayTracingCharacters
 					a_actor.ref ? a_actor.ref->GetFormID() : 0u, a_what);
 			}
 		};
+		// (53az) "[RayTracing] alpha unreadable: <shape> <reason>", once per shape name (alphaLogged_, at most 256 names).
+		auto logAlpha = [&](const std::string& a_reason) {
+			const std::string name = a_geometry->name.c_str() ? a_geometry->name.c_str() : "";
+			if (alphaLogged_.size() < 256 && alphaLogged_.insert(name).second)
+				logger::info("[RayTracing] alpha unreadable: '{}' of {:08X}: {}", name, a_actor.ref ? a_actor.ref->GetFormID() : 0u, a_reason);
+		};
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		// Shader rules: Lighting shader, casts shadows, no decal / refraction / LOD, not only blended.
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
@@ -1296,6 +1302,8 @@ namespace RayTracingCharacters
 		}
 		if (hair)
 			++(hairKind == 1 ? stats_.hairByTint : stats_.hairByName);
+		if (hair && !alphaTested)
+			logAlpha("hair-class shape without an alpha test (no NiAlphaProperty test): traced as a SOLID surface in the merged character BLAS");  // (53az)
 		if (alphaTested && (!alpha_ || !a_backend.SkinAlphaAvailable())) {
 			++stats_.skipAlphaOff;
 			return nullptr;
@@ -1748,6 +1756,11 @@ namespace RayTracingCharacters
 			const std::uint32_t uvOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
 			if ((test != RE::NiAlphaProperty::TestFunction::kGreater && test != RE::NiAlphaProperty::TestFunction::kGreaterEqual) ||
 				!(flags & RE::BSGraphics::Vertex::VF_UV) || uvOffset + 4 > stride || !rawVertices || !ReadAlpha(lighting, rawAlpha)) {
+				logAlpha((test != RE::NiAlphaProperty::TestFunction::kGreater && test != RE::NiAlphaProperty::TestFunction::kGreaterEqual) ?
+				             std::format("alpha test function {} (only greater / greater-or-equal are traced): not traced", static_cast<int>(test)) :
+				         !(flags & RE::BSGraphics::Vertex::VF_UV) || uvOffset + 4 > stride ? std::string("no texcoord set 0 in the vertex format: not traced") :
+				         !rawVertices ? std::string("no CPU vertex copy: not traced") :
+				                        std::string("diffuse texture / material alpha unreadable (ReadAlpha): not traced"));  // (53az)
 				++stats_.skipAlphaFailed;
 				if (shape->material != RayTracingRT::kNoMaterial)
 					a_backend.ReleaseMaterial(shape->material);  // (48g)
@@ -1768,7 +1781,9 @@ namespace RayTracingCharacters
 			std::copy_n(rawAlpha.uv, 4, material.uvTransform);
 			// (53af) The own-hair caster rule: hair class (the same 53z classification as Diagnostics > Per Shape "class: hair") and the raster
 			// alpha test as the picture draws it (stochastic own-hair alpha passes what the picture never draws).
+			// (53az) kAlphaFlagCharacter: a character's record (the cut-out policies of 53az apply to characters only).
 			material.flags = (shape->partClass == RayProbe::kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) |
+			                 RayTracingRT::kAlphaFlagCharacter |
 			                 (test == RE::NiAlphaProperty::TestFunction::kGreater ? RayTracingRT::kAlphaFlagGreater : 0u) |
 			                 (static_cast<std::uint32_t>(alphaProperty->alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift);
 			const std::uint32_t colorOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_COLOR);
@@ -1811,6 +1826,8 @@ namespace RayTracingCharacters
 			if (shape->texture != RayTracingRT::kInvalidAlphaTexture)
 				shape->info = a_backend.CreateSkinAlphaInfo(shape->handle, shape->texture, material);
 			if (shape->texture == RayTracingRT::kInvalidAlphaTexture || shape->info == RayTracingRT::kInvalidAlphaInfo) {
+				logAlpha(shape->texture == RayTracingRT::kInvalidAlphaTexture ? "the alpha texture could not be acquired (format / size / slots): not traced" :
+				                                                               "no cut-out record could be made (records full or no texcoords): not traced");  // (53az)
 				++stats_.skipAlphaFailed;
 				ReleaseShape(a_backend, *shape);
 				return nullptr;
