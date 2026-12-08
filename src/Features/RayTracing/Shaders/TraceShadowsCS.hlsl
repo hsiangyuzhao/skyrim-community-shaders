@@ -426,6 +426,7 @@ ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
 #	include "Visibility.hlsli"
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
+static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame's probe alone (kVisAyThisFrame)
 static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
 static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving point and the near ray's start on it (P + N x kVisNearEps)
 
@@ -589,7 +590,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float footprint, uint mask, bool a_closest, out float tHit)
 {
 	const uint flags = asuint(C.Params.z);
-	[branch] if ((flags & kFlagSunOwnBody) == 0u || !BodyRecvOpaque(g_sunRecv) || g_sunRecv.smooth != 1u)
+	[branch] if ((flags & kFlagSunOwnBody) == 0u || !BodyRecvOpaque(g_sunRecv) || g_sunRecv.smooth == 0u)  // (53ay) 2 = kVisAySelfId's flat start
 	{
 		if (a_closest)
 			return CharacterNearestHit(origin, dir, tMin, tMax, footprint, mask, tHit);
@@ -623,6 +624,19 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	return blocked;
 }
 #endif
+
+// (53ay) The sun ray's start: on an opaque character receiver with a smooth (or flat) start under kVisAyHorizon, offset from the Hanika-lifted
+// surface along its interpolated normal (not the 1-pixel depth normal: one facet's, which flipped whole triangles at a grazing sun).
+float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
+{
+#if defined(RT_CHARACTERS)
+	[branch] if ((g_visAy & kVisAyHorizon) != 0u && (asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth != 0u)
+	{
+		return g_sunRecv.origin + g_sunRecv.ns * a_bias + L * (a_bias * 0.5);
+	}
+#endif
+	return P + N * a_bias + L * (a_bias * 0.5);
+}
 
 // (45k, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene? A short segment
 // through P along the view ray, any hit (cut-outs taken as solid), every instance (characters too).
@@ -847,7 +861,11 @@ groupshared float gsT[64];
 	// (45k) No early return before the group barriers below: every thread reaches them.
 	const int2 p = int2(dtid.xy);
 	const uint flags = asuint(C.Params.z);
-	const uint frame = uint(C.Params.y);
+	// (53ay) Params.y = the frame (0 - 1023) + 1024 x the "Own Body Shadows: 53ay Rules" word (Visibility.hlsli g_visAy).
+	const uint frame = uint(C.Params.y) & 1023u;
+#if defined(RT_CHARACTERS)
+	g_visAy = uint(C.Params.y) >> 10u;
+#endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;
 	const float depth = abs(dm);
@@ -956,6 +974,23 @@ groupshared float gsT[64];
 			{
 				// Skin pixels only (DepthMask's skin mark, made whenever kFlagSunOwnBody is set): a hair / cut-out pixel over the scalp keeps 53aa
 				// (the probe would find the scalp beneath it and hand it the scalp's smooth start and own-body skip).
+				// (53ay) kVisAyThisFrame: a pixel the mark missed is a receiver where this frame's probe finds an opaque character surface at the pixel
+				// itself and no drawn cut-out lies there (TracePointLightsCS: the same rule).
+				g_sunThisFrame = false;
+				[branch] if ((asuint(dm) & 1u) == 0u && (g_visAy & kVisAyThisFrame) != 0u)
+				{
+					uint ayRays = 0u;
+					const BodyRecv probed = BodyKeyAt(P, V, Nd, dist, false, true, true, ayRays);
+					[branch] if (BodyRecvOpaque(probed) && probed.behind <= kVisRecvOnCard && !VisCardAtPixel(P, V, max(0.25, 0.002 * dist), dist * C.RenderSize.w * 1.2))
+					{
+						g_sunRecv = probed;
+						g_sunThisFrame = true;
+						[branch] if ((flags & kFlagSunHairStoch) != 0u)
+						{
+							VisSetPixelSeed(uint2(p), frame);
+						}
+					}
+				}
 				[branch] if ((asuint(dm) & 1u) != 0u)
 				{
 					uint probeRays = 0u;
@@ -975,7 +1010,7 @@ groupshared float gsT[64];
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
 			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
 			const bool inBounds = (C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1);
-			const bool skinProbed = inBounds && (flags & kFlagSunOwnBody) != 0u && (asuint(dm) & 1u) != 0u;
+			const bool skinProbed = inBounds && (flags & kFlagSunOwnBody) != 0u && ((asuint(dm) & 1u) != 0u || g_sunThisFrame);  // (53ay) or found this frame
 			uint code = 0u;
 			[branch] if (skinProbed)
 			{
@@ -1095,7 +1130,7 @@ groupshared float gsT[64];
 		[branch] if (!skipped && active)
 		{
 			traced = true;
-			origin = P + N * bias + L * (bias * 0.5);
+			origin = SunOrigin(P, N, bias, L);  // (53ay) the smooth start on a character receiver
 			// Cone around the light direction (sun disc softness), jittered per pixel (and per frame, or
 			// per world position with kFlagWorldNoise).
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -1255,7 +1290,7 @@ groupshared float gsT[64];
 			// No traced neighbour at a similar distance (thin geometry, group corner): trace it after all.
 			filled = false;
 			traced = true;
-			origin = P + N * (C.Bias.x + C.Bias.y * dist) + L * ((C.Bias.x + C.Bias.y * dist) * 0.5);
+			origin = SunOrigin(P, N, C.Bias.x + C.Bias.y * dist, L);  // (53ay)
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 			T = normalize(cross(helper, L));
 			B = cross(L, T);

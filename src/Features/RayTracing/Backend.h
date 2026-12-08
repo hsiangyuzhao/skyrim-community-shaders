@@ -776,6 +776,7 @@ namespace RayTracingRT
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
 		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
 		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) words 8 / 9: Hair: Own Shadow Rays rays, hair pixels answered (per point-trace read-back)
+		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body receivers, of which found by this frame's probe alone
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
 		// (PointLightInput serial, 0 = none yet) and how many traces it covered (1 = that trace's own count, contexts are collected in
 		// submission order); the latest point trace submitted; the newest trace whose read-back had an extra rank 4 - 5 wanting slots 4 - 5.

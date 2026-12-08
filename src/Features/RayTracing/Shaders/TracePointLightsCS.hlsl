@@ -387,9 +387,16 @@ static bool g_visTransmitOn = false;  // set once in main; SlotRay arms g_visTra
 // (53ax) Params.w bit 23: Direct Fills: Own-Body Shadow Toward the Lamp (SlotRay aimLamp; RayTracing.cpp kPointParamAimOwnLamp).
 static const uint kParamAimOwnLamp = 8388608u;
 static bool g_aimOwnLamp = false;
+// (53ay) Params.y = the frame (0 - 1023) + 1024 x the "Own Body Shadows: 53ay Rules" word (Visibility.hlsli g_visAy; 5 bits, exact in a float).
+uint PLFrame()
+{
+	return uint(C.Params.y) & 1023u;
+}
 static const uint kTMinAll = 0xFFFFFFFFu;
 static uint g_tminKey = 0xFFFFFFFFu;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
+static const uint kAyBodyWord = 10u;   // (53ay) RayCounter words: [10] body receivers, [11] of which found by this frame's probe alone
+static const uint kAyAddedWord = 11u;
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
 static const uint kExtraWideWantWord = 5u;   //   [5] pixels where an extra rank 4 - 5 passed its cut (traced, or not for want of PLWide)
@@ -879,8 +886,17 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 				q.CommitNonOpaqueTriangleHit();  // an outer side: the ray enters a part of the body from outside
 				q.Abort();
 			} else {
-				DBG_CAND(q, kVerdictNoted, kRuleInside);
-				backMin = min(backMin, t);
+				[branch] if ((g_visAy & kVisAyExit) != 0u)
+				{
+					DBG_CAND(q, kVerdictCommitted, kRuleNone);  // (53ay) an exit past the TMin blocks (no facing discount)
+					q.CommitNonOpaqueTriangleHit();
+					q.Abort();
+				}
+				else
+				{
+					DBG_CAND(q, kVerdictNoted, kRuleInside);
+					backMin = min(backMin, t);
+				}
 			}
 			continue;
 		}
@@ -1083,6 +1099,16 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
 	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
+	// (53ay) kVisAyHorizon on an opaque character receiver with a smooth (or flat) start: every ray of the sample starts from the Hanika-lifted
+	// surface and every surface test uses its interpolated normal Ns, not the 1-pixel depth normal -- that normal is one facet's, so with a
+	// grazing light whole triangles went lit / dark together and flipped as the cone sample moved (cells in Raw Rays under the soft top light).
+	// The scene ray keeps its offset (g.offset) along Ns; the into-surface test, the facing / back-face rules use Ns.
+	[branch] if ((g_visAy & kVisAyHorizon) != 0u && BodyRecvOpaque(recv) && recv.smooth != 0u)
+	{
+		origin = recv.origin + recv.ns * g.offset;
+		N = recv.ns;
+		bodyN = recv.ns;
+	}
 	float sn, cs;
 	sincos(6.2831853 * u.y, sn, cs);
 	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
@@ -1230,7 +1256,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			{
 				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
 				const float ownerTMaxO = aimLamp ? max(lenO - max(C.Extra.w, 0.0), 0.0) : ownerTMax;  // (53ax)
-				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u;
+				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth != 0u;  // (53ay) 2 = the flat start of kVisAySelfId
 				// The same sample point seen from the smooth start. 53v: above the smooth surface only (below it the smooth body was taken as entered
 				// at once and left to the lighting's soft term). (53ac) kBody2NoGate: every sample (Hanika 2021 / Cycles trace every shadow ray of a
 				// smooth-normal receiver from the lifted point; a sample below the smooth surface meets the own body there and is blocked by it).
@@ -1242,7 +1268,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				{
 					tMaxS = min(tMaxS, ExitDistance(recv.origin, dirS));
 				}
-				const bool smoothRuns = smoothOwn && ((bodyRules & kBody2NoGate) != 0u || dot(recv.ns, dirS) >= 0.0) && tMaxS > 0.0;
+				const bool smoothRuns = smoothOwn && ((bodyRules & kBody2NoGate) != 0u || (g_visAy & kVisAyHorizon) != 0u || dot(recv.ns, dirS) >= 0.0) && tMaxS > 0.0;  // (53ay) horizon: every sample (below: blocked by OwnBodySmooth without a ray)
 				// (53ac) kBody2HairCaster on an opaque body receiver: own hair / cut-outs as ordinary casters (smooth-start ray, else this ray from 0).
 				// Skin pixels only (bodyRule: the skin mark): a hair / clothing candidate whose probe found the scalp beneath keeps the 53aa rule (its own
 				// card would otherwise block its rays from t = 0).
@@ -1649,6 +1675,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint bodyRules = scanWord >> 8u;
 	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
 	const uint paramWord = uint(C.Params.w);
+	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
 		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);
@@ -1659,7 +1686,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_aimOwnLamp = (paramWord & kParamAimOwnLamp) != 0u;  // (53ax)
 	[branch] if ((bodyRules & kBody2HairStoch) != 0u || (paramWord & (kParamHairDensity | kParamClothCov)) != 0u)
 	{
-		VisSetPixelSeed(uint2(p), uint(C.Params.y));  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
+		VisSetPixelSeed(uint2(p), PLFrame());  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
 	}
 	const bool wide = (flags & kFlagWide) != 0u;  // (48a) K 5 - 6: slots 4 - 5 in PLWide
 	const uint K = clamp(paramWord & 7u, 1u, wide ? 6u : 4u);
@@ -1780,7 +1807,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		DbgHeaderStore(30u, flags);
 		DbgHeaderStore(31u, scanWord >> 8u);
 		DbgHeaderStore(32u, K);
-		DbgHeaderStore(62u, asuint(C.Params.y));
+		DbgHeaderStore(62u, asuint(float(PLFrame())));
 		[unroll] for (uint dl = 0u; dl < kProbeLights; ++dl)
 		{
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords) * 4u, 0u);  // no light in this record (yet)
@@ -1880,6 +1907,23 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_dbgLight = 0xFFFFFFFFu;
 #endif
 		bodyPixel = recv.code != 0u;
+	}
+	// (53ay) kVisAyThisFrame (Receiver Found This Frame): inside a traced character's bounds, a pixel last frame's reprojected skin mark missed
+	// (movement start, a fast turn, hair edges) is a body receiver when this frame's probe finds an opaque character surface at the pixel itself
+	// (within kVisRecvOnCard behind it) and no drawn cut-out lies at the pixel (a card over the skin keeps the hair / clothing rules).
+	bool ayAdded = false;
+	[branch] if ((g_visAy & kVisAyThisFrame) != 0u && !bodyPixel && recv.code == kBodyKeyUnknown && characters && softCut &&
+				 (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u &&
+				 (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))
+	{
+		const BodyRecv probed = BodyKeyAt(P, V, N, dist, false, true, (bodyRules & (kBody2Smooth | kBody2DebugNormal)) != 0u, bodyProbeRays);
+		bodyProbeRays += 1u;
+		[branch] if (BodyRecvOpaque(probed) && probed.behind <= kVisRecvOnCard && !VisCardAtPixel(P, V, max(0.25, 0.002 * dist), dist * 2.0 * C.RenderSize.w))
+		{
+			recv = probed;
+			bodyPixel = true;
+			ayAdded = true;
+		}
 	}
 	const bool bodyBeam = bodyPixel && (flags & kFlagBodyBeam) != 0u;
 	const bool bodyLamp = bodyPixel && (flags & kFlagBodyLamp) != 0u;
@@ -1987,8 +2031,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 
 	const float bias = C.Bias.x + C.Bias.y * dist;
-	const float n0 = InterleavedGradientNoise(float2(p), uint(C.Params.y));
-	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), uint(C.Params.y) * 7u + 3u);
+	const float n0 = InterleavedGradientNoise(float2(p), PLFrame());
+	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), PLFrame() * 7u + 3u);
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
 	// SlotRay, on first need).
 	// (53w) Without characters in the BVH: the actor mark (kBody2ClothMark, DepthMask bit 1).
@@ -2158,15 +2202,15 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		// (48k) Decorrelated Sampling: every slot takes the beam pattern.
 		[branch] if ((beamSmooth && g.softBeam) || noiseDecorrelate)
 		{
-			u = BeamSample(float2(p), uint(C.Params.y), k);
+			u = BeamSample(float2(p), PLFrame(), k);
 		}
 		[branch] if (flags & kFlagBlueNoise)
 		{
-			u = BlueNoiseSample(uint2(p), uint(C.Params.y), k);  // (50b)
+			u = BlueNoiseSample(uint2(p), PLFrame(), k);  // (50b)
 		}
 		[branch] if (flags & kFlagWhiteNoise)
 		{
-			u = WhiteNoiseSample(uint2(p), uint(C.Params.y), k, bestIdx[k]);  // (50e) the DLSS RR route
+			u = WhiteNoiseSample(uint2(p), PLFrame(), k, bestIdx[k]);  // (50e) the DLSS RR route
 		}
 		idxA[k] = bestIdx[k];
 		// (49m) Soft Hand-Off for Weak Lights: no shadow at the cut, the full shadow from kSoftCutRange x the cut.
@@ -2304,7 +2348,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		// The whole group under the absolute minimum / the sun gate: invisible by the per-light rule, no sample (Lighting keeps the old path).
 		[branch] if (sumR > max(C.Extra.y, sunGate))
 		{
-			const float target = RemainderPick(uint2(p), uint(C.Params.y), (flags & kFlagBlueNoise) != 0u) * sumR;
+			const float target = RemainderPick(uint2(p), PLFrame(), (flags & kFlagBlueNoise) != 0u) * sumR;
 			float acc = 0.0;
 			uint pick = 0u;  // source + 1
 			[loop] for (uint pw = 0u; pw < 2u; ++pw)
@@ -2337,14 +2381,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				const PLSource src = Sources[pick - 1u];
 				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
 				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
-				float2 u = BeamSample(float2(p), uint(C.Params.y), 6u);
+				float2 u = BeamSample(float2(p), PLFrame(), 6u);
 				[branch] if (flags & kFlagBlueNoise)
 				{
-					u = BlueNoiseSample(uint2(p), uint(C.Params.y), 6u);
+					u = BlueNoiseSample(uint2(p), PLFrame(), 6u);
 				}
 				[branch] if (flags & kFlagWhiteNoise)
 				{
-					u = WhiteNoiseSample(uint2(p), uint(C.Params.y), 6u, pick);
+					u = WhiteNoiseSample(uint2(p), PLFrame(), 6u, pick);
 				}
 				float tHit, len;
 				bool skip;
@@ -2425,6 +2469,17 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		if (WaveIsFirstLane() && tracedCount > 0u) {
 			uint previousTraced;
 			RayCounter.InterlockedAdd(kTracedPixelWord * 4u, tracedCount, previousTraced);
+		}
+	}
+	// (53ay) RayCounter words [10] body receivers this frame, [11] of which found by this frame's probe alone (Receiver Found This Frame).
+	{
+		const uint bodyCount = WaveActiveCountBits(bodyPixel);
+		const uint addedCount = WaveActiveCountBits(ayAdded);
+		if (WaveIsFirstLane() && bodyCount > 0u) {
+			uint previousBody;
+			RayCounter.InterlockedAdd(kAyBodyWord * 4u, bodyCount, previousBody);
+			if (addedCount > 0u)
+				RayCounter.InterlockedAdd(kAyAddedWord * 4u, addedCount, previousBody);
 		}
 	}
 	// (48c) Extra Lights Where Crowded: per wave, the pixels with an extra rank traced / wanting PLWide for one (F7 rt_pl_extra_pct with the
@@ -2519,7 +2574,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #endif
 	PLVis[p] = vis;
 #if defined(PL_NEARSKIP)
-	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, ((uint(C.Params.y) & 0xFFFFu) << 16u) | nearSkipBits);
+	RayCounter.Store((kNearSkipWordBase + uint(p.y) * uint(C.RenderSize.x) + uint(p.x)) * 4u, ((PLFrame() & 0xFFFFu) << 16u) | nearSkipBits);
 #endif
 	PLIdx[p] = float4(idx) / 255.0;
 	[branch] if (wide)  // (48a) slots 4 - 5

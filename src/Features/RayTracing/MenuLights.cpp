@@ -167,13 +167,12 @@ void RayTracing::DrawPointLightPage()
 		ImGui::Unindent();
 		ImGui::EndDisabled();
 		// (53ax) TracePointLightsCS SlotRay aimLamp (Params.w kParamAimOwnLamp). A diagnostic hypothesis: default off.
-		ImGui::Checkbox("Direct Fills: Own-Body Shadow Toward the Lamp", &settings.PointDirectFillOwnLamp);
+		ImGui::Checkbox("Direct Fills: Body Shadows Follow the Lamp", &settings.PointDirectFillFollowLamp);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Test switch (off by default). Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's");
-			ImGui::Text("  'FarmInteriorSunLight01'): its shadow rays go up to the window while its light is shaded from the lamp in front, so");
-			ImGui::Text("  on legs and arms the shadow rays graze the skin and leave comb-like teeth and streaks in bright light.");
-			ImGui::Text("On: for a character's own body, those shadow tests aim at the lamp instead (the direction the light is shaded from);");
-			ImGui::Text("  the room and other people still shadow toward the window. If the teeth on the thighs / ankles go away, this was it.");
+			ImGui::Text("Some interiors have a strong fill light aimed at a window spot (e.g. the Dawnguard hall's 'FarmInteriorSunLight01'): its");
+			ImGui::Text("  shadow rays go up to the window while its light is shaded from the lamp in front. A character's own body now shadows");
+			ImGui::Text("  itself toward the lamp (the direction the light is shaded from), so its self-shadows match its lighting; the room and");
+			ImGui::Text("  other people still shadow toward the window. Off: 53ax default (the own body toward the window too).");
 		}
 		ImGui::EndDisabled();
 		if (!interiorOffReason.empty()) {
@@ -338,6 +337,60 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::BeginDisabled(!settings.VisReferenceRules);
 		ImGui::Indent();
+		// (53ay) Visibility.hlsli kVisAy* (point lights and the sun; Params.y >> 10). Alphabetical position in this group; sub-switches alphabetical.
+		ImGui::Checkbox("Own Body Shadows: 53ay Rules", &settings.VisAy);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("New rules for how a character's body shadows itself (point lights and the sun), as one switch for a quick before / after.");
+			ImGui::Text("  Aimed at the comb-like teeth on thighs and shins, the bright streaks at the ankles and the bright crescent under the");
+			ImGui::Text("  breasts when a light comes from straight above, the bright spots beside the nose / under the breast by a fireplace,");
+			ImGui::Text("  the lit forehead for a frame on a fast turn and the ragged back shadow when you start to walk.");
+			ImGui::Text("Off: 53ax (each item below off too).");
+		}
+		ImGui::BeginDisabled(!settings.VisAy);
+		ImGui::Indent();
+		ImGui::Checkbox("Body Probe: Only at the Pixel", &settings.VisAyProbeWindow);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The short test that finds which part of the body a pixel is on now only looks right at the pixel, so a part in front of it");
+			ImGui::Text("  (the breast above the fold under it) can no longer make the test fail and drop the pixel to the old, leaky rules.");
+		}
+		ImGui::Checkbox("Exit Hits Always Shadow", &settings.VisAyExit);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A shadow ray that passes through a part of the body always counts as blocked, also where only the point it leaves the");
+			ImGui::Text("  body by was found. Before, such a hit was weakened by how the skin faced the light, so a light grazing the nose or the");
+			ImGui::Text("  breast shone through them (the bright spots by the fireplace, the crescent under the breast).");
+		}
+		ImGui::Checkbox("Receiver Found This Frame", &settings.VisAyThisFrame);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Whether a pixel is on a character's body is now also decided from this frame's ray-traced body, not only from last frame's");
+			ImGui::Text("  picture moved to this frame (which drops out for a frame when you start to walk, turn fast, or at hair edges: the lit");
+			ImGui::Text("  forehead, the ragged back shadow). Pixels showing a hair card or lace keep their own rules.");
+		}
+		ImGui::Checkbox("Self by Triangle, Not Distance", &settings.VisAySelfId);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A body pixel whose smooth-surface data is missing no longer skips everything on its own body within 2 - 6 units of the");
+			ImGui::Text("  ray start (which let real parts like the upper-thigh bulge through); only the triangle it lies on is skipped.");
+		}
+		ImGui::Checkbox("Smooth Surface Decides Near the Skin (Hanika)", &settings.VisAyHorizon);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Where the light grazes the skin, the shadow edge follows the smooth surface the lighting uses, not the game's coarse");
+			ImGui::Text("  triangles: light below the skin's smooth tangent is blocked by the body itself, light above it is tested from the smooth");
+			ImGui::Text("  surface (Hanika 2021, 'Hacking the Shadow Terminator'). Every shadow ray of a body pixel starts from that surface and");
+			ImGui::Text("  uses its smooth normal, so whole triangles no longer flip lit / dark together (the cells in Point Lights: Raw Rays).");
+		}
+		{
+			const auto& as = backend.GetStats();
+			const std::uint32_t word = settings.AyWord();
+			ImGui::TextDisabled("Status: %s; point lights: %s body pixels per frame, %s of them found this frame only", word ? "running" : "off (53ax rules)",
+				as.ayBodyPixelsPerFrame >= 0 ? std::format("{}", as.ayBodyPixelsPerFrame).c_str() : "?",
+				as.ayAddedPixelsPerFrame >= 0 ? std::format("{}", as.ayAddedPixelsPerFrame).c_str() : "?");
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("The point lights' body rules need 'Window Light: No Patches on Bodies' or 'Lamp Light: No Patches on Bodies'; the sun's");
+				ImGui::Text("  need 'Sun: Own Body From the Smooth Surface' (Sun Shadows page). 'found this frame only' counts the pixels the old");
+				ImGui::Text("  skin mark missed this frame (it should rise while you walk or turn).");
+			}
+		}
+		ImGui::Unindent();
+		ImGui::EndDisabled();
 		ImGui::BeginDisabled(!settings.PointBodyBeam && !settings.PointBodyLamp);
 		ImGui::Checkbox("Own Body: Tested Below the Smooth Surface Too", &settings.VisNoGate);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

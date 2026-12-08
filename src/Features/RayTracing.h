@@ -792,10 +792,11 @@ public:
 		bool PointBodySmooth = true;
 		bool PointBodyOnBody = true;
 		bool PointBodyNoBack = true;
-		// (53ax) PointDirectFillOwnLamp "Direct Fills: Own-Body Shadow Toward the Lamp" (Indoors; diagnostic hypothesis, default off): a character
+		// (53ax) PointDirectFillFollowLamp "Direct Fills: Body Shadows Follow the Lamp" (Indoors; (53ay) default on after the user's A/B, new key: the
+		//   53ax key PointDirectFillOwnLamp is no longer read, so the saved off does not carry over): a character
 		//   receiver's own-body tests of an aimed direct fill (kSourceAim) aim at the lamp (its shading direction) instead of the window spot
 		//   (TracePointLightsCS SlotRay aimLamp; Params.w kParamAimOwnLamp). The scene ray keeps the window spot.
-		bool PointDirectFillOwnLamp = false;
+		bool PointDirectFillFollowLamp = true;
 		bool PointBodyCloth = true;
 		// (53w) Lighting contract batch 1 (each off = 53v for its item):
 		//   PointOwnRtNearby "Hair and Eyes: Shadow of the Surface Just Behind" (under Own RT Shadow Only; LightLimitFix kStrictFlagNearby):
@@ -866,6 +867,23 @@ public:
 		//   Density, own hair Partial Transmission) block by a per-ray coin flip on the point lights and the hair pass (53al); off: their
 		//   transmittance is multiplied along the ray (Visibility.hlsli g_visTransmit). The sun keeps the coin flip either way (SIGMA_SHADOW).
 		float VisClothStrength = 0.5f;
+		// (53ay) VisAy "Own Body Shadows: 53ay Rules" (Point Light Shadows page, Reference Rules group; master, default on; off = 53ax exactly) and its
+		//   sub-switches (Visibility.hlsli kVisAy*; the word rides Params.y >> 10 of the point and sun traces):
+		//   VisAyProbeWindow "Body Probe: Only at the Pixel", VisAyExit "Exit Hits Always Shadow", VisAyThisFrame "Receiver Found This Frame",
+		//   VisAySelfId "Self by Triangle, Not Distance", VisAyHorizon "Smooth Surface Decides Near the Skin (Hanika)".
+		bool VisAy = true;
+		bool VisAyProbeWindow = true;
+		bool VisAyExit = true;
+		bool VisAyThisFrame = true;
+		bool VisAySelfId = true;
+		bool VisAyHorizon = true;
+		/// (53ay) The kVisAy* word for the traces (0 = the 53ax rules).
+		[[nodiscard]] std::uint32_t AyWord() const
+		{
+			if (!VisAy || !VisReferenceRules)
+				return 0u;
+			return (VisAyHorizon ? 1u : 0u) | (VisAyExit ? 2u : 0u) | (VisAySelfId ? 4u : 0u) | (VisAyProbeWindow ? 8u : 0u) | (VisAyThisFrame ? 16u : 0u);
+		}
 		bool VisCoverageStochastic = false;
 		// (53ao) VisOtherNoTMin "Other Actors: No Character TMin" (audit #4; under the Reference Rules; off = 53al2; specs/spec-batch53ao.md):
 		//   the character ray's TMin (points 2 - 6 u, sun 6 u: the acne guard for a character's own coarse mesh) is kept only by the receiving

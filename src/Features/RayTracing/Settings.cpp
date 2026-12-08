@@ -461,7 +461,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointBodySmooth = read("PointBodySmooth", defaults.PointBodySmooth);  // (53v) the 53t key PointBodyTerminator is ignored
 		settings.PointBodyOnBody = read("PointBodyOnBody", defaults.PointBodyOnBody);
 		settings.PointBodyNoBack = read("PointBodyNoBack", defaults.PointBodyNoBack);
-		settings.PointDirectFillOwnLamp = read("PointDirectFillOwnLamp", defaults.PointDirectFillOwnLamp);  // (53ax)
+		settings.PointDirectFillFollowLamp = read("PointDirectFillFollowLamp", defaults.PointDirectFillFollowLamp);  // (53ax) (53ay) new key, default on
 		settings.PointBodyCloth = read("PointBodyCloth", defaults.PointBodyCloth);
 		// (53w)
 		settings.PointOwnRtNearby = read("PointOwnRtNearby", defaults.PointOwnRtNearby);
@@ -489,6 +489,12 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisClothCoverage = read("VisClothCoverage", defaults.VisClothCoverage);
 		settings.VisClothStrength = std::clamp(read("VisClothStrength", defaults.VisClothStrength), 0.0f, 1.0f);  // (53ax)
 		settings.VisCoverageStochastic = read("VisCoverageStochastic", defaults.VisCoverageStochastic);
+		settings.VisAy = read("VisAy", defaults.VisAy);  // (53ay)
+		settings.VisAyProbeWindow = read("VisAyProbeWindow", defaults.VisAyProbeWindow);
+		settings.VisAyExit = read("VisAyExit", defaults.VisAyExit);
+		settings.VisAyThisFrame = read("VisAyThisFrame", defaults.VisAyThisFrame);
+		settings.VisAySelfId = read("VisAySelfId", defaults.VisAySelfId);
+		settings.VisAyHorizon = read("VisAyHorizon", defaults.VisAyHorizon);
 		settings.VisOtherNoTMin = read("VisOtherNoTMin", defaults.VisOtherNoTMin);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
@@ -767,7 +773,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointBodySmooth"] = settings.PointBodySmooth;  // (53v)
 	o_json["PointBodyOnBody"] = settings.PointBodyOnBody;
 	o_json["PointBodyNoBack"] = settings.PointBodyNoBack;
-	o_json["PointDirectFillOwnLamp"] = settings.PointDirectFillOwnLamp;  // (53ax)
+	o_json["PointDirectFillFollowLamp"] = settings.PointDirectFillFollowLamp;  // (53ax) (53ay)
 	o_json["PointBodyCloth"] = settings.PointBodyCloth;
 	o_json["PointOwnRtNearby"] = settings.PointOwnRtNearby;  // (53w)
 	o_json["HairOwnRays"] = settings.HairOwnRays;  // (53aj)
@@ -791,6 +797,12 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisClothCoverage"] = settings.VisClothCoverage;
 	o_json["VisClothStrength"] = settings.VisClothStrength;  // (53ax)
 	o_json["VisCoverageStochastic"] = settings.VisCoverageStochastic;
+	o_json["VisAy"] = settings.VisAy;  // (53ay)
+	o_json["VisAyProbeWindow"] = settings.VisAyProbeWindow;
+	o_json["VisAyExit"] = settings.VisAyExit;
+	o_json["VisAyThisFrame"] = settings.VisAyThisFrame;
+	o_json["VisAySelfId"] = settings.VisAySelfId;
+	o_json["VisAyHorizon"] = settings.VisAyHorizon;
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)

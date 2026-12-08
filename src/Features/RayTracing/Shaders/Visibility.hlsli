@@ -147,6 +147,36 @@ bool VisTransmitThrough(float a_block)
 	return g_visTrans < kVisTransOpaque;
 }
 static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprint at the receiver (the points pass theirs)
+// (53ay) "Own Body Shadows: 53ay Rules" (one master switch; each bit its own sub-switch; 0 = 53ax exactly). Set once per pixel by the includer's
+// main (the point trace and the sun: Params.y >> 10). Precedents per rule:
+//   kVisAyHorizon     Smooth Surface Decides Near the Skin (Hanika): the receiver's own body is judged against the smooth surface the shading uses
+//                     (the interpolated vertex normal Ns at the Hanika-lifted start, Hanika 2021 / RTG II ch. 4). A sample below the smooth tangent
+//                     plane (Ns . dir < 0) is blocked by the smooth body itself, with no ray -- the horizon clip of an area light (Heitz et al. 2016
+//                     LTC: the polygon clipped to the horizon; per emitter sample here, so the denoisers see the fraction of the disc above the
+//                     horizon): the terminator follows Ns, a smooth line, instead of the coarse facets' columns (the comb on vertical limbs under a
+//                     grazing light). Above it the own-body ray runs from the smooth start as 53v (TMin 0, the receiving triangle skipped by its
+//                     id), facet-scale same-sheet hits released as 53ai (the near release, now sound because of kVisAyExit). Replaces the 53ac
+//                     "below the smooth surface, tested anyway" gate (callers treat every sample as tested).
+//   kVisAyExit        Exit Hits Always Shadow: an own-body hit met from inside (leaving a part of the body) blocks like an entry when it lies past
+//                     the facet scale (kVisNearReleaseT) -- any opaque crossing blocks, there is no facing-weighted discount (53r / 53t, which let
+//                     the PL_Embers / under-breast light through after the entry was released). Inside the facet scale it is the receiver's own
+//                     sheet (a start inside an overlapping mesh: the feet over the body) and does not count.
+//   kVisAySelfId      Self by Triangle, Not Distance: a receiver whose probe found its triangle but no smooth record gets a flat start (the probe
+//                     hit + the depth normal x kBodySmoothEps, smooth = 2) instead of the character TMin, so its own body is tested like
+//                     everyone else's from the surface with only the receiving triangle excluded (Waechter & Binder, RTG ch. 6: a small
+//                     scale-aware offset plus self-exclusion by primitive id).
+//   kVisAyProbeWindow Body Probe: Only at the Pixel: the receiver probe's query covers [kBodyProbe - tol, kBodyProbe + tol] only, so a nearer part
+//                     (the breast above a fold) cannot be the closest hit and fail the probe (the probe then fell back to the old rules).
+//   kVisAyThisFrame   Receiver Found This Frame: inside a character's bounds the probe decides who the receiver is this frame where last frame's
+//                     reprojected skin mark is missing (movement start, fast turns, hair edges) -- a same-frame visibility identity (UE5's
+//                     visibility buffer / Frostbite's stencil ids), not a one-frame-old mask. Callers: TracePointLightsCS / TraceShadowsCS main.
+static const uint kVisAyHorizon = 1u;
+static const uint kVisAyExit = 2u;
+static const uint kVisAySelfId = 4u;
+static const uint kVisAyProbeWindow = 8u;
+static const uint kVisAyThisFrame = 16u;
+static uint g_visAy = 0u;
+static float3 g_visFlatN = float3(0.0, 0.0, 1.0);  // (53ay) kVisAySelfId: the depth normal BodyKeyAt was given (the flat start's normal)
 
 #if defined(RT_ALPHA)
 /// (53af) B.: the alpha record is hair class.
@@ -244,7 +274,7 @@ bool VisIsHair(uint a_id)
 #endif
 
 // (53v) The receiving character as the receiver probe found it: code (key | kBodyFrontKnown | kBodyOuterFront as 53t; 0 = none; kBodyKeyUnknown
-// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its smooth start (smooth: 1 made, 0 none).
+// = not probed yet), its hit triangle (TLAS instance, geometry, primitive) and its smooth start (smooth: 1 made, 0 none; (53ay) 2 the flat start of kVisAySelfId).
 struct BodyRecv
 {
 	uint code;
@@ -357,8 +387,10 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 	RayDesc ray;
 	ray.Origin = origin;
 	ray.Direction = dir;
-	ray.TMin = 0.0;
-	ray.TMax = 2.0 * kBodyProbe;
+	// (53ay) kVisAyProbeWindow: only the window the hit must lie in (a nearer part cannot be the closest hit and fail the test below).
+	const bool window = (g_visAy & kVisAyProbeWindow) != 0u && a_tol > 0.0;
+	ray.TMin = window ? max(kBodyProbe - a_tol, 0.0) : 0.0;
+	ray.TMax = window ? kBodyProbe + a_tol : 2.0 * kBodyProbe;
 	uint alphaKey = 0u;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
@@ -393,8 +425,55 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 	[branch] if (a_smooth)
 	{
 		io_r.smooth = SmoothStartAt(io_r.inst, io_r.geom, io_r.prim, q.CommittedTriangleBarycentrics(), origin + dir * q.CommittedRayT(), dir, io_r.origin, io_r.ns) ? 1u : 0u;
+		// (53ay) kVisAySelfId: no smooth record -- a flat start on the probe hit (the depth normal, turned to the side the probe met).
+		[branch] if (io_r.smooth == 0u && (g_visAy & kVisAySelfId) != 0u)
+		{
+			const float3 nf = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
+			io_r.ns = nf;
+			io_r.origin = origin + dir * q.CommittedRayT() + nf * kBodySmoothEps;
+			io_r.smooth = 2u;
+		}
 	}
 	return true;
+}
+
+// (53ay) kVisAyThisFrame: does the pixel show a drawn character cut-out (a hair card, lace) this frame -- a candidate within a_tol of the pixel along
+// the view ray that passes its raster alpha test (the picture draws it there)? Such a pixel is a card over the skin, never a body receiver (its
+// probe would find the scalp beneath it and hand it the scalp's start). Without RT_ALPHA no cut-out is in the scene: false.
+bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
+{
+#if defined(RT_ALPHA)
+	RayDesc ray;
+	ray.Origin = P + V * a_tol;
+	ray.Direction = -V;
+	ray.TMin = 0.0;
+	ray.TMax = 2.0 * a_tol;
+	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
+	bool card = false;
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+		const uint id = q.CandidateInstanceID();
+		if (id == 0u)
+			continue;
+		float alpha;
+		uint aflags;
+		bool drawn = true;
+		[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+		{
+			const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+			drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+		}
+		if (drawn) {
+			card = true;
+			q.Abort();
+		}
+	}
+	return card;
+#else
+	return false;
+#endif
 }
 
 // (53r) The receiver (code 0 = none); (53t) as a receiver code (BodyProbe). a_alphaKey: (53t item 4) a third probe along the view ray accepts an
@@ -402,6 +481,7 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 // the hit's smooth start (kBody2Smooth).
 BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bool a_onBody, bool a_smooth, inout uint rays)
 {
+	g_visFlatN = N;  // (53ay) kVisAySelfId
 	BodyRecv r = BodyRecvUnknown();
 	r.code = 0u;
 	const float tol = a_onBody ? min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax) : 0.0;
@@ -431,6 +511,15 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool ownTriSide = (a_rules & kVisOwnTriSide) != 0u && side;
 	const bool closest = (a_rules & kVisClosest) != 0u;
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && dot(r.ns, dir) > 0.0;  // (53ai)
+	// (53ay) kVisAyHorizon: a sample below the smooth tangent plane is blocked by the smooth body itself (no ray); kVisAyExit: exits past the facet
+	// scale block (no o_selfT discount).
+	const bool horizon = (g_visAy & kVisAyHorizon) != 0u;
+	const bool exitRule = (g_visAy & kVisAyExit) != 0u;
+	[branch] if (horizon && dot(r.ns, dir) < 0.0)
+	{
+		o_tHit = 0.0;
+		return true;
+	}
 #if defined(RT_ALPHA)
 	const bool hairCaster = (a_rules & kVisHairCaster) != 0u;
 	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
@@ -516,7 +605,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 			// The receiving triangle. 53v: always skipped (the smooth surface lies above it). (53ac) kVisOwnTriSide: met from its outer side the
 			// ray goes below its plane (Ng . dir < 0): it blocks as any outer side does; met from inside (the start lay under the plane, the light
 			// above it): skipped -- Cycles' r_skip_self (the own triangle is skipped only when Ng . L > 0).
-			if (!ownTriSide || front != outerFront) {
+			if (horizon || !ownTriSide || front != outerFront) {  // (53ay) horizon: always skipped (self by id; Ns decides the terminator)
 				DBG_CAND(q, kVerdictRejected, ownTriSide ? VIS_RULE_OWNTRI_INSIDE : kRulePrimitive);
 				continue;
 			}
@@ -532,6 +621,19 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 				DBG_CAND(q, kVerdictRejected, VIS_RULE_NEAR);
 				continue;
 			}
+		}
+		// (53ay) kVisAyExit: an entry (or a hit whose side is unknown) blocks; an exit blocks past the facet scale, inside it it is the own sheet.
+		[branch] if (exitRule)
+		{
+			if (!side || front == outerFront || t >= kVisNearReleaseT) {
+				DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
+				q.CommitNonOpaqueTriangleHit();
+				if (!closest)
+					q.Abort();
+			} else {
+				DBG_CAND(q, kVerdictRejected, kRuleInside);
+			}
+			continue;
 		}
 		if (!side) {
 			DBG_CAND(q, kVerdictNoted, kRuleFacing);
