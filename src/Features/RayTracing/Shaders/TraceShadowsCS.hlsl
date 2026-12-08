@@ -98,6 +98,7 @@ static const float kFirstPersonNear = 96.0;
 #	define DBG_PROBE_REG u2
 #	include "DebugTools.hlsli"
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside  // (53ac) Visibility.hlsli
+#	define VIS_RULE_NEAR kRuleNear  // (53ai) Visibility.hlsli
 static bool g_dbgProbePx = false;
 void DbgSunStore(uint a_word, uint a_value)
 {
@@ -403,6 +404,11 @@ static const uint kFlagSunHairCaster = 1048576u;
 static const uint kFlagSunHairOnCard = 2097152u;
 static const uint kFlagSunHairOnly = 4194304u;
 static const uint kFlagSunHairStoch = 8388608u;
+// (53ai) Under the master Reference Rules (Debug), skin receivers with a smooth start (g_sunRecv; each off = 53af): Own Body: Facet-Scale
+// Hits Ignored (kVisNearRelease in OwnBodySmooth); Own Body: Shading Offset (Visibility.hlsli VisShadingOffset of Ns . L times this
+// pixel's visibility at the output; C++ sets it only without SIGMA, whose penumbra input reads the visibility as lit / shadowed).
+static const uint kFlagSunNearRelease = 16777216u;
+static const uint kFlagSunShadeOffset = 33554432u;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
@@ -586,7 +592,8 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	tHit = tOther;
 	if (blocked && !a_closest)
 		return true;
-	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | hairRules | (a_closest ? kVisClosest : 0u);
+	const uint rules = ((flags & kFlagSunOwnTriSide) != 0u ? kVisOwnTriSide : 0u) | hairRules | (a_closest ? kVisClosest : 0u) |
+	                   ((flags & kFlagSunNearRelease) != 0u ? kVisNearRelease : 0u);  // (53ai)
 	float tOwn, selfOwn;
 	DBG_RAY(kRayOwnSmooth);
 	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, tOwn, selfOwn);
@@ -1236,7 +1243,17 @@ groupshared float gsT[64];
 	if ((dbgMode & 0xFu) == kDbgViewGeometry)
 		DbgPixel[p] = DbgSunGeometry(p);
 	if (g_dbgProbePx) {
-		const float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - float(hits) / float(max(rays, 1u))));
+		float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - float(hits) / float(max(rays, 1u))));
+#	if defined(RT_CHARACTERS)
+		// (53ai) Own Body: Shading Offset, as the output below (word 48: the factor, 1 = not applied).
+		float dbgShade = 1.0;
+		[branch] if (valid && (traced || filled) && (flags & kFlagSunShadeOffset) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u)
+		{
+			dbgShade = VisShadingOffset(dot(g_sunRecv.ns, L));
+		}
+		dbgVis *= dbgShade;
+		DbgSunStore(48u, asuint(dbgShade));
+#	endif
 		DbgSunStore(0u, kProbeMagic);
 		DbgSunStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
 		DbgSunStore(2u, uint(p.x) | (uint(p.y) << 16u));
@@ -1285,6 +1302,15 @@ groupshared float gsT[64];
 	float z = hitDelta;
 	if (blockerDist)
 		z = tBlocker > 0.0 ? max(sqrt(saturate(tBlocker / kBlockerRange)), 1.0 / 255.0) : 0.0;
+#if defined(RT_CHARACTERS)
+	// (53ai) Own Body: Shading Offset: this pixel's own factor (filled pixels too: their neighbours' values are the ray verdicts alone).
+	float visibility = filled ? filledVis : 1.0 - float(hits) / float(rays);
+	[branch] if ((flags & kFlagSunShadeOffset) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u)
+	{
+		visibility *= VisShadingOffset(dot(g_sunRecv.ns, L));
+	}
+#else
 	const float visibility = filled ? filledVis : 1.0 - float(hits) / float(rays);
+#endif
 	Output[p] = float4(visibility, coverage, z, float(outFlags) / 255.0);
 }

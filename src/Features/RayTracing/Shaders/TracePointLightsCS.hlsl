@@ -102,7 +102,8 @@ static bool g_dbgProbePx = false;  // this thread is the probe pixel
 static const uint kPLStatusTraced = 1u, kPLStatusSkip = 2u, kPLStatusInto = 4u, kPLStatusOwn = 8u, kPLStatusCloth = 16u, kPLStatusBody = 32u,
 				  kPLStatusSmoothOwn = 64u, kPLStatusBeam = 128u, kPLStatusCharTest = 256u, kPLStatusCharCulled = 512u, kPLStatusOwnLight = 1024u,
 				  kPLStatusBelowSmooth = 2048u, kPLStatusSmoothRay = 4096u, kPLStatusBlocked = 8192u, kPLStatusCut = 16384u, kPLStatusFirst = 32768u,
-				  kPLStatusBelowTested = 65536u;  // (53ac) a sample below the smooth surface tested from the smooth start anyway (kBody2NoGate)
+				  kPLStatusBelowTested = 65536u,  // (53ac) a sample below the smooth surface tested from the smooth start anyway (kBody2NoGate)
+				  kPLStatusShadeOffset = 131072u;  // (53ai) Own Body: Shading Offset scaled this sample (word 50: the factor)
 void DbgLightStore(uint a_word, uint a_value)
 {
 	if (g_dbgLight < kProbeLights)
@@ -140,6 +141,7 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 		DbgHeaderStore3(81u, bary);                            \
 		DbgHeaderStore3(84u, ns)
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside
+#	define VIS_RULE_NEAR kRuleNear  // (53ai)
 #else
 #	define DBG_CAND(q, verdict, rule)
 #	define DBG_AFTER(q, logOpaque)
@@ -362,6 +364,12 @@ static const uint kBody2WaterTMin0 = 1024u;
 static const uint kBody2HairOnCard = 2048u;
 static const uint kBody2HairOnly = 4096u;
 static const uint kBody2HairStoch = 8192u;
+// (53ai) Under the master Reference Rules (Debug); skin receivers (bodyRule) with a smooth start only (each off = 53af):
+// kBody2NearRelease "Own Body: Facet-Scale Hits Ignored" (kVisNearRelease in OwnBodySmooth);
+// kBody2ShadeOffset "Own Body: Shading Offset" (Cycles shift_cos_in folded into the sample's visibility: Visibility.hlsli VisShadingOffset).
+// C++ packs bodyRules x 256 into a float (Params.x): bits up to 32768 stay exact (2^24), no room for more.
+static const uint kBody2NearRelease = 16384u;
+static const uint kBody2ShadeOffset = 32768u;
 static const float kClothBoundsMargin = 8.0;  // (item 4) the character spheres grown by this much for the probe test
 static const uint kTracedPixelWord = 3u;     // (48c) RayCounter words: [3] pixels with a traced light ((50f) every trace),
 static const uint kExtraPixelWord = 4u;      //   [4] of which with at least one extra rank traced,
@@ -1147,7 +1155,8 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 				const uint hairRules = hairMode == 0u ? 0u :
 				                       (((bodyRules & kBody2HairOnly) != 0u ? kVisHairOnly : 0u) |
 				                        ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u));
-				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u);
+				const uint visRules = ((bodyRules & kBody2OwnTriSide) != 0u ? kVisOwnTriSide : 0u) | (hairMode == 2u ? (kVisHairCaster | hairRules) : 0u) |
+				                      ((bodyRule && (bodyRules & kBody2NearRelease) != 0u) ? kVisNearRelease : 0u);  // (53ai) skin receivers only
 				DBG_RAY(kRayBody);
 				blocked = BlockedBody(origin, dir, tMax, charMask, g.charTMin, footprint, owner, ownerTMax, recv.code, bodyRules, smoothOwn, hairMode, hairRules, tHit, selfT);
 #if defined(PL_DEBUG)
@@ -1237,6 +1246,34 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			g_dbgHitT = tHit;
 		}
 #endif
+	}
+	// (53ai) Own Body: Shading Offset: a skin receiver with a smooth start (characters traced, the receiver probed): the sample's lit share
+	// times VisShadingOffset(Ns . dir) -- Cycles' eval *= shift_cos_in(cosNO) folded into the visibility Lighting multiplies in. A full
+	// shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: the factor is a property of the
+	// receiving point, not of a blocker).
+	[branch] if ((bodyRules & kBody2ShadeOffset) != 0u && bodyRule && (bodyRules & kBody2Smooth) != 0u && recv.smooth == 1u && BodyRecvOpaque(recv) &&
+				 !(blocked && o_shadow >= 1.0))
+	{
+		const float factor = VisShadingOffset(dot(recv.ns, normalize(target - recv.origin)));
+		[branch] if (factor < 1.0)
+		{
+			const float lit = blocked ? 1.0 - o_shadow : 1.0;
+#	if defined(PL_DEBUG)
+			if (!blocked && g_dbgPix) {
+				g_dbgHit = true;
+				g_dbgHitClass = kPartNoRay;  // the Shadow Blockers view: a rule without a ray, at partial strength
+				g_dbgHitT = 0.0;
+			}
+#	endif
+			if (!blocked)
+				tHit = 0.0;
+			blocked = true;
+			o_shadow = 1.0 - lit * factor;
+		}
+#	if defined(PL_DEBUG)
+		DbgLightOr(factor < 1.0 ? kPLStatusShadeOffset : 0u);
+		DbgLightStore(50u, asuint(factor));
+#	endif
 	}
 #if defined(PL_DEBUG)
 	if (intoSurface && g_dbgPix) {

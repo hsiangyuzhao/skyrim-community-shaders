@@ -700,7 +700,9 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Diagonal stripes = the ray DID hit something there but a rule let it through; stripe colour = the rule: cyan = inside hit,");
 			ImGui::Text("  magenta = the receiving triangle itself (primitive exclusion), yellow = alpha / faint strand, green = left to the smooth");
 			ImGui::Text("  start, white = nearer than the ray start, orange = the light's carrier, blue = own-body facing rule, violet = below the smooth");
-			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), red = other.");
+			ImGui::Text("  surface (own body not tested: 53aa only), teal = the receiving triangle met from inside (the light above it), light green");
+			ImGui::Text("  = the same stretch of skin within the facet scale (53ai Facet-Scale Hits Ignored), red = other. (53ai) With Own Body:");
+			ImGui::Text("  Shading Offset a lit skin sample the offset dims shows as half-strength black (a rule without a ray).");
 			ImGui::Text("  (53af) With Own Hair: Partial Transmission a strand lets a ray through by chance (yellow stripe = let through this");
 			ImGui::Text("  frame): thin strands look speckled and change every frame -- the filter averages them.");
 			ImGui::Text("  No colour = lit. Dark grey dots = a light inside the fixture clearance / a pixel not traced this frame. Drawn over");

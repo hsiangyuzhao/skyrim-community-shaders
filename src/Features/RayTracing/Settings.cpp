@@ -478,6 +478,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisHairOnly = read("VisHairOnly", defaults.VisHairOnly);
 		settings.VisHairStochastic = read("VisHairStochastic", defaults.VisHairStochastic);
 		settings.PointBodyMarkCheck = read("PointBodyMarkCheck", defaults.PointBodyMarkCheck);
+		settings.VisNearRelease = read("VisNearRelease", defaults.VisNearRelease);  // (53ai)
+		settings.VisShadingOffset = read("VisShadingOffset", defaults.VisShadingOffset);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -755,6 +757,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisHairOnly"] = settings.VisHairOnly;
 	o_json["VisHairStochastic"] = settings.VisHairStochastic;
 	o_json["PointBodyMarkCheck"] = settings.PointBodyMarkCheck;
+	o_json["VisNearRelease"] = settings.VisNearRelease;  // (53ai)
+	o_json["VisShadingOffset"] = settings.VisShadingOffset;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)

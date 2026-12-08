@@ -51,6 +51,42 @@ static const uint kVisClosest = 4u;
 //                     test (what the picture never draws) still passes.
 static const uint kVisHairOnly = 16u;
 static const uint kVisHairStoch = 32u;
+// (53ai) kVisNearRelease  Own Body: Facet-Scale Hits Ignored: on a skin receiver whose smooth normal faces the sample (Ns . dir > 0), an own opaque
+//                     hit nearer than kVisNearReleaseT whose smooth normal lies within acos(kVisNearReleaseCos) of the receiver's (the same
+//                     sheet of skin) is not a candidate. The coarse character mesh's neighbouring facets rise above the smooth surface where
+//                     Hanika's lift does not reach (concave regions: no lift by construction) and block grazing rays a fraction of a unit
+//                     from the start (the notched terminator); in the smooth limit the same sheet cannot shadow a sample above its tangent
+//                     plane that close. Folds (the blocker facing back toward the receiver) and casters from kVisNearReleaseT on still block.
+//                     No published precedent for this exact test (Cycles / Hanika handle the convex case only); thresholds measured.
+static const uint kVisNearRelease = 64u;
+// Values: tools/bodyrender "ai" on the user's head and body, 4 views x 9 lights (specs/spec-batch53ai.md). kVisNearReleaseT: the largest
+// distance that leaves the own shadows from 1.5 u on (nose, chin, breasts) unchanged in every case (1.5 already lets some through);
+// the facet re-hits (2-ring blockers) lie at t p50 0.3 - 1.0, p90 0.6 - 2.0 (t / the pixel triangle's longest edge p90 1.6).
+// kVisNearReleaseCos: the folds (under the breasts, the armpit, the jaw over the neck) meet skin whose smooth normal is turned away
+// (Ns . Ns_blocker p50 -0.4 .. 0.0, p90 0.3 - 0.55), the facet re-hits face the same way (p50 0.6 - 0.99); without this test the near
+// rule let the jaw-over-neck contact through (mean visibility 0.02 -> 0.81 under a side light).
+static const float kVisNearReleaseT = 1.0;
+static const float kVisNearReleaseCos = 0.5;
+// (53ai) Own Body: Shading Offset (callers; kBody2ShadeOffset / kFlagSunShadeOffset): Cycles' second shadow-terminator control
+// (kernel/closure/bsdf.h shift_cos_in, "taken from Appleseed", applied in bsdf_eval to every closure while cos = N . wo >= 0; object
+// property shadow_terminator_shading_offset s -> frequency multiplier f = 1 / (1 - s / 2), scene/object.cpp). The BSDF is scaled by
+// max(cos(f acos(cos)), 0) / cos, which ends the lit side at acos = 90 deg / f instead of 90 deg, ahead of the coarse mesh's facet shadows.
+// Folded into the RT visibility of the sample (which Lighting multiplies into the light's whole contribution): V' = V x factor, cos = the
+// receiver's smooth normal Ns . the sample direction (the coarse mesh's terminator follows Ns).
+// Value f = 1.05 (Cycles s = 2 (1 - 1 / f) = 0.095): the lit side then ends at Ns . L = cos(90 deg / f) = 0.075, the median Ns . L of the
+// facet re-hits measured offline (0.04 - 0.31 by light, most near 0.08). Cost: 4 - 15 % less light on unshadowed lit skin (bodyrender).
+static const float kVisShadeOffsetFreq = 1.05;
+float VisShadingOffset(float a_cos)
+{
+	if (a_cos < 0.0)
+		return 1.0;  // Cycles: cosNO < 0 is left alone (the transmission side)
+	const float c = min(a_cos, 1.0);
+	const float a = acos(c) * kVisShadeOffsetFreq;
+	return a >= 1.5707963 ? 0.0 : min(cos(a) / c, 1.0);
+}
+#ifndef VIS_RULE_NEAR
+#	define VIS_RULE_NEAR 2u  // the debug variants name it (DebugTools kRuleNear); the normal variants never read it
+#endif
 // (53af) A. (callers): the receiver probe found its opaque hit this far behind the pixel: the pixel lies on a card (hair) over the skin, not on the skin.
 // Value: tools/bodyrender "af" measurement (specs/spec-batch53af.md): skin pixels sit at 0 (in game: the raster / BLAS agreement), the
 // hair-over-skin pixels of the user's hair from the measured card-to-skin offsets.
@@ -193,6 +229,28 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	return true;
 }
 
+// (53ai) The interpolated vertex normal of a character triangle at a hit (the same surface record as SmoothStartAt). False: no record.
+bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ns)
+{
+	o_ns = 0.0;
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	if (a_inst < head.x || a_inst - head.x >= head.y)
+		return false;
+	const uint2 entry = CharSurfaceTable.Load2((1u + a_inst - head.x) * 8u);
+	if (entry.x == 0xFFFFFFFFu || a_geom >= entry.y)
+		return false;
+	const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
+	if (a_prim >= member.y)
+		return false;
+	const uint3 np = CharSurface.Load3((member.x + a_prim) * 32u);
+	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecode(np.x) + a_bary.x * OctDecode(np.y) + a_bary.y * OctDecode(np.z);
+	const float len = length(ns);
+	if (!(len > 1e-4))
+		return false;
+	o_ns = ns / len;
+	return true;
+}
+
 // (53r) The character a body pixel shows (its instances' key; 0 = none traced there): the nearest opaque character hit of a short probe
 // through P along the view ray, else along the normal (silhouettes), as TraceAOCS CharacterAt.
 // (53t) The code: the key with kBodyFrontKnown and, if the hit triangle's front face was the one met (the outer side, seen from outside),
@@ -277,6 +335,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool outerFront = (r.code & kBodyOuterFront) != 0u;
 	const bool ownTriSide = (a_rules & kVisOwnTriSide) != 0u && side;
 	const bool closest = (a_rules & kVisClosest) != 0u;
+	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && dot(r.ns, dir) > 0.0;  // (53ai)
 #if defined(RT_ALPHA)
 	const bool hairCaster = (a_rules & kVisHairCaster) != 0u;
 	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
@@ -341,6 +400,18 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 			// above it): skipped -- Cycles' r_skip_self (the own triangle is skipped only when Ng . L > 0).
 			if (!ownTriSide || front != outerFront) {
 				DBG_CAND(q, kVerdictRejected, ownTriSide ? VIS_RULE_OWNTRI_INSIDE : kRulePrimitive);
+				continue;
+			}
+		}
+		// (53ai) kVisNearRelease: a hit nearer than kVisNearReleaseT on the same sheet of the surface (its smooth normal within
+		// acos(kVisNearReleaseCos) of the receiver's: a neighbouring facet or a coincident seam), the smooth surface facing the sample.
+		// A fold (the blocker facing the receiver: under the breasts, the jaw over the neck) keeps blocking.
+		[branch] if (nearRelease && t < kVisNearReleaseT)
+		{
+			float3 nh;
+			if (VisSmoothNormalAt(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), nh) &&
+				dot(nh, r.ns) > kVisNearReleaseCos) {
+				DBG_CAND(q, kVerdictRejected, VIS_RULE_NEAR);
 				continue;
 			}
 		}

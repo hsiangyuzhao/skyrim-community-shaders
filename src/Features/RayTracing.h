@@ -773,6 +773,12 @@ public:
 		bool VisHairOnly = true;
 		bool VisHairStochastic = true;
 		bool PointBodyMarkCheck = true;
+		// (53ai) Character self-shadow terminator (Point Light Shadows page, under "Own Body: Receiving Triangle by Its Side"; shared by the sun and
+		// the points, skin receivers with a smooth start only; each off = 53af; specs/spec-batch53ai.md):
+		//   VisNearRelease "Own Body: Facet-Scale Hits Ignored" (kBody2NearRelease / kFlagSunNearRelease -> Visibility.hlsli kVisNearRelease).
+		//   VisShadingOffset "Own Body: Shading Offset" (Cycles shift_cos_in; kBody2ShadeOffset / kFlagSunShadeOffset; the sun only without SIGMA).
+		bool VisNearRelease = true;
+		bool VisShadingOffset = false;
 		// (53af) E. CrashDiagnostics "Crash Diagnostics (DRED)" (Ray Tracing > Diagnostics): DRED auto-breadcrumbs / page faults on the D3D12 device
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
