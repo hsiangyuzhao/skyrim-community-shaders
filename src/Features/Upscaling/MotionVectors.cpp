@@ -333,7 +333,8 @@ namespace MotionVectors
 		}
 		if (((a_rawTechnique >> 24) & 0x3F) == static_cast<uint32_t>(SIE::ShaderCache::LightingShaderTechniques::TreeAnim))
 			++building.treeAnimDraws;
-		if (!firstMoveCheck || !a_geometry)
+		// Skinned shapes take their previous position from the previous bones, not from previousWorld: not checked.
+		if (!firstMoveCheck || !a_geometry || a_geometry->GetGeometryRuntimeData().skinInstance)
 			return;
 		const uint64_t t0 = __rdtsc();
 		auto [it, inserted] = records.try_emplace(a_geometry);
