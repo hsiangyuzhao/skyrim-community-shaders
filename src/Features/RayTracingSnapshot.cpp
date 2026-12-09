@@ -174,6 +174,17 @@ void RayTracing::SnapshotFrameStart()
 	} catch (const std::exception& e) {
 		sceneSnapshot.Section("camera", false, std::string("exception: ") + e.what());
 	}
+	// (54c) Last frame's DepthMask (RTAO's normal prep reads it as the previous depth), before this frame's PrepareCS overwrites it.
+	try {
+		if (auto* depthMask = backend.IsReady() ? backend.DepthMaskTexture() : nullptr) {
+			auto* file = sceneSnapshot.Out().Open("ao_prev/depthmask_last_frame.bin");
+			json d = SnapshotIO::ReadTexture2D(globals::d3d::device, globals::d3d::context, depthMask, *file);
+			sceneSnapshot.Out().Close("ao_prev/depthmask_last_frame.bin");
+			sceneSnapshot.Out().WriteJson("ao_prev/depthmask_last_frame.json", d);
+		}
+	} catch (const std::exception& e) {
+		logger::warn("[RayTracing] Scene snapshot: last frame's DepthMask: {}", e.what());
+	}
 }
 
 void RayTracing::SnapshotFirstPieces()
@@ -476,6 +487,41 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 				{ "pointLights", a_input->pointLights != nullptr }, { "instances", a_input->instances ? a_input->instances->size() : 0 },
 				{ "skinDraws", a_input->skinDraws ? a_input->skinDraws->size() : 0 }, { "note", "toSun.w = tan(sun cone half angle) as traced" } });
 		}
+	});
+	// ---- (54c) minor version 2: the CPU half's carried state and the previous-frame inputs ----
+	guarded("rt_frame", [&] {
+		out.WriteJson("rt_frame.json", json{ { "frameIndex", frameIndex }, { "traceFrame", frameIndex % 1024 }, { "rulesWord", settings.RulesWord() },
+										  { "paramsY", "frameIndex % 1024 + 1024 x rulesWord (TraceConstants / PointTraceConstants params[1])" }, { "gameFrame", globals::state->frameCount } });
+		sceneSnapshot.Section("rt_frame", true, "", json{ { "file", "rt_frame.json" }, { "frameIndex", frameIndex } });
+	});
+	guarded("selector_state", [&] {
+		std::vector<std::uint8_t> blob;
+		json layout;
+		pointSelector.StateBlob(blob, layout);
+		json where = ctx.WriteBlob("lights/selector_state.bin", blob.data(), blob.size());
+		out.Close("lights/selector_state.bin");
+		layout["blob"] = where;
+		layout["when"] = "trace time (this frame's selection made, before the trace)";
+		out.WriteJson("lights/selector_state.json", layout);
+		sceneSnapshot.Section("selector_state", true, "", json{ { "file", "lights/selector_state.json" }, { "bytes", blob.size() } });
+	});
+	guarded("ao_prev_inputs", [&] {
+		json r{ { "normals", "screen/prepass/normals_last_frame.bin" }, { "motion", "screen/prepass/motion_vectors_last_frame.bin" },
+			{ "previousDepth", "ao_prev/depthmask_last_frame.bin (frame start: DepthMask before this frame's PrepareCS)" } };
+		if (aoPrevDepth) {
+			auto* file = out.Open("ao_prev/ao_prev_depth.bin");
+			json d = SnapshotIO::ReadTexture2D(globals::d3d::device, globals::d3d::context, aoPrevDepth.get(), *file);
+			out.Close("ao_prev/ao_prev_depth.bin");
+			r["aoPrevDepth"] = d;
+			r["aoPrevDepthNote"] = "Start Sun Trace Earlier + Smooth Normals: the D3D11 copy of last frame's DepthMask the deferred normal prep reads";
+		}
+		r["note"] = "what RTAO's normal prep (DispatchAONormal) reads: depth (this frame's DepthMask), previous depth, last frame's normals and motion";
+		out.WriteJson("ao_prev/inputs.json", r);
+		sceneSnapshot.Section("ao_prev_inputs", true, "", json{ { "file", "ao_prev/inputs.json" } });
+	});
+	guarded("chunk_membership", [&] {
+		out.WriteJson("geometry/chunk_membership.json", scene.ChunkMembership());
+		sceneSnapshot.Section("chunk_membership", true, "", json{ { "file", "geometry/chunk_membership.json" } });
 	});
 }
 

@@ -408,6 +408,7 @@ namespace RayTracingRT
 
 	void Backend::OnSwitchedOff()
 	{
+		RecScope rec_(recorder_, RecOp::OnSwitchedOff);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		transition_ = false;
 		for (auto* pool : Pools()) {
 			pool->wantBytes = 0;     // growth for the released scene is not wanted any more (a block in flight is adopted, then goes)
@@ -464,6 +465,7 @@ namespace RayTracingRT
 
 	void Backend::Prewarm(float a_cpuMs, bool a_characters)
 	{
+		RecScope rec_(recorder_, RecOp::Prewarm, a_cpuMs, a_characters);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!ready_ || failed_)
 			return;
 		const std::int64_t start = ArenaQpc();

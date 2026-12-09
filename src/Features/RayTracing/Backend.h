@@ -22,6 +22,7 @@
 #include "Utils/FrameTrace.h"  // (46p) VramOwner, RtPrepWork
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
+#include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
 
 /**
  * @brief (45, RT prototype) The ray tracer's own D3D12 side: device, queue, BLAS/TLAS, trace pass.
@@ -916,7 +917,11 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11ShaderResourceView* VisibilitySRV() const { return visibility_.srv11.Get(); }
 
 		/// Queues a BLAS build for this geometry (takes it). Built over the next frames.
-		BlasHandle CreateBlas(std::unique_ptr<ChunkGeometry> a_geometry);
+		BlasHandle CreateBlas(std::unique_ptr<ChunkGeometry> a_geometry)
+		{  // (54c) recorded while a pair is armed (BackendRecord.h)
+			RecScope rec(recorder_, RecOp::CreateBlas, a_geometry);
+			return rec.Ret(CreateBlasBody(std::move(a_geometry)));
+		}
 		/// The BLAS goes away once the GPU is done with every submission that may use it.
 		void ReleaseBlas(BlasHandle a_handle);
 		void ReleaseAllBlas();
@@ -936,12 +941,24 @@ namespace RayTracingRT
 
 		/// Records and submits this frame's D3D12 work between two GPU-side fence waits.
 		/// Returns false when nothing was traced (busy ring or a failure; see LastError()).
-		bool ExecuteFrame(const FrameInput& a_input);
+		bool ExecuteFrame(const FrameInput& a_input)
+		{  // (54c) recorded while a pair is armed (BackendRecord.h)
+			bool result = false;
+			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, false, result)) [[unlikely]]
+				return result;
+			return ExecuteFrameImpl(a_input);
+		}
 		/// (45n) Early Prep: at the start of the frame (before the shadow maps) records and submits this frame's
 		/// BLAS builds, compactions, character uploads and skinning (a_input.skinDraws / skinBones / build budget)
 		/// on a command context it keeps for the frame; the next ExecuteFrame then records only the TLAS and the
 		/// trace on it. Nothing waits (CPU or GPU). False = nothing submitted (ExecuteFrame then does everything).
-		bool PrepareFrame(const FrameInput& a_input);
+		bool PrepareFrame(const FrameInput& a_input)
+		{  // (54c) recorded while a pair is armed (BackendRecord.h)
+			bool result = false;
+			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, true, result)) [[unlikely]]
+				return result;
+			return PrepareFrameImpl(a_input);
+		}
 		/// (45n) A frame prepared by PrepareFrame that will not trace: the context is released with a D3D12
 		/// signal (no D3D11 involvement). No-op when nothing is prepared.
 		void AbandonPrepared();
@@ -967,7 +984,11 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint32_t PendingSkinUploads() const { return static_cast<std::uint32_t>(skinUploadQueue_.size()); }
 		/// (46g) Behind a loading screen or the black screen after it: the pools grow to their larger headroom on the
 		/// render thread (nothing is visible), scratch / TLAS / per-context buffers are sized ahead (Prewarm).
-		void SetTransition(bool a_transition) { transition_ = a_transition; }
+		void SetTransition(bool a_transition)
+		{
+			RecScope rec(recorder_, RecOp::SetTransition, a_transition);
+			transition_ = a_transition;
+		}
 		/// (46i) Ray Tracing switched off: no transition, the pools forget growth they wanted and give their empty
 		/// blocks back as soon as the released scene's ranges are retired (switching on again starts from clean pools).
 		void OnSwitchedOff();
@@ -978,6 +999,7 @@ namespace RayTracingRT
 		/// (46g) Start of a frame: the per-frame pool counters start from zero.
 		void BeginFrame()
 		{
+			RecScope rec(recorder_, RecOp::BeginFrame);
 			stats_.pools.syncBlocksLastFrame = 0;
 			stats_.pools.allocFailsLastFrame = 0;
 			stats_.pools.pumpMsLastFrame = 0.0f;
@@ -1047,6 +1069,7 @@ namespace RayTracingRT
 		/// Frees retired resources the GPU is done with (also while nothing is traced).
 		void Tick()
 		{
+			RecScope rec(recorder_, RecOp::Tick);
 			if (ready_)
 				CollectRetired();
 		}
@@ -1056,11 +1079,19 @@ namespace RayTracingRT
 		[[nodiscard]] bool AlphaAvailable() const { return ready_ && !failed_ && alphaPipeline_ && alphaFault_.empty(); }
 		/// Registers the texture a shape's cut-out comes from: the game's texture itself when it is
 		/// shareable, else a 256x256 alpha copy made on D3D11 (RecordAlphaCopies). Counted per user.
-		AlphaTexture AcquireAlphaTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
+		AlphaTexture AcquireAlphaTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view)
+		{
+			RecScope rec(recorder_, RecOp::AcquireAlphaTexture, a_texture, a_view);
+			return rec.Ret(AcquireAlphaTextureBody(a_texture, a_view));
+		}
 		void ReleaseAlphaTexture(AlphaTexture a_texture);
 		[[nodiscard]] bool IsAlphaTextureReady(AlphaTexture a_texture) const;
 		/// The per-shape record; a_blas must be an alpha BLAS (CreateBlas with alphaUV).
-		std::uint32_t CreateAlphaInfo(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material);
+		std::uint32_t CreateAlphaInfo(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material)
+		{
+			RecScope rec(recorder_, RecOp::CreateAlphaInfo, a_blas, a_texture, a_material);
+			return rec.Ret(CreateAlphaInfoBody(a_blas, a_texture, a_material));
+		}
 		void ReleaseAlphaInfo(std::uint32_t a_info);
 		/// D3D11, before ExecuteFrame: makes up to a_max pending alpha copies with a_shader (AlphaMaskCS).
 		void RecordAlphaCopies(ID3D11ComputeShader* a_shader, std::uint32_t a_max);
@@ -1069,7 +1100,11 @@ namespace RayTracingRT
 		void ReleaseAlphaResources();
 		/// Set when an alpha resource could not be created: the feature turns the switch off.
 		[[nodiscard]] const std::string& AlphaFault() const { return alphaFault_; }
-		void ClearAlphaFault() { alphaFault_.clear(); }
+		void ClearAlphaFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearAlphaFault);
+			alphaFault_.clear();
+		}
 		[[nodiscard]] const AlphaStats& GetAlphaStats() const { return alphaStats_; }
 		/// Format of the copy layers for AlphaMaskCS (R8_UNORM, or R8G8B8A8_UNORM where R8 is not shareable).
 		[[nodiscard]] bool AlphaCopiesRgba() const { return alphaLayerFormat_ == DXGI_FORMAT_R8G8B8A8_UNORM; }
@@ -1085,34 +1120,58 @@ namespace RayTracingRT
 		[[nodiscard]] bool SkinAlphaAvailable() const { return SkinAvailable() && charAlphaPipeline_ && AlphaAvailable(); }
 		/// Takes the geometry; its buffers are created and uploaded over the next frames (a few per
 		/// frame). kInvalidSkin when refused (counted: VRAM budget, size, alpha texcoord buffer).
-		SkinHandle CreateSkinShape(std::unique_ptr<SkinGeometry> a_geometry);
+		SkinHandle CreateSkinShape(std::unique_ptr<SkinGeometry> a_geometry)
+		{
+			RecScope rec(recorder_, RecOp::CreateSkinShape, a_geometry);
+			return rec.Ret(CreateSkinShapeBody(std::move(a_geometry)));
+		}
 		/// Its GPU resources go once every submission that may use them has completed.
 		void ReleaseSkinShape(SkinHandle a_shape);
 		/// Built at least once: from now on it is skinned, refit and traced on every frame it is drawn.
 		[[nodiscard]] bool IsSkinShapeReady(SkinHandle a_shape) const;
 		/// The record of an alpha-tested skinned shape (texture, threshold), as CreateAlphaInfo.
-		std::uint32_t CreateSkinAlphaInfo(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material);
+		std::uint32_t CreateSkinAlphaInfo(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material)
+		{
+			RecScope rec(recorder_, RecOp::CreateSkinAlphaInfo, a_shape, a_texture, a_material);
+			return rec.Ret(CreateSkinAlphaInfoBody(a_shape, a_texture, a_material));
+		}
 		/// (53k) Character Refresh: Update in Place. New rest positions (3 floats per vertex, the mesh's own space as captured) for a live shape made
 		/// with SkinGeometry::keepRest: not uploaded yet -> into its pending geometry; else re-uploaded into its rest range by the next RecordSkinning
 		/// (before the skinning). Same handle, serial, BLAS / merged member list. False: not possible (other vertex count, no CPU copy).
-		bool UpdateSkinRest(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount);
+		bool UpdateSkinRest(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount)
+		{
+			RecScope rec(recorder_, RecOp::UpdateSkinRest, a_shape, std::span<const float>(a_positions, a_positions ? static_cast<std::size_t>(a_vertexCount) * 3 : 0), a_vertexCount);
+			return rec.Ret(UpdateSkinRestBody(a_shape, a_positions, a_vertexCount));
+		}
 		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no still-pose / off-frame reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
 		/// (53k) Whether a live shape could take UpdateSkinRest (made with keepRest).
 		[[nodiscard]] bool SkinRestKept(SkinHandle a_shape) const;
 		/// (53k) Keep Materials When Characters Refresh: one more user of a live material (the replacement shape); false when it is not live.
-		bool RetainMaterial(std::uint16_t a_material);
+		bool RetainMaterial(std::uint16_t a_material)
+		{
+			RecScope rec(recorder_, RecOp::RetainMaterial, a_material);
+			return rec.Ret(RetainMaterialBody(a_material));
+		}
 		[[nodiscard]] bool SkinIdle() const { return skinLive_ == 0; }
 		/// Scratch and bone uploads (only when SkinIdle()).
 		void ReleaseSkinResources();
 		/// Set when a skinning resource could not be created: the feature turns the switch off.
 		[[nodiscard]] const std::string& SkinFault() const { return skinFault_; }
-		void ClearSkinFault() { skinFault_.clear(); }
+		void ClearSkinFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearSkinFault);
+			skinFault_.clear();
+		}
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
 		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
 		/// frame keeps the group's last built BLAS in the TLAS (at most kSkinHoldMaxFrames frames of budget waits, then its build is forced);
 		/// F2 changed lists first, no periodic rebuild while one waits. Off: the 50o scheduling exactly.
-		void SetSkinKeep(bool a_on) { skinKeep_ = a_on; }
+		void SetSkinKeep(bool a_on)
+		{
+			RecScope rec(recorder_, RecOp::SetSkinKeep, a_on);
+			skinKeep_ = a_on;
+		}
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
 		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
 		enum class SkinGroupMiss : std::uint8_t
@@ -1141,6 +1200,7 @@ namespace RayTracingRT
 		/// The events since the last call (render thread; RecordSkinning may run on the recording thread).
 		std::vector<SkinGroupEvent> TakeSkinGroupEvents()
 		{
+			RecScope rec(recorder_, RecOp::TakeSkinGroupEvents);
 			std::scoped_lock lock(skinEventMutex_);
 			std::vector<SkinGroupEvent> events;
 			events.swap(skinEvents_);
@@ -1160,13 +1220,21 @@ namespace RayTracingRT
 		[[nodiscard]] bool WindAvailable() const { return ready_ && !failed_ && windPipeline_ && windFault_.empty(); }
 		/// (47n) A wind source: one tree-animated engine mesh (rest vertices, indices), uploaded once and shared by its instances.
 		/// Returns its index (the caller holds one reference: ReleaseWindSource), UINT32_MAX when refused (counted).
-		std::uint32_t CreateWindSource(std::unique_ptr<WindGeometry> a_geometry);
+		std::uint32_t CreateWindSource(std::unique_ptr<WindGeometry> a_geometry)
+		{
+			RecScope rec(recorder_, RecOp::CreateWindSource, a_geometry);
+			return rec.Ret(CreateWindSourceBody(std::move(a_geometry)));
+		}
 		/// (47n) Drops the caller's reference; the source goes (behind the fence) once no instance uses it either.
 		void ReleaseWindSource(std::uint32_t a_source);
 		/// (47n) One instance's wind BLAS over a source (its own posed vertices and BLAS): a BlasHandle in the Queued state, built at the
 		/// mean pose of a_amplitude over the next frames, then refit whenever its pose (SetWindPose) changes. ReleaseBlas releases it
 		/// like any BLAS. kInvalidBlas when refused (counted).
-		BlasHandle CreateWindBlas(std::uint32_t a_source, float a_amplitude);
+		BlasHandle CreateWindBlas(std::uint32_t a_source, float a_amplitude)
+		{
+			RecScope rec(recorder_, RecOp::CreateWindBlas, a_source, a_amplitude);
+			return rec.Ret(CreateWindBlasBody(a_source, a_amplitude));
+		}
 		/// (47n) This frame's pose of a wind BLAS: the vertex shader's TreeParams.y (wind magnitude), .z (amplitude), .w (leaf frequency)
 		/// and WindTimers.x, as the engine's BSLightingShader::SetupGeometry computes them for that instance.
 		void SetWindPose(BlasHandle a_handle, float a_magnitude, float a_amplitude, float a_frequency, float a_timer);
@@ -1185,7 +1253,11 @@ namespace RayTracingRT
 		/// The wind scratch buffer (only when WindIdle()).
 		void ReleaseWindResources();
 		[[nodiscard]] const std::string& WindFault() const { return windFault_; }
-		void ClearWindFault() { windFault_.clear(); }
+		void ClearWindFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearWindFault);
+			windFault_.clear();
+		}
 		[[nodiscard]] const WindStats& GetWindStats() const { return windStats_; }
 		/// VRAM for wind meshes (buffers + BLASes); meshes past it stay frozen.
 		static constexpr std::uint64_t kWindBudgetBytes = 384ull << 20;
@@ -1205,7 +1277,11 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11ShaderResourceView* PointVisibilitySRV() const { return pointVis_.srv11.Get(); }
 		[[nodiscard]] ID3D11ShaderResourceView* PointSourcesSRV() const { return pointIdx_.srv11.Get(); }
 		[[nodiscard]] const std::string& PointFault() const { return pointFault_; }
-		void ClearPointFault() { pointFault_.clear(); }
+		void ClearPointFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearPointFault);
+			pointFault_.clear();
+		}
 		[[nodiscard]] std::uint64_t PointBytes() const { return pointBytes_; }
 		// (53aj) Hair: Own Shadow Rays: the hair layer (53ax: R16G16B16A16_UINT, render size; D3D12 UAV in the point table, D3D11 SRV at Lighting t56).
 		bool EnsureHairLayer(std::uint32_t a_width, std::uint32_t a_height);
@@ -1215,6 +1291,7 @@ namespace RayTracingRT
 		[[nodiscard]] const std::string& HairLayerFailure() const { return hairLayerFailure_; }
 		void ResetHairLayerFailure()
 		{
+			RecScope rec(recorder_, RecOp::ResetHairLayerFailure);
 			hairLayerFailure_.clear();
 			hairLayerFailW_ = hairLayerFailH_ = 0;
 		}
@@ -1305,7 +1382,11 @@ namespace RayTracingRT
 		/// (49a) Retires it (switch off; the trace then writes nothing there).
 		void ReleaseAOBentTexture();
 		[[nodiscard]] const std::string& AOFault() const { return aoFault_; }
-		void ClearAOFault() { aoFault_.clear(); }
+		void ClearAOFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearAOFault);
+			aoFault_.clear();
+		}
 		[[nodiscard]] std::uint64_t AOBytes() const { return aoBytes_; }
 		/// (48a) RT reflections step 1 (trace only): TraceReflectCS (in the RTAO list), the shared R32_UINT prep texture D3D11 writes (last frame's
 		/// normal, roughness, confidence; AONormalPrepCS RT_REFLECT) and its R32_UINT output (hit type, distance; debug views only). Created on
@@ -1335,7 +1416,11 @@ namespace RayTracingRT
 		[[nodiscard]] bool ReflectWaitPending() const { return pendingReflectWait_ != 0; }
 		[[nodiscard]] std::uint64_t ReflectBytes() const { return reflectBytes_; }
 		[[nodiscard]] const std::string& ReflectFault() const { return reflectFault_; }
-		void ClearReflectFault() { reflectFault_.clear(); }
+		void ClearReflectFault()
+		{
+			RecScope rec(recorder_, RecOp::ClearReflectFault);
+			reflectFault_.clear();
+		}
 
 		// (49b) RT fog (TraceFogCS): two sets of shared RGBA8 atlases (sun; point-light visibility and source ids), D3D12 writes, D3D11 reads
 		// (the set traced last frame). Created by EnsureFogTextures (when the volumetric fog creates its volumes, or once when RT starts
@@ -1369,7 +1454,11 @@ namespace RayTracingRT
 		void LogMultithreadProtection();
 		/// (49b) Hitch fix E: per-context alpha record buffers are made at full size (kAlphaMaxInfos) and never regrown; PreallocateAlphaInfoBuffers
 		/// makes the missing ones (backend start, black screen).
-		void SetAlphaPrealloc(bool a_on) { alphaPrealloc_ = a_on; }
+		void SetAlphaPrealloc(bool a_on)
+		{
+			RecScope rec(recorder_, RecOp::SetAlphaPrealloc, a_on);
+			alphaPrealloc_ = a_on;
+		}
 		void PreallocateAlphaInfoBuffers();
 
 		// (48f) RT reflections, Capture Materials (BackendMaterial.cpp). Nothing of it exists while it is not enabled.
@@ -1387,10 +1476,18 @@ namespace RayTracingRT
 		/// the glow texture gets its own copy layer (same pages and budget). External Emittance colours are refreshed in UpdateMaterials.
 		std::uint16_t AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission = nullptr,
 			std::uint32_t a_pad = 0,  // (53o) a_pad: MaterialGpu::pad (kMatPadPbr; part of the key)
-			bool a_alphaWeighted = false);  // (53p) "Leaf Colour Without Gaps": the texture copy averages by alpha (cut-outs; a copy not made yet is upgraded)
+			bool a_alphaWeighted = false)  // (53p) "Leaf Colour Without Gaps": the texture copy averages by alpha (cut-outs; a copy not made yet is upgraded)
+		{
+			RecScope rec(recorder_, RecOp::AcquireMaterial, a_texture, a_view, static_cast<const float*>(a_uvTransform), a_emission, a_pad, a_alphaWeighted);
+			return rec.Ret(AcquireMaterialBody(a_texture, a_view, a_uvTransform, a_emission, a_pad, a_alphaWeighted));
+		}
 		/// A terrain quadrant's material: its six layer textures (their copies' last mip is the layer's average colour) and the quadrant's
 		/// average vertex colour (RGBA8). Never shared.
-		std::uint16_t AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad = 0);  // (53o) PBR quad / layer bits
+		std::uint16_t AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad = 0)  // (53o) PBR quad / layer bits
+		{
+			RecScope rec(recorder_, RecOp::AcquireTerrainMaterial, a_layers, a_tint, a_pad);
+			return rec.Ret(AcquireTerrainMaterialBody(a_layers, a_tint, a_pad));
+		}
 		/// (53o) Shading Matches Screen: Window Light Glass. Called at each emission refresh for a material whose External Emittance source is a
 		/// region (MaterialEmission::region): true = o_rgb is the colour to use (Window Light's glass colour this frame); null = the engine's.
 		using EmitOverride = bool (*)(const void* a_region, float o_rgb[3]);
@@ -1437,6 +1534,7 @@ namespace RayTracingRT
 		/// (47p) RT switched off: the GPU readings shown on the page and in F12 start over (no stale averages while off).
 		void ResetGpuReadings()
 		{
+			RecScope rec(recorder_, RecOp::ResetGpuReadings);
 			stats_.lastGpuMs = 0.0f;
 			stats_.smoothedGpuMs = 0.0f;
 			stats_.lastPrepGpuMs = -1.0f;
@@ -1455,7 +1553,11 @@ namespace RayTracingRT
 			stats_.aoTracedLastFrame = false;
 		}
 		[[nodiscard]] const TlasCheck& GetTlasCheck() const { return check_; }
-		void ResetTlasCheck() { check_ = {}; }
+		void ResetTlasCheck()
+		{
+			RecScope rec(recorder_, RecOp::ResetTlasCheck);
+			check_ = {};
+		}
 		/// D3D12 instance mask of every scene (non-character) instance, and the flags of opaque ones.
 		/// (45j) 0x01, not 0xFF: 0xFF contained kCharacterMask, so the character ray (mask 0x02) of
 		/// the RT_CHARACTERS variants walked the whole static scene a second time per pixel (and the
@@ -1469,7 +1571,40 @@ namespace RayTracingRT
 			D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE | D3D12_RAYTRACING_INSTANCE_FLAG_FORCE_OPAQUE;
 		[[nodiscard]] std::string AdapterDescription() const { return adapterDescription_; }
 
+		// ---- (54c) The fidelity pair's recorder seam (BackendRecord.h / .cpp) ----
+		/// Attaches (or with null detaches) the recorder. Attaching needs a stopped Backend (the stream starts with Initialize); the members
+		/// a Shutdown keeps are written first (CarriedState). False + o_error when it cannot.
+		bool AttachRecorder(Recorder* a_recorder, std::string& o_error);
+		[[nodiscard]] Recorder* GetRecorder() const { return recorder_; }
+		/// Every Backend-owned D3D11 resource (the D3D11 side of the shared textures, the alpha copy layers, the material copy pages and the
+		/// material table), by a stable name. Used by the recorder (capture) and tools\screplay (restore, compare).
+		void ForEachD3D11Resource(const std::function<void(std::string_view, ID3D11Resource*)>& a_visit) const;
+		/// Blocking: flushes the D3D11 context, hands over every staged submission and waits on the CPU until our queue has finished it all.
+		bool WaitIdleForCapture(std::uint32_t a_ms, std::string& o_error);
+		/// tools\screplay: the recorded CarriedState applied to a fresh Backend before its Initialize. False when the recording did not start
+		/// from a stopped Backend; o_note: what is not replayed.
+		bool ApplyCarriedState(RecReader& a_reader, std::string& o_note);
+
 	private:
+		friend class Recorder;
+		Recorder* recorder_ = nullptr;  // (54c) null except while a fidelity pair is armed
+		void WriteCarriedState(Recorder& a_recorder) const;
+		// (54c) The bodies of the calls whose public wrappers record their results (the wrappers are above; nothing else changed).
+		BlasHandle CreateBlasBody(std::unique_ptr<ChunkGeometry> a_geometry);
+		bool ExecuteFrameImpl(const FrameInput& a_input);
+		bool PrepareFrameImpl(const FrameInput& a_input);
+		AlphaTexture AcquireAlphaTextureBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
+		std::uint32_t CreateAlphaInfoBody(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material);
+		SkinHandle CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry);
+		std::uint32_t CreateSkinAlphaInfoBody(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material);
+		bool UpdateSkinRestBody(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount);
+		bool RetainMaterialBody(std::uint16_t a_material);
+		std::uint32_t CreateWindSourceBody(std::unique_ptr<WindGeometry> a_geometry);
+		BlasHandle CreateWindBlasBody(std::uint32_t a_source, float a_amplitude);
+		std::uint16_t AcquireMaterialBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission,
+			std::uint32_t a_pad, bool a_alphaWeighted);
+		std::uint16_t AcquireTerrainMaterialBody(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad);
+
 		static constexpr std::size_t kContexts = 8;
 		// (46g) 1024 -> 16384: with loading-screen batches a slot could be reused before its BLAS read it (an owner
 		// check now drops the compaction of such a BLAS instead of reading another build's size).
@@ -1771,10 +1906,15 @@ namespace RayTracingRT
 		}
 
 	public:
-		void SetAttrCap(bool a_on) { attrCap_ = a_on; }
+		void SetAttrCap(bool a_on)
+		{
+			RecScope rec(recorder_, RecOp::SetAttrCap, a_on);
+			attrCap_ = a_on;
+		}
 		/// (53p) Grow With Free VRAM: on/off and the free VRAM budget now (bytes, 0 = unknown).
 		void SetAttrAdaptive(bool a_on, std::uint64_t a_vramFree)
 		{
+			RecScope rec(recorder_, RecOp::SetAttrAdaptive, a_on, a_vramFree);
 			attrAdaptive_ = a_on;
 			attrVramFree_ = a_vramFree;
 		}

@@ -152,6 +152,7 @@ namespace RayTracingRT
 
 	bool Backend::Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason)
 	{
+		RecScope rec_(recorder_, RecOp::Initialize);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		Shutdown(false);
 		failed_ = false;
 		lastError_.clear();
@@ -823,6 +824,7 @@ namespace RayTracingRT
 
 	bool Backend::ReadPointNearSkip(std::uint32_t a_width, std::uint32_t a_height, std::vector<std::uint8_t>& o_words)
 	{
+		RecScope rec_(recorder_, RecOp::ReadPointNearSkip, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (50i) The last PL_NEARSKIP trace's words (after it completed): the slot bits where the word carries that trace's frame tag, else 0
 		// (pixels that trace did not reach keep an older frame's word).
 		if (!pointNearSkipRecorded_ || !pointNearSkipReadback_ || a_width != pointNearSkipWidth_ || a_height != pointNearSkipHeight_)
@@ -852,6 +854,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointTextures(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointTextures, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!PointAvailable() || !depthMask_.resource12)
 			return false;
 		if (a_width == pointWidth_ && a_height == pointHeight_ && pointVis_.resource12 && pointIdx_.resource12 && pointCounter_ && pointCounterMapped_)
@@ -910,6 +913,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointWaterTextures()
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointWaterTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
 		if (PointWaterReady()) {
@@ -951,6 +955,7 @@ namespace RayTracingRT
 
 	void Backend::ReleasePointWaterTextures()
 	{
+		RecScope rec_(recorder_, RecOp::ReleasePointWaterTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointWaterDist_.resource12)
 			Retire(pointWaterDist_.resource12, 0, nullptr);
 		if (pointWaterVis_.resource12)
@@ -974,6 +979,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureHairLayer(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureHairLayer, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (53aj) Hair: Own Shadow Rays: the hair layer at render size (the point textures' size: the traced pixels are the same).
 		if (!HairPassAvailable() || a_width == 0 || a_height == 0)
 			return false;
@@ -1018,6 +1024,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseHairLayer()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseHairLayer);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (hairLayer_.resource12)
 			Retire(hairLayer_.resource12, 0, nullptr);
 		hairLayer_ = {};
@@ -1079,6 +1086,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointWideTextures()
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointWideTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (48a) Lights per pixel 5 - 6.
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
@@ -1134,6 +1142,7 @@ namespace RayTracingRT
 
 	void Backend::ReleasePointWideTextures()
 	{
+		RecScope rec_(recorder_, RecOp::ReleasePointWideTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointWide_.resource12)
 			Retire(pointWide_.resource12, 0, nullptr);
 		if (pointWidePrev_)
@@ -1157,6 +1166,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointDepthPrev()
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointDepthPrev);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (50l) Stable Light Choice: Same Surface Only. D3D12 only (the trace alone reads it), render area of the point textures.
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
@@ -1196,6 +1206,7 @@ namespace RayTracingRT
 
 	void Backend::ReleasePointDepthPrev()
 	{
+		RecScope rec_(recorder_, RecOp::ReleasePointDepthPrev);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointDepthPrev_)
 			Retire(pointDepthPrev_, 0, nullptr);
 		pointDepthPrev_.Reset();
@@ -1212,6 +1223,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsurePointRemainderTexture()
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointRemainderTexture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (50n) Remainder Ray (Ratio Estimator): shared with D3D11 (the remainder denoiser reads it), render area of the point textures.
 		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
 			return false;
@@ -1238,6 +1250,7 @@ namespace RayTracingRT
 
 	void Backend::ReleasePointRemainderTexture()
 	{
+		RecScope rec_(recorder_, RecOp::ReleasePointRemainderTexture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointRem_.resource12)
 			Retire(pointRem_.resource12, 0, nullptr);
 		pointRem_ = {};
@@ -1251,6 +1264,7 @@ namespace RayTracingRT
 
 	void Backend::ReleasePointResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleasePointResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		ReleasePointWaterTextures();  // (47i) sized like them
 		ReleasePointWideTextures();   // (48a) likewise
 		ReleasePointRemainderTexture();  // (50n) likewise
@@ -1334,6 +1348,7 @@ namespace RayTracingRT
 	// (50b) Point Light Shadows > Blue-Noise Sampling.
 	bool Backend::EnsurePointBlueNoise()
 	{
+		RecScope rec_(recorder_, RecOp::EnsurePointBlueNoise);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (pointBlueNoise_)
 			return true;
 		if (pointBlueNoiseFailed_ || !device_ || !pointPipeline_)
@@ -1722,6 +1737,7 @@ namespace RayTracingRT
 
 	bool Backend::TakeProbeResult(RayProbe::Capture& o_capture)
 	{
+		RecScope rec_(recorder_, RecOp::TakeProbeResult);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!dbgProbeReady_)
 			return false;
 		dbgProbeReady_ = false;
@@ -1732,6 +1748,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseDebugTools()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseDebugTools);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (dbgPixel_.resource12)
 			Retire(dbgPixel_.resource12, 0, nullptr);
 		dbgPixel_ = {};
@@ -2172,6 +2189,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureAOTextures(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureAOTextures, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!AOAvailable() || !depthMask_.resource12)
 			return false;
 		HRESULT hr;
@@ -2237,6 +2255,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAOResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAOResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// A submission in flight may still use them: D3D12 keeps them until it is done (Retire).
 		if (aoRaw_.resource12)
 			Retire(aoRaw_.resource12, 0, nullptr);
@@ -2287,6 +2306,7 @@ namespace RayTracingRT
 	// (47j) RTAO: Smooth Normals.
 	bool Backend::EnsureAONormalTexture(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureAONormalTexture, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!AOAvailable() || !stagingHeap_)
 			return false;
 		if (a_width == aoNormalWidth_ && a_height == aoNormalHeight_ && aoNormal_.resource12)
@@ -2305,6 +2325,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAONormalTexture()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAONormalTexture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// A submission in flight may still read it: D3D12 keeps it until it is done (Retire).
 		if (aoNormal_.resource12)
 			Retire(aoNormal_.resource12, 0, nullptr);
@@ -2335,6 +2356,7 @@ namespace RayTracingRT
 	// (49a) RT Specular Occlusion: the bent normal TraceAOCS writes (kFlagBent) and RTSpecOccCS (D3D11) blurs.
 	bool Backend::EnsureAOBentTexture(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureAOBentTexture, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!AOAvailable() || !stagingHeap_ || !aoPipeline_)
 			return false;
 		if (a_width == aoBentWidth_ && a_height == aoBentHeight_ && aoBent_.resource12)
@@ -2353,6 +2375,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAOBentTexture()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAOBentTexture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// A submission in flight may still write it: D3D12 keeps it until it is done (Retire).
 		if (aoBent_.resource12)
 			Retire(aoBent_.resource12, 0, nullptr);
@@ -2596,6 +2619,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureReflectTextures(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureReflectTextures, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!ReflectAvailable() || !stagingHeap_ || !depthMask_.resource12)
 			return false;
 		if (a_width == reflectWidth_ && a_height == reflectHeight_ && ReflectReady())
@@ -2642,6 +2666,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseReflectResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseReflectResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// A submission in flight may still use them: D3D12 keeps them until it is done (Retire).
 		if (reflectPrep_.resource12)
 			Retire(reflectPrep_.resource12, 0, nullptr);
@@ -2708,6 +2733,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureReflectWaterTexture(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureReflectWaterTexture, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (53f) RT water reflections: last frame's water surface height (R32_FLOAT, the format Point Light Shadows on Water already shares).
 		if (!ReflectAvailable() || !stagingHeap_ || a_width == 0 || a_height == 0)
 			return false;
@@ -2741,6 +2767,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseReflectWaterTexture()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseReflectWaterTexture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (reflectWater_.resource12)
 			Retire(reflectWater_.resource12, 0, nullptr);
 		reflectWater_ = {};
@@ -2904,6 +2931,7 @@ namespace RayTracingRT
 
 	float Backend::WaitForAO()
 	{
+		RecScope rec_(recorder_, RecOp::WaitForAO);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (46f) The second fence (GPU-side): right before the first D3D11 pass that reads the RTAO result.
 		if (pendingAOWait_ == 0 || !context11_ || !aoFence11_)
 			return 0.0f;
@@ -3057,6 +3085,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureFogTextures(std::uint32_t a_gridX, std::uint32_t a_gridY, std::uint32_t a_gridZ)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureFogTextures, a_gridX, a_gridY, a_gridZ);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!FogAvailable() || !stagingHeap_ || a_gridX == 0 || a_gridY == 0 || a_gridZ == 0)
 			return false;
 		if (FogTexturesReady(a_gridX, a_gridY, a_gridZ))
@@ -3087,6 +3116,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseFogTextures()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseFogTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// A submission in flight may still write them: D3D12 keeps them until it is done (Retire).
 		for (std::uint32_t set = 0; set < 2; ++set) {
 			for (auto* tex : { &fogSun_[set], &fogLightVis_[set], &fogLightId_[set] }) {
@@ -3193,6 +3223,7 @@ namespace RayTracingRT
 
 	bool Backend::WaitForFog(std::uint64_t a_value)
 	{
+		RecScope rec_(recorder_, RecOp::WaitForFog, a_value);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// The fourth fence (GPU-side): right before the D3D11 fog pass that reads last frame's set.
 		if (a_value == 0 || !context11_ || !fogFence11_ || fogWaited11_ >= a_value)
 			return false;
@@ -3208,6 +3239,7 @@ namespace RayTracingRT
 
 	bool Backend::WaitForReflections()
 	{
+		RecScope rec_(recorder_, RecOp::WaitForReflections);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (48d) The third fence (GPU-side): right before the first D3D11 pass that reads the hit record.
 		if (pendingReflectWait_ == 0 || !context11_ || !reflectFence11_)
 			return false;
@@ -3222,6 +3254,7 @@ namespace RayTracingRT
 
 	void Backend::Shutdown(bool a_waitForGpu)
 	{
+		RecScope rec_(recorder_, RecOp::Shutdown, a_waitForGpu);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (46q) Everything handed to the submit thread goes out first (its lists and fences are released below).
 		if (queue_)
 			StopSubmitThread();
@@ -3568,6 +3601,7 @@ namespace RayTracingRT
 
 	void Backend::SetResidencyHigh(bool a_high)
 	{
+		RecScope rec_(recorder_, RecOp::SetResidencyHigh, a_high);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (residencyHigh_.load(std::memory_order_relaxed) == a_high)
 			return;
 		residencyHigh_.store(a_high, std::memory_order_relaxed);
@@ -3594,6 +3628,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseIdleResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseIdleResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (46p) Free When Off. Retire keeps each D3D12 object until the GPU is done with it.
 		if (!ready_)
 			return;
@@ -3732,6 +3767,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureTextures(std::uint32_t a_width, std::uint32_t a_height, std::string& o_reason)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureTextures, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!ready_)
 			return false;
 		if (a_width == textureWidth_ && a_height == textureHeight_ && depthMask_.resource12 && visibility_.resource12)
@@ -4086,7 +4122,7 @@ namespace RayTracingRT
 		return static_cast<BlasHandle>(blas_.size() - 1);
 	}
 
-	BlasHandle Backend::CreateBlas(std::unique_ptr<ChunkGeometry> a_geometry)
+	BlasHandle Backend::CreateBlasBody(std::unique_ptr<ChunkGeometry> a_geometry)
 	{
 		if (!ready_ || !a_geometry || a_geometry->Triangles() == 0)
 			return kInvalidBlas;
@@ -4142,6 +4178,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseBlas(BlasHandle a_handle)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseBlas, a_handle);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_handle >= blas_.size() || blas_[a_handle].state == BlasState::Free)
 			return;
 		auto& blas = blas_[a_handle];
@@ -4173,6 +4210,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAllBlas()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAllBlas);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		for (BlasHandle handle = 0; handle < blas_.size(); ++handle)
 			ReleaseBlas(handle);
 	}
@@ -4184,6 +4222,7 @@ namespace RayTracingRT
 
 	bool Backend::WaitSubmitted(std::uint32_t a_ms)
 	{
+		RecScope rec_(recorder_, RecOp::WaitSubmitted, a_ms);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (49c) "Prepare When Arriving": the main thread waits for its own build submissions only (never for D3D11 or the game).
 		if (!fence_ || lastSubmitted_ == 0)
 			return false;
@@ -4722,7 +4761,7 @@ namespace RayTracingRT
 			static_cast<std::uint32_t>(a_desc.InstanceMask), static_cast<std::uint32_t>(a_desc.Flags));
 	}
 
-	bool Backend::ExecuteFrame(const FrameInput& a_input)
+	bool Backend::ExecuteFrameImpl(const FrameInput& a_input)
 	{
 		if (!ready_ || failed_)
 			return false;
@@ -5619,7 +5658,7 @@ namespace RayTracingRT
 		return true;
 	}
 
-	bool Backend::PrepareFrame(const FrameInput& a_input)
+	bool Backend::PrepareFrameImpl(const FrameInput& a_input)
 	{
 		// (45n) Early Prep. Same work and order as the first half of ExecuteFrame (split submission), only
 		// earlier in the frame: the D3D12 queue gets the builds and skinning while the game's queue still
@@ -5747,6 +5786,7 @@ namespace RayTracingRT
 
 	void Backend::AbandonPrepared()
 	{
+		RecScope rec_(recorder_, RecOp::AbandonPrepared);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!prepared_)
 			return;
 		prepared_ = false;
@@ -5773,6 +5813,7 @@ namespace RayTracingRT
 
 	float Backend::WaitForTrace()
 	{
+		RecScope rec_(recorder_, RecOp::WaitForTrace);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (45l) The deferred D3D11 wait (GPU-side): right before the first D3D11 pass that reads the trace.
 		// (46m) The done value follows the sun fence's value on our queue: a sun wait not taken is covered.
 		pendingSunWait_ = 0;
@@ -5791,6 +5832,7 @@ namespace RayTracingRT
 
 	float Backend::WaitForSun()
 	{
+		RecScope rec_(recorder_, RecOp::WaitForSun);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (46m) Split Trace Sync: the D3D11 queue waits (GPU-side) for the sun list alone; the point lights may still run.
 		if (pendingSunWait_ == 0 || !context11_ || !sunFence11_)
 			return 0.0f;
@@ -5843,6 +5885,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureAfterReadyFence()
 	{
+		RecScope rec_(recorder_, RecOp::EnsureAfterReadyFence);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (47u) Start Sun Trace Earlier: shared like the others; the D3D11 queue signals it after the work recorded behind the ready
 		// signal (FrameInput::afterReady), our queue waits for it on the GPU before the RTAO list (which reads that work's output).
 		if (afterFence_ && afterFence11_)
@@ -5880,6 +5923,7 @@ namespace RayTracingRT
 
 	bool Backend::BuildOnly(std::uint32_t a_triangleBudget, std::uint32_t a_maxBuilds, float a_cpuMs)
 	{
+		RecScope rec_(recorder_, RecOp::BuildOnly, a_triangleBudget, a_maxBuilds, a_cpuMs);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (45k) Loading screens: the queued BLAS builds (and due compactions) go out on our own queue
 		// with a larger cap; nothing D3D11 is involved (no shared texture, no fence wait on either
 		// side), and nothing waits on the CPU. The usual per-submission cap keeps it TDR-safe.
@@ -6218,6 +6262,7 @@ namespace RayTracingRT
 
 	Backend::SubmitSample Backend::TakeSubmitSample()
 	{
+		RecScope rec_(recorder_, RecOp::TakeSubmitSample);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		std::scoped_lock lock(submitMutex_);
 		SubmitSample s = submitSample_;
 		submitSample_ = {};

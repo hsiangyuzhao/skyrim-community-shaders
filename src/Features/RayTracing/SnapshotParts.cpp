@@ -468,3 +468,209 @@ namespace RayTracingPointLights
 			{ "tags", tags } };
 	}
 }
+
+namespace RayTracingPointLights
+{
+	namespace
+	{
+		struct Blob
+		{
+			std::vector<std::uint8_t>& out;
+			template <class T>
+			void Pod(const T& a_value)
+			{
+				static_assert(std::is_trivially_copyable_v<T>);
+				const auto* p = reinterpret_cast<const std::uint8_t*>(&a_value);
+				out.insert(out.end(), p, p + sizeof(T));
+			}
+			void Ptr(const void* a_pointer) { Pod(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(a_pointer))); }
+			void Tag(const char* a_tag, std::uint64_t a_count)
+			{
+				char tag[8]{};
+				std::memcpy(tag, a_tag, std::min<std::size_t>(std::strlen(a_tag), 8));
+				Pod(tag);
+				Pod(a_count);
+			}
+		};
+	}
+
+	void Selector::StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout) const
+	{
+		// (54c) Every member that carries state from one selection to the next, in a fixed order; unordered maps sorted by key so two equal states
+		// give equal bytes (the future "warm-up to steady state" check compares these blobs). Pointers are identities in the recording process.
+		o_blob.clear();
+		Blob b{ o_blob };
+		json sections = json::array();
+		auto mark = [&](const char* a_name, std::uint64_t a_count, std::size_t a_recordBytes, const char* a_fields) {
+			sections.push_back(json{ { "name", a_name }, { "offset", o_blob.size() }, { "count", a_count }, { "recordBytes", a_recordBytes }, { "fields", a_fields } });
+			b.Tag(a_name, a_count);
+		};
+		mark("slots", kMaxSources, 0,
+			"per slot: live u8, pos 3xf64, freedFrame u32, kind u8, strength f32, fading u8, noFade u8, groupId u32, frozen GpuSource (64 B), frozenCamera 3xf64, "
+			"frozenFill u8, frozenEmitter u8, tags count u64 + (light ptr u64, tag u32, serial u32) each, fresh u8, inherit u8, glideFrom / shown / moved 3xf64 each, "
+			"carrier u8, carrierTarget u32, holders u32, fadeOut u8, sent f32, gen u32, frozenBoxed u8, frozenBoxLo / Hi 3xf64");
+		for (const auto& s : slots_) {
+			b.Pod<std::uint8_t>(s.live);
+			b.Pod(s.pos);
+			b.Pod(s.freedFrame);
+			b.Pod(s.kind);
+			b.Pod(s.strength);
+			b.Pod<std::uint8_t>(s.fading);
+			b.Pod<std::uint8_t>(s.noFade);
+			b.Pod(s.groupId);
+			b.Pod(s.frozen);
+			b.Pod(s.frozenCamera);
+			b.Pod(s.frozenFill);
+			b.Pod<std::uint8_t>(s.frozenEmitter);
+			b.Pod<std::uint64_t>(s.tags.size());
+			for (const auto& t : s.tags) {
+				b.Ptr(t.light);
+				b.Pod(t.tag);
+				b.Pod(t.serial);
+			}
+			b.Pod<std::uint8_t>(s.fresh);
+			b.Pod<std::uint8_t>(s.inherit);
+			b.Pod(s.glideFrom);
+			b.Pod(s.shown);
+			b.Pod(s.moved);
+			b.Pod<std::uint8_t>(s.carrier);
+			b.Pod(s.carrierTarget);
+			b.Pod(s.holders);
+			b.Pod<std::uint8_t>(s.fadeOut);
+			b.Pod(s.sent);
+			b.Pod(s.gen);
+			b.Pod<std::uint8_t>(s.frozenBoxed);
+			b.Pod(s.frozenBoxLo);
+			b.Pod(s.frozenBoxHi);
+		}
+		mark("motion", kMaxSources, 1, "per slot u8");
+		b.Pod(motion_);
+		mark("beams", kMaxSources, 8, "per slot: window beam light ptr u64");
+		for (const auto* l : slotBeams_)
+			b.Ptr(l);
+		mark("tags", tags_.size(), 12, "light ptr u64, tag u32 (sorted by pointer)");
+		for (const auto& [l, t] : tags_) {
+			b.Ptr(l);
+			b.Pod(t);
+		}
+		static_assert(std::is_trivially_copyable_v<History>);
+		std::vector<std::pair<std::uintptr_t, const History*>> history;
+		history.reserve(history_.size());
+		for (const auto& [l, h] : history_)
+			history.emplace_back(reinterpret_cast<std::uintptr_t>(l), &h);
+		std::sort(history.begin(), history.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+		mark("history", history.size(), 8 + sizeof(History),
+			"light ptr u64, then Selector::History as laid out in memory (x64 MSVC; PointLights.h order: smoothed intensity / radius, peaks, steady position, group, "
+			"anchor, aim, fill, give*, far level, shown, serial, last / previous positions, read slot, candidates, fade eligibility, last tag, window strength)");
+		for (const auto& [l, h] : history) {
+			b.Pod<std::uint64_t>(l);
+			b.Pod(*h);
+		}
+		static_assert(std::is_trivially_copyable_v<GroupMemory>);
+		std::vector<std::pair<std::uint32_t, const GroupMemory*>> groups;
+		for (const auto& [id, g] : groupMemory_)
+			groups.emplace_back(id, &g);
+		std::sort(groups.begin(), groups.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+		mark("groups", groups.size(), 4 + sizeof(GroupMemory), "group id u32, then Selector::GroupMemory as laid out in memory");
+		for (const auto& [id, g] : groups) {
+			b.Pod(id);
+			b.Pod(*g);
+		}
+		mark("fill", kMaxSources, 1, "per slot emitter fill u8");
+		b.Pod(fillEmitter_);
+		mark("clocks", 1, 0, "lastSelectQpc i64, clock f64, frameClock 4096 x (frame u32, pad, clock f64), nextGroupId u32, nextSerial u32, nextSlotGen u32");
+		b.Pod(lastSelectQpc_);
+		b.Pod(clock_);
+		for (const auto& [frame, clock] : frameClock_) {
+			b.Pod(frame);
+			b.Pod<std::uint32_t>(0);
+			b.Pod(clock);
+		}
+		b.Pod(nextGroupId_);
+		b.Pod(nextSerial_);
+		b.Pod(nextSlotGen_);
+		static_assert(std::is_trivially_copyable_v<PairEntry> && std::is_trivially_copyable_v<PairRequest>);
+		std::vector<std::pair<std::pair<std::uintptr_t, std::uintptr_t>, const PairEntry*>> pairs;
+		for (const auto& [k, e] : pairs_)
+			pairs.push_back({ { reinterpret_cast<std::uintptr_t>(k.a), reinterpret_cast<std::uintptr_t>(k.b) }, &e });
+		std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+		mark("pairs", pairs.size(), 16 + sizeof(PairEntry), "light a ptr u64, light b ptr u64, then Selector::PairEntry as laid out in memory (sorted by key)");
+		for (const auto& [k, e] : pairs) {
+			b.Pod<std::uint64_t>(k.first);
+			b.Pod<std::uint64_t>(k.second);
+			b.Pod(*e);
+		}
+		std::vector<std::pair<std::uint32_t, PairKey>> tokens(pairTokens_.begin(), pairTokens_.end());
+		std::sort(tokens.begin(), tokens.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
+		mark("tokens", tokens.size(), 20, "token u32, light a ptr u64, light b ptr u64 (sorted by token)");
+		for (const auto& [t, k] : tokens) {
+			b.Pod(t);
+			b.Ptr(k.a);
+			b.Ptr(k.b);
+		}
+		mark("requests", pairRequests_.size(), sizeof(PairRequest), "Selector::PairRequest as laid out in memory, in order");
+		for (const auto& r : pairRequests_)
+			b.Pod(r);
+		mark("pairmisc", 1, 0, "nextPairToken u32, pairSceneKey u64, pairCamera 3xf64");
+		b.Pod(nextPairToken_);
+		b.Pod(pairSceneKey_);
+		b.Pod(pairCamera_);
+		mark("decision", decisions_.size(), 10, "light ptr u64, decision u16 (sorted by pointer)");
+		for (const auto& [l, d] : decisions_) {
+			b.Ptr(l);
+			b.Pod(d);
+		}
+		mark("misc", 1, 0, "emitterSlots u64, published u8");
+		b.Pod(emitterSlots_);
+		b.Pod<std::uint8_t>(published_);
+		o_layout = json{ { "format", "Selector state blob v1 (54c): sections, each an 8-byte tag + u64 count, then the records" }, { "bytes", o_blob.size() },
+			{ "fnv1a64", SnapshotIO::Hex(SnapshotIO::Hash(o_blob.data(), o_blob.size())) }, { "sections", sections },
+			{ "notInBlob", "the per-frame outputs rebuilt each selection (maskEntries, reach, slotLabels, stats): not carried to the next frame" } };
+	}
+}
+
+namespace RayTracingScene
+{
+	json Scene::ChunkMembership() const
+	{
+		auto shapeJson = [](const ObjectShape& a_s) {
+			json s{ { "blas", a_s.blas }, { "ready", a_s.ready }, { "shown", a_s.shown }, { "twoSided", a_s.twoSided }, { "alpha", a_s.alpha }, { "foliage", a_s.foliage },
+				{ "material", a_s.material } };
+			if (a_s.alpha)
+				s["alphaTexture"] = a_s.texture, s["alphaInfo"] = a_s.info;
+			if (a_s.windBlas != RayTracingRT::kInvalidBlas)
+				s["windBlas"] = a_s.windBlas, s["windReady"] = a_s.windReady;
+			if (auto* g = a_s.geometry.get())
+				s["geometry"] = std::format("{:X}", reinterpret_cast<std::uintptr_t>(g)), s["name"] = g->name.c_str();
+			return s;
+		};
+		json cells = json::array();
+		for (const auto& c : cells_) {
+			json chunks = json::array();
+			for (std::size_t i = 0; i < c->blas.size(); ++i) {
+				json shapes = json::array();
+				if (i < c->chunkGeometries.size())
+					for (const auto g : c->chunkGeometries[i])
+						shapes.push_back(g);
+				chunks.push_back(json{ { "blas", c->blas[i] }, { "twoSided", i < c->chunkTwoSided.size() ? c->chunkTwoSided[i] : 0 }, { "geometryIndices", shapes } });
+			}
+			json alpha = json::array();
+			for (const auto& s : c->alphaShapes)
+				alpha.push_back(shapeJson(s));
+			json geometries = json::array();
+			for (const auto& g : c->geometries)
+				geometries.push_back(g ? json{ { "address", std::format("{:X}", reinterpret_cast<std::uintptr_t>(g.get())) }, { "name", g->name.c_str() } } : json());
+			cells.push_back(json{ { "formID", std::format("{:08X}", c->formID) }, { "x", c->x }, { "y", c->y }, { "interior", c->interior }, { "spatial", c->spatial },
+				{ "shown", c->shown }, { "replaces", c->replaces }, { "replacing", c->replacing }, { "chunks", chunks }, { "alphaShapes", alpha }, { "geometries", geometries },
+				{ "terrainBlas", c->terrainBlas }, { "materials", c->materials } });
+		}
+		json objects = json::array();
+		for (const auto& o : objects_) {
+			json shapes = json::array();
+			for (const auto& s : o->shapes)
+				shapes.push_back(shapeJson(s));
+			objects.push_back(json{ { "ref", o->ref ? std::format("{:08X}", o->ref->GetFormID()) : std::string() }, { "kind", static_cast<int>(o->kind) }, { "shapes", shapes } });
+		}
+		return json{ { "note", "scene order = TLAS instance order source (RayTracing writes instances cell by cell, then objects)" }, { "cells", cells }, { "objects", objects } };
+	}
+}

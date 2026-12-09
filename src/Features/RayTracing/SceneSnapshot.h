@@ -29,7 +29,9 @@ namespace RayTracingSnapshot
 	using json = nlohmann::json;
 	inline constexpr int kFormatVersion = 1;
 	/// (54c) 1: meta cell / worldspace "editorID" only when valid, "name" = the localized name (UTF-8); folder "cell<formID>" without an editor ID.
-	inline constexpr int kFormatMinorVersion = 1;
+	/// (54c) 2: + sections rt_frame (RT frame index, rules word), selector_state (the light selection's full state blob), ao_prev_inputs (the
+	/// previous-frame depth, normals and motion RTAO's normal prep reads), chunk_membership (static chunk / BLAS membership and order).
+	inline constexpr int kFormatMinorVersion = 2;
 	inline constexpr double kDelaySeconds = 1.0;
 	inline constexpr std::uint64_t kMinFreeBytes = 4ull << 30;          // refused below 4 GiB free
 	inline constexpr std::uint64_t kStoreMinFreeBytes = 2ull << 30;     // textures go to the store only while 2 GiB stay free (else path only)
@@ -91,6 +93,11 @@ namespace RayTracingSnapshot
 
 		/// The menu button. False (o_error) when it cannot start (busy, disk space).
 		bool Arm(std::string& o_error);
+		/// (54c) A fidelity pair's snapshot: written into a_folder (the pair folder), fired by FirePair() on the pair's recorded frame (no menu wait,
+		/// no arm timeout: the pair flow does both).
+		bool ArmPair(const std::filesystem::path& a_folder, std::string& o_error);
+		void FirePair() { pairFire_ = true; }
+		[[nodiscard]] bool PairMode() const { return !pairFolder_.empty(); }
 		/// Frame start: Armed -> Firing when due (returns true on the firing frame); Finishing -> the manifest when everything is in.
 		bool FrameStart(std::uint32_t a_frame, const std::string& a_cellTag);
 		[[nodiscard]] bool Firing(std::uint32_t a_frame) const { return state_ == State::Firing && frame_ == a_frame; }
@@ -124,6 +131,8 @@ namespace RayTracingSnapshot
 		void WriteManifest();
 
 		State state_ = State::Idle;
+		std::filesystem::path pairFolder_;  // (54c) non-empty: a fidelity pair's snapshot
+		bool pairFire_ = false;
 		std::uint32_t frame_ = 0;
 		std::int64_t armedQpc_ = 0, closedQpc_ = 0, startQpc_ = 0;
 		std::uint32_t finishFrames_ = 0;

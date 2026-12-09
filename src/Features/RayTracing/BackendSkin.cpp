@@ -120,7 +120,7 @@ namespace RayTracingRT
 		logger::error("[RayTracing] Characters: {} -- switched off", skinFault_);
 	}
 
-	SkinHandle Backend::CreateSkinShape(std::unique_ptr<SkinGeometry> a_geometry)
+	SkinHandle Backend::CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry)
 	{
 		if (!SkinAvailable() || !a_geometry)
 			return kInvalidSkin;
@@ -246,6 +246,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseSkinShape(SkinHandle a_shape)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseSkinShape, a_shape);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_shape >= skins_.size() || !skins_[a_shape].live)
 			return;
 		auto& shape = skins_[a_shape];
@@ -280,14 +281,14 @@ namespace RayTracingRT
 		return a_shape < skins_.size() && skins_[a_shape].live && skins_[a_shape].built;
 	}
 
-	std::uint32_t Backend::CreateSkinAlphaInfo(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material)
+	std::uint32_t Backend::CreateSkinAlphaInfoBody(SkinHandle a_shape, AlphaTexture a_texture, const AlphaMaterial& a_material)
 	{
 		if (a_shape >= skins_.size() || !skins_[a_shape].live || skins_[a_shape].uvOffset == UINT32_MAX)
 			return kInvalidAlphaInfo;
 		return CreateAlphaInfoAt(skins_[a_shape].uvOffset, skins_[a_shape].triangles, a_texture, a_material);
 	}
 
-	bool Backend::UpdateSkinRest(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount)
+	bool Backend::UpdateSkinRestBody(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount)
 	{
 		// (53k) Character Refresh: Update in Place.
 		if (a_shape >= skins_.size() || !a_positions || !skinFault_.empty() || failed_)
@@ -393,6 +394,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseSkinResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseSkinResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!SkinIdle())
 			return;
 		ReleaseSkinGroups();  // (46m)

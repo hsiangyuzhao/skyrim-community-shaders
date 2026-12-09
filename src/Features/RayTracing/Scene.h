@@ -497,6 +497,9 @@ namespace RayTracingScene
 		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
 		/// (54b) The wind instances' current and previous poses (wind.json's instances).
 		json WindSnapshot(std::uint32_t a_frame) const;
+		/// (54c) Fidelity pair "CPU section": static chunk / BLAS membership and order (cells in scene order: their chunk BLASes with the shapes in
+		/// each, alpha shapes, terrain; objects with their shapes' BLAS, alpha and wind handles).
+		json ChunkMembership() const;
 		/// (54b) The RT alpha material of a shape as GetAlphaSource makes it (threshold, material alpha, texcoord transform, flags).
 		static json SnapshotAlphaMaterial(RE::BSGeometry* a_geometry);
 		/// (54b) Reflection material inputs of a shape (what AcquireShapeMaterial reads: diffuse texture + texcoord transform, emission / External

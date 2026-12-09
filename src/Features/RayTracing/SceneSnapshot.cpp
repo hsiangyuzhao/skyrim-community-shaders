@@ -298,6 +298,8 @@ namespace RayTracingSnapshot
 		}
 		state_ = State::Armed;
 		armedQpc_ = Qpc();
+		pairFolder_.clear();
+		pairFire_ = false;
 		closedQpc_ = 0;
 		error_.clear();
 		lastStatus_ = "armed: close the menu; the snapshot is taken 1 s later";
@@ -305,28 +307,50 @@ namespace RayTracingSnapshot
 		return true;
 	}
 
+	bool Capture::ArmPair(const std::filesystem::path& a_folder, std::string& o_error)
+	{
+		// (54c) The pair flow checked the disk space and created the folder; the snapshot only waits for FirePair().
+		if (Busy()) {
+			o_error = "a snapshot is already in progress";
+			return false;
+		}
+		state_ = State::Armed;
+		armedQpc_ = Qpc();
+		closedQpc_ = 0;
+		error_.clear();
+		pairFolder_ = a_folder;
+		pairFire_ = false;
+		lastStatus_ = "armed for a fidelity pair";
+		return true;
+	}
+
 	bool Capture::FrameStart(std::uint32_t a_frame, const std::string& a_cellTag)
 	{
 		if (state_ == State::Armed) {
-			auto* ui = RE::UI::GetSingleton();
-			const bool menuOpen = (globals::menu && globals::menu->IsEnabled) || (ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)));
+			const bool pair = !pairFolder_.empty();
+			if (pair && !pairFire_)
+				return false;  // (54c) a fidelity pair: fired by the pair flow on its recorded frame (it waited for the menu itself)
 			const std::int64_t now = Qpc();
-			if (QpcMs(now - armedQpc_) > kArmTimeoutSeconds * 1000.0) {
-				state_ = State::Idle;
-				lastStatus_ = std::format("arm timed out: no world frame with the menu closed within {} s (main menu, paused or loading)", kArmTimeoutSeconds);
-				logger::info("[RayTracing] Scene snapshot: {}", lastStatus_);
-				return false;
+			if (!pair) {
+				auto* ui = RE::UI::GetSingleton();
+				const bool menuOpen = (globals::menu && globals::menu->IsEnabled) || (ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)));
+				if (QpcMs(now - armedQpc_) > kArmTimeoutSeconds * 1000.0) {
+					state_ = State::Idle;
+					lastStatus_ = std::format("arm timed out: no world frame with the menu closed within {} s (main menu, paused or loading)", kArmTimeoutSeconds);
+					logger::info("[RayTracing] Scene snapshot: {}", lastStatus_);
+					return false;
+				}
+				if (menuOpen || !globals::state->inWorld) {
+					closedQpc_ = 0;
+					return false;
+				}
+				if (closedQpc_ == 0) {
+					closedQpc_ = now;
+					return false;
+				}
+				if (QpcMs(now - closedQpc_) < kDelaySeconds * 1000.0)
+					return false;
 			}
-			if (menuOpen || !globals::state->inWorld) {
-				closedQpc_ = 0;
-				return false;
-			}
-			if (closedQpc_ == 0) {
-				closedQpc_ = now;
-				return false;
-			}
-			if (QpcMs(now - closedQpc_) < kDelaySeconds * 1000.0)
-				return false;
 			// Fire: this frame.
 			auto dir = logger::log_directory();
 			std::string stamp = Util::Screenshot::MakeStamp().substr(0, 15);  // "YYYYMMDD-HHMMSS-mmm" -> YYYYMMDD-HHMMSS (as PointCapture)
@@ -338,6 +362,8 @@ namespace RayTracingSnapshot
 			auto folder = *dir / "CommunityShaders" / "Capture" / std::format("scene-{}-{}", stamp, tag.empty() ? "unknown" : tag);
 			for (int i = 2; std::filesystem::exists(folder); ++i)
 				folder = *dir / "CommunityShaders" / "Capture" / std::format("scene-{}-{}-{}", stamp, tag.empty() ? "unknown" : tag, i);
+			if (pair)
+				folder = pairFolder_;
 			folder_ = SnapshotIO::Folder{};
 			std::string error;
 			if (!folder_.Create(folder, error)) {
@@ -451,7 +477,7 @@ namespace RayTracingSnapshot
 		folder_.CloseAll();
 		// Every section is listed: anything not reached is missing with that reason.
 		for (const char* name : { "meta", "camera", "screen_prepass", "geometry", "terrain", "characters", "wind", "textures", "materials", "lights_selection", "water",
-				 "screen_final", "final_image", "lights_census" })
+				 "screen_final", "final_image", "lights_census", "rt_frame", "selector_state", "ao_prev_inputs", "chunk_membership" })
 			if (!HasSection(name))
 				Section(name, false, "not reached (an earlier step failed or the frame took another path; see CommunityShaders.log)");
 		json manifest;

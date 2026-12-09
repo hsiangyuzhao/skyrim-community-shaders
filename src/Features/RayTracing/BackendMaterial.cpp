@@ -207,6 +207,7 @@ namespace RayTracingRT
 
 	bool Backend::EnsureReflectSurfaceTextures(std::uint32_t a_width, std::uint32_t a_height)
 	{
+		RecScope rec_(recorder_, RecOp::EnsureReflectSurfaceTextures, a_width, a_height);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!MaterialTraceAvailable() || !stagingHeap_)
 			return false;
 		if (ReflectSurfaceReady() && reflectWidth_ == a_width && reflectHeight_ == a_height && reflectSurfBytes_ != 0)
@@ -231,6 +232,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseReflectSurfaceTextures()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseReflectSurfaceTextures);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (reflectSurf0_.resource12)
 			Retire(reflectSurf0_.resource12, 0, nullptr);
 		if (reflectSurf1_.resource12)
@@ -330,7 +332,7 @@ namespace RayTracingRT
 		return id;
 	}
 
-	std::uint16_t Backend::AcquireMaterial(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission,
+	std::uint16_t Backend::AcquireMaterialBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view, const float a_uvTransform[4], const MaterialEmission* a_emission,
 		std::uint32_t a_pad, bool a_alphaWeighted)
 	{
 		if (!materialsEnabled_ || !ready_ || failed_ || !a_texture || !a_view)
@@ -450,7 +452,7 @@ namespace RayTracingRT
 		}
 	}
 
-	std::uint16_t Backend::AcquireTerrainMaterial(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad)
+	std::uint16_t Backend::AcquireTerrainMaterialBody(const TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad)
 	{
 		if (!materialsEnabled_ || !ready_ || failed_)
 			return kNoMaterial;
@@ -467,7 +469,7 @@ namespace RayTracingRT
 		return id;
 	}
 
-	bool Backend::RetainMaterial(std::uint16_t a_material)
+	bool Backend::RetainMaterialBody(std::uint16_t a_material)
 	{
 		// (53k) Keep Materials When Characters Refresh: the replacement shape becomes one more user (its old shape releases its own later).
 		if (a_material >= materials_.size() || !materials_[a_material].live || materials_[a_material].retired || materials_[a_material].users == 0)
@@ -478,6 +480,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseMaterial(std::uint16_t a_material)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseMaterial, a_material);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_material >= materials_.size() || !materials_[a_material].live || materials_[a_material].retired)
 			return;
 		auto& entry = materials_[a_material];
@@ -577,6 +580,7 @@ namespace RayTracingRT
 
 	void Backend::PrepareMaterialResources(std::uint32_t a_frame)
 	{
+		RecScope rec_(recorder_, RecOp::PrepareMaterialResources, a_frame);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		// (48g) At enable time (the frame Capture Materials turns on, also behind a loading screen), on the render thread: the attribute buffer
 		// and the first texture-copy page together (the surface record follows in the same frame's PrepareReflections). Nothing when they exist.
 		if (!materialsEnabled_ || !ready_ || failed_)
@@ -589,6 +593,7 @@ namespace RayTracingRT
 
 	void Backend::SetMaterialsEnabled(bool a_on)
 	{
+		RecScope rec_(recorder_, RecOp::SetMaterialsEnabled, a_on);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_on && !materialsEnabled_) {
 			materialsEnabledQpc_ = MatQpc();
 			matStats_.attrFull = 0;  // (48g) the panel line counts since this switch-on
@@ -755,6 +760,7 @@ namespace RayTracingRT
 
 	void Backend::UpdateMaterials(ID3D11ComputeShader* a_shader, std::uint32_t a_maxCopies, float a_cpuMs, std::uint32_t a_frame, bool a_transition)
 	{
+		RecScope rec_(recorder_, RecOp::UpdateMaterials, a_shader, a_maxCopies, a_cpuMs, a_frame, a_transition);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		const std::int64_t start = MatQpc();
 		matFrame_ = a_frame;
 		matStats_.copiesLastFrame = 0;
@@ -882,6 +888,7 @@ namespace RayTracingRT
 
 	void Backend::MaterialHousekeeping(std::uint32_t a_frame)
 	{
+		RecScope rec_(recorder_, RecOp::MaterialHousekeeping, a_frame);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!materialsEnabled_) {
 			// Everything retired can go at once (nothing is traced with materials any more: no hit record names them).
 			RecycleMaterials(a_frame, true);

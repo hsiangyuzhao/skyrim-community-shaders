@@ -2957,6 +2957,7 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 
 void RayTracing::Prepass()
 {
+	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
 	activeThisFrame = false;
 	SnapshotFrameStart();  // (54b) Capture Scene Snapshot: fires here (before Light Limit Fix gathers its lights), finishes the files
 	combinedThisFrame = false;
@@ -3061,6 +3062,15 @@ void RayTracing::Prepass()
 	if (!RtWanted() || status == Status::Unavailable || status == Status::Failed) {
 		pointGoodLast = false;  // (50f) no point-light outcome on these frames (ReportFrame does not run)
 		pointDropRun = 0;
+	}
+	if (pairRestartThisFrame) {
+		// (54c) Capture Fidelity Pair: this frame takes the switch-off path and stops the Backend; the next frame starts it again, recorded.
+		pairRestartThisFrame = false;
+		if (sssClaimed)
+			globals::features::screenSpaceShadows.DrawDeferred(nullptr, 0.0f, 0.0f, 0.0f);
+		sssClaimed = false;
+		PairRestart();
+		return;
 	}
 	if (!RtWanted()) {  // (47n) also with sun, point lights and RTAO all "Off"
 		if (sssClaimed)

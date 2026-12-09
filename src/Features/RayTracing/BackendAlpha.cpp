@@ -260,7 +260,7 @@ namespace RayTracingRT
 		return true;
 	}
 
-	AlphaTexture Backend::AcquireAlphaTexture(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view)
+	AlphaTexture Backend::AcquireAlphaTextureBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view)
 	{
 		std::scoped_lock alphaLock(alphaTexMutex_);  // (49c) also used from the loading-screen thread
 		if (!AlphaAvailable() || !a_texture || !a_view)
@@ -320,6 +320,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAlphaTexture(AlphaTexture a_texture)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAlphaTexture, a_texture);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		std::scoped_lock alphaLock(alphaTexMutex_);  // (49c) also used from the loading-screen thread
 		if (a_texture >= alphaTextures_.size() || !alphaTextures_[a_texture].live)
 			return;
@@ -344,6 +345,7 @@ namespace RayTracingRT
 
 	void Backend::RecordAlphaCopies(ID3D11ComputeShader* a_shader, std::uint32_t a_max)
 	{
+		RecScope rec_(recorder_, RecOp::RecordAlphaCopies, a_shader, a_max);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		std::scoped_lock alphaLock(alphaTexMutex_);  // (49c) also used from the loading-screen thread
 		if (!a_shader || alphaCopyQueue_.empty() || !alphaLayers11_ || !alphaCopyCB_ || !alphaCopySampler_ || !context11_)
 			return;
@@ -402,7 +404,7 @@ namespace RayTracingRT
 	// Per-shape records
 	// ---------------------------------------------------------------------------------------------
 
-	std::uint32_t Backend::CreateAlphaInfo(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material)
+	std::uint32_t Backend::CreateAlphaInfoBody(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material)
 	{
 		if (a_blas >= blas_.size() || blas_[a_blas].uvOffset == UINT32_MAX)
 			return kInvalidAlphaInfo;
@@ -448,6 +450,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAlphaInfo(std::uint32_t a_info)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAlphaInfo, a_info);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_info >= alphaInfos_.size() || alphaInfos_[a_info].triangles == 0)
 			return;
 		// Each command context traces with its own copy of the table: the slot can be reused at once.
@@ -498,6 +501,7 @@ namespace RayTracingRT
 	// a smaller one is replaced only while its context is free.
 	void Backend::PreallocateAlphaInfoBuffers()
 	{
+		RecScope rec_(recorder_, RecOp::PreallocateAlphaInfoBuffers);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!alphaPrealloc_ || !device_ || !ready_ || failed_)
 			return;
 		const std::uint64_t completed = fence_ ? fence_->GetCompletedValue() : 0;
@@ -531,6 +535,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseAlphaResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseAlphaResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		std::scoped_lock alphaLock(alphaTexMutex_);  // (49c) also used from the loading-screen thread
 		if (!AlphaIdle())
 			return;

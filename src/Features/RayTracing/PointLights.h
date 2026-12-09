@@ -550,6 +550,9 @@ namespace RayTracingPointLights
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
 		/// (54b) Scene snapshot: this frame's selection as a diagnostic (slots, per-light smoothed / steady values, tags).
 		[[nodiscard]] json SnapshotJson(std::uint32_t a_frame) const;
+		/// (54c) Fidelity pair "CPU section": the complete selection state (slots, per-light history: smoothing, peaks, steady positions, groups,
+		/// fades; group memory, wall-test pairs, clocks, counters) as one deterministic blob (maps in key order; layout in o_layout).
+		void StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout) const;
 		/// (46x) Slots of this frame's sources with their own emitter radius (kSourceEmitter), for the denoiser.
 		[[nodiscard]] std::uint64_t EmitterSlots() const { return emitterSlots_; }
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.

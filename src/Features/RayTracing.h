@@ -2040,6 +2040,35 @@ private:
 	json SnapshotScreen(const char* a_dir, bool a_prepass, std::uint32_t a_width, std::uint32_t a_height);
 	[[nodiscard]] std::string SnapshotCellTag() const;
 	void DrawSnapshotUI();
+	// (54c) RT refactor S0.2: Diagnostics > Capture Fidelity Pair (RayTracingPair.cpp; format specs\spec-batch54c.md). Idle: nothing runs, the
+	// recorder is detached (Backend::AttachRecorder(nullptr): every Backend hook is one null test) and holds no memory.
+	enum class PairPhase
+	{
+		Idle,
+		WaitMenu,    // armed: waiting for the menu to close (and 1 s)
+		Restart,     // this frame: Ray Tracing switched off and its Backend stopped, the recorder attached
+		Rebuilding,  // the Backend starts again and every object is created anew (recorded); waiting until all is built and stable
+		Recording,   // the two capture frames (previous, recorded) and the snapshot of the recorded frame
+		Finishing,   // the snapshot's last pieces; then pair.json
+		Done,
+		Failed
+	};
+	PairPhase pairPhase = PairPhase::Idle;
+	RayTracingRT::Recorder pairRecorder;
+	std::filesystem::path pairFolder;
+	std::string pairStatus;
+	std::int64_t pairArmQpc = 0, pairClosedQpc = 0, pairRestartQpc = 0, pairStableSinceQpc = 0;
+	std::uint64_t pairLastCreations = 0;
+	std::uint32_t pairStableFrames = 0;
+	std::uint32_t pairRecordedGameFrame = 0;
+	bool pairRestartThisFrame = false;
+	bool pairSnapshotFired = false;
+	nlohmann::json pairCpu;
+	void PairFrameStart();  // Prepass, first: the phases; sets pairRestartThisFrame
+	void PairRestart();     // Prepass, instead of this frame's ray tracing (the switch-off path, then the Backend stopped)
+	void PairFail(const std::string& a_reason);
+	void PairFinish();
+	void DrawPairUI();
 	int pointCaptureFrames = 300;  // (50k) the cap of a capture by duration
 	float pointCaptureDuration = 2.0f;  // (50k) Capture Duration (s): game time to cover
 	float pointCaptureDelay = 1.0f;

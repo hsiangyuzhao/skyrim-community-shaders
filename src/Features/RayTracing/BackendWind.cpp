@@ -127,7 +127,7 @@ namespace RayTracingRT
 		logger::error("[RayTracing] Foliage sway: {} -- switched off", windFault_);
 	}
 
-	std::uint32_t Backend::CreateWindSource(std::unique_ptr<WindGeometry> a_geometry)
+	std::uint32_t Backend::CreateWindSourceBody(std::unique_ptr<WindGeometry> a_geometry)
 	{
 		if (!WindAvailable() || !a_geometry) {
 			++windStats_.refused;
@@ -210,6 +210,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseWindSource(std::uint32_t a_source)
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseWindSource, a_source);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_source >= windSources_.size() || !windSources_[a_source].live)
 			return;
 		auto& source = windSources_[a_source];
@@ -219,7 +220,7 @@ namespace RayTracingRT
 			--source.refs;
 	}
 
-	BlasHandle Backend::CreateWindBlas(std::uint32_t a_source, float a_amplitude)
+	BlasHandle Backend::CreateWindBlasBody(std::uint32_t a_source, float a_amplitude)
 	{
 		if (!WindAvailable() || a_source >= windSources_.size() || !windSources_[a_source].live || !std::isfinite(a_amplitude) ||
 			std::abs(a_amplitude) > 10000.0f) {
@@ -291,6 +292,7 @@ namespace RayTracingRT
 
 	void Backend::SetWindPose(BlasHandle a_handle, float a_magnitude, float a_amplitude, float a_frequency, float a_timer)
 	{
+		RecScope rec_(recorder_, RecOp::SetWindPose, a_handle, a_magnitude, a_amplitude, a_frequency, a_timer);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_handle >= blas_.size() || blas_[a_handle].wind == UINT32_MAX)
 			return;
 		const std::uint32_t index = blas_[a_handle].wind;
@@ -313,6 +315,7 @@ namespace RayTracingRT
 
 	void Backend::SetWindCull(BlasHandle a_handle, bool a_cull)
 	{
+		RecScope rec_(recorder_, RecOp::SetWindCull, a_handle, a_cull);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_handle >= blas_.size() || blas_[a_handle].wind == UINT32_MAX)
 			return;
 		const std::uint32_t index = blas_[a_handle].wind;
@@ -359,6 +362,7 @@ namespace RayTracingRT
 
 	void Backend::SetWindLate(BlasHandle a_handle)
 	{
+		RecScope rec_(recorder_, RecOp::SetWindLate, a_handle);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_handle >= blas_.size() || blas_[a_handle].wind == UINT32_MAX)
 			return;
 		const std::uint32_t index = blas_[a_handle].wind;
@@ -478,6 +482,7 @@ namespace RayTracingRT
 
 	void Backend::ReleaseWindResources()
 	{
+		RecScope rec_(recorder_, RecOp::ReleaseWindResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (!WindIdle())
 			return;
 		if (windScratch_) {
