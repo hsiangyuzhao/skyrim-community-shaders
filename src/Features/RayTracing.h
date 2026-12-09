@@ -2033,6 +2033,8 @@ private:
 	// (54b) Scene snapshot (RayTracingSnapshot.cpp): the menu's error line, the frame-start / trace-time / CPU / screen pieces.
 	std::string snapshotError;
 	void SnapshotFrameStart();
+	void SnapshotFirstPieces();  // census request + meta.json
+	void SnapshotCameraPiece();  // camera.json
 	void SnapshotTrace(const RayTracingRT::FrameInput& a_input);
 	void SnapshotCpuSections(const RayTracingRT::FrameInput* a_input);
 	json SnapshotScreen(const char* a_dir, bool a_prepass, std::uint32_t a_width, std::uint32_t a_height);

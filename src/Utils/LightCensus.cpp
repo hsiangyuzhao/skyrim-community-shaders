@@ -1520,6 +1520,10 @@ namespace Util::LightCensus
 	{
 		if (g_busy.exchange(true))
 			return;
+		{
+			std::scoped_lock lk(g_statusMutex);
+			g_lastFile.clear();  // (54b) a reader of LastFilePath never takes an older census for this request's
+		}
 		g_requested = true;
 		SetStatus("Light Census: capturing...");
 	}

@@ -41,9 +41,15 @@ namespace
 		s["world"] = RayTracingSnapshot::TransformJson(a_geometry->world);
 		s["previousWorld"] = RayTracingSnapshot::TransformJson(a_geometry->previousWorld);
 		s["lastUpdatedFrame"] = LastUpdatedFrame(a_geometry);
+		// (R3) previousWorld is the transform before this frame's update only when the engine updated the shape this frame; an idle shape keeps
+		// an older one (its age is not knowable from one frame).
+		if (a_context.referenceUpdateValid)
+			s["previousWorldAge"] = LastUpdatedFrame(a_geometry) == a_context.referenceUpdateFrame ? "updated this frame (previousWorld = before this frame's update)" :
+			                                                                                       "not updated this frame (previousWorld may be older than one frame)";
 		s["snapshotFrame"] = a_context.frame;
 		if (a_mesh)
 			s["mesh"] = a_context.WriteMesh(a_geometry);
+		s["material"] = RayTracingScene::Scene::SnapshotMaterial(a_context, a_geometry);  // reflection inputs (48f; F1-F4)
 		const auto& in = s["inputs"];
 		if (in.value("alphaTest", false) || in.value("alphaBlend", false)) {
 			json alpha = RayTracingSnapshot::AlphaInputs(a_context, a_geometry);
@@ -160,13 +166,50 @@ namespace RayTracingScene
 				a_context.folder->WriteLine("geometry/shapes.jsonl", s);
 			}
 		}
+		// Land quadrants (RT reflections' terrain, 48a): per captured exterior cell its four quadrant shapes with the engine's CPU vertex copy, and
+		// the land's raw arrays (the heights fallback ReadTerrainQuad uses, layer weights, vertex colours, normals) whatever the switch.
+		std::uint32_t terrainCells = 0, terrainInRt = 0;
+		for (const auto& cell : cells_) {
+			if (!cell || cell->interior || !cell->cell)
+				continue;
+			auto* land = cell->cell->GetRuntimeData().cellLand;
+			if (!land || !land->loadedData)
+				continue;
+			++terrainCells;
+			const bool inRt = cell->terrainBlas != RayTracingRT::kInvalidBlas;
+			terrainInRt += inRt ? 1u : 0u;
+			auto* data = land->loadedData;
+			json t{ { "cellFormID", Hex(cell->formID) }, { "grid", { cell->x, cell->y } }, { "origin", { static_cast<double>(cell->x) * kCellUnits, static_cast<double>(cell->y) * kCellUnits } },
+				{ "inRtTerrain", inRt }, { "terrainSwitch", terrain_ }, { "heightExtents", { data->heightExtents.x, data->heightExtents.y } } };
+			std::vector<std::uint8_t> arrays(0x4840);
+			if (RayTracingSnapshot::SafeCopy(arrays.data(), reinterpret_cast<const std::uint8_t*>(data) + 0x20, arrays.size()))
+				t["landArrays"] = json{ { "data", a_context.WriteBlob("geometry/meshes.bin", arrays.data(), arrays.size()) },
+					{ "layout", "TESObjectLAND::LoadedLandData from +0x20: float heights[4][289] (world z), int8 percents[4][289][6], int8 colors[4][289][3], CHAR_NORM normals[4][289] (3 bytes); 289 = 17 x 17 per quadrant, quadrant q covers x half q & 1, y half q >> 1" } };
+			json quads = json::array();
+			for (int q = 0; q < 4; ++q) {
+				auto* shape = data->geom[q].get();
+				if (!shape) {
+					quads.push_back(nullptr);
+					continue;
+				}
+				json s = ShapeRecord(a_context, shape, nullptr, true);
+				s["quadrant"] = q;
+				s["terrainMaterial"] = SnapshotTerrainMaterial(a_context, shape);
+				s["note"] = "land: the engine draws the 16 x 16 quad grid, not this mesh's index copy (Scene::ReadMesh)";
+				quads.push_back(std::move(s));
+			}
+			t["quadrants"] = std::move(quads);
+			a_context.folder->WriteLine("geometry/terrain.jsonl", t);
+		}
+		a_context.folder->Close("geometry/terrain.jsonl");
 		a_context.folder->Close("geometry/shapes.jsonl");
 		a_context.folder->Close("geometry/meshes.jsonl");
 		a_context.folder->Close("geometry/refs_without_3d.jsonl");
 		json reasons = json::object();
 		for (const auto& [reason, count] : skipped)
 			reasons[reason] = count;
-		return json{ { "references", refs.size() }, { "referencesWithout3D", no3D }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
+		a_context.folder->WriteJson("geometry/terrain_summary.json", json{ { "cells", terrainCells }, { "inRtTerrain", terrainInRt }, { "terrainSwitch", terrain_ } });
+		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
 			{ "skippedByReason", reasons }, { "meshesWritten", a_context.meshes.size() - meshesBefore }, { "meshErrors", meshErrors },
 			{ "cells", cells_.size() }, { "interior", stats_.interior },
 			{ "config", { { "buildings", config_.buildings }, { "objects", config_.objects }, { "trees", config_.trees }, { "foliage", static_cast<int>(config_.foliage) },
@@ -213,6 +256,15 @@ namespace RayTracingCharacters
 	json Characters::WriteSnapshot(RayTracingSnapshot::Context& a_context) const
 	{
 		std::uint32_t actorCount = 0, shapeCount = 0, skinned = 0;
+		// (R3) The newest skinning frame among the tracked skin instances: a palette with an older frameID was not rebuilt yet this frame (at
+		// trace time an actor not drawn yet this frame -- shadow maps included -- still holds an older palette).
+		std::uint32_t skinReference = 0;
+		for (const auto* list : { &actors_, &retiring_ })
+			for (const auto& actor : *list)
+				if (actor)
+					for (const auto& shape : actor->shapes)
+						if (shape && shape->skin)
+							skinReference = std::max(skinReference, shape->skin->frameID);
 		auto writeActor = [&](const Actor& a_actor, bool a_retiring) {
 			++actorCount;
 			json a;
@@ -270,6 +322,10 @@ namespace RayTracingCharacters
 					auto* skin = a_shape.skin.get();
 					json k;
 					k["frameID"] = skin->frameID;
+					k["frameIDReference"] = skinReference;
+					k["frameIDLag"] = skinReference - skin->frameID;
+					k["paletteAge"] = skin->frameID == skinReference ? "current: rebuilt this frame (prevBoneMatrices = the palette before it: one frame old only if the actor was also skinned last frame)" :
+					                                                  "stale: not rebuilt yet this frame (boneMatrices = an older frame's, prevBoneMatrices older still)";
 					k["numMatrices"] = skin->numMatrices;
 					k["numRegisters"] = skin->numRegisters;
 					k["allocatedSize"] = skin->allocatedSize;
@@ -362,7 +418,7 @@ namespace RayTracingCharacters
 		}
 		for (const char* name : { "characters/actors.jsonl", "characters/shapes.jsonl", "characters/skipped.jsonl", "characters/rest_vertices.jsonl" })
 			a_context.folder->Close(name);
-		return json{ { "actors", actorCount }, { "shapes", shapeCount }, { "skinnedShapes", skinned }, { "skippedShapes", skippedCount },
+		return json{ { "actors", actorCount }, { "shapes", shapeCount }, { "skinnedShapes", skinned }, { "skippedShapes", skippedCount }, { "skinFrameReference", skinReference },
 			{ "config", { { "physics", physics_ }, { "hair", hair_ }, { "alpha", alpha_ }, { "firstPersonPlayer", firstPersonPlayer_ }, { "dropTiny", dropTiny_ },
 							{ "skipOverlays", skipOverlays_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
 	}
@@ -370,7 +426,7 @@ namespace RayTracingCharacters
 
 namespace RayTracingPointLights
 {
-	json Selector::SnapshotJson() const
+	json Selector::SnapshotJson(std::uint32_t a_frame) const
 	{
 		json slots = json::array();
 		for (std::uint32_t i = 0; i < kMaxSources; ++i) {
@@ -384,7 +440,12 @@ namespace RayTracingPointLights
 		for (const auto& [light, h] : history_) {
 			json l;
 			l["light"] = Address(light);
-			l["stableId"] = Hex(Util::LightCensus::StableIdOf(const_cast<RE::BSLight*>(light)));
+			// The census id only for a light seen this frame whose NiLight is still the one recorded (an old key may point at freed memory).
+			const void* niLight = nullptr;
+			if (h.seen == a_frame && RayTracingSnapshot::SafeCopy(&niLight, reinterpret_cast<const std::uint8_t*>(light) + 0x48, sizeof(niLight)) && niLight && niLight == h.niLight)
+				l["stableId"] = Hex(Util::LightCensus::StableIdOf(const_cast<RE::BSLight*>(light)));
+			else
+				l["stableId"] = nullptr;
 			l["niLight"] = Address(h.niLight);
 			l["seen"] = h.seen;
 			l["smoothedIntensity"] = h.intensity;

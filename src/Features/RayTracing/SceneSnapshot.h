@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -29,7 +30,8 @@ namespace RayTracingSnapshot
 	inline constexpr int kFormatVersion = 1;
 	inline constexpr double kDelaySeconds = 1.0;
 	inline constexpr std::uint64_t kMinFreeBytes = 4ull << 30;          // refused below 4 GiB free
-	inline constexpr std::uint64_t kAlphaTextureBudget = 2ull << 30;    // alpha textures read back at most (then path only)
+	inline constexpr std::uint64_t kStoreMinFreeBytes = 2ull << 30;     // textures go to the store only while 2 GiB stay free (else path only)
+	inline constexpr std::uint32_t kArmTimeoutSeconds = 120;            // an arm that never fires (main menu, paused) is dropped
 
 	/// What the parts (Scene, Characters, the light selector) write through.
 	struct Context
@@ -38,16 +40,26 @@ namespace RayTracingSnapshot
 		std::uint32_t frame = 0;
 		// Meshes (geometry/meshes.bin, characters/blobs.bin): de-duplicated by content hash.
 		std::unordered_map<std::uint64_t, json> meshes;
-		// Alpha textures (alpha/textures.bin): by resource, then by content of the first subresource.
+		// Textures (alpha cut-outs, reflection materials, landscape layers): per snapshot by resource -> id (textures/textures.jsonl); the data
+		// lives once in the shared content store Capture\texture-store\<key>.bin (key = path + format + size + mips; no path: content hash).
+		std::filesystem::path storeRoot;
 		std::unordered_map<const void*, std::string> textures;
-		std::uint64_t textureBytes = 0;
-		std::uint32_t texturesSkippedBudget = 0;
+		std::map<std::string, json> storeFiles;  // store key -> {path, bytes, fnv1a64} (manifest externalFiles)
+		std::uint64_t textureBytesNew = 0;      // written to the store by this snapshot
+		std::uint64_t textureBytesReused = 0;   // already in the store
+		std::uint32_t texturesPathOnly = 0;     // disk guard: path only
+		std::uint32_t textureErrors = 0;
+		// (R3) The engine's update counter this frame (NiAVObject +0x104 of the player's 3D root, updated every frame): a shape whose
+		// lastUpdatedFrame equals it was updated this frame, so its previousWorld is the transform before this frame's update.
+		std::uint32_t referenceUpdateFrame = 0;
+		bool referenceUpdateValid = false;
 
 		/// The raw engine mesh of a BSTriShape (rendererData vertex / index copies), written once per content hash to geometry/meshes.bin
 		/// with a line in geometry/meshes.jsonl. Returns {hash, ...} or {error}.
 		json WriteMesh(RE::BSGeometry* a_geometry);
-		/// An alpha texture (every mip and slice) written once to alpha/textures.bin + alpha/textures.jsonl; returns its id ("" + o_error).
-		std::string WriteAlphaTexture(void* a_texture2D, const std::string& a_path, std::string& o_error);
+		/// A texture (every mip and slice) into the store (once per key) and a line in textures/textures.jsonl; returns its id ("" + o_error).
+		/// a_kind: "alpha", "diffuse", "glow", "landscape" (recorded per id).
+		std::string WriteTexture(void* a_texture2D, const std::string& a_path, const char* a_kind, std::string& o_error);
 		/// Bytes appended to a blob file: {file, offset, bytes}.
 		json WriteBlob(const std::string& a_relative, const void* a_data, std::size_t a_bytes);
 	};
@@ -95,7 +107,14 @@ namespace RayTracingSnapshot
 		void ImageDone(bool a_ok, const std::string& a_reason);
 		void NoteTraceTime(bool a_on) { traceCaptured_ = a_on; }
 		[[nodiscard]] bool TraceCaptured() const { return traceCaptured_; }
-		void SetCensusRequested(bool a_requested, std::string a_reason) { censusRequested_ = a_requested, censusReason_ = std::move(a_reason); }
+		void SetCensusRequested(bool a_requested, std::string a_reason)
+		{
+			censusRequested_ = a_requested;
+			censusReason_ = std::move(a_reason);
+			censusRequestTime_ = std::filesystem::file_time_type::clock::now();
+		}
+		/// The presented-image tap is ours (removed again at the timeout).
+		void SetTapInstalled(bool a_on) { tapInstalled_ = a_on; }
 
 		[[nodiscard]] std::string StatusLine() const;
 
@@ -109,6 +128,9 @@ namespace RayTracingSnapshot
 		bool imagePending_ = false;
 		bool traceCaptured_ = false;
 		bool censusRequested_ = false;
+		bool tapInstalled_ = false;
+		std::int64_t censusRequestQpc_ = 0;
+		std::filesystem::file_time_type censusRequestTime_{};
 		std::string censusReason_;
 		SnapshotIO::Folder folder_;
 		Context context_;

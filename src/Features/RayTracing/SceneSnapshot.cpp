@@ -165,7 +165,7 @@ namespace RayTracingSnapshot
 		a["texturePath"] = path;
 		if (texture) {
 			std::string error;
-			const std::string id = a_context.WriteAlphaTexture(texture, path, error);
+			const std::string id = a_context.WriteTexture(texture, path, "alpha", error);
 			if (!id.empty())
 				a["texture"] = id;
 			else
@@ -237,45 +237,36 @@ namespace RayTracingSnapshot
 		return json{ { "mesh", Hex64(hash) } };
 	}
 
-	std::string Context::WriteAlphaTexture(void* a_texture2D, const std::string& a_path, std::string& o_error)
+	std::string Context::WriteTexture(void* a_texture2D, const std::string& a_path, const char* a_kind, std::string& o_error)
 	{
 		if (auto it = textures.find(a_texture2D); it != textures.end())
 			return it->second;
 		auto* texture = static_cast<ID3D11Texture2D*>(a_texture2D);
 		D3D11_TEXTURE2D_DESC desc{};
 		texture->GetDesc(&desc);
-		std::uint64_t estimate = 0;
-		for (std::uint32_t mip = 0; mip < desc.MipLevels; ++mip) {
-			std::uint32_t rowBytes = 0, rows = 0;
-			if (SnapshotIO::RowLayout(desc.Format, std::max(1u, desc.Width >> mip), std::max(1u, desc.Height >> mip), rowBytes, rows))
-				estimate += static_cast<std::uint64_t>(rowBytes) * rows;
-		}
-		estimate *= desc.ArraySize;
 		const std::string id = std::format("t{:05}", textures.size());
-		json line;
-		line["id"] = id;
-		line["path"] = a_path;
-		if (textureBytes + estimate > kAlphaTextureBudget) {
-			++texturesSkippedBudget;
-			line["error"] = "over the snapshot's alpha texture budget: path only";
-			line["format"] = static_cast<int>(desc.Format);
-			line["width"] = desc.Width;
-			line["height"] = desc.Height;
-			line["mips"] = desc.MipLevels;
-			folder->WriteLine("alpha/textures.jsonl", line);
-			textures.emplace(a_texture2D, id);
-			return id;
-		}
-		auto* file = folder->Open("alpha/textures.bin");
-		json d = SnapshotIO::ReadTexture2D(globals::d3d::device, globals::d3d::context, texture, *file);
-		if (d.contains("error")) {
-			o_error = d["error"].get<std::string>();
-			line["error"] = o_error;
-		}
-		textureBytes += d.value("bytes", 0ull);
-		line["data"] = d;
-		folder->WriteLine("alpha/textures.jsonl", line);
 		textures.emplace(a_texture2D, id);
+		json line{ { "id", id }, { "path", a_path }, { "kind", a_kind }, { "format", static_cast<int>(desc.Format) }, { "width", desc.Width }, { "height", desc.Height },
+			{ "mips", desc.MipLevels }, { "arraySize", desc.ArraySize } };
+		json stored = SnapshotIO::StoreTexture(globals::d3d::device, globals::d3d::context, texture, storeRoot, a_path, std::format("{}-{}", frame, id), kStoreMinFreeBytes);
+		if (stored.contains("error")) {
+			o_error = stored["error"].get<std::string>();
+			line["error"] = o_error;
+			++textureErrors;
+			if (o_error.find("path only") != std::string::npos)
+				++texturesPathOnly;
+		} else {
+			const std::string key = stored.value("key", "");
+			const std::uint64_t bytes = stored.value("bytes", 0ull);
+			line["key"] = key;
+			line["fnv1a64"] = stored.value("fnv1a64", "");
+			line["bytes"] = bytes;
+			line["data"] = stored["data"];
+			line["reused"] = stored.value("reused", false);
+			(stored.value("reused", false) ? textureBytesReused : textureBytesNew) += bytes;
+			storeFiles[key] = json{ { "path", "../texture-store/" + key + ".bin" }, { "bytes", bytes }, { "fnv1a64", stored.value("fnv1a64", "") } };
+		}
+		folder->WriteLine("textures/textures.jsonl", line);
 		return id;
 	}
 
@@ -320,6 +311,12 @@ namespace RayTracingSnapshot
 			auto* ui = RE::UI::GetSingleton();
 			const bool menuOpen = (globals::menu && globals::menu->IsEnabled) || (ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME)));
 			const std::int64_t now = Qpc();
+			if (QpcMs(now - armedQpc_) > kArmTimeoutSeconds * 1000.0) {
+				state_ = State::Idle;
+				lastStatus_ = std::format("arm timed out: no world frame with the menu closed within {} s (main menu, paused or loading)", kArmTimeoutSeconds);
+				logger::info("[RayTracing] Scene snapshot: {}", lastStatus_);
+				return false;
+			}
 			if (menuOpen || !globals::state->inWorld) {
 				closedQpc_ = 0;
 				return false;
@@ -332,7 +329,7 @@ namespace RayTracingSnapshot
 				return false;
 			// Fire: this frame.
 			auto dir = logger::log_directory();
-			std::string stamp = Util::Screenshot::MakeStamp().substr(3, 15);  // "cs-YYYYMMDD-HHMMSS-mmm" -> YYYYMMDD-HHMMSS
+			std::string stamp = Util::Screenshot::MakeStamp().substr(0, 15);  // "YYYYMMDD-HHMMSS-mmm" -> YYYYMMDD-HHMMSS (as PointCapture)
 			std::string tag;
 			for (char c : a_cellTag)
 				tag.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : '_');
@@ -350,11 +347,13 @@ namespace RayTracingSnapshot
 			context_ = Context{};
 			context_.folder = &folder_;
 			context_.frame = a_frame;
+			context_.storeRoot = *dir / "CommunityShaders" / "Capture" / "texture-store";
 			sections_ = json::array();
 			traceCaptured_ = false;
 			imagePending_ = false;
 			censusRequested_ = false;
 			censusReason_.clear();
+			tapInstalled_ = false;
 			frame_ = a_frame;
 			startQpc_ = now;
 			state_ = State::Firing;
@@ -364,6 +363,7 @@ namespace RayTracingSnapshot
 		if (state_ == State::Firing && a_frame != frame_) {
 			// The frame ended without its after-G-buffer piece (a path that skips post-processing): finish with what there is.
 			Section("screen_final", false, "the frame ended before the post-processing hook ran");
+			Section("final_image", false, "the frame ended before the post-processing hook ran");
 			EndFiring(false);
 		}
 		if (state_ == State::Finishing) {
@@ -375,6 +375,10 @@ namespace RayTracingSnapshot
 			if (imagePending_) {
 				imagePending_ = false;
 				Section("final_image", false, "the presented image did not arrive within 120 frames");
+				if (tapInstalled_) {
+					Util::Screenshot::SetFinalImageTap(nullptr);
+					tapInstalled_ = false;
+				}
 			}
 			// The Light Census of the firing frame (Light Limit Fix wrote it on a worker thread).
 			if (censusRequested_) {
@@ -383,7 +387,9 @@ namespace RayTracingSnapshot
 				if (Util::LightCensus::Busy())
 					Section("lights_census", false, "the Light Census did not finish within 900 frames");
 				else if (path.empty() || !std::filesystem::exists(path))
-					Section("lights_census", false, "the Light Census wrote no file: " + Util::LightCensus::StatusLine());
+					Section("lights_census", false, "the Light Census of the snapshot frame wrote no file: " + Util::LightCensus::StatusLine());
+				else if (std::error_code ec; std::filesystem::last_write_time(path, ec) < censusRequestTime_ || ec)
+					Section("lights_census", false, "the only census file is older than the snapshot (the snapshot frame's census failed): " + path);
 				else if (folder_.CopyIn(path, "lights/census.json", error))
 					Section("lights_census", true, "", json{ { "source", path } });
 				else
@@ -443,6 +449,11 @@ namespace RayTracingSnapshot
 	void Capture::WriteManifest()
 	{
 		folder_.CloseAll();
+		// Every section is listed: anything not reached is missing with that reason.
+		for (const char* name : { "meta", "camera", "screen_prepass", "geometry", "terrain", "characters", "wind", "textures", "materials", "lights_selection", "water",
+				 "screen_final", "final_image", "lights_census" })
+			if (!HasSection(name))
+				Section(name, false, "not reached (an earlier step failed or the frame took another path; see CommunityShaders.log)");
 		json manifest;
 		manifest["format"] = "cs-scene-snapshot";
 		manifest["version"] = kFormatVersion;
@@ -459,6 +470,11 @@ namespace RayTracingSnapshot
 			failedFiles += f.failed ? 1u : 0u;
 		}
 		manifest["files"] = files;
+		json external = json::array();
+		for (const auto& [key, f] : context_.storeFiles)
+			external.push_back(f);
+		manifest["externalFiles"] = external;
+		manifest["textureStore"] = json{ { "newBytes", context_.textureBytesNew }, { "reusedBytes", context_.textureBytesReused } };
 		manifest["totalBytes"] = total;
 		std::string text = manifest.dump(1, ' ', false, json::error_handler_t::replace);
 		std::ofstream out(folder_.Root() / "manifest.json", std::ios::binary | std::ios::trunc);
@@ -475,18 +491,19 @@ namespace RayTracingSnapshot
 			}
 		}
 		const double seconds = QpcMs(Qpc() - startQpc_) / 1000.0;
-		lastStatus_ = std::format("last snapshot: {}, {:.0f} MB, {:.1f} s; sections present {}, missing {}{}{}{}", folder_.Root().string(),
+		const bool failed = failedFiles || !out.good();
+		lastStatus_ = std::format("{}last snapshot: {}, {:.0f} MB, {:.1f} s; sections present {}, missing {}{}{}{}", failed ? "FAILED: manifest or files not written; " : "", folder_.Root().string(),
 			static_cast<double>(total) / (1024.0 * 1024.0), seconds, present, missing, missingNames.empty() ? "" : ": ", missingNames,
 			failedFiles ? std::format("; {} file(s) failed to write", failedFiles) : "");
 		logger::info("[RayTracing] Scene snapshot written: {}", lastStatus_);
-		state_ = failedFiles || !out.good() ? State::Failed : State::Done;
+		state_ = failed ? State::Failed : State::Done;
 	}
 
 	std::string Capture::StatusLine() const
 	{
 		switch (state_) {
 		case State::Idle:
-			return "no snapshot taken this session";
+			return lastStatus_.empty() ? "no snapshot taken this session" : lastStatus_;
 		case State::Armed:
 			return "armed: close the menu; the snapshot is taken 1 s later (one frame, a short freeze)";
 		case State::Firing:

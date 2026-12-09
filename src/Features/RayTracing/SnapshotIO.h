@@ -113,3 +113,17 @@ namespace SnapshotIO
 	json ReadTexture2D(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Resource* a_resource, File& a_file, std::uint32_t a_cropWidth = 0,
 		std::uint32_t a_cropHeight = 0);
 }
+
+namespace SnapshotIO
+{
+	/**
+	 * @brief (54b) The shared texture store (Capture\texture-store): a texture's data written once and referenced by every snapshot.
+	 * Key = FNV-1a 64 of (lower-case path | format | width | height | mips | arraySize); without a path the content hash ("c<hash>"), known
+	 * only after the read-back. An existing key is reused without reading the texture back. Files: <key>.bin (the packed subresources) and
+	 * <key>.json ({key, path, bytes, fnv1a64, data: descriptor with file "../texture-store/<key>.bin"}).
+	 * @param a_minFree below this many free bytes nothing is read back (error "...path only").
+	 * @return {key, fnv1a64, bytes, data, reused} or {error}.
+	 */
+	json StoreTexture(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_texture, const std::filesystem::path& a_storeRoot,
+		const std::string& a_path, const std::string& a_tmpTag, std::uint64_t a_minFree);
+}

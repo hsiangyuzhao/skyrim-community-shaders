@@ -499,6 +499,11 @@ namespace RayTracingScene
 		json WindSnapshot(std::uint32_t a_frame) const;
 		/// (54b) The RT alpha material of a shape as GetAlphaSource makes it (threshold, material alpha, texcoord transform, flags).
 		static json SnapshotAlphaMaterial(RE::BSGeometry* a_geometry);
+		/// (54b) Reflection material inputs of a shape (what AcquireShapeMaterial reads: diffuse texture + texcoord transform, emission / External
+		/// Emittance / glow map, True PBR); the textures go to the snapshot's texture store. Defined in Scene.cpp (its readers live there).
+		static json SnapshotMaterial(RayTracingSnapshot::Context& a_context, RE::BSGeometry* a_geometry);
+		/// (54b) A land quadrant's material inputs (the six layer textures, PBR or vanilla layout; the quadrant's vertex colours are in the land blob).
+		static json SnapshotTerrainMaterial(RayTracingSnapshot::Context& a_context, RE::BSTriShape* a_shape);
 		/// (47n) This frame's pose of every wind BLAS (each plant's own wind, RayTracingWind::Evaluate), once per frame per BLAS:
 		/// Early Prep (before the frame's prep list), and again before the trace frame for BLASes made since. Render thread.
 		/// (47q) a_keepMoving: "Keep Leaves Moving on Long Frames" (a_dt = this frame's game time step, seconds): leaf timers the game

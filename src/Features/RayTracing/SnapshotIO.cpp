@@ -457,3 +457,70 @@ namespace SnapshotIO
 		return d;
 	}
 }
+
+namespace SnapshotIO
+{
+	json StoreTexture(ID3D11Device* a_device, ID3D11DeviceContext* a_context, ID3D11Texture2D* a_texture, const std::filesystem::path& a_storeRoot,
+		const std::string& a_path, const std::string& a_tmpTag, std::uint64_t a_minFree)
+	{
+		D3D11_TEXTURE2D_DESC desc{};
+		a_texture->GetDesc(&desc);
+		std::string lower = a_path;
+		for (auto& c : lower)
+			c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+		char shape[96];
+		std::snprintf(shape, sizeof(shape), "|%d|%u|%u|%u|%u", static_cast<int>(desc.Format), desc.Width, desc.Height, desc.MipLevels, desc.ArraySize);
+		std::string key;
+		if (!lower.empty()) {
+			const std::string text = lower + shape;
+			key = Hex(Hash(text.data(), text.size()));
+		}
+		std::error_code ec;
+		if (!key.empty() && std::filesystem::exists(a_storeRoot / (key + ".json"), ec) && std::filesystem::exists(a_storeRoot / (key + ".bin"), ec)) {
+			try {
+				std::ifstream in(a_storeRoot / (key + ".json"), std::ios::binary);
+				json stored = json::parse(in);
+				if (std::filesystem::file_size(a_storeRoot / (key + ".bin"), ec) == stored.value("bytes", 0ull) && !ec) {
+					stored["reused"] = true;
+					return stored;
+				}
+			} catch (const std::exception&) {
+				// unreadable entry: written again below
+			}
+		}
+		std::filesystem::create_directories(a_storeRoot, ec);
+		const auto space = std::filesystem::space(a_storeRoot, ec);
+		if (ec || space.available < a_minFree) {
+			char text[128];
+			std::snprintf(text, sizeof(text), "not read back: less than %.0f GB free on the capture drive (path only)", static_cast<double>(a_minFree) / 1e9);
+			return json{ { "error", text } };
+		}
+		const std::string tmpName = "tmp-" + a_tmpTag + ".bin";
+		File file;
+		file.Open(a_storeRoot / tmpName, tmpName);
+		json d = ReadTexture2D(a_device, a_context, a_texture, file);
+		file.Close();
+		if (d.contains("error") || file.Failed()) {
+			std::filesystem::remove(a_storeRoot / tmpName, ec);
+			return json{ { "error", d.contains("error") ? d["error"].get<std::string>() : std::string("store write failed") } };
+		}
+		const std::string hash = Hex(file.HashValue());
+		if (key.empty())
+			key = "c" + hash;
+		const auto bin = a_storeRoot / (key + ".bin");
+		std::filesystem::remove(bin, ec);  // a stale entry of the same key (size mismatch) is replaced
+		ec.clear();
+		std::filesystem::rename(a_storeRoot / tmpName, bin, ec);
+		if (ec) {
+			std::filesystem::remove(a_storeRoot / tmpName, ec);
+			return json{ { "error", "store rename failed" } };
+		}
+		d["file"] = "../texture-store/" + key + ".bin";
+		json stored{ { "key", key }, { "path", a_path }, { "bytes", file.Size() }, { "fnv1a64", hash }, { "data", d } };
+		std::ofstream out(a_storeRoot / (key + ".json"), std::ios::binary | std::ios::trunc);
+		out << stored.dump(1, ' ', false, json::error_handler_t::replace);
+		out.close();
+		stored["reused"] = false;
+		return stored;
+	}
+}

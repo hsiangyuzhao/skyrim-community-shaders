@@ -106,6 +106,14 @@ namespace
 				settings[feature->GetName()] = json{ { "error", e.what() } };
 			}
 		}
+		if (auto* state = globals::state) {
+			json s;
+			for (const auto& [name, disabled] : state->disabledFeatures)
+				s["Disable at Boot"][name] = disabled;
+			State::ForEachShaderTypeWithIndex([&](auto type, int classIndex) { s["Replace Original Shaders"][std::string(magic_enum::enum_name(type))] = state->enabledClasses[classIndex]; });
+			s["Shader Defines"] = state->shaderDefinesString;
+			settings["(State)"] = std::move(s);
+		}
 		return settings;
 	}
 
@@ -131,9 +139,28 @@ void RayTracing::SnapshotFrameStart()
 {
 	if (!sceneSnapshot.Busy())
 		return;
-	const std::uint32_t frame = globals::state->frameCount;
-	if (!sceneSnapshot.FrameStart(frame, SnapshotCellTag()))
+	try {
+		if (!sceneSnapshot.FrameStart(globals::state->frameCount, SnapshotCellTag()))
+			return;
+	} catch (const std::exception& e) {
+		sceneSnapshot.Fail(std::string("exception at frame start: ") + e.what());
 		return;
+	}
+	try {
+		SnapshotFirstPieces();
+	} catch (const std::exception& e) {
+		sceneSnapshot.Section("meta", false, std::string("exception: ") + e.what());
+	}
+	try {
+		SnapshotCameraPiece();
+	} catch (const std::exception& e) {
+		sceneSnapshot.Section("camera", false, std::string("exception: ") + e.what());
+	}
+}
+
+void RayTracing::SnapshotFirstPieces()
+{
+	const std::uint32_t frame = globals::state->frameCount;
 	auto& out = sceneSnapshot.Out();
 	// The Light Census of this very frame (Light Limit Fix gathers after this prepass).
 	if (!globals::features::lightLimitFix.loaded)
@@ -203,11 +230,25 @@ void RayTracing::SnapshotFrameStart()
 		{ "dlssPreset", up.settings.DLSSPreset } };
 	meta["rayTracing"] = json{ { "status", static_cast<int>(status) }, { "statusReason", statusReason }, { "wanted", RtWanted() } };
 	meta["motionVectors"] = MotionVectors::DescribeForTrace();
+	if (player) {
+		if (auto* root = player->Get3D()) {
+			std::uint32_t counter = 0;
+			if (RayTracingSnapshot::SafeCopy(&counter, reinterpret_cast<const std::uint8_t*>(root) + 0x104, sizeof(counter)))
+				meta["engineFrameCounters"] = json{ { "playerRootLastUpdatedFrame", counter },
+					{ "note", "NiAVObject +0x104 of the player's 3D root (updated every frame) = the engine's update counter this frame; shapes compare their lastUpdatedFrame with it (geometry previousWorldAge). Skinning: characters frameIDReference" } };
+		}
+	}
 	meta["settings"] = EffectiveSettings();
 	out.WriteJson("meta.json", meta);
 	sceneSnapshot.Section("meta", true, "", json{ { "file", "meta.json" } });
 
+}
+
+void RayTracing::SnapshotCameraPiece()
+{
 	// ---- camera ----
+	auto& out = sceneSnapshot.Out();
+	auto& up = globals::features::upscaling;
 	const auto& fb = globals::game::frameBufferCached;
 	json camera;
 	camera["view"] = MatrixJson(&fb.GetCameraView(0));
@@ -249,7 +290,7 @@ json RayTracing::SnapshotScreen(const char* a_dir, bool a_prepass, std::uint32_t
 	std::vector<Target> targets;
 	if (a_prepass) {
 		targets.push_back({ "depth", depths[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].texture, true, "kPOST_ZPREPASS_COPY: the prepass depth the trace reads" });
-		targets.push_back({ "shadow_mask", rt[RE::RENDER_TARGET::kSHADOW_MASK].texture, true, "kSHADOW_MASK as bound at trace time (the engine shadow mask; last written by last frame unless rewritten)" });
+		targets.push_back({ "shadow_mask", rt[RE::RENDER_TARGET::kSHADOW_MASK].texture, true, "kSHADOW_MASK at trace time: this frame's engine shadow mask after the Volumetric Shadows soft-sun pass" });
 		targets.push_back({ "motion_vectors_last_frame", rt[RE::RENDER_TARGETS::kMOTION_VECTOR].texture, true, "kMOTION_VECTOR before this frame's G-buffer clears it: last frame's game vectors" });
 		targets.push_back({ "normals_last_frame", rt[NORMALROUGHNESS].texture, true, "the G-buffer normal / roughness target at trace time (last frame's; this frame's normals do not exist yet)" });
 		targets.push_back({ "masks_last_frame", rt[MASKS].texture, true, "the G-buffer masks target at trace time (skin / actor marks of last frame)" });
@@ -285,7 +326,11 @@ json RayTracing::SnapshotScreen(const char* a_dir, bool a_prepass, std::uint32_t
 		list.push_back(std::move(d));
 	}
 	sceneSnapshot.Out().WriteJson(std::format("{}/targets.json", a_dir), json{ { "renderWidth", a_width }, { "renderHeight", a_height }, { "targets", list } });
-	return json{ { "file", std::format("{}/targets.json", a_dir) }, { "targets", targets.size() }, { "readBack", ok } };
+	json errors = json::array();
+	for (const auto& d : list)
+		if (d.contains("error"))
+			errors.push_back(std::format("{}: {}", d.value("name", "?"), d["error"].get<std::string>()));
+	return json{ { "file", std::format("{}/targets.json", a_dir) }, { "targets", targets.size() }, { "readBack", ok }, { "partial", ok < targets.size() }, { "targetErrors", errors } };
 }
 
 void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
@@ -293,62 +338,85 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	auto& ctx = sceneSnapshot.Ctx();
 	auto& out = sceneSnapshot.Out();
 	const bool rtScene = backend.IsReady();
-	// ---- geometry (world) + alpha ----
-	try {
+	// (R3) The engine's update counter this frame: the player's 3D root is updated every frame.
+	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+		if (auto* root = player->Get3D())
+			ctx.referenceUpdateValid = RayTracingSnapshot::SafeCopy(&ctx.referenceUpdateFrame, reinterpret_cast<const std::uint8_t*>(root) + 0x104, sizeof(std::uint32_t));
+	}
+	// Each section in its own try: whatever is not done is listed missing with the reason (the manifest lists every name).
+	auto guarded = [&](const char* a_name, auto&& a_body) {
+		try {
+			a_body();
+		} catch (const std::exception& e) {
+			if (!sceneSnapshot.HasSection(a_name))
+				sceneSnapshot.Section(a_name, false, std::string("exception: ") + e.what());
+		}
+	};
+	// ---- geometry (world shapes + land quadrants; their alpha and reflection material textures) ----
+	guarded("geometry", [&] {
 		json summary = scene.WriteSnapshot(ctx);
 		summary["rtBackendReady"] = rtScene;
+		const auto cells = summary.value("terrainCells", 0u);
+		sceneSnapshot.Section("terrain", cells > 0, cells > 0 ? "" : "no captured exterior cell with loaded land (interiors have none)",
+			json{ { "file", "geometry/terrain.jsonl" }, { "cells", cells }, { "inRtTerrain", summary.value("terrainInRt", 0u) }, { "terrainSwitch", summary.value("terrainSwitch", false) } });
 		if (summary.value("references", 0) == 0)
 			sceneSnapshot.Section("geometry", false,
 				!RtWanted() ? "Ray Tracing is off: its scene holds no references (turn it on and capture again)" : "Ray Tracing's scene holds no references yet (cells still being captured)",
 				summary);
 		else
 			sceneSnapshot.Section("geometry", true, "", summary);
-	} catch (const std::exception& e) {
-		sceneSnapshot.Section("geometry", false, std::string("exception: ") + e.what());
-	}
+	});
 	// ---- characters ----
-	try {
+	guarded("characters", [&] {
 		if (characters.Empty())
 			sceneSnapshot.Section("characters", false, settings.Characters ? "no character tracked by Ray Tracing this frame" : "Characters is not set to Ray traced (nothing tracked)");
 		else
 			sceneSnapshot.Section("characters", true, "", characters.WriteSnapshot(ctx));
-	} catch (const std::exception& e) {
-		sceneSnapshot.Section("characters", false, std::string("exception: ") + e.what());
-	}
+	});
 	// RT's per-draw inputs of this frame (our skin draws and bone matrices: what the BVH was built from).
-	if (a_input && a_input->skinDraws && a_input->skinBones) {
-		json draws = json::array();
-		for (const auto& d : *a_input->skinDraws)
-			draws.push_back(json{ { "shape", d.shape }, { "origin", { d.x, d.y, d.z } }, { "boneOffset", d.boneOffset }, { "alphaInfo", d.alphaInfo }, { "npc", d.npc },
-				{ "owner", d.owner }, { "reuse", d.reuse }, { "group", d.group }, { "partClass", d.partClass } });
-		json bones = ctx.WriteBlob("characters/frame_bones.bin", a_input->skinBones->data(), a_input->skinBones->size() * sizeof(float));
-		out.Close("characters/frame_bones.bin");
-		out.WriteJson("characters/frame_draws.json", json{ { "draws", draws }, { "bones", bones }, { "boneLayout", "12 floats per bone (3x4 row-major), relative to the draw origin" } });
-	}
+	guarded("frame_draws", [&] {
+		if (a_input && a_input->skinDraws && a_input->skinBones) {
+			json draws = json::array();
+			for (const auto& d : *a_input->skinDraws)
+				draws.push_back(json{ { "shape", d.shape }, { "origin", { d.x, d.y, d.z } }, { "boneOffset", d.boneOffset }, { "alphaInfo", d.alphaInfo }, { "npc", d.npc },
+					{ "owner", d.owner }, { "reuse", d.reuse }, { "group", d.group }, { "partClass", d.partClass } });
+			json bones = ctx.WriteBlob("characters/frame_bones.bin", a_input->skinBones->data(), a_input->skinBones->size() * sizeof(float));
+			out.Close("characters/frame_bones.bin");
+			out.WriteJson("characters/frame_draws.json", json{ { "draws", draws }, { "bones", bones }, { "boneLayout", "12 floats per bone (3x4 row-major), relative to the draw origin" } });
+		}
+	});
 	// ---- wind ----
-	try {
+	guarded("wind", [&] {
 		json wind = scene.WindSnapshot(globals::state->frameCount);
 		wind["windTimersYCheck54a"] = MotionVectors::DescribeForTrace();
 		const auto mv = MotionVectors::LastFrame();
 		wind["windTimersYCheck54aLastFrame"] = json{ { "match", mv.windMatch }, { "taken", mv.windConsumed }, { "other", mv.windMismatch }, { "confirmed", mv.windConfirmed } };
 		out.WriteJson("wind.json", wind);
 		sceneSnapshot.Section("wind", true, "", json{ { "file", "wind.json" }, { "instances", wind["instances"].size() } });
-	} catch (const std::exception& e) {
-		sceneSnapshot.Section("wind", false, std::string("exception: ") + e.what());
-	}
-	// ---- alpha textures (written by the geometry / character parts) ----
-	out.Close("alpha/textures.jsonl");
-	out.Close("alpha/textures.bin");
-	sceneSnapshot.Section("alpha", !ctx.textures.empty(), ctx.textures.empty() ? "no alpha-tested / blended shape in the captured scene" : "",
-		json{ { "textures", ctx.textures.size() }, { "bytes", ctx.textureBytes }, { "overBudget", ctx.texturesSkippedBudget } });
-	out.Close("geometry/meshes.bin");
-	out.Close("characters/blobs.bin");
+	});
+	// ---- textures (alpha cut-outs, reflection materials, land layers: written by the parts into the shared store) ----
+	guarded("textures", [&] {
+		out.Close("textures/textures.jsonl");
+		out.Close("geometry/meshes.jsonl");
+		out.Close("geometry/meshes.bin");
+		out.Close("characters/blobs.bin");
+		json summary{ { "file", "textures/textures.jsonl" }, { "textures", ctx.textures.size() }, { "storeNewBytes", ctx.textureBytesNew },
+			{ "storeReusedBytes", ctx.textureBytesReused }, { "pathOnly", ctx.texturesPathOnly }, { "errors", ctx.textureErrors }, { "store", "../texture-store/" } };
+		if (ctx.textures.empty())
+			sceneSnapshot.Section("textures", false, "no texture referenced by the captured shapes", summary);
+		else
+			sceneSnapshot.Section("textures", true, "", summary);
+		sceneSnapshot.Section("materials", !ctx.textures.empty(), ctx.textures.empty() ? "no Lighting-shader shape captured" : "",
+			json{ { "where", "geometry/shapes.jsonl and characters/shapes.jsonl: each record's \"material\"; terrain.jsonl: \"terrainMaterial\"" } });
+	});
 	// ---- lights: our selection (diagnostic); the raw table is the Light Census, copied in when written ----
-	out.WriteJson("lights/selection.json", pointSelector.SnapshotJson());
-	sceneSnapshot.Section("lights_selection", true, "", json{ { "file", "lights/selection.json" }, { "note", "diagnostic only" } });
+	guarded("lights_selection", [&] {
+		out.WriteJson("lights/selection.json", pointSelector.SnapshotJson(globals::state->frameCount));
+		sceneSnapshot.Section("lights_selection", true, "", json{ { "file", "lights/selection.json" }, { "note", "diagnostic only" } });
+	});
 	// ---- water and volumes ----
-	json water;
-	try {
+	guarded("water", [&] {
+		json water;
 		auto* player = RE::PlayerCharacter::GetSingleton();
 		if (auto* cell = player ? player->GetParentCell() : nullptr)
 			water["cellWaterHeight"] = cell->GetExteriorWaterHeight();
@@ -374,17 +442,17 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 			{ "note", "grid sizes only: the Z distribution is computed from the settings (meta.json settings) each frame" } };
 		out.WriteJson("water.json", water);
 		sceneSnapshot.Section("water", true, "", json{ { "file", "water.json" }, { "waterObjects", objects.size() } });
-	} catch (const std::exception& e) {
-		sceneSnapshot.Section("water", false, std::string("exception: ") + e.what());
-	}
+	});
 	// ---- the trace's own frame description (for S0.2 replay; ours, not a game input) ----
-	if (a_input) {
-		const auto& c = a_input->constants;
-		out.WriteJson("trace.json", json{ { "renderWidth", a_input->renderWidth }, { "renderHeight", a_input->renderHeight }, { "camera", { a_input->cameraX, a_input->cameraY, a_input->cameraZ } },
-			{ "sun", a_input->sun }, { "toSun", { c.toSun[0], c.toSun[1], c.toSun[2], c.toSun[3] } }, { "pointLights", a_input->pointLights != nullptr },
-			{ "instances", a_input->instances ? a_input->instances->size() : 0 }, { "skinDraws", a_input->skinDraws ? a_input->skinDraws->size() : 0 },
-			{ "note", "toSun.w = tan(sun cone half angle) as traced" } });
-	}
+	guarded("trace_description", [&] {
+		if (a_input) {
+			const auto& c = a_input->constants;
+			out.WriteJson("trace.json", json{ { "renderWidth", a_input->renderWidth }, { "renderHeight", a_input->renderHeight },
+				{ "camera", { a_input->cameraX, a_input->cameraY, a_input->cameraZ } }, { "sun", a_input->sun }, { "toSun", { c.toSun[0], c.toSun[1], c.toSun[2], c.toSun[3] } },
+				{ "pointLights", a_input->pointLights != nullptr }, { "instances", a_input->instances ? a_input->instances->size() : 0 },
+				{ "skinDraws", a_input->skinDraws ? a_input->skinDraws->size() : 0 }, { "note", "toSun.w = tan(sun cone half angle) as traced" } });
+		}
+	});
 }
 
 void RayTracing::SnapshotTrace(const RayTracingRT::FrameInput& a_input)
@@ -396,22 +464,42 @@ void RayTracing::SnapshotTrace(const RayTracingRT::FrameInput& a_input)
 	const std::int64_t start = Qpc();
 	try {
 		json screen = SnapshotScreen("screen/prepass", true, a_input.renderWidth, a_input.renderHeight);
-		sceneSnapshot.Section("screen_prepass", true, "", screen);
+		const bool any = screen.value("readBack", 0u) > 0;
+		sceneSnapshot.Section("screen_prepass", any, any ? "" : "no target could be read back", screen);
+	} catch (const std::exception& e) {
+		sceneSnapshot.Section("screen_prepass", false, std::string("exception: ") + e.what());
+	}
+	try {
 		SnapshotCpuSections(&a_input);
 	} catch (const std::exception& e) {
-		sceneSnapshot.Section("trace_time", false, std::string("exception: ") + e.what());
+		logger::warn("[RayTracing] Scene snapshot: CPU sections: {}", e.what());
 	}
 	logger::info("[RayTracing] Scene snapshot: trace-time sections in {:.0f} ms", static_cast<double>(Qpc() - start) * QpcMs());
 }
 
+
 namespace
 {
+	void SnapshotImageTapBody(ID3D11Texture2D* a_image, bool a_pq);
+
 	void SnapshotImageTap(ID3D11Texture2D* a_image, bool a_pq)
+	{
+		try {
+			SnapshotImageTapBody(a_image, a_pq);
+		} catch (const std::exception& e) {
+			Util::Screenshot::SetFinalImageTap(nullptr);
+			if (g_snapshotOwner)
+				g_snapshotOwner->sceneSnapshot.ImageDone(false, std::string("exception: ") + e.what());
+		}
+	}
+
+	void SnapshotImageTapBody(ID3D11Texture2D* a_image, bool a_pq)
 	{
 		Util::Screenshot::SetFinalImageTap(nullptr);
 		if (!g_snapshotOwner)
 			return;
 		auto& capture = g_snapshotOwner->sceneSnapshot;
+		capture.SetTapInstalled(false);
 		D3D11_TEXTURE2D_DESC desc{};
 		a_image->GetDesc(&desc);
 		if (desc.SampleDesc.Count != 1 || !Util::Screenshot::IsSupportedFormat(desc.Format)) {
@@ -452,34 +540,40 @@ void RayTracing::SnapshotAfterGBuffer(float2 a_renderSize)
 	const std::uint32_t frame = globals::state->frameCount;
 	if (!sceneSnapshot.Firing(frame))
 		return;
-	const std::int64_t start = Qpc();
-	if (!sceneSnapshot.TraceCaptured()) {
-		const std::string reason = !RtWanted() ? "Ray Tracing is off (no trace this frame)" :
-		                                         std::format("no trace this frame (Ray Tracing: {})", statusReason.empty() ? "not running" : statusReason);
-		sceneSnapshot.Section("screen_prepass", false, reason);
-		try {
-			SnapshotCpuSections(nullptr);
-		} catch (const std::exception& e) {
-			sceneSnapshot.Section("cpu_sections", false, std::string("exception: ") + e.what());
-		}
-	}
 	try {
-		json screen = SnapshotScreen("screen/final", false, static_cast<std::uint32_t>(a_renderSize.x), static_cast<std::uint32_t>(a_renderSize.y));
-		sceneSnapshot.Section("screen_final", true, "", screen);
+		const std::int64_t start = Qpc();
+		if (!sceneSnapshot.TraceCaptured()) {
+			const std::string reason = !RtWanted() ? "Ray Tracing is off (no trace this frame)" :
+			                                         std::format("no trace this frame (Ray Tracing: {})", statusReason.empty() ? "not running" : statusReason);
+			sceneSnapshot.Section("screen_prepass", false, reason);
+			try {
+				SnapshotCpuSections(nullptr);
+			} catch (const std::exception& e) {
+				sceneSnapshot.Section("cpu_sections", false, std::string("exception: ") + e.what());
+			}
+		}
+		try {
+			json screen = SnapshotScreen("screen/final", false, static_cast<std::uint32_t>(a_renderSize.x), static_cast<std::uint32_t>(a_renderSize.y));
+			const bool any = screen.value("readBack", 0u) > 0;
+			sceneSnapshot.Section("screen_final", any, any ? "" : "no target could be read back", screen);
+		} catch (const std::exception& e) {
+			sceneSnapshot.Section("screen_final", false, std::string("exception: ") + e.what());
+		}
+		// The presented image: the final-image tap (one owner at a time: the pipeline captures use it too).
+		const bool tapBusy = pointCapture.Busy() || sunCapture.Busy() || aoCapture.Busy();
+		if (tapBusy) {
+			sceneSnapshot.Section("final_image", false, "another capture (point lights, sun or RTAO) holds the presented-image tap");
+			sceneSnapshot.EndFiring(false);
+		} else {
+			g_snapshotOwner = this;
+			Util::Screenshot::SetFinalImageTap(&SnapshotImageTap);
+			sceneSnapshot.SetTapInstalled(true);
+			sceneSnapshot.EndFiring(true);
+		}
+		logger::info("[RayTracing] Scene snapshot: after-G-buffer sections in {:.0f} ms", static_cast<double>(Qpc() - start) * QpcMs());
 	} catch (const std::exception& e) {
-		sceneSnapshot.Section("screen_final", false, std::string("exception: ") + e.what());
+		sceneSnapshot.Fail(std::string("exception after the G-buffer: ") + e.what());
 	}
-	// The presented image: the final-image tap (one owner at a time: the pipeline captures use it too).
-	const bool tapBusy = pointCapture.Busy() || sunCapture.Busy() || aoCapture.Busy();
-	if (tapBusy) {
-		sceneSnapshot.Section("final_image", false, "another capture (point lights, sun or RTAO) holds the presented-image tap");
-		sceneSnapshot.EndFiring(false);
-	} else {
-		g_snapshotOwner = this;
-		Util::Screenshot::SetFinalImageTap(&SnapshotImageTap);
-		sceneSnapshot.EndFiring(true);
-	}
-	logger::info("[RayTracing] Scene snapshot: after-G-buffer sections in {:.0f} ms", static_cast<double>(Qpc() - start) * QpcMs());
 }
 
 void RayTracing::DrawSnapshotUI()

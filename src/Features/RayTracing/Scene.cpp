@@ -2,6 +2,7 @@
 
 #include "CasterFilter.h"
 #include "Wind.h"
+#include "SceneSnapshot.h"  // (54b) SnapshotMaterial / SnapshotTerrainMaterial
 #include "Utils/FrameTrace.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"  // (53o) Shading Matches Screen: True PBR landscape tiles
 
@@ -3557,5 +3558,104 @@ namespace RayTracingScene
 		}
 		windSharedMode_ = mode;
 		windSharedValue_ = value;
+	}
+
+	// ---- (54b) Scene snapshot: reflection material inputs (raw: the readers AcquireShapeMaterial / AcquireTerrainMaterial use) ---------------
+	namespace
+	{
+		std::string SnapshotTextureName(const void* a_material, std::size_t a_offset)
+		{
+			RE::NiSourceTexture* source = nullptr;
+			if (!RayTracingSnapshot::SafeCopy(&source, static_cast<const std::uint8_t*>(a_material) + a_offset, sizeof(source)) || !source)
+				return {};
+			const char* text = nullptr;
+			if (!RayTracingSnapshot::SafeCopy(&text, reinterpret_cast<const std::uint8_t*>(source) + 0x10 /* NiObjectNET::name */, sizeof(text)) || !text)
+				return {};
+			char buffer[260]{};
+			for (std::size_t i = 0; i + 1 < sizeof(buffer); ++i) {
+				if (!RayTracingSnapshot::SafeCopy(&buffer[i], text + i, 1) || buffer[i] == '\0')
+					break;
+			}
+			buffer[sizeof(buffer) - 1] = '\0';
+			return buffer;
+		}
+	}
+
+	json Scene::SnapshotMaterial(RayTracingSnapshot::Context& a_context, RE::BSGeometry* a_geometry)
+	{
+		json m;
+		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_geometry->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
+		if (!lighting)
+			return json{ { "lighting", false } };
+		m["lighting"] = true;
+		RawAlphaSource raw{};
+		if (ReadAlphaSource(lighting, raw)) {
+			m["uvTransform"] = { raw.uv[0], raw.uv[1], raw.uv[2], raw.uv[3] };
+			m["materialAlpha"] = raw.materialAlpha;
+			const std::string path = lighting->material ? SnapshotTextureName(lighting->material, 0x48) : std::string();
+			m["diffusePath"] = path;
+			std::string error;
+			if (raw.texture) {
+				const std::string id = a_context.WriteTexture(raw.texture, path, "diffuse", error);
+				if (!id.empty())
+					m["diffuse"] = id;
+				if (!error.empty())
+					m["diffuseError"] = error;
+			}
+		} else {
+			m["diffuseError"] = "no readable diffuse texture";
+		}
+		if (lighting->material)
+			m["normalPath"] = SnapshotTextureName(lighting->material, 0x58);
+		RayTracingRT::MaterialEmission emission;
+		ReadShapeEmission(a_geometry, lighting, emission);
+		json e{ { "emits", emission.emits }, { "ownProduct", { emission.ownProduct[0], emission.ownProduct[1], emission.ownProduct[2] } },
+			{ "color", { emission.color[0], emission.color[1], emission.color[2] } }, { "mult", emission.mult }, { "glowMap", emission.glowMap },
+			{ "externalEmittance", emission.source != nullptr }, { "externalIsRegion", emission.region != nullptr } };
+		if (emission.source) {
+			float color[3]{};
+			if (RayTracingSnapshot::SafeCopy(color, emission.source, sizeof(color)))
+				e["externalColorNow"] = { color[0], color[1], color[2] };
+		}
+		if (emission.glowMap && emission.glowTexture) {
+			const std::string path = lighting->material ? SnapshotTextureName(lighting->material, 0xA0) : std::string();
+			e["glowPath"] = path;
+			std::string error;
+			const std::string id = a_context.WriteTexture(emission.glowTexture, path, "glow", error);
+			if (!id.empty())
+				e["glow"] = id;
+			if (!error.empty())
+				e["glowError"] = error;
+		}
+		m["emission"] = std::move(e);
+		m["truePbr"] = IsTruePbr(lighting);
+		return m;
+	}
+
+	json Scene::SnapshotTerrainMaterial(RayTracingSnapshot::Context& a_context, RE::BSTriShape* a_shape)
+	{
+		auto* lighting = a_shape ? netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get()) : nullptr;
+		if (!lighting)
+			return json{ { "error", "no landscape Lighting property" } };
+		RayTracingRT::TerrainLayerSource layers{};
+		std::uint32_t pad = 0;
+		const bool pbr = ReadPbrLandscapeTextures(lighting, layers, pad);
+		if (!pbr) {
+			layers = {};
+			pad = 0;
+			if (!ReadLandscapeTextures(lighting, layers))
+				return json{ { "error", "landscape textures unreadable" } };
+		}
+		json list = json::array();
+		for (int i = 0; i < 6; ++i) {
+			if (!layers.texture[i]) {
+				list.push_back(nullptr);
+				continue;
+			}
+			std::string error;
+			const std::string id = a_context.WriteTexture(layers.texture[i], {}, "landscape", error);
+			list.push_back(id.empty() ? json{ { "error", error } } : json(id));
+		}
+		return json{ { "pbr", pbr }, { "pbrPad", pad }, { "layers", list }, { "note", "layer 0 = base; tint = the quadrant's vertex colours (land blob)" } };
 	}
 }
