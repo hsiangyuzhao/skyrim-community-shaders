@@ -1388,6 +1388,8 @@ private:
 
 	ID3D11ComputeShader* GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name);
 
+	// (54c review) Declared before the Backend so that it outlives it: ~Backend -> Shutdown runs the recorder hooks if the game quits mid-pair.
+	RayTracingRT::Recorder pairRecorder;
 	RayTracingRT::Backend backend;
 	RayTracingScene::Scene scene;
 	RayTracingCharacters::Characters characters;  // (45i)
@@ -2054,7 +2056,6 @@ private:
 		Failed
 	};
 	PairPhase pairPhase = PairPhase::Idle;
-	RayTracingRT::Recorder pairRecorder;
 	std::filesystem::path pairFolder;
 	std::string pairStatus;
 	std::int64_t pairArmQpc = 0, pairClosedQpc = 0, pairRestartQpc = 0, pairStableSinceQpc = 0;

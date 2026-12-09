@@ -393,6 +393,8 @@ namespace RayTracingRT
 		Write(RecOp::End, w);
 		std::scoped_lock lock(mutex_);
 		out_.close();
+		if (out_.fail() && error_.empty())
+			error_ = "backend\\stream.bin: the last write or the close failed (disk full?)";
 		backend_ = nullptr;
 		// Nothing kept once the pair is written (the per-frame instance copy, the blob index).
 		std::vector<std::uint8_t>().swap(lastInstances_);
@@ -453,8 +455,11 @@ namespace RayTracingRT
 				r["desc"] = desc;
 				r["bytes"] = bytes.size();
 				r["fnv1a64"] = SnapshotIO::Hex(SnapshotIO::Hash(bytes.data(), bytes.size()));
-				if (file.empty())
+				if (file.empty()) {
 					r["error"] = "blob not written (disk full?)";
+					if (error_.empty())
+						error_ = std::format("{} {}: blob not written (disk full?)", a_set, std::string(a_name));
+				}
 				else
 					r["blob"] = file;
 				total += bytes.size();
@@ -464,7 +469,13 @@ namespace RayTracingRT
 		line["resources"] = resources;
 		line["bytes"] = total;
 		const std::string text = line.dump();
-		std::ofstream(folder_ / "backend" / "captures.jsonl", std::ios::app) << text << "\n";
+		{
+			std::ofstream index(folder_ / "backend" / "captures.jsonl", std::ios::app);
+			index << text << "\n";
+			index.close();
+			if (index.fail() && error_.empty())
+				error_ = std::format("backend\\captures.jsonl: the {} line was not written (disk full?)", a_set);
+		}
 		RecWriter w;
 		w.Str(a_set);
 		w.Pod(frames_);

@@ -43,6 +43,28 @@ namespace
 			});
 		}
 	}
+
+	/// A whole file written with the error checked (the render hook never throws: Deferred's Prepass call has no handler).
+	bool PairWrite(const std::filesystem::path& a_path, const void* a_data, std::size_t a_bytes)
+	{
+		std::ofstream out(a_path, std::ios::binary | std::ios::trunc);
+		out.write(static_cast<const char*>(a_data), static_cast<std::streamsize>(a_bytes));
+		out.close();
+		return !out.fail();
+	}
+
+	/// The pair folder's size on disk (a failed pair keeps its folder: the status line says how much).
+	double PairFolderGB(const std::filesystem::path& a_folder)
+	{
+		std::error_code ec;
+		std::uint64_t bytes = 0;
+		for (auto it = std::filesystem::recursive_directory_iterator(a_folder, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+			std::error_code sizeError;
+			if (it->is_regular_file(sizeError))
+				bytes += it->file_size(sizeError);
+		}
+		return static_cast<double>(bytes) / 1e9;
+	}
 }
 
 void RayTracing::PairFail(const std::string& a_reason)
@@ -53,8 +75,9 @@ void RayTracing::PairFail(const std::string& a_reason)
 	if (sceneSnapshot.PairMode() && sceneSnapshot.GetState() == RayTracingSnapshot::Capture::State::Armed)
 		sceneSnapshot.Fail("fidelity pair: " + a_reason);  // never fired: the snapshot button is free again
 	pairPhase = PairPhase::Failed;
-	pairStatus = "failed: " + a_reason;
-	logger::warn("[RayTracing] Fidelity pair: {}", a_reason);
+	// The folder stays (never deleted automatically); its size tells whether something worth reporting is in it.
+	pairStatus = pairFolder.empty() ? "failed: " + a_reason : std::format("failed: {}; folder kept: {} ({:.2f} GB)", a_reason, pairFolder.string(), PairFolderGB(pairFolder));
+	logger::warn("[RayTracing] Fidelity pair: {}", pairStatus);
 	PairNotify("Community Shaders: fidelity pair failed (see F11 > Ray Tracing > Diagnostics)");
 }
 
@@ -131,6 +154,15 @@ void RayTracing::PairFrameStart()
 		}
 	case PairPhase::Recording:
 		{
+			if (!pairRecorder.Error().empty()) {
+				PairFail("recorder: " + pairRecorder.Error());
+				return;
+			}
+			// The menu (or a pause) during the two capture frames would be in the snapshot's screen and presented image.
+			if (menuOpen) {
+				PairFail("the menu was opened during recording; capture again and keep the menu closed");
+				return;
+			}
 			if (PairMs(now - pairStableSinceQpc) > kPairRecordTimeoutSeconds * 1000.0) {
 				PairFail("the two capture frames did not run within 30 s (no trace: menu open, interior without lights, loading?)");
 				return;
@@ -152,8 +184,12 @@ void RayTracing::PairFrameStart()
 				std::vector<std::uint8_t> blob;
 				json layout;
 				pointSelector.StateBlob(blob, layout);
-				std::filesystem::create_directories(pairFolder / "cpu");
-				std::ofstream(pairFolder / "cpu" / "selector_before.bin", std::ios::binary).write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+				std::error_code ec;
+				std::filesystem::create_directories(pairFolder / "cpu", ec);
+				if (ec || !PairWrite(pairFolder / "cpu" / "selector_before.bin", blob.data(), blob.size())) {
+					PairFail("cpu\\selector_before.bin not written" + (ec ? ": " + ec.message() : std::string(" (disk full?)")));
+					return;
+				}
 				pairCpu["selectorBefore"] = { { "file", "cpu/selector_before.bin" }, { "layout", layout }, { "when", "frame start of the recorded frame (before its selection)" } };
 				pairCpu["rtFrameIndexAtFrameStart"] = frameIndex;
 				return;
@@ -162,12 +198,15 @@ void RayTracing::PairFrameStart()
 				std::vector<std::uint8_t> blob;
 				json layout;
 				pointSelector.StateBlob(blob, layout);
-				std::ofstream(pairFolder / "cpu" / "selector_after.bin", std::ios::binary).write(reinterpret_cast<const char*>(blob.data()), static_cast<std::streamsize>(blob.size()));
+				if (!PairWrite(pairFolder / "cpu" / "selector_after.bin", blob.data(), blob.size())) {
+					PairFail("cpu\\selector_after.bin not written (disk full?)");
+					return;
+				}
 				pairCpu["selectorAfter"] = { { "file", "cpu/selector_after.bin" }, { "layout", layout }, { "when", "frame start of the frame after the recorded one" } };
 				// Nothing more is recorded: the Backend runs on without the recorder from here.
 				std::string ignored;
 				backend.AttachRecorder(nullptr, ignored);
-				pairRecorder.Close();
+				pairRecorder.Close(pairRecorder.Error());  // the End record carries any error (Close may add a failed final write)
 				pairPhase = PairPhase::Finishing;
 				pairStatus = "finishing (writing the snapshot)";
 			}
@@ -207,6 +246,7 @@ void RayTracing::PairRestart()
 void RayTracing::PairFinish()
 {
 	const bool snapshotOk = sceneSnapshot.GetState() == RayTracingSnapshot::Capture::State::Done;
+	const std::string recorderError = pairRecorder.Error();  // a GPU-wait timeout, a failed stream / capture write: the pair is not usable
 	pairCpu["rtFrame"] = "rt_frame.json (the snapshot section: frame index and rules word of the recorded frame's trace)";
 	pairCpu["selectorAtTrace"] = "lights/selector_state.json (the snapshot section: after the recorded frame's selection, at trace time)";
 	pairCpu["previousPLIdx"] = "backend/captures.jsonl set \"entry\": resource PointSources (last frame's light indices; the Backend copies them before the trace)";
@@ -216,17 +256,33 @@ void RayTracing::PairFinish()
 	pairCpu["chunkMembership"] = "geometry/chunk_membership.json";
 	pairCpu["uploads"] = "backend/stream.bin: the recorded frame's ExecuteFrame record (GpuSource table, wall-test and opening records, instances, skin draws, bones, "
 	                     "TraceConstants / PointTraceConstants / AOTraceConstants / ReflectTraceConstants / FogTraceConstants, lamp words)";
-	std::ofstream(pairFolder / "cpu" / "cpu.json") << pairCpu.dump(1);
+	const std::string cpuText = pairCpu.dump(1);
+	const bool cpuOk = PairWrite(pairFolder / "cpu" / "cpu.json", cpuText.data(), cpuText.size());
 	json pair{ { "format", "cs-fidelity-pair" }, { "version", 1 }, { "build", BuildLabel::kBuild }, { "streamVersion", RayTracingRT::kRecVersion },
 		{ "recordedGameFrame", pairRecordedGameFrame }, { "recordedExecuteFrame", pairRecorder.RecordedFrameIndex() }, { "streamRecords", pairRecorder.Records() },
 		{ "streamBytes", pairRecorder.Bytes() }, { "executeFrames", pairRecorder.Frames() }, { "captures", pairRecorder.CaptureSummary() },
 		{ "snapshot", snapshotOk ? "manifest.json (this folder)" : "failed: " + sceneSnapshot.StatusLine() }, { "cpu", "cpu/cpu.json" },
 		{ "sameFrame", "the snapshot fired on the recorded frame's frame start; the stream's entry / afterReady / outputs captures are of that frame's ExecuteFrame" } };
-	std::ofstream(pairFolder / "pair.json") << pair.dump(1);
-	pairPhase = snapshotOk ? PairPhase::Done : PairPhase::Failed;
-	pairStatus = snapshotOk ? "done: " + pairFolder.string() : "failed: the snapshot did not finish (" + sceneSnapshot.StatusLine() + "); the Backend part is in " + pairFolder.string();
+	std::string error;
+	if (!recorderError.empty())
+		error = "recorder: " + recorderError;
+	else if (!snapshotOk)
+		error = "the snapshot did not finish (" + sceneSnapshot.StatusLine() + ")";
+	else if (!cpuOk)
+		error = "cpu\\cpu.json not written (disk full?)";
+	if (!error.empty())
+		pair["error"] = error;
+	const std::string pairText = pair.dump(1);
+	if (!PairWrite(pairFolder / "pair.json", pairText.data(), pairText.size()) && error.empty())
+		error = "pair.json not written (disk full?)";
+	if (!error.empty()) {
+		PairFail(error);
+		return;
+	}
+	pairPhase = PairPhase::Done;
+	pairStatus = "done: " + pairFolder.string();
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
-	PairNotify(snapshotOk ? "Community Shaders: fidelity pair done" : "Community Shaders: fidelity pair failed (see F11 > Ray Tracing > Diagnostics)");
+	PairNotify("Community Shaders: fidelity pair done");
 }
 
 void RayTracing::DrawPairUI()

@@ -553,28 +553,93 @@ namespace RayTracingPointLights
 			b.Ptr(l);
 			b.Pod(t);
 		}
-		static_assert(std::is_trivially_copyable_v<History>);
+		// (54c review) Field by field (no padding bytes in the blob: equal states give equal bytes); bools u8, pointers u64.
+		auto history1 = [&](const History& h) {
+			b.Ptr(h.niLight);
+			b.Pod(h.seen);
+			b.Pod(h.intensity);
+			b.Pod(h.radius);
+			b.Pod(h.frame);
+			b.Pod<std::uint8_t>(h.tagged ? 1 : 0);
+			b.Pod(h.peakRadius);
+			b.Pod(h.peakIntensity);
+			b.Pod(h.peakClock);
+			b.Pod(h.peakUpdated);
+			b.Pod<std::uint8_t>(h.steadyValid ? 1 : 0);
+			b.Pod<std::uint8_t>(h.steadyParent ? 1 : 0);
+			b.Pod(h.steadyFrame);
+			b.Pod(h.steady);
+			b.Pod(h.groupId);
+			b.Pod(h.groupFrame);
+			b.Ptr(h.anchor);
+			b.Pod(h.anchorFrame);
+			b.Pod(h.aim);
+			b.Pod(h.aimFrame);
+			b.Ptr(h.fillAnchor);
+			b.Pod(h.fillAnchorFrame);
+			b.Pod(h.fillEmitter);
+			b.Pod(h.fillEmitterFrame);
+			b.Ptr(h.giveFire[0]);
+			b.Ptr(h.giveFire[1]);
+			b.Pod(h.giveW);
+			b.Pod(h.giveFrame);
+			b.Pod(h.giveEff);
+			b.Pod(h.giveEffDisc);
+			b.Pod(h.giveShown);
+			b.Pod(h.giveEffSlot);
+			b.Pod(h.giveEffGen);
+			b.Pod(h.giveEffFrame);
+			b.Pod(h.giveJoinSlot);
+			b.Pod(h.giveJoinGen);
+			b.Ptr(h.giveRecent[0]);
+			b.Ptr(h.giveRecent[1]);
+			b.Pod(h.giveRecentClock);
+			b.Pod(h.prevSeen);
+			b.Pod(h.farLevel);
+			b.Pod(h.shown);
+			b.Pod(h.shownFrame);
+			b.Pod(h.shownPos);
+			b.Pod(h.serial);
+			b.Pod(h.lastPos);
+			b.Pod<std::uint8_t>(h.lastPosValid ? 1 : 0);
+			b.Pod(h.readSlot);
+			b.Pod(h.readFrame);
+			b.Pod(h.readGen);
+			b.Pod(h.prevPos);
+			b.Pod(h.prevPosFrame);
+			b.Pod(h.shownClock);
+			b.Pod(h.candFrame);
+			b.Pod(h.candGroup);
+			b.Pod<std::uint8_t>(h.fadeEligible ? 1 : 0);
+			b.Pod(h.lastTag);
+			b.Pod(h.windowStrong);
+		};
 		std::vector<std::pair<std::uintptr_t, const History*>> history;
 		history.reserve(history_.size());
 		for (const auto& [l, h] : history_)
 			history.emplace_back(reinterpret_cast<std::uintptr_t>(l), &h);
 		std::sort(history.begin(), history.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
-		mark("history", history.size(), 8 + sizeof(History),
-			"light ptr u64, then Selector::History as laid out in memory (x64 MSVC; PointLights.h order: smoothed intensity / radius, peaks, steady position, group, "
-			"anchor, aim, fill, give*, far level, shown, serial, last / previous positions, read slot, candidates, fade eligibility, last tag, window strength)");
+		mark("history", history.size(), 0,
+			"light ptr u64, then Selector::History field by field in this order (arrays whole, natural sizes): niLight ptr, seen, intensity, radius, frame, tagged u8, peakRadius, peakIntensity, peakClock, peakUpdated, steadyValid u8, steadyParent u8, steadyFrame, steady, groupId, groupFrame, anchor ptr, anchorFrame, aim, aimFrame, fillAnchor ptr, fillAnchorFrame, fillEmitter, fillEmitterFrame, giveFire 2xptr, giveW, giveFrame, giveEff, giveEffDisc, giveShown, giveEffSlot, giveEffGen, giveEffFrame, giveJoinSlot, giveJoinGen, giveRecent 2xptr, giveRecentClock, prevSeen, farLevel, shown, shownFrame, shownPos, serial, lastPos, lastPosValid u8, readSlot, readFrame, readGen, prevPos, prevPosFrame, shownClock, candFrame, candGroup, fadeEligible u8, lastTag, windowStrong");
 		for (const auto& [l, h] : history) {
 			b.Pod<std::uint64_t>(l);
-			b.Pod(*h);
+			history1(*h);
 		}
-		static_assert(std::is_trivially_copyable_v<GroupMemory>);
 		std::vector<std::pair<std::uint32_t, const GroupMemory*>> groups;
 		for (const auto& [id, g] : groupMemory_)
 			groups.emplace_back(id, &g);
 		std::sort(groups.begin(), groups.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
-		mark("groups", groups.size(), 4 + sizeof(GroupMemory), "group id u32, then Selector::GroupMemory as laid out in memory");
+		mark("groups", groups.size(), 58, "group id u32, centre 3xf64, representative ptr u64, slot u32, frame u32, owner u32, kind u8, fill u8, capClock f64");
 		for (const auto& [id, g] : groups) {
 			b.Pod(id);
-			b.Pod(*g);
+			b.Pod(g->centre);
+			b.Ptr(g->representative);
+			b.Pod(g->slot);
+			b.Pod(g->frame);
+			b.Pod(g->owner);
+			b.Pod(g->kind);
+			b.Pod<std::uint8_t>(g->fill ? 1 : 0);
+			b.Pod(g->capClock);
 		}
 		mark("fill", kMaxSources, 1, "per slot emitter fill u8");
 		b.Pod(fillEmitter_);
@@ -589,16 +654,21 @@ namespace RayTracingPointLights
 		b.Pod(nextGroupId_);
 		b.Pod(nextSerial_);
 		b.Pod(nextSlotGen_);
-		static_assert(std::is_trivially_copyable_v<PairEntry> && std::is_trivially_copyable_v<PairRequest>);
 		std::vector<std::pair<std::pair<std::uintptr_t, std::uintptr_t>, const PairEntry*>> pairs;
 		for (const auto& [k, e] : pairs_)
 			pairs.push_back({ { reinterpret_cast<std::uintptr_t>(k.a), reinterpret_cast<std::uintptr_t>(k.b) }, &e });
 		std::sort(pairs.begin(), pairs.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
-		mark("pairs", pairs.size(), 16 + sizeof(PairEntry), "light a ptr u64, light b ptr u64, then Selector::PairEntry as laid out in memory (sorted by key)");
+		mark("pairs", pairs.size(), 93, "light a ptr u64, light b ptr u64, pa 3xf64, pb 3xf64, state u8, token u32, requestClock f64, resultClock f64, usedClock f64 (sorted by key)");
 		for (const auto& [k, e] : pairs) {
 			b.Pod<std::uint64_t>(k.first);
 			b.Pod<std::uint64_t>(k.second);
-			b.Pod(*e);
+			b.Pod(e->pa);
+			b.Pod(e->pb);
+			b.Pod(e->state);
+			b.Pod(e->token);
+			b.Pod(e->requestClock);
+			b.Pod(e->resultClock);
+			b.Pod(e->usedClock);
 		}
 		std::vector<std::pair<std::uint32_t, PairKey>> tokens(pairTokens_.begin(), pairTokens_.end());
 		std::sort(tokens.begin(), tokens.end(), [](const auto& a, const auto& c) { return a.first < c.first; });
@@ -608,9 +678,14 @@ namespace RayTracingPointLights
 			b.Ptr(k.a);
 			b.Ptr(k.b);
 		}
-		mark("requests", pairRequests_.size(), sizeof(PairRequest), "Selector::PairRequest as laid out in memory, in order");
-		for (const auto& r : pairRequests_)
-			b.Pod(r);
+		mark("requests", pairRequests_.size(), 60, "token u32, pa 3xf64, pb 3xf64, ca f32, cb f32 (in order)");
+		for (const auto& r : pairRequests_) {
+			b.Pod(r.token);
+			b.Pod(r.pa);
+			b.Pod(r.pb);
+			b.Pod(r.ca);
+			b.Pod(r.cb);
+		}
 		mark("pairmisc", 1, 0, "nextPairToken u32, pairSceneKey u64, pairCamera 3xf64");
 		b.Pod(nextPairToken_);
 		b.Pod(pairSceneKey_);
@@ -623,7 +698,7 @@ namespace RayTracingPointLights
 		mark("misc", 1, 0, "emitterSlots u64, published u8");
 		b.Pod(emitterSlots_);
 		b.Pod<std::uint8_t>(published_);
-		o_layout = json{ { "format", "Selector state blob v1 (54c): sections, each an 8-byte tag + u64 count, then the records" }, { "bytes", o_blob.size() },
+		o_layout = json{ { "format", "Selector state blob v2 (54c review: every record field by field, no padding): sections, each an 8-byte tag + u64 count, then the records" }, { "bytes", o_blob.size() },
 			{ "fnv1a64", SnapshotIO::Hex(SnapshotIO::Hash(o_blob.data(), o_blob.size())) }, { "sections", sections },
 			{ "notInBlob", "the per-frame outputs rebuilt each selection (maskEntries, reach, slotLabels, stats): not carried to the next frame" } };
 	}
