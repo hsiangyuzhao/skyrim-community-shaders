@@ -2958,6 +2958,7 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 void RayTracing::Prepass()
 {
 	activeThisFrame = false;
+	SnapshotFrameStart();  // (54b) Capture Scene Snapshot: fires here (before Light Limit Fix gathers its lights), finishes the files
 	combinedThisFrame = false;
 	sunMaskWrittenThisFrame = false;  // (47h)
 	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights
@@ -4305,6 +4306,7 @@ void RayTracing::RunFrame()
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
+	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -4571,6 +4573,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
+	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -11945,6 +11948,7 @@ void RayTracing::RunInteriorFrame()
 	PrepareFogInput(input, input.sun);  // (49b)
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
+	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)

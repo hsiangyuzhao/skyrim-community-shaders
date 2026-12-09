@@ -613,6 +613,7 @@ void RayTracing::DrawDiagnostics()
 	}
 
 	if (ImGui::TreeNodeEx("Diagnostics")) {
+		DrawSnapshotUI();  // (54b) "Capture Scene Snapshot" (alphabetical: first)
 		// (53af) E. Crash Diagnostics (DRED): read from the saved settings at the next start (the D3D12 device is made before the menu exists).
 		ImGui::Checkbox("Crash Diagnostics (DRED)", &settings.CrashDiagnostics);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -58,6 +58,8 @@ namespace Util::LightCensus
 	bool Busy();
 	/// Last file written or last error, for the menu.
 	std::string StatusLine();
+	/// (54b) The path of the last census file written ("" = none yet).
+	std::string LastFilePath();
 
 	/// Render thread, per frame: Light Limit Fix should hand over the light pointers this frame.
 	bool WantsSources();

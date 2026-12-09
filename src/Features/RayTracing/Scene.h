@@ -55,6 +55,11 @@
  *
  * Main / render thread only (SE renders on the main thread).
  */
+namespace RayTracingSnapshot
+{
+	struct Context;
+}
+
 namespace RayTracingScene
 {
 	inline constexpr float kCellUnits = 4096.0f;
@@ -487,6 +492,13 @@ namespace RayTracingScene
 		/// Wind meshes may exist (sway on, Foliage ray traced).
 		[[nodiscard]] bool SwayActive() const { return sway_ && config_.foliage != FoliageMode::ShadowMap; }
 		[[nodiscard]] const WindSceneStats& GetWindStats() const { return windStats_; }
+		/// (54b) Scene snapshot (SceneSnapshot.h): every shape of the captured cells' references and objects, accepted or skipped with the
+		/// reason, its raw engine mesh, transforms and classification inputs (geometry/shapes.jsonl, geometry/meshes.*); returns the summary.
+		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
+		/// (54b) The wind instances' current and previous poses (wind.json's instances).
+		json WindSnapshot(std::uint32_t a_frame) const;
+		/// (54b) The RT alpha material of a shape as GetAlphaSource makes it (threshold, material alpha, texcoord transform, flags).
+		static json SnapshotAlphaMaterial(RE::BSGeometry* a_geometry);
 		/// (47n) This frame's pose of every wind BLAS (each plant's own wind, RayTracingWind::Evaluate), once per frame per BLAS:
 		/// Early Prep (before the frame's prep list), and again before the trace frame for BLASes made since. Render thread.
 		/// (47q) a_keepMoving: "Keep Leaves Moving on Long Frames" (a_dt = this frame's game time step, seconds): leaf timers the game

@@ -548,6 +548,8 @@ namespace RayTracingPointLights
 		}
 		/// (46x) This frame's decision for a light of the 46x classes (Decision | why << 8; 0 = none). Render thread.
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
+		/// (54b) Scene snapshot: this frame's selection as a diagnostic (slots, per-light smoothed / steady values, tags).
+		[[nodiscard]] json SnapshotJson() const;
 		/// (46x) Slots of this frame's sources with their own emitter radius (kSourceEmitter), for the denoiser.
 		[[nodiscard]] std::uint64_t EmitterSlots() const { return emitterSlots_; }
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.

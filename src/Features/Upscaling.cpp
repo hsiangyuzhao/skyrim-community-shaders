@@ -2635,6 +2635,10 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	// (54a) The render size while the frame's dynamic-resolution window is still open (PerformUpscaling closes it).
 	const float2 motionVectorRenderSize = Util::ConvertToDynamic(globals::state->screenSize);
 
+	// (54b) Ray Tracing > Diagnostics > Capture Scene Snapshot: the firing frame's final screen targets, before any overlay or upscaling.
+	if (globals::features::rayTracing.loaded)
+		globals::features::rayTracing.SnapshotAfterGBuffer(motionVectorRenderSize);
+
 	// (53z) Ray Tracing's character diagnostics (Shadow Blockers / RT Geometry, the Ray Probe crosshair): over the finished scene, after the
 	// forward pass (hair, see-through surfaces) and before anything is upscaled or post-processed. No-op unless one of them is on.
 	if (globals::features::rayTracing.loaded)

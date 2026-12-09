@@ -48,6 +48,11 @@
  *
  * Main / render thread only (NoteEquip: any thread).
  */
+namespace RayTracingSnapshot
+{
+	struct Context;
+}
+
 namespace RayTracingCharacters
 {
 	inline constexpr std::uint32_t kMaxActors = 16;
@@ -246,6 +251,9 @@ namespace RayTracingCharacters
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
 		[[nodiscard]] std::vector<std::string> ShapeReport(const RayTracingRT::Backend& a_backend) const;
+		/// (54b) Scene snapshot: per tracked actor and shape the raw skinning inputs (rest vertex buffer, partitions, bone palettes of the engine,
+		/// current and previous; our matrices and origin), skipped shapes with the reason (characters/*); returns the summary.
+		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
 
 	private:
 		bool rankHysteresis_ = false;          // (50p) F4

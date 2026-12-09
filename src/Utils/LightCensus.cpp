@@ -149,6 +149,7 @@ namespace Util::LightCensus
 		bool g_captureThisFrame = false;
 		std::mutex g_statusMutex;
 		std::string g_status;
+		std::string g_lastFile;  // (54b) the last census file written (the scene snapshot copies it in)
 
 		// F7 trace ring
 		struct TraceSlot
@@ -1432,6 +1433,10 @@ namespace Util::LightCensus
 				}
 				out << root.dump(1, ' ', false, nlohmann::json::error_handler_t::replace);
 				out.close();
+				{
+					std::scoped_lock lk(g_statusMutex);
+					g_lastFile = path.string();
+				}
 				SetStatus(std::format("Last census: {} ({} lights, {} skipped)", name, used, skipped));
 				logger::info("[LightCensus] Wrote {} ({} lights in LLF's buffer, {} skipped)", path.string(), used, skipped);
 			} catch (const std::exception& e) {
@@ -1525,6 +1530,12 @@ namespace Util::LightCensus
 	{
 		std::scoped_lock lk(g_statusMutex);
 		return g_status;
+	}
+
+	std::string LastFilePath()
+	{
+		std::scoped_lock lk(g_statusMutex);
+		return g_lastFile;
 	}
 
 	std::uint64_t StableIdOf(RE::BSLight* a_light)

@@ -10,6 +10,7 @@
 #include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/Scene.h"
+#include "Features/RayTracing/SceneSnapshot.h"  // (54b)
 
 /**
  * @brief (45) Ray Tracing (prototype): ray-traced sun shadows inside the loaded exterior cells.
@@ -1072,6 +1073,11 @@ public:
 	/// (53z) Debug Views "Characters: Shadow Blockers" / "Characters: RT Geometry": the debug variants' per-pixel record drawn over the finished
 	/// scene (hair and other forward surfaces included), right before upscaling (Upscaling::Main_PostProcessing). No-op when neither runs.
 	void DrawLateCharacterOverlay();
+	/// (54b) RT refactor S0.1: Diagnostics > Capture Scene Snapshot (SceneSnapshot.h, RayTracingSnapshot.cpp). Nothing runs unless the button
+	/// was pressed. The firing frame's after-G-buffer piece (Upscaling::Main_PostProcessing, before upscaling; a_renderSize = the frame's render
+	/// size) and the state (public: the presented-image tap reports into it).
+	void SnapshotAfterGBuffer(float2 a_renderSize);
+	RayTracingSnapshot::Capture sceneSnapshot;
 	/// (53z) The Ray Probe key (menu closed): the next trace probes the screen centre (Diagnostics > Ray Probe). Any thread (input).
 	void RequestRayProbe();
 	// (53z) Ray-tracing occluder diagnostics (RayProbe.h). Not saved.
@@ -2024,6 +2030,14 @@ private:
 	// (50h) Point Light Shadows > Point Lights > Diagnostics: Capture Shadow Pipeline Frames (PointCapture.h). Not saved; the capture itself
 	// costs nothing while idle (Wants() / InSession() are one load).
 	mutable RayTracingPointCapture::Capture pointCapture;
+	// (54b) Scene snapshot (RayTracingSnapshot.cpp): the menu's error line, the frame-start / trace-time / CPU / screen pieces.
+	std::string snapshotError;
+	void SnapshotFrameStart();
+	void SnapshotTrace(const RayTracingRT::FrameInput& a_input);
+	void SnapshotCpuSections(const RayTracingRT::FrameInput* a_input);
+	json SnapshotScreen(const char* a_dir, bool a_prepass, std::uint32_t a_width, std::uint32_t a_height);
+	[[nodiscard]] std::string SnapshotCellTag() const;
+	void DrawSnapshotUI();
 	int pointCaptureFrames = 300;  // (50k) the cap of a capture by duration
 	float pointCaptureDuration = 2.0f;  // (50k) Capture Duration (s): game time to cover
 	float pointCaptureDelay = 1.0f;
