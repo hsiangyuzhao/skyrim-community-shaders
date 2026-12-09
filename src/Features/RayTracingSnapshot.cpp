@@ -43,6 +43,26 @@ namespace
 	}
 	json Float4Json(const float4& a_v) { return json::array({ a_v.x, a_v.y, a_v.z, a_v.w }); }
 
+	/// (54c) An editor ID only when it is one: printable ASCII without spaces (a few tweaks return the localized name instead).
+	bool ValidEditorID(const std::string& a_id)
+	{
+		if (a_id.empty())
+			return false;
+		for (unsigned char c : a_id)
+			if (c <= 0x20 || c >= 0x7F)
+				return false;
+		return true;
+	}
+
+	/// (54c) The localized name (TESFullName) as UTF-8; bytes that are not valid UTF-8 are replaced when the JSON is written.
+	std::string LocalizedName(RE::TESForm* a_form)
+	{
+		if (!a_form)
+			return {};
+		const char* name = a_form->GetName();
+		return name ? name : "";
+	}
+
 	std::string FormEditorID(const RE::TESForm* a_form)
 	{
 		if (!a_form)
@@ -126,13 +146,11 @@ std::string RayTracing::SnapshotCellTag() const
 	auto* cell = player ? player->GetParentCell() : nullptr;
 	if (!cell)
 		return "unknown";
-	std::string id = FormEditorID(cell);
-	if (id.empty() && cell->IsExteriorCell()) {
-		const auto* coords = cell->GetCoordinates();
-		auto* world = player->GetWorldspace();
-		return std::format("{}_{}_{}", world ? FormEditorID(world) : "world", coords ? coords->cellX : 0, coords ? coords->cellY : 0);
-	}
-	return id.empty() ? Hex(cell->GetFormID()) : id;
+	// (54c) An exterior cell without a real editor ID: "cell<formID hex>" (it was "_" per non-ASCII byte of a localized name).
+	const std::string id = FormEditorID(cell);
+	if (ValidEditorID(id))
+		return id;
+	return std::format("cell{:X}", cell->GetFormID());
 }
 
 void RayTracing::SnapshotFrameStart()
@@ -176,6 +194,7 @@ void RayTracing::SnapshotFirstPieces()
 	json meta;
 	meta["format"] = "cs-scene-snapshot";
 	meta["version"] = RayTracingSnapshot::kFormatVersion;
+	meta["minorVersion"] = RayTracingSnapshot::kFormatMinorVersion;
 	meta["build"] = BuildLabel::kBuild;
 	meta["pluginVersion"] = Plugin::VERSION.string();
 	meta["frame"] = frame;
@@ -186,13 +205,18 @@ void RayTracing::SnapshotFirstPieces()
 		const auto pos = player->GetPosition();
 		meta["playerPosition"] = { pos.x, pos.y, pos.z };
 		if (auto* cell = player->GetParentCell()) {
-			meta["cell"] = json{ { "formID", Hex(cell->GetFormID()) }, { "editorID", FormEditorID(cell) }, { "interior", cell->IsInteriorCell() } };
+			meta["cell"] = json{ { "formID", Hex(cell->GetFormID()) }, { "interior", cell->IsInteriorCell() }, { "name", LocalizedName(cell) } };
+			if (const std::string id = FormEditorID(cell); ValidEditorID(id))
+				meta["cell"]["editorID"] = id;  // (54c) only a real editor ID
 			if (cell->IsExteriorCell())
 				if (const auto* c = cell->GetCoordinates())
 					meta["cell"]["grid"] = { c->cellX, c->cellY };
 		}
-		if (auto* world = player->GetWorldspace())
-			meta["worldspace"] = json{ { "formID", Hex(world->GetFormID()) }, { "editorID", FormEditorID(world) } };
+		if (auto* world = player->GetWorldspace()) {
+			meta["worldspace"] = json{ { "formID", Hex(world->GetFormID()) }, { "name", LocalizedName(world) } };
+			if (const std::string id = FormEditorID(world); ValidEditorID(id))
+				meta["worldspace"]["editorID"] = id;
+		}
 	}
 	if (auto* calendar = RE::Calendar::GetSingleton())
 		meta["gameTime"] = json{ { "hour", calendar->GetHour() }, { "day", calendar->GetDay() }, { "month", calendar->GetMonth() }, { "daysPassed", calendar->GetDaysPassed() } };

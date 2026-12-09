@@ -457,6 +457,7 @@ namespace RayTracingSnapshot
 		json manifest;
 		manifest["format"] = "cs-scene-snapshot";
 		manifest["version"] = kFormatVersion;
+		manifest["minorVersion"] = kFormatMinorVersion;
 		manifest["build"] = BuildLabel::kBuild;
 		manifest["frame"] = frame_;
 		manifest["captureMs"] = QpcMs(Qpc() - startQpc_);

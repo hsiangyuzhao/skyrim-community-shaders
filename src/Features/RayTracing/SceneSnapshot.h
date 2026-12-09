@@ -28,6 +28,8 @@ namespace RayTracingSnapshot
 {
 	using json = nlohmann::json;
 	inline constexpr int kFormatVersion = 1;
+	/// (54c) 1: meta cell / worldspace "editorID" only when valid, "name" = the localized name (UTF-8); folder "cell<formID>" without an editor ID.
+	inline constexpr int kFormatMinorVersion = 1;
 	inline constexpr double kDelaySeconds = 1.0;
 	inline constexpr std::uint64_t kMinFreeBytes = 4ull << 30;          // refused below 4 GiB free
 	inline constexpr std::uint64_t kStoreMinFreeBytes = 2ull << 30;     // textures go to the store only while 2 GiB stay free (else path only)
