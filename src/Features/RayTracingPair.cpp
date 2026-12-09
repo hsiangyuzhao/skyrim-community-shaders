@@ -30,6 +30,19 @@ namespace
 	constexpr std::uint32_t kPairStableFrames = 120;          // frames in a row without a new object, every queue empty
 	constexpr double kPairRebuildTimeoutSeconds = 240.0;
 	constexpr double kPairRecordTimeoutSeconds = 30.0;
+
+	/// The game's own HUD notification (shows with the CS menu closed) once a pair ended: the user stands still and cannot watch the status line.
+	/// Only at the end, never while recording (a notification would still be on screen in the snapshot's presented image). Main-thread task.
+	void PairNotify(std::string a_text)
+	{
+		if (const auto* tasks = SKSE::GetTaskInterface()) {
+			tasks->AddTask([text = std::move(a_text)]() {
+				auto* ui = RE::UI::GetSingleton();
+				if (ui && ui->IsMenuOpen(RE::HUDMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))
+					RE::DebugNotification(text.c_str(), nullptr, false);
+			});
+		}
+	}
 }
 
 void RayTracing::PairFail(const std::string& a_reason)
@@ -42,6 +55,7 @@ void RayTracing::PairFail(const std::string& a_reason)
 	pairPhase = PairPhase::Failed;
 	pairStatus = "failed: " + a_reason;
 	logger::warn("[RayTracing] Fidelity pair: {}", a_reason);
+	PairNotify("Community Shaders: fidelity pair failed (see F11 > Ray Tracing > Diagnostics)");
 }
 
 void RayTracing::PairFrameStart()
@@ -212,6 +226,7 @@ void RayTracing::PairFinish()
 	pairPhase = snapshotOk ? PairPhase::Done : PairPhase::Failed;
 	pairStatus = snapshotOk ? "done: " + pairFolder.string() : "failed: the snapshot did not finish (" + sceneSnapshot.StatusLine() + "); the Backend part is in " + pairFolder.string();
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
+	PairNotify(snapshotOk ? "Community Shaders: fidelity pair done" : "Community Shaders: fidelity pair failed (see F11 > Ray Tracing > Diagnostics)");
 }
 
 void RayTracing::DrawPairUI()
@@ -250,7 +265,7 @@ void RayTracing::DrawPairUI()
 			pairPhase = PairPhase::WaitMenu;
 			pairArmQpc = PairQpc();
 			pairClosedQpc = 0;
-			pairStatus = "armed: close the menu and stand still (about 10 s)";
+			pairStatus = "armed: close the menu and stand still until the game shows \"fidelity pair done\"";
 			logger::info("[RayTracing] Fidelity pair armed: {}", folder.string());
 		} catch (const std::exception& e) {
 			pairPhase = PairPhase::Failed;
@@ -260,7 +275,7 @@ void RayTracing::DrawPairUI()
 	if (busy)
 		ImGui::EndDisabled();
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("For the offline replay check: close the menu and stand still for about 10 s. Ray Tracing restarts (a few seconds of");
+		ImGui::Text("For the offline replay check: close the menu and stand still until the game shows \"fidelity pair done\" (10 - 30 s; keep the menu closed). Ray Tracing restarts (a few seconds of");
 		ImGui::Text("  game shadows while it rebuilds), every BLAS is built again, and once nothing changes any more one frame is recorded:");
 		ImGui::Text("  a scene snapshot plus everything the ray tracer was given and what it produced. Written to Documents\\My Games\\");
 		ImGui::Text("  Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\fidelity-<time>-<cell>. Needs 20 GB free disk space; a pair takes a");
