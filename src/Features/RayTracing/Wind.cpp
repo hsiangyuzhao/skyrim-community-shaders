@@ -378,4 +378,10 @@ namespace RayTracingWind
 			return false;
 		}
 	}
+
+	bool ReadDrawWindTimers(float o_timers[2])
+	{
+		float tree[4];
+		return ReadConstants(tree, o_timers) && std::isfinite(o_timers[0]) && std::isfinite(o_timers[1]);
+	}
 }

@@ -87,4 +87,8 @@ namespace RayTracingWind
 	bool WriteTimer(RE::NiNode* a_node, float a_timer);
 	/// (47r) The leaf node's frequency (BSLeafAnimNode +0x160; SEH: false when it cannot be read or is not finite).
 	bool ReadFrequency(const RE::NiNode* a_node, float& o_frequency);
+	/// (54a) The Lighting VS's WindTimers (x = 6 x node +0x164, y = 6 x node +0x168) as the engine's SetupGeometry just wrote them
+	/// for this draw (SE 1.5.97 0x1412F510A-0x1412F5142: .y is the node's timer at its previous Lighting SetupGeometry, after which
+	/// the engine copies +0x164 into +0x168). False when they cannot be read. Call right after the engine's SetupGeometry.
+	bool ReadDrawWindTimers(float o_timers[2]);
 }

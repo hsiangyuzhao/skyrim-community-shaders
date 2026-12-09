@@ -45,6 +45,11 @@ RWTexture2D<float4> PackedNormal : register(u3);
     float roughness = 1.0f - normalGlossiness.z;
 	PackedNormal[dispatchID.xy] = float4(normalize(normal), roughness);
 
+	// (54a) "DLSS Internal Dilation (new)": DLSS dilates render-resolution vectors itself (DLSS SR programming guide 3.6.2), so
+	// the engine's vector goes through and the "longer and closer" pick below is skipped. Old: unchanged.
+	[branch] if (DlssInternalDilation != 0) {
+		MotionVectorOutput[dispatchID.xy] = motionVector;
+	} else {
 	[unroll]
 	for (int y = -2; y <= 2; y++) {
 		[unroll]
@@ -72,9 +77,8 @@ RWTexture2D<float4> PackedNormal : register(u3);
 		}
 	}
 
-	// (54a) "DLSS Internal Dilation (new)": DLSS dilates render-resolution vectors itself (DLSS SR programming guide, motion vectors);
-	// the "longer and closer" pick above is then not used.
-	MotionVectorOutput[dispatchID.xy] = DlssInternalDilation != 0 ? motionVector : lerp(longestMotionVector, motionVector, nearFactor);
+	MotionVectorOutput[dispatchID.xy] = lerp(longestMotionVector, motionVector, nearFactor);
+	}
 #endif
 
 	float reactiveMask = taaMask.x * 0.1 + taaMask.y;

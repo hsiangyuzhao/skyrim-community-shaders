@@ -184,12 +184,13 @@ cbuffer VS_PerFrame : register(b12)
 
 #	if defined(TREE_ANIM)
 // (54a) Upscaling > Advanced > Motion Vectors (A/B) > "Wind-Swayed Foliage: Sway in Motion Vectors". Bound to the vertex
-// stage by Deferred (Renderer_ResetState, StartDeferred; MotionVectors::BindVertexConstants). 0, also when nothing is bound
-// = new: the previous position takes the previous frame's sway (WindTimers.y), so DLSS / TAA / the denoisers see the leaves
-// move. 1 = old: the previous position takes this frame's sway (the sway is missing from the motion vectors).
+// stage by Deferred (Renderer_ResetState, StartDeferred; MotionVectors::BindVertexConstants). 1 = new: the previous position
+// takes the previous sway (WindTimers.y = the engine's node timer at its previous Lighting draw), so DLSS / TAA / the denoisers
+// see the leaves move; set only while this session's check confirms WindTimers.y. 0, also when nothing is bound = old: the
+// previous position takes this frame's sway (the sway is missing from the motion vectors).
 cbuffer MotionVectorSwitches : register(b3)
 {
-	uint TreeSwayCurrentInPrevious;
+	uint TreeSwayUsePrevious;
 	uint3 MotionVectorSwitchesPad;
 };
 
@@ -225,7 +226,7 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normal = -1.0.xxx + 2.0.xxx * input.Normal.xyz;
 
 	inputPosition.xyz += normal.xyz * treeShiftVector.x;
-	previousInputPosition.xyz += normal.xyz * (TreeSwayCurrentInPrevious != 0 ? treeShiftVector.x : treeShiftVector.y);
+	previousInputPosition.xyz += normal.xyz * (TreeSwayUsePrevious != 0 ? treeShiftVector.y : treeShiftVector.x);
 #	endif
 
 #	if defined(SKINNED)
