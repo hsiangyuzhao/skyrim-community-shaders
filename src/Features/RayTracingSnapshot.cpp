@@ -297,7 +297,12 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	try {
 		json summary = scene.WriteSnapshot(ctx);
 		summary["rtBackendReady"] = rtScene;
-		sceneSnapshot.Section("geometry", true, "", summary);
+		if (summary.value("references", 0) == 0)
+			sceneSnapshot.Section("geometry", false,
+				!RtWanted() ? "Ray Tracing is off: its scene holds no references (turn it on and capture again)" : "Ray Tracing's scene holds no references yet (cells still being captured)",
+				summary);
+		else
+			sceneSnapshot.Section("geometry", true, "", summary);
 	} catch (const std::exception& e) {
 		sceneSnapshot.Section("geometry", false, std::string("exception: ") + e.what());
 	}
