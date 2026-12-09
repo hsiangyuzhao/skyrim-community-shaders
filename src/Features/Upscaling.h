@@ -234,6 +234,12 @@ public:
 		// textures only when used, shared NRD scratch, render-rect copies, lazy-shader precompile); DLSS-G memory is always retained.
 
 		NeuralRenderingSettings neuralRendering;
+
+		// (54a) Advanced > Motion Vectors (A/B). New = true for the first (the game's tree-anim vertex shader dropped the
+		// previous frame's sway from the motion vectors: Lighting.hlsl TREE_ANIM), old = false for the second (DLSS SR / RR
+		// get the engine-dilated field, as before; FG always gets the raw copy).
+		bool motionVectorsTreeSway = true;
+		bool motionVectorsDLSSInternalDilation = false;
 	};
 
 	Settings settings;
@@ -253,7 +259,8 @@ public:
 	struct UpscalingDataCB
 	{
 		float2 trueSamplingDim;  // BufferDim.xy * ResolutionScale
-		float2 pad0;
+		uint dlssInternalDilation = 0;  // (54a) EncodeTexturesCS: 1 = hand DLSS the engine's vectors undilated
+		float pad0 = 0.0f;
 	};
 
 	std::unique_ptr<ConstantBuffer> jitterCB;

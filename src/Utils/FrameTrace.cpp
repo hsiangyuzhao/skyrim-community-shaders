@@ -9,6 +9,7 @@
 #include "Features/ScreenSpacePointLightShadows.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Upscaling.h"
+#include "Features/Upscaling/MotionVectors.h"  // (54a)
 #include "Menu.h"
 #include "State.h"
 #include "BuildLabel.h"
@@ -573,6 +574,9 @@ namespace Util::FrameTrace
 			// (46u) PC latency estimate inputs taken on the frame (the Reflex report arrives later).
 			float pclFgMult = 1.0f;
 			float pclRefreshHz = 0.0f;
+			// (54a) Motion vectors: first moves after >= 30 still frames, of them with a stale previous transform, still objects drawn with
+			// previous != current, Lighting TREE_ANIM draws in the G-buffer pass, the check's CPU time (-1 = off).
+			MotionVectors::FrameStats mv{};
 		};
 
 		struct ReflexTimes
@@ -850,6 +854,7 @@ namespace Util::FrameTrace
 			text += "; " + globals::features::physicalSky.DescribeForTrace();  // (48b)
 			if (globals::features::ibl.loaded)
 				text += "; " + globals::features::ibl.DescribeForTrace();  // (53ab)
+			text += "; " + MotionVectors::DescribeForTrace();  // (54a)
 			return text;
 		}
 
@@ -1241,7 +1246,8 @@ namespace Util::FrameTrace
 					   "rt_refl_ratio_geo_2s,rt_refl_ratio_arith_2s,rt_refl_clamp_pct,rt_refl_sun_disagree_pct,rt_refl_ratio_classes,"  // (53o)
 					   "rt_pl_dn_main_gpu_ms,rt_pl_dn_stab_gpu_ms,rt_pl_dn_fix_gpu_ms,rt_pl_dn_rem_gpu_ms,rt_pl_dn_total,"  // (53aa)
 					   "rt_pl_dn_probe,rt_pl_dn_wide,rt_pl_dn_taps,rt_pl_dn_tile_skip,rt_pl_dn_hist_skip,rt_pl_dn_entry_skip,rt_pl_dn_fix_px,rt_pl_dn_fix_slots,"
-					   "rt_pl_dn_count_age\n";  // (53ah) the last one
+					   "rt_pl_dn_count_age,"  // (53ah)
+					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us\n";  // (54a) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1482,6 +1488,9 @@ namespace Util::FrameTrace
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{},{},{},{},{}\n", r.rt.plDnProbe, r.rt.plDnWide, r.rt.plDnTaps, r.rt.plDnTileSkip, r.rt.plDnHistSkip, r.rt.plDnEntrySkip,
 						r.rt.plDnFixPx, r.rt.plDnFixSlots, r.rt.plDnCountAge);
+					// (54a) Motion vectors, after rt_pl_dn_count_age (the old last column).
+					extra.pop_back();
+					extra += std::format(",{},{},{},{},{:.1f}\n", r.mv.firstMoves, r.mv.stalePrevious, r.mv.idleStale, r.mv.treeAnimDraws, r.mv.checkUs);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
@@ -2711,6 +2720,7 @@ namespace Util::FrameTrace
 				r.vramByFeature = VramByFeatureColumn();
 				r.pclFgMult = CurrentFgMultiplier();  // (46u)
 				r.pclRefreshHz = static_cast<float>(globals::features::upscaling.refreshRate);
+				r.mv = MotionVectors::LastFrame();  // (54a)
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);

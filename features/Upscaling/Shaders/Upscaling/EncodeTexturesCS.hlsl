@@ -4,7 +4,8 @@
 cbuffer UpscalingData : register(b0)
 {
 	float2 TrueSamplingDim;  // BufferDim.xy * ResolutionScale
-	float2 pad0;
+	uint DlssInternalDilation;  // (54a) Upscaling > Advanced > Motion Vectors (A/B): 1 = the engine's vectors as they are (DLSS dilates them itself)
+	float pad0;
 };
 
 Texture2D<float2> TAAMask : register(t0);
@@ -71,7 +72,9 @@ RWTexture2D<float4> PackedNormal : register(u3);
 		}
 	}
 
-	MotionVectorOutput[dispatchID.xy] = lerp(longestMotionVector, motionVector, nearFactor);
+	// (54a) "DLSS Internal Dilation (new)": DLSS dilates render-resolution vectors itself (DLSS SR programming guide, motion vectors);
+	// the "longer and closer" pick above is then not used.
+	MotionVectorOutput[dispatchID.xy] = DlssInternalDilation != 0 ? motionVector : lerp(longestMotionVector, motionVector, nearFactor);
 #endif
 
 	float reactiveMask = taaMask.x * 0.1 + taaMask.y;

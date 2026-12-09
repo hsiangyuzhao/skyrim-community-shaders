@@ -20,6 +20,7 @@
 #include "Features/SubsurfaceScattering.h"
 #include "Features/TerrainBlending.h"
 #include "Features/Upscaling.h"
+#include "Features/Upscaling/MotionVectors.h"
 #include "Features/VariableRateShading.h"
 #include "Features/VolumetricShadows.h"
 
@@ -486,6 +487,9 @@ void Deferred::StartDeferred()
 	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 
 	deferredPass = true;
+
+	// (54a) Wind-swayed foliage motion-vector switch (VS b3) right before the G-buffer draws, as well as at Renderer_ResetState.
+	MotionVectors::BindVertexConstants(globals::d3d::context);
 
 	{
 		auto context = globals::d3d::context;
@@ -1121,6 +1125,8 @@ void Deferred::Hooks::Renderer_ResetState::thunk(void* This)
 	ID3D11Buffer* buffers[3] = { state->permutationCB->CB(), state->sharedDataCB->CB(), state->featureDataCB->CB() };
 	context->PSSetConstantBuffers(4, 3, buffers);
 	context->CSSetConstantBuffers(5, 2, buffers + 1);
+	// (54a) Lighting.hlsl TREE_ANIM: the wind-swayed foliage motion-vector switch (VS b3, free in every Lighting vertex shader).
+	MotionVectors::BindVertexConstants(context);
 
 	auto* singleton = globals::truePBR;
 	singleton->SetupFrame();

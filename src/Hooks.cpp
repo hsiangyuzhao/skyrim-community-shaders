@@ -5,8 +5,10 @@
 
 #include "ShaderTools/BSShaderHooks.h"
 
+#include "Deferred.h"
 #include "EngineFix.h"
 #include "Feature.h"
+#include "Features/Upscaling/MotionVectors.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "ShaderCache.h"
@@ -346,6 +348,9 @@ namespace LightingExtensions
 			} done{ timed, t0, d0 };
 			if (timed)
 				Util::FrameTrace::OnLightingGeometry(pass->geometry);
+			// (54a) Upscaling > Advanced: the wind-swayed draw count and Diagnostics > Idle Objects: First-Move Check (main G-buffer pass only).
+			if (globals::deferred->deferredPass)
+				MotionVectors::OnLightingGeometry(static_cast<RE::BSLightingShader*>(shader)->currentRawTechnique, pass->geometry);
 
 			auto state = globals::state;
 

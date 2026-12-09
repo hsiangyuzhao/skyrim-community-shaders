@@ -183,6 +183,16 @@ cbuffer VS_PerFrame : register(b12)
 };
 
 #	if defined(TREE_ANIM)
+// (54a) Upscaling > Advanced > Motion Vectors (A/B) > "Wind-Swayed Foliage: Sway in Motion Vectors". Bound to the vertex
+// stage by Deferred (Renderer_ResetState, StartDeferred; MotionVectors::BindVertexConstants). 0, also when nothing is bound
+// = new: the previous position takes the previous frame's sway (WindTimers.y), so DLSS / TAA / the denoisers see the leaves
+// move. 1 = old: the previous position takes this frame's sway (the sway is missing from the motion vectors).
+cbuffer MotionVectorSwitches : register(b3)
+{
+	uint TreeSwayCurrentInPrevious;
+	uint3 MotionVectorSwitchesPad;
+};
+
 float2 GetTreeShiftVector(float4 position, float4 color)
 {
 	precise float4 tmp1 = (TreeParams.w * TreeParams.y).xxxx * WindTimers.xxyy;
@@ -215,7 +225,7 @@ VS_OUTPUT main(VS_INPUT input)
 	float3 normal = -1.0.xxx + 2.0.xxx * input.Normal.xyz;
 
 	inputPosition.xyz += normal.xyz * treeShiftVector.x;
-	previousInputPosition.xyz += normal.xyz * treeShiftVector.y;
+	previousInputPosition.xyz += normal.xyz * (TreeSwayCurrentInPrevious != 0 ? treeShiftVector.x : treeShiftVector.y);
 #	endif
 
 #	if defined(SKINNED)
@@ -223,15 +233,16 @@ VS_OUTPUT main(VS_INPUT input)
 
 	float3x4 previousWorldMatrix =
 		Skinned::GetBoneTransformMatrix(PreviousBones, actualIndices, PreviousBonesPivot[eyeIndex], input.BoneWeights);
+	// (54a) previousInputPosition: equals inputPosition unless TREE_ANIM (the game has a skinned tree-anim permutation, C000003).
 	precise float4 previousWorldPosition =
-		float4(mul(inputPosition, transpose(previousWorldMatrix)), 1);
+		float4(mul(previousInputPosition, transpose(previousWorldMatrix)), 1);
 
 	float3x4 worldMatrix = Skinned::GetBoneTransformMatrix(Bones, actualIndices, BonesPivot[eyeIndex], input.BoneWeights);
 	precise float4 worldPosition = float4(mul(inputPosition, transpose(worldMatrix)), 1);
 
 	float4 viewPos = mul(ViewProj[eyeIndex], worldPosition);
 #	else   // !SKINNED
-	precise float4 previousWorldPosition = float4(mul(PreviousWorld[eyeIndex], inputPosition), 1);
+	precise float4 previousWorldPosition = float4(mul(PreviousWorld[eyeIndex], previousInputPosition), 1);  // (54a) see TREE_ANIM above
 	precise float4 worldPosition = float4(mul(World[eyeIndex], inputPosition), 1);
 	precise float4x4 world4x4 = float4x4(World[eyeIndex][0], World[eyeIndex][1], World[eyeIndex][2], float4(0, 0, 0, 1));
 	precise float4x4 modelView = mul(ViewProj[eyeIndex], world4x4);

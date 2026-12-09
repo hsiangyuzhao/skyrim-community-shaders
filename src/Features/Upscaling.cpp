@@ -5,6 +5,7 @@
 #include "State.h"
 #include "Upscaling/DX12SwapChain.h"
 #include "Upscaling/FidelityFX.h"
+#include "Upscaling/MotionVectors.h"  // (54a)
 #include "Upscaling/NeuralRendering/Integration.h"
 #include "Upscaling/NeuralRendering/Renderer.h"
 #include "Upscaling/NeuralRendering/Runtime.h"
@@ -74,7 +75,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	reflexMode,
 	reflexFrameLimit,
 	reflexPacerMarginMs,
-	neuralRendering);
+	neuralRendering,
+	motionVectorsTreeSway,
+	motionVectorsDLSSInternalDilation);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
 
@@ -633,7 +636,12 @@ void Upscaling::DrawAdvancedSettings()
 
 	// (46p) "Pacer: Smooth GPU Phase" (48o) removed, fixed off (its reflexPacerSmoothPhase key is ignored).
 
+	// (54a) Motion Vectors (A/B): DLSS dilation, wind-swayed foliage sway.
+	MotionVectors::DrawSwitches();
+
 	if (ImGui::TreeNodeEx("Diagnostics")) {
+		// (54a) Debug View: Motion Vectors (Game), Idle Objects: First-Move Check, Motion-Vector Texture (alphabetical, first).
+		MotionVectors::DrawDiagnostics();
 		if (!globals::game::isVR && streamline.featureReflex) {
 			const auto& pacer = Util::LatencyPacer::Last();
 			if (pacer.tracking)
@@ -1585,6 +1593,7 @@ void Upscaling::ClearShaderCache()
 	}
 
 	rcas.ClearShaderCache();
+	MotionVectors::ClearShaderCache();   // (54a) the debug view
 	depthRefractionUpscalePS = nullptr;  // com_ptr automatically releases
 	underwaterMaskUpscalePS = nullptr;   // com_ptr automatically releases
 	upscaleVS = nullptr;                 // com_ptr automatically releases
@@ -2303,6 +2312,7 @@ void Upscaling::Upscale()
 			auto renderSize = Util::ConvertToDynamic(globals::state->screenSize);
 			UpscalingDataCB upscalingData;
 			upscalingData.trueSamplingDim = renderSize;
+			upscalingData.dlssInternalDilation = settings.motionVectorsDLSSInternalDilation ? 1u : 0u;  // (54a) read by the DLSS variant only
 
 			upscalingDataCB->Update(upscalingData);
 			auto upscalingBuffer = upscalingDataCB->CB();
@@ -2622,6 +2632,9 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 	auto* gpuTimeline = Util::GpuPhaseTimeline::GetSingleton();
 	gpuTimeline->Push(Util::GpuScope::CsUpscaling);
 
+	// (54a) The render size while the frame's dynamic-resolution window is still open (PerformUpscaling closes it).
+	const float2 motionVectorRenderSize = Util::ConvertToDynamic(globals::state->screenSize);
+
 	// (53z) Ray Tracing's character diagnostics (Shadow Blockers / RT Geometry, the Ray Probe crosshair): over the finished scene, after the
 	// forward pass (hair, see-through surfaces) and before anything is upscaled or post-processed. No-op unless one of them is on.
 	if (globals::features::rayTracing.loaded)
@@ -2654,6 +2667,10 @@ void Upscaling::Main_PostProcessing::thunk(RE::ImageSpaceManager* a_this, uint32
 
 	if (upscaleMethod != UpscaleMethod::kNONE && upscaleMethod != UpscaleMethod::kTAA)
 		{ Util::EngineTiming::PassScope pass("Upscaling.Perform"); upscaling.PerformUpscaling(); }  // (46n)
+
+	// (54a) Motion vectors: the frame's first-move counts, the format log, the "Motion Vectors (Game)" debug view (over the
+	// upscaled scene, so DLSS / RR do not filter it; post-processing still tone-maps it).
+	{ Util::EngineTiming::PassScope pass("Upscaling.MotionVectors"); MotionVectors::OnBeforePostProcessing(motionVectorRenderSize); }
 
 	auto imageSpaceManager = RE::ImageSpaceManager::GetSingleton();
 	GET_INSTANCE_MEMBER(BSImagespaceShaderISTemporalAA, imageSpaceManager);
