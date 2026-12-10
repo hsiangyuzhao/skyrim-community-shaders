@@ -1164,6 +1164,21 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	// (46c) A window beam's light is far outside: the ray ends where it leaves the captured interior. (46x) So does an aimed fill's.
 	if (g.beamLike)
 		tMax = min(tMax, ExitDistance(origin, dir));
+#if defined(RT_POLICY_SCENE_OFFSET)
+	// (S0.4 round 4) Replay-only: the scene ray alone starts at the Waechter-Binder offset scale (the character / water rays keep production's).
+	float3 sceneOrigin = origin, sceneDir = dir;
+	float sceneTMax = tMax;
+	[branch] if ((g_visBb & kVisBbSceneRef) != 0u)
+	{
+		sceneOrigin = origin + N * (kVisSceneRefPerUnit * dist - g.offset);
+		const float3 Ls = target - sceneOrigin;
+		const float lenS = length(Ls);
+		sceneDir = Ls / max(lenS, 1e-3);
+		sceneTMax = lenS - asfloat(src.Info.y);
+		if (g.beamLike)
+			sceneTMax = min(sceneTMax, ExitDistance(sceneOrigin, sceneDir));
+	}
+#endif
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, origin);
 	DbgLightStore3(5u, origin - P);
@@ -1271,7 +1286,11 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	[branch] if (!intoSurface)
 	{
 		DBG_RAY(kRayScene);
+#if defined(RT_POLICY_SCENE_OFFSET)
+		blocked = Blocked(sceneOrigin, sceneDir, sceneTMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+#else
 		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+#endif
 		rays += 1u;
 #if defined(PL_DEBUG)
 		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
@@ -1725,8 +1744,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
+#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
+	g_visBb = (g_visAy >> 7u) & 3u;  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{

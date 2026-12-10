@@ -715,6 +715,17 @@ float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)
 // (45k) One sun ray: blocked or not, and the blocker's distance. closest: the nearest blocker
 // along the ray (where the denoiser needs the penumbra width), else any blocker.
 // (45l) charMask: which characters the character ray tests (0 = none: no character ray).
+#if (defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)) && !defined(RT_CHARACTERS)  // (S0.4 round 4) Visibility.hlsli is not included here
+static uint g_visBb = 0u;
+static const uint kVisBbSceneRef = 2u;
+static const float kVisSceneRefPerUnit = 256.0 / 8388608.0;
+#endif
+#if defined(RT_POLICY_SCENE_OFFSET)
+static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay-only: the scene ray's origin shift to the Waechter-Binder offset scale
+#	define RT_SUN_SCENE_ORIGIN (origin + g_sunSceneShift)  // the scene ray only; the character rays keep origin
+#else
+#	define RT_SUN_SCENE_ORIGIN origin
+#endif
 bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
 {
 	tHit = 0.0;
@@ -724,17 +735,17 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	[branch] if (closest)
 	{
 		bool alphaHit;
-		blocked = ClosestHit(origin, dir, C.Params.w, footprint, RT_SCENE_MASK, tHit, alphaHit);
+		blocked = ClosestHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, footprint, RT_SCENE_MASK, tHit, alphaHit);
 	}
 	else
 	{
-		blocked = AnyHit(origin, dir, C.Params.w, footprint, outFlags, tHit);
+		blocked = AnyHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, footprint, outFlags, tHit);
 	}
 #else
 	[branch] if (closest)
-		blocked = ClosestHit(origin, dir, C.Params.w, RT_SCENE_MASK, tHit);
+		blocked = ClosestHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, RT_SCENE_MASK, tHit);
 	else
-		blocked = AnyHit(origin, dir, C.Params.w, tHit);
+		blocked = AnyHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, tHit);
 #endif
 #if defined(SUN_DEBUG)
 	DbgListRay(origin, dir, 0.0, C.Params.w, RT_SCENE_MASK, kRayListScene);
@@ -904,9 +915,9 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 	g_visAy = uint(C.Params.y) >> 10u;
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
 #endif
+#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (every sun variant)
+	g_visBb = (uint(C.Params.y) >> 17u) & 3u;  // the rules word's bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;
@@ -1173,6 +1184,9 @@ groupshared float gsT[64];
 		{
 			traced = true;
 			origin = SunOrigin(P, N, bias, L);  // (53ay) the smooth start on a character receiver
+#if defined(RT_POLICY_SCENE_OFFSET)
+			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kVisSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
+#endif
 			// Cone around the light direction (sun disc softness), jittered per pixel (and per frame, or
 			// per world position with kFlagWorldNoise).
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -1333,6 +1347,9 @@ groupshared float gsT[64];
 			filled = false;
 			traced = true;
 			origin = SunOrigin(P, N, C.Bias.x + C.Bias.y * dist, L);  // (53ay)
+#if defined(RT_POLICY_SCENE_OFFSET)
+			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kVisSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
+#endif
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 			T = normalize(cross(helper, L));
 			B = cross(L, T);

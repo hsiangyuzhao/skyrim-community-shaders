@@ -104,6 +104,12 @@ static const float kVisUnreadableHair = 0.5;
 static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
+#if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (tools\screplay policy build)
+// The rules word's bits 7 (kVisBbTwin) and 8 (kVisBbSceneRef): g_visBb = (g_visAy >> 7) & 3. Never set by the plugin's RulesWord.
+static uint g_visBb = 0u;
+static const uint kVisBbSceneRef = 2u;  // RT_POLICY_SCENE_OFFSET: the scene ray (only) starts at the Waechter-Binder offset scale
+static const float kVisSceneRefPerUnit = 256.0 / 8388608.0;  // 256 ULPs of the position's magnitude (2^-23 per unit), no grazing term
+#endif
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 // (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
 // alone (53bb's BackSheet / Prefilter / Local / Match are not). The rules word's bit 7: g_visBb = (g_visAy >> 7) & 1 (53bb's layout: bit 7 =
@@ -121,7 +127,6 @@ static bool g_visRayBudget = false;
 static const uint kVisBbTwin = 1u;
 static const uint kAlphaFlagShadowTwin = 8u;  // Backend kAlphaFlagShadowTwin
 static const float kVisSheetT = 0.06;
-static uint g_visBb = 0u;
 /// The last hair hit of a ray (kVisBbTwin (b)): its shape and distance.
 struct VisSheet
 {
@@ -232,7 +237,7 @@ bool VisIsHair(uint a_id)
 /// Skipped hits do not use the candidate budget.
 bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, float a_t)
 {
-	if (g_visBb == 0u || a_id == 0u)
+	if ((g_visBb & kVisBbTwin) == 0u || a_id == 0u)
 		return false;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagHair) == 0u)
