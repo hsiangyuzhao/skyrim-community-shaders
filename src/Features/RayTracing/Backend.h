@@ -962,7 +962,16 @@ namespace RayTracingRT
 		void Shutdown(bool a_waitForGpu);
 		[[nodiscard]] bool IsReady() const { return ready_; }
 		/// (54e) The D3D12 device was removed (the flight recorder's marker and its automatic save). Cheap; called only while the recorder is on.
-		[[nodiscard]] bool DeviceRemoved() const { return device_ && FAILED(device_->GetDeviceRemovedReason()); }
+		[[nodiscard]] bool DeviceRemoved() const { return deviceRemovedSeen_ || (device_ && FAILED(device_->GetDeviceRemovedReason())); }
+		/// (54e review F2) A device removal seen by Fail(): kept across Shutdown (which drops the device in the same frame), so the next frame's
+		/// Flight Recorder still sees it. Cleared only by TakeDeviceRemoved (the recorder, once it has saved).
+		bool TakeDeviceRemoved()
+		{
+			const bool seen = DeviceRemoved();
+			deviceRemovedSeen_ = false;
+			return seen;
+		}
+		void ClearDeviceRemovedSeen() { deviceRemovedSeen_ = false; }  // (54e review F2) the recorder is off: nothing to save
 
 		/// Shared textures sized to the game's shadow mask. Recreated when the size changes.
 		bool EnsureTextures(std::uint32_t a_width, std::uint32_t a_height, std::string& o_reason);
@@ -1396,6 +1405,8 @@ namespace RayTracingRT
 		/// (54e) The self-test's background part (the lazily made pipeline states): merged into io_report once done (a_wait: block until then).
 		/// Returns true when io_report is final. One check of a future per call.
 		bool SelfTestCollect(SelfTestReport& io_report, bool a_wait);
+		/// (54e review F4) The background part of the last self-test is still running (the menu disables "Run Self-Test Again").
+		[[nodiscard]] bool SelfTestBusy() const { return selfTestLazy_ && !selfTestLazy_->done.load(std::memory_order_acquire); }
 		/// (54e) Hair Density Counted Once: the pairs the last policy-on frame found (empty with the policy off).
 		[[nodiscard]] const std::vector<HairTwinPair>& HairTwinPairs() const { return hairTwinPairs_; }
 		/// (54e) ... and what the last detection looked at: hair draws considered, pairs of one owner compared, and why compared pairs were not twins.
@@ -1688,7 +1699,15 @@ namespace RayTracingRT
 		/// The lazily made pipeline states (capture / debug variants): a job that creates those not made yet and drops them (Backend.cpp: the bytecode
 		/// lives there); run on a worker thread (seconds of driver compilation).
 		std::function<std::vector<SelfTestReport::Item>()> SelfTestLazyJob();
-		std::future<std::vector<SelfTestReport::Item>> selfTestLazy_;
+		/// (54e review F4) The job's result, shared with a detached std::thread (as ~Backend treats its other threads: nothing waits for it at
+		/// process exit, and the render thread never blocks on it; a run still in flight is never started twice).
+		struct SelfTestLazyState
+		{
+			std::atomic<bool> done{ false };
+			std::vector<SelfTestReport::Item> items;
+		};
+		std::shared_ptr<SelfTestLazyState> selfTestLazy_;
+		bool deviceRemovedSeen_ = false;  // (54e review F2)
 		void DetectHairTwins(const FrameInput& a_input);
 		void SetAlphaInfoFlags(std::uint32_t a_info, std::uint32_t a_mask, bool a_on);
 		std::vector<std::uint32_t> hairTwinFlagged_;  // alpha records carrying kAlphaFlagShadowTwin now

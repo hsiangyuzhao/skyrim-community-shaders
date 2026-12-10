@@ -144,8 +144,10 @@ namespace RayTracingRT
 				lastError_ += std::format(", device removed reason {}", HrString(removed));
 		}
 		logger::error("[RayTracing] {}", lastError_);
-		if (device_ && FAILED(device_->GetDeviceRemovedReason()))
+		if (device_ && FAILED(device_->GetDeviceRemovedReason())) {
 			Util::Dred::ReportDeviceRemoved(device_.Get(), std::format("Ray Tracing ({})", a_operation));  // (53af) E.
+			deviceRemovedSeen_ = true;  // (54e review F2) sticky: survives Shutdown (device_.Reset()) for the Flight Recorder's next frame
+		}
 		failed_ = true;
 		return false;
 	}

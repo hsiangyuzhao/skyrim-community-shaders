@@ -148,9 +148,16 @@ namespace RayTracingRT
 		auto phase = [](std::chrono::steady_clock::time_point a_since) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a_since).count(); };
 		auto mark = std::chrono::steady_clock::now();
 		// The lazily made ones on a worker thread (seconds of driver compilation; SelfTestCollect merges them).
-		if (selfTestLazy_.valid())
-			selfTestLazy_.wait();
-		selfTestLazy_ = std::async(std::launch::async, SelfTestLazyJob());
+		// (54e review F4) A detached thread, never waited for: when the previous background part is still running (the menu blocks this), it
+		// is reused instead of starting another.
+		if (!SelfTestBusy()) {
+			auto state = std::make_shared<SelfTestLazyState>();
+			std::thread([state, job = SelfTestLazyJob()]() {
+				state->items = job();
+				state->done.store(true, std::memory_order_release);
+			}).detach();
+			selfTestLazy_ = std::move(state);
+		}
 		report.lazyPending = true;
 		report.msLazyPipelines = phase(mark);
 
@@ -211,13 +218,18 @@ namespace RayTracingRT
 	{
 		if (!io_report.lazyPending)
 			return true;
-		if (!selfTestLazy_.valid()) {
+		if (!selfTestLazy_) {
 			io_report.lazyPending = false;
 			return true;
 		}
-		if (!a_wait && selfTestLazy_.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-			return false;
-		const auto items = selfTestLazy_.get();
+		if (!selfTestLazy_->done.load(std::memory_order_acquire)) {
+			if (!a_wait)
+				return false;
+			while (!selfTestLazy_->done.load(std::memory_order_acquire))  // a_wait: tools only (screplay selftest-device)
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		const auto items = std::move(selfTestLazy_->items);
+		selfTestLazy_.reset();
 		for (const auto& item : items) {
 			io_report.pipelines.push_back(item);
 			if (!item.ok && io_report.failure.empty())
@@ -347,7 +359,7 @@ namespace RayTracingRT
 		list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
 		D3D12_RESOURCE_BARRIER uav{};
 		uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-		uav.UAV.pResource = blas.Get();
+		uav.UAV.pResource = nullptr;  // (54e review F3) every UAV: the BLAS and the scratch buffer the TLAS build reuses
 		list->ResourceBarrier(1, &uav);
 		build = {};
 		build.Inputs = tlasInputs;
@@ -373,17 +385,36 @@ namespace RayTracingRT
 			return failed("Close", hr);
 		ID3D12CommandList* lists[] = { list.Get() };
 		queue_->ExecuteCommandLists(1, lists);
-		if (FAILED(hr = queue_->Signal(fence.Get(), 1)))
+		// (54e review F3) Once submitted, the GPU may still use these objects when the wait below fails (Signal failed, or the 5 s timeout):
+		// they are then deliberately leaked (a few KB, once) instead of released under the running work (a page fault would remove the device).
+		auto leakInFlight = [&](const char* a_why) {
+			for (auto* r : { vb.Get(), instanceBuffer.Get(), blas.Get(), tlas.Get(), scratch.Get(), output.Get(), readback.Get() })
+				if (r)
+					r->AddRef();
+			allocator->AddRef();
+			list->AddRef();
+			pso->AddRef();
+			root->AddRef();
+			fence->AddRef();
+			logger::warn("[RayTracing] Self-test: {}: its GPU objects may still be in use and are left allocated (not released)", a_why);
+		};
+		if (FAILED(hr = queue_->Signal(fence.Get(), 1))) {
+			leakInFlight("Signal failed");
 			return failed("Signal", hr);
+		}
 		if (fence->GetCompletedValue() < 1) {
 			HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-			if (!event)
+			if (!event) {
+				leakInFlight("no wait event");
 				return failed("CreateEvent", HRESULT_FROM_WIN32(GetLastError()));
+			}
 			fence->SetEventOnCompletion(1, event);
 			const DWORD waited = WaitForSingleObject(event, 5000);
 			CloseHandle(event);
-			if (waited != WAIT_OBJECT_0)
+			if (waited != WAIT_OBJECT_0) {
+				leakInFlight("the GPU did not finish within 5 s");
 				return failed("the GPU did not finish within 5 s", device_->GetDeviceRemovedReason());
+			}
 		}
 		std::uint32_t words[4]{};
 		const D3D12_RANGE range{ 0, 16 };
