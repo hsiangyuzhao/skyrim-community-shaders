@@ -269,6 +269,9 @@ bool VisUnreadableBlocks(uint a_id, uint a_prim, float3 a_dir)
 	const float f = (flags & kAlphaFlagHair) != 0u ? kVisUnreadableHair * (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength;
 	[branch] if (g_visTransmit)
 	{
+#if defined(DBG_PIXEL_REG)
+		DbgTransmit(AlphaInfos[a_id - 1u].Flags, f);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
+#endif
 		return VisTransmitThrough(f);
 	}
 	return f > VisXi(a_dir, a_id, a_prim);
@@ -292,6 +295,9 @@ bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 		f *= g_visHairDensity;
 	[branch] if (g_visTransmit)
 	{
+#if defined(DBG_PIXEL_REG)
+		DbgTransmit(AlphaInfos[a_id - 1u].Flags, f);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
+#endif
 		return VisTransmitThrough(f);
 	}
 	return f > VisXi(a_dir, a_id, a_prim);
@@ -313,6 +319,9 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
 	[branch] if (g_visTransmit)
 	{
+#if defined(DBG_PIXEL_REG)
+		DbgTransmit(AlphaInfos[a_id - 1u].Flags, drawn ? alpha * g_visHairDensity : 0.0);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
+#endif
 		return VisTransmitThrough(drawn ? alpha * g_visHairDensity : 0.0);  // (53ax) the expected value of the test below
 	}
 	return drawn && alpha * g_visHairDensity > xi;
@@ -348,6 +357,9 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 	DBG_ALPHA(block, xi);
 	[branch] if (g_visTransmit)
 	{
+#if defined(DBG_PIXEL_REG)
+		DbgTransmit(AlphaInfos[a_id - 1u].Flags, block);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
+#endif
 		return VisTransmitThrough(block);  // (53ax) the expected value of the test below
 	}
 	return block > xi;
@@ -378,6 +390,9 @@ bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, f
 	const bool drawn = (flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
 	[branch] if (g_visTransmit)
 	{
+#if defined(DBG_PIXEL_REG)
+		DbgTransmit(AlphaInfos[a_id - 1u].Flags, drawn ? alpha : 0.0);  // (54e) S0.4 provenance: which layers transmitted (debug variants only)
+#endif
 		return VisTransmitThrough(drawn ? alpha : 0.0);  // (53ax) the expected value of the test below
 	}
 	return drawn && alpha > xi;

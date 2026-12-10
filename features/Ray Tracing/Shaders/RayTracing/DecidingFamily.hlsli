@@ -55,6 +55,20 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 			return kDfR7;  // tree / foliage
 		if (c == 12u)
 			return a_receiverCharacter ? kDfR2 : kDfR1;  // blocked by a rule without a ray
+		if (c == 15u)
+			return kDfR2;  // (54e) Own Body: Shading Offset (a character receiver's own-body rule)
+		if (c == 14u) {
+			// (54e) coverage transmittance without one blocking hit: the layers that transmitted (y bits 24 - 27). One kind = its family; several
+			// = unattributed in this one-colour view (the offline diff takes every one of them: DfTransmitMask).
+			const uint m = (a_y >> 24u) & 0xFu;
+			if (m == 1u)
+				return kDfR3;  // hair layers
+			if (m == 2u)
+				return kDfR4;  // character cut-outs other than hair (clothing, sheer fabric)
+			if (m == 4u)
+				return kDfR7;  // world cut-outs
+			return kDfUnattributed;
+		}
 		return kDfUnattributed;  // none / unknown instance
 	}
 	// Lit: the nearest released candidate's rule decides (none = nothing met).
@@ -79,4 +93,42 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 	if (rule == 1u || rule == 2u || rule == 4u || rule == 6u || rule == 7u || rule == 8u || rule == 9u || rule == 10u || rule == 11u)
 		return kDfR2;  // Inside / Primitive / Smooth / Carrier / Facing / BelowSmooth / NotOwn / OwnTriInside / Near
 	return kDfUnattributed;
+}
+
+// (54e) The offline diff's family SET of one record (spec-s04 §7.2: every family that applies, Shapley over the set), as a bit mask (bit f =
+// family f). Blocked: the committed blocker's family (DecidingFamily) and, for transmittance, every kind of layer that transmitted. Lit: the
+// nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by the character TMin is both R1 and
+// R4). A released candidate cannot change a blocked sample's outcome (it would only block it again), so it does not enter a blocked set.
+DF_INLINE uint DfClassFamily(uint a_class)
+{
+	if (a_class == 3u)
+		return kDfR3;
+	if (a_class == 7u)
+		return kDfR4;
+	if (a_class == 1u || a_class == 2u || a_class == 4u || a_class == 5u || a_class == 6u || a_class == 8u || a_class == 9u)
+		return kDfR2;
+	if (a_class == 11u)
+		return kDfR7;
+	return kDfNone;  // static world (no family of its own), none, unknown
+}
+DF_INLINE uint DfTransmitMask(uint a_y)
+{
+	const uint m = (a_y >> 24u) & 0xFu;
+	return ((m & 1u) != 0u ? (1u << kDfR3) : 0u) | ((m & 2u) != 0u ? (1u << kDfR4) : 0u) | ((m & 4u) != 0u ? (1u << kDfR7) : 0u);
+}
+DF_INLINE uint DecidingFamilySet(uint a_x, uint a_y, bool a_receiverCharacter)
+{
+	if ((a_x & 0x80000000u) == 0u)
+		return 0u;
+	const uint state = (a_x >> 16u) & 3u;
+	const uint f = DecidingFamily(a_x, a_y, a_receiverCharacter);
+	uint set = (f != kDfNone && f != kDfUnattributed && f != kDfWorld) ? (1u << f) : 0u;
+	if (state == 2u) {
+		set |= DfTransmitMask(a_y);
+	} else if (state == 1u && (a_y & 0xFu) != 0u) {
+		const uint cf = DfClassFamily((a_y >> 4u) & 0xFu);
+		if (cf != kDfNone)
+			set |= 1u << cf;
+	}
+	return set;
 }

@@ -37,10 +37,12 @@ namespace RayProbe
 		kPartFoliage = 11,
 		kPartNoRay = 12,
 		kPartUnknown = 13,
+		kPartTransmit = 14,     // (54e) DebugTools.hlsli kPartTransmit: coverage transmittance, no single blocking hit (was kPartNoRay)
+		kPartShadeOffset = 15,  // (54e) Own Body: Shading Offset (was kPartNoRay)
 		kPartClasses
 	};
 	inline constexpr const char* kPartClassNames[kPartClasses] = { "none", "body skin", "head / face", "hair", "eyes", "brows / lashes / facial hair", "hands",
-		"clothing / armour", "physics part", "other actor", "static world", "tree / foliage", "no ray (blocked by a rule)", "unknown (not in the table)" };
+		"clothing / armour", "physics part", "other actor", "static world", "tree / foliage", "no ray (blocked by a rule)", "unknown (not in the table)", "coverage transmittance (no single hit)", "shading offset (no ray)" };
 	[[nodiscard]] inline const char* PartClassName(std::uint32_t a_class) { return a_class < kPartClasses ? kPartClassNames[a_class] : "?"; }
 
 	// --- Why a candidate did not block (DebugTools.hlsli kRule*).

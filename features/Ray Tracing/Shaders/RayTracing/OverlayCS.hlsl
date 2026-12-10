@@ -62,6 +62,8 @@ float3 DbgClassColour(uint c)
 	case 10u: return float3(0.6, 0.6, 0.6);   // static world: grey
 	case 11u: return float3(0.2, 0.85, 0.25); // tree / foliage: green
 	case 12u: return float3(0.0, 0.0, 0.0);   // blocked by a rule without a ray: black
+	case 14u: return float3(0.0, 0.0, 0.0);   // (54e) coverage transmittance (was class 12): black as before
+	case 15u: return float3(0.0, 0.0, 0.0);   // (54e) shading offset (was class 12): black as before
 	default: return float3(0.4, 0.9, 0.9);    // unknown: pale cyan
 	}
 }

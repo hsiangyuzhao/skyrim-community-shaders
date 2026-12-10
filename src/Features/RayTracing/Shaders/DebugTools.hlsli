@@ -39,6 +39,14 @@ static const uint kPartStatic = 10u;
 static const uint kPartFoliage = 11u;
 static const uint kPartNoRay = 12u;    // blocked by a rule without a ray (into the surface / a true back face / the dark side)
 static const uint kPartUnknown = 13u;  // an instance the table does not describe
+// (54e) S0.4 provenance: the two kPartNoRay outcomes that are not own-body rules, told apart (they were kPartNoRay before; the Shadow
+// Blockers view still paints them black). kPartTransmit: a partial shadow from the coverage candidates' transmittance (53ax g_visTrans) with
+// no single blocking hit -- which layers transmitted: the record's y bits 24 - 27 (kDbgTrans*). kPartShadeOffset: Own Body: Shading Offset.
+static const uint kPartTransmit = 14u;
+static const uint kPartShadeOffset = 15u;
+// (54e) y bits 24 - 27 of the pixel record: the kinds of coverage candidate that multiplied this sample's transmittance (by the alpha record's
+// flags: Backend kAlphaFlagHair / kAlphaFlagCharacter).
+static const uint kDbgTransHair = 1u, kDbgTransCharacter = 2u, kDbgTransWorld = 4u;
 
 // --- Why a candidate did not block (RayProbe.h ReleaseRule).
 static const uint kRuleNone = 0u;
@@ -144,6 +152,7 @@ static float g_dbgRelT = 1e30;
 static uint g_dbgSelfClass = 0u;
 static uint g_dbgSelfRule = 0u;
 static float g_dbgSelfT = 1e30;
+static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
 
 void DbgPixelReset()
 {
@@ -156,6 +165,14 @@ void DbgPixelReset()
 	g_dbgSelfClass = 0u;
 	g_dbgSelfRule = 0u;
 	g_dbgSelfT = 1e30;
+	g_dbgTransMask = 0u;
+}
+
+/// (54e) A coverage candidate multiplied the armed sample's transmittance (Visibility.hlsli, debug variants only); a_alphaFlags = its record's Flags.
+void DbgTransmit(uint a_alphaFlags, float a_block)
+{
+	if (g_dbgPix && a_block > 0.0)
+		g_dbgTransMask |= (a_alphaFlags & 1u) != 0u ? kDbgTransHair : ((a_alphaFlags & 4u) != 0u ? kDbgTransCharacter : kDbgTransWorld);
 }
 
 void DbgRelease(uint a_rule, uint a_class, float a_t)
@@ -323,5 +340,6 @@ uint2 DbgPixelRecord(uint a_state, uint a_slot, float a_shadow)
 	if (g_dbgRelRule != kRuleNone)
 		y = (g_dbgRelRule & 0xFu) | ((g_dbgRelClass & 0xFu) << 4u) | ((uint(DbgQuantDist(g_dbgRelT) + 0.5) & 0xFFu) << 8u);
 	y |= (uint(saturate(a_shadow) * 255.0 + 0.5) & 0xFFu) << 16u;
+	y |= (g_dbgTransMask & 0xFu) << 24u;  // (54e)
 	return uint2(x, y);
 }

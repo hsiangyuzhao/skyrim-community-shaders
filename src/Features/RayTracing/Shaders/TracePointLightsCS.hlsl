@@ -1453,7 +1453,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 #if defined(PL_DEBUG)
 		if (g_dbgPix && wasLit) {
 			g_dbgHit = true;
-			g_dbgHitClass = kPartNoRay;  // the Shadow Blockers view: a partial shadow without one blocking hit
+			g_dbgHitClass = kPartTransmit;  // the Shadow Blockers view: a partial shadow without one blocking hit ((54e) was kPartNoRay)
 			g_dbgHitT = 0.0;
 		}
 #endif
@@ -1473,7 +1473,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 #	if defined(PL_DEBUG)
 			if (!blocked && g_dbgPix) {
 				g_dbgHit = true;
-				g_dbgHitClass = kPartNoRay;  // the Shadow Blockers view: a rule without a ray, at partial strength
+				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength ((54e) was kPartNoRay)
 				g_dbgHitT = 0.0;
 			}
 #	endif
