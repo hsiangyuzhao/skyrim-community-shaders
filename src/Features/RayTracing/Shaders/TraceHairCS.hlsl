@@ -151,7 +151,9 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	uint budget = kAlphaCandidateBudget;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
+#endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
@@ -161,8 +163,10 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
 			continue;  // the card the ray leaves
 		const uint id = q.CandidateInstanceID();
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
 			continue;
+#endif
 		bool blocks = id == 0u;
 		[branch] if (!blocks && budget == 0u)
 		{
@@ -261,7 +265,9 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	uint budget = kAlphaCandidateBudget;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
+#endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
@@ -272,8 +278,10 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 			continue;  // the body itself (and its other cut-outs): crossed
 		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
 			continue;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
 			continue;
+#endif
 		bool blocks = id == 0u;
 		[branch] if (!blocks && budget == 0u)
 		{
@@ -305,7 +313,9 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	const uint frame = uint(C.Params.y) & 1023u;  // (53az) + the rules word above it (RayTracing.cpp PrepareHair)
 	g_visAy = uint(C.Params.y) >> 10u;
 	g_visAz = (g_visAy >> 5u) & 3u;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
+#endif
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
 	const bool stoch = (hairFlags & kHairStoch) != 0u;

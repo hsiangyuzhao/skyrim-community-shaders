@@ -104,6 +104,7 @@ static const float kVisUnreadableHair = 0.5;
 static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 // (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
 // alone (53bb's BackSheet / Prefilter / Local / Match are not). The rules word's bit 7: g_visBb = (g_visAy >> 7) & 1 (53bb's layout: bit 7 =
 // kVisBbTwin; set only by the Backend under FrameInput::hairTwinPolicy, never by the plugin's RulesWord, so 0 = 53az exactly):
@@ -136,6 +137,7 @@ VisSheet VisSheetNew()
 	s.t = -1.0e30;
 	return s;
 }
+#endif
 
 // (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
 // the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
@@ -225,6 +227,7 @@ bool VisIsHair(uint a_id)
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
 }
 
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 /// (54e, from 53bb) kVisBbTwin: is this candidate a hair layer already counted (the shadow twin, or the coincident back sheet of the last hit)?
 /// Skipped hits do not use the candidate budget.
 bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, float a_t)
@@ -242,6 +245,7 @@ bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, floa
 	}
 	return skip;
 }
+#endif
 
 // (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
 //   kVisAzBudget      "Cut-outs: No Solid Cards Past the Layer Limit": past kAlphaCandidateBudget rejected cut-out candidates a CHARACTER cut-out no
@@ -656,7 +660,9 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
 	const bool hairStoch = (a_rules & kVisHairStoch) != 0u;                     // (53af) C.
 	uint budget = kAlphaCandidateBudget;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
+#endif
 #endif
 	float backMin = 1e30;
 	RayDesc ray;
@@ -676,10 +682,12 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 		}
 		if (id != 0u) {
 #if defined(RT_ALPHA)
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
 				continue;
 			}
+#endif
 			// (53al) Own Clothing Cut-outs: Average Coverage: the receiver's non-hair cut-outs (fishnet, lace, sheer fabric) are casters of this
 			// ray from the smooth start at their prefiltered coverage (VisClothBlocks): a net lying on the skin darkens all of it by its thread
 			// coverage instead of only where a ray happens to reach it past the character TMin (the blotches). The callers leave these parts to
@@ -818,7 +826,9 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
+#endif
 #endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -844,10 +854,12 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 			}
 		} else {
 #if defined(RT_ALPHA)
+#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
 				continue;
 			}
+#endif
 			blocks = budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + t * a_perT, a_dir);
 			if (!blocks) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
