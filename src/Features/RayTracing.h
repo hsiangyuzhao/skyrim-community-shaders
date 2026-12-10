@@ -1095,7 +1095,7 @@ public:
 	RayTracingRT::SelfTestReport selfTestReport;
 	bool selfTestDone = false;
 	bool selfTestRequested = false;
-	std::uint32_t selfTestReadyFrames = 0;
+	bool selfTestPendingLoad = false;  // (54e review F5) Ray Tracing came up outside a loading screen: the automatic run waits for the next one
 	std::string selfTestTime;
 	void RunSelfTestIfDue();
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
@@ -1104,7 +1104,8 @@ public:
 	bool flightSavedOnRemoval = false;
 	FlightRecorder::Ring flightRing;
 	std::int64_t flightLastQpc = 0;
-	std::uint32_t flightSettingsCountdown = 0;
+	bool flightMenuWasOpen = false;     // (54e review F5) settings are compared when the menu closes (or after LoadSettings), never polled
+	bool flightSettingsDirty = false;   // (54e review F5) LoadSettings ran (a preset / a reload): compare on the next recorded frame
 	std::uint64_t flightSettingsHash = 0;
 	std::string flightStatus;
 	struct FlightWords

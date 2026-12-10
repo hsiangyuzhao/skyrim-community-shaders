@@ -626,7 +626,7 @@ void RayTracing::DrawDiagnostics()
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
 			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen",
-			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry", "Deciding Family" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2, (54e) + 1
+			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry", "Shadow Rays: Deciding Rule Family" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2, (54e) + 1
 		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
 		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
 		if (debugView == DebugView::PLSsplsCoverage)
@@ -715,7 +715,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  (the occluder is fatter than the model), magenta = a character pixel on screen with no ray-traced surface (missing).");
 			ImGui::Text("  Only Part Class shows one class alone (e.g. Hair).");
 			// (54e)
-			ImGui::Text("Deciding Family: the same record as Shadow Blockers (same Blocker Light), each pixel coloured by the family of rules that");
+			ImGui::Text("Shadow Rays: Deciding Rule Family (every pixel, not only characters): the same record as Shadow Blockers (same Blocker Light), each pixel coloured by the family of rules that");
 			ImGui::Text("  decided its ray: what blocked it, or for a lit pixel the rule that let a hit through. Colours: see the legend line.");
 			ImGui::Text("  Strong colour = shadowed by that family, light colour = lit because of that family's rule. No colour = lit, nothing met.");
 			// (47h)
@@ -752,7 +752,9 @@ void RayTracing::DrawDiagnostics()
 				                    dbgBlockerLight == 7 ? "Nothing drawn: no sun trace here (indoors, or Sun Shadows Off)." :
 				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
 		}
-		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved.
+		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved. (54e review) Its own header, so it does not
+		// read as part of the debug view's controls above.
+		ImGui::SeparatorText("Flight Recorder");
 		ImGui::Checkbox("Flight Recorder", &flightRecorderOn);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Not saved. While on, Ray Tracing keeps the last 600 frames of what it did (frame time, each part's state and why, the");
@@ -789,8 +791,12 @@ void RayTracing::DrawDiagnostics()
 			ImGui::TextWrapped("%s", rayProbeStatus.c_str());
 		// (54e) S0.4 device self-test (alphabetical: after Ray Probe).
 		ImGui::SeparatorText("Self-Test");
-		if (!selfTestReport.ran)
-			ImGui::TextDisabled("Self-Test: not run yet (runs once after the first world frame with Ray Tracing running)");
+		if (!selfTestReport.ran && selfTestRequested)
+			ImGui::TextDisabled("Self-Test: requested; runs on the next frame with Ray Tracing running");
+		else if (!selfTestReport.ran && selfTestPendingLoad)
+			ImGui::TextDisabled("Self-Test: pending next load (it runs inside a loading screen; Ray Tracing came on after the last one)");
+		else if (!selfTestReport.ran)
+			ImGui::TextDisabled("Self-Test: not run yet (runs once inside the first loading screen with Ray Tracing running)");
 		else if (selfTestReport.passed && selfTestReport.lazyPending)
 			ImGui::TextDisabled("Self-Test: passed so far -- %s (%.1f ms); the pipeline states made on first use are still being checked", selfTestTime.c_str(), selfTestReport.ms);
 		else if (selfTestReport.passed)
@@ -798,7 +804,7 @@ void RayTracing::DrawDiagnostics()
 		else
 			ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Self-Test: failed (%s) -- %s", selfTestReport.failure.c_str(), selfTestTime.c_str());
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A check of the graphics card side of Ray Tracing, run once per game start after the first frame of the world: every");
+			ImGui::Text("A check of the graphics card side of Ray Tracing, run once per game start inside a loading screen (nothing visible): every");
 			ImGui::Text("  root signature within the 64-DWORD limit (computed), every pipeline state created, every shared texture kind created");
 			ImGui::Text("  on this card, and one test ray against a one-triangle scene (must hit at distance 10) and one that must miss.");
 			ImGui::Text("  It checks the device and the shaders, not the picture. The full report is in CommunityShaders.log.");
@@ -806,8 +812,19 @@ void RayTracing::DrawDiagnostics()
 				for (const auto& r : selfTestReport.rootSignatures)
 					ImGui::Text("  root signature %s: %u DWORDs%s", r.name.c_str(), r.dwords, r.ok ? "" : " (FAIL)");
 		}
+		// (54e review F4) Not while the background part still runs (it would wait for it on this thread), not while Ray Tracing is not running.
+		const bool selfTestBusy = backend.SelfTestBusy() || selfTestRequested;
+		ImGui::BeginDisabled(selfTestBusy || !backend.IsReady());
 		if (ImGui::SmallButton("Run Self-Test Again"))
 			selfTestRequested = true;
+		ImGui::EndDisabled();
+		if (selfTestBusy) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("still checking");
+		} else if (!backend.IsReady()) {
+			ImGui::SameLine();
+			ImGui::TextDisabled("Ray Tracing is not running");
+		}
 		ImGui::Separator();  // the status lines below belong to no entry
 		if (!lastEventsSummary.empty())
 			ImGui::TextWrapped("Last transition: %s", lastEventsSummary.c_str());

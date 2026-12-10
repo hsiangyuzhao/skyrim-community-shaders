@@ -70,17 +70,20 @@ void RayTracing::RunSelfTestIfDue()
 		if (!selfTestRequested)
 			return;
 	}
-	if (!backend.IsReady()) {
-		selfTestReadyFrames = 0;
+	if (!backend.IsReady())
+		return;
+	if (selfTestRequested) {
+		// "Run Self-Test Again": the user's choice, now (the menu disables the button while the background part still runs; a request that
+		// arrives then waits for it instead of blocking this thread).
+		if (backend.SelfTestBusy())
+			return;
+	} else if (!blackScreen) {
+		// (54e review F5) The automatic run: only inside a loading screen's black frames (after the load, before the fade-in: nothing is
+		// visible), never in the fade-in or in play. Ray Tracing switched on in play: pending until the next loading screen.
+		selfTestPendingLoad = true;
 		return;
 	}
-	if (!selfTestRequested) {
-		// Inside the black screen after a load (the first world frames, nothing visible yet) when there is one; when Ray Tracing was switched on
-		// in play, after 120 frames of it running (once).
-		++selfTestReadyFrames;
-		if (!blackScreen && !inTransition && selfTestReadyFrames < 120)
-			return;
-	}
+	selfTestPendingLoad = false;
 	selfTestRequested = false;
 	selfTestDone = true;
 	selfTestReport = backend.SelfTest();
@@ -108,6 +111,7 @@ void RayTracing::FlightRecordFrame()
 {
 	// Called at the start of Prepass: records the frame that just ended (its flags are not reset yet).
 	if (!flightRecorderOn) {
+		backend.ClearDeviceRemovedSeen();  // (54e review F2) a plain store
 		if (flightRecorderStarted) {
 			flightRing.Stop();
 			flightRecorderStarted = false;
@@ -126,21 +130,26 @@ void RayTracing::FlightRecordFrame()
 		} catch (...) {
 		}
 		flightRing.Start(settingsJson, frame);
-		flightSettingsHash = FlightRecorder::Hash(settingsJson.dump());
+		flightSettingsHash = FlightRecorder::Hash(settingsJson.dump(-1, ' ', false, json::error_handler_t::replace));
 		flightRecorderStarted = true;
 		flightSavedOnRemoval = false;
+		backend.ClearDeviceRemovedSeen();  // (54e review F2) a removal before the recording started is not this ring's
 		flightLastQpc = static_cast<std::int64_t>(nowMs * 1000.0);
 		flightWords = {};
 		flightStatus = "Flight Recorder: recording (last 600 frames)";
 		return;
 	}
-	// The settings change only through the menu: compared every frame while it is open, else every 60 frames.
-	if ((globals::menu && globals::menu->IsEnabled) || ++flightSettingsCountdown >= 60) {
-		flightSettingsCountdown = 0;
+	// (54e review F5) Settings change through the menu (compared once when it closes) or LoadSettings (a preset / reload: flagged there);
+	// never polled while playing.
+	const bool menuOpen = globals::menu && globals::menu->IsEnabled;
+	const bool menuClosed = flightMenuWasOpen && !menuOpen;
+	flightMenuWasOpen = menuOpen;
+	if (menuClosed || flightSettingsDirty) {
+		flightSettingsDirty = false;
 		json settingsJson;
 		try {
 			SaveSettings(settingsJson);
-			flightSettingsHash = FlightRecorder::Hash(settingsJson.dump());
+			flightSettingsHash = FlightRecorder::Hash(settingsJson.dump(-1, ' ', false, json::error_handler_t::replace));
 			flightRing.NoteSettings(settingsJson, frame - 1);
 		} catch (...) {
 		}
@@ -184,8 +193,9 @@ void RayTracing::FlightRecordFrame()
 	r.pointBodyRules = flightWords.pointBodyRules;
 	r.pointParams = flightWords.pointParams;
 	r.hairFlags = flightWords.hairFlags;
-	r.deviceRemoved = backend.DeviceRemoved() ? 1 : 0;
-	r.hang = r.frameMs > FlightRecorder::kHangMs ? 1 : 0;
+	r.deviceRemoved = backend.TakeDeviceRemoved() ? 1 : 0;  // (54e review F2) sticky across the Backend shutdown of the failing frame
+	// (54e review F5) Not across a loading screen: the first frame after one spans the whole load (Prepass does not run during it).
+	r.hang = r.frameMs > FlightRecorder::kHangMs && !inTransition ? 1 : 0;
 	flightRing.Push(r);
 	flightWords = {};  // the next frame's trace sets them again (zero = no trace that frame)
 	if (r.deviceRemoved && !flightSavedOnRemoval) {
@@ -218,7 +228,7 @@ bool RayTracing::SaveFlightRecorder(const char* a_reason)
 	std::filesystem::create_directories(folder, ec);
 	std::ofstream out(path, std::ios::binary);
 	if (out)
-		out << FlightRecorder::ToJson(flightRing, header).dump(1);
+		out << FlightRecorder::ToJson(flightRing, header).dump(1, ' ', false, json::error_handler_t::replace);  // (54e review F1) never throws on bad UTF-8 (cell names, cut text)
 	if (!out) {
 		flightStatus = std::format("Flight Recorder: could not write {}", path.string());
 		logger::warn("[RayTracing] {}", flightStatus);

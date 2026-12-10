@@ -324,6 +324,7 @@ void RayTracing::OnDenoiserPicked(bool a_point, int a_previous)
 
 void RayTracing::LoadSettings(json& o_json)
 {
+	flightSettingsDirty = true;  // (54e review F5) the Flight Recorder notes the change on its next frame
 	// Missing keys keep their defaults; keys of removed switches are ignored (and dropped on the next save).
 	settings = o_json;
 	// (46n) Outside the macro (it takes at most 64 members).

@@ -97,7 +97,11 @@ namespace FlightRecorder
 	template <std::size_t N>
 	void CopyText(const std::string& a_text, char (&o_field)[N])
 	{
-		const std::size_t n = a_text.size() < N - 1 ? a_text.size() : N - 1;
+		std::size_t n = a_text.size() < N - 1 ? a_text.size() : N - 1;
+		// (54e review F1) Cut on a UTF-8 character boundary: when the cut lands on a continuation byte (10xxxxxx), drop the whole character.
+		if (n < a_text.size())
+			while (n > 0 && (static_cast<unsigned char>(a_text[n]) & 0xC0u) == 0x80u)
+				--n;
 		for (std::size_t i = 0; i < n; ++i)
 			o_field[i] = a_text[i];
 		o_field[n] = 0;

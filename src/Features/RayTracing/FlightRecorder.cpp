@@ -46,7 +46,7 @@ namespace FlightRecorder
 				Flatten(it.value(), a_prefix.empty() ? it.key() : a_prefix + "." + it.key(), o_out);
 			return;
 		}
-		o_out[a_prefix] = a_json.dump();
+		o_out[a_prefix] = a_json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);  // (54e review F1) never throws on bad UTF-8
 	}
 
 	void Ring::Start(const nlohmann::json& a_settings, std::uint64_t a_frame)
