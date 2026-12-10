@@ -5,7 +5,8 @@
 //
 // Record fields used (DebugTools.hlsli DbgPixelRecord): x bit 31 written, bits 16 - 17 state (0 no traced light, 1 lit, 2 blocked,
 // 3 inside the fixture clearance), bits 0 - 3 the committed blocker's part class (state 2); y bits 0 - 3 the nearest released candidate's
-// rule (0 = none), bits 4 - 7 its part class. Part classes: RayProbe.h PartClass / DebugTools.hlsli kPart*; rules: kRule*.
+// rule (0 = none), bits 4 - 7 its part class. (54e) x bit 18: the committed blocker is a cut-out; y bits 24 - 27: the transmitting layer
+// kinds (class 14); y bit 28: the released candidate is a cut-out. Part classes: RayProbe.h PartClass / DebugTools.hlsli kPart*; rules: kRule*.
 //
 // Families (spec-s04 §1): what one frame's record can tell. R5 (a blocker that is the light's own fixture part), R8 (water receivers)
 // and the R1 split of static-world blockers (inside the receiver's origin band) need data the record does not hold (the light's
@@ -46,7 +47,7 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 		if (c == 3u)
 			return kDfR3;  // hair
 		if (c == 7u)
-			return kDfR4;  // clothing / armour
+			return (a_x & (1u << 18u)) != 0u ? kDfR4 : kDfR2;  // clothing / armour: a cut-out (alpha test / blend, x bit 18) is R4 equipment / sheer, an opaque piece R2 (spec-s04 §1)
 		if (c == 1u || c == 2u || c == 4u || c == 5u || c == 6u || c == 8u || c == 9u)
 			return kDfR2;  // own body / head / eyes / brows / hands / physics part, another actor
 		if (c == 10u)
@@ -99,12 +100,12 @@ DF_INLINE uint DecidingFamily(uint a_x, uint a_y, bool a_receiverCharacter)
 // family f). Blocked: the committed blocker's family (DecidingFamily) and, for transmittance, every kind of layer that transmitted. Lit: the
 // nearest released candidate's rule family AND its part class's family (a sheer-cloth candidate released by the character TMin is both R1 and
 // R4). A released candidate cannot change a blocked sample's outcome (it would only block it again), so it does not enter a blocked set.
-DF_INLINE uint DfClassFamily(uint a_class)
+DF_INLINE uint DfClassFamily(uint a_class, bool a_cut)
 {
 	if (a_class == 3u)
 		return kDfR3;
 	if (a_class == 7u)
-		return kDfR4;
+		return a_cut ? kDfR4 : kDfR2;  // clothing: cut-out = R4, opaque = R2 (spec-s04 §1)
 	if (a_class == 1u || a_class == 2u || a_class == 4u || a_class == 5u || a_class == 6u || a_class == 8u || a_class == 9u)
 		return kDfR2;
 	if (a_class == 11u)
@@ -126,7 +127,7 @@ DF_INLINE uint DecidingFamilySet(uint a_x, uint a_y, bool a_receiverCharacter)
 	if (state == 2u) {
 		set |= DfTransmitMask(a_y);
 	} else if (state == 1u && (a_y & 0xFu) != 0u) {
-		const uint cf = DfClassFamily((a_y >> 4u) & 0xFu);
+		const uint cf = DfClassFamily((a_y >> 4u) & 0xFu, (a_y & (1u << 28u)) != 0u);
 		if (cf != kDfNone)
 			set |= 1u << cf;
 	}

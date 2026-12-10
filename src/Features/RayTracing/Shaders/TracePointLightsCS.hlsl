@@ -1427,7 +1427,11 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		// (53z) The facing rule's outcome: the own-body hit (noted by BlockedBody / OwnBodySmooth) is released by the facing weight (fully when
 		// self = 0, partly below 1); a true back face blocks with no ray.
 		if (selfT >= 0.0 && self < 0.999)
+		{
+			g_dbgCandCut = g_dbgSelfCut;  // (54e)
 			DbgRelease(g_dbgSelfRule == kRuleInside ? kRuleInside : kRuleFacing, g_dbgSelfClass, selfT);
+			g_dbgCandCut = false;
+		}
 		if (shadow > 0.0) {
 			g_dbgHit = g_dbgPix;
 			g_dbgHitClass = self >= bodyBack ? g_dbgSelfClass : kPartNoRay;

@@ -153,6 +153,12 @@ static uint g_dbgSelfClass = 0u;
 static uint g_dbgSelfRule = 0u;
 static float g_dbgSelfT = 1e30;
 static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
+// (54e) S0.4: is the committed blocker / the nearest released candidate / the noted own-body hit a cut-out (a candidate with an alpha record,
+// instance ID != 0: alpha-tested or blended)? x bit 18 / y bit 28 of the pixel record. g_dbgCandCut: the candidate DbgRelease is called for.
+static bool g_dbgHitCut = false;
+static bool g_dbgRelCut = false;
+static bool g_dbgSelfCut = false;
+static bool g_dbgCandCut = false;
 
 void DbgPixelReset()
 {
@@ -166,6 +172,10 @@ void DbgPixelReset()
 	g_dbgSelfRule = 0u;
 	g_dbgSelfT = 1e30;
 	g_dbgTransMask = 0u;
+	g_dbgHitCut = false;
+	g_dbgRelCut = false;
+	g_dbgSelfCut = false;
+	g_dbgCandCut = false;
 }
 
 /// (54e) A coverage candidate multiplied the armed sample's transmittance (Visibility.hlsli, debug variants only); a_alphaFlags = its record's Flags.
@@ -181,6 +191,7 @@ void DbgRelease(uint a_rule, uint a_class, float a_t)
 		g_dbgRelT = a_t;
 		g_dbgRelRule = a_rule;
 		g_dbgRelClass = a_class;
+		g_dbgRelCut = g_dbgCandCut;  // (54e)
 	}
 }
 
@@ -222,17 +233,22 @@ void DbgCand(uint a_inst, uint a_geom, uint a_prim, uint a_key, uint a_id, float
 		return;
 	}
 	const uint cls = DbgBlockerClass(a_inst, a_geom, a_key, g_dbgRecvKey);
-	if (a_verdict == kVerdictRejected && a_rule != kRuleNone && a_rule != kRuleNotOwn)
+	if (a_verdict == kVerdictRejected && a_rule != kRuleNone && a_rule != kRuleNotOwn) {
+		g_dbgCandCut = a_id != 0u;  // (54e)
 		DbgRelease(a_rule, cls, a_t);
+		g_dbgCandCut = false;
+	}
 	if (a_verdict == kVerdictNoted && a_t < g_dbgSelfT) {
 		g_dbgSelfClass = cls;
 		g_dbgSelfRule = a_rule;
 		g_dbgSelfT = a_t;
+		g_dbgSelfCut = a_id != 0u;  // (54e)
 	}
 	if (g_dbgPix && a_verdict == kVerdictCommitted) {
 		g_dbgHit = true;
 		g_dbgHitClass = cls;
 		g_dbgHitT = a_t;
+		g_dbgHitCut = a_id != 0u;  // (54e)
 	}
 	if (g_dbgLight != 0xFFFFFFFFu)
 		DbgWriteCand(a_inst, a_geom, a_prim, a_key, a_id, a_t, a_front, a_verdict, a_rule, cls);
@@ -250,6 +266,7 @@ void DbgAfter(bool a_hit, uint a_inst, uint a_geom, uint a_prim, uint a_key, uin
 		g_dbgHit = true;
 		g_dbgHitClass = cls;
 		g_dbgHitT = a_t;
+		g_dbgHitCut = a_id != 0u;  // (54e)
 	}
 	if (a_logOpaque && a_id == 0u && g_dbgLight != 0xFFFFFFFFu) {
 		g_dbgAlpha = -1.0;
@@ -335,11 +352,15 @@ uint2 DbgPixelRecord(uint a_state, uint a_slot, float a_shadow)
 		x |= (uint(DbgQuantDist(g_dbgHitT) + 0.5) & 0xFFu) << 4u;
 		if (a_shadow < 0.999)
 			x |= 1u << 12u;
+		if (g_dbgHitCut)
+			x |= 1u << 18u;  // (54e) the committed blocker is a cut-out
 	}
 	uint y = 0u;
 	if (g_dbgRelRule != kRuleNone)
 		y = (g_dbgRelRule & 0xFu) | ((g_dbgRelClass & 0xFu) << 4u) | ((uint(DbgQuantDist(g_dbgRelT) + 0.5) & 0xFFu) << 8u);
 	y |= (uint(saturate(a_shadow) * 255.0 + 0.5) & 0xFFu) << 16u;
 	y |= (g_dbgTransMask & 0xFu) << 24u;  // (54e)
+	if (g_dbgRelRule != kRuleNone && g_dbgRelCut)
+		y |= 1u << 28u;  // (54e) the released candidate is a cut-out
 	return uint2(x, y);
 }
