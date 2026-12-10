@@ -104,6 +104,38 @@ static const float kVisUnreadableHair = 0.5;
 static uint g_visAz = 0u;
 static uint g_visCntUnreadable = 0u;
 static bool g_visRayBudget = false;
+// (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
+// alone (53bb's BackSheet / Prefilter / Local / Match are not). The rules word's bit 7: g_visBb = (g_visAy >> 7) & 1 (53bb's layout: bit 7 =
+// kVisBbTwin; set only by the Backend under FrameInput::hairTwinPolicy, never by the plugin's RulesWord, so 0 = 53az exactly):
+//   kVisBbTwin  (a) a hair record flagged kAlphaFlagShadowTwin -- the dropped copy of a coincident hair shape pair (Backend::DetectHairTwins: same
+//               owner, vertex / triangle / bone counts, bone matrices, sampled rest positions; KS Hairdos ship every style twice, Feather.nif blended
+//               + tested > 40 and FeatherHl.nif tested > 200, the multi-pass hair of ATI Ruby / NVIDIA Nalu, 2004 - 2005: one physical layer drawn
+//               twice) is not a candidate of shadow rays (the camera probes keep it); (b) a second hit on the same shape (instance + geometry)
+//               within kVisSheetT of the previous one on the same ray is the card's coincident back sheet (double-sided by a duplicated, flipped
+//               copy) and is not counted again.
+// kVisSheetT (53bb): probe 20261208-213509 measured the front / back sheets of one card 0.01 u apart; a ray crossing the card at 10 deg from its
+// plane meets the second sheet 0.01 / sin(10 deg) = 0.058 u later, so 0.06 u takes every crossing steeper than about 10 deg. Distinct cards of one
+// hairstyle lie 0.1 - 0.5 u apart. Fails where: a ray grazes a card within ~10 deg of its plane (the back sheet still counts); two real cards of
+// the same shape crossed within 0.06 u of each other (one layer lost).
+static const uint kVisBbTwin = 1u;
+static const uint kAlphaFlagShadowTwin = 8u;  // Backend kAlphaFlagShadowTwin
+static const float kVisSheetT = 0.06;
+static uint g_visBb = 0u;
+/// The last hair hit of a ray (kVisBbTwin (b)): its shape and distance.
+struct VisSheet
+{
+	uint inst;
+	uint geom;
+	float t;
+};
+VisSheet VisSheetNew()
+{
+	VisSheet s;
+	s.inst = 0xFFFFFFFFu;
+	s.geom = 0xFFFFFFFFu;
+	s.t = -1.0e30;
+	return s;
+}
 
 // (53af) C.: the per-pixel seed (set once in main) and the random number of one own-hair candidate: a PCG hash chain (Jarzynski / Olano 2020,
 // the 50e white-noise hash) of the pixel, the frame, the ray (its direction bits: distinct for every slot / disc sample / sun ray, and the
@@ -191,6 +223,24 @@ static float3 g_visFlatN = float3(0.0, 0.0, 1.0);  // (53ay) kVisAySelfId: the d
 bool VisIsHair(uint a_id)
 {
 	return a_id != 0u && (AlphaInfos[a_id - 1u].Flags & kAlphaFlagHair) != 0u;
+}
+
+/// (54e, from 53bb) kVisBbTwin: is this candidate a hair layer already counted (the shadow twin, or the coincident back sheet of the last hit)?
+/// Skipped hits do not use the candidate budget.
+bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, float a_t)
+{
+	if (g_visBb == 0u || a_id == 0u)
+		return false;
+	const uint flags = AlphaInfos[a_id - 1u].Flags;
+	if ((flags & kAlphaFlagHair) == 0u)
+		return false;
+	const bool skip = (flags & kAlphaFlagShadowTwin) != 0u || (io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kVisSheetT);
+	if (!skip) {
+		io_s.inst = a_inst;
+		io_s.geom = a_geom;
+		io_s.t = a_t;
+	}
+	return skip;
 }
 
 // (53az) Cut-out policy switches (the rules word's bits 5 - 6: g_visAy >> 5; set by the includer's main with g_visAy):
@@ -591,6 +641,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	const bool hairOnly = (a_rules & kVisHairOnly) != 0u;                       // (53af) B.
 	const bool hairStoch = (a_rules & kVisHairStoch) != 0u;                     // (53af) C.
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 #endif
 	float backMin = 1e30;
 	RayDesc ray;
@@ -610,6 +661,10 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 		}
 		if (id != 0u) {
 #if defined(RT_ALPHA)
+			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+				continue;
+			}
 			// (53al) Own Clothing Cut-outs: Average Coverage: the receiver's non-hair cut-outs (fishnet, lace, sheer fabric) are casters of this
 			// ray from the smooth start at their prefiltered coverage (VisClothBlocks): a net lying on the skin darkens all of it by its thread
 			// coverage instead of only where a ray happens to reach it past the character TMin (the blotches). The callers leave these parts to
@@ -748,6 +803,7 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 #endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -773,6 +829,10 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 			}
 		} else {
 #if defined(RT_ALPHA)
+			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+				continue;
+			}
 			blocks = budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint + t * a_perT, a_dir);
 			if (!blocks) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);

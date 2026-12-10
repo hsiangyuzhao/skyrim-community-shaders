@@ -774,9 +774,15 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, rayFlags, mask, ray);
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		// (54e) Hair Density Counted Once (hair records only; the scene's cut-outs never match).
+		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			continue;
+		}
 		if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) :
 		                     VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)) {
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
@@ -813,6 +819,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 #endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -824,6 +831,10 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
 #if defined(RT_ALPHA)
+		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+			continue;
+		}
 		if (!blocks) {
 			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir))
 				blocks = true;
@@ -873,6 +884,7 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 #endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -883,6 +895,12 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 			continue;
 		}
+#if defined(RT_ALPHA)
+		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+			continue;
+		}
+#endif
 		const uint id = q.CandidateInstanceID();
 		// (53t) The own body's opaque triangles under item 1 (the query starts at 0 for them); (53v) none with the smooth start.
 		[branch] if ((side || a_smoothOwn) && key == receiver && id == 0u)
@@ -1691,6 +1709,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
+	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
 		g_visHairDensity = float((paramWord >> 5u) & 0xFFu) * (1.0 / 255.0);

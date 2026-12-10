@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -118,6 +119,11 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kAlphaFlagHair = 1u;
 	inline constexpr std::uint32_t kAlphaFlagGreater = 2u;
 	inline constexpr std::uint32_t kAlphaFlagCharacter = 4u;  // (53az) a character's record (Visibility.hlsli kAlphaFlagCharacter)
+	inline constexpr std::uint32_t kAlphaFlagShadowTwin = 8u;  // (54e, from 53bb) Visibility.hlsli kAlphaFlagShadowTwin: the dropped copy of a coincident hair pair (Hair Density Counted Once)
+	// (54e) The rules word (trace Params.y >> 10) bit 7: Visibility.hlsli g_visBb kVisBbTwin (53bb layout: bits 7 - 11, of which 54e ports bit 7 only). Set by the
+	// Backend itself (FrameInput::hairTwinPolicy), never by RayTracing::Settings::RulesWord (bits 0 - 6).
+	inline constexpr std::uint32_t kRulesBbTwin = 128u;
+	inline constexpr std::uint32_t kHairTwinSamples = 16;  // (54e) Characters.h kContentSamples (the 53bb coincidence test samples)
 	inline constexpr std::uint32_t kAlphaFlagRasterShift = 8u;
 
 	struct AlphaStats
@@ -616,6 +622,56 @@ namespace RayTracingRT
 		bool characterNormals = false;
 		// (53z) Ray-tracing occluder diagnostics (zero cost while off: the normal variants run, nothing is uploaded).
 		DebugToolsInput debugTools{};
+		// (54e) S0.4 policy switch "Hair Density Counted Once" (R100; the twin part of 53bb's "Each Layer Counted Once", dbab02fae / a5f1d1d5e):
+		// the Backend finds coincident hair twins among this frame's skin draws (DetectHairTwins), flags the dropped copy's alpha record
+		// kAlphaFlagShadowTwin and sets the rules word's kVisBbTwin bit for the shadow traces. Default off; never set by the plugin (no menu
+		// item: RayTracing.cpp leaves it false) and NOT recorded in the Backend stream (format unchanged): only tools\screplay sets it
+		// (--switch hairTwin=on). Off = the 53az traces exactly.
+		bool hairTwinPolicy = false;
+	};
+
+	/// (54e) Hair Density Counted Once: one coincident hair pair found by Backend::DetectHairTwins (handles; the skin draw's name when it has one).
+	struct HairTwinPair
+	{
+		std::uint32_t owner = 0;
+		SkinHandle keep = kInvalidSkin, drop = kInvalidSkin;
+		std::uint32_t keepInfo = kInvalidAlphaInfo, dropInfo = kInvalidAlphaInfo;
+		std::uint32_t keepThreshold = 0, dropThreshold = 0;  // raster alpha thresholds (0 - 255)
+		std::uint32_t vertices = 0, triangles = 0, bones = 0;
+		const char* keepName = nullptr;
+		const char* dropName = nullptr;
+	};
+
+	/// (54e) S0.4 device self-test (Backend::SelfTest, BackendSelfTest.cpp): a device and pipeline check, not a picture check.
+	struct SelfTestReport
+	{
+		bool ran = false;
+		bool passed = false;
+		std::string failure;  // the first failed check ("" when passed)
+		struct RootSignature
+		{
+			std::string name;
+			std::uint32_t dwords = 0;  // computed from the serialized blob (deserialized), not assumed
+			std::uint64_t bytes = 0;   // serialized size
+			bool ok = false;           // serialized, created, <= kMaxRootSignatureDwords
+		};
+		std::vector<RootSignature> rootSignatures;
+		struct Item
+		{
+			std::string name;
+			bool ok = false;
+			std::string note;
+		};
+		std::vector<Item> pipelines;  // every RT pipeline state (the lazily made ones created here, then dropped)
+		std::vector<Item> resources;  // every shared-texture kind the Backend makes (a 64 x 64 one created on the device and dropped), live resources
+		// The known-answer trace: one triangle in a BLAS, one TLAS instance, a hit ray (expected t = 10) and a miss ray.
+		bool lazyPending = false;  // the lazily made pipeline states are still being checked on a worker thread (Backend::SelfTestCollect)
+		bool traceRan = false, hitOk = false, missOk = false;
+		float hitT = -1.0f, missT = -1.0f;
+		std::uint32_t hitFlag = 0, missFlag = 0;
+		double ms = 0.0;
+		double msLazyPipelines = 0.0, msResources = 0.0, msTrace = 0.0;  // the phases that can take time
+		[[nodiscard]] std::string Text() const;
 	};
 
 	/// (48f) RT reflections, Capture Materials: the per-triangle attributes (D3D12) and the material table + texture copies (D3D11).
@@ -905,6 +961,8 @@ namespace RayTracingRT
 		/// Releases everything. a_waitForGpu: a bounded CPU wait so resources can go now (exit / disable only).
 		void Shutdown(bool a_waitForGpu);
 		[[nodiscard]] bool IsReady() const { return ready_; }
+		/// (54e) The D3D12 device was removed (the flight recorder's marker and its automatic save). Cheap; called only while the recorder is on.
+		[[nodiscard]] bool DeviceRemoved() const { return device_ && FAILED(device_->GetDeviceRemovedReason()); }
 
 		/// Shared textures sized to the game's shadow mask. Recreated when the size changes.
 		bool EnsureTextures(std::uint32_t a_width, std::uint32_t a_height, std::string& o_reason);
@@ -946,6 +1004,8 @@ namespace RayTracingRT
 			bool result = false;
 			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, false, result)) [[unlikely]]
 				return result;
+			if (a_input.hairTwinPolicy || !hairTwinFlagged_.empty()) [[unlikely]]
+				return ExecuteFrameHairTwin(a_input);  // (54e) the S0.4 policy switch (never on in game)
 			return ExecuteFrameImpl(a_input);
 		}
 		/// (45n) Early Prep: at the start of the frame (before the shadow maps) records and submits this frame's
@@ -957,6 +1017,8 @@ namespace RayTracingRT
 			bool result = false;
 			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, true, result)) [[unlikely]]
 				return result;
+			if (a_input.hairTwinPolicy) [[unlikely]]
+				NoteHairTwinBones(a_input);  // (54e) Hair Density Counted Once: the bones go with Early Prep (and only for draws skinned this frame)
 			return PrepareFrameImpl(a_input);
 		}
 		/// (45n) A frame prepared by PrepareFrame that will not trace: the context is released with a D3D12
@@ -1327,6 +1389,23 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11UnorderedAccessView* DebugPixelUAV() const { return dbgPixel_.uav11.Get(); }
 		/// (53z) The view (RayProbe::kView*) the last ExecuteFrame's debug dispatches wrote into the per-pixel record (0 = none).
 		[[nodiscard]] std::uint32_t DebugPixelWritten() const { return dbgPixelView_; }
+		/// (54e) S0.4 device self-test: root signatures (sizes from their serialized blobs), every pipeline state, every shared-texture kind and a
+		/// known-answer trace on this device. Waits for its own small submission (a few ms); render thread, after Initialize. Changes no state the
+		/// frames use (its resources are its own and released before it returns).
+		SelfTestReport SelfTest();
+		/// (54e) The self-test's background part (the lazily made pipeline states): merged into io_report once done (a_wait: block until then).
+		/// Returns true when io_report is final. One check of a future per call.
+		bool SelfTestCollect(SelfTestReport& io_report, bool a_wait);
+		/// (54e) Hair Density Counted Once: the pairs the last policy-on frame found (empty with the policy off).
+		[[nodiscard]] const std::vector<HairTwinPair>& HairTwinPairs() const { return hairTwinPairs_; }
+		/// (54e) ... and what the last detection looked at: hair draws considered, pairs of one owner compared, and why compared pairs were not twins.
+		struct HairTwinScan
+		{
+			std::uint32_t hairDraws = 0, pairsCompared = 0, differentShape = 0, differentOrigin = 0, noBones = 0, differentBones = 0, differentSamples = 0;
+			std::vector<float> boneDeltas;  // per pair with equal counts: the largest difference of any bone matrix element (and the largest sample difference after it)
+			std::vector<float> sampleDeltas;
+		};
+		[[nodiscard]] const HairTwinScan& HairTwinLastScan() const { return hairTwinScan_; }
 		/// (53z) A probe frame is recorded and not read back yet.
 		[[nodiscard]] bool ProbeInFlight() const { return dbgProbeInFlight_; }
 		/// (53z) The completed probe frame (read back once its submission completed), once; false when none is ready.
@@ -1593,6 +1672,37 @@ namespace RayTracingRT
 		BlasHandle CreateBlasBody(std::unique_ptr<ChunkGeometry> a_geometry);
 		bool ExecuteFrameImpl(const FrameInput& a_input);
 		bool PrepareFrameImpl(const FrameInput& a_input);
+		// (54e) Hair Density Counted Once (FrameInput::hairTwinPolicy): twin detection, the dropped records flagged, the rules bit set on a copy of
+		// the input (BackendSkin.cpp). Reached only with the policy on, or while records flagged by it are still to be cleared.
+		bool ExecuteFrameHairTwin(const FrameInput& a_input);
+		// (54e) The self-test's record of each RT root signature as serialized at creation (name, DWORDs from the deserialized blob, bytes).
+		struct RootSigNote
+		{
+			std::string name;
+			std::uint32_t dwords = 0;
+			std::uint64_t bytes = 0;
+		};
+		std::vector<RootSigNote> rootSigNotes_;
+		void NoteRootSignature(const char* a_name, ID3DBlob* a_blob);
+		void RunKnownAnswerTrace(SelfTestReport& io_report);
+		/// The lazily made pipeline states (capture / debug variants): a job that creates those not made yet and drops them (Backend.cpp: the bytecode
+		/// lives there); run on a worker thread (seconds of driver compilation).
+		std::function<std::vector<SelfTestReport::Item>()> SelfTestLazyJob();
+		std::future<std::vector<SelfTestReport::Item>> selfTestLazy_;
+		void DetectHairTwins(const FrameInput& a_input);
+		void SetAlphaInfoFlags(std::uint32_t a_info, std::uint32_t a_mask, bool a_on);
+		std::vector<std::uint32_t> hairTwinFlagged_;  // alpha records carrying kAlphaFlagShadowTwin now
+		std::vector<HairTwinPair> hairTwinPairs_;     // the last detection
+		HairTwinScan hairTwinScan_;
+		// The last bone matrices of each cut-out skin shape seen while the policy was on (key: handle; serial guards against a reused handle). A draw that
+		// reuses last frame's BLAS ("reuse": a still character) carries no bones that frame; its matrices are those of its last skinning.
+		struct HairTwinBones
+		{
+			std::uint64_t serial = 0;
+			std::vector<float> matrices;
+		};
+		std::unordered_map<SkinHandle, HairTwinBones> hairTwinBones_;
+		void NoteHairTwinBones(const FrameInput& a_input);
 		AlphaTexture AcquireAlphaTextureBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
 		std::uint32_t CreateAlphaInfoBody(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material);
 		SkinHandle CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry);
@@ -2116,6 +2226,10 @@ namespace RayTracingRT
 			// (53v) Smooth-Surface Ray Start: the rest range holds the vertex normals after the vertices (at RestNormalOffset), the output range the
 			// skinned ones after the skinned positions (at OutputNormalOffset); false = none (SkinCharactersCS skips them, no surface record).
 			bool normals = false;
+			// (54e) Hair Density Counted Once: kHairTwinSamples rest positions (Characters' kContentSamples sampling: vertex (2i + 1) x count / 32), taken
+			// at creation (the geometry is gone after the upload) and refreshed by UpdateSkinRest; cut-out shapes only.
+			bool twinSamplesOk = false;
+			std::array<float, kHairTwinSamples * 3> twinSamples{};
 			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes; }

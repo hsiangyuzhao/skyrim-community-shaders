@@ -4,5 +4,5 @@
 /// place to change when a new test package is made.
 namespace BuildLabel
 {
-	inline constexpr const char* kBuild = "54c";
+	inline constexpr const char* kBuild = "54e";
 }

@@ -504,9 +504,27 @@ foreach(_cs_fog_variant "Sun;" "SunAlpha;-DRT_ALPHA=1" "Lights;-DFOG_LIGHTS=1" "
     )
     list(APPEND CS_RT_FOG_SHADER_HEADERS "${_cs_fog_header}")
 endforeach()
+# (54e) S0.4 device self-test: the known-answer trace (one triangle, one hit ray, one miss ray; Backend::SelfTest).
+set(CS_RT_SELFTEST_SHADER_SOURCE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SelfTestCS.hlsl"
+)
+set(CS_RT_SELFTEST_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SelfTestCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SELFTEST_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
+        "${CS_RT_SELFTEST_SHADER_HEADER}" -Vn g_SelfTestCS
+        "${CS_RT_SELFTEST_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SELFTEST_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SelfTestCS, cs_6_5)"
+    VERBATIM
+)
 target_sources(
     "${PROJECT_NAME}"
     PRIVATE
+        "${CS_RT_SELFTEST_SHADER_HEADER}"
         "${CS_RT_REFLECT_SHADER_HEADER}"
         ${CS_RT_FOG_SHADER_HEADERS}
         ${CS_RT_DEBUG_SHADER_HEADERS}

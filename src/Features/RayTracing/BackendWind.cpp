@@ -101,6 +101,8 @@ namespace RayTracingRT
 		rootDesc.pParameters = params;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("wind", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&windRootSignature_)))) {
 			windRootSignature_.Reset();
 			logger::warn("[RayTracing] Foliage sway unavailable: the wind root signature failed ({})", WindHr(hr));

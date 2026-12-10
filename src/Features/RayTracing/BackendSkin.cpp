@@ -87,6 +87,8 @@ namespace RayTracingRT
 		rootDesc.pParameters = params;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("skin", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&skinRootSignature_)))) {
 			skinRootSignature_.Reset();
 			logger::warn("[RayTracing] Characters unavailable: the skinning root signature failed ({})", Hr(hr));
@@ -161,7 +163,15 @@ namespace RayTracingRT
 		shape.vertices = vertices;
 		shape.triangles = triangles;
 		shape.boneCount = geometry.boneCount;
-		shape.restBytes = AlignUp(static_cast<std::uint64_t>(vertices) * kSkinVertexBytes, 256);
+		if (!opaque) {
+			// (54e) Hair Density Counted Once: the coincidence samples (DetectHairTwins). Nothing reads them unless that policy is on.
+			for (std::uint32_t i = 0; i < kHairTwinSamples; ++i) {
+				const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * vertices / (kHairTwinSamples * 2);
+				std::copy_n(geometry.vertices[v].position, 3, shape.twinSamples.data() + i * 3);
+			}
+			shape.twinSamplesOk = true;
+		}
+		shape.restBytes =AlignUp(static_cast<std::uint64_t>(vertices) * kSkinVertexBytes, 256);
 		shape.indexBytes = AlignUp(static_cast<std::uint64_t>(triangles) * 3 * sizeof(std::uint32_t), 256);
 		shape.outputBytes = AlignUp(static_cast<std::uint64_t>(vertices) * kSkinOutputStride, 256);
 		// (53v) Smooth-Surface Ray Start: the vertex normals after the rest vertices and after the skinned positions (4 bytes each).
@@ -311,6 +321,12 @@ namespace RayTracingRT
 		}
 		for (std::uint32_t v = 0; v < a_vertexCount; ++v)
 			std::copy_n(a_positions + static_cast<std::size_t>(v) * 3, 3, (*target)[v].position);
+		if (shape.twinSamplesOk) {
+			for (std::uint32_t i = 0; i < kHairTwinSamples; ++i) {  // (54e) the coincidence samples follow the new rest pose
+				const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * a_vertexCount / (kHairTwinSamples * 2);
+				std::copy_n(a_positions + v * 3, 3, shape.twinSamples.data() + i * 3);
+			}
+		}
 		if (shape.uploaded) {
 			++shape.restVersion;
 			if (!shape.restQueued) {
@@ -1221,5 +1237,195 @@ namespace RayTracingRT
 		}
 		auto back = SkinTransition(charSurf_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		a_list->ResourceBarrier(1, &back);
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// (54e) S0.4 policy switch "Hair Density Counted Once" (R100), ported from the audited 53bb "Each Layer Counted Once" (dbab02fae,
+	// a5f1d1d5e): its twin part only (kVisBbTwin). 53bb found the twins on the CPU side (Characters::ResolveHairTwins); the replay has no
+	// CPU half, so the Backend finds them here from what it already holds. Reached only through ExecuteFrame with FrameInput::hairTwinPolicy
+	// (tools\screplay --switch hairTwin=on; the plugin never sets it) or while records it flagged are still to be cleared.
+	// ---------------------------------------------------------------------------------------------
+
+	void Backend::SetAlphaInfoFlags(std::uint32_t a_info, std::uint32_t a_mask, bool a_on)
+	{
+		std::scoped_lock alphaLock(alphaTexMutex_);  // (53bb) as CreateAlphaInfoAt
+		if (a_info >= alphaInfos_.size() || alphaInfos_[a_info].triangles == 0)
+			return;
+		const std::uint32_t flags = a_on ? (alphaInfos_[a_info].flags | a_mask) : (alphaInfos_[a_info].flags & ~a_mask);
+		if (flags == alphaInfos_[a_info].flags)
+			return;
+		alphaInfos_[a_info].flags = flags;
+		++alphaInfoVersion_;  // every context uploads its copy again
+	}
+
+	void Backend::DetectHairTwins(const FrameInput& a_input)
+	{
+		// A pair of one character's hair cut-outs is one physical layer drawn twice (KS Hairdos: Feather.nif blended + tested > 40 and FeatherHl.nif
+		// tested > 200; multi-pass hair, Scheuermann / ATI 2004, Nguyen & Donnelly / NVIDIA 2005) when, among this frame's skin draws of the same owner
+		// whose alpha records are hair (kAlphaFlagHair), the two have the same vertex, triangle and bone counts, the same draw origin, identical bone
+		// matrices at their boneOffsets (53bb: the same bone nodes in the same order; the matrices are what the Backend holds) and every sampled rest
+		// position equal within kTwinEpsilon (53bb's kContentSamples sampling and epsilon). Never by name. The dropped copy: the higher raster alpha
+		// threshold (53bb's rule when the blend mode is unknown: KS Feather 40 vs FeatherHl 200 -> FeatherHl), else the later draw. Its record is
+		// flagged kAlphaFlagShadowTwin: the shadow rays skip it (Visibility.hlsli VisLayerSkip), the camera probes keep it.
+		static constexpr float kTwinEpsilon = 1.0e-3f;
+		hairTwinPairs_.clear();
+		hairTwinScan_ = {};
+		std::vector<std::uint32_t> drop;
+		const bool on = a_input.hairTwinPolicy && a_input.skinDraws;
+		if (on) {
+			const auto& draws = *a_input.skinDraws;
+			// Each draw's bone matrices: those of its last skinning (NoteHairTwinBones: this frame's, or an earlier frame's for a still character).
+			auto bonesOf = [&](const SkinDraw& a_draw, std::uint32_t a_count) -> const float* {
+				const auto it = hairTwinBones_.find(a_draw.shape);
+				if (it == hairTwinBones_.end() || a_draw.shape >= skins_.size() || it->second.serial != skins_[a_draw.shape].serial ||
+					it->second.matrices.size() != static_cast<std::size_t>(a_count) * 12)
+					return nullptr;
+				return it->second.matrices.data();
+			};
+			struct Candidate
+			{
+				std::size_t draw;
+				const SkinShape* shape;
+				std::uint32_t info;
+				std::uint32_t threshold;
+			};
+			std::vector<Candidate> hair;
+			{
+				std::scoped_lock alphaLock(alphaTexMutex_);
+				for (std::size_t d = 0; d < draws.size(); ++d) {
+					const SkinDraw& draw = draws[d];
+					if (draw.owner == 0 || draw.alphaInfo >= alphaInfos_.size() || draw.shape >= skins_.size())
+						continue;
+					const AlphaInfoGpu& record = alphaInfos_[draw.alphaInfo];
+					const SkinShape& shape = skins_[draw.shape];
+					if (record.triangles == 0 || (record.flags & kAlphaFlagHair) == 0u || !shape.live || !shape.twinSamplesOk)
+						continue;
+					hair.push_back({ d, &shape, draw.alphaInfo, (record.flags >> kAlphaFlagRasterShift) & 0xFFu });
+				}
+			}
+			hairTwinScan_.hairDraws = static_cast<std::uint32_t>(hair.size());
+			std::vector<std::uint8_t> dropped(hair.size(), 0);
+			for (std::size_t i = 0; i < hair.size(); ++i) {
+				for (std::size_t j = i + 1; j < hair.size(); ++j) {
+					const SkinDraw& da = draws[hair[i].draw];
+					const SkinDraw& db = draws[hair[j].draw];
+					const SkinShape& a = *hair[i].shape;
+					const SkinShape& b = *hair[j].shape;
+					if (da.owner != db.owner || hair[i].info == hair[j].info)
+						continue;
+					++hairTwinScan_.pairsCompared;
+					if (a.vertices != b.vertices || a.triangles != b.triangles || a.boneCount != b.boneCount) {
+						++hairTwinScan_.differentShape;
+						continue;
+					}
+					if (da.x != db.x || da.y != db.y || da.z != db.z) {
+						++hairTwinScan_.differentOrigin;
+						continue;
+					}
+					const std::size_t floats = static_cast<std::size_t>(a.boneCount) * 12;
+					const float* boneA = bonesOf(da, a.boneCount);
+					const float* boneB = bonesOf(db, b.boneCount);
+					if (boneA && boneB) {
+						float delta = 0.0f, sampleDelta = 0.0f;
+						for (std::size_t k = 0; k < floats; ++k)
+							delta = std::max(delta, std::abs(boneA[k] - boneB[k]));
+						for (std::size_t k = 0; k < a.twinSamples.size(); ++k)
+							sampleDelta = std::max(sampleDelta, std::abs(a.twinSamples[k] - b.twinSamples[k]));
+						hairTwinScan_.boneDeltas.push_back(delta);
+						hairTwinScan_.sampleDeltas.push_back(sampleDelta);
+					}
+					if (!boneA || !boneB) {
+						++hairTwinScan_.noBones;
+						continue;
+					}
+					if (std::memcmp(boneA, boneB, floats * sizeof(float)) != 0) {
+						++hairTwinScan_.differentBones;
+						continue;
+					}
+					bool same = true;
+					for (std::size_t k = 0; k < a.twinSamples.size() && same; ++k)
+						same = std::abs(a.twinSamples[k] - b.twinSamples[k]) <= kTwinEpsilon;
+					if (!same) {
+						++hairTwinScan_.differentSamples;
+						continue;
+					}
+					const std::size_t gone = hair[i].threshold > hair[j].threshold ? i : j;
+					const std::size_t kept = gone == i ? j : i;
+					if (!dropped[gone]) {
+						HairTwinPair pair;
+						pair.owner = da.owner;
+						pair.keep = draws[hair[kept].draw].shape;
+						pair.drop = draws[hair[gone].draw].shape;
+						pair.keepInfo = hair[kept].info;
+						pair.dropInfo = hair[gone].info;
+						pair.keepThreshold = hair[kept].threshold;
+						pair.dropThreshold = hair[gone].threshold;
+						pair.vertices = a.vertices;
+						pair.triangles = a.triangles;
+						pair.bones = a.boneCount;
+						pair.keepName = draws[hair[kept].draw].name;
+						pair.dropName = draws[hair[gone].draw].name;
+						hairTwinPairs_.push_back(pair);
+						drop.push_back(hair[gone].info);
+					}
+					dropped[gone] = 1;
+				}
+			}
+		}
+		// Flags follow this frame's set: new twins flagged, records no longer twins (or the policy off) cleared.
+		for (const std::uint32_t info : hairTwinFlagged_)
+			if (std::find(drop.begin(), drop.end(), info) == drop.end())
+				SetAlphaInfoFlags(info, kAlphaFlagShadowTwin, false);
+		for (const std::uint32_t info : drop)
+			SetAlphaInfoFlags(info, kAlphaFlagShadowTwin, true);
+		hairTwinFlagged_ = std::move(drop);
+	}
+
+	void Backend::NoteHairTwinBones(const FrameInput& a_input)
+	{
+		// Cut-out draws skinned this frame (not "reuse"): their matrices (boneOffset counts matrices of 12 floats; SkinDraw). Shapes no longer live go.
+		if (!a_input.skinDraws || !a_input.skinBones)
+			return;
+		const auto& bones = *a_input.skinBones;
+		for (const SkinDraw& draw : *a_input.skinDraws) {
+			if (draw.reuse || draw.alphaInfo == kInvalidAlphaInfo || draw.shape >= skins_.size() || !skins_[draw.shape].live)
+				continue;
+			const SkinShape& shape = skins_[draw.shape];
+			const std::size_t offset = static_cast<std::size_t>(draw.boneOffset) * 12, floats = static_cast<std::size_t>(shape.boneCount) * 12;
+			if (floats == 0 || offset + floats > bones.size())
+				continue;
+			auto& entry = hairTwinBones_[draw.shape];
+			entry.serial = shape.serial;
+			entry.matrices.assign(bones.begin() + static_cast<std::ptrdiff_t>(offset), bones.begin() + static_cast<std::ptrdiff_t>(offset + floats));
+		}
+		std::erase_if(hairTwinBones_, [&](const auto& a_entry) { return a_entry.first >= skins_.size() || !skins_[a_entry.first].live || skins_[a_entry.first].serial != a_entry.second.serial; });
+	}
+
+	bool Backend::ExecuteFrameHairTwin(const FrameInput& a_input)
+	{
+		if (a_input.hairTwinPolicy)
+			NoteHairTwinBones(a_input);  // frames without Early Prep skin here
+		DetectHairTwins(a_input);
+		if (!a_input.hairTwinPolicy)
+			return ExecuteFrameImpl(a_input);  // only the flags of an earlier policy frame were cleared
+		// The rules word (Params.y = frame + 1024 x word, exact in a float) gets kRulesBbTwin in the sun, point and hair constants of a copy.
+		auto withTwin = [](float& io_params1) {
+			io_params1 = static_cast<float>(static_cast<std::uint32_t>(io_params1) | (kRulesBbTwin << 10));
+		};
+		FrameInput input = a_input;
+		withTwin(input.constants.params[1]);
+		PointLightInput point{};
+		if (a_input.pointLights) {
+			point = *a_input.pointLights;
+			withTwin(point.constants.params[1]);
+			input.pointLights = &point;
+		}
+		HairInput hair{};
+		if (a_input.hair) {
+			hair = *a_input.hair;
+			withTwin(hair.constants.params[1]);
+			input.hair = &hair;
+		}
+		return ExecuteFrameImpl(input);
 	}
 }

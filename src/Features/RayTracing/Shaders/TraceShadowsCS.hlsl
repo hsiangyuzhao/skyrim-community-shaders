@@ -448,9 +448,14 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+			continue;
+		}
 		if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 								footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 		{
@@ -512,9 +517,14 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+			continue;
+		}
 		if (budget == 0u) {
 			// (53az) kVisAzBudget: a character cut-out past the budget at its average coverage (closest hit goes on), else solid as before.
 			const bool past = (g_visAz & kVisAzBudget) != 0u && q.CandidateInstanceID() != 0u &&
@@ -563,6 +573,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
 #	if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+	VisSheet sheet = VisSheetNew();  // (54e)
 #	endif
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
@@ -574,6 +585,10 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 		}
 		bool blocks = q.CandidateInstanceID() == 0u;
 #	if defined(RT_ALPHA)
+		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
+			continue;
+		}
 		if (!blocks) {
 			if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
 				blocks = true;
@@ -877,6 +892,7 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 	g_visAy = uint(C.Params.y) >> 10u;
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
+	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
 #endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;

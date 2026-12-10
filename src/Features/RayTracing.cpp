@@ -2958,6 +2958,10 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 void RayTracing::Prepass()
 {
 	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
+	if (flightRecorderOn || flightRecorderStarted) [[unlikely]]
+		FlightRecordFrame();  // (54e) the last frame's record (before this frame resets its flags)
+	if (!selfTestDone || selfTestRequested || selfTestReport.lazyPending) [[unlikely]]
+		RunSelfTestIfDue();  // (54e) the device self-test: once, then only on the menu button
 	activeThisFrame = false;
 	SnapshotFrameStart();  // (54b) Capture Scene Snapshot: fires here (before Light Limit Fix gathers its lights), finishes the files
 	combinedThisFrame = false;
@@ -4317,6 +4321,8 @@ void RayTracing::RunFrame()
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -4584,6 +4590,8 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -4943,7 +4951,7 @@ void RayTracing::DrawDebugOverlay()
 	// (46f) RTAO's views (Raw / Filtered / the split line) wrote debugColor this frame, whatever the shadow view.
 	if (!(RtWanted() && (aoDebugDrawn || reflectDebugDrawn))) {  // (48a) or the reflection rays' view
 		// (53z) The two character diagnostics draw late (DrawLateCharacterOverlay): nothing of theirs here.
-		if (!RtWanted() || debugView == DebugView::Off || debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry || !combinedThisFrame ||
+		if (!RtWanted() || debugView == DebugView::Off || BlockerRecordView() || debugView == DebugView::CharRtGeometry || !combinedThisFrame ||
 			lastOverlayFrame + 1 != frameIndex)
 			return;
 		// (46c) Indoors only the point-light views have content (nothing of the sun was traced or combined).
@@ -5022,7 +5030,7 @@ namespace
 
 bool RayTracing::DebugToolsWanted() const
 {
-	return debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry || rayProbeEnabled;
+	return BlockerRecordView() || debugView == DebugView::CharRtGeometry || rayProbeEnabled;  // (54e) + Deciding Family
 }
 
 void RayTracing::RequestRayProbe()
@@ -5046,7 +5054,7 @@ void RayTracing::FillDebugTools(RayTracingRT::FrameInput& a_input)
 	auto& d = a_input.debugTools;
 	d.on = true;
 	std::uint32_t view = RayProbe::kViewNone, light = 0, filter = 0;
-	if (debugView == DebugView::CharBlockers) {
+	if (BlockerRecordView()) {  // (54e) Deciding Family reads the same record
 		view = RayProbe::kViewBlockers;
 		light = static_cast<std::uint32_t>(std::clamp(dbgBlockerLight, 0, 7));
 	} else if (debugView == DebugView::CharRtGeometry) {
@@ -5171,7 +5179,7 @@ void RayTracing::DrawLateCharacterOverlay()
 	PollRayProbe();
 	if (!loaded || !globals::state)
 		return;
-	const bool view = (debugView == DebugView::CharBlockers || debugView == DebugView::CharRtGeometry) && dbgPixelFrame == globals::state->frameCount &&
+	const bool view = (BlockerRecordView() || debugView == DebugView::CharRtGeometry) && dbgPixelFrame == globals::state->frameCount &&
 	                  backend.DebugPixelSRV() != nullptr;
 	const bool crosshair = rayProbeEnabled;
 	if (!view && !crosshair)
@@ -5192,7 +5200,7 @@ void RayTracing::DrawLateCharacterOverlay()
 	std::copy_n(dbgSpheres, 8, cb.Spheres);
 	cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
 	cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
-	cb.Size[2] = view ? dbgPixelView : 0u;
+	cb.Size[2] = view ? (debugView == DebugView::CharFamily && dbgPixelView == RayProbe::kViewBlockers ? 3u : dbgPixelView) : 0u;  // (54e) 3 = Deciding Family (OverlayCS)
 	cb.Size[3] = crosshair ? 1u : 0u;
 	cb.Params[0] = debugView == DebugView::CharRtGeometry ? static_cast<std::uint32_t>(std::clamp(dbgGeometryClass, 0, 15)) : 0u;
 	dbgOverlayCB->Update(cb);
@@ -11959,6 +11967,8 @@ void RayTracing::RunInteriorFrame()
 	const std::uint32_t busyBefore = backend.GetStats().skippedFramesBusy, skinBefore = backend.GetStats().earlySkinMismatchFrames;  // (50f)
 	FillDebugTools(input);  // (53z) the debug tools (nothing while off)
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)

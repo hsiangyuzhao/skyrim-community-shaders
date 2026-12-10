@@ -411,6 +411,8 @@ namespace RayTracingRT
 		rootDesc.pStaticSamplers = &sampler;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("sun", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr)) {
 			o_reason = std::format("root signature serialization failed ({}): {}", HrString(hr),
 				error ? std::string(static_cast<const char*>(error->GetBufferPointer()), error->GetBufferSize()) : std::string());
@@ -738,6 +740,8 @@ namespace RayTracingRT
 		rootDesc.pStaticSamplers = &sampler;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("point", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&pointRootSignature_)))) {
 			logger::warn("[RayTracing] Point-light root signature failed ({}); point-light shadows unavailable", HrString(hr));
 			pointRootSignature_.Reset();
@@ -1586,6 +1590,53 @@ namespace RayTracingRT
 		return true;
 	}
 
+	std::function<std::vector<SelfTestReport::Item>()> Backend::SelfTestLazyJob()
+	{
+		// (54e) The device self-test: the pipeline states made on first use (Capture Shadow Pipeline Frames' near-skip record, the 53z debug variants).
+		// Made ones are reported as they are; the others are created with the same root signatures and dropped. Creating them takes seconds (about
+		// 2.8 s on an RTX 4070 Ti SUPER, warm driver cache), so this runs on a worker thread (pipeline creation is free-threaded; the job holds its
+		// own references to the device and root signatures, and the bytecode is static).
+		struct Entry
+		{
+			const char* name;
+			bool made;
+			ComPtr<ID3D12RootSignature> root;
+			const void* code;
+			std::size_t size;
+		};
+		std::vector<Entry> entries = {
+			{ "point near-skip", pointNearSkipPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
+			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
+			{ "debug sun", dbgSunPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
+			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
+			{ "debug sun characters", dbgSunCharPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
+			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
+			{ "debug point", dbgPointPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
+			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
+		};
+		return [device = device_, entries = std::move(entries)]() {
+			std::vector<SelfTestReport::Item> items;
+			for (const auto& e : entries) {
+				if (e.made) {
+					items.push_back({ e.name, true, "made" });
+					continue;
+				}
+				if (!e.root) {
+					items.push_back({ e.name, false, "no root signature" });
+					continue;
+				}
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+				desc.pRootSignature = e.root.Get();
+				desc.CS.pShaderBytecode = e.code;
+				desc.CS.BytecodeLength = e.size;
+				ComPtr<ID3D12PipelineState> pipeline;
+				const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline));
+				items.push_back({ e.name, SUCCEEDED(hr), SUCCEEDED(hr) ? "created for the test" : std::format("rejected ({})", HrString(hr)) });
+			}
+			return items;
+		};
+	}
+
 	bool Backend::StageDebugTools(CommandContext& a_context, const FrameInput& a_input)
 	{
 		// This frame's class table (built by the instance loop) with its header into the context's upload buffer, and the three views into the
@@ -2155,6 +2206,8 @@ namespace RayTracingRT
 		rootDesc.pStaticSamplers = &sampler;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("ao", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&aoRootSignature_)))) {
 			logger::warn("[RayTracing] RTAO root signature failed ({}); ray-traced ambient occlusion unavailable", HrString(hr));
 			aoRootSignature_.Reset();
@@ -2579,6 +2632,8 @@ namespace RayTracingRT
 		rootDesc.pStaticSamplers = &sampler;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("reflect", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflectRootSignature_)))) {
 			logger::warn("[RayTracing] Reflection root signature failed ({}); RT reflections unavailable", HrString(hr));
 			reflectRootSignature_.Reset();
@@ -3012,6 +3067,8 @@ namespace RayTracingRT
 		rootDesc.pStaticSamplers = &sampler;
 		ComPtr<ID3DBlob> blob, error;
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
+		if (SUCCEEDED(hr))
+			NoteRootSignature("fog", blob.Get());  // (54e) the self-test root signature record
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&fogRootSignature_)))) {
 			logger::warn("[RayTracing] RT fog root signature failed ({}); the volumetric fog keeps the shadow map", HrString(hr));
 			fogRootSignature_.Reset();

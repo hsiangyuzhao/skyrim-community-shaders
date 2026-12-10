@@ -11,6 +11,7 @@
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/Scene.h"
 #include "Features/RayTracing/SceneSnapshot.h"  // (54b)
+#include "Features/RayTracing/FlightRecorder.h"  // (54e)
 
 /**
  * @brief (45) Ray Tracing (prototype): ray-traced sun shadows inside the loaded exterior cells.
@@ -94,6 +95,7 @@ public:
 		PLCharNormal,    // (53v) Point Lights: the skinned smooth normal at the receiver vs the depth-fit normal (TracePointLightsCS kBody2DebugNormal)
 		CharBlockers,    // (53z) characters: what blocked each pixel's ray (the production trace's debug variant; part class, distance, released hits)
 		CharRtGeometry,  // (53z) characters: the ray-traced characters seen by primary rays (part class, triangles, vs the final depth)
+		CharFamily,      // (54e) S0.4 provenance "Deciding Family": the Shadow Blockers record mapped to the R-family (DecidingFamily.hlsli; OverlayCS view 3)
 		Count
 	};
 
@@ -1086,6 +1088,32 @@ public:
 	bool rayProbeEnabled = false;
 	std::uint32_t rayProbeKey = VK_HOME;
 	bool capturingRayProbeKey = false;
+	/// (54e) Debug Views that read the Shadow Blockers record (the trace runs the same debug variant for both).
+	[[nodiscard]] bool BlockerRecordView() const { return debugView == DebugView::CharBlockers || debugView == DebugView::CharFamily; }
+	// (54e) S0.4 device self-test (Backend::SelfTest): once after the first world frame (inside the black screen after a load when there is one),
+	// again on the menu button. Nothing per frame after it ran (one bool test).
+	RayTracingRT::SelfTestReport selfTestReport;
+	bool selfTestDone = false;
+	bool selfTestRequested = false;
+	std::uint32_t selfTestReadyFrames = 0;
+	std::string selfTestTime;
+	void RunSelfTestIfDue();
+	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
+	bool flightRecorderOn = false;
+	bool flightRecorderStarted = false;
+	bool flightSavedOnRemoval = false;
+	FlightRecorder::Ring flightRing;
+	std::int64_t flightLastQpc = 0;
+	std::uint32_t flightSettingsCountdown = 0;
+	std::uint64_t flightSettingsHash = 0;
+	std::string flightStatus;
+	struct FlightWords
+	{
+		std::uint32_t sunFlags = 0, sunRules = 0, pointFlags = 0, pointBodyRules = 0, pointParams = 0, hairFlags = 0, pointScan = 0;
+	} flightWords;
+	void FlightRecordFrame();
+	void NoteFlightWords(const RayTracingRT::FrameInput& a_input);
+	bool SaveFlightRecorder(const char* a_reason);
 	/// A loading screen opened (any thread): every captured cell is dropped on the next frame.
 	/// (45k) a_open false: it closed (the warm-up starts).
 	void OnLoadingScreen(bool a_open);

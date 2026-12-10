@@ -22,9 +22,29 @@ cbuffer CharDebugCB : register(b1)
 {
 	row_major float4x4 DbgInvViewProj;  // the trace's (camera-relative)
 	float4 DbgSpheres[2];               // the characters' bounds (camera-relative xyz, radius; 0 = none)
-	uint4 DbgSize;                      // render width, height, view (1 Shadow Blockers, 2 RT Geometry, 0 crosshair only), flags (1 crosshair)
+	uint4 DbgSize;                      // render width, height, view (1 Shadow Blockers, 2 RT Geometry, (54e) 3 Deciding Family, 0 crosshair only), flags (1 crosshair)
 	uint4 DbgParams;                    // class filter (RT Geometry), unused
 };
+
+// (54e) S0.4 provenance: "Deciding Family" reads the same Shadow Blockers record and maps it with the table the offline tools use.
+#	include "RayTracing/DecidingFamily.hlsli"
+
+// One colour per family (the menu's legend line; spec-s04 §8).
+float3 DbgFamilyColour(uint f)
+{
+	switch (f) {
+	case 1u: return float3(1.0, 1.0, 1.0);    // R1 ray origin: white
+	case 2u: return float3(1.0, 0.35, 0.75);  // R2 character table: pink
+	case 3u: return float3(1.0, 0.95, 0.15);  // R3 hair: yellow
+	case 4u: return float3(0.2, 0.45, 1.0);   // R4 equipment / sheer: blue
+	case 5u: return float3(1.0, 0.5, 0.0);    // R5 fixture parts: orange
+	case 6u: return float3(0.12, 0.12, 0.12); // R6 selection (no traced light): near black
+	case 7u: return float3(0.2, 0.85, 0.25);  // R7 foliage / world alpha: green
+	case 8u: return float3(0.0, 0.9, 0.9);    // R8 water (offline only)
+	case 9u: return float3(0.55, 0.55, 0.55); // world (static opaque): grey
+	default: return float3(1.0, 0.0, 0.0);    // unattributed: red
+	}
+}
 
 // One colour per part class (RayProbe.h PartClass; the menu tooltip's legend).
 float3 DbgClassColour(uint c)
@@ -121,6 +141,15 @@ bool DbgGeomHit(uint2 p, out uint o_hash)
 				color.rgb = DbgRuleColour(rule) * lerp(1.0, 0.45, relDist);
 			}
 		}
+	} else if (DbgSize.z == 3u) {
+		// (54e) Deciding Family: the record's family (DecidingFamily.hlsli). Receiver on a character = the final depth's position inside a
+		// character's bound sphere (the record does not hold the receiver). No colour = lit with nothing met (or no record).
+		const uint2 rec = DbgPixel[p];
+		const float depth = DbgDepth[p];
+		const bool onChar = depth < 0.99999 && DbgInCharacter(DbgPositionAt(p, depth));
+		const uint family = DecidingFamily(rec.x, rec.y, onChar);
+		if (family != kDfNone)
+			color.rgb = lerp(color.rgb, DbgFamilyColour(family), ((rec.x >> 16u) & 3u) == 1u ? 0.55 : 0.8);  // lit (a released rule): lighter
 	} else if (DbgSize.z == 2u) {
 		// RT Geometry: x = class | front << 4 | character hit << 5 | scene hit << 6 | written << 7 | triangle hash << 8 | half(scene t) << 16,
 		// y = the character hit's distance (DbgSunGeometry); compared here with the final depth.
