@@ -917,7 +917,7 @@ groupshared float gsT[64];
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #endif
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (every sun variant)
-	g_visBb = (uint(C.Params.y) >> 17u) & 3u;  // the rules word's bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
+	g_visBb = (uint(C.Params.y) >> 17u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // the rules word's bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
 	const bool inside = all(float2(p) < C.RenderSize.xy);
 	const float dm = inside ? DepthMask[p] : 0.0;
@@ -965,6 +965,9 @@ groupshared float gsT[64];
 	g_dbgCandStride = 0u;
 	g_dbgCandMax = kProbeSunCandMax;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
+#if defined(RT_POLICY_RECORD3)
+	uint dbgRec3 = 0u;
+#endif
 #endif
 #if defined(RT_CHARACTERS)
 	g_sunRecv = BodyRecvUnknown();
@@ -1226,6 +1229,12 @@ groupshared float gsT[64];
 				DbgSunRay(i, SunRay(L, T, B, n0, n1, i, r2), blocked, tHit, closestFirst && i == 0u, charMask);
 				if (g_dbgPix)
 					dbgRec = DbgPixelRecord(blocked ? 2u : 1u, 0u, blocked ? 1.0 : 0.0);
+#if defined(RT_POLICY_RECORD3)
+				dbgRec3 = g_dbgRuleMask;
+#endif
+#if defined(RT_POLICY_RECORD3)
+					dbgRec3 = g_dbgRuleMask;
+#endif
 				g_dbgPix = false;
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
@@ -1406,10 +1415,18 @@ groupshared float gsT[64];
 	if (dbgSunPixel) {
 		if ((dbgRec.x & 0x30000u) == 0u && valid && (filled || skipped))
 			dbgRec.x |= 3u << 16u;  // not traced this frame: filled from its neighbours (pattern) or left to the engine's shadow map
+#if defined(RT_POLICY_RECORD3)
+		DbgPixel[p] = valid ? uint4(dbgRec, dbgRec3, 0u) : uint4(0x80000000u, 0u, 0u, 0u);
+#else
 		DbgPixel[p] = valid ? dbgRec : uint2(0x80000000u, 0u);
+#endif
 	}
 	if ((dbgMode & 0xFu) == kDbgViewGeometry)
+#if defined(RT_POLICY_RECORD3)
+		DbgPixel[p] = uint4(DbgSunGeometry(p), 0u, 0u);
+#else
 		DbgPixel[p] = DbgSunGeometry(p);
+#endif
 	if (g_dbgProbePx) {
 		float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - float(hits) / float(max(rays, 1u))));
 #	if defined(RT_CHARACTERS)

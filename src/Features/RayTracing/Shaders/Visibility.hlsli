@@ -108,6 +108,7 @@ static bool g_visRayBudget = false;
 // The rules word's bits 7 (kVisBbTwin) and 8 (kVisBbSceneRef): g_visBb = (g_visAy >> 7) & 3. Never set by the plugin's RulesWord.
 static uint g_visBb = 0u;
 static const uint kVisBbSceneRef = 2u;  // RT_POLICY_SCENE_OFFSET: the scene ray (only) starts at the Waechter-Binder offset scale
+static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kVisSheetT); bit 7 = copy
 static const float kVisSceneRefPerUnit = 256.0 / 8388608.0;  // 256 ULPs of the position's magnitude (2^-23 per unit), no grazing term
 #endif
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
@@ -237,12 +238,14 @@ bool VisIsHair(uint a_id)
 /// Skipped hits do not use the candidate budget.
 bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, float a_t)
 {
-	if ((g_visBb & kVisBbTwin) == 0u || a_id == 0u)
+	// (S0.4 round 6) split: bit 7 (kVisBbTwin) = hairTwin=copy (the shadow-twin record), bit 9 (kVisBbSheet) = hairTwin=sheet (the coincident sheet).
+	if ((g_visBb & (kVisBbTwin | kVisBbSheet)) == 0u || a_id == 0u)
 		return false;
 	const uint flags = AlphaInfos[a_id - 1u].Flags;
 	if ((flags & kAlphaFlagHair) == 0u)
 		return false;
-	const bool skip = (flags & kAlphaFlagShadowTwin) != 0u || (io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kVisSheetT);
+	const bool skip = ((g_visBb & kVisBbTwin) != 0u && (flags & kAlphaFlagShadowTwin) != 0u) ||
+	                  ((g_visBb & kVisBbSheet) != 0u && io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kVisSheetT);
 	if (!skip) {
 		io_s.inst = a_inst;
 		io_s.geom = a_geom;

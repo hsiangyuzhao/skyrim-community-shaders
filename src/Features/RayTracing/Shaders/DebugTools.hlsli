@@ -10,7 +10,12 @@
 // Layouts are mirrored by src/Features/RayTracing/RayProbe.h (C++): change both together.
 
 ByteAddressBuffer DbgTable : register(DBG_TABLE_REG);    // header (kDbgHeaderWords) + per TLAS instance uint2 + per member geometry uint
+#if defined(RT_POLICY_RECORD3)
+// (S0.4 round 6, replay-only) a third word: bits 0 - 11 every release rule, bits 16 - 31 every committed blocker class seen on the sample's rays.
+RWTexture2D<uint4> DbgPixel : register(DBG_PIXEL_REG);
+#else
 RWTexture2D<uint2> DbgPixel : register(DBG_PIXEL_REG);   // the per-pixel record of the selected debug view
+#endif
 RWByteAddressBuffer DbgProbe : register(DBG_PROBE_REG);  // the single-pixel ray probe record
 
 // --- Table header (words).
@@ -153,6 +158,9 @@ static uint g_dbgSelfClass = 0u;
 static uint g_dbgSelfRule = 0u;
 static float g_dbgSelfT = 1e30;
 static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
+#if defined(RT_POLICY_RECORD3)
+static uint g_dbgRuleMask = 0u;  // (S0.4 round 6) the third word of the armed sample
+#endif
 // (54e) S0.4: is the committed blocker / the nearest released candidate / the noted own-body hit a cut-out (a candidate with an alpha record,
 // instance ID != 0: alpha-tested or blended)? x bit 18 / y bit 28 of the pixel record. g_dbgCandCut: the candidate DbgRelease is called for.
 static bool g_dbgHitCut = false;
@@ -172,6 +180,9 @@ void DbgPixelReset()
 	g_dbgSelfRule = 0u;
 	g_dbgSelfT = 1e30;
 	g_dbgTransMask = 0u;
+#if defined(RT_POLICY_RECORD3)
+	g_dbgRuleMask = 0u;
+#endif
 	g_dbgHitCut = false;
 	g_dbgRelCut = false;
 	g_dbgSelfCut = false;
@@ -191,6 +202,9 @@ void DbgRelease(uint a_rule, uint a_class, float a_t)
 		g_dbgRelT = a_t;
 		g_dbgRelRule = a_rule;
 		g_dbgRelClass = a_class;
+#if defined(RT_POLICY_RECORD3)
+		g_dbgRuleMask |= 1u << (a_rule & 15u);
+#endif
 		g_dbgRelCut = g_dbgCandCut;  // (54e)
 	}
 }
@@ -247,6 +261,9 @@ void DbgCand(uint a_inst, uint a_geom, uint a_prim, uint a_key, uint a_id, float
 	if (g_dbgPix && a_verdict == kVerdictCommitted) {
 		g_dbgHit = true;
 		g_dbgHitClass = cls;
+#if defined(RT_POLICY_RECORD3)
+		g_dbgRuleMask |= 1u << (16u + (cls & 15u));
+#endif
 		g_dbgHitT = a_t;
 		g_dbgHitCut = a_id != 0u;  // (54e)
 	}
@@ -265,6 +282,9 @@ void DbgAfter(bool a_hit, uint a_inst, uint a_geom, uint a_prim, uint a_key, uin
 	if (g_dbgPix) {
 		g_dbgHit = true;
 		g_dbgHitClass = cls;
+#if defined(RT_POLICY_RECORD3)
+		g_dbgRuleMask |= 1u << (16u + (cls & 15u));
+#endif
 		g_dbgHitT = a_t;
 		g_dbgHitCut = a_id != 0u;  // (54e)
 	}

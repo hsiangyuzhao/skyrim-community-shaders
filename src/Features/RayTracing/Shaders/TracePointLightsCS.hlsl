@@ -1745,7 +1745,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
-	g_visBb = (g_visAy >> 7u) & 3u;  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
+	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
 	[branch] if ((paramWord & kParamHairDensity) != 0u)
 	{
@@ -1887,7 +1887,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, 0u);
 	}
 	if (dbgPixelOut && (!valid || all(mask == 0u)))
+#if defined(RT_POLICY_RECORD3)
+		DbgPixel[p] = uint4(0x80000000u, 0u, 0u, 0u);  // no traced light here
+#else
 		DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
+#endif
 #endif
 	if (!valid || all(mask == 0u)) {
 		PLVis[p] = 1.0;
@@ -2209,6 +2213,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 	float dbgBestC = -1.0;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
+#if defined(RT_POLICY_RECORD3)
+	uint dbgRec3 = 0u;
+#endif
 #endif
 	[unroll] for (uint k = 0u; k < 6u; ++k)
 	{
@@ -2325,6 +2332,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			const uint2 dr = DbgPixelRecord(skip ? 3u : (blocked ? 2u : 1u), k, blocked ? shadowAmount : 0.0);
 			if (dbgLightSel != kDbgLightStrongest || bestC[k] > dbgBestC) {
 				dbgRec = dr;
+#if defined(RT_POLICY_RECORD3)
+				dbgRec3 = g_dbgRuleMask;
+#endif
 				dbgBestC = bestC[k];
 			}
 		}
@@ -2649,7 +2659,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 #if defined(PL_DEBUG)
 	if (dbgPixelOut)
+#if defined(RT_POLICY_RECORD3)
+		DbgPixel[p] = uint4(dbgRec, dbgRec3, 0u);
+#else
 		DbgPixel[p] = dbgRec;
+#endif
 	DbgHeaderStore(61u, rays);
 	DbgHeaderStore(3u, (g_dbgProbePx ? DbgProbe.Load(3u * 4u) : 0u) | (remainder ? 512u : 0u) | (wide ? 1024u : 0u) | (softCut ? 2048u : 0u));
 #endif

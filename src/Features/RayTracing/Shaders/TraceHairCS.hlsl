@@ -314,7 +314,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	g_visAy = uint(C.Params.y) >> 10u;
 	g_visAz = (g_visAy >> 5u) & 3u;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	g_visBb = (g_visAy >> 7u) & 1u;  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
+	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) bits 7 / 8 / 9  // (54e) kVisBbTwin (Hair Density Counted Once; set only by the Backend policy switch)
 #endif
 	const uint pointFlags = asuint(C.Params.z);
 	const uint tag = uint(C.Params.w) & 0xFFu;
