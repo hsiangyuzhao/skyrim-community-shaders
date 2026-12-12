@@ -803,6 +803,7 @@ namespace RayTracingRT
 		std::uint32_t earlySkinMismatchFrames = 0;
 		float lastGpuMs = 0.0f;               // trace + builds on our queue, from D3D12 timestamps
 		float smoothedGpuMs = 0.0f;
+		std::uint32_t gpuTimesRead = 0;       // (54f) lastGpuMs updates so far (the flight recorder tells a new measurement from a repeated one)
 		float lastPrepGpuMs = -1.0f;          // (45l) of which builds, skinning, TLAS (the part that does not wait for D3D11)
 		float lastTraceGpuMs = -1.0f;         // (45l) of which the trace dispatch
 		// (45n) Our queue standing idle between the end of the builds / skinning and the start of the trace: it

@@ -107,6 +107,23 @@ void RayTracing::NoteFlightWords(const RayTracingRT::FrameInput& a_input)
 	flightWords.hairFlags = a_input.hair ? std::bit_cast<std::uint32_t>(a_input.hair->constants.params[0]) : 0u;
 }
 
+void RayTracing::NoteFlightTrace(const RayTracingRT::FrameInput& a_input, bool a_traced)
+{
+	// (54f) Right after ExecuteFrame: this frame's fog list, characters and build counts. On an Early Prep frame the builds and skinning went
+	// out in PrepareFrame of this same frame and ExecuteFrame keeps those counts; the next frame's Early Prep overwrites them (and refills
+	// skinDraws) before the next Prepass records this frame, which is why they are copied here. A frame that did not trace records zeros.
+	if (!a_traced)
+		return;
+	const auto& st = backend.GetStats();
+	flightLatch.fogTraced = a_input.fog != nullptr && st.fogTracedLastFrame;
+	flightLatch.instances = st.instancesLastFrame;
+	flightLatch.skinDraws = static_cast<std::uint32_t>(skinDraws.size());
+	flightLatch.blasBuilds = st.buildsLastFrame;
+	flightLatch.blasCompactions = st.compactionsLastFrame;
+	flightLatch.skinBuilds = backend.GetSkinStats().buildsLastFrame;
+	flightLatch.groupBuilds = backend.GetSkinStats().groupBuildsLastFrame;
+}
+
 void RayTracing::FlightRecordFrame()
 {
 	// Called at the start of Prepass: records the frame that just ended (its flags are not reset yet).
@@ -136,6 +153,7 @@ void RayTracing::FlightRecordFrame()
 		backend.ClearDeviceRemovedSeen();  // (54e review F2) a removal before the recording started is not this ring's
 		flightLastQpc = static_cast<std::int64_t>(nowMs * 1000.0);
 		flightWords = {};
+		flightGpuReadsSeen = backend.GetStats().gpuTimesRead;  // (54f)
 		flightStatus = "Flight Recorder: recording (last 600 frames)";
 		return;
 	}
@@ -159,7 +177,13 @@ void RayTracing::FlightRecordFrame()
 	r.frameMs = nowMs - static_cast<double>(flightLastQpc) / 1000.0;
 	flightLastQpc = static_cast<std::int64_t>(nowMs * 1000.0);
 	r.cpuMs = lastCpuMs;
-	r.gpuMs = backend.GetStats().smoothedGpuMs;
+	// (54f) Raw, not smoothed: the newest GPU time read back since the last record (time stamps come back a few submissions late), -1 when
+	// none arrived; the count says how many arrived (more than one: only the newest is kept). The smoothed value rides along for reference.
+	const auto& gpuStats = backend.GetStats();
+	r.gpuReadbacks = gpuStats.gpuTimesRead - flightGpuReadsSeen;
+	flightGpuReadsSeen = gpuStats.gpuTimesRead;
+	r.gpuMs = r.gpuReadbacks > 0 ? gpuStats.lastGpuMs : -1.0f;
+	r.gpuMsSmoothed = gpuStats.smoothedGpuMs;
 	r.settingsHash = flightSettingsHash;
 	r.status = static_cast<std::uint32_t>(status);
 	FlightRecorder::CopyText(statusReason.empty() ? std::string(StatusName(static_cast<int>(status))) : statusReason, r.statusReason);
@@ -174,19 +198,21 @@ void RayTracing::FlightRecordFrame()
 	service("trace", activeThisFrame, activeThisFrame ? std::string() : std::string(StatusName(static_cast<int>(status))) + (statusReason.empty() ? "" : ": " + statusReason));
 	service("interior", interiorThisFrame, "");
 	service("point", pointThisFrame, PointDropName(pointDrop));
-	service("rtao", aoThisFrame, aoThisFrame ? "" : "not traced this frame");
-	service("reflections", reflectThisFrame, reflectThisFrame ? "" : "not traced this frame");
-	service("fog", backend.GetStats().fogTracedLastFrame, "");
-	service("characters", !skinDraws.empty(), skinDraws.empty() ? "no character draws" : "");
+	// (54f) From the latch taken when the trace went out: aoThisFrame is consumed by DrawAmbientOcclusion before this record (it read "not
+	// traced" on every frame), and Early Prep has refilled skinDraws and the build counts for the next frame by now.
+	service("rtao", flightLatch.aoTraced, !flightLatch.aoTraced ? "not traced this frame" : aoComposited ? "" : "traced, not mixed in (Screen Space GI did not run or the filter stopped)");
+	service("reflections", flightLatch.reflectTraced, flightLatch.reflectTraced ? "" : "not traced this frame");
+	service("fog", flightLatch.fogTraced, flightLatch.fogTraced ? "" : "not traced this frame");
+	service("characters", flightLatch.skinDraws > 0, flightLatch.skinDraws > 0 ? "" : "no character draws");
 	r.pointK = pointK;
 	r.pointScan = flightWords.pointScan;
 	r.pointSelected = pointSelector.GetStats().sources;
-	r.instances = backend.GetStats().instancesLastFrame;
-	r.skinDraws = static_cast<std::uint32_t>(skinDraws.size());
-	r.blasBuilds = backend.GetStats().buildsLastFrame;
-	r.blasCompactions = backend.GetStats().compactionsLastFrame;
-	r.skinBuilds = backend.GetSkinStats().buildsLastFrame;
-	r.groupBuilds = backend.GetSkinStats().groupBuildsLastFrame;
+	r.instances = flightLatch.instances;
+	r.skinDraws = flightLatch.skinDraws;
+	r.blasBuilds = flightLatch.blasBuilds;
+	r.blasCompactions = flightLatch.blasCompactions;
+	r.skinBuilds = flightLatch.skinBuilds;
+	r.groupBuilds = flightLatch.groupBuilds;
 	r.sunFlags = flightWords.sunFlags;
 	r.sunRules = flightWords.sunRules;
 	r.pointFlags = flightWords.pointFlags;

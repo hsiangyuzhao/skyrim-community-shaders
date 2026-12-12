@@ -2960,6 +2960,7 @@ void RayTracing::Prepass()
 	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
 	if (flightRecorderOn || flightRecorderStarted) [[unlikely]]
 		FlightRecordFrame();  // (54e) the last frame's record (before this frame resets its flags)
+	flightLatch = {};  // (54f) this frame's trace fills it again (all zero = nothing traced)
 	if (!selfTestDone || selfTestRequested || selfTestReport.lazyPending) [[unlikely]]
 		RunSelfTestIfDue();  // (54e) the device self-test: once, then only on the menu button
 	activeThisFrame = false;
@@ -3280,6 +3281,8 @@ void RayTracing::LoadingPump()
 	combinedThisFrame = false;
 	sunMaskWrittenThisFrame = false;  // (47h)
 	pending.active = false;
+	flightLatch = {};  // (54f) nothing is traced behind a loading screen: the record after it must not show the last frame before it
+	flightWords = {};
 	// (46p) Per-frame backend switches: Keep Our GPU Memory Resident (Upscaling > Save GPU Memory).
 	if (backend.IsReady()) {
 		backend.SetResidencyHigh(true);  // fixed (47m): Keep Our GPU Memory Resident
@@ -4327,6 +4330,8 @@ void RayTracing::RunFrame()
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightTrace(input, traced);  // (54f) the recorder's copy of this frame's trace (fog, characters, builds)
 	FlushDeferredAONormal();  // (47u) the frame never reached its ready signal: the deferred normal prep now (nothing else reads it)
 	const std::int64_t executeEnd = Qpc();
 	cpuLast.execute = static_cast<float>(static_cast<double>(executeEnd - executeStart) * QpcMs());
@@ -4361,6 +4366,8 @@ void RayTracing::RunFrame()
 	// (46f) RTAO went out right behind it (second fence): DrawAmbientOcclusion uses it after Screen Space GI.
 	aoThisFrame = input.ao != nullptr && backend.GetStats().aoTracedLastFrame;
 	reflectThisFrame = input.reflect != nullptr && backend.GetStats().reflectSubmittedLastFrame;  // (48d)
+	flightLatch.aoTraced = aoThisFrame;  // (54f) the recorder's copy (DrawAmbientOcclusion consumes aoThisFrame)
+	flightLatch.reflectTraced = reflectThisFrame;
 	aoModeThisFrame = aoThisFrame ? std::clamp(settings.AOMode, 0, static_cast<int>(AOModeKind::Count) - 1) : -1;  // (46h)
 	if (!aoThisFrame)
 		aoHistoryValid = false;
@@ -4596,6 +4603,8 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightTrace(input, traced);  // (54f) the recorder's copy of this frame's trace (fog, characters, builds)
 	FlushDeferredAONormal();  // (47u)
 	cpuLast.execute = static_cast<float>(static_cast<double>(Qpc() - executeStart) * QpcMs());
 	if (!traced && backend.HasFailed()) {
@@ -4621,6 +4630,8 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	}
 	aoThisFrame = input.ao != nullptr && backend.GetStats().aoTracedLastFrame;
 	reflectThisFrame = input.reflect != nullptr && backend.GetStats().reflectSubmittedLastFrame;  // (48d)
+	flightLatch.aoTraced = aoThisFrame;  // (54f) the recorder's copy (DrawAmbientOcclusion consumes aoThisFrame)
+	flightLatch.reflectTraced = reflectThisFrame;
 	aoModeThisFrame = aoThisFrame ? std::clamp(settings.AOMode, 0, static_cast<int>(AOModeKind::Count) - 1) : -1;
 	if (!aoThisFrame)
 		aoHistoryValid = false;
@@ -11973,6 +11984,8 @@ void RayTracing::RunInteriorFrame()
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
 	NoteFogTraced(input, traced);  // (49b)
+	if (flightRecorderOn) [[unlikely]]
+		NoteFlightTrace(input, traced);  // (54f) the recorder's copy of this frame's trace (fog, characters, builds)
 	FlushDeferredAONormal();  // (47u)
 	cpuLast.execute = static_cast<float>(static_cast<double>(Qpc() - executeStart) * QpcMs());
 	if (!traced && backend.HasFailed()) {
@@ -11997,6 +12010,8 @@ void RayTracing::RunInteriorFrame()
 	// (46h) RTAO went out right behind it (second fence): DrawAmbientOcclusion uses it after Screen Space GI.
 	aoThisFrame = input.ao != nullptr && backend.GetStats().aoTracedLastFrame;
 	reflectThisFrame = input.reflect != nullptr && backend.GetStats().reflectSubmittedLastFrame;  // (48d)
+	flightLatch.aoTraced = aoThisFrame;  // (54f) the recorder's copy (DrawAmbientOcclusion consumes aoThisFrame)
+	flightLatch.reflectTraced = reflectThisFrame;
 	aoInteriorThisFrame = aoThisFrame;
 	aoModeThisFrame = aoThisFrame ? std::clamp(settings.AOModeInterior, 0, static_cast<int>(AOModeKind::Count) - 1) : -1;
 	if (!aoThisFrame)

@@ -4168,6 +4168,7 @@ namespace RayTracingRT
 		// (45n) Our queue idle between the builds / skinning and the trace (waiting for the game's depth copy).
 		stats_.lastQueueGapMs = begin >= prepEnd ? static_cast<float>(static_cast<double>(begin - prepEnd) * toMs) : 0.0f;
 		stats_.smoothedGpuMs = stats_.smoothedGpuMs > 0.0f ? stats_.smoothedGpuMs * 0.95f + stats_.lastGpuMs * 0.05f : stats_.lastGpuMs;
+		++stats_.gpuTimesRead;  // (54f) the flight recorder's "a new measurement arrived"
 	}
 
 	BlasHandle Backend::AllocateHandle()

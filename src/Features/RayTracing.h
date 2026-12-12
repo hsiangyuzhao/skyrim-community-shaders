@@ -1112,8 +1112,18 @@ public:
 	{
 		std::uint32_t sunFlags = 0, sunRules = 0, pointFlags = 0, pointBodyRules = 0, pointParams = 0, hairFlags = 0, pointScan = 0;
 	} flightWords;
+	// (54f) The recorder's own copy of what this frame's trace did, taken when the trace goes out. The live flags are consumed during the
+	// frame (DrawAmbientOcclusion clears aoThisFrame) and Early Prep refills skinDraws and the backend's build counters for the next frame
+	// before the next Prepass records this one; reset after each record and behind loading screens.
+	struct FlightLatch
+	{
+		bool aoTraced = false, reflectTraced = false, fogTraced = false;
+		std::uint32_t instances = 0, skinDraws = 0, blasBuilds = 0, blasCompactions = 0, skinBuilds = 0, groupBuilds = 0;
+	} flightLatch;
+	std::uint32_t flightGpuReadsSeen = 0;  // (54f) Backend::Stats::gpuTimesRead at the last record
 	void FlightRecordFrame();
 	void NoteFlightWords(const RayTracingRT::FrameInput& a_input);
+	void NoteFlightTrace(const RayTracingRT::FrameInput& a_input, bool a_traced);
 	bool SaveFlightRecorder(const char* a_reason);
 	/// A loading screen opened (any thread): every captured cell is dropped on the next frame.
 	/// (45k) a_open false: it closed (the warm-up starts).

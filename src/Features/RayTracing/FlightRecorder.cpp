@@ -153,7 +153,7 @@ namespace FlightRecorder
 			json services = json::array();
 			for (std::uint32_t s = 0; s < std::min(r.serviceCount, kServices); ++s)
 				services.push_back({ { "name", Text(r.services[s].name) }, { "running", r.services[s].running != 0 }, { "reason", Text(r.services[s].reason) } });
-			frames.push_back({ { "frame", r.frame }, { "frameMs", r.frameMs }, { "cpuMs", r.cpuMs }, { "gpuMs", r.gpuMs }, { "settingsHash", Hex(r.settingsHash) },
+			frames.push_back({ { "frame", r.frame }, { "frameMs", r.frameMs }, { "cpuMs", r.cpuMs }, { "gpuMs", r.gpuMs }, { "gpuMsSmoothed", r.gpuMsSmoothed }, { "gpuReadbacks", r.gpuReadbacks }, { "settingsHash", Hex(r.settingsHash) },
 				{ "status", r.status }, { "statusReason", Text(r.statusReason) }, { "services", services },
 				{ "point", { { "slotsPerPixel", r.pointK }, { "scanned", r.pointScan }, { "selected", r.pointSelected } } },
 				{ "instances", r.instances }, { "skinDraws", r.skinDraws },
@@ -196,6 +196,8 @@ namespace FlightRecorder
 				r.frameMs = f["frameMs"];
 				r.cpuMs = f["cpuMs"];
 				r.gpuMs = f["gpuMs"];
+				r.gpuMsSmoothed = f.value("gpuMsSmoothed", 0.0f);  // (54f) absent in older files
+				r.gpuReadbacks = f.value("gpuReadbacks", 0u);
 				r.settingsHash = std::stoull(f["settingsHash"].get<std::string>(), nullptr, 16);
 				r.status = f["status"];
 				CopyText(f["statusReason"].get<std::string>(), r.statusReason);

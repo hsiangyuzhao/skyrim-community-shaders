@@ -35,7 +35,9 @@ namespace FlightRecorder
 		std::uint64_t frame = 0;
 		double frameMs = 0.0;  // since the previous recorded frame
 		float cpuMs = 0.0f;    // Ray Tracing's render-thread CPU this frame
-		float gpuMs = 0.0f;    // the RT queue's GPU time (smoothed)
+		float gpuMs = -1.0f;   // (54f) raw: the RT queue's newest GPU time read back since the previous record (a frame a few submissions old); -1 = none arrived
+		float gpuMsSmoothed = 0.0f;     // (54f) the menu's smoothed value, for reference only
+		std::uint32_t gpuReadbacks = 0;  // (54f) GPU times read back since the previous record (> 1: only the newest is in gpuMs)
 		std::uint64_t settingsHash = 0;
 		std::uint32_t status = 0;  // RayTracing::Status
 		char statusReason[96]{};
