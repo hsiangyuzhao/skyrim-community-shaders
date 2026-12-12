@@ -844,7 +844,11 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const float t = q.CandidateTriangleRayT();
 		if (a_ownKey != 0u && key == a_ownKey) {
+#if defined(RT_POLICY_RECORD3)  // (S0.4 round 7, replay-only) not a TMin release: own instances are not candidates of this query by design
+			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
+#else
 			DBG_CAND(q, kVerdictRejected, kRuleTMin);  // the receiver's own instances keep the character ray's TMin
+#endif
 			continue;
 		}
 		if (a_owner != 0u && key == a_owner && t >= a_ownerTMax) {
