@@ -5427,7 +5427,6 @@ namespace RayTracingRT
 		// (53z) The debug tools: their views into the block (class table, per-pixel record, probe record) for the debug variants below. A probe
 		// frame starts from a zeroed record (a shorter ray list than the last probe's leaves nothing stale behind).
 		dbgPixelView_ = 0;
-		dbgPixelFour_ = a_input.debugTools.fourChannel;
 		dbgFrameNow_ = a_input.debugTools.on && !dbgTable_.empty() && EnsureDebugTools(textureWidth_, textureHeight_) && StageDebugTools(context, a_input);
 		dbgProbeNow_ = dbgFrameNow_ && a_input.debugTools.probe && !dbgProbeInFlight_;
 		if (!dbgFrameNow_ && a_input.debugTools.on)
