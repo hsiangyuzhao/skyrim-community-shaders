@@ -1564,13 +1564,13 @@ namespace RayTracingRT
 				return false;
 			}
 		}
-		if (!dbgPixel_.resource12 || dbgPixelWidth_ != a_width || dbgPixelHeight_ != a_height) {
+		if (!dbgPixel_.resource12 || dbgPixelWidth_ != a_width || dbgPixelHeight_ != a_height || (dbgPixelFour_ && dbgPixelFormat_ != DXGI_FORMAT_R32G32B32A32_UINT)) {
 			if (dbgPixel_.resource12)
 				Retire(dbgPixel_.resource12, 0, nullptr);
 			dbgPixel_ = {};
 			dbgPixelWidth_ = dbgPixelHeight_ = 0;
 			// R32G32_UINT where it is shareable, else the four-channel format (the shader writes .xy of either).
-			dbgPixelFormat_ = DXGI_FORMAT_R32G32_UINT;
+			dbgPixelFormat_ = dbgPixelFour_ ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32_UINT;
 			bool made = CreateSharedTexture(a_width, a_height, dbgPixelFormat_, true, true, dbgPixel_, "RayTracing DebugPixel", false);
 			if (!made) {
 				dbgPixel_ = {};
@@ -5427,6 +5427,7 @@ namespace RayTracingRT
 		// (53z) The debug tools: their views into the block (class table, per-pixel record, probe record) for the debug variants below. A probe
 		// frame starts from a zeroed record (a shorter ray list than the last probe's leaves nothing stale behind).
 		dbgPixelView_ = 0;
+		dbgPixelFour_ = a_input.debugTools.fourChannel;
 		dbgFrameNow_ = a_input.debugTools.on && !dbgTable_.empty() && EnsureDebugTools(textureWidth_, textureHeight_) && StageDebugTools(context, a_input);
 		dbgProbeNow_ = dbgFrameNow_ && a_input.debugTools.probe && !dbgProbeInFlight_;
 		if (!dbgFrameNow_ && a_input.debugTools.on)

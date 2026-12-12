@@ -160,6 +160,7 @@ static float g_dbgSelfT = 1e30;
 static uint g_dbgTransMask = 0u;  // (54e) kDbgTrans* of the armed sample
 #if defined(RT_POLICY_RECORD3)
 static uint g_dbgRuleMask = 0u;  // (S0.4 round 6) the third word of the armed sample
+static uint g_dbgRelClassMask = 0u;  // (S0.4 round 6) the fourth word: bits 0 - 15 every released candidate's class, bits 16 - 31 those released by kRuleAlpha
 #endif
 // (54e) S0.4: is the committed blocker / the nearest released candidate / the noted own-body hit a cut-out (a candidate with an alpha record,
 // instance ID != 0: alpha-tested or blended)? x bit 18 / y bit 28 of the pixel record. g_dbgCandCut: the candidate DbgRelease is called for.
@@ -182,6 +183,7 @@ void DbgPixelReset()
 	g_dbgTransMask = 0u;
 #if defined(RT_POLICY_RECORD3)
 	g_dbgRuleMask = 0u;
+	g_dbgRelClassMask = 0u;
 #endif
 	g_dbgHitCut = false;
 	g_dbgRelCut = false;
@@ -198,13 +200,16 @@ void DbgTransmit(uint a_alphaFlags, float a_block)
 
 void DbgRelease(uint a_rule, uint a_class, float a_t)
 {
+#if defined(RT_POLICY_RECORD3)
+	if (g_dbgPix) {  // every release along the sample's rays, not only the nearest
+		g_dbgRuleMask |= 1u << (a_rule & 15u);
+		g_dbgRelClassMask |= (1u << (a_class & 15u)) | (a_rule == kRuleAlpha ? 1u << (16u + (a_class & 15u)) : 0u);
+	}
+#endif
 	if (g_dbgPix && a_t < g_dbgRelT) {
 		g_dbgRelT = a_t;
 		g_dbgRelRule = a_rule;
 		g_dbgRelClass = a_class;
-#if defined(RT_POLICY_RECORD3)
-		g_dbgRuleMask |= 1u << (a_rule & 15u);
-#endif
 		g_dbgRelCut = g_dbgCandCut;  // (54e)
 	}
 }

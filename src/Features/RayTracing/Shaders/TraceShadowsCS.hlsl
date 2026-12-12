@@ -966,7 +966,7 @@ groupshared float gsT[64];
 	g_dbgCandMax = kProbeSunCandMax;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
 #if defined(RT_POLICY_RECORD3)
-	uint dbgRec3 = 0u;
+	uint dbgRec3 = 0u, dbgRec4 = 0u;
 #endif
 #endif
 #if defined(RT_CHARACTERS)
@@ -1231,9 +1231,11 @@ groupshared float gsT[64];
 					dbgRec = DbgPixelRecord(blocked ? 2u : 1u, 0u, blocked ? 1.0 : 0.0);
 #if defined(RT_POLICY_RECORD3)
 				dbgRec3 = g_dbgRuleMask;
+				dbgRec4 = g_dbgRelClassMask;
 #endif
 #if defined(RT_POLICY_RECORD3)
 					dbgRec3 = g_dbgRuleMask;
+					dbgRec4 = g_dbgRelClassMask;
 #endif
 				g_dbgPix = false;
 				g_dbgLight = 0xFFFFFFFFu;
@@ -1416,7 +1418,7 @@ groupshared float gsT[64];
 		if ((dbgRec.x & 0x30000u) == 0u && valid && (filled || skipped))
 			dbgRec.x |= 3u << 16u;  // not traced this frame: filled from its neighbours (pattern) or left to the engine's shadow map
 #if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = valid ? uint4(dbgRec, dbgRec3, 0u) : uint4(0x80000000u, 0u, 0u, 0u);
+		DbgPixel[p] = valid ? uint4(dbgRec, dbgRec3, dbgRec4) : uint4(0x80000000u, 0u, 0u, 0u);
 #else
 		DbgPixel[p] = valid ? dbgRec : uint2(0x80000000u, 0u);
 #endif

@@ -572,6 +572,7 @@ namespace RayTracingRT
 		bool probe = false;                    // a probe frame (the record and the pixel outputs are read back)
 		std::uint32_t probeX = 0, probeY = 0;  // render pixel
 		std::uint32_t serial = 0;              // echoed into the record (stale records are told apart)
+		bool fourChannel = false;              // (S0.4 round 6) tools\screplay's RT_POLICY_RECORD3 build: the per-pixel record is uint4 (the game never sets it)
 	};
 	struct FrameInput
 	{
@@ -2624,6 +2625,7 @@ namespace RayTracingRT
 		bool dbgPipelinesMade_ = false, dbgFailed_ = false;
 		SharedTexture dbgPixel_;  // R32G32_UINT (or R32G32B32A32_UINT where the first is not shareable); COMMON between frames
 		DXGI_FORMAT dbgPixelFormat_ = DXGI_FORMAT_UNKNOWN;
+		bool dbgPixelFour_ = false;  // (S0.4 round 6) DebugToolsInput::fourChannel
 		std::uint32_t dbgPixelWidth_ = 0, dbgPixelHeight_ = 0;
 		ComPtr<ID3D12Resource> dbgProbe_;          // kProbeBytes, UNORDERED_ACCESS between frames
 		ComPtr<ID3D12Resource> dbgProbeReadback_;  // the record, then kDbgPixelSlots placed footprints of one texel each

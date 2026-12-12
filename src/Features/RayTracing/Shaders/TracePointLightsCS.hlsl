@@ -2214,7 +2214,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	float dbgBestC = -1.0;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
 #if defined(RT_POLICY_RECORD3)
-	uint dbgRec3 = 0u;
+	uint dbgRec3 = 0u, dbgRec4 = 0u;
 #endif
 #endif
 	[unroll] for (uint k = 0u; k < 6u; ++k)
@@ -2334,6 +2334,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				dbgRec = dr;
 #if defined(RT_POLICY_RECORD3)
 				dbgRec3 = g_dbgRuleMask;
+				dbgRec4 = g_dbgRelClassMask;
 #endif
 				dbgBestC = bestC[k];
 			}
@@ -2660,7 +2661,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_DEBUG)
 	if (dbgPixelOut)
 #if defined(RT_POLICY_RECORD3)
-		DbgPixel[p] = uint4(dbgRec, dbgRec3, 0u);
+		DbgPixel[p] = uint4(dbgRec, dbgRec3, dbgRec4);
 #else
 		DbgPixel[p] = dbgRec;
 #endif
