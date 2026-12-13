@@ -5231,7 +5231,7 @@ namespace RayTracingRT
 		{
 			// (46g) This first ExecuteCommandLists (builds / TLAS) counts as execute too (it was inside record before).
 			ID3D12CommandList* prepLists[] = { list };
-			QueueExecute(prepLists[0]);  // (46q) right away, or staged for the submit thread
+			QueueExecute(QueueStep::Builds, prepLists[0]);  // (46q) right away, or staged for the submit thread
 		}
 		lap(split.execute);
 		ID3D12GraphicsCommandList4* traceList = context.traceList.Get();
@@ -5513,14 +5513,14 @@ namespace RayTracingRT
 					return Fail("D3D11 Signal (after ready)", hr);
 			}
 		}
-		QueueExecute(traceList);
+		QueueExecute(QueueStep::Trace, traceList);
 		pendingSunWait_ = 0;
 		if (splitSun) {
 			// (46m) The sun fence between the sun and the point lights (only our queue signals it, in increasing order).
 			const std::uint64_t sunValue = ++sunFenceValue_;
 			if (FAILED(hr = QueueSignal(sunFence_.Get(), sunValue, "D3D12 queue Signal (sun)")))
 				return Fail("D3D12 queue Signal (sun)", hr);
-			QueueExecute(context.pointList.Get());
+			QueueExecute(QueueStep::Point, context.pointList.Get());
 			pendingSunWait_ = sunValue;
 		}
 		lap(split.execute);
@@ -5536,7 +5536,7 @@ namespace RayTracingRT
 		if (aoFrame) {
 			if (afterValue != 0 && FAILED(hr = QueueWait(afterFence_.Get(), afterValue, "D3D12 queue Wait (after ready)")))
 				return Fail("D3D12 queue Wait (after ready)", hr);
-			QueueExecute(context.aoList.Get());
+			QueueExecute(QueueStep::AO, context.aoList.Get());
 			const std::uint64_t aoValue = ++aoFenceValue_;
 			if (FAILED(hr = QueueSignal(aoFence_.Get(), aoValue, "D3D12 queue Signal (RTAO)")))
 				return Fail("D3D12 queue Signal (RTAO)", hr);
@@ -5551,7 +5551,7 @@ namespace RayTracingRT
 		if (reflectFrame) {
 			if (!aoFrame && afterValue != 0 && FAILED(hr = QueueWait(afterFence_.Get(), afterValue, "D3D12 queue Wait (after ready)")))
 				return Fail("D3D12 queue Wait (after ready)", hr);
-			QueueExecute(context.reflectList.Get());
+			QueueExecute(QueueStep::Reflect, context.reflectList.Get());
 			const std::uint64_t reflectValue = ++reflectFenceValue_;
 			if (FAILED(hr = QueueSignal(reflectFence_.Get(), reflectValue, "D3D12 queue Signal (reflections)")))
 				return Fail("D3D12 queue Signal (reflections)", hr);
@@ -5562,7 +5562,7 @@ namespace RayTracingRT
 		// (49b) The fog rays last (behind the reflection list / RTAO / the trace), signalling the fourth fence: no D3D11 pass of this frame
 		// waits for them; the volumetric fog reads them next frame (WaitForFog, or the guard above before the next ready signal).
 		if (fogFrame) {
-			QueueExecute(context.fogList.Get());
+			QueueExecute(QueueStep::Fog, context.fogList.Get());
 			const std::uint64_t fogValue = ++fogFenceValue_;
 			if (FAILED(hr = QueueSignal(fogFence_.Get(), fogValue, "D3D12 queue Signal (fog)")))
 				return Fail("D3D12 queue Signal (fog)", hr);
@@ -5708,7 +5708,7 @@ namespace RayTracingRT
 		if (FAILED(hr = list->Close()))
 			return Fail("command list Close", hr);
 		lap(split.close);
-		QueueExecute(list);  // (46q) right away, or handed to the submit thread on the way out
+		QueueExecute(QueueStep::EarlyPrep, list);  // (46q) right away, or handed to the submit thread on the way out
 		lap(split.execute);
 		stats_.earlyCpuMs = static_cast<float>(QpcToMs(QpcNow() - cpuStart));
 		return true;
@@ -5930,7 +5930,7 @@ namespace RayTracingRT
 			return Fail("command list Close", hr);
 		if (failed_)
 			return false;
-		QueueExecute(list);  // (46q)
+		QueueExecute(QueueStep::BuildOnly, list);  // (46q)
 		const std::uint64_t doneValue = ++fenceValue_;
 		hr = QueueSignal(fence_.Get(), doneValue, "D3D12 queue Signal (build only)");
 		KickSubmits();
@@ -5948,10 +5948,35 @@ namespace RayTracingRT
 
 	// ---- (46q) RT: Submit on a Worker Thread -------------------------------------------------------------------------
 
-	HRESULT Backend::QueueExecute(ID3D12CommandList* a_list)
+	bool Backend::SetQueueAssignment(QueueStep a_step, QueueAssignment a_assignment)
+	{
+		const auto i = static_cast<std::size_t>(a_step);
+		if (i >= queueAssignment_.size())
+			return false;
+		if (a_assignment.type != D3D12_COMMAND_LIST_TYPE_DIRECT || a_assignment.priority != D3D12_COMMAND_QUEUE_PRIORITY_NORMAL) {
+			// (S1.4a C2) Only the one DIRECT / NORMAL queue exists: the step keeps it.
+			if (!queueAssignmentRefusedLogged_[i]) {
+				queueAssignmentRefusedLogged_[i] = true;
+				logger::warn("[RayTracing] Queue assignment of step {} (type {}, priority {}) does not exist; the step stays on the direct queue", i,
+					static_cast<int>(a_assignment.type), static_cast<int>(a_assignment.priority));
+			}
+			return false;
+		}
+		queueAssignment_[i] = a_assignment;
+		return true;
+	}
+
+	ID3D12CommandQueue* Backend::QueueFor(QueueStep a_step) const
+	{
+		// (S1.4a C2) Every accepted assignment is DIRECT / NORMAL (SetQueueAssignment): the one queue.
+		(void)a_step;
+		return queue_.Get();
+	}
+
+	HRESULT Backend::QueueExecute(QueueStep a_step, ID3D12CommandList* a_list)
 	{
 		if (!submitOn_) {
-			queue_->ExecuteCommandLists(1, &a_list);
+			QueueFor(a_step)->ExecuteCommandLists(1, &a_list);
 			return S_OK;
 		}
 		submitStaged_.push_back(SubmitOp{ SubmitOp::Kind::Execute, a_list, nullptr, 0, "D3D12 ExecuteCommandLists" });

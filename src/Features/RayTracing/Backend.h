@@ -958,10 +958,34 @@ namespace RayTracingRT
 		}
 	};
 
+	/// (S1.4a C2, specs/spec-s14.md §2.4) The steps whose command lists go to a queue: where each list is executed reads its step's
+	/// assignment. Only { DIRECT, NORMAL } exists (the one queue_, Backend.cpp Initialize); any other assignment is refused (logged once)
+	/// and the step keeps DIRECT / NORMAL. A later stage may add queues; until then this changes nothing.
+	enum class QueueStep : std::uint8_t
+	{
+		EarlyPrep,  // PrepareFrame's list (Early Prep: builds, skinning ahead of the frame)
+		Builds,     // ExecuteFrame's prep list (builds, compactions, skinning, TLAS)
+		BuildOnly,  // BuildOnly (loading / black screens)
+		Trace,      // the sun trace list
+		Point,      // the point-light list
+		AO,         // RTAO
+		Reflect,    // reflections
+		Fog,        // the fog tables
+		Count
+	};
+	struct QueueAssignment
+	{
+		D3D12_COMMAND_LIST_TYPE type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		D3D12_COMMAND_QUEUE_PRIORITY priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+	};
+
 	class Backend
 	{
 	public:
 		~Backend();
+		/// (S1.4a C2) Sets a step's queue; false (logged once per step) when the assignment does not exist (only DIRECT / NORMAL does).
+		bool SetQueueAssignment(QueueStep a_step, QueueAssignment a_assignment);
+		[[nodiscard]] QueueAssignment GetQueueAssignment(QueueStep a_step) const { return queueAssignment_[static_cast<std::size_t>(a_step)]; }
 
 		/// (S0.4 round 6) tools\screplay's RT_POLICY_RECORD3 build only: the per-pixel debug record is uint4. Not part of any recorded input
 		/// (the record format is unchanged); the game never calls it.
@@ -2379,7 +2403,9 @@ namespace RayTracingRT
 			std::vector<SubmitOp> ops;
 			std::int64_t kickQpc = 0;
 		};
-		HRESULT QueueExecute(ID3D12CommandList* a_list);
+		/// (S1.4a C2) a_step's queue (always queue_ while only DIRECT / NORMAL exists).
+		[[nodiscard]] ID3D12CommandQueue* QueueFor(QueueStep a_step) const;
+		HRESULT QueueExecute(QueueStep a_step, ID3D12CommandList* a_list);
 		HRESULT QueueSignal(ID3D12Fence* a_fence, std::uint64_t a_value, const char* a_what);
 		HRESULT QueueWait(ID3D12Fence* a_fence, std::uint64_t a_value, const char* a_what);
 		void KickSubmits();
@@ -2495,6 +2521,8 @@ namespace RayTracingRT
 		ComPtr<ID3D11Fence> fence11_;
 		ComPtr<ID3D12Device5> device_;
 		ComPtr<ID3D12CommandQueue> queue_;
+		std::array<QueueAssignment, static_cast<std::size_t>(QueueStep::Count)> queueAssignment_{};  // (S1.4a C2)
+		std::array<bool, static_cast<std::size_t>(QueueStep::Count)> queueAssignmentRefusedLogged_{};
 		ComPtr<ID3D12Fence> fence_;
 		std::array<CommandContext, kContexts> contexts_;
 		std::size_t cursor_ = 0;
