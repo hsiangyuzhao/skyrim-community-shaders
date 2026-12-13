@@ -110,6 +110,7 @@ namespace RayTracingRT
 		// 1. Root signatures: each as serialized at its creation, and the object made from it.
 		const std::pair<const char*, ID3D12RootSignature*> roots[] = { { "sun", rootSignature_.Get() }, { "point", pointRootSignature_.Get() },
 			{ "ao", aoRootSignature_.Get() }, { "reflect", reflectRootSignature_.Get() }, { "fog", fogRootSignature_.Get() }, { "skin", skinRootSignature_.Get() },
+			{ "skin-merged", skinMergedRootSignature_.Get() },  // (S1.4a C4)
 			{ "wind", windRootSignature_.Get() } };
 		for (const auto& [name, object] : roots) {
 			SelfTestReport::RootSignature r;
