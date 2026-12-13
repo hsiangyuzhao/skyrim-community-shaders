@@ -450,37 +450,21 @@ bool BodyRecvOpaque(BodyRecv r)
 	return r.code != kBodyKeyUnknown && r.code != 0u && (r.code & kBodyFrontKnown) != 0u;
 }
 
-// (53v) An octahedral snorm16 x 2 normal (SkinCharactersCS OctEncode).
-float3 OctDecode(uint p)
-{
-	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
-	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
-	const float t = max(-n.z, 0.0);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (S1.2) The published skinned-normals buffer's access (the table walk, the record load, OctDecode). Included here, where OctDecode was
+// defined before S1.2: the position keeps the DXIL identical (dxc declares intrinsics in first-use order).
+#include "CharacterNormals.hlsli"
 
-// (53v) Own Body: Smooth-Surface Ray Start: a character triangle's surface record (table t13 -> records t12 in the point trace, 32 bytes each)
+// (53v) Own Body: Smooth-Surface Ray Start: a character triangle's surface record (table t13 -> records t12 in the point trace, 32 bytes each;
+// read through CharacterNormals.hlsli, S1.2)
 // -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i, n_i)) n_i, with
 // dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
 bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
 {
 	o_origin = 0.0;
 	o_ns = 0.0;
-	const uint2 head = CharSurfaceTable.Load2(0u);
-	if (a_inst < head.x || a_inst - head.x >= head.y)
-		return false;
-	const uint2 entry = CharSurfaceTable.Load2((1u + a_inst - head.x) * 8u);
-	if (entry.x == 0xFFFFFFFFu || a_geom >= entry.y)
-		return false;
-	const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
-	if (a_prim >= member.y)
-		return false;
-	const uint base = (member.x + a_prim) * 32u;
-	const uint3 np = CharSurface.Load3(base);
-	const uint3 ep = CharSurface.Load3(base + 16u);
-	const float3 n0 = OctDecode(np.x), n1 = OctDecode(np.y), n2 = OctDecode(np.z);
-	const float2 e0 = f16tof32(uint2(ep.x, ep.x >> 16u)), e1 = f16tof32(uint2(ep.y, ep.y >> 16u)), e2 = f16tof32(uint2(ep.z, ep.z >> 16u));
+	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
+	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
+	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
 	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
 	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y;
 	const float3 lifted = a_hitP - (b0 * min(d0, 0.0) * n0 + b1 * min(d1, 0.0) * n1 + b2 * min(d2, 0.0) * n2);
@@ -501,16 +485,8 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ns)
 {
 	o_ns = 0.0;
-	const uint2 head = CharSurfaceTable.Load2(0u);
-	if (a_inst < head.x || a_inst - head.x >= head.y)
-		return false;
-	const uint2 entry = CharSurfaceTable.Load2((1u + a_inst - head.x) * 8u);
-	if (entry.x == 0xFFFFFFFFu || a_geom >= entry.y)
-		return false;
-	const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
-	if (a_prim >= member.y)
-		return false;
-	const uint3 np = CharSurface.Load3((member.x + a_prim) * 32u);
+	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
+	const uint3 np = CHAR_SURFACE_NORMAL_WORDS(CHAR_SURFACE_RECORD_BYTE(rec, a_prim));
 	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecode(np.x) + a_bary.x * OctDecode(np.y) + a_bary.y * OctDecode(np.z);
 	const float len = length(ns);
 	if (!(len > 1e-4))
