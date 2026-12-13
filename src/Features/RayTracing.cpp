@@ -232,6 +232,18 @@ namespace
 	// (53ax) TracePointLightsCS kParamTransmit (bit 14) and Own Clothing Cut-outs: Shadow Strength x 255 in bits 15 - 22 (all exact in a float).
 	constexpr std::uint32_t kPointParamTransmit = 16384u, kPointParamClothStrengthShift = 15u;
 	constexpr std::uint32_t kPointParamAimOwnLamp = 8388608u;  // (53ax) bit 23: Direct Fills: Own-Body Shadow Toward the Lamp
+	/// (S1.2, D4) The one "need character normals" rule: does a reader of the published skinned-normals buffer (Backend::CharacterNormals,
+	/// CharacterNormalsLayout.h) run this frame? The sun (TraceShadowsCS): Own Body From the Smooth Surface (53ac) or Other Actors: No
+	/// Character TMin (53ao: VisNearOthers' entering test); the point lights (TracePointLightsCS, characters traced): Own Body Smooth-Surface
+	/// Ray Start or its debug view (53v) or Other Actors: No Character TMin (53ao). Evaluated where the two passes are prepared: the point
+	/// pass writes its part (PreparePointLights), the sun ORs its part after (same value and order as before S1.2).
+	constexpr bool CharacterNormalsWanted(std::uint32_t a_sunFlags, std::uint32_t a_pointFlags, std::uint32_t a_pointBodyRules, std::uint32_t a_pointParams)
+	{
+		const bool sun = (a_sunFlags & (kFlagSunOtherTMin0 | kFlagSunOwnBody)) != 0u;
+		const bool point = (a_pointFlags & kPointFlagCharacters) != 0u &&
+		                   ((a_pointBodyRules & (kPointBody2Smooth | kPointBody2DebugNormal)) != 0u || (a_pointParams & kPointParamOtherTMin0) != 0u);
+		return sun || point;
+	}
 	constexpr std::uint32_t kPointFlagMemoryless = 536870912u;   // (50n) TracePointLightsCS: Memoryless Per-Pixel Choice (GPU)
 	constexpr std::uint32_t kPointFlagRemainder = 1073741824u;   // (50n) TracePointLightsCS: Remainder Ray (Ratio Estimator)
 	constexpr std::uint32_t kPointFlagStickySameSurface = 268435456u;  // (50l) TracePointLightsCS: Stable Light Choice: Same Surface Only
@@ -4164,12 +4176,10 @@ void RayTracing::RunFrame()
 	// (53ac) The sun's own-body rule reads the scene's character surface records too (made this frame only when someone asks).
 	// (53ac) and DepthMask's skin mark (PrepareCS RT_BODY_MARK): the rule is for opaque skin receivers only (a hair / cut-out pixel over the
 	// scalp would otherwise take the scalp's smooth start and own-body skip). Made for the sun too, the point flags untouched.
-	if (traceFlags & kFlagSunOtherTMin0)
-		input.characterNormals = true;  // (53ao) VisNearOthers reads the character surface records (the entering test)
-	if (traceFlags & kFlagSunOwnBody) {
-		input.characterNormals = true;
+	if (CharacterNormalsWanted(traceFlags, 0u, 0u, 0u))
+		input.characterNormals = true;  // (S1.2, D4) the sun's part (53ac own body, 53ao VisNearOthers' entering test), ORed onto the point pass's
+	if (traceFlags & kFlagSunOwnBody)
 		bodyMarkThisFrame = true;
-	}
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
 	// (47r) "Point Lights: Reuse the Sun's Surface Probe Everywhere" (PointProbeShareAll): the non-alpha variant too (Low / Medium
@@ -7234,8 +7244,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
 	a_input.pointLights = &pointInput;
 	// (53v) Own Body: Smooth-Surface Ray Start reads the scene's character normals buffer (made this frame only when asked).
-	a_input.characterNormals = (flags & kPointFlagCharacters) != 0u && ((bodyRules & (kPointBody2Smooth | kPointBody2DebugNormal)) != 0u ||
-	                                                                 (paramWord & kPointParamOtherTMin0) != 0u);  // (53ao) VisNearOthers reads the records (the entering test)
+	a_input.characterNormals = CharacterNormalsWanted(0u, flags, bodyRules, paramWord);  // (S1.2, D4) the point pass's part (53v smooth start / debug view, 53ao)
 	pointK = K;
 	return true;
 }

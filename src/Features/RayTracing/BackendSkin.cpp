@@ -107,8 +107,8 @@ namespace RayTracingRT
 		// (53v) The surface record pass (same root signature): not fatal (characters are then traced without their smooth start).
 		psoDesc.CS.pShaderBytecode = g_SkinSurfaceCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinSurfacePipeline_)))) {
-			skinSurfacePipeline_.Reset();
+		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&normals_.pipeline)))) {
+			normals_.pipeline.Reset();
 			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable", Hr(hr));
 		}
 		return true;
@@ -1214,31 +1214,6 @@ namespace RayTracingRT
 
 namespace RayTracingRT
 {
-	void Backend::RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list)
-	{
-		// (53v) Smooth-Surface Ray Start: one SkinSurfaceCS dispatch per job (a merged character's member shape with normals) into its records,
-		// from the shape's skinned output (the pose its merged BLAS holds: skinned this frame or kept) and its indices. Both pools stay shader
-		// resources (the skinning and the builds put them back); the record buffer goes to UAV and back.
-		if (!surfWanted_ || surfJobs_.empty() || !skinSurfacePipeline_ || !skinRootSignature_ || !charSurf_)
-			return;
-		auto toUav = SkinTransition(charSurf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		a_list->ResourceBarrier(1, &toUav);
-		a_list->SetComputeRootSignature(skinRootSignature_.Get());
-		a_list->SetPipelineState(skinSurfacePipeline_.Get());
-		const D3D12_GPU_VIRTUAL_ADDRESS surface = charSurf_->GetGPUVirtualAddress();
-		for (const auto& job : surfJobs_) {
-			const auto& shape = skins_[job.shape];
-			const std::uint32_t constants[4] = { shape.triangles, job.base, 0u, shape.vertices };
-			a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
-			a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.index));
-			a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.output));
-			a_list->SetComputeRootUnorderedAccessView(3, surface);
-			a_list->Dispatch((shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
-		}
-		auto back = SkinTransition(charSurf_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-		a_list->ResourceBarrier(1, &back);
-	}
-
 	// ---------------------------------------------------------------------------------------------
 	// (54e) S0.4 policy switch "Hair Density Counted Once" (R100), ported from the audited 53bb "Each Layer Counted Once" (dbab02fae,
 	// a5f1d1d5e): its twin part only (kVisBbTwin). 53bb found the twins on the CPU side (Characters::ResolveHairTwins); the replay has no

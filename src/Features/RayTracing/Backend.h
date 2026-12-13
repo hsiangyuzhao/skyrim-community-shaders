@@ -24,6 +24,7 @@
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
+#include "CharacterNormalsLayout.h"  // (S1.2) the published skinned-normals buffer's layout
 
 /**
  * @brief (45, RT prototype) The ray tracer's own D3D12 side: device, queue, BLAS/TLAS, trace pass.
@@ -1288,8 +1289,8 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kNpcMask = 0x04;
 		/// VRAM for skinned characters (buffers + BLASes); shapes past it keep their shadow-map shadow.
 		static constexpr std::uint64_t kSkinBudgetBytes = 512ull << 20;
-		static constexpr std::uint64_t kCharSurfMaxRecords = 4ull << 20;  // (53v) character normals records (128 MB at most; past it: no records)
-		static constexpr std::uint64_t kCharSurfRecordBytes = 32;       // (53v) SkinCharactersCS SKIN_SURFACE record
+		static constexpr std::uint64_t kCharSurfMaxRecords = CharacterNormalsLayout::kMaxRecords;   // (53v) character normals records (128 MB at most; past it: no records)
+		static constexpr std::uint64_t kCharSurfRecordBytes = CharacterNormalsLayout::kRecordBytes;  // (53v) SkinCharactersCS SKIN_SURFACE record
 
 		// (47l) Foliage sway (BackendWind.cpp). Its pipeline is created with the others; everything else on first use only.
 		/// The posing shader exists and nothing of the wind path failed.
@@ -2544,20 +2545,36 @@ namespace RayTracingRT
 		// (45i) Skinned characters.
 		ComPtr<ID3D12RootSignature> skinRootSignature_;
 		ComPtr<ID3D12PipelineState> skinPipeline_;       // SkinCharactersCS
-		// (53v) Smooth-Surface Ray Start: SkinCharactersCS with SKIN_SURFACE (null: no surface records), the record buffer (kCharSurfRecordBytes per triangle,
-		// rewritten every frame for the merged characters in the TLAS, laid out in TLAS order), this frame's jobs and table (StageCharSurface).
-		ComPtr<ID3D12PipelineState> skinSurfacePipeline_;
-		ComPtr<ID3D12Resource> charSurf_;
-		std::uint64_t charSurfRecords_ = 0;  // capacity (triangles)
+		// (53v; S1.2 owner unit) The published skinned-normals buffer ("character normals"; layout CharacterNormalsLayout.h and spec-batch53v.md
+		// "Scene: skinned normals buffer"): one owner, this struct, and one file, BackendNormals.cpp. Made in a frame only when
+		// FrameInput::characterNormals asks (RayTracing::CharacterNormalsWanted). Readers bind the records and the table as two ranges of their
+		// descriptor table (kDynPointCharSurf / kDynPointCharTable) and read them through Shaders/CharacterNormals.hlsli. Its counters stay in
+		// SkinStats (surface*: the menu and the F7 trace read them there); the per-context table upload buffers stay in CommandContext.
 		struct SurfaceJob
 		{
 			SkinHandle shape = kInvalidSkin;
 			std::uint32_t base = 0;  // first record
 		};
-		std::vector<SurfaceJob> surfJobs_;
-		std::vector<std::uint32_t> surfTable_;  // uint2 entries: [0] (first character instance, character instances), then per character instance
-		                                        // (first member entry, members), then per member (first record, triangles); 0 triangles = none
-		bool surfWanted_ = false;  // this frame asked for them (FrameInput::characterNormals)
+		struct CharacterNormals
+		{
+			ComPtr<ID3D12PipelineState> pipeline;  // SkinCharactersCS with SKIN_SURFACE (null: no records)
+			ComPtr<ID3D12Resource> records;        // kCharSurfRecordBytes per triangle, rewritten every frame for the merged characters in the TLAS (TLAS order)
+			std::uint64_t capacity = 0;            // records (triangles)
+			std::vector<SurfaceJob> jobs;          // this frame's record jobs
+			std::vector<std::uint32_t> table;      // this frame's table (uint2 entries, CharacterNormalsLayout.h)
+			bool wanted = false;                   // this frame asked for them (FrameInput::characterNormals)
+			// This frame's build in the TLAS loop (NormalsBegin / NormalsAlphaInstance / NormalsGroup, then NormalsPublish).
+			std::uint32_t charBase = 0;            // the first character instance
+			std::vector<std::uint32_t> inst;       // uint2 per character instance: (member entry relative to the member list, members)
+			std::vector<std::uint32_t> members;    // uint2 per member: (first record, triangles)
+			std::uint64_t frameRecords = 0;
+		};
+		CharacterNormals normals_;
+		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
+		void NormalsAlphaInstance();
+		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);
+		void NormalsPublish(ID3D12GraphicsCommandList4* a_list);
+		void NormalsRelease();
 		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list);
 		void StageCharSurface(CommandContext& a_context);
 		void StageNullCharSurface();
