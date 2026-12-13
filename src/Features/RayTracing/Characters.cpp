@@ -1453,6 +1453,7 @@ namespace RayTracingCharacters
 				classFacts.underFaceGen = UnderFaceGen(a_geometry);
 		}
 
+		std::optional<RayTracingRT::Laps::Scope> recordLap(std::in_place, RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) the record stays (spec-s14 §8.2)
 		auto shape = std::make_unique<Shape>();
 		shape->geometry = RE::NiPointer<RE::BSGeometry>(a_geometry);
 		shape->signature = a_signature;
@@ -1483,6 +1484,7 @@ namespace RayTracingCharacters
 		}
 		shape->tinyChecked = tinyChecked;
 		recordClock_.Add(static_cast<double>(Qpc() - recordStart) * QpcMs());
+		recordLap.reset();
 
 		// (S1.1a) The engine reads of the vertex data, partitions, bones and material (SEH-guarded) into SceneCore facts; the capture itself in
 		// CharacterCore::CaptureSkin. shape->skin and shape->bones (the per-frame bone reads) are filled here.
@@ -1514,11 +1516,14 @@ namespace RayTracingCharacters
 		};
 		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_);
 		RayTracingCharacterCore::SkinOut out;
-		RayTracingRT::Laps::Scope processLap(RayTracingRT::Laps::Process);  // (S1.4a C3) our layout work from the facts (its Backend calls: Commit)
+		// (S1.4a C3, fix SF2) Proc = the pure skin build S1.4c moves to a job (spec-s14 §8.2); its Backend calls count as Commit (RecScope).
+		std::optional<RayTracingRT::Laps::Scope> processLap(std::in_place, RayTracingRT::Laps::Process);
 		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature, shape->record,
 			RayTracingCharacterCore::SkinStats{ stats_.skipNoCpuData, stats_.skipBadData, stats_.skipGeometryType, stats_.dynamicShapes, stats_.skipPlacement, stats_.paletteMode,
 				stats_.globalMode, stats_.refreshKeptMaterial, stats_.skipAlphaFailed, stats_.skipBackend },
 			log, out);
+		processLap.reset();
+		RayTracingRT::Laps::Scope commitLap(RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) the shape from the build: commit (spec-s14 §8.2)
 		if (result == RayTracingCharacterCore::SkinResult::Skipped)
 			return nullptr;
 		shape->handle = out.handle;
@@ -1868,6 +1873,7 @@ namespace RayTracingCharacters
 				if (shape) {
 					// (49m) Refresh Changed Character Shapes: the vertex sample it was captured with ((53k) and its decoded positions).
 					shape->content = refreshShapes_ ? ContentHash(entry.geometry, shape->samples, &shape->face) : 0;
+					RayTracingRT::Laps::Scope joinLap(RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) joining the actor: commit (spec-s14 §8.2)
 					shape->parts = entry.parts;
 					shape->capturedFrame = frame_;
 					if (replaced && inPlace_ && shape->grouped && replaced->grouped)
@@ -1883,7 +1889,7 @@ namespace RayTracingCharacters
 			// (S1.1b) Capture-time hair twins: only when the actor's shape set changed (never per frame).
 			if (actor->twinsDirty) {
 				actor->twinsDirty = false;
-				RayTracingRT::Laps::Scope twinLap(RayTracingRT::Laps::Process);  // (S1.4a C3)
+				RayTracingRT::Laps::Scope twinLap(RayTracingRT::Laps::Commit);  // (S1.4a C3, fix SF2) twins stay at the commit (spec-s14 §8.2)
 				AssignTwins(*actor);
 			}
 			// A refused shape is judged again only when its geometry changes identity.

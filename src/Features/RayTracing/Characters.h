@@ -135,8 +135,7 @@ namespace RayTracingCharacters
 		float candidatesMs = 0.0f;
 		float readsMs = 0.0f;
 		float captureMs = 0.0f;
-		// (S1.4a C3) capture sub-laps (RtLaps.h): commit = time in Backend entry points, process = the skin layout (CharacterCore::CaptureSkin) and
-		// hair twins outside them, read = the rest (engine reads of new and changed shapes). Timing only.
+		// (S1.4a C3, fix SF2) capture sub-laps on the spec-s14 §8.2 cut line (definitions: RtLaps.h); read + process + commit = captureMs. Timing only.
 		float captureReadMs = 0.0f, captureProcessMs = 0.0f, captureCommitMs = 0.0f;
 		float commitMs = 0.0f;
 		float filterMs = 0.0f;

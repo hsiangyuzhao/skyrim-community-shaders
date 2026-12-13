@@ -806,8 +806,14 @@ namespace RayTracingScene
 	{
 		// (45e) Placement check and placement: SceneCore::PlaceVertices (S1.1a); the counts and the log stay here.
 		RayTracingSceneCore::PlaceResult result;
-		const bool placed = RayTracingSceneCore::PlaceVertices(a_bytes, a_count, a_stride, a_positionOffset, a_fullPrecision, RayTracingSceneCore::ToXform(a_shape->world),
-			RayTracingSceneCore::ToSphere(a_shape->worldBound), a_originX, a_originY, o_positions, a_local, result);
+		// (S1.4a C3, fix SF2) The engine's transform and bound are read first (Read); the placement itself counts in the caller's part. The same values
+		// as before, only named.
+		std::optional<RayTracingRT::Laps::Scope> readLap(std::in_place, RayTracingRT::Laps::Read);
+		const auto xform = RayTracingSceneCore::ToXform(a_shape->world);
+		const auto sphere = RayTracingSceneCore::ToSphere(a_shape->worldBound);
+		readLap.reset();
+		const bool placed = RayTracingSceneCore::PlaceVertices(a_bytes, a_count, a_stride, a_positionOffset, a_fullPrecision, xform, sphere, a_originX, a_originY,
+			o_positions, a_local, result);
 		switch (result.placement) {
 		case RayTracingSceneCore::Placement::Unchecked:
 			++stats_.placementUnchecked;
@@ -910,31 +916,43 @@ namespace RayTracingScene
 
 	bool Scene::AppendShape(Cell& a_cell, RE::BSTriShape* a_shape, bool a_landscape)
 	{
+		// (S1.4a C3, fix SF2) Sub-laps on the spec-s14 §8.1 cut line (RtLaps.h): Read = the engine reads (ReadMesh with its MeshLayout /
+		// MeshFinish, the two-sided / colour / material facts, the world transform and bound inside PlaceVertices), Process = exactly what S1.4b
+		// moves to a job (PlaceVertices' placement, AppendPlaced), Commit = what stays on the render thread (NewRecord, the cell's lists,
+		// IndexGeometry, AddRecord, every Backend call). Timing only: the calls and their order are unchanged.
+		namespace Laps = RayTracingRT::Laps;
 		static thread_local RawMesh mesh;
-		if (!ReadMesh(a_shape, a_landscape, mesh))
-			return false;
-		// (S1.4a C3) From here our own work on the copies (Process); the engine reads below (material and colour facts) count as Read and
-		// the Backend calls as Commit (RtLaps.h).
-		RayTracingRT::Laps::Scope processLap(RayTracingRT::Laps::Process);
+		{
+			Laps::Scope readLap(Laps::Read);
+			if (!ReadMesh(a_shape, a_landscape, mesh))
+				return false;
+		}
 
 		const double originX = static_cast<double>(a_cell.x) * kCellUnits;
 		const double originY = static_cast<double>(a_cell.y) * kCellUnits;
 		static thread_local std::vector<float> placed;
-		if (!PlaceVertices(a_shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, originX,
-				originY, placed, false))
-			return false;
+		{
+			Laps::Scope processLap(Laps::Process);  // PlaceVertices books its transform / bound reads as Read itself
+			if (!PlaceVertices(a_shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, originX,
+					originY, placed, false))
+				return false;
+		}
 
+		std::optional<Laps::Scope> lap(std::in_place, Laps::Read);
 		const int side = (!a_landscape && IsTwoSided(a_shape)) ? 1 : 0;  // (46n) one-sided and two-sided shapes in separate chunks
 		// (48f) Capture Materials: every shape of the cell appends its triangles' attributes (material none when it has no texture), so a chunk's
 		// attributes always match its triangles one to one; the shape's material is held by the cell.
 		const bool attributes = config_.materials && gatherBackend_ && gatherBackend_->MaterialsEnabled();
 		// (S1.1b) The record (S1.2 review S3: before the material, whose row is the record's kind: land quadrants get none). (S6) The cell
 		// reference whose 3D is walked (land quadrants: none).
+		lap.reset();
+		lap.emplace(Laps::Commit);
 		auto record = NewRecord(a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell, false,
 			a_landscape ? nullptr : gatherRef_, a_landscape ? nullptr : gatherRoot_);
+		lap.reset();
 		std::uint16_t material = RayTracingRT::kNoMaterial;
 		if (attributes) {
-			RayTracingRT::Laps::Scope readLap(RayTracingRT::Laps::Read);  // (S1.4a C3) the material facts (its Backend call: Commit)
+			Laps::Scope readLap(Laps::Read);  // the material facts (its Backend call: Commit)
 			material = AcquireShapeMaterial(*gatherBackend_, a_shape, record);
 			if (material != RayTracingRT::kNoMaterial)
 				a_cell.materials.push_back(material);
@@ -944,12 +962,15 @@ namespace RayTracingScene
 		const bool countColors = config_.vertexColors && !a_landscape;  // (53o)
 		if (countColors)
 		{
-			RayTracingRT::Laps::Scope readLap(RayTracingRT::Laps::Read);  // (S1.4a C3)
+			Laps::Scope readLap(Laps::Read);
 			colors = ReadColorFacts(a_shape);
 		}
 		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
+		lap.emplace(Laps::Process);  // a full non-spatial chunk is closed inside (its CreateBlas: Commit)
 		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
 			countColors ? &colors : nullptr, config_.treeVertexColors);
+		lap.reset();
+		lap.emplace(Laps::Commit);
 		a_cell.geometries.emplace_back(a_shape);
 		IndexGeometry(a_shape, true);
 		AddRecord(a_shape, std::move(record));  // (S1.1b)
@@ -1547,6 +1568,9 @@ namespace RayTracingScene
 		if (auto* shape = CheckShape(a_object, false, config_.cutoutAsOpaque, AlphaKinds(), &alpha, &foliage)) {
 			if (alpha) {
 				// (45h) Its own non-opaque BLAS (shared per mesh) and instance, like an object.
+				// (S1.4a C3, fix SF2) A cut-out inside a cell stays on the render thread in S1.4b (its BLAS is shared per mesh through the mesh cache;
+				// spec-s14 §8.1): Commit, its engine reads Read (Scene::CaptureAlphaShape).
+				std::optional<RayTracingRT::Laps::Scope> cutoutLap(std::in_place, RayTracingRT::Laps::Commit);
 				ObjectShape alphaShape;
 				// (S1.1b) The record (S1.2 review S3: built first, its kind decides the material; registered on success). (S1.1 review SF2) The
 				// caster filter consumes the accept decision's own foliage value, as before; the record's legacy value is checked against it by
@@ -1565,6 +1589,7 @@ namespace RayTracingScene
 					}
 					return;
 				}
+				cutoutLap.reset();
 				// Its cut-out cannot be traced: the 45g rules decide (opaque edge-only cut-out, or left out).
 				if (ShapeRejectReason(shape, false, config_.cutoutAsOpaque, nullptr))
 					return;
@@ -1581,6 +1606,9 @@ namespace RayTracingScene
 	{
 		auto& alphaStats = stats_.alpha;
 		AlphaSource source;
+		// (S1.4a C3, fix SF2) Inside a capture session (RtLaps.h) the engine reads below count as Read; the rest stays in the caller's part
+		// (Commit for a cut-out inside a cell: CaptureObject).
+		std::optional<RayTracingRT::Laps::Scope> readLap(std::in_place, RayTracingRT::Laps::Read);
 		// (47h) true: a blend-only shape reaches here only through ShapeRejectReason under the Cut-outs setting.
 		if (!GetAlphaSource(a_shape, source, true)) {
 			++alphaStats.failedTexture;
@@ -1589,16 +1617,25 @@ namespace RayTracingScene
 		auto* data = a_shape->GetGeometryRuntimeData().rendererData;
 		const auto& counts = a_shape->GetTrishapeRuntimeData();
 		const MeshKey key{ data, counts.vertexCount, counts.triangleCount, static_cast<std::uint8_t>(source.vertexAlpha ? 2 : 1) };
+		readLap.reset();
 		// (S1.1a) The BLAS / texture / record / material: SceneCore::CaptureAlphaShape; the engine mesh is read through the reader only when new.
 		RayTracingSceneCore::MeshReader reader;
-		reader.read = [&](RawMesh& o_mesh) { return ReadMesh(a_shape, false, o_mesh); };
+		reader.read = [&](RawMesh& o_mesh) {
+			RayTracingRT::Laps::Scope meshLap(RayTracingRT::Laps::Read);
+			return ReadMesh(a_shape, false, o_mesh);
+		};
 		reader.place = [&](const RawMesh& a_mesh, std::vector<float>& o_local) {
 			return PlaceVertices(a_shape, a_mesh.vertexBytes.data(), a_mesh.vertexCount, a_mesh.stride, a_mesh.positionOffset, a_mesh.fullPrecision, 0.0, 0.0, o_local, true);
 		};
 		const RayTracingSceneCore::CaptureConfig config{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy };
-		const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(a_shape) : RayTracingSceneCore::ColorFacts{};
+		RayTracingSceneCore::ColorFacts colors{};
+		if (config_.vertexColors) {
+			RayTracingRT::Laps::Scope colorLap(RayTracingRT::Laps::Read);
+			colors = ReadColorFacts(a_shape);
+		}
 		// (48h) The emission the cut-out's material gets: read only once the texture and record are made (as before the seam).
 		const std::function<RayTracingRT::MaterialEmission()> emission = [&] {
+			RayTracingRT::Laps::Scope emissionLap(RayTracingRT::Laps::Read);
 			RayTracingRT::MaterialEmission value{};
 			auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
 			ReadShapeEmission(a_shape, lighting, value);
@@ -2210,6 +2247,9 @@ namespace RayTracingScene
 		stats_.cellsNotAttached = notAttached;
 
 		const std::int64_t gatherStart = Qpc();
+		// (S1.4a C3, fix SF2) The sub-lap session spans exactly rt_gather (gatherStart .. registrationStart): read + proc + commit = rt_gather.
+		RayTracingRT::Laps::State gatherLaps;
+		RayTracingRT::Laps::Session gatherSession(gatherLaps);
 		times_.gridDiff = static_cast<float>(static_cast<double>(gatherStart - frameStart) * QpcMs());
 		// 4. Capture, nearest cells first, within the budget.
 		RE::NiPoint3 eye{};
@@ -2220,8 +2260,6 @@ namespace RayTracingScene
 			eye = camera->world.translate;
 		const double qpcPerMs = 1.0 / QpcMs();
 		const std::int64_t deadline = frameStart + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) * qpcPerMs);
-		RayTracingRT::Laps::State gatherLaps;  // (S1.4a C3)
-		RayTracingRT::Laps::Session gatherSession(gatherLaps);
 		for (;;) {
 			Cell* nearest = nullptr;
 			float best = FLT_MAX;

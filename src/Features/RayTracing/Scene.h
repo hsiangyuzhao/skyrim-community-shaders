@@ -156,8 +156,7 @@ namespace RayTracingScene
 		float update = 0.0f;        // whole Update
 		float gridDiff = 0.0f;      // grid diff, re-validation of captured references, new cells
 		float gather = 0.0f;        // cell capture (budgeted)
-		// (S1.4a C3) gather sub-laps (RtLaps.h): commit = time in Backend entry points, process = placement / chunk append / chunk close / records
-		// outside them, read = the rest of the capture (traversal, CPU copies, facts). Timing only.
+		// (S1.4a C3, fix SF2) gather sub-laps on the spec-s14 §8.1 cut line (definitions: RtLaps.h); read + process + commit = gather. Timing only.
 		float gatherRead = 0.0f, gatherProcess = 0.0f, gatherCommit = 0.0f;
 		float registration = 0.0f;  // caster filter registration of built cells / shapes
 		float objects = 0.0f;       // object validation + scan (doors, items, trees)

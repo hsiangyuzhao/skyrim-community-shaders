@@ -1,12 +1,16 @@
 #pragma once
 
-// (S1.4a C3, specs/spec-s14.md §6 S1.4a) Sub-lap timing of the capture work (F7 rt_gather_* / rt_chcap_*): which part of a capture the
-// calling thread is in. Timing only (QPC reads); nothing here changes what runs.
-//   Read    the engine reads (scene-graph traversal, CPU copies of vertices / indices, property facts) -- the default part of a session
-//   Process our own work on copies (placement, classification, chunk / skin layout)
-//   Commit  hand-off to the Backend (BLAS / skin shape creation, materials, alpha textures and infos, releases)
-// A Session (the capture loop of Scene::Update / Characters::Update) collects; Scopes switch the part for their lifetime and nest (a Commit
-// inside a Process scope counts as Commit). Outside a Session a Scope is one thread-local read.
+// (S1.4a C3, specs/spec-s14.md §6 S1.4a; definitions fixed by review-s14a SF2 to the §8 cut line) Sub-lap timing of the capture work (F7
+// rt_gather_* / rt_chcap_*): which part of a capture the calling thread is in. Timing only (QPC reads); nothing here changes what runs.
+//   Process  exactly the work S1.4b / S1.4c would move to a job: cells: PlaceVertices' placement, AppendPlaced, the chunk close (FlushStaged /
+//            CloseChunk) without its BLAS creation; characters: CharacterCore::CaptureSkin without its Backend calls
+//   Commit   what stays on the render thread after the job: every Backend entry point (RecScope), NewRecord, the cell's lists, IndexGeometry,
+//            AddRecord, cut-out shapes inside cells (they stay synchronous, their engine reads excepted), character hair twins
+//   Read     the rest of the session: the engine reads (traversal, ReadMesh with MeshLayout / MeshFinish, the world transform and bound,
+//            two-sided / colour / material / alpha facts, character facts) and the loop bookkeeping between them (it stays too)
+// The gather session spans exactly rt_gather, the character session exactly rt_ch_capture: read + process + commit = the column.
+// Scopes switch the part for their lifetime and nest (a Commit inside a Process scope counts as Commit). Outside a session a Scope is one
+// thread-local read.
 
 #include <cstdint>  // QueryPerformanceCounter: Windows.h through the forced PCH (plugin and screplay)
 
