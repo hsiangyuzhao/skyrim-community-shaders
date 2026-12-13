@@ -88,6 +88,7 @@ namespace RayTracingShapeClass
 	inline constexpr std::uint8_t kFormGrass = 37, kFormTree = 38, kFormFlora = 39;
 	inline constexpr std::uint64_t kShaderTreeAnim = 1ull << 61;
 	inline constexpr int kNotCaptured = -2;  // a fact the snapshot does not record (old captures)
+	inline constexpr int kSameAsLegacy = -3;  // CharacterFacts::headPartTypeData: the legacy lookup's value
 
 	// RayProbe::PartClass values the legacy part class returns (RayProbe.h).
 	inline constexpr std::uint8_t kPartBody = 1, kPartHead = 2, kPartHair = 3, kPartEyes = 4, kPartBrows = 5, kPartHands = 6, kPartClothing = 7, kPartPhysics = 8;
@@ -105,7 +106,11 @@ namespace RayTracingShapeClass
 		float boundRadius = 0.0f;      // world bound radius
 		bool physics = false;          // HDT extra data on the chain up to the actor's root (IsPhysicsPart)
 		bool physicsKnown = true;      // false: substituted (old captures)
-		int headPartType = -1;         // BGSHeadPart type whose editor ID is the shape name; -1 none; kNotCaptured
+		int headPartType = -1;         // BGSHeadPart type whose editor ID is the shape name, the NPC's own list (PartClassOf's lookup); -1 none; kNotCaptured
+		// (S1.1 review) The data rules' head-part type: the NPC's own list, then its race's default head parts for its sex (eyes, brows and hair
+		// of NPCs without overrides). kSameAsLegacy = headPartType (screplay: the snapshot records one lookup). The editor ID == shape name join
+		// is FaceGen's asset naming convention (a declared convention rule, like W3 / D4; s11-definitions amendment 8), not engine data.
+		int headPartTypeData = kSameAsLegacy;
 		int bipedSlot = -1;            // BIPED_OBJECTS index of the part clone the shape hangs under; -1 none; kNotCaptured
 		std::uint32_t itemFormID = 0, addonFormID = 0;
 		int itemFormType = -1;
@@ -134,7 +139,10 @@ namespace RayTracingShapeClass
 		bool land = false;             // a landscape quadrant
 	};
 
-	/// One captured shape. Identity and Backend links are filled by the capture; the classification below by Classify*.
+	/// One captured shape. Identity and the legacy column are filled by the capture; the class facts and the classification below by Classify*
+	/// (S1.1 review SF1: world records and the character class facts are completed outside the deadline-bound capture loops, see `pending`).
+	/// (S1.1 review SF8) No Backend handles: they have one owner, the Shape the record belongs to (Characters::Shape, Scene's ObjectShape /
+	/// cell chunk), and are reached through it (spec-s11 section 2.1 as amended).
 	struct ShapeRecord
 	{
 		// Identity
@@ -146,10 +154,11 @@ namespace RayTracingShapeClass
 		std::uint32_t ownerSerial = 0, ownerKey = 0;
 		OwnerRole ownerRole = OwnerRole::None;
 		std::string name;
-		// Backend links (the handles the capture already holds)
-		std::uint32_t blas = UINT32_MAX, skin = UINT32_MAX, alphaInfo = UINT32_MAX, alphaTexture = UINT32_MAX;
-		std::uint16_t material = 0xFFFF;
-		std::uint32_t chunkGeometry = UINT32_MAX;
+		// (S1.1 review SF1) True until the class facts are read and the record classified (plugin: on demand, outside the capture loops).
+		bool pending = false;
+		// (S1.1 review SF2) World cut-outs: the foliage value the accept decision computed (what the caster filter consumes); the self-check
+		// compares legacyVegetation with it.
+		bool acceptFoliage = false;
 		// Capture facts
 		std::uint64_t shaderFlags = 0;
 		std::int8_t materialFeature = 0;
@@ -181,6 +190,26 @@ namespace RayTracingShapeClass
 		std::uint32_t fixtureOf = 0;
 		std::uint8_t tBiasClass = 0, blasGeometryFlags = 0;
 		float texelDensity = 0.0f;
+	};
+
+	/// (S1.1 review SF1) Release counters of the record work (Diagnostics > Shape Records): what the capture loops spend per frame on records, and
+	/// what the on-demand completion (class facts + data class, outside the capture loops) spent.
+	struct RecordClock
+	{
+		double frameMs = 0.0, maxFrameMs = 0.0, totalMs = 0.0;  // capture-time record work: this frame, the largest frame, the session
+		double completeMs = 0.0, maxCompleteMs = 0.0;          // on-demand completion: the session, the largest call
+		void Frame() { frameMs = 0.0; }
+		void Add(double a_ms)
+		{
+			frameMs += a_ms;
+			totalMs += a_ms;
+			maxFrameMs = maxFrameMs > frameMs ? maxFrameMs : frameMs;
+		}
+		void AddComplete(double a_ms)
+		{
+			completeMs += a_ms;
+			maxCompleteMs = maxCompleteMs > a_ms ? maxCompleteMs : a_ms;
+		}
 	};
 
 	inline constexpr std::uint8_t kSubHairKind = 1, kSubPartClass = 2, kSubPhysics = 4, kSubVegetation = 8, kSubWindowMask = 16, kSubTinyFace = 32;

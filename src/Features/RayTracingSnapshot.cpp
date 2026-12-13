@@ -389,6 +389,7 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	};
 	// ---- geometry (world shapes + land quadrants; their alpha and reflection material textures) ----
 	guarded("geometry", [&] {
+		scene.CompleteRecords();  // (S1.1 review SF1) the records' facts are read on demand
 		json summary = scene.WriteSnapshot(ctx);
 		summary["rtBackendReady"] = rtScene;
 		const auto cells = summary.value("terrainCells", 0u);
@@ -405,8 +406,10 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	guarded("characters", [&] {
 		if (characters.Empty())
 			sceneSnapshot.Section("characters", false, settings.Characters ? "no character tracked by Ray Tracing this frame" : "Characters is not set to Ray traced (nothing tracked)");
-		else
+		else {
+			characters.CompleteRecords();  // (S1.1 review SF1)
 			sceneSnapshot.Section("characters", true, "", characters.WriteSnapshot(ctx));
+		}
 	});
 	// RT's per-draw inputs of this frame (our skin draws and bone matrices: what the BVH was built from).
 	guarded("frame_draws", [&] {

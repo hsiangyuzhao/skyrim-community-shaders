@@ -263,35 +263,77 @@ namespace RayTracingScene
 		return facts;
 	}
 
-	const RayTracingShapeClass::ShapeRecord& Scene::AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category,
-		bool a_cutout)
+	void Scene::AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage)
 	{
-		// (S1.1b) The record of a captured shape (spec-s11 section 2.2): built once at capture (loading / incremental capture), never per frame.
+		// (S1.1b) The record of a captured shape (spec-s11 section 2.2). (S1.1 review SF1) Only registered here, in the capture loop: identity,
+		// kind, category and (cut-outs) the accept decision's foliage value. No engine read: the facts and both columns are read when the record
+		// is completed, on demand and outside the capture loops (CompleteRecords). Nothing traced reads a world record in S1.1.
+		const std::int64_t start = Qpc();
 		auto& entry = records_[a_geometry];
 		++entry.second;
 		auto& r = entry.first;
 		r = {};
-		RE::TESObjectREFR* owner = nullptr;
-		const bool land = a_kind == RayTracingShapeClass::Kind::Terrain;
-		const auto facts = ReadWorldFacts(a_geometry, land, &owner);
 		r.recordId = ++recordSerial_;
 		r.kind = a_kind;
 		r.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
+		r.legacyCategory = static_cast<std::uint8_t>(a_category);
+		r.acceptFoliage = a_acceptFoliage;
+		r.pending = true;
+		recordClock_.Add(static_cast<double>(Qpc() - start) * QpcMs());
+	}
+
+	void Scene::CompleteRecord(const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& r)
+	{
+		// (S1.1b) Every fact the legacy and data-driven world rules read, then both columns. The legacy column restates the capture's decisions
+		// (the vegetation and window-mask rules are not asked of land quadrants); the self-check compares a cut-out's legacyVegetation with the
+		// foliage value its accept decision computed (acceptFoliage, which the caster filter consumes: review SF2).
+		auto* geometry = const_cast<RE::BSGeometry*>(a_geometry);
+		const bool land = r.kind == RayTracingShapeClass::Kind::Terrain;
+		const bool cutout = r.kind == RayTracingShapeClass::Kind::AlphaObject;
+		RE::TESObjectREFR* owner = nullptr;
+		const auto facts = ReadWorldFacts(geometry, land, &owner);
 		if (owner) {
 			r.refFormID = owner->GetFormID();
 			if (auto* base = owner->GetBaseObject())
 				r.baseFormID = base->GetFormID();
 		}
 		RayTracingShapeClass::FillWorldFacts(facts, r);
-		r.twoSided = IsTwoSided(a_geometry);
-		// The legacy column: the decisions the capture made (the vegetation and window-mask rules are not asked of land quadrants).
+		r.twoSided = IsTwoSided(geometry);
 		r.legacyVegetation = !land && RayTracingShapeClass::LegacyVegetation(facts);
 		r.legacyWindowMask = !land && RayTracingShapeClass::LegacyWindowMaskPath(facts);
-		r.legacyEdgeOnlyOpaque = !a_cutout && facts.alphaTest;  // an alpha-tested shape captured opaque: the 45g edge-only rule
-		r.legacyBlendTraced = a_cutout && !facts.alphaTest && facts.alphaBlend;  // (47h)
-		r.legacyCategory = static_cast<std::uint8_t>(a_category);
-		RayTracingShapeClass::ClassifyWorld(facts, a_cutout, r);
-		return r;
+		r.legacyEdgeOnlyOpaque = !cutout && facts.alphaTest;  // an alpha-tested shape captured opaque: the 45g edge-only rule
+		r.legacyBlendTraced = cutout && !facts.alphaTest && facts.alphaBlend;  // (47h)
+		RayTracingShapeClass::ClassifyWorld(facts, cutout, r);
+	}
+
+	bool Scene::CompleteRecordGuarded(Scene& a_self, const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& a_record)
+	{
+		// SEH: the reads walk the shape's parents to its owner and read its material (a mod can leave them dangling).
+		__try {
+			a_self.CompleteRecord(a_geometry, a_record);
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	void Scene::CompleteRecords()
+	{
+		// (S1.1 review SF1) On demand (Diagnostics > Shape Records, the report, a snapshot): the records registered since the last call. The
+		// geometry is alive while its record is (Bury / ReleaseShape drop the record before the geometry goes to the grave list).
+		const std::int64_t start = Qpc();
+		std::uint32_t done = 0;
+		for (auto& [geometry, entry] : records_) {
+			auto& r = entry.first;
+			if (!r.pending)
+				continue;
+			if (!CompleteRecordGuarded(*this, geometry, r))
+				r.dataClass = RayTracingShapeClass::DataClass::Undetermined;  // unreadable: stays undetermined
+			r.pending = false;
+			++done;
+		}
+		if (done > 0)
+			recordClock_.AddComplete(static_cast<double>(Qpc() - start) * QpcMs());
 	}
 
 	void Scene::DropRecord(const RE::BSGeometry* a_geometry)
@@ -310,9 +352,15 @@ namespace RayTracingScene
 	Scene::RecordCounts Scene::RecordSummary() const
 	{
 		RecordCounts counts;
-		counts.selfCheck = recordSelfCheck_;
+		counts.clock = recordClock_;
+		// (S1.1 review SF7) Shapes the legacy world rules left out (no record): tree-animated shapes outside trees / plants and alpha-tested shapes
+		// not traced (vegetation with Foliage on the shadow map, cut-outs off, unusable cut-outs not taken as opaque).
+		counts.dropped = stats_.skipped.foliage + stats_.skipped.alphaTested;
 		for (const auto& [geometry, entry] : records_) {
 			++counts.records;
+			// (S1.1 review SF2) The self-check: a completed cut-out's legacy vegetation value against its accept decision's (0 expected).
+			if (!entry.first.pending && entry.first.kind == RayTracingShapeClass::Kind::AlphaObject)
+				counts.selfCheck += entry.first.legacyVegetation != entry.first.acceptFoliage ? 1u : 0u;
 			counts.disagreements += RayTracingShapeClass::Disagreements(entry.first).empty() ? 0u : 1u;
 			counts.undetermined += entry.first.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
 		}
@@ -341,6 +389,16 @@ namespace RayTracingScene
 			++lines;
 		}
 		logger::info("[RayTracing] Shape class report (world): {} shape(s) whose data class differs from the legacy decision ({} logged)", total, lines);
+		// (S1.1 review SF7) Records without a data class, by the missing input (never counted as a difference), and the shapes left out before a
+		// record by the legacy rules, by reason.
+		std::map<std::string, std::uint32_t> undetermined;
+		for (const auto& [geometry, entry] : records_)
+			if (entry.first.dataClass == RayTracingShapeClass::DataClass::Undetermined)
+				++undetermined[RayTracingShapeClass::RuleName(entry.first.dataRule)];
+		for (const auto& [rule, count] : undetermined)
+			logger::info("[RayTracing] Shape records (world): undetermined by missing input {}: {}", rule, count);
+		logger::info("[RayTracing] Shape records (world): left out before a record by the legacy rules: tree-animated outside trees / plants {}, alpha-tested not traced {} "
+			"(of which unusable cut-outs {})", stats_.skipped.foliage, stats_.skipped.alphaTested, stats_.skipped.alphaUnusable);
 	}
 
 	const void* Scene::LandSignature(RE::TESObjectCELL* a_cell)
@@ -861,7 +919,7 @@ namespace RayTracingScene
 			countColors ? &colors : nullptr, config_.treeVertexColors);
 		a_cell.geometries.emplace_back(a_shape);
 		IndexGeometry(a_shape, true);
-		AddRecord(a_shape, a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell, false);  // (S1.1b)
+		AddRecord(a_shape, a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell);  // (S1.1b)
 		a_cell.triangles += mesh.triangleCount;
 		if (a_cell.interior)
 			a_cell.AddBounds(a_shape->worldBound);  // (46c)
@@ -1451,17 +1509,16 @@ namespace RayTracingScene
 				// (45h) Its own non-opaque BLAS (shared per mesh) and instance, like an object.
 				ObjectShape alphaShape;
 				if (gatherBackend_ && CaptureAlphaShape(*gatherBackend_, shape, true, alphaShape)) {
-					// (S1.1b) The record; the foliage state and the window-mask count read its legacy column (the self-check counts a difference from
-					// the accept decision's own value: 0 expected).
-					const auto& record = AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, RayTracingRT::kCategoryAlpha, true);
-					alphaShape.foliage = record.legacyVegetation;
-					recordSelfCheck_ += alphaShape.foliage != foliage ? 1u : 0u;
+					// (S1.1b) The record. (S1.1 review SF2) The caster filter consumes the accept decision's own foliage value, as before; the record's
+					// legacy value is checked against it by the self-check only.
+					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, RayTracingRT::kCategoryAlpha, foliage);
+					alphaShape.foliage = foliage;
 					IndexGeometry(shape, true);
 					a_cell.alphaShapes.push_back(std::move(alphaShape));
 					++a_cell.shapes;
 					if (a_cell.interior) {
 						a_cell.AddBounds(shape->worldBound);  // (46c)
-						if (record.legacyWindowMask)
+						if (IsWindowMask(shape))
 							++stats_.windowMasks;
 					}
 					return;
@@ -1608,9 +1665,8 @@ namespace RayTracingScene
 				// (45h) Traced with its cut-out; if that is not possible the 45g rules decide.
 				ObjectShape alphaShape;
 				if (CaptureAlphaShape(a_backend, shape, a_allowNewMeshes, alphaShape)) {
-					const auto& record = AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, category, true);  // (S1.1b)
-					alphaShape.foliage = record.legacyVegetation;
-					recordSelfCheck_ += alphaShape.foliage != foliage ? 1u : 0u;
+					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, category, foliage);  // (S1.1b; review SF2: the filter reads the accept decision's value)
+					alphaShape.foliage = foliage;
 					entry->shapes.push_back(std::move(alphaShape));
 					continue;
 				}
@@ -1641,7 +1697,7 @@ namespace RayTracingScene
 			objectShape.twoSided = IsTwoSided(shape);  // (46g)
 			objectShape.material = AcquireShapeMaterial(a_backend, shape);  // (48f)
 			MarkWindCandidate(objectShape, shape);     // (47l) swaying branches of trees and plants
-			AddRecord(shape, RayTracingShapeClass::Kind::Object, category, false);  // (S1.1b)
+			AddRecord(shape, RayTracingShapeClass::Kind::Object, category);  // (S1.1b)
 			entry->shapes.push_back(std::move(objectShape));
 		}
 
@@ -1917,6 +1973,7 @@ namespace RayTracingScene
 	void Scene::Update(RayTracingRT::Backend& a_backend, float a_budgetMs, std::uint32_t a_frame)
 	{
 		const std::int64_t frameStart = Qpc();
+		recordClock_.Frame();  // (S1.1 review SF1)
 		times_.objectCapture = 0.0f;
 		times_.objectsCaptured = 0;
 		times_.recaptures = 0;

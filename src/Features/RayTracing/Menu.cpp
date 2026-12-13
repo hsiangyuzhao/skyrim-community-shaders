@@ -829,34 +829,45 @@ void RayTracing::DrawDiagnostics()
 		// the capture made with today's rules (which is what everything still uses). Not saved; no change to the picture.
 		ImGui::SeparatorText("Shape Records");
 		{
+			// (S1.1 review SF1) The records' facts are read here, on demand (never in the capture loops).
+			scene.CompleteRecords();
+			characters.CompleteRecords();
 			const auto world = scene.RecordSummary();
 			const auto chars = characters.RecordSummary();
+			const double buildMax = std::max(world.clock.maxFrameMs, chars.clock.maxFrameMs);
 			if (!backend.IsReady())
 				ImGui::TextDisabled("Shape Records: not running (Ray Tracing is not running)");
 			else if (world.records == 0 && chars.records == 0)
 				ImGui::TextDisabled("Shape Records: not running (no shape captured yet: no scene here, or every object switch is off)");
-			else
-				ImGui::Text("Shape Records: running: %u world / %u character records; data class differs from the current rule on %u shapes (log); "
-							"undetermined %u; hair twin pairs %u; self-check %u",
-					world.records, chars.records, world.disagreements + chars.disagreements, world.undetermined + chars.undetermined, chars.twinPairs, world.selfCheck);
+			else {
+				ImGui::Text("Shape Records: running: %u world and %u character records; %u mismatches; build %.2f ms max", world.records, chars.records, world.selfCheck,
+					buildMax);
+				ImGui::Text("  Compared with today's rules: %u differ, %u cannot be decided (data missing), %u left out by today's rules (no record); "
+							"hair twin pairs %u",
+					world.disagreements + chars.disagreements, world.undetermined + chars.undetermined, world.dropped + chars.dropped, chars.twinPairs);
+			}
 			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Every captured shape now carries a record: what it is according to the game's own data (the hair material, the head-part");
+				ImGui::Text("Every captured shape carries a record: what it is according to the game's own data (the hair material, the head-part");
 				ImGui::Text("  type, the armour slot, the base object's type) next to the decision today's rules made (words in names and texture");
-				ImGui::Text("  paths). Ray Tracing still uses today's decisions only: the count of shapes where the two differ is for checking.");
-				ImGui::Text("Undetermined = the data needed is not readable for that shape. Hair twin pairs = one character's hair drawn twice");
-				ImGui::Text("  (found when the hair is captured; only recorded). Self-check must stay 0 (a cut-out whose foliage state differs");
-				ImGui::Text("  from its own accept decision).");
+				ImGui::Text("  paths). Ray Tracing still uses today's decisions only: the counts are for checking.");
+				ImGui::Text("Mismatches must stay 0: a cut-out whose recorded foliage value differs from the one its capture used.");
+				ImGui::Text("Build: the largest time the capture spent on records in one frame (%.3f ms over the session). The rest of a record is read", world.clock.totalMs + chars.clock.totalMs);
+				ImGui::Text("  only when this section, the log button, the Per Shape list or a snapshot needs it (%.1f ms in all, at most %.1f ms at once).",
+					world.clock.completeMs + chars.clock.completeMs, std::max(world.clock.maxCompleteMs, chars.clock.maxCompleteMs));
+				ImGui::Text("Cannot be decided = the data needed is not readable for that shape (never counted as a difference). Left out = shapes");
+				ImGui::Text("  today's rules drop before a record exists (hair / physics parts / cut-outs off, tiny face parts, foliage on the shadow map).");
+				ImGui::Text("Hair twin pairs = one character's hair drawn twice (found when the hair is captured; only recorded).");
 				if (!settings.Characters)
 					ImGui::Text("Characters are not ray traced (Objects in Ray Tracing > Characters): no character records.");
 			}
 			ImGui::BeginDisabled(world.records == 0 && chars.records == 0);
-			if (ImGui::SmallButton("Log Shape Class Report")) {
+			if (ImGui::SmallButton("Log Shape Records")) {
 				scene.LogShapeClassReport();
 				characters.LogShapeClassReport();
 			}
 			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::Text("Writes one line per shape whose class from data differs from today's decision into CommunityShaders.log, with its inputs.");
+				ImGui::Text("Writes into CommunityShaders.log one line per shape whose class from data differs from today's decision (with its inputs), and the counts by reason.");
 		}
 		ImGui::Separator();  // the status lines below belong to no entry
 		if (!lastEventsSummary.empty())
@@ -998,6 +1009,7 @@ void RayTracing::DrawDiagnostics()
 				}
 				// (53p) Per Shape: every part of the tracked characters, traced or not and why (the shapes behind "Characters: RT vs Screen").
 				if (ImGui::TreeNodeEx("Per Shape")) {
+					characters.CompleteRecords();  // (S1.1 review SF1) the data class column
 					const auto shapeLines = characters.ShapeReport(backend);
 					if (ImGui::Button("Log Once")) {
 						logger::info("[RayTracing] (53p) Characters per shape ({} lines):", shapeLines.size());

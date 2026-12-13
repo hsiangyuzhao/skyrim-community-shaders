@@ -359,6 +359,7 @@ namespace RayTracingCharacters
 				s["partClass"] = a_shape.PartClass();
 				// (S1.1 minor 4) The data-driven class's engine inputs: head part type, biped object.
 				s["headPartType"] = Characters::SnapshotHeadPartType(geometry->name.c_str(), a_actor.ref.get());
+				s["headPartTypeData"] = Characters::SnapshotHeadPartTypeData(geometry->name.c_str(), a_actor.ref.get());  // (S1.1 review) + race defaults
 				{
 					const auto biped = Characters::SnapshotBipedOf(geometry, a_actor.ref.get());
 					s["biped"] = json{ { "slot", biped.slot }, { "itemFormID", Hex(biped.itemFormID) }, { "itemFormType", biped.itemFormType }, { "addonFormID", Hex(biped.addonFormID) },

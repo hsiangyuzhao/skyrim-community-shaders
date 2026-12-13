@@ -437,8 +437,56 @@ namespace RayTracingCharacters
 			}
 		}
 
-		/// (S1.1b) What the legacy rules (HairKind, IsPhysicsPart, TinyFacePart, PartClassOf; moved to ShapeClassify.cpp) and the data-driven
-		/// rules read of a character shape: the same engine reads as before. The biped object and the owner role are filled by the caller.
+		/// (53z) A BSFaceGenNiNode among the first 3 parents (TinyFacePart's and PartClassOf's walk).
+		bool UnderFaceGen(RE::BSGeometry* a_geometry)
+		{
+			int depth = 0;
+			for (RE::NiAVObject* node = a_geometry->parent; node && depth < 3; node = node->parent, ++depth) {
+				if (netimmerse_cast<RE::BSFaceGenNiNode*>(node))
+					return true;
+			}
+			return false;
+		}
+
+		/// (S1.1 review) The data rules' head-part type: the NPC's own head parts (HeadPartTypeOf), then its race's default head parts for its sex,
+		/// which the engine uses for the types the NPC does not override (default eyes, brows, hair). -1 when none matches. The join is FaceGen's
+		/// naming convention (editor ID == shape name; a declared convention rule, s11-definitions amendment 8).
+		int HeadPartTypeDataOf(const char* a_name, RE::TESObjectREFR* a_ref)
+		{
+			const int own = HeadPartTypeOf(a_name, a_ref);
+			if (own >= 0 || !a_name || !a_name[0] || !a_ref)
+				return own;
+			__try {
+				auto* actor = a_ref->As<RE::Actor>();
+				auto* npc = actor ? actor->GetActorBase() : nullptr;
+				auto* race = npc ? npc->race : nullptr;
+				if (!race)
+					return -1;
+				const auto sex = npc->GetSex();
+				if (sex != RE::SEX::kMale && sex != RE::SEX::kFemale)
+					return -1;
+				auto* face = race->faceRelatedData[sex];
+				if (!face || !face->headParts)
+					return -1;
+				for (RE::BGSHeadPart* part : *face->headParts) {
+					if (!part)
+						continue;
+					const char* edid = part->formEditorID.c_str();
+					if (edid && _stricmp(edid, a_name) == 0)
+						return static_cast<int>(part->type.underlying());
+					for (RE::BGSHeadPart* extra : part->extraParts) {
+						const char* extraId = extra ? extra->formEditorID.c_str() : nullptr;
+						if (extraId && _stricmp(extraId, a_name) == 0)
+							return static_cast<int>(extra->type.underlying());
+					}
+				}
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+			}
+			return -1;
+		}
+
+		/// (S1.1b, review SF1) The facts only the data-driven rules need, read for a kept shape when its record is completed (on demand, outside the
+		/// capture loop; Characters::CompleteRecords). The legacy decisions were made at capture from dc2a236c9's own reads (Capture).
 		RayTracingShapeClass::CharacterFacts ReadClassFacts(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, RE::NiAlphaProperty* a_alpha,
 			RE::NiAVObject* a_root, RE::TESObjectREFR* a_ref)
 		{
@@ -451,16 +499,11 @@ namespace RayTracingCharacters
 			f.materialFeature = static_cast<int>(MaterialFeature(a_lighting));
 			f.materialAlpha = ReadMaterialAlpha(a_lighting);
 			f.invisibleHelper = InvisibleHelper(a_lighting);
-			int depth = 0;
-			for (RE::NiAVObject* node = a_geometry->parent; node && depth < 3; node = node->parent, ++depth) {
-				if (netimmerse_cast<RE::BSFaceGenNiNode*>(node)) {
-					f.underFaceGen = true;
-					break;
-				}
-			}
+			f.underFaceGen = UnderFaceGen(a_geometry);
 			f.boundRadius = a_geometry->worldBound.radius;
 			f.physics = IsPhysicsPart(a_geometry, a_root);
 			f.headPartType = HeadPartTypeOf(raw, a_ref);
+			f.headPartTypeData = HeadPartTypeDataOf(raw, a_ref);
 			if (a_alpha) {
 				f.alphaTest = a_alpha->GetAlphaTesting();
 				f.alphaBlend = a_alpha->GetAlphaBlending();
@@ -780,6 +823,8 @@ namespace RayTracingCharacters
 
 	int Characters::SnapshotHeadPartType(const char* a_name, RE::TESObjectREFR* a_ref) { return HeadPartTypeOf(a_name, a_ref); }
 
+	int Characters::SnapshotHeadPartTypeData(const char* a_name, RE::TESObjectREFR* a_ref) { return HeadPartTypeDataOf(a_name, a_ref); }
+
 	std::uint64_t Characters::SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions) { return PartitionMask(a_skin, a_partitions); }
 
 	Characters::SnapshotBiped Characters::SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref)
@@ -834,6 +879,13 @@ namespace RayTracingCharacters
 
 	namespace
 	{
+		// (S1.1 review SF7) The four skips the legacy class rules decide (HairKind / IsPhysicsPart / the alpha test / TinyFacePart), by SkipReason's text.
+		bool LegacyDropReason(const std::string& a_why)
+		{
+			return a_why == "hair with Hair on the shadow map" || a_why == "physics part (HDT) with physics parts off" ||
+			       a_why == "alpha-tested with alpha-tested casters off" || a_why == "tiny face part (eyes, brows, mouth)";
+		}
+
 		// (53p) The skip counter Capture raised (the reason a shape was left out), for the per-shape list.
 		const char* SkipReason(const Stats& a_before, const Stats& a_after)
 		{
@@ -908,9 +960,71 @@ namespace RayTracingCharacters
 		}
 	}
 
+	void Characters::CompleteRecord(const Actor& a_actor, Shape& a_shape)
+	{
+		// (S1.1 review SF1) The class facts of a kept shape (ReadClassFacts, the biped object, the owner role) and its data class. The legacy
+		// column was decided at capture; only the tiny-face field is filled here when the capture did not ask that rule (recorded only).
+		auto* geometry = a_shape.geometry.get();
+		const auto& runtime = geometry->GetGeometryRuntimeData();
+		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+		auto* alphaProperty = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
+		RayTracingShapeClass::CharacterFacts facts = ReadClassFacts(geometry, lighting, alphaProperty, a_actor.root.get(), a_actor.ref.get());
+		const auto biped = SnapshotBipedOf(geometry, a_actor.ref.get());
+		facts.bipedSlot = biped.slot;
+		facts.itemFormID = biped.itemFormID;
+		facts.addonFormID = biped.addonFormID;
+		facts.itemFormType = biped.itemFormType;
+		facts.isSkinItem = biped.isSkin;
+		auto* actorForm = a_actor.ref ? a_actor.ref->As<RE::Actor>() : nullptr;
+		facts.ownerRole = a_actor.player ? RayTracingShapeClass::OwnerRole::Player :
+		                  (actorForm && actorForm->IsPlayerTeammate() ? RayTracingShapeClass::OwnerRole::Follower : RayTracingShapeClass::OwnerRole::Other);
+		auto& record = a_shape.record;
+		if (auto* base = a_actor.ref ? a_actor.ref->GetBaseObject() : nullptr) {
+			record.baseFormID = base->GetFormID();
+			record.baseFormType = static_cast<std::uint8_t>(base->GetFormType());
+		}
+		RayTracingShapeClass::FillCharacterFacts(facts, record);
+		if (!a_shape.tinyChecked && !a_shape.Hair())
+			record.legacyTinyFace = RayTracingShapeClass::LegacyTinyFace(facts, strictAlpha_);
+		RayTracingShapeClass::ClassifyCharacter(facts, record);
+	}
+
+	bool Characters::CompleteRecordGuarded(Characters& a_self, const Actor& a_actor, Shape& a_shape)
+	{
+		// SEH: the reads walk the shape's parents and the actor's base and biped (a mod can leave them dangling).
+		__try {
+			a_self.CompleteRecord(a_actor, a_shape);
+			return true;
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			return false;
+		}
+	}
+
+	void Characters::CompleteRecords()
+	{
+		const std::int64_t start = Qpc();
+		std::uint32_t done = 0;
+		for (auto* list : { &actors_, &retiring_ })
+			for (auto& actor : *list)
+				for (auto* shapes : { &actor->shapes, &actor->retiringShapes })
+					for (auto& shape : *shapes) {
+						if (!shape->record.pending || !shape->geometry)
+							continue;
+						if (!CompleteRecordGuarded(*this, *actor, *shape))
+							shape->record.dataClass = RayTracingShapeClass::DataClass::Undetermined;  // unreadable: stays undetermined
+						shape->record.pending = false;
+						++done;
+					}
+		if (done > 0)
+			recordClock_.AddComplete(static_cast<double>(Qpc() - start) * QpcMs());
+	}
+
 	Characters::RecordCounts Characters::RecordSummary() const
 	{
 		RecordCounts counts;
+		counts.clock = recordClock_;
+		for (const auto& [geometry, note] : shapeNotes_)  // (S1.1 review SF7) left out by the legacy rules (no record)
+			counts.dropped += LegacyDropReason(note.why) ? 1u : 0u;
 		for (const auto& actor : actors_) {
 			for (const auto& shape : actor->shapes) {
 				++counts.records;
@@ -943,6 +1057,19 @@ namespace RayTracingCharacters
 			}
 		}
 		logger::info("[RayTracing] Shape class report (characters): {} shape(s) whose data class differs from the legacy decision", lines);
+		// (S1.1 review SF7) Records without a data class, by the missing input (never counted as a difference), and the shapes left out before a
+		// record, by reason (the legacy rules' four skips are the comparable ones).
+		std::map<std::string, std::uint32_t> undetermined, dropped;
+		for (const auto& actor : actors_)
+			for (const auto& shape : actor->shapes)
+				if (shape->record.dataClass == RayTracingShapeClass::DataClass::Undetermined)
+					++undetermined[RayTracingShapeClass::RuleName(shape->record.dataRule)];
+		for (const auto& [geometry, note] : shapeNotes_)
+			++dropped[std::string(LegacyDropReason(note.why) ? "legacy rule: " : "other: ") + note.why];
+		for (const auto& [rule, count] : undetermined)
+			logger::info("[RayTracing] Shape records (characters): undetermined by missing input {}: {}", rule, count);
+		for (const auto& [why, count] : dropped)
+			logger::info("[RayTracing] Shape records (characters): left out before a record, {}: {}", why, count);
 	}
 
 	std::vector<std::string> Characters::ShapeReport(const RayTracingRT::Backend& a_backend) const
@@ -1372,41 +1499,28 @@ namespace RayTracingCharacters
 		}
 		// (45j) Hair is its own category (its cards are not a solid surface: the hair shader's own
 		// shadowing looks better), the other physics parts (capes, skirts) another one.
-		// (S1.1b) The record: the engine reads into facts, the legacy column from the moved legacy rules (consumers read only it), the data-driven
-		// class beside it (recorded only).
-		RayTracingShapeClass::CharacterFacts classFacts = ReadClassFacts(a_geometry, lighting, alphaProperty, a_actor.root.get(), a_actor.ref.get());
-		{
-			const auto biped = SnapshotBipedOf(a_geometry, a_actor.ref.get());
-			classFacts.bipedSlot = biped.slot;
-			classFacts.itemFormID = biped.itemFormID;
-			classFacts.addonFormID = biped.addonFormID;
-			classFacts.itemFormType = biped.itemFormType;
-			classFacts.isSkinItem = biped.isSkin;
-			auto* actorForm = a_actor.ref ? a_actor.ref->As<RE::Actor>() : nullptr;
-			classFacts.ownerRole = a_actor.player ? RayTracingShapeClass::OwnerRole::Player :
-			                       (actorForm && actorForm->IsPlayerTeammate() ? RayTracingShapeClass::OwnerRole::Follower : RayTracingShapeClass::OwnerRole::Other);
+		// (S1.1b) The record's legacy column comes from the moved legacy rules (ShapeClassify.cpp); consumers read only it. (S1.1 review SF1) The
+		// legacy decisions read exactly what dc2a236c9 read, in its order and only when it did: HairKind (the material feature, the name, then
+		// -- neither hair -- the helper test and the diffuse path), IsPhysicsPart for non-hair shapes, the skips, TinyFacePart (the bound radius,
+		// then in range the FaceGen walk) with Drop Tiny Face Parts on, and PartClassOf's reads once the shape is kept. The facts only the data
+		// rules need (material alpha, biped object, owner role, ...) are read when the record is completed, outside this loop (CompleteRecords).
+		RayTracingShapeClass::CharacterFacts classFacts;
+		const char* rawName = a_geometry->name.c_str();
+		classFacts.name = rawName ? rawName : "";
+		classFacts.materialFeature = static_cast<int>(MaterialFeature(lighting));
+		if (classFacts.materialFeature != static_cast<int>(RE::BSShaderMaterial::Feature::kHairTint) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
+			classFacts.invisibleHelper = InvisibleHelper(lighting);
+			if (!classFacts.invisibleHelper) {
+				char path[512];
+				ReadHairDiffusePath(lighting, path);
+				classFacts.diffusePath = path;
+			}
 		}
-		RayTracingShapeClass::ShapeRecord record;
-		record.kind = RayTracingShapeClass::Kind::Character;
-		record.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
-		record.refFormID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
-		if (auto* base = a_actor.ref ? a_actor.ref->GetBaseObject() : nullptr) {
-			record.baseFormID = base->GetFormID();
-			record.baseFormType = static_cast<std::uint8_t>(base->GetFormType());
-		}
-		record.ownerSerial = a_actor.serial;
-		RayTracingShapeClass::FillCharacterFacts(classFacts, record);
-		record.twoSided = lighting->flags.any(F::kTwoSided);
-		record.legacyHairKind = static_cast<std::uint8_t>(RayTracingShapeClass::LegacyHairKind(classFacts));
-		const int hairKind = record.legacyHairKind;
+		const int hairKind = RayTracingShapeClass::LegacyHairKind(classFacts);
 		const bool hair = hairKind != 0;
-		record.legacyPhysics = !hair && classFacts.physics;
-		const bool physics = record.legacyPhysics;
-		record.legacyTinyFace = !hair && RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
-		record.legacyPartClass = RayTracingShapeClass::LegacyPartClass(classFacts, hair, physics);  // (53z)
-		record.legacyCategory = RayTracingRT::kCategoryCharacter;
-		record.blasGeometryFlags = alphaTested ? 1 : 0;  // NO_DUPLICATE_ANYHIT on character cut-outs (BackendSkin.cpp, 53ax): documented, not changed
-		RayTracingShapeClass::ClassifyCharacter(classFacts, record);
+		if (!hair)
+			classFacts.physics = IsPhysicsPart(a_geometry, a_actor.root.get());
+		const bool physics = !hair && classFacts.physics;
 		if (hair && !hair_) {
 			++stats_.skipHairOff;
 			return nullptr;
@@ -1424,16 +1538,54 @@ namespace RayTracingCharacters
 			return nullptr;
 		}
 		// (47p) Tiny face parts that cast nothing visible (eyes, brows, mouth): not skinned or built at all.
-		if (dropTiny_ && record.legacyTinyFace) {
-			++stats_.skipTinyFace;
-			return nullptr;
+		bool walked = false, tinyChecked = false, tiny = false;
+		if (dropTiny_ && !hair) {
+			classFacts.boundRadius = a_geometry->worldBound.radius;
+			if (classFacts.boundRadius > 0.0f && classFacts.boundRadius <= 8.0f) {
+				classFacts.underFaceGen = UnderFaceGen(a_geometry);
+				walked = true;
+			}
+			tiny = RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
+			tinyChecked = true;
+			if (tiny) {
+				++stats_.skipTinyFace;
+				return nullptr;
+			}
 		}
+		// (53z) PartClassOf's reads (the head-part type, the FaceGen walk; the feature is read above), for the kept shape.
+		const std::int64_t recordStart = Qpc();
+		classFacts.headPartType = HeadPartTypeOf(rawName, a_actor.ref.get());
+		if (!walked)
+			classFacts.underFaceGen = UnderFaceGen(a_geometry);
 
 		auto shape = std::make_unique<Shape>();
 		shape->geometry = RE::NiPointer<RE::BSGeometry>(a_geometry);
 		shape->signature = a_signature;
-		record.recordId = ++recordSerial_;
-		shape->record = std::move(record);
+		{
+			auto& record = shape->record;
+			record.recordId = ++recordSerial_;
+			record.kind = RayTracingShapeClass::Kind::Character;
+			record.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
+			record.refFormID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
+			record.ownerSerial = a_actor.serial;
+			record.name = classFacts.name;
+			record.twoSided = lighting->flags.any(F::kTwoSided);
+			if (alphaProperty) {  // the twin pass's threshold (AssignTwins)
+				record.alphaTest = alphaTested;
+				record.alphaBlend = alphaProperty->GetAlphaBlending();
+				record.alphaFunc = static_cast<std::uint8_t>((alphaProperty->alphaFlags >> 10) & 7);
+				record.alphaThreshold = alphaProperty->alphaThreshold;
+			}
+			record.legacyHairKind = static_cast<std::uint8_t>(hairKind);
+			record.legacyPhysics = physics;
+			record.legacyTinyFace = tiny;
+			record.legacyPartClass = RayTracingShapeClass::LegacyPartClass(classFacts, hair, physics);  // (53z)
+			record.legacyCategory = RayTracingRT::kCategoryCharacter;
+			record.blasGeometryFlags = alphaTested ? 1 : 0;  // NO_DUPLICATE_ANYHIT on character cut-outs (BackendSkin.cpp, 53ax): documented, not changed
+			record.pending = true;                           // the class facts and the data class: CompleteRecords
+		}
+		shape->tinyChecked = tinyChecked;
+		recordClock_.Add(static_cast<double>(Qpc() - recordStart) * QpcMs());
 
 		// (S1.1a) The engine reads of the vertex data, partitions, bones and material (SEH-guarded) into SceneCore facts; the capture itself in
 		// CharacterCore::CaptureSkin. shape->skin and shape->bones (the per-frame bone reads) are filled here.
@@ -1483,10 +1635,7 @@ namespace RayTracingCharacters
 			ReleaseShape(a_backend, *shape);
 			return nullptr;
 		}
-		shape->record.skin = out.handle;
-		shape->record.material = out.material;
-		shape->record.alphaInfo = out.info;
-		shape->record.alphaTexture = out.texture;
+		// (S1.1 review SF8) The Backend handles have one owner, this Shape (handle, material, info, texture): the record keeps no copy.
 		shape->record.alphaMode = out.alpha ? 1 : 0;
 		if (out.twinSamplesOk) {
 			std::copy_n(out.twinSamples, RayTracingRT::kHairTwinSamples * 3, shape->twinSamples);
@@ -1501,6 +1650,7 @@ namespace RayTracingCharacters
 	{
 		const std::int64_t start = Qpc();
 		auto msSince = [](std::int64_t a_from) { return static_cast<float>(static_cast<double>(Qpc() - a_from) * QpcMs()); };
+		recordClock_.Frame();  // (S1.1 review SF1)
 		stats_.candidatesMs = stats_.readsMs = stats_.captureMs = stats_.commitMs = stats_.filterMs = 0.0f;
 		stats_.bonesRead = stats_.rescans = stats_.lanes = 0;
 		stats_.refreshFaceNow = stats_.refreshBodyNow = stats_.refreshSigNow = 0;  // (53k)

@@ -256,13 +256,18 @@ namespace RayTracingCharacters
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
 		[[nodiscard]] std::vector<std::string> ShapeReport(const RayTracingRT::Backend& a_backend) const;
-		/// (S1.1b) Diagnostics > Shape Records: the character records held, those whose data class differs from the legacy decision (S11.7), and the
-		/// capture-time hair twin pairs.
+		/// (S1.1b) Diagnostics > Shape Records: the character records held, those whose data class differs from the legacy decision (S11.7), the
+		/// capture-time hair twin pairs, (S1.1 review SF7) the shapes the legacy rules left out (no record: hair / physics / cut-outs off, tiny face
+		/// parts) and (SF1) the record work. Call CompleteRecords first.
 		struct RecordCounts
 		{
-			std::uint32_t records = 0, disagreements = 0, undetermined = 0, twinPairs = 0;
+			std::uint32_t records = 0, disagreements = 0, undetermined = 0, twinPairs = 0, dropped = 0;
+			RayTracingShapeClass::RecordClock clock;
 		};
 		[[nodiscard]] RecordCounts RecordSummary() const;
+		/// (S1.1 review SF1) Reads the class facts and classifies the records captured since the last call (on demand: the Shape Records
+		/// diagnostics, the report, the Per Shape list, a snapshot; never in the capture loop).
+		void CompleteRecords();
 		/// (S1.1b) Log Shape Class Report: one line per character shape whose data class differs from the legacy decision, with its inputs.
 		void LogShapeClassReport() const;
 		/// (54b) Scene snapshot: per tracked actor and shape the raw skinning inputs (rest vertex buffer, partitions, bone palettes of the engine,
@@ -317,6 +322,7 @@ namespace RayTracingCharacters
 			// (S1.1b) Capture-time hair twins: the rest positions the Backend's per-frame rule samples (kHairTwinSamples; cut-outs only).
 			float twinSamples[RayTracingRT::kHairTwinSamples * 3]{};
 			bool twinSamplesOk = false;
+			bool tinyChecked = false;  // (S1.1 review SF1) the capture asked the tiny-face rule (Drop Tiny Face Parts on, not hair)
 			/// (45j) Hair (legacy HairKind != 0).
 			[[nodiscard]] bool Hair() const { return record.legacyHairKind != 0; }
 			/// HDT physics part that is not hair (legacy).
@@ -377,6 +383,8 @@ namespace RayTracingCharacters
 			bool isSkin = false;  // the item is the NPC's or its race's skin
 		};
 		static int SnapshotHeadPartType(const char* a_name, RE::TESObjectREFR* a_ref);
+		/// (S1.1 review) The data rules' lookup: the NPC's head parts, then its race's defaults for its sex.
+		static int SnapshotHeadPartTypeData(const char* a_name, RE::TESObjectREFR* a_ref);
 		static std::uint64_t SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions);
 		static SnapshotBiped SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).
@@ -440,6 +448,9 @@ namespace RayTracingCharacters
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
 		std::uint32_t recordSerial_ = 0;      // (S1.1b) record ids (capture order)
+		RayTracingShapeClass::RecordClock recordClock_;  // (S1.1 review SF1)
+		void CompleteRecord(const Actor& a_actor, Shape& a_shape);
+		static bool CompleteRecordGuarded(Characters& a_self, const Actor& a_actor, Shape& a_shape);
 		std::set<std::string> alphaLogged_;  // (53az) shape names whose alpha / hair-without-alpha reason was logged once
 		// (53p) Why a shape was left out (recorded when it was judged: Capture returned nothing, or past the shape cap), per geometry.
 		struct ShapeNote

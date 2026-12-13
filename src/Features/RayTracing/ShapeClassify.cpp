@@ -160,6 +160,12 @@ namespace RayTracingShapeClass
 		return text.starts_with("textures\\masks\\") || text.find("\\textures\\masks\\") != std::string_view::npos || text.starts_with("masks\\");
 	}
 
+	namespace
+	{
+		/// The head-part type the data rules read (CharacterFacts::headPartTypeData).
+		int DataHeadPartType(const CharacterFacts& a_facts) { return a_facts.headPartTypeData == kSameAsLegacy ? a_facts.headPartType : a_facts.headPartTypeData; }
+	}
+
 	void FillCharacterFacts(const CharacterFacts& a_facts, ShapeRecord& io_record)
 	{
 		io_record.name = a_facts.name;
@@ -171,7 +177,7 @@ namespace RayTracingShapeClass
 		io_record.alphaFunc = a_facts.alphaFunc;
 		io_record.alphaThreshold = a_facts.alphaThreshold;
 		io_record.physics = a_facts.physics;
-		io_record.headPartType = static_cast<std::int8_t>(a_facts.headPartType);
+		io_record.headPartType = static_cast<std::int8_t>(DataHeadPartType(a_facts));  // the data rules' lookup
 		io_record.bipedSlot = static_cast<std::int8_t>(a_facts.bipedSlot);
 		io_record.itemFormID = a_facts.itemFormID;
 		io_record.addonFormID = a_facts.addonFormID;
@@ -207,13 +213,14 @@ namespace RayTracingShapeClass
 		if (a_facts.materialFeature == kFeatureHairTint)
 			return set(DataClass::Hair, Rule::C1, Confidence::High);
 		// C2 - C4 read the head-part type first: without it nothing below can be decided in order.
-		if (a_facts.headPartType == kNotCaptured)
+		const int headPartType = DataHeadPartType(a_facts);
+		if (headPartType == kNotCaptured)
 			return set(DataClass::Undetermined, Rule::UHeadPart, Confidence::Undetermined);
-		if (a_facts.headPartType == kHeadHair)
+		if (headPartType == kHeadHair)
 			return set(DataClass::Hair, Rule::C2, Confidence::High);
-		if (a_facts.headPartType == kHeadEyes || a_facts.headPartType == kHeadEyebrows || a_facts.headPartType == kHeadFacialHair || a_facts.headPartType == kHeadMisc)
+		if (headPartType == kHeadEyes || headPartType == kHeadEyebrows || headPartType == kHeadFacialHair || headPartType == kHeadMisc)
 			return set(DataClass::FaceDetail, Rule::C3, Confidence::Medium);  // D7: record-only class; kMisc covers mouth, teeth and lashes [I]
-		if (a_facts.headPartType == kHeadFace || a_facts.headPartType == kHeadScar || a_facts.materialFeature == kFeatureFaceGen ||
+		if (headPartType == kHeadFace || headPartType == kHeadScar || a_facts.materialFeature == kFeatureFaceGen ||
 			a_facts.materialFeature == kFeatureFaceGenRGBTint)
 			return set(DataClass::Body, Rule::C4, Confidence::High);
 		if (a_facts.bipedSlot == kNotCaptured)
