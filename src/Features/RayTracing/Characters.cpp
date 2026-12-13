@@ -586,128 +586,6 @@ namespace RayTracingCharacters
 		std::vector<const void*> g_equipQueue;
 		constexpr std::size_t kEquipQueueMax = 256;
 
-		/// (46m) The read lanes: this thread plus kReadLanes - 1 workers that run per-actor reads (engine nodes, read only)
-		/// while this thread waits for them at the same point of the frame. A worker that wakes after every item was
-		/// taken does nothing; the join waits only for items a worker is working on. Never destroyed (its threads live
-		/// until the process ends).
-		class ReadPool
-		{
-		public:
-			using Job = void (*)(void*, std::uint32_t);
-			static ReadPool& Get()
-			{
-				static ReadPool* pool = new ReadPool();
-				return *pool;
-			}
-			/// a_job(a_context, i) for every i < a_count; returns once all are done: the lanes that took part.
-			std::uint32_t Run(std::uint32_t a_count, Job a_job, void* a_context)
-			{
-				if (a_count <= 1 || !Start()) {
-					for (std::uint32_t i = 0; i < a_count; ++i)
-						a_job(a_context, i);
-					return 1;
-				}
-				std::uint32_t generation = 0;
-				{
-					std::scoped_lock lock(mutex_);
-					generation = ++generation_;
-					job_ = a_job;
-					context_ = a_context;
-					count_ = a_count;
-					done_.store(0, std::memory_order_relaxed);
-					helpers_.store(0, std::memory_order_relaxed);
-					next_.store(static_cast<std::uint64_t>(generation) << 32, std::memory_order_release);
-				}
-				cv_.notify_all();
-				std::uint32_t index = 0;
-				while (Take(generation, a_count, index)) {
-					a_job(a_context, index);
-					done_.fetch_add(1, std::memory_order_acq_rel);
-				}
-				for (std::uint32_t spin = 0; done_.load(std::memory_order_acquire) < a_count; ++spin) {
-					if (spin < 4096)
-						YieldProcessor();
-					else
-						SwitchToThread();
-				}
-				return 1 + helpers_.load(std::memory_order_relaxed);
-			}
-
-		private:
-			bool Take(std::uint32_t a_generation, std::uint32_t a_count, std::uint32_t& o_index)
-			{
-				std::uint64_t value = next_.load(std::memory_order_acquire);
-				for (;;) {
-					if (static_cast<std::uint32_t>(value >> 32) != a_generation || static_cast<std::uint32_t>(value) >= a_count)
-						return false;
-					if (next_.compare_exchange_weak(value, value + 1, std::memory_order_acq_rel)) {
-						o_index = static_cast<std::uint32_t>(value);
-						return true;
-					}
-				}
-			}
-			bool Start()
-			{
-				if (started_)
-					return workers_ > 0;
-				started_ = true;
-				for (std::uint32_t i = 0; i + 1 < kReadLanes; ++i) {
-					try {
-						std::thread worker([this] { Worker(); });
-						SetThreadPriority(worker.native_handle(), THREAD_PRIORITY_HIGHEST);  // short bursts the render thread waits for
-						SetThreadDescription(worker.native_handle(), L"CS RayTracing character reads");
-						worker.detach();
-						++workers_;
-					} catch (const std::exception& e) {
-						logger::warn("[RayTracing] Characters: a read lane could not be started ({}); {} running", e.what(), workers_);
-						break;
-					}
-				}
-				if (workers_ == 0)
-					logger::warn("[RayTracing] Characters: no read lane could be started; the reads stay on the render thread");
-				return workers_ > 0;
-			}
-			void Worker()
-			{
-				std::uint32_t seen = 0;
-				for (;;) {
-					std::uint32_t generation = 0, count = 0;
-					Job job = nullptr;
-					void* context = nullptr;
-					{
-						std::unique_lock lock(mutex_);
-						cv_.wait(lock, [&] { return generation_ != seen; });
-						seen = generation = generation_;
-						job = job_;
-						context = context_;
-						count = count_;
-					}
-					bool took = false;
-					std::uint32_t index = 0;
-					while (Take(generation, count, index)) {
-						if (!took) {
-							took = true;
-							helpers_.fetch_add(1, std::memory_order_relaxed);
-						}
-						job(context, index);
-						done_.fetch_add(1, std::memory_order_acq_rel);
-					}
-				}
-			}
-
-			std::mutex mutex_;
-			std::condition_variable cv_;
-			std::uint32_t generation_ = 0;
-			Job job_ = nullptr;
-			void* context_ = nullptr;
-			std::uint32_t count_ = 0;
-			std::atomic<std::uint64_t> next_{ 0 };  // generation << 32 | next item
-			std::atomic<std::uint32_t> done_{ 0 };
-			std::atomic<std::uint32_t> helpers_{ 0 };
-			bool started_ = false;
-			std::uint32_t workers_ = 0;
-		};
-
 		enum class Reject
 		{
 			None,
@@ -1849,7 +1727,7 @@ namespace RayTracingCharacters
 				}
 			};
 			const auto count = static_cast<std::uint32_t>(actors_.size());
-			stats_.lanes = ReadPool::Get().Run(count, run, &job);  // (47m) always parallel (Run itself falls back to this thread)
+			stats_.lanes = Jobs::Run(count, run, &job);  // (47m) always parallel (Run itself falls back to this thread); (S1.4a C1) RtJobs fork-join, the 46m contract
 			for (const auto& actor : actors_) {
 				stats_.bonesRead += actor->bonesRead;
 				stats_.rescans += actor->scanned ? 1 : 0;

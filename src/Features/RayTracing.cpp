@@ -4,6 +4,7 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/Wind.h"
+#include "Features/RayTracing/RtJobs.h"  // (S1.4a C1) the job pool starts with the resources (its worker count goes into the log)
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
@@ -1899,6 +1900,7 @@ void RayTracing::SetupResources()
 	pointMaskCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PointMaskCB>());        // (46c)
 	aoCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AOCompositeCB>());            // (46f)
 	specOccCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SpecOccCompositeCB>());  // (49a)
+	RayTracingRT::Jobs::Start();  // (S1.4a C1) workers = clamp(hardware threads / 4, 1, 3), logged
 
 	// Screen Space Shadows hand-off reads its R8 texture through a UAV.
 	D3D11_FEATURE_DATA_FORMAT_SUPPORT2 support{ DXGI_FORMAT_R8_UNORM, 0 };

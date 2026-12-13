@@ -41,7 +41,7 @@
  * its texture is ready) unless "Keep Characters in the Shadow Map" is on; a shape that could not
  * be captured keeps its shadow-map shadow.
  *
- * (46m) CPU: the per-actor reads (scene graph, bone matrices) run on up to kReadLanes lanes (this thread
+ * (46m) CPU: the per-actor reads (scene graph, bone matrices) run on up to 1 + RtJobs::WorkerCount() lanes (S1.4a: RtJobs; was kReadLanes = 4) (this thread
  * and a few workers that only read the engine's nodes; joined before anything uses them, at the same point
  * of the frame as before); with the scan cache an actor's 3D is walked in full only when it may have
  * changed, its known shapes are checked every frame. Merged: an actor's opaque shapes are one BLAS
@@ -72,7 +72,6 @@ namespace RayTracingCharacters
 	// shape per frame; kContentSamples vertices are sampled per shape on each full scan.
 	inline constexpr std::uint32_t kRefreshMinFrames = 64;
 	inline constexpr std::uint32_t kContentSamples = 16;
-	inline constexpr std::uint32_t kReadLanes = 4;  // (46m) per-actor reads: this thread + 3 workers
 	// (47q) The NPC rule: an NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
 	inline constexpr float kBodyOnlyHysteresis = 105.0f;  // 1.5 m
 
