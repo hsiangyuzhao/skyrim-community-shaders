@@ -17,6 +17,8 @@
 
 #include <d3d11.h>
 
+#include "RtLaps.h"  // (S1.4a C3) every Backend entry point inside a capture session counts as the capture's commit
+
 /**
  * @brief (54c) RT refactor S0.2: the Backend input recorder of a fidelity pair (specs\spec-batch54c.md "Backend stream").
  *
@@ -351,6 +353,9 @@ namespace RayTracingRT
 		[[nodiscard]] bool Top() const { return top_; }
 
 	private:
+		// (S1.4a C3) Sub-lap timing: time in a Backend entry point during a capture session (RtLaps.h) is Commit. Timing only; first, so the
+		// recording itself is inside it.
+		Laps::Scope lap_{ Laps::Commit };
 		void Enter(Recorder* a_recorder);
 		void Leave();
 		Recorder* recorder_ = nullptr;

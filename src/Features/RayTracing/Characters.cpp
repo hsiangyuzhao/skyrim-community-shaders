@@ -1512,6 +1512,7 @@ namespace RayTracingCharacters
 		};
 		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_);
 		RayTracingCharacterCore::SkinOut out;
+		RayTracingRT::Laps::Scope processLap(RayTracingRT::Laps::Process);  // (S1.4a C3) our layout work from the facts (its Backend calls: Commit)
 		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature, shape->record,
 			RayTracingCharacterCore::SkinStats{ stats_.skipNoCpuData, stats_.skipBadData, stats_.skipGeometryType, stats_.dynamicShapes, stats_.skipPlacement, stats_.paletteMode,
 				stats_.globalMode, stats_.refreshKeptMaterial, stats_.skipAlphaFailed, stats_.skipBackend },
@@ -1547,6 +1548,7 @@ namespace RayTracingCharacters
 		auto msSince = [](std::int64_t a_from) { return static_cast<float>(static_cast<double>(Qpc() - a_from) * QpcMs()); };
 		recordClock_.Frame();  // (S1.1 review SF1)
 		stats_.candidatesMs = stats_.readsMs = stats_.captureMs = stats_.commitMs = stats_.filterMs = 0.0f;
+		stats_.captureReadMs = stats_.captureProcessMs = stats_.captureCommitMs = 0.0f;  // (S1.4a C3)
 		stats_.bonesRead = stats_.rescans = stats_.lanes = 0;
 		stats_.refreshFaceNow = stats_.refreshBodyNow = stats_.refreshSigNow = 0;  // (53k)
 		// (53k) Every 10 s: the shapes refreshed most often in that window (one line), then a new window.
@@ -1737,6 +1739,8 @@ namespace RayTracingCharacters
 
 		// 3b. Shapes: new ones captured (within the budget), changed / gone ones retire.
 		const std::int64_t captureStart = Qpc();
+		RayTracingRT::Laps::State captureLaps;  // (S1.4a C3) capture sub-laps (RtLaps.h)
+		RayTracingRT::Laps::Session captureSession(captureLaps);
 		const std::int64_t deadline = start + static_cast<std::int64_t>(a_budgetMs / std::max(QpcMs(), 1e-9));
 		std::uint32_t captures = 0;
 		std::uint32_t refreshes = 0;  // (49m) Refresh Changed Character Shapes: at most one per frame
@@ -1877,13 +1881,18 @@ namespace RayTracingCharacters
 			// (S1.1b) Capture-time hair twins: only when the actor's shape set changed (never per frame).
 			if (actor->twinsDirty) {
 				actor->twinsDirty = false;
+				RayTracingRT::Laps::Scope twinLap(RayTracingRT::Laps::Process);  // (S1.4a C3)
 				AssignTwins(*actor);
 			}
 			// A refused shape is judged again only when its geometry changes identity.
 			if (actor->refused.size() > 1024)
 				actor->refused.clear();
 		}
+		captureSession.End();
 		stats_.captureMs = msSince(captureStart);
+		stats_.captureReadMs = RayTracingRT::Laps::Ms(captureLaps, RayTracingRT::Laps::Read);
+		stats_.captureProcessMs = RayTracingRT::Laps::Ms(captureLaps, RayTracingRT::Laps::Process);
+		stats_.captureCommitMs = RayTracingRT::Laps::Ms(captureLaps, RayTracingRT::Laps::Commit);
 
 		// 4. This frame's bone matrices (read in 3a); a bone that could not be read keeps the last ones.
 		const std::int64_t commitStart = Qpc();

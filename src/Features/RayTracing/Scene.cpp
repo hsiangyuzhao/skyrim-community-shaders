@@ -3,6 +3,7 @@
 
 #include "CasterFilter.h"
 #include "Wind.h"
+#include "RtLaps.h"  // (S1.4a C3) gather sub-laps
 #include "SceneSnapshot.h"  // (54b) SnapshotMaterial / SnapshotTerrainMaterial
 #include "Utils/FrameTrace.h"
 #include "TruePBR/BSLightingShaderMaterialPBRLandscape.h"  // (53o) Shading Matches Screen: True PBR landscape tiles
@@ -912,6 +913,9 @@ namespace RayTracingScene
 		static thread_local RawMesh mesh;
 		if (!ReadMesh(a_shape, a_landscape, mesh))
 			return false;
+		// (S1.4a C3) From here our own work on the copies (Process); the engine reads below (material and colour facts) count as Read and
+		// the Backend calls as Commit (RtLaps.h).
+		RayTracingRT::Laps::Scope processLap(RayTracingRT::Laps::Process);
 
 		const double originX = static_cast<double>(a_cell.x) * kCellUnits;
 		const double originY = static_cast<double>(a_cell.y) * kCellUnits;
@@ -930,6 +934,7 @@ namespace RayTracingScene
 			a_landscape ? nullptr : gatherRef_, a_landscape ? nullptr : gatherRoot_);
 		std::uint16_t material = RayTracingRT::kNoMaterial;
 		if (attributes) {
+			RayTracingRT::Laps::Scope readLap(RayTracingRT::Laps::Read);  // (S1.4a C3) the material facts (its Backend call: Commit)
 			material = AcquireShapeMaterial(*gatherBackend_, a_shape, record);
 			if (material != RayTracingRT::kNoMaterial)
 				a_cell.materials.push_back(material);
@@ -938,7 +943,10 @@ namespace RayTracingScene
 		RayTracingSceneCore::ColorFacts colors;
 		const bool countColors = config_.vertexColors && !a_landscape;  // (53o)
 		if (countColors)
+		{
+			RayTracingRT::Laps::Scope readLap(RayTracingRT::Laps::Read);  // (S1.4a C3)
 			colors = ReadColorFacts(a_shape);
+		}
 		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
 		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
 			countColors ? &colors : nullptr, config_.treeVertexColors);
@@ -1996,6 +2004,7 @@ namespace RayTracingScene
 		if (a_cell.cursor < a_cell.pending.size() || !a_cell.landDone)
 			return false;
 
+		RayTracingRT::Laps::Scope closeLap(RayTracingRT::Laps::Process);  // (S1.4a C3) the chunk close (its BLAS creation: Commit)
 		if (a_cell.spatial)
 			FlushStaged(a_backend, a_cell);  // (47u)
 		CloseChunk(a_backend, a_cell, 0);
@@ -2016,6 +2025,7 @@ namespace RayTracingScene
 		times_.objectsCaptured = 0;
 		times_.recaptures = 0;
 		times_.gridDiff = times_.gather = times_.registration = times_.objects = 0.0f;
+		times_.gatherRead = times_.gatherProcess = times_.gatherCommit = 0.0f;  // (S1.4a C3)
 		currentFrame_ = a_frame;
 		if (flushRequested_.exchange(false)) {
 			ReleaseAll(a_backend);
@@ -2210,6 +2220,8 @@ namespace RayTracingScene
 			eye = camera->world.translate;
 		const double qpcPerMs = 1.0 / QpcMs();
 		const std::int64_t deadline = frameStart + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) * qpcPerMs);
+		RayTracingRT::Laps::State gatherLaps;  // (S1.4a C3)
+		RayTracingRT::Laps::Session gatherSession(gatherLaps);
 		for (;;) {
 			Cell* nearest = nullptr;
 			float best = FLT_MAX;
@@ -2230,6 +2242,10 @@ namespace RayTracingScene
 			if (!Gather(a_backend, *nearest, deadline))
 				break;
 		}
+		gatherSession.End();
+		times_.gatherRead = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Read);
+		times_.gatherProcess = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Process);
+		times_.gatherCommit = RayTracingRT::Laps::Ms(gatherLaps, RayTracingRT::Laps::Commit);
 
 		const std::int64_t registrationStart = Qpc();
 		times_.gather = static_cast<float>(static_cast<double>(registrationStart - gatherStart) * QpcMs());

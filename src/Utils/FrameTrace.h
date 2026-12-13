@@ -175,6 +175,8 @@ namespace Util::FrameTrace
 		// read lanes), captures / retires, still-pose commit, caster filter, CollectDraws; bone matrices read, actors scanned in full,
 		// lanes, actors, shapes. Skinning: merged BLASes in the TLAS, built / refit, character TLAS instances, skinning dispatches.
 		float chCandidates = -1, chReads = -1, chCapture = -1, chCommit = -1, chFilter = -1, chCollect = -1;
+		// (S1.4a C3) Sub-laps of the cell gather and of the character capture (RtLaps.h: read / process / commit; ms, -1 = not run).
+		float gatherRead = -1, gatherProcess = -1, gatherCommit = -1, chCaptureRead = -1, chCaptureProcess = -1, chCaptureCommit = -1;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

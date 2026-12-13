@@ -1247,7 +1247,8 @@ namespace Util::FrameTrace
 					   "rt_pl_dn_main_gpu_ms,rt_pl_dn_stab_gpu_ms,rt_pl_dn_fix_gpu_ms,rt_pl_dn_rem_gpu_ms,rt_pl_dn_total,"  // (53aa)
 					   "rt_pl_dn_probe,rt_pl_dn_wide,rt_pl_dn_taps,rt_pl_dn_tile_skip,rt_pl_dn_hist_skip,rt_pl_dn_entry_skip,rt_pl_dn_fix_px,rt_pl_dn_fix_slots,"
 					   "rt_pl_dn_count_age,"  // (53ah)
-					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3\n";  // (54a) the last one
+					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3,"  // (54a)
+					   "rt_gather_read_ms,rt_gather_proc_ms,rt_gather_commit_ms,rt_chcap_read_ms,rt_chcap_proc_ms,rt_chcap_commit_ms\n";  // (S1.4a C3) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1492,6 +1493,10 @@ namespace Util::FrameTrace
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{:.1f},{},{},{},{},{}\n", r.mv.firstMoves, r.mv.stalePrevious, r.mv.idleStale, r.mv.treeAnimDraws, r.mv.checkUs,
 						r.mv.windMatch, r.mv.windConsumed, r.mv.windMismatch, r.mv.windConfirmed ? 1 : 0, static_cast<int>(r.mv.vsB3));  // mv_vs_b3: 0 not checked, 1 ours, 2 foreign, 3 none
+					// (S1.4a C3) Gather / character capture sub-laps, after mv_vs_b3 (the old last column).
+					extra.pop_back();
+					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.gatherRead, r.rt.gatherProcess, r.rt.gatherCommit, r.rt.chCaptureRead,
+						r.rt.chCaptureProcess, r.rt.chCaptureCommit);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

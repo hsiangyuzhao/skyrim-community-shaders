@@ -135,6 +135,9 @@ namespace RayTracingCharacters
 		float candidatesMs = 0.0f;
 		float readsMs = 0.0f;
 		float captureMs = 0.0f;
+		// (S1.4a C3) capture sub-laps (RtLaps.h): commit = time in Backend entry points, process = the skin layout (CharacterCore::CaptureSkin) and
+		// hair twins outside them, read = the rest (engine reads of new and changed shapes). Timing only.
+		float captureReadMs = 0.0f, captureProcessMs = 0.0f, captureCommitMs = 0.0f;
 		float commitMs = 0.0f;
 		float filterMs = 0.0f;
 		std::uint32_t bonesRead = 0;

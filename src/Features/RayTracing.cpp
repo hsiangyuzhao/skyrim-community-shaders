@@ -3485,6 +3485,9 @@ void RayTracing::PublishCpuSplit()
 		detail.scene = times.update;
 		detail.gridDiff = times.gridDiff;
 		detail.gather = times.gather;
+		detail.gatherRead = times.gatherRead;  // (S1.4a C3)
+		detail.gatherProcess = times.gatherProcess;
+		detail.gatherCommit = times.gatherCommit;
 		detail.registration = times.registration;
 		detail.objects = times.objects;
 		detail.objectCapture = times.objectCapture;
@@ -3724,6 +3727,9 @@ void RayTracing::PublishCpuSplit()
 			detail.chCandidates = ch.candidatesMs;
 			detail.chReads = ch.readsMs;
 			detail.chCapture = ch.captureMs;
+			detail.chCaptureRead = ch.captureReadMs;  // (S1.4a C3)
+			detail.chCaptureProcess = ch.captureProcessMs;
+			detail.chCaptureCommit = ch.captureCommitMs;
 			detail.chCommit = ch.commitMs;
 			detail.chFilter = ch.filterMs;
 			detail.chCollect = characters.LastCollectMs();
