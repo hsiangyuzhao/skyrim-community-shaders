@@ -143,6 +143,7 @@ namespace RayTracingRT
 		MaterialHousekeeping,
 		SetAttrCap,
 		SetAttrAdaptive,
+		SetMergedSkin,  // (S1.4a C4) appended: older streams lack it (the Backend default, on)
 		// Not Backend calls: markers written by the recorder itself.
 		CarriedState = 200,  // the Backend members a Shutdown keeps (written when the recorder is attached to a stopped Backend)
 		Result,              // the result of the record before it (handles, bools)

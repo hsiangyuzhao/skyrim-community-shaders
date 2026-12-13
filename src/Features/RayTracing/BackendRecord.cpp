@@ -45,8 +45,8 @@ namespace RayTracingRT
 			"ReleaseAOBentTexture", "ClearAOFault", "EnsureReflectTextures", "ReleaseReflectResources", "EnsureReflectWaterTexture", "ReleaseReflectWaterTexture",
 			"ClearReflectFault", "EnsureReflectSurfaceTextures", "ReleaseReflectSurfaceTextures", "EnsureFogTextures", "ReleaseFogTextures", "SetMaterialsEnabled",
 			"PrepareMaterialResources", "AcquireMaterial", "AcquireTerrainMaterial", "ReleaseMaterial", "UpdateMaterials", "MaterialHousekeeping", "SetAttrCap",
-			"SetAttrAdaptive" };
-		static_assert(std::size(kOpNames) == static_cast<std::size_t>(RecOp::SetAttrAdaptive) + 1, "kOpNames must list every RecOp in order");
+			"SetAttrAdaptive", "SetMergedSkin" };
+		static_assert(std::size(kOpNames) == static_cast<std::size_t>(RecOp::SetMergedSkin) + 1, "kOpNames must list every RecOp in order");
 
 		bool IsCreation(RecOp a_op)
 		{

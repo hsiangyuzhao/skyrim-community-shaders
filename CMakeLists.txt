@@ -281,6 +281,36 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )
+# (S1.4a C4) Merged skinning: one dispatch for every shape of the frame (SkinMergedCS) and one for every surface record (SKIN_SURFACE).
+set(CS_RT_SKIN_MERGED_SHADER_SOURCE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SkinMergedCS.hlsl"
+)
+set(CS_RT_SKIN_MERGED_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinMergedCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SKIN_MERGED_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
+        "${CS_RT_SKIN_MERGED_SHADER_HEADER}" -Vn g_SkinMergedCS
+        "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS, cs_6_5)"
+    VERBATIM
+)
+set(CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinSurfaceMergedCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        SKIN_SURFACE=1 -Fh "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}" -Vn
+        g_SkinSurfaceMergedCS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS with SKIN_SURFACE, cs_6_5)"
+    VERBATIM
+)
 # (47l) Foliage sway: tree-animated meshes posed on the RT queue (the game's wind formula), their BLASes refit in place.
 set(CS_RT_WIND_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/WindFoliageCS.hlsl"
@@ -555,6 +585,8 @@ target_sources(
         "${CS_RT_CHAR_ALPHA_SHADER_HEADER}"
         "${CS_RT_SKIN_SHADER_HEADER}"
         "${CS_RT_SKIN_SURFACE_SHADER_HEADER}"
+        "${CS_RT_SKIN_MERGED_SHADER_HEADER}"
+        "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}"
         "${CS_RT_WIND_SHADER_HEADER}"
 )
 target_include_directories(

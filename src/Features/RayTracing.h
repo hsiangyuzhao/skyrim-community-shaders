@@ -1098,6 +1098,8 @@ public:
 	bool selfTestPendingLoad = false;  // (54e review F5) Ray Tracing came up outside a loading screen: the automatic run waits for the next one
 	std::string selfTestTime;
 	void RunSelfTestIfDue();
+	// (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B, not saved): on = one skinning dispatch per frame, off = one per shape.
+	bool mergedSkinDispatch = true;
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;

@@ -769,6 +769,21 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (!flightStatus.empty())
 			ImGui::TextWrapped("%s", flightStatus.c_str());
+		// (S1.4a C4) A/B (alphabetical: after Flight Recorder, before Ray Probe). Not saved.
+		ImGui::SeparatorText("Merged Skin Dispatch");
+		ImGui::Checkbox("Merged Skin Dispatch", &mergedSkinDispatch);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved. On (new, default): the ray-traced characters' vertices are posed for the frame by one GPU job for all");
+			ImGui::Text("  characters, and their smooth-surface records by one more. Off (old): one GPU job per body part, as before 54-S1.4a.");
+			ImGui::Text("  The picture must be identical either way (the offline check compares every posed vertex); On saves CPU time in");
+			ImGui::Text("  Ray Tracing's frame work (F7 trace: rt_e_skin_ms) when many characters are around.");
+		}
+		if (!mergedSkinDispatch)
+			ImGui::TextDisabled("Status: off (switch): one dispatch per shape");
+		else if (!backend.MergedSkinOffReason().empty())
+			ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: not running: %s (one dispatch per shape)", backend.MergedSkinOffReason().c_str());
+		else
+			ImGui::TextDisabled("Status: running (%u merged dispatch(es) on the last skinning frame)", backend.MergedDispatchesLastFrame());
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

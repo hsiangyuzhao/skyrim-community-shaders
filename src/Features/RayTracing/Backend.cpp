@@ -437,7 +437,8 @@ namespace RayTracingRT
 		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 		heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		// (46f) + one block of the run-time descriptors per command context (PublishDescriptors).
-		heapDesc.NumDescriptors = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors;
+		// (S1.4a C4) + the merged skinning's descriptor range per command context (WriteSkinMergedDescriptors), after the dynamic blocks.
+		heapDesc.NumDescriptors = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors + static_cast<UINT>(kContexts) * kSkinMergedDescriptors;
 		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		if (FAILED(hr = device_->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&descriptorHeap_)))) {
 			o_reason = std::format("CreateDescriptorHeap failed ({})", HrString(hr));
@@ -3310,6 +3311,10 @@ namespace RayTracingRT
 				context.alphaInfoBuffer->Unmap(0, nullptr);
 			if (context.boneBuffer && context.boneMapped)
 				context.boneBuffer->Unmap(0, nullptr);
+			if (context.skinTable && context.skinTableMapped)
+				context.skinTable->Unmap(0, nullptr);  // (S1.4a C4)
+			if (context.surfaceTable && context.surfaceTableMapped)
+				context.surfaceTable->Unmap(0, nullptr);
 			if (context.pointBuffer && context.pointMapped)
 				context.pointBuffer->Unmap(0, nullptr);
 			if (context.reflectLampBuffer && context.reflectLampMapped)
@@ -3525,6 +3530,10 @@ namespace RayTracingRT
 		charAlphaPipeline_.Reset();
 		charPipeline_.Reset();
 		NormalsRelease();  // (53v)
+		skinMergedPipeline_.Reset();  // (S1.4a C4)
+		surfaceMergedPipeline_.Reset();
+		skinMergedRootSignature_.Reset();
+		mergedSkinOff_.clear();
 		skinPipeline_.Reset();
 		skinRootSignature_.Reset();
 		rootSignature_.Reset();
@@ -5180,7 +5189,7 @@ namespace RayTracingRT
 		}
 		skinStats_.drawsLastFrame = charactersTraced;
 		skinStats_.instancesLastFrame = characterInstances;
-		NormalsPublish(list);  // (53v) the record buffer, the table and the record pass (BackendNormals.cpp)
+		NormalsPublish(list, context);  // (53v) the record buffer, the table and the record pass (BackendNormals.cpp)
 
 		stats_.instancesLastFrame = instanceCount;
 		context.instanceAttrWritten = instanceAttrs != nullptr;  // (48f)

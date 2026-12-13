@@ -1786,6 +1786,7 @@ void RayTracing::UpdateCharacters()
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
 	backend.SetSkinKeep(settings.CharactersKeepWhileRebuilding);
 	characters.SetRankHysteresis(settings.CharactersKeepWhileRebuilding);
+	backend.SetMergedSkin(mergedSkinDispatch);  // (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B)
 }
 
 void RayTracing::DataLoaded()

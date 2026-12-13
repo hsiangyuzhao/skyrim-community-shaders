@@ -89,7 +89,7 @@ namespace RayTracingRT
 		++(any ? normals_.stats.surfaceGroupsLastFrame : normals_.stats.surfaceGroupsMissingLastFrame);
 	}
 
-	void Backend::NormalsPublish(ID3D12GraphicsCommandList4* a_list)
+	void Backend::NormalsPublish(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context)
 	{
 		auto& n = normals_;
 		// (53v) The record buffer at this frame's size (grown in powers of two; the old one retires behind the fence), then the table: [0] (first
@@ -126,7 +126,7 @@ namespace RayTracingRT
 				n.table.push_back(n.inst[k + 1]);
 			}
 			n.table.insert(n.table.end(), n.members.begin(), n.members.end());
-			RecordSkinSurfaces(a_list);
+			RecordSkinSurfaces(a_list, a_context);
 		}
 	}
 
@@ -139,7 +139,7 @@ namespace RayTracingRT
 		normals_.table.clear();
 	}
 
-	void Backend::RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list)
+	void Backend::RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context)
 	{
 		// (53v) Smooth-Surface Ray Start: one SkinSurfaceCS dispatch per job (a merged character's member shape with normals) into its records,
 		// from the shape's skinned output (the pose its merged BLAS holds: skinned this frame or kept) and its indices. Both pools stay shader
@@ -148,17 +148,62 @@ namespace RayTracingRT
 			return;
 		auto toUav = SkinTransition(normals_.records.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
-		a_list->SetComputeRootSignature(skinRootSignature_.Get());
-		a_list->SetPipelineState(normals_.pipeline.Get());
 		const D3D12_GPU_VIRTUAL_ADDRESS surface = normals_.records->GetGPUVirtualAddress();
-		for (const auto& job : normals_.jobs) {
-			const auto& shape = skins_[job.shape];
-			const std::uint32_t constants[4] = { shape.triangles, job.base, 0u, shape.vertices };
-			a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
-			a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.index));
-			a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.output));
-			a_list->SetComputeRootUnorderedAccessView(3, surface);
-			a_list->Dispatch((shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
+		// (S1.4a C4) Merged Skin Dispatch: one row per job, one dispatch (per 65 535 groups; SkinMergedCS.hlsl SKIN_SURFACE). The per-shape path
+		// below for the switch and as the fallback.
+		bool merged = false;
+		if (mergedSkin_ && surfaceMergedPipeline_) {
+			std::uint32_t groups = 0;
+			for (const auto& job : normals_.jobs)
+				groups += (skins_[job.shape].triangles + kSkinGroupSize - 1) / kSkinGroupSize;
+			const std::uint64_t rowsOffset = (static_cast<std::uint64_t>(groups) * 4 + 255) & ~255ull;
+			const std::uint64_t tableBytes = rowsOffset + normals_.jobs.size() * 48;
+			D3D12_GPU_DESCRIPTOR_HANDLE table{};
+			if (WriteSkinMergedDescriptors(a_context, table) &&
+				EnsureSkinTable(a_context.surfaceTable, a_context.surfaceTableMapped, a_context.surfaceTableCapacity, tableBytes, L"CS RayTracing merged surface table")) {
+				auto* groupRows = static_cast<std::uint32_t*>(a_context.surfaceTableMapped);
+				auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.surfaceTableMapped) + rowsOffset);
+				std::uint32_t row = 0, firstGroup = 0;
+				for (const auto& job : normals_.jobs) {
+					const auto& shape = skins_[job.shape];
+					const std::uint32_t jobGroups = (shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize;
+					const std::uint32_t r[12] = { shape.triangles, job.base, 0u, shape.vertices, shape.index.block, static_cast<std::uint32_t>(shape.index.offset),
+						shape.output.block, static_cast<std::uint32_t>(shape.output.offset), firstGroup, 0u, 0u, 0u };
+					std::memcpy(rows + static_cast<std::size_t>(row) * 12, r, sizeof(r));
+					for (std::uint32_t g = 0; g < jobGroups; ++g)
+						groupRows[firstGroup + g] = row;
+					firstGroup += jobGroups;
+					++row;
+				}
+				ID3D12DescriptorHeap* heaps[] = { descriptorHeap_.Get() };
+				a_list->SetDescriptorHeaps(1, heaps);
+				a_list->SetComputeRootSignature(skinMergedRootSignature_.Get());
+				a_list->SetPipelineState(surfaceMergedPipeline_.Get());
+				a_list->SetComputeRootShaderResourceView(1, a_context.surfaceTable->GetGPUVirtualAddress());  // t1 unused here
+				a_list->SetComputeRootShaderResourceView(2, a_context.surfaceTable->GetGPUVirtualAddress());
+				a_list->SetComputeRootDescriptorTable(3, table);
+				a_list->SetComputeRootUnorderedAccessView(4, surface);
+				for (std::uint32_t base = 0; base < groups; base += kSkinMergedMaxGroups) {
+					const std::uint32_t constants[4] = { base, 0u, static_cast<std::uint32_t>(rowsOffset), 0u };
+					a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
+					a_list->Dispatch(std::min(groups - base, kSkinMergedMaxGroups), 1, 1);
+				}
+				merged = true;
+			} else if (mergedSkinOff_.empty())
+				mergedSkinOff_ = "its surface table could not be created this frame";
+		}
+		if (!merged) {
+			a_list->SetComputeRootSignature(skinRootSignature_.Get());
+			a_list->SetPipelineState(normals_.pipeline.Get());
+			for (const auto& job : normals_.jobs) {
+				const auto& shape = skins_[job.shape];
+				const std::uint32_t constants[4] = { shape.triangles, job.base, 0u, shape.vertices };
+				a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
+				a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.index));
+				a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.output));
+				a_list->SetComputeRootUnorderedAccessView(3, surface);
+				a_list->Dispatch((shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
+			}
 		}
 		auto back = SkinTransition(normals_.records.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		a_list->ResourceBarrier(1, &back);

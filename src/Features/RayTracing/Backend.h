@@ -1,5 +1,8 @@
 #pragma once
 
+// (S1.4a C4) Merged skinning exists (screplay's --switch mergedSkin tests for it).
+#define RT_BACKEND_MERGED_SKIN 1
+
 #include <array>
 #include <atomic>
 #include <bit>
@@ -1280,6 +1283,17 @@ namespace RayTracingRT
 			RecScope rec(recorder_, RecOp::SetSkinKeep, a_on);
 			skinKeep_ = a_on;
 		}
+		/// (S1.4a C4) Diagnostics > Merged Skin Dispatch: on = one skinning dispatch (and one surface-record dispatch) per frame, off = one per
+		/// shape (the old path). The same outputs either way (screplay compares them byte for byte).
+		void SetMergedSkin(bool a_on)
+		{
+			RecScope rec(recorder_, RecOp::SetMergedSkin, a_on);
+			mergedSkin_ = a_on;
+		}
+		/// (S1.4a C4) Whether the merged path ran on the last skinning frame and why not (for the menu): empty = running (or switched off).
+		[[nodiscard]] const std::string& MergedSkinOffReason() const { return mergedSkinOff_; }
+		[[nodiscard]] bool MergedSkinWanted() const { return mergedSkin_; }
+		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
 		/// (50p) D1: a character group traced on the last recorded frame without an instance now (or held by F1), with the reason.
 		enum class SkinGroupMiss : std::uint8_t
@@ -1827,6 +1841,14 @@ namespace RayTracingRT
 			ComPtr<ID3D12Resource> boneBuffer;
 			void* boneMapped = nullptr;
 			std::uint64_t boneCapacity = 0;  // bytes
+			// (S1.4a C4) Merged skinning: this context's skinning table (group rows + shape rows) and surface table (group rows + job rows), upload
+			// heap, persistently mapped (the bone buffer's life: written when the context records, replaced while it is free).
+			ComPtr<ID3D12Resource> skinTable;
+			void* skinTableMapped = nullptr;
+			std::uint64_t skinTableCapacity = 0;  // bytes
+			ComPtr<ID3D12Resource> surfaceTable;
+			void* surfaceTableMapped = nullptr;
+			std::uint64_t surfaceTableCapacity = 0;  // bytes
 			// (46b) This context's point-light sources (upload heap, persistently mapped) and whether its
 			// submission traced them (timestamps / ray counter to read back).
 			ComPtr<ID3D12Resource> pointBuffer;
@@ -2587,6 +2609,24 @@ namespace RayTracingRT
 		// (45i) Skinned characters.
 		ComPtr<ID3D12RootSignature> skinRootSignature_;
 		ComPtr<ID3D12PipelineState> skinPipeline_;       // SkinCharactersCS
+		// (S1.4a C4) Merged skinning (SkinMergedCS; specs/spec-s14.md §3): one dispatch per frame for the skinning and one for the surface records
+		// (more only past 65 535 groups). mergedSkin_ = the Diagnostics switch (Merged Skin Dispatch; default on); mergedSkinOff_ = why it is not
+		// running though wanted (empty = running): its pipelines could not be made, or a pool has more blocks than its table holds this frame.
+		ComPtr<ID3D12RootSignature> skinMergedRootSignature_;
+		ComPtr<ID3D12PipelineState> skinMergedPipeline_;
+		ComPtr<ID3D12PipelineState> surfaceMergedPipeline_;
+		bool mergedSkin_ = true;
+		std::string mergedSkinOff_;
+		std::uint32_t mergedDispatchesLastFrame_ = 0;
+		static constexpr std::uint32_t kSkinMergedBlocks = 32;  // table entries per pool (skinStaticPool_ 512 / 16 MB, skinOutputPool_ 256 / 8 MB)
+		static constexpr std::uint32_t kSkinMergedDescriptors = 3 * kSkinMergedBlocks;  // rest SRVs, output SRVs, output UAVs (per context)
+		static constexpr std::uint32_t kSkinMergedMaxGroups = 65535;  // per dispatch (D3D12 X limit)
+		bool CreateSkinMergedPipelines();
+		/// Writes this context's merged-skin descriptor range (every live block of both pools; null views elsewhere); false (and mergedSkinOff_)
+		/// when a needed block index is past the table. Returns the range's GPU handle in o_table.
+		bool WriteSkinMergedDescriptors(const CommandContext& a_context, D3D12_GPU_DESCRIPTOR_HANDLE& o_table);
+		/// Grows a per-context upload table (the bone buffer's rules); false on failure.
+		bool EnsureSkinTable(ComPtr<ID3D12Resource>& io_buffer, void*& io_mapped, std::uint64_t& io_capacity, std::uint64_t a_bytes, const wchar_t* a_name);
 		// (53v; S1.2 owner unit) The published skinned-normals buffer ("character normals"; layout CharacterNormalsLayout.h and spec-batch53v.md
 		// "Scene: skinned normals buffer"): one owner, this struct, and one file, BackendNormals.cpp. Made in a frame only when
 		// FrameInput::characterNormals asks (RayTracing::CharacterNormalsWanted). Readers bind the records and the table as two ranges of their
@@ -2633,9 +2673,9 @@ namespace RayTracingRT
 		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
 		void NormalsAlphaInstance();
 		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);
-		void NormalsPublish(ID3D12GraphicsCommandList4* a_list);
+		void NormalsPublish(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);  // (S1.4a C4) + the context (the merged pass's table)
 		void NormalsRelease();
-		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list);
+		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);
 		void StageCharSurface(CommandContext& a_context);
 		void StageNullCharSurface();
 		ComPtr<ID3D12PipelineState> charPipeline_;       // TraceShadowsCS with RT_CHARACTERS
