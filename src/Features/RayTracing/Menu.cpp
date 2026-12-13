@@ -34,6 +34,7 @@
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
+#include "Utils/LightRegistry.h"
 #include "Utils/WaterReflections.h"
 #include "Features/RayTracing/Internal.h"
 #include "Features/RayTracing/MenuCommon.h"
@@ -769,7 +770,29 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (!flightStatus.empty())
 			ImGui::TextWrapped("%s", flightStatus.c_str());
-		// (S1.4a C4) A/B (alphabetical: after Flight Recorder, before Ray Probe). Not saved.
+		// (S2.1) TEMPORARY (removed in S2.2 with Utils/LegacyLights): alphabetical, after Flight Recorder, before Merged Skin Dispatch. Not saved.
+		ImGui::SeparatorText("Light Registry Mirror Check");
+		{
+			auto& registry = Util::LightRegistry::Get();
+			bool mirrorOn = registry.MirrorWanted() && !registry.MirrorStopped();
+			ImGui::BeginDisabled(registry.MirrorStopped());
+			if (ImGui::Checkbox("Light Registry Mirror Check", &mirrorOn))
+				registry.SetMirrorWanted(mirrorOn);
+			ImGui::EndDisabled();
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Not saved; on by default. Since 54-S2.1 one shared light list decides which lights exist each frame, how a light that");
+				ImGui::Text("  appears or leaves fades in and out (Light Limit Fix's Lights Fade In and Out) and when Ray Tracing treats a light as a new");
+				ImGui::Text("  one. While this is on, the old code runs beside it and the picture always uses the old result where the two differ, so");
+				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
+				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
+			}
+			const std::string mirrorStatus = registry.MirrorStatus();
+			if (registry.MirrorMismatchesTotal() > 0)
+				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: %s", mirrorStatus.c_str());
+			else
+				ImGui::TextDisabled("Status: %s", mirrorStatus.c_str());
+		}
+		// (S1.4a C4) A/B (alphabetical: after Light Registry Mirror Check, before Ray Probe). Not saved.
 		ImGui::SeparatorText("Merged Skin Dispatch");
 		ImGui::Checkbox("Merged Skin Dispatch", &mergedSkinDispatch);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -615,6 +615,7 @@ namespace RayTracingPointLights
 		struct History
 		{
 			const void* niLight = nullptr;  // (46s) the same BSLight address with another NiLight is another light
+			std::uint32_t registrySerial = 0;  // (S2.1) the light registry's serial it was made with (another serial = another light)
 			std::uint32_t seen = 0;         // (46s) last frame it was looked at (the clean-up)
 			float intensity = 0.0f;
 			float radius = 0.0f;

@@ -9,6 +9,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LightCensus.h"
+#include "Utils/LightRegistry.h"
 #include "WindowLight.h"
 
 // (53q) 256 = MAX_CLUSTER_LIGHTS in LightLimitFix/Common.hlsli (ClusterCullingCS keeps up to that many per cluster; 128 here sized the
@@ -437,97 +438,20 @@ bool LightLimitFix::KeepSlotlessLitActive()
 	return llf.loaded && llf.settings.KeepSlotlessLit;
 }
 
+// (S2.1) Moved to the light registry (Util::LightRegistry; the frozen pre-S2.1 copy in Utils/LegacyLights.cpp). One-line forwarders.
 float LightLimitFix::EffectiveLodDimmer(RE::BSLight* a_light)
 {
-	const float lod = a_light->lodDimmer;
-	const auto& llf = globals::features::lightLimitFix;
-	if (!llf.loaded || !llf.settings.KeepSlotlessLit || !llf.settings.KeepLitBeyondShadowDistance || !a_light->IsShadowLight())
-		return lod;
-	auto* shadowLight = static_cast<RE::BSShadowLight*>(a_light);
-	if (shadowLight->IsDirectionalLight() || shadowLight->IsSpotLight())
-		return lod;
-	// The larger of the two: with a slot inside the shadow distance the engine's is 1 (the ordinary fade is 1 there too: light fade begins
-	// far beyond the shadow distance), past it the engine's falls to 0 and the ordinary one holds; no dip at the slot change either way.
-	const float ordinary = OrdinaryLodDimmer(a_light);
-	return std::max(std::isfinite(lod) ? lod : 0.0f, ordinary);
+	return Util::LightRegistry::Get().EffectiveLodDimmer(a_light);
 }
 
 float LightLimitFix::OrdinaryLodDimmer(const RE::BSLight* a_light)
 {
-	struct FrameParams
-	{
-		std::uint32_t frame = UINT32_MAX;
-		bool valid = false;
-		bool interior = false;
-		float start = 0.0f, end = 0.0f;
-		RE::NiPoint3 camera{};
-	};
-	static FrameParams f;
-	const std::uint32_t now = globals::state->frameCount;
-	if (f.frame != now) {
-		f.frame = now;
-		f.valid = false;
-		const auto cam = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-		f.camera = { cam.x, cam.y, cam.z };
-		auto* player = RE::PlayerCharacter::GetSingleton();
-		auto* cell = player ? player->GetParentCell() : nullptr;
-		if (cell && cell->IsInteriorCell()) {
-			// The cell's light fade distances, or its lighting template's when the cell inherits them (census: Avanchnzel's template 3000 / 4000
-			// matches its ordinary lights' lodDimmer; Fort Dawnguard 31000 / 41000: ordinary lights at 5700 units stay at 1).
-			const RE::INTERIOR_DATA* data = cell->GetLighting();
-			if (data && data->lightingTemplateInheritanceFlags.any(RE::INTERIOR_DATA::Inherit::kLightFadeDistances)) {
-				if (auto* tmpl = cell->GetRuntimeData().lightingTemplate)
-					data = &tmpl->data;
-			}
-			if (data) {
-				f.start = data->lightFadeStart;
-				f.end = data->lightFadeEnd;
-				f.interior = true;
-				f.valid = std::isfinite(f.start) && std::isfinite(f.end) && f.end > f.start && f.start >= 0.0f;
-			}
-		} else {
-			// The game's own light distance settings (the preference file's value wins, as in the game).
-			const auto iniFloat = [](const char* a_name, float& o_value) {
-				for (auto* collection : { static_cast<RE::INISettingCollection*>(globals::game::iniPrefSettingCollection), globals::game::iniSettingCollection }) {
-					if (!collection)
-						continue;
-					if (auto* setting = collection->GetSetting(a_name)) {
-						o_value = setting->data.f;
-						return true;
-					}
-				}
-				return false;
-			};
-			float start = 0.0f, range = 0.0f;
-			if (iniFloat("fLightLODStartFade:Display", start) && iniFloat("fLightLODRange:Display", range)) {
-				f.start = start;
-				f.end = start + range;
-				f.interior = false;
-				f.valid = std::isfinite(f.start) && std::isfinite(f.end) && f.end > f.start && f.start >= 0.0f;
-			}
-		}
-	}
-	if (!f.valid || !a_light || !a_light->light)
-		return 1.0f;
-	const float d = a_light->light->world.translate.GetDistance(f.camera);
-	if (!std::isfinite(d) || d <= f.start)
-		return 1.0f;
-	const float x = std::clamp((d - f.start) / (f.end - f.start), 0.0f, 1.0f);
-	return f.interior ? 1.0f - x : 1.0f - x * x;
+	return Util::LightRegistry::Registry::OrdinaryLodDimmer(a_light);
 }
 
 float LightLimitFix::PresenceShare(const RE::BSLight* a_light)
 {
-	const auto& llf = globals::features::lightLimitFix;
-	if (!llf.loaded || !llf.settings.PresenceFade || !llf.presenceWasOn)
-		return -1.0f;
-	const auto it = llf.presence.find(a_light);
-	if (it == llf.presence.end() || !it->second.hasData)
-		return 0.0f;  // new to the lists (or never lit): it fades in from 0 at its next update
-	const auto& p = it->second;
-	if (p.dynamic || !(p.target > 1e-3f) || !std::isfinite(p.level))
-		return 1.0f;  // passes through, or fading out (nothing to follow upward)
-	return std::clamp(p.level / p.target, 0.0f, 1.0f);
+	return Util::LightRegistry::Get().PresenceShare(a_light);
 }
 
 /// (53q) The census categories whose lights move with someone or are not static world lights (Lights Fade In and Out passes them through).
@@ -623,10 +547,6 @@ void LightLimitFix::UpdateLights()
 	// (50c) Window Light: this frame's window colours and region-tied lights, before any light is read below (or by Ray Tracing).
 	WindowLight::BeginFrame();
 
-	auto smState = globals::game::smState;
-
-	auto shadowSceneNode = smState->shadowSceneNode[0];
-
 	// Cache data since cameraData can become invalid in first-person
 
 	for (int eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++) {
@@ -670,46 +590,48 @@ void LightLimitFix::UpdateLights()
 	slotlessKept = 0;
 	presenceCopies = 0;
 	presenceFading = 0;
+	// (S2.1) A2's table, clock and snap moved verbatim to the light registry (Utils/LightRegistryCore.h PresenceTable). While the Mirror Check
+	// runs, the frozen pre-S2.1 statements (Utils/LegacyLights) run beside it on their own state and their result is the one used.
+	auto& registry = Util::LightRegistry::Get();
+	auto& livePresence = registry.Presence();
+	auto& legacyPresence = registry.LegacyPresence();
+	const bool mirror = registry.MirrorActive();
 	const auto presenceNow = std::chrono::steady_clock::now();
-	const double presenceDt = presenceLast.time_since_epoch().count() != 0 ? std::chrono::duration<double>(presenceNow - presenceLast).count() : 1e9;
-	presenceLast = presenceNow;
-	if (++presenceFrame == 0)
-		presenceFrame = 1;
-	// No fades (copies cleared, every light at its lodDimmer): just switched on, after a pause / loading screen, on an interior / worldspace
-	// change, or a jump of the player (fast travel within a worldspace).
-	bool presenceSnap = !presenceWasOn || !(presenceDt <= kPresenceGapSeconds);
 	{
-		const void* cell = nullptr;
-		const void* world = nullptr;
-		bool interior = false;
-		RE::NiPoint3 playerPos = presencePlayer;
+		LightRegistryCore::FrameInputs in;
+		in.now = presenceNow;
+		in.on = presenceOn;
 		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+			in.havePlayer = true;
 			if (auto* parentCell = player->GetParentCell()) {
-				cell = parentCell;
-				interior = parentCell->IsInteriorCell();
+				in.cell = parentCell;
+				in.interior = parentCell->IsInteriorCell();
 			}
-			world = player->GetWorldspace();
-			playerPos = player->GetPosition();
+			in.world = player->GetWorldspace();
+			const RE::NiPoint3 playerPos = player->GetPosition();
+			in.playerPos[0] = playerPos.x;
+			in.playerPos[1] = playerPos.y;
+			in.playerPos[2] = playerPos.z;
 		}
-		if ((cell != presenceCell && (interior || presenceInterior)) || world != presenceWorld || !(playerPos.GetDistance(presencePlayer) <= kPresenceJumpUnits))
-			presenceSnap = true;
-		presenceCell = cell;
-		presenceWorld = world;
-		presenceInterior = interior;
-		presencePlayer = playerPos;
+		livePresence.BeginStep(in);
 	}
-	presenceWasOn = presenceOn;
-	if (!presenceOn && !presence.empty())
-		presence.clear();
-	const float presenceAlpha = presenceSnap ? 1.0f : static_cast<float>(1.0 - std::exp(-std::clamp(presenceDt, 0.0, kPresenceGapSeconds) / kPresenceSeconds));
+	if (mirror) {
+		Util::LightRegistry::Registry::MirrorTimer timer(true);
+		legacyPresence.Begin(presenceNow, presenceOn);
+		if (legacyPresence.presenceSnap != livePresence.Snap() || std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha) != std::bit_cast<std::uint32_t>(livePresence.Alpha()) ||
+			legacyPresence.presenceFrame != livePresence.Frame() || legacyPresence.presence.size() != livePresence.Size())
+			registry.Mismatch(Util::LightRegistry::Kind::PresenceLight,
+				std::format("frame step: registry snap {} alpha {:08X} frame {} entries {}, legacy snap {} alpha {:08X} frame {} entries {}", livePresence.Snap(),
+					std::bit_cast<std::uint32_t>(livePresence.Alpha()), livePresence.Frame(), livePresence.Size(), legacyPresence.presenceSnap,
+					std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha), legacyPresence.presenceFrame, legacyPresence.presence.size()));
+	}
 	std::uint32_t presenceBudget = kPresenceClassifyBudget;
 	const std::uint32_t censusFrame = globals::state->frameCount;
 	const auto lit = [](const LightData& a_light) {
 		return (a_light.color.x + a_light.color.y + a_light.color.z) * a_light.fade > 1e-4 && a_light.radius > 1e-4;
 	};
 
-	auto addLight = [&](const RE::NiPointer<RE::BSLight>& e) {
-		auto bsLight = e.get();
+	auto addLight = [&](RE::BSLight* bsLight) {
 		if (!bsLight)
 			return;
 		auto niLight = bsLight->light.get();
@@ -727,35 +649,46 @@ void LightLimitFix::UpdateLights()
 		LightData light{};
 		FillLightData(bsLight, niLight, light);
 
-		Presence* p = nullptr;
+		// (S2.1) p: the registry's entry; q: the frozen copy's (Mirror Check only).
+		Util::LightRegistry::LiveTable::Entry* p = nullptr;
+		LegacyLights::Presence* q = nullptr;
 		bool presenceFresh = false;
+		bool legacyFresh = false;
 		if (presenceOn) {
-			p = &presence[bsLight];
-			presenceFresh = p->niLight != niLight;
-			if (presenceFresh) {
-				*p = Presence{};
-				p->niLight = niLight;
+			p = livePresence.Touch(bsLight, niLight, presenceFresh);
+			if (mirror) {
+				Util::LightRegistry::Registry::MirrorTimer timer(true);
+				q = legacyPresence.Touch(bsLight, niLight, legacyFresh);
 			}
 		}
 
 		if (!IsGlobalLight(bsLight)) {
 			if (p)
-				p->roomCount = 0;
+				Util::LightRegistry::LiveTable::BeginRooms(p);
+			if (q)
+				q->roomCount = 0;
 			// List of BSMultiBoundRooms affected by a light
 			for (const auto& roomPtr : bsLight->rooms) {
 				addRoom(roomPtr, light);
-				if (p && p->roomCount < p->rooms.size())
-					p->rooms[p->roomCount++] = roomPtr;
+				RE::NiNode* roomNode = roomPtr;
+				if (p)
+					Util::LightRegistry::LiveTable::AddRoom(p, roomNode);
+				if (q && q->roomCount < q->rooms.size())
+					q->rooms[q->roomCount++] = roomNode;
 			}
 			// List of BSPortals affected by a light
 			for (const auto& portalPtr : bsLight->portals) {
 				RE::NiNode* node = portalPtr->portalSharedNode.get();
 				addRoom(node, light);
-				if (p && p->roomCount < p->rooms.size())
-					p->rooms[p->roomCount++] = node;
+				if (p)
+					Util::LightRegistry::LiveTable::AddRoom(p, node);
+				if (q && q->roomCount < q->rooms.size())
+					q->rooms[q->roomCount++] = node;
 			}
 			if (p)
-				p->roomsOverflow = bsLight->rooms.size() + bsLight->portals.size() > p->rooms.size();
+				Util::LightRegistry::LiveTable::SetRoomsOverflow(p, bsLight->rooms.size() + bsLight->portals.size());
+			if (q)
+				q->roomsOverflow = bsLight->rooms.size() + bsLight->portals.size() > q->rooms.size();
 			light.lightFlags.set(LightFlags::PortalStrict);
 		}
 
@@ -763,7 +696,9 @@ void LightLimitFix::UpdateLights()
 		if (light.shadowMaskIndex == 255 && light.lightFlags.any(LightFlags::Shadow)) {
 			censusDrop(bsLight, Util::LightCensus::DropReason::InactiveShadow);
 			if (p)
-				p->frame = 0;  // not uploaded: no copy when it leaves (as before)
+				Util::LightRegistry::LiveTable::NotUploaded(p);  // not uploaded: no copy when it leaves (as before)
+			if (q)
+				q->frame = 0;
 			return;
 		}
 		if (light.shadowMaskIndex == 255 && bsLight->IsShadowLight())
@@ -774,46 +709,67 @@ void LightLimitFix::UpdateLights()
 
 		if (p) {
 			// (53q) A2: the light's lodDimmer smoothed (static lights), its last lit look kept for the frames it reads as faded out.
-			if (!p->classified) {
+			// (S2.1) The census is asked once (it spends the shared budget): when the entry that decides (the frozen copy's while the Mirror
+			// Check runs) is not classified yet.
+			bool classifyCalled = false;
+			bool classifyOk = false;
+			bool classifyDynamic = false;
+			if (q ? !q->classified : !p->classified) {
+				classifyCalled = true;
 				Util::LightCensus::Category category = Util::LightCensus::Category::Unknown;
-				if (Util::LightCensus::ClassifyCached(bsLight, light.radius, censusFrame, presenceBudget, category)) {
-					p->classified = true;
-					p->dynamic = PresenceDynamicCategory(category);
-				}
+				classifyOk = Util::LightCensus::ClassifyCached(bsLight, light.radius, censusFrame, presenceBudget, category);
+				classifyDynamic = classifyOk && PresenceDynamicCategory(category);
 			}
-			const RE::NiPoint3 anchor = niLight->parent ? niLight->parent->world.translate : niLight->world.translate;
-			const bool moved = !presenceFresh && !(anchor.GetDistance(p->anchor) <= kPresenceMoveUnits);
-			p->anchor = anchor;
 			const float lod = EffectiveLodDimmer(bsLight);  // (53s) the same value FillLightData used
-			float target = 0.0f;
-			if (lit(light) && std::isfinite(lod) && lod > 1e-3f) {
-				p->data = light;
-				p->data.fade = light.fade / lod;
-				p->hasData = true;
-				p->pos = niLight->world.translate;
-				p->portalStrict = light.lightFlags.any(LightFlags::PortalStrict);
-				target = lod;
-			} else if (p->hasData) {
-				// Faded out now: the kept look with this frame's rooms, shadow fields, tag and position.
-				LightData kept = p->data;
-				std::copy_n(light.positionWS, 2, kept.positionWS);
-				kept.roomFlags = light.roomFlags;
-				kept.lightFlags = light.lightFlags;
-				kept.shadowMaskIndex = light.shadowMaskIndex;
-				kept.rtShadow = light.rtShadow;
-				light = kept;
+			const RE::NiPoint3 anchor = niLight->parent ? niLight->parent->world.translate : niLight->world.translate;
+			LightRegistryCore::LightInputs in;
+			in.lit = lit(light);
+			in.lod = lod;
+			in.anchor[0] = anchor.x;
+			in.anchor[1] = anchor.y;
+			in.anchor[2] = anchor.z;
+			in.worldPos[0] = niLight->world.translate.x;
+			in.worldPos[1] = niLight->world.translate.y;
+			in.worldPos[2] = niLight->world.translate.z;
+			LightData liveLight = light;
+			bool fading = false;
+			bool keep = livePresence.Step(
+				p, presenceFresh, liveLight, in, [&](bool& o_dynamic) {
+					if (!classifyCalled)
+						return false;
+					o_dynamic = classifyDynamic;
+					return classifyOk;
+				},
+				fading);
+			if (q) {
+				Util::LightRegistry::Registry::MirrorTimer timer(true);
+				LightData legacyLight = light;
+				bool legacyFading = false;
+				const bool legacyKeep = legacyPresence.Step(q, legacyFresh, legacyLight, niLight, lod, in.lit, classifyCalled && classifyOk, classifyDynamic, legacyFading);
+				const char* field = nullptr;
+				const bool sameLight = Util::LightRegistry::SameLight(liveLight, legacyLight, &field);
+				if (legacyKeep != keep || legacyFading != fading || legacyFresh != presenceFresh || !sameLight ||
+					std::bit_cast<std::uint32_t>(q->level) != std::bit_cast<std::uint32_t>(p->level) || std::bit_cast<std::uint32_t>(q->target) != std::bit_cast<std::uint32_t>(p->target) ||
+					q->classified != p->classified || q->dynamic != p->dynamic || q->hasData != p->hasData || q->shadowFlag != p->shadowFlag)
+					registry.Mismatch(Util::LightRegistry::Kind::PresenceLight,
+						std::format("light {:016X} (NiLight {:016X}): registry keep {} fading {} fresh {} level {:08X} target {:08X} classified {} dynamic {} data {} shadow {}; "
+									"legacy keep {} fading {} fresh {} level {:08X} target {:08X} classified {} dynamic {} data {} shadow {}; first light field differing: {}; "
+									"registry light [{}], legacy light [{}]",
+							reinterpret_cast<std::uintptr_t>(bsLight), reinterpret_cast<std::uintptr_t>(niLight), keep, fading, presenceFresh, std::bit_cast<std::uint32_t>(p->level),
+							std::bit_cast<std::uint32_t>(p->target), p->classified, p->dynamic, p->hasData, p->shadowFlag, legacyKeep, legacyFading, legacyFresh,
+							std::bit_cast<std::uint32_t>(q->level), std::bit_cast<std::uint32_t>(q->target), q->classified, q->dynamic, q->hasData, q->shadowFlag,
+							sameLight ? "none" : field, Util::LightRegistry::LightText(liveLight), Util::LightRegistry::LightText(legacyLight)));
+				// Legacy wins (S21.4).
+				liveLight = legacyLight;
+				keep = legacyKeep;
+				fading = legacyFading;
 			}
-			const bool pass = presenceSnap || p->dynamic || moved;
-			p->level = pass ? target : p->level + (target - p->level) * presenceAlpha;
-			p->target = target;  // (53s) PresenceShare
-			p->frame = presenceFrame;
-			p->shadowFlag = light.lightFlags.any(LightFlags::Shadow);
-			if (!p->hasData) {
+			light = liveLight;
+			if (!keep) {
 				censusDrop(bsLight, Util::LightCensus::DropReason::FadedOut);
 				return;
 			}
-			light.fade = p->data.fade * p->level;
-			if (std::abs(p->level - target) > 0.01f * std::max(target, 0.05f))
+			if (fading)
 				++presenceFading;
 		}
 
@@ -827,11 +783,13 @@ void LightLimitFix::UpdateLights()
 		}
 	};
 
-	for (auto& e : shadowSceneNode->GetRuntimeData().activeLights) {
-		addLight(e);
-	}
-	for (auto& e : shadowSceneNode->GetRuntimeData().activeShadowLights) {
-		addLight(e);
+	// (S2.1) The frame's light list from the light registry (activeLights, then activeShadowLights; verified against this feature's own walk
+	// while the Mirror Check runs).
+	{
+		static thread_local std::vector<RE::BSLight*> frameLights;
+		registry.ConsumerLights("Light Limit Fix", frameLights);
+		for (auto* bsLight : frameLights)
+			addLight(bsLight);
 	}
 
 	// (53q) A2: copies of static lights that left the engine's lists this frame fade out (their last look, position and rooms; the tag of a
@@ -839,38 +797,61 @@ void LightLimitFix::UpdateLights()
 	if (presenceOn)
 		Util::LightCensus::TrimClassifierCache(censusFrame, 600);  // (also without Ray Tracing, which trims it too)
 	if (presenceOn) {
-		for (auto it = presence.begin(); it != presence.end();) {
-			auto& p = it->second;
-			if (p.frame == presenceFrame) {
-				++it;
-				continue;
-			}
-			if (presenceSnap || p.frame == 0 || p.dynamic || !p.hasData || p.shadowFlag || p.roomsOverflow) {
-				it = presence.erase(it);
-				continue;
-			}
-			p.level -= p.level * presenceAlpha;
-			if (!(p.level >= kPresenceDrop)) {
-				it = presence.erase(it);
-				continue;
-			}
-			LightData light = p.data;
-			light.fade = p.data.fade * p.level;
+		auto emitCopy = [&](const RE::BSLight* a_key, const LightData& a_data, float a_level, const RE::NiPoint3& a_pos, bool a_portalStrict, std::uint8_t a_roomCount,
+							auto&& a_room) {
+			LightData light = a_data;
+			light.fade = a_data.fade * a_level;
 			light.roomFlags = uint32_t(0);
-			if (p.portalStrict)
-				for (std::uint8_t r = 0; r < p.roomCount; ++r)
-					addRoom(p.rooms[r], light);
-			SetLightPosition(light, p.pos);
-			light.rtShadow = rayTracing.PointLightTagGone(it->first);
+			if (a_portalStrict)
+				for (std::uint8_t r = 0; r < a_roomCount; ++r)
+					addRoom(a_room(r), light);
+			SetLightPosition(light, a_pos);
+			light.rtShadow = rayTracing.PointLightTagGone(a_key);
 			if (lit(light) && lightsData.size() < MAX_LIGHTS) {
 				lightsData.push_back(light);
 				fogIdsData.push_back(0u);
 				++presenceCopies;
 				++presenceFading;
 			}
-			++it;
+		};
+		static thread_local std::vector<Util::LightRegistry::Copy> liveCopies;
+		static thread_local std::vector<LegacyLights::Copy> legacyCopies;
+		liveCopies.clear();
+		livePresence.Copies([&](const Util::LightRegistry::Copy& a_copy) { liveCopies.push_back(a_copy); });
+		if (mirror) {
+			Util::LightRegistry::Registry::MirrorTimer timer(true);
+			legacyPresence.Copies(legacyCopies);
+			std::size_t differ = legacyCopies.size() == liveCopies.size() ? SIZE_MAX : std::min(legacyCopies.size(), liveCopies.size());
+			for (std::size_t i = 0; differ == SIZE_MAX && i < liveCopies.size(); ++i) {
+				const auto& a = liveCopies[i];
+				const auto& b = legacyCopies[i];
+				bool same = a.light == b.light && std::bit_cast<std::uint32_t>(a.level) == std::bit_cast<std::uint32_t>(b.level) && Util::LightRegistry::SameLight(a.data, b.data) &&
+				            std::memcmp(a.pos, &b.pos, sizeof(a.pos)) == 0 && a.portalStrict == b.portalStrict && a.roomCount == b.roomCount;
+				for (std::uint8_t r = 0; same && r < a.roomCount; ++r)
+					same = a.rooms[r] == b.rooms[r];
+				if (!same)
+					differ = i;
+			}
+			if (differ != SIZE_MAX || legacyPresence.presence.size() != livePresence.Size())
+				registry.Mismatch(Util::LightRegistry::Kind::PresenceCopies,
+					std::format("registry {} copies ({} entries), legacy {} ({} entries); first difference at {}: registry [{}] level {:08X}, legacy [{}] level {:08X}", liveCopies.size(),
+						livePresence.Size(), legacyCopies.size(), legacyPresence.presence.size(), differ,
+						differ < liveCopies.size() ? std::format("{:016X} {}", reinterpret_cast<std::uintptr_t>(liveCopies[differ].light), Util::LightRegistry::LightText(liveCopies[differ].data)) : std::string("-"),
+						differ < liveCopies.size() ? std::bit_cast<std::uint32_t>(liveCopies[differ].level) : 0u,
+						differ < legacyCopies.size() ? std::format("{:016X} {}", reinterpret_cast<std::uintptr_t>(legacyCopies[differ].light), Util::LightRegistry::LightText(legacyCopies[differ].data)) : std::string("-"),
+						differ < legacyCopies.size() ? std::bit_cast<std::uint32_t>(legacyCopies[differ].level) : 0u));
+		}
+		if (mirror) {
+			// Legacy wins (S21.4).
+			for (const auto& c : legacyCopies)
+				emitCopy(c.light, c.data, c.level, c.pos, c.portalStrict, c.roomCount, [&](std::uint8_t r) { return c.rooms[r]; });
+		} else {
+			for (const auto& c : liveCopies)
+				emitCopy(static_cast<const RE::BSLight*>(c.light), c.data, c.level, RE::NiPoint3(c.pos[0], c.pos[1], c.pos[2]), c.portalStrict, c.roomCount,
+					[&](std::uint8_t r) { return static_cast<RE::NiNode*>(const_cast<void*>(c.rooms[r])); });
 		}
 	}
+	registry.ReleaseFrame();  // (S2.1) the last consumer of the frame's list
 
 	auto context = globals::d3d::context;
 

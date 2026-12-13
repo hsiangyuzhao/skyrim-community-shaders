@@ -4,6 +4,7 @@
 #include "Features/SkySync.h"
 #include "Features/WindowLightMath.h"
 #include "State.h"
+#include "Utils/LightRegistry.h"
 
 namespace WindowLight
 {
@@ -402,8 +403,7 @@ namespace WindowLight
 		auto* ssn = globals::game::smState->shadowSceneNode[0];
 		if (!ssn)
 			return;
-		auto visit = [](const RE::NiPointer<RE::BSLight>& a_light) {
-			auto* bsLight = a_light.get();
+		auto visit = [](RE::BSLight* bsLight) {
 			auto* niLight = bsLight ? bsLight->light.get() : nullptr;
 			if (!niLight)
 				return;
@@ -428,9 +428,10 @@ namespace WindowLight
 			std::copy_n(info.ligh, 3, fl.ligh);
 			g.frameLights.push_back(fl);
 		};
-		for (auto& e : ssn->GetRuntimeData().activeLights)
-			visit(e);
-		for (auto& e : ssn->GetRuntimeData().activeShadowLights)
+		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
+		static thread_local std::vector<RE::BSLight*> lights;
+		Util::LightRegistry::Get().ConsumerLights("Window Light", lights);
+		for (auto* e : lights)
 			visit(e);
 
 		if (!g.logged && g.framesInCell >= 120) {

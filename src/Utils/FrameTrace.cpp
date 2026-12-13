@@ -16,6 +16,7 @@
 #include "Utils/EngineTiming.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
+#include "Utils/LightRegistry.h"
 #include "Utils/WorldTiming.h"
 
 #include <d3d12.h>  // (46p) TagVram on D3D12 objects
@@ -577,6 +578,7 @@ namespace Util::FrameTrace
 			// (54a) Motion vectors: first moves after >= 30 still frames, of them with a stale previous transform, still objects drawn with
 			// previous != current, Lighting TREE_ANIM draws in the G-buffer pass, the check's CPU time (-1 = off).
 			MotionVectors::FrameStats mv{};
+			std::uint32_t lrMirrorMismatches = 0;  // (S2.1) Light Registry Mirror Check mismatches since the previous row (0 = none or off)
 		};
 
 		struct ReflexTimes
@@ -1249,7 +1251,8 @@ namespace Util::FrameTrace
 					   "rt_pl_dn_count_age,"  // (53ah)
 					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3,"  // (54a)
 					   "rt_gather_read_ms,rt_gather_proc_ms,rt_gather_commit_ms,rt_chcap_read_ms,rt_chcap_proc_ms,rt_chcap_commit_ms,"  // (S1.4a C3)
-					   "rt_skin_merged_dispatches\n";  // (S1.4a fix SF3) the last one
+					   "rt_skin_merged_dispatches,"  // (S1.4a fix SF3)
+					   "lr_mirror_mismatches\n";  // (S2.1) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1499,6 +1502,9 @@ namespace Util::FrameTrace
 					// (S1.4a fix SF3) + merged skinning dispatches this frame (0 = per-shape path or no skinning), after rt_chcap_commit_ms.
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n", r.rt.gatherRead, r.rt.gatherProcess, r.rt.gatherCommit, r.rt.chCaptureRead,
 						r.rt.chCaptureProcess, r.rt.chCaptureCommit, r.rt.skinMergedDispatches);
+					// (S2.1) Light Registry Mirror Check mismatches, after rt_skin_merged_dispatches (the old last column).
+					extra.pop_back();
+					extra += std::format(",{}\n", r.lrMirrorMismatches);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
@@ -2729,6 +2735,7 @@ namespace Util::FrameTrace
 				r.pclFgMult = CurrentFgMultiplier();  // (46u)
 				r.pclRefreshHz = static_cast<float>(globals::features::upscaling.refreshRate);
 				r.mv = MotionVectors::LastFrame();  // (54a)
+				r.lrMirrorMismatches = Util::LightRegistry::Get().TakeTraceMismatches();  // (S2.1)
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);

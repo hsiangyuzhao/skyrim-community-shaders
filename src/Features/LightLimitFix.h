@@ -235,36 +235,9 @@ public:
 	static constexpr double kPresenceGapSeconds = 0.2;  // a longer gap between frames (pause, loading): no fades, copies cleared
 	static constexpr float kPresenceJumpUnits = 4096.0f;  // the player moved farther than this since last frame (fast travel): no fades
 	static constexpr std::uint32_t kPresenceClassifyBudget = 4;  // new lights the census classifier reads per frame for it (cached, shared with RT)
-#pragma warning(push)
-#pragma warning(disable: 4324)  // LightData is alignas(16)
-	struct Presence
-	{
-		const void* niLight = nullptr;
-		LightData data{};                    // the last upload without lodDimmer (fade = before lodDimmer); no position / rooms
-		RE::NiPoint3 pos{};                  // its world position (the copy's)
-		RE::NiPoint3 anchor{};               // its node's parent world position (the movement test)
-		std::array<RE::NiNode*, 8> rooms{};  // its room / portal nodes (pointers only, never read: the copy's room bits)
-		std::uint8_t roomCount = 0;
-		bool roomsOverflow = false;  // more rooms than kept: no copy
-		bool portalStrict = false;
-		bool hasData = false;
-		bool dynamic = false;     // by its census category (actor / player / effect / window beam)
-		bool classified = false;
-		bool shadowFlag = false;  // uploaded with its engine shadow map last frame: no copy (the slot is someone else's next)
-		float level = 0.0f;       // the smoothed lodDimmer
-		float target = 0.0f;      // (53s) the lodDimmer it moves toward (PresenceShare)
-		std::uint32_t frame = 0;  // last UpdateLights it was in the engine's lists
-	};
-#pragma warning(pop)
-	std::unordered_map<const RE::BSLight*, Presence> presence;
+	// (S2.1) A2's per-light state, its clock and snap state moved to the light registry (Utils/LightRegistryCore.h PresenceTable, owned by
+	// Util::LightRegistry); the constants above stay here (the registry static_asserts that its copies agree).
 	std::unordered_set<const RE::BSLight*> seenLights;  // (53q) A1's de-duplication across the two engine lists
-	std::chrono::steady_clock::time_point presenceLast{};
-	std::uint32_t presenceFrame = 0;
-	const void* presenceCell = nullptr;
-	const void* presenceWorld = nullptr;
-	bool presenceInterior = false;
-	bool presenceWasOn = false;
-	RE::NiPoint3 presencePlayer{};
 	std::uint32_t presenceCopies = 0;  // copies of lights that left, uploaded this frame (Statistics)
 	std::uint32_t presenceFading = 0;  // lights uploaded below their lodDimmer this frame (Statistics)
 	std::uint32_t slotlessKept = 0;    // (53q) A1: slotless shadow lights uploaded this frame (Statistics)

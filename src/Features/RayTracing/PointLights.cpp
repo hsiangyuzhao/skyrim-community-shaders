@@ -3,6 +3,7 @@
 #include "Features/LightLimitFix.h"
 #include "State.h"
 #include "Utils/LightCensus.h"
+#include "Utils/LightRegistry.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -302,26 +303,7 @@ namespace RayTracingPointLights
 			}
 		}
 
-		/// Copies the two light lists (NiPointer: the lights stay alive while we hold them this frame).
-		__declspec(noinline) void CollectUnsafe(RE::ShadowSceneNode* a_node, std::vector<RE::BSLight*>& o_lights)
-		{
-			for (auto& e : a_node->GetRuntimeData().activeLights)
-				if (e)
-					o_lights.push_back(e.get());
-			for (auto& e : a_node->GetRuntimeData().activeShadowLights)
-				if (e)
-					o_lights.push_back(e.get());
-		}
-
-		bool Collect(RE::ShadowSceneNode* a_node, std::vector<RE::BSLight*>* o_lights)
-		{
-			__try {
-				CollectUnsafe(a_node, *o_lights);
-				return true;
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return false;
-			}
-		}
+		// (S2.1) The engine-list walk (Collect) moved to the light registry (Utils/LightRegistry.cpp; the frozen copy in Utils/LegacyLights.cpp).
 
 		bool IncludedCategory(Util::LightCensus::Category a_category)
 		{
@@ -750,7 +732,8 @@ namespace RayTracingPointLights
 		groups.clear();
 		members.clear();
 		memberGroup.clear();
-		if (!node || !Collect(node, &lights)) {
+		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
+		if (!node || !Util::LightRegistry::Get().ConsumerLights("Ray Tracing", lights)) {
 			stats_.readErrors += node ? 1 : 0;
 			for (auto& slot : slots_)
 				if (slot.live) {
@@ -1005,10 +988,14 @@ namespace RayTracingPointLights
 			History* hist = nullptr;
 			if (!beam) {
 				hist = &history_[light];
-				if (hist->niLight != r.niLight) {
+				// (S2.1) "Another light at this address" is the light registry's identity (its serial). While the Mirror Check runs, the pre-S2.1
+				// test (another NiLight) decides when the two disagree.
+				auto& registry = Util::LightRegistry::Get();
+				if (registry.HistoryReset(light, hist->niLight, hist->registrySerial, r.niLight)) {
 					*hist = History{};  // a new light at the address of an old one
 					hist->niLight = r.niLight;
 				}
+				hist->registrySerial = registry.SerialOf(light);
 				// (53q) The kept tags' identity: a new serial for a new history, or for a light seen far from where it was last seen.
 				{
 					const double here[3] = { static_cast<double>(r.pos[0]), static_cast<double>(r.pos[1]), static_cast<double>(r.pos[2]) };
