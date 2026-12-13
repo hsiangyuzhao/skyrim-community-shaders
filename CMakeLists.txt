@@ -180,9 +180,11 @@ if(NOT CS_SDK_DXC)
     )
 endif()
 message("\tRay Tracing DXIL compiler: ${CS_SDK_DXC}")
-# (S1.3) The RayLib headers (C0: the replay-only coverage counters RayLibCover.hlsli; every trace kernel but the fog includes them).
+# (S1.3) The RayLib headers (C0: the replay-only coverage counters RayLibCover.hlsli, every trace kernel but the fog; C1: the alpha test
+# RayLibAlpha.hlsli, every trace kernel).
 set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibCover.hlsli"
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibAlpha.hlsli"
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE
@@ -504,7 +506,7 @@ foreach(_cs_fog_variant "Sun;" "SunAlpha;-DRT_ALPHA=1" "Lights;-DFOG_LIGHTS=1" "
         COMMAND
             "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_fog_defines} -Fh
             "${_cs_fog_header}" -Vn g_TraceFog${_cs_fog_name}CS "${CS_RT_FOG_SHADER_SOURCE}"
-        DEPENDS "${CS_RT_FOG_SHADER_SOURCE}"
+        DEPENDS "${CS_RT_FOG_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
         COMMENT "Compiling Ray Tracing DXIL (TraceFogCS ${_cs_fog_name}, cs_6_5)"
         VERBATIM
     )

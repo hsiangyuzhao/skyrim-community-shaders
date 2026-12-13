@@ -544,89 +544,13 @@ Texture2DArray<float> AlphaLayers : register(t6);
 Texture2D<float4> AlphaTextures[kAlphaTextureSlots] : register(t0, space1);
 SamplerState AlphaSampler : register(s0);
 
-float2 UnpackTexcoord(uint packed)
-{
-	return f16tof32(uint2(packed & 0xFFFFu, packed >> 16));
-}
-
-bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
-{
-	if (instanceID == 0u)
-		return true;
-	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles) {
-		g_alphaUnread = true;  // (53az) no readable record here (Visibility.hlsli VisUnreadableBlocks)
-		return true;
-	}
-	const uint base = info.UvBase + primitive * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - bary.x - bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv))) {
-		g_alphaUnread = true;  // (53az)
-		return true;
-	}
-	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), 0.0);
-	}
-	else
-	{
-		const float size = info.TextureSize;
-		// Never below 256 texels across (coarser mips average a window's lattice away).
-		const float maxLod = clamp(log2(size / 256.0), 0.0, max(info.TextureLevels - 1.0, 0.0));
-		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
-	}
-	DBG_ALPHA(alpha * info.AlphaScale * vertexAlpha, info.Threshold);
-	return alpha * info.AlphaScale * vertexAlpha >= info.Threshold;
-}
-
-/// (53af) Visibility.hlsli kVisHairStoch: the coverage AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha) and
-/// the record's flags; false where AlphaBlocks blocks without a test (no record / texcoord).
-bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, bool noFloor, out float o_alpha, out uint o_flags)
-{
-	o_alpha = 1.0;
-	o_flags = 0u;
-	if (instanceID == 0u)
-		return false;
-	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles)
-		return false;
-	o_flags = info.Flags;
-	const uint base = info.UvBase + primitive * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - bary.x - bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
-		return false;
-	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), 0.0);
-	}
-	else
-	{
-		const float size = info.TextureSize;
-		// (53al) noFloor (VisClothBlocks): the footprint mip without the 256-texel floor (the average coverage of a net's threads).
-		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / 256.0), 0.0, max(info.TextureLevels - 1.0, 0.0));
-		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
-	}
-	o_alpha = alpha * info.AlphaScale * vertexAlpha;
-	return true;
-}
+// (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the point rule: a 256-texel floor (coarser mips average a window's
+// lattice away), the copy layers at mip 0, unreadable records counted (g_alphaUnread), the debug hook, and the coverage form.
+#define RL_ALPHA_MIN_TEXELS 256.0
+#define RL_ALPHA_UNREAD g_alphaUnread = true
+#define RL_ALPHA_DBG(a, thr) DBG_ALPHA(a, thr)
+#define RL_ALPHA_COVERAGE
+#include "RayLibAlpha.hlsli"
 #endif
 
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).

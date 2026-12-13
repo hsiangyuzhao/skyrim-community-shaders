@@ -110,7 +110,7 @@ bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key
 		{
 			float alpha;
 			uint aflags;
-			[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))
 			{
 				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
 				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
@@ -243,7 +243,7 @@ bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
 		{
 			float alpha;
 			uint aflags;
-			[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))  // (53ap) the raster test keeps the floor, as HairProbe
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))  // (53ap) the raster test keeps the floor, as HairProbe
 			{
 				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
 				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;

@@ -205,103 +205,15 @@ Texture2DArray<float> AlphaLayers : register(t4);  // 256x256 alpha copies of te
 Texture2D<float4> AlphaTextures[kAlphaTextureSlots] : register(t0, space1);
 SamplerState AlphaSampler : register(s0);
 
-float2 UnpackTexcoord(uint packed)
-{
-	return f16tof32(uint2(packed & 0xFFFFu, packed >> 16));
-}
-
-// True when the candidate blocks the ray. footprint: world size the ray covers there (mip choice;
-// a coarser mip than the screen would pick keeps the texture reads cheap).
-bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
-{
-	if (instanceID == 0u)
-		return true;
-	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles) {
-		g_alphaUnread = true;  // (53az) no readable record here (Visibility.hlsli VisUnreadableBlocks)
-		return true;
-	}
-	const uint base = info.UvBase + primitive * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - bary.x - bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv))) {
-		g_alphaUnread = true;  // (53az)
-		return true;
-	}
-	// Never below 64 texels across: coarser mips average the cut-out away (alpha-test fade).
-	// (45j, kFlagAlphaFootprint) Never below 256 texels, the 256x256 copies always at their top
-	// mip, and the threshold eased a little with the mip so thin leaves keep their coverage.
-	const bool fineMips = (asuint(C.Params.z) & kFlagAlphaFootprint) != 0u;
-	const float minTexels = fineMips ? 256.0 : 64.0;
-	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	float lod;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		lod = fineMips ? 0.0 : clamp(log2(256.0 * footprintUV) + 0.5, 0.0, 2.0);
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), lod);
-	}
-	else
-	{
-		const float size = info.TextureSize;
-		const float maxLod = clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
-		lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
-	}
-	const float threshold = fineMips ? info.Threshold * saturate(1.0 - 0.06 * lod) : info.Threshold;
-	DBG_ALPHA(alpha * info.AlphaScale * vertexAlpha, threshold);
-	return alpha * info.AlphaScale * vertexAlpha >= threshold;
-}
-
+// (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the sun's rule: kFlagAlphaFootprint fine mips (64 / 256 texel floor, the
+// copy layers at mip 0 or the footprint mip, the eased threshold), unreadable records counted (g_alphaUnread), the debug hook.
+#define RL_ALPHA_FINE_MIPS ((asuint(C.Params.z) & kFlagAlphaFootprint) != 0u)
+#define RL_ALPHA_UNREAD g_alphaUnread = true
+#define RL_ALPHA_DBG(a, thr) DBG_ALPHA(a, thr)
 #	if defined(RT_CHARACTERS)
-/// (53af) Visibility.hlsli kVisHairStoch: the coverage AlphaBlocks tests (same texel, mip and vertex alpha: alpha x scale x vertex alpha) and
-/// the record's flags; false where AlphaBlocks blocks without a test (no record / texcoord).
-bool AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footprint, bool noFloor, out float o_alpha, out uint o_flags)
-{
-	o_alpha = 1.0;
-	o_flags = 0u;
-	if (instanceID == 0u)
-		return false;
-	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles)
-		return false;
-	o_flags = info.Flags;
-	const uint base = info.UvBase + primitive * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - bary.x - bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
-		return false;
-	const bool fineMips = (asuint(C.Params.z) & kFlagAlphaFootprint) != 0u;
-	const float minTexels = fineMips ? 256.0 : 64.0;
-	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		const float lod = fineMips ? 0.0 : clamp(log2(256.0 * footprintUV) + 0.5, 0.0, 2.0);
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), lod);
-	}
-	else
-	{
-		const float size = info.TextureSize;
-		// (53al) noFloor (VisClothBlocks): the footprint mip without the texel floor (the average coverage of a net's threads).
-		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
-		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
-	}
-	o_alpha = alpha * info.AlphaScale * vertexAlpha;
-	return true;
-}
+#		define RL_ALPHA_COVERAGE
 #	endif
+#include "RayLibAlpha.hlsli"
 
 bool AnyHit(float3 origin, float3 direction, float tMax, float footprint, inout uint outFlags, out float tHit)
 {
@@ -318,7 +230,7 @@ bool AnyHit(float3 origin, float3 direction, float tMax, float footprint, inout 
 			continue;
 		outFlags |= kOutAlphaCandidate;
 		// Opaque triangles end the search on their own; a kept cut-out triangle ends it too.
-		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+		if (budget == 0u || RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 								footprint + q.CandidateTriangleRayT() * C.ToSun.w))
 		{
 			DBG_CAND(q, kVerdictCommitted, kRuleNone);
@@ -353,7 +265,7 @@ bool ClosestHit(float3 origin, float3 direction, float tMax, float footprint, ui
 			continue;
 		}
 		budget -= 1u;
-		if (AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
+		if (RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w))
 		{
 			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
@@ -890,7 +802,7 @@ uint2 DbgSunGeometry(int2 p)
 		bool solid = q.CandidateInstanceID() == 0u;
 #		if defined(RT_ALPHA)
 		if (!solid)
-			solid = AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * C.RenderSize.w * 1.2);
+			solid = RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * C.RenderSize.w * 1.2);
 #		else
 		solid = true;  // without RT_ALPHA the character ray takes every part as solid (FORCE_OPAQUE)
 #		endif

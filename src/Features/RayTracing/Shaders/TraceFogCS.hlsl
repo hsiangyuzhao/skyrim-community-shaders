@@ -89,43 +89,9 @@ Texture2DArray<float> AlphaLayers : register(t4);
 Texture2D<float4> AlphaTextures[kAlphaTextureSlots] : register(t0, space1);
 SamplerState AlphaSampler : register(s0);
 
-float2 UnpackTexcoord(uint packed)
-{
-	return f16tof32(uint2(packed & 0xFFFFu, packed >> 16));
-}
-
-bool AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprint)
-{
-	if (instanceID == 0u)
-		return true;
-	const AlphaInfo info = AlphaInfos[instanceID - 1u];
-	if (primitive >= info.Triangles)
-		return true;
-	const uint base = info.UvBase + primitive * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - bary.x - bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * bary.x + cornerAlpha.z * bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
-		return true;
-	const float footprintUV = max(footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), 0.0);
-	}
-	else
-	{
-		const float size = info.TextureSize;
-		const float maxLod = clamp(log2(size / 64.0), 0.0, max(info.TextureLevels - 1.0, 0.0));
-		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
-	}
-	return alpha * info.AlphaScale * vertexAlpha >= info.Threshold;
-}
+// (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the fog rule: a 64-texel floor, the copy layers at mip 0.
+#define RL_ALPHA_MIN_TEXELS 64.0
+#include "RayLibAlpha.hlsli"
 #endif
 
 bool Blocked(float3 origin, float3 dir, float tMax, uint mask, uint rayFlags, float footprint)
@@ -142,7 +108,7 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, uint rayFlags, fl
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
-		if (budget == 0u || AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
+		if (budget == 0u || RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint))
 			q.CommitNonOpaqueTriangleHit();
 		else
 			budget -= 1u;

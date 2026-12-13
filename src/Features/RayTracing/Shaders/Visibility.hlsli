@@ -13,8 +13,8 @@
 //       kVisClosest     closest-hit traversal (the sun's SIGMA blocker distance); off: the first outer hit ends the ray (53v).
 //
 // The includer declares before including: RaytracingAccelerationStructure Scene; ByteAddressBuffer CharSurface / CharSurfaceTable (the
-// scene's character surface records and table, Backend kDynPointCharSurf / kDynPointCharTable); with RT_ALPHA: bool AlphaBlocks(id, primitive,
-// bary, footprint) and kAlphaCandidateBudget, (53af / 53al) bool AlphaCoverage(id, primitive, bary, footprint, noFloor, out alpha, out flags);
+// scene's character surface records and table, Backend kDynPointCharSurf / kDynPointCharTable); with RT_ALPHA: bool RL_AlphaBlocks(id, primitive,
+// bary, footprint) and kAlphaCandidateBudget, (53af / 53al) bool RL_AlphaCoverage(id, primitive, bary, footprint, noFloor, out alpha, out flags);
 // the DBG_CAND hook (an empty macro outside the debug variants); optionally VIS_DBG_SMOOTH(...)
 // (the probe's record of the smooth start).
 
@@ -300,7 +300,7 @@ bool VisBudgetBlocks(uint a_id, uint a_prim, float2 a_bary, float3 a_dir)
 	g_visRayBudget = true;
 	float alpha;
 	uint aflags;
-	if (!AlphaCoverage(a_id, a_prim, a_bary, 1.0e6, true, alpha, aflags))
+	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, 1.0e6, true, alpha, aflags))
 		return VisUnreadableBlocks(a_id, a_prim, a_dir);
 	float f = alpha;  // the coarsest mip: the texture's average coverage there, x vertex alpha
 	if ((flags & kAlphaFlagHair) != 0u && g_visHairDensity >= 0.0)
@@ -323,7 +323,7 @@ bool VisDensityBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, 
 {
 	float alpha;
 	uint flags;
-	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
+	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
 		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
@@ -348,7 +348,7 @@ bool VisCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, floa
 		return VisDensityBlocks(a_id, a_prim, a_bary, a_footprint, a_dir);
 	}
 	g_alphaUnread = false;
-	const bool solidTest = AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+	const bool solidTest = RL_AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
 	return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 }
 
@@ -362,7 +362,7 @@ bool VisClothBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, fl
 {
 	float alpha;
 	uint flags;
-	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, flags))
+	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, flags))
 		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // (53az)
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float block = alpha * g_visClothStrength;  // (53ax) Shadow Strength: the fraction of the coverage that blocks
@@ -389,12 +389,12 @@ bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, f
 	[branch] if (!a_stoch)
 	{
 		g_alphaUnread = false;
-		const bool solidTest = AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
+		const bool solidTest = RL_AlphaBlocks(a_id, a_prim, a_bary, a_footprint);
 		return g_alphaUnread ? VisUnreadableBlocks(a_id, a_prim, a_dir) : solidTest;  // (53az) the includer's AlphaBlocks flags an unreadable record
 	}
 	float alpha;
 	uint flags;
-	if (!AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
+	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, false, alpha, flags))
 		return VisUnreadableBlocks(a_id, a_prim, a_dir);  // as AlphaBlocks: no readable record / texcoord = solid; (53az) kVisAzUnreadable
 	const float xi = VisXi(a_dir, a_id, a_prim);
 	const float raster = float((flags >> 8u) & 0xFFu) * (1.0 / 255.0);
@@ -583,7 +583,7 @@ bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
 		float alpha;
 		uint aflags;
 		bool drawn = true;
-		[branch] if (AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+		[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
 		{
 			const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
 			drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
