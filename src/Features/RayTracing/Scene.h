@@ -145,47 +145,9 @@ namespace RayTracingScene
 		float radius = 0.0f;            // this frame's sway radius (units)
 	};
 
-	/// (45j) Foliage (leaves, bushes, plants with a cut-out): kept in the shadow map (and its
-	/// screen-space contact shadows), ray traced with the cut-out instead, or both (min of the two).
-	enum class FoliageMode : int
-	{
-		ShadowMap = 0,
-		RayTraced = 1,
-		Both = 2
-	};
-
-	/// (45j) Per kind of object: ray traced (true) or left to the shadow map + screen-space shadows.
-	struct SceneConfig
-	{
-		bool buildings = true;        // statics, furniture, containers baked into the cell chunks (incl. edge-only cut-outs taken as opaque)
-		bool objects = true;          // doors, activators, movable statics, lights, loose items
-		bool trees = false;           // opaque parts of trees and plants (trunks, branches)
-		FoliageMode foliage = FoliageMode::ShadowMap;  // vegetation cut-outs (leaves, bushes)
-		bool cutouts = false;         // other cut-outs (fences, banners, grilles) traced with their cut-out
-		bool cutoutAsOpaque = true;   // (45g) large one-sided edge-only cut-outs (roof tiles) as opaque
-		// (46c) Interiors: Window Shadows Ultimate's window masks (alpha-tested shapes with a textures\masks\ texture: the
-		// window pattern of its beams) traced with their cut-out whatever the Cut-outs setting (needs the alpha pipeline).
-		bool windowMasks = false;
-		// (47u) Spatial Static Chunks: a cell's statics packed into chunks by place (Morton order), one- and two-sided together outdoors.
-		bool spatialChunks = false;
-		// (48f) RT reflections, Capture Materials: per-triangle attributes and a material per shape / terrain quadrant are captured (RT Reflections not
-		// Off and the switch on). A change re-captures the scene (as every other field).
-		bool materials = false;
-		// (49h) "Hair: Ignore Faint Strands in RT" (same switch): a kGreater alpha test keeps alpha > threshold (half an 8-bit step up), not
-		// alpha >= threshold. A change re-captures the scene.
-		bool strictAlpha = false;
-		// (53o) Shading Matches Screen (RT reflections): "True PBR" -- materials / landscape quads record whether they are True PBR (and the PBR
-		// landscape's layers are read from its own texture list); "Vertex Colour" -- each BLAS records its shapes' average vertex colour. Both
-		// only with materials; a change re-captures the scene.
-		bool pbrMaterials = false;
-		bool vertexColors = false;
-		// (53p) "Tree Vertex Colour": tree-anim shapes count their vertex colours even without the material flag (Lighting.hlsl defines VC for
-		// TREE_ANIM). Only with vertexColors; a change re-captures the scene.
-		bool treeVertexColors = false;
-		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
-		bool leafCopy = false;
-		bool operator==(const SceneConfig&) const = default;
-	};
+	/// (45j) Foliage mode and per-kind configuration: SceneCore.h (S1.1a: shared with tools\screplay with the settings mapping).
+	using FoliageMode = RayTracingSceneCore::FoliageMode;
+	using SceneConfig = RayTracingSceneCore::SceneConfig;
 
 	/// (45j) CPU of the scene's per-frame work (ms), for the page and the F7 trace.
 	struct FrameTimes

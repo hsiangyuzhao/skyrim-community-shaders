@@ -800,26 +800,7 @@ namespace RayTracingScene
 			__try {
 				D3D11_TEXTURE2D_DESC desc{};
 				a_texture->GetDesc(&desc);
-				switch (desc.Format) {
-				case DXGI_FORMAT_BC2_TYPELESS:
-				case DXGI_FORMAT_BC2_UNORM:
-				case DXGI_FORMAT_BC2_UNORM_SRGB:
-				case DXGI_FORMAT_BC3_TYPELESS:
-				case DXGI_FORMAT_BC3_UNORM:
-				case DXGI_FORMAT_BC3_UNORM_SRGB:
-				case DXGI_FORMAT_BC7_TYPELESS:
-				case DXGI_FORMAT_BC7_UNORM:
-				case DXGI_FORMAT_BC7_UNORM_SRGB:
-				case DXGI_FORMAT_R8G8B8A8_TYPELESS:
-				case DXGI_FORMAT_R8G8B8A8_UNORM:
-				case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-				case DXGI_FORMAT_B8G8R8A8_TYPELESS:
-				case DXGI_FORMAT_B8G8R8A8_UNORM:
-				case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-					return true;
-				default:
-					return false;
-				}
+				return RayTracingSceneCore::FormatHasAlpha(desc.Format);  // (S1.1a) the list: SceneCore
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
@@ -842,11 +823,23 @@ namespace RayTracingScene
 			facts.alphaFlags = alpha->alphaFlags;
 			facts.alphaThreshold = alpha->alphaThreshold;
 			facts.shaderFlags = lighting->flags.underlying();
+			// Read no further than the rules look (the engine reads stop where GetAlphaSource returned before the seam).
+			const bool testing = RayTracingSceneCore::AlphaTesting(facts.alphaFlags);
+			const bool blendOnly = a_allowBlend && !testing && RayTracingSceneCore::AlphaBlending(facts.alphaFlags);
+			if (!testing && !blendOnly)
+				return facts;
+			if (!blendOnly) {
+				const auto test = RayTracingSceneCore::AlphaTestFunction(facts.alphaFlags);
+				if (test != RayTracingSceneCore::kTestGreater && test != RayTracingSceneCore::kTestGreaterEqual)
+					return facts;
+			}
 			auto* rendererData = runtime.rendererData;
 			facts.hasRendererData = rendererData != nullptr;
 			if (!rendererData)
 				return facts;
 			facts.vertexDesc = RayTracingSceneCore::DescBits(rendererData->vertexDesc);
+			if (!(RayTracingSceneCore::Vertex::Flags(facts.vertexDesc) & RayTracingSceneCore::Vertex::VF_UV))
+				return facts;
 			RawAlphaSource raw{};
 			facts.sourceRead = ReadAlphaSource(lighting, raw);
 			if (!facts.sourceRead)
@@ -855,7 +848,6 @@ namespace RayTracingScene
 			facts.view = raw.view;
 			facts.materialAlpha = raw.materialAlpha;
 			std::copy_n(raw.uv, 4, facts.uv);
-			const bool blendOnly = a_allowBlend && !alpha->GetAlphaTesting() && alpha->GetAlphaBlending();
 			if (blendOnly && raw.materialAlpha >= kBlendCutoutMinMaterialAlpha)
 				facts.textureHasAlpha = TextureHasAlpha(raw.texture);
 			return facts;
@@ -1028,7 +1020,7 @@ namespace RayTracingScene
 	{
 		/// (S1.1a) What AcquireShapeMaterial reads of a shape (SceneCore::MaterialFacts): the diffuse texture and texcoord transform, the emission
 		/// (OwnEmit / External Emittance / glow map) and True PBR.
-		RayTracingSceneCore::MaterialFacts ReadMaterialFacts(RE::BSGeometry* a_geometry)
+		RayTracingSceneCore::MaterialFacts ReadMaterialFacts(RE::BSGeometry* a_geometry, bool a_pbrMaterials)
 		{
 			RayTracingSceneCore::MaterialFacts facts;
 			const auto& runtime = a_geometry->GetGeometryRuntimeData();
@@ -1046,7 +1038,7 @@ namespace RayTracingScene
 			// (48g) Its own emissive colour x multiplier (OwnEmit shapes: lamps, glowing objects). (48h) Plus Lighting.hlsl's EmitColor and glow
 			// map for "Material Hits: Glow" (External Emittance windows, glow-map shapes; the glow texture gets its own copy).
 			ReadShapeEmission(a_geometry, lighting, facts.emission);
-			facts.truePbr = IsTruePbr(lighting);
+			facts.truePbr = a_pbrMaterials && IsTruePbr(lighting);  // read only when it counts
 			return facts;
 		}
 	}
@@ -1057,7 +1049,7 @@ namespace RayTracingScene
 		if (!config_.materials || !a_geometry || !a_backend.MaterialsEnabled())
 			return RayTracingRT::kNoMaterial;
 		// (S1.1a) The engine reads here, the acquire in SceneCore::AcquireShapeMaterial.
-		return RayTracingSceneCore::AcquireShapeMaterial(a_backend, config_.materials, config_.pbrMaterials, ReadMaterialFacts(a_geometry));
+		return RayTracingSceneCore::AcquireShapeMaterial(a_backend, config_.materials, config_.pbrMaterials, ReadMaterialFacts(a_geometry, config_.pbrMaterials));
 	}
 
 	std::uint16_t Scene::AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const
@@ -1076,15 +1068,8 @@ namespace RayTracingScene
 			if (!lighting || !ReadLandscapeTextures(lighting, layers))
 				return RayTracingRT::kNoMaterial;
 		}
-		// The quadrant's average vertex colour (the landscape shader tints its layers with it).
-		double sum[3]{};
-		for (std::uint32_t i = 0; i < 289; ++i)
-			for (int c = 0; c < 3; ++c)
-				sum[c] += static_cast<std::uint8_t>(a_land.colors[a_quad][i][c]);
-		std::uint32_t tint = 0xFF000000u;
-		for (int c = 0; c < 3; ++c)
-			tint |= static_cast<std::uint32_t>(std::clamp(std::lround(sum[c] / 289.0), 0l, 255l)) << (8 * c);
-		return a_backend.AcquireTerrainMaterial(layers, tint, pad);
+		// The quadrant's average vertex colour (the landscape shader tints its layers with it): SceneCore::TerrainTint (S1.1a).
+		return a_backend.AcquireTerrainMaterial(layers, RayTracingSceneCore::TerrainTint(&a_land.colors[a_quad][0][0]), pad);
 	}
 
 	const char* Scene::ShapeRejectReason(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, SkipCounts* o_counts,
@@ -1392,15 +1377,17 @@ namespace RayTracingScene
 		};
 		const RayTracingSceneCore::CaptureConfig config{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy };
 		const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(a_shape) : RayTracingSceneCore::ColorFacts{};
-		RayTracingSceneCore::MaterialFacts material;
-		if (config_.materials) {  // (48h) the emission the cut-out's material gets
+		// (48h) The emission the cut-out's material gets: read only once the texture and record are made (as before the seam).
+		const std::function<RayTracingRT::MaterialEmission()> emission = [&] {
+			RayTracingRT::MaterialEmission value{};
 			auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
-			ReadShapeEmission(a_shape, lighting, material.emission);
-		}
+			ReadShapeEmission(a_shape, lighting, value);
+			return value;
+		};
 		RayTracingSceneCore::ShapeState state;
 		if (!RayTracingSceneCore::CaptureAlphaShape(a_backend, meshes_, config,
 				RayTracingSceneCore::AlphaCaptureStats{ alphaStats.failedMesh, alphaStats.failedTexture, alphaStats.failedRecord, alphaStats.meshTriangles, stats_.objects.overBudget },
-				key, counts.triangleCount, a_allowNewMeshes, reader, source, colors, material, state))
+				key, counts.triangleCount, a_allowNewMeshes, reader, source, colors, emission, state))
 			return false;
 		o_shape = ObjectShape{};
 		static_cast<RayTracingSceneCore::ShapeState&>(o_shape) = state;

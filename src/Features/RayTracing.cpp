@@ -1712,25 +1712,26 @@ void RayTracing::ResolveRelevance(const RayTracingRelevance::Region* a_exact, co
 
 RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 {
-	RayTracingScene::SceneConfig config;
-	config.buildings = settings.Buildings;
-	config.objects = settings.Objects;
-	config.trees = settings.Trees;
-	const bool alpha = backend.AlphaAvailable();
-	config.foliage = alpha ? static_cast<RayTracingScene::FoliageMode>(std::clamp(settings.Foliage, 0, 2)) : RayTracingScene::FoliageMode::ShadowMap;
-	config.cutouts = alpha && settings.Cutouts;
-	config.cutoutAsOpaque = true;
-	// (46c) Window Shadows Ultimate's window masks indoors: with the alpha-tested point-light trace only.
-	config.windowMasks = alpha && backend.PointAlphaAvailable() && PointLightsOn() && InteriorsOn();
-	config.spatialChunks = settings.SpatialStaticChunks;  // (47u) a change re-captures the scene
-	config.materials = MaterialsWanted();                 // (48f) likewise
-	config.strictAlpha = settings.HairFaintStrands;        // (49h) likewise
-	// (53o) Shading Matches Screen: True PBR / Vertex Colour are captured with the scene (likewise re-captured on a change).
-	config.pbrMaterials = config.materials && MatchOn(settings.ReflectionsMatchPbr);
-	config.vertexColors = config.materials && MatchOn(settings.ReflectionsMatchVertexColor);
-	config.treeVertexColors = config.vertexColors && MatchOn(settings.ReflectionsMatchTreeVertex);  // (53p)
-	config.leafCopy = config.materials && MatchOn(settings.ReflectionsMatchLeafCopy);  // (53p)
-	return config;
+	// (S1.1a) The mapping itself: SceneCore::SceneConfigFrom (shared with tools\screplay).
+	RayTracingSceneCore::SceneConfigInputs in;
+	in.buildings = settings.Buildings;
+	in.objects = settings.Objects;
+	in.trees = settings.Trees;
+	in.foliage = settings.Foliage;
+	in.cutouts = settings.Cutouts;
+	in.alphaAvailable = backend.AlphaAvailable();
+	in.pointAlphaAvailable = backend.PointAlphaAvailable();
+	in.pointLightsOn = PointLightsOn();
+	in.interiorsOn = InteriorsOn();
+	in.spatialChunks = settings.SpatialStaticChunks;
+	in.materialsWanted = MaterialsWanted();
+	in.hairFaintStrands = settings.HairFaintStrands;
+	in.matchScreen = settings.ReflectionsMatchScreen;
+	in.matchPbr = settings.ReflectionsMatchPbr;
+	in.matchVertexColor = settings.ReflectionsMatchVertexColor;
+	in.matchTreeVertex = settings.ReflectionsMatchTreeVertex;
+	in.matchLeafCopy = settings.ReflectionsMatchLeafCopy;
+	return RayTracingSceneCore::SceneConfigFrom(in);
 }
 
 void RayTracing::UpdateCharacters()

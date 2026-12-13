@@ -280,10 +280,10 @@ namespace RayTracingSceneCore
 		std::uint64_t shaderFlags = 0;
 	};
 	/// (45h) Scene::CaptureAlphaShape after GetAlphaSource: the shared non-opaque BLAS (made from a_read when new), texture, record, material.
-	/// a_alphaMaterial: the shape's emission etc. for its material (only read with materials on). False: the shape's cut-out cannot be traced.
+	/// a_emission: reads the shape's emission for its material (called only on success with materials on, as the engine read was). False: the shape's cut-out cannot be traced.
 	bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, AlphaCaptureStats a_stats, const MeshKey& a_key,
 		std::uint32_t a_triangleCount, bool a_allowNewMeshes, const MeshReader& a_read, const AlphaSource& a_source, const ColorFacts& a_colors,
-		const MaterialFacts& a_alphaMaterial, ShapeState& o_shape);
+		const std::function<RayTracingRT::MaterialEmission()>& a_emission, ShapeState& o_shape);
 	/// (45e) The opaque half of Scene::CaptureObjectRef for one shape: its shared BLAS (made from a_read when new). False: left out.
 	bool CaptureOpaqueMesh(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, std::uint64_t& io_meshTriangles, std::uint32_t& io_overBudget,
 		const MeshKey& a_key, bool a_allowNewMeshes, const MeshReader& a_read, const ColorFacts& a_colors, MeshShareMap::iterator& o_mesh);
@@ -363,4 +363,70 @@ namespace RayTracingSceneCore
 	/// One cell chunk's instance (the expected box is added by the caller on validation frames).
 	RayTracingRT::Instance ChunkInstance(RayTracingRT::BlasHandle a_blas, double a_x, double a_y, bool a_twoSided);
 	RayTracingRT::Instance TerrainInstance(RayTracingRT::BlasHandle a_blas, double a_x, double a_y);
+
+	// ---- Configuration ----
+
+	/// (45j) Foliage (leaves, bushes, plants with a cut-out): kept in the shadow map (and its
+	/// screen-space contact shadows), ray traced with the cut-out instead, or both (min of the two).
+	enum class FoliageMode : int
+	{
+		ShadowMap = 0,
+		RayTraced = 1,
+		Both = 2
+	};
+
+	/// (45j) Per kind of object: ray traced (true) or left to the shadow map + screen-space shadows.
+	struct SceneConfig
+	{
+		bool buildings = true;        // statics, furniture, containers baked into the cell chunks (incl. edge-only cut-outs taken as opaque)
+		bool objects = true;          // doors, activators, movable statics, lights, loose items
+		bool trees = false;           // opaque parts of trees and plants (trunks, branches)
+		FoliageMode foliage = FoliageMode::ShadowMap;  // vegetation cut-outs (leaves, bushes)
+		bool cutouts = false;         // other cut-outs (fences, banners, grilles) traced with their cut-out
+		bool cutoutAsOpaque = true;   // (45g) large one-sided edge-only cut-outs (roof tiles) as opaque
+		// (46c) Interiors: Window Shadows Ultimate's window masks (alpha-tested shapes with a textures\masks\ texture: the
+		// window pattern of its beams) traced with their cut-out whatever the Cut-outs setting (needs the alpha pipeline).
+		bool windowMasks = false;
+		// (47u) Spatial Static Chunks: a cell's statics packed into chunks by place (Morton order), one- and two-sided together outdoors.
+		bool spatialChunks = false;
+		// (48f) RT reflections, Capture Materials: per-triangle attributes and a material per shape / terrain quadrant are captured (RT Reflections not
+		// Off and the switch on). A change re-captures the scene (as every other field).
+		bool materials = false;
+		// (49h) "Hair: Ignore Faint Strands in RT" (same switch): a kGreater alpha test keeps alpha > threshold (half an 8-bit step up), not
+		// alpha >= threshold. A change re-captures the scene.
+		bool strictAlpha = false;
+		// (53o) Shading Matches Screen (RT reflections): "True PBR" -- materials / landscape quads record whether they are True PBR (and the PBR
+		// landscape's layers are read from its own texture list); "Vertex Colour" -- each BLAS records its shapes' average vertex colour. Both
+		// only with materials; a change re-captures the scene.
+		bool pbrMaterials = false;
+		bool vertexColors = false;
+		// (53p) "Tree Vertex Colour": tree-anim shapes count their vertex colours even without the material flag (Lighting.hlsl defines VC for
+		// TREE_ANIM). Only with vertexColors; a change re-captures the scene.
+		bool treeVertexColors = false;
+		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
+		bool leafCopy = false;
+		bool operator==(const SceneConfig&) const = default;
+	};
+
+	/// (S1.1a) What RayTracing::SceneConfigFromSettings reads: the settings and the Backend / runtime states they are gated by.
+	struct SceneConfigInputs
+	{
+		bool buildings = true, objects = true, trees = false;
+		int foliage = 0;
+		bool cutouts = false;
+		bool alphaAvailable = false;       // Backend::AlphaAvailable
+		bool pointAlphaAvailable = false;  // Backend::PointAlphaAvailable
+		bool pointLightsOn = false;        // RayTracing::PointLightsOn (setting and no automatic switch-off)
+		bool interiorsOn = false;          // RayTracing::InteriorsOn (likewise)
+		bool spatialChunks = false;
+		bool materialsWanted = false;      // RayTracing::MaterialsWanted
+		bool hairFaintStrands = false;
+		bool matchScreen = false, matchPbr = false, matchVertexColor = false, matchTreeVertex = false, matchLeafCopy = false;
+	};
+	/// (45j) The scene configuration from the settings (the plugin's mapping; tools\screplay uses it with a snapshot's settings).
+	SceneConfig SceneConfigFrom(const SceneConfigInputs& a_in);
+
+	/// (48f) A landscape quadrant's tint for its terrain material: the average of its 289 vertex colours (a_colors: 289 x 3 bytes,
+	/// LoadedLandData::colors[q]), 0xFF000000 | b << 16 | g << 8 | r.
+	std::uint32_t TerrainTint(const std::int8_t* a_colors);
 }

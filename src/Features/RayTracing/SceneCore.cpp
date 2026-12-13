@@ -327,7 +327,7 @@ namespace RayTracingSceneCore
 
 	bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, AlphaCaptureStats a_stats, const MeshKey& a_key,
 		std::uint32_t a_triangleCount, bool a_allowNewMeshes, const MeshReader& a_read, const AlphaSource& a_source, const ColorFacts& a_colors,
-		const MaterialFacts& a_alphaMaterial, ShapeState& o_shape)
+		const std::function<RayTracingRT::MaterialEmission()>& a_emission, ShapeState& o_shape)
 	{
 		const MeshKey& key = a_key;
 		auto releaseIfUnused = [&](MeshShareMap::iterator a_it) {
@@ -398,7 +398,7 @@ namespace RayTracingSceneCore
 		o_shape.material = RayTracingRT::kNoMaterial;
 		if (a_config.materials) {  // (48f)
 			// (48h) Cut-outs get Lighting.hlsl's emission too (only for "Material Hits: Glow": their own-emit product stays 0, as 48g).
-			RayTracingRT::MaterialEmission emission = a_alphaMaterial.emission;
+			RayTracingRT::MaterialEmission emission = a_emission ? a_emission() : RayTracingRT::MaterialEmission{};
 			std::fill_n(emission.ownProduct, 3, 0.0f);
 			o_shape.material = a_backend.AcquireMaterial(a_source.texture, a_source.view, a_source.material.uvTransform, &emission, 0u, a_config.leafCopy);  // (53p)
 		}
@@ -420,7 +420,7 @@ namespace RayTracingSceneCore
 			static thread_local std::vector<float> local;
 			if (!a_read.read(mesh))
 				return false;
-				if (!a_read.place(mesh, local))
+			if (!a_read.place(mesh, local))
 				return false;
 			auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
 			geometry->positions = local;
@@ -770,5 +770,40 @@ namespace RayTracingSceneCore
 		instance.category = RayTracingRT::kCategoryTerrain;
 		instance.twoSided = false;
 		return instance;
+	}
+
+	SceneConfig SceneConfigFrom(const SceneConfigInputs& a_in)
+	{
+		SceneConfig config;
+		config.buildings = a_in.buildings;
+		config.objects = a_in.objects;
+		config.trees = a_in.trees;
+		const bool alpha = a_in.alphaAvailable;
+		config.foliage = alpha ? static_cast<FoliageMode>(std::clamp(a_in.foliage, 0, 2)) : FoliageMode::ShadowMap;
+		config.cutouts = alpha && a_in.cutouts;
+		config.cutoutAsOpaque = true;
+		// (46c) Window Shadows Ultimate's window masks indoors: with the alpha-tested point-light trace only.
+		config.windowMasks = alpha && a_in.pointAlphaAvailable && a_in.pointLightsOn && a_in.interiorsOn;
+		config.spatialChunks = a_in.spatialChunks;  // (47u) a change re-captures the scene
+		config.materials = a_in.materialsWanted;      // (48f) likewise
+		config.strictAlpha = a_in.hairFaintStrands;   // (49h) likewise
+		// (53o) Shading Matches Screen: True PBR / Vertex Colour are captured with the scene (likewise re-captured on a change).
+		config.pbrMaterials = config.materials && a_in.matchScreen && a_in.matchPbr;
+		config.vertexColors = config.materials && a_in.matchScreen && a_in.matchVertexColor;
+		config.treeVertexColors = config.vertexColors && a_in.matchScreen && a_in.matchTreeVertex;  // (53p)
+		config.leafCopy = config.materials && a_in.matchScreen && a_in.matchLeafCopy;                // (53p)
+		return config;
+	}
+
+	std::uint32_t TerrainTint(const std::int8_t* a_colors)
+	{
+		double sum[3]{};
+		for (std::uint32_t i = 0; i < 289; ++i)
+			for (int c = 0; c < 3; ++c)
+				sum[c] += static_cast<std::uint8_t>(a_colors[i * 3 + c]);
+		std::uint32_t tint = 0xFF000000u;
+		for (int c = 0; c < 3; ++c)
+			tint |= static_cast<std::uint32_t>(std::clamp(std::lround(sum[c] / 289.0), 0l, 255l)) << (8 * c);
+		return tint;
 	}
 }

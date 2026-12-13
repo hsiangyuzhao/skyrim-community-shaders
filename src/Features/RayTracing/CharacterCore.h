@@ -90,6 +90,12 @@ namespace RayTracingCharacterCore
 		bool materials = false;
 		bool keepRest = false;  // (53k) Update in Place with Refresh: skinned shapes keep their rest vertices on the CPU
 	};
+	/// (S1.1a) The Characters config CaptureSkin uses, from its setters' values (RayTracing.cpp: materials = MaterialsWanted() and Reflections
+	/// Character Materials; strictAlpha = Hair: Ignore Faint Strands; inPlace / refreshShapes = Update in Place / Refresh Shapes).
+	inline SkinConfig SkinConfigFrom(bool a_strictAlpha, bool a_materials, bool a_inPlace, bool a_refreshShapes)
+	{
+		return SkinConfig{ a_strictAlpha, a_materials, a_inPlace && a_refreshShapes };
+	}
 	/// (53k) Keep Materials When Characters Refresh: the shape this one replaces (valid: a content-only re-capture of a live shape).
 	struct InheritFacts
 	{

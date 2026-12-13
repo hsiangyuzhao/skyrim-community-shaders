@@ -1383,7 +1383,7 @@ namespace RayTracingCharacters
 					a_failure.outside[1] == UINT32_MAX ? std::string("bad index") : std::to_string(a_failure.outside[1]), a_failure.shapeRadius, a_failure.rootRadius);
 			}
 		};
-		const RayTracingCharacterCore::SkinConfig config{ strictAlpha_, materials_, inPlace_ && refreshShapes_ };
+		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_);
 		RayTracingCharacterCore::SkinOut out;
 		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature,
 			RayTracingCharacterCore::SkinStats{ stats_.skipNoCpuData, stats_.skipBadData, stats_.skipGeometryType, stats_.dynamicShapes, stats_.skipPlacement, stats_.paletteMode,
