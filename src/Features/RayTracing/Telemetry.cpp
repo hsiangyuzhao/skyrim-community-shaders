@@ -171,7 +171,28 @@ std::string RayTracing::DescribeForProfile() const
 		auto& registry = Util::LightRegistry::Get();
 		text += std::format(", light registry mirror {} (last frame {:.3f} ms)", registry.MirrorStatus(), registry.MirrorCostLastFrameMs());
 	}
+	// (S2.1f) Diagnostics > Fog Waits Before Depth Write (Race Fix), A/B, not saved.
+	text += std::format(", fog waits before depth write {}", FogDepthWaitStatus());
 	return text;
+}
+
+// (S2.1f) Fog Waits Before Depth Write (Race Fix): what RunFrame did last frame (menu status line, F7 header).
+std::string RayTracing::FogDepthWaitStatus() const
+{
+	if (!fogWaitBeforeDepth)
+		return "off (switch): old order (the fog rays of the last frame may still read the depth this frame overwrites)";
+	switch (fogDepthWait) {
+	case 1:
+		return std::format("on: waited for the fog list (fence {}) before the depth write last frame; it had already finished (no wait on the GPU)", fogDepthWaitFence);
+	case 2:
+		return std::format("on: waited for the fog list (fence {}) before the depth write last frame; it was still running when the wait was recorded "
+						   "(the D3D11 queue may have waited for it)",
+			fogDepthWaitFence);
+	case 0:
+		return "on: nothing to wait for last frame (no fog list pending, or already waited for)";
+	default:
+		return "on: not run last frame (Ray Tracing did not run its frame)";
+	}
 }
 
 nlohmann::json RayTracing::PointSelectionJson() const

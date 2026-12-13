@@ -1100,6 +1100,13 @@ public:
 	void RunSelfTestIfDue();
 	// (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B, not saved): on = one skinning dispatch per frame, off = one per shape.
 	bool mergedSkinDispatch = true;
+	// (S2.1f) Diagnostics > Fog Waits Before Depth Write (Race Fix), A/B, not saved: RunFrame's D3D11 wait for the pending fog list before
+	// the depth write. fogDepthWait: this frame's result (-1 off, 0 nothing pending, 1 waited / fog already done, 2 waited / fog still
+	// running), fogDepthWaitFence: the fence value waited for.
+	bool fogWaitBeforeDepth = true;
+	int fogDepthWait = -1;
+	std::uint64_t fogDepthWaitFence = 0;
+	[[nodiscard]] std::string FogDepthWaitStatus() const;
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;

@@ -1252,7 +1252,8 @@ namespace Util::FrameTrace
 					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3,"  // (54a)
 					   "rt_gather_read_ms,rt_gather_proc_ms,rt_gather_commit_ms,rt_chcap_read_ms,rt_chcap_proc_ms,rt_chcap_commit_ms,"  // (S1.4a C3)
 					   "rt_skin_merged_dispatches,"  // (S1.4a fix SF3)
-					   "lr_mirror_mismatches\n";  // (S2.1) the last one
+					   "lr_mirror_mismatches,"  // (S2.1)
+					   "rt_fog_depth_wait\n";  // (S2.1f) the last one
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1505,6 +1506,9 @@ namespace Util::FrameTrace
 					// (S2.1) Light Registry Mirror Check mismatches, after rt_skin_merged_dispatches (the old last column).
 					extra.pop_back();
 					extra += std::format(",{}\n", r.lrMirrorMismatches);
+					// (S2.1f) Fog Waits Before Depth Write, after lr_mirror_mismatches (the old last column): -1 off, 0 none, 1 waited (done), 2 waited (running).
+					extra.pop_back();
+					extra += std::format(",{}\n", r.rt.fogDepthWait);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

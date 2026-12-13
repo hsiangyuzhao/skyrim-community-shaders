@@ -3746,6 +3746,7 @@ void RayTracing::PublishCpuSplit()
 			detail.skinInstances = sk.instancesLastFrame;
 			detail.skinDispatches = sk.dispatchesLastFrame;
 			detail.skinMergedDispatches = sk.mergedDispatchesLastFrame;  // (S1.4a fix SF3)
+			detail.fogDepthWait = fogDepthWait;  // (S2.1f)
 			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
@@ -3879,6 +3880,24 @@ void RayTracing::RunFrame()
 	backend.WaitForTrace();
 	backend.WaitForAO();
 	backend.WaitForReflections();  // (48d) the reflection list reads the same depth copy and the reflection prep
+	// (S2.1f) Fog Waits Before Depth Write (Race Fix): last frame's fog list reads DepthMask (the fog table's t5) on the D3D12 queue, and this
+	// frame's PrepareDepthMask writes it on the D3D11 queue. D3D12 multi-engine synchronization: a resource read on one queue and written on
+	// another needs the writing queue to wait on the reader's fence signal before the write (ID3D11DeviceContext4::Wait, GPU-side, no CPU
+	// stall), as the trace / RTAO / reflection waits above. Before 54-S2.1f the fog fence was waited only later (AcquireFogTrace, or the guard
+	// in ExecuteFrame), after the depth write: frame N's fog rays could read frame N+1's depth. Off = that old order.
+	fogDepthWait = -1;
+	fogDepthWaitFence = 0;
+	if (fogWaitBeforeDepth) {
+		const std::uint64_t fogPending = backend.PendingFogWait();
+		fogDepthWait = 0;
+		if (fogPending != 0 && backend.FogFenceWaited11() < fogPending) {
+			const bool done = backend.FogFenceCompleted() >= fogPending;  // read before the wait: was the D3D11 queue going to stall?
+			if (backend.WaitForFog(fogPending)) {
+				fogDepthWait = done ? 1 : 2;
+				fogDepthWaitFence = fogPending;
+			}
+		}
+	}
 	ReprojectLateRecord();  // (53k) One Frame Late: last frame's (now complete) record into this frame's pixels, before this frame's trace
 	UpdateAlphaCasters();  // (45h, 45j) per-kind choices: a change re-captures the scene
 	UpdateCharacters();                                // (45i)

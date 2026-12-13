@@ -178,6 +178,7 @@ namespace Util::FrameTrace
 		// (S1.4a C3) Sub-laps of the cell gather and of the character capture (RtLaps.h: read / process / commit; ms, -1 = not run).
 		float gatherRead = -1, gatherProcess = -1, gatherCommit = -1, chCaptureRead = -1, chCaptureProcess = -1, chCaptureCommit = -1;
 		uint32_t skinMergedDispatches = 0;  // (S1.4a fix SF3) merged skinning dispatches this frame (0 = per-shape path or no skinning)
+		int fogDepthWait = -1;  // (S2.1f) Fog Waits Before Depth Write: -1 off, 0 nothing pending, 1 waited (fog already done), 2 waited (fog still running)
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

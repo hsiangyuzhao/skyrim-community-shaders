@@ -770,7 +770,17 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (!flightStatus.empty())
 			ImGui::TextWrapped("%s", flightStatus.c_str());
-		// (S2.1) TEMPORARY (removed in S2.2 with Utils/LegacyLights): alphabetical, after Flight Recorder, before Merged Skin Dispatch. Not saved.
+		// (S2.1f) A/B (alphabetical: after Flight Recorder, before Light Registry Mirror Check). Not saved.
+		ImGui::SeparatorText("Fog Waits Before Depth Write (Race Fix)");
+		ImGui::Checkbox("Fog Waits Before Depth Write (Race Fix)", &fogWaitBeforeDepth);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved. On (new, default): before this frame's depth is written, the graphics card first finishes last frame's fog");
+			ImGui::Text("  shadow rays (Particles Use RT Shadows / volumetric fog), which still read that depth. Off (old, before 54-S2.1f): the depth");
+			ImGui::Text("  can be overwritten while those rays still run, which can make fog light shafts flicker at depth edges now and then.");
+			ImGui::Text("  The fog rays are normally long finished by then, so On usually costs nothing (F7 trace: rt_fog_depth_wait, 2 = it had to wait).");
+		}
+		ImGui::TextDisabled("Status: %s", FogDepthWaitStatus().c_str());
+		// (S2.1) TEMPORARY (removed in S2.2 with Utils/LegacyLights): alphabetical, after Fog Waits Before Depth Write, before Merged Skin Dispatch. Not saved.
 		ImGui::SeparatorText("Light Registry Mirror Check");
 		{
 			auto& registry = Util::LightRegistry::Get();

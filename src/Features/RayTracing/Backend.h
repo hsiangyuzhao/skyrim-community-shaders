@@ -1600,6 +1600,11 @@ namespace RayTracingRT
 		/// (49b) The D3D11 queue waits (on the GPU) for the fog list behind fence value a_value (submitted a frame earlier, normally long done).
 		/// No-op when the D3D11 queue already waited for it (the guard before the next ready signal also takes it).
 		bool WaitForFog(std::uint64_t a_value);
+		/// (S2.1f) The fog fence value the D3D11 queue has not waited for yet (0 = none): RunFrame waits for it before the depth write
+		/// (Fog Waits Before Depth Write).
+		[[nodiscard]] std::uint64_t PendingFogWait() const { return pendingFogWait_; }
+		[[nodiscard]] std::uint64_t FogFenceCompleted() const { return FogCompleted(); }
+		[[nodiscard]] std::uint64_t FogFenceWaited11() const { return fogWaited11_; }
 		[[nodiscard]] std::uint64_t FogBytes() const { return fogBytes_; }
 		[[nodiscard]] const std::string& FogFault() const { return fogFault_; }
 		/// (49c) Alpha copies still to be made (D3D11, RecordAlphaCopies).
