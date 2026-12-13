@@ -4816,7 +4816,10 @@ namespace RayTracingRT
 					backend->retireAhead_ = 1;
 			}
 		} aheadReset{ this };
-		retireAhead_ = 2;
+		// (S1.4a C5, hardening) +3 = the next frame's ready value: its D3D11 signal follows GPU waits on this frame's RTAO / reflection / fog
+		// fences, and any other later value is signalled on our queue after them. +2 (this frame's done value) is signalled before the RTAO /
+		// reflection / fog lists; no object retired here is used by them (S1.3 fog report, lead 2), this removes the dependence on that argument.
+		retireAhead_ = 3;
 
 		// A free command context, without waiting on the CPU.
 		std::size_t index = kContexts;
