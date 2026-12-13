@@ -848,6 +848,52 @@ namespace RayTracingCharacters
 		}
 	}
 
+	int Characters::SnapshotHeadPartType(const char* a_name, RE::TESObjectREFR* a_ref) { return HeadPartTypeOf(a_name, a_ref); }
+
+	std::uint64_t Characters::SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions) { return PartitionMask(a_skin, a_partitions); }
+
+	Characters::SnapshotBiped Characters::SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref)
+	{
+		// (S1.1 snapshot minor 4) The third-person biped object whose part clone is an ancestor of the shape (SEH: a mod can leave it dangling).
+		SnapshotBiped out;
+		if (!a_geometry || !a_ref)
+			return out;
+		__try {
+			auto* biped = a_ref->GetBiped(false).get();
+			if (!biped)
+				return out;
+			const RE::TESForm* skinNpc = nullptr;
+			const RE::TESForm* skinRace = nullptr;
+			if (auto* actor = a_ref->As<RE::Actor>()) {
+				if (auto* npc = actor->GetActorBase()) {
+					skinNpc = npc->skin;
+					if (npc->race)
+						skinRace = npc->race->skin;
+				}
+			}
+			for (int slot = 0; slot < RE::BIPED_OBJECTS::kTotal && out.slot < 0; ++slot) {
+				const auto& object = biped->objects[slot];
+				const RE::NiAVObject* clone = object.partClone.get();
+				if (!clone)
+					continue;
+				int depth = 0;
+				for (const RE::NiAVObject* up = a_geometry; up && depth < 64; up = up->parent, ++depth) {
+					if (up != clone)
+						continue;
+					out.slot = slot;
+					out.itemFormID = object.item ? object.item->GetFormID() : 0;
+					out.itemFormType = object.item ? static_cast<int>(object.item->GetFormType()) : -1;
+					out.addonFormID = object.addon ? object.addon->GetFormID() : 0;
+					out.isSkin = object.item && (object.item == skinNpc || object.item == skinRace);
+					break;
+				}
+			}
+		} __except (EXCEPTION_EXECUTE_HANDLER) {
+			out = SnapshotBiped{};
+		}
+		return out;
+	}
+
 	std::string Characters::ActorName(const RE::TESObjectREFR* a_ref)
 	{
 		if (!a_ref)

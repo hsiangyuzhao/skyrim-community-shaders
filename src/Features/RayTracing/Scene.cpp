@@ -3113,8 +3113,13 @@ namespace RayTracingScene
 		if (ReadAlphaSource(lighting, raw)) {
 			m["uvTransform"] = { raw.uv[0], raw.uv[1], raw.uv[2], raw.uv[3] };
 			m["materialAlpha"] = raw.materialAlpha;
-			const std::string path = lighting->material ? SnapshotTextureName(lighting->material, 0x48) : std::string();
+			// (S1.1 minor 4) The diffuse path through production's own read (ReadDiffusePath: what IsVegetation / IsWindowMask read). The minor-2
+			// read (SnapshotTextureName at 0x48) gave "" on every record of the 96 captures; the root cause is to be confirmed on the minor-4 test
+			// capture (diffusePathLegacy keeps the old read beside it for that check).
+			char diffuse[512]{};
+			const std::string path = ReadDiffusePath(lighting, diffuse) ? std::string(diffuse) : std::string();
 			m["diffusePath"] = path;
+			m["diffusePathLegacy"] = lighting->material ? SnapshotTextureName(lighting->material, 0x48) : std::string();
 			std::string error;
 			if (raw.texture) {
 				const std::string id = a_context.WriteTexture(raw.texture, path, "diffuse", error);

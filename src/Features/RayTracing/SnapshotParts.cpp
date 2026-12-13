@@ -94,6 +94,7 @@ namespace RayTracingScene
 					refs.push_back({ tracked.ref.get(), -1 });
 		}
 		std::uint32_t shapes = 0, accepted = 0, captured = 0, meshErrors = 0, no3D = 0;
+		std::unordered_set<const RE::BSGeometry*> walked;  // (S1.1 v4) the unreachable_from_3d cross-check
 		std::map<std::string, std::uint32_t> skipped;
 		const std::size_t meshesBefore = a_context.meshes.size();
 		const std::uint8_t alphaKinds = AlphaKinds();
@@ -112,8 +113,10 @@ namespace RayTracingScene
 				RE::NiAVObject* object;
 				int depth;
 				const char* inherited;
+				bool offSwitch;   // (S1.1 v4) under a switch node branch that is not the active one (the "drawn" predicate inputs)
+				bool appCulled;   // (S1.1 v4) an ancestor (or itself, for a node) is AppCulled
 			};
-			std::vector<Item> stack{ { root, 0, nullptr } };
+			std::vector<Item> stack{ { root, 0, nullptr , false, false } };
 			while (!stack.empty()) {
 				const Item item = stack.back();
 				stack.pop_back();
@@ -127,18 +130,35 @@ namespace RayTracingScene
 						childReason = "under a camera-facing billboard node";
 					const std::int32_t active = ActiveSwitchChild(node);
 					auto& children = node->GetChildren();
-					for (std::int32_t i = static_cast<std::int32_t>(children.size()) - 1; i >= 0; --i) {
+					// (S1.1 v4) The full slot range (capacity), as production iterates (range-for over begin() .. end()): after a DetachChild the array
+					// has null holes and size() (_size, the non-null count) no longer bounds the used slots. The minor-2 walk stopped at size() - 1
+					// and lost the last non-null children and their subtrees (s11-definitions amendment 2).
+					const std::uint16_t capacity = children.begin() ? children.capacity() : 0;
+					std::uint16_t freeIdx = 0;
+					RayTracingSnapshot::SafeCopy(&freeIdx, reinterpret_cast<const std::uint8_t*>(&children) + 0x12, sizeof(freeIdx));  // NiTArray::_freeIdx (private)
+					const bool appCulled = item.appCulled || node->GetAppCulled();
+					std::uint32_t nulls = 0;
+					for (std::int32_t i = static_cast<std::int32_t>(capacity) - 1; i >= 0; --i) {
+						auto* child = children[static_cast<std::uint16_t>(i)].get();
+						if (!child) {
+							++nulls;
+							continue;
+						}
+						const bool offSwitch = active >= 0 && i != active;
 						const char* reason = childReason;
-						if (!reason && active >= 0 && i != active)
+						if (!reason && offSwitch)
 							reason = "inactive child of a switch node";
-						stack.push_back({ children[static_cast<std::uint16_t>(i)].get(), item.depth + 1, reason });
+						stack.push_back({ child, item.depth + 1, reason, item.offSwitch || offSwitch, appCulled });
 					}
+					a_context.folder->WriteLine("geometry/nodes.jsonl", json{ { "refFormID", Hex(entry.ref->GetFormID()) }, { "node", Address(node) }, { "name", node->name.c_str() },
+						{ "depth", item.depth }, { "capacity", capacity }, { "freeIdx", freeIdx }, { "size", children.size() }, { "nullSlots", nulls }, { "activeSwitchChild", active } });
 					continue;
 				}
 				auto* geometry = item.object->AsGeometry();
 				if (!geometry)
 					continue;
 				++shapes;
+				walked.insert(geometry);
 				MissReason bucket = MissReason::Other;
 				bool alpha = false, foliage = false;
 				const char* reason = inherited;
@@ -161,6 +181,13 @@ namespace RayTracingScene
 				s["twoSided"] = IsTwoSided(geometry);
 				s["vegetation"] = IsVegetation(geometry);
 				s["inRtScene"] = inRt;
+				// (S1.1 v4) The inputs of a "drawn" predicate (not consumed: production traces inactive switch branches, a separate question).
+				{
+					bool reachesRoot = false;
+					for (const RE::NiAVObject* up = geometry; up && !reachesRoot; up = up->parent)
+						reachesRoot = up == root;
+					s["drawnInputs"] = json{ { "activeAtEverySwitch", !item.offSwitch }, { "appCulledAncestor", item.appCulled || geometry->GetAppCulled() }, { "reachesRoot", reachesRoot } };
+				}
 				if (s["mesh"].contains("error"))
 					++meshErrors;
 				a_context.folder->WriteLine("geometry/shapes.jsonl", s);
@@ -205,11 +232,31 @@ namespace RayTracingScene
 		a_context.folder->Close("geometry/shapes.jsonl");
 		a_context.folder->Close("geometry/meshes.jsonl");
 		a_context.folder->Close("geometry/refs_without_3d.jsonl");
+		a_context.folder->Close("geometry/nodes.jsonl");
+		// (S1.1 v4) Cross-check: every object / cut-out shape production holds was reached by the walk (expected 0 lines since the full-capacity
+		// walk; minor 2 missed 140 in the 4 pairs).
+		std::uint32_t unreachable = 0;
+		auto crossCheck = [&](const ObjectShape& a_shape, const char* a_where) {
+			if (!a_shape.geometry || walked.contains(a_shape.geometry.get()))
+				return;
+			++unreachable;
+			a_context.folder->WriteLine("geometry/unreachable_from_3d.jsonl", json{ { "geometry", Address(a_shape.geometry.get()) }, { "name", a_shape.geometry->name.c_str() }, { "where", a_where },
+				{ "unreachable_from_3d", true } });
+		};
+		for (const auto& object : objects_)
+			if (object)
+				for (const auto& shape : object->shapes)
+					crossCheck(shape, "object");
+		for (const auto& cell : cells_)
+			if (cell)
+				for (const auto& shape : cell->alphaShapes)
+					crossCheck(shape, "cell cut-out");
+		a_context.folder->Close("geometry/unreachable_from_3d.jsonl");
 		json reasons = json::object();
 		for (const auto& [reason, count] : skipped)
 			reasons[reason] = count;
 		a_context.folder->WriteJson("geometry/terrain_summary.json", json{ { "cells", terrainCells }, { "inRtTerrain", terrainInRt }, { "terrainSwitch", terrain_ } });
-		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
+		return json{ { "references", refs.size() }, { "terrainCells", terrainCells }, { "terrainInRt", terrainInRt }, { "terrainSwitch", terrain_ }, { "referencesWithout3D", no3D }, { "unreachableFrom3D", unreachable }, { "shapes", shapes }, { "accepted", accepted }, { "inRtScene", captured },
 			{ "skippedByReason", reasons }, { "meshesWritten", a_context.meshes.size() - meshesBefore }, { "meshErrors", meshErrors },
 			{ "cells", cells_.size() }, { "interior", stats_.interior },
 			{ "config", { { "buildings", config_.buildings }, { "objects", config_.objects }, { "trees", config_.trees }, { "foliage", static_cast<int>(config_.foliage) },
@@ -276,6 +323,12 @@ namespace RayTracingCharacters
 			a["bodyOnly"] = a_actor.bodyOnly;
 			a["culled"] = a_actor.culled;
 			a["retiring"] = a_retiring;
+			// (S1.1 minor 4) Follower flag and the root bound (Characters::Capture's placement check reads it).
+			a["follower"] = a_actor.ref && a_actor.ref->As<RE::Actor>() && a_actor.ref->As<RE::Actor>()->IsPlayerTeammate();
+			if (a_actor.root) {
+				const auto& b = a_actor.root->worldBound;
+				a["rootWorldBound"] = json::array({ b.center.x, b.center.y, b.center.z, b.radius });
+			}
 			if (a_actor.root)
 				a["rootWorld"] = RayTracingSnapshot::TransformJson(a_actor.root->world);
 			a_context.folder->WriteLine("characters/actors.jsonl", a);
@@ -289,6 +342,13 @@ namespace RayTracingCharacters
 				s["actorSerial"] = a_actor.serial;
 				s["retiring"] = a_retiringShape;
 				s["partClass"] = a_shape.partClass;
+				// (S1.1 minor 4) The data-driven class's engine inputs: head part type, biped object.
+				s["headPartType"] = Characters::SnapshotHeadPartType(geometry->name.c_str(), a_actor.ref.get());
+				{
+					const auto biped = Characters::SnapshotBipedOf(geometry, a_actor.ref.get());
+					s["biped"] = json{ { "slot", biped.slot }, { "itemFormID", Hex(biped.itemFormID) }, { "itemFormType", biped.itemFormType }, { "addonFormID", Hex(biped.addonFormID) },
+						{ "isSkin", biped.isSkin } };
+				}
 				s["physics"] = a_shape.physics;
 				s["hair"] = a_shape.hair;
 				s["alphaPart"] = a_shape.alpha;
@@ -343,6 +403,7 @@ namespace RayTracingCharacters
 					}
 					if (auto* partition = skin->skinPartition.get()) {
 						json p;
+						const std::uint64_t drawn = Characters::SnapshotPartitionMask(skin, partition->numPartitions);  // (S1.1 minor 4)
 						p["numPartitions"] = partition->numPartitions;
 						p["vertexCount"] = partition->vertexCount;
 						json parts = json::array();
@@ -351,6 +412,7 @@ namespace RayTracingCharacters
 							if (!RayTracingSnapshot::SafeCopy(&part, &partition->partitions[i], sizeof(part)))
 								break;
 							json q{ { "vertices", part.vertices }, { "triangles", part.triangles }, { "numBones", part.numBones }, { "bonesPerVertex", part.bonesPerVertex } };
+							q["visible"] = (drawn & (1ull << i)) != 0;
 							std::vector<std::uint16_t> palette16(part.numBones);
 							if (part.numBones && RayTracingSnapshot::SafeCopy(palette16.data(), part.bones, palette16.size() * 2))
 								q["bones"] = a_context.WriteBlob("characters/blobs.bin", palette16.data(), palette16.size() * 2);

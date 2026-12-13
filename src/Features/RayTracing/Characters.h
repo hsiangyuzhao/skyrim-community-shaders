@@ -345,6 +345,18 @@ namespace RayTracingCharacters
 		};
 		/// (50p) D2: "name (form id)" of a tracked actor.
 		static std::string ActorName(const RE::TESObjectREFR* a_ref);
+		/// (S1.1 snapshot minor 4; debug path) The engine reads behind the data-driven class, exposed for the snapshot writer: the BGSHeadPart type
+		/// of a FaceGen shape (-1 = none), the drawn-partition mask, and the biped object a shape hangs under.
+		struct SnapshotBiped
+		{
+			int slot = -1;  // BIPED_OBJECTS index (-1 = under no biped object)
+			std::uint32_t itemFormID = 0, addonFormID = 0;
+			int itemFormType = -1;
+			bool isSkin = false;  // the item is the NPC's or its race's skin
+		};
+		static int SnapshotHeadPartType(const char* a_name, RE::TESObjectREFR* a_ref);
+		static std::uint64_t SnapshotPartitionMask(RE::NiSkinInstance* a_skin, std::uint32_t a_partitions);
+		static SnapshotBiped SnapshotBipedOf(RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref);
 		/// (47u) The world boxes an NPC's BLASes can occupy: its root's bound now and the posed bound moved to its origin (+ kMargin).
 		static bool ActorBoxes(const Actor& a_actor, double o_lo[2][3], double o_hi[2][3]);
 

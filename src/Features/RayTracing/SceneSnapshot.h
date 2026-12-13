@@ -31,7 +31,10 @@ namespace RayTracingSnapshot
 	/// (54c) 1: meta cell / worldspace "editorID" only when valid, "name" = the localized name (UTF-8); folder "cell<formID>" without an editor ID.
 	/// (54c) 2: + sections rt_frame (RT frame index, rules word), selector_state (the light selection's full state blob), ao_prev_inputs (the
 	/// previous-frame depth, normals and motion RTAO's normal prep reads), chunk_membership (static chunk / BLAS membership and order).
-	inline constexpr int kFormatMinorVersion = 2;
+	/// (S1.1) 4 (3 is not used: the S1.1 definitions name this v4): geometry\nodes.jsonl (every walked node's child array: capacity, _freeIdx,
+	/// _size, null slots), the walk over the full slot range (minor 2 stopped at size() - 1 and missed children after null holes), shapes'
+	/// "drawnInputs", geometry\unreachable_from_3d.jsonl (production-held shapes the walk did not reach; expected empty).
+	inline constexpr int kFormatMinorVersion = 4;
 	inline constexpr double kDelaySeconds = 1.0;
 	inline constexpr std::uint64_t kMinFreeBytes = 4ull << 30;          // refused below 4 GiB free
 	inline constexpr std::uint64_t kStoreMinFreeBytes = 2ull << 30;     // textures go to the store only while 2 GiB stay free (else path only)
