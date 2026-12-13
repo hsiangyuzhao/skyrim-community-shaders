@@ -85,6 +85,9 @@ namespace RayTracingShapeClass
 	// Engine constants the rules use (s11-definitions S11.7; values checked against CommonLibSSE).
 	inline constexpr int kFeatureFaceGen = 4, kFeatureFaceGenRGBTint = 5, kFeatureHairTint = 6;
 	inline constexpr int kHeadMisc = 0, kHeadFace = 1, kHeadEyes = 2, kHeadHair = 3, kHeadFacialHair = 4, kHeadScar = 5, kHeadEyebrows = 6;
+	/// (S1.2 review S2) The head-part types LegacyPartClass's switch decides (face, scar, eyes, hair, eyebrows, facial hair): the FaceGen walk
+	/// it falls through to is not needed for them.
+	[[nodiscard]] constexpr bool LegacyHeadPartDecides(int a_type) { return a_type >= kHeadFace && a_type <= kHeadEyebrows; }
 	inline constexpr std::uint8_t kFormGrass = 37, kFormTree = 38, kFormFlora = 39;
 	inline constexpr std::uint64_t kShaderTreeAnim = 1ull << 61;
 	inline constexpr int kNotCaptured = -2;  // a fact the snapshot does not record (old captures)
@@ -159,9 +162,11 @@ namespace RayTracingShapeClass
 		// (S1.1 review SF2) World cut-outs: the foliage value the accept decision computed (what the caster filter consumes); the self-check
 		// compares legacyVegetation with it.
 		bool acceptFoliage = false;
-		// (S1.2) The row of the one material policy the shape's material was acquired on (RayTracingSceneCore::MaterialPath; kNoMaterialPath:
-		// none acquired). Not a handle (the Shape owns the material): the material path check (SceneCore::MaterialPathMatches) reads it.
-		std::uint8_t materialPath = 0xFF;
+		// (S1.2 review S6) The owner seen at capture (plugin only; addresses, never dereferenced from here): world shapes the reference whose 3D
+		// was walked and that 3D root (land quadrants: none), characters the actor's reference and 3D root. A record whose reference has another
+		// 3D at completion is stale (3D changed): left out of the mismatch, disagreement and undetermined counts.
+		std::uint64_t ownerRef = 0, ownerRoot = 0;
+		bool stale = false;
 		// Capture facts
 		std::uint64_t shaderFlags = 0;
 		std::int8_t materialFeature = 0;

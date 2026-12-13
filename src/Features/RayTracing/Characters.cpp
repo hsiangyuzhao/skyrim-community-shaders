@@ -964,6 +964,12 @@ namespace RayTracingCharacters
 	{
 		// (S1.1 review SF1) The class facts of a kept shape (ReadClassFacts, the biped object, the owner role) and its data class. The legacy
 		// column was decided at capture; only the tiny-face field is filled here when the capture did not ask that rule (recorded only).
+		// (S1.2 review S6) The actor's 3D changed since the capture (the test Characters::Update uses: Get3D(false) against the root it holds):
+		// the shape's facts no longer describe what was captured. Stale: not read, left out of the counts.
+		if (a_actor.ref && a_shape.record.ownerRoot != reinterpret_cast<std::uintptr_t>(a_actor.ref->Get3D(false))) {
+			a_shape.record.stale = true;
+			return;
+		}
 		auto* geometry = a_shape.geometry.get();
 		const auto& runtime = geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
@@ -1028,11 +1034,13 @@ namespace RayTracingCharacters
 		for (const auto& actor : actors_) {
 			for (const auto& shape : actor->shapes) {
 				++counts.records;
+				counts.twinPairs += shape->record.twinRole == RayTracingShapeClass::TwinRole::Drop ? 1u : 0u;
+				if (shape->record.stale) {  // (S1.2 review S6) its 3D changed after the capture: not compared
+					++counts.stale;
+					continue;
+				}
 				counts.disagreements += RayTracingShapeClass::Disagreements(shape->record).empty() ? 0u : 1u;
 				counts.undetermined += shape->record.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
-				counts.twinPairs += shape->record.twinRole == RayTracingShapeClass::TwinRole::Drop ? 1u : 0u;
-				if (!shape->record.pending && shape->record.materialPath != 0xFF)  // (S1.2) the material path check
-					counts.selfCheck += RayTracingSceneCore::MaterialPathMatches(shape->record, static_cast<RayTracingSceneCore::MaterialPath>(shape->record.materialPath)) ? 0u : 1u;
 			}
 		}
 		return counts;
@@ -1504,7 +1512,8 @@ namespace RayTracingCharacters
 		// (S1.1b) The record's legacy column comes from the moved legacy rules (ShapeClassify.cpp); consumers read only it. (S1.1 review SF1) The
 		// legacy decisions read exactly what dc2a236c9 read, in its order and only when it did: HairKind (the material feature, the name, then
 		// -- neither hair -- the helper test and the diffuse path), IsPhysicsPart for non-hair shapes, the skips, TinyFacePart (the bound radius,
-		// then in range the FaceGen walk) with Drop Tiny Face Parts on, and PartClassOf's reads once the shape is kept. The facts only the data
+		// then in range the FaceGen walk) with Drop Tiny Face Parts on, and PartClassOf's reads once the shape is kept (S1.2 review S2: for
+		// shapes that are neither hair nor physics, the walk only when the head-part type did not decide). The facts only the data
 		// rules need (material alpha, biped object, owner role, ...) are read when the record is completed, outside this loop (CompleteRecords).
 		RayTracingShapeClass::CharacterFacts classFacts;
 		const char* rawName = a_geometry->name.c_str();
@@ -1554,11 +1563,15 @@ namespace RayTracingCharacters
 				return nullptr;
 			}
 		}
-		// (53z) PartClassOf's reads (the head-part type, the FaceGen walk; the feature is read above), for the kept shape.
+		// (53z) PartClassOf's reads for the kept shape, only where it made them (S1.2 review S2): hair and physics parts returned before
+		// either; the FaceGen walk only when the head-part type is not one of its switch's cases (and not already walked above). The record's
+		// facts are read at completion (ReadClassFacts).
 		const std::int64_t recordStart = Qpc();
-		classFacts.headPartType = HeadPartTypeOf(rawName, a_actor.ref.get());
-		if (!walked)
-			classFacts.underFaceGen = UnderFaceGen(a_geometry);
+		if (!hair && !physics) {
+			classFacts.headPartType = HeadPartTypeOf(rawName, a_actor.ref.get());
+			if (!walked && !RayTracingShapeClass::LegacyHeadPartDecides(classFacts.headPartType))
+				classFacts.underFaceGen = UnderFaceGen(a_geometry);
+		}
 
 		auto shape = std::make_unique<Shape>();
 		shape->geometry = RE::NiPointer<RE::BSGeometry>(a_geometry);
@@ -1570,6 +1583,8 @@ namespace RayTracingCharacters
 			record.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
 			record.refFormID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
 			record.ownerSerial = a_actor.serial;
+			record.ownerRef = reinterpret_cast<std::uintptr_t>(a_actor.ref.get());  // (S1.2 review S6) the 3D the shape belongs to, at capture
+			record.ownerRoot = reinterpret_cast<std::uintptr_t>(a_actor.root.get());
 			record.name = classFacts.name;
 			record.twoSided = lighting->flags.any(F::kTwoSided);
 			if (alphaProperty) {  // the twin pass's threshold (AssignTwins)
@@ -1619,7 +1634,7 @@ namespace RayTracingCharacters
 		};
 		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_);
 		RayTracingCharacterCore::SkinOut out;
-		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature,
+		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature, shape->record,
 			RayTracingCharacterCore::SkinStats{ stats_.skipNoCpuData, stats_.skipBadData, stats_.skipGeometryType, stats_.dynamicShapes, stats_.skipPlacement, stats_.paletteMode,
 				stats_.globalMode, stats_.refreshKeptMaterial, stats_.skipAlphaFailed, stats_.skipBackend },
 			log, out);
@@ -1627,8 +1642,6 @@ namespace RayTracingCharacters
 			return nullptr;
 		shape->handle = out.handle;
 		shape->material = out.material;
-		if (out.material != RayTracingRT::kNoMaterial)
-			shape->record.materialPath = static_cast<std::uint8_t>(RayTracingSceneCore::MaterialPath::Character);  // (S1.2) CharacterCore's row
 		shape->alpha = out.alpha;
 		shape->texture = out.texture;
 		shape->info = out.info;

@@ -155,8 +155,9 @@ namespace RayTracingCharacterCore
 	};
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,
 	/// texcoords and material, the cut-out, CreateSkinShape / AcquireAlphaTexture / CreateSkinAlphaInfo.
+	/// a_record: the shape's record (built before the capture): its kind's row of the one material policy decides the material (S1.2).
 	SkinResult CaptureSkin(RayTracingRT::Backend& a_backend, const SkinFacts& a_facts, const SkinConfig& a_config, const InheritFacts& a_inherit, std::uint64_t a_signature,
-		SkinStats a_stats, const SkinLog& a_log, SkinOut& o_out);
+		const RayTracingShapeClass::ShapeRecord& a_record, SkinStats a_stats, const SkinLog& a_log, SkinOut& o_out);
 
 	/// (53v) Smooth-Surface Ray Start: the vertex normals (SkinGeometry::normals).
 	std::vector<std::uint32_t> MakeVertexNormals(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::uint8_t* a_bytes, std::uint32_t a_stride,

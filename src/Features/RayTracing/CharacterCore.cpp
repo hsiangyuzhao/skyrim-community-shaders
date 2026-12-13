@@ -152,7 +152,7 @@ namespace RayTracingCharacterCore
 	}
 
 	SkinResult CaptureSkin(RayTracingRT::Backend& a_backend, const SkinFacts& a_facts, const SkinConfig& a_config, const InheritFacts& a_inherit, std::uint64_t a_signature,
-		SkinStats a_stats, const SkinLog& a_log, SkinOut& o_out)
+		const RayTracingShapeClass::ShapeRecord& a_record, SkinStats a_stats, const SkinLog& a_log, SkinOut& o_out)
 	{
 		const SkinFacts& f = a_facts;
 		auto logOther = [&](const char* a_what) {
@@ -523,39 +523,36 @@ namespace RayTracingCharacterCore
 		// (48g) Capture Materials: every triangle corner's texcoord (the trace interpolates it at the hit) and the shape's material (its diffuse
 		// texture: faces have their own per NPC). No face normal (the trace faces the ray: the skinned positions are not readable there).
 		std::uint16_t shapeMaterial = RayTracingRT::kNoMaterial;
-		// (53k) Keep Materials When Characters Refresh: a content-only re-capture (same signature: geometry, partition, vertex count) with the
-		// same triangle count keeps the old shape's material (one more user) and takes over its attribute range in the backend (no texcoords
-		// re-read, nothing allocated, uploaded or retired for them).
-		const bool inherit = a_inherit.present && a_config.materials && a_backend.MaterialsEnabled() && a_inherit.material != RayTracingRT::kNoMaterial &&
-		                     a_inherit.signature == a_signature && a_inherit.triangles == geometry->indices.size() / 3 && a_inherit.handle != RayTracingRT::kInvalidSkin &&
-		                     a_backend.RetainMaterial(a_inherit.material);
-		if (inherit) {
-			shapeMaterial = a_inherit.material;
+		// (S1.2 review S3 / S4) The row of the record's kind (Character) decides (SceneCore.h kMaterialPolicies): Capture Materials and
+		// MaterialsEnabled, then (53k) Keep Materials When Characters Refresh -- a content-only re-capture (same signature: geometry, partition,
+		// vertex count) with the same triangle count keeps the old shape's material (one more user) and takes over its attribute range in the
+		// backend (no texcoords re-read, nothing allocated, uploaded or retired for them) -- else the acquire: no emission, no pad, no weighted copy.
+		const RayTracingSceneCore::MaterialSwitches switches{ a_config.materials, false, false };
+		const std::uint32_t uvOffset0 = V::Offset(descBits, V::kTexcoord0);
+		RayTracingSceneCore::MaterialRequest request;
+		request.readable = (flags & V::VF_UV) && uvOffset0 + 4 <= stride && rawVertices && f.hasLighting && f.alphaRead;
+		request.texture = f.texture;
+		request.view = f.view;
+		std::copy_n(f.uv, 4, request.uv);
+		request.retainMaterial = a_inherit.material;
+		request.retainUsable = a_inherit.present && a_inherit.material != RayTracingRT::kNoMaterial && a_inherit.signature == a_signature &&
+		                       a_inherit.triangles == geometry->indices.size() / 3 && a_inherit.handle != RayTracingRT::kInvalidSkin;
+		const RayTracingSceneCore::MaterialResult acquired = RayTracingSceneCore::AcquireMaterial(a_backend, switches, a_record, request);
+		shapeMaterial = acquired.material;
+		if (acquired.retained) {
 			geometry->inheritAttr = a_inherit.handle;
 			++a_stats.refreshKeptMaterial;
-		} else if (a_config.materials && a_backend.MaterialsEnabled()) {
-			const std::uint32_t uvOffset0 = V::Offset(descBits, V::kTexcoord0);
-			if ((flags & V::VF_UV) && uvOffset0 + 4 <= stride && rawVertices && f.hasLighting && f.alphaRead) {
-				// (S1.2) The Character row of the one policy (SceneCore.h kMaterialPolicies): no emission, no pad, no weighted copy.
-				RayTracingSceneCore::MaterialRequest request;
-				request.path = RayTracingSceneCore::MaterialPath::Character;
-				request.texture = f.texture;
-				request.view = f.view;
-				std::copy_n(f.uv, 4, request.uv);
-				shapeMaterial = RayTracingSceneCore::AcquireMaterial(a_backend, RayTracingSceneCore::MaterialSwitches{}, request);
-				if (shapeMaterial != RayTracingRT::kNoMaterial) {
-					const std::size_t triangles = geometry->indices.size() / 3;
-					geometry->attributes.resize(triangles * RayTracingRT::kAttributeWords);
-					for (std::size_t t = 0; t < triangles; ++t) {
-						std::uint32_t* out = geometry->attributes.data() + t * RayTracingRT::kAttributeWords;
-						for (std::size_t c = 0; c < 3; ++c) {
-							std::uint32_t uv32;
-							std::memcpy(&uv32, bytes.data() + static_cast<std::size_t>(geometry->indices[t * 3 + c]) * stride + uvOffset0, sizeof(uv32));
-							out[c] = RayTracingRT::Attributes::SanitizeHalf2(uv32);
-						}
-						out[3] = RayTracingRT::kNoMaterial;  // the instance table carries the shape's material; normal bits unused
-					}
+		} else if (shapeMaterial != RayTracingRT::kNoMaterial) {
+			const std::size_t triangles = geometry->indices.size() / 3;
+			geometry->attributes.resize(triangles * RayTracingRT::kAttributeWords);
+			for (std::size_t t = 0; t < triangles; ++t) {
+				std::uint32_t* out = geometry->attributes.data() + t * RayTracingRT::kAttributeWords;
+				for (std::size_t c = 0; c < 3; ++c) {
+					std::uint32_t uv32;
+					std::memcpy(&uv32, bytes.data() + static_cast<std::size_t>(geometry->indices[t * 3 + c]) * stride + uvOffset0, sizeof(uv32));
+					out[c] = RayTracingRT::Attributes::SanitizeHalf2(uv32);
 				}
+				out[3] = RayTracingRT::kNoMaterial;  // the instance table carries the shape's material; normal bits unused
 			}
 		}
 		o_out.material = shapeMaterial;  // (48g) released with the shape or on the failures below

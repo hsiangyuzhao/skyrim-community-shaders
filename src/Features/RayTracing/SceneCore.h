@@ -10,6 +10,7 @@
 namespace RayTracingShapeClass
 {
 	struct ShapeRecord;
+	enum class Kind : std::uint8_t;
 }
 
 /**
@@ -260,70 +261,82 @@ namespace RayTracingSceneCore
 		RayTracingRT::MaterialEmission emission{};
 		bool truePbr = false;
 	};
-	// ---- (S1.2, RT refactor section 3.1) One material acquisition policy ----
-	// Every material the Scene part acquires goes through AcquireMaterial / AcquireTerrain below, with the row of kMaterialPolicies of the path
-	// the shape is captured on. The rows are today's per-path choices, unchanged (pure move): statics and objects may carry the True PBR pad and
-	// their whole emission; cut-outs never carry the pad, keep Lighting.hlsl's glow emission but not their own-emit product (48h) and ask for
-	// the alpha-weighted texture copy with Leaf Colour Without Gaps (53p); characters carry neither emission nor pad (48g); terrain has its own
-	// Backend entry (six layers, tint, the PBR landscape pad of 53o). Precedent: RTX Remix's LegacyMaterialDefaults (one documented default
-	// table per legacy material kind in place of per-path code).
+	// ---- (S1.2, RT refactor section 3.1; review S3 / S4) One material decision point ----
+	// Every material the Scene part acquires is decided here, by the row of kMaterialPolicies of the shape's record kind: whether one is
+	// acquired at all (the Capture Materials switch, Backend::MaterialsEnabled, the shape entry), and with what (the True PBR pad, emission,
+	// the alpha-weighted texture copy, the 53k retain). The rows are today's per-path choices, unchanged (pure move): statics and objects may
+	// carry the True PBR pad and their whole emission; cut-outs never carry the pad, keep Lighting.hlsl's glow emission but not their own-emit
+	// product (48h), ask for the alpha-weighted copy with Leaf Colour Without Gaps (53p) and do not ask MaterialsEnabled (a refused cut-out
+	// material is still requested and returns kNoMaterial: today's asymmetry, kept as a row value); characters carry neither emission nor pad
+	// (48g) and retain the replaced shape's material on a content-only re-capture (53k); terrain quadrants have their own Backend entry (six
+	// layers, tint, the PBR landscape pad of 53o: AcquireTerrain) and no material through the shape entry (land quadrants of cell chunks).
+	// Precedent: RTX Remix's LegacyMaterialDefaults (one documented default table per legacy material kind in place of per-path code).
 
-	/// The capture path a material is acquired for: the kind of the record the call site registers (ShapeRecord::kind), not a data class.
-	enum class MaterialPath : std::uint8_t
-	{
-		Static = 0,     // cell chunk member (Kind::ChunkMember)
-		Object = 1,     // opaque object shape: doors, items, trunks (Kind::Object)
-		Cutout = 2,     // alpha-tested / 47h blend cut-out, cell or object (Kind::AlphaObject)
-		Character = 3,  // skinned or rigid character part (Kind::Character)
-		Terrain = 4,    // land quadrant (Kind::Terrain)
-	};
-	inline constexpr std::size_t kMaterialPathCount = 5;
-	[[nodiscard]] const char* MaterialPathName(MaterialPath a_path);
-
-	/// One row per path.
+	/// One row per record kind, in RayTracingShapeClass::Kind order (ChunkMember, Object, AlphaObject, Terrain, Character; SceneCore.cpp
+	/// checks the order).
 	struct MaterialPolicy
 	{
-		bool pbrPad;                // kMatPadPbr when True PBR materials are on and the shape is a True PBR material
+		bool shapeEntry;            // acquired through AcquireMaterial (false: terrain, AcquireTerrain's)
+		bool askBackend;            // Backend::MaterialsEnabled() must hold
+		bool pbrPad;                // kMatPadPbr: shape entry when True PBR materials are on and the shape is a True PBR material; terrain: the landscape pad
 		bool passEmission;          // the shape's emission goes with the call (false: none, a null emission)
 		bool zeroOwnEmit;           // its own-emit product is cleared first
 		bool weightedFromLeafCopy;  // the texture copy averages by alpha when Leaf Colour Without Gaps is on
+		bool retainOnRefresh;       // (53k) Keep Materials When Characters Refresh: a content-only re-capture retains the replaced shape's material
 	};
-	inline constexpr MaterialPolicy kMaterialPolicies[kMaterialPathCount] = {
-		{ true, true, false, false },    // Static
-		{ true, true, false, false },    // Object
-		{ false, true, true, true },     // Cutout
-		{ false, false, false, false },  // Character
-		{ false, false, false, false },  // Terrain (AcquireTerrain: the pad comes from the landscape read)
+	inline constexpr std::size_t kMaterialRows = 5;
+	inline constexpr MaterialPolicy kMaterialPolicies[kMaterialRows] = {
+		{ true, true, true, true, false, false, false },    // ChunkMember (cell statics)
+		{ true, true, true, true, false, false, false },    // Object (doors, items, trunks)
+		{ true, false, false, true, true, true, false },    // AlphaObject (cell and object cut-outs)
+		{ false, true, true, false, false, false, false },  // Terrain
+		{ true, true, false, false, false, false, true },   // Character
 	};
-	[[nodiscard]] constexpr const MaterialPolicy& PolicyFor(MaterialPath a_path) { return kMaterialPolicies[static_cast<std::size_t>(a_path)]; }
+	[[nodiscard]] constexpr const MaterialPolicy& PolicyFor(RayTracingShapeClass::Kind a_kind) { return kMaterialPolicies[static_cast<std::size_t>(a_kind)]; }
 
-	/// The switches the policy reads (SceneConfig::pbrMaterials / leafCopy).
+	/// The switches the policy reads, built once from the subsystem's config at every site (Scene: SceneConfig materials / pbrMaterials /
+	/// leafCopy; Characters: its Capture Materials switch).
 	struct MaterialSwitches
 	{
+		bool materials = false;
 		bool pbrMaterials = false;
 		bool leafCopy = false;
 	};
-	/// What one shape asks for. emission / truePbr are read only where the row uses them.
+	/// What one shape asks for: its facts. emission / truePbr / retain are read only where the row uses them.
 	struct MaterialRequest
 	{
-		MaterialPath path = MaterialPath::Static;
+		bool readable = false;  // the material source was read (statics / objects: a Lighting shader and its diffuse; cut-outs: the alpha source;
+		                        // characters: texcoords, a Lighting shader and the alpha read)
 		ID3D11Texture2D* texture = nullptr;
 		ID3D11ShaderResourceView* view = nullptr;
 		float uv[4]{};
 		RayTracingRT::MaterialEmission emission{};
 		bool truePbr = false;
+		// (53k) The replaced shape's material, and whether this capture may keep it (a content-only re-capture: same signature and triangle
+		// count, a live replaced shape with a material).
+		std::uint16_t retainMaterial = RayTracingRT::kNoMaterial;
+		bool retainUsable = false;
 	};
-	/// The one Backend::AcquireMaterial call of every non-terrain path (the row of a_request.path).
-	std::uint16_t AcquireMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const MaterialRequest& a_request);
-	/// The terrain row: Backend::AcquireTerrainMaterial.
-	std::uint16_t AcquireTerrain(RayTracingRT::Backend& a_backend, const RayTracingRT::TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad);
-	/// The material path check (Diagnostics > Shape Records "self-check", screplay records.materialPathCheck): the path matches the record's
-	/// kind; an edge-only opaque record (45g) is on the Static / Object row; a 47h blend cut-out on the Cutout row.
-	[[nodiscard]] bool MaterialPathMatches(const RayTracingShapeClass::ShapeRecord& a_record, MaterialPath a_path);
+	struct MaterialResult
+	{
+		std::uint16_t material = RayTracingRT::kNoMaterial;
+		bool retained = false;  // (53k) the replaced shape's material, retained (one more user), not acquired
+	};
+	/// The row's conditions for any material at all (before the shape's material is read): the shape entry, Capture Materials and, where the
+	/// row asks it, Backend::MaterialsEnabled.
+	[[nodiscard]] bool MaterialWanted(const RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record);
+	/// The one decision for a shape: the row of a_record.kind; the 53k retain, else the one Backend::AcquireMaterial call of the row.
+	MaterialResult AcquireMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		const MaterialRequest& a_request);
+	/// The terrain row's conditions (Capture Materials, MaterialsEnabled) before the quadrant's layers are read.
+	[[nodiscard]] bool TerrainMaterialWanted(const RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches);
+	/// The terrain row: Backend::AcquireTerrainMaterial (six layers, the quadrant's tint, the landscape pad where the row carries it).
+	std::uint16_t AcquireTerrain(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingRT::TerrainLayerSource& a_layers, std::uint32_t a_tint,
+		std::uint32_t a_pad);
 
-	/// Scene::AcquireShapeMaterial after its engine reads (a_path: Static for cell chunk members, Object for object shapes; S1.2).
-	std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, bool a_materials, bool a_pbrMaterials, const MaterialFacts& a_facts,
-		MaterialPath a_path = MaterialPath::Static);
+	/// Scene::AcquireShapeMaterial after its engine reads (statics and objects: the row of a_record.kind).
+	std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		const MaterialFacts& a_facts);
 
 	struct CaptureConfig
 	{
@@ -347,10 +360,13 @@ namespace RayTracingSceneCore
 		std::uint64_t shaderFlags = 0;
 	};
 	/// (45h) Scene::CaptureAlphaShape after GetAlphaSource: the shared non-opaque BLAS (made from a_read when new), texture, record, material.
-	/// a_emission: reads the shape's emission for its material (called only on success with materials on, as the engine read was). False: the shape's cut-out cannot be traced.
+	/// a_emission: reads the shape's emission for its material (called only on success when the record's row wants a material, as the engine
+	/// read was). a_switches / a_record: the material decision (the shape's record, built before the capture). False: the shape's cut-out
+	/// cannot be traced.
 	bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, AlphaCaptureStats a_stats, const MeshKey& a_key,
 		std::uint32_t a_triangleCount, bool a_allowNewMeshes, const MeshReader& a_read, const AlphaSource& a_source, const ColorFacts& a_colors,
-		const std::function<RayTracingRT::MaterialEmission()>& a_emission, ShapeState& o_shape);
+		const std::function<RayTracingRT::MaterialEmission()>& a_emission, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		ShapeState& o_shape);
 	/// (45e) The opaque half of Scene::CaptureObjectRef for one shape: its shared BLAS (made from a_read when new). False: left out.
 	bool CaptureOpaqueMesh(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, std::uint64_t& io_meshTriangles, std::uint32_t& io_overBudget,
 		const MeshKey& a_key, bool a_allowNewMeshes, const MeshReader& a_read, const ColorFacts& a_colors, MeshShareMap::iterator& o_mesh);

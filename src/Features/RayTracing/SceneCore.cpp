@@ -309,88 +309,91 @@ namespace RayTracingSceneCore
 		return true;
 	}
 
-	const char* MaterialPathName(MaterialPath a_path)
+	// (S1.2 review S3 / S4) kMaterialPolicies is indexed by the record kind.
+	static_assert(static_cast<std::size_t>(RayTracingShapeClass::Kind::ChunkMember) == 0 && static_cast<std::size_t>(RayTracingShapeClass::Kind::Object) == 1 &&
+				  static_cast<std::size_t>(RayTracingShapeClass::Kind::AlphaObject) == 2 && static_cast<std::size_t>(RayTracingShapeClass::Kind::Terrain) == 3 &&
+				  static_cast<std::size_t>(RayTracingShapeClass::Kind::Character) == 4 && kMaterialRows == 5,
+		"kMaterialPolicies rows follow RayTracingShapeClass::Kind");
+
+	namespace
 	{
-		static constexpr const char* kNames[kMaterialPathCount] = { "static", "object", "cutout", "character", "terrain" };
-		const auto i = static_cast<std::size_t>(a_path);
-		return i < kMaterialPathCount ? kNames[i] : "?";
+		bool RowWanted(const RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const MaterialPolicy& a_row)
+		{
+			return a_switches.materials && (!a_row.askBackend || a_backend.MaterialsEnabled());
+		}
 	}
 
-	std::uint16_t AcquireMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const MaterialRequest& a_request)
+	bool MaterialWanted(const RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record)
 	{
-		// (S1.2) The row of the shape's capture path decides pad, emission and the weighted copy (SceneCore.h kMaterialPolicies). Each row issues
-		// exactly the Backend call its path made before (statics / objects: 48f / 48g / 53o; cut-outs: 48h / 53p; characters: 48g).
-		const MaterialPolicy& policy = PolicyFor(a_request.path);
+		const MaterialPolicy& row = PolicyFor(a_record.kind);
+		return row.shapeEntry && RowWanted(a_backend, a_switches, row);
+	}
+
+	MaterialResult AcquireMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		const MaterialRequest& a_request)
+	{
+		// (S1.2) The row of the shape's record kind decides; each row issues exactly the Backend calls its path made before (statics / objects:
+		// 48f / 48g / 53o; cut-outs: 48h / 53p; characters: 48g, the 53k retain first).
+		MaterialResult result;
+		const MaterialPolicy& row = PolicyFor(a_record.kind);
+		if (!row.shapeEntry || !RowWanted(a_backend, a_switches, row))
+			return result;
+		// (53k) Keep Materials When Characters Refresh: the replaced shape's material, one more user (no texture copy, no new handle).
+		if (row.retainOnRefresh && a_request.retainUsable && a_backend.RetainMaterial(a_request.retainMaterial)) {
+			result.material = a_request.retainMaterial;
+			result.retained = true;
+			return result;
+		}
+		if (!a_request.readable)
+			return result;
 		// (53o) Shading Matches Screen: True PBR (TruePBR.cpp's test: kVertexLighting marks a PBR material, feature default / landscape LOD blend).
 		std::uint32_t pad = 0;
-		if (policy.pbrPad && a_switches.pbrMaterials && a_request.truePbr)
+		if (row.pbrPad && a_switches.pbrMaterials && a_request.truePbr)
 			pad |= RayTracingRT::Backend::kMatPadPbr;
 		RayTracingRT::MaterialEmission emission = a_request.emission;
-		if (policy.zeroOwnEmit)
+		if (row.zeroOwnEmit)
 			std::fill_n(emission.ownProduct, 3, 0.0f);  // (48h) cut-outs: Lighting.hlsl's emission for "Material Hits: Glow" only, as 48g
 		float uv[4];
 		std::copy_n(a_request.uv, 4, uv);
-		const bool weighted = policy.weightedFromLeafCopy && a_switches.leafCopy;  // (53p)
-		return a_backend.AcquireMaterial(a_request.texture, a_request.view, uv, policy.passEmission ? &emission : nullptr, pad, weighted);
+		const bool weighted = row.weightedFromLeafCopy && a_switches.leafCopy;  // (53p)
+		result.material = a_backend.AcquireMaterial(a_request.texture, a_request.view, uv, row.passEmission ? &emission : nullptr, pad, weighted);
+		return result;
 	}
 
-	std::uint16_t AcquireTerrain(RayTracingRT::Backend& a_backend, const RayTracingRT::TerrainLayerSource& a_layers, std::uint32_t a_tint, std::uint32_t a_pad)
+	bool TerrainMaterialWanted(const RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches)
 	{
-		// (S1.2) The terrain row: six layer textures, the quadrant's tint, the PBR landscape pad (53o) read by the caller.
-		return a_backend.AcquireTerrainMaterial(a_layers, a_tint, a_pad);
+		return RowWanted(a_backend, a_switches, PolicyFor(RayTracingShapeClass::Kind::Terrain));
 	}
 
-	bool MaterialPathMatches(const RayTracingShapeClass::ShapeRecord& a_record, MaterialPath a_path)
+	std::uint16_t AcquireTerrain(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingRT::TerrainLayerSource& a_layers, std::uint32_t a_tint,
+		std::uint32_t a_pad)
 	{
-		using RayTracingShapeClass::Kind;
-		MaterialPath expected = MaterialPath::Static;
-		switch (a_record.kind) {
-		case Kind::ChunkMember:
-			expected = MaterialPath::Static;
-			break;
-		case Kind::Object:
-			expected = MaterialPath::Object;
-			break;
-		case Kind::AlphaObject:
-			expected = MaterialPath::Cutout;
-			break;
-		case Kind::Character:
-			expected = MaterialPath::Character;
-			break;
-		case Kind::Terrain:
-			expected = MaterialPath::Terrain;
-			break;
-		}
-		if (a_path != expected)
-			return false;
-		if (a_record.legacyEdgeOnlyOpaque && a_path != MaterialPath::Static && a_path != MaterialPath::Object)
-			return false;  // a 45g edge-only opaque shape is acquired on the opaque rows
-		if (a_record.legacyBlendTraced && a_path != MaterialPath::Cutout)
-			return false;  // a 47h blend cut-out on the cut-out row
-		return true;
+		// (S1.2) The terrain row: six layer textures, the quadrant's tint, the PBR landscape pad (53o) read by the caller with the layers (only
+		// with True PBR materials on).
+		const MaterialPolicy& row = PolicyFor(RayTracingShapeClass::Kind::Terrain);
+		if (!RowWanted(a_backend, a_switches, row))
+			return RayTracingRT::kNoMaterial;
+		return a_backend.AcquireTerrainMaterial(a_layers, a_tint, row.pbrPad && a_switches.pbrMaterials ? a_pad : 0u);
 	}
 
-	std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, bool a_materials, bool a_pbrMaterials, const MaterialFacts& a_facts, MaterialPath a_path)
+	std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		const MaterialFacts& a_facts)
 	{
 		// (48f) The diffuse texture the Lighting shader samples, with its texcoord transform (ReadAlphaSource reads the same fields).
-		if (!a_materials || !a_backend.MaterialsEnabled())
-			return RayTracingRT::kNoMaterial;
-		if (!a_facts.hasLighting || !a_facts.sourceRead)
-			return RayTracingRT::kNoMaterial;
-		// (S1.2) The Static / Object row of the one policy.
 		MaterialRequest request;
-		request.path = a_path;
+		request.readable = a_facts.hasLighting && a_facts.sourceRead;
 		request.texture = a_facts.texture;
 		request.view = a_facts.view;
 		std::copy_n(a_facts.uv, 4, request.uv);
 		request.emission = a_facts.emission;
 		request.truePbr = a_facts.truePbr;
-		return AcquireMaterial(a_backend, MaterialSwitches{ a_pbrMaterials, false }, request);
+		return AcquireMaterial(a_backend, a_switches, a_record, request).material;
 	}
 
 	bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, MeshShareMap& io_meshes, const CaptureConfig& a_config, AlphaCaptureStats a_stats, const MeshKey& a_key,
 		std::uint32_t a_triangleCount, bool a_allowNewMeshes, const MeshReader& a_read, const AlphaSource& a_source, const ColorFacts& a_colors,
-		const std::function<RayTracingRT::MaterialEmission()>& a_emission, ShapeState& o_shape)
+		const std::function<RayTracingRT::MaterialEmission()>& a_emission, const MaterialSwitches& a_switches, const RayTracingShapeClass::ShapeRecord& a_record,
+		ShapeState& o_shape)
 	{
 		const MeshKey& key = a_key;
 		auto releaseIfUnused = [&](MeshShareMap::iterator a_it) {
@@ -459,16 +462,16 @@ namespace RayTracingSceneCore
 		o_shape.texture = texture;
 		o_shape.info = info;
 		o_shape.material = RayTracingRT::kNoMaterial;
-		if (a_config.materials) {  // (48f)
+		if (MaterialWanted(a_backend, a_switches, a_record)) {  // (48f)
 			// (48h) Cut-outs get Lighting.hlsl's emission too (only for "Material Hits: Glow": their own-emit product stays 0, as 48g); (53p) the
-			// alpha-weighted copy with Leaf Colour Without Gaps. (S1.2) The Cutout row of the one policy.
+			// alpha-weighted copy with Leaf Colour Without Gaps. (S1.2) The row of the record's kind (AlphaObject) decides.
 			MaterialRequest request;
-			request.path = MaterialPath::Cutout;
+			request.readable = true;  // the alpha source was read (GetAlphaSource)
 			request.texture = a_source.texture;
 			request.view = a_source.view;
 			std::copy_n(a_source.material.uvTransform, 4, request.uv);
-			request.emission = a_emission ? a_emission() : RayTracingRT::MaterialEmission{};
-			o_shape.material = AcquireMaterial(a_backend, MaterialSwitches{ false, a_config.leafCopy }, request);
+			request.emission = PolicyFor(a_record.kind).passEmission && a_emission ? a_emission() : RayTracingRT::MaterialEmission{};
+			o_shape.material = AcquireMaterial(a_backend, a_switches, a_record, request).material;
 		}
 		return true;
 	}

@@ -465,6 +465,7 @@ namespace RayTracingScene
 		struct RecordCounts
 		{
 			std::uint32_t records = 0, disagreements = 0, undetermined = 0, selfCheck = 0, dropped = 0;
+			std::uint32_t stale = 0;  // (S1.2 review S6) records whose owner's 3D changed after the capture (not compared)
 			RayTracingShapeClass::RecordClock clock;
 		};
 		[[nodiscard]] RecordCounts RecordSummary() const;
@@ -616,10 +617,13 @@ namespace RayTracingScene
 		void CaptureObject(Cell& a_cell, RE::NiAVObject* a_object, int a_depth);
 		/// (45j) Captures a reference, or the part of it that fits before a_deadline (at least one
 		/// shape); false = not finished, resumed from the next shape on the next frame.
-		bool CaptureResumable(Cell& a_cell, RE::NiAVObject* a_root, std::int64_t a_deadline);
+		bool CaptureResumable(Cell& a_cell, const RE::TESObjectREFR* a_ref, RE::NiAVObject* a_root, std::int64_t a_deadline);
 		std::uint32_t leafIndex_ = 0, leafSkip_ = 0;
 		bool gatherAborted_ = false;
 		std::int64_t gatherDeadline_ = 0;
+		// (S1.2 review S6) The cell reference whose 3D the resumable capture walks (and that root): the owner its shapes' records keep.
+		const RE::TESObjectREFR* gatherRef_ = nullptr;
+		const RE::NiAVObject* gatherRoot_ = nullptr;
 		bool AppendShape(Cell& a_cell, RE::BSTriShape* a_shape, bool a_landscape);
 		/// Decodes the positions (world minus the origin, or local with a_local) after checking
 		/// them against the shape's world bound; false = left out (counted in the stats).
@@ -700,10 +704,15 @@ namespace RayTracingScene
 		static bool IsVegetation(RE::BSGeometry* a_geometry);
 		/// (S1.1b) Every fact the world rules read (the record build).
 		static RayTracingShapeClass::WorldFacts ReadWorldFacts(RE::BSGeometry* a_geometry, bool a_land, RE::TESObjectREFR** o_owner);
+		/// (S1.2 review S3) The record of a shape about to be captured, built before its material is decided (the material policy reads its kind):
+		/// kind, category, (cut-outs) the accept decision's foliage value (the self-check, SF2) and (S6) the owner seen now (no engine read).
+		static RayTracingShapeClass::ShapeRecord NewRecord(RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage,
+			const RE::TESObjectREFR* a_ownerRef, const RE::NiAVObject* a_ownerRoot);
 		/// (S1.1b) Registers the record of a captured shape (review SF1: no engine read; completed by CompleteRecords); reference-counted per
-		/// geometry like capturedGeometries_. a_acceptFoliage: a cut-out's foliage value from its accept decision (the self-check, SF2).
-		void AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage = false,
-			std::uint16_t a_material = RayTracingRT::kNoMaterial, RayTracingSceneCore::MaterialPath a_path = RayTracingSceneCore::MaterialPath::Static);
+		/// geometry like capturedGeometries_.
+		void AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord&& a_record);
+		/// (S1.2 review S4) The material switches of SceneConfig, the same at every material site.
+		[[nodiscard]] RayTracingSceneCore::MaterialSwitches MaterialSwitchesOf() const { return { config_.materials, config_.pbrMaterials, config_.leafCopy }; }
 		void CompleteRecord(const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& a_record);
 		static bool CompleteRecordGuarded(Scene& a_self, const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& a_record);
 		RayTracingShapeClass::RecordClock recordClock_;  // (S1.1 review SF1)
@@ -725,7 +734,8 @@ namespace RayTracingScene
 			std::uint16_t a_material = RayTracingRT::kNoMaterial);
 		/// (48f) Capture Materials: the shape's material (its Lighting material's diffuse texture and texcoord transform), registered with the
 		/// backend; kNoMaterial when materials are off or the shape has none. The caller releases it (ReleaseMaterial).
-		std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry, RayTracingSceneCore::MaterialPath a_path) const;
+		/// (S1.2) The row of a_record's kind decides (cell statics, objects; land quadrants of cell chunks: none).
+		std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry, const RayTracingShapeClass::ShapeRecord& a_record) const;
 		/// (48f) A terrain quadrant's material (its landscape material's six textures, the quadrant's average vertex colour).
 		std::uint16_t AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const;
 		void ReleaseTerrain(RayTracingRT::Backend& a_backend, Cell& a_cell);
@@ -737,8 +747,9 @@ namespace RayTracingScene
 		/// (49h) SceneConfig::strictAlpha for GetAlphaSource (static; set by Configure, read by the capture lanes).
 		static inline std::atomic<bool> strictAlphaStatic{ false };
 		/// (45h) An alpha-tested shape as an object shape (shared non-opaque mesh BLAS, texture,
-		/// record); false = not possible (counted), the caller then applies the 45g rules.
-		bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, bool a_allowNewMeshes, ObjectShape& o_shape);
+		/// record); false = not possible (counted), the caller then applies the 45g rules. a_record: the shape's record (S1.2: its material).
+		bool CaptureAlphaShape(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, bool a_allowNewMeshes, const RayTracingShapeClass::ShapeRecord& a_record,
+			ObjectShape& o_shape);
 		/// Releases an object / alpha shape: filter entry, mesh reference, texture and record.
 		void ReleaseShape(RayTracingRT::Backend& a_backend, ObjectShape& a_shape);
 		/// Appends the TLAS instance of an object / alpha shape (when it is drawn and, for alpha shapes, registered).

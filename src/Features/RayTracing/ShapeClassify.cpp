@@ -390,8 +390,9 @@ namespace RayTracingShapeClass
 				out.push_back("hair");
 			if (hair != (a_record.legacyPartClass == kPartHair))
 				out.push_back("partClassHair");
-			if ((a_record.dataClass == DataClass::FaceDetail) != a_record.legacyTinyFace)
-				out.push_back("faceDetail");
+			// (S1.2 review S5) Face detail is not compared: with Drop Tiny Face Parts on the legacy tiny-face rule is decided only for the shapes
+			// it drops (no record), so a kept face-detail shape (beards, ...) always "differs". Recorded per record (dataClass, legacyTinyFace),
+			// not counted, until an R-package uses it.
 			return out;
 		}
 		// World: foliage for cut-out shapes, the window mask for every shape.
