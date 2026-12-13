@@ -769,6 +769,16 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (!flightStatus.empty())
 			ImGui::TextWrapped("%s", flightStatus.c_str());
+		// (perf-keptgroup) A/B switches of the see-through-surface casters kept in the sun shadow map (alphabetical: after Flight
+		// Recorder, before Ray Probe; inside: Group..., Lost...). Not saved: on at every start.
+		ImGui::SeparatorText("Kept Sun-Shadow Draws");
+		ImGui::Checkbox("Group Consecutive Draws", &keptGroupDraws);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("Not saved. On: back-to-back kept shadow draws share one depth-target switch instead of two each (faster, same picture).");
+		ImGui::Checkbox("Lost-Draw Fix", &keptLostDrawFix);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::Text("Not saved. On: kept shadow draws follow the game's own shadow-map target, so none lands in (or leaves behind) the wrong one.");
+		ImGui::TextWrapped("Last frame: %s", RayTracingCasterFilter::DescribeKeptDraws().c_str());
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

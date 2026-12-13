@@ -106,6 +106,8 @@ std::string RayTracing::DescribeForProfile() const
 		settings.SigmaThinBackFacing ? (sigmaThinFailed ? "failed" : "on") : "off");  // (50i)
 	// (48o) The fixed switches (47x - 48m) are no longer listed; the measurements stay.
 	text += std::format(", buildings kept in the sun shadow map: {} draws", RayTracingCasterFilter::KeptLastFrame());
+	text += std::format(" (grouping {}, lost-draw fix {}, {} target switches, {} lost)", keptGroupDraws ? "on" : "off", keptLostDrawFix ? "on" : "off",
+		RayTracingCasterFilter::KeptRunStatsLastFrame().switches, RayTracingCasterFilter::RedirectLostLastFrame());  // (perf-keptgroup)
 	text += std::format(", lights per pixel this frame {}{}",
 		pointThisFrame ? pointK : 0u, pointWideThisFrame ? " (slots 4-5 in use)" : "");
 	// (48k) (48m) Point Lights: Noise Fix and Clean Shadow History (fixed on): only a failed variant is listed.
@@ -256,6 +258,24 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["kept_sun_caster_draws"] = RayTracingCasterFilter::KeptLastFrame();
 	j["kept_sun_caster_failed"] = RayTracingCasterFilter::RedirectFailedLastFrame();
 	j["kept_sun_caster_lost"] = RayTracingCasterFilter::RedirectLostLastFrame();
+	{  // (perf-keptgroup) Grouping / Lost-Draw Fix and their diagnostics, last completed frame.
+		const auto& s = RayTracingCasterFilter::KeptRunStatsLastFrame();
+		json runs = json::array();
+		for (const auto& slice : s.runs)
+			runs.push_back(json(std::vector<std::uint32_t>(std::begin(slice), std::end(slice))));
+		json lostEvents = json::array();
+		for (const auto& e : RayTracingCasterFilter::LostEventsLastFrame())
+			lostEvents.push_back({ { "engine_slice", e.intendedSlice }, { "bound_slice", e.boundSlice }, { "bound_is_engine_target", e.boundIsEngineTarget },
+				{ "character", e.character }, { "change_pending", e.pending }, { "caught", e.caught } });
+		j["kept_sun_caster_grouping"] = keptGroupDraws;
+		j["kept_sun_caster_lost_fix"] = keptLostDrawFix;
+		j["kept_sun_caster_runs_by_cascade"] = std::move(runs);  // counts of runs of 1, 2, 3-4, 5-8, 9-16, 17-32, 33+ kept draws
+		j["kept_sun_caster_switches"] = s.switches;
+		j["kept_sun_caster_engine_rebinds_caught"] = s.engineRebinds;
+		j["kept_sun_caster_pending_at_start"] = s.pendingAtBegin;
+		j["kept_sun_caster_other_target_bound_at_start"] = s.staleBound;
+		j["kept_sun_caster_lost_events"] = std::move(lostEvents);
+	}
 	j["point_noise_fix"] = { { "clean_variant_failed", pointCleanFailed },  // (48k) (48m)
 		{ "denoiser_variant_failed", pointNoiseFixFailed } };
 	j["point_k_this_frame"] = pointThisFrame ? pointK : 0u;

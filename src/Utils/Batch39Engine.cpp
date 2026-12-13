@@ -157,6 +157,9 @@ namespace Batch39Engine
 				const bool redirect = decision == RayTracingCasterFilter::Decision::kRedirect;
 				if (redirect && !RayTracingCasterFilter::BeginRedirect())
 					return;
+				// (perf-keptgroup) A pass drawn into the engine's own map: its target first, if a kept pass left the other one bound.
+				if (!redirect)
+					RayTracingCasterFilter::BeforeEnginePass();
 				RE::BSRenderPass* previous = g_currentPass;
 				g_currentPass = a_pass;
 				func(a_pass, a_technique, a_alphaTest, a_renderFlags);

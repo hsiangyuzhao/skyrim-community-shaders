@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 namespace RE
 {
@@ -63,6 +65,44 @@ namespace RayTracingCasterFilter
 	inline constexpr std::uint32_t kKeepSlices = 2;  // the cascades forward Lighting reads (ShadowSampling: 0 and 1)
 	[[nodiscard]] bool BeginRedirect();
 	void EndRedirect();
+
+	/// (perf-keptgroup) The two A/B switches (Ray Tracing > Diagnostics > Kept Sun-Shadow Draws), taken at Latch():
+	///  a_group   "Group Consecutive Draws": after a kept pass the forward cascade stays bound; the engine's target is bound
+	///            again only before the next pass (or draw) that goes to the engine's map, and at the end of the cascade.
+	///  a_lostFix "Lost-Draw Fix": the kept slice and the target to restore come from the engine's own render-target state
+	///            (what it will bind), not from what happens to be bound; a target the engine binds inside a kept pass is
+	///            followed (its draws still go to the forward cascade) and never overwritten with a stale one.
+	void SetOptions(bool a_group, bool a_lostFix);
+	/// (perf-keptgroup) Before a pass that draws into the engine's map (BSBatchRenderer::RenderPassImmediately hook): binds the
+	/// engine's target again if a kept pass left the forward cascade bound. One branch outside the sun cascades.
+	void BeforeEnginePass();
+	/// (perf-keptgroup) Every engine draw, after the engine applied its states (State::Draw via RayTracing::OnDrawStatesApplied):
+	/// the draw lands where its pass belongs. One branch unless a kept pass is running or its target is still bound.
+	void OnDraw(ID3D11DeviceContext* a_context);
+	/// (perf-keptgroup) Diagnostics of the last completed frame, one line for the RT status / perf readouts.
+	[[nodiscard]] std::string DescribeKeptDraws();
+	/// (perf-keptgroup) The same as JSON fields (F12 telemetry).
+	struct KeptRunStats
+	{
+		static constexpr int kBins = 7;                    ///< runs of 1, 2, 3-4, 5-8, 9-16, 17-32, 33+ consecutive kept passes
+		std::uint32_t runs[kKeepSlices][kBins]{};          ///< per cascade slice
+		std::uint32_t switches = 0;                        ///< OMSetRenderTargets calls made by the redirect
+		std::uint32_t engineRebinds = 0;                   ///< the engine bound its own target during a kept pass (caught)
+		std::uint32_t pendingAtBegin = 0;                  ///< kept passes that began with an engine render-target change pending
+		std::uint32_t staleBound = 0;                      ///< kept passes that began with a bound DSV that was not the engine's target
+	};
+	[[nodiscard]] const KeptRunStats& KeptRunStatsLastFrame();
+	/// One "lost" (or caught engine re-bind) event: what the engine meant and what was bound.
+	struct LostEvent
+	{
+		std::int32_t intendedSlice = -1;  ///< engine's depth-stencil slice (shadow state)
+		std::int32_t boundSlice = -1;     ///< slice of the DSV bound when the pass began (-1: none / not an array slice)
+		bool boundIsEngineTarget = false; ///< that DSV was the engine's intended view
+		bool character = false;           ///< a character redirect (53w) rather than a building (47z)
+		bool pending = false;             ///< DIRTY_RENDERTARGET was pending when the pass began
+		bool caught = false;              ///< the draw was sent to the forward cascade anyway (Lost-Draw Fix)
+	};
+	[[nodiscard]] std::vector<LostEvent> LostEventsLastFrame();
 	/// (47z) The forward cascades for the merge: null unless draws were redirected this frame into the texture a_cascades views.
 	/// Kept slices not written this frame are cleared here, so every slice of the returned SRV belongs to this frame.
 	[[nodiscard]] ID3D11ShaderResourceView* KeptCascades(ID3D11ShaderResourceView* a_cascades);

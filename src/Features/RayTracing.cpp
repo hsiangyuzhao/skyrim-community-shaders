@@ -2873,6 +2873,7 @@ void RayTracing::LatchFrame()
 	                    backend.HasFreeContext() && scene.HasCoverage();
 	// (45f) Watch for big casters the scene lacks while Ray Tracing runs (also when nothing is left out).
 	const bool watch = RtWanted() && SunOn() && status == Status::Active;
+	RayTracingCasterFilter::SetOptions(keptGroupDraws, keptLostDrawFix);  // (perf-keptgroup) Diagnostics > Kept Sun-Shadow Draws
 	RayTracingCasterFilter::Latch(active, filterRect, watch, settings.KeepBuildingsInSunMap, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
 	filterLatched = RayTracingCasterFilter::IsLatched();
 	RunEarlyPrep();
@@ -5556,6 +5557,9 @@ bool RayTracing::WaterTracking() const
 
 void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 {
+	// (perf-keptgroup) Kept sun-shadow casters: each draw lands in the cascade its pass belongs to (one branch unless a kept pass
+	// is running or its target is still bound).
+	RayTracingCasterFilter::OnDraw(a_context);
 	// (53f) RT water reflections need the same prep (the water height for the next frame's water rays), with or without the point lights.
 	const bool reflWater = ReflectWaterWanted() && backend.ReflectWaterReady();
 	if (!WaterTracking() && !reflWater)
