@@ -163,6 +163,8 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", sway in RT shadows {}{}", settings.FoliageSway ? "on" : "off",
 		settings.FoliageSway && !scene.SwayActive() ? " (not in effect: Foliage is shadow map or the wind shader is unavailable)" : "");
 	text += std::format(", point shadows on water {}", pointWaterOn ? "on" : "off (resources failed)");
+	// (S1.4a fix SF3) Diagnostics > Merged Skin Dispatch (A/B, not saved): which skinning path the trace was taken with.
+	text += std::format(", merged skin dispatch {}", mergedSkinDispatch ? backend.MergedSkinStatus() : std::string("off (switch): one dispatch per shape"));
 	return text;
 }
 

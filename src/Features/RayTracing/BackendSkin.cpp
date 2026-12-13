@@ -147,8 +147,8 @@ namespace RayTracingRT
 			NoteRootSignature("skin-merged", blob.Get());  // the self-test's root signature record (G-root)
 		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&skinMergedRootSignature_)))) {
 			skinMergedRootSignature_.Reset();
-			mergedSkinOff_ = std::format("its root signature failed ({})", Hr(hr));
-			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedSkinOff_);
+			mergedPipelineOff_ = std::format("its root signature failed ({})", Hr(hr));
+			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
 			return false;
 		}
 		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
@@ -164,8 +164,8 @@ namespace RayTracingRT
 			skinMergedPipeline_.Reset();
 			surfaceMergedPipeline_.Reset();
 			skinMergedRootSignature_.Reset();
-			mergedSkinOff_ = std::format("the driver rejected its shader ({})", Hr(hr));
-			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedSkinOff_);
+			mergedPipelineOff_ = std::format("the driver rejected its shader ({})", Hr(hr));
+			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
 			return false;
 		}
 		return true;
@@ -197,18 +197,26 @@ namespace RayTracingRT
 		return true;
 	}
 
-	bool Backend::WriteSkinMergedDescriptors(const CommandContext& a_context, D3D12_GPU_DESCRIPTOR_HANDLE& o_table)
+	bool Backend::WriteSkinMergedDescriptors(const CommandContext& a_context, SkinMergedRange a_range, D3D12_GPU_DESCRIPTOR_HANDLE& o_table, std::string& o_reason)
 	{
-		// (S1.4a C4) This context's range (after the dynamic blocks): [0, 32) rest SRVs of skinStaticPool_, [32, 64) output SRVs and [64, 96)
-		// output UAVs of skinOutputPool_, a view per live block, null views elsewhere. Written while the context is free (it records); a slot's
-		// block is the same resource for every list that uses it (a block is given back only when empty).
+		// (S1.4a C4) One of this context's ranges (after the dynamic blocks): [0, 32) rest SRVs of skinStaticPool_, [32, 64) output SRVs and
+		// [64, 96) output UAVs of skinOutputPool_, a view per live block, null views elsewhere. A slot's block is the same resource for every list
+		// that uses it (a block is given back only when empty).
+		// (fix SF1) D3D12 rule: our root signatures are version 1.0, so every descriptor table is DESCRIPTORS_VOLATILE: a descriptor may change
+		// while the list that references it is being recorded, but must stay unchanged from that list's submission (ExecuteCommandLists) until the
+		// GPU has finished it (D3D12 docs, "Root Signature Version 1.1" > descriptor volatility). So a range is written only while no submitted
+		// list can read it: each pass that reads one has its own range per context (SkinMergedRange), a context records again only once its
+		// previous lists are done (ContextFree), and RecordSkinning / RecordSkinSurfaces each run at most once per use of a context. (Before,
+		// under Early Prep, PrepareFrame wrote the one range for the prep list, which may already be executing, and ExecuteFrame's surface pass
+		// rewrote it.)
 		if (skinStaticPool_.blocks.size() > kSkinMergedBlocks || skinOutputPool_.blocks.size() > kSkinMergedBlocks) {
-			mergedSkinOff_ = std::format("a pool has more blocks ({} / {}) than its table ({}) this frame", skinStaticPool_.blocks.size(), skinOutputPool_.blocks.size(),
+			o_reason = std::format("a pool has more blocks ({} / {}) than its table ({}) this frame", skinStaticPool_.blocks.size(), skinOutputPool_.blocks.size(),
 				kSkinMergedBlocks);
 			return false;
 		}
 		const auto index = static_cast<UINT>(&a_context - contexts_.data());
-		const UINT base = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors + index * kSkinMergedDescriptors;
+		const UINT range = index * static_cast<UINT>(SkinMergedRange::Count) + static_cast<UINT>(a_range);
+		const UINT base = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors + range * kSkinMergedDescriptors;
 		auto cpu = descriptorHeap_->GetCPUDescriptorHandleForHeapStart();
 		cpu.ptr += static_cast<SIZE_T>(descriptorSize_) * base;
 		auto at = [&](UINT a_slot) {
@@ -242,6 +250,52 @@ namespace RayTracingRT
 		o_table = descriptorHeap_->GetGPUDescriptorHandleForHeapStart();
 		o_table.ptr += static_cast<UINT64>(descriptorSize_) * base;
 		return true;
+	}
+
+	Backend::MergedSkinState Backend::GetMergedSkinState() const
+	{
+		// (S1.4a fix SF3) In this order: the switch, the pipelines, nothing skinned yet (since the device or the last switch change), the last
+		// skinning frame's fallback, the last surface pass's fallback.
+		if (!mergedSkin_)
+			return MergedSkinState::Off;
+		if (!mergedPipelineOff_.empty())
+			return MergedSkinState::NotRunning;
+		if (skinningFrames_ == 0)
+			return MergedSkinState::Idle;
+		if (!mergedSkinOff_.empty())
+			return MergedSkinState::NotRunning;
+		if (!mergedSurfaceOff_.empty())
+			return MergedSkinState::Partly;
+		return MergedSkinState::Running;
+	}
+
+	const std::string& Backend::MergedSkinReason() const
+	{
+		static const std::string none;
+		switch (GetMergedSkinState()) {
+		case MergedSkinState::NotRunning:
+			return !mergedPipelineOff_.empty() ? mergedPipelineOff_ : mergedSkinOff_;
+		case MergedSkinState::Partly:
+			return mergedSurfaceOff_;
+		default:
+			return none;
+		}
+	}
+
+	std::string Backend::MergedSkinStatus() const
+	{
+		switch (GetMergedSkinState()) {
+		case MergedSkinState::Off:
+			return "off (switch): one dispatch per shape";
+		case MergedSkinState::NotRunning:
+			return std::format("not running: {} (one dispatch per shape)", MergedSkinReason());
+		case MergedSkinState::Idle:
+			return "idle (no character skinned yet)";
+		case MergedSkinState::Partly:
+			return std::format("partly: surface pass on the per-shape path ({})", MergedSkinReason());
+		default:
+			return std::format("running ({} merged dispatch(es) on the last skinning frame)", mergedDispatchesLastFrame_);
+		}
 	}
 
 	void Backend::SetSkinFault(std::string a_reason)
@@ -780,7 +834,7 @@ namespace RayTracingRT
 		skinStats_.refitsLastFrame = skinStats_.buildsLastFrame = skinStats_.notReadyLastFrame = skinStats_.reusedLastFrame = 0;
 		skinStats_.verticesLastFrame = 0;
 		skinStats_.groupsLastFrame = skinStats_.groupBuildsLastFrame = skinStats_.groupRefitsLastFrame = skinStats_.groupKeptLastFrame = 0;
-		skinStats_.groupShapesLastFrame = skinStats_.dispatchesLastFrame = 0;
+		skinStats_.groupShapesLastFrame = skinStats_.dispatchesLastFrame = skinStats_.mergedDispatchesLastFrame = 0;
 		skinStats_.groupChangeBuildsLastFrame = skinStats_.supersededLastFrame = 0;  // (53k)
 		skinGroupFrame_.clear();
 		UploadSkinShapes(a_list, a_input.skinUploadCpuMs > 0.0f ? a_input.skinUploadCpuMs : kPlaySkinUploadCpuMs);
@@ -1244,6 +1298,8 @@ namespace RayTracingRT
 			// (per 65 535 groups). The same work per vertex as below; the per-shape path stays for the switch and as the fallback.
 			bool merged = false;
 			mergedDispatchesLastFrame_ = 0;
+			mergedSkinOff_.clear();  // (fix SF3) the reason describes this skinning frame only
+			++skinningFrames_;
 			if (mergedSkin_ && skinMergedPipeline_) {
 				D3D12_GPU_DESCRIPTOR_HANDLE table{};
 				const std::size_t shapes = ops.size() + groupSkins.size();
@@ -1254,7 +1310,7 @@ namespace RayTracingRT
 					groups += (skins_[draws[d].shape].vertices + kSkinGroupSize - 1) / kSkinGroupSize;
 				const std::uint64_t rowsOffset = AlignUp(static_cast<std::uint64_t>(groups) * 4, 256);
 				const std::uint64_t tableBytes = rowsOffset + shapes * 48;
-				if (WriteSkinMergedDescriptors(a_context, table) &&
+				if (WriteSkinMergedDescriptors(a_context, SkinMergedRange::Skinning, table, mergedSkinOff_) &&
 					EnsureSkinTable(a_context.skinTable, a_context.skinTableMapped, a_context.skinTableCapacity, tableBytes, L"CS RayTracing merged skinning table")) {
 					auto* groupRows = static_cast<std::uint32_t*>(a_context.skinTableMapped);
 					auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.skinTableMapped) + rowsOffset);
@@ -1287,13 +1343,13 @@ namespace RayTracingRT
 						a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
 						a_list->Dispatch(std::min(groups - base, kSkinMergedMaxGroups), 1, 1);
 						++mergedDispatchesLastFrame_;
+							++skinStats_.mergedDispatchesLastFrame;
 					}
 					for (const auto& op : ops)
 						skinned(op.draw);
 					for (const auto d : groupSkins)
 						skinned(d);
 					merged = true;
-					mergedSkinOff_.clear();
 				} else if (mergedSkinOff_.empty())
 					mergedSkinOff_ = "its table could not be created this frame";
 			}

@@ -1,7 +1,7 @@
 #pragma once
 
-// (S1.4a C4) Merged skinning exists (screplay's --switch mergedSkin tests for it).
-#define RT_BACKEND_MERGED_SKIN 1
+// (S1.4a C4) Merged skinning exists (screplay's --switch mergedSkin tests for it); 2 = with the fix-SF3 state (MergedSkinStatus).
+#define RT_BACKEND_MERGED_SKIN 2
 
 #include <array>
 #include <atomic>
@@ -229,6 +229,7 @@ namespace RayTracingRT
 		std::uint32_t groupShapesLastFrame = 0;
 		std::uint32_t instancesLastFrame = 0;
 		std::uint32_t dispatchesLastFrame = 0;
+		std::uint32_t mergedDispatchesLastFrame = 0;  // (S1.4a fix SF3) merged skinning dispatches this frame (0 = per-shape path or no skinning; F7)
 		std::uint64_t buildsTotal = 0;
 		std::uint64_t bytes = 0;              // rest, index and vertex buffers + BLASes (live shapes)
 		std::uint64_t scratchBytes = 0;
@@ -1288,10 +1289,30 @@ namespace RayTracingRT
 		void SetMergedSkin(bool a_on)
 		{
 			RecScope rec(recorder_, RecOp::SetMergedSkin, a_on);
+			if (a_on != mergedSkin_) {  // (fix SF3) the status starts over: nothing of the other path's frames is reported
+				skinningFrames_ = 0;
+				mergedDispatchesLastFrame_ = 0;
+				mergedSkinOff_.clear();
+				mergedSurfaceOff_.clear();
+			}
 			mergedSkin_ = a_on;
 		}
-		/// (S1.4a C4) Whether the merged path ran on the last skinning frame and why not (for the menu): empty = running (or switched off).
-		[[nodiscard]] const std::string& MergedSkinOffReason() const { return mergedSkinOff_; }
+		/// (S1.4a C4; fix SF3) The merged path's state for the menu and the F7 header: off (switch), not running (pipelines, or the last skinning
+		/// frame fell back: reason), idle (nothing skinned since Ray Tracing started), partly (the last surface pass fell back: reason), running.
+		enum class MergedSkinState
+		{
+			Off,
+			NotRunning,
+			Idle,
+			Partly,
+			Running
+		};
+		[[nodiscard]] MergedSkinState GetMergedSkinState() const;
+		/// The reason that goes with NotRunning / Partly (empty otherwise).
+		[[nodiscard]] const std::string& MergedSkinReason() const;
+		/// One line: "off (switch)", "not running: <reason>", "idle (no character skinned yet)", "partly: surface pass on the per-shape path
+		/// (<reason>)", "running (<n> merged dispatch(es) on the last skinning frame)".
+		[[nodiscard]] std::string MergedSkinStatus() const;
 		[[nodiscard]] bool MergedSkinWanted() const { return mergedSkin_; }
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
@@ -2610,21 +2631,35 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> skinRootSignature_;
 		ComPtr<ID3D12PipelineState> skinPipeline_;       // SkinCharactersCS
 		// (S1.4a C4) Merged skinning (SkinMergedCS; specs/spec-s14.md §3): one dispatch per frame for the skinning and one for the surface records
-		// (more only past 65 535 groups). mergedSkin_ = the Diagnostics switch (Merged Skin Dispatch; default on); mergedSkinOff_ = why it is not
-		// running though wanted (empty = running): its pipelines could not be made, or a pool has more blocks than its table holds this frame.
+		// (more only past 65 535 groups). mergedSkin_ = the Diagnostics switch (Merged Skin Dispatch; default on). (fix SF3) Why it is not running
+		// though wanted, each empty when fine: mergedPipelineOff_ its pipelines could not be made (until the next device); mergedSkinOff_ the last
+		// skinning frame fell back (set / cleared on every skinning frame); mergedSurfaceOff_ the last surface pass fell back (set / cleared on every
+		// surface pass). skinningFrames_ = skinning frames recorded since the device or the last switch change (0 = idle).
 		ComPtr<ID3D12RootSignature> skinMergedRootSignature_;
 		ComPtr<ID3D12PipelineState> skinMergedPipeline_;
 		ComPtr<ID3D12PipelineState> surfaceMergedPipeline_;
 		bool mergedSkin_ = true;
 		std::string mergedSkinOff_;
+		std::string mergedPipelineOff_;
+		std::string mergedSurfaceOff_;
+		std::uint64_t skinningFrames_ = 0;
 		std::uint32_t mergedDispatchesLastFrame_ = 0;
 		static constexpr std::uint32_t kSkinMergedBlocks = 32;  // table entries per pool (skinStaticPool_ 512 / 16 MB, skinOutputPool_ 256 / 8 MB)
-		static constexpr std::uint32_t kSkinMergedDescriptors = 3 * kSkinMergedBlocks;  // rest SRVs, output SRVs, output UAVs (per context)
+		static constexpr std::uint32_t kSkinMergedDescriptors = 3 * kSkinMergedBlocks;  // rest SRVs, output SRVs, output UAVs (per range)
+		// (S1.4a fix SF1) Two ranges per command context, one per pass that reads them: the skinning (RecordSkinning: PrepareFrame or ExecuteFrame)
+		// and the surface records (RecordSkinSurfaces: ExecuteFrame). Each is written once per use of its context, so a range a submitted list may
+		// still read (the Early Prep list) is never rewritten (WriteSkinMergedDescriptors).
+		enum class SkinMergedRange : std::uint32_t
+		{
+			Skinning = 0,
+			Surface = 1,
+			Count = 2
+		};
 		static constexpr std::uint32_t kSkinMergedMaxGroups = 65535;  // per dispatch (D3D12 X limit)
 		bool CreateSkinMergedPipelines();
-		/// Writes this context's merged-skin descriptor range (every live block of both pools; null views elsewhere); false (and mergedSkinOff_)
+		/// Writes one of this context's merged-skin descriptor ranges (every live block of both pools; null views elsewhere); false (and o_reason)
 		/// when a needed block index is past the table. Returns the range's GPU handle in o_table.
-		bool WriteSkinMergedDescriptors(const CommandContext& a_context, D3D12_GPU_DESCRIPTOR_HANDLE& o_table);
+		bool WriteSkinMergedDescriptors(const CommandContext& a_context, SkinMergedRange a_range, D3D12_GPU_DESCRIPTOR_HANDLE& o_table, std::string& o_reason);
 		/// Grows a per-context upload table (the bone buffer's rules); false on failure.
 		bool EnsureSkinTable(ComPtr<ID3D12Resource>& io_buffer, void*& io_mapped, std::uint64_t& io_capacity, std::uint64_t a_bytes, const wchar_t* a_name);
 		// (53v; S1.2 owner unit) The published skinned-normals buffer ("character normals"; layout CharacterNormalsLayout.h and spec-batch53v.md

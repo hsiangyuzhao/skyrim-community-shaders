@@ -3745,6 +3745,7 @@ void RayTracing::PublishCpuSplit()
 			detail.skinGroupRefits = sk.groupRefitsLastFrame;
 			detail.skinInstances = sk.instancesLastFrame;
 			detail.skinDispatches = sk.dispatchesLastFrame;
+			detail.skinMergedDispatches = sk.mergedDispatchesLastFrame;  // (S1.4a fix SF3)
 			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);

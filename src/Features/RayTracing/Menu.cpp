@@ -778,12 +778,16 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  The picture must be identical either way (the offline check compares every posed vertex); On saves CPU time in");
 			ImGui::Text("  Ray Tracing's frame work (F7 trace: rt_e_skin_ms) when many characters are around.");
 		}
-		if (!mergedSkinDispatch)
-			ImGui::TextDisabled("Status: off (switch): one dispatch per shape");
-		else if (!backend.MergedSkinOffReason().empty())
-			ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: not running: %s (one dispatch per shape)", backend.MergedSkinOffReason().c_str());
-		else
-			ImGui::TextDisabled("Status: running (%u merged dispatch(es) on the last skinning frame)", backend.MergedDispatchesLastFrame());
+		// (S1.4a fix SF3) The Backend's own state line (off / not running / idle / partly / running), so a reason never outlives its frame.
+		{
+			using State = RayTracingRT::Backend::MergedSkinState;
+			const State state = !mergedSkinDispatch ? State::Off : backend.GetMergedSkinState();
+			const std::string skinStatus = !mergedSkinDispatch ? std::string("off (switch): one dispatch per shape") : backend.MergedSkinStatus();
+			if (state == State::NotRunning || state == State::Partly)
+				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: %s", skinStatus.c_str());
+			else
+				ImGui::TextDisabled("Status: %s", skinStatus.c_str());
+		}
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

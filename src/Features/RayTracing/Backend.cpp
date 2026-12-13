@@ -437,8 +437,10 @@ namespace RayTracingRT
 		D3D12_DESCRIPTOR_HEAP_DESC heapDesc{};
 		heapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
 		// (46f) + one block of the run-time descriptors per command context (PublishDescriptors).
-		// (S1.4a C4) + the merged skinning's descriptor range per command context (WriteSkinMergedDescriptors), after the dynamic blocks.
-		heapDesc.NumDescriptors = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors + static_cast<UINT>(kContexts) * kSkinMergedDescriptors;
+		// (S1.4a C4; fix SF1) + the merged skinning's two descriptor ranges per command context (skinning, surface records:
+		// WriteSkinMergedDescriptors), after the dynamic blocks.
+		heapDesc.NumDescriptors = kDynamicBase + static_cast<UINT>(kContexts) * kDynamicDescriptors +
+		                          static_cast<UINT>(kContexts) * static_cast<UINT>(SkinMergedRange::Count) * kSkinMergedDescriptors;
 		heapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
 		if (FAILED(hr = device_->CreateDescriptorHeap(&heapDesc, IID_PPV_ARGS(&descriptorHeap_)))) {
 			o_reason = std::format("CreateDescriptorHeap failed ({})", HrString(hr));
@@ -3534,6 +3536,9 @@ namespace RayTracingRT
 		surfaceMergedPipeline_.Reset();
 		skinMergedRootSignature_.Reset();
 		mergedSkinOff_.clear();
+		mergedPipelineOff_.clear();  // (fix SF3)
+		mergedSurfaceOff_.clear();
+		skinningFrames_ = 0;
 		skinPipeline_.Reset();
 		skinRootSignature_.Reset();
 		rootSignature_.Reset();

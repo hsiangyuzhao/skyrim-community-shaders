@@ -95,6 +95,7 @@ namespace RayTracingRT
 		// (53v) The record buffer at this frame's size (grown in powers of two; the old one retires behind the fence), then the table: [0] (first
 		// character instance, character instances), the instance entries (member entry made absolute), the member entries.
 		normals_.stats.surfaceTrianglesLastFrame = 0;
+		mergedSurfaceOff_.clear();  // (S1.4a fix SF3) the reason describes this frame's surface pass only (none: no reason)
 		if (n.wanted) {
 			const std::uint64_t surfRecords = n.frameRecords;
 			if (surfRecords > 0 && (!n.records || n.capacity < surfRecords)) {
@@ -159,7 +160,7 @@ namespace RayTracingRT
 			const std::uint64_t rowsOffset = (static_cast<std::uint64_t>(groups) * 4 + 255) & ~255ull;
 			const std::uint64_t tableBytes = rowsOffset + normals_.jobs.size() * 48;
 			D3D12_GPU_DESCRIPTOR_HANDLE table{};
-			if (WriteSkinMergedDescriptors(a_context, table) &&
+			if (WriteSkinMergedDescriptors(a_context, SkinMergedRange::Surface, table, mergedSurfaceOff_) &&
 				EnsureSkinTable(a_context.surfaceTable, a_context.surfaceTableMapped, a_context.surfaceTableCapacity, tableBytes, L"CS RayTracing merged surface table")) {
 				auto* groupRows = static_cast<std::uint32_t*>(a_context.surfaceTableMapped);
 				auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.surfaceTableMapped) + rowsOffset);
@@ -189,8 +190,8 @@ namespace RayTracingRT
 					a_list->Dispatch(std::min(groups - base, kSkinMergedMaxGroups), 1, 1);
 				}
 				merged = true;
-			} else if (mergedSkinOff_.empty())
-				mergedSkinOff_ = "its surface table could not be created this frame";
+			} else if (mergedSurfaceOff_.empty())
+				mergedSurfaceOff_ = "its surface table could not be created this frame";
 		}
 		if (!merged) {
 			a_list->SetComputeRootSignature(skinRootSignature_.Get());
