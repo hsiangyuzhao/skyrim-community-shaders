@@ -149,6 +149,9 @@ namespace RayTracingCharacterCore
 		bool grouped = false;
 		std::vector<float> matrices;
 		double origin[3]{};
+		// (S1.1b) Capture-time hair twins: the rest positions the Backend's per-frame rule samples (kHairTwinSamples; cut-outs only).
+		float twinSamples[RayTracingRT::kHairTwinSamples * 3]{};
+		bool twinSamplesOk = false;
 	};
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,
 	/// texcoords and material, the cut-out, CreateSkinShape / AcquireAlphaTexture / CreateSkinAlphaInfo.

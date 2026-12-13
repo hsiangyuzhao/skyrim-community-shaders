@@ -33,6 +33,19 @@ namespace
 		return value;
 	}
 
+	/// (S1.1b) A shape's record (both columns, twins): what the capture decided and the data-driven class beside it.
+	json RecordJson(const RayTracingShapeClass::ShapeRecord& a_r)
+	{
+		namespace SCL = RayTracingShapeClass;
+		return json{ { "recordId", a_r.recordId }, { "kind", SCL::KindName(a_r.kind) },
+			{ "data", { { "class", SCL::DataClassName(a_r.dataClass) }, { "rule", SCL::RuleName(a_r.dataRule) }, { "confidence", SCL::ConfidenceName(a_r.confidence) },
+						  { "alphaMode", a_r.alphaMode } } },
+			{ "legacy", { { "hairKind", a_r.legacyHairKind }, { "partClass", a_r.legacyPartClass }, { "physics", a_r.legacyPhysics }, { "tinyFace", a_r.legacyTinyFace },
+							{ "vegetation", a_r.legacyVegetation }, { "windowMask", a_r.legacyWindowMask }, { "edgeOnlyOpaque", a_r.legacyEdgeOnlyOpaque },
+							{ "blendTraced", a_r.legacyBlendTraced }, { "category", a_r.legacyCategory } } },
+			{ "twin", { { "of", a_r.twinOf }, { "role", static_cast<int>(a_r.twinRole) } } } };
+	}
+
 	/// The common per-shape record: identity, transforms with frame stamps, classification inputs, raw mesh, alpha.
 	json ShapeRecord(RayTracingSnapshot::Context& a_context, RE::BSGeometry* a_geometry, RE::TESObjectREFR* a_ref, bool a_mesh)
 	{
@@ -181,6 +194,8 @@ namespace RayTracingScene
 				s["twoSided"] = IsTwoSided(geometry);
 				s["vegetation"] = IsVegetation(geometry);
 				s["inRtScene"] = inRt;
+				if (const auto* record = FindRecord(geometry))
+					s["record"] = RecordJson(*record);  // (S1.1b)
 				// (S1.1 v4) The inputs of a "drawn" predicate (not consumed: production traces inactive switch branches, a separate question).
 				{
 					bool reachesRoot = false;
@@ -341,7 +356,7 @@ namespace RayTracingCharacters
 				json s = ShapeRecord(a_context, geometry, a_actor.ref.get(), !isSkinned && !a_shape.face);
 				s["actorSerial"] = a_actor.serial;
 				s["retiring"] = a_retiringShape;
-				s["partClass"] = a_shape.partClass;
+				s["partClass"] = a_shape.PartClass();
 				// (S1.1 minor 4) The data-driven class's engine inputs: head part type, biped object.
 				s["headPartType"] = Characters::SnapshotHeadPartType(geometry->name.c_str(), a_actor.ref.get());
 				{
@@ -349,8 +364,9 @@ namespace RayTracingCharacters
 					s["biped"] = json{ { "slot", biped.slot }, { "itemFormID", Hex(biped.itemFormID) }, { "itemFormType", biped.itemFormType }, { "addonFormID", Hex(biped.addonFormID) },
 						{ "isSkin", biped.isSkin } };
 				}
-				s["physics"] = a_shape.physics;
-				s["hair"] = a_shape.hair;
+				s["physics"] = a_shape.Physics();
+				s["hair"] = a_shape.Hair();
+				s["record"] = RecordJson(a_shape.record);  // (S1.1b)
 				s["alphaPart"] = a_shape.alpha;
 				s["face"] = a_shape.face;
 				s["grouped"] = a_shape.grouped;

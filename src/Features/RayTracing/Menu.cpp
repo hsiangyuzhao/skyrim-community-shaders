@@ -825,6 +825,39 @@ void RayTracing::DrawDiagnostics()
 			ImGui::SameLine();
 			ImGui::TextDisabled("Ray Tracing is not running");
 		}
+		// (S1.1b) Shape Records (alphabetical: after Self-Test). Each captured shape's record: the class from engine data beside the decision
+		// the capture made with today's rules (which is what everything still uses). Not saved; no change to the picture.
+		ImGui::SeparatorText("Shape Records");
+		{
+			const auto world = scene.RecordSummary();
+			const auto chars = characters.RecordSummary();
+			if (!backend.IsReady())
+				ImGui::TextDisabled("Shape Records: not running (Ray Tracing is not running)");
+			else if (world.records == 0 && chars.records == 0)
+				ImGui::TextDisabled("Shape Records: not running (no shape captured yet: no scene here, or every object switch is off)");
+			else
+				ImGui::Text("Shape Records: running: %u world / %u character records; data class differs from the current rule on %u shapes (log); "
+							"undetermined %u; hair twin pairs %u; self-check %u",
+					world.records, chars.records, world.disagreements + chars.disagreements, world.undetermined + chars.undetermined, chars.twinPairs, world.selfCheck);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Every captured shape now carries a record: what it is according to the game's own data (the hair material, the head-part");
+				ImGui::Text("  type, the armour slot, the base object's type) next to the decision today's rules made (words in names and texture");
+				ImGui::Text("  paths). Ray Tracing still uses today's decisions only: the count of shapes where the two differ is for checking.");
+				ImGui::Text("Undetermined = the data needed is not readable for that shape. Hair twin pairs = one character's hair drawn twice");
+				ImGui::Text("  (found when the hair is captured; only recorded). Self-check must stay 0 (a cut-out whose foliage state differs");
+				ImGui::Text("  from its own accept decision).");
+				if (!settings.Characters)
+					ImGui::Text("Characters are not ray traced (Objects in Ray Tracing > Characters): no character records.");
+			}
+			ImGui::BeginDisabled(world.records == 0 && chars.records == 0);
+			if (ImGui::SmallButton("Log Shape Class Report")) {
+				scene.LogShapeClassReport();
+				characters.LogShapeClassReport();
+			}
+			ImGui::EndDisabled();
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Writes one line per shape whose class from data differs from today's decision into CommunityShaders.log, with its inputs.");
+		}
 		ImGui::Separator();  // the status lines below belong to no entry
 		if (!lastEventsSummary.empty())
 			ImGui::TextWrapped("Last transition: %s", lastEventsSummary.c_str());

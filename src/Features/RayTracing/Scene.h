@@ -3,6 +3,7 @@
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
 #include "SceneCore.h"  // (S1.1a) the capture computations on plain facts
+#include "ShapeClassify.h"  // (S1.1b) per-shape records
 
 #include <deque>
 
@@ -458,6 +459,18 @@ namespace RayTracingScene
 		/// (54b) Scene snapshot (SceneSnapshot.h): every shape of the captured cells' references and objects, accepted or skipped with the
 		/// reason, its raw engine mesh, transforms and classification inputs (geometry/shapes.jsonl, geometry/meshes.*); returns the summary.
 		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
+		/// (S1.1b) Diagnostics > Shape Records: the world records held (one per captured shape), those whose data class differs from the legacy
+		/// decision (S11.7), the undetermined ones and the self-check count (a cut-out's foliage state that differs from its accept decision; 0
+		/// expected).
+		struct RecordCounts
+		{
+			std::uint32_t records = 0, disagreements = 0, undetermined = 0, selfCheck = 0;
+		};
+		[[nodiscard]] RecordCounts RecordSummary() const;
+		/// (S1.1b) Log Shape Class Report: one line per world shape whose data class differs from the legacy decision (at most 2000 lines).
+		void LogShapeClassReport() const;
+		/// (S1.1b) The record of a captured shape (nullptr when not captured).
+		[[nodiscard]] const RayTracingShapeClass::ShapeRecord* FindRecord(const RE::BSGeometry* a_geometry) const;
 		/// (54b) The wind instances' current and previous poses (wind.json's instances).
 		json WindSnapshot(std::uint32_t a_frame) const;
 		/// (54c) Fidelity pair "CPU section": static chunk / BLAS membership and order (cells in scene order: their chunk BLASes with the shapes in
@@ -681,6 +694,12 @@ namespace RayTracingScene
 		/// reference, or a plant word in its texture, its name or its model path. Such shapes are never
 		/// taken as opaque occluders (their cut-out is real), and they follow the Foliage setting.
 		static bool IsVegetation(RE::BSGeometry* a_geometry);
+		/// (S1.1b) Every fact the world rules read (the record build).
+		static RayTracingShapeClass::WorldFacts ReadWorldFacts(RE::BSGeometry* a_geometry, bool a_land, RE::TESObjectREFR** o_owner);
+		/// (S1.1b) Builds (or rebuilds) the record of a captured shape; reference-counted per geometry like capturedGeometries_.
+		const RayTracingShapeClass::ShapeRecord& AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category,
+			bool a_cutout);
+		void DropRecord(const RE::BSGeometry* a_geometry);
 		/// (46g) The engine draws it two-sided (BSLightingShaderProperty kTwoSided).
 		static bool IsTwoSided(const RE::BSGeometry* a_geometry);
 		[[nodiscard]] std::uint8_t AlphaKinds() const
@@ -803,6 +822,10 @@ namespace RayTracingScene
 		mutable FrameTimes times_{};  // (45j)
 		// (45j) Indices for the missed-caster diagnosis (no linear walks over every captured shape).
 		ankerl::unordered_dense::map<const RE::BSGeometry*, std::uint32_t> capturedGeometries_;
+		// (S1.1b) The records of the captured shapes (with their capture count), the record id serial, the self-check count.
+		ankerl::unordered_dense::map<const RE::BSGeometry*, std::pair<RayTracingShapeClass::ShapeRecord, std::uint32_t>> records_;
+		std::uint32_t recordSerial_ = 0;
+		std::uint32_t recordSelfCheck_ = 0;
 		struct TrackedEntry
 		{
 			std::uint32_t count = 0;

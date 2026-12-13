@@ -325,51 +325,6 @@ namespace RayTracingCharacters
 			return false;
 		}
 
-		bool ContainsHair(const char* a_name)
-		{
-			if (!a_name)
-				return false;
-			std::string_view name(a_name);
-			for (std::size_t i = 0; i + 4 <= name.size(); ++i) {
-				if ((name[i] | 0x20) == 'h' && (name[i + 1] | 0x20) == 'a' && (name[i + 2] | 0x20) == 'i' && (name[i + 3] | 0x20) == 'r')
-					return true;
-			}
-			return false;
-		}
-
-		/// (47p, "Ray tracing: leave out tiny parts that cast nothing") Eyes, brows and the mouth (teeth, tongue): tiny FaceGen
-		/// parts inside or on the head. The head's own shadow covers theirs, and a hit this close to the character's own surface
-		/// is ignored by the trace anyway (kCharacterSelfShadowOffset).
-		bool TinyFacePart(RE::BSGeometry* a_geometry, bool a_lashes)
-		{
-			const auto& bound = a_geometry->worldBound;
-			if (!(bound.radius > 0.0f) || bound.radius > 8.0f)
-				return false;
-			bool underFace = false;
-			int depth = 0;
-			for (RE::NiAVObject* node = a_geometry->parent; node && depth < 3; node = node->parent, ++depth) {
-				if (netimmerse_cast<RE::BSFaceGenNiNode*>(node)) {
-					underFace = true;
-					break;
-				}
-			}
-			if (!underFace)
-				return false;
-			const char* raw = a_geometry->name.c_str();
-			if (!raw)
-				return false;
-			std::string name(raw);
-			for (auto& c : name)
-				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			for (const char* key : { "eyes", "brow", "mouth", "teeth", "tongue" })
-				if (name.find(key) != std::string::npos)
-					return true;
-			// (49h) "Eyelashes" does not contain "eyes" (with Hair: Ignore Faint Strands in RT on).
-			if (a_lashes && name.find("lash") != std::string::npos)
-				return true;
-			return false;
-		}
-
 		/// (47p) Bone matrices (3x4, units relative to the actor's origin) equal within float noise: every value within
 		/// 1e-4 x max(1, |value|) of the other (rotation 1e-4, translation 0.01 units at 100 units: far below a pixel).
 		bool BonesWithinTolerance(const std::vector<float>& a_fresh, const std::vector<float>& a_skinned)
@@ -409,37 +364,35 @@ namespace RayTracingCharacters
 			}
 		}
 
-		/// (45j) How a shape was recognised as hair: 0 = not hair, 1 = its material is the hair tint
-		/// material (what the game's and Community Shaders' hair shading key on), 2 = "hair" in its name
-		/// or in its diffuse texture path (wigs, hair added as armour without the hair tint material).
-		int HairKind(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting)
+		/// (S1.1b) The diffuse texture's name as the legacy hair rule reads it (RayTracingShapeClass::LegacyHairKind; "" when unreadable). SEH: no
+		/// C++ objects here.
+		void ReadHairDiffusePath(RE::BSLightingShaderProperty* a_lighting, char (&o_path)[512])
 		{
-			if (a_lighting) {
-				__try {
-					auto* material = a_lighting->material;
-					if (material && material->GetFeature() == RE::BSShaderMaterial::Feature::kHairTint)
-						return 1;
-				} __except (EXCEPTION_EXECUTE_HANDLER) {
-				}
+			o_path[0] = 0;
+			if (!a_lighting)
+				return;
+			__try {
+				auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_lighting->material);
+				RE::NiSourceTexture* source = material ? material->diffuseTexture.get() : nullptr;
+				const char* name = source ? source->name.c_str() : nullptr;
+				if (name)
+					strncpy_s(o_path, name, _TRUNCATE);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				o_path[0] = 0;
 			}
-			if (ContainsHair(a_geometry->name.c_str()))
-				return 2;
-			// (47g) The texture-path match is ignored for an invisible helper (material alpha 0).
-			if (a_lighting && !InvisibleHelper(a_lighting)) {
-				char path[512]{};
-				__try {
-					auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_lighting->material);
-					RE::NiSourceTexture* source = material ? material->diffuseTexture.get() : nullptr;
-					const char* name = source ? source->name.c_str() : nullptr;
-					if (name)
-						strncpy_s(path, name, _TRUNCATE);
-				} __except (EXCEPTION_EXECUTE_HANDLER) {
-					path[0] = 0;
-				}
-				if (ContainsHair(path))
-					return 2;
+		}
+
+		/// (S1.1b) The NIF material alpha (1 when unreadable).
+		float ReadMaterialAlpha(RE::BSLightingShaderProperty* a_lighting)
+		{
+			if (!a_lighting)
+				return 1.0f;
+			__try {
+				auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_lighting->material);
+				return material ? material->materialAlpha : 1.0f;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return 1.0f;
 			}
-			return 0;
 		}
 
 		/// (53z) The BGSHeadPart type of the actor's head part (or extra part) whose editor ID is the shape's name (FaceGen names the head's
@@ -484,61 +437,38 @@ namespace RayTracingCharacters
 			}
 		}
 
-		/// (53z) The diagnostics' part class of a captured shape (RayProbe::PartClass): hair and physics parts as the capture decided them, then
-		/// the FaceGen head parts by their BGSHeadPart type (kFace / kEyes / kHair / kEyebrows / kFacialHair / kScar / kMisc; FaceGen names the
-		/// head's shapes after them), FaceGen shapes by name, hands by name, the skin by its material (skin tint = body, FaceGen = head), else
-		/// clothing / armour. Only shown by the debug tools: nothing traced depends on it.
-		std::uint8_t PartClassOf(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, bool a_hair, bool a_physics, RE::TESObjectREFR* a_ref)
+		/// (S1.1b) What the legacy rules (HairKind, IsPhysicsPart, TinyFacePart, PartClassOf; moved to ShapeClassify.cpp) and the data-driven
+		/// rules read of a character shape: the same engine reads as before. The biped object and the owner role are filled by the caller.
+		RayTracingShapeClass::CharacterFacts ReadClassFacts(RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, RE::NiAlphaProperty* a_alpha,
+			RE::NiAVObject* a_root, RE::TESObjectREFR* a_ref)
 		{
-			if (a_hair)
-				return RayProbe::kPartHair;
-			if (a_physics)
-				return RayProbe::kPartPhysics;
+			RayTracingShapeClass::CharacterFacts f;
 			const char* raw = a_geometry->name.c_str();
-			std::string name(raw ? raw : "");
-			switch (HeadPartTypeOf(raw, a_ref)) {
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kFace):
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kScar):
-				return RayProbe::kPartHead;
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kEyes):
-				return RayProbe::kPartEyes;
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kHair):
-				return RayProbe::kPartHair;
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kEyebrows):
-			case static_cast<int>(RE::BGSHeadPart::HeadPartType::kFacialHair):
-				return RayProbe::kPartBrows;
-			default:
-				break;
-			}
-			for (auto& c : name)
-				c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-			auto has = [&](const char* a_key) { return name.find(a_key) != std::string::npos; };
-			bool underFace = false;
+			f.name = raw ? raw : "";
+			char path[512];
+			ReadHairDiffusePath(a_lighting, path);
+			f.diffusePath = path;
+			f.materialFeature = static_cast<int>(MaterialFeature(a_lighting));
+			f.materialAlpha = ReadMaterialAlpha(a_lighting);
+			f.invisibleHelper = InvisibleHelper(a_lighting);
 			int depth = 0;
 			for (RE::NiAVObject* node = a_geometry->parent; node && depth < 3; node = node->parent, ++depth) {
 				if (netimmerse_cast<RE::BSFaceGenNiNode*>(node)) {
-					underFace = true;
+					f.underFaceGen = true;
 					break;
 				}
 			}
-			if (underFace || has("head") || has("face")) {
-				if (has("eyes") || has("eyeball"))
-					return RayProbe::kPartEyes;
-				if (has("brow") || has("lash") || has("beard") || has("mustache") || has("moustache") || has("goatee") || has("sideburn"))
-					return RayProbe::kPartBrows;
-				if (underFace || has("head"))
-					return RayProbe::kPartHead;
+			f.boundRadius = a_geometry->worldBound.radius;
+			f.physics = IsPhysicsPart(a_geometry, a_root);
+			f.headPartType = HeadPartTypeOf(raw, a_ref);
+			if (a_alpha) {
+				f.alphaTest = a_alpha->GetAlphaTesting();
+				f.alphaBlend = a_alpha->GetAlphaBlending();
+				f.alphaFunc = static_cast<std::uint8_t>((a_alpha->alphaFlags >> 10) & 7);
+				f.alphaThreshold = a_alpha->alphaThreshold;
 			}
-			if (has("hand") && !has("glove") && !has("gauntlet"))
-				return RayProbe::kPartHands;
-			const RE::BSShaderMaterial::Feature feature = MaterialFeature(a_lighting);
-			if (feature == RE::BSShaderMaterial::Feature::kFaceGenRGBTint)
-				return RayProbe::kPartBody;
-			if (feature == RE::BSShaderMaterial::Feature::kFaceGen)
-				return RayProbe::kPartHead;
-			if (has("body") && !has("armor") && !has("armour") && !has("cloth"))
-				return RayProbe::kPartBody;
-			return RayProbe::kPartClothing;
+			f.shaderFlags = a_lighting ? static_cast<std::uint64_t>(a_lighting->flags.underlying()) : 0;
+			return f;
 		}
 
 		struct RawAlpha
@@ -943,6 +873,78 @@ namespace RayTracingCharacters
 		note.why = a_why;
 	}
 
+	void Characters::AssignTwins(Actor& a_actor)
+	{
+		// (S1.1b, spec-s11 section 4) DetectHairTwins' rule at capture: two cut-outs of the actor's legacy hair class with equal vertex / triangle / bone
+		// counts, the same bone nodes in the same order and every sampled rest position within 1e-3; the dropped copy has the higher raster
+		// threshold, else the later capture. Recorded (twinOf / twinRole); nothing consumes it.
+		std::vector<RayTracingShapeClass::TwinFacts> facts;
+		facts.reserve(a_actor.shapes.size());
+		for (std::uint32_t i = 0; i < a_actor.shapes.size(); ++i) {
+			auto& shape = *a_actor.shapes[i];
+			shape.record.twinOf = UINT32_MAX;
+			shape.record.twinRole = RayTracingShapeClass::TwinRole::None;
+			auto& f = facts.emplace_back();
+			f.index = i;
+			f.hairPart = shape.PartClass() == RayTracingShapeClass::kPartHair;
+			f.cutout = shape.alpha;
+			f.vertices = shape.vertices;
+			f.triangles = shape.triangles;
+			f.bones = static_cast<std::uint32_t>(shape.bones.size());
+			for (const auto& bone : shape.bones)
+				f.boneNodes.push_back(reinterpret_cast<std::uintptr_t>(bone.node.get()));
+			std::copy_n(shape.twinSamples, RayTracingShapeClass::kTwinSamples * 3, f.samples);
+			f.samplesValid = shape.twinSamplesOk;
+			f.threshold = shape.record.alphaThreshold;
+			f.captureOrder = shape.record.recordId;
+		}
+		for (const auto& pair : RayTracingShapeClass::FindHairTwins(facts)) {
+			auto& keep = a_actor.shapes[pair.keep]->record;
+			auto& drop = a_actor.shapes[pair.drop]->record;
+			keep.twinRole = RayTracingShapeClass::TwinRole::Keep;
+			keep.twinOf = drop.recordId;
+			drop.twinRole = RayTracingShapeClass::TwinRole::Drop;
+			drop.twinOf = keep.recordId;
+		}
+	}
+
+	Characters::RecordCounts Characters::RecordSummary() const
+	{
+		RecordCounts counts;
+		for (const auto& actor : actors_) {
+			for (const auto& shape : actor->shapes) {
+				++counts.records;
+				counts.disagreements += RayTracingShapeClass::Disagreements(shape->record).empty() ? 0u : 1u;
+				counts.undetermined += shape->record.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
+				counts.twinPairs += shape->record.twinRole == RayTracingShapeClass::TwinRole::Drop ? 1u : 0u;
+			}
+		}
+		return counts;
+	}
+
+	void Characters::LogShapeClassReport() const
+	{
+		std::uint32_t lines = 0;
+		for (const auto& actor : actors_) {
+			for (const auto& shape : actor->shapes) {
+				const auto& r = shape->record;
+				const auto differs = RayTracingShapeClass::Disagreements(r);
+				if (differs.empty())
+					continue;
+				std::string what;
+				for (const char* d : differs)
+					what += std::string(what.empty() ? "" : ", ") + d;
+				logger::info("[RayTracing] Shape class: {} '{}' legacy {} | data {} ({}, {}) | differs: {} | inputs: feature {}, material alpha {:.3f}, head part {}, biped slot {} "
+							 "(item {:08X}, skin {}), owner {}, alpha test {} blend {}",
+					ActorName(actor->ref.get()), r.name, RayTracingShapeClass::LegacySummary(r), RayTracingShapeClass::DataClassName(r.dataClass),
+					RayTracingShapeClass::RuleName(r.dataRule), RayTracingShapeClass::ConfidenceName(r.confidence), what, r.materialFeature, r.materialAlpha, r.headPartType,
+					r.bipedSlot, r.itemFormID, r.isSkinItem, static_cast<int>(r.ownerRole), r.alphaTest, r.alphaBlend);
+				++lines;
+			}
+		}
+		logger::info("[RayTracing] Shape class report (characters): {} shape(s) whose data class differs from the legacy decision", lines);
+	}
+
 	std::vector<std::string> Characters::ShapeReport(const RayTracingRT::Backend& a_backend) const
 	{
 		// (53p) Per actor: every captured shape with its kind and state, then the shapes left out (as judged when first seen; a part since
@@ -957,9 +959,9 @@ namespace RayTracingCharacters
 				std::string kind = shape->skin ? "skinned" : "rigid";
 				if (shape->grouped)
 					kind += ", merged";
-				if (shape->physics)
+				if (shape->Physics())
 					kind += ", physics";
-				if (shape->hair)
+				if (shape->Hair())
 					kind += ", hair";
 				if (shape->alpha)
 					kind += ", cut-out";
@@ -974,7 +976,8 @@ namespace RayTracingCharacters
 					state = shape->alpha ? "waiting: cut-out texture not ready" : "waiting: not in the TLAS yet";
 				else if (!a_backend.IsSkinShapeReady(shape->handle))
 					state = "waiting: BLAS not built yet";
-				lines.push_back(std::format("    {} | {} | class: {} | {} tris | {}{}", name, kind, RayProbe::PartClassName(shape->partClass), shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
+				lines.push_back(std::format("    {} | {} | class: {} | data: {} ({}) | {} tris | {}{}", name, kind, RayProbe::PartClassName(shape->PartClass()),
+					RayTracingShapeClass::DataClassName(shape->record.dataClass), RayTracingShapeClass::RuleName(shape->record.dataRule), shape->triangles, state, shape->reuse ? " (last pose reused)" : ""));
 			}
 			for (const auto& [geometry, note] : shapeNotes_) {
 				if (note.formID != formID)
@@ -1369,9 +1372,41 @@ namespace RayTracingCharacters
 		}
 		// (45j) Hair is its own category (its cards are not a solid surface: the hair shader's own
 		// shadowing looks better), the other physics parts (capes, skirts) another one.
-		const int hairKind = HairKind(a_geometry, lighting);
+		// (S1.1b) The record: the engine reads into facts, the legacy column from the moved legacy rules (consumers read only it), the data-driven
+		// class beside it (recorded only).
+		RayTracingShapeClass::CharacterFacts classFacts = ReadClassFacts(a_geometry, lighting, alphaProperty, a_actor.root.get(), a_actor.ref.get());
+		{
+			const auto biped = SnapshotBipedOf(a_geometry, a_actor.ref.get());
+			classFacts.bipedSlot = biped.slot;
+			classFacts.itemFormID = biped.itemFormID;
+			classFacts.addonFormID = biped.addonFormID;
+			classFacts.itemFormType = biped.itemFormType;
+			classFacts.isSkinItem = biped.isSkin;
+			auto* actorForm = a_actor.ref ? a_actor.ref->As<RE::Actor>() : nullptr;
+			classFacts.ownerRole = a_actor.player ? RayTracingShapeClass::OwnerRole::Player :
+			                       (actorForm && actorForm->IsPlayerTeammate() ? RayTracingShapeClass::OwnerRole::Follower : RayTracingShapeClass::OwnerRole::Other);
+		}
+		RayTracingShapeClass::ShapeRecord record;
+		record.kind = RayTracingShapeClass::Kind::Character;
+		record.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
+		record.refFormID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
+		if (auto* base = a_actor.ref ? a_actor.ref->GetBaseObject() : nullptr) {
+			record.baseFormID = base->GetFormID();
+			record.baseFormType = static_cast<std::uint8_t>(base->GetFormType());
+		}
+		record.ownerSerial = a_actor.serial;
+		RayTracingShapeClass::FillCharacterFacts(classFacts, record);
+		record.twoSided = lighting->flags.any(F::kTwoSided);
+		record.legacyHairKind = static_cast<std::uint8_t>(RayTracingShapeClass::LegacyHairKind(classFacts));
+		const int hairKind = record.legacyHairKind;
 		const bool hair = hairKind != 0;
-		const bool physics = !hair && IsPhysicsPart(a_geometry, a_actor.root.get());
+		record.legacyPhysics = !hair && classFacts.physics;
+		const bool physics = record.legacyPhysics;
+		record.legacyTinyFace = !hair && RayTracingShapeClass::LegacyTinyFace(classFacts, strictAlpha_);
+		record.legacyPartClass = RayTracingShapeClass::LegacyPartClass(classFacts, hair, physics);  // (53z)
+		record.legacyCategory = RayTracingRT::kCategoryCharacter;
+		record.blasGeometryFlags = alphaTested ? 1 : 0;  // NO_DUPLICATE_ANYHIT on character cut-outs (BackendSkin.cpp, 53ax): documented, not changed
+		RayTracingShapeClass::ClassifyCharacter(classFacts, record);
 		if (hair && !hair_) {
 			++stats_.skipHairOff;
 			return nullptr;
@@ -1389,7 +1424,7 @@ namespace RayTracingCharacters
 			return nullptr;
 		}
 		// (47p) Tiny face parts that cast nothing visible (eyes, brows, mouth): not skinned or built at all.
-		if (dropTiny_ && !hair && TinyFacePart(a_geometry, strictAlpha_)) {
+		if (dropTiny_ && record.legacyTinyFace) {
 			++stats_.skipTinyFace;
 			return nullptr;
 		}
@@ -1397,17 +1432,16 @@ namespace RayTracingCharacters
 		auto shape = std::make_unique<Shape>();
 		shape->geometry = RE::NiPointer<RE::BSGeometry>(a_geometry);
 		shape->signature = a_signature;
-		shape->physics = physics;
-		shape->hair = hair;
-		shape->partClass = PartClassOf(a_geometry, lighting, hair, physics, a_actor.ref.get());  // (53z)
+		record.recordId = ++recordSerial_;
+		shape->record = std::move(record);
 
 		// (S1.1a) The engine reads of the vertex data, partitions, bones and material (SEH-guarded) into SceneCore facts; the capture itself in
 		// CharacterCore::CaptureSkin. shape->skin and shape->bones (the per-frame bone reads) are filled here.
 		RayTracingCharacterCore::SkinFacts facts;
 		ReadSkinFacts(a_actor, a_geometry, lighting, alphaProperty, *shape, facts);
 		facts.alphaTested = alphaTested;
-		facts.hair = hair;
-		facts.partClass = shape->partClass;
+		facts.hair = shape->Hair();
+		facts.partClass = shape->PartClass();
 		RayTracingCharacterCore::InheritFacts inherit;
 		if (a_inherit) {
 			inherit.present = true;
@@ -1448,6 +1482,15 @@ namespace RayTracingCharacters
 		if (result == RayTracingCharacterCore::SkinResult::AlphaRecordFailed) {
 			ReleaseShape(a_backend, *shape);
 			return nullptr;
+		}
+		shape->record.skin = out.handle;
+		shape->record.material = out.material;
+		shape->record.alphaInfo = out.info;
+		shape->record.alphaTexture = out.texture;
+		shape->record.alphaMode = out.alpha ? 1 : 0;
+		if (out.twinSamplesOk) {
+			std::copy_n(out.twinSamples, RayTracingRT::kHairTwinSamples * 3, shape->twinSamples);
+			shape->twinSamplesOk = true;
 		}
 		shape->matrices = std::move(out.matrices);
 		std::copy_n(out.origin, 3, shape->origin);
@@ -1692,6 +1735,14 @@ namespace RayTracingCharacters
 										a_backend.UpdateSkinRest(shape->handle, positions.data(), shape->vertices)) {
 										updated = true;
 										shape->content = it->content;
+										// (S1.1b) The twin samples follow the new rest positions (as the Backend's UpdateSkinRest does for its own).
+										if (shape->twinSamplesOk) {
+											for (std::uint32_t i = 0; i < RayTracingRT::kHairTwinSamples; ++i) {
+												const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * shape->vertices / (RayTracingRT::kHairTwinSamples * 2);
+												std::copy_n(positions.data() + v * 3, 3, shape->twinSamples + i * 3);
+											}
+											actor->twinsDirty = true;
+										}
 										std::copy_n(it->samples, kContentSamples * 3, shape->samples);
 										shape->capturedFrame = frame_;  // the per-shape rate limit as for a re-capture
 										++stats_.refreshInPlace;
@@ -1717,6 +1768,7 @@ namespace RayTracingCharacters
 						++keep;
 					} else {
 						++stats_.retiredShapes;
+						actor->twinsDirty = true;  // (S1.1b)
 						actor->retiringShapes.push_back(std::move(shape));
 					}
 				}
@@ -1769,12 +1821,18 @@ namespace RayTracingCharacters
 					shape->capturedFrame = frame_;
 					if (replaced && inPlace_ && shape->grouped && replaced->grouped)
 						replaced->replacedBy = shape->handle;
+					actor->twinsDirty = true;  // (S1.1b)
 					actor->shapes.push_back(std::move(shape));  // its matrices are this frame's (read at capture)
 				}
 				else {
 					actor->refused.insert(entry.signature);  // judged once (a changed shape has a new signature)
 					NoteSkipped(*actor, entry.geometry, SkipReason(skipsBefore, stats_));  // (53p)
 				}
+			}
+			// (S1.1b) Capture-time hair twins: only when the actor's shape set changed (never per frame).
+			if (actor->twinsDirty) {
+				actor->twinsDirty = false;
+				AssignTwins(*actor);
 			}
 			// A refused shape is judged again only when its geometry changes identity.
 			if (actor->refused.size() > 1024)
@@ -1914,8 +1972,8 @@ namespace RayTracingCharacters
 				++stats_.shapes;
 				stats_.registered += shape->registered ? 1 : 0;
 				++(shape->skin ? stats_.skinnedShapes : stats_.rigidShapes);
-				stats_.physicsShapes += shape->physics ? 1 : 0;
-				stats_.hairShapes += shape->hair ? 1 : 0;
+				stats_.physicsShapes += shape->Physics() ? 1 : 0;
+				stats_.hairShapes += shape->Hair() ? 1 : 0;
 				stats_.alphaShapes += shape->alpha ? 1 : 0;
 				stats_.vertices += shape->vertices;
 			}
@@ -1943,7 +2001,7 @@ namespace RayTracingCharacters
 			shape.grouped = a_shape.grouped;
 			std::copy_n(a_shape.origin, 3, shape.origin);
 			shape.material = a_shape.material;
-			shape.partClass = a_shape.partClass;
+			shape.partClass = a_shape.PartClass();
 			shape.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
 			shape.replacedBy = a_shape.replacedBy;
 			shape.reuse = a_shape.reuse;

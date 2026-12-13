@@ -2,6 +2,7 @@
 
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
+#include "ShapeClassify.h"  // (S1.1b)
 
 #include <atomic>
 #include <set>
@@ -255,6 +256,15 @@ namespace RayTracingCharacters
 		[[nodiscard]] std::string DescribeSerial(std::uint32_t a_serial) const;
 		/// (53p) The per-shape list (Diagnostics > Details > Characters > Per Shape): one line per shape of the tracked actors, traced or not and why.
 		[[nodiscard]] std::vector<std::string> ShapeReport(const RayTracingRT::Backend& a_backend) const;
+		/// (S1.1b) Diagnostics > Shape Records: the character records held, those whose data class differs from the legacy decision (S11.7), and the
+		/// capture-time hair twin pairs.
+		struct RecordCounts
+		{
+			std::uint32_t records = 0, disagreements = 0, undetermined = 0, twinPairs = 0;
+		};
+		[[nodiscard]] RecordCounts RecordSummary() const;
+		/// (S1.1b) Log Shape Class Report: one line per character shape whose data class differs from the legacy decision, with its inputs.
+		void LogShapeClassReport() const;
 		/// (54b) Scene snapshot: per tracked actor and shape the raw skinning inputs (rest vertex buffer, partitions, bone palettes of the engine,
 		/// current and previous; our matrices and origin), skipped shapes with the reason (characters/*); returns the summary.
 		json WriteSnapshot(RayTracingSnapshot::Context& a_context) const;
@@ -280,8 +290,6 @@ namespace RayTracingCharacters
 			std::uint64_t capturedFrame = 0;  // (49m)
 			RayTracingRT::SkinHandle handle = RayTracingRT::kInvalidSkin;
 			std::vector<Bone> bones;
-			bool physics = false;
-			bool hair = false;  // (45j)
 			bool alpha = false;
 			RayTracingRT::AlphaTexture texture = RayTracingRT::kInvalidAlphaTexture;
 			std::uint32_t info = RayTracingRT::kInvalidAlphaInfo;
@@ -303,9 +311,20 @@ namespace RayTracingCharacters
 			float samples[kContentSamples * 3]{};
 			bool face = false;
 			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
-			std::uint8_t partClass = 0;  // (53z) RayProbe::PartClass (Diagnostics: Shadow Blockers, RT Geometry, the Ray Probe; Per Shape list)
+			// (S1.1b) Its record: identity, capture facts, the data-driven class and the legacy column. Every consumer reads the legacy column
+			// (Hair / Physics / PartClass below); the data class and the twin relation are recorded only.
+			RayTracingShapeClass::ShapeRecord record;
+			// (S1.1b) Capture-time hair twins: the rest positions the Backend's per-frame rule samples (kHairTwinSamples; cut-outs only).
+			float twinSamples[RayTracingRT::kHairTwinSamples * 3]{};
+			bool twinSamplesOk = false;
+			/// (45j) Hair (legacy HairKind != 0).
+			[[nodiscard]] bool Hair() const { return record.legacyHairKind != 0; }
+			/// HDT physics part that is not hair (legacy).
+			[[nodiscard]] bool Physics() const { return record.legacyPhysics; }
+			/// (53z) RayProbe::PartClass (Diagnostics: Shadow Blockers, RT Geometry, the Ray Probe; Per Shape list; kAlphaFlagHair; SkinDraw::partClass).
+			[[nodiscard]] std::uint8_t PartClass() const { return record.legacyPartClass; }
 			/// (47q) Part of a body-only NPC's trace: in the merged BLAS and neither a physics part nor hair.
-			[[nodiscard]] bool BodyPart() const { return grouped && !physics && !hair; }
+			[[nodiscard]] bool BodyPart() const { return grouped && !Physics() && !Hair(); }
 		};
 		struct Found
 		{
@@ -334,6 +353,7 @@ namespace RayTracingCharacters
 			bool scanned = false;
 			bool readOk = false;  // this frame's reads completed (otherwise its shapes stay as they were)
 			bool bodyOnly = false;  // (47q) the NPC rule (with hysteresis)
+			bool twinsDirty = false;  // (S1.1b) its shape set changed: the capture-time twin pass runs (AssignTwins)
 			// (47u) Skip Updates: frames outside the early region, culled by this Update, and the root's bound sphere (relative to the origin)
 			// of the last Update that posed it (the pose its BLASes hold while culled, moved with the origin).
 			std::uint32_t outsideFrames = 0;
@@ -343,6 +363,8 @@ namespace RayTracingCharacters
 			double skinBoundRadius = 0.0;
 			std::uint32_t staleFrames = 0;  // (50p) D2: consecutive Updates with a stale skeleton
 		};
+		/// (S1.1b) Capture-time hair twins of one actor (spec-s11 section 4): recorded in the shapes' records, not consumed.
+		static void AssignTwins(Actor& a_actor);
 		/// (50p) D2: "name (form id)" of a tracked actor.
 		static std::string ActorName(const RE::TESObjectREFR* a_ref);
 		/// (S1.1 snapshot minor 4; debug path) The engine reads behind the data-driven class, exposed for the snapshot writer: the BGSHeadPart type
@@ -417,6 +439,7 @@ namespace RayTracingCharacters
 		std::uint32_t filterEpoch_ = 0;
 		std::uint32_t loggedPlacement_ = 0;
 		std::uint32_t loggedOther_ = 0;
+		std::uint32_t recordSerial_ = 0;      // (S1.1b) record ids (capture order)
 		std::set<std::string> alphaLogged_;  // (53az) shape names whose alpha / hair-without-alpha reason was logged once
 		// (53p) Why a shape was left out (recorded when it was judged: Capture returned nothing, or past the shape cap), per geometry.
 		struct ShapeNote

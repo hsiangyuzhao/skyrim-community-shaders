@@ -120,30 +120,25 @@ namespace RayTracingScene
 			return REL::RelocateMember<RE::TESObjectREFR*>(a_node, 0x0F8, 0x110);
 		}
 
-		/// (45j) A plant word in a texture path, shape name or model path (case-insensitive).
-		bool HasVegetationWord(const char* a_text)
+		/// (S1.1b) The owning reference of a shape as the legacy vegetation rule reads it (IsVegetation, 45j): the first node up the chain with an
+		/// owner; its base object's form type and model path (RayTracingShapeClass::LegacyVegetation; the plant words moved there).
+		void ReadOwnerFacts(RE::BSGeometry* a_geometry, RayTracingShapeClass::WorldFacts& io_facts, RE::TESObjectREFR** o_owner)
 		{
-			if (!a_text || !*a_text)
-				return false;
-			static constexpr std::string_view kWords[] = { "plant", "tree", "bush", "shrub", "fern", "leaf", "leaves", "ivy", "vine", "flower", "grass",
-				"hedge", "branch", "foliage", "moss", "reed", "weed", "thistle", "sapling", "bramble", "juniper", "lavender", "heather", "cattail",
-				"creeper", "frond", "twig", "nirnroot", "deathbell", "mountainflower", "snowberr", "blisterwort", "canis", "elves ear", "tundra" };
-			char lower[512];
-			std::size_t n = 0;
-			for (; a_text[n] && n + 1 < sizeof(lower); ++n)
-				lower[n] = static_cast<char>(std::tolower(static_cast<unsigned char>(a_text[n])));
-			const std::string_view text(lower, n);
-			for (const auto word : kWords) {
-				for (std::size_t at = text.find(word); at != std::string_view::npos; at = text.find(word, at + 1)) {
-					// "street", "ravine": not plants.
-					if (word == "tree" && at > 0 && text[at - 1] == 's')
-						continue;
-					if (word == "vine" && at > 0 && text[at - 1] == 'a')
-						continue;
-					return true;
+			int depth = 0;
+			for (RE::NiAVObject* node = a_geometry; node && depth < 64; node = node->parent, ++depth) {
+				if (auto* owner = NodeOwner(node)) {
+					if (o_owner)
+						*o_owner = owner;
+					if (auto* base = owner->GetBaseObject()) {
+						io_facts.ownerFound = true;
+						io_facts.ownerBaseType = static_cast<std::uint8_t>(base->GetFormType());
+						auto* model = base->As<RE::TESModel>();
+						const char* path = model ? model->GetModel() : nullptr;
+						io_facts.ownerModel = path ? path : "";
+					}
+					break;
 				}
 			}
-			return false;
 		}
 
 		/// The diffuse texture path of a Lighting-shader shape (SEH: a mod can leave it dangling).
@@ -166,6 +161,17 @@ namespace RayTracingScene
 			}
 		}
 
+		/// (S1.1b) The NIF material alpha (1 when unreadable). SEH-guarded.
+		float ReadMaterialAlphaValue(RE::BSLightingShaderProperty* a_lighting)
+		{
+			__try {
+				auto* material = static_cast<RE::BSLightingShaderMaterialBase*>(a_lighting->material);
+				return material ? material->materialAlpha : 1.0f;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return 1.0f;
+			}
+		}
+
 		/// (47g) NIF material alpha <= 1/255 (not the fade alpha): an invisible helper mesh. SEH-guarded.
 		bool MaterialAlphaZero(RE::BSLightingShaderProperty* a_lighting)
 		{
@@ -184,13 +190,14 @@ namespace RayTracingScene
 			return false;
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+		// (S1.1b) The path rule is RayTracingShapeClass::LegacyWindowMaskPath (moved unchanged).
+		RayTracingShapeClass::WorldFacts facts;
+		facts.lighting = lighting != nullptr;
 		char path[512];
-		if (!lighting || !ReadDiffusePath(lighting, path))
-			return false;
-		for (char* c = path; *c; ++c)
-			*c = *c == '/' ? '\\' : static_cast<char>(std::tolower(static_cast<unsigned char>(*c)));
-		const std::string_view text(path);
-		return text.starts_with("textures\\masks\\") || text.find("\\textures\\masks\\") != std::string_view::npos || text.starts_with("masks\\");
+		facts.diffusePathRead = lighting && ReadDiffusePath(lighting, path);
+		if (facts.diffusePathRead)
+			facts.diffusePath = path;
+		return RayTracingShapeClass::LegacyWindowMaskPath(facts);
 	}
 
 	bool Scene::IsTwoSided(const RE::BSGeometry* a_geometry)
@@ -208,26 +215,132 @@ namespace RayTracingScene
 			return false;
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		if (lighting && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim))
+		// (S1.1b) The rule is RayTracingShapeClass::LegacyVegetation (moved unchanged): an OR of four independent tests (tree-anim flag, the owner,
+		// the shape name, the diffuse path). The facts are read in that order and the rule is asked after each read, so the reads stop where the
+		// old code returned (facts not read yet stay at values that fail their test).
+		RayTracingShapeClass::WorldFacts facts;
+		facts.lighting = lighting != nullptr;
+		facts.shaderFlags = lighting ? static_cast<std::uint64_t>(lighting->flags.underlying()) : 0;
+		if (RayTracingShapeClass::LegacyVegetation(facts))
 			return true;
-		// The owning reference: trees, flora and grass are plants whatever their textures say.
-		int depth = 0;
-		for (RE::NiAVObject* node = a_geometry; node && depth < 64; node = node->parent, ++depth) {
-			if (auto* owner = NodeOwner(node)) {
-				if (auto* base = owner->GetBaseObject()) {
-					const auto type = base->GetFormType();
-					if (type == RE::FormType::Tree || type == RE::FormType::Flora || type == RE::FormType::Grass)
-						return true;
-					if (auto* model = base->As<RE::TESModel>(); model && HasVegetationWord(model->GetModel()))
-						return true;
-				}
-				break;
-			}
-		}
-		if (HasVegetationWord(a_geometry->name.c_str()))
+		ReadOwnerFacts(a_geometry, facts, nullptr);
+		if (RayTracingShapeClass::LegacyVegetation(facts))
+			return true;
+		const char* name = a_geometry->name.c_str();
+		facts.name = name ? name : "";
+		if (RayTracingShapeClass::LegacyVegetation(facts))
 			return true;
 		char path[512];
-		return lighting && ReadDiffusePath(lighting, path) && HasVegetationWord(path);
+		facts.diffusePathRead = lighting && ReadDiffusePath(lighting, path);
+		if (facts.diffusePathRead)
+			facts.diffusePath = path;
+		return RayTracingShapeClass::LegacyVegetation(facts);
+	}
+
+	RayTracingShapeClass::WorldFacts Scene::ReadWorldFacts(RE::BSGeometry* a_geometry, bool a_land, RE::TESObjectREFR** o_owner)
+	{
+		// (S1.1b) Every fact the legacy and data-driven world rules read (the record build at capture).
+		RayTracingShapeClass::WorldFacts facts;
+		const auto& runtime = a_geometry->GetGeometryRuntimeData();
+		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+		facts.lighting = lighting != nullptr;
+		facts.shaderFlags = lighting ? static_cast<std::uint64_t>(lighting->flags.underlying()) : 0;
+		facts.materialAlpha = lighting ? ReadMaterialAlphaValue(lighting) : 1.0f;
+		ReadOwnerFacts(a_geometry, facts, o_owner);
+		const char* name = a_geometry->name.c_str();
+		facts.name = name ? name : "";
+		char path[512];
+		facts.diffusePathRead = lighting && ReadDiffusePath(lighting, path);
+		if (facts.diffusePathRead)
+			facts.diffusePath = path;
+		if (auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get())) {
+			facts.alphaTest = alpha->GetAlphaTesting();
+			facts.alphaBlend = alpha->GetAlphaBlending();
+			facts.alphaFunc = static_cast<std::uint8_t>((alpha->alphaFlags >> 10) & 7);
+			facts.alphaThreshold = alpha->alphaThreshold;
+		}
+		facts.land = a_land;
+		return facts;
+	}
+
+	const RayTracingShapeClass::ShapeRecord& Scene::AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category,
+		bool a_cutout)
+	{
+		// (S1.1b) The record of a captured shape (spec-s11 section 2.2): built once at capture (loading / incremental capture), never per frame.
+		auto& entry = records_[a_geometry];
+		++entry.second;
+		auto& r = entry.first;
+		r = {};
+		RE::TESObjectREFR* owner = nullptr;
+		const bool land = a_kind == RayTracingShapeClass::Kind::Terrain;
+		const auto facts = ReadWorldFacts(a_geometry, land, &owner);
+		r.recordId = ++recordSerial_;
+		r.kind = a_kind;
+		r.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
+		if (owner) {
+			r.refFormID = owner->GetFormID();
+			if (auto* base = owner->GetBaseObject())
+				r.baseFormID = base->GetFormID();
+		}
+		RayTracingShapeClass::FillWorldFacts(facts, r);
+		r.twoSided = IsTwoSided(a_geometry);
+		// The legacy column: the decisions the capture made (the vegetation and window-mask rules are not asked of land quadrants).
+		r.legacyVegetation = !land && RayTracingShapeClass::LegacyVegetation(facts);
+		r.legacyWindowMask = !land && RayTracingShapeClass::LegacyWindowMaskPath(facts);
+		r.legacyEdgeOnlyOpaque = !a_cutout && facts.alphaTest;  // an alpha-tested shape captured opaque: the 45g edge-only rule
+		r.legacyBlendTraced = a_cutout && !facts.alphaTest && facts.alphaBlend;  // (47h)
+		r.legacyCategory = static_cast<std::uint8_t>(a_category);
+		RayTracingShapeClass::ClassifyWorld(facts, a_cutout, r);
+		return r;
+	}
+
+	void Scene::DropRecord(const RE::BSGeometry* a_geometry)
+	{
+		const auto it = records_.find(a_geometry);
+		if (it != records_.end() && --it->second.second == 0)
+			records_.erase(it);
+	}
+
+	const RayTracingShapeClass::ShapeRecord* Scene::FindRecord(const RE::BSGeometry* a_geometry) const
+	{
+		const auto it = records_.find(a_geometry);
+		return it != records_.end() ? &it->second.first : nullptr;
+	}
+
+	Scene::RecordCounts Scene::RecordSummary() const
+	{
+		RecordCounts counts;
+		counts.selfCheck = recordSelfCheck_;
+		for (const auto& [geometry, entry] : records_) {
+			++counts.records;
+			counts.disagreements += RayTracingShapeClass::Disagreements(entry.first).empty() ? 0u : 1u;
+			counts.undetermined += entry.first.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
+		}
+		return counts;
+	}
+
+	void Scene::LogShapeClassReport() const
+	{
+		std::uint32_t lines = 0, total = 0;
+		for (const auto& [geometry, entry] : records_) {
+			const auto& r = entry.first;
+			const auto differs = RayTracingShapeClass::Disagreements(r);
+			if (differs.empty())
+				continue;
+			++total;
+			if (lines >= 2000)
+				continue;
+			std::string what;
+			for (const char* d : differs)
+				what += std::string(what.empty() ? "" : ", ") + d;
+			logger::info("[RayTracing] Shape class: ref {:08X} base {:08X} (type {}) '{}' {} legacy {} | data {} ({}, {}) | differs: {} | inputs: shader flags {:016X}, "
+						 "alpha test {} blend {}, material alpha {:.3f}",
+				r.refFormID, r.baseFormID, r.baseFormType, r.name, RayTracingShapeClass::KindName(r.kind), RayTracingShapeClass::LegacySummary(r),
+				RayTracingShapeClass::DataClassName(r.dataClass), RayTracingShapeClass::RuleName(r.dataRule), RayTracingShapeClass::ConfidenceName(r.confidence), what,
+				r.shaderFlags, r.alphaTest, r.alphaBlend, r.materialAlpha);
+			++lines;
+		}
+		logger::info("[RayTracing] Shape class report (world): {} shape(s) whose data class differs from the legacy decision ({} logged)", total, lines);
 	}
 
 	const void* Scene::LandSignature(RE::TESObjectCELL* a_cell)
@@ -257,6 +370,7 @@ namespace RayTracingScene
 		// (45j) The engine objects this capture held: dropped a bounded number per frame.
 		for (auto& geometry : a_cell.geometries) {
 			IndexGeometry(geometry.get(), false);
+			DropRecord(geometry.get());  // (S1.1b)
 			if (geometry)
 				geometryGrave_.push_back(std::move(geometry));
 		}
@@ -481,6 +595,7 @@ namespace RayTracingScene
 		}
 		objectIndex_.clear();
 		capturedGeometries_.clear();
+		records_.clear();  // (S1.1b)
 		trackedRefs_.clear();
 		persistent_ = {};
 		for (auto& [handle, instance] : windInstances_)  // (47n) every shape released above; anything left is a bookkeeping slip
@@ -746,6 +861,7 @@ namespace RayTracingScene
 			countColors ? &colors : nullptr, config_.treeVertexColors);
 		a_cell.geometries.emplace_back(a_shape);
 		IndexGeometry(a_shape, true);
+		AddRecord(a_shape, a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell, false);  // (S1.1b)
 		a_cell.triangles += mesh.triangleCount;
 		if (a_cell.interior)
 			a_cell.AddBounds(a_shape->worldBound);  // (46c)
@@ -1335,13 +1451,17 @@ namespace RayTracingScene
 				// (45h) Its own non-opaque BLAS (shared per mesh) and instance, like an object.
 				ObjectShape alphaShape;
 				if (gatherBackend_ && CaptureAlphaShape(*gatherBackend_, shape, true, alphaShape)) {
-					alphaShape.foliage = foliage;
+					// (S1.1b) The record; the foliage state and the window-mask count read its legacy column (the self-check counts a difference from
+					// the accept decision's own value: 0 expected).
+					const auto& record = AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, RayTracingRT::kCategoryAlpha, true);
+					alphaShape.foliage = record.legacyVegetation;
+					recordSelfCheck_ += alphaShape.foliage != foliage ? 1u : 0u;
 					IndexGeometry(shape, true);
 					a_cell.alphaShapes.push_back(std::move(alphaShape));
 					++a_cell.shapes;
 					if (a_cell.interior) {
 						a_cell.AddBounds(shape->worldBound);  // (46c)
-						if (IsWindowMask(shape))
+						if (record.legacyWindowMask)
 							++stats_.windowMasks;
 					}
 					return;
@@ -1421,6 +1541,8 @@ namespace RayTracingScene
 		a_shape.material = RayTracingRT::kNoMaterial;
 		a_shape.ready = false;
 		a_shape.shown = false;
+		if (a_shape.geometry)
+			DropRecord(a_shape.geometry.get());  // (S1.1b)
 		// (45j) The engine object is dropped later, a bounded number per frame (DrainGraves).
 		if (a_shape.geometry)
 			geometryGrave_.push_back(std::move(a_shape.geometry));
@@ -1479,13 +1601,16 @@ namespace RayTracingScene
 		// (45j) Opaque shapes by category: tree trunks only with Trees, doors / items only with Objects.
 		const bool opaqueWanted = a_kind == ObjectKind::Tree ? config_.trees : config_.objects;
 		CollectObjectShapes(a_root, allowTreeAnim, allowCutout, 0, shapes);
+		const auto category = a_kind == ObjectKind::Item ? RayTracingRT::kCategoryItem : (a_kind == ObjectKind::Tree ? RayTracingRT::kCategoryTree : RayTracingRT::kCategoryMovable);
 
 		for (const auto& [shape, alpha, foliage] : shapes) {
 			if (alpha) {
 				// (45h) Traced with its cut-out; if that is not possible the 45g rules decide.
 				ObjectShape alphaShape;
 				if (CaptureAlphaShape(a_backend, shape, a_allowNewMeshes, alphaShape)) {
-					alphaShape.foliage = foliage;
+					const auto& record = AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, category, true);  // (S1.1b)
+					alphaShape.foliage = record.legacyVegetation;
+					recordSelfCheck_ += alphaShape.foliage != foliage ? 1u : 0u;
 					entry->shapes.push_back(std::move(alphaShape));
 					continue;
 				}
@@ -1516,6 +1641,7 @@ namespace RayTracingScene
 			objectShape.twoSided = IsTwoSided(shape);  // (46g)
 			objectShape.material = AcquireShapeMaterial(a_backend, shape);  // (48f)
 			MarkWindCandidate(objectShape, shape);     // (47l) swaying branches of trees and plants
+			AddRecord(shape, RayTracingShapeClass::Kind::Object, category, false);  // (S1.1b)
 			entry->shapes.push_back(std::move(objectShape));
 		}
 

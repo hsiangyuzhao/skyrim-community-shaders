@@ -608,6 +608,15 @@ namespace RayTracingCharacterCore
 		// its own BLAS.
 		o_out.grouped = !alphaTested;
 		geometry->grouped = o_out.grouped;
+		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
+		if (alphaTested && !geometry->vertices.empty()) {
+			const std::size_t count = geometry->vertices.size();
+			for (std::uint32_t i = 0; i < RayTracingRT::kHairTwinSamples; ++i) {
+				const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * count / (RayTracingRT::kHairTwinSamples * 2);
+				std::copy_n(geometry->vertices[v].position, 3, o_out.twinSamples + i * 3);
+			}
+			o_out.twinSamplesOk = true;
+		}
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));
 		if (o_out.handle == RayTracingRT::kInvalidSkin) {
 			++a_stats.skipBackend;
