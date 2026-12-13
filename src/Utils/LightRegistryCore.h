@@ -1,0 +1,332 @@
+#pragma once
+
+// (S2.1, specs/spec-s21.md §3; tools/screfrender/s21-definitions.md) The light registry's pure core: no game, D3D or plugin dependency, so
+// tools\screplay compiles it (selftest-lights). Two parts:
+//   - IdentityTable: one entry per BSLight address (identity = address + NiLight; an allocation serial), the frame's listed order and the
+//     previous <-> current index map (RTXDI's light index mapping; CPU only in S2.1).
+//   - PresenceTable: Light Limit Fix's A2 "Lights Fade In and Out" state machine {target, level, rate}, MOVED VERBATIM from
+//     LightLimitFix.cpp at cd27bce70 (UpdateLights :667-704 snap / clock, :776-818 step, :839-873 copies). The container is the same
+//     std::unordered_map keyed by the light's address, and every insert / erase happens in the same order as before, because the copies'
+//     iteration order is the light buffer's order (spec-s21 §0.5). Templated on the light "look" (LightLimitFix::LightData in the plugin, a
+//     test type in screplay) through a Traits type that also supplies the distance function the old code used (NiPoint3::GetDistance).
+// Precedents: NVIDIA RTX Remix LightManager (stable identity across frames, lights kept alive after the game stops submitting them),
+// RTXDI light index mapping, Boksansky (Ray Tracing Gems ch. 13: attenuation to zero, no popping).
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace LightRegistryCore
+{
+	// Constants of A2 (the same values as LightLimitFix.h; the plugin static_asserts that they agree).
+	inline constexpr float kPresenceSeconds = 0.28f;
+	inline constexpr float kPresenceDrop = 0.02f;
+	inline constexpr float kPresenceMoveUnits = 4.0f;
+	inline constexpr double kPresenceGapSeconds = 0.2;
+	inline constexpr float kPresenceJumpUnits = 4096.0f;
+
+	// ------------------------------------------------------------------------------------------------------------------------------
+	// Identity
+	// ------------------------------------------------------------------------------------------------------------------------------
+	struct ListItem
+	{
+		const void* light = nullptr;    // BSLight address (a key; never dereferenced here)
+		const void* niLight = nullptr;  // null: no NiLight this frame (the observation is ignored for the identity)
+		const void* owner = nullptr;    // the NiLight's user data (the census / Window Light identity input; recorded, not a key)
+	};
+
+	struct IdentityEntry
+	{
+		const void* niLight = nullptr;
+		const void* owner = nullptr;
+		std::uint32_t serial = 0;  // allocation serial: new when the address is new or its (non-null) NiLight changed
+		std::uint32_t firstFrame = 0;
+		std::uint32_t listedFrame = 0;      // last frame it was in the engine's lists
+		std::uint32_t prevListedFrame = 0;  // the one before
+		double listedSeconds = 0.0;
+		std::uint32_t index = UINT32_MAX;      // dense index in this frame's list (first occurrence), UINT32_MAX = not listed this frame
+		std::uint32_t prevIndex = UINT32_MAX;  // its index last frame (UINT32_MAX = not listed last frame)
+	};
+
+	class IdentityTable
+	{
+	public:
+		/// The frame's lists in order (activeLights, then activeShadowLights; duplicates allowed: the first occurrence is indexed).
+		void Observe(std::uint32_t a_frame, double a_seconds, const std::vector<ListItem>& a_list);
+		[[nodiscard]] const IdentityEntry* Find(const void* a_light) const;
+		/// 0 when the address is not in the table.
+		[[nodiscard]] std::uint32_t SerialOf(const void* a_light) const;
+		/// prev <-> current index map of the last Observe (UINT32_MAX = none).
+		[[nodiscard]] const std::vector<std::uint32_t>& PrevToCurrent() const { return prevToCurrent_; }
+		[[nodiscard]] const std::vector<std::uint32_t>& CurrentToPrev() const { return currentToPrev_; }
+		[[nodiscard]] std::uint32_t Listed() const { return static_cast<std::uint32_t>(currentToPrev_.size()); }
+		[[nodiscard]] std::uint32_t CarriedOver() const { return carried_; }
+		[[nodiscard]] std::uint32_t NewThisFrame() const { return fresh_; }
+		[[nodiscard]] std::size_t Size() const { return entries_.size(); }
+		void Clear();
+		/// Entries unlisted for more than both of these are trimmed (above every consumer's window: RT History keeps a light up to
+		/// max(600 frames, 10 s) + 300 frames after it was last considered).
+		static constexpr std::uint32_t kTrimFrames = 3600;
+		static constexpr double kTrimSeconds = 30.0;
+
+	private:
+		std::unordered_map<const void*, IdentityEntry> entries_;
+		std::vector<std::uint32_t> prevToCurrent_, currentToPrev_;
+		std::uint32_t nextSerial_ = 1;
+		std::uint32_t lastFrame_ = 0;
+		std::uint32_t lastTrim_ = 0;
+		std::uint32_t carried_ = 0, fresh_ = 0;
+	};
+
+	// ------------------------------------------------------------------------------------------------------------------------------
+	// Presence (A2), moved verbatim
+	// ------------------------------------------------------------------------------------------------------------------------------
+#if defined(_MSC_VER)
+#	pragma warning(push)
+#	pragma warning(disable: 4324)  // the look may be alignas(16) (LightLimitFix::LightData)
+#endif
+	template <class Look>
+	struct PresenceEntry
+	{
+		const void* niLight = nullptr;
+		Look data{};                           // the last upload without lodDimmer (fade = before lodDimmer); no position / rooms
+		float pos[3]{};                        // its world position (the copy's)
+		float anchor[3]{};                     // its node's parent world position (the movement test)
+		std::array<const void*, 8> rooms{};    // its room / portal nodes (pointers only, never read: the copy's room bits)
+		std::uint8_t roomCount = 0;
+		bool roomsOverflow = false;  // more rooms than kept: no copy
+		bool portalStrict = false;
+		bool hasData = false;
+		bool dynamic = false;     // by its census category (actor / player / effect / window beam)
+		bool classified = false;
+		bool shadowFlag = false;  // uploaded with its engine shadow map last frame: no copy (the slot is someone else's next)
+		float level = 0.0f;       // the smoothed lodDimmer
+		float target = 0.0f;      // (53s) the lodDimmer it moves toward (PresenceShare)
+		std::uint32_t frame = 0;  // last UpdateLights it was in the engine's lists
+	};
+
+	/// The frame-level inputs of A2's snap rule (UpdateLights :672-701).
+	struct FrameInputs
+	{
+		std::chrono::steady_clock::time_point now{};
+		bool on = false;  // Lights Fade In and Out
+		const void* cell = nullptr;
+		const void* world = nullptr;
+		bool interior = false;
+		bool havePlayer = false;
+		float playerPos[3]{};
+	};
+
+	/// The per-light inputs of A2's step (UpdateLights :776-818).
+	struct LightInputs
+	{
+		bool lit = false;  // lit(light) on the light as FillLightData made it, before the step
+		float lod = 0.0f;  // EffectiveLodDimmer
+		float anchor[3]{};
+		float worldPos[3]{};
+	};
+
+	/// The copy of a light that left the lists (UpdateLights :857-866 reads these).
+	template <class Look>
+	struct CopyOut
+	{
+		const void* light = nullptr;
+		Look data{};
+		float level = 0.0f;
+		float pos[3]{};
+		bool portalStrict = false;
+		std::uint8_t roomCount = 0;
+		std::array<const void*, 8> rooms{};
+	};
+
+	/// Traits: static float Distance(const float a[3], const float b[3]) (the old NiPoint3::GetDistance); static float& Fade(Look&);
+	/// static bool Shadow(const Look&); static bool PortalStrict(const Look&); static void KeepFrame(Look& kept, const Look& now) (copies
+	/// positionWS, roomFlags, lightFlags, shadowMaskIndex, rtShadow from this frame's light into the kept look).
+	template <class Look, class Traits>
+	class PresenceTable
+	{
+	public:
+		using Entry = PresenceEntry<Look>;
+
+		/// The frame's step setup: the clock, the snap rule, the switch (A2 :667-704). Returns this frame's alpha.
+		float BeginStep(const FrameInputs& a_in)
+		{
+			const auto presenceNow = a_in.now;
+			const double presenceDt = last_.time_since_epoch().count() != 0 ? std::chrono::duration<double>(presenceNow - last_).count() : 1e9;
+			last_ = presenceNow;
+			if (++frame_ == 0)
+				frame_ = 1;
+			// No fades (copies cleared, every light at its lodDimmer): just switched on, after a pause / loading screen, on an interior /
+			// worldspace change, or a jump of the player (fast travel within a worldspace).
+			bool presenceSnap = !wasOn_ || !(presenceDt <= kPresenceGapSeconds);
+			{
+				const void* cell = nullptr;
+				const void* world = nullptr;
+				bool interior = false;
+				float playerPos[3] = { player_[0], player_[1], player_[2] };
+				if (a_in.havePlayer) {
+					cell = a_in.cell;
+					interior = a_in.interior;
+					world = a_in.world;
+					std::copy_n(a_in.playerPos, 3, playerPos);
+				}
+				if ((cell != cell_ && (interior || interior_)) || world != world_ || !(Traits::Distance(playerPos, player_) <= kPresenceJumpUnits))
+					presenceSnap = true;
+				cell_ = cell;
+				world_ = world;
+				interior_ = interior;
+				std::copy_n(playerPos, 3, player_);
+			}
+			wasOn_ = a_in.on;
+			if (!a_in.on && !presence_.empty())
+				presence_.clear();
+			snap_ = presenceSnap;
+			alpha_ = presenceSnap ? 1.0f : static_cast<float>(1.0 - std::exp(-std::clamp(presenceDt, 0.0, kPresenceGapSeconds) / kPresenceSeconds));
+			return alpha_;
+		}
+
+		/// presence[light], a fresh state for a new NiLight at the address (A2 :731-738).
+		Entry* Touch(const void* a_light, const void* a_niLight, bool& o_fresh)
+		{
+			Entry* p = &presence_[a_light];
+			o_fresh = p->niLight != a_niLight;
+			if (o_fresh) {
+				*p = Entry{};
+				p->niLight = a_niLight;
+			}
+			return p;
+		}
+
+		static void BeginRooms(Entry* p) { p->roomCount = 0; }
+		static void AddRoom(Entry* p, const void* a_node)
+		{
+			if (p->roomCount < p->rooms.size())
+				p->rooms[p->roomCount++] = a_node;
+		}
+		static void SetRoomsOverflow(Entry* p, std::size_t a_rooms) { p->roomsOverflow = a_rooms > p->rooms.size(); }
+		/// Not uploaded (inactive shadow light): no copy when it leaves (A2 :766-767).
+		static void NotUploaded(Entry* p) { p->frame = 0; }
+
+		/// The step for a light in the lists (A2 :776-818). a_classify(bool& o_dynamic) -> bool: the census classification (called only
+		/// while the light is unclassified). Returns false when the light is dropped (no data yet: FadedOut); o_fading: uploaded below
+		/// its lodDimmer.
+		template <class Classify>
+		bool Step(Entry* p, bool a_fresh, Look& io_light, const LightInputs& a_in, Classify&& a_classify, bool& o_fading)
+		{
+			auto& light = io_light;
+			o_fading = false;
+			// (53q) A2: the light's lodDimmer smoothed (static lights), its last lit look kept for the frames it reads as faded out.
+			if (!p->classified) {
+				bool dynamic = false;
+				if (a_classify(dynamic)) {
+					p->classified = true;
+					p->dynamic = dynamic;
+				}
+			}
+			const bool moved = !a_fresh && !(Traits::Distance(a_in.anchor, p->anchor) <= kPresenceMoveUnits);
+			std::copy_n(a_in.anchor, 3, p->anchor);
+			const float lod = a_in.lod;  // (53s) the same value FillLightData used
+			float target = 0.0f;
+			if (a_in.lit && std::isfinite(lod) && lod > 1e-3f) {
+				p->data = light;
+				Traits::Fade(p->data) = Traits::Fade(light) / lod;
+				p->hasData = true;
+				std::copy_n(a_in.worldPos, 3, p->pos);
+				p->portalStrict = Traits::PortalStrict(light);
+				target = lod;
+			} else if (p->hasData) {
+				// Faded out now: the kept look with this frame's rooms, shadow fields, tag and position.
+				Look kept = p->data;
+				Traits::KeepFrame(kept, light);
+				light = kept;
+			}
+			const bool pass = snap_ || p->dynamic || moved;
+			p->level = pass ? target : p->level + (target - p->level) * alpha_;
+			p->target = target;  // (53s) PresenceShare
+			p->frame = frame_;
+			p->shadowFlag = Traits::Shadow(light);
+			if (!p->hasData)
+				return false;
+			Traits::Fade(light) = Traits::Fade(p->data) * p->level;
+			if (std::abs(p->level - target) > 0.01f * std::max(target, 0.05f))
+				o_fading = true;
+			return true;
+		}
+
+		/// Copies of static lights that left the lists this frame (A2 :842-873): decayed, erased below kPresenceDrop, emitted in the map's
+		/// iteration order through a_emit(const CopyOut<Look>&).
+		template <class Emit>
+		void Copies(Emit&& a_emit)
+		{
+			for (auto it = presence_.begin(); it != presence_.end();) {
+				auto& p = it->second;
+				if (p.frame == frame_) {
+					++it;
+					continue;
+				}
+				if (snap_ || p.frame == 0 || p.dynamic || !p.hasData || p.shadowFlag || p.roomsOverflow) {
+					it = presence_.erase(it);
+					continue;
+				}
+				p.level -= p.level * alpha_;
+				if (!(p.level >= kPresenceDrop)) {
+					it = presence_.erase(it);
+					continue;
+				}
+				CopyOut<Look> c;
+				c.light = it->first;
+				c.data = p.data;
+				c.level = p.level;
+				std::copy_n(p.pos, 3, c.pos);
+				c.portalStrict = p.portalStrict;
+				c.roomCount = p.roomCount;
+				c.rooms = p.rooms;
+				a_emit(c);
+				++it;
+			}
+		}
+
+		/// (53s) PresenceShare (LightLimitFix.cpp:519-530): a_enabled = Light Limit Fix loaded and Lights Fade In and Out on.
+		[[nodiscard]] float Share(const void* a_light, bool a_enabled) const
+		{
+			if (!a_enabled || !wasOn_)
+				return -1.0f;
+			const auto it = presence_.find(a_light);
+			if (it == presence_.end() || !it->second.hasData)
+				return 0.0f;  // new to the lists (or never lit): it fades in from 0 at its next update
+			const auto& p = it->second;
+			if (p.dynamic || !(p.target > 1e-3f) || !std::isfinite(p.level))
+				return 1.0f;  // passes through, or fading out (nothing to follow upward)
+			return std::clamp(p.level / p.target, 0.0f, 1.0f);
+		}
+
+		[[nodiscard]] bool Snap() const { return snap_; }
+		[[nodiscard]] float Alpha() const { return alpha_; }
+		[[nodiscard]] std::uint32_t Frame() const { return frame_; }
+		[[nodiscard]] std::size_t Size() const { return presence_.size(); }
+		[[nodiscard]] const Entry* Find(const void* a_light) const
+		{
+			const auto it = presence_.find(a_light);
+			return it == presence_.end() ? nullptr : &it->second;
+		}
+
+	private:
+		std::unordered_map<const void*, Entry> presence_;
+		std::chrono::steady_clock::time_point last_{};
+		std::uint32_t frame_ = 0;
+		const void* cell_ = nullptr;
+		const void* world_ = nullptr;
+		bool interior_ = false;
+		bool wasOn_ = false;
+		float player_[3]{};
+		bool snap_ = false;
+		float alpha_ = 1.0f;
+	};
+#if defined(_MSC_VER)
+#	pragma warning(pop)
+#endif
+}
