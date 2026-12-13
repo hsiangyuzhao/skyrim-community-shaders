@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "SceneCoreEngine.h"  // (S1.1a)
 
 #include "CasterFilter.h"
 #include "Wind.h"
@@ -13,7 +14,7 @@ namespace RayTracingScene
 {
 	namespace
 	{
-		constexpr std::uint32_t kChunkTriangles = 131072;
+		using RayTracingSceneCore::kChunkTriangles;  // (S1.1a) SceneCore.h
 		constexpr std::size_t kValidatePerFrame = 384;
 		constexpr std::uint32_t kSettleFrames = 30;     // a new cell waits this long before its capture starts
 		constexpr std::uint32_t kRecaptureFrames = 90;  // a changed cell is captured again at most this often
@@ -310,7 +311,7 @@ namespace RayTracingScene
 		// (48a) One landscape quadrant (17 x 17 vertices, 16 x 16 quads) into the cell's terrain chunk, positions relative to the cell's
 		// origin (as its static chunks). First the engine's CPU vertex copy (the 45e path, placed with the shape's world transform); without
 		// it the quadrant is rebuilt from LoadedLandData::heights (world heights; quadrant q covers x half q & 1, y half q >> 1, 128 units per
-		// vertex), accepted only where that agrees with the shape's own world bound.
+		// vertex), accepted only where that agrees with the shape's own world bound. (S1.1a) The quadrant itself: SceneCore::TerrainQuad.
 		const double originX = static_cast<double>(a_cell.x) * kCellUnits;
 		const double originY = static_cast<double>(a_cell.y) * kCellUnits;
 		static thread_local RawMesh mesh;
@@ -323,84 +324,20 @@ namespace RayTracingScene
 			     PlaceVertices(a_shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, originX, originY, placed, false);
 			stats_.skipped = savedSkips;
 		}
-		if (ok) {
+		const RayTracingSceneCore::LandQuad land{ a_land.heights[a_quad], a_land.percents[a_quad] };
+		const auto source = RayTracingSceneCore::TerrainQuad(a_quad, ok, mesh, placed, land, a_shape != nullptr,
+			a_shape ? RayTracingSceneCore::ToSphere(a_shape->worldBound) : RayTracingSceneCore::Sphere{}, originX, originY, config_.materials, a_material, o_chunk);
+		switch (source) {
+		case RayTracingSceneCore::TerrainQuadSource::Cpu:
 			++stats_.terrainQuadsCpu;
-		} else {
-			placed.clear();
-			const float qx = static_cast<float>(a_quad & 1) * 2048.0f, qy = static_cast<float>(a_quad >> 1) * 2048.0f;
-			bool finite = true;
-			for (std::uint32_t i = 0; i < 289; ++i) {
-				const float z = a_land.heights[a_quad][i];
-				finite = finite && std::isfinite(z) && std::abs(z) < 1.0e6f;
-				placed.push_back(qx + static_cast<float>(i % 17) * 128.0f);
-				placed.push_back(qy + static_cast<float>(i / 17) * 128.0f);
-				placed.push_back(z);
-			}
-			bool agrees = finite;
-			if (agrees && a_shape) {
-				const auto& b = a_shape->worldBound;
-				if (std::isfinite(b.radius) && b.radius > 0.0f) {
-					const double cx = originX + qx + 1024.0, cy = originY + qy + 1024.0;
-					agrees = std::abs(cx - b.center.x) < 1024.0 && std::abs(cy - b.center.y) < 1024.0;
-				}
-			}
-			if (!agrees) {
-				++stats_.terrainQuadsFailed;
-				return false;
-			}
+			return true;
+		case RayTracingSceneCore::TerrainQuadSource::Heights:
 			++stats_.terrainQuadsHeights;
+			return true;
+		default:
+			++stats_.terrainQuadsFailed;
+			return false;
 		}
-		const std::uint32_t base = o_chunk.Vertices();
-		o_chunk.positions.insert(o_chunk.positions.end(), placed.begin(), placed.end());
-		for (std::uint32_t y = 0; y < 16; ++y) {
-			for (std::uint32_t x = 0; x < 16; ++x) {
-				const std::uint32_t v0 = base + y * 17 + x, v1 = v0 + 1, v2 = v0 + 17, v3 = v2 + 1;
-				o_chunk.indices.insert(o_chunk.indices.end(), { v0, v1, v2, v1, v3, v2 });
-			}
-		}
-		if (config_.materials) {
-			// (48f) Capture Materials: per triangle the three corners' layer weights (5 bits x 6) and the quadrant's material | face normal. The
-			// weights come from the vertex copy's landscape blend weights (what the Lighting shader blends with); without them (heights path,
-			// or all zero) from LoadedLandData::percents, read as 0..100 for the five blended layers over the base (an approximation).
-			std::array<std::uint32_t, 289> weights{};
-			for (std::uint32_t i = 0; i < 289; ++i) {
-				float w[6]{};
-				bool fromVertex = false;
-				if (ok && mesh.landOffset != UINT32_MAX) {
-					const std::uint8_t* bytes = mesh.vertexBytes.data() + static_cast<std::size_t>(i) * mesh.stride + mesh.landOffset;
-					float sum = 0.0f;
-					for (int k = 0; k < 6; ++k) {
-						w[k] = static_cast<float>(bytes[k]);
-						sum += w[k];
-					}
-					fromVertex = sum >= 8.0f;
-				}
-				if (!fromVertex) {
-					float layers = 0.0f;
-					for (int k = 0; k < 5; ++k) {
-						w[k + 1] = std::min(static_cast<float>(static_cast<std::uint8_t>(a_land.percents[a_quad][i][k])), 100.0f);
-						layers += w[k + 1];
-					}
-					w[0] = std::max(100.0f - layers, 0.0f);
-				}
-				weights[i] = RayTracingRT::Attributes::PackTerrainWeights(w);
-			}
-			const std::size_t first = o_chunk.attributes.size();
-			o_chunk.attributes.resize(first + 16 * 16 * 2 * RayTracingRT::kAttributeWords);
-			std::uint32_t* out = o_chunk.attributes.data() + first;
-			const float* positions = o_chunk.positions.data();
-			const std::uint32_t* indices = o_chunk.indices.data() + o_chunk.indices.size() - 16 * 16 * 6;
-			for (std::uint32_t t = 0; t < 16 * 16 * 2; ++t) {
-				const std::uint32_t c0 = indices[t * 3], c1 = indices[t * 3 + 1], c2 = indices[t * 3 + 2];
-				out[t * 4 + 0] = weights[c0 - base];
-				out[t * 4 + 1] = weights[c1 - base];
-				out[t * 4 + 2] = weights[c2 - base];
-				out[t * 4 + 3] = RayTracingRT::Attributes::MaterialWord(a_material,
-					RayTracingRT::Attributes::PackFaceNormal(positions + static_cast<std::size_t>(c0) * 3, positions + static_cast<std::size_t>(c1) * 3,
-						positions + static_cast<std::size_t>(c2) * 3));
-			}
-		}
-		return true;
 	}
 
 	void Scene::UpdateTerrain(RayTracingRT::Backend& a_backend, std::int64_t a_deadline)
@@ -522,64 +459,11 @@ namespace RayTracingScene
 		a_cell.materials.clear();
 	}
 
-	std::uint64_t Scene::MortonKey(const float a_lo[3], const float a_hi[3])
-	{
-		// (47u) 2D Morton code of the box centre within the 4096-unit cell (x, y; 16 bits each over 8192 units: shapes may stick out), then
-		// the centre's height as the low bits: neighbours in the cell end up next to each other in the order.
-		auto spread = [](std::uint64_t a_v) {
-			a_v &= 0xFFFFull;
-			a_v = (a_v | (a_v << 8)) & 0x00FF00FFull;
-			a_v = (a_v | (a_v << 4)) & 0x0F0F0F0Full;
-			a_v = (a_v | (a_v << 2)) & 0x33333333ull;
-			a_v = (a_v | (a_v << 1)) & 0x55555555ull;
-			return a_v;
-		};
-		auto quantize = [](float a_value, float a_lo, float a_span) {
-			const float t = std::clamp((a_value - a_lo) / a_span, 0.0f, 1.0f);
-			return static_cast<std::uint64_t>(t * 65535.0f);
-		};
-		const float cx = 0.5f * (a_lo[0] + a_hi[0]), cy = 0.5f * (a_lo[1] + a_hi[1]), cz = 0.5f * (a_lo[2] + a_hi[2]);
-		const std::uint64_t morton = spread(quantize(cx, -2048.0f, 8192.0f)) | (spread(quantize(cy, -2048.0f, 8192.0f)) << 1);
-		return (morton << 16) | quantize(cz, -32768.0f, 65536.0f);
-	}
 
 	void Scene::FlushStaged(RayTracingRT::Backend& a_backend, Cell& a_cell)
 	{
-		// (47u) Spatial Static Chunks: the cell's shapes in Morton order of their box centres, filled into chunks of kChunkTriangles as
-		// before (a chunk closes once it holds at least that many). One- and two-sided shapes stay apart indoors (the window beams' face
-		// culling); outdoors they were staged on one side (no ray culls faces there).
-		// (48f) The order and the per-shape append live in MaterialAttributes.h (StagedOrder / AppendStagedShape), so the offline check runs this
-		// very code: a shape's attributes follow its triangles into the chunk in the same order.
-		std::vector<std::uint64_t> keys;
-		keys.reserve(a_cell.staged.size());
-		for (const auto& shape : a_cell.staged)
-			keys.push_back((static_cast<std::uint64_t>(shape.side) << 63) | (MortonKey(shape.lo, shape.hi) >> 1));
-		// Attributes only when every staged shape has them (a chunk's attributes must match its triangles one to one).
-		bool attributes = !a_cell.stageAttributes.empty();
-		for (const auto& shape : a_cell.staged)
-			attributes = attributes && shape.firstTriangle != UINT32_MAX;
-		for (const std::uint32_t i : RayTracingRT::Attributes::StagedOrder(keys)) {
-			const auto& shape = a_cell.staged[i];
-			const int side = shape.side;
-			if (!a_cell.current[side])
-				a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
-			auto& chunk = *a_cell.current[side];
-			// No per-shape reserve (an exact reserve per shape would copy the whole chunk again for every shape): geometric growth.
-			RayTracingRT::Attributes::AppendStagedShape(a_cell.stagePositions.data(), shape.firstVertex, shape.vertices, a_cell.stageIndices.data(), shape.firstIndex,
-				shape.indices, attributes ? a_cell.stageAttributes.data() : nullptr, shape.firstTriangle, chunk.positions, chunk.indices,
-				attributes ? &chunk.attributes : nullptr);
-			for (int k = 0; k < 3; ++k)  // (53o) its vertex colours go with it
-				chunk.colorSum[k] += shape.colorSum[k];
-			chunk.colorVertices += shape.colorVertices;
-			chunk.plainVertices += shape.plainVertices;
-			a_cell.currentGeometries[side].push_back(shape.geometry);
-			if (chunk.Triangles() >= kChunkTriangles)
-				CloseChunk(a_backend, a_cell, side);
-		}
-		a_cell.stagePositions = {};
-		a_cell.stageIndices = {};
-		a_cell.stageAttributes = {};
-		a_cell.staged = {};
+		// (47u) Spatial Static Chunks: the cell's shapes in Morton order (S1.1a: SceneCore::FlushStaged).
+		RayTracingSceneCore::FlushStaged(a_backend, a_cell);
 	}
 
 	void Scene::ReleaseAll(RayTracingRT::Backend& a_backend)
@@ -718,115 +602,52 @@ namespace RayTracingScene
 
 	void Scene::CloseChunk(RayTracingRT::Backend& a_backend, Cell& a_cell, int a_side)
 	{
-		// (46n) One side's chunk: one-sided shapes (a_side 0) and two-sided ones (1) never share a BLAS. 46g marked a whole chunk
-		// two-sided (triangle-cull-disable) if any shape in it was, which switched the face culling of the window-beam rays off
-		// for the one-sided glass pane Window Shadows Ultimate puts in front of its window mask: every beam was fully blocked.
-		auto& current = a_cell.current[a_side];
-		auto& shapes = a_cell.currentGeometries[a_side];
-		if (!current || current->Triangles() == 0) {
-			current.reset();
-			shapes.clear();
-			return;
-		}
-		const auto handle = a_backend.CreateBlas(std::move(current));
-		if (handle != RayTracingRT::kInvalidBlas) {
-			a_cell.blas.push_back(handle);
-			a_cell.chunkGeometries.push_back(std::move(shapes));
-			a_cell.chunkTwoSided.push_back(a_side == 1 ? 1 : 0);
-		}
-		shapes.clear();
-		current.reset();
+		// (46n) One side's chunk (S1.1a: SceneCore::CloseChunk).
+		RayTracingSceneCore::CloseChunk(a_backend, a_cell, a_side);
 	}
 
 	bool Scene::PlaceVertices(RE::BSGeometry* a_shape, const std::uint8_t* a_bytes, std::uint32_t a_count, std::uint32_t a_stride,
 		std::uint32_t a_positionOffset, bool a_fullPrecision, double a_originX, double a_originY, std::vector<float>& o_positions, bool a_local)
 	{
-		auto decode = [&](std::uint32_t a_index, bool a_full) -> RE::NiPoint3 {
-			const std::uint8_t* vertex = a_bytes + static_cast<std::size_t>(a_index) * a_stride + a_positionOffset;
-			if (a_full) {
-				float p[3];
-				std::memcpy(p, vertex, sizeof(p));
-				return { p[0], p[1], p[2] };
-			}
-			DirectX::PackedVector::HALF h[3];
-			std::memcpy(h, vertex, sizeof(h));
-			return { DirectX::PackedVector::XMConvertHalfToFloat(h[0]), DirectX::PackedVector::XMConvertHalfToFloat(h[1]),
-				DirectX::PackedVector::XMConvertHalfToFloat(h[2]) };
-		};
-		const RE::NiTransform& world = a_shape->world;
-		const auto& bound = a_shape->worldBound;
-
-		// (45e) Placement check: the shape's vertices, placed with its world transform, must lie in
-		// the bound sphere the engine itself computed for it (worldBound, used for its culling).
-		// Shapes that fail with the vertex format read from the descriptor are tried with the other
-		// position format; if neither fits they are left out (and keep their shadow-map shadow)
-		// instead of putting triangles in the wrong place.
-		auto maxDistance = [&](bool a_full) -> float {
-			float worst = 0.0f;
-			for (std::uint32_t i = 0; i < a_count; ++i) {
-				const RE::NiPoint3 p = world * decode(i, a_full);
-				const float dx = p.x - bound.center.x, dy = p.y - bound.center.y, dz = p.z - bound.center.z;
-				const float d2 = dx * dx + dy * dy + dz * dz;
-				if (!std::isfinite(d2))
-					return FLT_MAX;
-				worst = std::max(worst, d2);
-			}
-			return std::sqrt(worst);
-		};
-		const bool checkable = std::isfinite(bound.radius) && bound.radius > 0.0f && bound.radius < 1.0e6f &&
-		                       std::isfinite(bound.center.x) && std::isfinite(bound.center.y) && std::isfinite(bound.center.z);
-		const float limit = bound.radius * 1.5f + 32.0f;
-		bool full = a_fullPrecision;
-		if (checkable) {
-			++stats_.placementChecked;
-			const float primary = maxDistance(full);
-			if (primary > limit) {
-				const bool alternateFits = !full ? a_positionOffset + 12u <= a_stride : true;
-				const float alternate = alternateFits ? maxDistance(!full) : FLT_MAX;
-				if (alternate <= limit) {
-					full = !full;
-					++stats_.placementFixed;
-				} else {
-					++stats_.placementRejected;
-				}
-				if (stats_.placementLogged < 24) {
-					++stats_.placementLogged;
-					std::uint64_t descBits = 0;
-					if (auto* data = a_shape->GetGeometryRuntimeData().rendererData)
-						std::memcpy(&descBits, &data->vertexDesc, sizeof(descBits));
-					logger::warn("[RayTracing] Placement check: '{}' {} (desc 0x{:016X}, stride {}, position at {}, {} positions): "
-								 "bound centre ({:.0f}, {:.0f}, {:.0f}) radius {:.0f}, farthest vertex {:.0f} ({} {:.0f})",
-						a_shape->name.c_str(), alternate <= limit ? "fixed with the other position format" : "left out",
-						descBits, a_stride, a_positionOffset, a_fullPrecision ? "float" : "half", bound.center.x, bound.center.y,
-						bound.center.z, bound.radius, primary, a_fullPrecision ? "as half:" : "as float:", alternate);
-				}
-				if (alternate > limit)
-					return false;
-			}
-		} else {
+		// (45e) Placement check and placement: SceneCore::PlaceVertices (S1.1a); the counts and the log stay here.
+		RayTracingSceneCore::PlaceResult result;
+		const bool placed = RayTracingSceneCore::PlaceVertices(a_bytes, a_count, a_stride, a_positionOffset, a_fullPrecision, RayTracingSceneCore::ToXform(a_shape->world),
+			RayTracingSceneCore::ToSphere(a_shape->worldBound), a_originX, a_originY, o_positions, a_local, result);
+		switch (result.placement) {
+		case RayTracingSceneCore::Placement::Unchecked:
 			++stats_.placementUnchecked;
+			return placed;
+		case RayTracingSceneCore::Placement::Fits:
+			++stats_.placementChecked;
+			return placed;
+		case RayTracingSceneCore::Placement::Fixed:
+			++stats_.placementChecked;
+			++stats_.placementFixed;
+			break;
+		case RayTracingSceneCore::Placement::Rejected:
+			++stats_.placementChecked;
+			++stats_.placementRejected;
+			break;
 		}
-
-		o_positions.clear();
-		o_positions.reserve(static_cast<std::size_t>(a_count) * 3);
-		for (std::uint32_t i = 0; i < a_count; ++i) {
-			const RE::NiPoint3 local = decode(i, full);
-			if (a_local) {
-				o_positions.push_back(local.x);
-				o_positions.push_back(local.y);
-				o_positions.push_back(local.z);
-				continue;
-			}
-			const RE::NiPoint3 p = world * local;
-			o_positions.push_back(static_cast<float>(static_cast<double>(p.x) - a_originX));
-			o_positions.push_back(static_cast<float>(static_cast<double>(p.y) - a_originY));
-			o_positions.push_back(p.z);
+		const auto& bound = a_shape->worldBound;
+		if (stats_.placementLogged < 24) {
+			++stats_.placementLogged;
+			std::uint64_t descBits = 0;
+			if (auto* data = a_shape->GetGeometryRuntimeData().rendererData)
+				std::memcpy(&descBits, &data->vertexDesc, sizeof(descBits));
+			const bool fixed = result.placement == RayTracingSceneCore::Placement::Fixed;
+			logger::warn("[RayTracing] Placement check: '{}' {} (desc 0x{:016X}, stride {}, position at {}, {} positions): "
+						 "bound centre ({:.0f}, {:.0f}, {:.0f}) radius {:.0f}, farthest vertex {:.0f} ({} {:.0f})",
+				a_shape->name.c_str(), fixed ? "fixed with the other position format" : "left out", descBits, a_stride, a_positionOffset,
+				a_fullPrecision ? "float" : "half", bound.center.x, bound.center.y, bound.center.z, bound.radius, result.primary,
+				a_fullPrecision ? "as half:" : "as float:", result.alternate);
 		}
-		return true;
+		return placed;
 	}
 
 	bool Scene::ReadMesh(RE::BSTriShape* a_shape, bool a_landscape, RawMesh& o_mesh)
 	{
+		// (S1.1a) The engine reads (renderer data, the CPU copies, SEH-guarded) here; the layout and index rules in SceneCore.
 		auto& skipped = stats_.skipped;
 		auto* rendererData = a_shape->GetGeometryRuntimeData().rendererData;
 		if (!rendererData || !rendererData->rawVertexData) {
@@ -835,147 +656,60 @@ namespace RayTracingScene
 		}
 		const auto& counts = a_shape->GetTrishapeRuntimeData();
 		const std::uint32_t vertexCount = counts.vertexCount;
-		std::uint32_t triangleCount = counts.triangleCount;
+		const std::uint32_t triangleCount = counts.triangleCount;
 		if (vertexCount == 0) {
 			++skipped.badData;
 			return false;
 		}
-
-		std::uint64_t descBits = 0;
-		std::memcpy(&descBits, &rendererData->vertexDesc, sizeof(descBits));
-		const std::uint32_t stride = static_cast<std::uint32_t>(descBits & 0xF) * 4;
-		const auto flags = rendererData->vertexDesc.GetFlags();
-		if (!(flags & RE::BSGraphics::Vertex::VF_VERTEX) || stride == 0) {
-			++skipped.badData;
-			return false;
-		}
-		// Size of the position block = distance to the next attribute: 16 bytes (float3 + w) for
-		// full-precision meshes, 8 (half3 + w) otherwise.
-		const std::uint32_t positionOffset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
-		std::uint32_t next = stride;
-		for (std::uint32_t attribute = 1; attribute < RE::BSGraphics::Vertex::VA_COUNT; ++attribute) {
-			if (!(flags & (1u << attribute)))
-				continue;
-			const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(static_cast<RE::BSGraphics::Vertex::Attribute>(attribute));
-			if (offset > positionOffset && offset < next)
-				next = offset;
-		}
-		const std::uint32_t positionBytes = next - positionOffset;
-		const bool fullPrecision = positionBytes >= 12;
-		if (positionOffset + (fullPrecision ? 12u : 6u) > stride) {
-			++skipped.badData;
-			return false;
-		}
-		if (!fullPrecision && positionBytes < 6) {
+		const std::uint64_t descBits = RayTracingSceneCore::DescBits(rendererData->vertexDesc);
+		if (RayTracingSceneCore::MeshLayout(descBits, o_mesh) != RayTracingSceneCore::MeshSkip::None) {
 			++skipped.badData;
 			return false;
 		}
 
 		// The engine's CPU copy of the vertices, copied out first (bad pointers from mods are skipped).
-		o_mesh.vertexBytes.resize(static_cast<std::size_t>(vertexCount) * stride);
+		o_mesh.vertexBytes.resize(static_cast<std::size_t>(vertexCount) * o_mesh.stride);
 		if (!SafeCopy(o_mesh.vertexBytes.data(), rendererData->rawVertexData, o_mesh.vertexBytes.size())) {
 			++skipped.badData;
 			return false;
 		}
-
-		// Indices: the mesh's own, or the 16x16 quad grid every landscape quadrant uses. (45e) A
-		// landscape quadrant always gets the generated grid, whatever index data it carries: the
-		// game draws land with its own shared index buffer, and the quadrant's CPU index copy is not
-		// a plain triangle list of these 289 vertices (the upstream ray tracer ignores it as well).
-		o_mesh.indices.clear();
-		if (a_landscape && vertexCount == 289) {
-			o_mesh.indices.reserve(16 * 16 * 6);
-			for (std::uint32_t y = 0; y < 16; ++y) {
-				for (std::uint32_t x = 0; x < 16; ++x) {
-					const std::uint32_t v0 = y * 17 + x, v1 = v0 + 1, v2 = v0 + 17, v3 = v2 + 1;
-					o_mesh.indices.insert(o_mesh.indices.end(), { v0, v1, v2, v1, v3, v2 });
-				}
-			}
-			triangleCount = 16 * 16 * 2;
-		} else if (rendererData->rawIndexData && triangleCount > 0) {
-			static thread_local std::vector<std::uint16_t> indexCopy;
-			indexCopy.resize(static_cast<std::size_t>(triangleCount) * 3);
-			if (!SafeCopy(indexCopy.data(), rendererData->rawIndexData, indexCopy.size() * sizeof(std::uint16_t))) {
+		// Indices: the mesh's own CPU copy (landscape quadrants: the generated grid, SceneCore::MeshFinish).
+		const std::uint16_t* indexCopy = nullptr;
+		if (!(a_landscape && vertexCount == 289) && rendererData->rawIndexData && triangleCount > 0) {
+			static thread_local std::vector<std::uint16_t> copied;
+			copied.resize(static_cast<std::size_t>(triangleCount) * 3);
+			if (!SafeCopy(copied.data(), rendererData->rawIndexData, copied.size() * sizeof(std::uint16_t))) {
 				++skipped.badData;
 				return false;
 			}
-			o_mesh.indices.reserve(indexCopy.size());
-			for (const auto index : indexCopy) {
-				if (index >= vertexCount) {
-					++skipped.badData;
-					return false;
-				}
-				o_mesh.indices.push_back(index);
-			}
-		} else {
+			indexCopy = copied.data();
+		}
+		switch (RayTracingSceneCore::MeshFinish(descBits, vertexCount, triangleCount, a_landscape, indexCopy, o_mesh)) {
+		case RayTracingSceneCore::MeshSkip::None:
+			return true;
+		case RayTracingSceneCore::MeshSkip::NoCpuData:
 			++skipped.noCpuData;
 			return false;
+		default:
+			++skipped.badData;
+			return false;
 		}
-
-		o_mesh.vertexCount = vertexCount;
-		o_mesh.triangleCount = triangleCount;
-		o_mesh.stride = stride;
-		o_mesh.positionOffset = positionOffset;
-		o_mesh.fullPrecision = fullPrecision;
-		// (45h) Texcoord 0 (half2) and vertex colour (ubyte4) for alpha-tested shapes.
-		o_mesh.uvOffset = UINT32_MAX;
-		o_mesh.colorOffset = UINT32_MAX;
-		if (flags & RE::BSGraphics::Vertex::VF_UV) {
-			const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
-			if (offset + 4 <= stride)
-				o_mesh.uvOffset = offset;
-		}
-		if (flags & RE::BSGraphics::Vertex::VF_COLORS) {
-			const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_COLOR);
-			if (offset + 4 <= stride)
-				o_mesh.colorOffset = offset;
-		}
-		// (47l) The normal (ubyte4, xyz UNORM) for the foliage sway's wind mesh.
-		o_mesh.normalOffset = UINT32_MAX;
-		if (flags & RE::BSGraphics::Vertex::VF_NORMAL) {
-			const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_NORMAL);
-			if (offset + 4 <= stride)
-				o_mesh.normalOffset = offset;
-		}
-		// (48f) Landscape blend weights (the Lighting shader's LandBlendWeights1.xyzw / 2.xy: six unorm8 bytes used) for the terrain attributes.
-		o_mesh.landOffset = UINT32_MAX;
-		if (flags & RE::BSGraphics::Vertex::VF_LANDDATA) {
-			const std::uint32_t offset = rendererData->vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_LANDDATA);
-			if (offset + 6 <= stride)
-				o_mesh.landOffset = offset;
-		}
-		return true;
 	}
 
 	namespace
 	{
-		/// (53o) Shading Matches Screen: Vertex Colour. A shape's vertex colours as the Lighting shader applies them (the mesh has colours and the
-		/// material the Vertex Colors flag): summed into io_sum / io_colored; any other shape counts its vertices as white (io_plain). SEH-guarded.
-		void AddVertexColors(RE::BSGeometry* a_shape, const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_colorOffset, std::uint32_t a_vertices,
-			double io_sum[3], double& io_colored, double& io_plain, bool a_treeForced)
+		/// (53o) What the vertex-colour rule reads of a shape: its Lighting property and flags (S1.1a: SceneCore::VertexColored). SEH-guarded.
+		RayTracingSceneCore::ColorFacts ReadColorFacts(RE::BSGeometry* a_shape)
 		{
-			bool colored = false;
+			RayTracingSceneCore::ColorFacts facts;
 			__try {
 				auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
-				colored = lighting && a_colorOffset != UINT32_MAX && a_colorOffset + 3 <= a_stride &&
-				          (lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kVertexColors) ||
-				              (a_treeForced && lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim)));  // (53p) TREE_ANIM forces VC
+				facts.hasLighting = lighting != nullptr;
+				facts.shaderFlags = lighting ? lighting->flags.underlying() : 0;
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				colored = false;
+				facts = {};
 			}
-			if (!colored) {
-				io_plain += static_cast<double>(a_vertices);
-				return;
-			}
-			double sum[3] = { 0.0, 0.0, 0.0 };
-			for (std::uint32_t v = 0; v < a_vertices; ++v) {
-				const std::uint8_t* c = a_bytes + static_cast<std::size_t>(v) * a_stride + a_colorOffset;
-				for (int k = 0; k < 3; ++k)
-					sum[k] += static_cast<double>(c[k]) / 255.0;
-			}
-			for (int k = 0; k < 3; ++k)
-				io_sum[k] += sum[k];
-			io_colored += static_cast<double>(a_vertices);
+			return facts;
 		}
 	}
 
@@ -1002,67 +736,14 @@ namespace RayTracingScene
 			if (material != RayTracingRT::kNoMaterial)
 				a_cell.materials.push_back(material);
 		}
-		if (a_cell.spatial) {
-			// (47u) Spatial Static Chunks: staged; packed by place when the cell is complete (FlushStaged).
-			Cell::StagedShape staged;
-			staged.geometry = static_cast<std::uint32_t>(a_cell.geometries.size());
-			staged.firstVertex = static_cast<std::uint32_t>(a_cell.stagePositions.size() / 3);
-			staged.vertices = static_cast<std::uint32_t>(placed.size() / 3);
-			staged.firstIndex = static_cast<std::uint32_t>(a_cell.stageIndices.size());
-			staged.indices = static_cast<std::uint32_t>(mesh.indices.size());
-			// Outdoors no ray culls faces (window beams are interior only): one- and two-sided shapes may share a chunk there.
-			staged.side = a_cell.interior ? static_cast<std::uint8_t>(side) : 0u;
-			for (int a = 0; a < 3; ++a) {
-				staged.lo[a] = FLT_MAX;
-				staged.hi[a] = -FLT_MAX;
-			}
-			for (std::size_t v = 0; v + 2 < placed.size(); v += 3)
-				for (int a = 0; a < 3; ++a) {
-					staged.lo[a] = std::min(staged.lo[a], placed[v + a]);
-					staged.hi[a] = std::max(staged.hi[a], placed[v + a]);
-				}
-			if (attributes) {
-				// (48f) Staged with the shape; FlushStaged moves them with its triangles (same order).
-				staged.firstTriangle = static_cast<std::uint32_t>(a_cell.stageAttributes.size() / RayTracingRT::kAttributeWords);
-				if (!RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, placed.data(),
-						mesh.indices.data(), mesh.indices.size(), material, a_cell.stageAttributes))
-					staged.firstTriangle = UINT32_MAX;
-			}
-			if (config_.vertexColors && !a_landscape)  // (53o)
-				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices, config_.treeVertexColors);
-			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
-			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
-			a_cell.staged.push_back(staged);
-			a_cell.geometries.emplace_back(a_shape);
-			IndexGeometry(a_shape, true);
-			a_cell.triangles += mesh.triangleCount;
-			if (a_cell.interior)
-				a_cell.AddBounds(a_shape->worldBound);
-			if (a_landscape)
-				++a_cell.landQuads;
-			else
-				++a_cell.shapes;
-			return true;
-		}
-		if (!a_cell.current[side])
-			a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
-		auto& chunk = *a_cell.current[side];
-		if (attributes) {
-			// (48f) Before the triangles go in: a shape whose attributes cannot be made (never: ReadMesh checked the indices) breaks the chunk's
-			// one-to-one match, so the chunk then carries none (CreateBlas ignores a wrong size).
-			if (!RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, placed.data(),
-					mesh.indices.data(), mesh.indices.size(), material, chunk.attributes))
-				chunk.attributes.clear();
-		}
-		if (config_.vertexColors && !a_landscape)  // (53o)
-			AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices, config_.treeVertexColors);
-		const std::uint32_t base = chunk.Vertices();
-		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
-		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
-		for (const auto index : mesh.indices)
-			chunk.indices.push_back(base + index);
-
-		a_cell.currentGeometries[side].push_back(static_cast<std::uint32_t>(a_cell.geometries.size()));
+		// (S1.1a) Into the chunk (or staged, 47u): SceneCore::AppendPlaced.
+		RayTracingSceneCore::ColorFacts colors;
+		const bool countColors = config_.vertexColors && !a_landscape;  // (53o)
+		if (countColors)
+			colors = ReadColorFacts(a_shape);
+		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
+		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
+			countColors ? &colors : nullptr, config_.treeVertexColors);
 		a_cell.geometries.emplace_back(a_shape);
 		IndexGeometry(a_shape, true);
 		a_cell.triangles += mesh.triangleCount;
@@ -1072,11 +753,9 @@ namespace RayTracingScene
 			++a_cell.landQuads;
 		else
 			++a_cell.shapes;
-
-		if (chunk.Triangles() >= kChunkTriangles && gatherBackend_)
-			CloseChunk(*gatherBackend_, a_cell, side);
 		return true;
 	}
+
 
 	namespace
 	{
@@ -1114,7 +793,6 @@ namespace RayTracingScene
 
 		// (47h) Blend-only shapes traced as cut-outs (Cut-outs setting): a material at least this opaque, and this alpha threshold.
 		constexpr float kBlendCutoutMinMaterialAlpha = 254.0f / 255.0f;
-		constexpr float kBlendCutoutThreshold = 0.5f;
 
 		/// (47h) The diffuse texture keeps an alpha channel (a blend-only shape's shape is in it). BC1 counts as none.
 		bool TextureHasAlpha(ID3D11Texture2D* a_texture)
@@ -1148,50 +826,48 @@ namespace RayTracingScene
 		}
 	}
 
+	namespace
+	{
+		/// (S1.1a) What GetAlphaSource reads of a shape (SceneCore::AlphaFacts); a_allowBlend: the texture format is read for blend-only shapes.
+		RayTracingSceneCore::AlphaFacts ReadAlphaFacts(RE::BSGeometry* a_geometry, bool a_allowBlend)
+		{
+			RayTracingSceneCore::AlphaFacts facts;
+			const auto& runtime = a_geometry->GetGeometryRuntimeData();
+			auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+			auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
+			facts.hasLighting = lighting != nullptr;
+			facts.hasAlphaProperty = alpha != nullptr;
+			if (!lighting || !alpha)
+				return facts;
+			facts.alphaFlags = alpha->alphaFlags;
+			facts.alphaThreshold = alpha->alphaThreshold;
+			facts.shaderFlags = lighting->flags.underlying();
+			auto* rendererData = runtime.rendererData;
+			facts.hasRendererData = rendererData != nullptr;
+			if (!rendererData)
+				return facts;
+			facts.vertexDesc = RayTracingSceneCore::DescBits(rendererData->vertexDesc);
+			RawAlphaSource raw{};
+			facts.sourceRead = ReadAlphaSource(lighting, raw);
+			if (!facts.sourceRead)
+				return facts;
+			facts.texture = raw.texture;
+			facts.view = raw.view;
+			facts.materialAlpha = raw.materialAlpha;
+			std::copy_n(raw.uv, 4, facts.uv);
+			const bool blendOnly = a_allowBlend && !alpha->GetAlphaTesting() && alpha->GetAlphaBlending();
+			if (blendOnly && raw.materialAlpha >= kBlendCutoutMinMaterialAlpha)
+				facts.textureHasAlpha = TextureHasAlpha(raw.texture);
+			return facts;
+		}
+	}
+
 	bool Scene::GetAlphaSource(RE::BSGeometry* a_geometry, AlphaSource& o_source, bool a_allowBlend)
 	{
 		if (!a_geometry)
 			return false;
-		const auto& runtime = a_geometry->GetGeometryRuntimeData();
-		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
-		if (!lighting || !alpha)
-			return false;
-		// (47h) a_allowBlend: a blend-only shape (no alpha test) whose material is fully opaque and whose diffuse texture has an alpha
-		// channel: that alpha is its shape (a trellis, a carved arch), traced as a cut-out at half alpha.
-		const bool blendOnly = a_allowBlend && !alpha->GetAlphaTesting() && alpha->GetAlphaBlending();
-		if (!alpha->GetAlphaTesting() && !blendOnly)
-			return false;
-		if (!blendOnly) {
-			// The Lighting shader keeps a pixel when alpha >= its threshold: only the "greater" tests map to that.
-			const auto test = static_cast<RE::NiAlphaProperty::TestFunction>((alpha->alphaFlags >> 10) & 7);
-			if (test != RE::NiAlphaProperty::TestFunction::kGreater && test != RE::NiAlphaProperty::TestFunction::kGreaterEqual)
-				return false;
-		}
-		auto* rendererData = runtime.rendererData;
-		if (!rendererData)
-			return false;
-		const auto vertexFlags = rendererData->vertexDesc.GetFlags();
-		if (!(vertexFlags & RE::BSGraphics::Vertex::VF_UV))
-			return false;
-		RawAlphaSource raw{};
-		if (!ReadAlphaSource(lighting, raw))
-			return false;
-		if (blendOnly && (!(raw.materialAlpha >= kBlendCutoutMinMaterialAlpha) || !TextureHasAlpha(raw.texture)))
-			return false;
-		using F = RE::BSShaderProperty::EShaderPropertyFlag;
-		o_source.texture = raw.texture;
-		o_source.view = raw.view;
-		o_source.material.threshold = blendOnly ? kBlendCutoutThreshold : static_cast<float>(alpha->alphaThreshold) / 255.0f;
-		// (49h) Strict "greater" test (same switch as Hair: Ignore Faint Strands in RT): threshold 0 no longer keeps fully transparent texels.
-		if (!blendOnly && strictAlphaStatic.load() && static_cast<RE::NiAlphaProperty::TestFunction>((alpha->alphaFlags >> 10) & 7) == RE::NiAlphaProperty::TestFunction::kGreater)
-			o_source.material.threshold = (static_cast<float>(alpha->alphaThreshold) + 0.5f) / 255.0f;
-		o_source.material.alphaScale = raw.materialAlpha;
-		std::copy_n(raw.uv, 4, o_source.material.uvTransform);
-		// Lighting.hlsl: alpha *= vertex colour alpha, except for tree-animated and LOD shapes.
-		o_source.vertexAlpha = (vertexFlags & RE::BSGraphics::Vertex::VF_COLORS) && lighting->flags.any(F::kVertexColors) &&
-		                       lighting->flags.none(F::kTreeAnim, F::kLODObjects, F::kHDLODObjects);
-		return true;
+		// (S1.1a) The rules: SceneCore::AlphaSourceFrom.
+		return RayTracingSceneCore::AlphaSourceFrom(ReadAlphaFacts(a_geometry, a_allowBlend), a_allowBlend, strictAlphaStatic.load(), o_source);
 	}
 
 	namespace
@@ -1348,27 +1024,40 @@ namespace RayTracingScene
 		}
 	}
 
+	namespace
+	{
+		/// (S1.1a) What AcquireShapeMaterial reads of a shape (SceneCore::MaterialFacts): the diffuse texture and texcoord transform, the emission
+		/// (OwnEmit / External Emittance / glow map) and True PBR.
+		RayTracingSceneCore::MaterialFacts ReadMaterialFacts(RE::BSGeometry* a_geometry)
+		{
+			RayTracingSceneCore::MaterialFacts facts;
+			const auto& runtime = a_geometry->GetGeometryRuntimeData();
+			auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+			facts.hasLighting = lighting != nullptr;
+			if (!lighting)
+				return facts;
+			RawAlphaSource raw{};
+			facts.sourceRead = ReadAlphaSource(lighting, raw);
+			if (!facts.sourceRead)
+				return facts;
+			facts.texture = raw.texture;
+			facts.view = raw.view;
+			std::copy_n(raw.uv, 4, facts.uv);
+			// (48g) Its own emissive colour x multiplier (OwnEmit shapes: lamps, glowing objects). (48h) Plus Lighting.hlsl's EmitColor and glow
+			// map for "Material Hits: Glow" (External Emittance windows, glow-map shapes; the glow texture gets its own copy).
+			ReadShapeEmission(a_geometry, lighting, facts.emission);
+			facts.truePbr = IsTruePbr(lighting);
+			return facts;
+		}
+	}
+
 	std::uint16_t Scene::AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry) const
 	{
 		// (48f) The diffuse texture the Lighting shader samples, with its texcoord transform (ReadAlphaSource reads the same fields).
 		if (!config_.materials || !a_geometry || !a_backend.MaterialsEnabled())
 			return RayTracingRT::kNoMaterial;
-		const auto& runtime = a_geometry->GetGeometryRuntimeData();
-		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		if (!lighting)
-			return RayTracingRT::kNoMaterial;
-		RawAlphaSource raw{};
-		if (!ReadAlphaSource(lighting, raw))
-			return RayTracingRT::kNoMaterial;
-		// (48g) Its own emissive colour x multiplier (OwnEmit shapes: lamps, glowing objects). (48h) Plus Lighting.hlsl's EmitColor and glow
-		// map for "Material Hits: Glow" (External Emittance windows, glow-map shapes; the glow texture gets its own copy).
-		RayTracingRT::MaterialEmission emission;
-		ReadShapeEmission(a_geometry, lighting, emission);
-		// (53o) Shading Matches Screen: True PBR (TruePBR.cpp's test: kVertexLighting marks a PBR material, feature default / landscape LOD blend).
-		std::uint32_t pad = 0;
-		if (config_.pbrMaterials && IsTruePbr(lighting))
-			pad |= RayTracingRT::Backend::kMatPadPbr;
-		return a_backend.AcquireMaterial(raw.texture, raw.view, raw.uv, &emission, pad);
+		// (S1.1a) The engine reads here, the acquire in SceneCore::AcquireShapeMaterial.
+		return RayTracingSceneCore::AcquireShapeMaterial(a_backend, config_.materials, config_.pbrMaterials, ReadMaterialFacts(a_geometry));
 	}
 
 	std::uint16_t Scene::AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const
@@ -1695,95 +1384,27 @@ namespace RayTracingScene
 		auto* data = a_shape->GetGeometryRuntimeData().rendererData;
 		const auto& counts = a_shape->GetTrishapeRuntimeData();
 		const MeshKey key{ data, counts.vertexCount, counts.triangleCount, static_cast<std::uint8_t>(source.vertexAlpha ? 2 : 1) };
-		auto releaseIfUnused = [&](decltype(meshes_)::iterator a_it) {
-			if (a_it->second.users == 0) {
-				a_backend.ReleaseBlas(a_it->second.blas);
-				alphaStats.meshTriangles -= std::min<std::uint64_t>(alphaStats.meshTriangles, a_it->second.triangles);
-				meshes_.erase(a_it);
-			}
+		// (S1.1a) The BLAS / texture / record / material: SceneCore::CaptureAlphaShape; the engine mesh is read through the reader only when new.
+		RayTracingSceneCore::MeshReader reader;
+		reader.read = [&](RawMesh& o_mesh) { return ReadMesh(a_shape, false, o_mesh); };
+		reader.place = [&](const RawMesh& a_mesh, std::vector<float>& o_local) {
+			return PlaceVertices(a_shape, a_mesh.vertexBytes.data(), a_mesh.vertexCount, a_mesh.stride, a_mesh.positionOffset, a_mesh.fullPrecision, 0.0, 0.0, o_local, true);
 		};
-		auto it = meshes_.find(key);
-		if (it == meshes_.end()) {
-			if (!a_allowNewMeshes) {
-				++stats_.objects.overBudget;
-				return false;
-			}
-			static thread_local RawMesh mesh;
-			static thread_local std::vector<float> local;
-			if (counts.triangleCount == 0 || counts.triangleCount > kAlphaMaxTriangles || !ReadMesh(a_shape, false, mesh) || mesh.uvOffset == UINT32_MAX ||
-				mesh.triangleCount > kAlphaMaxTriangles) {
-				++alphaStats.failedMesh;
-				return false;
-			}
-			if (!PlaceVertices(a_shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, 0.0, 0.0,
-					local, true)) {
-				++alphaStats.failedMesh;
-				return false;
-			}
-			auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
-			geometry->positions = local;
-			geometry->indices = mesh.indices;
-			// Per triangle corner: the vertex's half2 texcoord as stored (non-finite halves -> 0) and
-			// its vertex alpha (1 when the Lighting shader ignores it).
-			geometry->alphaUV.resize(mesh.indices.size() * 2);
-			const bool vertexAlpha = key.kind == 2 && mesh.colorOffset != UINT32_MAX;
-			for (std::size_t k = 0; k < mesh.indices.size(); ++k) {
-				const std::uint8_t* vertex = mesh.vertexBytes.data() + static_cast<std::size_t>(mesh.indices[k]) * mesh.stride;
-				std::uint32_t uv;
-				std::memcpy(&uv, vertex + mesh.uvOffset, sizeof(uv));
-				if ((uv & 0x7C00u) == 0x7C00u)
-					uv &= 0xFFFF0000u;
-				if ((uv & 0x7C000000u) == 0x7C000000u)
-					uv &= 0x0000FFFFu;
-				const float alpha = vertexAlpha ? static_cast<float>(vertex[mesh.colorOffset + 3]) / 255.0f : 1.0f;
-				geometry->alphaUV[k * 2] = uv;
-				geometry->alphaUV[k * 2 + 1] = std::bit_cast<std::uint32_t>(alpha);
-			}
-			// (48f) Capture Materials: texcoords + face normal per triangle (the material is the shape's own: the instance carries it).
-			if (config_.materials && a_backend.MaterialsEnabled())
-				RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(), mesh.indices.data(),
-					mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
-			if (config_.vertexColors)  // (53o)
-				AddVertexColors(a_shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
-					geometry->plainVertices, config_.treeVertexColors);
-			const auto handle = a_backend.CreateBlas(std::move(geometry));
-			if (handle == RayTracingRT::kInvalidBlas) {
-				++alphaStats.failedRecord;
-				return false;
-			}
-			it = meshes_.emplace(key, SharedMesh{ handle, 0, mesh.triangleCount }).first;
-			alphaStats.meshTriangles += mesh.triangleCount;
+		const RayTracingSceneCore::CaptureConfig config{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy };
+		const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(a_shape) : RayTracingSceneCore::ColorFacts{};
+		RayTracingSceneCore::MaterialFacts material;
+		if (config_.materials) {  // (48h) the emission the cut-out's material gets
+			auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get());
+			ReadShapeEmission(a_shape, lighting, material.emission);
 		}
-		const auto texture = a_backend.AcquireAlphaTexture(source.texture, source.view);
-		if (texture == RayTracingRT::kInvalidAlphaTexture) {
-			++alphaStats.failedTexture;
-			releaseIfUnused(it);
+		RayTracingSceneCore::ShapeState state;
+		if (!RayTracingSceneCore::CaptureAlphaShape(a_backend, meshes_, config,
+				RayTracingSceneCore::AlphaCaptureStats{ alphaStats.failedMesh, alphaStats.failedTexture, alphaStats.failedRecord, alphaStats.meshTriangles, stats_.objects.overBudget },
+				key, counts.triangleCount, a_allowNewMeshes, reader, source, colors, material, state))
 			return false;
-		}
-		const auto info = a_backend.CreateAlphaInfo(it->second.blas, texture, source.material);
-		if (info == RayTracingRT::kInvalidAlphaInfo) {
-			++alphaStats.failedRecord;
-			a_backend.ReleaseAlphaTexture(texture);
-			releaseIfUnused(it);
-			return false;
-		}
-		++it->second.users;
 		o_shape = ObjectShape{};
+		static_cast<RayTracingSceneCore::ShapeState&>(o_shape) = state;
 		o_shape.geometry = RE::NiPointer<RE::BSGeometry>(a_shape);
-		o_shape.key = key;
-		o_shape.blas = it->second.blas;
-		o_shape.alpha = true;
-		o_shape.texture = texture;
-		o_shape.info = info;
-		o_shape.material = RayTracingRT::kNoMaterial;
-		if (config_.materials) {  // (48f)
-			// (48h) Cut-outs get Lighting.hlsl's emission too (only for "Material Hits: Glow": their own-emit product stays 0, as 48g).
-			RayTracingRT::MaterialEmission emission;
-			ReadShapeEmission(a_shape, netimmerse_cast<RE::BSLightingShaderProperty*>(a_shape->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get()),
-				emission);
-			std::fill_n(emission.ownProduct, 3, 0.0f);
-			o_shape.material = a_backend.AcquireMaterial(source.texture, source.view, source.material.uvTransform, &emission, 0u, config_.leafCopy);  // (53p)
-		}
 		MarkWindCandidate(o_shape, a_shape);  // (47l)
 		return true;
 	}
@@ -1825,52 +1446,9 @@ namespace RayTracingScene
 		// Not drawn by the game either: detached from the scene graph or hidden.
 		if (!geometry->parent || geometry->GetFlags().any(RE::NiAVObject::Flag::kHidden))
 			return;
-		// (45h) An alpha shape only once its BLAS and texture are ready. (46g) Any shape only once handed off.
-		if (!a_shape.shown || (a_shape.alpha && !a_shape.ready))
-			return;
-		// This frame's transform: doors swing, items fall, activators animate.
-		const RE::NiTransform& world = geometry->world;
-		// (47l) Foliage sway: its wind BLAS once built (same triangles in the same order: the alpha record stays valid), else the frozen one.
-		const auto blas = a_shape.windReady && a_shape.windBlas != RayTracingRT::kInvalidBlas ? a_shape.windBlas : a_shape.blas;
-		RayTracingRT::Instance instance{ blas, world.translate.x, world.translate.y, world.translate.z };
-		for (int r = 0; r < 3; ++r)
-			for (int c = 0; c < 3; ++c)
-				instance.m[r][c] = world.rotate.entry[r][c] * world.scale;
-		instance.category = a_shape.alpha ? RayTracingRT::kCategoryAlpha : a_category;
-		instance.twoSided = a_shape.alpha || a_shape.twoSided;  // (46g)
-		{
-			// (47n) Moved since the last frame it was traced (a door swinging, an item falling): RTAO keeps a tight history where its
-			// rays hit it. Compared with our own copy of its last transform (the engine's previousWorld is not refreshed for idle objects).
-			const float now[12] = { world.translate.x, world.translate.y, world.translate.z, world.scale, world.rotate.entry[0][0], world.rotate.entry[0][1],
-				world.rotate.entry[0][2], world.rotate.entry[1][0], world.rotate.entry[1][1], world.rotate.entry[1][2], world.rotate.entry[2][0], world.rotate.entry[2][2] };
-			bool moved = false;
-			if (a_shape.lastWorldValid) {
-				for (int i = 0; i < 12 && !moved; ++i)
-					moved = std::abs(now[i] - a_shape.lastWorld[i]) > (i < 3 ? 0.01f : 1e-4f);
-			}
-			std::copy_n(now, 12, a_shape.lastWorld);
-			a_shape.lastWorldValid = true;
-			instance.moving = moved;
-		}
-		if (a_shape.alpha)
-			instance.alphaInfo = a_shape.info;
-		// (48f) Capture Materials: the shape's own material, and the frozen mesh's attributes (also for its wind BLAS: same triangles, same order).
-		instance.material = a_shape.material;
-		instance.attrBlas = a_shape.blas;
-		if (a_expected) {
-			instance.refID = a_refID;
-			instance.label = geometry->name.c_str();
-			const auto& b = geometry->worldBound;
-			if (std::isfinite(b.radius) && b.radius > 0.0f) {
-				instance.hasExpected = true;
-				const float center[3] = { b.center.x, b.center.y, b.center.z };
-				for (int a = 0; a < 3; ++a) {
-					instance.expectMin[a] = static_cast<double>(center[a]) - b.radius;
-					instance.expectMax[a] = static_cast<double>(center[a]) + b.radius;
-				}
-			}
-		}
-		o_instances.push_back(instance);
+		// (S1.1a) The instance: SceneCore::AppendShapeInstance.
+		RayTracingSceneCore::AppendShapeInstance(a_shape, a_category, RayTracingSceneCore::ToXform(geometry->world), a_refID, a_expected,
+			RayTracingSceneCore::ToSphere(geometry->worldBound), a_expected ? geometry->name.c_str() : nullptr, o_instances);
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -1915,8 +1493,6 @@ namespace RayTracingScene
 		const bool opaqueWanted = a_kind == ObjectKind::Tree ? config_.trees : config_.objects;
 		CollectObjectShapes(a_root, allowTreeAnim, allowCutout, 0, shapes);
 
-		static thread_local RawMesh mesh;
-		static thread_local std::vector<float> local;
 		for (const auto& [shape, alpha, foliage] : shapes) {
 			if (alpha) {
 				// (45h) Traced with its cut-out; if that is not possible the 45g rules decide.
@@ -1934,36 +1510,18 @@ namespace RayTracingScene
 			auto* data = shape->GetGeometryRuntimeData().rendererData;
 			const auto& counts = shape->GetTrishapeRuntimeData();
 			const MeshKey key{ data, counts.vertexCount, counts.triangleCount };
-			auto it = meshes_.find(key);
-			if (it == meshes_.end()) {
-				// A mesh seen for the first time: its BLAS in the shape's own space, shared by every
-				// object that uses the same engine mesh (all copies of a tree, a door, a plate).
-				if (!a_allowNewMeshes) {
-					++stats_.objects.overBudget;
-					continue;
-				}
-				if (!ReadMesh(shape, false, mesh))
-					continue;
-				if (!PlaceVertices(shape, mesh.vertexBytes.data(), mesh.vertexCount, mesh.stride, mesh.positionOffset, mesh.fullPrecision, 0.0,
-						0.0, local, true))
-					continue;
-				auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
-				geometry->positions = local;
-				geometry->indices = mesh.indices;
-				// (48f) Capture Materials: texcoords + face normal per triangle (shared mesh: the material is each shape's own, on its instance).
-				if (config_.materials && a_backend.MaterialsEnabled())
-					RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(),
-						mesh.indices.data(), mesh.indices.size(), RayTracingRT::kNoMaterial, geometry->attributes);
-				if (config_.vertexColors)  // (53o)
-					AddVertexColors(shape, mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, geometry->colorSum, geometry->colorVertices,
-						geometry->plainVertices, config_.treeVertexColors);
-				const auto handle = a_backend.CreateBlas(std::move(geometry));
-				if (handle == RayTracingRT::kInvalidBlas)
-					continue;
-				it = meshes_.emplace(key, SharedMesh{ handle, 0, mesh.triangleCount }).first;
-				stats_.objects.meshTriangles += mesh.triangleCount;
-			}
-			++it->second.users;
+			// (S1.1a) The shared BLAS (made when the mesh is seen for the first time): SceneCore::CaptureOpaqueMesh.
+			RayTracingSceneCore::MeshReader reader;
+			reader.read = [&](RawMesh& o_mesh) { return ReadMesh(shape, false, o_mesh); };
+			reader.place = [&](const RawMesh& a_mesh, std::vector<float>& o_local) {
+				return PlaceVertices(shape, a_mesh.vertexBytes.data(), a_mesh.vertexCount, a_mesh.stride, a_mesh.positionOffset, a_mesh.fullPrecision, 0.0, 0.0, o_local, true);
+			};
+			const RayTracingSceneCore::CaptureConfig captureConfig{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy };
+			const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(shape) : RayTracingSceneCore::ColorFacts{};
+			RayTracingSceneCore::MeshShareMap::iterator it;
+			if (!RayTracingSceneCore::CaptureOpaqueMesh(a_backend, meshes_, captureConfig, stats_.objects.meshTriangles, stats_.objects.overBudget, key, a_allowNewMeshes, reader,
+					colors, it))
+				continue;
 			ObjectShape objectShape;
 			objectShape.geometry = RE::NiPointer<RE::BSGeometry>(shape);
 			objectShape.key = key;
@@ -2593,9 +2151,8 @@ namespace RayTracingScene
 				const double y = static_cast<double>(cell->y) * kCellUnits;
 				// (46g) A cell's chunks only once the whole cell is handed off (never chunk by chunk).
 				for (std::size_t i = 0; cell->shown && i < cell->blas.size(); ++i) {
-					RayTracingRT::Instance instance{ cell->blas[i], x, y, 0.0 };
-					instance.category = RayTracingRT::kCategoryCell;
-					instance.twoSided = i >= cell->chunkTwoSided.size() || cell->chunkTwoSided[i] != 0;  // (46g)
+					// (S1.1a) SceneCore::ChunkInstance. (46g) Two-sided unless known one-sided.
+					RayTracingRT::Instance instance = RayTracingSceneCore::ChunkInstance(cell->blas[i], x, y, i >= cell->chunkTwoSided.size() || cell->chunkTwoSided[i] != 0);
 					if (a_expected && i < cell->chunkGeometries.size()) {
 						// (45f) The box of the live bound spheres of the shapes baked into this chunk.
 						for (int a = 0; a < 3; ++a) {
@@ -2622,12 +2179,8 @@ namespace RayTracingScene
 				for (const auto& shape : cell->alphaShapes)
 					AppendShapeInstance(shape, RayTracingRT::kCategoryAlpha, 0, a_expected, o_instances);
 				// (48a) Its terrain (RT reflections only; kCategoryTerrain: its own instance mask). Not a caster: no expected box.
-				if (terrain_ && cell->shown && cell->terrainBlas != RayTracingRT::kInvalidBlas) {
-					RayTracingRT::Instance instance{ cell->terrainBlas, x, y, 0.0 };
-					instance.category = RayTracingRT::kCategoryTerrain;
-					instance.twoSided = false;
-					o_instances.push_back(instance);
-				}
+				if (terrain_ && cell->shown && cell->terrainBlas != RayTracingRT::kInvalidBlas)
+					o_instances.push_back(RayTracingSceneCore::TerrainInstance(cell->terrainBlas, x, y));  // (S1.1a)
 			}
 		}
 		AppendObjectInstances(objects_, o_instances, a_expected);
@@ -3106,13 +2659,9 @@ namespace RayTracingScene
 			return;
 		const auto& runtime = a_triShape->GetGeometryRuntimeData();
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		if (!lighting || lighting->flags.none(RE::BSShaderProperty::EShaderPropertyFlag::kTreeAnim) || !runtime.rendererData)
-			return;
-		// The Lighting vertex shader sways along the vertex normal by the vertex alpha: both must be in the mesh.
-		const auto flags = runtime.rendererData->vertexDesc.GetFlags();
-		if (!(flags & RE::BSGraphics::Vertex::VF_COLORS) || !(flags & RE::BSGraphics::Vertex::VF_NORMAL))
-			return;
-		a_shape.windCandidate = true;
+		// (S1.1a) The rule: SceneCore::WindCandidate.
+		a_shape.windCandidate = RayTracingSceneCore::WindCandidate(lighting != nullptr, lighting ? lighting->flags.underlying() : 0, runtime.rendererData != nullptr,
+			runtime.rendererData ? RayTracingSceneCore::DescBits(runtime.rendererData->vertexDesc) : 0);
 	}
 
 	void Scene::ReleaseWind(RayTracingRT::Backend& a_backend, ObjectShape& a_shape)
@@ -3156,28 +2705,13 @@ namespace RayTracingScene
 				return false;
 			}
 			auto geometry = std::make_unique<RayTracingRT::WindGeometry>();
-			geometry->vertices.resize(mesh.vertexCount);
-			bool anyAlpha = false;
-			for (std::uint32_t v = 0; v < mesh.vertexCount; ++v) {
-				const std::uint8_t* vertex = mesh.vertexBytes.data() + static_cast<std::size_t>(v) * mesh.stride;
-				auto& out = geometry->vertices[v];
-				out.position[0] = local[static_cast<std::size_t>(v) * 3];
-				out.position[1] = local[static_cast<std::size_t>(v) * 3 + 1];
-				out.position[2] = local[static_cast<std::size_t>(v) * 3 + 2];
-				std::uint32_t normal;
-				std::memcpy(&normal, vertex + mesh.normalOffset, sizeof(normal));
-				const std::uint8_t alpha = vertex[mesh.colorOffset + 3];
-				out.normalAlpha = (normal & 0x00FFFFFFu) | (static_cast<std::uint32_t>(alpha) << 24);
-				anyAlpha = anyAlpha || alpha != 0;
-			}
-			if (!anyAlpha) {
+			// (S1.1a) The wind source's vertices (normal + vertex alpha): SceneCore::BuildWindGeometry.
+			if (!RayTracingSceneCore::BuildWindGeometry(mesh, local, a_shape.key.kind == 0, *geometry)) {
 				frozen->second.windAlpha = -1;  // every copy of this mesh stays frozen
 				a_shape.windNone = true;
 				return false;
 			}
 			frozen->second.windAlpha = 1;
-			geometry->indices = mesh.indices;
-			geometry->opaque = a_shape.key.kind == 0;
 			const std::uint32_t source = a_backend.CreateWindSource(std::move(geometry));
 			if (source == UINT32_MAX) {
 				a_shape.windNone = true;  // refused (size, VRAM budget): stays frozen until it is captured again

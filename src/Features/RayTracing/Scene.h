@@ -2,6 +2,7 @@
 
 #include "Backend.h"
 #include "Relevance.h"  // (47u)
+#include "SceneCore.h"  // (S1.1a) the capture computations on plain facts
 
 #include <deque>
 
@@ -523,29 +524,10 @@ namespace RayTracingScene
 		std::uint32_t windCulled_ = 0;  // (47u)
 		// (45e) Objects: one BLAS per distinct engine mesh (in the shape's own space), one TLAS
 		// instance per shape with the shape's world transform of the frame.
-		struct MeshKey
-		{
-			const void* data = nullptr;  // BSGraphics::TriShape, shared by every copy of a mesh
-			std::uint32_t vertices = 0;
-			std::uint32_t triangles = 0;
-			std::uint8_t kind = 0;       // (45h) 0 opaque, 1 alpha-tested, 2 alpha-tested with vertex alpha
-			bool operator==(const MeshKey&) const = default;
-		};
-		struct MeshKeyHash
-		{
-			std::size_t operator()(const MeshKey& a_key) const noexcept
-			{
-				return std::hash<const void*>()(a_key.data) ^ (static_cast<std::size_t>(a_key.vertices) << 20) ^ a_key.triangles ^
-				       (static_cast<std::size_t>(a_key.kind) << 40);
-			}
-		};
-		struct SharedMesh
-		{
-			RayTracingRT::BlasHandle blas = RayTracingRT::kInvalidBlas;
-			std::uint32_t users = 0;
-			std::uint32_t triangles = 0;
-			std::int8_t windAlpha = 0;  // (47l) 0 not looked at, 1 some vertex alpha > 0, -1 none (never sways)
-		};
+		// (S1.1a) SceneCore.h: the shared-mesh key and entry.
+		using MeshKey = RayTracingSceneCore::MeshKey;
+		using MeshKeyHash = RayTracingSceneCore::MeshKeyHash;
+		using SharedMesh = RayTracingSceneCore::SharedMesh;
 		// (47n) Foliage sway: a wind source per engine mesh (the backend's, shared by its instances) and a wind instance (BLAS) per
 		// swaying shape with its leaf-animation node (held, so its per-plant values stay readable).
 		struct WindSourceRef
@@ -560,31 +542,10 @@ namespace RayTracingScene
 			std::uint32_t poseFrame = UINT32_MAX;
 			std::uint32_t outsideFrames = 0;  // (47u) consecutive frames outside the early region (culled from kCullAfterFrames on)
 		};
-		struct ObjectShape
+		// (S1.1a) Its plain state is SceneCore's ShapeState (key, BLAS, flags, alpha record, wind, last transform, material).
+		struct ObjectShape : RayTracingSceneCore::ShapeState
 		{
 			RE::NiPointer<RE::BSGeometry> geometry;  // holds the mesh (the key) alive too
-			MeshKey key;
-			RayTracingRT::BlasHandle blas = RayTracingRT::kInvalidBlas;
-			bool registered = false;  // in the caster filter
-			bool ready = false;       // (45j) BLAS (and texture) ready: in the TLAS
-			bool shown = false;       // (46g) handed off: in the TLAS and (unless Foliage Both) out of the cascades
-			bool twoSided = false;    // (46g) drawn two-sided by the engine: its instance keeps triangle-cull-disable (beam rays cull)
-			bool foliage = false;     // (45j) a vegetation cut-out (Foliage setting)
-			// (45h) Alpha-tested: its texture and record (both released with the shape).
-			bool alpha = false;
-			RayTracingRT::AlphaTexture texture = RayTracingRT::kInvalidAlphaTexture;
-			std::uint32_t info = RayTracingRT::kInvalidAlphaInfo;
-			// (47l) Foliage sway. A candidate: tree-animated, with vertex colours and normals. (47n) Its own wind BLAS (within the sway
-			// radius) replaces the frozen one in its instance once built (windReady, set by UpdateWind); the frozen BLAS stays its fallback.
-			bool windCandidate = false;
-			bool windNone = false;       // never sways (no vertex alpha, no wind BLAS possible)
-			bool windReady = false;
-			RayTracingRT::BlasHandle windBlas = RayTracingRT::kInvalidBlas;
-			// (47n) Its transform the last time its instance was written (moving instances: RTAO's dynamic-occluder flag).
-			mutable float lastWorld[12]{};
-			mutable bool lastWorldValid = false;
-			// (48f) Capture Materials: its material (diffuse texture + texcoord transform; kNoMaterial = none), released with the shape.
-			std::uint16_t material = RayTracingRT::kNoMaterial;
 		};
 
 		struct TrackedRef
@@ -594,7 +555,8 @@ namespace RayTracingScene
 			bool disabled = false;
 		};
 
-		struct Cell
+		// (S1.1a) The chunk-building part (current chunks, staged shapes, BLASes per chunk) is SceneCore's ChunkCell.
+		struct Cell : RayTracingSceneCore::ChunkCell
 		{
 			RE::TESObjectCELL* cell = nullptr;
 			RE::FormID formID = 0;
@@ -610,34 +572,9 @@ namespace RayTracingScene
 			std::vector<RE::NiPointer<RE::TESObjectREFR>> pending;
 			std::vector<TrackedRef> tracked;
 			std::vector<RE::NiPointer<RE::BSGeometry>> geometries;
-			// (46n) Chunks being filled: [0] one-sided shapes (and landscape), [1] two-sided shapes. A BLAS never mixes them, so
-			// a one-sided window pane (Window Shadows Ultimate) keeps its face culling for the window-beam rays.
-			std::unique_ptr<RayTracingRT::ChunkGeometry> current[2];
-			std::vector<std::uint32_t> currentGeometries[2];  // indices into `geometries` of the shapes in current[side]
-			// (47u) Spatial Static Chunks: the whole cell's shapes, packed into chunks by place once the capture is complete.
-			struct StagedShape
-			{
-				std::uint32_t geometry = 0;      // index into `geometries`
-				std::uint32_t firstVertex = 0, vertices = 0;
-				std::uint32_t firstIndex = 0, indices = 0;  // into stageIndices (relative to the shape's first vertex)
-				float lo[3]{}, hi[3]{};
-				std::uint8_t side = 0;
-				std::uint32_t firstTriangle = UINT32_MAX;  // (48f) into stageAttributes (kAttributeWords per triangle); UINT32_MAX = none
-				double colorSum[3] = { 0.0, 0.0, 0.0 };     // (53o) vertex colours (ChunkGeometry::colorSum)
-				double colorVertices = 0.0, plainVertices = 0.0;
-			};
-			bool spatial = false;  // captured with Spatial Static Chunks (fixed for the capture)
-			std::vector<float> stagePositions;
-			std::vector<std::uint32_t> stageIndices;
-			std::vector<std::uint32_t> stageAttributes;  // (48f) Capture Materials: the staged shapes' attributes, packed with them
 			// (48f) Capture Materials: the materials its chunk shapes hold (one per shape; released with the capture).
 			std::vector<std::uint16_t> materials;
 			std::uint16_t terrainMaterials[4] = { RayTracingRT::kNoMaterial, RayTracingRT::kNoMaterial, RayTracingRT::kNoMaterial, RayTracingRT::kNoMaterial };
-			std::vector<StagedShape> staged;
-			std::vector<RayTracingRT::BlasHandle> blas;
-			// (45f) Per BLAS: the shapes (indices into `geometries`) it was made from (for the self-check).
-			std::vector<std::vector<std::uint32_t>> chunkGeometries;
-			std::vector<std::uint8_t> chunkTwoSided;  // (46g) per BLAS: two-sided shapes (keeps triangle-cull-disable); (46n) never mixed
 			// (45j) Resumable capture: shapes of pending[cursor] already taken, and its 3D then.
 			std::uint32_t shapeSkip = 0;
 			const RE::NiAVObject* resumeRoot = nullptr;
@@ -713,23 +650,9 @@ namespace RayTracingScene
 		void CloseChunk(RayTracingRT::Backend& a_backend, Cell& a_cell, int a_side);
 		/// (47u) Spatial Static Chunks: the staged shapes of a complete cell into chunks, in Morton order.
 		void FlushStaged(RayTracingRT::Backend& a_backend, Cell& a_cell);
-		static std::uint64_t MortonKey(const float a_lo[3], const float a_hi[3]);
 
-		/// The engine's CPU copy of a shape's mesh, read and validated.
-		struct RawMesh
-		{
-			std::vector<std::uint8_t> vertexBytes;
-			std::vector<std::uint32_t> indices;
-			std::uint32_t vertexCount = 0;
-			std::uint32_t triangleCount = 0;
-			std::uint32_t stride = 0;
-			std::uint32_t positionOffset = 0;
-			bool fullPrecision = false;
-			std::uint32_t uvOffset = UINT32_MAX;     // (45h) half2 texcoord 0, when the mesh has one
-			std::uint32_t colorOffset = UINT32_MAX;  // (45h) ubyte4 vertex colour, when the mesh has one
-			std::uint32_t normalOffset = UINT32_MAX;  // (47l) ubyte4 normal, when the mesh has one
-			std::uint32_t landOffset = UINT32_MAX;    // (48f) landscape blend weights (6 x unorm8 used), when the mesh has them
-		};
+		/// The engine's CPU copy of a shape's mesh, read and validated (SceneCore.h).
+		using RawMesh = RayTracingSceneCore::RawMesh;
 		// (47l) Foliage sway.
 		/// Per frame after the objects: the candidates within the sway radius get a wind BLAS (a few new ones per frame unless
 		/// a_allowNew is false), those beyond it give theirs back; windReady. With sway off (or Foliage not ray traced) every wind BLAS
@@ -819,13 +742,7 @@ namespace RayTracingScene
 		void ReleaseTerrain(RayTracingRT::Backend& a_backend, Cell& a_cell);
 		/// (45h) The shape's cut-out as the ray tracer needs it: the game's diffuse texture, threshold,
 		/// material alpha and texcoord transform; false when it cannot be traced (SEH-guarded).
-		struct AlphaSource
-		{
-			ID3D11Texture2D* texture = nullptr;
-			ID3D11ShaderResourceView* view = nullptr;
-			RayTracingRT::AlphaMaterial material{};
-			bool vertexAlpha = false;  // the Lighting shader multiplies the vertex colour's alpha in
-		};
+		using AlphaSource = RayTracingSceneCore::AlphaSource;
 		/// (47h) a_allowBlend: also a blend-only shape with a fully opaque material and an alpha channel (threshold 0.5).
 		static bool GetAlphaSource(RE::BSGeometry* a_geometry, AlphaSource& o_source, bool a_allowBlend = false);
 		/// (49h) SceneConfig::strictAlpha for GetAlphaSource (static; set by Configure, read by the capture lanes).

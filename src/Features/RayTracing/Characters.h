@@ -52,6 +52,10 @@ namespace RayTracingSnapshot
 {
 	struct Context;
 }
+namespace RayTracingCharacterCore
+{
+	struct SkinFacts;  // (S1.1a) CharacterCore.h
+}
 
 namespace RayTracingCharacters
 {
@@ -358,6 +362,10 @@ namespace RayTracingCharacters
 		/// (53k) a_inherit: a content-only re-capture of this (retiring) shape: its material and attribute range are kept (Keep Materials).
 		std::unique_ptr<Shape> Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry, std::uint64_t a_signature,
 			const Shape* a_inherit = nullptr);
+		/// (S1.1a) What Capture reads of a shape for CharacterCore::CaptureSkin (vertex data, partitions, bones, bounds, material); fills
+		/// io_shape.skin and io_shape.bones.
+		static void ReadSkinFacts(const Actor& a_actor, RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, RE::NiAlphaProperty* a_alpha, Shape& io_shape,
+			RayTracingCharacterCore::SkinFacts& o_facts);
 		/// (53k) The refresh log and the 10 s "top churning shapes" summary.
 		void NoteRefresh(const Actor& a_actor, const Shape& a_shape, const char* a_reason, float a_move, const char* a_action);
 		struct ChurnEntry

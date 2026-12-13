@@ -1,5 +1,8 @@
 #include "Characters.h"
 
+#include "CharacterCore.h"   // (S1.1a)
+#include "SceneCoreEngine.h"  // (S1.1a)
+
 #include "CasterFilter.h"
 #include "RayProbe.h"
 
@@ -19,7 +22,6 @@ namespace RayTracingCharacters
 	{
 		constexpr std::uint32_t kMaxNodesPerActor = 4096;
 		constexpr std::uint32_t kMaxPartitions = 64;
-		constexpr std::uint32_t kPlacementSamples = 64;
 		constexpr std::uint32_t kLogLimit = 16;
 		constexpr float kStaleDistance = 512.0f;          // skeleton root this far from its actor: not animated, not traced
 
@@ -38,109 +40,6 @@ namespace RayTracingCharacters
 				return f.QuadPart > 0 ? 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
 			}();
 			return toMs;
-		}
-
-		/// (53v) A unit normal as two octahedral snorm16 halves (x low, y high; SkinCharactersCS OctDecode).
-		std::uint32_t OctEncode(float a_x, float a_y, float a_z)
-		{
-			const float s = std::abs(a_x) + std::abs(a_y) + std::abs(a_z);
-			float x = s > 1e-20f ? a_x / s : 0.0f, y = s > 1e-20f ? a_y / s : 0.0f;
-			if (a_z < 0.0f) {
-				const float ox = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
-				const float oy = (1.0f - std::abs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
-				x = ox;
-				y = oy;
-			}
-			auto q = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)) & 0xFFFF); };
-			return q(x) | (q(y) << 16);
-		}
-
-		/// (53v) Smooth-Surface Ray Start: the shape's vertex normals in its own space (SkinGeometry::normals): the mesh's own (VA_NORMAL, xyz UNORM8)
-		/// where it has them, else (no normal block, or a vertex with a degenerate one) the area-weighted face normals of the triangles using it,
-		/// summed over every vertex at the same position (UV seams split vertices; the surface is smooth across them), turned outward from the
-		/// shape's centre on the whole. Empty only when nothing could be made (the shape is traced without its smooth start).
-		std::vector<std::uint32_t> MakeVertexNormals(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::uint8_t* a_bytes,
-			std::uint32_t a_stride, std::uint32_t a_normalOffset, std::uint32_t a_vertexCount)
-		{
-			std::vector<float> n(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-			std::vector<std::uint8_t> have(a_vertexCount, 0);
-			std::uint32_t missing = a_vertexCount;
-			if (a_bytes && a_normalOffset != UINT32_MAX && a_normalOffset + 3 <= a_stride) {
-				missing = 0;
-				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-					const std::uint8_t* p = a_bytes + static_cast<std::size_t>(v) * a_stride + a_normalOffset;
-					const float x = p[0] * (2.0f / 255.0f) - 1.0f, y = p[1] * (2.0f / 255.0f) - 1.0f, z = p[2] * (2.0f / 255.0f) - 1.0f;
-					const float len = std::sqrt(x * x + y * y + z * z);
-					if (len > 0.5f) {
-						n[v * 3 + 0] = x / len;
-						n[v * 3 + 1] = y / len;
-						n[v * 3 + 2] = z / len;
-						have[v] = 1;
-					} else
-						++missing;
-				}
-			}
-			if (missing > 0) {
-				// Face normals (the winding's own sign), welded by position.
-				std::vector<float> f(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-				for (std::size_t t = 0; t + 2 < a_indices.size(); t += 3) {
-					const float* a = a_positions.data() + static_cast<std::size_t>(a_indices[t]) * 3;
-					const float* b = a_positions.data() + static_cast<std::size_t>(a_indices[t + 1]) * 3;
-					const float* c = a_positions.data() + static_cast<std::size_t>(a_indices[t + 2]) * 3;
-					const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-					const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-					for (int k = 0; k < 3; ++k)
-						for (int c3 = 0; c3 < 3; ++c3)
-							f[static_cast<std::size_t>(a_indices[t + k]) * 3 + c3] += g[c3];
-				}
-				std::unordered_map<std::uint64_t, std::array<float, 3>> welded;
-				welded.reserve(a_vertexCount);
-				auto key = [&](std::uint32_t v) {
-					const float* p = a_positions.data() + static_cast<std::size_t>(v) * 3;
-					auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
-					return q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42);
-				};
-				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-					auto& s = welded[key(v)];
-					for (int c3 = 0; c3 < 3; ++c3)
-						s[c3] += f[static_cast<std::size_t>(v) * 3 + c3];
-				}
-				// Outward on the whole: the sum of n . (p - centre) over the vertices positive.
-				double centre[3] = { 0.0, 0.0, 0.0 };
-				for (std::uint32_t v = 0; v < a_vertexCount; ++v)
-					for (int c3 = 0; c3 < 3; ++c3)
-						centre[c3] += a_positions[static_cast<std::size_t>(v) * 3 + c3];
-				for (double& c3 : centre)
-					c3 /= std::max<std::uint32_t>(a_vertexCount, 1);
-				double outward = 0.0;
-				std::vector<float> computed(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-					const auto& s = welded[key(v)];
-					const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-					if (len <= 1e-20f)
-						continue;
-					for (int c3 = 0; c3 < 3; ++c3) {
-						computed[static_cast<std::size_t>(v) * 3 + c3] = s[c3] / len;
-						outward += computed[static_cast<std::size_t>(v) * 3 + c3] * (a_positions[static_cast<std::size_t>(v) * 3 + c3] - centre[c3]);
-					}
-				}
-				const float sign = outward < 0.0 ? -1.0f : 1.0f;
-				for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-					if (have[v])
-						continue;
-					for (int c3 = 0; c3 < 3; ++c3)
-						n[static_cast<std::size_t>(v) * 3 + c3] = computed[static_cast<std::size_t>(v) * 3 + c3] * sign;
-				}
-			}
-			std::vector<std::uint32_t> packed(a_vertexCount);
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-				const float* p = n.data() + static_cast<std::size_t>(v) * 3;
-				if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f))
-					packed[v] = OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
-				else
-					packed[v] = OctEncode(p[0], p[1], p[2]);
-			}
-			return packed;
 		}
 
 		/// Copies engine-owned memory; false instead of a crash if a mod left a bad pointer.
@@ -672,32 +571,18 @@ namespace RayTracingCharacters
 			}
 		}
 
-		/// (46m) Bone world * skin-to-bone for every bone (NiTransform::operator*, inlined: rotate = W.R * S.R, scale = W.s * S.s,
-		/// translate = W.t + (W.R * S.t) * W.s), stored as 12 floats (rotation * scale, translation relative to a_origin).
-		/// One pass, no copies; SEH: false on a bad read, a missing bone, or a non-finite / huge value.
+		/// (46m) Every bone's node world transform and skin-to-bone transform (S1.1a: the matrices are CharacterCore::BoneMatrices). SEH: a node may be gone.
 		template <class B>
-		bool ReadBoneMatrices(const B* a_bones, std::size_t a_count, const double a_origin[3], float* o_out)
+		bool ReadBoneFacts(const B* a_bones, std::size_t a_count, RayTracingCharacterCore::BoneFacts* o_facts)
 		{
 			__try {
 				for (std::size_t i = 0; i < a_count; ++i) {
 					const RE::NiAVObject* node = a_bones[i].node.get();
+					o_facts[i].present = node != nullptr;
 					if (!node)
 						return false;
-					const RE::NiTransform& w = node->world;
-					const RE::NiTransform& s = a_bones[i].skinToBone;
-					const float scale = w.scale * s.scale;
-					const float wt[3] = { w.translate.x, w.translate.y, w.translate.z };
-					float* out = o_out + i * 12;
-					for (int r = 0; r < 3; ++r) {
-						const float w0 = w.rotate.entry[r][0], w1 = w.rotate.entry[r][1], w2 = w.rotate.entry[r][2];
-						for (int c = 0; c < 3; ++c)
-							out[r * 4 + c] = (w0 * s.rotate.entry[0][c] + w1 * s.rotate.entry[1][c] + w2 * s.rotate.entry[2][c]) * scale;
-						const float t = wt[r] + (w0 * s.translate.x + w1 * s.translate.y + w2 * s.translate.z) * w.scale;
-						out[r * 4 + 3] = static_cast<float>(static_cast<double>(t) - a_origin[r]);
-					}
-					for (int k = 0; k < 12; ++k)
-						if (!(std::fabs(out[k]) <= 1.0e6f))  // also NaN
-							return false;
+					o_facts[i].world = RayTracingSceneCore::ToXform(node->world);
+					o_facts[i].skinToBone = RayTracingSceneCore::ToXform(a_bones[i].skinToBone);
 				}
 				return true;
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -849,12 +734,6 @@ namespace RayTracingCharacters
 			bool started_ = false;
 			std::uint32_t workers_ = 0;
 		};
-
-		RE::NiPoint3 Apply(const float* a_m, const float a_p[3])
-		{
-			return { a_m[0] * a_p[0] + a_m[1] * a_p[1] + a_m[2] * a_p[2] + a_m[3], a_m[4] * a_p[0] + a_m[5] * a_p[1] + a_m[6] * a_p[2] + a_m[7],
-				a_m[8] * a_p[0] + a_m[9] * a_p[1] + a_m[10] * a_p[2] + a_m[11] };
-		}
 
 		enum class Reject
 		{
@@ -1210,12 +1089,17 @@ namespace RayTracingCharacters
 
 	bool Characters::ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices)
 	{
-		// (46m) One pass straight into the matrices (no copies of the nodes / transforms first).
+		// (46m) One pass straight into the matrices (no copies of the nodes / transforms first). (S1.1a) The transforms are read here, the
+		// matrices made by CharacterCore::BoneMatrices.
 		const std::size_t count = a_shape.bones.size();
 		if (count == 0)
 			return false;
 		o_matrices.resize(count * 12);
-		return ReadBoneMatrices(a_shape.bones.data(), count, a_origin, o_matrices.data());
+		static thread_local std::vector<RayTracingCharacterCore::BoneFacts> facts;
+		facts.resize(count);
+		if (!ReadBoneFacts(a_shape.bones.data(), count, facts.data()))
+			return false;
+		return RayTracingCharacterCore::BoneMatrices(facts.data(), count, a_origin, o_matrices.data());
 	}
 
 	void Characters::ReadActor(Actor& a_actor, bool a_scan, bool a_content)
@@ -1249,6 +1133,156 @@ namespace RayTracingCharacters
 				a_actor.bonesRead += static_cast<std::uint32_t>(shape->bones.size());
 		}
 		a_actor.readOk = true;
+	}
+
+	void Characters::ReadSkinFacts(const Actor& a_actor, RE::BSGeometry* a_geometry, RE::BSLightingShaderProperty* a_lighting, RE::NiAlphaProperty* a_alpha, Shape& io_shape,
+		RayTracingCharacterCore::SkinFacts& o_facts)
+	{
+		// (S1.1a) Everything Characters::Capture read of a shape before 54's seam, in the same order and with the same guards; a read that
+		// fails stops the reads that depend on it (CharacterCore::CaptureSkin then rejects the shape at the matching step).
+		auto& f = o_facts;
+		const auto& runtime = a_geometry->GetGeometryRuntimeData();
+		auto* skin = runtime.skinInstance.get();
+		f.skinned = skin != nullptr;
+		f.dynamic = a_geometry->GetType().get() == RE::BSGeometry::Type::kDynamicTriShape;
+		const std::uint8_t* rawVertices = nullptr;
+		std::vector<RE::NiSkinPartition::Partition> partitions;
+		SkinRefs refs;
+		std::uint64_t partitionMask = ~0ull;
+		if (skin) {
+			f.refsRead = ReadSkinRefs(skin, refs);
+			f.partitionCount = refs.partitions;
+			f.boneCount = refs.boneCount;
+			if (!f.refsRead || refs.partitions == 0 || refs.partitions > kMaxPartitions || refs.boneCount == 0 || refs.boneCount > 256)
+				return;
+			partitions.resize(refs.partitions);
+			f.partitionsRead = SafeCopy(partitions.data(), refs.partitionData, partitions.size() * sizeof(RE::NiSkinPartition::Partition)) && partitions[0].buffData;
+			if (!f.partitionsRead)
+				return;
+			RE::BSGraphics::TriShape buffer{};
+			f.buffer0Read = SafeCopy(&buffer, partitions[0].buffData, sizeof(buffer));
+			if (!f.buffer0Read)
+				return;
+			f.vertexDesc = RayTracingSceneCore::DescBits(buffer.vertexDesc);
+			rawVertices = buffer.rawVertexData;
+			f.vertexCount = refs.vertexCount;
+			partitionMask = PartitionMask(skin, refs.partitions);
+			io_shape.skin = RE::NiPointer<RE::NiSkinInstance>(skin);
+		} else {
+			f.hasRendererData = runtime.rendererData != nullptr;
+			if (f.dynamic || !runtime.rendererData)
+				return;
+			f.vertexDesc = RayTracingSceneCore::DescBits(runtime.rendererData->vertexDesc);
+			rawVertices = runtime.rendererData->rawVertexData;
+			f.vertexCount = a_geometry->AsTriShape() ? a_geometry->AsTriShape()->GetTrishapeRuntimeData().vertexCount : 0;
+		}
+		const std::uint32_t vertexCount = f.vertexCount;
+		f.hasRawVertices = rawVertices != nullptr;
+		const std::uint32_t stride = RayTracingSceneCore::Vertex::Stride(f.vertexDesc);
+		if (vertexCount == 0 || vertexCount > 65535 || stride == 0 || (!rawVertices && !f.dynamic))
+			return;
+		if (rawVertices) {
+			f.bytes.resize(static_cast<std::size_t>(vertexCount) * stride);
+			f.vertexCopyRead = SafeCopy(f.bytes.data(), rawVertices, f.bytes.size());
+			if (!f.vertexCopyRead)
+				return;
+		}
+		// Positions: the morphed ones of a BSDynamicTriShape (face).
+		if (f.dynamic) {
+			auto& dynamicData = static_cast<RE::BSDynamicTriShape*>(a_geometry)->GetDynamicTrishapeRuntimeData();
+			f.morphed.resize(static_cast<std::size_t>(vertexCount) * 4);
+			{
+				RE::BSSpinLockGuard lock(dynamicData.lock);
+				if (dynamicData.dynamicData && dynamicData.dataSize >= f.morphed.size() * sizeof(float))
+					f.morphedRead = SafeCopy(f.morphed.data(), dynamicData.dynamicData, f.morphed.size() * sizeof(float));
+			}
+		}
+		// Indices (visible partitions) and the bone palettes.
+		if (skin) {
+			f.partitions.resize(partitions.size());
+			for (std::size_t p = 0; p < partitions.size(); ++p) {
+				const auto& partition = partitions[p];
+				auto& out = f.partitions[p];
+				out.numBones = partition.numBones;
+				if (partition.numBones > 0 && partition.numBones <= 256 && partition.bones) {
+					out.palette.resize(partition.numBones);
+					if (!SafeCopy(out.palette.data(), partition.bones, out.palette.size() * sizeof(std::uint16_t)))
+						out.palette.clear();
+				}
+				out.triangles = partition.triangles;
+				out.hasBuffer = partition.buffData != nullptr;
+				out.visible = (partitionMask & (1ull << p)) != 0;
+				if (!out.visible || partition.triangles == 0 || !partition.buffData)
+					continue;
+				RE::BSGraphics::TriShape buffer{};
+				out.bufferRead = SafeCopy(&buffer, partition.buffData, sizeof(buffer)) && buffer.rawIndexData;
+				if (!out.bufferRead)
+					return;
+				out.indices.resize(static_cast<std::size_t>(partition.triangles) * 3);
+				out.indicesRead = SafeCopy(out.indices.data(), buffer.rawIndexData, out.indices.size() * sizeof(std::uint16_t));
+				if (!out.indicesRead)
+					return;
+			}
+		} else {
+			f.rigidTriangles = a_geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount;
+			f.rigidHasIndexData = runtime.rendererData->rawIndexData != nullptr;
+			if (f.rigidTriangles == 0 || !f.rigidHasIndexData)
+				return;
+			f.rigidIndices.resize(static_cast<std::size_t>(f.rigidTriangles) * 3);
+			f.rigidIndicesRead = SafeCopy(f.rigidIndices.data(), runtime.rendererData->rawIndexData, f.rigidIndices.size() * sizeof(std::uint16_t));
+			if (!f.rigidIndicesRead)
+				return;
+		}
+		// Bones: the skin's list (world * skin-to-bone) or the shape itself (rigid).
+		if (skin) {
+			static thread_local std::vector<RE::NiAVObject*> boneNodes;
+			static thread_local std::vector<RE::NiSkinData::BoneData> boneData;
+			boneNodes.resize(refs.boneCount);
+			boneData.resize(refs.boneCount);
+			f.boneListRead = SafeCopy(boneNodes.data(), refs.bones, boneNodes.size() * sizeof(RE::NiAVObject*)) &&
+			                 SafeCopy(boneData.data(), refs.boneData, boneData.size() * sizeof(RE::NiSkinData::BoneData));
+			if (!f.boneListRead)
+				return;
+			io_shape.bones.resize(refs.boneCount);
+			f.bones.resize(refs.boneCount);
+			for (std::uint32_t i = 0; i < refs.boneCount; ++i) {
+				if (!boneNodes[i])
+					return;  // f.bones[i].present stays false: "a bone is missing"
+				io_shape.bones[i].node = RE::NiPointer<RE::NiAVObject>(boneNodes[i]);
+				io_shape.bones[i].skinToBone = boneData[i].skinToBone;
+				f.bones[i].present = true;
+				f.bones[i].skinToBone = RayTracingSceneCore::ToXform(boneData[i].skinToBone);
+			}
+		} else {
+			io_shape.bones.resize(1);
+			io_shape.bones[0].node = RE::NiPointer<RE::NiAVObject>(a_geometry);
+			f.bones.resize(1);
+			f.bones[0].present = true;
+		}
+		// The bone transforms of this frame (SEH: a node may be gone).
+		if (!ReadBoneFacts(io_shape.bones.data(), io_shape.bones.size(), f.bones.data()))
+			f.bones.clear();  // "bone transforms unreadable"
+		f.shapeBound = RayTracingSceneCore::ToSphere(a_geometry->worldBound);
+		f.rootBound = RayTracingSceneCore::ToSphere(a_actor.root->worldBound);
+		const auto rootTranslate = a_actor.root->world.translate;
+		f.origin[0] = rootTranslate.x;
+		f.origin[1] = rootTranslate.y;
+		f.origin[2] = rootTranslate.z;
+		// Material and cut-out inputs.
+		f.hasLighting = a_lighting != nullptr;
+		f.shaderFlags = a_lighting ? a_lighting->flags.underlying() : 0;
+		if (a_alpha) {
+			f.alphaFlags = a_alpha->alphaFlags;
+			f.alphaThreshold = a_alpha->alphaThreshold;
+		}
+		RawAlpha raw{};
+		f.alphaRead = a_lighting && ReadAlpha(a_lighting, raw);
+		if (f.alphaRead) {
+			f.texture = raw.texture;
+			f.view = raw.view;
+			f.materialAlpha = raw.materialAlpha;
+			std::copy_n(raw.uv, 4, f.uv);
+		}
 	}
 
 	std::unique_ptr<Characters::Shape> Characters::Capture(RayTracingRT::Backend& a_backend, Actor& a_actor, RE::BSGeometry* a_geometry,
@@ -1321,520 +1355,56 @@ namespace RayTracingCharacters
 		shape->hair = hair;
 		shape->partClass = PartClassOf(a_geometry, lighting, hair, physics, a_actor.ref.get());  // (53z)
 
-		// --- Vertex data: the skin partition's (skinned) or the shape's own CPU copy (rigid).
-		auto* skin = runtime.skinInstance.get();
-		const bool dynamic = a_geometry->GetType().get() == RE::BSGeometry::Type::kDynamicTriShape;
-		std::uint32_t vertexCount = 0;
-		RE::BSGraphics::VertexDesc vertexDesc{};
-		const std::uint8_t* rawVertices = nullptr;
-		std::vector<RE::NiSkinPartition::Partition> partitions;
-		SkinRefs refs;
-		std::uint64_t partitionMask = ~0ull;
-		if (skin) {
-			if (!ReadSkinRefs(skin, refs) || refs.partitions == 0 || refs.partitions > kMaxPartitions) {
-				++stats_.skipNoCpuData;
-				logOther("no skin data / partitions");
-				return nullptr;
-			}
-			if (refs.boneCount == 0 || refs.boneCount > 256) {
-				++stats_.skipBadData;
-				logOther("bone count out of range");
-				return nullptr;
-			}
-			partitions.resize(refs.partitions);
-			if (!SafeCopy(partitions.data(), refs.partitionData, partitions.size() * sizeof(RE::NiSkinPartition::Partition)) || !partitions[0].buffData) {
-				++stats_.skipNoCpuData;
-				logOther("skin partitions unreadable");
-				return nullptr;
-			}
-			RE::BSGraphics::TriShape buffer{};
-			if (!SafeCopy(&buffer, partitions[0].buffData, sizeof(buffer))) {
-				++stats_.skipNoCpuData;
-				return nullptr;
-			}
-			vertexDesc = buffer.vertexDesc;
-			rawVertices = buffer.rawVertexData;
-			vertexCount = refs.vertexCount;
-			partitionMask = PartitionMask(skin, refs.partitions);
-			shape->skin = RE::NiPointer<RE::NiSkinInstance>(skin);
-		} else {
-			if (dynamic || !runtime.rendererData) {
-				++stats_.skipGeometryType;
-				return nullptr;
-			}
-			vertexDesc = runtime.rendererData->vertexDesc;
-			rawVertices = runtime.rendererData->rawVertexData;
-			vertexCount = a_geometry->AsTriShape() ? a_geometry->AsTriShape()->GetTrishapeRuntimeData().vertexCount : 0;
+		// (S1.1a) The engine reads of the vertex data, partitions, bones and material (SEH-guarded) into SceneCore facts; the capture itself in
+		// CharacterCore::CaptureSkin. shape->skin and shape->bones (the per-frame bone reads) are filled here.
+		RayTracingCharacterCore::SkinFacts facts;
+		ReadSkinFacts(a_actor, a_geometry, lighting, alphaProperty, *shape, facts);
+		facts.alphaTested = alphaTested;
+		facts.hair = hair;
+		facts.partClass = shape->partClass;
+		RayTracingCharacterCore::InheritFacts inherit;
+		if (a_inherit) {
+			inherit.present = true;
+			inherit.material = a_inherit->material;
+			inherit.signature = a_inherit->signature;
+			inherit.triangles = a_inherit->triangles;
+			inherit.handle = a_inherit->handle;
 		}
-		if (vertexCount == 0 || vertexCount > 65535) {
-			++stats_.skipBadData;
-			logOther("vertex count out of range");
-			return nullptr;
-		}
-
-		std::uint64_t descBits = 0;
-		std::memcpy(&descBits, &vertexDesc, sizeof(descBits));
-		const std::uint32_t stride = static_cast<std::uint32_t>(descBits & 0xF) * 4;
-		const auto flags = vertexDesc.GetFlags();
-		if (stride == 0 || (!rawVertices && !dynamic)) {
-			++stats_.skipNoCpuData;
-			logOther("no CPU vertex copy");
-			return nullptr;
-		}
-		static thread_local std::vector<std::uint8_t> bytes;
-		bytes.resize(static_cast<std::size_t>(vertexCount) * stride);
-		if (rawVertices && !SafeCopy(bytes.data(), rawVertices, bytes.size())) {
-			++stats_.skipBadData;
-			logOther("vertex copy unreadable");
-			return nullptr;
-		}
-		// Next attribute offset after a given one: the size of that attribute's block.
-		auto blockSize = [&](RE::BSGraphics::Vertex::Attribute a_attribute) {
-			const std::uint32_t offset = vertexDesc.GetAttributeOffset(a_attribute);
-			std::uint32_t next = stride;
-			for (std::uint32_t attribute = 0; attribute < RE::BSGraphics::Vertex::VA_COUNT; ++attribute) {
-				if (!(flags & (1u << attribute)))
-					continue;
-				const std::uint32_t o = vertexDesc.GetAttributeOffset(static_cast<RE::BSGraphics::Vertex::Attribute>(attribute));
-				if (o > offset && o < next)
-					next = o;
-			}
-			return next > offset ? next - offset : 0u;
-		};
-
-		// Positions: the morphed ones of a BSDynamicTriShape (face), else from the vertex data.
-		std::vector<float> positions(static_cast<std::size_t>(vertexCount) * 3);
-		bool havePositions = false;
-		if (dynamic) {
-			auto& dynamicData = static_cast<RE::BSDynamicTriShape*>(a_geometry)->GetDynamicTrishapeRuntimeData();
-			static thread_local std::vector<float> morphed;
-			morphed.resize(static_cast<std::size_t>(vertexCount) * 4);
-			bool copied = false;
-			{
-				RE::BSSpinLockGuard lock(dynamicData.lock);
-				if (dynamicData.dynamicData && dynamicData.dataSize >= morphed.size() * sizeof(float))
-					copied = SafeCopy(morphed.data(), dynamicData.dynamicData, morphed.size() * sizeof(float));
-			}
-			if (copied) {
-				for (std::uint32_t v = 0; v < vertexCount; ++v)
-					std::copy_n(morphed.data() + v * 4, 3, positions.data() + v * 3);
-				havePositions = true;
-				++stats_.dynamicShapes;
-			}
-		}
-		if (!havePositions) {
-			if (!(flags & RE::BSGraphics::Vertex::VF_VERTEX) || !rawVertices) {
-				++stats_.skipNoCpuData;
-				logOther("no vertex positions");
-				return nullptr;
-			}
-			const std::uint32_t offset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_POSITION);
-			const bool full = blockSize(RE::BSGraphics::Vertex::VA_POSITION) >= 12;
-			if (offset + (full ? 12u : 6u) > stride) {
-				++stats_.skipBadData;
-				logOther("unknown vertex layout");
-				return nullptr;
-			}
-			for (std::uint32_t v = 0; v < vertexCount; ++v) {
-				const std::uint8_t* p = bytes.data() + static_cast<std::size_t>(v) * stride + offset;
-				if (full) {
-					std::memcpy(positions.data() + v * 3, p, sizeof(float) * 3);
-				} else {
-					DirectX::PackedVector::HALF h[3];
-					std::memcpy(h, p, sizeof(h));
-					for (int a = 0; a < 3; ++a)
-						positions[v * 3 + a] = DirectX::PackedVector::XMConvertHalfToFloat(h[a]);
-				}
-			}
-		}
-		for (const float value : positions) {
-			if (!std::isfinite(value) || std::abs(value) > 1.0e6f) {
-				++stats_.skipBadData;
-				logOther("non-finite vertex positions");
-				return nullptr;
-			}
-		}
-
-		// --- Indices (visible partitions only) and the partition of every vertex (palette mode).
-		std::vector<std::uint32_t> indices;
-		std::vector<std::uint8_t> vertexPartition(vertexCount, 0xFF);
-		std::vector<std::vector<std::uint16_t>> palettes;
-		if (skin) {
-			palettes.resize(partitions.size());
-			for (std::size_t p = 0; p < partitions.size(); ++p) {
-				const auto& partition = partitions[p];
-				if (partition.numBones > 0 && partition.numBones <= 256 && partition.bones) {
-					palettes[p].resize(partition.numBones);
-					if (!SafeCopy(palettes[p].data(), partition.bones, palettes[p].size() * sizeof(std::uint16_t)))
-						palettes[p].clear();
-				}
-				if (!(partitionMask & (1ull << p)) || partition.triangles == 0 || !partition.buffData)
-					continue;
-				RE::BSGraphics::TriShape buffer{};
-				if (!SafeCopy(&buffer, partition.buffData, sizeof(buffer)) || !buffer.rawIndexData) {
-					++stats_.skipNoCpuData;
-					logOther("no CPU index copy");
-					return nullptr;
-				}
-				static thread_local std::vector<std::uint16_t> partIndices;
-				partIndices.resize(static_cast<std::size_t>(partition.triangles) * 3);
-				if (!SafeCopy(partIndices.data(), buffer.rawIndexData, partIndices.size() * sizeof(std::uint16_t))) {
-					++stats_.skipBadData;
-					return nullptr;
-				}
-				for (const auto index : partIndices) {
-					if (index >= vertexCount) {
-						++stats_.skipBadData;
-						logOther("index out of range");
-						return nullptr;
-					}
-					indices.push_back(index);
-					if (vertexPartition[index] == 0xFF)
-						vertexPartition[index] = static_cast<std::uint8_t>(p);
-				}
-			}
-		} else {
-			const std::uint32_t triangles = a_geometry->AsTriShape()->GetTrishapeRuntimeData().triangleCount;
-			if (triangles == 0 || !runtime.rendererData->rawIndexData) {
-				++stats_.skipNoCpuData;
-				return nullptr;
-			}
-			static thread_local std::vector<std::uint16_t> rigidIndices;
-			rigidIndices.resize(static_cast<std::size_t>(triangles) * 3);
-			if (!SafeCopy(rigidIndices.data(), runtime.rendererData->rawIndexData, rigidIndices.size() * sizeof(std::uint16_t))) {
-				++stats_.skipBadData;
-				return nullptr;
-			}
-			for (const auto index : rigidIndices) {
-				if (index >= vertexCount) {
-					++stats_.skipBadData;
-					logOther("index out of range");
-					return nullptr;
-				}
-				indices.push_back(index);
-			}
-		}
-		if (indices.empty() || indices.size() / 3 > 131072) {
-			++stats_.skipBadData;
-			return nullptr;
-		}
-
-		// --- Bones: the skin's list (world * skin-to-bone) or the shape itself (rigid).
-		if (skin) {
-			static thread_local std::vector<RE::NiAVObject*> boneNodes;
-			static thread_local std::vector<RE::NiSkinData::BoneData> boneData;
-			boneNodes.resize(refs.boneCount);
-			boneData.resize(refs.boneCount);
-			if (!SafeCopy(boneNodes.data(), refs.bones, boneNodes.size() * sizeof(RE::NiAVObject*)) ||
-				!SafeCopy(boneData.data(), refs.boneData, boneData.size() * sizeof(RE::NiSkinData::BoneData))) {
-				++stats_.skipBadData;
-				logOther("bone list unreadable");
-				return nullptr;
-			}
-			shape->bones.resize(refs.boneCount);
-			for (std::uint32_t i = 0; i < refs.boneCount; ++i) {
-				if (!boneNodes[i]) {
-					++stats_.skipBadData;
-					logOther("a bone is missing");
-					return nullptr;
-				}
-				shape->bones[i].node = RE::NiPointer<RE::NiAVObject>(boneNodes[i]);
-				shape->bones[i].skinToBone = boneData[i].skinToBone;
-			}
-		} else {
-			shape->bones.resize(1);
-			shape->bones[0].node = RE::NiPointer<RE::NiAVObject>(a_geometry);
-		}
-
-		// --- Weights and bone indices (as stored: partition-local or global, decided below).
-		struct Influence
-		{
-			std::uint8_t bones[4];
-			float weights[4];
-		};
-		std::vector<Influence> influences(vertexCount);
-		if (skin) {
-			if (!(flags & RE::BSGraphics::Vertex::VF_SKINNED) || !rawVertices) {
-				++stats_.skipBadData;
-				logOther("skinned shape without skinning data");
-				return nullptr;
-			}
-			const std::uint32_t offset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_SKINNING);
-			if (offset + 12 > stride) {
-				++stats_.skipBadData;
-				logOther("unknown skinning layout");
-				return nullptr;
-			}
-			for (std::uint32_t v = 0; v < vertexCount; ++v) {
-				const std::uint8_t* p = bytes.data() + static_cast<std::size_t>(v) * stride + offset;
-				DirectX::PackedVector::HALF h[4];
-				std::memcpy(h, p, sizeof(h));
-				auto& influence = influences[v];
-				std::memcpy(influence.bones, p + 8, 4);
-				float sum = 0.0f;
-				for (int i = 0; i < 4; ++i) {
-					const float w = DirectX::PackedVector::XMConvertHalfToFloat(h[i]);
-					influence.weights[i] = std::isfinite(w) && w > 0.0f ? w : 0.0f;
-					sum += influence.weights[i];
-				}
-				if (sum > 1.0e-6f) {
-					for (float& w : influence.weights)
-						w /= sum;
-				} else {
-					influence.weights[0] = 1.0f;
-					influence.weights[1] = influence.weights[2] = influence.weights[3] = 0.0f;
-				}
-			}
-		} else {
-			for (auto& influence : influences) {
-				influence = Influence{ { 0, 0, 0, 0 }, { 1.0f, 0.0f, 0.0f, 0.0f } };
-			}
-		}
-
-		// --- Placement check: skinned sample vertices must lie in the engine's bounds. For skinned
-		// shapes this also decides how the stored bone indices are read: partition-local through the
-		// partition's bone palette (how the game's vertex shader reads them), or global.
-		const auto rootTranslate = a_actor.root->world.translate;
-		const double origin[3] = { rootTranslate.x, rootTranslate.y, rootTranslate.z };
-		std::vector<float> matrices;
-		if (!ReadBones(*shape, origin, matrices)) {
-			++stats_.skipBadData;
-			logOther("bone transforms unreadable");
-			return nullptr;
-		}
-		std::vector<std::uint32_t> sample;
-		{
-			std::vector<std::uint8_t> used(vertexCount, 0);
-			for (const auto index : indices)
-				used[index] = 1;
-			std::vector<std::uint32_t> all;
-			for (std::uint32_t v = 0; v < vertexCount; ++v)
-				if (used[v])
-					all.push_back(v);
-			const std::size_t step = std::max<std::size_t>(1, all.size() / kPlacementSamples);
-			for (std::size_t i = 0; i < all.size() && sample.size() < kPlacementSamples; i += step)
-				sample.push_back(all[i]);
-		}
-		auto boundOk = [](const RE::NiBound& a_bound) {
-			return std::isfinite(a_bound.radius) && a_bound.radius > 1.0f && a_bound.radius < 1.0e5f && std::isfinite(a_bound.center.x) &&
-			       std::isfinite(a_bound.center.y) && std::isfinite(a_bound.center.z);
-		};
-		const RE::NiBound shapeBound = a_geometry->worldBound;
-		const RE::NiBound rootBound = a_actor.root->worldBound;
-		auto inside = [&](const RE::NiBound& a_bound, const RE::NiPoint3& a_p) {
-			if (!boundOk(a_bound))
-				return false;
-			const double dx = a_p.x - (a_bound.center.x - origin[0]), dy = a_p.y - (a_bound.center.y - origin[1]), dz = a_p.z - (a_bound.center.z - origin[2]);
-			const double limit = a_bound.radius * 1.5 + 64.0;
-			return dx * dx + dy * dy + dz * dz <= limit * limit;
-		};
-		const std::uint32_t boneCount = static_cast<std::uint32_t>(shape->bones.size());
-		// Mode 0: palette (partition-local), mode 1: global. Rigid shapes: one bone, mode 1.
-		auto globalBone = [&](int a_mode, std::uint32_t a_vertex, std::uint8_t a_local) -> std::uint32_t {
-			if (a_mode == 1)
-				return a_local;
-			const std::uint8_t p = vertexPartition[a_vertex];
-			if (p == 0xFF || p >= palettes.size() || a_local >= palettes[p].size())
-				return UINT32_MAX;
-			return palettes[p][a_local];
-		};
-		auto evaluate = [&](int a_mode, std::uint32_t& o_outside) -> bool {
-			o_outside = 0;
-			for (const auto v : sample) {
-				RE::NiPoint3 p{};
-				for (int i = 0; i < 4; ++i) {
-					const float w = influences[v].weights[i];
-					if (w == 0.0f)
-						continue;
-					const std::uint32_t bone = globalBone(a_mode, v, influences[v].bones[i]);
-					if (bone >= boneCount)
-						return false;
-					const RE::NiPoint3 q = Apply(matrices.data() + static_cast<std::size_t>(bone) * 12, positions.data() + static_cast<std::size_t>(v) * 3);
-					p += q * w;
-				}
-				if (!inside(shapeBound, p) && !inside(rootBound, p))
-					++o_outside;
-			}
-			return true;
-		};
-		int mode = -1;
-		std::uint32_t outside[2] = { UINT32_MAX, UINT32_MAX };
-		const bool checkable = boundOk(shapeBound) || boundOk(rootBound);
-		for (const int candidate : { 0, 1 }) {
-			if (!skin && candidate == 0)
-				continue;
-			if (!evaluate(candidate, outside[candidate]))
-				continue;
-			if (!checkable || outside[candidate] * 10 <= sample.size()) {
-				mode = candidate;
-				break;
-			}
-		}
-		if (mode < 0) {
-			++stats_.skipPlacement;
+		RayTracingCharacterCore::SkinLog log;
+		log.other = logOther;
+		log.alpha = logAlpha;
+		log.placement = [&](const RayTracingCharacterCore::PlacementFailure& a_failure) {
 			if (loggedPlacement_ < kLogLimit) {
 				++loggedPlacement_;
 				logger::warn("[RayTracing] Characters: '{}' of {:08X} left to the shadow map: skinned vertices outside the engine's bounds "
 							 "({} bones, {} partitions, {} vertices; outside of {} samples: palette {}, global {}; shape bound r {:.0f}, actor bound r {:.0f})",
-					a_geometry->name.c_str() ? a_geometry->name.c_str() : "", a_actor.ref ? a_actor.ref->GetFormID() : 0u, boneCount, partitions.size(),
-					vertexCount, sample.size(), outside[0] == UINT32_MAX ? std::string("bad index") : std::to_string(outside[0]),
-					outside[1] == UINT32_MAX ? std::string("bad index") : std::to_string(outside[1]), shapeBound.radius, rootBound.radius);
+					a_geometry->name.c_str() ? a_geometry->name.c_str() : "", a_actor.ref ? a_actor.ref->GetFormID() : 0u, a_failure.bones, a_failure.partitions,
+					a_failure.vertices, a_failure.samples, a_failure.outside[0] == UINT32_MAX ? std::string("bad index") : std::to_string(a_failure.outside[0]),
+					a_failure.outside[1] == UINT32_MAX ? std::string("bad index") : std::to_string(a_failure.outside[1]), a_failure.shapeRadius, a_failure.rootRadius);
 			}
+		};
+		const RayTracingCharacterCore::SkinConfig config{ strictAlpha_, materials_, inPlace_ && refreshShapes_ };
+		RayTracingCharacterCore::SkinOut out;
+		const auto result = RayTracingCharacterCore::CaptureSkin(a_backend, facts, config, inherit, a_signature,
+			RayTracingCharacterCore::SkinStats{ stats_.skipNoCpuData, stats_.skipBadData, stats_.skipGeometryType, stats_.dynamicShapes, stats_.skipPlacement, stats_.paletteMode,
+				stats_.globalMode, stats_.refreshKeptMaterial, stats_.skipAlphaFailed, stats_.skipBackend },
+			log, out);
+		if (result == RayTracingCharacterCore::SkinResult::Skipped)
+			return nullptr;
+		shape->handle = out.handle;
+		shape->material = out.material;
+		shape->alpha = out.alpha;
+		shape->texture = out.texture;
+		shape->info = out.info;
+		shape->vertices = out.vertices;
+		shape->triangles = out.triangles;
+		shape->grouped = out.grouped;
+		if (result == RayTracingCharacterCore::SkinResult::AlphaRecordFailed) {
+			ReleaseShape(a_backend, *shape);
 			return nullptr;
 		}
-		if (skin)
-			++(mode == 0 ? stats_.paletteMode : stats_.globalMode);
-
-		// --- The geometry for the backend (vertices of unused partitions are kept but never indexed).
-		auto geometry = std::make_unique<RayTracingRT::SkinGeometry>();
-		geometry->boneCount = boneCount;
-		geometry->vertices.resize(vertexCount);
-		for (std::uint32_t v = 0; v < vertexCount; ++v) {
-			auto& out = geometry->vertices[v];
-			std::copy_n(positions.data() + static_cast<std::size_t>(v) * 3, 3, out.position);
-			out.bones = 0;
-			for (int i = 0; i < 4; ++i) {
-				float w = influences[v].weights[i];
-				std::uint32_t bone = w != 0.0f ? globalBone(mode, v, influences[v].bones[i]) : 0u;
-				if (bone >= boneCount) {
-					// An unused vertex (no visible partition) or a stray index: anchored to bone 0.
-					bone = 0;
-					w = i == 0 ? 1.0f : 0.0f;
-				}
-				out.bones |= bone << (8 * i);
-				out.weights[i] = w;
-			}
-		}
-		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS).
-		{
-			const std::uint32_t normalOffset = (flags & RE::BSGraphics::Vertex::VF_NORMAL) ? vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_NORMAL) : UINT32_MAX;
-			geometry->normals = MakeVertexNormals(positions, indices, rawVertices ? bytes.data() : nullptr, stride, normalOffset, vertexCount);
-		}
-		geometry->indices = std::move(indices);
-
-		// (48g) Capture Materials: every triangle corner's texcoord (the trace interpolates it at the hit) and the shape's material (its diffuse
-		// texture: faces have their own per NPC). No face normal (the trace faces the ray: the skinned positions are not readable there).
-		std::uint16_t shapeMaterial = RayTracingRT::kNoMaterial;
-		// (53k) Keep Materials When Characters Refresh: a content-only re-capture (same signature: geometry, partition, vertex count) with the
-		// same triangle count keeps the old shape's material (one more user) and takes over its attribute range in the backend (no texcoords
-		// re-read, nothing allocated, uploaded or retired for them).
-		const bool inherit = a_inherit && materials_ && a_backend.MaterialsEnabled() && a_inherit->material != RayTracingRT::kNoMaterial &&
-		                     a_inherit->signature == a_signature && a_inherit->triangles == geometry->indices.size() / 3 &&
-		                     a_inherit->handle != RayTracingRT::kInvalidSkin && a_backend.RetainMaterial(a_inherit->material);
-		if (inherit) {
-			shapeMaterial = a_inherit->material;
-			geometry->inheritAttr = a_inherit->handle;
-			++stats_.refreshKeptMaterial;
-		} else if (materials_ && a_backend.MaterialsEnabled()) {
-			const std::uint32_t uvOffset0 = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
-			RawAlpha rawMaterial{};
-			if ((flags & RE::BSGraphics::Vertex::VF_UV) && uvOffset0 + 4 <= stride && rawVertices && lighting && ReadAlpha(lighting, rawMaterial)) {
-				shapeMaterial = a_backend.AcquireMaterial(rawMaterial.texture, rawMaterial.view, rawMaterial.uv);
-				if (shapeMaterial != RayTracingRT::kNoMaterial) {
-					const std::size_t triangles = geometry->indices.size() / 3;
-					geometry->attributes.resize(triangles * RayTracingRT::kAttributeWords);
-					for (std::size_t t = 0; t < triangles; ++t) {
-						std::uint32_t* out = geometry->attributes.data() + t * RayTracingRT::kAttributeWords;
-						for (std::size_t c = 0; c < 3; ++c) {
-							std::uint32_t uv;
-							std::memcpy(&uv, bytes.data() + static_cast<std::size_t>(geometry->indices[t * 3 + c]) * stride + uvOffset0, sizeof(uv));
-							out[c] = RayTracingRT::Attributes::SanitizeHalf2(uv);
-						}
-						out[3] = RayTracingRT::kNoMaterial;  // the instance table carries the shape's material; normal bits unused
-					}
-				}
-			}
-		}
-		shape->material = shapeMaterial;  // (48g) released with the shape (ReleaseShape) or on the failures below
-
-		// --- Alpha-tested parts: texcoords per triangle corner, texture and record.
-		RayTracingRT::AlphaMaterial material{};
-		RawAlpha rawAlpha{};
-		bool vertexAlpha = false;
-		if (alphaTested) {
-			const auto test = static_cast<RE::NiAlphaProperty::TestFunction>((alphaProperty->alphaFlags >> 10) & 7);
-			const std::uint32_t uvOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_TEXCOORD0);
-			if ((test != RE::NiAlphaProperty::TestFunction::kGreater && test != RE::NiAlphaProperty::TestFunction::kGreaterEqual) ||
-				!(flags & RE::BSGraphics::Vertex::VF_UV) || uvOffset + 4 > stride || !rawVertices || !ReadAlpha(lighting, rawAlpha)) {
-				logAlpha((test != RE::NiAlphaProperty::TestFunction::kGreater && test != RE::NiAlphaProperty::TestFunction::kGreaterEqual) ?
-				             std::format("alpha test function {} (only greater / greater-or-equal are traced): not traced", static_cast<int>(test)) :
-				         !(flags & RE::BSGraphics::Vertex::VF_UV) || uvOffset + 4 > stride ? std::string("no texcoord set 0 in the vertex format: not traced") :
-				         !rawVertices ? std::string("no CPU vertex copy: not traced") :
-				                        std::string("diffuse texture / material alpha unreadable (ReadAlpha): not traced"));  // (53az)
-				++stats_.skipAlphaFailed;
-				if (shape->material != RayTracingRT::kNoMaterial)
-					a_backend.ReleaseMaterial(shape->material);  // (48g)
-				shape->material = RayTracingRT::kNoMaterial;
-				return nullptr;
-			}
-			material.threshold = static_cast<float>(alphaProperty->alphaThreshold) / 255.0f;
-			// (49h) "Hair: Ignore Faint Strands in RT": the trace keeps alpha >= threshold. kGreater means alpha > threshold: half a step
-			// up keeps exactly that for 8-bit alpha (threshold 0 no longer turns a whole hair card solid). Hair cards keep only alpha
-			// >= 0.5 (their fringe of faint strands is blended, not tested, in the picture: as a solid board it cast wide stripes).
-			if (strictAlpha_) {
-				if (test == RE::NiAlphaProperty::TestFunction::kGreater)
-					material.threshold = (static_cast<float>(alphaProperty->alphaThreshold) + 0.5f) / 255.0f;
-				if (hair)
-					material.threshold = std::max(material.threshold, 0.5f);
-			}
-			material.alphaScale = rawAlpha.materialAlpha;
-			std::copy_n(rawAlpha.uv, 4, material.uvTransform);
-			// (53af) The own-hair caster rule: hair class (the same 53z classification as Diagnostics > Per Shape "class: hair") and the raster
-			// alpha test as the picture draws it (stochastic own-hair alpha passes what the picture never draws).
-			// (53az) kAlphaFlagCharacter: a character's record (the cut-out policies of 53az apply to characters only).
-			material.flags = (shape->partClass == RayProbe::kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) |
-			                 RayTracingRT::kAlphaFlagCharacter |
-			                 (test == RE::NiAlphaProperty::TestFunction::kGreater ? RayTracingRT::kAlphaFlagGreater : 0u) |
-			                 (static_cast<std::uint32_t>(alphaProperty->alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift);
-			const std::uint32_t colorOffset = vertexDesc.GetAttributeOffset(RE::BSGraphics::Vertex::VA_COLOR);
-			vertexAlpha = (flags & RE::BSGraphics::Vertex::VF_COLORS) && colorOffset + 4 <= stride && lighting->flags.any(F::kVertexColors) &&
-			              lighting->flags.none(F::kTreeAnim, F::kLODObjects, F::kHDLODObjects);
-			geometry->alphaUV.resize(geometry->indices.size() * 2);
-			for (std::size_t k = 0; k < geometry->indices.size(); ++k) {
-				const std::uint8_t* vertex = bytes.data() + static_cast<std::size_t>(geometry->indices[k]) * stride;
-				std::uint32_t uv;
-				std::memcpy(&uv, vertex + uvOffset, sizeof(uv));
-				if ((uv & 0x7C00u) == 0x7C00u)
-					uv &= 0xFFFF0000u;
-				if ((uv & 0x7C000000u) == 0x7C000000u)
-					uv &= 0x0000FFFFu;
-				const float a = vertexAlpha ? static_cast<float>(vertex[colorOffset + 3]) / 255.0f : 1.0f;
-				geometry->alphaUV[k * 2] = uv;
-				geometry->alphaUV[k * 2 + 1] = std::bit_cast<std::uint32_t>(a);
-			}
-		}
-
-		shape->vertices = vertexCount;
-		shape->triangles = static_cast<std::uint32_t>(geometry->indices.size() / 3);  // (53k)
-		// (53k) Update in Place: skinned shapes keep their rest vertices on the CPU (the refresh re-uploads them with new positions).
-		geometry->keepRest = inPlace_ && refreshShapes_ && skin != nullptr;
-		// (46m) Merge Character Parts (always, 47m): an opaque shape goes into its actor's merged BLAS; an alpha-tested one keeps
-		// its own BLAS.
-		shape->grouped = !alphaTested;
-		geometry->grouped = shape->grouped;
-		shape->handle = a_backend.CreateSkinShape(std::move(geometry));
-		if (shape->handle == RayTracingRT::kInvalidSkin) {
-			++stats_.skipBackend;
-			if (shape->material != RayTracingRT::kNoMaterial)
-				a_backend.ReleaseMaterial(shape->material);  // (48g)
-			shape->material = RayTracingRT::kNoMaterial;
-			return nullptr;
-		}
-		if (alphaTested) {
-			shape->alpha = true;
-			shape->texture = a_backend.AcquireAlphaTexture(rawAlpha.texture, rawAlpha.view);
-			if (shape->texture != RayTracingRT::kInvalidAlphaTexture)
-				shape->info = a_backend.CreateSkinAlphaInfo(shape->handle, shape->texture, material);
-			if (shape->texture == RayTracingRT::kInvalidAlphaTexture || shape->info == RayTracingRT::kInvalidAlphaInfo) {
-				logAlpha(shape->texture == RayTracingRT::kInvalidAlphaTexture ? "the alpha texture could not be acquired (format / size / slots): not traced" :
-				                                                               "no cut-out record could be made (records full or no texcoords): not traced");  // (53az)
-				++stats_.skipAlphaFailed;
-				ReleaseShape(a_backend, *shape);
-				return nullptr;
-			}
-		}
-		shape->matrices = std::move(matrices);
-		std::copy_n(origin, 3, shape->origin);
+		shape->matrices = std::move(out.matrices);
+		std::copy_n(out.origin, 3, shape->origin);
 		return shape;
 	}
 
@@ -2316,44 +1886,25 @@ namespace RayTracingCharacters
 		o_bones.clear();
 		owners_.clear();
 		auto add = [&](const Shape& a_shape, const Actor& a_actor, bool a_npc, std::uint32_t a_owner) {
-			if (a_shape.handle == RayTracingRT::kInvalidSkin || a_shape.matrices.empty() || a_shape.matrices.size() != a_shape.bones.size() * 12)
-				return;
-			if (!a_shape.drawable || (a_shape.alpha && a_shape.info == RayTracingRT::kInvalidAlphaInfo))
-				return;
-			RayTracingRT::SkinDraw draw;
-			draw.shape = a_shape.handle;
-			// (46m) Merged: every draw of the actor's merged BLAS has the actor's origin. A shape whose matrices are relative to
-			// another one (a bone it could not read this frame, a retiring shape of a moving actor) is rebased (and skinned).
-			const bool grouped = a_shape.grouped && a_actor.serial != 0;
-			const bool rebase = grouped && (a_shape.origin[0] != a_actor.origin[0] || a_shape.origin[1] != a_actor.origin[1] || a_shape.origin[2] != a_actor.origin[2]);
-			const double* origin = rebase ? a_actor.origin : a_shape.origin;
-			draw.x = origin[0];
-			draw.y = origin[1];
-			draw.z = origin[2];
-			draw.group = grouped ? a_actor.serial : 0u;
-			draw.boneOffset = static_cast<std::uint32_t>(o_bones.size() / 12);
-			draw.alphaInfo = a_shape.alpha ? a_shape.info : RayTracingRT::kInvalidAlphaInfo;
-			draw.material = a_shape.material;  // (48g)
-			draw.partClass = a_shape.partClass;  // (53z) the debug tools' class table
-			draw.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
-			draw.supersededBy = a_shape.replacedBy;  // (53k) a retiring shape's replacement (Update in Place); kInvalidSkin otherwise
-			draw.npc = a_npc;
-			draw.owner = a_owner;
-			draw.reuse = a_shape.reuse && !rebase;  // (45l) last frame's BLAS: no bones uploaded
-			if (!draw.reuse) {
-				const std::size_t at = o_bones.size();
-				o_bones.insert(o_bones.end(), a_shape.matrices.begin(), a_shape.matrices.end());
-				if (rebase) {
-					const float delta[3] = { static_cast<float>(a_shape.origin[0] - a_actor.origin[0]), static_cast<float>(a_shape.origin[1] - a_actor.origin[1]),
-						static_cast<float>(a_shape.origin[2] - a_actor.origin[2]) };
-					for (std::size_t b = at; b < o_bones.size(); b += 12) {
-						o_bones[b + 3] += delta[0];
-						o_bones[b + 7] += delta[1];
-						o_bones[b + 11] += delta[2];
-					}
-				}
-			}
-			o_draws.push_back(draw);
+			// (S1.1a) The draw: CharacterCore::AddDraw.
+			RayTracingCharacterCore::DrawShape shape;
+			shape.handle = a_shape.handle;
+			shape.matrices = &a_shape.matrices;
+			shape.boneCount = a_shape.bones.size();
+			shape.drawable = a_shape.drawable;
+			shape.alpha = a_shape.alpha;
+			shape.info = a_shape.info;
+			shape.grouped = a_shape.grouped;
+			std::copy_n(a_shape.origin, 3, shape.origin);
+			shape.material = a_shape.material;
+			shape.partClass = a_shape.partClass;
+			shape.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
+			shape.replacedBy = a_shape.replacedBy;
+			shape.reuse = a_shape.reuse;
+			RayTracingCharacterCore::DrawActor actor;
+			actor.serial = a_actor.serial;
+			std::copy_n(a_actor.origin, 3, actor.origin);
+			RayTracingCharacterCore::AddDraw(shape, actor, a_npc, a_owner, o_draws, o_bones);
 		};
 		for (const auto* list : { &actors_, &retiring_ }) {
 			for (const auto& actor : *list) {
