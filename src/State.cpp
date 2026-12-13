@@ -12,6 +12,7 @@
 #include "Features/CloudShadows.h"
 #include "Features/PerformanceOverlay.h"
 #include "Features/RayTracing.h"
+#include "Features/RayTracing/CasterFilter.h"
 #include "Features/Skin.h"
 #include "Features/TerrainBlending.h"
 #include "Features/TerrainHelper.h"
@@ -45,6 +46,10 @@ void State::Draw()
 
 	// Per-draw shading-rate selection; a single branch unless the opaque pass has VRS bound.
 	globals::features::variableRateShading.OnDraw();
+
+	// (perf-keptgroup) Ray Tracing's kept sun-shadow casters: every draw lands in the cascade its pass belongs to. Outside the
+	// shader-cache gate below: the redirect itself runs whether or not the CS effects are toggled on. One branch while idle.
+	RayTracingCasterFilter::OnDraw(context);
 
 	if (shaderCache->IsEnabled()) {
 		if (terrainBlending.loaded)

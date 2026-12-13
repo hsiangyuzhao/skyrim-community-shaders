@@ -20,7 +20,7 @@ namespace RayTracingCasterFilter
 		bool g_watch = false;
 		bool g_keep = false;  // (47z) Keep Buildings in the Game's Sun Shadow Map, this frame
 		bool g_keepCharacters = false;  // (53w) See-through Surfaces: Characters in the Sun Shadow Map, this frame
-		bool g_inSunCascade = false;
+		bool& g_inSunCascade = detail::inSunCascade;
 		float g_rect[4]{};
 		std::uint32_t g_skipped = 0;
 		std::uint32_t g_skippedLast = 0;
@@ -63,8 +63,8 @@ namespace RayTracingCasterFilter
 		bool g_optLostFix = true;
 		bool g_groupNow = false;         // g_optGroup, latched per frame
 		bool g_lostFixNow = false;       // g_optLostFix, latched per frame
-		bool g_inKeptPass = false;       // between a true BeginRedirect and its EndRedirect
-		bool g_keptBound = false;        // (group) a kept pass left the forward cascade bound; g_saved* is the engine's target to bind again
+		bool& g_inKeptPass = detail::inKeptPass;     // between a true BeginRedirect and its EndRedirect
+		bool& g_keptBound = detail::keptBound;      // (group) a kept pass left the forward cascade bound; g_saved* is the engine's target to bind again
 		std::uint32_t g_keptSlice = 0;   // slice of the kept pass in progress / bound
 		bool g_redirectCharacter = false;  // Decide()'s last kRedirect was a character (53w)
 		// Diagnostics: this frame / the last completed frame.
@@ -338,20 +338,18 @@ namespace RayTracingCasterFilter
 		g_optLostFix = a_lostFix;
 	}
 
-	void BeforeEnginePass()
+	void BeforeEnginePassSlow()
 	{
-		if (!g_inSunCascade)
-			return;
 		// A pass drawn into the engine's map ends the run of kept passes (diagnostics in every mode; the switch back with grouping).
 		CloseRuns();
 		if (g_keptBound)
 			EndRun(globals::d3d::context);
 	}
 
-	void OnDraw(ID3D11DeviceContext* a_context)
+	void OnDrawSlow(ID3D11DeviceContext* a_context)
 	{
-		if (!g_inKeptPass && !g_keptBound)
-			return;
+		if (g_inKeptPass && !g_lostFixNow)
+			return;  // without the fix nothing is done inside a kept pass (53az)
 		ID3D11DepthStencilView* bound = nullptr;
 		a_context->OMGetRenderTargets(0, nullptr, &bound);
 		auto* kept = g_kept.dsv[g_keptSlice].get();
@@ -434,8 +432,11 @@ namespace RayTracingCasterFilter
 				g_keptBound = false;
 				g_inKeptPass = true;
 				g_redirectDsv = g_kept.dsv[g_keptSlice].get();
-				g_beginState.character = g_redirectCharacter;
-				g_beginState.pending = engine.pending;
+				// Diagnostics of this pass: the bound target is our own forward cascade (not another target, so not counted in staleBound).
+				g_beginState = LostEvent{ engine.valid ? static_cast<std::int32_t>(engine.slice) : -1, static_cast<std::int32_t>(g_keptSlice), false,
+					g_redirectCharacter, engine.valid && engine.pending, false };
+				if (engine.valid && engine.pending)
+					++g_runStats.pendingAtBegin;
 				return true;
 			}
 			EndRun(context);
@@ -464,12 +465,14 @@ namespace RayTracingCasterFilter
 		ID3D11Resource* source = nullptr;
 		ID3D11DepthStencilView* format = nullptr;
 		winrt::com_ptr<ID3D11Resource> resource;
-		if (g_lostFixNow && engine.valid) {
-			// (perf-keptgroup, Lost-Draw Fix) The slice and the cascade texture the engine has set, and that target (the bound DSV if it
-			// is the engine's, else the view the engine will bind) as the one to restore. 53az took both from the bound DSV, which is
-			// the previous target while the engine's change is still pending (bound at its next draw): the wrong slice, and a stale
-			// target restored over the one the engine bound inside the pass.
-			// (Not the sun-cascade target in the shadow state: the 53az detection below.)
+		if (g_lostFixNow && engine.valid && (boundIsEngine || engine.pending)) {
+			// (perf-keptgroup, Lost-Draw Fix) 53az took the slice, the cascade texture and the target to restore from the bound DSV. While
+			// the engine's target change is pending (bound at its next draw) that is the previous target: the wrong slice, and a stale
+			// target restored over the one the engine binds inside the pass. Here they come from the engine's shadow state, and the target
+			// to restore is the bound DSV if it is the engine's, else (pending) the view the engine will bind.
+			// Not covered here, so the 53az detection below: a shadow state that is not the sun-cascade target, and a DSV that is not the
+			// engine's with nothing pending (someone else bound it, e.g. a plugin substituting the cascade target: it is kept, as in 53az;
+			// counted in staleBound). So the fix is never worse than 53az.
 			slice = engine.slice;
 			source = engine.texture;
 			format = engine.view;
@@ -546,7 +549,7 @@ namespace RayTracingCasterFilter
 	{
 		const auto& s = g_runStatsLast;
 		static constexpr const char* kBinNames[KeptRunStats::kBins] = { "1", "2", "3-4", "5-8", "9-16", "17-32", "33+" };
-		std::string text = std::format("grouping {}, lost-draw fix {}; {} target switches; runs of consecutive kept draws", g_groupNow ? "on" : "off",
+		std::string text = std::format("grouping {}, lost-draw fix {}; {} target switches; runs of consecutive kept passes", g_groupNow ? "on" : "off",
 			g_lostFixNow ? "on" : "off", s.switches);
 		for (std::uint32_t slice = 0; slice < kKeepSlices; ++slice) {
 			text += std::format(" | cascade {}:", slice + 1);
@@ -560,7 +563,7 @@ namespace RayTracingCasterFilter
 			if (!any)
 				text += " none";
 		}
-		text += std::format(" | engine target changes inside kept draws: {} caught, {} pending at start, {} with another target bound", s.engineRebinds,
+		text += std::format(" | engine target changes inside kept passes: {} caught; kept passes started with a change pending {}, with another target bound {}", s.engineRebinds,
 			s.pendingAtBegin, s.staleBound);
 		for (const auto& e : g_lostEventsLast)
 			text += std::format(" | {} {}: engine slice {}, bound slice {}{}{}", e.caught ? "caught" : "lost", e.character ? "character" : "building",
@@ -595,6 +598,8 @@ namespace RayTracingCasterFilter
 
 	void ReleaseKept()
 	{
+		if (g_keptBound && globals::d3d::context)  // (perf-keptgroup) never leave a run tracking a view about to be released
+			EndRun(globals::d3d::context);
 		g_kept = {};
 		g_keptFailed = false;
 	}

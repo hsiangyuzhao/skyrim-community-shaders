@@ -1098,7 +1098,7 @@ public:
 	bool selfTestPendingLoad = false;  // (54e review F5) Ray Tracing came up outside a loading screen: the automatic run waits for the next one
 	std::string selfTestTime;
 	void RunSelfTestIfDue();
-	// (perf-keptgroup) Diagnostics > Kept Sun-Shadow Draws A/B switches (not saved, on at every start; RayTracingCasterFilter::SetOptions).
+	// (perf-keptgroup) Sun Shadows > Diagnostics > RT Casters in the Game's Sun Shadow Map: A/B switches (not saved, on at every start; RayTracingCasterFilter::SetOptions).
 	bool keptGroupDraws = true;
 	bool keptLostDrawFix = true;
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
