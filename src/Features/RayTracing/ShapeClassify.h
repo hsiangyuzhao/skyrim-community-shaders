@@ -159,6 +159,9 @@ namespace RayTracingShapeClass
 		// (S1.1 review SF2) World cut-outs: the foliage value the accept decision computed (what the caster filter consumes); the self-check
 		// compares legacyVegetation with it.
 		bool acceptFoliage = false;
+		// (S1.2) The row of the one material policy the shape's material was acquired on (RayTracingSceneCore::MaterialPath; kNoMaterialPath:
+		// none acquired). Not a handle (the Shape owns the material): the material path check (SceneCore::MaterialPathMatches) reads it.
+		std::uint8_t materialPath = 0xFF;
 		// Capture facts
 		std::uint64_t shaderFlags = 0;
 		std::int8_t materialFeature = 0;

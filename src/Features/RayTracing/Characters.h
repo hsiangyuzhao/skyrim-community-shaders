@@ -262,6 +262,7 @@ namespace RayTracingCharacters
 		struct RecordCounts
 		{
 			std::uint32_t records = 0, disagreements = 0, undetermined = 0, twinPairs = 0, dropped = 0;
+			std::uint32_t selfCheck = 0;  // (S1.2) the material path check: a material acquired on a row that does not match the record (0 expected)
 			RayTracingShapeClass::RecordClock clock;
 		};
 		[[nodiscard]] RecordCounts RecordSummary() const;

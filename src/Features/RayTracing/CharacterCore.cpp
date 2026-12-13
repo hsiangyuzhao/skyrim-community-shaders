@@ -536,9 +536,13 @@ namespace RayTracingCharacterCore
 		} else if (a_config.materials && a_backend.MaterialsEnabled()) {
 			const std::uint32_t uvOffset0 = V::Offset(descBits, V::kTexcoord0);
 			if ((flags & V::VF_UV) && uvOffset0 + 4 <= stride && rawVertices && f.hasLighting && f.alphaRead) {
-				float uv[4];
-				std::copy_n(f.uv, 4, uv);
-				shapeMaterial = a_backend.AcquireMaterial(f.texture, f.view, uv);
+				// (S1.2) The Character row of the one policy (SceneCore.h kMaterialPolicies): no emission, no pad, no weighted copy.
+				RayTracingSceneCore::MaterialRequest request;
+				request.path = RayTracingSceneCore::MaterialPath::Character;
+				request.texture = f.texture;
+				request.view = f.view;
+				std::copy_n(f.uv, 4, request.uv);
+				shapeMaterial = RayTracingSceneCore::AcquireMaterial(a_backend, RayTracingSceneCore::MaterialSwitches{}, request);
 				if (shapeMaterial != RayTracingRT::kNoMaterial) {
 					const std::size_t triangles = geometry->indices.size() / 3;
 					geometry->attributes.resize(triangles * RayTracingRT::kAttributeWords);

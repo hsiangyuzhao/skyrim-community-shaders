@@ -840,7 +840,7 @@ void RayTracing::DrawDiagnostics()
 			else if (world.records == 0 && chars.records == 0)
 				ImGui::TextDisabled("Shape Records: not running (no shape captured yet: no scene here, or every object switch is off)");
 			else {
-				ImGui::Text("Shape Records: running: %u world and %u character records; %u mismatches; build %.2f ms max", world.records, chars.records, world.selfCheck,
+				ImGui::Text("Shape Records: running: %u world and %u character records; %u mismatches; build %.2f ms max", world.records, chars.records, world.selfCheck + chars.selfCheck,
 					buildMax);
 				ImGui::Text("  Compared with today's rules: %u differ, %u cannot be decided (data missing), %u left out by today's rules (no record); "
 							"hair twin pairs %u",
@@ -850,7 +850,8 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("Every captured shape carries a record: what it is according to the game's own data (the hair material, the head-part");
 				ImGui::Text("  type, the armour slot, the base object's type) next to the decision today's rules made (words in names and texture");
 				ImGui::Text("  paths). Ray Tracing still uses today's decisions only: the counts are for checking.");
-				ImGui::Text("Mismatches must stay 0: a cut-out whose recorded foliage value differs from the one its capture used.");
+				ImGui::Text("Mismatches must stay 0: a cut-out whose recorded foliage value differs from the one its capture used, or a material taken");
+				ImGui::Text("  for a kind of shape it does not belong to (statics, objects, cut-outs and characters each have their own material rules).");
 				ImGui::Text("Build: the largest time the capture spent on records in one frame (%.3f ms over the session). The rest of a record is read", world.clock.totalMs + chars.clock.totalMs);
 				ImGui::Text("  only when this section, the log button, the Per Shape list or a snapshot needs it (%.1f ms in all, at most %.1f ms at once).",
 					world.clock.completeMs + chars.clock.completeMs, std::max(world.clock.maxCompleteMs, chars.clock.maxCompleteMs));

@@ -1031,6 +1031,8 @@ namespace RayTracingCharacters
 				counts.disagreements += RayTracingShapeClass::Disagreements(shape->record).empty() ? 0u : 1u;
 				counts.undetermined += shape->record.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
 				counts.twinPairs += shape->record.twinRole == RayTracingShapeClass::TwinRole::Drop ? 1u : 0u;
+				if (!shape->record.pending && shape->record.materialPath != 0xFF)  // (S1.2) the material path check
+					counts.selfCheck += RayTracingSceneCore::MaterialPathMatches(shape->record, static_cast<RayTracingSceneCore::MaterialPath>(shape->record.materialPath)) ? 0u : 1u;
 			}
 		}
 		return counts;
@@ -1625,6 +1627,8 @@ namespace RayTracingCharacters
 			return nullptr;
 		shape->handle = out.handle;
 		shape->material = out.material;
+		if (out.material != RayTracingRT::kNoMaterial)
+			shape->record.materialPath = static_cast<std::uint8_t>(RayTracingSceneCore::MaterialPath::Character);  // (S1.2) CharacterCore's row
 		shape->alpha = out.alpha;
 		shape->texture = out.texture;
 		shape->info = out.info;

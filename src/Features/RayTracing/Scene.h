@@ -702,7 +702,8 @@ namespace RayTracingScene
 		static RayTracingShapeClass::WorldFacts ReadWorldFacts(RE::BSGeometry* a_geometry, bool a_land, RE::TESObjectREFR** o_owner);
 		/// (S1.1b) Registers the record of a captured shape (review SF1: no engine read; completed by CompleteRecords); reference-counted per
 		/// geometry like capturedGeometries_. a_acceptFoliage: a cut-out's foliage value from its accept decision (the self-check, SF2).
-		void AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage = false);
+		void AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage = false,
+			std::uint16_t a_material = RayTracingRT::kNoMaterial, RayTracingSceneCore::MaterialPath a_path = RayTracingSceneCore::MaterialPath::Static);
 		void CompleteRecord(const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& a_record);
 		static bool CompleteRecordGuarded(Scene& a_self, const RE::BSGeometry* a_geometry, RayTracingShapeClass::ShapeRecord& a_record);
 		RayTracingShapeClass::RecordClock recordClock_;  // (S1.1 review SF1)
@@ -724,7 +725,7 @@ namespace RayTracingScene
 			std::uint16_t a_material = RayTracingRT::kNoMaterial);
 		/// (48f) Capture Materials: the shape's material (its Lighting material's diffuse texture and texcoord transform), registered with the
 		/// backend; kNoMaterial when materials are off or the shape has none. The caller releases it (ReleaseMaterial).
-		std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry) const;
+		std::uint16_t AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry, RayTracingSceneCore::MaterialPath a_path) const;
 		/// (48f) A terrain quadrant's material (its landscape material's six textures, the quadrant's average vertex colour).
 		std::uint16_t AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const;
 		void ReleaseTerrain(RayTracingRT::Backend& a_backend, Cell& a_cell);

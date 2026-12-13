@@ -263,7 +263,8 @@ namespace RayTracingScene
 		return facts;
 	}
 
-	void Scene::AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage)
+	void Scene::AddRecord(RE::BSGeometry* a_geometry, RayTracingShapeClass::Kind a_kind, RayTracingRT::InstanceCategory a_category, bool a_acceptFoliage,
+		std::uint16_t a_material, RayTracingSceneCore::MaterialPath a_path)
 	{
 		// (S1.1b) The record of a captured shape (spec-s11 section 2.2). (S1.1 review SF1) Only registered here, in the capture loop: identity,
 		// kind, category and (cut-outs) the accept decision's foliage value. No engine read: the facts and both columns are read when the record
@@ -278,6 +279,8 @@ namespace RayTracingScene
 		r.geometryId = reinterpret_cast<std::uintptr_t>(a_geometry);
 		r.legacyCategory = static_cast<std::uint8_t>(a_category);
 		r.acceptFoliage = a_acceptFoliage;
+		if (a_material != RayTracingRT::kNoMaterial)
+			r.materialPath = static_cast<std::uint8_t>(a_path);  // (S1.2) the row its material was acquired on
 		r.pending = true;
 		recordClock_.Add(static_cast<double>(Qpc() - start) * QpcMs());
 	}
@@ -361,6 +364,9 @@ namespace RayTracingScene
 			// (S1.1 review SF2) The self-check: a completed cut-out's legacy vegetation value against its accept decision's (0 expected).
 			if (!entry.first.pending && entry.first.kind == RayTracingShapeClass::Kind::AlphaObject)
 				counts.selfCheck += entry.first.legacyVegetation != entry.first.acceptFoliage ? 1u : 0u;
+			// (S1.2) The material path check: a material acquired on a row that does not match the completed record (0 expected).
+			if (!entry.first.pending && entry.first.materialPath != 0xFF)
+				counts.selfCheck += RayTracingSceneCore::MaterialPathMatches(entry.first, static_cast<RayTracingSceneCore::MaterialPath>(entry.first.materialPath)) ? 0u : 1u;
 			counts.disagreements += RayTracingShapeClass::Disagreements(entry.first).empty() ? 0u : 1u;
 			counts.undetermined += entry.first.dataClass == RayTracingShapeClass::DataClass::Undetermined ? 1u : 0u;
 		}
@@ -905,7 +911,7 @@ namespace RayTracingScene
 		const bool attributes = config_.materials && gatherBackend_ && gatherBackend_->MaterialsEnabled();
 		std::uint16_t material = RayTracingRT::kNoMaterial;
 		if (attributes && !a_landscape) {
-			material = AcquireShapeMaterial(*gatherBackend_, a_shape);
+			material = AcquireShapeMaterial(*gatherBackend_, a_shape, RayTracingSceneCore::MaterialPath::Static);  // (S1.2) the Static row
 			if (material != RayTracingRT::kNoMaterial)
 				a_cell.materials.push_back(material);
 		}
@@ -919,7 +925,8 @@ namespace RayTracingScene
 			countColors ? &colors : nullptr, config_.treeVertexColors);
 		a_cell.geometries.emplace_back(a_shape);
 		IndexGeometry(a_shape, true);
-		AddRecord(a_shape, a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell);  // (S1.1b)
+		AddRecord(a_shape, a_landscape ? RayTracingShapeClass::Kind::Terrain : RayTracingShapeClass::Kind::ChunkMember, RayTracingRT::kCategoryCell, false, material,
+			RayTracingSceneCore::MaterialPath::Static);  // (S1.1b) (S1.2) its material's row
 		a_cell.triangles += mesh.triangleCount;
 		if (a_cell.interior)
 			a_cell.AddBounds(a_shape->worldBound);  // (46c)
@@ -1217,13 +1224,13 @@ namespace RayTracingScene
 		}
 	}
 
-	std::uint16_t Scene::AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry) const
+	std::uint16_t Scene::AcquireShapeMaterial(RayTracingRT::Backend& a_backend, RE::BSGeometry* a_geometry, RayTracingSceneCore::MaterialPath a_path) const
 	{
 		// (48f) The diffuse texture the Lighting shader samples, with its texcoord transform (ReadAlphaSource reads the same fields).
 		if (!config_.materials || !a_geometry || !a_backend.MaterialsEnabled())
 			return RayTracingRT::kNoMaterial;
 		// (S1.1a) The engine reads here, the acquire in SceneCore::AcquireShapeMaterial.
-		return RayTracingSceneCore::AcquireShapeMaterial(a_backend, config_.materials, config_.pbrMaterials, ReadMaterialFacts(a_geometry, config_.pbrMaterials));
+		return RayTracingSceneCore::AcquireShapeMaterial(a_backend, config_.materials, config_.pbrMaterials, ReadMaterialFacts(a_geometry, config_.pbrMaterials), a_path);
 	}
 
 	std::uint16_t Scene::AcquireTerrainMaterial(RayTracingRT::Backend& a_backend, RE::BSTriShape* a_shape, const RE::TESObjectLAND::LoadedLandData& a_land, int a_quad) const
@@ -1243,7 +1250,8 @@ namespace RayTracingScene
 				return RayTracingRT::kNoMaterial;
 		}
 		// The quadrant's average vertex colour (the landscape shader tints its layers with it): SceneCore::TerrainTint (S1.1a).
-		return a_backend.AcquireTerrainMaterial(layers, RayTracingSceneCore::TerrainTint(&a_land.colors[a_quad][0][0]), pad);
+		// (S1.2) The Terrain row of the one policy (SceneCore::AcquireTerrain).
+		return RayTracingSceneCore::AcquireTerrain(a_backend, layers, RayTracingSceneCore::TerrainTint(&a_land.colors[a_quad][0][0]), pad);
 	}
 
 	const char* Scene::ShapeRejectReason(RE::NiAVObject* a_object, bool a_allowTreeAnim, bool a_allowCutout, SkipCounts* o_counts,
@@ -1511,7 +1519,7 @@ namespace RayTracingScene
 				if (gatherBackend_ && CaptureAlphaShape(*gatherBackend_, shape, true, alphaShape)) {
 					// (S1.1b) The record. (S1.1 review SF2) The caster filter consumes the accept decision's own foliage value, as before; the record's
 					// legacy value is checked against it by the self-check only.
-					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, RayTracingRT::kCategoryAlpha, foliage);
+					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, RayTracingRT::kCategoryAlpha, foliage, alphaShape.material, RayTracingSceneCore::MaterialPath::Cutout);
 					alphaShape.foliage = foliage;
 					IndexGeometry(shape, true);
 					a_cell.alphaShapes.push_back(std::move(alphaShape));
@@ -1665,7 +1673,8 @@ namespace RayTracingScene
 				// (45h) Traced with its cut-out; if that is not possible the 45g rules decide.
 				ObjectShape alphaShape;
 				if (CaptureAlphaShape(a_backend, shape, a_allowNewMeshes, alphaShape)) {
-					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, category, foliage);  // (S1.1b; review SF2: the filter reads the accept decision's value)
+					AddRecord(shape, RayTracingShapeClass::Kind::AlphaObject, category, foliage, alphaShape.material,
+						RayTracingSceneCore::MaterialPath::Cutout);  // (S1.1b; review SF2: the filter reads the accept decision's value) (S1.2) its row
 					alphaShape.foliage = foliage;
 					entry->shapes.push_back(std::move(alphaShape));
 					continue;
@@ -1695,9 +1704,9 @@ namespace RayTracingScene
 			objectShape.key = key;
 			objectShape.blas = it->second.blas;
 			objectShape.twoSided = IsTwoSided(shape);  // (46g)
-			objectShape.material = AcquireShapeMaterial(a_backend, shape);  // (48f)
+			objectShape.material = AcquireShapeMaterial(a_backend, shape, RayTracingSceneCore::MaterialPath::Object);  // (48f) (S1.2) the Object row
 			MarkWindCandidate(objectShape, shape);     // (47l) swaying branches of trees and plants
-			AddRecord(shape, RayTracingShapeClass::Kind::Object, category);  // (S1.1b)
+			AddRecord(shape, RayTracingShapeClass::Kind::Object, category, false, objectShape.material, RayTracingSceneCore::MaterialPath::Object);  // (S1.1b) (S1.2)
 			entry->shapes.push_back(std::move(objectShape));
 		}
 
