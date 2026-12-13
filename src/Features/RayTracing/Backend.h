@@ -239,13 +239,18 @@ namespace RayTracingRT
 		std::uint32_t restUploadsLastFrame = 0;
 		std::uint64_t restUploadsTotal = 0;
 		std::uint64_t attrInheritedTotal = 0;
-		// (53v) Smooth-Surface Ray Start: surface records made last frame (triangles; SkinSurfaceCS), the record buffer (allocated), merged
-		// characters with records last frame and those left without (a held BLAS, a shape without normals, the buffer could not grow).
+		std::uint64_t normalBytes = 0;  // rest + skinned vertex normals of the live shapes (inside bytes)
+	};
+
+	/// (53v; S1.2 review, moved from SkinStats into the normals owner unit) Smooth-Surface Ray Start: surface records made last frame
+	/// (triangles; SkinSurfaceCS), the record buffer (allocated), merged characters with records last frame and those left without (a held
+	/// BLAS, a shape without normals, the buffer could not grow). Backend::GetNormalsStats.
+	struct NormalsStats
+	{
 		std::uint64_t surfaceTrianglesLastFrame = 0;
 		std::uint64_t surfaceBytes = 0;
 		std::uint32_t surfaceGroupsLastFrame = 0;
 		std::uint32_t surfaceGroupsMissingLastFrame = 0;
-		std::uint64_t normalBytes = 0;  // rest + skinned vertex normals of the live shapes (inside bytes)
 	};
 
 	// (47l) Foliage sway: a tree-animated mesh posed every frame on our queue (WindFoliageCS: the game's wind formula from the
@@ -1241,6 +1246,8 @@ namespace RayTracingRT
 			skinFault_.clear();
 		}
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
+		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
+		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
 		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
 		/// frame keeps the group's last built BLAS in the TLAS (at most kSkinHoldMaxFrames frames of budget waits, then its build is forced);
 		/// F2 changed lists first, no periodic rebuild while one waits. Off: the 50o scheduling exactly.
@@ -1763,6 +1770,15 @@ namespace RayTracingRT
 			ComPtr<ID3D12Resource> resource12;
 		};
 
+		/// (53v; S1.2 review: owned by the normals unit, BackendNormals.cpp StageCharSurface / NormalsReleaseContext) A context's character surface
+		/// table (TracePointLightsCS t13; uint2 entries; upload heap, persistently mapped).
+		struct CharacterNormalsTable
+		{
+			ComPtr<ID3D12Resource> buffer;
+			void* mapped = nullptr;
+			std::uint32_t capacity = 0;  // entries
+		};
+
 		struct CommandContext
 		{
 			ComPtr<ID3D12CommandAllocator> allocator;
@@ -1821,10 +1837,8 @@ namespace RayTracingRT
 			void* instanceAttrMapped = nullptr;
 			std::uint32_t instanceAttrCapacity = 0;
 			bool instanceAttrWritten = false;  // this submission's TLAS wrote it
-			// (53v) Smooth-Surface Ray Start: this frame's character surface table (TracePointLightsCS t13; uint2 entries, see Backend::StageCharSurface).
-			ComPtr<ID3D12Resource> charSurfTableBuffer;
-			void* charSurfTableMapped = nullptr;
-			std::uint32_t charSurfTableCapacity = 0;  // entries
+			// (53v) Smooth-Surface Ray Start: this frame's character surface table (the normals unit's, see Backend::StageCharSurface).
+			CharacterNormalsTable normalsTable;
 			// (53z) The debug tools' class table of this submission (upload heap, persistently mapped; words) and whether it carries a probe frame
 			// (its record and pixel copies are read back with the timestamps).
 			ComPtr<ID3D12Resource> dbgTableBuffer;
@@ -2568,8 +2582,26 @@ namespace RayTracingRT
 			std::vector<std::uint32_t> inst;       // uint2 per character instance: (member entry relative to the member list, members)
 			std::vector<std::uint32_t> members;    // uint2 per member: (first record, triangles)
 			std::uint64_t frameRecords = 0;
+			NormalsStats stats;  // (S1.2 review) the counters (moved from SkinStats)
 		};
 		CharacterNormals normals_;
+		/// (S1.2 review) The record pipeline (SkinCharactersCS with SKIN_SURFACE), on the skinning root signature in a_desc; called where the
+		/// skinning pipeline is made. Not fatal: characters are then traced without their smooth start.
+		void NormalsCreatePipeline(D3D12_COMPUTE_PIPELINE_STATE_DESC a_desc);
+		/// (S1.2 review) A context's table at shutdown (unmapped; the context is reset after).
+		static void NormalsReleaseContext(CommandContext& a_context);
+		/// (45i) The skinning passes' barriers (BackendSkin.cpp, BackendNormals.cpp; one copy).
+		static D3D12_RESOURCE_BARRIER SkinTransition(ID3D12Resource* a_resource, D3D12_RESOURCE_STATES a_before, D3D12_RESOURCE_STATES a_after)
+		{
+			D3D12_RESOURCE_BARRIER barrier{};
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barrier.Transition.pResource = a_resource;
+			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			barrier.Transition.StateBefore = a_before;
+			barrier.Transition.StateAfter = a_after;
+			return barrier;
+		}
+		static constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads (the skinning and record passes' dispatch size)
 		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
 		void NormalsAlphaInstance();
 		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);

@@ -17,10 +17,9 @@
 #include <algorithm>
 #include <bit>
 
-// Generated at build time from Shaders/SkinCharactersCS.hlsl by the Windows SDK's dxc (CMakeLists.txt).
+// Generated at build time from Shaders/SkinCharactersCS.hlsl by the Windows SDK's dxc (CMakeLists.txt). (53v) The SKIN_SURFACE variant (the
+// surface record pass) is the normals unit's (BackendNormals.cpp).
 #include "RayTracing/SkinCharactersCS.dxil.h"
-// (53v) The same source with SKIN_SURFACE: the surface record pass.
-#include "RayTracing/SkinSurfaceCS.dxil.h"
 
 namespace RayTracingRT
 {
@@ -35,20 +34,9 @@ namespace RayTracingRT
 
 		std::uint64_t AlignUp(std::uint64_t a_value, std::uint64_t a_alignment) { return (a_value + a_alignment - 1) & ~(a_alignment - 1); }
 
-		D3D12_RESOURCE_BARRIER SkinTransition(ID3D12Resource* a_resource, D3D12_RESOURCE_STATES a_before, D3D12_RESOURCE_STATES a_after)
-		{
-			D3D12_RESOURCE_BARRIER barrier{};
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = a_resource;
-			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-			barrier.Transition.StateBefore = a_before;
-			barrier.Transition.StateAfter = a_after;
-			return barrier;
-		}
-
+		// (S1.2 review) SkinTransition and kSkinGroupSize: Backend members (Backend.h), shared with the normals unit.
 		constexpr std::uint32_t kSkinVertexBytes = sizeof(SkinVertex);
 		constexpr std::uint32_t kSkinOutputStride = sizeof(float) * 3;
-		constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads
 
 		// (46q) QPC ticks per ms (the grace period of merged character BLASes).
 		double QpcPerMs()
@@ -104,13 +92,8 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Characters unavailable: the skinning shader was rejected by the driver ({})", Hr(hr));
 			return false;
 		}
-		// (53v) The surface record pass (same root signature): not fatal (characters are then traced without their smooth start).
-		psoDesc.CS.pShaderBytecode = g_SkinSurfaceCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&normals_.pipeline)))) {
-			normals_.pipeline.Reset();
-			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable", Hr(hr));
-		}
+		// (53v) The surface record pass (same root signature): the normals unit (BackendNormals.cpp). Not fatal.
+		NormalsCreatePipeline(psoDesc);
 		return true;
 	}
 

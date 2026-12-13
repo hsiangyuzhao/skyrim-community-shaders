@@ -2,29 +2,39 @@
 // and all of its code, moved here verbatim from Backend.cpp (the TLAS loop's per-instance / per-member entries, the buffer growth and table,
 // the per-context staging, the release) and BackendSkin.cpp (the record pass). Layout: CharacterNormalsLayout.h. Behaviour unchanged (pure move).
 
+// (S1.2 review) Also the record pipeline's creation, the counters (NormalsStats, moved from SkinStats) and the per-context table buffer
+// (CommandContext::normalsTable). SkinTransition / kSkinGroupSize are Backend members shared with BackendSkin.cpp. Known remaining copies,
+// for R1 (moving them changes DXIL or is HLSL): SkinCharactersCS.hlsl's OctDecode and record-size literal 32u; the literals 8u / 32u /
+// 0xFFFFFFFFu in CharacterNormals.hlsli.
+
 #include "Backend.h"
 
 #include <algorithm>
 #include <bit>
 #include <cstring>
 
+// (53v) Generated at build time from Shaders/SkinCharactersCS.hlsl with SKIN_SURFACE (CMakeLists.txt): the surface record pass.
+#include "RayTracing/SkinSurfaceCS.dxil.h"
+
 namespace RayTracingRT
 {
-	namespace
+	void Backend::NormalsCreatePipeline(D3D12_COMPUTE_PIPELINE_STATE_DESC a_desc)
 	{
-		/// The record pass's barriers (BackendSkin.cpp SkinTransition's body).
-		D3D12_RESOURCE_BARRIER SkinTransition(ID3D12Resource* a_resource, D3D12_RESOURCE_STATES a_before, D3D12_RESOURCE_STATES a_after)
-		{
-			D3D12_RESOURCE_BARRIER barrier{};
-			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = a_resource;
-			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-			barrier.Transition.StateBefore = a_before;
-			barrier.Transition.StateAfter = a_after;
-			return barrier;
+		// (53v) The surface record pass (the skinning root signature): not fatal (characters are then traced without their smooth start).
+		a_desc.CS.pShaderBytecode = g_SkinSurfaceCS;
+		a_desc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
+		HRESULT hr;
+		if (FAILED(hr = device_->CreateComputePipelineState(&a_desc, IID_PPV_ARGS(&normals_.pipeline)))) {
+			normals_.pipeline.Reset();
+			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable",
+				std::format("0x{:08X}", static_cast<std::uint32_t>(hr)));
 		}
+	}
 
-		constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads (BackendSkin.cpp)
+	void Backend::NormalsReleaseContext(CommandContext& a_context)
+	{
+		if (a_context.normalsTable.buffer && a_context.normalsTable.mapped)
+			a_context.normalsTable.buffer->Unmap(0, nullptr);  // (53v)
 	}
 
 	void Backend::NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase)
@@ -38,7 +48,7 @@ namespace RayTracingRT
 		n.inst.clear();
 		n.members.clear();
 		n.frameRecords = 0;
-		skinStats_.surfaceGroupsLastFrame = skinStats_.surfaceGroupsMissingLastFrame = 0;
+		normals_.stats.surfaceGroupsLastFrame = normals_.stats.surfaceGroupsMissingLastFrame = 0;
 	}
 
 	void Backend::NormalsAlphaInstance()
@@ -76,7 +86,7 @@ namespace RayTracingRT
 			n.members.push_back(base);
 			n.members.push_back(triangles);
 		}
-		++(any ? skinStats_.surfaceGroupsLastFrame : skinStats_.surfaceGroupsMissingLastFrame);
+		++(any ? normals_.stats.surfaceGroupsLastFrame : normals_.stats.surfaceGroupsMissingLastFrame);
 	}
 
 	void Backend::NormalsPublish(ID3D12GraphicsCommandList4* a_list)
@@ -84,12 +94,12 @@ namespace RayTracingRT
 		auto& n = normals_;
 		// (53v) The record buffer at this frame's size (grown in powers of two; the old one retires behind the fence), then the table: [0] (first
 		// character instance, character instances), the instance entries (member entry made absolute), the member entries.
-		skinStats_.surfaceTrianglesLastFrame = 0;
+		normals_.stats.surfaceTrianglesLastFrame = 0;
 		if (n.wanted) {
 			const std::uint64_t surfRecords = n.frameRecords;
 			if (surfRecords > 0 && (!n.records || n.capacity < surfRecords)) {
 				if (n.records) {
-					Retire(n.records, n.capacity * kCharSurfRecordBytes, &skinStats_.surfaceBytes);
+					Retire(n.records, n.capacity * kCharSurfRecordBytes, &normals_.stats.surfaceBytes);
 					n.records.Reset();
 					n.capacity = 0;
 				}
@@ -98,7 +108,7 @@ namespace RayTracingRT
 				if (n.records) {
 					n.records->SetName(L"CS RayTracing character surface records");
 					n.capacity = count;
-					skinStats_.surfaceBytes += count * kCharSurfRecordBytes;
+					normals_.stats.surfaceBytes += count * kCharSurfRecordBytes;
 				}
 			}
 			if (!n.records || n.capacity < surfRecords) {
@@ -106,7 +116,7 @@ namespace RayTracingRT
 				for (std::size_t k = 1; k < n.members.size(); k += 2)
 					n.members[k] = 0;
 			} else
-				skinStats_.surfaceTrianglesLastFrame = surfRecords;
+				normals_.stats.surfaceTrianglesLastFrame = surfRecords;
 			const std::uint32_t chars = static_cast<std::uint32_t>(n.inst.size() / 2);
 			n.table.reserve(2 + n.inst.size() + n.members.size());
 			n.table.push_back(n.charBase);
@@ -178,15 +188,15 @@ namespace RayTracingRT
 			return;
 		}
 		const std::uint32_t entries = static_cast<std::uint32_t>(normals_.table.size());
-		if (!a_context.charSurfTableBuffer || !a_context.charSurfTableMapped || a_context.charSurfTableCapacity < entries) {
-			if (a_context.charSurfTableBuffer) {
-				if (a_context.charSurfTableMapped)
-					a_context.charSurfTableBuffer->Unmap(0, nullptr);
-				Retire(a_context.charSurfTableBuffer, 0, nullptr);
+		if (!a_context.normalsTable.buffer || !a_context.normalsTable.mapped || a_context.normalsTable.capacity < entries) {
+			if (a_context.normalsTable.buffer) {
+				if (a_context.normalsTable.mapped)
+					a_context.normalsTable.buffer->Unmap(0, nullptr);
+				Retire(a_context.normalsTable.buffer, 0, nullptr);
 			}
-			a_context.charSurfTableBuffer.Reset();
-			a_context.charSurfTableMapped = nullptr;
-			a_context.charSurfTableCapacity = 0;
+			a_context.normalsTable.buffer.Reset();
+			a_context.normalsTable.mapped = nullptr;
+			a_context.normalsTable.capacity = 0;
 			const std::uint32_t capacity = std::bit_ceil(std::max(entries, 4096u));
 			auto buffer = CreateBuffer(static_cast<std::uint64_t>(capacity) * 4, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, false);
 			void* mapped = nullptr;
@@ -195,18 +205,18 @@ namespace RayTracingRT
 				return;
 			}
 			buffer->SetName(L"CS RayTracing character surface table");
-			a_context.charSurfTableBuffer = buffer;
-			a_context.charSurfTableMapped = mapped;
-			a_context.charSurfTableCapacity = capacity;
+			a_context.normalsTable.buffer = buffer;
+			a_context.normalsTable.mapped = mapped;
+			a_context.normalsTable.capacity = capacity;
 		}
-		std::memcpy(a_context.charSurfTableMapped, normals_.table.data(), static_cast<std::size_t>(entries) * 4);
+		std::memcpy(a_context.normalsTable.mapped, normals_.table.data(), static_cast<std::size_t>(entries) * 4);
 		D3D12_SHADER_RESOURCE_VIEW_DESC raw{};
 		raw.Format = DXGI_FORMAT_R32_TYPELESS;
 		raw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
 		raw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 		raw.Buffer.NumElements = entries;
-		device_->CreateShaderResourceView(a_context.charSurfTableBuffer.Get(), &raw, StagingCpu(kDynPointCharTable));
+		device_->CreateShaderResourceView(a_context.normalsTable.buffer.Get(), &raw, StagingCpu(kDynPointCharTable));
 		raw.Buffer.NumElements = static_cast<UINT>(normals_.capacity * (kCharSurfRecordBytes / 4));
 		device_->CreateShaderResourceView(normals_.records.Get(), &raw, StagingCpu(kDynPointCharSurf));
 	}

@@ -1020,9 +1020,10 @@ void RayTracing::DrawPointLightPage()
 						ps.farRefusedWall, ps.farRefusedUnknown, ps.pairRays, ps.pairCached);
 				if ((settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointBodySmooth) {  // (53v)
 					const auto& sk = backend.GetSkinStats();
+					const auto& ns = backend.GetNormalsStats();  // (S1.2 review) the normals unit's counters
 					ImGui::Text("  Smooth-Surface Ray Start: %u characters with vertex normals (%u without), %.2f M triangles; normals %.1f MB, triangle records %.1f MB",
-						sk.surfaceGroupsLastFrame, sk.surfaceGroupsMissingLastFrame, static_cast<double>(sk.surfaceTrianglesLastFrame) / 1e6,
-						static_cast<double>(sk.normalBytes) / (1024.0 * 1024.0), static_cast<double>(sk.surfaceBytes) / (1024.0 * 1024.0));
+						ns.surfaceGroupsLastFrame, ns.surfaceGroupsMissingLastFrame, static_cast<double>(ns.surfaceTrianglesLastFrame) / 1e6,
+						static_cast<double>(sk.normalBytes) / (1024.0 * 1024.0), static_cast<double>(ns.surfaceBytes) / (1024.0 * 1024.0));
 				}
 				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
 					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",

@@ -3316,8 +3316,7 @@ namespace RayTracingRT
 				context.reflectLampBuffer->Unmap(0, nullptr);  // (53h)
 			if (context.instanceAttrBuffer && context.instanceAttrMapped)
 				context.instanceAttrBuffer->Unmap(0, nullptr);  // (48f)
-			if (context.charSurfTableBuffer && context.charSurfTableMapped)
-				context.charSurfTableBuffer->Unmap(0, nullptr);  // (53v)
+			NormalsReleaseContext(context);  // (53v)
 			if (context.dbgTableBuffer && context.dbgTableMapped)
 				context.dbgTableBuffer->Unmap(0, nullptr);  // (53z)
 			context = {};
