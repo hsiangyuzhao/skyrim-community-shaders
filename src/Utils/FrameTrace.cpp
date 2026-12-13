@@ -14,6 +14,7 @@
 #include "State.h"
 #include "BuildLabel.h"
 #include "Utils/EngineTiming.h"
+#include "Utils/GpuPhaseTimeline.h"  // (perf-matsplit)
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
 #include "Utils/WorldTiming.h"
@@ -577,6 +578,11 @@ namespace Util::FrameTrace
 			// (54a) Motion vectors: first moves after >= 30 still frames, of them with a stale previous transform, still objects drawn with
 			// previous != current, Lighting TREE_ANIM draws in the G-buffer pass, the check's CPU time (-1 = off).
 			MotionVectors::FrameStats mv{};
+			// (perf-matsplit) The opaque pass by material from the GPU frame timeline (latest GPU sample, a few frames old, and this
+			// frame's draws), in Util::kOpaquePhaseRows order; -1 = the timeline is not recording (engine pass table not on screen).
+			std::array<float, std::size(Util::kOpaquePhaseRows)> opqMs{}, opqDraws{};
+			int opqSplit = 0;
+			float opqReplayed = -1.0f;
 		};
 
 		struct ReflexTimes
@@ -1247,7 +1253,12 @@ namespace Util::FrameTrace
 					   "rt_pl_dn_main_gpu_ms,rt_pl_dn_stab_gpu_ms,rt_pl_dn_fix_gpu_ms,rt_pl_dn_rem_gpu_ms,rt_pl_dn_total,"  // (53aa)
 					   "rt_pl_dn_probe,rt_pl_dn_wide,rt_pl_dn_taps,rt_pl_dn_tile_skip,rt_pl_dn_hist_skip,rt_pl_dn_entry_skip,rt_pl_dn_fix_px,rt_pl_dn_fix_slots,"
 					   "rt_pl_dn_count_age,"  // (53ah)
-					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3\n";  // (54a) the last one
+					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3";  // (54a)
+				// (perf-matsplit) The opaque pass by material, the last columns now.
+				out << ",opq_split,opq_tb_replayed_draws";
+				for (const auto& row : Util::kOpaquePhaseRows)
+					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
+				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1492,6 +1503,12 @@ namespace Util::FrameTrace
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{:.1f},{},{},{},{},{}\n", r.mv.firstMoves, r.mv.stalePrevious, r.mv.idleStale, r.mv.treeAnimDraws, r.mv.checkUs,
 						r.mv.windMatch, r.mv.windConsumed, r.mv.windMismatch, r.mv.windConfirmed ? 1 : 0, static_cast<int>(r.mv.vsB3));  // mv_vs_b3: 0 not checked, 1 ours, 2 foreign, 3 none
+					// (perf-matsplit) The opaque pass by material, after mv_vs_b3 (the old last column).
+					extra.pop_back();
+					extra += std::format(",{},{:.1f}", r.opqSplit, r.opqReplayed);
+					for (size_t k = 0; k < r.opqMs.size(); ++k)
+						extra += std::format(",{:.3f},{:.0f}", r.opqMs[k], r.opqDraws[k]);
+					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
@@ -2722,6 +2739,18 @@ namespace Util::FrameTrace
 				r.pclFgMult = CurrentFgMultiplier();  // (46u)
 				r.pclRefreshHz = static_cast<float>(globals::features::upscaling.refreshRate);
 				r.mv = MotionVectors::LastFrame();  // (54a)
+				{  // (perf-matsplit)
+					auto* timeline = Util::GpuPhaseTimeline::GetSingleton();
+					const auto& rep = timeline->Get();
+					const bool on = timeline->RecordedLastFrame();  // EndFrame ran before Present; this row closes after it
+					r.opqSplit = on ? 1 : 0;
+					r.opqReplayed = on ? rep.lastReplayedOpaqueDraws : -1.0f;
+					for (size_t k = 0; k < std::size(Util::kOpaquePhaseRows); ++k) {
+						const auto p = static_cast<size_t>(Util::kOpaquePhaseRows[k].phase);
+						r.opqMs[k] = on && rep.hasSample ? rep.lastMs[p] : -1.0f;
+						r.opqDraws[k] = on ? rep.lastDraws[p] : -1.0f;
+					}
+				}
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);

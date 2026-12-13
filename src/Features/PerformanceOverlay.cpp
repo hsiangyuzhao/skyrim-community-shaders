@@ -2011,10 +2011,21 @@ namespace
 					{ P::DepthLODTrees, "LOD trees", "Far-away tree billboards." },
 					{ P::DepthPrepass, "Other", "Clears and anything else in the prepass." },
 				} },
-			{ "Opaque geometry", "The main pass that draws all solid geometry.",
+			// (perf-matsplit) Terrain and objects split by material, read off each draw's shader (technique and flags).
+			{ "Opaque geometry", "The main pass that draws all solid geometry, split by what is drawn and by material.\n"
+								 "Terrain includes the ground Terrain Blending redraws at the end of the pass, and the objects it blends into the ground.",
 				{
-					{ P::OpaqueTerrain, "Terrain", "Landscape around the player." },
-					{ P::OpaqueObjects, "Objects", "Solid objects: buildings, rocks, clutter, furniture..." },
+					{ P::OpaqueTerrain, "Terrain", "Landscape around the player (not PBR)." },
+					{ P::OpaqueTerrainPbr, "Terrain, PBR", "Landscape around the player with PBR (TruePBR) ground textures." },
+					{ P::OpaqueObjects, "Objects: standard", "Solid objects with the plain material: buildings, rocks, clutter, furniture..." },
+					{ P::OpaqueObjectsPbr, "Objects: PBR", "Solid objects with a PBR (TruePBR) material, any variant (parallax, coat, glint...)." },
+					{ P::OpaqueObjectsParallax, "Objects: parallax", "Objects drawn with the parallax technique (height map; Extended Materials can add self-shadowing)." },
+					{ P::OpaqueObjectsParallaxOcc, "Objects: parallax occlusion", "Objects drawn with the parallax-occlusion technique (height map with self-occlusion)." },
+					{ P::OpaqueObjectsMultiLayer, "Objects: multi-layer parallax", "Objects with a second, inner layer (ice, glazed surfaces)." },
+					{ P::OpaqueObjectsEnvmap, "Objects: reflections (env. map)", "Objects with cube-map reflections, including complex materials." },
+					{ P::OpaqueObjectsGlow, "Objects: glow map", "Objects with a glow (emissive) map." },
+					{ P::OpaqueObjectsSnowSparkle, "Objects: snow sparkle", "Snow-covered objects with the sparkle shader." },
+					{ P::OpaqueObjectsProjected, "Objects: snow / moss cover", "Objects with directional snow or moss on top (projected material)." },
 					{ P::OpaqueCharacters, "Characters", "People and creatures: bodies, faces, hair, eyes." },
 					{ P::OpaqueTrees, "Trees", "Full-detail trees." },
 					{ P::OpaqueGrass, "Grass", "Grass." },
@@ -2051,7 +2062,8 @@ namespace
 				{
 					{ P::CsPasses, "Timed passes",
 						"Our passes from \"Details: GPU time per effect\".\n"
-						"Should be close to its \"Measured GPU\" line." },
+						"Should be close to its \"Measured GPU\" line, minus the game's draws Terrain Blending\n"
+						"replays inside its pass (billed to the Opaque rows instead)." },
 					{ P::CsOther, "Other CS work",
 						"Our work without a GPU Passes row:\n"
 						"the deferred lighting composite, feature prepasses, setup." },
@@ -2152,19 +2164,25 @@ namespace
 		case P::DepthLODTrees:
 			return "depth_prepass_lod_trees";
 		case P::OpaqueTerrain:
-			return "opaque_terrain";
-		case P::OpaqueObjects:
-			return "opaque_objects";
+		case P::OpaqueTerrainPbr:
+		case P::OpaqueObjects:  // (perf-matsplit) "opaque_objects_standard"; the old opaque_objects is in opaque_material_split
+		case P::OpaqueObjectsPbr:
+		case P::OpaqueObjectsParallax:
+		case P::OpaqueObjectsParallaxOcc:
+		case P::OpaqueObjectsMultiLayer:
+		case P::OpaqueObjectsEnvmap:
+		case P::OpaqueObjectsGlow:
+		case P::OpaqueObjectsSnowSparkle:
+		case P::OpaqueObjectsProjected:
 		case P::OpaqueCharacters:
-			return "opaque_characters";
 		case P::OpaqueTrees:
-			return "opaque_trees";
 		case P::OpaqueGrass:
-			return "opaque_grass";
 		case P::OpaqueDistant:
-			return "opaque_distant";
 		case P::OpaqueOther:
-			return "opaque_other";
+			for (const auto& row : Util::kOpaquePhaseRows)
+				if (row.phase == a_phase)
+					return row.key;
+			return "unknown";
 		case P::Sky:
 			return "sky";
 		case P::Water:
@@ -2288,6 +2306,12 @@ void PerformanceOverlay::DrawEngineGpuTable()
 				"CPU: how long the game's render thread spent in that stage (preparing and sending its draws). "
 				"\"Untracked\" holds everything else the CPU does in a frame, game logic included.");
 		}
+	}
+	// (perf-matsplit) Whether the opaque material split and its pixel counts are running, and why not.
+	{
+		const auto& report = Util::GpuPhaseTimeline::GetSingleton()->Get();
+		ImGui::TextDisabled("Material split: %s", report.splitStatus.c_str());
+		ImGui::TextDisabled("Pixel counts: %s", report.pixelStatus.c_str());
 	}
 
 	const bool peakColumn = settings.ShowPeakColumn;
@@ -3692,6 +3716,16 @@ void PerformanceOverlay::UpdateViews(double a_now, const DrawCallRowSets& a_rowS
 						if (!byType.empty())
 							tooltip += "\n\nDraws in here, by shader:" + byType;
 					}
+					// (perf-matsplit) Pixels shaded, so a costly row can be told apart: many pixels, or costly pixels.
+					if (Util::IsOpaquePhase(row.phase) && report.hasPixelSample) {
+						const float px = report.psInvocations[static_cast<size_t>(row.phase)];
+						tooltip += std::format("\n\nPixels shaded per frame: {:.2f} M", px / 1.0e6f);
+						if (px >= 1.0e4f && msOf(row.phase) > 0.0f)
+							tooltip += std::format(" ({:.2f} ns per pixel)", msOf(row.phase) * 1.0e6f / px);
+					}
+					if (row.phase == Util::GpuPhase::CsPasses && report.replayedOpaqueDraws >= 0.5f)
+						tooltip += std::format("\n\n{:.0f} engine draws replayed inside our passes (Terrain Blending) are billed to the Opaque rows.",
+							report.replayedOpaqueDraws);
 					const int id = static_cast<int>(row.phase);
 					std::string label = EngineRowLabel(row, report.shadow);
 					cpuIn.push_back(DcIn{ id, makeRow(label, {}, id, cpuOf(row.phase), drawsOf(row.phase)), cpuOf(row.phase), id });
@@ -4352,8 +4386,26 @@ namespace
 			return "Water prep (game)";
 		case P::OpaqueTerrain:
 			return "Scene: terrain";
+		case P::OpaqueTerrainPbr:  // (perf-matsplit)
+			return "Scene: terrain, PBR";
 		case P::OpaqueObjects:
-			return "Scene: objects";
+			return "Scene: objects, standard";
+		case P::OpaqueObjectsPbr:
+			return "Scene: objects, PBR";
+		case P::OpaqueObjectsParallax:
+			return "Scene: objects, parallax";
+		case P::OpaqueObjectsParallaxOcc:
+			return "Scene: objects, parallax occlusion";
+		case P::OpaqueObjectsMultiLayer:
+			return "Scene: objects, multi-layer parallax";
+		case P::OpaqueObjectsEnvmap:
+			return "Scene: objects, reflections (env. map)";
+		case P::OpaqueObjectsGlow:
+			return "Scene: objects, glow map";
+		case P::OpaqueObjectsSnowSparkle:
+			return "Scene: objects, snow sparkle";
+		case P::OpaqueObjectsProjected:
+			return "Scene: objects, snow / moss cover";
 		case P::OpaqueCharacters:
 			return "Scene: characters";
 		case P::OpaqueTrees:
@@ -5380,10 +5432,44 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 					{ "cpu_ms_last_frame", report.lastCpuMs[p] },
 					{ "draws", report.draws[p] },
 					{ "draws_last_frame", report.lastDraws[p] },
+					// (perf-matsplit) Pixels shaded per frame (opaque rows only; null elsewhere / before the first pixel-count frame).
+					{ "pixels", Util::IsOpaquePhase(row.phase) && report.hasPixelSample ? json(report.psInvocations[p]) : json(nullptr) },
+					{ "pixels_last_sample", Util::IsOpaquePhase(row.phase) && report.hasPixelSample ? json(report.lastPsInvocations[p]) : json(nullptr) },
 				});
 			}
 		}
 		t["engine_passes"] = std::move(engine);
+		// (perf-matsplit) The opaque pass by material: status, the replayed Terrain Blending draws, and the
+		// pre-split "objects" total so older snapshots stay comparable.
+		{
+			json split = json::object();
+			split["status"] = report.splitStatus;
+			split["pixel_counts_status"] = report.pixelStatus;
+			split["pixel_count_every_nth_frame"] = Util::GpuPhaseTimeline::kStatsEveryNthFrame;
+			split["terrain_blending_replayed_draws"] = report.replayedOpaqueDraws;
+			split["terrain_blending_replayed_draws_last_frame"] = report.lastReplayedOpaqueDraws;
+			split["wetness"] = "not separable: no wetness bit in the shader descriptor (Wetness Effects shade every Lighting draw)";
+			float objMs = 0.0f, objDraws = 0.0f, objPx = 0.0f, terrMs = 0.0f, terrDraws = 0.0f, terrPx = 0.0f;
+			for (const auto& row : Util::kOpaquePhaseRows) {
+				const auto p = static_cast<size_t>(row.phase);
+				float ms = 0.0f;
+				view.engine.DisplayValue(static_cast<int>(row.phase), cfg, ms);
+				const bool terrain = row.phase == Util::GpuPhase::OpaqueTerrain || row.phase == Util::GpuPhase::OpaqueTerrainPbr;
+				const bool object = std::string_view(row.key).starts_with("opaque_objects");
+				if (terrain) {
+					terrMs += ms;
+					terrDraws += report.draws[p];
+					terrPx += report.psInvocations[p];
+				} else if (object) {
+					objMs += ms;
+					objDraws += report.draws[p];
+					objPx += report.psInvocations[p];
+				}
+			}
+			split["objects_total"] = { { "gpu_ms", objMs }, { "draws", objDraws }, { "pixels", report.hasPixelSample ? json(objPx) : json(nullptr) } };
+			split["terrain_total"] = { { "gpu_ms", terrMs }, { "draws", terrDraws }, { "pixels", report.hasPixelSample ? json(terrPx) : json(nullptr) } };
+			t["opaque_material_split"] = std::move(split);
+		}
 		t["engine_total"] = {
 			{ "gpu_ms", shown(view.engine, kEngineTotalRowId) },
 			{ "cpu_ms", shown(view.engineCpu, kEngineTotalRowId) },
