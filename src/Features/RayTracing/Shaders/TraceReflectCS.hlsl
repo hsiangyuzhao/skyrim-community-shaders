@@ -292,43 +292,35 @@ void CharacterSurfaceRecord(uint instanceIndex, uint geometryIndex, uint primiti
 }
 
 // (48g) Is the sun visible from a hit point? One any-hit ray (accept the first hit, end the search), cut-outs solid (force opaque), the
-// scene and (when traced) the terrain as occluders; characters are not occluders here.
-bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
-{
-	RayDesc ray;
-	ray.Origin = hitPos + n * (C.Bias.x + C.Bias.y * dist);
-	ray.Direction = L;
-	ray.TMin = 0.0;
-	ray.TMax = C.Params.z * 4.0;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
-	q.Proceed();
-	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-}
+// scene and (when traced) the terrain as occluders; characters are not occluders here. (S1.3 C2) Row kReflectSun_Plain (RayLib.hlsli).
+#include "RayLib.hlsli"
+#define RL_ROW kReflectSun_Plain
+#define RL_SIGNATURE bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
+#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_DIR L
+#define RL_TMIN 0.0
+#define RL_TMAX C.Params.z * 4.0
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK sceneMask
+#define RL_FOOTPRINT 0.0
+#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#include "RayLibTrace.inl"
 
 #if defined(RT_ALPHA)
 // (53o) Foliage: the sun ray of a cut-out hit with the cut-outs it passes tested against their alpha (a_budget candidates, then they
-// count as solid, as ClosestHit); n: the side the ray leaves from (the face normal, or minus it for the far side).
-bool SunVisibleAlpha(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask, float footprint, uint a_budget)
-{
-	RayDesc ray;
-	ray.Origin = hitPos + n * (C.Bias.x + C.Bias.y * dist);
-	ray.Direction = L;
-	ray.TMin = 0.0;
-	ray.TMax = C.Params.z * 4.0;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
-	uint budget = min(a_budget, kAlphaCandidateBudget);
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		if (budget == 0u || RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * 0.002))
-			q.CommitNonOpaqueTriangleHit();
-		else
-			budget -= 1u;
-	}
-	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-}
+// count as solid, as ClosestHit); n: the side the ray leaves from (the face normal, or minus it for the far side). (S1.3 C2) Row
+// kReflectSun_Alpha.
+#define RL_ROW kReflectSun_Alpha
+#define RL_SIGNATURE bool SunVisibleAlpha(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask, float footprint, uint a_budget)
+#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_DIR L
+#define RL_TMIN 0.0
+#define RL_TMAX C.Params.z * 4.0
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK sceneMask
+#define RL_FOOTPRINT footprint
+#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#include "RayLibTrace.inl"
 #endif
 
 // (53h) The strongest lamp at a hit (ReflectShadeCS uses the same score over the same list: raw luminance x fade x the 48g attenuation x
@@ -408,21 +400,21 @@ bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out 
 }
 
 // (53h) Is the lamp seen from the hit? Any-hit, cut-outs solid, the scene (+ terrain); the ray stops short of the lamp by its fixture's
-// clearance (lantern glass, sconce: 24 units + 3 %).
-bool LampVisible(float3 hitPos, float3 n, float3 toLamp, float lampDist, float dist, uint sceneMask)
-{
-	RayDesc ray;
-	ray.Origin = hitPos + n * (C.Bias.x + C.Bias.y * dist);
-	ray.Direction = toLamp / lampDist;
-	ray.TMin = 0.0;
-	ray.TMax = max(lampDist - (24.0 + 0.03 * lampDist), 0.0);
-	if (ray.TMax <= 1.0)
+// clearance (lantern glass, sconce: 24 units + 3 %). (S1.3 C2) Row kReflectLamp (RayLib.hlsli).
+#define RL_ROW kReflectLamp
+#define RL_SIGNATURE bool LampVisible(float3 hitPos, float3 n, float3 toLamp, float lampDist, float dist, uint sceneMask)
+#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_DIR toLamp / lampDist
+#define RL_TMIN 0.0
+#define RL_TMAX max(lampDist - (24.0 + 0.03 * lampDist), 0.0)
+#define RL_PRE_QUERY       \
+	if (ray.TMax <= 1.0)   \
 		return true;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, sceneMask, ray);
-	q.Proceed();
-	return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
-}
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK sceneMask
+#define RL_FOOTPRINT 0.0
+#define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#include "RayLibTrace.inl"
 #endif
 
 // Karis, "Real Shading in Unreal Engine 4" (ssrt_common.hlsli ImportanceSampleGGX): a half vector around +z.
@@ -435,61 +427,51 @@ float3 ImportanceSampleGGX(float2 E, float a2)
 }
 
 // Closest hit against a_mask; o_type = the hit's type (static / object / cut-out / terrain), o_t = its distance. (48d) a_budget: cut-out
-// candidates tested against their alpha before the next one counts as a hit (16 = 48a; 0 = cut-outs solid).
-bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, float footprint, uint a_budget, out uint o_type, out float o_t
+// candidates tested against their alpha before the next one counts as a hit (16 = 48a; 0 = cut-outs solid). (S1.3 C2) Row kReflectPrimary
+// (RayLib.hlsli).
+#include "RayLib.hlsli"
+#define RL_ROW kReflectPrimary
 #if defined(RT_MATERIAL)
-	, out uint o_surf0, out uint o_surf1, out uint o_vertexColor
-#endif
-)
-{
-	o_type = kHitMiss;
-	o_t = tMax;
-#if defined(RT_MATERIAL)
-	o_surf0 = 0u;
-	o_surf1 = kMatNone;
-	o_vertexColor = 0u;
-#endif
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-#if defined(RT_ALPHA)
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	uint budget = min(a_budget, kAlphaCandidateBudget);
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		if (budget == 0u || RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * 0.002))
-			q.CommitNonOpaqueTriangleHit();
-		else
-			budget -= 1u;
-	}
+#	define RL_SIGNATURE bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, float footprint, uint a_budget, out uint o_type, out float o_t, out uint o_surf0, out uint o_surf1, out uint o_vertexColor)
+#	define RL_PROLOGUE        \
+		o_type = kHitMiss;     \
+		o_t = tMax;            \
+		o_surf0 = 0u;          \
+		o_surf1 = kMatNone;    \
+		o_vertexColor = 0u;
+#	define RL_SURFACE_RECORD SurfaceRecord(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), (float3x3)q.CommittedObjectToWorld3x4(), dir, o_surf0, o_surf1, o_vertexColor);
 #else
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	q.Proceed();
+#	define RL_SIGNATURE bool ClosestHit(float3 origin, float3 dir, float tMin, float tMax, uint mask, float footprint, uint a_budget, out uint o_type, out float o_t)
+#	define RL_PROLOGUE        \
+		o_type = kHitMiss;     \
+		o_t = tMax;
+#	define RL_SURFACE_RECORD
 #endif
-	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-	if (hit) {
-		o_t = q.CommittedRayT();
-		const uint key = q.CommittedInstanceContributionToHitGroupIndex();
-		if (q.CommittedInstanceID() != 0u)
-			o_type = kHitCutout;  // an alpha-tested instance (its record + 1)
-		else if (key == kTerrainKey)
-			o_type = kHitTerrain;
-		else if (key == kObjectKey || key == kMovingKey)
-			o_type = kHitObject;
-		else
-			o_type = kHitStatic;
-#if defined(RT_MATERIAL)
-		SurfaceRecord(q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), (float3x3)q.CommittedObjectToWorld3x4(), dir,
-			o_surf0, o_surf1, o_vertexColor);
-#endif
-	}
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#define RL_FOOTPRINT footprint
+#define RL_EPILOGUE                                                                      \
+	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;                      \
+	if (hit) {                                                                           \
+		o_t = q.CommittedRayT();                                                         \
+		const uint key = q.CommittedInstanceContributionToHitGroupIndex();               \
+		if (q.CommittedInstanceID() != 0u)                                               \
+			o_type = kHitCutout; /* an alpha-tested instance (its record + 1) */         \
+		else if (key == kTerrainKey)                                                     \
+			o_type = kHitTerrain;                                                        \
+		else if (key == kObjectKey || key == kMovingKey)                                 \
+			o_type = kHitObject;                                                         \
+		else                                                                             \
+			o_type = kHitStatic;                                                         \
+		RL_SURFACE_RECORD                                                                \
+	}                                                                                    \
 	return hit;
-}
+#include "RayLibTrace.inl"
+#undef RL_SURFACE_RECORD
 
 // Does the segment origin -> origin + dir * tMax pass the sphere?
 bool SphereOnSegment(float3 origin, float3 dir, float tMax, float4 sphere)
