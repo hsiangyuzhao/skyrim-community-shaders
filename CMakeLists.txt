@@ -181,12 +181,13 @@ if(NOT CS_SDK_DXC)
 endif()
 message("\tRay Tracing DXIL compiler: ${CS_SDK_DXC}")
 # (S1.3) The RayLib headers (C0: the replay-only coverage counters RayLibCover.hlsli, every trace kernel but the fog; C1: the alpha test
-# RayLibAlpha.hlsli, every trace kernel; C2: the policy rows RayLib.hlsli and the traversal RayLibTrace.inl).
+# RayLibAlpha.hlsli, every trace kernel; C2: the policy rows RayLib.hlsli and the traversal RayLibTrace.inl; C3: the named filters RayLibFilters.inl).
 set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibCover.hlsli"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibAlpha.hlsli"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLib.hlsli"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibTrace.inl"
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibFilters.inl"
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE

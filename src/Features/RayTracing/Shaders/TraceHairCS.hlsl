@@ -143,66 +143,18 @@ bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key
 /// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
 /// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
-bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owner, float ownerTMax, uint recvKey, uint recvInst, uint recvGeom,
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_HAIR_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_HAIR_CHAR_BLOCKED
+#define RL_SIGNATURE bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owner, float ownerTMax, uint recvKey, uint recvInst, uint recvGeom, \
 	uint recvPrim, float footprint, bool a_stoch, out float o_tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = kHairTMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(8u, 0u);
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(8u, 1u);
-		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
-			continue;
-		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
-			continue;  // the card the ray leaves
-		const uint id = q.CandidateInstanceID();
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
-			continue;
-#endif
-		bool blocks = id == 0u;
-		[branch] if (!blocks && budget == 0u)
-		{
-			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
-		}
-		else if (!blocks)
-		{
-			const uint prim = q.CandidatePrimitiveIndex();
-			const float2 bary = q.CandidateTriangleBarycentrics();
-			[branch] if (key == recvKey && VisIsHair(id))
-			{
-				blocks = VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch);
-			}
-			else
-			{
-				blocks = VisCutBlocks(id, prim, bary, footprint, dir);  // (53al2) other actors' hair under Hair Shadow Density; else AlphaBlocks
-			}
-			if (!blocks)
-				budget -= 1u;
-		}
-		if (blocks) {
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
-		}
-	}
-	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
-	g_visRayBudget = false;
-	o_tHit = q.CommittedRayT();
-	RL_COVER_COMMIT(q, 8u);
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN kHairTMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
 /// The disc / cone sample of a ray: the point trace's choice of pattern (its flags in Params.z).
 float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
@@ -262,60 +214,18 @@ bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
 /// receiving character's body never does (the light passes through the body: its thickness is the transmittance's business) -- its own hair
 /// cards do, by the point trace's own-hair rule (VisOwnCutBlocks, a_stoch: Partial Transmission), as a shadow map would hold them; a carried light's
 /// carrier only farther than the clearance from the light (owner / ownerTMax, as the point trace).
-bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvKey, uint owner, float ownerTMax, float footprint, bool a_stoch,
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_EXT_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_EXT_CHAR_BLOCKED
+#define RL_SIGNATURE bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvKey, uint owner, float ownerTMax, float footprint, bool a_stoch, \
 	out float o_tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = 0.0;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(9u, 0u);
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(9u, 1u);
-		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-		const uint id = q.CandidateInstanceID();
-		const bool own = key == recvKey;
-		if (own && !VisIsHair(id))
-			continue;  // the body itself (and its other cut-outs): crossed
-		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
-			continue;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
-			continue;
-#endif
-		bool blocks = id == 0u;
-		[branch] if (!blocks && budget == 0u)
-		{
-			blocks = VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir);  // (53az) past the budget: solid only with the switch off
-		}
-		else if (!blocks)
-		{
-			const uint prim = q.CandidatePrimitiveIndex();
-			const float2 bary = q.CandidateTriangleBarycentrics();
-			blocks = own ? VisOwnCutBlocks(id, prim, bary, footprint, dir, a_stoch) : VisCutBlocks(id, prim, bary, footprint, dir);  // (53ap) other actors' hair under Hair Shadow Density
-			if (!blocks)
-				budget -= 1u;
-		}
-		if (blocks) {
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
-		}
-	}
-	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
-	g_visRayBudget = false;
-	o_tHit = q.CommittedRayT();
-	RL_COVER_COMMIT(q, 9u);
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN 0.0
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID)
 {

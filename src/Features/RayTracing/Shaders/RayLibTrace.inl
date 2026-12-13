@@ -59,6 +59,57 @@
 #	define RL_LOOP_FORM 0
 #endif
 
+#if defined(RL_FILTER)
+// (S1.3 C3) Filter form: the loop body, the locals and the epilogue are the named filter's (RayLibFilters.inl, its parts selected by
+// RL_PART); the skeleton (query, candidate-type check, plain form) is this one.
+RL_SIGNATURE
+{
+#	define RL_PART RL_P_PROLOGUE
+#	include "RayLibFilters.inl"
+#	undef RL_PART
+	RayDesc ray;
+	ray.Origin = RL_ORIGIN;
+	ray.Direction = RL_DIR;
+	ray.TMin = RL_TMIN;
+	ray.TMax = RL_TMAX;
+#	define RL_PART RL_P_PRE_QUERY
+#	include "RayLibFilters.inl"
+#	undef RL_PART
+#	if RL_LOOP_FORM
+	RayQuery<RL_COL(_TEMPLATE)> q;
+	q.TraceRayInline(Scene, RL_FLAGS, RL_MASK, ray);
+#		define RL_PART RL_P_AFTER_TRACE
+#		include "RayLibFilters.inl"
+#		undef RL_PART
+	while (q.Proceed()) {
+		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
+			continue;
+#		define RL_PART RL_P_BODY
+#		include "RayLibFilters.inl"
+#		undef RL_PART
+	}
+#		define RL_PART RL_P_EPILOGUE
+#		include "RayLibFilters.inl"
+#		undef RL_PART
+#	else
+	RayQuery<RL_COL(_NOALPHA)> q;
+	q.TraceRayInline(Scene, RL_FLAGS, RL_MASK, ray);
+#		define RL_PART RL_P_AFTER_TRACE_PLAIN
+#		include "RayLibFilters.inl"
+#		undef RL_PART
+#		if defined(RL_PLAIN_DRAIN)
+	while (q.Proceed()) {
+	}
+#		else
+	q.Proceed();
+#		endif
+#		define RL_PART RL_P_EPILOGUE_PLAIN
+#		include "RayLibFilters.inl"
+#		undef RL_PART
+#	endif
+}
+#else
+
 RL_SIGNATURE
 {
 	RL_PROLOGUE
@@ -152,9 +203,11 @@ RL_SIGNATURE
 	RL_EPILOGUE_PLAIN
 #endif
 }
+#endif
 
 #undef RL_LOOP_FORM
 #undef RL_PLAIN_DRAIN
+#undef RL_FILTER
 #undef RL_ROW
 #undef RL_SIGNATURE
 #undef RL_ORIGIN

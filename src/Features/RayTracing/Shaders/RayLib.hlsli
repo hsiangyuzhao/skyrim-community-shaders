@@ -38,6 +38,33 @@
 #define RL_CAT(a, b) RL_CAT2(a, b)
 #define RL_COL(c) RL_CAT(RL_ROW, c)
 
+// (S1.3 C3) The filter form (RayLibTrace.inl with RL_FILTER): the parts of a named filter (RayLibFilters.inl) and the filters, numbered as the
+// S13.3 coverage counters (tools\screfrender\s13-definitions.md).
+#define RL_P_PROLOGUE 1
+#define RL_P_PRE_QUERY 2
+#define RL_P_AFTER_TRACE 3
+#define RL_P_BODY 4
+#define RL_P_EPILOGUE 5
+#define RL_P_AFTER_TRACE_PLAIN 6
+#define RL_P_EPILOGUE_PLAIN 7
+#define RL_F_CHARACTER_ANY_HIT 0
+#define RL_F_CHARACTER_NEAREST_HIT 1
+#define RL_F_CHARACTER_SKIP_OWN 2
+#define RL_F_OWN_BODY_SMOOTH 3
+#define RL_F_VIS_NEAR_OTHERS 4
+#define RL_F_BLOCKED_EXCEPT 6
+#define RL_F_BLOCKED_BODY 7
+#define RL_F_HAIR_CHAR_BLOCKED 8
+#define RL_F_EXT_CHAR_BLOCKED 9
+#define RL_F_AO_CHARACTER_VISIBILITY_SELF 10
+#define RL_F_AO_CHARACTER_CLOSEST_SELF 11
+#define RL_F_BODY_PROBE 12
+#define RL_F_VIS_CARD_AT_PIXEL 13
+#define RL_F_AO_PROBE_CHARACTER 14
+#define RL_F_HAIR_PROBE 15
+#define RL_F_SURFACE_KEY 16
+#define RL_F_CHARACTER_CLOSEST_HIT 17
+
 // ---- kSunPrepass: the sun prepass's scene ray (TraceShadowsCS). Mask 0x01 (character variants) / 0xF7; the cut-out test is the sun's
 // RL_AlphaBlocks directly, NOT Visibility.hlsli (an unreadable record is solid); footprint cone: + tHit x ToSun.w. ----
 #define kSunPrepass_Any_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
@@ -117,4 +144,23 @@
 #define kReflectPrimary_EXHAUST RL_EXHAUST_COMMIT
 #define kReflectPrimary_BUDGET min(a_budget, kAlphaCandidateBudget)
 #define kReflectPrimary_ALPHA(q, f) kReflectSun_Alpha_ALPHA(q, f)
+
+// ---- (S1.3 C3) kChar: the character loops (filter form). Every candidate comes back (FORCE_NON_OPAQUE); the named filter (RayLibFilters.inl)
+// decides each one: owner, carrier, own-body, hair and cut-out rules verbatim, its own budget. ----
+#define kChar_TEMPLATE (RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
+#define kChar_NOALPHA kChar_TEMPLATE
+#define kChar_LOOP 2
+
+// ---- (S1.3 C3) The sun's character rays (filter form): kSunChar_Any (CharacterAnyHit: any hit; without RT_ALPHA cut-outs solid),
+// kSunChar_Nearest (CharacterNearestHit: closest hit; without RT_ALPHA solid, drained), kSunChar_Closest (CharacterClosestHit, the coverage
+// view: closest, cut-outs solid, drained). ----
+#define kSunChar_Any_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
+#define kSunChar_Any_NOALPHA (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#define kSunChar_Any_LOOP 1
+#define kSunChar_Nearest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES)
+#define kSunChar_Nearest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#define kSunChar_Nearest_LOOP 1
+#define kSunChar_Closest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#define kSunChar_Closest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#define kSunChar_Closest_LOOP 0
 #endif

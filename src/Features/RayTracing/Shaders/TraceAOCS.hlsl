@@ -322,162 +322,30 @@ bool PointInSphere(float3 P, float4 sphere)
 // candidates come in no order, so such inner-side hits wait for the end. Alpha-tested instances as in Visibility / ClosestBlocker.
 // (53c) o_own: the blocking hit is on the pixel's own character (the committed hit's key, the own inner-side hit, or, past the alpha
 // budget, the candidate it stopped at).
-float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, uint flags, SelfInfo self, out float tHit, out bool o_own)
-{
-	tHit = tMax;
-	o_own = false;
-	if (!(tStart < tMax))
-		return 1.0;
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = 0.0;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
-	RL_COVER_EVENT(10u, 0u);
-	const float charTMin = C.Extra.x;
-	bool enteredSelf = false;  // an outer-side hit on the own character before the TMin
-	float innerT = tMax + 1.0; // the nearest own inner-side hit in [tStart, tMax]
-#if defined(RT_ALPHA)
-	uint budget = kAlphaCandidateBudget;
-	bool exceeded = false;
-	bool exceededOwn = false;  // (53c)
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(10u, 1u);
-		const float t = q.CandidateTriangleRayT();
-		const uint id = q.CandidateInstanceID();
-		if (id == 0u) {
-			const bool own = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
-			const bool front = q.CandidateTriangleFrontFace();
-			if (own && front == self.outerFront && t < charTMin)
-				enteredSelf = true;
-			if (t < tStart)
-				continue;
-			if (own && front != self.outerFront) {
-				innerT = min(innerT, t);
-				continue;
-			}
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
-			continue;
-		}
-		if (t < tStart)
-			continue;  // the 47g ray started at tStart: not a candidate there, no budget used
-#if defined(RT_ALPHA)
-		if (budget == 0u) {
-			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
-				exceeded = true;
-				exceededOwn = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
-			} else {
-				q.CommitNonOpaqueTriangleHit();
-			}
-			q.Abort();
-		} else if (RL_AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint)) {
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
-		} else {
-			budget -= 1u;
-		}
-#endif
-	}
-	RL_COVER_COMMIT(q, 10u);
-	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-		tHit = q.CommittedRayT();
-		o_own = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
-		return 0.0;
-	}
-	if (enteredSelf && innerT <= tMax) {
-		tHit = innerT;
-		o_own = true;
-		return 0.0;
-	}
-#if defined(RT_ALPHA)
-	o_own = exceeded && exceededOwn;
-	return exceeded ? ((flags & kFlagAlphaOpen) ? 1.0 : 0.5) : 1.0;
-#else
-	return 1.0;
-#endif
-}
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_AO_CHARACTER_VISIBILITY_SELF (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_AO_CHARACTER_VISIBILITY_SELF
+#define RL_SIGNATURE float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, uint flags, SelfInfo self, out float tHit, out bool o_own)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN 0.0
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kCharacterMasks
+#include "RayLibTrace.inl"
 
 // (53c) o_own: the nearest blocker is on the pixel's own character (its committed hit's key, or the own inner-side hit).
-bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, SelfInfo self, out bool o_hit, out float o_tHit, out bool o_own)
-{
-	o_hit = false;
-	o_tHit = tMax;
-	o_own = false;
-	if (!(tStart < tMax))
-		return true;
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = 0.0;
-	ray.TMax = tMax;
-	bool complete = true;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
-	RL_COVER_EVENT(11u, 0u);
-	const float charTMin = C.Extra.x;
-	bool enteredSelf = false;
-	float innerT = tMax + 1.0;
-#if defined(RT_ALPHA)
-	uint budget = kAlphaCandidateBudget * 2u;
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(11u, 1u);
-		const float t = q.CandidateTriangleRayT();
-		const uint id = q.CandidateInstanceID();
-		if (id == 0u) {
-			const bool own = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
-			const bool front = q.CandidateTriangleFrontFace();
-			if (own && front == self.outerFront && t < charTMin)
-				enteredSelf = true;
-			if (t < tStart)
-				continue;
-			if (own && front != self.outerFront)
-				innerT = min(innerT, t);
-			else
-				q.CommitNonOpaqueTriangleHit();  // the search goes on with a shorter ray (closest hit)
-			continue;
-		}
-		if (t < tStart)
-			continue;
-#if defined(RT_ALPHA)
-		if (budget == 0u) {
-			complete = false;
-			q.Abort();
-		} else if (RL_AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint)) {
-			q.CommitNonOpaqueTriangleHit();
-		} else {
-			budget -= 1u;
-		}
-#endif
-	}
-	RL_COVER_COMMIT(q, 11u);
-	if (!complete)
-		return false;
-	float best = tMax + 1.0;
-	bool bestOwn = false;
-	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-		best = q.CommittedRayT();
-		bestOwn = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
-	}
-	if (enteredSelf) {
-		bestOwn = innerT < best ? true : bestOwn;
-		best = min(best, innerT);
-	}
-	if (best <= tMax) {
-		o_hit = true;
-		o_tHit = best;
-		o_own = bestOwn;
-	}
-	return true;
-}
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_AO_CHARACTER_CLOSEST_SELF (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_AO_CHARACTER_CLOSEST_SELF
+#define RL_SIGNATURE bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, float footprint, SelfInfo self, out bool o_hit, out float o_tHit, out bool o_own)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN 0.0
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kCharacterMasks
+#include "RayLibTrace.inl"
 
 
 // One segment [tMin, tMax] of a direction: the scene, then (still open and passing a character's bounds) the characters

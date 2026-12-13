@@ -334,208 +334,64 @@ static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame
 static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
 static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving point and the near ray's start on it (P + N x kVisNearEps)
 
-// (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne).
-#	if defined(RT_ALPHA)
-// Alpha-tested character parts (hair) are non-opaque: tested against their cut-out like AnyHit.
-bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = direction;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(0u, 0u);
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(0u, 1u);
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
-			continue;
-		}
-#endif
-		if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-								footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
-		{
-			DBG_CAND(q, kVerdictCommitted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-		} else {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-			budget -= 1u;
-		}
-	}
-	RL_COVER_COMMIT(q, 0u);
-	DBG_AFTER(q, true);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
-#	else
-bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = direction;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(0u, 0u);
-	q.Proceed();
-	RL_COVER_COMMIT(q, 0u);
-	DBG_AFTER(q, true);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
-#	endif
+// (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne). With RT_ALPHA alpha-tested character parts
+// (hair) are non-opaque: tested against their cut-out like AnyHit. (S1.3 C3) Row kSunChar_Any, filter RL_F_CHARACTER_ANY_HIT (RayLibFilters.inl).
+#define RL_ROW kSunChar_Any
+#define RL_FILTER RL_F_CHARACTER_ANY_HIT
+#define RL_SIGNATURE bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
+#define RL_ORIGIN origin
+#define RL_DIR direction
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
-// Coverage view only: the nearest character surface along the probe (cut-outs ignored).
-bool CharacterClosestHit(float3 origin, float3 direction, float tMax, out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = direction;
-	ray.TMin = 0.0;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kAllCharacters, ray);
-	RL_COVER_EVENT(17u, 0u);
-	while (q.Proceed()) {
-	}
-	RL_COVER_COMMIT(q, 17u);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+// Coverage view only: the nearest character surface along the probe (cut-outs ignored). (S1.3 C3) Row kSunChar_Closest, filter
+// RL_F_CHARACTER_CLOSEST_HIT.
+#define RL_ROW kSunChar_Closest
+#define RL_FILTER RL_F_CHARACTER_CLOSEST_HIT
+#define RL_SIGNATURE bool CharacterClosestHit(float3 origin, float3 direction, float tMax, out float tHit)
+#define RL_ORIGIN origin
+#define RL_DIR direction
+#define RL_TMIN 0.0
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kAllCharacters
+#define RL_PLAIN_DRAIN
+#include "RayLibTrace.inl"
 
 // (50i, kFlagCharNearest) "SIGMA: Nearest Character Blocker": the character ray as CharacterAnyHit (characters only, TMin, cut-outs tested
 // with RT_ALPHA) but closest hit: tHit is the NEAREST character blocker. Precedent: NRD README, "Distance to occluder (SIGMA)" -- the
-// penumbra input must come from the closest occluder (ACCEPT_FIRST_HIT can't be used); same traversal as ClosestHit() above.
-bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = direction;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-#	if defined(RT_ALPHA)
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(1u, 0u);
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(1u, 1u);
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
-			continue;
-		}
-#endif
-		if (budget == 0u) {
-			// (53az) kVisAzBudget: a character cut-out past the budget at its average coverage (closest hit goes on), else solid as before.
-			const bool past = (g_visAz & kVisAzBudget) != 0u && q.CandidateInstanceID() != 0u &&
-			                  (AlphaInfos[q.CandidateInstanceID() - 1u].Flags & kAlphaFlagCharacter) != 0u;
-			if (!past || VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction)) {
-				DBG_CAND(q, kVerdictCommitted, kRuleNone);
-				q.CommitNonOpaqueTriangleHit();
-				if (!past)
-					q.Abort();
-			}
-			continue;
-		}
-		budget -= 1u;
-		if (VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
-		{
-			DBG_CAND(q, kVerdictAccepted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-		} else {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-		}
-	}
-	RL_COVER_COMMIT(q, 1u);
-	DBG_AFTER(q, true);
-#	else
-	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(1u, 0u);
-	while (q.Proceed()) {
-	}
-	RL_COVER_COMMIT(q, 1u);
-	DBG_AFTER(q, true);
-#	endif
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+// penumbra input must come from the closest occluder (ACCEPT_FIRST_HIT can't be used); same traversal as ClosestHit() above. (S1.3 C3) Row
+// kSunChar_Nearest, filter RL_F_CHARACTER_NEAREST_HIT.
+#define RL_ROW kSunChar_Nearest
+#define RL_FILTER RL_F_CHARACTER_NEAREST_HIT
+#define RL_SIGNATURE bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, out float tHit)
+#define RL_ORIGIN origin
+#define RL_DIR direction
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#define RL_PLAIN_DRAIN
+#include "RayLibTrace.inl"
 
 // (53ac) The character ray of an own-body pixel (kFlagSunOwnBody): as CharacterAnyHit / CharacterNearestHit (TMin, cut-outs tested with RT_ALPHA,
 // past the budget blocked), but the receiving character's instances (key a_skipKey) are not candidates: the smooth-start ray judges them.
 // (53af) a_keepNonHair (B.): its non-hair cut-outs stay candidates of this ray (53aa: ordinary casters past the TMin).
-bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, uint a_skipKey, bool a_closest, bool a_keepNonHair,
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_CHARACTER_SKIP_OWN (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_CHARACTER_SKIP_OWN
+#define RL_SIGNATURE bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, float footprint, uint mask, uint a_skipKey, bool a_closest, bool a_keepNonHair, \
 	out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = direction;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(2u, 0u);
-#	if defined(RT_ALPHA)
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-#	endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(2u, 1u);
-		if ((q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey &&
-			!(a_keepNonHair && q.CandidateInstanceID() != 0u && !VisIsHair(q.CandidateInstanceID()))) {
-			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
-			continue;
-		}
-		bool blocks = q.CandidateInstanceID() == 0u;
-#	if defined(RT_ALPHA)
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
-			continue;
-		}
-#endif
-		if (!blocks) {
-			if (budget == 0u ? VisBudgetBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), direction) : VisCutBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + q.CandidateTriangleRayT() * C.ToSun.w, direction))
-				blocks = true;
-			else {
-				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-				budget -= 1u;
-			}
-		}
-#	else
-		blocks = true;  // as the 53aa query (forced opaque); this variant runs only on frames without alpha-tested instances
-#	endif
-		if (blocks) {
-			DBG_CAND(q, a_closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-			if (!a_closest)
-				q.Abort();
-		}
-	}
-	RL_COVER_COMMIT(q, 2u);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+#define RL_ORIGIN origin
+#define RL_DIR direction
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
 // (53ac) The sun's character ray with the shared own-body rules: other actors from tMin, the own body from the smooth start (Visibility.hlsli
 // OwnBodySmooth); closest: the nearer of the two blockers. Without an own-body receiver: the 53aa ray, unchanged.

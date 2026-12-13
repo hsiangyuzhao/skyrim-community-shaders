@@ -739,62 +739,17 @@ float ExitDistance(float3 origin, float3 dir)
 // (RT_ALPHA) or ignored (without it they are culled in Blocked() too).
 // (46q) Carrier Casts Shadows from Its Own Light (always, 47n): the carrier's own instances do block, but only where the ray
 // meets them before ownerTMax (farther than the carrier clearance from the light): the hand and arm holding the torch do not.
-bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, out float tHit)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(6u, 0u);
-#if defined(RT_ALPHA)
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(6u, 1u);
-		if (q.CandidateInstanceContributionToHitGroupIndex() == owner && q.CandidateTriangleRayT() >= ownerTMax) {
-			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
-			continue;
-		}
-		const uint id = q.CandidateInstanceID();
-		bool blocks = id == 0u;
-#if defined(RT_ALPHA)
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
-			continue;
-		}
-#endif
-		if (!blocks) {
-			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir))
-				blocks = true;
-			else {
-				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-				budget -= 1u;
-			}
-		}
-#else
-		if (!blocks) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (53z note) a cut-out instance: not tested without RT_ALPHA (never blocks)
-		}
-#endif
-		if (blocks) {
-			DBG_CAND(q, kVerdictCommitted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-			q.Abort();
-		}
-	}
-	RL_COVER_COMMIT(q, 6u);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_BLOCKED_EXCEPT (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_BLOCKED_EXCEPT
+#define RL_SIGNATURE bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, out float tHit)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
 // (53r) No Patches on Bodies: the character ray of a body pixel. As BlockedExcept (owner: a carried light's carrier, 0 = none, its rule
 // first), and the receiving character's own instances (key receiver) never block: o_selfT = their nearest blocking hit (-1 = none), which
@@ -805,143 +760,18 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 // (53ac) a_hairMode (kBody2HairCaster, opaque body receivers only): the receiver's own alpha-tested parts -- 0: the 53r rule (53aa); 1: ordinary
 // casters of this ray from t = 0 (no smooth start: alpha test, committed); 2: left to the smooth-start ray (it tests them: kVisHairCaster).
 // (53af) a_hairRules (with a_hairMode != 0): kVisHairOnly (B: non-hair own cut-outs take the 53aa path below), kVisHairStoch (C: stochastic alpha); 0 = 53ae.
-bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiverCode,
+// (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_BLOCKED_BODY (its rule logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_BLOCKED_BODY
+#define RL_SIGNATURE bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, float footprint, uint owner, float ownerTMax, uint receiverCode, \
 	uint a_rules, bool a_smoothOwn, uint a_hairMode, uint a_hairRules, out float tHit, out float o_selfT)
-{
-	o_selfT = -1.0;
-	const uint receiver = receiverCode & 0xFFFFFFu;
-	const bool side = (a_rules & kBody2Side) != 0u && (receiverCode & kBodyFrontKnown) != 0u && !a_smoothOwn;
-	const bool outerFront = (receiverCode & kBodyOuterFront) != 0u;
-	float backMin = 1e30;   // (53t item 1) the nearest own inner-side hit that counts
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = (side || a_hairMode != 0u) ? 0.0 : tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
-	RL_COVER_EVENT(7u, 0u);
-#if defined(RT_ALPHA)
-	uint budget = kAlphaCandidateBudget;
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-	VisSheet sheet = VisSheetNew();  // (54e)
-#endif
-#endif
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(7u, 1u);
-		const uint key = q.CandidateInstanceContributionToHitGroupIndex();
-		const float t = q.CandidateTriangleRayT();
-		if (owner != 0u && key == owner && t >= ownerTMax) {
-			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
-			continue;
-		}
-#if defined(RT_ALPHA)
-#if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
-		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
-			continue;
-		}
-#endif
-#endif
-		const uint id = q.CandidateInstanceID();
-		// (53t) The own body's opaque triangles under item 1 (the query starts at 0 for them); (53v) none with the smooth start.
-		[branch] if ((side || a_smoothOwn) && key == receiver && id == 0u)
-		{
-			if (a_smoothOwn || t < tMin) {
-				DBG_CAND(q, kVerdictRejected, a_smoothOwn ? kRuleSmooth : kRuleTMin);
-				continue;
-			}
-			if (q.CandidateTriangleFrontFace() == outerFront) {
-				DBG_CAND(q, kVerdictCommitted, kRuleNone);
-				q.CommitNonOpaqueTriangleHit();  // an outer side: the ray enters a part of the body from outside
-				q.Abort();
-			} else {
-				[branch] if ((g_visAy & kVisAyExit) != 0u)
-				{
-					DBG_CAND(q, kVerdictCommitted, kRuleNone);  // (53ay) an exit past the TMin blocks (no facing discount)
-					q.CommitNonOpaqueTriangleHit();
-					q.Abort();
-				}
-				else
-				{
-					DBG_CAND(q, kVerdictNoted, kRuleInside);
-					backMin = min(backMin, t);
-				}
-			}
-			continue;
-		}
-		// (53ac) Own hair / cut-outs as ordinary casters (a_hairMode 1), or left to the smooth-start ray (2).
-		// (53af) B.: hair class only; other own cut-outs fall through to the 53aa path (TMin, facing rule).
-		[branch] if (a_hairMode != 0u && key == receiver && id != 0u && ((a_hairRules & kVisHairOnly) == 0u || VisIsHair(id)))
-		{
-			if (a_hairMode == 2u) {
-				DBG_CAND(q, kVerdictRejected, kRuleSmooth);
-				continue;
-			}
-#if defined(RT_ALPHA)
-			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) :
-			                     VisOwnCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir, (a_hairRules & kVisHairStoch) != 0u)) {
-				DBG_CAND(q, kVerdictCommitted, kRuleNone);
-				q.CommitNonOpaqueTriangleHit();
-				q.Abort();
-			} else {
-				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-				budget -= 1u;
-			}
-#else
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // a cut-out instance: not tested without RT_ALPHA
-#endif
-			continue;
-		}
-		// (53al) Own Clothing Cut-outs: Average Coverage with the smooth-start ray running: its parts are that ray's (OwnBodySmooth), not this one's.
-		[branch] if (g_clothOnSmooth && key == receiver && id != 0u && !VisIsHair(id))
-		{
-			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
-			continue;
-		}
-		if (t < tMin) {
-			DBG_CAND(q, kVerdictRejected, kRuleTMin);
-			continue;  // (53t) a query from 0: everything else from the TMin as before (no alpha budget spent)
-		}
-		bool blocks = id == 0u;
-#if defined(RT_ALPHA)
-		if (!blocks) {
-			// (53al) Own Clothing Cut-outs: Average Coverage: a non-hair cut-out of the receiver (fishnet, lace) at its coverage prefiltered over
-			// the pixel's footprint plus the light cone's growth to the hit (g_visConePerT); other cut-outs as before (hair: VisCutBlocks).
-			const bool ownCloth = g_visClothCov && key == receiver && !VisIsHair(id);
-			if (budget == 0u ? VisBudgetBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), dir) : (ownCloth ? VisClothBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint + t * g_visConePerT, dir) :
-			                                VisCutBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint, dir)))
-				blocks = true;
-			else {
-				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-				budget -= 1u;
-			}
-		}
-#endif
-		if (!blocks) {
-#if !defined(RT_ALPHA)
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (53z note) a cut-out instance: not tested without RT_ALPHA
-#endif
-			continue;
-		}
-		if (key == receiver) {
-			DBG_CAND(q, kVerdictNoted, kRuleFacing);
-			o_selfT = o_selfT < 0.0 ? t : min(o_selfT, t);
-			continue;
-		}
-		DBG_CAND(q, kVerdictCommitted, kRuleNone);
-		q.CommitNonOpaqueTriangleHit();
-		q.Abort();
-	}
-	// (53t item 1) Every counting inner side (item 2 off: an entry before the TMin may be a part in close contact): the 53r facing rule.
-	if (backMin < 1e30)
-		o_selfT = o_selfT < 0.0 ? backMin : min(o_selfT, backMin);
-	RL_COVER_COMMIT(q, 7u);
-	tHit = q.CommittedRayT();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN (side || a_hairMode != 0u) ? 0.0 : tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
 
 // (46y, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene, as the point-light rays see it? A short segment
 // through P along the view ray, any hit (TraceShadowsCS SurfaceProbe; tight, so grass on traced ground is not the ground). Without
