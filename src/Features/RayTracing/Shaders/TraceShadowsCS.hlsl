@@ -448,25 +448,26 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 
 // (45k, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene? A short segment
 // through P along the view ray, any hit (cut-outs taken as solid), every instance (characters too).
-// The tolerance is tight so that grass standing on traced ground is not taken for the ground.
-bool SurfaceProbe(float3 P, float3 V, float3 N, float dist, out bool o_opaque)
-{
-	const float cosTheta = max(abs(dot(N, V)), 0.25);
+// The tolerance is tight so that grass standing on traced ground is not taken for the ground. (S1.3 C4) Probe row kSunSurfaceProbe.
+#define RL_ROW kSunSurfaceProbe
+#define RL_SIGNATURE bool SurfaceProbe(float3 P, float3 V, float3 N, float dist, out bool o_opaque)
+#define RL_PROLOGUE                                       \
+	const float cosTheta = max(abs(dot(N, V)), 0.25); \
 	const float tolerance = min(clamp(1.5 + dist * 0.002, 1.5, 24.0) / cosTheta, 48.0);
-	RayDesc ray;
-	ray.Origin = P + V * tolerance;
-	ray.Direction = -V;
-	ray.TMin = 0.0;
-	ray.TMax = tolerance * 2.0;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, 0xF7, ray);  // (48a) not the terrain (reflections only)
-	q.Proceed();
-	// (47r) Whether the hit found is on an instance without a cut-out record (ID 0: forced opaque in the TLAS) -- the point pass's
-	// non-alpha probe (it culls the non-opaque ones) would find a hit too then.
-	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-	o_opaque = hit && q.CommittedInstanceID() == 0u;
+#define RL_ORIGIN P + V * tolerance
+#define RL_DIR -V
+#define RL_TMIN 0.0
+#define RL_TMAX tolerance * 2.0
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK 0xF7  // (48a) not the terrain (reflections only)
+#define RL_FOOTPRINT 0.0
+// (47r) Whether the hit found is on an instance without a cut-out record (ID 0: forced opaque in the TLAS) -- the point pass's
+// non-alpha probe (it culls the non-opaque ones) would find a hit too then.
+#define RL_EPILOGUE                                                     \
+	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;     \
+	o_opaque = hit && q.CommittedInstanceID() == 0u;                    \
 	return hit;
-}
+#include "RayLibTrace.inl"
 
 // (45k) The direction of sun ray i of this pixel (a point on the sun disc).
 float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)

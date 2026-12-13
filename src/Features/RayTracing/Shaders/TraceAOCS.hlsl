@@ -270,29 +270,18 @@ struct SelfInfo
 	bool outerFront;
 };
 
-bool ProbeCharacter(float3 origin, float3 dir, out uint o_owner, out bool o_front)
-{
-	o_owner = 0u;
-	o_front = true;
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = 0.0;
-	ray.TMax = 2.0 * kSelfProbe;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
-	RL_COVER_EVENT(14u, 0u);
-	while (q.Proceed()) {
-		RL_COVER_EVENT(14u, 1u);  // every candidate: the query forces non-opaque and holds characters only
-		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceID() == 0u)
-			q.CommitNonOpaqueTriangleHit();  // the nearest from the probe's start (the search goes on with a shorter ray)
-	}
-	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-		return false;
-	o_owner = q.CommittedInstanceContributionToHitGroupIndex();
-	o_front = q.CommittedTriangleFrontFace();
-	return true;
-}
+// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_AO_PROBE_CHARACTER (its logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_AO_PROBE_CHARACTER
+#define RL_ALL_CANDIDATES
+#define RL_SIGNATURE bool ProbeCharacter(float3 origin, float3 dir, out uint o_owner, out bool o_front)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN 0.0
+#define RL_TMAX 2.0 * kSelfProbe
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kCharacterMasks
+#include "RayLibTrace.inl"
 
 SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 {

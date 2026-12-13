@@ -776,24 +776,21 @@ float ExitDistance(float3 origin, float3 dir)
 // (46y, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene, as the point-light rays see it? A short segment
 // through P along the view ray, any hit (TraceShadowsCS SurfaceProbe; tight, so grass on traced ground is not the ground). Without
 // RT_ALPHA the alpha-tested instances are culled, as in Blocked(): they block no point light, so they are not traced casters.
-bool SurfaceProbe(float3 P, float3 V, float3 N, float dist)
-{
-	const float cosTheta = max(abs(dot(N, V)), 0.25);
+// (S1.3 C4) Probe row kPointSurfaceProbe.
+#define RL_ROW kPointSurfaceProbe
+#define RL_SIGNATURE bool SurfaceProbe(float3 P, float3 V, float3 N, float dist)
+#define RL_PROLOGUE                                       \
+	const float cosTheta = max(abs(dot(N, V)), 0.25); \
 	const float tolerance = min(clamp(1.5 + dist * 0.002, 1.5, 24.0) / cosTheta, 48.0);
-	RayDesc ray;
-	ray.Origin = P + V * tolerance;
-	ray.Direction = -V;
-	ray.TMin = 0.0;
-	ray.TMax = tolerance * 2.0;
-#if defined(RT_ALPHA)
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
-#else
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
-#endif
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, 0xF7, ray);  // (48a) not the terrain (reflections only)
-	q.Proceed();
-	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-}
+#define RL_ORIGIN P + V * tolerance
+#define RL_DIR -V
+#define RL_TMIN 0.0
+#define RL_TMAX tolerance * 2.0
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK 0xF7  // (48a) not the terrain (reflections only)
+#define RL_FOOTPRINT 0.0
+#define RL_EPILOGUE return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#include "RayLibTrace.inl"
 
 // (53t item 4) Is P within the sphere grown by a_margin (radius 0 = none)?
 bool PointInSphere(float3 P, float4 sphere, float a_margin)

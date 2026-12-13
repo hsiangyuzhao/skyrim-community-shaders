@@ -163,4 +163,18 @@
 #define kSunChar_Closest_TEMPLATE (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_NOALPHA (RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
 #define kSunChar_Closest_LOOP 0
+
+// ---- (S1.3 C4) Probe rows (decision 2: the same core, their own entries). kSunSurfaceProbe (TraceShadowsCS SurfaceProbe: any hit, cut-outs
+// solid) and kPointSurfaceProbe (TracePointLightsCS SurfaceProbe: any hit, cut-outs solid with RT_ALPHA, culled without); one Proceed each.
+// The character probes (BodyProbe, VisCardAtPixel, ProbeCharacter, HairProbe, SurfaceKey) are kChar with their filters. ----
+#define kSunSurfaceProbe_TEMPLATE (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#define kSunSurfaceProbe_NOALPHA kSunSurfaceProbe_TEMPLATE
+#define kSunSurfaceProbe_LOOP 0
+#if defined(RT_ALPHA)
+#	define kPointSurfaceProbe_NOALPHA (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE)
+#else
+#	define kPointSurfaceProbe_NOALPHA (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE)
+#endif
+#define kPointSurfaceProbe_TEMPLATE kPointSurfaceProbe_NOALPHA
+#define kPointSurfaceProbe_LOOP 0
 #endif

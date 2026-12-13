@@ -779,4 +779,171 @@
 	}
 	return true;
 #	endif
+#elif RL_FILTER == RL_F_VIS_CARD_AT_PIXEL  // VisCardAtPixel (Visibility.hlsli)
+#	if RL_PART == RL_P_AFTER_TRACE
+	RL_COVER_EVENT(13u, 0u);
+	bool card = false;
+#	elif RL_PART == RL_P_BODY
+		RL_COVER_EVENT(13u, 1u);
+		const uint id = q.CandidateInstanceID();
+		if (id == 0u)
+			continue;
+		float alpha;
+		uint aflags;
+		bool drawn = true;
+		[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+		{
+			const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+			drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+		}
+		if (drawn) {
+			card = true;
+			q.Abort();
+		}
+#	elif RL_PART == RL_P_EPILOGUE
+	return card;
+#	endif
+#elif RL_FILTER == RL_F_HAIR_PROBE  // HairProbe (TraceHairCS.hlsl)
+#	if RL_PART == RL_P_PROLOGUE
+	o_t = 0.0;
+	o_key = 0u;
+	o_inst = 0u;
+	o_geom = 0u;
+	o_prim = 0u;
+#	elif RL_PART == RL_P_AFTER_TRACE
+	RL_COVER_EVENT(15u, 0u);
+	uint budget = kHairProbeBudget;
+	bool exhausted = false;
+	const float perT = 2.0 * C.RenderSize.w;  // a pixel's size per unit of distance (the traces' footprint)
+#	elif RL_PART == RL_P_BODY
+		RL_COVER_EVENT(15u, 1u);
+		const uint id = q.CandidateInstanceID();
+		bool drawn = true;
+		[branch] if (id != 0u)
+		{
+			float alpha;
+			uint aflags;
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))
+			{
+				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+			}
+		}
+		if (drawn) {
+			q.CommitNonOpaqueTriangleHit();  // closest hit: the traversal goes on in front of it only
+		} else {
+			budget -= 1u;
+			if (budget == 0u) {
+				exhausted = true;
+				q.Abort();
+			}
+		}
+#	elif RL_PART == RL_P_EPILOGUE
+	bool hair = false;
+	[branch] if (!exhausted && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+	{
+		const uint id = q.CommittedInstanceID();
+		hair = id != 0u && VisIsHair(id);
+		o_t = q.CommittedRayT();
+		o_key = q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+		o_inst = q.CommittedInstanceIndex();
+		o_geom = q.CommittedGeometryIndex();
+		o_prim = q.CommittedPrimitiveIndex();
+	}
+	return hair;
+#	endif
+#elif RL_FILTER == RL_F_SURFACE_KEY  // SurfaceKey (TraceHairCS.hlsl)
+#	if RL_PART == RL_P_PROLOGUE
+	o_key = 0u;
+#	elif RL_PART == RL_P_AFTER_TRACE
+	RL_COVER_EVENT(16u, 0u);
+	const float perT = 2.0 * C.RenderSize.w;
+#	elif RL_PART == RL_P_BODY
+		RL_COVER_EVENT(16u, 1u);
+		const uint id = q.CandidateInstanceID();
+		bool drawn = true;
+		[branch] if (id != 0u)
+		{
+			float alpha;
+			uint aflags;
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))  // (53ap) the raster test keeps the floor, as HairProbe
+			{
+				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+			}
+		}
+		if (drawn)
+			q.CommitNonOpaqueTriangleHit();
+#	elif RL_PART == RL_P_EPILOGUE
+	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+	if (hit)
+		o_key = q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+	return hit;
+#	endif
+#elif RL_FILTER == RL_F_BODY_PROBE  // BodyProbe (Visibility.hlsli)
+#	if RL_PART == RL_P_PROLOGUE
+	// (53ay) kVisAyProbeWindow: only the window the hit must lie in (a nearer part cannot be the closest hit and fail the test below).
+	const bool window = (g_visAy & kVisAyProbeWindow) != 0u && a_tol > 0.0;
+#	elif RL_PART == RL_P_PRE_QUERY
+	uint alphaKey = 0u;
+#	elif RL_PART == RL_P_AFTER_TRACE
+	RL_COVER_EVENT(12u, 0u);
+#	elif RL_PART == RL_P_BODY
+		RL_COVER_EVENT(12u, 1u);
+		if (q.CandidateInstanceID() == 0u) {
+			DBG_CAND(q, kVerdictAccepted, kRuleNone);
+			q.CommitNonOpaqueTriangleHit();
+		} else if (a_alphaKey && alphaKey == 0u && (a_tol <= 0.0 || abs(q.CandidateTriangleRayT() - kBodyProbe) <= a_tol)) {
+			DBG_CAND(q, kVerdictNoted, kRuleNone);
+			alphaKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+		} else {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+		}
+#	elif RL_PART == RL_P_EPILOGUE
+	const bool opaque = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && (a_tol <= 0.0 || abs(q.CommittedRayT() - kBodyProbe) <= a_tol);
+	if (!opaque) {
+		if (alphaKey == 0u)
+			return false;
+		io_r.code = alphaKey;
+		io_r.smooth = 0u;
+		io_r.behind = 0.0;
+		return true;
+	}
+	io_r.code = (q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu) | kBodyFrontKnown | (q.CommittedTriangleFrontFace() ? kBodyOuterFront : 0u);
+	io_r.behind = q.CommittedRayT() - kBodyProbe;  // (53af)
+	io_r.inst = q.CommittedInstanceIndex();
+	io_r.geom = q.CommittedGeometryIndex();
+	io_r.prim = q.CommittedPrimitiveIndex();
+	io_r.smooth = 0u;
+	[branch] if (a_smooth)
+	{
+		io_r.smooth = SmoothStartAt(io_r.inst, io_r.geom, io_r.prim, q.CommittedTriangleBarycentrics(), origin + dir * q.CommittedRayT(), dir, io_r.origin, io_r.ns) ? 1u : 0u;
+		// (53ay) kVisAySelfId: no smooth record -- a flat start on the probe hit (the depth normal, turned to the side the probe met).
+		[branch] if (io_r.smooth == 0u && (g_visAy & kVisAySelfId) != 0u)
+		{
+			const float3 nf = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
+			io_r.ns = nf;
+			io_r.origin = origin + dir * q.CommittedRayT() + nf * kBodySmoothEps;
+			io_r.smooth = 2u;
+		}
+	}
+	return true;
+#	endif
+#elif RL_FILTER == RL_F_AO_PROBE_CHARACTER  // ProbeCharacter (TraceAOCS.hlsl)
+#	if RL_PART == RL_P_PROLOGUE
+	o_owner = 0u;
+	o_front = true;
+#	elif RL_PART == RL_P_AFTER_TRACE
+	RL_COVER_EVENT(14u, 0u);
+#	elif RL_PART == RL_P_BODY
+		RL_COVER_EVENT(14u, 1u);  // every candidate: the query forces non-opaque and holds characters only
+		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceID() == 0u)
+			q.CommitNonOpaqueTriangleHit();  // the nearest from the probe's start (the search goes on with a shorter ray)
+#	elif RL_PART == RL_P_EPILOGUE
+	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+		return false;
+	o_owner = q.CommittedInstanceContributionToHitGroupIndex();
+	o_front = q.CommittedTriangleFrontFace();
+	return true;
+#	endif
 #endif

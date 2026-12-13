@@ -501,103 +501,40 @@ bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out
 // kBodyOuterFront. a_alphaKey (item 4 only): with no opaque hit, an alpha-tested character candidate's key (no alpha test; front unknown).
 // (53v) io_r takes the hit (instance, geometry, primitive; with a_smooth its smooth start) and is left as it was when nothing qualifies.
 // a_tol > 0 (item 6): the hit must lie within a_tol of the pixel (the probe starts kBodyProbe before it).
-bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_smooth, inout BodyRecv io_r)
-{
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	// (53ay) kVisAyProbeWindow: only the window the hit must lie in (a nearer part cannot be the closest hit and fail the test below).
-	const bool window = (g_visAy & kVisAyProbeWindow) != 0u && a_tol > 0.0;
-	ray.TMin = window ? max(kBodyProbe - a_tol, 0.0) : 0.0;
-	ray.TMax = window ? kBodyProbe + a_tol : 2.0 * kBodyProbe;
-	uint alphaKey = 0u;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
-	RL_COVER_EVENT(12u, 0u);
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(12u, 1u);
-		if (q.CandidateInstanceID() == 0u) {
-			DBG_CAND(q, kVerdictAccepted, kRuleNone);
-			q.CommitNonOpaqueTriangleHit();
-		} else if (a_alphaKey && alphaKey == 0u && (a_tol <= 0.0 || abs(q.CandidateTriangleRayT() - kBodyProbe) <= a_tol)) {
-			DBG_CAND(q, kVerdictNoted, kRuleNone);
-			alphaKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-		} else {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-		}
-	}
-	const bool opaque = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && (a_tol <= 0.0 || abs(q.CommittedRayT() - kBodyProbe) <= a_tol);
-	if (!opaque) {
-		if (alphaKey == 0u)
-			return false;
-		io_r.code = alphaKey;
-		io_r.smooth = 0u;
-		io_r.behind = 0.0;
-		return true;
-	}
-	io_r.code = (q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu) | kBodyFrontKnown | (q.CommittedTriangleFrontFace() ? kBodyOuterFront : 0u);
-	io_r.behind = q.CommittedRayT() - kBodyProbe;  // (53af)
-	io_r.inst = q.CommittedInstanceIndex();
-	io_r.geom = q.CommittedGeometryIndex();
-	io_r.prim = q.CommittedPrimitiveIndex();
-	io_r.smooth = 0u;
-	[branch] if (a_smooth)
-	{
-		io_r.smooth = SmoothStartAt(io_r.inst, io_r.geom, io_r.prim, q.CommittedTriangleBarycentrics(), origin + dir * q.CommittedRayT(), dir, io_r.origin, io_r.ns) ? 1u : 0u;
-		// (53ay) kVisAySelfId: no smooth record -- a flat start on the probe hit (the depth normal, turned to the side the probe met).
-		[branch] if (io_r.smooth == 0u && (g_visAy & kVisAySelfId) != 0u)
-		{
-			const float3 nf = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
-			io_r.ns = nf;
-			io_r.origin = origin + dir * q.CommittedRayT() + nf * kBodySmoothEps;
-			io_r.smooth = 2u;
-		}
-	}
-	return true;
-}
+#include "RayLib.hlsli"
+// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_BODY_PROBE (its logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_BODY_PROBE
+#define RL_SIGNATURE bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_smooth, inout BodyRecv io_r)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN window ? max(kBodyProbe - a_tol, 0.0) : 0.0
+#define RL_TMAX window ? kBodyProbe + a_tol : 2.0 * kBodyProbe
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kVisCharacterMasks
+#include "RayLibTrace.inl"
 
 // (53ay) kVisAyThisFrame: does the pixel show a drawn character cut-out (a hair card, lace) this frame -- a candidate within a_tol of the pixel along
 // the view ray that passes its raster alpha test (the picture draws it there)? Such a pixel is a card over the skin, never a body receiver (its
 // probe would find the scalp beneath it and hand it the scalp's start). Without RT_ALPHA no cut-out is in the scene: false.
+// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_VIS_CARD_AT_PIXEL (its logic in RayLibFilters.inl).
+#if defined(RT_ALPHA)
+#define RL_ROW kChar
+#define RL_FILTER RL_F_VIS_CARD_AT_PIXEL
+#define RL_SIGNATURE bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
+#define RL_ORIGIN P + V * a_tol
+#define RL_DIR -V
+#define RL_TMIN 0.0
+#define RL_TMAX 2.0 * a_tol
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kVisCharacterMasks
+#include "RayLibTrace.inl"
+#else
 bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
 {
-#if defined(RT_ALPHA)
-	RayDesc ray;
-	ray.Origin = P + V * a_tol;
-	ray.Direction = -V;
-	ray.TMin = 0.0;
-	ray.TMax = 2.0 * a_tol;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
-	RL_COVER_EVENT(13u, 0u);
-	bool card = false;
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(13u, 1u);
-		const uint id = q.CandidateInstanceID();
-		if (id == 0u)
-			continue;
-		float alpha;
-		uint aflags;
-		bool drawn = true;
-		[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
-		{
-			const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
-			drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
-		}
-		if (drawn) {
-			card = true;
-			q.Abort();
-		}
-	}
-	return card;
-#else
 	return false;
-#endif
 }
+#endif
 
 // (53r) The receiver (code 0 = none); (53t) as a receiver code (BodyProbe). a_alphaKey: (53t item 4) a third probe along the view ray accepts an
 // alpha-tested character (hair cards) for the key alone. (53v) a_onBody (item 6): every probe's hit within the pixel's tolerance; a_smooth:
@@ -624,7 +561,6 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 // item 1 off: every hit goes to o_selfT. owner / ownerTMax: a light the receiver carries (its hand and arm within the carrier clearance do not
 // block). (53ac) a_rules: kVisOwnTriSide / kVisHairCaster / kVisClosest (0 = 53aa exactly); a_footprint + t x a_footprintPerT: the alpha mip
 // of the own cut-out parts (kVisHairCaster).
-#include "RayLib.hlsli"
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_OWN_BODY_SMOOTH (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_OWN_BODY_SMOOTH

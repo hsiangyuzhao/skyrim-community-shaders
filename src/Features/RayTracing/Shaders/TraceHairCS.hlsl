@@ -82,63 +82,17 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 
 /// The hair surface on the camera ray of a pixel (step 1): true with its distance and triangle when the nearest drawn character surface in
 /// front of a_tMax is a hair-class cut-out.
-bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key, out uint o_inst, out uint o_geom, out uint o_prim)
-{
-	o_t = 0.0;
-	o_key = 0u;
-	o_inst = 0u;
-	o_geom = 0u;
-	o_prim = 0u;
-	RayDesc ray;
-	ray.Origin = float3(0.0, 0.0, 0.0);
-	ray.Direction = dir;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
-	RL_COVER_EVENT(15u, 0u);
-	uint budget = kHairProbeBudget;
-	bool exhausted = false;
-	const float perT = 2.0 * C.RenderSize.w;  // a pixel's size per unit of distance (the traces' footprint)
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(15u, 1u);
-		const uint id = q.CandidateInstanceID();
-		bool drawn = true;
-		[branch] if (id != 0u)
-		{
-			float alpha;
-			uint aflags;
-			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))
-			{
-				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
-				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
-			}
-		}
-		if (drawn) {
-			q.CommitNonOpaqueTriangleHit();  // closest hit: the traversal goes on in front of it only
-		} else {
-			budget -= 1u;
-			if (budget == 0u) {
-				exhausted = true;
-				q.Abort();
-			}
-		}
-	}
-	bool hair = false;
-	[branch] if (!exhausted && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-	{
-		const uint id = q.CommittedInstanceID();
-		hair = id != 0u && VisIsHair(id);
-		o_t = q.CommittedRayT();
-		o_key = q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-		o_inst = q.CommittedInstanceIndex();
-		o_geom = q.CommittedGeometryIndex();
-		o_prim = q.CommittedPrimitiveIndex();
-	}
-	return hair;
-}
+// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_HAIR_PROBE (its logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_HAIR_PROBE
+#define RL_SIGNATURE bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key, out uint o_inst, out uint o_geom, out uint o_prim)
+#define RL_ORIGIN float3(0.0, 0.0, 0.0)
+#define RL_DIR dir
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kVisCharacterMasks
+#include "RayLibTrace.inl"
 
 /// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
@@ -173,42 +127,17 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 
 /// (53aj B5) The character whose surface the depth buffer holds at this pixel: the closest drawn character hit within a_tMin .. a_tMax (a short
 /// segment around the depth-buffer distance), its key in o_key. False: the surface is not a character's (or not drawn there).
-bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
-{
-	o_key = 0u;
-	RayDesc ray;
-	ray.Origin = float3(0.0, 0.0, 0.0);
-	ray.Direction = dir;
-	ray.TMin = tMin;
-	ray.TMax = tMax;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
-	RL_COVER_EVENT(16u, 0u);
-	const float perT = 2.0 * C.RenderSize.w;
-	while (q.Proceed()) {
-		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
-			continue;
-		RL_COVER_EVENT(16u, 1u);
-		const uint id = q.CandidateInstanceID();
-		bool drawn = true;
-		[branch] if (id != 0u)
-		{
-			float alpha;
-			uint aflags;
-			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), q.CandidateTriangleRayT() * perT, false, alpha, aflags))  // (53ap) the raster test keeps the floor, as HairProbe
-			{
-				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
-				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
-			}
-		}
-		if (drawn)
-			q.CommitNonOpaqueTriangleHit();
-	}
-	const bool hit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-	if (hit)
-		o_key = q.CommittedInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-	return hit;
-}
+// (S1.3 C4) A probe on RayLib's core (decision 2): row kChar, filter RL_F_SURFACE_KEY (its logic in RayLibFilters.inl).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_SURFACE_KEY
+#define RL_SIGNATURE bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
+#define RL_ORIGIN float3(0.0, 0.0, 0.0)
+#define RL_DIR dir
+#define RL_TMIN tMin
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK kVisCharacterMasks
+#include "RayLibTrace.inl"
 
 /// (53aj B5) The transmission ray's character part: every other actor blocks (cut-outs at their RT alpha test, budget as the point trace), the
 /// receiving character's body never does (the light passes through the body: its thickness is the transmittance's business) -- its own hair
