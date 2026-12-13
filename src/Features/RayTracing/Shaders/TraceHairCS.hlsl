@@ -47,6 +47,7 @@
 #ifndef RT_ALPHA
 #	define RT_ALPHA 1
 #endif
+#define RL_COVER_DEFAULT_ROW 5u  // (S1.3 C0) coverage counters: row kHair (s13-definitions S13.3)
 #include "TracePointLightsCS.hlsl"
 
 // (53ax) R16G16B16A16_UINT (R32G32_UINT is not shareable with D3D11, 53aj never created it): x = .x | .y << 16, y = .z | .w << 16.
@@ -95,12 +96,14 @@ bool HairProbe(float3 dir, float tMin, float tMax, out float o_t, out uint o_key
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
+	RL_COVER_EVENT(15u, 0u);
 	uint budget = kHairProbeBudget;
 	bool exhausted = false;
 	const float perT = 2.0 * C.RenderSize.w;  // a pixel's size per unit of distance (the traces' footprint)
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(15u, 1u);
 		const uint id = q.CandidateInstanceID();
 		bool drawn = true;
 		[branch] if (id != 0u)
@@ -150,6 +153,7 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(8u, 0u);
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
@@ -157,6 +161,7 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(8u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
 			continue;
@@ -195,6 +200,7 @@ bool HairCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint owne
 	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
 	g_visRayBudget = false;
 	o_tHit = q.CommittedRayT();
+	RL_COVER_COMMIT(q, 8u);
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
@@ -225,10 +231,12 @@ bool SurfaceKey(float3 dir, float tMin, float tMax, out uint o_key)
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
+	RL_COVER_EVENT(16u, 0u);
 	const float perT = 2.0 * C.RenderSize.w;
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(16u, 1u);
 		const uint id = q.CandidateInstanceID();
 		bool drawn = true;
 		[branch] if (id != 0u)
@@ -264,6 +272,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(9u, 0u);
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
@@ -271,6 +280,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(9u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const uint id = q.CandidateInstanceID();
 		const bool own = key == recvKey;
@@ -303,6 +313,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 	g_hairBudgetRays += g_visRayBudget ? 1u : 0u;  // (53az)
 	g_visRayBudget = false;
 	o_tHit = q.CommittedRayT();
+	RL_COVER_COMMIT(q, 9u);
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
@@ -458,6 +469,7 @@ bool ExtCharBlocked(float3 origin, float3 dir, float tMax, uint mask, uint recvK
 		[branch] if ((hairFlags & kHairSun) && !(skin && dot(N, Ls) > kTransFrontCos))
 		{
 			float3 sd = Ls;
+			RL_COVER_ROW(1u);  // (S1.3 C0) coverage row kSunForward (the hair-pass sun ray)
 			[branch] if (C.Sun.w > kHairSunTan)
 			{
 				const float3 helper = abs(Ls.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);

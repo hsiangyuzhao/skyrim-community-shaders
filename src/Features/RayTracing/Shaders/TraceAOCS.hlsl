@@ -91,6 +91,12 @@ Texture2D<float> AONormals : register(t5);   // (47j) kFlagSmoothNormals: AONorm
 // (49a) kFlagBent "RT Specular Occlusion": the mean of the near AO rays' directions weighted by whether each was open (world,
 // camera-relative), rgb = x 0.5 + 0.5, a = 1 where traced (0 elsewhere). RGBA8, shared with D3D11 (RTSpecOccCS, RTSpecOcc.hlsli).
 RWTexture2D<unorm float4> AOBentOut : register(u2);
+// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): RayCounter words 16 - 35
+// (row 6; filters 10, 11, 14, 19, 20 -> slots 0 - 4).
+#define RL_COVER_BUF RayCounter
+#define RL_COVER_DEFAULT_ROW 6u
+#define RL_COVER_INDEX(r, f, e) (16u + ((f) == 10u ? 0u : (f) == 11u ? 1u : (f) == 14u ? 2u : (f) == 19u ? 3u : 4u) * 4u + (e))
+#include "RayLibCover.hlsli"
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -223,11 +229,13 @@ float Visibility(float3 origin, float3 dir, float tMin, float tMax, uint mask, f
 #if defined(RT_ALPHA)
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 0u);
 	uint budget = kAlphaCandidateBudget;
 	bool exceeded = false;
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 1u);
 		if (budget == 0u) {
 			// Past the budget: blocked (46s), or (46t) stop here and count the ray as half open / open.
 			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
@@ -242,6 +250,7 @@ float Visibility(float3 origin, float3 dir, float tMin, float tMax, uint mask, f
 			budget -= 1u;
 		}
 	}
+	RL_COVER_COMMIT_IF((mask & kCharacterMasks) != 0u, q, 19u);
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		tHit = q.CommittedRayT();
 		dyn = dyn || (mask & kCharacterMasks) != 0u || q.CommittedInstanceContributionToHitGroupIndex() == kMovingKey;  // (47n)
@@ -251,7 +260,9 @@ float Visibility(float3 origin, float3 dir, float tMin, float tMax, uint mask, f
 #else
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 0u);
 	q.Proceed();
+	RL_COVER_COMMIT_IF((mask & kCharacterMasks) != 0u, q, 19u);
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		tHit = q.CommittedRayT();
 		dyn = dyn || (mask & kCharacterMasks) != 0u || q.CommittedInstanceContributionToHitGroupIndex() == kMovingKey;  // (47n)
@@ -279,10 +290,12 @@ bool ClosestBlocker(float3 origin, float3 dir, float tMin, float tMax, uint mask
 #if defined(RT_ALPHA)
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 0u);
 	uint budget = kAlphaCandidateBudget * 2u;
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 1u);
 		if (budget == 0u) {
 			complete = false;
 			q.Abort();
@@ -295,8 +308,10 @@ bool ClosestBlocker(float3 origin, float3 dir, float tMin, float tMax, uint mask
 #else
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 0u);
 	q.Proceed();
 #endif
+	RL_COVER_COMMIT_IF((mask & kCharacterMasks) != 0u, q, 20u);
 	if (complete && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		o_hit = true;
 		o_tHit = q.CommittedRayT();
@@ -337,7 +352,9 @@ bool ProbeCharacter(float3 origin, float3 dir, out uint o_owner, out bool o_fron
 	ray.TMax = 2.0 * kSelfProbe;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
+	RL_COVER_EVENT(14u, 0u);
 	while (q.Proceed()) {
+		RL_COVER_EVENT(14u, 1u);  // every candidate: the query forces non-opaque and holds characters only
 		if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && q.CandidateInstanceID() == 0u)
 			q.CommitNonOpaqueTriangleHit();  // the nearest from the probe's start (the search goes on with a shorter ray)
 	}
@@ -389,6 +406,7 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
+	RL_COVER_EVENT(10u, 0u);
 	const float charTMin = C.Extra.x;
 	bool enteredSelf = false;  // an outer-side hit on the own character before the TMin
 	float innerT = tMax + 1.0; // the nearest own inner-side hit in [tStart, tMax]
@@ -400,6 +418,7 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(10u, 1u);
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
@@ -436,6 +455,7 @@ float CharacterVisibilitySelf(float3 origin, float3 dir, float tStart, float tMa
 		}
 #endif
 	}
+	RL_COVER_COMMIT(q, 10u);
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		tHit = q.CommittedRayT();
 		o_own = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
@@ -470,6 +490,7 @@ bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, f
 	bool complete = true;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kCharacterMasks, ray);
+	RL_COVER_EVENT(11u, 0u);
 	const float charTMin = C.Extra.x;
 	bool enteredSelf = false;
 	float innerT = tMax + 1.0;
@@ -479,6 +500,7 @@ bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, f
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(11u, 1u);
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
@@ -507,6 +529,7 @@ bool CharacterClosestSelf(float3 origin, float3 dir, float tStart, float tMax, f
 		}
 #endif
 	}
+	RL_COVER_COMMIT(q, 11u);
 	if (!complete)
 		return false;
 	float best = tMax + 1.0;

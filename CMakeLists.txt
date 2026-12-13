@@ -180,10 +180,15 @@ if(NOT CS_SDK_DXC)
     )
 endif()
 message("\tRay Tracing DXIL compiler: ${CS_SDK_DXC}")
+# (S1.3) The RayLib headers (C0: the replay-only coverage counters RayLibCover.hlsli; every trace kernel but the fog includes them).
+set(CS_RT_RAYLIB_INCLUDE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibCover.hlsli"
+)
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/Visibility.hlsli"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharacterNormals.hlsli"  # (S1.2) included by Visibility.hlsli
+    ${CS_RT_RAYLIB_INCLUDE}
 )
 set(CS_RT_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceShadowsCS.hlsl"
@@ -410,7 +415,7 @@ add_custom_command(
     COMMAND
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_AO_SHADER_HEADER}" -Vn g_TraceAOCS "${CS_RT_AO_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_AO_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_AO_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceAOCS, cs_6_5)"
     VERBATIM
 )
@@ -423,7 +428,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_ALPHA=1 -Fh "${CS_RT_AO_ALPHA_SHADER_HEADER}" -Vn g_TraceAOAlphaCS
         "${CS_RT_AO_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_AO_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_AO_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceAOCS with RT_ALPHA, cs_6_5)"
     VERBATIM
 )
@@ -440,7 +445,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_REFLECT_SHADER_HEADER}" -Vn g_TraceReflectCS
         "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS, cs_6_5)"
     VERBATIM
 )
@@ -453,7 +458,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_ALPHA=1 -Fh "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}" -Vn
         g_TraceReflectAlphaCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_ALPHA, cs_6_5)"
     VERBATIM
 )
@@ -467,7 +472,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_MATERIAL=1 -Fh "${CS_RT_REFLECT_MAT_SHADER_HEADER}" -Vn
         g_TraceReflectMatCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_MATERIAL, cs_6_5)"
     VERBATIM
 )
@@ -480,7 +485,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         RT_MATERIAL=1 -D RT_ALPHA=1 -Fh "${CS_RT_REFLECT_MAT_ALPHA_SHADER_HEADER}"
         -Vn g_TraceReflectMatAlphaCS "${CS_RT_REFLECT_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
     COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_MATERIAL and RT_ALPHA, cs_6_5)"
     VERBATIM
 )

@@ -513,9 +513,11 @@ bool BodyProbe(float3 origin, float3 dir, bool a_alphaKey, float a_tol, bool a_s
 	uint alphaKey = 0u;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
+	RL_COVER_EVENT(12u, 0u);
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(12u, 1u);
 		if (q.CandidateInstanceID() == 0u) {
 			DBG_CAND(q, kVerdictAccepted, kRuleNone);
 			q.CommitNonOpaqueTriangleHit();
@@ -569,10 +571,12 @@ bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
 	ray.TMax = 2.0 * a_tol;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kVisCharacterMasks, ray);
+	RL_COVER_EVENT(13u, 0u);
 	bool card = false;
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(13u, 1u);
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u)
 			continue;
@@ -656,9 +660,11 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(3u, 0u);
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(3u, 1u);
 		const uint id = q.CandidateInstanceID();
 		if (q.CandidateInstanceContributionToHitGroupIndex() != receiver) {
 			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
@@ -778,6 +784,7 @@ bool OwnBodySmooth(BodyRecv r, float3 dir, float tMax, uint mask, bool a_side, u
 			backMin = min(backMin, t);
 		}
 	}
+	RL_COVER_COMMIT(q, 3u);
 	o_tHit = q.CommittedRayT();
 	const bool blocked = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 	if (!blocked && backMin < 1e30)
@@ -808,6 +815,7 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 	ray.TMax = a_tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
+	RL_COVER_EVENT(4u, 0u);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
@@ -817,6 +825,7 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(4u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const float t = q.CandidateTriangleRayT();
 		if (a_ownKey != 0u && key == a_ownKey) {
@@ -866,6 +875,7 @@ bool VisNearOthers(float3 a_origin, float3 a_dir, float a_tMax, uint a_mask, uin
 			q.Abort();
 		}
 	}
+	RL_COVER_COMMIT(q, 4u);
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }

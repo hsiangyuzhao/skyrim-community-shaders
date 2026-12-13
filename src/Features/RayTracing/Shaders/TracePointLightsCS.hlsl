@@ -148,6 +148,17 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 #	define DBG_RAY(kind)
 #	define DBG_ALPHA(a, thr)
 #endif
+// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): the debug probe record's
+// register (u7, the point table's kDynDbgProbe range; also TraceHairCS), DbgProbe itself in the debug variants. Rows: slot 2 (the default),
+// remainder 3, water 4, near-skip 11; TraceHairCS sets 5 (hair) / 1 (the hair-pass sun ray).
+#if defined(PL_DEBUG)
+#	define RL_COVER_BUF DbgProbe
+#endif
+#define RL_COVER_REG u7
+#ifndef RL_COVER_DEFAULT_ROW
+#	define RL_COVER_DEFAULT_ROW 2u
+#endif
+#include "RayLibCover.hlsli"
 
 static const uint kFlagCharacters = 1u;   // characters are in the TLAS: the character ray
 static const uint kFlagFirstPerson = 2u;  // no character ray for pixels near the camera
@@ -773,6 +784,7 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 #if defined(RT_ALPHA)
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, rayFlags, mask, ray);
+	RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 0u);
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
@@ -780,6 +792,7 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 1u);
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		// (54e) Hair Density Counted Once (hair records only; the scene's cut-outs never match).
 		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
@@ -799,8 +812,10 @@ bool Blocked(float3 origin, float3 dir, float tMax, uint mask, float tMin, float
 #else
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE> q;
 	q.TraceRayInline(Scene, rayFlags, mask, ray);
+	RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 0u);
 	q.Proceed();
 #endif
+	RL_COVER_COMMIT_IF((mask & 0x06u) != 0u, q, 5u);
 	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -821,6 +836,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(6u, 0u);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
@@ -830,6 +846,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(6u, 1u);
 		if (q.CandidateInstanceContributionToHitGroupIndex() == owner && q.CandidateTriangleRayT() >= ownerTMax) {
 			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
 			continue;
@@ -862,6 +879,7 @@ bool BlockedExcept(float3 origin, float3 dir, float tMax, uint mask, float tMin,
 			q.Abort();
 		}
 	}
+	RL_COVER_COMMIT(q, 6u);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -890,6 +908,7 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(7u, 0u);
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
@@ -899,6 +918,7 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(7u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex();
 		const float t = q.CandidateTriangleRayT();
 		if (owner != 0u && key == owner && t >= ownerTMax) {
@@ -1006,6 +1026,7 @@ bool BlockedBody(float3 origin, float3 dir, float tMax, uint mask, float tMin, f
 	// (53t item 1) Every counting inner side (item 2 off: an entry before the TMin may be a part in close contact): the 53r facing rule.
 	if (backMin < 1e30)
 		o_selfT = o_selfT < 0.0 ? backMin : min(o_selfT, backMin);
+	RL_COVER_COMMIT(q, 7u);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -1402,10 +1423,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			{
 				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
 				float tNear;
+				RL_COVER_PUSH(11u);  // (S1.3 C0) coverage row kPointNearSkip
 				if (owner != 0u)
 					g_nearSkip = BlockedExcept(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, owner, ownerTMax, tNear);
 				else
 					g_nearSkip = Blocked(origin, dir, min(g.charTMin, tMax), ownLight ? kNpcMask : kCharacterMasks, nearTMin, footprint, RAY_FLAG_NONE, tNear);
+				RL_COVER_POP();
 				g_visTransmit = g_visTransmitOn;
 			}
 #endif
@@ -2318,6 +2341,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(PL_NEARSKIP)
 		g_nearSkip = false;
 #endif
+		RL_COVER_ROW(2u);  // (S1.3 C0) coverage row kPointSlot
 		const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
@@ -2492,6 +2516,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgLightStore(49u, 6u);
 				DbgLightStore(36u, asuint(sumR));
 #endif
+				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
 				const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
@@ -2680,6 +2705,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	[branch] if (flags & kFlagWater)
 	{
 		const float waterDist = WaterDist[p];
+		RL_COVER_ROW(4u);  // (S1.3 C0) coverage row kPointWater
 		if (waterDist > 1.0 && waterDist < dist - max(2.0, 0.01 * dist) && any((idx & 0x7Fu) != 0u) && idx.x != 0xFFu)  // (53v) not a debug-view pixel
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : C.Bias.z, waterRays);
 	}

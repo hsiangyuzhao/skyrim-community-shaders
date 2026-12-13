@@ -78,6 +78,12 @@ Texture2D<uint> ReflectPrep : register(t5);
 RWTexture2D<uint> ReflectOut : register(u0);
 RWByteAddressBuffer RayCounter : register(u1);
 RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
+// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): RayCounter words 16 - 18
+// (row 12, filter 18 = the primary ray's character query).
+#define RL_COVER_BUF RayCounter
+#define RL_COVER_DEFAULT_ROW 12u
+#define RL_COVER_INDEX(r, f, e) (16u + (e))
+#include "RayLibCover.hlsli"
 Texture2D<float> WaterHeight : register(t8);   // (53f) last frame's water surface world z per pixel (|value| >= 1e30: no water)
 
 #if defined(RT_MATERIAL)
@@ -720,7 +726,9 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				ray.TMax = tHit;
 				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 				q.TraceRayInline(Scene, RAY_FLAG_NONE, characterMask, ray);
+				RL_COVER_EVENT(18u, 0u);
 				q.Proceed();
+				RL_COVER_COMMIT(q, 18u);
 				if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 					type = kHitCharacter;
 					tHit = q.CommittedRayT();

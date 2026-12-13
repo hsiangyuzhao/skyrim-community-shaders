@@ -125,6 +125,14 @@ void DbgSunRay(uint a_i, float3 a_dir, bool a_blocked, float a_tHit, bool a_clos
 #	define DBG_RAY(kind)
 #	define DBG_ALPHA(a, thr)
 #endif
+// (S1.3 C0) Replay-only coverage counters (tools\screfrender\s13-definitions.md S13.3; empty unless RT_POLICY_COVER): the debug probe record's
+// register (u2, the sun table's kDynDbgProbe range), DbgProbe itself in the debug variants.
+#if defined(SUN_DEBUG)
+#	define RL_COVER_BUF DbgProbe
+#endif
+#define RL_COVER_REG u2
+#define RL_COVER_DEFAULT_ROW 0u
+#include "RayLibCover.hlsli"
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -447,6 +455,7 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(0u, 0u);
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
@@ -454,6 +463,7 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(0u, 1u);
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
 			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
@@ -470,6 +480,7 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 			budget -= 1u;
 		}
 	}
+	RL_COVER_COMMIT(q, 0u);
 	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -484,7 +495,9 @@ bool CharacterAnyHit(float3 origin, float3 direction, float tMin, float tMax, fl
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(0u, 0u);
 	q.Proceed();
+	RL_COVER_COMMIT(q, 0u);
 	DBG_AFTER(q, true);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -501,8 +514,10 @@ bool CharacterClosestHit(float3 origin, float3 direction, float tMax, out float 
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, kAllCharacters, ray);
+	RL_COVER_EVENT(17u, 0u);
 	while (q.Proceed()) {
 	}
+	RL_COVER_COMMIT(q, 17u);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
@@ -520,6 +535,7 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 #	if defined(RT_ALPHA)
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(1u, 0u);
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 	VisSheet sheet = VisSheetNew();  // (54e)
@@ -527,6 +543,7 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(1u, 1u);
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, q.CandidateInstanceID(), q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT())) {
 			DBG_CAND(q, kVerdictRejected, kRuleAlpha);  // (54e) a hair layer already counted
@@ -554,12 +571,15 @@ bool CharacterNearestHit(float3 origin, float3 direction, float tMin, float tMax
 			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 		}
 	}
+	RL_COVER_COMMIT(q, 1u);
 	DBG_AFTER(q, true);
 #	else
 	RayQuery<RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(1u, 0u);
 	while (q.Proceed()) {
 	}
+	RL_COVER_COMMIT(q, 1u);
 	DBG_AFTER(q, true);
 #	endif
 	tHit = q.CommittedRayT();
@@ -579,6 +599,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 	ray.TMax = tMax;
 	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 	q.TraceRayInline(Scene, RAY_FLAG_NONE, mask, ray);
+	RL_COVER_EVENT(2u, 0u);
 #	if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
@@ -588,6 +609,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
+		RL_COVER_EVENT(2u, 1u);
 		if ((q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu) == a_skipKey &&
 			!(a_keepNonHair && q.CandidateInstanceID() != 0u && !VisIsHair(q.CandidateInstanceID()))) {
 			DBG_CAND(q, kVerdictRejected, kRuleSmooth);
@@ -619,6 +641,7 @@ bool CharacterSkipOwn(float3 origin, float3 direction, float tMin, float tMax, f
 				q.Abort();
 		}
 	}
+	RL_COVER_COMMIT(q, 2u);
 	tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
