@@ -116,7 +116,7 @@ namespace Util
 		const char* shortName;  ///< F7 trace column stem
 	};
 	inline constexpr OpaquePhaseRow kOpaquePhaseRows[] = {
-		{ GpuPhase::OpaqueTerrain, "opaque_terrain", "terrain" },
+		{ GpuPhase::OpaqueTerrain, "opaque_terrain_standard", "terrain_standard" },
 		{ GpuPhase::OpaqueTerrainPbr, "opaque_terrain_pbr", "terrain_pbr" },
 		{ GpuPhase::OpaqueObjects, "opaque_objects_standard", "obj_standard" },
 		{ GpuPhase::OpaqueObjectsPbr, "opaque_objects_pbr", "obj_pbr" },
@@ -261,6 +261,17 @@ namespace Util
 		static constexpr size_t kShaderTypeCount = 11;
 		/// (perf-matsplit) Pixel counts are taken on one recorded frame in this many.
 		static constexpr uint32_t kStatsEveryNthFrame = 16;
+		/// (review M-1) Frames after a pixel-count frame whose frame time can still carry its cost.
+		static constexpr uint32_t kPixelLagFrames = 2;
+		static constexpr const char* kPixelCountsOffStatus = "off: switched off (Count Pixels per Material Row)";
+
+		/// @brief (review M-1) Pixel counts per opaque row are opt-in (Performance Overlay checkbox, not saved).
+		void SetPixelCounts(bool a_on);
+		bool PixelCountsOn() const { return pixelCountsOn; }
+		/// @brief (review M-1) 0 = this frame's time is clean; 1 = this frame issues the pixel-count queries; 2 = one of the
+		/// kPixelLagFrames frames after one. "This frame" = the one being recorded (Present to Present: the overlay's frame
+		/// clock), or, at the F7 row (after EndFrame, before the next BeginFrame), the one that just ended.
+		uint8_t PixelCountFrameMark() const { return pixelMark; }
 
 		struct Report
 		{
@@ -285,7 +296,7 @@ namespace Util
 			int64_t sampleTick = 0;
 
 			// (perf-matsplit) Pixels shaded per frame (pipeline-statistics PSInvocations) per opaque row,
-			// from one frame in kStatsEveryNthFrame (those frames' times are left out of ms); -1 = none yet.
+			// from one frame in kStatsEveryNthFrame (those frames' times are left out of ms); valid if hasPixelSample.
 			std::array<float, static_cast<size_t>(GpuPhase::Count)> psInvocations{};
 			std::array<float, static_cast<size_t>(GpuPhase::Count)> lastPsInvocations{};
 			bool hasPixelSample = false;
@@ -296,7 +307,7 @@ namespace Util
 			float lastReplayedOpaqueDraws = 0.0f;
 			/// "Running" / "off" line of the material split and of the pixel counts, with the reason.
 			std::string splitStatus = "off: the engine pass table has not been shown yet";
-			std::string pixelStatus = "off: no pixel-count frame yet";
+			std::string pixelStatus = kPixelCountsOffStatus;
 		};
 
 		const Report& Get() const { return report; }
@@ -331,9 +342,7 @@ namespace Util
 			int count = 0;
 			bool pending = false;
 			bool truncated = false;
-			// (perf-matsplit) Pixel-count frame: stats[i] (pipeline statistics) covers the stretch billed to statsPhases[i].
-			std::vector<winrt::com_ptr<ID3D11Query>> stats;
-			std::vector<GpuPhase> statsPhases;
+			// (perf-matsplit) Pixel-count frame: statsPool[i] (pipeline statistics) covers the stretch billed to statsPhases[i].
 			int statsCount = 0;
 			bool statsFrame = false;
 			bool statsOpen = false;     // stats[statsCount - 1] is between Begin and End
@@ -356,7 +365,8 @@ namespace Util
 		bool OverlayWantsTimings() const;
 		bool EnsureStamp(FrameSlot& a_slot, int a_index) const;
 		bool EnsureDisjoint(FrameSlot& a_slot) const;
-		bool EnsureStats(FrameSlot& a_slot, int a_index);
+		bool EnsureStats(int a_index);
+		void AdvancePixelMark(bool a_statsFrame);
 		void SwitchStats(FrameSlot& a_slot, GpuPhase a_phase);
 		void SwitchTo(GpuPhase a_phase);
 		void OnDrawActive(RE::BSShader* a_shader, uint32_t a_vertexDescriptor, uint32_t a_pixelDescriptor);
@@ -393,6 +403,14 @@ namespace Util
 		uint32_t frameReplayedOpaqueDraws = 0;
 		bool reseedPixels = true;
 		HRESULT statsCreateError = S_OK;  // first CreateQuery(PIPELINE_STATISTICS) failure; pixel counts then stay off
+		// One pool for all slots (review note): a pixel-count frame is dropped or read within kFramesInFlight frames, and
+		// the next one is kStatsEveryNthFrame frames later.
+		static_assert(static_cast<int>(kStatsEveryNthFrame) > kFramesInFlight);
+		std::vector<winrt::com_ptr<ID3D11Query>> statsPool;
+		std::vector<GpuPhase> statsPhases;
+		bool pixelCountsOn = false;
+		uint32_t framesSinceStats = kPixelLagFrames + 1;
+		uint8_t pixelMark = 0;
 		Report report;
 	};
 

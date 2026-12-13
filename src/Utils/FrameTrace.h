@@ -394,6 +394,7 @@ namespace Util::FrameTrace
 		float gpuAvg = 0, gpuLow1 = 0, gpuMax = 0;
 		float cpuLimitedPct = 0;  ///< frames where CPU frame > GPU frame; (47h) the CPU frame without its waits for the GPU (cpuGpuWaitAvg)
 		float cpuGpuWaitAvg = 0;  ///< (47h) of cpuAvg, time the CPU spent waiting for the GPU inside the frame (blocking D3D11 calls, hidden waits)
+		int excludedFrames = 0;   ///< (review M-1) frames left out: the opt-in pixel counts' frames and the 2 after each
 	};
 	SeriesStats GetSeriesStats(float a_seconds);
 	/// Copies the last up-to-a_count CPU and GPU samples (oldest first; GPU -1 = none) for plotting.

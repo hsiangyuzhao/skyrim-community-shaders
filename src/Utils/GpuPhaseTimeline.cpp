@@ -518,15 +518,15 @@ namespace Util
 		return true;
 	}
 
-	bool GpuPhaseTimeline::EnsureStats(FrameSlot& a_slot, int a_index)
+	bool GpuPhaseTimeline::EnsureStats(int a_index)
 	{
 		if (a_index < 0 || a_index >= kMaxStats || FAILED(statsCreateError))
 			return false;
-		if (a_slot.statsPhases.size() < static_cast<size_t>(kMaxStats)) {
-			a_slot.statsPhases.resize(kMaxStats, GpuPhase::Untracked);
-			a_slot.stats.reserve(kMaxStats);
+		if (statsPhases.size() < static_cast<size_t>(kMaxStats)) {
+			statsPhases.resize(kMaxStats, GpuPhase::Untracked);
+			statsPool.reserve(kMaxStats);
 		}
-		while (static_cast<int>(a_slot.stats.size()) <= a_index) {
+		while (static_cast<int>(statsPool.size()) <= a_index) {
 			auto device = globals::d3d::device;
 			if (!device)
 				return false;
@@ -538,7 +538,7 @@ namespace Util
 				SetPixelStatus(std::format("off: creating the pixel-count query failed (hr {:#010x})", static_cast<uint32_t>(hr)));
 				return false;
 			}
-			a_slot.stats.push_back(std::move(query));
+			statsPool.push_back(std::move(query));
 		}
 		return true;
 	}
@@ -549,17 +549,17 @@ namespace Util
 		// Never more than one open at a time; the timestamps' disjoint windows are another query type.
 		auto context = globals::d3d::context;
 		if (a_slot.statsOpen) {
-			context->End(a_slot.stats[a_slot.statsCount - 1].get());
+			context->End(statsPool[a_slot.statsCount - 1].get());
 			a_slot.statsOpen = false;
 		}
 		if (!IsOpaquePhase(a_phase) || a_slot.statsTruncated)
 			return;
-		if (a_slot.statsCount >= kMaxStats || !EnsureStats(a_slot, a_slot.statsCount)) {
+		if (a_slot.statsCount >= kMaxStats || !EnsureStats(a_slot.statsCount)) {
 			a_slot.statsTruncated = true;
 			return;
 		}
-		context->Begin(a_slot.stats[a_slot.statsCount].get());
-		a_slot.statsPhases[a_slot.statsCount] = a_phase;
+		context->Begin(statsPool[a_slot.statsCount].get());
+		statsPhases[a_slot.statsCount] = a_phase;
 		++a_slot.statsCount;
 		a_slot.statsOpen = true;
 	}
@@ -580,6 +580,34 @@ namespace Util
 		report.pixelStatus = std::move(a_status);
 	}
 
+	void GpuPhaseTimeline::SetPixelCounts(bool a_on)
+	{
+		if (pixelCountsOn == a_on)
+			return;
+		pixelCountsOn = a_on;
+		reseedPixels = true;
+		report.hasPixelSample = false;
+		report.psInvocations.fill(0.0f);
+		report.lastPsInvocations.fill(0.0f);
+		if (a_on)
+			SetPixelStatus(FAILED(statsCreateError) ?
+			                   std::format("off: creating the pixel-count query failed (hr {:#010x})", static_cast<uint32_t>(statsCreateError)) :
+			                   std::string("waiting for the first pixel-count frame"));
+		else
+			SetPixelStatus(kPixelCountsOffStatus);
+	}
+
+	void GpuPhaseTimeline::AdvancePixelMark(bool a_statsFrame)
+	{
+		// The queries' GPU cost lands in the frame that issues them; its CPU-side frame time (Present to Present,
+		// the GPU queue running behind) can show it up to kPixelLagFrames later. All of them are marked.
+		if (a_statsFrame)
+			framesSinceStats = 0;
+		else if (framesSinceStats <= kPixelLagFrames)
+			++framesSinceStats;
+		pixelMark = framesSinceStats == 0 ? uint8_t{ 1 } : (framesSinceStats <= kPixelLagFrames ? uint8_t{ 2 } : uint8_t{ 0 });
+	}
+
 	void GpuPhaseTimeline::Reset()
 	{
 		for (auto& slot : slots) {
@@ -590,13 +618,13 @@ namespace Util
 			slot.count = 0;
 			slot.pending = false;
 			slot.truncated = false;
-			slot.stats.clear();
-			slot.statsPhases.clear();
 			slot.statsCount = 0;
 			slot.statsFrame = false;
 			slot.statsOpen = false;
 			slot.statsTruncated = false;
 		}
+		statsPool.clear();
+		statsPhases.clear();
 		recordedFrames = 0;
 		frameReplayedOpaqueDraws = 0;
 		reseedPixels = true;
@@ -802,6 +830,7 @@ namespace Util
 			reseedCpu = true;
 			reseedPixels = true;
 			recordedFrames = 0;
+			AdvancePixelMark(false);
 			for (auto& slot : slots)
 				slot.pending = false;
 			if (report.splitStatus.starts_with("running"))
@@ -821,8 +850,10 @@ namespace Util
 		slot.pending = false;  // never arrived within the ring: dropped, not waited for
 		slot.count = 0;
 		slot.truncated = false;
-		// (perf-matsplit) Pixel counts on one frame in kStatsEveryNthFrame (the first one after the table opens included).
-		slot.statsFrame = SUCCEEDED(statsCreateError) && (recordedFrames % kStatsEveryNthFrame) == 0;
+		// (perf-matsplit) Pixel counts on one frame in kStatsEveryNthFrame (the first one after the table opens included),
+		// only while the overlay's opt-in checkbox is on (review M-1).
+		slot.statsFrame = pixelCountsOn && SUCCEEDED(statsCreateError) && (recordedFrames % kStatsEveryNthFrame) == 0;
+		AdvancePixelMark(slot.statsFrame);
 		slot.statsCount = 0;
 		slot.statsOpen = false;
 		slot.statsTruncated = false;
@@ -864,7 +895,7 @@ namespace Util
 
 		auto& slot = slots[writeSlot];
 		if (slot.statsOpen) {
-			globals::d3d::context->End(slot.stats[slot.statsCount - 1].get());
+			globals::d3d::context->End(statsPool[slot.statsCount - 1].get());
 			slot.statsOpen = false;
 		}
 		{
@@ -971,12 +1002,12 @@ namespace Util
 		a_outPixels.fill(0.0);
 		for (int i = 0; i < a_slot.statsCount; ++i) {
 			D3D11_QUERY_DATA_PIPELINE_STATISTICS data{};
-			const HRESULT hr = context->GetData(a_slot.stats[i].get(), &data, sizeof(data), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+			const HRESULT hr = context->GetData(statsPool[i].get(), &data, sizeof(data), D3D11_ASYNC_GETDATA_DONOTFLUSH);
 			if (hr == S_FALSE)
 				return SlotStatus::NotReady;
 			if (FAILED(hr))
 				return SlotStatus::Invalid;
-			a_outPixels[static_cast<size_t>(a_slot.statsPhases[i])] += static_cast<double>(data.PSInvocations);
+			a_outPixels[static_cast<size_t>(statsPhases[i])] += static_cast<double>(data.PSInvocations);
 		}
 		return SlotStatus::Ready;
 	}
@@ -1001,7 +1032,7 @@ namespace Util
 				if (stats == SlotStatus::NotReady)
 					continue;
 				slot.pending = false;
-				if (stats == SlotStatus::Ready && slot.statsCount > 0) {
+				if (stats == SlotStatus::Ready && slot.statsCount > 0 && pixelCountsOn) {  // switched off since: dropped
 					constexpr float kPixelOld = 0.7f, kPixelNew = 0.3f;  // one sample per 16 frames: a faster blend
 					for (size_t i = 0; i < kPhaseCount; ++i) {
 						const float v = static_cast<float>(samplePixels[i]);

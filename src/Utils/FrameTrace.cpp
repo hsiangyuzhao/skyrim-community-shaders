@@ -405,6 +405,7 @@ namespace Util::FrameTrace
 			float gpuMs = -1.0f;
 			uint64_t gpuIndex = 0;
 			float gpuWaitMs = 0.0f;  // (47h) of cpuMs, time the CPU spent waiting for the GPU (LatencyPacer::FrameGpuWaitMs)
+			bool pixelCountFrame = false;  // (review M-1) carries the opt-in pixel counts' GPU work: not a sample of the 1% low
 		};
 		constexpr size_t kHist = 4096;
 		std::array<HistEntry, kHist> g_hist{};
@@ -583,6 +584,7 @@ namespace Util::FrameTrace
 			std::array<float, std::size(Util::kOpaquePhaseRows)> opqMs{}, opqDraws{};
 			int opqSplit = 0;
 			float opqReplayed = -1.0f;
+			int opqPixelCountFrame = 0;  // (review M-1) 0 clean, 1 issued the pixel-count queries, 2 within the 2 frames after one
 		};
 
 		struct ReflexTimes
@@ -1255,7 +1257,7 @@ namespace Util::FrameTrace
 					   "rt_pl_dn_count_age,"  // (53ah)
 					   "mv_first_moves,mv_first_moves_stale,mv_idle_stale,mv_tree_anim_draws,mv_check_us,mv_wind_match,mv_wind_taken,mv_wind_other,mv_wind_confirmed,mv_vs_b3";  // (54a)
 				// (perf-matsplit) The opaque pass by material, the last columns now.
-				out << ",opq_split,opq_tb_replayed_draws";
+				out << ",opq_split,opq_tb_replayed_draws,opq_pixel_count_frame";
 				for (const auto& row : Util::kOpaquePhaseRows)
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << "\n";
@@ -1505,7 +1507,7 @@ namespace Util::FrameTrace
 						r.mv.windMatch, r.mv.windConsumed, r.mv.windMismatch, r.mv.windConfirmed ? 1 : 0, static_cast<int>(r.mv.vsB3));  // mv_vs_b3: 0 not checked, 1 ours, 2 foreign, 3 none
 					// (perf-matsplit) The opaque pass by material, after mv_vs_b3 (the old last column).
 					extra.pop_back();
-					extra += std::format(",{},{:.1f}", r.opqSplit, r.opqReplayed);
+					extra += std::format(",{},{:.1f},{}", r.opqSplit, r.opqReplayed, r.opqPixelCountFrame);
 					for (size_t k = 0; k < r.opqMs.size(); ++k)
 						extra += std::format(",{:.3f},{:.0f}", r.opqMs[k], r.opqDraws[k]);
 					extra += "\n";
@@ -2249,6 +2251,10 @@ namespace Util::FrameTrace
 			const auto& e = g_hist[(g_histHead + kHist - 1 - i) % kHist];
 			if (e.t < cutoff)
 				break;
+			if (e.pixelCountFrame) {  // (review M-1) the opt-in pixel counts' frames are not samples
+				++s.excludedFrames;
+				continue;
+			}
 			if (e.cpuMs > 0.0f) {
 				cpu.push_back(e.cpuMs);
 				waitSum += e.gpuWaitMs;
@@ -2630,6 +2636,7 @@ namespace Util::FrameTrace
 				e.t = now;
 				e.cpuMs = cpuFrameMs;
 				e.gpuIndex = a_gpuFrameIndex;
+				e.pixelCountFrame = Util::GpuPhaseTimeline::GetSingleton()->PixelCountFrameMark() != 0;
 				// (47h) Blocking D3D11 calls and the render segments' hidden wait (when the frame started with the GPU behind): GPU
 				// time as far as the bottleneck reading goes. Never more than the CPU frame itself.
 				e.gpuWaitMs = std::clamp(LatencyPacer::FrameGpuWaitMs(), 0.0f, cpuFrameMs);
@@ -2745,6 +2752,7 @@ namespace Util::FrameTrace
 					const bool on = timeline->RecordedLastFrame();  // EndFrame ran before Present; this row closes after it
 					r.opqSplit = on ? 1 : 0;
 					r.opqReplayed = on ? rep.lastReplayedOpaqueDraws : -1.0f;
+					r.opqPixelCountFrame = timeline->PixelCountFrameMark();
 					for (size_t k = 0; k < std::size(Util::kOpaquePhaseRows); ++k) {
 						const auto p = static_cast<size_t>(Util::kOpaquePhaseRows[k].phase);
 						r.opqMs[k] = on && rep.hasSample ? rep.lastMs[p] : -1.0f;

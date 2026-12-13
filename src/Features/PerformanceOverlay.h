@@ -253,7 +253,8 @@ struct PerformanceOverlay : OverlayFeature
 	struct FrameStats
 	{
 		bool valid = false;
-		int frames = 0;              ///< frames the window actually covered
+		int frames = 0;              ///< frames the window actually covered (excluded ones not counted)
+		int excludedFrames = 0;      ///< (review M-1) frames left out: the opt-in pixel counts' frames and the 2 after each
 		float seconds = 0.0f;        ///< wall time the window actually covered
 		float averageMs = 0.0f;      ///< mean frame time over the window
 		float percentile99Ms = 0.0f;  ///< 99th-percentile frame time ("1% Low")
