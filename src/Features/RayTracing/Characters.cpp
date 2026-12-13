@@ -5,6 +5,8 @@
 
 #include "CasterFilter.h"
 #include "RayProbe.h"
+#include "RtJobs.h"  // (S1.4a C1) the read lanes are RtJobs fork-join
+#include "RtLaps.h"  // (S1.4a C3) capture sub-laps
 
 #include <DirectXPackedVector.h>
 #include <array>
@@ -1729,7 +1731,7 @@ namespace RayTracingCharacters
 				}
 			};
 			const auto count = static_cast<std::uint32_t>(actors_.size());
-			stats_.lanes = Jobs::Run(count, run, &job);  // (47m) always parallel (Run itself falls back to this thread); (S1.4a C1) RtJobs fork-join, the 46m contract
+			stats_.lanes = RayTracingRT::Jobs::Run(count, run, &job);  // (47m) always parallel (Run itself falls back to this thread); (S1.4a C1) RtJobs fork-join, the 46m contract
 			for (const auto& actor : actors_) {
 				stats_.bonesRead += actor->bonesRead;
 				stats_.rescans += actor->scanned ? 1 : 0;
