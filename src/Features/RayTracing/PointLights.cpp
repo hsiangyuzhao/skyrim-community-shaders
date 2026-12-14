@@ -394,7 +394,6 @@ namespace RayTracingPointLights
 			std::uint32_t owner = 0;  // (46e) merged only with lights of the same carrier (or none)
 			std::uint32_t first = 0;  // first member in the member list
 			std::uint32_t slot = UINT32_MAX;
-			int farLevel = -1;  // (53q) B3: its seed's far merge level (-1: none)
 			// (46x) A direct fill (never merged), its aim; the rooms' box (every member boxed: the union; else none).
 			bool direct = false;
 			bool aimed = false;
@@ -543,85 +542,6 @@ namespace RayTracingPointLights
 		ClearPairs();  // (53s)
 	}
 
-	void Selector::FeedPairResults(const std::uint32_t* a_words, std::uint32_t a_count)
-	{
-		// (53s) Not Through Walls: a word holds the token of the request it answers (stale words of earlier frames name answered tokens: ignored).
-		if (!a_words)
-			return;
-		for (std::uint32_t i = 0; i < a_count; ++i) {
-			const std::uint32_t token = a_words[i] >> 2, result = a_words[i] & 3u;
-			if (token == 0 || (result != 1u && result != 2u))
-				continue;
-			const auto t = pairTokens_.find(token);
-			if (t == pairTokens_.end())
-				continue;
-			const auto e = pairs_.find(t->second);
-			if (e != pairs_.end() && e->second.token == token) {
-				e->second.state = static_cast<std::uint8_t>(result);
-				e->second.token = 0;
-				e->second.resultClock = clock_;
-			}
-			pairTokens_.erase(t);
-		}
-	}
-
-	std::uint32_t Selector::PairRecords(GpuSource* o_records) const
-	{
-		std::fill_n(o_records, kPairRays, GpuSource{});
-		const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(pairRequests_.size(), kPairRays));
-		for (std::uint32_t i = 0; i < n; ++i) {
-			const auto& r = pairRequests_[i];
-			auto& o = o_records[i];
-			for (int k = 0; k < 3; ++k) {
-				o.posRadius[k] = static_cast<float>(r.pa[k] - pairCamera_[k]);
-				o.atten[k] = static_cast<float>(r.pb[k] - pairCamera_[k]);
-			}
-			o.posRadius[3] = r.ca;
-			o.atten[3] = r.cb;
-			o.info[0] = r.token;
-		}
-		return n;
-	}
-
-	std::uint8_t Selector::PairState(const RE::BSLight* a_light0, const double a_pos0[3], float a_clear0, const RE::BSLight* a_light1, const double a_pos1[3], float a_clear1)
-	{
-		const bool swap = a_light1 < a_light0;
-		const PairKey key{ swap ? a_light1 : a_light0, swap ? a_light0 : a_light1 };
-		const double* pa = swap ? a_pos1 : a_pos0;
-		const double* pb = swap ? a_pos0 : a_pos1;
-		auto& e = pairs_[key];
-		e.usedClock = clock_;
-		// The lights moved (another light at the address, a carried lamp): the result is for other positions.
-		if (e.state != 0 || e.token != 0) {
-			if (DistSq(e.pa, pa) > kPairMoveUnits * kPairMoveUnits || DistSq(e.pb, pb) > kPairMoveUnits * kPairMoveUnits) {
-				e.state = 0;
-				e.token = 0;
-			}
-		}
-		const bool inFlight = e.token != 0 && clock_ - e.requestClock <= kPairRetrySeconds;
-		const bool retest = e.state != 0 && clock_ - e.resultClock > kPairRetestSeconds;
-		if ((e.state == 0 || retest) && !inFlight && pairRequests_.size() < kPairRays) {
-			if (nextPairToken_ == 0 || nextPairToken_ >= (1u << 30))
-				nextPairToken_ = 1;
-			const std::uint32_t token = nextPairToken_++;
-			if (e.token != 0)
-				pairTokens_.erase(e.token);
-			e.token = token;
-			e.requestClock = clock_;
-			std::copy_n(pa, 3, e.pa);
-			std::copy_n(pb, 3, e.pb);
-			pairTokens_[token] = key;
-			PairRequest r{};
-			r.token = token;
-			std::copy_n(pa, 3, r.pa);
-			std::copy_n(pb, 3, r.pb);
-			r.ca = swap ? a_clear1 : a_clear0;
-			r.cb = swap ? a_clear0 : a_clear1;
-			pairRequests_.push_back(r);
-		}
-		return e.state;
-	}
-
 	std::uint16_t Selector::DecisionFor(const RE::BSLight* a_light) const
 	{
 		if (decisions_.empty() || !a_light)
@@ -665,25 +585,6 @@ namespace RayTracingPointLights
 		// (50n) Steady Light Selection: its clock (real time), this frame's entry for the time-based windows.
 		clock_ += selectDt;
 		frameClock_[a_frame & (kFrameClockSize - 1)] = { a_frame, clock_ };
-		// (53s) Merge Far Lights: Not Through Walls: this frame's wall-test requests; the results go when the scene changes.
-		pairRequests_.clear();
-		std::copy_n(a_camera, 3, pairCamera_);
-		if (a_config.pairSceneKey != pairSceneKey_) {
-			pairs_.clear();
-			pairTokens_.clear();
-			pairSceneKey_ = a_config.pairSceneKey;
-		}
-		if (a_frame % 300u == 0u && !pairs_.empty()) {
-			for (auto it = pairs_.begin(); it != pairs_.end();) {
-				if (clock_ - it->second.usedClock > kPairForgetSeconds) {
-					if (it->second.token != 0)
-						pairTokens_.erase(it->second.token);
-					it = pairs_.erase(it);
-				} else {
-					++it;
-				}
-			}
-		}
 		const bool steadySelection = a_config.steadySelection;
 		// (53s) Fade Without Flashes (under Fade Shadows In and Out; off = 53r).
 		const bool noFlash = a_config.shadowFade && a_config.fadeNoFlash;
@@ -1744,108 +1645,27 @@ namespace RayTracingPointLights
 					keyOrder.push_back(i);
 			}
 			std::sort(keyOrder.begin(), keyOrder.end(), [](std::uint32_t a, std::uint32_t b) { return candidates[a].light < candidates[b].light; });
-			// (53q) B3 Merge Far Lights: per static candidate (world light, not carried, not a spot / direct / fill, not an engine shadow-map
-			// light) its far merge radius clamp(k x d, kFarMergeMin, kFarMergeMax) (k: Far Light Merge Strength) as a half-octave level
-			// x = 2 log2(radius / 16), held while x stays within kFarLevelHold of it (no regrouping while the camera moves a little: the radius
-			// changes in steps of 1.41 x, each only after the distance changed by about 1.68 x half a step). A pair merges within
-			// max(the merge distance, the smaller of the two radii). Off (or not eligible): level -1, the merge distance alone.
-			static thread_local std::vector<int> farLevel;
-			farLevel.assign(candidates.size(), -1);
-			if (a_config.mergeFar) {
-				const double k = std::isfinite(a_config.mergeFarStrength) ? std::clamp(static_cast<double>(a_config.mergeFarStrength), static_cast<double>(kFarMergeStrengthMin), static_cast<double>(kFarMergeStrengthMax)) : static_cast<double>(kFarMergeStrengthDefault);
-				for (const std::uint32_t i : keyOrder) {
-					const auto& c = candidates[i];
-					if (c.kind != 0 || c.owner != 0 || c.spot || c.direct || c.fill || c.native)
-						continue;
-					const double radius = std::clamp(k * std::sqrt(DistSq(c.pos, a_camera)), kFarMergeMin, kFarMergeMax);
-					const double x = std::clamp(2.0 * std::log2(radius / kFarMergeMin), 0.0, static_cast<double>(kFarLevels));
-					if (!std::isfinite(x))
-						continue;
-					auto* h = static_cast<History*>(c.hist);
-					int level = static_cast<int>(std::lround(x));
-					if (h && h->farLevel >= 0 && std::abs(x - h->farLevel) < kFarLevelHold)
-						level = h->farLevel;
-					level = std::clamp(level, 0, kFarLevels);
-					if (h)
-						h->farLevel = level;
-					farLevel[i] = level;
-				}
-			}
-			const auto farRadius = [](int a_level) { return std::min(kFarMergeMin * std::exp2(0.5 * static_cast<double>(a_level)), kFarMergeMax); };
-			// (53s) Not Through Walls: each fixed-merge group's members so far (a far join needs the candidate to see every member farther than the
-			// fixed merge distance from it; unknown = not yet).
-			static thread_local std::vector<std::vector<std::uint32_t>> farMembers;
-			const bool wallTest = a_config.mergeFar && a_config.mergeFarVisible;
-			if (wallTest) {
-				for (auto& memberList : farMembers)
-					memberList.clear();
-			}
-			const auto clearanceOf = [&](const Candidate& a_c) { return std::min(a_config.clearance, a_c.read.radius * 0.5f); };
-			const auto SeesMembers = [&](std::uint32_t a_index, std::uint32_t a_group, bool& o_unknown) {
-				const auto& c = candidates[a_index];
-				for (const std::uint32_t j : farMembers[a_group]) {
-					const auto& other = candidates[j];
-					if (DistSq(other.pos, c.pos) <= mergeSq)
-						continue;  // within the fixed merge distance: merged as before
-					const std::uint8_t st = PairState(c.light, c.pos, clearanceOf(c), other.light, other.pos, clearanceOf(other));
-					if (st != 1u) {
-						o_unknown = st == 0u;
-						return false;
-					}
-				}
-				return true;
-			};
+			// (S2.2 C7) "Merge Far Lights" (B3, 53q) and its "Not Through Walls" wall test (53s) are deleted: a candidate joins the nearest seed
+			// within the merge distance (Light Merge Distance), as with Merge Far Lights off before.
 			for (const std::uint32_t i : keyOrder) {
 				const auto& c = candidates[i];
 				std::uint32_t found = UINT32_MAX;
 				double best = mergeSq;
-				bool farOnly = false;
-				bool refusedWall = false, refusedUnknown = false;
 				for (std::uint32_t g = 0; g < groups.size() && !c.spot && !c.direct; ++g) {
 					const auto& group = groups[g];
 					if (group.spot || group.direct || group.kind != c.kind || group.owner != c.owner || group.fill != c.fill)
 						continue;
 					const double d = DistSq(group.anchor, c.pos);
-					if (farLevel[i] >= 0 && group.farLevel >= 0) {
-						const double r = std::max(fixedMergeDistance, farRadius(std::min(farLevel[i], group.farLevel)));
-						if (d <= r * r && (found == UINT32_MAX || d < best) && wallTest) {
-							bool unknown = false;
-							if (!SeesMembers(i, g, unknown)) {
-								(unknown ? refusedUnknown : refusedWall) = true;
-								continue;  // (53s) a wall between them (or no answer yet): not this group
-							}
-						}
-						if (d <= r * r && (found == UINT32_MAX || d < best)) {
-							best = d;
-							found = g;
-							farOnly = d > mergeSq;
-						}
-						continue;
-					}
 					if (d <= mergeSq && (found == UINT32_MAX || d < best)) {  // 53p: the nearest seed within the merge distance (ties: the first)
 						best = d;
 						found = g;
-						farOnly = false;
 					}
 				}
-				if (found == UINT32_MAX) {
+				if (found == UINT32_MAX)
 					newGroup(i, kPendingId, c.pos);
-					groups.back().farLevel = farLevel[i];
-				} else {
+				else
 					joinGroup(i, found);
-					stats_.farMerged += farOnly ? 1 : 0;
-				}
-				if (wallTest) {
-					const std::uint32_t g = memberGroup[i];
-					if (farMembers.size() <= g)
-						farMembers.resize(g + 1);
-					farMembers[g].push_back(i);
-					stats_.farRefusedWall += refusedWall ? 1 : 0;
-					stats_.farRefusedUnknown += (refusedUnknown && !refusedWall) ? 1 : 0;
-				}
 			}
-			stats_.pairRays = static_cast<std::uint32_t>(std::min<std::size_t>(pairRequests_.size(), kPairRays));
-			stats_.pairCached = static_cast<std::uint32_t>(pairs_.size());
 			// Identities (only the slots, the cap's tie hysteresis and the denoiser's history follow them, not the grouping): the first member
 			// (pointer order) whose last-frame group is still known and not yet claimed this frame lends its identity, else a new one.
 			static thread_local std::vector<std::uint32_t> claimed;

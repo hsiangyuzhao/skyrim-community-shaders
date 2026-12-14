@@ -6905,25 +6905,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.fadeNoFlash = settings.PointFadeNoFlash;  // (53s) Fade Without Flashes (with shadowFade)
 	config.joinFade = settings.PointJoinFade;        // (53u) Lights Joining a Group Fade In (with shadowFade and fadeNoFlash)
 	config.noHardCut = settings.PointSteadyShadows && settings.PointNoHardCut;
-	config.mergeFar = settings.PointSteadyShadows && settings.PointMergeFar;
-	config.mergeFarStrength = settings.PointMergeFarStrength;
-	// (53s) Merge Far Lights: Not Through Walls: the wall tests answered since the last selection, and the scene they belong to (the transition
-	// epoch, the interior cell / worldspace, the interior captured or not).
-	config.mergeFarVisible = settings.PointMergeFarVisible;
-	{
-		std::uint64_t key = pairEpoch * 0x9E3779B97F4A7C15ull;
-		if (auto* player = RE::PlayerCharacter::GetSingleton()) {
-			auto* cell = player->GetParentCell();
-			key ^= (a_interior && cell) ? reinterpret_cast<std::uintptr_t>(cell) : reinterpret_cast<std::uintptr_t>(player->GetWorldspace());
-		}
-		key ^= scene.HasCoverage() ? 0x5bd1e995ull : 0ull;
-		config.pairSceneKey = key;
-		const auto& bs = backend.GetStats();
-		if (bs.pairSamples != pointPairSamplesSeen) {
-			pointPairSamplesSeen = bs.pairSamples;
-			pointSelector.FeedPairResults(bs.pairWords.data(), static_cast<std::uint32_t>(bs.pairWords.size()));
-		}
-	}
+	// (S2.2 C7) Merge Far Lights (B3) and its Not Through Walls wall test are deleted (Light Merge Distance stays).
 	// B1: SSPLS's ray as a share of the light distance (Lighting: min(distance x RayLength, 0.95 x distance)); 0 when SSPLS does not run.
 	{
 		const auto& sspls = globals::features::screenSpacePointLightShadows;
@@ -7266,7 +7248,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	}
 	pointInput.sources = pointSources.data();
 	pointInput.sourceBytes = static_cast<std::uint32_t>(sizeof(pointSources));
-	pointSelector.PairRecords(pointPairs.data());  // (53s) Not Through Walls (zero records: none)
+	// (S2.2 C7) The wall-test records stay zero (Merge Far Lights: Not Through Walls deleted; the shader treats them as none).
 	pointInput.pairs = pointPairs.data();
 	pointInput.scan = scan;
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.

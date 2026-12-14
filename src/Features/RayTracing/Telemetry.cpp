@@ -442,7 +442,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "distance", pt.distance }, { "keep_sspls", false },
 			{ "sspls_non_rt", true },  // (46y) ((50b) sspls_contact retired: fixed 8)
 			{ "size", settings.PointLightsSize }, { "traced", pointThisFrame }, { "sources", ps.sources },
-			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "far_merged", ps.farMerged }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "far_refused_wall", ps.farRefusedWall }, { "far_refused_unknown", ps.farRefusedUnknown }, { "pair_rays", ps.pairRays }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
+			{ "candidates", ps.candidates }, { "merged", ps.merged }, { "capped", ps.capped }, { "fading", ps.fading }, { "fade_waiting", ps.fadeWaiting }, { "retag_held", ps.retagHeld }, { "retag_carriers", ps.carriers }, { "retag_delayed", ps.retagDelayed }, { "fade_out_held", ps.fadeOutHeld }, { "native_lights", ps.native }, { "gpu_ms", stats.lastPointGpuMs },
 			{ "rays_per_frame", stats.pointRaysPerFrame }, { "water_rays_per_frame", stats.pointWaterRaysPerFrame },  // (47j)
 			 { "denoise_gpu_ms", PointDenoiserGpuMs(true) },
 			{ "cpu_ms", pointCpuMs }, { "off_reason", pointOffReason }, { "player", pt.player }, { "effects", pt.effects },

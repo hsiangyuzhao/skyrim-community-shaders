@@ -606,7 +606,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Ray-traced point-light shadows no longer pop in and out when you walk or turn:");
 			ImGui::Text("  a light the game gives one of its few shadow maps stays ray traced for as long as it has it (at any distance, never left out");
 			ImGui::Text("  by the light limit), so its shadow never switches between the traced one and the shadow map;");
-			ImGui::Text("  a static light that just made the list of traced lights keeps its place for 2 s (was 0.5 s), and the three parts below.");
+			ImGui::Text("  a static light that just made the list of traced lights keeps its place for 2 s (was 0.5 s), and the parts below.");
 			ImGui::Text("Off: 53p (every part below off too).");
 		}
 		ImGui::BeginDisabled(!settings.PointSteadyShadows);
@@ -642,37 +642,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  at one exact distance.");
 			ImGui::Text("Off: the hard cut at Max Distance.");
 		}
-		ImGui::Checkbox("Merge Far Lights", &settings.PointMergeFar);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Far-away static lights close to each other share one traced shadow (within Far Light Merge Strength x their distance,");
-			ImGui::Text("  at least 16 and at most 512 units), so crowded halls stay under the light limit and lights stop swapping in and out of it.");
-			ImGui::Text("  Far merged shadows are a little softer. Off: lights merge within Light Merge Distance only.");
-		}
-		{
-			ImGui::BeginDisabled(!settings.PointMergeFar);
-			ImGui::Indent();
-			ImGui::SliderFloat("Far Light Merge Strength", &settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax, "%.2f");
-			settings.PointMergeFarStrength = std::isfinite(settings.PointMergeFarStrength) ? std::clamp(settings.PointMergeFarStrength, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : RayTracingPointLights::kFarMergeStrengthDefault;
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("How far apart far lights may be and still share one shadow, as a share of their distance from you (0.05: lights 2000 units");
-				ImGui::Text("  away merge within about 100 units). Higher: fewer traced lights, so fewer lights at the limit swap in and out (each swap fades),");
-				ImGui::Text("  but far shadows get softer and their direction is averaged over more lights. Lower: sharper far shadows, more swaps.");
-				ImGui::Text("  In very crowded halls some swapping at the light limit is expected at any setting; it always fades. Default 0.05 (was 0.15).");
-			}
-			// (53s) Not Through Walls (indented under Merge Far Lights; off = 53r).
-			ImGui::Checkbox("Merge Far Lights: Not Through Walls", &settings.PointMergeFarVisible);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Two far lights share one shadow only if they can see each other: one ray between them must not hit a wall.");
-				ImGui::Text("  Without it, lamps in the next room could merge with lamps in this one through the wall, and their shared shadow lit");
-				ImGui::Text("  a dark room from far away. A pair is tested once (a few frames after it first comes up; up to 64 rays a frame,");
-				ImGui::Text("  then nothing while the lights stay put) and does not merge until the answer is back.");
-				ImGui::Text("  It does not change how two lamps in the same open space merge: that is what the strength slider sets.");
-				ImGui::Text("Off: 53r.");
-			}
-			ImGui::Unindent();
-			ImGui::EndDisabled();
-		}
-		// (53u) Lights Joining a Group Fade In (indented under Merge Far Lights, but for every shared shadow: also Light Merge Distance's).
+		// (53u) Lights Joining a Group Fade In (every shared shadow: Light Merge Distance's groups; S2.2 C7: Merge Far Lights deleted).
 		{
 			ImGui::BeginDisabled(!settings.PointShadowFade || !settings.PointFadeNoFlash);
 			ImGui::Indent();
@@ -681,8 +651,8 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("A light that starts sharing a shadow that is already shown (it joins a merged group as you walk) fades its shadow in");
 				ImGui::Text("  over about half a second from what it showed before, instead of getting the full shadow at once (a new shadow popping");
 				ImGui::Text("  in). A light moving from a weaker shadow to a stronger one ramps up the same way. A light that is itself just appearing");
-				ImGui::Text("  (Light Limit Fix fading it in) still casts its shadow together with its light. Works with Merge Far Lights on or off");
-				ImGui::Text("  (Light Merge Distance groups too). Needs Fade Shadows In and Out and Fade Without Flashes.");
+				ImGui::Text("  (Light Limit Fix fading it in) still casts its shadow together with its light. Works for every shared shadow");
+				ImGui::Text("  (Light Merge Distance groups). Needs Fade Shadows In and Out and Fade Without Flashes.");
 				ImGui::Text("Off: 53t.");
 			}
 			ImGui::Unindent();
@@ -1018,16 +988,13 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  of which the player's own lights %u, spell / effect lights %u, carried by other characters %u; plants / cut-outs tested %s",
 					pointThisFrame ? ps.player : 0u, pointThisFrame ? ps.effects : 0u, pointThisFrame ? ps.carried : 0u, backend.PointAlphaLastFrame() ? "yes" : "no");
 				if (settings.PointSteadyShadows)  // (53q)
-					ImGui::Text("  Steady Light Shadows: %u fading out, %u waiting for a slot, %u merged by Merge Far Lights; %u moving to another group (%u carriers, %u on the old group)",
-						pointThisFrame ? ps.fading : 0u, pointThisFrame ? ps.fadeWaiting : 0u, ps.farMerged, pointThisFrame ? ps.retagHeld : 0u,
+					ImGui::Text("  Steady Light Shadows: %u fading out, %u waiting for a slot; %u moving to another group (%u carriers, %u on the old group)",
+						pointThisFrame ? ps.fading : 0u, pointThisFrame ? ps.fadeWaiting : 0u, pointThisFrame ? ps.retagHeld : 0u,
 						pointThisFrame ? ps.carriers : 0u, pointThisFrame ? ps.retagDelayed : 0u);
 				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash)  // (53s)
 					ImGui::Text("  Fade Without Flashes: %u lights keep a shadow that fades out (their group under the light limit, or left out)", pointThisFrame ? ps.fadeOutHeld : 0u);
 				if (settings.PointSteadyShadows && settings.PointShadowFade && settings.PointFadeNoFlash && settings.PointJoinFade)  // (53u)
 					ImGui::Text("  Lights Joining a Group Fade In: %u lights fading their shadow in toward their new group's", pointThisFrame ? ps.joinFading : 0u);
-				if (settings.PointSteadyShadows && settings.PointMergeFar && settings.PointMergeFarVisible)  // (53s)
-					ImGui::Text("  Not Through Walls: %u far merges refused (a wall between), %u waiting for their wall test; %u test rays this frame, %u pairs known",
-						ps.farRefusedWall, ps.farRefusedUnknown, ps.pairRays, ps.pairCached);
 				if ((settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointBodySmooth) {  // (53v)
 					const auto& sk = backend.GetSkinStats();
 					const auto& ns = backend.GetNormalsStats();  // (S1.2 review) the normals unit's counters

@@ -525,12 +525,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.PointGiveSmooth = read("PointGiveSmooth", defaults.PointGiveSmooth);      // (53u)
 		settings.PointJoinFade = read("PointJoinFade", defaults.PointJoinFade);            // (53u)
 		settings.PointNoHardCut = read("PointNoHardCut", defaults.PointNoHardCut);
-		settings.PointMergeFar = read("PointMergeFar", defaults.PointMergeFar);
-		settings.PointMergeFarVisible = read("PointMergeFarVisible", defaults.PointMergeFarVisible);  // (53s)
-		{
-			const float k = read("PointMergeFarStrength", defaults.PointMergeFarStrength);
-			settings.PointMergeFarStrength = std::isfinite(k) ? std::clamp(k, RayTracingPointLights::kFarMergeStrengthMin, RayTracingPointLights::kFarMergeStrengthMax) : defaults.PointMergeFarStrength;
-		}
+		// (S2.2 C7) PointMergeFar / PointMergeFarStrength / PointMergeFarVisible (Merge Far Lights, deleted) are no longer read: a saved value is ignored.
 		settings.ReflectionsMirrorStart = std::clamp(read("ReflectionsMirrorStart", defaults.ReflectionsMirrorStart), 0.0f, 0.6f);
 		settings.ReflectionsMirrorEnd = std::clamp(read("ReflectionsMirrorEnd", defaults.ReflectionsMirrorEnd), 0.02f, 0.8f);
 		settings.ReflectionsMirrorScreenFirst = read("ReflectionsMirrorScreenFirst", defaults.ReflectionsMirrorScreenFirst);
@@ -834,9 +829,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["PointGiveSmooth"] = settings.PointGiveSmooth;    // (53u)
 	o_json["PointJoinFade"] = settings.PointJoinFade;        // (53u)
 	o_json["PointNoHardCut"] = settings.PointNoHardCut;
-	o_json["PointMergeFar"] = settings.PointMergeFar;
-	o_json["PointMergeFarStrength"] = settings.PointMergeFarStrength;
-	o_json["PointMergeFarVisible"] = settings.PointMergeFarVisible;  // (53s)
 	o_json["ReflectionsMirrorStart"] = settings.ReflectionsMirrorStart;
 	o_json["ReflectionsMirrorEnd"] = settings.ReflectionsMirrorEnd;
 	o_json["ReflectionsMirrorScreenFirst"] = settings.ReflectionsMirrorScreenFirst;

@@ -915,22 +915,17 @@ public:
 		//     gives it up (the slot stays traced while it fades out); vis = lerp(1, vis, strength) in the trace, before the denoiser.
 		//   PointNoHardCut "No Hard Distance Cut": lights up to kDistanceBandFar x the distance limit are admitted, their shadow strength
 		//     smoothstep(kDistanceBandFar, kDistanceBandNear, distance / limit).
-		//   PointMergeFar "Merge Far Lights" ((53aa) default off; High's 64-source cap no longer needs it): static groups merge within a radius growing with their distance:
-		//     clamp(PointMergeFarStrength x distance, 16, 512) units, in half-octave steps with hysteresis ("Far Light Merge Strength", 0.05 - 0.30).
+		//   (PointMergeFar "Merge Far Lights" with its strength and Not Through Walls: deleted in S2.2 C7.)
 		//   The master also keeps every light holding an engine shadow slot traced while it holds it (no distance / cap hand-over to its shadow map).
 		bool PointSteadyShadows = true;
 		bool PointShadowFade = true;
 		// (53s) "Fade Without Flashes" (under Fade Shadows In and Out; off = 53r): see RayTracingPointLights::Config::fadeNoFlash.
 		bool PointFadeNoFlash = true;
-		// (53u) "Give to Nearby Fires: Smooth Hand-overs" (under Give to Nearby Fires) / "Lights Joining a Group Fade In" (under Merge Far Lights;
+		// (53u) "Give to Nearby Fires: Smooth Hand-overs" (under Give to Nearby Fires) / "Lights Joining a Group Fade In" (under No Hard Distance Cut;
 		// needs Fade Without Flashes): RayTracingPointLights::Config::giveSmooth / joinFade. Each off = 53t.
 		bool PointGiveSmooth = true;
 		bool PointJoinFade = true;
 		bool PointNoHardCut = true;
-		bool PointMergeFar = false;  // (53aa) default off (a saved value is kept)
-		float PointMergeFarStrength = RayTracingPointLights::kFarMergeStrengthDefault;  // (53s) 0.15 -> 0.05
-		// (53s) "Merge Far Lights: Not Through Walls" (under Merge Far Lights; off = 53r): see RayTracingPointLights::Config::mergeFarVisible.
-		bool PointMergeFarVisible = true;
 		// (53p) Part B: ReflectionsMode 4 = Mirrors. ReflectionsMirrorStart / End "RT Mirror Start / End" (roughness: RT owns below Start,
 		// fades to SSRT up to End, no RT work above). ReflectionsMirrorScreenFirst "Smooth Surfaces: Screen First (old)" (the mirror band keeps
 		// the screen-first / RT-fills-holes composition: a comparison). ReflectionsWaterClean "Water: One Clean Path" (RT on: the mirror ray
@@ -1884,7 +1879,6 @@ private:
 	// (53s) Merge Far Lights: Not Through Walls: this frame's wall-test records, the last read-back fed to the selection, and the scene epoch
 	// (a transition / hand-off: the cached results are for the old scene).
 	std::array<RayTracingPointLights::GpuSource, RayTracingPointLights::kPairRays> pointPairs{};
-	std::uint64_t pointPairSamplesSeen = 0;
 	std::uint64_t pairEpoch = 0;
 	// (53am) Window Beams: Softness From the Opening: the per-beam fits of this interior, this frame's probe + opening records (Backend
 	// kPointOpeningProbeRecord..), the last read-back fed, and the readout (beams with a soft opening / kept crisp / none, this frame).

@@ -267,16 +267,13 @@ namespace RayTracingPointLights
 		float emitter = 0.0f;  // (50o) Light Size (the trace's Bias.w): a merged group's emitter radius is at least this
 		// (53q) "Steady Light Shadows" (RayTracing::Settings::PointSteadyShadows; each false = 53p): steadyShadows = the master (A3: a static group
 		// that made the cap ranks x kCapHoldBonusSteady for kCapHoldSecondsSteady); shadowFade = B1 Fade Shadows In and Out (per-slot strength
-		// ramp, slots fade out before they are given up); noHardCut = B2 No Hard Distance Cut (the distance band); mergeFar = B3 Merge Far
-		// Lights (static groups merge within a radius growing with distance). ssplsFraction: Screen Space Point Light Shadows' ray length as a
+		// ramp, slots fade out before they are given up); noHardCut = B2 No Hard Distance Cut (the distance band); (B3 Merge Far Lights:
+		// deleted in S2.2 C7). ssplsFraction: Screen Space Point Light Shadows' ray length as a
 		// share of the light distance (0 = SSPLS off): while a source fades, occluders that close keep their full shadow (B1).
 		bool steadyShadows = false;
 		bool shadowFade = false;
 		bool noHardCut = false;
-		bool mergeFar = false;
 		float ssplsFraction = 0.0f;
-		// (53q) B3 "Far Light Merge Strength" k: a static candidate's merge radius = clamp(k x distance, kFarMergeMin, kFarMergeMax).
-		float mergeFarStrength = 0.05f;
 		// (53s) "Fade Without Flashes" (with shadowFade; false = 53r): a light that shows a traced shadow never loses it at once. Its group split
 		// off on approach and fell under the cap, or the rules left it out while its source stays with other lights: it keeps that source's
 		// shadow on a carrier that only fades out (no free slot: on that source itself). A split-off group holds the cap like its old group;
@@ -285,12 +282,6 @@ namespace RayTracingPointLights
 		// like the others; the strength sent changes by at most one fade step a frame (the distance band at the traced, gliding position); a light
 		// Light Limit Fix fades in never gets more unshadowed light on occluded surfaces than it had (LightLimitFix::PresenceShare).
 		bool fadeNoFlash = false;
-		// (53s) "Merge Far Lights: Not Through Walls" (with mergeFar; false = 53r): a far merge (the B3 radius, beyond the fixed merge distance)
-		// needs the two lights to see each other: a ray between them (each end its clearance short of the light) that hits no static geometry
-		// (TracePointLightsCS, the scene mask, cut-outs culled), read back a few frames later and kept per light pair (Selector::FeedPairResults).
-		// A pair without a result yet does not merge. pairSceneKey: the cached results go when it changes (cell / worldspace, the scene rebuilt).
-		bool mergeFarVisible = false;
-		std::uint64_t pairSceneKey = 0;
 		// (46x, always since 47m) The window-beam radius is Util::LightCensus::kWindowBeamRadiusWide (Wider Window Beam Detection).
 		// Skip Lights Behind Portals (interiors with room bounds) with the per-pixel room box: a portal-strict light none of whose
 		// rooms (or portals) holds the camera takes no source when its rooms' box is off screen; every portal-strict light with
@@ -321,24 +312,9 @@ namespace RayTracingPointLights
 	/// (53q) B2 No Hard Distance Cut: admitted up to kNoCutBandHi x the distance limit, strength smoothstep(kNoCutBandHi, kNoCutBandLo, d / limit).
 	inline constexpr double kNoCutBandLo = 0.9;
 	inline constexpr double kNoCutBandHi = 1.15;
-	/// (53q) B3 Merge Far Lights: a static candidate's merge radius clamp(k x d, kFarMergeMin, kFarMergeMax) (k: Far Light Merge Strength),
-	/// held in half-octave levels (radius kFarMergeMin x 2^(level / 2), levels 0 - kFarLevels) that change only once 2 log2(k d / 16) is
-	/// kFarLevelHold past the held level (stable membership while the camera moves). A pair merges within the smaller of the two radii.
-	inline constexpr double kFarMergeMin = 16.0;
-	inline constexpr double kFarMergeMax = 512.0;
-	inline constexpr int kFarLevels = 10;  // 2 x log2(512 / 16)
-	inline constexpr double kFarLevelHold = 0.75;
-	inline constexpr float kFarMergeStrengthMin = 0.05f;
-	inline constexpr float kFarMergeStrengthMax = 0.30f;
-	inline constexpr float kFarMergeStrengthDefault = 0.05f;  // (53s) 0.15 -> 0.05 (the user's value; fewer, smaller far merges)
-	/// (53s) Merge Far Lights: Not Through Walls: wall-test rays per frame (the trace's first 8 x 8 group, one ray per thread; records after the
-	/// sources and the reprojection record, results in counter words kPairWordBase..), a pair's position tolerance, a request with no answer is
-	/// sent again after kPairRetrySeconds, a result is tested again after kPairRetestSeconds (kept meanwhile), unused pairs go after kPairForgetSeconds.
+	/// (53s; S2.2 C7) The wall-test record area of the trace upload (TracePointLightsCS kPairRecords): Merge Far Lights: Not Through Walls is
+	/// deleted, the records stay zero (the shader treats them as none; DXIL unchanged).
 	inline constexpr std::uint32_t kPairRays = 64;
-	inline constexpr double kPairMoveUnits = 8.0;
-	inline constexpr double kPairRetrySeconds = 1.0;
-	inline constexpr double kPairRetestSeconds = 30.0;
-	inline constexpr double kPairForgetSeconds = 30.0;
 	/// (53q) B1: a static group's traced position follows its members' own motion at once and closes the rest of the way to its centre (a
 	/// merge regrouped, a group split off) at most this fast, as an angle seen from the camera (0.25 deg per frame at 60 fps).
 	inline constexpr double kGlideDegPerSecond = 15.0;
@@ -480,7 +456,6 @@ namespace RayTracingPointLights
 		// (53q) Steady Light Shadows: slots fading out, sources waiting for a free slot (every free slot fading), lights merged by the far rule only.
 		std::uint32_t fading = 0;
 		std::uint32_t fadeWaiting = 0;
-		std::uint32_t farMerged = 0;
 		// (53q) Retag Without a Jump: lights still on an old source (of which with no free slot for a carrier: on their old group's), carriers.
 		std::uint32_t retagHeld = 0;
 		std::uint32_t retagDelayed = 0;
@@ -488,10 +463,6 @@ namespace RayTracingPointLights
 		// (53s) Fade Without Flashes: lights keeping a source that only fades out (their group under the cap, or left out by the rules).
 		std::uint32_t fadeOutHeld = 0;
 		// (53s) Not Through Walls: far merges refused (a wall between the pair / no result yet), wall-test rays sent this frame, pairs cached.
-		std::uint32_t farRefusedWall = 0;
-		std::uint32_t farRefusedUnknown = 0;
-		std::uint32_t pairRays = 0;
-		std::uint32_t pairCached = 0;
 		float cpuMs = 0.0f;
 	};
 	inline constexpr const char* kRejectNames[8] = { "faded (lodDimmer)", "radius", "intensity", "distance", "outside traced area", "category",
@@ -513,12 +484,7 @@ namespace RayTracingPointLights
 		[[nodiscard]] std::uint32_t TagFor(const RE::BSLight* a_light) const;
 		/// Forget every slot (feature off, loading screen, error).
 		void Clear();
-		/// (53s) Merge Far Lights: Not Through Walls: the trace's wall-test results (counter words: token << 2 | 1 open / 2 blocked), before Select.
-		void FeedPairResults(const std::uint32_t* a_words, std::uint32_t a_count);
-		/// (53s) This frame's wall-test requests as trace records (posRadius = one light's camera-relative position + its clearance, atten = the
-		/// other's, info[0] = token; unused records zero). Writes kPairRays records; returns how many are requests.
-		std::uint32_t PairRecords(GpuSource* o_records) const;
-		/// (53s) Forget every wall-test result (a transition: the scene is rebuilt).
+		/// (53s) Forget every wall-test result (a transition: the scene is rebuilt). (S2.2 C7: the containers stay empty; kept for the StateBlob.)
 		void ClearPairs()
 		{
 			pairs_.clear();
@@ -666,7 +632,7 @@ namespace RayTracingPointLights
 			double giveRecentClock[2]{ -1.0, -1.0 };
 			std::uint32_t prevSeen = 0;  // (53u) the frame it was looked at before this one (Lights Joining a Group Fade In: in the lists last frame)
 			// (53q) B3 Merge Far Lights: the merge level kept by the hysteresis (-1 = none yet).
-			int farLevel = -1;
+			int farLevel = -1;  // (S2.2 C7: Merge Far Lights deleted, always -1; kept for the StateBlob layout)
 			// (53q) B1: the strength of the source its tag pointed to last time (a new slot of its group starts there: a split group does not pop).
 			float shown = 0.0f;
 			std::uint32_t shownFrame = 0;
@@ -718,6 +684,7 @@ namespace RayTracingPointLights
 		std::uint32_t nextGroupId_ = 1;
 		std::uint32_t nextSerial_ = 1;  // (53q) History::serial (0 = none)
 		std::uint32_t nextSlotGen_ = 1;  // (53u) Slot::gen
+		// (S2.2 C7) Merge Far Lights and its wall test are deleted: these stay empty (kept so the StateBlob layout, SnapshotParts.cpp, is unchanged).
 		// (53s) Not Through Walls: per light pair (pointers in address order) the wall-test result for these positions (world, in key order).
 		struct PairKey
 		{
@@ -748,8 +715,6 @@ namespace RayTracingPointLights
 		std::uint32_t nextPairToken_ = 1;
 		std::uint64_t pairSceneKey_ = 0;
 		double pairCamera_[3]{};
-		/// The wall-test state of two candidates (1 open, 2 blocked, 0 unknown: then requested, if this frame has room).
-		std::uint8_t PairState(const RE::BSLight* a_light0, const double a_pos0[3], float a_clear0, const RE::BSLight* a_light1, const double a_pos1[3], float a_clear1);
 		std::vector<Reach> reach_;  // (46s)
 		std::vector<SlotLabel> slotLabels_;  // (53z)
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer
