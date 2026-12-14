@@ -238,28 +238,32 @@ namespace Util::LightRegistry
 		return live;
 	}
 
+	float Registry::LiveLodDimmer(RE::BSLight* a_light)
+	{
+		// (53s, moved from LightLimitFix.cpp:440-452; S2.2 C4: out of EffectiveLodDimmer, unchanged, so importance reads it without the check)
+		float live;
+		const float lod = a_light->lodDimmer;
+		const auto& llf = globals::features::lightLimitFix;
+		if (!llf.loaded || !llf.settings.KeepSlotlessLit || !llf.settings.KeepLitBeyondShadowDistance || !a_light->IsShadowLight()) {
+			live = lod;
+		} else {
+			auto* shadowLight = static_cast<RE::BSShadowLight*>(a_light);
+			if (shadowLight->IsDirectionalLight() || shadowLight->IsSpotLight()) {
+				live = lod;
+			} else {
+				// The larger of the two: with a slot inside the shadow distance the engine's is 1 (the ordinary fade is 1 there too: light fade
+				// begins far beyond the shadow distance), past it the engine's falls to 0 and the ordinary one holds; no dip at the slot change.
+				const float ordinary = OrdinaryLodDimmer(a_light);
+				live = std::max(std::isfinite(lod) ? lod : 0.0f, ordinary);
+			}
+		}
+		return live;
+	}
+
 	float Registry::EffectiveLodDimmer(RE::BSLight* a_light)
 	{
 		Tick();
-		float live;
-		{
-			// (53s, moved from LightLimitFix.cpp:440-452)
-			const float lod = a_light->lodDimmer;
-			const auto& llf = globals::features::lightLimitFix;
-			if (!llf.loaded || !llf.settings.KeepSlotlessLit || !llf.settings.KeepLitBeyondShadowDistance || !a_light->IsShadowLight()) {
-				live = lod;
-			} else {
-				auto* shadowLight = static_cast<RE::BSShadowLight*>(a_light);
-				if (shadowLight->IsDirectionalLight() || shadowLight->IsSpotLight()) {
-					live = lod;
-				} else {
-					// The larger of the two: with a slot inside the shadow distance the engine's is 1 (the ordinary fade is 1 there too: light fade
-					// begins far beyond the shadow distance), past it the engine's falls to 0 and the ordinary one holds; no dip at the slot change.
-					const float ordinary = OrdinaryLodDimmer(a_light);
-					live = std::max(std::isfinite(lod) ? lod : 0.0f, ordinary);
-				}
-			}
-		}
+		const float live = LiveLodDimmer(a_light);
 		if (!mirrorThisFrame_)
 			return live;
 		MirrorTimer timer(true);
@@ -663,6 +667,8 @@ namespace Util::LightRegistry
 			LoadPass(PassWhy::LoadingFrame);
 			classifyTicksForTrace_ += QpcNow() - start;
 		}
+		if (renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_)
+			PublishFrame();  // (S2.2 C4) the frame build was this thread's
 	}
 
 	void Registry::LoadPass(PassWhy a_why)
@@ -818,5 +824,144 @@ namespace Util::LightRegistry
 		if (!globals::features::lightLimitFix.loaded)
 			return "not running: Light Limit Fix is not loaded (Window Light's frame state is made by its prepass; without it there is none)";
 		return std::format("running: Window Light's colours are made before Ray Tracing reads the lights ({} frames so far)", windowEarlyFrames_);
+	}
+}
+
+// ---- (S2.2 C4) Importance and the published entries ----
+namespace Util::LightRegistry
+{
+	namespace
+	{
+		struct PublishRead
+		{
+			float rgb[3]{};
+			float fade = 0.0f;
+			float radius = 0.0f;
+			float pos[3]{};
+			bool shadow = false;
+			bool spot = false;
+		};
+
+		__declspec(noinline) void ReadPublishUnsafe(RE::BSLight* a_light, PublishRead& o)
+		{
+			auto* niLight = a_light->light.get();
+			if (!niLight)
+				return;
+			const auto& data = niLight->GetLightRuntimeData();
+			o.rgb[0] = data.diffuse.red;
+			o.rgb[1] = data.diffuse.green;
+			o.rgb[2] = data.diffuse.blue;
+			o.fade = data.fade;
+			o.radius = data.radius.x;
+			o.pos[0] = niLight->world.translate.x;
+			o.pos[1] = niLight->world.translate.y;
+			o.pos[2] = niLight->world.translate.z;
+			o.shadow = a_light->IsShadowLight();
+			o.spot = o.shadow && static_cast<RE::BSShadowLight*>(a_light)->IsSpotLight();
+		}
+
+		bool ReadPublish(RE::BSLight* a_light, PublishRead* o_read)
+		{
+			__try {
+				ReadPublishUnsafe(a_light, *o_read);
+				return true;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
+
+		float LodDimmerSafe(RE::BSLight* a_light)
+		{
+			__try {
+				return Registry::LiveLodDimmer(a_light);
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return 0.0f;
+			}
+		}
+	}
+
+	void Registry::PublishFrame()
+	{
+		// Once per frame, after a frame build this frame (items_ and the identity indices are this frame's).
+		if (publishFrame_ == tickFrame_ || identityFrame_ != tickFrame_ || !listValid_)
+			return;
+		publishFrame_ = tickFrame_;
+		const std::int64_t start = QpcNow();
+		published_.clear();
+		publishedLights_.clear();
+		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto& llf = globals::features::lightLimitFix;
+		const bool presenceOn = llf.loaded && llf.settings.PresenceFade;
+		using namespace LightRegistryGpu;
+		for (const auto& item : items_) {
+			const auto* id = identity_.Find(item.light);
+			if (!id || id->listedFrame != tickFrame_ || id->index != published_.size())
+				continue;  // a duplicate (indexed at its first occurrence)
+			auto* light = static_cast<RE::BSLight*>(const_cast<void*>(item.light));
+			Entry e{};
+			e.serial = id->serial;
+			e.prevIndex = id->prevIndex;
+			PublishRead r;
+			if (item.niLight && ReadPublish(light, &r)) {
+				const float lod = LodDimmerSafe(light);
+				const float share = presence_.Share(item.light, presenceOn);
+				const float level = share >= 0.0f ? share : 1.0f;
+				const float rel[3] = { r.pos[0] - eye.x, r.pos[1] - eye.y, r.pos[2] - eye.z };
+				const float d = std::sqrt(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
+				e.importance = LightRegistryCore::Importance(r.rgb, r.fade * lod * level, r.radius, d);
+				std::uint32_t kind = r.spot ? kSpot : kPoint;
+				std::uint32_t flags = r.shadow ? kShadowLight : 0u;
+				if (const auto* c = traits_.Peek(item.light, item.niLight, item.owner)) {
+					using C = LightCensus::Category;
+					flags |= kClassified;
+					const bool beam = c->category == C::WindowBeam || (c->window && c->spot && r.radius > LightCensus::kWindowBeamRadiusWide) ||
+					                  (c->wsuSpot && r.radius > LightCensus::kWindowBeamRadiusWide);
+					if (beam) {
+						flags |= kWindowBeam;
+						kind = kBeam;
+					}
+					if (c->category == C::Player || c->category == C::Actor)
+						flags |= kCarried;
+					if (c->traits.meshlessPlaced)
+						flags |= kMeshless;
+					if (c->category == C::Actor || c->category == C::Player || c->category == C::Effect || beam)
+						flags |= kDynamic;
+				}
+				if (WindowLight::IsWindowLight(static_cast<RE::NiLight*>(const_cast<void*>(item.niLight))))
+					flags |= kFollowsWeather;
+				e.kindFlags = kind | flags;
+				e.posRadius[0] = rel[0];
+				e.posRadius[1] = rel[1];
+				e.posRadius[2] = rel[2];
+				e.posRadius[3] = r.radius;
+				e.colorLevel[0] = r.rgb[0];
+				e.colorLevel[1] = r.rgb[1];
+				e.colorLevel[2] = r.rgb[2];
+				e.colorLevel[3] = level;
+			}
+			published_.push_back(e);
+			publishedLights_.push_back(item.light);
+		}
+		const std::int64_t ticks = QpcNow() - start;
+		permanentTicksThisFrame_ += ticks;
+		permanentTicksForTrace_ += ticks;
+	}
+
+	std::string Registry::ImportanceStatus() const
+	{
+		if (publishFrame_ == UINT32_MAX)
+			return "not running: no light list built yet (no world frame with Ray Tracing or Light Limit Fix)";
+		std::vector<std::uint32_t> order;
+		for (std::uint32_t i = 0; i < publishedLights_.size(); ++i)
+			order.push_back(i);
+		const auto n = std::min<std::size_t>(order.size(), 8);
+		std::partial_sort(order.begin(), order.begin() + n, order.end(), [&](std::uint32_t a, std::uint32_t b) { return published_[a].importance > published_[b].importance; });
+		std::string top;
+		for (std::size_t k = 0; k < n; ++k) {
+			const auto& e = published_[order[k]];
+			const float d = std::sqrt(e.posRadius[0] * e.posRadius[0] + e.posRadius[1] * e.posRadius[1] + e.posRadius[2] * e.posRadius[2]);
+			top += std::format("{}#{} {:.3g} ({:.0f} u)", k ? ", " : "", e.serial, e.importance, d);
+		}
+		return std::format("running: {} lights published (frame {}); top {} by importance: {}", publishedLights_.size(), publishFrame_, n, top.empty() ? "-" : top);
 	}
 }

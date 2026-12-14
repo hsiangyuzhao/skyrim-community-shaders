@@ -13,6 +13,7 @@
 #include "Utils/LegacyLights.h"
 #include "Utils/LightCensus.h"
 #include "Utils/LightRegistryCore.h"
+#include "Utils/LightRegistryGpu.h"
 #include "Utils/LightRegistryTraits.h"
 
 #include "Features/LightLimitFix.h"
@@ -101,6 +102,11 @@ namespace Util::LightRegistry
 		bool& WindowCurrentForRT() { return windowCurrentForRT_; }
 		[[nodiscard]] std::string WindowCurrentStatus() const;
 
+		// ---- importance and the published table (S2.2 C4 / C5) ----
+		/// This frame's entries (the GPU light table's contents), built once per frame at present after the frame build.
+		[[nodiscard]] const std::vector<LightRegistryGpu::Entry>& Published() const { return published_; }
+		[[nodiscard]] std::string ImportanceStatus() const;
+
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
 		LegacyTable& LegacyPresence() { return legacyPresence_; }  // TEMPORARY (S2.2: delete)
@@ -110,6 +116,8 @@ namespace Util::LightRegistry
 		float EffectiveLodDimmer(RE::BSLight* a_light);
 		/// (53s) The ordinary-light distance fade at this light's distance (LightLimitFix::OrdinaryLodDimmer's contract).
 		static float OrdinaryLodDimmer(const RE::BSLight* a_light);
+		/// (S2.2 C4) EffectiveLodDimmer's registry side without the Mirror Check (importance reads it).
+		static float LiveLodDimmer(RE::BSLight* a_light);
 
 		// ---- Mirror Check (TEMPORARY, S2.2: delete) ----
 		/// Whether this frame runs the legacy code beside the registry (latched at the frame's first call).
@@ -184,6 +192,10 @@ namespace Util::LightRegistry
 		void LoadPass(PassWhy a_why);
 		void RunQueue();
 		void RegisterSinks();
+		void PublishFrame();  // (S2.2 C4)
+		std::uint32_t publishFrame_ = UINT32_MAX;
+		std::vector<LightRegistryGpu::Entry> published_;
+		std::vector<const void*> publishedLights_;  // the BSLight of each listed entry (the readout's labels)
 		bool windowCurrentForRT_ = true;  // (S2.2 C3) not saved
 		std::uint32_t windowEarlyFrame_ = UINT32_MAX;
 		std::uint64_t windowEarlyFrames_ = 0;

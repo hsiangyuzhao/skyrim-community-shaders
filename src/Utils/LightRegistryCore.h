@@ -99,6 +99,19 @@ namespace LightRegistryCore
 	};
 
 
+	// ---- (S2.2 C4) Importance: one continuous score per entry, an estimate of its unshadowed screen contribution ----
+	inline constexpr float kImportanceCoverCap = 4.0f;
+	/// max(r, g, b) x fade x min((radius / max(d, 1))^2, 4) (RT's candidate score, PointLights.cpp:896-898, from the registry's inputs;
+	/// Boksansky RTG ch. 13's attenuated-contribution proxy). 0 for an unlit, zero-radius or non-finite light. Published only (R6 adopts it).
+	[[nodiscard]] inline float Importance(const float a_rgb[3], float a_fade, float a_radius, float a_distance)
+	{
+		const float intensity = std::max({ a_rgb[0], a_rgb[1], a_rgb[2] }) * a_fade;
+		if (!(intensity > 0.0f) || !std::isfinite(intensity) || !(a_radius > 0.0f) || !std::isfinite(a_radius) || std::isnan(a_distance))
+			return 0.0f;
+		const float cover = a_radius / std::max(a_distance, 1.0f);
+		return intensity * std::min(cover * cover, kImportanceCoverCap);
+	}
+
 	// ---- (S2.2 C2) Classify Lights During Loading: the pure parts (selftest-lights) ----
 
 	/// A listed light the census has not read yet, as the streaming queue sees it.
