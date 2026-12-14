@@ -4,12 +4,16 @@
 
 #include "Utils/LegacyLights.h"
 
+#if !defined(LEGACYLIGHTS_A2_ONLY)
 #include "Globals.h"
 #include "State.h"
+#endif
 
 namespace LegacyLights
 {
+#if !defined(LEGACYLIGHTS_A2_ONLY)
 	static float OrdinaryLodDimmer(const RE::BSLight* a_light);
+#endif
 
 	void A2::Begin(std::chrono::steady_clock::time_point a_now, bool a_presenceOn)
 	{
@@ -152,6 +156,7 @@ namespace LegacyLights
 		return std::clamp(p.level / p.target, 0.0f, 1.0f);
 	}
 
+#if !defined(LEGACYLIGHTS_A2_ONLY)  // (S2.1-fix) screplay selftest-lights compiles only the A2 statements above (a guard, no statement changed)
 	namespace
 	{
 		/// PointLights.cpp:305-314 at cd27bce70.
@@ -263,4 +268,5 @@ namespace LegacyLights
 		const float x = std::clamp((d - f.start) / (f.end - f.start), 0.0f, 1.0f);
 		return f.interior ? 1.0f - x : 1.0f - x * x;
 	}
+#endif  // !LEGACYLIGHTS_A2_ONLY
 }
