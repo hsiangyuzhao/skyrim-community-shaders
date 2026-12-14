@@ -336,6 +336,39 @@ namespace LightRegistryCore
 			previousHoursPassed = -1.0f;
 		}
 
+		// ---- (S2.2a-fix F5, review B1 / SF4) Sky Sync's wiring around Step, moved (SkySync.cpp at 9f4cc0620: the cell-change reset in
+		// Update, the hysteresis and the snap test before Step), so that the selftest covers it and the Mirror Check compares it. ----
+
+		/// A cell change resets the hand-over only when the player changes between interior and exterior or between worldspaces. Returns
+		/// whether it reset.
+		bool OnCellChange(bool a_hadCell, bool a_interiorChanged, bool a_worldspaceChanged)
+		{
+			if (a_hadCell && (a_interiorChanged || a_worldspaceChanged)) {
+				Reset();
+				return true;
+			}
+			return false;
+		}
+		/// The hysteresis (D1): the body the light is heading to keeps it until another is Hysteresis times brighter. a_allowed[i]: body i
+		/// may cast (the moons per "Moon Light Source"; the sun always).
+		[[nodiscard]] CasterT Hold(CasterT a_best, float a_bestWeight, const float a_weight[3], const bool a_allowed[3]) const
+		{
+			if (const auto held = target; held != CasterT::None && a_best != held) {
+				const float heldWeight = a_weight[static_cast<int>(held)];
+				const bool heldAllowed = held == CasterT::Sun || a_allowed[static_cast<int>(held)];
+				if (heldAllowed && heldWeight > 0.0f && a_bestWeight < heldWeight * Hysteresis)
+					return held;
+			}
+			return a_best;
+		}
+		/// Time skips (waiting, fast travel, console) and a stopped clock jump straight to the result. Records the hours.
+		bool SnapAndRecord(float a_hoursPassed, float a_timeScale)
+		{
+			const bool snap = previousHoursPassed < 0.0f || a_timeScale <= 0.0f || std::abs(a_hoursPassed - previousHoursPassed) >= 0.01f;
+			previousHoursPassed = a_hoursPassed;
+			return snap;
+		}
+
 		/// Advances by a_advance game seconds towards a_best; a_snap jumps straight there (time skip, load). Returns the direction to use.
 		Vec Step(const CasterT a_best, const Vec a_dirs[3], const float a_advance, const bool a_snap)
 		{

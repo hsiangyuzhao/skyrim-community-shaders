@@ -217,10 +217,17 @@ void SkySync::Update(const RE::Sky* sky)
 		const auto* oldWorldspace = currentCellWorldspace;
 		if (cell) {
 			SetSkyRotation(sky, cell);
-			if (hadCell && (cell->IsInteriorCell() != wasInterior || cell->GetRuntimeData().worldSpace != oldWorldspace)) {
-				combinedHandover.Reset();
-				Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6; S2.2a-fix B1: inside the condition)
+			const bool interiorChanged = cell->IsInteriorCell() != wasInterior;
+			const bool worldspaceChanged = cell->GetRuntimeData().worldSpace != oldWorldspace;
+			const bool legacyReset = hadCell && (interiorChanged || worldspaceChanged);
+			if (legacyReset) {
+				combinedHandover.Reset();  // TEMPORARY (S2.2b: delete with the Mirror Check)
 			}
+			// (S2.2 C6; S2.2a-fix F1 / F5) The registry's hand-over decides its own reset (LightRegistryCore::DirectionalHandover::OnCellChange).
+			auto& registry = Util::LightRegistry::Get();
+			const bool liveReset = registry.Handover().OnCellChange(hadCell, interiorChanged, worldspaceChanged);
+			if (registry.MirrorActive() && liveReset != legacyReset)
+				registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] { return std::format("cell change: registry reset {}, legacy reset {}", liveReset, legacyReset); });
 		} else {
 			currentCell = nullptr;
 			currentCellValid = false;
@@ -650,7 +657,7 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 			best = static_cast<Caster>(i);
 		}
 	}
-	// (S2.2 C6) The hand-over is the light registry's (SkySync::CombinedHandover moved into LightRegistryCore::DirectionalHandover). While
+	// TEMPORARY (S2.2b: the legacy copy and its compare go with the Mirror Check). (S2.2 C6) The hand-over is the light registry's (SkySync::CombinedHandover moved into LightRegistryCore::DirectionalHandover). While
 	// the Mirror Check runs, this feature's own copy (combinedHandover) is stepped beside it and decides (legacy wins, kind Directional).
 	auto& registry = Util::LightRegistry::Get();
 	auto& liveHandover = registry.Handover();
@@ -658,23 +665,29 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 	static_assert(CombinedHandover::Hysteresis == Util::LightRegistry::SunMoonHandover::Hysteresis && CombinedHandover::TurnMaxAngle == Util::LightRegistry::SunMoonHandover::TurnMaxAngle &&
 				  CombinedHandover::FadeTime == Util::LightRegistry::SunMoonHandover::FadeTime,
 		"(S2.2 C6) the moved hand-over keeps Sky Sync's constants");
-	const auto deciderTarget = handoverMirror ? combinedHandover.target : static_cast<Caster>(liveHandover.target);
+	// (S2.2a-fix F5) The registry's copy decides its own hysteresis target and snap (DirectionalHandover::Hold / SnapAndRecord); the legacy
+	// statements below run beside it (TEMPORARY, S2.2b: delete with the Mirror Check). While the check runs, legacy decides for both copies
+	// and the live decisions are compared (kind Directional).
+	const bool allowed[3] = { true, moonAllowed(masserIdx), moonAllowed(secundaIdx) };
+	const auto liveBest = static_cast<Caster>(liveHandover.Hold(static_cast<Util::LightRegistry::DirectionalCaster>(best), bestWeight, weight, allowed));
+	auto legacyBest = best;
 	// Hysteresis (D1): the body the light is heading to keeps it until another is clearly brighter.
-	if (const auto held = deciderTarget; held != Caster::None && best != held) {
+	if (const auto held = combinedHandover.target; held != Caster::None && legacyBest != held) {
 		const float heldWeight = weight[static_cast<int>(held)];
 		const bool heldAllowed = held == Caster::Sun || moonAllowed(static_cast<int>(held));
-		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * (handoverMirror ? CombinedHandover::Hysteresis : Util::LightRegistry::SunMoonHandover::Hysteresis))
-			best = held;
+		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * CombinedHandover::Hysteresis)
+			legacyBest = held;
 	}
 
 	// Time skips (waiting, fast travel, console) and a stopped clock jump straight to the result.
 	const auto calendar = RE::Calendar::GetSingleton();
 	const float hoursPassed = calendar ? calendar->GetHoursPassed() : 0.0f;
 	const float timeScale = calendar ? calendar->GetTimescale() : 0.0f;
-	const float previousHours = handoverMirror ? combinedHandover.previousHoursPassed : liveHandover.previousHoursPassed;  // (S2.2 C6) the deciding copy's
-	const bool snap = previousHours < 0.0f || timeScale <= 0.0f || std::abs(hoursPassed - previousHours) >= 0.01f;
+	const bool legacySnap = combinedHandover.previousHoursPassed < 0.0f || timeScale <= 0.0f || std::abs(hoursPassed - combinedHandover.previousHoursPassed) >= 0.01f;
 	combinedHandover.previousHoursPassed = hoursPassed;
-	liveHandover.previousHoursPassed = hoursPassed;
+	const bool liveSnap = liveHandover.SnapAndRecord(hoursPassed, timeScale);
+	best = handoverMirror ? legacyBest : liveBest;
+	const bool snap = handoverMirror ? legacySnap : liveSnap;
 	const float deltaTime = globals::game::deltaTime ? *globals::game::deltaTime : 0.0f;
 	const float advance = std::max(deltaTime * timeScale, 0.0f);
 
@@ -683,6 +696,10 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 	auto dominant = static_cast<Caster>(liveHandover.dominant);
 	if (handoverMirror) {
 		Util::LightRegistry::Registry::MirrorTimer timer(true);
+		if (liveBest != legacyBest || liveSnap != legacySnap)
+			registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] {
+				return std::format("decisions: registry target {} snap {}, legacy target {} snap {}", static_cast<int>(liveBest), liveSnap, static_cast<int>(legacyBest), legacySnap);
+			});
 		const RE::NiPoint3 legacyDir = combinedHandover.Step(best, directions, advance, snap);
 		const auto bits = [](float a_value) { return std::bit_cast<std::uint32_t>(a_value); };
 		if (bits(legacyDir.x) != bits(dir.x) || bits(legacyDir.y) != bits(dir.y) || bits(legacyDir.z) != bits(dir.z) || bits(combinedHandover.weight) != bits(handover) ||
