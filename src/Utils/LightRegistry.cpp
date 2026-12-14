@@ -1,6 +1,7 @@
 #include "Utils/LightRegistry.h"
 
 #include "Features/RayTracing.h"
+#include "Features/SkySync.h"
 #include "Features/WindowLight.h"
 #include "Globals.h"
 #include "State.h"
@@ -945,6 +946,9 @@ namespace Util::LightRegistry
 			published_.push_back(e);
 			publishedLights_.push_back(item.light);
 		}
+		const auto listedCount = static_cast<std::uint32_t>(published_.size());
+		AppendDirectional();  // (S2.2 C6) the sun and the moon after the listed lights
+		lastListedPublished_ = listedCount;
 		const std::int64_t ticks = QpcNow() - start;
 		permanentTicksThisFrame_ += ticks;
 		permanentTicksForTrace_ += ticks;
@@ -1041,5 +1045,121 @@ namespace Util::LightRegistry
 			return "not running: " + gpuOffReason_;
 		return std::format("running: {} entries and a {}-entry previous-to-current map, capacity {} ({} KB); {} uploads; nothing reads it yet (R / F families)",
 			gpuEntries_, gpuMapEntries_, gpuCapacity_, gpuCapacity_ * (sizeof(LightRegistryGpu::Entry) + 4) / 1024, gpuUploads_);
+	}
+}
+
+// ---- (S2.2 C6) The sun and the moon ----
+namespace Util::LightRegistry
+{
+	namespace
+	{
+		struct SunRead
+		{
+			float dir[3]{};
+			float rgb[3]{};
+			bool ok = false;
+		};
+
+		__declspec(noinline) void ReadSunUnsafe(SunRead& o)
+		{
+			auto* smState = globals::game::smState;
+			auto* node = smState ? smState->shadowSceneNode[0] : nullptr;
+			auto* sun = node ? node->GetRuntimeData().sunLight : nullptr;
+			auto* light = sun ? skyrim_cast<RE::NiDirectionalLight*>(sun->light.get()) : nullptr;
+			if (!light)
+				return;
+			const auto d = light->GetWorldDirection();
+			o.dir[0] = d.x;
+			o.dir[1] = d.y;
+			o.dir[2] = d.z;
+			const auto& data = light->GetLightRuntimeData();
+			o.rgb[0] = data.diffuse.red * data.fade;
+			o.rgb[1] = data.diffuse.green * data.fade;
+			o.rgb[2] = data.diffuse.blue * data.fade;
+			o.ok = true;
+		}
+
+		bool ReadSun(SunRead* o_read)
+		{
+			__try {
+				ReadSunUnsafe(*o_read);
+				return o_read->ok;
+			} __except (EXCEPTION_EXECUTE_HANDLER) {
+				return false;
+			}
+		}
+	}
+
+	void Registry::SetDirectional(const RE::NiPoint3 a_dirs[3], const float a_strength[3], DirectionalCaster a_dominant, float a_weight)
+	{
+		Tick();
+		auto& d = directional_;
+		d.frame = tickFrame_;
+		for (int i = 0; i < 3; ++i) {
+			d.dirs[i][0] = a_dirs[i].x;
+			d.dirs[i][1] = a_dirs[i].y;
+			d.dirs[i][2] = a_dirs[i].z;
+			d.strength[i] = a_strength[i];
+		}
+		d.dominant = a_dominant;
+		d.weight = a_weight;
+	}
+
+	void Registry::AppendDirectional()
+	{
+		using namespace LightRegistryGpu;
+		SunRead sun;
+		if (!ReadSun(&sun)) {
+			directionalSource_ = "no engine sun light";
+			return;
+		}
+		const bool skySync = directional_.frame != UINT32_MAX && tickFrame_ - directional_.frame <= 2u;
+		float sunDir[3] = { sun.dir[0], sun.dir[1], sun.dir[2] };
+		float moonDir[3]{};
+		DirectionalCaster dominant = DirectionalCaster::Sun;
+		float weight = 1.0f;
+		if (skySync) {
+			const auto& d = directional_;
+			std::copy_n(d.dirs[0], 3, sunDir);
+			// The moon entry: the dominant moon, else the stronger one.
+			const int moon = d.dominant == DirectionalCaster::Secunda || (d.dominant != DirectionalCaster::Masser && d.strength[2] > d.strength[1]) ? 2 : 1;
+			std::copy_n(d.dirs[moon], 3, moonDir);
+			dominant = d.dominant;
+			weight = d.weight;
+			directionalSource_.clear();
+		} else {
+			directionalSource_ = "engine";
+		}
+		const bool moonDominant = dominant == DirectionalCaster::Masser || dominant == DirectionalCaster::Secunda;
+		for (int k = 0; k < 2; ++k) {
+			Entry e{};
+			e.serial = k == 0 ? LightRegistryCore::kSunSerial : LightRegistryCore::kMoonSerial;
+			e.prevIndex = lastListedPublished_ == UINT32_MAX ? kNone : lastListedPublished_ + static_cast<std::uint32_t>(k);
+			const bool isDominant = k == 0 ? dominant == DirectionalCaster::Sun : moonDominant;
+			e.kindFlags = kDirectional | (isDominant ? kDominant : 0u);
+			const float* dir = k == 0 ? sunDir : moonDir;
+			e.posRadius[0] = dir[0];
+			e.posRadius[1] = dir[1];
+			e.posRadius[2] = dir[2];
+			const float level = isDominant ? weight : 0.0f;
+			e.colorLevel[0] = sun.rgb[0];
+			e.colorLevel[1] = sun.rgb[1];
+			e.colorLevel[2] = sun.rgb[2];
+			e.colorLevel[3] = level;
+			const float m = std::max({ sun.rgb[0], sun.rgb[1], sun.rgb[2] }) * level;
+			e.importance = std::isfinite(m) && m > 0.0f ? m : 0.0f;  // a directional light covers the view: no distance term
+			published_.push_back(e);
+		}
+	}
+
+	std::string Registry::DirectionalStatus() const
+	{
+		if (directionalSource_ == "engine")
+			return std::format("running: from the engine sun light (Sky Sync {}; no hand-over)", globals::features::skySync.loaded ? "has not set it in the last 2 frames" : "not loaded");
+		if (!directionalSource_.empty())
+			return "not running: " + directionalSource_;
+		static constexpr const char* kNames[] = { "Sun", "Masser", "Secunda", "None" };
+		return std::format("running: from Sky Sync's hand-over (dominant {}, weight {:.2f}, phase {})", kNames[std::min<int>(static_cast<int>(directional_.dominant), 3)],
+			directional_.weight, static_cast<int>(handover_.phase));
 	}
 }

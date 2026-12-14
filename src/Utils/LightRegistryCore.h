@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -26,6 +27,8 @@ namespace LightRegistryCore
 	// Constants of A2 (the same values as LightLimitFix.h; the plugin static_asserts that they agree).
 	inline constexpr float kPresenceSeconds = 0.28f;
 	inline constexpr float kPresenceDrop = 0.02f;
+	/// (S2.2 C6) Identity serials 1 and 2 are the directional entries (sun, moon); listed lights start at 3.
+	inline constexpr std::uint32_t kSunSerial = 1, kMoonSerial = 2, kFirstListedSerial = 3;
 	inline constexpr float kPresenceMoveUnits = 4.0f;
 	inline constexpr double kPresenceGapSeconds = 0.2;
 	inline constexpr float kPresenceJumpUnits = 4096.0f;
@@ -211,6 +214,143 @@ namespace LightRegistryCore
 		bool midTeleport_ = false;
 		bool firstFrame_ = false;
 	};
+
+	// ---- (S2.2 C6) The directional entries' presence rule ----
+
+	/// Sky Sync's sun / moon hand-over (SkySync::CombinedHandover: SkySync.h:153-180, Reset / Step in SkySync.cpp at 9f4cc0620), moved with its
+	/// statements unchanged as the light registry's presence rule for directional entries (A2 stays the rule for points and spots: the same
+	/// machine, two rule sets; both only ramp). Vec: RE::NiPoint3 in the plugin (Unitize / Dot / * / + as CommonLibSSE-NG); CasterT: an enum
+	/// with Sun, Masser, Secunda, None. Only the original's two helpers are spelled out: SkySync::SmoothStep and DirectX::XMConvertToDegrees
+	/// (x * (180.0f / XM_PI), XM_PI = 3.141592654f).
+	template <class Vec, class CasterT>
+	class DirectionalHandover
+	{
+	public:
+		enum class Phase : std::uint8_t
+		{
+			Steady,
+			Turn,
+			FadeOut,
+			FadeIn
+		};
+
+		static constexpr float FadeTime = 100.0f;     // game seconds: 5 real seconds at timescale 20
+		static constexpr float TurnMaxAngle = 25.0f;  // degrees: closer than this, turn instead of fading
+		static constexpr float Hysteresis = 1.25f;    // a new body must be this much brighter to take over
+
+		Phase phase = Phase::Steady;
+		CasterT dominant = CasterT::None;  // body whose direction the light uses now
+		CasterT target = CasterT::None;    // body it is heading to
+		float weight = 1.0f;               // hand-over brightness (1 outside a fade)
+		float turnTimer = 0.0f;
+		Vec turnFrom = { 0.0f, 0.0f, 1.0f };
+		Vec lastDir = { 0.0f, 0.0f, 1.0f };
+		float previousHoursPassed = -1.0f;
+
+		void Reset()
+		{
+			phase = Phase::Steady;
+			dominant = CasterT::None;
+			target = CasterT::None;
+			weight = 1.0f;
+			turnTimer = 0.0f;
+			turnFrom = { 0.0f, 0.0f, 1.0f };
+			lastDir = { 0.0f, 0.0f, 1.0f };
+			previousHoursPassed = -1.0f;
+		}
+
+		/// Advances by a_advance game seconds towards a_best; a_snap jumps straight there (time skip, load). Returns the direction to use.
+		Vec Step(const CasterT a_best, const Vec a_dirs[3], const float a_advance, const bool a_snap)
+		{
+			// A usable direction for a body (None: keep the last one; the light is ~0 then anyway).
+			auto dirOf = [&](const CasterT c) {
+				if (c == CasterT::None)
+					return lastDir;
+				Vec d = a_dirs[static_cast<int>(c)];
+				if (d.Unitize() <= FLT_EPSILON)  // D6: never a zero vector
+					return lastDir;
+				return d;
+			};
+			auto angleDeg = [](const Vec& a, const Vec& b) {
+				return std::acos(std::clamp(a.Dot(b), -1.0f, 1.0f)) * (180.0f / 3.141592654f);  // DirectX::XMConvertToDegrees
+			};
+
+			if (a_snap) {
+				dominant = target = a_best;
+				phase = Phase::Steady;
+				weight = 1.0f;
+				lastDir = dirOf(dominant);
+				return lastDir;
+			}
+
+			const float half = FadeTime * 0.5f;
+			if (a_best != target) {
+				target = a_best;
+				if (dominant == CasterT::None || target == CasterT::None) {
+					// Coming from or going to "no light": the sum is ~0 at that moment, so the direction can
+					// change at once; the body's own horizon ramp does the fading.
+					if (phase == Phase::FadeOut || phase == Phase::FadeIn)
+						phase = Phase::FadeIn;  // finish bringing the weight back up
+					else
+						phase = Phase::Steady;
+					if (target != CasterT::None)
+						dominant = target;
+					else
+						dominant = CasterT::None;
+				} else if (phase != Phase::FadeOut && phase != Phase::FadeIn && angleDeg(lastDir, dirOf(target)) <= TurnMaxAngle) {
+					phase = Phase::Turn;
+					turnFrom = lastDir;
+					turnTimer = 0.0f;
+					dominant = target;
+				} else if (phase == Phase::FadeOut && target == dominant) {
+					phase = Phase::FadeIn;  // the old body is back on top: fade back in, same direction
+				} else if (phase != Phase::FadeOut) {
+					phase = Phase::FadeOut;  // from the current weight (re-planned mid fade-in, D2)
+				}
+			}
+
+			Vec dir = dirOf(dominant);
+			switch (phase) {
+			case Phase::Turn:
+				{
+					turnTimer = std::min(turnTimer + a_advance, FadeTime);
+					const float st = std::clamp((turnTimer / FadeTime - 0.0f) / (1.0f - 0.0f), 0.0f, 1.0f);  // SkySync::SmoothStep(0, 1, x)
+					const float t = st * st * (3.0f - 2.0f * st);
+					Vec blended = turnFrom * (1.0f - t) + dir * t;  // < 25 degrees apart: no cancellation
+					if (blended.Unitize() > FLT_EPSILON)
+						dir = blended;
+					weight = 1.0f;
+					if (turnTimer >= FadeTime)
+						phase = Phase::Steady;
+					break;
+				}
+			case Phase::FadeOut:
+				weight = std::max(weight - a_advance / half, 0.0f);
+				dir = lastDir;  // the old direction, held while the light fades (also mid-turn)
+				if (weight <= 0.0f) {
+					// The direction changes only here, at zero light (D2).
+					dominant = target;
+					dir = dirOf(dominant);
+					phase = target == CasterT::None ? Phase::Steady : Phase::FadeIn;
+					if (target == CasterT::None)
+						weight = 1.0f;
+				}
+				break;
+			case Phase::FadeIn:
+				weight = std::min(weight + a_advance / half, 1.0f);
+				if (weight >= 1.0f)
+					phase = Phase::Steady;
+				break;
+			case Phase::Steady:
+			default:
+				weight = 1.0f;
+				break;
+			}
+
+			lastDir = dir;
+			return dir;
+		}
+	};
 	class IdentityTable
 	{
 	public:
@@ -237,7 +377,7 @@ namespace LightRegistryCore
 	private:
 		std::unordered_map<const void*, IdentityEntry> entries_;
 		std::vector<std::uint32_t> prevToCurrent_, currentToPrev_;
-		std::uint32_t nextSerial_ = 1;
+		std::uint32_t nextSerial_ = kFirstListedSerial;  // (S2.2 C6) 1 and 2 are the sun and the moon
 		std::uint32_t lastFrame_ = 0;
 		std::uint32_t lastTrim_ = 0;
 		std::uint32_t carried_ = 0, fresh_ = 0;

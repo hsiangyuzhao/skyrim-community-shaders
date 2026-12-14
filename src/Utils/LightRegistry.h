@@ -44,6 +44,16 @@ namespace Util::LightRegistry
 	};
 	[[nodiscard]] const char* KindName(Kind a_kind);
 
+	/// (S2.2 C6) The bodies of the sun / moon hand-over (SkySync::Caster's values, in its order).
+	enum class DirectionalCaster : std::uint8_t
+	{
+		Sun,
+		Masser,
+		Secunda,
+		None
+	};
+	using SunMoonHandover = LightRegistryCore::DirectionalHandover<RE::NiPoint3, DirectionalCaster>;
+
 	/// (S2.1-fix SF1) Consumers that keep per-light state by address (Observe never trims an identity one of them holds).
 	enum class Holder : std::uint8_t
 	{
@@ -110,6 +120,14 @@ namespace Util::LightRegistry
 		[[nodiscard]] std::string GpuTableStatus() const;
 		[[nodiscard]] ID3D11ShaderResourceView* GpuTableSrv() const { return gpuTableSrv_.get(); }
 		[[nodiscard]] ID3D11ShaderResourceView* GpuPrevToCurrentSrv() const { return gpuMapSrv_.get(); }
+
+		// ---- sun and moon (S2.2 C6) ----
+		/// The hand-over that drives the directional entries (Sky Sync steps it; SkySync::CombinedHandover moved, its copy kept beside it
+		/// while the Mirror Check runs, kind Directional).
+		SunMoonHandover& Handover() { return handover_; }
+		/// Sky Sync, after its hand-over step: each body's direction and strength, and the result (the directional entries).
+		void SetDirectional(const RE::NiPoint3 a_dirs[3], const float a_strength[3], DirectionalCaster a_dominant, float a_weight);
+		[[nodiscard]] std::string DirectionalStatus() const;
 
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
@@ -208,6 +226,18 @@ namespace Util::LightRegistry
 		std::uint64_t gpuUploads_ = 0;
 		std::string gpuOffReason_ = "no frame published yet";
 		bool gpuFailed_ = false;
+		SunMoonHandover handover_;  // (S2.2 C6)
+		struct DirectionalState
+		{
+			std::uint32_t frame = UINT32_MAX;  // the frame Sky Sync last set it
+			float dirs[3][3]{};
+			float strength[3]{};
+			DirectionalCaster dominant = DirectionalCaster::None;
+			float weight = 1.0f;
+		} directional_;
+		std::string directionalSource_ = "no frame published yet";
+		std::uint32_t lastListedPublished_ = UINT32_MAX;  // last frame's listed entries (the directional entries follow them)
+		void AppendDirectional();
 		bool windowCurrentForRT_ = true;  // (S2.2 C3) not saved
 		std::uint32_t windowEarlyFrame_ = UINT32_MAX;
 		std::uint64_t windowEarlyFrames_ = 0;

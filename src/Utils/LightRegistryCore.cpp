@@ -19,7 +19,7 @@ namespace LightRegistryCore
 			if (inserted) {
 				e.serial = nextSerial_++;
 				if (nextSerial_ == 0)
-					nextSerial_ = 1;
+					nextSerial_ = kFirstListedSerial;
 				e.firstFrame = a_frame;
 				e.niLight = item.niLight;
 				++fresh_;
@@ -31,7 +31,7 @@ namespace LightRegistryCore
 				if (hadOne) {
 					e.serial = nextSerial_++;
 					if (nextSerial_ == 0)
-						nextSerial_ = 1;
+						nextSerial_ = kFirstListedSerial;
 					e.firstFrame = a_frame;
 					++fresh_;
 				}

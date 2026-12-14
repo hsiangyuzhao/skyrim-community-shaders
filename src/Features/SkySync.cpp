@@ -5,6 +5,8 @@
 #include "PhysicalSky.h"
 #include "VolumetricLighting.h"
 
+#include "Utils/LightRegistry.h"
+
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	SkySync::Settings,
 	Enabled,
@@ -160,6 +162,7 @@ void SkySync::OnGameLoaded()
 	currentSkyRotation = D3D11_FLOAT32_MAX;
 	disabledCacheValid = false;
 	combinedHandover.Reset();
+	Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6)
 }
 
 bool SkySync::SkipReason(const RE::PlayerCharacter* a_player)
@@ -216,6 +219,7 @@ void SkySync::Update(const RE::Sky* sky)
 			SetSkyRotation(sky, cell);
 			if (hadCell && (cell->IsInteriorCell() != wasInterior || cell->GetRuntimeData().worldSpace != oldWorldspace))
 				combinedHandover.Reset();
+				Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6)
 		} else {
 			currentCell = nullptr;
 			currentCellValid = false;
@@ -645,8 +649,14 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 			best = static_cast<Caster>(i);
 		}
 	}
+	// (S2.2 C6) The hand-over is the light registry's (SkySync::CombinedHandover moved into LightRegistryCore::DirectionalHandover). While
+	// the Mirror Check runs, this feature's own copy (combinedHandover) is stepped beside it and decides (legacy wins, kind Directional).
+	auto& registry = Util::LightRegistry::Get();
+	auto& liveHandover = registry.Handover();
+	const bool handoverMirror = registry.MirrorActive();
+	const auto deciderTarget = handoverMirror ? combinedHandover.target : static_cast<Caster>(liveHandover.target);
 	// Hysteresis (D1): the body the light is heading to keeps it until another is clearly brighter.
-	if (const auto held = combinedHandover.target; held != Caster::None && best != held) {
+	if (const auto held = deciderTarget; held != Caster::None && best != held) {
 		const float heldWeight = weight[static_cast<int>(held)];
 		const bool heldAllowed = held == Caster::Sun || moonAllowed(static_cast<int>(held));
 		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * CombinedHandover::Hysteresis)
@@ -657,14 +667,35 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 	const auto calendar = RE::Calendar::GetSingleton();
 	const float hoursPassed = calendar ? calendar->GetHoursPassed() : 0.0f;
 	const float timeScale = calendar ? calendar->GetTimescale() : 0.0f;
-	const bool snap = combinedHandover.previousHoursPassed < 0.0f || timeScale <= 0.0f || std::abs(hoursPassed - combinedHandover.previousHoursPassed) >= 0.01f;
+	const float previousHours = handoverMirror ? combinedHandover.previousHoursPassed : liveHandover.previousHoursPassed;  // (S2.2 C6) the deciding copy's
+	const bool snap = previousHours < 0.0f || timeScale <= 0.0f || std::abs(hoursPassed - previousHours) >= 0.01f;
 	combinedHandover.previousHoursPassed = hoursPassed;
+	liveHandover.previousHoursPassed = hoursPassed;
 	const float deltaTime = globals::game::deltaTime ? *globals::game::deltaTime : 0.0f;
 	const float advance = std::max(deltaTime * timeScale, 0.0f);
 
-	const RE::NiPoint3 dir = combinedHandover.Step(best, directions, advance, snap);
-	const float handover = combinedHandover.weight;
-	const auto dominant = combinedHandover.dominant;
+	RE::NiPoint3 dir = liveHandover.Step(static_cast<Util::LightRegistry::DirectionalCaster>(best), directions, advance, snap);
+	float handover = liveHandover.weight;
+	auto dominant = static_cast<Caster>(liveHandover.dominant);
+	if (handoverMirror) {
+		Util::LightRegistry::Registry::MirrorTimer timer(true);
+		const RE::NiPoint3 legacyDir = combinedHandover.Step(best, directions, advance, snap);
+		const auto bits = [](float a_value) { return std::bit_cast<std::uint32_t>(a_value); };
+		if (bits(legacyDir.x) != bits(dir.x) || bits(legacyDir.y) != bits(dir.y) || bits(legacyDir.z) != bits(dir.z) || bits(combinedHandover.weight) != bits(handover) ||
+			static_cast<int>(combinedHandover.phase) != static_cast<int>(liveHandover.phase) || combinedHandover.dominant != dominant ||
+			combinedHandover.target != static_cast<Caster>(liveHandover.target))
+			registry.Mismatch(Util::LightRegistry::Kind::Directional, [&] {
+				return std::format("registry dir ({:08X} {:08X} {:08X}) weight {:08X} phase {} dominant {} target {}; legacy dir ({:08X} {:08X} {:08X}) weight {:08X} phase {} dominant {} target {}",
+					bits(dir.x), bits(dir.y), bits(dir.z), bits(handover), static_cast<int>(liveHandover.phase), static_cast<int>(dominant), static_cast<int>(liveHandover.target),
+					bits(legacyDir.x), bits(legacyDir.y), bits(legacyDir.z), bits(combinedHandover.weight), static_cast<int>(combinedHandover.phase),
+					static_cast<int>(combinedHandover.dominant), static_cast<int>(combinedHandover.target));
+			});
+		dir = legacyDir;  // legacy wins
+		handover = combinedHandover.weight;
+		dominant = combinedHandover.dominant;
+	}
+	// (S2.2 C6) The directional entries (published by the registry with the frame's light table).
+	registry.SetDirectional(directions, strength, static_cast<Util::LightRegistry::DirectionalCaster>(dominant), handover);
 
 	// The sum. The twilight sun gets a warm tint while the light points at a moon (see SunTwilightTint).
 	std::optional<RE::NiColor> color = std::nullopt;

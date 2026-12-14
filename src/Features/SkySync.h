@@ -150,6 +150,8 @@ private:
 	/// FadeTime at full brightness; one far away is reached by fading the light to 0 on the old
 	/// direction, switching while it is 0, and fading back in (FadeTime in all), so the direction
 	/// never sweeps across the sky under visible light.
+	/// (S2.2 C6) TEMPORARY (S2.2b: delete with the Mirror Check): the live hand-over is the light registry's (LightRegistryCore::
+	/// DirectionalHandover, these statements moved); this copy runs beside it only while the Mirror Check runs.
 	struct CombinedHandover
 	{
 		enum class Phase : uint8_t

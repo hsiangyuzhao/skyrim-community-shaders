@@ -811,6 +811,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::TextWrapped("Classify Lights During Loading: %s", registry.ClassifyStatus().c_str());
 			ImGui::TextWrapped("Importance: %s", registry.ImportanceStatus().c_str());
 			ImGui::TextWrapped("GPU light table: %s", registry.GpuTableStatus().c_str());
+			ImGui::TextWrapped("Sun and moon entries: %s", registry.DirectionalStatus().c_str());
 		}
 		// (S1.4a C4) A/B (alphabetical: after Light Registry Mirror Check, before Ray Probe). Not saved.
 		ImGui::SeparatorText("Merged Skin Dispatch");
