@@ -9,6 +9,8 @@
 namespace RE
 {
 	class BSLight;
+	class NiLight;
+	class TESObjectREFR;
 }
 
 /**
@@ -147,6 +149,21 @@ namespace Util::LightCensus
 	/// beam (46w: over 10000), and a spot shadow light from Window Shadows Ultimate / its Supplement counts as a window light by
 	/// its plugin for that rule too.
 	inline constexpr float kWindowBeamRadiusWide = 4096.0f;
+
+	/// (S2.2 C1) One classifier-cache entry (moved unchanged from LightCensus.cpp; the container is the light registry's TraitCache).
+	struct ClassEntry
+	{
+		RE::NiLight* niLight = nullptr;      ///< validation: the same BSLight address with another NiLight is another light
+		RE::TESObjectREFR* owner = nullptr;  ///< ... or another owner
+		Category category = Category::Unknown;
+		bool window = false;                 ///< a window light: re-split by the radius on every call
+		bool spot = false;
+		bool wsuSpot = false;                ///< (46x) a spot shadow light of Window Shadows Ultimate not named like a window
+		std::uint32_t lastFrame = 0;
+		Traits traits;                       ///< (46s)
+	};
+	/// (S2.2 C1) The Mirror Check's comparison of two entries (every field).
+	bool SameEntry(const ClassEntry& a_a, const ClassEntry& a_b);
 
 	/**
 	 * (46b) The census classifier for every frame (RT point-light shadows): one census-style read of the

@@ -11,6 +11,7 @@
 // counted (status line, F7 lr_mirror_mismatches) and the first of each kind is logged.
 
 #include "Utils/LegacyLights.h"
+#include "Utils/LightCensus.h"
 #include "Utils/LightRegistryCore.h"
 #include "Utils/LightRegistryTraits.h"
 
@@ -35,6 +36,8 @@ namespace Util::LightRegistry
 		PresenceShare,
 		LodDimmer,
 		HistoryIdentity,
+		Trait,        // (S2.2 C1) the census classifier cache
+		Directional,  // (S2.2 C6) the sun / moon hand-over
 		Count
 	};
 	[[nodiscard]] const char* KindName(Kind a_kind);
@@ -68,6 +71,10 @@ namespace Util::LightRegistry
 		/// was made with. While the Mirror Check runs, the pre-S2.1 rule (the History's NiLight differs) decides when the two disagree.
 		bool HistoryReset(const RE::BSLight* a_light, const void* a_historyNiLight, std::uint32_t a_historySerial, const void* a_niLight);
 		[[nodiscard]] const LightRegistryCore::IdentityTable& Identity() const { return identity_; }
+
+		// ---- traits (S2.2) ----
+		/// (C1) The census classifier cache (LightCensus::ClassifyCached is its only reader and writer).
+		LightRegistryCore::TraitCache<LightCensus::ClassEntry>& Traits() { return traits_; }
 
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
@@ -144,6 +151,7 @@ namespace Util::LightRegistry
 		[[nodiscard]] bool Held(const void* a_light) const;
 
 		LightRegistryCore::IdentityTable identity_;
+		LightRegistryCore::TraitCache<LightCensus::ClassEntry> traits_;  // (S2.2 C1)
 		LiveTable presence_;
 		LegacyTable legacyPresence_;  // TEMPORARY (S2.2: delete)
 		std::uint32_t tickFrame_ = UINT32_MAX;

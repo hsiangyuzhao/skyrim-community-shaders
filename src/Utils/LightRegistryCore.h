@@ -53,6 +53,51 @@ namespace LightRegistryCore
 		std::uint32_t prevIndex = UINT32_MAX;  // its index last frame (UINT32_MAX = not listed last frame)
 	};
 
+	/// (S2.2 C1) The census classifier cache, moved from LightCensus.cpp (g_classCache and TrimClassifierCache, statements unchanged): keyed by
+	/// the BSLight address, an entry is valid while its NiLight and owner match. Entry needs niLight, owner and lastFrame members.
+	template <class Entry>
+	class TraitCache
+	{
+	public:
+		/// A valid entry, marked asked-for this frame (the old lookup); null when absent or another light.
+		Entry* Find(const void* a_light, const void* a_niLight, const void* a_owner, std::uint32_t a_frame)
+		{
+			if (auto it = map_.find(a_light); it != map_.end() && static_cast<const void*>(it->second.niLight) == a_niLight && static_cast<const void*>(it->second.owner) == a_owner) {
+				auto& e = it->second;
+				e.lastFrame = a_frame;
+				return &e;
+			}
+			return nullptr;
+		}
+		/// The same test without marking it (the registry's queue: whether a listed light still needs a read).
+		[[nodiscard]] const Entry* Peek(const void* a_light, const void* a_niLight, const void* a_owner) const
+		{
+			if (auto it = map_.find(a_light); it != map_.end() && static_cast<const void*>(it->second.niLight) == a_niLight && static_cast<const void*>(it->second.owner) == a_owner)
+				return &it->second;
+			return nullptr;
+		}
+		void Insert(const void* a_light, const Entry& a_entry) { map_[a_light] = a_entry; }
+		/// Drops entries not asked for since a_maxAge frames; runs every 64 frames, or at once at 8192 entries.
+		void Trim(std::uint32_t a_frame, std::uint32_t a_maxAge)
+		{
+			// Every 64 frames is enough: the entries are small and validated on every lookup.
+			if (a_frame - lastTrim_ < 64u && map_.size() < 8192)
+				return;
+			lastTrim_ = a_frame;
+			std::erase_if(map_, [&](const auto& a_entry) { return a_frame - a_entry.second.lastFrame > a_maxAge; });
+		}
+		[[nodiscard]] std::size_t Size() const { return map_.size(); }
+		void Clear()
+		{
+			map_.clear();
+			lastTrim_ = 0;
+		}
+
+	private:
+		std::unordered_map<const void*, Entry> map_;
+		std::uint32_t lastTrim_ = 0;
+	};
+
 	class IdentityTable
 	{
 	public:

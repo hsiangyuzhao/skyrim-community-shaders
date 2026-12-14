@@ -80,6 +80,10 @@ namespace Util::LightRegistry
 			return "lodDimmer";
 		case Kind::HistoryIdentity:
 			return "History identity";
+		case Kind::Trait:
+			return "trait (classifier cache)";
+		case Kind::Directional:
+			return "directional (sun / moon)";
 		default:
 			return "?";
 		}
