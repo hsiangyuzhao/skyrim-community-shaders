@@ -119,6 +119,15 @@ namespace Util::LightRegistry
 		mirrorThisFrame_ = mirrorWanted_ && !mirrorStopped_;
 	}
 
+	bool Registry::Held(const void* a_light) const
+	{
+		for (const auto& holds : holders_)
+			if (holds && holds(a_light))
+				return true;
+		// Light Limit Fix's A2 entries (the copies of lights that left are keyed by address too).
+		return presence_.Find(a_light) != nullptr || legacyPresence_.presence.contains(static_cast<const RE::BSLight*>(a_light));
+	}
+
 	bool Registry::FrameLights(std::vector<RE::BSLight*>& o_lights)
 	{
 		Tick();
@@ -140,7 +149,7 @@ namespace Util::LightRegistry
 				if (identityFrame_ != frame) {
 					identityFrame_ = frame;
 					const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-					identity_.Observe(frame, seconds, items_);
+					identity_.Observe(frame, seconds, items_, [this](const void* a_light) { return Held(a_light); });  // (S2.1-fix SF1)
 				}
 			} else {
 				list_.clear();

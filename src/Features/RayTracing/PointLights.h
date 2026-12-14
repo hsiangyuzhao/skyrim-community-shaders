@@ -537,6 +537,8 @@ namespace RayTracingPointLights
 		[[nodiscard]] const std::vector<Reach>& Reaching() const { return reach_; }
 		/// (53z) The probe frame's source slots (Config::labelSlots; empty otherwise).
 		[[nodiscard]] const std::vector<SlotLabel>& SlotLabels() const { return slotLabels_; }
+		/// (S2.1-fix SF1) Whether the selection memory holds this address (the light registry never trims an identity it holds).
+		[[nodiscard]] bool HoldsHistory(const void* a_light) const { return history_.contains(static_cast<const RE::BSLight*>(a_light)); }
 		/// (46s) A transition (loading screen): the per-light history belongs to the place left behind.
 		void ForgetHistory()
 		{

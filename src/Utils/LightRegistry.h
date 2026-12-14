@@ -15,6 +15,7 @@
 
 #include "Features/LightLimitFix.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -55,6 +56,13 @@ namespace Util::LightRegistry
 		Count
 	};
 	[[nodiscard]] const char* KindName(Kind a_kind);
+
+	/// (S2.1-fix SF1) Consumers that keep per-light state by address (Observe never trims an identity one of them holds).
+	enum class Holder : std::uint8_t
+	{
+		RayTracing,  // the Selector's History
+		Count
+	};
 
 	class Registry
 	{
@@ -111,6 +119,10 @@ namespace Util::LightRegistry
 		}
 		[[nodiscard]] double MirrorCostLastFrameMs() const { return costLastFrameMs_; }
 
+		// ---- holders (S2.1-fix SF1) ----
+		/// A consumer that keeps per-light state keyed by address registers here; the identity table never trims an address a holder holds.
+		void SetHolder(Holder a_holder, std::function<bool(const void*)> a_holds) { holders_[static_cast<int>(a_holder)] = std::move(a_holds); }
+
 		/// RAII: the enclosed mirror-only work counts toward the cost.
 		class MirrorTimer
 		{
@@ -127,6 +139,7 @@ namespace Util::LightRegistry
 	private:
 		void Tick();  // the frame roll-over (counters, cost, the latched switch)
 		static bool CollectLists(std::vector<RE::BSLight*>* o_lights);
+		[[nodiscard]] bool Held(const void* a_light) const;
 
 		LightRegistryCore::IdentityTable identity_;
 		LiveTable presence_;
@@ -138,6 +151,7 @@ namespace Util::LightRegistry
 		bool listReleased_ = true;
 		std::vector<RE::BSLight*> list_;
 		std::vector<LightRegistryCore::ListItem> items_;
+		std::function<bool(const void*)> holders_[static_cast<int>(Holder::Count)];
 
 		bool mirrorWanted_ = true;
 		bool mirrorStopped_ = false;

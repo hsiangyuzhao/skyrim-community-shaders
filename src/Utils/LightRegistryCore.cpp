@@ -4,7 +4,7 @@
 
 namespace LightRegistryCore
 {
-	void IdentityTable::Observe(std::uint32_t a_frame, double a_seconds, const std::vector<ListItem>& a_list)
+	void IdentityTable::Observe(std::uint32_t a_frame, double a_seconds, const std::vector<ListItem>& a_list, const std::function<bool(const void*)>& a_held)
 	{
 		const bool consecutive = lastFrame_ != 0 && lastFrame_ + 1u == a_frame;
 		const std::uint32_t prevCount = static_cast<std::uint32_t>(currentToPrev_.size());
@@ -58,7 +58,7 @@ namespace LightRegistryCore
 			lastTrim_ = a_frame;
 			for (auto it = entries_.begin(); it != entries_.end();) {
 				auto& e = it->second;
-				if (a_frame - e.listedFrame > kTrimFrames && a_seconds - e.listedSeconds > kTrimSeconds) {
+				if (a_frame - e.listedFrame > kTrimFrames && a_seconds - e.listedSeconds > kTrimSeconds && !(a_held && a_held(it->first))) {
 					it = entries_.erase(it);
 					continue;
 				}

@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -56,7 +57,8 @@ namespace LightRegistryCore
 	{
 	public:
 		/// The frame's lists in order (activeLights, then activeShadowLights; duplicates allowed: the first occurrence is indexed).
-		void Observe(std::uint32_t a_frame, double a_seconds, const std::vector<ListItem>& a_list);
+		/// a_held (optional): whether a consumer still holds an address (S2.1-fix SF1); a held entry is never trimmed.
+		void Observe(std::uint32_t a_frame, double a_seconds, const std::vector<ListItem>& a_list, const std::function<bool(const void*)>& a_held = {});
 		[[nodiscard]] const IdentityEntry* Find(const void* a_light) const;
 		/// 0 when the address is not in the table.
 		[[nodiscard]] std::uint32_t SerialOf(const void* a_light) const;
@@ -68,8 +70,9 @@ namespace LightRegistryCore
 		[[nodiscard]] std::uint32_t NewThisFrame() const { return fresh_; }
 		[[nodiscard]] std::size_t Size() const { return entries_.size(); }
 		void Clear();
-		/// Entries unlisted for more than both of these are trimmed (above every consumer's window: RT History keeps a light up to
-		/// max(600 frames, 10 s) + 300 frames after it was last considered).
+		/// Entries unlisted for more than both of these are trimmed, unless a consumer still holds them (S2.1-fix SF1: the consumers trim on their
+		/// own clocks: RT History only on Select frames, its 10 s on the Selector clock, which barely moves while no world frame runs; so the
+		/// windows below cannot by themselves outlast it, and Observe asks the holders instead). They bound only addresses nobody holds.
 		static constexpr std::uint32_t kTrimFrames = 3600;
 		static constexpr double kTrimSeconds = 30.0;
 

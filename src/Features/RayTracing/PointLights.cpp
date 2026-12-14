@@ -733,6 +733,8 @@ namespace RayTracingPointLights
 		members.clear();
 		memberGroup.clear();
 		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
+		// (S2.1-fix SF1) The registry asks this table before it trims an identity (RT trims History on its own clock).
+		Util::LightRegistry::Get().SetHolder(Util::LightRegistry::Holder::RayTracing, [this](const void* a_light) { return HoldsHistory(a_light); });
 		if (!node || !Util::LightRegistry::Get().ConsumerLights("Ray Tracing", lights)) {
 			stats_.readErrors += node ? 1 : 0;
 			for (auto& slot : slots_)
