@@ -82,7 +82,8 @@ void LightLimitFix::DrawSettings()
 			ImGui::Text(
 				"Governs both Light Limit Fix and Ray Tracing. Every light of a new place is identified (fixture, carried torch, spell ...)\n"
 				"behind the loading screen, and lights streaming in outdoors within a small per-frame time budget, nearest first, so carried\n"
-				"and spell lights never wait in Lights Fade In and Out. Off: as before (a few new lights identified per frame after you arrive).");
+				"and spell lights wait at most a frame or two in Lights Fade In and Out (longer only in a burst of new lights, or while their\n"
+				"mesh is still loading). Off: as before (a few new lights identified per frame after you arrive).");
 		}
 		ImGui::TextWrapped("Status: %s", registry.ClassifyStatus().c_str());
 	}

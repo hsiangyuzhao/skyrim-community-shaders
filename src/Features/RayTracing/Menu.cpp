@@ -780,7 +780,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  The fog rays are normally long finished by then, so On usually costs nothing (F7 trace: rt_fog_depth_wait, 2 = it had to wait).");
 		}
 		ImGui::TextDisabled("Status: %s", FogDepthWaitStatus().c_str());
-		// (S2.1) TEMPORARY (removed in S2.2 with Utils/LegacyLights): alphabetical, after Fog Waits Before Depth Write, before Merged Skin Dispatch. Not saved.
+		// (S2.1) TEMPORARY (removed in S2.2b with Utils/LegacyLights): alphabetical, after Fog Waits Before Depth Write, before Light Registry Status. Not saved.
 		ImGui::SeparatorText("Light Registry Mirror Check");
 		{
 			auto& registry = Util::LightRegistry::Get();
@@ -795,7 +795,7 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("  one. While this is on, the old code runs beside it and the picture always uses the old result where the two differ, so");
 				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
 				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
-				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional).");
+				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional:\n  its direction, brightness and phase, and its own reset, target and time-skip decisions).");
 			}
 			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
 			const std::string mirrorStatus = registry.MirrorStatus();
@@ -813,7 +813,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::TextWrapped("GPU light table: %s", registry.GpuTableStatus().c_str());
 			ImGui::TextWrapped("Sun and moon entries: %s", registry.DirectionalStatus().c_str());
 		}
-		// (S1.4a C4) A/B (alphabetical: after Light Registry Mirror Check, before Ray Probe). Not saved.
+		// (S1.4a C4) A/B (alphabetical: after Light Registry Status, before Ray Probe). Not saved.
 		ImGui::SeparatorText("Merged Skin Dispatch");
 		ImGui::Checkbox("Merged Skin Dispatch", &mergedSkinDispatch);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

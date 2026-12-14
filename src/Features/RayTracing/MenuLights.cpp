@@ -215,7 +215,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("Governs both Ray Tracing and Light Limit Fix. Every light of a new place is identified (fixture, window beam, carried");
 			ImGui::Text("  torch, spell ...) behind the loading screen, and lights streaming in outdoors within a small per-frame time budget, nearest");
 			ImGui::Text("  first. So window beams, aimed window fills and steady flicker positions are ready at the first frame instead of appearing");
-			ImGui::Text("  over the first frames, and carried / spell lights never wait in Lights Fade In and Out.");
+			ImGui::Text("  over the first frames, and carried / spell lights wait at most a frame or two in Lights Fade In and Out (longer only in a burst\n  of new lights, or while their mesh is still loading).");
 			ImGui::Text("Off: as before (each feature identifies a few new lights per frame after you arrive).");
 		}
 		// (53p) Part A.
