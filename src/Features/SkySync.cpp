@@ -654,12 +654,15 @@ void SkySync::UpdateCombined(const RE::Sky* sky)
 	auto& registry = Util::LightRegistry::Get();
 	auto& liveHandover = registry.Handover();
 	const bool handoverMirror = registry.MirrorActive();
+	static_assert(CombinedHandover::Hysteresis == Util::LightRegistry::SunMoonHandover::Hysteresis && CombinedHandover::TurnMaxAngle == Util::LightRegistry::SunMoonHandover::TurnMaxAngle &&
+				  CombinedHandover::FadeTime == Util::LightRegistry::SunMoonHandover::FadeTime,
+		"(S2.2 C6) the moved hand-over keeps Sky Sync's constants");
 	const auto deciderTarget = handoverMirror ? combinedHandover.target : static_cast<Caster>(liveHandover.target);
 	// Hysteresis (D1): the body the light is heading to keeps it until another is clearly brighter.
 	if (const auto held = deciderTarget; held != Caster::None && best != held) {
 		const float heldWeight = weight[static_cast<int>(held)];
 		const bool heldAllowed = held == Caster::Sun || moonAllowed(static_cast<int>(held));
-		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * CombinedHandover::Hysteresis)
+		if (heldAllowed && heldWeight > 0.0f && bestWeight < heldWeight * (handoverMirror ? CombinedHandover::Hysteresis : Util::LightRegistry::SunMoonHandover::Hysteresis))
 			best = held;
 	}
 
