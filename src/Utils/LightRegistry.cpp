@@ -668,7 +668,10 @@ namespace Util::LightRegistry
 			classifyTicksForTrace_ += QpcNow() - start;
 		}
 		if (renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_)
+		{
 			PublishFrame();  // (S2.2 C4) the frame build was this thread's
+			UploadTable();   // (S2.2 C5)
+		}
 	}
 
 	void Registry::LoadPass(PassWhy a_why)
@@ -963,5 +966,80 @@ namespace Util::LightRegistry
 			top += std::format("{}#{} {:.3g} ({:.0f} u)", k ? ", " : "", e.serial, e.importance, d);
 		}
 		return std::format("running: {} lights published (frame {}); top {} by importance: {}", publishedLights_.size(), publishFrame_, n, top.empty() ? "-" : top);
+	}
+}
+
+// ---- (S2.2 C5) The GPU light table ----
+namespace Util::LightRegistry
+{
+	void Registry::UploadTable()
+	{
+		if (publishFrame_ != tickFrame_ || uploadFrame_ == tickFrame_ || gpuFailed_)
+			return;
+		uploadFrame_ = tickFrame_;
+		auto* device = globals::d3d::device;
+		auto* context = globals::d3d::context;
+		if (!device || !context) {
+			gpuOffReason_ = "no D3D11 device";
+			return;
+		}
+		const std::int64_t start = QpcNow();
+		const auto& prevToCurrent = identity_.PrevToCurrent();
+		const auto count = static_cast<std::uint32_t>(published_.size());
+		const auto mapCount = static_cast<std::uint32_t>(prevToCurrent.size());
+		const std::uint32_t needed = std::max({ count, mapCount, 1u });
+		if (needed > gpuCapacity_) {
+			const std::uint32_t capacity = LightRegistryGpu::GrowCapacity(gpuCapacity_, needed);
+			gpuTable_ = nullptr;
+			gpuMap_ = nullptr;
+			gpuTableSrv_ = nullptr;
+			gpuMapSrv_ = nullptr;
+			const auto td = LightRegistryGpu::TableDesc(capacity);
+			const auto md = LightRegistryGpu::MapDesc(capacity);
+			const auto sd = LightRegistryGpu::SrvDesc(capacity);
+			HRESULT hr = device->CreateBuffer(&td, nullptr, gpuTable_.put());
+			if (SUCCEEDED(hr))
+				hr = device->CreateBuffer(&md, nullptr, gpuMap_.put());
+			if (SUCCEEDED(hr))
+				hr = device->CreateShaderResourceView(gpuTable_.get(), &sd, gpuTableSrv_.put());
+			if (SUCCEEDED(hr))
+				hr = device->CreateShaderResourceView(gpuMap_.get(), &sd, gpuMapSrv_.put());
+			if (FAILED(hr)) {
+				gpuFailed_ = true;
+				gpuOffReason_ = std::format("creating the buffers for {} entries failed (hr {:08X}); off for the session", capacity, static_cast<std::uint32_t>(hr));
+				logger::warn("[LightRegistry] GPU light table not running: {}", gpuOffReason_);
+				gpuTable_ = nullptr;
+				gpuMap_ = nullptr;
+				gpuTableSrv_ = nullptr;
+				gpuMapSrv_ = nullptr;
+				return;
+			}
+			logger::info("[LightRegistry] GPU light table: capacity {} entries ({} + {} bytes)", capacity, td.ByteWidth, md.ByteWidth);
+			gpuCapacity_ = capacity;
+		}
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (count > 0 && SUCCEEDED(context->Map(gpuTable_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			std::memcpy(mapped.pData, published_.data(), count * sizeof(LightRegistryGpu::Entry));
+			context->Unmap(gpuTable_.get(), 0);
+		}
+		if (mapCount > 0 && SUCCEEDED(context->Map(gpuMap_.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+			std::memcpy(mapped.pData, prevToCurrent.data(), mapCount * sizeof(std::uint32_t));
+			context->Unmap(gpuMap_.get(), 0);
+		}
+		gpuEntries_ = count;
+		gpuMapEntries_ = mapCount;
+		++gpuUploads_;
+		gpuOffReason_.clear();
+		const std::int64_t ticks = QpcNow() - start;
+		permanentTicksThisFrame_ += ticks;
+		permanentTicksForTrace_ += ticks;
+	}
+
+	std::string Registry::GpuTableStatus() const
+	{
+		if (!gpuOffReason_.empty())
+			return "not running: " + gpuOffReason_;
+		return std::format("running: {} entries and a {}-entry previous-to-current map, capacity {} ({} KB); {} uploads; nothing reads it yet (R / F families)",
+			gpuEntries_, gpuMapEntries_, gpuCapacity_, gpuCapacity_ * (sizeof(LightRegistryGpu::Entry) + 4) / 1024, gpuUploads_);
 	}
 }

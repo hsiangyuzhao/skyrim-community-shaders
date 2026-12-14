@@ -106,6 +106,10 @@ namespace Util::LightRegistry
 		/// This frame's entries (the GPU light table's contents), built once per frame at present after the frame build.
 		[[nodiscard]] const std::vector<LightRegistryGpu::Entry>& Published() const { return published_; }
 		[[nodiscard]] std::string ImportanceStatus() const;
+		/// (C5) The GPU light table (D3D11, Utils/LightRegistryGpu.h): created on first use, refilled each frame; nothing binds it yet.
+		[[nodiscard]] std::string GpuTableStatus() const;
+		[[nodiscard]] ID3D11ShaderResourceView* GpuTableSrv() const { return gpuTableSrv_.get(); }
+		[[nodiscard]] ID3D11ShaderResourceView* GpuPrevToCurrentSrv() const { return gpuMapSrv_.get(); }
 
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
@@ -196,6 +200,14 @@ namespace Util::LightRegistry
 		std::uint32_t publishFrame_ = UINT32_MAX;
 		std::vector<LightRegistryGpu::Entry> published_;
 		std::vector<const void*> publishedLights_;  // the BSLight of each listed entry (the readout's labels)
+		void UploadTable();  // (S2.2 C5)
+		std::uint32_t uploadFrame_ = UINT32_MAX;
+		winrt::com_ptr<ID3D11Buffer> gpuTable_, gpuMap_;
+		winrt::com_ptr<ID3D11ShaderResourceView> gpuTableSrv_, gpuMapSrv_;
+		std::uint32_t gpuCapacity_ = 0, gpuEntries_ = 0, gpuMapEntries_ = 0;
+		std::uint64_t gpuUploads_ = 0;
+		std::string gpuOffReason_ = "no frame published yet";
+		bool gpuFailed_ = false;
 		bool windowCurrentForRT_ = true;  // (S2.2 C3) not saved
 		std::uint32_t windowEarlyFrame_ = UINT32_MAX;
 		std::uint64_t windowEarlyFrames_ = 0;
