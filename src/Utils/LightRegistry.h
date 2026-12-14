@@ -86,20 +86,38 @@ namespace Util::LightRegistry
 		void SetMirrorWanted(bool a_on);
 		[[nodiscard]] bool MirrorWanted() const { return mirrorWanted_; }
 		[[nodiscard]] bool MirrorStopped() const { return mirrorStopped_; }
-		void Mismatch(Kind a_kind, const std::string& a_detail);
+		/// (S2.1-fix SF2) Counts a mismatch; a_detail (a callable returning the detail text) is called only for the first mismatch of its kind
+		/// in a frame, so a lasting divergence costs a counter per light, not a formatted string.
+		template <class Detail>
+		void Mismatch(Kind a_kind, Detail&& a_detail)
+		{
+			if (CountMismatch(a_kind))
+				RecordMismatch(a_kind, a_detail());
+		}
 		/// Adds the QPC time of mirror-only work to this frame's cost.
-		void AddMirrorTicks(std::int64_t a_ticks) { costTicksThisFrame_ += a_ticks; }
+		void AddMirrorTicks(std::int64_t a_ticks)
+		{
+			costTicksThisFrame_ += a_ticks;
+			costTicksForTrace_ += a_ticks;
+		}
 		[[nodiscard]] std::string MirrorStatus() const;
 		[[nodiscard]] std::uint32_t MirrorMismatchesLastFrame() const { return mismatchesLastFrame_; }
 		[[nodiscard]] std::uint64_t MirrorMismatchesTotal() const { return mismatchesTotal_; }
-		/// F7 lr_mirror_mismatches: the mismatches since the previous trace row (one row per frame while tracing; 0 when off).
+		/// (S2.1-fix) Light Limit Fix, after its copies: PresenceShare compared for every key of both tables (whatever Ray Tracing asks).
+		void SweepPresenceShare();
+		/// F7 lr_mirror_mismatches / lr_mirror_ms / lr_cost_ms: the values since the previous trace row (one row per frame while tracing).
 		std::uint32_t TakeTraceMismatches()
 		{
 			const std::uint32_t n = mismatchesForTrace_;
 			mismatchesForTrace_ = 0;
 			return n;
 		}
+		double TakeTraceMirrorMs();
+		double TakeTraceCostMs();
+		/// (S2.1-fix) A trace starts: the per-row counters start from zero.
+		void OnTraceStart();
 		[[nodiscard]] double MirrorCostLastFrameMs() const { return costLastFrameMs_; }
+		[[nodiscard]] double CostLastFrameMs() const { return permanentLastFrameMs_; }
 
 		// ---- holders (S2.1-fix SF1) ----
 		/// A consumer that keeps per-light state keyed by address registers here; the identity table never trims an address a holder holds.
@@ -121,6 +139,8 @@ namespace Util::LightRegistry
 	private:
 		void Tick();  // the frame roll-over (counters, cost, the latched switch)
 		static bool CollectLists(std::vector<RE::BSLight*>* o_lights);
+		bool CountMismatch(Kind a_kind);  // true: the first of its kind this frame (format the detail)
+		void RecordMismatch(Kind a_kind, const std::string& a_detail);
 		[[nodiscard]] bool Held(const void* a_light) const;
 
 		LightRegistryCore::IdentityTable identity_;
@@ -138,13 +158,18 @@ namespace Util::LightRegistry
 		bool mirrorWanted_ = true;
 		bool mirrorStopped_ = false;
 		bool mirrorThisFrame_ = false;
+		std::string mirrorOffReason_;  // why the check does not run (empty: it runs, or the switch stopped it)
+		bool fadeOffThisFrame_ = false;  // Lights Fade In and Out off (or Light Limit Fix not loaded): the presence kinds compare nothing
 		std::uint32_t mismatchesThisFrame_ = 0, mismatchesLastFrame_ = 0, mismatchesForTrace_ = 0;
 		std::uint64_t mismatchesTotal_ = 0;
 		std::uint64_t mismatchesByKind_[static_cast<int>(Kind::Count)]{};
+		std::uint32_t detailFrame_[static_cast<int>(Kind::Count)]{};  // the frame whose first mismatch of the kind was formatted (+1)
 		bool loggedKind_[static_cast<int>(Kind::Count)]{};
 		std::string lastMismatch_;
-		std::int64_t costTicksThisFrame_ = 0;
+		std::int64_t costTicksThisFrame_ = 0, costTicksForTrace_ = 0;
 		double costLastFrameMs_ = 0.0, costEmaMs_ = -1.0;
+		std::int64_t permanentTicksThisFrame_ = 0, permanentTicksForTrace_ = 0;  // list walk, reads, observe pass, list copies
+		double permanentLastFrameMs_ = 0.0, permanentEmaMs_ = -1.0;
 	};
 
 	inline Registry& Get() { return Registry::Get(); }

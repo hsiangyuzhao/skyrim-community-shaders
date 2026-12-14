@@ -579,6 +579,7 @@ namespace Util::FrameTrace
 			// previous != current, Lighting TREE_ANIM draws in the G-buffer pass, the check's CPU time (-1 = off).
 			MotionVectors::FrameStats mv{};
 			std::uint32_t lrMirrorMismatches = 0;  // (S2.1) Light Registry Mirror Check mismatches since the previous row (0 = none or off)
+			float lrCostMs = 0.0f, lrMirrorMs = 0.0f;  // (S2.1-fix) the light registry's cost and the Mirror Check's since the previous row (ms)
 		};
 
 		struct ReflexTimes
@@ -1253,7 +1254,8 @@ namespace Util::FrameTrace
 					   "rt_gather_read_ms,rt_gather_proc_ms,rt_gather_commit_ms,rt_chcap_read_ms,rt_chcap_proc_ms,rt_chcap_commit_ms,"  // (S1.4a C3)
 					   "rt_skin_merged_dispatches,"  // (S1.4a fix SF3)
 					   "lr_mirror_mismatches,"  // (S2.1)
-					   "rt_fog_depth_wait\n";  // (S2.1f) the last one
+					   "rt_fog_depth_wait,"  // (S2.1f)
+					   "lr_cost_ms,lr_mirror_ms\n";  // (S2.1-fix) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1509,6 +1511,9 @@ namespace Util::FrameTrace
 					// (S2.1f) Fog Waits Before Depth Write, after lr_mirror_mismatches (the old last column): -1 off, 0 none, 1 waited (done), 2 waited (running).
 					extra.pop_back();
 					extra += std::format(",{}\n", r.rt.fogDepthWait);
+					// (S2.1-fix) The light registry's per-frame cost (list walk, reads, observe pass, list copies) and the Mirror Check's, after rt_fog_depth_wait.
+					extra.pop_back();
+					extra += std::format(",{:.4f},{:.4f}\n", r.lrCostMs, r.lrMirrorMs);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
@@ -2740,6 +2745,8 @@ namespace Util::FrameTrace
 				r.pclRefreshHz = static_cast<float>(globals::features::upscaling.refreshRate);
 				r.mv = MotionVectors::LastFrame();  // (54a)
 				r.lrMirrorMismatches = Util::LightRegistry::Get().TakeTraceMismatches();  // (S2.1)
+				r.lrCostMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceCostMs());  // (S2.1-fix)
+				r.lrMirrorMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceMirrorMs());
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);
@@ -2892,6 +2899,7 @@ namespace Util::FrameTrace
 		g_reflex.clear();
 		g_recordStart = Now();
 		g_recordEnd = g_recordStart + static_cast<int64_t>(static_cast<double>(std::clamp(a_seconds, 1.0f, 600.0f)) * static_cast<double>(g_frequency));
+		Util::LightRegistry::Get().OnTraceStart();  // (S2.1-fix) lr_* columns count from the first row of this trace
 		g_recording = true;
 		{
 			const auto location = CurrentLocation();

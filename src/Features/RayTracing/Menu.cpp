@@ -796,11 +796,11 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
 				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
 			}
+			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
 			const std::string mirrorStatus = registry.MirrorStatus();
-			if (registry.MirrorMismatchesTotal() > 0)
-				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: %s", mirrorStatus.c_str());
-			else
-				ImGui::TextDisabled("Status: %s", mirrorStatus.c_str());
+			ImGui::PushStyleColor(ImGuiCol_Text, registry.MirrorMismatchesTotal() > 0 ? ImVec4(1.0f, 0.5f, 0.3f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+			ImGui::TextWrapped("Status: %s", mirrorStatus.c_str());
+			ImGui::PopStyleColor();
 		}
 		// (S1.4a C4) A/B (alphabetical: after Light Registry Mirror Check, before Ray Probe). Not saved.
 		ImGui::SeparatorText("Merged Skin Dispatch");

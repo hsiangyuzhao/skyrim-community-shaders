@@ -1,5 +1,6 @@
 #include "Utils/LightRegistry.h"
 
+#include "Features/RayTracing.h"
 #include "Globals.h"
 #include "State.h"
 
@@ -116,7 +117,17 @@ namespace Util::LightRegistry
 		if (mirrorThisFrame_)
 			costEmaMs_ = costEmaMs_ < 0.0 ? costLastFrameMs_ : costEmaMs_ + (costLastFrameMs_ - costEmaMs_) * 0.05;
 		costTicksThisFrame_ = 0;
-		mirrorThisFrame_ = mirrorWanted_ && !mirrorStopped_;
+		permanentLastFrameMs_ = QpcToMs(permanentTicksThisFrame_);
+		permanentEmaMs_ = permanentEmaMs_ < 0.0 ? permanentLastFrameMs_ : permanentEmaMs_ + (permanentLastFrameMs_ - permanentEmaMs_) * 0.05;
+		permanentTicksThisFrame_ = 0;
+		// (S2.1-fix) Without Ray Tracing the check has no menu (its switch is on Ray Tracing's Diagnostics page): it does not run, for the session.
+		if (!mirrorStopped_ && mirrorOffReason_.empty() && !globals::features::rayTracing.loaded) {
+			mirrorOffReason_ = "Ray Tracing is not loaded (the check's switch and status are on its Diagnostics page)";
+			logger::info("[LightRegistry] Mirror Check not running: {}", mirrorOffReason_);
+		}
+		mirrorThisFrame_ = mirrorWanted_ && !mirrorStopped_ && mirrorOffReason_.empty();
+		const auto& llf = globals::features::lightLimitFix;
+		fadeOffThisFrame_ = !llf.loaded || !llf.settings.PresenceFade;
 	}
 
 	bool Registry::Held(const void* a_light) const
@@ -131,6 +142,7 @@ namespace Util::LightRegistry
 	bool Registry::FrameLights(std::vector<RE::BSLight*>& o_lights)
 	{
 		Tick();
+		const std::int64_t start = QpcNow();
 		const std::uint32_t frame = tickFrame_;
 		if (listFrame_ != frame || listReleased_) {
 			listFrame_ = frame;
@@ -156,6 +168,9 @@ namespace Util::LightRegistry
 			}
 		}
 		o_lights.assign(list_.begin(), list_.end());
+		const std::int64_t ticks = QpcNow() - start;
+		permanentTicksThisFrame_ += ticks;
+		permanentTicksForTrace_ += ticks;
 		return listValid_;
 	}
 
@@ -176,8 +191,8 @@ namespace Util::LightRegistry
 		MirrorTimer timer(true);
 		const float legacy = legacyPresence_.Share(a_light, enabled);
 		if (FloatBits(live) != FloatBits(legacy)) {
-			Mismatch(Kind::PresenceShare, std::format("light {:016X}: registry {:08X} ({}), legacy {:08X} ({})", reinterpret_cast<std::uintptr_t>(a_light), FloatBits(live), live,
-											  FloatBits(legacy), legacy));
+			Mismatch(Kind::PresenceShare, [&] { return std::format("light {:016X}: registry {:08X} ({}), legacy {:08X} ({})", reinterpret_cast<std::uintptr_t>(a_light), FloatBits(live), live,
+											  FloatBits(legacy), legacy); });
 			return legacy;  // legacy wins (S21.4)
 		}
 		return live;
@@ -210,8 +225,8 @@ namespace Util::LightRegistry
 		MirrorTimer timer(true);
 		const float legacy = LegacyLights::EffectiveLodDimmer(a_light);
 		if (FloatBits(live) != FloatBits(legacy)) {
-			Mismatch(Kind::LodDimmer, std::format("light {:016X}: registry {:08X} ({}), legacy {:08X} ({})", reinterpret_cast<std::uintptr_t>(a_light), FloatBits(live), live,
-										  FloatBits(legacy), legacy));
+			Mismatch(Kind::LodDimmer, [&] { return std::format("light {:016X}: registry {:08X} ({}), legacy {:08X} ({})", reinterpret_cast<std::uintptr_t>(a_light), FloatBits(live), live,
+										  FloatBits(legacy), legacy); });
 			return legacy;  // legacy wins (S21.4)
 		}
 		return live;
@@ -295,13 +310,23 @@ namespace Util::LightRegistry
 		mirrorWanted_ = a_on;
 	}
 
-	void Registry::Mismatch(Kind a_kind, const std::string& a_detail)
+	bool Registry::CountMismatch(Kind a_kind)
 	{
 		const int k = static_cast<int>(a_kind);
 		++mismatchesThisFrame_;
 		++mismatchesForTrace_;
 		++mismatchesTotal_;
 		++mismatchesByKind_[k];
+		// (S2.1-fix SF2) Only the first mismatch of a kind per frame is formatted.
+		if (detailFrame_[k] == tickFrame_ + 1u)
+			return false;
+		detailFrame_[k] = tickFrame_ + 1u;
+		return true;
+	}
+
+	void Registry::RecordMismatch(Kind a_kind, const std::string& a_detail)
+	{
+		const int k = static_cast<int>(a_kind);
 		lastMismatch_ = std::format("{} at frame {}: {}", KindName(a_kind), tickFrame_, a_detail);
 		if (!loggedKind_[k]) {
 			loggedKind_[k] = true;
@@ -309,18 +334,73 @@ namespace Util::LightRegistry
 		}
 	}
 
+	namespace
+	{
+		const char* PresenceNote(bool a_llfLoaded, bool a_fadeOff)
+		{
+			if (!a_llfLoaded)
+				return "; Light Limit Fix not loaded: list, lodDimmer and History identity only";
+			return a_fadeOff ? "; Lights Fade In and Out is off: the presence kinds compare nothing" : "";
+		}
+	}
+
 	std::string Registry::MirrorStatus() const
 	{
+		const std::string cost = std::format("registry cost {:.3f} ms last frame ({:.3f} avg)", permanentLastFrameMs_, std::max(permanentEmaMs_, 0.0));
+		if (!mirrorOffReason_.empty())
+			return std::format("not running: {}; {}", mirrorOffReason_, cost);
 		if (mirrorStopped_ || !mirrorWanted_)
-			return "off: stopped for this session (restart to re-enable)";
+			return std::format("off: stopped for this session (restart to re-enable); {}", cost);
 		std::string kinds;
 		for (int k = 0; k < static_cast<int>(Kind::Count); ++k)
 			if (mismatchesByKind_[k])
 				kinds += std::format("{}{} {}", kinds.empty() ? "" : ", ", KindName(static_cast<Kind>(k)), mismatchesByKind_[k]);
 		const auto& llf = globals::features::lightLimitFix;
-		return std::format("running, {} mismatches since load{}{}; cost {:.3f} ms/frame (avg), lists {}, carried over {}, new {}{}", mismatchesTotal_,
-			kinds.empty() ? "" : " (" + kinds + ")", lastMismatch_.empty() ? "" : " (last: " + lastMismatch_ + ")", std::max(costEmaMs_, 0.0), identity_.Listed(),
-			identity_.CarriedOver(), identity_.NewThisFrame(), llf.loaded ? "" : "; Light Limit Fix not loaded: list and lodDimmer only");
+		return std::format("running, {} mismatches since load{}{}; check cost {:.3f} ms last frame ({:.3f} avg), {}; lists {}, carried over {}, new {}{}",
+			mismatchesTotal_, kinds.empty() ? "" : " (" + kinds + ")", lastMismatch_.empty() ? "" : " (last: " + lastMismatch_ + ")", costLastFrameMs_,
+			std::max(costEmaMs_, 0.0), cost, identity_.Listed(), identity_.CarriedOver(), identity_.NewThisFrame(),
+			PresenceNote(llf.loaded, fadeOffThisFrame_));
+	}
+
+	void Registry::SweepPresenceShare()
+	{
+		if (!mirrorThisFrame_)
+			return;
+		MirrorTimer timer(true);
+		const auto& llf = globals::features::lightLimitFix;
+		const bool enabled = llf.loaded && llf.settings.PresenceFade;
+		const auto compare = [&](const void* a_key) {
+			const float live = presence_.Share(a_key, enabled);
+			const float legacy = legacyPresence_.Share(static_cast<const RE::BSLight*>(a_key), enabled);
+			if (FloatBits(live) != FloatBits(legacy))
+				Mismatch(Kind::PresenceShare, [&] { return std::format("sweep, light {:016X}: registry {:08X} ({}), legacy {:08X} ({})", reinterpret_cast<std::uintptr_t>(a_key),
+												  FloatBits(live), live, FloatBits(legacy), legacy); });
+		};
+		presence_.ForEachKey(compare);
+		for (const auto& [key, entry] : legacyPresence_.presence)
+			if (!presence_.Find(key))
+				compare(key);
+	}
+
+	double Registry::TakeTraceMirrorMs()
+	{
+		const double ms = QpcToMs(costTicksForTrace_);
+		costTicksForTrace_ = 0;
+		return ms;
+	}
+
+	double Registry::TakeTraceCostMs()
+	{
+		const double ms = QpcToMs(permanentTicksForTrace_);
+		permanentTicksForTrace_ = 0;
+		return ms;
+	}
+
+	void Registry::OnTraceStart()
+	{
+		mismatchesForTrace_ = 0;
+		costTicksForTrace_ = 0;
+		permanentTicksForTrace_ = 0;
 	}
 
 	Registry::MirrorTimer::MirrorTimer(bool a_on)
@@ -349,9 +429,9 @@ namespace Util::LightRegistry
 			std::size_t at = 0;
 			while (at < own.size() && at < o_lights.size() && own[at] == o_lights[at])
 				++at;
-			Mismatch(Kind::List, std::format("{}: registry list {} lights (valid {}), own walk {} (valid {}); first difference at {}: registry {:016X}, own {:016X}", a_consumer,
+			Mismatch(Kind::List, [&] { return std::format("{}: registry list {} lights (valid {}), own walk {} (valid {}); first difference at {}: registry {:016X}, own {:016X}", a_consumer,
 									 o_lights.size(), valid, own.size(), ownValid, at, at < o_lights.size() ? reinterpret_cast<std::uintptr_t>(o_lights[at]) : 0,
-									 at < own.size() ? reinterpret_cast<std::uintptr_t>(own[at]) : 0));
+									 at < own.size() ? reinterpret_cast<std::uintptr_t>(own[at]) : 0); });
 			o_lights = own;  // legacy wins (S21.4)
 			return ownValid;
 		}
@@ -368,11 +448,11 @@ namespace Util::LightRegistry
 		const bool legacy = a_historyNiLight != a_niLight;  // PointLights.cpp:1008 at cd27bce70
 		if (live != legacy) {
 			const auto* e = identity_.Find(a_light);
-			Mismatch(Kind::HistoryIdentity, std::format("light {:016X}: registry reset {} (History serial {}, registry serial {}, registry NiLight {:016X}), legacy reset {} (History "
+			Mismatch(Kind::HistoryIdentity, [&] { return std::format("light {:016X}: registry reset {} (History serial {}, registry serial {}, registry NiLight {:016X}), legacy reset {} (History "
 													"NiLight {:016X}, NiLight {:016X})",
 												reinterpret_cast<std::uintptr_t>(a_light), live, a_historySerial, e ? e->serial : 0u,
 												e ? reinterpret_cast<std::uintptr_t>(e->niLight) : 0, legacy, reinterpret_cast<std::uintptr_t>(a_historyNiLight),
-												reinterpret_cast<std::uintptr_t>(a_niLight)));
+												reinterpret_cast<std::uintptr_t>(a_niLight)); });
 			return legacy;  // legacy wins (S21.4)
 		}
 		return live;

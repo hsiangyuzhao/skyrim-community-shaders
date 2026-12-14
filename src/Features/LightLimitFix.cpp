@@ -621,9 +621,9 @@ void LightLimitFix::UpdateLights()
 		if (legacyPresence.presenceSnap != livePresence.Snap() || std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha) != std::bit_cast<std::uint32_t>(livePresence.Alpha()) ||
 			legacyPresence.presenceFrame != livePresence.Frame() || legacyPresence.presence.size() != livePresence.Size())
 			registry.Mismatch(Util::LightRegistry::Kind::PresenceLight,
-				std::format("frame step: registry snap {} alpha {:08X} frame {} entries {}, legacy snap {} alpha {:08X} frame {} entries {}", livePresence.Snap(),
+				[&] { return std::format("frame step: registry snap {} alpha {:08X} frame {} entries {}, legacy snap {} alpha {:08X} frame {} entries {}", livePresence.Snap(),
 					std::bit_cast<std::uint32_t>(livePresence.Alpha()), livePresence.Frame(), livePresence.Size(), legacyPresence.presenceSnap,
-					std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha), legacyPresence.presenceFrame, legacyPresence.presence.size()));
+					std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha), legacyPresence.presenceFrame, legacyPresence.presence.size()); });
 	}
 	std::uint32_t presenceBudget = kPresenceClassifyBudget;
 	const std::uint32_t censusFrame = globals::state->frameCount;
@@ -752,13 +752,13 @@ void LightLimitFix::UpdateLights()
 					std::bit_cast<std::uint32_t>(q->level) != std::bit_cast<std::uint32_t>(p->level) || std::bit_cast<std::uint32_t>(q->target) != std::bit_cast<std::uint32_t>(p->target) ||
 					q->classified != p->classified || q->dynamic != p->dynamic || q->hasData != p->hasData || q->shadowFlag != p->shadowFlag)
 					registry.Mismatch(Util::LightRegistry::Kind::PresenceLight,
-						std::format("light {:016X} (NiLight {:016X}): registry keep {} fading {} fresh {} level {:08X} target {:08X} classified {} dynamic {} data {} shadow {}; "
+						[&] { return std::format("light {:016X} (NiLight {:016X}): registry keep {} fading {} fresh {} level {:08X} target {:08X} classified {} dynamic {} data {} shadow {}; "
 									"legacy keep {} fading {} fresh {} level {:08X} target {:08X} classified {} dynamic {} data {} shadow {}; first light field differing: {}; "
 									"registry light [{}], legacy light [{}]",
 							reinterpret_cast<std::uintptr_t>(bsLight), reinterpret_cast<std::uintptr_t>(niLight), keep, fading, presenceFresh, std::bit_cast<std::uint32_t>(p->level),
 							std::bit_cast<std::uint32_t>(p->target), p->classified, p->dynamic, p->hasData, p->shadowFlag, legacyKeep, legacyFading, legacyFresh,
 							std::bit_cast<std::uint32_t>(q->level), std::bit_cast<std::uint32_t>(q->target), q->classified, q->dynamic, q->hasData, q->shadowFlag,
-							sameLight ? "none" : field, Util::LightRegistry::LightText(liveLight), Util::LightRegistry::LightText(legacyLight)));
+							sameLight ? "none" : field, Util::LightRegistry::LightText(liveLight), Util::LightRegistry::LightText(legacyLight)); });
 				// Legacy wins (S21.4).
 				liveLight = legacyLight;
 				keep = legacyKeep;
@@ -834,12 +834,12 @@ void LightLimitFix::UpdateLights()
 			}
 			if (differ != SIZE_MAX || legacyPresence.presence.size() != livePresence.Size())
 				registry.Mismatch(Util::LightRegistry::Kind::PresenceCopies,
-					std::format("registry {} copies ({} entries), legacy {} ({} entries); first difference at {}: registry [{}] level {:08X}, legacy [{}] level {:08X}", liveCopies.size(),
+					[&] { return std::format("registry {} copies ({} entries), legacy {} ({} entries); first difference at {}: registry [{}] level {:08X}, legacy [{}] level {:08X}", liveCopies.size(),
 						livePresence.Size(), legacyCopies.size(), legacyPresence.presence.size(), differ,
 						differ < liveCopies.size() ? std::format("{:016X} {}", reinterpret_cast<std::uintptr_t>(liveCopies[differ].light), Util::LightRegistry::LightText(liveCopies[differ].data)) : std::string("-"),
 						differ < liveCopies.size() ? std::bit_cast<std::uint32_t>(liveCopies[differ].level) : 0u,
 						differ < legacyCopies.size() ? std::format("{:016X} {}", reinterpret_cast<std::uintptr_t>(legacyCopies[differ].light), Util::LightRegistry::LightText(legacyCopies[differ].data)) : std::string("-"),
-						differ < legacyCopies.size() ? std::bit_cast<std::uint32_t>(legacyCopies[differ].level) : 0u));
+						differ < legacyCopies.size() ? std::bit_cast<std::uint32_t>(legacyCopies[differ].level) : 0u); });
 		}
 		if (mirror) {
 			// Legacy wins (S21.4).
@@ -851,6 +851,7 @@ void LightLimitFix::UpdateLights()
 					[&](std::uint8_t r) { return static_cast<RE::NiNode*>(const_cast<void*>(c.rooms[r])); });
 		}
 	}
+	registry.SweepPresenceShare();  // (S2.1-fix) the Mirror Check: PresenceShare of every key, as Ray Tracing will read it next frame
 	registry.ReleaseFrame();  // (S2.1) the last consumer of the frame's list
 
 	auto context = globals::d3d::context;

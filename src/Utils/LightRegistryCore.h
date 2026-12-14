@@ -311,6 +311,13 @@ namespace LightRegistryCore
 		[[nodiscard]] float Alpha() const { return alpha_; }
 		[[nodiscard]] std::uint32_t Frame() const { return frame_; }
 		[[nodiscard]] std::size_t Size() const { return presence_.size(); }
+		/// Every key in the table's iteration order (the PresenceShare sweep of the Mirror Check).
+		template <class F>
+		void ForEachKey(F&& a_f) const
+		{
+			for (const auto& entry : presence_)
+				a_f(entry.first);
+		}
 		[[nodiscard]] const Entry* Find(const void* a_light) const
 		{
 			const auto it = presence_.find(a_light);
