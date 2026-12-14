@@ -18,6 +18,7 @@
 #include "Features/LightLimitFix.h"
 
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -75,6 +76,24 @@ namespace Util::LightRegistry
 		// ---- traits (S2.2) ----
 		/// (C1) The census classifier cache (LightCensus::ClassifyCached is its only reader and writer).
 		LightRegistryCore::TraitCache<LightCensus::ClassEntry>& Traits() { return traits_; }
+
+		// ---- Classify Lights During Loading (S2.2 C2) ----
+		/// The "Light Registry" block of SettingsUser.json (State::Load / State::Save: loaded whatever features are on).
+		void LoadSettings(const nlohmann::json& a_block);
+		void SaveSettings(nlohmann::json& o_block) const;
+		/// The saved switch (default on = new). Read once per frame (latched).
+		bool& ClassifyDuringLoading() { return classifyDuringLoading_; }
+		/// The census reads a consumer may make this frame: a_old in the old mode, 0 in the new one (the registry reads, consumers use the cache).
+		std::uint32_t ConsumerClassifyBudget(std::uint32_t a_old);
+		[[nodiscard]] std::string ClassifyStatus() const;
+		/// Present (State::Reset), once per presented frame: event sinks, the pass behind a loading screen, the GPU table.
+		void OnPresent();
+		void OnLoadingMenu(bool a_open);
+		void OnPositionPlayer(int a_stage);
+		/// F7 lr_classify_ms / lr_classify_late / lr_classify_overflow since the previous row.
+		double TakeTraceClassifyMs();
+		std::uint32_t TakeTraceClassifyLate();
+		std::uint32_t TakeTraceClassifyOverflow();
 
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
@@ -149,6 +168,34 @@ namespace Util::LightRegistry
 		bool CountMismatch(Kind a_kind);  // true: the first of its kind this frame (format the detail)
 		void RecordMismatch(Kind a_kind, const std::string& a_detail);
 		[[nodiscard]] bool Held(const void* a_light) const;
+		// (S2.2 C2) Classify Lights During Loading.
+		enum class PassWhy : std::uint8_t
+		{
+			Arrival,       // the teleport's finish, behind the loading screen
+			LoadingFrame,  // a frame behind the loading screen
+			FirstFrame     // the first world frame after it (what was left)
+		};
+		void LoadPass(PassWhy a_why);
+		void RunQueue();
+		void RegisterSinks();
+		bool classifyDuringLoading_ = true;  // saved ("Light Registry"."Classify Lights During Loading")
+		bool classifyNew_ = true;            // latched per frame
+		LightRegistryCore::LoadGate loadGate_;
+		std::mutex gateMutex_;  // the gate is fed by event sinks
+		std::uint32_t renderThread_ = 0;  // the thread that builds the frame list (the world's)
+		bool sinksRegistered_ = false, playerSinkRegistered_ = false;
+		double classifyEstimateMs_ = LightRegistryCore::kClassifyEstimateStartMs;
+		struct ClassifyStats
+		{
+			std::uint32_t arrival = 0, loadingFrames = 0, firstFrame = 0, skipped3D = 0;  // the last loading screen
+			double loadMs = 0.0;
+			bool capHit = false;
+			std::uint64_t streamed = 0, late = 0, overflowFrames = 0;  // since then
+			std::uint32_t waiting3D = 0;                               // this frame's queue
+			std::uint32_t loads = 0;
+		} classifyStats_;
+		std::int64_t classifyTicksThisFrame_ = 0, classifyTicksForTrace_ = 0;
+		std::uint32_t lateForTrace_ = 0, overflowForTrace_ = 0;
 
 		LightRegistryCore::IdentityTable identity_;
 		LightRegistryCore::TraitCache<LightCensus::ClassEntry> traits_;  // (S2.2 C1)

@@ -27,6 +27,7 @@
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/LightRegistry.h"
 
 void State::Draw()
 {
@@ -203,6 +204,8 @@ void State::Reset()
 	for (auto* feature : Feature::GetFeatureList())
 		if (feature->loaded)
 			feature->Reset();
+	// (S2.2 C2) The light registry: event sinks, the census pass behind a loading screen, the GPU light table (whatever features are on).
+	Util::LightRegistry::Get().OnPresent();
 	// (48n) Sun shadow mask cache and the terrain LOD blend ring, once per frame.
 	UpstreamEngineFixes::OnFrame();
 	// (49d) Landscape Seams: let go of land geometry the engine has dropped (a map walk, no allocation).
@@ -417,6 +420,10 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 				SetLightingPSSkipOptimization(general["Compile Lighting PS Without Optimization"].get<bool>());
 		}
 
+		// (S2.2 C2) The light registry's own block (whatever features are loaded): Classify Lights During Loading.
+		if (settings.contains("Light Registry") && settings["Light Registry"].is_object())
+			Util::LightRegistry::Get().LoadSettings(settings["Light Registry"]);
+
 		if (settings["Replace Original Shaders"].is_object()) {
 			logger::info("Loading 'Replace Original Shaders' settings");
 			json& originalShaders = settings["Replace Original Shaders"];
@@ -587,6 +594,8 @@ void State::Save(ConfigMode a_configMode)
 		disabledFeaturesJson[featureName] = isDisabled;
 	}
 	settings["Disable at Boot"] = disabledFeaturesJson;
+
+	Util::LightRegistry::Get().SaveSettings(settings["Light Registry"]);  // (S2.2 C2)
 
 	settings["Version"] = Plugin::VERSION.string();
 

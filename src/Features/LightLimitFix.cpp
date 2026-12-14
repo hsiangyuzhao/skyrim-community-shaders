@@ -74,6 +74,18 @@ void LightLimitFix::DrawSettings()
 			"or their distance fade jumps, and fade out when the game stops drawing them, instead of popping.\n"
 			"Lights carried by characters, the player's, spell lights and lights that move are not delayed. Off: as before.");
 	}
+	// (S2.2 C2) Without Ray Tracing its Lights page is absent: the shared switch is shown here (saved in the "Light Registry" block).
+	if (!globals::features::rayTracing.loaded) {
+		auto& registry = Util::LightRegistry::Get();
+		ImGui::Checkbox("Classify Lights During Loading", &registry.ClassifyDuringLoading());
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text(
+				"Governs both Light Limit Fix and Ray Tracing. Every light of a new place is identified (fixture, carried torch, spell ...)\n"
+				"behind the loading screen, and lights streaming in outdoors within a small per-frame time budget, nearest first, so carried\n"
+				"and spell lights never wait in Lights Fade In and Out. Off: as before (a few new lights identified per frame after you arrive).");
+		}
+		ImGui::TextWrapped("Status: %s", registry.ClassifyStatus().c_str());
+	}
 
 	// (47i) (47m) "Skip Engine Water Point-Light Highlights" is permanent (its switch removed): Hooks.cpp skips the engine's
 	// water point-light highlight passes, kStrictFlagSkipWaterSpecular is always set.
@@ -625,7 +637,8 @@ void LightLimitFix::UpdateLights()
 					std::bit_cast<std::uint32_t>(livePresence.Alpha()), livePresence.Frame(), livePresence.Size(), legacyPresence.presenceSnap,
 					std::bit_cast<std::uint32_t>(legacyPresence.presenceAlpha), legacyPresence.presenceFrame, legacyPresence.presence.size()); });
 	}
-	std::uint32_t presenceBudget = kPresenceClassifyBudget;
+	// (S2.2 C2) Classify Lights During Loading (new): the light registry reads new lights; A2 only uses the cache.
+	std::uint32_t presenceBudget = Util::LightRegistry::Get().ConsumerClassifyBudget(kPresenceClassifyBudget);
 	const std::uint32_t censusFrame = globals::state->frameCount;
 	const auto lit = [](const LightData& a_light) {
 		return (a_light.color.x + a_light.color.y + a_light.color.z) * a_light.fade > 1e-4 && a_light.radius > 1e-4;

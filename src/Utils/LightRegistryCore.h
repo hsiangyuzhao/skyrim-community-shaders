@@ -98,6 +98,106 @@ namespace LightRegistryCore
 		std::uint32_t lastTrim_ = 0;
 	};
 
+
+	// ---- (S2.2 C2) Classify Lights During Loading: the pure parts (selftest-lights) ----
+
+	/// A listed light the census has not read yet, as the streaming queue sees it.
+	struct ClassifyCandidate
+	{
+		std::uint32_t item = 0;  // the caller's index
+		float distance = 0.0f;   // from the camera (units)
+		bool isNear = false;       // within the near radius (classified at once, up to the near limit)
+	};
+	/// The per-frame limits (s22-definitions S22.1): near lights at once up to nearLimit and while the frame's total stays under capMs; far
+	/// lights nearest first while the total stays under farCapMs (part of capMs). Precedent: time-sliced streaming work (UE level streaming /
+	/// World Partition time limits; Unity asyncUploadTimeSlice): a fixed per-frame budget, the rest carried over.
+	struct ClassifyLimits
+	{
+		std::uint32_t nearLimit = 16;
+		double capMs = 0.5;
+		double farCapMs = 0.3;
+	};
+	struct ClassifyOutcome
+	{
+		std::uint32_t classified = 0;
+		std::uint32_t nearClassified = 0;
+		std::uint32_t nearLeft = 0;  // near lights carried over (cap or limit)
+		bool overflow = false;       // nearLeft > 0
+		double ms = 0.0;
+	};
+	inline constexpr double kClassifyEstimateStartMs = 0.05;
+	inline constexpr float kClassifyNearUnits = 4096.0f;
+	inline constexpr float kClassifyNearMargin = 2048.0f;
+	/// The near test: max(4096 u, radius + 2048 u).
+	[[nodiscard]] inline bool ClassifyNear(float a_distance, float a_radius)
+	{
+		return a_distance < std::max(kClassifyNearUnits, a_radius + kClassifyNearMargin);
+	}
+	/// Orders a_candidates (near first, each group nearest first; stable) and calls a_classify(item) -> measured ms for each one that fits.
+	/// A read is started only when the frame's total plus io_estimateMs (an EMA of measured reads) stays within the cap of its group.
+	template <class F>
+	ClassifyOutcome RunClassifyQueue(std::vector<ClassifyCandidate>& a_candidates, const ClassifyLimits& a_limits, double& io_estimateMs, F&& a_classify)
+	{
+		std::stable_sort(a_candidates.begin(), a_candidates.end(), [](const ClassifyCandidate& a, const ClassifyCandidate& b) {
+			if (a.isNear != b.isNear)
+				return a.isNear;
+			return a.distance < b.distance;
+		});
+		ClassifyOutcome o;
+		for (const auto& c : a_candidates) {
+			if (c.isNear) {
+				if (o.nearClassified >= a_limits.nearLimit || o.ms + io_estimateMs > a_limits.capMs) {
+					++o.nearLeft;
+					continue;
+				}
+			} else if (o.ms + io_estimateMs > std::min(a_limits.farCapMs, a_limits.capMs)) {
+				break;
+			}
+			const double t = a_classify(c.item);
+			o.ms += t;
+			++o.classified;
+			o.nearClassified += c.isNear ? 1u : 0u;
+			io_estimateMs += (t - io_estimateMs) * 0.25;
+		}
+		o.overflow = o.nearLeft > 0;
+		return o;
+	}
+
+	/// When the load pass may run (the engine side feeds it the loading menu and the teleport stages).
+	class LoadGate
+	{
+	public:
+		void LoadingMenu(bool a_open)
+		{
+			if (a_open && !open_)
+				firstFrame_ = false;
+			if (!a_open && open_) {
+				firstFrame_ = true;  // the first world frame after it gets one unbudgeted pass
+				midTeleport_ = false;
+			}
+			open_ = a_open;
+		}
+		void Teleport(bool a_pre) { midTeleport_ = a_pre; }
+		[[nodiscard]] bool LoadingOpen() const { return open_; }
+		[[nodiscard]] bool MidTeleport() const { return midTeleport_; }
+		/// At the teleport's finish: on the world thread, behind the loading screen.
+		[[nodiscard]] bool AtFinish(bool a_newMode, bool a_worldThread) const { return a_newMode && open_ && a_worldThread; }
+		/// On a frame behind the loading screen (not between the teleport's start and finish).
+		[[nodiscard]] bool AtLoadingFrame(bool a_newMode, bool a_worldThread) const { return a_newMode && open_ && a_worldThread && !midTeleport_; }
+		/// Once, at the first world frame after the loading screen closed.
+		bool TakeFirstWorldFrame(bool a_newMode)
+		{
+			const bool run = a_newMode && firstFrame_ && !open_;
+			if (!open_)
+				firstFrame_ = false;
+			return run;
+		}
+
+	private:
+		bool open_ = false;
+		bool midTeleport_ = false;
+		bool firstFrame_ = false;
+	};
 	class IdentityTable
 	{
 	public:

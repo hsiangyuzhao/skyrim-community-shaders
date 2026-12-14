@@ -580,6 +580,8 @@ namespace Util::FrameTrace
 			MotionVectors::FrameStats mv{};
 			std::uint32_t lrMirrorMismatches = 0;  // (S2.1) Light Registry Mirror Check mismatches since the previous row (0 = none or off)
 			float lrCostMs = 0.0f, lrMirrorMs = 0.0f;  // (S2.1-fix) the light registry's cost and the Mirror Check's since the previous row (ms)
+			float lrClassifyMs = 0.0f;  // (S2.2 C2) the registry's census reads since the previous row (ms)
+			std::uint32_t lrClassifyLate = 0, lrClassifyOverflow = 0;
 		};
 
 		struct ReflexTimes
@@ -1255,7 +1257,8 @@ namespace Util::FrameTrace
 					   "rt_skin_merged_dispatches,"  // (S1.4a fix SF3)
 					   "lr_mirror_mismatches,"  // (S2.1)
 					   "rt_fog_depth_wait,"  // (S2.1f)
-					   "lr_cost_ms,lr_mirror_ms\n";  // (S2.1-fix) the last ones
+					   "lr_cost_ms,lr_mirror_ms,"  // (S2.1-fix)
+					   "lr_classify_ms,lr_classify_late,lr_classify_overflow\n";  // (S2.2 C2) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1514,6 +1517,9 @@ namespace Util::FrameTrace
 					// (S2.1-fix) The light registry's per-frame cost (list walk, reads, observe pass, list copies) and the Mirror Check's, after rt_fog_depth_wait.
 					extra.pop_back();
 					extra += std::format(",{:.4f},{:.4f}\n", r.lrCostMs, r.lrMirrorMs);
+					// (S2.2 C2) Classify Lights During Loading, after lr_mirror_ms.
+					extra.pop_back();
+					extra += std::format(",{:.4f},{},{}\n", r.lrClassifyMs, r.lrClassifyLate, r.lrClassifyOverflow);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;
@@ -2747,6 +2753,9 @@ namespace Util::FrameTrace
 				r.lrMirrorMismatches = Util::LightRegistry::Get().TakeTraceMismatches();  // (S2.1)
 				r.lrCostMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceCostMs());  // (S2.1-fix)
 				r.lrMirrorMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceMirrorMs());
+				r.lrClassifyMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceClassifyMs());  // (S2.2 C2)
+				r.lrClassifyLate = Util::LightRegistry::Get().TakeTraceClassifyLate();
+				r.lrClassifyOverflow = Util::LightRegistry::Get().TakeTraceClassifyOverflow();
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);

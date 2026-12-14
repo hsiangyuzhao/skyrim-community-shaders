@@ -795,12 +795,20 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("  one. While this is on, the old code runs beside it and the picture always uses the old result where the two differ, so");
 				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
 				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
+				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional).");
 			}
 			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
 			const std::string mirrorStatus = registry.MirrorStatus();
 			ImGui::PushStyleColor(ImGuiCol_Text, registry.MirrorMismatchesTotal() > 0 ? ImVec4(1.0f, 0.5f, 0.3f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 			ImGui::TextWrapped("Status: %s", mirrorStatus.c_str());
 			ImGui::PopStyleColor();
+		}
+		// (S2.2) Status only (alphabetical: after Light Registry Mirror Check, before Merged Skin Dispatch): whether each new light-registry
+		// path runs, and why not.
+		ImGui::SeparatorText("Light Registry Status");
+		{
+			auto& registry = Util::LightRegistry::Get();
+			ImGui::TextWrapped("Classify Lights During Loading: %s", registry.ClassifyStatus().c_str());
 		}
 		// (S1.4a C4) A/B (alphabetical: after Light Registry Mirror Check, before Ray Probe). Not saved.
 		ImGui::SeparatorText("Merged Skin Dispatch");

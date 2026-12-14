@@ -772,7 +772,8 @@ namespace RayTracingPointLights
 					v /= len;
 		}
 
-		std::uint32_t classifyBudget = a_config.classifyBudget;
+		// (S2.2 C2) Classify Lights During Loading (new): the registry reads new lights; this selection only uses the cache.
+		std::uint32_t classifyBudget = Util::LightRegistry::Get().ConsumerClassifyBudget(a_config.classifyBudget);
 		// (53q) B2 No Hard Distance Cut: admitted up to kNoCutBandHi x the limit (their strength fades over the band, GPU records below).
 		const double cutDistance = static_cast<double>(a_config.maxDistance) * (a_config.noHardCut ? kNoCutBandHi : 1.0);
 		const double maxDistSq = cutDistance * cutDistance;

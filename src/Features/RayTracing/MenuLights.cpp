@@ -6,6 +6,7 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/Wind.h"
+#include "Utils/LightRegistry.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
@@ -207,6 +208,15 @@ void RayTracing::DrawPointLightPage()
 				settings.PointLightsPlayer = player;
 				settings.PointLightsEffects = effects;
 			}
+		}
+		// (S2.2 C2) Classify Lights During Loading (saved in the "Light Registry" block; also on Light Limit Fix's page without Ray Tracing).
+		ImGui::Checkbox("Classify Lights During Loading", &Util::LightRegistry::Get().ClassifyDuringLoading());
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Governs both Ray Tracing and Light Limit Fix. Every light of a new place is identified (fixture, window beam, carried");
+			ImGui::Text("  torch, spell ...) behind the loading screen, and lights streaming in outdoors within a small per-frame time budget, nearest");
+			ImGui::Text("  first. So window beams, aimed window fills and steady flicker positions are ready at the first frame instead of appearing");
+			ImGui::Text("  over the first frames, and carried / spell lights never wait in Lights Fade In and Out.");
+			ImGui::Text("Off: as before (each feature identifies a few new lights per frame after you arrive).");
 		}
 		// (53p) Part A.
 		ImGui::Checkbox("Lights Without a Visible Flame: Give to Nearby Fires", &settings.PointGiveToFires);
