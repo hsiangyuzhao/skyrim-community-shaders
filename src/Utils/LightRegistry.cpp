@@ -1,6 +1,7 @@
 #include "Utils/LightRegistry.h"
 
 #include "Features/RayTracing.h"
+#include "Features/WindowLight.h"
 #include "Globals.h"
 #include "State.h"
 
@@ -201,6 +202,15 @@ namespace Util::LightRegistry
 		const std::int64_t ticks = QpcNow() - start - classifyExcluded;
 		permanentTicksThisFrame_ += ticks;
 		permanentTicksForTrace_ += ticks;
+		// (S2.2 C3, D-1) Window Light's frame state before the first consumer reads a light (its BeginFrame is once per frame; the list it
+		// asks for is this one). Light Limit Fix's prepass then finds it made.
+		if (windowEarlyFrame_ != frame) {
+			windowEarlyFrame_ = frame;
+			if (windowCurrentForRT_ && listValid_ && globals::features::lightLimitFix.loaded) {
+				WindowLight::BeginFrame();
+				++windowEarlyFrames_;
+			}
+		}
 		return listValid_;
 	}
 
@@ -795,5 +805,18 @@ namespace Util::LightRegistry
 		const std::uint32_t n = overflowForTrace_;
 		overflowForTrace_ = 0;
 		return n;
+	}
+}
+
+// ---- (S2.2 C3) Window Lights Current in Ray Tracing (D-1) ----
+namespace Util::LightRegistry
+{
+	std::string Registry::WindowCurrentStatus() const
+	{
+		if (!windowCurrentForRT_)
+			return "off (old): Window Light's colours are made by Light Limit Fix's prepass, after Ray Tracing read the lights (one frame late there)";
+		if (!globals::features::lightLimitFix.loaded)
+			return "not running: Light Limit Fix is not loaded (Window Light's frame state is made by its prepass; without it there is none)";
+		return std::format("running: Window Light's colours are made before Ray Tracing reads the lights ({} frames so far)", windowEarlyFrames_);
 	}
 }

@@ -95,6 +95,12 @@ namespace Util::LightRegistry
 		std::uint32_t TakeTraceClassifyLate();
 		std::uint32_t TakeTraceClassifyOverflow();
 
+		// ---- Window Lights Current in Ray Tracing (S2.2 C3, D-1) ----
+		/// Not saved, default on: Window Light's frame state is made in the frame build (before Ray Tracing reads the lights), not by Light Limit
+		/// Fix's prepass after it. Acts only with Light Limit Fix loaded (which makes that state today).
+		bool& WindowCurrentForRT() { return windowCurrentForRT_; }
+		[[nodiscard]] std::string WindowCurrentStatus() const;
+
 		// ---- presence ----
 		LiveTable& Presence() { return presence_; }
 		LegacyTable& LegacyPresence() { return legacyPresence_; }  // TEMPORARY (S2.2: delete)
@@ -178,6 +184,9 @@ namespace Util::LightRegistry
 		void LoadPass(PassWhy a_why);
 		void RunQueue();
 		void RegisterSinks();
+		bool windowCurrentForRT_ = true;  // (S2.2 C3) not saved
+		std::uint32_t windowEarlyFrame_ = UINT32_MAX;
+		std::uint64_t windowEarlyFrames_ = 0;
 		bool classifyDuringLoading_ = true;  // saved ("Light Registry"."Classify Lights During Loading")
 		bool classifyNew_ = true;            // latched per frame
 		LightRegistryCore::LoadGate loadGate_;

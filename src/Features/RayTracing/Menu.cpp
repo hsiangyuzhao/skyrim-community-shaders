@@ -931,6 +931,19 @@ void RayTracing::DrawDiagnostics()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Writes into CommunityShaders.log one line per shape whose class from data differs from today's decision (with its inputs), and the counts by reason.");
 		}
+		// (S2.2 C3, D-1) A/B (alphabetical: after Shape Records, the last entry). Not saved; on = new.
+		ImGui::SeparatorText("Window Lights Current in Ray Tracing");
+		{
+			auto& registry = Util::LightRegistry::Get();
+			ImGui::Checkbox("Window Lights Current in Ray Tracing", &registry.WindowCurrentForRT());
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Not saved; on by default. Window Light (Linear Lighting's window colours that follow the sun and the weather) works out");
+				ImGui::Text("  each frame's window-light colours. Ray Tracing read the lights before that happened, so its window lights used last");
+				ImGui::Text("  frame's colours (and on entering an interior, one frame without them). On: the colours are worked out first, so Ray");
+				ImGui::Text("  Tracing and the screen use the same frame's. Off: as before. Needs Light Limit Fix (which works them out).");
+			}
+			ImGui::TextWrapped("Status: %s", registry.WindowCurrentStatus().c_str());
+		}
 		ImGui::Separator();  // the status lines below belong to no entry
 		if (!lastEventsSummary.empty())
 			ImGui::TextWrapped("Last transition: %s", lastEventsSummary.c_str());
