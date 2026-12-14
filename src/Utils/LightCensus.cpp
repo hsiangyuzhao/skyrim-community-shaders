@@ -480,7 +480,8 @@ namespace Util::LightCensus
 
 		/// (46s) Distance from a placed light's reference to the nearest fixture mesh (candle, torch, brazier, fire ...) within
 		/// a_radius (-1 = none): a meshless "torch" light right at a sconce belongs to it, one far from any is at no visible fire.
-		__declspec(noinline) void NearestFixtureMeshUnsafe(RE::TESObjectREFR* a_origin, float a_radius, float& o_distance)
+		/// (S2.2a-fix F4) o_pending (the registry's reads only): set when a fixture-model reference within a_radius has no 3D yet.
+		__declspec(noinline) void NearestFixtureMeshUnsafe(RE::TESObjectREFR* a_origin, float a_radius, float& o_distance, bool* o_pending)
 		{
 			auto* tes = RE::TES::GetSingleton();
 			if (!tes || !a_origin)
@@ -490,7 +491,11 @@ namespace Util::LightCensus
 			tes->ForEachReferenceInRange(a_origin, a_radius, [&](RE::TESObjectREFR* a_ref) {
 				if (++visited > 4096)
 					return RE::BSContainer::ForEachResult::kStop;
-				if (!a_ref || a_ref == a_origin || a_ref->IsDisabled() || !a_ref->Get3D())
+				if (!a_ref || a_ref == a_origin || a_ref->IsDisabled())
+					return RE::BSContainer::ForEachResult::kContinue;
+				// Without o_pending (the consumers' reads) a reference without 3D is skipped here, as before.
+				const bool has3D = a_ref->Get3D() != nullptr;
+				if (!has3D && !o_pending)
 					return RE::BSContainer::ForEachResult::kContinue;
 				auto* base = a_ref->GetBaseObject();
 				if (!base || base->GetFormType() == RE::FormType::Light)
@@ -502,6 +507,10 @@ namespace Util::LightCensus
 				const auto lower = Lower(path);
 				if (lower.find("marker") != std::string::npos || FindWord(lower, kFixtureWords).empty())
 					return RE::BSContainer::ForEachResult::kContinue;
+				if (!has3D) {
+					*o_pending = true;  // a fixture whose mesh is not attached yet
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
 				const float d = a_ref->GetPosition().GetDistance(origin);
 				if (d <= a_radius && (o_distance < 0.0f || d < o_distance))
 					o_distance = d;
@@ -509,10 +518,10 @@ namespace Util::LightCensus
 			});
 		}
 
-		bool NearestFixtureMeshSafe(RE::TESObjectREFR* a_origin, float a_radius, float* o_distance)
+		bool NearestFixtureMeshSafe(RE::TESObjectREFR* a_origin, float a_radius, float* o_distance, bool* o_pending = nullptr)
 		{
 			__try {
-				NearestFixtureMeshUnsafe(a_origin, a_radius, *o_distance);
+				NearestFixtureMeshUnsafe(a_origin, a_radius, *o_distance, o_pending);
 				return true;
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
@@ -1561,8 +1570,19 @@ namespace Util::LightCensus
 		return i < std::size(kNames) ? kNames[i] : "unknown";
 	}
 
-	bool ClassifyCached(RE::BSLight* a_light, float a_radius, std::uint32_t a_frame, std::uint32_t& a_budget, Category& o_category, Traits* o_traits)
+	void TouchLegacy(const void* a_light, const void* a_niLight, const void* a_owner, std::uint32_t a_frame)
 	{
+		// TEMPORARY (S2.2b: delete with g_classCache)
+		if (!Util::LightRegistry::Get().MirrorActive())
+			return;
+		if (auto it = g_classCache.find(static_cast<const RE::BSLight*>(a_light)); it != g_classCache.end() && it->second.niLight == a_niLight && it->second.owner == a_owner)
+			it->second.lastFrame = a_frame;
+	}
+
+	bool ClassifyCached(RE::BSLight* a_light, float a_radius, std::uint32_t a_frame, std::uint32_t& a_budget, Category& o_category, Traits* o_traits, bool* o_deferred)
+	{
+		if (o_deferred)
+			*o_deferred = false;
 		o_category = Category::Unknown;
 		if (o_traits)
 			*o_traits = {};
@@ -1652,8 +1672,15 @@ namespace Util::LightCensus
 			t.meshlessPlaced = !r.readError && r.baseIsLight && lighNoMesh && !r.shadow;  // (50a) the same without the name / category gate
 			if (t.meshlessPlaced) {
 				float d = -1.0f;
-				if (NearestFixtureMeshSafe(owner, kMeshScanRadius, &d))
+				bool pending = false;
+				if (NearestFixtureMeshSafe(owner, kMeshScanRadius, &d, o_deferred ? &pending : nullptr))
 					t.nearMeshDistance = d;
+				if (o_deferred && pending) {
+					// (S2.2a-fix F4) A fixture next to it has no mesh yet: not cached (the registry asks again later); the budget is given back.
+					*o_deferred = true;
+					++a_budget;
+					return false;
+				}
 			}
 			t.visibleFixture = !r.readError && ((!r.baseIsLight && (e.category == Category::Fixture || e.category == Category::MeshAttached)) ||
 			                                       (r.baseIsLight && !lighNoMesh && e.category == Category::Fixture));

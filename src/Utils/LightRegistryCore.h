@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace LightRegistryCore
@@ -142,6 +143,11 @@ namespace LightRegistryCore
 		double ms = 0.0;
 	};
 	inline constexpr double kClassifyEstimateStartMs = 0.05;
+	/// (S2.2a-fix F3) The queue's limits while the picture still counts as black after a loading screen: no near limit, 8 ms (RayTracing's
+	/// black budgets, 46k: kBlackCaptureBudgetMs = 8 ms). The window: RayTracing's Black Screen Window (default 200 ms), at most 4000 ms.
+	inline constexpr ClassifyLimits kBlackClassifyLimits{ 0xFFFFFFFFu, 8.0, 8.0 };
+	inline constexpr double kBlackWindowDefaultMs = 200.0;
+	inline constexpr double kBlackWindowMaxMs = 4000.0;
 	inline constexpr float kClassifyNearUnits = 4096.0f;
 	inline constexpr float kClassifyNearMargin = 2048.0f;
 	/// The near test: max(4096 u, radius + 2048 u).
@@ -179,40 +185,111 @@ namespace LightRegistryCore
 		return o;
 	}
 
-	/// When the load pass may run (the engine side feeds it the loading menu and the teleport stages).
+	/// When the load pass may run (the engine side feeds it the loading menu, the Fader Menu and the teleport stages).
+	/// (S2.2a-fix F3) No first-frame pass: after the loading screen the queue runs with the black-screen limits while the picture still counts
+	/// as black (BlackWindow), then with the normal ones. No flag is armed, so a mode switch mid-session never runs an uncapped pass.
 	class LoadGate
 	{
 	public:
-		void LoadingMenu(bool a_open)
+		void LoadingMenu(bool a_open, double a_nowMs)
 		{
-			if (a_open && !open_)
-				firstFrame_ = false;
 			if (!a_open && open_) {
-				firstFrame_ = true;  // the first world frame after it gets one unbudgeted pass
+				closedMs_ = a_nowMs;
+				closedOnce_ = true;
 				midTeleport_ = false;
 			}
 			open_ = a_open;
 		}
+		void FaderMenu(bool a_open) { fader_ = a_open; }
 		void Teleport(bool a_pre) { midTeleport_ = a_pre; }
 		[[nodiscard]] bool LoadingOpen() const { return open_; }
 		[[nodiscard]] bool MidTeleport() const { return midTeleport_; }
-		/// At the teleport's finish: on the world thread, behind the loading screen.
+		/// At the teleport's finish (or SKSE's post-load-game): on the world thread, behind the loading screen.
 		[[nodiscard]] bool AtFinish(bool a_newMode, bool a_worldThread) const { return a_newMode && open_ && a_worldThread; }
 		/// On a frame behind the loading screen (not between the teleport's start and finish).
 		[[nodiscard]] bool AtLoadingFrame(bool a_newMode, bool a_worldThread) const { return a_newMode && open_ && a_worldThread && !midTeleport_; }
-		/// Once, at the first world frame after the loading screen closed.
-		bool TakeFirstWorldFrame(bool a_newMode)
+		/// The black-screen window after a loading screen: new mode, the loading screen closed at least once, the Fader Menu still open and
+		/// at most a_windowMs (clamped to kBlackWindowMaxMs) since it closed (RayTracing's 46k Black Screen Window rule).
+		[[nodiscard]] bool BlackWindow(bool a_newMode, double a_nowMs, double a_windowMs) const
 		{
-			const bool run = a_newMode && firstFrame_ && !open_;
-			if (!open_)
-				firstFrame_ = false;
-			return run;
+			const double since = a_nowMs - closedMs_;
+			return a_newMode && !open_ && closedOnce_ && fader_ && since >= 0.0 && since <= std::clamp(a_windowMs, 0.0, kBlackWindowMaxMs);
 		}
 
 	private:
 		bool open_ = false;
 		bool midTeleport_ = false;
-		bool firstFrame_ = false;
+		bool fader_ = false;
+		bool closedOnce_ = false;
+		double closedMs_ = 0.0;
+	};
+
+	/// (S2.2a-fix F2, review SF1) The new mode's walk over the frame's list. A listed light that is still cached is marked asked-for this
+	/// frame (Find): the registry's own walk counts as asking, so a light no consumer asks about is never trimmed while listed and never read
+	/// again while its identity (BSLight, NiLight, owner) is unchanged. a_onHit(item) runs for each hit (the legacy container's touch while
+	/// the Mirror Check runs); a_emit(item) for each light that needs a read, once per light (both engine lists: once). Cost per frame: one
+	/// hash lookup per listed light, one set insert per uncached one.
+	template <class Cache, class OnHit, class Emit>
+	void WalkListed(Cache& a_cache, const std::vector<ListItem>& a_items, std::uint32_t a_frame, OnHit&& a_onHit, Emit&& a_emit)
+	{
+		static thread_local std::unordered_set<const void*> emitted;
+		emitted.clear();
+		for (const auto& item : a_items) {
+			if (a_cache.Find(item.light, item.niLight, item.owner, a_frame)) {
+				a_onHit(item);
+				continue;
+			}
+			if (!emitted.insert(item.light).second)
+				continue;
+			a_emit(item);
+		}
+	}
+
+	/// (S2.2a-fix F4, review SF3 / N3) Lights whose read waits for 3D (their owner's, or a fixture neighbour's for a meshless light): retried
+	/// every kDeferRetryFrames, classified anyway after kDeferGiveUpFrames (so none stays unclassified for good). Entries of lights no longer
+	/// listed go at Forget.
+	inline constexpr std::uint32_t kDeferRetryFrames = 8;
+	inline constexpr std::uint32_t kDeferGiveUpFrames = 300;
+	class DeferTable
+	{
+	public:
+		enum class Try : std::uint8_t
+		{
+			Read,        // read now (not deferred, or its retry is due)
+			Wait,        // deferred, retry not due
+			ReadAnyway   // deferred for kDeferGiveUpFrames: read even without the 3D
+		};
+		[[nodiscard]] Try Ask(const void* a_light, std::uint32_t a_frame) const
+		{
+			const auto it = map_.find(a_light);
+			if (it == map_.end())
+				return Try::Read;
+			if (a_frame - it->second.first >= kDeferGiveUpFrames)
+				return Try::ReadAnyway;
+			return a_frame - it->second.last >= kDeferRetryFrames ? Try::Read : Try::Wait;
+		}
+		void Deferred(const void* a_light, std::uint32_t a_frame)
+		{
+			auto [it, fresh] = map_.try_emplace(a_light, Entry{ a_frame, a_frame });
+			if (!fresh)
+				it->second.last = a_frame;
+		}
+		void Done(const void* a_light) { map_.erase(a_light); }
+		/// Drops entries not seen for 64 frames (no longer listed).
+		void Forget(std::uint32_t a_frame)
+		{
+			std::erase_if(map_, [&](const auto& e) { return a_frame - e.second.last > 64u + kDeferRetryFrames; });
+		}
+		[[nodiscard]] std::size_t Size() const { return map_.size(); }
+		void Clear() { map_.clear(); }
+
+	private:
+		struct Entry
+		{
+			std::uint32_t first;
+			std::uint32_t last;
+		};
+		std::unordered_map<const void*, Entry> map_;
 	};
 
 	// ---- (S2.2 C6) The directional entries' presence rule ----

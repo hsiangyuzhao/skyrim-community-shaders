@@ -14,6 +14,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
+#include "Utils/LightRegistry.h"  // (S2.2a-fix F3) post-load-game pass, main thread
 #include "Utils/WorldTiming.h"
 
 #include "ENB/ENBSeriesAPI.h"
@@ -125,6 +126,9 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 			// (47a2) Sky Sync's cell / sky rotation caches start afresh with the loaded game.
 			if (errors.empty() && globals::features::skySync.loaded)
 				globals::features::skySync.OnGameLoaded();
+			// (S2.2a-fix F3) Classify Lights During Loading: a save load's lights are read behind its loading screen.
+			if (errors.empty() && message->type == SKSE::MessagingInterface::kPostLoadGame)
+				Util::LightRegistry::Get().OnPostLoadGame();
 			break;
 		}
 	case SKSE::MessagingInterface::kDataLoaded:
@@ -136,6 +140,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			if (errors.empty()) {
 				globals::OnDataLoaded();
+				Util::LightRegistry::Get().SetMainThread();  // (S2.2a-fix F3) the world thread, before the first frame list
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();
 

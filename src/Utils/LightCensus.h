@@ -176,8 +176,13 @@ namespace Util::LightCensus
 	 * Render thread only. a_budget: new lights that may be read this call (decremented); a light that is not
 	 * cached and finds no budget returns false (asked again next frame).
 	 */
+	/// (S2.2a-fix F4) o_deferred (the light registry's passes only): a meshless placed light next to a fixture without 3D is not read now
+	/// (true; the budget is not spent).
 	bool ClassifyCached(RE::BSLight* a_light, float a_radius, std::uint32_t a_frame, std::uint32_t& a_budget, Category& o_category,
-		Traits* o_traits = nullptr);
+		Traits* o_traits = nullptr, bool* o_deferred = nullptr);
+	/// (S2.2a-fix F2) While the Mirror Check runs: the legacy container's entry of a light the registry's walk found cached is marked asked
+	/// this frame, as the registry's own (TEMPORARY, S2.2b: delete with g_classCache).
+	void TouchLegacy(const void* a_light, const void* a_niLight, const void* a_owner, std::uint32_t a_frame);
 	/// Drops cache entries not asked for since a_maxAge frames (call once per frame; cheap when nothing is old).
 	void TrimClassifierCache(std::uint32_t a_frame, std::uint32_t a_maxAge);
 	/// Lights in the cache, and lights read so far (for the page).

@@ -153,8 +153,12 @@ namespace Util::LightRegistry
 		const std::int64_t start = QpcNow();
 		const std::uint32_t frame = tickFrame_;
 		std::int64_t classifyExcluded = 0;  // (S2.2 C2) counted in lr_classify_ms, not lr_cost_ms
-		if (renderThread_ == 0)
-			renderThread_ = static_cast<std::uint32_t>(GetCurrentThreadId());
+		if (const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId()); renderThread_ != thread) {
+			// (S2.2a-fix F3) Set at kDataLoaded (the main thread); the frame list is built on the world thread: adopt it if they differ.
+			if (renderThread_ != 0)
+				logger::warn("[LightRegistry] the frame list is built on thread {}, not on the main thread {} seen at kDataLoaded: using {}", thread, renderThread_, thread);
+			renderThread_ = thread;
+		}
 		if (listFrame_ != frame || listReleased_) {
 			listFrame_ = frame;
 			listReleased_ = false;
@@ -173,23 +177,22 @@ namespace Util::LightRegistry
 					identityFrame_ = frame;
 					const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 					identity_.Observe(frame, seconds, items_, [this](const void* a_light) { return Held(a_light); });  // (S2.1-fix SF1)
-					// (S2.2 C2) The new mode's census reads, once per frame, before any consumer: behind a loading screen the whole list, at the
-					// first world frame after one what was left, otherwise the streaming queue (under its per-frame cap).
+					// (S2.2 C2) The new mode's census reads, once per frame, before any consumer: behind a loading screen the whole list,
+					// otherwise the streaming queue under its per-frame cap. (S2.2a-fix F3) No uncapped first-frame pass: while the picture still
+					// counts as black after a loading screen the queue runs with the black-screen limits (8 ms), then with the normal ones.
 					if (classifyNew_) {
 						const std::int64_t classifyStart = QpcNow();
-						bool open = false, loading = false, first = false;
+						bool open = false, loading = false, black = false;
 						{
 							std::scoped_lock lock(gateMutex_);
 							open = loadGate_.LoadingOpen();
 							loading = loadGate_.AtLoadingFrame(true, true);
-							first = !open && loadGate_.TakeFirstWorldFrame(true);
+							black = !open && loadGate_.BlackWindow(true, QpcToMs(QpcNow()), BlackWindowMs());
 						}
 						if (loading)
 							LoadPass(PassWhy::LoadingFrame);
-						else if (first)
-							LoadPass(PassWhy::FirstFrame);
 						else if (!open)
-							RunQueue();  // (never between the teleport's start and finish)
+							RunQueue(black);  // (never between the teleport's start and finish)
 						classifyExcluded = QpcNow() - classifyStart;
 						classifyTicksThisFrame_ += classifyExcluded;
 						classifyTicksForTrace_ += classifyExcluded;
@@ -581,6 +584,8 @@ namespace Util::LightRegistry
 			{
 				if (a_event && a_event->menuName == RE::LoadingMenu::MENU_NAME)
 					Registry::Get().OnLoadingMenu(a_event->opening);
+				else if (a_event && a_event->menuName == RE::FaderMenu::MENU_NAME)
+					Registry::Get().OnFaderMenu(a_event->opening);  // (S2.2a-fix F3) the black-screen window
 				return RE::BSEventNotifyControl::kContinue;
 			}
 			RE::BSEventNotifyControl ProcessEvent(const RE::PositionPlayerEvent* a_event, RE::BSTEventSource<RE::PositionPlayerEvent>*) override
@@ -635,7 +640,43 @@ namespace Util::LightRegistry
 			classifyStats_ = {};
 			classifyStats_.loads = loads;
 		}
-		loadGate_.LoadingMenu(a_open);
+		loadGate_.LoadingMenu(a_open, QpcToMs(QpcNow()));
+	}
+
+	void Registry::OnFaderMenu(bool a_open)
+	{
+		std::scoped_lock lock(gateMutex_);
+		loadGate_.FaderMenu(a_open);
+	}
+
+	void Registry::SetMainThread()
+	{
+		renderThread_ = static_cast<std::uint32_t>(GetCurrentThreadId());
+	}
+
+	bool Registry::OnWorldThread() const
+	{
+		return renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_;
+	}
+
+	double Registry::BlackWindowMs() const
+	{
+		// RayTracing's Black Screen Window when it is loaded (its 46k rule), else its default.
+		return globals::features::rayTracing.loaded ? static_cast<double>(globals::features::rayTracing.settings.BlackWindowMs) : LightRegistryCore::kBlackWindowDefaultMs;
+	}
+
+	void Registry::OnPostLoadGame()
+	{
+		// (S2.2a-fix F3) A save load has no teleport finish on the main thread; SKSE's post-load-game arrives on it shortly before the loading
+		// screen closes (RayTracing's 49c probe: 34 - 68 ms before, on the main thread), so the list is read behind the loading screen.
+		Tick();
+		bool run = false;
+		{
+			std::scoped_lock lock(gateMutex_);
+			run = loadGate_.AtFinish(classifyDuringLoading_, OnWorldThread());
+		}
+		if (run)
+			LoadPass(PassWhy::SaveLoad);
 	}
 
 	void Registry::OnPositionPlayer(int a_stage)
@@ -648,7 +689,7 @@ namespace Util::LightRegistry
 		{
 			std::scoped_lock lock(gateMutex_);
 			loadGate_.Teleport(pre);
-			run = finish && loadGate_.AtFinish(classifyDuringLoading_, renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_);
+			run = finish && loadGate_.AtFinish(classifyDuringLoading_, OnWorldThread());
 		}
 		if (run)
 			LoadPass(PassWhy::Arrival);
@@ -656,23 +697,24 @@ namespace Util::LightRegistry
 
 	void Registry::OnPresent()
 	{
+		// (S2.2a-fix F7, review N16) The loading screen's own thread also presents: nothing here runs on it (the registry is the world
+		// thread's; its counters are not shared with it).
+		if (!OnWorldThread())
+			return;
 		RegisterSinks();
 		Tick();
 		bool run = false;
 		{
 			std::scoped_lock lock(gateMutex_);
-			run = loadGate_.AtLoadingFrame(classifyNew_, renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_);
+			run = loadGate_.AtLoadingFrame(classifyNew_, true);
 		}
 		if (run) {
 			const std::int64_t start = QpcNow();
 			LoadPass(PassWhy::LoadingFrame);
 			classifyTicksForTrace_ += QpcNow() - start;
 		}
-		if (renderThread_ != 0 && static_cast<std::uint32_t>(GetCurrentThreadId()) == renderThread_)
-		{
-			PublishFrame();  // (S2.2 C4) the frame build was this thread's
-			UploadTable();   // (S2.2 C5)
-		}
+		PublishFrame();  // (S2.2 C4) the frame build was this thread's
+		UploadTable();   // (S2.2 C5)
 	}
 
 	void Registry::LoadPass(PassWhy a_why)
@@ -691,20 +733,38 @@ namespace Util::LightRegistry
 			ClassifyRead in;
 			if (!ReadClassify(light, &in))
 				continue;
-			if (!in.owner3D) {
-				++skipped;  // its neighbours' meshes may not be attached either: left to the queue
+			// (S2.2a-fix F2) A listed light already read counts as asked this frame (not trimmed while it is listed).
+			if (traits_.Find(light, in.niLight, in.owner, tickFrame_)) {
+				LightCensus::TouchLegacy(light, in.niLight, in.owner, tickFrame_);
 				continue;
 			}
-			if (traits_.Peek(light, in.niLight, in.owner))
-				continue;
 			if (QpcToMs(QpcNow() - start) > kLoadPassCapMs) {
 				capHit = true;
 				break;
 			}
+			const auto ask = deferred_.Ask(light, tickFrame_);
+			const bool anyway = ask == LightRegistryCore::DeferTable::Try::ReadAnyway;
+			if (ask == LightRegistryCore::DeferTable::Try::Wait || (!in.owner3D && !anyway)) {
+				if (!in.owner3D && ask != LightRegistryCore::DeferTable::Try::Wait)
+					deferred_.Deferred(light, tickFrame_);
+				++skipped;  // its neighbours' meshes may not be attached either: left to the queue
+				continue;
+			}
 			std::uint32_t budget = 1;
+			bool neighbour = false;
 			LightCensus::Category category = LightCensus::Category::Unknown;
-			LightCensus::ClassifyCached(light, in.radius, tickFrame_, budget, category);
-			classified += budget == 0 ? 1u : 0u;
+			LightCensus::ClassifyCached(light, in.radius, tickFrame_, budget, category, nullptr, anyway ? nullptr : &neighbour);
+			if (neighbour) {
+				deferred_.Deferred(light, tickFrame_);
+				++classifyStats_.deferredNeighbour;
+				++skipped;
+				continue;
+			}
+			if (budget == 0) {
+				deferred_.Done(light);
+				classifyStats_.gaveUp += anyway ? 1u : 0u;
+				++classified;
+			}
 		}
 		const double ms = QpcToMs(QpcNow() - start);
 		auto& s = classifyStats_;
@@ -715,70 +775,92 @@ namespace Util::LightRegistry
 		case PassWhy::LoadingFrame:
 			s.loadingFrames += classified;
 			break;
-		case PassWhy::FirstFrame:
-			s.firstFrame += classified;
+		case PassWhy::SaveLoad:
+			s.saveLoad += classified;
 			break;
 		}
-		if (a_why != PassWhy::FirstFrame) {
-			s.loadMs += ms;
-			s.skipped3D = skipped;
-		}
+		s.loadMs += ms;
+		s.skipped3D = skipped;
 		s.capHit |= capHit;
 		if (classified > 0 || capHit)
-			logger::info("[LightRegistry] Classify Lights During Loading: {} classified {} lights in {:.2f} ms ({} skipped: 3D not loaded){}",
-				a_why == PassWhy::Arrival ? "teleport finish" : (a_why == PassWhy::LoadingFrame ? "loading-screen frame" : "first world frame"), classified, ms, skipped,
+			logger::info("[LightRegistry] Classify Lights During Loading: {} classified {} lights in {:.2f} ms ({} waiting for 3D){}",
+				a_why == PassWhy::Arrival ? "teleport finish" : (a_why == PassWhy::LoadingFrame ? "loading-screen frame" : "save load (post-load-game)"), classified, ms, skipped,
 				capHit ? "; the 250 ms cap was hit (the rest at the next pass)" : "");
 	}
 
-	void Registry::RunQueue()
+	void Registry::RunQueue(bool a_black)
 	{
 		struct QueueItem
 		{
 			RE::BSLight* light;
 			float radius;
+			bool anyway;  // (S2.2a-fix F4) waited kDeferGiveUpFrames: read without waiting for 3D
 		};
 		static thread_local std::vector<LightRegistryCore::ClassifyCandidate> candidates;
 		static thread_local std::vector<QueueItem> queued;
 		candidates.clear();
 		queued.clear();
 		classifyStats_.waiting3D = 0;
+		deferred_.Forget(tickFrame_);
 		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
-		for (const auto& item : items_) {
-			if (traits_.Peek(item.light, item.niLight, item.owner))
-				continue;
-			auto* light = static_cast<RE::BSLight*>(const_cast<void*>(item.light));
-			if (std::any_of(queued.begin(), queued.end(), [&](const QueueItem& q) { return q.light == light; }))
-				continue;  // in both engine lists
-			ClassifyRead in;
-			if (!ReadClassify(light, &in))
-				continue;
-			if (!in.owner3D) {
-				++classifyStats_.waiting3D;
-				continue;
-			}
-			const float dx = in.pos[0] - eye.x, dy = in.pos[1] - eye.y, dz = in.pos[2] - eye.z;
-			const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
-			LightRegistryCore::ClassifyCandidate c;
-			c.item = static_cast<std::uint32_t>(queued.size());
-			c.distance = std::isfinite(d) ? d : FLT_MAX;
-			c.isNear = std::isfinite(d) && LightRegistryCore::ClassifyNear(d, in.radius);
-			candidates.push_back(c);
-			queued.push_back({ light, in.radius });
-		}
+		// (S2.2a-fix F2, review SF1 / N1) The walk: a cached listed light is marked asked (Find; its legacy twin too while the Mirror Check
+		// runs) and costs one hash lookup; an uncached one waiting for 3D costs one more lookup (no engine read until its retry is due); the
+		// rest one SEH read each. Bound per frame: list size x ~0.1 us + uncached-and-due x ~1 us (the reads themselves are under the cap).
+		LightRegistryCore::WalkListed(
+			traits_, items_, tickFrame_,
+			[&](const LightRegistryCore::ListItem& a_item) { LightCensus::TouchLegacy(a_item.light, a_item.niLight, a_item.owner, tickFrame_); },
+			[&](const LightRegistryCore::ListItem& a_item) {
+				auto* light = static_cast<RE::BSLight*>(const_cast<void*>(a_item.light));
+				const auto ask = deferred_.Ask(light, tickFrame_);
+				if (ask == LightRegistryCore::DeferTable::Try::Wait) {
+					++classifyStats_.waiting3D;
+					return;
+				}
+				ClassifyRead in;
+				if (!ReadClassify(light, &in))
+					return;
+				const bool anyway = ask == LightRegistryCore::DeferTable::Try::ReadAnyway;
+				if (!in.owner3D && !anyway) {
+					deferred_.Deferred(light, tickFrame_);
+					++classifyStats_.waiting3D;
+					return;
+				}
+				const float dx = in.pos[0] - eye.x, dy = in.pos[1] - eye.y, dz = in.pos[2] - eye.z;
+				const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+				LightRegistryCore::ClassifyCandidate c;
+				c.item = static_cast<std::uint32_t>(queued.size());
+				c.distance = std::isfinite(d) ? d : FLT_MAX;
+				c.isNear = std::isfinite(d) && LightRegistryCore::ClassifyNear(d, in.radius);
+				candidates.push_back(c);
+				queued.push_back({ light, in.radius, anyway });
+			});
 		if (!candidates.empty()) {
-			const LightRegistryCore::ClassifyLimits limits;
+			const LightRegistryCore::ClassifyLimits limits = a_black ? LightRegistryCore::kBlackClassifyLimits : LightRegistryCore::ClassifyLimits{};
 			const auto o = LightRegistryCore::RunClassifyQueue(candidates, limits, classifyEstimateMs_, [&](std::uint32_t a_item) {
 				const std::int64_t t0 = QpcNow();
+				const auto& q = queued[a_item];
 				std::uint32_t budget = 1;
+				bool neighbour = false;
 				LightCensus::Category category = LightCensus::Category::Unknown;
-				LightCensus::ClassifyCached(queued[a_item].light, queued[a_item].radius, tickFrame_, budget, category);
+				LightCensus::ClassifyCached(q.light, q.radius, tickFrame_, budget, category, nullptr, q.anyway ? nullptr : &neighbour);
+				if (neighbour) {
+					deferred_.Deferred(q.light, tickFrame_);
+					++classifyStats_.deferredNeighbour;
+				} else if (budget == 0) {
+					deferred_.Done(q.light);
+					classifyStats_.gaveUp += q.anyway ? 1u : 0u;
+				}
 				return QpcToMs(QpcNow() - t0);
 			});
-			classifyStats_.streamed += o.classified;
-			classifyStats_.late += o.nearClassified;
-			classifyStats_.overflowFrames += o.overflow ? 1u : 0u;
-			lateForTrace_ += o.nearClassified;
-			overflowForTrace_ |= o.overflow ? 1u : 0u;
+			if (a_black) {
+				classifyStats_.black += o.classified;  // the black-screen window after a loading screen: not late
+			} else {
+				classifyStats_.streamed += o.classified;
+				classifyStats_.late += o.nearClassified;
+				classifyStats_.overflowFrames += o.overflow ? 1u : 0u;
+				lateForTrace_ += o.nearClassified;
+				overflowForTrace_ |= o.overflow ? 1u : 0u;
+			}
 		}
 	}
 
@@ -790,10 +872,10 @@ namespace Util::LightRegistry
 			return "not running: neither Ray Tracing nor Light Limit Fix is loaded (nothing reads the light types)";
 		const auto& s = classifyStats_;
 		std::string last = s.loads == 0 ? std::string("no loading screen yet this session") :
-		                                  std::format("last loading screen: {} lights read behind it ({} at the teleport's end, {} on its frames) in {:.1f} ms, {} at the first frame, {} skipped (3D not loaded){}",
-											  s.arrival + s.loadingFrames, s.arrival, s.loadingFrames, s.loadMs, s.firstFrame, s.skipped3D, s.capHit ? ", 250 ms cap hit" : "");
-		return std::format("running: {}; since then {} read while streaming ({} near the camera), {} overflow frames, {} waiting for 3D now; ~{:.0f} us per read",
-			last, s.streamed, s.late, s.overflowFrames, s.waiting3D, classifyEstimateMs_ * 1000.0);
+		                                  std::format("last loading screen: {} lights read behind it ({} at the teleport's end, {} on its frames, {} at the save load) in {:.1f} ms, {} in its black-screen window, {} waiting for 3D{}",
+											  s.arrival + s.loadingFrames + s.saveLoad, s.arrival, s.loadingFrames, s.saveLoad, s.loadMs, s.black, s.skipped3D, s.capHit ? ", 250 ms cap hit" : "");
+		return std::format("running: {}; since then {} read while streaming ({} near the camera: lr_classify_late), {} overflow frames, {} deferred for a fixture without its mesh, {} read after waiting 300 frames for 3D, {} waiting for 3D now; ~{:.0f} us per read",
+			last, s.streamed, s.late, s.overflowFrames, s.deferredNeighbour, s.gaveUp, s.waiting3D, classifyEstimateMs_ * 1000.0);
 	}
 
 	double Registry::TakeTraceClassifyMs()

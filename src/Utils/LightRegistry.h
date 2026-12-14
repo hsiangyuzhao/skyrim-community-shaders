@@ -38,8 +38,8 @@ namespace Util::LightRegistry
 		PresenceShare,
 		LodDimmer,
 		HistoryIdentity,
-		Trait,        // (S2.2 C1) the census classifier cache
-		Directional,  // (S2.2 C6) the sun / moon hand-over
+		Trait,        // (S2.2 C1) the census classifier cache (TEMPORARY, S2.2b: delete with the Mirror Check)
+		Directional,  // (S2.2 C6) the sun / moon hand-over (TEMPORARY, S2.2b: delete with the Mirror Check)
 		Count
 	};
 	[[nodiscard]] const char* KindName(Kind a_kind);
@@ -100,7 +100,12 @@ namespace Util::LightRegistry
 		/// Present (State::Reset), once per presented frame: event sinks, the pass behind a loading screen, the GPU table.
 		void OnPresent();
 		void OnLoadingMenu(bool a_open);
+		void OnFaderMenu(bool a_open);  // (S2.2a-fix F3)
 		void OnPositionPlayer(int a_stage);
+		/// (S2.2a-fix F3) SKSE kPostLoadGame (main thread, behind the loading screen of a save load): the load pass.
+		void OnPostLoadGame();
+		/// (S2.2a-fix F3) SKSE kDataLoaded (main thread): the world thread, before the first frame list.
+		void SetMainThread();
 		/// F7 lr_classify_ms / lr_classify_late / lr_classify_overflow since the previous row.
 		double TakeTraceClassifyMs();
 		std::uint32_t TakeTraceClassifyLate();
@@ -209,10 +214,13 @@ namespace Util::LightRegistry
 		{
 			Arrival,       // the teleport's finish, behind the loading screen
 			LoadingFrame,  // a frame behind the loading screen
-			FirstFrame     // the first world frame after it (what was left)
+			SaveLoad       // (S2.2a-fix F3) SKSE's post-load-game, behind a save load's loading screen
 		};
 		void LoadPass(PassWhy a_why);
-		void RunQueue();
+		void RunQueue(bool a_black);
+		[[nodiscard]] bool OnWorldThread() const;
+		[[nodiscard]] double BlackWindowMs() const;
+		LightRegistryCore::DeferTable deferred_;  // (S2.2a-fix F4)
 		void RegisterSinks();
 		void PublishFrame();  // (S2.2 C4)
 		std::uint32_t publishFrame_ = UINT32_MAX;
@@ -250,7 +258,9 @@ namespace Util::LightRegistry
 		double classifyEstimateMs_ = LightRegistryCore::kClassifyEstimateStartMs;
 		struct ClassifyStats
 		{
-			std::uint32_t arrival = 0, loadingFrames = 0, firstFrame = 0, skipped3D = 0;  // the last loading screen
+			std::uint32_t arrival = 0, loadingFrames = 0, saveLoad = 0, skipped3D = 0;  // the last loading screen
+			std::uint32_t black = 0;                                                     // read in its black-screen window
+			std::uint64_t deferredNeighbour = 0, gaveUp = 0;                             // (S2.2a-fix F4) since then
 			double loadMs = 0.0;
 			bool capHit = false;
 			std::uint64_t streamed = 0, late = 0, overflowFrames = 0;  // since then
