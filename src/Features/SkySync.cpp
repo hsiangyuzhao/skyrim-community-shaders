@@ -217,9 +217,10 @@ void SkySync::Update(const RE::Sky* sky)
 		const auto* oldWorldspace = currentCellWorldspace;
 		if (cell) {
 			SetSkyRotation(sky, cell);
-			if (hadCell && (cell->IsInteriorCell() != wasInterior || cell->GetRuntimeData().worldSpace != oldWorldspace))
+			if (hadCell && (cell->IsInteriorCell() != wasInterior || cell->GetRuntimeData().worldSpace != oldWorldspace)) {
 				combinedHandover.Reset();
-				Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6)
+				Util::LightRegistry::Get().Handover().Reset();  // (S2.2 C6; S2.2a-fix B1: inside the condition)
+			}
 		} else {
 			currentCell = nullptr;
 			currentCellValid = false;
