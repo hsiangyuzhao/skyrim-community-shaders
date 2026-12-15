@@ -562,6 +562,10 @@ namespace RayTracingPointLights
 		/// (54c) Fidelity pair "CPU section": the complete selection state (slots, per-light history: smoothing, peaks, steady positions, groups,
 		/// fades; group memory, wall-test pairs, clocks, counters) as one deterministic blob (maps in key order; layout in o_layout).
 		void StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout) const;
+		/// (S3.1b C10, tools\screfrender\s31b-definitions.md B2) StateBlob read back into this Selector (SelectorState.cpp): every section, the
+		/// unordered maps rebuilt with the recorded bucket count and iteration order, that order proved (o_orderReproduced; false for a v2
+		/// blob, which loads with registrySerial 0). False with o_error on a malformed blob. For the selector replay (tools\screplay).
+		bool LoadStateBlob(const std::uint8_t* a_data, std::size_t a_size, std::string& o_error, bool* o_orderReproduced = nullptr);
 		/// (46x) Slots of this frame's sources with their own emitter radius (kSourceEmitter), for the denoiser.
 		[[nodiscard]] std::uint64_t EmitterSlots() const { return emitterSlots_; }
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.
