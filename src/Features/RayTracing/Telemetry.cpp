@@ -251,6 +251,13 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["denoiser"] = settings.Denoiser;
 	j["point_denoiser"] = settings.PointDenoiser;  // (50b) 0 off, 1 penumbra, 2 penumbra v2, 3 DLSS RR
 	j["point_denoiser_effective"] = pointModeThisFrame;
+	{
+		// (S3.2 C3) Denoise Status: per registry entry, running + route or the reason (G8).
+		nlohmann::json routes = nlohmann::json::object();
+		for (const auto& line : DenoiseLines())
+			routes[std::string(line.id)] = { { "running", line.running }, { "route", line.route }, { "why", line.why } };
+		j["denoise_routes"] = std::move(routes);
+	}
 	j["point_blue_noise"] = settings.PointBlueNoise ? (backend.PointBlueNoiseFailed() ? "failed" : "on") : "off";
 	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";

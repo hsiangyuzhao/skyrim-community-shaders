@@ -1110,6 +1110,17 @@ public:
 	bool countUnanswered = false;
 	/// Diagnostics > Visibility Status: the receiver classes' unanswered counts (ReceiverClasses.h), one line each.
 	void DrawVisibilityStatus();
+	/// (S3.2 C3) Diagnostics > Denoise Status (Denoise.cpp): one line per denoise registry entry (DenoiseRegistry.h), "running" and its
+	/// route, or the reason it is not running (G8). Also the F12 "denoise_routes" object.
+	struct DenoiseLine
+	{
+		std::string_view id;
+		bool running = false;
+		std::string route;  // what runs (or would run)
+		std::string why;    // DenoiseRoute::ReasonText + detail
+	};
+	[[nodiscard]] std::vector<DenoiseLine> DenoiseLines() const;
+	void DrawDenoiseStatus() const;
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;

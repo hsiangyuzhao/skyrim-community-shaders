@@ -764,6 +764,7 @@ void RayTracing::DrawDiagnostics()
 				                    dbgBlockerLight == 7 ? "Nothing drawn: no sun trace here (indoors, or Sun Shadows Off)." :
 				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
 		}
+		DrawDenoiseStatus();  // (S3.2 C3) Denoise Status (alphabetical: after Debug View, before Flight Recorder)
 		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved. (54e review) Its own header, so it does not
 		// read as part of the debug view's controls above.
 		ImGui::SeparatorText("Flight Recorder");
