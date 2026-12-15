@@ -1966,79 +1966,10 @@ void RayTracing::ClearShaderCache()
 
 void RayTracing::PrecompileShaders()
 {
-	// (46p) What the first traced frame would compile on the spot (26.6 ms in 46o's post-load log): the same getters, now.
-	if (!loaded || !RtWanted())
-		return;
-	GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
-	if (PointLightsOn() && (settings.PointBodyBeam || settings.PointBodyLamp))  // (53r)
-		GetShaderDefined(prepareBodyCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS (body mark)", "RT_BODY_MARK");
-	if (SunOn())
-		GetShader(combineCS, L"Data\\Shaders\\RayTracing\\CombineCS.hlsl", "CombineCS");
-	if (SunOn())  // (47z) Keep Buildings in the Game's Sun Shadow Map (always on since 48o)
-		GetShader(forwardMergeCS, L"Data\\Shaders\\RayTracing\\ForwardShadowMergeCS.hlsl", "ForwardShadowMergeCS");
-	if (SunOn() && (ValidDenoiser(settings.Denoiser) == static_cast<int>(DenoiserMode::Penumbra) ||
-	                 (ValidDenoiser(settings.Denoiser) == static_cast<int>(DenoiserMode::DLSSRR) && ValidDenoiser(settings.SunDenoiserNonRR) == static_cast<int>(DenoiserMode::Penumbra)))) {  // (53ad) + RR selected, not running
-		GetShader(denoiseTileCS, L"Data\\Shaders\\RayTracing\\DenoiseTileCS.hlsl", "DenoiseTileCS");
-		GetShaderDefined(denoiseHalfHCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (half)", "DENOISE_HALF");
-		GetShaderDefined(denoiseHCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS", nullptr);
-		GetShaderDefined(denoiseHalfVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (half, vertical)", "DENOISE_HALF,DENOISE_VERTICAL");
-		GetShaderDefined(denoiseVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (vertical)", "DENOISE_VERTICAL");
-	}
-	if (settings.PointLights) {
-		// (50b) Penumbra v2 / DLSS RR. (S3.2 C5) The plans these modes can run with the settings as they are (PointV2Plan.h), both widths
-		// (Extra Lights Where Crowded can ask for slots 4 - 5 anywhere): Penumbra v2 the chain (with motion vectors: they exist from the first
-		// frame on), DLSS RR PointDenoiseV2CS with and without them (Off is not offered: a saved 0 loads as Penumbra v2) (the 50b / 50e / 50g variants as before).
-		for (const int mode : { static_cast<int>(kPointV2), static_cast<int>(kPointRR) })
-			for (const bool wide : { false, true })
-				for (const bool motion : { true, false }) {
-					if (mode == kPointV2 && !motion)
-						continue;
-					PointV2Plan::In in = PointV2PlanInput(mode, wide, motion, false);
-					in.k4 = true;  // (the tile mask passes too)
-					in.wideSRV = true;
-					for (const auto& pass : PointV2Plan::Build(in).passes)
-						PointV2PassShader(pass);
-				}
-		if (settings.PointLights && !pointRemFailed)  // (53ak) the Remainder's REM_LDS temporal pass (Penumbra v2 chain frames)
-			GetShaderDefined(pointRemTemporalLdsCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal, REM_LDS)", "REM_TEMPORAL,REM_LDS");
-		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
-	}
-	if (settings.PointLights && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser); (50r) fixed on
-		GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
-		GetShaderDefined(pointRemTemporalCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal)", "REM_TEMPORAL");
-	}
-	if (settings.AO) {
-		// (46t) The RTAO filter of the current switches (the others compile when first switched on).
-		const wchar_t* kFilter = L"Data\\Shaders\\RayTracing\\RTAOFilterCS.hlsl";
-		GetShader(aoTemporalCS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS");
-		GetShader(aoCompositeCS, L"Data\\Shaders\\RayTracing\\RTAOCompositeCS.hlsl", "RTAOCompositeCS");
-		const AOTierParams aoTier = ResolveAOTier();
-		if (aoTier.fullResFilter) {
-			GetShaderDefined(aoFFullHCS, kFilter, "RTAOFilterCS (full, horizontal)", "RTAO_FULL");
-			GetShaderDefined(aoFFullVCS, kFilter, "RTAOFilterCS (full, vertical)", "RTAO_FULL,RTAO_VERTICAL");
-		} else {
-			GetShaderDefined(aoFDownCS, kFilter, "RTAOFilterCS (down)", "RTAO_DOWN");
-			GetShaderDefined(aoFBlurHCS, kFilter, "RTAOFilterCS (blur)", "RTAO_BLUR");
-			GetShaderDefined(aoFBlurVCS, kFilter, "RTAOFilterCS (blur, vertical)", "RTAO_BLUR,RTAO_VERTICAL");
-			GetShaderDefined(aoFUpCS, kFilter, "RTAOFilterCS (up)", "RTAO_UP");
-		}
-		GetShaderDefined(aoFDetailCS, kFilter, "RTAOFilterCS (detail)", "RTAO_DETAIL");
-		GetShaderDefined(aoDetailTemporalCS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (detail)", "RTAO_DETAIL_HISTORY");
-		if (settings.AOSpecOcc) {  // (49a)
-			GetShader(specOccHCS, L"Data\\Shaders\\RayTracing\\RTSpecOccCS.hlsl", "RTSpecOccCS (horizontal)");
-			GetShaderDefined(specOccVCS, L"Data\\Shaders\\RayTracing\\RTSpecOccCS.hlsl", "RTSpecOccCS (vertical)", "RTSO_VERTICAL");
-		}
-		if (settings.AOTemporal && aoTier.temporalV2)  // (47l)
-			GetShaderDefined(aoTemporalV2CS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (v2)", "RTAO_TEMPORAL_V2");
-		// (47r) RTAO: Filter Only Where Traced (always on since 48o).
-		GetShaderDefined(aoTileMarkCS, kFilter, "RTAOFilterCS (tile mark)", "RTAO_TILE_MARK");
-		GetShaderDefined(aoTileDistHCS, kFilter, "RTAOFilterCS (tile distance)", "RTAO_TILE_DIST");
-		GetShaderDefined(aoTileDistVCS, kFilter, "RTAOFilterCS (tile distance, vertical)", "RTAO_TILE_DIST,RTAO_VERTICAL");
-		if (settings.AOTemporal && aoTier.temporalV2)
-			GetShaderDefined(aoTemporalV2WideCS, L"Data\\Shaders\\RayTracing\\RTAOTemporalCS.hlsl", "RTAOTemporalCS (v2, 16x16)", "RTAO_TEMPORAL_V2,RTAO_WIDE");
-		if (aoTier.broadRate > 0)  // (50m) (50r) checkerboard reconstruction fixed on
-			GetShader(aoResolveCS, L"Data\\Shaders\\RayTracing\\RTAOResolveCS.hlsl", "RTAOResolveCS");
-	}
+	// (46p) What the first traced frame would compile on the spot (26.6 ms in 46o's post-load log). (S3.3 C5) Driven by the Prewarm.h key
+	// table (the 46p list plus SIGMA, AO Smooth Normals, the water prep and the SSS caster tiles), the point plans with their failure
+	// ladder; RayTracingSchedule.cpp.
+	RunPrewarm(PrewarmWhen::kMainMenu);
 }
 
 bool RayTracing::PointDenoiserDebugView() const
@@ -2147,6 +2078,7 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
+		NoteShaderCompile(a_path, nullptr, a_name);  // (S3.3) prewarm / loading / menu / visible / diagnostic
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, {}, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
@@ -2354,6 +2286,7 @@ bool RayTracing::EnsureDenoiser(bool a_half)
 ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name, const char* a_define)
 {
 	if (!a_shader) {
+		NoteShaderCompile(a_path, a_define, a_name);  // (S3.3)
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_define) {
 			// (45l) Several defines separated by ','.
@@ -5572,6 +5505,7 @@ void RayTracing::PrepWaterDistance(ID3D11DeviceContext* a_context, bool a_point,
 		constants = waterPrepReflectCB->CB();
 	} else {
 		if (!waterPrepCS) {
+			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", nullptr, "WaterPrepCS");  // (S3.3) prewarmed (G-c)
 			waterPrepCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\WaterPrepCS.hlsl", {}, "cs_5_0")));
 			if (!waterPrepCS) {
 				logger::warn("[RayTracing] Point Light Shadows on Water: WaterPrepCS did not compile; switched off");
@@ -5969,6 +5903,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// (48e) The plain variant only where RTAO's smooth normals read it (synchronous on first use, as before 48d); for the reflection rays
 	// alone it is not needed (48d compiled it anyway).
 	if (tierSmooth && !aoNormalCS) {
+		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
 		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", {}, "cs_5_0")));
 		if (!aoNormalCS) {
 			aoSmoothFault = "AONormalPrepCS did not compile";
@@ -7107,6 +7042,54 @@ void RayTracing::FinishPointLights()
 	}
 }
 
+bool RayTracing::PointV2ApplyFailure(PointV2Plan::Fallback a_fallback, const PointV2Plan::Pass& a_pass, bool& io_wide)
+{
+	// (S3.3 C5) A Penumbra v2 / decode pass that did not compile (PointV2Plan::OnShaderFailed): the part it belongs to off this session (its
+	// latch and log line, the S3.2 SF1 narrow fallbacks), or false for the chain / decode itself. FinishPointLightsV2 and the prewarm
+	// (RunPrewarm, G-f) share it, so a variant that fails latches the same way in loading as on a visible frame.
+	switch (a_fallback) {
+	case PointV2Plan::Fallback::kMatch:
+		pointV2MatchFailed = true;
+		logger::warn("[RayTracing] {} [{}] did not compile: Penumbra v2: Precise Surface Match is off this session", a_pass.file, a_pass.defines);
+		break;
+	case PointV2Plan::Fallback::kClean:
+		pointV2CleanFailed = true;
+		logger::warn("[RayTracing] {} [{}] did not compile: Moving Characters: Clean Shadow History is off this session", a_pass.file, a_pass.defines);
+		break;
+	case PointV2Plan::Fallback::kWide:
+		if (!pointWideDenoiseFailed) {
+			pointWideDenoiseFailed = true;
+			logger::warn("[RayTracing] {} [{}] did not compile: 4 lights per pixel are traced from now on", a_pass.file, a_pass.defines);
+		}
+		io_wide = false;
+		break;
+	case PointV2Plan::Fallback::kWideTiles:
+		pointWideTilesFailed = true;
+		logger::warn("[RayTracing] Extra Lights: Skip Where Unused: {} did not compile: off this session", a_pass.file);
+		break;
+	case PointV2Plan::Fallback::kTileClass:
+		pointTileClassFailed = true;
+		ReleasePointTileClass();
+		logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
+		break;
+	case PointV2Plan::Fallback::kAntiLag:
+		pointV2StabVarFailed = true;
+		logger::warn("[RayTracing] PointDenoiseV2StabCS (PL_ANTILAG) did not compile: Penumbra v2: Anti-Lag is off this session");
+		break;
+	case PointV2Plan::Fallback::kRingFix:
+		pointV2RingFixFailed = true;
+		logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
+		break;
+	case PointV2Plan::Fallback::kFixPerf:
+		pointV2FixPerfFailed = true;
+		logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
+		break;
+	default:
+		return false;  // kFail: the chain (Penumbra v2) or the decode (DLSS RR / Off): the caller takes the ladder's next rung
+	}
+	return true;
+}
+
 void RayTracing::FinishPointLightsV2(int a_mode)
 {
 	// (50b) PointDenoiseV2CS: DLSS RR (Lighting reads the decoded rays; the filtered copy for the lit effects) or Off (3x3 only, no history).
@@ -7132,8 +7115,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		const std::uint64_t key = PointV2Plan::Key(in);
 		auto it = pointV2Plans.find(key);
 		if (it == pointV2Plans.end()) {
-			if (pointV2Plans.size() >= 64)
-				pointV2Plans.clear();  // (not reached in play: a handful of inputs occur)
+			if (pointV2Plans.size() >= kPointV2PlanCap)
+				pointV2Plans.clear();  // (not reached in play: the prewarm plans at most 2 x 256 inputs, S3.3 G-g)
 			it = pointV2Plans.emplace(key, PointV2PlanEntry{ PointV2Plan::Build(in) }).first;
 		}
 		entry = &it->second;
@@ -7157,47 +7140,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 				continue;
 			// A shader that did not compile: the part it belongs to off this session (PointV2Plan::OnShaderFailed, S3.2 SF1: the narrow
 			// fallbacks of spec-s32 section 2.3, in the chain as in DLSS RR / Off), or the chain / decode itself (the ladder's next rung).
-			switch (PointV2Plan::OnShaderFailed(plan, pass.shader, wide)) {
-			case PointV2Plan::Fallback::kMatch:
-				pointV2MatchFailed = true;
-				logger::warn("[RayTracing] {} [{}] did not compile: Penumbra v2: Precise Surface Match is off this session", pass.file, pass.defines);
-				break;
-			case PointV2Plan::Fallback::kClean:
-				pointV2CleanFailed = true;
-				logger::warn("[RayTracing] {} [{}] did not compile: Moving Characters: Clean Shadow History is off this session", pass.file, pass.defines);
-				break;
-			case PointV2Plan::Fallback::kWide:
-				if (!pointWideDenoiseFailed) {
-					pointWideDenoiseFailed = true;
-					logger::warn("[RayTracing] {} [{}] did not compile: 4 lights per pixel are traced from now on", pass.file, pass.defines);
-				}
-				wide = false;
-				break;
-			case PointV2Plan::Fallback::kWideTiles:
-				pointWideTilesFailed = true;
-				logger::warn("[RayTracing] Extra Lights: Skip Where Unused: {} did not compile: off this session", pass.file);
-				break;
-			case PointV2Plan::Fallback::kTileClass:
-				pointTileClassFailed = true;
-				ReleasePointTileClass();
-				logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
-				break;
-			case PointV2Plan::Fallback::kAntiLag:
-				pointV2StabVarFailed = true;
-				logger::warn("[RayTracing] PointDenoiseV2StabCS (PL_ANTILAG) did not compile: Penumbra v2: Anti-Lag is off this session");
-				break;
-			case PointV2Plan::Fallback::kRingFix:
-				pointV2RingFixFailed = true;
-				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
-				break;
-			case PointV2Plan::Fallback::kFixPerf:
-				pointV2FixPerfFailed = true;
-				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
-				break;
-			default:
+			if (!PointV2ApplyFailure(PointV2Plan::OnShaderFailed(plan, pass.shader, wide), pass, wide))  // (S3.3 C5) shared with the prewarm's ladder
 				failure = plan.chain ? "a Penumbra v2 shader did not compile" : "PointDenoiseV2CS did not compile";
-				break;
-			}
 			replan = true;
 		}
 		if (replan || failure)

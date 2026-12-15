@@ -3,10 +3,15 @@
 // static_asserts); this counts and reports a step that finished after its consumer, or whose cross-queue wait is missing.
 #include "RayTracing.h"
 
+#include "Features/RayTracing/DenoiseRoute.h"
+#include "Features/ScreenSpaceShadows.h"
+#include "Menu.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
 
+#include <algorithm>
 #include <cassert>
+#include <chrono>
 
 void RayTracing::ScheduleViolation(Schedule::Step a_step, std::string_view a_rule)
 {
@@ -128,4 +133,311 @@ void RayTracing::FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail
 		}
 		a_detail.dnGpuMs[e] = sum;
 	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// (S3.3 C5) Prewarm (Prewarm.h, s33-definitions S33.4)
+// ---------------------------------------------------------------------------------------------
+
+Prewarm::View RayTracing::PrewarmViewNow() const
+{
+	Prewarm::View v;
+	v.rtWanted = loaded && RtWanted();
+	v.sunOn = SunOn();
+	const int sun = ValidDenoiser(settings.Denoiser), sunNonRR = ValidDenoiser(settings.SunDenoiserNonRR);
+	constexpr int kPenumbra = static_cast<int>(DenoiserMode::Penumbra), kSigma = static_cast<int>(DenoiserMode::Sigma),
+				  kRR = static_cast<int>(DenoiserMode::DLSSRR);
+	v.sunPenumbra = sun == kPenumbra || (sun == kRR && sunNonRR == kPenumbra);
+	v.sunSigma = sigmaFault.empty() && (sun == kSigma || (sun == kRR && sunNonRR == kSigma));
+	v.sigmaThin = settings.SigmaThinBackFacing && !sigmaThinFailed;
+	v.pointLights = settings.PointLights;
+	v.bodyMark = PointLightsOn() && (settings.PointBodyBeam || settings.PointBodyLamp);
+	v.pointRemFailed = pointRemFailed;
+	v.pointRemLdsFailed = pointV2RemSharedFailed;
+	v.ao = settings.AO;
+	const AOTierParams tier = ResolveAOTier();
+	v.aoFullRes = tier.fullResFilter;
+	v.aoSpecOcc = settings.AOSpecOcc;
+	v.aoTemporalV2 = settings.AOTemporal && tier.temporalV2;
+	v.aoBroad = tier.broadRate > 0;
+	v.aoSmoothNormals = tier.smoothNormals && aoSmoothFault.empty();
+	v.waterPoint = PointLightsOn() && pointWaterOn;
+	v.sssCasterTiles = SunOn() && globals::features::screenSpaceShadows.loaded;
+	v.pointChoice = DenoiseRoute::ClampPoint(settings.PointDenoiser);
+	v.pointNonRR = DenoiseRoute::ClampPoint(settings.PointDenoiserNonRR);
+	v.pointChainFailed = pointV2ChainFailed;
+	v.pointDecodeFailed = pointV2DecodeFailed;
+	return v;
+}
+
+winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
+{
+	using Prewarm::Id;
+	switch (a_id) {
+	case Id::kPrepare:
+		return prepareCS;
+	case Id::kPrepareBody:
+		return prepareBodyCS;
+	case Id::kCombine:
+		return combineCS;
+	case Id::kForwardMerge:
+		return forwardMergeCS;
+	case Id::kDenoiseTile:
+		return denoiseTileCS;
+	case Id::kDenoiseHalfH:
+		return denoiseHalfHCS;
+	case Id::kDenoiseH:
+		return denoiseHCS;
+	case Id::kDenoiseHalfV:
+		return denoiseHalfVCS;
+	case Id::kDenoiseV:
+		return denoiseVCS;
+	case Id::kSigmaPrep:
+		return sigmaPrepCS;
+	case Id::kSigmaPrepThin:
+		return sigmaThinPrepCS;
+	case Id::kPointRem:
+		return pointRemCS;
+	case Id::kPointRemTemporal:
+		return pointRemTemporalCS;
+	case Id::kPointRemTemporalLds:
+		return pointRemTemporalLdsCS;
+	case Id::kPointMask:
+		return pointMaskCS;
+	case Id::kAOTemporal:
+		return aoTemporalCS;
+	case Id::kAOComposite:
+		return aoCompositeCS;
+	case Id::kAOFFullH:
+		return aoFFullHCS;
+	case Id::kAOFFullV:
+		return aoFFullVCS;
+	case Id::kAOFDown:
+		return aoFDownCS;
+	case Id::kAOFBlurH:
+		return aoFBlurHCS;
+	case Id::kAOFBlurV:
+		return aoFBlurVCS;
+	case Id::kAOFUp:
+		return aoFUpCS;
+	case Id::kAOFDetail:
+		return aoFDetailCS;
+	case Id::kAODetailTemporal:
+		return aoDetailTemporalCS;
+	case Id::kSpecOccH:
+		return specOccHCS;
+	case Id::kSpecOccV:
+		return specOccVCS;
+	case Id::kAOTemporalV2:
+		return aoTemporalV2CS;
+	case Id::kAOTileMark:
+		return aoTileMarkCS;
+	case Id::kAOTileDistH:
+		return aoTileDistHCS;
+	case Id::kAOTileDistV:
+		return aoTileDistVCS;
+	case Id::kAOTemporalV2Wide:
+		return aoTemporalV2WideCS;
+	case Id::kAOResolve:
+		return aoResolveCS;
+	case Id::kAONormalPrep:
+		return aoNormalCS;
+	case Id::kWaterPrep:
+		return waterPrepCS;
+	case Id::kSSSCasterTiles:
+	default:
+		return sssCasterTilesCS;
+	}
+}
+
+bool RayTracing::PrewarmCompile(Prewarm::Id a_id)
+{
+	// The same getter, file, defines and label as the pass that uses it (the same compiled shader and disk-cache entry).
+	const Prewarm::Row& row = Prewarm::Get(a_id);
+	auto& slot = PrewarmSlot(a_id);
+	if (slot)
+		return true;
+	std::wstring path = L"Data\\Shaders\\RayTracing\\";
+	for (const char c : row.file)
+		path.push_back(static_cast<wchar_t>(c));
+	const std::string label(row.label), defines(row.defines);
+	return (defines.empty() ? GetShader(slot, path.c_str(), label.c_str()) : GetShaderDefined(slot, path.c_str(), label.c_str(), defines.c_str())) != nullptr;
+}
+
+void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& io_m, std::uint32_t& io_n)
+{
+	// (G-f, G-g) Every route the settings reach x every runtime input (Prewarm::PointInput): planned, its shaders compiled, the S3.2 failure
+	// ladder run on a failure exactly as FinishPointLightsV2 runs it (PointV2ApplyFailure), the settled plan and its shaders left in
+	// pointV2Plans: the visible frame only looks them up.
+	std::vector<std::string> keys;  // distinct pass shaders (file|defines): m and n
+	std::vector<bool> keysReady;
+	const Prewarm::Modes modes = Prewarm::PointModes(a_view);
+	for (std::size_t r = 0; r < modes.count; ++r) {
+		const int mode = modes.mode[r];
+		for (std::uint32_t bits = 0; bits < Prewarm::kPointRuntimeCombos; ++bits) {
+			for (int attempt = 0; attempt < 16; ++attempt) {
+				if ((mode == kPointV2 && pointV2ChainFailed) || (mode != kPointV2 && pointV2DecodeFailed))
+					break;
+				const PointV2Plan::In in = Prewarm::PointInput(PointV2PlanInput(mode, false, false, false), mode, bits, pointWideDenoiseFailed);
+				const std::uint64_t key = PointV2Plan::Key(in);
+				auto it = pointV2Plans.find(key);
+				if (it == pointV2Plans.end()) {
+					if (pointV2Plans.size() >= kPointV2PlanCap)
+						pointV2Plans.clear();
+					it = pointV2Plans.emplace(key, PointV2PlanEntry{ PointV2Plan::Build(in) }).first;
+				}
+				PointV2PlanEntry& entry = it->second;
+				const PointV2Plan::Plan& plan = entry.plan;
+				bool replan = false, failed = plan.passes.size() > entry.shaders.size();
+				for (std::size_t i = 0; i < plan.passes.size() && !failed && !replan; ++i) {
+					const auto& pass = plan.passes[i];
+					ID3D11ComputeShader* shader = entry.shadersReady ? entry.shaders[i] : PointV2PassShader(pass);
+					const std::string passKey = pass.file + "|" + pass.defines;
+					const auto found = std::find(keys.begin(), keys.end(), passKey);
+					if (found == keys.end()) {
+						keys.push_back(passKey);
+						keysReady.push_back(shader != nullptr);
+					} else if (shader)
+						keysReady[static_cast<std::size_t>(found - keys.begin())] = true;
+					if (shader) {
+						entry.shaders[i] = shader;
+						continue;
+					}
+					bool wide = in.wide;
+#ifndef S33_MUTATE_LADDER  // (schedule_test mirrors this: the prewarm without the ladder)
+					if (!PointV2ApplyFailure(PointV2Plan::OnShaderFailed(plan, pass.shader, wide), pass, wide))
+						failed = true;
+					else
+						replan = true;
+#else
+					failed = true;
+#endif
+				}
+				if (failed) {
+					// The chain / decode itself: the ladder's next rung for the session (as FinishPointLightsV2: FinishPointLights then takes it).
+					(mode == kPointV2 ? pointV2ChainFailed : pointV2DecodeFailed) = true;
+					logger::error("[RayTracing] Point Light Shadows denoiser {}: a shader did not compile at the prewarm (the next rung of the ladder from now on)",
+						mode == kPointRR ? "DLSS RR" : "Penumbra v2");
+					break;
+				}
+				if (!replan) {
+					entry.shadersReady = true;
+					break;
+				}
+			}
+		}
+	}
+	io_m += static_cast<std::uint32_t>(keys.size());
+	for (const bool ready : keysReady)
+		io_n += ready ? 1u : 0u;
+}
+
+void RayTracing::RunPrewarm(PrewarmWhen a_when)
+{
+	// (S3.3 C5) Main menu (PrecompileShaders, once) and, from C6, the first loading-screen frame of every loading screen. Runs to the end:
+	// no time slice, nothing spread over visible frames (spec-s33 2.5). Keys already compiled return at once.
+	if (!loaded || !RtWanted())
+		return;
+	const auto start = std::chrono::steady_clock::now();
+	prewarmActive = true;
+	const std::uint64_t compiledBefore = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kPrewarm)];
+	std::uint32_t m = 0, n = 0;
+	// Non-point keys. A failing key takes its session latch as the pass would (the same log line), and the keys are worked out again with
+	// the latch (SIGMA thin -> plain, REM_LDS -> plain temporal): at most a few rounds.
+	Prewarm::KeySet done;
+	for (int round = 0; round < 4; ++round) {
+		const Prewarm::KeySet keys = Prewarm::NonPointKeys(PrewarmViewNow());
+		bool changed = false;
+		for (std::size_t i = 0; i < keys.count; ++i) {
+			const Prewarm::Id id = keys.ids[i];
+			if (done.Has(id))
+				continue;
+			done.Add(id);
+			if (PrewarmCompile(id))
+				continue;
+			switch (id) {
+			case Prewarm::Id::kSigmaPrepThin:
+				sigmaThinFailed = true;
+				logger::warn("[RayTracing] SigmaPrepCS (SIGMA_THIN_TRACE) did not compile: SIGMA: Shadow From Trace Only is off this session");
+				changed = true;
+				break;
+			case Prewarm::Id::kPointRemTemporalLds:
+				pointV2RemSharedFailed = true;
+				logger::warn("[RayTracing] PointRemainderCS (REM_LDS) did not compile: Shared-Memory Remainder is off this session");
+				changed = true;
+				break;
+			case Prewarm::Id::kPointRem:
+			case Prewarm::Id::kPointRemTemporal:
+				if (!pointRemFailed) {
+					pointRemFailed = true;
+					logger::warn("[RayTracing] PointRemainderCS did not compile: Remainder Ray is off this session");
+				}
+				break;
+			case Prewarm::Id::kWaterPrep:
+				logger::warn("[RayTracing] Point Light Shadows on Water: WaterPrepCS did not compile; switched off");
+				pointWaterOn = false;
+				break;
+			case Prewarm::Id::kAONormalPrep:
+				aoSmoothFault = "AONormalPrepCS did not compile";
+				logger::warn("[RayTracing] RTAO: Smooth Normals: {}; switched off for this session", aoSmoothFault);
+				if (backend.HasAONormalTexture())
+					backend.ReleaseAONormalTexture();
+				break;
+			default:
+				break;  // the getter logged it; the pass that uses it falls back as before
+			}
+		}
+		if (!changed)
+			break;
+	}
+	{
+		const Prewarm::KeySet keys = Prewarm::NonPointKeys(PrewarmViewNow());
+		m += static_cast<std::uint32_t>(keys.count);
+		for (std::size_t i = 0; i < keys.count; ++i)
+			n += PrewarmSlot(keys.ids[i]) ? 1u : 0u;
+	}
+	PrewarmPointPlans(PrewarmViewNow(), m, n);
+	prewarmActive = false;
+	prewarmM = m;
+	prewarmN = n;
+	prewarmCompiled = static_cast<std::uint32_t>(compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kPrewarm)] - compiledBefore);
+	prewarmLastMs = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+	prewarmLastTopUp = a_when == PrewarmWhen::kTopUp;
+	++prewarmRuns;
+	logger::info("[Precompile] S3.3 {}: {} of {} ready, compiled {}, {:.1f} ms", a_when == PrewarmWhen::kTopUp ? "top-up" : "main menu", n, m, prewarmCompiled,
+		prewarmLastMs);
+}
+
+void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines, const char* a_name)
+{
+	// (S3.3 C5 / C7) Every RT getter about to compile (its slot is empty): counted by class (Prewarm::Classify).
+	std::string file;
+	if (a_path)
+		for (const wchar_t c : Prewarm::FileOfW(a_path))
+			file.push_back(static_cast<char>(c));
+	const bool covered = Prewarm::Covers(file, a_defines ? std::string_view(a_defines) : std::string_view());
+	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), covered, CompileWithMenuOpen());
+	++compileCounts[static_cast<std::size_t>(c)];
+	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
+		const std::string key = file + "|" + (a_defines ? a_defines : "");
+		if (std::find(missLogged.begin(), missLogged.end(), key) == missLogged.end()) {
+			missLogged.push_back(key);
+			logger::warn("[RayTracing] Schedule: {} compiled on a {} frame (not prewarmed; s33-definitions S33.4)", a_name ? a_name : file.c_str(),
+				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu");
+		}
+	}
+}
+
+bool RayTracing::CompileIsLoadingTime() const
+{
+	// Behind a loading screen, on the loading pump's frames or at the main menu: load work, not a miss.
+	if (loadingOpen.load() || phase == Phase::Loading)
+		return true;
+	const auto* ui = globals::game::ui;
+	return ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+}
+
+bool RayTracing::CompileWithMenuOpen() const
+{
+	return globals::menu && globals::menu->IsEnabled;
 }

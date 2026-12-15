@@ -10,6 +10,7 @@
 #include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/PointV2Plan.h"  // (S3.2)
+#include "Features/RayTracing/Prewarm.h"  // (S3.3)
 #include "Features/RayTracing/Scene.h"
 #include "Features/RayTracing/SceneSnapshot.h"  // (54b)
 #include "Features/RayTracing/ScheduleSteps.h"  // (S3.3)
@@ -1035,7 +1036,8 @@ public:
 	virtual void RestoreDefaultSettings() override;
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
-	/// (46p) Precompile Lazy Shaders: the D3D11 passes the current settings will use (main thread, outside the frame's passes).
+	/// (46p) Precompile Lazy Shaders: the D3D11 passes the current settings will use (main thread, outside the frame's passes). (S3.3 C5) The
+	/// main-menu run of RunPrewarm (Prewarm.h keys, the point plans with their failure ladder).
 	void PrecompileShaders();
 	virtual void DataLoaded() override;
 	virtual void PostPostLoad() override;
@@ -1998,7 +2000,7 @@ private:
 	/// (S3.2 C5) The plan's input from this frame's state and the settings (FinishPointLightsV2, PrecompileShaders).
 	PointV2Plan::In PointV2PlanInput(int a_mode, bool a_wide, bool a_motion, bool a_debug) const;
 	// (S3.2 N5) The built plans and their resolved shaders by PointV2Plan::Key (no per-frame vector / string work on the render thread): an
-	// entry is built the first time its input is seen and its shaders are looked up once; cleared with the shader cache, capped at 64.
+	// entry is built the first time its input is seen and its shaders are looked up once; cleared with the shader cache, capped at kPointV2PlanCap (S3.3: the prewarm fills it for every planned input, G-g).
 	struct PointV2PlanEntry
 	{
 		PointV2Plan::Plan plan;
@@ -2006,6 +2008,31 @@ private:
 		bool shadersReady = false;
 	};
 	std::unordered_map<std::uint64_t, PointV2PlanEntry> pointV2Plans;
+	static constexpr std::size_t kPointV2PlanCap = 1024;  // (S3.3) 2 routes x Prewarm::kPointRuntimeCombos, with room for a latch change
+	// (S3.3 C5) The shader prewarm (Prewarm.h; s33-definitions S33.4): main menu and the first loading-screen frame of every loading screen.
+	enum class PrewarmWhen : std::uint8_t
+	{
+		kMainMenu,
+		kTopUp
+	};
+	void RunPrewarm(PrewarmWhen a_when);
+	[[nodiscard]] Prewarm::View PrewarmViewNow() const;
+	winrt::com_ptr<ID3D11ComputeShader>& PrewarmSlot(Prewarm::Id a_id);
+	bool PrewarmCompile(Prewarm::Id a_id);
+	void PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& io_m, std::uint32_t& io_n);
+	bool PointV2ApplyFailure(PointV2Plan::Fallback a_fallback, const PointV2Plan::Pass& a_pass, bool& io_wide);
+	bool prewarmActive = false;       // inside RunPrewarm: a compile is the prewarm's own
+	std::uint32_t prewarmN = 0, prewarmM = 0;  // the last run: keys ready of keys reachable (non-point rows + distinct point pass shaders)
+	std::uint32_t prewarmCompiled = 0;  // ... of which compiled by that run
+	std::uint32_t prewarmRuns = 0;
+	float prewarmLastMs = -1.0f;
+	bool prewarmLastTopUp = false;
+	// (S3.3 C5 / C7) Compiles by class (Prewarm::CompileClass) since the session started; the keys already logged as a miss.
+	void NoteShaderCompile(const wchar_t* a_path, const char* a_defines, const char* a_name);
+	[[nodiscard]] bool CompileIsLoadingTime() const;
+	[[nodiscard]] bool CompileWithMenuOpen() const;
+	std::array<std::uint64_t, static_cast<std::size_t>(Prewarm::CompileClass::kCount)> compileCounts{};
+	std::vector<std::string> missLogged;
 	// (S3.3 C2) The deadline bookkeeping (Schedule::Tracker) and which steps were already logged this session.
 	void ScheduleDone(Schedule::Step a_step);
 	void ScheduleViolation(Schedule::Step a_step, std::string_view a_rule);
