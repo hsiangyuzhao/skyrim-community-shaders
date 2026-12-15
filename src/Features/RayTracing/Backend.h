@@ -1879,7 +1879,8 @@ namespace RayTracingRT
 			std::uint32_t instanceCapacity = 0;
 			std::uint64_t fenceValue = 0;
 			bool timestampsPending = false;
-			std::uint8_t tsScopes = 0;  // (S3.3 C3) Schedule::TsLayout pairs written by this submission, not read yet (bit = Pair)
+			std::uint8_t tsScopes = 0;  // (S3.3 C3) Schedule::TsLayout pairs written and resolved by this submission, not read yet (bit = Pair)
+			std::uint8_t tsEnded = 0;   // (S3.3 review SF1) pairs ended but not resolved yet (TsResolve at the end of a list moves them to tsScopes)
 			// (45h) This context's copy of the alpha records (upload heap, persistently mapped).
 			ComPtr<ID3D12Resource> alphaInfoBuffer;
 			void* alphaInfoMapped = nullptr;
@@ -2894,10 +2895,13 @@ namespace RayTracingRT
 		void StageReflectLamps(CommandContext& a_context, const FrameInput& a_input);
 		void StageNullReflectLamps();
 		void WritePointDescriptors();
-		// (S3.3 C3) A Schedule::TsLayout pair: begin / end in the list that records the work; End resolves the pair in that list and marks it on
-		// the context (CollectTimestamps reads it).
+		// (S3.3 C3) A Schedule::TsLayout pair: begin / end in the list that records the work (EndQuery only). (S3.3 review SF1) TsResolve, at the
+		// end of a list, resolves the ended pairs of a_mask in one ResolveQueryData per contiguous run (no mid-list resolve) and marks them on
+		// the context (CollectTimestamps reads them).
 		void TsBegin(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair);
 		void TsEnd(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair);
+		void TsResolve(ID3D12GraphicsCommandList* a_list, std::size_t a_index, std::uint32_t a_mask);
+		static constexpr std::uint32_t TsBit(Schedule::TsLayout::Pair a_pair) { return 1u << static_cast<std::uint32_t>(a_pair); }
 		void CollectScopeTimestamps(std::size_t a_index);
 		[[nodiscard]] std::size_t ContextIndex(const CommandContext& a_context) const { return static_cast<std::size_t>(&a_context - contexts_.data()); }
 		// (53aj) Hair: Own Shadow Rays: the hair pass in a_list (DepthMask readable; a_pointRoot: the point trace was just recorded in this list, so the

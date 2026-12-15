@@ -2145,6 +2145,7 @@ namespace RayTracingRT
 			sizeof(std::uint32_t) * kPointCounterWords);  // (46g) rays, top-K churn, per-slot beam pixels
 		D3D12_RESOURCE_BARRIER toUav = Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
+		TsResolve(a_list, a_index, TsBit(Schedule::TsLayout::Pair::kHair));  // (S3.3 review SF1) the hair pair, at the end of the point work
 		if (timestampHeap_ && timestampReadback_)
 			a_list->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase, 2, timestampReadback_.Get(), sizeof(std::uint64_t) * queryBase);
 		a_context.pointPending = true;
@@ -3307,7 +3308,9 @@ namespace RayTracingRT
 		};
 		list->ResourceBarrier(4, post);
 		TsEnd(list, a_index, Schedule::TsLayout::Pair::kFog);
+		TsResolve(list, a_index, TsBit(Schedule::TsLayout::Pair::kFog));  // (S3.3 review SF1) the end of the fog list
 		if (FAILED(hr = list->Close())) {
+			contexts_[a_index].tsScopes = static_cast<std::uint8_t>(contexts_[a_index].tsScopes & ~TsBit(Schedule::TsLayout::Pair::kFog));  // (S3.3 review N2)
 			Fail("fog command list Close", hr);
 			return false;
 		}
@@ -4051,20 +4054,45 @@ namespace RayTracingRT
 
 	void Backend::TsBegin(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair)
 	{
-		if (!timestampHeap_ || !a_list)
+		if (!timestampHeap_ || !a_list || a_index >= kContexts)  // (S3.3 review N1)
 			return;
 		a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(Schedule::TsLayout::New(kContexts, a_index, a_pair)));
 	}
 
 	void Backend::TsEnd(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair)
 	{
-		// (S3.3 C3) Resolved in the same list, right after the end (as the point / RTAO / reflection pairs are).
+		// (S3.3 review SF1) EndQuery only: the pair is resolved once at the end of a list (TsResolve), as the prep pair is in the trace list.
 		if (!timestampHeap_ || !timestampReadback_ || !a_list || a_index >= kContexts)
 			return;
 		const std::size_t base = Schedule::TsLayout::New(kContexts, a_index, a_pair);
 		a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(base + 1));
-		a_list->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(base), 2, timestampReadback_.Get(), sizeof(std::uint64_t) * base);
-		contexts_[a_index].tsScopes |= static_cast<std::uint8_t>(1u << static_cast<std::uint32_t>(a_pair));
+		contexts_[a_index].tsEnded |= static_cast<std::uint8_t>(TsBit(a_pair));
+	}
+
+	void Backend::TsResolve(ID3D12GraphicsCommandList* a_list, std::size_t a_index, std::uint32_t a_mask)
+	{
+		// (S3.3 review SF1) At the end of a list, after every EndQuery it holds (the pairs of a_mask ended in it, or in an earlier list of the
+		// same queue, as the prep pair): one ResolveQueryData per contiguous run of pairs (New(i, p) = block + 2p).
+		if (!timestampHeap_ || !timestampReadback_ || !a_list || a_index >= kContexts)
+			return;
+		auto& context = contexts_[a_index];
+		const std::uint32_t bits = context.tsEnded & a_mask;
+		constexpr std::uint32_t kPairs = static_cast<std::uint32_t>(Schedule::TsLayout::Pair::kCount);
+		for (std::uint32_t p = 0; p < kPairs;) {
+			if (!((bits >> p) & 1u)) {
+				++p;
+				continue;
+			}
+			std::uint32_t q = p;
+			while (q + 1 < kPairs && ((bits >> (q + 1)) & 1u))
+				++q;
+			const std::size_t base = Schedule::TsLayout::New(kContexts, a_index, static_cast<Schedule::TsLayout::Pair>(p));
+			a_list->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(base), 2 * (q - p + 1), timestampReadback_.Get(),
+				sizeof(std::uint64_t) * base);
+			p = q + 1;
+		}
+		context.tsEnded = static_cast<std::uint8_t>(context.tsEnded & ~bits);
+		context.tsScopes = static_cast<std::uint8_t>(context.tsScopes | bits);
 	}
 
 	void Backend::CollectScopeTimestamps(std::size_t a_index)
@@ -5044,6 +5072,7 @@ namespace RayTracingRT
 			if (timestampHeap_)
 				list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 			context.tsScopes = 0;  // (S3.3 C3) this submission's finer scopes (Early Prep: PrepareFrame cleared them)
+			context.tsEnded = 0;
 			TsBegin(list, index, Schedule::TsLayout::Pair::kBlas);
 
 			const std::int64_t buildStart = QpcNow();
@@ -5584,6 +5613,10 @@ namespace RayTracingRT
 			recWork_.submission = ++submissions_;
 			context.work = recWork_;
 		}
+		// (S3.3 review SF1) The prep / TLAS pairs (the prep list's, or with Early Prep PrepareFrame's and the TLAS list's: the same queue, as
+		// the prep pair) and the sun-only hair pair, resolved once at the end of the trace list.
+		TsResolve(traceList, index,
+			TsBit(Schedule::TsLayout::Pair::kBlas) | TsBit(Schedule::TsLayout::Pair::kSkin) | TsBit(Schedule::TsLayout::Pair::kTlas) | TsBit(Schedule::TsLayout::Pair::kHair));
 		if (FAILED(hr = traceList->Close()))
 			return Fail("command list Close", hr);
 		if (splitSun) {
@@ -5853,6 +5886,7 @@ namespace RayTracingRT
 		if (timestampHeap_)
 			list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 		context.tsScopes = 0;  // (S3.3 C3) this submission's finer scopes start here (the TLAS list adds its pair)
+		context.tsEnded = 0;
 		TsBegin(list, index, Schedule::TsLayout::Pair::kBlas);
 		const std::int64_t buildStart = QpcNow();
 		const std::uint32_t maxBuilds = a_input.maxBuilds ? a_input.maxBuilds : static_cast<std::uint32_t>(kMaxBuildsPerFrame);
@@ -6132,6 +6166,7 @@ namespace RayTracingRT
 		context.fenceValue = doneValue;
 		context.timestampsPending = false;
 		context.tsScopes = 0;  // (S3.3 C3) the build-only list is not timed
+		context.tsEnded = 0;
 		lastSubmitted_ = doneValue;
 		for (auto& blas : blas_)
 			if (blas.state == BlasState::Built && blas.buildFence == 0)
