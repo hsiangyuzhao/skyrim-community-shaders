@@ -10,6 +10,7 @@
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Upscaling.h"
+#include "State.h"
 #include "Utils/UI.h"
 
 #include <algorithm>
