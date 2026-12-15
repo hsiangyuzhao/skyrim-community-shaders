@@ -265,8 +265,9 @@ winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
 	case Id::kWaterPrep:
 		return waterPrepCS;
 	case Id::kAlphaMask:
+		return alphaMaskVariants[0];  // (S3.3 follow-up) one slot per copy format
 	case Id::kAlphaMaskRgba:
-		return alphaMaskCS;  // one slot, the variant of the copies' format (PrewarmReady)
+		return alphaMaskVariants[1];
 	case Id::kSSSCasterTiles:
 	default:
 		return sssCasterTilesCS;
@@ -275,19 +276,14 @@ winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
 
 bool RayTracing::PrewarmReady(Prewarm::Id a_id)
 {
-	if (a_id == Prewarm::Id::kAlphaMask || a_id == Prewarm::Id::kAlphaMaskRgba)
-		return alphaMaskCS && alphaMaskRgba == (a_id == Prewarm::Id::kAlphaMaskRgba);
 	return PrewarmSlot(a_id) != nullptr;
 }
 bool RayTracing::PrewarmCompile(Prewarm::Id a_id)
 {
 	// The same getter, file, defines and label as the pass that uses it (the same compiled shader and disk-cache entry).
 	if (a_id == Prewarm::Id::kAlphaMask || a_id == Prewarm::Id::kAlphaMaskRgba) {
-		// (S3.3 review SF4) Through AlphaMaskShader (the variant of the copies' format), under the loading-screen thread's lock (it uses the
-		// shader behind the loading screen, 49c).
-		std::scoped_lock lock(loadThreadMutex);
-		AlphaMaskShader();
-		return PrewarmReady(a_id);
+		// (S3.3 follow-up) Both variants, each into its own slot (alphaMaskCS, which the loading-screen thread reads, is not touched here).
+		return AlphaMaskVariant(a_id == Prewarm::Id::kAlphaMaskRgba) != nullptr;
 	}
 	const Prewarm::Row& row = Prewarm::Get(a_id);
 	auto& slot = PrewarmSlot(a_id);

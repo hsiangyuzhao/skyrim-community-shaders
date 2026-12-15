@@ -681,21 +681,32 @@ void RayTracing::OnPositionPlayer(int a_stage)
 ID3D11ComputeShader* RayTracing::AlphaMaskShader()
 {
 	// (49c) The 45h alpha copy shader, for the transition frames and (compiled beforehand on the main thread) the loading-screen thread.
-	static bool failed[2] = { false, false };
+	// (S3.3 follow-up) The variant of the copies' format, from its own slot (both are prewarmed in the top-up: a format change when the layers
+	// are first made only switches the pointer).
 	const bool rgba = backend.AlphaCopiesRgba();
-	if (alphaMaskCS && alphaMaskRgba != rgba)
+	auto* shader = AlphaMaskVariant(rgba);
+	if (alphaMaskCS.get() != shader || alphaMaskRgba != rgba) {
 		alphaMaskCS = nullptr;
-	if (!alphaMaskCS && !failed[rgba ? 1 : 0]) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (rgba)
-			defines.emplace_back("ALPHA_RGBA", "");
-		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
-		alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
+		if (shader)
+			alphaMaskCS.copy_from(shader);
 		alphaMaskRgba = rgba;
-		if (!alphaMaskCS)
-			failed[rgba ? 1 : 0] = true;
 	}
 	return alphaMaskCS.get();
+}
+
+ID3D11ComputeShader* RayTracing::AlphaMaskVariant(bool a_rgba)
+{
+	auto& slot = alphaMaskVariants[a_rgba ? 1 : 0];
+	if (!slot && !alphaMaskFailed[a_rgba ? 1 : 0]) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		if (a_rgba)
+			defines.emplace_back("ALPHA_RGBA", "");
+		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", a_rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
+		slot.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
+		if (!slot)
+			alphaMaskFailed[a_rgba ? 1 : 0] = true;
+	}
+	return slot.get();
 }
 
 void RayTracing::ArrivalPrepare()
@@ -1929,6 +1940,8 @@ void RayTracing::ClearShaderCache()
 	ownerSRV = nullptr;
 	ownerWidth = ownerHeight = 0;
 	alphaMaskCS = nullptr;
+	alphaMaskVariants = {};  // (S3.3 follow-up)
+	alphaMaskFailed = {};
 	denoiseTileCS = nullptr;
 	denoiseHCS = nullptr;
 	denoiseVCS = nullptr;
@@ -4118,23 +4131,15 @@ void RayTracing::RunFrame()
 	// 0. (45h) Alpha copies of textures D3D12 cannot open (before the trace: the D3D12 queue waits for this).
 	const std::int64_t d3d11Start = Qpc();
 	if ((scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable()) {
-		const bool rgba = backend.AlphaCopiesRgba();
-		if (alphaMaskCS && alphaMaskRgba != rgba)
-			alphaMaskCS = nullptr;
-		if (!alphaMaskCS) {
-			std::vector<std::pair<const char*, const char*>> defines;
-			if (rgba)
-				defines.emplace_back("ALPHA_RGBA", "");
-			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
-			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
-			alphaMaskRgba = rgba;
-			if (!alphaMaskCS) {
-				// Without it the copies are never made: those shapes would only wait (they keep the shadow map).
-				alphaOffReason = "the alpha copy shader (AlphaMaskCS) did not compile";
-				logger::error("[RayTracing] Alpha-tested casters: {} -- switched off", alphaOffReason);
-				settings.Foliage = static_cast<int>(RayTracingScene::FoliageMode::ShadowMap);
-				settings.Cutouts = false;
-			}
+		AlphaMaskShader();  // (S3.3 follow-up) the variant's own slot (prewarmed in the top-up)
+		// Once, whether it failed here or in the top-up's prewarm.
+		const bool alphaOn = settings.Cutouts || settings.Foliage != static_cast<int>(RayTracingScene::FoliageMode::ShadowMap);
+		if (!alphaMaskCS && alphaOn) {
+			// Without it the copies are never made: those shapes would only wait (they keep the shadow map).
+			alphaOffReason = "the alpha copy shader (AlphaMaskCS) did not compile";
+			logger::error("[RayTracing] Alpha-tested casters: {} -- switched off", alphaOffReason);
+			settings.Foliage = static_cast<int>(RayTracingScene::FoliageMode::ShadowMap);
+			settings.Cutouts = false;
 		}
 		if (alphaMaskCS)
 			backend.RecordAlphaCopies(alphaMaskCS.get(), kAlphaCopiesPerFrame);
@@ -4410,17 +4415,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	auto* context = globals::d3d::context;
 	const std::int64_t d3d11Start = Qpc();
 	if ((scene.AlphaWanted() || settings.Characters) && backend.AlphaAvailable()) {
-		const bool rgba = backend.AlphaCopiesRgba();
-		if (alphaMaskCS && alphaMaskRgba != rgba)
-			alphaMaskCS = nullptr;
-		if (!alphaMaskCS) {
-			std::vector<std::pair<const char*, const char*>> defines;
-			if (rgba)
-				defines.emplace_back("ALPHA_RGBA", "");
-			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
-			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
-			alphaMaskRgba = rgba;
-		}
+		AlphaMaskShader();  // (S3.3 follow-up) the variant's own slot (prewarmed in the top-up)
 		if (alphaMaskCS)
 			backend.RecordAlphaCopies(alphaMaskCS.get(), kAlphaCopiesPerFrame);
 	}
@@ -11373,17 +11368,7 @@ void RayTracing::RunInteriorFrame()
 	const std::int64_t d3d11Start = Qpc();
 	// Alpha copies (window masks) before the trace: the D3D12 queue waits for this.
 	if (scene.AlphaWanted() && backend.AlphaAvailable()) {
-		const bool rgba = backend.AlphaCopiesRgba();
-		if (alphaMaskCS && alphaMaskRgba != rgba)
-			alphaMaskCS = nullptr;
-		if (!alphaMaskCS) {
-			std::vector<std::pair<const char*, const char*>> defines;
-			if (rgba)
-				defines.emplace_back("ALPHA_RGBA", "");
-			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
-			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
-			alphaMaskRgba = rgba;
-		}
+		AlphaMaskShader();  // (S3.3 follow-up) the variant's own slot (prewarmed in the top-up)
 		if (alphaMaskCS)
 			backend.RecordAlphaCopies(alphaMaskCS.get(), kAlphaCopiesPerFrame);
 	}

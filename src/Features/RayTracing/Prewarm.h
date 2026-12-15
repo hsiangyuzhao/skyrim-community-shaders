@@ -347,13 +347,20 @@ namespace Prewarm
 		f.aoSmoothNormals = a_v.aoSmoothNormals;
 		f.sssCasterTiles = a_v.sssCasterTiles;
 		f.alpha = a_v.alphaCopies;
-		f.alphaRgba = a_v.alphaRgba;
+		// (S3.3 follow-up) Both alpha copy formats: the layers' format (Backend::AlphaCopiesRgba) can change when they are first made, after the
+		// top-up read it; each variant has its own slot, so neither prewarm evicts the other.
+#ifdef S33_MUTATE_ALPHAFMT
+		for (const bool rgba : { a_v.alphaRgba })  // (mutation) only the format the top-up read
+#else
+		for (const bool rgba : { false, true })
+#endif
 		for (const SunRoute sun : { SunRoute::kPenumbra, SunRoute::kSigma, SunRoute::kOther }) {
 			if ((sun == SunRoute::kPenumbra && !a_v.sunPenumbra) || (sun == SunRoute::kSigma && !a_v.sunSigma))
 				continue;
 			for (const bool lds : { false, true }) {
 				if (lds && a_v.pointRemLdsFailed)
 					continue;
+				f.alphaRgba = rgba;
 				f.sun = sun;
 				f.remLds = lds;
 				const KeySet used = UsedKeys(f);

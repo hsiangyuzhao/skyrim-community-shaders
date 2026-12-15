@@ -1499,6 +1499,9 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> alphaMaskCS;  // (45h) 256x256 alpha copies
 	ID3D11ComputeShader* GetShaderDefined(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name, const char* a_define);
 	bool alphaMaskRgba = false;                        // the variant alphaMaskCS was compiled as
+	// (S3.3 follow-up) One compiled shader per copy format (R8, RGBA): both prewarmed in the top-up; alphaMaskCS points at the one in use.
+	std::array<winrt::com_ptr<ID3D11ComputeShader>, 2> alphaMaskVariants;
+	std::array<bool, 2> alphaMaskFailed{};
 	std::unique_ptr<ConstantBuffer> combineCB;
 	winrt::com_ptr<ID3D11Texture2D> maskTemp;  // the combined mask before it is copied over the engine's
 	winrt::com_ptr<ID3D11UnorderedAccessView> maskTempUAV;
@@ -2423,6 +2426,7 @@ private:
 	void RunMaterialCopies(bool a_transition);
 	/// (49c) The alpha copy shader (compiled on first use, world thread only); nullptr when it cannot be compiled.
 	ID3D11ComputeShader* AlphaMaskShader();
+	ID3D11ComputeShader* AlphaMaskVariant(bool a_rgba);  // (S3.3 follow-up) compiles the variant once (counted by NoteShaderCompile)
 	winrt::com_ptr<ID3D11ComputeShader> materialCopyCS;
 	Util::AsyncComputeShader materialCopyAsync;
 	bool materialCopyFailed = false;

@@ -11,7 +11,7 @@
 // (D) the failure ladder at prewarm (the production loop Prewarm::RunPointLadder): for every single failing pass shader, the latches it
 //     leaves equal the ones a session of visible frames would reach (modelled here), and the frame then plans without the failing shader.
 // (C) does not cover the Schedule Status lines: they allocate while F11 > Diagnostics is open only (s33-definitions S33.9).
-// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID.
+// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID, S33_MUTATE_ALPHAFMT (Prewarm.h: one alpha copy variant, by the format the top-up read).
 #include "RayTracing/Prewarm.h"
 #include "RayTracing/ScheduleSteps.h"
 
@@ -239,6 +239,8 @@ namespace
 		const bool pointFrame = a_in.pointLightsOn;
 		const bool v2Reachable = !a_in.pointChainFailed && (a_in.pointChoice == PointV2Plan::kModeV2 ||
 																   (a_in.pointChoice == PointV2Plan::kModeRR && a_in.pointNonRR == PointV2Plan::kModeV2));
+		// (S3.3 follow-up) The copies' format can change after the top-up read it (the layers are made later): a frame may use either variant.
+		for (const bool rgba : { false, true })
 		for (const SunRoute sun : suns)
 			for (const bool lds : { false, true }) {
 				if (lds && (!v2Reachable || a_in.pointRemLdsFailed))
@@ -260,7 +262,7 @@ namespace
 				f.aoSmoothNormals = a_in.tierSmoothNormals && !a_in.aoSmoothFaulted;
 				f.sssCasterTiles = a_in.sunOn && a_in.sssLoaded;
 				f.alpha = a_in.alphaCopies;
-				f.alphaRgba = a_in.alphaRgba;
+				f.alphaRgba = rgba;
 				frames.push_back(f);
 			}
 		return frames;
