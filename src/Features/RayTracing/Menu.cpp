@@ -1263,4 +1263,7 @@ void RayTracing::DrawVisibilityStatus()
 		ImGui::TextDisabled("%.*s: %s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source.c_str(), static_cast<int>(row.unanswered.size()),
 			row.unanswered.data());
 	}
+	// (S3.1a, spec-s31 §10 Q14) The selection that feeds these counts: the same line as under Light Registry Mirror Check (whether the
+	// frozen pre-S3.1a selection still runs beside it, and why it stopped). TEMPORARY with the mirror.
+	ImGui::TextWrapped("Point-light selection check (Light Registry Mirror Check): %s", RayTracingSelectorMirror::Status().c_str());
 }
