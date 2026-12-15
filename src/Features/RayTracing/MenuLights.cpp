@@ -68,7 +68,8 @@ void RayTracing::DrawPointLightPage()
 		ImGui::BeginDisabled(!settings.PointLights);
 		{
 			// (50b) Denoiser, stored as PointDenoiserMode 0 - 3. (53b) The list offers Penumbra v2 and DLSS RR only (Off and Penumbra removed:
-			// a saved one loads as Penumbra v2; Penumbra stays v2's internal fallback). (53ad) DLSS RR is the global route.
+			// a saved one loads as Penumbra v2; S3.2 C8: Penumbra v1 is deleted, the failure ladder is DenoiseRoute::PointRun). (53ad) DLSS RR
+			// is the global route.
 			SyncRRRoute();
 			const char* kPointDenoisers[2] = { "Penumbra v2", "DLSS RR" };
 			int pick = settings.PointDenoiser == kPointRR ? 1 : 0;

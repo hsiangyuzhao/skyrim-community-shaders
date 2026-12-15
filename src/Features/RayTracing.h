@@ -84,14 +84,14 @@ public:
 		RtCasterMask,    // (45k) Screen Space Shadows "non-RT casters only": traced casters
 		DistanceQuality, // (45l) fall-off and pattern-filled pixels
 		CharacterRays,   // (45l) where the character ray ran
-		// (46b) Point-light shadows (PointDenoiseCS writes them; the sun views above stay as they are).
+		// (46b) Point-light shadows (the point denoiser writes them, S3.2: the Penumbra v2 chain / PointDenoiseV2CS; the sun views above stay as they are).
 		PLCandidates,    // shadow-casting lights that reach the pixel
 		PLSources,       // which source each slot traces (colour per source)
 		PLRaw,           // this frame's rays (all traced lights multiplied)
 		PLDenoised,      // after the denoiser
 		PLSsplsCoverage, // (46y) drawn by Lighting.hlsl: per pixel, which shadows its point lights get (RT, SSPLS, both)
-		PLMoving,        // (48m) PointDenoiseCS PL_CLEAN: moving receivers (motion-vector history taken / none / detection only)
-		PLFilterPath,    // (48m) PointDenoiseCS PL_CLEAN: slot 0's denoise path, wide-pass radius and history weight
+		PLMoving,        // (48m) PL_CLEAN (S3.2: PointDenoiseV2FastCS / PointDenoiseV2CS): moving receivers (motion-vector history taken / none / detection only)
+		PLFilterPath,    // (48m) PL_CLEAN (S3.2: PointDenoiseV2FastCS / PointDenoiseV2CS): slot 0's denoise path, wide-pass radius and history weight
 		CharVsScreen,    // (53p) characters: the RT character surface vs the visible one (TraceShadowsCS kFlagCharDebug; indoors too)
 		PLCharNormal,    // (53v) Point Lights: the skinned smooth normal at the receiver vs the depth-fit normal (TracePointLightsCS kBody2DebugNormal)
 		CharBlockers,    // (53z) characters: what blocked each pixel's ray (the production trace's debug variant; part class, distance, released hits)

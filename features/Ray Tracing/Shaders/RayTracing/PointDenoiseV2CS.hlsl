@@ -1,7 +1,7 @@
 // (S3.2 C7) Only DLSS RR and Off run this file now (Penumbra v2 is the PointDenoiseV2FastCS chain): PL_STAB and PL_FILL resolved off
 // (tools\s32_unifdef.pl).
 // (50b) Ray-traced point-light shadows: "Penumbra v2", the history-length-aware denoiser (Point Light Shadows > Denoiser), and the
-// passes of the Off and DLSS RR choices. The old Penumbra denoiser (PointDenoiseCS.hlsl) is left exactly as it was.
+// passes of the Off and DLSS RR choices. (S3.2 C8: the old Penumbra denoiser PointDenoiseCS.hlsl is deleted.)
 //
 // Same inputs as PointDenoiseCS (TracePointLightsCS: up to six slots per pixel, a source id and one ray's result each; the fractional
 // encoding of Soft Hand-Off for Weak Lights), same outputs (OutVis / OutIdx / OutDist / OutWide: Lighting's t40 / t41 / t46 and next
