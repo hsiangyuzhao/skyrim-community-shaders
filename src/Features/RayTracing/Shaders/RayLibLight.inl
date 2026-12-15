@@ -84,3 +84,17 @@ LightVisResult LightVisibility_kLvFroxelLight(ReceiverCtx rc, LightSample l)
 	return r;
 }
 #endif
+
+#if defined(RL_LV_FROXEL_SUN)
+// kLvFroxelSun (E6), form A: a froxel's sun ray (kFroxel through Blocked; mask 0xF7, characters in); rc.P the froxel's position already moved
+// towards the sun by the start offset, l.L the unit direction to the sun, l.dist the ray's length. V = 0 when blocked.
+LightVisResult LightVisibility_kLvFroxelSun(ReceiverCtx rc, LightSample l)
+{
+	LightVisResult r;
+	r.V = Blocked(rc.P, l.L, l.dist, rc.mask, RAY_FLAG_NONE, rc.footprint) ? 0.0 : 1.0;
+	r.tHit = 0.0;
+	r.estimator = kEstRay;
+	r.answered = true;
+	return r;
+}
+#endif

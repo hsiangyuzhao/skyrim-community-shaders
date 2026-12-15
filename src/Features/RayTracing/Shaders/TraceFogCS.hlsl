@@ -111,6 +111,7 @@ SamplerState AlphaSampler : register(s0);
 #include "RayLibTrace.inl"
 
 // (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the froxel rows.
+#define RL_LV_FROXEL_SUN
 #define RL_LV_FROXEL_LIGHT
 #include "RayLibLight.inl"
 
@@ -364,7 +365,15 @@ float ExitDistance(float3 origin, float3 dir)
 			if (trust <= 0.0)
 				continue;
 			const float footprint = max(viewDepth * 16.0 * C.RenderSize.w, 1.0);
-			const bool blocked = Blocked(P + toSun * C.Lights.z, toSun, C.ToSun.w, kSunMask, RAY_FLAG_NONE, footprint);
+			LightSample sun = (LightSample)0;
+			sun.L = toSun;
+			sun.dist = C.ToSun.w;
+			ReceiverCtx rc = (ReceiverCtx)0;
+			rc.P = P + toSun * C.Lights.z;
+			rc.receiverClass = kRcFroxel;
+			rc.mask = kSunMask;
+			rc.footprint = footprint;
+			const bool blocked = LightVisibility(rc, sun, kLvFroxelSun).V == 0.0;
 			if (h == 0u)
 				outValue.xy = float2(blocked ? 0.0 : 1.0, trust);
 			else
