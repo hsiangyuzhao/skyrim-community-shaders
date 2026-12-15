@@ -380,10 +380,16 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag);
 		HairLayer[p] = uint4(word0 & 0xFFFFu, word0 >> 16u, y & 0xFFFFu, y >> 16u);
 #if defined(RL_UNANSWERED_ON)
-		// (S3.1a) The forward / hair / eyes proxy (spec-s31 N7): the fields written kHairNone (no answer here: the chain goes on in Lighting).
-		uint lvNone = sunVis >= 0.0 ? 0u : 1u;
-		[unroll] for (uint uk = 0u; uk < 4u; ++uk)
-			lvNone += vis[uk] >= 0.0 ? 0u : 1u;
+		// (S3.1a) The forward / hair / eyes proxy (spec-s31 N7, s31-definitions amendment 3): on a receiver this pass found (hair or skin),
+		// the lights it had (a point slot id, the sun when traced) whose field is still kHairNone (no answer here: the chain goes on in Lighting).
+		// Pixels without a receiver (the rest of a character's bounds) are not counted: the point trace answers them.
+		uint lvNone = 0u;
+		[branch] if (hair || skin)
+		{
+			lvNone = ((hairFlags & kHairSun) != 0u && sunVis < 0.0) ? 1u : 0u;
+			[unroll] for (uint uk = 0u; uk < 4u; ++uk)
+				lvNone += (idx[uk] != 0u && vis[uk] < 0.0) ? 1u : 0u;
+		}
 		RL_UNANSWERED_ADD(5u, lvNone != 0u ? 1u : 0u);
 		RL_UNANSWERED_ADD(6u, lvNone);
 #endif
