@@ -179,6 +179,9 @@ namespace Util::FrameTrace
 		float gatherRead = -1, gatherProcess = -1, gatherCommit = -1, chCaptureRead = -1, chCaptureProcess = -1, chCaptureCommit = -1;
 		uint32_t skinMergedDispatches = 0;  // (S1.4a fix SF3) merged skinning dispatches this frame (0 = per-shape path or no skinning)
 		int fogDepthWait = -1;  // (S2.1f) Fog Waits Before Depth Write: -1 off, 0 nothing pending, 1 waited (fog already done), 2 waited (fog still running)
+		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
+		// of the TLAS by the character cap (N13). -1 = not counted this frame.
+		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

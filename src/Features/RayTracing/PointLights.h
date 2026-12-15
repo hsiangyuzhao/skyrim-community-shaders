@@ -482,6 +482,32 @@ namespace RayTracingPointLights
 		[[nodiscard]] bool Published() const { return published_; }
 		/// LightLimitFix: the tag of a light it uploads (0 = no source this frame).
 		[[nodiscard]] std::uint32_t TagFor(const RE::BSLight* a_light) const;
+		/// (S3.1a C3, s31-definitions S31.2) The unanswered-light count (spec-s31 N5): of the lights this Select read as lit (in use, not
+		/// directional, radius > 0), those a_present(light) keeps (presence > 0) that got no source this frame (their tag has no source slot).
+		/// Returns {count, of which native (the engine's shadow map answers them)}. Reads the tags whether or not they are published.
+		template <class Present>
+		[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> CountUnanswered(Present&& a_present) const
+		{
+			std::uint32_t count = 0, native = 0;
+			const RE::BSLight* previous = nullptr;  // a light in both engine lists counts once (litListed_ sorted copy)
+			static thread_local std::vector<const RE::BSLight*> sorted;
+			sorted.assign(litListed_.begin(), litListed_.end());
+			std::sort(sorted.begin(), sorted.end());
+			for (const auto* light : sorted) {
+				if (light == previous)
+					continue;
+				previous = light;
+				if (!a_present(light))
+					continue;
+				const auto it = std::lower_bound(tags_.begin(), tags_.end(), light, [](const auto& a_entry, const RE::BSLight* a_key) { return a_entry.first < a_key; });
+				const std::uint32_t tag = (it != tags_.end() && it->first == light) ? it->second : 0u;
+				if ((tag & kTagSourceMask) == 0u) {
+					++count;
+					native += (tag & kTagNative) ? 1u : 0u;
+				}
+			}
+			return { count, native };
+		}
 		/// Forget every slot (feature off, loading screen, error).
 		void Clear();
 		/// (53s) Forget every wall-test result (a transition: the scene is rebuilt). (S2.2 C7: the containers stay empty; kept for the StateBlob.)
@@ -579,6 +605,7 @@ namespace RayTracingPointLights
 		std::array<std::uint8_t, kMaxSources> motion_{};
 		std::array<const RE::BSLight*, kMaxSources> slotBeams_{};  // (46g)
 		std::vector<std::pair<const RE::BSLight*, std::uint32_t>> tags_;  // sorted by pointer
+		std::vector<const RE::BSLight*> litListed_;  // (S3.1a C3) this Select's lights read as lit (CountUnanswered), list order, once each
 		// (46g) Per light: smoothed intensity / radius, the last frame it was seen and whether it was tagged then.
 		struct History
 		{

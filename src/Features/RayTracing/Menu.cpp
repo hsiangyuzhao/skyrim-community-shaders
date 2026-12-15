@@ -6,6 +6,7 @@
 
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
+#include "Features/RayTracing/ReceiverClasses.h"  // (S3.1a C3) Visibility Status
 #include "Features/RayTracing/Wind.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
@@ -934,7 +935,10 @@ void RayTracing::DrawDiagnostics()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Writes into CommunityShaders.log one line per shape whose class from data differs from today's decision (with its inputs), and the counts by reason.");
 		}
-		// (S2.2 C3, D-1) A/B (alphabetical: after Shape Records, the last entry). Not saved; on = new.
+		// (S3.1a C3) Visibility Status (alphabetical: after Shape Records): the receiver classes' unanswered-light counts.
+		ImGui::SeparatorText("Visibility Status");
+		DrawVisibilityStatus();
+		// (S2.2 C3, D-1) A/B (alphabetical: after Visibility Status, the last entry). Not saved; on = new.
 		ImGui::SeparatorText("Window Lights Current in Ray Tracing");
 		{
 			auto& registry = Util::LightRegistry::Get();
@@ -1184,5 +1188,46 @@ void RayTracing::DrawDiagnostics()
 			ImGui::TreePop();
 		}
 		ImGui::TreePop();
+	}
+}
+
+// (S3.1a C3, tools\screfrender\s31-definitions.md S31.2) Diagnostics > Visibility Status: per receiver class (ReceiverClasses.h), the lights it
+// leaves unanswered this frame, where the count comes from, and whether it runs (and why not). "Now visible, not changed": nothing here
+// changes a picture.
+void RayTracing::DrawVisibilityStatus()
+{
+	namespace Rc = RayTracingReceivers;
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Each kind of receiver (prepass pixels, hair and eyes, water, fog, reflection hits) gets its light visibility from a chain of");
+		ImGui::Text("  ray-traced answers. Where none of them answers, the light shines unshadowed or falls back to another estimate (the game's");
+		ImGui::Text("  shadow map, contact shadows). These counts show how often that happens this frame. They change nothing on screen.");
+		ImGui::Text("  F7 columns: vis_unanswered_lights, vis_overcap_characters.");
+	}
+	const bool counted = activeThisFrame && pointThisFrame && visCountedThisFrame;
+	{
+		const auto& row = Rc::Of(Rc::Class::kPrepassPoints);
+		if (counted)
+			ImGui::TextWrapped("%.*s: running: %lld lit lights got no source this frame (%lld of them answered by the game's shadow map). "
+							   "Unanswered today: %.*s.",
+				static_cast<int>(row.name.size()), row.name.data(), static_cast<long long>(visUnansweredLights), static_cast<long long>(visUnansweredNative),
+				static_cast<int>(row.unanswered.size()), row.unanswered.data());
+		else
+			ImGui::TextWrapped("%.*s: not running (%s).", static_cast<int>(row.name.size()), row.name.data(),
+				!activeThisFrame ? "Ray Tracing is not running" : "point lights are not ray traced this frame");
+	}
+	{
+		const auto& ch = characters.GetStats();
+		if (activeThisFrame && settings.Characters)
+			ImGui::TextWrapped("Characters left out of the ray-traced scene by the %u-character cap: running: %u (of %u in range).", RayTracingCharacters::kMaxActors,
+				ch.inRange > RayTracingCharacters::kMaxActors ? ch.inRange - RayTracingCharacters::kMaxActors : 0u, ch.inRange);
+		else
+			ImGui::TextWrapped("Characters left out by the cap: not running (%s).", !activeThisFrame ? "Ray Tracing is not running" : "characters are not ray traced");
+	}
+	for (const auto& row : Rc::kClasses) {
+		if (row.id == Rc::Class::kPrepassPoints)
+			continue;
+		const char* source = row.f7Column.empty() ? "counted offline only (tools: the cover build)" : "the in-game count is not part of this build";
+		ImGui::TextDisabled("%.*s: %s%s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source, row.proxy ? " (a proxy)" : "",
+			static_cast<int>(row.unanswered.size()), row.unanswered.data());
 	}
 }

@@ -1102,6 +1102,12 @@ public:
 	int fogDepthWait = -1;
 	std::uint64_t fogDepthWaitFence = 0;
 	[[nodiscard]] std::string FogDepthWaitStatus() const;
+	// (S3.1a C3, s31-definitions S31.2) Unanswered-light counts, CPU part: lit listed lights the Selector gave no source (N5) and, of
+	// them, the engine's shadow-map lights; whether this frame counted (PreparePointLights; reset at the frame start). -1 = not counted (point lights not traced).
+	std::int64_t visUnansweredLights = -1, visUnansweredNative = -1;
+	bool visCountedThisFrame = false;
+	/// Diagnostics > Visibility Status: the receiver classes' unanswered counts (ReceiverClasses.h), one line each.
+	void DrawVisibilityStatus();
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;

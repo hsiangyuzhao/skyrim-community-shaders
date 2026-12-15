@@ -2996,6 +2996,7 @@ void RayTracing::Prepass()
 	// a frame that was denoised.
 	pointSelector.Publish(false);
 	pointThisFrame = false;
+	visCountedThisFrame = false;  // (S3.1a C3)
 	pointK = 0;
 	beamOpeningThisFrame = false;  // (53am)
 	pointWideThisFrame = false;  // (48a)
@@ -3715,6 +3716,7 @@ void RayTracing::PublishCpuSplit()
 		                        static_cast<float>(100.0 * static_cast<double>(stats.pointExtraPixelsPerFrame) / static_cast<double>(stats.pointTracedPixelsPerFrame)) :
 		                        -1.0f;
 		detail.plBeamsExcluded = 0;  // fixed (47m): the Window Beam Guard is gone
+		detail.visUnansweredLights = pointThisFrame && visCountedThisFrame ? visUnansweredLights : -1;  // (S3.1a C3) N5
 		if (pointThisFrame) {  // (46x)
 			detail.plFillDirect = static_cast<int>(ps.fillDirectAimed + ps.fillDirectPoint);
 			detail.plFillAmbient = static_cast<int>(ps.fillAmbient);
@@ -3747,6 +3749,7 @@ void RayTracing::PublishCpuSplit()
 			detail.skinDispatches = sk.dispatchesLastFrame;
 			detail.skinMergedDispatches = sk.mergedDispatchesLastFrame;  // (S1.4a fix SF3)
 			detail.fogDepthWait = fogDepthWait;  // (S2.1f)
+			detail.visOvercapCharacters = ch.inRange > RayTracingCharacters::kMaxActors ? static_cast<int64_t>(ch.inRange - RayTracingCharacters::kMaxActors) : 0;  // (S3.1a C3) N13
 			detail.chRefreshFace = static_cast<int>(ch.refreshFaceNow);  // (53k)
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
@@ -6943,6 +6946,14 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
 	const std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
+	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
+	// off: present) and no source.
+	{
+		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return LightLimitFix::PresenceShare(a_light) != 0.0f; });
+		visUnansweredLights = unanswered;
+		visUnansweredNative = native;
+		visCountedThisFrame = true;
+	}
 	if (labelSlots) {
 		rayProbeMeta.lights.clear();
 		rayProbeLabelFrame = globals::state->frameCount;

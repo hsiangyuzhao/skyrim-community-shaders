@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <string_view>
 
-namespace RayTracing::Receivers
+namespace RayTracingReceivers
 {
 	enum class Class : std::uint32_t
 	{

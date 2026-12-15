@@ -582,6 +582,7 @@ namespace RayTracingPointLights
 		lastSelectQpc_ = start;
 		stats_ = {};
 		std::fill_n(o_sources, kMaxSources, GpuSource{});
+		litListed_.clear();  // (S3.1a C3)
 		// (50n) Steady Light Selection: its clock (real time), this frame's entry for the time-based windows.
 		clock_ += selectDt;
 		frameClock_[a_frame & (kFrameClockSize - 1)] = { a_frame, clock_ };
@@ -831,6 +832,8 @@ namespace RayTracingPointLights
 				continue;
 			}
 			++stats_.used;
+			if (r.radius > 0.0f)
+				litListed_.push_back(light);  // (S3.1a C3) CountUnanswered's list (s31-definitions S31.2: radius > 0; presence at the count)
 			// (46x) Negative lights take light away: never a shadow source (their LIGH flag is tested with the category below).
 			if (r.fade < 0.0f || r.color[0] < 0.0f || r.color[1] < 0.0f || r.color[2] < 0.0f) {
 				++stats_.negative;
