@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <format>
 
 void RayTracing::ScheduleViolation(Schedule::Step a_step, std::string_view a_rule)
 {
@@ -440,4 +441,49 @@ bool RayTracing::CompileIsLoadingTime() const
 bool RayTracing::CompileWithMenuOpen() const
 {
 	return globals::menu && globals::menu->IsEnabled;
+}
+
+// ---------------------------------------------------------------------------------------------
+// (S3.3 C6) The loading-screen top-up (G-h), SIGMA (G-a, Q3), async late (G-e)
+// ---------------------------------------------------------------------------------------------
+
+void RayTracing::TopUpPrewarm()
+{
+	const auto start = std::chrono::steady_clock::now();
+	RunPrewarm(PrewarmWhen::kTopUp);
+	// (Q3) The SIGMA instance only when the settings reach it now (the sun on, SIGMA the denoiser in effect); its size is the shadow mask's,
+	// known from the first world frame on. Not reached: nothing made, no VRAM.
+	if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
+		prewarmSigmaState = "not reached by the settings (no instance, no VRAM)";
+	else if (!maskTemp)
+		prewarmSigmaState = "reached, made on the first world frame (no render size before it)";
+	else if (EnsureSigma())
+		prewarmSigmaState = std::format("ready ({:.1f} MB)", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0));
+	else
+		prewarmSigmaState = "failed: " + (sigmaFault.empty() ? std::string("see the log") : sigmaFault);
+	const float ms = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+	prewarmTopUpLastMs = ms;
+	prewarmTopUpMsPending = ms;
+	++prewarmTopUps;
+	logger::info("[RayTracing] Schedule: loading screen top-up {:.1f} ms (shaders {:.1f} ms; SIGMA {})", ms, std::max(prewarmLastMs, 0.0f), prewarmSigmaState);
+}
+
+void RayTracing::CountAsyncLate()
+{
+	// The first world frame after a loading screen: a reflection shader requested in the background (PrewarmReflectionShaders, 48e) and
+	// still compiling is "async late" (the effect waits for it; nothing stalls). Counted once per loading screen.
+	if (loadingOpen.load()) {
+		asyncLatePending = true;
+		return;
+	}
+	if (!asyncLatePending || !globals::state || lastPrepassFrame != globals::state->frameCount)
+		return;
+	asyncLatePending = false;
+	std::uint32_t late = 0;
+	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync })
+		late += async->GetStatus() == Util::AsyncComputeShader::Status::Compiling ? 1u : 0u;
+	if (late > 0) {
+		asyncLate += late;
+		logger::info("[RayTracing] Schedule: {} reflection shader(s) still compiling in the background at the first world frame (async late)", late);
+	}
 }

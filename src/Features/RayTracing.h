@@ -2033,6 +2033,18 @@ private:
 	[[nodiscard]] bool CompileWithMenuOpen() const;
 	std::array<std::uint64_t, static_cast<std::size_t>(Prewarm::CompileClass::kCount)> compileCounts{};
 	std::vector<std::string> missLogged;
+	// (S3.3 C6) The loading-screen top-up (TopUpPrewarm, once per loading screen: TransitionEvents::loadingOpen) and its duration for F7
+	// (consumed by the next row, -1 otherwise); SIGMA at the top-up; async reflection shaders still compiling on the first world frame after a
+	// loading screen (async late).
+	void TopUpPrewarm();
+	void CountAsyncLate();
+	std::int64_t prewarmTopUpSeen = 0;
+	float prewarmTopUpMsPending = -1.0f;
+	float prewarmTopUpLastMs = -1.0f;
+	std::uint32_t prewarmTopUps = 0;
+	std::string prewarmSigmaState = "not reached by the settings";
+	bool asyncLatePending = false;
+	std::uint64_t asyncLate = 0;
 	// (S3.3 C2) The deadline bookkeeping (Schedule::Tracker) and which steps were already logged this session.
 	void ScheduleDone(Schedule::Step a_step);
 	void ScheduleViolation(Schedule::Step a_step, std::string_view a_rule);

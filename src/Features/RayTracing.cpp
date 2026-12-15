@@ -2998,6 +2998,7 @@ void RayTracing::Reset()
 	RegisterEventSinks();
 	MaybeLogTransitionEvents();
 	PrewarmReflectionShaders();  // (48e) also at the main menu and behind loading screens
+	CountAsyncLate();  // (S3.3 C6) the first world frame after a loading screen: async reflection shaders not ready yet
 	{
 		std::int64_t openQpc = 0;
 		{
@@ -3042,6 +3043,12 @@ void RayTracing::Reset()
 			++pumpMidTeleport;
 			return;
 		}
+	}
+	// (S3.3 C6) Once per loading screen, on its first pump frame: the shader prewarm's top-up (settings changed since the last one, G-h) and
+	// the SIGMA instance when the sun reaches SIGMA (G-a). May lengthen this loading screen after a cache miss (load work goes into loading).
+	if (prewarmTopUpSeen != pumpOpenSeen) {
+		prewarmTopUpSeen = pumpOpenSeen;
+		TopUpPrewarm();
 	}
 	LoadingPump();
 }
