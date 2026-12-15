@@ -12,6 +12,7 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
+#include "Common/LightingCore.hlsli"
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 #	define SKIN
@@ -694,20 +695,15 @@ cbuffer AlphaTestRefBuffer : register(b11)
 }
 #	endif
 
+// (S4) K1 / K2: the shared core (Common/LightingCore.hlsli) with this material's parameters.
 float GetSoftLightMultiplier(float angle)
 {
-	float softLightParam = saturate((LightingEffectParams.x + angle) / (1 + LightingEffectParams.x));
-	float arg1 = (softLightParam * softLightParam) * (3 - 2 * softLightParam);
-	float clampedAngle = saturate(angle);
-	float arg2 = (clampedAngle * clampedAngle) * (3 - 2 * clampedAngle);
-	float softLigtMul = saturate(arg1 - arg2);
-	return softLigtMul;
+	return LightingCore::SoftLight(angle, LightingEffectParams.x);
 }
 
 float GetRimLightMultiplier(float3 L, float3 V, float3 N)
 {
-	float NdotV = saturate(dot(N, V));
-	return exp2(LightingEffectParams.y * log2(1 - NdotV)) * saturate(dot(V, -L));
+	return LightingCore::RimLight(L, V, N, LightingEffectParams.y);
 }
 
 #	if !defined(TRUE_PBR)
@@ -726,40 +722,27 @@ float ProcessSparkleColor(float color)
 // parameter is unused and fxc drops it.
 float3 GetLightSpecularInput(PS_INPUT input, float3 L, float3 V, float3 N, float3 lightColor, float3 F0, float roughness, float shininess, float2 uv, bool a_forceVanillaLobe)
 {
-	float3 H = normalize(V + L);
-	float HdotN = 1.0;
+	// (S4) K3: the lobe is the shared core's; the permutation macros become its compile-time parameters.
 #	if defined(ANISO_LIGHTING)
 	float3 AN = normalize(N * 0.5 + float3(input.TBN0.z, input.TBN1.z, input.TBN2.z));
-	float LdotAN = dot(AN, L);
-	float HdotAN = dot(AN, H);
-	HdotN = 1 - min(1, abs(LdotAN - HdotAN));
+	const bool aniso = true;
 #	else
-	HdotN = saturate(dot(H, N));
+	float3 AN = N;
+	const bool aniso = false;
 #	endif
-
 #	if defined(SPECULAR)
-	float3 lightColorMultiplier = exp2(shininess * log2(HdotN));
+	const uint lobe = LightingCore::kLobeSpecular;
 #	elif defined(SPARKLE)
-	float3 lightColorMultiplier = 0;
+	const uint lobe = LightingCore::kLobeNone;
 #	else
-	float3 lightColorMultiplier = HdotN;
+	const uint lobe = LightingCore::kLobeHdotN;
 #	endif
-
+	float HdotN;
 #	if defined(VANILLA_FRESNEL)
-	if (SharedData::vanillaFresnelSettings.Enable && SharedData::vanillaFresnelSettings.EnableGGX && !a_forceVanillaLobe) {
-		float NdotV = saturate(dot(N, V));
-		float NdotL = saturate(dot(N, L));
-		float NdotH = saturate(dot(N, H));
-		float HdotV = saturate(dot(H, V));
-		float D = BRDF::D_GGX(roughness, HdotN);
-		float3 F = BRDF::F_Schlick(F0, HdotV);
-		float G = BRDF::Vis_SmithJointApprox(roughness, NdotV, NdotL);
-		lightColorMultiplier = max(D * G * F * NdotL, 0.0) * Color::PBRLightingCompensation;
-	}
-#	endif
-
-#	if defined(ANISO_LIGHTING)
-	lightColorMultiplier *= 0.7 * max(0, L.z);
+	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, AN, F0, roughness, shininess, lobe, aniso,
+		SharedData::vanillaFresnelSettings.Enable, SharedData::vanillaFresnelSettings.EnableGGX, a_forceVanillaLobe, HdotN);
+#	else
+	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, AN, F0, roughness, shininess, lobe, aniso, 0u, 0u, true, HdotN);
 #	endif
 
 #	if defined(SPARKLE) && !defined(SNOW)
@@ -1022,7 +1005,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 // read) above 0.8, i.e. roughness 0.2, unless the dry surface was already glossier.
 float CapCharacterWetGloss(float wetGloss, float dryGloss, bool character)
 {
-	return character ? min(wetGloss, max(dryGloss, 0.8)) : wetGloss;
+	return LightingCore::CapCharacterWetGloss(wetGloss, dryGloss, character);  // (S4) K5
 }
 
 // (44c) G-buffer gloss of a wet character pixel. Gear in the Character Wetness New model
@@ -1031,24 +1014,14 @@ float CapCharacterWetGloss(float wetGloss, float dryGloss, bool character)
 // mirror, and metal that was already glossy keeps its own value. Otherwise the 42c / 44b rule.
 float CharacterWetGBufferGloss(float dryGloss, float wetWeight, bool character, float gearTarget, float gearCap)
 {
-	[branch] if (gearTarget >= 0.0)
-		return min(lerp(dryGloss, max(dryGloss, gearTarget), saturate(wetWeight)), max(dryGloss, gearCap));
-	return CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetWeight), wetWeight), dryGloss, character);
+	return LightingCore::CharacterWetGBufferGloss(dryGloss, wetWeight, character, gearTarget, gearCap);  // (S4) K5
 }
 
 // Clear-coat style water film: GGX with water's F0 and a fixed roughness. Caller scales by the
 // film weight; the base layer is attenuated separately.
 float3 GetWetFilmSpecular(float3 N, float3 V, float3 L, float3 lightColor, float roughness)
 {
-	float3 H = normalize(V + L);
-	float NdotL = saturate(dot(N, L));
-	float NdotV = saturate(abs(dot(N, V)) + 1e-5);
-	float NdotH = saturate(dot(N, H));
-	float VdotH = saturate(dot(V, H));
-	float D = BRDF::D_GGX(roughness, NdotH);
-	float Vis = BRDF::Vis_SmithJointApprox(roughness, NdotV, max(NdotL, 1e-5));
-	float F = BRDF::F_Schlick(0.02.xxx, VdotH).x;
-	return (D * Vis * F * NdotL) * lightColor;
+	return LightingCore::WetFilmSpecular(N, V, L, lightColor, roughness);  // (S4) K4
 }
 #	endif
 
@@ -3940,8 +3913,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
-	float llDirLightMult = SharedData::linearLightingSettings.enableLinearLighting && !SharedData::linearLightingSettings.isDirLightLinear && (inWorld || inReflection) && !SharedData::InInterior ? SharedData::linearLightingSettings.dirLightMult : 1.0f;
-	float3 dirLightColor = Color::DirectionalLight(DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
+	// (S4) K6
+	float llDirLightMult = LightingCore::SunLinearMult(SharedData::linearLightingSettings.enableLinearLighting, SharedData::linearLightingSettings.isDirLightLinear, inWorld, inReflection, SharedData::InInterior, SharedData::linearLightingSettings.dirLightMult);
+	float3 dirLightColor = LightingCore::SunColor(DirLightColor.xyz, llDirLightMult, SharedData::linearLightingSettings.isDirLightLinear);
 	float3 dirLightColorMultiplier = 1;
 
 #	if defined(PHYSICAL_SKY)
@@ -4175,7 +4149,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	} else {
 		dirDetailShadow *= parallaxShadow;
 		dirLightColor *= dirLightColorMultiplier;
-		float3 dirDiffuseColor = dirLightColor * saturate(dirLightAngle) * dirDetailShadow * Color::VanillaDiffuseMult();
+		float3 dirDiffuseColor = LightingCore::VanillaDiffuseDetail(dirLightColor, dirLightAngle, dirDetailShadow);  // (S4) K9
 
 #		if defined(SPECULAR) || defined(SPARKLE)
 		lightsSpecularColor = GetLightSpecularInput(input, DirLightDirection, viewDirection, worldNormal.xyz, dirLightColor.xyz * dirDetailShadow, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
@@ -4255,11 +4229,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	{
 		float3 lightDirection = PointLightPosition[eyeIndex * numLights + lightIndex].xyz - input.WorldPosition.xyz;
 		float lightDist = length(lightDirection);
-		float intensityFactor = saturate(lightDist / PointLightPosition[lightIndex].w);
+		float intensityFactor = LightingCore::PointFalloffFactor(lightDist, PointLightPosition[lightIndex].w);  // (S4) K7
 		if (intensityFactor == 1)
 			continue;
 
-		float intensityMultiplier = 1 - intensityFactor * intensityFactor;
+		float intensityMultiplier = LightingCore::PointFalloff(intensityFactor);
 		float3 lightColor = Color::PointLight(PointLightColor[lightIndex].xyz) * intensityMultiplier;
 		float lightShadow = 1.f;
 		if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) {
@@ -4310,7 +4284,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		} else {
 			lightColor *= lightShadow;
 			float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
-			float3 lightDiffuseColor = lightColor * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
+			float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor, lightAngle);  // (S4) K9
 
 #				if defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
 			lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
@@ -4321,7 +4295,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		lightColor *= lightShadow;
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
-		float3 lightDiffuseColor = lightColor * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
+		float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor, lightAngle);  // (S4) K9
 
 #				if defined(SOFT_LIGHTING)
 		lightDiffuseColor += lightColor * GetSoftLightMultiplier(lightAngle) * rimSoftLightColor.xyz * Color::VanillaDiffuseMult() * EYE_SOFT_LIGHTING_SCALE * EYE_BACK_LIGHT_GATE(normalizedLightDirection);
@@ -4469,14 +4443,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		if (intensityMultiplier < 1e-5)
 			continue;
 #			else
-		float intensityFactor = saturate(lightDist / light.radius);
+		float intensityFactor = LightingCore::PointFalloffFactor(lightDist, light.radius);  // (S4) K7
 		if (intensityFactor == 1)
 			continue;
-		float intensityMultiplier = 1 - intensityFactor * intensityFactor;
+		float intensityMultiplier = LightingCore::PointFalloff(intensityFactor);
 #			endif
 
 		const bool isPointLightLinear = light.lightFlags & LightLimitFix::LightFlags::Linear;
-		float3 lightColor = Color::PointLight(light.color.xyz, isPointLightLinear) * intensityMultiplier * light.fade;
+		float3 lightColor = LIGHTINGCORE_POINT_LIGHT_COLOR(light.color.xyz, isPointLightLinear, intensityMultiplier, light.fade);  // (S4) K8 (form B)
 		float lightShadow = 1.0;
 
 		float shadowComponent = 1.0;
@@ -4626,7 +4600,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		} else {
 			lightColor *= lightShadow;
 
-			float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
+			float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor * parallaxShadow, lightAngle);  // (S4) K9
 
 #				if defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
 			lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
@@ -4637,7 +4611,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			else
 		lightColor *= lightShadow;
 
-		float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
+		float3 lightDiffuseColor = LightingCore::VanillaDiffuse(lightColor * parallaxShadow, lightAngle);  // (S4) K9
 		float lightBacklighting = 1.0 + saturate(dot(normalizedLightDirection.xyz, viewDirection));
 
 #				if defined(SOFT_LIGHTING)
@@ -4739,7 +4713,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	[branch] if (hasEmissive)
 	{
 		float3 glowColor = Color::Glowmap(TexGlowSampler.SampleBias(SampGlowSampler, uv, SharedData::MaterialMipBias()).xyz);
-		emitColor *= glowColor;
+		emitColor = LightingCore::Emission(emitColor, glowColor);  // (S4) K11
 	}
 #	endif
 
@@ -4754,7 +4728,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		screenSpaceNormal = normalize(FrameBuffer::WorldToView(ambientNormal, false, eyeIndex));
 #	endif
 
-	float3 directionalAmbientColor = Color::Ambient(max(0, mul(DirectionalAmbient, float4(ambientNormal, 1.0))));
+	float3 directionalAmbientColor = LightingCore::DirectionalAmbient(DirectionalAmbient, ambientNormal);  // (S4) K10
 
 #	if defined(IBL)
 	if (SharedData::iblSettings.EnableDiffuseIBL) {
