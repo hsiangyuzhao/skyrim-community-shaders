@@ -33,6 +33,8 @@ namespace RE
  */
 namespace RayTracingPointLights
 {
+	struct FrameIn;  // (S3.1a C6) SelectorInput.h
+	struct SelectorAsks;
 	inline constexpr std::uint32_t kMaxSources = 64;     // slots (TracePointLightsCS: one bit each in a uint2 mask)
 	inline constexpr std::uint32_t kMaxSlotsPerPixel = 4;
 	/// (46d) A source that moved this far (world units) since last frame drops all of its denoiser history.
@@ -477,6 +479,12 @@ namespace RayTracingPointLights
 		/// live slot + 1, 0 = none). The tags are not published until Publish(true).
 		std::uint32_t Select(const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4], std::uint32_t a_frame,
 			GpuSource* o_sources);
+		/// (S3.1a C6) The selection on gathered inputs (SelectorInput.h): reads only a_in; the registry / census reads with side effects are
+		/// logged in o_asks (cleared here) for the caller to repeat. The overload above runs it on the engine (SelectOnEngine).
+		std::uint32_t Select(const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4], std::uint32_t a_frame,
+			GpuSource* o_sources, const FrameIn& a_in, SelectorAsks& o_asks);
+		/// (S3.1a C6) The adapter's whole-selection time (Gather, Select, the repeated asks) replaces Select's own in Stats::cpuMs.
+		void SetCpuMs(float a_ms) { stats_.cpuMs = a_ms; }
 		/// This frame's trace was submitted (true) or not (false: every tag reads 0).
 		void Publish(bool a_valid) { published_ = a_valid; }
 		[[nodiscard]] bool Published() const { return published_; }
@@ -542,6 +550,9 @@ namespace RayTracingPointLights
 		}
 		/// (46x) This frame's decision for a light of the 46x classes (Decision | why << 8; 0 = none). Render thread.
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
+		/// (S3.1a C7) The last Select's tags and 46x decisions (sorted by pointer), for the Mirror Check's kind "selector".
+		[[nodiscard]] const std::vector<std::pair<const RE::BSLight*, std::uint32_t>>& Tags() const { return tags_; }
+		[[nodiscard]] const std::vector<std::pair<const RE::BSLight*, std::uint16_t>>& Decisions() const { return decisions_; }
 		/// (54b) Scene snapshot: this frame's selection as a diagnostic (slots, per-light smoothed / steady values, tags).
 		[[nodiscard]] json SnapshotJson(std::uint32_t a_frame) const;
 		/// (54c) Fidelity pair "CPU section": the complete selection state (slots, per-light history: smoothing, peaks, steady positions, groups,

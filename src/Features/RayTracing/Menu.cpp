@@ -7,6 +7,7 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/ReceiverClasses.h"  // (S3.1a C3) Visibility Status
+#include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
 #include "Features/RayTracing/Wind.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
@@ -806,12 +807,14 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
 				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
 				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional:\n  its direction, brightness and phase, and its own reset, target and time-skip decisions).");
+				ImGui::Text("Since 54-S3.1a it also runs the point-light selection as it was before (kind selector) and compares every output of it\n  bit for bit; on a difference the old selection's lights are used that frame and this comparison stops (the two have diverged).\n  It runs only in the new classify mode (Classify Lights During Loading on) and only from the start of the session.");
 			}
 			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
 			const std::string mirrorStatus = registry.MirrorStatus();
 			ImGui::PushStyleColor(ImGuiCol_Text, registry.MirrorMismatchesTotal() > 0 ? ImVec4(1.0f, 0.5f, 0.3f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
 			ImGui::TextWrapped("Status: %s", mirrorStatus.c_str());
 			ImGui::PopStyleColor();
+			ImGui::TextWrapped("%s", RayTracingSelectorMirror::Status().c_str());  // (S3.1a C7) TEMPORARY
 		}
 		// (S2.2) Status only (alphabetical: after Light Registry Mirror Check, before Merged Skin Dispatch): whether each new light-registry
 		// path runs, and why not.

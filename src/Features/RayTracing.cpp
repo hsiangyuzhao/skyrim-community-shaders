@@ -5,6 +5,8 @@
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/RayTracing/Wind.h"
 #include "Features/RayTracing/RtJobs.h"  // (S1.4a C1) the job pool starts with the resources (its worker count goes into the log)
+#include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
+#include "Utils/LightRegistry.h"  // (S3.1a C6) PeekPresenceShare (the unanswered count)
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
@@ -1114,6 +1116,7 @@ void RayTracing::UpdatePhase()
 		inTransition = true;
 		fade = 0.0f;
 		pointSelector.ForgetHistory();  // (46s) per-light positions / groups of the place left behind
+		RayTracingSelectorMirror::ForgetHistory();  // (S3.1a C7) TEMPORARY
 		++pairEpoch;                    // (53s) and the wall tests' scene
 		ClearCoverage();                // (47w) the adaptive skip states belong to it too
 		scene.SetHold(true);
@@ -2359,6 +2362,7 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 	pending.active = false;  // (45l)
 	// (46b) No point-light tags, nothing bound for the pixel shaders.
 	pointSelector.Clear();
+	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	UnbindPointLights();
@@ -3145,6 +3149,7 @@ void RayTracing::SwitchedOffFrame()
 			// Switched off: the scene goes (BLASes retire on the GPU's schedule); the device stays.
 			// (46b) The point lights' textures too. (46f) And RTAO's.
 			pointSelector.Clear();
+			RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 			ReleasePointDenoiser();
 			ReleaseAOFilter();
 			if (backend.IsReady()) {
@@ -5402,6 +5407,7 @@ void RayTracing::SwitchOffPointLights(std::string a_reason)
 	pointOffReason = std::move(a_reason);
 	pointAutoOff = true;
 	pointSelector.Clear();
+	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	UnbindPointLights();
@@ -5429,6 +5435,7 @@ void RayTracing::UpdatePointLights()
 	interiorRequested = settings.PointLightsInteriors;
 	if (!PointLightsOn()) {
 		pointSelector.Clear();
+		RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 		if (pointVis[0].texture)
 			ReleasePointDenoiser();
 		if (backend.IsReady() && backend.PointBytes())
@@ -6955,11 +6962,13 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	static_assert(sizeof(viewProj) == sizeof(float) * 16);
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
-	const std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
+	std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
+	// (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector" (the frozen Selector beside the live one; legacy wins).
+	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
 	{
-		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return LightLimitFix::PresenceShare(a_light) != 0.0f; });
+		const auto [unanswered, native] = pointSelector.CountUnanswered([](const RE::BSLight* a_light) { return Util::LightRegistry::Get().PeekPresenceShare(a_light) != 0.0f; });
 		visUnansweredLights = unanswered;
 		visUnansweredNative = native;
 		visCountedThisFrame = true;
@@ -11760,6 +11769,7 @@ void RayTracing::SwitchOffInteriors(std::string a_reason)
 	interiorAutoOff = true;
 	scene.SetInteriorEnabled(false);  // the next Update drops the interior capture
 	pointSelector.Clear();
+	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
 	interiorTracedLastFrame = false;

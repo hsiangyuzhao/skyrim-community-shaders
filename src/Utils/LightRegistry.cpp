@@ -86,6 +86,8 @@ namespace Util::LightRegistry
 			return "trait (classifier cache)";
 		case Kind::Directional:
 			return "directional (sun / moon)";
+		case Kind::Selector:
+			return "selector";
 		default:
 			return "?";
 		}
@@ -240,6 +242,18 @@ namespace Util::LightRegistry
 			return legacy;  // legacy wins (S21.4)
 		}
 		return live;
+	}
+
+	float Registry::PeekPresenceShare(const RE::BSLight* a_light)
+	{
+		Tick();
+		const auto& llf = globals::features::lightLimitFix;
+		const bool enabled = llf.loaded && llf.settings.PresenceFade;
+		const float live = presence_.Share(a_light, enabled);
+		if (!mirrorThisFrame_)
+			return live;
+		const float legacy = legacyPresence_.Share(a_light, enabled);
+		return FloatBits(live) != FloatBits(legacy) ? legacy : live;  // PresenceShare's choice (legacy wins)
 	}
 
 	float Registry::LiveLodDimmer(RE::BSLight* a_light)

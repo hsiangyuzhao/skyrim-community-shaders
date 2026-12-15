@@ -40,6 +40,7 @@ namespace Util::LightRegistry
 		HistoryIdentity,
 		Trait,        // (S2.2 C1) the census classifier cache (TEMPORARY, S2.2b: delete with the Mirror Check)
 		Directional,  // (S2.2 C6) the sun / moon hand-over (TEMPORARY, S2.2b: delete with the Mirror Check)
+		Selector,     // (S3.1a C7) RT's point-light selection against the frozen copy (TEMPORARY: delete with LegacyPointLights.cpp)
 		Count
 	};
 	[[nodiscard]] const char* KindName(Kind a_kind);
@@ -139,6 +140,8 @@ namespace Util::LightRegistry
 		LegacyTable& LegacyPresence() { return legacyPresence_; }  // TEMPORARY (S2.2: delete)
 		/// (53s) How far a light had faded in at the last Light Limit Fix upload (LightLimitFix::PresenceShare's contract).
 		float PresenceShare(const RE::BSLight* a_light);
+		/// (S3.1a C6) PresenceShare's answer without counting a Mirror Check disagreement (the Selector's Gather; Select's asks repeat PresenceShare).
+		float PeekPresenceShare(const RE::BSLight* a_light);
 		/// (53s) The lodDimmer Light Limit Fix and Ray Tracing's selection use for a light (LightLimitFix::EffectiveLodDimmer's contract).
 		float EffectiveLodDimmer(RE::BSLight* a_light);
 		/// (53s) The ordinary-light distance fade at this light's distance (LightLimitFix::OrdinaryLodDimmer's contract).

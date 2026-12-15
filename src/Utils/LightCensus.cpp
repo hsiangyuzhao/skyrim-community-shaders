@@ -829,15 +829,6 @@ namespace Util::LightCensus
 			}
 		}
 
-		Category SplitWindow(bool a_spot, float a_radius)
-		{
-			if (a_spot && a_radius > kWindowBeamRadiusWide)  // (46x) the wider rule (always, 47m)
-				return Category::WindowBeam;
-			if (a_radius < kWindowGlowRadius)
-				return Category::WindowGlow;
-			return Category::WindowFill;
-		}
-
 		uint64_t StableId(const LightRecord& r)
 		{
 			uint64_t h = 14695981039346656037ull;
@@ -1579,6 +1570,26 @@ namespace Util::LightCensus
 			it->second.lastFrame = a_frame;
 	}
 
+	bool PeekCached(RE::BSLight* a_light, ClassEntry* o_entry)
+	{
+		static_assert(kWindowGlowRadius == 128.0f, "CachedCategory (LightCensus.h) repeats kWindowGlowRadius");
+		RE::NiLight* niLight = nullptr;
+		RE::TESObjectREFR* owner = nullptr;
+		if (!a_light || !ReadIdentity(a_light, &niLight, &owner))
+			return false;
+		auto& registry = Util::LightRegistry::Get();
+		const ClassEntry* hit = registry.Traits().Peek(a_light, niLight, owner);
+		if (registry.MirrorActive()) {
+			// ClassifyCached's choice (legacy wins), without marking the legacy entry or counting a difference.
+			const auto it = g_classCache.find(a_light);
+			hit = it != g_classCache.end() && it->second.niLight == niLight && it->second.owner == owner ? &it->second : nullptr;
+		}
+		if (!hit)
+			return false;
+		*o_entry = *hit;
+		return true;
+	}
+
 	bool ClassifyCached(RE::BSLight* a_light, float a_radius, std::uint32_t a_frame, std::uint32_t& a_budget, Category& o_category, Traits* o_traits, bool* o_deferred)
 	{
 		if (o_deferred)
@@ -1592,13 +1603,8 @@ namespace Util::LightCensus
 			return false;
 		// (46x) Window lights re-split by the radius (and the beam rule in effect); Window Shadows Ultimate's other spot shadow lights
 		// are beams over 4096 units with the wider rule (always, 47m). The cached decision is the one without it (46w).
-		const auto categoryOf = [a_radius](const ClassEntry& a_entry) {
-			if (a_entry.window)
-				return SplitWindow(a_entry.spot, a_radius);
-			if (a_entry.wsuSpot && a_radius > kWindowBeamRadiusWide)
-				return Category::WindowBeam;
-			return a_entry.category;
-		};
+		// (S3.1a C6) The rule moved to CachedCategory (LightCensus.h), unchanged.
+		const auto categoryOf = [a_radius](const ClassEntry& a_entry) { return CachedCategory(a_entry, a_radius); };
 		// (S2.2 C1) The cache is the light registry's (TraitCache, the same statements). While the Mirror Check runs the pre-S2.2 container
 		// is kept beside it, fed the same reads, and decides (legacy wins); kind "Trait" counts a difference.
 		auto& registry = Util::LightRegistry::Get();

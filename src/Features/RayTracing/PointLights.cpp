@@ -1,9 +1,7 @@
 #include "PointLights.h"
 
-#include "Features/LightLimitFix.h"
-#include "State.h"
+#include "SelectorInput.h"  // (S3.1a C6) Select reads only its gathered inputs (FrameIn); the engine side is SelectorEngine.cpp
 #include "Utils/LightCensus.h"
-#include "Utils/LightRegistry.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -27,164 +25,6 @@ namespace RayTracingPointLights
 			kRejectUnused
 		};
 
-		/// What the selection needs of one light (plain data: filled under SEH).
-		struct LightRead
-		{
-			RE::NiLight* niLight = nullptr;
-			const void* owner = nullptr;  // (46e) the light's reference (GetUserData: its own, or a parent node's)
-			float pos[3]{};
-			float color[3]{};
-			float fade = 0.0f;  // with lodDimmer, as LLF uploads it
-			float radius = 0.0f, invRadius = 0.0f, fadeZone = 0.0f, sizeBias = 0.0f;
-			float lodDimmer = 0.0f;
-			std::uint32_t flags = 0;  // LightLimitFix::LightFlags
-			std::uint32_t shadowIndex = 0;
-			bool shadow = false;
-			bool directional = false;
-			bool used = false;  // LLF uploads it
-			// (46c) Spot shadow lights: the cone of their shadow map (the engine's spot mask: 1 - r^falloff, r = the
-			// projected distance from the axis, 1 at the frustum's half width).
-			bool spot = false;
-			bool spotValid = false;
-			bool spotFromCamera = false;
-			float dir[3]{}, right[3]{}, up[3]{};
-			float semiWidth = 0.0f, semiHeight = 0.0f, falloff = 1.0f;
-			// (46s) Steady position: the light's local offset (the engine's flicker moves it) and its parent node's world position.
-			float local[3]{};
-			float parentPos[3]{};
-			bool hasParent = false;
-			// (46x) Light Limit Fix's room rule (IsGlobalLight): portal-strict with a portal graph = only the geometry of its rooms.
-			bool portalStrict = false;
-			bool portalGraph = false;
-		};
-
-		/// (46x) The rooms (BSMultiBoundRoom) and portal shared nodes a portal-strict light lights (Light Limit Fix's room nodes).
-		struct RoomRead
-		{
-			RE::NiNode* nodes[32]{};
-			std::uint32_t count = 0;
-			bool overflow = false;
-		};
-
-		__declspec(noinline) void ReadRoomsUnsafe(RE::BSLight* a_light, RoomRead& o)
-		{
-			for (auto* room : a_light->rooms) {
-				if (!room)
-					continue;
-				if (o.count >= std::size(o.nodes)) {
-					o.overflow = true;
-					return;
-				}
-				// BSMultiBoundRoom : BSMultiBoundNode : NiNode (single inheritance; CommonLib only declares the class).
-				o.nodes[o.count++] = reinterpret_cast<RE::NiNode*>(room);
-			}
-			for (auto* portal : a_light->portals) {
-				auto* shared = portal ? portal->portalSharedNode.get() : nullptr;
-				if (!shared)
-					continue;
-				if (o.count >= std::size(o.nodes)) {
-					o.overflow = true;
-					return;
-				}
-				o.nodes[o.count++] = shared;
-			}
-		}
-
-		bool ReadRooms(RE::BSLight* a_light, RoomRead* o_read)
-		{
-			__try {
-				ReadRoomsUnsafe(a_light, *o_read);
-				return true;
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return false;
-			}
-		}
-
-		/// (46x) A room node's world box (axis-aligned, conservative): its multi-bound (AABB, or OBB: the box around it for either
-		/// reading of the rotation), else the node's bounding sphere. Empty = no bound at all (a portal without geometry): ignored.
-		struct RoomBox
-		{
-			const RE::NiNode* node = nullptr;
-			double lo[3]{}, hi[3]{};
-			enum : std::uint8_t
-			{
-				kInvalid = 0,
-				kValid,
-				kEmpty
-			} state = kInvalid;
-		};
-
-		bool IsKindOf(const RE::NiRTTI* a_rtti, const RE::NiRTTI* a_base)
-		{
-			for (int depth = 0; a_rtti && a_base && depth < 16; ++depth, a_rtti = a_rtti->GetBaseRTTI())
-				if (a_rtti == a_base)
-					return true;
-			return false;
-		}
-
-		__declspec(noinline) void RoomBoxUnsafe(RE::NiNode* a_node, RoomBox& o)
-		{
-			static const auto* multiBoundNodeRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSMultiBoundNode }.get();
-			static const auto* aabbRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSMultiBoundAABB }.get();
-			static const auto* obbRtti = REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_BSMultiBoundOBB }.get();
-			double center[3]{}, extent[3]{};
-			bool have = false;
-			if (IsKindOf(a_node->GetRTTI(), multiBoundNodeRtti)) {
-				auto* multiBound = static_cast<RE::BSMultiBoundNode*>(a_node)->GetRuntimeData().multiBound.get();
-				auto* shape = multiBound ? multiBound->data.get() : nullptr;
-				const auto* rtti = shape ? shape->GetRTTI() : nullptr;
-				if (rtti && (rtti == aabbRtti || rtti == obbRtti)) {
-					const auto* box = static_cast<const RE::BSMultiBoundAABB*>(shape);
-					const double size[3] = { std::abs(box->size.x), std::abs(box->size.y), std::abs(box->size.z) };
-					center[0] = box->center.x;
-					center[1] = box->center.y;
-					center[2] = box->center.z;
-					if (rtti == obbRtti) {
-						const auto& m = static_cast<const RE::BSMultiBoundOBB*>(shape)->rotation;
-						for (int i = 0; i < 3; ++i) {
-							double rows = 0.0, cols = 0.0;
-							for (int j = 0; j < 3; ++j) {
-								rows += std::abs(static_cast<double>(m.entry[i][j])) * size[j];
-								cols += std::abs(static_cast<double>(m.entry[j][i])) * size[j];
-							}
-							extent[i] = std::max(rows, cols);
-						}
-					} else {
-						std::copy_n(size, 3, extent);
-					}
-					have = true;
-				}
-			}
-			if (!have) {
-				const auto& bound = a_node->worldBound;
-				if (!(bound.radius > 0.0f)) {
-					o.state = std::isfinite(bound.radius) ? RoomBox::kEmpty : RoomBox::kInvalid;
-					return;
-				}
-				center[0] = bound.center.x;
-				center[1] = bound.center.y;
-				center[2] = bound.center.z;
-				extent[0] = extent[1] = extent[2] = bound.radius;
-			}
-			for (int i = 0; i < 3; ++i) {
-				if (!std::isfinite(center[i]) || !std::isfinite(extent[i]) || std::abs(center[i]) > 1e7 || extent[i] > 65536.0)
-					return;  // invalid
-				o.lo[i] = center[i] - extent[i];
-				o.hi[i] = center[i] + extent[i];
-			}
-			o.state = RoomBox::kValid;
-		}
-
-		bool ReadRoomBox(RE::NiNode* a_node, RoomBox* o_box)
-		{
-			__try {
-				RoomBoxUnsafe(a_node, *o_box);
-				return true;
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				o_box->state = RoomBox::kInvalid;
-				return false;
-			}
-		}
 
 		bool InBox(const double a_lo[3], const double a_hi[3], const double a_p[3], double a_margin)
 		{
@@ -194,114 +34,6 @@ namespace RayTracingPointLights
 			return true;
 		}
 
-		bool Normalize3(float (&v)[3])
-		{
-			const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
-			if (!std::isfinite(len) || len < 1e-4f)
-				return false;
-			for (auto& c : v)
-				c /= len;
-			return true;
-		}
-
-		/// (46c) The cone of a spot shadow light (BSShadowFrustumLight). Preferred: the camera its shadow map was
-		/// rendered with (axes: Gamebryo's x forward, y up, z right; frustum extents at unit distance); otherwise
-		/// the light's own axes and BSShadowFrustumLight's semi width / height. Falloff: BSShadowFrustumLight::falloff
-		/// (0x568, VR 0x5C8), 1 when unusable. SE/AE layout only (Ray Tracing is not available in VR).
-		void ReadSpotUnsafe(RE::BSShadowLight* a_light, RE::NiLight* a_niLight, LightRead& o)
-		{
-			const RE::NiMatrix3* rotate = &a_niLight->world.rotate;
-			float semiW = REL::RelocateMember<float>(a_light, 0x560, 0x5C0);
-			float semiH = REL::RelocateMember<float>(a_light, 0x564, 0x5C4);
-			const float falloff = REL::RelocateMember<float>(a_light, 0x568, 0x5C8);
-			if (!REL::Module::IsVR()) {
-				auto& descriptors = a_light->GetRuntimeData().shadowmapDescriptors;
-				if (!descriptors.empty()) {
-					if (auto* camera = descriptors[0].camera.get()) {
-						const auto& frustum = camera->GetRuntimeData2().viewFrustum;
-						const float w = std::max(std::abs(frustum.fLeft), std::abs(frustum.fRight));
-						const float h = std::max(std::abs(frustum.fTop), std::abs(frustum.fBottom));
-						if (!frustum.bOrtho && std::isfinite(w) && std::isfinite(h) && w > 0.01f && h > 0.01f && w < 50.0f && h < 50.0f) {
-							semiW = w;
-							semiH = h;
-							rotate = &camera->world.rotate;
-							o.spotFromCamera = true;
-						}
-					}
-				}
-			}
-			for (int r = 0; r < 3; ++r) {
-				o.dir[r] = rotate->entry[r][0];
-				o.up[r] = rotate->entry[r][1];
-				o.right[r] = rotate->entry[r][2];
-			}
-			o.semiWidth = semiW;
-			o.semiHeight = semiH;
-			o.falloff = (std::isfinite(falloff) && falloff > 0.0f && falloff <= 64.0f) ? falloff : 1.0f;
-			o.spotValid = std::isfinite(semiW) && std::isfinite(semiH) && semiW > 0.01f && semiH > 0.01f && semiW < 50.0f && semiH < 50.0f &&
-			              Normalize3(o.dir) && Normalize3(o.up) && Normalize3(o.right);
-		}
-
-		__declspec(noinline) void ReadLightUnsafe(RE::BSLight* a_light, LightRead& o)
-		{
-			auto* niLight = a_light->light.get();
-			if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
-				return;
-			o.niLight = niLight;
-			o.owner = niLight->GetUserData();
-			LightLimitFix::LightData d{};
-			LightLimitFix::FillLightData(a_light, niLight, d);
-			o.color[0] = d.color.x;
-			o.color[1] = d.color.y;
-			o.color[2] = d.color.z;
-			o.fade = d.fade;
-			o.radius = d.radius;
-			o.invRadius = d.invRadius;
-			o.fadeZone = d.fadeZone;
-			o.sizeBias = d.sizeBias;
-			o.flags = d.lightFlags.underlying();
-			o.shadowIndex = d.shadowMaskIndex;
-			o.lodDimmer = LightLimitFix::EffectiveLodDimmer(a_light);  // (53s) Keep Lit: Also Beyond Shadow Distance (as FillLightData)
-			o.portalStrict = a_light->portalStrict;          // (46x)
-			o.portalGraph = a_light->portalGraph != nullptr;
-			o.shadow = a_light->IsShadowLight();
-			if (o.shadow) {
-				auto* shadowLight = static_cast<RE::BSShadowLight*>(a_light);
-				o.directional = shadowLight->IsDirectionalLight();
-				o.spot = !o.directional && shadowLight->IsSpotLight();
-				if (o.spot)
-					ReadSpotUnsafe(shadowLight, niLight, o);
-			}
-			const auto& p = niLight->world.translate;
-			o.pos[0] = p.x;
-			o.pos[1] = p.y;
-			o.pos[2] = p.z;
-			// (46s) Flicker moves the light's local translate around its rest point (a placed light's root node, a Light Placer node).
-			const auto& l = niLight->local.translate;
-			o.local[0] = l.x;
-			o.local[1] = l.y;
-			o.local[2] = l.z;
-			if (const auto* parent = niLight->parent) {
-				const auto& pp = parent->world.translate;
-				o.parentPos[0] = pp.x;
-				o.parentPos[1] = pp.y;
-				o.parentPos[2] = pp.z;
-				o.hasParent = std::isfinite(pp.x) && std::isfinite(pp.y) && std::isfinite(pp.z) && std::isfinite(l.x) && std::isfinite(l.y) && std::isfinite(l.z);
-			}
-			// Light Limit Fix's own test (UpdateLights): an active shadow slot, some colour, some radius. (53q) Lights Without a Shadow Slot: Keep
-			// Lit: a slotless omni / hemi shadow light has no Shadow flag (FillLightData): LLF uploads it as an ordinary light, so it is used too.
-			o.used = !(o.shadowIndex == 255 && (o.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::Shadow))) && (o.color[0] + o.color[1] + o.color[2]) * o.fade > 1e-4f && o.radius > 1e-4f;
-		}
-
-		bool ReadLight(RE::BSLight* a_light, LightRead* o_read)
-		{
-			__try {
-				ReadLightUnsafe(a_light, *o_read);
-				return true;
-			} __except (EXCEPTION_EXECUTE_HANDLER) {
-				return false;
-			}
-		}
 
 		// (S2.1) The engine-list walk (Collect) moved to the light registry (Utils/LightRegistry.cpp; the frozen copy in Utils/LegacyLights.cpp).
 
@@ -446,36 +178,6 @@ namespace RayTracingPointLights
 			return h;
 		}
 
-		/// (46c) Spot parameters logged once per light (the first 32): the cone has to match the engine's.
-		void LogSpot(const RE::BSLight* a_light, const LightRead& a_read, bool a_beam)
-		{
-			static std::vector<const RE::BSLight*> logged;
-			if (logged.size() >= 32 || std::find(logged.begin(), logged.end(), a_light) != logged.end())
-				return;
-			logged.push_back(a_light);
-			logger::info("[RayTracing] Spot shadow light {}{}: position ({:.0f} {:.0f} {:.0f}), radius {:.0f}, direction ({:.3f} {:.3f} {:.3f}), half widths tan {:.3f} x {:.3f} ({:.1f} x {:.1f} deg), "
-						 "falloff {:.2f}, from {}{}",
-				static_cast<const void*>(a_light), a_beam ? " (window beam)" : "", a_read.pos[0], a_read.pos[1], a_read.pos[2], a_read.radius, a_read.dir[0], a_read.dir[1], a_read.dir[2], a_read.semiWidth,
-				a_read.semiHeight, std::atan(a_read.semiWidth) * 57.29578f, std::atan(a_read.semiHeight) * 57.29578f, a_read.falloff,
-				a_read.spotFromCamera ? "its shadow-map camera" : "the light's axes", a_read.spotValid ? "" : " -- invalid, left to the engine");
-		}
-
-		std::int64_t Qpc()
-		{
-			LARGE_INTEGER t;
-			QueryPerformanceCounter(&t);
-			return t.QuadPart;
-		}
-
-		double QpcToMs(std::int64_t a_ticks)
-		{
-			static const double toMs = [] {
-				LARGE_INTEGER f;
-				QueryPerformanceFrequency(&f);
-				return f.QuadPart > 0 ? 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
-			}();
-			return static_cast<double>(a_ticks) * toMs;
-		}
 	}
 
 	const char* DecisionName(Decision a_decision)
@@ -567,9 +269,10 @@ namespace RayTracingPointLights
 	}
 
 	std::uint32_t Selector::Select(const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4], std::uint32_t a_frame,
-		GpuSource* o_sources)
+		GpuSource* o_sources, const FrameIn& a_in, SelectorAsks& o_asks)
 	{
-		const std::int64_t start = Qpc();
+		const std::int64_t start = a_in.qpc();
+		o_asks.Clear();
 		published_ = false;
 		tags_.clear();
 		maskEntries_.clear();
@@ -578,7 +281,7 @@ namespace RayTracingPointLights
 		emitterSlots_ = 0;
 		fillEmitter_.fill(0);  // (50a)
 		// (50a) Real time since the last selection, for the fill radius smoothing (0.25 s at most: a pause / loading screen).
-		const double selectDt = lastSelectQpc_ != 0 ? std::clamp(QpcToMs(start - lastSelectQpc_) * 1e-3, 0.0, 0.25) : 0.0;
+		const double selectDt = lastSelectQpc_ != 0 ? std::clamp((static_cast<double>(start - lastSelectQpc_) * a_in.msPerTick) * 1e-3, 0.0, 0.25) : 0.0;
 		lastSelectQpc_ = start;
 		stats_ = {};
 		std::fill_n(o_sources, kMaxSources, GpuSource{});
@@ -622,9 +325,8 @@ namespace RayTracingPointLights
 			h.steadyFrame = a_frame;
 		};
 
-		auto* smState = globals::game::smState;
-		auto* node = smState ? smState->shadowSceneNode[0] : nullptr;
-		static thread_local std::vector<RE::BSLight*> lights;
+		const bool node = a_in.sceneReady;  // (S3.1a C6) the shadow scene node exists
+		static thread_local std::vector<const LightIn*> lights;  // (S3.1a C6) the listed lights' inputs
 		static thread_local std::vector<Candidate> candidates;
 		static thread_local std::vector<Group> groups;
 		static thread_local std::vector<std::uint32_t> members;  // candidate index per group, chained by group order
@@ -635,9 +337,8 @@ namespace RayTracingPointLights
 		members.clear();
 		memberGroup.clear();
 		// (S2.1) The frame's light list from the light registry (verified against this walk while the Mirror Check runs).
-		// (S2.1-fix SF1) The registry asks this table before it trims an identity (RT trims History on its own clock).
-		Util::LightRegistry::Get().SetHolder(Util::LightRegistry::Holder::RayTracing, [this](const void* a_light) { return HoldsHistory(a_light); });
-		if (!node || !Util::LightRegistry::Get().ConsumerLights("Ray Tracing", lights)) {
+		// (S3.1a C6) Gathered before Select (SelectorGather.h); the registry's holder (S2.1-fix SF1) is set by the adapter before it.
+		if (!node || !a_in.listOk) {
 			stats_.readErrors += node ? 1 : 0;
 			for (auto& slot : slots_)
 				if (slot.live) {
@@ -646,16 +347,53 @@ namespace RayTracingPointLights
 					slot.freedFrame = a_frame;
 					slot.gen = nextSlotGen_++;  // (53u)
 				}
-			stats_.cpuMs = static_cast<float>(QpcToMs(Qpc() - start));
+			stats_.cpuMs = static_cast<float>(static_cast<double>(a_in.qpc() - start) * a_in.msPerTick);
 			return 0;
 		}
+		for (const auto& in : a_in.lights)
+			lights.push_back(&in);
 		// (53q) Lights Without a Shadow Slot: Keep Lit: one entry per light, as Light Limit Fix uploads them (a light in both engine lists once).
-		if (LightLimitFix::KeepSlotlessLitActive()) {
+		if (a_in.keepSlotlessLit) {
 			static thread_local std::unordered_set<const RE::BSLight*> seen;
 			seen.clear();
-			std::erase_if(lights, [](const RE::BSLight* a_light) { return !seen.insert(a_light).second; });
+			std::erase_if(lights, [](const LightIn* a_light) { return !seen.insert(a_light->light).second; });
 		}
 		stats_.lights = static_cast<std::uint32_t>(lights.size());
+		// (S3.1a C6) The gathered inputs by light (rooms, presence), and the reads Select logs for the adapter to repeat (SelectorAsks).
+		static thread_local std::vector<std::pair<const RE::BSLight*, const LightIn*>> inByLight;
+		inByLight.clear();
+		for (const auto& in : a_in.lights)
+			inByLight.emplace_back(in.light, &in);
+		std::stable_sort(inByLight.begin(), inByLight.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+		const auto inOf = [](const RE::BSLight* a_light) -> const LightIn* {
+			const auto it = std::lower_bound(inByLight.begin(), inByLight.end(), a_light, [](const auto& a_entry, const RE::BSLight* a_key) { return a_entry.first < a_key; });
+			return it != inByLight.end() && it->first == a_light ? it->second : nullptr;
+		};
+		// The census (ClassifyCached): old classify mode asks it here (it may read a new light); new mode answers from the peeked entry.
+		const auto census = [&](const LightIn& a_light, float a_radius, std::uint32_t& a_budget, Util::LightCensus::Category& o_category,
+								Util::LightCensus::Traits* o_traits) {
+			if (a_in.classify)
+				return a_in.classify(a_light.light, a_radius, a_frame, a_budget, o_category, o_traits);
+			o_asks.classify.push_back({ a_light.light, a_radius });
+			o_category = a_light.censusHit ? Util::LightCensus::CachedCategory(a_light.censusEntry, a_radius) : Util::LightCensus::Category::Unknown;
+			if (o_traits)
+				*o_traits = a_light.censusHit ? a_light.censusEntry.traits : Util::LightCensus::Traits{};
+			return a_light.censusHit;
+		};
+		// The light registry's HistoryReset: another light at this address (its serial); while the Mirror Check runs, the pre-S2.1 test decides.
+		const auto historyReset = [&](const LightIn& a_light, const void* a_historyNiLight, std::uint32_t a_historySerial, const void* a_niLight) {
+			if (!a_in.mirror)
+				return a_historySerial != a_light.registrySerial;
+			o_asks.history.push_back({ a_light.light, a_historyNiLight, a_historySerial, a_niLight });
+			return a_historyNiLight != a_niLight;  // legacy wins (S21.4)
+		};
+		// Light Limit Fix's presence share (< 0: Lights Fade In and Out off).
+		const auto presenceOf = [&](const RE::BSLight* a_light) {
+			if (a_in.mirror)
+				o_asks.presence.push_back(a_light);
+			const LightIn* in = inOf(a_light);
+			return in ? in->presence : -1.0f;
+		};
 
 		// Frustum planes (camera-relative): rows of the view-projection (clip = M * p, row-major).
 		const float* m = a_viewProj;
@@ -675,7 +413,7 @@ namespace RayTracingPointLights
 		}
 
 		// (S2.2 C2) Classify Lights During Loading (new): the registry reads new lights; this selection only uses the cache.
-		std::uint32_t classifyBudget = Util::LightRegistry::Get().ConsumerClassifyBudget(a_config.classifyBudget);
+		std::uint32_t classifyBudget = a_in.classifyBudget;
 		// (53q) B2 No Hard Distance Cut: admitted up to kNoCutBandHi x the limit (their strength fades over the band, GPU records below).
 		const double cutDistance = static_cast<double>(a_config.maxDistance) * (a_config.noHardCut ? kNoCutBandHi : 1.0);
 		const double maxDistSq = cutDistance * cutDistance;
@@ -760,7 +498,7 @@ namespace RayTracingPointLights
 			} else if (a_config.owners && c.kind == 1 && a_config.playerCarrier) {
 				// (46q) The player's own light in third person: the player is its carrier (by the player reference; a light whose
 				// reference is another node of the player is still the player's). Not traced: as 46p (kSourceNoPlayer).
-				const void* player = RE::PlayerCharacter::GetSingleton();
+				const void* player = a_in.player;
 				const auto it = std::lower_bound(a_config.owners->begin(), a_config.owners->end(), player,
 					[](const auto& a_entry, const void* a_key) { return a_entry.first < a_key; });
 				if (player && it != a_config.owners->end() && it->first == player)
@@ -809,12 +547,13 @@ namespace RayTracingPointLights
 			return &candidates.back();
 		};
 
-		for (auto* light : lights) {
-			LightRead r;
-			if (!ReadLight(light, &r)) {
+		for (const LightIn* in : lights) {
+			RE::BSLight* light = in->light;
+			if (!in->readOk) {
 				++stats_.readErrors;
 				continue;
 			}
+			LightRead r = in->read;
 			if (!r.niLight || !r.used || r.directional) {
 				// (53s) Fade Without Flashes (N1): a light whose fade dropped to 0 at once (Light Limit Fix still shows its fading copy) is still the
 				// light it was: looked at (its kept tags and fading carrier reach it), not a stranger at its address.
@@ -846,8 +585,8 @@ namespace RayTracingPointLights
 			                    std::binary_search(a_config.forced->begin(), a_config.forced->end(), static_cast<const RE::BSLight*>(light));
 			// (46c) Spot shadow lights: only indoors and only with a readable cone (outdoors they keep the engine's).
 			const bool spot = r.shadow && r.spot;
-			if (spot && a_config.interior)
-				LogSpot(light, r, r.radius > Util::LightCensus::kWindowBeamRadiusWide);
+			if (spot && a_config.interior && a_in.logSpot)
+				a_in.logSpot(light, r, r.radius > Util::LightCensus::kWindowBeamRadiusWide);
 			if (spot && (!a_config.interior || !r.spotValid)) {
 				stats_.spotsInvalid += a_config.interior ? 1 : 0;
 				++stats_.byReason[kRejectCategory];
@@ -860,7 +599,7 @@ namespace RayTracingPointLights
 			bool classified = false;
 			bool beam = false;
 			if (spot && r.radius > std::min(a_config.maxRadius, Util::LightCensus::kWindowBeamRadiusWide)) {
-				if (!Util::LightCensus::ClassifyCached(light, r.radius, a_frame, classifyBudget, category, &traits)) {
+				if (!census(*in, r.radius, classifyBudget, category, &traits)) {
 					++stats_.pending;
 					continue;
 				}
@@ -880,7 +619,7 @@ namespace RayTracingPointLights
 				}
 			} else if (spot) {
 				// (46x) The other spot shadow lights indoors: the window ones are aims of direct fills (classified now; cached).
-				if (Util::LightCensus::ClassifyCached(light, r.radius, a_frame, classifyBudget, category, &traits)) {
+				if (census(*in, r.radius, classifyBudget, category, &traits)) {
 					classified = true;
 					if (category == C::WindowBeam || category == C::WindowFill || category == C::WindowGlow || traits.wsu)
 						addWindowSpot(r);
@@ -897,12 +636,11 @@ namespace RayTracingPointLights
 				hist = &history_[light];
 				// (S2.1) "Another light at this address" is the light registry's identity (its serial). While the Mirror Check runs, the pre-S2.1
 				// test (another NiLight) decides when the two disagree.
-				auto& registry = Util::LightRegistry::Get();
-				if (registry.HistoryReset(light, hist->niLight, hist->registrySerial, r.niLight)) {
+				if (historyReset(*in, hist->niLight, hist->registrySerial, r.niLight)) {
 					*hist = History{};  // a new light at the address of an old one
 					hist->niLight = r.niLight;
 				}
-				hist->registrySerial = registry.SerialOf(light);
+				hist->registrySerial = in->registrySerial;
 				// (53q) The kept tags' identity: a new serial for a new history, or for a light seen far from where it was last seen.
 				{
 					const double here[3] = { static_cast<double>(r.pos[0]), static_cast<double>(r.pos[1]), static_cast<double>(r.pos[2]) };
@@ -928,7 +666,7 @@ namespace RayTracingPointLights
 					std::uint32_t noBudget = 0;
 					Util::LightCensus::Category cachedCategory;
 					Util::LightCensus::Traits cachedTraits;
-					if (Util::LightCensus::ClassifyCached(light, r.radius, a_frame, noBudget, cachedCategory, &cachedTraits))
+					if (census(*in, r.radius, noBudget, cachedCategory, &cachedTraits))
 						authoredSteady = cachedTraits.lighResolved && !cachedTraits.flickers;
 				}
 				const float rawRadius = r.radius;
@@ -961,7 +699,7 @@ namespace RayTracingPointLights
 				if (!spot) {
 					r.radius = h.peakRadius;
 					r.invRadius = 1.0f / std::max(r.radius, 1.0f);
-					if (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare))
+					if (r.flags & kLightFlagInverseSquare)
 						r.fadeZone = 1.0f / (r.radius * std::clamp(kIslFadeZoneBase / r.radius, 0.0f, 1.0f));
 				}
 			} else if (hist) {
@@ -1038,7 +776,7 @@ namespace RayTracingPointLights
 			// The census category (cached per light; a few new lights read per frame, nearest first is not needed:
 			// the filters above leave only lit fixtures near the camera).
 			bool include = false;
-			if (!classified && !Util::LightCensus::ClassifyCached(light, r.radius, a_frame, classifyBudget, category, &traits)) {
+			if (!classified && !census(*in, r.radius, classifyBudget, category, &traits)) {
 				if (!forced) {
 					++stats_.pending;
 					continue;
@@ -1082,7 +820,7 @@ namespace RayTracingPointLights
 				if (auto* c = addCandidate(light, r, pos, hist, category, traits, intensity, intensityBeforeFade, wasTagged, false, false, false, false)) {
 					c->windowFill = true;
 					c->fill = true;  // soft fill machinery (merged only with fills, the per-pixel disc clamp, the denoiser's per-slot radius)
-					const bool isl = (r.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare)) != 0u;  // Lamp Falloff's size on non-ISL lights is not an emitter size
+					const bool isl = (r.flags & kLightFlagInverseSquare) != 0u;  // Lamp Falloff's size on non-ISL lights is not an emitter size
 					const float islSize = isl ? std::sqrt(std::max(r.sizeBias, 0.0f)) : 0.0f;
 					const float radiusShare = kWindowFillRadiusShare * std::max(r.radius, 0.0f);
 					const float e = std::min(islSize > 0.0f ? islSize : radiusShare, radiusShare);
@@ -1190,17 +928,13 @@ namespace RayTracingPointLights
 		// portals). Each such light's rooms' box (world, conservative); a light whose rooms do not hold the camera is behind a portal.
 		// Only when its rooms read well (every room box valid, the light inside them) and the camera is in some known room.
 		if (a_config.interior && !candidates.empty()) {
-			static thread_local std::vector<RoomBox> roomBoxes;
-			roomBoxes.clear();
-			const auto boxOf = [](RE::NiNode* a_node) -> RoomBox {
-				for (const auto& b : roomBoxes)
+			// (S3.1a C6) Every room node of the gathered rooms was read by Gather (once per frame, as the 512-entry cache here did before).
+			const auto boxOf = [&a_in](RE::NiNode* a_node) -> RoomBox {
+				for (const auto& b : a_in.roomBoxes)
 					if (b.node == a_node)
 						return b;
-				RoomBox b;
+				RoomBox b;  // not gathered (Gather reads every node it lists): unreadable
 				b.node = a_node;
-				ReadRoomBox(a_node, &b);
-				if (roomBoxes.size() < 512)
-					roomBoxes.push_back(b);
 				return b;
 			};
 			struct PortalState
@@ -1217,8 +951,9 @@ namespace RayTracingPointLights
 				const auto& c = candidates[i];
 				if (c.forced || c.spot || c.beam || !c.read.portalStrict || !c.read.portalGraph)
 					continue;
-				RoomRead rooms;
-				const bool read = ReadRooms(c.light, &rooms);
+				const LightIn* cin = inOf(c.light);
+				const RoomRead rooms = cin ? cin->rooms : RoomRead{};
+				const bool read = cin && cin->roomsAsked && cin->roomsOk;
 				if (read && rooms.count == 0)
 					continue;  // no rooms: not limited by Light Limit Fix's room rule here
 				auto& s = states[i];
@@ -1297,7 +1032,7 @@ namespace RayTracingPointLights
 		}
 		std::sort(decisions_.begin(), decisions_.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		stats_.candidates = static_cast<std::uint32_t>(candidates.size());
-		Util::LightCensus::TrimClassifierCache(a_frame, 600);
+		// (S3.1a C6) The census trim (TrimClassifierCache(a_frame, 600)) runs in the adapter after Select, once Select's asks are repeated.
 
 		// Merge: brightest first; a light within the merge distance of a group's centre joins it.
 		std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
@@ -2285,13 +2020,13 @@ namespace RayTracingPointLights
 		static thread_local std::vector<float> groupFloor;
 		groupFloor.assign(groups.size(), 0.0f);
 		if (noFlash) {
-			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(LightLimitFix::kPresenceSeconds)));
+			const float alpha = static_cast<float>(1.0 - std::exp(-selectDt / static_cast<double>(kPresenceSeconds)));
 			for (std::uint32_t i = 0; i < candidates.size(); ++i) {
 				const auto& c = candidates[i];
 				const std::uint32_t g = memberGroup[i];
 				if (g == UINT32_MAX || c.spot || groups[g].slot == UINT32_MAX)
 					continue;
-				const float sPrev = LightLimitFix::PresenceShare(c.light);  // < 0: Lights Fade In and Out off (nothing to follow)
+				const float sPrev = presenceOf(c.light);  // < 0: Lights Fade In and Out off (nothing to follow)
 				if (!(sPrev >= 0.0f) || !(sPrev < 0.999f))
 					continue;
 				const float sNow = sPrev + (1.0f - sPrev) * alpha;
@@ -2355,7 +2090,7 @@ namespace RayTracingPointLights
 			out.atten[1] = s.read.fadeZone;
 			out.atten[2] = s.read.sizeBias;
 			out.atten[3] = group.intensity;
-			const bool isl = (s.read.flags & static_cast<std::uint32_t>(LightLimitFix::LightFlags::InverseSquare)) != 0;
+			const bool isl = (s.read.flags & kLightFlagInverseSquare) != 0;
 			out.info[0] = (isl ? kSourceISL : 0u) | (group.native ? kSourceNative : 0u);
 			float clearance = std::min(a_config.clearance, group.radius * 0.5f);
 			if (group.kind != 0) {
@@ -2585,7 +2320,7 @@ namespace RayTracingPointLights
 						}
 					} else {
 						gh->giveJoinSlot = UINT32_MAX;
-						const float presence = LightLimitFix::PresenceShare(gc.light);
+						const float presence = presenceOf(gc.light);
 						const bool inLists = presence >= 0.0f ? presence >= 0.999f : (gh->prevSeen != 0 && gh->prevSeen + 1u == a_frame);
 						const float showed = Remembered(gh);
 						if (best != UINT32_MAX && gh->readFrame + 1u != a_frame && inLists && shownT > showed + fadeStep) {
@@ -2627,7 +2362,7 @@ namespace RayTracingPointLights
 				// fading in, or one not in the lists last frame: its shadow appears with its light (N3). No free slot: no shadow yet (as before it joined).
 				if (joinFade && inCapHold && prev == UINT32_MAX && target != UINT32_MAX) {
 					const float showed = Remembered(h);
-					const float presence = LightLimitFix::PresenceShare(candidates[i].light);
+					const float presence = presenceOf(candidates[i].light);
 					const bool inLists = presence >= 0.0f ? presence >= 0.999f : (h->prevSeen != 0 && h->prevSeen + 1u == a_frame);
 					if (inLists && slots_[target].sent > showed + fadeStep) {
 						std::uint32_t cs = UINT32_MAX;
@@ -2746,7 +2481,9 @@ namespace RayTracingPointLights
 			// while Light Limit Fix fades its copy out) that read a source still showing other lights' shadow keeps it, fading out.
 			extraReads.clear();
 			if (noFlash) {
-				present.assign(lights.begin(), lights.end());
+				present.clear();
+				for (const LightIn* in : lights)
+					present.push_back(in->light);
 				std::sort(present.begin(), present.end());
 				for (const auto& [light, h] : history_) {
 					if (h.candFrame == a_frame || !h.fadeEligible || h.readFrame + 1u != a_frame)
@@ -3145,7 +2882,9 @@ namespace RayTracingPointLights
 			// have that serial (a new NiLight or a light seen far from the old one's place starts a new serial), and the address is either a
 			// light this frame looked at (its serial is current) or in none of this frame's lists (Light Limit Fix's copy of a gone light,
 			// fading out: no other light holds the address this frame). A light in the lists that the rules did not look at gets none.
-			present.assign(lights.begin(), lights.end());
+			present.clear();
+			for (const LightIn* in : lights)
+				present.push_back(in->light);
 			std::sort(present.begin(), present.end());
 			const std::size_t own = tags_.size();
 			for (std::uint32_t s = 0; s < kMaxSources; ++s) {
@@ -3260,7 +2999,7 @@ namespace RayTracingPointLights
 				e.radius = group.reach;
 				e.intensity = group.intensity;
 				std::copy_n(group.pos, 3, e.pos);
-				e.censusId = Util::LightCensus::StableIdOf(s.light);
+				e.censusId = a_in.stableId ? a_in.stableId(s.light) : 0;
 				std::memcpy(e.label, s.traits.label, sizeof(e.label));
 				e.label[sizeof(e.label) - 1] = '\0';
 				for (std::uint32_t i = 0; i < candidates.size(); ++i)
@@ -3276,7 +3015,7 @@ namespace RayTracingPointLights
 				if (std::none_of(maskEntries_.begin(), maskEntries_.end(), [&](const MaskEntry& a_entry) { return a_entry.light == light; }))
 					++stats_.forcedMissing;
 		}
-		stats_.cpuMs = static_cast<float>(QpcToMs(Qpc() - start));
+		stats_.cpuMs = static_cast<float>(static_cast<double>(a_in.qpc() - start) * a_in.msPerTick);
 		return scan;
 	}
 }

@@ -164,6 +164,27 @@ namespace Util::LightCensus
 	};
 	/// (S2.2 C1) The Mirror Check's comparison of two entries (every field).
 	bool SameEntry(const ClassEntry& a_a, const ClassEntry& a_b);
+	/// (S3.1a C6) A cached entry's category for a light of radius a_radius (ClassifyCached's rule, moved here unchanged so the Selector core applies
+	/// it to a peeked entry): window lights re-split by the radius (46x); Window Shadows Ultimate's other spot shadow lights are beams over
+	/// kWindowBeamRadiusWide units (the wider rule, always, 47m). The cached decision is the one without it (46w).
+	inline Category CachedCategory(const ClassEntry& a_entry, float a_radius)
+	{
+		constexpr float kWindowGlowSplit = 128.0f;  // LightCensus.cpp kWindowGlowRadius (46a; static_assert there)
+		if (a_entry.window) {
+			if (a_entry.spot && a_radius > kWindowBeamRadiusWide)  // (46x) the wider rule (always, 47m)
+				return Category::WindowBeam;
+			if (a_radius < kWindowGlowSplit)
+				return Category::WindowGlow;
+			return Category::WindowFill;
+		}
+		if (a_entry.wsuSpot && a_radius > kWindowBeamRadiusWide)
+			return Category::WindowBeam;
+		return a_entry.category;
+	}
+	/// (S3.1a C6) ClassifyCached's answer for a cached light without marking it asked or counting a Mirror Check disagreement (the Selector's
+	/// Gather; the asks Select made are repeated through ClassifyCached after it). While the Mirror Check runs, the legacy container's entry
+	/// decides, as in ClassifyCached. False (o_entry untouched): not cached, or the light's identity does not read.
+	bool PeekCached(RE::BSLight* a_light, ClassEntry* o_entry);
 
 	/**
 	 * (46b) The census classifier for every frame (RT point-light shadows): one census-style read of the
