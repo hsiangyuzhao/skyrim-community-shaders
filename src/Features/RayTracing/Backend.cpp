@@ -5565,7 +5565,10 @@ namespace RayTracingRT
 		if (failed_)
 			return false;
 		if (!reflectFrame)
+		{
 			stats_.reflectTracedLastFrame = false;
+			stats_.unansweredReflect.fill(-1);  // (S3.1a-fix SF3) no reflection trace this frame: no count (not the last counted value)
+		}
 		// (49b) RT fog: its own list on this context (recorded now, submitted last, signalling the fourth fence).
 		const bool fogFrame = a_input.fog && RecordFogList(context, index, a_input, alphaFrame, block);
 		if (failed_)

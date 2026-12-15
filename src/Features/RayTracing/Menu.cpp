@@ -1250,9 +1250,9 @@ void RayTracing::DrawVisibilityStatus()
 		case Rc::Class::kWater:
 			return up[3] < 0 ? "in-game count: not run this frame" : std::format("in-game count: {} (light-pixel pairs not traced from the water {}, water pixels not traced {})", up[3] + up[4], up[3], up[4]);
 		case Rc::Class::kForward:
-			return up[5] < 0 ? "in-game count: not run this frame" : std::format("in-game count (a proxy): {} hair pixels with an unanswered light ({} unanswered fields)", up[5], up[6]);
+			return up[5] < 0 ? "in-game count: not run this frame" : std::format("in-game count (a proxy): {} hair or skin pixels with an unanswered light ({} unanswered fields)", up[5], up[6]);
 		case Rc::Class::kReflectHit:
-			return ur[0] < 0 ? "in-game count: not run this frame (needs Capture Materials)" :
+			return !bs.reflectTracedLastFrame || ur[0] < 0 ? "in-game count: not run this frame (needs reflections traced this frame and Capture Materials)" :  // (S3.1a-fix SF3)
 			                   std::format("in-game count: {} (lamps in range without a ray {}, hits whose sun was not tested {})", ur[0] + ur[1], ur[0], ur[1]);
 		default:
 			return "counted offline only (tools: the cover build)";

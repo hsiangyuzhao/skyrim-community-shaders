@@ -3730,7 +3730,7 @@ void RayTracing::PublishCpuSplit()
 			detail.visUnansweredPrepass = countUnanswered && pointThisFrame && up[0] >= 0 ? up[0] + up[1] + up[2] : -1;
 			detail.visUnansweredWater = countUnanswered && pointThisFrame && up[3] >= 0 ? up[3] + up[4] : -1;
 			detail.visUnansweredHair = countUnanswered && pointThisFrame && up[5] >= 0 ? up[5] : -1;
-			detail.visUnansweredReflect = countUnanswered && ur[0] >= 0 ? ur[0] + ur[1] : -1;
+			detail.visUnansweredReflect = countUnanswered && activeThisFrame && stats.reflectTracedLastFrame && ur[0] >= 0 ? ur[0] + ur[1] : -1;  // (S3.1a-fix SF3) as the other reflection columns
 		}
 		if (pointThisFrame) {  // (46x)
 			detail.plFillDirect = static_cast<int>(ps.fillDirectAimed + ps.fillDirectPoint);
