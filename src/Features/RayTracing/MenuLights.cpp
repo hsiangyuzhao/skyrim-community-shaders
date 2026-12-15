@@ -101,6 +101,10 @@ void RayTracing::DrawPointLightPage()
 					"DLSS Ray Reconstruction denoises the point-light shadows instead." : "the point-light RT shadows are off (Retry Point Lights tries again).");
 			else if (pointV2DecodeFailed)
 				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "DLSS RR for the point-light shadows could not start this session (see the log).");
+			// (S3.2 N3) While DLSS RR stands in (the point lights are not off, so the Retry under the error line is not shown): Retry here too.
+			// It clears the ladder's latches; the shaders are compiled again on the next frame.
+			if ((pointV2ChainFailed || pointV2DecodeFailed) && !pointAutoOff && ImGui::SmallButton("Retry Point Lights##Ladder"))
+				pointRequested = false;
 			// (53b) Fixed on (switches removed, keys ignored): (50b) Blue-Noise Sampling, (50e) RR: White-Noise Sampling, (50e) Moving Characters:
 			// Clean Shadow History, (50g) Penumbra v2: Precise Surface Match, (50i) Penumbra v2: Short-History Fill (at the user's on).
 			if (backend.PointBlueNoiseFailed())
