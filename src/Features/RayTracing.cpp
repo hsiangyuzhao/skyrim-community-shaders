@@ -1936,6 +1936,7 @@ void RayTracing::ClearShaderCache()
 	sigmaPrepCS = nullptr;
 	sigmaThinPrepCS = nullptr;  // (50i)
 	pointV2PassShaders.clear();  // (S3.2 C5) the Penumbra v2 / DLSS RR / Off passes
+	pointV2Plans.clear();        // (S3.2 N5) their shader pointers with them
 	pointTapPackCS = nullptr;
 	pointRemTemporalLdsCS = nullptr;
 	pointTileClassCS = nullptr;
@@ -7106,13 +7107,22 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	const bool history = pointHistoryValid && prevCameraValid;
 	auto planInput = [&]() { return PointV2PlanInput(a_mode, wide, motionSRV != nullptr, plDebug); };
 	// The plan, its shaders and textures. Each narrow failure turns its part off this session and plans again (at most once per part).
-	PointV2Plan::Plan plan;
-	std::array<ID3D11ComputeShader*, 16> passShaders{};
+	// (S3.2 N5) The plan and its shaders come from pointV2Plans (built once per input, PointV2Plan::Key): no per-frame allocation.
+	PointV2PlanEntry* entry = nullptr;
 	const char* failure = nullptr;
 	bool ready = false;  // the plan's shaders and textures are there
 	for (int attempt = 0; attempt < 16 && !failure; ++attempt) {
-		plan = PointV2Plan::Build(planInput());
-		if (plan.passes.size() > passShaders.size()) {
+		const PointV2Plan::In in = planInput();
+		const std::uint64_t key = PointV2Plan::Key(in);
+		auto it = pointV2Plans.find(key);
+		if (it == pointV2Plans.end()) {
+			if (pointV2Plans.size() >= 64)
+				pointV2Plans.clear();  // (not reached in play: a handful of inputs occur)
+			it = pointV2Plans.emplace(key, PointV2PlanEntry{ PointV2Plan::Build(in) }).first;
+		}
+		entry = &it->second;
+		const PointV2Plan::Plan& plan = entry->plan;
+		if (plan.passes.size() > entry->shaders.size()) {
 			failure = "too many passes";
 			break;
 		}
@@ -7125,9 +7135,9 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			continue;
 		}
 		bool replan = false;
-		for (std::size_t i = 0; i < plan.passes.size() && !replan && !failure; ++i) {
+		for (std::size_t i = 0; i < plan.passes.size() && !entry->shadersReady && !replan && !failure; ++i) {
 			const auto& pass = plan.passes[i];
-			if ((passShaders[i] = PointV2PassShader(pass)))
+			if ((entry->shaders[i] = PointV2PassShader(pass)))
 				continue;
 			// A shader that did not compile: the part it belongs to off this session (PointV2Plan::OnShaderFailed, S3.2 SF1: the narrow
 			// fallbacks of spec-s32 section 2.3, in the chain as in DLSS RR / Off), or the chain / decode itself (the ladder's next rung).
@@ -7176,6 +7186,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		}
 		if (replan || failure)
 			continue;
+		entry->shadersReady = true;
 		if (!EnsurePointV2(pending.width, pending.height, rr, wide))
 			failure = "its textures could not be created";
 		else if (plan.chain && !(EnsurePointV2Scratch(pending.width, pending.height) && EnsurePointV2Fast(pending.width, pending.height)))
@@ -7189,13 +7200,15 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		pointWideHistoryValid = false;
 	}
 	if (failure || !ready) {
-		(plan.chain ? pointV2ChainFailed : pointV2DecodeFailed) = true;  // (S3.2 C8) FinishPointLights takes the next rung (PointRun)
+		(a_mode == kPointV2 ? pointV2ChainFailed : pointV2DecodeFailed) = true;  // (S3.2 C8) FinishPointLights takes the next rung (PointRun)
 		ReleasePointV2();
 		ReleasePointV2Fast();
 		logger::error("[RayTracing] Point Light Shadows denoiser {}: {}", rr ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"),
 			failure ? failure : "its fallbacks ran out");
 		return;
 	}
+	const PointV2Plan::Plan& plan = entry->plan;
+	const auto& passShaders = entry->shaders;
 	if (!pointVis[0].texture || !backend.PointVisibilitySRV() || !backend.PointSourcesSRV()) {
 		// (50f) Counted, the tags withdrawn (nothing bound for them).
 		pointDrop = kPLDropFinishPoints;

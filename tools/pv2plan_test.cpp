@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
 #include <thread>
@@ -823,6 +824,43 @@ int main(int argc, char** argv)
 			static_cast<unsigned long long>(sims), sets.size(), static_cast<unsigned long long>(kept), static_cast<unsigned long long>(narrowed),
 			static_cast<unsigned long long>(failed), static_cast<unsigned long long>(bad), exampleBad);
 		failures += (bad || exampleBad) ? 1 : 0;
+	}
+
+	// (D) (S3.2 N5) The plan cache key: RayTracing reuses a built plan (and its shaders) for an equal PointV2Plan::Key, so every field of In
+	// must change the key (else two inputs with different plans would share one). 1,000,000 random inputs x every field and the 3 modes.
+	// Build with /DPV2_MUTATE_N5 (lenValid left out of the key): must FAIL.
+	{
+		static constexpr bool In::* kFields[] = { &In::wide, &In::motion, &In::debug, &In::debugMoving, &In::cleanFailed, &In::matchFailed, &In::k4,
+			&In::wideSRV, &In::wideTilesFailed, &In::tileClass, &In::tileClassFailed, &In::entry, &In::antiLag, &In::antiLagFailed, &In::fixPerf,
+			&In::fixPerfFailed, &In::ringFix, &In::ringFixFailed, &In::followOpening, &In::beamOpening, &In::history, &In::wideHistoryValid, &In::lenValid };
+		static_assert(sizeof(In) == sizeof(int) + sizeof(kFields) / sizeof(kFields[0]) + 1, "In gained a field: add it to Key and to this list");
+		static constexpr int kModes[3] = { kModeOff, kModeV2, kModeRR };
+		std::uint64_t rng = 0x9E3779B97F4A7C15ull, checks = 0, same = 0;
+		for (int r = 0; r < 1000000; ++r) {
+			rng ^= rng << 13;
+			rng ^= rng >> 7;
+			rng ^= rng << 17;
+			In a;
+			a.mode = kModes[rng % 3];
+			for (std::size_t f = 0; f < std::size(kFields); ++f)
+				a.*kFields[f] = ((rng >> (f + 8)) & 1u) != 0u;
+			const std::uint64_t k = Key(a);
+			for (std::size_t f = 0; f < std::size(kFields); ++f) {
+				In b = a;
+				b.*kFields[f] = !(b.*kFields[f]);
+				++checks;
+				same += Key(b) == k;
+			}
+			for (int m : kModes) {
+				In b = a;
+				b.mode = m;
+				++checks;
+				same += m != a.mode && Key(b) == k;
+			}
+		}
+		std::printf("  (D) plan cache key: %llu field changes, %llu left the key unchanged\n", static_cast<unsigned long long>(checks),
+			static_cast<unsigned long long>(same));
+		failures += same ? 1 : 0;
 	}
 
 	// The user's plan (S32.1): readable, for the record (refout\s32\pv2plan-user.txt).

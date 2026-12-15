@@ -126,6 +126,23 @@ namespace PointV2Plan
 		bool history = false, wideHistoryValid = false, lenValid = false;
 	};
 
+	/// (S3.2 N5) The plan depends on nothing but In: its bits as a cache key (RayTracing keeps the built plans and their shaders by it, so a
+	/// frame builds no vector or string). Every field of In is in the key (pv2plan_test checks each one changes it).
+	[[nodiscard]] constexpr std::uint64_t Key(const In& a_in)
+	{
+		std::uint64_t k = static_cast<std::uint64_t>(a_in.mode & 3);
+		int bit = 2;
+		for (const bool b : { a_in.wide, a_in.motion, a_in.debug, a_in.debugMoving, a_in.cleanFailed, a_in.matchFailed, a_in.k4, a_in.wideSRV,
+				 a_in.wideTilesFailed, a_in.tileClass, a_in.tileClassFailed, a_in.entry, a_in.antiLag, a_in.antiLagFailed, a_in.fixPerf, a_in.fixPerfFailed,
+				 a_in.ringFix, a_in.ringFixFailed, a_in.followOpening, a_in.beamOpening, a_in.history, a_in.wideHistoryValid,
+#ifndef PV2_MUTATE_N5  // (pv2plan_test mutation: a field left out of the key)
+				 a_in.lenValid
+#endif
+			 })
+			k |= static_cast<std::uint64_t>(b) << bit++;
+		return k;
+	}
+
 	struct Plan
 	{
 		bool clean = false, cleanUsed = false, match = false;

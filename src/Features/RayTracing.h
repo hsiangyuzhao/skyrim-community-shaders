@@ -1971,6 +1971,15 @@ private:
 	ID3D11ComputeShader* PointV2PassShader(const PointV2Plan::Pass& a_pass);
 	/// (S3.2 C5) The plan's input from this frame's state and the settings (FinishPointLightsV2, PrecompileShaders).
 	PointV2Plan::In PointV2PlanInput(int a_mode, bool a_wide, bool a_motion, bool a_debug) const;
+	// (S3.2 N5) The built plans and their resolved shaders by PointV2Plan::Key (no per-frame vector / string work on the render thread): an
+	// entry is built the first time its input is seen and its shaders are looked up once; cleared with the shader cache, capped at 64.
+	struct PointV2PlanEntry
+	{
+		PointV2Plan::Plan plan;
+		std::array<ID3D11ComputeShader*, 16> shaders{};
+		bool shadersReady = false;
+	};
+	std::unordered_map<std::uint64_t, PointV2PlanEntry> pointV2Plans;
 	// (50i) The chain's scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their
 	// history), the reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT).
 	DenoiseTexture pointV2Spatial, pointV2SpatialWide, pointV2Hist, pointV2Radius;
