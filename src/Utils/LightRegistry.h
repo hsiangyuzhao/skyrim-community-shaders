@@ -203,7 +203,8 @@ namespace Util::LightRegistry
 			MirrorTimer& operator=(const MirrorTimer&) = delete;
 
 		private:
-			std::int64_t start_ = 0;
+			std::int64_t start_ = 0;  // 0: not timing (off, or nested inside another MirrorTimer)
+			bool on_ = false;         // (S3.1a-fix N1) counted in the nesting depth
 		};
 
 	private:

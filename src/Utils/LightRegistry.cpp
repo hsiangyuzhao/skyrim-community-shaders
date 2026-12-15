@@ -468,13 +468,24 @@ namespace Util::LightRegistry
 		overflowForTrace_ = 0;
 	}
 
-	Registry::MirrorTimer::MirrorTimer(bool a_on)
+	// (S3.1a-fix N1) Only the outermost MirrorTimer on a thread adds its time: the frozen copy's calls inside SelectorMirror::Run open their own
+	// timers (ConsumerLights, ClassifyCached, HistoryReset, PresenceShare), whose time was added a second time.
+	namespace
 	{
-		start_ = a_on ? QpcNow() : 0;
+		thread_local std::uint32_t g_mirrorTimerDepth = 0;
+	}
+
+	Registry::MirrorTimer::MirrorTimer(bool a_on) :
+		on_(a_on)
+	{
+		if (a_on && g_mirrorTimerDepth++ == 0)
+			start_ = QpcNow();
 	}
 
 	Registry::MirrorTimer::~MirrorTimer()
 	{
+		if (on_)
+			--g_mirrorTimerDepth;
 		if (start_ != 0)
 			Registry::Get().AddMirrorTicks(QpcNow() - start_);
 	}
