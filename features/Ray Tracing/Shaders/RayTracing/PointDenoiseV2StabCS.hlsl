@@ -1,3 +1,4 @@
+// (S3.2 C7) PL_LDS, PL_STABSKIP and PL_STABREG resolved on, PL_STAB3X3 off (the one Penumbra v2 chain; tools\s32_unifdef.pl). PL_ANTILAG stays.
 // (50i) Ray-traced point-light shadows, Penumbra v2: "History Clamp From Filtered Neighbourhood" (Point Light Shadows page): the temporal
 // step of PointDenoiseV2CS's PL_STAB variants, done the way NRD's SIGMA_TemporalStabilization.cs.hlsl does it (NRD 4.x, extern\NRD\Shaders):
 //   1. local moments m1 / m2 of the SPATIALLY FILTERED current result (PointDenoiseV2CS's 3x3 / wide pass, written to Spatial) over a 5x5
@@ -72,11 +73,7 @@ static const float kStreetMagic = 0.0;      // (53an) no pull back toward the un
 static const float kTSSigmaScale = 3.0;     // SIGMA_TS_SIGMA_SCALE
 static const float kStreetMagic = 0.6;      // SIGMA_TemporalStabilization
 #endif
-#if defined(PL_STAB3X3)
-static const int kBorder = 1;               // (53ak) SIGMA_5X5_TEMPORAL_KERNEL = 0: NRD_BORDER 1 (see the header)
-#else
 static const int kBorder = 2;               // SIGMA_5X5_TEMPORAL_KERNEL: NRD_BORDER 2
-#endif
 static const uint kNoHistory = 31u;
 
 uint4 Ids(float4 a_value)
@@ -96,7 +93,6 @@ float SourceValue(uint4 a_ids, float4 a_vis, uint2 a_wideIds, float2 a_wideVis, 
 	return v;
 }
 
-#if defined(PL_LDS)
 static const int kStabTile = 8 + 2 * kBorder;
 groupshared float gsDepth[kStabTile * kStabTile];      // |DepthMask|
 groupshared float3 gsPos[kStabTile * kStabTile];       // RTPosition (not sky)
@@ -145,16 +141,6 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 	GroupMemoryBarrierWithGroupSync();
 	if (any(dtid.xy >= Size.xy))
 		return;
-#else
-[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
-	const int2 p = int2(dtid.xy);
-	if (any(dtid.xy >= Size.xy))
-		return;
-	const uint flags = asuint(PLParams.z);
-	const bool wide = (flags & kPLFlagWide) != 0u;
-	// (53s) No pixel within 32 px holds a source in slot 4 / 5: the neighbours' slot 4 - 5 reads below would return empty ids (same result).
-	const bool wideNear = wide && ((flags & kPLFlagWideTiles) == 0u || WideNear[uint2(p) >> 3] != 0u);
-#endif
 	const uint4 ids = Ids(PLIdx[p]);
 	const float4 wideRaw = wide ? PLWide[p] : float4(0.0, 0.0, 1.0, 1.0);
 	const uint2 wideIds = wide ? Ids(wideRaw.xyxy).xy : uint2(0u, 0u);
@@ -200,21 +186,16 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			m2[s0] = cur[s0] * cur[s0];
 			wsum[s0] = 1.0;
 		}
-#if defined(PL_STABREG)
 		// (53au) PL_STABREG: the moments in float4 (slots 0 - 3) + float2 (slots 4 - 5) registers during the 5x5 (see the header).
 		float4 m1A = float4(m1[0], m1[1], m1[2], m1[3]), m2A = float4(m2[0], m2[1], m2[2], m2[3]), wsumA = 1.0;
 		float2 m1B = float2(m1[4], m1[5]), m2B = float2(m2[4], m2[5]), wsumB = 1.0;
-#endif
-#if defined(PL_STABSKIP)
 		[branch] if (histMask != 0u)  // (53ak) no slot with a history: its moments are not used
-#endif
 		[loop] for (int j = -kBorder; j <= kBorder; ++j)
 		{
 			[loop] for (int i = -kBorder; i <= kBorder; ++i)
 			{
 				if (i == 0 && j == 0)
 					continue;
-#if defined(PL_LDS)
 				const uint tq = uint((int(gtid.y) + kBorder + j) * kStabTile + int(gtid.x) + kBorder + i);
 				const float dq = gsDepth[tq];
 				[branch] if (!RTIsSky(dq) && abs(dot(N, gsPos[tq] - P)) <= planeGate)
@@ -226,23 +207,6 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 					const uint wideWord = gsWideIds[tq];
 					const uint2 widq = uint2(wideWord, wideWord >> 8u) & 0xFFu;
 					const float2 wvq = gsWideVis[tq];
-#else
-				const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
-				const float dq = abs(DepthMask[q]);
-				[branch] if (!RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
-				{
-					const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));  // GetGaussianWeight(|o| / NRD_BORDER)
-					const uint4 idq = Ids(PLIdx[q]);
-					const float4 vq = Spatial[q];
-					uint2 widq = uint2(0u, 0u);
-					float2 wvq = 1.0;
-					[branch] if (wideNear)
-					{
-						widq = Ids(PLWide[q].xyxy).xy;
-						wvq = SpatialWide[q].xy;
-					}
-#endif
-#if defined(PL_STABREG)
 #	define STAB_MOMENT_SLOT(c_bit, c_id, c_m1, c_m2, c_w)       \
 	[branch] if ((histMask & (c_bit)) != 0u)                     \
 	{                                                            \
@@ -260,23 +224,9 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 					STAB_MOMENT_SLOT(16u, wideIds.x, m1B.x, m2B.x, wsumB.x)
 					STAB_MOMENT_SLOT(32u, wideIds.y, m1B.y, m2B.y, wsumB.y)
 #	undef STAB_MOMENT_SLOT
-#else
-					[unroll] for (uint s = 0u; s < 6u; ++s)
-					{
-						if ((histMask & (1u << s)) == 0u)
-							continue;
-						const float v = SourceValue(idq, vq, widq, wvq, allIds[s]);
-						if (v >= 0.0) {
-							m1[s] += v * w;
-							m2[s] += v * v * w;
-							wsum[s] += w;
-						}
-					}
-#endif
 				}
 			}
 		}
-#if defined(PL_STABREG)
 		[unroll] for (uint sA = 0u; sA < 4u; ++sA)
 		{
 			m1[sA] = m1A[sA];
@@ -289,7 +239,6 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			m2[4u + sB] = m2B[sB];
 			wsum[4u + sB] = wsumB[sB];
 		}
-#endif
 
 		// 2. - 3. Per slot: the clamp, antilag, the blend.
 		const float4 hist = History[p];

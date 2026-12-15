@@ -414,7 +414,7 @@ namespace
 				if (pass.shader == Shader::kStab) {
 					// The plan's view of the shader: a fixed-on macro missing (resolved off). Expressed on the effective set.
 					std::string drop = g_mut == 1 ? "PL_STABSKIP" : "PL_STABREG";
-					if (kMacrosResolved)
+					if constexpr (kMacrosResolved)
 						pass.file = pass.file + "#without-" + drop;  // the baked-in macro gone: a different shader
 					else {
 						const auto at = pass.defines.find(drop);

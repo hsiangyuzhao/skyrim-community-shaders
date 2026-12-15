@@ -1,3 +1,5 @@
+// (S3.2 C7) Penumbra v2 is one chain: PL_STAB and PL_FILL are resolved on (always the case here), PL_HPLANE, PL_HISTSCALE, PL_WIDEMIP and
+// PL_COUNT resolved off (their switches were removed; tools\s32_unifdef.pl). The notes below keep their history.
 // (53aa) "Penumbra v2: Fast Path" (Point Light Shadows > Advanced): the bit-exact twin of PointDenoiseV2CS.hlsl. Same inputs, same outputs,
 // same arithmetic per value, less work; with the switch off PointDenoiseV2CS.hlsl runs unchanged. Proven identical bit for bit by replaying
 // the same captured inputs through both (tools\plreplay plfast). What differs:
@@ -129,42 +131,6 @@ Texture2D<uint2> PLPacked : register(t11);
 // (53ah) Penumbra v2: Tile Classification (PointTileClassCS, dilated by 4 tiles = 32 px): per 8 x 8 tile and source one byte (see there).
 ByteAddressBuffer TileClass : register(t13);
 #endif
-#if defined(PL_WIDEMIP)
-// (53at) Penumbra v2: Half-Resolution Wide Filter: PointWideMipCS's 2 x 2 block means (see there). The wide pass of slots 0 - 3 reads them
-// where its radius is at least kMipRadius (4 px), with taps / kMipTapDiv (2) taps, at least kMipMinTaps (6); each tap counts as its block's pixels
-// (the samples it averages). The block holding this pixel is skipped (this pixel's own sample has its centre weight). Measured (tools/plreplay
-// plsoft): soft fills error to truth -7 .. -25 %, flicker -2 .. -22 %; synthetic moving shadow edges error +0.8 .. +3.3 % (flicker -16 %);
-// main pass -0.1 .. -0.24 ms at 1080p where the wide pass runs. Default off (the moving-edge loss is measurable).
-Texture2D<uint4> WideMip : register(t14);
-static bool g_mipSet = false;  // the slot 0 - 3 set of this pixel (the slot 4 - 5 set keeps the full-resolution taps)
-#	ifndef PL_MIP_RADIUS
-#		define PL_MIP_RADIUS 4.0
-#	endif
-#	ifndef PL_MIP_TAPDIV
-#		define PL_MIP_TAPDIV 2u
-#	endif
-static const float kMipRadius = PL_MIP_RADIUS;
-static const uint kMipTapDiv = PL_MIP_TAPDIV;
-#	ifndef PL_MIP_MINTAPS
-#		define PL_MIP_MINTAPS 6u
-#	endif
-static const uint kMipMinTaps = PL_MIP_MINTAPS;
-int MipSlot(uint a_word, uint a_id)
-{
-	int slot = -1;
-	[unroll] for (int t = 3; t >= 0; --t)
-		if (((a_word >> (8u * uint(t))) & 0xFFu) == a_id)
-			slot = t;
-	return slot;
-}
-#endif
-#if defined(PL_COUNT)
-// (53ah) Per frame (cleared before the pass): [0] (pixel, slot) probes, [1] (pixel, slot) wide passes, [2] wide-pass taps read (shared sweeps
-// once), [3] wide passes skipped by Tile Classification (fully lit / umbra), [4] skipped by History-Scaled Wide Pass, [5] skipped by Entry
-// Without Double Work, [6] / [7] PointDenoiseV2FixCS (PL_COUNT): pixels it rebuilt / slots it rebuilt. F7 rt_pl_dn_* counts, Diagnostics line.
-RWByteAddressBuffer PLStats : register(u11);
-static uint g_cProbe = 0u, g_cWide = 0u, g_cTaps = 0u, g_cTileSkip = 0u, g_cHistSkip = 0u, g_cEntrySkip = 0u;
-#endif
 
 RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<unorm float4> OutIdx : register(u1);
@@ -177,14 +143,10 @@ RWTexture2D<unorm float4> OutRawWide : register(u7);
 #if defined(PL_CLEAN)
 RWByteAddressBuffer PLCleanCounter : register(u8);  // (50f) per frame: [0] pixels with a traced light, [1] moving test run, [2] moving
 #endif
-#if defined(PL_STAB)
 RWTexture2D<unorm float4> OutHist : register(u9);  // (50i) the reprojected history per slot 0 - 3 (PointDenoiseV2StabCS)
-#endif
-#if defined(PL_FILL)
 // (50i) Per slot 5 bits: the radius of v2's wide pass (px, rounded, at most 31; 0 = none: no blocked ray around) -- how wide this pixel may
 // be filtered without blurring its shadow edge past its physical penumbra. PointDenoiseV2FixCS limits its history-fix stride with it.
 RWTexture2D<uint> OutRadius : register(u10);
-#endif
 
 // Flags (PLParams.z; the values PointDenoiseCS uses where they mean the same).
 static const uint kPLFlagHistory = 1u;
@@ -284,22 +246,6 @@ static const uint kMatchViewUncovered = 4u;  // movingState: uncovered (F5)
 #		define PL_ROT_SHIFT 3
 #	endif
 static const uint kRotTileShift = PL_ROT_SHIFT;
-#endif
-#if defined(PL_HISTSCALE)
-// (53ah) History-Scaled Wide Pass (REBLUR: the blur shrinks as the history grows). A converged slot (n0 >= kYouthFrames) with a partial
-// history: no wide pass where the history lies inside this frame's 3x3 binomial band x kHistAgree (the clamp would not move it: the 3x3
-// brings no evidence of change); elsewhere kHistTaps taps at radius min(physical, PLParams.w x kYouthFrames / n0).
-#	ifndef PL_HS_TAPS
-#		define PL_HS_TAPS 6
-#	endif
-#	ifndef PL_HS_AGREE
-#		define PL_HS_AGREE 1.0
-#	endif
-#	ifndef PL_HS_RSCALE
-#		define PL_HS_RSCALE 1
-#	endif
-static const uint kHistTaps = PL_HS_TAPS;
-static const float kHistAgree = PL_HS_AGREE;
 #endif
 #if defined(PL_ENTRY)
 // (53ah) Entry Without Double Work: a slot PointDenoiseV2FixCS will certainly rebuild (no history, or n0 < kEntryLen: its Stab length
@@ -718,21 +664,12 @@ struct PixelFrame
 #if defined(PL_MATCH)
 	float ownMotion;  // (50g) a moving receiver's own motion (px per frame, CleanMoving's residual; 0 = not moving)
 #endif
-#if defined(PL_HPLANE)
-	float4 planeA;  // (53aa) (N, -N.P) x InvViewProj: a tap's plane distance = planeA . clip / InvViewProj[3] . clip
-#endif
 };
 
 // (53aa) The plane distance N.(X - P) of the surface at pixel a_q (depth a_d). PL_HPLANE: from the homogeneous form (not bit-exact).
 float PlaneDistance(PixelFrame a_px, int2 a_q, float a_d)
 {
-#if defined(PL_HPLANE)
-	const float2 uv = (float2(a_q) + 0.5) / float2(Size.xy);
-	const float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, a_d, 1.0);
-	return dot(a_px.planeA, clip) / dot(InvViewProj[3], clip);
-#else
 	return dot(a_px.N, RTPosition(a_q, a_d) - a_px.P);
-#endif
 }
 
 // (53aa) One set of four slots (a_ids: slots 0 - 3, or slots 4 - 5 with zw = 0; a_wideIds unused with kSlots = 4); per slot
@@ -796,7 +733,7 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 	// a probe below).
 	S6 mA = Fill6(1.0), neffA = Fill6(1.0), hA = Fill6(0.0), n0A = Fill6(0.0), youthA = Fill6(0.0), qA = Fill6(-1.0);
 	uint histMask = 0u, probeMask = 0u;
-#if defined(PL_TILECLASS) || defined(PL_HISTSCALE) || defined(PL_ENTRY)
+#if defined(PL_TILECLASS) || defined(PL_ENTRY)
 	uint noTapMask = 0u, entryMask = 0u, histSkipMask = 0u, histShrinkMask = 0u, tileSkipMask = 0u;  // (53ah)
 #endif
 	[unroll] for (uint s = 0u; s < kSlots; ++s)
@@ -869,7 +806,7 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 					const bool young = youth > 0.0;
 					[branch] if (disagree || partial || young)
 					{
-#if defined(PL_TILECLASS) || defined(PL_HISTSCALE) || defined(PL_ENTRY)
+#if defined(PL_TILECLASS) || defined(PL_ENTRY)
 						// (53ah) Whether the wide pass's taps run (else only its radius is found, for PointDenoiseV2FixCS's stride).
 						bool taps = true;
 						bool needRadius = true;  // the radius is still wanted without the taps (an entry slot Fix rebuilds)
@@ -877,19 +814,6 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 						if (!hasHist || n0 < kEntryLen) {
 							taps = false;
 							entryMask |= 1u << s;
-						}
-#	endif
-#	if defined(PL_HISTSCALE)
-						[branch] if (taps && hasHist && n0 >= kYouthFrames && partial)
-						{
-							const float ne = max(neff, 1.0);
-							const float band = kClampK * sqrt(saturate((saturate(m * (1.0 - m)) + 1.0 / ne) / ne)) * kHistAgree;
-							if (abs(h - m) <= band) {
-								taps = false;
-								needRadius = false;
-								histSkipMask |= 1u << s;
-							} else
-								histShrinkMask |= 1u << s;
 						}
 #	endif
 #	if defined(PL_TILECLASS)
@@ -952,9 +876,6 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 			if (((pending >> g) & 1u) != 0u && G(probeYA, g) == youthLead)
 				group |= 1u << g;
 		pending &= ~group;
-#if defined(PL_COUNT)
-		g_cProbe += countbits(group);
-#endif
 		const float probeRadius = lerp(kProbeRadiusOld, kProbeRadiusYoung, youthLead);
 		[branch] if (countbits(group) == 1u)
 		{
@@ -1031,43 +952,22 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 		{
 			const float physical = PhysicalRadius(GU(ids, sr), G(qA, sr), a_px.footprint);
 			const bool follow = (flags & kPLFlagFollowOpening) && SoftBeam(GU(ids, sr));  // (53ax) the cap rises to the physical penumbra
-#if defined(PL_HISTSCALE)
-			float cap = lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr));
-			if (follow)
-				cap = max(cap, physical);
-			const bool shrink = ((histShrinkMask >> sr) & 1u) != 0u;
-#	if PL_HS_RSCALE
-			if (shrink)
-				cap = (follow ? max(PLParams.w, physical) : PLParams.w) * kYouthFrames / max(G(n0A, sr), kYouthFrames);  // (53ax) from the opening's penumbra
-#	endif
-			const float radius = min(physical, cap);
-#else
 			const float capY = lerp(PLParams.w, kYoungMaxRadius, G(youthA, sr));
 			const float radius = min(physical, follow ? max(capY, physical) : capY);
-#endif
 			Set(radA, sr, radius);
-#if defined(PL_TILECLASS) || defined(PL_HISTSCALE) || defined(PL_ENTRY)
+#if defined(PL_TILECLASS) || defined(PL_ENTRY)
 			if (radius >= 1.5 && ((noTapMask >> sr) & 1u) == 0u) {
 #else
 			if (radius >= 1.5) {
 #endif
 				const float youth = G(youthA, sr);
-#if defined(PL_HISTSCALE)
-				SetU(tapsA, sr, shrink ? kHistTaps : (youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps)));
-#else
 				SetU(tapsA, sr, youth >= 0.75 ? kYoungTaps : (youth >= 0.375 ? kMidTaps : kOldTaps));
-#endif
 				if (follow && radius > PLParams.w)
 					SetU(tapsA, sr, max(GU(tapsA, sr), kMidTaps));  // (53ax) a kernel wider than the cap: not undersampled
 				wideMask |= 1u << sr;
 			}
 		}
 	}
-#if defined(PL_COUNT) && (defined(PL_TILECLASS) || defined(PL_HISTSCALE) || defined(PL_ENTRY))
-	g_cTileSkip += countbits(tileSkipMask);
-	g_cHistSkip += countbits(histSkipMask);
-	g_cEntrySkip += countbits(entryMask);
-#endif
 	pending = wideMask;
 	[loop] while (pending != 0u)
 	{
@@ -1086,14 +986,7 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 			if (((pending >> g) & 1u) != 0u && G(radA, g) == radius && GU(tapsA, g) == taps)
 				group |= 1u << g;
 		pending &= ~group;
-#if defined(PL_COUNT)
-		g_cWide += countbits(group);
-		g_cTaps += taps;
-#endif
 		const float invR2 = 1.0 / (radius * radius);
-#if defined(PL_WIDEMIP)
-		const bool mipPass = g_mipSet && radius >= kMipRadius;
-#endif
 		[branch] if (countbits(group) == 1u)
 		{
 			// One slot (the common case): the 50b wide pass as it was, for that slot alone.
@@ -1106,45 +999,6 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 					rawL = G(raw, gi);
 				}
 			}
-#if defined(PL_WIDEMIP)
-			[branch] if (mipPass)
-			{
-				float wsumM = Lit(rawL), wwtM = 1.0, wwt2M = 1.0;
-				const uint tapsM = max(taps / kMipTapDiv, kMipMinTaps);
-				const int2 ownB = p >> 1;
-				float2 dirM = float2(cs, sn);
-				[loop] for (uint k = 0u; k < tapsM; ++k)
-				{
-					const float2 r = dirM * (sqrt((float(k) + 0.5) / float(tapsM)) * radius);
-					dirM = float2(dirM.x * kGoldenTurn.x - dirM.y * kGoldenTurn.y, dirM.x * kGoldenTurn.y + dirM.y * kGoldenTurn.x);
-					const int2 b = clamp(p + int2(round(r)), int2(0, 0), maxP) >> 1;
-					const uint4 mt = WideMip[b];
-					const float dq = asfloat(mt.w);
-					[branch] if (any(b != ownB) && !RTIsSky(dq))
-					{
-						const int2 rep = b * 2;
-						const float wPlane = exp(-abs(PlaneDistance(a_px, rep, dq)) / a_px.planeTolerance);
-						const int slot = wPlane >= 0.05 ? MipSlot(mt.x, id) : -1;
-						if (slot >= 0) {
-							const float c = float((mt.z >> (8u * uint(slot))) & 0xFFu);
-							const float2 rr = float2(rep) + 0.5 - float2(p);
-							const float w = wPlane * exp(-1.5 * dot(rr, rr) * invR2) * c;
-							wsumM += float((mt.y >> (8u * uint(slot))) & 0xFFu) * (1.0 / 255.0) * w;
-							wwtM += w;
-							wwt2M += c > 0.0 ? w * w / c : 0.0;
-						}
-					}
-				}
-				[unroll] for (uint gm = 0u; gm < kSlots; ++gm)
-				{
-					if (gm == lead) {
-						Set(mA, gm, wsumM / wwtM);
-						Set(neffA, gm, wwtM * wwtM / wwt2M);
-					}
-				}
-				continue;
-			}
-#endif
 			float wsum1 = Lit(rawL), wwt1 = 1.0, wwt21 = 1.0;
 			float2 dir = float2(cs, sn);
 			[loop] for (uint k = 0u; k < taps; ++k)
@@ -1179,54 +1033,6 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 			}
 			continue;
 		}
-#if defined(PL_WIDEMIP)
-		[branch] if (mipPass)
-		{
-			S6 wsumM = Fill6(0.0), wwtM = Fill6(1.0), wwt2M = Fill6(1.0);
-			[unroll] for (uint zm = 0u; zm < 6u; ++zm)
-				Set(wsumM, zm, Lit(G(raw, zm)));
-			const uint tapsM = max(taps / kMipTapDiv, kMipMinTaps);
-			const int2 ownB = p >> 1;
-			float2 dirM = float2(cs, sn);
-			[loop] for (uint k = 0u; k < tapsM; ++k)
-			{
-				const float2 r = dirM * (sqrt((float(k) + 0.5) / float(tapsM)) * radius);
-				dirM = float2(dirM.x * kGoldenTurn.x - dirM.y * kGoldenTurn.y, dirM.x * kGoldenTurn.y + dirM.y * kGoldenTurn.x);
-				const int2 b = clamp(p + int2(round(r)), int2(0, 0), maxP) >> 1;
-				const uint4 mt = WideMip[b];
-				const float dq = asfloat(mt.w);
-				[branch] if (any(b != ownB) && !RTIsSky(dq))
-				{
-					const int2 rep = b * 2;
-					const float wPlane = exp(-abs(PlaneDistance(a_px, rep, dq)) / a_px.planeTolerance);
-					const float2 rr = float2(rep) + 0.5 - float2(p);
-					const float wBase = wPlane * exp(-1.5 * dot(rr, rr) * invR2);
-					[unroll] for (uint s = 0u; s < kSlots; ++s)
-					{
-						[branch] if (((group >> s) & 1u) != 0u)
-						{
-							const int slot = wPlane >= 0.05 ? MipSlot(mt.x, GU(ids, s)) : -1;
-							if (slot >= 0) {
-								const float c = float((mt.z >> (8u * uint(slot))) & 0xFFu);
-								const float w = wBase * c;
-								Add(wsumM, s, float((mt.y >> (8u * uint(slot))) & 0xFFu) * (1.0 / 255.0) * w);
-								Add(wwtM, s, w);
-								Add(wwt2M, s, c > 0.0 ? w * w / c : 0.0);
-							}
-						}
-					}
-				}
-			}
-			[unroll] for (uint sm = 0u; sm < kSlots; ++sm)
-			{
-				if (((group >> sm) & 1u) != 0u) {
-					Set(mA, sm, G(wsumM, sm) / G(wwtM, sm));
-					Set(neffA, sm, G(wwtM, sm) * G(wwtM, sm) / G(wwt2M, sm));
-				}
-			}
-			continue;
-		}
-#endif
 		S6 wsum = Fill6(0.0), wwt = Fill6(1.0), wwt2 = Fill6(1.0);
 		[unroll] for (uint z = 0u; z < 6u; ++z)
 		{
@@ -1283,50 +1089,12 @@ void DenoiseSet6(PixelFrame a_px, uint4 a_ids, uint2 a_wideIds, S6 raw, S6 hv, S
 			const bool hasHist = ((histMask >> st) & 1u) != 0u;
 			const float h = G(hA, st);
 			const float n0 = G(n0A, st);
-#if defined(PL_STAB)
 			// 3. (50i) PL_STAB: no temporal step in this pass. This frame's spatially filtered result m, the reprojected history h and its length
 			// n0 go to PointDenoiseV2StabCS, which clamps h to the 5x5 moments of the FILTERED results (NRD SIGMA_TemporalStabilization: the
 			// blur passes first, then the history clamped to the neighbourhood of the blurred signal). o_len = n0 (-1: no history), o_weight = h.
 			Set(resA, st, m);
 			Set(lenA, st, hasHist ? n0 : -1.0);
 			Set(wA, st, h);
-#else
-			// 3. The history: the binomial clamp; n decayed by how far it moved the history; this frame's weight max(1 / (n + 1), kMinWeight).
-			float n = 0.0;
-			float value = m;
-			[branch] if (hasHist)
-			{
-				const float ne = max(neff, 1.0);
-#if defined(PL_CLEAN)
-				float band = kClampK * sqrt(saturate((saturate(m * (1.0 - m)) + 1.0 / ne) / ne));
-				float clamped;
-				[branch] if (cleanOn)
-				{
-					// (50e) The band at most kCleanBandMax; a moving receiver whose 3x3 agrees: the history clamped to it exactly.
-					band = min(band, kCleanBandMax);
-#if defined(PL_MATCH)
-					// (50g) F3: no exact clamp to an agreeing 3x3 any more: in a penumbra 9 single rays agree by chance often (at m = 0.9 in 39 % of
-					// frames), and snapping a now same-surface history to that is grain; the binomial band (the 3x3's Neff ~ 7.7: +-0.26 at m = 1) stays.
-					clamped = clamp(h, m - band, m + band);
-#else
-					clamped = (cleanMoving && G(weights, st) > 0.0 && G(hi, st) <= G(lo, st)) ? G(lo, st) : clamp(h, m - band, m + band);
-#endif
-				}
-				else
-					clamped = clamp(h, m - band, m + band);
-#else
-				const float band = kClampK * sqrt(saturate((saturate(m * (1.0 - m)) + 1.0 / ne) / ne));
-				const float clamped = clamp(h, m - band, m + band);
-#endif
-				const float moved = abs(clamped - h) / max(band, 1e-3);
-				n = n0 * saturate(1.0 - moved);
-				const float a = max(1.0 / (n + 1.0), kMinWeight);
-				value = lerp(clamped, m, a);
-				Set(wA, st, a);
-			}
-			Set(resA, st, value);
-			Set(lenA, st, min(n + 1.0, kLenMax));
-#endif
 		}
 	}
 	o_res = resA;
@@ -1367,12 +1135,8 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 	float2 wideLen = 0.0;
 	float dist = -1.0;
 	float4 dbgRadius = 0.0, dbgWeight = 1.0;
-#if defined(PL_STAB)
 	float2 wideHist = 1.0;  // (50i) the wide slots' reprojected history (PointDenoiseV2StabCS)
-#endif
-#if defined(PL_FILL)
 	float2 wideRadius = 0.0;  // (50i) the wide slots' filter radius (PointDenoiseV2FixCS)
-#endif
 #if defined(PL_CLEAN)
 	uint movingState = 0u;  // (50e) Moving Pixels view: 1 moving + history taken, 2 moving + no history, 3 moving (switch off: detection only)
 #endif
@@ -1407,9 +1171,6 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 			px.footprint = max(length(RTPosition(pr, depth) - P), 1e-3);
 		}
 		px.planeTolerance = dist * 0.01 + 2.0;
-#if defined(PL_HPLANE)
-		px.planeA = mul(float4(px.N, -dot(px.N, P)), InvViewProj);  // (53aa) a_j = sum_i (N, -N.P)_i InvViewProj[i][j]
-#endif
 #if defined(PL_CLEAN)
 		px.moving = false;
 		o_count.x = 1u;
@@ -1569,9 +1330,6 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 		raw6.a = raw;
 		raw6.b = wideRaw.zw;
 		S6 res6, len6, rad6, w6;  // (outputs)
-#if defined(PL_WIDEMIP)
-		g_mipSet = true;
-#endif
 		DenoiseSet6(px, ids, wideIds.xy, raw6, hv, hw, hn, res6, len6, rad6, w6);
 #if defined(PL_WIDE)
 		// Slots 4 - 5 as a second set of four (ids zw = 0), their history taps at the history position taken: the 50b order.
@@ -1589,9 +1347,6 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 			S6 raw2 = Fill6(1.0);
 			raw2.a = float4(wideRaw.zw, 1.0, 1.0);
 			S6 r2, l2, d2, w2;
-#if defined(PL_WIDEMIP)
-			g_mipSet = false;
-#endif
 			DenoiseSet6(px, wideSet, uint2(0u, 0u), raw2, hv2, hw2, hn2, r2, l2, d2, w2);
 			res6.b = r2.a.xy;
 			len6.b = l2.a.xy;
@@ -1607,16 +1362,11 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 		{
 			wideResult = float2(G(res6, 4), G(res6, 5));
 			wideLen = float2(G(len6, 4), G(len6, 5));
-#if defined(PL_STAB)
 			wideHist = float2(G(w6, 4), G(w6, 5));
-#endif
-#if defined(PL_FILL)
 			wideRadius = float2(G(rad6, 4), G(rad6, 5));
-#endif
 		}
 	}
 
-#if defined(PL_STAB)
 	// (50i) PL_STAB: u0 (bound to a scratch texture) = the spatially filtered result per slot, u9 = the reprojected history, u4 (scratch) =
 	// slots 4 - 5 (filtered, history), u5 = per slot 5 bits: the history length n0 x 2 rounded (0 - 30; NRD keeps integer lengths too,
 	// PackViewZAndHistoryLength), 31 = no history. PointDenoiseV2StabCS writes the real OutVis / OutWide / OutLen from them.
@@ -1631,25 +1381,11 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 		const uint2 c2 = wideLen < 0.0 ? 31u : uint2(min(round(wideLen * 2.0), 30.0));
 		OutLen[p] = c4.x | (c4.y << 5u) | (c4.z << 10u) | (c4.w << 15u) | (c2.x << 20u) | (c2.y << 25u);
 	}
-#else
-	OutVis[p] = saturate(result);
-	OutIdx[p] = idxRaw;
-	OutDist[p] = dist;
-	[branch] if (wide)
-		OutWide[p] = float4(wideRaw.xy, saturate(wideResult));
-	{
-		const uint4 l4 = uint4(round(len));
-		const uint2 l2 = uint2(round(wideLen));
-		OutLen[p] = (l4.x & 15u) | ((l4.y & 15u) << 4u) | ((l4.z & 15u) << 8u) | ((l4.w & 15u) << 12u) | ((l2.x & 15u) << 16u) | ((l2.y & 15u) << 20u);
-	}
-#endif
-#if defined(PL_FILL)
 	{
 		const uint4 r4 = uint4(min(round(dbgRadius), 31.0));
 		const uint2 r2 = uint2(min(round(wideRadius), 31.0));
 		OutRadius[p] = r4.x | (r4.y << 5u) | (r4.z << 10u) | (r4.w << 15u) | (r2.x << 20u) | (r2.y << 25u);
 	}
-#endif
 	// DLSS RR: Lighting reads this frame's decoded rays (empty slots lit).
 	[branch] if (rrMode)
 	{
@@ -1737,37 +1473,6 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 	}
 }
 
-#if defined(PL_COUNT)
-// (53ah) The group's counts (DenoiseSet6's per-thread g_c*), then one add per word into PLStats.
-groupshared uint gsStats[6];
-void StatsInit(uint a_gi)
-{
-	if (a_gi < 6u)
-		gsStats[a_gi] = 0u;
-}
-void StatsAccumulate()
-{
-	uint previous;
-	if (g_cProbe != 0u)
-		InterlockedAdd(gsStats[0], g_cProbe, previous);
-	if (g_cWide != 0u)
-		InterlockedAdd(gsStats[1], g_cWide, previous);
-	if (g_cTaps != 0u)
-		InterlockedAdd(gsStats[2], g_cTaps, previous);
-	if (g_cTileSkip != 0u)
-		InterlockedAdd(gsStats[3], g_cTileSkip, previous);
-	if (g_cHistSkip != 0u)
-		InterlockedAdd(gsStats[4], g_cHistSkip, previous);
-	if (g_cEntrySkip != 0u)
-		InterlockedAdd(gsStats[5], g_cEntrySkip, previous);
-}
-void StatsFlush(uint a_gi)
-{
-	uint previous;
-	if (a_gi < 6u && gsStats[a_gi] != 0u)
-		PLStats.InterlockedAdd(a_gi * 4u, gsStats[a_gi], previous);
-}
-#endif
 
 #if defined(PL_CLEAN)
 // (50f) Per group: the counts of DenoisePixel, then one add per word into PLCleanCounter (cleared every frame, read back a few frames late:
@@ -1780,15 +1485,9 @@ groupshared uint gsCleanCount[4];
 	if (gi < 4u)
 		gsCleanCount[gi] = 0u;
 	FillUnormTable(gi);  // (53aa)
-#if defined(PL_COUNT)
-	StatsInit(gi);
-#endif
 	GroupMemoryBarrierWithGroupSync();
 	uint4 count = 0u;
 	DenoisePixel(dtid, count);
-#if defined(PL_COUNT)
-	StatsAccumulate();
-#endif
 	uint previous;
 	if (count.x != 0u)
 		InterlockedAdd(gsCleanCount[0], 1u, previous);
@@ -1801,9 +1500,6 @@ groupshared uint gsCleanCount[4];
 	GroupMemoryBarrierWithGroupSync();
 	if (gi < 4u && gsCleanCount[gi] != 0u)
 		PLCleanCounter.InterlockedAdd(gi * 4u, gsCleanCount[gi], previous);
-#if defined(PL_COUNT)
-	StatsFlush(gi);
-#endif
 }
 #else
 groupshared uint gsCleanCount[3];
@@ -1812,15 +1508,9 @@ groupshared uint gsCleanCount[3];
 	if (gi < 3u)
 		gsCleanCount[gi] = 0u;
 	FillUnormTable(gi);  // (53aa)
-#if defined(PL_COUNT)
-	StatsInit(gi);
-#endif
 	GroupMemoryBarrierWithGroupSync();
 	uint3 count = 0u;
 	DenoisePixel(dtid, count);
-#if defined(PL_COUNT)
-	StatsAccumulate();
-#endif
 	uint previous;
 	if (count.x != 0u)
 		InterlockedAdd(gsCleanCount[0], 1u, previous);
@@ -1831,24 +1521,13 @@ groupshared uint gsCleanCount[3];
 	GroupMemoryBarrierWithGroupSync();
 	if (gi < 3u && gsCleanCount[gi] != 0u)
 		PLCleanCounter.InterlockedAdd(gi * 4u, gsCleanCount[gi], previous);
-#if defined(PL_COUNT)
-	StatsFlush(gi);
-#endif
 }
 #endif
 #else
 // (53aa) The UNORM table (F1) first; every thread reaches the barrier (DenoisePixel returns for threads past the edge).
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
 	FillUnormTable(gi);
-#if defined(PL_COUNT)
-	StatsInit(gi);
-#endif
 	GroupMemoryBarrierWithGroupSync();
 	DenoisePixel(dtid);
-#if defined(PL_COUNT)
-	StatsAccumulate();
-	GroupMemoryBarrierWithGroupSync();
-	StatsFlush(gi);
-#endif
 }
 #endif

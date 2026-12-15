@@ -20,7 +20,7 @@
 namespace PointV2Plan
 {
 	/// (S3.2 C7) The macros fixed by S3.2 are resolved in the shader files: the plan no longer passes them.
-	inline constexpr bool kMacrosResolved = false;
+	inline constexpr bool kMacrosResolved = true;  // (S3.2 C7) the chain's fixed macros are baked into the shader files
 
 	inline constexpr int kModeOff = 0, kModeV2 = 2, kModeRR = 3;
 	inline constexpr std::uint32_t kFlagWideTiles = 1048576u, kFlagFollowOpening = 2097152u;  // PointDenoiseCB flag bits (PointDenoiseV2*CS)
@@ -160,7 +160,7 @@ namespace PointV2Plan
 	[[nodiscard]] inline std::string MainDefines(bool a_wide, bool a_clean, bool a_match, bool a_tileClass, bool a_entry)
 	{
 		std::string d = DecodeDefines(a_wide, a_clean, a_match);
-		if (!kMacrosResolved) {
+		if constexpr (!kMacrosResolved) {
 			Append(d, "PL_STAB");
 			Append(d, "PL_FILL");
 		}
@@ -175,24 +175,24 @@ namespace PointV2Plan
 	[[nodiscard]] inline std::string StabDefines(bool a_antiLag)
 	{
 		std::string d;
-		if (!kMacrosResolved) {
+		if constexpr (!kMacrosResolved) {
 			Append(d, "PL_LDS");
 			Append(d, "PL_STABSKIP");
 		}
 		if (a_antiLag)
 			Append(d, "PL_ANTILAG");
-		if (!kMacrosResolved)
+		if constexpr (!kMacrosResolved)
 			Append(d, "PL_STABREG");
 		return d;
 	}
 	[[nodiscard]] inline std::string FixDefines(bool a_fixPerf, bool a_ring)
 	{
 		std::string d;
-		if (!kMacrosResolved)
+		if constexpr (!kMacrosResolved)
 			Append(d, "PL_NOCOPY");
 		if (a_fixPerf)
 			Append(d, "PL_FIXPERF");
-		if (!kMacrosResolved)
+		if constexpr (!kMacrosResolved)
 			Append(d, "PL_FIXREG");
 		if (a_ring)
 			Append(d, "PL_FIXRING");

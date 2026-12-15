@@ -1,3 +1,5 @@
+// (S3.2 C7) PL_NOCOPY and PL_FIXREG resolved on, PL_COUNT and PL_FIXLITE off (the one Penumbra v2 chain; tools\s32_unifdef.pl). PL_FIXPERF and
+// PL_FIXRING stay.
 // (50i) Ray-traced point-light shadows, Penumbra v2: "Short-History Fill" (Point Light Shadows page). After v2's temporal step (PointDenoiseV2CS,
 // or PointDenoiseV2StabCS with History Clamp From Filtered Neighbourhood), a slot whose history length L (this frame included, 1 = this
 // frame alone) is at most kHistoryFixFrameNum is rebuilt from its neighbours, as NRD's history fix does (extern\NRD\Shaders):
@@ -68,10 +70,6 @@ Texture2D<unorm float4> AccumWide : register(t4);
 Texture2D<uint> Radius : register(t5);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
-#if defined(PL_COUNT)
-RWByteAddressBuffer PLStats : register(u1);  // (53ah) PointDenoiseV2FastCS PL_COUNT: words 6 / 7 = pixels / slots rebuilt here
-groupshared uint gsFixCount[2];
-#endif
 RWTexture2D<unorm float4> OutWide : register(u2);
 RWTexture2D<unorm float4> DebugColor : register(u3);
 
@@ -86,18 +84,14 @@ static const int kAntiFireflyRadius = 3;               // (53ak) REBLUR_PERFORMA
 static const int kAntiFireflyRadius = 4;               // REBLUR_ANTI_FIREFLY_FILTER_RADIUS
 #endif
 static const float kAntiFireflySigmaScale = 2.0;       // REBLUR_ANTI_FIREFLY_SIGMA_SCALE
-#if defined(PL_FIXLITE) || defined(PL_FIXRING)
+#if defined(PL_FIXRING)
 // (53av) Penumbra v2: Light Rebuild (not exact; see the header). FIXLITE_RING_LEN / FIXLITE_GRID_LEN: the largest history length that gets
 // the smaller anti-firefly ring / the smaller grid (0 = never; tools/plreplay plsoft overrides them for measurements).
 #	ifndef FIXLITE_RING_LEN
 #		define FIXLITE_RING_LEN 3
 #	endif
 #	ifndef FIXLITE_GRID_LEN
-#		if defined(PL_FIXLITE)
-#			define FIXLITE_GRID_LEN 1
-#		else
 #			define FIXLITE_GRID_LEN 0  // (53aw) PL_FIXRING: the ring alone
-#		endif
 #	endif
 static const int kLiteSweepRadius = 2;                    // the 5 x 5 ring (REBLUR_ANTI_FIREFLY_FILTER_RADIUS 2)
 static const uint kLiteRingMaxLen = FIXLITE_RING_LEN;     // all young slots (kHistoryFixFrameNum): measured without loss
@@ -159,35 +153,19 @@ groupshared uint gsAnyYoung;
 	const bool work = inside && youngMask != 0u && !RTIsSky(depth);
 	if (gi == 0u)
 		gsAnyYoung = 0u;
-#if defined(PL_COUNT)
-	if (gi < 2u)
-		gsFixCount[gi] = 0u;
-#endif
 	GroupMemoryBarrierWithGroupSync();
 	uint previousYoung;
 	if (work)
 		InterlockedOr(gsAnyYoung, 1u, previousYoung);
-#if defined(PL_COUNT)
-	if (work) {
-		InterlockedAdd(gsFixCount[0], 1u, previousYoung);
-		InterlockedAdd(gsFixCount[1], countbits(youngMask), previousYoung);
-	}
-#endif
 	GroupMemoryBarrierWithGroupSync();
-#if defined(PL_COUNT)
-	if (gi < 2u && gsFixCount[gi] != 0u)
-		PLStats.InterlockedAdd((6u + gi) * 4u, gsFixCount[gi], previousYoung);
-#endif
 	[branch] if (gsAnyYoung == 0u)
 	{
-#if defined(PL_NOCOPY)
 		[branch] if (inside)
 		{
 			OutVis[p] = c4;
 			[branch] if (wide)
 				OutWide[p] = wideC;
 		}
-#endif
 		return;  // (uniform) nothing rebuilt here: OutVis / OutWide already hold this frame's values (and the Denoised view the pass before wrote)
 	}
 	{
@@ -222,14 +200,12 @@ groupshared uint gsAnyYoung;
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (!work)
 	{
-#if defined(PL_NOCOPY)
 		[branch] if (inside)
 		{
 			OutVis[p] = c4;
 			[branch] if (wide)
 				OutWide[p] = wideC;
 		}
-#endif
 		return;
 	}
 	const float2 size = float2(Size.xy);
@@ -251,7 +227,7 @@ groupshared uint gsAnyYoung;
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
-#if defined(PL_FIXLITE) || defined(PL_FIXRING)
+#if defined(PL_FIXRING)
 	// (53av) PL_FIXLITE: a pixel whose young slots all have at most kLiteRingMaxLen frames of history (by default every pixel this pass
 	// rebuilds) sweeps the 5 x 5 ring (kLiteSweepRadius) instead of 7 x 7 / 9 x 9.
 	bool liteRing = kLiteRingMaxLen != 0u;
@@ -262,7 +238,6 @@ groupshared uint gsAnyYoung;
 #else
 #	define kSweepRadius kAntiFireflyRadius
 #endif
-#if defined(PL_FIXREG)
 	// (53au) PL_FIXREG: the same sweep with its per-slot statistics (and the slot ids) in vector registers. fxc keeps the float[6] arrays below
 	// in indexable temporaries (local memory: the history fix indexes them by a loop variable), and the sweep read-modify-wrote them per tap.
 	// Here the sweep works on float4 (slots 0 - 3) + float2 (slots 4 - 5) with constant components, the same operations in the same order,
@@ -330,47 +305,6 @@ groupshared uint gsAnyYoung;
 			rn[4u + w] = nB[w];
 		}
 	}
-#else
-	float lo[6] = { 2.0, 2.0, 2.0, 2.0, 2.0, 2.0 }, hi[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };
-	float rm1[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rm2[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }, rn[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-	[loop] for (int ky = -kSweepRadius; ky <= kSweepRadius; ++ky)
-	{
-		[loop] for (int kx = -kSweepRadius; kx <= kSweepRadius; ++kx)
-		{
-			if (kx == 0 && ky == 0)
-				continue;
-			const bool inner = abs(kx) <= 1 && abs(ky) <= 1;
-			const uint t = uint((int(gtid.y) + kAntiFireflyRadius + ky) * kTile + int(gtid.x) + kAntiFireflyRadius + kx);
-			const uint idWord = gsIds[t];
-			const uint wideWord = gsWide[t];
-			// (RELAX: neighbours off the screen are skipped; here they, and the sky, carry no ids)
-			[branch] if ((idWord | (wideWord & 0xFFFFu)) != 0u && abs(dot(N, gsPos[t] - P)) <= planeGate)
-			{
-				const uint4 idq = uint4(idWord, idWord >> 8u, idWord >> 16u, idWord >> 24u) & 0xFFu;
-				const uint valWord = gsVals[t];
-				const float4 vq = float4(uint4(valWord, valWord >> 8u, valWord >> 16u, valWord >> 24u) & 0xFFu) / 255.0;
-				const uint2 widq = uint2(wideWord, wideWord >> 8u) & 0xFFu;
-				const float2 wvq = float2(uint2(wideWord >> 16u, wideWord >> 24u) & 0xFFu) / 255.0;
-				[unroll] for (uint s = 0u; s < 6u; ++s)
-				{
-					if ((youngMask & (1u << s)) == 0u)
-						continue;
-					const float v = SourceValue(idq, vq, widq, wvq, allIds[s]);
-					if (v < 0.0)
-						continue;
-					if (inner) {
-						lo[s] = min(lo[s], v);
-						hi[s] = max(hi[s], v);
-					} else {
-						rm1[s] += v;
-						rm2[s] += v * v;
-						rn[s] += 1.0;
-					}
-				}
-			}
-		}
-	}
-#endif
 
 	// History fix: per young slot, the sparse 5x5 grid at its own stride (the slots of one pixel can have different lengths).
 	[unroll] for (uint s = 0u; s < 6u; ++s)
@@ -391,11 +325,7 @@ groupshared uint gsAnyYoung;
 		{
 			[loop] for (int i = -2; i <= 2; ++i)
 			{
-#if defined(PL_FIXLITE) && defined(PL_FIXPERF)
-				if ((i == 0 && j == 0) || r < 1.0 || abs(i) + abs(j) == 4 || (l <= kLiteGridMaxLen && max(abs(i), abs(j)) == 2))  // (53av)
-#elif defined(PL_FIXLITE)
-				if ((i == 0 && j == 0) || r < 1.0 || (l <= kLiteGridMaxLen && max(abs(i), abs(j)) == 2))  // (53av)
-#elif defined(PL_FIXPERF)
+#if defined(PL_FIXPERF)
 				if ((i == 0 && j == 0) || r < 1.0 || abs(i) + abs(j) == 4)  // (53ak) REBLUR_HistoryFix: the 5x5 without its corners
 #else
 				if ((i == 0 && j == 0) || r < 1.0)
