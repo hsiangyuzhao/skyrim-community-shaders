@@ -87,13 +87,17 @@ namespace LightingCore
 		return character ? min(wetGloss, max(dryGloss, 0.8)) : wetGloss;
 	}
 
+	/// The gear branch of CharacterWetGBufferGloss (Lighting keeps the function's own branch: its DXBC depends on the early return being there).
+	float WetGearGloss(float dryGloss, float wetWeight, float gearTarget, float gearCap)
+	{
+		return min(lerp(dryGloss, max(dryGloss, gearTarget), saturate(wetWeight)), max(dryGloss, gearCap));
+	}
+
 	float CharacterWetGBufferGloss(float dryGloss, float wetWeight, bool character, float gearTarget, float gearCap)
 	{
-		float gloss;
+		float gloss = CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetWeight), wetWeight), dryGloss, character);
 		[branch] if (gearTarget >= 0.0)
-			gloss = min(lerp(dryGloss, max(dryGloss, gearTarget), saturate(wetWeight)), max(dryGloss, gearCap));
-		else
-			gloss = CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetWeight), wetWeight), dryGloss, character);
+			gloss = WetGearGloss(dryGloss, wetWeight, gearTarget, gearCap);
 		return gloss;
 	}
 

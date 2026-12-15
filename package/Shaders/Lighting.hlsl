@@ -1005,7 +1005,7 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 // read) above 0.8, i.e. roughness 0.2, unless the dry surface was already glossier.
 float CapCharacterWetGloss(float wetGloss, float dryGloss, bool character)
 {
-	return LightingCore::CapCharacterWetGloss(wetGloss, dryGloss, character);  // (S4) K5
+	return character ? min(wetGloss, max(dryGloss, 0.8)) : wetGloss;
 }
 
 // (44c) G-buffer gloss of a wet character pixel. Gear in the Character Wetness New model
@@ -1014,7 +1014,9 @@ float CapCharacterWetGloss(float wetGloss, float dryGloss, bool character)
 // mirror, and metal that was already glossy keeps its own value. Otherwise the 42c / 44b rule.
 float CharacterWetGBufferGloss(float dryGloss, float wetWeight, bool character, float gearTarget, float gearCap)
 {
-	return LightingCore::CharacterWetGBufferGloss(dryGloss, wetWeight, character, gearTarget, gearCap);  // (S4) K5
+	[branch] if (gearTarget >= 0.0)
+		return min(lerp(dryGloss, max(dryGloss, gearTarget), saturate(wetWeight)), max(dryGloss, gearCap));
+	return CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetWeight), wetWeight), dryGloss, character);
 }
 
 // Clear-coat style water film: GGX with water's F0 and a fixed roughness. Caller scales by the
@@ -1094,6 +1096,7 @@ namespace Perf47p
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #		include "RayTracing/PointLightShadows.hlsli"
+#		include "RayTracing/VisibilityContract.hlsli"
 #	else
 // (53aj) Without Ray Tracing or Light Limit Fix: no hair layer (the 47h block and the B5 transmittance call these).
 namespace RTPointShadows
@@ -1113,6 +1116,25 @@ namespace RTPointShadows
 		o_visibility = 1.0;
 		return false;
 	}
+}
+// (S4) Without Ray Tracing or Light Limit Fix: the visibility contract (RayTracing/VisibilityContract.hlsli) is the legacy arm, no views.
+namespace VisContract
+{
+	uint Strict() { return 0u; }
+	bool Arm(uint a_strict) { return false; }
+	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility) { return RTPointShadows::HairSun(a_strict, a_position, a_viewPosition, o_visibility); }
+	bool TransmissionVisibility(uint a_tag, float2 a_position, out float o_visibility) { return RTPointShadows::TransmissionVisibility(a_tag, a_position, o_visibility); }
+	bool TransmissionSun(float2 a_position, out float o_visibility) { return RTPointShadows::TransmissionSun(a_position, o_visibility); }
+	void CombineMap(uint a_strict, uint a_lightIndex, uint a_lightOffset, bool a_rtShadow, float a_rtVisibility, bool a_hasMap, float a_map, inout float io_shadowComponent, inout float io_lightShadow, inout bool io_rtApplied) {}
+	void SsplsPolicy(uint a_strict, uint a_lightIndex, uint a_lightOffset, bool a_rtShadow, inout bool io_nonRT, inout bool io_rtSkip) {}
+	void Capture(inout float3 io_term, uint a_view, float3 a_value) {}
+	void CaptureDirect(inout float3 io_term, float3 a_diffuse, float3 a_specular) {}
+	float3 DebugOut(float3 a_color, float3 a_term, float3 a_albedo, float3 a_normal, float2 a_position, float3 a_viewPosition) { return a_color; }
+	uint View(uint a_strict) { return 0u; }
+	static const uint kViewSunDirect = 7u;
+	static const uint kViewPointDirect = 8u;
+	static const uint kViewEmission = 10u;
+	static const uint kViewAmbient = 9u;
 }
 #	endif
 
@@ -3951,7 +3973,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
 		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
 		float hairSunVisibility;
-		[branch] if (RTPointShadows::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
+		[branch] if (VisContract::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
 		{
 			shadowColor.x = hairSunVisibility;
 		}
@@ -4092,6 +4114,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 lightsDiffuseColor = 0.0.xxx;
 	float3 coatLightsDiffuseColor = 0.0.xxx;
 	float3 lightsSpecularColor = 0.0.xxx;
+	float vcTrack = 0.0;  // (S4) Diagnostics "Visibility Contract View" 1 / 2 / 4: counted in the light loop
 
 	float3 lodLandDiffuseColor = 0;
 
@@ -4136,7 +4159,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// TraceHairCS traced that visibility (scene, other actors, the game's shadow map for the casters left to it; own body skipped) into the hair
 		// layer; the unshadowed light (the world / cloud shadow kept) times it is the light and the cap. Not traced: 53ag exactly (shadowed light).
 		float transSunVisibility;
-		const bool transSun = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionSun(input.Position.xy, transSunVisibility);
+		const bool transSun = SharedData::skinData.sssParams.z > 0.5 && VisContract::TransmissionSun(input.Position.xy, transSunVisibility);
 		const float3 dirTransLight = transSun ? dirLightColor * dirLightUnshadowed * dirShadow * transSunVisibility : lightProperties.LightColor;
 		const float3 dirTransCap = transSun ? dirTransLight : dirLightColor * dirLightColorMultiplier;
 		transmissionColor += min(sssTransmittance * dirTransLight * skinSurfaceProperties.Albedo, dirTransCap);
@@ -4422,6 +4445,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const float ssplsStrongest = max(ssplsTopA.x, ssplsSkippedTop);  // (50p) = ssplsTopA.x when off (scores are >= 0)
 #			endif
 
+	// (S4) Diagnostics views 7 / 8 (sun / point direct only): no point light, or no sun.
+	[branch] if (VisContract::View(VisContract::Strict()) == VisContract::kViewSunDirect)
+		totalLightCount = 0u;
+	else if (VisContract::View(VisContract::Strict()) == VisContract::kViewPointDirect) {
+		lightsDiffuseColor = 0.0;
+		lightsSpecularColor = 0.0;
+	}
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
 		LightLimitFix::Light light;
@@ -4457,7 +4487,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(RT_POINT_SHADOWS)
 		// (46b) Ray-traced visibility of this light at this pixel (false: the old path below, unchanged).
 		float rtVisibility = 1.0;
-		const bool rtShadow = RTPointShadows::GetEx2(light.rtShadow, LightLimitFix::StrictFlags, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind; (53aj) Hair: Own Shadow Rays
+		bool rtShadow;
+		// (S4) Visibility Rules: New = the contract arm (VisibilityContract.hlsli), Old = the legacy call.
+		[branch] if (VisContract::FullArm(LightLimitFix::StrictFlags))  // forward fragments: the record decoder
+			rtShadow = VisContract::PointSite(light.rtShadow, LightLimitFix::StrictFlags, lightIndex, lightOffset, (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (light.lightFlags & LightLimitFix::LightFlags::Shadow), inReflection, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, lightColor, dot(worldNormal.xyz, normalize(lightDirection)), rtVisibility, vcTrack);
+		else
+			rtShadow = RTPointShadows::GetEx2(light.rtShadow, LightLimitFix::StrictFlags, input.Position.xy, screenUV, viewPosition, input.Position.z, eyeIndex, rtVisibility);  // (53p) Own RT Shadow Only; (53w) Shadow of the Surface Just Behind; (53aj) Hair: Own Shadow Rays
+		[branch] if (VisContract::PolicyArm(LightLimitFix::StrictFlags))  // prepass: the legacy answer + the word's policies
+			VisContract::PolicySite(light.rtShadow, LightLimitFix::StrictFlags, lightIndex, lightOffset, (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (light.lightFlags & LightLimitFix::LightFlags::Shadow), inReflection, input.Position.xy, screenUV, lightColor, dot(worldNormal.xyz, normalize(lightDirection)), rtShadow, rtVisibility, vcTrack);
 #			else
 		const bool rtShadow = false;
 		const float rtVisibility = 1.0;
@@ -4471,6 +4508,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				rtApplied = rtShadow;
 			}
 		}
+		// (S4) Word C: how an engine shadow-map light combines its map with the RT answer (0: replaced, as above).
+		[branch] if (VisContract::Arm(LightLimitFix::StrictFlags) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow))
+			VisContract::CombineMap(LightLimitFix::StrictFlags, lightIndex, lightOffset, rtShadow, rtVisibility, (light.lightFlags & LightLimitFix::LightFlags::Shadow) != 0, shadowColor[light.shadowLightIndex], shadowComponent, lightShadow, rtApplied);
 		// (46b) Every other case: the traced visibility replaces Screen Space Point Light Shadows (below).
 		if (rtShadow && !rtApplied)
 			lightShadow *= rtVisibility;
@@ -4483,15 +4523,17 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// (46y) Screen-Space Shadows for Non-RT Casters (the light's tag): beside RT, only occluders the ray tracer does not see.
 #				if defined(RT_POINT_SHADOWS)
 		// (47o) "Keep Screen-Space Contact Shadows" (kKeepSSPLS) was removed: beside RT only with Non-RT Casters.
-		const bool ssplsNonRT = rtShadow && (light.rtShadow & RTPointShadows::kSSPLSNonRT) != 0;
+		bool ssplsNonRT = rtShadow && (light.rtShadow & RTPointShadows::kSSPLSNonRT) != 0;
 #				else
-		const bool ssplsNonRT = false;
+		bool ssplsNonRT = false;
 #				endif
 		// (47k) The light budget's share of this light.
 		const float ssplsWeight = ScreenSpacePointLightShadows::BudgetWeight(ScreenSpacePointLightShadows::LightScore(lightColor, lightAngle), ssplsBudget, ssplsBudgetLast, ssplsBudgetNext, ssplsStrongest);
 		// (50p) R1 indoors (the tag has no kSSPLSNonRT there: the line above's rtShadow test already skips the light) and R3 (a spot shadow
 		// light / window beam whose mask channel is traced at this pixel; before: its 24-unit contact march multiplied onto the traced mask).
-		const bool ssplsRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(light.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
+		bool ssplsRtSkip = ssplsRtOnly && ScreenSpacePointLightShadows::RtSkips(light.rtShadow, ssplsRtPixel, input.Position.xy, screenUV);
+		[branch] if (VisContract::Arm(LightLimitFix::StrictFlags))  // (S4) word S
+			VisContract::SsplsPolicy(LightLimitFix::StrictFlags, lightIndex, lightOffset, rtShadow, ssplsNonRT, ssplsRtSkip);
 		const bool ssplsRun = SharedData::ssplsSettings.Enable && inWorld && ssplsHere && !ssplsHairOff &&
 		                      !(light.lightFlags & LightLimitFix::LightFlags::Simple) &&
 		                      shadowComponent != 0.0 &&
@@ -4589,7 +4631,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			                          SharedData::skinData.sssParams.w;
 			// (53aj) B5: outside occluders only (the visibility TraceHairCS traced with the own body skipped); not traced: 53ag (shadowed light).
 			float transVisibility;
-			const bool transRt = SharedData::skinData.sssParams.z > 0.5 && RTPointShadows::TransmissionVisibility(light.rtShadow, input.Position.xy, transVisibility);
+			const bool transRt = SharedData::skinData.sssParams.z > 0.5 && VisContract::TransmissionVisibility(light.rtShadow, input.Position.xy, transVisibility);
 			const float3 pointTransLight = transRt ? lightColor * transVisibility : lightProperties.LightColor;
 			transmissionColor += min(sssTransmittance * pointTransLight * skinSurfaceProperties.Albedo, pointTransLight);
 			specularColorPBR += pointSpecularColor;
@@ -4691,6 +4733,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 	diffuseColor += lightsDiffuseColor;
 	specularColor += lightsSpecularColor;
+	float3 vcTerm = vcTrack;  // (S4) the selected view's value (views 5 - 10 captured from here on)
+	VisContract::CaptureDirect(vcTerm, lightsDiffuseColor, lightsSpecularColor);  // (S4) views 5 - 8
 
 #	if !defined(LANDSCAPE)
 	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
@@ -4716,6 +4760,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		emitColor = LightingCore::Emission(emitColor, glowColor);  // (S4) K11
 	}
 #	endif
+	VisContract::Capture(vcTerm, VisContract::kViewEmission, emitColor);  // (S4) view 10
 
 #	if !defined(TRUE_PBR)
 	diffuseColor += emitColor.xyz;
@@ -4775,6 +4820,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+	VisContract::Capture(vcTerm, VisContract::kViewAmbient, directionalAmbientColor);  // (S4) view 9
 	float3 reflectionDiffuseColor = diffuseColor + directionalAmbientColor;
 
 #	if defined(TRUE_PBR) && defined(LOD_LAND_BLEND) && !defined(DEFERRED)
@@ -5431,10 +5477,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		}
 		baseColor.xyz = 0.0;
 	} else {
-		psout.Diffuse.xyz = color.xyz;
+		psout.Diffuse.xyz = VisContract::DebugOut(color.xyz, vcTerm, baseColor.xyz, worldNormal.xyz, input.Position.xy, viewPosition);  // (S4) Visibility Contract View
+		if (VisContract::View(VisContract::Strict()) != 0u)
+		baseColor.xyz = 0.0;
 	}
 #	else
-	psout.Diffuse.xyz = color.xyz;
+	psout.Diffuse.xyz = VisContract::DebugOut(color.xyz, vcTerm, baseColor.xyz, worldNormal.xyz, input.Position.xy, viewPosition);  // (S4) Visibility Contract View
+	if (VisContract::View(VisContract::Strict()) != 0u)
+		baseColor.xyz = 0.0;
 #	endif  // defined(LIGHT_LIMIT_FIX)
 
 #	if defined(CS_SKIN) && !defined(DEFERRED)
