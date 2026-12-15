@@ -2135,7 +2135,8 @@ private:
 	/// combineCB->Update with the copy kept for the capture.
 	void UpdateCombineCB(const CombineCB& a_cb);
 	/// Capture: this dispatch's inputs (before) and its whole meta (mode, flags, camera, the light table). (S3.2 C9) + the plan that ran (meta chain).
-	void CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs, std::uint32_t a_srvCount,
+	/// (S3.2 SF3) a_shaderFile / a_defines: the main pass as it ran (shader_file / shader_defines; chain_format 2).
+	void CapturePointDispatch(const PointDenoiseCB& a_cb, const std::string& a_shaderFile, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs, std::uint32_t a_srvCount,
 		ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags, const PointV2Plan::Plan* a_plan = nullptr);
 	/// Capture: what this frame bound for Lighting (t40 / t41 / t46), the drop reason and the tags' state (ReportFrame).
 	json PointCaptureFrameState() const;

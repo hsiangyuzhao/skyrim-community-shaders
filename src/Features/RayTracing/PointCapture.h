@@ -19,7 +19,7 @@
  * @brief (50h) Point Light Shadows > Diagnostics > Capture Shadow Pipeline Frames: the point-light shadow pipeline's real data of N
  * consecutive frames, for offline replay (tools\plreplay) and inspection.
  *
- * Per frame that runs the point-light denoiser (Penumbra: PointDenoiseCS, or Penumbra v2 / Off / DLSS RR: PointDenoiseV2CS):
+ * Per frame that runs the point-light denoiser (S3.2: Penumbra v2 = the PointDenoiseV2FastCS chain, Off / DLSS RR = PointDenoiseV2CS; meta chain_passes):
  *   - every texture bound at t0 - t9 before the dispatch (the trace's PLVis / PLIdx / PLWide, DepthMask, the motion vectors, the history)
  *     and at u0 - u7 after it (except u3 DebugColor), copied GPU -> staging with the D3D11 context, cropped to the render size (Size.xy);
  *   - both constant buffers as the shader saw them (b0 RayTracingCB, b1 PointDenoiseCB, raw bytes);
@@ -47,7 +47,7 @@ namespace RayTracingPointCapture
 	/// One denoiser dispatch as the caller binds it.
 	struct Dispatch
 	{
-		const char* shaderFile = "";  // "PointDenoiseCS.hlsl" / "PointDenoiseV2CS.hlsl"
+		const char* shaderFile = "";  // the main pass: "PointDenoiseV2FastCS.hlsl" (Penumbra v2 chain) / "PointDenoiseV2CS.hlsl" (S3.2)
 		std::string defines;          // the variant's macros, comma separated ("" = plain), as RayTracing::GetShaderDefined gets them
 		std::uint32_t width = 0, height = 0;  // the dispatch's Size.xy
 		const void* cb0 = nullptr;
