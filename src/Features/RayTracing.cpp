@@ -4551,6 +4551,9 @@ void RayTracing::FinishFrame()
 		else
 			backend.WaitForTrace();
 		timers->End(Util::GpuBucket::RayTracingSync);
+		ScheduleDone(Schedule::Step::kTrace);  // (S3.3 C2)
+		if (!pending.splitSun && pointThisFrame)
+			ScheduleDone(Schedule::Step::kPoint);
 	}
 	// Every return before step 5 still leaves no point-light wait behind: the next trace (RunFrame) takes it first.
 	// (47n) A sun "Off" frame needs no MaskTemp (nothing is combined into the mask).
@@ -4750,11 +4753,15 @@ void RayTracing::FinishFrame()
 		sunMaskFrame = globals::state->frameCount;
 	}
 	timers->End(Util::GpuBucket::RayTracingCombine);
+	if (sunMaskWrittenThisFrame)
+		ScheduleDone(Schedule::Step::kSunDenoise);  // (S3.3 C2) tiles + filter / SIGMA + combine into the mask
 	// 5. (46m) Split Trace Sync: the rest of the trace (the point lights) before anything reads it.
 	if (pending.splitSun) {
 		timers->Begin(Util::GpuBucket::RayTracingSyncPoint);
 		backend.WaitForTrace();
 		timers->End(Util::GpuBucket::RayTracingSyncPoint);
+		if (pointThisFrame)
+			ScheduleDone(Schedule::Step::kPoint);  // (S3.3 C2)
 		if (backend.HasFailed()) {
 			Disable(Status::Failed, backend.LastError());
 			return;
@@ -5383,6 +5390,7 @@ void RayTracing::BindHairLayer()
 	hairBound = true;
 	hairBoundTag = hairTagThisFrame;
 	hairBoundFrame = globals::state ? globals::state->frameCount : 0u;
+	ScheduleDone(Schedule::Step::kHairBind);  // (S3.3 C2)
 }
 
 std::uint32_t RayTracing::HairOwnStrictBits() const
@@ -7395,9 +7403,11 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]
 		pointCapture.AfterDispatch();  // (50h) the outputs
+	ScheduleDone(Schedule::Step::kPointDenoise);  // (S3.3 C2)
 	timers->Begin(Util::GpuBucket::RayTracingPointRemainder);  // (53aa)
 	DenoisePointRemainder(write, read, history, a_mode);  // (50n) t44
 	timers->End(Util::GpuBucket::RayTracingPointRemainder);
+	ScheduleDone(Schedule::Step::kRemainder);  // (S3.3 C2)
 
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
 	const bool water = waterTraced && backend.PointWaterReady();
@@ -9021,6 +9031,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		timers->End(Util::GpuBucket::RayTracingReflectSync);
 		if (backend.HasFailed())
 			return false;
+		ScheduleDone(Schedule::Step::kReflect);  // (S3.3 C2)
 	}
 	lateUsedThisFrame = late;
 	const RecordViews record = late ? LateRecordViews() : CurrentRecordViews();
@@ -9072,6 +9083,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	// "RT Shading vs Screen" view) and the ray march blends the shaded colours in by their availability x this fade.
 	UpdateShadeFade();
 	if (ShadeWanted() && backend.ReflectMaterialLastFrame() && ShadeReflections(a_width, a_height, a_screenColor, a_depth, false, late ? &record : nullptr)) {
+		ScheduleDone(Schedule::Step::kReflectShade);  // (S3.3 C2)
 		o_fill.shade = shadeSRV.get();
 		o_fill.shadeScale = OffscreenBrightness();  // (53h) x Automatic Brightness
 		if (shadeFade > 0.0f) {
@@ -9081,6 +9093,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 		}
 	}
 	reflectGapFillUsed = true;
+	ScheduleConsumer(Schedule::Consumer::kSsrtSpecular);  // (S3.3 C2) the SSRT specular ray march reads them next
 	return true;
 }
 
@@ -10869,6 +10882,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 
 	ssgi.aoOverride = aoOut.srv.get();
 	aoComposited = true;
+	ScheduleDone(Schedule::Step::kAO);  // (S3.3 C2) the D3D12 list waited for (aoFence_) and filtered
 	aoDebugDrawn = debugOverlay;
 	// (46t) F7: what this composite used.
 	aoLastFilter = fullRes ? 2 : 1;
@@ -11071,6 +11085,8 @@ RayTracing::FogTrace RayTracing::AcquireFogTrace(std::uint32_t a_gridX, std::uin
 		return t;
 	// GPU-side, for work submitted a frame ago (usually already taken by the guard before this frame's ready signal: then a no-op).
 	backend.WaitForFog(r.fence);
+	ScheduleDone(Schedule::Step::kFog);  // (S3.3 C2) last frame's fog list, waited for before EHF's froxel pass reads it
+	ScheduleConsumer(Schedule::Consumer::kFogNextFrame);
 	t.sun = r.sun;
 	t.lights = r.lights;
 	t.sunSRV = backend.FogSunSRV(set);

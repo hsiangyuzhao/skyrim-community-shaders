@@ -511,6 +511,9 @@ void Deferred::StartDeferred()
 	}
 
 	PrepassPasses();
+	// (S3.3 C2) The opaque pass reads the shadow mask and the RT bindings (t40 / t41 / t44 / t46 / t56) from here on: the schedule's deadline check.
+	if (auto& rayTracing = globals::features::rayTracing; rayTracing.loaded)
+		rayTracing.ScheduleConsumer(Schedule::Consumer::kOpaqueLighting);
 
 	OverrideBlendStates();
 
@@ -638,6 +641,9 @@ void Deferred::DeferredPasses()
 	ReflectionCensus::Poll();
 	ReflectionCensus::Dispatch(context, normalRoughness.SRV, reflectance.SRV, renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY].depthSRV);
 
+	// (S3.3 C2) The composite reads RTAO (through SSGI's AO): the schedule's deadline check.
+	if (auto& rayTracing = globals::features::rayTracing; rayTracing.loaded)
+		rayTracing.ScheduleConsumer(Schedule::Consumer::kDeferredComposite);
 	// Deferred Composite
 	{
 		TracyD3D11Zone(globals::state->tracyCtx, "Deferred Composite");

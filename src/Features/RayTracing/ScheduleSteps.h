@@ -152,9 +152,9 @@ namespace Schedule
 			{ S::kPointSlots, S::kRemainder, S::kHair } },
 		{ Step::kAO, "S5 RTAO", true, Consumer::kDeferredComposite, Carrier::kFenceAO, Check::kRuntime, { D::kAO, D::kNone, D::kNone }, { B::kAOSync, B::kAOFilter },
 			{ S::kRtao, N, N } },
-		{ Step::kReflect, "S6 reflections", true, Consumer::kSsrtSpecular, Carrier::kByConsumer, Check::kStatic, { D::kReflect, D::kNone, D::kNone }, { B::kReflectSync },
+		{ Step::kReflect, "S6 reflections", true, Consumer::kSsrtSpecular, Carrier::kByConsumer, Check::kRuntime, { D::kReflect, D::kNone, D::kNone }, { B::kReflectSync },
 			{ S::kReflection, N, N } },
-		{ Step::kFog, "S7 fog", true, Consumer::kFogNextFrame, Carrier::kByConsumer, Check::kStatic, { D::kFog, D::kNone, D::kNone }, { B::kFroxel }, { S::kFroxel, N, N } },
+		{ Step::kFog, "S7 fog", true, Consumer::kFogNextFrame, Carrier::kByConsumer, Check::kRuntime, { D::kFog, D::kNone, D::kNone }, { B::kFroxel }, { S::kFroxel, N, N } },
 		{ Step::kBuildOnly, "S8 build only", true, Consumer::kNone, Carrier::kNone, Check::kStatic, {}, {}, { N, N, N } },
 		{ Step::kAONormalPrep, "S9 AO normal prep", false, Consumer::kD3D12AoList, Carrier::kFenceAfter, Check::kStatic, {}, { B::kAONormalPrep }, { S::kRtao, N, N } },
 		{ Step::kSunDenoise, "S10 sun denoise", false, Consumer::kOpaqueLighting, Carrier::kCallOrder, Check::kRuntime, {},
@@ -164,7 +164,7 @@ namespace Schedule
 		{ Step::kRemainder, "S12 remainder", false, Consumer::kOpaqueLighting, Carrier::kCallOrder, Check::kRuntime, {}, { B::kRemainder }, { S::kRemainder, N, N } },
 		{ Step::kHairBind, "S13 hair bind", false, Consumer::kOpaqueLighting, Carrier::kCallOrder, Check::kRuntime, {}, {}, { S::kHair, S::kSkinTrans, N } },
 		{ Step::kWaterPrep, "S14 water prep", false, Consumer::kWaterDraw, Carrier::kByConsumer, Check::kStatic, {}, { B::kWaterPrep }, { N, N, N } },
-		{ Step::kReflectShade, "S15 reflection shade", false, Consumer::kSsrtSpecular, Carrier::kByConsumer, Check::kStatic, {}, { B::kReflectShade, B::kReflectSmooth },
+		{ Step::kReflectShade, "S15 reflection shade", false, Consumer::kSsrtSpecular, Carrier::kByConsumer, Check::kRuntime, {}, { B::kReflectShade, B::kReflectSmooth },
 			{ S::kReflection, N, N } },
 		{ Step::kOwnFeature, "S16 SSRT / SSGI / fog denoisers", false, Consumer::kOwnFeature, Carrier::kCallOrder, Check::kStatic, {}, { B::kSsrt, B::kSsgi, B::kFroxel },
 			{ S::kSsrtSpec, S::kSsrtDiff, S::kSsgi } },
@@ -281,30 +281,58 @@ namespace Schedule
 		{ S::kReflection, "dn_refl_gpu_ms", { B::kReflectShade, B::kReflectSmooth } },
 	} };
 
-	/// (S3.3 C2) The runtime deadline check, pure: each runtime-checked consumer stamps the frame it ran in; a runtime-checked step that
-	/// finishes after its deadline consumer already ran in the same frame is a violation (a step that never runs this frame, a failure
-	/// path, is not: the denoise route reports those). Fixed arrays only: no allocation (schedule_test (C)).
+	/// (S3.3 C2) The runtime deadline check, pure (s33-definitions S33.2): each runtime-checked consumer stamps the frame it ran in, each
+	/// runtime-checked step the frame it finished in. Two rules:
+	///  1. a step that finishes after its deadline consumer already ran in the same frame (a reorder);
+	///  2. at the consumer, a step that finished this frame whose cross-queue wait is still pending (the D3D11 queue would read before the
+	///     D3D12 work; the caller passes what the Backend says, `a_waitPending`).
+	/// A step that does not run this frame (a failure path, a setting off) is not a violation: the denoise route reports those. Fixed
+	/// arrays only: no allocation (schedule_test (C)).
 	struct Tracker
 	{
 		std::array<std::uint32_t, kConsumerCount> consumerFrame{};  // frame + 1 (0 = never)
+		std::array<std::uint32_t, kStepCount> doneFrame{};          // frame + 1 (0 = never)
 		std::array<std::uint64_t, kStepCount> violations{};
 		std::uint64_t total = 0;
 		std::uint32_t frameOfLast = 0;
 		std::uint32_t violationsThisFrame = 0;
 		Step last = Step::kCount;
 
-		void ConsumerRan(Consumer a_c, std::uint32_t a_frame)
-		{
-			consumerFrame[static_cast<std::size_t>(a_c)] = a_frame + 1u;
-		}
-		/// True when this finish is a violation (the caller logs it once per step and asserts in Debug).
+		void ConsumerRan(Consumer a_c, std::uint32_t a_frame) { consumerFrame[static_cast<std::size_t>(a_c)] = a_frame + 1u; }
+		[[nodiscard]] bool DoneIn(Step a_s, std::uint32_t a_frame) const { return doneFrame[static_cast<std::size_t>(a_s)] == a_frame + 1u; }
+		/// Rule 1. True when this finish is a violation (the caller logs it once per step and asserts in Debug).
 		bool StepDone(Step a_s, std::uint32_t a_frame)
 		{
 			const StepRow& row = Get(a_s);
 			if (row.check != Check::kRuntime)
 				return false;
+			doneFrame[static_cast<std::size_t>(a_s)] = a_frame + 1u;
 			if (consumerFrame[static_cast<std::size_t>(row.deadline)] != a_frame + 1u)
 				return false;
+			Count(a_s, a_frame);
+			return true;
+		}
+		/// Rule 2, at the consumer a_c: true when a_s (deadline a_c) finished this frame but its D3D11 wait is still pending.
+		bool WaitMissing(Step a_s, Consumer a_c, std::uint32_t a_frame, bool a_waitPending)
+		{
+			const StepRow& row = Get(a_s);
+			if (row.check != Check::kRuntime || row.deadline != a_c || !a_waitPending || !DoneIn(a_s, a_frame))
+				return false;
+			Count(a_s, a_frame);
+			return true;
+		}
+		[[nodiscard]] std::uint32_t ViolationsIn(std::uint32_t a_frame) const { return frameOfLast == a_frame ? violationsThisFrame : 0u; }
+		[[nodiscard]] static constexpr std::size_t RuntimeChecked()
+		{
+			std::size_t n = 0;
+			for (const auto& row : kSteps)
+				n += row.check == Check::kRuntime ? 1u : 0u;
+			return n;
+		}
+
+	private:
+		void Count(Step a_s, std::uint32_t a_frame)
+		{
 			++violations[static_cast<std::size_t>(a_s)];
 			++total;
 			if (frameOfLast != a_frame)
@@ -312,15 +340,6 @@ namespace Schedule
 			frameOfLast = a_frame;
 			++violationsThisFrame;
 			last = a_s;
-			return true;
-		}
-		[[nodiscard]] std::uint32_t ViolationsIn(std::uint32_t a_frame) const { return frameOfLast == a_frame ? violationsThisFrame : 0u; }
-		[[nodiscard]] std::size_t RuntimeChecked() const
-		{
-			std::size_t n = 0;
-			for (const auto& row : kSteps)
-				n += row.check == Check::kRuntime ? 1u : 0u;
-			return n;
 		}
 	};
 

@@ -12,6 +12,7 @@
 #include "Features/RayTracing/PointV2Plan.h"  // (S3.2)
 #include "Features/RayTracing/Scene.h"
 #include "Features/RayTracing/SceneSnapshot.h"  // (54b)
+#include "Features/RayTracing/ScheduleSteps.h"  // (S3.3)
 #include "Features/RayTracing/FlightRecorder.h"  // (54e)
 
 /**
@@ -1259,6 +1260,9 @@ public:
 	void PublishFogGrid(const FogGridInfo& a_info) { fogGrid = a_info; }
 	/// Last frame's trace of this grid (nothing when it was not traced, or traced for another grid).
 	FogTrace AcquireFogTrace(std::uint32_t a_gridX, std::uint32_t a_gridY, std::uint32_t a_gridZ);
+	/// (S3.3 C2) The schedule's runtime deadline check (ScheduleSteps.h, s33-definitions S33.2): a consumer of this frame's RT outputs is about
+	/// to read them (Deferred calls it for the opaque pass and the deferred composite). Counts, logs once per step; never reorders.
+	void ScheduleConsumer(Schedule::Consumer a_consumer);
 	/// Creates the shared fog textures for a grid (called when the fog creates its volumes; false = no RT fog).
 	bool EnsureFogResources(std::uint32_t a_gridX, std::uint32_t a_gridY, std::uint32_t a_gridZ);
 	[[nodiscard]] bool ParticlesUseRT() const { return loaded && settings.Enabled && settings.ParticlesRTShadows; }
@@ -2002,6 +2006,11 @@ private:
 		bool shadersReady = false;
 	};
 	std::unordered_map<std::uint64_t, PointV2PlanEntry> pointV2Plans;
+	// (S3.3 C2) The deadline bookkeeping (Schedule::Tracker) and which steps were already logged this session.
+	void ScheduleDone(Schedule::Step a_step);
+	void ScheduleViolation(Schedule::Step a_step, std::string_view a_rule);
+	Schedule::Tracker scheduleTracker;
+	std::array<bool, Schedule::kStepCount> scheduleLogged{};
 	// (50i) The chain's scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their
 	// history), the reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT).
 	DenoiseTexture pointV2Spatial, pointV2SpatialWide, pointV2Hist, pointV2Radius;
