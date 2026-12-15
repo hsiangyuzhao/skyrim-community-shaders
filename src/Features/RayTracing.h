@@ -528,14 +528,13 @@ public:
 		// "Penumbra v2: Fast Plane Test" (under it, default off): PL_HPLANE, the spatial taps' plane distance from the clip-space depth
 		// (not exact: about 0.01 % of the values differ, by at most about 0.26).
 		// (53ah) Under the Fast Path (Point Light Shadows > Point Lights > Advanced; all off = 53ae exactly):
-		//   PointV2CountWork "Penumbra v2: Count Filter Work" (PL_COUNT): per-frame probe / wide-pass / Fix counts (Diagnostics line, F7);
+		//   PointV2CountWork "Penumbra v2: Count Filter Work" (PL_COUNT): per-frame probe / wide-pass / Fix counts (Diagnostics line, F7); (S3.2 C6) removed
 		//   PointV2TileClass "Penumbra v2: Tile Classification" (PL_TILECLASS + PointTileClassCS): per 8 x 8 tile and source the probe's
 		//     answer; tiles whose samples within 32 px are all lit or all blocked skip the wide pass (same result there);
 		//   PointV2HistScale "Penumbra v2: History-Scaled Wide Pass" (PL_HISTSCALE): converged slots with a partial history skip the wide pass
 		//     where the history agrees with the 3x3, else fewer taps on a smaller disc;
 		//   PointV2Entry "Penumbra v2: Entry Without Double Work" (PL_ENTRY + PL_TILEROT): slots the Fix pass rebuilds get no wide pass; one
 		//     tap rotation per 8 x 8 block.
-		bool PointV2CountWork = true;
 		bool PointV2TileClass = true;
 		bool PointV2Entry = true;
 		// (53ak) Under the Fast Path as well (all off = 53ah exactly; measured offline, tools\plreplay plsoft):
@@ -2001,22 +2000,6 @@ private:
 	bool pointV2StabVarFailed = false, pointV2FixPerfFailed = false, pointV2RemSharedFailed = false;  // a variant failed: that switch off this session
 	// (S3.2) pointV2StabVarFailed: the PL_ANTILAG Stab variant failed (Anti-Lag off this session); the fixed Skip / register variants are the chain.
 	bool pointV2RingFixUsed = false, pointV2RingFixFailed = false;  // (53aw) Smaller Sparkle Check
-	// (53ah) Penumbra v2: Count Filter Work: the counter (8 words: PointDenoiseV2FastCS PL_COUNT), read back a few frames late like the
-	// moving-pixel counter.
-	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
-	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
-	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;
-	std::array<std::uint32_t, kPointCleanRing> pointV2StatsStagingFrame{};
-	std::uint32_t pointV2StatsCursor = 0;
-	bool pointV2StatsFailed = false;
-	std::uint32_t pointV2StatsValues[8]{};   // the newest read-back (PointDenoiseV2FastCS PL_COUNT words)
-	std::uint32_t pointV2StatsFrame = 0;     // ... its frame (0 = none)
-	bool pointV2StatsNew = false;            // ... arrived this frame (F7 shows it once)
-	bool pointV2CountUsed = false;           // the last Penumbra v2 dispatch counted
-	ID3D11UnorderedAccessView* PointV2StatsBegin();
-	void PointV2StatsEnd();
-	void ReadPointV2Stats();
-	void ReleasePointV2Stats();
 	// (53ah) Penumbra v2: Tile Classification: PointTileClassCS (classify, dilate H, dilate V) and its two raw buffers (64 bytes per 8 x 8 tile:
 	// about 3.7 MB each at 2560 x 1440).
 	winrt::com_ptr<ID3D11ComputeShader> pointTileClassCS, pointTileClassHCS, pointTileClassVCS;

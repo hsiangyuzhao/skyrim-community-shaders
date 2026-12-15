@@ -483,12 +483,11 @@ namespace
 	}
 	constexpr int kRestBits = 22;
 
-	// The new side's inputs from the oracle's (the plugin's In builder): Count Filter Work while it exists (C4 - C5); antiLagFailed = the
-	// stabVar latch (S32.2 row 4).
+	// The new side's inputs from the oracle's (the plugin's In builder): antiLagFailed = the stabVar latch (S32.2 row 4). (C6: no Count
+	// Filter Work: the oracle's PL_COUNT / counter are normalised away, S32.4 rule 2.)
 	In ToNew(const OldIn& o)
 	{
 		In k = o.k;
-		k.count = o.countWork && !o.statsFailed;
 		k.antiLagFailed = o.stabVarFailed;
 		return k;
 	}
@@ -549,7 +548,7 @@ int main(int argc, char** argv)
 					const In n = ToNew(o);
 					const Plan a = Oracle(o), b = NewPlan(n);
 					std::string d = Diff(a, b);
-					if (CountLeak(b, n.count))
+					if (CountLeak(b, false))
 						d += "countLeak ";
 					checked.fetch_add(1, std::memory_order_relaxed);
 					if (!d.empty()) {
@@ -576,7 +575,7 @@ int main(int argc, char** argv)
 			const Plan a = Oracle(o), b = NewPlan(n);
 			++inputs;
 			std::string d = Diff(a, b);
-			if (CountLeak(b, n.count))
+			if (CountLeak(b, false))
 				d += "countLeak ";
 			if (d.empty())
 				return;

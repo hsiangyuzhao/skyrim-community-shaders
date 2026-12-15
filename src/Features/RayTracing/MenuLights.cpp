@@ -764,15 +764,7 @@ void RayTracing::DrawPointLightPage()
 			// Neighbourhood, Half-Resolution Wide Filter and Light Rebuild fixed off (s32-definitions S32.2). The switches below stay until R9.
 			if (pointV2ChainFailed)
 				ImGui::TextDisabled("Penumbra v2: its shaders or textures failed this session (see the Denoiser line above).");
-			// (53ah) The soft-light cost switches (all off: 53ae exactly). Each measured offline on recorded frames (tools\plreplay plsoft).
-			ImGui::Checkbox("Penumbra v2: Count Filter Work", &settings.PointV2CountWork);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Counts per frame how often the shadow denoiser ran its expensive steps (the search for nearby shadow, the wide filter,");
-				ImGui::Text("  the short-history rebuild) and how often the switches below skipped them. Shown under Diagnostics and written to F7");
-				ImGui::Text("  (rt_pl_dn_probe ... rt_pl_dn_fix_slots). Changes nothing in the picture; about 0.01 - 0.02 ms GPU.");
-				if (pointV2StatsFailed)
-					ImGui::Text("Its shader or counter failed this session: off.");
-			}
+			// (53ah) The soft-light cost switches (all off: 53ae exactly; (S3.2 C6) Count Filter Work removed). Each measured offline on recorded frames (tools\plreplay plsoft).
 			ImGui::Checkbox("Penumbra v2: Tile Classification", &settings.PointV2TileClass);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("A small pass first notes, per 8 x 8 pixel block and per light, whether any ray nearby was blocked and how close the");
@@ -925,19 +917,6 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("Left out this frame: %s", reasons.empty() ? "none" : reasons.c_str());
 					ImGui::Text("Not classified yet (asked again next frame): %u; classifier cache %u lights, %llu read so far; new slots this frame %u",
 						ps.pending, Util::LightCensus::ClassifierCacheSize(), static_cast<unsigned long long>(Util::LightCensus::ClassifierReads()), ps.slotChanges);
-				}
-				// (53ah) Penumbra v2: Count Filter Work (the newest read-back, a few frames old).
-				if (settings.PointV2CountWork && pointV2CountUsed && pointV2StatsFrame != 0) {
-					const auto& v = pointV2StatsValues;
-					auto m = [](std::uint32_t a_n) { return static_cast<double>(a_n) / 1e6; };
-					ImGui::Text("Penumbra v2 work (M per frame): search %.2f, wide filter %.2f (%.1f M taps), skipped by tiles %.2f / history %.2f / entry %.2f; "
-								"rebuilt %.2f M pixels (%.2f M lights)",
-						m(v[0]), m(v[1]), m(v[2]), m(v[3]), m(v[4]), m(v[5]), m(v[6]), m(v[7]));
-					if (auto _tt = Util::HoverTooltipWrapper()) {
-						ImGui::Text("Pixel-and-light pairs per frame: search = the 12-ray search for nearby shadow, wide filter = the wide pass (taps: texture");
-						ImGui::Text("  reads it made); skipped = wide passes left out by Tile Classification / History-Scaled Wide Pass / Entry Without Double");
-						ImGui::Text("  Work; rebuilt = the short-history rebuild (Short-History Fill). Same numbers as F7 rt_pl_dn_probe ... rt_pl_dn_fix_slots.");
-					}
 				}
 				// (46s)
 				ImGui::Text("Steady positions: %u at the rest point, %u averaged; merge kept %u; meshless lights: %u snapped, %u own, %u skipped",

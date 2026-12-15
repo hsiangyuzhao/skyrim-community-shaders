@@ -57,7 +57,7 @@ namespace PointV2Plan
 		kSpatialWide,
 		kHist,
 		kRadius,
-		kStats,    // Count Filter Work's counter (removed in C6)
+		kStats,    // b90edf9c6 only (Count Filter Work's counter, removed in S3.2 C6): the oracle
 		kWideMip,  // b90edf9c6 only (Half-Resolution Wide Filter): the oracle
 		kCount
 	};
@@ -122,7 +122,6 @@ namespace PointV2Plan
 		bool antiLag = true, antiLagFailed = false;
 		bool fixPerf = true, fixPerfFailed = false;
 		bool ringFix = true, ringFixFailed = false;
-		bool count = false;  // Count Filter Work (removed in C6)
 		bool followOpening = true, beamOpening = false;
 		bool history = false, wideHistoryValid = false, lenValid = false;
 	};
@@ -131,7 +130,7 @@ namespace PointV2Plan
 	{
 		bool clean = false, cleanUsed = false, match = false;
 		bool chain = false;  // the Penumbra v2 chain (else PointDenoiseV2CS alone)
-		bool tileClass = false, entry = false, antiLag = false, fixPerf = false, ringFix = false, count = false;
+		bool tileClass = false, entry = false, antiLag = false, fixPerf = false, ringFix = false, count = false;  // count: the oracle only (b90edf9c6 Count Filter Work)
 		bool wideTiles = false, wideHistory = false, lenHistory = false;
 		bool remLds = false;  // the remainder's REM_LDS temporal pass
 		std::uint32_t switchFlags = 0;  // kFlagWideTiles | kFlagFollowOpening
@@ -158,15 +157,13 @@ namespace PointV2Plan
 		return d;
 	}
 	/// PointDenoiseV2FastCS (the order of the b90edf9c6 define strings: the same shader cache names).
-	[[nodiscard]] inline std::string MainDefines(bool a_wide, bool a_clean, bool a_match, bool a_count, bool a_tileClass, bool a_entry)
+	[[nodiscard]] inline std::string MainDefines(bool a_wide, bool a_clean, bool a_match, bool a_tileClass, bool a_entry)
 	{
 		std::string d = DecodeDefines(a_wide, a_clean, a_match);
 		if (!kMacrosResolved) {
 			Append(d, "PL_STAB");
 			Append(d, "PL_FILL");
 		}
-		if (a_count)
-			Append(d, "PL_COUNT");
 		if (a_tileClass)
 			Append(d, "PL_TILECLASS");
 		if (a_entry) {
@@ -188,13 +185,11 @@ namespace PointV2Plan
 			Append(d, "PL_STABREG");
 		return d;
 	}
-	[[nodiscard]] inline std::string FixDefines(bool a_count, bool a_fixPerf, bool a_ring)
+	[[nodiscard]] inline std::string FixDefines(bool a_fixPerf, bool a_ring)
 	{
 		std::string d;
 		if (!kMacrosResolved)
 			Append(d, "PL_NOCOPY");
-		if (a_count)
-			Append(d, "PL_COUNT");
 		if (a_fixPerf)
 			Append(d, "PL_FIXPERF");
 		if (!kMacrosResolved)
@@ -221,7 +216,6 @@ namespace PointV2Plan
 		if (p.chain) {
 			p.tileClass = a_in.tileClass && !a_in.tileClassFailed;
 			p.entry = a_in.entry;
-			p.count = a_in.count;
 			p.antiLag = a_in.antiLag && !a_in.antiLagFailed;
 			p.fixPerf = a_in.fixPerf && !a_in.fixPerfFailed;
 			p.ringFix = a_in.ringFix && !a_in.ringFixFailed;
@@ -289,7 +283,7 @@ namespace PointV2Plan
 			Pass m;
 			m.shader = Shader::kMain;
 			m.file = p.chain ? "PointDenoiseV2FastCS.hlsl" : "PointDenoiseV2CS.hlsl";
-			m.defines = p.chain ? MainDefines(a_in.wide, p.clean, p.match, p.count, p.tileClass, p.entry) : DecodeDefines(a_in.wide, p.clean, p.match);
+			m.defines = p.chain ? MainDefines(a_in.wide, p.clean, p.match, p.tileClass, p.entry) : DecodeDefines(a_in.wide, p.clean, p.match);
 			m.srv = { Res::kPLVis, Res::kPLSources, Res::kDepthMask, Res::kVisRead, Res::kIdxRead, Res::kDistRead, a_in.motion ? Res::kMotion : Res::kNone,
 				a_in.wide ? Res::kPLWide : Res::kNone, p.wideHistory ? Res::kWideRead : Res::kNone, p.lenHistory ? Res::kLenRead : Res::kNone,
 				p.wideTiles ? Res::kWideTileNear : Res::kNone, p.chain ? Res::kTapPacked : Res::kNone, p.chain ? Res::kUnormRamp : Res::kNone,
@@ -303,10 +297,6 @@ namespace PointV2Plan
 				m.uav[9] = Res::kHist;
 				m.uav[10] = Res::kRadius;
 				m.uavCount = 11;
-				if (p.count) {
-					m.uav[11] = Res::kStats;
-					m.uavCount = 12;
-				}
 			}
 			m.setCB = true;
 			p.passes.push_back(m);
@@ -334,7 +324,7 @@ namespace PointV2Plan
 			Pass f;
 			f.shader = Shader::kFix;
 			f.file = "PointDenoiseV2FixCS.hlsl";
-			f.defines = FixDefines(p.count, p.fixPerf, p.ringFix);
+			f.defines = FixDefines(p.fixPerf, p.ringFix);
 			f.srv[0] = Res::kSpatial;
 			f.srv[1] = Res::kPLSources;
 			f.srv[2] = Res::kDepthMask;
@@ -343,7 +333,7 @@ namespace PointV2Plan
 			f.srv[5] = Res::kRadius;
 			f.srvCount = 6;
 			f.uav[0] = Res::kVisWrite;
-			f.uav[1] = p.count ? Res::kStats : Res::kNone;
+			f.uav[1] = Res::kNone;  // (S3.2 C6) was Count Filter Work's counter
 			f.uav[2] = a_in.wide ? Res::kWideWrite : Res::kNone;
 			f.uav[3] = a_in.debug ? Res::kDebugColor : Res::kNone;
 			f.uavCount = 4;

@@ -500,8 +500,7 @@ void RayTracing::LoadSettings(json& o_json)
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		// (S3.2) PointExtraTileSkip, PointV2FastPath, PointV2FastPlane, PointV2HistScale, PointV2StabSkip, PointV2Stab3x3, PointV2RemShared,
-		// PointV2HalfWide, PointV2RegSweep, PointV2LiteFix removed: their keys are ignored (s32-definitions S32.2).
-		settings.PointV2CountWork = read("PointV2CountWork", defaults.PointV2CountWork);  // (53ah)
+		// PointV2HalfWide, PointV2RegSweep, PointV2LiteFix, (C6) PointV2CountWork removed: their keys are ignored (s32-definitions S32.2).
 		settings.PointV2TileClass = read("PointV2TileClass", defaults.PointV2TileClass);
 		settings.PointV2Entry = read("PointV2Entry", defaults.PointV2Entry);
 		settings.PointV2FixPerf = read("PointV2FixPerf", defaults.PointV2FixPerf);
@@ -795,7 +794,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
-	o_json["PointV2CountWork"] = settings.PointV2CountWork;  // (53ah)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;
 	o_json["PointV2FixPerf"] = settings.PointV2FixPerf;

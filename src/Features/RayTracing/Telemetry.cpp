@@ -88,8 +88,7 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", point RR white noise {}, v2 clean shadow history {}", settings.PointRRWhiteNoise ? "on" : "off",
 		settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off");  // (50e)
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
-	text += std::format(", v2 chain {}, v2 count work {}, v2 tile classification {}, v2 entry without double work {}",
-		pointV2ChainFailed ? "failed" : "on", settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : "on") : "off",
+	text += std::format(", v2 chain {}, v2 tile classification {}, v2 entry without double work {}", pointV2ChainFailed ? "failed" : "on",
 		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2Entry ? "on" : "off");  // (S3.2) one chain (53aa Fast Path)
 	text += std::format(", v2 history fix performance mode {}", settings.PointV2FixPerf ? "on" : "off");  // (53ak)
 	text += std::format(", v2 anti-lag {}", settings.PointV2AntiLag ? "on" : "off");  // (53an)
@@ -259,7 +258,7 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_v2_filtered_clamp"] = "(S3.2) fixed on";
 	j["point_v2_short_history_fill"] = "(S3.2) fixed on";
 	j["point_v2_fast_path"] = pointV2ChainFailed ? "(S3.2) fixed on: failed" : (pointV2FastUsed ? "(S3.2) fixed on" : "(S3.2) fixed on (not running)");
-	j["point_v2_count_work"] = settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : (pointV2CountUsed ? "on" : "on (not running)")) : "off";
+	j["point_v2_count_work"] = "(S3.2) removed";
 	j["point_v2_tile_classification"] = settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : (pointV2TileClassUsed ? "on" : "on (not running)")) : "off";
 	j["point_v2_history_scaled_wide"] = "(S3.2) fixed off";
 	j["point_v2_entry_without_double_work"] = settings.PointV2Entry ? (pointV2EntryUsed ? "on" : "on (not running)") : "off";
