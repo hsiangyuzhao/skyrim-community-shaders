@@ -10,11 +10,12 @@
 namespace RayTracingSelectorMirror
 {
 	/// After the live Select: runs the frozen copy with the same arguments and compares (GpuSource[64] with kSourceOpening masked, the scan, tags,
-	/// mask entries, slot motion, slot beams, fill emitter bytes, emitter slots, decisions, stats without cpuMs). On a difference the frozen
-	/// copy's sources and scan are this frame's (legacy wins) and the comparison stops for the session (the two states have diverged).
+	/// mask entries, slot motion, slot beams, fill emitter bytes, emitter slots, decisions, stats without cpuMs), both copies on the live Select's start
+	/// tick (S3.1a-fix B1). On a difference the frozen copy's result wins completely for that frame (S3.1a-fix SF1: its sources and scan here,
+	/// every other output through Selector::AdoptOutputs) and the comparison stops for the session (the two states have diverged).
 	/// Returns the scan to use.
 	std::uint32_t Run(const RayTracingPointLights::Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
-		std::uint32_t a_frame, RayTracingPointLights::GpuSource* io_sources, const RayTracingPointLights::Selector& a_live, std::uint32_t a_liveScan);
+		std::uint32_t a_frame, RayTracingPointLights::GpuSource* io_sources, RayTracingPointLights::Selector& io_live, std::uint32_t a_liveScan);
 	/// The live Selector's Clear / ForgetHistory, repeated on the frozen copy.
 	void Clear();
 	void ForgetHistory();

@@ -105,7 +105,7 @@ namespace RayTracingSelectorMirror
 	}
 
 	std::uint32_t Run(const P::Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4], std::uint32_t a_frame,
-		P::GpuSource* io_sources, const P::Selector& a_live, std::uint32_t a_liveScan)
+		P::GpuSource* io_sources, P::Selector& io_live, std::uint32_t a_liveScan)
 	{
 		auto& registry = Util::LightRegistry::Get();
 		if (g_stopped)
@@ -122,24 +122,26 @@ namespace RayTracingSelectorMirror
 		L::Config config;
 		std::memcpy(&config, &a_config, sizeof(config));
 		// (S3.1a-fix B1) Both copies take the live Select's start tick: one time step (fades, glide, hold windows) for both.
-		g_legacy.UseStartQpc(a_live.LastSelectQpc());
+		g_legacy.UseStartQpc(io_live.LastSelectQpc());
 		const std::uint32_t legacyScan = g_legacy.Select(config, a_camera, a_viewProj, a_rect, a_frame, g_sources);
-		if (g_legacy.LastSelectQpc() != a_live.LastSelectQpc()) {
+		if (g_legacy.LastSelectQpc() != io_live.LastSelectQpc()) {
 			// A clock-feed slip, not a selection difference: reported as such, nothing swapped, not counted as a mismatch.
 			Stop(std::format("the frozen copy did not take the live start tick (live {}, frozen {}): a clock-feed error, not a selection difference",
-				a_live.LastSelectQpc(), g_legacy.LastSelectQpc()));
+				io_live.LastSelectQpc(), g_legacy.LastSelectQpc()));
 			return a_liveScan;
 		}
 		++g_frames;
-		std::string difference = Compare(io_sources, a_liveScan, a_live, legacyScan);
+		std::string difference = Compare(io_sources, a_liveScan, io_live, legacyScan);
 		if (difference.empty()) {
 			g_reason.clear();
 			return a_liveScan;
 		}
 		g_difference = std::format("frame {}: {}", a_frame, difference);
 		registry.Mismatch(Util::LightRegistry::Kind::Selector, [&] { return g_difference; });
-		std::memcpy(io_sources, g_sources, sizeof(g_sources));  // legacy wins (S21.4) for this frame
-		Stop(std::format("diverged at {} (the frozen copy's sources were used that frame)", g_difference));
+		// Legacy wins (S21.4) for this frame, completely (S3.1a-fix SF1): the sources and scan here, every other output a consumer reads below.
+		std::memcpy(io_sources, g_sources, sizeof(g_sources));
+		io_live.AdoptOutputs(g_legacy);
+		Stop(std::format("diverged at {} (the frozen copy's whole result was used that frame)", g_difference));
 		return legacyScan;
 	}
 

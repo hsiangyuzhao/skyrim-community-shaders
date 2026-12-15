@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>      // (S3.1a-fix SF1) AdoptOutputs
+#include <type_traits>  // (S3.1a-fix SF1) AdoptOutputs
 #include <unordered_map>
 #include <vector>
 
@@ -565,6 +567,35 @@ namespace RayTracingPointLights
 		/// (50a) Per slot the fill emitter radius / kFillEmitterByteUnits (0 = not a fill source), for the denoiser's penumbra width.
 		/// (50o) + with the remainder ray, a merged group's area emitter radius (same encoding).
 		[[nodiscard]] const std::array<std::uint8_t, kMaxSources>& FillEmitterBytes() const { return fillEmitter_; }
+		/// (S3.1a-fix SF1) TEMPORARY (SelectorMirror only; delete with LegacyPointLights): on a divergence the frozen copy's result wins
+		/// completely for that frame (the control result is the one returned): every per-frame output a consumer reads -- tags, 46x decisions,
+		/// mask entries, slot motion, slot beams, fill emitter bytes, emitter slots, reach list, probe labels, stats (cpuMs kept) -- is replaced
+		/// by the frozen copy's; the sources and the scan are swapped by the caller. The selection memory (slots, history) stays the live one.
+		template <class Frozen>
+		void AdoptOutputs(const Frozen& a_frozen)
+		{
+			const auto copyPods = [](auto& o_to, const auto& a_from) {
+				using To = typename std::remove_reference_t<decltype(o_to)>::value_type;
+				using From = typename std::remove_cvref_t<decltype(a_from)>::value_type;
+				static_assert(sizeof(To) == sizeof(From) && std::is_trivially_copyable_v<To> && std::is_trivially_copyable_v<From>);
+				o_to.resize(a_from.size());
+				if (!a_from.empty())
+					std::memcpy(o_to.data(), a_from.data(), sizeof(To) * a_from.size());
+			};
+			tags_.assign(a_frozen.Tags().begin(), a_frozen.Tags().end());
+			decisions_.assign(a_frozen.Decisions().begin(), a_frozen.Decisions().end());
+			copyPods(maskEntries_, a_frozen.MaskEntries());
+			copyPods(reach_, a_frozen.Reaching());
+			copyPods(slotLabels_, a_frozen.SlotLabels());
+			motion_ = a_frozen.SlotMotion();
+			slotBeams_ = a_frozen.SlotBeams();
+			fillEmitter_ = a_frozen.FillEmitterBytes();
+			emitterSlots_ = a_frozen.EmitterSlots();
+			static_assert(sizeof(stats_) == sizeof(a_frozen.GetStats()) && std::is_trivially_copyable_v<Stats>);
+			const float cpuMs = stats_.cpuMs;
+			std::memcpy(&stats_, &a_frozen.GetStats(), sizeof(stats_));
+			stats_.cpuMs = cpuMs;
+		}
 
 	private:
 		std::vector<MaskEntry> maskEntries_;
