@@ -2980,9 +2980,16 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 void RayTracing::Prepass()
 {
 	if (lightRecSnapshot) {
-		// (S3.1b C12) A standalone snapshot records one Select; it closes itself after it. Without a Select in the snapshot frame it closes here.
+		// (S3.1b C12) A standalone snapshot records one Select; it closes at this frame start (B8: after that frame's mirror record). (B8.N3)
+		// Its section says whether a selection was recorded.
 		lightRecSnapshot = false;
 		RayTracingLightRec::End(&pointSelector);
+		const auto frames = RayTracingLightRec::Frames();
+		const auto error = RayTracingLightRec::Error();
+		if (frames > 0 && error.empty())
+			sceneSnapshot.Section("lightrec", true, {}, json{ { "note", "lightrec\\ (this frame's point-light selection: header, start blob, one frame, mirror, end blob; outside the manifest)" }, { "bytes", RayTracingLightRec::Bytes() } });
+		else
+			sceneSnapshot.Section("lightrec", false, !error.empty() ? "lightrec: " + error : std::string("no point-light selection ran in the snapshot frame"));
 	}
 	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
 	if (flightRecorderOn || flightRecorderStarted) [[unlikely]]
@@ -6971,6 +6978,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
 	// (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector" (the frozen Selector beside the live one; legacy wins).
 	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
+	// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
+	RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
 	{

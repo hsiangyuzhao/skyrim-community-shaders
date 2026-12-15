@@ -28,6 +28,7 @@ namespace RayTracingSelectorMirror
 		std::string g_reason = "not run yet";
 		std::uint64_t g_frames = 0;
 		std::string g_difference;
+		std::uint32_t g_adoptedFrame = 0;  // (S3.1b B8.SF2)
 
 		/// Stats as bytes without cpuMs and the padding after its two bools.
 		template <class S>
@@ -141,9 +142,12 @@ namespace RayTracingSelectorMirror
 		// Legacy wins (S21.4) for this frame, completely (S3.1a-fix SF1): the sources and scan here, every other output a consumer reads below.
 		std::memcpy(io_sources, g_sources, sizeof(g_sources));
 		io_live.AdoptOutputs(g_legacy);
+		g_adoptedFrame = a_frame;
 		Stop(std::format("diverged at {} (the frozen copy's whole result was used that frame)", g_difference));
 		return legacyScan;
 	}
+
+	std::uint32_t AdoptedFrame() { return g_adoptedFrame; }
 
 	void Clear() { g_legacy.Clear(); }
 

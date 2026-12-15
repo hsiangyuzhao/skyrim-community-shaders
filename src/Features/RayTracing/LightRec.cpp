@@ -1,8 +1,11 @@
-// (S3.1b C11, tools\screfrender\s31b-definitions.md B1 / B3) The light-input recording, Selector subset: writer and reader (LightRec.h).
+// (S3.1b C11, tools\screfrender\s31b-definitions.md B1 / B3, amendment 2 = B8) The light-input recording, Selector subset: writer and reader
+// (LightRec.h).
 #include "LightRec.h"
 
+#include "BuildLabel.h"
 #include "PointLights.h"
 
+#include <cstddef>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -14,10 +17,16 @@ namespace RayTracingLightRec
 
 	static_assert(std::is_trivially_copyable_v<P::LightIn>, "LightIn is recorded as raw bytes");
 	static_assert(std::is_trivially_copyable_v<P::RoomBox>, "RoomBox is recorded as raw bytes");
-	static_assert(std::is_trivially_copyable_v<P::Config>, "Config is recorded as raw bytes (its two vector pointers patched on read)");
+	static_assert(std::is_trivially_copyable_v<P::Config>, "Config is recorded as raw bytes (its pointer members patched on read)");
 	static_assert(std::is_trivially_copyable_v<P::GpuSource>, "GpuSource is recorded as raw bytes");
 	static_assert(std::is_trivially_copyable_v<P::MaskEntry>, "MaskEntry is recorded as raw bytes");
 	static_assert(std::is_trivially_copyable_v<P::Stats>, "Stats is recorded as raw bytes");
+	static_assert(std::is_trivially_copyable_v<P::Reach>, "Reach is recorded as raw bytes");
+	// (B8.B2) Config is recorded raw; its pointer members -- forced, owners, reachPoint -- are recorded by value (what they point at) and
+	// repointed by the replay at its own copies. A member added to Config fails this check: if it is a pointer (or holds one), record what it
+	// points at in BeforeSelect / Read and repoint it in tools\screplay\selector_replay.cpp; then update the size.
+	static_assert(sizeof(P::Config) == 136, "Config changed: serialise any pointer member (see above), then update this size");
+	static_assert(offsetof(P::Config, forced) < sizeof(P::Config) && offsetof(P::Config, owners) < sizeof(P::Config) && offsetof(P::Config, reachPoint) < sizeof(P::Config));
 
 	namespace
 	{
@@ -81,9 +90,23 @@ namespace RayTracingLightRec
 			}
 		};
 
+		constexpr char kTagHeader[8] = { 'h', 'e', 'a', 'd', 'e', 'r', 0, 0 };
 		constexpr char kTagStart[8] = { 's', 't', 'a', 'r', 't', 0, 0, 0 };
+		constexpr char kTagReset[8] = { 'r', 'e', 's', 'e', 't', 0, 0, 0 };
 		constexpr char kTagFrame[8] = { 'f', 'r', 'a', 'm', 'e', 0, 0, 0 };
+		constexpr char kTagMirror[8] = { 'm', 'i', 'r', 'r', 'o', 'r', 0, 0 };
 		constexpr char kTagEnd[8] = { 'e', 'n', 'd', 0, 0, 0, 0, 0 };
+
+		/// (B8.SF3) The struct sizes the format depends on, in the header's order.
+		struct SizeEntry
+		{
+			const char* name;
+			std::uint32_t size;
+		};
+		constexpr SizeEntry kSizes[] = { { "Config", sizeof(P::Config) }, { "LightIn", sizeof(P::LightIn) }, { "RoomBox", sizeof(P::RoomBox) },
+			{ "GpuSource", sizeof(P::GpuSource) }, { "MaskEntry", sizeof(P::MaskEntry) }, { "Stats", sizeof(P::Stats) }, { "Reach", sizeof(P::Reach) } };
+
+		std::string BuildText() { return std::format("{} (LightRec.cpp compiled {} {})", BuildLabel::kBuild, __DATE__, __TIME__); }
 
 		struct State
 		{
@@ -92,11 +115,18 @@ namespace RayTracingLightRec
 			bool active = false;
 			bool finished = false;
 			bool startDone = false;
+			bool full = false;  // a_maxFrames reached: no more frames; closes at the next End or Select
 			std::uint32_t maxFrames = 0;
 			std::uint32_t frames = 0;
 			std::uint64_t bytes = 0;
 			std::uint64_t lightsTotal = 0;
 			std::uint32_t oldClassifyFrames = 0;
+			std::uint32_t resetSerial = 0;  // the Selector's reset serial at the last recorded point
+			std::uint32_t resetsRecorded = 0;
+			std::uint32_t lastFrame = 0;  // the game frame of the last frame record
+			bool mirrorPending = false;   // a mirror record may follow the last frame record
+			std::uint32_t mirrorRecords = 0;
+			std::vector<std::uint32_t> adopted;
 			std::string error;
 			// The frame being recorded: its inputs (BeforeSelect) until its outputs (AfterSelect).
 			std::vector<std::uint8_t> pending;
@@ -132,6 +162,29 @@ namespace RayTracingLightRec
 			WriteRecord(a_tag, blob);
 		}
 
+		/// (B8.SF1) The selection resets since the last recorded point, as one `reset` record (none when there were none).
+		void WriteResets(const P::Selector& a_selector)
+		{
+			auto& s = S();
+			const std::uint32_t now = a_selector.ResetSerial();
+			const std::uint32_t n = now - s.resetSerial;
+			if (n == 0)
+				return;
+			if (n > 16) {
+				if (s.error.empty())
+					s.error = std::format("{} selection resets between two recorded selections (16 can be replayed): the selection was reset repeatedly during the recording", n);
+				return;
+			}
+			std::vector<std::uint8_t> payload;
+			Buf b{ payload };
+			b.Pod(n);
+			for (std::uint32_t i = s.resetSerial; i != now; ++i)
+				b.Pod(a_selector.ResetKind(i));
+			WriteRecord(kTagReset, payload);
+			s.resetSerial = now;
+			s.resetsRecorded += n;
+		}
+
 		std::int64_t RecordingQpc()
 		{
 			auto& s = S();
@@ -144,19 +197,25 @@ namespace RayTracingLightRec
 		{
 			auto& s = S();
 			s.out.close();
-			const json layout{ { "format", "cs-lightrec (S3.1b, tools\\screfrender\\s31b-definitions.md B1)" }, { "version", 1 },
-				{ "records", "each: tag 8 bytes ('start', 'frame', 'end'), u64 payload bytes, payload; little-endian" },
+			json sizes = json::object();
+			for (const auto& e : kSizes)
+				sizes[e.name] = e.size;
+			const json layout{ { "format", "cs-lightrec (S3.1b, tools\\screfrender\\s31b-definitions.md B1, amendment 2 = B8)" }, { "version", kFormatVersion },
+				{ "build", BuildText() },
+				{ "records", "each: tag 8 bytes ('header', 'start', 'reset', 'frame', 'mirror', 'end'), u64 payload bytes, payload; little-endian" },
+				{ "header", "u32 format version, u32 n + n u32 struct sizes (Config, LightIn, RoomBox, GpuSource, MaskEntry, Stats, Reach), u32 length + build text" },
 				{ "start / end", "the Selector state blob v3 (Selector::StateBlob) before the first / after the last recorded Select" },
+				{ "reset", "u32 n + n u8 kinds (1 Clear, 2 ForgetHistory), in call order, before the next frame record (or end)" },
 				{ "frame",
 					"frame u32, camera 3xf64, viewProj 16xf32, rect 4xf32; Config raw (sizeof below), forced: u8 set + u64 n + n ptr, owners: u8 set + u64 n + n (ptr u64, "
-					"u32); FrameIn: sceneReady, listOk, keepSlotlessLit, mirror, oldClassify u8 each, classifyBudget u32, player ptr, msPerTick f64, u64 n + n LightIn "
-					"raw, u64 n + n RoomBox raw; u64 n + n QPC i64 (every value Select read, in order); u64 outputs bytes + PutOutputs (scan u32, GpuSource[64] raw, "
-					"tags u64 n + (ptr, u32), mask entries u64 n + raw, motion 64 u8, beams 64 ptr, fill 64 u8, emitterSlots u64, decisions u64 n + (ptr, u16), Stats "
-					"raw, asks: classify u64 n + (ptr, f32), history u64 n + (ptr, ptr, u32, ptr), presence u64 n + ptr)" },
-				{ "sizeof", { { "Config", sizeof(P::Config) }, { "LightIn", sizeof(P::LightIn) }, { "RoomBox", sizeof(P::RoomBox) }, { "GpuSource", sizeof(P::GpuSource) },
-								{ "MaskEntry", sizeof(P::MaskEntry) }, { "Stats", sizeof(P::Stats) } } },
-				{ "frames", s.frames }, { "lights", s.lightsTotal }, { "oldClassifyFrames", s.oldClassifyFrames }, { "bytes", s.bytes },
-				{ "error", s.error } };
+					"u32), reachPoint: u8 set + 3xf64; FrameIn: sceneReady, listOk, keepSlotlessLit, mirror, oldClassify u8 each, classifyBudget u32, player ptr, "
+					"msPerTick f64, u64 n + n LightIn raw, u64 n + n RoomBox raw; u64 n + n QPC i64 (every value Select read, in order); u64 outputs bytes + "
+					"PutOutputs (scan u32, GpuSource[64] raw, tags u64 n + (ptr, u32), mask entries u64 n + raw, motion 64 u8, beams 64 ptr, fill 64 u8, emitterSlots "
+					"u64, decisions u64 n + (ptr, u16), Stats raw, reach u64 n + Reach raw, asks: classify u64 n + (ptr, f32), history u64 n + (ptr, ptr, u32, ptr), "
+					"presence u64 n + ptr)" },
+				{ "mirror", "u32 game frame, u8 adopted (the selector mirror replaced that frame's outputs after they were recorded)" },
+				{ "sizeof", sizes }, { "frames", s.frames }, { "lights", s.lightsTotal }, { "oldClassifyFrames", s.oldClassifyFrames },
+				{ "resets", s.resetsRecorded }, { "mirrorRecords", s.mirrorRecords }, { "mirrorAdoptedFrames", s.adopted }, { "bytes", s.bytes }, { "error", s.error } };
 			std::ofstream out(s.folder / "lightrec" / "layout.json", std::ios::trunc);
 			out << layout.dump(1);
 			out.close();
@@ -165,6 +224,7 @@ namespace RayTracingLightRec
 			s.active = false;
 			s.finished = true;
 			s.pendingOpen = false;
+			s.mirrorPending = false;
 			s.qpcSource = nullptr;
 		}
 	}
@@ -189,6 +249,23 @@ namespace RayTracingLightRec
 			return false;
 		}
 		s.active = true;
+		// (B8.SF3) The header: format version, struct sizes, build.
+		std::vector<std::uint8_t> header;
+		Buf b{ header };
+		b.Pod(kFormatVersion);
+		b.Pod(static_cast<std::uint32_t>(std::size(kSizes)));
+		for (const auto& e : kSizes)
+			b.Pod(e.size);
+		const std::string build = BuildText();
+		b.Pod(static_cast<std::uint32_t>(build.size()));
+		b.Raw(build.data(), build.size());
+		WriteRecord(kTagHeader, header);
+		if (!s.error.empty()) {
+			o_error = s.error;
+			s.out.close();
+			s.active = false;
+			return false;
+		}
 		return true;
 	}
 
@@ -197,8 +274,10 @@ namespace RayTracingLightRec
 		auto& s = S();
 		if (!s.active)
 			return;
-		if (a_selector && s.startDone)
+		if (a_selector && s.startDone) {
+			WriteResets(*a_selector);
 			WriteBlob(kTagEnd, *a_selector);
+		}
 		Close();
 	}
 
@@ -207,6 +286,7 @@ namespace RayTracingLightRec
 	std::uint32_t Frames() { return S().frames; }
 	std::uint64_t Bytes() { return S().bytes; }
 	std::string Error() { return S().error; }
+	const std::vector<std::uint32_t>& AdoptedFrames() { return S().adopted; }
 
 	void BeforeSelect(const P::Selector& a_selector, const P::Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, P::FrameIn& io_in)
@@ -214,10 +294,17 @@ namespace RayTracingLightRec
 		auto& s = S();
 		if (!s.active)
 			return;
+		s.mirrorPending = false;
+		if (s.full) {
+			End(&a_selector);  // the state after the last recorded Select, before this one
+			return;
+		}
 		if (!s.startDone) {
 			WriteBlob(kTagStart, a_selector);
 			s.startDone = true;
-		}
+			s.resetSerial = a_selector.ResetSerial();  // resets before the start are in the start blob
+		} else
+			WriteResets(a_selector);
 		s.pending.clear();
 		Buf b{ s.pending };
 		b.Pod(a_frame);
@@ -237,6 +324,10 @@ namespace RayTracingLightRec
 				b.Ptr(o);
 				b.Pod(v);
 			}
+		// (B8.B2) The reach point: its three doubles (the game's pointer is to its stack).
+		const double noReach[3]{};
+		b.Pod<std::uint8_t>(a_config.reachPoint ? 1 : 0);
+		b.Raw(a_config.reachPoint ? a_config.reachPoint : noReach, sizeof(double) * 3);
 		b.Pod<std::uint8_t>(io_in.sceneReady);
 		b.Pod<std::uint8_t>(io_in.listOk);
 		b.Pod<std::uint8_t>(io_in.keepSlotlessLit);
@@ -296,6 +387,10 @@ namespace RayTracingLightRec
 		}
 		mark("stats");
 		b.Pod(a_selector.GetStats());
+		mark("reach");  // (B8.B2)
+		b.Pod<std::uint64_t>(a_selector.Reaching().size());
+		for (const auto& r : a_selector.Reaching())
+			b.Pod(r);
 		mark("asks.classify");
 		b.Pod<std::uint64_t>(a_asks.classify.size());
 		for (const auto& c : a_asks.classify) {
@@ -333,10 +428,26 @@ namespace RayTracingLightRec
 		b.Raw(outputs.data(), outputs.size());
 		WriteRecord(kTagFrame, s.pending);
 		++s.frames;
-		if (s.maxFrames > 0 && s.frames >= s.maxFrames) {
-			WriteBlob(kTagEnd, a_selector);
-			Close();
-		}
+		std::memcpy(&s.lastFrame, s.pending.data(), sizeof(s.lastFrame));
+		s.mirrorPending = true;
+		if (s.maxFrames > 0 && s.frames >= s.maxFrames)
+			s.full = true;  // closes at the next End or Select (after this frame's mirror record)
+	}
+
+	void Mirror(std::uint32_t a_frame, bool a_adopted)
+	{
+		auto& s = S();
+		if (!s.active || !s.mirrorPending || a_frame != s.lastFrame)
+			return;
+		s.mirrorPending = false;
+		std::vector<std::uint8_t> payload;
+		Buf b{ payload };
+		b.Pod(a_frame);
+		b.Pod<std::uint8_t>(a_adopted ? 1 : 0);
+		WriteRecord(kTagMirror, payload);
+		++s.mirrorRecords;
+		if (a_adopted)
+			s.adopted.push_back(a_frame);
 	}
 
 	bool Read(const std::filesystem::path& a_folder, Recording& o_recording, std::string& o_error)
@@ -349,6 +460,8 @@ namespace RayTracingLightRec
 		}
 		std::vector<std::uint8_t> file((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 		Cur c{ file.data(), file.data() + file.size() };
+		std::vector<std::uint8_t> pendingResets;
+		bool header = false;
 		while (c.ok && c.p != c.end) {
 			char tag[8];
 			c.Raw(tag, 8);
@@ -356,55 +469,106 @@ namespace RayTracingLightRec
 			if (!c.ok)
 				break;
 			const std::uint8_t* payloadEnd = c.p + size;
-			if (std::memcmp(tag, kTagStart, 8) == 0 || std::memcmp(tag, kTagEnd, 8) == 0) {
-				auto& blob = std::memcmp(tag, kTagStart, 8) == 0 ? o_recording.start : o_recording.end;
-				blob.assign(c.p, payloadEnd);
-				c.p = payloadEnd;
-				continue;
-			}
-			if (std::memcmp(tag, kTagFrame, 8) != 0) {
+			Cur r{ c.p, payloadEnd };
+			const auto is = [&](const char(&a_tag)[8]) { return std::memcmp(tag, a_tag, 8) == 0; };
+			if (!header) {
+				// (B8.SF3) The header comes first: format version and struct sizes must match this build.
+				if (!is(kTagHeader)) {
+					o_error = "lightrec: no header record (a format 1 recording, from before s31b-definitions amendment 2)";
+					return false;
+				}
+				header = true;
+				o_recording.version = r.Get<std::uint32_t>();
+				if (o_recording.version != kFormatVersion) {
+					o_error = std::format("lightrec: format version {} (this screplay reads {})", o_recording.version, kFormatVersion);
+					return false;
+				}
+				const auto n = r.Get<std::uint32_t>();
+				if (n != std::size(kSizes)) {
+					o_error = std::format("lightrec: {} struct sizes recorded, this screplay knows {}: read it with the screplay archived for this capture", n, std::size(kSizes));
+					return false;
+				}
+				for (const auto& e : kSizes) {
+					const auto recorded = r.Get<std::uint32_t>();
+					if (recorded != e.size) {
+						o_error = std::format("lightrec: written with sizeof({}) = {}, this screplay has {}: read it with the screplay archived for this capture (refout\\s31b\\d1-screplay)",
+							e.name, recorded, e.size);
+						return false;
+					}
+				}
+				o_recording.build.resize(r.Get<std::uint32_t>());
+				r.Raw(o_recording.build.data(), o_recording.build.size());
+				if (!r.ok || r.p != r.end) {
+					o_error = "lightrec: header malformed";
+					return false;
+				}
+			} else if (is(kTagStart) || is(kTagEnd)) {
+				if (is(kTagEnd))
+					o_recording.resetsBeforeEnd = std::exchange(pendingResets, {});
+				(is(kTagStart) ? o_recording.start : o_recording.end).assign(c.p, payloadEnd);
+			} else if (is(kTagReset)) {
+				const auto n = r.Get<std::uint32_t>();
+				for (std::uint32_t i = 0; r.ok && i < n; ++i)
+					pendingResets.push_back(r.Get<std::uint8_t>());
+				if (!r.ok || r.p != r.end) {
+					o_error = "lightrec: reset record malformed";
+					return false;
+				}
+			} else if (is(kTagMirror)) {
+				const auto frame = r.Get<std::uint32_t>();
+				const bool adopted = r.Get<std::uint8_t>() != 0;
+				if (!r.ok || r.p != r.end || o_recording.frames.empty() || o_recording.frames.back().frame != frame) {
+					o_error = std::format("lightrec: mirror record for frame {} does not follow that frame's record", frame);
+					return false;
+				}
+				o_recording.frames.back().mirrorRecorded = true;
+				o_recording.frames.back().mirrorAdopted = adopted;
+			} else if (is(kTagFrame)) {
+				Frame& fr = o_recording.frames.emplace_back();
+				fr.resetsBefore = std::exchange(pendingResets, {});
+				r.Pod(fr.frame);
+				r.Pod(fr.camera);
+				r.Pod(fr.viewProj);
+				r.Pod(fr.rect);
+				fr.config.resize(sizeof(P::Config));
+				r.Raw(fr.config.data(), fr.config.size());
+				fr.hasForced = r.Get<std::uint8_t>() != 0;
+				fr.forced.resize(static_cast<std::size_t>(r.Count(8)));
+				for (auto& l : fr.forced)
+					r.Ptr(l);
+				fr.hasOwners = r.Get<std::uint8_t>() != 0;
+				fr.owners.resize(static_cast<std::size_t>(r.Count(12)));
+				for (auto& [o, v] : fr.owners) {
+					r.Ptr(o);
+					r.Pod(v);
+				}
+				fr.hasReach = r.Get<std::uint8_t>() != 0;
+				r.Pod(fr.reach);
+				fr.in.sceneReady = r.Get<std::uint8_t>() != 0;
+				fr.in.listOk = r.Get<std::uint8_t>() != 0;
+				fr.in.keepSlotlessLit = r.Get<std::uint8_t>() != 0;
+				fr.in.mirror = r.Get<std::uint8_t>() != 0;
+				fr.oldClassify = r.Get<std::uint8_t>() != 0;
+				r.Pod(fr.in.classifyBudget);
+				r.Ptr(fr.in.player);
+				r.Pod(fr.in.msPerTick);
+				fr.in.lights.resize(static_cast<std::size_t>(r.Count(sizeof(P::LightIn))));
+				for (auto& l : fr.in.lights)
+					r.Pod(l);
+				fr.in.roomBoxes.resize(static_cast<std::size_t>(r.Count(sizeof(P::RoomBox))));
+				for (auto& b : fr.in.roomBoxes)
+					r.Pod(b);
+				fr.qpc.resize(static_cast<std::size_t>(r.Count(8)));
+				for (auto& v : fr.qpc)
+					r.Pod(v);
+				fr.outputs.resize(static_cast<std::size_t>(r.Count(1)));
+				r.Raw(fr.outputs.data(), fr.outputs.size());
+				if (!r.ok || r.p != r.end) {
+					o_error = std::format("lightrec: frame record {} malformed", o_recording.frames.size() - 1);
+					return false;
+				}
+			} else {
 				o_error = std::format("lightrec: unknown record tag at byte {}", c.p - file.data() - 16);
-				return false;
-			}
-			Cur f{ c.p, payloadEnd };
-			Frame& fr = o_recording.frames.emplace_back();
-			f.Pod(fr.frame);
-			f.Pod(fr.camera);
-			f.Pod(fr.viewProj);
-			f.Pod(fr.rect);
-			fr.config.resize(sizeof(P::Config));
-			f.Raw(fr.config.data(), fr.config.size());
-			fr.hasForced = f.Get<std::uint8_t>() != 0;
-			fr.forced.resize(static_cast<std::size_t>(f.Count(8)));
-			for (auto& l : fr.forced)
-				f.Ptr(l);
-			fr.hasOwners = f.Get<std::uint8_t>() != 0;
-			fr.owners.resize(static_cast<std::size_t>(f.Count(12)));
-			for (auto& [o, v] : fr.owners) {
-				f.Ptr(o);
-				f.Pod(v);
-			}
-			fr.in.sceneReady = f.Get<std::uint8_t>() != 0;
-			fr.in.listOk = f.Get<std::uint8_t>() != 0;
-			fr.in.keepSlotlessLit = f.Get<std::uint8_t>() != 0;
-			fr.in.mirror = f.Get<std::uint8_t>() != 0;
-			fr.oldClassify = f.Get<std::uint8_t>() != 0;
-			f.Pod(fr.in.classifyBudget);
-			f.Ptr(fr.in.player);
-			f.Pod(fr.in.msPerTick);
-			fr.in.lights.resize(static_cast<std::size_t>(f.Count(sizeof(P::LightIn))));
-			for (auto& l : fr.in.lights)
-				f.Pod(l);
-			fr.in.roomBoxes.resize(static_cast<std::size_t>(f.Count(sizeof(P::RoomBox))));
-			for (auto& r : fr.in.roomBoxes)
-				f.Pod(r);
-			fr.qpc.resize(static_cast<std::size_t>(f.Count(8)));
-			for (auto& v : fr.qpc)
-				f.Pod(v);
-			fr.outputs.resize(static_cast<std::size_t>(f.Count(1)));
-			f.Raw(fr.outputs.data(), fr.outputs.size());
-			if (!f.ok || f.p != f.end) {
-				o_error = std::format("lightrec: frame record {} malformed", o_recording.frames.size() - 1);
 				return false;
 			}
 			c.p = payloadEnd;
@@ -413,10 +577,16 @@ namespace RayTracingLightRec
 			o_error = "lightrec\\frames.bin truncated";
 			return false;
 		}
-		if (o_recording.start.empty()) {
-			o_error = "lightrec: no start record";
+		if (!header) {
+			o_error = "lightrec: empty recording (no header)";
 			return false;
 		}
+		if (o_recording.start.empty()) {
+			o_error = "lightrec: no start record (no Select ran while it recorded)";
+			return false;
+		}
+		if (!pendingResets.empty())
+			o_recording.resetsBeforeEnd = std::move(pendingResets);  // a failed capture's trailing resets (no end blob)
 		return true;
 	}
 }

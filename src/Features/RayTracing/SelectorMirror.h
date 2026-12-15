@@ -21,4 +21,6 @@ namespace RayTracingSelectorMirror
 	void ForgetHistory();
 	/// Whether it runs and, if not, why; frames compared; the first difference.
 	std::string Status();
+	/// (S3.1b B8.SF2) The game frame whose outputs the frozen copy replaced (0 = none this session).
+	std::uint32_t AdoptedFrame();
 }

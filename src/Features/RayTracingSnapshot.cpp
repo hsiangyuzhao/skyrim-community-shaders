@@ -169,10 +169,9 @@ void RayTracing::SnapshotFrameStart()
 	// lightrec\ (outside the manifest); a fidelity pair records its own from its restart.
 	if (!sceneSnapshot.PairMode()) {
 		std::string lightRecError;
-		if (RayTracingLightRec::Begin(sceneSnapshot.Out().Root(), 1, lightRecError)) {
-			lightRecSnapshot = true;
-			sceneSnapshot.Section("lightrec", true, "lightrec\\ (this frame's point-light selection: start blob, one frame, end blob; outside the manifest)");
-		} else
+		if (RayTracingLightRec::Begin(sceneSnapshot.Out().Root(), 1, lightRecError))
+			lightRecSnapshot = true;  // (B8.N3) its section is written when it closes (RayTracing::Prepass)
+		else
 			sceneSnapshot.Section("lightrec", false, lightRecError);
 	}
 	try {

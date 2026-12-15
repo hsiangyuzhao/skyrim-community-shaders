@@ -8,6 +8,7 @@
 #include "State.h"
 #include "Utils/Screenshot.h"
 #include "RayTracing/LightRec.h"
+#include "RayTracing/SelectorMirror.h"  // (S3.1b B8.SF2) its status in pair.json
 
 #include <format>
 
@@ -275,7 +276,10 @@ void RayTracing::PairFinish()
 		{ "sameFrame", "the snapshot fired on the recorded frame's frame start; the stream's entry / afterReady / outputs captures are of that frame's ExecuteFrame" } };
 	// (S3.1b C12) Minor version 1: the light-input recording (lightrec\, s31b-definitions B1).
 	pair["minor"] = 1;
-	pair["lightrec"] = { { "folder", "lightrec/" }, { "frames", RayTracingLightRec::Frames() }, { "bytes", RayTracingLightRec::Bytes() }, { "error", lightRecError } };
+	pair["lightrec"] = { { "folder", "lightrec/" }, { "format", RayTracingLightRec::kFormatVersion }, { "frames", RayTracingLightRec::Frames() }, { "bytes", RayTracingLightRec::Bytes() },
+		{ "error", lightRecError },
+		// (S3.1b B8.SF2) The selector mirror during the recording: the frames whose outputs it replaced, and its state at the end.
+		{ "mirror", { { "adoptedFrames", RayTracingLightRec::AdoptedFrames() }, { "status", RayTracingSelectorMirror::Status() } } } };
 	std::string error;
 	if (!recorderError.empty())
 		error = "recorder: " + recorderError;
@@ -297,6 +301,8 @@ void RayTracing::PairFinish()
 	pairPhase = PairPhase::Done;
 	pairStatus = std::format("done: {} (light-input recording: {} selections, {:.1f} MB)", pairFolder.string(), RayTracingLightRec::Frames(),
 		static_cast<double>(RayTracingLightRec::Bytes()) / 1e6);  // (S3.1b C12)
+	if (const auto& adopted = RayTracingLightRec::AdoptedFrames(); !adopted.empty())  // (S3.1b B8.SF2)
+		pairStatus += std::format("; selector mirror diverged at frame {} (its outputs replaced the live ones that frame)", adopted.front());
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
 	PairNotify("Community Shaders: fidelity pair done");
 }
@@ -354,4 +360,6 @@ void RayTracing::DrawPairUI()
 		ImGui::Text("  few GB. No change to the picture afterwards.");
 	}
 	ImGui::TextWrapped("  Fidelity pair: %s", pairPhase == PairPhase::Idle ? "idle" : pairStatus.c_str());
+	if (running && RayTracingLightRec::Active())  // (S3.1b B8.N4) the light-input recording so far
+		ImGui::TextWrapped("  Light-input recording: %u selections, %.1f MB", RayTracingLightRec::Frames(), static_cast<double>(RayTracingLightRec::Bytes()) / 1e6);
 }
