@@ -2011,6 +2011,8 @@ private:
 	void ScheduleViolation(Schedule::Step a_step, std::string_view a_rule);
 	Schedule::Tracker scheduleTracker;
 	std::array<bool, Schedule::kStepCount> scheduleLogged{};
+	// (S3.3 C4) F7 dn_*_gpu_ms: per registry entry, its denoiser buckets' sum (Schedule::kEntryCosts).
+	void FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail) const;
 	// (50i) The chain's scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their
 	// history), the reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT).
 	DenoiseTexture pointV2Spatial, pointV2SpatialWide, pointV2Hist, pointV2Radius;

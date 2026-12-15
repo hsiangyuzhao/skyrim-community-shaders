@@ -1172,6 +1172,9 @@ namespace Util::FrameTrace
 				out << "#   recorded there): static BLAS builds + compaction copies, skinning + wind (their BLAS refits included), the TLAS build, the hair pass\n";
 				out << "#   (inside rt_point), the fog list. Approximate (no barrier at the boundary): blas end / skin begin, and skin end without Early Prep.\n";
 				out << "#   They need not add up to rt_prep_gpu_ms (the instance write and the normals pass are in none of them).\n";
+				out << "# (S3.3) dn_sun / point / rem / rtao / refl_gpu_ms = per denoise-registry entry, the D3D11 GPU ms of its denoiser passes (sun: tiles +\n";
+				out << "#   filter + SIGMA + combine; point: Penumbra v2 main + stabilise + fix or the RR decode; rem: the remainder; rtao: the RTAO filter;\n";
+				out << "#   refl: shading + RT smoothing). The waits are not included. -1 = none of its passes ran.\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1265,7 +1268,8 @@ namespace Util::FrameTrace
 					   "lr_classify_ms,lr_classify_late,lr_classify_overflow,"  // (S2.2 C2)
 					   "vis_unanswered_lights,vis_overcap_characters,"  // (S3.1a C3)
 					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
-					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms\n";  // (S3.3 C3) the last ones
+					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms,"  // (S3.3 C3)
+					   "dn_sun_gpu_ms,dn_point_gpu_ms,dn_rem_gpu_ms,dn_rtao_gpu_ms,dn_refl_gpu_ms\n";  // (S3.3 C4) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1540,6 +1544,9 @@ namespace Util::FrameTrace
 					// (S3.3 C3) The finer D3D12 scopes (s33-definitions S33.3), after vis_unanswered_reflect: -1 = not recorded in that submission.
 					extra.pop_back();
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.blasGpuMs, r.rt.skinGpuMs, r.rt.tlasGpuMs, r.rt.hairGpuMs, r.rt.fogGpuMs);
+					// (S3.3 C4) Per registry entry, its denoiser's D3D11 GPU ms (Schedule::kEntryCosts), after rt_fog_gpu_ms.
+					extra.pop_back();
+					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.dnGpuMs[0], r.rt.dnGpuMs[1], r.rt.dnGpuMs[2], r.rt.dnGpuMs[3], r.rt.dnGpuMs[4]);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

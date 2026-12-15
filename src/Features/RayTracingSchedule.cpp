@@ -4,6 +4,7 @@
 #include "RayTracing.h"
 
 #include "State.h"
+#include "Utils/GpuTimers.h"
 
 #include <cassert>
 
@@ -52,4 +53,79 @@ void RayTracing::ScheduleConsumer(Schedule::Consumer a_consumer)
 		break;
 	}
 	scheduleTracker.ConsumerRan(a_consumer, frame);
+}
+
+namespace
+{
+	// (S3.3 C4) The schedule's buckets (ScheduleSteps.h keeps its own enum so the table stays pure) onto the GPU pass timers.
+	Util::GpuBucket ToGpuBucket(Schedule::Bucket a_bucket)
+	{
+		using B = Schedule::Bucket;
+		using G = Util::GpuBucket;
+		switch (a_bucket) {
+		case B::kSunTile:
+			return G::RayTracingDenoise;
+		case B::kSunFilter:
+			return G::RayTracingDenoiseFilter;
+		case B::kSunSigma:
+			return G::RayTracingSigma;
+		case B::kSunCombine:
+			return G::RayTracingCombine;
+		case B::kSunSync:
+			return G::RayTracingSync;
+		case B::kPointSync:
+			return G::RayTracingSyncPoint;
+		case B::kPointMain:
+			return G::RayTracingPointDenoise;
+		case B::kPointStab:
+			return G::RayTracingPointStab;
+		case B::kPointFix:
+			return G::RayTracingPointFix;
+		case B::kRemainder:
+			return G::RayTracingPointRemainder;
+		case B::kAOFilter:
+			return G::RayTracingAO;
+		case B::kAOSync:
+			return G::RayTracingAOSync;
+		case B::kAONormalPrep:
+			return G::RayTracingAONormalPrep;
+		case B::kReflectSync:
+			return G::RayTracingReflectSync;
+		case B::kReflectShade:
+			return G::RayTracingReflectShade;
+		case B::kReflectSmooth:
+			return G::RayTracingReflectSmooth;
+		case B::kWaterPrep:
+			return G::RayTracingWaterPrep;
+		case B::kSsrt:
+			return G::SSRTReblur;
+		case B::kSsgi:
+			return G::SSGI;
+		case B::kFroxel:
+			return G::VolumetricFogNear;
+		default:
+			return G::Count;
+		}
+	}
+}
+
+void RayTracing::FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail) const
+{
+	// (S3.3 C4) Per registry entry: the sum of its denoiser buckets that ran (-1 when none did). The timers sample only while F7 records or
+	// the GPU table is on screen, as every other bucket column.
+	const auto* timers = Util::GpuPassTimers::GetSingleton();
+	static_assert(Schedule::kEntryCosts.size() == std::tuple_size_v<decltype(a_detail.dnGpuMs)>);
+	for (std::size_t e = 0; e < Schedule::kEntryCosts.size(); ++e) {
+		float sum = -1.0f;
+		for (const Schedule::Bucket bucket : Schedule::kEntryCosts[e].buckets) {
+			if (bucket == Schedule::Bucket::kNone)
+				continue;
+			const Util::GpuBucket gpu = ToGpuBucket(bucket);
+			if (gpu == Util::GpuBucket::Count)
+				continue;
+			if (const float ms = timers->LastSampleMsIfRan(gpu); ms >= 0.0f)
+				sum = std::max(sum, 0.0f) + ms;
+		}
+		a_detail.dnGpuMs[e] = sum;
+	}
 }

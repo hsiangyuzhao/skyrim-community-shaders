@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -187,6 +188,9 @@ namespace Util::FrameTrace
 		int64_t visUnansweredPrepass = -1, visUnansweredWater = -1, visUnansweredHair = -1, visUnansweredReflect = -1;
 		// (S3.3 C3) Finer D3D12 scopes of the last read submission (ms, -1 = not recorded there): static BLAS builds, skinning + wind, TLAS, hair, fog.
 		float blasGpuMs = -1, skinGpuMs = -1, tlasGpuMs = -1, hairGpuMs = -1, fogGpuMs = -1;
+		// (S3.3 C4) Per denoise-registry entry, the D3D11 GPU ms of its denoiser passes (Schedule::kEntryCosts: sun, point slots, remainder, RTAO,
+		// reflections; the waits not included). -1 = none of its passes ran.
+		std::array<float, 5> dnGpuMs{ -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).
