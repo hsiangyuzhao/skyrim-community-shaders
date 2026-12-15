@@ -520,6 +520,11 @@ namespace RayTracingPointLights
 		}
 		/// Forget every slot (feature off, loading screen, error).
 		void Clear();
+		/// (S3.1b B8.SF1) The resets so far (Clear = kResetClear, ForgetHistory = kResetForgetHistory) and the kind of reset number a_serial
+		/// (the last 16 are kept), for the light-input recording.
+		static constexpr std::uint8_t kResetClear = 1, kResetForgetHistory = 2;
+		[[nodiscard]] std::uint32_t ResetSerial() const { return resetSerial_; }
+		[[nodiscard]] std::uint8_t ResetKind(std::uint32_t a_serial) const { return resetKinds_[a_serial & 15u]; }
 		/// (53s) Forget every wall-test result (a transition: the scene is rebuilt). (S2.2 C7: the containers stay empty; kept for the StateBlob.)
 		void ClearPairs()
 		{
@@ -551,6 +556,7 @@ namespace RayTracingPointLights
 			decisions_.clear();
 			groupMemory_.clear();  // (47w)
 			ClearPairs();          // (53s) the scene is rebuilt
+			NoteReset(kResetForgetHistory);  // (S3.1b B8.SF1)
 		}
 		/// (46x) This frame's decision for a light of the 46x classes (Decision | why << 8; 0 = none). Render thread.
 		[[nodiscard]] std::uint16_t DecisionFor(const RE::BSLight* a_light) const;
@@ -561,7 +567,7 @@ namespace RayTracingPointLights
 		[[nodiscard]] json SnapshotJson(std::uint32_t a_frame) const;
 		/// (54c) Fidelity pair "CPU section": the complete selection state (slots, per-light history: smoothing, peaks, steady positions, groups,
 		/// fades; group memory, wall-test pairs, clocks, counters) as one deterministic blob (maps in key order; layout in o_layout).
-		void StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout) const;
+		void StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout, bool a_order = true) const;  // (S3.1b B8.N7) a_order false: without the order section (warm-state comparisons)
 		/// (S3.1b C10, tools\screfrender\s31b-definitions.md B2) StateBlob read back into this Selector (SelectorState.cpp): every section, the
 		/// unordered maps rebuilt with the recorded bucket count and iteration order, that order proved (o_orderReproduced; false for a v2
 		/// blob, which loads with registrySerial 0). False with o_error on a malformed blob. For the selector replay (tools\screplay).
@@ -795,6 +801,11 @@ namespace RayTracingPointLights
 		std::vector<std::pair<const RE::BSLight*, std::uint16_t>> decisions_;  // (46x) sorted by pointer
 		std::uint64_t emitterSlots_ = 0;                                        // (46x)
 		bool published_ = false;
+		// (S3.1b B8.SF1) Selection resets (Clear / ForgetHistory) as the light-input recording replays them: a serial and the last 16 kinds
+		// (not selection state: Clear keeps them, the state blob does not hold them).
+		std::uint32_t resetSerial_ = 0;
+		std::array<std::uint8_t, 16> resetKinds_{};
+		void NoteReset(std::uint8_t a_kind) { resetKinds_[resetSerial_++ & 15u] = a_kind; }
 		Stats stats_{};
 	};
 }

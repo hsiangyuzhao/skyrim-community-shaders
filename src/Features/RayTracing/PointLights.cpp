@@ -242,6 +242,7 @@ namespace RayTracingPointLights
 		fillEmitter_.fill(0);  // (50a)
 		published_ = false;
 		ClearPairs();  // (53s)
+		NoteReset(kResetClear);  // (S3.1b B8.SF1)
 	}
 
 	std::uint16_t Selector::DecisionFor(const RE::BSLight* a_light) const

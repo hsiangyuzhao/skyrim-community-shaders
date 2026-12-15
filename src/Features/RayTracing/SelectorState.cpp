@@ -35,8 +35,13 @@ namespace RayTracingPointLights
 		};
 	}
 
-	void Selector::StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout) const
+	void Selector::StateBlob(std::vector<std::uint8_t>& o_blob, json& o_layout, bool a_order) const
 	{
+		// (S3.1b B8.N8) A member added to Slot, History or GroupMemory must be written here and read back in LoadStateBlob (below): update both,
+		// then these sizes.
+		static_assert(sizeof(Slot) == 336, "Slot changed: update StateBlob and LoadStateBlob, then this size");
+		static_assert(sizeof(History) == 440, "History changed: update StateBlob and LoadStateBlob, then this size");
+		static_assert(sizeof(GroupMemory) == 56, "GroupMemory changed: update StateBlob and LoadStateBlob, then this size");
 		// (54c) Every member that carries state from one selection to the next, in a fixed order; unordered maps sorted by key so two equal states
 		// give equal bytes (the future "warm-up to steady state" check compares these blobs). Pointers are identities in the recording process.
 		o_blob.clear();
@@ -243,21 +248,24 @@ namespace RayTracingPointLights
 		mark("history2", history.size(), 4, "registrySerial u32 per history entry, in the history section's order");
 		for (const auto& [l, h] : history)
 			b.Pod(h->registrySerial);
-		mark("order", 1, 0,
-			"history_ bucket_count u64, size u64, light ptr u64 each (iteration order); groupMemory_ bucket_count u64, size u64, group id u32 each (iteration "
-			"order); pairs_ bucket_count u64, size u64; pairTokens_ bucket_count u64, size u64");
-		b.Pod<std::uint64_t>(history_.bucket_count());
-		b.Pod<std::uint64_t>(history_.size());
-		for (const auto& [l, h] : history_)
-			b.Ptr(l);
-		b.Pod<std::uint64_t>(groupMemory_.bucket_count());
-		b.Pod<std::uint64_t>(groupMemory_.size());
-		for (const auto& [id, g] : groupMemory_)
-			b.Pod(id);
-		b.Pod<std::uint64_t>(pairs_.bucket_count());
-		b.Pod<std::uint64_t>(pairs_.size());
-		b.Pod<std::uint64_t>(pairTokens_.bucket_count());
-		b.Pod<std::uint64_t>(pairTokens_.size());
+		// (S3.1b B8.N7) a_order false: without the order section (a warm-state comparison of equal states).
+		if (a_order) {
+			mark("order", 1, 0,
+				"history_ bucket_count u64, size u64, light ptr u64 each (iteration order); groupMemory_ bucket_count u64, size u64, group id u32 each (iteration "
+				"order); pairs_ bucket_count u64, size u64; pairTokens_ bucket_count u64, size u64");
+			b.Pod<std::uint64_t>(history_.bucket_count());
+			b.Pod<std::uint64_t>(history_.size());
+			for (const auto& [l, h] : history_)
+				b.Ptr(l);
+			b.Pod<std::uint64_t>(groupMemory_.bucket_count());
+			b.Pod<std::uint64_t>(groupMemory_.size());
+			for (const auto& [id, g] : groupMemory_)
+				b.Pod(id);
+			b.Pod<std::uint64_t>(pairs_.bucket_count());
+			b.Pod<std::uint64_t>(pairs_.size());
+			b.Pod<std::uint64_t>(pairTokens_.bucket_count());
+			b.Pod<std::uint64_t>(pairTokens_.size());
+		}
 		o_layout = json{ { "format", "Selector state blob v3 (S3.1b: v2 + history2 + order; 54c review: every record field by field, no padding): sections, each an 8-byte tag + u64 count, then the records" }, { "bytes", o_blob.size() },
 			{ "fnv1a64", SnapshotIO::Hex(SnapshotIO::Hash(o_blob.data(), o_blob.size())) }, { "sections", sections },
 			{ "notInBlob", "the per-frame outputs rebuilt each selection (maskEntries, reach, slotLabels, stats): not carried to the next frame" } };
