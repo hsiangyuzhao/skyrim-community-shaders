@@ -84,6 +84,14 @@ RWTexture2D<uint> ReflectDir : register(u2);  // (48d)
 #define RL_COVER_DEFAULT_ROW 12u
 #define RL_COVER_INDEX(r, f, e) (16u + (e))
 #include "RayLibCover.hlsli"
+// (S3.1a C4 / C5) Unanswered-light counters (count variants TraceReflectMat{,Alpha}Count and the cover build): RayCounter words 1 + site.
+// Sites: 0 lamps in range of a hit that got no ray (all but the strongest, or every one when no lamp passes the gate), 1 hits whose sun
+// was not tested (spec-s31 N14).
+#define RL_UNANSWERED_BUF RayCounter
+#define RL_UNANSWERED_BASE 1u
+#if defined(RL_UNANSWERED_ON)
+static uint g_lvLampsLit = 0u;  // lamps with a score at this hit (LampScore)
+#endif
 Texture2D<float> WaterHeight : register(t8);   // (53f) last frame's water surface world z per pixel (|value| >= 1e30: no water)
 
 #if defined(RT_MATERIAL)
@@ -359,6 +367,9 @@ void LampScore(uint i, float3 hitPos, float3 n, inout float best, inout float su
 	}
 	const float nl = saturate(dot(n, toLight / d));
 	const float score = (attenuation > 0.0 && nl > 0.0) ? asfloat(b.x) * attenuation * nl : 0.0;
+#if defined(RL_UNANSWERED_ON)
+	g_lvLampsLit += score > 0.0 ? 1u : 0u;
+#endif
 	sum += score;
 	[flatten] if (score > best)
 	{
@@ -707,6 +718,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				result |= vertexColor;  // (53o)
 			// (48g) Sun visibility at the hit (the shading pass's direct sun): only where the hit's face turns towards the sun; bit 9 = tested,
 			// bit 8 = lit (facing and nothing in the way). Characters: their record's normal faces the ray.
+			RL_UNANSWERED_ADD(1u, (!(C.Sun.w > 0.5) && type != kHitMiss && type != kHitRangeEnd) ? 1u : 0u);  // (S3.1a) N14 sun
 			[branch] if (C.Sun.w > 0.5 && type != kHitMiss && type != kHitRangeEnd)
 			{
 				const float3 n = OctDecode8(surf1 >> 16);
@@ -753,12 +765,18 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				const float sunTerm = asfloat(Lamps[0].z) * saturate(dot(n, C.Sun.xyz)) * ((sunKnown && !(result & kSunLit)) ? 0.0 : 1.0);
 				float3 toLamp;
 				float lampDist;
+#if defined(RL_UNANSWERED_ON)
+				g_lvLampsLit = 0u;
+#endif
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
 					if (LightVisibilityB(kLvReflectLamp)(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
 						result |= kLampLit;
 				}
+#if defined(RL_UNANSWERED_ON)
+				RL_UNANSWERED_ADD(0u, (result & kLampTested) ? (g_lvLampsLit > 0u ? g_lvLampsLit - 1u : 0u) : g_lvLampsLit);  // (S3.1a) N14 lamps
+#endif
 			}
 #endif
 			traced = 1u;

@@ -67,6 +67,13 @@ StructuredBuffer<PLSource> Sources : register(t3);
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
 RWByteAddressBuffer RayCounter : register(u2);  // rays traced (monotonic, read back for the F7 trace)
+// (S3.1a C4 / C5) Unanswered-light counters (RayLibCover.hlsli RL_UNANSWERED_ADD; only the count variants and the cover build): RayCounter
+// words 56 + site. Sites: 0 N1 pixels (inside the rectangle, no source reaches the pixel), 1 N2 pairs (sources reaching the pixel with
+// no slot ray), 2 N3 pixels (with the remainder on: sources without a slot reach the pixel, no remainder sample), 3 N8 water pairs (water
+// pixels traced from the water surface x their lights in slots 4 - 5 or without a slot), 4 N8 water pixels not traced, 5 hair pixels with
+// an unanswered field (TraceHairCS, the proxy), 6 unanswered hair fields, 7 N12 pixels whose character rays the first-person cut drops.
+#define RL_UNANSWERED_BUF RayCounter
+#define RL_UNANSWERED_BASE 56u
 // (47i) "Point Light Shadows on Water" (kFlagWater): last frame's water, as the distance from the camera of the water surface
 // seen at each pixel (0 = no water in front of the opaque surface there; RayTracing/WaterPrepCS.hlsl after the water draws).
 // The water point is rebuilt along this frame's view ray at that distance, and the pixel's own traced sources (PLIdx, same
@@ -1662,6 +1669,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #endif
 #endif
 	if (!valid || all(mask == 0u)) {
+		RL_UNANSWERED_ADD(0u, valid ? 1u : 0u);  // (S3.1a) N1
 		PLVis[p] = 1.0;
 		PLIdx[p] = 0.0;
 		[branch] if (wide)
@@ -1731,6 +1739,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// switch on is the bit a mark) and its switches.
 	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
 	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
 	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
 	// finds a character at the pixel itself (before the ranking, which the rules change); the probe's answer is the receiver for its rays.
 	BodyRecv recv = BodyRecvUnknown();  // (53r) the receiving character (probed on first need)
@@ -2172,6 +2181,15 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_dbgLight = 0xFFFFFFFFu;
 	}
 #endif
+#if defined(RL_UNANSWERED_ON)
+	// (S3.1a) N2: the sources reaching the pixel (count: contribution > 0) without a slot ray here.
+	uint lvSlotted = 0u;
+	[unroll] for (uint us = 0u; us < 6u; ++us)
+		lvSlotted += idxA[us] != 0u ? 1u : 0u;
+	RL_UNANSWERED_ADD(1u, count > lvSlotted ? count - lvSlotted : 0u);
+	bool lvRemSampled = false;
+	const uint lvCount = count;  // (count is clamped to 3 bits further down)
+#endif
 	// (50n) Remainder Ray (Ratio Estimator, Heitz et al. 2018; see kFlagRemainder): R = the sources of the tile that light P and hold no slot here
 	// (engine shadow-map lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with
 	// sum_{i<=j} C_i >= u x sum_R C (p_j = C_j / sum_R C), whose ray (the slot rays' geometry, disc sample of its own) gives V_j.
@@ -2229,6 +2247,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			}
 			[branch] if (pick != 0u)
 			{
+#if defined(RL_UNANSWERED_ON)
+				lvRemSampled = true;
+#endif
 				const PLSource src = Sources[pick - 1u];
 				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
 				// The disc sample: the slots' rules with its own index (k = 6: never a slot's), so it is decorrelated from them.
@@ -2287,6 +2308,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			}
 		}
 		PLRem[p] = rem;
+#if defined(RL_UNANSWERED_ON)
+		RL_UNANSWERED_ADD(2u, (!lvRemSampled && count > lvSlotted) ? 1u : 0u);  // (S3.1a) N3
+#endif
 #if defined(PL_DEBUG)
 		DbgHeaderStore(70u, asuint(rem.x));
 		DbgHeaderStore(71u, asuint(rem.y));
@@ -2452,7 +2476,18 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const float waterDist = WaterDist[p];
 		RL_COVER_ROW(4u);  // (S1.3 C0) coverage row kPointWater
 		if (waterDist > 1.0 && waterDist < dist - max(2.0, 0.01 * dist) && any((idx & 0x7Fu) != 0u) && idx.x != 0xFFu)  // (53v) not a debug-view pixel
+#if defined(RL_UNANSWERED_ON)
+		{
+#endif
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : C.Bias.z, waterRays);
+#if defined(RL_UNANSWERED_ON)
+			// (S3.1a) N8: the lights reaching the pixel that the water trace does not trace (slots 4 - 5, no slot).
+			const uint lvWaterSlots = (idxA[0] != 0u ? 1u : 0u) + (idxA[1] != 0u ? 1u : 0u) + (idxA[2] != 0u ? 1u : 0u) + (idxA[3] != 0u ? 1u : 0u);
+			RL_UNANSWERED_ADD(3u, lvCount > lvWaterSlots ? lvCount - lvWaterSlots : 0u);
+		} else if (waterDist > 1.0) {
+			RL_UNANSWERED_ADD(4u, 1u);  // (S3.1a) N8: a water pixel not traced from the water
+		}
+#endif
 	}
 	rays += waterRays;
 	const uint waveWaterRays = WaveActiveSum(waterRays);

@@ -48,3 +48,20 @@ void RLCoverEvent(uint a_filter, uint a_event)
 #	define RL_COVER_COMMIT(q, f)
 #	define RL_COVER_COMMIT_IF(c, q, f)
 #endif
+
+// (S3.1a C4 / C5, tools\screfrender\s31-definitions.md S31.2) Unanswered-light counters (spec-s31 section 5.2). Compiled in two builds only:
+// RT_COUNT_UNANSWERED (the in-game count variants: TracePointLights{,Alpha,NearSkip,NearSkipAlpha}Count, TraceHairCount,
+// TraceReflectMat{,Alpha}Count; the Diagnostics switch "Count Unanswered Lights" swaps them in) and RT_POLICY_COVER (tools\screplay's cover
+// build). Everywhere else RL_UNANSWERED_ADD is empty and the count-only locals are under #if defined(RL_UNANSWERED_ON): the game's and the
+// policy build's DXIL are unchanged. The includer defines RL_UNANSWERED_BUF (a raw UAV) and RL_UNANSWERED_BASE (its first word); each site adds
+// at RL_UNANSWERED_BASE + site (monotonic words; the CPU takes per-frame differences).
+#if defined(RT_COUNT_UNANSWERED) || defined(RT_POLICY_COVER)
+#	define RL_UNANSWERED_ON 1
+#	define RL_UNANSWERED_ADD(site, n)                                                         \
+		{                                                                                      \
+			uint rlUnansweredPrevious_;                                                        \
+			RL_UNANSWERED_BUF.InterlockedAdd((RL_UNANSWERED_BASE + (site)) * 4u, (n), rlUnansweredPrevious_); \
+		}
+#else
+#	define RL_UNANSWERED_ADD(site, n)
+#endif

@@ -133,6 +133,11 @@ void DbgSunRay(uint a_i, float3 a_dir, bool a_blocked, float a_tHit, bool a_clos
 #define RL_COVER_REG u2
 #define RL_COVER_DEFAULT_ROW 0u
 #include "RayLibCover.hlsli"
+// (S3.1a C4) Unanswered-light counters, cover build only (RayLibCover.hlsli; no count variant of this kernel): the cover words 12288 + site.
+// Sites: 0 N11 pixels inside the render size answered by the engine map (sky or outside the traced rectangle), 1 N12 pixels whose
+// character rays the first-person cut drops (base and fill rays).
+#define RL_UNANSWERED_BUF RL_COVER_BUF
+#define RL_UNANSWERED_BASE 12288u
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -703,6 +708,7 @@ groupshared float gsT[64];
 		P = PositionAt(p, depth);
 		valid = !(P.x < C.Rect.x || P.y < C.Rect.y || P.x > C.Rect.z || P.y > C.Rect.w);
 	}
+	RL_UNANSWERED_ADD(0u, (inside && !valid) ? 1u : 0u);  // (S3.1a) N11
 
 	float coverage = 0.0;
 	float hitDelta = 0.5;
@@ -984,6 +990,7 @@ groupshared float gsT[64];
 				n1 = InterleavedGradientNoise(float2(p.yx) + 17.0, frame + 7u);
 			}
 #if defined(RT_CHARACTERS)
+			RL_UNANSWERED_ADD(1u, ((flags & kFlagFirstPerson) && dist < kFirstPersonNear) ? 1u : 0u);  // (S3.1a) N12
 			if (!((flags & kFlagFirstPerson) && dist < kFirstPersonNear)) {
 				charMask = kAllCharacters;
 				// (45l) Only where the sun ray passes a character at all.
@@ -1142,6 +1149,7 @@ groupshared float gsT[64];
 			n0 = InterleavedGradientNoise(float2(p), frame);
 			n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), frame * 7u + 3u);
 #if defined(RT_CHARACTERS)
+			RL_UNANSWERED_ADD(1u, ((flags & kFlagFirstPerson) && dist < kFirstPersonNear) ? 1u : 0u);  // (S3.1a) N12 (fill)
 			if (!((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
 				charMask = kAllCharacters;
 #endif

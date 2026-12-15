@@ -379,6 +379,14 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 		y |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
 		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag);
 		HairLayer[p] = uint4(word0 & 0xFFFFu, word0 >> 16u, y & 0xFFFFu, y >> 16u);
+#if defined(RL_UNANSWERED_ON)
+		// (S3.1a) The forward / hair / eyes proxy (spec-s31 N7): the fields written kHairNone (no answer here: the chain goes on in Lighting).
+		uint lvNone = sunVis >= 0.0 ? 0u : 1u;
+		[unroll] for (uint uk = 0u; uk < 4u; ++uk)
+			lvNone += vis[uk] >= 0.0 ? 0u : 1u;
+		RL_UNANSWERED_ADD(5u, lvNone != 0u ? 1u : 0u);
+		RL_UNANSWERED_ADD(6u, lvNone);
+#endif
 	}
 	// (53az) RayCounter words [12] hair-pass rays past the cut-out budget, [14] unreadable cut-out records met.
 	{
