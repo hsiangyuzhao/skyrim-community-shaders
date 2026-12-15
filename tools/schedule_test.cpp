@@ -4,11 +4,13 @@
 // Run:   perl tools/schedule_sites.pl src > sites.txt && schedule_test.exe --sites sites.txt [--user prewarm-user.txt]
 // (A) deadlines: the table and kFrameOrder (the static_asserts, rechecked with readable output) and the Tracker's two rules.
 // (B) prewarm coverage: every pass the point chain can plan under a settings / latch combination is in that combination's prewarm keys;
-//     every non-point key a pass can ask for (the oracle below, transcribed from the getters' call sites) is in Prewarm::NonPointKeys;
+//     (review SF5) for random settings / latch inputs, every key of every frame those inputs can trace (FramesOf, derived here; the keys
+//     of a frame: Prewarm::UsedKeys, the call-site conditions written once) is in the production mapping NonPointKeys(ViewOf(inputs));
 //     every getter call site in the source (schedule_sites.pl) is a table row, a point-chain file or a stated exclusion.
 // (C) allocations: 10^6 simulated frames of the per-frame schedule work under a counting operator new: 0.
-// (D) the failure ladder at prewarm: for every single failing pass shader, the latches the prewarm leaves equal the ones a session of
-//     visible frames would reach, and the frame then plans without the failing shader.
+// (D) the failure ladder at prewarm (the production loop Prewarm::RunPointLadder): for every single failing pass shader, the latches it
+//     leaves equal the ones a session of visible frames would reach (modelled here), and the frame then plans without the failing shader.
+// (C) does not cover the Schedule Status lines: they allocate while F11 > Diagnostics is open only (s33-definitions S33.9).
 // Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID.
 #include "RayTracing/Prewarm.h"
 #include "RayTracing/ScheduleSteps.h"
@@ -215,79 +217,107 @@ namespace
 		}
 	}
 
-	/// What the passes ask for under a view: transcribed from the getters' call sites (RayTracing.cpp), independently of NonPointKeys.
-	std::set<Prewarm::Id> UsedKeys(const Prewarm::View& a_v)
+	/// (S3.3 review SF5) The frames a session with these settings and latches can trace, derived here from Inputs on its own (not through
+	/// Prewarm::ViewOf): the sun route each way it can run (the choice; under DLSS RR the RR route and the non-RR choice; SIGMA faulted:
+	/// nothing of its own), the remainder with and without REM_LDS (REM_LDS only where the Penumbra v2 chain can run), every feature on.
+	std::vector<Prewarm::FrameUse> FramesOf(const Prewarm::Inputs& a_in)
 	{
-		using Prewarm::Id;
-		std::set<Id> k;
-		k.insert(Id::kPrepare);  // RunFrame: every traced frame
-		if (a_v.bodyMark)
-			k.insert(Id::kPrepareBody);  // (53r)
-		if (a_v.sunOn) {
-			k.insert(Id::kCombine);
-			k.insert(Id::kForwardMerge);
-			if (a_v.sunPenumbra)
-				for (const Id id : { Id::kDenoiseTile, Id::kDenoiseHalfH, Id::kDenoiseH, Id::kDenoiseHalfV, Id::kDenoiseV })
-					k.insert(id);
-			if (a_v.sunSigma)
-				k.insert(a_v.sigmaThin ? Id::kSigmaPrepThin : Id::kSigmaPrep);  // RunSigma: the thin variant, else the plain one
-			if (a_v.sssCasterTiles)
-				k.insert(Id::kSSSCasterTiles);  // MakeSSSCasterTiles
-		}
-		if (a_v.pointLights) {
-			k.insert(Id::kPointMask);
-			if (!a_v.pointRemFailed) {
-				k.insert(Id::kPointRem);
-				k.insert(Id::kPointRemTemporal);  // RR / Off frames, or REM_LDS failed
-				if (!a_v.pointRemLdsFailed)
-					k.insert(Id::kPointRemTemporalLds);  // Penumbra v2 chain frames
+		std::vector<Prewarm::FrameUse> frames;
+		if (!a_in.rtWanted)
+			return frames;
+		using Prewarm::SunRoute;
+		auto routeOf = [&](int a_denoiser) {
+			if (a_denoiser == Prewarm::kSunPenumbra)
+				return SunRoute::kPenumbra;
+			if (a_denoiser == Prewarm::kSunSigma)
+				return a_in.sigmaFaulted ? SunRoute::kOther : SunRoute::kSigma;
+			return SunRoute::kOther;
+		};
+		std::vector<SunRoute> suns{ routeOf(a_in.sunDenoiser) };
+		if (a_in.sunDenoiser == Prewarm::kSunRR)
+			suns.push_back(routeOf(a_in.sunNonRR));
+		const bool pointFrame = a_in.pointLightsOn;
+		const bool v2Reachable = !a_in.pointChainFailed && (a_in.pointChoice == PointV2Plan::kModeV2 ||
+																   (a_in.pointChoice == PointV2Plan::kModeRR && a_in.pointNonRR == PointV2Plan::kModeV2));
+		for (const SunRoute sun : suns)
+			for (const bool lds : { false, true }) {
+				if (lds && (!v2Reachable || a_in.pointRemLdsFailed))
+					continue;
+				Prewarm::FrameUse f;
+				f.sunOn = a_in.sunOn;
+				f.sun = sun;
+				f.sigmaThin = a_in.sigmaThinSetting && !a_in.sigmaThinFailed;
+				f.pointLights = pointFrame;
+				f.bodyMark = pointFrame && (a_in.bodyBeam || a_in.bodyLamp);
+				f.remainder = pointFrame && !a_in.pointRemFailed;
+				f.remLds = lds;
+				f.water = pointFrame && a_in.pointWaterOn;
+				f.ao = a_in.ao;
+				f.aoFullRes = a_in.tierFullRes;
+				f.aoSpecOcc = a_in.aoSpecOcc;
+				f.aoTemporalV2 = a_in.aoTemporal && a_in.tierTemporalV2;
+				f.aoBroad = a_in.tierBroadRate > 0;
+				f.aoSmoothNormals = a_in.tierSmoothNormals && !a_in.aoSmoothFaulted;
+				f.sssCasterTiles = a_in.sunOn && a_in.sssLoaded;
+				f.alpha = a_in.alphaCopies;
+				f.alphaRgba = a_in.alphaRgba;
+				frames.push_back(f);
 			}
-			if (a_v.waterPoint)
-				k.insert(Id::kWaterPrep);
-		}
-		if (a_v.ao) {
-			for (const Id id : { Id::kAOTemporal, Id::kAOComposite, Id::kAOFDetail, Id::kAODetailTemporal, Id::kAOTileMark, Id::kAOTileDistH, Id::kAOTileDistV })
-				k.insert(id);
-			if (a_v.aoFullRes) {
-				k.insert(Id::kAOFFullH);
-				k.insert(Id::kAOFFullV);
-			} else
-				for (const Id id : { Id::kAOFDown, Id::kAOFBlurH, Id::kAOFBlurV, Id::kAOFUp })
-					k.insert(id);
-			if (a_v.aoSpecOcc) {
-				k.insert(Id::kSpecOccH);
-				k.insert(Id::kSpecOccV);
-			}
-			if (a_v.aoTemporalV2) {
-				k.insert(Id::kAOTemporalV2);
-				k.insert(Id::kAOTemporalV2Wide);
-			}
-			if (a_v.aoBroad)
-				k.insert(Id::kAOResolve);
-			if (a_v.aoSmoothNormals)
-				k.insert(Id::kAONormalPrep);
-		}
-		return k;
+		return frames;
+	}
+
+	std::uint64_t MaskOf(const Prewarm::KeySet& a_k)
+	{
+		std::uint64_t m = 0;
+		for (std::size_t i = 0; i < a_k.count; ++i)
+			m |= 1ull << static_cast<unsigned>(a_k.ids[i]);
+		return m;
 	}
 
 	void TestNonPointCoverage()
 	{
-		std::printf("(B) non-point coverage\n");
-		std::uint64_t views = 0, missing = 0;
-		for (std::uint32_t b = 0; b < (1u << 16); ++b) {
-			Prewarm::View v;
-			v.rtWanted = true;
-			bool* const fields[] = { &v.sunOn, &v.sunPenumbra, &v.sunSigma, &v.sigmaThin, &v.pointLights, &v.bodyMark, &v.pointRemFailed, &v.pointRemLdsFailed,
-				&v.ao, &v.aoFullRes, &v.aoSpecOcc, &v.aoTemporalV2, &v.aoBroad, &v.aoSmoothNormals, &v.waterPoint, &v.sssCasterTiles };
-			for (std::size_t i = 0; i < std::size(fields); ++i)
-				*fields[i] = (b >> i) & 1u;
-			++views;
-			const Prewarm::KeySet keys = Prewarm::NonPointKeys(v);
-			for (const Prewarm::Id id : UsedKeys(v))
-				if (!keys.Has(id) && ++missing <= 5)
-					Fail("view " + std::to_string(b) + ": " + std::string(Prewarm::Get(id).label) + " is used but not prewarmed");
+		std::printf("(B) non-point coverage (production Prewarm::ViewOf + NonPointKeys vs the frames the inputs can trace)\n");
+		static_assert(Prewarm::kIdCount <= 64);
+		std::uint64_t inputs = 0, frames = 0, missing = 0, state = 0x9E3779B97F4A7C15ull;
+		auto next = [&]() {
+			state ^= state << 13;
+			state ^= state >> 7;
+			state ^= state << 17;
+			return state;
+		};
+		constexpr int kSun[3] = { Prewarm::kSunPenumbra, Prewarm::kSunRR, Prewarm::kSunSigma };
+		constexpr int kNonRR[2] = { Prewarm::kSunPenumbra, Prewarm::kSunSigma };
+		constexpr int kPoint[2] = { PointV2Plan::kModeV2, PointV2Plan::kModeRR };
+		for (int sample = 0; sample < 400000; ++sample) {
+			const std::uint64_t r = next();
+			Prewarm::Inputs in;
+			in.rtWanted = true;
+			bool* const bits[] = { &in.sunOn, &in.sigmaFaulted, &in.sigmaThinSetting, &in.sigmaThinFailed, &in.pointLights, &in.pointLightsOn, &in.bodyBeam,
+				&in.bodyLamp, &in.pointRemFailed, &in.pointRemLdsFailed, &in.pointWaterOn, &in.pointChainFailed, &in.pointDecodeFailed, &in.ao, &in.aoTemporal,
+				&in.aoSpecOcc, &in.tierFullRes, &in.tierTemporalV2, &in.tierSmoothNormals, &in.aoSmoothFaulted, &in.sssLoaded, &in.alphaCopies, &in.alphaRgba };
+			for (std::size_t i = 0; i < std::size(bits); ++i)
+				*bits[i] = (r >> i) & 1u;
+			in.pointLightsOn = in.pointLightsOn && in.pointLights;  // PointLightsOn = the setting and no auto-off
+			in.sunDenoiser = kSun[(r >> 32) % 3];
+			in.sunNonRR = kNonRR[(r >> 40) & 1u];
+			in.pointChoice = kPoint[(r >> 41) & 1u];
+			in.tierBroadRate = static_cast<int>((r >> 42) % 3);
+			++inputs;
+			const std::uint64_t prewarmed = MaskOf(Prewarm::NonPointKeys(Prewarm::ViewOf(in)));
+			for (const auto& f : FramesOf(in)) {
+				++frames;
+				const std::uint64_t used = MaskOf(Prewarm::UsedKeys(f));
+				if ((used & ~prewarmed) != 0 && ++missing <= 5) {
+					std::string names;
+					for (std::size_t id = 0; id < Prewarm::kIdCount; ++id)
+						if ((used & ~prewarmed) >> id & 1u)
+							names += std::string(Prewarm::kRows[id].label) + "; ";
+					Fail("sample " + std::to_string(sample) + ": used but not prewarmed: " + names);
+				}
+			}
 		}
-		std::printf("    %llu views, %llu used keys not prewarmed\n", static_cast<unsigned long long>(views), static_cast<unsigned long long>(missing));
+		std::printf("    %llu random inputs (fixed seed), %llu frames, %llu with a key not prewarmed\n", static_cast<unsigned long long>(inputs),
+			static_cast<unsigned long long>(frames), static_cast<unsigned long long>(missing));
 		// The table: unique keys, every row covered, no exclusion that is also a row.
 		for (std::size_t i = 0; i < Prewarm::kRows.size(); ++i) {
 			for (std::size_t j = i + 1; j < Prewarm::kRows.size(); ++j)
@@ -326,7 +356,7 @@ namespace
 			for (const auto& e : Prewarm::kExcluded)
 				isExcluded = isExcluded || (e.file == file && (defines == "*" || e.defines == defines));
 			for (const auto& r : Prewarm::kRows)
-				isRow = isRow || (r.file == file && r.defines == defines);
+				isRow = isRow || (r.file == file && (defines == "*" || r.defines == defines));
 			if (isRow)
 				++rows;
 			else if (Prewarm::IsPointFile(file))
@@ -405,8 +435,9 @@ namespace
 		io_in.fixPerfFailed = a_from.fixPerfFailed;
 		io_in.ringFixFailed = a_from.ringFixFailed;
 	}
-	/// One planning with the ladder (as FinishPointLightsV2 / PrewarmPointPlans): a_failing never compiles. a_ladder false: the mutation.
-	void Ladder(Latches& io_l, PointV2Plan::In a_in, const std::string& a_failing, bool a_ladder)
+	/// The visible frames' ladder, modelled here (FinishPointLightsV2's rungs: plan with the latches, the first failing pass's
+	/// OnShaderFailed rung, its latch, plan again; kFail: the chain / decode for the session). a_failing never compiles.
+	void Ladder(Latches& io_l, PointV2Plan::In a_in, const std::string& a_failing)
 	{
 		for (int attempt = 0; attempt < 16 && !io_l.chainFailed; ++attempt) {
 			CopyLatches(a_in, io_l.in);
@@ -417,7 +448,7 @@ namespace
 				if (PassKey(pass) != a_failing)
 					continue;
 				const PointV2Plan::Fallback f = PointV2Plan::OnShaderFailed(plan, pass.shader, a_in.wide);
-				if (!a_ladder || f == PointV2Plan::Fallback::kFail)
+				if (f == PointV2Plan::Fallback::kFail)
 					io_l.chainFailed = true;
 				else {
 					if (f == PointV2Plan::Fallback::kWide)
@@ -431,13 +462,34 @@ namespace
 				return;
 		}
 	}
-	bool LadderAtPrewarm()
+	/// The prewarm's ladder: the production loop (Prewarm::RunPointLadder, as RayTracing::PrewarmPointPlans calls it), with a_failing never
+	/// compiling and the latch of each rung applied as PointV2ApplyFailure applies it (PointV2Plan::ApplyFallback; kWide: 4 lights per pixel).
+	void PrewarmLadder(Latches& io_l, const PointV2Plan::In& a_base, int a_mode, std::uint32_t a_bits, const std::string& a_failing)
 	{
-#ifndef S33_MUTATE_LADDER  // (mirrors RayTracing::PrewarmPointPlans: the mutation fails the chain at the first failing shader)
-		return true;
-#else
-		return false;
-#endif
+		if (io_l.chainFailed)
+			return;
+		PointV2Plan::Plan plan;
+		const Prewarm::LadderEnd end = Prewarm::RunPointLadder(
+			[&](bool& o_wide) -> const PointV2Plan::Plan* {
+				PointV2Plan::In in = Prewarm::PointInput(a_base, a_mode, a_bits, io_l.wideFailed);
+				CopyLatches(in, io_l.in);
+				o_wide = in.wide;
+				plan = PointV2Plan::Build(in);
+				return &plan;
+			},
+			[&](std::size_t a_i) { return PassKey(plan.passes[a_i]) != a_failing; },
+			[&](PointV2Plan::Fallback a_f, const PointV2Plan::Pass&, bool& io_wide) {
+				if (a_f == PointV2Plan::Fallback::kFail)
+					return false;
+				if (a_f == PointV2Plan::Fallback::kWide) {
+					io_l.wideFailed = true;
+					io_wide = false;
+				}
+				PointV2Plan::ApplyFallback(io_l.in, a_f);
+				return true;
+			});
+		if (end != Prewarm::LadderEnd::kReady)
+			io_l.chainFailed = true;
 	}
 
 	void TestLadder()
@@ -456,12 +508,12 @@ namespace
 				Latches pre;
 				pre.in = user;
 				for (std::uint32_t bits = 0; bits < Prewarm::kPointRuntimeCombos; ++bits)
-					Ladder(pre, Prewarm::PointInput(user, mode, bits, pre.wideFailed), failing, LadderAtPrewarm());
+					PrewarmLadder(pre, user, mode, bits, failing);
 				// Visible frames: the same inputs (a session meets them in some order; the latches only ever add).
 				Latches vis;
 				vis.in = user;
 				for (std::uint32_t bits = Prewarm::kPointRuntimeCombos; bits-- > 0;)
-					Ladder(vis, Prewarm::PointInput(user, mode, bits, vis.wideFailed), failing, true);
+					Ladder(vis, Prewarm::PointInput(user, mode, bits, vis.wideFailed), failing);
 				bool settled = true;
 				if (!pre.chainFailed)
 					for (std::uint32_t bits = 0; bits < Prewarm::kPointRuntimeCombos && settled; ++bits) {
@@ -487,13 +539,17 @@ namespace
 	{
 		// SettingsUser.json (S32.1): Enabled, SunShadows, PointLights, AO on; Denoiser 2 / SunDenoiserNonRR 2; PointDenoiser 2 / NonRR 2;
 		// PointBodyBeam / PointBodyLamp on; AOQuality 1 (kAOTiers[1]: broad rate 1, Temporal v2, Smooth Normals, half-res filter); AOSpecOcc on;
-		// Penumbra v2's kept switches all on; Screen Space Shadows loaded (Disable at Boot empty); no failure latch (the 12-15 log).
-		Prewarm::View v;
-		v.rtWanted = v.sunOn = v.sunPenumbra = v.pointLights = v.bodyMark = v.ao = true;
-		v.sigmaThin = true;  // (fixed on; SIGMA not reached)
-		v.aoFullRes = false;
-		v.aoSpecOcc = v.aoTemporalV2 = v.aoBroad = v.aoSmoothNormals = true;
-		v.waterPoint = v.sssCasterTiles = true;
+		// AOTemporal and SigmaThinBackFacing fixed on; Penumbra v2's kept switches all on; Screen Space Shadows loaded (Disable at Boot empty);
+		// Cutouts on, Foliage 1, Characters on (alpha copies wanted; their format is the device's: R8 shown); no failure latch (the 12-15 log).
+		Prewarm::Inputs in;
+		in.rtWanted = in.sunOn = in.pointLights = in.pointLightsOn = in.bodyBeam = in.bodyLamp = in.ao = in.aoTemporal = in.aoSpecOcc = true;
+		in.sigmaThinSetting = true;
+		in.pointWaterOn = true;
+		in.tierTemporalV2 = in.tierSmoothNormals = true;
+		in.tierBroadRate = 1;
+		in.sssLoaded = true;
+		in.alphaCopies = true;
+		const Prewarm::View v = Prewarm::ViewOf(in);
 		std::string s = "== S3.3 prewarm, user settings (s32-definitions S32.1) ==\n-- non-point keys --\n";
 		const Prewarm::KeySet keys = Prewarm::NonPointKeys(v);
 		for (std::size_t i = 0; i < keys.count; ++i)
