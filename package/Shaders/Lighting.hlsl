@@ -12,7 +12,6 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Skinned.hlsli"
-#include "Common/LightingCore.hlsli"
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
 #	define SKIN
@@ -694,6 +693,8 @@ cbuffer AlphaTestRefBuffer : register(b11)
 	float AlphaTestRefRS : packoffset(c0);
 }
 #	endif
+
+#include "Common/LightingCore.hlsli"  // (S4) pixel shader only: it uses Color's PSHADER members
 
 // (S4) K1 / K2: the shared core (Common/LightingCore.hlsli) with this material's parameters.
 float GetSoftLightMultiplier(float angle)
