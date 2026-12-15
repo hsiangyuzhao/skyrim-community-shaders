@@ -1107,6 +1107,28 @@ public:
 	};
 	[[nodiscard]] std::vector<DenoiseLine> DenoiseLines() const;
 	void DrawDenoiseStatus() const;
+	/// (S3.2 SF2) The same, allocation-free (literals and pointers into members, valid until the members change), in registry order.
+	static constexpr std::size_t kDenoiseSignals = 11;  // DenoiseRegistry::kSignalCount (static_assert in Denoise.cpp)
+	struct DenoiseState
+	{
+		bool running = false;
+		std::uint8_t reason = 0;      // DenoiseRoute::Reason
+		const char* route = "";       // what runs (or would run)
+		const char* routePrefix = "";  // (the reflection line: "SSRT specular chain: ")
+		const char* detail = "";      // the reason's detail
+	};
+	[[nodiscard]] std::array<DenoiseState, kDenoiseSignals> DenoiseStates() const;
+	/// (S3.2 SF2) Once per frame (Prepass): one log line per route transition, never per frame (Denoise.cpp).
+	void LogDenoiseRoutes();
+	struct DenoiseLogged
+	{
+		bool seen = false, running = false;
+		std::uint8_t reason = 0;
+		const char* route = "";
+		const char* routePrefix = "";
+		std::uint32_t frame = 0;
+	};
+	std::array<DenoiseLogged, kDenoiseSignals> denoiseLogged{};
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;

@@ -1,5 +1,7 @@
 // (S3.2 C3) Denoise Status: member definitions of class RayTracing. One line per denoise registry entry (DenoiseRegistry.h): "running"
 // and the route in effect, or the reason it is not running (G8; reasons: DenoiseRoute::Reason). Read-only: nothing here changes a route.
+// (S3.2 SF2) DenoiseStates is allocation-free (literals and pointers into members): LogDenoiseRoutes compares it once per frame and writes
+// one log line per route transition (spec-s32 section 2.3 / 6); DenoiseLines formats it for the menu and F12.
 
 #include "Features/RayTracing.h"
 
@@ -15,16 +17,10 @@
 #include <string>
 #include <vector>
 
+static_assert(RayTracing::kDenoiseSignals == DenoiseRegistry::kSignalCount, "RayTracing::kDenoiseSignals must match the denoise registry");
+
 namespace
 {
-	std::string Why(DenoiseRoute::Reason a_reason, std::string_view a_detail = {})
-	{
-		std::string s(DenoiseRoute::ReasonText(a_reason));
-		if (!a_detail.empty())
-			s += std::string(": ") + std::string(a_detail);
-		return s;
-	}
-
 	const char* SunRouteName(int a_mode)
 	{
 		switch (a_mode) {
@@ -56,16 +52,27 @@ namespace
 			return "?";
 		}
 	}
+
+	std::string Why(std::uint8_t a_reason, const char* a_detail)
+	{
+		std::string s(DenoiseRoute::ReasonText(static_cast<DenoiseRoute::Reason>(a_reason)));
+		if (a_detail && *a_detail)
+			s += std::string(": ") + a_detail;
+		return s;
+	}
 }
 
-std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
+std::array<RayTracing::DenoiseState, RayTracing::kDenoiseSignals> RayTracing::DenoiseStates() const
 {
 	using DenoiseRegistry::Signal;
 	using DenoiseRoute::Reason;
-	std::vector<DenoiseLine> lines;
-	lines.reserve(DenoiseRegistry::kSignalCount);
-	auto add = [&](Signal a_id, bool a_running, std::string a_route, std::string a_why) {
-		lines.push_back({ DenoiseRegistry::Get(a_id).name, a_running, std::move(a_route), std::move(a_why) });
+	std::array<DenoiseState, kDenoiseSignals> states{};
+	auto set = [&](Signal a_id, bool a_running, const char* a_route, Reason a_reason, const char* a_detail = "") {
+		auto& s = states[static_cast<std::size_t>(a_id)];
+		s.running = a_running;
+		s.route = a_route;
+		s.reason = static_cast<std::uint8_t>(a_reason);
+		s.detail = a_detail ? a_detail : "";
 	};
 	const bool rrRunning = UpscalingRRActive();
 
@@ -73,62 +80,69 @@ std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
 	{
 		const int choice = ValidDenoiser(settings.Denoiser);
 		const int eff = static_cast<int>(EffectiveDenoiser());
-		std::string route = SunRouteName(eff);
+		const char* route = SunRouteName(eff);
 		if (!loaded || !settings.Enabled || !SunOn())
-			add(Signal::kSun, false, route, Why(Reason::kFeatureOff, "Ray Tracing or Sun Shadows off"));
+			set(Signal::kSun, false, route, Reason::kFeatureOff, "Ray Tracing or Sun Shadows off");
 		else if (eff == DenoiseRoute::kSunSigma && !sigma && !sigmaFault.empty())
-			add(Signal::kSun, false, "Combine's small filter (SIGMA could not be created)", Why(Reason::kCreationFailed, sigmaFault));
+			set(Signal::kSun, false, "Combine's small filter (SIGMA could not be created)", Reason::kCreationFailed, sigmaFault.c_str());
 		else if (DenoiseRoute::RRSelectedNotRunning(choice, DenoiseRoute::kSun.rr, rrRunning))
-			add(Signal::kSun, true, route, Why(Reason::kRRSelectedNotRunning, "its non-RR choice runs"));
+			set(Signal::kSun, true, route, Reason::kRRSelectedNotRunning, "its non-RR choice runs");
 		else
-			add(Signal::kSun, true, route, Why(Reason::kRunning));
+			set(Signal::kSun, true, route, Reason::kRunning);
 	}
 	// point slots + remainder (the remainder follows the point route)
 	{
 		const int choice = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
 		const int mode = pointModeThisFrame;
-		std::string route = mode == kPointV2 ? "Penumbra v2 (one chain)" :
+		// (S3.2 N4) DLSS RR standing in for a failed Penumbra v2 chain (the ladder, DenoiseRoute::PointRun) is its own route.
+		const bool rrFallback = mode == kPointRR && choice != kPointRR && pointV2ChainFailed;
+		const char* route = rrFallback      ? "DLSS RR (stands in for the failed Penumbra v2 chain)" :
+		                    mode == kPointV2 ? "Penumbra v2 (one chain)" :
 		                    mode == kPointRR ? "DLSS RR (decoded rays; filtered copy for effects)" :
-		                    mode == kPointOff ? "Off (3x3 mean)" : "-";
+		                    mode == kPointOff ? "Off (3x3 mean)" :
+		                                        "-";
 		if (!settings.PointLights)
-			add(Signal::kPointSlots, false, route, Why(Reason::kSwitchedOff, "Point Light Shadows off"));
+			set(Signal::kPointSlots, false, route, Reason::kSwitchedOff, "Point Light Shadows off");
 		else if (pointAutoOff)
-			add(Signal::kPointSlots, false, route, Why(Reason::kCreationFailed, pointOffReason));
+			set(Signal::kPointSlots, false, route, Reason::kCreationFailed, pointOffReason.c_str());
 		else if (!pointBound || !pointDenoised || mode < 0)
-			add(Signal::kPointSlots, false, route, Why(Reason::kNoInputThisFrame, "no point-light trace this frame"));
+			set(Signal::kPointSlots, false, route, Reason::kNoInputThisFrame, "no point-light trace this frame");
+		else if (rrFallback)
+			set(Signal::kPointSlots, true, route, Reason::kCreationFailed,
+				"the Penumbra v2 chain could not start this session (see the log); Retry Point Lights on the Point Lights page tries it again");
 		else if (DenoiseRoute::RRSelectedNotRunning(choice, DenoiseRoute::kPoint.rr, rrRunning))
-			add(Signal::kPointSlots, true, route, Why(Reason::kRRSelectedNotRunning, "Penumbra v2 runs"));
+			set(Signal::kPointSlots, true, route, Reason::kRRSelectedNotRunning, "Penumbra v2 runs");
 		else
-			add(Signal::kPointSlots, true, route, Why(Reason::kRunning));
+			set(Signal::kPointSlots, true, route, Reason::kRunning);
 
 		const int remMode = DenoiseRoute::RemainderMode(mode);
-		std::string remRoute = remMode == kPointRR ? "raw (DLSS RR)" : "ratio filter, pass 1 + temporal";
+		const char* remRoute = remMode == kPointRR ? "raw (DLSS RR)" : "ratio filter, pass 1 + temporal";
 		if (!settings.PointLights || pointAutoOff)
-			add(Signal::kRemainder, false, remRoute, Why(Reason::kFeatureOff, "point lights off"));
+			set(Signal::kRemainder, false, remRoute, Reason::kFeatureOff, "point lights off");
 		else if (pointRemFailed)
-			add(Signal::kRemainder, false, remRoute, Why(Reason::kCreationFailed, "PointRemainderCS or its textures (merge within 64 units instead)"));
+			set(Signal::kRemainder, false, remRoute, Reason::kCreationFailed, "PointRemainderCS or its textures (merge within 64 units instead)");
 		else if (!pointRemBound)
-			add(Signal::kRemainder, false, remRoute, Why(Reason::kNoInputThisFrame));
+			set(Signal::kRemainder, false, remRoute, Reason::kNoInputThisFrame);
 		else
-			add(Signal::kRemainder, true, remRoute, Why(Reason::kRunning));
+			set(Signal::kRemainder, true, remRoute, Reason::kRunning);
 	}
 	// hair, skin transmission: no denoiser on any route yet (DN21, VS32; planned R3)
-	add(Signal::kHair, false, "raw 1 spp", Why(Reason::kNoDenoiser, "a strand guide first (R3)"));
-	add(Signal::kSkinTrans, false, "raw", Why(Reason::kNoDenoiser, "VS32 open"));
+	set(Signal::kHair, false, "raw 1 spp", Reason::kNoDenoiser, "a strand guide first (R3)");
+	set(Signal::kSkinTrans, false, "raw", Reason::kNoDenoiser, "VS32 open");
 	// RTAO (never RR)
 	{
-		const std::string route = "RTAO filter chain";
+		const char* route = "RTAO filter chain";
 		if (!settings.AO)
-			add(Signal::kRtao, false, route, Why(Reason::kSwitchedOff, "Ambient Occlusion off"));
+			set(Signal::kRtao, false, route, Reason::kSwitchedOff, "Ambient Occlusion off");
 		else if (aoAutoOff)
-			add(Signal::kRtao, false, "SSGI's AO", Why(Reason::kCreationFailed, aoOffReason));
+			set(Signal::kRtao, false, "SSGI's AO", Reason::kCreationFailed, aoOffReason.c_str());
 		else if (!aoComposedLastFrame)
-			add(Signal::kRtao, false, route, Why(Reason::kNoInputThisFrame));
+			set(Signal::kRtao, false, route, Reason::kNoInputThisFrame);
 		else
-			add(Signal::kRtao, true, route, Why(Reason::kRunning));
+			set(Signal::kRtao, true, route, Reason::kRunning);
 	}
 	// froxel (the fog's own temporal; never RR)
-	add(Signal::kFroxel, false, "Exponential Height Fog's RT visibility temporal", Why(Reason::kOwnedElsewhere, "see Exponential Height Fog"));
+	set(Signal::kFroxel, false, "Exponential Height Fog's RT visibility temporal", Reason::kOwnedElsewhere, "see Exponential Height Fog");
 	// SSRT specular / diffuse, the RT reflections riding the specular chain
 	{
 		const auto& ssrt = globals::features::screenSpaceRayTracing;
@@ -137,46 +151,82 @@ std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
 			const bool underRR = specular && ssrt.SpecularUnderRR();
 			const std::uint32_t eff = ssrt.EffectiveDenoiser(specular);
 			const std::uint32_t req = ssrt.RequestedDenoiser(specular);
-			std::string route = SsrtRouteName(eff, underRR);
+			const char* route = SsrtRouteName(eff, underRR);
 			const bool chainOn = ssrt.loaded && (specular ? ssrt.settings.EnableSpecular : ssrt.settings.EnableDiffuse);
 			if (!chainOn)
-				add(id, false, route, Why(Reason::kFeatureOff, specular ? "SSRT specular off" : "SSRT diffuse off"));
+				set(id, false, route, Reason::kFeatureOff, specular ? "SSRT specular off" : "SSRT diffuse off");
 			else if (eff != req && !underRR && ssrt.denoiserFallbackReason)
-				add(id, eff != ScreenSpaceRayTracing::kDenoiserOff, route, Why(Reason::kCreationFailed, ssrt.denoiserFallbackReason));
+				set(id, eff != ScreenSpaceRayTracing::kDenoiserOff, route, Reason::kCreationFailed, ssrt.denoiserFallbackReason);
 			else if (eff == ScreenSpaceRayTracing::kDenoiserOff && !underRR)
-				add(id, false, route, Why(Reason::kSwitchedOff, "Denoiser Off"));
+				set(id, false, route, Reason::kSwitchedOff, "Denoiser Off");
 			else if (specular && ssrt.settings.DenoiserMethod == ScreenSpaceRayTracing::kDenoiserRR && !underRR)
-				add(id, true, route, Why(Reason::kRRSelectedNotRunning, "its non-RR choice runs"));
+				set(id, true, route, Reason::kRRSelectedNotRunning, "its non-RR choice runs");
 			else
-				add(id, true, route, Why(Reason::kRunning));
+				set(id, true, route, Reason::kRunning);
 		}
-		const DenoiseLine spec = lines[lines.size() - 2];  // the specular line (added first of the two)
+		auto& refl = states[static_cast<std::size_t>(Signal::kReflection)];
 		if (settings.ReflectionsMode == 0)
-			add(Signal::kReflection, false, "-", Why(Reason::kSwitchedOff, "Reflections off"));
-		else
-			add(Signal::kReflection, spec.running, "SSRT specular chain: " + spec.route, spec.running ? Why(Reason::kRunning) : spec.why);
+			set(Signal::kReflection, false, "-", Reason::kSwitchedOff, "Reflections off");
+		else {
+			refl = states[static_cast<std::size_t>(Signal::kSsrtSpec)];
+			refl.routePrefix = "SSRT specular chain: ";
+			if (refl.running) {
+				refl.reason = static_cast<std::uint8_t>(Reason::kRunning);
+				refl.detail = "";
+			}
+		}
 	}
 	// SSGI (its own feature)
 	{
 		const auto& ssgi = globals::features::screenSpaceGI;
 		if (!ssgi.loaded || !ssgi.settings.Enabled)
-			add(Signal::kSsgi, false, "SSGI temporal denoiser", Why(Reason::kFeatureOff, "Screen Space GI off"));
+			set(Signal::kSsgi, false, "SSGI temporal denoiser", Reason::kFeatureOff, "Screen Space GI off");
 		else if (!ssgi.settings.EnableTemporalDenoiser)
-			add(Signal::kSsgi, false, "SSGI temporal denoiser", Why(Reason::kSwitchedOff, "Temporal Denoiser off"));
+			set(Signal::kSsgi, false, "SSGI temporal denoiser", Reason::kSwitchedOff, "Temporal Denoiser off");
 		else
-			add(Signal::kSsgi, true, "SSGI temporal denoiser", Why(Reason::kOwnedElsewhere, "running (Screen Space GI)"));
+			set(Signal::kSsgi, true, "SSGI temporal denoiser", Reason::kOwnedElsewhere, "running (Screen Space GI)");
 	}
-	// Registry order (the reflection line was added after the two SSRT lines).
-	std::sort(lines.begin(), lines.end(), [](const DenoiseLine& a, const DenoiseLine& b) {
-		auto index = [](std::string_view a_id) {
-			for (std::size_t i = 0; i < DenoiseRegistry::kSignalCount; ++i)
-				if (DenoiseRegistry::kEntries[i].name == a_id)
-					return i;
-			return DenoiseRegistry::kSignalCount;
-		};
-		return index(a.id) < index(b.id);
-	});
+	return states;
+}
+
+std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
+{
+	const auto states = DenoiseStates();
+	std::vector<DenoiseLine> lines;
+	lines.reserve(kDenoiseSignals);
+	for (std::size_t i = 0; i < kDenoiseSignals; ++i) {
+		const auto& s = states[i];
+		lines.push_back({ DenoiseRegistry::kEntries[i].name, s.running, std::string(s.routePrefix) + s.route, Why(s.reason, s.detail) });
+	}
 	return lines;
+}
+
+void RayTracing::LogDenoiseRoutes()
+{
+	// (S3.2 SF2) One info line per route transition (spec-s32 section 2.3 / 6): a transition = another route, running state or reason. Never
+	// per frame: "no input this frame" is not a transition (it comes and goes with the scene), and an entry logs at most once per 60 frames
+	// (a flapping route shows its state then; a change back within that time is not logged). The first frame logs every entry once.
+	constexpr std::uint32_t kMinFrames = 60;
+	const std::uint32_t frame = globals::state->frameCount;
+	const auto states = DenoiseStates();
+	for (std::size_t i = 0; i < kDenoiseSignals; ++i) {
+		const auto& s = states[i];
+		auto& logged = denoiseLogged[i];
+		if (s.reason == static_cast<std::uint8_t>(DenoiseRoute::Reason::kNoInputThisFrame))
+			continue;
+		const bool same = logged.seen && logged.running == s.running && logged.reason == s.reason && std::string_view(logged.route) == s.route &&
+		                  std::string_view(logged.routePrefix) == s.routePrefix;
+		if (same || (logged.seen && frame - logged.frame < kMinFrames))
+			continue;
+		logger::info("[RayTracing] Denoise route: {}: {}{} -- {}{}{}", DenoiseRegistry::kEntries[i].name, s.routePrefix, s.route,
+			DenoiseRoute::ReasonText(static_cast<DenoiseRoute::Reason>(s.reason)), *s.detail ? ": " : "", s.detail);
+		logged.seen = true;
+		logged.running = s.running;
+		logged.reason = s.reason;
+		logged.route = s.route;
+		logged.routePrefix = s.routePrefix;
+		logged.frame = frame;
+	}
 }
 
 void RayTracing::DrawDenoiseStatus() const
@@ -184,7 +234,8 @@ void RayTracing::DrawDenoiseStatus() const
 	ImGui::SeparatorText("Denoise Status");
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Read-only. One line per denoised signal: what denoises it now, or why nothing does. DLSS RR selected but not running");
-		ImGui::Text("  (FSR / TAA, unavailable, a failed evaluate) means the signal's own denoiser runs. Also in F12 (denoise_routes).");
+		ImGui::Text("  (FSR / TAA, unavailable, a failed evaluate) means the signal's own denoiser runs. Also in F12 (denoise_routes); each change");
+		ImGui::Text("  is one line in the log (\"Denoise route\").");
 	}
 	for (const auto& line : DenoiseLines()) {
 		const std::string text = std::format("{}: {} -- {}", line.id, line.route, line.why);

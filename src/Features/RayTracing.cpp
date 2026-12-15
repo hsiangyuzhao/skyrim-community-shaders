@@ -2798,6 +2798,7 @@ void RayTracing::Prepass()
 	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
 	if (flightRecorderOn || flightRecorderStarted) [[unlikely]]
 		FlightRecordFrame();  // (54e) the last frame's record (before this frame resets its flags)
+	LogDenoiseRoutes();  // (S3.2 SF2) last frame's denoise routes: one log line per transition (never per frame)
 	flightLatch = {};  // (54f) this frame's trace fills it again (all zero = nothing traced)
 	if (!selfTestDone || selfTestRequested || selfTestReport.lazyPending) [[unlikely]]
 		RunSelfTestIfDue();  // (54e) the device self-test: once, then only on the menu button
