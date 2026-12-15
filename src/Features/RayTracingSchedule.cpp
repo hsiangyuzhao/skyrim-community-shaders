@@ -442,7 +442,7 @@ bool RayTracing::CompileIsLoadingTime() const
 	// Behind a loading screen, on the loading pump's frames or at the main menu: load work, not a miss.
 	if (loadingOpen.load() || phase == Phase::Loading)
 		return true;
-	const auto* ui = globals::game::ui;
+	auto* ui = globals::game::ui;  // (RE::UI::IsMenuOpen is not const)
 	return ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
 }
 
