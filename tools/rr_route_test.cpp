@@ -1,13 +1,219 @@
 // (53ad) State-machine harness for the global DLSS RR route (src/Features/RRRoute.h).
 // Build: cl /std:c++20 /EHsc /nologo /I src\Features tools\rr_route_test.cpp && rr_route_test.exe
+// (S3.2) + the denoise route machine (DenoiseRoute.h) against the b90edf9c6 code; --mutate N (1..5) must FAIL.
 // Models Upscaling (flag, epoch, running) and the three participants exactly as RayTracing.cpp / ScreenSpaceRayTracing.cpp call RRRoute,
 // walks every trigger, prints the table and checks the invariants: every participant ends at RR (only while RR runs) or at its own
 // non-RR choice; never "RR without RR"; SSRT diffuse never RR; a non-RR pick sticks.
 #include "RRRoute.h"
+#include "RayTracing/DenoiseRoute.h"  // (S3.2)
+
+#include <algorithm>
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+
+// ---------------------------------------------------------------------------------------------
+// (S3.2 C2) The denoise route machine (src/Features/RayTracing/DenoiseRoute.h) against the b90edf9c6 code it replaces (the oracle,
+// copied below verbatim apart from member -> parameter). Pre-registration: tools/screfrender/s32-definitions.md S32.3.
+// Mutations (--mutate N, each must FAIL): 1 NonRR forced to RR; 2 recovery streak 29; 3 remainder not following the points;
+// 4 a SIGMA creation failure mapped to Off; 5 the PV2 chain failure mapped to RR while RR is not running.
+// ---------------------------------------------------------------------------------------------
+namespace Oracle
+{
+	// RayTracing::ValidDenoiser (RayTracing.h:1693, DenoiserMode::Count = 5).
+	int ValidDenoiser(int a_value) { return (a_value == 0 || (a_value >= 2 && a_value < 5)) ? a_value : 2; }
+	// RayTracing::EffectiveDenoiser (Settings.cpp:266).
+	int EffectiveDenoiser(int a_denoiser, int a_nonRR, bool a_rrActive) { return RRRoute::Effective(ValidDenoiser(a_denoiser), ValidDenoiser(a_nonRR), 3, 2, a_rrActive); }
+	// RayTracing::EffectivePointDenoiser (Settings.cpp:275) without the v1 term (pointV2Failed: the S3.2 ladder, checked by its own rule).
+	int EffectivePointDenoiser(int a_point, int a_nonRR, bool a_rrActive)
+	{
+		const int choice = std::clamp(a_point, 0, 4 - 1);
+		return RRRoute::Effective(choice, std::clamp(a_nonRR, 0, 4 - 1), 3, 2, a_rrActive);
+	}
+	// The frame setup's sun sampling (RayTracing.cpp:4113-4120).
+	struct Sampling
+	{
+		bool worldNoise, adaptive, singleRay;
+	};
+	Sampling SunSampling(int a_denoiser, bool a_sigmaMode)
+	{
+		const bool worldNoise = a_denoiser == 0;
+		bool adaptive = a_denoiser != 0;
+		bool singleRay = false;
+		if (a_sigmaMode) {
+			adaptive = false;
+			singleRay = true;  // baseRays = 1, patterns 0
+		}
+		return { worldNoise, adaptive, singleRay };
+	}
+	// The point white noise (RayTracing.cpp:5538 / 7149).
+	bool PointWhiteNoise(int a_effective) { return a_effective == 3; }
+	// ScreenSpaceRayTracing::RequestedDenoiser (ScreenSpaceRayTracing.h:1190).
+	int RequestedDenoiser(int a_method, int a_nonRR, bool a_specular, bool a_rrRunning)
+	{
+		if (a_method != 3)
+			return a_method;
+		if (a_specular && a_rrRunning)
+			return 3;
+		return a_nonRR == 3 ? 2 : a_nonRR;
+	}
+	// ScreenSpaceRayTracing::ResolveDenoisers' resolve lambda (ScreenSpaceRayTracing.cpp:1820-1850), diffuse then specular.
+	struct Resolved
+	{
+		int diffuse, specular;
+		const char* reason;
+	};
+	Resolved Resolve(int a_reqDiffuse, int a_reqSpecular, bool a_reblurDiffuse, bool a_reblurSpecular, bool a_svgfDiffuse, bool a_svgfSpecular, bool a_vr, bool a_nrdLoaded)
+	{
+		const char* denoiserFallbackReason = nullptr;
+		auto resolve = [&](int a_requested, bool a_reblurReady, bool a_svgfOk) -> int {
+			switch (a_requested) {
+			case 3:
+				return 0;
+			case 0:
+				return 0;
+			case 1:
+				if (a_svgfOk)
+					return 1;
+				denoiserFallbackReason = "SVGF failed to load (see the log).";
+				return 0;
+			case 2:
+			default:
+				if (a_reblurReady)
+					return 2;
+				if (a_svgfOk) {
+					if (!denoiserFallbackReason) {
+						if (a_vr)
+							denoiserFallbackReason = "REBLUR is not available in VR.";
+						else if (!a_nrdLoaded)
+							denoiserFallbackReason = "the NRD feature is not loaded.";
+						else
+							denoiserFallbackReason = "REBLUR failed to start (see the log).";
+					}
+					return 1;
+				}
+				denoiserFallbackReason = "neither REBLUR nor SVGF could be loaded (see the log).";
+				return 0;
+			}
+		};
+		Resolved r{};
+		r.diffuse = resolve(a_reqDiffuse, a_reblurDiffuse, a_svgfDiffuse);
+		r.specular = resolve(a_reqSpecular, a_reblurSpecular, a_svgfSpecular);
+		r.reason = denoiserFallbackReason;
+		return r;
+	}
+}
+
+namespace
+{
+	int g_mut = 0;
+
+	// The new functions as the plugin calls them, with the mutation hooks.
+	int NewSunEffective(int a_c, int a_n, bool a_run) { return DenoiseRoute::SunEffective(a_c, a_n, a_run); }
+	int NewPointEffective(int a_c, int a_n, bool a_run) { return DenoiseRoute::PointEffective(a_c, a_n, a_run); }
+	DenoiseRoute::SunSampling NewSunSampling(int a_eff, bool a_sigmaRunning)
+	{
+		if (g_mut == 4 && a_eff == DenoiseRoute::kSunSigma && !a_sigmaRunning)
+			a_eff = DenoiseRoute::kSunOff;  // m4
+		return DenoiseRoute::SunSamplingFor(a_eff, a_sigmaRunning);
+	}
+	int NewRemainder(int a_point) { return g_mut == 3 ? DenoiseRoute::kPointV2 : DenoiseRoute::RemainderMode(a_point); }
+	int NewPointRun(int a_eff, bool a_chainFailed, bool a_rrDecodeFailed, bool a_run)
+	{
+		if (g_mut == 5 && a_eff == DenoiseRoute::kPointV2 && a_chainFailed)
+			return DenoiseRoute::kPointRR;  // m5
+		return DenoiseRoute::PointRun(a_eff, a_chainFailed, a_rrDecodeFailed, a_run);
+	}
+
+	int routeFailures = 0;
+	void RouteFail(const char* a_what, int a_a, int a_b, int a_c, int a_d)
+	{
+		if (routeFailures < 12)
+			std::printf("  FAIL (route machine): %s [%d %d %d %d]\n", a_what, a_a, a_b, a_c, a_d);
+		++routeFailures;
+	}
+
+	// The pure-function sweeps (every input value the plugin can hand them, and the invalid ones).
+	void RouteMachineSweeps()
+	{
+		std::uint64_t checks = 0;
+		for (int v = -10; v <= 10; ++v, ++checks)
+			if (DenoiseRoute::ValidSun(v) != Oracle::ValidDenoiser(v))
+				RouteFail("ValidSun", v, 0, 0, 0);
+		for (int c = -3; c <= 7; ++c)
+			for (int n = -3; n <= 7; ++n)
+				for (int run = 0; run < 2; ++run) {
+					++checks;
+					if (NewSunEffective(c, n, run != 0) != Oracle::EffectiveDenoiser(c, n, run != 0))
+						RouteFail("SunEffective", c, n, run, 0);
+					if (NewPointEffective(c, n, run != 0) != Oracle::EffectivePointDenoiser(c, n, run != 0))
+						RouteFail("PointEffective", c, n, run, 0);
+				}
+		for (int e = -1; e <= 5; ++e)
+			for (int s = 0; s < 2; ++s) {
+				// sigmaMode is true only with SIGMA in effect (and its instance created); every pair is compared anyway.
+				++checks;
+				const auto a = NewSunSampling(e, s != 0);
+				const auto b = Oracle::SunSampling(e, s != 0);
+				if (a.worldNoise != b.worldNoise || a.adaptive != b.adaptive || a.singleRay != b.singleRay)
+					RouteFail("SunSampling", e, s, 0, 0);
+				if (DenoiseRoute::PointWhiteNoise(e) != Oracle::PointWhiteNoise(e))
+					RouteFail("PointWhiteNoise", e, 0, 0, 0);
+			}
+		// SIGMA selected, its instance could not be created (sigmaMode false): the small filter's sampling (R2 + adaptive), never Off's.
+		{
+			const auto a = NewSunSampling(DenoiseRoute::kSunSigma, false);
+			if (a.worldNoise || !a.adaptive || a.singleRay)
+				RouteFail("SIGMA creation failure samples as Off", 4, 0, 0, 0);
+		}
+		for (int m = 0; m <= 3; ++m)
+			for (int n = 0; n <= 3; ++n)
+				for (int sp = 0; sp < 2; ++sp)
+					for (int run = 0; run < 2; ++run) {
+						++checks;
+						if (DenoiseRoute::SsrtRequested(m, n, sp != 0, run != 0) != Oracle::RequestedDenoiser(m, n, sp != 0, run != 0))
+							RouteFail("SsrtRequested", m, n, sp, run);
+					}
+		for (int rd = 0; rd <= 3; ++rd)
+			for (int rs = 0; rs <= 3; ++rs)
+				for (int bits = 0; bits < 64; ++bits) {
+					++checks;
+					const bool reD = bits & 1, reS = bits & 2, svD = bits & 4, svS = bits & 8, vr = bits & 16, nrd = bits & 32;
+					const auto o = Oracle::Resolve(rd, rs, reD, reS, svD, svS, vr, nrd);
+					const auto d = DenoiseRoute::SsrtResolve(rd, reD, svD, vr, nrd);
+					const auto s = DenoiseRoute::SsrtResolve(rs, reS, svS, vr, nrd);
+					const auto reason = DenoiseRoute::SsrtCombineReason(DenoiseRoute::SsrtCombineReason(DenoiseRoute::SsrtFallback::kNone, d.reason), s.reason);
+					const char* text = DenoiseRoute::SsrtFallbackText(reason);
+					const bool sameText = (text == nullptr && o.reason == nullptr) || (text && o.reason && std::string(text) == o.reason);
+					if (d.effective != o.diffuse || s.effective != o.specular || !sameText)
+						RouteFail("SsrtResolve", rd, rs, bits, 0);
+				}
+		// The remainder takes the point route.
+		for (int p = 0; p <= 3; ++p, ++checks)
+			if (NewRemainder(p) != p)
+				RouteFail("remainder does not follow the point slots", p, 0, 0, 0);
+		// The point failure ladder (S3.2, DEC #1 / Q3; its own rule: the oracle had v1 here).
+		for (int e = 0; e <= 3; ++e)
+			for (int bits = 0; bits < 8; ++bits) {
+				++checks;
+				const bool chain = bits & 1, decode = bits & 2, run = bits & 4;
+				const int r = NewPointRun(e, chain, decode, run);
+				int want = e;
+				if (e == DenoiseRoute::kPointV2 && chain)
+					want = (run && !decode) ? DenoiseRoute::kPointRR : DenoiseRoute::kPointWithdraw;
+				else if (e == DenoiseRoute::kPointRR && decode)
+					want = DenoiseRoute::kPointWithdraw;
+				if (r != want)
+					RouteFail("PointRun ladder", e, chain, decode, run);
+				if (r == DenoiseRoute::kPointRR && e != DenoiseRoute::kPointRR && !run)  // the ladder never introduces RR while it is not running
+					RouteFail("PointRun: RR while RR is not running", e, chain, decode, run);
+				if (r == DenoiseRoute::kPointV2 && chain)
+					RouteFail("PointRun: v2 with its chain failed", e, chain, decode, run);
+			}
+		std::printf("  route machine sweeps: %llu checks, %d failing\n", static_cast<unsigned long long>(checks), routeFailures);
+	}
+}
 
 namespace
 {
@@ -31,7 +237,7 @@ namespace
 			++epoch;
 		}
 		std::uint32_t okStreak = 0;
-		void Evaluate(bool a_ok) { RRRoute::Debounce(evalOk, okStreak, a_ok); }  // as Upscaling's RR evaluate result
+		void Evaluate(bool a_ok);  // as Upscaling's RR evaluate result (defined below: the S3.2 m2 mutation)
 		bool Running() const { return flag && available && dlss && resources && evalOk; }
 	} up;
 
@@ -143,6 +349,8 @@ namespace
 		{
 			std::uint32_t pointSeen = s.seen;
 			RRRoute::Reconcile(s.choice, s.nonRR, kSunRR, kSunPenumbra, u.flag, u.epoch, s.seen);
+			if (g_mut == 1)
+				s.nonRR = kSunRR;  // (S3.2) m1
 			p.nonRR = kPointV2;
 			RRRoute::Reconcile(p.choice, p.nonRR, kPointRR, kPointV2, u.flag, u.epoch, pointSeen);
 		}
@@ -219,6 +427,15 @@ namespace
 			const int pointEff = RRRoute::Effective(p.choice, p.nonRR, kPointRR, kPointV2, run);
 			const int specEff = RRRoute::Effective(q.choice, q.nonRR, kSsrtRR, kSsrtReblur, run);
 			const int diffEff = q.choice == kSsrtRR ? RRRoute::NonRR(q.nonRR, kSsrtRR, kSsrtReblur) : q.choice;
+			// (S3.2) The route machine equals the b90edf9c6 code on every state of the walk.
+			if (NewSunEffective(s.choice, s.nonRR, run) != Oracle::EffectiveDenoiser(s.choice, s.nonRR, run) ||
+				NewPointEffective(p.choice, p.nonRR, run) != Oracle::EffectivePointDenoiser(p.choice, p.nonRR, run))
+				return "route machine: RT effective differs from the oracle";
+			if (DenoiseRoute::SsrtRequested(q.choice, q.nonRR, true, run) != Oracle::RequestedDenoiser(q.choice, q.nonRR, true, run) ||
+				DenoiseRoute::SsrtRequested(q.choice, q.nonRR, false, run) != Oracle::RequestedDenoiser(q.choice, q.nonRR, false, run))
+				return "route machine: SSRT requested differs from the oracle";
+			if (NewRemainder(NewPointEffective(p.choice, p.nonRR, run)) != NewPointEffective(p.choice, p.nonRR, run))
+				return "route machine: the remainder does not follow the point slots";
 			if ((sunEff == kSunRR && !run) || (pointEff == kPointRR && !run) || (specEff == kSsrtRR && !run))
 				return "RR effective while RR is not running (grainy)";
 			if (diffEff == kSsrtRR)
@@ -375,8 +592,36 @@ namespace
 	}
 }
 
-int main()
+void Upscaling::Evaluate(bool a_ok)
 {
+	if (g_mut == 2) {  // (S3.2) m2: the recovery streak one short
+		if (!a_ok) {
+			okStreak = 0;
+			evalOk = false;
+			return;
+		}
+		if (evalOk)
+			return;
+		if (++okStreak < RRRoute::kRecoverEvaluates - 1)
+			return;
+		evalOk = true;
+		okStreak = 0;
+		return;
+	}
+	RRRoute::Debounce(evalOk, okStreak, a_ok);
+}
+
+// (S3.2) The plugin's participant constants are the ones this harness models.
+static_assert(DenoiseRoute::kSun.rr == kSunRR && DenoiseRoute::kSun.fallback == kSunPenumbra && DenoiseRoute::kPoint.rr == kPointRR &&
+			  DenoiseRoute::kPoint.fallback == kPointV2 && DenoiseRoute::kSsrt.rr == kSsrtRR && DenoiseRoute::kSsrt.fallback == kSsrtReblur);
+
+int main(int argc, char** argv)
+{
+	for (int i = 1; i + 1 < argc; ++i)
+		if (std::string(argv[i]) == "--mutate")
+			g_mut = std::atoi(argv[i + 1]);  // (S3.2) 1..5: must FAIL
+	if (g_mut)
+		std::printf("MUTATION m%d\n", g_mut);
 	std::printf("| trigger | flag run | sun choice/nonRR -> eff | point choice -> eff | ssrt choice/nonRR -> spec / diff |\n");
 	Load(false, kSunPenumbra, kSunPenumbra, kPointV2, kSsrtReblur, kSsrtReblur);
 	Row("load: user file (RR off, Penumbra, v2, REBLUR)");
@@ -458,7 +703,9 @@ int main()
 	Row("load 53ad: RR on, all RR (sun SIGMA, SSRT SVGF)");
 	up.Set(false);
 	Row("then checkbox off");
-	failures += Exhaustive(4, 200000, 40);  // (53ar)
+	RouteMachineSweeps();  // (S3.2)
+	failures += routeFailures;
+	failures += g_mut ? Exhaustive(2, 20000, 40) : Exhaustive(4, 200000, 40);  // (53ar); (S3.2) a mutation run: a shorter walk
 	std::printf(failures ? "\n%d FAILURES\n" : "\nALL INVARIANTS HOLD\n", failures);
 	return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

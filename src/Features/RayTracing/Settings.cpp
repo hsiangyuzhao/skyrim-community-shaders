@@ -25,6 +25,7 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
+#include "Features/RayTracing/DenoiseRoute.h"  // (S3.2) the denoise route machine
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
 #include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
@@ -267,16 +268,14 @@ RayTracing::DenoiserMode RayTracing::EffectiveDenoiser() const
 {
 	// (53ad) The global RR route: DLSS RR when it is the choice (Ray Reconstruction on in Upscaling or picked on a page) and actually runs;
 	// selected but not running (FSR / TAA, RR unavailable, a failed evaluate), the last other choice -- never the grainy raw rays.
-	const int rr = static_cast<int>(DenoiserMode::DLSSRR);
-	return static_cast<DenoiserMode>(RRRoute::Effective(ValidDenoiser(settings.Denoiser), ValidDenoiser(settings.SunDenoiserNonRR), rr,
-		static_cast<int>(DenoiserMode::Penumbra), UpscalingRRActive()));
+	// (S3.2 C2) The route machine (DenoiseRoute.h): the same function, unit-tested against the code it replaced.
+	return static_cast<DenoiserMode>(DenoiseRoute::SunEffective(settings.Denoiser, settings.SunDenoiserNonRR, UpscalingRRActive()));
 }
 
 int RayTracing::EffectivePointDenoiser() const
 {
-	// (50b) A failed v2 shader / texture set falls back to Penumbra for the session. (53ad) RR as the sun's.
-	const int choice = std::clamp(settings.PointDenoiser, 0, kPointModeCount - 1);
-	const int mode = RRRoute::Effective(choice, std::clamp(settings.PointDenoiserNonRR, 0, kPointModeCount - 1), kPointRR, kPointV2, UpscalingRRActive());
+	// (50b) A failed v2 shader / texture set falls back to Penumbra for the session. (53ad) RR as the sun's. (S3.2 C2) DenoiseRoute.h.
+	const int mode = DenoiseRoute::PointEffective(settings.PointDenoiser, settings.PointDenoiserNonRR, UpscalingRRActive());
 	return pointV2Failed && mode != kPointPenumbra ? kPointPenumbra : mode;
 }
 
@@ -292,11 +291,10 @@ void RayTracing::SyncRRRoute()
 	std::uint32_t pointSeen = rrSeenEpoch;
 	settings.Denoiser = ValidDenoiser(settings.Denoiser);
 	settings.SunDenoiserNonRR = ValidDenoiser(settings.SunDenoiserNonRR);
-	RRRoute::Reconcile(settings.Denoiser, settings.SunDenoiserNonRR, static_cast<int>(DenoiserMode::DLSSRR), static_cast<int>(DenoiserMode::Penumbra), on,
-		epoch, rrSeenEpoch);
+	RRRoute::Reconcile(settings.Denoiser, settings.SunDenoiserNonRR, DenoiseRoute::kSun.rr, DenoiseRoute::kSun.fallback, on, epoch, rrSeenEpoch);
 	settings.PointDenoiser = std::clamp(settings.PointDenoiser, static_cast<int>(kPointV2), kPointModeCount - 1);
 	settings.PointDenoiserNonRR = kPointV2;  // (53b) the point list offers Penumbra v2 and DLSS RR only
-	RRRoute::Reconcile(settings.PointDenoiser, settings.PointDenoiserNonRR, kPointRR, kPointV2, on, epoch, pointSeen);
+	RRRoute::Reconcile(settings.PointDenoiser, settings.PointDenoiserNonRR, DenoiseRoute::kPoint.rr, DenoiseRoute::kPoint.fallback, on, epoch, pointSeen);
 	logger::info("[RayTracing] Ray Reconstruction route {}: sun denoiser {} (non-RR {}), point lights {} (non-RR {})", on ? "on" : "off",
 		settings.Denoiser, settings.SunDenoiserNonRR, settings.PointDenoiser, settings.PointDenoiserNonRR);
 }
@@ -307,9 +305,8 @@ void RayTracing::OnDenoiserPicked(bool a_point, int a_previous)
 	auto& upscaling = globals::features::upscaling;
 	const bool routeOn = upscaling.loaded && upscaling.settings.enableDLSSRR;
 	const RRRoute::Want want = a_point ?
-	                               RRRoute::Pick(settings.PointDenoiser, settings.PointDenoiserNonRR, kPointRR, kPointV2, a_previous, routeOn) :
-	                               RRRoute::Pick(settings.Denoiser, settings.SunDenoiserNonRR, static_cast<int>(DenoiserMode::DLSSRR),
-									   static_cast<int>(DenoiserMode::Penumbra), ValidDenoiser(a_previous), routeOn);
+	                               RRRoute::Pick(settings.PointDenoiser, settings.PointDenoiserNonRR, DenoiseRoute::kPoint.rr, DenoiseRoute::kPoint.fallback, a_previous, routeOn) :
+	                               RRRoute::Pick(settings.Denoiser, settings.SunDenoiserNonRR, DenoiseRoute::kSun.rr, DenoiseRoute::kSun.fallback, ValidDenoiser(a_previous), routeOn);
 	if (want != RRRoute::Want::kNothing && upscaling.loaded) {
 		upscaling.SetRayReconstruction(want == RRRoute::Want::kOn);
 		logger::info("[RayTracing] {} denoiser picked: Ray Reconstruction switched {} (global route)", a_point ? "Point-light" : "Sun",

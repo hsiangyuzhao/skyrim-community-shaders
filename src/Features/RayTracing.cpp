@@ -29,6 +29,7 @@
 #include "Utils/Screenshot.h"  // (53ax) the Ray Probe's centre crop
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
+#include "Features/RayTracing/DenoiseRoute.h"  // (S3.2) the denoise route machine
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
 #include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
@@ -4123,11 +4124,12 @@ void RayTracing::RunFrame()
 	// Noise / adaptive rays: world-locked noise and no extra rays only with Off; animated noise (R2-stepped) and
 	// extra rays with every denoiser that averages frames. DLSS RR and SIGMA need fresh noise every real frame;
 	// SIGMA takes one ray per pixel (its input is one shadow ray's penumbra).
-	const bool worldNoise = denoiser == DenoiserMode::Off;
-	bool adaptive = denoiser != DenoiserMode::Off;
+	// (S3.2 C2) The route machine's sampling for the route in effect (DenoiseRoute::SunSamplingFor; the same rule).
+	const DenoiseRoute::SunSampling sunSampling = DenoiseRoute::SunSamplingFor(static_cast<int>(denoiser), sigmaMode);
+	const bool worldNoise = sunSampling.worldNoise;
+	const bool adaptive = sunSampling.adaptive;
 	std::uint32_t baseRays = quality.baseRays, tracePattern = quality.tracePattern, farPattern = quality.farPattern;
-	if (sigmaMode) {
-		adaptive = false;
+	if (sunSampling.singleRay) {
 		baseRays = 1;
 		tracePattern = farPattern = 0;
 	}
@@ -5548,7 +5550,7 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		c.bounds[0] = -1e9f;
 		c.bounds[1] = 1e9f;
 		c.bounds[2] = kBeamRayMargin;
-		if (settings.PointRRWhiteNoise && EffectivePointDenoiser() == kPointRR)
+		if (settings.PointRRWhiteNoise && DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
 			pointFlags = kPointFlagWhiteNoise;
 	}
 	std::uint32_t flags = (points ? RayTracingRT::kHairFlagPoints : 0u) | (sun ? RayTracingRT::kHairFlagSun : 0u);
@@ -7161,7 +7163,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// (50e) RR: White-Noise Sampling: on the DLSS RR route (the denoiser of this frame, decided as FinishPointLights will) the disc samples
 	// come from an independent hash per pixel, frame, slot and source (Ray Reconstruction wants uncorrelated per-pixel noise; the tiled
 	// blue noise is a screen-space pattern shared by the lights). Other denoisers: unchanged.
-	if (settings.PointRRWhiteNoise && EffectivePointDenoiser() == kPointRR)
+	if (settings.PointRRWhiteNoise && DenoiseRoute::PointWhiteNoise(EffectivePointDenoiser()))  // (S3.2 C2)
 		flags |= kPointFlagWhiteNoise;
 	if (wide)  // (48a)
 		flags |= kPointFlagWide | (widePrev ? kPointFlagWidePrev : 0u);
