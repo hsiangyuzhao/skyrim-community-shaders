@@ -2133,6 +2133,16 @@ PointV2Plan::In RayTracing::PointV2PlanInput(int a_mode, bool a_wide, bool a_mot
 	return in;
 }
 
+float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
+{
+	auto* timers = Util::GpuPassTimers::GetSingleton();
+	if (a_smoothed)
+		return std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointStab), 0.0f) +
+		       std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointFix), 0.0f);
+	return std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointStab), 0.0f) +
+	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
+}
+
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
