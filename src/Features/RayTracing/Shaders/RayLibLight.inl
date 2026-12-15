@@ -137,3 +137,11 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 	return r;
 }
 #endif
+
+#if defined(RL_LV_POINT_REMAINDER)
+// kLvPointRemainder (E3), form B: the remainder's ratio ray to the CDF-picked light, an alias of SlotRay (kPointSlot's scene ray, its character
+// rays and body rules), called with its arguments; true = blocked (o_shadow its amount, o_tHit, o_len, o_skip). Form A (a function taking a
+// ReceiverCtx with the receiver's P / N / distance and passing SlotRay's per-pixel state through) changed TracePointLights{,Alpha} in all three
+// builds (measured).
+#	define LightVisibility_kLvPointRemainder SlotRay
+#endif
