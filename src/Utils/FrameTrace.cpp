@@ -1175,6 +1175,10 @@ namespace Util::FrameTrace
 				out << "# (S3.3) dn_sun / point / rem / rtao / refl_gpu_ms = per denoise-registry entry, the D3D11 GPU ms of its denoiser passes (sun: tiles +\n";
 				out << "#   filter + SIGMA + combine; point: Penumbra v2 main + stabilise + fix or the RR decode; rem: the remainder; rtao: the RTAO filter;\n";
 				out << "#   refl: shading + RT smoothing). The waits are not included. -1 = none of its passes ran.\n";
+				out << "# (S3.3) sched_deadline_violations = RT steps that missed their deadline, session total (s33-definitions S33.2; 0 expected).\n";
+				out << "#   prewarm_n / prewarm_m = the last shader prewarm's keys ready / reachable by the settings; prewarm_miss_visible / _menu = RT shader\n";
+				out << "#   compiles on a visible frame / with F11 open since the session started; prewarm_async_late = background reflection shaders not ready\n";
+				out << "#   at the first world frame after a loading screen (total); prewarm_topup_ms = the loading-screen top-up (first row after it, else -1).\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1269,7 +1273,8 @@ namespace Util::FrameTrace
 					   "vis_unanswered_lights,vis_overcap_characters,"  // (S3.1a C3)
 					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
 					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms,"  // (S3.3 C3)
-					   "dn_sun_gpu_ms,dn_point_gpu_ms,dn_rem_gpu_ms,dn_rtao_gpu_ms,dn_refl_gpu_ms\n";  // (S3.3 C4) the last ones
+					   "dn_sun_gpu_ms,dn_point_gpu_ms,dn_rem_gpu_ms,dn_rtao_gpu_ms,dn_refl_gpu_ms,"  // (S3.3 C4)
+					   "sched_deadline_violations,prewarm_n,prewarm_m,prewarm_miss_visible,prewarm_miss_menu,prewarm_async_late,prewarm_topup_ms\n";  // (S3.3 C7) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1547,6 +1552,10 @@ namespace Util::FrameTrace
 					// (S3.3 C4) Per registry entry, its denoiser's D3D11 GPU ms (Schedule::kEntryCosts), after rt_fog_gpu_ms.
 					extra.pop_back();
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.dnGpuMs[0], r.rt.dnGpuMs[1], r.rt.dnGpuMs[2], r.rt.dnGpuMs[3], r.rt.dnGpuMs[4]);
+					// (S3.3 C7) The schedule service's counters, after dn_refl_gpu_ms.
+					extra.pop_back();
+					extra += std::format(",{},{},{},{},{},{},{:.1f}\n", r.rt.schedViolations, r.rt.prewarmN, r.rt.prewarmM, r.rt.prewarmMissVisible, r.rt.prewarmMissMenu,
+						r.rt.prewarmAsyncLate, r.rt.prewarmTopUpMs);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

@@ -866,7 +866,9 @@ void RayTracing::DrawDiagnostics()
 		}
 		if (!rayProbeStatus.empty())
 			ImGui::TextWrapped("%s", rayProbeStatus.c_str());
-		// (54e) S0.4 device self-test (alphabetical: after Ray Probe).
+		// (S3.3 C7) Schedule Status (alphabetical: after Ray Probe, before Self-Test).
+		DrawScheduleStatus();
+		// (54e) S0.4 device self-test (alphabetical: after Ray Probe, Schedule Status).
 		ImGui::SeparatorText("Self-Test");
 		if (!selfTestReport.ran && selfTestRequested)
 			ImGui::TextDisabled("Self-Test: requested; runs on the next frame with Ray Tracing running");

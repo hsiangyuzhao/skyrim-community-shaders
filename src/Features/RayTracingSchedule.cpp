@@ -8,6 +8,7 @@
 #include "Menu.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/UI.h"
 
 #include <algorithm>
 #include <cassert>
@@ -134,6 +135,13 @@ void RayTracing::FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail
 		}
 		a_detail.dnGpuMs[e] = sum;
 	}
+	// (S3.3 C7) The schedule counters.
+	a_detail.schedViolations = scheduleTracker.total;  // session total (the row is written before this frame's consumers run)
+	a_detail.prewarmN = prewarmN;
+	a_detail.prewarmM = prewarmM;
+	a_detail.prewarmMissVisible = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kVisible)];
+	a_detail.prewarmMissMenu = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kMenu)];
+	a_detail.prewarmAsyncLate = asyncLate;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -485,5 +493,72 @@ void RayTracing::CountAsyncLate()
 	if (late > 0) {
 		asyncLate += late;
 		logger::info("[RayTracing] Schedule: {} reflection shader(s) still compiling in the background at the first world frame (async late)", late);
+	}
+}
+
+// ---------------------------------------------------------------------------------------------
+// (S3.3 C7) F11 > Ray Tracing > (main page) > Diagnostics > Schedule Status
+// ---------------------------------------------------------------------------------------------
+
+void RayTracing::DrawScheduleStatus()
+{
+	ImGui::SeparatorText("Schedule Status");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Read-only. The ray-tracing frame's schedule (54-S3.3): every step must finish before the pass that reads it (checked each");
+		ImGui::Text("  frame; nothing is reordered), the shaders the current settings can use are compiled behind the main menu and every loading");
+		ImGui::Text("  screen (never on a visible frame), and the GPU time of each part on Ray Tracing's own queue. Also in the F7 trace");
+		ImGui::Text("  (sched_*, prewarm_*, rt_blas / skin / tlas / hair / fog_gpu_ms, dn_*_gpu_ms) and in F12 (schedule).");
+	}
+	const auto warn = ImVec4(1.0f, 0.5f, 0.3f, 1.0f);
+	auto line = [&](bool a_warn, const std::string& a_text) {
+		if (a_warn)
+			ImGui::PushStyleColor(ImGuiCol_Text, warn);
+		ImGui::TextWrapped("%s", a_text.c_str());
+		if (a_warn)
+			ImGui::PopStyleColor();
+	};
+	const bool running = loaded && RtWanted() && status == Status::Active;
+	const std::string notRunning = running ? std::string() : " (Ray Tracing is not running: nothing is checked now)";
+	// Deadlines.
+	{
+		const auto& t = scheduleTracker;
+		line(t.total > 0, std::format("Deadlines: {} of {} steps checked each frame, violations {}{}{}", Schedule::Tracker::RuntimeChecked(), Schedule::kStepCount, t.total,
+							  t.total > 0 ? std::format(" (last: {})", Schedule::Get(t.last).name) : std::string(), notRunning));
+	}
+	// Prewarm.
+	{
+		const auto count = [&](Prewarm::CompileClass a_c) { return compileCounts[static_cast<std::size_t>(a_c)]; };
+		const std::uint64_t visible = count(Prewarm::CompileClass::kVisible), menu = count(Prewarm::CompileClass::kMenu);
+		if (prewarmRuns == 0)
+			line(false, "Prewarm: not run yet (runs at the main menu and on the first frame of every loading screen)");
+		else
+			line(visible > 0 || prewarmN < prewarmM,
+				std::format("Prewarm: {} of {} ready (last run: {}, {} compiled, {:.1f} ms); visible-frame compiles {}, F11-menu compiles {}, diagnostic {}, async late {}",
+					prewarmN, prewarmM, prewarmLastTopUp ? "loading-screen top-up" : "main menu", prewarmCompiled, prewarmLastMs, visible, menu,
+					count(Prewarm::CompileClass::kDiagnostic), asyncLate));
+		line(false, prewarmTopUps == 0 ? std::string("Loading-screen top-up: not run yet (the first frame of every loading screen)") :
+		                                 std::format("Loading-screen top-up: last {:.1f} ms ({} so far; it may lengthen a loading screen after a settings change)",
+											 prewarmTopUpLastMs, prewarmTopUps));
+	}
+	// SIGMA (Q3): made at the top-up only when the settings reach it.
+	{
+		std::string sigmaLine;
+		if (sigma && sigma->IsValid() && sigmaOut.texture)
+			sigmaLine = std::format("ready, {:.1f} MB", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0));
+		else if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
+			sigmaLine = "not reached by the settings: no instance, no VRAM";
+		else
+			sigmaLine = prewarmSigmaState;
+		line(!sigmaFault.empty(), "SIGMA instance: " + sigmaLine);
+	}
+	line(false, "Not prewarmed: diagnostics on demand (debug views and overlays, capture packs, the count / near-skip / debug-tool pipelines); "
+	            "SSGI, SSRT REBLUR / SVGF and the volumetric fog compile their own shaders");
+	// GPU scopes (D3D12 timestamps, always on; a few frames old).
+	{
+		const auto& s = backend.GetStats();
+		auto ms = [](float a_ms) { return a_ms < 0.0f ? std::string("-") : std::format("{:.2f}", a_ms); };
+		line(false, std::format("GPU scopes (ms): static BLAS builds {}, skinning + wind {}, TLAS {}, hair {}, fog {}. Approximate boundaries: BLAS end / "
+		                        "skinning start, and skinning end without Early Prep. Denoisers per registry entry: F7 dn_*_gpu_ms",
+						ms(s.lastBlasGpuMs), ms(s.lastSkinGpuMs), ms(s.lastTlasGpuMs), ms(s.lastHairGpuMs), ms(s.lastFogGpuMs)));
 	}
 }

@@ -3303,7 +3303,9 @@ void RayTracing::PublishCpuSplit()
 			if (part >= 0.0f)
 				denoise = std::max(denoise, 0.0f) + part;
 		detail.denoiseGpuMs = denoise;
-		FillScheduleDetail(detail);  // (S3.3 C4) dn_*_gpu_ms
+		FillScheduleDetail(detail);  // (S3.3 C4) dn_*_gpu_ms; (C7) the schedule counters
+		detail.prewarmTopUpMs = prewarmTopUpMsPending;  // (S3.3 C7) the top-up on the first row after it
+		prewarmTopUpMsPending = -1.0f;
 		if (activeThisFrame) {
 			detail.prepGpuMs = stats.lastPrepGpuMs;
 			detail.prepWork = stats.lastPrepWork;  // (46p) the same submission's work

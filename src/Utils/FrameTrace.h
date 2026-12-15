@@ -191,6 +191,12 @@ namespace Util::FrameTrace
 		// (S3.3 C4) Per denoise-registry entry, the D3D11 GPU ms of its denoiser passes (Schedule::kEntryCosts: sun, point slots, remainder, RTAO,
 		// reflections; the waits not included). -1 = none of its passes ran.
 		std::array<float, 5> dnGpuMs{ -1.0f, -1.0f, -1.0f, -1.0f, -1.0f };
+		// (S3.3 C7) The schedule service: deadline violations (session total); the last prewarm's keys ready / reachable; compiles on a visible frame
+		// and with F11 open, async reflection shaders late (session totals); the loading-screen top-up's ms on the first row after it (-1 otherwise).
+		uint64_t schedViolations = 0;
+		uint32_t prewarmN = 0, prewarmM = 0;
+		uint64_t prewarmMissVisible = 0, prewarmMissMenu = 0, prewarmAsyncLate = 0;
+		float prewarmTopUpMs = -1.0f;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

@@ -249,6 +249,12 @@ nlohmann::json RayTracing::DescribeJson() const
 			routes[std::string(line.id)] = { { "running", line.running }, { "route", line.route }, { "why", line.why } };
 		j["denoise_routes"] = std::move(routes);
 	}
+	// (S3.3 C7) The schedule service: deadline violations, the prewarm's coverage and misses (s33-definitions S33.4).
+	j["schedule"] = { { "deadline_violations", scheduleTracker.total }, { "prewarm_n", prewarmN }, { "prewarm_m", prewarmM },
+		{ "prewarm_miss_visible", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kVisible)] },
+		{ "prewarm_miss_menu", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kMenu)] },
+		{ "prewarm_compile_diagnostic", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kDiagnostic)] },
+		{ "prewarm_async_late", asyncLate }, { "prewarm_topup_ms", prewarmTopUpLastMs }, { "sigma", prewarmSigmaState } };
 	j["point_blue_noise"] = settings.PointBlueNoise ? (backend.PointBlueNoiseFailed() ? "failed" : "on") : "off";
 	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";

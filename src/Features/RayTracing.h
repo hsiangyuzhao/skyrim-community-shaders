@@ -1110,6 +1110,8 @@ public:
 	};
 	[[nodiscard]] std::vector<DenoiseLine> DenoiseLines() const;
 	void DrawDenoiseStatus() const;
+	/// (S3.3 C7) F11 > Ray Tracing > Diagnostics > Schedule Status (between Ray Probe and Self-Test): deadlines, prewarm, top-up, SIGMA, GPU scopes.
+	void DrawScheduleStatus();
 	/// (S3.2 SF2) The same, allocation-free (literals and pointers into members, valid until the members change), in registry order.
 	static constexpr std::size_t kDenoiseSignals = 11;  // DenoiseRegistry::kSignalCount (static_assert in Denoise.cpp)
 	struct DenoiseState
