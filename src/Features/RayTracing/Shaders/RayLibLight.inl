@@ -145,3 +145,9 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 // builds (measured).
 #	define LightVisibility_kLvPointRemainder SlotRay
 #endif
+
+#if defined(RL_LV_POINT_SLOT)
+// kLvPointSlot (E2), form B: a Selector slot's ray (the main ray and the edge rays), an alias of SlotRay (kPointSlot's scene ray, its character
+// rays and body rules), called with its arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
+#	define LightVisibility_kLvPointSlot SlotRay
+#endif

@@ -793,6 +793,7 @@ float ExitDistance(float3 origin, float3 dir)
 #include "RayLibTrace.inl"
 
 // (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the point rows.
+#define RL_LV_POINT_SLOT
 #define RL_LV_POINT_REMAINDER
 #define RL_LV_POINT_WATER
 #include "RayLibLight.inl"
@@ -2086,7 +2087,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_nearSkip = false;
 #endif
 		RL_COVER_ROW(2u);  // (S1.3 C0) coverage row kPointSlot
-		const bool blocked = SlotRay(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
 		if (!blocked && !skip && g_nearSkip)
