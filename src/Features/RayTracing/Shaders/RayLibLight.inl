@@ -98,3 +98,11 @@ LightVisResult LightVisibility_kLvFroxelSun(ReceiverCtx rc, LightSample l)
 	return r;
 }
 #endif
+
+#if defined(RL_LV_POINT_WATER)
+// kLvPointWater (E4), form B: a water point's scene ray to one of the pixel's slot lights, an alias of the generated Blocked (kPointSlot),
+// called with its arguments (origin, direction to the jittered emitter point, tMax, scene mask, tMin, footprint, kBeamCull for beam-like
+// sources, out tHit); true = blocked. The character rays that follow stay at the call site. Form A changed TracePointLights{,Debug}'s DXIL in
+// the policy and cover builds (both field orders measured).
+#	define LightVisibility_kLvPointWater Blocked
+#endif

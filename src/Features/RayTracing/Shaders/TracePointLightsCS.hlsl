@@ -792,6 +792,10 @@ float ExitDistance(float3 origin, float3 dir)
 #define RL_EPILOGUE return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #include "RayLibTrace.inl"
 
+// (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the point rows.
+#define RL_LV_POINT_WATER
+#include "RayLibLight.inl"
+
 // (53t item 4) Is P within the sphere grown by a_margin (radius 0 = none)?
 bool PointInSphere(float3 P, float4 sphere, float a_margin)
 {
@@ -1346,7 +1350,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		if (tMax <= 1.0)
 			continue;
 		float tHit;
-		bool blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+		bool blocked = LightVisibilityB(kLvPointWater)(origin, dir, tMax, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 		rays += 1u;
 		if (!blocked && characters) {
 			const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
