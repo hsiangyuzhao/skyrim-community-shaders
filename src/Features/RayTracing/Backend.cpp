@@ -295,9 +295,10 @@ namespace RayTracingRT
 		{
 			D3D12_QUERY_HEAP_DESC heapDesc{};
 			heapDesc.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
-			heapDesc.Count = static_cast<UINT>(kContexts * 10);  // (45l) per context: prep begin / end, trace begin / end; (46b) + point lights begin / end after them; (46f) + RTAO; (48a) + reflections
+			static_assert(Schedule::TsLayout::Total(kContexts) == 192, "S3.3: the timestamp heap is kContexts x 24 (s33-definitions S33.3)");
+			heapDesc.Count = static_cast<UINT>(Schedule::TsLayout::Total(kContexts));  // (S3.3 C3) 24 per context (Schedule::TsLayout): the 10 below + 5 finer pairs + 4 spare. (45l) per context: prep begin / end, trace begin / end; (46b) + point lights begin / end after them; (46f) + RTAO; (48a) + reflections
 			UINT64 frequency = 0;
-			timestampReadback_ = CreateBuffer(sizeof(std::uint64_t) * kContexts * 10, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+			timestampReadback_ = CreateBuffer(sizeof(std::uint64_t) * Schedule::TsLayout::Total(kContexts), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 			if (FAILED(device_->CreateQueryHeap(&heapDesc, IID_PPV_ARGS(&timestampHeap_))) || !timestampReadback_ ||
 				FAILED(queue_->GetTimestampFrequency(&frequency)) || frequency == 0) {
 				timestampHeap_.Reset();
@@ -1147,6 +1148,7 @@ namespace RayTracingRT
 		}
 		D3D12_RESOURCE_BARRIER pre = Transition(hairLayer_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &pre);
+		TsBegin(a_list, ContextIndex(a_context), Schedule::TsLayout::Pair::kHair);  // (S3.3 C3) after the PLIdx barrier and the layer's transition: exact
 		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
 		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : hairPipeline_.Get());  // (S3.1a C5)
@@ -1163,6 +1165,7 @@ namespace RayTracingRT
 		a_list->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
 		D3D12_RESOURCE_BARRIER post = Transition(hairLayer_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 		a_list->ResourceBarrier(1, &post);
+		TsEnd(a_list, ContextIndex(a_context), Schedule::TsLayout::Pair::kHair);
 		hairRecorded_ = true;
 	}
 
@@ -1917,7 +1920,7 @@ namespace RayTracingRT
 		// (46b) After the sun trace, in the same list: depth stays readable, the point textures are in UAV state
 		// (the caller's barriers). The sources were copied into this context's upload buffer.
 		const auto& pl = *a_input.pointLights;
-		const UINT queryBase = static_cast<UINT>(kContexts * 4 + a_index * 2);
+		const UINT queryBase = static_cast<UINT>(Schedule::TsLayout::Point(kContexts, a_index));
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 		// (46c) The alpha-tested variant only when asked (interiors), the frame holds alpha-tested instances and their
@@ -2507,7 +2510,7 @@ namespace RayTracingRT
 		if (bent)
 			pre[preCount++] = Transition(bent, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(preCount, pre);
-		const UINT queryBase = static_cast<UINT>(kContexts * 6 + a_index * 2);
+		const UINT queryBase = static_cast<UINT>(Schedule::TsLayout::AO(kContexts, a_index));
 		if (timestampHeap_)
 			list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 		// The alpha-tested variant only when asked, the frame holds alpha-tested instances and their records are in this
@@ -2942,7 +2945,7 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER waterPre = Transition(water, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			a_list->ResourceBarrier(1, &waterPre);
 		}
-		const UINT queryBase = static_cast<UINT>(kContexts * 8 + a_index * 2);
+		const UINT queryBase = static_cast<UINT>(Schedule::TsLayout::Reflect(kContexts, a_index));
 		if (timestampHeap_)
 			a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
 		const bool alpha = a_input.reflect->alpha && a_alphaFrame && reflectAlphaPipeline_ && alphaUv_ && a_context.alphaInfoBuffer;
@@ -3242,7 +3245,7 @@ namespace RayTracingRT
 		}
 	}
 
-	bool Backend::RecordFogList(CommandContext& a_context, std::size_t, const FrameInput& a_input, bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_block)
+	bool Backend::RecordFogList(CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_block)
 	{
 		// Its own list (same allocator as the prep / trace / RTAO / reflection lists, all closed by now), submitted last, signalling the
 		// fourth fence. Every shared texture is in COMMON between lists.
@@ -3272,6 +3275,7 @@ namespace RayTracingRT
 			Transition(fogLightId_[set].resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 		};
 		list->ResourceBarrier(4, pre);
+		TsBegin(list, a_index, Schedule::TsLayout::Pair::kFog);  // (S3.3 C3) after the four transitions: exact
 		list->SetComputeRootSignature(fogRootSignature_.Get());
 		list->SetComputeRoot32BitConstants(0, sizeof(FogTraceConstants) / 4, &fog->constants, 0);
 		list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
@@ -3302,6 +3306,7 @@ namespace RayTracingRT
 			Transition(fogLightId_[set].resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 		};
 		list->ResourceBarrier(4, post);
+		TsEnd(list, a_index, Schedule::TsLayout::Pair::kFog);
 		if (FAILED(hr = list->Close())) {
 			Fail("fog command list Close", hr);
 			return false;
@@ -4044,10 +4049,58 @@ namespace RayTracingRT
 			CollectTimestamps(order[k]);
 	}
 
+	void Backend::TsBegin(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair)
+	{
+		if (!timestampHeap_ || !a_list)
+			return;
+		a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(Schedule::TsLayout::New(kContexts, a_index, a_pair)));
+	}
+
+	void Backend::TsEnd(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair)
+	{
+		// (S3.3 C3) Resolved in the same list, right after the end (as the point / RTAO / reflection pairs are).
+		if (!timestampHeap_ || !timestampReadback_ || !a_list || a_index >= kContexts)
+			return;
+		const std::size_t base = Schedule::TsLayout::New(kContexts, a_index, a_pair);
+		a_list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(base + 1));
+		a_list->ResolveQueryData(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(base), 2, timestampReadback_.Get(), sizeof(std::uint64_t) * base);
+		contexts_[a_index].tsScopes |= static_cast<std::uint8_t>(1u << static_cast<std::uint32_t>(a_pair));
+	}
+
+	void Backend::CollectScopeTimestamps(std::size_t a_index)
+	{
+		// (S3.3 C3) Once per submission (its bits are cleared here): every pair it recorded, -1 for the ones it did not.
+		auto& context = contexts_[a_index];
+		const std::uint32_t scopes = context.tsScopes;
+		if (scopes == 0)
+			return;
+		context.tsScopes = 0;
+		using Pair = Schedule::TsLayout::Pair;
+		constexpr std::size_t kPairs = static_cast<std::size_t>(Pair::kCount);
+		float* const out[kPairs] = { &stats_.lastBlasGpuMs, &stats_.lastSkinGpuMs, &stats_.lastTlasGpuMs, &stats_.lastHairGpuMs, &stats_.lastFogGpuMs };
+		for (float* ms : out)
+			*ms = -1.0f;
+		if (!timestampReadback_ || timestampFrequency_ == 0)
+			return;
+		const SIZE_T offset = sizeof(std::uint64_t) * Schedule::TsLayout::New(kContexts, a_index, Pair::kBlas);
+		D3D12_RANGE range{ offset, offset + sizeof(std::uint64_t) * 2 * kPairs };
+		void* mapped = nullptr;
+		if (FAILED(timestampReadback_->Map(0, &range, &mapped)) || !mapped)
+			return;
+		const auto* t = reinterpret_cast<const std::uint64_t*>(static_cast<const std::byte*>(mapped) + offset);
+		const double toMs = 1000.0 / static_cast<double>(timestampFrequency_);
+		for (std::size_t p = 0; p < kPairs; ++p)
+			if ((scopes >> p) & 1u)
+				*out[p] = t[2 * p + 1] >= t[2 * p] ? static_cast<float>(static_cast<double>(t[2 * p + 1] - t[2 * p]) * toMs) : -1.0f;
+		D3D12_RANGE none{ 0, 0 };
+		timestampReadback_->Unmap(0, &none);
+	}
+
 	void Backend::CollectTimestamps(std::size_t a_index)
 	{
 		auto& context = contexts_[a_index];
 		CollectDebugProbe(a_index);  // (53z) a probe frame's record and pixel copies
+		CollectScopeTimestamps(a_index);  // (S3.3 C3)
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
 		const bool pointPending = context.pointPending;
@@ -4132,7 +4185,7 @@ namespace RayTracingRT
 				}
 			}
 			if (timestampReadback_ && timestampFrequency_ != 0) {
-				const SIZE_T aoOffset = sizeof(std::uint64_t) * (kContexts * 6 + a_index * 2);
+				const SIZE_T aoOffset = sizeof(std::uint64_t) * Schedule::TsLayout::AO(kContexts, a_index);
 				D3D12_RANGE aoRange{ aoOffset, aoOffset + sizeof(std::uint64_t) * 2 };
 				void* aoMapped = nullptr;
 				if (SUCCEEDED(timestampReadback_->Map(0, &aoRange, &aoMapped)) && aoMapped) {
@@ -4167,7 +4220,7 @@ namespace RayTracingRT
 				}
 			}
 			if (timestampReadback_ && timestampFrequency_ != 0) {
-				const SIZE_T offset = sizeof(std::uint64_t) * (kContexts * 8 + a_index * 2);
+				const SIZE_T offset = sizeof(std::uint64_t) * Schedule::TsLayout::Reflect(kContexts, a_index);
 				D3D12_RANGE range{ offset, offset + sizeof(std::uint64_t) * 2 };
 				void* mapped = nullptr;
 				if (SUCCEEDED(timestampReadback_->Map(0, &range, &mapped)) && mapped) {
@@ -4185,7 +4238,7 @@ namespace RayTracingRT
 		context.timestampsPending = false;
 		float pointMs = 0.0f;
 		if (pointPending) {
-			const SIZE_T pointOffset = sizeof(std::uint64_t) * (kContexts * 4 + a_index * 2);
+			const SIZE_T pointOffset = sizeof(std::uint64_t) * Schedule::TsLayout::Point(kContexts, a_index);
 			D3D12_RANGE pointRange{ pointOffset, pointOffset + sizeof(std::uint64_t) * 2 };
 			void* pointMapped = nullptr;
 			if (SUCCEEDED(timestampReadback_->Map(0, &pointRange, &pointMapped)) && pointMapped) {
@@ -4202,7 +4255,7 @@ namespace RayTracingRT
 		}
 		// (45l) Four per context: the prep submission (builds, skinning, TLAS) and the trace. Their sum is the
 		// GPU work of our queue; the gap between them (the wait for the D3D11 depth copy) is not counted.
-		const SIZE_T offset = sizeof(std::uint64_t) * 4 * a_index;
+		const SIZE_T offset = sizeof(std::uint64_t) * Schedule::TsLayout::Prep(a_index);
 		D3D12_RANGE range{ offset, offset + sizeof(std::uint64_t) * 4 };
 		void* mapped = nullptr;
 		if (FAILED(timestampReadback_->Map(0, &range, &mapped)) || !mapped)
@@ -4973,7 +5026,7 @@ namespace RayTracingRT
 		if (FAILED(hr = list->Reset(context.allocator.Get(), nullptr)))
 			return Fail("command list Reset", hr);
 		lap(split.reset);
-		const UINT queryBase = static_cast<UINT>(index * 4);
+		const UINT queryBase = static_cast<UINT>(Schedule::TsLayout::Prep(index));
 
 		// (45i) Skinned characters: uploads, skinning, BLAS builds / refits (none without draws).
 		static const std::vector<SkinDraw> kNoSkinDraws;
@@ -4990,6 +5043,8 @@ namespace RayTracingRT
 		} else {
 			if (timestampHeap_)
 				list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
+			context.tsScopes = 0;  // (S3.3 C3) this submission's finer scopes (Early Prep: PrepareFrame cleared them)
+			TsBegin(list, index, Schedule::TsLayout::Pair::kBlas);
 
 			const std::int64_t buildStart = QpcNow();
 			const std::uint32_t maxBuilds = a_input.maxBuilds ? a_input.maxBuilds : static_cast<std::uint32_t>(kMaxBuildsPerFrame);
@@ -4998,6 +5053,9 @@ namespace RayTracingRT
 			ProcessCompaction(list, completed, a_input.maxBuilds ? a_input.maxBuilds : kMaxCompactionsPerFrame, buildDeadline);
 			const std::uint32_t builtNow =
 				BuildQueued(list, a_input.buildCpuMs > 0.0f ? a_input.buildTriangleBudget : StaticTriangleBudget(a_input.buildTriangleBudget), maxBuilds, buildDeadline);  // (46q)
+			// (S3.3 C3) No barrier here: the skinning may start before the last build retires (blas end / skin begin are approximate).
+			TsEnd(list, index, Schedule::TsLayout::Pair::kBlas);
+			TsBegin(list, index, Schedule::TsLayout::Pair::kSkin);
 			frameTrisUsed_ = recWork_.buildTriangles;
 			budget_.staticDeferred = static_cast<std::uint32_t>(buildQueue_.size());
 			stats_.buildsLastFrame = builtNow;
@@ -5013,6 +5071,7 @@ namespace RayTracingRT
 			} else if (!skinGroups_.empty())
 				ReleaseUnseenSkinGroups();  // (46m) no character drawn; (46q) with the budget on, after a grace period
 			RecordWind(list, &a_input, kWindBuildsPerFrame, kWindUploadCpuMs);  // (47l) foliage sway: uploads, first builds, this frame's refits
+			TsEnd(list, index, Schedule::TsLayout::Pair::kSkin);  // (S3.3 C3) no barrier before it: approximate
 			const std::int64_t skinEnd = QpcNow();
 			stats_.cpuBuildMs = static_cast<float>(QpcToMs(buildEnd - buildStart));
 			stats_.cpuSkinMs = static_cast<float>(QpcToMs(skinEnd - buildEnd));
@@ -5328,6 +5387,7 @@ namespace RayTracingRT
 			auto barrier = UavBarrier();
 			list->ResourceBarrier(1, &barrier);
 		}
+		TsBegin(list, index, Schedule::TsLayout::Pair::kTlas);  // (S3.3 C3) after the barrier: exact (also with Early Prep)
 		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC tlasDesc{};
 		tlasDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
 		tlasDesc.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;
@@ -5341,7 +5401,8 @@ namespace RayTracingRT
 			auto barrier = UavBarrier(tlas_.Get());
 			list->ResourceBarrier(1, &barrier);
 		}
-		// (45n) Early Prep: prep begin / end were written by PrepareFrame (the TLAS list is not timed).
+		TsEnd(list, index, Schedule::TsLayout::Pair::kTlas);  // (S3.3 C3)
+		// (45n) Early Prep: prep begin / end were written by PrepareFrame (the TLAS list is not timed by the prep pair).
 		if (timestampHeap_ && !early)
 			list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 1);
 
@@ -5788,9 +5849,11 @@ namespace RayTracingRT
 		retireAhead_ = 2;  // everything retired from now until the trace waits for its done value
 		lap(split.reset);
 
-		const UINT queryBase = static_cast<UINT>(index * 4);
+		const UINT queryBase = static_cast<UINT>(Schedule::TsLayout::Prep(index));
 		if (timestampHeap_)
 			list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase);
+		context.tsScopes = 0;  // (S3.3 C3) this submission's finer scopes start here (the TLAS list adds its pair)
+		TsBegin(list, index, Schedule::TsLayout::Pair::kBlas);
 		const std::int64_t buildStart = QpcNow();
 		const std::uint32_t maxBuilds = a_input.maxBuilds ? a_input.maxBuilds : static_cast<std::uint32_t>(kMaxBuildsPerFrame);
 		const std::int64_t buildDeadline = buildStart + MsToQpc(a_input.buildCpuMs > 0.0f ? a_input.buildCpuMs : kPlayBuildCpuMs);
@@ -5798,6 +5861,8 @@ namespace RayTracingRT
 		ProcessCompaction(list, completed, a_input.maxBuilds ? a_input.maxBuilds : kMaxCompactionsPerFrame, buildDeadline);
 		stats_.buildsLastFrame =
 			BuildQueued(list, a_input.buildCpuMs > 0.0f ? a_input.buildTriangleBudget : StaticTriangleBudget(a_input.buildTriangleBudget), maxBuilds, buildDeadline);  // (46q)
+		TsEnd(list, index, Schedule::TsLayout::Pair::kBlas);  // (S3.3 C3) no barrier: approximate
+		TsBegin(list, index, Schedule::TsLayout::Pair::kSkin);
 		frameTrisUsed_ = recWork_.buildTriangles;
 		budget_.staticDeferred = static_cast<std::uint32_t>(buildQueue_.size());
 		const std::int64_t buildEnd = QpcNow();
@@ -5829,6 +5894,7 @@ namespace RayTracingRT
 			auto barrier = UavBarrier();
 			list->ResourceBarrier(1, &barrier);
 		}
+		TsEnd(list, index, Schedule::TsLayout::Pair::kSkin);  // (S3.3 C3) after the barrier: exact
 		if (timestampHeap_)
 			list->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 1);
 		if (FAILED(hr = list->Close()))
@@ -6065,6 +6131,7 @@ namespace RayTracingRT
 		d3d12OnlySignal_ = doneValue;
 		context.fenceValue = doneValue;
 		context.timestampsPending = false;
+		context.tsScopes = 0;  // (S3.3 C3) the build-only list is not timed
 		lastSubmitted_ = doneValue;
 		for (auto& blas : blas_)
 			if (blas.state == BlasState::Built && blas.buildFence == 0)

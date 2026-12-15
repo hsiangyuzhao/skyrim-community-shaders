@@ -1168,6 +1168,10 @@ namespace Util::FrameTrace
 				out << "#   material = the medium (height fog, weather layer, noise), scatter_near / scatter_far = lighting the cells of each grid (sun with\n";
 				out << "#   shadows, sky, local lights near only), integrate = adding up along the view rays, history = the temporal copies. depth, material\n";
 				out << "#   and integrate hold both grids. vf_grid_* = near grid x, y, slices and far grid slices (0 = far grid off).\n";
+				out << "# (S3.3) rt_blas / skin / tlas / hair / fog_gpu_ms = finer GPU timestamps on our D3D12 queue (last read submission, a few frames old; -1 = not\n";
+				out << "#   recorded there): static BLAS builds + compaction copies, skinning + wind (their BLAS refits included), the TLAS build, the hair pass\n";
+				out << "#   (inside rt_point), the fog list. Approximate (no barrier at the boundary): blas end / skin begin, and skin end without Early Prep.\n";
+				out << "#   They need not add up to rt_prep_gpu_ms (the instance write and the normals pass are in none of them).\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1260,7 +1264,8 @@ namespace Util::FrameTrace
 					   "lr_cost_ms,lr_mirror_ms,"  // (S2.1-fix)
 					   "lr_classify_ms,lr_classify_late,lr_classify_overflow,"  // (S2.2 C2)
 					   "vis_unanswered_lights,vis_overcap_characters,"  // (S3.1a C3)
-					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect\n";  // (S3.1a C5) the last ones
+					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
+					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms\n";  // (S3.3 C3) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1532,6 +1537,9 @@ namespace Util::FrameTrace
 						extra += std::format(",{},{},{},{}\n", cell(r.rt.visUnansweredPrepass), cell(r.rt.visUnansweredWater), cell(r.rt.visUnansweredHair),
 							cell(r.rt.visUnansweredReflect));
 					}
+					// (S3.3 C3) The finer D3D12 scopes (s33-definitions S33.3), after vis_unanswered_reflect: -1 = not recorded in that submission.
+					extra.pop_back();
+					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.blasGpuMs, r.rt.skinGpuMs, r.rt.tlasGpuMs, r.rt.hairGpuMs, r.rt.fogGpuMs);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

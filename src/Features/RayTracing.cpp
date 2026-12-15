@@ -3369,6 +3369,12 @@ void RayTracing::PublishCpuSplit()
 		if (detail.prepWork.valid && backend.SubmissionsTotal() >= detail.prepWork.submission)
 			detail.prepWork.sampleAge = static_cast<std::uint32_t>(backend.SubmissionsTotal() - detail.prepWork.submission);
 			detail.traceGpuMs = stats.lastTraceGpuMs;
+			// (S3.3 C3) The finer scopes of the same read-back.
+			detail.blasGpuMs = stats.lastBlasGpuMs;
+			detail.skinGpuMs = stats.lastSkinGpuMs;
+			detail.tlasGpuMs = stats.lastTlasGpuMs;
+			detail.hairGpuMs = stats.lastHairGpuMs;
+			detail.fogGpuMs = stats.lastFogGpuMs;
 		}
 		detail.quality = settings.QualityLevel;
 		detail.denoiserEffective = static_cast<int>(lastEffectiveDenoiser);

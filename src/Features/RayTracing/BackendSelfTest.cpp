@@ -200,6 +200,10 @@ namespace RayTracingRT
 			report.resources.push_back({ "live shared resources", liveOk, std::format("{} present", live) });
 			if (!liveOk)
 				fail("a live shared resource is missing its D3D11 side");
+			// (S3.3 C3) The timestamp heap and its read-back (Schedule::TsLayout): diagnostics only (the Backend runs without them), reported.
+			const std::uint64_t readbackBytes = timestampReadback_ ? timestampReadback_->GetDesc().Width : 0;
+			report.resources.push_back({ "timestamps", timestampHeap_ && readbackBytes == sizeof(std::uint64_t) * Schedule::TsLayout::Total(kContexts),
+				std::format("{} queries, read-back {} bytes", timestampHeap_ ? Schedule::TsLayout::Total(kContexts) : 0, readbackBytes) });
 		}
 
 		report.msResources = phase(mark);

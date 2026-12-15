@@ -185,6 +185,8 @@ namespace Util::FrameTrace
 		// (S3.1a C5) Count Unanswered Lights (count variants; -1 = off or not run): prepass (N1 + N2 + N3), water (N8), hair (the proxy:
 		// pixels with an unanswered field), reflection hits (N14).
 		int64_t visUnansweredPrepass = -1, visUnansweredWater = -1, visUnansweredHair = -1, visUnansweredReflect = -1;
+		// (S3.3 C3) Finer D3D12 scopes of the last read submission (ms, -1 = not recorded there): static BLAS builds, skinning + wind, TLAS, hair, fog.
+		float blasGpuMs = -1, skinGpuMs = -1, tlasGpuMs = -1, hairGpuMs = -1, fogGpuMs = -1;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

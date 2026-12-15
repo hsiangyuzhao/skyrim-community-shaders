@@ -347,15 +347,15 @@ namespace Schedule
 	/// five pairs + 4 spare). Indices are query indices; the readback holds one uint64 per query at the same index.
 	struct TsLayout
 	{
-		static constexpr std::uint32_t kLegacyPerContext = 10;
-		static constexpr std::uint32_t kNewPerContext = 14;
-		static constexpr std::uint32_t kPerContext = kLegacyPerContext + kNewPerContext;  // 24
-		static constexpr std::uint32_t Total(std::uint32_t a_contexts) { return a_contexts * kPerContext; }
-		static constexpr std::uint32_t Prep(std::uint32_t a_i) { return a_i * 4; }       // prep begin / end, then trace begin / end
-		static constexpr std::uint32_t Trace(std::uint32_t a_i) { return a_i * 4 + 2; }
-		static constexpr std::uint32_t Point(std::uint32_t a_contexts, std::uint32_t a_i) { return a_contexts * 4 + a_i * 2; }
-		static constexpr std::uint32_t AO(std::uint32_t a_contexts, std::uint32_t a_i) { return a_contexts * 6 + a_i * 2; }
-		static constexpr std::uint32_t Reflect(std::uint32_t a_contexts, std::uint32_t a_i) { return a_contexts * 8 + a_i * 2; }
+		static constexpr std::size_t kLegacyPerContext = 10;
+		static constexpr std::size_t kNewPerContext = 14;
+		static constexpr std::size_t kPerContext = kLegacyPerContext + kNewPerContext;  // 24
+		static constexpr std::size_t Total(std::size_t a_contexts) { return a_contexts * kPerContext; }
+		static constexpr std::size_t Prep(std::size_t a_i) { return a_i * 4; }       // prep begin / end, then trace begin / end
+		static constexpr std::size_t Trace(std::size_t a_i) { return a_i * 4 + 2; }
+		static constexpr std::size_t Point(std::size_t a_contexts, std::size_t a_i) { return a_contexts * 4 + a_i * 2; }
+		static constexpr std::size_t AO(std::size_t a_contexts, std::size_t a_i) { return a_contexts * 6 + a_i * 2; }
+		static constexpr std::size_t Reflect(std::size_t a_contexts, std::size_t a_i) { return a_contexts * 8 + a_i * 2; }
 		enum class Pair : std::uint32_t
 		{
 			kBlas,
@@ -365,12 +365,12 @@ namespace Schedule
 			kFog,
 			kCount
 		};
-		static constexpr std::uint32_t New(std::uint32_t a_contexts, std::uint32_t a_i, Pair a_pair)
+		static constexpr std::size_t New(std::size_t a_contexts, std::size_t a_i, Pair a_pair)
 		{
-			return a_contexts * kLegacyPerContext + a_i * kNewPerContext + static_cast<std::uint32_t>(a_pair) * 2;
+			return a_contexts * kLegacyPerContext + a_i * kNewPerContext + static_cast<std::size_t>(a_pair) * 2;
 		}
 	};
-	static_assert(static_cast<std::uint32_t>(TsLayout::Pair::kCount) * 2 <= TsLayout::kNewPerContext);
+	static_assert(static_cast<std::size_t>(TsLayout::Pair::kCount) * 2 <= TsLayout::kNewPerContext);
 	static_assert(TsLayout::Total(8) == 192, "S3.3: kContexts x 24 = 192 queries (s33-definitions S33.3)");
 	static_assert(TsLayout::New(8, 7, TsLayout::Pair::kFog) + 1 < TsLayout::Total(8));
 	static_assert(TsLayout::Reflect(8, 7) + 1 < TsLayout::New(8, 0, TsLayout::Pair::kBlas));

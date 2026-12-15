@@ -30,6 +30,7 @@
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
 #include "CharacterNormalsLayout.h"  // (S1.2) the published skinned-normals buffer's layout
+#include "ScheduleSteps.h"        // (S3.3) the named timestamp layout (Schedule::TsLayout)
 
 /**
  * @brief (45, RT prototype) The ray tracer's own D3D12 side: device, queue, BLAS/TLAS, trace pass.
@@ -818,6 +819,10 @@ namespace RayTracingRT
 		std::uint32_t gpuTimesRead = 0;       // (54f) lastGpuMs updates so far (the flight recorder tells a new measurement from a repeated one)
 		float lastPrepGpuMs = -1.0f;          // (45l) of which builds, skinning, TLAS (the part that does not wait for D3D11)
 		float lastTraceGpuMs = -1.0f;         // (45l) of which the trace dispatch
+		// (S3.3 C3) Finer scopes of the last read submission (ms, -1 = not recorded there; s33-definitions S33.1 / S33.3): static BLAS builds +
+		// compaction copies, skinning + wind (+ their BLAS refits), the TLAS build, the hair pass (inside the point interval), the fog list. The
+		// blas / skin boundary (and the skin end without Early Prep) has no barrier: those two are approximate.
+		float lastBlasGpuMs = -1.0f, lastSkinGpuMs = -1.0f, lastTlasGpuMs = -1.0f, lastHairGpuMs = -1.0f, lastFogGpuMs = -1.0f;
 		// (45n) Our queue standing idle between the end of the builds / skinning and the start of the trace: it
 		// was waiting for the game's depth copy (> 0 = the builds were not what the game queue waited for).
 		float lastQueueGapMs = -1.0f;
@@ -1722,6 +1727,7 @@ namespace RayTracingRT
 			stats_.lastQueueGapMs = -1.0f;
 			stats_.lastPointGpuMs = -1.0f;
 			stats_.lastAOGpuMs = -1.0f;
+			stats_.lastBlasGpuMs = stats_.lastSkinGpuMs = stats_.lastTlasGpuMs = stats_.lastHairGpuMs = stats_.lastFogGpuMs = -1.0f;  // (S3.3 C3)
 			stats_.pointRaysPerFrame = -1;
 			stats_.pointWaterRaysPerFrame = -1;
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
@@ -1873,6 +1879,7 @@ namespace RayTracingRT
 			std::uint32_t instanceCapacity = 0;
 			std::uint64_t fenceValue = 0;
 			bool timestampsPending = false;
+			std::uint8_t tsScopes = 0;  // (S3.3 C3) Schedule::TsLayout pairs written by this submission, not read yet (bit = Pair)
 			// (45h) This context's copy of the alpha records (upload heap, persistently mapped).
 			ComPtr<ID3D12Resource> alphaInfoBuffer;
 			void* alphaInfoMapped = nullptr;
@@ -2887,6 +2894,12 @@ namespace RayTracingRT
 		void StageReflectLamps(CommandContext& a_context, const FrameInput& a_input);
 		void StageNullReflectLamps();
 		void WritePointDescriptors();
+		// (S3.3 C3) A Schedule::TsLayout pair: begin / end in the list that records the work; End resolves the pair in that list and marks it on
+		// the context (CollectTimestamps reads it).
+		void TsBegin(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair);
+		void TsEnd(ID3D12GraphicsCommandList* a_list, std::size_t a_index, Schedule::TsLayout::Pair a_pair);
+		void CollectScopeTimestamps(std::size_t a_index);
+		[[nodiscard]] std::size_t ContextIndex(const CommandContext& a_context) const { return static_cast<std::size_t>(&a_context - contexts_.data()); }
 		// (53aj) Hair: Own Shadow Rays: the hair pass in a_list (DepthMask readable; a_pointRoot: the point trace was just recorded in this list, so the
 		// point root signature and its roots are set and PLIdx is in UAV state).
 		void RecordHairPass(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input, bool a_pointRoot, bool a_pointFrame,
