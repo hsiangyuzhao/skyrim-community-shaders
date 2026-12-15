@@ -6,6 +6,7 @@
 #include "SelectorGather.h"
 
 #include "Features/LightLimitFix.h"
+#include "LightRec.h"
 #include "PointLights.h"
 #include "State.h"
 #include "Utils/LightCensus.h"
@@ -331,6 +332,18 @@ namespace RayTracingPointLights
 				io_in.msPerTick = MsPerTick();
 				io_in.logSpot = &LogSpot;
 				io_in.stableId = &CensusStableId;
+			}
+			// (S3.1b C11) The light-input recording (LightRec.h): nothing unless a capture records.
+			void BeforeSelect(const Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
+				std::uint32_t a_frame, FrameIn& io_in)
+			{
+				if (RayTracingLightRec::Active())
+					RayTracingLightRec::BeforeSelect(a_selector, a_config, a_camera, a_viewProj, a_rect, a_frame, io_in);
+			}
+			void AfterSelect(const Selector& a_selector, std::uint32_t a_scan, const GpuSource* a_sources, const SelectorAsks& a_asks)
+			{
+				if (RayTracingLightRec::Active())
+					RayTracingLightRec::AfterSelect(a_selector, a_scan, a_sources, a_asks);
 			}
 			void AskClassify(RE::BSLight* a_light, float a_radius, std::uint32_t a_frame)
 			{

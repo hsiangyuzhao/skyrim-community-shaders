@@ -85,7 +85,13 @@ namespace RayTracingPointLights
 		a_source.SetHolder(a_selector);  // (S2.1-fix SF1) before the list is read, as Select did
 		Gather(a_source, a_config.interior, a_frame, a_config.classifyBudget, io_run.in);
 		a_source.Hooks(io_run.in);
+		// (S3.1b C11) The light-input recording's observer (LightRec.h), when the source has one: inputs before Select (it installs the QPC
+		// recorder in the FrameIn), outputs and asks after it.
+		if constexpr (requires { a_source.BeforeSelect(a_selector, a_config, a_camera, a_viewProj, a_rect, a_frame, io_run.in); })
+			a_source.BeforeSelect(a_selector, a_config, a_camera, a_viewProj, a_rect, a_frame, io_run.in);
 		const std::uint32_t scan = a_selector.Select(a_config, a_camera, a_viewProj, a_rect, a_frame, o_sources, io_run.in, io_run.asks);
+		if constexpr (requires { a_source.AfterSelect(a_selector, scan, o_sources, io_run.asks); })
+			a_source.AfterSelect(a_selector, scan, o_sources, io_run.asks);
 		for (const auto& a : io_run.asks.classify)
 			a_source.AskClassify(a.light, a.radius, a_frame);
 		for (const auto& a : io_run.asks.history)
