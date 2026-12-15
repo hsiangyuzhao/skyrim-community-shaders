@@ -16,6 +16,10 @@
 #include "Upscaling.h"
 #include "RRRoute.h"  // (53ad) the global DLSS RR route
 
+// (S3.2 C10) SSRT's denoiser values are DenoiseRoute's (the route machine and its harness use the same numbers).
+static_assert(static_cast<int>(ScreenSpaceRayTracing::kDenoiserOff) == DenoiseRoute::kSsrtOff && static_cast<int>(ScreenSpaceRayTracing::kDenoiserSVGF) == DenoiseRoute::kSsrtSvgf &&
+              static_cast<int>(ScreenSpaceRayTracing::kDenoiserREBLUR) == DenoiseRoute::kSsrtReblur && static_cast<int>(ScreenSpaceRayTracing::kDenoiserRR) == DenoiseRoute::kSsrtRR);
+
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/Game.h"
@@ -1813,41 +1817,24 @@ void ScreenSpaceRayTracing::ResolveDenoisers()
     const bool svgfDiffuse = SvgfChainReady(false);
     const bool svgfSpecular = SvgfChainReady(true);
 
+    // (S3.2 C10) The ladder per chain is DenoiseRoute::SsrtResolve (unit-tested against the 53ad switch it replaces,
+    // tools/rr_route_test.cpp): RR (specular only; RequestedDenoiser never answers RR for diffuse) -> the existing Off dispatch path
+    // (the raw signal for DLSS RR: no NRD pack, no REBLUR, no SVGF; the composite and the hit-distance guide unchanged); Off -> Off;
+    // SVGF -> SVGF or Off; REBLUR (and any other value) -> REBLUR, else SVGF, else Off. The frame's fallback reason: diffuse first, then
+    // specular (SsrtCombineReason: an SVGF failure or "nothing loaded" replaces it, a REBLUR fallback only fills an empty one).
+    // (47q) NRD's own "Enabled" switch is gone (always on): "REBLUR failed to start" when NRD is loaded and REBLUR still is not ready.
+    DenoiseRoute::SsrtFallback reason = DenoiseRoute::SsrtFallback::kNone;
+    const bool vr = REL::Module::IsVR(), nrdLoaded = globals::features::nrd.loaded;
     auto resolve = [&](bool a_specular, bool a_svgfOk) -> uint {
-        switch (RequestedDenoiser(a_specular)) {
-        case kDenoiserRR:
-            // (53ad) Specular only (RequestedDenoiser never answers RR for diffuse): the raw signal goes to DLSS RR, i.e. the
-            // existing Off dispatch path (no NRD pack, no REBLUR, no SVGF); the composite and the hit-distance guide are unchanged.
-            return kDenoiserOff;
-        case kDenoiserOff:
-            return kDenoiserOff;
-        case kDenoiserSVGF:
-            if (a_svgfOk)
-                return kDenoiserSVGF;
-            denoiserFallbackReason = "SVGF failed to load (see the log).";
-            return kDenoiserOff;
-        case kDenoiserREBLUR:
-        default:
-            if (ReblurResourcesReady(a_specular))
-                return kDenoiserREBLUR;
-            if (a_svgfOk) {
-                if (!denoiserFallbackReason) {
-                    if (REL::Module::IsVR())
-                        denoiserFallbackReason = "REBLUR is not available in VR.";
-                    else if (!globals::features::nrd.loaded)
-                        denoiserFallbackReason = "the NRD feature is not loaded.";
-                    else  // (47q) NRD's own "Enabled" switch is gone (always on)
-                        denoiserFallbackReason = "REBLUR failed to start (see the log).";
-                }
-                return kDenoiserSVGF;
-            }
-            denoiserFallbackReason = "neither REBLUR nor SVGF could be loaded (see the log).";
-            return kDenoiserOff;
-        }
+        const uint requested = RequestedDenoiser(a_specular);
+        const auto r = DenoiseRoute::SsrtResolve(static_cast<int>(std::min(requested, 0x7FFFFFFFu)), ReblurResourcesReady(a_specular), a_svgfOk, vr, nrdLoaded);
+        reason = DenoiseRoute::SsrtCombineReason(reason, r.reason);
+        return static_cast<uint>(r.effective);
     };
 
     effectiveDenoiserDiffuse = resolve(false, svgfDiffuse);
     effectiveDenoiserSpecular = resolve(true, svgfSpecular);
+    denoiserFallbackReason = DenoiseRoute::SsrtFallbackText(reason);
     specularUnderRR = RequestedDenoiser(true) == kDenoiserRR;
 }
 

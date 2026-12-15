@@ -167,16 +167,16 @@ namespace
 			if (a.worldNoise || !a.adaptive || a.singleRay)
 				RouteFail("SIGMA creation failure samples as Off", 4, 0, 0, 0);
 		}
-		for (int m = 0; m <= 3; ++m)
-			for (int n = 0; n <= 3; ++n)
+		for (int m = 0; m <= 5; ++m)  // (C10) + out-of-range saved values (they pass through to the REBLUR default)
+			for (int n = 0; n <= 5; ++n)
 				for (int sp = 0; sp < 2; ++sp)
 					for (int run = 0; run < 2; ++run) {
 						++checks;
 						if (DenoiseRoute::SsrtRequested(m, n, sp != 0, run != 0) != Oracle::RequestedDenoiser(m, n, sp != 0, run != 0))
 							RouteFail("SsrtRequested", m, n, sp, run);
 					}
-		for (int rd = 0; rd <= 3; ++rd)
-			for (int rs = 0; rs <= 3; ++rs)
+		for (int rd = 0; rd <= 5; ++rd)
+			for (int rs = 0; rs <= 5; ++rs)
 				for (int bits = 0; bits < 64; ++bits) {
 					++checks;
 					const bool reD = bits & 1, reS = bits & 2, svD = bits & 4, svS = bits & 8, vr = bits & 16, nrd = bits & 32;

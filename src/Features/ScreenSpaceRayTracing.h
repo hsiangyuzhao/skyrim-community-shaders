@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NRD.h"
+#include "RayTracing/DenoiseRoute.h"  // (S3.2 C10) the route machine (SSRT's participant)
 
 struct ScreenSpaceRayTracing : Feature
 {
@@ -1190,11 +1191,12 @@ struct ScreenSpaceRayTracing : Feature
     /// diffuse: always NonRR (diffuse never goes to RR).
     [[nodiscard]] uint RequestedDenoiser(bool a_specular) const
     {
+        // (S3.2 C10) DenoiseRoute::SsrtRequested (unit-tested against this function's 53ad body, tools/rr_route_test.cpp). The values
+        // are the same numbers (static_asserts in ScreenSpaceRayTracing.cpp); an out-of-range saved value passes through as before.
         if (settings.DenoiserMethod != kDenoiserRR)
             return settings.DenoiserMethod;
-        if (a_specular && rrRunningThisFrame)
-            return kDenoiserRR;
-        return settings.DenoiserMethodNonRR == kDenoiserRR ? kDenoiserREBLUR : settings.DenoiserMethodNonRR;
+        return static_cast<uint>(DenoiseRoute::SsrtRequested(static_cast<int>(kDenoiserRR), static_cast<int>(std::min(settings.DenoiserMethodNonRR, 0x7FFFFFFFu)),
+            a_specular, rrRunningThisFrame));
     }
     /// @brief (53ad) The specular chain is handed to DLSS RR this frame (resolved by ResolveDenoisers; its effective value is then Off:
     /// no NRD pack, no REBLUR, no SVGF; white-noise rays).
