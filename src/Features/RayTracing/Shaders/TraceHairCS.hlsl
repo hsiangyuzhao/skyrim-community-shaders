@@ -44,6 +44,8 @@
 //   Sun.xyz = to the sun, Sun.w = tan of the sun cone's half angle; Extra.x = the sun ray's length.
 
 #define PL_HAIR_PASS 1
+#define RL_LV_HAIR_POINT
+#define RL_LV_HAIR_SUN
 #ifndef RT_ALPHA
 #	define RT_ALPHA 1
 #endif
@@ -280,7 +282,18 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 				float tHit;
 				g_visTrans = 1.0;  // (53ax) this ray's transmittance through the coverage candidates
 				g_visTransmit = transmit;
-				bool blocked = Blocked(P, rd, tMaxL, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				LightSample light = (LightSample)0;
+				light.L = rd;
+				light.dist = tMaxL;
+				ReceiverCtx rc = (ReceiverCtx)0;
+				rc.P = P;
+				rc.receiverClass = kRcForward;
+				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
+				rc.mask = kSceneMask;
+				rc.footprint = footprint;
+				LightVisResult lv = LightVisibility(rc, light, kLvHairPoint);
+				tHit = lv.tHit;
+				bool blocked = lv.V == 0.0;
 				rays += 1u;
 				[branch] if (!blocked)
 				{
@@ -328,7 +341,17 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 			bool blocked = engineShadow;
 			[branch] if (!blocked)
 			{
-				blocked = Blocked(P, sd, C.Extra.x, kSceneMask, 0.0, footprint, RAY_FLAG_NONE, tHit);
+				LightSample sun = (LightSample)0;
+				sun.L = sd;
+				sun.dist = C.Extra.x;
+				ReceiverCtx rc = (ReceiverCtx)0;
+				rc.P = P;
+				rc.receiverClass = kRcForward;
+				rc.mask = kSceneMask;
+				rc.footprint = footprint;
+				const LightVisResult lv = LightVisibility(rc, sun, kLvHairSun);
+				tHit = lv.tHit;
+				blocked = lv.V == 0.0;
 				rays += 1u;
 			}
 			[branch] if (!blocked)

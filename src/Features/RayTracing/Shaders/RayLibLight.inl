@@ -106,3 +106,34 @@ LightVisResult LightVisibility_kLvFroxelSun(ReceiverCtx rc, LightSample l)
 // the policy and cover builds (both field orders measured).
 #	define LightVisibility_kLvPointWater Blocked
 #endif
+
+#if defined(RL_LV_HAIR_POINT)
+// kLvHairPoint (E5), form A: a hair / skin receiver's scene ray to one of the slot lights of the pixel behind (kPointSlot through the point
+// trace's Blocked; rc.flags kBeamCull for beam-like sources); l.L the unit direction, l.dist the ray's tMax. V = 0 when blocked; tHit as Blocked
+// returns it. The character rays (HairCharBlocked / ExtCharBlocked) that follow stay at the call site.
+LightVisResult LightVisibility_kLvHairPoint(ReceiverCtx rc, LightSample l)
+{
+	LightVisResult r;
+	float tHit;
+	r.V = Blocked(rc.P, l.L, l.dist, rc.mask, rc.tMin, rc.footprint, rc.flags, tHit) ? 0.0 : 1.0;
+	r.tHit = tHit;
+	r.estimator = kEstHairRay;
+	r.answered = true;
+	return r;
+}
+#endif
+
+#if defined(RL_LV_HAIR_SUN)
+// kLvHairSun (E5), form A: the hair / skin receiver's sun ray (kSunForward: the point Blocked with the scene mask); l.L the unit direction to
+// the sun, l.dist the ray length. The character rays that follow stay at the call site.
+LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
+{
+	LightVisResult r;
+	float tHit;
+	r.V = Blocked(rc.P, l.L, l.dist, rc.mask, rc.tMin, rc.footprint, RAY_FLAG_NONE, tHit) ? 0.0 : 1.0;
+	r.tHit = tHit;
+	r.estimator = kEstHairRay;
+	r.answered = true;
+	return r;
+}
+#endif
