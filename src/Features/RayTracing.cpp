@@ -6,6 +6,7 @@
 #include "Features/RayTracing/Wind.h"
 #include "Features/RayTracing/RtJobs.h"  // (S1.4a C1) the job pool starts with the resources (its worker count goes into the log)
 #include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
+#include "Features/RayTracing/LightRec.h"  // (S3.1b C12) a standalone snapshot's light-input recording closes at the next frame start
 #include "Utils/LightRegistry.h"  // (S3.1a C6) PeekPresenceShare (the unanswered count)
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
@@ -2978,6 +2979,11 @@ bool RayTracing::ComputeRects(float o_traceRect[4], float o_coreRect[4], double 
 
 void RayTracing::Prepass()
 {
+	if (lightRecSnapshot) {
+		// (S3.1b C12) A standalone snapshot records one Select; it closes itself after it. Without a Select in the snapshot frame it closes here.
+		lightRecSnapshot = false;
+		RayTracingLightRec::End(&pointSelector);
+	}
 	PairFrameStart();  // (54c) Capture Fidelity Pair: its phases (reads last frame's activeThisFrame; fires the pair's snapshot before SnapshotFrameStart)
 	if (flightRecorderOn || flightRecorderStarted) [[unlikely]]
 		FlightRecordFrame();  // (54e) the last frame's record (before this frame resets its flags)

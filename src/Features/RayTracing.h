@@ -2114,6 +2114,7 @@ private:
 	std::uint32_t pairRecordedGameFrame = 0;
 	bool pairRestartThisFrame = false;
 	bool pairSnapshotFired = false;
+	bool lightRecSnapshot = false;  // (S3.1b C12) a standalone scene snapshot's light-input recording runs (closed at the next frame start)
 	nlohmann::json pairCpu;
 	void PairFrameStart();  // Prepass, first: the phases; sets pairRestartThisFrame
 	void PairRestart();     // Prepass, instead of this frame's ray tracing (the switch-off path, then the Backend stopped)

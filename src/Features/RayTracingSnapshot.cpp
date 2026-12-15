@@ -5,6 +5,7 @@
 #include "Deferred.h"
 #include "Features/ExponentialHeightFog.h"
 #include "Features/LightLimitFix.h"
+#include "Features/RayTracing/LightRec.h"  // (S3.1b C12)
 #include "Features/Upscaling.h"
 #include "Features/Upscaling/MotionVectors.h"
 #include "Menu.h"
@@ -163,6 +164,16 @@ void RayTracing::SnapshotFrameStart()
 	} catch (const std::exception& e) {
 		sceneSnapshot.Fail(std::string("exception at frame start: ") + e.what());
 		return;
+	}
+	// (S3.1b C12, s31b-definitions B1) A standalone snapshot records this frame's point-light selection (start blob, the frame, end blob) in
+	// lightrec\ (outside the manifest); a fidelity pair records its own from its restart.
+	if (!sceneSnapshot.PairMode()) {
+		std::string lightRecError;
+		if (RayTracingLightRec::Begin(sceneSnapshot.Out().Root(), 1, lightRecError)) {
+			lightRecSnapshot = true;
+			sceneSnapshot.Section("lightrec", true, "lightrec\\ (this frame's point-light selection: start blob, one frame, end blob; outside the manifest)");
+		} else
+			sceneSnapshot.Section("lightrec", false, lightRecError);
 	}
 	try {
 		SnapshotFirstPieces();

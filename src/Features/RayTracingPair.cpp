@@ -7,6 +7,7 @@
 #include "Menu.h"
 #include "State.h"
 #include "Utils/Screenshot.h"
+#include "RayTracing/LightRec.h"
 
 #include <format>
 
@@ -69,6 +70,7 @@ namespace
 
 void RayTracing::PairFail(const std::string& a_reason)
 {
+	RayTracingLightRec::End(nullptr);  // (S3.1b C12) a failed pair keeps what it recorded, without an end blob
 	std::string ignored;
 	backend.AttachRecorder(nullptr, ignored);
 	pairRecorder.Close(a_reason);
@@ -203,6 +205,7 @@ void RayTracing::PairFrameStart()
 					return;
 				}
 				pairCpu["selectorAfter"] = { { "file", "cpu/selector_after.bin" }, { "layout", layout }, { "when", "frame start of the frame after the recorded one" } };
+				RayTracingLightRec::End(&pointSelector);  // (S3.1b C12) after the recorded frame's Select: the end blob
 				// Nothing more is recorded: the Backend runs on without the recorder from here.
 				std::string ignored;
 				backend.AttachRecorder(nullptr, ignored);
@@ -236,6 +239,12 @@ void RayTracing::PairRestart()
 		PairFail("recorder: " + error);
 		return;
 	}
+	// (S3.1b C12, s31b-definitions B1) The light-input recording: every Select from the first one after this restart (the Selector was just
+	// cleared by the switch-off path) through the recorded frame's.
+	if (!RayTracingLightRec::Begin(pairFolder, 0, error)) {
+		PairFail(error);
+		return;
+	}
 	pairPhase = PairPhase::Rebuilding;
 	pairRestartQpc = PairQpc();
 	pairLastCreations = 0;
@@ -247,6 +256,7 @@ void RayTracing::PairFinish()
 {
 	const bool snapshotOk = sceneSnapshot.GetState() == RayTracingSnapshot::Capture::State::Done;
 	const std::string recorderError = pairRecorder.Error();  // a GPU-wait timeout, a failed stream / capture write: the pair is not usable
+	const std::string lightRecError = RayTracingLightRec::Error();  // (S3.1b C12)
 	pairCpu["rtFrame"] = "rt_frame.json (the snapshot section: frame index and rules word of the recorded frame's trace)";
 	pairCpu["selectorAtTrace"] = "lights/selector_state.json (the snapshot section: after the recorded frame's selection, at trace time)";
 	pairCpu["previousPLIdx"] = "backend/captures.jsonl set \"entry\": resource PointSources (last frame's light indices; the Backend copies them before the trace)";
@@ -263,6 +273,9 @@ void RayTracing::PairFinish()
 		{ "streamBytes", pairRecorder.Bytes() }, { "executeFrames", pairRecorder.Frames() }, { "captures", pairRecorder.CaptureSummary() },
 		{ "snapshot", snapshotOk ? "manifest.json (this folder)" : "failed: " + sceneSnapshot.StatusLine() }, { "cpu", "cpu/cpu.json" },
 		{ "sameFrame", "the snapshot fired on the recorded frame's frame start; the stream's entry / afterReady / outputs captures are of that frame's ExecuteFrame" } };
+	// (S3.1b C12) Minor version 1: the light-input recording (lightrec\, s31b-definitions B1).
+	pair["minor"] = 1;
+	pair["lightrec"] = { { "folder", "lightrec/" }, { "frames", RayTracingLightRec::Frames() }, { "bytes", RayTracingLightRec::Bytes() }, { "error", lightRecError } };
 	std::string error;
 	if (!recorderError.empty())
 		error = "recorder: " + recorderError;
@@ -270,6 +283,8 @@ void RayTracing::PairFinish()
 		error = "the snapshot did not finish (" + sceneSnapshot.StatusLine() + ")";
 	else if (!cpuOk)
 		error = "cpu\\cpu.json not written (disk full?)";
+	else if (!lightRecError.empty())
+		error = "lightrec: " + lightRecError;
 	if (!error.empty())
 		pair["error"] = error;
 	const std::string pairText = pair.dump(1);
@@ -280,7 +295,8 @@ void RayTracing::PairFinish()
 		return;
 	}
 	pairPhase = PairPhase::Done;
-	pairStatus = "done: " + pairFolder.string();
+	pairStatus = std::format("done: {} (light-input recording: {} selections, {:.1f} MB)", pairFolder.string(), RayTracingLightRec::Frames(),
+		static_cast<double>(RayTracingLightRec::Bytes()) / 1e6);  // (S3.1b C12)
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
 	PairNotify("Community Shaders: fidelity pair done");
 }
