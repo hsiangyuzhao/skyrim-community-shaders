@@ -417,6 +417,7 @@ bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out 
 #include "RayLibTrace.inl"
 
 // (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the reflection-hit rows.
+#define RL_LV_REFLECT_SUN
 #define RL_LV_REFLECT_LAMP
 #include "RayLibLight.inl"
 #endif
@@ -717,13 +718,13 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (leaf)
 				{
 					const float side = dot(n, L) > 0.0 ? 1.0 : -1.0;
-					if (SunVisibleAlpha(origin + R * tHit, n * side, L, dist + tHit, sceneMask, footprint + tHit * 0.002, budget))
+					if (LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n * side, L, dist + tHit, sceneMask, footprint + tHit * 0.002, budget))
 						result |= kSunLit;
 				}
 				else if (flags & kFlagSunAlphaAll)
 				{
 					// (53p) Sun Through Leaves: any other hit's sun ray sees the cut-outs with their holes.
-					if (dot(n, L) > 0.0 && SunVisibleAlpha(origin + R * tHit, n, L, dist + tHit, sceneMask, footprint + tHit * 0.002, max(budget, 8u)))
+					if (dot(n, L) > 0.0 && LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n, L, dist + tHit, sceneMask, footprint + tHit * 0.002, max(budget, 8u)))
 						result |= kSunLit;
 				}
 				else
@@ -731,7 +732,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #	endif
 				[branch] if (dot(n, L) > 0.0)
 				{
-					if (SunVisible(origin + R * tHit, n, L, dist + tHit, sceneMask))
+					if (LightVisibilityB(kLvReflectSun)(origin + R * tHit, n, L, dist + tHit, sceneMask))
 						result |= kSunLit;
 				}
 #	if defined(RT_ALPHA)
@@ -755,16 +756,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
-					ReceiverCtx rc = (ReceiverCtx)0;
-					rc.P = hitPos;
-					rc.N = n;
-					rc.receiverClass = kRcReflectHit;
-					rc.pathDist = dist + tHit;
-					rc.mask = sceneMask;
-					LightSample lamp = (LightSample)0;
-					lamp.L = toLamp;
-					lamp.dist = lampDist;
-					if (LightVisibility(rc, lamp, kLvReflectLamp).V > 0.0)
+					if (LightVisibilityB(kLvReflectLamp)(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
 						result |= kLampLit;
 				}
 			}

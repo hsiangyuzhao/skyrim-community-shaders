@@ -44,20 +44,29 @@ struct LightVisResult
 	bool answered;
 };
 
-LightVisResult LightVisibility(ReceiverCtx rc, LightSample l, const uint row)
-{
-	LightVisResult r;
-	r.V = 1.0;
-	r.tHit = 0.0;
-	r.estimator = kEstNone;
-	r.answered = false;
-#if defined(RL_LV_REFLECT_LAMP)
-	// kLvReflectLamp (E9): one ray to the strongest lamp; l.L is the full vector to the lamp (LampVisible divides by l.dist).
-	if (row == kLvReflectLamp) {
-		r.V = LampVisible(rc.P, rc.N, l.L, l.dist, rc.pathDist, rc.mask) ? 1.0 : 0.0;
-		r.estimator = kEstRay;
-		r.answered = true;
-	}
+// The entry: LightVisibility(rc, l, row) with `row` the row's name token (kLv...), resolved at compile time to the row's entry
+// LightVisibility_<row>. Form A: a function around the generated ray function, taking a ReceiverCtx and a LightSample. Form B (rows where
+// form A changed dxc's output, measured): LightVisibilityB(row), an alias of the generated function itself, called with its own arguments;
+// the struct form is introduced at such a row only where it keeps the DXIL.
+#define LightVisibility(rc, l, row) LightVisibility_##row(rc, l)
+// Form B rows: LightVisibilityB(row)(the generated function's own arguments), the alias of that function (its answer as it returns it).
+#define LightVisibilityB(row) LightVisibility_##row
+
+#if defined(RL_LV_REFLECT_SUN)
+// kLvReflectSun (E8), form B: the hit's sun ray, cut-outs solid: an alias of the generated SunVisible (kReflectSun_Plain), called with that
+// function's arguments (the hit, its normal, the unit direction to the sun, the path distance, the scene mask); true = lit.
+// kLvReflectSun_Alpha (RT_ALPHA kernels): the same row's cut-out form, SunVisibleAlpha (kReflectSun_Alpha; + footprint, budget).
+// Form A (a function, or a ReceiverCtx built at the call site) changed TraceReflectMat{,Alpha}'s DXIL: measured, rowcheck_s31 row2a.
+#	define LightVisibility_kLvReflectSun SunVisible
+#	if defined(RT_ALPHA)
+#		define LightVisibility_kLvReflectSun_Alpha SunVisibleAlpha
+#	endif
 #endif
-	return r;
-}
+
+#if defined(RL_LV_REFLECT_LAMP)
+// kLvReflectLamp (E9), form B: one ray to the strongest lamp, an alias of the generated LampVisible (kReflectLamp), called with its arguments
+// (the hit, its normal, the full vector to the lamp, the lamp's distance, the path distance, the scene mask); true = lit. Form A (a function
+// with a ReceiverCtx / LightSample) kept the DXIL at row 1 alone (rowcheck_s31 row1a) but not beside row 2's entry (the declaration order of
+// the RayQuery intrinsics moved, row2b): moved to form B at row 2.
+#	define LightVisibility_kLvReflectLamp LampVisible
+#endif
