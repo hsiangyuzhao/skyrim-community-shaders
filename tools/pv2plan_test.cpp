@@ -670,6 +670,161 @@ int main(int argc, char** argv)
 		failures += unexplained ? 1 : 0;
 	}
 
+	// (C) (S3.2 SF1) The narrow fallbacks on a shader-compile failure (spec-s32 section 2.3), the chain included: a simulated compiler that
+	// refuses the variants matching up to 3 rules; FinishPointLightsV2's replanning loop driven by OnShaderFailed / ApplyFallback.
+	// Invariant: the denoiser fails (the ladder's next rung) exactly when its plainest plan (every optional part off) does not compile;
+	// otherwise it keeps its mode with a plan that compiles. The replanning always ends (16 attempts). Build with /DPV2_MUTATE_SF1 (the C5 -
+	// C10 behaviour: no narrow fallback inside the chain): must FAIL.
+	{
+		struct Rule
+		{
+			const char* file;
+			const char* macro;  // "" = every variant of the file
+		};
+		static const Rule kRules[] = { { "PointDenoiseV2FastCS.hlsl", "PL_WIDE" }, { "PointDenoiseV2FastCS.hlsl", "PL_MATCH" },
+			{ "PointDenoiseV2FastCS.hlsl", "PL_CLEAN" }, { "PointDenoiseV2FastCS.hlsl", "PL_TILECLASS" }, { "PointDenoiseV2FastCS.hlsl", "" },
+			{ "PointDenoiseV2CS.hlsl", "PL_WIDE" }, { "PointDenoiseV2CS.hlsl", "PL_MATCH" }, { "PointDenoiseV2CS.hlsl", "PL_CLEAN" },
+			{ "PointDenoiseV2CS.hlsl", "" }, { "PointDenoiseV2StabCS.hlsl", "PL_ANTILAG" }, { "PointDenoiseV2StabCS.hlsl", "" },
+			{ "PointDenoiseV2FixCS.hlsl", "PL_FIXRING" }, { "PointDenoiseV2FixCS.hlsl", "PL_FIXPERF" }, { "PointDenoiseV2FixCS.hlsl", "" },
+			{ "PointTapPackCS.hlsl", "" }, { "PointTileClassCS.hlsl", "" }, { "PointWideTilesCS.hlsl", "" } };
+		constexpr int kRuleCount = static_cast<int>(sizeof(kRules) / sizeof(kRules[0]));
+		auto hasToken = [](const std::string& a_list, const char* a_macro) {
+			std::stringstream ss(a_list);
+			std::string t;
+			while (std::getline(ss, t, ','))
+				if (t == a_macro)
+					return true;
+			return false;
+		};
+		auto compiles = [&](const Pass& a_pass, const std::vector<int>& a_rules) {
+			for (int r : a_rules)
+				if (a_pass.file == kRules[r].file && (!*kRules[r].macro || hasToken(a_pass.defines, kRules[r].macro)))
+					return false;
+			return true;
+		};
+		auto planCompiles = [&](const Plan& a_p, const std::vector<int>& a_rules) {
+			for (const auto& pass : a_p.passes)
+				if (!compiles(pass, a_rules))
+					return false;
+			return true;
+		};
+		struct Outcome
+		{
+			bool ok = false, exhausted = false;
+			Plan plan;
+		};
+		auto simulate = [&](In a_in, const std::vector<int>& a_rules) {
+			Outcome o;
+			for (int attempt = 0; attempt < 16; ++attempt) {
+				o.plan = Build(a_in);
+				bool replan = false;
+				for (const auto& pass : o.plan.passes) {
+					if (compiles(pass, a_rules))
+						continue;
+					const Fallback f = OnShaderFailed(o.plan, pass.shader, a_in.wide);
+					if (f == Fallback::kFail)
+						return o;  // the chain / decode failed
+					ApplyFallback(a_in, f);
+					replan = true;
+					break;
+				}
+				if (!replan) {
+					o.ok = true;
+					return o;
+				}
+			}
+			o.exhausted = true;
+			return o;
+		};
+		std::uint64_t sims = 0, bad = 0, kept = 0, failed = 0, narrowed = 0;
+		int printed = 0;
+		std::vector<std::vector<int>> sets{ {} };
+		for (int a = 0; a < kRuleCount; ++a) {
+			sets.push_back({ a });
+			for (int b = a + 1; b < kRuleCount; ++b) {
+				sets.push_back({ a, b });
+				for (int c = b + 1; c < kRuleCount; ++c)
+					sets.push_back({ a, b, c });
+			}
+		}
+		static constexpr int kModes[3] = { kModeOff, kModeV2, kModeRR };
+		for (int mi = 0; mi < 3; ++mi)
+			for (std::uint32_t bits = 0; bits < (1u << 9); ++bits)
+				for (const auto& rules : sets) {
+					In in;
+					in.mode = kModes[mi];
+					in.wide = (bits & 1u) != 0u;
+					in.motion = (bits & 2u) != 0u;
+					in.k4 = (bits & 4u) != 0u;
+					in.wideSRV = (bits & 8u) != 0u;
+					in.tileClass = (bits & 16u) != 0u;
+					in.antiLag = (bits & 32u) != 0u;
+					in.fixPerf = (bits & 64u) != 0u;
+					in.ringFix = (bits & 128u) != 0u;
+					in.entry = (bits & 256u) != 0u;
+					in.history = in.wideHistoryValid = in.lenValid = true;
+					In plain = in;
+					plain.matchFailed = plain.cleanFailed = plain.wideTilesFailed = plain.tileClassFailed = true;
+					plain.antiLagFailed = plain.fixPerfFailed = plain.ringFixFailed = true;
+					plain.wide = false;
+					const bool plainOk = planCompiles(Build(plain), rules);
+					const Outcome o = simulate(in, rules);
+					++sims;
+					std::string why;
+					if (o.exhausted)
+						why = "replanning did not end";
+					else if (o.ok != plainOk)
+						why = o.ok ? "ran although its plainest plan does not compile" : "failed although its plainest plan compiles";
+					else if (o.ok && (o.plan.chain != (in.mode == kModeV2) || !planCompiles(o.plan, rules)))
+						why = "changed mode or kept a failing pass";
+					if (!why.empty()) {
+						++bad;
+						if (printed++ < 8) {
+							std::string r;
+							for (int x : rules)
+								r += std::string(" ") + kRules[x].file + ":" + kRules[x].macro;
+							std::printf("  FAIL (C) mode %d bits 0x%03X rules%s: %s\n", in.mode, bits, r.c_str(), why.c_str());
+						}
+					}
+					if (o.ok)
+						++kept, narrowed += rules.empty() ? 0u : 1u;
+					else
+						++failed;
+				}
+		// The spec's own examples (Penumbra v2 with every part on, slots 4 - 5 in use).
+		In u;
+		u.mode = kModeV2;
+		u.wide = u.motion = u.k4 = u.wideSRV = true;
+		u.history = u.wideHistoryValid = u.lenValid = true;
+		struct Example
+		{
+			const char* name;
+			std::vector<int> rules;
+			bool ok;
+			bool (*check)(const Plan&);
+		};
+		const Example kExamples[] = {
+			{ "wide variant fails -> Penumbra v2 with K <= 4", { 0 }, true,
+				[](const Plan& p) { return p.chain && p.passes.size() > 2 && p.passes[0].file != "PointWideTilesCS.hlsl" && !p.wideTiles; } },
+			{ "match variant fails -> Penumbra v2 without Precise Surface Match", { 1 }, true, [](const Plan& p) { return p.chain && !p.match && p.clean; } },
+			{ "clean variant fails -> Penumbra v2 without Clean Shadow History", { 2 }, true, [](const Plan& p) { return p.chain && !p.clean; } },
+			{ "every PointDenoiseV2FastCS variant fails -> the ladder", { 4 }, false, nullptr },
+			{ "PointTapPackCS fails -> the ladder", { 14 }, false, nullptr },
+		};
+		int exampleBad = 0;
+		for (const auto& e : kExamples) {
+			const Outcome o = simulate(u, e.rules);
+			const bool good = o.ok == e.ok && (!e.ok || e.check(o.plan));
+			std::printf("  (C) example \"%s\": %s%s\n", e.name, good ? "ok" : "WRONG", o.ok ? (" (" + Describe(o.plan) + ")").c_str() : "");
+			exampleBad += good ? 0 : 1;
+		}
+		std::printf("  (C) fallbacks: %llu simulations (%zu rule sets), %llu kept their mode (%llu of them with refusal rules), %llu took the ladder; "
+					"%llu wrong, %d examples wrong\n",
+			static_cast<unsigned long long>(sims), sets.size(), static_cast<unsigned long long>(kept), static_cast<unsigned long long>(narrowed),
+			static_cast<unsigned long long>(failed), static_cast<unsigned long long>(bad), exampleBad);
+		failures += (bad || exampleBad) ? 1 : 0;
+	}
+
 	// The user's plan (S32.1): readable, for the record (refout\s32\pv2plan-user.txt).
 	{
 		std::string s;

@@ -7129,43 +7129,50 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 			const auto& pass = plan.passes[i];
 			if ((passShaders[i] = PointV2PassShader(pass)))
 				continue;
-			// A shader that did not compile: the part it belongs to off this session, or the chain / decode.
-			if (!plan.chain && pass.shader == PointV2Plan::Shader::kMain) {
-				// DLSS RR / Off: PointDenoiseV2CS without Precise Surface Match, then without Clean Shadow History, then without slots 4 - 5.
-				if (plan.match) {
-					pointV2MatchFailed = true;
-					logger::warn("[RayTracing] PointDenoiseV2CS (surface match) did not compile: Penumbra v2: Precise Surface Match is off this session");
-				} else if (plan.clean) {
-					pointV2CleanFailed = true;
-					logger::warn("[RayTracing] PointDenoiseV2CS (clean history) did not compile: Moving Characters: Clean Shadow History is off this session");
-				} else if (wide) {
-					if (!pointWideDenoiseFailed) {
-						pointWideDenoiseFailed = true;
-						logger::warn("[RayTracing] PointDenoiseV2CS (slots 4-5) did not compile: 4 lights per pixel are traced from now on");
-					}
-					wide = false;
-				} else
-					failure = "PointDenoiseV2CS did not compile";
-				replan = true;
-			} else if (pass.shader == PointV2Plan::Shader::kTileClass || pass.shader == PointV2Plan::Shader::kTileClassH || pass.shader == PointV2Plan::Shader::kTileClassV) {
+			// A shader that did not compile: the part it belongs to off this session (PointV2Plan::OnShaderFailed, S3.2 SF1: the narrow
+			// fallbacks of spec-s32 section 2.3, in the chain as in DLSS RR / Off), or the chain / decode itself (the ladder's next rung).
+			switch (PointV2Plan::OnShaderFailed(plan, pass.shader, wide)) {
+			case PointV2Plan::Fallback::kMatch:
+				pointV2MatchFailed = true;
+				logger::warn("[RayTracing] {} [{}] did not compile: Penumbra v2: Precise Surface Match is off this session", pass.file, pass.defines);
+				break;
+			case PointV2Plan::Fallback::kClean:
+				pointV2CleanFailed = true;
+				logger::warn("[RayTracing] {} [{}] did not compile: Moving Characters: Clean Shadow History is off this session", pass.file, pass.defines);
+				break;
+			case PointV2Plan::Fallback::kWide:
+				if (!pointWideDenoiseFailed) {
+					pointWideDenoiseFailed = true;
+					logger::warn("[RayTracing] {} [{}] did not compile: 4 lights per pixel are traced from now on", pass.file, pass.defines);
+				}
+				wide = false;
+				break;
+			case PointV2Plan::Fallback::kWideTiles:
+				pointWideTilesFailed = true;
+				logger::warn("[RayTracing] Extra Lights: Skip Where Unused: {} did not compile: off this session", pass.file);
+				break;
+			case PointV2Plan::Fallback::kTileClass:
 				pointTileClassFailed = true;
 				ReleasePointTileClass();
 				logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
-				replan = true;
-			} else if (pass.shader == PointV2Plan::Shader::kStab && plan.antiLag) {
+				break;
+			case PointV2Plan::Fallback::kAntiLag:
 				pointV2StabVarFailed = true;
 				logger::warn("[RayTracing] PointDenoiseV2StabCS (PL_ANTILAG) did not compile: Penumbra v2: Anti-Lag is off this session");
-				replan = true;
-			} else if (pass.shader == PointV2Plan::Shader::kFix && plan.ringFix) {
+				break;
+			case PointV2Plan::Fallback::kRingFix:
 				pointV2RingFixFailed = true;
 				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
-				replan = true;
-			} else if (pass.shader == PointV2Plan::Shader::kFix && plan.fixPerf) {
+				break;
+			case PointV2Plan::Fallback::kFixPerf:
 				pointV2FixPerfFailed = true;
 				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
-				replan = true;
-			} else
-				failure = "a Penumbra v2 shader did not compile";
+				break;
+			default:
+				failure = plan.chain ? "a Penumbra v2 shader did not compile" : "PointDenoiseV2CS did not compile";
+				break;
+			}
+			replan = true;
 		}
 		if (replan || failure)
 			continue;

@@ -343,6 +343,97 @@ namespace PointV2Plan
 		return p;
 	}
 
+	/// (S3.2 SF1) What a pass whose shader did not compile turns off (spec-s32 section 2.3: the narrow variant fallbacks are kept, in the chain as
+	/// in DLSS RR / Off): the main pass drops Tile Classification (the kept switch; chain only), then Precise Surface Match, then Clean Shadow
+	/// History, then slots 4 - 5 (K <= 4 from then on); only when its plainest variant fails is it the chain's (or the decode's) failure, i.e.
+	/// the ladder's next rung. Stab / Fix: their kept switch, then the chain. Match -> clean -> wide is the DLSS RR / Off decode's order since
+	/// 50g (fxc reports only "failed", not which macro). PL_ENTRY has no session latch (none at b90edf9c6 either): its failure is the chain's.
+	enum class Fallback : std::uint8_t
+	{
+		kMatch,      // Precise Surface Match off this session
+		kClean,      // Clean Shadow History off this session
+		kWide,       // slots 4 - 5 off (pointWideDenoiseFailed: 4 lights per pixel from now on)
+		kWideTiles,  // Extra Lights: Skip Where Unused's tile mask off this session
+		kTileClass,  // Tile Classification off this session
+		kAntiLag,    // Anti-Lag off this session
+		kRingFix,    // Smaller Sparkle Check off this session
+		kFixPerf,    // History Fix Performance Mode off this session
+		kFail        // the chain (Penumbra v2) or the decode (DLSS RR / Off) failed: the next rung of DenoiseRoute::PointRun
+	};
+	[[nodiscard]] inline Fallback OnShaderFailed(const Plan& a_plan, Shader a_shader, bool a_wide)
+	{
+		switch (a_shader) {
+		case Shader::kMain:
+#ifndef PV2_MUTATE_SF1
+			if (a_plan.tileClass)  // the kept switch first (as Stab / Fix do): PL_TILECLASS
+				return Fallback::kTileClass;
+			if (a_plan.match)
+				return Fallback::kMatch;
+			if (a_plan.clean)
+				return Fallback::kClean;
+			if (a_wide)
+				return Fallback::kWide;
+#else
+			if (!a_plan.chain) {  // (mutation: the C5 - C10 behaviour, the narrow fallbacks only outside the chain)
+				if (a_plan.match)
+					return Fallback::kMatch;
+				if (a_plan.clean)
+					return Fallback::kClean;
+				if (a_wide)
+					return Fallback::kWide;
+			}
+#endif
+			return Fallback::kFail;
+		case Shader::kWideTiles:
+		case Shader::kWideDilate:
+			return a_plan.wideTiles ? Fallback::kWideTiles : Fallback::kFail;
+		case Shader::kTileClass:
+		case Shader::kTileClassH:
+		case Shader::kTileClassV:
+			return a_plan.tileClass ? Fallback::kTileClass : Fallback::kFail;
+		case Shader::kStab:
+			return a_plan.antiLag ? Fallback::kAntiLag : Fallback::kFail;
+		case Shader::kFix:
+			if (a_plan.ringFix)
+				return Fallback::kRingFix;
+			return a_plan.fixPerf ? Fallback::kFixPerf : Fallback::kFail;
+		default:
+			return Fallback::kFail;  // TapPack: the chain itself
+		}
+	}
+	/// The same fallback on the plan's input (RayTracing sets its session latches; tools/pv2plan_test.cpp drives the replanning with this).
+	inline void ApplyFallback(In& a_in, Fallback a_f)
+	{
+		switch (a_f) {
+		case Fallback::kMatch:
+			a_in.matchFailed = true;
+			break;
+		case Fallback::kClean:
+			a_in.cleanFailed = true;
+			break;
+		case Fallback::kWide:
+			a_in.wide = false;
+			break;
+		case Fallback::kWideTiles:
+			a_in.wideTilesFailed = true;
+			break;
+		case Fallback::kTileClass:
+			a_in.tileClassFailed = true;
+			break;
+		case Fallback::kAntiLag:
+			a_in.antiLagFailed = true;
+			break;
+		case Fallback::kRingFix:
+			a_in.ringFixFailed = true;
+			break;
+		case Fallback::kFixPerf:
+			a_in.fixPerfFailed = true;
+			break;
+		default:
+			break;
+		}
+	}
+
 	/// One line per pass (the golden / capture "chain" description).
 	[[nodiscard]] inline std::string Describe(const Plan& a_plan)
 	{
