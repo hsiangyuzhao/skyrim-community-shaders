@@ -415,6 +415,10 @@ bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out 
 #define RL_FOOTPRINT 0.0
 #define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #include "RayLibTrace.inl"
+
+// (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the reflection-hit rows.
+#define RL_LV_REFLECT_LAMP
+#include "RayLibLight.inl"
 #endif
 
 // Karis, "Real Shading in Unreal Engine 4" (ssrt_common.hlsli ImportanceSampleGGX): a half vector around +z.
@@ -751,7 +755,16 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
-					if (LampVisible(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
+					ReceiverCtx rc = (ReceiverCtx)0;
+					rc.P = hitPos;
+					rc.N = n;
+					rc.receiverClass = kRcReflectHit;
+					rc.pathDist = dist + tHit;
+					rc.mask = sceneMask;
+					LightSample lamp = (LightSample)0;
+					lamp.L = toLamp;
+					lamp.dist = lampDist;
+					if (LightVisibility(rc, lamp, kLvReflectLamp).V > 0.0)
 						result |= kLampLit;
 				}
 			}
