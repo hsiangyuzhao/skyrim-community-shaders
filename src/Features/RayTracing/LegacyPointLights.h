@@ -483,6 +483,10 @@ namespace LegacyPointLights
 		/// This frame's trace was submitted (true) or not (false: every tag reads 0).
 		void Publish(bool a_valid) { published_ = a_valid; }
 		[[nodiscard]] bool Published() const { return published_; }
+		/// (S3.1a-fix B1) TEMPORARY (SelectorMirror only): the next Select takes a_start as its start tick instead of reading the clock, so its time
+		/// step equals the live Selector's (the review of S3.1a, B1). 0 = read the clock as before.
+		void UseStartQpc(std::int64_t a_start) { startQpc_ = a_start; }
+		[[nodiscard]] std::int64_t LastSelectQpc() const { return lastSelectQpc_; }
 		/// LightLimitFix: the tag of a light it uploads (0 = no source this frame).
 		[[nodiscard]] std::uint32_t TagFor(const RE::BSLight* a_light) const;
 		/// Forget every slot (feature off, loading screen, error).
@@ -680,6 +684,7 @@ namespace LegacyPointLights
 		std::unordered_map<std::uint32_t, GroupMemory> groupMemory_;
 		std::array<std::uint8_t, kMaxSources> fillEmitter_{};  // (50a)
 		std::int64_t lastSelectQpc_ = 0;                        // (50a) the fill radius smoothing's clock
+		std::int64_t startQpc_ = 0;  // (S3.1a-fix B1) TEMPORARY: UseStartQpc's tick for the next Select (0 = none)
 		// (50n) Steady Light Selection's clock: real seconds summed over the selections (each step at most 0.25 s: pauses, loading screens),
 		// and per frame (a_frame & mask) the clock of that frame's selection, for the time-based windows (SecondsSince).
 		double clock_ = 0.0;

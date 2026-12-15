@@ -121,7 +121,15 @@ namespace RayTracingSelectorMirror
 		Util::LightRegistry::Registry::MirrorTimer timer(true);
 		L::Config config;
 		std::memcpy(&config, &a_config, sizeof(config));
+		// (S3.1a-fix B1) Both copies take the live Select's start tick: one time step (fades, glide, hold windows) for both.
+		g_legacy.UseStartQpc(a_live.LastSelectQpc());
 		const std::uint32_t legacyScan = g_legacy.Select(config, a_camera, a_viewProj, a_rect, a_frame, g_sources);
+		if (g_legacy.LastSelectQpc() != a_live.LastSelectQpc()) {
+			// A clock-feed slip, not a selection difference: reported as such, nothing swapped, not counted as a mismatch.
+			Stop(std::format("the frozen copy did not take the live start tick (live {}, frozen {}): a clock-feed error, not a selection difference",
+				a_live.LastSelectQpc(), g_legacy.LastSelectQpc()));
+			return a_liveScan;
+		}
 		++g_frames;
 		std::string difference = Compare(io_sources, a_liveScan, a_live, legacyScan);
 		if (difference.empty()) {

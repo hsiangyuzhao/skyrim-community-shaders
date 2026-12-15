@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>  // (S3.1a-fix B1) std::exchange
 
 namespace LegacyPointLights
 {
@@ -573,7 +574,8 @@ namespace LegacyPointLights
 	std::uint32_t Selector::Select(const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4], std::uint32_t a_frame,
 		GpuSource* o_sources)
 	{
-		const std::int64_t start = Qpc();
+		// (S3.1a-fix B1) TEMPORARY: the mirror hands in the live Selector's start tick (one time step for both copies).
+		const std::int64_t start = startQpc_ != 0 ? std::exchange(startQpc_, 0) : Qpc();
 		published_ = false;
 		tags_.clear();
 		maskEntries_.clear();

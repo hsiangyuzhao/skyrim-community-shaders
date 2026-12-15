@@ -526,6 +526,8 @@ namespace RayTracingPointLights
 			pairRequests_.clear();
 		}
 		[[nodiscard]] const Stats& GetStats() const { return stats_; }
+		/// (S3.1a-fix B1) The start tick of the last Select (SelectorMirror hands it to the frozen copy, so both take the same time step).
+		[[nodiscard]] std::int64_t LastSelectQpc() const { return lastSelectQpc_; }
 		/// (46c) This frame's engine shadow lights with a source (interiors only; empty outdoors).
 		[[nodiscard]] const std::vector<MaskEntry>& MaskEntries() const { return maskEntries_; }
 		/// (46d) Per slot, how much of the denoiser's history to drop this frame (0 = keep it, 255 = none: a new source
