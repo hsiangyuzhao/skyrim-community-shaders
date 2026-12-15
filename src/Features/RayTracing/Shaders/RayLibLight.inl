@@ -151,3 +151,11 @@ LightVisResult LightVisibility_kLvHairSun(ReceiverCtx rc, LightSample l)
 // rays and body rules), called with its arguments; true = blocked. Form A as kLvPointRemainder's changed TracePointLights{,Alpha} (measured).
 #	define LightVisibility_kLvPointSlot SlotRay
 #endif
+
+#if defined(RL_LV_SUN_PREPASS)
+// kLvSunPrepass (E1), form B: one of a prepass pixel's sun rays (base, adaptive and fill rays), an alias of SunRayBlocked (kSunPrepass_Any /
+// _Closest and the character rays kSunChar_*), called with its arguments (origin, the jittered direction, footprint, character mask, closest,
+// inout output flags, out tHit); true = blocked. Form A (a function with a ReceiverCtx / LightSample, closest and the flags passed through)
+// changed TraceShadows{,CharAlpha} in the game and policy builds (measured).
+#	define LightVisibility_kLvSunPrepass SunRayBlocked
+#endif

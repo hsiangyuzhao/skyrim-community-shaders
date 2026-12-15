@@ -572,6 +572,10 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	return blocked;
 }
 
+// (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the sun prepass row.
+#define RL_LV_SUN_PREPASS
+#include "RayLibLight.inl"
+
 #if defined(RT_CHARACTERS)
 // (53p, kFlagCharDebug) Is P inside a character bounding sphere (camera-relative; r 0 = none)?
 bool CharSphereContains(float3 P, float4 sphere)
@@ -995,7 +999,7 @@ groupshared float gsT[64];
 				g_dbgPix = dbgSunPixel && i == 0u;
 				g_dbgLight = (g_dbgProbePx && i < kProbeSunRays) ? i : 0xFFFFFFFFu;
 #endif
-				const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, i, r2), footprint0, charMask, closestFirst && i == 0u, outFlags, tHit);
+				const bool blocked = LightVisibilityB(kLvSunPrepass)(origin, SunRay(L, T, B, n0, n1, i, r2), footprint0, charMask, closestFirst && i == 0u, outFlags, tHit);
 #if defined(SUN_DEBUG)
 				DbgSunRay(i, SunRay(L, T, B, n0, n1, i, r2), blocked, tHit, closestFirst && i == 0u, charMask);
 				if (g_dbgPix)
@@ -1062,7 +1066,7 @@ groupshared float gsT[64];
 #if defined(SUN_DEBUG)
 				g_dbgLight = (g_dbgProbePx && rays + e < kProbeSunRays) ? rays + e : 0xFFFFFFFFu;
 #endif
-				const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, rays + e, r2), footprint0, extraMask, closestExtra && e == 0u, outFlags, tHit);
+				const bool blocked = LightVisibilityB(kLvSunPrepass)(origin, SunRay(L, T, B, n0, n1, rays + e, r2), footprint0, extraMask, closestExtra && e == 0u, outFlags, tHit);
 #if defined(SUN_DEBUG)
 				DbgSunRay(rays + e, SunRay(L, T, B, n0, n1, rays + e, r2), blocked, tHit, closestExtra && e == 0u, extraMask);
 				g_dbgLight = 0xFFFFFFFFu;
@@ -1147,7 +1151,7 @@ groupshared float gsT[64];
 			g_dbgPix = dbgSunPixel;
 			g_dbgLight = g_dbgProbePx ? 0u : 0xFFFFFFFFu;
 #endif
-			const bool blocked = SunRayBlocked(origin, SunRay(L, T, B, n0, n1, 0u, r2), footprint0, charMask, false, outFlags, tHit);
+			const bool blocked = LightVisibilityB(kLvSunPrepass)(origin, SunRay(L, T, B, n0, n1, 0u, r2), footprint0, charMask, false, outFlags, tHit);
 #if defined(SUN_DEBUG)
 			DbgSunRay(0u, SunRay(L, T, B, n0, n1, 0u, r2), blocked, tHit, false, charMask);
 			if (g_dbgPix)
