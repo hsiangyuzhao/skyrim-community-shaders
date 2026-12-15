@@ -104,11 +104,8 @@ void RayTracing::DrawPointLightPage()
 				ImGui::TextDisabled("Penumbra v2: Clean Shadow History did not compile this session: Penumbra v2 runs without it.");
 			if (pointV2MatchFailed)
 				ImGui::TextDisabled("Penumbra v2: Precise Surface Match did not compile this session: Penumbra v2 runs without it.");
-			// (50p) Fixed on (switch removed): (50i) Penumbra v2: History Clamp From Filtered Neighbourhood.
-			if (pointV2StabFailed)
-				ImGui::TextDisabled("Penumbra v2: its history clamp (shader or textures) failed this session: Penumbra v2 runs without it.");
-			if (pointV2FillFailed)
-				ImGui::TextDisabled("Penumbra v2: Short-History Fill (shader or textures) failed this session: Penumbra v2 runs without it.");
+			// (50p) Fixed on (switch removed): (50i) Penumbra v2: History Clamp From Filtered Neighbourhood. (S3.2) Its and Short-History Fill's
+			// failures are the chain's (pointV2ChainFailed, the Advanced line).
 			// (50p) Fixed on (switches removed): (50k) Window Beams: No Soft Hand-Off; (50n) Steady Light Selection (CPU) and Memoryless Per-Pixel
 			// Choice (GPU).
 			// (50r) Fixed on (switch removed): (50n) Remainder Ray (Ratio Estimator).
@@ -704,18 +701,7 @@ void RayTracing::DrawPointLightPage()
 					ImGui::Text("  there too (up to 6 in all). Slots 5 - 6 take extra video memory (about 16 bytes per pixel at the render resolution).");
 					ImGui::Text("Off: exactly Lights per Pixel lights per pixel; no extra rays, the slot 5 - 6 memory is freed after a while.");
 				}
-				// (53s) Extra Lights: Skip Where Unused (indented under Extra Lights Where Crowded; off = 53r).
-				ImGui::BeginDisabled(!settings.PointExtraSlots);
-				ImGui::Indent();
-				ImGui::Checkbox("Extra Lights: Skip Where Unused", &settings.PointExtraTileSkip);
-				if (auto _tt = Util::HoverTooltipWrapper()) {
-					ImGui::Text("The shadow denoiser (Penumbra v2) no longer reads the 5th / 6th light's data where no pixel within 32 pixels uses");
-					ImGui::Text("  those slots (most of the screen: extra lights are traced at a few spots). The result is exactly the same; it only");
-					ImGui::Text("  saves work (up to about half a millisecond at 1080p). Only with 4 or fewer lights per pixel.");
-					ImGui::Text("Off: 53r.");
-				}
-				ImGui::Unindent();
-				ImGui::EndDisabled();
+				// (53s) Extra Lights: Skip Where Unused: (S3.2) fixed on (the same result bit for bit), the switch removed.
 				{
 					const auto& rtStats = backend.GetStats();
 					const bool traced = PointLightsOn() && settings.Enabled && pointThisFrame;
@@ -773,27 +759,11 @@ void RayTracing::DrawPointLightPage()
 				if (pointRemFailed)
 					ImGui::Text("The remainder ray failed this session: lights within 64 units count as one instead.");
 			}
-			// (53aa) Penumbra v2: Fast Path (off = 53w exactly) and, under it, Fast Plane Test (default off: not bit-exact).
-			ImGui::Checkbox("Penumbra v2: Fast Path", &settings.PointV2FastPath);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The Penumbra v2 shadow denoiser runs a faster version of its passes: fewer texture reads per neighbour, shared reads");
-				ImGui::Text("  between lights, its stabilise pass from on-chip memory, no copies before its fill pass. The picture is exactly the");
-				ImGui::Text("  same, bit for bit (checked by replaying recorded frames through both). Saves about 0.2 - 0.4 ms GPU at 1080p.");
-				ImGui::Text("  Takes about 8 bytes per pixel at the render resolution (about 30 MB at 2560 x 1440).");
-				ImGui::Text("  Only with Denoiser = Penumbra v2; Penumbra, Off and DLSS RR run as before.");
-				if (pointV2FastFailed)
-					ImGui::Text("Its shaders or textures failed this session: the old passes run.");
-				ImGui::Text("Off: 53w.");
-			}
-			ImGui::BeginDisabled(!settings.PointV2FastPath);
-			ImGui::Indent();
-			ImGui::Checkbox("Penumbra v2: Fast Plane Test", &settings.PointV2FastPlane);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Test, not exact: the denoiser decides whether a neighbour lies on the same surface with a cheaper formula (from the");
-				ImGui::Text("  screen depth directly, no 3D position per neighbour). In recorded frames about 0.01 %% of the shadow values change,");
-				ImGui::Text("  by up to about a quarter at single pixels on surface edges; the measured saving was within the noise.");
-				ImGui::Text("Off (default): the exact test.");
-			}
+			// (S3.2) Penumbra v2 is one chain (the 53aa Fast Path): Fast Path, Skip Temporal Sweep Without History, Register Sweeps,
+			// Shared-Memory Remainder and Extra Lights: Skip Where Unused fixed on; Fast Plane Test, History-Scaled Wide Pass, 3x3 Temporal
+			// Neighbourhood, Half-Resolution Wide Filter and Light Rebuild fixed off (s32-definitions S32.2). The switches below stay until R9.
+			if (pointV2ChainFailed)
+				ImGui::TextDisabled("Penumbra v2: its shaders or textures failed this session (see the Denoiser line above).");
 			// (53ah) The soft-light cost switches (all off: 53ae exactly). Each measured offline on recorded frames (tools\plreplay plsoft).
 			ImGui::Checkbox("Penumbra v2: Count Filter Work", &settings.PointV2CountWork);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -813,32 +783,11 @@ void RayTracing::DrawPointLightPage()
 				if (pointTileClassFailed)
 					ImGui::Text("Its shaders or buffers failed this session: off.");
 			}
-			ImGui::Checkbox("Penumbra v2: History-Scaled Wide Pass", &settings.PointV2HistScale);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Once a light's shadow at a pixel has 8 or more frames of history, the wide filter does less (as NVIDIA's REBLUR does):");
-				ImGui::Text("  none where the history already agrees with this frame's 3 x 3 neighbours, otherwise 6 instead of 12 taps on a disc");
-				ImGui::Text("  that shrinks as the history grows. Mostly saves time with soft lights (window fills, large lamps) standing still.");
-				ImGui::Text("Off by default: on recorded frames it saved only 0.03 - 0.1 ms at 1080p but made a soft light's shadow measurably");
-				ImGui::Text("  noisier (5 - 14 %% further from the true value). For A/B only.");
-			}
 			ImGui::Checkbox("Penumbra v2: Entry Without Double Work", &settings.PointV2Entry);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("When a light's shadow appears at a pixel (a new light, a disocclusion), the short-history rebuild already filters it");
 				ImGui::Text("  widely; the wide filter no longer does the same work again on those pixels. The filters also turn their tap pattern");
 				ImGui::Text("  once per 8 x 8 block instead of per pixel (neighbouring pixels read neighbouring texels: faster).");
-			}
-			// (53ak) The fixed cost of the passes after the main one.
-			ImGui::Checkbox("Penumbra v2: Skip Temporal Sweep Without History", &settings.PointV2StabSkip);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The temporal pass compares each pixel's history with its 5 x 5 neighbours. Where no light at the pixel has a history");
-				ImGui::Text("  (right after a camera cut, a new light) that comparison is not used, so it is skipped. The same picture, about 0.2 ms");
-				ImGui::Text("  less at 1080p on those frames.");
-			}
-			ImGui::Checkbox("Penumbra v2: 3x3 Temporal Neighbourhood", &settings.PointV2Stab3x3);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The temporal pass compares the history with the 3 x 3 neighbours instead of 5 x 5 (an option NVIDIA's SIGMA has).");
-				ImGui::Text("  About 0.27 ms less at 1080p every frame, but on recorded frames soft shadows flickered about 4 %% more and a newly");
-				ImGui::Text("  appearing light's shadow was slightly less accurate. Off by default; for A/B only.");
 			}
 			ImGui::Checkbox("Penumbra v2: History Fix Performance Mode", &settings.PointV2FixPerf);
 			if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -846,11 +795,6 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  NVIDIA's REBLUR performance mode: its sparkle check looks 3 pixels around instead of 4, and its 5 x 5 grid skips");
 				ImGui::Text("  the four corners. About 0.1 ms less at 1080p while moving, about 0.65 ms less on a camera cut or a new light;");
 				ImGui::Text("  on recorded frames no measurable loss.");
-			}
-			ImGui::Checkbox("Penumbra v2: Shared-Memory Remainder", &settings.PointV2RemShared);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The temporal pass of the remainder ray (the lights that do not get a ray of their own) reads its 5 x 5 neighbours");
-				ImGui::Text("  once per 8 x 8 block into shared memory. The same picture, about 0.07 ms less at 1080p where many lights overlap.");
 			}
 			// (53an) The temporal pass's history clamp on moving characters.
 			ImGui::Checkbox("Penumbra v2: Anti-Lag", &settings.PointV2AntiLag);
@@ -868,48 +812,15 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  more samples, instead of at most 12 pixels: the grain under soft window light settles. Contact shadows stay sharp (the");
 				ImGui::Text("  blur is never wider than the edge itself). Only window beams; other lights as before. Off: 53aw.");
 			}
-			// (53at) The wide filter on half-resolution block means.
-			ImGui::Checkbox("Penumbra v2: Half-Resolution Wide Filter", &settings.PointV2HalfWide);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The wide blur of soft shadow edges (4 px and wider) reads averages of 2 x 2 pixel blocks (same light, same surface)");
-				ImGui::Text("  instead of single pixels, with half the reads. On recorded frames: soft shadows calmer and closer to the true shape");
-				ImGui::Text("  (7 - 25 %% less error, up to 22 %% less flicker), about 0.1 - 0.24 ms less at 1080p; the edge of a moving character's");
-				ImGui::Text("  shadow 1 - 3 %% less accurate. Off by default; for A/B.");
-			}
-			// (53au) The Stab / Fix sweeps' per-slot sums in registers.
-			ImGui::Checkbox("Penumbra v2: Register Sweeps", &settings.PointV2RegSweep);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("The temporal pass and the short-history rebuild keep their running sums in fast registers instead of slower");
-				ImGui::Text("  scratch memory. The same picture bit for bit; about 0.15 ms less at 1080p while moving and about 0.3 ms less on");
-				ImGui::Text("  a camera cut or a new light.");
-			}
-			if (pointV2RegSweepFailed)
-				ImGui::TextDisabled("Penumbra v2: Register Sweeps: its shader variants did not compile this session (off).");
-			// (53aw) Light Rebuild's smaller anti-firefly ring alone (measured no loss: default on); Light Rebuild includes it.
-			ImGui::BeginDisabled(settings.PointV2LiteFix);
+			// (53aw) Light Rebuild's smaller anti-firefly ring alone (measured no loss: default on).
 			ImGui::Checkbox("Penumbra v2: Smaller Sparkle Check", &settings.PointV2RingFix);
-			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("When a shadow is rebuilt because it has little or no history (a camera cut, a new light, moving things), its check");
 				ImGui::Text("  for single bright sparkles looks 2 pixels around instead of 3. On recorded frames no measurable difference in the");
-				ImGui::Text("  picture; about 0.3 ms less at 1080p (about 0.55 ms at 1440p) on a camera cut or a new light. Included in Light");
-				ImGui::Text("  Rebuild (greyed out while that is on).");
+				ImGui::Text("  picture; about 0.3 ms less at 1080p (about 0.55 ms at 1440p) on a camera cut or a new light.");
 			}
 			if (pointV2RingFixFailed)
 				ImGui::TextDisabled("Penumbra v2: Smaller Sparkle Check: its shader variant did not compile this session (off).");
-			// (53av) The short-history rebuild with fewer reads (camera cuts, new lights).
-			ImGui::Checkbox("Penumbra v2: Light Rebuild", &settings.PointV2LiteFix);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("Pixels whose shadow has no or little history (a camera cut, a new light, moving things) are rebuilt with fewer reads:");
-				ImGui::Text("  the sparkle check looks 2 pixels around instead of 3, and a brand-new shadow is rebuilt from 8 neighbours instead");
-				ImGui::Text("  of 20. On a camera cut about 0.7 ms less at 1080p (about 1.3 ms at 1440p), on a new light about 0.26 ms less.");
-				ImGui::Text("  On recorded frames the shadow right after a cut is about 0.5 - 1.4 %% less accurate and flickers about 2 %% more");
-				ImGui::Text("  for a few frames. Off by default; for A/B.");
-			}
-			if (pointV2LiteFixFailed)
-				ImGui::TextDisabled("Penumbra v2: Light Rebuild: its shader variant did not compile this session (off).");
-			ImGui::Unindent();
-			ImGui::EndDisabled();
 			// (50b) Retired (fixed at the saved values): Fixture Clearance 20, Carrier Clearance 28, Non-RT Casters: RT Caster Contact Length 8,
 			// Close-Contact Shadows on Characters on, Smooth Hard Edges on, Steady Edges on, Dark Side Test Tolerant, Grazing-Angle Offset on,
 			// Soft Hand-Off for Weak Lights on; Smooth Shadow Edges (extra rays) deleted.

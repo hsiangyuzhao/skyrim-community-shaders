@@ -499,22 +499,14 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
-		settings.PointExtraTileSkip = read("PointExtraTileSkip", defaults.PointExtraTileSkip);  // (53s)
-		settings.PointV2FastPath = read("PointV2FastPath", defaults.PointV2FastPath);    // (53aa)
-		settings.PointV2FastPlane = read("PointV2FastPlane", defaults.PointV2FastPlane);
+		// (S3.2) PointExtraTileSkip, PointV2FastPath, PointV2FastPlane, PointV2HistScale, PointV2StabSkip, PointV2Stab3x3, PointV2RemShared,
+		// PointV2HalfWide, PointV2RegSweep, PointV2LiteFix removed: their keys are ignored (s32-definitions S32.2).
 		settings.PointV2CountWork = read("PointV2CountWork", defaults.PointV2CountWork);  // (53ah)
 		settings.PointV2TileClass = read("PointV2TileClass", defaults.PointV2TileClass);
-		settings.PointV2HistScale = read("PointV2HistScale", defaults.PointV2HistScale);
 		settings.PointV2Entry = read("PointV2Entry", defaults.PointV2Entry);
-		settings.PointV2StabSkip = read("PointV2StabSkip", defaults.PointV2StabSkip);  // (53ak)
-		settings.PointV2Stab3x3 = read("PointV2Stab3x3", defaults.PointV2Stab3x3);
 		settings.PointV2FixPerf = read("PointV2FixPerf", defaults.PointV2FixPerf);
-		settings.PointV2RemShared = read("PointV2RemShared", defaults.PointV2RemShared);
 		settings.PointV2AntiLag = read("PointV2AntiLag", defaults.PointV2AntiLag);  // (53an)
 		settings.PointV2FollowOpening = read("PointV2FollowOpening", defaults.PointV2FollowOpening);  // (53ax)
-		settings.PointV2HalfWide = read("PointV2HalfWide", defaults.PointV2HalfWide);  // (53at)
-		settings.PointV2RegSweep = read("PointV2RegSweep", defaults.PointV2RegSweep);  // (53au)
-		settings.PointV2LiteFix = read("PointV2LiteFix", defaults.PointV2LiteFix);  // (53av)
 		settings.PointV2RingFix = read("PointV2RingFix", defaults.PointV2RingFix);  // (53aw)
 		settings.PointSteadyShadows = read("PointSteadyShadows", defaults.PointSteadyShadows);
 		settings.PointShadowFade = read("PointShadowFade", defaults.PointShadowFade);
@@ -803,22 +795,12 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
-	o_json["PointExtraTileSkip"] = settings.PointExtraTileSkip;  // (53s)
-	o_json["PointV2FastPath"] = settings.PointV2FastPath;  // (53aa)
-	o_json["PointV2FastPlane"] = settings.PointV2FastPlane;
 	o_json["PointV2CountWork"] = settings.PointV2CountWork;  // (53ah)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
-	o_json["PointV2HistScale"] = settings.PointV2HistScale;
 	o_json["PointV2Entry"] = settings.PointV2Entry;
-	o_json["PointV2StabSkip"] = settings.PointV2StabSkip;  // (53ak)
-	o_json["PointV2Stab3x3"] = settings.PointV2Stab3x3;
 	o_json["PointV2FixPerf"] = settings.PointV2FixPerf;
-	o_json["PointV2RemShared"] = settings.PointV2RemShared;
 	o_json["PointV2AntiLag"] = settings.PointV2AntiLag;  // (53an)
 	o_json["PointV2FollowOpening"] = settings.PointV2FollowOpening;  // (53ax)
-	o_json["PointV2HalfWide"] = settings.PointV2HalfWide;  // (53at)
-	o_json["PointV2RegSweep"] = settings.PointV2RegSweep;  // (53au)
-	o_json["PointV2LiteFix"] = settings.PointV2LiteFix;  // (53av)
 	o_json["PointV2RingFix"] = settings.PointV2RingFix;  // (53aw)
 	o_json["PointSteadyShadows"] = settings.PointSteadyShadows;
 	o_json["PointShadowFade"] = settings.PointShadowFade;

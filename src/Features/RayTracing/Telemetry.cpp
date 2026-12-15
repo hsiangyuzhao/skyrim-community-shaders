@@ -88,17 +88,11 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", point RR white noise {}, v2 clean shadow history {}", settings.PointRRWhiteNoise ? "on" : "off",
 		settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off");  // (50e)
 	text += std::format(", v2 precise surface match {}", settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off");  // (50g)
-	text += std::format(", v2 filtered clamp {}, v2 short-history fill {}", settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : "on") : "off",
-		settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : "on") : "off");  // (50i)
-	text += std::format(", v2 fast path {}, v2 count work {}, v2 tile classification {}, v2 history-scaled wide {}, v2 entry without double work {}",
-		settings.PointV2FastPath ? (pointV2FastFailed ? "failed" : "on") : "off", settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : "on") : "off",
-		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2HistScale ? "on" : "off", settings.PointV2Entry ? "on" : "off");  // (53ah)
-	text += std::format(", v2 skip temporal sweep without history {}, v2 3x3 temporal {}, v2 history fix performance mode {}, v2 shared-memory remainder {}",
-		settings.PointV2StabSkip ? "on" : "off", settings.PointV2Stab3x3 ? "on" : "off", settings.PointV2FixPerf ? "on" : "off", settings.PointV2RemShared ? "on" : "off");  // (53ak)
+	text += std::format(", v2 chain {}, v2 count work {}, v2 tile classification {}, v2 entry without double work {}",
+		pointV2ChainFailed ? "failed" : "on", settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : "on") : "off",
+		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2Entry ? "on" : "off");  // (S3.2) one chain (53aa Fast Path)
+	text += std::format(", v2 history fix performance mode {}", settings.PointV2FixPerf ? "on" : "off");  // (53ak)
 	text += std::format(", v2 anti-lag {}", settings.PointV2AntiLag ? "on" : "off");  // (53an)
-	text += std::format(", v2 half-resolution wide filter {}", settings.PointV2HalfWide ? (pointWideMipFailed ? "failed" : "on") : "off");  // (53at)
-	text += std::format(", v2 register sweeps {}", settings.PointV2RegSweep ? (pointV2RegSweepFailed ? "failed" : "on") : "off");  // (53au)
-	text += std::format(", v2 light rebuild {}", settings.PointV2LiteFix ? (pointV2LiteFixFailed ? "failed" : "on") : "off");  // (53av)
 	text += std::format(", v2 smaller sparkle check {}", settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : "on") : "off");  // (53aw)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
@@ -262,22 +256,22 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";
 	j["point_v2_precise_match"] = settings.PointV2PreciseMatch ? (pointV2MatchFailed ? "failed" : "on") : "off";  // (50g)
-	j["point_v2_filtered_clamp"] = settings.PointV2FilteredClamp ? (pointV2StabFailed ? "failed" : (pointV2StabUsed ? "on" : "on (not running)")) : "off";  // (50i)
-	j["point_v2_short_history_fill"] = settings.PointV2ShortHistoryFill ? (pointV2FillFailed ? "failed" : (pointV2FillUsed ? "on" : "on (not running)")) : "off";  // (50i)
-	j["point_v2_fast_path"] = settings.PointV2FastPath ? (pointV2FastFailed ? "failed" : (pointV2FastUsed ? "on" : "on (not running)")) : "off";  // (53ah)
+	j["point_v2_filtered_clamp"] = "(S3.2) fixed on";
+	j["point_v2_short_history_fill"] = "(S3.2) fixed on";
+	j["point_v2_fast_path"] = pointV2ChainFailed ? "(S3.2) fixed on: failed" : (pointV2FastUsed ? "(S3.2) fixed on" : "(S3.2) fixed on (not running)");
 	j["point_v2_count_work"] = settings.PointV2CountWork ? (pointV2StatsFailed ? "failed" : (pointV2CountUsed ? "on" : "on (not running)")) : "off";
 	j["point_v2_tile_classification"] = settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : (pointV2TileClassUsed ? "on" : "on (not running)")) : "off";
-	j["point_v2_history_scaled_wide"] = settings.PointV2HistScale ? (pointV2HistScaleUsed ? "on" : "on (not running)") : "off";
+	j["point_v2_history_scaled_wide"] = "(S3.2) fixed off";
 	j["point_v2_entry_without_double_work"] = settings.PointV2Entry ? (pointV2EntryUsed ? "on" : "on (not running)") : "off";
-	j["point_v2_skip_temporal_sweep"] = settings.PointV2StabSkip ? (pointV2StabSkipUsed ? "on" : "on (not running)") : "off";  // (53ak)
-	j["point_v2_3x3_temporal"] = settings.PointV2Stab3x3 ? (pointV2Stab3x3Used ? "on" : "on (not running)") : "off";
+	j["point_v2_skip_temporal_sweep"] = "(S3.2) fixed on";
+	j["point_v2_3x3_temporal"] = "(S3.2) fixed off";
 	j["point_v2_history_fix_performance"] = settings.PointV2FixPerf ? (pointV2FixPerfUsed ? "on" : "on (not running)") : "off";
-	j["point_v2_shared_memory_remainder"] = settings.PointV2RemShared ? (pointV2RemSharedUsed ? "on" : "on (not running)") : "off";
+	j["point_v2_shared_memory_remainder"] = pointV2RemSharedFailed ? "(S3.2) fixed on: failed" : (pointV2RemSharedUsed ? "(S3.2) fixed on" : "(S3.2) fixed on (not running)");
 	j["point_v2_anti_lag"] = settings.PointV2AntiLag ? (pointV2AntiLagUsed ? "on" : "on (not running)") : "off";  // (53an)
-	j["point_v2_half_resolution_wide"] = settings.PointV2HalfWide ? (pointWideMipFailed ? "failed" : (pointV2HalfWideUsed ? "on" : "on (not running)")) : "off";  // (53at)
-	j["point_v2_register_sweeps"] = settings.PointV2RegSweep ? (pointV2RegSweepFailed ? "failed" : (pointV2RegSweepUsed ? "on" : "on (not running)")) : "off";  // (53au)
-	j["point_v2_light_rebuild"] = settings.PointV2LiteFix ? (pointV2LiteFixFailed ? "failed" : (pointV2LiteFixUsed ? "on" : "on (not running)")) : "off";  // (53av)
-	j["point_v2_smaller_sparkle_check"] = settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : (pointV2RingFixUsed ? "on" : (pointV2LiteFixUsed ? "on (in Light Rebuild)" : "on (not running)"))) : "off";  // (53aw)
+	j["point_v2_half_resolution_wide"] = "(S3.2) fixed off";
+	j["point_v2_register_sweeps"] = "(S3.2) fixed on";
+	j["point_v2_light_rebuild"] = "(S3.2) fixed off";
+	j["point_v2_smaller_sparkle_check"] = settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : (pointV2RingFixUsed ? "on" : "on (not running)")) : "off";  // (53aw)
 	j["point_beam_no_soft_cut"] = settings.PointBeamNoSoftCut;  // (50k)
 	j["point_steady_selection"] = settings.PointSteadySelection;  // (50n)
 	j["point_memoryless_choice"] = settings.PointMemorylessChoice;

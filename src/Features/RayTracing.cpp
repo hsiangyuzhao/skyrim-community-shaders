@@ -1943,31 +1943,14 @@ void RayTracing::ClearShaderCache()
 		fixShader = nullptr;
 	for (auto& cleanShader : pointDenoiseCleanCS)  // (48m)
 		cleanShader = nullptr;
-	pointDenoiseV2StabCS = nullptr;  // (50i)
-	pointDenoiseV2FixCS = nullptr;
-	for (auto& fastShader : pointDenoiseV2FastCS)  // (53aa)
-		fastShader = nullptr;
-	pointDenoiseV2StabLdsCS = nullptr;
-	pointDenoiseV2FixNoCopyCS = nullptr;
+	pointV2PassShaders.clear();  // (S3.2 C5) the Penumbra v2 / DLSS RR / Off passes
 	pointTapPackCS = nullptr;
-	pointWideMipCS = nullptr;  // (53at)
-	pointDenoiseV2FixNoCopyCountCS = nullptr;  // (53ah)
-	for (auto& stabShader : pointDenoiseV2StabVarCS)  // (53ak)
-		stabShader = nullptr;
-	for (auto& fixShader : pointDenoiseV2FixPerfCS)
-		fixShader = nullptr;
-	for (auto& stabShader : pointDenoiseV2StabRegCS)  // (53au)
-		stabShader = nullptr;
-	for (auto& fixShader : pointDenoiseV2FixVarCS)
-		fixShader = nullptr;
 	pointRemTemporalLdsCS = nullptr;
 	pointTileClassCS = nullptr;
 	pointTileClassHCS = nullptr;
 	pointTileClassVCS = nullptr;
 	pointRemCS = nullptr;  // (50n)
 	pointRemTemporalCS = nullptr;
-	for (auto& v2Shader : pointDenoiseV2CS)  // (50b)
-		v2Shader = nullptr;
 	aoNormalReflectCS = nullptr;
 	reflectDebugCS = nullptr;
 	aoNormalReflectAsync.Reset();  // (48e) compiled again in the background on the next request
@@ -2009,61 +1992,22 @@ void RayTracing::PrecompileShaders()
 		GetShaderDefined(denoiseVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (vertical)", "DENOISE_VERTICAL");
 	}
 	if (settings.PointLights && (settings.PointDenoiser != kPointPenumbra || UpscalingRRActive())) {
-		// (50b) Off / Penumbra v2 / DLSS RR: PointDenoiseV2CS (both variants: Extra Lights Where Crowded can ask for slots 4 - 5 anywhere).
-		PointDenoiseV2Shader(false);
-		PointDenoiseV2Shader(true);
-		if (settings.PointV2CleanHistory && !pointV2CleanFailed) {  // (50e) Moving Characters: Clean Shadow History
-			PointDenoiseV2Shader(false, true);
-			PointDenoiseV2Shader(true, true);
-		}
-		if (settings.PointV2PreciseMatch && !pointV2MatchFailed) {  // (50g) Penumbra v2: Precise Surface Match
-			PointDenoiseV2Shader(false, false, true);
-			PointDenoiseV2Shader(true, false, true);
-			if (settings.PointV2CleanHistory && !pointV2CleanFailed) {
-				PointDenoiseV2Shader(false, true, true);
-				PointDenoiseV2Shader(true, true, true);
-			}
-		}
-		{
-			// (50i) History Clamp From Filtered Neighbourhood / Short-History Fill: the variants of the switches as they are (both widths).
-			const bool st = settings.PointV2FilteredClamp && !pointV2StabFailed, fi = settings.PointV2ShortHistoryFill && !pointV2FillFailed;
-			if (st || fi) {
-				const bool cl = settings.PointV2CleanHistory && !pointV2CleanFailed, ma = settings.PointV2PreciseMatch && !pointV2MatchFailed;
-				PointDenoiseV2Shader(false, cl, ma, st, fi);
-				PointDenoiseV2Shader(true, cl, ma, st, fi);
-				if (st)
-					GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS");
-				if (fi)
-					GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS");
-				if (st && fi && settings.PointV2FastPath && !pointV2FastFailed) {  // (53aa) Penumbra v2: Fast Path (both widths)
-					// (53ah) With the switches under it as they are.
-					const bool co = settings.PointV2CountWork && !pointV2StatsFailed, tc = settings.PointV2TileClass && !pointTileClassFailed;
-					const bool mi = settings.PointV2HalfWide && !pointWideMipFailed;  // (53at)
-					PointDenoiseV2FastShader(false, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry, mi);
-					PointDenoiseV2FastShader(true, cl, ma, settings.PointV2FastPlane, co, tc, settings.PointV2HistScale, settings.PointV2Entry, mi);
-					if (mi)
-						GetShaderDefined(pointWideMipCS, L"Data\\Shaders\\RayTracing\\PointWideMipCS.hlsl", "PointWideMipCS", nullptr);
-					if (co)
-						GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
-							"PL_NOCOPY,PL_COUNT");
-					if (tc) {
-						GetShaderDefined(pointTileClassCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS", nullptr);
-						GetShaderDefined(pointTileClassHCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate H)", "PL_TILE_DILATE_H");
-						GetShaderDefined(pointTileClassVCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate V)", "PL_TILE_DILATE_V");
-					}
-					const bool rs = settings.PointV2RegSweep && !pointV2RegSweepFailed;  // (53au)
-					PointV2FastStabShader(settings.PointV2StabSkip, settings.PointV2Stab3x3, settings.PointV2AntiLag, rs);  // (53ak / 53an) the variants of the switches as they are
-					PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kFull);
-					if (settings.PointV2LiteFix && !pointV2LiteFixFailed)  // (53av)
-						PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kLight);
-					else if (settings.PointV2RingFix && !pointV2RingFixFailed)  // (53aw)
-						PointV2FastFixShader(co, settings.PointV2FixPerf, rs, PointV2Rebuild::kRing);
-					GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
-					if (settings.PointV2RemShared && settings.PointLights && !pointRemFailed)
-						GetShaderDefined(pointRemTemporalLdsCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal, REM_LDS)", "REM_TEMPORAL,REM_LDS");
+		// (50b) Off / Penumbra v2 / DLSS RR. (S3.2 C5) The plans these modes can run with the settings as they are (PointV2Plan.h), both widths
+		// (Extra Lights Where Crowded can ask for slots 4 - 5 anywhere): Penumbra v2 the chain (with motion vectors: they exist from the first
+		// frame on), DLSS RR / Off PointDenoiseV2CS with and without them (the 50b / 50e / 50g variants as before).
+		for (const int mode : { static_cast<int>(kPointV2), static_cast<int>(kPointRR), static_cast<int>(kPointOff) })
+			for (const bool wide : { false, true })
+				for (const bool motion : { true, false }) {
+					if (mode == kPointV2 && !motion)
+						continue;
+					PointV2Plan::In in = PointV2PlanInput(mode, wide, motion, false);
+					in.k4 = true;  // (the tile mask passes too)
+					in.wideSRV = true;
+					for (const auto& pass : PointV2Plan::Build(in).passes)
+						PointV2PassShader(pass);
 				}
-			}
-		}
+		if (settings.PointLights && !pointRemFailed)  // (53ak) the Remainder's REM_LDS temporal pass (Penumbra v2 chain frames)
+			GetShaderDefined(pointRemTemporalLdsCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal, REM_LDS)", "REM_TEMPORAL,REM_LDS");
 		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
 	}
 	if (settings.PointLights && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser); (50r) fixed on
@@ -2200,145 +2144,67 @@ ID3D11ComputeShader* RayTracing::PointDenoiseShader(bool a_wide, bool a_beam, bo
 	return GetShader(pointDenoiseCS, kPath, "PointDenoiseCS");
 }
 
-ID3D11ComputeShader* RayTracing::PointDenoiseV2Shader(bool a_wide, bool a_clean, bool a_match)
+ID3D11ComputeShader* RayTracing::PointV2PassShader(const PointV2Plan::Pass& a_pass)
 {
-	// (50b) Penumbra v2 / Off / DLSS RR: one shader, PL_WIDE for slots 4 - 5. (50e) PL_CLEAN twins: Moving Characters: Clean Shadow History
-	// (without it its code is not compiled: the 50d shaders).
-	const wchar_t* kPath = L"Data\\Shaders\\RayTracing\\PointDenoiseV2CS.hlsl";
-	if (a_match) {
-		// (50g) PL_MATCH: Penumbra v2: Precise Surface Match (without it its code is not compiled: the 50f shaders).
-		if (a_clean && a_wide)
-			return GetShaderDefined(pointDenoiseV2CS[7], kPath, "PointDenoiseV2CS (slots 4-5, clean history, surface match)", "PL_WIDE,PL_CLEAN,PL_MATCH");
-		if (a_clean)
-			return GetShaderDefined(pointDenoiseV2CS[6], kPath, "PointDenoiseV2CS (clean history, surface match)", "PL_CLEAN,PL_MATCH");
-		if (a_wide)
-			return GetShaderDefined(pointDenoiseV2CS[5], kPath, "PointDenoiseV2CS (slots 4-5, surface match)", "PL_WIDE,PL_MATCH");
-		return GetShaderDefined(pointDenoiseV2CS[4], kPath, "PointDenoiseV2CS (surface match)", "PL_MATCH");
+	// (S3.2 C5) A pass of PointV2Plan: the fixed pre-pass shaders keep their members; the main / Stab / Fix passes by "file|defines" (the
+	// same file + define strings as the 50b - 53ax getters: the same compiled shaders and disk-cache entries).
+	switch (a_pass.shader) {
+	case PointV2Plan::Shader::kWideTiles:
+		return GetShader(pointWideTilesCS, L"Data\\Shaders\\RayTracing\\PointWideTilesCS.hlsl", "PointWideTilesCS");
+	case PointV2Plan::Shader::kWideDilate:
+		return GetShaderDefined(pointWideDilateCS, L"Data\\Shaders\\RayTracing\\PointWideTilesCS.hlsl", "PointWideTilesCS (PL_TILE_DILATE)", "PL_TILE_DILATE");
+	case PointV2Plan::Shader::kTapPack:
+		return GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
+	case PointV2Plan::Shader::kTileClass:
+		return GetShaderDefined(pointTileClassCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS", nullptr);
+	case PointV2Plan::Shader::kTileClassH:
+		return GetShaderDefined(pointTileClassHCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate H)", "PL_TILE_DILATE_H");
+	case PointV2Plan::Shader::kTileClassV:
+		return GetShaderDefined(pointTileClassVCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate V)", "PL_TILE_DILATE_V");
+	case PointV2Plan::Shader::kMain:
+	case PointV2Plan::Shader::kStab:
+	case PointV2Plan::Shader::kFix:
+		break;
+	default:
+		return nullptr;  // (the oracle's passes: never planned)
 	}
-	if (a_clean && a_wide)
-		return GetShaderDefined(pointDenoiseV2CS[3], kPath, "PointDenoiseV2CS (slots 4-5, clean history)", "PL_WIDE,PL_CLEAN");
-	if (a_clean)
-		return GetShaderDefined(pointDenoiseV2CS[2], kPath, "PointDenoiseV2CS (clean history)", "PL_CLEAN");
-	if (a_wide)
-		return GetShaderDefined(pointDenoiseV2CS[1], kPath, "PointDenoiseV2CS (slots 4-5)", "PL_WIDE");
-	return GetShader(pointDenoiseV2CS[0], kPath, "PointDenoiseV2CS");
+	auto& slot = pointV2PassShaders[a_pass.file + "|" + a_pass.defines];
+	if (slot)
+		return slot.get();
+	const std::wstring path = L"Data\\Shaders\\RayTracing\\" + std::wstring(a_pass.file.begin(), a_pass.file.end());
+	const std::string name = a_pass.file.substr(0, a_pass.file.rfind('.')) + (a_pass.defines.empty() ? std::string() : " [" + a_pass.defines + "]");
+	return a_pass.defines.empty() ? GetShader(slot, path.c_str(), name.c_str()) : GetShaderDefined(slot, path.c_str(), name.c_str(), a_pass.defines.c_str());
 }
 
-ID3D11ComputeShader* RayTracing::PointDenoiseV2Shader(bool a_wide, bool a_clean, bool a_match, bool a_stab, bool a_fill)
+PointV2Plan::In RayTracing::PointV2PlanInput(int a_mode, bool a_wide, bool a_motion, bool a_debug) const
 {
-	// (50i) PL_STAB (History Clamp From Filtered Neighbourhood) / PL_FILL (Short-History Fill) on top of the eight above; neither: exactly
-	// the 50h variants (same defines, same entries). Index wide | clean << 1 | match << 2 | stab << 3 | fill << 4.
-	if (!a_stab && !a_fill)
-		return PointDenoiseV2Shader(a_wide, a_clean, a_match);
-	static const std::array<std::string, 32> kDefines = [] {
-		std::array<std::string, 32> d;
-		for (std::uint32_t i = 0; i < 32; ++i)
-			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" }, std::pair{ 8u, "PL_STAB" },
-					 std::pair{ 16u, "PL_FILL" } })
-				if (i & bit)
-					d[i] += (d[i].empty() ? "" : ",") + std::string(name);
-		return d;
-	}();
-	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_stab ? 8u : 0u) | (a_fill ? 16u : 0u);
-	const std::string name = "PointDenoiseV2CS [" + kDefines[index] + "]";
-	return GetShaderDefined(pointDenoiseV2CS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2CS.hlsl", name.c_str(), kDefines[index].c_str());
-}
-
-float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
-{
-	auto* timers = Util::GpuPassTimers::GetSingleton();
-	if (a_smoothed)
-		return std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointStab), 0.0f) +
-		       std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingPointFix), 0.0f);
-	return std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingPointDenoise), 0.0f) + std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointStab), 0.0f) +
-	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
-}
-
-ID3D11ComputeShader* RayTracing::PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count, bool a_tileClass, bool a_histScale,
-	bool a_entry, bool a_mip)
-{
-	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS, always with PL_STAB + PL_FILL (it only runs with both); the rest as PointDenoiseV2CS's.
-	// (53ah) + PL_COUNT, PL_TILECLASS, PL_HISTSCALE, PL_ENTRY (with PL_TILEROT); none of them: the 53ae defines exactly.
-	// (53at) + PL_WIDEMIP (Half-Resolution Wide Filter); off: the 53aq defines exactly (same cache entries).
-	static const std::array<std::string, 512> kDefines = [] {
-		std::array<std::string, 512> d;
-		for (std::uint32_t i = 0; i < 512; ++i) {
-			for (const auto& [bit, name] : { std::pair{ 1u, "PL_WIDE" }, std::pair{ 2u, "PL_CLEAN" }, std::pair{ 4u, "PL_MATCH" } })
-				if (i & bit)
-					d[i] += std::string(name) + ",";
-			d[i] += "PL_STAB,PL_FILL";
-			for (const auto& [bit, name] : { std::pair{ 8u, "PL_HPLANE" }, std::pair{ 16u, "PL_COUNT" }, std::pair{ 32u, "PL_TILECLASS" }, std::pair{ 64u, "PL_HISTSCALE" },
-					 std::pair{ 128u, "PL_ENTRY,PL_TILEROT" }, std::pair{ 256u, "PL_WIDEMIP" } })
-				if (i & bit)
-					d[i] += "," + std::string(name);
-		}
-		return d;
-	}();
-	const std::uint32_t index = (a_wide ? 1u : 0u) | (a_clean ? 2u : 0u) | (a_match ? 4u : 0u) | (a_hplane ? 8u : 0u) | (a_count ? 16u : 0u) | (a_tileClass ? 32u : 0u) |
-	                            (a_histScale ? 64u : 0u) | (a_entry ? 128u : 0u) | (a_mip ? 256u : 0u);
-	const std::string name = "PointDenoiseV2FastCS [" + kDefines[index] + "]";
-	return GetShaderDefined(pointDenoiseV2FastCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FastCS.hlsl", name.c_str(), kDefines[index].c_str());
-}
-
-ID3D11ComputeShader* RayTracing::PointV2FastStabShader(bool a_skip, bool a_3x3, bool a_antiLag, bool a_reg)
-{
-	// (53ak) The Fast Path's Stab pass: PL_LDS (53aa), + PL_STABSKIP / PL_STAB3X3; neither: the 53aa variant exactly (same cache entry).
-	// (53an) + PL_ANTILAG (Penumbra v2: Anti-Lag); off: the 53ak variants exactly (same defines, same cache entries).
-	// (53au) + PL_STABREG (Penumbra v2: Register Sweeps); off: the variants above exactly.
-	if (a_reg) {
-		const std::uint32_t index = (a_skip ? 1u : 0u) | (a_3x3 ? 2u : 0u) | (a_antiLag ? 4u : 0u);
-		std::string defines = "PL_LDS";
-		if (a_skip)
-			defines += ",PL_STABSKIP";
-		if (a_3x3)
-			defines += ",PL_STAB3X3";
-		if (a_antiLag)
-			defines += ",PL_ANTILAG";
-		defines += ",PL_STABREG";
-		const std::string name = "PointDenoiseV2StabCS [" + defines + "]";
-		return GetShaderDefined(pointDenoiseV2StabRegCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", name.c_str(), defines.c_str());
-	}
-	if (!a_skip && !a_3x3 && !a_antiLag)
-		return GetShaderDefined(pointDenoiseV2StabLdsCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS (PL_LDS)", "PL_LDS");
-	static const char* const kDefines[8] = { "PL_LDS", "PL_LDS,PL_STABSKIP", "PL_LDS,PL_STAB3X3", "PL_LDS,PL_STABSKIP,PL_STAB3X3", "PL_LDS,PL_ANTILAG",
-		"PL_LDS,PL_STABSKIP,PL_ANTILAG", "PL_LDS,PL_STAB3X3,PL_ANTILAG", "PL_LDS,PL_STABSKIP,PL_STAB3X3,PL_ANTILAG" };
-	static const char* const kNames[8] = { "PointDenoiseV2StabCS (PL_LDS)", "PointDenoiseV2StabCS (PL_LDS, PL_STABSKIP)", "PointDenoiseV2StabCS (PL_LDS, PL_STAB3X3)",
-		"PointDenoiseV2StabCS (PL_LDS, PL_STABSKIP, PL_STAB3X3)", "PointDenoiseV2StabCS (PL_LDS, PL_ANTILAG)", "PointDenoiseV2StabCS (PL_LDS, PL_STABSKIP, PL_ANTILAG)",
-		"PointDenoiseV2StabCS (PL_LDS, PL_STAB3X3, PL_ANTILAG)", "PointDenoiseV2StabCS (PL_LDS, PL_STABSKIP, PL_STAB3X3, PL_ANTILAG)" };
-	const std::uint32_t index = (a_skip ? 1u : 0u) | (a_3x3 ? 2u : 0u) | (a_antiLag ? 4u : 0u);
-	return GetShaderDefined(pointDenoiseV2StabVarCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", kNames[index], kDefines[index]);
-}
-
-ID3D11ComputeShader* RayTracing::PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, PointV2Rebuild a_rebuild)
-{
-	// (53ak) The Fast Path's Fix pass: PL_NOCOPY (53aa), + PL_COUNT (53ah), + PL_FIXPERF; without PL_FIXPERF: the 53ah variants exactly.
-	// (53au) + PL_FIXREG (Penumbra v2: Register Sweeps); off: the variants below exactly.
-	// (53av) + PL_FIXLITE (Penumbra v2: Light Rebuild); (53aw) or PL_FIXRING (Penumbra v2: Smaller Sparkle Check, the ring alone); neither:
-	// the 53au defines exactly (same cache entries).
-	if (a_reg || a_rebuild != PointV2Rebuild::kFull) {
-		const std::uint32_t index = (a_count ? 1u : 0u) | (a_perf ? 2u : 0u) | (a_reg ? 4u : 0u) | (static_cast<std::uint32_t>(a_rebuild) << 3u);
-		std::string defines = "PL_NOCOPY";
-		if (a_count)
-			defines += ",PL_COUNT";
-		if (a_perf)
-			defines += ",PL_FIXPERF";
-		if (a_reg)
-			defines += ",PL_FIXREG";
-		if (a_rebuild == PointV2Rebuild::kLight)
-			defines += ",PL_FIXLITE";
-		else if (a_rebuild == PointV2Rebuild::kRing)
-			defines += ",PL_FIXRING";
-		const std::string name = "PointDenoiseV2FixCS [" + defines + "]";
-		return GetShaderDefined(pointDenoiseV2FixVarCS[index], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", name.c_str(), defines.c_str());
-	}
-	if (!a_perf)
-		return a_count ? GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
-							 "PL_NOCOPY,PL_COUNT") :
-		                 GetShaderDefined(pointDenoiseV2FixNoCopyCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY)", "PL_NOCOPY");
-	return a_count ? GetShaderDefined(pointDenoiseV2FixPerfCS[1], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT, PL_FIXPERF)",
-						 "PL_NOCOPY,PL_COUNT,PL_FIXPERF") :
-	                 GetShaderDefined(pointDenoiseV2FixPerfCS[0], L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_FIXPERF)",
-						 "PL_NOCOPY,PL_FIXPERF");
+	PointV2Plan::In in;
+	in.mode = a_mode;
+	in.wide = a_wide;
+	in.motion = a_motion;
+	in.debug = a_debug;
+	in.debugMoving = debugView == DebugView::PLMoving;
+	in.cleanFailed = pointV2CleanFailed;
+	in.matchFailed = pointV2MatchFailed;
+	in.k4 = pointK <= 4;
+	in.wideSRV = backend.PointWideSRV() != nullptr;
+	in.wideTilesFailed = pointWideTilesFailed;
+	in.tileClass = settings.PointV2TileClass;
+	in.tileClassFailed = pointTileClassFailed;
+	in.entry = settings.PointV2Entry;
+	in.antiLag = settings.PointV2AntiLag;
+	in.antiLagFailed = pointV2StabVarFailed;
+	in.fixPerf = settings.PointV2FixPerf;
+	in.fixPerfFailed = pointV2FixPerfFailed;
+	in.ringFix = settings.PointV2RingFix;
+	in.ringFixFailed = pointV2RingFixFailed;
+	in.count = settings.PointV2CountWork && !pointV2StatsFailed;
+	in.followOpening = settings.PointV2FollowOpening;
+	in.beamOpening = beamOpeningThisFrame;
+	in.history = pointHistoryValid && prevCameraValid;
+	in.wideHistoryValid = pointWideHistoryValid;
+	in.lenValid = pointLenValid;
+	return in;
 }
 
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
@@ -6358,8 +6224,8 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	ID3D11ComputeShader* pass2 = nullptr;
 	if (pointRemThisFrame && backend.PointRemainderSRV() && pointRem[a_write].texture && pointRemScratch.texture) {
 		pass1 = GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
-		// (53ak) Penumbra v2: Shared-Memory Remainder (under the Fast Path, which ran this frame): REM_LDS, the same result; failing: the plain pass.
-		pointV2RemSharedUsed = pointV2FastUsed && a_mode == kPointV2 && settings.PointV2RemShared && !pointV2RemSharedFailed;
+		// (53ak) Penumbra v2: Shared-Memory Remainder (S3.2: fixed on; the chain ran this frame): REM_LDS, the same result; failing: the plain pass.
+		pointV2RemSharedUsed = pointV2FastUsed && a_mode == kPointV2 && !pointV2RemSharedFailed;  // (S3.2) fixed on (PointV2Plan remLds)
 		if (pointV2RemSharedUsed &&
 			!(pass2 = GetShaderDefined(pointRemTemporalLdsCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal, REM_LDS)", "REM_TEMPORAL,REM_LDS"))) {
 			pointV2RemSharedUsed = false;
@@ -6455,7 +6321,6 @@ void RayTracing::ReleasePointV2()
 		UnbindPointLights();
 	ReleasePointV2Scratch();  // (50i)
 	ReleasePointV2Fast();     // (53aa)
-	ReleasePointWideMip();    // (53at)
 	ReleasePointTileClass();  // (53ah)
 	pointLen[0] = {};
 	pointLen[1] = {};
@@ -6489,35 +6354,6 @@ void RayTracing::ReleasePointV2Fast()
 	pointUnormRamp = nullptr;
 	d3d11Bytes -= std::min(d3d11Bytes, pointV2FastBytes);
 	pointV2FastBytes = 0;
-}
-
-void RayTracing::ReleasePointWideMip()
-{
-	// (53at) Penumbra v2: Half-Resolution Wide Filter's texture (the shader stays: the reset with the others).
-	pointWideMip = {};
-	d3d11Bytes -= std::min(d3d11Bytes, pointWideMipBytes);
-	pointWideMipBytes = 0;
-}
-
-bool RayTracing::EnsurePointWideMip(std::uint32_t a_width, std::uint32_t a_height)
-{
-	// (53at) One R32G32B32A32_UINT texel per 2 x 2 block of the render area (about 3.7 MB at 2560 x 1440; a size change recreates it, nothing in
-	// it outlives the frame).
-	const std::uint32_t w = (a_width + 1) / 2, h = (a_height + 1) / 2;
-	if (pointWideMip.texture) {
-		D3D11_TEXTURE2D_DESC d{};
-		pointWideMip.texture->GetDesc(&d);
-		if (d.Width == w && d.Height == h)
-			return true;
-	}
-	ReleasePointWideMip();
-	if (!CreateDenoiseTexture(this, pointWideMip.texture, pointWideMip.srv, pointWideMip.uav, w, h, DXGI_FORMAT_R32G32B32A32_UINT, "RayTracing PointWideMip")) {
-		ReleasePointWideMip();
-		return false;
-	}
-	pointWideMipBytes = static_cast<std::uint64_t>(w) * h * 16;
-	d3d11Bytes += pointWideMipBytes;
-	return true;
 }
 
 bool RayTracing::EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height)
@@ -7507,56 +7343,109 @@ void RayTracing::FinishPointLights()
 
 void RayTracing::FinishPointLightsV2(int a_mode)
 {
-	// (50b) PointDenoiseV2CS: Penumbra v2 (history-length aware), Off (3x3 only, no history) or DLSS RR (Lighting reads the decoded rays;
-	// the filtered copy for the lit effects). A shader or texture failure: Penumbra from then on this session (pointV2Failed).
+	// (50b) PointDenoiseV2CS: DLSS RR (Lighting reads the decoded rays; the filtered copy for the lit effects) or Off (3x3 only, no history).
+	// (S3.2 C5) Penumbra v2 is one chain (PointV2Plan.h: the 53aa Fast Path with the user's switches, s32-definitions S32.2): the plan says
+	// the passes, their shaders and bindings; this function gets the shaders and textures, fills the constants and runs the plan. A kept
+	// switch's variant failing: that switch off this session (as before). The chain itself failing (or the DLSS RR decode): Penumbra v1 this
+	// session (pointV2Failed; S3.2 C8 replaces it with the DLSS RR / switch-off ladder).
 	constexpr std::uint32_t kV2Off = 131072u, kV2RR = 262144u, kV2LenHistory = 524288u;  // PointDenoiseV2CS
 	bool wide = pointWideThisFrame && backend.PointWideSRV() && pointWide[0].texture && pointWide[1].texture;
-	// (50e) Moving Characters: Clean Shadow History (Point Light Shadows page): the PL_CLEAN twin, with last frame's motion vectors (t6).
-	// With the switch off it runs only for the Moving Pixels view (detection only: the picture as without it); otherwise the 50d shader.
+	// (50e) Moving Characters: Clean Shadow History: the PL_CLEAN twin, with last frame's motion vectors (t6); also for the Moving Pixels view.
 	ID3D11ShaderResourceView* const motionSRV = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
 	const bool plDebug = PointDenoiserDebugView() && debugColorUAV;
-	const bool cleanUsed = settings.PointV2CleanHistory && a_mode != kPointOff && motionSRV && !pointV2CleanFailed;
-	bool clean = cleanUsed || (plDebug && debugView == DebugView::PLMoving && a_mode != kPointOff && motionSRV && !pointV2CleanFailed);
-	ID3D11ComputeShader* shader = nullptr;
-	// (50g) Penumbra v2: Precise Surface Match (same page): the PL_MATCH variants (with or without PL_CLEAN); off (or Off mode: no history to
-	// match): the 50f shaders exactly. A PL_MATCH variant failing: without it from then on.
-	bool match = settings.PointV2PreciseMatch && a_mode != kPointOff && !pointV2MatchFailed;
-	if (match) {
-		shader = PointDenoiseV2Shader(wide, clean, true);
-		if (!shader) {
-			match = false;
-			pointV2MatchFailed = true;
-			logger::warn("[RayTracing] PointDenoiseV2CS (surface match) did not compile: Penumbra v2: Precise Surface Match is off this session");
+	const bool rr = a_mode == kPointRR;
+	const bool history = pointHistoryValid && prevCameraValid;
+	auto planInput = [&]() { return PointV2PlanInput(a_mode, wide, motionSRV != nullptr, plDebug); };
+	// The plan, its shaders and textures. Each narrow failure turns its part off this session and plans again (at most once per part).
+	PointV2Plan::Plan plan;
+	std::array<ID3D11ComputeShader*, 16> passShaders{};
+	ID3D11UnorderedAccessView* statsUAV = nullptr;  // (53ah) Count Filter Work's counter (cleared once per frame when it is first planned)
+	const char* failure = nullptr;
+	bool ready = false;  // the plan's shaders and textures are there
+	for (int attempt = 0; attempt < 16 && !failure; ++attempt) {
+		plan = PointV2Plan::Build(planInput());
+		if (plan.passes.size() > passShaders.size()) {
+			failure = "too many passes";
+			break;
 		}
-	}
-	if (!shader && clean) {
-		shader = PointDenoiseV2Shader(wide, true);
-		if (!shader) {  // either twin failing: without it from then on (the plain shaders below keep their own fallbacks)
-			clean = false;
-			pointV2CleanFailed = true;
-			logger::warn("[RayTracing] PointDenoiseV2CS (clean history) did not compile: Moving Characters: Clean Shadow History is off this session");
+		if (plan.wideTiles && !EnsurePointWideTiles(pending.width, pending.height))
+			continue;  // (53s) pointWideTilesFailed: without the tile mask from now on
+		if (plan.tileClass && !EnsurePointTileClass(pending.width, pending.height)) {
+			pointTileClassFailed = true;
+			ReleasePointTileClass();
+			logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
+			continue;
 		}
-	}
-	if (!shader)
-		shader = PointDenoiseV2Shader(wide);
-	if (!shader && wide) {
-		if (!pointWideDenoiseFailed) {
-			pointWideDenoiseFailed = true;
-			logger::warn("[RayTracing] PointDenoiseV2CS (slots 4-5) did not compile: 4 lights per pixel are traced from now on");
+		if (plan.count && !statsUAV && !(statsUAV = PointV2StatsBegin())) {
+			pointV2StatsFailed = true;
+			ReleasePointV2Stats();
+			logger::warn("[RayTracing] Penumbra v2: Count Filter Work: its shader or counter failed: off this session");
+			continue;
 		}
-		wide = false;
-		shader = PointDenoiseV2Shader(false);
+		bool replan = false;
+		for (std::size_t i = 0; i < plan.passes.size() && !replan && !failure; ++i) {
+			const auto& pass = plan.passes[i];
+			if ((passShaders[i] = PointV2PassShader(pass)))
+				continue;
+			// A shader that did not compile: the part it belongs to off this session, or the chain / decode.
+			if (!plan.chain && pass.shader == PointV2Plan::Shader::kMain) {
+				// DLSS RR / Off: PointDenoiseV2CS without Precise Surface Match, then without Clean Shadow History, then without slots 4 - 5.
+				if (plan.match) {
+					pointV2MatchFailed = true;
+					logger::warn("[RayTracing] PointDenoiseV2CS (surface match) did not compile: Penumbra v2: Precise Surface Match is off this session");
+				} else if (plan.clean) {
+					pointV2CleanFailed = true;
+					logger::warn("[RayTracing] PointDenoiseV2CS (clean history) did not compile: Moving Characters: Clean Shadow History is off this session");
+				} else if (wide) {
+					if (!pointWideDenoiseFailed) {
+						pointWideDenoiseFailed = true;
+						logger::warn("[RayTracing] PointDenoiseV2CS (slots 4-5) did not compile: 4 lights per pixel are traced from now on");
+					}
+					wide = false;
+				} else
+					failure = "PointDenoiseV2CS did not compile";
+				replan = true;
+			} else if (pass.shader == PointV2Plan::Shader::kTileClass || pass.shader == PointV2Plan::Shader::kTileClassH || pass.shader == PointV2Plan::Shader::kTileClassV) {
+				pointTileClassFailed = true;
+				ReleasePointTileClass();
+				logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
+				replan = true;
+			} else if (pass.shader == PointV2Plan::Shader::kStab && plan.antiLag) {
+				pointV2StabVarFailed = true;
+				logger::warn("[RayTracing] PointDenoiseV2StabCS (PL_ANTILAG) did not compile: Penumbra v2: Anti-Lag is off this session");
+				replan = true;
+			} else if (pass.shader == PointV2Plan::Shader::kFix && plan.ringFix) {
+				pointV2RingFixFailed = true;
+				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
+				replan = true;
+			} else if (pass.shader == PointV2Plan::Shader::kFix && plan.fixPerf) {
+				pointV2FixPerfFailed = true;
+				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
+				replan = true;
+			} else
+				failure = "a Penumbra v2 shader did not compile";
+		}
+		if (replan || failure)
+			continue;
+		if (!EnsurePointV2(pending.width, pending.height, rr, wide))
+			failure = "its textures could not be created";
+		else if (plan.chain && !(EnsurePointV2Scratch(pending.width, pending.height) && EnsurePointV2Fast(pending.width, pending.height)))
+			failure = "its scratch textures could not be created";
+		else
+			ready = true;
+		break;
 	}
 	if (!wide && pointWideThisFrame) {
 		pointWideThisFrame = false;
 		pointWideHistoryValid = false;
 	}
-	const bool rr = a_mode == kPointRR;
-	if (!shader || !EnsurePointV2(pending.width, pending.height, rr, wide)) {
+	if (failure || !ready) {
 		pointV2Failed = true;
+		pointV2ChainFailed = pointV2ChainFailed || plan.chain;
 		ReleasePointV2();
-		logger::warn("[RayTracing] Point Light Shadows denoiser {}: {}; Penumbra is used this session", a_mode == kPointRR ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"),
-			shader ? "its textures could not be created" : "PointDenoiseV2CS did not compile");
+		ReleasePointV2Fast();
+		logger::warn("[RayTracing] Point Light Shadows denoiser {}: {}; Penumbra is used this session", rr ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"),
+			failure ? failure : "its fallbacks ran out");
 		return;
 	}
 	if (!pointVis[0].texture || !backend.PointVisibilitySRV() || !backend.PointSourcesSRV()) {
@@ -7566,183 +7455,17 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		pointSelector.Publish(false);
 		return;
 	}
-	// (50i) Penumbra v2 only (not Off, not the DLSS RR copy): History Clamp From Filtered Neighbourhood (PL_STAB, then PointDenoiseV2StabCS)
-	// and Short-History Fill (PL_FILL, then PointDenoiseV2FixCS on a copy of OutVis / OutWide). Both off: the 50h dispatch exactly. A shader
-	// or a scratch texture failing: that switch off this session.
-	bool v2Stab = settings.PointV2FilteredClamp && a_mode == kPointV2 && !pointV2StabFailed;
-	bool v2Fill = settings.PointV2ShortHistoryFill && a_mode == kPointV2 && !pointV2FillFailed;
-	ID3D11ComputeShader* stabShader = nullptr;
-	ID3D11ComputeShader* fixShader = nullptr;
-	if (v2Stab && !(stabShader = GetShader(pointDenoiseV2StabCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2StabCS.hlsl", "PointDenoiseV2StabCS"))) {
-		v2Stab = false;
-		pointV2StabFailed = true;
-		logger::warn("[RayTracing] PointDenoiseV2StabCS did not compile: Penumbra v2: History Clamp From Filtered Neighbourhood is off this session");
-	}
-	if (v2Fill && !(fixShader = GetShader(pointDenoiseV2FixCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS"))) {
-		v2Fill = false;
-		pointV2FillFailed = true;
-		logger::warn("[RayTracing] PointDenoiseV2FixCS did not compile: Penumbra v2: Short-History Fill is off this session");
-	}
-	if ((v2Stab || v2Fill) && !EnsurePointV2Scratch(pending.width, pending.height)) {
-		pointV2StabFailed = v2Stab || pointV2StabFailed;
-		pointV2FillFailed = v2Fill || pointV2FillFailed;
-		v2Stab = v2Fill = false;
-		logger::warn("[RayTracing] Penumbra v2: the textures of History Clamp From Filtered Neighbourhood / Short-History Fill could not be created: off this session");
-	}
-	if (v2Stab || v2Fill) {
-		if (auto* combined = PointDenoiseV2Shader(wide, clean, match, v2Stab, v2Fill))
-			shader = combined;
-		else {
-			pointV2StabFailed = v2Stab || pointV2StabFailed;
-			pointV2FillFailed = v2Fill || pointV2FillFailed;
-			v2Stab = v2Fill = false;
-			logger::warn("[RayTracing] PointDenoiseV2CS (PL_STAB / PL_FILL) did not compile: History Clamp From Filtered Neighbourhood / Short-History Fill are off this session");
-		}
-	}
-	// (53aa) Penumbra v2: Fast Path (Point Light Shadows > Advanced): with both of the above running, PointTapPackCS -> PointDenoiseV2FastCS
-	// (into pointVis / pointWide of this frame) -> PointDenoiseV2StabCS PL_LDS (into the scratch textures) -> PointDenoiseV2FixCS PL_NOCOPY
-	// (back into pointVis / pointWide, every pixel): bit for bit the chain below, without the two copies. Not while a capture records (the
-	// capture describes the 53w chain). A shader or texture failing: the 53w chain from then on this session.
-	bool fast = settings.PointV2FastPath && v2Stab && v2Fill && !pointV2FastFailed && !pointCapture.Wants();
-	ID3D11ComputeShader* fastStab = nullptr;
-	ID3D11ComputeShader* fastFix = nullptr;
-	ID3D11ComputeShader* fastPack = nullptr;
-	// (53ah) The switches under the Fast Path (all off: the 53ae shaders and dispatch exactly). Tile Classification: PointTileClassCS's three
-	// passes and two buffers; Count Filter Work: the counting Fix twin and the counter (cleared here, read back a few frames late).
-	bool tileClass = false, histScale = false, entry = false, count = false;
-	bool stabSkip = false, stab3x3 = false, fixPerf = false, antiLag = false;  // (53ak; antiLag 53an)
-	bool halfWide = false;                                                     // (53at)
-	bool regSweep = false;                                                     // (53au)
-	bool liteFix = false;                                                      // (53av)
-	bool ringFix = false;                                                      // (53aw)
-	ID3D11UnorderedAccessView* statsUAV = nullptr;
-	if (fast) {
-		// (53at) Half-Resolution Wide Filter: PointWideMipCS + its texture; failing: off this session (the full-resolution wide pass).
-		halfWide = settings.PointV2HalfWide && !pointWideMipFailed;
-		if (halfWide && !(GetShaderDefined(pointWideMipCS, L"Data\\Shaders\\RayTracing\\PointWideMipCS.hlsl", "PointWideMipCS", nullptr) &&
-							 EnsurePointWideMip(pending.width, pending.height))) {
-			halfWide = false;
-			pointWideMipFailed = true;
-			ReleasePointWideMip();
-			logger::warn("[RayTracing] Penumbra v2: Half-Resolution Wide Filter: its shader or texture failed: off this session");
-		}
-		histScale = settings.PointV2HistScale;
-		entry = settings.PointV2Entry;
-		tileClass = settings.PointV2TileClass && !pointTileClassFailed;
-		if (tileClass &&
-			!(GetShaderDefined(pointTileClassCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS", nullptr) &&
-				GetShaderDefined(pointTileClassHCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate H)", "PL_TILE_DILATE_H") &&
-				GetShaderDefined(pointTileClassVCS, L"Data\\Shaders\\RayTracing\\PointTileClassCS.hlsl", "PointTileClassCS (dilate V)", "PL_TILE_DILATE_V") &&
-				EnsurePointTileClass(pending.width, pending.height))) {
-			tileClass = false;
-			pointTileClassFailed = true;
-			ReleasePointTileClass();
-			logger::warn("[RayTracing] Penumbra v2: Tile Classification: its shaders or buffers failed: off this session");
-		}
-		count = settings.PointV2CountWork && !pointV2StatsFailed;
-		ID3D11ComputeShader* countFix = nullptr;
-		if (count) {
-			countFix = GetShaderDefined(pointDenoiseV2FixNoCopyCountCS, L"Data\\Shaders\\RayTracing\\PointDenoiseV2FixCS.hlsl", "PointDenoiseV2FixCS (PL_NOCOPY, PL_COUNT)",
-				"PL_NOCOPY,PL_COUNT");
-			statsUAV = countFix ? PointV2StatsBegin() : nullptr;
-			if (!statsUAV) {
-				count = false;
-				pointV2StatsFailed = true;
-				ReleasePointV2Stats();
-				logger::warn("[RayTracing] Penumbra v2: Count Filter Work: its shader or counter failed: off this session");
-			}
-		}
-		ID3D11ComputeShader* fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry, halfWide);
-		if (!fastMain && halfWide) {
-			// (53at) The PL_WIDEMIP variant did not compile: the full-resolution wide pass from now on.
-			halfWide = false;
-			pointWideMipFailed = true;
-			ReleasePointWideMip();
-			logger::warn("[RayTracing] PointDenoiseV2FastCS (PL_WIDEMIP) did not compile: Half-Resolution Wide Filter is off this session");
-			fastMain = PointDenoiseV2FastShader(wide, clean, match, settings.PointV2FastPlane, count, tileClass, histScale, entry, false);
-		}
-		// (53ak) The Stab / Fix variants of the switches under the Fast Path (all off: the 53ah shaders exactly); a variant failing: that switch
-		// off this frame (the plain variant runs).
-		stabSkip = settings.PointV2StabSkip && !pointV2StabVarFailed;
-		stab3x3 = settings.PointV2Stab3x3 && !pointV2StabVarFailed;
-		antiLag = settings.PointV2AntiLag && !pointV2StabVarFailed;  // (53an)
-		fixPerf = settings.PointV2FixPerf && !pointV2FixPerfFailed;
-		regSweep = settings.PointV2RegSweep && !pointV2RegSweepFailed;  // (53au)
-		if (regSweep) {
-			// (53au) Register Sweeps: both register variants or neither (a failure: the switch off this session, the variants below).
-			fastStab = PointV2FastStabShader(stabSkip, stab3x3, antiLag, true);
-			fastFix = fastStab ? PointV2FastFixShader(count, fixPerf, true, PointV2Rebuild::kFull) : nullptr;
-			if (!fastStab || !fastFix) {
-				pointV2RegSweepFailed = true;
-				regSweep = false;
-				logger::warn("[RayTracing] PointDenoiseV2StabCS / PointDenoiseV2FixCS (PL_STABREG / PL_FIXREG) did not compile: Register Sweeps is off this session");
-			}
-		}
-		if (!regSweep) {
-			fastStab = PointV2FastStabShader(stabSkip, stab3x3, antiLag, false);
-			if (!fastStab && (stabSkip || stab3x3 || antiLag)) {
-				pointV2StabVarFailed = true;
-				logger::warn("[RayTracing] PointDenoiseV2StabCS (PL_STABSKIP / PL_STAB3X3 / PL_ANTILAG) did not compile: those switches are off this session");
-				stabSkip = stab3x3 = antiLag = false;
-				fastStab = PointV2FastStabShader(false, false, false, false);
-			}
-			fastFix = PointV2FastFixShader(count, fixPerf, false, PointV2Rebuild::kFull);
-			if (!fastFix && fixPerf) {
-				pointV2FixPerfFailed = true;
-				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
-				fixPerf = false;
-				fastFix = PointV2FastFixShader(count, false, false, PointV2Rebuild::kFull);
-			}
-		}
-		liteFix = settings.PointV2LiteFix && !pointV2LiteFixFailed && fastFix != nullptr;  // (53av) the Fix variant above + PL_FIXLITE
-		if (liteFix) {
-			ID3D11ComputeShader* const lite = PointV2FastFixShader(count, fixPerf, regSweep, PointV2Rebuild::kLight);
-			if (lite)
-				fastFix = lite;
-			else {
-				pointV2LiteFixFailed = true;
-				liteFix = false;
-				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXLITE) did not compile: Light Rebuild is off this session");
-			}
-		}
-		// (53aw) Smaller Sparkle Check: the ring alone (PL_FIXRING); Light Rebuild includes it.
-		ringFix = !liteFix && settings.PointV2RingFix && !pointV2RingFixFailed && fastFix != nullptr;
-		if (ringFix) {
-			ID3D11ComputeShader* const ring = PointV2FastFixShader(count, fixPerf, regSweep, PointV2Rebuild::kRing);
-			if (ring)
-				fastFix = ring;
-			else {
-				pointV2RingFixFailed = true;
-				ringFix = false;
-				logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXRING) did not compile: Smaller Sparkle Check is off this session");
-			}
-		}
-		fastPack = GetShader(pointTapPackCS, L"Data\\Shaders\\RayTracing\\PointTapPackCS.hlsl", "PointTapPackCS");
-		if (fastMain && fastStab && fastFix && fastPack && EnsurePointV2Fast(pending.width, pending.height))
-			shader = fastMain;
-		else {
-			fast = false;
-			pointV2FastFailed = true;
-			ReleasePointV2Fast();
-			logger::warn("[RayTracing] Penumbra v2: Fast Path: {}: off this session (the 53w denoiser runs)",
-				(fastMain && fastStab && fastFix && fastPack) ? "its textures could not be created" : "a shader did not compile");
-			tileClass = histScale = entry = count = false;
-			stabSkip = stab3x3 = fixPerf = antiLag = halfWide = regSweep = liteFix = ringFix = false;
-			statsUAV = nullptr;
-		}
-	} else if (pointTapPacked.texture && !pointCapture.Wants())
-		ReleasePointV2Fast();  // switched off (or not used in this mode): the memory back
-	if (!tileClass && pointTileClassBuffer[0] && !pointCapture.Wants())
+	if (!plan.chain && pointTapPacked.texture)
+		ReleasePointV2Fast();  // not used in this mode: the memory back
+	if (!plan.tileClass && pointTileClassBuffer[0])
 		ReleasePointTileClass();  // (53ah) switched off / not used: the memory back
-	if (!halfWide && pointWideMip.texture && !pointCapture.Wants())
-		ReleasePointWideMip();  // (53at) switched off / not used: the memory back
+	const bool clean = plan.clean, cleanUsed = plan.cleanUsed, match = plan.match;
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
 	PointDenoiseCB cb{};
 	cb.Params[0] = settings.PointLightsSize;
 	cb.Params[1] = kPointHistoryWeight;  // (not read by PointDenoiseV2CS)
-	const bool history = pointHistoryValid && prevCameraValid;
 	std::uint32_t flags = (history ? kPointDenoiseHistory : 0u) | (plDebug ? kPointDenoiseDebug : 0u) | (motionSRV ? kPointDenoiseMotion : 0u);
 	if (clean)  // (50e) only read by the PL_CLEAN twin; (50f) the moving test only with last frame's motion-vector matrices (FillCleanMotion)
 		flags |= (FillCleanMotion(cb) ? kPointDenoiseCleanDetect : 0u) | (cleanUsed ? kPointDenoiseClean : 0u);
@@ -7750,15 +7473,12 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		std::copy_n(prevInvViewProj, 16, cb.MatchHistInv);
 	if (pointFractionalThisFrame)
 		flags |= kPointDenoiseFractional;
-	const bool wideHistory = wide && pointWideHistoryValid && history;
-	flags |= (wide ? kPointDenoiseWide : 0u) | (wideHistory ? kPointDenoiseWideHistory : 0u);
+	flags |= (wide ? kPointDenoiseWide : 0u) | (plan.wideHistory ? kPointDenoiseWideHistory : 0u);
 	flags |= a_mode == kPointOff ? kV2Off : (rr ? kV2RR : 0u);
-	const bool lenHistory = history && pointLenValid;
-	flags |= lenHistory ? kV2LenHistory : 0u;
-	// (53ax) Penumbra v2: Follow Opening Softness (PointDenoiseV2CS / PointDenoiseV2FastCS kPLFlagFollowOpening; only soft-beam slots read it).
-	constexpr std::uint32_t kV2FollowOpening = 2097152u;
-	if (settings.PointV2FollowOpening && beamOpeningThisFrame)
-		flags |= kV2FollowOpening;
+	flags |= plan.lenHistory ? kV2LenHistory : 0u;
+	// (53ax) Follow Opening Softness (only soft-beam slots read it); (53s) Extra Lights: Skip Where Unused (fixed on, S3.2): the tile mask of
+	// this frame's slot 4 - 5 sources with K <= 4, the denoisers skip the slot 4 - 5 reads where it is 0 (the same result).
+	flags |= plan.switchFlags;
 	std::memcpy(&cb.Params[2], &flags, sizeof(float));
 	cb.Params[3] = kPointMaxFilterRadius;  // a converged slot's largest radius (young slots up to the shader's kYoungMaxRadius)
 	cb.Extra[0] = static_cast<float>(pointK);
@@ -7780,199 +7500,143 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	}
 	pointDenoiseCB->Update(cb);
 
-	timers->Begin(Util::GpuBucket::RayTracingPointDenoise);
+	// The plan's symbols -> this frame's views. (50f) u8: the PL_CLEAN twin's per-frame counts (cleared before the main pass, copied for the
+	// read-back after it).
+	ID3D11UnorderedAccessView* counterUAV = nullptr;
+	auto srvOf = [&](PointV2Plan::Res a_res) -> ID3D11ShaderResourceView* {
+		using R = PointV2Plan::Res;
+		switch (a_res) {
+		case R::kPLVis: return backend.PointVisibilitySRV();
+		case R::kPLSources: return backend.PointSourcesSRV();
+		case R::kDepthMask: return backend.DepthMaskSRV();
+		case R::kMotion: return motionSRV;
+		case R::kPLWide: return backend.PointWideSRV();
+		case R::kVisRead: return pointVis[read].srv.get();
+		case R::kIdxRead: return pointIdx[read].srv.get();
+		case R::kDistRead: return pointDist[read].srv.get();
+		case R::kWideRead: return pointWide[read].srv.get();
+		case R::kLenRead: return pointLen[read].srv.get();
+		case R::kVisWrite: return pointVis[write].srv.get();
+		case R::kWideWrite: return pointWide[write].srv.get();
+		case R::kLenWrite: return pointLen[write].srv.get();
+		case R::kWideTileRaw: return pointWideTileRaw.srv.get();
+		case R::kWideTileNear: return pointWideTileNear.srv.get();
+		case R::kTapPacked: return pointTapPacked.srv.get();
+		case R::kUnormRamp: return pointUnormRampSRV.get();
+		case R::kTileClass0: return pointTileClassSRV[0].get();
+		case R::kTileClass1: return pointTileClassSRV[1].get();
+		case R::kSpatial: return pointV2Spatial.srv.get();
+		case R::kSpatialWide: return pointV2SpatialWide.srv.get();
+		case R::kHist: return pointV2Hist.srv.get();
+		case R::kRadius: return pointV2Radius.srv.get();
+		default: return nullptr;
+		}
+	};
+	auto uavOf = [&](PointV2Plan::Res a_res) -> ID3D11UnorderedAccessView* {
+		using R = PointV2Plan::Res;
+		switch (a_res) {
+		case R::kVisWrite: return pointVis[write].uav.get();
+		case R::kIdxWrite: return pointIdx[write].uav.get();
+		case R::kDistWrite: return pointDist[write].uav.get();
+		case R::kDebugColor: return debugColorUAV.get();
+		case R::kWideWrite: return pointWide[write].uav.get();
+		case R::kLenWrite: return pointLen[write].uav.get();
+		case R::kRaw: return pointRaw.uav.get();
+		case R::kRawWide: return pointRawWide.uav.get();
+		case R::kCleanCounter: return counterUAV;
+		case R::kWideTileRaw: return pointWideTileRaw.uav.get();
+		case R::kWideTileNear: return pointWideTileNear.uav.get();
+		case R::kTapPacked: return pointTapPacked.uav.get();
+		case R::kTileClass0: return pointTileClassUAV[0].get();
+		case R::kTileClass1: return pointTileClassUAV[1].get();
+		case R::kSpatial: return pointV2Spatial.uav.get();
+		case R::kSpatialWide: return pointV2SpatialWide.uav.get();
+		case R::kHist: return pointV2Hist.uav.get();
+		case R::kRadius: return pointV2Radius.uav.get();
+		case R::kStats: return statsUAV;
+		default: return nullptr;
+		}
+	};
+	auto bucketOf = [](PointV2Plan::Bucket a_bucket) {
+		return a_bucket == PointV2Plan::Bucket::kStab ? Util::GpuBucket::RayTracingPointStab :
+		       (a_bucket == PointV2Plan::Bucket::kFix ? Util::GpuBucket::RayTracingPointFix : Util::GpuBucket::RayTracingPointDenoise);
+	};
+	// (53aa) Timestamps per pass: RayTracingPointDenoise = the tiles, the pack and the main pass; the Stab and the Fix pass their own buckets
+	// (F7 rt_pl_dn_*; rt_pl_denoise_gpu_ms stays their sum).
 	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointDenoiseCB->CB() };
-	// (53s) Extra Lights: Skip Where Unused: with K <= 4 (slots 4 - 5 only from Extra Lights Where Crowded, mostly unused) the tile mask of this
-	// frame's slot 4 - 5 sources, dilated by 32 px; the denoisers skip the slot 4 - 5 reads where it is 0 (the same result). K > 4: not run.
-	const bool wideTiles = wide && pointK <= 4 && settings.PointExtraTileSkip && !pointWideTilesFailed && backend.PointWideSRV() &&
-	                       EnsurePointWideTiles(pending.width, pending.height);
-	if (wideTiles) {
-		constexpr std::uint32_t kV2WideTiles = 1048576u;  // PointDenoiseV2CS / PointDenoiseV2StabCS kPLFlagWideTiles
-		flags |= kV2WideTiles;
-		std::memcpy(&cb.Params[2], &flags, sizeof(float));
-		pointDenoiseCB->Update(cb);
-		const std::uint32_t tw = (pending.width + 7) / 8, th = (pending.height + 7) / 8;
-		ID3D11ShaderResourceView* tileSrv[1] = { backend.PointWideSRV() };
-		ID3D11UnorderedAccessView* tileUav[1] = { pointWideTileRaw.uav.get() };
-		context->CSSetShaderResources(0, 1, tileSrv);
-		context->CSSetUnorderedAccessViews(0, 1, tileUav, nullptr);
-		context->CSSetShader(pointWideTilesCS.get(), nullptr, 0);
-		context->Dispatch(tw, th, 1);
-		ID3D11ShaderResourceView* nullTileSrv[1]{};
-		ID3D11UnorderedAccessView* nullTileUav[1]{};
-		context->CSSetUnorderedAccessViews(0, 1, nullTileUav, nullptr);
-		tileSrv[0] = pointWideTileRaw.srv.get();
-		tileUav[0] = pointWideTileNear.uav.get();
-		context->CSSetShaderResources(0, 1, tileSrv);
-		context->CSSetUnorderedAccessViews(0, 1, tileUav, nullptr);
-		context->CSSetShader(pointWideDilateCS.get(), nullptr, 0);
-		context->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
-		context->CSSetShaderResources(0, 1, nullTileSrv);
-		context->CSSetUnorderedAccessViews(0, 1, nullTileUav, nullptr);
-	}
-	if (fast) {
-		// (53aa) PointTapPackCS: this frame's slot ids + ray bytes as one R32G32_UINT record per pixel (the fast main pass's spatial taps).
-		ID3D11ShaderResourceView* packSrv[2] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV() };
-		ID3D11UnorderedAccessView* packUav[1] = { pointTapPacked.uav.get() };
-		ID3D11ShaderResourceView* nullPackSrv[2]{};
-		ID3D11UnorderedAccessView* nullPackUav[1]{};
-		context->CSSetConstantBuffers(0, 2, cbs);
-		context->CSSetShaderResources(0, 2, packSrv);
-		context->CSSetUnorderedAccessViews(0, 1, packUav, nullptr);
-		context->CSSetShader(fastPack, nullptr, 0);
-		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-		context->CSSetShaderResources(0, 2, nullPackSrv);
-		context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
-		if (halfWide) {
-			// (53at) Half-Resolution Wide Filter: the 2 x 2 block means (the main pass's t14).
-			ID3D11ShaderResourceView* mipSrv[2] = { pointTapPacked.srv.get(), backend.DepthMaskSRV() };
-			ID3D11UnorderedAccessView* mipUav[1] = { pointWideMip.uav.get() };
-			context->CSSetShaderResources(0, 2, mipSrv);
-			context->CSSetUnorderedAccessViews(0, 1, mipUav, nullptr);
-			context->CSSetShader(pointWideMipCS.get(), nullptr, 0);
-			context->Dispatch(((pending.width + 1) / 2 + 7) / 8, ((pending.height + 1) / 2 + 7) / 8, 1);
-			context->CSSetShaderResources(0, 2, nullPackSrv);
-			context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
-		}
-		if (tileClass) {
-			// (53ah) Tile Classification: per 8 x 8 tile and source the record (buffer 0), dilated by 4 tiles horizontally (-> buffer 1), then
-			// vertically (-> buffer 0, the main pass's t13).
-			const std::uint32_t gx = (pending.width + 7) / 8, gy = (pending.height + 7) / 8;
-			ID3D11ShaderResourceView* clsSrv[2] = { pointTapPacked.srv.get(), wide ? backend.PointWideSRV() : nullptr };
-			ID3D11UnorderedAccessView* clsUav[1] = { pointTileClassUAV[0].get() };
-			context->CSSetShaderResources(0, 2, clsSrv);
-			context->CSSetUnorderedAccessViews(0, 1, clsUav, nullptr);
-			context->CSSetShader(pointTileClassCS.get(), nullptr, 0);
-			context->Dispatch(gx, gy, 1);
-			context->CSSetShaderResources(0, 2, nullPackSrv);
-			context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
-			for (std::uint32_t pass = 0; pass < 2; ++pass) {
-				ID3D11ShaderResourceView* inSrv[1] = { pointTileClassSRV[pass].get() };
-				ID3D11UnorderedAccessView* outUav[1] = { pointTileClassUAV[pass ^ 1u].get() };
-				context->CSSetShaderResources(0, 1, inSrv);
-				context->CSSetUnorderedAccessViews(0, 1, outUav, nullptr);
-				context->CSSetShader(pass == 0 ? pointTileClassHCS.get() : pointTileClassVCS.get(), nullptr, 0);
-				context->Dispatch((gx + 3) / 4, gy, 1);
-				context->CSSetShaderResources(0, 1, nullPackSrv);
-				context->CSSetUnorderedAccessViews(0, 1, nullPackUav, nullptr);
-			}
-		}
-	}
-	ID3D11ShaderResourceView* srvs[15] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
-		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr,
-		lenHistory ? pointLen[read].srv.get() : nullptr, wideTiles ? pointWideTileNear.srv.get() : nullptr,
-		fast ? pointTapPacked.srv.get() : nullptr, fast ? pointUnormRampSRV.get() : nullptr,  // (53aa) t11 / t12: the Fast Path only
-		tileClass ? pointTileClassSRV[0].get() : nullptr,  // (53ah) t13: Tile Classification only
-		halfWide ? pointWideMip.srv.get() : nullptr };  // (53at) t14: Half-Resolution Wide Filter only
-	const UINT srvCount = halfWide ? 15u : (tileClass ? 14u : (fast ? 13u : 11u));
-	// (50f) u8: the PL_CLEAN twin's per-frame counts (cleared here, copied for the read-back after the dispatch).
-	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
-	// The final outputs (also what the capture records after the last pass).
-	ID3D11UnorderedAccessView* uavs[11] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
-		wide ? pointWide[write].uav.get() : nullptr, pointLen[write].uav.get(), rr ? pointRaw.uav.get() : nullptr, rr && wide ? pointRawWide.uav.get() : nullptr, counterUAV,
-		nullptr, nullptr };
-	const UINT uavCount = counterUAV ? 9u : 8u;
-	// (50i) PL_STAB: the first pass writes this frame's filtered result (u0), slots 4 - 5 (u4) and the history (u9) into scratch textures,
-	// the history length code into OutLen; PL_FILL: + the wide-pass radius (u10).
-	ID3D11UnorderedAccessView* passUavs[12]{};
-	std::copy_n(uavs, 11, passUavs);
-	UINT passUavCount = uavCount;
-	if (v2Stab) {
-		// (53aa) The Fast Path's main pass keeps writing pointVis / pointWide of this frame (its Stab pass then writes the scratch textures).
-		if (!fast) {
-			passUavs[0] = pointV2Spatial.uav.get();
-			passUavs[4] = wide ? pointV2SpatialWide.uav.get() : nullptr;
-		}
-		passUavs[9] = pointV2Hist.uav.get();
-		passUavCount = 10u;
-	}
-	if (v2Fill) {
-		passUavs[10] = pointV2Radius.uav.get();
-		passUavCount = 11u;
-	}
-	if (count) {
-		passUavs[11] = statsUAV;  // (53ah) Count Filter Work (the Fast Path only: v2Fill is on)
-		passUavCount = 12u;
-	}
-	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
-		std::string defines;
-		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" }, std::pair{ v2Stab, "PL_STAB" },
-				 std::pair{ v2Fill, "PL_FILL" } })
-			if (on)
-				defines += (defines.empty() ? "" : ",") + std::string(name);
-		CapturePointDispatch(cb, true, defines, srvs, 11, uavs, uavCount, a_mode, flags);
-	}
-	context->CSSetConstantBuffers(0, 2, cbs);
-	context->CSSetShaderResources(0, srvCount, srvs);
-	context->CSSetUnorderedAccessViews(0, passUavCount, passUavs, nullptr);
-	context->CSSetShader(shader, nullptr, 0);
-	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[15]{};
-	ID3D11UnorderedAccessView* nullUavs[12]{};
 	ID3D11Buffer* nullCbs[2]{};
-	context->CSSetShaderResources(0, srvCount, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, passUavCount, nullUavs, nullptr);
-	if (counterUAV)
-		PointCleanCounterEnd();
-	// (53aa) Timestamps per pass: RayTracingPointDenoise = the tiles, the pack and the main pass; the Stab and the Fix pass (with the 53w copies)
-	// their own buckets (F7 rt_pl_dn_*; rt_pl_denoise_gpu_ms stays their sum).
-	timers->End(Util::GpuBucket::RayTracingPointDenoise);
-	if (v2Stab) {
-		// (50i) PointDenoiseV2StabCS: the history clamped to the 5x5 moments of the filtered results (NRD SIGMA_TemporalStabilization).
-		// (53aa) Fast Path (PL_LDS): reads the main pass's result in pointVis / pointWide of this frame, writes the scratch textures.
-		timers->Begin(Util::GpuBucket::RayTracingPointStab);
-		ID3D11ShaderResourceView* stabSrvs[7] = { fast ? pointVis[write].srv.get() : pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(),
-			pointV2Hist.srv.get(), wide ? (fast ? pointWide[write].srv.get() : pointV2SpatialWide.srv.get()) : nullptr, wide ? backend.PointWideSRV() : nullptr,
-			wideTiles ? pointWideTileNear.srv.get() : nullptr };  // (53s) t6
-		ID3D11UnorderedAccessView* stabUavs[4] = { fast ? pointV2Spatial.uav.get() : pointVis[write].uav.get(), pointLen[write].uav.get(),
-			wide ? (fast ? pointV2SpatialWide.uav.get() : pointWide[write].uav.get()) : nullptr, plDebug ? debugColorUAV.get() : nullptr };
-		context->CSSetShaderResources(0, 7, stabSrvs);
-		context->CSSetUnorderedAccessViews(0, 4, stabUavs, nullptr);
-		context->CSSetShader(fast ? fastStab : stabShader, nullptr, 0);
-		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-		context->CSSetShaderResources(0, 7, nullSrvs);
-		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
-		timers->End(Util::GpuBucket::RayTracingPointStab);
-	}
-	if (v2Fill) {
-		// (50i) PointDenoiseV2FixCS: slots with a history of at most 3 frames rebuilt from a copy of this frame's result (NRD history fix and
-		// anti-firefly); the scratch textures are free again after PointDenoiseV2StabCS.
-		// (53aa) Fast Path (PL_NOCOPY): the Stab pass already left this frame's result in the scratch textures: no copies; every pixel written.
-		timers->Begin(Util::GpuBucket::RayTracingPointFix);
-		if (!fast) {
-			const D3D11_BOX box{ 0, 0, 0, pending.width, pending.height, 1 };
-			context->CopySubresourceRegion(pointV2Spatial.texture.get(), 0, 0, 0, 0, pointVis[write].texture.get(), 0, &box);
-			if (wide)
-				context->CopySubresourceRegion(pointV2SpatialWide.texture.get(), 0, 0, 0, 0, pointWide[write].texture.get(), 0, &box);
+	const std::uint32_t tw = (pending.width + 7) / 8, th = (pending.height + 7) / 8;
+	PointV2Plan::Bucket bucket = PointV2Plan::Bucket::kDenoise;
+	timers->Begin(bucketOf(bucket));
+	for (std::size_t i = 0; i < plan.passes.size(); ++i) {
+		const auto& pass = plan.passes[i];
+		if (pass.bucket != bucket) {
+			timers->End(bucketOf(bucket));
+			bucket = pass.bucket;
+			timers->Begin(bucketOf(bucket));
 		}
-		ID3D11ShaderResourceView* fixSrvs[6] = { pointV2Spatial.srv.get(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointLen[write].srv.get(),
-			wide ? pointV2SpatialWide.srv.get() : nullptr, pointV2Radius.srv.get() };
-		ID3D11UnorderedAccessView* fixUavs[4] = { pointVis[write].uav.get(), count ? statsUAV : nullptr, wide ? pointWide[write].uav.get() : nullptr, plDebug ? debugColorUAV.get() : nullptr };
-		context->CSSetShaderResources(0, 6, fixSrvs);
-		context->CSSetUnorderedAccessViews(0, 4, fixUavs, nullptr);
-		context->CSSetShader(fast ? fastFix : fixShader, nullptr, 0);
-		context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-		context->CSSetShaderResources(0, 6, nullSrvs);
-		context->CSSetUnorderedAccessViews(0, 4, nullUavs, nullptr);
-		timers->End(Util::GpuBucket::RayTracingPointFix);
-		if (count)
-			PointV2StatsEnd();  // (53ah) the main pass and the Fix pass counted
+		std::array<ID3D11ShaderResourceView*, 15> srvs{};
+		std::array<ID3D11UnorderedAccessView*, 12> uavs{};
+		const bool mainPass = pass.shader == PointV2Plan::Shader::kMain;
+		if (mainPass)
+			counterUAV = clean ? PointCleanCounterBegin() : nullptr;
+		for (std::uint32_t s = 0; s < pass.srvCount; ++s)
+			srvs[s] = srvOf(pass.srv[s]);
+		for (std::uint32_t u = 0; u < pass.uavCount; ++u)
+			uavs[u] = uavOf(pass.uav[u]);
+		if (mainPass && pointCapture.Wants()) [[unlikely]] {
+			// (50h) Capture Shadow Pipeline Frames: the main pass's inputs t0 - t10 and the chain's final outputs (recorded after the last pass).
+			// (S3.2) A capture no longer forces the 53w chain: it records the main pass's inputs under the PointDenoiseV2CS defines of the
+			// same chain (PL_STAB, PL_FILL), as before; the chain itself (S3.2 C9) in its meta.
+			std::array<ID3D11UnorderedAccessView*, 9> outputs{};
+			const std::uint32_t outputCount = counterUAV ? 9u : 8u;
+			for (std::uint32_t u = 0; u < outputCount; ++u)
+				outputs[u] = uavOf(pass.uav[u]);
+			std::string defines;
+			for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ clean, "PL_CLEAN" }, std::pair{ match, "PL_MATCH" },
+					 std::pair{ plan.chain, "PL_STAB" }, std::pair{ plan.chain, "PL_FILL" } })
+				if (on)
+					defines += (defines.empty() ? "" : ",") + std::string(name);
+			CapturePointDispatch(cb, true, defines, srvs.data(), 11, outputs.data(), outputCount, a_mode, flags);
+		}
+		if (pass.setCB)
+			context->CSSetConstantBuffers(0, 2, cbs);
+		context->CSSetShaderResources(0, pass.srvCount, srvs.data());
+		context->CSSetUnorderedAccessViews(0, pass.uavCount, uavs.data(), nullptr);
+		context->CSSetShader(passShaders[i], nullptr, 0);
+		switch (pass.dims) {
+		case PointV2Plan::Dims::kTiles:
+			context->Dispatch(tw, th, 1);
+			break;
+		case PointV2Plan::Dims::kTilesDiv8:
+			context->Dispatch((tw + 7) / 8, (th + 7) / 8, 1);
+			break;
+		case PointV2Plan::Dims::kTilesDiv4X:
+			context->Dispatch((tw + 3) / 4, th, 1);
+			break;
+		default:
+			context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
+			break;
+		}
+		std::array<ID3D11ShaderResourceView*, 15> nullSrvs{};
+		std::array<ID3D11UnorderedAccessView*, 12> nullUavs{};
+		context->CSSetShaderResources(0, pass.srvCount, nullSrvs.data());
+		context->CSSetUnorderedAccessViews(0, pass.uavCount, nullUavs.data(), nullptr);
+		if (mainPass && counterUAV)
+			PointCleanCounterEnd();
 	}
-	pointV2StabUsed = v2Stab;
-	pointV2FillUsed = v2Fill;
-	pointV2FastUsed = fast;
-	pointV2CountUsed = count;  // (53ah)
-	pointV2TileClassUsed = tileClass;
-	pointV2HistScaleUsed = histScale;
-	pointV2EntryUsed = entry;
-	pointV2StabSkipUsed = stabSkip;  // (53ak)
-	pointV2Stab3x3Used = stab3x3;
-	pointV2AntiLagUsed = antiLag;  // (53an)
-	pointV2HalfWideUsed = halfWide;  // (53at)
-	pointV2FixPerfUsed = fixPerf;
-	pointV2RegSweepUsed = regSweep;  // (53au)
-	pointV2LiteFixUsed = liteFix;  // (53av)
-	pointV2RingFixUsed = ringFix;  // (53aw)
+	timers->End(bucketOf(bucket));
+	if (plan.count && statsUAV)
+		PointV2StatsEnd();  // (53ah) the main pass and the Fix pass counted
+	pointV2StabUsed = plan.chain;
+	pointV2FillUsed = plan.chain;
+	pointV2FastUsed = plan.chain;
+	pointV2CountUsed = plan.count;  // (53ah)
+	pointV2TileClassUsed = plan.tileClass;
+	pointV2EntryUsed = plan.entry;
+	pointV2AntiLagUsed = plan.antiLag;  // (53an)
+	pointV2FixPerfUsed = plan.fixPerf;
+	pointV2RingFixUsed = plan.ringFix;  // (53aw)
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]

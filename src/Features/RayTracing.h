@@ -9,6 +9,7 @@
 #include "Features/RayTracing/Characters.h"
 #include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
+#include "Features/RayTracing/PointV2Plan.h"  // (S3.2)
 #include "Features/RayTracing/Scene.h"
 #include "Features/RayTracing/SceneSnapshot.h"  // (54b)
 #include "Features/RayTracing/FlightRecorder.h"  // (54e)
@@ -518,14 +519,14 @@ public:
 		// (53s) "Extra Lights: Skip Where Unused" (under Extra Lights Where Crowded; off = 53r): with K <= 4 the Penumbra v2 denoiser (and its
 		// temporal stabilisation) skips this frame's slot 4 - 5 reads in tiles with no slot 4 - 5 source within 32 px (PointWideTilesCS mask:
 		// the same result, bit for bit; nothing to hold or fade in).
-		bool PointExtraTileSkip = true;
+		// (S3.2) Removed (s32-definitions S32.2; keys ignored on load, dropped on save): PointExtraTileSkip, PointV2FastPath, PointV2StabSkip,
+		// PointV2RegSweep, PointV2RemShared (fixed on); PointV2FastPlane, PointV2HistScale, PointV2Stab3x3, PointV2HalfWide, PointV2LiteFix (fixed
+		// off). Penumbra v2 is one chain (PointV2Plan.h). The notes below are their history.
 		// (53aa) "Penumbra v2: Fast Path" (Point Light Shadows > Advanced; off = 53w exactly): with History Clamp From Filtered Neighbourhood
 		// and Short-History Fill both running, the Penumbra v2 chain runs PointTapPackCS -> PointDenoiseV2FastCS -> PointDenoiseV2StabCS
 		// (PL_LDS) -> PointDenoiseV2FixCS (PL_NOCOPY): the same result bit for bit (offline replay of captured frames), faster.
 		// "Penumbra v2: Fast Plane Test" (under it, default off): PL_HPLANE, the spatial taps' plane distance from the clip-space depth
 		// (not exact: about 0.01 % of the values differ, by at most about 0.26).
-		bool PointV2FastPath = true;
-		bool PointV2FastPlane = false;
 		// (53ah) Under the Fast Path (Point Light Shadows > Point Lights > Advanced; all off = 53ae exactly):
 		//   PointV2CountWork "Penumbra v2: Count Filter Work" (PL_COUNT): per-frame probe / wide-pass / Fix counts (Diagnostics line, F7);
 		//   PointV2TileClass "Penumbra v2: Tile Classification" (PL_TILECLASS + PointTileClassCS): per 8 x 8 tile and source the probe's
@@ -536,7 +537,6 @@ public:
 		//     tap rotation per 8 x 8 block.
 		bool PointV2CountWork = true;
 		bool PointV2TileClass = true;
-		bool PointV2HistScale = false;  // default off: measured +5 - 14 % error on a soft fill for -0.03 .. -0.1 ms (53ah)
 		bool PointV2Entry = true;
 		// (53ak) Under the Fast Path as well (all off = 53ah exactly; measured offline, tools\plreplay plsoft):
 		//   PointV2StabSkip "Penumbra v2: Skip Temporal Sweep Without History" (PL_STABSKIP): the Stab pass's 5x5 sweep only where a slot has a
@@ -547,10 +547,7 @@ public:
 		//     REBLUR_HistoryFix's 5x5 without corners): not exact, no measured loss;
 		//   PointV2RemShared "Penumbra v2: Shared-Memory Remainder" (REM_LDS): the Remainder Ray's temporal pass reads its 5x5 from shared
 		//     memory (same result).
-		bool PointV2StabSkip = true;
-		bool PointV2Stab3x3 = false;
 		bool PointV2FixPerf = true;
-		bool PointV2RemShared = true;
 		// (53an) Under the Fast Path as well. PointV2AntiLag "Penumbra v2: Anti-Lag" (PL_ANTILAG): the Stab pass's history clamp 1.5 sigma
 		// (was SIGMA's 3) without SIGMA's "street magic" pull-back, as the Remainder Ray's temporal pass (Karis 2014). A moving character's
 		// shadow edge: lag -33 % (moving blocker) / -71 % (moving receiver), error to truth -11 .. -27 %, flicker +3 % (still) / +6.5 %
@@ -565,17 +562,14 @@ public:
 		// pass of slots 0 - 3 reads 2 x 2 block means (same source, same surface) where its radius is at least 4 px, with half the taps. Measured
 		// (tools\plreplay plsoft): soft fills error to truth -7 .. -25 %, flicker -2 .. -22 %, -0.1 .. -0.24 ms at 1080p; synthetic moving shadow
 		// edges error +0.8 .. +3.3 %: default off (A/B). Off: the 53aq shaders exactly.
-		bool PointV2HalfWide = false;
 		// (53au) Under the Fast Path as well. PointV2RegSweep "Penumbra v2: Register Sweeps" (PL_STABREG + PL_FIXREG): the Stab pass's 5x5
 		// moments and the Fix pass's anti-firefly sweep keep their per-slot sums in vector registers instead of float[6] arrays (which fxc
 		// places in local memory). The same result bit for bit (tools\plreplay plsoft); measured at 1080p: Stab -0.12 ms, Fix -0.035 ms
 		// (moving) / -0.2 ms (camera cut, new light). Off: the 53as shaders exactly.
-		bool PointV2RegSweep = true;
 		// (53av) Under the Fast Path as well. PointV2LiteFix "Penumbra v2: Light Rebuild" (PL_FIXLITE): the Fix pass (pixels with 1 - 3 frames
 		// of history: camera cuts, new lights, moving things) sweeps a 5 x 5 anti-firefly ring instead of 7 x 7, and one-frame slots rebuild
 		// from a 3 x 3 grid at NRD's stride instead of 5 x 5 (REBLUR_HistoryFix's footprint with fewer taps). Not exact (see the GUIDE numbers in
 		// PointDenoiseV2FixCS.hlsl's header): default off, for A/B. Off: the 53au shaders exactly.
-		bool PointV2LiteFix = false;
 		// (53aw) Under the Fast Path as well. PointV2RingFix "Penumbra v2: Smaller Sparkle Check" (PL_FIXRING): Light Rebuild's first half
 		// alone, the 5 x 5 anti-firefly ring on every rebuilt pixel (REBLUR's ring at radius 2). Measured (tools\plreplay plsoft, 1080p, vs
 		// 53au, all suites): error to truth unchanged to -2.4 % (moving receiver), flicker <= +0.06 %, contact edges MAD <= 0.18 / 255;
@@ -1983,53 +1977,32 @@ private:
 	// (48m) Moving Characters: Clean Shadow History (PL_CLEAN): the eight above with it compiled in, index wide 1 | beam 2 | fix 4.
 	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseCleanCS[8];
 	ID3D11ComputeShader* PointDenoiseShader(bool a_wide, bool a_beam, bool a_fix = false, bool a_clean = false);
-	// (50b) Point Light Shadows > Denoiser: Off / Penumbra v2 / DLSS RR run PointDenoiseV2CS (plain / PL_WIDE); Penumbra the shaders above.
+	// (50b) Point Light Shadows > Denoiser: Off / Penumbra v2 / DLSS RR run PointDenoiseV2CS / the Penumbra v2 chain; Penumbra the shaders above.
 	// pointLen: per pixel and slot the history length (4 bits x 6 slots, R32_UINT, ping-pong with pointWrite); pointRaw / pointRawWide: the
 	// decoded rays Lighting reads in the DLSS RR mode (slots 0 - 3 / 4 - 5), while the lit effects get the filtered copy in pointVis /
 	// pointWide (BindEffectPointVisibility / RestoreEffectPointVisibility around every effect draw).
-	// (50e) [2] / [3]: the PL_CLEAN twins (Moving Characters: Clean Shadow History for v2, or its Moving Pixels view).
-	// (50g) [4] - [7]: the same four with PL_MATCH (Penumbra v2: Precise Surface Match); index = wide | clean << 1 | match << 2.
-	// (50i) [8] - [31]: with PL_STAB (+ 8) / PL_FILL (+ 16).
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2CS[32];
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabCS;  // (50i) History Clamp From Filtered Neighbourhood: the temporal step
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FixCS;   // (50i) Short-History Fill
-	// (50i) Their scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their history), the
-	// reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT); the first two also hold the copy of OutVis / OutWide for the fill.
+	// (S3.2 C5) The passes' shaders by "file|defines" (PointV2Plan.h: Penumbra v2 is one chain, the 53aa Fast Path; DLSS RR / Off run
+	// PointDenoiseV2CS with PL_WIDE / PL_CLEAN / PL_MATCH). Compiled on first use (or PrecompileShaders).
+	std::unordered_map<std::string, winrt::com_ptr<ID3D11ComputeShader>> pointV2PassShaders;
+	ID3D11ComputeShader* PointV2PassShader(const PointV2Plan::Pass& a_pass);
+	/// (S3.2 C5) The plan's input from this frame's state and the settings (FinishPointLightsV2, PrecompileShaders).
+	PointV2Plan::In PointV2PlanInput(int a_mode, bool a_wide, bool a_motion, bool a_debug) const;
+	// (50i) The chain's scratch textures (render size, created on first use): the filtered result (slots 0 - 3, and 4 - 5 with their
+	// history), the reprojected history (slots 0 - 3), the wide-pass radius (R32_UINT).
 	DenoiseTexture pointV2Spatial, pointV2SpatialWide, pointV2Hist, pointV2Radius;
 	std::uint64_t pointV2ScratchBytes = 0;
-	bool pointV2StabFailed = false;  // (50i) a PL_STAB shader did not compile: off this session
-	bool pointV2FillFailed = false;  // (50i) a PL_FILL shader did not compile: off this session
-	bool pointV2StabUsed = false, pointV2FillUsed = false;  // (50i) they ran in the last Penumbra v2 dispatch (status line)
+	bool pointV2StabUsed = false, pointV2FillUsed = false;  // (50i) the Stab / Fix passes ran in the last Penumbra v2 dispatch (F7 timers)
 	bool EnsurePointV2Scratch(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointV2Scratch();
-	// (53aa) Penumbra v2: Fast Path: PointDenoiseV2FastCS (always PL_STAB + PL_FILL; index wide | clean << 1 | match << 2 | hplane << 3), the
-	// LDS Stab and copy-free Fix variants, the tap pack; the packed taps (R32G32_UINT, render size) and the UNORM byte ramp (R8_UNORM 256 x 1).
-	// (53ah) + count << 4 | tile classification << 5 | history scale << 6 | entry << 7.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FastCS[512];  // (53at) bit 256: PL_WIDEMIP
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabLdsCS, pointDenoiseV2FixNoCopyCS, pointTapPackCS;
-	// (53ah) Penumbra v2: Count Filter Work: the Fix pass's counting twin (PL_NOCOPY + PL_COUNT) and the counter (8 words: PointDenoiseV2FastCS
-	// PL_COUNT), read back a few frames late like the moving-pixel counter.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2FixNoCopyCountCS;
-	// (53ak) The Stab (PL_LDS) variants with PL_STABSKIP (bit 0) / PL_STAB3X3 (bit 1) / PL_ANTILAG (bit 2, 53an), index 0 unused (pointDenoiseV2StabLdsCS); the Fix
-	// (PL_NOCOPY) variants with PL_FIXPERF (index: PL_COUNT); the Remainder's temporal pass with REM_LDS.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabVarCS[8], pointDenoiseV2FixPerfCS[2], pointRemTemporalLdsCS;
-	bool pointV2StabSkipUsed = false, pointV2Stab3x3Used = false, pointV2AntiLagUsed = false, pointV2FixPerfUsed = false, pointV2RemSharedUsed = false;  // (status line)
+	// (53aa) The packed taps (R32G32_UINT, render size) and the UNORM byte ramp (R8_UNORM 256 x 1) of the chain's main pass.
+	// (53ak) The Remainder's temporal pass with REM_LDS (on chain frames in the Penumbra v2 mode).
+	winrt::com_ptr<ID3D11ComputeShader> pointTapPackCS, pointRemTemporalLdsCS;
+	bool pointV2AntiLagUsed = false, pointV2FixPerfUsed = false, pointV2RemSharedUsed = false;  // (status line)
 	bool pointV2StabVarFailed = false, pointV2FixPerfFailed = false, pointV2RemSharedFailed = false;  // a variant failed: that switch off this session
-	// (53au) Register Sweeps: the Stab variants + PL_STABREG (same index bits; index 0 = PL_LDS,PL_STABREG), the Fix variants + PL_FIXREG
-	// (index: PL_COUNT bit 0, PL_FIXPERF bit 1, PL_FIXREG bit 2, bits 3 - 4 the rebuild (53av / 53aw): 1 PL_FIXRING, 2 PL_FIXLITE; used with
-	// PL_FIXREG or either).
-	enum class PointV2Rebuild : std::uint32_t
-	{
-		kFull = 0,  // the full rebuild (neither define)
-		kRing = 1,  // (53aw) Smaller Sparkle Check: PL_FIXRING
-		kLight = 2  // (53av) Light Rebuild: PL_FIXLITE (implies the ring)
-	};
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseV2StabRegCS[8], pointDenoiseV2FixVarCS[24];
-	bool pointV2RegSweepUsed = false, pointV2RegSweepFailed = false;
-	bool pointV2LiteFixUsed = false, pointV2LiteFixFailed = false;  // (53av) Light Rebuild
+	// (S3.2) pointV2StabVarFailed: the PL_ANTILAG Stab variant failed (Anti-Lag off this session); the fixed Skip / register variants are the chain.
 	bool pointV2RingFixUsed = false, pointV2RingFixFailed = false;  // (53aw) Smaller Sparkle Check
-	ID3D11ComputeShader* PointV2FastStabShader(bool a_skip, bool a_3x3, bool a_antiLag, bool a_reg);
-	ID3D11ComputeShader* PointV2FastFixShader(bool a_count, bool a_perf, bool a_reg, PointV2Rebuild a_rebuild);
+	// (53ah) Penumbra v2: Count Filter Work: the counter (8 words: PointDenoiseV2FastCS PL_COUNT), read back a few frames late like the
+	// moving-pixel counter.
 	winrt::com_ptr<ID3D11Buffer> pointV2Stats;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pointV2StatsUAV;
 	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pointV2StatsStaging;
@@ -2053,27 +2026,17 @@ private:
 	std::uint32_t pointTileClassTiles = 0;
 	std::uint64_t pointTileClassBytes = 0;
 	bool pointTileClassFailed = false;  // its shaders or buffers failed: off this session
-	bool pointV2TileClassUsed = false, pointV2HistScaleUsed = false, pointV2EntryUsed = false;  // (status line)
+	bool pointV2TileClassUsed = false, pointV2EntryUsed = false;  // (status line)
 	bool EnsurePointTileClass(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointTileClass();
 	DenoiseTexture pointTapPacked;
 	winrt::com_ptr<ID3D11Texture2D> pointUnormRamp;
 	winrt::com_ptr<ID3D11ShaderResourceView> pointUnormRampSRV;
 	std::uint64_t pointV2FastBytes = 0;
-	bool pointV2FastFailed = false;  // a Fast Path shader / texture failed: the 53w chain this session
-	bool pointV2FastUsed = false;    // the last Penumbra v2 dispatch ran the Fast Path (status line)
-	ID3D11ComputeShader* PointDenoiseV2FastShader(bool a_wide, bool a_clean, bool a_match, bool a_hplane, bool a_count = false, bool a_tileClass = false,
-		bool a_histScale = false, bool a_entry = false, bool a_mip = false);
+	bool pointV2ChainFailed = false;  // (S3.2) a shader / texture of the Penumbra v2 chain failed (this session)
+	bool pointV2FastUsed = false;     // the last Penumbra v2 dispatch ran the chain (status line)
 	bool EnsurePointV2Fast(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointV2Fast();
-	// (53at) Penumbra v2: Half-Resolution Wide Filter: PointWideMipCS and its half-resolution texture (R32G32B32A32_UINT, 16 bytes per 2 x 2 block).
-	winrt::com_ptr<ID3D11ComputeShader> pointWideMipCS;
-	DenoiseTexture pointWideMip;
-	std::uint64_t pointWideMipBytes = 0;
-	bool pointWideMipFailed = false;  // its shader / texture failed: off this session
-	bool pointV2HalfWideUsed = false;  // (status line)
-	bool EnsurePointWideMip(std::uint32_t a_width, std::uint32_t a_height);
-	void ReleasePointWideMip();
 	/// (53aa) The point-light denoiser GPU time as before the split buckets: main (tiles, tap pack) + Stab + Fix (last samples, or smoothed).
 	float PointDenoiserGpuMs(bool a_smoothed) const;
 	DenoiseTexture pointLen[2], pointRaw, pointRawWide;
@@ -2085,8 +2048,6 @@ private:
 	bool pointV2CleanFailed = false;  // (50e) a PL_CLEAN variant of PointDenoiseV2CS did not compile: v2 without it this session
 	bool pointV2MatchFailed = false;  // (50g) a PL_MATCH variant did not compile: v2 without Precise Surface Match this session
 	int pointModeThisFrame = -1;  // the point denoiser that ran this frame (PointDenoiserMode), -1 none
-	ID3D11ComputeShader* PointDenoiseV2Shader(bool a_wide, bool a_clean = false, bool a_match = false);
-	ID3D11ComputeShader* PointDenoiseV2Shader(bool a_wide, bool a_clean, bool a_match, bool a_stab, bool a_fill);  // (50i)
 	bool EnsurePointV2(std::uint32_t a_width, std::uint32_t a_height, bool a_rr, bool a_wide);
 	void ReleasePointV2();
 	void FinishPointLightsV2(int a_mode);
