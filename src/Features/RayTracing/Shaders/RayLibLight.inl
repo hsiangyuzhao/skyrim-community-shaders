@@ -70,3 +70,17 @@ struct LightVisResult
 // the RayQuery intrinsics moved, row2b): moved to form B at row 2.
 #	define LightVisibility_kLvReflectLamp LampVisible
 #endif
+
+#if defined(RL_LV_FROXEL_LIGHT)
+// kLvFroxelLight (E7), form A: a froxel's ray to one of its top-4 lights (kFroxel through Blocked; mask 0x01, kBeamCull for beam-like
+// sources in rc.flags); l.L the unit direction, l.dist the ray's tMax. V = 0 when blocked.
+LightVisResult LightVisibility_kLvFroxelLight(ReceiverCtx rc, LightSample l)
+{
+	LightVisResult r;
+	r.V = Blocked(rc.P, l.L, l.dist, rc.mask, rc.flags, rc.footprint) ? 0.0 : 1.0;
+	r.tHit = 0.0;
+	r.estimator = kEstRay;
+	r.answered = true;
+	return r;
+}
+#endif

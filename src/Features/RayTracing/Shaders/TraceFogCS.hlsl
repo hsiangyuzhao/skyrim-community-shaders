@@ -110,6 +110,10 @@ SamplerState AlphaSampler : register(s0);
 #define RL_EPILOGUE return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #include "RayLibTrace.inl"
 
+// (S3.1a) The kernel's light-visibility entry (RayLibLight.inl): the froxel rows.
+#define RL_LV_FROXEL_LIGHT
+#include "RayLibLight.inl"
+
 uint HashUint(uint x)
 {
 	x ^= x >> 16;
@@ -307,7 +311,17 @@ float ExitDistance(float3 origin, float3 dir)
 				ids[k] = bestIdx[k];
 				if (tMax <= 1.0)
 					continue;  // inside the fixture's clearance: lit
-				if (Blocked(origin, dir, tMax, kSceneMask, beamLike ? kBeamCull : RAY_FLAG_NONE, footprint))
+				ReceiverCtx rc = (ReceiverCtx)0;
+				rc.P = origin;
+				rc.receiverClass = kRcFroxel;
+				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
+				rc.mask = kSceneMask;
+				rc.footprint = footprint;
+				LightSample light = (LightSample)0;
+				light.ref = bestIdx[k];
+				light.L = dir;
+				light.dist = tMax;
+				if (LightVisibility(rc, light, kLvFroxelLight).V == 0.0)
 					vis[k] = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full, as before)
 			}
 		}
