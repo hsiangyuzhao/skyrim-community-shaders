@@ -1170,14 +1170,14 @@ namespace Util::FrameTrace
 				out << "#   and integrate hold both grids. vf_grid_* = near grid x, y, slices and far grid slices (0 = far grid off).\n";
 				out << "# (S3.3) rt_blas / skin / tlas / hair / fog_gpu_ms = finer GPU timestamps on our D3D12 queue (last read submission, a few frames old; -1 = not\n";
 				out << "#   recorded there): static BLAS builds + compaction copies, skinning + wind (their BLAS refits included), the TLAS build, the hair pass\n";
-				out << "#   (inside rt_point), the fog list. Approximate (no barrier at the boundary): blas end / skin begin, and skin end without Early Prep.\n";
+				out << "#   (inside rt_point; inside rt_trace when no point light traced), the fog list. Approximate (no barrier at the boundary): blas end / skin begin, and skin end without Early Prep.\n";
 				out << "#   They need not add up to rt_prep_gpu_ms (the instance write and the normals pass are in none of them).\n";
 				out << "# (S3.3) dn_sun / point / rem / rtao / refl_gpu_ms = per denoise-registry entry, the D3D11 GPU ms of its denoiser passes (sun: tiles +\n";
 				out << "#   filter + SIGMA + combine; point: Penumbra v2 main + stabilise + fix or the RR decode; rem: the remainder; rtao: the RTAO filter;\n";
 				out << "#   refl: shading + RT smoothing). The waits are not included. -1 = none of its passes ran.\n";
 				out << "# (S3.3) sched_deadline_violations = RT steps that missed their deadline, session total (s33-definitions S33.2; 0 expected).\n";
 				out << "#   prewarm_n / prewarm_m = the last shader prewarm's keys ready / reachable by the settings; prewarm_miss_visible / _menu = RT shader\n";
-				out << "#   compiles on a visible frame / with F11 open since the session started; prewarm_async_late = background reflection shaders not ready\n";
+				out << "#   compiles (and SIGMA instance creations) on a visible frame / with F11 open since the session started; prewarm_async_late = background reflection shaders not ready\n";
 				out << "#   at the first world frame after a loading screen (total); prewarm_topup_ms = the loading-screen top-up (first row after it, else -1).\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"

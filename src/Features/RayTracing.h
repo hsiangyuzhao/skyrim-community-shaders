@@ -2018,7 +2018,9 @@ private:
 		kTopUp
 	};
 	void RunPrewarm(PrewarmWhen a_when);
+	[[nodiscard]] Prewarm::Inputs PrewarmInputsNow() const;  // (S3.3 review SF5) mapped by Prewarm::ViewOf
 	[[nodiscard]] Prewarm::View PrewarmViewNow() const;
+	bool PrewarmReady(Prewarm::Id a_id);
 	winrt::com_ptr<ID3D11ComputeShader>& PrewarmSlot(Prewarm::Id a_id);
 	bool PrewarmCompile(Prewarm::Id a_id);
 	void PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& io_m, std::uint32_t& io_n);
@@ -2039,8 +2041,12 @@ private:
 	// (consumed by the next row, -1 otherwise); SIGMA at the top-up; async reflection shaders still compiling on the first world frame after a
 	// loading screen (async late).
 	void TopUpPrewarm();
+	bool EnsureMaskTempNow();  // (S3.3 review SF3) MaskTemp at the shadow mask's size, as RunFrame makes it (for SIGMA at the top-up)
+	// (S3.3 review SF3) A first-use creation that is not a shader compile (the SIGMA instance): counted by the same classes.
+	void NoteFirstUse(const char* a_what, bool a_covered);
 	void CountAsyncLate();
 	std::int64_t prewarmTopUpSeen = 0;
+	std::uint32_t prewarmTopUpMissed = 0;  // (S3.3 review N6) loading screens without a top-up frame
 	float prewarmTopUpMsPending = -1.0f;
 	float prewarmTopUpLastMs = -1.0f;
 	std::uint32_t prewarmTopUps = 0;

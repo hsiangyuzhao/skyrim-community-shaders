@@ -154,7 +154,7 @@ namespace Schedule
 			{ S::kRtao, N, N } },
 		{ Step::kReflect, "S6 reflections", true, Consumer::kSsrtSpecular, Carrier::kByConsumer, Check::kRuntime, { D::kReflect, D::kNone, D::kNone }, { B::kReflectSync },
 			{ S::kReflection, N, N } },
-		{ Step::kFog, "S7 fog", true, Consumer::kFogNextFrame, Carrier::kByConsumer, Check::kRuntime, { D::kFog, D::kNone, D::kNone }, { B::kFroxel }, { S::kFroxel, N, N } },
+		{ Step::kFog, "S7 fog", true, Consumer::kFogNextFrame, Carrier::kByConsumer, Check::kStatic, { D::kFog, D::kNone, D::kNone }, { B::kFroxel }, { S::kFroxel, N, N } },
 		{ Step::kBuildOnly, "S8 build only", true, Consumer::kNone, Carrier::kNone, Check::kStatic, {}, {}, { N, N, N } },
 		{ Step::kAONormalPrep, "S9 AO normal prep", false, Consumer::kD3D12AoList, Carrier::kFenceAfter, Check::kStatic, {}, { B::kAONormalPrep }, { S::kRtao, N, N } },
 		{ Step::kSunDenoise, "S10 sun denoise", false, Consumer::kOpaqueLighting, Carrier::kCallOrder, Check::kRuntime, {},

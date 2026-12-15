@@ -148,35 +148,46 @@ void RayTracing::FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail
 // (S3.3 C5) Prewarm (Prewarm.h, s33-definitions S33.4)
 // ---------------------------------------------------------------------------------------------
 
+Prewarm::Inputs RayTracing::PrewarmInputsNow() const
+{
+	// (S3.3 review SF5) The values Prewarm::ViewOf maps (the one settings -> prewarm mapping, also checked by tools/schedule_test.cpp).
+	Prewarm::Inputs in;
+	in.rtWanted = loaded && RtWanted();
+	in.sunOn = SunOn();
+	in.sunDenoiser = ValidDenoiser(settings.Denoiser);
+	in.sunNonRR = ValidDenoiser(settings.SunDenoiserNonRR);
+	in.sigmaFaulted = !sigmaFault.empty();
+	in.sigmaThinSetting = settings.SigmaThinBackFacing;
+	in.sigmaThinFailed = sigmaThinFailed;
+	in.pointLights = settings.PointLights;
+	in.pointLightsOn = PointLightsOn();
+	in.bodyBeam = settings.PointBodyBeam;
+	in.bodyLamp = settings.PointBodyLamp;
+	in.pointRemFailed = pointRemFailed;
+	in.pointRemLdsFailed = pointV2RemSharedFailed;
+	in.pointWaterOn = pointWaterOn;
+	in.pointChoice = DenoiseRoute::ClampPoint(settings.PointDenoiser);
+	in.pointNonRR = DenoiseRoute::ClampPoint(settings.PointDenoiserNonRR);
+	in.pointChainFailed = pointV2ChainFailed;
+	in.pointDecodeFailed = pointV2DecodeFailed;
+	in.ao = settings.AO;
+	in.aoTemporal = settings.AOTemporal;
+	in.aoSpecOcc = settings.AOSpecOcc;
+	const AOTierParams tier = ResolveAOTier();
+	in.tierFullRes = tier.fullResFilter;
+	in.tierTemporalV2 = tier.temporalV2;
+	in.tierSmoothNormals = tier.smoothNormals;
+	in.tierBroadRate = tier.broadRate;
+	in.aoSmoothFaulted = !aoSmoothFault.empty();
+	in.sssLoaded = globals::features::screenSpaceShadows.loaded;
+	// (S3.3 review SF4) The alpha copies: possible once the backend runs (their format is known then), wanted for cut-outs or characters.
+	in.alphaCopies = backend.AlphaAvailable() && (scene.AlphaWanted() || settings.Characters);
+	in.alphaRgba = backend.AlphaCopiesRgba();
+	return in;
+}
 Prewarm::View RayTracing::PrewarmViewNow() const
 {
-	Prewarm::View v;
-	v.rtWanted = loaded && RtWanted();
-	v.sunOn = SunOn();
-	const int sun = ValidDenoiser(settings.Denoiser), sunNonRR = ValidDenoiser(settings.SunDenoiserNonRR);
-	constexpr int kPenumbra = static_cast<int>(DenoiserMode::Penumbra), kSigma = static_cast<int>(DenoiserMode::Sigma),
-				  kRR = static_cast<int>(DenoiserMode::DLSSRR);
-	v.sunPenumbra = sun == kPenumbra || (sun == kRR && sunNonRR == kPenumbra);
-	v.sunSigma = sigmaFault.empty() && (sun == kSigma || (sun == kRR && sunNonRR == kSigma));
-	v.sigmaThin = settings.SigmaThinBackFacing && !sigmaThinFailed;
-	v.pointLights = settings.PointLights;
-	v.bodyMark = PointLightsOn() && (settings.PointBodyBeam || settings.PointBodyLamp);
-	v.pointRemFailed = pointRemFailed;
-	v.pointRemLdsFailed = pointV2RemSharedFailed;
-	v.ao = settings.AO;
-	const AOTierParams tier = ResolveAOTier();
-	v.aoFullRes = tier.fullResFilter;
-	v.aoSpecOcc = settings.AOSpecOcc;
-	v.aoTemporalV2 = settings.AOTemporal && tier.temporalV2;
-	v.aoBroad = tier.broadRate > 0;
-	v.aoSmoothNormals = tier.smoothNormals && aoSmoothFault.empty();
-	v.waterPoint = PointLightsOn() && pointWaterOn;
-	v.sssCasterTiles = SunOn() && globals::features::screenSpaceShadows.loaded;
-	v.pointChoice = DenoiseRoute::ClampPoint(settings.PointDenoiser);
-	v.pointNonRR = DenoiseRoute::ClampPoint(settings.PointDenoiserNonRR);
-	v.pointChainFailed = pointV2ChainFailed;
-	v.pointDecodeFailed = pointV2DecodeFailed;
-	return v;
+	return Prewarm::ViewOf(PrewarmInputsNow());
 }
 
 winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
@@ -253,15 +264,31 @@ winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
 		return aoNormalCS;
 	case Id::kWaterPrep:
 		return waterPrepCS;
+	case Id::kAlphaMask:
+	case Id::kAlphaMaskRgba:
+		return alphaMaskCS;  // one slot, the variant of the copies' format (PrewarmReady)
 	case Id::kSSSCasterTiles:
 	default:
 		return sssCasterTilesCS;
 	}
 }
 
+bool RayTracing::PrewarmReady(Prewarm::Id a_id)
+{
+	if (a_id == Prewarm::Id::kAlphaMask || a_id == Prewarm::Id::kAlphaMaskRgba)
+		return alphaMaskCS && alphaMaskRgba == (a_id == Prewarm::Id::kAlphaMaskRgba);
+	return PrewarmSlot(a_id) != nullptr;
+}
 bool RayTracing::PrewarmCompile(Prewarm::Id a_id)
 {
 	// The same getter, file, defines and label as the pass that uses it (the same compiled shader and disk-cache entry).
+	if (a_id == Prewarm::Id::kAlphaMask || a_id == Prewarm::Id::kAlphaMaskRgba) {
+		// (S3.3 review SF4) Through AlphaMaskShader (the variant of the copies' format), under the loading-screen thread's lock (it uses the
+		// shader behind the loading screen, 49c).
+		std::scoped_lock lock(loadThreadMutex);
+		AlphaMaskShader();
+		return PrewarmReady(a_id);
+	}
 	const Prewarm::Row& row = Prewarm::Get(a_id);
 	auto& slot = PrewarmSlot(a_id);
 	if (slot)
@@ -276,69 +303,55 @@ bool RayTracing::PrewarmCompile(Prewarm::Id a_id)
 void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& io_m, std::uint32_t& io_n)
 {
 	// (G-f, G-g) Every route the settings reach x every runtime input (Prewarm::PointInput): planned, its shaders compiled, the S3.2 failure
-	// ladder run on a failure exactly as FinishPointLightsV2 runs it (PointV2ApplyFailure), the settled plan and its shaders left in
-	// pointV2Plans: the visible frame only looks them up.
-	std::vector<std::string> keys;  // distinct pass shaders (file|defines): m and n
-	std::vector<bool> keysReady;
+	// ladder run on a failure (Prewarm::RunPointLadder, the loop tools/schedule_test.cpp (D) runs too; PointV2ApplyFailure, the rungs
+	// FinishPointLightsV2 takes), the settled plan and its shaders left in pointV2Plans: the visible frame only looks them up.
 	const Prewarm::Modes modes = Prewarm::PointModes(a_view);
+	// (S3.3 review N4) Room for this run before it starts: the cache is never cleared in the middle of a run (it would drop its own entries).
+	if (pointV2Plans.size() + modes.count * Prewarm::kPointRuntimeCombos > kPointV2PlanCap)
+		pointV2Plans.clear();
+	std::vector<std::string> keys;  // (S3.3 review N5) distinct pass shaders of the settled plans (m; all ready: n)
 	for (std::size_t r = 0; r < modes.count; ++r) {
 		const int mode = modes.mode[r];
 		for (std::uint32_t bits = 0; bits < Prewarm::kPointRuntimeCombos; ++bits) {
-			for (int attempt = 0; attempt < 16; ++attempt) {
-				if ((mode == kPointV2 && pointV2ChainFailed) || (mode != kPointV2 && pointV2DecodeFailed))
-					break;
-				const PointV2Plan::In in = Prewarm::PointInput(PointV2PlanInput(mode, false, false, false), mode, bits, pointWideDenoiseFailed);
-				const std::uint64_t key = PointV2Plan::Key(in);
-				auto it = pointV2Plans.find(key);
-				if (it == pointV2Plans.end()) {
-					if (pointV2Plans.size() >= kPointV2PlanCap)
-						pointV2Plans.clear();
-					it = pointV2Plans.emplace(key, PointV2PlanEntry{ PointV2Plan::Build(in) }).first;
+			if ((mode == kPointV2 && pointV2ChainFailed) || (mode != kPointV2 && pointV2DecodeFailed))
+				break;
+			PointV2PlanEntry* entry = nullptr;
+			const Prewarm::LadderEnd end = Prewarm::RunPointLadder(
+				[&](bool& o_wide) -> const PointV2Plan::Plan* {
+					const PointV2Plan::In in = Prewarm::PointInput(PointV2PlanInput(mode, false, false, false), mode, bits, pointWideDenoiseFailed);
+					o_wide = in.wide;
+					const std::uint64_t key = PointV2Plan::Key(in);
+					auto it = pointV2Plans.find(key);
+					if (it == pointV2Plans.end())
+						it = pointV2Plans.emplace(key, PointV2PlanEntry{ PointV2Plan::Build(in) }).first;
+					entry = &it->second;
+					return entry->plan.passes.size() > entry->shaders.size() ? nullptr : &entry->plan;
+				},
+				[&](std::size_t a_i) {
+					ID3D11ComputeShader* shader = entry->shadersReady ? entry->shaders[a_i] : PointV2PassShader(entry->plan.passes[a_i]);
+					if (shader)
+						entry->shaders[a_i] = shader;
+					return shader != nullptr;
+				},
+				[&](PointV2Plan::Fallback a_fallback, const PointV2Plan::Pass& a_pass, bool& io_wide) { return PointV2ApplyFailure(a_fallback, a_pass, io_wide); });
+			if (end == Prewarm::LadderEnd::kReady) {
+				entry->shadersReady = true;
+				for (const auto& pass : entry->plan.passes) {
+					std::string passKey = pass.file + "|" + pass.defines;
+					if (std::find(keys.begin(), keys.end(), passKey) == keys.end())
+						keys.push_back(std::move(passKey));
 				}
-				PointV2PlanEntry& entry = it->second;
-				const PointV2Plan::Plan& plan = entry.plan;
-				bool replan = false, failed = plan.passes.size() > entry.shaders.size();
-				for (std::size_t i = 0; i < plan.passes.size() && !failed && !replan; ++i) {
-					const auto& pass = plan.passes[i];
-					ID3D11ComputeShader* shader = entry.shadersReady ? entry.shaders[i] : PointV2PassShader(pass);
-					const std::string passKey = pass.file + "|" + pass.defines;
-					const auto found = std::find(keys.begin(), keys.end(), passKey);
-					if (found == keys.end()) {
-						keys.push_back(passKey);
-						keysReady.push_back(shader != nullptr);
-					} else if (shader)
-						keysReady[static_cast<std::size_t>(found - keys.begin())] = true;
-					if (shader) {
-						entry.shaders[i] = shader;
-						continue;
-					}
-					bool wide = in.wide;
-#ifndef S33_MUTATE_LADDER  // (schedule_test mirrors this: the prewarm without the ladder)
-					if (!PointV2ApplyFailure(PointV2Plan::OnShaderFailed(plan, pass.shader, wide), pass, wide))
-						failed = true;
-					else
-						replan = true;
-#else
-					failed = true;
-#endif
-				}
-				if (failed) {
-					// The chain / decode itself: the ladder's next rung for the session (as FinishPointLightsV2: FinishPointLights then takes it).
-					(mode == kPointV2 ? pointV2ChainFailed : pointV2DecodeFailed) = true;
-					logger::error("[RayTracing] Point Light Shadows denoiser {}: a shader did not compile at the prewarm (the next rung of the ladder from now on)",
-						mode == kPointRR ? "DLSS RR" : "Penumbra v2");
-					break;
-				}
-				if (!replan) {
-					entry.shadersReady = true;
-					break;
-				}
+				continue;
 			}
+			// The chain / decode itself: the ladder's next rung for the session (as FinishPointLightsV2: FinishPointLights then takes it).
+			(mode == kPointV2 ? pointV2ChainFailed : pointV2DecodeFailed) = true;
+			logger::error("[RayTracing] Point Light Shadows denoiser {}: a shader did not compile at the prewarm (the next rung of the ladder from now on)",
+				mode == kPointRR ? "DLSS RR" : "Penumbra v2");
+			break;
 		}
 	}
 	io_m += static_cast<std::uint32_t>(keys.size());
-	for (const bool ready : keysReady)
-		io_n += ready ? 1u : 0u;
+	io_n += static_cast<std::uint32_t>(keys.size());
 }
 
 void RayTracing::RunPrewarm(PrewarmWhen a_when)
@@ -403,7 +416,7 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 		const Prewarm::KeySet keys = Prewarm::NonPointKeys(PrewarmViewNow());
 		m += static_cast<std::uint32_t>(keys.count);
 		for (std::size_t i = 0; i < keys.count; ++i)
-			n += PrewarmSlot(keys.ids[i]) ? 1u : 0u;
+			n += PrewarmReady(keys.ids[i]) ? 1u : 0u;
 	}
 	PrewarmPointPlans(PrewarmViewNow(), m, n);
 	prewarmActive = false;
@@ -437,6 +450,22 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 	}
 }
 
+void RayTracing::NoteFirstUse(const char* a_what, bool a_covered)
+{
+	// (S3.3 review SF3) A first-use creation that is not a shader compile (the NRD SIGMA instance): the same classes and
+	// counters as NoteShaderCompile (F7 prewarm_miss_visible / _menu), one log line per item.
+	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), a_covered, CompileWithMenuOpen());
+	++compileCounts[static_cast<std::size_t>(c)];
+	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
+		const std::string key = std::string("first use|") + a_what;
+		if (std::find(missLogged.begin(), missLogged.end(), key) == missLogged.end()) {
+			missLogged.push_back(key);
+			logger::warn("[RayTracing] Schedule: {} made on a {} frame (not prewarmed; s33-definitions S33.4)", a_what,
+				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu");
+		}
+	}
+}
+
 bool RayTracing::CompileIsLoadingTime() const
 {
 	// Behind a loading screen, on the loading pump's frames or at the main menu: load work, not a miss.
@@ -458,17 +487,26 @@ bool RayTracing::CompileWithMenuOpen() const
 void RayTracing::TopUpPrewarm()
 {
 	const auto start = std::chrono::steady_clock::now();
+	// (S3.3 review SF4) The backend first (LoadingPump starts it next anyway): the alpha copies' availability and format are known after it.
+	EnsureBackend();
 	RunPrewarm(PrewarmWhen::kTopUp);
-	// (Q3) The SIGMA instance only when the settings reach it now (the sun on, SIGMA the denoiser in effect); its size is the shadow mask's,
-	// known from the first world frame on. Not reached: nothing made, no VRAM.
+	// (Q3) The SIGMA instance only when the settings reach it now (the sun on, SIGMA the denoiser in effect). (S3.3 review SF3) Its size is
+	// the shadow mask's: MaskTemp is made here as RunFrame makes it (also on the first load after the main menu), then the instance. Not
+	// reached: nothing made, no VRAM.
 	if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
 		prewarmSigmaState = "not reached by the settings (no instance, no VRAM)";
-	else if (!maskTemp)
-		prewarmSigmaState = "reached, made on the first world frame (no render size before it)";
-	else if (EnsureSigma())
-		prewarmSigmaState = std::format("ready ({:.1f} MB)", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0));
-	else
-		prewarmSigmaState = "failed: " + (sigmaFault.empty() ? std::string("see the log") : sigmaFault);
+	else if (!EnsureMaskTempNow())
+		prewarmSigmaState = "reached, but the shadow mask is not available yet: made on the first world frame (counted)";
+	else {
+		const bool was = sigma && sigma->IsValid() && sigmaOut.texture;
+		prewarmActive = true;  // the instance made here is the prewarm's own
+		const bool ok = EnsureSigma();
+		prewarmActive = false;
+		if (ok)
+			prewarmSigmaState = std::format("ready ({:.1f} MB{})", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0), was ? "" : ", made in this top-up");
+		else
+			prewarmSigmaState = "failed: " + (sigmaFault.empty() ? std::string("see the log") : sigmaFault);
+	}
 	const float ms = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 	prewarmTopUpLastMs = ms;
 	prewarmTopUpMsPending = ms;
@@ -487,6 +525,13 @@ void RayTracing::CountAsyncLate()
 	if (!asyncLatePending || !globals::state || lastPrepassFrame != globals::state->frameCount)
 		return;
 	asyncLatePending = false;
+	// (S3.3 review N6) A loading screen without a pump frame on the render thread (presented only on its own thread, or spent mid-teleport)
+	// had no top-up: counted and logged (Schedule Status), nothing else changes.
+	if (loaded && RtWanted() && prewarmTopUpSeen != pumpOpenSeen) {
+		++prewarmTopUpMissed;
+		logger::info("[RayTracing] Schedule: this loading screen had no top-up frame ({} frame(s) on the loading-screen thread, {} mid-teleport)",
+			pumpForeignFrames, pumpMidTeleport);
+	}
 	std::uint32_t late = 0;
 	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync })
 		late += async->GetStatus() == Util::AsyncComputeShader::Status::Compiling ? 1u : 0u;
@@ -533,12 +578,15 @@ void RayTracing::DrawScheduleStatus()
 			line(false, "Prewarm: not run yet (runs at the main menu and on the first frame of every loading screen)");
 		else
 			line(visible > 0 || prewarmN < prewarmM,
-				std::format("Prewarm: {} of {} ready (last run: {}, {} compiled, {:.1f} ms); visible-frame compiles {}, F11-menu compiles {}, diagnostic {}, async late {}",
+				std::format("Prewarm: {} of {} ready (last run: {}, {} compiled, {:.1f} ms); compiles or SIGMA creations on a visible frame {}, with F11 open {}, diagnostic {}, async late {}",
 					prewarmN, prewarmM, prewarmLastTopUp ? "loading-screen top-up" : "main menu", prewarmCompiled, prewarmLastMs, visible, menu,
 					count(Prewarm::CompileClass::kDiagnostic), asyncLate));
 		line(false, prewarmTopUps == 0 ? std::string("Loading-screen top-up: not run yet (the first frame of every loading screen)") :
 		                                 std::format("Loading-screen top-up: last {:.1f} ms ({} so far; it may lengthen a loading screen after a settings change)",
 											 prewarmTopUpLastMs, prewarmTopUps));
+		if (prewarmTopUpMissed > 0)  // (S3.3 review N6)
+			line(true, std::format("Loading screens without a top-up frame: {} (presented only on the loading-screen thread, or mid-teleport; see the log)",
+								   prewarmTopUpMissed));
 	}
 	// SIGMA (Q3): made at the top-up only when the settings reach it.
 	{
@@ -557,7 +605,7 @@ void RayTracing::DrawScheduleStatus()
 	{
 		const auto& s = backend.GetStats();
 		auto ms = [](float a_ms) { return a_ms < 0.0f ? std::string("-") : std::format("{:.2f}", a_ms); };
-		line(false, std::format("GPU scopes (ms): static BLAS builds {}, skinning + wind {}, TLAS {}, hair {}, fog {}. Approximate boundaries: BLAS end / "
+		line(false, std::format("GPU scopes (ms): static BLAS builds {}, skinning + wind {}, TLAS {}, hair {} (inside the point trace, or the sun trace when no point light traced), fog {}. Approximate boundaries: BLAS end / "
 		                        "skinning start, and skinning end without Early Prep. Denoisers per registry entry: F7 dn_*_gpu_ms",
 						ms(s.lastBlasGpuMs), ms(s.lastSkinGpuMs), ms(s.lastTlasGpuMs), ms(s.lastHairGpuMs), ms(s.lastFogGpuMs)));
 	}

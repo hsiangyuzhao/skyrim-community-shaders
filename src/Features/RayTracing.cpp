@@ -689,6 +689,7 @@ ID3D11ComputeShader* RayTracing::AlphaMaskShader()
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (rgba)
 			defines.emplace_back("ALPHA_RGBA", "");
+		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
 		alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
 		alphaMaskRgba = rgba;
 		if (!alphaMaskCS)
@@ -2359,6 +2360,7 @@ bool RayTracing::EnsureSigma()
 	d3d11Bytes += sigmaBytes;
 	sigmaHistoryValid = false;
 	logger::info("[RayTracing] NRD SIGMA ready ({}x{}, {})", desc.Width, desc.Height, Megabytes(sigmaBytes));
+	NoteFirstUse("the NRD SIGMA instance", true);  // (S3.3 review SF3) prewarm (top-up), loading, menu or visible
 	return true;
 }
 
@@ -2532,6 +2534,24 @@ bool RayTracing::EnsureD3D11Resources(const D3D11_TEXTURE2D_DESC& a_maskDesc, bo
 	// to make it is not fatal (the debug view then shows nothing).
 	EnsureDebugColor();
 	return true;
+}
+
+bool RayTracing::EnsureMaskTempNow()
+{
+	// (S3.3 review SF3) RunFrame's sizing (the shadow mask render target, Size Buffers to Render Resolution), so the top-up can make SIGMA
+	// before the first world frame. A later size change remakes both on that frame, as before.
+	if (maskTemp)
+		return true;
+	auto* renderer = globals::game::renderer;
+	if (!renderer)
+		return false;
+	auto& mask = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kSHADOW_MASK];
+	if (!mask.texture)
+		return false;
+	D3D11_TEXTURE2D_DESC desc{};
+	mask.texture->GetDesc(&desc);
+	ShrinkToRenderAlloc(desc);
+	return EnsureD3D11Resources(desc, true) && maskTemp;
 }
 
 bool RayTracing::EnsureDebugColor()
@@ -4105,6 +4125,7 @@ void RayTracing::RunFrame()
 			std::vector<std::pair<const char*, const char*>> defines;
 			if (rgba)
 				defines.emplace_back("ALPHA_RGBA", "");
+			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
 			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
 			alphaMaskRgba = rgba;
 			if (!alphaMaskCS) {
@@ -4396,6 +4417,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 			std::vector<std::pair<const char*, const char*>> defines;
 			if (rgba)
 				defines.emplace_back("ALPHA_RGBA", "");
+			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
 			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
 			alphaMaskRgba = rgba;
 		}
@@ -11045,6 +11067,8 @@ RayTracing::FogTrace RayTracing::AcquireFogTrace(std::uint32_t a_gridX, std::uin
 		return t;
 	// GPU-side, for work submitted a frame ago (usually already taken by the guard before this frame's ready signal: then a no-op).
 	backend.WaitForFog(r.fence);
+	// (S3.3 review SF2) S7 is checked statically: the wait above and these stamps are one call (by construction), so a runtime check
+	// could never fire. The stamps stay (no-ops for a static step) to keep the consumer visible in the table.
 	ScheduleDone(Schedule::Step::kFog);  // (S3.3 C2) last frame's fog list, waited for before EHF's froxel pass reads it
 	ScheduleConsumer(Schedule::Consumer::kFogNextFrame);
 	t.sun = r.sun;
@@ -11356,6 +11380,7 @@ void RayTracing::RunInteriorFrame()
 			std::vector<std::pair<const char*, const char*>> defines;
 			if (rgba)
 				defines.emplace_back("ALPHA_RGBA", "");
+			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", rgba ? "ALPHA_RGBA" : nullptr, "AlphaMaskCS");  // (S3.3 review SF4)
 			alphaMaskCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AlphaMaskCS.hlsl", defines, "cs_5_0")));
 			alphaMaskRgba = rgba;
 		}
