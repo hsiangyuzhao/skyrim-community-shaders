@@ -114,7 +114,7 @@ public:
 	enum PointDenoiserMode : int
 	{
 		kPointOff = 0,       // the 3x3 mean only, no history (a reference)
-		kPointPenumbra = 1,  // the 50a denoiser (PointDenoiseCS), exactly
+		kPointPenumbra = 1,  // (S3.2 C8) deleted (the 50a PointDenoiseCS); a saved 1 loads as Penumbra v2
 		kPointV2 = 2,        // (default) Penumbra v2 (PointDenoiseV2CS)
 		kPointRR = 3,        // nothing of ours for Lighting: the decoded rays for DLSS Ray Reconstruction
 		kPointModeCount
@@ -433,7 +433,6 @@ public:
 		// (47x) Outside the settings macro. Jagged point-light shadows on characters; each on by default, off = 47w exactly.
 		// PointSmoothEdges "Smoother Shadow Edges": PointDenoiseCS's wide pass takes 12 Poisson-disc taps per slot at that slot's own
 		// penumbra radius, rotated per pixel and per frame (47w: one fixed 5x5 grid whose step came from the largest radius of the 4 slots).
-		static constexpr bool PointSmoothEdges = true;  // (48o) fixed (no switch, key ignored)
 		// PointCurvedRanking "Trace Lights on Curved Surfaces Reliably": TracePointLightsCS ranks the lights with a normal fitted over 1-
 		// and 2-pixel neighbours and a wrapped facing term (N.L > -0.4), so faceted skin / hair pixels whose depth normal turns just away
 		// still trace the lights their shading normal is lit by. The 47w coverage count takes the same contribution.
@@ -449,8 +448,6 @@ public:
 		// instead of the rotated 2-px Poisson disc.
 		// PointSteadyEdges "Steady Edges": the history clamp on edge pixels = the 5x5 Gaussian mean +- max(2 sigma, 0.25), static weight 0.1.
 		// (50b) Both retired, fixed on (keys ignored); they act in the old Penumbra denoiser only (Penumbra v2 has its own rules).
-		static constexpr bool PointSmoothHardEdges = true;
-		static constexpr bool PointSteadyEdges = true;
 		// (49m) Outside the settings macro, Point Light Shadows > Point Lights > Advanced (TracePointLightsCS; each "old" choice = 49j exactly):
 		// PointDarkSideTest "Dark Side Test": 0 Off (no test, as before 48k), 1 Original (48k: blocked without a ray where the 1- / 2-pixel
 		// depth normal faces away, N.L <= 0), 2 Tolerant (default: the mean of the 1- to 8-pixel fits, blocked only below N.L = -margin, the
@@ -575,6 +572,8 @@ public:
 		// Fix -0.32 ms on a camera cut, -0.31 a torch, -0.30 a light entering, -0.06 moving. Default on (no measured loss). Light Rebuild on
 		// includes it. Both off: the 53au shaders exactly.
 		bool PointV2RingFix = true;
+		// (S3.2 C8) PointNoise*, PointSmoothEdges, PointSmoothHardEdges, PointSteadyEdges and PointMovingCleanHistory (fixed constants read only by
+		// the deleted Penumbra v1) removed; their notes stay as history.
 		// (48k) Outside the settings macro. PointNoiseFix "Point Lights: Noise Fix" (Point Light Shadows > Point Lights > Advanced, after
 		// Close-Contact Shadows on Characters): the master switch of four parts, each on by default; master off = 48j exactly.
 		//   PointNoiseDecorrelate "Decorrelated Sampling": every slot's emitter-disc sample is the 48a beam pattern (a static per-pixel
@@ -586,11 +585,6 @@ public:
 		//     shadows) is filtered at least 3 px wide (the penumbra formula gave 1 px: 3x3 + history only, halftone specks).
 		//   PointNoiseDarkSide "Consistent Dark Side": a ray toward a point light from a traced surface whose smoothed normal faces away
 		//     from it counts as blocked at once (as the 48a beam rays do): no random escapes along the shading terminator.
-		static constexpr bool PointNoiseFix = true;  // (48o) fixed (no switch, key ignored)
-		static constexpr bool PointNoiseDecorrelate = true;  // (48o) fixed (no switch, key ignored)
-		static constexpr bool PointNoiseStable = true;  // (48o) fixed (no switch, key ignored)
-		static constexpr bool PointNoiseCloseBlur = true;  // (48o) fixed (no switch, key ignored)
-		static constexpr bool PointNoiseDarkSide = true;  // (48o) fixed (no switch, key ignored)
 		// (48m) PointMovingCleanHistory "Moving Characters: Clean Shadow History" (Point Lights > Advanced, right above the Noise Fix master,
 		// independent of it; replaces 48l's Fast Shadow History, JSON "PointNoiseFastHistory" read as a fallback). PointDenoiseCS PL_CLEAN on
 		// every path (46b, window beams, Stable Penumbra): a moving receiver (last frame's motion vectors disagree with the camera
@@ -598,7 +592,6 @@ public:
 		// agrees, weighs this frame at least 0.5, filters at most 3 px with a strict plane test, no partial-history wide pass; a static
 		// receiver under a moving caster drops a history far from this frame's 3x3 mean. The motion vectors are bound for it whatever
 		// MovingKeepHistory says. Off: 48k exactly (48j with the Noise Fix master off too).
-		static constexpr bool PointMovingCleanHistory = true;  // (48o) fixed (no switch, key ignored)
 		// (48a) Outside the settings macro. RT reflections step 1 ((48i) Ray Tracing > Reflections page): ReflectionsMode 0 Off (47z
 		// exactly: no terrain, no textures, no dispatch), 1 Trace Only (reflection rays in the RTAO batch, no shading, debug views and F7
 		// only; needs RTAO). ReflectionsTerrain "Terrain in RT Scene (reflections only)": with the rays on, the landscape of the captured
@@ -1949,7 +1942,6 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> pointWideTilesCS, pointWideDilateCS;
 	bool pointWideTilesFailed = false;
 	bool EnsurePointWideTiles(std::uint32_t a_width, std::uint32_t a_height);
-	bool pointNoiseFixFailed = false;  // (48k) the PL_FIX denoiser variant did not compile this session: the 48j variants run
 	bool EnsurePointWide(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleasePointWide();
 	// (50n) Remainder Ray (Ratio Estimator): the denoised remainder ratio (RGBA8, ping-pong with pointWrite: Lighting's t44 and next frame's
@@ -1968,15 +1960,8 @@ private:
 	/// pointRem[a_write] and binds it at t44 (null when the remainder did not run). a_mode: the point denoiser of this frame.
 	void DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_read, bool a_history, int a_mode);
 	std::unique_ptr<ConstantBuffer> pointDenoiseCB;
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseCS;
-	// (48a) Variants: Window Beams: Smooth Edges (PL_BEAM; only on frames with soft beam slots), slots 4 - 5 (PL_WIDE; K > 4), both.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseBeamCS, pointDenoiseWideCS, pointDenoiseWideBeamCS;
-	// (48k) Point Lights: Noise Fix (PL_FIX): the same four variants with the fix compiled in, index (wide ? 1 : 0) | (beam ? 2 : 0);
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseFixCS[4];
-	// (48m) Moving Characters: Clean Shadow History (PL_CLEAN): the eight above with it compiled in, index wide 1 | beam 2 | fix 4.
-	winrt::com_ptr<ID3D11ComputeShader> pointDenoiseCleanCS[8];
-	ID3D11ComputeShader* PointDenoiseShader(bool a_wide, bool a_beam, bool a_fix = false, bool a_clean = false);
-	// (50b) Point Light Shadows > Denoiser: Off / Penumbra v2 / DLSS RR run PointDenoiseV2CS / the Penumbra v2 chain; Penumbra the shaders above.
+	// (S3.2 C8) Penumbra v1 (PointDenoiseCS and its 46b - 48m variants) deleted: only Penumbra v2 / DLSS RR denoise the point slots.
+	// (50b) Point Light Shadows > Denoiser: Penumbra v2 runs its chain, DLSS RR PointDenoiseV2CS (decode + the effects copy).
 	// pointLen: per pixel and slot the history length (4 bits x 6 slots, R32_UINT, ping-pong with pointWrite); pointRaw / pointRawWide: the
 	// decoded rays Lighting reads in the DLSS RR mode (slots 0 - 3 / 4 - 5), while the lit effects get the filtered copy in pointVis /
 	// pointWide (BindEffectPointVisibility / RestoreEffectPointVisibility around every effect draw).
@@ -2027,7 +2012,7 @@ private:
 	bool pointLenValid = false;   // pointLen[read] holds last frame's lengths (written by PointDenoiseV2CS)
 	bool pointRRBound = false;    // this frame's t40 / t46 hold the raw rays (DLSS RR mode): the effect draws swap in the filtered copy
 	bool pointEffectSwapped = false;
-	bool pointV2Failed = false;   // PointDenoiseV2CS did not compile / its textures failed: Penumbra this session
+	bool pointV2DecodeFailed = false;  // (S3.2 C8) PointDenoiseV2CS (DLSS RR) did not compile / its textures failed: the ladder (FinishPointLights)
 	bool pointV2CleanFailed = false;  // (50e) a PL_CLEAN variant of PointDenoiseV2CS did not compile: v2 without it this session
 	bool pointV2MatchFailed = false;  // (50g) a PL_MATCH variant did not compile: v2 without Precise Surface Match this session
 	int pointModeThisFrame = -1;  // the point denoiser that ran this frame (PointDenoiserMode), -1 none
@@ -2126,9 +2111,7 @@ private:
 	/// Capture: the estimate per frame at the current render / output size.
 	std::uint64_t PointCaptureBytesPerFrame() const;
 	void DrawPointCapture();
-	/// (48l) The noise fix's denoiser variant is wanted (master on and a denoiser part on).
-	bool PointNoiseFixDenoiserWanted() const;
-	/// (48m) The point denoiser's debug views (PointDenoiseCS writes them).
+	/// (48m) The point denoiser's debug views (the Penumbra v2 passes write them).
 	bool PointDenoiserDebugView() const;
 	/// (53p) "Characters: RT vs Screen" without a sun trace: the sun shader as the character probe only (FrameInput::charProbe).
 	void SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_characters);
@@ -2171,7 +2154,6 @@ public:
 	ID3D11UnorderedAccessView* ReflectOwnerUAV(std::uint32_t a_width, std::uint32_t a_height);
 
 private:
-	bool pointCleanFailed = false;  // (48m) a PL_CLEAN variant did not compile this session: Clean Shadow History off
 	/// Turns the point lights off (not the rest of Ray Tracing) with a reason for the page.
 	void SwitchOffPointLights(std::string a_reason);
 	void UpdatePointLights();

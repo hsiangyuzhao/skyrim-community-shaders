@@ -1935,14 +1935,6 @@ void RayTracing::ClearShaderCache()
 	denoiseHalfVCS = nullptr;
 	sigmaPrepCS = nullptr;
 	sigmaThinPrepCS = nullptr;  // (50i)
-	pointDenoiseCS = nullptr;  // (46b)
-	pointDenoiseBeamCS = nullptr;  // (48a)
-	pointDenoiseWideCS = nullptr;
-	pointDenoiseWideBeamCS = nullptr;
-	for (auto& fixShader : pointDenoiseFixCS)  // (48k)
-		fixShader = nullptr;
-	for (auto& cleanShader : pointDenoiseCleanCS)  // (48m)
-		cleanShader = nullptr;
 	pointV2PassShaders.clear();  // (S3.2 C5) the Penumbra v2 / DLSS RR / Off passes
 	pointTapPackCS = nullptr;
 	pointRemTemporalLdsCS = nullptr;
@@ -1991,11 +1983,11 @@ void RayTracing::PrecompileShaders()
 		GetShaderDefined(denoiseHalfVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (half, vertical)", "DENOISE_HALF,DENOISE_VERTICAL");
 		GetShaderDefined(denoiseVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (vertical)", "DENOISE_VERTICAL");
 	}
-	if (settings.PointLights && (settings.PointDenoiser != kPointPenumbra || UpscalingRRActive())) {
-		// (50b) Off / Penumbra v2 / DLSS RR. (S3.2 C5) The plans these modes can run with the settings as they are (PointV2Plan.h), both widths
+	if (settings.PointLights) {
+		// (50b) Penumbra v2 / DLSS RR. (S3.2 C5) The plans these modes can run with the settings as they are (PointV2Plan.h), both widths
 		// (Extra Lights Where Crowded can ask for slots 4 - 5 anywhere): Penumbra v2 the chain (with motion vectors: they exist from the first
-		// frame on), DLSS RR / Off PointDenoiseV2CS with and without them (the 50b / 50e / 50g variants as before).
-		for (const int mode : { static_cast<int>(kPointV2), static_cast<int>(kPointRR), static_cast<int>(kPointOff) })
+		// frame on), DLSS RR PointDenoiseV2CS with and without them (Off is not offered: a saved 0 loads as Penumbra v2) (the 50b / 50e / 50g variants as before).
+		for (const int mode : { static_cast<int>(kPointV2), static_cast<int>(kPointRR) })
 			for (const bool wide : { false, true })
 				for (const bool motion : { true, false }) {
 					if (mode == kPointV2 && !motion)
@@ -2013,33 +2005,6 @@ void RayTracing::PrecompileShaders()
 	if (settings.PointLights && !pointRemFailed) {  // (50n) Remainder Ray: both passes (every denoiser); (50r) fixed on
 		GetShaderDefined(pointRemCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS", nullptr);
 		GetShaderDefined(pointRemTemporalCS, L"Data\\Shaders\\RayTracing\\PointRemainderCS.hlsl", "PointRemainderCS (temporal)", "REM_TEMPORAL");
-	}
-	if (settings.PointLights && settings.PointDenoiser == kPointPenumbra) {
-		GetShader(pointDenoiseCS, L"Data\\Shaders\\RayTracing\\PointDenoiseCS.hlsl", "PointDenoiseCS");
-		GetShader(pointMaskCS, L"Data\\Shaders\\RayTracing\\PointMaskCS.hlsl", "PointMaskCS");
-		// (48a) The variants the current settings can use (window beams are indoor-only; K > 4 per the tier).
-		const PointTierParams pt = ResolvePointTier();
-		// (49b) Hitch fix D: Extra Lights Where Crowded (always on since 48o, K < 6) can ask for slots 4 - 5 at any tier: their variants too.
-		const bool wideK = pt.k > 4 || (settings.PointLightsInteriors && pt.kInterior > 4) || (ReserveOn() && settings.PointExtraSlots);  // (53q) Extra off: not for it
-		const bool beam = settings.PointLightsInteriors && settings.PointLightsWindowBeams;  // (48o) Window Beams: Smooth Edges always on
-		if (beam)
-			PointDenoiseShader(false, true);
-		if (wideK)
-			PointDenoiseShader(true, beam);
-		// (48k) Point Lights: Noise Fix: its twins of the same variants (the plain one always).
-		// (48m) + Moving Characters: Clean Shadow History: the PL_CLEAN twins of what runs.
-		const bool fix = PointNoiseFixDenoiserWanted() && !pointNoiseFixFailed;
-		const bool clean = !pointCleanFailed;  // (48o) Clean Shadow History always on
-		if (fix || clean) {
-			PointDenoiseShader(false, false, fix, clean);
-			if (beam)
-				PointDenoiseShader(false, true, fix, clean);
-			if (wideK)
-				PointDenoiseShader(true, beam, fix, clean);
-			// (49b) Hitch fix D: the wide variant without beam edges too (outdoors the beam mask is empty, so a beam setting does not pick it there).
-			if (wideK && beam && ReserveOn())
-				PointDenoiseShader(true, false, fix, clean);
-		}
 	}
 	if (settings.AO) {
 		// (46t) The RTAO filter of the current switches (the others compile when first switched on).
@@ -2075,12 +2040,6 @@ void RayTracing::PrecompileShaders()
 	}
 }
 
-bool RayTracing::PointNoiseFixDenoiserWanted() const
-{
-	// (48o) Point Lights: Noise Fix and its denoiser parts are always on.
-	return true;
-}
-
 bool RayTracing::PointDenoiserDebugView() const
 {
 	return (debugView >= DebugView::PLCandidates && debugView <= DebugView::PLDenoised) || debugView == DebugView::PLMoving ||
@@ -2110,38 +2069,6 @@ void RayTracing::SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_cha
 	a_input.constants.bias[3] = kCharacterSelfShadowOffset;
 	std::fill_n(a_input.constants.extra, 4, 0.0f);
 	charProbeFrame = globals::state->frameCount;
-}
-
-ID3D11ComputeShader* RayTracing::PointDenoiseShader(bool a_wide, bool a_beam, bool a_fix, bool a_clean)
-{
-	// (48a) The plain variant is the 47z shader; the others compile their extra code in only when it can run this frame.
-	const wchar_t* kPath = L"Data\\Shaders\\RayTracing\\PointDenoiseCS.hlsl";
-	if (a_clean) {
-		// (48m) Moving Characters: Clean Shadow History: PL_CLEAN with any of the others (without it its code is not compiled).
-		static constexpr const char* kCleanDefines[8] = { "PL_CLEAN", "PL_WIDE,PL_CLEAN", "PL_BEAM,PL_CLEAN", "PL_WIDE,PL_BEAM,PL_CLEAN", "PL_FIX,PL_CLEAN",
-			"PL_WIDE,PL_FIX,PL_CLEAN", "PL_BEAM,PL_FIX,PL_CLEAN", "PL_WIDE,PL_BEAM,PL_FIX,PL_CLEAN" };
-		static constexpr const char* kCleanNames[8] = { "PointDenoiseCS (clean history)", "PointDenoiseCS (slots 4-5, clean history)",
-			"PointDenoiseCS (beam edges, clean history)", "PointDenoiseCS (slots 4-5, beam edges, clean history)", "PointDenoiseCS (noise fix, clean history)",
-			"PointDenoiseCS (slots 4-5, noise fix, clean history)", "PointDenoiseCS (beam edges, noise fix, clean history)",
-			"PointDenoiseCS (slots 4-5, beam edges, noise fix, clean history)" };
-		const int index = (a_wide ? 1 : 0) | (a_beam ? 2 : 0) | (a_fix ? 4 : 0);
-		return GetShaderDefined(pointDenoiseCleanCS[index], kPath, kCleanNames[index], kCleanDefines[index]);
-	}
-	if (a_fix) {
-		// (48k) Point Lights: Noise Fix: the same variants with PL_FIX (without it the fix's code folds away: the 48j shaders).
-		static constexpr const char* kFixDefines[4] = { "PL_FIX", "PL_WIDE,PL_FIX", "PL_BEAM,PL_FIX", "PL_WIDE,PL_BEAM,PL_FIX" };
-		static constexpr const char* kFixNames[4] = { "PointDenoiseCS (noise fix)", "PointDenoiseCS (slots 4-5, noise fix)", "PointDenoiseCS (beam edges, noise fix)",
-			"PointDenoiseCS (slots 4-5, beam edges, noise fix)" };
-		const int index = (a_wide ? 1 : 0) | (a_beam ? 2 : 0);
-		return GetShaderDefined(pointDenoiseFixCS[index], kPath, kFixNames[index], kFixDefines[index]);
-	}
-	if (a_wide && a_beam)
-		return GetShaderDefined(pointDenoiseWideBeamCS, kPath, "PointDenoiseCS (slots 4-5, beam edges)", "PL_WIDE,PL_BEAM");
-	if (a_wide)
-		return GetShaderDefined(pointDenoiseWideCS, kPath, "PointDenoiseCS (slots 4-5)", "PL_WIDE");
-	if (a_beam)
-		return GetShaderDefined(pointDenoiseBeamCS, kPath, "PointDenoiseCS (beam edges)", "PL_BEAM");
-	return GetShader(pointDenoiseCS, kPath, "PointDenoiseCS");
 }
 
 ID3D11ComputeShader* RayTracing::PointV2PassShader(const PointV2Plan::Pass& a_pass)
@@ -5289,6 +5216,7 @@ void RayTracing::UpdatePointLights()
 		backend.ClearPointFault();
 		pointOffReason.clear();
 		pointAutoOff = false;
+		pointV2ChainFailed = pointV2DecodeFailed = false;  // (S3.2 C8) the denoiser ladder tries again (its shaders compile again)
 	}
 	if (PointLightsOn() && !backend.PointFault().empty())
 		SwitchOffPointLights(backend.PointFault());
@@ -7131,200 +7059,25 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 
 void RayTracing::FinishPointLights()
 {
-	// (50b) Point Light Shadows > Denoiser: Off / Penumbra v2 / DLSS RR (also while Upscaling's Ray Reconstruction runs) take PointDenoiseV2CS;
-	// Penumbra this 50a code, unchanged.
-	const int mode = EffectivePointDenoiser();
-	if (mode != kPointPenumbra) {
-		FinishPointLightsV2(mode);
-		if (!pointV2Failed)
+	// (50b) Point Light Shadows > Denoiser: Penumbra v2 / DLSS RR (also while Upscaling's Ray Reconstruction runs). (S3.2 C8) Penumbra v1
+	// is deleted (no setting reached it: it was only v2's fallback). The failure ladder instead (DenoiseRoute::PointRun, s32-definitions
+	// S32.2): the Penumbra v2 chain failed -> DLSS RR while it runs, else the point RT shadows switch off for the session (the reason on the
+	// page, an error in the log); the DLSS RR decode failed -> off. A failure inside this frame's denoiser takes the next rung at once.
+	for (int rung = 0; rung < 3; ++rung) {
+		const int mode = EffectivePointDenoiser();
+		if (mode == DenoiseRoute::kPointWithdraw) {
+			const std::string reason = pointV2DecodeFailed ?
+			                               "its denoiser (PointDenoiseV2CS, decode for DLSS Ray Reconstruction) could not start this session (see the log)" :
+			                               "the Penumbra v2 denoiser could not start this session (see the log) and DLSS Ray Reconstruction is not running";
+			logger::error("[RayTracing] Point Light Shadows: {}: the point-light RT shadows are off (Retry on the page tries again)", reason);
+			SwitchOffPointLights(reason);
 			return;
-	}
-	if (pointLen[0].texture || pointRaw.texture)
-		ReleasePointV2();  // (50b) not needed by Penumbra
-	pointModeThisFrame = kPointPenumbra;
-	// (48a) The shader variant this frame needs: slots 4 - 5 (K > 4) and / or Window Beams: Smooth Edges (only with soft beam slots; outdoors
-	// and without beams the plain 47z shader runs). A variant that fails to compile falls back to the plain one (its extras off).
-	bool wide = pointWideThisFrame && backend.PointWideSRV() && pointWide[0].texture && pointWide[1].texture;
-	bool beamSmooth = pointBeamMask != 0 && PointBeamDenoiseTan() > 0.0f;  // (53am) also with only opening beams soft
-	// (48k) Point Lights: Noise Fix: the PL_FIX twin of the variant below while a denoiser part is on; it failing to compile = the 48j variants
-	// from then on this session (the trace parts stay as set).
-	const bool noiseFixWanted = PointNoiseFixDenoiserWanted();
-	// (48m) Moving Characters: Clean Shadow History (independent of the noise fix): the PL_CLEAN twin, with last frame's motion vectors bound
-	// (whatever Keep Shadow History says). (48o) Always on. It failing to compile = without it from then on this session.
-	ID3D11ShaderResourceView* const motionTargetSRV = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
-	bool clean = motionTargetSRV && !pointCleanFailed;  // (48o) Clean Shadow History always on
-	bool noiseFix = false;
-	ID3D11ComputeShader* shader = nullptr;
-	if (clean) {
-		shader = PointDenoiseShader(wide, beamSmooth, noiseFixWanted && !pointNoiseFixFailed, true);
-		if (shader) {
-			noiseFix = noiseFixWanted && !pointNoiseFixFailed;
-		} else {
-			clean = false;
-			pointCleanFailed = true;
-			logger::warn("[RayTracing] PointDenoiseCS (clean history) did not compile: Moving Characters: Clean Shadow History is off this session");
 		}
+		const bool chainFailed = pointV2ChainFailed, decodeFailed = pointV2DecodeFailed;
+		FinishPointLightsV2(mode);
+		if (pointV2ChainFailed == chainFailed && pointV2DecodeFailed == decodeFailed)
+			return;  // ran (or left early with the tags withdrawn)
 	}
-	if (!shader && noiseFixWanted && !pointNoiseFixFailed) {
-		shader = PointDenoiseShader(wide, beamSmooth, true);
-		if (shader) {
-			noiseFix = true;
-		} else {
-			pointNoiseFixFailed = true;
-			logger::warn("[RayTracing] PointDenoiseCS (noise fix) did not compile: the point-light denoiser runs without the noise fix this session");
-		}
-	}
-	if (!shader)
-		shader = (wide || beamSmooth) ? PointDenoiseShader(wide, beamSmooth) : nullptr;
-	if (!shader && wide && beamSmooth) {
-		// (48c) Keep slots 4 - 5 without the beam edges when only the combined variant failed.
-		shader = PointDenoiseShader(true, false);
-		if (shader)
-			beamSmooth = false;
-	}
-	if (!shader) {
-		if (wide && !pointWideDenoiseFailed) {
-			// (48c) The slot 4 - 5 variant does not compile: 4 slots from the next trace on (no K 5 - 6, no extra ranks 4 - 5).
-			pointWideDenoiseFailed = true;
-			logger::warn("[RayTracing] PointDenoiseCS (slots 4-5) did not compile: 4 lights per pixel are traced from now on");
-		}
-		wide = false;
-		beamSmooth = false;
-		shader = PointDenoiseShader(false, false);
-	}
-	// (48c) This frame denoises (and binds) 4 slots only: the light tags (PointLightTag) and the shadow mask must not look in slots 4 - 5
-	// (48b kept tagging kTagWide after the fallback: Lighting looked in the unbound t46).
-	if (!wide && pointWideThisFrame) {
-		pointWideThisFrame = false;
-		pointWideHistoryValid = false;
-	}
-	if (!shader) {
-		SwitchOffPointLights("the point-light denoiser (PointDenoiseCS) did not compile");
-		return;
-	}
-	if (!pointVis[0].texture || !backend.PointVisibilitySRV() || !backend.PointSourcesSRV()) {
-		// (50f) Counted, the tags withdrawn (nothing bound for them).
-		pointDrop = kPLDropFinishPoints;
-		++finishPointEarlyOuts;
-		pointSelector.Publish(false);
-		return;
-	}
-	auto* context = globals::d3d::context;
-	auto* timers = Util::GpuPassTimers::GetSingleton();
-	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
-	const bool plDebug = PointDenoiserDebugView() && debugColorUAV;  // (48m) + Moving Pixels / Filter Path
-	// (47y) Moving Characters: Keep Shadow History: last frame's motion vectors (the G-buffer of this frame is not drawn yet; StartDeferred
-	// clears the target later), as RTAO's normal prep reads them. The shader validates its guess against the stored history distance.
-	// (48m) Also bound for Clean Shadow History (the PL_CLEAN variant runs this frame); kPointDenoiseMotion stays Keep Shadow History's.
-	ID3D11ShaderResourceView* motionSRV = motionTargetSRV;  // (48o) Keep Shadow History always on
-	PointDenoiseCB cb{};
-	cb.Params[0] = settings.PointLightsSize;
-	cb.Params[1] = kPointHistoryWeight;
-	std::uint32_t flags = (pointHistoryValid && prevCameraValid ? kPointDenoiseHistory : 0u) | (plDebug ? kPointDenoiseDebug : 0u) |
-	                            kPointDenoiseSmooth |  // (47x)
-	                            (motionSRV ? kPointDenoiseMotion : 0u) | kPointDenoiseNoHistorySmooth |  // (47y)
-	                            (beamSmooth ? kPointDenoiseBeamSmooth : 0u);  // (48a)
-	// (48k) The noise fix's denoiser parts (only read by the PL_FIX variant; 0 with the master off).
-	if (noiseFix)
-		flags |= kPointDenoiseNoiseDecorrelate | kPointDenoiseNoiseStable | kPointDenoiseNoiseCloseBlur;
-	// (48m) Moving Characters: Clean Shadow History (only read by the PL_CLEAN variant). (50f) The moving test only with last frame's
-	// motion-vector matrices (FillCleanMotion; none = no pixel counts as moving this frame).
-	if (clean)
-		flags |= (FillCleanMotion(cb) ? kPointDenoiseCleanDetect : 0u) | kPointDenoiseClean;
-	// (49i) Smooth Hard Edges / Steady Edges (only read by the PL_FIX variant).
-	if (noiseFix) {
-		flags |= settings.PointSmoothHardEdges ? kPointDenoiseSmoothHard : 0u;
-		flags |= settings.PointSteadyEdges ? kPointDenoiseSteadyEdges : 0u;
-	}
-	// (49m) The trace wrote the fractional encoding (Smooth Shadow Edges (extra rays) / Soft Hand-Off for Weak Lights): every variant reads it.
-	if (pointFractionalThisFrame)
-		flags |= kPointDenoiseFractional;
-	// (48a) Lights per pixel 5 - 6: their history only when last frame denoised them too and the main history is valid.
-	const bool wideHistory = wide && pointWideHistoryValid && (flags & kPointDenoiseHistory);
-	flags |= (wide ? kPointDenoiseWide : 0u) | (wideHistory ? kPointDenoiseWideHistory : 0u);
-	std::memcpy(&cb.Params[2], &flags, sizeof(float));
-	cb.Params[3] = kPointMaxFilterRadius;
-	cb.Extra[0] = static_cast<float>(pointK);
-	{
-		// (46o) Which source slots are window beams, and their softness: their penumbra width is blocker distance x tan(angle).
-		const std::uint32_t lo = static_cast<std::uint32_t>(pointBeamMask), hi = static_cast<std::uint32_t>(pointBeamMask >> 32);
-		std::memcpy(&cb.Extra[1], &lo, sizeof(float));
-		std::memcpy(&cb.Extra[2], &hi, sizeof(float));
-		cb.Extra[3] = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
-	}
-	{
-		// (46x) Direct fills without a window spot: their own (larger) emitter radius sets their penumbra width.
-		cb.Emitter[0] = static_cast<std::uint32_t>(pointEmitterMask);
-		cb.Emitter[1] = static_cast<std::uint32_t>(pointEmitterMask >> 32);
-		std::memcpy(&cb.Emitter[2], &pointEmitterRadius, sizeof(float));
-		cb.Emitter[3] = frameIndex;  // (47x) Smoother Shadow Edges: the taps' rotation changes every frame
-	}
-	{
-		// (46d) Moving / new sources: their history is dropped in proportion (slot s in byte s % 4 of Motion[s / 4]). (50f) With the motion of a
-		// selection whose trace did not go out added (FillPointMotion).
-		FillPointMotion(cb);
-		// (50a) Soft fill lights: their emitter radius per slot (all 0 without fills: every slot as before).
-		const auto& fill = pointSelector.FillEmitterBytes();
-		for (std::uint32_t s = 0; s < RayTracingPointLights::kMaxSources; ++s)
-			cb.FillEmitter[s / 4] |= static_cast<std::uint32_t>(fill[s]) << ((s % 4) * 8);
-	}
-	pointDenoiseCB->Update(cb);
-
-	timers->Begin(Util::GpuBucket::RayTracingPointDenoise);
-	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointDenoiseCB->CB() };
-	// (48a) t7 / t8 / u4: slots 4 - 5 (null without them: the shader does not read or write them then).
-	ID3D11ShaderResourceView* srvs[9] = { backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV(), pointVis[read].srv.get(),
-		pointIdx[read].srv.get(), pointDist[read].srv.get(), motionSRV, wide ? backend.PointWideSRV() : nullptr, wideHistory ? pointWide[read].srv.get() : nullptr };
-	// (50f) u8: the PL_CLEAN variant's per-frame counts (cleared here, copied for the read-back after the dispatch).
-	ID3D11UnorderedAccessView* counterUAV = clean ? PointCleanCounterBegin() : nullptr;
-	ID3D11UnorderedAccessView* uavs[9] = { pointVis[write].uav.get(), pointIdx[write].uav.get(), pointDist[write].uav.get(), plDebug ? debugColorUAV.get() : nullptr,
-		wide ? pointWide[write].uav.get() : nullptr, nullptr, nullptr, nullptr, counterUAV };
-	const UINT uavCount = counterUAV ? 9u : 5u;
-	if (pointCapture.Wants()) [[unlikely]] {  // (50h) Capture Shadow Pipeline Frames: the inputs (the outputs after the dispatch)
-		std::string defines;
-		for (const auto& [on, name] : { std::pair{ wide, "PL_WIDE" }, std::pair{ beamSmooth, "PL_BEAM" }, std::pair{ noiseFix, "PL_FIX" }, std::pair{ clean, "PL_CLEAN" } })
-			if (on)
-				defines += (defines.empty() ? "" : ",") + std::string(name);
-		CapturePointDispatch(cb, false, defines, srvs, 9, uavs, uavCount, kPointPenumbra, flags);
-	}
-	context->CSSetConstantBuffers(0, 2, cbs);
-	context->CSSetShaderResources(0, 9, srvs);
-	context->CSSetUnorderedAccessViews(0, uavCount, uavs, nullptr);
-	context->CSSetShader(shader, nullptr, 0);
-	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[9]{};
-	ID3D11UnorderedAccessView* nullUavs[9]{};
-	ID3D11Buffer* nullCbs[2]{};
-	context->CSSetShaderResources(0, 9, nullSrvs);
-	context->CSSetUnorderedAccessViews(0, uavCount, nullUavs, nullptr);
-	if (counterUAV)
-		PointCleanCounterEnd();
-	context->CSSetConstantBuffers(0, 2, nullCbs);
-	context->CSSetShader(nullptr, nullptr, 0);
-	timers->End(Util::GpuBucket::RayTracingPointDenoise);
-	if (pointCapture.Wants()) [[unlikely]]
-		pointCapture.AfterDispatch();  // (50h) the outputs
-	timers->Begin(Util::GpuBucket::RayTracingPointRemainder);  // (53aa)
-	DenoisePointRemainder(write, read, (flags & kPointDenoiseHistory) != 0u, kPointPenumbra);  // (50n) t44
-	timers->End(Util::GpuBucket::RayTracingPointRemainder);
-
-	// For the pixel shaders of this frame (RayTracing/PointLightShadows.hlsli).
-	// (47i) t42 / t43: the visibility traced from last frame's water and that water's distance (null: GetWater falls back).
-	const bool water = waterTraced && backend.PointWaterReady();
-	ID3D11ShaderResourceView* views[4] = { pointVis[write].srv.get(), pointIdx[write].srv.get(), water ? backend.PointWaterVisSRV() : nullptr,
-		water ? backend.PointWaterDistSRV() : nullptr };
-	context->PSSetShaderResources(40, 4, views);
-	// (48a) t46: slots 4 - 5 (null with K <= 4; the light tags carry kTagWide only on wide frames).
-	ID3D11ShaderResourceView* wideView = wide ? pointWide[write].srv.get() : nullptr;
-	context->PSSetShaderResources(46, 1, &wideView);
-	pointHistoryUsed = (flags & kPointDenoiseHistory) != 0u;  // (50f)
-	pointHistFrame = globals::state->frameCount;
-	pointMotionCarryOn = false;
-	pointWideHistoryValid = wide;
-	pointBound = true;
-	pointWrite ^= 1u;
-	pointHistoryValid = true;
-	pointDenoised = true;
 }
 
 void RayTracing::FinishPointLightsV2(int a_mode)
@@ -7332,8 +7085,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// (50b) PointDenoiseV2CS: DLSS RR (Lighting reads the decoded rays; the filtered copy for the lit effects) or Off (3x3 only, no history).
 	// (S3.2 C5) Penumbra v2 is one chain (PointV2Plan.h: the 53aa Fast Path with the user's switches, s32-definitions S32.2): the plan says
 	// the passes, their shaders and bindings; this function gets the shaders and textures, fills the constants and runs the plan. A kept
-	// switch's variant failing: that switch off this session (as before). The chain itself failing (or the DLSS RR decode): Penumbra v1 this
-	// session (pointV2Failed; S3.2 C8 replaces it with the DLSS RR / switch-off ladder).
+	// switch's variant failing: that switch off this session (as before). The chain itself failing (or the DLSS RR decode): its latch for the
+	// session, and FinishPointLights takes the next rung of the ladder (S3.2 C8: DLSS RR while it runs, else the point RT shadows off).
 	constexpr std::uint32_t kV2Off = 131072u, kV2RR = 262144u, kV2LenHistory = 524288u;  // PointDenoiseV2CS
 	bool wide = pointWideThisFrame && backend.PointWideSRV() && pointWide[0].texture && pointWide[1].texture;
 	// (50e) Moving Characters: Clean Shadow History: the PL_CLEAN twin, with last frame's motion vectors (t6); also for the Moving Pixels view.
@@ -7419,11 +7172,10 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		pointWideHistoryValid = false;
 	}
 	if (failure || !ready) {
-		pointV2Failed = true;
-		pointV2ChainFailed = pointV2ChainFailed || plan.chain;
+		(plan.chain ? pointV2ChainFailed : pointV2DecodeFailed) = true;  // (S3.2 C8) FinishPointLights takes the next rung (PointRun)
 		ReleasePointV2();
 		ReleasePointV2Fast();
-		logger::warn("[RayTracing] Point Light Shadows denoiser {}: {}; Penumbra is used this session", rr ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"),
+		logger::error("[RayTracing] Point Light Shadows denoiser {}: {}", rr ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"),
 			failure ? failure : "its fallbacks ran out");
 		return;
 	}

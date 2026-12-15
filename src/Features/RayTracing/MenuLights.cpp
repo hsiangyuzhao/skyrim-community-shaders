@@ -94,8 +94,13 @@ void RayTracing::DrawPointLightPage()
 				ImGui::TextWrapped("Ray Reconstruction is not running: %s The point-light shadows use Penumbra v2 until it does.", why ? why : "Upscaling is off.");
 				ImGui::PopStyleColor();
 			}
-			if (pointV2Failed)
-				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "Penumbra v2 / DLSS RR could not start this session (see the log): Penumbra is used.");
+			// (S3.2 C8) The failure ladder (FinishPointLights, DenoiseRoute::PointRun): Penumbra v2's chain failed -> DLSS RR while it runs, else the
+			// point RT shadows off (the reason on the page, Retry Point Lights tries again).
+			if (pointV2ChainFailed)
+				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "Penumbra v2 could not start this session (see the log): %s", UpscalingRRActive() && !pointV2DecodeFailed ?
+					"DLSS Ray Reconstruction denoises the point-light shadows instead." : "the point-light RT shadows are off (Retry Point Lights tries again).");
+			else if (pointV2DecodeFailed)
+				ImGui::TextColored({ 1.0f, 0.4f, 0.3f, 1.0f }, "DLSS RR for the point-light shadows could not start this session (see the log).");
 			// (53b) Fixed on (switches removed, keys ignored): (50b) Blue-Noise Sampling, (50e) RR: White-Noise Sampling, (50e) Moving Characters:
 			// Clean Shadow History, (50g) Penumbra v2: Precise Surface Match, (50i) Penumbra v2: Short-History Fill (at the user's on).
 			if (backend.PointBlueNoiseFailed())
@@ -821,10 +826,6 @@ void RayTracing::DrawPointLightPage()
 			// Noise Fix with Decorrelated Sampling, Stable Penumbra, Close Blockers: Minimum Blur ((49m) Consistent Dark Side: Dark Side Test above); (47z) Window Beams:
 			// Respect Their Range, Stable Light Choice When the Camera Moves, (48c) its Jitter Fix. Fixed off: (46c) Skip the Game's Shadow
 			// Maps for RT-Shadowed Lights and its (47w) Adaptive child.
-			if (pointCleanFailed)
-				ImGui::TextDisabled("Moving Characters: Clean Shadow History: its shader variant did not compile this session (off).");
-			if (pointNoiseFixFailed)
-				ImGui::TextDisabled("Point Lights: Noise Fix: its denoiser variant did not compile this session (only its ray parts act).");
 			ImGui::EndDisabled();
 			ImGui::TreePop();
 		}

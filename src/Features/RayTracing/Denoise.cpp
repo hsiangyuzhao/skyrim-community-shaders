@@ -89,7 +89,6 @@ std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
 		const int mode = pointModeThisFrame;
 		std::string route = mode == kPointV2 ? "Penumbra v2 (one chain)" :
 		                    mode == kPointRR ? "DLSS RR (decoded rays; filtered copy for effects)" :
-		                    mode == kPointPenumbra ? "Penumbra v1 (Penumbra v2 failed)" :
 		                    mode == kPointOff ? "Off (3x3 mean)" : "-";
 		if (!settings.PointLights)
 			add(Signal::kPointSlots, false, route, Why(Reason::kSwitchedOff, "Point Light Shadows off"));

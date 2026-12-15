@@ -274,9 +274,11 @@ RayTracing::DenoiserMode RayTracing::EffectiveDenoiser() const
 
 int RayTracing::EffectivePointDenoiser() const
 {
-	// (50b) A failed v2 shader / texture set falls back to Penumbra for the session. (53ad) RR as the sun's. (S3.2 C2) DenoiseRoute.h.
+	// (53ad) RR as the sun's. (S3.2 C2) DenoiseRoute.h. (S3.2 C8) The failure ladder (Penumbra v1 deleted): Penumbra v2's chain failed ->
+	// DLSS RR while it runs, else DenoiseRoute::kPointWithdraw (FinishPointLights switches the point RT shadows off); the RR decode failed
+	// -> kPointWithdraw.
 	const int mode = DenoiseRoute::PointEffective(settings.PointDenoiser, settings.PointDenoiserNonRR, UpscalingRRActive());
-	return pointV2Failed && mode != kPointPenumbra ? kPointPenumbra : mode;
+	return DenoiseRoute::PointRun(mode, pointV2ChainFailed, pointV2DecodeFailed, UpscalingRRActive());
 }
 
 void RayTracing::SyncRRRoute()

@@ -102,11 +102,9 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", buildings kept in the sun shadow map: {} draws", RayTracingCasterFilter::KeptLastFrame());
 	text += std::format(", lights per pixel this frame {}{}",
 		pointThisFrame ? pointK : 0u, pointWideThisFrame ? " (slots 4-5 in use)" : "");
-	// (48k) (48m) Point Lights: Noise Fix and Clean Shadow History (fixed on): only a failed variant is listed.
-	if (pointNoiseFixFailed)
-		text += ", point lights noise fix: its denoiser variant did not compile (denoiser parts off)";
-	if (pointCleanFailed)
-		text += ", clean shadow history: its denoiser variant did not compile (off)";
+	// (48k) (48m) Point Lights: Noise Fix and Clean Shadow History: (S3.2 C8) their Penumbra v1 variants are deleted.
+	if (pointV2DecodeFailed)
+		text += ", point RR decode: failed this session";  // (S3.2 C8)
 	// (53f) RT reflections (water layer + land Gap Fill).
 	if (settings.ReflectionsMode == 0)
 		text += ", RT reflections off";
@@ -285,8 +283,9 @@ nlohmann::json RayTracing::DescribeJson() const
 	j["kept_sun_caster_draws"] = RayTracingCasterFilter::KeptLastFrame();
 	j["kept_sun_caster_failed"] = RayTracingCasterFilter::RedirectFailedLastFrame();
 	j["kept_sun_caster_lost"] = RayTracingCasterFilter::RedirectLostLastFrame();
-	j["point_noise_fix"] = { { "clean_variant_failed", pointCleanFailed },  // (48k) (48m)
-		{ "denoiser_variant_failed", pointNoiseFixFailed } };
+	j["point_noise_fix"] = "(S3.2) Penumbra v1 deleted";  // (48k) (48m)
+	j["point_v2_chain_failed"] = pointV2ChainFailed;  // (S3.2 C8) the failure ladder's latches
+	j["point_rr_decode_failed"] = pointV2DecodeFailed;
 	j["point_k_this_frame"] = pointThisFrame ? pointK : 0u;
 	j["point_wide_slots"] = { { "in_use", pointWideThisFrame }, { "allocated", backend.PointWideReady() },
 		{ "mb", static_cast<double>(backend.PointWideBytes() + pointWideD3D11Bytes) / (1024.0 * 1024.0) } };
