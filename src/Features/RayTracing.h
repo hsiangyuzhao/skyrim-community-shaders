@@ -1106,6 +1106,8 @@ public:
 	// them, the engine's shadow-map lights; whether this frame counted (PreparePointLights; reset at the frame start). -1 = not counted (point lights not traced).
 	std::int64_t visUnansweredLights = -1, visUnansweredNative = -1;
 	bool visCountedThisFrame = false;
+	// (S3.1a C5) Diagnostics > Count Unanswered Lights (not saved, default off): the count variants replace production (Backend).
+	bool countUnanswered = false;
 	/// Diagnostics > Visibility Status: the receiver classes' unanswered counts (ReceiverClasses.h), one line each.
 	void DrawVisibilityStatus();
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.

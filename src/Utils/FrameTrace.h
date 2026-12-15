@@ -182,6 +182,9 @@ namespace Util::FrameTrace
 		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
 		// of the TLAS by the character cap (N13). -1 = not counted this frame.
 		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;
+		// (S3.1a C5) Count Unanswered Lights (count variants; -1 = off or not run): prepass (N1 + N2 + N3), water (N8), hair (the proxy:
+		// pixels with an unanswered field), reflection hits (N14).
+		int64_t visUnansweredPrepass = -1, visUnansweredWater = -1, visUnansweredHair = -1, visUnansweredReflect = -1;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

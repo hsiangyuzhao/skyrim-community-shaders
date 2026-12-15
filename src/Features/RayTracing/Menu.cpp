@@ -617,6 +617,15 @@ void RayTracing::DrawDiagnostics()
 	if (ImGui::TreeNodeEx("Diagnostics")) {
 		DrawPairUI();      // (54c) "Capture Fidelity Pair" (alphabetical: first)
 		DrawSnapshotUI();  // (54b) "Capture Scene Snapshot"
+		// (S3.1a C5, s31-definitions S31.2) Count Unanswered Lights (alphabetical: after Capture Scene Snapshot). Not saved, default off.
+		ImGui::Checkbox("Count Unanswered Lights", &countUnanswered);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved; off by default. Counts, per frame, the lights the ray tracer leaves unanswered for prepass pixels, water, hair");
+			ImGui::Text("  and eyes (a proxy) and reflection hits: the shaders are swapped for copies that also count (their pictures are the same,");
+			ImGui::Text("  checked offline). The counts are in Visibility Status below and in the F7 columns vis_unanswered_prepass, _water, _hair,");
+			ImGui::Text("  _reflect (empty while this is off). Costs some GPU time while on.");
+		}
+		ImGui::TextWrapped("Status: %s", backend.CountUnansweredStatus().c_str());
 		// (53af) E. Crash Diagnostics (DRED): read from the saved settings at the next start (the D3D12 device is made before the menu exists).
 		ImGui::Checkbox("Crash Diagnostics (DRED)", &settings.CrashDiagnostics);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1201,7 +1210,7 @@ void RayTracing::DrawVisibilityStatus()
 		ImGui::Text("Each kind of receiver (prepass pixels, hair and eyes, water, fog, reflection hits) gets its light visibility from a chain of");
 		ImGui::Text("  ray-traced answers. Where none of them answers, the light shines unshadowed or falls back to another estimate (the game's");
 		ImGui::Text("  shadow map, contact shadows). These counts show how often that happens this frame. They change nothing on screen.");
-		ImGui::Text("  F7 columns: vis_unanswered_lights, vis_overcap_characters.");
+		ImGui::Text("  F7 columns: vis_unanswered_lights, vis_overcap_characters; with Count Unanswered Lights: vis_unanswered_prepass, _water, _hair, _reflect.");
 	}
 	const bool counted = activeThisFrame && pointThisFrame && visCountedThisFrame;
 	{
@@ -1223,11 +1232,32 @@ void RayTracing::DrawVisibilityStatus()
 		else
 			ImGui::TextWrapped("Characters left out by the cap: not running (%s).", !activeThisFrame ? "Ray Tracing is not running" : "characters are not ray traced");
 	}
+	// (S3.1a C5) The count variants' per-frame counts (Diagnostics > Count Unanswered Lights), per class with an in-game count.
+	const auto& bs = backend.GetStats();
+	const auto& up = bs.unansweredPoint;
+	const auto& ur = bs.unansweredReflect;
+	auto gpuCount = [&](Rc::Class a_class) -> std::string {
+		if (!countUnanswered)
+			return "in-game count off (Count Unanswered Lights)";
+		switch (a_class) {
+		case Rc::Class::kPrepassPoints:
+			return up[0] < 0 ? "in-game count: not run this frame" :
+			                   std::format("in-game count: {} (pixels no source reaches {}, light-pixel pairs without a slot ray {}, pixels without a remainder sample {})",
+								   up[0] + up[1] + up[2], up[0], up[1], up[2]);
+		case Rc::Class::kWater:
+			return up[3] < 0 ? "in-game count: not run this frame" : std::format("in-game count: {} (light-pixel pairs not traced from the water {}, water pixels not traced {})", up[3] + up[4], up[3], up[4]);
+		case Rc::Class::kForward:
+			return up[5] < 0 ? "in-game count: not run this frame" : std::format("in-game count (a proxy): {} hair pixels with an unanswered light ({} unanswered fields)", up[5], up[6]);
+		case Rc::Class::kReflectHit:
+			return ur[0] < 0 ? "in-game count: not run this frame (needs Capture Materials)" :
+			                   std::format("in-game count: {} (lamps in range without a ray {}, hits whose sun was not tested {})", ur[0] + ur[1], ur[0], ur[1]);
+		default:
+			return "counted offline only (tools: the cover build)";
+		}
+	};
 	for (const auto& row : Rc::kClasses) {
-		if (row.id == Rc::Class::kPrepassPoints)
-			continue;
-		const char* source = row.f7Column.empty() ? "counted offline only (tools: the cover build)" : "the in-game count is not part of this build";
-		ImGui::TextDisabled("%.*s: %s%s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source, row.proxy ? " (a proxy)" : "",
-			static_cast<int>(row.unanswered.size()), row.unanswered.data());
+		const std::string source = row.f7Column.empty() ? std::string("counted offline only (tools: the cover build)") : gpuCount(row.id);
+		ImGui::TextDisabled("%.*s: %s. Unanswered today: %.*s.", static_cast<int>(row.name.size()), row.name.data(), source.c_str(), static_cast<int>(row.unanswered.size()),
+			row.unanswered.data());
 	}
 }

@@ -547,6 +547,38 @@ foreach(_cs_fog_variant "Sun;" "SunAlpha;-DRT_ALPHA=1" "Lights;-DFOG_LIGHTS=1" "
     )
     list(APPEND CS_RT_FOG_SHADER_HEADERS "${_cs_fog_header}")
 endforeach()
+# (S3.1a C5) Count Unanswered Lights: the count variants (production defines + RT_COUNT_UNANSWERED; Diagnostics switch, PSOs on first use).
+foreach(_cs_count_variant
+    "TracePointLightsCountCS;POINT;"
+    "TracePointLightsAlphaCountCS;POINT;-DRT_ALPHA=1"
+    "TracePointLightsNearSkipCountCS;POINT;-DPL_NEARSKIP=1"
+    "TracePointLightsNearSkipAlphaCountCS;POINT;-DRT_ALPHA=1;-DPL_NEARSKIP=1"
+    "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
+    "TraceReflectMatCountCS;REFLECT;-DRT_MATERIAL=1"
+    "TraceReflectMatAlphaCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1")
+    list(GET _cs_count_variant 0 _cs_count_name)
+    list(GET _cs_count_variant 1 _cs_count_kind)
+    list(SUBLIST _cs_count_variant 2 -1 _cs_count_defines)
+    list(REMOVE_ITEM _cs_count_defines "")
+    set(_cs_count_header "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/${_cs_count_name}.dxil.h")
+    if(_cs_count_kind STREQUAL "REFLECT")
+        set(_cs_count_source "${CS_RT_REFLECT_SHADER_SOURCE}")
+    elseif(_cs_count_kind STREQUAL "HAIR")
+        set(_cs_count_source "${CS_RT_HAIR_SHADER_SOURCE}")
+    else()
+        set(_cs_count_source "${CS_RT_POINT_SHADER_SOURCE}")
+    endif()
+    add_custom_command(
+        OUTPUT "${_cs_count_header}"
+        COMMAND
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_count_defines} -DRT_COUNT_UNANSWERED=1 -Fh
+            "${_cs_count_header}" -Vn g_${_cs_count_name} "${_cs_count_source}"
+        DEPENDS "${_cs_count_source}" "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
+        COMMENT "Compiling Ray Tracing DXIL (${_cs_count_name}, cs_6_5)"
+        VERBATIM
+    )
+    list(APPEND CS_RT_COUNT_SHADER_HEADERS "${_cs_count_header}")
+endforeach()
 # (54e) S0.4 device self-test: the known-answer trace (one triangle, one hit ray, one miss ray; Backend::SelfTest).
 set(CS_RT_SELFTEST_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SelfTestCS.hlsl"
@@ -570,6 +602,7 @@ target_sources(
         "${CS_RT_SELFTEST_SHADER_HEADER}"
         "${CS_RT_REFLECT_SHADER_HEADER}"
         ${CS_RT_FOG_SHADER_HEADERS}
+        ${CS_RT_COUNT_SHADER_HEADERS}
         ${CS_RT_DEBUG_SHADER_HEADERS}
         "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}"
         "${CS_RT_REFLECT_MAT_SHADER_HEADER}"

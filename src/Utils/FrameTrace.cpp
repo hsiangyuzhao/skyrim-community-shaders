@@ -1259,7 +1259,8 @@ namespace Util::FrameTrace
 					   "rt_fog_depth_wait,"  // (S2.1f)
 					   "lr_cost_ms,lr_mirror_ms,"  // (S2.1-fix)
 					   "lr_classify_ms,lr_classify_late,lr_classify_overflow,"  // (S2.2 C2)
-					   "vis_unanswered_lights,vis_overcap_characters\n";  // (S3.1a C3) the last ones
+					   "vis_unanswered_lights,vis_overcap_characters,"  // (S3.1a C3)
+					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect\n";  // (S3.1a C5) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1524,6 +1525,13 @@ namespace Util::FrameTrace
 					// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2), after lr_classify_overflow: -1 = not counted.
 					extra.pop_back();
 					extra += std::format(",{},{}\n", r.rt.visUnansweredLights, r.rt.visOvercapCharacters);
+					// (S3.1a C5) Count Unanswered Lights, after vis_overcap_characters: empty while the count variants do not run.
+					extra.pop_back();
+					{
+						auto cell = [](int64_t a_value) { return a_value < 0 ? std::string() : std::to_string(a_value); };
+						extra += std::format(",{},{},{},{}\n", cell(r.rt.visUnansweredPrepass), cell(r.rt.visUnansweredWater), cell(r.rt.visUnansweredHair),
+							cell(r.rt.visUnansweredReflect));
+					}
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

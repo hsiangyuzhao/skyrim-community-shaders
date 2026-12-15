@@ -1787,6 +1787,7 @@ void RayTracing::UpdateCharacters()
 	backend.SetSkinKeep(settings.CharactersKeepWhileRebuilding);
 	characters.SetRankHysteresis(settings.CharactersKeepWhileRebuilding);
 	backend.SetMergedSkin(mergedSkinDispatch);  // (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B)
+	backend.SetCountUnanswered(countUnanswered);  // (S3.1a C5) Diagnostics > Count Unanswered Lights
 }
 
 void RayTracing::DataLoaded()
@@ -3717,6 +3718,15 @@ void RayTracing::PublishCpuSplit()
 		                        -1.0f;
 		detail.plBeamsExcluded = 0;  // fixed (47m): the Window Beam Guard is gone
 		detail.visUnansweredLights = pointThisFrame && visCountedThisFrame ? visUnansweredLights : -1;  // (S3.1a C3) N5
+		{
+			// (S3.1a C5) Count Unanswered Lights: the count variants' words (Backend stats; -1 = off or not run).
+			const auto& up = stats.unansweredPoint;
+			const auto& ur = stats.unansweredReflect;
+			detail.visUnansweredPrepass = countUnanswered && pointThisFrame && up[0] >= 0 ? up[0] + up[1] + up[2] : -1;
+			detail.visUnansweredWater = countUnanswered && pointThisFrame && up[3] >= 0 ? up[3] + up[4] : -1;
+			detail.visUnansweredHair = countUnanswered && pointThisFrame && up[5] >= 0 ? up[5] : -1;
+			detail.visUnansweredReflect = countUnanswered && ur[0] >= 0 ? ur[0] + ur[1] : -1;
+		}
 		if (pointThisFrame) {  // (46x)
 			detail.plFillDirect = static_cast<int>(ps.fillDirectAimed + ps.fillDirectPoint);
 			detail.plFillAmbient = static_cast<int>(ps.fillAmbient);

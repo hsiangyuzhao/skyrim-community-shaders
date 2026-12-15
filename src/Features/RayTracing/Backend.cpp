@@ -45,6 +45,14 @@
 #include "RayTracing/TraceFogLightsCS.dxil.h"
 #include "RayTracing/TraceFogSunAlphaCS.dxil.h"
 #include "RayTracing/TraceFogSunCS.dxil.h"
+// (S3.1a C5) Count Unanswered Lights: the count variants (RT_COUNT_UNANSWERED).
+#include "RayTracing/TraceHairCountCS.dxil.h"
+#include "RayTracing/TracePointLightsAlphaCountCS.dxil.h"
+#include "RayTracing/TracePointLightsCountCS.dxil.h"
+#include "RayTracing/TracePointLightsNearSkipAlphaCountCS.dxil.h"
+#include "RayTracing/TracePointLightsNearSkipCountCS.dxil.h"
+#include "RayTracing/TraceReflectMatAlphaCountCS.dxil.h"
+#include "RayTracing/TraceReflectMatCountCS.dxil.h"
 
 namespace RayTracingRT
 {
@@ -780,6 +788,71 @@ namespace RayTracingRT
 		return true;
 	}
 
+	bool Backend::EnsureCountPipelines()
+	{
+		// (S3.1a C5) Count Unanswered Lights: the count variants on the root signatures of their production twins (no root-signature change: the
+		// counters are words of the RayCounter UAVs already bound). Created on first use; a failure is kept with its reason (the production
+		// shaders go on).
+		if (countCreated_)
+			return true;
+		if (countFailed_)
+			return false;
+		if (!pointRootSignature_ || !reflectRootSignature_)
+			return false;
+		struct Variant
+		{
+			ComPtr<ID3D12PipelineState>* pso;
+			ID3D12RootSignature* root;
+			const void* code;
+			std::size_t size;
+			const char* name;
+		};
+		const Variant variants[] = {
+			{ &countPointPipeline_[0], pointRootSignature_.Get(), g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS" },
+			{ &countPointPipeline_[1], pointRootSignature_.Get(), g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS" },
+			{ &countPointPipeline_[2], pointRootSignature_.Get(), g_TracePointLightsNearSkipCountCS, sizeof(g_TracePointLightsNearSkipCountCS), "TracePointLightsNearSkipCountCS" },
+			{ &countPointPipeline_[3], pointRootSignature_.Get(), g_TracePointLightsNearSkipAlphaCountCS, sizeof(g_TracePointLightsNearSkipAlphaCountCS),
+				"TracePointLightsNearSkipAlphaCountCS" },
+			{ &countHairPipeline_, pointRootSignature_.Get(), g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS" },
+			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatCountCS, sizeof(g_TraceReflectMatCountCS), "TraceReflectMatCountCS" },
+			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaCountCS, sizeof(g_TraceReflectMatAlphaCountCS), "TraceReflectMatAlphaCountCS" },
+		};
+		for (const auto& v : variants) {
+			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+			psoDesc.pRootSignature = v.root;
+			psoDesc.CS.pShaderBytecode = v.code;
+			psoDesc.CS.BytecodeLength = v.size;
+			const HRESULT hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(v.pso->ReleaseAndGetAddressOf()));
+			if (FAILED(hr)) {
+				countFailReason_ = std::format("{} was rejected by the driver ({})", v.name, HrString(hr));
+				logger::warn("[RayTracing] Count Unanswered Lights: {}; the production shaders go on", countFailReason_);
+				for (auto& p : countPointPipeline_)
+					p.Reset();
+				countHairPipeline_.Reset();
+				for (auto& p : countReflectPipeline_)
+					p.Reset();
+				countFailed_ = true;
+				return false;
+			}
+		}
+		logger::info("[RayTracing] Count Unanswered Lights: the 7 count variants were created");
+		countCreated_ = true;
+		return true;
+	}
+
+	std::string Backend::CountUnansweredStatus() const
+	{
+		if (!countWanted_)
+			return "off (switch)";
+		if (countFailed_)
+			return "not running: " + countFailReason_;
+		if (!countCreated_)
+			return "not running: no point-light, hair or reflection trace since it was switched on";
+		if (!countPointLast_ && !countReflectLast_)
+			return "not running: the last point-light trace used a debug tool's shader, or no trace ran (point lights or reflections off)";
+		return std::format("running (point lights and hair: {}; reflection hits: {})", countPointLast_ ? "yes" : "no", countReflectLast_ ? "yes" : "no");
+	}
+
 	bool Backend::EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha)
 	{
 		// (50i) Capture Shadow Pipeline Frames: the PL_NEARSKIP pipelines (the point root signature, unchanged: the record goes into a larger
@@ -1076,7 +1149,7 @@ namespace RayTracingRT
 		a_list->ResourceBarrier(1, &pre);
 		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
-		a_list->SetPipelineState(hairPipeline_.Get());
+		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : hairPipeline_.Get());  // (S3.1a C5)
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);
@@ -1869,7 +1942,13 @@ namespace RayTracingRT
 		// (53z) The debug variant of the same shader (PL_DEBUG: the production trace with its output path) while a debug tool runs (the capture-only
 		// near-skip record keeps precedence).
 		ID3D12PipelineState* dbgPoint = (dbgFrameNow_ && !nearSkip) ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
-		if (nearSkip)
+		// (S3.1a C5) Count Unanswered Lights: the count variant of the pipeline chosen (not beside a debug tool: the debug variants carry no counters).
+		const bool count = countWanted_ && !dbgPoint && EnsureCountPipelines();
+		a_context.pointCounted = count;
+		countPointLast_ = count;
+		if (count)
+			a_list->SetPipelineState(countPointPipeline_[(nearSkip ? 2 : 0) + (alpha ? 1 : 0)].Get());
+		else 		if (nearSkip)
 			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
 		else if (dbgPoint)
 			a_list->SetPipelineState(dbgPoint);
@@ -2645,7 +2724,7 @@ namespace RayTracingRT
 			return false;
 		}
 		reflectCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-		reflectCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+		reflectCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kReflectReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!reflectCounter_ || !reflectCounterReadback_ || FAILED(reflectCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
 			reflectPrep_ = {};
@@ -2882,6 +2961,12 @@ namespace RayTracingRT
 		ID3D12PipelineState* pipeline = alpha ? reflectAlphaPipeline_.Get() : reflectPipeline_.Get();
 		if (material)
 			pipeline = alpha ? reflectMatAlphaPipeline_.Get() : reflectMatPipeline_.Get();
+		// (S3.1a C5) Count Unanswered Lights: the Mat variants' count twins (the other variants have no sun or lamp rays).
+		const bool count = material && countWanted_ && EnsureCountPipelines();
+		a_context.reflectCounted = count;
+		countReflectLast_ = count;
+		if (count)
+			pipeline = countReflectPipeline_[alpha ? 1 : 0].Get();
 		a_list->SetComputeRootSignature(reflectRootSignature_.Get());
 		a_list->SetPipelineState(pipeline);
 		a_list->SetComputeRoot32BitConstants(0, sizeof(ReflectTraceConstants) / 4, &a_input.reflect->constants, 0);
@@ -2922,7 +3007,8 @@ namespace RayTracingRT
 		}
 		D3D12_RESOURCE_BARRIER toCopy = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
-		a_list->CopyBufferRegion(reflectCounterReadback_.Get(), sizeof(std::uint32_t) * a_index, reflectCounter_.Get(), 0, sizeof(std::uint32_t));
+		a_list->CopyBufferRegion(reflectCounterReadback_.Get(), sizeof(std::uint32_t) * kReflectReadWords * a_index, reflectCounter_.Get(), 0,
+			sizeof(std::uint32_t) * kReflectReadWords);  // (S3.1a C5) word 0 and the Count Unanswered Lights words 1 - 8
 		D3D12_RESOURCE_BARRIER toUav = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
 		if (timestampHeap_ && timestampReadback_)
@@ -3372,6 +3458,13 @@ namespace RayTracingRT
 		pointAlphaPipeline_.Reset();
 		pointAlphaLastFrame_ = false;
 		hairPipeline_.Reset();  // (53aj)
+		for (auto& p : countPointPipeline_)  // (S3.1a C5)
+			p.Reset();
+		countHairPipeline_.Reset();
+		for (auto& p : countReflectPipeline_)
+			p.Reset();
+		countCreated_ = countFailed_ = false;
+		countPointLast_ = countReflectLast_ = false;
 		hairRecorded_ = false;
 		pointRootSignature_.Reset();
 		// (46f)
@@ -3966,6 +4059,9 @@ namespace RayTracingRT
 				const auto frames = static_cast<std::uint32_t>(context.pointFrame - pointCounterLastFrame_);
 				stats_.pointRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - pointCounterLast_) / frames);
 				// (46g) Top-K churn and the window beams' sampled pixels (traced / blocked), per frame.
+				// (S3.1a C5) Count Unanswered Lights: words 56 - 63 per frame when this submission ran the count variants (-1 otherwise).
+				for (std::size_t w = 0; w < stats_.unansweredPoint.size(); ++w)
+					stats_.unansweredPoint[w] = context.pointCounted ? static_cast<std::int64_t>(static_cast<std::uint32_t>(words[56 + w] - pointCounterWords_[56 + w]) / frames) : -1;
 				stats_.pointChurnPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[1] - pointCounterWords_[1]) / frames);
 				stats_.pointWaterRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[2] - pointCounterWords_[2]) / frames);  // (47j)
 				// (48c) Extra Lights Where Crowded (words 4 - 5 move only on frames that ran it: the caller knows whether it did). (50f) Word 3
@@ -4053,11 +4149,19 @@ namespace RayTracingRT
 		if (context.reflectPending) {
 			context.reflectPending = false;
 			if (reflectCounterMapped_) {
-				const std::uint32_t value = reflectCounterMapped_[a_index];
+				const std::uint32_t* rwords = reflectCounterMapped_ + static_cast<std::size_t>(kReflectReadWords) * a_index;  // (S3.1a C5)
+				const std::uint32_t value = rwords[0];
 				if (reflectCounterValid_ && context.reflectFrame > reflectCounterLastFrame_)
+				{
 					stats_.reflectPixelsPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - reflectCounterLast_) / (context.reflectFrame - reflectCounterLastFrame_));
+					for (std::size_t w = 0; w < stats_.unansweredReflect.size(); ++w)  // (S3.1a C5) words 1 - 2, -1 when no count variant ran
+						stats_.unansweredReflect[w] = context.reflectCounted ?
+						                                  static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[1 + w] - reflectCounterWords_[1 + w]) / (context.reflectFrame - reflectCounterLastFrame_)) :
+						                                  -1;
+				}
 				if (!reflectCounterValid_ || context.reflectFrame > reflectCounterLastFrame_) {
 					reflectCounterLast_ = value;
+					std::copy_n(rwords, kReflectReadWords, reflectCounterWords_.begin());
 					reflectCounterLastFrame_ = context.reflectFrame;
 					reflectCounterValid_ = true;
 				}
@@ -5258,6 +5362,8 @@ namespace RayTracingRT
 			traceList->EndQuery(timestampHeap_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryBase + 2);
 
 		hairRecorded_ = false;  // (53aj) set again by RecordHairPass
+		context.pointCounted = false;  // (S3.1a C5) set again by RecordPointTrace / RecordReflectTrace
+		context.reflectCounted = false;
 		// (46b) Point lights this frame: textures, counter and this context's copy of the sources.
 		const bool pointFrame = a_input.pointLights && a_input.pointLights->scan > 0 && a_input.pointLights->sources && PointAvailable() && pointVis_.resource12 &&
 		                        pointIdx_.resource12 && pointCounter_ && pointCounterMapped_ &&

@@ -2,6 +2,8 @@
 
 // (S1.4a C4) Merged skinning exists (screplay's --switch mergedSkin tests for it); 2 = with the fix-SF3 state (MergedSkinStatus).
 #define RT_BACKEND_MERGED_SKIN 2
+// (S3.1a C5) Count Unanswered Lights exists (SetCountUnanswered; screplay's --switch countUnanswered tests for it).
+#define RT_BACKEND_COUNT_UNANSWERED 1
 
 #include <array>
 #include <atomic>
@@ -845,6 +847,10 @@ namespace RayTracingRT
 		std::int64_t pointTracedPixelsPerFrame = -1, pointExtraPixelsPerFrame = -1, pointExtraWideWantPerFrame = -1;
 		std::int64_t pointWindowPixelsPerFrame = -1, pointWindowDisplacePerFrame = -1;  // (53p) words 6 / 7: pixels with a window fill traced, of which it pushed a non-window light out of the top K
 		std::int64_t hairRaysPerFrame = -1, hairPixelsPerFrame = -1;  // (53aj) words 8 / 9: Hair: Own Shadow Rays rays, hair pixels answered (per point-trace read-back)
+		// (S3.1a C5) Count Unanswered Lights, per frame (-1 = the count variants did not run): RayCounter words 56 - 63 of the point trace
+		// (sites of RayLibCover.hlsli / TracePointLightsCS) and words 1 - 2 of the reflection counter.
+		std::array<std::int64_t, 8> unansweredPoint{ -1, -1, -1, -1, -1, -1, -1, -1 };
+		std::array<std::int64_t, 2> unansweredReflect{ -1, -1 };
 		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body receivers, of which found by this frame's probe alone
 		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
 		// (50f) Word 3 (pixels with a traced light) is counted on every point trace now. The newest read-back: the point trace it belongs to
@@ -1284,6 +1290,13 @@ namespace RayTracingRT
 			RecScope rec(recorder_, RecOp::SetSkinKeep, a_on);
 			skinKeep_ = a_on;
 		}
+		/// (S3.1a C5, s31-definitions S31.2) Diagnostics > Count Unanswered Lights (not saved, default off): on = the count variants
+		/// (TracePointLights{,Alpha,NearSkip,NearSkipAlpha}Count, TraceHairCount, TraceReflectMat{,Alpha}Count; the production shaders plus
+		/// RT_COUNT_UNANSWERED, outputs byte-equal: tools gate (cnt)) replace production, created on first use. Not recorded (the replay sets it
+		/// with --switch countUnanswered).
+		void SetCountUnanswered(bool a_on) { countWanted_ = a_on; }
+		/// Whether the count variants ran in the last point / hair / reflection submission, and why not.
+		[[nodiscard]] std::string CountUnansweredStatus() const;
 		/// (S1.4a C4) Diagnostics > Merged Skin Dispatch: on = one skinning dispatch (and one surface-record dispatch) per frame, off = one per
 		/// shape (the old path). The same outputs either way (screplay compares them byte for byte).
 		void SetMergedSkin(bool a_on)
@@ -1714,6 +1727,8 @@ namespace RayTracingRT
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
 			stats_.pointWindowPixelsPerFrame = stats_.pointWindowDisplacePerFrame = -1;  // (53p)
 			stats_.hairRaysPerFrame = stats_.hairPixelsPerFrame = -1;  // (53aj)
+			stats_.unansweredPoint.fill(-1);  // (S3.1a C5)
+			stats_.unansweredReflect.fill(-1);
 			stats_.pointExtraWideWantTrace = 0;  // (50f)
 			stats_.aoRaysPerFrame = -1;
 			stats_.pointTracedLastFrame = false;
@@ -1885,6 +1900,8 @@ namespace RayTracingRT
 			void* reflectLampMapped = nullptr;
 			std::uint32_t reflectLampCapacity = 0;  // bytes
 			bool pointPending = false;
+			bool pointCounted = false;    // (S3.1a C5) this submission's point / hair trace ran the count variants
+			bool reflectCounted = false;  // (S3.1a C5) this submission's reflection trace ran a count variant
 			std::uint64_t pointFrame = 0;     // pointFrame_ when it was submitted
 			// (47w) Adaptive skip: the lights whose coverage this submission counted (PointLightInput::coverage).
 			std::array<PointCoverageKey, kPointCoverageLights> coverage{};
@@ -2816,6 +2833,13 @@ namespace RayTracingRT
 		SharedTexture hairLayer_;  // (53aj) Hair: Own Shadow Rays
 		std::uint64_t hairLayerBytes_ = 0;
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
+		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha, near-skip, near-skip alpha; reflection Mat: plain, alpha),
+		// created on first use (EnsureCountPipelines); the switch, a creation failure and its reason, the last submissions' state.
+		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[2];
+		bool countWanted_ = false, countCreated_ = false, countFailed_ = false;
+		std::string countFailReason_;
+		bool countPointLast_ = false, countReflectLast_ = false;
+		bool EnsureCountPipelines();
 		bool hairRecorded_ = false;
 		// (53ax) Was R32G32_UINT (53aj): not D3D11-shareable (FORMAT_SUPPORT2 lacks SHAREABLE, CreateTexture2D E_INVALIDARG on the RTX 4070 Ti
 		// SUPER), so the layer was never created. The same 64 bits as four 16-bit halves: R16G16B16A16_UINT is on D3D11's shareable list
@@ -2846,6 +2870,7 @@ namespace RayTracingRT
 		// kPointBeamBase per slot: sampled cone pixels traced / blocked of a window beam. The whole block is read back per context.
 		// (47w) From kPointCoverageBase per slot: an engine shadow-map light's lit pixels / of which not in the pixel's top K.
 		static constexpr std::uint32_t kPointCounterWords = 384, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
+		static constexpr std::uint32_t kReflectReadWords = 9;  // (S3.1a C5) the reflection counter words read back per submission: 0 and 1 - 8
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointCoverageBase && kPointCoverageBase + kPointBeamSlots * 2 <= kPointCounterWords);
 		static_assert(kPointBeamBase + kPointBeamSlots * 2 <= kPointPairWordBase && kPointPairWordBase + kPointPairs <= kPointCoverageBase);  // (53s)
 		static_assert(kPointOpeningWordBase >= 10 && kPointOpeningWordBase + kPointOpeningWords <= kPointBeamBase);  // (53am) words 0 - 7 the counts, 8 / 9 (53aj) TraceHairCS
@@ -2965,6 +2990,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> reflectCounterReadback_;  // per context one uint32 copy of it
 		const std::uint32_t* reflectCounterMapped_ = nullptr;
 		std::uint32_t reflectCounterLast_ = 0;
+		std::array<std::uint32_t, kReflectReadWords> reflectCounterWords_{};  // (S3.1a C5) the last read-back's words 0 - 8
 		std::uint64_t reflectCounterLastFrame_ = 0;
 		bool reflectCounterValid_ = false;
 		std::uint64_t reflectFrame_ = 0;
