@@ -2103,9 +2103,9 @@ private:
 	std::array<std::uint8_t, sizeof(CombineCB)> lastCombineCB{};  // the RayTracingCB last uploaded (the capture's b0; bytes: no alignment padding here)
 	/// combineCB->Update with the copy kept for the capture.
 	void UpdateCombineCB(const CombineCB& a_cb);
-	/// Capture: this dispatch's inputs (before) and its whole meta (mode, flags, camera, the light table).
+	/// Capture: this dispatch's inputs (before) and its whole meta (mode, flags, camera, the light table). (S3.2 C9) + the plan that ran (meta chain).
 	void CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs, std::uint32_t a_srvCount,
-		ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags);
+		ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags, const PointV2Plan::Plan* a_plan = nullptr);
 	/// Capture: what this frame bound for Lighting (t40 / t41 / t46), the drop reason and the tags' state (ReportFrame).
 	json PointCaptureFrameState() const;
 	/// Capture: the estimate per frame at the current render / output size.

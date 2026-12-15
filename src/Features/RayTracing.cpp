@@ -7317,7 +7317,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		if (mainPass && pointCapture.Wants()) [[unlikely]] {
 			// (50h) Capture Shadow Pipeline Frames: the main pass's inputs t0 - t10 and the chain's final outputs (recorded after the last pass).
 			// (S3.2) A capture no longer forces the 53w chain: it records the main pass's inputs under the PointDenoiseV2CS defines of the
-			// same chain (PL_STAB, PL_FILL), as before; the chain itself (S3.2 C9) in its meta.
+			// same chain (PL_STAB, PL_FILL), as before; the chain itself in its meta (S3.2 C9: chain, chain_passes).
 			std::array<ID3D11UnorderedAccessView*, 9> outputs{};
 			const std::uint32_t outputCount = counterUAV ? 9u : 8u;
 			for (std::uint32_t u = 0; u < outputCount; ++u)
@@ -7327,7 +7327,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 					 std::pair{ plan.chain, "PL_STAB" }, std::pair{ plan.chain, "PL_FILL" } })
 				if (on)
 					defines += (defines.empty() ? "" : ",") + std::string(name);
-			CapturePointDispatch(cb, true, defines, srvs.data(), 11, outputs.data(), outputCount, a_mode, flags);
+			CapturePointDispatch(cb, true, defines, srvs.data(), 11, outputs.data(), outputCount, a_mode, flags, &plan);
 		}
 		if (pass.setCB)
 			context->CSSetConstantBuffers(0, 2, cbs);
@@ -7415,7 +7415,7 @@ namespace
 }
 
 void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, const std::string& a_defines, ID3D11ShaderResourceView* const* a_srvs,
-	std::uint32_t a_srvCount, ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags)
+	std::uint32_t a_srvCount, ID3D11UnorderedAccessView* const* a_uavs, std::uint32_t a_uavCount, int a_mode, std::uint32_t a_flags, const PointV2Plan::Plan* a_plan)
 {
 	static constexpr const char* kModeNames[kPointModeCount] = { "Off", "Penumbra", "Penumbra v2", "DLSS RR" };
 	RayTracingPointCapture::Dispatch d;
@@ -7454,6 +7454,19 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, bool a_v2, con
 		{ "PointSteadySelection", settings.PointSteadySelection }, { "PointMemorylessChoice", settings.PointMemorylessChoice },
 		{ "PointRemainderRay", "(50r) fixed" }, { "point_rem_this_frame", pointRemThisFrame },  // (50n)
 		{ "PointRemainderMergeDistance", settings.PointRemainderMergeDistance } };  // (50o)
+	// (S3.2 C9) The Penumbra v2 chain that produced the recorded outputs (a capture no longer forces the 53w chain): its passes (file +
+	// defines, in order) and the kept switches. shader_file / shader_defines stay the PointDenoiseV2CS description of the main pass's inputs.
+	if (a_plan) {
+		m["chain"] = PointV2Plan::Describe(*a_plan);
+		json passes = json::array();
+		for (const auto& pass : a_plan->passes)
+			passes.push_back({ { "file", pass.file }, { "defines", pass.defines } });
+		m["chain_passes"] = std::move(passes);
+		m["chain_switches"] = { { "PointV2TileClass", a_plan->tileClass }, { "PointV2Entry", a_plan->entry }, { "PointV2AntiLag", a_plan->antiLag },
+			{ "PointV2FixPerf", a_plan->fixPerf }, { "PointV2RingFix", a_plan->ringFix }, { "PointV2FollowOpening", settings.PointV2FollowOpening },
+			{ "wide_tiles", a_plan->wideTiles }, { "rem_lds", a_plan->remLds } };
+		m["chain_format"] = 2;  // (S3.2) 1 = b90edf9c6 and before (no chain field: captures ran the 53w chain)
+	}
 	{
 		const auto& fb = globals::game::frameBufferCached;
 		json cam;
