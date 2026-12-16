@@ -683,6 +683,8 @@
 		}
 		if (t < tStart)
 			continue;  // the 47g ray started at tStart: not a candidate there, no budget used
+		if (AO_OWN_CARD(q, t))
+			continue;
 #if defined(RT_ALPHA)
 		if (budget == 0u) {
 			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
@@ -759,6 +761,8 @@
 			continue;
 		}
 		if (t < tStart)
+			continue;
+		if (AO_OWN_CARD(q, t))
 			continue;
 #if defined(RT_ALPHA)
 		if (budget == 0u) {
@@ -1062,6 +1066,11 @@
 		[branch] if (id != 0u)
 		{
 #if defined(RT_ALPHA)
+			// Hair on its own hair: the old near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
+			if (own && r.smooth == kRecvCard && t < kMismatchTMin && VisIsHair(id)) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+				continue;
+			}
 #if defined(RT_POLICY_HAIR_TWIN)
 			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -1131,6 +1140,7 @@
 		o_owner = q.CandidateInstanceContributionToHitGroupIndex();
 		o_front = q.CandidateTriangleFrontFace();
 		g_aoRecv = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+		g_aoRecvCard = id != 0u;
 #	elif RL_PART == RL_P_EPILOGUE
 	o_hit = origin + dir * bestT;
 	return best < 1e30;

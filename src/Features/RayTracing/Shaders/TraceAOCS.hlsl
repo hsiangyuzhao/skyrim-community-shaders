@@ -139,6 +139,9 @@ static const uint kFlagActorMarks = 1048576u;  // DepthMask's two low bits are m
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
 static bool g_aoRules = false;           // kFlagRayStart
 static uint3 g_aoRecv = 0xFFFFFFFFu;     // the receiving triangle (instance, geometry, primitive)
+static bool g_aoRecvCard = false;        // it is a cut-out (hair, lace)
+// A cut-out of the receiving character within the old near range of a cut-out receiver: its twin and layers, R3's (spec-r1-r2 A12).
+#define AO_OWN_CARD(q, t) (g_aoRules && g_aoRecvCard && t < C.Extra.x && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
 static float3 g_aoCharShift = 0.0;        // the character ray's start less the scene ray's (a character pixel: the traced mesh's point)
 static float g_aoCharTMin = 0.0;         // kMismatchTMin on a marked character pixel the probe misses
 static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
