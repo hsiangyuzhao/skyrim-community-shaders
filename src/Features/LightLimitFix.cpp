@@ -319,16 +319,16 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	strictLightDataTemp.Flags |= kStrictFlagSkipWaterSpecular;  // (47i) fixed (47m): Skip Engine Water Point-Light Highlights is permanent
 	// (53p) Hair and See-through Surfaces: Own RT Shadow Only (Lighting.hlsl: forward / hair fragments, point and sun).
 	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtShadowOnly())
-		strictLightDataTemp.Flags 	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
-	if (globals::features::rayTracing.loaded)
-		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
-|= kStrictFlagOwnRtOnly;
+		strictLightDataTemp.Flags |= kStrictFlagOwnRtOnly;
 	// (53w) Hair and Eyes: Shadow of the Surface Just Behind (only with Own RT Shadow Only).
 	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtNearby())
 		strictLightDataTemp.Flags |= kStrictFlagNearby;
 	// (53aj) Hair: Own Shadow Rays: this frame's hair layer at t56 (kStrictFlagHairOwn and its tag; 0 when not bound).
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.HairOwnStrictBits();
+	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
+	if (globals::features::rayTracing.loaded)
+		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
 
 	strictLightDataTemp.RoomIndex = -1;
 	if (!roomNodes.empty()) {
