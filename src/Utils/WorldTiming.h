@@ -101,6 +101,8 @@ namespace Util::WorldTiming
 	/// Outermost wrappers, pass / group detours and the call-site probes. Call after every other hook (InitD3D).
 	void InstallOuter();
 	const char* Status();
+	/// (54k) Where the main thread is in the world render right now: place (as in top3) / kind; "" outside it or when off. Main thread.
+	std::string CurrentPlace();
 
 	// ---- per-frame result ----
 	struct Frame

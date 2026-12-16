@@ -7,7 +7,8 @@
  * Community Shaders' CPU submit, shader types, grass counters, D3D11 driver waits) asks here. They run when the overlay shows
  * their table, and ALWAYS while an F7 trace records or a frame save (F12) is being measured, whatever the overlay, its
  * sections or its measuring switches are set to. No setting is written: when the trace or the save ends, the answer simply
- * goes back to what the overlay asks for.
+ * goes back to what the overlay asks for. (54k) The exception is the light trace the user can choose: it forces only the driver waits and
+ * per-frame rows (what a 53az trace measures with its overlay hidden).
  *
  * Everything above the non-constexpr functions is pure (tools/frame_capture_test.cpp).
  */
@@ -22,6 +23,7 @@ namespace Util::DetailTiming
 		bool denoiserSection = false;  ///< Advanced and "SSRT denoiser per pass" are both open
 		bool driverWaitTiming = false;  ///< "Driver wait timing"
 		bool traceRecording = false;   ///< F7
+		bool traceLight = false;       ///< (54k) ... in its light mode: driver waits and per-frame rows only
 		bool capturePending = false;   ///< F12 / Save frame is measuring
 	};
 
@@ -33,12 +35,15 @@ namespace Util::DetailTiming
 		DriverWaits   ///< D3D11 call timing and the per-frame rows
 	};
 
-	constexpr bool Forced(const Inputs& a_in) { return a_in.ready && (a_in.traceRecording || a_in.capturePending); }
+	/// Everything is measured, whatever the overlay shows.
+	constexpr bool Forced(const Inputs& a_in) { return a_in.ready && ((a_in.traceRecording && !a_in.traceLight) || a_in.capturePending); }
 	constexpr bool OverlayShown(const Inputs& a_in) { return a_in.ready && a_in.overlayVisible && a_in.showInOverlay; }
 
 	constexpr bool Wanted(Kind a_kind, const Inputs& a_in)
 	{
 		if (Forced(a_in))
+			return true;
+		if (a_in.ready && a_in.traceRecording && a_kind == Kind::DriverWaits)
 			return true;
 		if (!OverlayShown(a_in))
 			return false;

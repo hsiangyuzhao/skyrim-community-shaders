@@ -222,7 +222,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ScreenshotSaveHDR,
 	ScreenshotNotify,
 	TraceKey,
-	TraceSeconds)
+	TraceSeconds,
+	TraceLight)
 
 static const std::unordered_map<RE::BSShader::Type, std::string> kShaderTypeTooltips = {
 	{ RE::BSShader::Type::Grass, "Draw calls using the Grass shader. Typically many, but each is usually cheap.\nWith Grass Optimizations on, each grass type is drawn in one call, so this count is much lower; its section below the GPU tables shows the real grass counts." },
@@ -717,6 +718,8 @@ void PerformanceOverlay::DrawOverlay()
 
 	// Create the window
 	ImGui::Begin("Performance Overlay", NULL, windowFlags);
+	if (globals::state->FrameAnnotationsOn())  // (54k) they cost CPU on every draw: never on unnoticed
+		ImGui::TextColored(menu->GetTheme().StatusPalette.Warning, "Frame Annotations are ON (CPU cost on every draw): Advanced > Developer");
 
 	// Remember window position for next frame
 	if (ImGui::IsWindowAppearing()) {
@@ -4777,7 +4780,8 @@ void PerformanceOverlay::DrawViewOptions()
 
 		keyRow("Frame trace key:", settings.TraceKey, capturingTraceKey,
 			"Records every real frame for the set number of seconds and writes a CSV next to the perf JSONs.\n"
-			"Every detail timing is in it, whether or not the overlay is shown and whatever is ticked there.\n"
+			"Every detail timing is in it, whether or not the overlay is shown and whatever is ticked there\n"
+			"(except with Light Frame Trace below).\n"
 			"(CPU and GPU frame time, where the CPU waited, DLSS-G frames shown, Reflex latency, grass loading, camera turn rate).");
 		ImGui::SameLine();
 		if (Util::FrameTrace::IsRecording()) {
@@ -4786,8 +4790,13 @@ void PerformanceOverlay::DrawViewOptions()
 			ImGui::SameLine();
 			ImGui::Text("%.0f s left", Util::FrameTrace::RecordingSecondsLeft());
 		} else if (ImGui::SmallButton("Record")) {
-			Util::FrameTrace::StartRecording(settings.TraceSeconds);
+			Util::FrameTrace::StartRecording(settings.TraceSeconds, settings.TraceLight);
 		}
+		ImGui::Checkbox("Light Frame Trace", &settings.TraceLight);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted("For comparing two builds: records only frame times, engine segments and waits, no detail timings, so the measuring\n"
+								   "itself costs as little as in older builds. Hide the overlay while it records. The message at the start says LIGHT, and\n"
+								   "the file says so too. Off (default): everything is recorded.");
 		ImGui::SliderFloat("Trace length", &settings.TraceSeconds, 5.0f, 120.0f, "%.0f s");
 		// (46r) The three measurement switches, tucked away: they are for A/B checks of the
 		// measuring itself and are best left at their defaults.
@@ -5370,6 +5379,7 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		m["time_unix"] = static_cast<int64_t>(t);
 		m["plugin_version"] = Util::GetFormattedVersion(Plugin::VERSION);
 		m["build"] = BuildLabel::kBuild;
+		m["frame_annotations"] = { { "in_effect", globals::state->FrameAnnotationsOn() }, { "why", globals::state->DescribeFrameAnnotations() } };  // (54k)
 		m["ab_compare"] = ABCompare::GetMetaJson();
 		m["display_hdr"] = DisplayHDRInfo::GetMetaJson();  // (42c) native HDR phase 0, read-only
 		m["game_version"] = Util::GetFormattedVersion(REL::Module::get().version());
