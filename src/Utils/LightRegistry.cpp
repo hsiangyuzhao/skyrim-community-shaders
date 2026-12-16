@@ -674,9 +674,28 @@ namespace Util::LightRegistry
 		loadGate_.FaderMenu(a_open);
 	}
 
+	std::uint32_t WorldThreadId(const char** o_source)
+	{
+		// (54g, analysis-54f 4a) SE sends kDataLoaded from its data-loading thread (54f log: 6308), not from the thread that renders the world
+		// (33856): the game's own record of its main thread is the seed. Main's layout differs in VR (Main.h): there the caller's.
+		const auto current = static_cast<std::uint32_t>(GetCurrentThreadId());
+		if (!REL::Module::IsVR()) {
+			if (auto* main = RE::Main::GetSingleton(); main && main->threadID != 0) {
+				if (o_source)
+					*o_source = main->threadID == current ? "RE::Main::threadID (the calling thread)" : "RE::Main::threadID (not the calling thread)";
+				return main->threadID;
+			}
+		}
+		if (o_source)
+			*o_source = "the calling thread (RE::Main::threadID not available)";
+		return current;
+	}
+
 	void Registry::SetMainThread()
 	{
-		renderThread_ = static_cast<std::uint32_t>(GetCurrentThreadId());
+		const char* source = nullptr;
+		renderThread_ = WorldThreadId(&source);
+		logger::info("[LightRegistry] World thread {} from {}; kDataLoaded arrived on thread {}", renderThread_, source, GetCurrentThreadId());
 	}
 
 	bool Registry::OnWorldThread() const

@@ -25,6 +25,10 @@
 
 namespace Util::LightRegistry
 {
+	/// (54g) The thread that renders the world: the game's main thread (RE::Main::threadID; SE / AE), else (VR, or not set yet) the caller's.
+	/// o_source names which one was used (for the log).
+	std::uint32_t WorldThreadId(const char** o_source = nullptr);
+
 	using LiveTable = LightRegistryCore::PresenceTable<LightLimitFix::LightData, LookTraits>;
 	using LegacyTable = LegacyLights::A2;  // TEMPORARY (S2.2: delete)
 	using Copy = LightRegistryCore::CopyOut<LightLimitFix::LightData>;

@@ -482,9 +482,13 @@ void RayTracing::NoteLoadingHideMessage(bool a_force)
 void RayTracing::NotePostLoadGame()
 {
 	// (49c) Probe (log only): SKSE's post-load-game message.
-	std::scoped_lock lock(eventsMutex);
-	postLoadGameQpc = Qpc();
-	postLoadGameThread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	{
+		std::scoped_lock lock(eventsMutex);
+		postLoadGameQpc = Qpc();
+		postLoadGameThread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	}
+	// (54g) A save load's last main-thread moment behind its loading screen: the top-up, if no cell event ran it.
+	MainThreadTopUp(TopUpFrom::kPostLoadGame);
 }
 
 void RayTracing::OnFader(bool a_open)
@@ -556,6 +560,8 @@ void RayTracing::PrepareOnCellEvent()
 	}
 	if (cellEventActive)
 		return;
+	// (54g) The loading screen's shader top-up and the backend (save loads have no teleport end): once per loading screen.
+	MainThreadTopUp(TopUpFrom::kCellEvent);
 	{
 		std::scoped_lock lock(eventsMutex);
 		if (events.loadingOpen != cellEventOpenSeen) {
@@ -629,6 +635,19 @@ void RayTracing::CellEventStep(float a_budgetMs)
 	DrainTransitionEvents();
 	backend.SetTransition(true);
 	scene.SetInteriorEnabled(InteriorWanted());
+	// (54g) The scene's per-kind configuration, as UpdateAlphaCasters sets it on a world frame (no D3D11 call: the backend's material switch, the
+	// scene config, terrain and sway). On a load after world frames these are already set (no change, no re-capture); on the first load after
+	// the main menu the backend was just made by the top-up and the scene still had its default config, so it would otherwise be captured here
+	// and captured again on the first world frame.
+	if (backend.IsReady()) {
+		backend.SetMaterialsEnabled(MaterialsWanted());
+		if (backend.MaterialsEnabled())
+			backend.PrepareMaterialResources(globals::state->frameCount);
+	}
+	scene.Configure(SceneConfigFromSettings());
+	scene.SetTerrain(ReflectionsWanted() && settings.ReflectionsTerrain);
+	scene.SetTerrainLoadingPrep(settings.ReflectionsLoadingPrep);
+	scene.SetSway(settings.FoliageSway && backend.WindAvailable());
 	const auto& gate = scene.GetLoadGateStats();
 	const std::uint32_t capturedBefore = gate.captured;
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
@@ -729,6 +748,8 @@ void RayTracing::ArrivalPrepare()
 		arrivalLog.skipped = std::move(a_why);
 		logger::info("[RayTracing] Prepare When Arriving: not run ({})", arrivalLog.skipped);
 	};
+	// (54g) The loading screen's shader top-up (once per loading screen; main thread only), whether or not the rest runs.
+	MainThreadTopUp(TopUpFrom::kArrival);
 	if (!LoadOn(settings.LoadPrepareArrival)) {
 		arrivalLog.skipped = "switched off";
 		return;
@@ -1815,11 +1836,15 @@ void RayTracing::DataLoaded()
 			loadingFlushRegistered = true;
 		}
 	}
-	// (46k) The engine's transition events; the main thread (SKSE's data-loaded message) until a Prepass names the render
-	// thread (the same one in SE).
+	// (46k) The engine's transition events; the main thread until a Prepass names the render thread (the same one in SE). (54g, analysis-54f
+	// 4a) The game's main thread (RE::Main::threadID), not the thread SKSE's data-loaded message arrives on (SE's data-loading thread): with
+	// that seed the first save load's cell events were refused and nothing was prepared behind its loading screen.
 	RegisterEventSinks();
-	if (renderThreadId.load() == 0)
-		renderThreadId.store(static_cast<std::uint32_t>(GetCurrentThreadId()));
+	if (renderThreadId.load() == 0) {
+		const char* source = nullptr;
+		renderThreadId.store(Util::LightRegistry::WorldThreadId(&source));
+		logger::info("[RayTracing] World thread {} from {}; kDataLoaded arrived on thread {}", renderThreadId.load(), source, GetCurrentThreadId());
+	}
 }
 
 void RayTracing::PostPostLoad()
@@ -3081,10 +3106,12 @@ void RayTracing::Reset()
 	}
 	// (S3.3 C6) Once per loading screen, on its first pump frame: the shader prewarm's top-up (settings changed since the last one, G-h) and
 	// the SIGMA instance when the sun reaches SIGMA (G-a). May lengthen this loading screen after a cache miss (load work goes into loading).
+	// (54g) Unless a main-thread event of this loading screen ran it already (MainThreadTopUp); a SIGMA instance it left is made here.
 	if (prewarmTopUpSeen != pumpOpenSeen) {
 		prewarmTopUpSeen = pumpOpenSeen;
-		TopUpPrewarm();
-	}
+		TopUpPrewarm(TopUpFrom::kPumpFrame);
+	} else if (prewarmSigmaPending)
+		TopUpSigma();
 	LoadingPump();
 }
 

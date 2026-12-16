@@ -256,7 +256,9 @@ nlohmann::json RayTracing::DescribeJson() const
 		{ "prewarm_miss_visible", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kVisible)] },
 		{ "prewarm_miss_menu", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kMenu)] },
 		{ "prewarm_compile_diagnostic", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kDiagnostic)] },
-		{ "prewarm_async_late", asyncLate }, { "prewarm_topup_ms", prewarmTopUpLastMs }, { "sigma", prewarmSigmaState } };
+		{ "prewarm_async_late", asyncLate }, { "prewarm_topup_ms", prewarmTopUpLastMs }, { "sigma", prewarmSigmaState },
+		{ "prewarm_topups", prewarmTopUps }, { "prewarm_topup_from", prewarmTopUps ? TopUpFromName(prewarmTopUpFrom) : "none yet" },  // (54g)
+		{ "prewarm_topups_missed", prewarmTopUpMissed } };
 	j["point_blue_noise"] = settings.PointBlueNoise ? (backend.PointBlueNoiseFailed() ? "failed" : "on") : "off";
 	j["point_rr_white_noise"] = settings.PointRRWhiteNoise;  // (50e)
 	j["point_v2_clean_history"] = settings.PointV2CleanHistory ? (pointV2CleanFailed ? "failed" : "on") : "off";

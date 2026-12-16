@@ -180,11 +180,30 @@ Prewarm::Inputs RayTracing::PrewarmInputsNow() const
 	in.tierBroadRate = tier.broadRate;
 	in.aoSmoothFaulted = !aoSmoothFault.empty();
 	in.sssLoaded = globals::features::screenSpaceShadows.loaded;
-	// (S3.3 review SF4) The alpha copies: possible once the backend runs (their format is known then), wanted for cut-outs or characters.
-	in.alphaCopies = backend.AlphaAvailable() && (scene.AlphaWanted() || settings.Characters);
+	// (S3.3 review SF4) The alpha copies, wanted for cut-outs or characters. (54g, analysis-54f 4a) From the settings, not from the device:
+	// before 54g this needed backend.AlphaAvailable() and the scene's current config, so the main-menu prewarm (no backend yet) left both
+	// AlphaMaskCS variants out and the first load compiled one on a visible frame. Reachable = the scene config the settings give with the
+	// alpha pipeline assumed present (SceneConfigFrom), or characters; both formats are keyed (Prewarm.h), so the device's format is not needed.
+	// A device that then refuses the alpha pipeline costs two small compiles that are never used.
+	in.alphaCopies = AlphaCopiesReachable();
 	in.alphaRgba = backend.AlphaCopiesRgba();
 	return in;
 }
+bool RayTracing::AlphaCopiesReachable() const
+{
+	// (54g) The settings' answer to "can a frame make alpha copies?" (Prewarm key kAlphaMask / kAlphaMaskRgba): SceneConfigFromSettings'
+	// mapping with the alpha / point-alpha pipelines assumed (the device decides later; nothing here reads it), plus characters.
+	RayTracingSceneCore::SceneConfigInputs in;
+	in.foliage = settings.Foliage;
+	in.cutouts = settings.Cutouts;
+	in.alphaAvailable = true;
+	in.pointAlphaAvailable = true;
+	in.pointLightsOn = PointLightsOn();
+	in.interiorsOn = InteriorsOn();
+	const RayTracingScene::SceneConfig config = RayTracingSceneCore::SceneConfigFrom(in);
+	return config.foliage != RayTracingScene::FoliageMode::ShadowMap || config.cutouts || config.windowMasks || settings.Characters;
+}
+
 Prewarm::View RayTracing::PrewarmViewNow() const
 {
 	return Prewarm::ViewOf(PrewarmInputsNow());
@@ -481,15 +500,90 @@ bool RayTracing::CompileWithMenuOpen() const
 // (S3.3 C6) The loading-screen top-up (G-h), SIGMA (G-a, Q3), async late (G-e)
 // ---------------------------------------------------------------------------------------------
 
-void RayTracing::TopUpPrewarm()
+const char* RayTracing::TopUpFromName(TopUpFrom a_from)
+{
+	switch (a_from) {
+	case TopUpFrom::kArrival:
+		return "main thread, Prepare When Arriving";
+	case TopUpFrom::kCellEvent:
+		return "main thread, a cell finished loading";
+	case TopUpFrom::kPostLoadGame:
+		return "main thread, post-load-game";
+	case TopUpFrom::kPumpFrame:
+	default:
+		return "loading-screen frame on the world thread";
+	}
+}
+
+void RayTracing::MainThreadTopUp(TopUpFrom a_from)
+{
+	// (54g, analysis-54f 4a) The top-up of a loading screen that has no pump frame on the world thread (54f: every loading screen was presented
+	// by the loading-screen thread, prewarm_topup_ms stayed -1 and AlphaMaskCS compiled on a visible frame). Once per loading screen, whichever
+	// comes first: the pump frame (Reset), Prepare When Arriving, a cell finishing loading, SKSE's post-load-game message. Main thread only (the
+	// thread the world is rendered on); never inside a cell-event step.
+	if (!loaded || !loadingOpen.load() || !RtWanted() || cellEventActive)
+		return;
+	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	if (renderThreadId.load() == 0 || thread != renderThreadId.load()) {
+		if (!mainTopUpForeignLogged) {
+			mainTopUpForeignLogged = true;
+			logger::warn("[RayTracing] Schedule: the top-up was asked from thread {} ({}), the world is rendered on thread {}: not run there", thread,
+				TopUpFromName(a_from), renderThreadId.load());
+		}
+		return;
+	}
+	if (status == Status::Unavailable || status == Status::Failed)
+		return;
+	std::int64_t openQpc = 0;
+	{
+		std::scoped_lock lock(eventsMutex);
+		openQpc = events.loadingOpen;
+	}
+	if (openQpc == 0 || prewarmTopUpSeen == openQpc)
+		return;
+	prewarmTopUpSeen = openQpc;
+	TopUpPrewarm(a_from);
+	// The first load after the main menu: the backend now runs, so the cell events of this loading screen prepare the destination (Off only
+	// meant "not started yet": RtWanted holds). As LoadingPump does after its EnsureBackend, and the first world frame would.
+	if (status == Status::Off && backend.IsReady() && !backend.HasFailed()) {
+		status = Status::Waiting;
+		statusReason = "preparing behind the loading screen";
+	}
+}
+
+void RayTracing::TopUpPrewarm(TopUpFrom a_from)
 {
 	const auto start = std::chrono::steady_clock::now();
 	// (S3.3 review SF4) The backend first (LoadingPump starts it next anyway): the alpha copies' availability and format are known after it.
+	// (54g) Backend::Initialize makes no D3D11 immediate-context call (D3D12 objects and shared fences only): also from the main thread.
 	EnsureBackend();
 	RunPrewarm(PrewarmWhen::kTopUp);
+	prewarmTopUpFrom = a_from;
+	++prewarmTopUpsFrom[static_cast<std::size_t>(a_from)];
+	prewarmSigmaPending = false;
 	// (Q3) The SIGMA instance only when the settings reach it now (the sun on, SIGMA the denoiser in effect). (S3.3 review SF3) Its size is
 	// the shadow mask's: MaskTemp is made here as RunFrame makes it (also on the first load after the main menu), then the instance. Not
 	// reached: nothing made, no VRAM.
+	if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
+		prewarmSigmaState = "not reached by the settings (no instance, no VRAM)";
+	else if (a_from != TopUpFrom::kPumpFrame) {
+		// (54g) NRD's Init uses the immediate context, which the loading-screen thread owns now: a later pump frame of this loading screen on
+		// the world thread makes it (TopUpSigma), else the first world frame (counted as before).
+		prewarmSigmaPending = true;
+		prewarmSigmaState = "reached: made at the next loading-screen frame on the world thread, else on the first world frame (counted)";
+	} else
+		TopUpSigma();
+	const float ms = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+	prewarmTopUpLastMs = ms;
+	prewarmTopUpMsPending = ms;
+	++prewarmTopUps;
+	logger::info("[RayTracing] Schedule: loading screen top-up {:.1f} ms from the {} (shaders {:.1f} ms; SIGMA {})", ms, TopUpFromName(a_from),
+		std::max(prewarmLastMs, 0.0f), prewarmSigmaState);
+}
+
+void RayTracing::TopUpSigma()
+{
+	prewarmSigmaPending = false;
 	if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
 		prewarmSigmaState = "not reached by the settings (no instance, no VRAM)";
 	else if (!EnsureMaskTempNow())
@@ -504,11 +598,6 @@ void RayTracing::TopUpPrewarm()
 		else
 			prewarmSigmaState = "failed: " + (sigmaFault.empty() ? std::string("see the log") : sigmaFault);
 	}
-	const float ms = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-	prewarmTopUpLastMs = ms;
-	prewarmTopUpMsPending = ms;
-	++prewarmTopUps;
-	logger::info("[RayTracing] Schedule: loading screen top-up {:.1f} ms (shaders {:.1f} ms; SIGMA {})", ms, std::max(prewarmLastMs, 0.0f), prewarmSigmaState);
 }
 
 void RayTracing::CountAsyncLate()
@@ -579,10 +668,12 @@ void RayTracing::DrawScheduleStatus()
 					prewarmN, prewarmM, prewarmLastTopUp ? "loading-screen top-up" : "main menu", prewarmCompiled, prewarmLastMs, visible, menu,
 					count(Prewarm::CompileClass::kDiagnostic), asyncLate));
 		line(false, prewarmTopUps == 0 ? std::string("Loading-screen top-up: not run yet (the first frame of every loading screen)") :
-		                                 std::format("Loading-screen top-up: last {:.1f} ms ({} so far; it may lengthen a loading screen after a settings change)",
-											 prewarmTopUpLastMs, prewarmTopUps));
+		                                 std::format("Loading-screen top-up: last {:.1f} ms from the {} ({} so far: {} on a loading-screen frame, {} at Prepare When "
+		                                             "Arriving, {} at a cell load, {} at post-load-game; it may lengthen a loading screen after a settings change)",
+											 prewarmTopUpLastMs, TopUpFromName(prewarmTopUpFrom), prewarmTopUps, prewarmTopUpsFrom[0], prewarmTopUpsFrom[1],
+											 prewarmTopUpsFrom[2], prewarmTopUpsFrom[3]));
 		if (prewarmTopUpMissed > 0)  // (S3.3 review N6)
-			line(true, std::format("Loading screens without a top-up frame: {} (presented only on the loading-screen thread, or mid-teleport; see the log)",
+			line(true, std::format("Loading screens without a top-up: {} (neither a loading-screen frame on the world thread nor a main-thread event; see the log)",
 								   prewarmTopUpMissed));
 	}
 	// SIGMA (Q3): made at the top-up only when the settings reach it.

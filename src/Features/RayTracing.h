@@ -2077,7 +2077,27 @@ private:
 	// (S3.3 C6) The loading-screen top-up (TopUpPrewarm, once per loading screen: TransitionEvents::loadingOpen) and its duration for F7
 	// (consumed by the next row, -1 otherwise); SIGMA at the top-up; async reflection shaders still compiling on the first world frame after a
 	// loading screen (async late).
-	void TopUpPrewarm();
+	// (54g, analysis-54f 4a) Where the top-up runs: the first pump frame on the world thread (as S3.3), or -- loading screens presented only
+	// on their own thread have no such frame -- the main thread inside the loading screen: Prepare When Arriving (teleports), a cell finishing
+	// loading, SKSE's post-load-game message (save loads). The main-thread ones make no D3D11 immediate-context call (the loading-screen thread
+	// owns it): shaders and the backend only; a SIGMA instance they reach waits for the next world-thread pump frame (TopUpSigma), else the
+	// first world frame (counted, as before).
+	enum class TopUpFrom : std::uint8_t
+	{
+		kPumpFrame,
+		kArrival,
+		kCellEvent,
+		kPostLoadGame
+	};
+	static const char* TopUpFromName(TopUpFrom a_from);
+	void TopUpPrewarm(TopUpFrom a_from);
+	void TopUpSigma();
+	void MainThreadTopUp(TopUpFrom a_from);
+	[[nodiscard]] bool AlphaCopiesReachable() const;  // (54g) Prewarm::Inputs::alphaCopies from the settings, not the device
+	bool prewarmSigmaPending = false;
+	TopUpFrom prewarmTopUpFrom = TopUpFrom::kPumpFrame;
+	std::array<std::uint32_t, 4> prewarmTopUpsFrom{};
+	bool mainTopUpForeignLogged = false;
 	bool EnsureMaskTempNow();  // (S3.3 review SF3) MaskTemp at the shadow mask's size, as RunFrame makes it (for SIGMA at the top-up)
 	// (S3.3 review SF3) A first-use creation that is not a shader compile (the SIGMA instance): counted by the same classes.
 	void NoteFirstUse(const char* a_what, bool a_covered);
