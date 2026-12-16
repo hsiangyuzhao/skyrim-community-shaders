@@ -554,14 +554,14 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	else
 		blocked = AnyHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, tHit);
 #endif
-	// (R1) A world pixel facing the sun, blocked close to its start: again from the traced surface (RayOrigin.hlsli).
+	// (R1) A world pixel blocked close to its start: again from the traced surface (RayOrigin.hlsli).
 #if defined(RT_CHARACTERS)
 	const bool worldPixel = newRules && !RecvIsCharacter(g_sunRecv);
 #else
 	const bool worldPixel = ((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u;
 #endif
 	float3 again;
-	[branch] if (worldPixel && blocked && dot(g_ownN, dir) > 0.0 && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
+	[branch] if (worldPixel && blocked && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
 	{
 #if defined(RT_ALPHA)
 		[branch] if (closest)

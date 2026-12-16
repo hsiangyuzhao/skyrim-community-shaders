@@ -46,6 +46,8 @@ static float3 g_ownP = 0.0;               // the pixel's surface point (camera-r
 static float3 g_ownN = 0.0;               // its geometric normal
 static uint g_ownState = 0u;              // 0 not looked up, 1 found, 2 none
 static float3 g_ownPoint = 0.0;
+static uint3 g_ownId = 0u;                // instance, geometry, triangle
+static bool g_ownFront = false;           // the view ray meets its front
 
 /// The second start of a ray blocked at a_t (false: the block stands). a_mask: the scene ray's.
 bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
@@ -71,11 +73,37 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 				best = abs(t - tol);
 				g_ownPoint = ray.Origin + ray.Direction * t;
 				g_ownState = 1u;
+				g_ownId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+				g_ownFront = q.CandidateTriangleFrontFace();
 			}
 		}
 	}
+	if (g_ownState != 1u)
+		return false;
+	// Is the light on the viewer's side of the surface? The depth normal says so, or else the traced triangle (the normal of a one-pixel leaf is its
+	// neighbour's): then the view ray and this ray cross it in opposite senses. A surface facing away keeps its own shadow.
+	const float side = dot(g_ownN, dir);
+	[branch] if (side <= 0.0)
+	{
+		RayDesc through;
+		through.Direction = dir;
+		through.Origin = g_ownPoint - dir * tol;
+		through.TMin = 0.0;
+		through.TMax = 2.0 * tol;
+		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, through);
+		bool facing = false;
+		while (q.Proceed()) {
+			if (all(uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex()) == g_ownId)) {
+				facing = q.CandidateTriangleFrontFace() != g_ownFront;
+				break;
+			}
+		}
+		if (!facing)
+			return false;
+	}
 	// Off the surface by the traced point's error bound, and along the ray past a twin whose normal is the other way round.
-	o_origin = g_ownPoint + (g_ownN + dir) * g_roTracedErr;
-	return g_ownState == 1u;
+	o_origin = g_ownPoint + (g_ownN * (side > 0.0 ? 1.0 : -1.0) + dir) * g_roTracedErr;
+	return true;
 }
 #endif  // RAY_ORIGIN_HLSLI
