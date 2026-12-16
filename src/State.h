@@ -12,6 +12,7 @@ using json = nlohmann::json;
 
 #include <Hooks.h>
 #include <mutex>
+#include "Utils/DetailTiming.h"
 
 class State
 {
@@ -90,7 +91,7 @@ public:
 	bool wallFrameTimePrimed = false;
 	// (54h) frameCount of the last frame Debug() attributed; drawCalls / frameTimePerType hold that frame until the next one's first draw.
 	uint32_t lastDebugFrame = 0;
-	bool reseedShaderTypes = true;  // the next whole frame replaces the smoothed values
+	Util::DetailTiming::Average shaderTypeAverage;
 	// Running total from Util::CpuPassTimers at the previous draw call. Its delta is our
 	// own CPU work inside the interval about to be charged to a shader type, and is
 	// removed from it - see Debug().

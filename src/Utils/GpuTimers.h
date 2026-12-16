@@ -6,6 +6,7 @@
 #include <string_view>
 #include <winrt/base.h>
 
+#include "Utils/DetailTiming.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/Game.h"
 
@@ -226,8 +227,7 @@ namespace Util
 		// pointer, so the spare capacity costs nothing at runtime.
 		static constexpr int kMaxIntervalsPerFrame = 12;
 		static constexpr int kActiveTimeoutFrames = 60;  // hide a bucket ~1s after its passes stop
-		static constexpr float kSmoothingOld = 0.95f;    // matches State::Debug() smoothing
-		static constexpr float kSmoothingNew = 0.05f;
+		static constexpr float kSmoothingOld = 0.95f;    // decay of an idle bucket
 
 		struct Interval
 		{
@@ -259,6 +259,7 @@ namespace Util
 			// sample means no row.
 			bool hasSample = false;
 			float lastSampleMs = -1.0f;  // (45k)
+			DetailTiming::Average average;  // (54h)
 		};
 
 		enum class SlotStatus
@@ -389,8 +390,6 @@ namespace Util
 
 	private:
 		static constexpr int kFramesInFlight = 5;
-		static constexpr float kSmoothingOld = 0.95f;  // matches State::Debug() smoothing
-		static constexpr float kSmoothingNew = 0.05f;
 		// Sanity band on a raw sample, in milliseconds. Anything outside it is a clock
 		// artefact, a wrapped counter or a paused/alt-tabbed frame, not a measurement: a
 		// GPU frame under 0.05 ms means a 20000 fps frame and over 2000 ms means the game
@@ -442,6 +441,7 @@ namespace Util
 		float smoothedWorkSpanMs = 0.0f;
 		float smoothedPresentSpanMs = 0.0f;
 		bool hasSample = false;
+		DetailTiming::Average average;  // (54h)
 	};
 
 	/**
@@ -540,8 +540,6 @@ namespace Util
 	private:
 		static constexpr int kMaxBuckets = 48;
 		static constexpr int kActiveTimeoutFrames = 60;
-		static constexpr float kSmoothingOld = 0.95f;  // matches State::Debug() smoothing
-		static constexpr float kSmoothingNew = 0.05f;
 		// Below this a row is noise, not information: it is the cost of a few binds that
 		// rounds to nothing, or a feature whose Prepass is an early return. Hiding it is
 		// what makes "this row is 0 ms" impossible - a bucket either has a real number or
@@ -582,7 +580,7 @@ namespace Util
 		int64_t presentWaitStart = 0;
 
 		uint32_t lastAdvanceFrame = 0;  // (54h)
-		bool reseed = true;
+		DetailTiming::Average average;  // not started: the frame in progress is the first one
 
 		int openBucket = -1;
 		int openDepth = 0;

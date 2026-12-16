@@ -58,7 +58,7 @@ namespace Util::FrameCapture
 	public:
 		static constexpr std::size_t kMaxWaiting = 4;  ///< one being measured and three behind it
 		static constexpr int kMinFrames = 8;           ///< GPU results come back up to 5 frames late
-		static constexpr double kMinWindow = 0.25, kMaxWindow = 5.0;
+		static constexpr double kMinWindow = 0.5, kMaxWindow = 5.0;
 		static constexpr double kExtraWait = 5.0;  ///< beyond the window, for timers that never deliver
 
 		Press Request(Source a_source)

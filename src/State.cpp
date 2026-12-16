@@ -115,14 +115,14 @@ void State::Debug()
 	auto lock = Lock();
 
 	if (frameChecker.IsNewFrame()) {
-		// (54h) After frames without this attribution (the overlay was hidden, a loading screen) the averages start over: the first
-		// whole frame replaces them instead of blending into numbers from another place and time.
+		// (54h) After frames without this attribution (the overlay was hidden, a loading screen) the averages start over, from the
+		// first whole frame on, instead of blending into numbers from another place and time.
 		const bool stale = frameCount - lastDebugFrame > 4;
 		lastDebugFrame = frameCount;
-		const float keep = stale || reseedShaderTypes ? 0.0f : 0.95f;
-		const float take = stale ? 0.0f : (reseedShaderTypes ? 1.0f : 0.05f);
-		reseedShaderTypes = stale;
+		const float take = stale ? 0.0f : shaderTypeAverage.Take();  // the counters of the frame before the pause are dropped
+		const float keep = stale ? 0.0f : 1.0f - take;
 		if (stale) {
+			shaderTypeAverage.Restart();
 			smoothWallFrameTimeMs = 0.0f;
 			wallFrameTimePrimed = false;
 		}
@@ -150,7 +150,7 @@ void State::Debug()
 					if (smoothWallFrameTimeMs <= 0.0f)
 						smoothWallFrameTimeMs = wallMs;  // seed, so the first frames are not a ramp from zero
 					else
-						smoothWallFrameTimeMs = smoothWallFrameTimeMs * 0.95f + wallMs * 0.05f;
+						smoothWallFrameTimeMs = smoothWallFrameTimeMs * keep + wallMs * take;
 				}
 			}
 			lastFrameMarkTime = markNow;

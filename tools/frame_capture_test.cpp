@@ -3,6 +3,7 @@
 #include "Utils/DetailTiming.h"
 #include "Utils/FrameCapture.h"
 
+#include <cmath>
 #include <cstdio>
 #include <random>
 #include <string>
@@ -287,11 +288,28 @@ namespace
 			}
 		}
 	}
+
+	void Averages()
+	{
+		Util::DetailTiming::Average average;
+		float value = 1000.0f, sum = 0.0f;  // a value from before the pause
+		for (int n = 1; n <= 15; ++n) {
+			const float sample = static_cast<float>((n * 7) % 11);
+			sum += sample;
+			const float w = average.Take();
+			value = value * (1.0f - w) + sample * w;
+			Check(std::abs(value - sum / n) < 1e-3f, "warm-up = the plain mean, sample " + std::to_string(n));
+		}
+		for (int n = 0; n < 50; ++n)
+			average.Take();
+		Check(average.Take() == 0.05f, "the usual weight after the warm-up");
+	}
 }
 
 int main()
 {
 	Scenarios();
+	Averages();
 	Predicate();
 	Fuzz();
 	std::printf("%s: %d checks, %d failures\n", g_failures ? "FAILED" : "PASSED", g_checks, g_failures);

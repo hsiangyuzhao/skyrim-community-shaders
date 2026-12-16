@@ -333,6 +333,7 @@ namespace Util
 				bucket.lastSampleMs = -1.0f;
 				bucket.everActive = false;
 				bucket.hasSample = false;
+				bucket.average.Restart();
 				continue;
 			}
 
@@ -358,7 +359,10 @@ namespace Util
 						for (int i = 0; i < slot.used; ++i)
 							Util::FrameTrace::OnPassGpuSample(slot.intervals[i].traceFrame, bucketIndex, intervalMs[i]);
 					}
-					bucket.smoothedMs = bucket.hasSample ? bucket.smoothedMs * kSmoothingOld + sampleMs * kSmoothingNew : sampleMs;
+					{
+						const float take = bucket.average.Take();
+						bucket.smoothedMs = bucket.smoothedMs * (1.0f - take) + sampleMs * take;
+					}
 					bucket.lastSampleIntervals = slot.used;
 					bucket.lastSampleMs = sampleMs;
 					bucket.hasSample = true;
@@ -400,6 +404,7 @@ namespace Util
 			bucket.lastSampleIntervals = 0;
 			bucket.everActive = false;
 			bucket.hasSample = false;
+			bucket.average.Restart();
 		}
 		writeSlot = 0;
 		frameIndex = 0;
@@ -689,9 +694,10 @@ namespace Util
 
 				if (elapsedMs >= kMinPlausibleMs && elapsedMs <= kMaxPlausibleMs) {
 					Util::FrameTrace::OnGpuSample(slot.frameIndex, static_cast<float>(workMs), static_cast<float>(elapsedMs));
-					smoothedFrameElapsedMs = smoothedFrameElapsedMs * kSmoothingOld + static_cast<float>(elapsedMs) * kSmoothingNew;
-					smoothedPresentSpanMs = smoothedPresentSpanMs * kSmoothingOld + static_cast<float>(presentMs) * kSmoothingNew;
-					smoothedWorkSpanMs = smoothedWorkSpanMs * kSmoothingOld + static_cast<float>(workMs) * kSmoothingNew;
+					const float take = average.Take();
+					smoothedFrameElapsedMs = smoothedFrameElapsedMs * (1.0f - take) + static_cast<float>(elapsedMs) * take;
+					smoothedPresentSpanMs = smoothedPresentSpanMs * (1.0f - take) + static_cast<float>(presentMs) * take;
+					smoothedWorkSpanMs = smoothedWorkSpanMs * (1.0f - take) + static_cast<float>(workMs) * take;
 					hasSample = true;
 				}
 			}
@@ -723,6 +729,7 @@ namespace Util
 		smoothedWorkSpanMs = 0.0f;
 		smoothedPresentSpanMs = 0.0f;
 		hasSample = false;
+		average.Restart();
 	}
 
 	void GpuFrameTimer::MarkPresentBegin()
@@ -732,6 +739,7 @@ namespace Util
 			if (hasSample || previous.valid) {
 				previous.valid = false;
 				hasSample = false;
+				average.Restart();
 				for (auto& slot : slots)
 					slot.pending = false;
 			}
@@ -953,12 +961,11 @@ namespace Util
 			presentWaitFrameMs = 0.0;
 			presentWaitSmoothedMs = 0.0f;
 			frameAccountedMs = 0.0;
-			reseed = true;  // the first whole frame replaces the averages
+			average.Restart();
 			return;
 		}
-		const float keep = reseed ? 0.0f : kSmoothingOld;
-		const float take = reseed ? 1.0f : kSmoothingNew;
-		reseed = false;
+		const float take = average.Take();
+		const float keep = 1.0f - take;
 
 		for (auto& bucket : buckets) {
 			if (!bucket.inUse)
@@ -1160,7 +1167,7 @@ namespace Util
 	std::string CpuPassTimers::LastFrameText(float& o_totalMs) const
 	{
 		o_totalMs = -1.0f;
-		if (reseed)
+		if (!average.Started())
 			return {};
 		double total = 0.0;
 		std::string out;

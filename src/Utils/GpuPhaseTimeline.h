@@ -7,6 +7,8 @@
 #include <vector>
 #include <winrt/base.h>
 
+#include "Utils/DetailTiming.h"
+
 namespace RE
 {
 	class BSShader;
@@ -334,8 +336,6 @@ namespace Util
 		static constexpr int kPrewarmTimestamps = 768;
 		static constexpr int kPrewarmPerFrame = 16;
 		static constexpr int kMaxDepth = 16;
-		static constexpr float kSmoothingOld = 0.95f;
-		static constexpr float kSmoothingNew = 0.05f;
 		static constexpr double kMinPlausibleMs = 0.05;
 		static constexpr double kMaxPlausibleMs = 2000.0;
 
@@ -388,8 +388,8 @@ namespace Util
 		int writeSlot = 0;
 		bool frameActive = false;
 		bool wasOff = true;       // (54h) nothing was recorded on the previous frame
-		bool reseed = true;       // next timing sample replaces the averages instead of blending in
-		bool reseedDraws = true;  // same for the draw counts
+		DetailTiming::Average gpuAverage;    // GPU times, restarted when the timeline comes back on
+		DetailTiming::Average frameAverage;  // draw counts and CPU times (known at once, so ahead of the GPU times)
 		ID3D11Device* queryDevice = nullptr;
 
 		StackEntry stack[kMaxDepth]{};
@@ -400,7 +400,6 @@ namespace Util
 		std::array<uint32_t, static_cast<size_t>(GpuPhase::Count)> frameDraws{};
 		std::array<int64_t, static_cast<size_t>(GpuPhase::Count)> frameCpuTicks{};
 		int64_t lastSwitchTicks = 0;
-		bool reseedCpu = true;
 		ShadowInfo frameShadow;
 		bool sliceHooksInstalled = false;
 		std::array<uint32_t, kShaderTypeCount> frameUntrackedTypes{};

@@ -55,6 +55,27 @@ namespace Util::DetailTiming
 		return false;
 	}
 
+	/// The timers' shared smoothing (5 % of each new sample), started as a plain average: after n samples the value is their mean,
+	/// until the usual weight takes over at 20. A short F12 measurement is then an average of every frame it measured, not mostly
+	/// the first one. Restart() when older samples no longer describe the scene.
+	class Average
+	{
+	public:
+		static constexpr float kWeight = 0.05f;
+		constexpr void Restart() { samples = 0; }
+		constexpr bool Started() const { return samples != 0; }
+		/// The weight of the next sample: value = value * (1 - w) + sample * w. The first one is 1, which drops the old value.
+		constexpr float Take()
+		{
+			if (samples < 20)
+				++samples;
+			return samples < 20 ? 1.0f / static_cast<float>(samples) : kWeight;
+		}
+
+	private:
+		int samples = 0;
+	};
+
 	/// The live inputs. Render thread.
 	Inputs Current();
 	/// Render thread.

@@ -624,8 +624,8 @@ namespace Util
 		statsCreateError = S_OK;
 		writeSlot = 0;
 		frameActive = false;
-		reseed = true;
-		reseedDraws = true;
+		gpuAverage.Restart();
+		frameAverage.Restart();
 		queryDevice = nullptr;
 		depth = 0;
 		overflowDepth = 0;
@@ -634,7 +634,6 @@ namespace Util
 		frameUntrackedTypes.fill(0);
 		frameCpuTicks.fill(0);
 		lastSwitchTicks = 0;
-		reseedCpu = true;
 		frameShadow = {};
 		report = {};
 	}
@@ -837,9 +836,8 @@ namespace Util
 			// Whatever is still in the ring describes a moment that is long gone by the time
 			// the table is opened again; start over from fresh frames.
 			frameActive = false;
-			reseed = true;
-			reseedDraws = true;
-			reseedCpu = true;
+			gpuAverage.Restart();
+			frameAverage.Restart();
 			reseedPixels = true;
 			recordedFrames = 0;
 			AdvancePixelMark(false);
@@ -920,9 +918,10 @@ namespace Util
 			globals::d3d::context->End(statsPool[slot.statsCount - 1].get());
 			slot.statsOpen = false;
 		}
+		const float take = frameAverage.Take();
 		{
 			const float v = static_cast<float>(frameReplayedOpaqueDraws);
-			report.replayedOpaqueDraws = reseedDraws ? v : report.replayedOpaqueDraws * kSmoothingOld + v * kSmoothingNew;
+			report.replayedOpaqueDraws = report.replayedOpaqueDraws * (1.0f - take) + v * take;
 			report.lastReplayedOpaqueDraws = v;
 		}
 		if (slot.truncated) {
@@ -946,22 +945,20 @@ namespace Util
 		const double toMs = QpcToMs();
 		for (size_t i = 0; i < kPhaseCount; ++i) {
 			const float v = static_cast<float>(frameDraws[i]);
-			report.draws[i] = reseedDraws ? v : report.draws[i] * kSmoothingOld + v * kSmoothingNew;
+			report.draws[i] = report.draws[i] * (1.0f - take) + v * take;
 			report.lastDraws[i] = v;
 			const float c = static_cast<float>(static_cast<double>(frameCpuTicks[i]) * toMs);
-			report.cpuMs[i] = reseedCpu ? c : report.cpuMs[i] * kSmoothingOld + c * kSmoothingNew;
+			report.cpuMs[i] = report.cpuMs[i] * (1.0f - take) + c * take;
 			report.lastCpuMs[i] = c;
 		}
-		reseedCpu = false;
 		report.hasCpuSample = true;
 		frameShadow.sliceHooks = sliceHooksInstalled;
 		report.shadow = frameShadow;
 		for (size_t i = 0; i < kShaderTypeCount; ++i) {
 			const float v = static_cast<float>(frameUntrackedTypes[i]);
 			report.lastUntrackedDrawsByType[i] = frameUntrackedTypes[i];
-			report.untrackedDrawsByType[i] = reseedDraws ? v : report.untrackedDrawsByType[i] * kSmoothingOld + v * kSmoothingNew;
+			report.untrackedDrawsByType[i] = report.untrackedDrawsByType[i] * (1.0f - take) + v * take;
 		}
-		reseedDraws = false;
 
 		writeSlot = (writeSlot + 1) % kFramesInFlight;
 		depth = 0;
@@ -1078,18 +1075,18 @@ namespace Util
 
 			// The same linear smoothing on every row and on the total keeps the rows adding
 			// up to the total after smoothing, not just per raw frame.
+			const float take = gpuAverage.Take();
 			for (size_t i = 0; i < kPhaseCount; ++i) {
 				const float v = static_cast<float>(sampleMs[i]);
-				report.ms[i] = reseed ? v : report.ms[i] * kSmoothingOld + v * kSmoothingNew;
+				report.ms[i] = report.ms[i] * (1.0f - take) + v * take;
 				report.lastMs[i] = v;
 			}
 			const float total = static_cast<float>(totalMs);
 			const float stamps = static_cast<float>(slot.count);
-			report.totalMs = reseed ? total : report.totalMs * kSmoothingOld + total * kSmoothingNew;
-			report.timestampsPerFrame = reseed ? stamps : report.timestampsPerFrame * kSmoothingOld + stamps * kSmoothingNew;
+			report.totalMs = report.totalMs * (1.0f - take) + total * take;
+			report.timestampsPerFrame = report.timestampsPerFrame * (1.0f - take) + stamps * take;
 			report.hasSample = true;
 			report.sampleTick = std::chrono::steady_clock::now().time_since_epoch().count();
-			reseed = false;
 		}
 	}
 }
