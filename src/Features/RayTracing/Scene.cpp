@@ -1,5 +1,6 @@
 #include "Scene.h"
 #include "SceneCoreEngine.h"  // (S1.1a)
+#include "ArrivalGate.h"  // (54k) when a cell may be captured behind a loading screen
 
 #include "CasterFilter.h"
 #include "Wind.h"
@@ -19,9 +20,6 @@ namespace RayTracingScene
 		constexpr std::size_t kValidatePerFrame = 384;
 		constexpr std::uint32_t kSettleFrames = 30;     // a new cell waits this long before its capture starts
 		constexpr std::uint32_t kRecaptureFrames = 90;  // a changed cell is captured again at most this often
-		// (46k) Behind the loading screen, once the player has arrived: a cell without a fully-loaded event is captured after it
-		// has been attached for this many frames (a cell kept loaded from before fires no event).
-		constexpr std::uint32_t kGateArrivedFrames = 20;
 
 		std::int64_t Qpc()
 		{
@@ -2200,7 +2198,7 @@ namespace RayTracingScene
 					gateSeen_.emplace_back(cell, a_frame);
 					seen = std::prev(gateSeen_.end());
 				}
-				if (!loaded && !(arrived_ && a_frame - seen->second >= kGateArrivedFrames)) {
+				if (!RayTracingArrival::CellMayBeCaptured(loaded, arrived_, a_frame - seen->second)) {
 					++gateStats_.waiting;
 					++untracked;
 					continue;
