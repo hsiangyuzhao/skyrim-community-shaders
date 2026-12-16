@@ -45,6 +45,12 @@ namespace RayTracingSelectorMirror
 		std::string g_runFirst;
 		bool g_runDetailed = false;
 		std::uint32_t g_lastMismatchFrame = 0;
+		// (54i) Frames on which the engine changed a listed light between the live copy's read and the end of the check (the values the two copies
+		// used to differ by in 54g). Both copies now decide from the live copy's values, so such a frame says nothing about the logic: only counted.
+		constexpr std::uint32_t kChangedLogged = 3;
+		std::uint64_t g_changedFrames = 0, g_changedLights = 0;
+		std::string g_changedFirst;
+		std::uint64_t g_feedMisses = 0;  // values the frozen copy asked for that were not gathered (none expected)
 
 		template <class S>
 		void StatsBytes(const S& a_stats, unsigned char (&o_bytes)[sizeof(P::Stats)]);
@@ -95,8 +101,11 @@ namespace RayTracingSelectorMirror
 			       same(&a.fadeZone, &b.fadeZone, sizeof(float), "fadeZone") && same(&a.sizeBias, &b.sizeBias, sizeof(float), "sizeBias") &&
 			       same(&a.lodDimmer, &b.lodDimmer, sizeof(float), "lodDimmer") && same(&a.flags, &b.flags, sizeof(a.flags), "flags") &&
 			       same(&a.shadowIndex, &b.shadowIndex, sizeof(a.shadowIndex), "shadowIndex") && same(&a.shadow, &b.shadow, 1, "shadow") &&
-			       same(&a.used, &b.used, 1, "used") && same(&a.spot, &b.spot, 1, "spot") && same(&a.spotValid, &b.spotValid, 1, "spotValid") &&
-			       same(a.dir, b.dir, sizeof(a.dir), "dir") && same(a.local, b.local, sizeof(a.local), "local") &&
+			       same(&a.directional, &b.directional, 1, "directional") && same(&a.used, &b.used, 1, "used") && same(&a.spot, &b.spot, 1, "spot") &&
+			       same(&a.spotValid, &b.spotValid, 1, "spotValid") && same(&a.spotFromCamera, &b.spotFromCamera, 1, "spotFromCamera") &&
+			       same(a.dir, b.dir, sizeof(a.dir), "dir") && same(a.right, b.right, sizeof(a.right), "right") && same(a.up, b.up, sizeof(a.up), "up") &&
+			       same(&a.semiWidth, &b.semiWidth, sizeof(float), "semiWidth") && same(&a.semiHeight, &b.semiHeight, sizeof(float), "semiHeight") &&
+			       same(&a.falloff, &b.falloff, sizeof(float), "falloff") && same(a.local, b.local, sizeof(a.local), "local") &&
 			       same(a.parentPos, b.parentPos, sizeof(a.parentPos), "parentPos") && same(&a.hasParent, &b.hasParent, 1, "hasParent") &&
 			       same(&a.portalStrict, &b.portalStrict, 1, "portalStrict") && same(&a.portalGraph, &b.portalGraph, 1, "portalGraph");
 		}
@@ -109,8 +118,34 @@ namespace RayTracingSelectorMirror
 				a_e.traits.label, a_e.lastFrame, reinterpret_cast<std::uintptr_t>(a_e.niLight), reinterpret_cast<std::uintptr_t>(a_e.owner));
 		}
 
-		/// One light of a differing slot: its identity, the inputs the live copy gathered before its Select against a fresh read now (what the
-		/// frozen copy, which reads in its loop after the live Select and its repeated asks, saw), and the asks the live copy made for it.
+		/// (54i) Which gathered light values the engine has changed by now: counted, and the first frames logged. Nothing is adopted for it.
+		void CountEngineChanges(const P::FrameIn& a_in, std::uint32_t a_frame)
+		{
+			std::uint32_t changed = 0;
+			std::string first;
+			for (const auto& in : a_in.lights) {
+				P::LightRead fresh;
+				const bool ok = P::FreshReadLight(in.light, &fresh);
+				const char* field = "readable";
+				if (ok == in.readOk && (!ok || SameRead(in.read, fresh, &field)))
+					continue;
+				if (++changed == 1)
+					first = std::format("light {:016X}: {} (fade {} -> {}, radius {} -> {})", reinterpret_cast<std::uintptr_t>(in.light), field, in.read.fade,
+						fresh.fade, in.read.radius, fresh.radius);
+			}
+			if (changed == 0)
+				return;
+			g_changedLights += changed;
+			if (g_changedFrames == 0)
+				g_changedFirst = std::format("frame {}, {}", a_frame, first);
+			if (++g_changedFrames <= kChangedLogged)
+				logger::info("[RayTracing] Mirror Check, kind selector: frame {}: the game changed {} light(s) during the check (first: {}); both copies used the "
+				             "values read first, so this is not a difference of the selection{}",
+					a_frame, changed, first, g_changedFrames == kChangedLogged ? "; further ones are only counted (Visibility Status)" : "");
+		}
+
+		/// One light of a differing slot: its identity, the inputs both copies selected from (gathered by the live copy; (54i) the frozen copy is
+		/// handed them) against a fresh read now, and the asks the live copy made for it.
 		std::string LightText(const RE::BSLight* a_light, const P::SelectorRun& a_run)
 		{
 			auto* light = const_cast<RE::BSLight*>(a_light);
@@ -334,7 +369,18 @@ namespace RayTracingSelectorMirror
 		std::memcpy(&config, &a_config, sizeof(config));
 		// (S3.1a-fix B1) Both copies take the live Select's start tick: one time step (fades, glide, hold windows) for both.
 		g_legacy.UseStartQpc(io_live.LastSelectQpc());
+		// (54i) And the same inputs: the values the live copy gathered this frame (it ran right before this, on this thread).
+		const P::FrameIn& gathered = P::LastEngineRun().in;
+		g_legacy.UseGathered(&gathered);
 		const std::uint32_t legacyScan = g_legacy.Select(config, a_camera, a_viewProj, a_rect, a_frame, g_sources);
+		if (const std::uint32_t misses = g_legacy.GatheredMisses(); misses > 0) {
+			if (g_feedMisses == 0)
+				logger::warn("[RayTracing] Mirror Check, kind selector: frame {}: {} value(s) the frozen copy asked for were not among the gathered inputs (read "
+				             "from the game instead; a difference on such a frame may come from that)",
+					a_frame, misses);
+			g_feedMisses += misses;
+		}
+		CountEngineChanges(gathered, a_frame);
 		if (g_legacy.LastSelectQpc() != io_live.LastSelectQpc()) {
 			// A clock-feed slip, not a selection difference: reported as such, nothing swapped, not counted as a mismatch.
 			Stop(std::format("the frozen copy did not take the live start tick (live {}, frozen {}): a clock-feed error, not a selection difference",
@@ -410,10 +456,16 @@ namespace RayTracingSelectorMirror
 		const std::string differing = g_mismatchFrames == 0 ? std::string("all identical") :
 		                                                      std::format("{} differing (the old result used on each; {} run(s), longest {} frames, last at frame {}; first {})",
 																  g_mismatchFrames, g_runs, g_longestRun, g_lastMismatchFrame, g_difference);
+		// (54i) Separate from the differences: the game changing a light while the check ran.
+		std::string changed = g_changedFrames == 0 ? std::string("; no light changed by the game during the check") :
+		                                             std::format("; the game changed a light during the check on {} frame(s) ({} lights; not a difference, nothing replaced; first {})",
+														 g_changedFrames, g_changedLights, g_changedFirst);
+		if (g_feedMisses > 0)
+			changed += std::format("; {} value(s) not among the gathered inputs", g_feedMisses);
 		if (g_stopped)
-			return std::format("Selector (frozen copy): not running: {}; {} frames compared, {}", g_reason, g_frames, differing);
+			return std::format("Selector (frozen copy): not running: {}; {} frames compared, {}{}", g_reason, g_frames, differing, changed);
 		if (g_frames == 0)
 			return "Selector (frozen copy): not run yet (Ray Tracing has not selected point lights this session)";
-		return std::format("Selector (frozen copy): running, {} frames compared, {}", g_frames, differing);
+		return std::format("Selector (frozen copy): running, {} frames compared, {}{}", g_frames, differing, changed);
 	}
 }

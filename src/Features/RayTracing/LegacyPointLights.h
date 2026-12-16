@@ -1,7 +1,10 @@
 #pragma once
 // (S3.1a C7, tools\screfrender\s31-definitions.md S31.3) TEMPORARY: the frozen Selector of the S2.2a-fix HEAD 67a3bd1ff (PointLights.h there) in
 // namespace LegacyPointLights, for the Light Registry Mirror Check's kind "selector" (one package: delete with LegacyPointLights.cpp).
-// The only edits: the namespace and two read-only accessors (Tags, Decisions) for the compare.
+// The only edits: the namespace, two read-only accessors (Tags, Decisions) for the compare, the start tick (S3.1a-fix B1, UseStartQpc) and
+// (54i) the input feed (UseGathered, SelectorFeed.h): where the light, room and room box values come from, not what is done with them.
+
+#include "SelectorFeed.h"
 
 #include <array>
 #include <cstdint>
@@ -487,6 +490,10 @@ namespace LegacyPointLights
 		/// step equals the live Selector's (the review of S3.1a, B1). 0 = read the clock as before.
 		void UseStartQpc(std::int64_t a_start) { startQpc_ = a_start; }
 		[[nodiscard]] std::int64_t LastSelectQpc() const { return lastSelectQpc_; }
+		/// (54i) TEMPORARY (SelectorMirror only): the next Select's light, room and room box reads are answered from a_in, the inputs the live
+		/// Selector gathered this frame (alive until Select returns). nullptr = read the engine as before.
+		void UseGathered(const RayTracingPointLights::FrameIn* a_in) { gathered_ = a_in; }
+		[[nodiscard]] std::uint32_t GatheredMisses() const { return feed_.Misses(); }
 		/// LightLimitFix: the tag of a light it uploads (0 = no source this frame).
 		[[nodiscard]] std::uint32_t TagFor(const RE::BSLight* a_light) const;
 		/// Forget every slot (feature off, loading screen, error).
@@ -685,6 +692,8 @@ namespace LegacyPointLights
 		std::array<std::uint8_t, kMaxSources> fillEmitter_{};  // (50a)
 		std::int64_t lastSelectQpc_ = 0;                        // (50a) the fill radius smoothing's clock
 		std::int64_t startQpc_ = 0;  // (S3.1a-fix B1) TEMPORARY: UseStartQpc's tick for the next Select (0 = none)
+		const RayTracingPointLights::FrameIn* gathered_ = nullptr;  // (54i) TEMPORARY: UseGathered's inputs for the next Select (null = none)
+		GatheredFeed feed_;                                          // (54i) this Select's reads from them
 		// (50n) Steady Light Selection's clock: real seconds summed over the selections (each step at most 0.25 s: pauses, loading screens),
 		// and per frame (a_frame & mask) the clock of that frame's selection, for the time-based windows (SecondsSince).
 		double clock_ = 0.0;

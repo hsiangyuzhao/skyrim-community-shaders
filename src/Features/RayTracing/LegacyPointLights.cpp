@@ -1,7 +1,8 @@
 // (S3.1a C7, tools\screfrender\s31-definitions.md S31.3) TEMPORARY: the frozen Selector of the S2.2a-fix HEAD 67a3bd1ff (PointLights.cpp there)
 // in namespace LegacyPointLights, run beside the live Selector by the Light Registry Mirror Check (kind "selector"; legacy wins). Delete after
 // one package. The only edits: the header and namespace names; the light registry's holder registration and the census trim are left to the
-// live Selector (a second registration would replace the live one; a second trim in the same frame drops nothing more).
+// live Selector (a second registration would replace the live one; a second trim in the same frame drops nothing more); (54i) the three engine
+// reads take the live Selector's gathered values when the mirror hands them in (FedLight, FedRooms, FedRoomBox; SelectorFeed.h).
 #include "LegacyPointLights.h"
 
 #include "Features/LightLimitFix.h"
@@ -308,6 +309,47 @@ namespace LegacyPointLights
 			}
 		}
 
+		// (54i) TEMPORARY: the same reads through the mirror's feed (the live Selector's gathered values of this frame); the engine without one, or
+		// for a value that was not gathered. The structs are copies of the live ones (SelectorInput.h): byte for byte.
+		static_assert(sizeof(LightRead) == sizeof(RayTracingPointLights::LightRead) && std::is_trivially_copyable_v<LightRead> &&
+					  offsetof(LightRead, fade) == offsetof(RayTracingPointLights::LightRead, fade) &&
+					  offsetof(LightRead, dir) == offsetof(RayTracingPointLights::LightRead, dir) &&
+					  offsetof(LightRead, portalGraph) == offsetof(RayTracingPointLights::LightRead, portalGraph));
+		static_assert(sizeof(RoomRead) == sizeof(RayTracingPointLights::RoomRead) && offsetof(RoomRead, overflow) == offsetof(RayTracingPointLights::RoomRead, overflow));
+		static_assert(sizeof(RoomBox) == sizeof(RayTracingPointLights::RoomBox) && offsetof(RoomBox, state) == offsetof(RayTracingPointLights::RoomBox, state) &&
+					  static_cast<int>(RoomBox::kValid) == static_cast<int>(RayTracingPointLights::RoomBox::kValid) &&
+					  static_cast<int>(RoomBox::kEmpty) == static_cast<int>(RayTracingPointLights::RoomBox::kEmpty));
+
+		bool FedLight(GatheredFeed& a_feed, RE::BSLight* a_light, LightRead* o_read)
+		{
+			if (a_feed.Active())
+				if (const auto* in = a_feed.Light(a_light)) {
+					std::memcpy(o_read, &in->read, sizeof(*o_read));
+					return in->readOk;
+				}
+			return ReadLight(a_light, o_read);
+		}
+
+		bool FedRooms(GatheredFeed& a_feed, RE::BSLight* a_light, RoomRead* o_read)
+		{
+			if (a_feed.Active())
+				if (const auto* in = a_feed.Rooms(a_light)) {
+					std::memcpy(o_read, &in->rooms, sizeof(*o_read));
+					return in->roomsOk;
+				}
+			return ReadRooms(a_light, o_read);
+		}
+
+		bool FedRoomBox(GatheredFeed& a_feed, RE::NiNode* a_node, RoomBox* o_box)
+		{
+			if (a_feed.Active())
+				if (const auto* in = a_feed.Box(a_node)) {
+					std::memcpy(o_box, in, sizeof(*o_box));
+					return o_box->state != RoomBox::kInvalid;
+				}
+			return ReadRoomBox(a_node, o_box);
+		}
+
 		// (S2.1) The engine-list walk (Collect) moved to the light registry (Utils/LightRegistry.cpp; the frozen copy in Utils/LegacyLights.cpp).
 
 		bool IncludedCategory(Util::LightCensus::Category a_category)
@@ -576,6 +618,7 @@ namespace LegacyPointLights
 	{
 		// (S3.1a-fix B1) TEMPORARY: the mirror hands in the live Selector's start tick (one time step for both copies).
 		const std::int64_t start = startQpc_ != 0 ? std::exchange(startQpc_, 0) : Qpc();
+		feed_.Set(std::exchange(gathered_, nullptr));  // (54i) TEMPORARY: the live Selector's inputs of this frame (one selection only)
 		published_ = false;
 		tags_.clear();
 		maskEntries_.clear();
@@ -816,7 +859,7 @@ namespace LegacyPointLights
 
 		for (auto* light : lights) {
 			LightRead r;
-			if (!ReadLight(light, &r)) {
+			if (!FedLight(feed_, light, &r)) {
 				++stats_.readErrors;
 				continue;
 			}
@@ -1195,13 +1238,13 @@ namespace LegacyPointLights
 		if (a_config.interior && !candidates.empty()) {
 			static thread_local std::vector<RoomBox> roomBoxes;
 			roomBoxes.clear();
-			const auto boxOf = [](RE::NiNode* a_node) -> RoomBox {
+			const auto boxOf = [this](RE::NiNode* a_node) -> RoomBox {
 				for (const auto& b : roomBoxes)
 					if (b.node == a_node)
 						return b;
 				RoomBox b;
 				b.node = a_node;
-				ReadRoomBox(a_node, &b);
+				FedRoomBox(feed_, a_node, &b);
 				if (roomBoxes.size() < 512)
 					roomBoxes.push_back(b);
 				return b;
@@ -1221,7 +1264,7 @@ namespace LegacyPointLights
 				if (c.forced || c.spot || c.beam || !c.read.portalStrict || !c.read.portalGraph)
 					continue;
 				RoomRead rooms;
-				const bool read = ReadRooms(c.light, &rooms);
+				const bool read = FedRooms(feed_, c.light, &rooms);
 				if (read && rooms.count == 0)
 					continue;  // no rooms: not limited by Light Limit Fix's room rule here
 				auto& s = states[i];

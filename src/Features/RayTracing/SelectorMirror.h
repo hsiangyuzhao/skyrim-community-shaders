@@ -11,7 +11,8 @@ namespace RayTracingSelectorMirror
 {
 	/// After the live Select: runs the frozen copy with the same arguments and compares (GpuSource[64] with kSourceOpening masked, the scan, tags,
 	/// mask entries, slot motion, slot beams, fill emitter bytes, emitter slots, decisions, stats without cpuMs), both copies on the live Select's start
-	/// tick (S3.1a-fix B1). On a difference the frozen copy's result wins completely for that frame (S3.1a-fix SF1: its sources and scan here,
+	/// tick (S3.1a-fix B1) and (54i) on the inputs the live copy gathered this frame: a difference is one of the selection's logic. A light the
+	/// engine changed while the check ran is counted on its own (Status) and replaces nothing. On a difference the frozen copy's result wins completely for that frame (S3.1a-fix SF1: its sources and scan here,
 	/// every other output through Selector::AdoptOutputs). (54g, GitHub Scientist) The comparison then goes on every frame (it stopped after the
 	/// first difference before): each differing frame uses the frozen copy's result, is counted (status, F7 sel_mirror_mismatch), and the first
 	/// frame of each of the first 8 runs of differing frames is logged field by field (54g review SF2). Returns the scan to use.
@@ -24,6 +25,7 @@ namespace RayTracingSelectorMirror
 	std::string Status();
 	/// (S3.1b B8.SF2) The game frame whose outputs the frozen copy replaced (0 = none this session).
 	std::uint32_t AdoptedFrame();
-	/// (54g) F7 sel_mirror_mismatch: differing frames since the previous trace row.
+	/// (54g) F7 sel_mirror_mismatch: differing frames since the previous trace row ((54i) same inputs, different result; frames on which the
+	/// engine changed a light during the check are not in it).
 	std::uint32_t TakeTraceMismatchFrames();
 }

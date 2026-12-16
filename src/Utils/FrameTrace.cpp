@@ -1372,7 +1372,8 @@ namespace Util::FrameTrace
 				out << "# (54g) kc_kept / kc_switches / kc_lost / kc_caught = RT casters kept in the game's sun shadow map, last completed frame: draws, render-target\n";
 				out << "#   switches, draws whose target was found changed (lost), engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded);\n";
 				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording); sel_mirror_mismatch = selector\n";
-				out << "#   Mirror Check frames that differed since the previous row (the old result used on each).\n";
+				out << "#   Mirror Check frames that differed since the previous row (the old result used on each; (54i) both copies get the same inputs, so\n";
+				out << "#   a light the game changes during the check is not counted here any more).\n";
 				out << "# (54h) detail timing: " << a_headerDetail << "\n";
 				out << "# (54h) columns after sel_mirror_mismatch = every other detail timing of the Performance Overlay (-1 = no sample yet, or it did not run):\n";
 				out << "#   ph_<stage>_* = engine stages (GPU ms, render-thread CPU ms, draws); opq_<row>_cpu_ms = the opaque rows' CPU; gp_<effect>_gpu_ms = GPU time per\n";
