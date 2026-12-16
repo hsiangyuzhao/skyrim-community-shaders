@@ -129,6 +129,16 @@ static const uint kCapDynamic = 32u;   // a character / moving instance blocked 
 static const uint kFlagNoiseGrid = 32768u;
 static const uint kFlagOwnNotDynamic = 65536u;  // (53c) Own Body Is Not a Moving Occluder (see the top)
 static const uint kFlagNearDynamic = 131072u;   // (53c) Only Near Hits Shorten the Detail History (see the top)
+// (R1 / R2, specs\spec-r1-r2.md) The new rules: every ray from the surface itself, TMin 0 (kFlagRayStart); the character table (kFlagCharTable: the
+// hidden third-person body is told by identity, not by distance). On a character pixel the rays start at the traced mesh's own point and only the
+// triangle they start on is skipped (by id); no outward shift, no inner-side release.
+static const uint kFlagRayStart = 262144u;
+static const uint kFlagCharTable = 524288u;
+#include "RayOrigin.hlsli"
+static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
+static bool g_aoRules = false;           // kFlagRayStart
+static uint3 g_aoRecv = 0xFFFFFFFFu;     // the receiving triangle (instance, geometry, primitive)
+static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = 4.0;          // (47h) CharacterAt: the probe reaches this far to either side of the pixel (units)
 static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
@@ -296,6 +306,19 @@ SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 	return s;
 }
 
+// (R1) The receiver probe (Visibility.hlsli ReceiverProbe without the surface records): of the character surfaces within a_tol of the pixel, the
+// one nearest to it, cut-outs where their alpha test keeps them.
+#define RL_ROW kChar
+#define RL_FILTER RL_F_AO_RECEIVER
+#define RL_SIGNATURE bool ReceiverProbe(float3 origin, float3 dir, float a_tol, float a_footprint, out uint o_owner, out bool o_front, out float3 o_hit)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN max(kSelfProbe - a_tol, 0.0)
+#define RL_TMAX kSelfProbe + a_tol
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK g_aoCharMask
+#include "RayLibTrace.inl"
+
 bool PointInSphere(float3 P, float4 sphere)
 {
 	const float3 d = P - sphere.xyz;
@@ -320,7 +343,7 @@ bool PointInSphere(float3 P, float4 sphere)
 #define RL_TMIN 0.0
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kCharacterMasks
+#define RL_MASK g_aoCharMask
 #include "RayLibTrace.inl"
 
 // (53c) o_own: the nearest blocker is on the pixel's own character (its committed hit's key, or the own inner-side hit).
@@ -333,7 +356,7 @@ bool PointInSphere(float3 P, float4 sphere)
 #define RL_TMIN 0.0
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kCharacterMasks
+#define RL_MASK g_aoCharMask
 #include "RayLibTrace.inl"
 
 
@@ -348,11 +371,12 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	rays += 1u;
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
+		const float charTMin = g_aoRules ? 0.0 : C.Extra.x;  // (R1)
 		float tCharacter;
 		bool unused = false;
 		bool own = false;  // (53c)
-		const float vc = self.valid ? CharacterVisibilitySelf(origin, dir, max(tMin, C.Extra.x), tMax, footprint, flags, self, tCharacter, own) :
-		                              Visibility(origin, dir, max(tMin, C.Extra.x), tMax, kCharacterMasks, footprint, flags, tCharacter, unused);
+		const float vc = self.valid ? CharacterVisibilitySelf(origin, dir, max(tMin, charTMin), tMax, footprint, flags, self, tCharacter, own) :
+		                              Visibility(origin, dir, max(tMin, charTMin), tMax, g_aoCharMask, footprint, flags, tCharacter, unused);
 		rays += 1u;
 		if (vc < v) {
 			v = vc;
@@ -510,7 +534,11 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float rayLength = C.Params.z;
 			const float bias = C.Fade.z + C.Fade.w * dist;
 			const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
-			const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
+			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
+			g_aoRules = (flags & kFlagRayStart) != 0u;              // (R1)
+			const float charTMin = g_aoRules ? 0.0 : C.Extra.x;
+			const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
 			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
 			SelfInfo self;
 			self.valid = false;
@@ -518,14 +546,37 @@ uint2 SwizzledGroup(uint2 a_group)
 			self.outerFront = true;
 			[branch] if (characters && (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1])))
 			{
-				self = CharacterAt(P, V, N);
+				[branch] if (!g_aoRules)
+				{
+					self = CharacterAt(P, V, N);
+				}
 				rays += 1u;
+			}
+			// (R1) The start on the surface itself: the traced mesh's point on a character, else the pixel moved by the depth error along Ng (the
+			// directions never go below that plane, AboveNg).
+			float3 startNew = P + N * RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
+			[branch] if (g_aoRules && characters)
+			{
+				if (firstPerson && charTable)
+					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver
+				[branch] if (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1]))
+				{
+					const float err = RayOriginTracedError(dist);
+					const float tol = charTable ? 0.75 + err : min(0.75 + 0.002 * dist, 1.75);  // Visibility.hlsli ReceiverAt
+					float3 hit = 0.0;
+					self.valid = ReceiverProbe(P + V * kSelfProbe, -V, tol, footprint, self.owner, self.outerFront, hit) ||
+					             ReceiverProbe(P + N * kSelfProbe, -N, tol, footprint, self.owner, self.outerFront, hit);
+					if (self.valid)
+						startNew = hit + N * err;
+				}
+				const bool viewModel = firstPerson && charTable && !self.valid && (asuint(DepthMask[p]) & 3u) != 0u;
+				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
 			// to kSelfGrazeOffset more for a grazing ray.
 			const float3 Noff = Ns;
-			const float3 origin = P + Noff * bias;
-			const float3 origin0 = self.valid ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
+			const float3 origin = g_aoRules ? startNew : P + Noff * bias;
+			const float3 origin0 = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
 			// (50q) The lattice test (quad / farHere) is above the noise now.
@@ -551,8 +602,8 @@ uint2 SwizzledGroup(uint2 a_group)
 				[branch] if (complete && !nearBlockedByScene && characters && (SphereOnSegment(origin0, dir, charEnd, C.Spheres[0]) || SphereOnSegment(origin0, dir, charEnd, C.Spheres[1])))
 				{
 					bool unused = false;
-					complete = self.valid ? CharacterClosestSelf(origin0, dir, max(0.0, C.Extra.x), charEnd, footprint, self, charHit, tChar, charOwn) :
-					                        ClosestBlocker(origin0, dir, max(0.0, C.Extra.x), charEnd, kCharacterMasks, footprint, charHit, tChar, unused);
+					complete = self.valid ? CharacterClosestSelf(origin0, dir, max(0.0, charTMin), charEnd, footprint, self, charHit, tChar, charOwn) :
+					                        ClosestBlocker(origin0, dir, max(0.0, charTMin), charEnd, g_aoCharMask, footprint, charHit, tChar, unused);
 					rays += 1u;
 				}
 				[branch] if (complete)
@@ -603,7 +654,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				// Offsets of the R2 sequence: the extra directions stay well spread around the first one.
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
-				const float3 originExtra = self.valid ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;
+				const float3 originExtra = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;
 				float tExtra;
 				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;

@@ -499,6 +499,8 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisAyHorizon = read("VisAyHorizon", defaults.VisAyHorizon);
 		settings.VisOtherNoTMin = read("VisOtherNoTMin", defaults.VisOtherNoTMin);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
+		settings.NewRuleRayStart = read("NewRuleRayStart", defaults.NewRuleRayStart);  // (R1 / R2)
+		settings.NewRuleCharacterTable = read("NewRuleCharacterTable", defaults.NewRuleCharacterTable);
 		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -799,6 +801,8 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
 	o_json["VisibilityRules"] = settings.VisibilityRules;  // (S4)
+	o_json["NewRuleRayStart"] = settings.NewRuleRayStart;  // (R1 / R2)
+	o_json["NewRuleCharacterTable"] = settings.NewRuleCharacterTable;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;

@@ -556,7 +556,7 @@
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(8u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
-		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
+		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
 			continue;
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
 			continue;  // the card the ray leaves
@@ -607,10 +607,10 @@
 		RL_COVER_EVENT(9u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const uint id = q.CandidateInstanceID();
-		const bool own = key == recvKey;
+		const bool own = SameCharacter(key, recvKey);
 		if (own && !VisIsHair(id))
 			continue;  // the body itself (and its other cut-outs): crossed
-		if (owner != 0u && key == owner && q.CandidateTriangleRayT() >= ownerTMax)
+		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
 			continue;
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
@@ -658,16 +658,22 @@
 #endif
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(10u, 1u);
+		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
+		[branch] if (g_aoRules)
+		{
+			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+				continue;
+		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
-			const bool own = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
+			const bool own = ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 			const bool front = q.CandidateTriangleFrontFace();
 			if (own && front == self.outerFront && t < charTMin)
 				enteredSelf = true;
 			if (t < tStart)
 				continue;
-			if (own && front != self.outerFront) {
+			if (own && front != self.outerFront && !g_aoRules) {
 				innerT = min(innerT, t);
 				continue;
 			}
@@ -681,7 +687,7 @@
 		if (budget == 0u) {
 			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
 				exceeded = true;
-				exceededOwn = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
+				exceededOwn = ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 			} else {
 				q.CommitNonOpaqueTriangleHit();
 			}
@@ -697,7 +703,7 @@
 	RL_COVER_COMMIT(q, 10u);
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		tHit = q.CommittedRayT();
-		o_own = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
+		o_own = ((q.CommittedInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 		return 0.0;
 	}
 	if (enteredSelf && innerT <= tMax) {
@@ -731,16 +737,22 @@
 #endif
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(11u, 1u);
+		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
+		[branch] if (g_aoRules)
+		{
+			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+				continue;
+		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
 		if (id == 0u) {
-			const bool own = q.CandidateInstanceContributionToHitGroupIndex() == self.owner;
+			const bool own = ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 			const bool front = q.CandidateTriangleFrontFace();
 			if (own && front == self.outerFront && t < charTMin)
 				enteredSelf = true;
 			if (t < tStart)
 				continue;
-			if (own && front != self.outerFront)
+			if (own && front != self.outerFront && !g_aoRules)
 				innerT = min(innerT, t);
 			else
 				q.CommitNonOpaqueTriangleHit();  // the search goes on with a shorter ray (closest hit)
@@ -766,7 +778,7 @@
 	bool bestOwn = false;
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
 		best = q.CommittedRayT();
-		bestOwn = q.CommittedInstanceContributionToHitGroupIndex() == self.owner;
+		bestOwn = ((q.CommittedInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u;
 	}
 	if (enteredSelf) {
 		bestOwn = innerT < best ? true : bestOwn;
@@ -928,6 +940,200 @@
 		}
 	}
 	return true;
+#	endif
+#elif RL_FILTER == RL_F_RECEIVER  // (R1) ReceiverProbe (Visibility.hlsli)
+#	if RL_PART == RL_P_AFTER_TRACE
+	float best = 1e30;
+	uint bestId = 0u, bestContribution = 0u;
+	bool bestFront = false;
+	float bestT = 0.0;
+	float2 bestBary = 0.0;
+#	elif RL_PART == RL_P_BODY
+		const float t = q.CandidateTriangleRayT();
+		if (abs(t - kBodyProbe) >= best)
+			continue;
+		const uint id = q.CandidateInstanceID();
+#if defined(RECV_CUT_SOLID)  // the sun without RT_ALPHA: the scene takes cut-outs as solid, so does the receiver
+		bool drawn = true;
+#else
+		bool drawn = id == 0u;
+#endif
+#if defined(RT_ALPHA)
+		[branch] if (id != 0u)
+		{
+			float alpha;
+			uint aflags;
+			drawn = true;
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+			{
+				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+			}
+		}
+#endif
+		if (!drawn) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			continue;
+		}
+		DBG_CAND(q, kVerdictAccepted, kRuleNone);
+		best = abs(t - kBodyProbe);
+		bestT = t;
+		bestId = id;
+		bestContribution = q.CandidateInstanceContributionToHitGroupIndex();
+		bestFront = q.CandidateTriangleFrontFace();
+		bestBary = q.CandidateTriangleBarycentrics();
+		io_r.inst = q.CandidateInstanceIndex();
+		io_r.geom = q.CandidateGeometryIndex();
+		io_r.prim = q.CandidatePrimitiveIndex();
+#	elif RL_PART == RL_P_EPILOGUE
+	if (best >= 1e30)
+		return false;
+	const float3 hitP = origin + dir * bestT;
+	io_r.behind = bestT - kBodyProbe;
+	io_r.code = bestContribution & 0xFFFFFFu;
+	const float3 flatN = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
+	[branch] if (bestId != 0u)
+	{
+		io_r.smooth = kRecvCard;
+		io_r.origin = hitP;
+		io_r.ns = flatN;
+		return true;
+	}
+	io_r.code |= kBodyFrontKnown | (bestFront ? kBodyOuterFront : 0u);
+	float3 lifted, ns;
+	[branch] if (SmoothStartAt(io_r.inst, io_r.geom, io_r.prim, bestBary, hitP, dir, lifted, ns))
+	{
+		const float3 lift = lifted - ns * kBodySmoothEps - hitP;
+		const float liftLen = length(lift);
+		io_r.origin = hitP + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0) + ns * a_err;
+		io_r.ns = ns;
+		io_r.smooth = 1u;
+	}
+	else
+	{
+		io_r.origin = hitP + flatN * a_err;
+		io_r.ns = flatN;
+		io_r.smooth = 2u;
+	}
+	return true;
+#	endif
+#elif RL_FILTER == RL_F_CHARACTER_TABLE  // (R1 / R2) CharacterTable (Visibility.hlsli)
+#	if RL_PART == RL_P_PROLOGUE
+	const uint ownKey = r.smooth != 0u ? (r.code & 0xFFFFFFu) : 0u;
+	const bool closest = (a_rules & kVisClosest) != 0u;
+	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u;
+#if defined(RT_ALPHA)
+	uint budget = kAlphaCandidateBudget;
+#if defined(RT_POLICY_HAIR_TWIN)
+	VisSheet sheet = VisSheetNew();
+#endif
+#endif
+#	elif RL_PART == RL_P_BODY
+		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+		const float t = q.CandidateTriangleRayT();
+		const bool own = ownKey != 0u && SameCharacter(key, ownKey);
+		if (a_which != 0u && own != (a_which == 1u)) {
+			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
+			continue;
+		}
+		// Self: the receiving triangle by its id.
+		if (own && q.CandidatePrimitiveIndex() == r.prim && q.CandidateGeometryIndex() == r.geom && q.CandidateInstanceIndex() == r.inst) {
+			DBG_CAND(q, kVerdictRejected, kRulePrimitive);
+			continue;
+		}
+		// Carried light: the hand and the held item by identity (R2); without R2 the old clearance.
+		if (VisCarrierSkip(key, owner, t, ownerTMax)) {
+			DBG_CAND(q, kVerdictRejected, kRuleCarrier);
+			continue;
+		}
+		const uint id = q.CandidateInstanceID();
+		bool blocks = id == 0u;
+		[branch] if (blocks && own && nearRelease && t < kVisNearReleaseT)
+		{
+			// SC51 (53ai): the receiver's own sheet within the facet scale; settled by the reference (spec-r1-r2 section 7.5).
+			float3 nh;
+			const bool side = (r.code & kBodyFrontKnown) != 0u && q.CandidateTriangleFrontFace() != ((r.code & kBodyOuterFront) != 0u);
+			if (side || (VisSmoothNormalAt(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), nh) &&
+							dot(nh, r.ns) > kVisNearReleaseCos)) {
+				DBG_CAND(q, kVerdictRejected, VIS_RULE_NEAR);
+				continue;
+			}
+		}
+		[branch] if (id != 0u)
+		{
+#if defined(RT_ALPHA)
+#if defined(RT_POLICY_HAIR_TWIN)
+			if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), t)) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+				continue;
+			}
+#endif
+			const uint prim = q.CandidatePrimitiveIndex();
+			const float2 bary = q.CandidateTriangleBarycentrics();
+			[branch] if (budget == 0u)
+			{
+				blocks = VisBudgetBlocks(id, prim, bary, dir);
+			}
+			else if (own && g_visClothCov && !VisIsHair(id))
+			{
+				blocks = VisClothBlocks(id, prim, bary, (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + t * (a_perT + g_visConePerT), dir);
+			}
+			else if (own)
+			{
+				blocks = VisOwnCutBlocks(id, prim, bary, a_footprint + t * a_perT, dir, (a_rules & kVisHairStoch) != 0u);
+			}
+			else
+			{
+				blocks = VisCutBlocks(id, prim, bary, a_footprint + t * a_perT, dir);
+			}
+			if (!blocks) {
+				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+				budget -= budget != 0u ? 1u : 0u;
+			}
+#else
+			blocks = (a_rules & kTableCutSolid) != 0u;
+#endif
+		}
+		if (blocks) {
+			DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
+			q.CommitNonOpaqueTriangleHit();
+			if (!closest)
+				q.Abort();
+		}
+#	elif RL_PART == RL_P_EPILOGUE
+	o_tHit = q.CommittedRayT();
+	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#	endif
+#elif RL_FILTER == RL_F_AO_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl)
+#	if RL_PART == RL_P_PROLOGUE
+	o_owner = 0u;
+	o_front = true;
+	o_hit = 0.0;
+#	elif RL_PART == RL_P_AFTER_TRACE
+	float best = 1e30;
+	float bestT = 0.0;
+#	elif RL_PART == RL_P_BODY
+		const float t = q.CandidateTriangleRayT();
+		if (abs(t - kSelfProbe) >= best)
+			continue;
+		const uint id = q.CandidateInstanceID();
+		bool drawn = id == 0u;
+#if defined(RT_ALPHA)
+		[branch] if (id != 0u)
+		{
+			drawn = RL_AlphaBlocks(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint);
+		}
+#endif
+		if (!drawn)
+			continue;
+		best = abs(t - kSelfProbe);
+		bestT = t;
+		o_owner = q.CandidateInstanceContributionToHitGroupIndex();
+		o_front = q.CandidateTriangleFrontFace();
+		g_aoRecv = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+#	elif RL_PART == RL_P_EPILOGUE
+	o_hit = origin + dir * bestT;
+	return best < 1e30;
 #	endif
 #elif RL_FILTER == RL_F_AO_PROBE_CHARACTER  // ProbeCharacter (TraceAOCS.hlsl)
 #	if RL_PART == RL_P_PROLOGUE

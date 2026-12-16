@@ -194,6 +194,7 @@ set(CS_RT_RAYLIB_INCLUDE
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/Visibility.hlsli"
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"  # (R1) the one ray start
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharacterNormals.hlsli"  # (S1.2) included by Visibility.hlsli
     ${CS_RT_RAYLIB_INCLUDE}
 )

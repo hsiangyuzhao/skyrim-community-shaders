@@ -524,6 +524,20 @@ namespace RayTracingCharacterCore
 				out.weights[i] = w;
 			}
 		}
+		// (R2) A hand part: the drawn vertices' weight on hand and finger bones.
+		if (skin) {
+			double onHand = 0.0, all = 0.0;
+			for (std::uint32_t v = 0; v < vertexCount; ++v) {
+				if (vertexPartition[v] == 0xFF)
+					continue;
+				for (int i = 0; i < 4; ++i) {
+					const float w = geometry->vertices[v].weights[i];
+					all += w;
+					onHand += f.bones[(geometry->vertices[v].bones >> (8 * i)) & 0xFFu].hand ? w : 0.0f;
+				}
+			}
+			o_out.hand = onHand > 0.5 * all;
+		}
 		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS).
 		{
 			const std::uint32_t normalOffset = (flags & V::VF_NORMAL) ? V::Offset(descBits, V::kNormal) : UINT32_MAX;
@@ -679,6 +693,10 @@ namespace RayTracingCharacterCore
 		draw.supersededBy = a_shape.replacedBy;  // (53k) a retiring shape's replacement (Update in Place); kInvalidSkin otherwise
 		draw.npc = a_npc;
 		draw.owner = a_owner;
+		if (a_shape.carried) {  // (R2)
+			draw.owner ^= kCarriedKey;
+			draw.group |= grouped ? kCarriedGroup : 0u;
+		}
 		draw.reuse = a_shape.reuse && !rebase;  // (45l) last frame's BLAS: no bones uploaded
 		if (!draw.reuse) {
 			const std::size_t at = o_bones.size();

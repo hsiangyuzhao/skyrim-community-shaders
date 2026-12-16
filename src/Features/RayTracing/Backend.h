@@ -511,6 +511,7 @@ namespace RayTracingRT
 	};
 	static_assert(sizeof(FogTraceConstants) == 48 * 4, "FogTraceConstants must match TraceFogCS.hlsl");
 	inline constexpr std::uint32_t kFogFlagInterior = 1u;  // TraceFogCS kFlagInterior
+	inline constexpr std::uint32_t kFogFlagRayStart = 2u, kFogFlagCharTable = 4u;  // (R1 / R2) TraceFogCS
 
 	/// (49b) RT fog this frame: the sun pass (exteriors) and / or the point-light pass (needs this frame's point-light sources). Recorded in
 	/// its own list after the reflection list, signalling the fourth fence; written into texture set `set` (0 / 1, alternating per frame:

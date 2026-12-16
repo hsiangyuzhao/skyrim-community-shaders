@@ -20,6 +20,7 @@ namespace RayTracingCharacterCore
 	struct BoneFacts
 	{
 		bool present = false;  // the bone node exists
+		bool hand = false;     // (R2) a hand or finger bone, by its name
 		Xform world;
 		Xform skinToBone;
 	};
@@ -153,6 +154,7 @@ namespace RayTracingCharacterCore
 		std::uint32_t triangles = 0;
 		std::uint32_t remappedVertices = 0;  // (54j) drawn vertices the old and the new bone rule read differently (whichever is in use)
 		bool grouped = false;
+		bool hand = false;  // (R2) more than half of its drawn skin weight is on hand / finger bones
 		std::vector<float> matrices;
 		double origin[3]{};
 		// (S1.1b) Capture-time hair twins: the rest positions the Backend's per-frame rule samples (kHairTwinSamples; cut-outs only).
@@ -185,12 +187,16 @@ namespace RayTracingCharacterCore
 		const char* name = nullptr;
 		RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
 		bool reuse = false;
+		bool carried = false;  // (R2) drawn in its character's carried group (hands, held items)
 	};
 	struct DrawActor
 	{
 		std::uint32_t serial = 0;
 		double origin[3]{};
 	};
+	/// (R2, specs\spec-r1-r2.md) The carried group of a character: its own merged BLAS and instance, key ^ kCarriedKey (Visibility.hlsli), so a light
+	/// the character carries skips its hand and the held item by identity. Keys are small (Characters::Owners, 1..): bit 23 is free.
+	inline constexpr std::uint32_t kCarriedKey = 0x800000u, kCarriedGroup = 0x80000000u;
 	/// CollectDraws' add: one shape's draw (and its bones unless reused). Nothing for an undrawable shape.
 	void AddDraw(const DrawShape& a_shape, const DrawActor& a_actor, bool a_npc, std::uint32_t a_owner, std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones);
 }

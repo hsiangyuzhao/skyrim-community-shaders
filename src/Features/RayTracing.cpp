@@ -304,6 +304,9 @@ namespace
 	constexpr std::uint32_t kAOTraceCaptureHit = 16384u;     // (50p) TraceAOCS: Capture RTAO Frames: u2 holds the long ray's blocker record instead
 	constexpr std::uint32_t kAOTraceNoiseGrid = 32768u;      // (50q) TraceAOCS: Broad Term: Noise on the Traced Pixels' Own Grid (partial broad rates)
 	constexpr std::uint32_t kAOTraceOwnNotDynamic = 65536u;  // (53c) TraceAOCS: Own Body Is Not a Moving Occluder
+	constexpr std::uint32_t kAOTraceRayStart = 262144u, kAOTraceCharTable = 524288u;              // (R1 / R2) TraceAOCS kFlagRayStart / kFlagCharTable
+	constexpr std::uint32_t kReflectTraceRayStart = 0x200000u, kReflectTraceCharTable = 0x400000u;  // (R1 / R2) TraceReflectCS
+	constexpr std::uint32_t kPointSourceCarriedHand = 1u << 24;                                     // (R2) PLSource.Info.w above the key (Visibility.hlsli)
 	constexpr std::uint32_t kAOTraceNearDynamic = 131072u;   // (53c) TraceAOCS: Only Near Hits Shorten the Detail History (.b far-only code)
 	constexpr std::uint32_t kAOFlagNormalDebug = 128u;       // (47k) RTAOCompositeCS: t5 holds this frame's Smooth Normals debug view
 	// (47l) RTAO: Temporal v2. (TraceAOCS 2048 = the removed Blue-Noise Rays: never set since 47m.)
@@ -1823,6 +1826,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
+	characters.SetSplitCarried(NewCharacterTable());  // (R2)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
@@ -4011,7 +4015,7 @@ void RayTracing::RunFrame()
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u);
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
-	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
+	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
 	std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
 	input.constants.params[3] = kMaxRayLength;
 	input.constants.renderSize[0] = static_cast<float>(width);
@@ -4060,10 +4064,13 @@ void RayTracing::RunFrame()
 	// (53ac) The sun's own-body rule reads the scene's character surface records too (made this frame only when someone asks).
 	// (53ac) and DepthMask's skin mark (PrepareCS RT_BODY_MARK): the rule is for opaque skin receivers only (a hair / cut-out pixel over the
 	// scalp would otherwise take the scalp's smooth start and own-body skip). Made for the sun too, the point flags untouched.
-	if (CharacterNormalsWanted(traceFlags, 0u, 0u, 0u))
+	if (CharacterNormalsWanted(traceFlags, 0u, 0u, 0u) || (NewRayStart() && !skinDraws.empty()))  // (R1) the receiver's smooth start
 		input.characterNormals = true;  // (S1.2, D4) the sun's part (53ac own body, 53ao VisNearOthers' entering test), ORed onto the point pass's
 	if (traceFlags & kFlagSunOwnBody)
 		bodyMarkThisFrame = true;
+	// (R2) The view model in first person: the actor mark (DepthMask bit 1; the reflection and AO traces read it too).
+	if (NewCharacterTable() && (traceFlags & kFlagFirstPerson))
+		bodyMarkThisFrame = bodyClothMark = true;
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
 	// (47r) "Point Lights: Reuse the Sun's Surface Probe Everywhere" (PointProbeShareAll): the non-alpha variant too (Low / Medium
@@ -5382,7 +5389,7 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
-	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53az) + the rules word (TraceHairCS: the 53az cut-out policies)
+	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53az) + the rules word (TraceHairCS: the 53az cut-out policies)
 	std::memcpy(&c.params[2], &pointFlags, sizeof(float));
 	c.params[3] = static_cast<float>(tag);
 	std::copy_n(a_input.constants.toSun, 3, c.sun);
@@ -6754,7 +6761,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// the player's body is never tested against its own lights; the first-person arm would cover most of the view).
 	{
 		auto* playerCamera = RE::PlayerCamera::GetSingleton();
-		config.playerCarrier = playerCamera && !playerCamera->IsInFirstPerson();
+		// (R2) In first person too once the player's hand and held item are told by identity (the carried group).
+		config.playerCarrier = playerCamera && (!playerCamera->IsInFirstPerson() || (NewCharacterTable() && characters.PlayerHasCarriedHand()));
 	}
 	// (53z) The Ray Probe: a probe frame labels every source slot (its light list).
 	const bool labelSlots = rayProbeEnabled && rayProbeRequested.load();
@@ -6771,6 +6779,13 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
 	// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
 	RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
+	// (R2) A source whose carrier has a hand in its carried group: the traces skip that group by identity (Visibility.hlsli VisCarrierSkip), else the
+	// carrier clearance. Set after the selection: its outputs stay comparable with the frozen selector's.
+	if (NewCharacterTable()) {
+		for (std::uint32_t i = 0; i < scan && i < pointSources.size(); ++i)
+			if (const std::uint32_t owner = pointSources[i].info[3] & 0xFFFFFFu; owner != 0 && characters.HasCarriedHand(owner))
+				pointSources[i].info[3] |= kPointSourceCarriedHand;
+	}
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
 	{
@@ -7021,7 +7036,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointNextCamera[1] = a_camY;
 	pointNextCamera[2] = a_camZ;
 	c.params[0] = static_cast<float>(scan + 256u * bodyRules);  // (53t) scan <= 64; the shader takes the low 8 bits
-	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * settings.RulesWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
+	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TracePointLightsCS PLFrame / g_visAy)
 	std::memcpy(&c.params[2], &flags, sizeof(float));
 	// (53al) K | Hair Shadow Density (the density x 255 << 5) | Own Clothing Cut-outs: Average Coverage (the latter needs the body rules' receiver).
 	std::uint32_t paramWord = K;
@@ -7091,7 +7106,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
 	a_input.pointLights = &pointInput;
 	// (53v) Own Body: Smooth-Surface Ray Start reads the scene's character normals buffer (made this frame only when asked).
-	a_input.characterNormals = CharacterNormalsWanted(0u, flags, bodyRules, paramWord);  // (S1.2, D4) the point pass's part (53v smooth start / debug view, 53ao)
+	a_input.characterNormals = CharacterNormalsWanted(0u, flags, bodyRules, paramWord) || (NewRayStart() && (flags & kPointFlagCharacters) != 0u);  // (S1.2, D4) the point pass's part (53v smooth start / debug view, 53ao)
 	pointK = K;
 	return true;
 }
@@ -8675,6 +8690,7 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		flags |= kAOTraceOwnNotDynamic;
 	if (settings.AOSteadyDetail && settings.AOSteadyNearHits)
 		flags |= kAOTraceNearDynamic;
+	flags |= (NewRayStart() ? kAOTraceRayStart : 0u) | (NewCharacterTable() ? kAOTraceCharTable : 0u);  // (R1 / R2)
 	// (49a) RT Specular Occlusion: the trace also writes the bent normal (its shared texture at render size). Off (or failed): the
 	// texture goes, the trace writes nothing there (null UAV) and the composite keeps the scalar specular AO.
 	specOccTracedThisFrame = false;
@@ -8868,6 +8884,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 		flags |= kReflectTraceTerrain;
 	if (settings.ReflectionsRoughSolid)
 		flags |= kReflectTraceRoughSolid;  // (48d)
+	flags |= (NewRayStart() ? kReflectTraceRayStart : 0u) | (NewCharacterTable() ? kReflectTraceCharTable : 0u);  // (R1 / R2)
 	// (53f) Water mirror rays: last frame's water height prep (after last frame's water draws) is this frame's input; with no prep last frame
 	// (no water drawn, or the texture just made) the water class stays off (a stale height is never traced).
 	reflWaterTraced = false;
@@ -11039,7 +11056,8 @@ void RayTracing::PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun)
 	c.grid[0] = g.x;
 	c.grid[1] = g.y;
 	c.grid[2] = g.z;
-	c.grid[3] = interior ? RayTracingRT::kFogFlagInterior : 0u;
+	c.grid[3] = (interior ? RayTracingRT::kFogFlagInterior : 0u) | (NewRayStart() ? RayTracingRT::kFogFlagRayStart : 0u) |
+	            (NewCharacterTable() ? RayTracingRT::kFogFlagCharTable : 0u);  // (R1 / R2)
 	c.zParams[0] = g.zParams[0];
 	c.zParams[1] = g.zParams[1];
 	c.zParams[2] = g.zParams[2];

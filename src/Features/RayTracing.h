@@ -898,6 +898,10 @@ public:
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
 		bool CrashDiagnostics = false;
+		// (R1 / R2, specs\spec-r1-r2.md) The new rules' families, running only with Visibility Rules = New (RayTracing::NewRuleBits). Diagnostics:
+		//   NewRuleRayStart "New Rules: Ray Start (R1)", NewRuleCharacterTable "New Rules: Character Table (R2)" (needs R1).
+		bool NewRuleRayStart = true;
+		bool NewRuleCharacterTable = true;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
@@ -1371,9 +1375,27 @@ public:
 	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 in the Old build). Runs the D1 record translation (ContractForwardCS) and
 	/// binds records A / B (t54 / t58) when this frame's hair layer or point ids changed since the last translation.
 	[[nodiscard]] std::uint32_t ContractStrictBits();
+	/// (R1 / R2) The new rules in effect: bit 0 the ray start, bit 1 the character table. Only with Visibility Rules = New, saved and in this
+	/// session's build; switching the setting back to Old takes the producers back at once (Lighting's reader changes at the next start).
+	[[nodiscard]] std::uint32_t NewRuleBits() const
+	{
+		if (settings.VisibilityRules != 1u || !VisibilityContractCompiled() || !settings.NewRuleRayStart)
+			return 0u;
+		return settings.NewRuleCharacterTable ? 3u : 1u;
+	}
+	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
+	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }
+	/// The traces' rules word (Params.y >> 10): Settings::RulesWord + RayOrigin.hlsli kRulesRayStart / kRulesCharTable / kRulesCarried.
+	[[nodiscard]] std::uint32_t TraceRulesWord() const
+	{
+		const std::uint32_t bits = NewRuleBits();
+		return settings.RulesWord() | (bits << 10) | ((bits & 2u) << 11);
+	}
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
+		if (loaded && NewCharacterTable() && RtWanted())
+			return true;  // (R2) the view model's pixels are told by it in first person
 		return loaded && settings.PointBodyClothMark && settings.PointBodyCloth && (settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointLights && RtWanted();
 	}
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's

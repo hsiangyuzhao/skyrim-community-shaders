@@ -181,6 +181,12 @@ namespace RayTracingCharacters
 				RequestFlush();
 			skipOverlays_ = a_on;
 		}
+		/// (R2) The character table: hands and held items are drawn in their character's carried group (CharacterCore::kCarriedKey). Every frame's
+		/// CollectDraws reads it: no re-capture.
+		void SetSplitCarried(bool a_on) { splitCarried_ = a_on; }
+		/// (R2) The last CollectDraws put a hand part of this character (Owners' key) into a carried group: its lights can skip the hand by identity.
+		[[nodiscard]] bool HasCarriedHand(std::uint32_t a_key) const { return std::find(carriedHands_.begin(), carriedHands_.end(), a_key) != carriedHands_.end(); }
+		[[nodiscard]] bool PlayerHasCarriedHand() const { return playerCarriedHand_; }
 		/// (53k) "Keep Materials When Characters Refresh": a content-only re-capture keeps the old shape's material and attribute range.
 		void SetKeepMaterials(bool a_on) { keepMaterials_ = a_on; }
 		/// (49h) "Hair: Ignore Faint Strands in RT": strict kGreater alpha thresholds and hair cards cut at alpha 0.5. A change re-captures
@@ -225,6 +231,9 @@ namespace RayTracingCharacters
 		void CollectDraws(std::vector<RayTracingRT::SkinDraw>& o_draws, std::vector<float>& o_bones) const;
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
 		[[nodiscard]] const std::vector<std::pair<const void*, std::uint32_t>>& Owners() const { return owners_; }
+		bool splitCarried_ = false;  // (R2) SetSplitCarried
+		mutable std::vector<std::uint32_t> carriedHands_;  // (R2) the keys with a hand part in their carried group (CollectDraws)
+		mutable bool playerCarriedHand_ = false;
 		/// After this frame's trace was submitted (or skipped): releases the retiring shapes.
 		void EndFrame(RayTracingRT::Backend& a_backend);
 		void ReleaseAll(RayTracingRT::Backend& a_backend);
@@ -326,6 +335,7 @@ namespace RayTracingCharacters
 			SigParts parts{};
 			std::uint32_t triangles = 0;
 			std::uint32_t remappedVertices = 0;  // (54j) CharacterCore::SkinOut
+			bool hand = false;                   // (R2) CharacterCore::SkinOut
 			float samples[kContentSamples * 3]{};
 			bool face = false;
 			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;

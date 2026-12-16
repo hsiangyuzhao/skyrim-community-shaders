@@ -61,7 +61,8 @@ void RayTracing::DrawSettings()
 			settings.VisibilityRules = static_cast<std::uint32_t>(rule);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How lit surfaces read the ray-traced lamp and hair shadows. Old: as before. New: the same answers through the new shared");
-			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New is designed to match Old for now; verify with the Mirror view.");
+			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New also runs the new shadow rules, one family at a");
+			ImGui::Text("  time under Diagnostics > New Rules: shadows start at the surface itself, and who shadows whom is told by identity.");
 			ImGui::Text("Switching recompiles the lighting shaders once (about 25 min), then it is cached. Takes effect at the next start: save,");
 			ImGui::Text("  then restart the game. It never recompiles while you play.");
 		}
@@ -896,6 +897,30 @@ void RayTracing::DrawDiagnostics()
 				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "Status: %s", skinStatus.c_str());
 			else
 				ImGui::TextDisabled("Status: %s", skinStatus.c_str());
+		}
+		// (R1 / R2) The new rules' families (alphabetical: after Merged Skin Dispatch, before Ray Probe). Saved.
+		ImGui::SeparatorText("New Rules");
+		ImGui::Checkbox("New Rules: Character Table (R2)", &settings.NewRuleCharacterTable);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: who shadows whom on and around characters is told by identity, not by distance. In first person your body's shadow no longer");
+			ImGui::Text("  stops 1.4 m around the camera and people next to you keep theirs; your arms are never shadowed by the hidden body. A carried");
+			ImGui::Text("  torch is not blocked by the hand and the torch, but by the rest of its carrier. Characters also shadow the light of lamps in");
+			ImGui::Text("  the fog and the sun on things seen in reflections. Off: the old distances. Needs New Rules: Ray Start.");
+		}
+		ImGui::Checkbox("New Rules: Ray Start (R1)", &settings.NewRuleRayStart);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: every shadow, ambient occlusion and reflection ray starts on the surface itself, so shadows touch what casts them (feet, cups,");
+			ImGui::Text("  clothes on skin, fingers). Off: rays start a few units away, as before.");
+		}
+		{
+			const std::uint32_t bits = NewRuleBits();
+			const char* why = bits == 3u                         ? "both families run" :
+			                  bits == 1u                         ? "ray start runs; character table is switched off" :
+			                  settings.VisibilityRules != 1u     ? "off: Visibility Rules (top of this page) is Old" :
+			                  !VisibilityContractCompiled()      ? "off until a restart: Visibility Rules was Old at launch" :
+			                                                       "off: New Rules: Ray Start is switched off (the character table needs it)";
+			const bool hand = characters.PlayerHasCarriedHand();
+			ImGui::TextWrapped("Status: %s.%s", why, bits != 3u ? "" : hand ? " Your hand and held item are told by identity." : " Your hands are not a separate part here: your own light keeps the old distance rule.");
 		}
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);

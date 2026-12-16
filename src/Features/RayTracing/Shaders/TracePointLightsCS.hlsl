@@ -874,7 +874,7 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	const float3 toTarget = g.rayTarget - P;
 	const float ndl = dot(NRank, toTarget) * rsqrt(max(dot(toTarget, toTarget), 1e-6));
 	g.offset = bias;
-	[branch] if ((flags & kFlagGrazeOffset) && !g.beamLike)
+	[branch] if ((flags & kFlagGrazeOffset) && !g.beamLike && (g_visAy & kRulesRayStart) == 0u)  // (R1) bias is the error bound there
 	{
 		g.offset = bias * (1.0 + saturate(1.0 - ndl / kGrazeStart));  // (49m) Grazing-Angle Offset
 	}
@@ -900,6 +900,141 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	return g;
 }
 
+// (R1 / R2, specs\spec-r1-r2.md) SlotRay under the new rules: one start (ReceiverStart), the horizon of a smooth receiver, the scene ray and one character
+// query from that start. World surfaces need no dark-side rule: the surface blocks a ray that goes into it when it is in the scene. Beam rays cull
+// front faces, so they keep the plane test (48a).
+static bool g_viewModel = false;  // (R2) set in main: the pixel is the first-person view model, which the hidden third-person body never shadows
+bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
+	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
+{
+	float sn, cs;
+	sincos(6.2831853 * u.y, sn, cs);
+	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
+	const float3 origin = ReceiverStart(recv, P, N, g_roDepthErr, g_roTracedErr, target - P);
+	const float3 L = target - origin;
+	const float len = length(L);
+	const float3 dir = L / max(len, 1e-3);
+	o_len = len;
+	o_tHit = 0.0;
+	o_skip = false;
+	o_shadow = 1.0;
+	float tMax = len - asfloat(src.Info.y);
+	if (g.beamLike)
+		tMax = min(tMax, ExitDistance(origin, dir));
+	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp: the self cell aims where the shading does.
+	const bool aimLamp = RecvIsCharacter(recv) && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
+	float3 dirO = dir;
+	float tMaxO = tMax, lenO = len;
+	[branch] if (aimLamp)
+	{
+		const float3 Lc = src.PosRadius.xyz - origin;
+		const float lc = length(Lc);
+		const float3 nc = Lc / max(lc, 1e-3);
+		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+		const float3 Tc = normalize(cross(helperC, nc));
+		const float3 Bc = cross(nc, Tc);
+		const float3 LO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)) - origin;
+		lenO = length(LO);
+		dirO = LO / max(lenO, 1e-3);
+		tMaxO = lenO - asfloat(src.Info.y);
+	}
+	const bool below = (RecvHasHorizon(recv) && dot(recv.ns, dirO) <= 0.0) || (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, dir) <= 0.0);
+#if defined(PL_DEBUG)
+	DbgLightStore3(2u, origin);
+	DbgLightStore3(5u, origin - P);
+	DbgLightStore(8u, asuint(length(origin - P)));
+	DbgLightStore(9u, asuint(tMax));
+	DbgLightStore(10u, asuint(0.0));
+	DbgLightStore(11u, asuint(len));
+	DbgLightStore3(12u, target);
+	DbgLightStore3(15u, dir);
+	DbgLightStore(40u, asuint(u.x));
+	DbgLightStore(41u, asuint(u.y));
+	DbgLightStore(42u, asuint(g.emitter));
+	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u) | (RecvIsCharacter(recv) ? kPLStatusOwn : 0u) | (below ? kPLStatusInto : 0u) |
+			   ((tMax <= 0.0 && !below) ? kPLStatusSkip : 0u));
+#endif
+	if (tMax <= 0.0 && !below) {
+		o_skip = true;  // the surface is inside the fixture clearance: lit
+		return false;
+	}
+	g_visTrans = 1.0;
+	g_visTransmit = g_visTransmitOn;
+	float tHit = 0.0;
+	const float footprint = dist * 2.0 * C.RenderSize.w;
+	bool blocked = below;
+	[branch] if (!below)
+	{
+		DBG_RAY(kRayScene);
+		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+		rays += 1u;
+#if defined(PL_DEBUG)
+		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
+#endif
+	}
+	[branch] if (!blocked && characters)
+	{
+		// kSourceNoPlayer: the player's own light in first person while the hand can't be told by identity (no carrier key).
+		const bool noPlayer = g_viewModel || (src.Info.x & kSourceNoPlayer) != 0u;
+		uint mask = 0u;
+		if ((flags & kFlagCharCull) != 0u && !aimLamp) {
+			mask = ((!noPlayer && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) ? kPlayerMask : 0u) | (SphereOnSegment(origin, dir, tMax, C.Spheres[1]) ? kOthersMask : 0u);
+		} else {
+			mask = noPlayer ? kOthersMask : kCharacterMasks;
+		}
+		[branch] if (mask != 0u)
+		{
+			const uint owner = src.Info.w & kOwnerMask;
+			const float clearance = max(C.Extra.w, 0.0);
+			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
+			g_visConePerT = g.emitter / max(len, 1.0);
+			DBG_RAY(kRayBody);
+			blocked = CharacterTable(recv, origin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, max(lenO - clearance, 0.0), rules, footprint, 0.0, tHit);
+			rays += 1u;
+#if defined(PL_DEBUG)
+			DbgLightOr(kPLStatusCharTest);
+			DbgListRay(origin, dirO, 0.0, tMaxO, mask, kRayListChar);
+#endif
+			[branch] if (aimLamp && !blocked)
+			{
+				DBG_RAY(kRayCharacter);
+				blocked = CharacterTable(recv, origin, dir, tMax, mask, 2u, owner, max(len - clearance, 0.0), rules, footprint, 0.0, tHit);
+				rays += 1u;
+			}
+		}
+	}
+	g_cntBudgetRays += g_visRayBudget ? 1u : 0u;
+	g_visRayBudget = false;
+	// (53ax) A lit sample behind coverage candidates: a partial shadow without one blocker.
+	g_visTransmit = false;
+	[branch] if (g_visTrans < 1.0 && !blocked)
+	{
+		blocked = true;
+		tHit = 0.0;
+		o_shadow = 1.0 - g_visTrans;
+#if defined(PL_DEBUG)
+		if (g_dbgPix) {
+			g_dbgHit = true;
+			g_dbgHitClass = kPartTransmit;
+			g_dbgHitT = 0.0;
+		}
+#endif
+	}
+	g_visTrans = 1.0;
+#if defined(PL_DEBUG)
+	if (below && g_dbgPix) {
+		g_dbgHit = true;
+		g_dbgHitClass = kPartNoRay;
+		g_dbgHitT = 0.0;
+	}
+	DbgLightStore(18u, asuint(tHit));
+	DbgLightStore(19u, asuint(o_shadow));
+	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
+#endif
+	o_tHit = tHit;
+	return blocked;
+}
+
 // (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
 // the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
 // inside the fixture clearance (lit, no ray). darkN / darkLimit: Consistent Dark Side's normal and N.L limit (48k: NRank, 0).
@@ -913,6 +1048,10 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
 	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
+	[branch] if ((g_visAy & kRulesRayStart) != 0u)  // (R1 / R2)
+	{
+		return SlotRayNew(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
+	}
 	// (53ay) kVisAyHorizon on an opaque character receiver with a smooth (or flat) start: every ray of the sample starts from the Hanika-lifted
 	// surface and every surface test uses its interpolated normal Ns, not the 1-pixel depth normal -- that normal is one facet's, so with a
 	// grazing light whole triangles went lit / dark together and flipped as the cone sample moved (cells in Raw Rays under the soft top light).
@@ -1321,8 +1460,9 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	float4 vis = 1.0;
 	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
 	const float3 N = float3(0.0, 0.0, 1.0);
-	const float3 origin = W + N * (C.Bias.x + C.Bias.y * waterDist);
-	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && waterDist < kFirstPersonNear);
+	const bool newRules = (g_visAy & kRulesRayStart) != 0u;  // (R1) the error bound of the water surface's own depth
+	const float3 origin = W + N * (newRules ? RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * waterDist);
+	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kFirstPersonNear));  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
 	[unroll] for (uint k = 0u; k < 4u; ++k)
 	{
@@ -1356,7 +1496,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		float tMax = len - asfloat(src.Info.y);
 		if (beamLike)
 			tMax = min(tMax, ExitDistance(origin, dir));
-		if (tMax <= 1.0)
+		if (tMax <= (newRules ? 0.0 : 1.0))
 			continue;
 		float tHit;
 		bool blocked = LightVisibilityB(kLvPointWater)(origin, dir, tMax, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
@@ -1369,7 +1509,12 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 			if (test) {
 				const uint owner = src.Info.w & 0xFFFFFFu;
 				const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
-				if (owner != 0u)
+				[branch] if (newRules)
+				{
+					BodyRecv none = BodyRecvUnknown();
+					blocked = CharacterTable(none, origin, dir, tMax, ownLight ? kOthersMask : kCharacterMasks, 0u, src.Info.w & kOwnerMask, ownerTMax, 0u, footprint, 0.0, tHit);
+				}
+				else if (owner != 0u)
 					blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, a_charTMin, footprint, owner, ownerTMax, tHit);
 				else
 					blocked = Blocked(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, a_charTMin, footprint, RAY_FLAG_NONE, tHit);
@@ -1738,13 +1883,30 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
 	// switch on is the bit a mark) and its switches.
 	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
-	const bool characters = (flags & kFlagCharacters) && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+	const bool newRules = (g_visAy & kRulesRayStart) != 0u;    // (R1)
+	const bool charTable = (g_visAy & kRulesCharTable) != 0u;  // (R2)
+	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
+	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
+	g_roTracedErr = RayOriginTracedError(dist);
+	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
 	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
 	// finds a character at the pixel itself (before the ranking, which the rules change); the probe's answer is the receiver for its rays.
 	BodyRecv recv = BodyRecvUnknown();  // (53r) the receiving character (probed on first need)
 	uint bodyProbeRays = 0u;
-	[branch] if (bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
+	// (R1) One receiver probe for every pixel inside a character's bounds (opaque and cut-out); the old rules' probes are skipped. (R2) The hidden
+	// third-person body is never a receiver in first person; an actor pixel of no other actor is the view model.
+	[branch] if (newRules && characters)
+	{
+		recv.code = 0u;
+		[branch] if (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin))
+		{
+			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w, bodyProbeRays);
+		}
+		g_viewModel = firstPerson && charTable && !RecvIsCharacter(recv) && (asuint(DepthMask[p]) & 3u) != 0u;
+		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
+	}
+	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
 	{
 #if defined(PL_DEBUG)
 		g_dbgLight = g_dbgProbePx ? kProbeRecvLight : 0xFFFFFFFFu;
@@ -1764,7 +1926,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (movement start, a fast turn, hair edges) is a body receiver when this frame's probe finds an opaque character surface at the pixel itself
 	// (within kVisRecvOnCard behind it) and no drawn cut-out lies at the pixel (a card over the skin keeps the hair / clothing rules).
 	bool ayAdded = false;
-	[branch] if ((g_visAy & kVisAyThisFrame) != 0u && !bodyPixel && recv.code == kBodyKeyUnknown && characters && softCut &&
+	[branch] if (!newRules && (g_visAy & kVisAyThisFrame) != 0u && !bodyPixel && recv.code == kBodyKeyUnknown && characters && softCut &&
 				 (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u &&
 				 (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))
 	{
@@ -1882,7 +2044,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 	}
 
-	const float bias = C.Bias.x + C.Bias.y * dist;
+	const float bias = newRules ? g_roDepthErr : C.Bias.x + C.Bias.y * dist;
 	const float n0 = InterleavedGradientNoise(float2(p), PLFrame());
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), PLFrame() * 7u + 3u);
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
@@ -1914,7 +2076,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// character the probe missed (then kTMinAll: the old rule). A pixel inside the bounds the body rules did not probe (their switches off)
 	// gets its own key probe here (alpha-tested keys and the on-body tolerance, as item 4's hair / clothing probe), kept apart from recv so no
 	// other rule changes. Outside the bounds (every traced character lies inside its sphere): a world surface.
-	[branch] if ((paramWord & kParamOtherTMin0) != 0u && characters)
+	[branch] if (!newRules && (paramWord & kParamOtherTMin0) != 0u && characters)
 	{
 		uint code = recv.code;
 		[branch] if (code == kBodyKeyUnknown && (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)))

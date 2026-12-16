@@ -67,6 +67,7 @@ static const uint kFlagCharNearest = 32768u;
 // rays (interiors and Sun Shadows Off: the pass runs for this view alone and nothing reads its .x).
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
+#include "RayOrigin.hlsli"  // (R1)
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -333,6 +334,9 @@ static const uint kSunTMinAll = 0xFFFFFFFFu;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
 ByteAddressBuffer CharSurfaceTable : register(t7);
+#	if !defined(RT_ALPHA)
+#		define RECV_CUT_SOLID
+#	endif
 #	include "Visibility.hlsli"
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
 static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame's probe alone (kVisAyThisFrame)
@@ -443,6 +447,17 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 {
 #if defined(RT_CHARACTERS)
+	[branch] if ((g_visAy & kRulesRayStart) != 0u)
+	{
+		return ReceiverStart(g_sunRecv, P, N, g_roDepthErr, g_roTracedErr, L);
+	}
+#else
+	[branch] if (((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u)
+	{
+		return P + N * g_roDepthErr;
+	}
+#endif
+#if defined(RT_CHARACTERS)
 	[branch] if ((g_visAy & kVisAyHorizon) != 0u && (asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth != 0u)
 	{
 		return g_sunRecv.origin + g_sunRecv.ns * a_bias + L * (a_bias * 0.5);
@@ -506,6 +521,16 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 {
 	tHit = 0.0;
 	bool blocked;
+#if defined(RT_CHARACTERS)
+	// (R1) The horizon: a sample below the receiver's smooth tangent plane is blocked by the surface itself, at its start.
+	const bool newRules = (g_visAy & kRulesRayStart) != 0u;
+	[branch] if (newRules && RecvHasHorizon(g_sunRecv) && dot(g_sunRecv.ns, dir) <= 0.0)
+	{
+		tHit = g_roTracedErr;
+		outFlags |= kOutCharacter;
+		return true;
+	}
+#endif
 	DBG_RAY(kRaySunScene);
 #if defined(RT_ALPHA)
 	[branch] if (closest)
@@ -528,6 +553,26 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	DBG_RAY(kRaySunChar);
 #endif
 #if defined(RT_CHARACTERS)
+	// (R1 / R2) One character query from the same start (Visibility.hlsli CharacterTable). SIGMA: the nearest of both blockers.
+	[branch] if (newRules)
+	{
+		const bool nearest = closest && (asuint(C.Params.z) & kFlagCharNearest) != 0u;
+		[branch] if (charMask != 0u && (!blocked || nearest))
+		{
+			const uint sf = asuint(C.Params.z);
+			const uint rules = (nearest ? kVisClosest : 0u) | ((sf & kFlagSunNearRelease) != 0u ? kVisNearRelease : 0u) |
+			                   ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;
+			float tChar;
+			DBG_RAY(kRaySunChar);
+			[branch] if (CharacterTable(g_sunRecv, origin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
+			{
+				outFlags |= blocked ? 0u : kOutCharacter;
+				tHit = tChar;
+				blocked = true;
+			}
+		}
+		return blocked;
+	}
 	// (50i, kFlagCharNearest: SIGMA mode only, the closest-hit ray) The character ray reports the nearest character blocker: closest hit
 	// when the scene ray is free, and where the scene ray is blocked a character in front of that blocker (TMax = the scene's hit) shortens
 	// tHit. Whether the pixel is blocked never changes (only the distance SIGMA turns into the penumbra width).
@@ -728,6 +773,9 @@ groupshared float gsT[64];
 	float3 origin = 0.0, L = 0.0, T = 0.0, B = 0.0;
 	float n0 = 0.0, n1 = 0.0, footprint0 = 0.0;
 	uint charMask = 0u;
+#if defined(RT_CHARACTERS)
+	bool newRules = false, charTable = false, nearCut = false, viewModel = false;  // (R1 / R2)
+#endif
 	uint extraRaysPx = uint(C.Extra.x);
 	const bool r2 = (flags & kFlagR2Noise) != 0u;
 	const bool blockerDist = (flags & kFlagBlockerDist) != 0u && (flags & kFlagCoverage) == 0u;
@@ -800,10 +848,32 @@ groupshared float gsT[64];
 				N = V;
 		}
 
+		g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
+		g_roTracedErr = RayOriginTracedError(dist);
+#if defined(RT_CHARACTERS)
+		// (R1) The receiver of the new rules (the old rules' probes below are skipped). (R2) In first person the hidden third-person body is never
+		// a receiver; an actor pixel (last frame's raster mark) that is no other actor's is the view model, which that body does not shadow.
+		newRules = (g_visAy & kRulesRayStart) != 0u;
+		charTable = (g_visAy & kRulesCharTable) != 0u;
+		const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
+		nearCut = firstPerson && !charTable && dist < kFirstPersonNear;
+		[branch] if (newRules && !nearCut)
+		{
+			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
+			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
+			[branch] if ((C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1))
+			{
+				uint recvRays = 0u;
+				g_sunRecv = ReceiverAt(P, V, Nd, dist, firstPerson && charTable ? kNpcMask : kAllCharacters, dist * C.RenderSize.w * 1.2, recvRays);
+				VisSetPixelSeed(uint2(p), frame);
+			}
+			viewModel = firstPerson && charTable && !RecvIsCharacter(g_sunRecv) && (asuint(dm) & 3u) != 0u;
+		}
+#endif
 #if defined(RT_CHARACTERS)
 		// (53ac) Sun: Own Body From the Smooth Surface: the receiving character at this pixel (only inside a character's bounds; the probe hit must lie
 		// at the pixel itself, 53v item 6) and its smooth start. Elsewhere code 0: every ray exactly as 53aa.
-		[branch] if ((flags & kFlagSunOwnBody) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		[branch] if (!newRules && (flags & kFlagSunOwnBody) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
 		{
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
 			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
@@ -842,7 +912,7 @@ groupshared float gsT[64];
 		// (53ao) Other Actors: No Character TMin: the character this pixel belongs to -- the skin probe above (a skin-marked pixel it missed keeps
 		// the old rule), else a probe that also accepts alpha-tested keys within the on-body tolerance (as the point lights' hair / clothing probe);
 		// none found, or outside every character's bounds (each traced character lies inside its sphere): a world surface (0).
-		[branch] if ((flags & kFlagSunOtherTMin0) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		[branch] if (!newRules && (flags & kFlagSunOtherTMin0) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
 		{
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
 			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
@@ -990,12 +1060,14 @@ groupshared float gsT[64];
 				n1 = InterleavedGradientNoise(float2(p.yx) + 17.0, frame + 7u);
 			}
 #if defined(RT_CHARACTERS)
-			RL_UNANSWERED_ADD(1u, ((flags & kFlagFirstPerson) && dist < kFirstPersonNear) ? 1u : 0u);  // (S3.1a) N12
-			if (!((flags & kFlagFirstPerson) && dist < kFirstPersonNear)) {
+			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12
+			if (!firstPersonCut) {
 				charMask = kAllCharacters;
 				// (45l) Only where the sun ray passes a character at all.
 				if (flags & kFlagCharCull)
 					charMask = (SphereOnRay(origin, L, C.Spheres[0]) ? kCharacterMask : 0u) | (SphereOnRay(origin, L, C.Spheres[1]) ? kNpcMask : 0u);
+				charMask &= viewModel ? kNpcMask : kAllCharacters;  // (R2)
 			}
 #endif
 			[loop] for (uint i = 0; i < baseRays; ++i)
@@ -1149,9 +1221,10 @@ groupshared float gsT[64];
 			n0 = InterleavedGradientNoise(float2(p), frame);
 			n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), frame * 7u + 3u);
 #if defined(RT_CHARACTERS)
-			RL_UNANSWERED_ADD(1u, ((flags & kFlagFirstPerson) && dist < kFirstPersonNear) ? 1u : 0u);  // (S3.1a) N12 (fill)
-			if (!((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
-				charMask = kAllCharacters;
+			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12 (fill)
+			if (!firstPersonCut)
+				charMask = viewModel ? kNpcMask : kAllCharacters;
 #endif
 			float tHit;
 #if defined(SUN_DEBUG)

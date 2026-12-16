@@ -78,6 +78,7 @@ static const uint kHairRayWord = 8u;      // RayCounter words: [8] rays of this 
 static const uint kHairPixelWord = 9u;
 static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
 static const float kHairNear = 1.0;       // the camera probe's start
+static uint g_recvMask = 0x06u;           // (R2) the receiver probes' mask
 static const uint kHairProbeBudget = 32u; // rejected (undrawn) cut-out candidates of the camera probe; past it: no answer
 static const uint kHairNone = 63u;
 static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the centre ray
@@ -93,7 +94,7 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 #define RL_TMIN tMin
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kVisCharacterMasks
+#define RL_MASK g_recvMask
 #include "RayLibTrace.inl"
 
 /// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
@@ -138,7 +139,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 #define RL_TMIN tMin
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK kVisCharacterMasks
+#define RL_MASK g_recvMask
 #include "RayLibTrace.inl"
 
 /// (53aj B5) The transmission ray's character part: every other actor blocks (cut-outs at their RT alpha test, budget as the point trace), the
@@ -189,7 +190,10 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	const float tMax = tSurface - max(0.25, 0.001 * tSurface);
 	const float tSurfTol = max(0.5, 0.002 * tSurface);  // (B5) the depth-buffer surface's own character: within this of tSurface
 	const float tEnd = surface ? tSurface + tSurfTol : tMax;
-	const float tMin = (hairFlags & kHairFirstPerson) != 0u ? kFirstPersonNear : kHairNear;
+	// (R2) In first person the hidden third-person body is told by identity: it is never a receiver (the probes' mask), at any distance.
+	const bool charTable = (g_visAy & kRulesCharTable) != 0u;
+	const float tMin = ((hairFlags & kHairFirstPerson) != 0u && !charTable) ? kFirstPersonNear : kHairNear;
+	g_recvMask = ((hairFlags & kHairFirstPerson) != 0u && charTable) ? kNpcMask : kCharacterMasks;
 	bool write = false;  // inside a character's bounds: this pixel's entry is written (answer or none)
 	bool hair = false;
 	bool skin = false;  // (B5) a skin (transmission) receiver: the depth-buffer surface of character recvKey
@@ -300,7 +304,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 					// (46d) The player's own light: the player is not tested, only the other actors; (46e / 46q) a carried light: the carrier only
 					// farther than the clearance from the light.
 					const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
-					const uint owner = src.Info.w & 0xFFFFFFu;
+					const uint owner = src.Info.w & kOwnerMask;  // (R2) + kCarriedHand
 					const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
 					if (skin)
 						blocked = ExtCharBlocked(P, rd, tMaxL, ownLight ? kNpcMask : kCharacterMasks, recvKey, owner, ownerTMax, footprint, stoch, tHit);

@@ -1320,6 +1320,8 @@ namespace RayTracingCharacters
 				io_shape.bones[i].skinToBone = boneData[i].skinToBone;
 				f.bones[i].present = true;
 				f.bones[i].skinToBone = RayTracingSceneCore::ToXform(boneData[i].skinToBone);
+				const std::string_view boneName = boneNodes[i]->name.c_str() ? boneNodes[i]->name.c_str() : "";
+				f.bones[i].hand = boneName.find(" Hand") != std::string_view::npos || boneName.find(" Finger") != std::string_view::npos;  // (R2)
 			}
 		} else {
 			io_shape.bones.resize(1);
@@ -1536,6 +1538,7 @@ namespace RayTracingCharacters
 		shape->vertices = out.vertices;
 		shape->triangles = out.triangles;
 		shape->remappedVertices = out.remappedVertices;  // (54j)
+		shape->hand = out.hand;                          // (R2)
 		shape->grouped = out.grouped;
 		if (result == RayTracingCharacterCore::SkinResult::AlphaRecordFailed) {
 			ReleaseShape(a_backend, *shape);
@@ -2057,6 +2060,8 @@ namespace RayTracingCharacters
 		o_draws.clear();
 		o_bones.clear();
 		owners_.clear();
+		carriedHands_.clear();
+		playerCarriedHand_ = false;
 		auto add = [&](const Shape& a_shape, const Actor& a_actor, bool a_npc, std::uint32_t a_owner) {
 			// (S1.1a) The draw: CharacterCore::AddDraw.
 			RayTracingCharacterCore::DrawShape shape;
@@ -2073,6 +2078,12 @@ namespace RayTracingCharacters
 			shape.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
 			shape.replacedBy = a_shape.replacedBy;
 			shape.reuse = a_shape.reuse;
+			// (R2) The carried group: hand parts and the rigid shapes hung on the skeleton (a torch, a weapon, a shield, a lantern).
+			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || !a_shape.skin);
+			if (shape.carried && a_shape.hand && shape.drawable && std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end()) {
+				carriedHands_.push_back(a_owner);
+				playerCarriedHand_ = playerCarriedHand_ || !a_npc;
+			}
 			RayTracingCharacterCore::DrawActor actor;
 			actor.serial = a_actor.serial;
 			std::copy_n(a_actor.origin, 3, actor.origin);

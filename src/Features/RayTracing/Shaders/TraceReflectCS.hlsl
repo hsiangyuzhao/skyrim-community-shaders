@@ -139,6 +139,17 @@ static const uint kFlagVertexColor = 0x40000u;  // (53o) Shading Matches Screen:
 //    leaf's: canopies let the dappled sun through as the shadow map does.
 static const uint kFlagCharNormal = 0x80000u;
 static const uint kFlagSunAlphaAll = 0x100000u;
+// (R1 / R2, specs\spec-r1-r2.md) kFlagRayStart: every ray starts on the surface moved by the position's error bound, TMin 0 -- but the character query of a
+// land pixel inside a character's bounds (no receiver probe here: F1's). kFlagCharTable: characters shadow the sun at a hit on the scene; the hidden
+// third-person body is told by identity.
+static const uint kFlagRayStart = 0x200000u;
+static const uint kFlagCharTable = 0x400000u;
+#include "RayOrigin.hlsli"
+/// The offset of a ray that starts at a hit (a_dist: the whole path).
+float HitOffset(float a_dist)
+{
+	return (asuint(C.Params.y) & kFlagRayStart) != 0u ? RayOriginTracedError(a_dist) : C.Bias.x + C.Bias.y * a_dist;
+}
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
 static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
@@ -304,7 +315,7 @@ void CharacterSurfaceRecord(uint instanceIndex, uint geometryIndex, uint primiti
 #include "RayLib.hlsli"
 #define RL_ROW kReflectSun_Plain
 #define RL_SIGNATURE bool SunVisible(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask)
-#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_ORIGIN hitPos + n * HitOffset(dist)
 #define RL_DIR L
 #define RL_TMIN 0.0
 #define RL_TMAX C.Params.z * 4.0
@@ -320,7 +331,7 @@ void CharacterSurfaceRecord(uint instanceIndex, uint geometryIndex, uint primiti
 // kReflectSun_Alpha.
 #define RL_ROW kReflectSun_Alpha
 #define RL_SIGNATURE bool SunVisibleAlpha(float3 hitPos, float3 n, float3 L, float dist, uint sceneMask, float footprint, uint a_budget)
-#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_ORIGIN hitPos + n * HitOffset(dist)
 #define RL_DIR L
 #define RL_TMIN 0.0
 #define RL_TMAX C.Params.z * 4.0
@@ -414,7 +425,7 @@ bool StrongestLamp(float3 hitPos, float3 n, float sunTerm, uint traceFlags, out 
 // clearance (lantern glass, sconce: 24 units + 3 %). (S1.3 C2) Row kReflectLamp (RayLib.hlsli).
 #define RL_ROW kReflectLamp
 #define RL_SIGNATURE bool LampVisible(float3 hitPos, float3 n, float3 toLamp, float lampDist, float dist, uint sceneMask)
-#define RL_ORIGIN hitPos + n * (C.Bias.x + C.Bias.y * dist)
+#define RL_ORIGIN hitPos + n * HitOffset(dist)
 #define RL_DIR toLamp / lampDist
 #define RL_TMIN 0.0
 #define RL_TMAX max(lampDist - (24.0 + 0.03 * lampDist), 0.0)
@@ -596,7 +607,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				Ng = float3(0.0, 0.0, 1.0);
 				dist = waterDist;
 				R = reflect(D, Ng);
-				origin = D * waterDist + Ng * (C.Bias.x + C.Bias.y * dist);
+				origin = D * waterDist + Ng * ((flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * dist);
 				tMax = C.Params.z * 2.0;
 			}
 			else
@@ -644,7 +655,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 						R = Rg;
 				}
 				R = normalize(R);
-				origin = P + Ng * (C.Bias.x + C.Bias.y * dist);
+				origin = P + Ng * ((flags & kFlagRayStart) != 0u ? RayOriginDepthError(dist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * dist);
 				// (48d) Rough Rays: Leaves Solid: the cut-out budget and the range fall smoothly with the roughness (no hard step).
 				[branch] if (flags & kFlagRoughSolid)
 				{
@@ -678,14 +689,19 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			// Characters: (53f) the player only when allowed (first person: "Show Yourself"); in first person never for land pixels near the
 			// camera (it sits inside the body); water rays start on the water.
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
-			const uint characterMask = noPlayer ? kNpcMask : kCharacterMasks;
-			const bool characters = (flags & kFlagCharacters) && (water || !((flags & kFlagFirstPerson) && dist < kFirstPersonNear));
+			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
+			const bool viewModel = charTable && !water && (flags & kFlagFirstPerson) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
+			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
+			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kFirstPersonNear));
+			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.
+			const bool ownMesh = (flags & kFlagRayStart) != 0u && !water && (SphereOnSegment(origin, R, 0.0, C.Spheres[0]) || SphereOnSegment(origin, R, 0.0, C.Spheres[1]));
+			const float3 charOrigin = ownMesh ? Pd + Ng * (C.Bias.x + C.Bias.y * dist) : origin;
 			[branch] if (characters && ((!noPlayer && SphereOnSegment(origin, R, tHit, C.Spheres[0])) || SphereOnSegment(origin, R, tHit, C.Spheres[1])))
 			{
 				RayDesc ray;
-				ray.Origin = origin;
+				ray.Origin = charOrigin;
 				ray.Direction = R;
-				ray.TMin = C.Bias.z;
+				ray.TMin = ((flags & kFlagRayStart) != 0u && !ownMesh) ? 0.0 : C.Bias.z;
 				ray.TMax = tHit;
 				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 				q.TraceRayInline(Scene, RAY_FLAG_NONE, characterMask, ray);
@@ -723,6 +739,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			{
 				const float3 n = OctDecode8(surf1 >> 16);
 				const float3 L = C.Sun.xyz;
+				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so it stays as it was (F1).
+				const uint sunMask = sceneMask | ((charTable && (flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
 				result |= kSunTested;
 #	if defined(RT_ALPHA)
 				// (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and traces from the far side when it faces away).
@@ -730,13 +748,13 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (leaf)
 				{
 					const float side = dot(n, L) > 0.0 ? 1.0 : -1.0;
-					if (LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n * side, L, dist + tHit, sceneMask, footprint + tHit * 0.002, budget))
+					if (LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n * side, L, dist + tHit, sunMask, footprint + tHit * 0.002, budget))
 						result |= kSunLit;
 				}
 				else if (flags & kFlagSunAlphaAll)
 				{
 					// (53p) Sun Through Leaves: any other hit's sun ray sees the cut-outs with their holes.
-					if (dot(n, L) > 0.0 && LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n, L, dist + tHit, sceneMask, footprint + tHit * 0.002, max(budget, 8u)))
+					if (dot(n, L) > 0.0 && LightVisibilityB(kLvReflectSun_Alpha)(origin + R * tHit, n, L, dist + tHit, sunMask, footprint + tHit * 0.002, max(budget, 8u)))
 						result |= kSunLit;
 				}
 				else
@@ -744,7 +762,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #	endif
 				[branch] if (dot(n, L) > 0.0)
 				{
-					if (LightVisibilityB(kLvReflectSun)(origin + R * tHit, n, L, dist + tHit, sceneMask))
+					if (LightVisibilityB(kLvReflectSun)(origin + R * tHit, n, L, dist + tHit, sunMask))
 						result |= kSunLit;
 				}
 #	if defined(RT_ALPHA)

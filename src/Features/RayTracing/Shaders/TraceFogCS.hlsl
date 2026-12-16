@@ -42,6 +42,10 @@ RWTexture2D<unorm float4> FogLightId : register(u2);
 
 static const uint kFlagInterior = 1u;  // the beams' rays end where they leave the interior box (Rect xy, Bounds xy as z)
 static const uint kSlicesPerThread = 8u;
+static const uint kFlagRayStart = 2u;   // (R1) a point in air needs no offset: the rays start at the froxel's point
+static const uint kFlagCharTable = 4u;  // (R2) characters shadow the lights in the fog (a light someone carries: the scene only, its hand would hide it)
+static const uint kSourceNoPlayer = 32u; // TracePointLightsCS
+static const uint kCharacterMasks = 0x06u;
 static const uint kSunMask = 0xF7u;    // every instance but terrain (TraceShadowsCS RT_SCENE_MASK)
 static const uint kSceneMask = 0x01u;  // every instance but characters (TracePointLightsCS kSceneMask)
 
@@ -305,8 +309,9 @@ float ExitDistance(float3 origin, float3 dir)
 				const float3 L = target - P;
 				const float len = length(L);
 				const float3 dir = L / max(len, 1e-3);
-				const float3 origin = P + dir * C.Lights.z;
-				float tMax = len - C.Lights.z - max(asfloat(src.Info.y), 0.0);
+				const float start = (C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z;
+				const float3 origin = P + dir * start;
+				float tMax = len - start - max(asfloat(src.Info.y), 0.0);
 				if (beamLike && interior)
 					tMax = min(tMax, ExitDistance(origin, dir));
 				ids[k] = bestIdx[k];
@@ -316,7 +321,7 @@ float ExitDistance(float3 origin, float3 dir)
 				rc.P = origin;
 				rc.receiverClass = kRcFroxel;
 				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
-				rc.mask = kSceneMask;
+				rc.mask = kSceneMask | (((C.Grid.w & kFlagCharTable) != 0u && src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
 				rc.footprint = footprint;
 				LightSample light = (LightSample)0;
 				light.ref = bestIdx[k];
@@ -369,7 +374,7 @@ float ExitDistance(float3 origin, float3 dir)
 			sun.L = toSun;
 			sun.dist = C.ToSun.w;
 			ReceiverCtx rc = (ReceiverCtx)0;
-			rc.P = P + toSun * C.Lights.z;
+			rc.P = P + toSun * ((C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z);
 			rc.receiverClass = kRcFroxel;
 			rc.mask = kSunMask;
 			rc.footprint = footprint;

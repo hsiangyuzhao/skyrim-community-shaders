@@ -599,3 +599,95 @@ static const float kVisNearEps = 0.05;
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK a_mask
 #include "RayLibTrace.inl"
+
+// ---- (R1 / R2, specs\spec-r1-r2.md) The new rules' receiver and character query. The functions above stay the old rules'. ----
+#include "RayOrigin.hlsli"
+// BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
+static const uint kRecvCard = 3u;
+// Remix calcShadowTerminatorOffset maxLength (2 cm): the lift of a large triangle would leak light.
+static const float kTerminatorMaxLift = 1.4;
+// The carried group's key (R2): the hand parts and held items of character k carry k ^ kCarriedKey (a key may use every one of its 24 bits).
+static const uint kCarriedKey = 0x800000u;
+static const uint kPlayerMask = 0x02u, kOthersMask = 0x04u;
+
+/// Do two instance keys name the same character (its carried group belongs to it)?
+bool SameCharacter(uint a_key, uint a_other)
+{
+	return ((a_key ^ a_other) & ((g_visAy & kRulesCarried) != 0u ? 0x7FFFFFu : 0xFFFFFFu)) == 0u;
+}
+
+/// A carried light (a_owner: its carrier's key, 0 none): the hand and the held item (the carried group) do not block it. Only where the carrier has a hand
+/// part of its own (kCarriedHand, set per light with the carried groups); else, as before, nothing of the carrier within the clearance of the light blocks.
+static const uint kOwnerMask = 0x1FFFFFFu;  // PLSource.Info.w: the key and kCarriedHand
+static const uint kCarriedHand = 1u << 24u;
+bool VisCarrierSkip(uint a_key, uint a_owner, float a_t, float a_ownerTMax)
+{
+	const uint owner = a_owner & 0xFFFFFFu;
+	return owner != 0u && ((a_owner & kCarriedHand) != 0u ? a_key == (owner ^ kCarriedKey) : (SameCharacter(a_key, owner) && a_t >= a_ownerTMax));
+}
+
+bool RecvIsCharacter(BodyRecv r)
+{
+	return r.smooth != 0u;
+}
+
+bool RecvHasHorizon(BodyRecv r)
+{
+	return r.smooth == 1u || r.smooth == 2u;
+}
+
+// The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
+// camera: blended hair in front of the skin writes no depth). a_err: the start's offset (RayOriginTracedError).
+#define RL_ROW kChar
+#define RL_FILTER RL_F_RECEIVER
+#define RL_SIGNATURE bool ReceiverProbe(float3 origin, float3 dir, uint a_mask, float a_tol, float a_footprint, float a_err, inout BodyRecv io_r)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN max(kBodyProbe - a_tol, 0.0)
+#define RL_TMAX kBodyProbe + a_tol
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK a_mask
+#include "RayLibTrace.inl"
+
+/// The character surface at the pixel (smooth 0: none, a world surface): along the view ray, else along the normal (silhouettes).
+BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, inout uint rays)
+{
+	g_visFlatN = N;
+	BodyRecv r = BodyRecvUnknown();
+	r.code = 0u;
+	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.
+	const float err = RayOriginTracedError(dist);
+	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + err : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
+	rays += 1u;
+	if (ReceiverProbe(P + V * kBodyProbe, -V, a_mask, tol, a_footprint, err, r))
+		return r;
+	rays += 1u;
+	ReceiverProbe(P + N * kBodyProbe, -N, a_mask, tol, a_footprint, err, r);
+	return r;
+}
+
+/// Where a shadow ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
+float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_tracedErr, float3 dir)
+{
+	if (RecvHasHorizon(r))
+		return r.origin;
+	if (r.smooth == kRecvCard)
+		return r.origin + r.ns * (dot(r.ns, dir) >= 0.0 ? a_tracedErr : -a_tracedErr);  // a two-sided card: the light's side
+	return P + N * a_depthErr;
+}
+
+// The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
+// a_which: 0 every character, 1 the receiver's own, 2 the others (Direct Fills: the own body is tested toward the lamp, SC65).
+// a_rules: kVisClosest, kVisNearRelease, kVisHairStoch, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
+static const uint kTableCutSolid = 0x100u;
+#define RL_ROW kChar
+#define RL_FILTER RL_F_CHARACTER_TABLE
+#define RL_SIGNATURE bool CharacterTable(BodyRecv r, float3 origin, float3 dir, float tMax, uint mask, uint a_which, uint owner, float ownerTMax, uint a_rules, float a_footprint, \
+	float a_perT, out float o_tHit)
+#define RL_ORIGIN origin
+#define RL_DIR dir
+#define RL_TMIN 0.0
+#define RL_TMAX tMax
+#define RL_FLAGS RAY_FLAG_NONE
+#define RL_MASK mask
+#include "RayLibTrace.inl"
