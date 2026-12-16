@@ -373,8 +373,16 @@ bool PointInSphere(float3 P, float4 sphere)
 float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint, uint flags, bool characters, SelfInfo self, inout uint rays, out float tHit,
 	inout bool dyn)
 {
+	const bool dynIn = dyn;
 	float v = Visibility(origin, dir, tMin, tMax, kSceneMask, footprint, flags, tHit, dyn);
 	rays += 1u;
+	// (R1) Blocked by the pixel's own triangle: the ray goes on behind it.
+	[branch] if (g_aoRules && v == 0.0 && !self.valid && WorldOwnHit(origin, dir, tHit, kSceneMask))
+	{
+		dyn = dynIn;
+		v = Visibility(origin, dir, tHit + g_roTracedErr, tMax, kSceneMask, footprint, flags, tHit, dyn);
+		rays += 1u;
+	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
 		const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
@@ -561,6 +569,9 @@ uint2 SwizzledGroup(uint2 a_group)
 			// directions never go below that plane, AboveNg).
 			const float depthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 			const float3 startNew = P + N * depthErr;
+			g_ownP = P;
+			g_roDepthErr = depthErr;
+			g_roTracedErr = RayOriginTracedError(dist);
 			const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
 			[branch] if (g_aoRules && characters)
 			{
@@ -606,6 +617,13 @@ uint2 SwizzledGroup(uint2 a_group)
 				bool sceneDyn = false;
 				bool complete = ClosestBlocker(origin0, dir, 0.0, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
 				rays += 1u;
+				// (R1) As in Segment.
+				[branch] if (g_aoRules && complete && sceneHit && !self.valid && WorldOwnHit(origin0, dir, tScene, kSceneMask))
+				{
+					sceneDyn = false;
+					complete = ClosestBlocker(origin0, dir, tScene + g_roTracedErr, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
+					rays += 1u;
+				}
 				const bool nearBlockedByScene = sceneHit && tScene < shortLength;
 				const float charEnd = sceneHit ? shortLength : rayLength;
 				bool charOwn = false;  // (53c)

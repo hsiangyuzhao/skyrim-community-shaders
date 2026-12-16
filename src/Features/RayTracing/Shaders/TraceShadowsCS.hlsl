@@ -68,6 +68,7 @@ static const uint kFlagCharNearest = 32768u;
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
 #include "RayOrigin.hlsli"  // (R1)
+static float3 g_sunSideN = 0.0;  // the pixel's geometric normal (SunOrigin)
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -451,11 +452,15 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)
 	{
 		g_sunCharOrigin = ReceiverStart(g_sunRecv, P, N, g_roDepthErr, g_roTracedErr, L);
+		g_ownP = P;
+		g_sunSideN = N;
 		return SceneStart(P, N, g_roDepthErr);
 	}
 #else
 	[branch] if (((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u)
 	{
+		g_ownP = P;
+		g_sunSideN = N;
 		return P + N * g_roDepthErr;
 	}
 #endif
@@ -550,6 +555,33 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	else
 		blocked = AnyHit(RT_SUN_SCENE_ORIGIN, dir, C.Params.w, tHit);
 #endif
+	// (R1) A world pixel facing the sun, blocked by its own triangle: the ray goes on behind it.
+#if defined(RT_CHARACTERS)
+	const bool worldPixel = newRules && !RecvIsCharacter(g_sunRecv);
+#else
+	const bool worldPixel = ((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u;
+#endif
+	[branch] if (worldPixel && blocked && dot(g_sunSideN, dir) > 0.0 && WorldOwnHit(origin, dir, tHit, RT_SCENE_MASK))
+	{
+		const float skip = tHit + g_roTracedErr;
+#if defined(RT_ALPHA)
+		[branch] if (closest)
+		{
+			bool alphaHit;
+			blocked = ClosestHit(origin + dir * skip, dir, C.Params.w, footprint, RT_SCENE_MASK, tHit, alphaHit);
+		}
+		else
+		{
+			blocked = AnyHit(origin + dir * skip, dir, C.Params.w, footprint, outFlags, tHit);
+		}
+#else
+		[branch] if (closest)
+			blocked = ClosestHit(origin + dir * skip, dir, C.Params.w, RT_SCENE_MASK, tHit);
+		else
+			blocked = AnyHit(origin + dir * skip, dir, C.Params.w, tHit);
+#endif
+		tHit += blocked ? skip : 0.0;
+	}
 #if defined(SUN_DEBUG)
 	DbgListRay(origin, dir, 0.0, C.Params.w, RT_SCENE_MASK, kRayListScene);
 	DBG_RAY(kRaySunChar);
