@@ -5,6 +5,8 @@
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
+#include "Features/RayTracing/CasterFilter.h"   // (54g) F7 kc_*
+#include "Features/RayTracing/SelectorMirror.h"  // (54g) F7 sel_mirror_mismatch (TEMPORARY with the mirror)
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
 #include "Features/ScreenSpaceRayTracing.h"
@@ -590,6 +592,12 @@ namespace Util::FrameTrace
 			int opqSplit = 0;
 			float opqReplayed = -1.0f;
 			int opqPixelCountFrame = 0;  // (review M-1) 0 clean, 1 issued the pixel-count queries, 2 within the 2 frames after one
+			// (54g) The kept sun casters (RT casters drawn into the game's sun shadow map) of the last completed frame: kept draws, render-target
+			// switches, lost draws, engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded); the sun cascades' GPU time from
+			// the frame timeline (-1 when it is not recording); differing frames of the selector Mirror Check since the previous row.
+			std::int64_t kcKept = -1, kcSwitches = -1, kcLost = -1, kcCaught = -1;
+			float sunCascadeGpuMs = -1.0f;
+			std::uint32_t selMirrorMismatch = 0;
 		};
 
 		struct ReflexTimes
@@ -1187,6 +1195,10 @@ namespace Util::FrameTrace
 				out << "#   prewarm_n / prewarm_m = the last shader prewarm's keys ready / reachable by the settings; prewarm_miss_visible / _menu = RT shader\n";
 				out << "#   compiles (and SIGMA instance creations) on a visible frame / with F11 open since the session started; prewarm_async_late = background reflection shaders not ready\n";
 				out << "#   at the first world frame after a loading screen (total); prewarm_topup_ms = the loading-screen top-up (first row after it, else -1).\n";
+				out << "# (54g) kc_kept / kc_switches / kc_lost / kc_caught = RT casters kept in the game's sun shadow map, last completed frame: draws, render-target\n";
+				out << "#   switches, draws whose target was found changed (lost), engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded);\n";
+				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording); sel_mirror_mismatch = selector\n";
+				out << "#   Mirror Check frames that differed since the previous row (the old result used on each).\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1288,6 +1300,7 @@ namespace Util::FrameTrace
 				out << ",opq_split,opq_tb_replayed_draws,opq_pixel_count_frame";
 				for (const auto& row : Util::kOpaquePhaseRows)
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
+				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1578,6 +1591,8 @@ namespace Util::FrameTrace
 					extra += std::format(",{},{:.1f},{}", r.opqSplit, r.opqReplayed, r.opqPixelCountFrame);
 					for (size_t k = 0; k < r.opqMs.size(); ++k)
 						extra += std::format(",{:.3f},{:.0f}", r.opqMs[k], r.opqDraws[k]);
+					// (54g) The kept sun casters, the sun cascades' GPU time and the selector mirror, after the opq_* rows (the old last columns).
+					extra += std::format(",{},{},{},{},{:.3f},{}", r.kcKept, r.kcSwitches, r.kcLost, r.kcCaught, r.sunCascadeGpuMs, r.selMirrorMismatch);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
@@ -2832,7 +2847,19 @@ namespace Util::FrameTrace
 						r.opqMs[k] = on && rep.hasSample ? rep.lastMs[p] : -1.0f;
 						r.opqDraws[k] = on ? rep.lastDraws[p] : -1.0f;
 					}
+					// (54g) The sun cascades (the shadow-map stage the kept casters are drawn into), the same sample as the opq_* rows.
+					if (on && rep.hasSample)
+						r.sunCascadeGpuMs = rep.lastMs[static_cast<size_t>(Util::GpuPhase::ShadowSun1)] + rep.lastMs[static_cast<size_t>(Util::GpuPhase::ShadowSun2)] +
+						                    rep.lastMs[static_cast<size_t>(Util::GpuPhase::ShadowSun3)];
 				}
+				if (globals::features::rayTracing.loaded) {  // (54g) the kept sun casters of the last completed frame
+					const auto& s = RayTracingCasterFilter::KeptRunStatsLastFrame();
+					r.kcKept = RayTracingCasterFilter::KeptLastFrame();
+					r.kcSwitches = s.switches;
+					r.kcLost = RayTracingCasterFilter::RedirectLostLastFrame();
+					r.kcCaught = s.engineRebinds;
+				}
+				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);
