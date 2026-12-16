@@ -3,10 +3,12 @@
 // Usage: test.exe <geometry out file> <capture folder>...
 //   per capture: what the stored indices can mean at all (data facts); why the old rule rejected the partition's bone list where it did; for every
 //   shape with a bone list that skips bones, how much of it lies on the game's own depth when posed through that list and with skin-wide indices;
-//   every shape the two rules read differently (pose error in units); and, for a fidelity pair, which of the two the GAME's own capture held
-//   (the bone words of the recorded Backend stream). The out file holds a hash of every captured geometry per rule (54i builds: the old one).
+//   every shape the two rules read differently (pose error in units); and, for a fidelity pair, which of the two our plugin used in the
+//   game at capture time (the bone words of the recorded Backend stream: what was traced then, not evidence of the engine's rule; that is the depth). The out file holds a hash of every captured geometry per rule (54i builds: the old one).
 // Build with -DSKIN_INDEX_54I against 54i's CharacterCore: only the old rule exists there (the out files' "old" lines must be equal).
-// Exit 1: a shape the new rule leaves out that the old one traced, or a difference outside the shapes with a bone list that skips bones.
+// Exit 1: a shape the new rule leaves out that the old one traced, a difference in a shape whose bone lists are all 0,1,2,.., a shape on the game's depth for a smaller
+// part of its pixels under the new rule than under the old one, or a capture without skinned shapes. The out file's hashes differ between the rules only for
+// the shapes listed (run.sh checks it).
 #include "Features/RayTracing/CharacterCore.h"
 #include "Features/RayTracing/ShapeClassify.h"
 
@@ -297,7 +299,7 @@ int main(int argc, char** argv)
 			bool cutout, made[2]{};
 			bool skips = false;    // a drawn partition's bone list is not 0,1,2,..
 			Posed posed[3];        // old rule, new rule, always through the bone list
-			std::uint32_t held = 0;  // the game's own capture: 1 = the old rule's words, 2 = the new rule's, 3 = both (equal), 4 = neither
+			std::uint32_t held = 0;  // the plugin in the game at capture time: 1 = the old rule's words, 2 = the new rule's, 3 = both (equal), 4 = neither
 			double origin[3]{};
 			std::uint32_t remapped = 0, vertices = 0, bones = 0;
 			float maxError = 0.0f, meanError = 0.0f;
@@ -551,7 +553,15 @@ int main(int argc, char** argv)
 						row.name.c_str(), row.bones, row.skips, used.size(), n[0], n[1], example, w->second[example], row.posed[1].words[example]);
 				}
 			}
+			if (!row.skips && row.remapped) {
+				std::printf("  DIFFERENCE WITHOUT A SKIPPING LIST: '%s'\n", row.name.c_str());
+				bad = 1;
+			}
 			rows.push_back(std::move(row));
+		}
+		if (!skinned) {
+			std::printf("  NO SKINNED SHAPES\n");
+			bad = 1;
 		}
 		std::printf("== %s (%ux%u)\n", cap.folder.filename().string().c_str(), cap.width, cap.height);
 		std::printf("  skinned shapes %u (faces %u, with a hidden partition %u, over 80 bones %u, most bones %u), vertex formats %zu; partitions %u\n", skinned, dynamic, dismember, over80, maxBones,
@@ -562,7 +572,7 @@ int main(int argc, char** argv)
 		std::printf("  shapes with such a list: the old rule rejected the list for an index past it: %u, by the bounds only: %u, accepted it and poses the shape wrong: %u\n", pastList, boundsOnly,
 			acceptedWrong);
 		if (!recorded.empty())
-			std::printf("  the game's own capture (recorded stream) held: both rules' words (equal) %u, the new rule's only %u, the old rule's only %u, neither %u, no record %u\n", heldCount[3], heldCount[2],
+			std::printf("  the plugin in the game at capture time (recorded stream) used: both rules' words (equal) %u, the new rule's only %u, the old rule's only %u, neither %u, no record %u\n", heldCount[3], heldCount[2],
 				heldCount[1], heldCount[4], heldCount[0]);
 #ifndef SKIN_INDEX_54I
 		// The game's depth under each rule: opaque shapes share one depth buffer; a cut-out (holes unknown here) is measured on its own.
@@ -622,6 +632,10 @@ int main(int argc, char** argv)
 				continue;
 			}
 			++changed;
+			if (row.match[0].front && static_cast<std::uint64_t>(row.match[1].on) * row.match[0].front < static_cast<std::uint64_t>(row.match[0].on) * row.match[1].front) {
+				std::printf("  WORSE ON DEPTH: '%s'\n", row.name.c_str());
+				bad = 1;
+			}
 			auto text = [](const Match& m) { return m.front ? std::format("{}/{} {:.1f}%", m.on, m.front, 100.0 * m.on / m.front) : std::string("not in view"); };
 			for (int rule = 0; rule < 2; ++rule) {
 				sum[rule].front += row.match[rule].front;

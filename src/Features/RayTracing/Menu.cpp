@@ -578,14 +578,14 @@ void RayTracing::DrawObjectRows()
 
 std::string RayTracing::CharacterBonesStatus() const
 {
-	const char* rule = charSkinWideBones ? "on (as the game reads them)" : "off (old: through each part's bone list)";
+	const char* rule = charSkinWideBones ? "on (as the game reads them)" : "off (old: through each part's bone list when that fits)";
 	if (!settings.Enabled || !settings.Characters)
 		return std::format("{}; not running: {}", rule, settings.Enabled ? "Objects in Ray Tracing > Characters is Shadow map" : "Ray Tracing is off");
 	const auto& ch = characters.GetStats();
 	if (ch.shapes == 0)
 		return std::format("{}; no character near you is in the ray-traced scene now", rule);
 	return std::format("{}; {} of {} character parts now are read differently by the two rules ({} of them traced now){}", rule, ch.remappedShapes, ch.shapes,
-		ch.remappedTraced, ch.remappedShapes == 0 ? ": switching changes nothing here" : "");
+		ch.remappedTraced, ch.remappedShapes == 0 ? ": switching changes nothing on these" : "");
 }
 
 void RayTracing::DrawDiagnostics()
@@ -664,9 +664,9 @@ void RayTracing::DrawDiagnostics()
 		ImGui::Checkbox("Character Bones: As the Game Reads Them", &charSkinWideBones);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Not saved. On (new, default): every body part of a ray-traced character is posed with the bones the game itself uses for it.");
-			ImGui::Text("  Off (old, before 54j): parts whose bone list skips some bones (bare hands, some robes) could be posed with the wrong");
-			ImGui::Text("  bones, so their traced shadow, ambient occlusion and reflection had bent or misplaced fingers or cloth.");
-			ImGui::Text("  Switching captures all characters again within a few frames; no restart.");
+			ImGui::Text("  Off (old, before 54j): some parts made of several pieces (bare forearms of some outfits, the belts of some guard armour) were posed with the");
+			ImGui::Text("  wrong bones: stretched or shifted in the traced shadows, ambient occlusion and reflections, not in the picture itself.");
+			ImGui::Text("  Switching captures all characters again (under a second or so); no restart.");
 		}
 		ImGui::TextWrapped("Status: %s", CharacterBonesStatus().c_str());
 		// (S3.1a C5, s31-definitions S31.2) Count Unanswered Lights (alphabetical: after Character Bones). Not saved, default off.

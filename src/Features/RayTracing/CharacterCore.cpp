@@ -512,6 +512,9 @@ namespace RayTracingCharacterCore
 			for (int i = 0; i < 4; ++i) {
 				float w = influences[v].weights[i];
 				std::uint32_t bone = w != 0.0f ? globalBone(mode, v, influences[v].bones[i]) : 0u;
+				// (54j) A vertex of no drawn partition is never traced: it keeps the old rule's anchor, so the two rules differ only where a drawn vertex does.
+				if (oldMode == 0 && vertexPartition[v] == 0xFF && w != 0.0f)
+					bone = UINT32_MAX;
 				if (bone >= boneCount) {
 					// An unused vertex (no visible partition) or a stray index: anchored to bone 0.
 					bone = 0;
