@@ -2014,10 +2014,21 @@ namespace
 					{ P::DepthLODTrees, "LOD trees", "Far-away tree billboards." },
 					{ P::DepthPrepass, "Other", "Clears and anything else in the prepass." },
 				} },
-			{ "Opaque geometry", "The main pass that draws all solid geometry.",
+			// (perf-matsplit) Terrain and objects split by material, read off each draw's shader (technique and flags).
+			{ "Opaque geometry", "The main pass that draws all solid geometry, split by what is drawn and by material.\n"
+								 "Terrain includes the ground Terrain Blending redraws at the end of the pass, and the objects it blends into the ground.",
 				{
-					{ P::OpaqueTerrain, "Terrain", "Landscape around the player." },
-					{ P::OpaqueObjects, "Objects", "Solid objects: buildings, rocks, clutter, furniture..." },
+					{ P::OpaqueTerrain, "Terrain: standard", "Landscape around the player with the plain (not PBR) ground textures." },
+					{ P::OpaqueTerrainPbr, "Terrain: PBR", "Landscape around the player with PBR (TruePBR) ground textures." },
+					{ P::OpaqueObjects, "Objects: standard", "Solid objects with the plain material: buildings, rocks, clutter, furniture..." },
+					{ P::OpaqueObjectsPbr, "Objects: PBR", "Solid objects with a PBR (TruePBR) material, any variant (parallax, coat, glint...)." },
+					{ P::OpaqueObjectsParallax, "Objects: parallax", "Objects drawn with the parallax technique (height map; Extended Materials can add self-shadowing)." },
+					{ P::OpaqueObjectsParallaxOcc, "Objects: parallax occlusion", "Objects drawn with the parallax-occlusion technique (height map with self-occlusion)." },
+					{ P::OpaqueObjectsMultiLayer, "Objects: multi-layer parallax", "Objects with a second, inner layer (ice, glazed surfaces)." },
+					{ P::OpaqueObjectsEnvmap, "Objects: reflections (env. map)", "Objects with cube-map reflections, including complex materials." },
+					{ P::OpaqueObjectsGlow, "Objects: glow map", "Objects with a glow (emissive) map." },
+					{ P::OpaqueObjectsSnowSparkle, "Objects: snow sparkle", "Snow-covered objects with the sparkle shader." },
+					{ P::OpaqueObjectsProjected, "Objects: snow / moss cover", "Objects with directional snow or moss on top (projected material)." },
 					{ P::OpaqueCharacters, "Characters", "People and creatures: bodies, faces, hair, eyes." },
 					{ P::OpaqueTrees, "Trees", "Full-detail trees." },
 					{ P::OpaqueGrass, "Grass", "Grass." },
@@ -2054,7 +2065,8 @@ namespace
 				{
 					{ P::CsPasses, "Timed passes",
 						"Our passes from \"Details: GPU time per effect\".\n"
-						"Should be close to its \"Measured GPU\" line." },
+						"Should be close to its \"Measured GPU\" line, minus the game's draws Terrain Blending\n"
+						"replays inside its pass (billed to the Opaque rows instead)." },
 					{ P::CsOther, "Other CS work",
 						"Our work without a GPU Passes row:\n"
 						"the deferred lighting composite, feature prepasses, setup." },
@@ -2155,19 +2167,25 @@ namespace
 		case P::DepthLODTrees:
 			return "depth_prepass_lod_trees";
 		case P::OpaqueTerrain:
-			return "opaque_terrain";
-		case P::OpaqueObjects:
-			return "opaque_objects";
+		case P::OpaqueTerrainPbr:
+		case P::OpaqueObjects:  // (perf-matsplit) "opaque_objects_standard"; the old key is an aggregate entry in the F12 engine_passes
+		case P::OpaqueObjectsPbr:
+		case P::OpaqueObjectsParallax:
+		case P::OpaqueObjectsParallaxOcc:
+		case P::OpaqueObjectsMultiLayer:
+		case P::OpaqueObjectsEnvmap:
+		case P::OpaqueObjectsGlow:
+		case P::OpaqueObjectsSnowSparkle:
+		case P::OpaqueObjectsProjected:
 		case P::OpaqueCharacters:
-			return "opaque_characters";
 		case P::OpaqueTrees:
-			return "opaque_trees";
 		case P::OpaqueGrass:
-			return "opaque_grass";
 		case P::OpaqueDistant:
-			return "opaque_distant";
 		case P::OpaqueOther:
-			return "opaque_other";
+			for (const auto& row : Util::kOpaquePhaseRows)
+				if (row.phase == a_phase)
+					return row.key;
+			return "unknown";
 		case P::Sky:
 			return "sky";
 		case P::Water:
@@ -2291,6 +2309,23 @@ void PerformanceOverlay::DrawEngineGpuTable()
 				"CPU: how long the game's render thread spent in that stage (preparing and sending its draws). "
 				"\"Untracked\" holds everything else the CPU does in a frame, game logic included.");
 		}
+	}
+	// (perf-matsplit) Whether the opaque material split and its pixel counts are running, and why not.
+	{
+		auto* timeline = Util::GpuPhaseTimeline::GetSingleton();
+		// (review M-1) Opt-in, not saved: the counts add GPU work on their frames, which are then left out of the
+		// frame-time statistics (Avg / 1% Low, F12 stats_10s) and marked in the F7 trace.
+		bool pixelCounts = timeline->PixelCountsOn();
+		if (ImGui::Checkbox("Count Pixels per Material Row (adds GPU work on 1 frame in 16)", &pixelCounts))
+			timeline->SetPixelCounts(pixelCounts);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted(
+				"Counts how many pixels each opaque material row shades, on one frame in 16. Off by default and not saved.\n"
+				"That frame and the 2 after it are left out of Avg / 1% Low and marked in the F7 trace (opq_pixel_count_frame).");
+		}
+		const auto& report = timeline->Get();
+		ImGui::TextDisabled("Material split: %s", report.splitStatus.c_str());
+		ImGui::TextDisabled("Pixel counts: %s", report.pixelStatus.c_str());
 	}
 
 	const bool peakColumn = settings.ShowPeakColumn;
@@ -3295,12 +3330,21 @@ PerformanceOverlay::FrameStats PerformanceOverlay::ComputeFrameStats() const
 	samples.reserve(std::min<size_t>(available, Settings::kStatsWindowMaxFrames));
 
 	float coveredMs = 0.0f;
+	float sampledMs = 0.0f;
+	int excluded = 0;
 	for (size_t age = 0; age < available && coveredMs < windowMs; ++age) {
 		const float sampleMs = state.statsWindow.GetNewest(age);
-		if (sampleMs <= 0.0f)
+		if (sampleMs == 0.0f)
 			break;  // never-written slot: nothing older is valid either
+		if (sampleMs < 0.0f) {
+			// (review M-1) A pixel-count frame: its wall time counts toward the window, its time is not a sample.
+			coveredMs -= sampleMs;
+			++excluded;
+			continue;
+		}
 		samples.push_back(sampleMs);
 		coveredMs += sampleMs;
+		sampledMs += sampleMs;
 	}
 
 	if (samples.empty() || coveredMs < Settings::kStatsWindowMinSeconds * 1000.0f)
@@ -3308,8 +3352,9 @@ PerformanceOverlay::FrameStats PerformanceOverlay::ComputeFrameStats() const
 
 	stats.valid = true;
 	stats.frames = static_cast<int>(samples.size());
+	stats.excludedFrames = excluded;
 	stats.seconds = coveredMs / 1000.0f;
-	stats.averageMs = coveredMs / static_cast<float>(samples.size());
+	stats.averageMs = sampledMs / static_cast<float>(samples.size());
 
 	// "1% Low" == 99th-percentile frame time: the (0.99 * N)-th slowest frame.
 	size_t p99Index = (samples.size() * 99) / 100;
@@ -3377,9 +3422,13 @@ void PerformanceOverlay::UpdateGraphValues()
 	// Feed the rolling window behind the Avg / 1% Low readouts. Ridiculous samples
 	// (loading screens, alt-tab, a debugger break) are kept out so a single multi-second
 	// frame cannot dominate the window for the next ten seconds.
+	// (review M-1) A frame carrying the opt-in pixel counts' GPU work (or within the frames after it) is stored
+	// negated: it still covers its wall time in the window, but is not a sample of Avg / 1% Low.
 	state.statsWindow.Resize(Settings::kStatsWindowMaxFrames);
-	if (state.frameTimeMs > 0.0f && state.frameTimeMs <= Settings::kStatsMaxSampleMs)
-		state.statsWindow.Push(state.frameTimeMs);
+	if (state.frameTimeMs > 0.0f && state.frameTimeMs <= Settings::kStatsMaxSampleMs) {
+		const bool pixelCountFrame = Util::GpuPhaseTimeline::GetSingleton()->PixelCountFrameMark() != 0;
+		state.statsWindow.Push(pixelCountFrame ? -state.frameTimeMs : state.frameTimeMs);
+	}
 
 	// Maintain instantaneous min/max tracking
 	if (state.frameTimeMs > state.maxFrameTime) {
@@ -3695,6 +3744,16 @@ void PerformanceOverlay::UpdateViews(double a_now, const DrawCallRowSets& a_rowS
 						if (!byType.empty())
 							tooltip += "\n\nDraws in here, by shader:" + byType;
 					}
+					// (perf-matsplit) Pixels shaded, so a costly row can be told apart: many pixels, or costly pixels.
+					if (Util::IsOpaquePhase(row.phase) && report.hasPixelSample) {
+						const float px = report.psInvocations[static_cast<size_t>(row.phase)];
+						tooltip += std::format("\n\nPixels shaded per frame: {:.2f} M", px / 1.0e6f);
+						if (px >= 1.0e4f && msOf(row.phase) > 0.0f)
+							tooltip += std::format(" ({:.2f} ns per pixel)", msOf(row.phase) * 1.0e6f / px);
+					}
+					if (row.phase == Util::GpuPhase::CsPasses && report.replayedOpaqueDraws >= 0.5f)
+						tooltip += std::format("\n\n{:.0f} engine draws replayed inside our passes (Terrain Blending) are billed to the Opaque rows.",
+							report.replayedOpaqueDraws);
 					const int id = static_cast<int>(row.phase);
 					std::string label = EngineRowLabel(row, report.shadow);
 					cpuIn.push_back(DcIn{ id, makeRow(label, {}, id, cpuOf(row.phase), drawsOf(row.phase)), cpuOf(row.phase), id });
@@ -4354,9 +4413,27 @@ namespace
 		case P::WaterPrep:
 			return "Water prep (game)";
 		case P::OpaqueTerrain:
-			return "Scene: terrain";
+			return "Scene: terrain, standard";
+		case P::OpaqueTerrainPbr:  // (perf-matsplit)
+			return "Scene: terrain, PBR";
 		case P::OpaqueObjects:
-			return "Scene: objects";
+			return "Scene: objects, standard";
+		case P::OpaqueObjectsPbr:
+			return "Scene: objects, PBR";
+		case P::OpaqueObjectsParallax:
+			return "Scene: objects, parallax";
+		case P::OpaqueObjectsParallaxOcc:
+			return "Scene: objects, parallax occlusion";
+		case P::OpaqueObjectsMultiLayer:
+			return "Scene: objects, multi-layer parallax";
+		case P::OpaqueObjectsEnvmap:
+			return "Scene: objects, reflections (env. map)";
+		case P::OpaqueObjectsGlow:
+			return "Scene: objects, glow map";
+		case P::OpaqueObjectsSnowSparkle:
+			return "Scene: objects, snow sparkle";
+		case P::OpaqueObjectsProjected:
+			return "Scene: objects, snow / moss cover";
 		case P::OpaqueCharacters:
 			return "Scene: characters";
 		case P::OpaqueTrees:
@@ -5320,7 +5397,8 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 			{ "gpu_untracked_ms", summary(kSummaryGpuUntracked) },
 			{ "gpu_gap_ms", summary(kSummaryGpuGap) },
 			{ "bottleneck", verdict.first },
-			{ "stats_10s", { { "valid", stats.valid }, { "frames", stats.frames }, { "avg_ms", stats.averageMs }, { "low_1pct_ms", stats.percentile99Ms } } },
+			{ "stats_10s", { { "valid", stats.valid }, { "frames", stats.frames }, { "avg_ms", stats.averageMs }, { "low_1pct_ms", stats.percentile99Ms },
+							   { "excluded_pixel_count_frames", stats.excludedFrames } } },  // (review M-1) left out of avg / 1% low
 		};
 	}
 
@@ -5383,10 +5461,88 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 					{ "cpu_ms_last_frame", report.lastCpuMs[p] },
 					{ "draws", report.draws[p] },
 					{ "draws_last_frame", report.lastDraws[p] },
+					// (perf-matsplit) Pixels shaded per frame (opaque rows only; null elsewhere / before the first pixel-count frame).
+					{ "pixels", Util::IsOpaquePhase(row.phase) && report.hasPixelSample ? json(report.psInvocations[p]) : json(nullptr) },
+					{ "pixels_last_sample", Util::IsOpaquePhase(row.phase) && report.hasPixelSample ? json(report.lastPsInvocations[p]) : json(nullptr) },
+				});
+			}
+		}
+		// (review M-2) The pre-split keys keep their meaning, as aggregate entries after the layout rows:
+		// opaque_terrain = all terrain rows, opaque_objects = all "Objects: ..." rows. Readers that sum
+		// engine_passes skip "aggregate": true (engine_passes_schema 2).
+		{
+			struct Aggregate
+			{
+				const char* key;
+				const char* label;
+				bool (*member)(const Util::OpaquePhaseRow&);
+			};
+			static constexpr Aggregate kAggregates[] = {
+				{ "opaque_terrain", "Terrain (all)", [](const Util::OpaquePhaseRow& a_row) {
+					 return a_row.phase == Util::GpuPhase::OpaqueTerrain || a_row.phase == Util::GpuPhase::OpaqueTerrainPbr;
+				 } },
+				{ "opaque_objects", "Objects (all)", [](const Util::OpaquePhaseRow& a_row) {
+					 return std::string_view(a_row.key).starts_with("opaque_objects_");
+				 } },
+			};
+			for (const auto& agg : kAggregates) {
+				float gpuMs = 0.0f, cpuMs = 0.0f, lastGpuMs = 0.0f, lastCpuMs = 0.0f, draws = 0.0f, lastDraws = 0.0f, px = 0.0f, lastPx = 0.0f;
+				bool hasGpu = false, hasCpu = false;
+				json members = json::array();
+				for (const auto& row : Util::kOpaquePhaseRows) {
+					if (!agg.member(row))
+						continue;
+					const auto p = static_cast<size_t>(row.phase);
+					const int id = static_cast<int>(row.phase);
+					float v = 0.0f;
+					if (view.engine.DisplayValue(id, cfg, v)) {
+						gpuMs += v;
+						hasGpu = true;
+					}
+					if (view.engineCpu.DisplayValue(id, cfg, v)) {
+						cpuMs += v;
+						hasCpu = true;
+					}
+					lastGpuMs += report.lastMs[p];
+					lastCpuMs += report.lastCpuMs[p];
+					draws += report.draws[p];
+					lastDraws += report.lastDraws[p];
+					px += report.psInvocations[p];
+					lastPx += report.lastPsInvocations[p];
+					members.push_back(row.key);
+				}
+				engine.push_back({
+					{ "key", agg.key },
+					{ "aggregate", true },
+					{ "of", std::move(members) },
+					{ "group", "Opaque geometry" },
+					{ "label", agg.label },
+					{ "gpu_ms", hasGpu ? json(gpuMs) : json(nullptr) },
+					{ "gpu_ms_last_frame", lastGpuMs },
+					{ "cpu_ms", hasCpu ? json(cpuMs) : json(nullptr) },
+					{ "cpu_ms_last_frame", lastCpuMs },
+					{ "draws", draws },
+					{ "draws_last_frame", lastDraws },
+					{ "pixels", report.hasPixelSample ? json(px) : json(nullptr) },
+					{ "pixels_last_sample", report.hasPixelSample ? json(lastPx) : json(nullptr) },
 				});
 			}
 		}
 		t["engine_passes"] = std::move(engine);
+		t["engine_passes_schema"] = 2;  // (review M-2) 2: split opaque rows + aggregate entries for the old keys
+		// (perf-matsplit) The opaque pass by material: status, pixel-count opt-in, the replayed Terrain Blending draws.
+		{
+			json split = json::object();
+			split["status"] = report.splitStatus;
+			split["pixel_counts_on"] = Util::GpuPhaseTimeline::GetSingleton()->PixelCountsOn();
+			split["pixel_counts_status"] = report.pixelStatus;
+			split["pixel_count_every_nth_frame"] = Util::GpuPhaseTimeline::kStatsEveryNthFrame;
+			split["pixel_count_excluded_frames_after"] = Util::GpuPhaseTimeline::kPixelLagFrames;
+			split["terrain_blending_replayed_draws"] = report.replayedOpaqueDraws;
+			split["terrain_blending_replayed_draws_last_frame"] = report.lastReplayedOpaqueDraws;
+			split["wetness"] = "not separable: no wetness bit in the shader descriptor (Wetness Effects shade every Lighting draw)";
+			t["opaque_material_split"] = std::move(split);
+		}
 		t["engine_total"] = {
 			{ "gpu_ms", shown(view.engine, kEngineTotalRowId) },
 			{ "cpu_ms", shown(view.engineCpu, kEngineTotalRowId) },
@@ -5508,7 +5664,7 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		const auto st = Util::FrameTrace::GetSeriesStats(10.0f);
 		split["window_10s"] = { { "frames", st.frames }, { "cpu_frame_avg_ms", st.cpuAvg }, { "cpu_frame_1pct_ms", st.cpuLow1 }, { "cpu_frame_max_ms", st.cpuMax },
 			{ "gpu_frames", st.gpuFrames }, { "gpu_frame_avg_ms", st.gpuAvg }, { "gpu_frame_1pct_ms", st.gpuLow1 }, { "gpu_frame_max_ms", st.gpuMax },
-			{ "cpu_limited_pct", st.cpuLimitedPct } };
+			{ "cpu_limited_pct", st.cpuLimitedPct }, { "excluded_pixel_count_frames", st.excludedFrames } };  // (review M-1)
 		j["cpu_wait_split"] = std::move(split);
 	}
 	return j;

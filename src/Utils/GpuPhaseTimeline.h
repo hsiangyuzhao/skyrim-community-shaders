@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <d3d11.h>
+#include <string>
 #include <vector>
 #include <winrt/base.h>
 
@@ -90,8 +91,57 @@ namespace Util
 		TransparentEffect,
 		TransparentOther,
 
+		// (perf-matsplit) The opaque pass split by material, read off each draw's shader descriptor
+		// (technique + flags). OpaqueTerrain / OpaqueObjects above keep their numbers and become
+		// "Terrain" (not PBR) and "Objects: standard". At the end so the older values keep theirs.
+		OpaqueTerrainPbr,          // MTLand / MTLandLODBlend with the TruePBR flag
+		OpaqueObjectsPbr,          // TruePBR objects, any technique
+		OpaqueObjectsParallax,     // technique Parallax (height map)
+		OpaqueObjectsParallaxOcc,  // technique ParallaxOcc
+		OpaqueObjectsMultiLayer,   // technique MultilayerParallax
+		OpaqueObjectsEnvmap,       // technique Envmap (cube map reflections; complex material)
+		OpaqueObjectsGlow,         // technique Glowmap
+		OpaqueObjectsSnowSparkle,  // technique MultiIndexSparkle (snow with sparkles)
+		OpaqueObjectsProjected,    // ProjectedUV flag (directional snow / moss cover), plain technique
+
 		Count
 	};
+
+	/// (perf-matsplit) The rows of the opaque pass, in display order, with their stable machine
+	/// names (F12 JSON key, and the F7 trace columns opq_<short>_gpu_ms / opq_<short>_draws).
+	struct OpaquePhaseRow
+	{
+		GpuPhase phase;
+		const char* key;    ///< F12 JSON engine_passes key
+		const char* shortName;  ///< F7 trace column stem
+	};
+	inline constexpr OpaquePhaseRow kOpaquePhaseRows[] = {
+		{ GpuPhase::OpaqueTerrain, "opaque_terrain_standard", "terrain_standard" },
+		{ GpuPhase::OpaqueTerrainPbr, "opaque_terrain_pbr", "terrain_pbr" },
+		{ GpuPhase::OpaqueObjects, "opaque_objects_standard", "obj_standard" },
+		{ GpuPhase::OpaqueObjectsPbr, "opaque_objects_pbr", "obj_pbr" },
+		{ GpuPhase::OpaqueObjectsParallax, "opaque_objects_parallax", "obj_parallax" },
+		{ GpuPhase::OpaqueObjectsParallaxOcc, "opaque_objects_parallax_occlusion", "obj_parallax_occ" },
+		{ GpuPhase::OpaqueObjectsMultiLayer, "opaque_objects_multilayer", "obj_multilayer" },
+		{ GpuPhase::OpaqueObjectsEnvmap, "opaque_objects_envmap", "obj_envmap" },
+		{ GpuPhase::OpaqueObjectsGlow, "opaque_objects_glow", "obj_glow" },
+		{ GpuPhase::OpaqueObjectsSnowSparkle, "opaque_objects_snow_sparkle", "obj_snow_sparkle" },
+		{ GpuPhase::OpaqueObjectsProjected, "opaque_objects_projected", "obj_projected" },
+		{ GpuPhase::OpaqueCharacters, "opaque_characters", "characters" },
+		{ GpuPhase::OpaqueTrees, "opaque_trees", "trees" },
+		{ GpuPhase::OpaqueGrass, "opaque_grass", "grass" },
+		{ GpuPhase::OpaqueDistant, "opaque_distant", "distant" },
+		{ GpuPhase::OpaqueOther, "opaque_other", "other" },
+	};
+
+	/// True for every row of the opaque pass (the rows that get pixel counts).
+	constexpr bool IsOpaquePhase(GpuPhase a_phase)
+	{
+		for (const auto& row : kOpaquePhaseRows)
+			if (row.phase == a_phase)
+				return true;
+		return false;
+	}
 
 	/// @brief What a hook pushes. A scope either maps to one phase or splits per draw.
 	enum class GpuScope : uint8_t
@@ -161,6 +211,9 @@ namespace Util
 
 		/// @brief True while a frame is being recorded (the overlay's engine table is on screen).
 		bool IsRecording() const { return frameActive; }
+		/// @brief (perf-matsplit) True if the frame that just ended (EndFrame, before Present) was recorded:
+		/// what the F7 trace row, closed after Present, asks.
+		bool RecordedLastFrame() const { return lastFrameRecorded; }
 
 		/// @brief (batch 37a) What the directional light reported this frame, for the shadow diagnostics.
 		struct ShadowInfo
@@ -206,6 +259,19 @@ namespace Util
 
 		/// RE::BSShader::Type::Total (checked in the .cpp).
 		static constexpr size_t kShaderTypeCount = 11;
+		/// (perf-matsplit) Pixel counts are taken on one recorded frame in this many.
+		static constexpr uint32_t kStatsEveryNthFrame = 16;
+		/// (review M-1) Frames after a pixel-count frame whose frame time can still carry its cost.
+		static constexpr uint32_t kPixelLagFrames = 2;
+		static constexpr const char* kPixelCountsOffStatus = "off: switched off (Count Pixels per Material Row)";
+
+		/// @brief (review M-1) Pixel counts per opaque row are opt-in (Performance Overlay checkbox, not saved).
+		void SetPixelCounts(bool a_on);
+		bool PixelCountsOn() const { return pixelCountsOn; }
+		/// @brief (review M-1) 0 = this frame's time is clean; 1 = this frame issues the pixel-count queries; 2 = one of the
+		/// kPixelLagFrames frames after one. "This frame" = the one being recorded (Present to Present: the overlay's frame
+		/// clock), or, at the F7 row (after EndFrame, before the next BeginFrame), the one that just ended.
+		uint8_t PixelCountFrameMark() const { return pixelMark; }
 
 		struct Report
 		{
@@ -228,6 +294,20 @@ namespace Util
 			ShadowInfo shadow;  ///< last recorded frame
 			/// (46a) steady_clock tick (time_since_epoch().count()) of the last GPU sample taken in; 0 = none.
 			int64_t sampleTick = 0;
+
+			// (perf-matsplit) Pixels shaded per frame (pipeline-statistics PSInvocations) per opaque row,
+			// from one frame in kStatsEveryNthFrame (those frames' times are left out of ms); valid if hasPixelSample.
+			std::array<float, static_cast<size_t>(GpuPhase::Count)> psInvocations{};
+			std::array<float, static_cast<size_t>(GpuPhase::Count)> lastPsInvocations{};
+			bool hasPixelSample = false;
+			/// Engine draws issued inside one of our timed passes nested in the opaque pass (Terrain
+			/// Blending replays the landscape and the objects blended into it there), billed to the
+			/// opaque rows instead of "Timed passes". Smoothed per frame.
+			float replayedOpaqueDraws = 0.0f;
+			float lastReplayedOpaqueDraws = 0.0f;
+			/// "Running" / "off" line of the material split and of the pixel counts, with the reason.
+			std::string splitStatus = "off: the engine pass table has not been shown yet";
+			std::string pixelStatus = kPixelCountsOffStatus;
 		};
 
 		const Report& Get() const { return report; }
@@ -239,7 +319,14 @@ namespace Util
 		// Per-frame cap. Normal frames need tens to a few hundred; a frame that runs out is
 		// dropped (its attribution after the cap would be wrong) and counted in the report.
 		// (batch 39) 4096: the depth prepass and the reflection cubemap now switch rows per draw too.
-		static constexpr int kMaxTimestamps = 4096;
+		// (perf-matsplit) 8192: the opaque pass switches per material, and the draws Terrain Blending
+		// replays are split too. The bound is one stamp per draw in the split scopes (depth prepass +
+		// opaque + reflections, ~3500 in a busy exterior); queries are still created on first use only.
+		static constexpr int kMaxTimestamps = 8192;
+		// (perf-matsplit) Pixel counts: one pipeline-statistics query per opaque row switch, on one
+		// frame in kStatsEveryNthFrame only (their Begin/End may cost the GPU a little, so that frame's
+		// times are not used). Cap per frame = one per opaque draw.
+		static constexpr int kMaxStats = 4096;
 		static constexpr int kMaxDepth = 16;
 		static constexpr float kSmoothingOld = 0.95f;
 		static constexpr float kSmoothingNew = 0.05f;
@@ -255,6 +342,11 @@ namespace Util
 			int count = 0;
 			bool pending = false;
 			bool truncated = false;
+			// (perf-matsplit) Pixel-count frame: statsPool[i] (pipeline statistics) covers the stretch billed to statsPhases[i].
+			int statsCount = 0;
+			bool statsFrame = false;
+			bool statsOpen = false;     // stats[statsCount - 1] is between Begin and End
+			bool statsTruncated = false;
 		};
 
 		struct StackEntry
@@ -273,11 +365,17 @@ namespace Util
 		bool OverlayWantsTimings() const;
 		bool EnsureStamp(FrameSlot& a_slot, int a_index) const;
 		bool EnsureDisjoint(FrameSlot& a_slot) const;
+		bool EnsureStats(int a_index);
+		void AdvancePixelMark(bool a_statsFrame);
+		void SwitchStats(FrameSlot& a_slot, GpuPhase a_phase);
 		void SwitchTo(GpuPhase a_phase);
 		void OnDrawActive(RE::BSShader* a_shader, uint32_t a_vertexDescriptor, uint32_t a_pixelDescriptor);
 		GpuPhase ClassifyDirectionalShadowDraw() const;
 		void Collect();
 		SlotStatus TryRead(FrameSlot& a_slot, std::array<double, static_cast<size_t>(GpuPhase::Count)>& a_outMs, double& a_outTotalMs);
+		SlotStatus TryReadStats(FrameSlot& a_slot, std::array<double, static_cast<size_t>(GpuPhase::Count)>& a_outPixels);
+		void SetSplitStatus(std::string a_status);
+		void SetPixelStatus(std::string a_status);
 
 		FrameSlot slots[kFramesInFlight];
 		int writeSlot = 0;
@@ -299,6 +397,20 @@ namespace Util
 		bool sliceHooksInstalled = false;
 		std::array<uint32_t, kShaderTypeCount> frameUntrackedTypes{};
 		std::vector<UINT64> scratchTicks;
+		// (perf-matsplit)
+		uint32_t recordedFrames = 0;  // frames opened since the table was shown (picks the pixel-count frames)
+		bool lastFrameRecorded = false;
+		uint32_t frameReplayedOpaqueDraws = 0;
+		bool reseedPixels = true;
+		HRESULT statsCreateError = S_OK;  // first CreateQuery(PIPELINE_STATISTICS) failure; pixel counts then stay off
+		// One pool for all slots (review note): a pixel-count frame is dropped or read within kFramesInFlight frames, and
+		// the next one is kStatsEveryNthFrame frames later.
+		static_assert(static_cast<int>(kStatsEveryNthFrame) > kFramesInFlight);
+		std::vector<winrt::com_ptr<ID3D11Query>> statsPool;
+		std::vector<GpuPhase> statsPhases;
+		bool pixelCountsOn = false;
+		uint32_t framesSinceStats = kPixelLagFrames + 1;
+		uint8_t pixelMark = 0;
 		Report report;
 	};
 

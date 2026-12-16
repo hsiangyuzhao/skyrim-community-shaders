@@ -61,16 +61,22 @@ namespace Util
 		}
 
 		/// Opaque G-buffer draws, by shader type and, for Lighting, by technique.
+		/// (perf-matsplit) Terrain and objects are split further by material, read off the same pixel
+		/// descriptor the shader cache keys the draw's pixel shader by (technique in bits 24-29, flags below).
+		/// Precedence for objects: TruePBR, then the technique, then the ProjectedUV flag.
 		GpuPhase ClassifyOpaque(RE::BSShader* a_shader, uint32_t a_vertexDescriptor, uint32_t a_pixelDescriptor)
 		{
 			using Tech = SIE::ShaderCache::LightingShaderTechniques;
+			using LFlag = SIE::ShaderCache::LightingShaderFlags;
 			switch (a_shader->shaderType.get()) {
 			case RE::BSShader::Type::Lighting:
 				{
-					switch (static_cast<Tech>(0x3F & (a_pixelDescriptor >> 24))) {
+					const bool pbr = (a_pixelDescriptor & static_cast<uint32_t>(LFlag::TruePbr)) != 0;
+					const auto technique = static_cast<Tech>(0x3F & (a_pixelDescriptor >> 24));
+					switch (technique) {
 					case Tech::MTLand:
 					case Tech::MTLandLODBlend:
-						return GpuPhase::OpaqueTerrain;
+						return pbr ? GpuPhase::OpaqueTerrainPbr : GpuPhase::OpaqueTerrain;
 					case Tech::LODLand:
 					case Tech::LODLandNoise:
 					case Tech::LODObjects:
@@ -86,8 +92,28 @@ namespace Util
 					default:
 						break;
 					}
-					if (a_vertexDescriptor & static_cast<uint32_t>(SIE::ShaderCache::LightingShaderFlags::Skinned))
+					if (a_vertexDescriptor & static_cast<uint32_t>(LFlag::Skinned))
 						return GpuPhase::OpaqueCharacters;
+					if (pbr)
+						return GpuPhase::OpaqueObjectsPbr;
+					switch (technique) {
+					case Tech::Parallax:
+						return GpuPhase::OpaqueObjectsParallax;
+					case Tech::ParallaxOcc:
+						return GpuPhase::OpaqueObjectsParallaxOcc;
+					case Tech::MultilayerParallax:
+						return GpuPhase::OpaqueObjectsMultiLayer;
+					case Tech::Envmap:
+						return GpuPhase::OpaqueObjectsEnvmap;
+					case Tech::Glowmap:
+						return GpuPhase::OpaqueObjectsGlow;
+					case Tech::MultiIndexSparkle:
+						return GpuPhase::OpaqueObjectsSnowSparkle;
+					default:
+						break;
+					}
+					if (a_pixelDescriptor & static_cast<uint32_t>(LFlag::ProjectedUV))
+						return GpuPhase::OpaqueObjectsProjected;
 					return GpuPhase::OpaqueObjects;
 				}
 			case RE::BSShader::Type::Grass:
@@ -492,6 +518,96 @@ namespace Util
 		return true;
 	}
 
+	bool GpuPhaseTimeline::EnsureStats(int a_index)
+	{
+		if (a_index < 0 || a_index >= kMaxStats || FAILED(statsCreateError))
+			return false;
+		if (statsPhases.size() < static_cast<size_t>(kMaxStats)) {
+			statsPhases.resize(kMaxStats, GpuPhase::Untracked);
+			statsPool.reserve(kMaxStats);
+		}
+		while (static_cast<int>(statsPool.size()) <= a_index) {
+			auto device = globals::d3d::device;
+			if (!device)
+				return false;
+			D3D11_QUERY_DESC desc{ D3D11_QUERY_PIPELINE_STATISTICS, 0 };
+			winrt::com_ptr<ID3D11Query> query;
+			if (const HRESULT hr = device->CreateQuery(&desc, query.put()); FAILED(hr)) {
+				statsCreateError = hr;
+				logger::warn("[GpuPhaseTimeline] Opaque pixel counts off: CreateQuery(PIPELINE_STATISTICS) failed (hr {:#010x})", static_cast<uint32_t>(hr));
+				SetPixelStatus(std::format("off: creating the pixel-count query failed (hr {:#010x})", static_cast<uint32_t>(hr)));
+				return false;
+			}
+			statsPool.push_back(std::move(query));
+		}
+		return true;
+	}
+
+	void GpuPhaseTimeline::SwitchStats(FrameSlot& a_slot, GpuPhase a_phase)
+	{
+		// (perf-matsplit) Pixel-count frames only: one pipeline-statistics query per stretch of an opaque row.
+		// Never more than one open at a time; the timestamps' disjoint windows are another query type.
+		auto context = globals::d3d::context;
+		if (a_slot.statsOpen) {
+			context->End(statsPool[a_slot.statsCount - 1].get());
+			a_slot.statsOpen = false;
+		}
+		if (!IsOpaquePhase(a_phase) || a_slot.statsTruncated)
+			return;
+		if (a_slot.statsCount >= kMaxStats || !EnsureStats(a_slot.statsCount)) {
+			a_slot.statsTruncated = true;
+			return;
+		}
+		context->Begin(statsPool[a_slot.statsCount].get());
+		statsPhases[a_slot.statsCount] = a_phase;
+		++a_slot.statsCount;
+		a_slot.statsOpen = true;
+	}
+
+	void GpuPhaseTimeline::SetSplitStatus(std::string a_status)
+	{
+		if (report.splitStatus == a_status)
+			return;
+		logger::info("[GpuPhaseTimeline] Opaque material split: {}", a_status);
+		report.splitStatus = std::move(a_status);
+	}
+
+	void GpuPhaseTimeline::SetPixelStatus(std::string a_status)
+	{
+		if (report.pixelStatus == a_status)
+			return;
+		logger::info("[GpuPhaseTimeline] Opaque pixel counts: {}", a_status);
+		report.pixelStatus = std::move(a_status);
+	}
+
+	void GpuPhaseTimeline::SetPixelCounts(bool a_on)
+	{
+		if (pixelCountsOn == a_on)
+			return;
+		pixelCountsOn = a_on;
+		reseedPixels = true;
+		report.hasPixelSample = false;
+		report.psInvocations.fill(0.0f);
+		report.lastPsInvocations.fill(0.0f);
+		if (a_on)
+			SetPixelStatus(FAILED(statsCreateError) ?
+			                   std::format("off: creating the pixel-count query failed (hr {:#010x})", static_cast<uint32_t>(statsCreateError)) :
+			                   std::string("waiting for the first pixel-count frame"));
+		else
+			SetPixelStatus(kPixelCountsOffStatus);
+	}
+
+	void GpuPhaseTimeline::AdvancePixelMark(bool a_statsFrame)
+	{
+		// The queries' GPU cost lands in the frame that issues them; its CPU-side frame time (Present to Present,
+		// the GPU queue running behind) can show it up to kPixelLagFrames later. All of them are marked.
+		if (a_statsFrame)
+			framesSinceStats = 0;
+		else if (framesSinceStats <= kPixelLagFrames)
+			++framesSinceStats;
+		pixelMark = framesSinceStats == 0 ? uint8_t{ 1 } : (framesSinceStats <= kPixelLagFrames ? uint8_t{ 2 } : uint8_t{ 0 });
+	}
+
 	void GpuPhaseTimeline::Reset()
 	{
 		for (auto& slot : slots) {
@@ -502,7 +618,17 @@ namespace Util
 			slot.count = 0;
 			slot.pending = false;
 			slot.truncated = false;
+			slot.statsCount = 0;
+			slot.statsFrame = false;
+			slot.statsOpen = false;
+			slot.statsTruncated = false;
 		}
+		statsPool.clear();
+		statsPhases.clear();
+		recordedFrames = 0;
+		frameReplayedOpaqueDraws = 0;
+		reseedPixels = true;
+		statsCreateError = S_OK;
 		writeSlot = 0;
 		frameActive = false;
 		reseed = true;
@@ -532,6 +658,8 @@ namespace Util
 		current = a_phase;
 
 		auto& slot = slots[writeSlot];
+		if (slot.statsFrame)
+			SwitchStats(slot, a_phase);
 		if (slot.truncated)
 			return;
 		// The last index is reserved for EndFrame's closing timestamp.
@@ -664,6 +792,19 @@ namespace Util
 			case GpuScope::Reflections:
 				top.phase = ClassifyReflection(a_shader, a_vertexDescriptor, a_pixelDescriptor);
 				break;
+			case GpuScope::CsPasses:
+				// (perf-matsplit) Engine draws inside one of our timed passes that is nested in the opaque
+				// pass. Terrain Blending queues every landscape draw of the G-buffer pass (and the objects
+				// blended into the ground) and replays them at the end of the pass inside its GpuPassTimers
+				// interval, so before this they were all billed to "Timed passes" and the Terrain row stayed
+				// empty. They are the engine's opaque work: billed to the opaque rows like any other draw.
+				// The interval's own setup (no draws) stays in "Timed passes"; the GPU Passes table's
+				// Terrain Blending row still times the whole interval, replayed draws included.
+				if (depth >= 2 && stack[depth - 2].scope == GpuScope::Opaque) {
+					top.phase = ClassifyOpaque(a_shader, a_vertexDescriptor, a_pixelDescriptor);
+					++frameReplayedOpaqueDraws;
+				}
+				break;
 			default:
 				break;
 			}
@@ -687,8 +828,13 @@ namespace Util
 			reseed = true;
 			reseedDraws = true;
 			reseedCpu = true;
+			reseedPixels = true;
+			recordedFrames = 0;
+			AdvancePixelMark(false);
 			for (auto& slot : slots)
 				slot.pending = false;
+			if (report.splitStatus.starts_with("running"))
+				SetSplitStatus("off: the engine pass table is not on screen (Performance Overlay > Show Draw Calls)");
 			return;
 		}
 
@@ -704,6 +850,15 @@ namespace Util
 		slot.pending = false;  // never arrived within the ring: dropped, not waited for
 		slot.count = 0;
 		slot.truncated = false;
+		// (perf-matsplit) Pixel counts on one frame in kStatsEveryNthFrame (the first one after the table opens included),
+		// only while the overlay's opt-in checkbox is on (review M-1).
+		slot.statsFrame = pixelCountsOn && SUCCEEDED(statsCreateError) && (recordedFrames % kStatsEveryNthFrame) == 0;
+		AdvancePixelMark(slot.statsFrame);
+		slot.statsCount = 0;
+		slot.statsOpen = false;
+		slot.statsTruncated = false;
+		++recordedFrames;
+		frameReplayedOpaqueDraws = 0;
 		depth = 0;
 		overflowDepth = 0;
 		current = GpuPhase::Untracked;
@@ -727,15 +882,27 @@ namespace Util
 		slot.phases[0] = GpuPhase::Untracked;
 		slot.count = 1;
 		frameActive = true;
+		SetSplitStatus(std::format("running: {} opaque rows by material, timestamp at every row change (up to {} per frame)",
+			std::size(kOpaquePhaseRows), kMaxTimestamps));
 	}
 
 	void GpuPhaseTimeline::EndFrame()
 	{
+		lastFrameRecorded = frameActive;
 		if (!frameActive)
 			return;
 		frameActive = false;
 
 		auto& slot = slots[writeSlot];
+		if (slot.statsOpen) {
+			globals::d3d::context->End(statsPool[slot.statsCount - 1].get());
+			slot.statsOpen = false;
+		}
+		{
+			const float v = static_cast<float>(frameReplayedOpaqueDraws);
+			report.replayedOpaqueDraws = reseedDraws ? v : report.replayedOpaqueDraws * kSmoothingOld + v * kSmoothingNew;
+			report.lastReplayedOpaqueDraws = v;
+		}
 		if (slot.truncated) {
 			++report.droppedFrames;
 		} else if (!GpuPassTimers::GetSingleton()->HasOpenInterval() && EnsureStamp(slot, slot.count)) {
@@ -827,9 +994,28 @@ namespace Util
 		return SlotStatus::Ready;
 	}
 
+	GpuPhaseTimeline::SlotStatus GpuPhaseTimeline::TryReadStats(FrameSlot& a_slot, std::array<double, kPhaseCount>& a_outPixels)
+	{
+		auto context = globals::d3d::context;
+		if (!context)
+			return SlotStatus::Invalid;
+		a_outPixels.fill(0.0);
+		for (int i = 0; i < a_slot.statsCount; ++i) {
+			D3D11_QUERY_DATA_PIPELINE_STATISTICS data{};
+			const HRESULT hr = context->GetData(statsPool[i].get(), &data, sizeof(data), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+			if (hr == S_FALSE)
+				return SlotStatus::NotReady;
+			if (FAILED(hr))
+				return SlotStatus::Invalid;
+			a_outPixels[static_cast<size_t>(statsPhases[i])] += static_cast<double>(data.PSInvocations);
+		}
+		return SlotStatus::Ready;
+	}
+
 	void GpuPhaseTimeline::Collect()
 	{
 		std::array<double, kPhaseCount> sampleMs{};
+		std::array<double, kPhaseCount> samplePixels{};
 		// Oldest first, so the smoothing sees frames in order.
 		for (int age = 0; age < kFramesInFlight; ++age) {
 			auto& slot = slots[(writeSlot + age) % kFramesInFlight];
@@ -840,6 +1026,29 @@ namespace Util
 			const SlotStatus status = TryRead(slot, sampleMs, totalMs);
 			if (status == SlotStatus::NotReady)
 				continue;
+			if (slot.statsFrame && status == SlotStatus::Ready) {
+				// (perf-matsplit) The pixel counts of this frame; its times are left out (see kStatsEveryNthFrame).
+				const SlotStatus stats = TryReadStats(slot, samplePixels);
+				if (stats == SlotStatus::NotReady)
+					continue;
+				slot.pending = false;
+				if (stats == SlotStatus::Ready && slot.statsCount > 0 && pixelCountsOn) {  // switched off since: dropped
+					constexpr float kPixelOld = 0.7f, kPixelNew = 0.3f;  // one sample per 16 frames: a faster blend
+					for (size_t i = 0; i < kPhaseCount; ++i) {
+						const float v = static_cast<float>(samplePixels[i]);
+						report.psInvocations[i] = reseedPixels ? v : report.psInvocations[i] * kPixelOld + v * kPixelNew;
+						report.lastPsInvocations[i] = v;
+					}
+					reseedPixels = false;
+					report.hasPixelSample = true;
+					SetPixelStatus(slot.statsTruncated ?
+					                   std::format("running, partial: more than {} opaque row changes in a frame", kMaxStats) :
+					                   std::format("running: pixel-shader invocations per opaque row, every {}th frame (its times not used)", kStatsEveryNthFrame));
+				} else if (stats == SlotStatus::Invalid) {
+					SetPixelStatus("off: reading the pixel-count queries failed");
+				}
+				continue;
+			}
 			slot.pending = false;
 			if (status == SlotStatus::Invalid)
 				continue;
