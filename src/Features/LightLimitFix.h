@@ -145,6 +145,9 @@ public:
 	eastl::unique_ptr<Buffer> lights = nullptr;
 	eastl::unique_ptr<Buffer> fogLightIds = nullptr;  // (49b) RT fog / particles: Ray Tracing source id per light (t53)
 	eastl::vector<uint32_t> fogIdsData;
+	// (S4) The visibility contract's per-light policy word (VisibilityContract.hlsli t57, parallel to lights): created only in the
+	// "Visibility Rules: New" build. D1: every word is 0 (the legacy policies), so it is a zero-filled buffer with no per-frame upload.
+	eastl::unique_ptr<Buffer> contractWords = nullptr;
 	eastl::unique_ptr<Buffer> clusters = nullptr;
 	eastl::unique_ptr<Buffer> lightIndexCounter = nullptr;
 	eastl::unique_ptr<Buffer> lightIndexList = nullptr;

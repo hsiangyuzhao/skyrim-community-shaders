@@ -185,6 +185,9 @@ namespace Util
 				"also the two copies before it). F7 column rt_pl_dn_fix_gpu_ms." },  // (53aa)
 			{ "RT Lamp Shadows: Remainder Denoiser",
 				"GPU time of the Remainder Ray denoiser (the lamps beyond the per-pixel slots). F7 column rt_pl_dn_rem_gpu_ms." },  // (53aa)
+			{ "RT Lamp Shadows: Visibility Records",
+				"With Visibility Rules = New: GPU time of the pass that copies the hair layer's shadow answers into the new visibility records "
+				"(once per frame, before the first lit surface that reads them). F7 column vc_translate_ms." },  // (S4)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),

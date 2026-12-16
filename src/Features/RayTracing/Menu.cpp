@@ -53,6 +53,22 @@ void RayTracing::DrawSettings()
 	// Ray Tracing category (each shows the switch and the status on top).
 	ImGui::PushID("rtMainPage");  // tree-node open states of its own (other pages also have Advanced / Diagnostics)
 	DrawMasterHeader(true);
+	// (S4) Visibility Rules: read once at launch (a Lighting permutation of its own; never a recompile in play).
+	{
+		const char* rules[] = { "Old", "New" };
+		int rule = static_cast<int>(std::min(settings.VisibilityRules, 1u));
+		if (ImGui::Combo("Visibility Rules", &rule, rules, 2))
+			settings.VisibilityRules = static_cast<std::uint32_t>(rule);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("How lit surfaces read the ray-traced lamp and hair shadows. Old: as before. New: the same answers through the new shared");
+			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New should look exactly like Old for now.");
+			ImGui::Text("Switching recompiles the lighting shaders once (about 25 min), then it is cached. Takes effect at the next start: save,");
+			ImGui::Text("  then restart the game. It never recompiles while you play.");
+		}
+		const bool compiled = VisibilityContractCompiled();
+		if ((settings.VisibilityRules == 1u) != compiled)
+			ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "Visibility Rules: %s now; %s after a restart (save first).", compiled ? "New" : "Old", compiled ? "Old" : "New");
+	}
 	// (47y) Moving Characters: Keep Shadow History / Smooth When No History: (48o) fixed on (no switches).
 	DrawObjectRows();  // (47n) one per-kind choice for the sun, the point lights and RTAO
 	// (49f) Particles Use RT Shadows moved to the Fog & Particles entry. (50b) The loading-screen master is in Diagnostics (DrawDiagnostics).
@@ -950,6 +966,9 @@ void RayTracing::DrawDiagnostics()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Writes into CommunityShaders.log one line per shape whose class from data differs from today's decision (with its inputs), and the counts by reason.");
 		}
+		// (S4) Visibility Contract View (alphabetical: after Shape Records, before Visibility Status).
+		ImGui::SeparatorText("Visibility Contract View");
+		DrawVisibilityContractView();
 		// (S3.1a C3) Visibility Status (alphabetical: after Shape Records): the receiver classes' unanswered-light counts.
 		ImGui::SeparatorText("Visibility Status");
 		DrawVisibilityStatus();
@@ -1269,4 +1288,19 @@ void RayTracing::DrawVisibilityStatus()
 	// (S3.1a, spec-s31 §10 Q14) The selection that feeds these counts: the same line as under Light Registry Mirror Check (whether the
 	// frozen pre-S3.1a selection still runs beside it, and why it stopped). TEMPORARY with the mirror.
 	ImGui::TextWrapped("Point-light selection check (Light Registry Mirror Check): %s", RayTracingSelectorMirror::Status().c_str());
+	// (S4, spec-s4 2.9) The visibility contract: which arm Lighting runs, or why the new one has no records.
+	{
+		std::string vc;
+		if (!VisibilityContractCompiled())
+			vc = "running, old arm (Visibility Rules was Old at launch)";
+		else if (!activeThisFrame)
+			vc = "new arm, not running: Ray Tracing is not running";
+		else if (globals::state && vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u)
+			vc = vcStatus;
+		else if (vcStatus.starts_with("NOT RUNNING"))
+			vc = vcStatus;
+		else
+			vc = "running: new arm, no hair layer this frame (nothing to translate; every answer comes from the screen as with Old)";
+		ImGui::TextWrapped("Visibility Contract: %s", vc.c_str());
+	}
 }

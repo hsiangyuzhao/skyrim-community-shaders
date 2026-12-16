@@ -197,6 +197,11 @@ namespace Util::FrameTrace
 		uint32_t prewarmN = 0, prewarmM = 0;
 		uint64_t prewarmMissVisible = 0, prewarmMissMenu = 0, prewarmAsyncLate = 0;
 		float prewarmTopUpMs = -1.0f;
+		// (S4) Visibility contract: vc_arm 0 = Old build, 1 = New with this frame's translated records, 2 = New without records this frame;
+		// vc_translate_ms = ContractForwardCS (GPU, -1 = not run); vc_debug_view = Diagnostics > Visibility Contract View (0 = off).
+		int vcArm = 0;
+		float vcTranslateMs = -1.0f;
+		int vcDebugView = 0;
 		uint32_t chBones = 0, chRescans = 0, chLanes = 0, chActors = 0, chShapes = 0;
 		uint32_t skinGroups = 0, skinGroupBuilds = 0, skinGroupRefits = 0, skinInstances = 0, skinDispatches = 0;
 		// (46m) Split Trace Sync this frame (1 split, 0 not, -1 not traced); the game queue's wait for the sun / for the point lights (GPU ms).

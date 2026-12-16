@@ -115,6 +115,8 @@ namespace Util
 		RayTracingPointStab,
 		RayTracingPointFix,
 		RayTracingPointRemainder,
+		// (S4) The visibility contract's D1 record translation (ContractForwardCS; "Visibility Rules: New" only).
+		RayTracingContractTranslate,
 		Count
 	};
 

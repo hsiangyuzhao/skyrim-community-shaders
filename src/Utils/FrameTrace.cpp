@@ -1274,7 +1274,8 @@ namespace Util::FrameTrace
 					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
 					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms,"  // (S3.3 C3)
 					   "dn_sun_gpu_ms,dn_point_gpu_ms,dn_rem_gpu_ms,dn_rtao_gpu_ms,dn_refl_gpu_ms,"  // (S3.3 C4)
-					   "sched_deadline_violations,prewarm_n,prewarm_m,prewarm_miss_visible,prewarm_miss_menu,prewarm_async_late,prewarm_topup_ms\n";  // (S3.3 C7) the last ones
+					   "sched_deadline_violations,prewarm_n,prewarm_m,prewarm_miss_visible,prewarm_miss_menu,prewarm_async_late,prewarm_topup_ms,"  // (S3.3 C7)
+					   "vc_arm,vc_translate_ms,vc_debug_view\n";  // (S4) the last ones
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
 					std::string s = std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{}", t.scene,
@@ -1556,6 +1557,9 @@ namespace Util::FrameTrace
 					extra.pop_back();
 					extra += std::format(",{},{},{},{},{},{},{:.1f}\n", r.rt.schedViolations, r.rt.prewarmN, r.rt.prewarmM, r.rt.prewarmMissVisible, r.rt.prewarmMissMenu,
 						r.rt.prewarmAsyncLate, r.rt.prewarmTopUpMs);
+					// (S4) The visibility contract, after prewarm_topup_ms.
+					extra.pop_back();
+					extra += std::format(",{},{:.3f},{}\n", r.rt.vcArm, r.rt.vcTranslateMs, r.rt.vcDebugView);
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
 						continue;

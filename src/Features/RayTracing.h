@@ -897,6 +897,10 @@ public:
 		// (Utils/Dred.h). Read straight from SettingsUser.json before the first D3D12 device is made: takes effect at the next start.
 		// Default off (user 2026-12-08): off = no DRED call and no object names at all.
 		bool CrashDiagnostics = false;
+		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
+		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
+		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
+		std::uint32_t VisibilityRules = 0;
 		// (53q) "Steady Light Shadows" (Point Light Shadows page; master off = 53p for every part below):
 		//   A3: a static group that made the cap holds its place kCapHoldSecondsSteady x kCapHoldBonusSteady (53p: 0.5 s x 1.25).
 		//   PointShadowFade "Fade Shadows In and Out": a source's shadow strength ramps over kSlotFadeSeconds after it gets a slot and before it
@@ -1350,6 +1354,11 @@ public:
 	[[nodiscard]] bool OwnRtNearby() const { return settings.PointOwnRtOnly && settings.PointOwnRtNearby && RtWanted(); }
 	// (53aj) Hair: Own Shadow Rays: Light Limit Fix strict-flag bits (kStrictFlagHairOwn | tag << 24) while this frame's hair layer is bound, else 0.
 	[[nodiscard]] std::uint32_t HairOwnStrictBits() const;
+	/// (S4) "Visibility Rules: New" was the saved setting at launch (latched once): Lighting is compiled with VISIBILITY_CONTRACT. Thread-safe.
+	[[nodiscard]] bool VisibilityContractCompiled() const;
+	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 in the Old build). Runs the D1 record translation (ContractForwardCS) and
+	/// binds records A / B (t54 / t58) when this frame's hair layer or point ids changed since the last translation.
+	[[nodiscard]] std::uint32_t ContractStrictBits();
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
@@ -1939,6 +1948,24 @@ private:
 	std::uint32_t hairBoundTag = 0;
 	std::uint32_t hairBoundFrame = UINT32_MAX;
 	std::string hairStatus;  // (53ax) the menu status line under "Hair: Own Shadow Rays" (PrepareHair)
+	// (S4) The visibility contract (VisibilityContract.cpp): the launch value of VisibilityRules, the D1 forward records (t54 / t58, render size,
+	// created on first use in the New build), the translation shader, an input generation (bumped when t56 or t41 is rebound) and what was
+	// translated, the Diagnostics view (not saved) and the status line.
+	mutable std::once_flag vcOnce;
+	mutable bool vcCompiled = false;
+	DenoiseTexture vcRecordA, vcRecordB;
+	std::uint32_t vcRecordWidth = 0, vcRecordHeight = 0;
+	winrt::com_ptr<ID3D11ComputeShader> vcForwardCS;
+	std::unique_ptr<ConstantBuffer> vcForwardCB;
+	bool vcForwardFailed = false;
+	std::uint32_t vcInputGeneration = 1;
+	std::uint32_t vcTranslatedGeneration = 0;
+	std::uint32_t vcTranslatedFrame = UINT32_MAX;
+	std::uint32_t vcTranslatedTag = 0;
+	std::uint32_t vcRecordsFrame = UINT32_MAX;  // the last frame whose records were written (F7 vc_arm)
+	bool vcBound = false;
+	std::uint32_t vcDebugView = 0;
+	std::string vcStatus = "off";
 	bool pointThisFrame = false;     // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session
 	bool pointRequested = false;
@@ -2264,6 +2291,12 @@ private:
 	/// for (FinishFrame) the hair layer bound at t56 for Lighting.
 	void PrepareHair(RayTracingRT::FrameInput& a_input, const float a_traceRect[4]);
 	void BindHairLayer();
+	/// (S4) The D1 translation of the hair layer (t56) and the point ids (t41) into the contract's forward records (t54 / t58); true when bound.
+	bool TranslateContract();
+	/// (S4) Records A / B (t54 / t58) back to null.
+	void UnbindContract();
+	/// (S4) Diagnostics > Visibility Contract View.
+	void DrawVisibilityContractView();
 
 	// (47i) Point Light Shadows on Water: after this frame's water draws the depth (with the water) is copied and turned into the
 	// water's distance from the camera per pixel (WaterPrepCS, into the backend's shared texture); next frame's point trace traces

@@ -3531,6 +3531,13 @@ void RayTracing::PublishCpuSplit()
 			detail.visUnansweredHair = countUnanswered && pointThisFrame && up[5] >= 0 ? up[5] : -1;
 			detail.visUnansweredReflect = countUnanswered && activeThisFrame && stats.reflectTracedLastFrame && ur[0] >= 0 ? ur[0] + ur[1] : -1;  // (S3.1a-fix SF3) as the other reflection columns
 		}
+		// (S4) The visibility contract (F7 vc_arm, vc_translate_ms, vc_debug_view).
+		if (VisibilityContractCompiled() && globals::state) {
+			// Reported at the prepass, before this frame's forward draws: records translated this frame or the last one count.
+			detail.vcArm = vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u ? 1 : 2;
+			detail.vcTranslateMs = Util::GpuPassTimers::GetSingleton()->LastSampleMsIfRan(Util::GpuBucket::RayTracingContractTranslate);
+			detail.vcDebugView = static_cast<int>(vcDebugView);
+		}
 		if (pointThisFrame) {  // (46x)
 			detail.plFillDirect = static_cast<int>(ps.fillDirectAimed + ps.fillDirectPoint);
 			detail.plFillAmbient = static_cast<int>(ps.fillAmbient);
@@ -5226,6 +5233,8 @@ void RayTracing::UpdatePointLights()
 
 void RayTracing::UnbindPointLights()
 {
+	UnbindContract();  // (S4) t54 / t58
+	++vcInputGeneration;
 	if (hairBound) {  // (53aj) t56
 		ID3D11ShaderResourceView* nullHair = nullptr;
 		globals::d3d::context->PSSetShaderResources(56, 1, &nullHair);
@@ -5356,6 +5365,7 @@ void RayTracing::BindHairLayer()
 	hairBound = true;
 	hairBoundTag = hairTagThisFrame;
 	hairBoundFrame = globals::state ? globals::state->frameCount : 0u;
+	++vcInputGeneration;  // (S4) the contract's records follow the hair layer
 	ScheduleDone(Schedule::Step::kHairBind);  // (S3.3 C2)
 }
 
@@ -7391,6 +7401,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ID3D11ShaderResourceView* views[4] = { rr ? pointRaw.srv.get() : pointVis[write].srv.get(), pointIdx[write].srv.get(),
 		water ? backend.PointWaterVisSRV() : nullptr, water ? backend.PointWaterDistSRV() : nullptr };
 	context->PSSetShaderResources(40, 4, views);
+	++vcInputGeneration;  // (S4) t41 rebound: the contract's records are translated again
 	ID3D11ShaderResourceView* wideView = wide ? (rr ? pointRawWide.srv.get() : pointWide[write].srv.get()) : nullptr;
 	context->PSSetShaderResources(46, 1, &wideView);
 	pointRRBound = rr;

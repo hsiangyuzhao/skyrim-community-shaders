@@ -367,6 +367,8 @@ namespace
 			return "Ray-traced lamp shadows: denoiser fill";
 		case B::RayTracingPointRemainder:
 			return "Ray-traced lamp shadows: remainder denoiser";
+		case B::RayTracingContractTranslate:  // (S4)
+			return "Ray-traced lamp shadows: visibility records";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
 		case B::SoftSunShadows:  // (53b)
@@ -396,6 +398,7 @@ namespace
 		Util::GpuBucket::RayTracingPointStab,       // (53aa)
 		Util::GpuBucket::RayTracingPointFix,
 		Util::GpuBucket::RayTracingPointRemainder,
+		Util::GpuBucket::RayTracingContractTranslate,  // (S4)
 	};
 
 	/// A table label without the ':' the tables append.

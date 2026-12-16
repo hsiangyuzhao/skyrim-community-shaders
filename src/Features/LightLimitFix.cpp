@@ -248,6 +248,26 @@ void LightLimitFix::SetupResources()
 		fogLightIds->CreateSRV(srvDesc);
 	}
 
+	if (globals::features::rayTracing.loaded && globals::features::rayTracing.VisibilityContractCompiled()) {
+		// (S4) The contract's word per light (t57). D1: all 0, written once at creation.
+		D3D11_BUFFER_DESC sbDesc{};
+		sbDesc.Usage = D3D11_USAGE_DEFAULT;
+		sbDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		sbDesc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		sbDesc.StructureByteStride = sizeof(uint32_t);
+		sbDesc.ByteWidth = sizeof(uint32_t) * MAX_LIGHTS;
+		const std::vector<uint32_t> zeros(MAX_LIGHTS, 0u);
+		D3D11_SUBRESOURCE_DATA init{ zeros.data(), 0, 0 };
+		contractWords = eastl::make_unique<Buffer>(sbDesc, &init);
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
+		srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvDesc.Buffer.FirstElement = 0;
+		srvDesc.Buffer.NumElements = MAX_LIGHTS;
+		contractWords->CreateSRV(srvDesc);
+		logger::info("[LightLimitFix] Visibility contract: policy words (t57, {} lights) created", MAX_LIGHTS);
+	}
+
 	{
 		strictLightDataCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<StrictLightDataCB>());
 	}
@@ -299,7 +319,10 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	strictLightDataTemp.Flags |= kStrictFlagSkipWaterSpecular;  // (47i) fixed (47m): Skip Engine Water Point-Light Highlights is permanent
 	// (53p) Hair and See-through Surfaces: Own RT Shadow Only (Lighting.hlsl: forward / hair fragments, point and sun).
 	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtShadowOnly())
-		strictLightDataTemp.Flags |= kStrictFlagOwnRtOnly;
+		strictLightDataTemp.Flags 	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
+	if (globals::features::rayTracing.loaded)
+		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
+|= kStrictFlagOwnRtOnly;
 	// (53w) Hair and Eyes: Shadow of the Surface Just Behind (only with Own RT Shadow Only).
 	if (globals::features::rayTracing.loaded && globals::features::rayTracing.OwnRtNearby())
 		strictLightDataTemp.Flags |= kStrictFlagNearby;
@@ -509,6 +532,10 @@ void LightLimitFix::Prepass()
 	// (49b) The RT fog / particle source id of each light (Effect.hlsl via RTFogVisibility.hlsli).
 	ID3D11ShaderResourceView* fogIdsView = fogLightIds ? fogLightIds->srv.get() : nullptr;
 	context->PSSetShaderResources(53, 1, &fogIdsView);
+	if (contractWords) {  // (S4) the contract's policy words (New build only)
+		ID3D11ShaderResourceView* wordsView = contractWords->srv.get();
+		context->PSSetShaderResources(57, 1, &wordsView);
+	}
 
 	state->EndPerfEvent();
 }

@@ -499,6 +499,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.VisAyHorizon = read("VisAyHorizon", defaults.VisAyHorizon);
 		settings.VisOtherNoTMin = read("VisOtherNoTMin", defaults.VisOtherNoTMin);
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
+		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
 		// (S3.2) PointExtraTileSkip, PointV2FastPath, PointV2FastPlane, PointV2HistScale, PointV2StabSkip, PointV2Stab3x3, PointV2RemShared,
@@ -693,6 +694,8 @@ void RayTracing::LoadSettings(json& o_json)
 		}
 		logger::info("[RayTracing] RTAO quality (47n): {} (from the saved values)", kTierNames[settings.AOQuality + 1]);
 	}
+	// (S4) The first load latches "Visibility Rules" for this session (Lighting's VISIBILITY_CONTRACT; later loads change only the saved value).
+	(void)VisibilityContractCompiled();
 }
 
 void RayTracing::SaveSettings(json& o_json)
@@ -795,6 +798,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisAyHorizon"] = settings.VisAyHorizon;
 	o_json["VisOtherNoTMin"] = settings.VisOtherNoTMin;
 	o_json["CrashDiagnostics"] = settings.CrashDiagnostics;  // (53af) E.
+	o_json["VisibilityRules"] = settings.VisibilityRules;  // (S4)
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;
