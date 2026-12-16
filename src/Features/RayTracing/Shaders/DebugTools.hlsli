@@ -120,13 +120,13 @@ uint DbgClassOf(uint a_inst, uint a_geom, out uint o_flags)
 	return cls;
 }
 
-/// As a blocker of a receiver (receiver key 0 = not a character / unknown): another actor's parts are kPartOtherActor.
+/// As a blocker of a receiver (receiver key 0 = not a character / unknown): another actor's parts are kPartOtherActor ((R2) bit 23: its carried group).
 uint DbgBlockerClass(uint a_inst, uint a_geom, uint a_key, uint a_receiverKey)
 {
 	uint flags;
 	const uint cls = DbgClassOf(a_inst, a_geom, flags);
 	if ((flags & kDbgInstCharacter) != 0u) {
-		const bool other = a_receiverKey != 0u ? (a_key & 0xFFFFFFu) != (a_receiverKey & 0xFFFFFFu) : (flags & kDbgInstNpc) != 0u;
+		const bool other = a_receiverKey != 0u ? ((a_key ^ a_receiverKey) & 0x7FFFFFu) != 0u : (flags & kDbgInstNpc) != 0u;
 		if (other)
 			return kPartOtherActor;
 	}

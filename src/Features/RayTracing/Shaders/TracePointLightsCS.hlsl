@@ -910,7 +910,9 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	float sn, cs;
 	sincos(6.2831853 * u.y, sn, cs);
 	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
-	const float3 origin = ReceiverStart(recv, P, N, g_roDepthErr, g_roTracedErr, target - P);
+	const float3 origin = SceneStart(P, N, g_roDepthErr);
+	// The character ray: its own start, toward the same sample.
+	const float3 charOrigin = ReceiverStart(recv, P, N, g_roDepthErr, g_roTracedErr, target - P);
 	const float3 L = target - origin;
 	const float len = length(L);
 	const float3 dir = L / max(len, 1e-3);
@@ -923,17 +925,23 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		tMax = min(tMax, ExitDistance(origin, dir));
 	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp: the self cell aims where the shading does.
 	const bool aimLamp = RecvIsCharacter(recv) && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
-	float3 dirO = dir;
-	float tMaxO = tMax, lenO = len;
+	const float3 LC = target - charOrigin;
+	const float lenC = length(LC);
+	const float3 dirC = LC / max(lenC, 1e-3);
+	float tMaxC = lenC - asfloat(src.Info.y);
+	if (g.beamLike)
+		tMaxC = min(tMaxC, ExitDistance(charOrigin, dirC));
+	float3 dirO = dirC;
+	float tMaxO = tMaxC, lenO = lenC;
 	[branch] if (aimLamp)
 	{
-		const float3 Lc = src.PosRadius.xyz - origin;
+		const float3 Lc = src.PosRadius.xyz - charOrigin;
 		const float lc = length(Lc);
 		const float3 nc = Lc / max(lc, 1e-3);
 		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 		const float3 Tc = normalize(cross(helperC, nc));
 		const float3 Bc = cross(nc, Tc);
-		const float3 LO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)) - origin;
+		const float3 LO = src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)) - charOrigin;
 		lenO = length(LO);
 		dirO = LO / max(lenO, 1e-3);
 		tMaxO = lenO - asfloat(src.Info.y);
@@ -989,16 +997,16 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
 			g_visConePerT = g.emitter / max(len, 1.0);
 			DBG_RAY(kRayBody);
-			blocked = CharacterTable(recv, origin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, max(lenO - clearance, 0.0), rules, footprint, 0.0, tHit);
+			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, max(lenO - clearance, 0.0), rules, footprint, 0.0, tHit);
 			rays += 1u;
 #if defined(PL_DEBUG)
 			DbgLightOr(kPLStatusCharTest);
-			DbgListRay(origin, dirO, 0.0, tMaxO, mask, kRayListChar);
+			DbgListRay(charOrigin, dirO, 0.0, tMaxO, mask, kRayListChar);
 #endif
 			[branch] if (aimLamp && !blocked)
 			{
 				DBG_RAY(kRayCharacter);
-				blocked = CharacterTable(recv, origin, dir, tMax, mask, 2u, owner, max(len - clearance, 0.0), rules, footprint, 0.0, tHit);
+				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, max(lenC - clearance, 0.0), rules, footprint, 0.0, tHit);
 				rays += 1u;
 			}
 		}
@@ -1901,9 +1909,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		recv.code = 0u;
 		[branch] if (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin))
 		{
-			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w, bodyProbeRays);
+			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w,
+				(g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, bodyProbeRays);
 		}
-		g_viewModel = firstPerson && charTable && !RecvIsCharacter(recv) && (asuint(DepthMask[p]) & 3u) != 0u;
+		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0);  // it sits in the camera: inside the player's bounds
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)

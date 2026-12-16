@@ -338,6 +338,7 @@ ByteAddressBuffer CharSurfaceTable : register(t7);
 #		define RECV_CUT_SOLID
 #	endif
 #	include "Visibility.hlsli"
+static float3 g_sunCharOrigin = 0.0;  // (R1) the character ray's start (SunOrigin)
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
 static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame's probe alone (kVisAyThisFrame)
 static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
@@ -449,7 +450,8 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 #if defined(RT_CHARACTERS)
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)
 	{
-		return ReceiverStart(g_sunRecv, P, N, g_roDepthErr, g_roTracedErr, L);
+		g_sunCharOrigin = ReceiverStart(g_sunRecv, P, N, g_roDepthErr, g_roTracedErr, L);
+		return SceneStart(P, N, g_roDepthErr);
 	}
 #else
 	[branch] if (((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u)
@@ -564,7 +566,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 			                   ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;
 			float tChar;
 			DBG_RAY(kRaySunChar);
-			[branch] if (CharacterTable(g_sunRecv, origin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
+			[branch] if (CharacterTable(g_sunRecv, g_sunCharOrigin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
 			{
 				outFlags |= blocked ? 0u : kOutCharacter;
 				tHit = tChar;
@@ -864,10 +866,12 @@ groupshared float gsT[64];
 			[branch] if ((C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1))
 			{
 				uint recvRays = 0u;
-				g_sunRecv = ReceiverAt(P, V, Nd, dist, firstPerson && charTable ? kNpcMask : kAllCharacters, dist * C.RenderSize.w * 1.2, recvRays);
+				g_sunRecv = ReceiverAt(P, V, Nd, dist, firstPerson && charTable ? kNpcMask : kAllCharacters, dist * C.RenderSize.w * 1.2,
+					(g_visAy & kRulesMarks) != 0u && (asuint(dm) & 3u) != 0u, recvRays);
 				VisSetPixelSeed(uint2(p), frame);
 			}
-			viewModel = firstPerson && charTable && !RecvIsCharacter(g_sunRecv) && (asuint(dm) & 3u) != 0u;
+			// The view model sits in the camera: inside the player's own bounds.
+			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]);
 		}
 #endif
 #if defined(RT_CHARACTERS)
@@ -1348,7 +1352,7 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 	// (53ai) Own Body: Shading Offset: this pixel's own factor (filled pixels too: their neighbours' values are the ray verdicts alone).
 	float visibility = filled ? filledVis : 1.0 - float(hits) / float(rays);
-	[branch] if ((flags & kFlagSunShadeOffset) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u)
+	[branch] if (!newRules && (flags & kFlagSunShadeOffset) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u)
 	{
 		visibility *= VisShadingOffset(dot(g_sunRecv.ns, L));
 	}

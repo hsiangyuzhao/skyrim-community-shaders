@@ -304,6 +304,7 @@ namespace
 	constexpr std::uint32_t kAOTraceCaptureHit = 16384u;     // (50p) TraceAOCS: Capture RTAO Frames: u2 holds the long ray's blocker record instead
 	constexpr std::uint32_t kAOTraceNoiseGrid = 32768u;      // (50q) TraceAOCS: Broad Term: Noise on the Traced Pixels' Own Grid (partial broad rates)
 	constexpr std::uint32_t kAOTraceOwnNotDynamic = 65536u;  // (53c) TraceAOCS: Own Body Is Not a Moving Occluder
+	constexpr std::uint32_t kAOTraceActorMarks = 1048576u, kReflectTraceActorMarks = 0x800000u;     // (R1 / R2) DepthMask's low bits are marks (ActorMarks)
 	constexpr std::uint32_t kAOTraceRayStart = 262144u, kAOTraceCharTable = 524288u;              // (R1 / R2) TraceAOCS kFlagRayStart / kFlagCharTable
 	constexpr std::uint32_t kReflectTraceRayStart = 0x200000u, kReflectTraceCharTable = 0x400000u;  // (R1 / R2) TraceReflectCS
 	constexpr std::uint32_t kPointSourceCarriedHand = 1u << 24;                                     // (R2) PLSource.Info.w above the key (Visibility.hlsli)
@@ -4068,9 +4069,6 @@ void RayTracing::RunFrame()
 		input.characterNormals = true;  // (S1.2, D4) the sun's part (53ac own body, 53ao VisNearOthers' entering test), ORed onto the point pass's
 	if (traceFlags & kFlagSunOwnBody)
 		bodyMarkThisFrame = true;
-	// (R2) The view model in first person: the actor mark (DepthMask bit 1; the reflection and AO traces read it too).
-	if (NewCharacterTable() && (traceFlags & kFlagFirstPerson))
-		bodyMarkThisFrame = bodyClothMark = true;
 	// (47q) The point pass reuses the sun's surface probe (both mark the traced-caster surfaces; same depth, rect and probe ray): the sun
 	// writes the probe as the point pass makes it where it probed, the point pass (its cut-out variant) takes it there, traces it elsewhere.
 	// (47r) "Point Lights: Reuse the Sun's Surface Probe Everywhere" (PointProbeShareAll): the non-alpha variant too (Low / Medium
@@ -5823,6 +5821,14 @@ bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t
 	return true;
 }
 
+bool RayTracing::ActorMarks() const
+{
+	if (!NewRayStart() || skinDraws.empty() || !prepareBodyCS || !globals::game::renderer)
+		return false;
+	auto& runtime = globals::game::renderer->GetRuntimeData();
+	return runtime.renderTargets[RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS].SRV && runtime.renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
+}
+
 void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeShader* a_prepare, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_mask,
 	std::uint32_t a_width, std::uint32_t a_height, RayTracingRT::FrameInput& a_input)
 {
@@ -5843,6 +5849,11 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (53r) With No Patches on Bodies on (this frame's point flags): the RT_BODY_MARK variant also writes the skin mark (DepthMask's lowest
 	// bit) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
 	{
+		// (R1 / R2) The new rules read both marks in every trace, in every path (sun, no sun, interior), whatever the old body rules' switches say.
+		if (NewRayStart() && !skinDraws.empty()) {
+			bodyMarkTight = bodyMarkThisFrame ? bodyMarkTight : true;
+			bodyMarkThisFrame = bodyClothMark = true;
+		}
 		const bool bodyMark = std::exchange(bodyMarkThisFrame, false);
 		ID3D11ComputeShader* shader = a_prepare;
 		ID3D11ShaderResourceView* bodySrvs[2]{};
@@ -6762,7 +6773,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	{
 		auto* playerCamera = RE::PlayerCamera::GetSingleton();
 		// (R2) In first person too once the player's hand and held item are told by identity (the carried group).
-		config.playerCarrier = playerCamera && (!playerCamera->IsInFirstPerson() || (NewCharacterTable() && characters.PlayerHasCarriedHand()));
+		config.playerCarrier = playerCamera && (!playerCamera->IsInFirstPerson() || (NewCharacterTable() && characters.PlayerHoldsItem()));
 	}
 	// (53z) The Ray Probe: a probe frame labels every source slot (its light list).
 	const bool labelSlots = rayProbeEnabled && rayProbeRequested.load();
@@ -6779,12 +6790,25 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
 	// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
 	RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
-	// (R2) A source whose carrier has a hand in its carried group: the traces skip that group by identity (Visibility.hlsli VisCarrierSkip), else the
-	// carrier clearance. Set after the selection: its outputs stay comparable with the frozen selector's.
+	// (R2) A light at an item its carrier holds (inside the item's bound): the traces skip the carried group by identity (Visibility.hlsli VisCarrierSkip).
+	// Every other light of a carrier (a spell, glowing armour) keeps the carrier clearance; the player's in first person the exclusion of the player.
+	// Set after the selection: its outputs stay comparable with the frozen selector's.
 	if (NewCharacterTable()) {
-		for (std::uint32_t i = 0; i < scan && i < pointSources.size(); ++i)
-			if (const std::uint32_t owner = pointSources[i].info[3] & 0xFFFFFFu; owner != 0 && characters.HasCarriedHand(owner))
-				pointSources[i].info[3] |= kPointSourceCarriedHand;
+		auto* playerCamera = RE::PlayerCamera::GetSingleton();
+		const bool firstPerson = playerCamera && playerCamera->IsInFirstPerson();
+		for (std::uint32_t i = 0; i < scan && i < pointSources.size(); ++i) {
+			auto& source = pointSources[i];
+			const std::uint32_t owner = source.info[3] & 0xFFFFFFu;
+			if (owner == 0)
+				continue;
+			const double at[3] = { source.posRadius[0] + a_camX, source.posRadius[1] + a_camY, source.posRadius[2] + a_camZ };
+			if (characters.HoldsLight(owner, at)) {
+				source.info[3] |= kPointSourceCarriedHand;
+			} else if (firstPerson && owner == characters.PlayerKey()) {
+				source.info[0] |= RayTracingPointLights::kSourceNoPlayer;
+				source.info[3] = 0;
+			}
+		}
 	}
 	// (S3.1a C3) The unanswered-light count (N5): lights read as lit with presence > 0 (Light Limit Fix's fade; < 0 = Lights Fade In and Out
 	// off: present) and no source.
@@ -8690,7 +8714,7 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		flags |= kAOTraceOwnNotDynamic;
 	if (settings.AOSteadyDetail && settings.AOSteadyNearHits)
 		flags |= kAOTraceNearDynamic;
-	flags |= (NewRayStart() ? kAOTraceRayStart : 0u) | (NewCharacterTable() ? kAOTraceCharTable : 0u);  // (R1 / R2)
+	flags |= (NewRayStart() ? kAOTraceRayStart : 0u) | (NewCharacterTable() ? kAOTraceCharTable : 0u) | (ActorMarks() ? kAOTraceActorMarks : 0u);  // (R1 / R2)
 	// (49a) RT Specular Occlusion: the trace also writes the bent normal (its shared texture at render size). Off (or failed): the
 	// texture goes, the trace writes nothing there (null UAV) and the composite keeps the scalar specular AO.
 	specOccTracedThisFrame = false;
@@ -8884,7 +8908,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 		flags |= kReflectTraceTerrain;
 	if (settings.ReflectionsRoughSolid)
 		flags |= kReflectTraceRoughSolid;  // (48d)
-	flags |= (NewRayStart() ? kReflectTraceRayStart : 0u) | (NewCharacterTable() ? kReflectTraceCharTable : 0u);  // (R1 / R2)
+	flags |= (NewRayStart() ? kReflectTraceRayStart : 0u) | (NewCharacterTable() ? kReflectTraceCharTable : 0u) | (ActorMarks() ? kReflectTraceActorMarks : 0u);  // (R1 / R2)
 	// (53f) Water mirror rays: last frame's water height prep (after last frame's water draws) is this frame's input; with no prep last frame
 	// (no water drawn, or the texture just made) the water class stays off (a stale height is never traced).
 	reflWaterTraced = false;

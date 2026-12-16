@@ -1019,7 +1019,7 @@
 #	endif
 #elif RL_FILTER == RL_F_CHARACTER_TABLE  // (R1 / R2) CharacterTable (Visibility.hlsli)
 #	if RL_PART == RL_P_PROLOGUE
-	const uint ownKey = r.smooth != 0u ? (r.code & 0xFFFFFFu) : 0u;
+	const uint ownKey = RecvIsCharacter(r) ? (r.code & 0xFFFFFFu) : 0u;
 	const bool closest = (a_rules & kVisClosest) != 0u;
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u;
 #if defined(RT_ALPHA)

@@ -1389,13 +1389,16 @@ public:
 	[[nodiscard]] std::uint32_t TraceRulesWord() const
 	{
 		const std::uint32_t bits = NewRuleBits();
-		return settings.RulesWord() | (bits << 10) | ((bits & 2u) << 11);
+		return settings.RulesWord() | (bits << 10) | ((bits & 2u) << 11) | (ActorMarks() ? 1u << 13 : 0u);
 	}
+	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks for the new rules (PrepareDepthMask makes them in every path). False: its low
+	/// bits are depth bits, and no kernel may read them as marks.
+	[[nodiscard]] bool ActorMarks() const;
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
-		if (loaded && NewCharacterTable() && RtWanted())
-			return true;  // (R2) the view model's pixels are told by it in first person
+		if (loaded && NewRayStart() && RtWanted())
+			return true;  // (R1 / R2) ActorMarks: a character pixel the receiver probe misses, the view model in first person
 		return loaded && settings.PointBodyClothMark && settings.PointBodyCloth && (settings.PointBodyBeam || settings.PointBodyLamp) && settings.PointLights && RtWanted();
 	}
 	/// (47z) Keep Buildings in the Game's Sun Shadow Map: Deferred::CopyShadowData (the engine's sun shadow-mask draw), with the engine's

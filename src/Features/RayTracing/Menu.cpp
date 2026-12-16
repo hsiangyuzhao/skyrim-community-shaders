@@ -919,8 +919,14 @@ void RayTracing::DrawDiagnostics()
 			                  settings.VisibilityRules != 1u     ? "off: Visibility Rules (top of this page) is Old" :
 			                  !VisibilityContractCompiled()      ? "off until a restart: Visibility Rules was Old at launch" :
 			                                                       "off: New Rules: Ray Start is switched off (the character table needs it)";
-			const bool hand = characters.PlayerHasCarriedHand();
-			ImGui::TextWrapped("Status: %s.%s", why, bits != 3u ? "" : hand ? " Your hand and held item are told by identity." : " Your hands are not a separate part here: your own light keeps the old distance rule.");
+			const char* detail = !bits                  ? "" :
+			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
+			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
+			                    !ActorMarks()          ? " The character marks could not be made: your body may shadow your own arms in first person." :
+			                    bits != 3u             ? "" :
+			                    characters.PlayerHoldsItem() ? " Your hand and the item in it are told by identity." :
+			                                             " You hold no separate item: your own lights keep the old distance rule.";
+			ImGui::TextWrapped("Status: %s.%s", why, detail);
 		}
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);

@@ -8,6 +8,10 @@
 static const uint kRulesRayStart = 1u << 10u;   // R1
 static const uint kRulesCharTable = 1u << 11u;  // R2 (set only with R1)
 static const uint kRulesCarried = 1u << 12u;    // R2: this frame's scene holds the carried groups (hands, held items); old recordings do not
+static const uint kRulesMarks = 1u << 13u;      // DepthMask's two low bits are this frame's skin and actor marks (else depth bits: never read them)
+// A character pixel (marked) where the receiver probe finds no traced surface: the traced mesh is another pose or level of the drawn one. Ray start bias by
+// the known mismatch of the casting mesh (Call of Duty: Modern Warfare's per-caster tBias): the old character TMin. Only for those pixels.
+static const float kMismatchTMin = 6.0;
 
 // The float spacing of the world coordinates (|x| up to 262144 units): the rasteriser's and the ray tracer's object transforms each round once.
 static const float kRoWorldUlp = 1.0 / 64.0;

@@ -144,6 +144,7 @@ static const uint kFlagSunAlphaAll = 0x100000u;
 // third-person body is told by identity.
 static const uint kFlagRayStart = 0x200000u;
 static const uint kFlagCharTable = 0x400000u;
+static const uint kFlagActorMarks = 0x800000u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
 #include "RayOrigin.hlsli"
 /// The offset of a ray that starts at a hit (a_dist: the whole path).
 float HitOffset(float a_dist)
@@ -690,7 +691,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			// camera (it sits inside the body); water rays start on the water.
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
-			const bool viewModel = charTable && !water && (flags & kFlagFirstPerson) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
+			const bool viewModel = charTable && !water && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
+			                       SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);  // the view model sits in the camera: inside the player's bounds
 			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
 			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kFirstPersonNear));
 			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.

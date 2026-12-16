@@ -604,6 +604,7 @@ static const float kVisNearEps = 0.05;
 #include "RayOrigin.hlsli"
 // BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
 static const uint kRecvCard = 3u;
+static const uint kRecvMissed = 4u;  // a marked character pixel without a traced surface at it: no key, no start of its own (RayOrigin.hlsli kMismatchTMin)
 // Remix calcShadowTerminatorOffset maxLength (2 cm): the lift of a large triangle would leak light.
 static const float kTerminatorMaxLift = 1.4;
 // The carried group's key (R2): the hand parts and held items of character k carry k ^ kCarriedKey (a key may use every one of its 24 bits).
@@ -628,7 +629,7 @@ bool VisCarrierSkip(uint a_key, uint a_owner, float a_t, float a_ownerTMax)
 
 bool RecvIsCharacter(BodyRecv r)
 {
-	return r.smooth != 0u;
+	return r.smooth != 0u && r.smooth != kRecvMissed;
 }
 
 bool RecvHasHorizon(BodyRecv r)
@@ -650,23 +651,30 @@ bool RecvHasHorizon(BodyRecv r)
 #include "RayLibTrace.inl"
 
 /// The character surface at the pixel (smooth 0: none, a world surface): along the view ray, else along the normal (silhouettes).
-BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, inout uint rays)
+BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
 {
 	g_visFlatN = N;
 	BodyRecv r = BodyRecvUnknown();
 	r.code = 0u;
 	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.
 	const float err = RayOriginTracedError(dist);
-	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + err : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
+	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + g_roDepthErr : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
 	rays += 1u;
 	if (ReceiverProbe(P + V * kBodyProbe, -V, a_mask, tol, a_footprint, err, r))
 		return r;
 	rays += 1u;
-	ReceiverProbe(P + N * kBodyProbe, -N, a_mask, tol, a_footprint, err, r);
+	if (!ReceiverProbe(P + N * kBodyProbe, -N, a_mask, tol, a_footprint, err, r) && a_marked)
+		r.smooth = kRecvMissed;
 	return r;
 }
 
-/// Where a shadow ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
+/// Where the scene ray starts: the pixel, also on a character (its mesh is not in the scene; a foot sunk into the floor must not start below the floor).
+float3 SceneStart(float3 P, float3 N, float a_depthErr)
+{
+	return P + N * a_depthErr;
+}
+
+/// Where the character ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
 float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_tracedErr, float3 dir)
 {
 	if (RecvHasHorizon(r))
@@ -686,7 +694,7 @@ static const uint kTableCutSolid = 0x100u;
 	float a_perT, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-#define RL_TMIN 0.0
+#define RL_TMIN (r.smooth == kRecvMissed ? kMismatchTMin : 0.0)
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask
