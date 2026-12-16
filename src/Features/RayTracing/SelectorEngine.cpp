@@ -184,8 +184,12 @@ namespace RayTracingPointLights
 		__declspec(noinline) void ReadLightUnsafe(RE::BSLight* a_light, LightRead& o)
 		{
 			auto* niLight = a_light->light.get();
-			if (!niLight || niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden))
+			if (!niLight)
 				return;
+			if (niLight->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {
+				o.hidden = true;  // (54k) recorded only; niLight and the position stay empty
+				return;
+			}
 			o.niLight = niLight;
 			o.owner = niLight->GetUserData();
 			LightLimitFix::LightData d{};

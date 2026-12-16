@@ -27,8 +27,10 @@ namespace RayTracingLightRec
 {
 	namespace P = RayTracingPointLights;
 
-	/// frames.bin's format (B8): 2 = header, reset, mirror records and the reach point.
-	inline constexpr std::uint32_t kFormatVersion = 2;
+	/// frames.bin's format (B8): 2 = header, reset, mirror records and the reach point. (54k) 3 = 2 with LightRead::hidden recorded and every
+	/// struct's padding written as zero (the same layout and sizes). Read takes 2 and 3; in a 2 the hidden flag is unknown and reads false.
+	inline constexpr std::uint32_t kFormatVersion = 3;
+	inline constexpr std::uint32_t kFormatVersionOldest = 2;
 
 	/// Starts recording into a_folder\lightrec (created; the header written): the next Select writes `start` (the Selector's state blob) before
 	/// its frame. a_maxFrames > 0: no frame is recorded after that many; the recording then closes at the next End or the next Select (end blob

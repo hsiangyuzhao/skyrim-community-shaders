@@ -383,6 +383,7 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 	auto& ctx = sceneSnapshot.Ctx();
 	auto& out = sceneSnapshot.Out();
 	const bool rtScene = backend.IsReady();
+	ctx.backend = rtScene ? &backend : nullptr;  // (54k) the held rest poses
 	// (R3) The engine's update counter this frame: the player's 3D root is updated every frame.
 	if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 		if (auto* root = player->Get3D())

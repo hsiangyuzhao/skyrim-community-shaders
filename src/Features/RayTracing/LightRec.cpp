@@ -42,7 +42,14 @@ namespace RayTracingLightRec
 			void Pod(const T& a_value)
 			{
 				static_assert(std::is_trivially_copyable_v<T>);
-				Raw(&a_value, sizeof(T));
+				if constexpr (std::is_class_v<T>) {
+					// (54k) The members only: padding bytes hold whatever the game's memory held before; written as zero.
+					alignas(T) std::uint8_t bytes[sizeof(T)];
+					std::memcpy(bytes, &a_value, sizeof(T));
+					__builtin_zero_non_value_bits(reinterpret_cast<T*>(bytes));
+					Raw(bytes, sizeof(T));
+				} else
+					Raw(&a_value, sizeof(T));
 			}
 			void Ptr(const void* a_pointer) { Pod(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(a_pointer))); }
 		};
@@ -479,8 +486,8 @@ namespace RayTracingLightRec
 				}
 				header = true;
 				o_recording.version = r.Get<std::uint32_t>();
-				if (o_recording.version != kFormatVersion) {
-					o_error = std::format("lightrec: format version {} (this screplay reads {})", o_recording.version, kFormatVersion);
+				if (o_recording.version < kFormatVersionOldest || o_recording.version > kFormatVersion) {
+					o_error = std::format("lightrec: format version {} (this screplay reads {} to {})", o_recording.version, kFormatVersionOldest, kFormatVersion);
 					return false;
 				}
 				const auto n = r.Get<std::uint32_t>();
@@ -553,8 +560,11 @@ namespace RayTracingLightRec
 				r.Ptr(fr.in.player);
 				r.Pod(fr.in.msPerTick);
 				fr.in.lights.resize(static_cast<std::size_t>(r.Count(sizeof(P::LightIn))));
-				for (auto& l : fr.in.lights)
+				for (auto& l : fr.in.lights) {
 					r.Pod(l);
+					if (o_recording.version < 3)
+						l.read.hidden = false;  // (54k) padding in format 2
+				}
 				fr.in.roomBoxes.resize(static_cast<std::size_t>(r.Count(sizeof(P::RoomBox))));
 				for (auto& b : fr.in.roomBoxes)
 					r.Pod(b);

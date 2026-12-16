@@ -352,6 +352,7 @@ namespace RayTracingCharacters
 			return false;
 		}
 
+		constexpr const char* kInvisibleHelperRule = "invisible helper (material alpha 0)";
 		/// (47g) True when the NIF material alpha (not the fade / property alpha, so actors fading in are unaffected) is
 		/// <= 1/255: an invisible helper such as an HDT-SMP collision shape (VirtualGroundBDO, colHeadBDO, colWig*BDO).
 		bool InvisibleHelper(RE::BSLightingShaderProperty* a_lighting)
@@ -364,6 +365,30 @@ namespace RayTracingCharacters
 			} __except (EXCEPTION_EXECUTE_HANDLER) {
 				return false;
 			}
+		}
+
+		/// The shader rules: Lighting shader, casts shadows, no decal / refraction / LOD, no invisible helper, not only blended. Null = the shape
+		/// passes; else which rule leaves it out (54k: named apart for the scene snapshot), in the order they are tested.
+		const char* ShaderRuleSkip(RE::BSLightingShaderProperty* a_lighting, const RE::NiAlphaProperty* a_alpha)
+		{
+			using F = RE::BSShaderProperty::EShaderPropertyFlag;
+			if (!a_lighting)
+				return "no Lighting shader";
+			if (a_lighting->flags.any(F::kDecal))
+				return "decal";
+			if (a_lighting->flags.any(F::kDynamicDecal))
+				return "dynamic decal";
+			if (a_lighting->flags.any(F::kRefraction))
+				return "refraction";
+			if (a_lighting->flags.any(F::kLODObjects))
+				return "LOD object";
+			if (a_lighting->flags.none(F::kCastShadows))
+				return "does not cast shadows";
+			if (InvisibleHelper(a_lighting))
+				return kInvisibleHelperRule;
+			if (a_alpha && !a_alpha->GetAlphaTesting() && a_alpha->GetAlphaBlending())
+				return "alpha-blended only";
+			return nullptr;
 		}
 
 		/// (S1.1b) The diffuse texture's name as the legacy hair rule reads it (RayTracingShapeClass::LegacyHairKind; "" when unreadable). SEH: no
@@ -803,6 +828,17 @@ namespace RayTracingCharacters
 		note.formID = a_actor.ref ? a_actor.ref->GetFormID() : 0u;
 		note.shape = a_geometry->name.c_str() ? a_geometry->name.c_str() : "";
 		note.why = a_why;
+		const auto& runtime = a_geometry->GetGeometryRuntimeData();
+		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
+		auto* alpha = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
+		const char* rule = ShaderRuleSkip(lighting, alpha);
+		note.shaderRule = rule ? rule : "";
+		note.lighting = lighting != nullptr;
+		note.shaderFlags = lighting ? lighting->flags.underlying() : 0;
+		note.materialAlpha = ReadMaterialAlpha(lighting);
+		note.hasAlphaProperty = alpha != nullptr;
+		note.alphaFlags = alpha ? alpha->alphaFlags : std::uint16_t{ 0 };
+		note.alphaThreshold = alpha ? alpha->alphaThreshold : std::uint8_t{ 0 };
 	}
 
 	void Characters::AssignTwins(Actor& a_actor)
@@ -1370,25 +1406,15 @@ namespace RayTracingCharacters
 				logger::info("[RayTracing] alpha unreadable: '{}' of {:08X}: {}", name, a_actor.ref ? a_actor.ref->GetFormID() : 0u, a_reason);
 		};
 		const auto& runtime = a_geometry->GetGeometryRuntimeData();
-		// Shader rules: Lighting shader, casts shadows, no decal / refraction / LOD, not only blended.
 		auto* lighting = netimmerse_cast<RE::BSLightingShaderProperty*>(runtime.properties[RE::BSGeometry::States::kEffect].get());
-		using F = RE::BSShaderProperty::EShaderPropertyFlag;
-		if (!lighting || lighting->flags.any(F::kDecal, F::kDynamicDecal, F::kRefraction, F::kLODObjects) || lighting->flags.none(F::kCastShadows)) {
-			++stats_.skipShader;
-			return nullptr;
-		}
-		// (47g) Invisible helper meshes (material alpha 0) are not traced as solid geometry.
-		if (InvisibleHelper(lighting)) {
-			++stats_.skipShader;
-			logOther("shader: material alpha 0 (invisible helper)");
-			return nullptr;
-		}
 		auto* alphaProperty = netimmerse_cast<RE::NiAlphaProperty*>(runtime.properties[RE::BSGeometry::States::kProperty].get());
-		const bool alphaTested = alphaProperty && alphaProperty->GetAlphaTesting();
-		if (alphaProperty && !alphaTested && alphaProperty->GetAlphaBlending()) {
+		if (const char* rule = ShaderRuleSkip(lighting, alphaProperty)) {
 			++stats_.skipShader;
+			if (rule == kInvisibleHelperRule)
+				logOther("shader: material alpha 0 (invisible helper)");
 			return nullptr;
 		}
+		const bool alphaTested = alphaProperty && alphaProperty->GetAlphaTesting();
 		// (45j) Hair is its own category (its cards are not a solid surface: the hair shader's own
 		// shadowing looks better), the other physics parts (capes, skirts) another one.
 		// (S1.1b) The record's legacy column comes from the moved legacy rules (ShapeClassify.cpp); consumers read only it. (S1.1 review SF1) The
@@ -1469,7 +1495,7 @@ namespace RayTracingCharacters
 			record.ownerRef = reinterpret_cast<std::uintptr_t>(a_actor.ref.get());  // (S1.2 review S6) the 3D the shape belongs to, at capture
 			record.ownerRoot = reinterpret_cast<std::uintptr_t>(a_actor.root.get());
 			record.name = classFacts.name;
-			record.twoSided = lighting->flags.any(F::kTwoSided);
+			record.twoSided = lighting->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kTwoSided);
 			if (alphaProperty) {  // the twin pass's threshold (AssignTwins)
 				record.alphaTest = alphaTested;
 				record.alphaBlend = alphaProperty->GetAlphaBlending();

@@ -376,6 +376,20 @@ namespace RayTracingCharacters
 				s["signature"] = Hex(a_shape.signature);
 				s["content"] = Hex(a_shape.content);
 				s["restCaptureSerial"] = json{ { "capturedFrame", a_shape.capturedFrame }, { "skinHandle", a_shape.handle } };
+				// (54k minor 5) The rest pose the backend holds for this shape: a face keeps its creation normals and the positions of its last
+				// refresh (Update in Place), which can be older than the engine's dynamicPositions below.
+				if (const auto held = a_context.backend ? a_context.backend->SkinHeldRest(a_shape.handle) : RayTracingRT::Backend::HeldRest{};
+					held.vertices && (a_shape.face || held.refreshes > 0)) {
+					std::vector<float> positions;
+					positions.reserve(held.vertices->size() * 3);
+					for (const auto& v : *held.vertices)
+						positions.insert(positions.end(), v.position, v.position + 3);
+					json h{ { "vertices", held.vertices->size() }, { "refreshes", held.refreshes },
+						{ "positions", a_context.WriteBlob("characters/blobs.bin", positions.data(), positions.size() * sizeof(float)) } };
+					if (held.normals)
+						h["normals"] = a_context.WriteBlob("characters/blobs.bin", held.normals->data(), held.normals->size() * sizeof(std::uint32_t));
+					s["heldRest"] = std::move(h);
+				}
 				s["vertices"] = a_shape.vertices;
 				s["triangles"] = a_shape.triangles;
 				// Our bone matrices of this frame (12 floats each, relative to the origin) and the origin: what the RT skinning used.
@@ -493,13 +507,18 @@ namespace RayTracingCharacters
 		std::uint32_t skippedCount = 0;
 		for (const auto& [geometry, note] : shapeNotes_) {
 			++skippedCount;
-			a_context.folder->WriteLine("characters/skipped.jsonl", json{ { "geometry", Address(geometry) }, { "refFormID", Hex(note.formID) }, { "shape", note.shape }, { "why", note.why } });
+			a_context.folder->WriteLine("characters/skipped.jsonl", json{ { "geometry", Address(geometry) }, { "refFormID", Hex(note.formID) }, { "shape", note.shape }, { "why", note.why },
+				// (54k minor 5) The sub-rule of "shader rule ..." ("" = another reason) and what it read.
+				{ "shaderRule", note.shaderRule }, { "lighting", note.lighting }, { "shaderFlags", Hex(note.shaderFlags) },
+				{ "depthWrite", (note.shaderFlags & (static_cast<std::uint64_t>(RE::BSShaderProperty::EShaderPropertyFlag::kZBufferWrite))) != 0 },
+				{ "castShadows", (note.shaderFlags & (static_cast<std::uint64_t>(RE::BSShaderProperty::EShaderPropertyFlag::kCastShadows))) != 0 },
+				{ "materialAlpha", note.materialAlpha }, { "alphaProperty", note.hasAlphaProperty }, { "alphaFlags", note.alphaFlags }, { "alphaThreshold", note.alphaThreshold } });
 		}
 		for (const char* name : { "characters/actors.jsonl", "characters/shapes.jsonl", "characters/skipped.jsonl", "characters/rest_vertices.jsonl" })
 			a_context.folder->Close(name);
 		return json{ { "actors", actorCount }, { "shapes", shapeCount }, { "skinnedShapes", skinned }, { "skippedShapes", skippedCount }, { "skinFrameReference", skinReference },
 			{ "config", { { "physics", physics_ }, { "hair", hair_ }, { "alpha", alpha_ }, { "firstPersonPlayer", firstPersonPlayer_ }, { "dropTiny", dropTiny_ },
-							{ "skipOverlays", skipOverlays_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
+							{ "skipOverlays", skipOverlays_ }, { "skinWideBones", skinWideBones_ }, { "bodyOnlyDistance", bodyOnlyDistance_ } } } };
 	}
 }
 
