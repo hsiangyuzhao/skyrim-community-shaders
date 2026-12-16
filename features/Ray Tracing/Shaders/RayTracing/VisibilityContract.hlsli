@@ -8,13 +8,14 @@
 //     forward record (t54 + t58), the remainder buckets (t44, t59). Every policy field's 0 is the legacy behaviour, and the D1 records are
 //     translated from the legacy hair layer (ContractForwardCS), so New = Old in D1 (gates RE / PO; Diagnostics view "Mirror").
 // VISIBILITY_CONTRACT (s4-definitions amendment 9): defined by C++ (GetLightingShaderDefines) only when "Visibility Rules" was New at launch.
-// Without it (Old) every selector is a compile-time legacy constant, so the Old build gives byte-identical DXBC to the pre-S4 Lighting (gate L0).
+// Lighting includes this file only under it (amendment 11: any extra active declaration changes fxc /O3 register allocation, so the Old
+// build keeps the pre-S4 text). Without it (a standalone includer) every selector is a compile-time legacy constant.
 // Included by Lighting only, after PointLightShadows.hlsli (its RTPointShadows namespace is used as is).
 
 namespace VisContract
 {
 #if !defined(VISIBILITY_CONTRACT)
-	static const bool kProof = true;  // Old: the legacy build
+	static const bool kProof = true;  // without VISIBILITY_CONTRACT: the legacy arm
 #else
 	static const bool kProof = false;
 #endif
