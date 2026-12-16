@@ -976,11 +976,12 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		DBG_RAY(kRayScene);
 		blocked = Blocked(origin, dir, tMax, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 		rays += 1u;
-		// (R1) A world pixel facing the lamp, blocked by its own triangle: the ray goes on behind it.
+		// (R1) A world pixel facing the lamp, blocked close to its start: again from the traced surface (RayOrigin.hlsli).
 		g_ownP = P;
-		[branch] if (blocked && !RecvIsCharacter(recv) && dot(N, dir) > 0.0 && WorldOwnHit(origin, dir, tHit, kSceneMask))
+		float3 again;
+		[branch] if (blocked && !RecvIsCharacter(recv) && dot(N, dir) > 0.0 && WorldRestart(dir, tHit, kSceneMask, again))
 		{
-			blocked = Blocked(origin, dir, tMax, kSceneMask, tHit + g_roTracedErr, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+			blocked = Blocked(again, dir, tMax - dot(again - origin, dir), kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 			rays += 1u;
 		}
 #if defined(PL_DEBUG)

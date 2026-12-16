@@ -376,11 +376,12 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	const bool dynIn = dyn;
 	float v = Visibility(origin, dir, tMin, tMax, kSceneMask, footprint, flags, tHit, dyn);
 	rays += 1u;
-	// (R1) Blocked by the pixel's own triangle: the ray goes on behind it.
-	[branch] if (g_aoRules && v == 0.0 && !self.valid && WorldOwnHit(origin, dir, tHit, kSceneMask))
+	// (R1) Blocked close to its start: again from the traced surface (RayOrigin.hlsli).
+	float3 again;
+	[branch] if (g_aoRules && v == 0.0 && !self.valid && WorldRestart(dir, tHit, kSceneMask, again))
 	{
 		dyn = dynIn;
-		v = Visibility(origin, dir, tHit + g_roTracedErr, tMax, kSceneMask, footprint, flags, tHit, dyn);
+		v = Visibility(again, dir, tMin, tMax, kSceneMask, footprint, flags, tHit, dyn);
 		rays += 1u;
 	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
@@ -618,10 +619,11 @@ uint2 SwizzledGroup(uint2 a_group)
 				bool complete = ClosestBlocker(origin0, dir, 0.0, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
 				rays += 1u;
 				// (R1) As in Segment.
-				[branch] if (g_aoRules && complete && sceneHit && !self.valid && WorldOwnHit(origin0, dir, tScene, kSceneMask))
+				float3 again;
+				[branch] if (g_aoRules && complete && sceneHit && !self.valid && WorldRestart(dir, tScene, kSceneMask, again))
 				{
 					sceneDyn = false;
-					complete = ClosestBlocker(origin0, dir, tScene + g_roTracedErr, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
+					complete = ClosestBlocker(again, dir, 0.0, rayLength, kSceneMask, footprint, sceneHit, tScene, sceneDyn);
 					rays += 1u;
 				}
 				const bool nearBlockedByScene = sceneHit && tScene < shortLength;

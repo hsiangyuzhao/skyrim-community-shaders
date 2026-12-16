@@ -37,17 +37,19 @@ float RayOriginDepthError(float a_r, float a_rNear)
 	return RayOriginTracedError(a_r) + a_r * a_r / max(a_rNear, 1e-3) * kRoDepthSteps;
 }
 
-// The receiving triangle of a WORLD pixel, by its id. The prepass has no primitive id, so it is looked up in the traced scene, and only where a ray is
-// blocked close to its start: the drawn and the traced surface differ there by more than the error bound (a swaying plant's pose; a leaf card, whose
-// one-pixel depth normal is a neighbour's), and the surface would shadow itself. Every other triangle blocks, however near.
+// The traced surface of a WORLD pixel. Where the drawn and the traced surface differ by more than the error bound (a swaying plant's pose; a leaf card,
+// whose one-pixel depth normal is a neighbour's), the surface would shadow itself. So a ray that is blocked close to its start starts again as a
+// character pixel's does: at the traced surface's own point, with that surface (and a coincident twin card) behind the start. Every other triangle
+// blocks, however near. Looked up once per pixel, only for such rays.
 static const float kOwnTolerance = 0.75;  // Visibility.hlsli kBodyOnTolBase: the raster / ray tracing mismatch of animated geometry
 static float3 g_ownP = 0.0;               // the pixel's surface point (camera-relative), set with g_roDepthErr
 static uint g_ownState = 0u;              // 0 not looked up, 1 found, 2 none
-static uint3 g_ownTriangle = 0u;
+static float3 g_ownPoint = 0.0;
 
-/// Is the triangle that blocked the ray (origin, dir) at a_t the pixel's own? a_mask: the scene ray's.
-bool WorldOwnHit(float3 origin, float3 dir, float a_t, uint a_mask)
+/// The second start of a ray blocked at a_t (false: the block stands). a_mask: the scene ray's.
+bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 {
+	o_origin = g_ownP;
 	const float tol = kOwnTolerance + g_roDepthErr;
 	if (!(a_t < 8.0 * tol))  // the own plane is tol away: farther only for rays within 7 degrees of it
 		return false;
@@ -63,27 +65,15 @@ bool WorldOwnHit(float3 origin, float3 dir, float a_t, uint a_mask)
 		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
 		float best = 1e30;
 		while (q.Proceed()) {
-			const float away = abs(q.CandidateTriangleRayT() - tol);
-			if (away < best) {
-				best = away;
-				g_ownTriangle = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+			const float t = q.CandidateTriangleRayT();
+			if (abs(t - tol) < best) {
+				best = abs(t - tol);
+				g_ownPoint = ray.Origin + ray.Direction * t;
 				g_ownState = 1u;
 			}
 		}
 	}
-	if (g_ownState != 1u)
-		return false;
-	RayDesc ray;
-	ray.Origin = origin;
-	ray.Direction = dir;
-	ray.TMin = max(a_t - g_roTracedErr, 0.0);
-	ray.TMax = a_t + g_roTracedErr;
-	RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
-	q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
-	while (q.Proceed()) {
-		if (all(uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex()) == g_ownTriangle))
-			return true;
-	}
-	return false;
+	o_origin = g_ownPoint + dir * (2.0 * g_roTracedErr);
+	return g_ownState == 1u;
 }
 #endif  // RAY_ORIGIN_HLSLI
