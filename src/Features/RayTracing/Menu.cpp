@@ -838,7 +838,7 @@ void RayTracing::DrawDiagnostics()
 				ImGui::Text("  nothing changes on screen; each difference is counted below (and in the F7 trace, lr_mirror_mismatches). Off stops the");
 				ImGui::Text("  check for this session (the old copy stops following the game, so it cannot be switched back on until a restart).");
 				ImGui::Text("Since 54-S2.2 it also compares the shared light-type cache (kind trait) and the sun / moon hand-over (kind directional:\n  its direction, brightness and phase, and its own reset, target and time-skip decisions).");
-				ImGui::Text("Since 54-S3.1a it also runs the point-light selection as it was before (kind selector) and compares every output of it\n  bit for bit; on a difference the old selection's lights are used that frame; (54g) it keeps comparing, counts the differing frames\n  (F7 sel_mirror_mismatch) and logs the first 8 field by field.\n  It runs only in the new classify mode (Classify Lights During Loading on) and only from the start of the session.");
+				ImGui::Text("Since 54-S3.1a it also runs the point-light selection as it was before (kind selector) and compares every output of it\n  bit for bit; on a difference the old selection's lights are used that frame; (54g) it keeps comparing, counts the differing frames\n  (F7 sel_mirror_mismatch) and logs the first frame of the first 8 runs field by field.\n  It runs only in the new classify mode (Classify Lights During Loading on) and only from the start of the session.");
 			}
 			// (S2.1-fix SF2) Wrapped: the last mismatch's detail is several hundred characters.
 			const std::string mirrorStatus = registry.MirrorStatus();

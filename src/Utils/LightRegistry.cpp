@@ -677,7 +677,8 @@ namespace Util::LightRegistry
 	std::uint32_t WorldThreadId(const char** o_source)
 	{
 		// (54g, analysis-54f 4a) SE sends kDataLoaded from its data-loading thread (54f log: 6308), not from the thread that renders the world
-		// (33856): the game's own record of its main thread is the seed. Main's layout differs in VR (Main.h): there the caller's.
+		// (33856): the game's own record of its main thread is the seed. Main's layout differs in VR (Main.h: VR offsets 8 lower, threadID would be
+		// at 0x20; not verified, and this fork does not ship VR): there the caller's, i.e. the 54f behaviour (the first world frame corrects it).
 		const auto current = static_cast<std::uint32_t>(GetCurrentThreadId());
 		if (!REL::Module::IsVR()) {
 			if (auto* main = RE::Main::GetSingleton(); main && main->threadID != 0) {

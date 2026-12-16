@@ -33,13 +33,17 @@ namespace RayTracingSelectorMirror
 		std::string g_difference;
 		std::uint32_t g_adoptedFrame = 0;  // (S3.1b B8.SF2)
 		// (54g, GitHub Scientist) The comparison goes on after a difference (the frozen copy's result wins on every frame that differs). The
-		// first kDetailed differing frames are logged field by field (FrameDump); the rest are counted.
+		// first frame of each of the first kDetailed runs of differing frames is logged field by field (FrameDump); the rest are counted.
 		constexpr std::uint32_t kDetailed = 8;
 		std::uint64_t g_mismatchFrames = 0;
 		std::uint32_t g_mismatchFramesForTrace = 0;
 		std::uint32_t g_detailed = 0;
 		std::uint32_t g_run = 0, g_longestRun = 0;  // consecutive differing frames (the copies' selection memories may stay apart a while)
 		std::uint64_t g_runs = 0;
+		// (54g review SF2) The current run: its first frame and first difference; later frames with the same first difference / another.
+		std::uint32_t g_runStart = 0, g_runSame = 0, g_runOther = 0;
+		std::string g_runFirst;
+		bool g_runDetailed = false;
 		std::uint32_t g_lastMismatchFrame = 0;
 
 		template <class S>
@@ -341,8 +345,10 @@ namespace RayTracingSelectorMirror
 		std::string difference = Compare(io_sources, a_liveScan, io_live, legacyScan);
 		if (difference.empty()) {
 			g_reason.clear();
-			if (g_run > 0)
-				logger::info("[RayTracing] Mirror Check, kind selector: identical again at frame {} after {} differing frame(s)", a_frame, g_run);
+			if (g_run > 0 && g_runDetailed)
+				logger::info("[RayTracing] Mirror Check, kind selector: identical again at frame {} after a run of {} differing frame(s) (from frame {}); after its "
+				             "first frame: {} with the same first difference ({}), {} with another (may be after-effects of adopting the frozen result)",
+					a_frame, g_run, g_runStart, g_runSame, g_runFirst, g_runOther);
 			g_run = 0;
 			return a_liveScan;
 		}
@@ -351,19 +357,31 @@ namespace RayTracingSelectorMirror
 		++g_mismatchFrames;
 		++g_mismatchFramesForTrace;
 		g_lastMismatchFrame = a_frame;
-		if (g_run++ == 0)
+		const bool runStart = g_run++ == 0;
+		if (runStart) {
 			++g_runs;
+			g_runStart = a_frame;
+			g_runFirst = difference;
+			g_runSame = g_runOther = 0;
+			g_runDetailed = false;
+		} else
+			++(difference == g_runFirst ? g_runSame : g_runOther);
 		g_longestRun = std::max(g_longestRun, g_run);
 		registry.Mismatch(Util::LightRegistry::Kind::Selector, [&] { return std::format("frame {}: {}", a_frame, difference); });
-		// (54g) The first kDetailed differing frames field by field (both records decoded, the lights in the slot with their identity, the gathered
-		// inputs against a fresh read, the asks the live copy made). Before the frozen result is adopted below (the dump reads both copies).
-		if (g_detailed < kDetailed) {
-			++g_detailed;
-			logger::warn("[RayTracing] Mirror Check, kind selector: frame {} differs ({} of {} logged in detail; first difference: {}):\n  {}", a_frame, g_detailed,
-				kDetailed, difference, FrameDump(io_sources, a_liveScan, io_live, legacyScan));
-		} else if (g_detailed == kDetailed) {
-			++g_detailed;
-			logger::warn("[RayTracing] Mirror Check, kind selector: more differing frames are only counted (Visibility Status, F7 sel_mirror_mismatch)");
+		// (54g) The first frame of each of the first kDetailed runs field by field (both records decoded, the lights in the slot with their identity,
+		// the gathered inputs against a fresh read, the asks the live copy made). (54g review SF2) Per run, not per frame: one divergence is usually a
+		// run of frames, and its later frames may only show the after-effects of adopting the frozen result; they are counted, and the run's end
+		// logs whether they kept the first frame's difference. Before the frozen result is adopted below (the dump reads both copies).
+		if (runStart) {
+			if (g_detailed < kDetailed) {
+				++g_detailed;
+				g_runDetailed = true;
+				logger::warn("[RayTracing] Mirror Check, kind selector: frame {} differs, a new run ({} of {} runs logged in detail; first difference: {}):\n  {}",
+					a_frame, g_detailed, kDetailed, difference, FrameDump(io_sources, a_liveScan, io_live, legacyScan));
+			} else if (g_detailed == kDetailed) {
+				++g_detailed;
+				logger::warn("[RayTracing] Mirror Check, kind selector: more runs of differing frames are only counted (Visibility Status, F7 sel_mirror_mismatch)");
+			}
 		}
 		// Legacy wins (S21.4) for this frame, completely (S3.1a-fix SF1): the sources and scan here, every other output a consumer reads below.
 		// (54g) The comparison goes on (Scientist): each differing frame uses the frozen copy's result. The live selection memory is not reset to

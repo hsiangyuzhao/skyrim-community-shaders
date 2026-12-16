@@ -1787,6 +1787,7 @@ private:
 	bool alphaRequested = false;
 	std::string alphaOffReason;
 	void UpdateAlphaCasters();
+	void ApplyAttrBudget();  // (54g review NIT4) the attribute buffer's cap / VRAM growth (UpdateAlphaCasters and CellEventStep)
 	// (45i) Characters: likewise.
 	bool charactersRequested = false;
 	std::string charactersOffReason;

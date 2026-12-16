@@ -635,10 +635,11 @@ void RayTracing::CellEventStep(float a_budgetMs)
 	DrainTransitionEvents();
 	backend.SetTransition(true);
 	scene.SetInteriorEnabled(InteriorWanted());
-	// (54g) The scene's per-kind configuration, as UpdateAlphaCasters sets it on a world frame (no D3D11 call: the backend's material switch, the
-	// scene config, terrain and sway). On a load after world frames these are already set (no change, no re-capture); on the first load after
+	// (54g) The scene's per-kind configuration, as UpdateAlphaCasters sets it on a world frame (no D3D11 context call: the attribute budget, the
+	// backend's material switch, the scene config, terrain and sway). On a load after world frames these are already set (no change, no re-capture); on the first load after
 	// the main menu the backend was just made by the top-up and the scene still had its default config, so it would otherwise be captured here
 	// and captured again on the first world frame.
+	ApplyAttrBudget();  // (54g review NIT4) the attribute buffer's cap / growth before this load's builds, as on a world frame
 	if (backend.IsReady()) {
 		backend.SetMaterialsEnabled(MaterialsWanted());
 		if (backend.MaterialsEnabled())
@@ -1555,6 +1556,26 @@ bool RayTracing::ClaimScreenSpaceShadows()
 	return true;
 }
 
+void RayTracing::ApplyAttrBudget()
+{
+	// (54g review NIT4: moved out of UpdateAlphaCasters, unchanged, so CellEventStep applies the same budget before the first load's builds.)
+	backend.SetAttrCap(settings.ReflectionsAttrCap);  // (53k) Attribute Buffer: Cap at 96 MB (future growth only)
+	// (53p) Attribute Buffer: Grow With Free VRAM -- the free VRAM budget, read every 60 frames (DXGI, local segment).
+	static std::uint64_t vramFree = 0;
+	static std::uint32_t vramFrame = 0;
+	const std::uint32_t frame = globals::state->frameCount;
+	if (settings.ReflectionsAttrGrow && (vramFree == 0 || frame - vramFrame >= 60u)) {
+		vramFrame = frame;
+		vramFree = 0;
+		if (auto adapter = Menu::GetSingleton()->GetDXGIAdapter3()) {
+			DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+			if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget > info.CurrentUsage)
+				vramFree = info.Budget - info.CurrentUsage;
+		}
+	}
+	backend.SetAttrAdaptive(settings.ReflectionsAttrGrow, settings.ReflectionsAttrGrow ? vramFree : 0);
+}
+
 void RayTracing::UpdateAlphaCasters()
 {
 	// (45h, 45j) Alpha-tested shapes are traced with their cut-out when Foliage is Ray traced / Both
@@ -1578,23 +1599,7 @@ void RayTracing::UpdateAlphaCasters()
 	alphaRequested = settings.Foliage != static_cast<int>(RayTracingScene::FoliageMode::ShadowMap) || settings.Cutouts;
 	// (48f) Capture Materials: the backend accepts materials / attributes before the scene captures with them (its config below).
 	settings.ReflectionsMode = std::clamp(settings.ReflectionsMode, 0, 4);  // (53f) the 48k forced Off is gone; (53k) 3 = Water Only; (53p) 4 = Mirrors
-	backend.SetAttrCap(settings.ReflectionsAttrCap);  // (53k) Attribute Buffer: Cap at 96 MB (future growth only)
-	{
-		// (53p) Attribute Buffer: Grow With Free VRAM -- the free VRAM budget, read every 60 frames (DXGI, local segment).
-		static std::uint64_t vramFree = 0;
-		static std::uint32_t vramFrame = 0;
-		const std::uint32_t frame = globals::state->frameCount;
-		if (settings.ReflectionsAttrGrow && (vramFree == 0 || frame - vramFrame >= 60u)) {
-			vramFrame = frame;
-			vramFree = 0;
-			if (auto adapter = Menu::GetSingleton()->GetDXGIAdapter3()) {
-				DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-				if (SUCCEEDED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)) && info.Budget > info.CurrentUsage)
-					vramFree = info.Budget - info.CurrentUsage;
-			}
-		}
-		backend.SetAttrAdaptive(settings.ReflectionsAttrGrow, settings.ReflectionsAttrGrow ? vramFree : 0);
-	}
+	ApplyAttrBudget();
 	if (backend.IsReady())
 		backend.SetMaterialsEnabled(MaterialsWanted());
 	if (backend.IsReady() && backend.MaterialsEnabled())
@@ -2400,6 +2405,12 @@ bool RayTracing::EnsureSigma()
 	sigmaHistoryValid = false;
 	logger::info("[RayTracing] NRD SIGMA ready ({}x{}, {})", desc.Width, desc.Height, Megabytes(sigmaBytes));
 	NoteFirstUse("the NRD SIGMA instance", true);  // (S3.3 review SF3) prewarm (top-up), loading, menu or visible
+	if (prewarmSigmaPending && !prewarmActive) {
+		// (54g review SF3) A main-thread top-up left it: made here instead (a pump frame's TopUpSigma sets its own text).
+		prewarmSigmaPending = false;
+		prewarmSigmaState = std::format("ready ({:.1f} MB), made outside the top-up ({})", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0),
+			CompileIsLoadingTime() ? "behind the loading screen" : "on a visible frame, counted");
+	}
 	return true;
 }
 

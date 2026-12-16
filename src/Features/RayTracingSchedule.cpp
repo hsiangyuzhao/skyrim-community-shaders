@@ -555,7 +555,8 @@ void RayTracing::TopUpPrewarm(TopUpFrom a_from)
 {
 	const auto start = std::chrono::steady_clock::now();
 	// (S3.3 review SF4) The backend first (LoadingPump starts it next anyway): the alpha copies' availability and format are known after it.
-	// (54g) Backend::Initialize makes no D3D11 immediate-context call (D3D12 objects and shared fences only): also from the main thread.
+	// (54g) Backend::Initialize uses the D3D11 immediate context only for one QueryInterface (Backend.cpp, ID3D11DeviceContext4; IUnknown is
+	// thread-safe); everything else is D3D12 objects, shared fences and device calls: also from the main thread.
 	EnsureBackend();
 	RunPrewarm(PrewarmWhen::kTopUp);
 	prewarmTopUpFrom = a_from;
@@ -570,7 +571,8 @@ void RayTracing::TopUpPrewarm(TopUpFrom a_from)
 		// (54g) NRD's Init uses the immediate context, which the loading-screen thread owns now: a later pump frame of this loading screen on
 		// the world thread makes it (TopUpSigma), else the first world frame (counted as before).
 		prewarmSigmaPending = true;
-		prewarmSigmaState = "reached: made at the next loading-screen frame on the world thread, else on the first world frame (counted)";
+		prewarmSigmaState = "reached, not made by this top-up (it ran on the main thread, NRD needs the D3D11 context): made at a later loading-screen "
+		                    "frame on the world thread if there is one, else on the first world frame (counted as a visible-frame creation)";
 	} else
 		TopUpSigma();
 	const float ms = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
@@ -611,11 +613,18 @@ void RayTracing::CountAsyncLate()
 	if (!asyncLatePending || !globals::state || lastPrepassFrame != globals::state->frameCount)
 		return;
 	asyncLatePending = false;
-	// (S3.3 review N6) A loading screen without a pump frame on the render thread (presented only on its own thread, or spent mid-teleport)
-	// had no top-up: counted and logged (Schedule Status), nothing else changes.
-	if (loaded && RtWanted() && prewarmTopUpSeen != pumpOpenSeen) {
+	// (S3.3 review N6) A loading screen that had no top-up: counted and logged (Schedule Status), nothing else changes. (54g review NIT3) Against
+	// the loading screen's own key (events.loadingOpen), not pumpOpenSeen: Reset updates that only after this call, so a loading screen with no
+	// present at all was counted as missed even when a main-thread event ran its top-up.
+	std::int64_t openQpc = 0;
+	{
+		std::scoped_lock lock(eventsMutex);
+		openQpc = events.loadingOpen;
+	}
+	if (loaded && RtWanted() && prewarmTopUpSeen != openQpc) {
 		++prewarmTopUpMissed;
-		logger::info("[RayTracing] Schedule: this loading screen had no top-up frame ({} frame(s) on the loading-screen thread, {} mid-teleport)",
+		logger::info("[RayTracing] Schedule: this loading screen had no top-up (no loading-screen frame on the world thread and no main-thread event: "
+		             "Prepare When Arriving, a cell load, post-load-game; {} frame(s) on the loading-screen thread, {} mid-teleport)",
 			pumpForeignFrames, pumpMidTeleport);
 	}
 	std::uint32_t late = 0;
@@ -680,7 +689,10 @@ void RayTracing::DrawScheduleStatus()
 	{
 		std::string sigmaLine;
 		if (sigma && sigma->IsValid() && sigmaOut.texture)
-			sigmaLine = std::format("ready, {:.1f} MB", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0));
+			sigmaLine = std::format("ready, {:.1f} MB{}", static_cast<double>(sigmaBytes) / (1024.0 * 1024.0),
+				prewarmSigmaState.find("on a visible frame") != std::string::npos ?
+					" (made on a visible frame: the loading screen's top-up ran on the main thread, which cannot make it; counted above)" :
+					"");
 		else if (!SunOn() || EffectiveDenoiser() != DenoiserMode::Sigma)
 			sigmaLine = "not reached by the settings: no instance, no VRAM";
 		else
