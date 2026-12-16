@@ -25,9 +25,9 @@
 
 namespace Util::LightRegistry
 {
-	/// (54g) The thread that renders the world: the game's main thread (RE::Main::threadID; SE / AE), else (VR, or not set yet) the caller's.
-	/// o_source names which one was used (for the log).
-	std::uint32_t WorldThreadId(const char** o_source = nullptr);
+	/// (54g) The thread that renders the world: the game's main thread (RE::Main::threadID, (54i) read at the running game's offset and checked
+	/// to be a running thread of this process), else the thread that loaded the plugin, else the caller's.
+	std::uint32_t WorldThreadId(const char** o_source = nullptr);  // o_source: which one, for the log
 
 	using LiveTable = LightRegistryCore::PresenceTable<LightLimitFix::LightData, LookTraits>;
 	using LegacyTable = LegacyLights::A2;  // TEMPORARY (S2.2: delete)

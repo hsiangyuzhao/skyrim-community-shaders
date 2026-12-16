@@ -5,6 +5,7 @@
 #include "Features/WindowLight.h"
 #include "Globals.h"
 #include "State.h"
+#include "Utils/WorldThread.h"
 
 // (S2.1) The light registry's engine side (LightRegistry.h). Render thread.
 
@@ -677,19 +678,31 @@ namespace Util::LightRegistry
 	std::uint32_t WorldThreadId(const char** o_source)
 	{
 		// (54g, analysis-54f 4a) SE sends kDataLoaded from its data-loading thread (54f log: 6308), not from the thread that renders the world
-		// (33856): the game's own record of its main thread is the seed. Main's layout differs in VR (Main.h: VR offsets 8 lower, threadID would be
-		// at 0x20; not verified, and this fork does not ship VR): there the caller's, i.e. the 54f behaviour (the first world frame corrects it).
-		const auto current = static_cast<std::uint32_t>(GetCurrentThreadId());
-		if (!REL::Module::IsVR()) {
-			if (auto* main = RE::Main::GetSingleton(); main && main->threadID != 0) {
-				if (o_source)
-					*o_source = main->threadID == current ? "RE::Main::threadID (the calling thread)" : "RE::Main::threadID (not the calling thread)";
-				return main->threadID;
-			}
+		// (33856): the game's own record of its main thread is the seed. (54i) Read at the running game's offset (the multi-runtime CommonLib
+		// build compiles `main->threadID` at VR's) and checked before use: Utils/WorldThread.h.
+		namespace W = Util::WorldThread;
+		auto* main = RE::Main::GetSingleton();
+		const std::uint32_t field = main ? REL::RelocateMember<std::uint32_t>(main, W::kMainThreadIdFlat, W::kMainThreadIdVR) : 0u;
+		const W::Choice choice = W::Choose(field, W::g_pluginLoadThread, static_cast<std::uint32_t>(GetCurrentThreadId()), &W::IsLiveOwnThread);
+		const char* source = "";
+		switch (choice.from) {
+		case W::From::kMainField:
+			source = "RE::Main::threadID (checked: a running thread of the game)";
+			if (W::g_pluginLoadThread != 0 && W::g_pluginLoadThread != choice.id)
+				logger::info("[WorldThread] The plugin was loaded on thread {}, not on RE::Main::threadID {} (the latter is used)", W::g_pluginLoadThread, choice.id);
+			break;
+		case W::From::kPluginLoad:
+			source = "FALLBACK: the thread that loaded the plugin";
+			break;
+		case W::From::kCaller:
+			source = "FALLBACK: the calling thread";
+			break;
 		}
+		if (choice.from != W::From::kMainField)
+			logger::warn("[WorldThread] RE::Main::threadID is not usable ({}; value {} is not a running thread of this process)", main ? "Main found" : "no Main", field);
 		if (o_source)
-			*o_source = "the calling thread (RE::Main::threadID not available)";
-		return current;
+			*o_source = source;
+		return choice.id;
 	}
 
 	void Registry::SetMainThread()

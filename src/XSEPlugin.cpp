@@ -15,6 +15,7 @@
 #include "State.h"
 #include "TruePBR.h"
 #include "Utils/LightRegistry.h"  // (S2.2a-fix F3) post-load-game pass, main thread
+#include "Utils/WorldThread.h"  // (54i) the plugin-load thread, the world thread's fallback
 #include "Utils/WorldTiming.h"
 
 #include "ENB/ENBSeriesAPI.h"
@@ -61,6 +62,7 @@ extern "C" DLLEXPORT bool SKSEAPI SKSEPlugin_Load(const SKSE::LoadInterface* a_s
 	InitializeLog();
 	logger::info("Loaded {} {}", Plugin::NAME, Plugin::VERSION.string());
 	SKSE::Init(a_skse);
+	Util::WorldThread::g_pluginLoadThread = static_cast<std::uint32_t>(GetCurrentThreadId());
 	return Load();
 }
 
