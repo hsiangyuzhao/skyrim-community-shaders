@@ -37,17 +37,18 @@ namespace LightingCore
 	}
 
 	// K3 vanilla direct specular lobe. lobe: the permutation's lobe (SPECULAR: Phong power, SPARKLE: none, otherwise HdotN).
-	// aniso: ANISO_LIGHTING with AN its anisotropic normal. ggxEnable && ggxEnableGGX && !ggxVeto: VANILLA_FRESNEL's GGX lobe (its two settings and the eye veto, evaluated here as before).
+	// aniso: ANISO_LIGHTING; vertexN: the vertex normal (TBN z column), AN = normalize(N * 0.5 + vertexN) is formed after H as before. ggxEnable && ggxEnableGGX && !ggxVeto: VANILLA_FRESNEL's GGX lobe (its two settings and the eye veto, evaluated here as before).
 	// Returns the multiplier of the light colour; hdotN returns the HdotN term the caller's sparkle taps scale.
 	static const uint kLobeSpecular = 0;
 	static const uint kLobeNone = 1;
 	static const uint kLobeHdotN = 2;
 
-	float3 VanillaSpecularLobe(float3 L, float3 V, float3 N, float3 AN, float3 F0, float roughness, float shininess, uint lobe, bool aniso, uint ggxEnable, uint ggxEnableGGX, bool ggxVeto, out float hdotN)
+	float3 VanillaSpecularLobe(float3 L, float3 V, float3 N, float3 vertexN, float3 F0, float roughness, float shininess, uint lobe, bool aniso, uint ggxEnable, uint ggxEnableGGX, bool ggxVeto, out float hdotN)
 	{
 		float3 H = normalize(V + L);
 		float HdotN = 1.0;
 		if (aniso) {
+			float3 AN = normalize(N * 0.5 + vertexN);  // after H: the pre-S4 order (DXBC)
 			float LdotAN = dot(AN, L);
 			float HdotAN = dot(AN, H);
 			HdotN = 1 - min(1, abs(LdotAN - HdotAN));

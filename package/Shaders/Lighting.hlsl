@@ -725,10 +725,10 @@ float3 GetLightSpecularInput(PS_INPUT input, float3 L, float3 V, float3 N, float
 {
 	// (S4) K3: the lobe is the shared core's; the permutation macros become its compile-time parameters.
 #	if defined(ANISO_LIGHTING)
-	float3 AN = normalize(N * 0.5 + float3(input.TBN0.z, input.TBN1.z, input.TBN2.z));
+	const float3 vertexN = float3(input.TBN0.z, input.TBN1.z, input.TBN2.z);
 	const bool aniso = true;
 #	else
-	float3 AN = N;
+	const float3 vertexN = N;  // unused
 	const bool aniso = false;
 #	endif
 #	if defined(SPECULAR)
@@ -740,10 +740,10 @@ float3 GetLightSpecularInput(PS_INPUT input, float3 L, float3 V, float3 N, float
 #	endif
 	float HdotN;
 #	if defined(VANILLA_FRESNEL)
-	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, AN, F0, roughness, shininess, lobe, aniso,
+	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, vertexN, F0, roughness, shininess, lobe, aniso,
 		SharedData::vanillaFresnelSettings.Enable, SharedData::vanillaFresnelSettings.EnableGGX, a_forceVanillaLobe, HdotN);
 #	else
-	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, AN, F0, roughness, shininess, lobe, aniso, 0u, 0u, true, HdotN);
+	float3 lightColorMultiplier = LightingCore::VanillaSpecularLobe(L, V, N, vertexN, F0, roughness, shininess, lobe, aniso, 0u, 0u, true, HdotN);
 #	endif
 
 #	if defined(SPARKLE) && !defined(SNOW)
