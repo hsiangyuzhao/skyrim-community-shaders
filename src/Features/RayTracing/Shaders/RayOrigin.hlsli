@@ -48,6 +48,7 @@ static uint g_ownState = 0u;              // 0 not looked up, 1 found, 2 none
 static float3 g_ownPoint = 0.0;
 static uint3 g_ownId = 0u;                // instance, geometry, triangle
 static bool g_ownFront = false;           // the view ray meets its front
+static bool g_ownCut = false;             // on an instance with cut-outs (a leaf card: both sides are lit)
 
 /// The second start of a ray blocked at a_t (false: the block stands). a_mask: the scene ray's.
 bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
@@ -75,15 +76,17 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 				g_ownState = 1u;
 				g_ownId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
 				g_ownFront = q.CandidateTriangleFrontFace();
+				g_ownCut = q.CandidateInstanceID() != 0u;
 			}
 		}
 	}
 	if (g_ownState != 1u)
 		return false;
-	// Is the light on the viewer's side of the surface? The depth normal says so, or else the traced triangle (the normal of a one-pixel leaf is its
-	// neighbour's): then the view ray and this ray cross it in opposite senses. A surface facing away keeps its own shadow.
+	// An opaque surface that faces away from the light keeps its own shadow. The depth normal tells, or else the traced triangle (at an edge the depth
+	// normal is the neighbour's): the view ray and this ray cross it in opposite senses if the light is on the viewer's side. A cut-out has no dark side
+	// (spec-rt-refactor 3.5, VS25): the game lights both sides of a leaf with its vertex normal.
 	const float side = dot(g_ownN, dir);
-	[branch] if (side <= 0.0)
+	[branch] if (side <= 0.0 && !g_ownCut)
 	{
 		RayDesc through;
 		through.Direction = dir;
