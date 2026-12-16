@@ -1089,6 +1089,10 @@ public:
 	void RunSelfTestIfDue();
 	// (S1.4a C4) Diagnostics > Merged Skin Dispatch (A/B, not saved): on = one skinning dispatch per frame, off = one per shape.
 	bool mergedSkinDispatch = true;
+	// (54j) Diagnostics > Character Bones: As the Game Reads Them (A/B, not saved): the characters' stored bone indices name the skin's bones
+	// directly (CharacterCore::SkinConfig::skinWideBones); off = through the partition's bone list first, as before 54j.
+	bool charSkinWideBones = true;
+	[[nodiscard]] std::string CharacterBonesStatus() const;
 	// (S2.1f) Diagnostics > Fog Waits Before Depth Write (Race Fix), A/B, not saved: RunFrame's D3D11 wait for the pending fog list before
 	// the depth write. fogDepthWait: this frame's result (-1 off, 0 nothing pending, 1 waited / fog already done, 2 waited / fog still
 	// running), fogDepthWaitFence: the fence value waited for.

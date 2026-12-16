@@ -984,6 +984,8 @@ namespace RayTracingCharacters
 					kind += ", cut-out";
 				if (shape->face)
 					kind += ", face";
+				if (shape->remappedVertices > 0)  // (54j)
+					kind += std::format(", bones read differently by the old rule ({} of {} vertices)", shape->remappedVertices, shape->vertices);
 				const char* state = "TRACED";
 				if (actor->bodyOnly && !shape->BodyPart())
 					state = "left out: NPC body only (far)";
@@ -1514,7 +1516,7 @@ namespace RayTracingCharacters
 					a_failure.outside[1] == UINT32_MAX ? std::string("bad index") : std::to_string(a_failure.outside[1]), a_failure.shapeRadius, a_failure.rootRadius);
 			}
 		};
-		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_);
+		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_, skinWideBones_);
 		RayTracingCharacterCore::SkinOut out;
 		// (S1.4a C3, fix SF2) Proc = the pure skin build S1.4c moves to a job (spec-s14 §8.2); its Backend calls count as Commit (RecScope).
 		std::optional<RayTracingRT::Laps::Scope> processLap(std::in_place, RayTracingRT::Laps::Process);
@@ -1533,6 +1535,7 @@ namespace RayTracingCharacters
 		shape->info = out.info;
 		shape->vertices = out.vertices;
 		shape->triangles = out.triangles;
+		shape->remappedVertices = out.remappedVertices;  // (54j)
 		shape->grouped = out.grouped;
 		if (result == RayTracingCharacterCore::SkinResult::AlphaRecordFailed) {
 			ReleaseShape(a_backend, *shape);
@@ -1995,6 +1998,7 @@ namespace RayTracingCharacters
 		stats_.shapes = stats_.registered = stats_.skinnedShapes = stats_.rigidShapes = stats_.physicsShapes = stats_.alphaShapes = 0;
 		stats_.vertices = 0;
 		stats_.hairShapes = 0;
+		stats_.remappedShapes = stats_.remappedTraced = 0;  // (54j)
 		// (45j) In first person (weapons drawn especially) camera mods hide or fold the third-person
 		// arms outside the shadow pass: the traced player then lost its arms. By default the player
 		// stays in the shadow map in first person (still traced on the frame it switches).
@@ -2038,6 +2042,8 @@ namespace RayTracingCharacters
 				stats_.hairShapes += shape->Hair() ? 1 : 0;
 				stats_.alphaShapes += shape->alpha ? 1 : 0;
 				stats_.vertices += shape->vertices;
+				stats_.remappedShapes += shape->remappedVertices > 0 ? 1 : 0;
+				stats_.remappedTraced += shape->remappedVertices > 0 && shape->registered ? 1 : 0;
 			}
 		}
 		stats_.filterMs = msSince(filterStart);

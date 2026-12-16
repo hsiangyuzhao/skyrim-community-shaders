@@ -1824,6 +1824,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
+	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).
@@ -4338,12 +4339,12 @@ void RayTracing::RunFrame()
 			logger::info("[RayTracing] Characters: {} actors ({} in range), {} of {} shapes traced ({} skinned, {} rigid, {} physics, {} alpha-tested), "
 						 "{} in the TLAS, {:.2f} M vertices skinned, {} refits / {} builds / {} reused last frame, {:.0f} MB; left to the shadow map: physics off {}, "
 						 "alpha off {}, alpha failed {}, shader {}, type {}, no CPU data {}, bad data {}, placement {}, budget/size {}, tiny face parts {}; bone "
-						 "indices palette {}, global {}; (47q) NPCs body only {} (all parts within {}), of them not refit this frame {}",
+						 "indices palette {}, global {}, read differently by the two bone rules {}; (47q) NPCs body only {} (all parts within {}), of them not refit this frame {}",
 				ch.actors, ch.inRange, ch.registered, ch.shapes, ch.skinnedShapes, ch.rigidShapes, ch.physicsShapes, ch.alphaShapes, sk.drawsLastFrame,
 				static_cast<double>(sk.verticesLastFrame) / 1e6, sk.refitsLastFrame, sk.buildsLastFrame, sk.reusedLastFrame,
 				static_cast<double>(sk.bytes + sk.scratchBytes + sk.boneBytes) / (1024.0 * 1024.0), ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed,
 				ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData, ch.skipPlacement, ch.skipBackend, ch.skipTinyFace, ch.paletteMode,
-				ch.globalMode, ch.bodyOnlyActors, NpcFullDistance() > 0.0f ? std::format("{:.0f} units", NpcFullDistance()) : std::string("no limit"),
+				ch.globalMode, ch.remappedShapes, ch.bodyOnlyActors, NpcFullDistance() > 0.0f ? std::format("{:.0f} units", NpcFullDistance()) : std::string("no limit"),
 				ch.refitsSkipped);
 		}
 		// (47q) Static chunks (a statistic: no re-chunking).

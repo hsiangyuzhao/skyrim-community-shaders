@@ -28,9 +28,9 @@
  * (their 3D carries the HDT extra data) and hair -- only with the Physics parts switch.
  *
  * Bone matrices (bone world * skin-to-bone) are read every frame (SEH-guarded, every bone held by
- * an NiPointer) and the backend skins and refits each shape on the GPU. When a shape is first
- * captured its bone index interpretation (partition palette or global) is chosen by checking a
- * sample of skinned vertices against the engine's bounds; a shape that fits neither is left out.
+ * an NiPointer) and the backend skins and refits each shape on the GPU. (54j) The stored bone indices
+ * name the skin's bones directly, as the game's vertex shader reads them; a shape whose sample of
+ * skinned vertices does not fit the engine's bounds is left out (logged).
  *
  * Lifetime: an actor that leaves (range, unload, new 3D, disabled) or a shape that changes (equip,
  * dismember, new skin) is "retiring": still traced this frame with its last bone matrices, released
@@ -123,8 +123,10 @@ namespace RayTracingCharacters
 		// (their off frame: last frame's pose, moved with the actor).
 		std::uint32_t bodyOnlyActors = 0;
 		std::uint32_t refitsSkipped = 0;
-		std::uint32_t paletteMode = 0;     // shapes whose bone indices are partition-local (palette)
-		std::uint32_t globalMode = 0;      // ... global
+		std::uint32_t paletteMode = 0;     // captures whose bone indices were read through the partition's bone list (the rule before 54j)
+		std::uint32_t globalMode = 0;      // ... as skin-wide indices (the game's rule)
+		std::uint32_t remappedShapes = 0;  // (54j) captured shapes now that the two rules read differently, and how many of them are traced now
+		std::uint32_t remappedTraced = 0;
 		std::uint32_t dynamicShapes = 0;   // BSDynamicTriShape positions taken at capture
 		float lastMs = 0.0f;               // CPU this frame
 		float maxMs = 0.0f;
@@ -188,6 +190,14 @@ namespace RayTracingCharacters
 			if (a_on != strictAlpha_)
 				RequestFlush();
 			strictAlpha_ = a_on;
+		}
+		/// (54j) "Character Bones: As the Game Reads Them": CharacterCore::SkinConfig::skinWideBones. A change re-captures every character (next
+		/// Update).
+		void SetSkinWideBones(bool a_on)
+		{
+			if (a_on != skinWideBones_)
+				RequestFlush();
+			skinWideBones_ = a_on;
 		}
 		/// (47q) The NPC rule: NPCs farther than this from the camera (with kBodyOnlyHysteresis) are traced with their merged opaque body /
 		/// armour only -- physics parts, hair and cut-out parts leave the TLAS and go back to the engine cascades -- and their merged BLAS
@@ -315,6 +325,7 @@ namespace RayTracingCharacters
 			// positions), and the replacement a real re-capture made for it (while retiring: SkinDraw::supersededBy).
 			SigParts parts{};
 			std::uint32_t triangles = 0;
+			std::uint32_t remappedVertices = 0;  // (54j) CharacterCore::SkinOut
 			float samples[kContentSamples * 3]{};
 			bool face = false;
 			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
@@ -424,6 +435,7 @@ namespace RayTracingCharacters
 		bool inPlace_ = true;            // (53k)
 		bool skipOverlays_ = true;       // (53ac)
 		bool keepMaterials_ = true;      // (53k)
+		bool skinWideBones_ = true;      // (54j)
 		/// This frame's bone matrices; false when a bone could not be read (the last ones are kept).
 		static bool ReadBones(const Shape& a_shape, const double a_origin[3], std::vector<float>& o_matrices);
 

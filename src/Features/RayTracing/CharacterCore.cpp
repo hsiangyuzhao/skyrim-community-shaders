@@ -346,7 +346,7 @@ namespace RayTracingCharacterCore
 			}
 		}
 
-		// --- Weights and bone indices (as stored: partition-local or global, decided below).
+		// --- Weights and bone indices (as stored; which bones they name: below).
 		struct Influence
 		{
 			std::uint8_t bones[4];
@@ -391,9 +391,9 @@ namespace RayTracingCharacterCore
 			}
 		}
 
-		// --- Placement check: skinned sample vertices must lie in the engine's bounds. For skinned
-		// shapes this also decides how the stored bone indices are read: partition-local through the
-		// partition's bone palette (how the game's vertex shader reads them), or global.
+		// --- Placement check: skinned sample vertices must lie in the engine's bounds (a safety check; a shape that fails it is left out, with a
+		// log line). (54j) The stored bone indices are skin-wide (SkinConfig::skinWideBones); with the old rule this check also chose between that and
+		// the partition's bone list.
 		const double* origin = f.origin;
 		std::vector<float> matrices;
 		if (f.bones.empty() || (matrices.resize(f.bones.size() * 12), !BoneMatrices(f.bones.data(), f.bones.size(), origin, matrices.data()))) {
@@ -428,7 +428,7 @@ namespace RayTracingCharacterCore
 			return dx * dx + dy * dy + dz * dz <= limit * limit;
 		};
 		const std::uint32_t boneCount = static_cast<std::uint32_t>(f.bones.size());
-		// Mode 0: palette (partition-local), mode 1: global. Rigid shapes: one bone, mode 1.
+		// Mode 0: through the partition's bone list, mode 1: skin-wide, as stored (the game's rule, 54j). Rigid shapes: one bone, mode 1.
 		auto globalBone = [&](int a_mode, std::uint32_t a_vertex, std::uint8_t a_local) -> std::uint32_t {
 			if (a_mode == 1)
 				return a_local;
@@ -461,17 +461,25 @@ namespace RayTracingCharacterCore
 			}
 			return true;
 		};
-		int mode = -1;
 		std::uint32_t outside[2] = { UINT32_MAX, UINT32_MAX };
 		const bool checkable = boundOk(shapeBound) || boundOk(rootBound);
-		for (const int candidate : { 0, 1 }) {
-			if (!skin && candidate == 0)
-				continue;
-			if (!evaluate(candidate, outside[candidate]))
-				continue;
-			if (!checkable || outside[candidate] * 10 <= sample.size()) {
-				mode = candidate;
-				break;
+		auto placed = [&](int a_mode) { return evaluate(a_mode, outside[a_mode]) && (!checkable || outside[a_mode] * 10 <= sample.size()); };
+		// The rule before 54j: the partition's bone list when its pose fits the (loose) bounds, else skin-wide.
+		const int oldMode = skin && placed(0) ? 0 : placed(1) ? 1 : -1;
+		int mode = oldMode;
+		if (a_config.skinWideBones && oldMode == 0)
+			mode = placed(1) ? 1 : -1;
+		// (54j) What the two rules read differently here, whichever is in use: the drawn vertices with another bone on a non-zero weight.
+		if (oldMode == 0) {
+			for (std::uint32_t v = 0; v < vertexCount; ++v) {
+				if (vertexPartition[v] == 0xFF)
+					continue;
+				for (int i = 0; i < 4; ++i) {
+					if (influences[v].weights[i] != 0.0f && globalBone(0, v, influences[v].bones[i]) != influences[v].bones[i]) {
+						++o_out.remappedVertices;
+						break;
+					}
+				}
 			}
 		}
 		if (mode < 0) {

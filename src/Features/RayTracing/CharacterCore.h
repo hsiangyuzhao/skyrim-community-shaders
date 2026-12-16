@@ -89,12 +89,17 @@ namespace RayTracingCharacterCore
 		bool strictAlpha = false;
 		bool materials = false;
 		bool keepRest = false;  // (53k) Update in Place with Refresh: skinned shapes keep their rest vertices on the CPU
+		// (54j) The stored vertex bone indices name the skin's bones directly, for every partition and vertex format: the game has one setter
+		// (BSShader's NiBoneMatrixSetterI, SE 1.5.97 +131F630; every shader's vtable has it) that binds the whole skin's matrices once per skin
+		// instance, NiSkinPartition::LoadBinary uploads the file's vertex block unchanged, and Skinned.hlsli indexes with the stored bytes. A
+		// partition's own bone list is only loaded, never applied. False = before 54j: that list first, accepted by the loose placement check.
+		bool skinWideBones = true;
 	};
 	/// (S1.1a) The Characters config CaptureSkin uses, from its setters' values (RayTracing.cpp: materials = MaterialsWanted() and Reflections
 	/// Character Materials; strictAlpha = Hair: Ignore Faint Strands; inPlace / refreshShapes = Update in Place / Refresh Shapes).
-	inline SkinConfig SkinConfigFrom(bool a_strictAlpha, bool a_materials, bool a_inPlace, bool a_refreshShapes)
+	inline SkinConfig SkinConfigFrom(bool a_strictAlpha, bool a_materials, bool a_inPlace, bool a_refreshShapes, bool a_skinWideBones = true)
 	{
-		return SkinConfig{ a_strictAlpha, a_materials, a_inPlace && a_refreshShapes };
+		return SkinConfig{ a_strictAlpha, a_materials, a_inPlace && a_refreshShapes, a_skinWideBones };
 	}
 	/// (53k) Keep Materials When Characters Refresh: the shape this one replaces (valid: a content-only re-capture of a live shape).
 	struct InheritFacts
@@ -146,6 +151,7 @@ namespace RayTracingCharacterCore
 		std::uint32_t info = RayTracingRT::kInvalidAlphaInfo;
 		std::uint32_t vertices = 0;
 		std::uint32_t triangles = 0;
+		std::uint32_t remappedVertices = 0;  // (54j) drawn vertices the old and the new bone rule read differently (whichever is in use)
 		bool grouped = false;
 		std::vector<float> matrices;
 		double origin[3]{};

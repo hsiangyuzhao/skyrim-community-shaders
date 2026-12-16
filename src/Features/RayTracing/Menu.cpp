@@ -576,6 +576,18 @@ void RayTracing::DrawObjectRows()
 	ImGui::TreePop();
 }
 
+std::string RayTracing::CharacterBonesStatus() const
+{
+	const char* rule = charSkinWideBones ? "on (as the game reads them)" : "off (old: through each part's bone list)";
+	if (!settings.Enabled || !settings.Characters)
+		return std::format("{}; not running: {}", rule, settings.Enabled ? "Objects in Ray Tracing > Characters is Shadow map" : "Ray Tracing is off");
+	const auto& ch = characters.GetStats();
+	if (ch.shapes == 0)
+		return std::format("{}; no character near you is in the ray-traced scene now", rule);
+	return std::format("{}; {} of {} character parts now are read differently by the two rules ({} of them traced now){}", rule, ch.remappedShapes, ch.shapes,
+		ch.remappedTraced, ch.remappedShapes == 0 ? ": switching changes nothing here" : "");
+}
+
 void RayTracing::DrawDiagnostics()
 {
 	const auto& rt = backend.GetStats();
@@ -648,7 +660,16 @@ void RayTracing::DrawDiagnostics()
 	if (ImGui::TreeNodeEx("Diagnostics")) {
 		DrawPairUI();      // (54c) "Capture Fidelity Pair" (alphabetical: first)
 		DrawSnapshotUI();  // (54b) "Capture Scene Snapshot"
-		// (S3.1a C5, s31-definitions S31.2) Count Unanswered Lights (alphabetical: after Capture Scene Snapshot). Not saved, default off.
+		// (54j) A/B (alphabetical: after Capture Scene Snapshot, before Count Unanswered Lights). Not saved.
+		ImGui::Checkbox("Character Bones: As the Game Reads Them", &charSkinWideBones);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Not saved. On (new, default): every body part of a ray-traced character is posed with the bones the game itself uses for it.");
+			ImGui::Text("  Off (old, before 54j): parts whose bone list skips some bones (bare hands, some robes) could be posed with the wrong");
+			ImGui::Text("  bones, so their traced shadow, ambient occlusion and reflection had bent or misplaced fingers or cloth.");
+			ImGui::Text("  Switching captures all characters again within a few frames; no restart.");
+		}
+		ImGui::TextWrapped("Status: %s", CharacterBonesStatus().c_str());
+		// (S3.1a C5, s31-definitions S31.2) Count Unanswered Lights (alphabetical: after Character Bones). Not saved, default off.
 		ImGui::Checkbox("Count Unanswered Lights", &countUnanswered);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Not saved; off by default. Counts, per frame, the lights the ray tracer leaves unanswered for prepass pixels, water, hair");
@@ -1124,7 +1145,7 @@ void RayTracing::DrawDiagnostics()
 					sk.groupShapesLastFrame, sk.groupBuildsLastFrame, sk.groupRefitsLastFrame, sk.groupKeptLastFrame, sk.instancesLastFrame, sk.dispatchesLastFrame);
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
-				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: palette %u, global %u; faces (morphs at capture) %u",
+				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",
 					ch.skipPlacement, ch.skipBackend, static_cast<unsigned long long>(sk.overBudget), ch.skipShapeCap, ch.paletteMode, ch.globalMode,
 					ch.dynamicShapes);
 				if (auto _tt = Util::HoverTooltipWrapper()) {

@@ -159,6 +159,8 @@ std::string RayTracing::DescribeForProfile() const
 	text += std::format(", point shadows on water {}", pointWaterOn ? "on" : "off (resources failed)");
 	// (S1.4a fix SF3) Diagnostics > Merged Skin Dispatch (A/B, not saved): which skinning path the trace was taken with.
 	text += std::format(", merged skin dispatch {}", mergedSkinDispatch ? backend.MergedSkinStatus() : std::string("off (switch): one dispatch per shape"));
+	// (54j) Diagnostics > Character Bones: As the Game Reads Them (A/B, not saved).
+	text += std::format(", character bones {}", CharacterBonesStatus());
 	// (S2.1) Diagnostics > Light Registry Mirror Check (TEMPORARY, S2.2): its state when the trace started, and the last frame's cost.
 	{
 		auto& registry = Util::LightRegistry::Get();
