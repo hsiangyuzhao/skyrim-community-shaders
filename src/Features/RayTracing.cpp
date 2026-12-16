@@ -2653,6 +2653,7 @@ void RayTracing::LatchFrame()
 	                    backend.HasFreeContext() && scene.HasCoverage();
 	// (45f) Watch for big casters the scene lacks while Ray Tracing runs (also when nothing is left out).
 	const bool watch = RtWanted() && SunOn() && status == Status::Active;
+	RayTracingCasterFilter::SetOptions(keptGroupDraws, keptLostDrawFix);  // (perf-keptgroup) Sun Shadows > Diagnostics > RT Casters in the Game's Sun Shadow Map
 	RayTracingCasterFilter::Latch(active, filterRect, watch, settings.KeepBuildingsInSunMap, settings.KeepCharactersInSunMap);  // (47z) keep: Keep Buildings in the Game's Sun Shadow Map; (53w) and the characters
 	filterLatched = RayTracingCasterFilter::IsLatched();
 	RunEarlyPrep();

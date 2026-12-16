@@ -445,6 +445,19 @@ void RayTracing::DrawSunPage()
 		// (50i) Diagnostics (collapsed): Capture Sun Shadow (SIGMA) Frames.
 		if (ImGui::TreeNodeEx("Diagnostics")) {
 			DrawSunCapture();
+			// (perf-keptgroup) A/B switches of the ray-traced casters that are also drawn into the game's sun shadow map for see-through
+			// surfaces (Keep Buildings 47z / Characters 53w). Alphabetical: after Capture Sun Shadow (SIGMA) Frames; inside: Follow..., Group....
+			// Not saved: on at every start.
+			ImGui::SeparatorText("RT Casters in the Game's Sun Shadow Map");
+			ImGui::Checkbox("Follow the Game's Target (Lost-Draw Fix)", &keptLostDrawFix);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Not saved. On: these shadow draws follow the game's own shadow-map target, so none lands in (or leaves behind) the");
+				ImGui::Text("  wrong cascade. Can change shadows where that went wrong before (see the line below: lost / caught).");
+			}
+			ImGui::Checkbox("Group Consecutive Draws", &keptGroupDraws);
+			if (auto _tt = Util::HoverTooltipWrapper())
+				ImGui::Text("Not saved. On: back-to-back draws of these casters share one depth-target switch instead of two each (faster, same picture).");
+			ImGui::TextWrapped("Last frame: %s", RayTracingCasterFilter::DescribeKeptDraws().c_str());
 			ImGui::TreePop();
 		}
 		ImGui::TreePop();

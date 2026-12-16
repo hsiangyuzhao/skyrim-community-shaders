@@ -1138,6 +1138,9 @@ public:
 		std::uint32_t frame = 0;
 	};
 	std::array<DenoiseLogged, kDenoiseSignals> denoiseLogged{};
+	// (perf-keptgroup) Sun Shadows > Diagnostics > RT Casters in the Game's Sun Shadow Map: A/B switches (not saved, on at every start; RayTracingCasterFilter::SetOptions).
+	bool keptGroupDraws = true;
+	bool keptLostDrawFix = true;
 	// (54e) S0.4 flight recorder (FlightRecorder.h): not saved; off = one bool test per frame.
 	bool flightRecorderOn = false;
 	bool flightRecorderStarted = false;
