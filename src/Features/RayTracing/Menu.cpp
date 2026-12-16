@@ -61,13 +61,14 @@ void RayTracing::DrawSettings()
 			settings.VisibilityRules = static_cast<std::uint32_t>(rule);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("How lit surfaces read the ray-traced lamp and hair shadows. Old: as before. New: the same answers through the new shared");
-			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New should look exactly like Old for now.");
+			ImGui::Text("  visibility rules (the base of the coming ray-tracing rebuild). New is designed to match Old for now; verify with the Mirror view.");
 			ImGui::Text("Switching recompiles the lighting shaders once (about 25 min), then it is cached. Takes effect at the next start: save,");
 			ImGui::Text("  then restart the game. It never recompiles while you play.");
 		}
 		const bool compiled = VisibilityContractCompiled();
 		if ((settings.VisibilityRules == 1u) != compiled)
-			ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "Visibility Rules: %s now; %s after a restart (save first).", compiled ? "New" : "Old", compiled ? "Old" : "New");
+			ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "Visibility Rules: %s now; %s after a restart (save first). The next start recompiles the lighting shaders once (about 25 min).",
+				compiled ? "New" : "Old", compiled ? "Old" : "New");
 	}
 	// (47y) Moving Characters: Keep Shadow History / Smooth When No History: (48o) fixed on (no switches).
 	DrawObjectRows();  // (47n) one per-kind choice for the sun, the point lights and RTAO
@@ -1291,13 +1292,16 @@ void RayTracing::DrawVisibilityStatus()
 	// (S4, spec-s4 2.9) The visibility contract: which arm Lighting runs, or why the new one has no records.
 	{
 		std::string vc;
+		// (S4 review S3) The same predicate as ShaderCache (ContractInBuild); New saved but not in the build names its reason.
 		if (!VisibilityContractCompiled())
-			vc = "running, old arm (Visibility Rules was Old at launch)";
+			vc = settings.VisibilityRules == 1u ? "running, old arm (New is saved: takes effect after a restart)" : "running, old arm (Visibility Rules was Old at launch)";
+		else if (!globals::features::lightLimitFix.loaded)
+			vc = "running, old arm: New is not in the build because Light Limit Fix is not loaded (the contract needs it)";
+		else if (ContractFault())
+			vc = std::format("NOT RUNNING, old arm: {} (falls back for this session)", vcFault);
 		else if (!activeThisFrame)
-			vc = "new arm, not running: Ray Tracing is not running";
+			vc = std::format("running: new arm, no records (Ray Tracing {})", RtWanted() ? "is not running this frame" : "off");
 		else if (globals::state && vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u)
-			vc = vcStatus;
-		else if (vcStatus.starts_with("NOT RUNNING"))
 			vc = vcStatus;
 		else
 			vc = "running: new arm, no hair layer this frame (nothing to translate; every answer comes from the screen as with Old)";

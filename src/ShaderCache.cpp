@@ -174,7 +174,7 @@ namespace SIE
 			// (S4, tools\screfrender\s4-definitions.md amendment 9) "Visibility Rules: New" at launch: the visibility contract's Lighting permutation
 			// (RayTracing/VisibilityContract.hlsli). Old: the define is absent, so no Old key changes. Needs Ray Tracing's and Light Limit Fix's
 			// defines (the contract include sits inside their block). Latched once per session: switching never recompiles in play.
-			if (globals::features::rayTracing.loaded && globals::features::lightLimitFix.loaded && globals::features::rayTracing.VisibilityContractCompiled())
+			if (globals::features::rayTracing.ContractInBuild())
 				defines[lastIndex++] = { "VISIBILITY_CONTRACT", nullptr };
 
 			defines[lastIndex] = { nullptr, nullptr };

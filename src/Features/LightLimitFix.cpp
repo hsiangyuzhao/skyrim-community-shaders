@@ -248,7 +248,7 @@ void LightLimitFix::SetupResources()
 		fogLightIds->CreateSRV(srvDesc);
 	}
 
-	if (globals::features::rayTracing.loaded && globals::features::rayTracing.VisibilityContractCompiled()) {
+	if (globals::features::rayTracing.ContractInBuild()) {
 		// (S4) The contract's word per light (t57). D1: all 0, written once at creation.
 		D3D11_BUFFER_DESC sbDesc{};
 		sbDesc.Usage = D3D11_USAGE_DEFAULT;

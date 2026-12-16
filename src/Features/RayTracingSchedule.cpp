@@ -415,6 +415,7 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 			n += PrewarmReady(keys.ids[i]) ? 1u : 0u;
 	}
 	PrewarmPointPlans(PrewarmViewNow(), m, n);
+	PrewarmContract(m, n);  // (S4 review S2)
 	prewarmActive = false;
 	prewarmM = m;
 	prewarmN = n;

@@ -5,8 +5,10 @@
 
 #include "Features/RayTracing.h"
 
+#include "Features/LightLimitFix.h"
 #include "State.h"
 #include "Utils/D3D.h"
+#include "Utils/Game.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/UI.h"
 
@@ -46,27 +48,90 @@ namespace
 
 bool RayTracing::VisibilityContractCompiled() const
 {
+	// Latched at the first LoadSettings: a feature-override file applied after it changes only the saved value, not this session's build (review N4).
 	std::call_once(vcOnce, [this]() {
 		vcCompiled = settings.VisibilityRules == 1u;
 		logger::info("[RayTracing] Visibility Rules for this session: {} ({})", vcCompiled ? "New" : "Old",
-			vcCompiled ? "Lighting is compiled with VISIBILITY_CONTRACT" : "the legacy Lighting, no contract resources");
+			vcCompiled ? "Lighting is compiled with VISIBILITY_CONTRACT when Light Limit Fix is loaded" : "the legacy Lighting, no contract resources");
 	});
 	return vcCompiled;
 }
 
+bool RayTracing::ContractInBuild() const
+{
+	// (S4 review S3) The one predicate: ShaderCache's define, Light Limit Fix's t57, the strict bits, the prewarm, the status line and F7 vc_arm.
+	return loaded && globals::features::lightLimitFix.loaded && VisibilityContractCompiled();
+}
+
+bool RayTracing::ContractFault() const
+{
+	return !vcFault.empty();
+}
+
+bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (S4 review S2 / S4) Made by the prewarm (main menu, every loading screen) at the render size. Outside it (a resize in play, a cleared
+	// shader cache) the same code runs and is counted (F7 prewarm_miss_visible / _menu). A failure latches the legacy arm for the session.
+	if (ContractFault())
+		return false;
+	if (!vcForwardCS) {
+		NoteFirstUse("ContractForwardCS (visibility contract)", true);
+		vcForwardCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\ContractForwardCS.hlsl", {}, "cs_5_0")));
+		if (!vcForwardCS) {
+			vcFault = "ContractForwardCS did not compile (see CommunityShaders.log)";
+			logger::warn("[RayTracing] Visibility contract: {}; Lighting keeps the old arm this session", vcFault);
+			return false;
+		}
+	}
+	if (!vcForwardCB)
+		vcForwardCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ContractForwardConstants>());
+	const std::uint32_t width = std::max(a_width, 1u), height = std::max(a_height, 1u);
+	if (!vcRecordA.texture || vcRecordWidth != width || vcRecordHeight != height) {
+		NoteFirstUse("the visibility contract's forward records", true);
+		UnbindContract();
+		vcRecordA = {};
+		vcRecordB = {};
+		vcRecordWidth = vcRecordHeight = 0;
+		if (!CreateRecordTexture(vcRecordA.texture, vcRecordA.srv, vcRecordA.uav, width, height, "RayTracing ContractRecordA") ||
+			!CreateRecordTexture(vcRecordB.texture, vcRecordB.srv, vcRecordB.uav, width, height, "RayTracing ContractRecordB")) {
+			vcRecordA = {};
+			vcRecordB = {};
+			vcFault = std::format("the forward records ({}x{} R16G16B16A16_UINT) could not be created", width, height);
+			logger::warn("[RayTracing] Visibility contract: {}; Lighting keeps the old arm this session", vcFault);
+			return false;
+		}
+		vcRecordWidth = width;
+		vcRecordHeight = height;
+		logger::info("[RayTracing] Visibility contract: forward records A / B (t54 / t58) created at {}x{}", width, height);
+	}
+	return true;
+}
+
+void RayTracing::PrewarmContract(std::uint32_t& io_m, std::uint32_t& io_n)
+{
+	// (S4 review S2) Two prewarm keys when the contract is in the build: ContractForwardCS and the records at the render size (the hair
+	// layer's size: RunFrame's width / height).
+	if (!ContractInBuild() || !globals::state)
+		return;
+	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
+	EnsureContractResources(static_cast<std::uint32_t>(renderSize.x), static_cast<std::uint32_t>(renderSize.y));
+	io_m += 2;
+	io_n += (vcForwardCS ? 1u : 0u) + (vcRecordA.texture ? 1u : 0u);
+}
+
 std::uint32_t RayTracing::ContractStrictBits()
 {
-	if (!loaded || !VisibilityContractCompiled() || !globals::state)
+	if (!ContractInBuild() || !globals::state)
 		return 0u;
-	std::uint32_t bits = kStrictFlagContract | (std::min(vcDebugView, kViewCount - 1u) << kStrictDebugShift);
 	const std::uint32_t frame = globals::state->frameCount;
 	// The records describe this frame's hair layer: translated once it is bound, again whenever t56 / t41 are rebound this frame.
-	if (hairBound && hairBoundFrame == frame) {
-		if (vcTranslatedFrame != frame || vcTranslatedGeneration != vcInputGeneration)
-			TranslateContract();
-		if (vcBound && vcTranslatedFrame == frame && vcTranslatedTag == hairBoundTag)
-			bits |= kStrictFlagRecValid;
-	}
+	if (hairBound && hairBoundFrame == frame && (vcTranslatedFrame != frame || vcTranslatedGeneration != vcInputGeneration))
+		TranslateContract();
+	if (ContractFault())
+		return 0u;  // (S4 review S4) no translation possible this session: the legacy arm, as the Old build
+	std::uint32_t bits = kStrictFlagContract | (std::min(vcDebugView, kViewCount - 1u) << kStrictDebugShift);
+	if (hairBound && hairBoundFrame == frame && vcBound && vcTranslatedFrame == frame && vcTranslatedTag == hairBoundTag)
+		bits |= kStrictFlagRecValid;
 	return bits;
 }
 
@@ -74,16 +139,12 @@ bool RayTracing::TranslateContract()
 {
 	auto* context = globals::d3d::context;
 	const std::uint32_t frame = globals::state->frameCount;
-	vcTranslatedFrame = frame;
-	vcTranslatedGeneration = vcInputGeneration;
-	vcTranslatedTag = hairBoundTag;
 	ID3D11ShaderResourceView* hair = backend.HairLayerSRV();
-	if (!hair || vcForwardFailed) {
-		vcStatus = vcForwardFailed ? "NOT RUNNING: ContractForwardCS did not compile (see CommunityShaders.log); hair and transmission answers fall back to the screen" :
-		                             "waiting: no hair layer this frame";
+	if (!hair) {
+		vcStatus = "waiting: no hair layer this frame";
 		return false;
 	}
-	// The record textures at the hair layer's size (the render size).
+	// The record textures at the hair layer's size (the render size; made by the prewarm, PrewarmContract).
 	std::uint32_t width = 0, height = 0;
 	{
 		winrt::com_ptr<ID3D11Resource> resource;
@@ -95,38 +156,10 @@ bool RayTracing::TranslateContract()
 			height = d.Height;
 		}
 	}
-	if (width == 0 || height == 0)
+	if (width == 0 || height == 0 || !EnsureContractResources(width, height))
 		return false;
-	if (!vcRecordA.texture || vcRecordWidth != width || vcRecordHeight != height) {
-		UnbindContract();
-		vcRecordA = {};
-		vcRecordB = {};
-		if (!CreateRecordTexture(vcRecordA.texture, vcRecordA.srv, vcRecordA.uav, width, height, "RayTracing ContractRecordA") ||
-			!CreateRecordTexture(vcRecordB.texture, vcRecordB.srv, vcRecordB.uav, width, height, "RayTracing ContractRecordB")) {
-			vcRecordA = {};
-			vcRecordB = {};
-			vcRecordWidth = vcRecordHeight = 0;
-			vcStatus = std::format("NOT RUNNING: the forward records ({}x{} R16G16B16A16_UINT) could not be created", width, height);
-			logger::warn("[RayTracing] Visibility contract: {}", vcStatus);
-			return false;
-		}
-		vcRecordWidth = width;
-		vcRecordHeight = height;
-		logger::info("[RayTracing] Visibility contract: forward records A / B (t54 / t58) created at {}x{}", width, height);
-	}
-	if (!vcForwardCS) {
-		vcForwardCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\ContractForwardCS.hlsl", {}, "cs_5_0")));
-		if (!vcForwardCS) {
-			vcForwardFailed = true;
-			logger::warn("[RayTracing] Visibility contract: ContractForwardCS did not compile; no forward records");
-			return false;
-		}
-	}
-	if (!vcForwardCB)
-		vcForwardCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ContractForwardConstants>());
 	ContractForwardConstants cb{ { width, height, 0u, 0u } };
 	vcForwardCB->Update(cb);
-
 	// t41 exactly as Lighting reads it now (the legacy reader matches the light's source against these ids).
 	ID3D11ShaderResourceView* ids = nullptr;
 	context->PSGetShaderResources(41, 1, &ids);
@@ -158,6 +191,9 @@ bool RayTracing::TranslateContract()
 	context->PSSetShaderResources(54, 1, &recA);
 	context->PSSetShaderResources(58, 1, &recB);
 	vcBound = true;
+	vcTranslatedFrame = frame;  // (S4 review N5) only after a translation that bound the records
+	vcTranslatedGeneration = vcInputGeneration;
+	vcTranslatedTag = hairBoundTag;
 	vcRecordsFrame = frame;
 	vcStatus = std::format("running: new arm, records translated from the hair layer ({}x{})", width, height);
 	return true;
@@ -177,7 +213,8 @@ void RayTracing::DrawVisibilityContractView()
 {
 	static constexpr const char* kViews[kViewCount] = { "Off", "Estimator", "Unanswered Lights", "Record Coverage", "Mirror (New vs Old)", "Direct Diffuse",
 		"Direct Specular", "Sun Direct", "Point Direct", "Ambient", "Emission", "Albedo", "Normal" };
-	const bool compiled = VisibilityContractCompiled();
+	// (S4 review N7) A deferred pixel's view goes out through psout.Diffuse: the composite still adds ambient / IBL / SSGI to it.
+	const bool compiled = ContractInBuild();
 	ImGui::BeginDisabled(!compiled);
 	int view = static_cast<int>(std::min(vcDebugView, kViewCount - 1u));
 	if (ImGui::Combo("Visibility Contract View", &view, kViews, static_cast<int>(kViewCount)))
@@ -188,8 +225,9 @@ void RayTracing::DrawVisibilityContractView()
 		ImGui::Text("  place of the picture (set it, then close the menu to walk around):");
 		ImGui::Text("  Estimator: which answer each lit pixel's lamp shadows came from (colour per source). Unanswered Lights: how many lamps got no");
 		ImGui::Text("  answer. Record Coverage: which pixels have a hair record. Mirror: magenta where the new rules and the old ones disagree (none expected;");
-		ImGui::Text("  the rest is darkened). The rest show one lighting term, the albedo or the normal.");
+		ImGui::Text("  the rest is darkened). The rest show one lighting term, the albedo or the normal. On surfaces lit after the opaque pass");
+		ImGui::Text("  (deferred), the screen still adds ambient, image-based light and SSGI on top of the shown term.");
 	}
 	if (!compiled)
-		ImGui::TextWrapped("Status: off (Visibility Rules was Old at launch).");
+		ImGui::TextWrapped("Status: off (Visibility Rules was Old at launch, or Light Limit Fix is not loaded).");
 }

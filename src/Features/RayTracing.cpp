@@ -1932,6 +1932,7 @@ void RayTracing::ClearShaderCache()
 	prepareCS = nullptr;
 	prepareBodyCS = nullptr;  // (53r)
 	combineCS = nullptr;
+	vcForwardCS = nullptr;  // (S4) the next prewarm or translation compiles it again (counted)
 	overlayCS = nullptr;
 	overlayCharCS = nullptr;
 	overlayOwnerCS = nullptr;  // (53p)
@@ -3532,9 +3533,9 @@ void RayTracing::PublishCpuSplit()
 			detail.visUnansweredReflect = countUnanswered && activeThisFrame && stats.reflectTracedLastFrame && ur[0] >= 0 ? ur[0] + ur[1] : -1;  // (S3.1a-fix SF3) as the other reflection columns
 		}
 		// (S4) The visibility contract (F7 vc_arm, vc_translate_ms, vc_debug_view).
-		if (VisibilityContractCompiled() && globals::state) {
+		if (ContractInBuild() && globals::state) {
 			// Reported at the prepass, before this frame's forward draws: records translated this frame or the last one count.
-			detail.vcArm = vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u ? 1 : 2;
+			detail.vcArm = ContractFault() ? 3 : vcRecordsFrame != UINT32_MAX && globals::state->frameCount - vcRecordsFrame <= 1u ? 1 : 2;
 			detail.vcTranslateMs = Util::GpuPassTimers::GetSingleton()->LastSampleMsIfRan(Util::GpuBucket::RayTracingContractTranslate);
 			detail.vcDebugView = static_cast<int>(vcDebugView);
 		}

@@ -1356,6 +1356,10 @@ public:
 	[[nodiscard]] std::uint32_t HairOwnStrictBits() const;
 	/// (S4) "Visibility Rules: New" was the saved setting at launch (latched once): Lighting is compiled with VISIBILITY_CONTRACT. Thread-safe.
 	[[nodiscard]] bool VisibilityContractCompiled() const;
+	/// (S4 review S3) Lighting is compiled with VISIBILITY_CONTRACT: Ray Tracing and Light Limit Fix loaded and New latched at launch.
+	[[nodiscard]] bool ContractInBuild() const;
+	/// (S4 review S4) ContractForwardCS or the records failed: the legacy arm for the session (ContractStrictBits returns 0).
+	[[nodiscard]] bool ContractFault() const;
 	/// (S4) Light Limit Fix strict-flag bits 5 - 16 of the contract (0 in the Old build). Runs the D1 record translation (ContractForwardCS) and
 	/// binds records A / B (t54 / t58) when this frame's hair layer or point ids changed since the last translation.
 	[[nodiscard]] std::uint32_t ContractStrictBits();
@@ -1957,7 +1961,7 @@ private:
 	std::uint32_t vcRecordWidth = 0, vcRecordHeight = 0;
 	winrt::com_ptr<ID3D11ComputeShader> vcForwardCS;
 	std::unique_ptr<ConstantBuffer> vcForwardCB;
-	bool vcForwardFailed = false;
+	std::string vcFault;  // (S4 review S4) why the New build runs the legacy arm this session (empty: no fault)
 	std::uint32_t vcInputGeneration = 1;
 	std::uint32_t vcTranslatedGeneration = 0;
 	std::uint32_t vcTranslatedFrame = UINT32_MAX;
@@ -2293,6 +2297,10 @@ private:
 	void BindHairLayer();
 	/// (S4) The D1 translation of the hair layer (t56) and the point ids (t41) into the contract's forward records (t54 / t58); true when bound.
 	bool TranslateContract();
+	/// (S4 review S2) ContractForwardCS and records A / B at the given size; false (and vcFault) on a failure. Counted outside the prewarm.
+	bool EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height);
+	/// (S4 review S2) The prewarm keys of the contract (two when ContractInBuild).
+	void PrewarmContract(std::uint32_t& io_m, std::uint32_t& io_n);
 	/// (S4) Records A / B (t54 / t58) back to null.
 	void UnbindContract();
 	/// (S4) Diagnostics > Visibility Contract View.
