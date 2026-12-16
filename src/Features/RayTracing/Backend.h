@@ -2844,7 +2844,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
 		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha, near-skip, near-skip alpha; reflection Mat: plain, alpha),
 		// created on first use (EnsureCountPipelines); the switch, a creation failure and its reason, the last submissions' state.
-		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[2];
+		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[4];
 		bool countWanted_ = false, countCreated_ = false, countFailed_ = false;
 		std::string countFailReason_;
 		bool countPointLast_ = false, countReflectLast_ = false;
@@ -2972,6 +2972,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> reflectRootSignature_;
 		ComPtr<ID3D12PipelineState> reflectPipeline_;
 		ComPtr<ID3D12PipelineState> reflectAlphaPipeline_;
+		ComPtr<ID3D12PipelineState> reflectRulesPipeline_[4];  // (R1 / R2) the RT_NEW_RULES twins: [alpha + 2 x material]
 		SharedTexture reflectPrep_, reflectOut_;
 		SharedTexture reflectDir_;  // (48d) the hit record's second word
 		SharedTexture reflectWater_;  // (53f) last frame's water surface world z (D3D11 WaterPrepCS writes, the trace reads t8)

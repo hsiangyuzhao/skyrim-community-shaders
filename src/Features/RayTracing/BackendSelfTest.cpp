@@ -140,7 +140,9 @@ namespace RayTracingRT
 			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() },
 			{ "hair", hairPipeline_.Get() }, { "ao", aoPipeline_.Get() }, { "ao cut-outs", aoAlphaPipeline_.Get() }, { "reflect", reflectPipeline_.Get() },
 			{ "reflect cut-outs", reflectAlphaPipeline_.Get() }, { "reflect materials", reflectMatPipeline_.Get() },
-			{ "reflect materials cut-outs", reflectMatAlphaPipeline_.Get() }, { "fog sun", fogSunPipeline_.Get() }, { "fog sun cut-outs", fogSunAlphaPipeline_.Get() },
+			{ "reflect materials cut-outs", reflectMatAlphaPipeline_.Get() }, { "reflect new rules", reflectRulesPipeline_[0].Get() },
+			{ "reflect new rules cut-outs", reflectRulesPipeline_[1].Get() }, { "reflect new rules materials", reflectRulesPipeline_[2].Get() },
+			{ "reflect new rules materials cut-outs", reflectRulesPipeline_[3].Get() }, { "fog sun", fogSunPipeline_.Get() }, { "fog sun cut-outs", fogSunAlphaPipeline_.Get() },
 			{ "fog lights", fogLightPipeline_.Get() }, { "fog lights cut-outs", fogLightAlphaPipeline_.Get() }, { "wind", windPipeline_.Get() } };
 		for (const auto& [name, object] : pipelines) {
 			report.pipelines.push_back({ name, object != nullptr, object ? "" : "not created at start" });

@@ -142,8 +142,15 @@ static const uint kFlagSunAlphaAll = 0x100000u;
 // (R1 / R2, specs\spec-r1-r2.md) kFlagRayStart: every ray starts on the surface moved by the position's error bound, TMin 0 -- but the character query of a
 // land pixel inside a character's bounds (no receiver probe here: F1's). kFlagCharTable: characters shadow the sun at a hit on the scene; the hidden
 // third-person body is told by identity.
+// RT_NEW_RULES variants only (the Backend picks them by these flags). In the other variants the flags are 0 and the new code folds away: the DXIL is
+// batch54j's. A run-time test in one kernel moved 1 - 9 pixels of the old rules (the driver contracts the origin arithmetic differently).
+#if defined(RT_NEW_RULES)
 static const uint kFlagRayStart = 0x200000u;
 static const uint kFlagCharTable = 0x400000u;
+#else
+static const uint kFlagRayStart = 0u;
+static const uint kFlagCharTable = 0u;
+#endif
 static const uint kFlagActorMarks = 0x800000u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
 #include "RayOrigin.hlsli"
 /// The offset of a ray that starts at a hit (a_dist: the whole path).

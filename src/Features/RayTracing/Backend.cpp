@@ -52,7 +52,14 @@
 #include "RayTracing/TracePointLightsNearSkipAlphaCountCS.dxil.h"
 #include "RayTracing/TracePointLightsNearSkipCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatAlphaCountCS.dxil.h"
+#include "RayTracing/TraceReflectMatAlphaRulesCountCS.dxil.h"
 #include "RayTracing/TraceReflectMatCountCS.dxil.h"
+#include "RayTracing/TraceReflectMatRulesCountCS.dxil.h"
+// (R1 / R2) The reflection kernel's new-rules twins (RT_NEW_RULES).
+#include "RayTracing/TraceReflectAlphaRulesCS.dxil.h"
+#include "RayTracing/TraceReflectMatAlphaRulesCS.dxil.h"
+#include "RayTracing/TraceReflectMatRulesCS.dxil.h"
+#include "RayTracing/TraceReflectRulesCS.dxil.h"
 
 namespace RayTracingRT
 {
@@ -817,6 +824,9 @@ namespace RayTracingRT
 			{ &countHairPipeline_, pointRootSignature_.Get(), g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS" },
 			{ &countReflectPipeline_[0], reflectRootSignature_.Get(), g_TraceReflectMatCountCS, sizeof(g_TraceReflectMatCountCS), "TraceReflectMatCountCS" },
 			{ &countReflectPipeline_[1], reflectRootSignature_.Get(), g_TraceReflectMatAlphaCountCS, sizeof(g_TraceReflectMatAlphaCountCS), "TraceReflectMatAlphaCountCS" },
+			{ &countReflectPipeline_[2], reflectRootSignature_.Get(), g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS" },
+			{ &countReflectPipeline_[3], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
+				"TraceReflectMatAlphaRulesCountCS" },
 		};
 		for (const auto& v : variants) {
 			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
@@ -836,7 +846,7 @@ namespace RayTracingRT
 				return false;
 			}
 		}
-		logger::info("[RayTracing] Count Unanswered Lights: the 7 count variants were created");
+		logger::info("[RayTracing] Count Unanswered Lights: the 9 count variants were created");
 		countCreated_ = true;
 		return true;
 	}
@@ -2700,6 +2710,17 @@ namespace RayTracingRT
 				HrString(hr));
 			reflectMatAlphaPipeline_.Reset();
 		}
+		// (R1 / R2) The new rules' twins. A missing one: the old kernel runs, which ignores the new rules' flags.
+		const std::pair<const void*, std::size_t> rules[4] = { { g_TraceReflectRulesCS, sizeof(g_TraceReflectRulesCS) }, { g_TraceReflectAlphaRulesCS, sizeof(g_TraceReflectAlphaRulesCS) },
+			{ g_TraceReflectMatRulesCS, sizeof(g_TraceReflectMatRulesCS) }, { g_TraceReflectMatAlphaRulesCS, sizeof(g_TraceReflectMatAlphaRulesCS) } };
+		for (std::size_t i = 0; i < std::size(rules); ++i) {
+			psoDesc.CS.pShaderBytecode = rules[i].first;
+			psoDesc.CS.BytecodeLength = rules[i].second;
+			if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectRulesPipeline_[i])))) {
+				logger::warn("[RayTracing] The reflection shader {} with the new rules was rejected by the driver ({}); reflections keep the old rules there", i, HrString(hr));
+				reflectRulesPipeline_[i].Reset();
+			}
+		}
 		return true;
 	}
 
@@ -2965,12 +2986,17 @@ namespace RayTracingRT
 		ID3D12PipelineState* pipeline = alpha ? reflectAlphaPipeline_.Get() : reflectPipeline_.Get();
 		if (material)
 			pipeline = alpha ? reflectMatAlphaPipeline_.Get() : reflectMatPipeline_.Get();
+		// (R1 / R2) The new rules (TraceReflectCS kFlagRayStart, kFlagCharTable).
+		const std::size_t variant = (alpha ? 1u : 0u) + (material ? 2u : 0u);
+		const bool rules = (std::bit_cast<std::uint32_t>(a_input.reflect->constants.params[1]) & 0x600000u) != 0u && reflectRulesPipeline_[variant];
+		if (rules)
+			pipeline = reflectRulesPipeline_[variant].Get();
 		// (S3.1a C5) Count Unanswered Lights: the Mat variants' count twins (the other variants have no sun or lamp rays).
 		const bool count = material && countWanted_ && EnsureCountPipelines();
 		a_context.reflectCounted = count;
 		countReflectLast_ = count;
 		if (count)
-			pipeline = countReflectPipeline_[alpha ? 1 : 0].Get();
+			pipeline = countReflectPipeline_[(alpha ? 1 : 0) + (rules ? 2 : 0)].Get();
 		a_list->SetComputeRootSignature(reflectRootSignature_.Get());
 		a_list->SetPipelineState(pipeline);
 		a_list->SetComputeRoot32BitConstants(0, sizeof(ReflectTraceConstants) / 4, &a_input.reflect->constants, 0);
@@ -3541,6 +3567,8 @@ namespace RayTracingRT
 		// (48f) Capture Materials.
 		reflectMatPipeline_.Reset();
 		reflectMatAlphaPipeline_.Reset();
+		for (auto& p : reflectRulesPipeline_)
+			p.Reset();
 		reflectSurf0_ = {};
 		reflectSurf1_ = {};
 		reflectSurfBytes_ = 0;

@@ -527,6 +527,24 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS with RT_MATERIAL and RT_ALPHA, cs_6_5)"
     VERBATIM
 )
+# (R1 / R2) The new rules' twins of the reflection kernel (RT_NEW_RULES): the old rules' DXIL stays as it was.
+foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATERIAL=1" "MatAlphaRules;-DRT_MATERIAL=1;-DRT_ALPHA=1")
+    list(GET _cs_rules_variant 0 _cs_rules_name)
+    list(SUBLIST _cs_rules_variant 1 -1 _cs_rules_defines)
+    list(REMOVE_ITEM _cs_rules_defines "")
+    set(_cs_rules_header "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceReflect${_cs_rules_name}CS.dxil.h")
+    add_custom_command(
+        OUTPUT "${_cs_rules_header}"
+        COMMAND
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -DRT_NEW_RULES=1 -Fh
+            "${_cs_rules_header}" -Vn g_TraceReflect${_cs_rules_name}CS "${CS_RT_REFLECT_SHADER_SOURCE}"
+        DEPENDS "${CS_RT_REFLECT_SHADER_SOURCE}" ${CS_RT_RAYLIB_INCLUDE}
+                "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"
+        COMMENT "Compiling Ray Tracing DXIL (TraceReflectCS ${_cs_rules_name}, cs_6_5)"
+        VERBATIM
+    )
+    list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
+endforeach()
 # (49b) RT fog: one occlusion ray per froxel toward the sun (and, with FOG_LIGHTS, per half-resolution froxel toward its four
 # strongest point-light sources), its own list after the reflection list (fourth fence); read by the volumetric fog a frame later.
 set(CS_RT_FOG_SHADER_SOURCE
@@ -556,7 +574,9 @@ foreach(_cs_count_variant
     "TracePointLightsNearSkipAlphaCountCS;POINT;-DRT_ALPHA=1;-DPL_NEARSKIP=1"
     "TraceHairCountCS;HAIR;-DRT_ALPHA=1"
     "TraceReflectMatCountCS;REFLECT;-DRT_MATERIAL=1"
-    "TraceReflectMatAlphaCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1")
+    "TraceReflectMatAlphaCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1"
+    "TraceReflectMatRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_NEW_RULES=1"
+    "TraceReflectMatAlphaRulesCountCS;REFLECT;-DRT_MATERIAL=1;-DRT_ALPHA=1;-DRT_NEW_RULES=1")
     list(GET _cs_count_variant 0 _cs_count_name)
     list(GET _cs_count_variant 1 _cs_count_kind)
     list(SUBLIST _cs_count_variant 2 -1 _cs_count_defines)
@@ -604,6 +624,7 @@ target_sources(
         "${CS_RT_REFLECT_SHADER_HEADER}"
         ${CS_RT_FOG_SHADER_HEADERS}
         ${CS_RT_COUNT_SHADER_HEADERS}
+        ${CS_RT_RULES_SHADER_HEADERS}
         ${CS_RT_DEBUG_SHADER_HEADERS}
         "${CS_RT_REFLECT_ALPHA_SHADER_HEADER}"
         "${CS_RT_REFLECT_MAT_SHADER_HEADER}"
