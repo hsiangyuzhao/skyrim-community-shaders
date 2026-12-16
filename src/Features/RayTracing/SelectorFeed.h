@@ -3,6 +3,8 @@
 // loop, after the live copy gathered the same values, and the engine changes lights in between (54g: the fade of a light stepping as the
 // second copy read it), so the two copies chose from different numbers. With the feed the frozen copy's reads are answered from the inputs the
 // live copy gathered (SelectorInput.h FrameIn): a difference is then a difference of logic (GitHub Scientist: same inputs, two code paths).
+// What the check no longer covers: the readers themselves (the frozen copy's own ones only run for a value that was not gathered), so a fault in
+// SelectorEngine.cpp's light, room or room box reader reaches both copies and does not show as a difference.
 // tools\selector_mirror_test runs it.
 
 #include "SelectorInput.h"

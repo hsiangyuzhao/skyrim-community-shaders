@@ -36,7 +36,8 @@ namespace
 
 	/// (54i) How a capture ended or why it did not start, on screen (54h's messages: above every menu, also without the HUD; before, the game's
 	/// own notification, which the Performance Overlay covers). The user stands still and cannot watch the status line. Only at the end or
-	/// before the start, never while recording: the message would be in the snapshot's presented image (arming clears the screen of older ones).
+	/// before the start, never while recording. Messages are also not drawn on the frame whose image is taken (OnScreenMessage, CapturePending);
+	/// arming clears older ones as well.
 	void PairNotify(std::string a_text, Util::OnScreenMessage::Kind a_kind)
 	{
 		Util::OnScreenMessage::Show(std::move(a_text), a_kind);

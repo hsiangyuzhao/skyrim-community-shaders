@@ -684,11 +684,13 @@ namespace Util::LightRegistry
 		auto* main = RE::Main::GetSingleton();
 		const std::uint32_t field = main ? REL::RelocateMember<std::uint32_t>(main, W::kMainThreadIdFlat, W::kMainThreadIdVR) : 0u;
 		const W::Choice choice = W::Choose(field, W::g_pluginLoadThread, static_cast<std::uint32_t>(GetCurrentThreadId()), &W::IsLiveOwnThread);
+		static std::atomic<bool> reported{ false };  // asked by the light registry and by Ray Tracing: one line for both
+		const bool report = !reported.exchange(true);
 		const char* source = "";
 		switch (choice.from) {
 		case W::From::kMainField:
 			source = "RE::Main::threadID (checked: a running thread of the game)";
-			if (W::g_pluginLoadThread != 0 && W::g_pluginLoadThread != choice.id)
+			if (report && W::g_pluginLoadThread != 0 && W::g_pluginLoadThread != choice.id)
 				logger::info("[WorldThread] The plugin was loaded on thread {}, not on RE::Main::threadID {} (the latter is used)", W::g_pluginLoadThread, choice.id);
 			break;
 		case W::From::kPluginLoad:
@@ -698,7 +700,7 @@ namespace Util::LightRegistry
 			source = "FALLBACK: the calling thread";
 			break;
 		}
-		if (choice.from != W::From::kMainField)
+		if (report && choice.from != W::From::kMainField)
 			logger::warn("[WorldThread] RE::Main::threadID is not usable ({}; value {} is not a running thread of this process)", main ? "Main found" : "no Main", field);
 		if (o_source)
 			*o_source = source;

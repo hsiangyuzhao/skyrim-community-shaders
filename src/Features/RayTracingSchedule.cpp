@@ -466,9 +466,9 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 std::uint32_t RayTracing::MissToLog(const std::string& a_key)
 {
 	// (54i) Every miss used to be logged once per item, which hid that the contract's records were made again after every loading screen. Now
-	// the first 20 of an item and every 100th after that (an item that fails on each frame must not flood the log). 0 = do not log.
+	// the first 20 of an item and then at every doubling (an item that fails on each frame must not flood the log). 0 = do not log.
 	const std::uint32_t n = ++missCounts[a_key];
-	return n <= 20u || n % 100u == 0u ? n : 0u;
+	return n <= 20u || std::has_single_bit(n) ? n : 0u;
 }
 
 void RayTracing::NoteFirstUse(const char* a_what, bool a_covered)
