@@ -1190,7 +1190,28 @@ namespace RTPointShadows
 	}
 }
 #if defined(VISIBILITY_CONTRACT)  // (S4) New only
-#	error "VISIBILITY_CONTRACT needs RT_POINT_SHADOWS and LIGHT_LIMIT_FIX: C++ (RayTracing::ContractInBuild) defines it only with both features loaded"
+#	if !defined(LOD)
+#		error "VISIBILITY_CONTRACT without RT_POINT_SHADOWS and LIGHT_LIMIT_FIX outside LOD: C++ (RayTracing::ContractInBuild) defines it only with both features loaded"
+#	endif
+// (S4) LOD permutations (Light Limit Fix is undefined for LOD above): the visibility contract (RayTracing/VisibilityContract.hlsli) is the legacy arm, no views.
+namespace VisContract
+{
+	uint Strict() { return 0u; }
+	bool Arm(uint a_strict) { return false; }
+	bool HairSun(uint a_strict, float2 a_position, float3 a_viewPosition, out float o_visibility) { return RTPointShadows::HairSun(a_strict, a_position, a_viewPosition, o_visibility); }
+	bool TransmissionVisibility(uint a_tag, float2 a_position, out float o_visibility) { return RTPointShadows::TransmissionVisibility(a_tag, a_position, o_visibility); }
+	bool TransmissionSun(float2 a_position, out float o_visibility) { return RTPointShadows::TransmissionSun(a_position, o_visibility); }
+	void CombineMap(uint a_strict, uint a_lightIndex, uint a_lightOffset, bool a_rtShadow, float a_rtVisibility, bool a_hasMap, float a_map, inout float io_shadowComponent, inout float io_lightShadow, inout bool io_rtApplied) {}
+	void SsplsPolicy(uint a_strict, uint a_lightIndex, uint a_lightOffset, bool a_rtShadow, inout bool io_nonRT, inout bool io_rtSkip) {}
+	void Capture(inout float3 io_term, uint a_view, float3 a_value) {}
+	void CaptureDirect(inout float3 io_term, float3 a_diffuse, float3 a_specular) {}
+	float3 DebugOut(float3 a_color, float3 a_term, float3 a_albedo, float3 a_normal, float2 a_position, float3 a_viewPosition) { return a_color; }
+	uint View(uint a_strict) { return 0u; }
+	static const uint kViewSunDirect = 7u;
+	static const uint kViewPointDirect = 8u;
+	static const uint kViewEmission = 10u;
+	static const uint kViewAmbient = 9u;
+}
 #endif
 #	endif
 
