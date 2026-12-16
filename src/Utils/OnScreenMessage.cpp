@@ -41,6 +41,12 @@ namespace Util::OnScreenMessage
 			g_messages.pop_front();
 	}
 
+	void Clear()
+	{
+		std::scoped_lock lk(g_mutex);
+		g_messages.clear();
+	}
+
 	bool WantsFrame()
 	{
 		if (Screenshot::CapturePending())

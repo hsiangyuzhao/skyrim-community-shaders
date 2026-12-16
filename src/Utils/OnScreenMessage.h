@@ -21,6 +21,9 @@ namespace Util::OnScreenMessage
 	/// Any thread. Also written to the log.
 	void Show(std::string a_text, Kind a_kind = Kind::Done);
 
+	/// Any thread. Takes every message off the screen (before a recording that contains the presented image).
+	void Clear();
+
 	/// Render thread: something to draw this frame (the overlay renderer must open an ImGui frame for it).
 	bool WantsFrame();
 	/// Render thread, inside an open ImGui frame.

@@ -6,6 +6,7 @@
 #include "BuildLabel.h"
 #include "Menu.h"
 #include "State.h"
+#include "Utils/OnScreenMessage.h"
 #include "Utils/Screenshot.h"
 #include "RayTracing/LightRec.h"
 #include "RayTracing/SelectorMirror.h"  // (S3.1b B8.SF2) its status in pair.json
@@ -33,17 +34,12 @@ namespace
 	constexpr double kPairRebuildTimeoutSeconds = 240.0;
 	constexpr double kPairRecordTimeoutSeconds = 30.0;
 
-	/// The game's own HUD notification (shows with the CS menu closed) once a pair ended: the user stands still and cannot watch the status line.
-	/// Only at the end, never while recording (a notification would still be on screen in the snapshot's presented image). Main-thread task.
-	void PairNotify(std::string a_text)
+	/// (54i) How a capture ended or why it did not start, on screen (54h's messages: above every menu, also without the HUD; before, the game's
+	/// own notification, which the Performance Overlay covers). The user stands still and cannot watch the status line. Only at the end or
+	/// before the start, never while recording: the message would be in the snapshot's presented image (arming clears the screen of older ones).
+	void PairNotify(std::string a_text, Util::OnScreenMessage::Kind a_kind)
 	{
-		if (const auto* tasks = SKSE::GetTaskInterface()) {
-			tasks->AddTask([text = std::move(a_text)]() {
-				auto* ui = RE::UI::GetSingleton();
-				if (ui && ui->IsMenuOpen(RE::HUDMenu::MENU_NAME) && !ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))
-					RE::DebugNotification(text.c_str(), nullptr, false);
-			});
-		}
+		Util::OnScreenMessage::Show(std::move(a_text), a_kind);
 	}
 
 	/// A whole file written with the error checked (the render hook never throws: Deferred's Prepass call has no handler).
@@ -81,7 +77,7 @@ void RayTracing::PairFail(const std::string& a_reason)
 	// The folder stays (never deleted automatically); its size tells whether something worth reporting is in it.
 	pairStatus = pairFolder.empty() ? "failed: " + a_reason : std::format("failed: {}; folder kept: {} ({:.2f} GB)", a_reason, pairFolder.string(), PairFolderGB(pairFolder));
 	logger::warn("[RayTracing] Fidelity pair: {}", pairStatus);
-	PairNotify("Community Shaders: fidelity pair failed (see F11 > Ray Tracing > Diagnostics)");
+	PairNotify(std::format("Fidelity capture failed: {}. Details: F11 > Ray Tracing > Diagnostics", a_reason), Util::OnScreenMessage::Kind::Error);
 }
 
 void RayTracing::PairFrameStart()
@@ -107,7 +103,11 @@ void RayTracing::PairFrameStart()
 		}
 		if (PairMs(now - pairClosedQpc) < 1000.0)
 			return;
-		if (!RtWanted() || status != Status::Active || !backend.IsReady()) {
+		if (!RtWanted()) {  // (54i) switched off after the button was pressed
+			PairFail(PairOffReason());
+			return;
+		}
+		if (status != Status::Active || !backend.IsReady()) {
 			PairFail(std::format("Ray Tracing is not tracing (status: {})", statusReason.empty() ? "not active" : statusReason));
 			return;
 		}
@@ -118,7 +118,7 @@ void RayTracing::PairFrameStart()
 	case PairPhase::Rebuilding:
 		{
 			if (!RtWanted()) {
-				PairFail("Ray Tracing was switched off");
+				PairFail("Ray Tracing was switched off before the frame was recorded");
 				return;
 			}
 			const double seconds = PairMs(now - pairRestartQpc) / 1000.0;
@@ -304,7 +304,14 @@ void RayTracing::PairFinish()
 	if (const auto& adopted = RayTracingLightRec::AdoptedFrames(); !adopted.empty())  // (S3.1b B8.SF2)
 		pairStatus += std::format("; selector mirror diverged at frame {} (its outputs replaced the live ones that frame)", adopted.front());
 	logger::info("[RayTracing] Fidelity pair: {}", pairStatus);
-	PairNotify("Community Shaders: fidelity pair done");
+	PairNotify("Fidelity capture done", Util::OnScreenMessage::Kind::Done);
+}
+
+std::string RayTracing::PairOffReason() const
+{
+	// (54i) In the user's words: which switch to turn on.
+	return settings.Enabled ? "Ray Tracing is switched off (Sun, Point Lights and RT AO are all Off). Nothing was captured" :
+	                          "Ray Tracing is switched off. Nothing was captured";
 }
 
 void RayTracing::DrawPairUI()
@@ -318,6 +325,8 @@ void RayTracing::DrawPairUI()
 		std::string error;
 		auto dir = logger::log_directory();
 		try {
+			if (!RtWanted())  // (54i) said at once, not a second after the menu closes
+				throw std::runtime_error(PairOffReason());
 			if (!dir)
 				throw std::runtime_error("the SKSE log folder was not found");
 			const auto root = *dir / "CommunityShaders" / "Capture";
@@ -343,17 +352,20 @@ void RayTracing::DrawPairUI()
 			pairPhase = PairPhase::WaitMenu;
 			pairArmQpc = PairQpc();
 			pairClosedQpc = 0;
-			pairStatus = "armed: close the menu and stand still until the game shows \"fidelity pair done\"";
+			pairStatus = "armed: close the menu and stand still until \"Fidelity capture done\" shows on the screen";
+			Util::OnScreenMessage::Clear();  // (54i) an earlier message must not be in the recorded image
 			logger::info("[RayTracing] Fidelity pair armed: {}", folder.string());
 		} catch (const std::exception& e) {
 			pairPhase = PairPhase::Failed;
 			pairStatus = std::string("not started: ") + e.what();
+			logger::warn("[RayTracing] Fidelity pair: {}", pairStatus);
+			PairNotify(std::format("Fidelity capture not started: {}.", e.what()), Util::OnScreenMessage::Kind::Error);
 		}
 	}
 	if (busy)
 		ImGui::EndDisabled();
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::Text("For the offline replay check: close the menu and stand still until the game shows \"fidelity pair done\" (10 - 30 s; keep the menu closed). Ray Tracing restarts (a few seconds of");
+		ImGui::Text("For the offline replay check: close the menu and stand still until \"Fidelity capture done\" shows on the screen (10 - 30 s; keep the menu closed). Ray Tracing restarts (a few seconds of");
 		ImGui::Text("  game shadows while it rebuilds), every BLAS is built again, and once nothing changes any more one frame is recorded:");
 		ImGui::Text("  a scene snapshot plus everything the ray tracer was given and what it produced. Written to Documents\\My Games\\");
 		ImGui::Text("  Skyrim Special Edition\\SKSE\\CommunityShaders\\Capture\\fidelity-<time>-<cell>. Needs 20 GB free disk space; a pair takes a");
