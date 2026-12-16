@@ -159,4 +159,8 @@ namespace RayTracingPointLights
 	/// the S2.2a-fix HEAD relative to every read and side effect).
 	std::uint32_t SelectOnEngine(Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, GpuSource* o_sources);
+	/// (54g) The last SelectOnEngine's run (its gathered inputs and the asks Select made), on this thread; and a fresh SEH read of one light (as
+	/// Gather reads it). For the Mirror Check's mismatch dump (SelectorMirror.cpp, TEMPORARY with it). Engine build only.
+	const SelectorRun& LastEngineRun();
+	bool FreshReadLight(RE::BSLight* a_light, LightRead* o_read);
 }

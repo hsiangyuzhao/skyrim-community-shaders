@@ -357,11 +357,20 @@ namespace RayTracingPointLights
 		};
 	}
 
+	namespace
+	{
+		thread_local SelectorRun g_engineRun;  // (54g) the last SelectOnEngine's gathered inputs and asks (the Mirror Check's mismatch dump)
+	}
+
+	const SelectorRun& LastEngineRun() { return g_engineRun; }
+
+	bool FreshReadLight(RE::BSLight* a_light, LightRead* o_read) { return ReadLight(a_light, o_read); }
+
 	std::uint32_t SelectOnEngine(Selector& a_selector, const Config& a_config, const double a_camera[3], const float a_viewProj[16], const float a_rect[4],
 		std::uint32_t a_frame, GpuSource* o_sources)
 	{
 		const std::int64_t start = Qpc();
-		static thread_local SelectorRun run;
+		auto& run = g_engineRun;
 		EngineSource source;
 		const std::uint32_t scan = SelectWith(source, a_selector, a_config, a_camera, a_viewProj, a_rect, a_frame, o_sources, run);
 		a_selector.SetCpuMs(static_cast<float>(QpcToMs(Qpc() - start)));  // the whole selection (Gather, Select, the repeated asks)
