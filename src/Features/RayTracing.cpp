@@ -3989,7 +3989,7 @@ void RayTracing::RunFrame()
 			traceFlags |= kFlagSunOwnBody | (settings.VisOwnTriSide ? kFlagSunOwnTriSide : 0u) | (settings.VisHairCaster ? kFlagSunHairCaster : 0u) |
 			              (settings.VisHairCaster && settings.VisHairOnCard ? kFlagSunHairOnCard : 0u) |  // (53af) A. / B. / C.
 			              (settings.VisHairCaster && settings.VisHairOnly ? kFlagSunHairOnly : 0u) | (settings.VisHairCaster && settings.VisHairStochastic ? kFlagSunHairStoch : 0u) |
-			              (settings.VisNearRelease ? kFlagSunNearRelease : 0u) |  // (53ai)
+			              (settings.VisNearRelease && !NewRayStart() ? kFlagSunNearRelease : 0u) |  // (53ai); not in the new rules (spec-r1-r2 7.5, SC51)
 			              // (53ai) not with SIGMA: its penumbra input reads the visibility as lit (>= 0.5) or shadowed, no partial light
 			              (settings.VisShadingOffset && !sigmaMode ? kFlagSunShadeOffset : 0u);
 		// (53al) Hair Shadow Density (other actors' hair too: not tied to the own-body rule) and Own Clothing Cut-outs: Average Coverage (needs
@@ -6980,7 +6980,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 				             (settings.VisHairCaster && settings.VisHairOnCard ? kPointBody2HairOnCard : 0u) |  // (53af) A. / B. / C.
 				             (settings.VisHairCaster && settings.VisHairOnly ? kPointBody2HairOnly : 0u) |
 				             (settings.VisHairCaster && settings.VisHairStochastic ? kPointBody2HairStoch : 0u) |
-				             (settings.VisNearRelease ? kPointBody2NearRelease : 0u) | (settings.VisShadingOffset ? kPointBody2ShadeOffset : 0u);  // (53ai)
+				             (settings.VisNearRelease && !NewRayStart() ? kPointBody2NearRelease : 0u) | (settings.VisShadingOffset ? kPointBody2ShadeOffset : 0u);  // (53ai)
 		}
 	}
 	// (53ac) Water: Characters Shadow From the Surface (independent of the body rules: the water rays have no receiver character).
