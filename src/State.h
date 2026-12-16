@@ -88,6 +88,9 @@ public:
 	float smoothWallFrameTimeMs = 0.0f;
 	LARGE_INTEGER lastFrameMarkTime{};
 	bool wallFrameTimePrimed = false;
+	// (54h) frameCount of the last frame Debug() attributed; drawCalls / frameTimePerType hold that frame until the next one's first draw.
+	uint32_t lastDebugFrame = 0;
+	bool reseedShaderTypes = true;  // the next whole frame replaces the smoothed values
 	// Running total from Util::CpuPassTimers at the previous draw call. Its delta is our
 	// own CPU work inside the interval about to be charged to a shader type, and is
 	// removed from it - see Debug().

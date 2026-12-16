@@ -44,6 +44,8 @@
 #include "Utils/FileSystem.h"
 #include "Utils/Format.h"
 #include "Utils/DenoiserTimers.h"
+#include "Utils/DetailTiming.h"
+#include "Utils/OnScreenMessage.h"
 #include "Utils/Game.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
@@ -456,7 +458,8 @@ void PerformanceOverlay::DrawSettings()
 			ImGui::TextUnformatted(
 				"While the overlay is on screen, times every effect and engine stage on the GPU and the CPU.\n"
 				"Feeds the \"Most expensive on the GPU\" list, the ray tracing cost and the detail tables.\n"
-				"Costs a little GPU time for the timers; nothing while the overlay is hidden.");
+				"Costs a little GPU time for the timers; nothing while the overlay is hidden.\n"
+				"A frame trace (F7) and a saved frame (F12) always measure all of it, whatever is set here or shown.");
 		}
 		ImGui::Checkbox("Show VRAM Usage", &this->settings.ShowVRAM);
 
@@ -613,6 +616,11 @@ void PerformanceOverlay::PostPostLoad()
 	Util::GpuPhaseTimeline::InstallHooks();
 }
 
+namespace
+{
+	double NowSeconds();  // defined with the display helpers below
+}
+
 void PerformanceOverlay::DrawOverlay()
 {
 	auto* menu = Menu::GetSingleton();
@@ -633,8 +641,8 @@ void PerformanceOverlay::DrawOverlay()
 		return;
 	}
 
-	// Build draw call rows ONCE per frame and reuse
-	auto rowSets = this->BuildDrawCallRows();
+	// Build draw call rows ONCE per frame and reuse. (54h) CaptureTick has done it, earlier in this Present.
+	const auto& rowSets = this->frameRows;
 	std::vector<DrawCallRow> allRows = rowSets.cpuRows;
 	allRows.insert(allRows.end(), rowSets.ourCpuRows.begin(), rowSets.ourCpuRows.end());
 	allRows.insert(allRows.end(), rowSets.gpuRows.begin(), rowSets.gpuRows.end());
@@ -727,19 +735,12 @@ void PerformanceOverlay::DrawOverlay()
 	// Frame sampling deliberately does NOT happen here - it runs on every Present via
 	// AdvanceFrameClock() so hiding the overlay cannot inject a bogus sample.
 
-	// (batch 36e) Readability layer: feed this frame into the display state of every table,
-	// unless frozen. Everything drawn below reads from that state, not from the timers.
+	// (batch 36e) Readability layer: everything drawn below reads the display state of the tables, not the timers.
+	// (54h) CaptureTick has fed this frame into it already (unless frozen), so a save does not depend on this window being drawn.
 	const PerfView::ViewConfig viewCfg = MakeViewConfig();
 	{
-		LARGE_INTEGER freq, counter;
-		QueryPerformanceFrequency(&freq);
-		QueryPerformanceCounter(&counter);
-		const double now = static_cast<double>(counter.QuadPart) / static_cast<double>(freq.QuadPart);
-		if (!view.frozen)
-			UpdateViews(now, rowSets, viewCfg);
-
-		// Periodic denoiser line for the log (option; off by default). Only while the section
-		// is open, which is also the only time its timers run.
+		const double now = NowSeconds();
+		// Periodic denoiser line for the log (option; off by default). Only while the section is open.
 		if (this->settings.ShowDrawCalls && IsDenoiserSectionOpen() && this->settings.DenoiserLogInterval > 0 &&
 			now - view.lastDenoiserLog >= static_cast<double>(this->settings.DenoiserLogInterval)) {
 			view.lastDenoiserLog = now;
@@ -758,7 +759,7 @@ void PerformanceOverlay::DrawOverlay()
 	// (46r) Everything below is the old debug view, unchanged in content, as collapsed "Details"
 	// sections. Collapsing a section only hides it: the timers run on "Measure time per effect"
 	// (ShowDrawCalls) and the overlay being on screen, except the SSRT denoiser per pass, which
-	// is measured only while its own section is open (as before).
+	// is measured only while its own section is open. (54h) An F7 trace or an F12 save runs all of them anyway.
 	ImGui::Spacing();
 	if (Section("Overlay options##PerfSecView", this->settings.SectionView, "Sorting, smoothing, Top N, Peak column, Freeze, screenshot and frame trace keys."))
 		DrawViewOptions();
@@ -800,7 +801,7 @@ void PerformanceOverlay::DrawOverlay()
 					"Their cost is in the Shadows rows of \"GPU time per engine stage\"."))
 				DrawShadowInfo();
 			if (Section("Details: SSRT denoiser per pass (ms)##PerfSecDenoiser", this->settings.SectionDenoiser,
-					"Every pass of the SSRT denoiser chain, timed on its own. Only measured while this section is open."))
+					"Every pass of the SSRT denoiser chain, timed on its own. Measured while this section is open, and always for F7 and F12."))
 				DrawDenoiserTable(viewCfg);
 			if (globals::features::grassOptimizations.loaded && Section("Details: Grass optimisation counters##PerfSecGrass", this->settings.SectionGrass,
 																	 "Grass Optimizations' own counters (how much grass is loaded, culled and drawn)."))
@@ -815,16 +816,10 @@ void PerformanceOverlay::DrawOverlay()
 		ImGui::Unindent();
 	}
 
-	// Freeze (and the "Log snapshot" button) asks for a snapshot; it is written here, after
-	// every table has its display values for this frame.
+	// The "Log snapshot" button: written here, after every table has its display values for this frame.
 	if (view.pendingSnapshot) {
 		view.pendingSnapshot = false;
 		WriteSnapshotToLog(viewCfg);
-	}
-	// (batch 37a) "Save frame (JSON)" and the Freeze key: same moment, same values.
-	if (view.pendingJsonSave) {
-		view.pendingJsonSave = false;
-		SaveFrameJson(viewCfg);
 	}
 
 	ImGui::PopStyleVar();             // ItemSpacing
@@ -3601,21 +3596,110 @@ bool PerformanceOverlay::Section(const char* a_label, bool& a_open, const char* 
 	return a_open;
 }
 
+const char* PerformanceOverlay::EnginePhaseName(Util::GpuPhase a_phase)
+{
+	return EnginePhaseKey(a_phase);
+}
+
+void PerformanceOverlay::HoldNumbers()
+{
+	view.frozen = true;
+	view.frozenAt = NowSeconds();
+	view.frozenState = state;
+	view.frozenStats = ComputeFrameStats();
+	view.frozenSeries = Util::FrameTrace::GetSeriesStats(10.0f);  // (46r) summary's CPU vs GPU
+	view.frozenSmoothed = Util::FrameTrace::GetSmoothed();         // (46r) summary's Reflex readings
+}
+
 void PerformanceOverlay::ToggleFreeze()
 {
 	if (!view.frozen) {
-		view.frozen = true;
-		view.frozenAt = NowSeconds();
-		view.frozenState = state;
-		view.frozenStats = ComputeFrameStats();
-		view.frozenSeries = Util::FrameTrace::GetSeriesStats(10.0f);  // (46r) summary's CPU vs GPU
-		view.frozenSmoothed = Util::FrameTrace::GetSmoothed();         // (46r) summary's Reflex readings
-		view.pendingSnapshot = true;  // written on the next overlay frame, once tables are drawn
-		view.pendingJsonSave = true;  // (batch 37a) and the same frame as a JSON file
+		HoldNumbers();
+		RequestFrameSave(Util::FrameCapture::Source::FreezeButton);
 	} else {
 		view.frozen = false;
 		view.frozenState.reset();
 	}
+}
+
+namespace
+{
+	const char* CaptureSourceName(Util::FrameCapture::Source a_source)
+	{
+		switch (a_source) {
+		case Util::FrameCapture::Source::Key:
+			return "key";
+		case Util::FrameCapture::Source::SaveButton:
+			return "save button";
+		default:
+			return "freeze button";
+		}
+	}
+}
+
+void PerformanceOverlay::RequestFrameSave(Util::FrameCapture::Source a_source)
+{
+	using namespace Util::FrameCapture;
+	using Util::OnScreenMessage::Kind;
+	if (!loaded) {
+		Util::OnScreenMessage::Show("Frame not saved: the Performance Overlay feature is disabled at boot", Kind::Error);
+		return;
+	}
+	const Press press = frameCapture.Request(a_source);
+	logger::info("[FrameSave] Request ({}): {}; waiting {}, overlay {}, numbers {}, trace {}", CaptureSourceName(a_source),
+		press == Press::Accepted ? "accepted" : (press == Press::Queued ? "queued" : "REFUSED"), frameCapture.Waiting(),
+		Util::DetailTiming::OverlayShown(Util::DetailTiming::Current()) ? "shown" : "hidden", view.frozen ? "frozen" : "live",
+		Util::FrameTrace::IsRecording() ? "recording" : "off");
+	if (press == Press::Rejected)
+		Util::OnScreenMessage::Show(std::format("Frame NOT saved: {} saves are still waiting. Press again in a moment.", frameCapture.Waiting()), Kind::Error);
+	else if (press == Press::Queued)
+		Util::OnScreenMessage::Show(std::format("Frame save queued ({} waiting)", frameCapture.Waiting()), Kind::Progress);
+	else
+		announceMeasuring = true;
+}
+
+void PerformanceOverlay::CaptureTick()
+{
+	if (!loaded || !globals::state || !globals::menu)
+		return;
+	namespace DT = Util::DetailTiming;
+	const DT::Inputs inputs = DT::Current();
+	const PerfView::ViewConfig cfg = MakeViewConfig();
+
+	Util::FrameCapture::Env env;
+	env.now = NowSeconds();
+	env.overlayShown = DT::OverlayShown(inputs);
+	env.frozen = view.frozen;
+	env.timersOn = DT::Wanted(DT::Kind::Tables, inputs) && DT::Wanted(DT::Kind::Denoiser, inputs) && DT::Wanted(DT::Kind::ShaderTypes, inputs) &&
+	               DT::Wanted(DT::Kind::DriverWaits, inputs);
+	env.timersDelivered = Util::GpuPhaseTimeline::GetSingleton()->Get().hasSample && Util::GpuFrameTimer::GetSingleton()->Get().hasSample;
+	env.windowSeconds = cfg.windowSeconds;
+	const Util::FrameCapture::Action action = frameCapture.Tick(env);
+
+	if (action.unfreeze) {
+		view.frozen = false;
+		view.frozenState.reset();
+	}
+	if (env.overlayShown || action.feed)
+		frameRows = BuildDrawCallRows();
+	if (action.feed)
+		UpdateViews(env.now, frameRows, cfg);
+
+	if (announceMeasuring) {
+		announceMeasuring = false;
+		if (!action.save)
+			Util::OnScreenMessage::Show("Saving this frame: measuring...", Util::OnScreenMessage::Kind::Progress);
+	}
+	if (!action.save)
+		return;
+
+	captureMeta = { { "requested_by", CaptureSourceName(action.source) }, { "numbers", action.held ? "held (frozen)" : "measured for this save" },
+		{ "overlay_shown", env.overlayShown }, { "gpu_timers_missing", action.timedOut }, { "detail_timing", action.held ? "as the overlay was set" : "all on" } };
+	if (action.source != Util::FrameCapture::Source::SaveButton)
+		WriteSnapshotToLog(cfg);
+	SaveFrameJson(cfg, action.timedOut ? " (GPU timings missing: the timers gave no data)" : "");
+	if (action.freezeAfter)
+		HoldNumbers();
 }
 
 void PerformanceOverlay::UpdateViews(double a_now, const DrawCallRowSets& a_rowSets, const PerfView::ViewConfig& a_cfg)
@@ -3948,16 +4032,17 @@ void PerformanceOverlay::DrawCompactSummary(const PerfView::ViewConfig& a_cfg)
 	// result of the last save.
 	if (menu->IsEnabled) {
 		if (ImGui::SmallButton("Save frame (JSON)"))
-			view.pendingJsonSave = true;
+			RequestFrameSave(Util::FrameCapture::Source::SaveButton);
 		if (ImGui::IsItemHovered()) {
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::TextUnformatted(
-					"Saves everything this overlay shows for the current frame (or the frozen one) to\n"
-					"Documents/My Games/Skyrim Special Edition/SKSE/CommunityShaders/Perf/perf-<time>.json");
+					"Saves everything this overlay can show for the current frame (or the frozen one) to\n"
+					"Documents/My Games/Skyrim Special Edition/SKSE/CommunityShaders/Perf/perf-<time>.json\n"
+					"Closed sections are measured too. A message at the top of the screen says when it is done.");
 		}
 		ImGui::SameLine(0.0f, 12.0f);
 	}
-	ImGui::TextDisabled("%s: freeze + save", Util::Input::KeyIdToString(settings.FreezeKey));
+	ImGui::TextDisabled("%s: save frame", Util::Input::KeyIdToString(settings.FreezeKey));
 	if (!view.message.empty() && NowSeconds() < view.messageUntil) {
 		// Blinks for the first second so it is noticed, then stays steady.
 		const double age = view.messageUntil - NowSeconds();
@@ -4033,7 +4118,7 @@ void PerformanceOverlay::DrawCompactSummary(const PerfView::ViewConfig& a_cfg)
 			if (ImGui::IsItemHovered()) {
 				if (auto _tt = Util::HoverTooltipWrapper())
 					ImGui::Text(
-						"All numbers are held. Press %s again (or the Unfreeze button) to resume. "
+						"All numbers are held until you press Unfreeze. %s saves them once more and then resumes. "
 						"A snapshot was written to CommunityShaders.log and a JSON file to SKSE/CommunityShaders/Perf.",
 						Util::Input::KeyIdToString(settings.FreezeKey));
 			}
@@ -4370,8 +4455,8 @@ void PerformanceOverlay::DrawCompactSummary(const PerfView::ViewConfig& a_cfg)
 		if (ImGui::IsItemHovered()) {
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text(
-					"Holds every number so it can be read or screenshotted, writes them all to CommunityShaders.log "
-					"and saves the frame as JSON. Hotkey: %s.",
+					"Holds every number until you press Unfreeze, writes them all to CommunityShaders.log "
+					"and saves the frame as JSON. To save without freezing: %s.",
 					Util::Input::KeyIdToString(settings.FreezeKey));
 		}
 		ImGui::SameLine();
@@ -4645,7 +4730,7 @@ void PerformanceOverlay::DrawViewOptions()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted(
 			"While the \"SSRT denoiser per pass\" section is open, also write one line of its smoothed numbers to "
-			"CommunityShaders.log this often. Freeze always writes a full snapshot regardless.");
+			"CommunityShaders.log this often. A saved frame (F12) always writes a full snapshot regardless.");
 	}
 
 	// (44e) Screenshot, frame trace, driver wait timing.
@@ -4679,9 +4764,8 @@ void PerformanceOverlay::DrawViewOptions()
 		// (49l)
 		ImGui::Checkbox("Notify When a Screenshot Is Saved", &settings.ScreenshotNotify);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Shows a short Skyrim notification (top left) once the PNG is written, or if saving failed;\n"
-								   "also for F12 with \"Screenshot with every saved frame\". It appears after the picture was taken,\n"
-								   "so it is never in that screenshot. Not shown in the main menu or on loading screens (logged only).");
+			ImGui::TextUnformatted("Shows a short message at the top centre of the screen once the PNG of the screenshot key is written. It is never in\n"
+								   "a screenshot. Saved frames (F12), frame traces (F7) and everything that failed are always announced.");
 		ImGui::Checkbox("Screenshot with every saved frame (F12)", &settings.ScreenshotOnSave);
 		// (49h)
 		ImGui::Checkbox("Reflection census with every saved frame (F12)", &settings.ReflectionCensus);
@@ -4692,7 +4776,8 @@ void PerformanceOverlay::DrawViewOptions()
 			ImGui::TextUnformatted("The untouched picture sent to the display (PQ, BT.2020). Image viewers show it washed out; it is for analysis.");
 
 		keyRow("Frame trace key:", settings.TraceKey, capturingTraceKey,
-			"Records every real frame for the set number of seconds and writes a CSV next to the perf JSONs\n"
+			"Records every real frame for the set number of seconds and writes a CSV next to the perf JSONs.\n"
+			"Every detail timing is in it, whether or not the overlay is shown and whatever is ticked there.\n"
 			"(CPU and GPU frame time, where the CPU waited, DLSS-G frames shown, Reflex latency, grass loading, camera turn rate).");
 		ImGui::SameLine();
 		if (Util::FrameTrace::IsRecording()) {
@@ -4717,9 +4802,9 @@ void PerformanceOverlay::DrawViewOptions()
 				ImGui::TextUnformatted("Driver wait timing on, Engine timing probes on, Stall sampler off.");
 			ImGui::Checkbox("Driver wait timing", &settings.DriverWaitTiming);
 			if (auto _tt = Util::HoverTooltipWrapper())
-				ImGui::TextUnformatted("Times every D3D11 draw, map and copy (two clock reads each) while the overlay is shown or a trace records,\n"
+				ImGui::TextUnformatted("Times every D3D11 draw, map and copy (two clock reads each) while the overlay is shown,\n"
 									   "to show how long the CPU is stuck in the driver. Also needed for the CPU vs GPU and latency lines.\n"
-									   "Off = measured runs can be compared with unmeasured ones.");
+									   "Off = measured runs can be compared with unmeasured ones. A frame trace (F7) and a saved frame (F12) always measure it.");
 			// (44f)
 			ImGui::Checkbox("Engine timing probes (restart)", &settings.EngineTimingProbes);
 			if (auto _tt = Util::HoverTooltipWrapper())
@@ -4742,7 +4827,7 @@ void PerformanceOverlay::DrawViewOptions()
 		ImGui::TreePop();
 	}
 
-	ImGui::TextUnformatted("Freeze key:");
+	ImGui::TextUnformatted("Save frame key:");
 	ImGui::SameLine();
 	if (capturingFreezeKey) {
 		ImGui::TextColored(Menu::GetSingleton()->GetTheme().StatusPalette.CurrentHotkey, "press a key...");
@@ -4753,7 +4838,10 @@ void PerformanceOverlay::DrawViewOptions()
 			capturingFreezeKey = true;
 	}
 	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::TextUnformatted("Holds every number on the overlay (and writes a snapshot to the log). Works while playing, without the menu open.");
+		ImGui::TextUnformatted("Saves this frame's numbers: a JSON file in SKSE/CommunityShaders/Perf, every table in the log, and a screenshot if ticked above.\n"
+							   "Works while playing, with the menu closed and the overlay hidden; everything is measured for about half a second first.\n"
+							   "Every press is one file, and a message at the top of the screen names it. The overlay is not frozen by it\n"
+							   "(numbers held with the Freeze button are saved as they are, then released).");
 
 	ImGui::SameLine();
 	if (ImGui::SmallButton(view.frozen ? "Unfreeze" : "Freeze"))
@@ -4787,7 +4875,7 @@ void PerformanceOverlay::DrawDenoiserTable(const PerfView::ViewConfig& a_cfg)
 				"Render = the resolution the game draws at before DLSS/FSR upscales it; output = the screen. "
 				"A pass whose Covers matches Render runs at render resolution.\n\n"
 				"Packing REBLUR's input has no pass of its own (it is done inside the ray march), so it has no row.\n\n"
-				"Each row costs two GPU timestamps while this section is open; nothing when it is closed.");
+				"Each row costs two GPU timestamps while this section is open or an F7 trace / F12 save runs; nothing otherwise.");
 		}
 	}
 
@@ -5113,7 +5201,7 @@ void PerformanceOverlay::ResolveFreezeKeyConflict()
 	const std::string newName = Util::Input::KeyIdToString(settings.FreezeKey);
 	logger::warn("[PerformanceOverlay] Freeze key {} is also a Community Shaders menu hotkey, which takes it first; Freeze moved to {}",
 		oldName, newName);
-	FlashMessage(std::format("Freeze key {} is your CS menu key - Freeze + save is now {}", oldName, newName), true);
+	FlashMessage(std::format("Save frame key {} is your CS menu key - Save frame is now {}", oldName, newName), true);
 	view.messageUntil = NowSeconds() + 30.0;
 }
 
@@ -5286,6 +5374,7 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		m["display_hdr"] = DisplayHDRInfo::GetMetaJson();  // (42c) native HDR phase 0, read-only
 		m["game_version"] = Util::GetFormattedVersion(REL::Module::get().version());
 		m["frozen"] = view.frozen;
+		m["capture"] = captureMeta;  // (54h)
 		m["values"] = cfg.showLive ? "live" : (cfg.smooth == PerfView::SmoothMode::Off ? "unsmoothed" : "smoothed");
 		m["smoothing"] = { { "mode", kSmoothModeNames[static_cast<int>(cfg.smooth)] }, { "window_s", cfg.windowSeconds } };
 
@@ -5670,12 +5759,15 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 	return j;
 }
 
-void PerformanceOverlay::SaveFrameJson(const PerfView::ViewConfig& a_cfg)
+void PerformanceOverlay::SaveFrameJson(const PerfView::ViewConfig& a_cfg, const std::string& a_note)
 {
+	// (54h) The result is said on screen by Util::OnScreenMessage, never by the overlay's own message line: that line is part of the
+	// picture taken of this frame, and not there at all with the overlay hidden.
+	const auto fail = [](const std::string& a_reason) { Util::OnScreenMessage::Show("Frame NOT saved: " + a_reason, Util::OnScreenMessage::Kind::Error); };
 	try {
 		auto dir = logger::log_directory();
 		if (!dir) {
-			FlashMessage("Save failed: SKSE log folder not found", true);
+			fail("SKSE log folder not found");
 			return;
 		}
 		std::filesystem::path path = *dir / "CommunityShaders" / "Perf";
@@ -5694,24 +5786,29 @@ void PerformanceOverlay::SaveFrameJson(const PerfView::ViewConfig& a_cfg)
 		const nlohmann::json j = BuildFrameJson(a_cfg);
 		std::ofstream out(path, std::ios::binary | std::ios::trunc);
 		if (!out) {
-			FlashMessage("Save failed: cannot write " + name, true);
+			fail("cannot write " + name);
 			return;
 		}
 		out << j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
 		out.close();
+		if (out.fail()) {
+			fail("writing " + name + " failed (disk full?)");
+			return;
+		}
 		// (44e) The same moment as a screenshot (menu and overlay included), same time stamp.
 		// (49l) Queued once the JSON is written, so the "Frame saved: <json> + <png>" notification
 		// it ends with is true; still the same presented frame (Request only flags the next Present).
 		if (settings.ScreenshotOnSave)
-			Util::Screenshot::Request(std::format("perf-{}-{:03}", stamp, ms), name);
+			Util::Screenshot::Request(std::format("perf-{}-{:03}", stamp, ms), name + a_note);
+		else
+			Util::OnScreenMessage::Show("Frame saved: " + name + a_note);
 		view.lastSavedFile = name;
 		if (settings.ReflectionCensus)  // (49h) the census is added to this file a few frames later
 			::ReflectionCensus::Request(path);
 		logger::info("[PerfSnapshot] Saved frame JSON: {}", path.string());
-		FlashMessage("Saved " + name);
 	} catch (const std::exception& e) {
 		logger::error("[PerfSnapshot] Saving frame JSON failed: {}", e.what());
-		FlashMessage(std::string("Save failed: ") + e.what(), true);
+		fail(e.what());
 	}
 }
 

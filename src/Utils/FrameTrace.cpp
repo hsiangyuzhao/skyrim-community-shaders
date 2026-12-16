@@ -1,6 +1,7 @@
 #include "Utils/FrameTrace.h"
 
 #include "Features/ExponentialHeightFog.h"
+#include "Features/GrassOptimizations.h"  // (54h) grass counters
 #include "Features/PerformanceOverlay.h"
 #include "Features/IBL.h"
 #include "Features/PhysicalSky.h"
@@ -15,11 +16,14 @@
 #include "Menu.h"
 #include "State.h"
 #include "BuildLabel.h"
+#include "Utils/DenoiserTimers.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/EngineTiming.h"
 #include "Utils/GpuPhaseTimeline.h"  // (perf-matsplit)
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
 #include "Utils/LightRegistry.h"
+#include "Utils/OnScreenMessage.h"
 #include "Utils/WorldTiming.h"
 
 #include <d3d12.h>  // (46p) TagVram on D3D12 objects
@@ -485,6 +489,117 @@ namespace Util::FrameTrace
 		uint32_t g_frameCounter = 0;
 
 		// ---- recorder ----
+		// (54h) Every detail timing of the Performance Overlay that had no column yet. -1 = no sample / did not run.
+		constexpr size_t kPhases = static_cast<size_t>(Util::GpuPhase::Count);
+		constexpr size_t kBuckets = static_cast<size_t>(Util::GpuBucket::Count);
+		constexpr size_t kShaderTypes = static_cast<size_t>(RE::BSShader::Type::Total) + 1;  // the last one is the total
+
+		template <size_t N>
+		constexpr std::array<float, N> NoSample()
+		{
+			std::array<float, N> a{};
+			a.fill(-1.0f);
+			return a;
+		}
+
+		struct DetailSample
+		{
+			std::array<float, kPhases> phaseGpu = NoSample<kPhases>(), phaseCpu = NoSample<kPhases>(), phaseDraws = NoSample<kPhases>();
+			std::string untrackedDraws, opaquePixels;
+			std::array<float, kBuckets> passGpu = NoSample<kBuckets>();  // this row's own frame (OnPassGpuSample)
+			std::array<float, kShaderTypes> typeCpu = NoSample<kShaderTypes>(), typeDraws = NoSample<kShaderTypes>();
+			std::string csCpu, denoiser;
+			float csCpuTotal = -1.0f, denoiserTotal = -1.0f;
+			bool grassValid = false;
+			GrassOptimizations::FrameStats grass{};
+			int64_t grassDrawn = -1;
+			bool shadowValid = false;
+			Util::GpuPhaseTimeline::ShadowInfo shadow{};
+		};
+
+		/// A name or text inside a CSV cell.
+		std::string Cell(std::string a_text)
+		{
+			for (char& c : a_text)
+				if (c == ',' || c == '\n' || c == '\r' || c == '"')
+					c = ' ';
+			return a_text;
+		}
+
+		/// The one list of the (54h) columns: a_emit(name(), value) per column, for the header line and for every row, so the two can
+		/// not disagree.
+		template <class Emit>
+		void ForEachDetailColumn(const DetailSample& a_d, const Emit& a_emit)
+		{
+			const auto ms = [](float a_v) { return a_v < 0.0f ? std::string("-1") : std::format("{:.3f}", a_v); };
+			const auto count = [](float a_v) { return std::format("{:.0f}", a_v); };
+			const auto sum = [](const auto& a_values) {
+				float total = -1.0f;
+				for (const float v : a_values)
+					if (v >= 0.0f)
+						total = std::max(total, 0.0f) + v;
+				return total;
+			};
+
+			// Engine stages. The opaque rows' GPU time and draws are the opq_* columns.
+			for (const auto& row : Util::kOpaquePhaseRows)
+				a_emit([&] { return std::format("opq_{}_cpu_ms", row.shortName); }, ms(a_d.phaseCpu[static_cast<size_t>(row.phase)]));
+			for (size_t i = 0; i < kPhases; ++i) {
+				const auto phase = static_cast<Util::GpuPhase>(i);
+				if (Util::IsOpaquePhase(phase))
+					continue;
+				const char* name = PerformanceOverlay::EnginePhaseName(phase);
+				a_emit([&] { return std::format("ph_{}_gpu_ms", name); }, ms(a_d.phaseGpu[i]));
+				a_emit([&] { return std::format("ph_{}_cpu_ms", name); }, ms(a_d.phaseCpu[i]));
+				a_emit([&] { return std::format("ph_{}_draws", name); }, count(a_d.phaseDraws[i]));
+			}
+			a_emit([] { return std::string("ph_total_gpu_ms"); }, ms(sum(a_d.phaseGpu)));
+			a_emit([] { return std::string("ph_total_cpu_ms"); }, ms(sum(a_d.phaseCpu)));
+			a_emit([] { return std::string("ph_untracked_draw_types"); }, a_d.untrackedDraws);
+			a_emit([] { return std::string("opq_pixels"); }, a_d.opaquePixels);
+
+			// GPU time per effect.
+			for (size_t i = 0; i < kBuckets; ++i)
+				a_emit([&] { return std::format("gp_{}_gpu_ms", magic_enum::enum_name(static_cast<Util::GpuBucket>(i))); }, ms(a_d.passGpu[i]));
+			a_emit([] { return std::string("gp_total_gpu_ms"); }, ms(sum(a_d.passGpu)));
+
+			// CPU time per shader type (index 0 is the engine's "None").
+			for (size_t i = 1; i < kShaderTypes; ++i) {
+				const auto name = [&] { return i + 1 == kShaderTypes ? std::string("total") : std::string(magic_enum::enum_name(static_cast<RE::BSShader::Type>(i))); };
+				a_emit([&] { return std::format("st_{}_cpu_ms", name()); }, ms(a_d.typeCpu[i]));
+				a_emit([&] { return std::format("st_{}_draws", name()); }, count(a_d.typeDraws[i]));
+			}
+
+			a_emit([] { return std::string("cs_cpu_total_ms"); }, ms(a_d.csCpuTotal));
+			a_emit([] { return std::string("cs_cpu_features"); }, a_d.csCpu);
+			a_emit([] { return std::string("dn_total_gpu_ms"); }, ms(a_d.denoiserTotal));
+			a_emit([] { return std::string("dn_passes"); }, a_d.denoiser);
+
+			const auto grass = [&](auto a_value) { return a_d.grassValid ? std::to_string(a_value) : std::string("-1"); };
+			a_emit([] { return std::string("grass_path"); }, grass(a_d.grass.optimizedPath ? 1 : (a_d.grass.waitingForShaders ? 2 : 0)));
+			a_emit([] { return std::string("grass_engine_draws"); }, grass(a_d.grass.engineDraws));
+			a_emit([] { return std::string("grass_engine_instances"); }, grass(a_d.grass.engineInstances));
+			a_emit([] { return std::string("grass_indirect_draws"); }, grass(a_d.grass.indirectDraws));
+			a_emit([] { return std::string("grass_types_total"); }, grass(a_d.grass.bucketsTotal));
+			a_emit([] { return std::string("grass_types_visible"); }, grass(a_d.grass.bucketsVisible));
+			a_emit([] { return std::string("grass_instances_loaded"); }, grass(a_d.grass.instancesResident));
+			a_emit([] { return std::string("grass_instances_tested"); }, grass(a_d.grass.instancesTested));
+			a_emit([] { return std::string("grass_instances_drawn"); }, std::to_string(a_d.grassDrawn));
+
+			const auto& s = a_d.shadow;
+			const auto shadow = [&](auto a_value) { return a_d.shadowValid ? std::to_string(a_value) : std::string("-1"); };
+			a_emit([] { return std::string("shadow_sun_cascades"); }, shadow(s.valid ? s.sunCascades : 0u));
+			a_emit([] { return std::string("shadow_character_maps"); }, shadow(s.focusShadows));
+			a_emit([] { return std::string("shadow_lamp_maps"); }, shadow(s.localShadowMaps));
+			a_emit([] { return std::string("shadow_godray_maps"); }, shadow(s.godRayPass ? 1 : 0));
+			a_emit([] { return std::string("shadow_cascade_ranges"); }, [&] {
+				std::string out;
+				for (uint32_t i = 0; a_d.shadowValid && s.valid && i < std::min(s.sunCascades, 3u); ++i)
+					out += std::format("{}{:.0f}-{:.0f}/{:.2f}", out.empty() ? "" : ";", s.startSplit[i], s.endSplit[i], s.unitsPerTexel[i]);
+				return out;
+			}());
+		}
+
 		struct Row
 		{
 			double tMs = 0.0;
@@ -587,7 +702,7 @@ namespace Util::FrameTrace
 			float lrClassifyMs = 0.0f;  // (S2.2 C2) the registry's census reads since the previous row (ms)
 			std::uint32_t lrClassifyLate = 0, lrClassifyOverflow = 0;
 			// (perf-matsplit) The opaque pass by material from the GPU frame timeline (latest GPU sample, a few frames old, and this
-			// frame's draws), in Util::kOpaquePhaseRows order; -1 = the timeline is not recording (engine pass table not on screen).
+			// frame's draws), in Util::kOpaquePhaseRows order; -1 = the timeline has no sample yet.
 			std::array<float, std::size(Util::kOpaquePhaseRows)> opqMs{}, opqDraws{};
 			int opqSplit = 0;
 			float opqReplayed = -1.0f;
@@ -598,6 +713,7 @@ namespace Util::FrameTrace
 			std::int64_t kcKept = -1, kcSwitches = -1, kcLost = -1, kcCaught = -1;
 			float sunCascadeGpuMs = -1.0f;
 			std::uint32_t selMirrorMismatch = 0;
+			DetailSample detail;  // (54h)
 		};
 
 		struct ReflexTimes
@@ -628,6 +744,8 @@ namespace Util::FrameTrace
 		std::string g_headerLocation, g_headerRayTracing, g_headerTag, g_headerLatency;
 		std::string g_headerRendering;  // (46e) upscaler, resolutions, SSRT / SSGI
 		std::string g_header46o;        // (46o) session uptime, video memory, thread CPU time calibration, stall sampler
+		std::string g_headerDetail;      // (54h) the overlay's state at the start
+		uint32_t g_detailRows = 0, g_detailRowsOverlay = 0;  // (54h) rows, and those with the overlay on screen
 		std::string g_headerFG;         // (46w) frame-generation DLL and MFG Unlocker preset
 		int64_t g_recordStart = 0;
 		int64_t g_recordEnd = 0;
@@ -655,6 +773,11 @@ namespace Util::FrameTrace
 
 		void ApplyPassGpu(Row& a_row, int a_bucket, float a_ms)
 		{
+			// (54h) The gp_* columns: every bucket, whether or not the passes of the frame are listed.
+			if (a_bucket >= 0 && a_bucket < static_cast<int>(kBuckets)) {
+				float& total = a_row.detail.passGpu[a_bucket];
+				total = std::max(total, 0.0f) + a_ms;
+			}
 			auto& passes = a_row.engine.passes;
 			if (passes.empty())
 				return;  // the passes of this frame are not listed
@@ -766,12 +889,53 @@ namespace Util::FrameTrace
 
 		bool WantedThisFrame()
 		{
-			auto& overlay = globals::features::performanceOverlay;
-			if (!overlay.loaded || !overlay.settings.DriverWaitTiming)
-				return false;
-			if (g_recording)
-				return true;
-			return globals::menu && globals::menu->overlayVisible && overlay.IsOverlayVisible();
+			return DetailTiming::Wanted(DetailTiming::Kind::DriverWaits);
+		}
+
+		/// (54h) The overlay's detail tables of the frame that just ended (right after its Present; render thread).
+		void SampleDetail(DetailSample& o_d, bool a_phasesOn)
+		{
+			const auto& rep = Util::GpuPhaseTimeline::GetSingleton()->Get();
+			if (a_phasesOn) {
+				for (size_t i = 0; i < kPhases; ++i) {
+					o_d.phaseDraws[i] = rep.lastDraws[i];
+					o_d.phaseCpu[i] = rep.lastCpuMs[i];
+					if (rep.hasSample)
+						o_d.phaseGpu[i] = rep.lastMs[i];
+				}
+				for (size_t t = 0; t < rep.lastUntrackedDrawsByType.size(); ++t) {
+					if (rep.lastUntrackedDrawsByType[t] == 0)
+						continue;
+					const auto name = magic_enum::enum_name(static_cast<RE::BSShader::Type>(t));
+					o_d.untrackedDraws += std::format("{}{}={}", o_d.untrackedDraws.empty() ? "" : ";", name.empty() ? std::string_view("?") : name, rep.lastUntrackedDrawsByType[t]);
+				}
+				if (rep.hasPixelSample && Util::GpuPhaseTimeline::GetSingleton()->PixelCountsOn())
+					for (const auto& row : Util::kOpaquePhaseRows)
+						o_d.opaquePixels += std::format("{}{}={:.0f}", o_d.opaquePixels.empty() ? "" : ";", row.shortName, rep.lastPsInvocations[static_cast<size_t>(row.phase)]);
+				o_d.shadow = rep.shadow;
+				o_d.shadowValid = true;
+			}
+			// State::Reset has counted the frame already when this runs.
+			if (auto* state = globals::state; state->lastDebugFrame + 1 == state->frameCount) {
+				for (size_t i = 0; i < kShaderTypes; ++i) {
+					o_d.typeCpu[i] = state->frameTimePerType[i];
+					o_d.typeDraws[i] = static_cast<float>(state->drawCalls[i]);
+				}
+			}
+			o_d.csCpu = Cell(Util::CpuPassTimers::GetSingleton()->LastFrameText(o_d.csCpuTotal));
+			const auto* denoiser = Util::DenoiserTimers::GetSingleton();
+			if (const uint64_t latest = denoiser->LatestFrame()) {
+				o_d.denoiserTotal = 0.0f;
+				for (const auto& r : denoiser->Rows()) {
+					if (r.lastFrame != latest)
+						continue;
+					o_d.denoiserTotal += r.lastMs;
+					o_d.denoiser += std::format("{}{}: {}={:.3f}/{}", o_d.denoiser.empty() ? "" : ";", r.group, r.pass, r.lastMs, r.lastCalls);
+				}
+				o_d.denoiser = Cell(std::move(o_d.denoiser));
+			}
+			if (auto& grass = globals::features::grassOptimizations; grass.loaded)
+				o_d.grassValid = grass.TakeTraceStats(o_d.grass, o_d.grassDrawn);
 		}
 
 		void PollReflex()
@@ -918,12 +1082,20 @@ namespace Util::FrameTrace
 		}
 
 		void WriteCsv(std::vector<Row> a_rows, std::unordered_map<uint64_t, ReflexTimes> a_reflex, std::string a_location, std::string a_rayTracing, std::string a_tag,
-			std::string a_latency, std::string a_rendering, std::string a_header46o, std::string a_headerFG)
+			std::string a_latency, std::string a_rendering, std::string a_header46o, std::string a_headerFG, std::string a_headerDetail)
 		{
+			// (54h) Every way out says so on screen.
+			const auto fail = [](const std::string& a_reason) { OnScreenMessage::Show("Frame trace NOT saved: " + a_reason, OnScreenMessage::Kind::Error); };
 			try {
-				auto dir = logger::log_directory();
-				if (!dir)
+				if (a_rows.empty()) {
+					fail("no frame was recorded");
 					return;
+				}
+				auto dir = logger::log_directory();
+				if (!dir) {
+					fail("SKSE log folder not found");
+					return;
+				}
 				std::filesystem::path path = *dir / "CommunityShaders" / "Perf";
 				std::filesystem::create_directories(path);
 				const auto now = std::chrono::system_clock::now();
@@ -936,8 +1108,10 @@ namespace Util::FrameTrace
 				path /= name;
 
 				std::ofstream out(path, std::ios::binary | std::ios::trunc);
-				if (!out)
+				if (!out) {
+					fail("cannot write " + name);
 					return;
+				}
 				out << "# Community Shaders frame trace (" << BuildLabel::kBuild << "). One row per real (rendered) frame. Times in ms unless noted.\n";
 				out << "# cpu_busy = frame - present_wait - reflex_sleep (includes driver_*). gpu_* come from GPU timestamps (-1 = no sample).\n";
 				out << "# reflex_* in us relative to reflex_sim_start (-1 = no report). fg_presented = frames DLSS-G showed for this frame (0 = not generating).\n";
@@ -1199,6 +1373,14 @@ namespace Util::FrameTrace
 				out << "#   switches, draws whose target was found changed (lost), engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded);\n";
 				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording); sel_mirror_mismatch = selector\n";
 				out << "#   Mirror Check frames that differed since the previous row (the old result used on each).\n";
+				out << "# (54h) detail timing: " << a_headerDetail << "\n";
+				out << "# (54h) columns after sel_mirror_mismatch = every other detail timing of the Performance Overlay (-1 = no sample yet, or it did not run):\n";
+				out << "#   ph_<stage>_* = engine stages (GPU ms, render-thread CPU ms, draws); opq_<row>_cpu_ms = the opaque rows' CPU; gp_<effect>_gpu_ms = GPU time per\n";
+				out << "#   effect, summed over its calls; st_<type>_* = CPU ms and draws per shader type; cs_cpu_features = Community Shaders' CPU submit (name=ms/calls);\n";
+				out << "#   dn_passes = denoiser passes (name=GPU ms/calls); grass_path 0 = engine, 1 = optimized, 2 = waiting for shaders; shadow_cascade_ranges =\n";
+				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
+				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
+				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1301,6 +1483,7 @@ namespace Util::FrameTrace
 				for (const auto& row : Util::kOpaquePhaseRows)
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
+				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1593,6 +1776,11 @@ namespace Util::FrameTrace
 						extra += std::format(",{:.3f},{:.0f}", r.opqMs[k], r.opqDraws[k]);
 					// (54g) The kept sun casters, the sun cascades' GPU time and the selector mirror, after the opq_* rows (the old last columns).
 					extra += std::format(",{},{},{},{},{:.3f},{}", r.kcKept, r.kcSwitches, r.kcLost, r.kcCaught, r.sunCascadeGpuMs, r.selMirrorMismatch);
+					// (54h) Every other detail timing, after sel_mirror_mismatch (the old last column).
+					ForEachDetailColumn(r.detail, [&extra](const auto&, const std::string& a_value) {
+						extra += ',';
+						extra += a_value;
+					});
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
@@ -1606,13 +1794,19 @@ namespace Util::FrameTrace
 						<< engineColumns(r) << extra;
 				}
 				out.close();
+				if (out.fail()) {
+					fail("writing " + name + " failed (disk full?)");
+					return;
+				}
 				{
 					std::scoped_lock lk(g_fileMutex);
 					g_lastFile = name;
 				}
 				logger::info("[FrameTrace] Wrote {} frames to {}", a_rows.size(), path.string());
+				OnScreenMessage::Show(std::format("Frame trace saved: {} ({} frames)", name, a_rows.size()));
 			} catch (const std::exception& e) {
 				logger::error("[FrameTrace] Writing the trace failed: {}", e.what());
+				fail(e.what());
 			}
 		}
 
@@ -2860,6 +3054,10 @@ namespace Util::FrameTrace
 					r.kcCaught = s.engineRebinds;
 				}
 				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
+				SampleDetail(r.detail, Util::GpuPhaseTimeline::GetSingleton()->RecordedLastFrame());  // (54h)
+				++g_detailRows;
+				if (DetailTiming::OverlayShown(DetailTiming::Current()))
+					++g_detailRowsOverlay;
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);
@@ -2988,9 +3186,23 @@ namespace Util::FrameTrace
 
 	void StartRecording(float a_seconds)
 	{
-		if (g_recording || g_frequency == 0)
+		if (g_recording)
 			return;
+		if (g_frequency == 0) {
+			OnScreenMessage::Show("Frame trace not started: the D3D11 timing hooks are not installed", OnScreenMessage::Kind::Error);
+			return;
+		}
 		g_rows.clear();
+		{
+			// (54h) Before g_recording is set: what the overlay itself asks for. Nothing here changes a setting.
+			const auto in = DetailTiming::Current();
+			const auto onOff = [](bool a_on) { return a_on ? "on" : "off"; };
+			g_headerDetail = std::format("forced on for the whole trace, whatever the overlay shows. At start: overlay {}, Show in Overlay {}, Measure time per effect {}, "
+										 "denoiser section {}, Driver wait timing {}; Count Pixels per Material Row {} (opt-in, adds GPU work, never forced)",
+				DetailTiming::OverlayShown(in) ? "on screen" : "not on screen", onOff(in.showInOverlay), onOff(in.measurePerEffect), in.denoiserSection ? "open" : "closed",
+				onOff(in.driverWaitTiming), onOff(Util::GpuPhaseTimeline::GetSingleton()->PixelCountsOn()));
+			g_detailRows = g_detailRowsOverlay = 0;
+		}
 		g_worldSpikeLogs = 0;
 		// (46p) GPU segment stamps, VRAM window, RT prep spikes start over.
 		ResetSegSlots();
@@ -3053,6 +3265,7 @@ namespace Util::FrameTrace
 			}
 		}
 		logger::info("[FrameTrace] Recording {:.0f} s", a_seconds);
+		OnScreenMessage::Show(std::format("Frame trace: recording {:.0f} s", std::clamp(a_seconds, 1.0f, 600.0f)), OnScreenMessage::Kind::Progress);
 	}
 
 	void StopRecording()
@@ -3063,7 +3276,9 @@ namespace Util::FrameTrace
 		DrainPassLogs(true);  // (46n) before the rows go to the writer thread
 		g_pendingPassGpu.clear();
 		PollReflex();
-		std::thread(WriteCsv, std::move(g_rows), std::move(g_reflex), g_headerLocation, g_headerRayTracing, g_headerTag, g_headerLatency, g_headerRendering, g_header46o, g_headerFG)
+		g_headerDetail += std::format("; overlay on screen on {} of {} rows", g_detailRowsOverlay, g_detailRows);
+		OnScreenMessage::Show(std::format("Frame trace stopped: writing {} frames...", g_rows.size()), OnScreenMessage::Kind::Progress);
+		std::thread(WriteCsv, std::move(g_rows), std::move(g_reflex), g_headerLocation, g_headerRayTracing, g_headerTag, g_headerLatency, g_headerRendering, g_header46o, g_headerFG, g_headerDetail)
 			.detach();
 		g_rows = {};
 		g_reflex = {};

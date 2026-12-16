@@ -83,6 +83,9 @@ namespace Util
 		static constexpr int kFramesInFlight = 5;
 		static constexpr int kMaxStamps = 512;  // 256 scopes per frame; REBLUR x2 needs ~60
 		static constexpr double kMaxPlausibleMs = 1000.0;
+		// (54h) Created ahead while the timers are off (F7 / F12 switch them on mid-game).
+		static constexpr int kPrewarmStamps = 160;
+		static constexpr int kPrewarmPerFrame = 8;
 
 		struct Scope
 		{
@@ -110,6 +113,7 @@ namespace Util
 		};
 
 		bool Wanted() const;
+		void Prewarm();
 		bool EnsureDisjoint(FrameSlot& a_slot) const;
 		bool EnsureStamp(FrameSlot& a_slot, int a_index) const;
 		int FindOrAddRow(std::string_view a_group, std::string_view a_pass, int a_occurrence);

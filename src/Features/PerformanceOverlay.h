@@ -7,6 +7,7 @@
 #include "Utils/PerfUtils.h"
 #include <nlohmann/json.hpp>
 #include <d3d11.h>               // FrameTrace.h names ID3D11DeviceContext
+#include "Utils/FrameCapture.h"
 #include "Utils/FrameTrace.h"  // (46r) SeriesStats / Smoothed copies kept while frozen
 #include <algorithm>
 #include <optional>
@@ -17,6 +18,10 @@
 
 // Forward declarations
 struct DrawCallRow;
+namespace Util
+{
+	enum class GpuPhase : uint8_t;
+}
 
 // Special shader type enum for summary rows
 enum class SpecialShaderType
@@ -197,7 +202,7 @@ struct PerformanceOverlay : OverlayFeature
 	virtual bool IsCore() const override { return true; }
 	virtual bool IsInMenu() const override { return true; }
 	bool IsOverlayVisible() const override { return settings.ShowInOverlay; }
-	/// (46u) The SSRT denoiser per-pass section is open and on screen (inside the open "Advanced" node): only then are its timers run.
+	/// (46u) The SSRT denoiser per-pass section is open (inside the open "Advanced" node): its timers run then, and always for F7 and F12.
 	bool IsDenoiserSectionOpen() const { return settings.SectionAdvanced && settings.SectionDenoiser; }
 	virtual std::pair<std::string, std::vector<std::string>> GetFeatureSummary() override;
 	virtual void DrawSettings() override;
@@ -336,8 +341,15 @@ struct PerformanceOverlay : OverlayFeature
 	void DrawShadowInfo();
 	/// @brief A collapsible section whose open state lives in the settings (so it is saved).
 	static bool Section(const char* a_label, bool& a_open, const char* a_tooltip = nullptr);
-	/// @brief Freeze / unfreeze every number on the overlay. Freezing also writes a snapshot to the log.
+	/// @brief The Freeze / Unfreeze button: holds every number until pressed again. Freezing also saves the frame (log, JSON, screenshot).
 	void ToggleFreeze();
+	/// @brief (54h) Asks for one saved frame (F12 and the buttons). Never silent: queued or refused presses say so on screen.
+	void RequestFrameSave(Util::FrameCapture::Source a_source);
+	/// @brief (54h) Once per Present, before anything is drawn and whether or not the overlay is on screen: feeds the display state
+	///        and writes a requested save once its numbers are complete. Render thread.
+	void CaptureTick();
+	/// @brief (54h) Stable machine name of an engine row (F12 JSON key, F7 column stem).
+	static const char* EnginePhaseName(Util::GpuPhase a_phase);
 	bool IsFrozen() const { return view.frozen; }
 	/// @brief Writes every table, as currently displayed, to CommunityShaders.log.
 	void WriteSnapshotToLog(const PerfView::ViewConfig& a_cfg);
@@ -345,8 +357,11 @@ struct PerformanceOverlay : OverlayFeature
 	void DrawCpuWaitSection();
 	/// @brief (batch 37a) Everything the overlay shows for this (or the frozen) frame, as one JSON document.
 	nlohmann::json BuildFrameJson(const PerfView::ViewConfig& a_cfg);
-	/// @brief (batch 37a) Writes BuildFrameJson to SKSE/CommunityShaders/Perf/perf-<time>.json; sets the panel message.
-	void SaveFrameJson(const PerfView::ViewConfig& a_cfg);
+	/// @brief (batch 37a) Writes BuildFrameJson to SKSE/CommunityShaders/Perf/perf-<time>.json and says so on screen (with its screenshot, if
+	///        one is taken). a_note: added to the message.
+	void SaveFrameJson(const PerfView::ViewConfig& a_cfg, const std::string& a_note);
+	/// @brief (54h) Copies everything that has to stand still while frozen.
+	void HoldNumbers();
 	/// @brief (batch 37a) Moves the Freeze key off a key another Community Shaders hotkey already owns.
 	void ResolveFreezeKeyConflict();
 	/// @brief (batch 37a) Shows a short message at the top of the overlay for a few seconds.
@@ -538,7 +553,7 @@ struct PerformanceOverlay : OverlayFeature
 		bool ShowLiveValues = false;    // print the live reading instead of the smoothed one
 		bool ShowPeakColumn = false;    // max of the live reading over the window
 		int TopN = 0;                   // 0 = every row
-		uint32_t FreezeKey = VK_F11;    // freeze / unfreeze every number (also logs a snapshot)
+		uint32_t FreezeKey = VK_F11;    // (54h) save this frame (JSON, log, screenshot); the name is from when it also froze the overlay
 		int DenoiserLogInterval = 0;    // seconds between denoiser log lines, 0 = off
 
 		// Collapsible "Details: ..." sections; open state is part of the saved settings.
@@ -565,7 +580,7 @@ struct PerformanceOverlay : OverlayFeature
 
 		// (44e) CPU wait split, screenshot and frame trace.
 		bool SectionCpuWait = false;         // "CPU vs GPU (real frames)" section
-		bool DriverWaitTiming = true;        // time D3D11 calls (only while the overlay is shown or a trace records)
+		bool DriverWaitTiming = true;        // time D3D11 calls (while the overlay is shown; always for F7 and F12)
 		// (44f) Probes on the calls in Main::Update (engine CPU split, Reflex markers at render start).
 		// Read once at startup (restart to apply). EngineTimingOff.txt next to SettingsUser.json also turns them off.
 		bool EngineTimingProbes = true;
@@ -575,7 +590,7 @@ struct PerformanceOverlay : OverlayFeature
 		bool ScreenshotOnSave = true;        // F12 / Save frame also takes a screenshot with the same time stamp
 		bool ReflectionCensus = true;        // (49h) F12 / Save frame also runs the reflection census (one pass, its block added to the JSON)
 		bool ScreenshotSaveHDR = true;       // HDR frames: also save the untouched PQ image (16-bit PNG)
-		bool ScreenshotNotify = true;        // (49l) Skyrim HUD notification when a screenshot is saved / fails
+		bool ScreenshotNotify = true;        // (49l) on-screen message when a plain screenshot is saved
 		uint32_t TraceKey = VK_F7;           // start / stop a frame-time trace
 		float TraceSeconds = 20.0f;
 	};
@@ -597,7 +612,6 @@ struct PerformanceOverlay : OverlayFeature
 
 		bool frozen = false;
 		bool pendingSnapshot = false;
-		bool pendingJsonSave = false;  // (batch 37a) written after the tables, like the log snapshot
 		std::string message;           // (batch 37a) "Saved perf-....json" and similar
 		bool messageIsError = false;
 		double messageUntil = 0.0;
@@ -619,8 +633,13 @@ struct PerformanceOverlay : OverlayFeature
 		uint32_t renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
 	};
 	ViewState view;
+	/// (54h) Which frame saves are due (Util::DetailTiming asks whether one is). Kept apart from the view, which "Forget old rows" clears.
+	Util::FrameCapture::Machine frameCapture;
 
 private:
+	DrawCallRowSets frameRows;         // (54h) this frame's rows, built once by CaptureTick
+	nlohmann::json captureMeta;        // (54h) how the save being written came about
+	bool announceMeasuring = false;
 	// ============================================================================
 	// PRIVATE DATA STRUCTURES
 	// ============================================================================

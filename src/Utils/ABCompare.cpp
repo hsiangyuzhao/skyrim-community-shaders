@@ -445,7 +445,7 @@ namespace ABCompare
 			check(s.OverlayToggleKey, "overlay");
 			check(s.EffectToggleKey, "effect toggle");
 			check(s.SkipCompilationKey, "skip compilation");
-			check(globals::features::performanceOverlay.settings.FreezeKey, "overlay freeze / F12 save");
+			check(globals::features::performanceOverlay.settings.FreezeKey, "save frame (overlay)");
 			if (s.EnableShaderBlocking) {
 				check(s.ShaderBlockPrevKey, "shader block prev");
 				check(s.ShaderBlockNextKey, "shader block next");

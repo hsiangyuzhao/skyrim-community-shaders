@@ -1,10 +1,9 @@
 #include "GrassOptimizations.h"
 
-#include "Features/PerformanceOverlay.h"
 #include "Features/RayTracing.h"  // (49c) the bucket buffer pool follows its Loading Screens master
-#include "Menu.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/WinApi.h"
@@ -273,8 +272,7 @@ void GrassOptimizations::ComputeFrustumPlanes(RE::NiFrustumPlanes& out, const RE
 
 bool GrassOptimizations::StatsWanted()
 {
-	auto& overlay = globals::features::performanceOverlay;
-	return globals::menu && globals::menu->overlayVisible && overlay.loaded && overlay.IsOverlayVisible() && overlay.settings.ShowDrawCalls;
+	return Util::DetailTiming::Wanted(Util::DetailTiming::Kind::Tables);
 }
 
 void GrassOptimizations::RollStats(uint32_t frame)
@@ -284,6 +282,18 @@ void GrassOptimizations::RollStats(uint32_t frame)
 	lastStats = currentStats;
 	currentStats = {};
 	currentStats.frame = frame;
+}
+
+bool GrassOptimizations::TakeTraceStats(FrameStats& o_stats, int64_t& o_drawn)
+{
+	const uint32_t frame = globals::game::graphicsState ? globals::game::graphicsState->frameCount : 0;
+	// Each frame's counters once, and only this frame's (the engine may have moved its counter on already).
+	if (currentStats.frame == UINT32_MAX || currentStats.frame == lastTraceStats || frame - currentStats.frame > 1)
+		return false;
+	lastTraceStats = currentStats.frame;
+	o_stats = currentStats;
+	o_drawn = drawnInstancesValid ? static_cast<int64_t>(drawnInstances) : -1;
+	return true;
 }
 
 void GrassOptimizations::NoteTechnique(RE::BSShader* shader, uint32_t vertexDescriptor, uint32_t pixelDescriptor, bool hasPixelShader)

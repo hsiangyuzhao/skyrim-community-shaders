@@ -38,6 +38,7 @@
 #include "Utils/ABCompare.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/LightCensus.h"
+#include "Utils/OnScreenMessage.h"
 #include "Utils/Screenshot.h"
 #include "Utils/UI.h"
 
@@ -751,11 +752,11 @@ void Menu::ProcessInputEventQueue()
 						{ settings.OverlayToggleKey, []() {
 							 Menu::GetSingleton()->overlayVisible = !Menu::GetSingleton()->overlayVisible;
 						 } },
-						// (batch 36e) Freeze / unfreeze every number on the Performance Overlay.
+						// (batch 36e) Save this frame's numbers (JSON, log, screenshot). (54h) Every press is one file; it no longer freezes the overlay.
 						{ globals::features::performanceOverlay.settings.FreezeKey, []() {
 							 auto& overlay = globals::features::performanceOverlay;
-							 if (overlay.loaded && overlay.settings.FreezeKey != 0)
-								 overlay.ToggleFreeze();
+							 if (overlay.settings.FreezeKey != 0)
+								 overlay.RequestFrameSave(Util::FrameCapture::Source::Key);
 						 } },
 						// (44e) Screenshot of the presented frame; frame-time trace.
 						{ globals::features::performanceOverlay.settings.ScreenshotKey, []() {
@@ -769,6 +770,8 @@ void Menu::ProcessInputEventQueue()
 									 Util::FrameTrace::StopRecording();
 								 else
 									 Util::FrameTrace::StartRecording(overlay.settings.TraceSeconds);
+							 } else if (!overlay.loaded && overlay.settings.TraceKey != 0) {
+								 Util::OnScreenMessage::Show("Frame trace not started: the Performance Overlay feature is disabled at boot", Util::OnScreenMessage::Kind::Error);
 							 }
 						 } },
 						// (45o) Light Census snapshot.

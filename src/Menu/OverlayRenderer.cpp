@@ -15,6 +15,7 @@
 #include "Util.h"
 #include "Utils/ABCompare.h"
 #include "Utils/DisplayHDRInfo.h"
+#include "Utils/OnScreenMessage.h"
 
 #include "Features/PerformanceOverlay.h"
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
@@ -38,6 +39,9 @@ void OverlayRenderer::RenderOverlay(
 
 	// (42c) Display / HDR diagnostics: logged at startup and on a display change (read-only).
 	DisplayHDRInfo::Tick();
+
+	// (54h) Feeds the Performance Overlay's display state and writes a requested frame save (F12), overlay on screen or not.
+	globals::features::performanceOverlay.CaptureTick();
 
 	if (globals::features::vr.IsOpenVRCompatible()) {
 		globals::features::vr.ProcessControllerInputForImGui();
@@ -69,6 +73,7 @@ void OverlayRenderer::RenderOverlay(
 	RenderFeatureOverlays();
 	HandleABTesting();
 	ABCompare::DrawIndicator();
+	Util::OnScreenMessage::Draw();  // (54h) the last thing drawn
 	FinalizeImGuiFrame();
 }
 
@@ -93,6 +98,7 @@ bool OverlayRenderer::ShouldSkipRendering()
 			 (failed && !hide) ||
 			 globals::features::performanceOverlay.settings.ShowInOverlay ||
 			 ABCompare::WantsOverlayFrame() ||
+			 Util::OnScreenMessage::WantsFrame() ||
 			 renderDoc->IsAvailable());
 }
 

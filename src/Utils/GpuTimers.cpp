@@ -4,6 +4,7 @@
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/EngineTiming.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/FrameTrace.h"
@@ -196,18 +197,14 @@ namespace Util
 
 	namespace
 	{
-		/// Shared gate for both timers: instrumentation is free unless the table is on screen.
-		bool TableIsOnScreen()
+		/// (54h) Frames without any timed work (the timers were off, or a loading screen) after which the averages start over:
+		/// the old ones describe a moment that is long gone, and a short F12 measurement must not blend them in.
+		constexpr uint32_t kStaleGapFrames = 4;
+
+		/// The detail tables are on screen, a trace records or a frame save is being measured (Util::DetailTiming).
+		bool TablesWanted()
 		{
-			auto& overlay = globals::features::performanceOverlay;
-			// globals::state is required because the frame counter both timers key their
-			// per-frame bookkeeping on lives there.
-			// (44e) A frame trace keeps the timers on while it records (GPU frame time per frame).
-			if (globals::state && overlay.loaded && Util::FrameTrace::IsRecording())
-				return true;
-			return globals::state && globals::menu && globals::menu->overlayVisible &&
-			       overlay.loaded && overlay.IsOverlayVisible() &&
-			       overlay.settings.ShowDrawCalls;
+			return DetailTiming::Wanted(DetailTiming::Kind::Tables);
 		}
 	}
 
@@ -219,7 +216,7 @@ namespace Util
 
 	bool GpuPassTimers::OverlayWantsTimings() const
 	{
-		return globals::d3d::device && globals::d3d::context && TableIsOnScreen();
+		return globals::d3d::device && globals::d3d::context && TablesWanted();
 	}
 
 	bool GpuPassTimers::EnsureQueries(Interval& a_interval) const
@@ -305,6 +302,8 @@ namespace Util
 			return;
 
 		++frameIndex;
+		const bool stale = globals::state->frameCount - lastAdvanceFrame > kStaleGapFrames;  // (54h)
+		lastAdvanceFrame = globals::state->frameCount;
 		const int finishedSlot = writeSlot;
 		writeSlot = (writeSlot + 1) % kFramesInFlight;
 
@@ -323,6 +322,18 @@ namespace Util
 				}
 				bucket.openInterval = -1;
 				openBucket = -1;
+			}
+
+			if (stale) {
+				for (auto& slot : bucket.slots) {
+					slot.pending = false;
+					slot.used = 0;
+				}
+				bucket.smoothedMs = 0.0f;
+				bucket.lastSampleMs = -1.0f;
+				bucket.everActive = false;
+				bucket.hasSample = false;
+				continue;
 			}
 
 			// A recently active bucket that issued no work in the frame that just ended is
@@ -347,7 +358,7 @@ namespace Util
 						for (int i = 0; i < slot.used; ++i)
 							Util::FrameTrace::OnPassGpuSample(slot.intervals[i].traceFrame, bucketIndex, intervalMs[i]);
 					}
-					bucket.smoothedMs = bucket.smoothedMs * kSmoothingOld + sampleMs * kSmoothingNew;
+					bucket.smoothedMs = bucket.hasSample ? bucket.smoothedMs * kSmoothingOld + sampleMs * kSmoothingNew : sampleMs;
 					bucket.lastSampleIntervals = slot.used;
 					bucket.lastSampleMs = sampleMs;
 					bucket.hasSample = true;
@@ -394,6 +405,25 @@ namespace Util
 		frameIndex = 0;
 		queryDevice = nullptr;
 		openBucket = -1;
+		prewarmed = 0;
+	}
+
+	bool GpuPassTimers::Prewarm(int a_queries)
+	{
+		if (!globals::d3d::device)
+			return false;
+		if (queryDevice != globals::d3d::device) {
+			Reset();
+			queryDevice = globals::d3d::device;
+		}
+		constexpr int kSlots = static_cast<int>(GpuBucket::Count) * kFramesInFlight;
+		while (prewarmed < kSlots && a_queries > 0) {
+			if (!EnsureQueries(buckets[prewarmed / kFramesInFlight].slots[prewarmed % kFramesInFlight].intervals[0]))
+				return false;
+			++prewarmed;
+			a_queries -= 3;
+		}
+		return prewarmed >= kSlots;
 	}
 
 	void GpuPassTimers::Begin(GpuBucket a_bucket)
@@ -542,7 +572,7 @@ namespace Util
 
 	bool GpuFrameTimer::OverlayWantsTimings() const
 	{
-		return globals::d3d::device && globals::d3d::context && TableIsOnScreen();
+		return globals::d3d::device && globals::d3d::context && TablesWanted();
 	}
 
 	bool GpuFrameTimer::EnsureQueries(Slot& a_slot) const
@@ -697,8 +727,16 @@ namespace Util
 
 	void GpuFrameTimer::MarkPresentBegin()
 	{
-		if (!OverlayWantsTimings())
+		if (!OverlayWantsTimings()) {
+			// (54h) Off: a later sample must neither span the hole nor be blended with what was measured before it.
+			if (hasSample || previous.valid) {
+				previous.valid = false;
+				hasSample = false;
+				for (auto& slot : slots)
+					slot.pending = false;
+			}
 			return;
+		}
 
 		// A query belongs to the device that created it; a device rebuild invalidates
 		// everything, including the smoothed values.
@@ -875,7 +913,7 @@ namespace Util
 
 	bool CpuPassTimers::WantsTimings() const
 	{
-		return TableIsOnScreen() || Util::FrameTrace::IsRecording();  // (45j) the F7 trace names the costliest features per frame
+		return TablesWanted();
 	}
 
 	int64_t CpuPassTimers::Now() const
@@ -897,11 +935,30 @@ namespace Util
 			return;
 
 		++frameIndex;
+		const bool stale = globals::state->frameCount - lastAdvanceFrame > kStaleGapFrames;  // (54h)
+		lastAdvanceFrame = globals::state->frameCount;
 
 		// An interval left open across a frame boundary would otherwise measure a whole
 		// frame. Discard it rather than record a lie.
 		openBucket = -1;
 		openDepth = 0;
+
+		if (stale) {
+			for (auto& bucket : buckets) {
+				bucket.frameMs = bucket.lastFrameMs = 0.0;
+				bucket.frameCalls = bucket.lastFrameCalls = 0;
+				bucket.smoothedMs = 0.0f;
+				bucket.everActive = false;
+			}
+			presentWaitFrameMs = 0.0;
+			presentWaitSmoothedMs = 0.0f;
+			frameAccountedMs = 0.0;
+			reseed = true;  // the first whole frame replaces the averages
+			return;
+		}
+		const float keep = reseed ? 0.0f : kSmoothingOld;
+		const float take = reseed ? 1.0f : kSmoothingNew;
+		reseed = false;
 
 		for (auto& bucket : buckets) {
 			if (!bucket.inUse)
@@ -910,16 +967,14 @@ namespace Util
 				bucket.lastActiveFrame = frameIndex;
 				bucket.everActive = true;
 			}
-			bucket.smoothedMs = bucket.smoothedMs * kSmoothingOld +
-			                    static_cast<float>(bucket.frameMs) * kSmoothingNew;
+			bucket.smoothedMs = bucket.smoothedMs * keep + static_cast<float>(bucket.frameMs) * take;
 			bucket.lastFrameCalls = bucket.frameCalls;
 			bucket.lastFrameMs = bucket.frameMs;
 			bucket.frameMs = 0.0;
 			bucket.frameCalls = 0;
 		}
 
-		presentWaitSmoothedMs = presentWaitSmoothedMs * kSmoothingOld +
-		                        static_cast<float>(presentWaitFrameMs) * kSmoothingNew;
+		presentWaitSmoothedMs = presentWaitSmoothedMs * keep + static_cast<float>(presentWaitFrameMs) * take;
 		presentWaitFrameMs = 0.0;
 		frameAccountedMs = 0.0;
 	}
@@ -1102,6 +1157,23 @@ namespace Util
 
 namespace Util
 {
+	std::string CpuPassTimers::LastFrameText(float& o_totalMs) const
+	{
+		o_totalMs = -1.0f;
+		if (reseed)
+			return {};
+		double total = 0.0;
+		std::string out;
+		for (const auto& bucket : buckets) {
+			if (!bucket.inUse || bucket.lastFrameCalls == 0)
+				continue;
+			total += bucket.lastFrameMs;
+			out += std::format("{}{}={:.3f}/{}", out.empty() ? "" : ";", bucket.key, bucket.lastFrameMs, bucket.lastFrameCalls);
+		}
+		o_totalMs = static_cast<float>(total);
+		return out;
+	}
+
 	std::string CpuPassTimers::TopOfCurrentFrame(int a_count) const
 	{
 		// (45j) Which of our features took the CPU on a spike frame (F7 trace column).

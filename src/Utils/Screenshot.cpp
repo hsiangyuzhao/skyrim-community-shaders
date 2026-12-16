@@ -4,9 +4,11 @@
 #include "Features/Upscaling.h"
 #include "Features/Upscaling/HDROutput.h"
 #include "State.h"
+#include "Utils/OnScreenMessage.h"
 
 #include <DirectXTex.h>
 #include <atomic>
+#include <deque>
 #include <thread>
 
 namespace Util::Screenshot
@@ -21,14 +23,23 @@ namespace Util::Screenshot
 			uint64_t frame = 0;
 			std::string stem;
 			std::string companion;  // (49l) F12: the frame JSON saved with this screenshot ("" = plain screenshot)
+			// (54h) Read on the render thread when the frame is copied: the encoder is a worker thread.
+			bool announce = true;  // say so on screen when it is written (failures are always said)
+			bool saveHdr = false;
 			float paperWhite = 203.0f;
 			float peak = 1000.0f;
 			std::filesystem::path cropPath;  // (53ax) a centre crop (RequestCrop): written here, centre marked, no notification
 		};
 
-		bool g_requested = false;
-		std::string g_requestedStem;
-		std::string g_requestedCompanion;
+		// (54h) A queue, not one slot: F8 and F12 (or two F12 saves) may ask for the same frame, and each gets its file. Render thread.
+		struct RequestItem
+		{
+			std::string stem;
+			std::string companion;
+			uint64_t frame = 0;
+		};
+		std::deque<RequestItem> g_requests;
+		constexpr uint64_t kRequestTimeoutFrames = 120;  // (54h) no final image for this long: give up and say so
 		uint64_t g_frame = 0;
 		bool g_capturedThisFrame = false;
 		std::vector<Pending> g_inFlight;
@@ -39,31 +50,18 @@ namespace Util::Screenshot
 		std::filesystem::path g_cropPath;
 		uint32_t g_cropSize = 512;
 
-		/// (49l) Short on-screen confirmation once a screenshot has been written (or has failed): Skyrim's
-		/// own HUD notification, so it shows with the CS menu and the overlay closed, plus the overlay's
-		/// message line. Callable from any thread: everything runs later as an SKSE task on the game's
-		/// main thread, never on the caller's (the PNG encoder is a detached worker). It is only queued
-		/// after the frame was copied (OnFinalImage) and the file written, so it is never in the picture.
+		/// (49l) Short on-screen confirmation once a screenshot has been written (or has failed). (54h) Drawn by us at the top centre
+		/// (Util::OnScreenMessage) instead of Skyrim's HUD notification, which appears at the top left, under the Performance Overlay
+		/// window, and not at all without the HUD. Any thread. Only called after the frame was copied, so it is never in the picture.
 		void Notify(std::string a_text, bool a_error)
 		{
-			const auto* tasks = SKSE::GetTaskInterface();
-			if (!tasks) {
-				logger::info("[Screenshot] No SKSE task interface; notification skipped: {}", a_text);
-				return;
-			}
-			tasks->AddTask([text = std::move(a_text), a_error]() {
-				auto& overlay = globals::features::performanceOverlay;
-				overlay.FlashMessage(text, a_error);
-				if (!overlay.settings.ScreenshotNotify)
-					return;
-				auto* ui = RE::UI::GetSingleton();
-				if (!ui || !ui->IsMenuOpen(RE::HUDMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME) ||
-					ui->IsMenuOpen(RE::MainMenu::MENU_NAME)) {
-					logger::info("[Screenshot] HUD not shown; notification skipped: {}", text);
-					return;
-				}
-				RE::DebugNotification(text.c_str(), nullptr, false);
-			});
+			OnScreenMessage::Show(std::move(a_text), a_error ? OnScreenMessage::Kind::Error : OnScreenMessage::Kind::Done);
+		}
+
+		/// (54h) What a failed picture means for the press that asked for it: the F12 frame JSON is on disk already.
+		std::string FailureText(const std::string& a_companion, const std::string& a_reason)
+		{
+			return a_companion.empty() ? "Screenshot failed: " + a_reason : std::format("Frame saved: {}, but its screenshot failed: {}", a_companion, a_reason);
 		}
 
 		/// (49l) Keeps a failure reason short enough for one HUD line.
@@ -242,8 +240,7 @@ namespace Util::Screenshot
 				bool savedHdr = false;
 
 				// The untouched HDR10 image as a 16-bit PNG (PQ code values, BT.2020).
-				auto& overlay = globals::features::performanceOverlay;
-				if (a_p.pq && overlay.settings.ScreenshotSaveHDR) {
+				if (a_p.pq && a_p.saveHdr) {
 					DirectX::ScratchImage hdr;
 					DX::ThrowIfFailed(hdr.Initialize2D(DXGI_FORMAT_R16G16B16A16_UNORM, w, h, 1, 1));
 					const DirectX::Image* img = hdr.GetImage(0, 0, 0);
@@ -274,7 +271,7 @@ namespace Util::Screenshot
 				const char* hdrNote = savedHdr ? " (+ HDR10 copy)" : "";
 				if (!a_p.companion.empty())
 					Notify(std::format("Frame saved: {} + {}{}", a_p.companion, pngPath.filename().string(), hdrNote), false);
-				else
+				else if (a_p.announce)
 					Notify(std::format("Screenshot saved: {}{}", pngPath.filename().string(), hdrNote), false);
 			} catch (const std::exception& e) {
 				logger::error("[Screenshot] Saving failed: {}", e.what());
@@ -282,7 +279,7 @@ namespace Util::Screenshot
 					std::scoped_lock lk(g_fileMutex);
 					g_lastFile = std::string("failed: ") + e.what();
 				}
-				Notify("Screenshot failed: " + ShortReason(e.what()), true);
+				Notify(FailureText(a_p.companion, ShortReason(e.what())), true);
 			}
 			if (SUCCEEDED(co))
 				CoUninitialize();
@@ -303,9 +300,12 @@ namespace Util::Screenshot
 
 	void Request(const std::string& a_stem, const std::string& a_companion)
 	{
-		g_requested = true;
-		g_requestedStem = a_stem.empty() ? "cs-" + MakeStamp() : a_stem;
-		g_requestedCompanion = a_companion;
+		g_requests.push_back({ a_stem.empty() ? "cs-" + MakeStamp() : a_stem, a_companion, g_frame });
+	}
+
+	bool CapturePending()
+	{
+		return !g_requests.empty() || g_cropRequested || g_tap.load(std::memory_order_relaxed) != nullptr;
 	}
 
 	void RequestCrop(const std::filesystem::path& a_path, std::uint32_t a_size)
@@ -319,6 +319,11 @@ namespace Util::Screenshot
 	{
 		++g_frame;
 		g_capturedThisFrame = false;
+		while (!g_requests.empty() && g_frame > g_requests.front().frame + kRequestTimeoutFrames) {
+			logger::warn("[Screenshot] No presented image arrived for {}", g_requests.front().stem);
+			Notify(FailureText(g_requests.front().companion, "no presented image arrived"), true);
+			g_requests.pop_front();
+		}
 		if (g_inFlight.empty())
 			return;
 		auto* context = globals::d3d::context;
@@ -332,7 +337,8 @@ namespace Util::Screenshot
 				// Not finished yet; give up after a few seconds' worth of frames.
 				if (g_frame > it->frame + 600) {
 					logger::warn("[Screenshot] Readback never completed; dropped {}", it->stem);
-					Notify("Screenshot failed: the frame copy never finished", true);
+					if (it->cropPath.empty())
+						Notify(FailureText(it->companion, "the frame copy never finished"), true);
 					it = g_inFlight.erase(it);
 				} else {
 					++it;
@@ -347,6 +353,56 @@ namespace Util::Screenshot
 			p.staging = nullptr;
 			std::thread(Encode, std::move(pixels), pitch, std::move(p)).detach();
 			it = g_inFlight.erase(it);
+		}
+	}
+
+	namespace
+	{
+		void CopyFinalImage(ID3D11Texture2D* a_image, bool a_pq, const RequestItem& a_request)
+		{
+			D3D11_TEXTURE2D_DESC desc{};
+			a_image->GetDesc(&desc);
+			float dummy[3];
+			if (desc.SampleDesc.Count != 1 || !ReadTexel(desc.Format, reinterpret_cast<const uint8_t*>(&dummy), 0, dummy)) {
+				logger::warn("[Screenshot] Unsupported back-buffer format {} (or multisampled)", static_cast<uint32_t>(desc.Format));
+				{
+					std::scoped_lock lk(g_fileMutex);
+					g_lastFile = "failed: unsupported image format";
+				}
+				Notify(FailureText(a_request.companion, "unsupported image format"), true);
+				return;
+			}
+
+			Pending p;
+			p.desc = desc;
+			D3D11_TEXTURE2D_DESC sdesc = desc;
+			sdesc.MipLevels = 1;
+			sdesc.ArraySize = 1;
+			sdesc.Usage = D3D11_USAGE_STAGING;
+			sdesc.BindFlags = 0;
+			sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+			sdesc.MiscFlags = 0;
+			if (FAILED(globals::d3d::device->CreateTexture2D(&sdesc, nullptr, p.staging.put()))) {
+				logger::warn("[Screenshot] Could not create the readback texture");
+				Notify(FailureText(a_request.companion, "could not create the readback texture"), true);
+				return;
+			}
+			globals::d3d::context->CopySubresourceRegion(p.staging.get(), 0, 0, 0, 0, a_image, 0, nullptr);
+			const auto& settings = globals::features::performanceOverlay.settings;
+			p.pq = a_pq;
+			p.frame = g_frame;
+			p.stem = a_request.stem;
+			p.companion = a_request.companion;
+			p.announce = settings.ScreenshotNotify;
+			p.saveHdr = settings.ScreenshotSaveHDR;
+			if (a_pq) {
+				const auto levels = HDROutput::GetDisplayLevels();
+				if (levels.paperWhiteNits > 0.0f)
+					p.paperWhite = levels.paperWhiteNits;
+				if (levels.peakNits > 0.0f)
+					p.peak = levels.peakNits;
+			}
+			g_inFlight.push_back(std::move(p));
 		}
 	}
 
@@ -394,51 +450,14 @@ namespace Util::Screenshot
 			} else
 				logger::warn("[Screenshot] Ray Probe crop: unsupported image format {}", static_cast<uint32_t>(desc.Format));
 		}
-		if (!g_requested || g_capturedThisFrame || !a_image)
+		if (g_requests.empty() || g_capturedThisFrame || !a_image)
 			return;
 		g_capturedThisFrame = true;
-		g_requested = false;
-
-		D3D11_TEXTURE2D_DESC desc{};
-		a_image->GetDesc(&desc);
-		float dummy[3];
-		if (desc.SampleDesc.Count != 1 || !ReadTexel(desc.Format, reinterpret_cast<const uint8_t*>(&dummy), 0, dummy)) {
-			logger::warn("[Screenshot] Unsupported back-buffer format {} (or multisampled)", static_cast<uint32_t>(desc.Format));
-			{
-				std::scoped_lock lk(g_fileMutex);
-				g_lastFile = "failed: unsupported image format";
-			}
-			Notify("Screenshot failed: unsupported image format", true);
-			return;
-		}
-
-		Pending p;
-		p.desc = desc;
-		D3D11_TEXTURE2D_DESC sdesc = desc;
-		sdesc.MipLevels = 1;
-		sdesc.ArraySize = 1;
-		sdesc.Usage = D3D11_USAGE_STAGING;
-		sdesc.BindFlags = 0;
-		sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-		sdesc.MiscFlags = 0;
-		if (FAILED(globals::d3d::device->CreateTexture2D(&sdesc, nullptr, p.staging.put()))) {
-			logger::warn("[Screenshot] Could not create the readback texture");
-			Notify("Screenshot failed: could not create the readback texture", true);
-			return;
-		}
-		globals::d3d::context->CopySubresourceRegion(p.staging.get(), 0, 0, 0, 0, a_image, 0, nullptr);
-		p.pq = a_pq;
-		p.frame = g_frame;
-		p.stem = g_requestedStem;
-		p.companion = g_requestedCompanion;
-		if (a_pq) {
-			const auto levels = HDROutput::GetDisplayLevels();
-			if (levels.paperWhiteNits > 0.0f)
-				p.paperWhite = levels.paperWhiteNits;
-			if (levels.peakNits > 0.0f)
-				p.peak = levels.peakNits;
-		}
-		g_inFlight.push_back(std::move(p));
+		// (54h) Every request of this frame gets its own copy and file.
+		std::deque<RequestItem> requests;
+		requests.swap(g_requests);
+		for (const auto& request : requests)
+			CopyFinalImage(a_image, a_pq, request);
 	}
 
 	void OnD3D11Present(IDXGISwapChain* a_swapChain)
@@ -446,7 +465,7 @@ namespace Util::Screenshot
 		if (!a_swapChain)
 			return;
 		// (50h) Also for the final-image tap (no screenshot queued).
-		if ((!g_requested || g_capturedThisFrame) && !g_cropRequested && !g_tap.load(std::memory_order_relaxed))
+		if ((g_requests.empty() || g_capturedThisFrame) && !g_cropRequested && !g_tap.load(std::memory_order_relaxed))
 			return;
 		auto* proxy = globals::features::upscaling.dx12SwapChain.swapChainProxy;
 		if (proxy && static_cast<IDXGISwapChain*>(proxy) == a_swapChain)

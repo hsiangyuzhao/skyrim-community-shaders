@@ -1,9 +1,8 @@
 #include "Utils/DenoiserTimers.h"
 
-#include "Features/PerformanceOverlay.h"
 #include "Globals.h"
-#include "Menu.h"
 #include "State.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/GpuTimers.h"
 
 namespace Util
@@ -16,10 +15,7 @@ namespace Util
 
 	bool DenoiserTimers::Wanted() const
 	{
-		auto& overlay = globals::features::performanceOverlay;
-		return globals::d3d::device && globals::d3d::context && globals::state && globals::menu &&
-		       globals::menu->overlayVisible && overlay.loaded && overlay.IsOverlayVisible() &&
-		       overlay.settings.ShowDrawCalls && overlay.IsDenoiserSectionOpen();
+		return globals::d3d::device && globals::d3d::context && DetailTiming::Wanted(DetailTiming::Kind::Denoiser);
 	}
 
 	bool DenoiserTimers::EnsureDisjoint(FrameSlot& a_slot) const
@@ -101,6 +97,19 @@ namespace Util
 		return index;
 	}
 
+	void DenoiserTimers::Prewarm()
+	{
+		for (auto& slot : slots) {
+			if (!EnsureDisjoint(slot))
+				return;
+			const int have = static_cast<int>(slot.stamps.size());
+			if (have >= kPrewarmStamps)
+				continue;
+			EnsureStamp(slot, std::min(have + kPrewarmPerFrame, kPrewarmStamps) - 1);
+			return;
+		}
+	}
+
 	void DenoiserTimers::BeginFrame()
 	{
 		if (!Wanted()) {
@@ -109,6 +118,15 @@ namespace Util
 			frameActive = false;
 			for (auto& slot : slots)
 				slot.pending = false;
+			// (54h) Rows of before the pause are not current when the timers come back on.
+			latestFrame = 0;
+			if (globals::d3d::device) {
+				if (queryDevice != globals::d3d::device) {
+					Reset();
+					queryDevice = globals::d3d::device;
+				}
+				Prewarm();
+			}
 			return;
 		}
 

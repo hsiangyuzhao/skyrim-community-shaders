@@ -7,6 +7,7 @@
 #include "Menu.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/EngineTiming.h"
 #include "Utils/Game.h"
@@ -266,14 +267,6 @@ namespace Util
 			}
 		}
 
-		bool TableIsOnScreen()
-		{
-			auto& overlay = globals::features::performanceOverlay;
-			return globals::state && globals::menu && globals::menu->overlayVisible &&
-			       overlay.loaded && overlay.IsOverlayVisible() &&
-			       overlay.settings.ShowDrawCalls;
-		}
-
 		// ---------------------------------------------------------------------------------
 		// Engine hooks owned by the timeline. Each one only brackets the original call with
 		// a scope. The signatures were checked against SkyrimSE.exe 1.5.97 (and match the
@@ -477,7 +470,7 @@ namespace Util
 
 	bool GpuPhaseTimeline::OverlayWantsTimings() const
 	{
-		return globals::d3d::device && globals::d3d::context && TableIsOnScreen();
+		return globals::d3d::device && globals::d3d::context && DetailTiming::Wanted(DetailTiming::Kind::Tables);
 	}
 
 	bool GpuPhaseTimeline::EnsureDisjoint(FrameSlot& a_slot) const
@@ -819,6 +812,25 @@ namespace Util
 		}
 	}
 
+	void GpuPhaseTimeline::Prewarm(int a_queries)
+	{
+		if (!globals::d3d::device)
+			return;
+		if (queryDevice != globals::d3d::device) {
+			Reset();
+			queryDevice = globals::d3d::device;
+		}
+		for (auto& slot : slots) {
+			if (!EnsureDisjoint(slot))
+				return;
+			const int have = static_cast<int>(slot.stamps.size());
+			if (have >= kPrewarmTimestamps)
+				continue;
+			EnsureStamp(slot, std::min(have + a_queries, kPrewarmTimestamps) - 1);
+			return;
+		}
+	}
+
 	void GpuPhaseTimeline::BeginFrame()
 	{
 		if (!OverlayWantsTimings()) {
@@ -834,8 +846,18 @@ namespace Util
 			for (auto& slot : slots)
 				slot.pending = false;
 			if (report.splitStatus.starts_with("running"))
-				SetSplitStatus("off: the engine pass table is not on screen (Performance Overlay > Show Draw Calls)");
+				SetSplitStatus("off: the overlay's detail tables are not shown, and no F7 trace or F12 save is being measured");
+			wasOff = true;
+			if (GpuPassTimers::GetSingleton()->Prewarm(kPrewarmPerFrame))
+				Prewarm(kPrewarmPerFrame);
 			return;
+		}
+		if (wasOff) {
+			// (54h) The last values are from before the pause; until the first results are back there is no sample.
+			wasOff = false;
+			report.hasSample = false;
+			report.hasCpuSample = false;
+			report.hasPixelSample = false;
 		}
 
 		// Queries belong to the device that created them.
@@ -936,6 +958,7 @@ namespace Util
 		report.shadow = frameShadow;
 		for (size_t i = 0; i < kShaderTypeCount; ++i) {
 			const float v = static_cast<float>(frameUntrackedTypes[i]);
+			report.lastUntrackedDrawsByType[i] = frameUntrackedTypes[i];
 			report.untrackedDrawsByType[i] = reseedDraws ? v : report.untrackedDrawsByType[i] * kSmoothingOld + v * kSmoothingNew;
 		}
 		reseedDraws = false;

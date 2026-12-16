@@ -23,6 +23,7 @@
 #include "ShaderCache.h"
 #include "TruePBR.h"
 #include "Utils/Batch39Engine.h"
+#include "Utils/DetailTiming.h"
 #include "Utils/WaterReflections.h"
 #include "Utils/FileSystem.h"
 #include "Utils/GpuPhaseTimeline.h"
@@ -100,10 +101,12 @@ void State::Draw()
 			}
 		}
 
-		if (globals::menu->overlayVisible && globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.IsOverlayVisible())
+		if (Util::DetailTiming::Wanted(Util::DetailTiming::Kind::ShaderTypes))
 			Debug();
 
 		updateShader = false;
+	} else if (Util::DetailTiming::Wanted(Util::DetailTiming::Kind::ShaderTypes)) {
+		Debug();  // (54h) the game's own shaders draw (effects toggled off): the same counters
 	}
 }
 
@@ -112,10 +115,21 @@ void State::Debug()
 	auto lock = Lock();
 
 	if (frameChecker.IsNewFrame()) {
+		// (54h) After frames without this attribution (the overlay was hidden, a loading screen) the averages start over: the first
+		// whole frame replaces them instead of blending into numbers from another place and time.
+		const bool stale = frameCount - lastDebugFrame > 4;
+		lastDebugFrame = frameCount;
+		const float keep = stale || reseedShaderTypes ? 0.0f : 0.95f;
+		const float take = stale ? 0.0f : (reseedShaderTypes ? 1.0f : 0.05f);
+		reseedShaderTypes = stale;
+		if (stale) {
+			smoothWallFrameTimeMs = 0.0f;
+			wallFrameTimePrimed = false;
+		}
 		// Smooth draw calls and frame times for all shader types
 		for (int i = 0; i < magic_enum::enum_integer(RE::BSShader::Type::Total) + 1; ++i) {
-			smoothDrawCalls[i] = smoothDrawCalls[i] * static_cast<float>(0.95) + drawCalls[i] * static_cast<float>(0.05);
-			smoothFrameTimePerType[i] = smoothFrameTimePerType[i] * static_cast<float>(0.95) + frameTimePerType[i] * static_cast<float>(0.05);
+			smoothDrawCalls[i] = smoothDrawCalls[i] * keep + drawCalls[i] * take;
+			smoothFrameTimePerType[i] = smoothFrameTimePerType[i] * keep + frameTimePerType[i] * take;
 		}
 
 		// Wall-clock frame time on the SAME clock, the SAME coefficients and the SAME

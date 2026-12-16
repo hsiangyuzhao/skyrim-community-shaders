@@ -198,7 +198,7 @@ public:
 	/** @brief Records a grass technique's descriptors so its optimized permutation can be requested ahead of use. */
 	void NoteTechnique(RE::BSShader* shader, uint32_t vertexDescriptor, uint32_t pixelDescriptor, bool hasPixelShader);
 
-	/** @brief True while the Performance Overlay is on screen, which is the only time statistics are gathered. */
+	/** @brief True while statistics are gathered: the overlay's detail tables are on screen, an F7 trace records or an F12 save is measured. */
 	static bool StatsWanted();
 
 	/** @brief Closes the previous frame's statistics when a new frame starts. */
@@ -307,8 +307,11 @@ public:
 		uint64_t instancesResident = 0;  // captured instances held on the GPU
 		uint64_t instancesTested = 0;    // instances dispatched to the GPU cull
 	};
+	/** @brief (54h) The counters of the frame that just ended, once, for the F7 trace; false when grass was not updated in it. */
+	bool TakeTraceStats(FrameStats& o_stats, int64_t& o_drawn);
 	FrameStats currentStats;
 	FrameStats lastStats;
+	uint32_t lastTraceStats = UINT32_MAX;
 
 	// Drawn-instance readback: per visible bucket the main count and both LOD-tier counts are copied into
 	// gatherBuffer, then into one ring slot read back a few frames later without stalling.

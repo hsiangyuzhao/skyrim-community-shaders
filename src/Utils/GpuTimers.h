@@ -205,6 +205,10 @@ namespace Util
 		 */
 		bool HasOpenInterval() const { return openBucket >= 0; }
 
+		/// @brief (54h) Creates a few of the queries every bucket will need, so switching the timers on (F7, F12) costs no visible
+		/// frame. Call once per Present; returns true once the first interval of every bucket exists.
+		bool Prewarm(int a_queries);
+
 		// Overlay row ids for GPU buckets: kRowIdBase + bucket index. Chosen well above the
 		// RE::BSShader::Type range so they can never collide with the per-shader rows and so
 		// magic_enum::enum_cast<RE::BSShader::Type> rejects them (no toggle handling).
@@ -283,6 +287,8 @@ namespace Util
 		// exists so a future call site in an unexpected place degrades into a missing
 		// sample instead of a debug-layer error and garbage timings.
 		int openBucket = -1;
+		uint32_t lastAdvanceFrame = 0;  // (54h) State::frameCount of the last AdvanceFrameIfNew that did something
+		int prewarmed = 0;              // (54h) bucket x slot pairs whose first interval exists
 	};
 
 	/**
@@ -514,6 +520,10 @@ namespace Util
 		/// one), "key:ms;..." over 0.3 ms, for the F7 trace; empty while nothing is timed.
 		std::string TopOfCurrentFrame(int a_count) const;
 
+		/// @brief (54h) Every bucket of the last completed frame, unsmoothed: "key=ms/calls;..." and their sum, for the F7 trace.
+		/// Call after the frame was folded (BeginPresentWait does it). -1 and empty while the first frame is not complete.
+		std::string LastFrameText(float& o_totalMs) const;
+
 		/// @brief Smoothed CPU time blocked in Present (GPU wait / vsync / frame limiter).
 		float GetPresentWaitMs();
 
@@ -570,6 +580,9 @@ namespace Util
 		double presentWaitFrameMs = 0.0;
 		float presentWaitSmoothedMs = 0.0f;
 		int64_t presentWaitStart = 0;
+
+		uint32_t lastAdvanceFrame = 0;  // (54h)
+		bool reseed = true;
 
 		int openBucket = -1;
 		int openDepth = 0;

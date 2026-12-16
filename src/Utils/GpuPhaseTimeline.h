@@ -188,7 +188,8 @@ namespace Util
 	 * no Disjoint flag. The timestamps in between are plain End() calls, which D3D11 allows
 	 * anywhere. Results are read back with DONOTFLUSH out of a small ring, never waited for.
 	 *
-	 * Everything is a no-op unless the overlay's pass table is on screen. Render thread only.
+	 * Everything is a no-op unless the overlay's detail tables are on screen, an F7 trace records or an F12 save is being
+	 * measured (Util::DetailTiming). Render thread only.
 	 */
 	class GpuPhaseTimeline
 	{
@@ -209,7 +210,7 @@ namespace Util
 		/// @brief Pops a_scope and anything still above it. Ignored if it is not on the stack.
 		void Pop(GpuScope a_scope);
 
-		/// @brief True while a frame is being recorded (the overlay's engine table is on screen).
+		/// @brief True while a frame is being recorded (see Util::DetailTiming).
 		bool IsRecording() const { return frameActive; }
 		/// @brief (perf-matsplit) True if the frame that just ended (EndFrame, before Present) was recorded:
 		/// what the F7 trace row, closed after Present, asks.
@@ -283,6 +284,7 @@ namespace Util
 			uint32_t droppedFrames = 0;       ///< frames that hit the timestamp cap
 			/// Draws that landed in Untracked, by RE::BSShader::Type: what to hook next if that row is big.
 			std::array<float, kShaderTypeCount> untrackedDrawsByType{};
+			std::array<uint32_t, kShaderTypeCount> lastUntrackedDrawsByType{};  // (54h) the last recorded frame, for the F7 trace
 
 			// (batch 37a) Render-thread CPU wall time while each stage was active (QPC at every
 			// stage switch), smoothed like the GPU times, plus the unsmoothed last frame of all three.
@@ -327,6 +329,10 @@ namespace Util
 		// frame in kStatsEveryNthFrame only (their Begin/End may cost the GPU a little, so that frame's
 		// times are not used). Cap per frame = one per opaque draw.
 		static constexpr int kMaxStats = 4096;
+		// (54h) Created ahead while the timeline is off, so F7 / F12 do not create hundreds on the first recorded frame. A busy
+		// exterior uses about 300 per frame; more are still created on first use.
+		static constexpr int kPrewarmTimestamps = 768;
+		static constexpr int kPrewarmPerFrame = 16;
 		static constexpr int kMaxDepth = 16;
 		static constexpr float kSmoothingOld = 0.95f;
 		static constexpr float kSmoothingNew = 0.05f;
@@ -363,6 +369,7 @@ namespace Util
 		};
 
 		bool OverlayWantsTimings() const;
+		void Prewarm(int a_queries);
 		bool EnsureStamp(FrameSlot& a_slot, int a_index) const;
 		bool EnsureDisjoint(FrameSlot& a_slot) const;
 		bool EnsureStats(int a_index);
@@ -380,6 +387,7 @@ namespace Util
 		FrameSlot slots[kFramesInFlight];
 		int writeSlot = 0;
 		bool frameActive = false;
+		bool wasOff = true;       // (54h) nothing was recorded on the previous frame
 		bool reseed = true;       // next timing sample replaces the averages instead of blending in
 		bool reseedDraws = true;  // same for the draw counts
 		ID3D11Device* queryDevice = nullptr;
