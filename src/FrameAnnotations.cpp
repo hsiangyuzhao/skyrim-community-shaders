@@ -1,5 +1,6 @@
 #include "FrameAnnotations.h"
 
+#include "Features/RenderDoc.h"
 #include "State.h"
 
 #pragma comment(lib, "dxguid.lib")
@@ -336,7 +337,11 @@ namespace FrameAnnotations
 
 	void OnPostPostLoad()
 	{
-		if (!globals::state->FrameAnnotationsOn())
+		// (54k) Before the first frame: latch what applies, then install the engine's markers (only now; a later change needs a restart).
+		auto* state = globals::state;
+		state->frameAnnotationHooks = state->frameAnnotations || globals::features::renderDoc.ForcesFrameAnnotations();
+		state->UpdateFrameAnnotations();
+		if (!state->frameAnnotationHooks)
 			return;
 
 		stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Lighting>>(
@@ -1009,7 +1014,7 @@ namespace FrameAnnotations
 
 	void OnDataLoaded()
 	{
-		if (!globals::state->FrameAnnotationsOn())
+		if (!globals::state->frameAnnotationHooks)
 			return;
 
 		auto renderer = globals::game::renderer;

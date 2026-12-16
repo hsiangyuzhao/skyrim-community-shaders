@@ -529,7 +529,7 @@ namespace Util::FrameTrace
 
 		/// (54k) The columns after the (54h) ones: the D3D11 calls nothing timed before, the long calls, the renamed bytes. One list for header and rows.
 		template <class Emit>
-		void ForEachContextColumn(const ContextTiming::Frame& a_c, const Emit& a_emit)
+		void ForEachContextColumn(const ContextTiming::Frame& a_c, int a_mode, const Emit& a_emit)
 		{
 			static constexpr const char* kNames[ContextTiming::kKinds] = { "ctx_shaders_ms", "ctx_constants_ms", "ctx_resources_ms", "ctx_samplers_ms", "ctx_input_ms",
 				"ctx_output_ms", "ctx_raster_ms", "ctx_queries_ms", "ctx_other_ms" };
@@ -545,6 +545,7 @@ namespace Util::FrameTrace
 			a_emit([] { return std::string("stall_calls"); }, count(a_c.stalls));
 			a_emit([] { return std::string("stall_calls_ms"); }, ms(a_c.stallMs));
 			a_emit([] { return std::string("stall_list"); }, a_c.stallText);
+			a_emit([] { return std::string("trace_mode"); }, std::to_string(a_mode));
 		}
 
 		/// The one list of the (54h) columns: a_emit(name(), value) per column, for the header line and for every row, so the two can
@@ -736,6 +737,7 @@ namespace Util::FrameTrace
 			std::uint32_t selMirrorMismatch = 0;
 			DetailSample detail;  // (54h)
 			ContextTiming::Frame context;  // (54k)
+			int traceMode = 0;             // (54k) trace_mode
 		};
 
 		struct ReflexTimes
@@ -1414,7 +1416,8 @@ namespace Util::FrameTrace
 				out << "#   in driver_total_ms or driver_misc_ms. map_discard_mb = buffer bytes renamed by WRITE_DISCARD maps (whole buffers; textures are counted only),\n";
 				out << "#   map_discards / map_no_overwrites = those maps. stall_calls / stall_calls_ms = every single D3D11 context or device call of 0.5 ms or more, the\n";
 				out << "#   driver_* / driver_misc_* / dev_create ones included; stall_list names the first 8: call, ms, @ place in the world render (as in the World spike\n";
-				out << "#   log) and / or our pass, the resource's size, MB discarded before it. The video memory of the same row is vram_local_budget_mb / vram_local_usage_mb. -1 = light trace.\n";
+				out << "#   log) and / or our pass, the resource's size, MB discarded before it. The video memory of the same row is vram_local_budget_mb / vram_local_usage_mb.\n";
+				out << "#   -1 = not measured (light trace, or the first row). trace_mode = 0 full, 1 light, 2 light but the overlay or a frame save ran the detail timers.\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1518,7 +1521,7 @@ namespace Util::FrameTrace
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
-				ForEachContextColumn(ContextTiming::Frame{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
+				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1817,7 +1820,7 @@ namespace Util::FrameTrace
 						extra += a_value;
 					});
 					// (54k) The context calls and the long calls, after the (54h) columns (the old last ones).
-					ForEachContextColumn(r.context, [&extra](const auto&, const std::string& a_value) {
+					ForEachContextColumn(r.context, r.traceMode, [&extra](const auto&, const std::string& a_value) {
 						extra += ',';
 						extra += a_value;
 					});
@@ -3115,6 +3118,9 @@ namespace Util::FrameTrace
 					if (!g_light || overlayShown || detailIn.capturePending) {
 						SampleDetail(r.detail, Util::GpuPhaseTimeline::GetSingleton()->RecordedLastFrame());  // (54h)
 						++g_detailRowsTimed;
+						r.traceMode = g_light ? 2 : 0;
+					} else {
+						r.traceMode = 1;
 					}
 					++g_detailRows;
 					if (overlayShown)
@@ -3176,11 +3182,13 @@ namespace Util::FrameTrace
 					const auto& w = r.world;
 					logger::info("[FrameTrace] World spike {:.1f} ms (split {:.1f}): top places [{}] kinds [{}] of which D3D11 {:.2f}, State::Draw {:.2f}, "
 								 "lookup wait {:.2f} ({}), misses {:.2f} ({}), skin {:.2f} ({} chars), shelter {:.2f} ({}), water {:.2f} ({}), creates {:.2f} ({}); "
-								 "passes {} techniques {} draws {}; untimed-before calls {:.2f}, discarded {:.1f} MB, VRAM {:.0f} of {:.0f} MB, long calls [{}]",
+								 "passes {} techniques {} draws {}; VRAM {:.0f} of {:.0f} MB; {}",
 						engine.ms[static_cast<int>(EngineTiming::Seg::World)], w.totalMs, w.top3, w.kindsText, w.driverMs, w.ownDrawMs, w.lookupMs, w.lookups,
 						w.missMs, w.misses, w.skinMs, w.skinActors, w.shelterMs, w.shelterPicks, w.waterMs, w.waterSearches, w.createMs, w.creates, w.passes,
-						w.techniques, r.draws, r.context.worldMs, static_cast<double>(r.context.discardBytes) / (1024.0 * 1024.0), g_vram.usage, g_vram.budget,
-						r.context.stallText.empty() ? "none" : r.context.stallText);
+						w.techniques, r.draws, g_vram.usage, g_vram.budget,
+						!r.context.valid ? std::string("other context calls and long calls not measured on this row") :
+										   std::format("other context calls in the world render {:.2f}, discarded {:.1f} MB, long calls [{}]", r.context.worldMs,
+											   static_cast<double>(r.context.discardBytes) / (1024.0 * 1024.0), r.context.stallText.empty() ? "none" : r.context.stallText));
 				}
 				// (46n) cs_passes split: the window, GPU samples that came in early, the spike log (once its GPU samples are in).
 				r.passSinceLoad = passWindow ? g_passSinceLoad : -1;
@@ -3264,12 +3272,12 @@ namespace Util::FrameTrace
 			const auto onOff = [](bool a_on) { return a_on ? "on" : "off"; };
 			g_headerDetail = std::format("{}. At start: overlay {}, Show in Overlay {}, Measure time per effect {}, "
 										 "denoiser section {}, Driver wait timing {}; Count Pixels per Material Row {} (opt-in, adds GPU work, never forced)",
-				a_light ? "LIGHT trace: not forced; they run only on rows where the overlay shows them or a frame save measures" : "forced on for the whole trace, whatever the overlay shows",
+				a_light ? "LIGHT trace: only the pass timers are forced; the others run only on rows where the overlay shows them or a frame save measures (trace_mode 2)" : "forced on for the whole trace, whatever the overlay shows",
 				DetailTiming::OverlayShown(in) ? "on screen" : "not on screen", onOff(in.showInOverlay), onOff(in.measurePerEffect), in.denoiserSection ? "open" : "closed",
 				onOff(in.driverWaitTiming), onOff(Util::GpuPhaseTimeline::GetSingleton()->PixelCountsOn()));
 			g_detailRows = g_detailRowsOverlay = g_detailRowsTimed = 0;
 			g_light = a_light;
-			g_headerMode = std::format("{}; frame annotations {}", a_light ? "LIGHT (frame times, engine segments, waits and driver_* only: the same timers a 53az trace runs with its overlay hidden; no detail timers, no ctx_* / stall columns)" :
+			g_headerMode = std::format("{}; frame annotations {}", a_light ? "LIGHT (frame times, engine segments, waits, driver_*, GPU frame and pass times: the timers a 53az trace runs with its overlay hidden; not measured, -1: ph_* / opq_*, st_*, dn_*, cs_cpu_*, grass counts, ctx_* and the long calls)" :
 																			 "full (every detail timer)",
 				globals::state->DescribeFrameAnnotations());
 		}

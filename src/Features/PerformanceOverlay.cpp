@@ -4794,8 +4794,8 @@ void PerformanceOverlay::DrawViewOptions()
 		}
 		ImGui::Checkbox("Light Frame Trace", &settings.TraceLight);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("For comparing two builds: records only frame times, engine segments and waits, no detail timings, so the measuring\n"
-								   "itself costs as little as in older builds. Hide the overlay while it records. The message at the start says LIGHT, and\n"
+			ImGui::TextUnformatted("For comparing two builds: records frame times, engine segments, waits and GPU pass times, but none of the detail timings added\n"
+								   "since 54h, so the measuring itself costs the same as in older builds. Hide the overlay while it records. The message at the start says LIGHT, and\n"
 								   "the file says so too. Off (default): everything is recorded.");
 		ImGui::SliderFloat("Trace length", &settings.TraceSeconds, 5.0f, 120.0f, "%.0f s");
 		// (46r) The three measurement switches, tucked away: they are for A/B checks of the

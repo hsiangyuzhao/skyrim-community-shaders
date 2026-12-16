@@ -334,6 +334,7 @@ public:
 
 	// (54k) See FrameAnnotationsOn.
 	bool frameAnnotationsOn = false, frameAnnotationsForced = false, frameAnnotationsLogged = false;
+	bool frameAnnotationHooks = false;  // the engine's draw and pass markers are installed (at startup only)
 	void UpdateFrameAnnotations();
 	[[nodiscard]] std::string DescribeFrameAnnotations(bool a_on) const;
 

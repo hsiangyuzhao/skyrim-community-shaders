@@ -228,7 +228,7 @@ void State::UpdateFrameAnnotations()
 	if (on != frameAnnotationsOn || (on && !frameAnnotationsLogged)) {
 		frameAnnotationsLogged = true;
 		if (on)
-			logger::warn("[State] Frame Annotations are ON ({}): two formatted strings and a debug marker on every engine draw, a noticeable CPU cost. Off: F11 > Advanced > Developer > Frame Annotations",
+			logger::warn("[State] Frame Annotations are {}: two formatted strings and a debug marker on every engine draw, a noticeable CPU cost. Off: F11 > Advanced > Developer > Frame Annotations",
 				DescribeFrameAnnotations(on));
 		else
 			logger::info("[State] Frame Annotations are off");
@@ -240,9 +240,8 @@ std::string State::DescribeFrameAnnotations(bool a_on) const
 {
 	if (!a_on)
 		return "off";
-	if (frameAnnotations && frameAnnotationsForced)
-		return "on (the setting, and RenderDoc is loaded)";
-	return frameAnnotations ? "on (the setting)" : "on (forced: RenderDoc is loaded)";
+	std::string text = !frameAnnotations ? "on (forced: RenderDoc is loaded" : frameAnnotationsForced ? "on (the setting, and RenderDoc is loaded" : "on (the setting";
+	return text + (frameAnnotationHooks ? ")" : "; the per-draw markers only after a restart)");
 }
 
 void State::Reset()
