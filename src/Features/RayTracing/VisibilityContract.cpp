@@ -5,7 +5,9 @@
 
 #include "Features/RayTracing.h"
 
+#include "ContractSize.h"  // (54i) the prewarm's size
 #include "Features/LightLimitFix.h"
+#include "Features/Upscaling.h"
 #include "State.h"
 #include "Utils/D3D.h"
 #include "Utils/Game.h"
@@ -44,6 +46,20 @@ namespace
 		Util::SetResourceName(o_texture.get(), a_name);
 		return true;
 	}
+
+	RayTracingContractSize::Size TextureSize(ID3D11ShaderResourceView* a_view)
+	{
+		if (!a_view)
+			return {};
+		winrt::com_ptr<ID3D11Resource> resource;
+		a_view->GetResource(resource.put());
+		const auto texture = resource.try_as<ID3D11Texture2D>();
+		if (!texture)
+			return {};
+		D3D11_TEXTURE2D_DESC d{};
+		texture->GetDesc(&d);
+		return { d.Width, d.Height };
+	}
 }
 
 bool RayTracing::VisibilityContractCompiled() const
@@ -68,10 +84,8 @@ bool RayTracing::ContractFault() const
 	return !vcFault.empty();
 }
 
-bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height)
+bool RayTracing::EnsureContractShader()
 {
-	// (S4 review S2 / S4) Made by the prewarm (main menu, every loading screen) at the render size. Outside it (a resize in play, a cleared
-	// shader cache) the same code runs and is counted (F7 prewarm_miss_visible / _menu). A failure latches the legacy arm for the session.
 	if (ContractFault())
 		return false;
 	if (!vcForwardCS) {
@@ -85,13 +99,29 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 	}
 	if (!vcForwardCB)
 		vcForwardCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ContractForwardConstants>());
+	return true;
+}
+
+bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height)
+{
+	// (S4 review S2 / S4) Made by the prewarm (main menu, every loading screen) at the render size. Outside it (a resize in play, a cleared
+	// shader cache) the same code runs and is counted (F7 prewarm_miss_visible / _menu). A failure latches the legacy arm for the session.
+	if (!EnsureContractShader())
+		return false;
 	const std::uint32_t width = std::max(a_width, 1u), height = std::max(a_height, 1u);
 	if (!vcRecordA.texture || vcRecordWidth != width || vcRecordHeight != height) {
 		NoteFirstUse("the visibility contract's forward records", true);
-		UnbindContract();
+		const Prewarm::CompileClass when = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), true, CompileWithMenuOpen());
+		const std::string old = vcRecordA.texture ? std::format("{}x{}", vcRecordWidth, vcRecordHeight) : std::string("none");
+		// (54i) Not in the prewarm: it runs on the main thread while the loading-screen thread owns the immediate context. The old records stay
+		// bound (the context holds them) until the next UnbindPointLights / translation; Lighting reads them only with kStrictFlagRecValid,
+		// which a translation of the same frame sets.
+		if (!prewarmActive)
+			UnbindContract();
 		vcRecordA = {};
 		vcRecordB = {};
 		vcRecordWidth = vcRecordHeight = 0;
+		vcTranslatedFrame = UINT32_MAX;  // (54i) the new ones hold no translation yet
 		if (!CreateRecordTexture(vcRecordA.texture, vcRecordA.srv, vcRecordA.uav, width, height, "RayTracing ContractRecordA") ||
 			!CreateRecordTexture(vcRecordB.texture, vcRecordB.srv, vcRecordB.uav, width, height, "RayTracing ContractRecordB")) {
 			vcRecordA = {};
@@ -102,7 +132,12 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 		}
 		vcRecordWidth = width;
 		vcRecordHeight = height;
-		logger::info("[RayTracing] Visibility contract: forward records A / B (t54 / t58) created at {}x{}", width, height);
+		// (54i) Every one, with the old size and when: a size that goes back and forth shows here.
+		logger::info("[RayTracing] Visibility contract: forward records A / B (t54 / t58) made: {} -> {}x{}, {}", old, width, height,
+			when == Prewarm::CompileClass::kVisible ? "on a VISIBLE frame" :
+			when == Prewarm::CompileClass::kMenu    ? "with the F11 menu open" :
+			when == Prewarm::CompileClass::kPrewarm ? "by the prewarm (not visible)" :
+													  "behind a loading screen or at the main menu (not visible)");
 	}
 	return true;
 }
@@ -110,13 +145,30 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 void RayTracing::PrewarmContract(std::uint32_t& io_m, std::uint32_t& io_n)
 {
 	// (S4 review S2) Two prewarm keys when the contract is in the build: ContractForwardCS and the records at the render size (the hair
-	// layer's size: RunFrame's width / height).
+	// layer's size: RunFrame's width / height). May run on the main thread behind a loading screen: no immediate-context call here.
 	if (!ContractInBuild() || !globals::state)
 		return;
-	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-	EnsureContractResources(static_cast<std::uint32_t>(renderSize.x), static_cast<std::uint32_t>(renderSize.y));
+	// (54i) The size the translation will use (ContractSize.h), not ConvertToDynamic: that is the output size behind a loading screen. Before the
+	// upscaler's first frame the size is not known: only the shader is made and the records count as not ready.
+	namespace S = RayTracingContractSize;
+	const float2 screen = globals::state->screenSize;
+	const auto& upscaling = globals::features::upscaling;
+	S::Size render;
+	if (!upscaling.loaded) {
+		const float2 size = Util::ConvertToDynamic(screen, true);
+		render = S::FromScale(size.x, size.y, 1.0f, 1.0f);
+	} else if (upscaling.renderAllocW != 0) {  // (46q) set with the scale
+		render = S::FromScale(screen.x, screen.y, upscaling.resolutionScale.x, upscaling.resolutionScale.y);
+	}
+	const S::Size wanted = S::Wanted(TextureSize(backend.HairLayerSRV()), render);
+	if (wanted.Valid())
+		EnsureContractResources(wanted.width, wanted.height);
+	else {
+		EnsureContractShader();
+		logger::info("[RayTracing] Visibility contract: the render size is not known yet; the forward records are made at the next loading screen");
+	}
 	io_m += 2;
-	io_n += (vcForwardCS ? 1u : 0u) + (vcRecordA.texture ? 1u : 0u);
+	io_n += (vcForwardCS ? 1u : 0u) + (S::Ready(vcRecordA.texture != nullptr, { vcRecordWidth, vcRecordHeight }, wanted) ? 1u : 0u);
 }
 
 std::uint32_t RayTracing::ContractStrictBits()
@@ -145,17 +197,7 @@ bool RayTracing::TranslateContract()
 		return false;
 	}
 	// The record textures at the hair layer's size (the render size; made by the prewarm, PrewarmContract).
-	std::uint32_t width = 0, height = 0;
-	{
-		winrt::com_ptr<ID3D11Resource> resource;
-		hair->GetResource(resource.put());
-		if (auto texture = resource.try_as<ID3D11Texture2D>()) {
-			D3D11_TEXTURE2D_DESC d{};
-			texture->GetDesc(&d);
-			width = d.Width;
-			height = d.Height;
-		}
-	}
+	const auto [width, height] = TextureSize(hair);
 	if (width == 0 || height == 0 || !EnsureContractResources(width, height))
 		return false;
 	ContractForwardConstants cb{ { width, height, 0u, 0u } };

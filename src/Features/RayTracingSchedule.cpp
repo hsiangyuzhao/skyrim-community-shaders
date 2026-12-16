@@ -457,28 +457,30 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), covered, CompileWithMenuOpen());
 	++compileCounts[static_cast<std::size_t>(c)];
 	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
-		const std::string key = file + "|" + (a_defines ? a_defines : "");
-		if (std::find(missLogged.begin(), missLogged.end(), key) == missLogged.end()) {
-			missLogged.push_back(key);
-			logger::warn("[RayTracing] Schedule: {} compiled on a {} frame (not prewarmed; s33-definitions S33.4)", a_name ? a_name : file.c_str(),
-				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu");
-		}
+		if (const std::uint32_t n = MissToLog(file + "|" + (a_defines ? a_defines : "")); n != 0)
+			logger::warn("[RayTracing] Schedule: {} compiled on a {} frame (not prewarmed; s33-definitions S33.4; time {} this session)",
+				a_name ? a_name : file.c_str(), c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu", n);
 	}
+}
+
+std::uint32_t RayTracing::MissToLog(const std::string& a_key)
+{
+	// (54i) Every miss used to be logged once per item, which hid that the contract's records were made again after every loading screen. Now
+	// the first 20 of an item and every 100th after that (an item that fails on each frame must not flood the log). 0 = do not log.
+	const std::uint32_t n = ++missCounts[a_key];
+	return n <= 20u || n % 100u == 0u ? n : 0u;
 }
 
 void RayTracing::NoteFirstUse(const char* a_what, bool a_covered)
 {
 	// (S3.3 review SF3) A first-use creation that is not a shader compile (the NRD SIGMA instance): the same classes and
-	// counters as NoteShaderCompile (F7 prewarm_miss_visible / _menu), one log line per item.
+	// counters as NoteShaderCompile (F7 prewarm_miss_visible / _menu), and the same log lines.
 	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), a_covered, CompileWithMenuOpen());
 	++compileCounts[static_cast<std::size_t>(c)];
 	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
-		const std::string key = std::string("first use|") + a_what;
-		if (std::find(missLogged.begin(), missLogged.end(), key) == missLogged.end()) {
-			missLogged.push_back(key);
-			logger::warn("[RayTracing] Schedule: {} made on a {} frame (not prewarmed; s33-definitions S33.4)", a_what,
-				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu");
-		}
+		if (const std::uint32_t n = MissToLog(std::string("first use|") + a_what); n != 0)
+			logger::warn("[RayTracing] Schedule: {} made on a {} frame (not prewarmed; s33-definitions S33.4; time {} this session)", a_what,
+				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu", n);
 	}
 }
 

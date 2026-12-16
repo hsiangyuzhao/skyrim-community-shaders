@@ -15,6 +15,7 @@
 #include "Features/RayTracing/SceneSnapshot.h"  // (54b)
 #include "Features/RayTracing/ScheduleSteps.h"  // (S3.3)
 #include "Features/RayTracing/FlightRecorder.h"  // (54e)
+#include <map>
 
 /**
  * @brief (45) Ray Tracing (prototype): ray-traced sun shadows inside the loaded exterior cells.
@@ -2074,7 +2075,8 @@ private:
 	[[nodiscard]] bool CompileIsLoadingTime() const;
 	[[nodiscard]] bool CompileWithMenuOpen() const;
 	std::array<std::uint64_t, static_cast<std::size_t>(Prewarm::CompileClass::kCount)> compileCounts{};
-	std::vector<std::string> missLogged;
+	std::map<std::string, std::uint32_t> missCounts;  // (54i) per item: how often it was a miss (the log names repeats too)
+	std::uint32_t MissToLog(const std::string& a_key);
 	// (S3.3 C6) The loading-screen top-up (TopUpPrewarm, once per loading screen: TransitionEvents::loadingOpen) and its duration for F7
 	// (consumed by the next row, -1 otherwise); SIGMA at the top-up; async reflection shaders still compiling on the first world frame after a
 	// loading screen (async late).
@@ -2206,6 +2208,7 @@ private:
 	void PairFrameStart();  // Prepass, first: the phases; sets pairRestartThisFrame
 	void PairRestart();     // Prepass, instead of this frame's ray tracing (the switch-off path, then the Backend stopped)
 	void PairFail(const std::string& a_reason);
+	[[nodiscard]] std::string PairOffReason() const;  // (54i) RtWanted() is false: why, for the on-screen message
 	void PairFinish();
 	void DrawPairUI();
 	int pointCaptureFrames = 300;  // (50k) the cap of a capture by duration
@@ -2323,6 +2326,7 @@ private:
 	bool TranslateContract();
 	/// (S4 review S2) ContractForwardCS and records A / B at the given size; false (and vcFault) on a failure. Counted outside the prewarm.
 	bool EnsureContractResources(std::uint32_t a_width, std::uint32_t a_height);
+	bool EnsureContractShader();  // (54i) its shader and constant buffer alone
 	/// (S4 review S2) The prewarm keys of the contract (two when ContractInBuild).
 	void PrewarmContract(std::uint32_t& io_m, std::uint32_t& io_n);
 	/// (S4) Records A / B (t54 / t58) back to null.
