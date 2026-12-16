@@ -922,10 +922,11 @@ void RayTracing::DrawDiagnostics()
 			const char* detail = !bits                  ? "" :
 			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
 			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
+			                    settings.ReflectionsMode != 0 && !backend.ReflectRulesAvailable() ? " Reflections keep the old rules (their shader was rejected by the driver)." :
 			                    !ActorMarks()          ? " The character marks could not be made: your body may shadow your own arms in first person." :
 			                    bits != 3u             ? "" :
-			                    characters.PlayerHoldsItem() ? " Your hand and the item in it are told by identity." :
-			                                             " You hold no separate item: your own lights keep the old distance rule.";
+			                    characters.PlayerHoldsLight() ? " You hold a light: your hand and the item are told by identity." :
+			                                             " You hold no light: other lights on you keep the old distance rule.";
 			ImGui::TextWrapped("Status: %s.%s", why, detail);
 		}
 		ImGui::SeparatorText("Ray Probe");

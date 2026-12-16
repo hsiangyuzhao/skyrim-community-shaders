@@ -1539,15 +1539,6 @@ namespace RayTracingCharacters
 		shape->triangles = out.triangles;
 		shape->remappedVertices = out.remappedVertices;  // (54j)
 		shape->hand = out.hand;                          // (R2)
-		if (!shape->skin) {
-			for (const RE::NiAVObject* node = a_geometry->parent; node && node != a_actor.root.get(); node = node->parent) {
-				const std::string_view nodeName = node->name.c_str() ? node->name.c_str() : "";
-				if (nodeName == "SHIELD" || nodeName == "WEAPON" || nodeName.find(" Hand") != std::string_view::npos) {
-					shape->held = true;
-					break;
-				}
-			}
-		}
 		shape->grouped = out.grouped;
 		if (result == RayTracingCharacterCore::SkinResult::AlphaRecordFailed) {
 			ReleaseShape(a_backend, *shape);
@@ -2063,19 +2054,47 @@ namespace RayTracingCharacters
 		stats_.maxMs = std::max(stats_.maxMs, stats_.lastMs);
 	}
 
-	bool Characters::HoldsLight(std::uint32_t a_key, const double a_pos[3]) const
+	namespace
+	{
+		/// (R2) Below a hand's attach node (SHIELD: torch and shield, WEAPON: a drawn weapon) or a hand bone. Asked every frame: the engine moves a weapon
+		/// between its sheath and its hand.
+		bool UnderHand(const RE::NiAVObject* a_object, const RE::NiAVObject* a_root)
+		{
+			for (const RE::NiAVObject* node = a_object ? a_object->parent : nullptr; node && node != a_root; node = node->parent) {
+				const std::string_view nodeName = node->name.c_str() ? node->name.c_str() : "";
+				if (nodeName == "SHIELD" || nodeName == "WEAPON" || nodeName.find(" Hand") != std::string_view::npos)
+					return true;
+			}
+			return false;
+		}
+
+		void CollectLights(RE::NiAVObject* a_object, std::vector<RE::NiPoint3>& o_lights, int a_depth = 0)
+		{
+			if (!a_object || a_depth > 32)
+				return;
+			if (auto* light = netimmerse_cast<RE::NiLight*>(a_object)) {
+				o_lights.push_back(light->world.translate);
+				return;
+			}
+			if (auto* node = a_object->AsNode())
+				for (auto& child : node->GetChildren())
+					CollectLights(child.get(), o_lights, a_depth + 1);
+		}
+	}
+
+	bool Characters::HoldsLight(std::uint32_t a_key, const double a_pos[3], double a_reach) const
 	{
 		if (std::find(carriedHands_.begin(), carriedHands_.end(), a_key) == carriedHands_.end())
 			return false;
-		return std::any_of(heldItems_.begin(), heldItems_.end(), [&](const HeldItem& a_item) {
-			const double d[3] = { a_pos[0] - a_item.center[0], a_pos[1] - a_item.center[1], a_pos[2] - a_item.center[2] };
-			return a_item.key == a_key && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= a_item.radius * a_item.radius;
+		return std::any_of(heldLights_.begin(), heldLights_.end(), [&](const HeldLight& a_light) {
+			const double d[3] = { a_pos[0] - a_light.position.x, a_pos[1] - a_light.position.y, a_pos[2] - a_light.position.z };
+			return a_light.key == a_key && d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= a_reach * a_reach;
 		});
 	}
 
-	bool Characters::PlayerHoldsItem() const
+	bool Characters::PlayerHoldsLight() const
 	{
-		return playerKey_ != 0 && std::any_of(heldItems_.begin(), heldItems_.end(), [&](const HeldItem& a_item) { return a_item.key == playerKey_; }) &&
+		return playerKey_ != 0 && std::any_of(heldLights_.begin(), heldLights_.end(), [&](const HeldLight& a_light) { return a_light.key == playerKey_; }) &&
 		       std::find(carriedHands_.begin(), carriedHands_.end(), playerKey_) != carriedHands_.end();
 	}
 
@@ -2086,7 +2105,7 @@ namespace RayTracingCharacters
 		o_bones.clear();
 		owners_.clear();
 		carriedHands_.clear();
-		heldItems_.clear();
+		heldLights_.clear();
 		playerKey_ = 0;
 		auto add = [&](const Shape& a_shape, const Actor& a_actor, bool a_npc, std::uint32_t a_owner) {
 			// (S1.1a) The draw: CharacterCore::AddDraw.
@@ -2105,16 +2124,9 @@ namespace RayTracingCharacters
 			shape.replacedBy = a_shape.replacedBy;
 			shape.reuse = a_shape.reuse;
 			// (R2) The carried group: the hand parts and the items held.
-			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || a_shape.held);
-			if (shape.carried && shape.drawable) {
-				if (a_shape.hand) {
-					if (std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end())
-						carriedHands_.push_back(a_owner);
-				} else if (a_shape.geometry) {
-					const auto& bound = a_shape.geometry->worldBound;
-					heldItems_.push_back({ a_owner, { bound.center.x, bound.center.y, bound.center.z }, bound.radius });
-				}
-			}
+			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || (!a_shape.skin && UnderHand(a_shape.geometry.get(), a_actor.root.get())));
+			if (shape.carried && shape.drawable && a_shape.hand && std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end())
+				carriedHands_.push_back(a_owner);
 			RayTracingCharacterCore::DrawActor actor;
 			actor.serial = a_actor.serial;
 			std::copy_n(a_actor.origin, 3, actor.origin);
@@ -2136,6 +2148,13 @@ namespace RayTracingCharacters
 				}
 				if (actor->player)
 					playerKey_ = owner;  // (R2)
+				if (splitCarried_ && list == &actors_ && owner != 0 && actor->root) {
+					std::vector<RE::NiPoint3> lights;
+					for (const char* hand : { "SHIELD", "WEAPON", "NPC L Hand [LHnd]", "NPC R Hand [RHnd]" })
+						CollectLights(actor->root->GetObjectByName(hand), lights);
+					for (const auto& position : lights)
+						heldLights_.push_back({ owner, position });
+				}
 				for (const auto* shapes : { &actor->shapes, &actor->retiringShapes })
 					for (const auto& shape : *shapes)
 						add(*shape, *actor, !actor->player, owner);

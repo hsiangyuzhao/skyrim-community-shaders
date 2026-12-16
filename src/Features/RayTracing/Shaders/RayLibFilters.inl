@@ -998,7 +998,7 @@
 	const float3 flatN = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
 	[branch] if (bestId != 0u)
 	{
-		io_r.smooth = kRecvCard;
+		io_r.smooth = VisIsHair(bestId) ? kRecvHair : kRecvCard;
 		io_r.origin = hitP;
 		io_r.ns = flatN;
 		return true;
@@ -1067,7 +1067,7 @@
 		{
 #if defined(RT_ALPHA)
 			// Hair on its own hair: the old near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
-			if (own && r.smooth == kRecvCard && t < kMismatchTMin && VisIsHair(id)) {
+			if (own && r.smooth == kRecvHair && t < kMismatchTMin && VisIsHair(id)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				continue;
 			}

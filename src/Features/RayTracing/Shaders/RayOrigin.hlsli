@@ -43,6 +43,7 @@ float RayOriginDepthError(float a_r, float a_rNear)
 // blocks, however near. Looked up once per pixel, only for such rays.
 static const float kOwnTolerance = 0.75;  // Visibility.hlsli kBodyOnTolBase: the raster / ray tracing mismatch of animated geometry
 static float3 g_ownP = 0.0;               // the pixel's surface point (camera-relative), set with g_roDepthErr
+static float3 g_ownN = 0.0;               // its geometric normal
 static uint g_ownState = 0u;              // 0 not looked up, 1 found, 2 none
 static float3 g_ownPoint = 0.0;
 
@@ -73,7 +74,8 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 			}
 		}
 	}
-	o_origin = g_ownPoint + dir * (2.0 * g_roTracedErr);
+	// Off the surface by the traced point's error bound, and along the ray past a twin whose normal is the other way round.
+	o_origin = g_ownPoint + (g_ownN + dir) * g_roTracedErr;
 	return g_ownState == 1u;
 }
 #endif  // RAY_ORIGIN_HLSLI

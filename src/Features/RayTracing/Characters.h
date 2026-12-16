@@ -184,9 +184,10 @@ namespace RayTracingCharacters
 		/// (R2) The character table: hands and held items are drawn in their character's carried group (CharacterCore::kCarriedKey). Every frame's
 		/// CollectDraws reads it: no re-capture.
 		void SetSplitCarried(bool a_on) { splitCarried_ = a_on; }
-		/// (R2) Is the light at a_pos (world) at an item that character (Owners' key) holds: inside the item's bound, the character's hand being a part of its own.
-		[[nodiscard]] bool HoldsLight(std::uint32_t a_key, const double a_pos[3]) const;
-		[[nodiscard]] bool PlayerHoldsItem() const;
+		/// (R2) Is the light at a_pos (world) one its carrier (Owners' key) holds: within a_reach of a light below a hand node, the hand being a part of its own.
+		[[nodiscard]] bool HoldsLight(std::uint32_t a_key, const double a_pos[3], double a_reach) const;
+		/// (R2) The player holds a light (and has a hand part): told by identity.
+		[[nodiscard]] bool PlayerHoldsLight() const;
 		[[nodiscard]] std::uint32_t PlayerKey() const { return playerKey_; }
 		/// (53k) "Keep Materials When Characters Refresh": a content-only re-capture keeps the old shape's material and attribute range.
 		void SetKeepMaterials(bool a_on) { keepMaterials_ = a_on; }
@@ -233,14 +234,13 @@ namespace RayTracingCharacters
 		/// (46e) The characters of the last CollectDraws: reference -> key (SkinDraw::owner, 1..), sorted by pointer.
 		[[nodiscard]] const std::vector<std::pair<const void*, std::uint32_t>>& Owners() const { return owners_; }
 		bool splitCarried_ = false;  // (R2) SetSplitCarried
-		struct HeldItem
+		struct HeldLight
 		{
 			std::uint32_t key;
-			double center[3];
-			double radius;
+			RE::NiPoint3 position;
 		};
 		mutable std::vector<std::uint32_t> carriedHands_;  // (R2) the keys with a hand part in their carried group (CollectDraws)
-		mutable std::vector<HeldItem> heldItems_;          // (R2) the items held, with their bounds this frame (CollectDraws)
+		mutable std::vector<HeldLight> heldLights_;        // (R2) the lights below a hand node, this frame (CollectDraws)
 		mutable std::uint32_t playerKey_ = 0;
 		/// After this frame's trace was submitted (or skipped): releases the retiring shapes.
 		void EndFrame(RayTracingRT::Backend& a_backend);
@@ -344,7 +344,6 @@ namespace RayTracingCharacters
 			std::uint32_t triangles = 0;
 			std::uint32_t remappedVertices = 0;  // (54j) CharacterCore::SkinOut
 			bool hand = false;                   // (R2) CharacterCore::SkinOut
-			bool held = false;                   // (R2) a rigid shape under a hand's attach node (SHIELD: torch and shield, WEAPON: drawn weapon, a hand)
 			float samples[kContentSamples * 3]{};
 			bool face = false;
 			RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;

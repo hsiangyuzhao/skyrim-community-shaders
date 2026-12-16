@@ -978,6 +978,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		rays += 1u;
 		// (R1) A world pixel facing the lamp, blocked close to its start: again from the traced surface (RayOrigin.hlsli).
 		g_ownP = P;
+		g_ownN = N;
 		float3 again;
 		[branch] if (blocked && !RecvIsCharacter(recv) && dot(N, dir) > 0.0 && WorldRestart(dir, tHit, kSceneMask, again))
 		{

@@ -571,6 +571,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float depthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 			const float3 startNew = P + N * depthErr;
 			g_ownP = P;
+			g_ownN = N;
 			g_roDepthErr = depthErr;
 			g_roTracedErr = RayOriginTracedError(dist);
 			const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;

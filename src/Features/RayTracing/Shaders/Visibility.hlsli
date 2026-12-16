@@ -604,6 +604,7 @@ static const float kVisNearEps = 0.05;
 #include "RayOrigin.hlsli"
 // BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
 static const uint kRecvCard = 3u;
+static const uint kRecvHair = 5u;    // kRecvCard, and hair
 static const uint kRecvMissed = 4u;  // a marked character pixel without a traced surface at it: no key, no start of its own (RayOrigin.hlsli kMismatchTMin)
 // Remix calcShadowTerminatorOffset maxLength (2 cm): the lift of a large triangle would leak light.
 static const float kTerminatorMaxLift = 1.4;
@@ -679,7 +680,7 @@ float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_t
 {
 	if (RecvHasHorizon(r))
 		return r.origin;
-	if (r.smooth == kRecvCard)
+	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
 		return r.origin + r.ns * (dot(r.ns, dir) >= 0.0 ? a_tracedErr : -a_tracedErr);  // a two-sided card: the light's side
 	return P + N * a_depthErr;
 }

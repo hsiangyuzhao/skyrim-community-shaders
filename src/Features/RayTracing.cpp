@@ -5850,11 +5850,12 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// bit) from last frame's G-buffer masks and motion vectors (both still last frame's here: the G-buffer pass has not cleared them yet).
 	{
 		// (R1 / R2) The new rules read both marks in every trace, in every path (sun, no sun, interior), whatever the old body rules' switches say.
-		if (NewRayStart() && !skinDraws.empty()) {
-			bodyMarkTight = bodyMarkThisFrame ? bodyMarkTight : true;
-			bodyMarkThisFrame = bodyClothMark = true;
-		}
-		const bool bodyMark = std::exchange(bodyMarkThisFrame, false);
+		// Locals: the old rules' own mark state stays as they left it.
+		const bool newMarks = NewRayStart() && !skinDraws.empty();
+		const bool oldMark = std::exchange(bodyMarkThisFrame, false);
+		const bool bodyMark = oldMark || newMarks;
+		const bool markTight = (newMarks && !oldMark) || bodyMarkTight;
+		const bool markActors = newMarks || bodyClothMark;
 		ID3D11ComputeShader* shader = a_prepare;
 		ID3D11ShaderResourceView* bodySrvs[2]{};
 		bool bodyPrevValid = false;  // (53v)
@@ -5890,12 +5891,12 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 				// (53af) D. Skin Mark: Checked Against Last Frame (needs last frame's depth: copied for it too).
 				const bool markCheck = finite && settings.PointBodyMarkCheck;
 				// (53v) No Shadow Ghost Next to Bodies: the tight mark, and last frame's depth for its static-pixel check (copied before this dispatch).
-				cb.Params[1] = bodyMarkTight ? 1.0f : 0.0f;
-				bodyPrevValid = (bodyMarkTight || markCheck) && finite && CopyBodyPrevDepth(a_context, a_width, a_height);
+				cb.Params[1] = markTight ? 1.0f : 0.0f;
+				bodyPrevValid = (markTight || markCheck) && finite && CopyBodyPrevDepth(a_context, a_width, a_height);
 				if (markCheck && bodyPrevValid)
 					cb.Params[0] = 2.0f;
 				cb.Params[2] = bodyPrevValid ? 1.0f : 0.0f;
-				cb.Params[3] = bodyClothMark ? 1.0f : 0.0f;  // (53w) the actor mark (Lighting's Masks.y = 0.5) into DepthMask bit 1
+				cb.Params[3] = markActors ? 1.0f : 0.0f;  // (53w) the actor mark (Lighting's Masks.y = 0.5) into DepthMask bit 1
 				bodyMarkCB->Update(cb);
 				shader = body;
 			}
@@ -6773,7 +6774,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	{
 		auto* playerCamera = RE::PlayerCamera::GetSingleton();
 		// (R2) In first person too once the player's hand and held item are told by identity (the carried group).
-		config.playerCarrier = playerCamera && (!playerCamera->IsInFirstPerson() || (NewCharacterTable() && characters.PlayerHoldsItem()));
+		config.playerCarrier = playerCamera && (!playerCamera->IsInFirstPerson() || (NewCharacterTable() && characters.PlayerHoldsLight()));
 	}
 	// (53z) The Ray Probe: a probe frame labels every source slot (its light list).
 	const bool labelSlots = rayProbeEnabled && rayProbeRequested.load();
@@ -6790,7 +6791,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
 	// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
 	RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
-	// (R2) A light at an item its carrier holds (inside the item's bound): the traces skip the carried group by identity (Visibility.hlsli VisCarrierSkip).
+	// (R2) A light its carrier holds (within the carrier clearance of a light below a hand node): the traces skip the carried group by identity (Visibility.hlsli VisCarrierSkip).
 	// Every other light of a carrier (a spell, glowing armour) keeps the carrier clearance; the player's in first person the exclusion of the player.
 	// Set after the selection: its outputs stay comparable with the frozen selector's.
 	if (NewCharacterTable()) {
@@ -6802,7 +6803,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			if (owner == 0)
 				continue;
 			const double at[3] = { source.posRadius[0] + a_camX, source.posRadius[1] + a_camY, source.posRadius[2] + a_camZ };
-			if (characters.HoldsLight(owner, at)) {
+			if (characters.HoldsLight(owner, at, std::clamp(settings.CarrierClearance, 0.0f, 64.0f))) {
 				source.info[3] |= kPointSourceCarriedHand;
 			} else if (firstPerson && owner == characters.PlayerKey()) {
 				source.info[0] |= RayTracingPointLights::kSourceNoPlayer;

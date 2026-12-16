@@ -1655,6 +1655,8 @@ namespace RayTracingRT
 		void PrepareMaterialResources(std::uint32_t a_frame);
 		[[nodiscard]] bool MaterialsEnabled() const { return materialsEnabled_; }
 		/// The RT_MATERIAL variants of the reflection shader exist.
+		/// (R1 / R2) Every reflection variant has its new-rules twin.
+		[[nodiscard]] bool ReflectRulesAvailable() const { return !ReflectAvailable() || (reflectRulesPipeline_[0] && reflectRulesPipeline_[1] && reflectRulesPipeline_[2] && reflectRulesPipeline_[3]); }
 		[[nodiscard]] bool MaterialTraceAvailable() const { return ReflectAvailable() && reflectMatPipeline_ != nullptr; }
 		/// A material for one shape: its diffuse texture (copied once into a 128x128 RGBA8 page layer, shared by every material using it) and
 		/// texcoord transform (offset xy, scale zw). kNoMaterial when not enabled / refused (counted). Counted per user (ReleaseMaterial).

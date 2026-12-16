@@ -68,7 +68,6 @@ static const uint kFlagCharNearest = 32768u;
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
 #include "RayOrigin.hlsli"  // (R1)
-static float3 g_sunSideN = 0.0;  // the pixel's geometric normal (SunOrigin)
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -453,14 +452,14 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 	{
 		g_sunCharOrigin = ReceiverStart(g_sunRecv, P, N, g_roDepthErr, g_roTracedErr, L);
 		g_ownP = P;
-		g_sunSideN = N;
+		g_ownN = N;
 		return SceneStart(P, N, g_roDepthErr);
 	}
 #else
 	[branch] if (((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u)
 	{
 		g_ownP = P;
-		g_sunSideN = N;
+		g_ownN = N;
 		return P + N * g_roDepthErr;
 	}
 #endif
@@ -562,7 +561,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	const bool worldPixel = ((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u;
 #endif
 	float3 again;
-	[branch] if (worldPixel && blocked && dot(g_sunSideN, dir) > 0.0 && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
+	[branch] if (worldPixel && blocked && dot(g_ownN, dir) > 0.0 && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
 	{
 #if defined(RT_ALPHA)
 		[branch] if (closest)
