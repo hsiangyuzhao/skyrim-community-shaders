@@ -452,21 +452,11 @@ void RenderDoc::DrawSettings()
 	// Track section visibility for intelligent cache refreshing
 	bool isSectionVisible = false;
 
-	// Include enable toggle and annotation forcing logic here
-	bool prevRenderDocCapture = enableRenderDocCapture;
-	if (ImGui::Checkbox("Enable RenderDoc Capture", &enableRenderDocCapture)) {
-		if (enableRenderDocCapture && !prevRenderDocCapture) {
-			globals::state->useFrameAnnotations = globals::state->frameAnnotations;
-			globals::state->frameAnnotations = true;
-		}
-		if (!enableRenderDocCapture && prevRenderDocCapture) {
-			globals::state->frameAnnotations = globals::state->useFrameAnnotations;
-		}
-	}
+	ImGui::Checkbox("Enable RenderDoc Capture", &enableRenderDocCapture);
 
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Enable RenderDoc frame capture for providing debug captures to the Community Shaders team.");
-		ImGui::Text("Enabling capture will force-enable frame annotations for easier debugging and will restore the previous setting when disabled.");
+		ImGui::Text("While RenderDoc is loaded, frame annotations are on (Advanced > Developer > Frame Annotations itself is not changed).");
 		// (53k) RenderDoc mode
 		ImGui::Text("Needs a restart (RenderDoc is loaded at startup, before the game's graphics device is made).");
 		ImGui::Text("While it is loaded: no DLSS, DLSS-G frame generation or Ray Reconstruction, no FSR (TAA instead), no Streamline;");

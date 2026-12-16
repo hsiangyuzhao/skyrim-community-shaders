@@ -41,6 +41,8 @@ public:
 	/// right gate for load-order-sensitive decisions like skipping the Streamline
 	/// interposer (Upscaling loads before RenderDoc in the feature list).
 	bool IsCaptureEnabled() const { return enableRenderDocCapture; }
+	/// (54k) RenderDoc mode turns frame annotations on only while RenderDoc is really loaded; the saved setting is never changed.
+	bool ForcesFrameAnnotations() const { return enableRenderDocCapture && IsLoaded(); }
 	/// (53k, upstream 15dc9d0de) renderdoc.dll is in the process, loaded by us (EarlyLoad) or injected by the RenderDoc UI. Fixed once
 	/// EarlyLoad ran (before any IAT patch and any feature Load); before that it asks the OS each time.
 	static bool IsLoaded();
