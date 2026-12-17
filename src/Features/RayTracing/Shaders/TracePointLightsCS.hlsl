@@ -2183,7 +2183,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		stickyThreshold = threshold;
 	}
 	// (R6, spec-r6-r8 2.3) C_x and the band weights before any slot ray. The slots-to-be: ranked, at the floor, slots 4 - 5 only with PLWide (the
-	// slot loop's own rules in the new arm). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
+	// slot loop's own rules in the new arm; an extra rank past K only where the pixel is crowded: its light holds kExtraShare of the pixel's point
+	// light, the meaning of "Extra Lights Where Crowded" (48c), without the old arm's memory of last frame. Measured 2026-12-18 (replay,
+	// Breezehome pairs): without that test the extra ranks 4 - 5 were traced 5 x as often and the point dispatch cost +33 - 36 %; a light it
+	// leaves out is unslotted (it sets C_x and reads the ratio), so the band stays continuous). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
 	// ranked entry under the floor; a group-only source), at least the floor. A slot whose quantized band weight is 0 shows R alone (the resolve
 	// reads w = code / 31), so its own ray has no value in the picture: it is not traced and joins the group with g = p C (cost, step 5 item 4).
 	// The group weights use the quantized w, so the resolve's w and the group's (p - w) C match exactly (the 2.3 expectation identity).
@@ -2195,7 +2198,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		float cxr = outC;
 		[unroll] for (uint ck = 0u; ck < 6u; ++ck)
 		{
-			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide);
+			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide) && (ck < K || bestC[ck] >= total * kExtraShare);
 			if (bestIdx[ck] != 0u && !planned)
 				cxr = max(cxr, bestC[ck]);
 		}
@@ -2231,7 +2234,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		r6Cx = max(cxr, threshold);
 		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
 		{
-			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide))
+			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || bestC[bk] >= total * kExtraShare))
 			{
 				const float pk = float((Sources[bestIdx[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
 				r6Band |= min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u) << (5u * bk);
@@ -2328,7 +2331,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[branch] if (k >= K)
 		{
 			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (!firstK && !r6 && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))  // (R6) no share cut: the floor above
+			if (!firstK && bestC[k] < total * (r6 ? kExtraShare : (wasHere ? kExtraShare * 0.5 : kExtraShare)))  // (R6) the extra ranks keep their crowding test (no memory)
 				continue;
 			if (k >= 4u) {
 				extraWideWant = true;
