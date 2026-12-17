@@ -45,6 +45,8 @@
 #include "RayTracing/TraceFogLightsCS.dxil.h"
 #include "RayTracing/TraceFogSunAlphaCS.dxil.h"
 #include "RayTracing/TraceFogSunCS.dxil.h"
+#include "RayTracing/TraceFogWaterAlphaCS.dxil.h"
+#include "RayTracing/TraceFogWaterCS.dxil.h"
 // (S3.1a C5) Count Unanswered Lights: the count variants (RT_COUNT_UNANSWERED).
 #include "RayTracing/TraceHairCountCS.dxil.h"
 #include "RayTracing/TracePointLightsAlphaCountCS.dxil.h"
@@ -542,6 +544,9 @@ namespace RayTracingRT
 				for (std::uint32_t k = 1; k < 4; ++k)
 					device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynFog + set * 4 + k));
 			}
+			// (R8) The fog tables' water ranges (surface SRV t6, own lights UAV u3; filled while Water This Frame has its textures).
+			CreateFogCounter();  // (R8 telemetry) the counters (u4), written with the water ranges
+			WriteWaterOwnDescriptors();
 			// (50d) The point trace's blue noise (t10, raw buffer; filled once it is loaded, EnsurePointBlueNoise).
 			D3D12_SHADER_RESOURCE_VIEW_DESC nullRaw{};
 			nullRaw.Format = DXGI_FORMAT_R32_TYPELESS;
@@ -652,6 +657,8 @@ namespace RayTracingRT
 		ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[16].NumDescriptors = 1;
 		ranges[16].BaseShaderRegister = 9;
+		// (merge refactor-d2) slot 47 (offset 45): the R8 fog water / counter slots are 40-42 and 44-46 (two fog sets, stride 4).
+		static_assert(kDynPointBand > kDynFogCount + 4 && kDynPointBand < kDynamicDescriptors);
 		ranges[16].OffsetInDescriptorsFromTableStart = kDynPointBand - kDynPoint;
 		ranges[15].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[15].NumDescriptors = 1;
@@ -3133,7 +3140,7 @@ namespace RayTracingRT
 	{
 		// Its own root signature: constants b0 (48), TLAS t0 (2), table (depth t5, sun u0, light vis u1, light ids u2) (1), sources t1 (2);
 		// the alpha-tested variants also records t2 (2), texcoords t3 (2), table (copy layers t4, bindless t0 space1) (1), s0. 58 DWORDs.
-		D3D12_DESCRIPTOR_RANGE ranges[2]{};
+		D3D12_DESCRIPTOR_RANGE ranges[5]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 5;
@@ -3142,6 +3149,23 @@ namespace RayTracingRT
 		ranges[1].NumDescriptors = 3;
 		ranges[1].BaseShaderRegister = 0;
 		ranges[1].OffsetInDescriptorsFromTableStart = 1;
+		// (R8) Water This Frame: the surface SRV t6 and the own-lights UAV u3, at kDynFogWater (set 0: offset 19 from kDynFog; set 1: kDynFog + 4 + 19). Ranges inside
+		// the existing table: the root signature stays 58 DWORDs.
+		static_assert(kDynFogWater - kDynFog == 19 && kDynFogWater + 5 < kDynamicDescriptors);
+		ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[2].NumDescriptors = 1;
+		ranges[2].BaseShaderRegister = 6;
+		ranges[2].OffsetInDescriptorsFromTableStart = kDynFogWater - kDynFog;
+		ranges[3].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[3].NumDescriptors = 1;
+		ranges[3].BaseShaderRegister = 3;
+		ranges[3].OffsetInDescriptorsFromTableStart = kDynFogWater - kDynFog + 1;
+		// (R8 telemetry) The counters, UAV u4 (raw buffer) at kDynFogCount (set 0: offset 21; set 1: kDynFog + 4 + 21). Inside the same table: still 58 DWORDs.
+		static_assert(kDynFogCount - kDynFog == 21 && kDynFogCount + 4 < kDynamicDescriptors);
+		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[4].NumDescriptors = 1;
+		ranges[4].BaseShaderRegister = 4;
+		ranges[4].OffsetInDescriptorsFromTableStart = kDynFogCount - kDynFog;
 		D3D12_DESCRIPTOR_RANGE alphaRanges[2]{};
 		alphaRanges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		alphaRanges[0].NumDescriptors = 1;
@@ -3165,7 +3189,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 2;
+		params[2].DescriptorTable.NumDescriptorRanges = 5;  // (R8) + the water ranges and the counters
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
@@ -3213,6 +3237,8 @@ namespace RayTracingRT
 			{ g_TraceFogSunAlphaCS, sizeof(g_TraceFogSunAlphaCS), &fogSunAlphaPipeline_, "sun (alpha-tested)" },
 			{ g_TraceFogLightsCS, sizeof(g_TraceFogLightsCS), &fogLightPipeline_, "point lights" },
 			{ g_TraceFogLightsAlphaCS, sizeof(g_TraceFogLightsAlphaCS), &fogLightAlphaPipeline_, "point lights (alpha-tested)" },
+			{ g_TraceFogWaterCS, sizeof(g_TraceFogWaterCS), &fogWaterPipeline_, "water lights (R8)" },
+			{ g_TraceFogWaterAlphaCS, sizeof(g_TraceFogWaterAlphaCS), &fogWaterAlphaPipeline_, "water lights (R8, alpha-tested)" },
 		};
 		for (const auto& v : variants) {
 			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
@@ -3340,15 +3366,22 @@ namespace RayTracingRT
 		// Its own list (same allocator as the prep / trace / RTAO / reflection lists, all closed by now), submitted last, signalling the
 		// fourth fence. Every shared texture is in COMMON between lists.
 		stats_.fogTracedLastFrame = stats_.fogSunLastFrame = stats_.fogLightsLastFrame = false;
+		stats_.waterOwnLastFrame = false;  // (R8)
 		const FogInput* fog = a_input.fog;
+		a_context.fogCounted = false;  // (R8 telemetry)
 		if (!fog || !FogAvailable() || !fogFence_ || !fogFence11_ || !a_context.fogList || !depthMask_.resource12 || !tlas_)
 			return false;
 		const std::uint32_t set = fog->set & 1u;
-		if (!FogTexturesReady(fog->constants.grid[0], fog->constants.grid[1], fog->constants.grid[2]) || !fogLightVis_[set].resource12 || !fogLightId_[set].resource12)
+		// (R8) Water This Frame: the water's own lights may run without the fog (its textures then are not needed).
+		const bool fogTex = (fog->sun || fog->lights) && FogTexturesReady(fog->constants.grid[0], fog->constants.grid[1], fog->constants.grid[2]) &&
+		                    fogLightVis_[set].resource12 && fogLightId_[set].resource12;
+		const bool water = fog->water && fogWaterPipeline_ && waterSurface_.resource12 && waterOwn_.resource12 && a_input.pointLights && a_context.pointBuffer &&
+		                   stats_.pointTracedLastFrame;
+		if (!fogTex && !water)
 			return false;
-		const bool lights = fog->lights && a_input.pointLights && a_context.pointBuffer && stats_.pointTracedLastFrame;
-		const bool sun = fog->sun;
-		if (!sun && !lights)
+		const bool lights = fogTex && fog->lights && a_input.pointLights && a_context.pointBuffer && stats_.pointTracedLastFrame;
+		const bool sun = fogTex && fog->sun;
+		if (!sun && !lights && !water)
 			return false;
 		auto* list = a_context.fogList.Get();
 		HRESULT hr;
@@ -3358,13 +3391,19 @@ namespace RayTracingRT
 		}
 		ID3D12DescriptorHeap* heaps[] = { descriptorHeap_.Get() };
 		list->SetDescriptorHeaps(1, heaps);
-		D3D12_RESOURCE_BARRIER pre[4] = {
+		// (R8) The fog atlases only with the fog (always, before R8), then the water textures.
+		D3D12_RESOURCE_BARRIER pre[6] = {
 			Transition(depthMask_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
 			Transition(fogSun_[set].resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 			Transition(fogLightVis_[set].resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 			Transition(fogLightId_[set].resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 		};
-		list->ResourceBarrier(4, pre);
+		UINT preCount = fogTex ? 4u : 1u;
+		if (water) {
+			pre[preCount++] = Transition(waterSurface_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			pre[preCount++] = Transition(waterOwn_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		}
+		list->ResourceBarrier(preCount, pre);
 		TsBegin(list, a_index, Schedule::TsLayout::Pair::kFog);  // (S3.3 C3) after the four transitions: exact
 		list->SetComputeRootSignature(fogRootSignature_.Get());
 		list->SetComputeRoot32BitConstants(0, sizeof(FogTraceConstants) / 4, &fog->constants, 0);
@@ -3389,13 +3428,36 @@ namespace RayTracingRT
 			list->SetPipelineState(alpha && fogLightAlphaPipeline_ ? fogLightAlphaPipeline_.Get() : fogLightPipeline_.Get());
 			list->Dispatch(((gx + 1) / 2 + 7) / 8, ((gy + 1) / 2 + 7) / 8, (gz + kSlicesPerThread - 1) / kSlicesPerThread);
 		}
-		D3D12_RESOURCE_BARRIER post[4] = {
+		if (water) {
+			// (R8) The water's own lights: one thread per render pixel (TraceFogCS FOG_WATER), with its own constants.
+			const auto& wc = fog->waterConstants;
+			list->SetComputeRoot32BitConstants(0, sizeof(FogTraceConstants) / 4, &wc, 0);
+			list->SetComputeRootShaderResourceView(3, a_context.pointBuffer->GetGPUVirtualAddress());
+			list->SetPipelineState(alpha && fogWaterAlphaPipeline_ ? fogWaterAlphaPipeline_.Get() : fogWaterPipeline_.Get());
+			const auto w = static_cast<std::uint32_t>(wc.renderSize[0]), h = static_cast<std::uint32_t>(wc.renderSize[1]);
+			list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+		}
+		// (R8 telemetry) The R8 kernels' counters to this context's read-back slot (CollectFogCounts). The old arm's list does not copy.
+		const bool counted = fogCounter_ && fogCounterReadback_ && (water || (lights && (fog->constants.grid[3] & kFogFlagRest) != 0u));
+		if (counted) {
+			D3D12_RESOURCE_BARRIER toCopy = Transition(fogCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			list->ResourceBarrier(1, &toCopy);
+			list->CopyBufferRegion(fogCounterReadback_.Get(), sizeof(std::uint32_t) * kFogCountWords * a_index, fogCounter_.Get(), 0, sizeof(std::uint32_t) * kFogCountWords);
+			D3D12_RESOURCE_BARRIER toUav = Transition(fogCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			list->ResourceBarrier(1, &toUav);
+		}
+		D3D12_RESOURCE_BARRIER post[6] = {
 			Transition(depthMask_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
 			Transition(fogSun_[set].resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 			Transition(fogLightVis_[set].resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 			Transition(fogLightId_[set].resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 		};
-		list->ResourceBarrier(4, post);
+		UINT postCount = fogTex ? 4u : 1u;
+		if (water) {
+			post[postCount++] = Transition(waterSurface_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+			post[postCount++] = Transition(waterOwn_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+		}
+		list->ResourceBarrier(postCount, post);
 		TsEnd(list, a_index, Schedule::TsLayout::Pair::kFog);
 		TsResolve(list, a_index, TsBit(Schedule::TsLayout::Pair::kFog));  // (S3.3 review SF1) the end of the fog list
 		if (FAILED(hr = list->Close())) {
@@ -3406,6 +3468,8 @@ namespace RayTracingRT
 		stats_.fogSunLastFrame = sun;
 		stats_.fogLightsLastFrame = lights;
 		stats_.fogSetLastFrame = set;
+		stats_.waterOwnLastFrame = water;  // (R8)
+		a_context.fogCounted = counted;
 		return true;
 	}
 
@@ -3610,6 +3674,9 @@ namespace RayTracingRT
 		}
 		fogGridX_ = fogGridY_ = fogGridZ_ = 0;
 		fogBytes_ = 0;
+		ReleaseFogCounter();  // (R8 telemetry)
+		waterSurface_ = {};  // (R8)
+		waterOwn_ = {};
 		fogFault_.clear();
 		fogFence11_.Reset();
 		fogFence_.Reset();
@@ -4222,6 +4289,7 @@ namespace RayTracingRT
 		auto& context = contexts_[a_index];
 		CollectDebugProbe(a_index);  // (53z) a probe frame's record and pixel copies
 		CollectScopeTimestamps(a_index);  // (S3.3 C3)
+		CollectFogCounts(a_index);  // (R8 telemetry)
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
 		const bool pointPending = context.pointPending;
@@ -5852,6 +5920,20 @@ namespace RayTracingRT
 		context.fenceValue = doneValue;
 		lastSubmitted_ = doneValue;
 		prepared_ = false;  // (45n) the kept context now has its done value
+		// (R8, spec-r6-r8 4.2.2) Fog This Frame / Water This Frame: the fog list right behind the sun and the point lights (it needs only the depth mask,
+		// the TLAS and the sources), before RTAO and the reflections, so the D3D11 side can read it in this frame (EHF's pass after FinishPrepass,
+		// the water draws). Its own fence as before. Off: last, as 49b.
+		const bool fogEarly = fogFrame && (a_input.fog->thisFrame || a_input.fog->water);
+		stats_.fogThisFrameLastFrame = fogFrame && a_input.fog->thisFrame;  // the fog grid of this frame (its reader is this frame's EHF pass)
+		if (fogEarly) {
+			QueueExecute(QueueStep::Fog, context.fogList.Get());
+			const std::uint64_t fogValue = ++fogFenceValue_;
+			if (FAILED(hr = QueueSignal(fogFence_.Get(), fogValue, "D3D12 queue Signal (fog)")))
+				return Fail("D3D12 queue Signal (fog)", hr);
+			context.fogFenceValue = fogValue;
+			pendingFogWait_ = fogValue;
+			stats_.fogFenceLastFrame = fogValue;
+		}
 		// (46f) RTAO right behind the trace, signalling the second fence (the D3D11 queue waits for it only right
 		// before the AO is used: WaitForAO). Not part of doneValue: rt_sync waits for the sun / point lights alone.
 		if (aoFrame) {
@@ -5882,7 +5964,7 @@ namespace RayTracingRT
 		}
 		// (49b) The fog rays last (behind the reflection list / RTAO / the trace), signalling the fourth fence: no D3D11 pass of this frame
 		// waits for them; the volumetric fog reads them next frame (WaitForFog, or the guard above before the next ready signal).
-		if (fogFrame) {
+		if (fogFrame && !fogEarly) {
 			QueueExecute(QueueStep::Fog, context.fogList.Get());
 			const std::uint64_t fogValue = ++fogFenceValue_;
 			if (FAILED(hr = QueueSignal(fogFence_.Get(), fogValue, "D3D12 queue Signal (fog)")))

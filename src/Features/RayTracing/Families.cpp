@@ -11,8 +11,8 @@ namespace
 		false,  // R6 light selection: steps 4 - 5
 		false,  // R7 foliage and fur: steps 2 - 3
 		false,  // R7 characters beyond the limit: step 6
-		false,  // R8 fog this frame: step 7
-		false,  // R8 water this frame: step 8
+		true,   // R8 fog this frame: step 7
+		true,   // R8 water this frame: step 8
 	};
 }
 
@@ -31,6 +31,19 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 		                                        "New Rules: Ray Start is switched off (every family needs it)";
 	if (!kBuilt[f])
 		return "not in this build yet";
+	// (R8) What the producer needs at run time.
+	if (a_family == Family::kFogThisFrame && !backend.FogAvailable())
+		return "the ray-traced fog shaders are not available";
+	if (a_family == Family::kWaterThisFrame) {
+		if (!PointLightsOn())
+			return "Point Light Shadows are off";
+		if (!pointWaterOn)
+			return "Point Light Shadows on Water failed this session";
+		if (!backend.WaterOwnAvailable())
+			return "its ray query shader was not created (see the log)";
+		if (waterSurfFailed)
+			return "its water surface shaders could not be made (see the log)";
+	}
 	return nullptr;
 }
 
@@ -87,6 +100,11 @@ void RayTracing::DrawFamilyItem(Family a_family)
 	}
 	const char* why = FamilyWhyNot(a_family);
 	ImGui::TextWrapped("Status: %s.", why ? std::format("not running: {}", why).c_str() : "running");
+	if (!why) {
+		const std::string detail = R8StatusDetail(a_family);  // (R8) what ran last frame
+		if (!detail.empty())
+			ImGui::TextWrapped("%s", detail.c_str());
+	}
 }
 
 namespace

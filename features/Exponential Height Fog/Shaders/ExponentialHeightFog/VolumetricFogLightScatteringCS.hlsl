@@ -456,7 +456,7 @@ float3 AccumulateLocalLightScattering(uint3 coord, float3 cellOffset, float3 pos
 			const uint rtId = RTFogVis::LightId(clusteredLightIndex);
 			bool rtFound;
 			[branch] if (rtId != 0u)
-				lightColor *= RTFogVis::LightVisibility(RTFogVis::PackSlots(RTFogVis::RTFogLightId.Load(int4(coord.xy / 2u, coord.z, 0)), RTFogVis::RTFogLightVis.Load(int4(coord.xy / 2u, coord.z, 0))), rtId, rtFound);
+				lightColor *= RTFogVis::LightVisibilityFroxel(RTFogVis::PackSlots(RTFogVis::RTFogLightId.Load(int4(coord.xy / 2u, coord.z, 0)), RTFogVis::RTFogLightVis.Load(int4(coord.xy / 2u, coord.z, 0))), rtId, rtFound);
 		}
 #	endif
 		localScattering += lightColor * phase;

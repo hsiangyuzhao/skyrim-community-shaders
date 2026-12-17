@@ -57,6 +57,9 @@ namespace RTFogVis
 			v.x | (v.y << 8) | (v.z << 16) | (v.w << 24));
 	}
 
+	/// (R8, spec-r6-r8 4.2.5) Slot id of the rest ratio (TraceFogCS kRestId): the visibility of all the froxel's other lights together (Fog This Frame).
+	static const uint kRestId = 127u;
+
 	/// The visibility of source `a_id` among packed slots; a_found = it is one of them.
 	float LightVisibility(uint2 a_slots, uint a_id, out bool a_found)
 	{
@@ -68,6 +71,35 @@ namespace RTFogVis
 				v = float((a_slots.y >> (8u * k)) & 0xFFu) / 255.0;
 				a_found = true;
 			}
+		}
+		return v;
+	}
+
+	/// As LightVisibility, for the froxel grid's slots only (never a pixel's point-light slots). (R8) A source in no slot reads the rest ratio when the
+	/// slots hold one (a_found then true); without it (the old arm) exactly as LightVisibility.
+	float LightVisibilityFroxel(uint2 a_slots, uint a_id, out bool a_found)
+	{
+		float v = 1.0;
+		float rest = 1.0;
+		bool restFound = false;
+		a_found = false;
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+		{
+			const uint slotId = (a_slots.x >> (8u * k)) & 0xFFu;
+			const float slotV = float((a_slots.y >> (8u * k)) & 0xFFu) / 255.0;
+			if (a_id != 0u && slotId == a_id) {
+				v = slotV;
+				a_found = true;
+			}
+			if (slotId == kRestId) {
+				rest = slotV;
+				restFound = true;
+			}
+		}
+		[flatten] if (!a_found && restFound && a_id != 0u)
+		{
+			v = rest;
+			a_found = true;
 		}
 		return v;
 	}

@@ -39,6 +39,7 @@ namespace Schedule
 		kWaterPrep,     // S14 D3D11 WaterPrepCS (run by the water draw's own hook)
 		kReflectShade,  // S15 D3D11 ReflectShadeCS / RT smoothing (inside the SSRT specular acquire)
 		kOwnFeature,    // S16 SSRT / SSGI / EHF denoisers (their features schedule them)
+		kFogThisFrame,  // S7b (R8) D3D12 fog list right behind the point lights, read by EHF's froxel pass in the same frame (Fog This Frame)
 		kCount
 	};
 	inline constexpr std::size_t kStepCount = static_cast<std::size_t>(Step::kCount);
@@ -55,6 +56,7 @@ namespace Schedule
 		kWaterDraw,          // the water draws (OnDrawStatesApplied)
 		kFogNextFrame,       // EHF's froxel pass, next frame (AcquireFogTrace)
 		kOwnFeature,         // another feature's composite
+		kFogThisFrame,       // (R8) EHF's froxel pass after FinishPrepass, this frame (AcquireFogTrace)
 		kCount
 	};
 	inline constexpr std::size_t kConsumerCount = static_cast<std::size_t>(Consumer::kCount);
@@ -168,6 +170,8 @@ namespace Schedule
 			{ S::kReflection, N, N } },
 		{ Step::kOwnFeature, "S16 SSRT / SSGI / fog denoisers", false, Consumer::kOwnFeature, Carrier::kCallOrder, Check::kStatic, {}, { B::kSsrt, B::kSsgi, B::kFroxel },
 			{ S::kSsrtSpec, S::kSsrtDiff, S::kSsgi } },
+		{ Step::kFogThisFrame, "S7b fog this frame", true, Consumer::kFogThisFrame, Carrier::kByConsumer, Check::kRuntime, { D::kFog, D::kNone, D::kNone }, { B::kFroxel },
+			{ S::kFroxel, N, N } },
 	} };
 
 	[[nodiscard]] constexpr const StepRow& Get(Step a_step) { return kSteps[static_cast<std::size_t>(a_step)]; }
@@ -181,13 +185,17 @@ namespace Schedule
 	[[nodiscard]] constexpr Node StepNode(Step a_s) { return { false, static_cast<std::uint8_t>(a_s) }; }
 	[[nodiscard]] constexpr Node ConsumerNode(Consumer a_c) { return { true, static_cast<std::uint8_t>(a_c) }; }
 
-	/// Today's order (LatchFrame -> Prepass -> FinishPrepass -> StartDeferred -> DeferredPasses -> the water draws; the fog is read next frame).
+	/// Today's order (LatchFrame -> Prepass -> FinishPrepass -> StartDeferred -> DeferredPasses -> the water draws; the fog is read next frame). (R8) Fog This Frame: its
+	/// list right behind the point lights (S7b), read by EHF after FinishPrepass, before the opaque pass. Both fog rows are listed; one runs per frame.
 	inline constexpr std::array kFrameOrder = {
 		StepNode(Step::kEarlyPrep),
 		StepNode(Step::kBuilds),
 		ConsumerNode(Consumer::kTraceList),
 		StepNode(Step::kTrace),
 		StepNode(Step::kPoint),
+#ifndef S33_MUTATE_FOG  // (R8; schedule_test mutation: the fog list after the froxel pass)
+		StepNode(Step::kFogThisFrame),
+#endif
 		StepNode(Step::kAONormalPrep),
 		ConsumerNode(Consumer::kD3D12AoList),
 		StepNode(Step::kAO),
@@ -200,6 +208,10 @@ namespace Schedule
 		StepNode(Step::kPointDenoise),
 		StepNode(Step::kRemainder),
 		StepNode(Step::kHairBind),
+		ConsumerNode(Consumer::kFogThisFrame),
+#ifdef S33_MUTATE_FOG
+		StepNode(Step::kFogThisFrame),
+#endif
 		ConsumerNode(Consumer::kOpaqueLighting),
 #ifdef S33_MUTATE_ORDER
 		StepNode(Step::kSunDenoise),
@@ -239,7 +251,7 @@ namespace Schedule
 				return false;
 		return true;
 	}
-#ifndef S33_MUTATE_ORDER
+#if !defined(S33_MUTATE_ORDER) && !defined(S33_MUTATE_FOG)
 	static_assert(OrderMeetsDeadlines(), "Schedule::kFrameOrder must meet every step's deadline (no reordering in S3.3)");
 #endif
 

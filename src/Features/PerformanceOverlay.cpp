@@ -372,6 +372,10 @@ namespace
 			return "Ray-traced lamp shadows: remainder denoiser";
 		case B::RayTracingContractTranslate:  // (S4)
 			return "Ray-traced lamp shadows: visibility records";
+		case B::RayTracingFogSync:  // (R8)
+			return "Ray-traced fog: waiting for the trace";
+		case B::RayTracingWaterSurface:  // (R8)
+			return "Ray-traced lamp shadows: water surface";
 		case B::RayTracingAONormalPrep:  // (47l)
 			return "Ray-traced AO: normal prep";
 		case B::SoftSunShadows:  // (53b)
@@ -402,6 +406,8 @@ namespace
 		Util::GpuBucket::RayTracingPointFix,
 		Util::GpuBucket::RayTracingPointRemainder,
 		Util::GpuBucket::RayTracingContractTranslate,  // (S4)
+		Util::GpuBucket::RayTracingFogSync,       // (R8)
+		Util::GpuBucket::RayTracingWaterSurface,
 	};
 
 	/// A table label without the ':' the tables append.
@@ -4440,6 +4446,11 @@ void PerformanceOverlay::DrawCompactSummary(const PerfView::ViewConfig& a_cfg)
 				} else if (!settings.ShowDrawCalls) {
 					ImGui::SameLine(0.0f, 12.0f);
 					ImGui::TextDisabled("(cost: turn on \"Measure time per effect\")");
+				}
+				// (R8 telemetry) New Rules: Fog This Frame / Water This Frame, next to the cost (F7 / F12 record the same values whatever is shown here).
+				if (const std::string r8 = rt.R8OverlayLine(); !r8.empty()) {
+					ImGui::TextDisabled("%s", r8.c_str());
+					tooltip("F7 columns fog_sync_gpu_ms, fog_age, fog_ratio_used, water_unanswered, water_surface_gpu_ms / _cpu_ms; F12: fog_water_r8.");
 				}
 			}
 		}

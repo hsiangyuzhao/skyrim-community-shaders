@@ -38,6 +38,11 @@ struct ExponentialHeightFog : Feature
 	/// (batch 38, A1) Builds the froxel volumes: conservative depth, medium, light scattering
 	/// (with temporal reprojection) and front-to-back integration, near then far grid.
 	virtual void Prepass() override;
+	/// (R8, specs\spec-r6-r8.md 4.2) "New Rules: Fog This Frame" (Ray Tracing): publishes this frame's grid before Ray Tracing's prepass, so its
+	/// fog list traces this frame's grid right behind the point lights; Prepass then does nothing and LatePrepass (Deferred::PrepassPasses,
+	/// after Ray Tracing's FinishPrepass) builds the volumes from that trace. Off: Prepass as before, LatePrepass a no-op.
+	virtual void EarlyPrepass() override;
+	void LatePrepass();
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json& o_json) override;
@@ -332,6 +337,9 @@ private:
 	bool rtHistorySun = false, rtHistoryLights = false;
 	uint32_t rtLastFlags = 0;      // the flags of the last build (panel)
 	uint32_t rtLastFrame = UINT32_MAX;
+	bool rtLateThisFrame = false;                // (R8) this frame's volumes are built in LatePrepass (Fog This Frame)
+	uint32_t rtLateFrame = UINT32_MAX;
+	void RunPrepass(bool a_late);  // the volume build (Prepass before R8); a_late: the grid was published by EarlyPrepass
 	void CreateRTFogResources(const DirectX::XMUINT4& a_gridSize);
 	void ReleaseRTFogResources();
 	/// Runs the filter (when there is anything to filter), uploads the shared data, binds t47 / t48 / t49 / t52 for the CS stage.

@@ -509,6 +509,17 @@ nlohmann::json RayTracing::DescribeJson() const
 		{ "sync_gpu_ms", Util::GpuPassTimers::GetSingleton()->SmoothedMs(Util::GpuBucket::RayTracingAOSync) }, { "off_reason", aoOffReason },
 		{ "interiors", settings.AOInteriors }, { "mode_interior", settings.AOModeInterior }, { "interior_wanted", AOInteriorWanted() },
 		{ "indoors_this_frame", aoInteriorThisFrame }, { "fade_in", aoRamp } };  // (46h)
+	// (R8 telemetry) Fog This Frame / Water This Frame (the GPU buckets run while F12 measures, whatever the overlay shows).
+	{
+		auto* timers = Util::GpuPassTimers::GetSingleton();
+		j["fog_water_r8"] = { { "fog_this_frame", FogThisFrameWanted() }, { "water_this_frame", WaterThisFrameWanted() },
+			{ "fog_sync_gpu_ms", timers->SmoothedMs(Util::GpuBucket::RayTracingFogSync) }, { "fog_age", fogAgeLast }, { "fog_ratio_used", stats.fogRatioUsed },
+			{ "fog_lit_cells", stats.fogLitCells }, { "water_unanswered", stats.waterUnanswered }, { "water_lit_pixels", stats.waterLitPixels },
+			{ "water_unanswered_pixels", stats.waterUnansweredPixels }, { "water_surface_cpu_ms", waterSurfCpuMs }, { "water_surface_copy_ms", waterSurfCopyMs },
+			{ "water_surface_copy_bytes", waterSurfCopyBytes }, { "water_surface_gpu_ms", timers->SmoothedMs(Util::GpuBucket::RayTracingWaterSurface) },
+			{ "water_surface_shapes", waterSurfShapes }, { "water_surface_skipped", waterSurfSkipped }, { "water_surface_layouts", waterSurfLayouts },
+			{ "water_vertex_buffers_cached", waterVbCache.size() } };
+	}
 	// (47l) Foliage sway.
 	{
 		const auto& ws = scene.GetWindStats();

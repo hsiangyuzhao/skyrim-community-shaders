@@ -1169,6 +1169,7 @@ float3 WaterReflectionFogMix(PS_INPUT input, float3 a_dynamicCubemap, float3 a_e
 
 #		if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #			include "RayTracing/PointLightShadows.hlsli"
+#			include "RayTracing/WaterOwnLights.hlsli"  // (R8) New Rules: Water This Frame
 #		endif
 // (47o) "Skip SSPLS on Water" (47k) is permanent: water draws no screen-space point-light shadows (SSPLS.hlsli is not included).
 
@@ -1320,7 +1321,13 @@ PS_OUTPUT main(PS_INPUT input)
 				rtShadow = RTPointShadows::Get(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.z, eyeIndex, rtVisibility);
 				// (47h) Point Light Shadows on Water: else the traced visibility of the shallow bed under this water (GetWater).
 				[branch] if (!rtShadow)
-					rtShadow = RTPointShadows::GetWater(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.xyz, lightDist, eyeIndex, rtVisibility);
+				{
+					// (R8) New Rules: Water This Frame: this frame's water surface and the water's own lights (t120 / t121); unbound: the 47i path.
+					bool ownActive;
+					rtShadow = RTWaterOwn::Get(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.xyz, rtVisibility, ownActive);
+					[branch] if (!ownActive)
+						rtShadow = RTPointShadows::GetWater(light.rtShadow, input.HPosition.xy, screenUV, viewPosition.xyz, lightDist, eyeIndex, rtVisibility);
+				}
 			}
 			if (rtShadow)
 				lightColor *= rtVisibility;

@@ -182,6 +182,16 @@ namespace Util::FrameTrace
 		float gatherRead = -1, gatherProcess = -1, gatherCommit = -1, chCaptureRead = -1, chCaptureProcess = -1, chCaptureCommit = -1;
 		uint32_t skinMergedDispatches = 0;  // (S1.4a fix SF3) merged skinning dispatches this frame (0 = per-shape path or no skinning)
 		int fogDepthWait = -1;  // (S2.1f) Fog Waits Before Depth Write: -1 off, 0 nothing pending, 1 waited (fog already done), 2 waited (fog still running)
+		// (R8 telemetry; -1 = not run) Fog This Frame: the game queue's wait for the fog list (GPU ms), the age of the rays the fog read (0 this frame, 1 last
+		// frame), the share of lit fog cells whose fourth slot is the rest ratio and those cells per frame. Water This Frame: lights left without a ray on
+		// water (past the four strongest), water pixels with a light and with such a light (per frame); the surface pass: CPU ms (whole, vertex copies),
+		// KB copied, GPU ms, shapes drawn.
+		float fogSyncGpuMs = -1.0f;
+		int fogAge = -1;
+		float fogRatioUsed = -1.0f;
+		int64_t fogLitCells = -1, waterUnanswered = -1, waterLitPixels = -1, waterUnansweredPixels = -1;
+		float waterSurfCpuMs = -1.0f, waterSurfCopyMs = -1.0f, waterSurfCopyKb = -1.0f, waterSurfGpuMs = -1.0f;
+		int waterSurfShapes = -1;
 		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
 		// of the TLAS by the character cap (N13). -1 = not counted this frame.
 		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;
