@@ -815,6 +815,7 @@ namespace RayTracingRT
 			std::size_t size;
 			const char* name;
 		};
+		std::size_t failed = 0;
 		const Variant variants[] = {
 			{ &countPointPipeline_[0], pointRootSignature_.Get(), g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS" },
 			{ &countPointPipeline_[1], pointRootSignature_.Get(), g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS" },
@@ -835,20 +836,21 @@ namespace RayTracingRT
 			psoDesc.CS.BytecodeLength = v.size;
 			const HRESULT hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(v.pso->ReleaseAndGetAddressOf()));
 			if (FAILED(hr)) {
-				countFailReason_ = std::format("{} was rejected by the driver ({})", v.name, HrString(hr));
-				logger::warn("[RayTracing] Count Unanswered Lights: {}; the production shaders go on", countFailReason_);
-				for (auto& p : countPointPipeline_)
-					p.Reset();
-				countHairPipeline_.Reset();
-				for (auto& p : countReflectPipeline_)
-					p.Reset();
-				countFailed_ = true;
-				return false;
+				// (R1/R2 review) A variant the driver rejects leaves out only its own submissions (they take the production shader); the
+				// other variants, the old rules' among them, keep counting.
+				v.pso->Reset();
+				countFailReason_ += std::format("{}{} was rejected by the driver ({})", countFailReason_.empty() ? "" : "; ", v.name, HrString(hr));
+				++failed;
 			}
 		}
-		logger::info("[RayTracing] Count Unanswered Lights: the 9 count variants were created");
-		countCreated_ = true;
-		return true;
+		if (failed != 0)
+			logger::warn("[RayTracing] Count Unanswered Lights: {} of {} count variants missing ({}); the production shaders go on there", failed,
+				std::size(variants), countFailReason_);
+		else
+			logger::info("[RayTracing] Count Unanswered Lights: the 9 count variants were created");
+		countFailed_ = failed == std::size(variants);
+		countCreated_ = !countFailed_;
+		return countCreated_;
 	}
 
 	std::string Backend::CountUnansweredStatus() const
@@ -861,7 +863,8 @@ namespace RayTracingRT
 			return "not running: no point-light, hair or reflection trace since it was switched on";
 		if (!countPointLast_ && !countReflectLast_)
 			return "not running: the last point-light trace used a debug tool's shader, or no trace ran (point lights or reflections off)";
-		return std::format("running (point lights and hair: {}; reflection hits: {})", countPointLast_ ? "yes" : "no", countReflectLast_ ? "yes" : "no");
+		return std::format("running (point lights and hair: {}; reflection hits: {}){}", countPointLast_ ? "yes" : "no", countReflectLast_ ? "yes" : "no",
+			countFailReason_.empty() ? std::string() : "; not counted: " + countFailReason_);
 	}
 
 	bool Backend::EnsurePointNearSkip(std::uint32_t a_width, std::uint32_t a_height, bool a_alpha)
@@ -1956,11 +1959,12 @@ namespace RayTracingRT
 		// near-skip record keeps precedence).
 		ID3D12PipelineState* dbgPoint = (dbgFrameNow_ && !nearSkip) ? (alpha ? dbgPointAlphaPipeline_.Get() : dbgPointPipeline_.Get()) : nullptr;
 		// (S3.1a C5) Count Unanswered Lights: the count variant of the pipeline chosen (not beside a debug tool: the debug variants carry no counters).
-		const bool count = countWanted_ && !dbgPoint && EnsureCountPipelines();
+		const std::size_t countVariant = (nearSkip ? 2u : 0u) + (alpha ? 1u : 0u);
+		const bool count = countWanted_ && !dbgPoint && EnsureCountPipelines() && countPointPipeline_[countVariant];
 		a_context.pointCounted = count;
 		countPointLast_ = count;
 		if (count)
-			a_list->SetPipelineState(countPointPipeline_[(nearSkip ? 2 : 0) + (alpha ? 1 : 0)].Get());
+			a_list->SetPipelineState(countPointPipeline_[countVariant].Get());
 		else 		if (nearSkip)
 			a_list->SetPipelineState(alpha ? pointNearSkipAlphaPipeline_.Get() : pointNearSkipPipeline_.Get());
 		else if (dbgPoint)
@@ -2992,11 +2996,12 @@ namespace RayTracingRT
 		if (rules)
 			pipeline = reflectRulesPipeline_[variant].Get();
 		// (S3.1a C5) Count Unanswered Lights: the Mat variants' count twins (the other variants have no sun or lamp rays).
-		const bool count = material && countWanted_ && EnsureCountPipelines();
+		const std::size_t countVariant = (alpha ? 1u : 0u) + (rules ? 2u : 0u);
+		const bool count = material && countWanted_ && EnsureCountPipelines() && countReflectPipeline_[countVariant];
 		a_context.reflectCounted = count;
 		countReflectLast_ = count;
 		if (count)
-			pipeline = countReflectPipeline_[(alpha ? 1 : 0) + (rules ? 2 : 0)].Get();
+			pipeline = countReflectPipeline_[countVariant].Get();
 		a_list->SetComputeRootSignature(reflectRootSignature_.Get());
 		a_list->SetPipelineState(pipeline);
 		a_list->SetComputeRoot32BitConstants(0, sizeof(ReflectTraceConstants) / 4, &a_input.reflect->constants, 0);
@@ -3498,6 +3503,7 @@ namespace RayTracingRT
 		for (auto& p : countReflectPipeline_)
 			p.Reset();
 		countCreated_ = countFailed_ = false;
+		countFailReason_.clear();
 		countPointLast_ = countReflectLast_ = false;
 		hairRecorded_ = false;
 		pointRootSignature_.Reset();
