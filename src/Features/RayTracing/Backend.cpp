@@ -4418,7 +4418,9 @@ namespace RayTracingRT
 			return kInvalidBlas;
 		// (45h) An alpha BLAS keeps its texcoords in the shared buffer ((47q) packed: 2 entries of 8 bytes per triangle).
 		std::uint32_t uvOffset = UINT32_MAX, uvCount = 0;
+		float uvPerUnit = 0.0f;
 		if (!a_geometry->Opaque()) {
+			uvPerUnit = MedianTexelDensity(*a_geometry);  // (R7) before the corners are packed
 			uvCount = a_geometry->Triangles() * 2;
 			if (!PackAlphaCorners(a_geometry->alphaUV, a_geometry->Triangles()) || !AlphaAvailable() || !AllocateAlphaUv(uvCount, uvOffset))
 				return kInvalidBlas;
@@ -4445,6 +4447,7 @@ namespace RayTracingRT
 		blas.attrOffset = attrOffset;
 		blas.attrCount = attrCount;
 		blas.vertexColor = a_geometry->AverageColor();  // (53o)
+		blas.uvPerUnit = uvPerUnit;                      // (R7)
 		// (45f) Local box of the vertices the triangles use (for the TLAS self-check).
 		for (int a = 0; a < 3; ++a) {
 			blas.boundsMin[a] = FLT_MAX;

@@ -1441,6 +1441,12 @@ public:
 			return 0u;
 		return (settings.NewRuleHair ? RayTracingRT::kAlphaRuleHair : 0u) | (settings.NewRuleClothing ? RayTracingRT::kAlphaRuleClothing : 0u);
 	}
+	/// (R7) What the Backend's records carry (FrameInput::alphaRules): AlphaRuleBits, plus R7's world cut-out rule and fur groups while "New Rules:
+	/// Foliage and Fur" runs. Kept apart from AlphaRuleBits: the sun's product route (kFlagSunLayers) follows R3 / R4 only.
+	[[nodiscard]] std::uint32_t AlphaRuleInput() const
+	{
+		return AlphaRuleBits() | (FamilyRuns(Family::kFoliageFur) ? RayTracingRT::kAlphaRuleWorld | RayTracingRT::kAlphaRuleFur : 0u);
+	}
 	/// The traces' rules word (Params.y >> 10): Settings::RulesWord + RayOrigin.hlsli kRulesRayStart / kRulesCharTable / kRulesCarried.
 	[[nodiscard]] std::uint32_t TraceRulesWord() const
 	{

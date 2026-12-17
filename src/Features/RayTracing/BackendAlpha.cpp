@@ -10,6 +10,7 @@
 // fence of the last submission that could read them.
 
 #include "Backend.h"
+#include "SheetPairing.h"  // (R7) HalfToFloat
 
 #include "Utils/D3D.h"
 
@@ -43,6 +44,47 @@ namespace RayTracingRT
 		}
 		a_corners.resize(static_cast<std::size_t>(a_triangles) * 4);
 		return true;
+	}
+
+	float MedianTexelDensity(const ChunkGeometry& a_geometry)
+	{
+		// (R7, spec-r6-r8 3.1) Texcoords per mesh unit of a cut-out mesh: the median over its triangles of sqrt(texcoord area / area), from the
+		// corners as captured (3 per triangle: half2 texcoord, vertex alpha). Degenerate triangles are left out; 0 = none measurable.
+		const std::size_t triangles = a_geometry.indices.size() / 3;
+		if (triangles == 0 || a_geometry.alphaUV.size() != triangles * 6)
+			return 0.0f;
+		std::vector<float> ratio;
+		ratio.reserve(triangles);
+		const auto& p = a_geometry.positions;
+		for (std::size_t t = 0; t < triangles; ++t) {
+			const float* v[3];
+			bool ok = true;
+			for (int c = 0; c < 3 && ok; ++c) {
+				const std::size_t i = static_cast<std::size_t>(a_geometry.indices[t * 3 + c]) * 3;
+				ok = i + 2 < p.size();
+				v[c] = ok ? p.data() + i : nullptr;
+			}
+			if (!ok)
+				continue;
+			double uv[3][2];
+			for (int c = 0; c < 3; ++c) {
+				const std::uint32_t w = a_geometry.alphaUV[t * 6 + c * 2];
+				uv[c][0] = RayTracingSheets::HalfToFloat(w & 0xFFFFu);
+				uv[c][1] = RayTracingSheets::HalfToFloat(w >> 16);
+			}
+			const double ua = 0.5 * std::abs((uv[1][0] - uv[0][0]) * (uv[2][1] - uv[0][1]) - (uv[2][0] - uv[0][0]) * (uv[1][1] - uv[0][1]));
+			const double e1[3] = { double(v[1][0]) - v[0][0], double(v[1][1]) - v[0][1], double(v[1][2]) - v[0][2] };
+			const double e2[3] = { double(v[2][0]) - v[0][0], double(v[2][1]) - v[0][1], double(v[2][2]) - v[0][2] };
+			const double cx = e1[1] * e2[2] - e1[2] * e2[1], cy = e1[2] * e2[0] - e1[0] * e2[2], cz = e1[0] * e2[1] - e1[1] * e2[0];
+			const double pa = 0.5 * std::sqrt(cx * cx + cy * cy + cz * cz);
+			if (std::isfinite(ua) && std::isfinite(pa) && ua > 0.0 && pa > 1e-6)
+				ratio.push_back(static_cast<float>(std::sqrt(ua / pa)));
+		}
+		if (ratio.empty())
+			return 0.0f;
+		auto mid = ratio.begin() + ratio.size() / 2;
+		std::nth_element(ratio.begin(), mid, ratio.end());
+		return *mid;
 	}
 
 	void Backend::SetAlphaFault(std::string a_reason)
@@ -408,7 +450,13 @@ namespace RayTracingRT
 	{
 		if (a_blas >= blas_.size() || blas_[a_blas].uvOffset == UINT32_MAX)
 			return kInvalidAlphaInfo;
-		return CreateAlphaInfoAt(blas_[a_blas].uvOffset, blas_[a_blas].triangles, a_texture, a_material);
+		const std::uint32_t slot = CreateAlphaInfoAt(blas_[a_blas].uvOffset, blas_[a_blas].triangles, a_texture, a_material);
+		if (slot != kInvalidAlphaInfo) {
+			std::scoped_lock alphaLock(alphaTexMutex_);
+			if (slot < alphaSource_.size())
+				alphaSource_[slot].uvPerUnit = blas_[a_blas].uvPerUnit;  // (R7) the world record's texel density
+		}
+		return slot;
 	}
 
 	std::uint32_t Backend::CreateAlphaInfoAt(std::uint32_t a_uvOffset, std::uint32_t a_triangles, AlphaTexture a_texture, const AlphaMaterial& a_material)

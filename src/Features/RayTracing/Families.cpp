@@ -9,7 +9,7 @@ namespace
 	/// Whether this build carries the family's producer (spec-r6-r8 5, the steps). A family whose producer is not built yet never runs and says so.
 	constexpr bool kBuilt[static_cast<std::size_t>(RayTracing::Family::kCount)] = {
 		true,   // R6 light selection: the producer (R6Producer), t57 U = 1, PointResolveCS
-		false,  // R7 foliage and fur: steps 2 - 3
+		true,   // R7 foliage and fur: steps 2 - 3 (the record rule: Backend::ApplyAlphaRules kAlphaRuleWorld / kAlphaRuleFur)
 		false,  // R7 characters beyond the limit: step 6
 		false,  // R8 fog this frame: step 7
 		false,  // R8 water this frame: step 8
@@ -31,6 +31,13 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 		                                        "New Rules: Ray Start is switched off (every family needs it)";
 	if (!kBuilt[f])
 		return "not in this build yet";
+	if (a_family == Family::kFoliageFur) {
+		// (R7) The rule rides on the cut-out records: it needs Ray Tracing and its alpha-tested casters (the records exist only with them).
+		if (!loaded || !settings.Enabled || status == Status::Unavailable || status == Status::Failed)
+			return "Ray Tracing is off or not available";
+		if (!backend.AlphaFault().empty())
+			return "alpha-tested casters switched themselves off (see the log)";
+	}
 	if (a_family == Family::kLightSelection) {
 		// (R6) The producer writes the point trace's table: it needs the point lights traced, the remainder ratio (the group's estimate) and its own
 		// band texture / resolve pass.
@@ -98,6 +105,17 @@ void RayTracing::DrawFamilyItem(Family a_family)
 		}
 	}
 	const char* why = FamilyWhyNot(a_family);
+	if (!why && a_family == Family::kFoliageFur) {
+		// (R7) Running = the records carry the new rule (Backend::ApplyAlphaRules); the counts of this application.
+		const auto st = backend.GetAlphaRuleStatus();
+		if ((st.families & (RayTracingRT::kAlphaRuleWorld | RayTracingRT::kAlphaRuleFur)) == 0u)
+			ImGui::TextWrapped("Status: running, idle: no frame was traced with it yet.");
+		else
+			ImGui::TextWrapped("Status: running: %u world cut-outs take the game's own test (%u without a measured texture scale, %u on a 256 x 256 copy, %u without an instance this frame); "
+							   "fur: %u shell groups (%u layers), %u shadowed by the body, %u by the innermost layer.",
+				st.worldRecords, st.worldDensityUnknown, st.worldCopies, st.worldNoInstance, st.furGroups, st.furShells, st.furBody, st.furSolid);
+		return;
+	}
 	if (!why && a_family == Family::kLightSelection) {
 		// (R6) Running = this frame's point table came from the new selection (the header carries its bit); else why it waits.
 		if (pointR6ThisFrame) {

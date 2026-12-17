@@ -2774,7 +2774,7 @@ void RayTracing::RunEarlyPrep()
 		// (46g) Leftovers in the black screen get the larger budgets (nothing visible yet).
 		input.buildCpuMs = blackScreen ? kBlackBuildCpuMs : 0.0f;
 		input.skinUploadCpuMs = blackScreen ? kBlackSkinUploadCpuMs : 0.0f;
-		input.alphaRules = AlphaRuleBits();  // (R3 / R4)
+		input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur)
 		FillWind(input);  // (47l)
 		earlyThisFrame = backend.PrepareFrame(input);
 		if (!earlyThisFrame && backend.HasFailed())
@@ -4246,7 +4246,7 @@ void RayTracing::RunFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
-	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
+	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -4511,7 +4511,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
-	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
+	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -11654,7 +11654,7 @@ void RayTracing::RunInteriorFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
-	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
+	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
