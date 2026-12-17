@@ -17,6 +17,17 @@ namespace RayTracingRT
 	{
 		thread_local int t_recDepth = 0;
 
+		/// (R8) FogInput as recorded before R8 (and still in the old arm): the stream keeps this layout; R8's fields follow it only when used.
+		struct FogInputV1
+		{
+			FogTraceConstants constants{};
+			bool sun = false;
+			bool lights = false;
+			bool alpha = false;
+			std::uint32_t set = 0;
+		};
+		static_assert(sizeof(FogInputV1) == sizeof(FogTraceConstants) + 8, "the 49b FogInput layout of the recorded streams");
+
 		/// a_list: comma-separated names.
 		bool NameInList(std::string_view a_name, std::string_view a_list)
 		{
@@ -581,9 +592,16 @@ namespace RayTracingRT
 			a_w.Pod<std::uint8_t>(r->alpha ? 1 : 0);
 			a_w.Span(std::span<const std::uint32_t>(r->lampWords ? r->lampWords : nullptr, r->lampWords ? r->lampWordCount : 0));
 		}
-		a_w.Pod<std::uint8_t>(a_in.fog ? 1 : 0);
-		if (a_in.fog)
-			a_w.Pod(*a_in.fog);
+		// (R8) 1 = the 49b fog input (the stream format before R8, unchanged in the old arm), 2 = plus Fog This Frame / Water This Frame.
+		const bool fogR8 = a_in.fog && (a_in.fog->thisFrame || a_in.fog->water);
+		a_w.Pod<std::uint8_t>(a_in.fog ? (fogR8 ? 2 : 1) : 0);
+		if (const auto* f = a_in.fog) {
+			a_w.Pod(FogInputV1{ f->constants, f->sun, f->lights, f->alpha, f->set });
+			if (fogR8) {
+				a_w.Pod<std::uint8_t>(static_cast<std::uint8_t>((f->thisFrame ? 1u : 0u) | (f->water ? 2u : 0u)));
+				a_w.Pod(f->waterConstants);
+			}
+		}
 	}
 
 	bool Recorder::ExecuteFrameHook(Backend& a_backend, const FrameInput& a_input, bool a_prepare, bool& o_result)
@@ -999,8 +1017,20 @@ namespace RayTracingRT
 			io_s.reflect.lampWordCount = static_cast<std::uint32_t>(io_s.lamps.size());
 			o_in.reflect = &io_s.reflect;
 		}
-		if (a_r.Pod<std::uint8_t>()) {
-			io_s.fog = a_r.Pod<FogInput>();
+		if (const std::uint8_t fog = a_r.Pod<std::uint8_t>(); fog != 0) {
+			const auto v1 = a_r.Pod<FogInputV1>();
+			io_s.fog = FogInput{};
+			io_s.fog.constants = v1.constants;
+			io_s.fog.sun = v1.sun;
+			io_s.fog.lights = v1.lights;
+			io_s.fog.alpha = v1.alpha;
+			io_s.fog.set = v1.set;
+			if (fog == 2) {  // (R8)
+				const auto flags = a_r.Pod<std::uint8_t>();
+				io_s.fog.thisFrame = (flags & 1u) != 0;
+				io_s.fog.water = (flags & 2u) != 0;
+				io_s.fog.waterConstants = a_r.Pod<FogTraceConstants>();
+			}
 			o_in.fog = &io_s.fog;
 		}
 		if (!a_r.Done())
