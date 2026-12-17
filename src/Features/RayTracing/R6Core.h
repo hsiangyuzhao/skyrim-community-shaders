@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <vector>
 
 namespace RayTracingR6
@@ -32,6 +33,7 @@ namespace RayTracingR6
 	inline constexpr float kImportanceFloor = 1.0f / 255.0f;
 	// Exact duplicates (spec 2.1 merge row): the same owner within 16 u is one light, represented by its lowest serial (the group's largest importance).
 	inline constexpr float kDuplicateDistance = 16.0f;
+	inline constexpr float kCoverCap = 4.0f;  // the score's area term: a light filling the screen (LightRegistryCore::kImportanceCoverCap)
 
 	struct Candidate
 	{
@@ -70,10 +72,59 @@ namespace RayTracingR6
 		kSharedState,   // P4: ties broken by a counter shared by every Core (state outside the inputs)
 		kFloorCut,      // P5: lights under 1 % of the strongest are left out without being counted
 		kHold,          // P6: a light that was wanted stays wanted 1.5 s longer (decision memory)
+		kRangeCover,    // P7: a spot light's score takes its range sphere as its size (the window-beam artifact: radius 133695, cover capped at 4)
 	};
 
 	/// The validity rule (spec 2.1 "validity checks stay"): finite, positive; NaN / unused / negative never enter.
 	[[nodiscard]] inline bool ValidImportance(float a_importance) { return std::isfinite(a_importance) && a_importance >= kImportanceFloor; }
+
+	/// A light's geometry for its score. A spot with a known cone (the engine's shadow frustum: tan of its half width / height) lights only inside
+	/// that cone, so its size on screen is bounded by the cone's, not by its range sphere.
+	struct ScoreGeom
+	{
+		float rgb[3]{};
+		float fade = 0.0f;
+		float radius = 0.0f;
+		float toLight[3]{};  // light position - camera
+		bool cone = false;   // a spot with a valid cone
+		float dir[3]{};      // its axis (unit)
+		float tanHalf = 0.0f;  // max(semiWidth, semiHeight)
+	};
+
+	/// The largest angular radius (as a tangent ratio) the cone subtends from the camera, along its axis up to its range: at axis distance t its
+	/// section has radius tanHalf x t at distance sqrt(h^2 + (t - t0)^2) from the camera (t0 = the camera's position along the axis, h = its
+	/// distance from the axis); the ratio t / sqrt(h^2 + (t - t0)^2) peaks at t* = (h^2 + t0^2) / t0 with value |camera - light| / h (t0 > 0).
+	/// Infinite when the camera is inside the cone (h <= tanHalf x t0): it can fill the view.
+	[[nodiscard]] inline float ConeCover(const ScoreGeom& a_g)
+	{
+		const float c[3] = { -a_g.toLight[0], -a_g.toLight[1], -a_g.toLight[2] };  // camera - light
+		const float t0 = c[0] * a_g.dir[0] + c[1] * a_g.dir[1] + c[2] * a_g.dir[2];
+		const float dd = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+		const float h = std::sqrt(std::max(dd - t0 * t0, 0.0f));
+		if (h <= a_g.tanHalf * std::max(t0, 0.0f))
+			return std::numeric_limits<float>::infinity();
+		auto ratio = [&](float t) { return a_g.tanHalf * t / std::sqrt(h * h + (t - t0) * (t - t0)); };
+		if (t0 > 0.0f) {
+			const float ts = (h * h + t0 * t0) / t0;
+			return ts <= a_g.radius ? a_g.tanHalf * std::sqrt(dd) / h : ratio(a_g.radius);
+		}
+		return ratio(a_g.radius);  // behind the light: the ratio grows along the axis, largest at the range
+	}
+
+	/// R6's score: the registry's Importance (intensity x min(cover^2, 4), cover = radius / distance), its cover also bounded by the cone for spots
+	/// (coordinator verdict on the 2026-12-18 in / out list: no light scores above its physically bounded contribution; window beams are traced by the
+	/// reference, tools\screfrender\render.cpp 1253 - 1323, so they stay candidates with an honest score).
+	[[nodiscard]] inline float BoundedImportance(const ScoreGeom& a_g, Mutation a_mutation = Mutation::kNone)
+	{
+		const float intensity = std::max({ a_g.rgb[0], a_g.rgb[1], a_g.rgb[2] }) * a_g.fade;
+		const float d = std::sqrt(a_g.toLight[0] * a_g.toLight[0] + a_g.toLight[1] * a_g.toLight[1] + a_g.toLight[2] * a_g.toLight[2]);
+		if (!(intensity > 0.0f) || !std::isfinite(intensity) || !(a_g.radius > 0.0f) || !std::isfinite(a_g.radius) || !std::isfinite(d))
+			return 0.0f;
+		float cover = a_g.radius / std::max(d, 1.0f);
+		if (a_g.cone && a_g.tanHalf > 0.0f && a_mutation != Mutation::kRangeCover)
+			cover = std::min(cover, ConeCover(a_g));
+		return intensity * std::min(cover * cover, kCoverCap);
+	}
 
 	/// A total order on a candidate's content (key, owner, position): the tie-break between listings of one serial.
 	[[nodiscard]] inline bool LessContent(const Candidate& a, const Candidate& b)
