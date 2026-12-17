@@ -98,6 +98,16 @@ void RayTracing::DrawFamilyItem(Family a_family)
 		}
 	}
 	const char* why = FamilyWhyNot(a_family);
+	if (!why && a_family == Family::kLightSelection) {
+		// (R6) Running = this frame's point table came from the new selection (the header carries its bit); else why it waits.
+		if (pointR6ThisFrame) {
+			const auto& c = pointR6.Counts();
+			ImGui::TextWrapped("Status: running: this frame's point lights are chosen by importance (%u valid, %u in the table, %u more in the shared shadow estimate, %u past both).",
+				c.candidates, c.table, c.groupOnly, c.capLights);
+		} else
+			ImGui::TextWrapped("Status: running, idle this frame: no point light trace (no traced point light in view, or a loading screen).");
+		return;
+	}
 	ImGui::TextWrapped("Status: %s.", why ? std::format("not running: {}", why).c_str() : "running");
 }
 
