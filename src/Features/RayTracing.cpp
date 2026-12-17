@@ -3511,6 +3511,21 @@ void RayTracing::PublishCpuSplit()
 		detail.rtaoFilterGpuMs = aoComposedLastFrame ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingAO), 0.0f) : -1.0f;
 		detail.rtaoSyncGpuMs = aoComposedLastFrame ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingAOSync), 0.0f) : -1.0f;
 		detail.rtaoRays = aoTraced ? stats.aoRaysPerFrame : 0;
+		// (R8 telemetry) Fog This Frame / Water This Frame, whatever the overlay shows (the GPU buckets run while F7 records or F12 measures).
+		detail.fogSyncGpuMs = fogAgeLast >= 0 ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingFogSync), 0.0f) : -1.0f;
+		detail.fogAge = fogAgeLast;
+		detail.fogRatioUsed = stats.fogRatioUsed;
+		detail.fogLitCells = stats.fogLitCells;
+		detail.waterUnanswered = stats.waterUnanswered;
+		detail.waterLitPixels = stats.waterLitPixels;
+		detail.waterUnansweredPixels = stats.waterUnansweredPixels;
+		if (waterSurfCpuMs >= 0.0f) {
+			detail.waterSurfCpuMs = waterSurfCpuMs;
+			detail.waterSurfCopyMs = waterSurfCopyMs;
+			detail.waterSurfCopyKb = static_cast<float>(static_cast<double>(waterSurfCopyBytes) / 1024.0);
+			detail.waterSurfGpuMs = std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingWaterSurface), 0.0f);
+			detail.waterSurfShapes = static_cast<int>(waterSurfShapes);
+		}
 		// (48a) RT reflections step 1 (-1 = not traced this frame). (48d) Their own list: no longer tied to RTAO.
 		if (activeThisFrame && stats.reflectTracedLastFrame) {
 			detail.reflGpuMs = stats.lastReflectGpuMs;
@@ -5474,8 +5489,12 @@ void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 		const auto* current = globals::state->currentShader;
 		if (current && current->shaderType.get() == RE::BSShader::Type::Water) {
 			const bool on = waterOwnFrame == globals::state->frameCount && backend.WaterOwnSRV();
-			if (on)
+			if (on && backend.FogFenceWaited11() < waterOwnFence) {  // (R8 telemetry) a wait the fog did not take first: fog_sync_gpu_ms too
+				auto* timers = Util::GpuPassTimers::GetSingleton();
+				timers->Begin(Util::GpuBucket::RayTracingFogSync);
 				backend.WaitForFog(waterOwnFence);
+				timers->End(Util::GpuBucket::RayTracingFogSync);
+			}
 			BindWaterOwn(a_context, on);
 		}
 	}
@@ -11212,7 +11231,13 @@ RayTracing::FogTrace RayTracing::AcquireFogTrace(std::uint32_t a_gridX, std::uin
 		return t;
 	// GPU-side, for work submitted a frame ago (usually already taken by the guard before this frame's ready signal: then a no-op). (R8) Or this
 	// frame's fog list: submitted behind the point lights, its wait is taken here, before the froxel pass reads it.
-	backend.WaitForFog(r.fence);
+	// (R8 telemetry) F7 fog_sync_gpu_ms: the game queue standing still at this wait (both arms).
+	{
+		auto* timers = Util::GpuPassTimers::GetSingleton();
+		timers->Begin(Util::GpuBucket::RayTracingFogSync);
+		backend.WaitForFog(r.fence);
+		timers->End(Util::GpuBucket::RayTracingFogSync);
+	}
 	if (thisFrame) {
 		// (R8) S7b is checked at run time: its step was stamped when the list was submitted (NoteFogTraced); here rule 1 (submitted after this
 		// reader) and rule 2 (read with the fog fence wait still pending, RayTracingSchedule.cpp) apply.

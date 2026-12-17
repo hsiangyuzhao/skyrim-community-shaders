@@ -118,6 +118,10 @@ namespace Util
 		RayTracingPointRemainder,
 		// (S4) The visibility contract's D1 record translation (ContractForwardCS; "Visibility Rules: New" only).
 		RayTracingContractTranslate,
+		// (R8) New Rules: Fog This Frame: the game queue's wait for the fog list (right before the volumetric fog reads it, and before a water draw
+		// when the fog did not wait); Water This Frame: the water surface pass (vertex copies + draw, in Ray Tracing's prepass).
+		RayTracingFogSync,
+		RayTracingWaterSurface,
 		Count
 	};
 

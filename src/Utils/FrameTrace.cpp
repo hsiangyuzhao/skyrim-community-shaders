@@ -1190,6 +1190,10 @@ namespace Util::FrameTrace
 				out << "# (46f) rtao_gpu_ms = RTAO rays on the D3D12 queue (own list after the sun trace, -1 = not traced); rtao_filter_gpu_ms = its D3D11 filter +\n";
 				out << "#   history + composite; rtao_sync_gpu_ms = the game queue standing still at the wait for its second fence (right before the AO is used);\n";
 				out << "#   rtao_rays = RTAO rays per frame (read back a few frames late, -1 = not known, 0 = not traced). RTAO settings: see the ray tracing line.\n";
+				out << "# (R8) fog_sync_gpu_ms = the game queue at the wait for the fog list; fog_age = age of the fog rays the volumetric fog read (0 this frame, 1 last);\n";
+				out << "#   fog_ratio_used = share of the lit fog cells whose 4th slot is the rest ratio, fog_lit_cells per frame; water_unanswered = lights left without a\n";
+				out << "#   ray on water per frame (past the 4 strongest), water_lit_pixels / water_unanswered_pixels per frame; water_surface_* = the water surface pass\n";
+				out << "#   (CPU ms whole / vertex copies, KB copied, GPU ms, shapes). Counts are read back a few frames late; -1 = not run.\n";
 				out << "# (46g) rt_phase also 3 = black screen before the hand-off. rt_black = the black screen after a loading screen (Fader Menu open);\n";
 				out << "#   rt_since_close_ms = ms since the loading screen closed (-1 = no transition); rt_handoff = 1 on the frame every ready cell / object switched\n";
 				out << "#   from the shadow map to RT (one global switch per transition); rt_held_ready / rt_held_pending = items held back then (-1 = no hold).\n";
@@ -1522,6 +1526,8 @@ namespace Util::FrameTrace
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
 				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
+				out << ",fog_sync_gpu_ms,fog_age,fog_ratio_used,fog_lit_cells,water_unanswered,water_lit_pixels,water_unanswered_pixels,"
+				       "water_surface_cpu_ms,water_surface_copy_ms,water_surface_copy_kb,water_surface_gpu_ms,water_surface_shapes";  // (R8) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1824,6 +1830,10 @@ namespace Util::FrameTrace
 						extra += ',';
 						extra += a_value;
 					});
+					// (R8 telemetry) Fog This Frame / Water This Frame, after the (54k) columns (the old last ones).
+					extra += std::format(",{:.3f},{},{:.4f},{},{},{},{},{:.3f},{:.3f},{:.1f},{:.3f},{}", r.rt.fogSyncGpuMs, r.rt.fogAge, r.rt.fogRatioUsed, r.rt.fogLitCells,
+						r.rt.waterUnanswered, r.rt.waterLitPixels, r.rt.waterUnansweredPixels, r.rt.waterSurfCpuMs, r.rt.waterSurfCopyMs, r.rt.waterSurfCopyKb,
+						r.rt.waterSurfGpuMs, r.rt.waterSurfShapes);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

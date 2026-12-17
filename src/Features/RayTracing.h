@@ -1309,6 +1309,9 @@ public:
 	[[nodiscard]] bool FogThisFrameWanted() const;
 	/// (R8) For the fog's status: the last frame's fog read this frame's trace (age 0) or last frame's (age 1); -1 none.
 	int fogAgeLast = -1;
+	/// (R8 telemetry) One line for the Performance Overlay's Ray tracing row: the fog wait and rest-ratio share, the water's unanswered lights and the
+	/// surface pass cost (empty while neither rule runs).
+	[[nodiscard]] std::string R8OverlayLine() const;
 	/// (S3.3 C2) The schedule's runtime deadline check (ScheduleSteps.h, s33-definitions S33.2): a consumer of this frame's RT outputs is about
 	/// to read them (Deferred calls it for the opaque pass and the deferred composite). Counts, logs once per step; never reorders.
 	void ScheduleConsumer(Schedule::Consumer a_consumer);
@@ -2970,6 +2973,17 @@ private:
 	std::uint64_t waterOwnFence = 0;
 	bool waterOwnBound = false;                 // t120 / t121 are bound for the water draws
 	std::uint32_t waterSurfShapes = 0, waterSurfSkipped = 0;  // last drawn surface: water shapes drawn, shapes skipped (no buffers, unknown format)
+	// (R8 follow-up) The vertex copy per engine vertex buffer (FogWater.cpp DrawWaterSurface): a reference keeps the pointer unique while cached.
+	struct WaterVbEntry
+	{
+		winrt::com_ptr<ID3D11Buffer> vb;
+		std::uint32_t bytes = 0, offset = 0;  // offset UINT32_MAX = past the copy's cap
+		bool dynamic = false, copied = false;
+	};
+	std::vector<WaterVbEntry> waterVbCache;
+	// (R8 telemetry) Last surface pass: CPU ms (whole pass, -1 = not run) and of the vertex copies, bytes copied; layouts made (session total).
+	float waterSurfCpuMs = -1.0f, waterSurfCopyMs = 0.0f;
+	std::uint64_t waterSurfCopyBytes = 0, waterSurfLayouts = 0;
 	/// After ExecuteFrame: what went into which set.
 	void NoteFogTraced(const RayTracingRT::FrameInput& a_input, bool a_traced);
 	winrt::com_ptr<ID3D11ComputeShader> specOccHCS, specOccVCS;

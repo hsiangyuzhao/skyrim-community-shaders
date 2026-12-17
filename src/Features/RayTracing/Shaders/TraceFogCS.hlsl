@@ -64,6 +64,16 @@ struct PLSource
 	uint4 Info;        // flags, clearance (float bits), spot falloff exponent (float bits), carrier key
 };
 StructuredBuffer<PLSource> Sources : register(t1);
+// (R8 telemetry) Counters of the new rules, never cleared (the Backend reads the difference between two read-backs; Backend.h kFogCount*): one atomic
+// per wave. 0 fog cells with a light, 1 of them with the rest ratio, 2 fog frames counted, 3 water pixels with a light, 4 water lights left
+// without a ray (past the four), 5 water pixels with such a light, 6 water frames counted. Only the R8 kernels write it (old arm: unchanged).
+RWByteAddressBuffer FogCount : register(u4);
+void CountAdd(uint a_word, uint a_value)
+{
+	const uint sum = WaveActiveSum(a_value);
+	if (WaveIsFirstLane() && sum != 0u)
+		FogCount.InterlockedAdd(a_word * 4u, sum);
+}
 static const uint kSourceISL = 1u;
 static const uint kSourceSpot = 8u;
 static const uint kSourceBeam = 16u;
@@ -272,6 +282,7 @@ float ExitDistance(float3 origin, float3 dir)
 	if (any(dtid.xy >= size))
 		return;
 	uint4 outv = 0u.xxxx;
+	uint lit = 0u, unanswered = 0u;  // (R8 telemetry)
 	const uint raw = WaterSurface[dtid.xy];
 	[branch] if (raw != 0xFFFFFFFFu)
 	{
@@ -282,6 +293,7 @@ float ExitDistance(float3 origin, float3 dir)
 		const float rNear = length(nearP);
 		const float3 W = nearP / max(rNear, 1e-6) * waterDist;
 		const float3 N = float3(0.0, 0.0, 1.0);
+		uint ranked = 0u;  // (R8 telemetry) sources that light W at all
 		const uint scan = min(uint(C.Lights.x), 64u);
 		const bool interior = (C.Grid.w & kFlagInterior) != 0u;
 		float4 best = 0.0.xxxx;
@@ -297,6 +309,7 @@ float ExitDistance(float3 origin, float3 dir)
 			if (facing <= 0.0)
 				continue;  // the light is below the water surface: not traced from it (lit, as the 47i water rays)
 			const float r = Rank(src, W) * facing;
+			ranked += r > 1e-4 ? 1u : 0u;
 			if (r <= 1e-4 || r <= best.w)
 				continue;
 			uint at = 3u;
@@ -345,8 +358,15 @@ float ExitDistance(float3 origin, float3 dir)
 			}
 			outv[k] = (bestIdx[k] & 0x7Fu) | (uint(saturate(v) * 511.0 + 0.5) << 7u);
 		}
+		unanswered = ranked > 4u ? ranked - 4u : 0u;
+		lit = bestIdx.x != 0u ? 1u : 0u;
 	}
 	WaterOwn[dtid.xy] = outv;
+	CountAdd(3u, lit);
+	CountAdd(4u, unanswered);
+	CountAdd(5u, unanswered != 0u ? 1u : 0u);
+	if (all(dtid.xy == 0u))
+		FogCount.InterlockedAdd(6u * 4u, 1u);
 }
 #	else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
@@ -364,6 +384,7 @@ float ExitDistance(float3 origin, float3 dir)
 	const uint scan = min(uint(C.Lights.x), 64u);
 	const bool interior = (C.Grid.w & kFlagInterior) != 0u;
 	const bool rest = (C.Grid.w & kFlagRest) != 0u;  // (R8)
+	uint cellsLit = 0u, cellsRest = 0u;  // (R8 telemetry)
 
 	[loop] for (uint i = 0u; i < kSlicesPerThread; ++i)
 	{
@@ -484,6 +505,15 @@ float ExitDistance(float3 origin, float3 dir)
 		}
 		FogLightVis[outP] = vis;
 		FogLightId[outP] = float4(ids) / 255.0;
+		cellsLit += ids.x != 0u ? 1u : 0u;
+		cellsRest += ids.w == kRestId ? 1u : 0u;
+	}
+	[branch] if (rest)  // (R8 telemetry) uniform: the old arm writes nothing
+	{
+		CountAdd(0u, cellsLit);
+		CountAdd(1u, cellsRest);
+		if (all(dtid == 0u))
+			FogCount.InterlockedAdd(2u * 4u, 1u);
 	}
 }
 #	endif  // FOG_WATER

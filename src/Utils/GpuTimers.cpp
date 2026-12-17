@@ -189,6 +189,12 @@ namespace Util
 			{ "RT Lamp Shadows: Visibility Records",
 				"With Visibility Rules = New: GPU time of the pass that copies the hair layer's shadow answers into the new visibility records "
 				"(once per frame, before the first lit surface that reads them). F7 column vc_translate_ms." },  // (S4)
+			{ "RT Fog: Waiting for the Trace",
+				"New Rules: Fog This Frame: how long the game's GPU queue stands still at the wait for this frame's fog rays, right before the volumetric "
+				"fog reads them (also a water draw's wait when the fog did not wait first). F7 column fog_sync_gpu_ms." },  // (R8)
+			{ "RT Lamp Shadows: Water Surface",
+				"New Rules: Water This Frame: GPU time of the pass that draws this frame's water surface for the water's own lamp shadows (vertex "
+				"copies + draw). F7 column water_surface_gpu_ms." },  // (R8)
 		};
 
 		static_assert(sizeof(kBucketInfo) / sizeof(kBucketInfo[0]) == static_cast<size_t>(GpuBucket::Count),
