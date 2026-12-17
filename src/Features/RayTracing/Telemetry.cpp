@@ -252,6 +252,7 @@ nlohmann::json RayTracing::DescribeJson() const
 		for (const auto& line : DenoiseLines())
 			routes[std::string(line.id)] = { { "running", line.running }, { "route", line.route }, { "why", line.why } };
 		j["denoise_routes"] = std::move(routes);
+		j["r9_cb_selftest"] = pointCBSelfTest;  // (R9 step 2) -1 not run yet, 0 the pure b1 fill equals the inline one, 1 different (see the log)
 	}
 	// (S3.3 C7) The schedule service: deadline violations, the prewarm's coverage and misses (s33-definitions S33.4).
 	j["schedule"] = { { "deadline_violations", scheduleTracker.total }, { "prewarm_n", prewarmN }, { "prewarm_m", prewarmM },

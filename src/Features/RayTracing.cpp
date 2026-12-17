@@ -7269,7 +7269,11 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// the passes, their shaders and bindings; this function gets the shaders and textures, fills the constants and runs the plan. A kept
 	// switch's variant failing: that switch off this session (as before). The chain itself failing (or the DLSS RR decode): its latch for the
 	// session, and FinishPointLights takes the next rung of the ladder (S3.2 C8: DLSS RR while it runs, else the point RT shadows off).
-	constexpr std::uint32_t kV2Off = 131072u, kV2RR = 262144u, kV2LenHistory = 524288u;  // PointDenoiseV2CS
+	// (R9 step 2) kV2Off / kV2RR / kV2LenHistory: RayTracingDenoiseCB::kFlagV2* (the fill moved to DenoiseCB.h).
+	static_assert(RayTracingDenoiseCB::kFlagV2Off == 131072u && RayTracingDenoiseCB::kFlagV2RR == 262144u && RayTracingDenoiseCB::kFlagV2LenHistory == 524288u);
+	static_assert(RayTracingDenoiseCB::kFlagHistory == kPointDenoiseHistory && RayTracingDenoiseCB::kFlagDebug == kPointDenoiseDebug && RayTracingDenoiseCB::kFlagMotion == kPointDenoiseMotion &&
+				  RayTracingDenoiseCB::kFlagWide == kPointDenoiseWide && RayTracingDenoiseCB::kFlagWideHistory == kPointDenoiseWideHistory && RayTracingDenoiseCB::kFlagClean == kPointDenoiseClean &&
+				  RayTracingDenoiseCB::kFlagCleanDetect == kPointDenoiseCleanDetect && RayTracingDenoiseCB::kFlagFractional == kPointDenoiseFractional);
 	bool wide = pointWideThisFrame && backend.PointWideSRV() && pointWide[0].texture && pointWide[1].texture;
 	// (50e) Moving Characters: Clean Shadow History: the PL_CLEAN twin, with last frame's motion vectors (t6); also for the Moving Pixels view.
 	ID3D11ShaderResourceView* const motionSRV = globals::game::renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR].SRV;
@@ -7356,40 +7360,59 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	auto* context = globals::d3d::context;
 	auto* timers = Util::GpuPassTimers::GetSingleton();
 	const std::uint32_t write = pointWrite, read = pointWrite ^ 1u;
-	PointDenoiseCB cb{};
-	cb.Params[0] = settings.PointLightsSize;
-	cb.Params[1] = kPointHistoryWeight;  // (not read by PointDenoiseV2CS)
-	std::uint32_t flags = (history ? kPointDenoiseHistory : 0u) | (plDebug ? kPointDenoiseDebug : 0u) | (motionSRV ? kPointDenoiseMotion : 0u);
-	if (clean)  // (50e) only read by the PL_CLEAN twin; (50f) the moving test only with last frame's motion-vector matrices (FillCleanMotion)
-		flags |= (FillCleanMotion(cb) ? kPointDenoiseCleanDetect : 0u) | (cleanUsed ? kPointDenoiseClean : 0u);
-	if (match)  // (50g) the history frame's rays (prevViewProj's frame = the last denoised one whenever the history is used)
-		std::copy_n(prevInvViewProj, 16, cb.MatchHistInv);
-	if (pointFractionalThisFrame)
-		flags |= kPointDenoiseFractional;
-	flags |= (wide ? kPointDenoiseWide : 0u) | (plan.wideHistory ? kPointDenoiseWideHistory : 0u);
-	flags |= a_mode == kPointOff ? kV2Off : (rr ? kV2RR : 0u);
-	flags |= plan.lenHistory ? kV2LenHistory : 0u;
-	// (53ax) Follow Opening Softness (only soft-beam slots read it); (53s) Extra Lights: Skip Where Unused (fixed on, S3.2): the tile mask of
-	// this frame's slot 4 - 5 sources with K <= 4, the denoisers skip the slot 4 - 5 reads where it is 0 (the same result).
-	flags |= plan.switchFlags;
-	std::memcpy(&cb.Params[2], &flags, sizeof(float));
-	cb.Params[3] = kPointMaxFilterRadius;  // a converged slot's largest radius (young slots up to the shader's kYoungMaxRadius)
-	cb.Extra[0] = static_cast<float>(pointK);
-	{
-		const std::uint32_t lo = static_cast<std::uint32_t>(pointBeamMask), hi = static_cast<std::uint32_t>(pointBeamMask >> 32);
-		std::memcpy(&cb.Extra[1], &lo, sizeof(float));
-		std::memcpy(&cb.Extra[2], &hi, sizeof(float));
-		cb.Extra[3] = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
-	}
-	cb.Emitter[0] = static_cast<std::uint32_t>(pointEmitterMask);
-	cb.Emitter[1] = static_cast<std::uint32_t>(pointEmitterMask >> 32);
-	std::memcpy(&cb.Emitter[2], &pointEmitterRadius, sizeof(float));
-	cb.Emitter[3] = frameIndex;  // the taps' rotation per frame
-	{
-		FillPointMotion(cb);  // (50f) + the motion of a selection whose trace did not go out
-		const auto& fill = pointSelector.FillEmitterBytes();
-		for (std::uint32_t s = 0; s < RayTracingPointLights::kMaxSources; ++s)
-			cb.FillEmitter[s / 4] |= static_cast<std::uint32_t>(fill[s]) << ((s % 4) * 8);
+	// (R9 step 2, spec-r9 2.2 item 4) b1 from the pure fill (RayTracing/DenoiseCB.h, shared with the dnreplay harness): a pure move.
+	const std::uint32_t cbFrame = globals::state->frameCount;
+	const MotionFrame& cbRecord = motionFrames[(cbFrame - 1u) & 1u];
+	RayTracingDenoiseCB::PointInputs cbIn;
+	cbIn.emitterSize = settings.PointLightsSize;
+	cbIn.historyWeight = kPointHistoryWeight;  // (not read by PointDenoiseV2CS)
+	cbIn.maxFilterRadius = kPointMaxFilterRadius;  // a converged slot's largest radius (young slots up to the shader's kYoungMaxRadius)
+	cbIn.history = history;
+	cbIn.debug = plDebug;
+	cbIn.motion = motionSRV != nullptr;
+	cbIn.clean = clean;  // (50e) only read by the PL_CLEAN twin; (50f) the moving test only with last frame's motion-vector matrices
+	cbIn.cleanUsed = cleanUsed;
+	cbIn.cleanRecord = cbRecord.frame != 0 && cbRecord.frame + 1u == cbFrame ? &cbRecord : nullptr;
+	std::copy_n(pending.camera, 3, cbIn.camera);
+	cbIn.cleanHistIsPrev = pointHistoryValid && prevCameraValid && pointHistFrame + 1u == cbFrame;
+	cbIn.match = match;  // (50g) the history frame's rays (prevViewProj's frame = the last denoised one whenever the history is used)
+	cbIn.matchHistInv = prevInvViewProj;
+	cbIn.fractional = pointFractionalThisFrame;
+	cbIn.wide = wide;
+	cbIn.wideHistory = plan.wideHistory;
+	cbIn.off = a_mode == kPointOff;
+	cbIn.rr = rr;
+	cbIn.lenHistory = plan.lenHistory;
+	cbIn.switchFlags = plan.switchFlags;  // (53ax) Follow Opening Softness; (53s) Extra Lights: Skip Where Unused (fixed on, S3.2)
+	cbIn.k = pointK;
+	cbIn.beamMask = pointBeamMask;
+	cbIn.beamTan = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
+	cbIn.emitterMask = pointEmitterMask;
+	cbIn.emitterRadius = pointEmitterRadius;
+	cbIn.frameIndex = frameIndex;  // the taps' rotation per frame
+	cbIn.slotMotion = pointSelector.SlotMotion().data();  // (46d) + (50f) the motion of a selection whose trace did not go out
+	cbIn.motionCarry = pointMotionCarryOn ? pointMotionCarry.data() : nullptr;
+	cbIn.fillEmitter = pointSelector.FillEmitterBytes().data();
+	static_assert(RayTracingPointLights::kMaxSources == RayTracingDenoiseCB::kSlots);
+	const PointDenoiseCB cb = RayTracingDenoiseCB::FillPoint(cbIn);
+	std::uint32_t flags;  // b1 flag word (the capture records it)
+	std::memcpy(&flags, &cb.Params[2], sizeof(flags));
+	if (pointCBSelfTest < 0) {
+		// (R9 step 2, spec-r9 2.2 item 4 a; the S0.4 self-test pattern) once per session: the inline fill this replaced, byte for byte.
+		const PointDenoiseCB legacy = LegacyPointDenoiseCB(history, plDebug, motionSRV != nullptr, clean, cleanUsed, match, wide, plan.wideHistory,
+			a_mode == kPointOff, rr, plan.lenHistory, plan.switchFlags);
+		const auto* a = reinterpret_cast<const std::uint8_t*>(&cb);
+		const auto* b = reinterpret_cast<const std::uint8_t*>(&legacy);
+		std::size_t first = sizeof(PointDenoiseCB);
+		for (std::size_t i = 0; i < sizeof(PointDenoiseCB) && first == sizeof(PointDenoiseCB); ++i)
+			if (a[i] != b[i])
+				first = i;
+		pointCBSelfTest = first == sizeof(PointDenoiseCB) ? 0 : 1;
+		if (pointCBSelfTest == 0)
+			logger::info("[RayTracing] (R9) PointDenoiseCB self-test: the pure fill equals the inline fill ({} bytes, {})", sizeof(PointDenoiseCB),
+				rr ? "DLSS RR" : (a_mode == kPointOff ? "Off" : "Penumbra v2"));
+		else
+			logger::error("[RayTracing] (R9) PointDenoiseCB self-test FAILED: first differing byte {} (pure {:02x}, inline {:02x})", first, a[first], b[first]);
 	}
 	pointDenoiseCB->Update(cb);
 
@@ -7903,6 +7926,58 @@ void RayTracing::RecordMotionFrame()
 	r.prevCamera[1] = posPrev.y;
 	r.prevCamera[2] = posPrev.z;
 	r.frame = frame;
+}
+
+/// (R9 step 2, spec-r9 2.2 item 4 a) The inline b1 fill of FinishPointLightsV2 before the move to DenoiseCB.h, kept verbatim (with the old
+/// FillCleanMotion / FillPointMotion members below) as the reference of the once-per-session self-test. Delete with the self-test after D2.
+RayTracing::PointDenoiseCB RayTracing::LegacyPointDenoiseCB(bool a_history, bool a_plDebug, bool a_motion, bool a_clean, bool a_cleanUsed, bool a_match, bool a_wide,
+	bool a_wideHistory, bool a_off, bool a_rr, bool a_lenHistory, std::uint32_t a_switchFlags) const
+{
+	constexpr std::uint32_t kV2Off = 131072u, kV2RR = 262144u, kV2LenHistory = 524288u;  // PointDenoiseV2CS
+	const bool history = a_history, plDebug = a_plDebug, clean = a_clean, cleanUsed = a_cleanUsed, match = a_match, wide = a_wide, rr = a_rr;
+	const void* motionSRV = a_motion ? this : nullptr;
+	struct
+	{
+		bool wideHistory, lenHistory;
+		std::uint32_t switchFlags;
+	} plan{ a_wideHistory, a_lenHistory, a_switchFlags };
+	const int a_mode = a_off ? kPointOff : (a_rr ? kPointRR : kPointV2);
+	PointDenoiseCB cb{};
+	cb.Params[0] = settings.PointLightsSize;
+	cb.Params[1] = kPointHistoryWeight;  // (not read by PointDenoiseV2CS)
+	std::uint32_t flags = (history ? kPointDenoiseHistory : 0u) | (plDebug ? kPointDenoiseDebug : 0u) | (motionSRV ? kPointDenoiseMotion : 0u);
+	if (clean)  // (50e) only read by the PL_CLEAN twin; (50f) the moving test only with last frame's motion-vector matrices (FillCleanMotion)
+		flags |= (FillCleanMotion(cb) ? kPointDenoiseCleanDetect : 0u) | (cleanUsed ? kPointDenoiseClean : 0u);
+	if (match)  // (50g) the history frame's rays (prevViewProj's frame = the last denoised one whenever the history is used)
+		std::copy_n(prevInvViewProj, 16, cb.MatchHistInv);
+	if (pointFractionalThisFrame)
+		flags |= kPointDenoiseFractional;
+	flags |= (wide ? kPointDenoiseWide : 0u) | (plan.wideHistory ? kPointDenoiseWideHistory : 0u);
+	flags |= a_mode == kPointOff ? kV2Off : (rr ? kV2RR : 0u);
+	flags |= plan.lenHistory ? kV2LenHistory : 0u;
+	// (53ax) Follow Opening Softness (only soft-beam slots read it); (53s) Extra Lights: Skip Where Unused (fixed on, S3.2): the tile mask of
+	// this frame's slot 4 - 5 sources with K <= 4, the denoisers skip the slot 4 - 5 reads where it is 0 (the same result).
+	flags |= plan.switchFlags;
+	std::memcpy(&cb.Params[2], &flags, sizeof(float));
+	cb.Params[3] = kPointMaxFilterRadius;  // a converged slot's largest radius (young slots up to the shader's kYoungMaxRadius)
+	cb.Extra[0] = static_cast<float>(pointK);
+	{
+		const std::uint32_t lo = static_cast<std::uint32_t>(pointBeamMask), hi = static_cast<std::uint32_t>(pointBeamMask >> 32);
+		std::memcpy(&cb.Extra[1], &lo, sizeof(float));
+		std::memcpy(&cb.Extra[2], &hi, sizeof(float));
+		cb.Extra[3] = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
+	}
+	cb.Emitter[0] = static_cast<std::uint32_t>(pointEmitterMask);
+	cb.Emitter[1] = static_cast<std::uint32_t>(pointEmitterMask >> 32);
+	std::memcpy(&cb.Emitter[2], &pointEmitterRadius, sizeof(float));
+	cb.Emitter[3] = frameIndex;  // the taps' rotation per frame
+	{
+		FillPointMotion(cb);  // (50f) + the motion of a selection whose trace did not go out
+		const auto& fill = pointSelector.FillEmitterBytes();
+		for (std::uint32_t s = 0; s < RayTracingPointLights::kMaxSources; ++s)
+			cb.FillEmitter[s / 4] |= static_cast<std::uint32_t>(fill[s]) << ((s % 4) * 8);
+	}
+	return cb;
 }
 
 bool RayTracing::FillCleanMotion(PointDenoiseCB& a_cb) const

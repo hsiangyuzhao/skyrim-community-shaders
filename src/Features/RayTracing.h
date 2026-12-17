@@ -8,6 +8,7 @@
 #include "Features/RayTracing/BeamOpening.h"
 #include "Features/RayTracing/Backend.h"
 #include "Features/RayTracing/Characters.h"
+#include "Features/RayTracing/DenoiseCB.h"  // (R9 step 2)
 #include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/PointV2Plan.h"  // (S3.2)
@@ -1886,46 +1887,16 @@ private:
 	float chunkStatsPerCell = 0.0f, chunkStatsOverlap = 0.0f;
 
 	// (46b) Point-light shadows.
-	struct alignas(16) PointDenoiseCB
-	{
-		float Params[4];  // emitter radius, this frame's weight in the history, flags (bits), max filter radius (px)
-		float Extra[4];   // K, (46o) window-beam source slots (bits 0-31, 32-63 as uint bits), tan of the beam softness (0 = 46n)
-		std::uint32_t Motion[16];  // (46d) per source slot one byte: history dropped this frame (0 keep .. 255 none), 4 slots per uint
-		// (46x) Source slots with their own emitter radius (bits 0-31, 32-63; direct fills without a window spot), that radius,
-		// (47x) the frame index (Smoother Shadow Edges' tap rotation).
-		std::uint32_t Emitter[4];
-		// (50a) Soft fill lights: per source slot one byte (4 per uint, as Motion) = the fill's emitter radius / kFillEmitterByteUnits
-		// (0 = not a fill: the radius above / Params[0] as before).
-		std::uint32_t FillEmitter[16];
-		// (50f) Moving Characters: Clean Shadow History's moving test (read only by the PL_CLEAN variants; the others' cbuffer ends above):
-		// the last rendered frame's jittered inverse view-projection, its unjittered view-projection and its previous unjittered one (the
-		// matrices its motion vectors were written with; the last one translated to take positions relative to that frame's camera), and
-		// xyz this frame's camera minus that frame's camera, w flags (bits, kCleanHistIsPrev).
-		float CleanPrevInv[16];
-		float CleanPrevCur[16];
-		float CleanPrevPrev[16];
-		float CleanParams[4];
-		// (50g) Penumbra v2: Precise Surface Match (read only by PointDenoiseV2CS's PL_MATCH variants, which declare the PL_CLEAN constants
-		// above too; every other variant's cbuffer ends earlier): the history frame's (the last denoised frame) jittered inverse view-
-		// projection, relative to its camera (prevInvViewProj; Common.hlsli's PrevViewProj / CameraDelta are the same frame's).
-		float MatchHistInv[16];
-	};
-	STATIC_ASSERT_ALIGNAS_16(PointDenoiseCB);
-	static_assert(offsetof(PointDenoiseCB, FillEmitter) == 112 && offsetof(PointDenoiseCB, CleanPrevInv) == 176 && offsetof(PointDenoiseCB, MatchHistInv) == 384 &&
-					  sizeof(PointDenoiseCB) == 448,
-		"PointDenoiseCB must match PointDenoiseCS.hlsl / PointDenoiseV2CS.hlsl");
-	static constexpr std::uint32_t kCleanHistIsPrev = 2u;  // (50f) PointDenoise*CS PL_CLEAN: HistDist holds the last rendered frame's distances
+	// (R9 step 2) The layout, the flag bits and the fill moved to RayTracing/DenoiseCB.h (pure, shared with the dnreplay harness).
+	using PointDenoiseCB = RayTracingDenoiseCB::PointDenoiseCB;
+	static constexpr std::uint32_t kCleanHistIsPrev = RayTracingDenoiseCB::kCleanHistIsPrev;  // (50f) PointDenoise*CS PL_CLEAN: HistDist holds the last rendered frame's distances
 	// (50f) The matrices the game wrote each frame's motion vectors with (recorded at every Prepass; the moving test of frame N uses frame
 	// N - 1's record: the motion vectors it reads are that frame's).
-	struct MotionFrame
-	{
-		std::uint32_t frame = 0;  // State::frameCount (0 = empty)
-		float invViewProj[16]{};
-		float viewProjUnjittered[16]{};
-		float prevViewProjUnjittered[16]{};
-		double camera[3]{};
-		double prevCamera[3]{};
-	};
+	using MotionFrame = RayTracingDenoiseCB::MotionFrame;
+	// (R9 step 2, spec-r9 2.2 item 4 a) The pure fill vs the inline fill it replaced, once per session on the first Penumbra v2 frame: -1 not run
+	// yet, 0 byte-equal, 1 different (logged with the first differing byte; F12 r9_cb_selftest).
+	int pointCBSelfTest = -1;
+	PointDenoiseCB LegacyPointDenoiseCB(bool a_history, bool a_plDebug, bool a_motion, bool a_clean, bool a_cleanUsed, bool a_match, bool a_wide, bool a_wideHistory, bool a_off, bool a_rr, bool a_lenHistory, std::uint32_t a_switchFlags) const;
 	std::array<MotionFrame, 2> motionFrames{};
 	void RecordMotionFrame();
 	/// (50f) Fills the moving test's constants from the last rendered frame's record; false = no record of that frame (no test this frame).
