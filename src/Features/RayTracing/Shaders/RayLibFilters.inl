@@ -960,6 +960,13 @@
 		// primary hit, tools\screfrender Primary). The depth buffer's mip-filtered test lies up to ~5 u behind the strands in front of it; with A12
 		// gone those strands would shade the pixel's own visible layer (spec-r3-r5 section 9, phase 2).
 		const bool layerHair = g_visLayersOn && id != 0u && (AlphaInfos[id - 1u].Flags & kAlphaFlagHair) != 0u && (AlphaInfos[id - 1u].Flags & kAlphaModeMask) != 0u;
+		// (R3) The dropped draw copy is the same triangles at the same distance as its kept copy, which composes both (spec-r3-r5 section 2.2; the
+		// reference maps the copy onto the kept shape, tools\screfrender HairCanon (a)). Were it the receiver (a tie in traversal order), the own-triangle
+		// and mate exclusions would name the copy's instance, and the kept copy's own card would shade the pixel (Solitude: shadow rays blocked at t 0).
+		if (layerHair && (AlphaInfos[id - 1u].Flags & kAlphaFlagDrop) != 0u) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			continue;
+		}
 		const float score = layerHair ? t - 1.0e4 : abs(t - kBodyProbe);
 #else
 		const float score = abs(t - kBodyProbe);
