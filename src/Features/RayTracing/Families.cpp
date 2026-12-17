@@ -8,7 +8,7 @@ namespace
 {
 	/// Whether this build carries the family's producer (spec-r6-r8 5, the steps). A family whose producer is not built yet never runs and says so.
 	constexpr bool kBuilt[static_cast<std::size_t>(RayTracing::Family::kCount)] = {
-		false,  // R6 light selection: steps 4 - 5
+		true,   // R6 light selection: the producer (R6Producer), t57 U = 1, PointResolveCS
 		false,  // R7 foliage and fur: steps 2 - 3
 		false,  // R7 characters beyond the limit: step 6
 		false,  // R8 fog this frame: step 7
@@ -31,6 +31,18 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 		                                        "New Rules: Ray Start is switched off (every family needs it)";
 	if (!kBuilt[f])
 		return "not in this build yet";
+	if (a_family == Family::kLightSelection) {
+		// (R6) The producer writes the point trace's table: it needs the point lights traced, the remainder ratio (the group's estimate) and its own
+		// band texture / resolve pass.
+		if (!loaded || !settings.Enabled || status == Status::Unavailable || status == Status::Failed)
+			return "Ray Tracing is off or not available";
+		if (!PointLightsOn())
+			return settings.PointLights ? "Point Light Shadows switched itself off (see its status)" : "Point Light Shadows is switched off";
+		if (pointRemFailed)
+			return "the remainder ratio (Remainder Ray) failed this session (see the log)";
+		if (pointR6Fault)
+			return pointR6Fault;
+	}
 	return nullptr;
 }
 

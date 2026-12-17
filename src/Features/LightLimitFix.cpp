@@ -910,6 +910,18 @@ void LightLimitFix::UpdateLights()
 	// (53h) Ray Tracing's reflection lamp list reads these (the next trace; relative to this eye).
 	lastLights.assign(lightsData.begin(), lightsData.begin() + lightCount);
 	lastLightsEye = eyePositionCached[0];
+	// (R6, specs\spec-r6-r8.md 2.4) New Rules: Light Selection: every uploaded light's word carries U = 1 (an unanswered light takes the remainder ratio,
+	// Heitz, Hill & McGuire, I3D 2018) on frames whose trace went out with the producer's table; all 0 again (written once) when it stops.
+	if (contractWords) {
+		const bool r6 = globals::features::rayTracing.R6ContractWordsThisFrame();
+		if (r6 || contractWordsR6) {
+			static const std::vector<uint32_t> ones(MAX_LIGHTS, 1u), zeros(MAX_LIGHTS, 0u);
+			const auto& words = r6 ? ones : zeros;
+			D3D11_BOX box{ 0, 0, 0, static_cast<UINT>(sizeof(uint32_t) * (r6 ? std::max(lightCount, 1u) : MAX_LIGHTS)), 1, 1 };
+			context->UpdateSubresource(contractWords->resource.get(), 0, &box, words.data(), 0, 0);
+			contractWordsR6 = r6;
+		}
+	}
 	if (fogLightIds) {  // (49b)
 		fogIdsData.resize(lightCount, 0u);  // one id per light (0 = none)
 		DX::ThrowIfFailed(context->Map(fogLightIds->resource.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));

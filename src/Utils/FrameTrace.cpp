@@ -735,6 +735,7 @@ namespace Util::FrameTrace
 			std::int64_t kcKept = -1, kcSwitches = -1, kcLost = -1, kcCaught = -1;
 			float sunCascadeGpuMs = -1.0f;
 			std::uint32_t selMirrorMismatch = 0;
+			std::int64_t r6Enter = -1, r6Leave = -1, r6FadeDropped = -1, r6CapLights = -1;  // (R6) New Rules: Light Selection, since the previous row
 			DetailSample detail;  // (54h)
 			ContextTiming::Frame context;  // (54k)
 			int traceMode = 0;             // (54k) trace_mode
@@ -1410,6 +1411,8 @@ namespace Util::FrameTrace
 				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
 				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
 				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
+				out << "# (R6) r6_enter / r6_leave = lights that entered / left the New Rules: Light Selection table, r6_fade_dropped = fading lights dropped for a\n";
+				out << "#   stronger new one, summed since the previous row; r6_cap_lights = valid lights beyond the table and its group records (mean per selection); -1 = not running.\n";
 				out << "# (54k) ctx_* = D3D11 immediate-context calls nothing timed before, ms per kind: shader binds, constant buffers, shader resources + UAVs, samplers,\n";
 				out << "#   input assembler, output merger, rasterizer + stream output, queries (Begin / End / SetPredication), other (ClearState, command lists, DrawAuto,\n";
 				out << "#   CopyStructureCount, SetResourceMinLOD); ctx_calls = how many; ctx_world_ms = of which inside eng_world_ms (not in world_driver_ms). None of it is\n";
@@ -1521,7 +1524,8 @@ namespace Util::FrameTrace
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
-				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
+				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });
+				out << ",r6_enter,r6_leave,r6_fade_dropped,r6_cap_lights";  // (R6) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1824,6 +1828,7 @@ namespace Util::FrameTrace
 						extra += ',';
 						extra += a_value;
 					});
+					extra += std::format(",{},{},{},{}", r.r6Enter, r.r6Leave, r.r6FadeDropped, r.r6CapLights);  // (R6) after the (54k) columns
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
@@ -3111,6 +3116,8 @@ namespace Util::FrameTrace
 					r.kcCaught = s.engineRebinds;
 				}
 				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
+				if (globals::features::rayTracing.loaded)  // (R6)
+					globals::features::rayTracing.TakeR6TraceCounters(r.r6Enter, r.r6Leave, r.r6FadeDropped, r.r6CapLights);
 				{
 					const auto detailIn = DetailTiming::Current();
 					const bool overlayShown = DetailTiming::OverlayShown(detailIn);

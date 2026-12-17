@@ -8,6 +8,7 @@
 #include "Features/LightLimitFix.h"
 #include "LightRec.h"
 #include "PointLights.h"
+#include "R6Producer.h"
 #include "State.h"
 #include "Utils/LightCensus.h"
 #include "Utils/LightRegistry.h"
@@ -385,5 +386,24 @@ namespace RayTracingPointLights
 		GpuSource* o_sources)
 	{
 		return SelectOnEngine(*this, a_config, a_camera, a_viewProj, a_rect, a_frame, o_sources);
+	}
+
+	std::uint32_t SelectOnEngineR6(Selector& a_selector, RayTracingR6::Producer& a_producer, const Config& a_config, const double a_camera[3], const float a_rect[4],
+		std::uint32_t a_frame, GpuSource* o_sources)
+	{
+		const std::int64_t start = Qpc();
+		auto& run = g_engineRun;
+		EngineSource source;
+		// The registry never trims an identity a table entry holds (as SetHolder for the old Selector's history).
+		Util::LightRegistry::Get().SetHolder(Util::LightRegistry::Holder::RayTracing, [&a_producer](const void* a_light) { return a_producer.Holds(a_light); });
+		Gather(source, a_config.interior, a_frame, a_config.classifyBudget, run.in);
+		source.Hooks(run.in);
+		const std::uint32_t scan = a_producer.Select(a_selector, a_config, a_camera, a_rect, a_frame, o_sources, run.in, run.asks);
+		for (const auto& a : run.asks.classify)
+			source.AskClassify(a.light, a.radius, a_frame);
+		if (run.in.listOk)
+			source.TrimCensus(a_frame);
+		a_selector.SetCpuMs(static_cast<float>(QpcToMs(Qpc() - start)));
+		return scan;
 	}
 }

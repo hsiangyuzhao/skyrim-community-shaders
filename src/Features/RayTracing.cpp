@@ -6,6 +6,7 @@
 #include "Features/RayTracing/Wind.h"
 #include "Features/RayTracing/RtJobs.h"  // (S1.4a C1) the job pool starts with the resources (its worker count goes into the log)
 #include "Features/RayTracing/SelectorMirror.h"  // (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector"
+#include "Features/RayTracing/FamilyBits.h"      // (R6) the header record's family bits
 #include "Features/RayTracing/LightRec.h"  // (S3.1b C12) a standalone snapshot's light-input recording closes at the next frame start
 #include "Utils/LightRegistry.h"  // (S3.1a C6) PeekPresenceShare (the unanswered count)
 #include "Features/DynamicCubemaps.h"
@@ -1175,6 +1176,7 @@ void RayTracing::UpdatePhase()
 		inTransition = true;
 		fade = 0.0f;
 		pointSelector.ForgetHistory();  // (46s) per-light positions / groups of the place left behind
+		pointR6.Clear();  // (R6)
 		RayTracingSelectorMirror::ForgetHistory();  // (S3.1a C7) TEMPORARY
 		++pairEpoch;                    // (53s) and the wall tests' scene
 		ClearCoverage();                // (47w) the adaptive skip states belong to it too
@@ -2168,6 +2170,7 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 	pending.active = false;  // (45l)
 	// (46b) No point-light tags, nothing bound for the pixel shaders.
 	pointSelector.Clear();
+	pointR6.Clear();  // (R6)
 	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
@@ -2996,6 +2999,7 @@ void RayTracing::SwitchedOffFrame()
 			// Switched off: the scene goes (BLASes retire on the GPU's schedule); the device stays.
 			// (46b) The point lights' textures too. (46f) And RTAO's.
 			pointSelector.Clear();
+			pointR6.Clear();  // (R6)
 			RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 			ReleasePointDenoiser();
 			ReleaseAOFilter();
@@ -5265,6 +5269,7 @@ void RayTracing::SwitchOffPointLights(std::string a_reason)
 	pointOffReason = std::move(a_reason);
 	pointAutoOff = true;
 	pointSelector.Clear();
+	pointR6.Clear();  // (R6)
 	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
@@ -5294,6 +5299,7 @@ void RayTracing::UpdatePointLights()
 	interiorRequested = settings.PointLightsInteriors;
 	if (!PointLightsOn()) {
 		pointSelector.Clear();
+		pointR6.Clear();  // (R6)
 		RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 		if (pointVis[0].texture)
 			ReleasePointDenoiser();
@@ -6150,6 +6156,7 @@ void RayTracing::ReleasePointDenoiser()
 	ReleasePointWide();  // (48a)
 	ReleasePointV2();    // (50b)
 	ReleasePointRemainder();  // (50n)
+	ReleasePointResolve();    // (R6)
 }
 
 void RayTracing::ReleasePointRemainder()
@@ -6503,8 +6510,87 @@ void RayTracing::RestoreEffectPointVisibility()
 		return;
 	ID3D11ShaderResourceView* vis = pointRaw.srv.get();
 	ID3D11ShaderResourceView* wide = pointWideThisFrame ? pointRawWide.srv.get() : nullptr;
+	if (pointResolvedBound) {  // (R6) the resolved decoded rays (FinishPointLightsV2)
+		vis = pointResolved.srv.get();
+		if (wide)
+			wide = pointResolvedWide.srv.get();
+	}
 	globals::d3d::context->PSSetShaderResources(40, 1, &vis);
 	globals::d3d::context->PSSetShaderResources(46, 1, &wide);
+}
+
+bool RayTracing::EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_height, bool a_wide)
+{
+	// (R6) The resolved slot values (RGBA8, render size; slots 4 - 5 only while K > 4). A failure turns New Rules: Light Selection off this session.
+	auto fits = [&](const DenoiseTexture& a_t) {
+		if (!a_t.texture)
+			return false;
+		D3D11_TEXTURE2D_DESC d{};
+		a_t.texture->GetDesc(&d);
+		return d.Width == a_width && d.Height == a_height;
+	};
+	bool ok = true;
+	if (!fits(pointResolved)) {
+		pointResolved = {};
+		ok = CreateDenoiseTexture(this, pointResolved.texture, pointResolved.srv, pointResolved.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing PointResolved");
+	}
+	if (ok && a_wide && !fits(pointResolvedWide)) {
+		pointResolvedWide = {};
+		ok = CreateDenoiseTexture(this, pointResolvedWide.texture, pointResolvedWide.srv, pointResolvedWide.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM,
+			"RayTracing PointResolvedWide");
+	}
+	if (!ok) {
+		ReleasePointResolve();
+		pointR6Fault = "its resolve textures could not be created (see the log)";
+		logger::warn("[RayTracing] New Rules: Light Selection: could not create the resolve textures; off this session");
+	}
+	return ok;
+}
+
+void RayTracing::ReleasePointResolve()
+{
+	pointResolved = {};
+	pointResolvedWide = {};
+	pointResolvedBound = false;
+}
+
+bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11ShaderResourceView* a_wide, ID3D11ShaderResourceView* a_remainder)
+{
+	// (R6, spec-r6-r8 0.4 / 2.3) PointResolveCS: V = w V_slot + (1 - w) R per slot (PLBand), after the denoiser and the remainder, before anything reads
+	// the slot values. False (nothing written): the caller binds the slots as they are.
+	if (!a_slots || !a_remainder || !backend.PointBandSRV() || pending.width == 0 || pending.height == 0)
+		return false;
+	if (!EnsurePointResolve(pending.width, pending.height, a_wide != nullptr))
+		return false;
+	auto* shader = GetShader(pointResolveCS, L"Data\\Shaders\\RayTracing\\PointResolveCS.hlsl", "PointResolveCS");
+	if (!shader) {
+		pointR6Fault = "its resolve shader (PointResolveCS) did not compile (see the log)";
+		ReleasePointResolve();
+		return false;
+	}
+	auto* context = globals::d3d::context;
+	ID3D11ShaderResourceView* srvs[4] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder };
+	ID3D11UnorderedAccessView* uavs[2] = { pointResolved.uav.get(), a_wide ? pointResolvedWide.uav.get() : nullptr };
+	context->CSSetShaderResources(0, 4, srvs);
+	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
+	context->CSSetShader(shader, nullptr, 0);
+	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
+	ID3D11ShaderResourceView* nullSrvs[4]{};
+	ID3D11UnorderedAccessView* nullUavs[2]{};
+	context->CSSetShaderResources(0, 4, nullSrvs);
+	context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+	context->CSSetShader(nullptr, nullptr, 0);
+	return true;
+}
+
+void RayTracing::TakeR6TraceCounters(std::int64_t& o_enter, std::int64_t& o_leave, std::int64_t& o_fadeDropped, std::int64_t& o_capLights)
+{
+	const bool any = r6Trace.frames > 0;
+	o_enter = any ? static_cast<std::int64_t>(r6Trace.enter) : -1;
+	o_leave = any ? static_cast<std::int64_t>(r6Trace.leave) : -1;
+	o_fadeDropped = any ? static_cast<std::int64_t>(r6Trace.fadeDropped) : -1;
+	o_capLights = any ? static_cast<std::int64_t>(r6Trace.capLights / r6Trace.frames) : -1;  // the mean per selection since the last row
+	r6Trace = {};
 }
 
 void RayTracing::ReleasePointWide()
@@ -6703,6 +6789,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointWideThisFrame = false;  // (48a)
 	pointExtraThisFrame = false;  // (48c)
 	pointRemThisFrame = false;  // (50n)
+	pointR6ThisFrame = false;  // (R6)
 	waterTraced = false;  // (47i)
 	waterGateLights.clear();  // (47p)
 	if (!PointLightsOn() || !backend.PointAvailable())  // (47n) no MaskTemp needed (the sun may be "Off")
@@ -6811,19 +6898,66 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	static_assert(sizeof(viewProj) == sizeof(float) * 16);
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
-	std::uint32_t scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
-	// (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector" (the frozen Selector beside the live one; legacy wins).
-	scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
-	// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
-	RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
+	// (R6, specs\spec-r6-r8.md 2) New Rules: Light Selection: the producer (R6Producer.h) makes this frame's table in place of the old Selector, when the
+	// family runs (FamilyWhyNot: switch, Visibility Rules New, Ray Start, Ray Tracing / Point Light Shadows on, the remainder ratio) and this frame's
+	// remainder is bound (the trace's new arm needs it) and the band texture exists. Switching either way clears both selections (and the Mirror
+	// Check's frozen copy): the slots mean other lights now, every slot's denoiser history is dropped (slot motion 255).
+	pointR6ThisFrame = false;
+	const bool r6Wanted = FamilyRuns(Family::kLightSelection) && pointRemThisFrame;
+	if (r6Wanted && !backend.EnsurePointBandTexture() && !pointR6Fault)
+		pointR6Fault = "the band-weight texture could not be created (see the log)";
+	const bool r6 = r6Wanted && !pointR6Fault && backend.PointBandReady();
+	if (!settings.NewRuleLightSelection && backend.PointBandReady())
+		backend.ReleasePointBandTexture();  // switched off: the memory back
+	if (r6 != pointR6Last) {
+		pointSelector.Clear();
+		RayTracingSelectorMirror::Clear();
+		pointR6.Clear();
+		pointR6Last = r6;
+	}
+	std::uint32_t scan = 0;
+	std::uint32_t groupCount = 0;
+	if (r6) {
+		scan = RayTracingPointLights::SelectOnEngineR6(pointSelector, pointR6, config, camera, worldRect, globals::state->frameCount, pointSources.data());
+		groupCount = std::min(pointR6.GroupCount(), RayTracingR6::kGroupRecords);
+		std::copy_n(pointR6.Group(), RayTracingR6::kGroupRecords, pointGroup.begin());
+		pointR6ThisFrame = true;
+		const auto& counts = pointR6.Counts();
+		r6Trace.enter += counts.enter;
+		r6Trace.leave += counts.leave;
+		r6Trace.fadeDropped += counts.fadeDropped;
+		r6Trace.capLights += counts.capLights;
+		++r6Trace.frames;
+	} else {
+		scan = pointSelector.Select(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data());
+		// (S3.1a C7) TEMPORARY: the Mirror Check's kind "selector" (the frozen Selector beside the live one; legacy wins).
+		scan = RayTracingSelectorMirror::Run(config, camera, viewProjF, worldRect, globals::state->frameCount, pointSources.data(), pointSelector, scan);
+		// (S3.1b B8.SF2) The light-input recording: whether the mirror replaced this frame's outputs (nothing unless a capture records).
+		RayTracingLightRec::Mirror(globals::state->frameCount, RayTracingSelectorMirror::AdoptedFrame() == globals::state->frameCount);
+	}
+	// (R6 / R7, spec-r6-r8 0.2) The family header record (Info.x = family bits, bytes 48 - 51; R6: PosRadius.x = the group-only record count as uint
+	// bits, bytes 0 - 3). A bit only for a family whose producer made this frame's data: R6's when the producer ran (the speculative second bucket
+	// is not in this build: never sent).
+	{
+		std::uint32_t bits = FamilyBits() & ~(RayTracingFamilies::kFamLightSelection | RayTracingFamilies::kFamSplitRemainder);
+		if (pointR6ThisFrame)
+			bits |= RayTracingFamilies::kFamLightSelection;
+		std::memset(pointFamilies.data(), 0, 64);
+		std::memcpy(pointFamilies.data() + 48, &bits, sizeof(bits));
+		const std::uint32_t group = pointR6ThisFrame ? groupCount : 0u;
+		std::memcpy(pointFamilies.data(), &group, sizeof(group));
+	}
 	// (R2) A light its carrier holds (within the carrier clearance of a light below a hand node): the traces skip the carried group by identity (Visibility.hlsli VisCarrierSkip).
 	// Every other light of a carrier (a spell, glowing armour) keeps the carrier clearance; the player's in first person the exclusion of the player.
 	// Set after the selection: its outputs stay comparable with the frozen selector's.
 	if (NewCharacterTable()) {
 		auto* playerCamera = RE::PlayerCamera::GetSingleton();
 		const bool firstPerson = playerCamera && playerCamera->IsInFirstPerson();
-		for (std::uint32_t i = 0; i < scan && i < pointSources.size(); ++i) {
-			auto& source = pointSources[i];
+		// (R6) The group-only records too (their rays skip the carried group the same way).
+		const std::uint32_t tableRecords = std::min<std::uint32_t>(scan, static_cast<std::uint32_t>(pointSources.size()));
+		const std::uint32_t groupRecords = pointR6ThisFrame ? std::min<std::uint32_t>(groupCount, static_cast<std::uint32_t>(pointGroup.size())) : 0u;
+		for (std::uint32_t i = 0; i < tableRecords + groupRecords; ++i) {
+			auto& source = i < tableRecords ? pointSources[i] : pointGroup[i - tableRecords];
 			const std::uint32_t owner = source.info[3] & 0xFFFFFFu;
 			if (owner == 0)
 				continue;
@@ -7151,6 +7285,10 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	pointInput.sourceBytes = static_cast<std::uint32_t>(sizeof(pointSources));
 	// (S2.2 C7) The wall-test records stay zero (Merge Far Lights: Not Through Walls deleted; the shader treats them as none).
 	pointInput.pairs = pointPairs.data();
+	// (R6) Under the header's kFamLightSelection the wall-test area holds the group-only records (Backend.h kPointGroupRecord).
+	if (pointR6ThisFrame)
+		pointInput.pairs = pointGroup.data();
+	pointInput.families = pointFamilies.data();  // (R6 / R7) the family header and records (zeros: no family this frame)
 	pointInput.scan = scan;
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();
@@ -7503,12 +7641,22 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ScheduleDone(Schedule::Step::kRemainder);  // (S3.3 C2)
 
 	// For the pixel shaders of this frame: the denoised slots, or (DLSS RR) the decoded rays (the effect draws swap in the filtered copy).
+	ID3D11ShaderResourceView* slotView = rr ? pointRaw.srv.get() : pointVis[write].srv.get();
+	ID3D11ShaderResourceView* wideView = wide ? (rr ? pointRawWide.srv.get() : pointWide[write].srv.get()) : nullptr;
+	// (R6, spec-r6-r8 0.4) New Rules: Light Selection: PointResolveCS blends each slot with the remainder ratio by its band weight (V = w V_slot +
+	// (1 - w) R) into textures of its own; Lighting, PointMaskCS and the effect draws read those, the denoiser's history stays the slot's own value.
+	pointResolvedBound = false;
+	if (pointR6ThisFrame && pointRemBound && ResolvePointBand(slotView, wideView, pointRem[write].srv.get())) {
+		slotView = pointResolved.srv.get();
+		if (wideView)
+			wideView = pointResolvedWide.srv.get();
+		pointResolvedBound = true;
+	}
 	const bool water = waterTraced && backend.PointWaterReady();
-	ID3D11ShaderResourceView* views[4] = { rr ? pointRaw.srv.get() : pointVis[write].srv.get(), pointIdx[write].srv.get(),
-		water ? backend.PointWaterVisSRV() : nullptr, water ? backend.PointWaterDistSRV() : nullptr };
+	ID3D11ShaderResourceView* views[4] = { slotView, pointIdx[write].srv.get(), water ? backend.PointWaterVisSRV() : nullptr,
+		water ? backend.PointWaterDistSRV() : nullptr };
 	context->PSSetShaderResources(40, 4, views);
 	++vcInputGeneration;  // (S4) t41 rebound: the contract's records are translated again
-	ID3D11ShaderResourceView* wideView = wide ? (rr ? pointRawWide.srv.get() : pointWide[write].srv.get()) : nullptr;
 	context->PSSetShaderResources(46, 1, &wideView);
 	pointRRBound = rr;
 	pointEffectSwapped = false;
@@ -11251,6 +11399,7 @@ void RayTracing::SwitchOffInteriors(std::string a_reason)
 	interiorAutoOff = true;
 	scene.SetInteriorEnabled(false);  // the next Update drops the interior capture
 	pointSelector.Clear();
+	pointR6.Clear();  // (R6)
 	RayTracingSelectorMirror::Clear();  // (S3.1a C7) TEMPORARY
 	pointThisFrame = false;
 	pointHistoryValid = false;
@@ -11708,6 +11857,12 @@ void RayTracing::WritePointMask(bool a_traced)
 	const bool rawMask = pointRRBound && pointRaw.srv;
 	ID3D11ShaderResourceView* srvs[5] = { mask.SRV, depth.depthSRV, rt ? (rawMask ? pointRaw.srv.get() : pointVis[latest].srv.get()) : nullptr,
 		rt ? pointIdx[latest].srv.get() : nullptr, wideMask ? ((rawMask && pointRawWide.srv) ? pointRawWide.srv.get() : pointWide[latest].srv.get()) : nullptr };
+	// (R6) New Rules: Light Selection: the resolved slot values (PointResolveCS), as Lighting reads them.
+	if (rt && pointResolvedBound && pointResolved.srv) {
+		srvs[2] = pointResolved.srv.get();
+		if (wideMask && pointResolvedWide.srv)
+			srvs[4] = pointResolvedWide.srv.get();
+	}
 	ID3D11UnorderedAccessView* uavs[1] = { maskTempUAV.get() };
 	context->CSSetConstantBuffers(0, 2, cbs);
 	context->CSSetShaderResources(0, 5, srvs);
