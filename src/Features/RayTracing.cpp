@@ -6492,9 +6492,18 @@ void RayTracing::BindEffectPointVisibility()
 	// (50b) DLSS RR mode: the effect draw reads the filtered copy (pointVis / pointWide of this frame) at t40 / t46 instead of the raw rays.
 	if (!pointBound || !pointRRBound || !pointDenoised)
 		return;
+	// (R6) With the band resolve, the effect draws read the resolved filtered copy; if that one did not resolve, they keep the resolved decoded rays
+	// already bound (never an unresolved copy).
+	if (pointResolvedBound && !pointResolvedFxReady)
+		return;
 	const std::uint32_t latest = pointWrite ^ 1u;  // FinishPointLights flipped it after writing
 	ID3D11ShaderResourceView* vis = pointVis[latest].srv.get();
 	ID3D11ShaderResourceView* wide = pointWideThisFrame ? pointWide[latest].srv.get() : nullptr;
+	if (pointResolvedBound) {
+		vis = pointResolvedFx.srv.get();
+		if (wide)
+			wide = pointResolvedFxWide.srv.get();
+	}
 	globals::d3d::context->PSSetShaderResources(40, 1, &vis);
 	globals::d3d::context->PSSetShaderResources(46, 1, &wide);
 	pointEffectSwapped = true;
@@ -6519,9 +6528,10 @@ void RayTracing::RestoreEffectPointVisibility()
 	globals::d3d::context->PSSetShaderResources(46, 1, &wide);
 }
 
-bool RayTracing::EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_height, bool a_wide)
+bool RayTracing::EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_height, bool a_wide, bool a_effects)
 {
-	// (R6) The resolved slot values (RGBA8, render size; slots 4 - 5 only while K > 4). A failure turns New Rules: Light Selection off this session.
+	// (R6) The resolved slot values (RGBA8, render size; slots 4 - 5 only while K > 4; (DLSS RR) a second pair for the effect draws' filtered copy).
+	// A failure turns New Rules: Light Selection off this session.
 	auto fits = [&](const DenoiseTexture& a_t) {
 		if (!a_t.texture)
 			return false;
@@ -6529,16 +6539,17 @@ bool RayTracing::EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_heigh
 		a_t.texture->GetDesc(&d);
 		return d.Width == a_width && d.Height == a_height;
 	};
-	bool ok = true;
-	if (!fits(pointResolved)) {
-		pointResolved = {};
-		ok = CreateDenoiseTexture(this, pointResolved.texture, pointResolved.srv, pointResolved.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing PointResolved");
-	}
-	if (ok && a_wide && !fits(pointResolvedWide)) {
-		pointResolvedWide = {};
-		ok = CreateDenoiseTexture(this, pointResolvedWide.texture, pointResolvedWide.srv, pointResolvedWide.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM,
-			"RayTracing PointResolvedWide");
-	}
+	auto ensure = [&](DenoiseTexture& a_t, const char* a_name) {
+		if (fits(a_t))
+			return true;
+		a_t = {};
+		return CreateDenoiseTexture(this, a_t.texture, a_t.srv, a_t.uav, a_width, a_height, DXGI_FORMAT_R8G8B8A8_UNORM, a_name);
+	};
+	DenoiseTexture& main = a_effects ? pointResolvedFx : pointResolved;
+	DenoiseTexture& wide = a_effects ? pointResolvedFxWide : pointResolvedWide;
+	bool ok = ensure(main, a_effects ? "RayTracing PointResolvedFx" : "RayTracing PointResolved");
+	if (ok && a_wide)
+		ok = ensure(wide, a_effects ? "RayTracing PointResolvedFxWide" : "RayTracing PointResolvedWide");
 	if (!ok) {
 		ReleasePointResolve();
 		pointR6Fault = "its resolve textures could not be created (see the log)";
@@ -6551,26 +6562,37 @@ void RayTracing::ReleasePointResolve()
 {
 	pointResolved = {};
 	pointResolvedWide = {};
+	pointResolvedFx = {};
+	pointResolvedFxWide = {};
 	pointResolvedBound = false;
+	pointResolvedFxReady = false;
 }
 
-bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11ShaderResourceView* a_wide, ID3D11ShaderResourceView* a_remainder)
+bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11ShaderResourceView* a_wide, ID3D11ShaderResourceView* a_remainder, bool a_effects)
 {
 	// (R6, spec-r6-r8 0.4 / 2.3) PointResolveCS: V = w V_slot + (1 - w) R per slot (PLBand), after the denoiser and the remainder, before anything reads
-	// the slot values. False (nothing written): the caller binds the slots as they are.
-	if (!a_slots || !a_remainder || !backend.PointBandSRV() || pending.width == 0 || pending.height == 0)
+	// the slot values. a_effects (DLSS RR): the effect draws' filtered copy into pointResolvedFx. False (nothing written): the caller shows the slots
+	// as traced (band weight 1) and reports why (pointResolveFailWhy).
+	if (!a_slots || !a_remainder || !backend.PointBandSRV() || pending.width == 0 || pending.height == 0) {
+		pointResolveFailWhy = !a_remainder ? "no remainder ratio this frame" : (!backend.PointBandSRV() ? "no band-weight texture" : "no slot values");
 		return false;
-	if (!EnsurePointResolve(pending.width, pending.height, a_wide != nullptr))
+	}
+	if (!EnsurePointResolve(pending.width, pending.height, a_wide != nullptr, a_effects)) {
+		pointResolveFailWhy = "its textures could not be created";
 		return false;
+	}
 	auto* shader = GetShader(pointResolveCS, L"Data\\Shaders\\RayTracing\\PointResolveCS.hlsl", "PointResolveCS");
 	if (!shader) {
 		pointR6Fault = "its resolve shader (PointResolveCS) did not compile (see the log)";
+		pointResolveFailWhy = "its shader did not compile";
 		ReleasePointResolve();
 		return false;
 	}
+	DenoiseTexture& main = a_effects ? pointResolvedFx : pointResolved;
+	DenoiseTexture& wide = a_effects ? pointResolvedFxWide : pointResolvedWide;
 	auto* context = globals::d3d::context;
 	ID3D11ShaderResourceView* srvs[4] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder };
-	ID3D11UnorderedAccessView* uavs[2] = { pointResolved.uav.get(), a_wide ? pointResolvedWide.uav.get() : nullptr };
+	ID3D11UnorderedAccessView* uavs[2] = { main.uav.get(), a_wide ? wide.uav.get() : nullptr };
 	context->CSSetShaderResources(0, 4, srvs);
 	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
@@ -7646,11 +7668,26 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// (R6, spec-r6-r8 0.4) New Rules: Light Selection: PointResolveCS blends each slot with the remainder ratio by its band weight (V = w V_slot +
 	// (1 - w) R) into textures of its own; Lighting, PointMaskCS and the effect draws read those, the denoiser's history stays the slot's own value.
 	pointResolvedBound = false;
-	if (pointR6ThisFrame && pointRemBound && ResolvePointBand(slotView, wideView, pointRem[write].srv.get())) {
-		slotView = pointResolved.srv.get();
-		if (wideView)
-			wideView = pointResolvedWide.srv.get();
-		pointResolvedBound = true;
+	pointResolvedFxReady = false;
+	pointResolveFailedThisFrame = false;
+	if (pointR6ThisFrame) {
+		if (ResolvePointBand(slotView, wideView, pointRemBound ? pointRem[write].srv.get() : nullptr)) {
+			slotView = pointResolved.srv.get();
+			if (wideView)
+				wideView = pointResolvedWide.srv.get();
+			pointResolvedBound = true;
+			// (R6, DLSS RR) The effect draws read the filtered copy (BindEffectPointVisibility): resolved the same way, else they keep the resolved
+			// decoded rays (no swap), never an unresolved copy.
+			if (rr)
+				pointResolvedFxReady = ResolvePointBand(pointVis[write].srv.get(), wide ? pointWide[write].srv.get() : nullptr, pointRem[write].srv.get(), true);
+		} else {
+			// (R6) The trace went out with band weights, the resolve did not run: the slots as traced (band weight forced to 1; untraced band-0
+			// slots carry no source, so their lights read the ratio, or no sample without it). Counted, on the status line.
+			pointResolveFailedThisFrame = true;
+			++pointResolveFailures;
+			if (pointResolveFailures <= 8)
+				logger::warn("[RayTracing] New Rules: Light Selection: the band resolve did not run this frame ({}): slots shown as traced", pointResolveFailWhy ? pointResolveFailWhy : "unknown");
+		}
 	}
 	const bool water = waterTraced && backend.PointWaterReady();
 	ID3D11ShaderResourceView* views[4] = { slotView, pointIdx[write].srv.get(), water ? backend.PointWaterVisSRV() : nullptr,

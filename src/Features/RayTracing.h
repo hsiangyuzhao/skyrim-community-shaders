@@ -1356,8 +1356,13 @@ public:
 	/// (R6, specs\spec-r6-r8.md 2.4) Light Limit Fix, after its upload list: whether this frame's contract words (t57) carry U = 1 for every point light
 	/// it uploads (New Rules: Light Selection made this frame's table and the trace went out with it); false: every word 0 (the D1 contract).
 	[[nodiscard]] bool R6ContractWordsThisFrame() const { return pointR6ThisFrame && pointThisFrame && pointRemThisFrame; }
+	/// (R6 settings) A light the user's Player / Spell-Effect Lights Cast RT Shadows knob left out of this frame's selection: its contract word stays 0
+	/// (the old shadows, as under the old selection).
+	[[nodiscard]] bool R6ExcludesLight(const RE::BSLight* a_light) const { return pointR6ThisFrame && pointR6.Excludes(a_light); }
 	/// (R6) F7 r6_enter / r6_leave / r6_fade_dropped / r6_cap_lights: the sums since the last call (-1 each when the producer made no table since).
 	void TakeR6TraceCounters(std::int64_t& o_enter, std::int64_t& o_leave, std::int64_t& o_fadeDropped, std::int64_t& o_capLights);
+	/// (R6) F7: a recording starts: the sums start over (the first row covers only its own frame).
+	void ResetR6TraceCounters() { r6Trace = {}; }
 	/// (46y) Debug view SSPLS Coverage: Screen Space Point Light Shadows asks Lighting.hlsl to draw it (SSPLS.hlsli CoverageView).
 	[[nodiscard]] bool SSPLSCoverageView() const { return debugView == DebugView::PLSsplsCoverage; }
 	/// (50p) Ray-traced point-light shadows are switched on and running (not auto-off): SSPLS's "Only Where Ray Tracing Has No Answer" applies.
@@ -2026,11 +2031,18 @@ private:
 	bool pointR6Last = false;       // the last selection was the producer's (a switch either way clears both selections)
 	const char* pointR6Fault = nullptr;  // the band texture / resolve shader / textures failed (this session)
 	DenoiseTexture pointResolved, pointResolvedWide;
+	DenoiseTexture pointResolvedFx, pointResolvedFxWide;  // (R6, DLSS RR) the effect draws' filtered copy, resolved the same way
 	winrt::com_ptr<ID3D11ComputeShader> pointResolveCS;
 	bool pointResolvedBound = false;  // t40 / t46 hold the resolved values this frame
-	bool EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_height, bool a_wide);
+	bool pointResolvedFxReady = false;  // (R6, DLSS RR) pointResolvedFx holds this frame's resolved filtered copy (BindEffectPointVisibility)
+	// (R6) Resolve failures: this frame's trace went out with band weights but the resolve did not run (no remainder bound, a failed pass): the
+	// slots are shown as traced (band weight forced to 1: a slot shows its own ray, every light without a traced slot reads the ratio). Counted.
+	bool pointResolveFailedThisFrame = false;
+	std::uint64_t pointResolveFailures = 0;  // this session
+	const char* pointResolveFailWhy = nullptr;  // the last failure's reason
+	bool EnsurePointResolve(std::uint32_t a_width, std::uint32_t a_height, bool a_wide, bool a_effects = false);
 	void ReleasePointResolve();
-	bool ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11ShaderResourceView* a_wide, ID3D11ShaderResourceView* a_remainder);
+	bool ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11ShaderResourceView* a_wide, ID3D11ShaderResourceView* a_remainder, bool a_effects = false);
 	struct R6TraceCounters
 	{
 		std::uint64_t enter = 0, leave = 0, fadeDropped = 0, capLights = 0, frames = 0;

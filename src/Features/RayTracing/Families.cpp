@@ -104,6 +104,18 @@ void RayTracing::DrawFamilyItem(Family a_family)
 			const auto& c = pointR6.Counts();
 			ImGui::TextWrapped("Status: running: this frame's point lights are chosen by importance (%u valid, %u in the table, %u more in the shared shadow estimate, %u past both).",
 				c.candidates, c.table, c.groupOnly, c.capLights);
+			if (c.userExcluded || c.beyondDistance)
+				ImGui::TextWrapped("  Left out by your settings: %u player / spell lights (Player / Spell-Effect Lights Cast RT Shadows off: old shadows), %u past Max Distance "
+								   "(no ray of their own: they read the shared estimate).",
+					c.userExcluded, c.beyondDistance);
+			if (pointResolveFailedThisFrame)
+				ImGui::TextWrapped("  Band blend did not run this frame (%s): slots shown as traced, without the blend (%llu frames this session).",
+					pointResolveFailWhy ? pointResolveFailWhy : "unknown", static_cast<unsigned long long>(pointResolveFailures));
+			else if (pointResolveFailures)
+				ImGui::TextWrapped("  Band blend failed on %llu frames this session (last: %s).", static_cast<unsigned long long>(pointResolveFailures),
+					pointResolveFailWhy ? pointResolveFailWhy : "unknown");
+			ImGui::TextWrapped("  No effect while this runs (the fades and the band replace them): Give to Nearby Fires (+ Smooth Hand-overs), Window Fill Lights: "
+							   "Only Strong Ones, Window Fills After Candles, Steady Light Shadows and its parts, Light Merge Distance.");
 		} else
 			ImGui::TextWrapped("Status: running, idle this frame: no point light trace (no traced point light in view, or a loading screen).");
 		return;

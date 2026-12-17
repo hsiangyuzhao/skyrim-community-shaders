@@ -43,6 +43,8 @@ namespace RayTracingR6
 		std::uint32_t capLights = 0;    // valid lights neither in the table nor group-only (they read the neighbourhood's ratio)
 		std::uint32_t noSerial = 0;     // valid lights the registry gave no serial (left out, counted)
 		std::uint32_t spotNoCone = 0;   // spot shadow lights without a readable cone (left out: no bounded score)
+		std::uint32_t userExcluded = 0;    // player / spell-effect lights left out by the user's tier knobs (not traced, t57 word 0)
+		std::uint32_t beyondDistance = 0;  // lights past Max Distance (no ray of their own; they read the shared estimate)
 	};
 
 	class Producer
@@ -58,6 +60,9 @@ namespace RayTracingR6
 		[[nodiscard]] const FrameCounts& Counts() const { return counts_; }
 		/// Whether a light holds a table entry (the light registry's holder: it does not trim an identity in use).
 		[[nodiscard]] bool Holds(const void* a_light) const;
+		/// (R6 settings) Whether the user's Player / Spell-Effect Lights knob left this light out this frame (Light Limit Fix keeps its t57 word 0:
+		/// the old shadows, as under the old selection).
+		[[nodiscard]] bool Excludes(const void* a_light) const { return std::binary_search(excluded_.begin(), excluded_.end(), a_light, std::less<const void*>()); }
 		/// Forget every entry and per-light state (feature off, loading screen, the family switched on or off).
 		void Clear();
 
@@ -106,6 +111,7 @@ namespace RayTracingR6
 		double clock_ = 0.0;
 		std::int64_t lastQpc_ = 0;
 		std::vector<const void*> held_;  // sorted: the keys of the table entries
+		std::vector<const void*> excluded_;  // sorted: the lights the user's Player / Spell-Effect knobs left out this frame
 	};
 }
 

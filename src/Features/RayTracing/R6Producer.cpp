@@ -79,6 +79,7 @@ namespace RayTracingR6
 			std::uint32_t owner = 0;  // the carrier key (46e)
 			bool native = false, spot = false, beam = false, windowFill = false, softFill = false, direct = false, aimed = false, boxed = false,
 				 staticWorld = false;
+			bool forced = false;  // its engine shadow map was left out this frame (Stop Engine Shadow Maps): a guaranteed table entry
 			double aim[3]{}, boxLo[3]{}, boxHi[3]{};
 			float fillEmitter = 0.0f;
 		};
@@ -97,6 +98,7 @@ namespace RayTracingR6
 		clock_ = 0.0;
 		lastQpc_ = 0;
 		held_.clear();
+		excluded_.clear();
 	}
 
 	std::uint32_t Producer::Select(P::Selector& io_sel, const P::Config& a_config, const double a_camera[3], const float a_rect[4], std::uint32_t a_frame,
@@ -122,6 +124,7 @@ namespace RayTracingR6
 		group_ = {};
 		groupCount_ = 0;
 		counts_ = {};
+		excluded_.clear();
 		// One clock (spec 2.2.5, D-4): real time between selections, at most 0.25 s a step (pauses, loading screens).
 		const double dt = (lastQpc_ != 0 && a_in.qpc) ? std::clamp(static_cast<double>(start - lastQpc_) * a_in.msPerTick * 1e-3, 0.0, 0.25) : 0.0;
 		lastQpc_ = start;
@@ -132,6 +135,7 @@ namespace RayTracingR6
 				if (e.serial != 0u && e.key)
 					held_.push_back(e.key);
 			std::sort(held_.begin(), held_.end(), std::less<const void*>());
+			std::sort(excluded_.begin(), excluded_.end(), std::less<const void*>());
 			stats.cpuMs = a_in.qpc ? static_cast<float>(static_cast<double>(a_in.qpc() - start) * a_in.msPerTick) : 0.0f;
 			return a_scan;
 		};
@@ -233,6 +237,15 @@ namespace RayTracingR6
 				continue;
 			const bool forced = a_config.forced && r.shadow && std::binary_search(a_config.forced->begin(), a_config.forced->end(), static_cast<const RE::BSLight*>(in->light));
 			L.kind = (forced || L.beam) ? 0 : (category == C::Player ? 1 : (category == C::Effect ? 2 : 0));
+			L.forced = forced;
+			// (R6 settings) Player Lights / Spell / Effect Lights Cast RT Shadows (the tier knobs; Custom: PointLightsPlayer / PointLightsEffects), as the old
+			// Select: off = the light is not traced at all and keeps the old shadows (its t57 word stays 0: Light Limit Fix asks Excludes). Forced lights
+			// and window beams are always traced (kind 0).
+			if ((L.kind == 1 && !a_config.player) || (L.kind == 2 && !a_config.effects)) {
+				++counts_.userExcluded;
+				excluded_.push_back(in->light);
+				continue;
+			}
 			// (46e) / (46q) The carrier key (as Select).
 			if (a_config.owners && r.owner && L.kind != 1) {
 				const auto it = std::lower_bound(a_config.owners->begin(), a_config.owners->end(), r.owner, [](const auto& a_entry, const void* a_key) { return a_entry.first < a_key; });
@@ -320,6 +333,14 @@ namespace RayTracingR6
 			}
 			if (!(L.radius > 0.0f) || !std::isfinite(L.radius) || !std::isfinite(L.intensity))
 				continue;
+			// (R6 settings) Max Distance (the tier value; Custom: PointLightsDistance), as the old Select's distance rule (forced lights and window beams
+			// exempt): a light farther from the camera is not a candidate, so it gets no ray of its own; a table light that moves past it fades out (presence)
+			// and then, like a light past Max Lights, reads the neighbourhood's shared estimate (U = 1). Fade instead of cut (CoD MW 2019 / HDRP shadow fade).
+			if (!L.forced && !L.beam && std::isfinite(a_config.maxDistance) && a_config.maxDistance > 0.0f &&
+				DistSq(L.pos, a_camera) > static_cast<double>(a_config.maxDistance) * a_config.maxDistance) {
+				++counts_.beyondDistance;
+				continue;
+			}
 			// The traced area (the loaded cells; indoors the whole cell): outside it there is no geometry to trace.
 			if (L.pos[0] < a_rect[0] || L.pos[1] < a_rect[1] || L.pos[0] > a_rect[2] || L.pos[1] > a_rect[3])
 				continue;
@@ -510,7 +531,9 @@ namespace RayTracingR6
 		for (const auto& L : lights) {
 			Candidate c;
 			c.serial = L.serial;
-			c.importance = L.importance;
+			// (R6 settings) A forced light (its engine shadow map was left out this frame: without a ray it has no shadow at all) ranks above every
+			// other light, as its infinite score in the old Select: a guaranteed table entry (never capped). At most 4 such lights (SkipShadowMap).
+			c.importance = L.forced ? std::numeric_limits<float>::max() : L.importance;
 			c.key = L.in->light;
 			c.owner = L.r.owner;
 			for (int k = 0; k < 3; ++k)

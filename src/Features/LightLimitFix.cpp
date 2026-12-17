@@ -597,6 +597,7 @@ void LightLimitFix::UpdateLights()
 	eastl::vector<LightData> lightsData{};
 	lightsData.reserve(MAX_LIGHTS);
 	fogIdsData.clear();  // (49b)
+	contractData.clear();  // (R6 settings)
 
 	// Process point lights
 
@@ -817,6 +818,7 @@ void LightLimitFix::UpdateLights()
 		if (lit(light)) {
 			lightsData.push_back(light);
 			fogIdsData.push_back(rayTracing.FogLightId(bsLight));  // (49b)
+			contractData.push_back(rayTracing.R6ExcludesLight(bsLight) ? 0u : 1u);  // (R6 settings) word 0: the user's Player / Spell-Effect knob left it out
 			if (census)
 				censusUsed.push_back(bsLight);
 		} else {
@@ -851,6 +853,7 @@ void LightLimitFix::UpdateLights()
 			if (lit(light) && lightsData.size() < MAX_LIGHTS) {
 				lightsData.push_back(light);
 				fogIdsData.push_back(0u);
+				contractData.push_back(rayTracing.R6ExcludesLight(a_key) ? 0u : 1u);  // (R6 settings)
 				++presenceCopies;
 				++presenceFading;
 			}
@@ -915,10 +918,13 @@ void LightLimitFix::UpdateLights()
 	if (contractWords) {
 		const bool r6 = globals::features::rayTracing.R6ContractWordsThisFrame();
 		if (r6 || contractWordsR6) {
-			static const std::vector<uint32_t> ones(MAX_LIGHTS, 1u), zeros(MAX_LIGHTS, 0u);
-			const auto& words = r6 ? ones : zeros;
+			// (R6 settings) U = 1 per light, except a light the user's Player / Spell-Effect Lights Cast RT Shadows knob leaves out (0: the old shadows).
+			static const std::vector<uint32_t> zeros(MAX_LIGHTS, 0u);
+			if (r6)
+				contractData.resize(std::max<size_t>(lightCount, 1u), 1u);
+			const uint32_t* words = r6 ? contractData.data() : zeros.data();
 			D3D11_BOX box{ 0, 0, 0, static_cast<UINT>(sizeof(uint32_t) * (r6 ? std::max(lightCount, 1u) : MAX_LIGHTS)), 1, 1 };
-			context->UpdateSubresource(contractWords->resource.get(), 0, &box, words.data(), 0, 0);
+			context->UpdateSubresource(contractWords->resource.get(), 0, &box, words, 0, 0);
 			contractWordsR6 = r6;
 		}
 	}

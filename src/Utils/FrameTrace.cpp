@@ -2804,6 +2804,20 @@ namespace Util::FrameTrace
 		/// (47p) The GPU spike watch (runs while the GPU frame timer does: overlay shown or F7 recording). Returns the excess
 		/// over the usual GPU work (0 = no spike) and logs spikes with the time since the previous one and our jobs of that
 		/// frame and the one before; three intervals in a row within 10 % of each other are reported as a periodic interruption.
+		/// (54k follow-up) The spike watch's 64-frame history starts over (recording start, end of a loading screen): the loading screen's or the
+		/// previous scene's frames must not set the usual GPU work (they made false spikes). The periodic-interruption state starts over too.
+		void ResetGpuSpikeWatch()
+		{
+			auto& w = g_spike;
+			w.usualMs = 0.0f;
+			w.recentCount = 0;
+			w.recentHead = 0;
+			w.lastSpikeQpc = 0;
+			w.intervals = {};
+			w.intervalCount = 0;
+			w.periodicLogged = false;
+		}
+
 		float WatchGpuSpike(uint64_t a_gpuFrameIndex, float a_workMs)
 		{
 			auto& w = g_spike;
@@ -2918,6 +2932,15 @@ namespace Util::FrameTrace
 		// (46n) The post-load window: the first kPassWindowFrames frames after the loading screen closes list
 		// every pass of cs_passes in the trace (frames with cs_passes over kPassSpikeMs always do).
 		bool passWindow = false;
+		{
+			// (54k follow-up) The spike watch's history starts over when a loading screen closes (recording or not: the watch also runs for the overlay).
+			static bool s_spikeLoadingWasOpen = false;
+			auto* ui = globals::game::ui;
+			const bool loadingOpen = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+			if (s_spikeLoadingWasOpen && !loadingOpen)
+				ResetGpuSpikeWatch();
+			s_spikeLoadingWasOpen = loadingOpen;
+		}
 		if (g_recording) {
 			auto* ui = globals::game::ui;
 			const bool loadingOpen = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
@@ -3310,6 +3333,9 @@ namespace Util::FrameTrace
 		g_recordStart = Now();
 		g_recordEnd = g_recordStart + static_cast<int64_t>(static_cast<double>(std::clamp(a_seconds, 1.0f, 600.0f)) * static_cast<double>(g_frequency));
 		Util::LightRegistry::Get().OnTraceStart();  // (S2.1-fix) lr_* columns count from the first row of this trace
+		if (globals::features::rayTracing.loaded)
+			globals::features::rayTracing.ResetR6TraceCounters();  // (R6) r6_* count from the first row of this trace
+		ResetGpuSpikeWatch();  // (54k follow-up) the usual GPU work is learned again from this trace's frames
 		g_recording = true;
 		{
 			const auto location = CurrentLocation();
