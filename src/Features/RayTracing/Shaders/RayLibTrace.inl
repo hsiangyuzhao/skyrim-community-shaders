@@ -135,6 +135,8 @@ RL_SIGNATURE
 		RL_ON_CANDIDATE
 		// (R7, spec-r6-r8 3.1 "one budget") A record under the new rule: at most RL_R7_LIMIT binary tests per ray, then blocked (counted:
 		// g_rlR7Limit); it never spends the kernel's own budget. Records without the bit keep the row's budget and ending below.
+		// The test is RL_AlphaBlocks itself at the row's footprint (no light term: the rays already sample the emitter, so a cone of the light's size
+		// would blur twice; spec-r3-r5 1.3); an unreadable record is solid there.
 		[branch] if (RL_IsR7(q.CandidateInstanceID()))
 		{
 #	if RL_COL(_R7CONE)
@@ -147,7 +149,7 @@ RL_SIGNATURE
 				RL_ON_COMMIT
 				q.CommitNonOpaqueTriangleHit();
 				q.Abort();
-			} else if (RL_COL(_ALPHA)(q, r7Footprint)) {
+			} else if (RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), r7Footprint)) {
 #	if RL_COL(_EXHAUST) == RL_EXHAUST_COMMIT_ABORT
 				RL_ON_ACCEPT
 #	else
