@@ -542,6 +542,8 @@ namespace RayTracingCharacterCore
 		{
 			const std::uint32_t normalOffset = (flags & V::VF_NORMAL) ? V::Offset(descBits, V::kNormal) : UINT32_MAX;
 			geometry->normals = MakeVertexNormals(positions, indices, rawVertices ? bytes.data() : nullptr, stride, normalOffset, vertexCount);
+			if (f.heldNormals.size() == vertexCount)
+				geometry->normals = f.heldNormals;
 		}
 		geometry->indices = std::move(indices);
 

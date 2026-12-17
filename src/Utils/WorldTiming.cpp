@@ -450,6 +450,13 @@ namespace Util::WorldTiming
 		}
 	}
 
+	std::string CurrentPlace()
+	{
+		if (!On() || g_place < 0 || g_place >= static_cast<int>(g_placeNames.size()))
+			return {};
+		return std::format("{}/{}", g_placeNames[g_place], KindName(static_cast<Kind>(g_kind)));
+	}
+
 	void OnFrameStart()
 	{
 		g_mainThread = GetCurrentThreadId();

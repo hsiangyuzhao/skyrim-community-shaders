@@ -19,6 +19,7 @@ namespace Util::DetailTiming
 		in.denoiserSection = overlay.IsDenoiserSectionOpen();
 		in.driverWaitTiming = overlay.settings.DriverWaitTiming;
 		in.traceRecording = FrameTrace::IsRecording();
+		in.traceLight = FrameTrace::IsLightRecording();
 		in.capturePending = overlay.frameCapture.Pending();
 		return in;
 	}

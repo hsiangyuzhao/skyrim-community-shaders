@@ -24,6 +24,11 @@
  * Without a trace on that frame (Ray Tracing off / not running) the CPU sections are written after the G-buffer and the trace-time screen
  * section is missing with the reason. Render thread only.
  */
+namespace RayTracingRT
+{
+	class Backend;
+}
+
 namespace RayTracingSnapshot
 {
 	using json = nlohmann::json;
@@ -34,7 +39,9 @@ namespace RayTracingSnapshot
 	/// (S1.1) 4 (3 is not used: the S1.1 definitions name this v4): geometry\nodes.jsonl (every walked node's child array: capacity, _freeIdx,
 	/// _size, null slots), the walk over the full slot range (minor 2 stopped at size() - 1 and missed children after null holes), shapes'
 	/// "drawnInputs", geometry\unreachable_from_3d.jsonl (production-held shapes the walk did not reach; expected empty).
-	inline constexpr int kFormatMinorVersion = 4;
+	/// (54k) 5: characters\shapes.jsonl "heldRest" (the backend's rest positions and normals of faces refreshed in place), characters\skipped.jsonl
+	/// shader sub-rule + flags, the characters config's "skinWideBones" (Character Bones: As the Game Reads Them). Additions only.
+	inline constexpr int kFormatMinorVersion = 5;
 	inline constexpr double kDelaySeconds = 1.0;
 	inline constexpr std::uint64_t kMinFreeBytes = 4ull << 30;          // refused below 4 GiB free
 	inline constexpr std::uint64_t kStoreMinFreeBytes = 2ull << 30;     // textures go to the store only while 2 GiB stay free (else path only)
@@ -45,6 +52,7 @@ namespace RayTracingSnapshot
 	{
 		SnapshotIO::Folder* folder = nullptr;
 		std::uint32_t frame = 0;
+		const RayTracingRT::Backend* backend = nullptr;  // (54k) held rest poses (null: not written)
 		// Meshes (geometry/meshes.bin, characters/blobs.bin): de-duplicated by content hash.
 		std::unordered_map<std::uint64_t, json> meshes;
 		// Textures (alpha cut-outs, reflection materials, landscape layers): per snapshot by resource -> id (textures/textures.jsonl); the data

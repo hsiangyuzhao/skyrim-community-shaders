@@ -1267,6 +1267,15 @@ namespace RayTracingRT
 		}
 		/// (53k) Whether the shape has rest positions it was not skinned with yet (its next draw must skin it: no still-pose / off-frame reuse).
 		[[nodiscard]] bool SkinRestStale(SkinHandle a_shape) const;
+		/// (54k, scene snapshot) The rest pose this backend holds for a live keepRest shape: positions as last refreshed (UpdateSkinRest), the
+		/// normals of its creation (a refresh leaves them). Null vertices: not live, not keepRest, no CPU copy. Valid until the next call.
+		struct HeldRest
+		{
+			const std::vector<SkinVertex>* vertices = nullptr;
+			const std::vector<std::uint32_t>* normals = nullptr;  // octahedral snorm16 x 2 per vertex; null = the shape has none
+			std::uint32_t refreshes = 0;                          // refreshes taken after the upload
+		};
+		[[nodiscard]] HeldRest SkinHeldRest(SkinHandle a_shape) const;
 		/// (53k) Whether a live shape could take UpdateSkinRest (made with keepRest).
 		[[nodiscard]] bool SkinRestKept(SkinHandle a_shape) const;
 		/// (53k) Keep Materials When Characters Refresh: one more user of a live material (the replacement shape); false when it is not live.
@@ -2359,6 +2368,7 @@ namespace RayTracingRT
 			// version its last skinning read; restQueued: in skinRestQueue_.
 			bool attrOwned = true;
 			std::vector<SkinVertex> restCpu;
+			std::vector<std::uint32_t> restNormalsCpu;  // (54k) its normals (4 bytes per vertex), for the scene snapshot
 			bool keepRest = false;
 			std::uint32_t restVersion = 0, restApplied = 0, restSkinned = 0;
 			bool restQueued = false;

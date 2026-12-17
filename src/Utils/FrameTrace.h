@@ -46,6 +46,8 @@ namespace Util::FrameTrace
 	bool Active();
 	/// True while a trace is being recorded (the GPU timers stay on for it).
 	bool IsRecording();
+	/// (54k) The running trace is a light one (no detail timers; for comparing builds).
+	bool IsLightRecording();
 
 	// ---- collection points -------------------------------------------------------------------
 
@@ -350,7 +352,7 @@ namespace Util::FrameTrace
 	// ---- recorder ------------------------------------------------------------------------------
 
 	/// Starts an a_seconds recording (no-op while one runs). a_stamp: file-name stamp, empty = now.
-	void StartRecording(float a_seconds);
+	void StartRecording(float a_seconds, bool a_light = false);
 	void StopRecording();
 	float RecordingSecondsLeft();
 	/// Name of the last CSV written (empty until one is), and a short status line.

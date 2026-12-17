@@ -202,9 +202,9 @@ namespace Util
 		constexpr uint32_t kStaleGapFrames = 4;
 
 		/// The detail tables are on screen, a trace records or a frame save is being measured (Util::DetailTiming).
-		bool TablesWanted()
+		bool PassTimersWanted()
 		{
-			return DetailTiming::Wanted(DetailTiming::Kind::Tables);
+			return DetailTiming::Wanted(DetailTiming::Kind::PassTimers);
 		}
 	}
 
@@ -216,7 +216,7 @@ namespace Util
 
 	bool GpuPassTimers::OverlayWantsTimings() const
 	{
-		return globals::d3d::device && globals::d3d::context && TablesWanted();
+		return globals::d3d::device && globals::d3d::context && PassTimersWanted();
 	}
 
 	bool GpuPassTimers::EnsureQueries(Interval& a_interval) const
@@ -577,7 +577,7 @@ namespace Util
 
 	bool GpuFrameTimer::OverlayWantsTimings() const
 	{
-		return globals::d3d::device && globals::d3d::context && TablesWanted();
+		return globals::d3d::device && globals::d3d::context && PassTimersWanted();
 	}
 
 	bool GpuFrameTimer::EnsureQueries(Slot& a_slot) const
@@ -921,7 +921,7 @@ namespace Util
 
 	bool CpuPassTimers::WantsTimings() const
 	{
-		return TablesWanted();
+		return PassTimersWanted();
 	}
 
 	int64_t CpuPassTimers::Now() const

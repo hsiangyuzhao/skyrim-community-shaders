@@ -177,7 +177,10 @@ public:
 
 	void SetAdapterDescription(const std::wstring& description);
 
-	bool frameAnnotations = false;
+	bool frameAnnotations = false;  // the saved setting; what applies: FrameAnnotationsOn()
+	/// (54k) Frame annotations in effect this frame: the setting, or RenderDoc mode while RenderDoc is loaded.
+	[[nodiscard]] bool FrameAnnotationsOn() const { return frameAnnotationsOn; }
+	[[nodiscard]] std::string DescribeFrameAnnotations() const { return DescribeFrameAnnotations(frameAnnotationsOn); }
 
 	// (44j, upstream #2840) Keep compiled shaders in Data/ShaderCache/ContentStore, keyed by their
 	// preprocessed source and compile inputs, so a cache invalidation restores unchanged shaders
@@ -329,7 +332,11 @@ public:
 	bool IsFeatureDisabled(const std::string& featureName);
 	std::unordered_map<std::string, bool>& GetDisabledFeatures();
 
-	bool useFrameAnnotations = false;
+	// (54k) See FrameAnnotationsOn.
+	bool frameAnnotationsOn = false, frameAnnotationsForced = false, frameAnnotationsLogged = false;
+	bool frameAnnotationHooks = false;  // the engine's draw and pass markers are installed (at startup only)
+	void UpdateFrameAnnotations();
+	[[nodiscard]] std::string DescribeFrameAnnotations(bool a_on) const;
 
 	// --- Utility Methods ---
 	/**

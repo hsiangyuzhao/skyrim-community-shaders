@@ -593,6 +593,7 @@ struct PerformanceOverlay : OverlayFeature
 		bool ScreenshotNotify = true;        // (49l) on-screen message when a plain screenshot is saved
 		uint32_t TraceKey = VK_F7;           // start / stop a frame-time trace
 		float TraceSeconds = 20.0f;
+		bool TraceLight = false;  // (54k) F7 without the detail timers (comparing builds)
 	};
 	Settings settings;
 

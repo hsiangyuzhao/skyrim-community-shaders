@@ -82,7 +82,6 @@ namespace
 	constexpr double kFadeInMs = 500.0;
 	constexpr std::uint32_t kAlphaCopiesPerFrame = 16;  // (45h) 256x256 alpha copies made per frame (5 small dispatches each)
 	// (49c) "Finish Loading Work Behind the Loading Screen".
-	constexpr double kArrivalCapMs = 3000.0;          // "Prepare When Arriving": at most this long on the main thread (loading screen up)
 	constexpr float kArrivalCaptureMs = 40.0f;        // per iteration: capture / object scan
 	constexpr float kArrivalBuildMs = 30.0f;          // per iteration: BLAS build recording (one submission each, TDR-safe size)
 	constexpr std::uint32_t kArrivalWaitMs = 50;      // longest wait for our own D3D12 submissions per iteration
@@ -483,16 +482,21 @@ void RayTracing::NoteLoadingHideMessage(bool a_force)
 	hideMessageForce = a_force;
 }
 
-void RayTracing::NotePostLoadGame()
+void RayTracing::NotePostLoadGame(bool a_succeeded)
 {
-	// (49c) Probe (log only): SKSE's post-load-game message.
+	// (49c) Probe: SKSE's post-load-game message.
 	{
 		std::scoped_lock lock(eventsMutex);
 		postLoadGameQpc = Qpc();
 		postLoadGameThread = static_cast<std::uint32_t>(GetCurrentThreadId());
+		if (a_succeeded && loadingOpen.load())
+			events.postLoadGame = postLoadGameQpc;  // (54k) the player stands at the saved place (Arrived)
 	}
 	// (54g) A save load's last main-thread moment behind its loading screen: the top-up, if no cell event ran it.
 	MainThreadTopUp(TopUpFrom::kPostLoadGame);
+	// (54k) A save load has no teleport end, and its cells finish on job threads: everything is prepared here (ArrivalGate.h: why this moment
+	// is the right one). The game hides the loading screen on this thread after this returns.
+	ArrivalPrepare(RayTracingArrival::From::kSaveLoad, a_succeeded);
 }
 
 void RayTracing::OnFader(bool a_open)
@@ -639,20 +643,7 @@ void RayTracing::CellEventStep(float a_budgetMs)
 	DrainTransitionEvents();
 	backend.SetTransition(true);
 	scene.SetInteriorEnabled(InteriorWanted());
-	// (54g) The scene's per-kind configuration, as UpdateAlphaCasters sets it on a world frame (no D3D11 context call: the attribute budget, the
-	// backend's material switch, the scene config, terrain and sway). On a load after world frames these are already set (no change, no re-capture); on the first load after
-	// the main menu the backend was just made by the top-up and the scene still had its default config, so it would otherwise be captured here
-	// and captured again on the first world frame.
-	ApplyAttrBudget();  // (54g review NIT4) the attribute buffer's cap / growth before this load's builds, as on a world frame
-	if (backend.IsReady()) {
-		backend.SetMaterialsEnabled(MaterialsWanted());
-		if (backend.MaterialsEnabled())
-			backend.PrepareMaterialResources(globals::state->frameCount);
-	}
-	scene.Configure(SceneConfigFromSettings());
-	scene.SetTerrain(ReflectionsWanted() && settings.ReflectionsTerrain);
-	scene.SetTerrainLoadingPrep(settings.ReflectionsLoadingPrep);
-	scene.SetSway(settings.FoliageSway && backend.WindAvailable());
+	ConfigureForLoading();
 	const auto& gate = scene.GetLoadGateStats();
 	const std::uint32_t capturedBefore = gate.captured;
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
@@ -674,6 +665,25 @@ void RayTracing::CellEventStep(float a_budgetMs)
 	cellEventLog.shapes += shapesAfter > shapesBefore ? shapesAfter - shapesBefore : 0u;
 	const std::uint64_t buildsAfter = backend.GetStats().buildsTotal;
 	cellEventLog.builds += buildsAfter > buildsBefore ? buildsAfter - buildsBefore : 0u;
+}
+
+void RayTracing::ConfigureForLoading()
+{
+	// (54g) The scene's per-kind configuration, as UpdateAlphaCasters sets it on a world frame (no D3D11 context call: the attribute budget, the
+	// backend's material switch, the scene config, terrain and sway). On a load after world frames these are already set (no change, no re-capture); on the first load after
+	// the main menu the backend was just made by the top-up and the scene still had its default config, so it would otherwise be captured here
+	// and captured again on the first world frame.
+	ApplyAttrBudget();  // (54g review NIT4) the attribute buffer's cap / growth before this load's builds, as on a world frame
+	if (backend.IsReady()) {
+		backend.SetMaterialsEnabled(MaterialsWanted());
+		if (backend.MaterialsEnabled())
+			backend.PrepareMaterialResources(globals::state->frameCount);
+	}
+	scene.Configure(SceneConfigFromSettings());
+	scene.SetTerrain(ReflectionsWanted() && settings.ReflectionsTerrain);
+	scene.SetTerrainLoadingPrep(settings.ReflectionsLoadingPrep);
+	scene.SetSway(settings.FoliageSway && backend.WindAvailable());
+	characters.SetMaterials(MaterialsWanted() && settings.ReflectionsCharacterMaterials);  // (54k) as UpdateAlphaCasters sets it
 }
 
 float RayTracing::FadeInFactor(double a_sinceCloseMs) const
@@ -699,7 +709,7 @@ void RayTracing::OnPositionPlayer(int a_stage)
 	// (49c) The teleport's end: the game closes its loading screen 1 - 2 ms after this returns (49a log: finish +6191 / closed +6192 ms), so
 	// work done here keeps the real loading screen up (its own thread keeps animating it).
 	if (finish)
-		ArrivalPrepare();
+		ArrivalPrepare(RayTracingArrival::From::kTeleport, true);
 }
 
 ID3D11ComputeShader* RayTracing::AlphaMaskShader()
@@ -733,47 +743,52 @@ ID3D11ComputeShader* RayTracing::AlphaMaskVariant(bool a_rgba)
 	return slot.get();
 }
 
-void RayTracing::ArrivalPrepare()
+void RayTracing::ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucceeded)
 {
 	// (49c) "Prepare When Arriving". Main thread, inside the PositionPlayer finish event, the game's loading screen still up and presented by its
 	// own thread. Everything of the destination that needs the scene graph or D3D12 is done here: the queued cell events, the full capture, an
 	// uncapped object scan, the characters whose 3D is attached, the BLAS builds and compactions (waiting only for our own D3D12 fence), pool
 	// growth, the full-size alpha record buffers. No D3D11 immediate-context call (the loading-screen thread owns it): the cut-out copies and the
-	// grass uploads are made by that thread meanwhile (LoadingThreadWork). At most kArrivalCapMs; a fault switches the path off for the session.
+	// grass uploads are made by that thread meanwhile (LoadingThreadWork). At most CapMs; a fault switches the path off for the session.
+	// (54k) Also from SKSE's post-load-game message (save loads: first load, quickload, another save, the reload after a death).
 	std::int64_t openQpc = 0;
 	{
 		std::scoped_lock lock(eventsMutex);
 		openQpc = events.loadingOpen;
 	}
+	namespace Gate = RayTracingArrival;
+	const bool saveLoad = a_from == Gate::From::kSaveLoad;
 	arrivalLog = {};
 	arrivalLog.openQpc = openQpc;
-	if (!loadingOpen.load())
-		return;  // a teleport without a loading screen (nothing to hide the work behind)
-	auto skip = [&](std::string a_why) {
-		arrivalLog.skipped = std::move(a_why);
-		logger::info("[RayTracing] Prepare When Arriving: not run ({})", arrivalLog.skipped);
-	};
-	// (54g) The loading screen's shader top-up (once per loading screen; main thread only), whether or not the rest runs.
+	arrivalLog.from = a_from;
+	// (54g) The loading screen's shader top-up (once per loading screen; main thread only), whether or not the rest runs. It starts the backend
+	// on the first load of a session, so it comes before the decision.
 	MainThreadTopUp(TopUpFrom::kArrival);
-	if (!LoadOn(settings.LoadPrepareArrival)) {
-		arrivalLog.skipped = "switched off";
+	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
+	Gate::Inputs in;
+	in.loadSucceeded = a_loadSucceeded;
+	in.loadingOpen = loadingOpen.load();
+	in.switchedOn = LoadOn(settings.LoadPrepareArrival);
+	in.worldThread = renderThreadId.load() != 0 && thread == renderThreadId.load();
+	in.wanted = RtWanted();
+	in.running = !(status == Status::Unavailable || status == Status::Failed || status == Status::Off);
+	in.backendReady = backend.IsReady() && !backend.HasFailed();
+	in.faulted = cellEventBroken;
+	in.stepRunning = cellEventActive;
+	in.d3d11WaitPending = in.backendReady && (backend.TraceWaitPending() || backend.SunWaitPending() || backend.AOWaitPending());
+	if (const auto verdict = Gate::Decide(in); verdict != Gate::Verdict::kRun) {
+		// (A teleport without a loading screen is ordinary; a save load without one is worth a line.)
+		if (verdict == Gate::Verdict::kNoLoadingScreen && !saveLoad)
+			return;
+		arrivalLog.skipped = Gate::Name(verdict);
+		if (verdict == Gate::Verdict::kOtherThread)
+			arrivalLog.skipped += std::format(" (this one is {}, the world's is {})", thread, renderThreadId.load());
+		else if (verdict == Gate::Verdict::kFaulted && !cellEventFault.empty())
+			arrivalLog.skipped += ": " + cellEventFault;
+		if (verdict != Gate::Verdict::kSwitchedOff)
+			logger::info("[RayTracing] Prepare When Arriving{}: not run ({})", saveLoad ? " (save load)" : "", arrivalLog.skipped);
 		return;
 	}
-	const auto thread = static_cast<std::uint32_t>(GetCurrentThreadId());
-	if (renderThreadId.load() == 0 || thread != renderThreadId.load())
-		return skip(std::format("the teleport ended on thread {}, the world is rendered on thread {}", thread, renderThreadId.load()));
-	if (!RtWanted())
-		return skip("Ray Tracing off");
-	if (status == Status::Unavailable || status == Status::Failed || status == Status::Off)
-		return skip("Ray Tracing not running");
-	if (!backend.IsReady() || backend.HasFailed())
-		return skip("backend not ready");
-	if (cellEventBroken)
-		return skip(std::format("off after a fault: {}", cellEventFault));
-	if (cellEventActive)
-		return skip("a cell-event step is running");
-	if (backend.TraceWaitPending() || backend.SunWaitPending() || backend.AOWaitPending())
-		return skip("a D3D11 wait of the last world frame still pending");
 	backend.LogMultithreadProtection();
 	// The loading-screen thread's work: the alpha copy shader must exist before (never compiled there).
 	const bool threadCopies = LoadOn(settings.LoadThreadCopies);
@@ -804,13 +819,13 @@ void RayTracing::ArrivalPrepare()
 		arrivalLog.result = cellEventFault;
 		logger::error("[RayTracing] {}", cellEventFault);
 	}
-	arrivalTraceMs = static_cast<float>(arrivalLog.ms);
+	arrivalTraceMs = std::max(arrivalTraceMs, 0.0f) + static_cast<float>(arrivalLog.ms);  // (54k) a save load can be followed by a teleport
 	const auto& a = arrivalLog;
 	const auto& t = loadThreadLog;  // the gate is closed: the loading-screen thread no longer writes it
-	logger::info("[RayTracing] Prepare When Arriving (main thread, the game's loading screen still up): {:.0f} ms, {}; {} rounds, {} cells, {} shapes, {} BLAS built, "
+	logger::info("[RayTracing] Prepare When Arriving ({}, main thread, the game's loading screen still up): {:.0f} ms, {}; {} rounds, {} cells, {} shapes, {} BLAS built, "
 				 "{} character shapes uploaded, waited {:.0f} ms for our own GPU work, up to {} cut-out copies queued; the loading screen was presented {} times "
 				 "meanwhile (its own thread){}; loading-screen thread: {}",
-		a.ms, a.result, a.iterations, a.cells, a.shapes, a.builds, a.characterShapes, a.waitMs, a.alphaQueued, a.loadingPresents,
+		saveLoad ? "save load" : "teleport", a.ms, a.result, a.iterations, a.cells, a.shapes, a.builds, a.characterShapes, a.waitMs, a.alphaQueued, a.loadingPresents,
 		a.loadingClosedAtMs >= 0.0 ? std::format("; the loading screen closed {:.0f} ms into it (loadingOpen flipped)", a.loadingClosedAtMs) :
 		                             std::string("; the loading screen was still open at the end"),
 		!threadCopies     ? std::string("off") :
@@ -842,6 +857,11 @@ void RayTracing::ArrivalLoop()
 	}
 	if (backend.HasPrepared())
 		backend.AbandonPrepared();
+	// (54k) The per-kind configuration first, as on a world frame. On the first load of a session no world frame has set it yet: a scene or a
+	// character captured with the defaults would be dropped and captured again on the first visible frame.
+	ConfigureForLoading();
+	UpdateCharacters();
+	const double capMs = RayTracingArrival::CapMs(arrivalLog.from);
 	const std::uint32_t cellsBefore = scene.GetStats().cellsTracked;
 	const std::uint32_t shapesBefore = scene.GetStats().shapes;
 	const std::uint64_t buildsBefore = backend.GetStats().buildsTotal;
@@ -905,8 +925,8 @@ void RayTracing::ArrivalLoop()
 			arrivalLog.result = "done";
 			break;
 		}
-		if (elapsed >= kArrivalCapMs) {
-			arrivalLog.result = std::format("time limit {:.0f} ms reached (waiting for: {})", kArrivalCapMs, waiting);
+		if (elapsed >= capMs) {
+			arrivalLog.result = std::format("time limit {:.0f} ms reached (waiting for: {})", capMs, waiting);
 			break;
 		}
 		// No progress and nothing in flight for a while: done as far as it goes (the rest follows after the loading screen).
@@ -1045,9 +1065,7 @@ void RayTracing::OnLoadGame()
 bool RayTracing::Arrived() const
 {
 	std::scoped_lock lock(eventsMutex);
-	if (events.loadingOpen == 0)
-		return false;
-	return (events.teleportFinish >= events.loadingOpen && events.teleportFinish >= events.teleportPre) || events.loadGame >= events.loadingOpen;
+	return RayTracingArrival::Arrived(events);
 }
 
 void RayTracing::RegisterEventSinks()
@@ -1079,10 +1097,10 @@ void RayTracing::DrainTransitionEvents()
 		queued.swap(cellEvents);
 		openQpc = events.loadingOpen;
 	}
-	if (!inTransition || openQpc == 0)
+	if (!inTransition)
 		return;
 	for (const auto& [cell, qpc] : queued)
-		if (qpc >= openQpc)
+		if (RayTracingArrival::CellOfThisLoad(qpc, openQpc))
 			scene.NoteFullyLoaded(cell);
 }
 
@@ -1320,10 +1338,9 @@ void RayTracing::HandOffNow(const char* a_when)
 			openQpc = events.loadingOpen;
 		}
 		if (arrivalLog.openQpc != openQpc)
-			why = "no teleport end on the main thread behind this loading screen (a save load?): nothing could be prepared behind it";
+			why = "neither a teleport's end nor SKSE's post-load-game message on the main thread behind this loading screen: nothing could be prepared behind it";
 		else if (!arrivalLog.ran)
-			why = arrivalLog.skipped.empty() ? std::string("no preparation behind the loading screen this time (no teleport end on the main thread: a save load?)") :
-			                                   std::format("preparation behind the loading screen did not run ({})", arrivalLog.skipped);
+			why = std::format("preparation behind the loading screen did not run ({})", arrivalLog.skipped);
 		else
 			why = std::format("preparation behind the loading screen ended: {}", arrivalLog.result);
 		logger::info("[RayTracing] Loading-screen fallback: {} items left for visible frames (hand-off {}); {}", counts.pending, a_when, why);

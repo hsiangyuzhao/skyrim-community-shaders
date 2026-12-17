@@ -61,6 +61,7 @@ namespace RayTracingCharacterCore
 		std::vector<std::uint8_t> bytes;  // ... it
 		bool morphedRead = false;         // dynamic: the morphed positions (4 floats per vertex) read
 		std::vector<float> morphed;
+		std::vector<std::uint32_t> heldNormals;  // (54k) tools\screplay only (empty in the game): the normals the backend held (snapshot "heldRest"), instead of ones made here
 		std::vector<PartitionFacts> partitions;
 		std::uint32_t rigidTriangles = 0;
 		bool rigidHasIndexData = false;

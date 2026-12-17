@@ -621,7 +621,10 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	ImGui::Checkbox("Frame Annotations", &globals::state->frameAnnotations);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Enable detailed frame annotations for debugging render passes and draw calls.");
+		ImGui::Text("Costs CPU on every engine draw (a few ms per frame in busy places). Leave off unless a graphics debugger reads them.\nSwitching it on needs a restart for the per-draw markers.");
 	}
+	if (globals::state->FrameAnnotationsOn())
+		ImGui::TextColored(Menu::GetSingleton()->GetTheme().StatusPalette.Warning, "Frame Annotations: %s -- costs CPU on every draw", globals::state->DescribeFrameAnnotations().c_str());
 
 	ImGui::Spacing();
 	ImGui::Separator();

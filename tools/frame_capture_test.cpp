@@ -268,7 +268,7 @@ namespace
 	void Predicate()
 	{
 		using namespace Util::DetailTiming;
-		for (int bits = 0; bits < 256; ++bits) {
+		for (int bits = 0; bits < 512; ++bits) {
 			Inputs in;
 			in.ready = bits & 1;
 			in.overlayVisible = bits & 2;
@@ -278,12 +278,14 @@ namespace
 			in.driverWaitTiming = bits & 32;
 			in.traceRecording = bits & 64;
 			in.capturePending = bits & 128;
-			const bool forced = in.traceRecording || in.capturePending;
+			in.traceLight = bits & 256;  // (54k) the light trace forces the driver waits and the pass timers only (53az)
+			const bool full = (in.traceRecording && !in.traceLight) || in.capturePending;
 			const bool shown = in.overlayVisible && in.showInOverlay;
-			for (Kind k : { Kind::Tables, Kind::Denoiser, Kind::ShaderTypes, Kind::DriverWaits }) {
+			for (Kind k : { Kind::Tables, Kind::PassTimers, Kind::Denoiser, Kind::ShaderTypes, Kind::DriverWaits }) {
 				// The gates before 54h, for the overlay alone.
-				const bool old = shown && (k == Kind::ShaderTypes || (k == Kind::DriverWaits && in.driverWaitTiming) || (k == Kind::Tables && in.measurePerEffect) ||
+				const bool old = shown && (k == Kind::ShaderTypes || (k == Kind::DriverWaits && in.driverWaitTiming) || ((k == Kind::Tables || k == Kind::PassTimers) && in.measurePerEffect) ||
 											 (k == Kind::Denoiser && in.measurePerEffect && in.denoiserSection));
+				const bool forced = full || (in.traceRecording && (k == Kind::DriverWaits || k == Kind::PassTimers));
 				Check(Util::DetailTiming::Wanted(k, in) == (in.ready && (forced || old)), "predicate " + std::to_string(bits) + "/" + std::to_string(static_cast<int>(k)));
 			}
 		}

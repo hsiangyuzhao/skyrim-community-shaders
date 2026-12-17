@@ -490,6 +490,13 @@ namespace RayTracingCharacters
 			std::uint32_t formID = 0;
 			std::string shape;
 			std::string why;
+			// (54k) For the scene snapshot: which shader rule ("" = another reason) and what it read, when the shape was judged.
+			std::string shaderRule;
+			bool lighting = false, hasAlphaProperty = false;
+			std::uint64_t shaderFlags = 0;
+			std::uint16_t alphaFlags = 0;
+			std::uint8_t alphaThreshold = 0;
+			float materialAlpha = 1.0f;
 		};
 		ankerl::unordered_dense::map<const void*, ShapeNote> shapeNotes_;
 		static constexpr std::size_t kShapeNotesMax = 1024;

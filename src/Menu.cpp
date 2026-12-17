@@ -769,7 +769,7 @@ void Menu::ProcessInputEventQueue()
 								 if (Util::FrameTrace::IsRecording())
 									 Util::FrameTrace::StopRecording();
 								 else
-									 Util::FrameTrace::StartRecording(overlay.settings.TraceSeconds);
+									 Util::FrameTrace::StartRecording(overlay.settings.TraceSeconds, overlay.settings.TraceLight);
 							 } else if (!overlay.loaded && overlay.settings.TraceKey != 0) {
 								 Util::OnScreenMessage::Show("Frame trace not started: the Performance Overlay feature is disabled at boot", Util::OnScreenMessage::Kind::Error);
 							 }

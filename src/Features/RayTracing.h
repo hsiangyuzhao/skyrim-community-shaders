@@ -4,6 +4,7 @@
 #include "Feature.h"
 
 #include "Features/NRDReblurIntegration.h"
+#include "Features/RayTracing/ArrivalGate.h"  // (54k)
 #include "Features/RayTracing/BeamOpening.h"
 #include "Features/RayTracing/Backend.h"
 #include "Features/RayTracing/Characters.h"
@@ -1210,13 +1211,17 @@ public:
 	/// (49b) E: the backend switch of this frame.
 	void UpdateHitchState();
 	// (49c) "Prepare When Arriving": the main thread at PositionPlayer finish, the game's loading screen still up (see ArrivalPrepare).
-	void ArrivalPrepare();
+	/// (54k) Also from NotePostLoadGame (a save load has no teleport end). When it runs: ArrivalGate.h.
+	void ArrivalPrepare(RayTracingArrival::From a_from, bool a_loadSucceeded);
+	/// (54k) What a world frame sets before its scene update, without any D3D11 context call (cell events, ArrivalLoop).
+	void ConfigureForLoading();
 	void ArrivalLoop();
 	static void ArrivalLoopThunk(void* a_self);
 	[[nodiscard]] bool ArrivalDone(double a_elapsedMs, std::string& o_waiting);
 	struct ArrivalLog
 	{
 		bool ran = false;
+		RayTracingArrival::From from = RayTracingArrival::From::kTeleport;
 		std::int64_t openQpc = 0;  // the loading screen it belongs to (TransitionEvents::loadingOpen)
 		std::string skipped;  // why it did not run (empty = ran or not asked)
 		double ms = 0.0;
@@ -1302,7 +1307,8 @@ public:
 	[[nodiscard]] bool LoadingThreadWorkOpen() const { return loadThreadGate.load(); }
 	/// (49c) Probes (log only): a LoadingMenu hide message and SKSE's post-load-game message, with their thread and time.
 	void NoteLoadingHideMessage(bool a_force);
-	void NotePostLoadGame();
+	/// (54k) The latter also starts the preparation of a save load's destination (ArrivalPrepare). a_succeeded: SKSE's result.
+	void NotePostLoadGame(bool a_succeeded);
 	/// For the fog's panel: frames the sun / light passes ran in the last second (updated by NoteFogTraced).
 	[[nodiscard]] std::string FogStatusText() const;
 	/// (48d) Deferred::DeferredPasses, right before the SSRT specular pass: the reflection debug views (Hit Type / Hit Distance / Normal
@@ -1684,13 +1690,7 @@ private:
 	/// scene and complete, none still attaching, the player inside a captured cell, the build / upload queues empty.
 	[[nodiscard]] bool DestinationReady(double a_sinceCloseMs) const;
 	// (46k) Transition events (recorded by the event sinks on any thread, guarded by eventsMutex) and the loading pump.
-	struct TransitionEvents
-	{
-		std::int64_t loadingOpen = 0, loadingClose = 0, teleportPre = 0, teleportFinish = 0, fastTravelEnd = 0, loadGame = 0;
-		std::int64_t firstCell = 0, lastCell = 0;
-		std::uint32_t cells = 0;
-		bool pending = false;  // its events line is not logged yet
-	};
+	using TransitionEvents = RayTracingArrival::TransitionEvents;
 	mutable std::mutex eventsMutex;
 	TransitionEvents events;                                                      // guarded by eventsMutex
 	std::vector<std::pair<const RE::TESObjectCELL*, std::int64_t>> cellEvents;  // guarded by eventsMutex

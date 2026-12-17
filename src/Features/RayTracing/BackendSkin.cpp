@@ -531,6 +531,22 @@ namespace RayTracingRT
 		return a_shape < skins_.size() && skins_[a_shape].live && skins_[a_shape].keepRest;
 	}
 
+	Backend::HeldRest Backend::SkinHeldRest(SkinHandle a_shape) const
+	{
+		HeldRest held;
+		if (!SkinRestKept(a_shape))
+			return held;
+		const auto& shape = skins_[a_shape];
+		const auto* vertices = shape.uploaded ? &shape.restCpu : (shape.geometry ? &shape.geometry->vertices : nullptr);
+		const auto* normals = shape.uploaded ? &shape.restNormalsCpu : (shape.geometry ? &shape.geometry->normals : nullptr);
+		if (!vertices || vertices->size() != shape.vertices)
+			return held;
+		held.vertices = vertices;
+		held.normals = shape.normals && normals && normals->size() == shape.vertices ? normals : nullptr;
+		held.refreshes = shape.restVersion;
+		return held;
+	}
+
 	void Backend::UploadSkinRest(ID3D12GraphicsCommandList4* a_list)
 	{
 		// (53k) Update in Place: the queued shapes' rest vertices into their own rest ranges (the pools' blocks to copy dest and back, as the
@@ -787,8 +803,11 @@ namespace RayTracingRT
 			auto& shape = skins_[entry.handle];
 			uploadPool_.Free(entry.upload, RetireValue());  // read by this submission only
 			shape.uploaded = true;
-			if (shape.keepRest)
+			if (shape.keepRest) {
 				shape.restCpu = std::move(shape.geometry->vertices);  // (53k) Update in Place re-uploads them with new positions
+				if (shape.normals)
+					shape.restNormalsCpu = std::move(shape.geometry->normals);  // (54k) SkinHeldRest
+			}
 			shape.geometry.reset();
 			++skinUploadsTotal_;
 		}
