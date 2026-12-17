@@ -473,6 +473,10 @@ namespace RayTracingRT
 		// (53am) Window Beams: Softness From the Opening: kPointOpeningProbes probe records, then kPointOpenings opening records (one per
 		// source slot; RayTracingBeamOpening::Record), appended at record kPointOpeningProbeRecord (null = zeros: no probe, no opening).
 		const void* openings = nullptr;
+		// (R6 / R7, spec-r6-r8 0.2) The family header (record kPointHeaderRecord), the actor spheres and the stand-in capsules
+		// (RayTracingFamilies::kHeaderRecords records), appended after the opening records. Null = zeros: no family runs (no kernel of the old
+		// arm reads them). Not in the pair recording (a replay without them traces the old arm).
+		const void* families = nullptr;
 	};
 	/// (53aj) Hair: Own Shadow Rays (TraceHairCS, the point root signature): its own copy of the point constants (TraceHairCS header comment
 	/// for the fields it reads) and what it traces. Recorded after the point trace (its list), or after the sun on a frame without one.
@@ -505,7 +509,16 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointOpeningWordBase = 10;      // (53am) TracePointLightsCS kOpeningWordBase (free counter words 10 - 63; 8 / 9 = (53aj) hair)
 	inline constexpr std::uint32_t kPointOpeningWords = 46;         // (53am) kPointOpeningProbes x BeamOpening kWordsPerProbe
 	static_assert(kPointPairRecord + kPointPairs == kPointOpeningProbeRecord && kPointOpeningProbeRecord + kPointOpeningProbes == kPointOpeningRecord);
-	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointOpeningRecord + kPointOpenings) * 64;  // (53am) + the opening probes / records
+	// (R6 / R7, spec-r6-r8 0.2) After the opening records: the family header, kPointSpheres actor spheres (2 per record), kPointCapsuleRecords
+	// stand-in capsule records (2 capsules each). TracePointLightsCS / TraceHairCS / TraceFogCS: RayLibFamilies.hlsli (same numbers).
+	inline constexpr std::uint32_t kPointHeaderRecord = kPointOpeningRecord + kPointOpenings;  // 195
+	inline constexpr std::uint32_t kPointSphereRecord = kPointHeaderRecord + 1;               // 196
+	inline constexpr std::uint32_t kPointSphereRecords = 20;  // 40 actor spheres (16 traced + 4 reserve + 20 stand-ins)
+	inline constexpr std::uint32_t kPointCapsuleRecord = kPointSphereRecord + kPointSphereRecords;  // 216
+	inline constexpr std::uint32_t kPointCapsuleRecords = 256;  // 16 stand-ins x 32 capsules, 2 per record
+	inline constexpr std::uint32_t kPointFamilyRecords = 1 + kPointSphereRecords + kPointCapsuleRecords;
+	static_assert(kPointHeaderRecord == 195 && kPointCapsuleRecord == 216);
+	inline constexpr std::uint32_t kPointSourceBufferBytes = (kPointCapsuleRecord + kPointCapsuleRecords) * 64;  // (53am) + the opening probes / records (R6 / R7) + the family records
 
 	/// (49b) RT fog (TraceFogCS root constants b0, 48 DWORDs): the volumetric fog's near froxel grid seen from this frame's camera.
 	struct FogTraceConstants
@@ -1578,6 +1591,13 @@ namespace RayTracingRT
 		[[nodiscard]] bool PointRemainderReady() const { return pointRem_.resource12 != nullptr; }
 		[[nodiscard]] ID3D11ShaderResourceView* PointRemainderSRV() const { return pointRem_.srv11.Get(); }
 		[[nodiscard]] std::uint64_t PointRemainderBytes() const { return pointRem_.resource12 ? static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4 : 0u; }
+		/// (R6, spec-r6-r8 2.4) New Rules: Light Selection: the shared R32_UINT texture of each slot's band weight (TracePointLightsCS u9, PLBand; 6 x 5 bits),
+		/// read by PointResolveCS. Created while the family runs (sized like the point textures), released with them. False = not available.
+		bool EnsurePointBandTexture();
+		void ReleasePointBandTexture();
+		[[nodiscard]] bool PointBandReady() const { return pointBand_.resource12 != nullptr; }
+		[[nodiscard]] ID3D11ShaderResourceView* PointBandSRV() const { return pointBand_.srv11.Get(); }
+		[[nodiscard]] std::uint64_t PointBandBytes() const { return pointBand_.resource12 ? static_cast<std::uint64_t>(pointWidth_) * pointHeight_ * 4 : 0u; }
 		/// (50b) Point Light Shadows > Blue-Noise Sampling: Skylighting's spatiotemporal blue noise (RGBA8, 64 slices of 128 x 128) as a raw
 		/// buffer for the point trace (t10; TracePointLightsCS kFlagBlueNoise), loaded on first use and copied in the next point list. False =
 		/// not available (the trace keeps the 50a pattern).
@@ -2942,6 +2962,7 @@ namespace RayTracingRT
 		bool pointDepthPrevValid_ = false;
 		// (50n) Remainder Ray: the remainder sample (u5; COMMON between frames, shared with D3D11 for the remainder denoiser).
 		SharedTexture pointRem_;
+		SharedTexture pointBand_;  // (R6) the band weights (u9; COMMON between frames, shared with D3D11 for PointResolveCS)
 		// (50b) Blue-Noise Sampling: default-heap buffer (COMMON between frames), its upload buffer until the copy has run.
 		ComPtr<ID3D12Resource> pointBlueNoise_, pointBlueNoiseUpload_;
 		bool pointBlueNoiseCopyPending_ = false, pointBlueNoiseRetirePending_ = false, pointBlueNoiseFailed_ = false;
@@ -2998,8 +3019,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39,
-		                               kDynamicDescriptors = 40;  // (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynPointBand = 40,
+		                               kDynamicDescriptors = 41;  // (R6) + the band weights UAV (point table offset 38, u9: New Rules: Light Selection). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;

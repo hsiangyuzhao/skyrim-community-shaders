@@ -907,6 +907,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  torch is not blocked by the hand and the torch, but by the rest of its carrier. Characters also shadow the light of lamps in");
 			ImGui::Text("  the fog and the sun on things seen in reflections. Off: the old distances. Needs New Rules: Ray Start.");
 		}
+		// (R6 - R8) alphabetical with R1 - R4 (Families.cpp)
+		DrawFamilyItem(Family::kBeyondLimit);
 		ImGui::Checkbox("New Rules: Clothing (R4)", &settings.NewRuleClothing);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: see-through clothing (nets, lace, blended fabric) of every character -- you, followers and NPCs -- lets light through by");
@@ -914,6 +916,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Its strength is Own Clothing Cut-outs: Shadow Strength, for everybody. A garment never shadows its own triangle.");
 			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
 		}
+		DrawFamilyItem(Family::kFogThisFrame);
+		DrawFamilyItem(Family::kFoliageFur);
 		ImGui::Checkbox("New Rules: Hair (R3)", &settings.NewRuleHair);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: each hair card counts once in a shadow, however the hairstyle is built (a card drawn twice, or made of a front and a");
@@ -921,6 +925,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Hair Shadow Density stays your setting: the same value now gives lighter hair shadows than before (compare it with 1).");
 			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
 		}
+		DrawFamilyItem(Family::kLightSelection);
 		ImGui::Checkbox("New Rules: Ray Start (R1)", &settings.NewRuleRayStart);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: every shadow, ambient occlusion and reflection ray starts on the surface itself, so shadows touch what casts them (feet, cups,");
@@ -964,6 +969,7 @@ void RayTracing::DrawDiagnostics()
 					st.densityUnknown ? std::format(" {} cut-outs without a texel density (128 u per texture).", st.densityUnknown).c_str() : "",
 					" The ray-traced AO, fog and reflections keep the old rules; blend-only hair and garments are not traced yet.");
 		}
+		DrawFamilyItem(Family::kWaterThisFrame);  // (R8) after Ray Start (alphabetical)
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1068,6 +1074,9 @@ void RayTracing::DrawDiagnostics()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Writes into CommunityShaders.log one line per shape whose class from data differs from today's decision (with its inputs), and the counts by reason.");
 		}
+		// (R6 / R7) Speculative (alphabetical: after Shape Records, before Visibility Contract View; Families.cpp).
+		ImGui::SeparatorText("Speculative");
+		DrawSpeculativeItems();
 		// (S4) Visibility Contract View (alphabetical: after Shape Records, before Visibility Status).
 		ImGui::SeparatorText("Visibility Contract View");
 		DrawVisibilityContractView();

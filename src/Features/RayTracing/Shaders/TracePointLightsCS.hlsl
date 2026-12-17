@@ -64,6 +64,7 @@ RaytracingAccelerationStructure Scene : register(t0);
 Texture2D<float> DepthMask : register(t1);
 Texture2D<unorm float4> SunVisibility : register(t2);  // this frame's sun trace (.x: 1 lit, 0 shadow)
 StructuredBuffer<PLSource> Sources : register(t3);
+#include "RayLibFamilies.hlsli"  // (R6) the family header record (kFamHeaderRecord), the band functions
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
 RWByteAddressBuffer RayCounter : register(u2);  // rays traced (monotonic, read back for the F7 trace)
@@ -92,6 +93,9 @@ ByteAddressBuffer BlueNoise : register(t10);
 Texture2D<float> DepthPrev : register(t11);
 // (50n) Remainder Ray (kFlagRemainder): the remainder sample per pixel (see kFlagRemainder). Not touched (a null view) without the flag.
 RWTexture2D<unorm float4> PLRem : register(u5);
+// (R6, spec-r6-r8 2.3 / 2.4) New Rules: Light Selection: each slot's band weight w (6 x 5 bits: round(w x 31) at bits 5k), read by PointResolveCS
+// (V = w V_slot + (1 - w) R). Written only while the header record carries kFamLightSelection (a null view otherwise).
+RWTexture2D<uint> PLBand : register(u9);
 // (53v) Own Body: Smooth-Surface Ray Start (kBody2Smooth): the merged characters' surface records (SkinSurfaceCS: 24 bytes per triangle) and
 // this frame's table (uint2 entries: [0] = first character TLAS instance, character instances; then per character instance (first member
 // entry, members; 0xFFFFFFFF = none); then per member geometry (first record, triangles; 0 = none)). Null views read 0: no record.
@@ -1799,8 +1803,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 	// (50n) Memoryless Per-Pixel Choice: last frame's sources are read only for the churn count, never for the choice.
 	const bool memoryless = (flags & kFlagMemoryless) != 0u;
-	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless;
 	const bool remainder = (flags & kFlagRemainder) != 0u;  // (50n)
+	// (R6, spec-r6-r8 2.3) New Rules: Light Selection: the header record's family bit (set by the producer only while its table is in Sources). It
+	// needs the remainder ratio (fixed on). Per pixel: the top K by contribution, no stickiness, no body-first rank, no share cut; one floor
+	// (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window beams
+	// included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
+	const bool r6 = remainder && (Sources[kFamHeaderRecord].Info.x & kFamLightSelection) != 0u;
+	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless && !r6;
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
 #if defined(PL_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header): which output this frame wants.
@@ -1848,6 +1857,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			PLWide[p] = float4(0.0, 0.0, 1.0, 1.0);
 		[branch] if (remainder)
 			PLRem[p] = float4(1.0, 0.0, 0.0, 1.0);  // (50n) no remainder sample
+		[branch] if (r6)
+			PLBand[p] = 0u;  // (R6) no slot
 		const uint emptied = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
 		if (WaveIsFirstLane() && emptied > 0u) {
 			uint previousChurn;
@@ -2027,7 +2038,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				total += contribution;
 			count += 1u;
 			// (53r) Lamp Light on a body pixel: an engine shadow-map light / spot ranks first, by its intensity alone (no sticky bonus).
-			const bool first = bodyLamp && (src.Info.x & (kSourceNative | kSourceSpot)) != 0u;
+			const bool first = !r6 && bodyLamp && (src.Info.x & (kSourceNative | kSourceSpot)) != 0u;  // (R6) no body-first rank
 			// Insert into the sorted top K. (46g) Last frame's sources of the pixel rank higher (stable selection).
 			const bool wasThere = !first && sticky && (any(prevIdx == (i + 1u)) || any(prevIdx2 == (i + 1u)));
 			float v = first ? kBodyFirst * (1.0 + min(src.Atten.w, 1000.0) * 0.001) : contribution * (wasThere ? kStickyBonus : 1.0);
@@ -2130,6 +2141,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		threshold = max(threshold, sunGate);
 		stickyThreshold = max(stickyThreshold, sunGate);
 	}
+	// (R6) No share cut: the floor alone (the absolute minimum; the sun gate only as a ray budget). It is also the band's least C_x (2.3).
+	[branch] if (r6)
+	{
+		threshold = max(C.Extra.y, sunGate);
+		stickyThreshold = threshold;
+	}
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
 	uint rays = (((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u) + bodyProbeRays;  // (46y) the surface probe above; (53v) the receiver probe
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
@@ -2188,7 +2205,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	{
 		// (53r) Lamp Light on a body pixel: a first-ranked light (engine shadow-map light / spot) skips the cuts (traced wherever it lights the skin).
 		bool firstK = false;
-		[branch] if (bodyLamp && bestIdx[k] != 0u)
+		[branch] if (!r6 && bodyLamp && bestIdx[k] != 0u)  // (R6) no body-first rank
 		{
 			firstK = (Sources[bestIdx[k] - 1u].Info.x & (kSourceNative | kSourceSpot)) != 0u;
 		}
@@ -2220,7 +2237,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[branch] if (k >= K)
 		{
 			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (!firstK && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))
+			if (!firstK && !r6 && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))  // (R6) no share cut: the floor above
 				continue;
 			if (k >= 4u) {
 				extraWideWant = true;
@@ -2383,7 +2400,170 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (50n) Remainder Ray (Ratio Estimator, Heitz et al. 2018; see kFlagRemainder): R = the sources of the tile that light P and hold no slot here
 	// (engine shadow-map lights and spots excluded). Pass 1 sums their contributions, pass 2 walks the CDF to the light j with
 	// sum_{i<=j} C_i >= u x sum_R C (p_j = C_j / sum_R C), whose ray (the slot rays' geometry, disc sample of its own) gives V_j.
-	[branch] if (remainder)
+	// (R6, spec-r6-r8 2.3) The new arm's group: every source of the tile that lights P (Contribution > 0) -- engine shadow-map lights, spots and
+	// window beams included (ARCH G1, U = 1) -- with weight g = p C without a slot here and g = (p - w) C with one, w = the slot's band weight
+	// p x smoothstep(C_x, 1.5 C_x, C) (FamBandWeight; C_x = the strongest contribution without a slot, at least the floor). Shown light
+	// sum(w C V_slot) + R sum(g) has the expectation sum(C V) for every w (with all p = 1): the band blends two unbiased estimators. p = the
+	// source's presence (keep byte, Info.x bits 16 - 23, written by the R6 producer). One ray, CDF over g (Heitz, Hill, McGuire 2018), as the old
+	// arm. Under the floor (the absolute minimum, or the sun gate as a ray budget) no sample (y = 0: Lighting keeps its unanswered path, U = 0 until the resolve pass lands).
+	// z hashes only the lights holding more than 25 % of the group (it changes smoothly with the band). The band weights go to PLBand.
+	[branch] if (r6)
+	{
+		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
+		// Pass 1: C_x and the unslotted lights' weight.
+		float cx = 0.0;
+		float sumU = 0.0;
+		float topG[3] = { 0.0, 0.0, 0.0 };
+		uint topI[3] = { 0u, 0u, 0u };
+		[loop] for (uint xw = 0u; xw < 2u; ++xw)
+		{
+			uint xbits = mask[xw];
+			[loop] while (xbits != 0u)
+			{
+				const uint xbit = firstbitlow(xbits);
+				xbits &= xbits - 1u;
+				const uint xi = xw * 32u + xbit;
+				const uint xid = xi + 1u;
+				if (idxA[0] == xid || idxA[1] == xid || idxA[2] == xid || idxA[3] == xid || idxA[4] == xid || idxA[5] == xid)
+					continue;
+				const PLSource xsrc = Sources[xi];
+				const float xc = max(Contribution(xsrc, P, rankN, rankW), 0.0);
+				if (xc <= 0.0)
+					continue;
+				cx = max(cx, xc);
+				const float xg = float((xsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * xc;
+				sumU += xg;
+				// the three largest weights (the set hash)
+				float tg = xg;
+				uint ti = xid;
+				[unroll] for (uint t = 0u; t < 3u; ++t)
+				{
+					if (tg > topG[t]) {
+						const float sg = topG[t];
+						const uint si = topI[t];
+						topG[t] = tg;
+						topI[t] = ti;
+						tg = sg;
+						ti = si;
+					}
+				}
+			}
+		}
+		cx = max(cx, threshold);
+		// The slots' band weights and their remainders.
+		float wBand[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		float sumG = sumU;
+		uint band = 0u;
+		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
+		{
+			[branch] if (idxA[bk] != 0u)
+			{
+				const float pk = float((Sources[idxA[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
+				wBand[bk] = FamBandWeight(bestC[bk], cx, pk);
+				gSlot[bk] = FamGroupWeight(bestC[bk], pk, wBand[bk]);
+				sumG += gSlot[bk];
+				band |= min(uint(round(wBand[bk] * 31.0)), 31u) << (5u * bk);
+				float tg = gSlot[bk];
+				uint ti = idxA[bk];
+				[unroll] for (uint t = 0u; t < 3u; ++t)
+				{
+					if (tg > topG[t]) {
+						const float sg = topG[t];
+						const uint si = topI[t];
+						topG[t] = tg;
+						topI[t] = ti;
+						tg = sg;
+						ti = si;
+					}
+				}
+			}
+		}
+		PLBand[p] = band;
+		[branch] if (sumG > threshold)
+		{
+			// Pass 2: the CDF walk in the same order (unslotted: p C; slotted: their g).
+			const float target = RemainderPick(uint2(p), PLFrame(), (flags & kFlagBlueNoise) != 0u) * sumG;
+			float acc = 0.0;
+			uint pick = 0u;  // source + 1
+			[loop] for (uint pw = 0u; pw < 2u; ++pw)
+			{
+				uint pbits = mask[pw];
+				[loop] while (pbits != 0u)
+				{
+					const uint pbit = firstbitlow(pbits);
+					pbits &= pbits - 1u;
+					const uint pIndex = pw * 32u + pbit;
+					const uint pid = pIndex + 1u;
+					float pg = -1.0;
+					[unroll] for (uint sk = 0u; sk < 6u; ++sk)
+						pg = idxA[sk] == pid ? gSlot[sk] : pg;
+					[branch] if (pg < 0.0)
+					{
+						const PLSource psrc = Sources[pIndex];
+						pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * max(Contribution(psrc, P, rankN, rankW), 0.0);
+					}
+					if (pg <= 0.0)
+						continue;
+					acc += pg;
+					pick = pid;
+					if (acc >= target)
+						pbits = 0u;
+				}
+				if (acc >= target)
+					break;
+			}
+			[branch] if (pick != 0u)
+			{
+#if defined(RL_UNANSWERED_ON)
+				lvRemSampled = true;
+#endif
+				const PLSource src = Sources[pick - 1u];
+				const SlotGeom g = MakeSlotGeom(src, pick - 1u, P, N, NRank, bias, flags);
+				float2 u = BeamSample(float2(p), PLFrame(), 6u);
+				[branch] if (flags & kFlagBlueNoise)
+				{
+					u = BlueNoiseSample(uint2(p), PLFrame(), 6u);
+				}
+				[branch] if (flags & kFlagWhiteNoise)
+				{
+					u = WhiteNoiseSample(uint2(p), PLFrame(), 6u, pick);
+				}
+				float tHit, len;
+				bool skip;
+				float shadowAmount;
+#if defined(PL_NEARSKIP)
+				g_nearSkip = false;
+#endif
+#if defined(PL_DEBUG)
+				g_dbgLight = 0xFFFFFFFFu;
+#endif
+				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
+				const bool shadowed = blocked && !skip;
+				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
+				rem.y = 1.0;
+				uint setHash = 0u;
+				[unroll] for (uint hs = 0u; hs < 3u; ++hs)
+				{
+					if (topI[hs] != 0u && topG[hs] > 0.25 * sumG)
+						setHash ^= PcgHash(topI[hs] * 0x9E3779B9u);
+				}
+				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
+				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
+			}
+		}
+		PLRem[p] = rem;
+#if defined(RL_UNANSWERED_ON)
+		RL_UNANSWERED_ADD(2u, (!lvRemSampled && count > lvSlotted) ? 1u : 0u);  // (S3.1a) N3
+#endif
+#if defined(PL_DEBUG)
+		DbgHeaderStore(70u, asuint(rem.x));
+		DbgHeaderStore(71u, asuint(rem.y));
+#endif
+	}
+	else [branch] if (remainder)
 	{
 		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
 		float sumR = 0.0;

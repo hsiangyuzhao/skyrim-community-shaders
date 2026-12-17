@@ -907,6 +907,19 @@ public:
 		//   cut-outs (RayTracing::AlphaRuleBits; need R1 and R2). Default off until their gates pass.
 		bool NewRuleHair = false;
 		bool NewRuleClothing = false;
+		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families, each only while NewRuleBits() != 0 (Visibility Rules = New, New
+		//   Rules: Ray Start on). Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliageFur "New Rules:
+		//   Foliage and Fur (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
+		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
+		//   Keep Leaf Coverage at Distance" (3.1, Castano), SpeculativeSplitRemainder "Speculative: Split Bright and Dim Remainder" (2.5).
+		//   Each family runs alone; RayTracing::FamilyWhyNot says whether it runs and why not.
+		bool NewRuleLightSelection = true;
+		bool NewRuleFoliageFur = true;
+		bool NewRuleCharactersBeyond = true;
+		bool NewRuleFogThisFrame = true;
+		bool NewRuleWaterThisFrame = true;
+		bool SpeculativeLeafCoverage = false;
+		bool SpeculativeSplitRemainder = false;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
@@ -1393,6 +1406,25 @@ public:
 			return 0u;
 		return settings.NewRuleCharacterTable ? 3u : 1u;
 	}
+	/// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families. Each runs alone, only under the new rules (NewRuleBits() != 0).
+	enum class Family : std::uint32_t
+	{
+		kLightSelection,  // R6 "New Rules: Light Selection (R6)"
+		kFoliageFur,      // R7 "New Rules: Foliage and Fur (R7)"
+		kBeyondLimit,     // R7 "New Rules: Characters Beyond the Limit (R7)"
+		kFogThisFrame,    // R8 "New Rules: Fog This Frame (R8)"
+		kWaterThisFrame,  // R8 "New Rules: Water This Frame (R8)"
+		kCount
+	};
+	/// Null: the family runs. Else why not (for its status line).
+	[[nodiscard]] const char* FamilyWhyNot(Family a_family) const;
+	[[nodiscard]] bool FamilyRuns(Family a_family) const { return FamilyWhyNot(a_family) == nullptr; }
+	/// The header record's family bits (RayLibFamilies.hlsli kFam*) for this frame.
+	[[nodiscard]] std::uint32_t FamilyBits() const;
+	/// Diagnostics: one family's switch, tooltip and status line (New Rules group, alphabetical with R1 - R5); the Speculative group.
+	void DrawFamilyItem(Family a_family);
+	void DrawSpeculativeItems();
+	void DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const;
 	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
 	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }
 	/// (R3 / R4) The alpha material rule's families in effect (Backend FrameInput::alphaRules: bit 0 hair, bit 1 clothing): only on top of R1 and R2

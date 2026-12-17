@@ -496,6 +496,9 @@ namespace RayTracingRT
 			// (53aj) Hair: Own Shadow Rays: the hair layer UAV (u8; filled while its texture exists).
 			nullUav.Format = kHairLayerFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointHair));
+			// (R6) New Rules: Light Selection: the band weights UAV (u9; filled while its texture exists).
+			nullUav.Format = DXGI_FORMAT_R32_UINT;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointBand));
 			// (47i) Point Light Shadows on Water.
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynWater));
@@ -644,7 +647,12 @@ namespace RayTracingRT
 		// the table stays 1 DWORD; 64 in all, checked offline by tools/harness53z rootsig53z).
 		// (53aj) + the hair layer (u8, TraceHairCS: Hair: Own Shadow Rays) in the same table (one more range: the table stays 1 DWORD; 64 in all,
 		// tools/harness53z rootsig53aj).
-		D3D12_DESCRIPTOR_RANGE ranges[16]{};
+		D3D12_DESCRIPTOR_RANGE ranges[17]{};
+		// (R6) + the band weights (u9, PLBand: New Rules: Light Selection) in the same table (one more range: the table stays 1 DWORD; 64 in all).
+		ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[16].NumDescriptors = 1;
+		ranges[16].BaseShaderRegister = 9;
+		ranges[16].OffsetInDescriptorsFromTableStart = kDynPointBand - kDynPoint;
 		ranges[15].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[15].NumDescriptors = 1;
 		ranges[15].BaseShaderRegister = 8;
@@ -1360,12 +1368,52 @@ namespace RayTracingRT
 		}
 	}
 
+	bool Backend::EnsurePointBandTexture()
+	{
+		// (R6, spec-r6-r8 2.4) The band weights: shared with D3D11 (PointResolveCS reads them), render area of the point textures. Not recorded
+		// by the pair recorder: only the new arm creates it (the replay makes it itself for --switch r6=on).
+		if (!PointAvailable() || !pointVis_.resource12 || pointWidth_ == 0 || pointHeight_ == 0)
+			return false;
+		if (PointBandReady()) {
+			D3D11_TEXTURE2D_DESC d{};
+			pointBand_.resource11->GetDesc(&d);
+			if (d.Width == pointWidth_ && d.Height == pointHeight_)
+				return true;
+		}
+		ReleasePointBandTexture();
+		if (!CreateSharedTexture(pointWidth_, pointHeight_, DXGI_FORMAT_R32_UINT, false, true, pointBand_, "RayTracing PointBand", false)) {
+			pointBand_ = {};
+			logger::warn("[RayTracing] Point lights: could not create the band-weight texture; New Rules: Light Selection is not available");
+			return false;
+		}
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = DXGI_FORMAT_R32_UINT;
+		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device_->CreateUnorderedAccessView(pointBand_.resource12.Get(), nullptr, &uavDesc, StagingCpu(kDynPointBand));
+		logger::info("[RayTracing] Point lights: band-weight texture {}x{} ({:.1f} MB)", pointWidth_, pointHeight_, static_cast<double>(PointBandBytes()) / (1024.0 * 1024.0));
+		return true;
+	}
+
+	void Backend::ReleasePointBandTexture()
+	{
+		if (pointBand_.resource12)
+			Retire(pointBand_.resource12, 0, nullptr);
+		pointBand_ = {};
+		if (stagingHeap_ && device_) {
+			D3D12_UNORDERED_ACCESS_VIEW_DESC nullUav{};
+			nullUav.Format = DXGI_FORMAT_R32_UINT;
+			nullUav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointBand));
+		}
+	}
+
 	void Backend::ReleasePointResources()
 	{
 		RecScope rec_(recorder_, RecOp::ReleasePointResources);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		ReleasePointWaterTextures();  // (47i) sized like them
 		ReleasePointWideTextures();   // (48a) likewise
 		ReleasePointRemainderTexture();  // (50n) likewise
+		ReleasePointBandTexture();  // (R6) likewise
 		ReleaseHairLayer();  // (53aj) likewise
 		// A submission in flight may still use them: D3D12 keeps them until it is done.
 		if (pointVis_.resource12)
@@ -2051,6 +2099,12 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER remPre = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			a_list->ResourceBarrier(1, &remPre);
 		}
+		// (R6) The band weights (u9): UNORDERED_ACCESS while the texture exists (written only under the header's kFamLightSelection); COMMON after.
+		const bool bandBound = PointBandReady();
+		if (bandBound) {
+			D3D12_RESOURCE_BARRIER bandPre = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			a_list->ResourceBarrier(1, &bandPre);
+		}
 		// (50l) Stable Light Choice: Same Surface Only: the last traced frame's depth read at t11 (only with the shader's flag: it was copied after
 		// that trace, below).
 		const bool depthPrevRead = pl.depthPrevRead && pointDepthPrev_ && pointDepthPrevValid_;
@@ -2128,6 +2182,10 @@ namespace RayTracingRT
 		if (remainder) {
 			D3D12_RESOURCE_BARRIER remPost = Transition(pointRem_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 			a_list->ResourceBarrier(1, &remPost);
+		}
+		if (bandBound) {
+			D3D12_RESOURCE_BARRIER bandPost = Transition(pointBand_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			a_list->ResourceBarrier(1, &bandPost);
 		}
 		if (water) {
 			D3D12_RESOURCE_BARRIER waterPost[2] = {
@@ -3483,6 +3541,7 @@ namespace RayTracingRT
 		dbgProbeInFlight_ = dbgProbeReady_ = false;
 		dbgPixelView_ = 0;
 		pointRem_ = {};   // (50n)
+		pointBand_ = {};  // (R6)
 		pointWidePrev_.Reset();
 		pointBlueNoise_.Reset();  // (50b)
 		pointBlueNoiseUpload_.Reset();
@@ -3764,7 +3823,7 @@ namespace RayTracingRT
 		}
 		for (auto* resource : { tlas_.Get(), scratch_.Get(), skinScratch_.Get(), alphaUv_.Get(), alphaLayers12_.Get(), postbuild_.Get(), pointCounter_.Get(),
 				 aoCounter_.Get(), depthMask_.resource12.Get(), visibility_.resource12.Get(), pointVis_.resource12.Get(), pointIdx_.resource12.Get(),
-				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointWidePrev_.Get(), pointRem_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
+				 aoRaw_.resource12.Get(), aoNormal_.resource12.Get(), aoBent_.resource12.Get(), pointWide_.resource12.Get(), pointWidePrev_.Get(), pointRem_.resource12.Get(), pointBand_.resource12.Get(), fogSun_[0].resource12.Get(), fogSun_[1].resource12.Get(),
 				 fogLightVis_[0].resource12.Get(), fogLightVis_[1].resource12.Get(), fogLightId_[0].resource12.Get(), fogLightId_[1].resource12.Get() })
 			if (resource)
 				objects.push_back(resource);
@@ -5512,6 +5571,14 @@ namespace RayTracingRT
 					std::memcpy(dst, a_input.pointLights->openings, (kPointOpeningProbes + kPointOpenings) * 64);
 				else
 					std::memset(dst, 0, (kPointOpeningProbes + kPointOpenings) * 64);
+			}
+			// (R6 / R7) The family header, spheres and capsules, every frame (zero = no family: the old arm never reads them).
+			if (a_input.pointLights->sourceBytes <= kPointHeaderRecord * 64) {
+				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointHeaderRecord * 64;
+				if (a_input.pointLights->families)
+					std::memcpy(dst, a_input.pointLights->families, kPointFamilyRecords * 64);
+				else
+					std::memset(dst, 0, kPointFamilyRecords * 64);
 			}
 		}
 		stats_.pointTracedLastFrame = pointFrame;

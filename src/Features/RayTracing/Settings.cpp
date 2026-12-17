@@ -503,6 +503,13 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleCharacterTable = read("NewRuleCharacterTable", defaults.NewRuleCharacterTable);
 		settings.NewRuleHair = read("NewRuleHair", defaults.NewRuleHair);  // (R3 / R4)
 		settings.NewRuleClothing = read("NewRuleClothing", defaults.NewRuleClothing);
+		settings.NewRuleLightSelection = read("NewRuleLightSelection", defaults.NewRuleLightSelection);  // (R6 - R8)
+		settings.NewRuleFoliageFur = read("NewRuleFoliageFur", defaults.NewRuleFoliageFur);
+		settings.NewRuleCharactersBeyond = read("NewRuleCharactersBeyond", defaults.NewRuleCharactersBeyond);
+		settings.NewRuleFogThisFrame = read("NewRuleFogThisFrame", defaults.NewRuleFogThisFrame);
+		settings.NewRuleWaterThisFrame = read("NewRuleWaterThisFrame", defaults.NewRuleWaterThisFrame);
+		settings.SpeculativeLeafCoverage = read("SpeculativeLeafCoverage", defaults.SpeculativeLeafCoverage);
+		settings.SpeculativeSplitRemainder = read("SpeculativeSplitRemainder", defaults.SpeculativeSplitRemainder);
 		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -807,6 +814,13 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleCharacterTable"] = settings.NewRuleCharacterTable;
 	o_json["NewRuleHair"] = settings.NewRuleHair;  // (R3 / R4)
 	o_json["NewRuleClothing"] = settings.NewRuleClothing;
+	o_json["NewRuleLightSelection"] = settings.NewRuleLightSelection;  // (R6 - R8)
+	o_json["NewRuleFoliageFur"] = settings.NewRuleFoliageFur;
+	o_json["NewRuleCharactersBeyond"] = settings.NewRuleCharactersBeyond;
+	o_json["NewRuleFogThisFrame"] = settings.NewRuleFogThisFrame;
+	o_json["NewRuleWaterThisFrame"] = settings.NewRuleWaterThisFrame;
+	o_json["SpeculativeLeafCoverage"] = settings.SpeculativeLeafCoverage;
+	o_json["SpeculativeSplitRemainder"] = settings.SpeculativeSplitRemainder;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;

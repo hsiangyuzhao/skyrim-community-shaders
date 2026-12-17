@@ -681,6 +681,7 @@ namespace RayTracingRT
 		shared("HairLayer", hairLayer_);
 		shared("PointWide", pointWide_);
 		shared("PointRemainder", pointRem_);
+		shared("PointBand", pointBand_);  // (R6) only while New Rules: Light Selection made it
 		shared("AORaw", aoRaw_);
 		shared("AONormal", aoNormal_);
 		shared("AOBent", aoBent_);
