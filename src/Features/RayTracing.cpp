@@ -62,6 +62,7 @@ namespace
 	constexpr std::uint32_t kFlagSunNearRelease = 16777216u, kFlagSunShadeOffset = 33554432u;  // (53ai) TraceShadowsCS: own-body terminator rules
 	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
 	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) TraceShadowsCS: Other Actors: No Character TMin
+	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
@@ -2770,6 +2771,7 @@ void RayTracing::RunEarlyPrep()
 		// (46g) Leftovers in the black screen get the larger budgets (nothing visible yet).
 		input.buildCpuMs = blackScreen ? kBlackBuildCpuMs : 0.0f;
 		input.skinUploadCpuMs = blackScreen ? kBlackSkinUploadCpuMs : 0.0f;
+		input.alphaRules = AlphaRuleBits();  // (R3 / R4)
 		FillWind(input);  // (47l)
 		earlyThisFrame = backend.PrepareFrame(input);
 		if (!earlyThisFrame && backend.HasFailed())
@@ -4020,6 +4022,10 @@ void RayTracing::RunFrame()
 		input.constants.world[3] = static_cast<float>(sunWorldW);
 		if (settings.VisReferenceRules && settings.VisOtherNoTMin)
 			traceFlags |= kFlagSunOtherTMin0;  // (53ao) Other Actors: No Character TMin (the TMin for the receiving character only)
+		// (R3 / R4, decision D-10) The records' alpha modes multiply the sun ray's light on the Penumbra and RR routes (the output is a fraction). SIGMA reads
+		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records keep the old per-ray rules.
+		if (AlphaRuleBits() != 0u && !sigmaMode)
+			traceFlags |= kFlagSunLayers;
 		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
 			traceFlags |= kFlagSunClothCov;
 	}
@@ -4236,6 +4242,7 @@ void RayTracing::RunFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -4500,6 +4507,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
@@ -11497,6 +11505,7 @@ void RayTracing::RunInteriorFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	input.alphaRules = AlphaRuleBits();  // (R3 / R4) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
 	NotePointTrace(input, traced, busyBefore, skinBefore);  // (50f)
