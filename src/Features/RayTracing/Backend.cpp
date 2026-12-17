@@ -5513,6 +5513,14 @@ namespace RayTracingRT
 				else
 					std::memset(dst, 0, (kPointOpeningProbes + kPointOpenings) * 64);
 			}
+			// (R6 / R7) The family header, spheres and capsules, every frame (zero = no family: the old arm never reads them).
+			if (a_input.pointLights->sourceBytes <= kPointHeaderRecord * 64) {
+				auto* dst = static_cast<std::byte*>(context.pointMapped) + kPointHeaderRecord * 64;
+				if (a_input.pointLights->families)
+					std::memcpy(dst, a_input.pointLights->families, kPointFamilyRecords * 64);
+				else
+					std::memset(dst, 0, kPointFamilyRecords * 64);
+			}
 		}
 		stats_.pointTracedLastFrame = pointFrame;
 		// (46m) Split Trace Sync: the sun alone in this list (the sun fence is signalled behind it), the point lights in

@@ -1,0 +1,13 @@
+#pragma once
+// (R6 / R7 / R8, specs\spec-r6-r8.md 0.2) The family bits of the header record (Info.x). The same numbers as RayLibFamilies.hlsli kFam*.
+#include <cstdint>
+
+namespace RayTracingFamilies
+{
+	inline constexpr std::uint32_t kFamLightSelection = 1u;   // R6
+	inline constexpr std::uint32_t kFamFoliageFur = 2u;       // R7 (3.1 - 3.3)
+	inline constexpr std::uint32_t kFamBeyondLimit = 4u;      // R7 (3.4, 3.5)
+	inline constexpr std::uint32_t kFamFogThisFrame = 8u;     // R8 (4.2)
+	inline constexpr std::uint32_t kFamWaterThisFrame = 16u;  // R8 (4.3)
+	inline constexpr std::uint32_t kFamSplitRemainder = 32u;  // speculative (2.5)
+}
