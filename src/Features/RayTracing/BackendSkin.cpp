@@ -1061,9 +1061,27 @@ namespace RayTracingRT
 				same = skins_[draws[skinGroupMembers_[first + m]].shape].serial == group.serials[m];
 			plans.push_back(GroupPlan{ g, first, count, anySkinned, same });
 		}
+		// (R2, review) A character's carried group (hands, held items: key | kCarriedBit, CharacterCore kCarriedGroup) is planned right before its body
+		// group, and the two count as one for the order below: when the split starts (the switch, a crowd coming into range) every body loses its
+		// hands at once, and with key order all bodies would be rebuilt before any carried group, so hands and weapons went missing for frames.
+		constexpr std::uint32_t kCarriedBit = 0x80000000u;
+		auto bodyKey = [&](const GroupPlan& a_plan) { return skinGroups_[a_plan.group].key & ~kCarriedBit; };
+		auto isCarried = [&](const GroupPlan& a_plan) { return (skinGroups_[a_plan.group].key & kCarriedBit) != 0u; };
+		std::stable_sort(plans.begin(), plans.end(), [&](const GroupPlan& a_lhs, const GroupPlan& a_rhs) {
+			const std::uint32_t l = bodyKey(a_lhs), r = bodyKey(a_rhs);
+			return l != r ? l < r : (isCarried(a_lhs) && !isCarried(a_rhs));
+		});
+		std::vector<std::uint32_t> pairChanged, carriedPlanned, carriedReady;  // body keys
+		for (const auto& plan : plans) {
+			if (!plan.same)
+				pairChanged.push_back(bodyKey(plan));
+			if (isCarried(plan))
+				carriedPlanned.push_back(bodyKey(plan));
+		}
+		auto has = [](const std::vector<std::uint32_t>& a_list, std::uint32_t a_key) { return std::find(a_list.begin(), a_list.end(), a_key) != a_list.end(); };
 		// (50p) F2: changed member lists before the rest (stable: key order within each part). Off: key order (50o).
 		if (skinKeep_)
-			std::stable_partition(plans.begin(), plans.end(), [](const GroupPlan& a_plan) { return !a_plan.same; });
+			std::stable_partition(plans.begin(), plans.end(), [&](const GroupPlan& a_plan) { return has(pairChanged, bodyKey(a_plan)); });
 		bool changedWaiting = false;     // (50p) F2: a changed member list could not be built this frame
 		bool periodicTookSlot = false;   // (50p) D1: this frame's first merged build was a periodic rebuild
 		auto noteEvent = [&](const SkinGroup& a_group, std::size_t a_leadDraw, bool a_held, SkinGroupMiss a_reason, std::uint64_t a_tris) {
@@ -1110,6 +1128,8 @@ namespace RayTracingRT
 				skinStats_.notReadyLastFrame += static_cast<std::uint32_t>(count - (skinGroupMembers_.size() - heldFirst));  // the new members
 				groupOps.push_back(GroupOp{ g, false, false, scratchTotal, heldFirst, skinGroupMembers_.size() - heldFirst, true, skinGroupMembers_[first] });
 				noteEvent(group, skinGroupMembers_[first], true, a_reason, triangles);
+				if (isCarried(plan))
+					carriedReady.push_back(bodyKey(plan));
 				changedWaiting = true;
 				return true;
 			};
@@ -1128,7 +1148,13 @@ namespace RayTracingRT
 				// character is not traced this frame, as a shape over kSkinBuildsPerFrame; (50p) F1: or keeps its last built BLAS, and after
 				// kSkinHoldMaxFrames such frames its build is forced: a removed part lingers at most that long).
 				const bool forced = skinKeep_ && !same && group.holdFrames >= kSkinHoldMaxFrames;
-				const bool fits = groupBuildsNow == 0 || (groupBuildsNow < kGroupBuildCap && frameTrisUsed_ + triangles <= groupTriBudget);
+				// (R2, review) A new or changed carried group is small and has nothing to hold: it is built now, past the cap. A changed body
+				// whose carried group is planned but not in the scene this frame waits (keeps its last BLAS, hands included) as over the cap.
+				const bool carried = isCarried(plan);
+				const bool partnerWaits = !carried && !same && skinKeep_ && group.built && group.blas.Valid() && !group.serials.empty() &&
+												 has(carriedPlanned, bodyKey(plan)) && !has(carriedReady, bodyKey(plan));
+				const bool fits = !partnerWaits && (groupBuildsNow == 0 || (carried && !same) ||
+													   (groupBuildsNow < kGroupBuildCap && frameTrisUsed_ + triangles <= groupTriBudget));
 				if (fits || forced) {
 					if (groupBuildsNow == 0)
 						periodicTookSlot = periodic;
@@ -1196,6 +1222,8 @@ namespace RayTracingRT
 				group.holdFrames = 0;  // (50p)
 			}
 			groupOps.push_back(GroupOp{ g, build, update, scratchTotal, first, count, false, skinGroupMembers_[first] });
+			if (isCarried(plan))
+				carriedReady.push_back(bodyKey(plan));  // (R2, review) in the scene this frame
 			if (build && !same)
 				++skinStats_.groupChangeBuildsLastFrame;  // (53k) F7 rt_ch_change_group_builds
 			if (build || update)
