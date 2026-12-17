@@ -18,6 +18,11 @@ static const uint kFamSphereRecord = 196u;   // Backend kPointSphereRecord
 static const uint kFamSphereRecords = 20u;   // Backend kPointSphereRecords
 static const uint kFamCapsuleRecord = 216u;  // Backend kPointCapsuleRecord
 static const uint kFamCapsuleRecords = 256u; // Backend kPointCapsuleRecords
+// (R6) Under kFamLightSelection the wall-test area holds the GROUP-ONLY sources (Backend kPointGroupRecord): valid lights past the table, full
+// PLSource records (keep byte = presence). They never take a slot; they join the ratio group (p C) and its CDF pick. Count: the header's
+// PosRadius.x (uint bits).
+static const uint kFamGroupRecord = 65u;     // Backend kPointGroupRecord
+static const uint kFamGroupRecords = 64u;    // Backend kPointGroupRecords
 
 // Family bits (Info.x of the header). Each family runs alone; a bit is set only while its switch is on AND its producer runs this frame.
 static const uint kFamLightSelection = 1u;   // R6 (2)
