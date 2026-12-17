@@ -143,7 +143,9 @@ namespace RayTracingRT
 			{ "reflect materials cut-outs", reflectMatAlphaPipeline_.Get() }, { "reflect new rules", reflectRulesPipeline_[0].Get() },
 			{ "reflect new rules cut-outs", reflectRulesPipeline_[1].Get() }, { "reflect new rules materials", reflectRulesPipeline_[2].Get() },
 			{ "reflect new rules materials cut-outs", reflectRulesPipeline_[3].Get() }, { "fog sun", fogSunPipeline_.Get() }, { "fog sun cut-outs", fogSunAlphaPipeline_.Get() },
-			{ "fog lights", fogLightPipeline_.Get() }, { "fog lights cut-outs", fogLightAlphaPipeline_.Get() }, { "wind", windPipeline_.Get() } };
+			{ "fog lights", fogLightPipeline_.Get() }, { "fog lights cut-outs", fogLightAlphaPipeline_.Get() }, 
+			{ "fog water", fogWaterPipeline_.Get() }, { "fog water cut-outs", fogWaterAlphaPipeline_.Get() },  // (R8) Water This Frame
+			{ "wind", windPipeline_.Get() } };
 		for (const auto& [name, object] : pipelines) {
 			report.pipelines.push_back({ name, object != nullptr, object ? "" : "not created at start" });
 			if (!object)
@@ -179,6 +181,7 @@ namespace RayTracingRT
 				{ "point lights", kPointFormat, false, true, DXGI_FORMAT_UNKNOWN }, { "point water distance", kPointWaterDistFormat, true, false, DXGI_FORMAT_UNKNOWN },
 				{ "hair layer", kHairLayerFormat, false, true, DXGI_FORMAT_UNKNOWN }, { "rtao", kAOFormat16, false, true, kAOFormat8 },
 				{ "reflections (D3D11 write)", kReflectFormat, true, false, DXGI_FORMAT_UNKNOWN }, { "reflections (D3D12 write)", kReflectFormat, false, true, DXGI_FORMAT_UNKNOWN },
+				{ "water surface (R8)", kWaterSurfaceFormat, true, false, DXGI_FORMAT_UNKNOWN }, { "water own lights (R8)", kWaterOwnFormat, false, true, DXGI_FORMAT_UNKNOWN },
 				{ "debug pixel", DXGI_FORMAT_R32G32_UINT, true, true, DXGI_FORMAT_R32G32B32A32_UINT } };
 			for (const auto& k : kinds) {
 				SharedTexture probe;

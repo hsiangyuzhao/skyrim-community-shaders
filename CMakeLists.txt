@@ -550,7 +550,8 @@ endforeach()
 set(CS_RT_FOG_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/TraceFogCS.hlsl"
 )
-foreach(_cs_fog_variant "Sun;" "SunAlpha;-DRT_ALPHA=1" "Lights;-DFOG_LIGHTS=1" "LightsAlpha;-DFOG_LIGHTS=1;-DRT_ALPHA=1")
+foreach(_cs_fog_variant "Sun;" "SunAlpha;-DRT_ALPHA=1" "Lights;-DFOG_LIGHTS=1" "LightsAlpha;-DFOG_LIGHTS=1;-DRT_ALPHA=1"
+        "Water;-DFOG_WATER=1;-DFOG_LIGHTS=1" "WaterAlpha;-DFOG_WATER=1;-DFOG_LIGHTS=1;-DRT_ALPHA=1")  # (R8) water lights this frame
     list(GET _cs_fog_variant 0 _cs_fog_name)
     list(SUBLIST _cs_fog_variant 1 -1 _cs_fog_defines)
     list(REMOVE_ITEM _cs_fog_defines "")

@@ -536,6 +536,7 @@ namespace RayTracingRT
 	static_assert(sizeof(FogTraceConstants) == 48 * 4, "FogTraceConstants must match TraceFogCS.hlsl");
 	inline constexpr std::uint32_t kFogFlagInterior = 1u;  // TraceFogCS kFlagInterior
 	inline constexpr std::uint32_t kFogFlagRayStart = 2u, kFogFlagCharTable = 4u;  // (R1 / R2) TraceFogCS
+	inline constexpr std::uint32_t kFogFlagRest = 8u;  // (R8) TraceFogCS kFlagRest: three lights + the rest ratio (Fog This Frame)
 
 	/// (49b) RT fog this frame: the sun pass (exteriors) and / or the point-light pass (needs this frame's point-light sources). Recorded in
 	/// its own list after the reflection list, signalling the fourth fence; written into texture set `set` (0 / 1, alternating per frame:
@@ -547,6 +548,11 @@ namespace RayTracingRT
 		bool lights = false;
 		bool alpha = false;  // alpha-tested casters tested against their cut-out (the sun's / point lights' alpha frame)
 		std::uint32_t set = 0;
+		// (R8) Fog This Frame: the list is submitted right behind the point lights (before RTAO and reflections), and the D3D11 side reads this set this
+		// frame. Water This Frame: also the water's own lights (TraceFogCS FOG_WATER, one thread per render pixel, its own constants).
+		bool thisFrame = false;
+		bool water = false;
+		FogTraceConstants waterConstants{};
 	};
 
 	/// (45f) What a TLAS instance holds, for the per-category counts and the self-check.
@@ -925,6 +931,9 @@ namespace RayTracingRT
 		bool fogLightsLastFrame = false;
 		std::uint32_t fogSetLastFrame = 0;
 		std::uint64_t fogFenceLastFrame = 0;  // the fourth fence's value behind it
+		// (R8) The fog list ran right behind the point lights (Fog This Frame) and / or traced the water's own lights (Water This Frame).
+		bool fogThisFrameLastFrame = false;
+		bool waterOwnLastFrame = false;
 		// (46m) Split Trace Sync: the last ExecuteFrame signalled the sun fence between the sun and the point lights.
 		bool sunSplitLastFrame = false;
 		// (46p) What the submission behind lastPrepGpuMs recorded (set with it).
@@ -1682,7 +1691,16 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint64_t PendingFogWait() const { return pendingFogWait_; }
 		[[nodiscard]] std::uint64_t FogFenceCompleted() const { return FogCompleted(); }
 		[[nodiscard]] std::uint64_t FogFenceWaited11() const { return fogWaited11_; }
+		[[nodiscard]] std::uint64_t FogFenceSubmitted() const { return fogFenceValue_; }  // (R8) the last fog fence value signalled
 		[[nodiscard]] std::uint64_t FogBytes() const { return fogBytes_; }
+		// (R8, spec-r6-r8 4.3) Water This Frame: its two textures at the render size (made or remade here, outside any list; false = not available).
+		bool EnsureWaterOwnTextures(std::uint32_t a_width, std::uint32_t a_height);
+		void ReleaseWaterOwnTextures();
+		[[nodiscard]] bool WaterOwnAvailable() const { return FogAvailable() && fogWaterPipeline_; }
+		[[nodiscard]] bool WaterOwnReady(std::uint32_t a_width, std::uint32_t a_height) const;
+		[[nodiscard]] ID3D11UnorderedAccessView* WaterSurfaceUAV() const { return waterSurface_.uav11.Get(); }
+		[[nodiscard]] ID3D11ShaderResourceView* WaterSurfaceSRV() const { return waterSurface_.srv11.Get(); }
+		[[nodiscard]] ID3D11ShaderResourceView* WaterOwnSRV() const { return waterOwn_.srv11.Get(); }
 		[[nodiscard]] const std::string& FogFault() const { return fogFault_; }
 		/// (49c) Alpha copies still to be made (D3D11, RecordAlphaCopies).
 		[[nodiscard]] std::uint32_t PendingAlphaCopies() const
@@ -2959,6 +2977,8 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> pointBlueNoise_, pointBlueNoiseUpload_;
 		bool pointBlueNoiseCopyPending_ = false, pointBlueNoiseRetirePending_ = false, pointBlueNoiseFailed_ = false;
 		static constexpr DXGI_FORMAT kPointWaterDistFormat = DXGI_FORMAT_R32_FLOAT;
+		static constexpr DXGI_FORMAT kWaterSurfaceFormat = DXGI_FORMAT_R32_UINT;        // (R8) asuint of the water's camera distance (InterlockedMin), 0xFFFFFFFF = none
+		static constexpr DXGI_FORMAT kWaterOwnFormat = DXGI_FORMAT_R16G16B16A16_UINT;  // (R8) the water's own lights: 7 bits source, 9 bits visibility
 		std::uint32_t pointWidth_ = 0, pointHeight_ = 0;
 		ComPtr<ID3D12Resource> pointCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
 		ComPtr<ID3D12Resource> pointCounterReadback_;  // per context one uint32 copy of it
@@ -3011,8 +3031,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39,
-		                               kDynamicDescriptors = 40;  // (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40,
+		                               kDynamicDescriptors = 46;  // (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1 (42 / 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
@@ -3081,6 +3101,10 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> fogRootSignature_;
 		ComPtr<ID3D12PipelineState> fogSunPipeline_, fogSunAlphaPipeline_, fogLightPipeline_, fogLightAlphaPipeline_;
 		SharedTexture fogSun_[2], fogLightVis_[2], fogLightId_[2];
+		// (R8, spec-r6-r8 4.3) Water This Frame: the surface (R32_UINT distance bits, D3D11 writes) and the water's own lights (RGBA16_UINT, D3D12 writes),
+		// one set each (the D3D11 water draws read them in the frame they are traced, behind the fog fence). Their PSOs share the fog root signature.
+		SharedTexture waterSurface_, waterOwn_;
+		ComPtr<ID3D12PipelineState> fogWaterPipeline_, fogWaterAlphaPipeline_;
 		std::uint32_t fogGridX_ = 0, fogGridY_ = 0, fogGridZ_ = 0;
 		std::uint64_t fogBytes_ = 0;
 		std::string fogFault_;
@@ -3090,6 +3114,7 @@ namespace RayTracingRT
 		std::uint64_t pendingFogWait_ = 0;
 		std::uint64_t fogWaited11_ = 0;  // the highest fog fence value the D3D11 queue waited for
 		bool CreateFogPipeline();
+		void WriteWaterOwnDescriptors();  // (R8) the water ranges of both fog tables (null views without the textures)
 		bool EnsureFogFence();
 		void WriteFogDescriptors();
 		bool RecordFogList(CommandContext& a_context, std::size_t a_index, const FrameInput& a_input, bool a_alphaFrame, D3D12_GPU_DESCRIPTOR_HANDLE a_block);

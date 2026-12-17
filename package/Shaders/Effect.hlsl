@@ -657,7 +657,7 @@ namespace RTFogVis
 		[unroll] for (uint k = 0u; k < 8u; ++k)
 		{
 			bool cellFound;
-			const float v = LightVisibility(s.cell[k], a_id, cellFound);
+			const float v = LightVisibilityFroxel(s.cell[k], a_id, cellFound);  // (R8) the rest ratio
 			[flatten] if (cellFound && s.weight[k] > 0.0)
 			{
 				sum += s.weight[k] * v;
@@ -919,7 +919,7 @@ namespace EffectScene
 					[branch] if (rtSmooth)
 						rtLightVis = RTFogVis::SmoothVisibility(rtSamples, rtId, rtFound);  // (50a)
 					else
-						rtLightVis = RTFogVis::LightVisibility(rtSlots, rtId, rtFound);
+						rtLightVis = RTFogVis::LightVisibilityFroxel(rtSlots, rtId, rtFound);  // (R8) the rest ratio
 					if (rtFound)
 						skipLight = false;
 				}

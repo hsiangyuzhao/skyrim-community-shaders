@@ -56,6 +56,9 @@ void RayTracing::ScheduleConsumer(Schedule::Consumer a_consumer)
 	case Consumer::kSsrtSpecular:
 		waitMissing(Step::kReflect, backend.ReflectWaitPending());
 		break;
+	case Consumer::kFogThisFrame:  // (R8) this frame's fog list, read by EHF's froxel pass after FinishPrepass
+		waitMissing(Step::kFogThisFrame, backend.FogFenceWaited11() < backend.FogFenceSubmitted());
+		break;
 	default:
 		break;
 	}
@@ -435,6 +438,7 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 	}
 	PrewarmPointPlans(PrewarmViewNow(), m, n);
 	PrewarmContract(m, n);  // (S4 review S2)
+	PrewarmWaterSurface(m, n);  // (R8) Water This Frame
 	prewarmActive = false;
 	prewarmM = m;
 	prewarmN = n;

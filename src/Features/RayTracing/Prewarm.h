@@ -128,13 +128,14 @@ namespace Prewarm
 		std::string_view defines;
 		std::string_view reason;
 	};
-	inline constexpr std::array<Excluded, 6> kExcluded = { {
+	inline constexpr std::array<Excluded, 7> kExcluded = { {
 		{ "ContractForwardCS.hlsl", "", "prewarmed outside this table: RayTracing::PrewarmContract, with the forward records, when the contract is in the build" },
 		{ "OverlayCS.hlsl", "", "diagnostic: the debug overlay (a debug view, on demand)" },
 		{ "OverlayCS.hlsl", "CHAR_VS_SCREEN", "diagnostic: Characters: RT vs Screen view" },
 		{ "OverlayCS.hlsl", "CHAR_DEBUG", "diagnostic: character debug views" },
 		{ "OverlayCS.hlsl", "REFLECTION_OWNER", "diagnostic: reflection owner view" },
 		{ "RTAOCapturePackCS.hlsl", "", "diagnostic: the RTAO capture pack" },
+		{ "WaterSurfaceDraw.hlsl", "", "prewarmed outside this table: RayTracing::PrewarmWaterSurface (R8, a VS / PS pair), while Water This Frame is on" },
 	} };
 
 	/// The point chain's shader files (PointV2Plan passes; their keys come from Build).

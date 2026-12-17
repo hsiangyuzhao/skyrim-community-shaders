@@ -32,6 +32,7 @@ static const uint kRawSun = 1u;
 static const uint kRawLights = 2u;
 static const uint kHistSun = 4u;
 static const uint kHistLights = 8u;
+static const uint kRawThisFrame = 16u;  // (R8, spec-r6-r8 4.2.4) the raw atlas was traced this frame on this grid: read at the cell itself, no reprojection
 
 // Last frame's volume uvw of a camera-relative position (VolumetricFogLightScatteringCS ComputeHistoryVolumeUVAndDepth, eye 0).
 bool PreviousVolumeUVW(float3 positionWS, out float3 uvw)
@@ -81,11 +82,14 @@ float2 RawSunSlice(float2 xy, uint slice, uint3 grid)
 		const float3 positionWS = ExponentialHeightFog::ComputeCellWorldPosition(dtid, 0.5f.xxx, eyeIndex, viewDepth);
 		float3 uvw;
 		const bool inside = PreviousVolumeUVW(positionWS, uvw);
+		const bool thisFrame = (flags & kRawThisFrame) != 0u;
+		const float3 rawUvw = thisFrame ? (float3(dtid) + 0.5f) / float3(grid) : uvw;
+		const bool rawInside = thisFrame || inside;
 		float2 raw = float2(1.0f, 0.0f);
 		bool rawValid = false;
-		[branch] if (inside && (flags & kRawSun))
+		[branch] if (rawInside && (flags & kRawSun))
 		{
-			const float3 p = uvw * float3(rawGrid) - 0.5f;
+			const float3 p = rawUvw * float3(rawGrid) - 0.5f;
 			const float zf = clamp(p.z, 0.0f, float(rawGrid.z) - 1.0f);
 			const uint z0 = uint(floor(zf));
 			const uint z1 = min(z0 + 1u, rawGrid.z - 1u);
@@ -128,14 +132,14 @@ float2 RawSunSlice(float2 xy, uint slice, uint3 grid)
 		const bool inside = PreviousVolumeUVW(positionWS, uvw);
 		uint4 ids = 0u.xxxx;
 		float4 vis = 1.0f.xxxx;
-		[branch] if (inside && (flags & kRawLights))
+		[branch] if (((flags & kRawThisFrame) != 0u || inside) && (flags & kRawLights))
 		{
 			const uint2 rawHalf = (rawGrid.xy + 1u) / 2u;
-			const uint3 q = min(uint3(uvw * float3(rawHalf, rawGrid.z)), uint3(rawHalf, rawGrid.z) - 1u);
+			const uint3 q = min(uint3(((flags & kRawThisFrame) != 0u ? (float3(h) + 0.5f) / float3((grid.xy + 1u) / 2u, grid.z) : uvw) * float3(rawHalf, rawGrid.z)), uint3(rawHalf, rawGrid.z) - 1u);
 			const int3 atlas = int3(q.x, q.y + rawHalf.y * q.z, 0);
 			ids = uint4(RawLightId.Load(atlas) * 255.0f + 0.5f);
 			vis = RawLightVis.Load(atlas);
-			[branch] if (flags & kHistLights)
+			[branch] if ((flags & kHistLights) && inside)
 			{
 				const uint3 halfGrid = uint3((grid.xy + 1u) / 2u, grid.z);
 				const uint3 hq = min(uint3(uvw * float3(halfGrid)), halfGrid - 1u);

@@ -5468,6 +5468,17 @@ bool RayTracing::WaterTracking() const
 
 void RayTracing::OnDrawStatesApplied(ID3D11DeviceContext* a_context)
 {
+	// (R8) Water This Frame: a water draw reads this frame's water lights (t120 / t121) behind the fog fence (the fog list is submitted behind the
+	// point lights, normally long done: a GPU-side wait). Without them this frame the views are unbound (Water.hlsl keeps the 47i path).
+	if (waterOwnFrame != UINT32_MAX || waterOwnBound) {
+		const auto* current = globals::state->currentShader;
+		if (current && current->shaderType.get() == RE::BSShader::Type::Water) {
+			const bool on = waterOwnFrame == globals::state->frameCount && backend.WaterOwnSRV();
+			if (on)
+				backend.WaitForFog(waterOwnFence);
+			BindWaterOwn(a_context, on);
+		}
+	}
 	// (53f) RT water reflections need the same prep (the water height for the next frame's water rays), with or without the point lights.
 	const bool reflWater = ReflectWaterWanted() && backend.ReflectWaterReady();
 	if (!WaterTracking() && !reflWater)
@@ -6940,7 +6951,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			waterLodSkip = edge > static_cast<double>(tier.distance) + 4096.0 + 512.0;
 		}
 	}
-	if (pointWaterOn) {
+	if (pointWaterOn && !WaterThisFrameWanted()) {  // (R8) Water This Frame traces the water itself (TraceFogCS FOG_WATER)
 		if (backend.EnsurePointWaterTextures()) {
 			const uint32_t frame = globals::state->frameCount;
 			if (waterPrepFrame != UINT32_MAX && frame - waterPrepFrame == 1u && waterDistValid) {
@@ -11079,15 +11090,20 @@ void RayTracing::BindSpecOccComposite(ID3D11DeviceContext* a_context)
 // ---------------------------------------------------------------------------------------------
 
 // (49b) RT fog / particles (TraceFogCS on the D3D12 side, VolumetricFogRTVisibilityCS in Exponential Height Fog)
-void RayTracing::PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun)
+void RayTracing::PrepareFogGrid(RayTracingRT::FrameInput& a_input, bool a_sun)
 {
 	a_input.fog = nullptr;
+	fogInput.thisFrame = false;  // (R8)
+	fogInput.water = false;
 	if (!globals::state)
 		return;
 	const std::uint32_t frame = globals::state->frameCount;
 	const FogGridInfo g = fogGrid;
 	// The grid the fog built last frame (it builds after this prepass); a pause in its builds = no RT fog until it builds again.
 	if (g.frame == UINT32_MAX || frame - g.frame > 1u || g.x == 0 || g.y == 0 || g.z == 0)
+		return;
+	// (R8) Fog This Frame: the grid was published for this frame (EHF's EarlyPrepass); one published last frame is not traced.
+	if (g.thisFrame && g.frame != frame)
 		return;
 	const bool sun = a_sun && g.sun;
 	const bool lights = g.lights && a_input.pointLights != nullptr;
@@ -11108,6 +11124,8 @@ void RayTracing::PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun)
 	c.grid[2] = g.z;
 	c.grid[3] = (interior ? RayTracingRT::kFogFlagInterior : 0u) | (NewRayStart() ? RayTracingRT::kFogFlagRayStart : 0u) |
 	            (NewCharacterTable() ? RayTracingRT::kFogFlagCharTable : 0u);  // (R1 / R2)
+	if (g.thisFrame)
+		c.grid[3] |= RayTracingRT::kFogFlagRest;  // (R8, spec-r6-r8 4.2.5) three lights + the rest ratio
 	c.zParams[0] = g.zParams[0];
 	c.zParams[1] = g.zParams[1];
 	c.zParams[2] = g.zParams[2];
@@ -11136,6 +11154,7 @@ void RayTracing::PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun)
 	fogInput.sun = sun;
 	fogInput.lights = lights;
 	fogInput.alpha = sun || (point && point->alpha);
+	fogInput.thisFrame = g.thisFrame;  // (R8) submitted right behind the point lights
 	fogInput.set = frame & 1u;
 	a_input.fog = &fogInput;
 }
@@ -11148,6 +11167,11 @@ void RayTracing::NoteFogTraced(const RayTracingRT::FrameInput& a_input, bool a_t
 	const std::int64_t now = Qpc();
 	if (fogCountStart == 0)
 		fogCountStart = now;
+	// (R8) Water This Frame: the water draws of this frame wait for this fence and read the water's own lights.
+	if (a_traced && a_input.fog && st.fogTracedLastFrame && st.waterOwnLastFrame) {
+		waterOwnFrame = globals::state->frameCount;
+		waterOwnFence = st.fogFenceLastFrame;
+	}
 	if (a_traced && a_input.fog && st.fogTracedLastFrame) {
 		auto& r = fogRecord[st.fogSetLastFrame & 1u];
 		r.frame = globals::state->frameCount;
@@ -11157,6 +11181,9 @@ void RayTracing::NoteFogTraced(const RayTracingRT::FrameInput& a_input, bool a_t
 		r.grid[1] = a_input.fog->constants.grid[1];
 		r.grid[2] = a_input.fog->constants.grid[2];
 		r.fence = st.fogFenceLastFrame;
+		r.thisFrame = st.fogThisFrameLastFrame;  // (R8)
+		if (r.thisFrame)
+			ScheduleDone(Schedule::Step::kFogThisFrame);  // (R8) S7b: submitted behind the point lights, before its reader this frame
 		fogSunFrames += r.sun ? 1u : 0u;
 		fogLightFrames += r.lights ? 1u : 0u;
 	}
@@ -11174,18 +11201,30 @@ RayTracing::FogTrace RayTracing::AcquireFogTrace(std::uint32_t a_gridX, std::uin
 	if (!loaded || !settings.Enabled || !globals::state)
 		return t;
 	const std::uint32_t frame = globals::state->frameCount;
-	const std::uint32_t set = (frame - 1u) & 1u;
+	// (R8, spec-r6-r8 4.2.4) Fog This Frame: this frame's set, traced right behind the point lights; else last frame's (49b).
+	const bool thisFrame = fogGrid.thisFrame && fogGrid.frame == frame;
+	const std::uint32_t set = (thisFrame ? frame : frame - 1u) & 1u;
 	const FogRecord& r = fogRecord[set];
-	if (r.frame != frame - 1u || r.grid[0] != a_gridX || r.grid[1] != a_gridY || r.grid[2] != a_gridZ || (!r.sun && !r.lights))
+	fogAgeLast = -1;
+	if (r.frame != (thisFrame ? frame : frame - 1u) || r.thisFrame != thisFrame || r.grid[0] != a_gridX || r.grid[1] != a_gridY || r.grid[2] != a_gridZ || (!r.sun && !r.lights))
 		return t;
 	if (!backend.FogTexturesReady(a_gridX, a_gridY, a_gridZ))
 		return t;
-	// GPU-side, for work submitted a frame ago (usually already taken by the guard before this frame's ready signal: then a no-op).
+	// GPU-side, for work submitted a frame ago (usually already taken by the guard before this frame's ready signal: then a no-op). (R8) Or this
+	// frame's fog list: submitted behind the point lights, its wait is taken here, before the froxel pass reads it.
 	backend.WaitForFog(r.fence);
+	if (thisFrame) {
+		// (R8) S7b is checked at run time: its step was stamped when the list was submitted (NoteFogTraced); here rule 1 (submitted after this
+		// reader) and rule 2 (read with the fog fence wait still pending, RayTracingSchedule.cpp) apply.
+		ScheduleConsumer(Schedule::Consumer::kFogThisFrame);
+	} else {
 	// (S3.3 review SF2) S7 is checked statically: the wait above and these stamps are one call (by construction), so a runtime check
 	// could never fire. The stamps stay (no-ops for a static step) to keep the consumer visible in the table.
 	ScheduleDone(Schedule::Step::kFog);  // (S3.3 C2) last frame's fog list, waited for before EHF's froxel pass reads it
 	ScheduleConsumer(Schedule::Consumer::kFogNextFrame);
+	}
+	fogAgeLast = thisFrame ? 0 : 1;
+	t.thisFrame = thisFrame;
 	t.sun = r.sun;
 	t.lights = r.lights;
 	t.sunSRV = backend.FogSunSRV(set);

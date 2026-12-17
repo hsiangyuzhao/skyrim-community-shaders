@@ -9,6 +9,7 @@
 #include "TruePBR.h"
 
 #include "Features/DynamicCubemaps.h"
+#include "Features/ExponentialHeightFog.h"  // (R8) Fog This Frame: its passes after FinishPrepass
 #include "Features/IBL.h"
 #include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
@@ -443,6 +444,12 @@ void Deferred::PrepassPasses()
 	if (auto& rayTracing = globals::features::rayTracing; rayTracing.loaded) {
 		Util::CpuPassScope timer(CpuTimerKey(&rayTracing));
 		rayTracing.FinishPrepass();
+	}
+	// (R8, spec-r6-r8 4.2.3) New Rules: Fog This Frame: the volumetric fog's passes run here, behind the point denoisers (its fog list was submitted
+	// right behind the point lights), before every reader of the volumes. A no-op unless its EarlyPrepass published this frame's grid.
+	if (auto& fog = globals::features::exponentialHeightFog; fog.loaded) {
+		Util::CpuPassScope timer(CpuTimerKey(&fog));
+		fog.LatePrepass();
 	}
 }
 

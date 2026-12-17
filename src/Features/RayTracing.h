@@ -1289,6 +1289,7 @@ public:
 		std::uint32_t frame = UINT32_MAX;
 		bool sun = false;     // "RT Sun Shafts in Fog" (or particles) wants the sun pass
 		bool lights = false;  // "RT Light Shadows in Fog" (or particles) wants the point-light pass
+		bool thisFrame = false;  // (R8) published before Ray Tracing's prepass for this frame (Fog This Frame): traced and read in the same frame
 	};
 	struct FogTrace
 	{
@@ -1298,10 +1299,16 @@ public:
 		ID3D11ShaderResourceView* lightVisSRV = nullptr;
 		ID3D11ShaderResourceView* lightIdSRV = nullptr;
 		std::uint32_t grid[3]{};
+		bool thisFrame = false;  // (R8) this frame's trace (read at the cell itself, no reprojection)
 	};
 	void PublishFogGrid(const FogGridInfo& a_info) { fogGrid = a_info; }
 	/// Last frame's trace of this grid (nothing when it was not traced, or traced for another grid).
 	FogTrace AcquireFogTrace(std::uint32_t a_gridX, std::uint32_t a_gridY, std::uint32_t a_gridZ);
+	/// (R8, spec-r6-r8 4.2) "New Rules: Fog This Frame" runs this frame: Exponential Height Fog publishes its grid before Ray Tracing's prepass
+	/// (its EarlyPrepass) and runs its passes after FinishPrepass (Deferred::PrepassPasses), reading this frame's trace.
+	[[nodiscard]] bool FogThisFrameWanted() const;
+	/// (R8) For the fog's status: the last frame's fog read this frame's trace (age 0) or last frame's (age 1); -1 none.
+	int fogAgeLast = -1;
 	/// (S3.3 C2) The schedule's runtime deadline check (ScheduleSteps.h, s33-definitions S33.2): a consumer of this frame's RT outputs is about
 	/// to read them (Deferred calls it for the opaque pass and the deferred composite). Counts, logs once per step; never reorders.
 	void ScheduleConsumer(Schedule::Consumer a_consumer);
@@ -2933,6 +2940,7 @@ private:
 		std::uint32_t frame = UINT32_MAX;
 		bool sun = false, lights = false;
 		std::uint32_t grid[3]{};
+		bool thisFrame = false;  // (R8) submitted right behind the point lights for the D3D11 side of the same frame
 		std::uint64_t fence = 0;
 	};
 	FogRecord fogRecord[2]{};
@@ -2940,6 +2948,28 @@ private:
 	std::int64_t fogCountStart = 0;
 	/// Fills fogInput for this frame (a_input.fog = &fogInput, or null): the fog's grid of last frame, this frame's camera.
 	void PrepareFogInput(RayTracingRT::FrameInput& a_input, bool a_sun);
+	void PrepareFogGrid(RayTracingRT::FrameInput& a_input, bool a_sun);  // the 49b part of PrepareFogInput (the fog grid)
+	// (R8, spec-r6-r8 4.3, RayTracing/FogWater.cpp) "New Rules: Water This Frame": this frame's water surface drawn before the trace
+	// (DrawWaterSurface), the water's own lights traced in the fog list (fogInput.water), read by the water draws (BindWaterOwn, t120 / t121).
+	[[nodiscard]] bool WaterThisFrameWanted() const;
+	void PrepareWaterInput(RayTracingRT::FrameInput& a_input);
+	bool DrawWaterSurface(std::uint32_t a_width, std::uint32_t a_height);
+	bool EnsureWaterSurfaceShaders();
+	void PrewarmWaterSurface(std::uint32_t& io_m, std::uint32_t& io_n);  // (R8) the surface pass's VS / PS (RayTracingSchedule.cpp prewarm)
+	void BindWaterOwn(ID3D11DeviceContext* a_context, bool a_on);
+	[[nodiscard]] std::string R8StatusDetail(Family a_family) const;
+	winrt::com_ptr<ID3D11VertexShader> waterSurfVS;
+	winrt::com_ptr<ID3D11PixelShader> waterSurfPS;
+	winrt::com_ptr<ID3D11Buffer> waterSurfVertices, waterSurfCB;
+	winrt::com_ptr<ID3D11ShaderResourceView> waterSurfVerticesSRV;
+	winrt::com_ptr<ID3D11RasterizerState> waterSurfRS;
+	std::uint32_t waterSurfVerticesBytes = 0;
+	bool waterSurfFailed = false;              // its shaders or buffers could not be made this session (the status says so)
+	std::uint32_t waterSurfFrame = UINT32_MAX;  // the frame the surface was drawn (the fog list traces the water's lights from it)
+	std::uint32_t waterOwnFrame = UINT32_MAX;   // the frame the water's own lights were submitted (NoteFogTraced)
+	std::uint64_t waterOwnFence = 0;
+	bool waterOwnBound = false;                 // t120 / t121 are bound for the water draws
+	std::uint32_t waterSurfShapes = 0, waterSurfSkipped = 0;  // last drawn surface: water shapes drawn, shapes skipped (no buffers, unknown format)
 	/// After ExecuteFrame: what went into which set.
 	void NoteFogTraced(const RayTracingRT::FrameInput& a_input, bool a_traced);
 	winrt::com_ptr<ID3D11ComputeShader> specOccHCS, specOccVCS;

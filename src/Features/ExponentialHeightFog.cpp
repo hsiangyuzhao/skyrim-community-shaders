@@ -724,7 +724,8 @@ uint32_t ExponentialHeightFog::PrepareRTFogVisibility(ID3D11DeviceContext* a_con
     const uint32_t hist = rtVisIndex;
     const uint32_t out = rtVisIndex ^ 1u;
     RTFilterCB cb{};
-    cb.flags[0] = (rawSun ? 1u : 0u) | (rawLights ? 2u : 0u) | (histSun ? 4u : 0u) | (histLights ? 8u : 0u);
+    cb.flags[0] = (rawSun ? 1u : 0u) | (rawLights ? 2u : 0u) | (histSun ? 4u : 0u) | (histLights ? 8u : 0u) |
+                  ((rawSun || rawLights) && trace.thisFrame ? 16u : 0u);  // (R8) VolumetricFogRTVisibilityCS kRawThisFrame
     cb.flags[1] = currentGridSize.x;
     cb.flags[2] = currentGridSize.y;
     cb.flags[3] = currentGridSize.z;
@@ -777,7 +778,51 @@ uint32_t ExponentialHeightFog::PrepareRTFogVisibility(ID3D11DeviceContext* a_con
     return data.flags;
 }
 
+void ExponentialHeightFog::EarlyPrepass()
+{
+    // (R8, spec-r6-r8 4.2.1) Fog This Frame: the grid depends only on the settings, the render size and the camera (ComputeGridParams), so it is
+    // published here, before Ray Tracing's prepass records this frame's fog list. Without the visibility filter (first frame) the old order runs.
+    rtLateThisFrame = false;
+    auto& rayTracing = globals::features::rayTracing;
+    if (!rayTracing.loaded || !rayTracing.FogThisFrameWanted() || !VolumetricFogActive() || !rtVisibilityCS)
+        return;
+    EnsureVolumetricResources();
+    const auto p = ComputeGridParams(currentGridSize.z, currentFarGridSize.z);
+    const bool particles = rayTracing.ParticlesUseRT();
+    RayTracing::FogGridInfo info;
+    info.x = currentGridSize.x;
+    info.y = currentGridSize.y;
+    info.z = currentGridSize.z;
+    info.zParams[0] = p.nearZ.x;
+    info.zParams[1] = p.nearZ.y;
+    info.zParams[2] = p.nearZ.z;
+    info.frame = globals::state->frameCount;
+    info.sun = volumetric.RTSunShafts || particles;
+    info.lights = volumetric.RTLightShadows || particles;
+    info.thisFrame = true;
+    rayTracing.PublishFogGrid(info);
+    rtLateThisFrame = true;
+    rtLateFrame = globals::state->frameCount;
+}
+
+void ExponentialHeightFog::LatePrepass()
+{
+    // (R8) After Ray Tracing's FinishPrepass: every reader of the volumes and of t47 - t53 comes later (Lighting, the deferred composite,
+    // effects, water). The unbinding at the start of the build moves with it.
+    if (!rtLateThisFrame || rtLateFrame != globals::state->frameCount)
+        return;
+    rtLateThisFrame = false;
+    RunPrepass(true);
+}
+
 void ExponentialHeightFog::Prepass()
+{
+    if (rtLateThisFrame && rtLateFrame == globals::state->frameCount)
+        return;  // (R8) Fog This Frame: built in LatePrepass
+    RunPrepass(false);
+}
+
+void ExponentialHeightFog::RunPrepass(bool a_late)
 {
     if (!VolumetricFogRequested()) {
         ReleaseVolumetricResources();
@@ -1162,7 +1207,7 @@ void ExponentialHeightFog::Prepass()
         info.frame = globals::state->frameCount;
         info.sun = rtVisibilityCS && (volumetric.RTSunShafts || particles);
         info.lights = rtVisibilityCS && (volumetric.RTLightShadows || particles);
-        if (rayTracing.loaded)
+        if (rayTracing.loaded && !a_late)  // (R8) with Fog This Frame published by EarlyPrepass
             rayTracing.PublishFogGrid(info);
     }
 }

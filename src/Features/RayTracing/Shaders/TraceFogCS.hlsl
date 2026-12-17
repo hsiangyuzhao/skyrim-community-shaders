@@ -44,6 +44,12 @@ static const uint kFlagInterior = 1u;  // the beams' rays end where they leave t
 static const uint kSlicesPerThread = 8u;
 static const uint kFlagRayStart = 2u;   // (R1) a point in air needs no offset: the rays start at the froxel's point
 static const uint kFlagCharTable = 4u;  // (R2) characters shadow the lights in the fog (a light someone carries: the scene only, its hand would hide it)
+// (R8, spec-r6-r8 4.2.5) FOG_LIGHTS: the three strongest lights get a ray each; slot 3 holds the ratio of all the other lights of the texel (Heitz, Hill,
+// McGuire, I3D 2018: shadowed = unshadowed x ratio), estimated by one ray to one of them picked in proportion to its rank (weighted reservoir sampling,
+// Chao 1982; as ReSTIR, Bitterli et al. 2020). Its id is kRestId; a light found in no slot reads it (RTFogVisibility.hlsli). The fog's own temporal
+// filter (VolumetricFogRTVisibilityCS, same id) and the scattering pass average the one-sample estimate. Off (old arm): the four strongest, as before.
+static const uint kFlagRest = 8u;
+static const uint kRestId = 127u;
 static const uint kSourceNoPlayer = 32u; // TracePointLightsCS
 static const uint kCharacterMasks = 0x06u;
 static const uint kSunMask = 0xF7u;    // every instance but terrain (TraceShadowsCS RT_SCENE_MASK)
@@ -65,6 +71,14 @@ static const uint kSourceAim = 64u;
 static const uint kSourceRoomBox = 256u;
 static const float kScaledUnitsSq = 0.8 * 70.0 * 70.0;  // InverseSquareLighting SCALED_UNITS_SQ
 static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
+#endif
+
+#if defined(FOG_WATER)
+// (R8, spec-r6-r8 4.3) This frame's water surface (WaterSurfaceDraw.hlsl, drawn before the D3D11 ready signal): asuint of the camera distance of the
+// nearest water in front of the opaque depth; 0xFFFFFFFF = no water. Output per pixel: the four lights that light the water point most (normal up),
+// each 7 bits source slot + 1 and 9 bits visibility (V x 511) in one channel; 0 = empty. Read by Water.hlsl (RayTracing/WaterOwnLights.hlsli).
+Texture2D<uint> WaterSurface : register(t6);
+RWTexture2D<uint4> WaterOwn : register(u3);
 #endif
 
 #if defined(RT_ALPHA)
@@ -118,6 +132,10 @@ SamplerState AlphaSampler : register(s0);
 #define RL_LV_FROXEL_SUN
 #define RL_LV_FROXEL_LIGHT
 #include "RayLibLight.inl"
+
+#if defined(FOG_WATER)
+#include "RayOrigin.hlsli"  // (R1) RayOriginDepthError: the water rays' start
+#endif
 
 uint HashUint(uint x)
 {
@@ -244,6 +262,93 @@ float ExitDistance(float3 origin, float3 dir)
 	return max(tExit, 0.0) + C.Lights.w;
 }
 
+#	if defined(FOG_WATER)
+// (R8, spec-r6-r8 4.3) One thread per render pixel. A pixel with water in front of its opaque surface: the water point W on this frame's view ray at the
+// drawn distance; the four sources that light W most with the water's normal (0, 0, 1) (the fog's rank x the facing term, as TracePointLightsCS ranks a
+// surface) get one ray each from W (the 47i water rays: one ray, no denoiser). The surface was drawn from the engine's flat water shapes: the vertex waves
+// are not in it (spec 4.3.4: Water.hlsl's 2 % + 4 u tolerance). Ray start: R1's depth error bound (as TracePointLightsCS's water rays), else C.Lights.z.
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+	const uint2 size = uint2(C.RenderSize.xy);
+	if (any(dtid.xy >= size))
+		return;
+	uint4 outv = 0u.xxxx;
+	const uint raw = WaterSurface[dtid.xy];
+	[branch] if (raw != 0xFFFFFFFFu)
+	{
+		const float waterDist = asfloat(raw);
+		const float2 ndc = ((float2(dtid.xy) + 0.5) * C.RenderSize.zw) * float2(2.0, -2.0) + float2(-1.0, 1.0);
+		const float4 nearH = mul(C.InvViewProj, float4(ndc, 0.0, 1.0));
+		const float3 nearP = nearH.xyz / nearH.w;
+		const float rNear = length(nearP);
+		const float3 W = nearP / max(rNear, 1e-6) * waterDist;
+		const float3 N = float3(0.0, 0.0, 1.0);
+		const uint scan = min(uint(C.Lights.x), 64u);
+		const bool interior = (C.Grid.w & kFlagInterior) != 0u;
+		float4 best = 0.0.xxxx;
+		uint4 bestIdx = 0u.xxxx;
+		[loop] for (uint s = 0u; s < scan; ++s)
+		{
+			const PLSource src = Sources[s];
+			if (src.PosRadius.w <= 0.0)
+				continue;
+			const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
+			const float3 toL = target - W;
+			const float facing = dot(N, toL) / max(length(toL), 1e-3);
+			if (facing <= 0.0)
+				continue;  // the light is below the water surface: not traced from it (lit, as the 47i water rays)
+			const float r = Rank(src, W) * facing;
+			if (r <= 1e-4 || r <= best.w)
+				continue;
+			uint at = 3u;
+			[unroll] for (uint k = 3u; k > 0u; --k)
+			{
+				if (r > best[k - 1u]) {
+					best[k] = best[k - 1u];
+					bestIdx[k] = bestIdx[k - 1u];
+					at = k - 1u;
+				}
+			}
+			best[at] = r;
+			bestIdx[at] = s + 1u;
+		}
+		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : C.Lights.z;
+		const float3 origin = W + N * start;
+		const float footprint = max(waterDist * 2.0 * C.RenderSize.w, 1.0);
+		[loop] for (uint k = 0u; k < 4u; ++k)
+		{
+			if (bestIdx[k] == 0u)
+				break;
+			const PLSource src = Sources[bestIdx[k] - 1u];
+			const bool beamLike = (src.Info.x & (kSourceBeam | kSourceAim)) != 0u;
+			const float3 target = (src.Info.x & kSourceAim) ? src.Spot.xyz : src.PosRadius.xyz;
+			const float3 L = target - origin;
+			const float len = length(L);
+			const float3 dir = L / max(len, 1e-3);
+			float tMax = len - max(asfloat(src.Info.y), 0.0);
+			if (beamLike && interior)
+				tMax = min(tMax, ExitDistance(origin, dir));
+			float v = 1.0;
+			[branch] if (tMax > 1.0)
+			{
+				ReceiverCtx rc = (ReceiverCtx)0;
+				rc.P = origin;
+				rc.receiverClass = kRcFroxel;
+				rc.flags = beamLike ? kBeamCull : RAY_FLAG_NONE;
+				rc.mask = kSceneMask | (((C.Grid.w & kFlagCharTable) != 0u && src.Info.w == 0u && (src.Info.x & kSourceNoPlayer) == 0u) ? kCharacterMasks : 0u);
+				rc.footprint = footprint;
+				LightSample light = (LightSample)0;
+				light.ref = bestIdx[k];
+				light.L = dir;
+				light.dist = tMax;
+				if (LightVisibility(rc, light, kLvFroxelLight).V == 0.0)
+					v = float(src.Info.x >> 24u) * (1.0 / 255.0);  // (53q) Steady Light Shadows: 1 - the source strength (0 at full)
+			}
+			outv[k] = (bestIdx[k] & 0x7Fu) | (uint(saturate(v) * 511.0 + 0.5) << 7u);
+		}
+	}
+	WaterOwn[dtid.xy] = outv;
+}
+#	else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	const uint2 halfGrid = (C.Grid.xy + 1u) / 2u;
 	if (any(dtid.xy >= halfGrid))
@@ -258,6 +363,7 @@ float ExitDistance(float3 origin, float3 dir)
 	const uint frame = uint(C.Camera.w);
 	const uint scan = min(uint(C.Lights.x), 64u);
 	const bool interior = (C.Grid.w & kFlagInterior) != 0u;
+	const bool rest = (C.Grid.w & kFlagRest) != 0u;  // (R8)
 
 	[loop] for (uint i = 0u; i < kSlicesPerThread; ++i)
 	{
@@ -278,25 +384,70 @@ float ExitDistance(float3 origin, float3 dir)
 			// The four sources that light the texel's centre most (insertion into a sorted list).
 			float4 best = 0.0.xxxx;
 			uint4 bestIdx = 0u.xxxx;
-			[loop] for (uint s = 0u; s < scan; ++s)
+			[branch] if (!rest)
 			{
-				const PLSource src = Sources[s];
-				if (src.PosRadius.w <= 0.0)
-					continue;
-				const float r = Rank(src, Pc);
-				if (r <= 1e-4 || r <= best.w)
-					continue;
-				uint at = 3u;
-				[unroll] for (uint k = 3u; k > 0u; --k)
+				[loop] for (uint s = 0u; s < scan; ++s)
 				{
-					if (r > best[k - 1u]) {
-						best[k] = best[k - 1u];
-						bestIdx[k] = bestIdx[k - 1u];
-						at = k - 1u;
+					const PLSource src = Sources[s];
+					if (src.PosRadius.w <= 0.0)
+						continue;
+					const float r = Rank(src, Pc);
+					if (r <= 1e-4 || r <= best.w)
+						continue;
+					uint at = 3u;
+					[unroll] for (uint k = 3u; k > 0u; --k)
+					{
+						if (r > best[k - 1u]) {
+							best[k] = best[k - 1u];
+							bestIdx[k] = bestIdx[k - 1u];
+							at = k - 1u;
+						}
+					}
+					best[at] = r;
+					bestIdx[at] = s + 1u;
+				}
+			}
+			else
+			{
+				// (R8) The three strongest; every other source with a rank enters the reservoir (the one pushed out of the three included).
+				float restSum = 0.0;
+				uint restIdx = 0u;
+				uint rng = HashUint(dtid.x * 73856093u ^ dtid.y * 19349663u ^ z * 83492791u ^ frame * 2654435761u ^ 0x5bd1e995u);
+				[loop] for (uint s = 0u; s < scan; ++s)
+				{
+					const PLSource src = Sources[s];
+					if (src.PosRadius.w <= 0.0)
+						continue;
+					const float r = Rank(src, Pc);
+					if (r <= 1e-4)
+						continue;
+					float candR = r;
+					uint candIdx = s + 1u;
+					[branch] if (r > best.z)
+					{
+						candR = best.z;
+						candIdx = bestIdx.z;
+						uint at = 2u;
+						[unroll] for (uint k = 2u; k > 0u; --k)
+						{
+							if (r > best[k - 1u]) {
+								best[k] = best[k - 1u];
+								bestIdx[k] = bestIdx[k - 1u];
+								at = k - 1u;
+							}
+						}
+						best[at] = r;
+						bestIdx[at] = s + 1u;
+					}
+					[branch] if (candIdx != 0u)
+					{
+						restSum += candR;
+						rng = HashUint(rng + candIdx);
+						if (float(rng >> 8u) * (1.0 / 16777216.0) * restSum < candR)
+							restIdx = candIdx;
 					}
 				}
-				best[at] = r;
-				bestIdx[at] = s + 1u;
+				bestIdx.w = restIdx;
 			}
 			const float footprint = max(viewDepth * 32.0 * C.RenderSize.w, 1.0);
 			[loop] for (uint k = 0u; k < 4u; ++k)
@@ -314,7 +465,7 @@ float ExitDistance(float3 origin, float3 dir)
 				float tMax = len - start - max(asfloat(src.Info.y), 0.0);
 				if (beamLike && interior)
 					tMax = min(tMax, ExitDistance(origin, dir));
-				ids[k] = bestIdx[k];
+				ids[k] = (rest && k == 3u) ? kRestId : bestIdx[k];  // (R8) slot 3: the rest ratio
 				if (tMax <= 1.0)
 					continue;  // inside the fixture's clearance: lit
 				ReceiverCtx rc = (ReceiverCtx)0;
@@ -335,6 +486,7 @@ float ExitDistance(float3 origin, float3 dir)
 		FogLightId[outP] = float4(ids) / 255.0;
 	}
 }
+#	endif  // FOG_WATER
 #else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= C.Grid.xy))

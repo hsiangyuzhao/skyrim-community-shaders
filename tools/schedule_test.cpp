@@ -11,7 +11,7 @@
 // (D) the failure ladder at prewarm (the production loop Prewarm::RunPointLadder): for every single failing pass shader, the latches it
 //     leaves equal the ones a session of visible frames would reach (modelled here), and the frame then plans without the failing shader.
 // (C) does not cover the Schedule Status lines: they allocate while F11 > Diagnostics is open only (s33-definitions S33.9).
-// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID, S33_MUTATE_ALPHAFMT (Prewarm.h: one alpha copy variant, by the format the top-up read).
+// Mutations (-D, each must FAIL): S33_MUTATE_ORDER, S33_MUTATE_REM, S33_MUTATE_SIGMA, S33_MUTATE_ALLOC, S33_MUTATE_LADDER, S33_MUTATE_SITE, S33_MUTATE_LENVALID, S33_MUTATE_ALPHAFMT (Prewarm.h: one alpha copy variant, by the format the top-up read), S33_MUTATE_FOG (R8: the fog list after the froxel pass).
 #include "RayTracing/Prewarm.h"
 #include "RayTracing/ScheduleSteps.h"
 
@@ -58,7 +58,7 @@ namespace
 	const char* ConsumerName(Consumer a_c)
 	{
 		static const char* const kNames[] = { "none", "trace list", "D3D12 AO list", "opaque lighting", "deferred composite", "SSRT specular", "water draw",
-			"fog next frame", "own feature" };
+			"fog next frame", "own feature", "fog this frame" };
 		return kNames[static_cast<std::size_t>(a_c)];
 	}
 
@@ -396,6 +396,9 @@ namespace
 			t.ConsumerRan(Consumer::kSsrtSpecular, frame);
 			sink += t.StepDone(Step::kFog, frame) ? 1u : 0u;
 			t.ConsumerRan(Consumer::kFogNextFrame, frame);
+			sink += t.StepDone(Step::kFogThisFrame, frame) ? 1u : 0u;  // (R8) S7b before its reader
+			sink += t.WaitMissing(Step::kFogThisFrame, Consumer::kFogThisFrame, frame, false) ? 1u : 0u;
+			t.ConsumerRan(Consumer::kFogThisFrame, frame);
 			// The timestamp layout, the compile classifier, the key table.
 			sink += Schedule::TsLayout::New(8, frame % 8, static_cast<Schedule::TsLayout::Pair>(frame % 5));
 			sink += static_cast<std::uint64_t>(Prewarm::Classify(false, (frame & 1u) != 0, Prewarm::Covers("RTAOFilterCS.hlsl", "RTAO_DOWN"), false));
