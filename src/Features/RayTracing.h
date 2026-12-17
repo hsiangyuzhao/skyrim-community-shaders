@@ -1482,22 +1482,8 @@ public:
 	nlohmann::json DescribeJson() const;
 
 private:
-	struct alignas(16) CombineCB
-	{
-		float InvViewProj[16];
-		float Rect[4];       // camera-relative xy min / max of the ray-traced area
-		float Band[4];       // x hand-off band width, y filter radius (px), z flags (bits), w temporal blend
-		std::uint32_t Size[4];  // render width, height, debug view, frame
-		float PrevViewProj[16];  // (45j) last combined frame's CameraViewProj
-		float CameraDelta[4];    // (45j) camera position now minus then
-		float Denoise[4];        // (45k) tan(cone), max radius px, max history, clamp sigmas
-		float Extra[4];          // (45k) fade-in, blocker range, unused, (45l) max filter taps per side
-		float Falloff[4];        // (45l) fall-off start, end, filter radius scale beyond the end, far pattern
-		float ViewProjUnjittered[16];      // (45l) SIGMA motion vectors
-		float PrevViewProjUnjittered[16];  // (45l)
-		float CameraData[4];     // (45l) SIGMA viewZ (Util::GetCameraData)
-		float SunDirection[4];   // (45l) to the sun, tan(cone)
-	};
+	// (R9 step 2) The layout and the fills moved to RayTracing/DenoiseCB.h (pure, shared with the dnreplay harness).
+	using CombineCB = RayTracingDenoiseCB::CombineCB;
 	STATIC_ASSERT_ALIGNAS_16(CombineCB);
 
 	/// (45l) What a quality tier (or Custom) sets.
@@ -1896,6 +1882,13 @@ private:
 	// (R9 step 2, spec-r9 2.2 item 4 a) The pure fill vs the inline fill it replaced, once per session on the first Penumbra v2 frame: -1 not run
 	// yet, 0 byte-equal, 1 different (logged with the first differing byte; F12 r9_cb_selftest).
 	int pointCBSelfTest = -1;
+	// (R9 step 2, spec-r9 2.2 item 4 a) The same for b0 (CombineCB), once per session and upload site (kCombineSite*): -1 no site run yet, 0 every
+	// site run so far byte-equal, 1 a site differed (logged); combineCBSitesRun / combineCBSitesBad: bit per site. F12 r9_cb0_selftest.
+	enum : std::uint32_t { kCombineSiteSun = 0, kCombineSitePoint, kCombineSiteFlags, kCombineSiteCharVsScreen, kCombineSiteOwner, kCombineSiteInterior, kCombineSiteOverlay, kCombineSiteCount };
+	int combineCBSelfTest = -1;
+	std::uint32_t combineCBSitesRun = 0, combineCBSitesBad = 0;
+	bool CombineCBSelfTestDue(std::uint32_t a_site) const { return (combineCBSitesRun & (1u << a_site)) == 0; }
+	void CombineCBSelfTest(std::uint32_t a_site, const CombineCB& a_pure, const CombineCB& a_inline);
 	PointDenoiseCB LegacyPointDenoiseCB(bool a_history, bool a_plDebug, bool a_motion, bool a_clean, bool a_cleanUsed, bool a_match, bool a_wide, bool a_wideHistory, bool a_off, bool a_rr, bool a_lenHistory, std::uint32_t a_switchFlags) const;
 	std::array<MotionFrame, 2> motionFrames{};
 	void RecordMotionFrame();

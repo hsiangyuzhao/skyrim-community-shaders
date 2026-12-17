@@ -161,4 +161,190 @@ namespace RayTracingDenoiseCB
 				cb.FillEmitter[s / 4] |= static_cast<std::uint32_t>(a_in.fillEmitter[s]) << ((s % 4) * 8);
 		return cb;
 	}
+
+	// ---------------------------------------------------------------------------------------------------------------------------------
+	// (R9 step 2, spec-r9 2.2 item 4) RayTracingCB b0 (CombineCB, Common.hlsli): its layout and the fills of every upload site of
+	// RayTracing.cpp, as pure functions of named inputs. The sun's Penumbra chain (DenoiseTileCS, DenoiseSpatialCS, CombineCS's temporal part)
+	// reads the sun fill; PrepareCS and the point-light denoisers read the point fill. Proof: RayTracing.cpp runs the replaced inline fill once
+	// per session and site next to these and compares the bytes (log "(R9) CombineCB self-test", F12 r9_cb0_selftest).
+	struct alignas(16) CombineCB
+	{
+		float InvViewProj[16];
+		float Rect[4];          // camera-relative xy min / max of the ray-traced area
+		float Band[4];          // x hand-off band width, y filter radius (px), z flags (bits), w temporal blend
+		std::uint32_t Size[4];  // render width, height, debug view, frame
+		float PrevViewProj[16];  // (45j) last combined frame's CameraViewProj
+		float CameraDelta[4];    // (45j) camera position now minus then
+		float Denoise[4];        // (45k) tan(cone), max radius px, max history, clamp sigmas
+		float Extra[4];          // (45k) fade-in, blocker range, unused, (45l) max filter taps per side
+		float Falloff[4];        // (45l) fall-off start, end, filter radius scale beyond the end, far pattern
+		float ViewProjUnjittered[16];      // (45l) SIGMA motion vectors
+		float PrevViewProjUnjittered[16];  // (45l)
+		float CameraData[4];     // (45l) SIGMA viewZ (Util::GetCameraData)
+		float SunDirection[4];   // (45l) to the sun, tan(cone)
+	};
+	static_assert(alignof(CombineCB) == 16 && sizeof(CombineCB) == 400 && offsetof(CombineCB, Size) == 96 && offsetof(CombineCB, SunDirection) == 384,
+		"CombineCB must match Common.hlsli");
+
+	// CombineCB flag bits (Band[2] as uint), as RayTracing.cpp declares them (tied there by static_assert).
+	inline constexpr std::uint32_t kCombineDebug = 2u, kCombineSSS = 4u, kCombineHistoryValid = 32u, kCombineTraceSkipped = 64u, kCombinePenumbra = 128u,
+								   kCombineBlockerDist = 256u, kCombineSpatial = 512u, kCombineDenoiseHalf = 1024u, kCombineSigma = 2048u,
+								   kCombineFalloffDenoise = 4096u, kCombineMotionHistory = 16384u, kCombineNoHistorySmooth = 32768u,
+								   kCombineSmoothTileRadius = 65536u;
+	inline constexpr float kHandOffBand = 2048.0f;   // RayTracing.cpp kHandOffBand
+	inline constexpr float kBlockerRange = 4096.0f;  // RayTracing.cpp kBlockerRange
+
+	/// The camera part shared by the sun and the point fills: this frame's rays, the traced rect, last combined frame's view-projection and
+	/// the camera delta (no history: this frame's view-projection, delta 0).
+	struct CombineCamera
+	{
+		const float* invViewProj = nullptr;  // 16 (jittered, camera-relative)
+		const float* rect = nullptr;         // 4
+		bool prevValid = false;              // prevCameraValid
+		const float* prevViewProj = nullptr;  // 16 (read when prevValid)
+		const float* viewProj = nullptr;      // 16 this frame's CameraViewProj (read when !prevValid)
+		double camera[3]{};
+		double prevCamera[3]{};
+	};
+
+	inline void FillCombineCamera(CombineCB& a_cb, const CombineCamera& a_in)
+	{
+		std::memcpy(a_cb.InvViewProj, a_in.invViewProj, sizeof(a_cb.InvViewProj));
+		std::copy_n(a_in.rect, 4, a_cb.Rect);
+		if (a_in.prevValid) {
+			std::copy_n(a_in.prevViewProj, 16, a_cb.PrevViewProj);
+			a_cb.CameraDelta[0] = static_cast<float>(a_in.camera[0] - a_in.prevCamera[0]);
+			a_cb.CameraDelta[1] = static_cast<float>(a_in.camera[1] - a_in.prevCamera[1]);
+			a_cb.CameraDelta[2] = static_cast<float>(a_in.camera[2] - a_in.prevCamera[2]);
+		} else {
+			std::memcpy(a_cb.PrevViewProj, a_in.viewProj, sizeof(a_cb.PrevViewProj));
+		}
+	}
+
+	inline void SetCombineFlags(CombineCB& a_cb, std::uint32_t a_flags) { std::memcpy(&a_cb.Band[2], &a_flags, sizeof(float)); }
+	inline std::uint32_t CombineFlags(const CombineCB& a_cb)
+	{
+		std::uint32_t f;
+		std::memcpy(&f, &a_cb.Band[2], sizeof(f));
+		return f;
+	}
+
+	/// The point-light / interior frames' b0 (RayTracing::FinishPointLights' exterior path and the interior path): PrepareCS and the
+	/// point-light denoisers read it (Common.hlsli).
+	struct CombinePointInputs
+	{
+		CombineCamera camera;
+		std::uint32_t width = 0, height = 0, debugView = 0, frame = 0;
+	};
+
+	inline CombineCB FillCombinePoint(const CombinePointInputs& a_in)
+	{
+		CombineCB cb{};
+		FillCombineCamera(cb, a_in.camera);
+		cb.Size[0] = a_in.width;
+		cb.Size[1] = a_in.height;
+		cb.Size[2] = a_in.debugView;
+		cb.Size[3] = a_in.frame;
+		return cb;
+	}
+
+	/// The sun frame's b0: Combine, the Penumbra denoiser (DenoiseTileCS / DenoiseSpatialCS / CombineCS's history) and SIGMA.
+	struct CombineSunInputs
+	{
+		CombineCamera camera;
+		const float* viewProjUnjittered = nullptr;      // 16 (fb.GetCameraViewProjUnjittered(0))
+		const float* prevViewProjUnjittered = nullptr;  // 16 (read when camera.prevValid)
+		bool rr = false, sigma = false;
+		std::uint32_t smallFilterRadius = 0;  // quality.smallFilterRadius
+		bool debug = false, combineSSS = false, traceSkipped = false, blockerDist = false;
+		bool historyStage = false;  // Penumbra with its denoiser resources
+		bool historyValid = false;  // history4Valid && prevCameraValid
+		bool denoiseHalf = false, falloff = false;
+		float coneTan = 0.0f;  // input.constants.toSun[3]
+		float denoiseRadius = 0.0f, history = 0.0f, clampSigma = 0.0f;
+		float fade = 0.0f;
+		std::uint32_t denoiseTaps = 0;
+		float falloffStart = 0.0f, falloffEnd = 0.0f, farDenoiseScale = 0.0f;
+		std::uint32_t farPattern = 0;
+		float cameraData[4]{};  // Util::GetCameraData()
+		float toSun[3]{};
+		std::uint32_t width = 0, height = 0, debugView = 0, frame = 0;
+	};
+
+	inline std::uint32_t CombineSunFlags(const CombineSunInputs& a_in)
+	{
+		std::uint32_t f = (a_in.debug ? kCombineDebug : 0u) | (a_in.combineSSS ? kCombineSSS : 0u) | (a_in.traceSkipped ? kCombineTraceSkipped : 0u) |
+		                  (a_in.blockerDist ? kCombineBlockerDist : 0u);
+		if (a_in.historyStage)
+			f |= kCombinePenumbra | (a_in.historyValid ? kCombineHistoryValid : 0u) | kCombineSpatial | (a_in.denoiseHalf ? kCombineDenoiseHalf : 0u) |
+			     (a_in.falloff ? kCombineFalloffDenoise : 0u) | kCombineMotionHistory | kCombineNoHistorySmooth | kCombineSmoothTileRadius;  // (47y) always on (48o)
+		if (a_in.sigma)
+			f |= kCombineSigma;
+		return f;
+	}
+
+	inline CombineCB FillCombineSun(const CombineSunInputs& a_in)
+	{
+		CombineCB cb{};
+		FillCombineCamera(cb, a_in.camera);
+		cb.Band[0] = kHandOffBand;
+		cb.Band[1] = (a_in.rr || a_in.sigma) ? 0.0f : static_cast<float>(a_in.smallFilterRadius);  // (45k) DLSS RR: no filter of ours at all
+		std::memcpy(cb.ViewProjUnjittered, a_in.viewProjUnjittered, sizeof(cb.ViewProjUnjittered));
+		if (a_in.camera.prevValid)
+			std::copy_n(a_in.prevViewProjUnjittered, 16, cb.PrevViewProjUnjittered);
+		else
+			std::memcpy(cb.PrevViewProjUnjittered, a_in.viewProjUnjittered, sizeof(cb.PrevViewProjUnjittered));
+		cb.Denoise[0] = a_in.coneTan;
+		cb.Denoise[1] = a_in.denoiseRadius;
+		cb.Denoise[2] = a_in.history;
+		cb.Denoise[3] = a_in.clampSigma;
+		cb.Extra[0] = a_in.fade;
+		cb.Extra[1] = kBlockerRange;
+		cb.Extra[3] = static_cast<float>(a_in.denoiseTaps);
+		cb.Falloff[0] = a_in.falloff ? a_in.falloffStart : 0.0f;
+		cb.Falloff[1] = a_in.falloff ? a_in.falloffEnd : 0.0f;
+		cb.Falloff[2] = a_in.farDenoiseScale;
+		cb.Falloff[3] = static_cast<float>(a_in.farPattern);
+		std::copy_n(a_in.cameraData, 4, cb.CameraData);
+		cb.SunDirection[0] = a_in.toSun[0];
+		cb.SunDirection[1] = a_in.toSun[1];
+		cb.SunDirection[2] = a_in.toSun[2];
+		cb.SunDirection[3] = a_in.coneTan;
+		SetCombineFlags(cb, CombineSunFlags(a_in));
+		cb.Size[0] = a_in.width;
+		cb.Size[1] = a_in.height;
+		cb.Size[2] = a_in.debugView;
+		cb.Size[3] = a_in.frame;
+		return cb;
+	}
+
+	/// A later pass's b0 from the last uploaded one with this pass's render size (OverlayCS CHAR_VS_SCREEN).
+	inline CombineCB WithRenderSize(const CombineCB& a_last, std::uint32_t a_width, std::uint32_t a_height)
+	{
+		CombineCB cb = a_last;
+		cb.Size[0] = a_width;
+		cb.Size[1] = a_height;
+		return cb;
+	}
+
+	/// OverlayCS REFLECTION_OWNER: the render size, Size.z the composite's fallback is the dynamic cubemap, Size.w the owner texture exists.
+	inline CombineCB FillReflectionOwner(const CombineCB& a_last, std::uint32_t a_width, std::uint32_t a_height, bool a_cubemap, bool a_owner)
+	{
+		CombineCB cb = WithRenderSize(a_last, a_width, a_height);
+		cb.Size[2] = a_cubemap ? 1u : 0u;
+		cb.Size[3] = a_owner ? 1u : 0u;
+		return cb;
+	}
+
+	/// A b0 of its own for a pass outside the trace frame (the point-mask overlay): this frame's rays and the size only.
+	inline CombineCB FillOverlayOnly(const float* a_invViewProj, std::uint32_t a_width, std::uint32_t a_height, std::uint32_t a_debugView, std::uint32_t a_frame)
+	{
+		CombineCB cb{};
+		std::memcpy(cb.InvViewProj, a_invViewProj, sizeof(cb.InvViewProj));
+		cb.Size[0] = a_width;
+		cb.Size[1] = a_height;
+		cb.Size[2] = a_debugView;
+		cb.Size[3] = a_frame;
+		return cb;
+	}
 }

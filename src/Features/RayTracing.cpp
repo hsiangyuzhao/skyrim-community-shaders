@@ -4157,57 +4157,111 @@ void RayTracing::RunFrame()
 		sigmaHistoryValid = false;
 	const bool debug = debugView != DebugView::Off;
 
-	CombineCB cb{};
-	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
-	std::copy_n(traceRect, 4, cb.Rect);
-	cb.Band[0] = kHandOffBand;
-	// (45k) DLSS RR: no filter of ours at all (radius 0 = the pixel itself).
-	cb.Band[1] = (rrMode || sigmaMode) ? 0.0f : static_cast<float>(quality.smallFilterRadius);
-	std::uint32_t combineFlags = (debug ? kFlagDebug : 0u) | (combineSSS ? kFlagCombineSSS : 0u) | ((traceFlags & kFlagSkipShadowed) ? kFlagTraceSkipped : 0u) |
-	                             (blockerDist ? kFlagCombineBlockerDist : 0u);
-	if (historyStage)
-		combineFlags |= kFlagPenumbra | (history4Valid && prevCameraValid ? kFlagHistoryValid : 0u) | kFlagSpatial |
-		                (quality.denoiseHalf ? kFlagDenoiseHalf : 0u) | (falloff ? kFlagFalloffDenoise : 0u) |
-		                kCombineFlagMotionHistory | kCombineFlagNoHistorySmooth | kCombineFlagSmoothTileRadius;  // (47y) always on (48o)
-	if (sigmaMode)
-		combineFlags |= kFlagSigma;
+	// (R9 step 2, spec-r9 2.2 item 4) b0 from the pure fill (RayTracing/DenoiseCB.h, shared with the dnreplay harness's sun runner): a pure move.
 	const auto& viewProjUnjittered = fb.GetCameraViewProjUnjittered(0);
-	std::memcpy(cb.ViewProjUnjittered, &viewProjUnjittered, sizeof(cb.ViewProjUnjittered));
-	if (prevCameraValid) {
-		std::copy_n(prevViewProj, 16, cb.PrevViewProj);
-		std::copy_n(prevViewProjUnjittered, 16, cb.PrevViewProjUnjittered);
-		cb.CameraDelta[0] = static_cast<float>(camX - prevCamera[0]);
-		cb.CameraDelta[1] = static_cast<float>(camY - prevCamera[1]);
-		cb.CameraDelta[2] = static_cast<float>(camZ - prevCamera[2]);
-	} else {
-		std::memcpy(cb.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(cb.PrevViewProj));
-		std::memcpy(cb.PrevViewProjUnjittered, &viewProjUnjittered, sizeof(cb.PrevViewProjUnjittered));
+	RayTracingDenoiseCB::CombineSunInputs cbIn;
+	cbIn.camera.invViewProj = reinterpret_cast<const float*>(&invViewProj);
+	cbIn.camera.rect = traceRect;
+	cbIn.camera.prevValid = prevCameraValid;
+	cbIn.camera.prevViewProj = prevViewProj;
+	cbIn.camera.viewProj = reinterpret_cast<const float*>(&fb.GetCameraViewProj(0));
+	cbIn.camera.camera[0] = camX;
+	cbIn.camera.camera[1] = camY;
+	cbIn.camera.camera[2] = camZ;
+	std::copy_n(prevCamera, 3, cbIn.camera.prevCamera);
+	cbIn.viewProjUnjittered = reinterpret_cast<const float*>(&viewProjUnjittered);
+	cbIn.prevViewProjUnjittered = prevViewProjUnjittered;
+	cbIn.rr = rrMode;
+	cbIn.sigma = sigmaMode;
+	cbIn.smallFilterRadius = quality.smallFilterRadius;
+	cbIn.debug = debug;
+	cbIn.combineSSS = combineSSS;
+	cbIn.traceSkipped = (traceFlags & kFlagSkipShadowed) != 0u;
+	cbIn.blockerDist = blockerDist;
+	cbIn.historyStage = historyStage;
+	cbIn.historyValid = history4Valid && prevCameraValid;
+	cbIn.denoiseHalf = quality.denoiseHalf;
+	cbIn.falloff = falloff;
+	cbIn.coneTan = input.constants.toSun[3];
+	cbIn.denoiseRadius = quality.denoiseRadius;
+	cbIn.history = quality.history;
+	cbIn.clampSigma = quality.clampSigma;
+	cbIn.fade = fade;
+	cbIn.denoiseTaps = quality.denoiseTaps;
+	cbIn.falloffStart = quality.falloffStart;
+	cbIn.falloffEnd = quality.falloffEnd;
+	cbIn.farDenoiseScale = quality.farDenoiseScale;
+	cbIn.farPattern = farPattern;
+	{
+		const float4 cameraData = Util::GetCameraData();
+		cbIn.cameraData[0] = cameraData.x;
+		cbIn.cameraData[1] = cameraData.y;
+		cbIn.cameraData[2] = cameraData.z;
+		cbIn.cameraData[3] = cameraData.w;
 	}
-	cb.Denoise[0] = input.constants.toSun[3];
-	cb.Denoise[1] = quality.denoiseRadius;
-	cb.Denoise[2] = quality.history;
-	cb.Denoise[3] = quality.clampSigma;
-	cb.Extra[0] = fade;
-	cb.Extra[1] = kBlockerRange;
-	cb.Extra[3] = static_cast<float>(quality.denoiseTaps);
-	cb.Falloff[0] = falloff ? quality.falloffStart : 0.0f;
-	cb.Falloff[1] = falloff ? quality.falloffEnd : 0.0f;
-	cb.Falloff[2] = quality.farDenoiseScale;
-	cb.Falloff[3] = static_cast<float>(farPattern);
-	const float4 cameraData = Util::GetCameraData();
-	cb.CameraData[0] = cameraData.x;
-	cb.CameraData[1] = cameraData.y;
-	cb.CameraData[2] = cameraData.z;
-	cb.CameraData[3] = cameraData.w;
-	cb.SunDirection[0] = toSun.x;
-	cb.SunDirection[1] = toSun.y;
-	cb.SunDirection[2] = toSun.z;
-	cb.SunDirection[3] = input.constants.toSun[3];
-	std::memcpy(&cb.Band[2], &combineFlags, sizeof(float));
-	cb.Size[0] = width;
-	cb.Size[1] = height;
-	cb.Size[2] = static_cast<std::uint32_t>(debugView);
-	cb.Size[3] = frameIndex;
+	cbIn.toSun[0] = toSun.x;
+	cbIn.toSun[1] = toSun.y;
+	cbIn.toSun[2] = toSun.z;
+	cbIn.width = width;
+	cbIn.height = height;
+	cbIn.debugView = static_cast<std::uint32_t>(debugView);
+	cbIn.frame = frameIndex;
+	const CombineCB cb = RayTracingDenoiseCB::FillCombineSun(cbIn);
+	const std::uint32_t combineFlags = RayTracingDenoiseCB::CombineFlags(cb);
+	if (CombineCBSelfTestDue(kCombineSiteSun)) {
+		// (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim.
+		CombineCB legacy{};
+		std::memcpy(legacy.InvViewProj, &invViewProj, sizeof(legacy.InvViewProj));
+		std::copy_n(traceRect, 4, legacy.Rect);
+		legacy.Band[0] = kHandOffBand;
+		// (45k) DLSS RR: no filter of ours at all (radius 0 = the pixel itself).
+		legacy.Band[1] = (rrMode || sigmaMode) ? 0.0f : static_cast<float>(quality.smallFilterRadius);
+		std::uint32_t legacyFlags = (debug ? kFlagDebug : 0u) | (combineSSS ? kFlagCombineSSS : 0u) | ((traceFlags & kFlagSkipShadowed) ? kFlagTraceSkipped : 0u) |
+		                             (blockerDist ? kFlagCombineBlockerDist : 0u);
+		if (historyStage)
+			legacyFlags |= kFlagPenumbra | (history4Valid && prevCameraValid ? kFlagHistoryValid : 0u) | kFlagSpatial |
+			                (quality.denoiseHalf ? kFlagDenoiseHalf : 0u) | (falloff ? kFlagFalloffDenoise : 0u) |
+			                kCombineFlagMotionHistory | kCombineFlagNoHistorySmooth | kCombineFlagSmoothTileRadius;  // (47y) always on (48o)
+		if (sigmaMode)
+			legacyFlags |= kFlagSigma;
+		std::memcpy(legacy.ViewProjUnjittered, &viewProjUnjittered, sizeof(legacy.ViewProjUnjittered));
+		if (prevCameraValid) {
+			std::copy_n(prevViewProj, 16, legacy.PrevViewProj);
+			std::copy_n(prevViewProjUnjittered, 16, legacy.PrevViewProjUnjittered);
+			legacy.CameraDelta[0] = static_cast<float>(camX - prevCamera[0]);
+			legacy.CameraDelta[1] = static_cast<float>(camY - prevCamera[1]);
+			legacy.CameraDelta[2] = static_cast<float>(camZ - prevCamera[2]);
+		} else {
+			std::memcpy(legacy.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(legacy.PrevViewProj));
+			std::memcpy(legacy.PrevViewProjUnjittered, &viewProjUnjittered, sizeof(legacy.PrevViewProjUnjittered));
+		}
+		legacy.Denoise[0] = input.constants.toSun[3];
+		legacy.Denoise[1] = quality.denoiseRadius;
+		legacy.Denoise[2] = quality.history;
+		legacy.Denoise[3] = quality.clampSigma;
+		legacy.Extra[0] = fade;
+		legacy.Extra[1] = kBlockerRange;
+		legacy.Extra[3] = static_cast<float>(quality.denoiseTaps);
+		legacy.Falloff[0] = falloff ? quality.falloffStart : 0.0f;
+		legacy.Falloff[1] = falloff ? quality.falloffEnd : 0.0f;
+		legacy.Falloff[2] = quality.farDenoiseScale;
+		legacy.Falloff[3] = static_cast<float>(farPattern);
+		const float4 cameraData = Util::GetCameraData();
+		legacy.CameraData[0] = cameraData.x;
+		legacy.CameraData[1] = cameraData.y;
+		legacy.CameraData[2] = cameraData.z;
+		legacy.CameraData[3] = cameraData.w;
+		legacy.SunDirection[0] = toSun.x;
+		legacy.SunDirection[1] = toSun.y;
+		legacy.SunDirection[2] = toSun.z;
+		legacy.SunDirection[3] = input.constants.toSun[3];
+		std::memcpy(&legacy.Band[2], &legacyFlags, sizeof(float));
+		legacy.Size[0] = width;
+		legacy.Size[1] = height;
+		legacy.Size[2] = static_cast<std::uint32_t>(debugView);
+		legacy.Size[3] = frameIndex;
+		CombineCBSelfTest(kCombineSiteSun, cb, legacy);
+	}
 	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
@@ -4480,22 +4534,42 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	}
 
 	// The constants PrepareCS and the point-light denoiser read (Common.hlsli).
-	CombineCB cb{};
-	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
-	std::copy_n(a_traceRect, 4, cb.Rect);
-	if (prevCameraValid) {
-		std::copy_n(prevViewProj, 16, cb.PrevViewProj);
-		cb.CameraDelta[0] = static_cast<float>(a_camX - prevCamera[0]);
-		cb.CameraDelta[1] = static_cast<float>(a_camY - prevCamera[1]);
-		cb.CameraDelta[2] = static_cast<float>(a_camZ - prevCamera[2]);
-	} else {
-		std::memcpy(cb.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(cb.PrevViewProj));
-	}
+	// (R9 step 2, spec-r9 2.2 item 4) b0 from the pure fill (RayTracing/DenoiseCB.h, shared with the dnreplay harness): a pure move.
+	RayTracingDenoiseCB::CombinePointInputs cbIn;
+	cbIn.camera.invViewProj = reinterpret_cast<const float*>(&invViewProj);
+	cbIn.camera.rect = a_traceRect;
+	cbIn.camera.prevValid = prevCameraValid;
+	cbIn.camera.prevViewProj = prevViewProj;
+	cbIn.camera.viewProj = reinterpret_cast<const float*>(&fb.GetCameraViewProj(0));
+	cbIn.camera.camera[0] = a_camX;
+	cbIn.camera.camera[1] = a_camY;
+	cbIn.camera.camera[2] = a_camZ;
+	std::copy_n(prevCamera, 3, cbIn.camera.prevCamera);
+	cbIn.width = a_width;
+	cbIn.height = a_height;
+	cbIn.debugView = static_cast<std::uint32_t>(debugView);
+	cbIn.frame = frameIndex;
+	const CombineCB cb = RayTracingDenoiseCB::FillCombinePoint(cbIn);
 	const bool debug = PointDenoiserDebugView();  // (48m) the point views, + Moving Pixels / Filter Path
-	cb.Size[0] = a_width;
-	cb.Size[1] = a_height;
-	cb.Size[2] = static_cast<std::uint32_t>(debugView);
-	cb.Size[3] = frameIndex;
+	if (CombineCBSelfTestDue(kCombineSitePoint)) {
+		// (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim.
+		CombineCB legacy{};
+		std::memcpy(legacy.InvViewProj, &invViewProj, sizeof(legacy.InvViewProj));
+		std::copy_n(a_traceRect, 4, legacy.Rect);
+		if (prevCameraValid) {
+			std::copy_n(prevViewProj, 16, legacy.PrevViewProj);
+			legacy.CameraDelta[0] = static_cast<float>(a_camX - prevCamera[0]);
+			legacy.CameraDelta[1] = static_cast<float>(a_camY - prevCamera[1]);
+			legacy.CameraDelta[2] = static_cast<float>(a_camZ - prevCamera[2]);
+		} else {
+			std::memcpy(legacy.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(legacy.PrevViewProj));
+		}
+		legacy.Size[0] = a_width;
+		legacy.Size[1] = a_height;
+		legacy.Size[2] = static_cast<std::uint32_t>(debugView);
+		legacy.Size[3] = frameIndex;
+		CombineCBSelfTest(kCombineSitePoint, cb, legacy);
+	}
 	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
@@ -4667,7 +4741,13 @@ void RayTracing::FinishFrame()
 	std::memcpy(&cb, pending.cbBytes.data(), sizeof(cb));
 	std::uint32_t combineFlags = pending.combineFlags;
 	auto setFlags = [&]() {
-		std::memcpy(&cb.Band[2], &combineFlags, sizeof(float));
+		const CombineCB before = cb;
+		RayTracingDenoiseCB::SetCombineFlags(cb, combineFlags);  // (R9 step 2) the pure fill (DenoiseCB.h)
+		if (CombineCBSelfTestDue(kCombineSiteFlags)) {
+			CombineCB legacy = before;  // (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim
+			std::memcpy(&legacy.Band[2], &combineFlags, sizeof(float));
+			CombineCBSelfTest(kCombineSiteFlags, cb, legacy);
+		}
 		UpdateCombineCB(cb);
 	};
 	ID3D11Buffer* cbs[1] = { combineCB->CB() };
@@ -4867,10 +4947,16 @@ void RayTracing::DrawDebugOverlay()
 		// The trace waited for (the point lights / RTAO read it earlier this frame); the overlay needs only Size from the constants.
 		backend.WaitForTrace();
 		const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-		CombineCB cb{};
-		std::memcpy(&cb, lastCombineCB.data(), sizeof(CombineCB));
-		cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
-		cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+		CombineCB lastCB{};
+		std::memcpy(&lastCB, lastCombineCB.data(), sizeof(CombineCB));
+		const CombineCB cb = RayTracingDenoiseCB::WithRenderSize(lastCB, static_cast<std::uint32_t>(renderSize.x), static_cast<std::uint32_t>(renderSize.y));  // (R9 step 2) pure fill
+		if (CombineCBSelfTestDue(kCombineSiteCharVsScreen)) {
+			CombineCB legacy{};  // (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim
+			std::memcpy(&legacy, lastCombineCB.data(), sizeof(CombineCB));
+			legacy.Size[0] = static_cast<std::uint32_t>(renderSize.x);
+			legacy.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+			CombineCBSelfTest(kCombineSiteCharVsScreen, cb, legacy);
+		}
 		UpdateCombineCB(cb);
 		auto* context = globals::d3d::context;
 		ID3D11Buffer* cbs[1] = { combineCB->CB() };
@@ -5244,12 +5330,19 @@ void RayTracing::DrawReflectionOwnerOverlay()
 		ownerClearedFrame = globals::state->frameCount;
 	}
 	const float2 renderSize = Util::ConvertToDynamic(globals::state->screenSize);
-	CombineCB cb{};
-	std::memcpy(&cb, lastCombineCB.data(), sizeof(CombineCB));
-	cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
-	cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
-	cb.Size[2] = globals::features::dynamicCubemaps.loaded ? 1u : 0u;  // OverlayCS REFLECTION_OWNER: the composite's fallback is the dynamic cubemap
-	cb.Size[3] = ownerSRV ? 1u : 0u;
+	CombineCB lastCB{};
+	std::memcpy(&lastCB, lastCombineCB.data(), sizeof(CombineCB));
+	const CombineCB cb = RayTracingDenoiseCB::FillReflectionOwner(lastCB, static_cast<std::uint32_t>(renderSize.x), static_cast<std::uint32_t>(renderSize.y),
+		globals::features::dynamicCubemaps.loaded, ownerSRV != nullptr);  // (R9 step 2) pure fill  // OverlayCS REFLECTION_OWNER: the composite's fallback is the dynamic cubemap
+	if (CombineCBSelfTestDue(kCombineSiteOwner)) {
+		CombineCB legacy{};  // (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim
+		std::memcpy(&legacy, lastCombineCB.data(), sizeof(CombineCB));
+		legacy.Size[0] = static_cast<std::uint32_t>(renderSize.x);
+		legacy.Size[1] = static_cast<std::uint32_t>(renderSize.y);
+		legacy.Size[2] = globals::features::dynamicCubemaps.loaded ? 1u : 0u;
+		legacy.Size[3] = ownerSRV ? 1u : 0u;
+		CombineCBSelfTest(kCombineSiteOwner, cb, legacy);
+	}
 	UpdateCombineCB(cb);
 	auto* context = globals::d3d::context;
 	ID3D11Buffer* cbs[1] = { combineCB->CB() };
@@ -7270,6 +7363,13 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// switch's variant failing: that switch off this session (as before). The chain itself failing (or the DLSS RR decode): its latch for the
 	// session, and FinishPointLights takes the next rung of the ladder (S3.2 C8: DLSS RR while it runs, else the point RT shadows off).
 	// (R9 step 2) kV2Off / kV2RR / kV2LenHistory: RayTracingDenoiseCB::kFlagV2* (the fill moved to DenoiseCB.h).
+	// (R9 step 2) CombineCB's flag bits and constants, as DenoiseCB.h's pure fill uses them.
+	static_assert(RayTracingDenoiseCB::kCombineDebug == kFlagDebug && RayTracingDenoiseCB::kCombineSSS == kFlagCombineSSS && RayTracingDenoiseCB::kCombineHistoryValid == kFlagHistoryValid &&
+				  RayTracingDenoiseCB::kCombineTraceSkipped == kFlagTraceSkipped && RayTracingDenoiseCB::kCombinePenumbra == kFlagPenumbra && RayTracingDenoiseCB::kCombineBlockerDist == kFlagCombineBlockerDist &&
+				  RayTracingDenoiseCB::kCombineSpatial == kFlagSpatial && RayTracingDenoiseCB::kCombineDenoiseHalf == kFlagDenoiseHalf && RayTracingDenoiseCB::kCombineSigma == kFlagSigma &&
+				  RayTracingDenoiseCB::kCombineFalloffDenoise == kFlagFalloffDenoise && RayTracingDenoiseCB::kCombineMotionHistory == kCombineFlagMotionHistory &&
+				  RayTracingDenoiseCB::kCombineNoHistorySmooth == kCombineFlagNoHistorySmooth && RayTracingDenoiseCB::kCombineSmoothTileRadius == kCombineFlagSmoothTileRadius &&
+				  RayTracingDenoiseCB::kHandOffBand == kHandOffBand && RayTracingDenoiseCB::kBlockerRange == kBlockerRange);
 	static_assert(RayTracingDenoiseCB::kFlagV2Off == 131072u && RayTracingDenoiseCB::kFlagV2RR == 262144u && RayTracingDenoiseCB::kFlagV2LenHistory == 524288u);
 	static_assert(RayTracingDenoiseCB::kFlagHistory == kPointDenoiseHistory && RayTracingDenoiseCB::kFlagDebug == kPointDenoiseDebug && RayTracingDenoiseCB::kFlagMotion == kPointDenoiseMotion &&
 				  RayTracingDenoiseCB::kFlagWide == kPointDenoiseWide && RayTracingDenoiseCB::kFlagWideHistory == kPointDenoiseWideHistory && RayTracingDenoiseCB::kFlagClean == kPointDenoiseClean &&
@@ -7926,6 +8026,28 @@ void RayTracing::RecordMotionFrame()
 	r.prevCamera[1] = posPrev.y;
 	r.prevCamera[2] = posPrev.z;
 	r.frame = frame;
+}
+
+/// (R9 step 2, spec-r9 2.2 item 4 a) b0: the pure fill vs the inline fill it replaced, byte for byte, once per session and upload site.
+void RayTracing::CombineCBSelfTest(std::uint32_t a_site, const CombineCB& a_pure, const CombineCB& a_inline)
+{
+	static constexpr const char* kSiteNames[kCombineSiteCount] = { "sun", "no-sun point", "flags", "Character vs Screen", "reflection owner", "interior", "point overlay" };
+	combineCBSitesRun |= 1u << a_site;
+	const auto* a = reinterpret_cast<const std::uint8_t*>(&a_pure);
+	const auto* b = reinterpret_cast<const std::uint8_t*>(&a_inline);
+	std::size_t first = sizeof(CombineCB);
+	for (std::size_t i = 0; i < sizeof(CombineCB) && first == sizeof(CombineCB); ++i)
+		if (a[i] != b[i])
+			first = i;
+	if (first == sizeof(CombineCB)) {
+		if (combineCBSelfTest < 0)
+			combineCBSelfTest = 0;
+		logger::info("[RayTracing] (R9) CombineCB self-test ({}): the pure fill equals the inline fill ({} bytes)", kSiteNames[a_site], sizeof(CombineCB));
+	} else {
+		combineCBSelfTest = 1;
+		combineCBSitesBad |= 1u << a_site;
+		logger::error("[RayTracing] (R9) CombineCB self-test ({}) FAILED: first differing byte {} (pure {:02x}, inline {:02x})", kSiteNames[a_site], first, a[first], b[first]);
+	}
 }
 
 /// (R9 step 2, spec-r9 2.2 item 4 a) The inline b1 fill of FinishPointLightsV2 before the move to DenoiseCB.h, kept verbatim (with the old
@@ -11599,22 +11721,42 @@ void RayTracing::RunInteriorFrame()
 	}
 
 	// The constants PrepareCS and the point-light denoiser read (Common.hlsli).
-	CombineCB cb{};
-	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
-	std::copy_n(traceRect, 4, cb.Rect);
-	if (prevCameraValid) {
-		std::copy_n(prevViewProj, 16, cb.PrevViewProj);
-		cb.CameraDelta[0] = static_cast<float>(camX - prevCamera[0]);
-		cb.CameraDelta[1] = static_cast<float>(camY - prevCamera[1]);
-		cb.CameraDelta[2] = static_cast<float>(camZ - prevCamera[2]);
-	} else {
-		std::memcpy(cb.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(cb.PrevViewProj));
-	}
+	// (R9 step 2, spec-r9 2.2 item 4) b0 from the pure fill (RayTracing/DenoiseCB.h, shared with the dnreplay harness): a pure move.
+	RayTracingDenoiseCB::CombinePointInputs cbIn;
+	cbIn.camera.invViewProj = reinterpret_cast<const float*>(&invViewProj);
+	cbIn.camera.rect = traceRect;
+	cbIn.camera.prevValid = prevCameraValid;
+	cbIn.camera.prevViewProj = prevViewProj;
+	cbIn.camera.viewProj = reinterpret_cast<const float*>(&fb.GetCameraViewProj(0));
+	cbIn.camera.camera[0] = camX;
+	cbIn.camera.camera[1] = camY;
+	cbIn.camera.camera[2] = camZ;
+	std::copy_n(prevCamera, 3, cbIn.camera.prevCamera);
+	cbIn.width = width;
+	cbIn.height = height;
+	cbIn.debugView = static_cast<std::uint32_t>(debugView);
+	cbIn.frame = frameIndex;
+	const CombineCB cb = RayTracingDenoiseCB::FillCombinePoint(cbIn);
 	const bool debug = PointDenoiserDebugView();  // (48m) the point views, + Moving Pixels / Filter Path
-	cb.Size[0] = width;
-	cb.Size[1] = height;
-	cb.Size[2] = static_cast<std::uint32_t>(debugView);
-	cb.Size[3] = frameIndex;
+	if (CombineCBSelfTestDue(kCombineSiteInterior)) {
+		// (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim.
+		CombineCB legacy{};
+		std::memcpy(legacy.InvViewProj, &invViewProj, sizeof(legacy.InvViewProj));
+		std::copy_n(traceRect, 4, legacy.Rect);
+		if (prevCameraValid) {
+			std::copy_n(prevViewProj, 16, legacy.PrevViewProj);
+			legacy.CameraDelta[0] = static_cast<float>(camX - prevCamera[0]);
+			legacy.CameraDelta[1] = static_cast<float>(camY - prevCamera[1]);
+			legacy.CameraDelta[2] = static_cast<float>(camZ - prevCamera[2]);
+		} else {
+			std::memcpy(legacy.PrevViewProj, &fb.GetCameraViewProj(0), sizeof(legacy.PrevViewProj));
+		}
+		legacy.Size[0] = width;
+		legacy.Size[1] = height;
+		legacy.Size[2] = static_cast<std::uint32_t>(debugView);
+		legacy.Size[3] = frameIndex;
+		CombineCBSelfTest(kCombineSiteInterior, cb, legacy);
+	}
 	UpdateCombineCB(cb);
 
 	auto* prepare = GetShader(prepareCS, L"Data\\Shaders\\RayTracing\\PrepareCS.hlsl", "PrepareCS");
@@ -11833,12 +11975,17 @@ void RayTracing::WritePointMask(bool a_traced)
 	if (width == 0 || height == 0)
 		return;
 	{
-		CombineCB c{};
-		std::memcpy(c.InvViewProj, &globals::game::frameBufferCached.GetCameraViewProjInverse(0), sizeof(c.InvViewProj));
-		c.Size[0] = width;
-		c.Size[1] = height;
-		c.Size[2] = static_cast<std::uint32_t>(debugView);
-		c.Size[3] = frameIndex;
+		const CombineCB c = RayTracingDenoiseCB::FillOverlayOnly(reinterpret_cast<const float*>(&globals::game::frameBufferCached.GetCameraViewProjInverse(0)), width, height,
+			static_cast<std::uint32_t>(debugView), frameIndex);  // (R9 step 2) pure fill
+		if (CombineCBSelfTestDue(kCombineSiteOverlay)) {
+			CombineCB legacy{};  // (R9 step 2, spec-r9 2.2 item 4 a) once per session: the inline fill this replaced, verbatim
+			std::memcpy(legacy.InvViewProj, &globals::game::frameBufferCached.GetCameraViewProjInverse(0), sizeof(legacy.InvViewProj));
+			legacy.Size[0] = width;
+			legacy.Size[1] = height;
+			legacy.Size[2] = static_cast<std::uint32_t>(debugView);
+			legacy.Size[3] = frameIndex;
+			CombineCBSelfTest(kCombineSiteOverlay, c, legacy);
+		}
 		UpdateCombineCB(c);
 	}
 	auto* context = globals::d3d::context;
