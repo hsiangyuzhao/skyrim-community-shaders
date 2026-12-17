@@ -85,8 +85,10 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 	// An opaque surface that faces away from the light keeps its own shadow. The depth normal tells, or else the traced triangle (at an edge the depth
 	// normal is the neighbour's): the view ray and this ray cross it in opposite senses if the light is on the viewer's side. A cut-out has no dark side
 	// (spec-rt-refactor 3.5, VS25): the game lights both sides of a leaf with its vertex normal.
+	// (R1/R2 review) The start's side comes from the traced triangle too: at an edge the depth normal is the neighbour's, and an offset along it can land
+	// behind the true triangle, which the restarted ray then meets again.
 	const float side = dot(g_ownN, dir);
-	[branch] if (side <= 0.0 && !g_ownCut)
+	bool facing = side > 0.0, found = false;
 	{
 		RayDesc through;
 		through.Direction = dir;
@@ -95,18 +97,20 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 		through.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, through);
-		bool facing = false;
 		while (q.Proceed()) {
 			if (all(uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex()) == g_ownId)) {
 				facing = q.CandidateTriangleFrontFace() != g_ownFront;
+				found = true;
 				break;
 			}
 		}
-		if (!facing)
-			return false;
 	}
-	// Off the surface by the traced point's error bound, and along the ray past a twin whose normal is the other way round.
-	o_origin = g_ownPoint + (g_ownN * (side > 0.0 ? 1.0 : -1.0) + dir) * g_roTracedErr;
+	if (side <= 0.0 && !g_ownCut && !facing)
+		return false;
+	// Off the surface by the traced point's error bound, to the light's side of the traced triangle (the camera is on its visible side; without the
+	// triangle's answer, the depth normal's side), and along the ray past a twin whose normal is the other way round.
+	const float3 offSide = found ? -normalize(g_ownP) * (facing ? 1.0 : -1.0) : g_ownN * (side > 0.0 ? 1.0 : -1.0);
+	o_origin = g_ownPoint + (offSide + dir) * g_roTracedErr;
 	return true;
 }
 #endif  // RAY_ORIGIN_HLSLI

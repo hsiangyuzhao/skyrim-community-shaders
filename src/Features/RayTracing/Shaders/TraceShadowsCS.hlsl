@@ -901,7 +901,7 @@ groupshared float gsT[64];
 				VisSetPixelSeed(uint2(p), frame);
 			}
 			// The view model sits in the camera: inside the player's own bounds.
-			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]);
+			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kFirstPersonNear;
 		}
 #endif
 #if defined(RT_CHARACTERS)
