@@ -409,6 +409,160 @@ bool VisOwnCutBlocks(uint a_id, uint a_prim, float2 a_bary, float a_footprint, f
 	}
 	return drawn && alpha > xi;
 }
+
+// ---- (R3 / R4, specs\spec-r3-r5.md section 1) The alpha material rule: one cut-out candidate's transmittance by what the game composes. ----
+// AlphaInfo.Flags (Backend kAlpha*; written by the Backend only while the record's family is on, else 0 = the old functions above):
+//   bits 4 - 5  mode: 1 test only, 2 blend only (or blend with test ALWAYS), 3 test + blend;   bit 3 (with a mode) the dropped hair draw copy;
+//   bit 6       a blended garment (status);   bits 16 - 23 opaqueAbove (alpha >= it / 255: opaque, a folded test-only draw copy; 0 none);
+//   bits 24 - 31 texel density: round(8 log2(texcoords per unit)) + 128 (0 unknown: kAlphaTextureWorld per texture).
+// The texcoord record's last word, bits 24 - 31: the triangle's sheet state (Backend SheetPairing.h): 0 single, 1 one of a front / back pair (counts
+// only when met from the facing kSheetCountFront), 2 a duplicate that never counts.
+static const uint kAlphaModeMask = 0x30u;
+static const uint kAlphaFlagDrop = 8u;  // with a mode: the dropped hair draw copy (Backend kAlphaFlagShadowTwin)
+static const uint kSheetPairedState = 1u, kSheetDuplicateState = 2u;
+// (tools\sheet_facing_test on the real driver, 4095 of 4095 rays) The reference counts the sheet whose cross(p1 - p0, p2 - p0) points toward the light;
+// DXR reports exactly those as back faces. Backend SheetPairing.h kSheetCountFrontFace.
+static const bool kSheetCountFront = false;
+static const uint kVisLayerMax = 64u;   // counted layers per ray; past them the ray keeps its transmittance (g_visRayBudget counts it)
+static const float kVisMateT = 0.25;    // a hair receiver's own front / back mate: this near, and its texcoord within kVisMateTexels
+static const float kVisMateTexels = 2.0;
+static const uint kVisLayerSalt = 0x7F4A7C15u;  // the stochastic texture filter's random numbers (own salt and own pixel seed: VisXi's users untouched)
+static uint g_visLayerSeed = 0u;
+void VisSetLayerSeed(uint2 a_p, uint a_frame)
+{
+	g_visLayerSeed = VisHash(a_p.x ^ VisHash(a_p.y ^ VisHash(a_frame ^ kVisLayerSalt)));
+}
+/// Two numbers in [-0.5, 0.5) for this ray and candidate (16 bits each).
+float2 VisLayerJitter(float3 a_dir, uint a_id, uint a_prim)
+{
+	const uint ray = VisHash(g_visLayerSeed ^ VisHash(asuint(a_dir.x) ^ VisHash(asuint(a_dir.y) ^ VisHash(asuint(a_dir.z) ^ kVisLayerSalt))));
+	const uint h = VisHash(ray ^ VisHash(a_id * 0x9E3779B9u ^ a_prim));
+	return float2(float(h >> 16u), float(h & 0xFFFFu)) * (1.0 / 65536.0) - 0.5;
+}
+// Set per pixel / ray by the includer: g_visLayersOn (the moded records multiply on this ray: the point trace, the sun's Penumbra and RR routes; off =
+// the SIGMA route, where every record keeps the old rules: decision D-10); g_visLayers counts this ray's layers (CharacterTable resets it);
+// g_visRecvUv / g_visRecvTexel: the hair receiver's texcoord and texel size (the receiver probe), for the mate exclusion.
+static bool g_visLayersOn = false;
+static uint g_visLayers = 0u;
+static float2 g_visRecvUv = float2(-1.0e6, -1.0e6);
+static float g_visRecvTexel = 0.0;
+
+uint VisAlphaMode(uint a_flags)
+{
+	return (a_flags & kAlphaModeMask) >> 4u;
+}
+
+/// The triangle's sheet state (0 when the record cannot be read).
+uint VisSheetState(uint a_id, uint a_prim)
+{
+	const AlphaInfo info = AlphaInfos[a_id - 1u];
+	if (a_prim >= info.Triangles)
+		return 0u;
+	return AlphaUVs[info.UvBase + a_prim * 2u + 1u].y >> 24u;
+}
+
+/// The candidate's texcoord (the material's transform applied) and the texture's texel size in texcoords; false: unreadable.
+bool VisTexcoordAt(uint a_id, uint a_prim, float2 a_bary, out float2 o_uv, out float o_texel)
+{
+	o_uv = 0.0;
+	o_texel = 0.0;
+	const AlphaInfo info = AlphaInfos[a_id - 1u];
+	if (a_prim >= info.Triangles)
+		return false;
+	const uint base = info.UvBase + a_prim * 2u;
+	const uint2 c0 = AlphaUVs[base];
+	const uint2 c1 = AlphaUVs[base + 1u];
+	const float w0 = 1.0 - a_bary.x - a_bary.y;
+	o_uv = (UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * a_bary.x + UnpackTexcoord(c1.x) * a_bary.y) * info.UvTransform.zw + info.UvTransform.xy;
+	o_texel = (info.Texture & kAlphaFallbackBit) != 0u ? 1.0 / 256.0 : 1.0 / max(info.TextureSize, 1.0);
+	return all(isfinite(o_uv));
+}
+
+/// The record's texture alpha at a texcoord and level of detail (the 256 x 256 copy layers have 5 levels).
+float VisAlphaSample(AlphaInfo a_info, float2 a_uv, float a_lod)
+{
+	[branch] if (a_info.Texture & kAlphaFallbackBit)
+	{
+		return AlphaLayers.SampleLevel(AlphaSampler, float3(a_uv, float(a_info.Texture & 0xFFFFu)), min(a_lod, 4.0));
+	}
+	return AlphaTextures[NonUniformResourceIndex(a_info.Texture)].SampleLevel(AlphaSampler, a_uv, min(a_lod, max(a_info.TextureLevels - 1.0, 0.0))).a;
+}
+
+/// (R3 / R4) VisLayerT: the transmittance of one moded cut-out candidate before the user's strength (spec section 1.1). a_footprint: the world size the
+/// ray's light covers at the hit (hair: the light's cone; cloth: the receiver's pixel plus the cone).
+///   mode 2: 1 - a, a prefiltered over the footprint (1 - a is linear in a: the mip chain is exact for one layer; Williams 1983);
+///   modes 1 / 3: stochastic texture filtering (Fajardo, Wronski, Salvi, Pharr 2023: filter after the non-linear step): the texcoord jittered inside the
+///   footprint with this ray's own random numbers, the finest level read, then the game's test: failed 1; passed 0 (mode 1) or 1 - a (mode 3).
+///   opaqueAbove (a folded test-only draw copy) first: a >= it is opaque. Unreadable record: the texture's coarsest level (its mean alpha), the
+///   prefilter's limit, as a blend.
+float VisLayerT(uint a_id, uint a_prim, float2 a_bary, float a_footprint, float3 a_dir)
+{
+	const AlphaInfo info = AlphaInfos[a_id - 1u];
+	const uint mode = VisAlphaMode(info.Flags);
+	float2 uv;
+	float texel;
+	float vertexAlpha = 1.0;
+	[branch] if (!VisTexcoordAt(a_id, a_prim, a_bary, uv, texel))
+	{
+		g_visCntUnreadable += 1u;
+		const float mean = VisAlphaSample(info, float2(0.5, 0.5), 16.0) * info.AlphaScale;
+		return saturate(1.0 - mean);
+	}
+	{
+		const uint corners = AlphaUVs[info.UvBase + a_prim * 2u + 1u].y;
+		const float3 ca = float3(uint3(corners, corners >> 8u, corners >> 16u) & 0xFFu) / 255.0;
+		vertexAlpha = ca.x * (1.0 - a_bary.x - a_bary.y) + ca.y * a_bary.x + ca.z * a_bary.y;
+	}
+	const uint densityByte = info.Flags >> 24u;
+	const float uvPerUnit = densityByte != 0u ? exp2((float(densityByte) - 128.0) * 0.125) : 1.0 / kAlphaTextureWorld;
+	const float footprintUV = max(a_footprint, 0.0) * uvPerUnit;
+	float alpha;
+	[branch] if (mode == 2u)
+	{
+		const float size = (info.Texture & kAlphaFallbackBit) != 0u ? 256.0 : max(info.TextureSize, 1.0);
+		alpha = VisAlphaSample(info, uv, max(log2(max(size * footprintUV, 1e-6)), 0.0)) * info.AlphaScale * vertexAlpha;
+	}
+	else
+	{
+		const float2 jitter = VisLayerJitter(a_dir, a_id, a_prim);
+		alpha = VisAlphaSample(info, uv + jitter * footprintUV, 0.0) * info.AlphaScale * vertexAlpha;
+	}
+	const uint opaqueAbove = (info.Flags >> 16u) & 0xFFu;
+	if (opaqueAbove != 0u && alpha >= float(opaqueAbove) * (1.0 / 255.0))
+		return 0.0;
+	[branch] if (mode != 2u)
+	{
+		const float raster = float((info.Flags >> 8u) & 0xFFu) * (1.0 / 255.0);
+		const bool drawn = (info.Flags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+		if (!drawn)
+			return 1.0;
+		if (mode == 1u)
+			return 0.0;
+	}
+	return saturate(1.0 - alpha);
+}
+
+/// (R3) Is this moded hair candidate counted at all (the dropped draw copy, a duplicate sheet, the sheet facing away, the hair receiver's own mate)?
+bool VisLayerCounts(uint a_flags, uint a_id, uint a_prim, float2 a_bary, bool a_front, bool a_receiverMate, float a_t)
+{
+	if ((a_flags & kAlphaFlagDrop) != 0u)
+		return false;
+	if ((a_flags & kAlphaFlagHair) == 0u)
+		return true;  // garments: every layer counts (spec section 3.2)
+	const uint sheet = VisSheetState(a_id, a_prim);
+	if (sheet == kSheetDuplicateState)
+		return false;
+	if (sheet == kSheetPairedState) {
+		if (a_front != kSheetCountFront)
+			return false;
+		float2 uv;
+		float texel;
+		if (a_receiverMate && a_t <= kVisMateT && VisTexcoordAt(a_id, a_prim, a_bary, uv, texel) &&
+			all(abs(uv - g_visRecvUv) <= kVisMateTexels * max(texel, g_visRecvTexel)))
+			return false;
+	}
+	return true;
+}
 #else
 bool VisIsHair(uint a_id)
 {
@@ -655,6 +809,9 @@ bool RecvHasHorizon(BodyRecv r)
 BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
 {
 	g_visFlatN = N;
+#if defined(RT_ALPHA)
+	g_visRecvUv = float2(-1.0e6, -1.0e6);  // (R3) set by the probe when the receiver is a card
+#endif
 	BodyRecv r = BodyRecvUnknown();
 	r.code = 0u;
 	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.

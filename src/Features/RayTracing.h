@@ -903,6 +903,10 @@ public:
 		//   NewRuleRayStart "New Rules: Ray Start (R1)", NewRuleCharacterTable "New Rules: Character Table (R2)" (needs R1).
 		bool NewRuleRayStart = true;
 		bool NewRuleCharacterTable = true;
+		// (R3 / R4, specs\spec-r3-r5.md) "New Rules: Hair (R3)" / "New Rules: Clothing (R4)": the alpha material rule for hair / the other character
+		//   cut-outs (RayTracing::AlphaRuleBits; need R1 and R2). Default off until their gates pass.
+		bool NewRuleHair = false;
+		bool NewRuleClothing = false;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
@@ -1391,6 +1395,14 @@ public:
 	}
 	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
 	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }
+	/// (R3 / R4) The alpha material rule's families in effect (Backend FrameInput::alphaRules: bit 0 hair, bit 1 clothing): only on top of R1 and R2
+	/// (their records are decided in R2's character query).
+	[[nodiscard]] std::uint32_t AlphaRuleBits() const
+	{
+		if (NewRuleBits() != 3u)
+			return 0u;
+		return (settings.NewRuleHair ? RayTracingRT::kAlphaRuleHair : 0u) | (settings.NewRuleClothing ? RayTracingRT::kAlphaRuleClothing : 0u);
+	}
 	/// The traces' rules word (Params.y >> 10): Settings::RulesWord + RayOrigin.hlsli kRulesRayStart / kRulesCharTable / kRulesCarried.
 	[[nodiscard]] std::uint32_t TraceRulesWord() const
 	{

@@ -132,6 +132,17 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kRulesBbTwin = 128u;
 	inline constexpr std::uint32_t kHairTwinSamples = 16;  // (54e) Characters.h kContentSamples (the 53bb coincidence test samples)
 	inline constexpr std::uint32_t kAlphaFlagRasterShift = 8u;
+	// (R3 / R4, specs\spec-r3-r5.md section 1.2) The alpha material rule's bits of AlphaInfoGpu::flags (Visibility.hlsli VisLayerT). Written by the
+	// Backend only while the record's family is on (FrameInput::alphaRules: hair records R3, other character records R4); with it off every bit of
+	// kAlphaRuleBits is 0 and the shaders take the old branch. Bits 4 - 5 of AlphaMaterial::flags are the capture's input: the mode the shape's
+	// material composes (0 = unknown: recordings made before R3; taken as test only); they are never uploaded as given.
+	inline constexpr std::uint32_t kAlphaModeShift = 4u, kAlphaModeMask = 0x30u;
+	inline constexpr std::uint32_t kAlphaModeTest = 1u, kAlphaModeBlend = 2u, kAlphaModeTestBlend = 3u;  // 2: blend only, or blend with test ALWAYS
+	inline constexpr std::uint32_t kAlphaFlagSheer = 64u;          // a blended garment (status and debug views)
+	inline constexpr std::uint32_t kAlphaOpaqueAboveShift = 16u;  // bits 16 - 23: opaque where alpha >= this / 255 (a test-only draw copy folded in; 0 none)
+	inline constexpr std::uint32_t kAlphaDensityShift = 24u;      // bits 24 - 31: round(8 log2(texcoords per unit)) + 128 (0 unknown: 128 u per texture)
+	inline constexpr std::uint32_t kAlphaRuleBits = 0xFFFF00F0u;   // mode, sheer, spare, opaqueAbove, density
+	inline constexpr std::uint32_t kAlphaRuleHair = 1u, kAlphaRuleClothing = 2u;  // FrameInput::alphaRules: R3, R4
 
 	struct AlphaStats
 	{
@@ -642,6 +653,11 @@ namespace RayTracingRT
 		// item: RayTracing.cpp leaves it false) and NOT recorded in the Backend stream (format unchanged): only tools\screplay sets it
 		// (--switch hairTwin=on). Off = the 53az traces exactly.
 		bool hairTwinPolicy = false;
+		// (R3 / R4, specs\spec-r3-r5.md section 1.2) The alpha material rule's families: kAlphaRuleHair (R3: hair records) | kAlphaRuleClothing (R4:
+		// the other character records). The Backend writes the records' mode, opaqueAbove and density bits only for a family that is on, and with
+		// R3 folds coincident hair draw copies (ApplyAlphaRules). 0 = the records exactly as before. NOT recorded in the Backend stream (format
+		// unchanged): tools\screplay sets it with --switch newHair=on / newClothing=on.
+		std::uint32_t alphaRules = 0;
 	};
 
 	/// (54e) Hair Density Counted Once: one coincident hair pair found by Backend::DetectHairTwins (handles; the skin draw's name when it has one).
@@ -1062,6 +1078,8 @@ namespace RayTracingRT
 		bool ExecuteFrame(const FrameInput& a_input)
 		{  // (54c) recorded while a pair is armed (BackendRecord.h)
 			bool result = false;
+			if (a_input.alphaRules != 0u || alphaRules_ != 0u) [[unlikely]]
+				ApplyAlphaRules(a_input);  // (R3 / R4) the records' rule bits for the families on (nothing while both are and were off)
 			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, false, result)) [[unlikely]]
 				return result;
 			if (a_input.hairTwinPolicy || !hairTwinFlagged_.empty()) [[unlikely]]
@@ -1075,6 +1093,8 @@ namespace RayTracingRT
 		bool PrepareFrame(const FrameInput& a_input)
 		{  // (54c) recorded while a pair is armed (BackendRecord.h)
 			bool result = false;
+			if ((a_input.alphaRules & kAlphaRuleHair) != 0u) [[unlikely]]
+				NoteHairTwinBones(a_input);  // (R3) draw copies: the bones go with Early Prep (before the recorder: a recorded pair traces what the game shows)
 			if (recorder_ && recorder_->ExecuteFrameHook(*this, a_input, true, result)) [[unlikely]]
 				return result;
 			if (a_input.hairTwinPolicy) [[unlikely]]
@@ -1517,6 +1537,22 @@ namespace RayTracingRT
 			std::vector<float> sampleDeltas;
 		};
 		[[nodiscard]] const HairTwinScan& HairTwinLastScan() const { return hairTwinScan_; }
+		/// (R3 / R4) What the alpha material rule did on the last application (status lines; tools\screplay's report).
+		struct AlphaRuleStatus
+		{
+			std::uint32_t families = 0;                                    // FrameInput::alphaRules applied
+			std::uint32_t hairRecords = 0, clothRecords = 0;               // character records with a mode, by family
+			std::uint32_t modes[4] = {};                                   // records by mode (index 0 unused)
+			std::uint32_t blendUnknown = 0;                                // records whose capture did not say whether the material blends (taken as test only)
+			std::uint32_t drawCopies = 0, opaqueAbove = 0, copiesSeparate = 0;  // hair draw copies folded / with opaqueAbove / left separate (other texture or transform)
+			std::uint32_t densityUnknown = 0;                              // records without a texel density (128 u per texture)
+			std::uint64_t hairTriangles = 0, sheetPaired = 0, sheetDuplicates = 0;  // the hair records' shapes: triangles, in a front / back pair, never counted
+		};
+		[[nodiscard]] AlphaRuleStatus GetAlphaRuleStatus() const
+		{
+			std::scoped_lock alphaLock(alphaTexMutex_);
+			return alphaRuleStatus_;
+		}
 		/// (53z) A probe frame is recorded and not read back yet.
 		[[nodiscard]] bool ProbeInFlight() const { return dbgProbeInFlight_; }
 		/// (53z) The completed probe frame (read back once its submission completed), once; false when none is ready.
@@ -1832,6 +1868,30 @@ namespace RayTracingRT
 		};
 		std::unordered_map<SkinHandle, HairTwinBones> hairTwinBones_;
 		void NoteHairTwinBones(const FrameInput& a_input);
+		// (R3 / R4) The alpha material rule (BackendSkin.cpp): the records' rule bits for the families on (FrameInput::alphaRules), recomputed when
+		// the families, the records or the draw copies change. Each record's creation input (flags as captured, its skin shape).
+		struct AlphaRuleSource
+		{
+			std::uint32_t flags = 0;  // AlphaMaterial::flags (bits 4 - 5: the capture's mode)
+			SkinHandle skin = UINT32_MAX;
+			std::uint64_t serial = 0;  // the skin shape's serial (a reused handle is not this shape)
+		};
+		// (R3) A coincident pair of one character's hair draws (the rule of Characters::AssignTwins / DetectHairTwins): the dropped record never
+		// counts; the kept one takes over what the dropped copy adds (opaqueAbove = its threshold when it is test only).
+		struct DrawCopy
+		{
+			std::uint32_t keep = 0, drop = 0;  // alpha records
+			std::uint32_t opaqueAbove = 0;
+			bool operator==(const DrawCopy&) const = default;
+		};
+		void ApplyAlphaRules(const FrameInput& a_input);
+		bool UpdateDrawCopies(const FrameInput& a_input);  // true = the set changed
+		std::vector<AlphaRuleSource> alphaSource_;          // parallel to alphaInfos_ (guarded by alphaTexMutex_ as they are)
+		std::uint32_t alphaRules_ = 0;                      // the families the records carry now
+		std::uint64_t alphaRulesSeen_ = 0;                  // alphaInfoVersion_ after the last application
+		std::vector<DrawCopy> drawCopies_;
+		AlphaRuleStatus alphaRuleStatus_;
+		std::uint64_t drawCopyKey_ = 0;                     // the hair draws the copies were found among (0 = look again)
 		AlphaTexture AcquireAlphaTextureBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
 		std::uint32_t CreateAlphaInfoBody(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material);
 		SkinHandle CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry);
@@ -2379,6 +2439,10 @@ namespace RayTracingRT
 			// at creation (the geometry is gone after the upload) and refreshed by UpdateSkinRest; cut-out shapes only.
 			bool twinSamplesOk = false;
 			std::array<float, kHairTwinSamples * 3> twinSamples{};
+			// (R3 / R4) Cut-out shapes: the texel density (texcoords per unit before the material's transform; 0 unknown) and the sheet pairing's counts
+			// (SheetPairing.h; the states themselves are in the triangles' texcoord records).
+			float uvPerUnit = 0.0f;
+			std::uint32_t sheetPaired = 0, sheetDuplicates = 0;
 			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes; }

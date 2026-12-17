@@ -1517,6 +1517,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 			continue;
 		float tHit;
 		bool blocked = LightVisibilityB(kLvPointWater)(origin, dir, tMax, kSceneMask, 0.0, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+		float waterTrans = 1.0;
 		rays += 1u;
 		if (!blocked && characters) {
 			const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
@@ -1529,7 +1530,10 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 				[branch] if (newRules)
 				{
 					BodyRecv none = BodyRecvUnknown();
+					g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product (nothing else multiplies here: g_visTransmit is off on water rays)
 					blocked = CharacterTable(none, origin, dir, tMax, ownLight ? kOthersMask : kCharacterMasks, 0u, src.Info.w & kOwnerMask, ownerTMax, 0u, footprint, 0.0, tHit);
+					waterTrans = g_visTrans;
+					g_visTrans = 1.0;
 				}
 				else if (owner != 0u)
 					blocked = BlockedExcept(origin, dir, tMax, ownLight ? kNpcMask : kCharacterMasks, a_charTMin, footprint, owner, ownerTMax, tHit);
@@ -1540,6 +1544,8 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 		}
 		if (blocked)
 			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0);  // (53q) 0 at full strength (no SSPLS on water: no kept share)
+		else if (waterTrans < 1.0)
+			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0) * (1.0 - waterTrans);  // (R3 / R4) the light through moded cut-outs, scaled as a full block is
 	}
 	return vis;
 }
@@ -1696,6 +1702,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	{
 		VisSetPixelSeed(uint2(p), PLFrame());  // (53af) C.: the own-hair random numbers' pixel seed ((53al) and Hair Shadow Density / clothing coverage)
 	}
+#if defined(RT_ALPHA)
+	g_visLayersOn = true;  // (R3 / R4) moded records multiply on every point ray (records carry a mode only while their family is on)
+	VisSetLayerSeed(uint2(p), PLFrame());
+#endif
 	const bool wide = (flags & kFlagWide) != 0u;  // (48a) K 5 - 6: slots 4 - 5 in PLWide
 	const uint K = clamp(paramWord & 7u, 1u, wide ? 6u : 4u);
 	// (48c) Extra Lights Where Crowded: the ranking keeps 6 entries (ranks K..5 are the extra candidates); off: K, as 48b.
@@ -1921,7 +1931,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w,
 				(g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, bodyProbeRays);
 		}
-		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0);  // it sits in the camera: inside the player's bounds
+		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kFirstPersonNear;  // it sits in the camera: inside the player's bounds
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)

@@ -907,6 +907,20 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  torch is not blocked by the hand and the torch, but by the rest of its carrier. Characters also shadow the light of lamps in");
 			ImGui::Text("  the fog and the sun on things seen in reflections. Off: the old distances. Needs New Rules: Ray Start.");
 		}
+		ImGui::Checkbox("New Rules: Clothing (R4)", &settings.NewRuleClothing);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: see-through clothing (nets, lace, blended fabric) of every character -- you, followers and NPCs -- lets light through by");
+			ImGui::Text("  exactly what the game draws of it: the alpha test's holes pass, blended cloth passes its transparency, several layers multiply.");
+			ImGui::Text("  Its strength is Own Clothing Cut-outs: Shadow Strength, for everybody. A garment never shadows its own triangle.");
+			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
+		}
+		ImGui::Checkbox("New Rules: Hair (R3)", &settings.NewRuleHair);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: each hair card counts once in a shadow, however the hairstyle is built (a card drawn twice, or made of a front and a");
+			ImGui::Text("  back sheet, used to count two to four times), and light is multiplied through the cards by what the game draws of them.");
+			ImGui::Text("  Hair Shadow Density stays your setting: the same value now gives lighter hair shadows than before (compare it with 1).");
+			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
+		}
 		ImGui::Checkbox("New Rules: Ray Start (R1)", &settings.NewRuleRayStart);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: every shadow, ambient occlusion and reflection ray starts on the surface itself, so shadows touch what casts them (feet, cups,");
@@ -928,6 +942,27 @@ void RayTracing::DrawDiagnostics()
 			                    characters.PlayerHoldsLight() ? " You hold a light: your hand and the item are told by identity." :
 			                                             " You hold no light: other lights on you keep the old distance rule.";
 			ImGui::TextWrapped("Status: %s.%s", why, detail);
+		}
+		{
+			// (R3 / R4) The alpha material rule: which families run, and why not.
+			const std::uint32_t alpha = AlphaRuleBits();
+			const bool asked = settings.NewRuleHair || settings.NewRuleClothing;
+			const auto st = backend.GetAlphaRuleStatus();
+			const bool sigmaRoute = settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma;
+			if (!asked)
+				ImGui::TextWrapped("Hair / Clothing: off (switches).");
+			else if (!alpha)
+				ImGui::TextWrapped("Hair / Clothing: not running: %s.", NewRuleBits() == 0u ? "the new rules are off (see the line above)" : "they need New Rules: Character Table");
+			else
+				ImGui::TextWrapped("Hair / Clothing: %s%s%s. %u hair and %u clothing cut-outs follow the rule (%u test only, %u blended, %u test + blend%s); hair draw copies "
+								   "folded: %u (%u with the tested copy's threshold), left separate: %u; hair sheets paired: %.0f %%, duplicates never counted: %.0f %%.%s%s",
+					(alpha & 1u) ? "hair runs" : "hair off", (alpha & 2u) ? ", clothing runs" : ", clothing off",
+					sigmaRoute ? " (sun: SIGMA keeps the old rules until its translucent mode exists)" : "", st.hairRecords, st.clothRecords, st.modes[1], st.modes[2], st.modes[3],
+					st.blendUnknown ? std::format(", {} without blend information taken as test only", st.blendUnknown).c_str() : "", st.drawCopies, st.opaqueAbove,
+					st.copiesSeparate, st.hairTriangles ? 100.0 * static_cast<double>(st.sheetPaired) / static_cast<double>(st.hairTriangles) : 0.0,
+					st.hairTriangles ? 100.0 * static_cast<double>(st.sheetDuplicates) / static_cast<double>(st.hairTriangles) : 0.0,
+					st.densityUnknown ? std::format(" {} cut-outs without a texel density (128 u per texture).", st.densityUnknown).c_str() : "",
+					" The ray-traced AO, fog and reflections keep the old rules; blend-only hair and garments are not traced yet.");
 		}
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);

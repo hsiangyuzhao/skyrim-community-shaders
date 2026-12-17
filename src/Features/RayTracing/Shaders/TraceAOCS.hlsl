@@ -591,7 +591,7 @@ uint2 SwizzledGroup(uint2 a_group)
 					else if (marked)
 						g_aoCharTMin = kMismatchTMin;
 				}
-				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]);
+				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kFirstPersonNear;
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
