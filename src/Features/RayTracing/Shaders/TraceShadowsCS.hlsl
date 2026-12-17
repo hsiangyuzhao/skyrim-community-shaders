@@ -80,6 +80,8 @@ static const uint kOutFilled = 32u;             // (45l) not traced this frame (
 static const uint kOutProbed = 64u;             // (47q) kFlagProbeShare: the surface probe ran here ...
 static const uint kOutRtSurfaceRaw = 128u;      // (47q) ... and found a traced caster (undilated, depth normal)
 static const float kBlockerRange = 4096.0;     // (45k) Output.z = sqrt(t / range), 0 = no blocker
+// The sum over this pixel's rays of the light the moded cut-outs took (1 - their product) on rays nothing blocked; 0 without kFlagSunLayers.
+static float g_sunPartial = 0.0;
 #if defined(RT_CHARACTERS)
 static const uint kFlagFirstPerson = 4u;             // (45i) player in first person: no character ray for near pixels
 static const uint kSceneMask = 0x01u;                // every instance but characters
@@ -330,6 +332,9 @@ static const uint kFlagSunClothCov = 134217728u;
 // TMin), 0 = a world surface, kSunTMinAll = unknown (the old rule). SunRayBlocked then tests that skipped range against the other characters
 // from the receiving surface (Visibility.hlsli VisNearOthers). TracePointLightsCS kParamOtherTMin0 is the point lights' half.
 static const uint kFlagSunOtherTMin0 = 268435456u;
+// (R3 / R4, decision D-10) Moded alpha records (character cut-outs of a family on) multiply the ray's light (Visibility.hlsli VisLayerT): set on the
+// Penumbra and RR routes only (the output is a fraction); SIGMA keeps the old coin flips for every record (its input is lit / shadowed).
+static const uint kFlagSunLayers = 536870912u;
 static const uint kSunTMinAll = 0xFFFFFFFFu;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
@@ -596,12 +601,20 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 			                   ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;
 			float tChar;
 			DBG_RAY(kRaySunChar);
+#if defined(RT_ALPHA)
+			g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product on this ray
+#endif
 			[branch] if (CharacterTable(g_sunRecv, g_sunCharOrigin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
 			{
 				outFlags |= blocked ? 0u : kOutCharacter;
 				tHit = tChar;
 				blocked = true;
 			}
+#if defined(RT_ALPHA)
+			if (!blocked && g_visTrans < 1.0)
+				g_sunPartial += 1.0 - g_visTrans;
+			g_visTrans = 1.0;
+#endif
 		}
 		return blocked;
 	}
@@ -847,6 +860,10 @@ groupshared float gsT[64];
 	{
 		VisSetPixelSeed(uint2(p), frame);
 	}
+#if defined(RT_ALPHA)
+	g_visLayersOn = (flags & kFlagSunLayers) != 0u;  // (R3 / R4) off on the SIGMA route: the moded records keep the old rules there
+	VisSetLayerSeed(uint2(p), frame);
+#endif
 #endif
 #if defined(SUN_DEBUG)
 #endif
@@ -1144,7 +1161,7 @@ groupshared float gsT[64];
 	// (45k) Group exchange: classes for the adaptive rays, traced surfaces for the mask dilation.
 	uint cls = kClassNone;
 	if (traced)
-		cls = hits == 0u ? kClassLit : (hits == rays ? kClassShadow : kClassMixed);
+		cls = (hits == 0u && g_sunPartial == 0.0) ? kClassLit : (hits == rays ? kClassShadow : kClassMixed);  // (R3 / R4) light through cut-outs: mixed
 	gsClass[gi] = cls | (rtSurface ? kClassRtSurface : 0u);
 	gsDist[gi] = dist;
 	GroupMemoryBarrierWithGroupSync();
@@ -1203,7 +1220,7 @@ groupshared float gsT[64];
 		tBlocker = tSumAny / float(tCountAny);
 
 	// (45l) Second exchange: this frame's traced results, for the pixels the pattern left out.
-	gsVis[gi] = traced ? 1.0 - float(hits) / float(max(rays, 1u)) : -1.0;
+	gsVis[gi] = traced ? 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u)) : -1.0;  // (R3 / R4) + the cut-outs' share
 	gsT[gi] = tBlocker;
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (filled)
@@ -1238,6 +1255,7 @@ groupshared float gsT[64];
 		{
 			hits = 0u;
 			rays = 1u;
+			g_sunPartial = 0.0;
 			tBlocker = tWeights > 0.0 ? tSum / tWeights : 0.0;
 		}
 		else
@@ -1274,6 +1292,7 @@ groupshared float gsT[64];
 			g_dbgPix = false;
 			g_dbgLight = 0xFFFFFFFFu;
 #endif
+			g_sunPartial = blocked ? 0.0 : g_sunPartial;
 			hits = blocked ? 1u : 0u;
 			rays = 1u;
 			tBlocker = blocked ? tHit : 0.0;
@@ -1320,7 +1339,7 @@ groupshared float gsT[64];
 		DbgPixel[p] = DbgSunGeometry(p);
 #endif
 	if (g_dbgProbePx) {
-		float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - float(hits) / float(max(rays, 1u))));
+		float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u))));
 #	if defined(RT_CHARACTERS)
 		// (53ai) Own Body: Shading Offset, as the output below (word 48: the factor, 1 = not applied).
 		float dbgShade = 1.0;
@@ -1381,13 +1400,13 @@ groupshared float gsT[64];
 		z = tBlocker > 0.0 ? max(sqrt(saturate(tBlocker / kBlockerRange)), 1.0 / 255.0) : 0.0;
 #if defined(RT_CHARACTERS)
 	// (53ai) Own Body: Shading Offset: this pixel's own factor (filled pixels too: their neighbours' values are the ray verdicts alone).
-	float visibility = filled ? filledVis : 1.0 - float(hits) / float(rays);
+	float visibility = filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(rays);
 	[branch] if (!newRules && (flags & kFlagSunShadeOffset) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u)
 	{
 		visibility *= VisShadingOffset(dot(g_sunRecv.ns, L));
 	}
 #else
-	const float visibility = filled ? filledVis : 1.0 - float(hits) / float(rays);
+	const float visibility = filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(rays);
 #endif
 	Output[p] = float4(visibility, coverage, z, float(outFlags) / 255.0);
 }

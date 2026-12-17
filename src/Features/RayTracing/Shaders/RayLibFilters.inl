@@ -999,6 +999,11 @@
 	[branch] if (bestId != 0u)
 	{
 		io_r.smooth = VisIsHair(bestId) ? kRecvHair : kRecvCard;
+#if defined(RT_ALPHA)
+		// (R3) The card receiver's texcoord: its front / back mate is told apart by it (Visibility.hlsli VisLayerCounts).
+		if (!VisTexcoordAt(bestId, io_r.prim, bestBary, g_visRecvUv, g_visRecvTexel))
+			g_visRecvUv = float2(-1.0e6, -1.0e6);
+#endif
 		io_r.origin = hitP;
 		io_r.ns = flatN;
 		return true;
@@ -1028,6 +1033,7 @@
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u;
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
+	g_visLayers = 0u;  // (R3 / R4)
 #if defined(RT_POLICY_HAIR_TWIN)
 	VisSheet sheet = VisSheetNew();
 #endif
@@ -1066,6 +1072,39 @@
 		[branch] if (id != 0u)
 		{
 #if defined(RT_ALPHA)
+			const uint aflags = AlphaInfos[id - 1u].Flags;
+			[branch] if (g_visLayersOn && (aflags & kAlphaModeMask) != 0u)
+			{
+				// (R3 / R4, spec-r3-r5 sections 1.4 / 2.2) A moded record: its counted layers multiply the ray's light (any order: a product), no
+				// candidate budget, no A12 near range (the sheet state and the receiver's mate replace it). The ray ends at an opaque hit, below
+				// kVisTransOpaque, or keeps its light after kVisLayerMax counted layers (g_visRayBudget counts that ray).
+				const uint prim = q.CandidatePrimitiveIndex();
+				const float2 bary = q.CandidateTriangleBarycentrics();
+				const bool mate = own && r.smooth == kRecvHair && q.CandidateInstanceIndex() == r.inst;
+				if (!VisLayerCounts(aflags, id, prim, bary, q.CandidateTriangleFrontFace(), mate, t)) {
+					DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+					continue;
+				}
+				if (g_visLayers >= kVisLayerMax) {
+					g_visRayBudget = true;
+					DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+					continue;
+				}
+				g_visLayers += 1u;
+				const bool hairLayer = (aflags & kAlphaFlagHair) != 0u;
+				// Footprint (section 1.3): hair, the light's cone only (2 R t / L; sun 2 t tan); cloth, the receiver's pixel plus that cone.
+				const float cone = 2.0 * t * (a_perT + g_visConePerT);
+				const float fp = hairLayer ? cone : (g_visPixelFootprint > 0.0 ? g_visPixelFootprint : a_footprint) + cone;
+				const float strength = saturate(hairLayer ? (g_visHairDensity >= 0.0 ? g_visHairDensity : 1.0) : g_visClothStrength);
+				g_visTrans *= 1.0 - strength * (1.0 - VisLayerT(id, prim, bary, fp, dir));
+				blocks = g_visTrans < kVisTransOpaque;
+				if (!blocks) {
+					DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+					continue;
+				}
+			}
+			else
+			{
 			// Hair on its own hair: the old near range stays until R3 tells the coincident twin and the strand layers apart (spec-r1-r2 A12).
 			if (own && r.smooth == kRecvHair && t < kMismatchTMin && VisIsHair(id)) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -1098,6 +1137,7 @@
 			if (!blocks) {
 				DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 				budget -= budget != 0u ? 1u : 0u;
+			}
 			}
 #else
 			blocks = (a_rules & kTableCutSolid) != 0u;
