@@ -432,7 +432,7 @@ namespace RayTracingRT
 		info.uvBase = a_uvOffset;
 		info.triangles = a_triangles;
 		info.texture = alphaTextures_[a_texture].gpuIndex;
-		info.flags = a_material.flags;  // (53af)
+		info.flags = a_material.flags & ~kAlphaRuleBits;  // (53af); (R3 / R4) the rule bits only from ApplyAlphaRules
 		info.threshold = std::clamp(finite(a_material.threshold, 0.5f), 0.0f, 1.0f);
 		info.alphaScale = std::clamp(finite(a_material.alphaScale, 1.0f), 0.0f, 4.0f);
 		info.textureSize = static_cast<float>(alphaTextures_[a_texture].sourceSize);  // (47q)
@@ -442,6 +442,9 @@ namespace RayTracingRT
 		info.uvTransform[2] = finite(a_material.uvTransform[2], 1.0f);
 		info.uvTransform[3] = finite(a_material.uvTransform[3], 1.0f);
 		alphaInfos_[slot] = info;
+		if (alphaSource_.size() < alphaInfos_.size())
+			alphaSource_.resize(alphaInfos_.size());
+		alphaSource_[slot] = { a_material.flags, UINT32_MAX, 0 };  // (R3 / R4) CreateSkinAlphaInfoBody adds the shape
 		++alphaInfoLive_;
 		++alphaInfoVersion_;
 		alphaStats_.infos = alphaInfoLive_;
@@ -455,6 +458,8 @@ namespace RayTracingRT
 			return;
 		// Each command context traces with its own copy of the table: the slot can be reused at once.
 		alphaInfos_[a_info] = {};
+		if (a_info < alphaSource_.size())
+			alphaSource_[a_info] = {};
 		freeAlphaInfos_.push_back(a_info);
 		alphaInfoLive_ -= std::min<std::uint32_t>(alphaInfoLive_, 1);
 		++alphaInfoVersion_;
@@ -563,6 +568,9 @@ namespace RayTracingRT
 		retiredAlphaLayers_.clear();
 		alphaCopyQueue_.clear();
 		alphaInfos_.clear();
+		alphaSource_.clear();
+		drawCopies_.clear();
+		drawCopyKey_ = 0;
 		freeAlphaInfos_.clear();
 		++alphaInfoVersion_;
 		alphaStats_.uvBytes = alphaStats_.uvBytesUsed = alphaStats_.layerBytes = 0;

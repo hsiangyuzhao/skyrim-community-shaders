@@ -621,7 +621,9 @@ namespace RayTracingCharacterCore
 			constexpr std::uint8_t kPartHair = 3;  // RayProbe::kPartHair
 			material.flags = (f.partClass == kPartHair ? RayTracingRT::kAlphaFlagHair : 0u) | RayTracingRT::kAlphaFlagCharacter |
 			                 (test == RayTracingSceneCore::kTestGreater ? RayTracingRT::kAlphaFlagGreater : 0u) |
-			                 (static_cast<std::uint32_t>(f.alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift);
+			                 (static_cast<std::uint32_t>(f.alphaThreshold & 0xFF) << RayTracingRT::kAlphaFlagRasterShift) |
+			                 // (R3 / R4) the mode the material composes (NiAlphaProperty bit 0: blending on): the Backend's input, uploaded only with the family on
+			                 (((f.alphaFlags & 1u) != 0u ? RayTracingRT::kAlphaModeTestBlend : RayTracingRT::kAlphaModeTest) << RayTracingRT::kAlphaModeShift);
 			const std::uint32_t colorOffset = V::Offset(descBits, V::kColor);
 			vertexAlpha = (flags & V::VF_COLORS) && colorOffset + 4 <= stride && (f.shaderFlags & SF::kVertexColors) &&
 			              !(f.shaderFlags & (SF::kTreeAnim | SF::kLODObjects | SF::kHDLODObjects));

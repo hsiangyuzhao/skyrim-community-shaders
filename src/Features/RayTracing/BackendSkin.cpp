@@ -11,6 +11,7 @@
 // passed the fence of the last submission that may use it. The CPU never waits.
 
 #include "Backend.h"
+#include "SheetPairing.h"
 
 #include "Utils/D3D.h"
 
@@ -336,6 +337,14 @@ namespace RayTracingRT
 		}
 		if (!opaque && (!SkinAlphaAvailable() || !PackAlphaCorners(a_geometry->alphaUV, triangles)))  // (47q) packed: 2 entries per triangle
 			return refuse();
+		// (R3 / R4, spec-r3-r5 sections 1.3 and 2.2) One pass per cut-out shape: the texel density and each triangle's sheet state (front / back pair,
+		// duplicate), written into the free top byte of its texcoord record. Read only by records with an alpha mode (the families on); the old arm's
+		// shaders mask that byte out.
+		RayTracingSheets::Result sheets;
+		if (!opaque) {
+			sheets = RayTracingSheets::PairSheets(geometry.vertices, geometry.indices, a_geometry->alphaUV);
+			RayTracingSheets::WriteSheetState(a_geometry->alphaUV, sheets.state);
+		}
 		// (46m) Merge Character Parts: an opaque shape traced inside its character's merged BLAS has none of its own.
 		const bool grouped = geometry.grouped && opaque;
 
@@ -347,6 +356,9 @@ namespace RayTracingRT
 		shape.vertices = vertices;
 		shape.triangles = triangles;
 		shape.boneCount = geometry.boneCount;
+		shape.uvPerUnit = sheets.uvPerUnit;  // (R3 / R4)
+		shape.sheetPaired = sheets.paired;
+		shape.sheetDuplicates = sheets.duplicates;
 		if (!opaque) {
 			// (54e) Hair Density Counted Once: the coincidence samples (DetectHairTwins). Nothing reads them unless that policy is on.
 			for (std::uint32_t i = 0; i < kHairTwinSamples; ++i) {
@@ -479,7 +491,13 @@ namespace RayTracingRT
 	{
 		if (a_shape >= skins_.size() || !skins_[a_shape].live || skins_[a_shape].uvOffset == UINT32_MAX)
 			return kInvalidAlphaInfo;
-		return CreateAlphaInfoAt(skins_[a_shape].uvOffset, skins_[a_shape].triangles, a_texture, a_material);
+		const std::uint32_t slot = CreateAlphaInfoAt(skins_[a_shape].uvOffset, skins_[a_shape].triangles, a_texture, a_material);
+		if (slot != kInvalidAlphaInfo) {
+			std::scoped_lock alphaLock(alphaTexMutex_);
+			alphaSource_[slot].skin = a_shape;  // (R3 / R4) its texel density and sheet counts
+			alphaSource_[slot].serial = skins_[a_shape].serial;
+		}
+		return slot;
 	}
 
 	bool Backend::UpdateSkinRestBody(SkinHandle a_shape, const float* a_positions, std::uint32_t a_vertexCount)
@@ -1710,5 +1728,197 @@ namespace RayTracingRT
 			input.hair = &hair;
 		}
 		return ExecuteFrameImpl(input);
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// (R3 / R4, specs\spec-r3-r5.md sections 1.2 and 2.2) The alpha material rule: each character record's mode (what the game's alpha test and
+	// blending compose), opaqueAbove (a folded test-only draw copy) and texel density, written only for the families on (FrameInput::alphaRules).
+	// The shaders read them in the new arm's character query (Visibility.hlsli VisLayerT); with every family off the bits are 0 = the old arm.
+	// ---------------------------------------------------------------------------------------------
+
+	bool Backend::UpdateDrawCopies(const FrameInput& a_input)
+	{
+		// The pairs of one character's hair draws that are one physical layer drawn twice: Characters::AssignTwins' rule at capture (= DetectHairTwins':
+		// same owner, vertex / triangle / bone counts, draw origin, bone matrices, sampled rest positions within 1e-3; never by name), run here so that
+		// recordings made before R3 get it too. Looked at again only when the set of hair draws changes (or a pair could not be compared for lack of
+		// bones: a still character's first frames).
+		static constexpr float kTwinEpsilon = 1.0e-3f;
+		if (!a_input.skinDraws)
+			return false;
+		const auto& draws = *a_input.skinDraws;
+		struct Candidate
+		{
+			const SkinDraw* draw;
+			const SkinShape* shape;
+			std::uint32_t info;
+			AlphaInfoGpu record;
+			std::uint32_t mode;  // the capture's (0 unknown)
+		};
+		std::vector<Candidate> hair;
+		std::uint64_t key = 0x9E3779B97F4A7C15ull;
+		{
+			std::scoped_lock alphaLock(alphaTexMutex_);
+			for (const SkinDraw& draw : draws) {
+				if (draw.owner == 0 || draw.alphaInfo >= alphaInfos_.size() || draw.shape >= skins_.size())
+					continue;
+				const AlphaInfoGpu& record = alphaInfos_[draw.alphaInfo];
+				const SkinShape& shape = skins_[draw.shape];
+				if (record.triangles == 0 || (record.flags & kAlphaFlagHair) == 0u || !shape.live || !shape.twinSamplesOk)
+					continue;
+				const std::uint32_t mode = draw.alphaInfo < alphaSource_.size() ? (alphaSource_[draw.alphaInfo].flags & kAlphaModeMask) >> kAlphaModeShift : 0u;
+				hair.push_back({ &draw, &shape, draw.alphaInfo, record, mode });
+				key = (key ^ shape.serial) * 0x100000001B3ull;
+				key = (key ^ (static_cast<std::uint64_t>(draw.owner) << 32 | draw.alphaInfo)) * 0x100000001B3ull;
+			}
+		}
+		key |= 1u;  // never 0 (0 = look again)
+		if (key == drawCopyKey_)
+			return false;
+		auto bonesOf = [&](const SkinDraw& a_draw, std::uint32_t a_count) -> const float* {
+			const auto it = hairTwinBones_.find(a_draw.shape);
+			if (it == hairTwinBones_.end() || a_draw.shape >= skins_.size() || it->second.serial != skins_[a_draw.shape].serial ||
+				it->second.matrices.size() != static_cast<std::size_t>(a_count) * 12)
+				return nullptr;
+			return it->second.matrices.data();
+		};
+		std::vector<DrawCopy> copies;
+		std::vector<std::uint8_t> dropped(hair.size(), 0);
+		bool incomplete = false;
+		std::uint32_t separate = 0;
+		for (std::size_t i = 0; i < hair.size(); ++i) {
+			for (std::size_t j = i + 1; j < hair.size(); ++j) {
+				const Candidate& a = hair[i];
+				const Candidate& b = hair[j];
+				if (a.draw->owner != b.draw->owner || a.info == b.info || dropped[i] || dropped[j])
+					continue;
+				if (a.shape->vertices != b.shape->vertices || a.shape->triangles != b.shape->triangles || a.shape->boneCount != b.shape->boneCount)
+					continue;
+				if (a.draw->x != b.draw->x || a.draw->y != b.draw->y || a.draw->z != b.draw->z)
+					continue;
+				const float* boneA = bonesOf(*a.draw, a.shape->boneCount);
+				const float* boneB = bonesOf(*b.draw, b.shape->boneCount);
+				if (!boneA || !boneB) {
+					incomplete = true;
+					continue;
+				}
+				if (std::memcmp(boneA, boneB, static_cast<std::size_t>(a.shape->boneCount) * 12 * sizeof(float)) != 0)
+					continue;
+				bool same = true;
+				for (std::size_t k = 0; k < a.shape->twinSamples.size() && same; ++k)
+					same = std::abs(a.shape->twinSamples[k] - b.shape->twinSamples[k]) <= kTwinEpsilon;
+				if (!same)
+					continue;
+				// Different textures or texcoord transforms: two real layers, counted separately (spec section 2.2).
+				if (a.record.texture != b.record.texture || std::memcmp(a.record.uvTransform, b.record.uvTransform, sizeof(a.record.uvTransform)) != 0) {
+					++separate;
+					continue;
+				}
+				// Which copy keeps the layer (the game composes both copies: the reference's min of the two transmittances):
+				//  - one tested only, the other blending: the blending one, and opaqueAbove = the tested copy's threshold (its pass is opaque there);
+				//  - else the lower threshold (it passes where the other does; for two blending copies the same 1 - a).
+				const std::uint32_t thrA = (a.record.flags >> kAlphaFlagRasterShift) & 0xFFu, thrB = (b.record.flags >> kAlphaFlagRasterShift) & 0xFFu;
+				const bool blendA = a.mode == kAlphaModeBlend || a.mode == kAlphaModeTestBlend, blendB = b.mode == kAlphaModeBlend || b.mode == kAlphaModeTestBlend;
+				std::size_t keep;
+				std::uint32_t opaqueAbove = 0;
+				if (blendA != blendB) {
+					keep = blendA ? i : j;
+					opaqueAbove = std::max(blendA ? thrB : thrA, 1u);
+				} else
+					keep = thrA <= thrB ? i : j;
+				const std::size_t gone = keep == i ? j : i;
+				dropped[gone] = 1;
+				copies.push_back({ hair[keep].info, hair[gone].info, opaqueAbove });
+			}
+		}
+		drawCopyKey_ = incomplete ? 0 : key;
+		alphaRuleStatus_.copiesSeparate = separate;
+		if (copies == drawCopies_)
+			return false;
+		drawCopies_ = std::move(copies);
+		return true;
+	}
+
+	void Backend::ApplyAlphaRules(const FrameInput& a_input)
+	{
+		const std::uint32_t rules = a_input.alphaRules & (kAlphaRuleHair | kAlphaRuleClothing);
+		bool copiesChanged = false;
+		if ((rules & kAlphaRuleHair) != 0u) {
+			NoteHairTwinBones(a_input);  // frames without Early Prep (PrepareFrame notes them otherwise)
+			copiesChanged = UpdateDrawCopies(a_input);
+		} else if (!drawCopies_.empty() || drawCopyKey_ != 0) {
+			drawCopies_.clear();
+			drawCopyKey_ = 0;
+			copiesChanged = true;
+		}
+		std::scoped_lock alphaLock(alphaTexMutex_);
+		if (rules == alphaRules_ && !copiesChanged && alphaRulesSeen_ == alphaInfoVersion_)
+			return;
+		const std::uint32_t separate = alphaRuleStatus_.copiesSeparate;
+		AlphaRuleStatus status{};
+		status.families = rules;
+		status.copiesSeparate = (rules & kAlphaRuleHair) != 0u ? separate : 0u;
+		std::unordered_map<std::uint32_t, std::uint32_t> keepAbove;
+		std::vector<std::uint32_t> drops;
+		for (const DrawCopy& copy : drawCopies_) {
+			drops.push_back(copy.drop);
+			if (copy.opaqueAbove)
+				keepAbove[copy.keep] = copy.opaqueAbove;
+		}
+		status.drawCopies = static_cast<std::uint32_t>(drops.size());
+		status.opaqueAbove = static_cast<std::uint32_t>(keepAbove.size());
+		bool changed = false;
+		for (std::size_t slot = 0; slot < alphaInfos_.size() && slot < alphaSource_.size(); ++slot) {
+			AlphaInfoGpu& info = alphaInfos_[slot];
+			const AlphaRuleSource& source = alphaSource_[slot];
+			if (info.triangles == 0 || (source.flags & kAlphaFlagCharacter) == 0u)
+				continue;  // world records never take a mode: their BLASes lack NO_DUPLICATE_ANYHIT_INVOCATION (spec section 1.4)
+			const bool hair = (source.flags & kAlphaFlagHair) != 0u;
+			const bool on = (rules & (hair ? kAlphaRuleHair : kAlphaRuleClothing)) != 0u;
+			const SkinShape* shape = source.skin < skins_.size() && skins_[source.skin].live && skins_[source.skin].serial == source.serial ? &skins_[source.skin] : nullptr;
+			std::uint32_t bits = 0;
+			// (R3 step 1, tools\dxrdup on driver 621.47) The product over a ray's layers needs each triangle reported once per ray. The DXR spec words
+			// NO_DUPLICATE_ANYHIT_INVOCATION for any-hit shaders; for inline RayQuery candidates it held in all 120 measured cases (without the flag
+			// ~40 % of rays through long hair cards met a triangle twice). Only character records, whose cut-out BLAS carries the flag
+			// (kSkinCutoutGeometryFlags), are ever given a mode: a measured driver behaviour, not a spec guarantee.
+			if (on && shape) {
+				std::uint32_t mode = (source.flags & kAlphaModeMask) >> kAlphaModeShift;
+				if (mode == 0u) {
+					mode = kAlphaModeTest;  // recordings made before R3: the capture did not say whether the material blends
+					++status.blendUnknown;
+				}
+				++status.modes[mode];
+				bits |= mode << kAlphaModeShift;
+				if (!hair && mode != kAlphaModeTest)
+					bits |= kAlphaFlagSheer;
+				const float scale = std::sqrt(std::abs(info.uvTransform[2] * info.uvTransform[3]));
+				const std::uint32_t density = RayTracingSheets::DensityByte(shape->uvPerUnit * scale);
+				status.densityUnknown += density == 0u ? 1u : 0u;
+				bits |= density << kAlphaDensityShift;
+				if (hair) {
+					++status.hairRecords;
+					status.hairTriangles += shape->triangles;
+					status.sheetPaired += shape->sheetPaired;
+					status.sheetDuplicates += shape->sheetDuplicates;
+					if (std::find(drops.begin(), drops.end(), static_cast<std::uint32_t>(slot)) != drops.end())
+						bits |= kAlphaFlagShadowTwin;  // the dropped draw copy: shadow rays skip it
+					if (const auto it = keepAbove.find(static_cast<std::uint32_t>(slot)); it != keepAbove.end())
+						bits |= std::min(it->second, 255u) << kAlphaOpaqueAboveShift;
+				} else
+					++status.clothRecords;
+			}
+			// Bit 3 is this rule's on hair records, except where the replay-only R100 policy (DetectHairTwins) flagged the record.
+			const bool policyOwns = std::find(hairTwinFlagged_.begin(), hairTwinFlagged_.end(), static_cast<std::uint32_t>(slot)) != hairTwinFlagged_.end();
+			const std::uint32_t managed = kAlphaRuleBits | (hair && !policyOwns ? kAlphaFlagShadowTwin : 0u);
+			const std::uint32_t flags = (info.flags & ~managed) | bits;
+			if (flags != info.flags) {
+				info.flags = flags;
+				changed = true;
+			}
+		}
+		if (changed)
+			++alphaInfoVersion_;  // every context uploads its copy again
+		alphaRules_ = rules;
+		alphaRulesSeen_ = alphaInfoVersion_;
+		alphaRuleStatus_ = status;
 	}
 }
