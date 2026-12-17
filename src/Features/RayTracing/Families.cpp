@@ -89,6 +89,25 @@ void RayTracing::DrawFamilyItem(Family a_family)
 	ImGui::TextWrapped("Status: %s.", why ? std::format("not running: {}", why).c_str() : "running");
 }
 
+namespace
+{
+	/// A speculative item's status: off; its family not running (the family's own reason); or not in this build yet (no producer exists).
+	void DrawSpeculativeStatusLine(bool a_on, const char* a_familyWhyNot, const char* a_familyName)
+	{
+		if (!a_on)
+			ImGui::TextWrapped("Status: off.");
+		else if (a_familyWhyNot)
+			ImGui::TextWrapped("Status: not running: New Rules: %s does not run (%s).", a_familyName, a_familyWhyNot);
+		else
+			ImGui::TextWrapped("Status: not in this build yet.");
+	}
+}
+
+void RayTracing::DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const
+{
+	DrawSpeculativeStatusLine(a_on, FamilyWhyNot(a_family), a_familyName);
+}
+
 void RayTracing::DrawSpeculativeItems()
 {
 	ImGui::Checkbox("Speculative: Keep Leaf Coverage at Distance", &settings.SpeculativeLeafCoverage);
@@ -96,11 +115,11 @@ void RayTracing::DrawSpeculativeItems()
 		ImGui::Text("Off by default; low confidence. With Foliage and Fur on: the small copies of leaf textures keep the share of leaf in each");
 		ImGui::Text("  smaller version (Castano), so distant trees do not thin out. The game's own drawing does not do this.");
 	}
-	ImGui::TextWrapped("Status: %s.", !settings.SpeculativeLeafCoverage ? "off" : FamilyRuns(Family::kFoliageFur) ? "not in this build yet" : "not running: needs New Rules: Foliage and Fur");
+	DrawSpeculativeStatus(settings.SpeculativeLeafCoverage, Family::kFoliageFur, "Foliage and Fur");
 	ImGui::Checkbox("Speculative: Split Bright and Dim Remainder", &settings.SpeculativeSplitRemainder);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("Off by default; low confidence. With Light Selection on: the lights without their own shadow slot are split into a bright and");
 		ImGui::Text("  a dim group, each with its own shadow estimate (one more ray per pixel).");
 	}
-	ImGui::TextWrapped("Status: %s.", !settings.SpeculativeSplitRemainder ? "off" : FamilyRuns(Family::kLightSelection) ? "not in this build yet" : "not running: needs New Rules: Light Selection");
+	DrawSpeculativeStatus(settings.SpeculativeSplitRemainder, Family::kLightSelection, "Light Selection");
 }

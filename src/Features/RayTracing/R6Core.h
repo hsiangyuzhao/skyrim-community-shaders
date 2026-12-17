@@ -18,6 +18,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace RayTracingR6
@@ -74,6 +75,19 @@ namespace RayTracingR6
 	/// The validity rule (spec 2.1 "validity checks stay"): finite, positive; NaN / unused / negative never enter.
 	[[nodiscard]] inline bool ValidImportance(float a_importance) { return std::isfinite(a_importance) && a_importance >= kImportanceFloor; }
 
+	/// A total order on a candidate's content (key, owner, position): the tie-break between listings of one serial.
+	[[nodiscard]] inline bool LessContent(const Candidate& a, const Candidate& b)
+	{
+		if (a.key != b.key)
+			return std::less<const void*>()(a.key, b.key);
+		if (a.owner != b.owner)
+			return std::less<const void*>()(a.owner, b.owner);
+		for (int i = 0; i < 3; ++i)
+			if (a.pos[i] != b.pos[i])
+				return a.pos[i] < b.pos[i];
+		return false;
+	}
+
 	/// Two candidates are one light (the duplicate rule): the same serial, or the same non-null owner within kDuplicateDistance.
 	[[nodiscard]] inline bool SameLight(const Candidate& a, const Candidate& b)
 	{
@@ -95,6 +109,7 @@ namespace RayTracingR6
 			o_counters = {};
 			const float dt = std::isfinite(a_dt) ? std::clamp(a_dt, 0.0f, 0.25f) : 0.0f;
 			const float step = dt / kFadeSeconds;
+			// Max Lights 61 - 64 run as 60: the table and its 4 reserve entries share the 64 source ids (7-bit id). [reported]
 			const std::uint32_t n = std::min(a_maxLights, kMaxEntries - kReserve);
 			const std::uint32_t capacity = std::min(n + kReserve, kMaxEntries);
 			now_ += dt;
@@ -114,7 +129,7 @@ namespace RayTracingR6
 						return a.c.serial < b.c.serial;
 					if (a.c.importance != b.c.importance)
 						return a.c.importance > b.c.importance;
-					return a.order < b.order;
+					return LessContent(a.c, b.c);  // not the input order: the representative must not depend on it
 				});
 				std::size_t reps = 0;
 				for (std::size_t i = 0; i < list_.size(); ++i) {
@@ -162,6 +177,12 @@ namespace RayTracingR6
 						return &list_[i];
 				return nullptr;
 			};
+			auto findListed = [&](std::uint32_t a_serial) -> const Item* {
+				for (const auto& it : list_)
+					if (it.c.serial == a_serial)
+						return &it;
+				return nullptr;
+			};
 			for (auto& e : entries_) {
 				if (e.serial == 0u)
 					continue;
@@ -172,10 +193,12 @@ namespace RayTracingR6
 					held = h.first == e.serial && h.second > now_;
 				}
 				e.wanted = w != nullptr || held;
-				if (w) {
-					e.importance = w->c.importance;
-					e.key = w->c.key;
-				}
+				// This frame's importance for every entry (the drop below compares leaving lights by it): a light no longer listed counts 0.
+				if (const Item* l = w ? w : findListed(e.serial)) {
+					e.importance = l->c.importance;
+					e.key = l->c.key;
+				} else
+					e.importance = 0.0f;
 				e.presence = e.wanted ? std::min(1.0f, e.presence + step) : std::max(0.0f, e.presence - step);
 				if (!e.wanted && e.presence <= 0.0f) {
 					e = {};

@@ -35,6 +35,7 @@ static const float kFamBandWidth = 1.5;
 /// this pixel, or the floor if that is larger. w = 1: the slot alone; w = 0: the light is shown by the remainder ratio. Two lights that swap rank have
 /// C = C_x, so both show the ratio; a light entering or leaving the table has p = 0. Shared by the point kernel and R3's hair kernel (spec-r3-r5 /
 /// spec-r6-r8 6: the hair filter applies it in its last pass).
+// Caller: a_strongestUnslotted = max(the strongest contribution without a slot, the floor) (spec 2.3); only 1e-12 is clamped here.
 float FamBandWeight(float a_contribution, float a_strongestUnslotted, float a_presence)
 {
 	const float cx = max(a_strongestUnslotted, 1e-12);
@@ -56,6 +57,7 @@ float FamBandBlend(float a_slot, float a_ratio, float a_band)
 
 /// (R7, spec-r6-r8 3.5) Ray against a capsule (segment a - b, radius r): the smallest t in [a_tMin, a_tMax] where the ray enters it, or -1. A quadratic
 /// for the cylinder part and one for each end sphere (Quilez's capsule intersection, exact; no cone approximation).
+// a_d must be unit length (the quadratic and the end-sphere test assume it); t in the units of a_d.
 float FamRayCapsule(float3 a_o, float3 a_d, float3 a_a, float3 a_b, float a_r, float a_tMin, float a_tMax)
 {
 	const float3 ba = a_b - a_a, oa = a_o - a_a;

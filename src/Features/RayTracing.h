@@ -1424,6 +1424,7 @@ public:
 	/// Diagnostics: one family's switch, tooltip and status line (New Rules group, alphabetical with R1 - R5); the Speculative group.
 	void DrawFamilyItem(Family a_family);
 	void DrawSpeculativeItems();
+	void DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const;
 	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
 	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }
 	/// (R3 / R4) The alpha material rule's families in effect (Backend FrameInput::alphaRules: bit 0 hair, bit 1 clothing): only on top of R1 and R2
