@@ -457,7 +457,7 @@ void VolumetricShadows::SoftSunPrepass()
 	auto* context = globals::d3d::context;
 	auto timers = Util::GpuPassTimers::GetSingleton();
 	timers->Begin(Util::GpuBucket::SoftSunShadows);
-	if (state->frameAnnotations)
+	if (state->FrameAnnotationsOn())
 		state->BeginPerfEvent("Soft Sun Shadows");
 
 	ID3D11Buffer* cbs[1] = { softSunCB->CB() };
@@ -535,7 +535,7 @@ void VolumetricShadows::SoftSunPrepass()
 	D3D11_BOX box{ 0, 0, 0, width, height, 1 };
 	context->CopySubresourceRegion(mask.texture, 0, 0, 0, 0, softMaskTemp.texture.get(), 0, &box);
 
-	if (state->frameAnnotations)
+	if (state->FrameAnnotationsOn())
 		state->EndPerfEvent();
 	timers->End(Util::GpuBucket::SoftSunShadows);
 

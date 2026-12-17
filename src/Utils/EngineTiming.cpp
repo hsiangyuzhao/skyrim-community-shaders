@@ -16,6 +16,7 @@
 
 #include "Features/PerformanceOverlay.h"
 #include "Features/Upscaling.h"
+#include "Utils/ContextTiming.h"  // (54k)
 #include "Utils/FileSystem.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/GpuPhaseTimeline.h"
@@ -622,6 +623,37 @@ namespace Util::EngineTiming
 		}
 
 		// ---- device Create* timing ----
+		const char* CreateName(int a_index)
+		{
+			switch (a_index) {
+			case 3:
+				return "CreateBuffer";
+			case 4:
+			case 5:
+			case 6:
+				return "CreateTexture";
+			case 7:
+				return "CreateShaderResourceView";
+			case 8:
+				return "CreateUnorderedAccessView";
+			case 9:
+			case 10:
+				return "CreateTargetView";
+			case 11:
+				return "CreateInputLayout";
+			case 13:
+			case 18:
+				return "CreateShader";
+			case 20:
+			case 21:
+			case 22:
+				return "CreateState";
+			case 24:
+				return "CreateQuery";
+			default:
+				return "Create";
+			}
+		}
 		struct CreateTimer
 		{
 			int64_t start = 0;
@@ -644,6 +676,8 @@ namespace Util::EngineTiming
 					g_createTicks += d;
 					++g_creates;
 					AddPassBlock(PassBlock::Create, static_cast<double>(d) * g_toMs);  // (46n)
+					if (const double ms = static_cast<double>(d) * g_toMs; ms >= ContextTiming::kStallMs)  // (54k)
+						ContextTiming::NoteCall(CreateName(index), ms);
 					if (WorldTiming::On())  // (46l) made inside the world render
 						WorldTiming::AddCreate(index, static_cast<double>(d) * g_toMs);
 				} else {

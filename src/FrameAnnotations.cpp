@@ -1,5 +1,6 @@
 #include "FrameAnnotations.h"
 
+#include "Features/RenderDoc.h"
 #include "State.h"
 
 #pragma comment(lib, "dxguid.lib")
@@ -29,7 +30,7 @@ namespace FrameAnnotations
 	{
 		static void thunk(RE::BSShader* shader, RE::BSRenderPass* pass, uint32_t renderFlags)
 		{
-			if (globals::state->frameAnnotations) {
+			if (globals::state->FrameAnnotationsOn()) {
 				uint32_t descriptor = 0;
 				if (globals::game::currentPixelShader && *globals::game::currentPixelShader) {
 					descriptor = (*globals::game::currentPixelShader)->id;
@@ -54,7 +55,7 @@ namespace FrameAnnotations
 		{
 			func(shader, pass, renderFlags);
 
-			if (globals::state->frameAnnotations) {
+			if (globals::state->FrameAnnotationsOn()) {
 				globals::state->EndPerfEvent();
 			}
 		}
@@ -98,7 +99,7 @@ namespace FrameAnnotations
 	{
 		static void thunk(RE::BSGraphics::BSShaderAccumulator* shaderAccumulator, uint32_t renderFlags)
 		{
-			const bool frameAnnotations = globals::state->frameAnnotations;
+			const bool frameAnnotations = globals::state->FrameAnnotationsOn();
 			if (frameAnnotations) {
 				globals::state->BeginPerfEvent(std::format("BSShaderAccumulator::FinishAccumulatingDispatch [{}] <{}>",
 					static_cast<uint32_t>(shaderAccumulator->GetRuntimeData().renderMode), renderFlags));
@@ -176,7 +177,7 @@ namespace FrameAnnotations
 			void* passIndexList,
 			uint32_t renderFlags)
 		{
-			const bool frameAnnotations = globals::state->frameAnnotations;
+			const bool frameAnnotations = globals::state->FrameAnnotationsOn();
 			if (frameAnnotations) {
 				globals::state->BeginPerfEvent(std::format("BSBatchRenderer::RenderBatches ({:X})[{}] <{}>", *currentPass, *bucketIndex,
 					renderFlags));
@@ -288,7 +289,7 @@ namespace FrameAnnotations
 	{
 		static void thunk(void* shaderAccumulator, uint32_t firstPass, uint32_t lastPass, uint32_t renderFlags, int groupIndex)
 		{
-			const bool frameAnnotations = globals::state->frameAnnotations;
+			const bool frameAnnotations = globals::state->FrameAnnotationsOn();
 			if (frameAnnotations) {
 				globals::state->BeginPerfEvent(std::format("BSShaderAccumulator::RenderBatches ({:X}:{:X})[{}] <{}>", firstPass, lastPass, groupIndex,
 					renderFlags));
@@ -307,7 +308,7 @@ namespace FrameAnnotations
 	{
 		static void thunk(void* passList, uint32_t renderFlags)
 		{
-			const bool frameAnnotations = globals::state->frameAnnotations;
+			const bool frameAnnotations = globals::state->FrameAnnotationsOn();
 			if (frameAnnotations) {
 				globals::state->BeginPerfEvent(std::format("BSShaderAccumulator::RenderPersistentPassList <{}>", renderFlags));
 			}
@@ -336,7 +337,11 @@ namespace FrameAnnotations
 
 	void OnPostPostLoad()
 	{
-		if (!globals::state->frameAnnotations)
+		// (54k) Before the first frame: latch what applies, then install the engine's markers (only now; a later change needs a restart).
+		auto* state = globals::state;
+		state->frameAnnotationHooks = state->frameAnnotations || globals::features::renderDoc.ForcesFrameAnnotations();
+		state->UpdateFrameAnnotations();
+		if (!state->frameAnnotationHooks)
 			return;
 
 		stl::write_vfunc<0x6, BSShader_SetupGeometry<RE::BSShader::Type::Lighting>>(
@@ -1009,7 +1014,7 @@ namespace FrameAnnotations
 
 	void OnDataLoaded()
 	{
-		if (!globals::state->frameAnnotations)
+		if (!globals::state->frameAnnotationHooks)
 			return;
 
 		auto renderer = globals::game::renderer;

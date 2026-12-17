@@ -54,6 +54,9 @@ namespace RayTracingPointLights
 		// (46x) Light Limit Fix's room rule (IsGlobalLight): portal-strict with a portal graph = only the geometry of its rooms.
 		bool portalStrict = false;
 		bool portalGraph = false;
+		// (54k) The NiLight is there but hidden (read for the light-input recording only: nothing else is filled and niLight stays null, so the
+		// selection skips it as before). In the struct's tail padding: its size is unchanged.
+		bool hidden = false;
 	};
 
 	/// (46x) The rooms (BSMultiBoundRoom) and portal shared nodes a portal-strict light lights (Light Limit Fix's room nodes).

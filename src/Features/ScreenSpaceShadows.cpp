@@ -352,11 +352,11 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		std::string eventName;
 		const char* tracyName = "SSS - Ray March";
 
-		if (globals::state->frameAnnotations && eyeName) {
+		if (globals::state->FrameAnnotationsOn() && eyeName) {
 			eventName = std::format("SSS - Ray March ({})", eyeName);
 			tracyName = eventName.c_str();
 			globals::state->BeginPerfEvent(eventName);
-		} else if (globals::state->frameAnnotations) {
+		} else if (globals::state->FrameAnnotationsOn()) {
 			globals::state->BeginPerfEvent("SSS - Ray March");
 		}
 
@@ -386,7 +386,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 			context->Dispatch(dispatchData.WaveCount[0], dispatchData.WaveCount[1], dispatchData.WaveCount[2]);
 		}
 
-		if (globals::state->frameAnnotations) {
+		if (globals::state->FrameAnnotationsOn()) {
 			globals::state->EndPerfEvent();
 		}
 	};
@@ -410,7 +410,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 	if (smoothShader) {
 		// (45 SSS) Edge Smoothing: 3x3 depth-aware blur, this frame's ray march only (no history).
 		TracyD3D11Zone(globals::state->tracyCtx, "SSS - Edge Smoothing");
-		if (globals::state->frameAnnotations)
+		if (globals::state->FrameAnnotationsOn())
 			globals::state->BeginPerfEvent("SSS - Edge Smoothing");
 
 		raymarchCB->Update(common);
@@ -425,7 +425,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 
 		context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 
-		if (globals::state->frameAnnotations)
+		if (globals::state->FrameAnnotationsOn())
 			globals::state->EndPerfEvent();
 	}
 

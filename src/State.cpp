@@ -18,6 +18,7 @@
 #include "Features/TerrainHelper.h"
 #include "Features/Upscaling.h"
 #include "Features/VariableRateShading.h"
+#include "Features/RenderDoc.h"  // (54k)
 #include "Menu.h"
 #include "SettingsOverrideManager.h"
 #include "ShaderCache.h"
@@ -211,11 +212,36 @@ void State::Debug()
 		drawCalls[magic_enum::enum_integer(RE::BSShader::Type::Total)]++;
 	}
 
-	if (currentShader && updateShader && frameAnnotations) {
+	if (currentShader && updateShader && frameAnnotationsOn) {
 		BeginPerfEvent(std::format("Draw: CS {}::{:x}::{}", magic_enum::enum_name(currentShader->shaderType.get()), permutationData.PixelShaderDescriptor, currentShader->fxpFilename));
 		SetPerfMarker(std::format("Defines: {}", SIE::ShaderCache::GetDefinesString(*currentShader, permutationData.PixelShaderDescriptor)));
 		EndPerfEvent();
 	}
+}
+
+void State::UpdateFrameAnnotations()
+{
+	// (54k) Once per frame, so that every event begun in a frame is ended in it. The saved setting is the user's; RenderDoc mode adds to it only
+	// while RenderDoc is really loaded.
+	frameAnnotationsForced = globals::features::renderDoc.ForcesFrameAnnotations();
+	const bool on = frameAnnotations || frameAnnotationsForced;
+	if (on != frameAnnotationsOn || (on && !frameAnnotationsLogged)) {
+		frameAnnotationsLogged = true;
+		if (on)
+			logger::warn("[State] Frame Annotations are {}: two formatted strings and a debug marker on every engine draw, a noticeable CPU cost. Off: F11 > Advanced > Developer > Frame Annotations",
+				DescribeFrameAnnotations(on));
+		else
+			logger::info("[State] Frame Annotations are off");
+	}
+	frameAnnotationsOn = on;
+}
+
+std::string State::DescribeFrameAnnotations(bool a_on) const
+{
+	if (!a_on)
+		return "off";
+	std::string text = !frameAnnotations ? "on (forced: RenderDoc is loaded" : frameAnnotationsForced ? "on (the setting, and RenderDoc is loaded" : "on (the setting";
+	return text + (frameAnnotationHooks ? ")" : "; the per-draw markers only after a restart)");
 }
 
 void State::Reset()
@@ -237,6 +263,7 @@ void State::Reset()
 	lastVertexDescriptor = 0;
 	std::memset(&permutationDataPrevious, 0xFF, sizeof(PermutationCB));
 	frameCount++;
+	UpdateFrameAnnotations();
 
 	if (auto* imageSpaceManager = RE::ImageSpaceManager::GetSingleton()) {
 		GET_INSTANCE_MEMBER(BSImagespaceShaderApplyReflections, imageSpaceManager);

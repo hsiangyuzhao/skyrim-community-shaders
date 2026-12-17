@@ -16,6 +16,7 @@
 #include "Menu.h"
 #include "State.h"
 #include "BuildLabel.h"
+#include "Utils/ContextTiming.h"  // (54k)
 #include "Utils/DenoiserTimers.h"
 #include "Utils/DetailTiming.h"
 #include "Utils/EngineTiming.h"
@@ -526,6 +527,27 @@ namespace Util::FrameTrace
 			return a_text;
 		}
 
+		/// (54k) The columns after the (54h) ones: the D3D11 calls nothing timed before, the long calls, the renamed bytes. One list for header and rows.
+		template <class Emit>
+		void ForEachContextColumn(const ContextTiming::Frame& a_c, int a_mode, const Emit& a_emit)
+		{
+			static constexpr const char* kNames[ContextTiming::kKinds] = { "ctx_shaders_ms", "ctx_constants_ms", "ctx_resources_ms", "ctx_samplers_ms", "ctx_input_ms",
+				"ctx_output_ms", "ctx_raster_ms", "ctx_queries_ms", "ctx_other_ms" };
+			const auto ms = [&a_c](float a_v) { return a_c.valid ? std::format("{:.3f}", a_v) : std::string("-1"); };
+			const auto count = [&a_c](std::uint64_t a_v) { return a_c.valid ? std::to_string(a_v) : std::string("-1"); };
+			for (int i = 0; i < ContextTiming::kKinds; ++i)
+				a_emit([&] { return std::string(kNames[i]); }, ms(a_c.ms[i]));
+			a_emit([] { return std::string("ctx_calls"); }, count(a_c.calls));
+			a_emit([] { return std::string("ctx_world_ms"); }, ms(a_c.worldMs));
+			a_emit([] { return std::string("map_discard_mb"); }, ms(static_cast<float>(static_cast<double>(a_c.discardBytes) / (1024.0 * 1024.0))));
+			a_emit([] { return std::string("map_discards"); }, count(a_c.discards));
+			a_emit([] { return std::string("map_no_overwrites"); }, count(a_c.noOverwrites));
+			a_emit([] { return std::string("stall_calls"); }, count(a_c.stalls));
+			a_emit([] { return std::string("stall_calls_ms"); }, ms(a_c.stallMs));
+			a_emit([] { return std::string("stall_list"); }, a_c.stallText);
+			a_emit([] { return std::string("trace_mode"); }, std::to_string(a_mode));
+		}
+
 		/// The one list of the (54h) columns: a_emit(name(), value) per column, for the header line and for every row, so the two can
 		/// not disagree.
 		template <class Emit>
@@ -714,6 +736,8 @@ namespace Util::FrameTrace
 			float sunCascadeGpuMs = -1.0f;
 			std::uint32_t selMirrorMismatch = 0;
 			DetailSample detail;  // (54h)
+			ContextTiming::Frame context;  // (54k)
+			int traceMode = 0;             // (54k) trace_mode
 		};
 
 		struct ReflexTimes
@@ -745,6 +769,9 @@ namespace Util::FrameTrace
 		std::string g_headerRendering;  // (46e) upscaler, resolutions, SSRT / SSGI
 		std::string g_header46o;        // (46o) session uptime, video memory, thread CPU time calibration, stall sampler
 		std::string g_headerDetail;      // (54h) the overlay's state at the start
+		bool g_light = false;       // (54k) this recording runs without the detail timers
+		std::string g_headerMode;  // (54k)
+		uint32_t g_detailRowsTimed = 0;
 		uint32_t g_detailRows = 0, g_detailRowsOverlay = 0;  // (54h) rows, and those with the overlay on screen
 		std::string g_headerFG;         // (46w) frame-generation DLL and MFG Unlocker preset
 		int64_t g_recordStart = 0;
@@ -1082,7 +1109,7 @@ namespace Util::FrameTrace
 		}
 
 		void WriteCsv(std::vector<Row> a_rows, std::unordered_map<uint64_t, ReflexTimes> a_reflex, std::string a_location, std::string a_rayTracing, std::string a_tag,
-			std::string a_latency, std::string a_rendering, std::string a_header46o, std::string a_headerFG, std::string a_headerDetail)
+			std::string a_latency, std::string a_rendering, std::string a_header46o, std::string a_headerFG, std::string a_headerDetail, std::string a_headerMode)
 		{
 			// (54h) Every way out says so on screen.
 			const auto fail = [](const std::string& a_reason) { OnScreenMessage::Show("Frame trace NOT saved: " + a_reason, OnScreenMessage::Kind::Error); };
@@ -1374,6 +1401,7 @@ namespace Util::FrameTrace
 				out << "#   sun_cascade_gpu_ms = the sun shadow cascades' GPU time (frame timeline, -1 when not recording); sel_mirror_mismatch = selector\n";
 				out << "#   Mirror Check frames that differed since the previous row (the old result used on each; (54i) both copies get the same inputs, so\n";
 				out << "#   a light the game changes during the check is not counted here any more).\n";
+				out << "# (54k) trace mode: " << a_headerMode << "\n";
 				out << "# (54h) detail timing: " << a_headerDetail << "\n";
 				out << "# (54h) columns after sel_mirror_mismatch = every other detail timing of the Performance Overlay (-1 = no sample yet, or it did not run):\n";
 				out << "#   ph_<stage>_* = engine stages (GPU ms, render-thread CPU ms, draws); opq_<row>_cpu_ms = the opaque rows' CPU; gp_<effect>_gpu_ms = GPU time per\n";
@@ -1382,6 +1410,14 @@ namespace Util::FrameTrace
 				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
 				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
 				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
+				out << "# (54k) ctx_* = D3D11 immediate-context calls nothing timed before, ms per kind: shader binds, constant buffers, shader resources + UAVs, samplers,\n";
+				out << "#   input assembler, output merger, rasterizer + stream output, queries (Begin / End / SetPredication), other (ClearState, command lists, DrawAuto,\n";
+				out << "#   CopyStructureCount, SetResourceMinLOD); ctx_calls = how many; ctx_world_ms = of which inside eng_world_ms (not in world_driver_ms). None of it is\n";
+				out << "#   in driver_total_ms or driver_misc_ms. map_discard_mb = buffer bytes renamed by WRITE_DISCARD maps (whole buffers; textures are counted only),\n";
+				out << "#   map_discards / map_no_overwrites = those maps. stall_calls / stall_calls_ms = every single D3D11 context or device call of 0.5 ms or more, the\n";
+				out << "#   driver_* / driver_misc_* / dev_create ones included; stall_list names the first 8: call, ms, @ place in the world render (as in the World spike\n";
+				out << "#   log) and / or our pass, the resource's size, MB discarded before it. The video memory of the same row is vram_local_budget_mb / vram_local_usage_mb.\n";
+				out << "#   -1 = not measured (light trace, or the first row). trace_mode = 0 full, 1 light, 2 light but the overlay or a frame save ran the detail timers.\n";
 				out << "frame,t_ms,frame_ms,cpu_frame_ms,cpu_busy_ms,present_wait_ms,reflex_sleep_ms,"
 					   "driver_draw_ms,driver_map_ms,driver_upload_ms,driver_dispatch_ms,driver_flush_ms,driver_total_ms,"
 					   "own_draw_hook_ms,own_setup_geometry_ms,perm_cb_upload_ms,draws,lighting_draws,utility_draws,own_per_draw_us,"
@@ -1484,7 +1520,8 @@ namespace Util::FrameTrace
 				for (const auto& row : Util::kOpaquePhaseRows)
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
-				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h) the last ones now
+				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
+				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1782,6 +1819,11 @@ namespace Util::FrameTrace
 						extra += ',';
 						extra += a_value;
 					});
+					// (54k) The context calls and the long calls, after the (54h) columns (the old last ones).
+					ForEachContextColumn(r.context, r.traceMode, [&extra](const auto&, const std::string& a_value) {
+						extra += ',';
+						extra += a_value;
+					});
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
@@ -1816,9 +1858,11 @@ namespace Util::FrameTrace
 		struct Timed
 		{
 			ID3D11DeviceContext* ctx;
+			const char* name;  // (54k) a long call is listed under it (null: the caller lists it)
+			ID3D11Resource* resource;
 			int64_t start = 0;
-			explicit Timed(ID3D11DeviceContext* a_ctx) :
-				ctx(a_ctx)
+			explicit Timed(ID3D11DeviceContext* a_ctx, const char* a_name, ID3D11Resource* a_resource = nullptr) :
+				ctx(a_ctx), name(a_name), resource(a_resource)
 			{
 				if (g_active && a_ctx == globals::d3d::context)
 					start = Now();
@@ -1837,6 +1881,8 @@ namespace Util::FrameTrace
 					                     C == DriverCall::Flush                                  ? B::Flush :
 					                                                                               B::Submit;
 					EngineTiming::AddPassBlock(kBlock, ms);
+					if (name && ms >= ContextTiming::kStallMs)
+						ContextTiming::NoteCall(name, ms, resource);
 				}
 			}
 		};
@@ -1845,8 +1891,11 @@ namespace Util::FrameTrace
 		/// timed on their own (driver_misc_*), not part of driver_total.
 		struct TimedMisc
 		{
+			const char* name;
+			ID3D11Resource* resource;
 			int64_t start = 0;
-			explicit TimedMisc(ID3D11DeviceContext* a_ctx)
+			explicit TimedMisc(ID3D11DeviceContext* a_ctx, const char* a_name, ID3D11Resource* a_resource = nullptr) :
+				name(a_name), resource(a_resource)
 			{
 				if (g_active && a_ctx == globals::d3d::context)
 					start = Now();
@@ -1860,6 +1909,8 @@ namespace Util::FrameTrace
 					if (WorldTiming::On())
 						WorldTiming::AddDriverMs(ms);
 					EngineTiming::AddPassBlock(EngineTiming::PassBlock::Misc, ms);  // (46n)
+					if (ms >= ContextTiming::kStallMs)
+						ContextTiming::NoteCall(name, ms, resource);
 				}
 			}
 		};
@@ -1867,7 +1918,7 @@ namespace Util::FrameTrace
 		{
 			static HRESULT thunk(ID3D11DeviceContext* This, ID3D11Asynchronous* a, void* d, UINT s, UINT f)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "GetData");
 				if (This != globals::d3d::context)
 					return func(This, a, d, s, f);
 				const uint64_t t0 = __rdtsc();  // (46n) for the pacer
@@ -1881,7 +1932,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11RenderTargetView* v, const FLOAT* c)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "ClearRenderTargetView");
 				func(This, v, c);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1890,7 +1941,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11UnorderedAccessView* v, const UINT* c)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "ClearUnorderedAccessViewUint");
 				func(This, v, c);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1899,7 +1950,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11UnorderedAccessView* v, const FLOAT* c)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "ClearUnorderedAccessViewFloat");
 				func(This, v, c);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1908,7 +1959,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11DepthStencilView* v, UINT f, FLOAT d, UINT8 s)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "ClearDepthStencilView");
 				func(This, v, f, d, s);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1917,7 +1968,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11ShaderResourceView* v)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "GenerateMips");
 				func(This, v);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1926,7 +1977,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, UINT ds, ID3D11Resource* s, UINT ss, DXGI_FORMAT f)
 			{
-				TimedMisc t(This);
+				TimedMisc t(This, "ResolveSubresource", d);
 				func(This, d, ds, s, ss, f);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1936,7 +1987,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, UINT a, UINT b, INT c)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "DrawIndexed");
 				func(This, a, b, c);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -1945,7 +1996,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, UINT a, UINT b)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "Draw");
 				func(This, a, b);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2020,11 +2071,14 @@ namespace Util::FrameTrace
 				const int64_t start = Now();
 				HRESULT hr;
 				{
-					Timed<DriverCall::Map> t(This);
+					Timed<DriverCall::Map> t(This, nullptr);
 					hr = func(This, r, s, m, f, o);
 				}
 				const double mapMs = Ms(Now() - start);
 				NoteMap(r, m, f, mapMs, _ReturnAddress());
+				ContextTiming::NoteMapType(r, m);  // (54k)
+				if (mapMs >= ContextTiming::kStallMs)
+					ContextTiming::NoteCall("Map", mapMs, r, m == D3D11_MAP_WRITE_DISCARD ? " write-discard" : m == D3D11_MAP_WRITE_NO_OVERWRITE ? " write-no-overwrite" : m == D3D11_MAP_READ ? " read" : " write");
 				LatencyPacer::AddD3D11WaitMs(mapMs);  // (46n)
 				return hr;
 			}
@@ -2034,7 +2088,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* r, UINT s)
 			{
-				Timed<DriverCall::Map> t(This);
+				Timed<DriverCall::Map> t(This, "Unmap", r);
 				func(This, r, s);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2043,7 +2097,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, UINT a, UINT b, UINT c, INT d, UINT e)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "DrawIndexedInstanced");
 				func(This, a, b, c, d, e);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2052,7 +2106,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, UINT a, UINT b, UINT c, UINT d)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "DrawInstanced");
 				func(This, a, b, c, d);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2061,7 +2115,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Buffer* a, UINT b)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "DrawIndexedInstancedIndirect");
 				func(This, a, b);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2070,7 +2124,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Buffer* a, UINT b)
 			{
-				Timed<DriverCall::Draw> t(This);
+				Timed<DriverCall::Draw> t(This, "DrawInstancedIndirect");
 				func(This, a, b);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2079,7 +2133,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, UINT a, UINT b, UINT c)
 			{
-				Timed<DriverCall::Dispatch> t(This);
+				Timed<DriverCall::Dispatch> t(This, "Dispatch");
 				func(This, a, b, c);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2088,7 +2142,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Buffer* a, UINT b)
 			{
-				Timed<DriverCall::Dispatch> t(This);
+				Timed<DriverCall::Dispatch> t(This, "DispatchIndirect");
 				func(This, a, b);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2097,7 +2151,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, UINT ds, UINT x, UINT y, UINT z, ID3D11Resource* s, UINT ss, const D3D11_BOX* b)
 			{
-				Timed<DriverCall::Upload> t(This);
+				Timed<DriverCall::Upload> t(This, "CopySubresourceRegion", d);
 				func(This, d, ds, x, y, z, s, ss, b);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2106,7 +2160,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, ID3D11Resource* s)
 			{
-				Timed<DriverCall::Upload> t(This);
+				Timed<DriverCall::Upload> t(This, "CopyResource", d);
 				func(This, d, s);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2115,7 +2169,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This, ID3D11Resource* d, UINT ds, const D3D11_BOX* b, const void* p, UINT rp, UINT dp)
 			{
-				Timed<DriverCall::Upload> t(This);
+				Timed<DriverCall::Upload> t(This, "UpdateSubresource", d);
 				func(This, d, ds, b, p, rp, dp);
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
@@ -2124,7 +2178,7 @@ namespace Util::FrameTrace
 		{
 			static void thunk(ID3D11DeviceContext* This)
 			{
-				Timed<DriverCall::Flush> t(This);
+				Timed<DriverCall::Flush> t(This, "Flush");
 				const uint64_t t0 = __rdtsc();  // (46n) for the pacer
 				func(This);
 				if (This == globals::d3d::context)
@@ -2471,11 +2525,13 @@ namespace Util::FrameTrace
 		stl::detour_vfunc<53, ClearDepthStencilView>(a_context);
 		stl::detour_vfunc<54, GenerateMips>(a_context);
 		stl::detour_vfunc<57, ResolveSubresource>(a_context);
+		ContextTiming::Install(a_context);  // (54k) every other call that does something
 		logger::info("[FrameTrace] D3D11 call timing hooks installed");
 	}
 
 	bool Active() { return g_active; }
 	bool IsRecording() { return g_recording; }
+	bool IsLightRecording() { return g_recording && g_light; }
 
 	double DriverMsSoFar() { return g_frame.driverTotal; }
 
@@ -3055,10 +3111,22 @@ namespace Util::FrameTrace
 					r.kcCaught = s.engineRebinds;
 				}
 				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
-				SampleDetail(r.detail, Util::GpuPhaseTimeline::GetSingleton()->RecordedLastFrame());  // (54h)
-				++g_detailRows;
-				if (DetailTiming::OverlayShown(DetailTiming::Current()))
-					++g_detailRowsOverlay;
+				{
+					const auto detailIn = DetailTiming::Current();
+					const bool overlayShown = DetailTiming::OverlayShown(detailIn);
+					// (54k) A light trace leaves the detail columns at -1 (unless something else made the timers run: counted for the header).
+					if (!g_light || overlayShown || detailIn.capturePending) {
+						SampleDetail(r.detail, Util::GpuPhaseTimeline::GetSingleton()->RecordedLastFrame());  // (54h)
+						++g_detailRowsTimed;
+						r.traceMode = g_light ? 2 : 0;
+					} else {
+						r.traceMode = 1;
+					}
+					++g_detailRows;
+					if (overlayShown)
+						++g_detailRowsOverlay;
+				}
+				r.context = ContextTiming::Take();  // (54k)
 				r.cpuTop = Util::CpuPassTimers::GetSingleton()->TopOfCurrentFrame(3);
 				r.world = std::move(world);
 				r.driverMiscMs = static_cast<float>(g_frame.driverMisc);
@@ -3114,10 +3182,13 @@ namespace Util::FrameTrace
 					const auto& w = r.world;
 					logger::info("[FrameTrace] World spike {:.1f} ms (split {:.1f}): top places [{}] kinds [{}] of which D3D11 {:.2f}, State::Draw {:.2f}, "
 								 "lookup wait {:.2f} ({}), misses {:.2f} ({}), skin {:.2f} ({} chars), shelter {:.2f} ({}), water {:.2f} ({}), creates {:.2f} ({}); "
-								 "passes {} techniques {} draws {}",
+								 "passes {} techniques {} draws {}; VRAM {:.0f} of {:.0f} MB; {}",
 						engine.ms[static_cast<int>(EngineTiming::Seg::World)], w.totalMs, w.top3, w.kindsText, w.driverMs, w.ownDrawMs, w.lookupMs, w.lookups,
 						w.missMs, w.misses, w.skinMs, w.skinActors, w.shelterMs, w.shelterPicks, w.waterMs, w.waterSearches, w.createMs, w.creates, w.passes,
-						w.techniques, r.draws);
+						w.techniques, r.draws, g_vram.usage, g_vram.budget,
+						!r.context.valid ? std::string("other context calls and long calls not measured on this row") :
+										   std::format("other context calls in the world render {:.2f}, discarded {:.1f} MB, long calls [{}]", r.context.worldMs,
+											   static_cast<double>(r.context.discardBytes) / (1024.0 * 1024.0), r.context.stallText.empty() ? "none" : r.context.stallText));
 				}
 				// (46n) cs_passes split: the window, GPU samples that came in early, the spike log (once its GPU samples are in).
 				r.passSinceLoad = passWindow ? g_passSinceLoad : -1;
@@ -3177,6 +3248,7 @@ namespace Util::FrameTrace
 		g_frame = {};
 		g_lastPresentEnd = now;
 		g_active = WantedThisFrame() && g_frequency != 0;
+		ContextTiming::SetOn(g_active && g_recording && !g_light);  // (54k)
 		// (46o) M2: the stall sampler runs only while recording with its switch on.
 		EngineTiming::SetStallSampler(g_recording && globals::features::performanceOverlay.loaded && globals::features::performanceOverlay.settings.StallSampler);
 		if (!g_recording)
@@ -3185,7 +3257,7 @@ namespace Util::FrameTrace
 			g_lastPresentEnd = 0;
 	}
 
-	void StartRecording(float a_seconds)
+	void StartRecording(float a_seconds, bool a_light)
 	{
 		if (g_recording)
 			return;
@@ -3198,11 +3270,16 @@ namespace Util::FrameTrace
 			// (54h) Before g_recording is set: what the overlay itself asks for. Nothing here changes a setting.
 			const auto in = DetailTiming::Current();
 			const auto onOff = [](bool a_on) { return a_on ? "on" : "off"; };
-			g_headerDetail = std::format("forced on for the whole trace, whatever the overlay shows. At start: overlay {}, Show in Overlay {}, Measure time per effect {}, "
+			g_headerDetail = std::format("{}. At start: overlay {}, Show in Overlay {}, Measure time per effect {}, "
 										 "denoiser section {}, Driver wait timing {}; Count Pixels per Material Row {} (opt-in, adds GPU work, never forced)",
+				a_light ? "LIGHT trace: only the pass timers are forced; the others run only on rows where the overlay shows them or a frame save measures (trace_mode 2)" : "forced on for the whole trace, whatever the overlay shows",
 				DetailTiming::OverlayShown(in) ? "on screen" : "not on screen", onOff(in.showInOverlay), onOff(in.measurePerEffect), in.denoiserSection ? "open" : "closed",
 				onOff(in.driverWaitTiming), onOff(Util::GpuPhaseTimeline::GetSingleton()->PixelCountsOn()));
-			g_detailRows = g_detailRowsOverlay = 0;
+			g_detailRows = g_detailRowsOverlay = g_detailRowsTimed = 0;
+			g_light = a_light;
+			g_headerMode = std::format("{}; frame annotations {}", a_light ? "LIGHT (frame times, engine segments, waits, driver_*, GPU frame and pass times: the timers a 53az trace runs with its overlay hidden; not measured, -1: ph_* / opq_*, st_*, dn_*, cs_cpu_*, grass counts, ctx_* and the long calls)" :
+																			 "full (every detail timer)",
+				globals::state->DescribeFrameAnnotations());
 		}
 		g_worldSpikeLogs = 0;
 		// (46p) GPU segment stamps, VRAM window, RT prep spikes start over.
@@ -3265,8 +3342,12 @@ namespace Util::FrameTrace
 					mainDesc.Width, mainDesc.Height, static_cast<int>(mainDesc.Format), magic_enum::enum_name(mainDesc.Format), DescribeOurVramByFeature());
 			}
 		}
-		logger::info("[FrameTrace] Recording {:.0f} s", a_seconds);
-		OnScreenMessage::Show(std::format("Frame trace: recording {:.0f} s", std::clamp(a_seconds, 1.0f, 600.0f)), OnScreenMessage::Kind::Progress);
+		logger::info("[FrameTrace] Recording {:.0f} s ({})", a_seconds, g_headerMode);
+		const bool overlayShown = DetailTiming::OverlayShown(DetailTiming::Current());
+		OnScreenMessage::Show(std::format("{}: recording {:.0f} s{}{}", a_light ? "LIGHT frame trace (no detail timings)" : "Frame trace", std::clamp(a_seconds, 1.0f, 600.0f),
+								  a_light && overlayShown ? " -- the overlay is on screen and measures: hide it and record again" : "",
+								  globals::state->FrameAnnotationsOn() ? " -- Frame Annotations are on (they cost CPU)" : ""),
+			OnScreenMessage::Kind::Progress);
 	}
 
 	void StopRecording()
@@ -3277,9 +3358,9 @@ namespace Util::FrameTrace
 		DrainPassLogs(true);  // (46n) before the rows go to the writer thread
 		g_pendingPassGpu.clear();
 		PollReflex();
-		g_headerDetail += std::format("; overlay on screen on {} of {} rows", g_detailRowsOverlay, g_detailRows);
-		OnScreenMessage::Show(std::format("Frame trace stopped: writing {} frames...", g_rows.size()), OnScreenMessage::Kind::Progress);
-		std::thread(WriteCsv, std::move(g_rows), std::move(g_reflex), g_headerLocation, g_headerRayTracing, g_headerTag, g_headerLatency, g_headerRendering, g_header46o, g_headerFG, g_headerDetail)
+		g_headerDetail += std::format("; overlay on screen on {} of {} rows, detail timers sampled on {}", g_detailRowsOverlay, g_detailRows, g_detailRowsTimed);
+		OnScreenMessage::Show(std::format("{} stopped: writing {} frames...", g_light ? "LIGHT frame trace" : "Frame trace", g_rows.size()), OnScreenMessage::Kind::Progress);
+		std::thread(WriteCsv, std::move(g_rows), std::move(g_reflex), g_headerLocation, g_headerRayTracing, g_headerTag, g_headerLatency, g_headerRendering, g_header46o, g_headerFG, g_headerDetail, g_headerMode)
 			.detach();
 		g_rows = {};
 		g_reflex = {};

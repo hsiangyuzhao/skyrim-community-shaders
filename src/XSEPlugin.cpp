@@ -119,9 +119,10 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 	case SKSE::MessagingInterface::kPostLoadGame:
 	case SKSE::MessagingInterface::kNewGame:
 		{
-			// (49c) Probe (log only): when this arrives against the loading screen of a save load.
+			// (49c) When this arrives against the loading screen of a save load. (54k) And the preparation behind it: SKSE passes the load
+			// function's result as the data pointer itself.
 			if (errors.empty() && message->type == SKSE::MessagingInterface::kPostLoadGame && globals::features::rayTracing.loaded)
-				globals::features::rayTracing.NotePostLoadGame();
+				globals::features::rayTracing.NotePostLoadGame(message->data != nullptr);
 			// (46d) Per-character snow (Advanced Skin) starts afresh with the loaded game.
 			if (errors.empty() && globals::features::skin.loaded)
 				globals::features::skin.OnGameLoaded();
