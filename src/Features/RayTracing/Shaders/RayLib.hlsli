@@ -96,6 +96,9 @@
 #define kPointSlot_BUDGET kAlphaCandidateBudget
 #define kPointSlot_ALPHA(q, f) VisCutBlocks((q).CandidateInstanceID(), (q).CandidatePrimitiveIndex(), (q).CandidateTriangleBarycentrics(), (f), RL_DIR)
 #define kPointSlot_EXHAUST_TEST(q) VisBudgetBlocks((q).CandidateInstanceID(), (q).CandidatePrimitiveIndex(), (q).CandidateTriangleBarycentrics(), RL_DIR)
+// (R7, spec-r6-r8 3.1) Toward a point light: under the new cut-out rule the footprint at a candidate is the cone from the receiver's pixel to the
+// light sample, footprint x (1 - t / tMax) (ray cones, Akenine-Moller et al., RTG ch. 20). Rows toward the sun, and AO / reflection rays: the row's own.
+#define kPointSlot_R7CONE 1
 
 // ---- kAO: RTAO (TraceAOCS). Any-hit Visibility (budget 8; past it half open / open / solid) and the long-ray closest form
 // ClosestBlocker (budget 16; past it incomplete); RL_AlphaBlocks with no texel floor; constant footprint; no-alpha: cut-outs culled. ----

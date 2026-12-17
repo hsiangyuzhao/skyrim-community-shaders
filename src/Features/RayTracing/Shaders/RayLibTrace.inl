@@ -137,12 +137,17 @@ RL_SIGNATURE
 		// g_rlR7Limit); it never spends the kernel's own budget. Records without the bit keep the row's budget and ending below.
 		[branch] if (RL_IsR7(q.CandidateInstanceID()))
 		{
+#	if RL_COL(_R7CONE)
+			const float r7Footprint = (RL_FOOTPRINT) * saturate(1.0 - q.CandidateTriangleRayT() / max(RL_TMAX, 1e-3));  // RayLib.hlsli kPointSlot_R7CONE
+#	else
+			const float r7Footprint = RL_FOOTPRINT;
+#	endif
 			if (r7Left == 0u) {
 				g_rlR7Limit = true;
 				RL_ON_COMMIT
 				q.CommitNonOpaqueTriangleHit();
 				q.Abort();
-			} else if (RL_COL(_ALPHA)(q, RL_FOOTPRINT)) {
+			} else if (RL_COL(_ALPHA)(q, r7Footprint)) {
 #	if RL_COL(_EXHAUST) == RL_EXHAUST_COMMIT_ABORT
 				RL_ON_ACCEPT
 #	else
