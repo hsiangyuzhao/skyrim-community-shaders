@@ -178,6 +178,8 @@ Texture2D<float4> AlphaTextures[kAlphaTextureSlots] : register(t0, space1);
 SamplerState AlphaSampler : register(s0);
 
 // (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the RTAO rule: no texel floor, the copy layers at mip 0.
+// (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here.
+#define RL_ALPHA_SKIP_COPIES
 #include "RayLibAlpha.hlsli"
 #endif
 

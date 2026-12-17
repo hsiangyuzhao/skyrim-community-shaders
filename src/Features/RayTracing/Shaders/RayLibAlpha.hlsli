@@ -11,6 +11,9 @@
 //                          candidate blocks; the statement tells Visibility.hlsli (g_alphaUnread)
 //   RL_ALPHA_DBG(a, thr)   optional debug hook (DebugTools.hlsli DBG_ALPHA)
 //   RL_ALPHA_COVERAGE      define to also emit RL_AlphaCoverage (the coverage value, for Visibility.hlsli's partial-transmission rules)
+//   RL_ALPHA_SKIP_COPIES   define in the binary consumers (AO, fog, reflections; spec-r3-r5 section 1.5): a moded hair record's dropped draw copy
+//                          (Flags bit 3 with a mode in bits 4 - 5) and a duplicate sheet (sheet state 2, the top byte of the triangle's last
+//                          texcoord word) never block: the kept copy and the first sheet are the same triangles. Old records (mode 0) are untouched.
 // The includer declares AlphaInfo, AlphaInfos, AlphaUVs, AlphaLayers, AlphaTextures, AlphaSampler, kAlphaFallbackBit and
 // kAlphaTextureWorld (same names in every kernel, kernel-specific registers) before including this file.
 
@@ -40,6 +43,10 @@ bool RL_AlphaBlocks(uint instanceID, uint primitive, float2 bary, float footprin
 	const uint base = info.UvBase + primitive * 2u;
 	const uint2 c0 = AlphaUVs[base];
 	const uint2 c1 = AlphaUVs[base + 1u];
+#if defined(RL_ALPHA_SKIP_COPIES)
+	if ((info.Flags & 0x30u) != 0u && ((info.Flags & 8u) != 0u || (c1.y >> 24u) == 2u))
+		return false;
+#endif
 	const float w0 = 1.0 - bary.x - bary.y;
 	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * bary.x + UnpackTexcoord(c1.x) * bary.y;
 	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
