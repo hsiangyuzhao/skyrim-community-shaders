@@ -954,9 +954,18 @@
 	float2 bestBary = 0.0;
 #	elif RL_PART == RL_P_BODY
 		const float t = q.CandidateTriangleRayT();
-		if (abs(t - kBodyProbe) >= best)
-			continue;
 		const uint id = q.CandidateInstanceID();
+#if defined(RT_ALPHA)
+		// (R3) A moded hair layer: the receiver is the front-most layer the camera ray meets that passes its record's threshold at mip 0 (the reference's
+		// primary hit, tools\screfrender Primary). The depth buffer's mip-filtered test lies up to ~5 u behind the strands in front of it; with A12
+		// gone those strands would shade the pixel's own visible layer (spec-r3-r5 section 9, phase 2).
+		const bool layerHair = g_visLayersOn && id != 0u && (AlphaInfos[id - 1u].Flags & kAlphaFlagHair) != 0u && (AlphaInfos[id - 1u].Flags & kAlphaModeMask) != 0u;
+		const float score = layerHair ? t - 1.0e4 : abs(t - kBodyProbe);
+#else
+		const float score = abs(t - kBodyProbe);
+#endif
+		if (score >= best)
+			continue;
 #if defined(RECV_CUT_SOLID)  // the sun without RT_ALPHA: the scene takes cut-outs as solid, so does the receiver
 		bool drawn = true;
 #else
@@ -968,7 +977,7 @@
 			float alpha;
 			uint aflags;
 			drawn = true;
-			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), layerHair ? 0.0 : a_footprint, false, alpha, aflags))
 			{
 				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
 				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
@@ -980,7 +989,7 @@
 			continue;
 		}
 		DBG_CAND(q, kVerdictAccepted, kRuleNone);
-		best = abs(t - kBodyProbe);
+		best = score;
 		bestT = t;
 		bestId = id;
 		bestContribution = q.CandidateInstanceContributionToHitGroupIndex();
