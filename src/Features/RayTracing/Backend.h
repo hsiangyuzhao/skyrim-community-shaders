@@ -1588,6 +1588,10 @@ namespace RayTracingRT
 			std::uint32_t worldFine = 0, finePending = 0, fineRefused = 0;
 			std::uint64_t fineBytes = 0;
 		};
+		/// (D9-55) Whether the D3D11 views of alpha sources larger than the 256 copy are kept after it is made (their 1024 copy may follow): only
+		/// while Foliage (R7) is switched on, so the default path holds none. Turning it off lets the kept views go; such a texture keeps its 256
+		/// copy if the switch comes back (its 1024 copy is then refused and counted).
+		void SetAlphaSourcesKept(bool a_keep);
 		[[nodiscard]] AlphaRuleStatus GetAlphaRuleStatus() const
 		{
 			std::scoped_lock alphaLock(alphaTexMutex_);
@@ -2804,6 +2808,7 @@ namespace RayTracingRT
 		std::vector<DeferredFree> retiredFineSlots_;
 		std::uint32_t fineLive_ = 0, fineRefused_ = 0;
 		std::uint64_t fineBytes_ = 0;
+		bool keepAlphaSources_ = false;  // (D9-55) SetAlphaSourcesKept
 		bool fineRule_ = false;  // the last ApplyAlphaRules had the world rule: new textures queue their 1024 copy at once
 		bool RecordFineCopy(AlphaTextureEntry& a_entry, ID3D11ComputeShader* a_shader);
 		void ReleaseFineCopy(AlphaTextureEntry& a_entry);

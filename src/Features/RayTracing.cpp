@@ -2774,6 +2774,7 @@ void RayTracing::RunEarlyPrep()
 		// (46g) Leftovers in the black screen get the larger budgets (nothing visible yet).
 		input.buildCpuMs = blackScreen ? kBlackBuildCpuMs : 0.0f;
 		input.skinUploadCpuMs = blackScreen ? kBlackSkinUploadCpuMs : 0.0f;
+		backend.SetAlphaSourcesKept(FamilyRuns(Family::kFoliage));  // (D9-55) views of large alpha sources only while Foliage (R7) runs
 		input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur)
 		FillWind(input);  // (47l)
 		earlyThisFrame = backend.PrepareFrame(input);
@@ -4246,6 +4247,7 @@ void RayTracing::RunFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	backend.SetAlphaSourcesKept(FamilyRuns(Family::kFoliage));  // (D9-55) views of large alpha sources only while Foliage (R7) runs
 	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
@@ -4511,6 +4513,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	backend.SetAlphaSourcesKept(FamilyRuns(Family::kFoliage));  // (D9-55) views of large alpha sources only while Foliage (R7) runs
 	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)
@@ -11654,6 +11657,7 @@ void RayTracing::RunInteriorFrame()
 	SnapshotTrace(input);  // (54b) the scene snapshot's trace-time sections (only on its firing frame)
 	if (flightRecorderOn) [[unlikely]]
 		NoteFlightWords(input);  // (54e) the flight recorder: this frame's trace switch words
+	backend.SetAlphaSourcesKept(FamilyRuns(Family::kFoliage));  // (D9-55) views of large alpha sources only while Foliage (R7) runs
 	input.alphaRules = AlphaRuleInput();  // (R3 / R4; R7 world cut-outs and fur) the records' alpha material rule
 	const bool traced = backend.ExecuteFrame(input);
 	NoteDebugTools(input, traced);  // (53z)

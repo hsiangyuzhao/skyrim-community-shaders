@@ -438,8 +438,8 @@ namespace RayTracingRT
 				context->Dispatch((side + 7) / 8, (side + 7) / 8, 1);
 			}
 			entry.ready = true;
-			if (entry.sourceSize <= kAlphaLayerSize)
-				entry.view11.Reset();  // (R7 Q8) larger sources keep their view: the world rule may ask for their 1024 copy later
+			if (entry.sourceSize <= kAlphaLayerSize || !keepAlphaSources_)
+				entry.view11.Reset();  // (R7 Q8, D9-55) larger sources keep their view only while Foliage (R7) runs (their 1024 copy may follow); with it off nothing is held
 			++made;
 		}
 		// (R7 Q8) The 1024 copies, each weighing 4 of a_max (16 x the texels of a 256 copy, plus a texture creation), after the 256 ones (which
@@ -468,6 +468,17 @@ namespace RayTracingRT
 		context->CSSetShader(nullptr, nullptr, 0);
 		if (made)
 			UpdateAlphaTextureStats();
+	}
+
+	void Backend::SetAlphaSourcesKept(bool a_keep)
+	{
+		std::scoped_lock alphaLock(alphaTexMutex_);
+		if (keepAlphaSources_ && !a_keep) {
+			for (auto& entry : alphaTextures_)
+				if (entry.live && entry.ready)
+					entry.view11.Reset();  // (D9-55) Foliage (R7) switched off: nothing kept for 1024 copies
+		}
+		keepAlphaSources_ = a_keep;
 	}
 
 	bool Backend::RecordFineCopy(AlphaTextureEntry& a_entry, ID3D11ComputeShader* a_shader)
@@ -580,6 +591,7 @@ namespace RayTracingRT
 		a_entry.fineSize = size;
 		a_entry.fineMips = mips;
 		a_entry.fineReady = true;
+		a_entry.view11.Reset();  // (D9-55) the source view has done its work
 		++fineLive_;
 		fineBytes_ += a_entry.fineBytes;
 		++alphaInfoVersion_;  // ApplyAlphaRules points the world records at it on the next frame (after this D3D11 work, which the trace waits for)
