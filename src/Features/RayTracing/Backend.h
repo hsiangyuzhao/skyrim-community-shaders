@@ -2339,9 +2339,20 @@ namespace RayTracingRT
 		std::atomic<std::uint32_t> worldSheetChecked_{ 0 }, worldSheetShapes_{ 0 }, worldSheetMaxByte_{ 0 };
 		std::uint32_t worldSheetLive_[2] = { 0, 0 };
 		// (fix54m F4) The world surface records (WorldSurfaceLayout.h; BackendNormals.cpp): one default-heap buffer of kWorldSurfBytes, a range per
-		// opaque BLAS with curved triangles for its life (best fit, AttrRangeAllocator in 16-byte units), uploaded with its build.
+		// opaque BLAS with curved triangles for its life (best fit, AttrRangeAllocator in 16-byte units), uploaded with its build. Starts at
+		// kWorldSurfBytes and grows by kWorldSurfStep up to kWorldSurfMaxBytes as the attributes do (48g): a range that does not fit, or over 75 % in
+		// use, makes a bigger buffer that takes over at the next BuildQueued (old content copied first: every range keeps its offset).
 		static constexpr std::uint64_t kWorldSurfBytes = 64ull << 20;
+		static constexpr std::uint64_t kWorldSurfStep = 32ull << 20;
+		static constexpr std::uint64_t kWorldSurfMaxBytes = 256ull << 20;
 		ComPtr<ID3D12Resource> worldSurf_;
+		ComPtr<ID3D12Resource> worldSurfNext_;  // the grown buffer, taking over at the next BuildQueued
+		std::uint64_t worldSurfLiveBytes_ = 0;   // worldSurf_'s size (what the shaders see)
+		std::uint64_t worldSurfBytes_ = 0;       // the capacity the allocator hands out (worldSurfNext_'s size while one is pending)
+		std::uint32_t worldSurfGrowths_ = 0;
+		bool worldSurfGrowFailed_ = false;
+		bool GrowWorldSurf(const char* a_why);
+		void RecordWorldSurfGrowth(ID3D12GraphicsCommandList4* a_list);
 		AttrRangeAllocator worldSurfAlloc_;
 		bool worldSurfFailed_ = false;
 		std::uint64_t worldSurfUsed_ = 0;  // 16-byte units

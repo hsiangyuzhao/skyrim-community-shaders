@@ -3796,6 +3796,8 @@ namespace RayTracingRT
 		reflectMatLastFrame_ = false;
 		attr_.Reset();  // the GPU is done (or the process ends): no retire
 		worldSurf_.Reset();  // (fix54m F4) likewise
+		worldSurfNext_.Reset();
+		worldSurfLiveBytes_ = worldSurfBytes_ = 0;
 		worldSurfAlloc_.Reset(0);
 		retiredWorldSurf_.clear();
 		worldSurfUsed_ = worldSurfBlocks_ = worldSurfRecords_ = worldSurfTriangles_ = 0;
@@ -4935,6 +4937,7 @@ namespace RayTracingRT
 		std::uint32_t built = 0;
 		std::vector<std::uint32_t> slots;
 		RecordAttributeGrowth(a_list);  // (48g) before any attribute upload of this batch (they may use the grown range)
+		RecordWorldSurfGrowth(a_list);  // (fix54m F4) likewise for the world surface records
 		if (!buildQueue_.empty() && (asPool_.failed || uploadPool_.failed)) {
 			// Out of video memory for a new block: as when a BLAS buffer could not be created before 46g.
 			Fail(asPool_.failed ? "BLAS pool block" : "upload pool block", E_OUTOFMEMORY);

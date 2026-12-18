@@ -282,6 +282,7 @@ namespace RayTracingRT
 		if (a_count == 0 || worldSurfFailed_ || !ready_ || failed_)
 			return false;
 		if (!worldSurf_) {
+			worldSurfLiveBytes_ = worldSurfBytes_ = kWorldSurfBytes;
 			worldSurf_ = CreateBuffer(kWorldSurfBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
 			if (!worldSurf_) {
 				worldSurfFailed_ = true;
@@ -292,13 +293,56 @@ namespace RayTracingRT
 			worldSurfAlloc_.Reset(static_cast<std::uint32_t>(kWorldSurfBytes / 16));
 			worldSurfUsed_ = 0;
 		}
-		if (!worldSurfAlloc_.Allocate(a_count, o_offset)) {
+		if (!worldSurfAlloc_.Allocate(a_count, o_offset) && !(GrowWorldSurf("a range did not fit") && worldSurfAlloc_.Allocate(a_count, o_offset))) {
 			++worldSurfRefused_;
 			return false;
 		}
 		worldSurfUsed_ += a_count;
+		if (worldSurfUsed_ * 16 > worldSurfBytes_ * 3 / 4)
+			GrowWorldSurf("over 75 % in use");
 		worldSurfPeak_ = std::max(worldSurfPeak_, worldSurfUsed_);
 		return true;
+	}
+
+	bool Backend::GrowWorldSurf(const char* a_why)
+	{
+		// A bigger buffer (+ kWorldSurfStep, up to kWorldSurfMaxBytes); one still pending (nothing uploaded into it yet: the uploads come after the
+		// copy in BuildQueued) is replaced by the bigger one.
+		if (!worldSurf_ || worldSurfGrowFailed_ || worldSurfBytes_ >= kWorldSurfMaxBytes)
+			return false;
+		const std::uint64_t bytes = std::min<std::uint64_t>(worldSurfBytes_ + kWorldSurfStep, kWorldSurfMaxBytes);
+		auto next = CreateBuffer(bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, false);
+		if (!next) {
+			worldSurfGrowFailed_ = true;
+			logger::warn("[RayTracing] World smooth start: could not grow the world surface buffer to {} MB; it stays at {} MB", bytes >> 20, worldSurfBytes_ >> 20);
+			return false;
+		}
+		next->SetName(L"CS RayTracing world surface records");
+		worldSurfNext_ = std::move(next);
+		worldSurfBytes_ = bytes;
+		worldSurfAlloc_.Grow(static_cast<std::uint32_t>(bytes / 16));
+		++worldSurfGrowths_;
+		logger::info("[RayTracing] World smooth start: world surface buffer grown to {} MB ({}; {:.1f} MB in use)", bytes >> 20, a_why,
+			static_cast<double>(worldSurfUsed_) * 16.0 / (1024.0 * 1024.0));
+		return true;
+	}
+
+	void Backend::RecordWorldSurfGrowth(ID3D12GraphicsCommandList4* a_list)
+	{
+		// The pending bigger buffer takes over: copy the old content (every range keeps its offset), retire the old buffer (as RecordAttributeGrowth).
+		if (!worldSurfNext_ || !worldSurf_ || !a_list)
+			return;
+		D3D12_RESOURCE_BARRIER before[2] = { Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+			Transition(worldSurfNext_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST) };
+		a_list->ResourceBarrier(2, before);
+		a_list->CopyBufferRegion(worldSurfNext_.Get(), 0, worldSurf_.Get(), 0, worldSurfLiveBytes_);
+		D3D12_RESOURCE_BARRIER after[2] = { Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+			Transition(worldSurfNext_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) };
+		a_list->ResourceBarrier(2, after);
+		Retire(worldSurf_, 0, nullptr);
+		worldSurf_ = std::move(worldSurfNext_);
+		worldSurfNext_.Reset();
+		worldSurfLiveBytes_ = worldSurfBytes_;
 	}
 
 	void Backend::FreeWorldSurf(std::uint32_t a_offset, std::uint32_t a_count)
@@ -368,7 +412,7 @@ namespace RayTracingRT
 		raw.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
 		raw.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
-		raw.Buffer.NumElements = static_cast<UINT>(kWorldSurfBytes / 4);
+		raw.Buffer.NumElements = static_cast<UINT>(worldSurfLiveBytes_ / 4);
 		device_->CreateShaderResourceView(worldSurf_.Get(), &raw, StagingCpu(kDynWorldSurf));
 		raw.Buffer.NumElements = a_context.worldSurfIndexCapacity;
 		device_->CreateShaderResourceView(a_context.worldSurfIndex.Get(), &raw, StagingCpu(kDynWorldSurfIndex));
@@ -380,8 +424,8 @@ namespace RayTracingRT
 			return "the world surface buffer could not be made: world surfaces start flat.";
 		const double mb = static_cast<double>(worldSurfUsed_) * 16.0 / (1024.0 * 1024.0);
 		const double peak = static_cast<double>(worldSurfPeak_) * 16.0 / (1024.0 * 1024.0);
-		std::string s = std::format("{} world shapes with curved triangles, {} of their {} triangles curved; records {:.1f} MB in use (peak {:.1f}) of {} MB",
-			worldSurfBlocks_, worldSurfRecords_, worldSurfTriangles_, mb, peak, kWorldSurfBytes >> 20);
+		std::string s = std::format("{} world shapes with curved triangles, {} of their {} triangles curved; records {:.1f} MB in use (peak {:.1f}) of {} MB (grown {} times)",
+			worldSurfBlocks_, worldSurfRecords_, worldSurfTriangles_, mb, peak, worldSurfBytes_ >> 20, worldSurfGrowths_);
 		if (worldSurfRefused_)
 			s += std::format("; {} shapes did not fit (they start flat)", worldSurfRefused_);
 		if (worldSurfNoNormals_)

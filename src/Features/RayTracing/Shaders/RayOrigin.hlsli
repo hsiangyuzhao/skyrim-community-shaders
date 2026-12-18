@@ -56,6 +56,7 @@ static uint g_roFix = 0u;
 static const uint kRoFixSheet = 1u;   // "Ray Start: Own Reversed Sheet": a restarted ray passes its own shape's flipped twin sheet within the shape's gap
 static const uint kRoFixTrust = 2u;   // "Ray Start: Trust the Traced Triangle": when the own triangle is found, its facing alone decides the dark side
 static const uint kRoFixSmooth = 4u;  // (F4) "Ray Start: Smooth Start on World Surfaces": a curved triangle facing away starts on its smooth surface (RoSmoothStart)
+static const float kRoSmoothReach = 64.0;  // (F4) the smooth start looks up blocks up to this x the own tolerance (rays down to ~1 degree off the facet)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two
 // sheets cross by up to the shape's measured gap g the inner one shadows the visible one. The restarted ray (and only it: g_roSheetOrigin) ignores
@@ -166,7 +167,11 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	o_origin = g_ownP;
 	o_skip = 0.0;
 	const float tol = kOwnTolerance + g_roDepthErr;
-	if (!(a_t < 8.0 * tol))  // the own plane is tol away: farther only for rays within 7 degrees of it
+	const bool nearStart = a_t < 8.0 * tol;  // the own plane is tol away: farther only for rays within 7 degrees of it
+	// (fix54m F4) The smooth start's cases are grazing by nature (a facet turned slightly away from the light: the start's own plane is met at
+	// tol / |cos|): with the switch on, blocks up to kRoSmoothReach x tol (about 1 degree) are looked up too, for RoSmoothStart only.
+	const bool smoothReach = (g_roFix & kRoFixSmooth) != 0u && a_t < kRoSmoothReach * tol;
+	if (!nearStart && !smoothReach)
 		return false;
 	[branch] if (g_ownState == 0u)
 	{
@@ -251,6 +256,8 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 		}
 	}
 #endif
+	if (!nearStart)
+		return false;  // (fix54m F4) past the 8 tol reach: only the smooth start restarts it
 	const bool trust = (g_roFix & kRoFixTrust) != 0u && found;
 	if ((trust || side <= 0.0) && (g_ownState & kOwnCut) == 0u && !facing)
 		return false;
