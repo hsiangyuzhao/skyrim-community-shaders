@@ -448,6 +448,21 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 }
 #endif
 
+// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when the word has kRulesRayStart), as TraceReflectCS: the old
+// variants see none of the new rules' bits (they are only ever set with kRulesRayStart: RayTracing::TraceRulesWord), so their new code folds
+// away; the new variants see kRulesRayStart always, so the old start rules fold away. The SUN_DEBUG variants keep both at run time.
+uint SunRulesWord()
+{
+	const uint w = uint(C.Params.y) >> 10u;
+#if defined(RT_NEW_RULES)
+	return w | kRulesRayStart;
+#elif defined(SUN_DEBUG)
+	return w;
+#else
+	return w & ~(kRulesRayStart | kRulesCharTable | kRulesCarried | kRulesMarks);
+#endif
+}
+
 // (53ay) The sun ray's start: on an opaque character receiver with a smooth (or flat) start under kVisAyHorizon, offset from the Hanika-lifted
 // surface along its interpolated normal (not the 1-pixel depth normal: one facet's, which flipped whole triangles at a grazing sun).
 float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
@@ -461,7 +476,7 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 		return SceneStart(P, N, g_roDepthErr);
 	}
 #else
-	[branch] if (((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u)
+	[branch] if ((SunRulesWord() & kRulesRayStart) != 0u)
 	{
 		g_ownP = P;
 		g_ownN = N;
@@ -563,7 +578,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 #if defined(RT_CHARACTERS)
 	const bool worldPixel = newRules && !RecvIsCharacter(g_sunRecv);
 #else
-	const bool worldPixel = ((uint(C.Params.y) >> 10u) & kRulesRayStart) != 0u;
+	const bool worldPixel = (SunRulesWord() & kRulesRayStart) != 0u;
 #endif
 	float3 again;
 	[branch] if (worldPixel && blocked && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
@@ -783,7 +798,7 @@ groupshared float gsT[64];
 	// (53ay) Params.y = the frame (0 - 1023) + 1024 x the "Own Body Shadows: 53ay Rules" word (Visibility.hlsli g_visAy).
 	const uint frame = uint(C.Params.y) & 1023u;
 #if defined(RT_CHARACTERS)
-	g_visAy = uint(C.Params.y) >> 10u;
+	g_visAy = SunRulesWord();  // (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #endif
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (every sun variant)

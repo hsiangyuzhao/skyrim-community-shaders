@@ -2874,6 +2874,7 @@ namespace RayTracingRT
 		void StageNullCharSurface();
 		ComPtr<ID3D12PipelineState> charPipeline_;       // TraceShadowsCS with RT_CHARACTERS
 		ComPtr<ID3D12PipelineState> charAlphaPipeline_;  // ... and RT_ALPHA
+		ComPtr<ID3D12PipelineState> sunRulesPipeline_[4];  // (D9-56) the RT_NEW_RULES twins: [plain, alpha, characters, characters + alpha]
 		std::vector<SkinShape> skins_;
 		std::vector<SkinHandle> freeSkins_;
 		std::deque<SkinHandle> skinUploadQueue_;
@@ -3075,6 +3076,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> aoRootSignature_;
 		ComPtr<ID3D12PipelineState> aoPipeline_;
 		ComPtr<ID3D12PipelineState> aoAlphaPipeline_;
+		ComPtr<ID3D12PipelineState> aoRulesPipeline_[2];  // (D9-56) the RT_NEW_RULES twins: [plain, alpha]
 		SharedTexture aoRaw_;
 		SharedTexture aoNormal_;  // (47j) RTAO: Smooth Normals (R32_FLOAT, packed octahedral normal)
 		SharedTexture aoBent_;    // (49a) RT Specular Occlusion: TraceAOCS u2 (RGBA8, D3D12 writes, D3D11 reads)

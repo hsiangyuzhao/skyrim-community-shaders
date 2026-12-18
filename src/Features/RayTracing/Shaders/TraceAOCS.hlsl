@@ -445,7 +445,13 @@ uint2 SwizzledGroup(uint2 a_group)
 	const int2 p = int2(SwizzledGroup(gid.xy) * kGroupSize + gtid.xy);
 	if (any(float2(p) >= C.RenderSize.xy))
 		return;
-	const uint flags = asuint(C.Params.y);
+	// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when kFlagRayStart is set), as TraceReflectCS: the old variants
+	// see none of the new rules' flags (set only with kFlagRayStart: RayTracing.cpp kAOTrace*), the new ones always see kFlagRayStart.
+#if defined(RT_NEW_RULES)
+	const uint flags = asuint(C.Params.y) | kFlagRayStart;
+#else
+	const uint flags = asuint(C.Params.y) & ~(kFlagRayStart | kFlagCharTable | kFlagActorMarks);
+#endif
 	const float depth = abs(DepthMask[p]);
 	uint rays = 0u;
 	float4 result = float4(1.0, 0.0, 0.4, 1.0);  // (47n) .b: far weight 1 (x 0.4), not traced

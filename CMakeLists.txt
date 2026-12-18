@@ -545,6 +545,30 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
     )
     list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
 endforeach()
+# (D9-56) The new rules' twins of the sun and RTAO kernels (RT_NEW_RULES), as the reflection kernel's: each variant compiles one arm only.
+foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DRT_ALPHA=1" "ShadowsCharRules;Shadows;-DRT_CHARACTERS=1"
+        "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1")
+    list(GET _cs_rules_variant 0 _cs_rules_name)
+    list(GET _cs_rules_variant 1 _cs_rules_kernel)
+    list(SUBLIST _cs_rules_variant 2 -1 _cs_rules_defines)
+    list(REMOVE_ITEM _cs_rules_defines "")
+    if(_cs_rules_kernel STREQUAL "AO")
+        set(_cs_rules_source "${CS_RT_AO_SHADER_SOURCE}")
+    else()
+        set(_cs_rules_source "${CS_RT_SHADER_SOURCE}")
+    endif()
+    set(_cs_rules_header "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/Trace${_cs_rules_name}CS.dxil.h")
+    add_custom_command(
+        OUTPUT "${_cs_rules_header}"
+        COMMAND
+            "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect ${_cs_rules_defines} -DRT_NEW_RULES=1 -Fh
+            "${_cs_rules_header}" -Vn g_Trace${_cs_rules_name}CS "${_cs_rules_source}"
+        DEPENDS "${_cs_rules_source}" ${CS_RT_VISIBILITY_INCLUDE}
+        COMMENT "Compiling Ray Tracing DXIL (Trace${_cs_rules_name}CS, cs_6_5)"
+        VERBATIM
+    )
+    list(APPEND CS_RT_RULES_SHADER_HEADERS "${_cs_rules_header}")
+endforeach()
 # (49b) RT fog: one occlusion ray per froxel toward the sun (and, with FOG_LIGHTS, per half-resolution froxel toward its four
 # strongest point-light sources), its own list after the reflection list (fourth fence); read by the volumetric fog a frame later.
 set(CS_RT_FOG_SHADER_SOURCE
