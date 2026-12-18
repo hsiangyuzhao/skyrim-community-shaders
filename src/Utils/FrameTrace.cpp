@@ -1204,6 +1204,10 @@ namespace Util::FrameTrace
 				out << "#   evaluate on its D3D12 list (timestamps, a few evaluates old; -1 = none).\n";
 				out << "# (D2 cost audit) water_own_gpu_ms = Water This Frame's own lights on the D3D12 queue (inside rt_fog_gpu_ms; a few frames old); water_gpu_ms =\n";
 				out << "#   that + the water surface pass (D3D11). -1 = not run. Recorded whatever the overlay shows.\n";
+				out << "# (54m) rt_ch_face_* = Characters: Sync Faces Every Frame: faces followed / changed / synced / left for next frame by the vertex budget,\n";
+				out << "#   synced vertices and upload KB, CPU ms of the whole-face reads and compares (summed over the read lanes) and of the uploads; their GPU\n";
+				out << "#   cost is in rt_skin_gpu_ms (the synced face is skinned and its character refit that frame). rt_skin_rest_uploads = rest-position uploads\n";
+				out << "#   the backend recorded last frame (old refresh + face sync). -1 = switch off / not run. Recorded whatever the overlay shows.\n";
 				out << "# (46g) rt_phase also 3 = black screen before the hand-off. rt_black = the black screen after a loading screen (Fader Menu open);\n";
 				out << "#   rt_since_close_ms = ms since the loading screen closed (-1 = no transition); rt_handoff = 1 on the frame every ready cell / object switched\n";
 				out << "#   from the shadow map to RT (one global switch per transition); rt_held_ready / rt_held_pending = items held back then (-1 = no hold).\n";
@@ -1543,7 +1547,9 @@ namespace Util::FrameTrace
 				       "water_surface_cpu_ms,water_surface_copy_ms,water_surface_copy_kb,water_surface_gpu_ms,water_surface_shapes";  // (R8)
 				out << ",r9_bits,r9_tilesmooth_gpu_ms,pv2_mv_px,pv2_mv_l1,pv2_mv_l3,pv2_mv_l7,pv2_mv_l15,pv2_mvc_l1,pv2_st_l1,pv2_gap_mv,pv2_gap_st,pv2_clip_mv,"
 				       "pv2_tel_age,ups_eval_gpu_ms";  // (R9)
-				out << ",water_own_gpu_ms,water_gpu_ms";  // (D2 cost audit) the last ones now
+				out << ",water_own_gpu_ms,water_gpu_ms";  // (D2 cost audit)
+				out << ",rt_ch_face_checked,rt_ch_face_changed,rt_ch_face_synced,rt_ch_face_deferred,rt_ch_face_vertices,rt_ch_face_kb,rt_ch_face_read_ms,"
+				       "rt_ch_face_apply_ms,rt_skin_rest_uploads";  // (54m) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1857,6 +1863,9 @@ namespace Util::FrameTrace
 						r.rt.upsEvalGpuMs);
 					// (D2 cost audit) after the (R9) columns (the old last ones).
 					extra += std::format(",{:.3f},{:.3f}", r.rt.waterOwnGpuMs, r.rt.waterGpuMs);
+					// (54m) Sync Faces Every Frame, after the (D2 cost audit) columns (the old last ones).
+					extra += std::format(",{},{},{},{},{},{:.1f},{:.3f},{:.3f},{}", r.rt.chFaceChecked, r.rt.chFaceChanged, r.rt.chFaceSynced, r.rt.chFaceDeferred,
+						r.rt.chFaceVertices, r.rt.chFaceKb, r.rt.chFaceReadMs, r.rt.chFaceApplyMs, r.rt.skinRestUploads);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

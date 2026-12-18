@@ -1236,6 +1236,25 @@ namespace RayTracingCharacters
 			if (shape->freshOk)
 				a_actor.bonesRead += static_cast<std::uint32_t>(shape->bones.size());
 		}
+		// (54m) Sync Faces Every Frame: the whole morphed position buffer (under the engine's lock), compared bit for bit with what the ray
+		// tracer holds. A few thousand vertices: a copy and a memcmp, on this read lane.
+		bool anyFace = false;
+		for (const auto& shape : a_actor.shapes)
+			anyFace = anyFace || shape->faceSync;
+		if (anyFace) {
+			const std::int64_t faceStart = Qpc();
+			for (auto& shape : a_actor.shapes) {
+				if (!shape->faceSync)
+					continue;
+				if (!ReadRestPositions(shape->geometry.get(), shape->vertices, shape->faceRead)) {
+					shape->faceDirty = false;
+					continue;
+				}
+				shape->faceDirty = shape->faceHeld.size() != shape->faceRead.size() ||
+				                   std::memcmp(shape->faceHeld.data(), shape->faceRead.data(), shape->faceRead.size() * sizeof(float)) != 0;
+			}
+			a_actor.faceReadMs = static_cast<double>(Qpc() - faceStart) * QpcMs();
+		}
 		a_actor.readOk = true;
 	}
 
@@ -1581,6 +1600,68 @@ namespace RayTracingCharacters
 		return shape;
 	}
 
+	void Characters::SyncFaces(RayTracingRT::Backend& a_backend)
+	{
+		// (54m) Deforming geometry in production RT updates its BLAS every frame it deforms (NVIDIA RTX best practices: refit deforming BLASes per
+		// frame; UE5: skinned / morph-target meshes update their RT geometry every frame; DXR PERFORM_UPDATE). Here: the new rest positions go into
+		// the shape's own range (UpdateSkinRest), which makes this frame skin the shape (SkinRestStale) and refit its actor's merged BLAS. The
+		// per-frame cost is bounded in vertices (stable over average), nearest first; a face that waited moves up one rank per frame it waited.
+		const std::int64_t start = Qpc();
+		struct Pending
+		{
+			float key;
+			Actor* actor;
+			Shape* shape;
+		};
+		static thread_local std::vector<Pending> pending;
+		pending.clear();
+		for (auto& actor : actors_) {
+			if (!actor->readOk)
+				continue;
+			for (auto& shape : actor->shapes) {
+				if (!shape->faceSync)
+					continue;
+				++stats_.faceChecked;
+				if (!shape->faceDirty)
+					continue;
+				++stats_.faceChanged;
+				pending.push_back({ actor->player ? 0.0f : actor->distance / (1.0f + static_cast<float>(shape->faceWait)), actor.get(), shape.get() });
+			}
+		}
+		std::stable_sort(pending.begin(), pending.end(), [](const Pending& a, const Pending& b) { return a.key < b.key; });
+		std::uint32_t vertices = 0;
+		for (const auto& entry : pending) {
+			auto& shape = *entry.shape;
+			// The first face always goes (one face is never over the budget); then within it.
+			if (vertices > 0 && vertices + shape.vertices > kFaceSyncVertexBudget) {
+				++shape.faceWait;
+				++stats_.faceDeferred;
+				continue;
+			}
+			if (!a_backend.UpdateSkinRest(shape.handle, shape.faceRead.data(), shape.vertices)) {
+				shape.faceDirty = false;  // not taken (not live / not kept / a value out of range): tried again next frame from a new read
+				continue;
+			}
+			vertices += shape.vertices;
+			shape.faceHeld.swap(shape.faceRead);
+			shape.faceDirty = false;
+			shape.faceWait = 0;
+			// (S1.1b) The twin samples follow the new rest positions (as the old refresh path and the Backend's UpdateSkinRest do).
+			if (shape.twinSamplesOk) {
+				for (std::uint32_t i = 0; i < RayTracingRT::kHairTwinSamples; ++i) {
+					const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * shape.vertices / (RayTracingRT::kHairTwinSamples * 2);
+					std::copy_n(shape.faceHeld.data() + v * 3, 3, shape.twinSamples + i * 3);
+				}
+				entry.actor->twinsDirty = true;
+			}
+			++stats_.faceSynced;
+			++stats_.faceSyncedTotal;
+			stats_.faceLastSyncFrame = frame_;
+		}
+		stats_.faceSyncedVertices = vertices;
+		stats_.faceApplyMs = static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
+	}
+
 	void Characters::Update(RayTracingRT::Backend& a_backend, const float a_rect[4], double a_budgetMs, std::uint32_t a_maxCaptures, const RE::NiPoint3* a_eye)
 	{
 		const std::int64_t start = Qpc();
@@ -1740,6 +1821,29 @@ namespace RayTracingCharacters
 				actor->bodyOnly = false;
 			stats_.bodyOnlyActors += actor->bodyOnly ? 1 : 0;
 		}
+		// (54m) Sync Faces Every Frame: which faces the read lanes read whole this frame. The band is the NPC rule's (the player, and NPCs that
+		// keep all their parts: the distance up to which a character is traced in full detail is the one up to which its expression matters),
+		// minus NPCs the 47u skip keeps culled (their BLASes are not refit). A face = a shape whose morphed positions its capture read (Shape::face)
+		// and whose rest copy the backend kept (Update in Place).
+		stats_.faceChecked = stats_.faceChanged = stats_.faceSynced = stats_.faceDeferred = stats_.faceSyncedVertices = 0;
+		stats_.faceReadMs = stats_.faceApplyMs = 0.0f;
+		for (auto& actor : actors_) {
+			const float d = std::sqrt(eye.GetSquaredDistance(actor->ref->GetPosition()));
+			actor->distance = std::isfinite(d) ? d : kLeaveDistance;
+			actor->faceReadMs = 0.0;
+			const bool band = faceSync_ && inPlace_ && refreshShapes_ && !actor->bodyOnly && (actor->player || actor->outsideFrames < kCullAfterFrames);
+			for (auto& shape : actor->shapes) {
+				shape->faceSync = band && shape->face && shape->vertices > 0 && a_backend.SkinRestKept(shape->handle);
+				shape->faceDirty = false;
+				if (!shape->faceSync) {
+					shape->faceWait = 0;
+					if (!shape->faceHeld.empty()) {  // left the band: what it holds is not followed any more
+						shape->faceHeld = {};
+						shape->faceRead = {};
+					}
+				}
+			}
+		}
 		stats_.candidatesMs = msSince(start);
 
 		// 3a. (46m) The per-actor reads (shapes, bone matrices) on the read lanes, joined here: the engine's nodes are only
@@ -1774,6 +1878,11 @@ namespace RayTracingCharacters
 				stats_.rescans += actor->scanned ? 1 : 0;
 			}
 			stats_.readsMs = msSince(readsStart);
+			// (54m) Sync Faces Every Frame: the reads summed over the lanes, then this frame's changed faces into the backend (before the shape
+			// checks below, which leave a synced face to it).
+			for (const auto& actor : actors_)
+				stats_.faceReadMs += static_cast<float>(actor->faceReadMs);
+			SyncFaces(a_backend);
 		}
 
 		// 3b. Shapes: new ones captured (within the budget), changed / gone ones retire.
@@ -1804,7 +1913,7 @@ namespace RayTracingCharacters
 					// it was captured with -> re-captured below (rate-limited; the old one is still traced this frame).
 					// (53k) Update in Place: the new rest positions into the shape's own range instead (same handle, serial, merged member list:
 					// the next skin + refit picks them up; no capture budget used). Keep Materials: a re-capture keeps material and attributes.
-					if (same && refreshShapes_ && it->content != 0) {
+					if (same && refreshShapes_ && it->content != 0 && !shape->faceSync) {  // (54m) a synced face follows every frame (SyncFaces)
 						if (shape->content == 0) {
 							shape->content = it->content;  // captured without a sample (switch turned on later): adopt this one
 							std::copy_n(it->samples, kContentSamples * 3, shape->samples);
