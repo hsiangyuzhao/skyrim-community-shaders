@@ -80,6 +80,11 @@ void RayTracing::DrawFamilyItem(Family a_family)
 	bool* values[] = { &settings.NewRuleLightSelection, &settings.NewRuleFur, &settings.NewRuleCharactersBeyond, &settings.NewRuleFogThisFrame,
 		&settings.NewRuleWaterThisFrame, &settings.NewRuleFoliage };
 	const auto f = static_cast<std::size_t>(a_family);
+	if (!kBuilt[f]) {
+		// (D9-55) A family whose producer is not in this build has no switch in the menu, only its status line.
+		ImGui::TextWrapped("%s: not in this build.", kLabels[f]);
+		return;
+	}
 	ImGui::Checkbox(kLabels[f], values[f]);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		switch (a_family) {
