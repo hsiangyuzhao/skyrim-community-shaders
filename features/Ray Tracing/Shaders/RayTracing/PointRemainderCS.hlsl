@@ -37,6 +37,27 @@ cbuffer PointRemainderCB : register(b1)
 static const uint kRemHistory = 1u;
 static const uint kRemOff = 2u;
 static const uint kRemRaw = 4u;
+// (R6 fix 54m) New Rules: Light Selection: Stable Shared Estimate: PLRem.z holds the pixel's group weight sum g (TracePointLightsCS
+// kFamStableShared: (log2 g + kRemWeightLog2Bias) / kRemWeightLog2Range) instead of the group hash. Heitz, Hill & McGuire (I3D 2018) denoise the
+// shadowed estimate (g V: one sample of the CDF pick is an unbiased estimate of sum g V) and the unshadowed sum (g, exact) with the SAME filter
+// and take the ratio: the taps weigh g_q / g_p, and no tap is cut off for another group composition (the hash split left a pixel with few or no
+// same-group taps while the camera moves: the 1-sample noise went straight into the history). The temporal clamp takes NRD SIGMA's band
+// (SIGMA_TS_SIGMA_SCALE 3) instead of 1.5: with the wider spatial support the means it is built from are steady enough.
+static const uint kRemStable = 8u;
+static const float kRemWeightLog2Bias = 24.0;   // RayLibFamilies.hlsli
+static const float kRemWeightLog2Range = 48.0;  // RayLibFamilies.hlsli
+static const float kRemStableSigmaScale = 3.0;  // NRD SIGMA_TS_SIGMA_SCALE
+static const float kRemStableMaxRatio = 64.0;   // a tap's g_q / g_p is held to [1/64, 64] (8-bit log weights; one bright tap cannot take the disc)
+/// The tap weight of the S / U filter: g_q / g_p from the two encoded weights (1 without kRemStable).
+float RemWeightRatio(uint a_flags, float a_zq, float a_zp)
+{
+	return (a_flags & kRemStable) ? clamp(exp2((a_zq - a_zp) * kRemWeightLog2Range), 1.0 / kRemStableMaxRatio, kRemStableMaxRatio) : 1.0;
+}
+/// Whether a tap may join (the same group hash; with kRemStable every tap: the weights carry the composition).
+bool RemSameGroup(uint a_flags, float a_zq, uint a_group)
+{
+	return (a_flags & kRemStable) || uint(a_zq * 255.0 + 0.5) == a_group;
+}
 
 static const float kLenMax = 15.0;       // PointDenoiseV2CS
 static const float kYouthFrames = 8.0;   // PointDenoiseV2CS
@@ -167,10 +188,11 @@ uint Pcg(uint a_v)
 			{
 				const float4 rq = Raw[q];
 				const float dq = abs(DepthMask[q]);
-				[branch] if (rq.y > 0.5 && uint(rq.z * 255.0 + 0.5) == group && !RTIsSky(dq))
+				[branch] if (rq.y > 0.5 && RemSameGroup(flags, rq.z, group) && !RTIsSky(dq))
 				{
-					const float w = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
-					if (w >= 0.05) {
+					const float wp = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
+					const float w = wp * RemWeightRatio(flags, rq.z, raw.z);
+					if (wp >= 0.05) {
 						sum += rq.x * w;
 						wsum += w;
 						if (rq.x < 0.5)
@@ -200,10 +222,11 @@ uint Pcg(uint a_v)
 				dir = float2(dir.x * kGoldenTurn.x - dir.y * kGoldenTurn.y, dir.x * kGoldenTurn.y + dir.y * kGoldenTurn.x);
 				const float4 rq = Raw[q];
 				const float dq = abs(DepthMask[q]);
-				[branch] if (rq.y > 0.5 && uint(rq.z * 255.0 + 0.5) == group && !RTIsSky(dq))
+				[branch] if (rq.y > 0.5 && RemSameGroup(flags, rq.z, group) && !RTIsSky(dq))
 				{
-					const float w = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
-					if (w >= 0.05) {
+					const float wp = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
+					const float w = wp * RemWeightRatio(flags, rq.z, raw.z);
+					if (wp >= 0.05) {
 						sum += rq.x * w;
 						wsum += w;
 					}
@@ -231,6 +254,7 @@ static const uint kRemNoKey = 0xFFFFFFFFu;
 groupshared float3 gsRemPos[kRemTile * kRemTile];
 groupshared float gsRemMean[kRemTile * kRemTile];
 groupshared uint gsRemKey[kRemTile * kRemTile];
+groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight under kRemStable)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
 	const int2 p = int2(dtid.xy);
@@ -250,6 +274,7 @@ groupshared uint gsRemKey[kRemTile * kRemTile];
 				key = uint(Raw[q].z * 255.0 + 0.5);
 				pos = RTPosition(q, dq);
 			}
+			gsRemZ[t] = key == kRemNoKey ? 0.0 : float(key) * (1.0 / 255.0);
 			gsRemPos[t] = pos;
 			gsRemMean[t] = sq.x;
 			gsRemKey[t] = key;
@@ -284,7 +309,8 @@ groupshared uint gsRemKey[kRemTile * kRemTile];
 			float footprint;
 			const float3 N = DepthNormal(p, depth, P, dist, maxP, footprint);
 			const float planeGate = (dist * 0.01 + 2.0) * 2.9957323;  // PointDenoiseV2StabCS
-			const uint group = uint(Raw[p].z * 255.0 + 0.5);  // the same remainder group only (pass 1)
+			const float zp = Raw[p].z;
+			const uint group = uint(zp * 255.0 + 0.5);  // the same remainder group only (pass 1); (54m) kRemStable: every tap, weighed g_q / g_p
 			float m1 = s.x, m2 = s.x * s.x, wsum = 1.0;
 			[loop] for (int j = -kBorder; j <= kBorder; ++j)
 			{
@@ -295,16 +321,18 @@ groupshared uint gsRemKey[kRemTile * kRemTile];
 #if defined(REM_LDS)
 					const uint tq = uint((int(gtid.y) + kBorder + j) * kRemTile + int(gtid.x) + kBorder + i);
 					const float4 sq = float4(gsRemMean[tq], 0.0, 0.0, 0.0);
-					[branch] if (gsRemKey[tq] == group && abs(dot(N, gsRemPos[tq] - P)) <= planeGate)
+					const float zq = gsRemZ[tq];
+					[branch] if (gsRemKey[tq] != kRemNoKey && RemSameGroup(flags, zq, group) && abs(dot(N, gsRemPos[tq] - P)) <= planeGate)
 					{
 #else
 					const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 					const float4 sq = Scratch[q];
 					const float dq = abs(DepthMask[q]);
-					[branch] if (sq.y > 0.5 && uint(Raw[q].z * 255.0 + 0.5) == group && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
+					const float zq = Raw[q].z;
+					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
 					{
 #endif
-						const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));
+						const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder)) * RemWeightRatio(flags, zq, zp);
 						m1 += sq.x * w;
 						m2 += sq.x * sq.x * w;
 						wsum += w;
@@ -312,7 +340,7 @@ groupshared uint gsRemKey[kRemTile * kRemTile];
 				}
 			}
 			const float mean = m1 / wsum;
-			const float sigma = sqrt(abs(m2 / wsum - mean * mean)) * lerp(kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
+			const float sigma = sqrt(abs(m2 / wsum - mean * mean)) * lerp((flags & kRemStable) ? kRemStableSigmaScale : kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
 			const float h = s.z;
 			float clamped = clamp(h, mean - sigma, mean + sigma);
 			const float antilag = saturate(1.0 - sqrt(saturate(abs(clamped - h))));

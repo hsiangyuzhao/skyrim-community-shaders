@@ -11,4 +11,8 @@ namespace RayTracingFamilies
 	inline constexpr std::uint32_t kFamWaterThisFrame = 16u;  // R8 (4.3)
 	inline constexpr std::uint32_t kFamSplitRemainder = 32u;  // speculative (2.5)
 	inline constexpr std::uint32_t kFamExtraNoCrowd = 64u;    // R6 A/B (D9-55): extra ranks past K without the crowding test
+	inline constexpr std::uint32_t kFamShadingWeights = 128u;  // R6 fix (54m): the group weights are the shading term N.L x attenuation (Heitz 2018)
+	inline constexpr std::uint32_t kFamFadeFloor = 256u;       // R6 fix (54m): the shared estimate fades out toward the floor (no hard cut)
+	inline constexpr std::uint32_t kFamStableShared = 512u;    // R6 fix (54m): PLRem.z = the group weight (log), the denoiser filters S and U together
+	inline constexpr std::uint32_t kFamNoShared = 1024u;       // R6 A/B (54m): Shared Estimate off: no remainder sample, every planned slot w = 1
 }

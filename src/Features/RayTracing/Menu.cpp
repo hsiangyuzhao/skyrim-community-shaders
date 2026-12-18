@@ -938,6 +938,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
 		}
 		DrawFamilyItem(Family::kLightSelection);
+		DrawLightSelectionFixItems();  // (R6 fix 54m) "New Rules: Light Selection: ..." (alphabetical: after "Light Selection (R6)")
 		ImGui::Checkbox("New Rules: Ray Start (R1)", &settings.NewRuleRayStart);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: every shadow, ambient occlusion and reflection ray starts on the surface itself, so shadows touch what casts them (feet, cups,");

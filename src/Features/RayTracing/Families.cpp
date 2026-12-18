@@ -74,6 +74,15 @@ std::uint32_t RayTracing::FamilyBits() const
 		bits |= RayTracingFamilies::kFamLightSelection;
 		if (settings.NewRuleExtraRanksNoCrowd)
 			bits |= RayTracingFamilies::kFamExtraNoCrowd;  // (R6, D9-55)
+		// (R6 fix 54m) the shared estimate's fixes (the merged emitters are the producer's: no kernel bit).
+		if (!settings.NewRuleR6SharedEstimate)
+			bits |= RayTracingFamilies::kFamNoShared;
+		if (settings.NewRuleR6ShadingWeights)
+			bits |= RayTracingFamilies::kFamShadingWeights;
+		if (settings.NewRuleR6FadeFloor)
+			bits |= RayTracingFamilies::kFamFadeFloor;
+		if (R6StableShared())
+			bits |= RayTracingFamilies::kFamStableShared;
 		if (settings.SpeculativeSplitRemainder)
 			bits |= RayTracingFamilies::kFamSplitRemainder;
 	}
@@ -169,7 +178,8 @@ void RayTracing::DrawFamilyItem(Family a_family)
 				ImGui::TextWrapped("  Band blend failed on %llu frames this session (last: %s).", static_cast<unsigned long long>(pointResolveFailures),
 					pointResolveFailWhy ? pointResolveFailWhy : "unknown");
 			ImGui::TextWrapped("  No effect while this runs (the fades and the band replace them): Give to Nearby Fires (+ Smooth Hand-overs), Window Fill Lights: "
-							   "Only Strong Ones, Window Fills After Candles, Steady Light Shadows and its parts, Light Merge Distance.");
+							   "Only Strong Ones, Window Fills After Candles, Steady Light Shadows and its parts%s.",
+				settings.NewRuleR6MergedEmitters ? "" : ", Light Merge Distance (on again with Light Selection: Merged Emitters)");
 		} else
 			ImGui::TextWrapped("Status: running, idle this frame: no point light trace (no traced point light in view, or a loading screen).");
 		return;
@@ -232,4 +242,58 @@ void RayTracing::DrawExtraRanksItem()
 		ImGui::TextWrapped("Status: idle this frame: no point light trace. When it traces: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test" : "extra ranks with the crowding test");
 	else
 		ImGui::TextWrapped("Status: running: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test (uncapped)" : "extra ranks with the crowding test");
+}
+
+void RayTracing::DrawLightSelectionFixItems()
+{
+	// (R6 fix 54m, reviews\fix54m-b-report.md) One new / old switch per fix of the shared estimate, alphabetical after "Light Selection (R6)".
+	// None recompiles shaders (kernel bits in the family header, PointRemainderCS's flag, the producer's records).
+	const char* why = FamilyWhyNot(Family::kLightSelection);
+	const auto statusLine = [&](bool a_on, const char* a_running) {
+		if (why)
+			ImGui::TextWrapped("Status: not running: New Rules: Light Selection does not run (%s).", why);
+		else if (!a_on)
+			ImGui::TextWrapped("Status: off (the 54l behaviour).");
+		else if (!pointR6ThisFrame)
+			ImGui::TextWrapped("Status: idle this frame: no point light trace.");
+		else
+			ImGui::TextWrapped("Status: running%s%s.", a_running ? ": " : "", a_running ? a_running : "");
+	};
+	ImGui::Checkbox("New Rules: Light Selection: Fade at the Floor", &settings.NewRuleR6FadeFloor);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On: where the lights without their own shadow slot are too weak to be estimated, their shared shadow fades out gradually");
+		ImGui::Text("  (fade, never cut). Off (54l): a hard step there, seen as a thin bright arc across floor and wall.");
+	}
+	statusLine(settings.NewRuleR6FadeFloor && settings.NewRuleR6SharedEstimate, nullptr);
+	ImGui::Checkbox("New Rules: Light Selection: Merged Emitters", &settings.NewRuleR6MergedEmitters);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On: lights closer together than Light Merge Distance (Point Light Shadows page) cast their shadows from the area they span, as");
+		ImGui::Text("  before Light Selection (each still ranked and weighted on its own). Off (54l): every candle casts from a tiny point inside its");
+		ImGui::Text("  own candelabra (hard, over-sized star / claw shapes on floors and walls).");
+	}
+	{
+		const std::string line = std::format("{} clusters of {} lights cast from their area (Light Merge Distance {:.0f})", pointR6.MergedClusters(), pointR6.MergedLights(),
+			settings.PointRemainderMergeDistance);
+		statusLine(settings.NewRuleR6MergedEmitters, line.c_str());
+	}
+	ImGui::Checkbox("New Rules: Light Selection: Shading Weights", &settings.NewRuleR6ShadingWeights);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On: the shared shadow of the lights without their own slot weighs each light by how much it actually lights the surface, and");
+		ImGui::Text("  a light the ray tracing does not cover at all keeps its old shadows. Off (54l): weighed by the ranking value (lights at a");
+		ImGui::Text("  grazing angle count too much: recesses too dark), and every light borrows the shared shadow.");
+	}
+	statusLine(settings.NewRuleR6ShadingWeights, nullptr);
+	ImGui::Checkbox("New Rules: Light Selection: Shared Estimate (R6)", &settings.NewRuleR6SharedEstimate);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("A/B. On (default): the lights without their own shadow slot share one estimated shadow. Off: they are unshadowed (or keep the");
+		ImGui::Text("  game's shadow map), and every selected slot shows its own ray without the hand-over blend. Compares the shared estimate alone.");
+	}
+	statusLine(settings.NewRuleR6SharedEstimate, nullptr);
+	ImGui::Checkbox("New Rules: Light Selection: Stable Shared Estimate", &settings.NewRuleR6StableShared);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On: the shared shadow's denoiser averages the neighbours weighted by their light (the shadowed and unshadowed light filtered");
+		ImGui::Text("  together, then divided), and keeps a wider history band: steadier without DLSS RR. Off (54l): only neighbours lit by the same");
+		ImGui::Text("  lights are averaged (flicker that Penumbra v2 does not remove).");
+	}
+	statusLine(R6StableShared(), nullptr);
 }

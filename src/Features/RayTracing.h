@@ -926,6 +926,20 @@ public:
 		// (R6, D9-55) NewRuleExtraRanksNoCrowd "New Rules: Extra Ranks Without Crowding Test (R6)" (Diagnostics > New Rules, A/B): the extra
 		//   ranks past K are traced without the crowding test (kFamExtraNoCrowd). Off (default): they keep it (cheaper; uncapped measured +8 - 34 % point pass).
 		bool NewRuleExtraRanksNoCrowd = false;
+		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
+		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
+		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
+		//   NewRuleR6ShadingWeights "...: Shading Weights": group weights = the shading term (Heitz 2018), and a light the trace does not cover
+		//     (no table entry, no group record) keeps its old shadows (t57 word 0) instead of borrowing the group's ratio;
+		//   NewRuleR6FadeFloor "...: Fade at the Floor": the estimate fades to lit toward the floor instead of a hard cut;
+		//   NewRuleR6StableShared "...: Stable Shared Estimate": the remainder denoiser filters g V and g together (Heitz 2018), NRD SIGMA's band;
+		//   NewRuleR6SharedEstimate "New Rules: Light Selection: Shared Estimate (R6)" (A/B, on): off = no remainder sample, every planned slot
+		//     w = 1 (lights without a slot unshadowed / their engine map).
+		bool NewRuleR6MergedEmitters = true;
+		bool NewRuleR6ShadingWeights = true;
+		bool NewRuleR6FadeFloor = true;
+		bool NewRuleR6StableShared = true;
+		bool NewRuleR6SharedEstimate = true;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
@@ -1374,6 +1388,19 @@ public:
 	/// (R6 settings) A light the user's Player / Spell-Effect Lights Cast RT Shadows knob left out of this frame's selection: its contract word stays 0
 	/// (the old shadows, as under the old selection).
 	[[nodiscard]] bool R6ExcludesLight(const RE::BSLight* a_light) const { return pointR6ThisFrame && pointR6.Excludes(a_light); }
+	/// (R6 fix 54m) Light Limit Fix's t57 word U for a light on an R6 frame: 0 when the user's knob left it out, or (New Rules: Light Selection:
+	/// Shading Weights) when the trace does not cover it at all (no table entry, no group-only record: its own old shadows, never another light's
+	/// ratio: the ratio estimator answers only for the lights in its group, Heitz, Hill & McGuire 2018); else 1.
+	[[nodiscard]] std::uint32_t R6ContractWord(const RE::BSLight* a_light) const
+	{
+		if (!pointR6ThisFrame)
+			return 1u;
+		if (pointR6.Excludes(a_light))
+			return 0u;
+		return (settings.NewRuleR6ShadingWeights && !pointR6.Covers(a_light)) ? 0u : 1u;
+	}
+	/// (R6 fix 54m) New Rules: Light Selection: Stable Shared Estimate runs (the kernel's kFamStableShared and PointRemainderCS's kRemStable agree).
+	[[nodiscard]] bool R6StableShared() const { return settings.NewRuleR6StableShared && settings.NewRuleR6SharedEstimate; }
 	/// (R6) F7 r6_enter / r6_leave / r6_fade_dropped / r6_cap_lights: the sums since the last call (-1 each when the producer made no table since).
 	void TakeR6TraceCounters(std::int64_t& o_enter, std::int64_t& o_leave, std::int64_t& o_fadeDropped, std::int64_t& o_capLights);
 	/// (R6) F7: a recording starts: the sums start over (the first row covers only its own frame).
@@ -1452,6 +1479,7 @@ public:
 	void DrawFamilyItem(Family a_family);
 	void DrawSpeculativeItems();
 	void DrawExtraRanksItem();  // (R6, D9-55) "New Rules: Extra Ranks Without Crowding Test (R6)"
+	void DrawLightSelectionFixItems();  // (R6 fix 54m) "New Rules: Light Selection: ..." (after "Light Selection (R6)", alphabetical)
 	void DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const;
 	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
 	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }

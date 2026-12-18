@@ -514,6 +514,11 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.SpeculativeLeafCoverage = read("SpeculativeLeafCoverage", defaults.SpeculativeLeafCoverage);
 		settings.SpeculativeSplitRemainder = read("SpeculativeSplitRemainder", defaults.SpeculativeSplitRemainder);
 		settings.NewRuleExtraRanksNoCrowd = read("NewRuleExtraRanksNoCrowd", defaults.NewRuleExtraRanksNoCrowd);
+		settings.NewRuleR6MergedEmitters = read("NewRuleR6MergedEmitters", defaults.NewRuleR6MergedEmitters);  // (R6 fix 54m)
+		settings.NewRuleR6ShadingWeights = read("NewRuleR6ShadingWeights", defaults.NewRuleR6ShadingWeights);
+		settings.NewRuleR6FadeFloor = read("NewRuleR6FadeFloor", defaults.NewRuleR6FadeFloor);
+		settings.NewRuleR6StableShared = read("NewRuleR6StableShared", defaults.NewRuleR6StableShared);
+		settings.NewRuleR6SharedEstimate = read("NewRuleR6SharedEstimate", defaults.NewRuleR6SharedEstimate);
 		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -827,6 +832,11 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["SpeculativeLeafCoverage"] = settings.SpeculativeLeafCoverage;
 	o_json["SpeculativeSplitRemainder"] = settings.SpeculativeSplitRemainder;
 	o_json["NewRuleExtraRanksNoCrowd"] = settings.NewRuleExtraRanksNoCrowd;
+	o_json["NewRuleR6MergedEmitters"] = settings.NewRuleR6MergedEmitters;  // (R6 fix 54m)
+	o_json["NewRuleR6ShadingWeights"] = settings.NewRuleR6ShadingWeights;
+	o_json["NewRuleR6FadeFloor"] = settings.NewRuleR6FadeFloor;
+	o_json["NewRuleR6StableShared"] = settings.NewRuleR6StableShared;
+	o_json["NewRuleR6SharedEstimate"] = settings.NewRuleR6SharedEstimate;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;
