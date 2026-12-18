@@ -981,6 +981,40 @@ void RayTracing::DrawDiagnostics()
 					st.densityUnknown ? std::format(" {} cut-outs without a texel density (128 u per texture).", st.densityUnknown).c_str() : "",
 					" The ray-traced AO, fog and reflections keep the old rules; blend-only hair and garments are not traced yet.");
 		}
+		// (fix54m) The R1 fixes, alphabetical after "Ray Start (R1)" ('(' sorts before ':'). Saved; each acts only while the new ray start runs.
+		ImGui::Checkbox("New Rules: Ray Start: AO Through Own Sheer Clothing", &settings.NewRuleAOOwnSheer);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: the ray-traced AO of skin under the character's own see-through clothing (a sheer bodysuit, stockings, nets) lets");
+			ImGui::Text("  the ambient light through by the cloth's coverage x Own Clothing Cut-outs: Shadow Strength, as the sun and the lamps");
+			ImGui::Text("  already do. Off: the cloth counts as solid for the AO, so the skin under it goes black (54l). Needs Ray Start (R1).");
+		}
+		ImGui::Checkbox("New Rules: Ray Start: Own Reversed Sheet", &settings.NewRuleOwnSheet);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: a double-sided cloth made of two copies of one sheet (market canopies, banners, tents) no longer shadows itself where");
+			ImGui::Text("  its hidden inner copy pokes through the visible one (black patches stuck on the cloth). Sun, lamps and AO.");
+			ImGui::Text("  Off: the hidden copy blocks (54l). Needs Ray Start (R1).");
+		}
+		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");
+			ImGui::Text("  away from the light but the surface the lighting shades (its vertex normals) faces it, the shadow ray starts on that smooth");
+			ImGui::Text("  surface (Hanika 2021) and passes its own facet. Off: the facet decides (hard, faceted edge, 54l). Needs Ray Start (R1).");
+			ImGui::Text("  Switching it re-captures the scene (vertex normals are read only while it is on: about 10 MB indoors, 100 - 160 MB outdoors).");
+		}
+		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: whether a surface faces away from a light is told by its own traced triangle, not by the screen's one-pixel normal,");
+			ImGui::Text("  so a ray never restarts behind a floor or wall and light cannot leak through plank seams. Sun, lamps and AO.");
+			ImGui::Text("  Off: the screen normal decides first (54l). Needs Ray Start (R1).");
+		}
+		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld || settings.NewRuleTrustTriangle))
+			ImGui::TextDisabled("Status: the Ray Start fixes above do nothing: Ray Start (R1) does not run (see its status).");
+		else {
+			if (settings.NewRuleOwnSheet)
+				ImGui::TextDisabled("Status (Own Reversed Sheet): %s", backend.WorldSheetStatus().c_str());
+			if (settings.NewRuleSmoothWorld)
+				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());
+		}
 		DrawFamilyItem(Family::kWaterThisFrame);  // (R8) after Ray Start (alphabetical)
 		ImGui::SeparatorText("Ray Probe");
 		ImGui::Checkbox("Ray Probe (Key, Menu Closed)", &rayProbeEnabled);

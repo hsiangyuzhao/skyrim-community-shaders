@@ -964,9 +964,17 @@ namespace RayTracingScene
 			colors = ReadColorFacts(a_shape);
 		}
 		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
+		// (fix54m F4) Its vertex normals turned as its vertices were placed (the world smooth start: Backend CreateBlas).
+		static thread_local std::vector<std::uint32_t> placedNormals;
+		placedNormals.clear();
+		if (config_.vertexNormals) {
+			Laps::Scope readLap(Laps::Read);
+			const auto xform = RayTracingSceneCore::ToXform(a_shape->world);
+			RayTracingSceneCore::AppendVertexNormals(mesh, &xform, placedNormals);
+		}
 		lap.emplace(Laps::Process);  // a full non-spatial chunk is closed inside (its CreateBlas: Commit)
 		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
-			countColors ? &colors : nullptr, config_.treeVertexColors);
+			countColors ? &colors : nullptr, config_.treeVertexColors, config_.vertexNormals ? &placedNormals : nullptr);
 		lap.reset();
 		lap.emplace(Laps::Commit);
 		a_cell.geometries.emplace_back(a_shape);
@@ -1764,7 +1772,7 @@ namespace RayTracingScene
 			reader.place = [&](const RawMesh& a_mesh, std::vector<float>& o_local) {
 				return PlaceVertices(shape, a_mesh.vertexBytes.data(), a_mesh.vertexCount, a_mesh.stride, a_mesh.positionOffset, a_mesh.fullPrecision, 0.0, 0.0, o_local, true);
 			};
-			const RayTracingSceneCore::CaptureConfig captureConfig{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy };
+			const RayTracingSceneCore::CaptureConfig captureConfig{ config_.materials, config_.vertexColors, config_.treeVertexColors, config_.leafCopy, config_.vertexNormals };
 			const RayTracingSceneCore::ColorFacts colors = config_.vertexColors ? ReadColorFacts(shape) : RayTracingSceneCore::ColorFacts{};
 			RayTracingSceneCore::MeshShareMap::iterator it;
 			if (!RayTracingSceneCore::CaptureOpaqueMesh(a_backend, meshes_, captureConfig, stats_.objects.meshTriangles, stats_.objects.overBudget, key, a_allowNewMeshes, reader,

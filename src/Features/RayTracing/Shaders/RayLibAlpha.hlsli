@@ -225,8 +225,10 @@ bool RL_AlphaCoverage(uint instanceID, uint primitive, float2 bary, float footpr
 		const float size = info.TextureSize;
 #	if defined(RL_ALPHA_FINE_MIPS)
 		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / minTexels), 0.0, max(info.TextureLevels - 1.0, 0.0));
-#	else
+#	elif defined(RL_ALPHA_MIN_TEXELS)
 		const float maxLod = noFloor ? max(info.TextureLevels - 1.0, 0.0) : clamp(log2(size / RL_ALPHA_MIN_TEXELS), 0.0, max(info.TextureLevels - 1.0, 0.0));
+#	else
+		const float maxLod = max(info.TextureLevels - 1.0, 0.0);  // (fix54m) a kernel without a texel floor (RTAO): none here either
 #	endif
 		const float lod = clamp(log2(size * footprintUV) + 0.5, 0.0, maxLod);
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;

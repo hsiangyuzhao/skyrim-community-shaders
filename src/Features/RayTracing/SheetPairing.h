@@ -290,4 +290,122 @@ namespace RayTracingSheets
 		const float n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
 		return n[0] * a_dir[0] + n[1] * a_dir[1] + n[2] * a_dir[2] > 0.0f;
 	}
+
+	// (fix54m F2) World cut-out shapes: a double-sided cloth made of a duplicated, flipped sheet (a market canopy: WRMarketStand01:40, 120 + 120
+	// triangles, partners with identical texcoords and gaps of 0 - 0.6 u). The same identity as PairSheets (D-1: the same three texcoords, opposite
+	// winding) without bone weights, and with the gap MEASURED (Euclidean, the largest corner distance of a pair) instead of fixed: the shape's g is
+	// the largest gap of its pairs, capped at kWorldSheetGapCap. Stored in the top byte of every triangle's last packed texcoord word of the shape
+	// (RayOrigin.hlsli RO_SHEET_SKIP): kWorldSheetByteBase.. 255 = 0 .. cap; 0 = not a two-sheet shape. The character sheet states 0 - 2 use that
+	// byte on character records only; world records never had it (PackAlphaCorners writes the vertex alphas in bits 0 - 23).
+	inline constexpr float kWorldSheetGapCap = 1.0f;
+	inline constexpr std::uint32_t kWorldSheetByteBase = 3u;
+
+	struct WorldSheetResult
+	{
+		std::uint32_t paired = 0;  // triangles with a flipped partner
+		float gap = 0.0f;          // the largest partner distance (units), <= cap; meaningful when paired > 0
+	};
+
+	/// a_positions: xyz per vertex; a_indices: 3 per triangle; a_packed: PackAlphaCorners' output (4 words per triangle: uv0, uv1, uv2, alphas).
+	inline WorldSheetResult PairWorldSheets(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::vector<std::uint32_t>& a_packed,
+		float a_cap = kWorldSheetGapCap)
+	{
+		WorldSheetResult out;
+		const std::size_t triangles = a_indices.size() / 3;
+		const std::size_t vertices = a_positions.size() / 3;
+		if (triangles == 0 || a_packed.size() != triangles * 4 || !(a_cap > 0.0f))
+			return out;
+		auto valid = [&](std::size_t a_t) {
+			for (int c = 0; c < 3; ++c)
+				if (a_indices[a_t * 3 + c] >= vertices)
+					return false;
+			return true;
+		};
+		auto pos = [&](std::size_t a_t, int a_c) { return a_positions.data() + static_cast<std::size_t>(a_indices[a_t * 3 + a_c]) * 3; };
+		auto uvWord = [&](std::size_t a_t, int a_c) { return a_packed[a_t * 4 + a_c]; };
+		auto uvKey = [&](std::size_t a_t) {
+			std::array<std::uint32_t, 3> w = { uvWord(a_t, 0), uvWord(a_t, 1), uvWord(a_t, 2) };
+			std::sort(w.begin(), w.end());
+			return detail::Mix(w[0] ^ detail::Mix(w[1] ^ detail::Mix(w[2] ^ 0x9E3779B97F4A7C15ull)));
+		};
+		auto cellOf = [&](std::size_t a_t, int o_cell[3]) {
+			for (int k = 0; k < 3; ++k)
+				o_cell[k] = static_cast<int>(std::floor((pos(a_t, 0)[k] + pos(a_t, 1)[k] + pos(a_t, 2)[k]) / (3.0f * a_cap)));
+		};
+		auto key = [&](std::uint64_t a_uv, const int a_cell[3]) {
+			return detail::Mix(a_uv ^ detail::Mix(static_cast<std::uint32_t>(a_cell[0]) ^ (std::uint64_t(static_cast<std::uint32_t>(a_cell[1])) << 21) ^
+												 (std::uint64_t(static_cast<std::uint32_t>(a_cell[2])) << 42)));
+		};
+		std::vector<std::uint64_t> uvKeys(triangles, 0);
+		std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
+		buckets.reserve(triangles);
+		for (std::size_t t = 0; t < triangles; ++t) {
+			if (!valid(t))
+				continue;
+			uvKeys[t] = uvKey(t);
+			int cell[3];
+			cellOf(t, cell);
+			buckets[key(uvKeys[t], cell)].push_back(static_cast<std::uint32_t>(t));
+		}
+		// The opposite-winding match with the smallest gap (an odd permutation of the corners with the same texcoords).
+		auto flippedGap = [&](std::uint32_t a_a, std::uint32_t a_b) {
+			float best = 1e30f;
+			for (std::size_t p = 3; p < detail::kPerms.size(); ++p) {
+				const auto& perm = detail::kPerms[p];
+				float gap = 0.0f;
+				bool ok = true;
+				for (int c = 0; c < 3 && ok; ++c) {
+					ok = uvWord(a_a, c) == uvWord(a_b, perm[c]);
+					if (ok) {
+						const float* pa = pos(a_a, c);
+						const float* pb = pos(a_b, perm[c]);
+						const float dx = pa[0] - pb[0], dy = pa[1] - pb[1], dz = pa[2] - pb[2];
+						gap = std::max(gap, std::sqrt(dx * dx + dy * dy + dz * dz));
+					}
+				}
+				if (ok && std::isfinite(gap))
+					best = std::min(best, gap);
+			}
+			return best;
+		};
+		for (std::uint32_t a = 0; a < triangles; ++a) {
+			if (!valid(a))
+				continue;
+			int cell[3];
+			cellOf(a, cell);
+			float best = 1e30f;
+			for (int dz = -1; dz <= 1; ++dz)
+				for (int dy = -1; dy <= 1; ++dy)
+					for (int dx = -1; dx <= 1; ++dx) {
+						const int c[3] = { cell[0] + dx, cell[1] + dy, cell[2] + dz };
+						const auto it = buckets.find(key(uvKeys[a], c));
+						if (it == buckets.end())
+							continue;
+						for (const std::uint32_t b : it->second)
+							if (b != a && uvKeys[b] == uvKeys[a])
+								best = std::min(best, flippedGap(a, b));
+					}
+			if (best <= a_cap) {
+				++out.paired;
+				out.gap = std::max(out.gap, best);
+			}
+		}
+		return out;
+	}
+
+	/// The byte RO_SHEET_SKIP reads (0: not a two-sheet shape).
+	inline std::uint32_t WorldSheetByte(const WorldSheetResult& a_result, float a_cap = kWorldSheetGapCap)
+	{
+		if (a_result.paired == 0)
+			return 0u;
+		const float f = std::clamp(a_result.gap / a_cap, 0.0f, 1.0f);
+		return kWorldSheetByteBase + static_cast<std::uint32_t>(std::ceil(f * static_cast<float>(255u - kWorldSheetByteBase)));
+	}
+
+	/// Writes the byte into every triangle of PackAlphaCorners' output (the vertex alphas keep bits 0 - 23).
+	inline void WriteWorldSheetByte(std::vector<std::uint32_t>& io_packed, std::uint32_t a_byte)
+	{
+		for (std::size_t t = 0; t + 3 < io_packed.size(); t += 4)
+			io_packed[t + 3] = (io_packed[t + 3] & 0x00FFFFFFu) | (a_byte << 24);
+	}
 }

@@ -685,6 +685,13 @@
 			continue;  // the 47g ray started at tStart: not a candidate there, no budget used
 		if (AO_OWN_CARD(q, t))
 			continue;
+#if defined(AO_OWN_SHEER)
+		[branch] if (AO_OWN_SHEER(q, id))
+		{
+			g_aoSheerT *= AoSheerTransmit(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint);  // (fix54m) the own sheer garment: expected transmittance
+			continue;
+		}
+#endif
 #if defined(RT_ALPHA)
 		if (budget == 0u) {
 			if (flags & (kFlagAlphaHalf | kFlagAlphaOpen)) {
@@ -764,6 +771,13 @@
 			continue;
 		if (AO_OWN_CARD(q, t))
 			continue;
+#if defined(AO_OWN_SHEER)
+		[branch] if (AO_OWN_SHEER(q, id))
+		{
+			g_aoSheerT *= AoSheerTransmit(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), footprint);  // (fix54m) the own sheer garment: expected transmittance
+			continue;
+		}
+#endif
 #if defined(RT_ALPHA)
 		if (budget == 0u) {
 			complete = false;

@@ -926,6 +926,21 @@ public:
 		// (R6, D9-55) NewRuleExtraRanksNoCrowd "New Rules: Extra Ranks Without Crowding Test (R6)" (Diagnostics > New Rules, A/B): the extra
 		//   ranks past K are traced without the crowding test (kFamExtraNoCrowd). Off (default): they keep it (cheaper; uncapped measured +8 - 34 % point pass).
 		bool NewRuleExtraRanksNoCrowd = false;
+		// (fix54m, reviews\fix54m-a-report.md) The R1 world-receiver and AO fixes, each a new / old A/B (Diagnostics > New Rules, alphabetical after
+		//   "Ray Start (R1)"). They act only while the new ray start runs (NewRayStart). Off = the 54l rules exactly.
+		//   NewRuleAOOwnSheer "New Rules: Ray Start: AO Through Own Sheer Clothing": the AO ray of a skin pixel passes the character's own non-hair
+		//     cut-out garment with transmittance 1 - coverage x Own Clothing Cut-outs: Shadow Strength (the 53al rule of the sun and the points)
+		//     instead of the binary alpha test (TraceAOCS kFlagOwnSheer).
+		//   NewRuleOwnSheet "New Rules: Ray Start: Own Reversed Sheet": a restarted world ray passes its own cut-out shape's flipped twin sheet
+		//     within the shape's measured gap (RayOrigin.hlsli RO_SHEET_SKIP).
+		//   NewRuleTrustTriangle "New Rules: Ray Start: Trust the Traced Triangle": the found own triangle's facing alone decides the dark side.
+		bool NewRuleAOOwnSheer = true;
+		bool NewRuleOwnSheet = true;
+		bool NewRuleTrustTriangle = true;
+		//   (F4) NewRuleSmoothWorld "New Rules: Ray Start: Smooth Start on World Surfaces": an opaque world triangle facing away from the light starts
+		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
+		//     keeps its shadow when that surface faces away too. Sun and lamps.
+		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.

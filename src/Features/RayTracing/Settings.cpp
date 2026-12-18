@@ -503,6 +503,10 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.CrashDiagnostics = read("CrashDiagnostics", defaults.CrashDiagnostics);  // (53af) E.
 		settings.NewRuleRayStart = read("NewRuleRayStart", defaults.NewRuleRayStart);  // (R1 / R2)
 		settings.NewRuleCharacterTable = read("NewRuleCharacterTable", defaults.NewRuleCharacterTable);
+		settings.NewRuleAOOwnSheer = read("NewRuleAOOwnSheer", defaults.NewRuleAOOwnSheer);  // (fix54m)
+		settings.NewRuleOwnSheet = read("NewRuleOwnSheet", defaults.NewRuleOwnSheet);
+		settings.NewRuleTrustTriangle = read("NewRuleTrustTriangle", defaults.NewRuleTrustTriangle);
+		settings.NewRuleSmoothWorld = read("NewRuleSmoothWorld", defaults.NewRuleSmoothWorld);  // (fix54m F4)
 		settings.NewRuleHair = read("NewRuleHair", defaults.NewRuleHair);  // (R3 / R4)
 		settings.NewRuleClothing = read("NewRuleClothing", defaults.NewRuleClothing);
 		settings.NewRuleLightSelection = read("NewRuleLightSelection", defaults.NewRuleLightSelection);  // (R6 - R8)
@@ -816,6 +820,10 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["VisibilityRules"] = settings.VisibilityRules;  // (S4)
 	o_json["NewRuleRayStart"] = settings.NewRuleRayStart;  // (R1 / R2)
 	o_json["NewRuleCharacterTable"] = settings.NewRuleCharacterTable;
+	o_json["NewRuleAOOwnSheer"] = settings.NewRuleAOOwnSheer;  // (fix54m)
+	o_json["NewRuleOwnSheet"] = settings.NewRuleOwnSheet;
+	o_json["NewRuleTrustTriangle"] = settings.NewRuleTrustTriangle;
+	o_json["NewRuleSmoothWorld"] = settings.NewRuleSmoothWorld;  // (fix54m F4)
 	o_json["NewRuleHair"] = settings.NewRuleHair;  // (R3 / R4)
 	o_json["NewRuleClothing"] = settings.NewRuleClothing;
 	o_json["NewRuleLightSelection"] = settings.NewRuleLightSelection;  // (R6 - R8)

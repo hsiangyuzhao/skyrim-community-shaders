@@ -65,6 +65,7 @@ namespace
 	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) TraceShadowsCS: Other Actors: No Character TMin
 	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
+	constexpr std::uint32_t kPatternRoSheet = 256u, kPatternRoTrust = 512u, kPatternRoSmooth = 1024u;  // (fix54m) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSheet / kRoFixTrust << 8
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
@@ -307,6 +308,8 @@ namespace
 	constexpr std::uint32_t kAOTraceOwnNotDynamic = 65536u;  // (53c) TraceAOCS: Own Body Is Not a Moving Occluder
 	constexpr std::uint32_t kAOTraceActorMarks = 1048576u, kReflectTraceActorMarks = 0x800000u;     // (R1 / R2) DepthMask's low bits are marks (ActorMarks)
 	constexpr std::uint32_t kAOTraceRayStart = 262144u, kAOTraceCharTable = 524288u;              // (R1 / R2) TraceAOCS kFlagRayStart / kFlagCharTable
+	constexpr std::uint32_t kAOTraceOwnSheer = 0x200000u, kAOTraceRoSheet = 0x400000u, kAOTraceRoTrust = 0x800000u;  // (fix54m) TraceAOCS kFlagOwnSheer / kFlagRoSheet / kFlagRoTrust
+	constexpr std::uint32_t kAOTraceSheerStrengthShift = 24u;  // (fix54m) TraceAOCS: the own sheer garment's strength x 255 in bits 24 - 31
 	constexpr std::uint32_t kReflectTraceRayStart = 0x200000u, kReflectTraceCharTable = 0x400000u;  // (R1 / R2) TraceReflectCS
 	constexpr std::uint32_t kPointSourceCarriedHand = 1u << 24;                                     // (R2) PLSource.Info.w above the key (Visibility.hlsli)
 	constexpr std::uint32_t kAOTraceNearDynamic = 131072u;   // (53c) TraceAOCS: Only Near Hits Shorten the Detail History (.b far-only code)
@@ -1811,6 +1814,7 @@ RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 	in.matchVertexColor = settings.ReflectionsMatchVertexColor;
 	in.matchTreeVertex = settings.ReflectionsMatchTreeVertex;
 	in.matchLeafCopy = settings.ReflectionsMatchLeafCopy;
+	in.smoothWorld = NewRayStart() && settings.NewRuleSmoothWorld;  // (fix54m F4)
 	return RayTracingSceneCore::SceneConfigFrom(in);
 }
 
@@ -4076,7 +4080,9 @@ void RayTracing::RunFrame()
 	input.constants.extra[0] = (traceFlags & kFlagAdaptive) ? static_cast<float>(quality.extraRays) : 0.0f;
 	input.constants.extra[1] = quality.falloffStart;
 	input.constants.extra[2] = quality.falloffEnd;
-	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u);
+	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u) |
+	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
+	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u);  // (fix54m)
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
 	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
@@ -7015,6 +7021,9 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// is not in this build: never sent).
 	{
 		std::uint32_t bits = FamilyBits() & ~(RayTracingFamilies::kFamLightSelection | RayTracingFamilies::kFamSplitRemainder);
+		if (NewRayStart())  // (fix54m) the R1 world-receiver fixes of the point kernel
+			bits |= (settings.NewRuleOwnSheet ? RayTracingFamilies::kFamRoSheet : 0u) | (settings.NewRuleTrustTriangle ? RayTracingFamilies::kFamRoTrust : 0u) |
+			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u);  // (fix54m F4)
 		if (pointR6ThisFrame)
 			bits |= RayTracingFamilies::kFamLightSelection;
 		std::memset(pointFamilies.data(), 0, 64);
@@ -9086,6 +9095,12 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	if (settings.AOSteadyDetail && settings.AOSteadyNearHits)
 		flags |= kAOTraceNearDynamic;
 	flags |= (NewRayStart() ? kAOTraceRayStart : 0u) | (NewCharacterTable() ? kAOTraceCharTable : 0u) | (ActorMarks() ? kAOTraceActorMarks : 0u);  // (R1 / R2)
+	// (fix54m) The R1 fixes of the AO kernel; with the own sheer garment rule its strength (Own Clothing Cut-outs: Shadow Strength) in bits 24 - 31.
+	if (NewRayStart()) {
+		if (settings.NewRuleAOOwnSheer)
+			flags |= kAOTraceOwnSheer | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kAOTraceSheerStrengthShift);
+		flags |= (settings.NewRuleOwnSheet ? kAOTraceRoSheet : 0u) | (settings.NewRuleTrustTriangle ? kAOTraceRoTrust : 0u);
+	}
 	// (49a) RT Specular Occlusion: the trace also writes the bent normal (its shared texture at render size). Off (or failed): the
 	// texture goes, the trace writes nothing there (null UAV) and the composite keeps the scalar specular AO.
 	specOccTracedThisFrame = false;

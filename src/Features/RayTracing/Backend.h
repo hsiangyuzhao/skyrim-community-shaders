@@ -78,6 +78,10 @@ namespace RayTracingRT
 		/// (every BLAS before 48f, and every BLAS while RT Reflections is Off or Capture Materials is off). Kept in their own buffer for the
 		/// BLAS's life (Backend::CreateBlas); a wrong size is ignored (no attributes).
 		std::vector<std::uint32_t> attributes;
+		/// (fix54m F4) The captured vertex normals, one octahedral snorm16 x 2 word per vertex (WorldSurfaceLayout::OctEncode) in the positions'
+		/// space; 0 = the vertex has none. Empty = none captured (terrain, the wind copies, recordings before fix54m). Read by CreateBlas only
+		/// (opaque BLASes: WorldSurfaceLayout::BuildBlock), never kept past it.
+		std::vector<std::uint32_t> normals;
 		/// (53o) Shading Matches Screen: Vertex Colour. The vertex colours of the shapes in it (sum over vertices of shapes the Lighting shader
 		/// colours: kVertexColors), and the vertices of shapes it does not colour (white). Nothing added = unknown (white).
 		double colorSum[3] = { 0.0, 0.0, 0.0 };
@@ -1408,6 +1412,10 @@ namespace RayTracingRT
 		/// One line: "off (switch)", "not running: <reason>", "idle (no character skinned yet)", "partly: surface pass on the per-shape path
 		/// (<reason>)", "running (<n> merged dispatch(es) on the last skinning frame)".
 		[[nodiscard]] std::string MergedSkinStatus() const;
+		/// (fix54m F2) One line for the menu: live world cut-out shapes that are two-sheet cloths, the largest gap measured.
+		[[nodiscard]] std::string WorldSheetStatus() const;
+		/// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces": the world surface records' state (BackendNormals.cpp).
+		[[nodiscard]] std::string WorldSurfStatus() const;
 		[[nodiscard]] bool MergedSkinWanted() const { return mergedSkin_; }
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
@@ -2110,6 +2118,11 @@ namespace RayTracingRT
 			void* instanceAttrMapped = nullptr;
 			std::uint32_t instanceAttrCapacity = 0;
 			bool instanceAttrWritten = false;  // this submission's TLAS wrote it
+			// (fix54m F4) This context's world surface index (upload heap, persistently mapped): one uint per TLAS instance (WorldSurfaceLayout.h).
+			ComPtr<ID3D12Resource> worldSurfIndex;
+			void* worldSurfIndexMapped = nullptr;
+			std::uint32_t worldSurfIndexCapacity = 0;
+			bool worldSurfIndexWritten = false;  // this submission's TLAS wrote it
 			// (53v) Smooth-Surface Ray Start: this frame's character surface table (the normals unit's, see Backend::StageCharSurface).
 			CharacterNormalsTable normalsTable;
 			// (53z) The debug tools' class table of this submission (upload heap, persistently mapped; words) and whether it carries a probe frame
@@ -2163,6 +2176,12 @@ namespace RayTracingRT
 			std::uint32_t wind = UINT32_MAX;
 			std::uint32_t vertexColor = 0;  // (53o) ChunkGeometry::AverageColor at creation (InstanceAttrs.w)
 			float uvPerUnit = 0.0f;  // (R7, spec-r6-r8 3.1) alpha BLAS: median over its triangles of sqrt(texcoord area / area), mesh units (0 unknown)
+			bool twoSheet = false;   // (fix54m F2) a world cut-out made of a duplicated, flipped sheet (SheetPairing.h PairWorldSheets)
+			// (fix54m F4) Its world surface block (WorldSurfaceLayout.h) in worldSurf_ (16-byte units; UINT32_MAX = none) and the block's size.
+			std::uint32_t surfOffset = UINT32_MAX;
+			std::uint32_t surfCount = 0;
+			std::uint32_t surfRecords = 0;             // its curved triangles (the status line)
+			std::vector<std::uint32_t> surfWords;      // the block until it is uploaded with the build
 		};
 
 		// (47l) Foliage sway (BackendWind.cpp).
@@ -2315,6 +2334,39 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> attrNext_;                  // (48g) the grown buffer, taking over at the next BuildQueued
 		std::uint64_t attrCopyBytes_ = 0;                  // (48g) bytes of the old buffer to copy into attrNext_
 		bool attrGrowFailed_ = false;
+		// (fix54m F2) World two-sheet cloths: shapes checked / paired since the start (any thread: CreateBlasBody runs on the loading thread too), the
+		// largest byte written; live alpha BLASes [0] single, [1] two-sheet (render thread: ReleaseBlas / CreateBlasBody under the backend's use).
+		std::atomic<std::uint32_t> worldSheetChecked_{ 0 }, worldSheetShapes_{ 0 }, worldSheetMaxByte_{ 0 };
+		std::uint32_t worldSheetLive_[2] = { 0, 0 };
+		// (fix54m F4) The world surface records (WorldSurfaceLayout.h; BackendNormals.cpp): one default-heap buffer of kWorldSurfBytes, a range per
+		// opaque BLAS with curved triangles for its life (best fit, AttrRangeAllocator in 16-byte units), uploaded with its build. Starts at
+		// kWorldSurfBytes and grows by kWorldSurfStep up to kWorldSurfMaxBytes as the attributes do (48g): a range that does not fit, or over 75 % in
+		// use, makes a bigger buffer that takes over at the next BuildQueued (old content copied first: every range keeps its offset).
+		static constexpr std::uint64_t kWorldSurfBytes = 64ull << 20;
+		static constexpr std::uint64_t kWorldSurfStep = 32ull << 20;
+		static constexpr std::uint64_t kWorldSurfMaxBytes = 256ull << 20;
+		ComPtr<ID3D12Resource> worldSurf_;
+		ComPtr<ID3D12Resource> worldSurfNext_;  // the grown buffer, taking over at the next BuildQueued
+		std::uint64_t worldSurfLiveBytes_ = 0;   // worldSurf_'s size (what the shaders see)
+		std::uint64_t worldSurfBytes_ = 0;       // the capacity the allocator hands out (worldSurfNext_'s size while one is pending)
+		std::uint32_t worldSurfGrowths_ = 0;
+		bool worldSurfGrowFailed_ = false;
+		bool GrowWorldSurf(const char* a_why);
+		void RecordWorldSurfGrowth(ID3D12GraphicsCommandList4* a_list);
+		AttrRangeAllocator worldSurfAlloc_;
+		bool worldSurfFailed_ = false;
+		std::uint64_t worldSurfUsed_ = 0;  // 16-byte units
+		std::uint64_t worldSurfPeak_ = 0;
+		std::uint64_t worldSurfRefused_ = 0;
+		std::uint64_t worldSurfBlocks_ = 0, worldSurfRecords_ = 0, worldSurfTriangles_ = 0;  // live: blocks, curved triangles, their BLASes' triangles
+		std::uint64_t worldSurfNoNormals_ = 0;  // opaque BLASes created without captured normals (old recordings, terrain, failed reads)
+		std::vector<DeferredFree> retiredWorldSurf_;
+		bool AllocateWorldSurf(std::uint32_t a_count, std::uint32_t& o_offset);
+		void FreeWorldSurf(std::uint32_t a_offset, std::uint32_t a_count);
+		void CollectWorldSurfRetired(std::uint64_t a_completed);
+		bool EnsureWorldSurfIndex(CommandContext& a_context, std::uint32_t a_instances);
+		void StageWorldSurf(CommandContext& a_context);
+		void StageNullWorldSurf();
 		std::uint32_t attrRefusedSinceGrow_ = 0;
 		std::int64_t materialsEnabledQpc_ = 0;
 		static constexpr std::uint64_t kAttrGrowStep = 32ull << 20;
@@ -3131,8 +3183,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47,
-		                               kDynamicDescriptors = 48;  // (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49,
+		                               kDynamicDescriptors = 50;  // (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
