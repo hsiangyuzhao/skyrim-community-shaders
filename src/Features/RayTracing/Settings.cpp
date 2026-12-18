@@ -510,6 +510,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleWaterThisFrame = read("NewRuleWaterThisFrame", defaults.NewRuleWaterThisFrame);
 		settings.SpeculativeLeafCoverage = read("SpeculativeLeafCoverage", defaults.SpeculativeLeafCoverage);
 		settings.SpeculativeSplitRemainder = read("SpeculativeSplitRemainder", defaults.SpeculativeSplitRemainder);
+		settings.NewRuleExtraRanksNoCrowd = read("NewRuleExtraRanksNoCrowd", defaults.NewRuleExtraRanksNoCrowd);
 		settings.VisibilityRules = std::min(read("VisibilityRules", defaults.VisibilityRules), 1u);  // (S4) read by Lighting once at launch
 		// (53q)
 		settings.PointExtraSlots = read("PointExtraSlots", defaults.PointExtraSlots);
@@ -821,6 +822,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleWaterThisFrame"] = settings.NewRuleWaterThisFrame;
 	o_json["SpeculativeLeafCoverage"] = settings.SpeculativeLeafCoverage;
 	o_json["SpeculativeSplitRemainder"] = settings.SpeculativeSplitRemainder;
+	o_json["NewRuleExtraRanksNoCrowd"] = settings.NewRuleExtraRanksNoCrowd;
 	o_json["PointExtraSlots"] = settings.PointExtraSlots;  // (53q)
 	o_json["PointV2TileClass"] = settings.PointV2TileClass;
 	o_json["PointV2Entry"] = settings.PointV2Entry;

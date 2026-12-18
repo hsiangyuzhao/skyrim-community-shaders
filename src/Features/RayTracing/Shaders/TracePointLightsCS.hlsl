@@ -1820,6 +1820,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window beams
 	// included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
 	const bool r6 = remainder && (famBits & kFamLightSelection) != 0u;
+	// (R6, D9-55) the extra ranks past K keep the crowding test (their light holds kExtraShare of the pixel's point light, no memory) unless
+	// New Rules: Extra Ranks Without Crowding Test (kFamExtraNoCrowd, A/B, default off). Without it the extra ranks were traced 5 x as often.
+	const bool r6Crowd = r6 && (famBits & kFamExtraNoCrowd) == 0u;
 	const uint2 maskG = r6 ? uint2(gsMask[2], gsMask[3]) : uint2(0u, 0u);  // (R6) group-only sources of the tile
 	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless && !r6;
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
@@ -2195,7 +2198,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		float cxr = outC;
 		[unroll] for (uint ck = 0u; ck < 6u; ++ck)
 		{
-			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide);
+			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide) && (ck < K || !r6Crowd || bestC[ck] >= total * kExtraShare);
 			if (bestIdx[ck] != 0u && !planned)
 				cxr = max(cxr, bestC[ck]);
 		}
@@ -2231,7 +2234,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		r6Cx = max(cxr, threshold);
 		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
 		{
-			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide))
+			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || !r6Crowd || bestC[bk] >= total * kExtraShare))
 			{
 				const float pk = float((Sources[bestIdx[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
 				r6Band |= min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u) << (5u * bk);
@@ -2328,7 +2331,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[branch] if (k >= K)
 		{
 			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (!firstK && !r6 && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))  // (R6) no share cut: the floor above
+			if (!firstK && (r6 ? (r6Crowd && bestC[k] < total * kExtraShare) : bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare)))  // (R6) crowding test unless kFamExtraNoCrowd
 				continue;
 			if (k >= 4u) {
 				extraWideWant = true;

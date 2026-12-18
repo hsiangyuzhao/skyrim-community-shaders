@@ -31,6 +31,7 @@ static const uint kFamBeyondLimit = 4u;      // R7 (3.4, 3.5): stand-in capsules
 static const uint kFamFogThisFrame = 8u;     // R8 (4.2)
 static const uint kFamWaterThisFrame = 16u;  // R8 (4.3)
 static const uint kFamSplitRemainder = 32u;  // speculative (2.5)
+static const uint kFamExtraNoCrowd = 64u;    // R6 A/B (D9-55): extra ranks past K without the crowding test
 
 // The width of the hand-over band at the K boundary: 1.5 x the strongest contribution without a slot (spec-r6-r8 2.3, Q1; TracePointLightsCS
 // kSoftCutRange, the old soft cut's width).

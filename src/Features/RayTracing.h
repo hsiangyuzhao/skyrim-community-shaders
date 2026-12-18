@@ -921,6 +921,9 @@ public:
 		bool NewRuleWaterThisFrame = true;
 		bool SpeculativeLeafCoverage = false;
 		bool SpeculativeSplitRemainder = false;
+		// (R6, D9-55) NewRuleExtraRanksNoCrowd "New Rules: Extra Ranks Without Crowding Test (R6)" (Diagnostics > New Rules, A/B): the extra
+		//   ranks past K are traced without the crowding test (kFamExtraNoCrowd). Off (default): they keep it (cheaper; uncapped measured +8 - 34 % point pass).
+		bool NewRuleExtraRanksNoCrowd = false;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.
@@ -1435,6 +1438,7 @@ public:
 	/// Diagnostics: one family's switch, tooltip and status line (New Rules group, alphabetical with R1 - R5); the Speculative group.
 	void DrawFamilyItem(Family a_family);
 	void DrawSpeculativeItems();
+	void DrawExtraRanksItem();  // (R6, D9-55) "New Rules: Extra Ranks Without Crowding Test (R6)"
 	void DrawSpeculativeStatus(bool a_on, Family a_family, const char* a_familyName) const;
 	[[nodiscard]] bool NewRayStart() const { return (NewRuleBits() & 1u) != 0u; }
 	[[nodiscard]] bool NewCharacterTable() const { return (NewRuleBits() & 2u) != 0u; }

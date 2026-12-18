@@ -10,4 +10,5 @@ namespace RayTracingFamilies
 	inline constexpr std::uint32_t kFamFogThisFrame = 8u;     // R8 (4.2)
 	inline constexpr std::uint32_t kFamWaterThisFrame = 16u;  // R8 (4.3)
 	inline constexpr std::uint32_t kFamSplitRemainder = 32u;  // speculative (2.5)
+	inline constexpr std::uint32_t kFamExtraNoCrowd = 64u;    // R6 A/B (D9-55): extra ranks past K without the crowding test
 }

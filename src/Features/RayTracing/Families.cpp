@@ -51,6 +51,8 @@ std::uint32_t RayTracing::FamilyBits() const
 	std::uint32_t bits = 0;
 	if (FamilyRuns(Family::kLightSelection)) {
 		bits |= RayTracingFamilies::kFamLightSelection;
+		if (settings.NewRuleExtraRanksNoCrowd)
+			bits |= RayTracingFamilies::kFamExtraNoCrowd;  // (R6, D9-55)
 		if (settings.SpeculativeSplitRemainder)
 			bits |= RayTracingFamilies::kFamSplitRemainder;
 	}
@@ -156,4 +158,21 @@ void RayTracing::DrawSpeculativeItems()
 		ImGui::Text("  a dim group, each with its own shadow estimate (one more ray per pixel).");
 	}
 	DrawSpeculativeStatus(settings.SpeculativeSplitRemainder, Family::kLightSelection, "Light Selection");
+}
+
+void RayTracing::DrawExtraRanksItem()
+{
+	// (R6, D9-55) A/B: the extra ranks past K (slots 4 - 5, and past the slot count) with or without the crowding test (TracePointLightsCS r6Crowd).
+	ImGui::Checkbox("New Rules: Extra Ranks Without Crowding Test (R6)", &settings.NewRuleExtraRanksNoCrowd);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Off (default): with Light Selection, a light past the shadow slot count gets an extra traced slot only where it is a real share of");
+		ImGui::Text("  the pixel's point light (the crowding test). On: every light past the slot count that clears the floor gets one (more rays, a");
+		ImGui::Text("  slower point light pass). Changing it does not recompile shaders.");
+	}
+	if (const char* why = FamilyWhyNot(Family::kLightSelection))
+		ImGui::TextWrapped("Status: neither runs: New Rules: Light Selection does not run (%s).", why);
+	else if (!pointR6ThisFrame)
+		ImGui::TextWrapped("Status: idle this frame: no point light trace. When it traces: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test" : "extra ranks with the crowding test");
+	else
+		ImGui::TextWrapped("Status: running: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test (uncapped)" : "extra ranks with the crowding test");
 }
