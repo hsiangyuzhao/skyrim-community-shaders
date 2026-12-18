@@ -1718,6 +1718,14 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint64_t FogFenceWaited11() const { return fogWaited11_; }
 		[[nodiscard]] std::uint64_t FogBytes() const { return fogBytes_; }
 		[[nodiscard]] const std::string& FogFault() const { return fogFault_; }
+		/// (R7 Q8, the replay) The 256 copy layer of an alpha texture (UINT32_MAX: none): the replay finds the captured source of its stand-in by it.
+		[[nodiscard]] std::uint32_t AlphaTextureLayer(AlphaTexture a_texture) const
+		{
+			std::scoped_lock lock(alphaTexMutex_);
+			return a_texture < alphaTextures_.size() && alphaTextures_[a_texture].live && (alphaTextures_[a_texture].gpuIndex & kAlphaFallbackBit) != 0u ?
+			           alphaTextures_[a_texture].gpuIndex & ~kAlphaFallbackBit :
+			           UINT32_MAX;
+		}
 		/// (49c) Alpha copies still to be made (D3D11, RecordAlphaCopies).
 		[[nodiscard]] std::uint32_t PendingAlphaCopies() const
 		{
