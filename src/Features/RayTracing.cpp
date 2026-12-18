@@ -6316,9 +6316,11 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 		}
 		return;
 	}
-	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u;  // PointRemainderCS
+	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u, kRemStable = 8u;  // PointRemainderCS
 	const bool history = a_history && pointRemHistoryValid && a_mode != kPointOff && a_mode != kPointRR;
-	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u);
+	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
+	const bool stable = pointR6ThisFrame && R6StableShared();
+	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u);
 	PointRemainderCB cb{};
 	cb.Params[0] = std::max(settings.PointLightsSize, 0.5f);
 	std::memcpy(&cb.Params[1], &flags, sizeof(float));
@@ -6934,6 +6936,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	config.remainder = pointRemThisFrame;
 	// (50o) With the remainder ray: the history-free merge within this distance; merged groups cast as an area light (at least the Light Size).
 	config.remainderMergeDistance = settings.PointRemainderMergeDistance;
+	pointR6.SetMergedEmitters(settings.NewRuleR6MergedEmitters);  // (R6 fix 54m) the producer only (not a Config field: Config is serialised)
 	config.emitter = std::max(settings.PointLightsSize, 0.0f);
 	// (53q) Steady Light Shadows (master off = 53p for every part).
 	config.steadyShadows = settings.PointSteadyShadows;

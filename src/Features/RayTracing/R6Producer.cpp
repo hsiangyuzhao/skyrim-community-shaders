@@ -82,6 +82,9 @@ namespace RayTracingR6
 			bool forced = false;  // its engine shadow map was left out this frame (Stop Engine Shadow Maps): a guaranteed table entry
 			double aim[3]{}, boxLo[3]{}, boxHi[3]{};
 			float fillEmitter = 0.0f;
+			// (R6 fix 54m) Merged Emitters: the cluster's mean minus this light's traced position, and the cluster's spread (0: not merged).
+			double clusterOffset[3]{};
+			float clusterSpread = 0.0f;
 		};
 	}
 
@@ -99,6 +102,8 @@ namespace RayTracingR6
 		lastQpc_ = 0;
 		held_.clear();
 		excluded_.clear();
+		covered_.clear();
+		mergedClusters_ = mergedLights_ = 0;
 	}
 
 	std::uint32_t Producer::Select(P::Selector& io_sel, const P::Config& a_config, const double a_camera[3], const float a_rect[4], std::uint32_t a_frame,
@@ -129,12 +134,19 @@ namespace RayTracingR6
 		const double dt = (lastQpc_ != 0 && a_in.qpc) ? std::clamp(static_cast<double>(start - lastQpc_) * a_in.msPerTick * 1e-3, 0.0, 0.25) : 0.0;
 		lastQpc_ = start;
 		clock_ += dt;
+		covered_.clear();
+		mergedClusters_ = mergedLights_ = 0;
 		auto finish = [&](std::uint32_t a_scan) {
 			held_.clear();
 			for (const auto& e : core_.Entries())
 				if (e.serial != 0u && e.key)
 					held_.push_back(e.key);
 			std::sort(held_.begin(), held_.end(), std::less<const void*>());
+			for (const auto& t : io_sel.tags_)
+				covered_.push_back(t.first);
+			covered_.insert(covered_.end(), held_.begin(), held_.end());
+			std::sort(covered_.begin(), covered_.end(), std::less<const void*>());
+			covered_.erase(std::unique(covered_.begin(), covered_.end()), covered_.end());
 			std::sort(excluded_.begin(), excluded_.end(), std::less<const void*>());
 			stats.cpuMs = a_in.qpc ? static_cast<float>(static_cast<double>(a_in.qpc() - start) * a_in.msPerTick) : 0.0f;
 			return a_scan;
@@ -525,6 +537,82 @@ namespace RayTracingR6
 		stats.candidates = static_cast<std::uint32_t>(lights.size());
 		counts_.candidates = stats.candidates;
 
+		// --- (R6 fix 54m) Merged Emitters: the old 50o merge as the clusters' emitters (Lightcuts, Walter et al. 2005: a cluster's
+		// representative stands in for its members' visibility; the old Selector, PointLights.cpp "(50o) Remainder ray merge"). The same rule:
+		// fixed order (light pointer), each light joins the nearest compatible seed within Light Merge Distance, else seeds a cluster; plain
+		// point lights of the same kind and carrier only (no spot, beam, aimed / direct fill, window fill or soft fill: their emitters are their
+		// own). A cluster of two or more casts from a disc at its mean with radius = the distance to its farthest member, when that is wider
+		// than the Light Size. Each light keeps its own entry, presence, ranking and group weight; only its rays' target changes. A light of the
+		// candelabra no longer casts from a 4-unit point inside its own fixture (the cups and arms as a stencil: hard star / claw shapes).
+		if (mergedEmitters_ && std::isfinite(a_config.remainderMergeDistance) && a_config.remainderMergeDistance > 0.0f && lights.size() > 1) {
+			const double mergeSq = static_cast<double>(a_config.remainderMergeDistance) * a_config.remainderMergeDistance;
+			const float lightSize = std::isfinite(a_config.emitter) ? std::max(a_config.emitter, 0.0f) : 0.0f;
+			const auto mergeable = [](const Light& a) { return !a.spot && !a.beam && !a.direct && !a.windowFill && !a.softFill; };
+			static thread_local std::vector<std::uint32_t> keyOrder, seedOf;
+			static thread_local std::vector<std::uint32_t> seeds;
+			keyOrder.clear();
+			seeds.clear();
+			seedOf.assign(lights.size(), UINT32_MAX);
+			for (std::uint32_t i = 0; i < lights.size(); ++i)
+				if (mergeable(lights[i]))
+					keyOrder.push_back(i);
+			std::sort(keyOrder.begin(), keyOrder.end(), [&](std::uint32_t a, std::uint32_t b) { return std::less<const void*>()(lights[a].in->light, lights[b].in->light); });
+			for (const std::uint32_t i : keyOrder) {
+				const Light& c = lights[i];
+				std::uint32_t found = UINT32_MAX;
+				double best = mergeSq;
+				for (std::uint32_t k = 0; k < seeds.size(); ++k) {
+					const Light& seed = lights[seeds[k]];
+					if (seed.kind != c.kind || seed.owner != c.owner)
+						continue;
+					const double d = DistSq(seed.pos, c.pos);
+					if (d <= mergeSq && (found == UINT32_MAX || d < best)) {
+						best = d;
+						found = k;
+					}
+				}
+				if (found == UINT32_MAX) {
+					seedOf[i] = static_cast<std::uint32_t>(seeds.size());
+					seeds.push_back(i);
+				} else
+					seedOf[i] = found;
+			}
+			static thread_local std::vector<double> sum;
+			static thread_local std::vector<std::uint32_t> members;
+			sum.assign(seeds.size() * 3, 0.0);
+			members.assign(seeds.size(), 0u);
+			for (const std::uint32_t i : keyOrder) {
+				for (int k = 0; k < 3; ++k)
+					sum[seedOf[i] * 3 + k] += lights[i].pos[k];
+				++members[seedOf[i]];
+			}
+			static thread_local std::vector<float> spread;
+			spread.assign(seeds.size(), 0.0f);
+			for (const std::uint32_t i : keyOrder) {
+				const std::uint32_t g = seedOf[i];
+				if (members[g] < 2)
+					continue;
+				const double mean[3] = { sum[g * 3] / members[g], sum[g * 3 + 1] / members[g], sum[g * 3 + 2] / members[g] };
+				const float d = static_cast<float>(std::sqrt(DistSq(mean, lights[i].pos)));
+				if (std::isfinite(d))
+					spread[g] = std::max(spread[g], d);
+			}
+			for (std::uint32_t g = 0; g < seeds.size(); ++g)
+				if (members[g] >= 2 && spread[g] > lightSize) {
+					++mergedClusters_;
+					mergedLights_ += members[g];
+				}
+			for (const std::uint32_t i : keyOrder) {
+				const std::uint32_t g = seedOf[i];
+				if (members[g] < 2 || !(spread[g] > lightSize))
+					continue;
+				auto& L = lights[i];
+				for (int k = 0; k < 3; ++k)
+					L.clusterOffset[k] = sum[g * 3 + k] / members[g] - L.pos[k];
+				L.clusterSpread = spread[g];
+			}
+		}
+
 		// --- The core: one list, one score, presence per entry ---
 		static thread_local std::vector<Candidate> cands;
 		cands.clear();
@@ -570,7 +658,7 @@ namespace RayTracingR6
 			o_fill = 0;
 			o_emitter = false;
 			for (int k = 0; k < 3; ++k)
-				out.posRadius[k] = static_cast<float>(a_shown[k] - a_camera[k]);
+				out.posRadius[k] = static_cast<float>(a_shown[k] + L.clusterOffset[k] - a_camera[k]);  // (54m) a merged light: its cluster's mean
 			out.posRadius[3] = L.radius;
 			out.atten[0] = 1.0f / std::max(L.radius, 1.0f);
 			out.atten[1] = L.r.fadeZone;
@@ -610,6 +698,14 @@ namespace RayTracingR6
 			} else if (L.boxed) {
 				packRoomBox(L.boxLo, L.boxHi, out.spot);
 				out.info[0] |= P::kSourceRoomBox;
+			}
+			// (R6 fix 54m) Merged Emitters: the cluster's disc (spot[3]; a room box keeps spot[0..2]); the denoiser gets its radius per slot (its
+			// penumbra width), as the old 50o merge emitter.
+			if (L.clusterSpread > 0.0f && !L.spot && !L.direct && !L.windowFill && !L.softFill) {
+				const float radius = std::clamp(L.clusterSpread, 1.0f, 255.0f * P::kFillEmitterByteUnits);
+				out.info[0] |= P::kSourceEmitter;
+				out.spot[3] = radius;
+				o_fill = static_cast<std::uint8_t>(std::clamp(std::lround(radius / P::kFillEmitterByteUnits), 1l, 255l));
 			}
 			std::uint32_t clearanceBits;
 			std::memcpy(&clearanceBits, &clearance, sizeof(clearanceBits));
@@ -828,6 +924,7 @@ namespace RayTracingR6
 				bool emitter;
 				buildRecord(L, L.pos, group_[c], fill, emitter);
 				group_[c].info[0] = (group_[c].info[0] & 0x0000FFFFu) | presenceBits(1.0f);  // past the table: the whole light joins the group
+				covered_.push_back(L.in->light);  // (54m)
 			}
 			groupCount_ = static_cast<std::uint32_t>(chosen.size());
 			counts_.groupOnly = groupCount_;

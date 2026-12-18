@@ -818,7 +818,7 @@ void LightLimitFix::UpdateLights()
 		if (lit(light)) {
 			lightsData.push_back(light);
 			fogIdsData.push_back(rayTracing.FogLightId(bsLight));  // (49b)
-			contractData.push_back(rayTracing.R6ExcludesLight(bsLight) ? 0u : 1u);  // (R6 settings) word 0: the user's Player / Spell-Effect knob left it out
+			contractData.push_back(rayTracing.R6ContractWord(bsLight));  // (R6 settings; 54m: 0 also for a light the trace does not cover) word 0: the user's Player / Spell-Effect knob left it out
 			if (census)
 				censusUsed.push_back(bsLight);
 		} else {
@@ -853,7 +853,7 @@ void LightLimitFix::UpdateLights()
 			if (lit(light) && lightsData.size() < MAX_LIGHTS) {
 				lightsData.push_back(light);
 				fogIdsData.push_back(0u);
-				contractData.push_back(rayTracing.R6ExcludesLight(a_key) ? 0u : 1u);  // (R6 settings)
+				contractData.push_back(rayTracing.R6ContractWord(a_key));  // (R6 settings; 54m: 0 also for a light the trace does not cover)
 				++presenceCopies;
 				++presenceFading;
 			}

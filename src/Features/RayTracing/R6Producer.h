@@ -63,6 +63,14 @@ namespace RayTracingR6
 		/// (R6 settings) Whether the user's Player / Spell-Effect Lights knob left this light out this frame (Light Limit Fix keeps its t57 word 0:
 		/// the old shadows, as under the old selection).
 		[[nodiscard]] bool Excludes(const void* a_light) const { return std::binary_search(excluded_.begin(), excluded_.end(), a_light, std::less<const void*>()); }
+		/// (R6 fix 54m) Whether this frame's trace covers the light: a table entry (or its exact duplicate) or a group-only record. A light it does
+		/// not cover never borrows the group's ratio (RayTracing::R6ContractWord).
+		[[nodiscard]] bool Covers(const void* a_light) const { return std::binary_search(covered_.begin(), covered_.end(), a_light, std::less<const void*>()); }
+		/// (R6 fix 54m) This frame's merged emitters: clusters of two or more lights, and the lights in them (status line).
+		[[nodiscard]] std::uint32_t MergedClusters() const { return mergedClusters_; }
+		[[nodiscard]] std::uint32_t MergedLights() const { return mergedLights_; }
+		/// (R6 fix 54m) New Rules: Light Selection: Merged Emitters (the user's switch; Light Merge Distance = Config::remainderMergeDistance).
+		void SetMergedEmitters(bool a_on) { mergedEmitters_ = a_on; }
 		/// Forget every entry and per-light state (feature off, loading screen, the family switched on or off).
 		void Clear();
 
@@ -112,6 +120,9 @@ namespace RayTracingR6
 		std::int64_t lastQpc_ = 0;
 		std::vector<const void*> held_;  // sorted: the keys of the table entries
 		std::vector<const void*> excluded_;  // sorted: the lights the user's Player / Spell-Effect knobs left out this frame
+		std::vector<const void*> covered_;   // (54m) sorted: the lights with a table entry, an exact duplicate's tag or a group-only record
+		std::uint32_t mergedClusters_ = 0, mergedLights_ = 0;  // (54m)
+		bool mergedEmitters_ = false;  // (54m)
 	};
 }
 

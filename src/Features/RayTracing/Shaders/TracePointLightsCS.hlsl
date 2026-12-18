@@ -702,6 +702,26 @@ float Contribution(PLSource src, float3 P, float3 N, float a_wrap)
 	return src.Atten.w * atten * facing * SpotFactor(src, P);
 }
 
+/// (R6 fix 54m, New Rules: Light Selection: Shading Weights) The light's unshadowed shading term as Lighting has it (N.L x attenuation x cone,
+/// no ranking wrap), from its ranking value a_contribution (> 0) made with a_rankN / a_rankW: the same attenuation and cone, the facing swapped.
+/// Heitz, Hill & McGuire (I3D 2018): the ratio estimator's weights must be the unshadowed term it multiplies, else R is the visibility of
+/// another weighting (grazing / back-facing lights, more often blocked, weigh too much: recesses too dark). a_N: the depth normal (the kernel
+/// has no normal map; Lighting's normal-mapped N.L averages to it over the filter).
+float ShadingFromContribution(PLSource src, float3 P, float a_contribution, float3 a_rankN, float a_rankW, float3 a_N)
+{
+	const float3 toLight = src.PosRadius.xyz - P;
+	const float d = length(toLight);
+	if (d <= 1e-3 || a_contribution <= 0.0)
+		return 0.0;
+	const float3 L = toLight / d;
+	const float ndl = dot(a_N, L);
+	if (ndl <= 0.0)
+		return 0.0;
+	const float rankNdl = dot(a_rankN, L);
+	const float rankFacing = a_rankW > 0.0 ? (rankNdl + a_rankW) / (1.0 + a_rankW) : rankNdl;
+	return rankFacing > 1e-6 ? a_contribution * (ndl / rankFacing) : 0.0;
+}
+
 // (46c) Distance along dir from origin to where the ray leaves the interior box (Rect xy, Bounds xy as z).
 float ExitDistance(float3 origin, float3 dir)
 {
@@ -2087,6 +2107,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (53r) Lamp Light: the ranking's normal and facing wrap on a body pixel.
 	const float3 rankN = bodyLamp ? bodyN : NRank;
 	const float rankW = bodyLamp ? kBodyRankWrap : rankWrap;
+	// (R6 fix 54m) New Rules: Light Selection: Shading Weights (kFamShadingWeights): the ratio group's weights are the shading term (N.L, no wrap)
+	// on world pixels; a body pixel keeps its ranking terms (its own wrap stands in for the skin's wrapped lighting).
+	const bool r6Shade = r6 && (famBits & kFamShadingWeights) != 0u && !bodyLamp;
 
 	// Top K by contribution. (48a) Up to 6 (K <= 4 leaves entries 4 - 5 empty: their insertion steps are behind a uniform branch).
 	float best[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };   // ranking value (x kStickyBonus for last frame's sources)
@@ -2116,7 +2139,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				continue;
 			[branch] if (r6)
 			{
-				float tv = float((src.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * contribution;
+				// (54m) Shading Weights: the group weight is p x the shading term (ShadingFromContribution), else p x C.
+				const float gw = r6Shade ? ShadingFromContribution(src, P, contribution, rankN, rankW, N) : contribution;
+				float tv = float((src.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * gw;
 				r6SumPC += tv;
 				uint ti = i + 1u;
 				[unroll] for (uint t = 0u; t < 4u; ++t)
@@ -2275,7 +2300,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				if (gc <= 0.0)
 					continue;
 				cxr = max(cxr, gc);
-				float tv = float((gsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * gc;
+				float tv = float((gsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (r6Shade ? ShadingFromContribution(gsrc, P, gc, rankN, rankW, N) : gc);
 				r6SumGO += tv;
 				uint ti = gIndex + 1u;
 				[unroll] for (uint t = 0u; t < 4u; ++t)
@@ -2297,7 +2322,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || !r6Crowd || bestC[bk] >= total * kExtraShare))
 			{
 				const float pk = float((Sources[bestIdx[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-				r6Band |= min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u) << (5u * bk);
+				// (54m) Shared Estimate off (kFamNoShared, A/B): every planned slot shows its own ray alone (w = 1) and is traced.
+				r6Band |= ((famBits & kFamNoShared) != 0u ? 31u : min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u)) << (5u * bk);
 			}
 		}
 	}
@@ -2579,15 +2605,18 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			{
 				const uint code = (r6Band >> (5u * bk)) & 31u;
 				const float wq = float(code) * (1.0 / 31.0);
-				const float pk = float((Sources[idxA[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-				gSlot[bk] = FamGroupWeight(bestC[bk], pk, wq);
-				sumG -= wq * bestC[bk];
+				const PLSource ssrc = Sources[idxA[bk] - 1u];
+				const float pk = float((ssrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
+				const float sk = r6Shade ? ShadingFromContribution(ssrc, P, bestC[bk], rankN, rankW, N) : bestC[bk];  // (54m) Shading Weights
+				gSlot[bk] = FamGroupWeight(sk, pk, wq);
+				sumG -= wq * sk;
 				band |= code << (5u * bk);
 			}
 		}
 		sumG = max(sumG, 0.0);
 		PLBand[p] = band;
-		[branch] if (sumG > threshold)
+		// (54m) Shared Estimate off (kFamNoShared, A/B): no sample; the lights without a slot show unshadowed (Lighting: U = 1 without an answer).
+		[branch] if (sumG > threshold && (famBits & kFamNoShared) == 0u)
 		{
 			// The CDF walk (Heitz, Hill, McGuire 2018): the table's lights in mask order (slotted: their g; others: p C), then the group-only
 			// sources (p C). Source id = record + 1.
@@ -2609,7 +2638,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 					[branch] if (pg < 0.0)
 					{
 						const PLSource psrc = Sources[pIndex];
-						pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * max(Contribution(psrc, P, rankN, rankW), 0.0);
+						const float pc = max(Contribution(psrc, P, rankN, rankW), 0.0);
+						pg = float((psrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * (r6Shade ? ShadingFromContribution(psrc, P, pc, rankN, rankW, N) : pc);
 					}
 					if (pg <= 0.0)
 						continue;
@@ -2651,6 +2681,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
+				// (54m) Fade at the Floor (kFamFadeFloor): the estimate fades to lit over sum g in [floor, 2 x floor] (the pixels under the floor take
+				// no sample and show lit): no hard step at the floor's iso-line (fade, never cut: CoD MW 2019 / HDRP light and shadow fades).
+				[branch] if ((famBits & kFamFadeFloor) != 0u)
+				{
+					rem.x = lerp(1.0, rem.x, saturate(sumG / max(threshold, 1e-12) - 1.0));
+				}
 				rem.y = 1.0;
 				// The set hash: the lights holding more than 25 % of the group (at most three). Slotted: their g; the others from the four largest
 				// p C (a light past those four can exceed 25 % only when four slotted lights with larger p C keep little g: not hashed, by design).
@@ -2668,6 +2704,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 						setHash ^= PcgHash(hid * 0x9E3779B9u);
 				}
 				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
+				// (54m) Stable Shared Estimate (kFamStableShared): z = the group weight sum g (log2, RemEncodeWeight) in place of the set hash:
+				// PointRemainderCS filters the shadowed sum (g V) and the unshadowed sum (g) with the same weights and takes their ratio (Heitz,
+				// Hill & McGuire 2018), so neighbours of another group composition need not be cut off.
+				[branch] if ((famBits & kFamStableShared) != 0u)
+				{
+					rem.z = saturate((log2(max(sumG, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
+				}
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
 			}
 		}

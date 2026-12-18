@@ -781,7 +781,8 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  a shared shadow is cast from an area as wide as its lights are spread (soft, never from an empty point between them).");
 				ImGui::Text("  0 = every light its own shadow. Larger = fewer shadows to trace (cheaper), but neighbouring fixtures start to share one.");
 				ImGui::Text("  The lights without a ray of their own at a pixel still cast a softer, shared shadow through the remainder ray.");
-				ImGui::Text("No effect while New Rules: Light Selection (R6) runs (Diagnostics): there only exact duplicates (same owner within 16 units) count as one.");
+				ImGui::Text("With New Rules: Light Selection (R6): each light keeps its own shadow slot, and with Light Selection: Merged Emitters (Diagnostics) the");
+				ImGui::Text("  lights within this distance cast from their cluster's area; without it only exact duplicates count as one.");
 				if (pointRemFailed)
 					ImGui::Text("The remainder ray failed this session: lights within 64 units count as one instead.");
 			}

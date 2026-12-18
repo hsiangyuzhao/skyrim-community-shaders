@@ -38,6 +38,13 @@ static const uint kFamRoFixShift = 12u;
 static const uint kFamRoSheet = 1u << 12u;   // "New Rules: Ray Start: Own Reversed Sheet"
 static const uint kFamRoTrust = 1u << 13u;   // "New Rules: Ray Start: Trust the Traced Triangle"
 static const uint kFamRoSmooth = 1u << 14u;  // (F4) "New Rules: Ray Start: Smooth Start on World Surfaces"
+static const uint kFamShadingWeights = 128u; // R6 fix (54m): group weights = the shading term N.L x attenuation (Heitz 2018), not the ranking value
+static const uint kFamFadeFloor = 256u;      // R6 fix (54m): the shared estimate fades to lit toward the floor instead of a hard cut
+static const uint kFamStableShared = 512u;   // R6 fix (54m): PLRem.z = the pixel's group weight (log2), for the S / U filter of PointRemainderCS
+static const uint kFamNoShared = 1024u;      // R6 A/B (54m): Shared Estimate off: no remainder sample, every planned slot has w = 1
+// (54m) PLRem.z under kFamStableShared: the pixel's group weight sum g as (log2(g) + bias) / range (PointRemainderCS: the same constants).
+static const float kRemWeightLog2Bias = 24.0;
+static const float kRemWeightLog2Range = 48.0;
 
 // The width of the hand-over band at the K boundary: 1.5 x the strongest contribution without a slot (spec-r6-r8 2.3, Q1; TracePointLightsCS
 // kSoftCutRange, the old soft cut's width).
