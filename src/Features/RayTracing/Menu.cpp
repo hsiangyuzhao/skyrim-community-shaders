@@ -584,7 +584,7 @@ void RayTracing::DrawObjectRows()
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On (default, 54m): the ray-traced copy of a face follows its expression and lip movement every frame it changes, so the");
 			ImGui::Text("  shadows and AO on lips, teeth and cheeks match the face you see while a character talks. For the player and for NPCs");
-			ImGui::Text("  traced with all their parts (nearby); farther NPCs keep the old, slower refresh. At most about 98,000 face vertices are");
+			ImGui::Text("  traced with all their parts (nearby); farther NPCs keep the old, slower refresh. At most about 65,000 face vertices are");
 			ImGui::Text("  sent per frame, nearest face first (a face that had to wait goes earlier next frame), so many talking NPCs cannot cause a");
 			ImGui::Text("  spike. Needs Character Refresh: Update in Place. Cost in F7: rt_ch_face_* columns.");
 			ImGui::Text("Off: 54l (a changed face is refreshed at most every 64 frames, one shape per frame).");

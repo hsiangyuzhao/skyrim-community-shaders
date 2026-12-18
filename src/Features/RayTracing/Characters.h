@@ -76,7 +76,7 @@ namespace RayTracingCharacters
 	// keep all their parts (the 47q NPC rule) are read whole every frame, compared with what the ray tracer holds, and a changed one is
 	// uploaded in place that frame (refit with its actor's merged BLAS, as for deforming meshes in production RT). At most this many face
 	// vertices per frame, nearest first (a face that waited is moved up): no spike when many NPCs talk; the rest follow next frame.
-	inline constexpr std::uint32_t kFaceSyncVertexBudget = 96 * 1024;
+	inline constexpr std::uint32_t kFaceSyncVertexBudget = 64 * 1024;
 	// (47q) The NPC rule: an NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
 	inline constexpr float kBodyOnlyHysteresis = 105.0f;  // 1.5 m
 
