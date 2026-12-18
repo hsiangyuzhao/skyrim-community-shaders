@@ -534,7 +534,7 @@ nlohmann::json RayTracing::DescribeJson() const
 		auto part = [&]() { return nlohmann::json{ { "on", false }, { "running", false }, { "why", notPorted } }; };
 		j["r9"] = { { "point_filter", part() }, { "moving_history", part() }, { "sun_pixel_penumbra", part() },
 			{ "anti_lag", { { "value", settings.PointV2AntiLag && !pointV2StabVarFailed }, { "decided_by", "Penumbra v2: Anti-Lag (Point Lights > Advanced); kept as on the main line (DN10)" } } },
-			{ "parts", nlohmann::json::array() }, { "running", running }, { "bits", running ? (settings.PointV2AntiLag ? 8 : 0) : -1 },
+			{ "parts", nlohmann::json::array() }, { "running", running }, { "bits", running ? (settings.PointV2AntiLag && !pointV2StabVarFailed ? 8 : 0) : -1 },
 			{ "sun_penumbra_fault", sunPenumbraFault },
 			{ "g7", { { "mv_px", d.pv2MvPx }, { "mv_l1", d.pv2MvL1 }, { "mv_l3", d.pv2MvL3 }, { "mv_l7", d.pv2MvL7 }, { "mv_l15", d.pv2MvL15 }, { "mvc_l1", d.pv2MvcL1 },
 						 { "st_l1", d.pv2StL1 }, { "gap_mv", d.pv2GapMv }, { "gap_st", d.pv2GapSt }, { "clip_mv", d.pv2ClipMv }, { "age", d.pv2TelAge },

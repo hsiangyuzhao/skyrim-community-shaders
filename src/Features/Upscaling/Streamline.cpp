@@ -1683,9 +1683,9 @@ void Streamline::Upscale(ID3D12Resource* a_inputColorTexture,
 			&reactiveMaskTag,
 			&transparencyCompositionMaskTag
 		};
-		EvalStamp(a_commandList, false);  // (R9 G5)
+		EvalStamp(a_commandList, false, false);  // (R9 G5)
 		const auto result = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), a_commandList);
-		EvalStamp(a_commandList, true);
+		EvalStamp(a_commandList, true, false);
 		lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 		if (result == sl::Result::eWarnOutOfVRAM)  // (46o) M3: the evaluation ran; the VRAM budget is used up
 			Util::FrameTrace::OnOutOfVram();
@@ -1711,9 +1711,9 @@ void Streamline::Upscale(ID3D12Resource* a_inputColorTexture,
 		return;
 	}
 	const sl::BaseStructure* inputs[] = { &view };
-	EvalStamp(a_commandList, false);  // (R9 G5)
+	EvalStamp(a_commandList, false, false);  // (R9 G5)
 	const auto evalResult = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), a_commandList);
-	EvalStamp(a_commandList, true);
+	EvalStamp(a_commandList, true, false);
 	lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 	if (evalResult == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 		Util::FrameTrace::OnOutOfVram();
@@ -1721,7 +1721,15 @@ void Streamline::Upscale(ID3D12Resource* a_inputColorTexture,
 		logger::error("[Streamline] DLSS SR evaluation failed ({})", magic_enum::enum_name(evalResult));
 }
 
-void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end)
+float Streamline::EvalGpuMs() const
+{
+	// (R9 G5) Stale = no evaluate stamped lately (upscaling switched off or away from DLSS): -1, not the last value.
+	if (evalGpuMs < 0.0f || globals::state->frameCount - evalFrame > kEvalStaleFrames)
+		return -1.0f;
+	return evalGpuMs;
+}
+
+void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end, bool a_rr)
 {
 	// (R9 G5) Two timestamps per evaluate in a ring of kEvalSlots; slot s is read when it comes round again (kEvalSlots evaluates later, as
 	// the other late read-backs: by then the GPU has finished it). Created on first use; a creation failure turns the stamps off (logged once).
@@ -1758,6 +1766,12 @@ void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end)
 		}
 		logger::info("[Streamline] (R9) evaluate timestamps created ({} slots, {} Hz)", kEvalSlots, evalFrequency);
 	}
+	if (!a_end && evalFeature != (a_rr ? 1 : 0)) {
+		// DLSS SR <-> RR: restart the ring, so the first kEvalSlots evaluates of the new feature read no slot of the old one.
+		evalFeature = a_rr ? 1 : 0;
+		evalCount = 0;
+		evalGpuMs = -1.0f;
+	}
 	const uint32_t slot = static_cast<uint32_t>(evalCount % kEvalSlots);
 	if (!a_end) {
 		if (evalCount >= kEvalSlots) {
@@ -1777,6 +1791,7 @@ void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end)
 	a_commandList->EndQuery(evalQueryHeap.get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
 	a_commandList->ResolveQueryData(evalQueryHeap.get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, evalReadback.get(), slot * 2 * sizeof(uint64_t));
 	++evalCount;
+	evalFrame = globals::state->frameCount;
 }
 
 void Streamline::SetDLSSRROptions()
@@ -1922,9 +1937,9 @@ std::optional<bool> Streamline::RayReconstruction(ID3D12Resource* a_inputColorTe
 			&colorBeforeTransparencyTag,
 			&sssGuideTag
 		};
-		EvalStamp(a_commandList, false);  // (R9 G5)
+		EvalStamp(a_commandList, false, true);  // (R9 G5)
 		const auto result = slEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, _countof(inputs), a_commandList);
-		EvalStamp(a_commandList, true);
+		EvalStamp(a_commandList, true, true);
 		lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 		if (result == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 			Util::FrameTrace::OnOutOfVram();
@@ -1950,9 +1965,9 @@ std::optional<bool> Streamline::RayReconstruction(ID3D12Resource* a_inputColorTe
 		return false;
 	}
 	const sl::BaseStructure* inputs[] = { &view };
-	EvalStamp(a_commandList, false);  // (R9 G5)
+	EvalStamp(a_commandList, false, true);  // (R9 G5)
 	const auto evalResult = slEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, _countof(inputs), a_commandList);
-	EvalStamp(a_commandList, true);
+	EvalStamp(a_commandList, true, true);
 	lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 	if (evalResult == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 		Util::FrameTrace::OnOutOfVram();

@@ -2117,7 +2117,7 @@ private:
 		bool shadersReady = false;
 	};
 	std::unordered_map<std::uint64_t, PointV2PlanEntry> pointV2Plans;
-	static constexpr std::size_t kPointV2PlanCap = 1024;  // (S3.3) 2 routes x Prewarm::kPointRuntimeCombos, with room for a latch change
+	static constexpr std::size_t kPointV2PlanCap = 2048;  // (S3.3) 2 routes x Prewarm::kPointRuntimeCombos (x 2 tel values, R9), with room for a latch change
 	// (S3.3 C5) The shader prewarm (Prewarm.h; s33-definitions S33.4): main menu and the first loading-screen frame of every loading screen.
 	enum class PrewarmWhen : std::uint8_t
 	{

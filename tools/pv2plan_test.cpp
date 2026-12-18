@@ -833,7 +833,8 @@ int main(int argc, char** argv)
 		static constexpr bool In::* kFields[] = { &In::wide, &In::motion, &In::debug, &In::debugMoving, &In::cleanFailed, &In::matchFailed, &In::k4,
 			&In::wideSRV, &In::wideTilesFailed, &In::tileClass, &In::tileClassFailed, &In::entry, &In::antiLag, &In::antiLagFailed, &In::fixPerf,
 			&In::fixPerfFailed, &In::ringFix, &In::ringFixFailed, &In::followOpening, &In::beamOpening, &In::history, &In::wideHistoryValid, &In::lenValid, &In::tel, &In::telFailed };  // (R9) tel, telFailed
-		static_assert(sizeof(In) == ((sizeof(int) + sizeof(kFields) / sizeof(kFields[0]) + 3) & ~std::size_t(3)), "In gained a field: add it to Key and to this list");
+		static_assert(sizeof(kFields) / sizeof(kFields[0]) == 25 && sizeof(In) == 32,  // mode (int) + 25 bools, padded to 4: pinned (R9 review 7)
+			"In gained or lost a field: add it to Key and to this list, then update the two numbers");
 		static constexpr int kModes[3] = { kModeOff, kModeV2, kModeRR };
 		std::uint64_t rng = 0x9E3779B97F4A7C15ull, checks = 0, same = 0;
 		for (int r = 0; r < 1000000; ++r) {

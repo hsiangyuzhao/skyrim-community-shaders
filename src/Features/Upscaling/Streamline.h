@@ -345,18 +345,22 @@ public:
 	void DestroyDLSSRRResources(bool modeSwitch = false);
 
 	/// (R9 G5) GPU ms of a DLSS / DLSS RR evaluate: D3D12 timestamps around slEvaluateFeature on its own command list, read back
-	/// kEvalSlots evaluates later (-1 = none read yet or the stamps were not usable). Recorded whatever the overlay shows (F7 ups_eval_gpu_ms).
-	[[nodiscard]] float EvalGpuMs() const { return evalGpuMs; }
+	/// kEvalSlots evaluates later. -1 = none read yet, the stamps were not usable, or no evaluate was stamped in the last kEvalStaleFrames
+	/// frames (upscaling off / not DLSS). Recorded whatever the overlay shows (F7 ups_eval_gpu_ms).
+	[[nodiscard]] float EvalGpuMs() const;
 
 private:
 	static constexpr uint32_t kEvalSlots = 4;
-	void EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end);
+	static constexpr uint32_t kEvalStaleFrames = 8;
+	void EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end, bool a_rr);
 	winrt::com_ptr<ID3D12QueryHeap> evalQueryHeap;
 	winrt::com_ptr<ID3D12Resource> evalReadback;
 	uint64_t evalFrequency = 0;
 	uint64_t evalCount = 0;
 	bool evalFailed = false;
 	float evalGpuMs = -1.0f;
+	uint32_t evalFrame = 0;       // State::frameCount of the last stamped evaluate
+	int evalFeature = -1;         // 0 = DLSS SR, 1 = DLSS RR: the ring restarts when it changes (no read of the other feature's slots)
 	void FallbackDLSSG(const char* a_reason, sl::Result a_result, sl::DLSSGStatus a_status);
 	void UpdateDLSSGFramesToGenerateMax(uint32_t a_reportedMax);
 	sl::Result SetTagsForCurrentFrame(const sl::ResourceTag* a_tags, uint32_t a_numTags, ID3D12GraphicsCommandList* a_commandList);

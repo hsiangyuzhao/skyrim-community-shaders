@@ -287,6 +287,15 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("    While RR cannot run (Upscaling not on DLSS, RR unavailable), the sun uses its last other choice -- never raw grain.");
 				ImGui::Text("  NRD SIGMA: NVIDIA's shadow denoiser (one ray per pixel, its own blur and history).");
 			}
+			if (!sunPenumbraFault.empty() && settings.Denoiser == static_cast<int>(DenoiserMode::Penumbra)) {
+				// (R9 D-15) Penumbra failed this session (the sun runs Combine's small filter; the saved choice stays Penumbra). The combo
+				// only reports a change of item, so retrying is a button: it clears the fault and Penumbra is built again next frame.
+				ImGui::PushStyleColor(ImGuiCol_Text, ImVec4{ 1.0f, 0.85f, 0.3f, 1.0f });
+				ImGui::TextWrapped("Penumbra failed this session: %s. The sun uses Combine's small filter.", sunPenumbraFault.c_str());
+				ImGui::PopStyleColor();
+				if (ImGui::Button("Retry Penumbra"))
+					sunPenumbraFault.clear();
+			}
 			if (settings.Denoiser == static_cast<int>(DenoiserMode::DLSSRR) && !UpscalingRRActive()) {
 				auto& upscaling = globals::features::upscaling;
 				const char* why = upscaling.RRNotRunningReason();

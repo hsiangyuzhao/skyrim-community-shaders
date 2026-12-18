@@ -100,7 +100,7 @@ namespace DenoiseRegistry
 			"depth mask, tiles, blocker distance; SIGMA: viewZ, normal, IN_MV, penumbra", "CombineCS -> the engine shadow mask (min with the engine's)",
 			"WaitForSun / WaitForTrace, RayTracingSync (split: SunWaitPending)", "RayTracingDenoise, RayTracingDenoiseFilter, RayTracingSigma, RayTracingCombine",
 			"DenoiseTileCS, DenoiseSpatialCS x4, CombineCS (PrecompileShaders)",
-			"Penumbra shader fails -> settings.Denoiser = Off (saved; kept, Q7); SIGMA creation fails -> small filter; SIGMA run fails -> small "
+			"Penumbra textures or shader fail -> small filter this session (R9 D-15: sunPenumbraFault, the saved Denoiser is kept; Sun page Retry Penumbra); SIGMA creation fails -> small filter; SIGMA run fails -> small "
 			"filter this frame; RR selected, not running -> NonRR",
 			MotionSource::kCameraPlusLastFrameMV, MotionSource::kRTMotionChain, true, Signal::kSun, "Denoiser, SunDenoiserNonRR, SigmaStabilizedFrames" },
 		{ Signal::kPointSlots, "point_slots", "TracePointLightsCS -> PLVis / PLIdx / PLWide", RrEligibility::kYes, "per-slot visibility; white noise on the RR route",

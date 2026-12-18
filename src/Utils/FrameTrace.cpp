@@ -3094,6 +3094,7 @@ namespace Util::FrameTrace
 				r.rtCpuMs = g_frame.rtCpuMs;
 				r.rtBuilds = g_frame.rtBuilds;
 				r.rt = g_frame.rt;
+				r.rt.upsEvalGpuMs = Upscaling::streamline.EvalGpuMs();  // (R9 G5) also while Ray Tracing is off or skipped
 				r.lights = g_frame.lights;
 				SampleScreenSpacePasses(r);  // (46e)
 				r.postGpuMs = Util::GpuPassTimers::GetSingleton()->LastSampleMs(Util::GpuBucket::PostProcessing);  // (46p)

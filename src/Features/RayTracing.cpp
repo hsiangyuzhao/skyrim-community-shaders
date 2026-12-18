@@ -2346,7 +2346,7 @@ bool RayTracing::EnsureDenoiser(bool a_half)
 		ReleaseDenoiser();
 		// (R9 D-15) Session-only: the saved Denoiser is never changed.
 		sunPenumbraFault = "its textures could not be created";
-		logger::warn("[RayTracing] Denoiser: could not create its textures; the sun runs without Penumbra this session (pick the Denoiser again to retry)");
+		logger::warn("[RayTracing] Denoiser: could not create its textures; the sun runs without Penumbra this session (Sun page: Retry Penumbra)");
 		return false;
 	}
 	denoiseIsHalf = a_half;
@@ -3519,8 +3519,7 @@ void RayTracing::PublishCpuSplit()
 		detail.fogSyncGpuMs = fogAgeLast >= 0 ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingFogSync), 0.0f) : -1.0f;
 		detail.fogAge = fogAgeLast;
 		// (R9 telemetry) whatever the overlay shows. No 53bc part is ported in D2 (revision 1 fallback): the bits are 8 (anti-lag) or 0.
-		detail.r9Bits = R9Running() ? (settings.PointV2AntiLag ? 8 : 0) : -1;
-		detail.upsEvalGpuMs = Upscaling::streamline.EvalGpuMs();
+		detail.r9Bits = R9Running() ? (settings.PointV2AntiLag && !pointV2StabVarFailed ? 8 : 0) : -1;
 		FillPv2Telemetry(detail);
 		detail.fogRatioUsed = stats.fogRatioUsed;
 		detail.fogLitCells = stats.fogLitCells;
@@ -4779,7 +4778,7 @@ void RayTracing::FinishFrame()
 		if (!tileShader || !hShader || !vShader) {
 			// (R9 D-15) Session-only: the saved Denoiser is never changed.
 			sunPenumbraFault = "a shader did not compile (see the log)";
-			logger::warn("[RayTracing] Denoiser Penumbra: a shader did not compile; the sun runs without Penumbra this session (pick the Denoiser again to retry)");
+			logger::warn("[RayTracing] Denoiser Penumbra: a shader did not compile; the sun runs without Penumbra this session (Sun page: Retry Penumbra)");
 			history4Valid = false;
 			combineFlags &= ~(kFlagPenumbra | kFlagHistoryValid | kFlagSpatial | kFlagDenoiseHalf);
 			pending.penumbra = false;
@@ -7361,7 +7360,10 @@ bool RayTracing::PointV2ApplyFailure(PointV2Plan::Fallback a_fallback, const Poi
 		break;
 	case PointV2Plan::Fallback::kTel:
 		pointV2TelFailed = true;
-		logger::warn("[RayTracing] (R9) a Penumbra v2 telemetry variant (PL_TEL) did not compile: F7 pv2_* stay -1 this session");
+		// (R9 review 5) The counters go first on a failing main / Stab pass (they never decide a picture; a kept switch tried first would
+		// change the picture when PL_TEL is the cause). The defines are logged: when a kept switch was the cause, the next failure names it.
+		logger::warn("[RayTracing] (R9) {} [{}] did not compile: the Penumbra v2 telemetry (PL_TEL) is off this session first (F7 pv2_* stay -1); "
+			"if the variant without it fails too, the next switch goes", a_pass.file, a_pass.defines);
 		break;
 	default:
 		return false;  // kFail: the chain (Penumbra v2) or the decode (DLSS RR / Off): the caller takes the ladder's next rung
@@ -7666,7 +7668,17 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	pointV2AntiLagUsed = plan.antiLag;  // (53an)
 	pointV2FixPerfUsed = plan.fixPerf;
 	pointV2RingFixUsed = plan.ringFix;  // (53aw)
-	pv2TelRan = plan.tel && pv2TelUAV;  // (R9)
+	{
+		const bool telRan = plan.tel && pv2TelUAV;  // (R9)
+		if (telRan && !pv2TelRan) {
+			// (R9 review 6) Counting starts (again): no read-back of an earlier stretch is shown as this one's.
+			pv2TelFrame = 0;
+			for (auto& stagedFrame : pv2TelStagingFrame)
+				if (stagedFrame != std::max(globals::state->frameCount, 1u))  // this frame's copy (Pv2TelEnd) stays
+					stagedFrame = 0;
+		}
+		pv2TelRan = telRan;
+	}
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]
