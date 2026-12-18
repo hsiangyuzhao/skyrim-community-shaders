@@ -547,13 +547,16 @@ foreach(_cs_rules_variant "Rules;" "AlphaRules;-DRT_ALPHA=1" "MatRules;-DRT_MATE
 endforeach()
 # (D9-56) The new rules' twins of the sun and RTAO kernels (RT_NEW_RULES), as the reflection kernel's: each variant compiles one arm only.
 foreach(_cs_rules_variant "ShadowsRules;Shadows;" "ShadowsAlphaRules;Shadows;-DRT_ALPHA=1" "ShadowsCharRules;Shadows;-DRT_CHARACTERS=1"
-        "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1")
+        "ShadowsCharAlphaRules;Shadows;-DRT_CHARACTERS=1;-DRT_ALPHA=1" "AORules;AO;" "AOAlphaRules;AO;-DRT_ALPHA=1"
+        "PointLightsRules;Point;" "PointLightsAlphaRules;Point;-DRT_ALPHA=1")  # (D9-56) + the point-light kernel's twins (after R6's merge)
     list(GET _cs_rules_variant 0 _cs_rules_name)
     list(GET _cs_rules_variant 1 _cs_rules_kernel)
     list(SUBLIST _cs_rules_variant 2 -1 _cs_rules_defines)
     list(REMOVE_ITEM _cs_rules_defines "")
     if(_cs_rules_kernel STREQUAL "AO")
         set(_cs_rules_source "${CS_RT_AO_SHADER_SOURCE}")
+    elseif(_cs_rules_kernel STREQUAL "Point")
+        set(_cs_rules_source "${CS_RT_POINT_SHADER_SOURCE}")
     else()
         set(_cs_rules_source "${CS_RT_SHADER_SOURCE}")
     endif()

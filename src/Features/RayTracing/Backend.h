@@ -3003,6 +3003,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> pointRootSignature_;
 		ComPtr<ID3D12PipelineState> pointPipeline_;
 		ComPtr<ID3D12PipelineState> pointAlphaPipeline_;  // (46c) TracePointLightsCS with RT_ALPHA
+		ComPtr<ID3D12PipelineState> pointRulesPipeline_[2];  // (D9-56) the RT_NEW_RULES twins: [plain, alpha]
 		// (50i) Capture Shadow Pipeline Frames: the near-skip record (TracePointLightsCS PL_NEARSKIP, same root signature, created on first use),
 		// a copy of the ray counter followed by one word per pixel (bound at root u2 for those traces), and its read-back.
 		ComPtr<ID3D12PipelineState> pointNearSkipPipeline_, pointNearSkipAlphaPipeline_;

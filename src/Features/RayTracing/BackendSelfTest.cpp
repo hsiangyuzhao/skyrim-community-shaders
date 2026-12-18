@@ -139,7 +139,8 @@ namespace RayTracingRT
 			{ "sun new rules cut-outs", sunRulesPipeline_[1].Get() }, { "sun new rules characters", sunRulesPipeline_[2].Get() },
 			{ "sun new rules characters cut-outs", sunRulesPipeline_[3].Get() }, { "skinning", skinPipeline_.Get() },
 			{ "skin surface", normals_.pipeline.Get() }, { "skinning merged", skinMergedPipeline_.Get() }, { "skin surface merged", surfaceMergedPipeline_.Get() }, // (S1.4a C4)
-			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() },
+			{ "point", pointPipeline_.Get() }, { "point cut-outs", pointAlphaPipeline_.Get() }, { "point new rules", pointRulesPipeline_[0].Get() },
+			{ "point new rules cut-outs", pointRulesPipeline_[1].Get() },
 			{ "hair", hairPipeline_.Get() }, { "ao", aoPipeline_.Get() }, { "ao cut-outs", aoAlphaPipeline_.Get() }, { "ao new rules", aoRulesPipeline_[0].Get() }, { "ao new rules cut-outs", aoRulesPipeline_[1].Get() },
 			{ "reflect", reflectPipeline_.Get() },
 			{ "reflect cut-outs", reflectAlphaPipeline_.Get() }, { "reflect materials", reflectMatPipeline_.Get() },

@@ -1586,6 +1586,39 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 
 // (53aj) TraceHairCS.hlsl includes this file for its helpers (PL_HAIR_PASS) and has a main of its own.
 #if !defined(PL_HAIR_PASS)
+// (D9-56) The new rules' own variants (RT_NEW_RULES, picked by the Backend when the rules word has kRulesRayStart), as TraceShadowsCS: the old
+// variants see none of the new rules' bits (RayTracing::TraceRulesWord sets kRulesCharTable / kRulesCarried / kRulesMarks only with
+// kRulesRayStart) and no family bits (RayTracing::FamilyBits is non-zero only under the new rules: FamilyWhyNot), so R1 / R2 and the R6 table
+// code fold away; the new variants see kRulesRayStart always. The debug tools (PL_DEBUG), the capture record (PL_NEARSKIP), Count Unanswered
+// Lights (RT_COUNT_UNANSWERED) and the replay-only policies keep both at run time (diagnostic shaders, one kernel for either rule set).
+#if defined(RT_NEW_RULES)
+#	define PL_RULES_ARM 1
+#elif defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED) || defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET) || \
+	defined(RT_POLICY_COVER) || defined(RT_POLICY_RECORD3)
+#	define PL_RULES_ARM 2
+#else
+#	define PL_RULES_ARM 0
+#endif
+uint PointRulesWord()
+{
+	const uint w = uint(C.Params.y) >> 10u;
+#if PL_RULES_ARM == 1
+	return w | kRulesRayStart;
+#elif PL_RULES_ARM == 2
+	return w;
+#else
+	return w & ~(kRulesRayStart | kRulesCharTable | kRulesCarried | kRulesMarks);
+#endif
+}
+uint PointFamilyBits()
+{
+#if PL_RULES_ARM == 0
+	return 0u;
+#else
+	return Sources[kFamHeaderRecord].Info.x;
+#endif
+}
+
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
 groupshared uint gsMask[4];  // [0 - 1] the table's sources, (R6) [2 - 3] the group-only sources (kFamGroupRecord)
@@ -1654,7 +1687,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
 	// (R6) Under the family bit the wall-test area holds the group-only sources (kFamGroupRecord): no wall test.
-	const uint famBits = Sources[kFamHeaderRecord].Info.x;
+	const uint famBits = PointFamilyBits();  // (D9-56) 0 in the old variants
 	const uint groupScan = (famBits & kFamLightSelection) != 0u ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u;
 	// (53s) Merge Far Lights: Not Through Walls: the first group answers this frame's wall tests (kPairRecordBase), one per thread.
 	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords && (famBits & kFamLightSelection) == 0u) {
@@ -1696,7 +1729,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint bodyRules = scanWord >> 8u;
 	// (53al) Params.w: K (bits 0 - 2) | kParamHairDensity | kParamClothCov | the hair density x 255 << 5 (RayTracing.cpp; all exact in a float).
 	const uint paramWord = uint(C.Params.w);
-	g_visAy = uint(C.Params.y) >> 10u;  // (53ay)
+	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
 	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
