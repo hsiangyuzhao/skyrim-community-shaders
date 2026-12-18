@@ -1584,6 +1584,9 @@ namespace RayTracingRT
 			// shell is solid.
 			std::uint32_t worldRecords = 0, worldDensityUnknown = 0, worldNoInstance = 0, worldCopies = 0;
 			std::uint32_t furGroups = 0, furShells = 0, furBody = 0, furSolid = 0;
+			// (R7 Q8) World records tested on their texture's 1024 x 1024 copy; copies queued / refused (limit, no slot, creation failed); their bytes.
+			std::uint32_t worldFine = 0, finePending = 0, fineRefused = 0;
+			std::uint64_t fineBytes = 0;
 		};
 		[[nodiscard]] AlphaRuleStatus GetAlphaRuleStatus() const
 		{
@@ -1719,7 +1722,7 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint32_t PendingAlphaCopies() const
 		{
 			std::scoped_lock lock(alphaTexMutex_);
-			return static_cast<std::uint32_t>(alphaCopyQueue_.size());
+			return static_cast<std::uint32_t>(alphaCopyQueue_.size() + fineCopyQueue_.size());  // (R7 Q8) with the 1024 copies
 		}
 		/// (49c) Waits (CPU, at most a_ms) until the last D3D12 submission is complete. False on a time-out or no fence.
 		bool WaitSubmitted(std::uint32_t a_ms);
@@ -1920,6 +1923,7 @@ namespace RayTracingRT
 			SkinHandle skin = UINT32_MAX;
 			std::uint64_t serial = 0;  // the skin shape's serial (a reused handle is not this shape)
 			float uvPerUnit = 0.0f;    // (R7) a world record: its BLAS's texel density (Blas::uvPerUnit, mesh units)
+			AlphaTexture texture = kInvalidAlphaTexture;  // (R7 Q8) the record's texture (its 1024 copy replaces the 256 layer under the world rule)
 		};
 		// (R3) A coincident pair of one character's hair draws (the rule of Characters::AssignTwins / DetectHairTwins): the dropped record never
 		// counts; the kept one takes over what the dropped copy adds (opaqueAbove = its threshold when it is test only).
@@ -2203,6 +2207,8 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kAlphaMaxInfos = 65536;
 		static constexpr std::uint64_t kAlphaUvBytes = 64ull << 20;      // about 4.2 M alpha-tested triangles ((47q) 16 bytes each)
 		static constexpr std::uint32_t kAlphaFallbackBit = 0x80000000u;  // record texture = copy layer (TraceShadowsCS)
+		static constexpr std::uint32_t kAlphaFineSize = 1024;            // (R7 Q8) world cut-out copies: 1024 x 1024 (smaller sources: their own size)
+		static constexpr std::uint32_t kAlphaFineMax = 512;              // at most this many (about 1.4 MB each with mips, R8)
 
 		struct AlphaInfoGpu
 		{
@@ -2228,6 +2234,12 @@ namespace RayTracingRT
 			std::uint32_t sourceMips = 1;             // (47q) its mip count (AlphaInfoGpu::textureLevels)
 			bool live = false;
 			bool ready = false;
+			// (R7 Q8) The 1024 copy: D3D11 texture (written by AlphaMaskCS), its D3D12 view in bindless slot fineSlot.
+			ComPtr<ID3D11Texture2D> fine11;
+			ComPtr<ID3D12Resource> fine12;
+			std::uint32_t fineSlot = UINT32_MAX, fineSize = 0, fineMips = 0;
+			std::uint64_t fineBytes = 0;
+			bool fineWanted = false, fineReady = false, fineFailed = false;
 		};
 
 		struct DeferredFree
@@ -2776,6 +2788,17 @@ namespace RayTracingRT
 		std::vector<std::uint32_t> freeAlphaLayers_;
 		std::uint32_t nextAlphaLayer_ = 0;  // never used so far
 		std::vector<DeferredFree> retiredAlphaLayers_, retiredAlphaUv_;
+		// (R7 Q8, spec-r6-r8 3.1) 1024 x 1024 alpha copies of world cut-out textures (BackendAlpha.cpp RecordFineCopy): one shared texture each,
+		// read through the bindless table (AlphaTextures, slots 0 - kAlphaTextureSlots); made only while the world rule runs.
+		std::deque<AlphaTexture> fineCopyQueue_;
+		std::vector<std::uint32_t> freeFineSlots_;
+		std::uint32_t nextFineSlot_ = 0;
+		std::vector<DeferredFree> retiredFineSlots_;
+		std::uint32_t fineLive_ = 0, fineRefused_ = 0;
+		std::uint64_t fineBytes_ = 0;
+		bool fineRule_ = false;  // the last ApplyAlphaRules had the world rule: new textures queue their 1024 copy at once
+		bool RecordFineCopy(AlphaTextureEntry& a_entry, ID3D11ComputeShader* a_shader);
+		void ReleaseFineCopy(AlphaTextureEntry& a_entry);
 		std::vector<AlphaInfoGpu> alphaInfos_;
 		std::vector<std::uint32_t> freeAlphaInfos_;
 		std::uint32_t alphaInfoLive_ = 0;

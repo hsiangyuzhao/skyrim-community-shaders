@@ -167,6 +167,12 @@ namespace RayTracingRT
 			freeAlphaLayers_.push_back(a_entry.value);
 			return true;
 		});
+		std::erase_if(retiredFineSlots_, [&](const DeferredFree& a_entry) {  // (R7 Q8)
+			if (a_entry.fence > a_completed)
+				return false;
+			freeFineSlots_.push_back(a_entry.value);
+			return true;
+		});
 		std::erase_if(retiredAlphaUv_, [&](const DeferredFree& a_entry) {
 			if (a_entry.fence > a_completed)
 				return false;
@@ -356,6 +362,10 @@ namespace RayTracingRT
 		alphaTextureIndex_[a_texture] = handle;
 		if (pending)
 			alphaCopyQueue_.push_back(handle);
+		if (fineRule_ && alphaTextures_[handle].sourceSize > kAlphaLayerSize) {
+			alphaTextures_[handle].fineWanted = true;  // (R7 Q8) under the world rule: its 1024 copy too (made after the 256 one)
+			fineCopyQueue_.push_back(handle);
+		}
 		UpdateAlphaTextureStats();
 		return handle;
 	}
@@ -374,6 +384,8 @@ namespace RayTracingRT
 			retiredAlphaLayers_.push_back(DeferredFree{ RetireValue(), entry.gpuIndex & ~kAlphaFallbackBit, 0 });
 			std::erase(alphaCopyQueue_, a_texture);
 		}
+		std::erase(fineCopyQueue_, a_texture);  // (R7 Q8)
+		ReleaseFineCopy(entry);
 		entry = {};
 		freeAlphaTextures_.push_back(a_texture);
 		UpdateAlphaTextureStats();
@@ -389,7 +401,7 @@ namespace RayTracingRT
 	{
 		RecScope rec_(recorder_, RecOp::RecordAlphaCopies, a_shader, a_max);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		std::scoped_lock alphaLock(alphaTexMutex_);  // (49c) also used from the loading-screen thread
-		if (!a_shader || alphaCopyQueue_.empty() || !alphaLayers11_ || !alphaCopyCB_ || !alphaCopySampler_ || !context11_)
+		if (!a_shader || (alphaCopyQueue_.empty() && fineCopyQueue_.empty()) || !alphaLayers11_ || !alphaCopyCB_ || !alphaCopySampler_ || !context11_)
 			return;
 		auto* context = context11_.Get();
 		ID3D11Buffer* cb = alphaCopyCB_.Get();
@@ -426,8 +438,24 @@ namespace RayTracingRT
 				context->Dispatch((side + 7) / 8, (side + 7) / 8, 1);
 			}
 			entry.ready = true;
-			entry.view11.Reset();
+			if (entry.sourceSize <= kAlphaLayerSize)
+				entry.view11.Reset();  // (R7 Q8) larger sources keep their view: the world rule may ask for their 1024 copy later
 			++made;
+		}
+		// (R7 Q8) The 1024 copies, each weighing 4 of a_max (16 x the texels of a 256 copy, plus a texture creation), after the 256 ones (which
+		// are what the old rules and a not-yet-made 1024 copy read).
+		while (!fineCopyQueue_.empty() && made + 4 <= a_max) {
+			const AlphaTexture handle = fineCopyQueue_.front();
+			fineCopyQueue_.pop_front();
+			if (handle >= alphaTextures_.size())
+				continue;
+			auto& entry = alphaTextures_[handle];
+			if (!entry.live || !entry.fineWanted || entry.fineReady || entry.fineFailed)
+				continue;
+			RecordFineCopy(entry, a_shader);
+			context->CSSetConstantBuffers(0, 1, &cb);
+			context->CSSetSamplers(0, 1, &sampler);
+			made += 4;
 		}
 		ID3D11ShaderResourceView* nullSrv = nullptr;
 		ID3D11UnorderedAccessView* nullUav = nullptr;
@@ -440,6 +468,138 @@ namespace RayTracingRT
 		context->CSSetShader(nullptr, nullptr, 0);
 		if (made)
 			UpdateAlphaTextureStats();
+	}
+
+	bool Backend::RecordFineCopy(AlphaTextureEntry& a_entry, ID3D11ComputeShader* a_shader)
+	{
+		// (R7 Q8, spec-r6-r8 3.1 "an assumption that does not hold") A world cut-out texture the D3D12 device cannot open reaches the trace as a
+		// 256 x 256 copy: a 2K leaf atlas loses three mips, averaged before the binary test (the coverage bias of prefiltered alpha tests: Wyman
+		// and McGuire, Hashed Alpha Testing, I3D 2017). The raster tests the full texture, so does DXR's alpha-tested shadow ray (any-hit / candidate
+		// test on the material's own mask: Ray Tracing Gems ch. 20). This copy keeps min(source, 1024) texels a side with all mips, made on D3D11
+		// by the same AlphaMaskCS (source mip nearest each copy mip, bilinear there: a 1024 copy of a <= 1024 source is texel-exact), shared with
+		// D3D12 and read through the bindless table (no root signature change). Caller holds alphaTexMutex_ and has AlphaMaskCS bound.
+		auto refuse = [&](const char* a_what, HRESULT a_hr) {
+			if (a_what)
+				logger::warn("[RayTracing] Alpha-tested casters: a 1024 copy failed: {} ({}); that texture keeps its 256 copy", a_what, Hr(a_hr));
+			a_entry.fine11.Reset();
+			a_entry.fine12.Reset();
+			a_entry.fineFailed = true;
+			++fineRefused_;
+			return false;
+		};
+		if (!a_entry.view11 || !descriptorHeap_ || alphaLayerFormat_ == DXGI_FORMAT_UNKNOWN)
+			return refuse(nullptr, S_OK);
+		std::uint32_t slot = UINT32_MAX;
+		if (fineLive_ < kAlphaFineMax) {
+			if (!freeFineSlots_.empty()) {
+				slot = freeFineSlots_.back();
+				freeFineSlots_.pop_back();
+			} else if (nextFineSlot_ < kAlphaTextureSlots)
+				slot = nextFineSlot_++;
+		}
+		if (slot == UINT32_MAX)
+			return refuse(nullptr, S_OK);
+		const std::uint32_t size = std::min(kAlphaFineSize, std::bit_ceil(std::max(a_entry.sourceSize, 1u)));
+		const std::uint32_t mips = static_cast<std::uint32_t>(std::bit_width(size));  // size .. 1
+		auto giveBack = [&](const char* a_what, HRESULT a_hr) {
+			freeFineSlots_.push_back(slot);  // never published: no GPU work can read it
+			return refuse(a_what, a_hr);
+		};
+
+		D3D11_TEXTURE2D_DESC desc{};
+		desc.Width = desc.Height = size;
+		desc.MipLevels = mips;
+		desc.ArraySize = 1;
+		desc.Format = alphaLayerFormat_;
+		desc.SampleDesc.Count = 1;
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE;
+		HRESULT hr = device11_->CreateTexture2D(&desc, nullptr, &a_entry.fine11);
+		if (FAILED(hr))
+			return giveBack("CreateTexture2D", hr);
+		Util::SetResourceName(a_entry.fine11.Get(), "RayTracing AlphaFineCopy");
+		ComPtr<IDXGIResource1> dxgiResource;
+		HANDLE handle = nullptr;
+		if (FAILED(hr = a_entry.fine11.As(&dxgiResource)) ||
+			FAILED(hr = dxgiResource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle)))
+			return giveBack("CreateSharedHandle", hr);
+		hr = device_->OpenSharedHandle(handle, IID_PPV_ARGS(&a_entry.fine12));
+		CloseHandle(handle);
+		if (FAILED(hr))
+			return giveBack("OpenSharedHandle", hr);
+
+		// The copy: one dispatch per mip (the 256 copy's loop, layer 0 of a one-slice array view).
+		auto* context = context11_.Get();
+		ID3D11Buffer* cb = alphaCopyCB_.Get();
+		ID3D11ShaderResourceView* source = a_entry.view11.Get();
+		context->CSSetShader(a_shader, nullptr, 0);
+		context->CSSetShaderResources(0, 1, &source);
+		for (std::uint32_t mip = 0; mip < mips; ++mip) {
+			const std::uint32_t side = std::max(size >> mip, 1u);
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = alphaLayerFormat_;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+			uavDesc.Texture2DArray.MipSlice = mip;
+			uavDesc.Texture2DArray.FirstArraySlice = 0;
+			uavDesc.Texture2DArray.ArraySize = 1;
+			ComPtr<ID3D11UnorderedAccessView> uav;
+			if (FAILED(hr = device11_->CreateUnorderedAccessView(a_entry.fine11.Get(), &uavDesc, &uav)))
+				return giveBack("CreateUnorderedAccessView", hr);
+			const float lod = std::max(0.0f, std::log2(static_cast<float>(a_entry.sourceSize) / static_cast<float>(side)));
+			D3D11_MAPPED_SUBRESOURCE mapped{};
+			if (FAILED(hr = context->Map(cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) || !mapped.pData)
+				return giveBack("Map (copy constants)", hr);
+			const std::uint32_t values[4] = { 0u, side, std::bit_cast<std::uint32_t>(lod), 0 };
+			std::memcpy(mapped.pData, values, sizeof(values));
+			context->Unmap(cb, 0);
+			ID3D11UnorderedAccessView* uavs[] = { uav.Get() };
+			context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
+			context->Dispatch((side + 7) / 8, (side + 7) / 8, 1);
+		}
+		ID3D11UnorderedAccessView* nullUav = nullptr;
+		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+
+		// Its view in the bindless slot. R8: every channel reads red, so the trace's .a is the alpha (the RGBA copies hold alpha in all four).
+		auto cpu = descriptorHeap_->GetCPUDescriptorHandleForHeapStart();
+		cpu.ptr += static_cast<SIZE_T>(descriptorSize_) * (kAlphaDescriptorBase + slot);
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = alphaLayerFormat_;
+		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Shader4ComponentMapping = alphaLayerFormat_ == DXGI_FORMAT_R8_UNORM ? D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 0, 0, 0) : D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srvDesc.Texture2D.MipLevels = mips;
+		device_->CreateShaderResourceView(a_entry.fine12.Get(), &srvDesc, cpu);
+
+		std::uint64_t bytes = 0;
+		for (std::uint32_t mip = 0; mip < mips; ++mip) {
+			const std::uint64_t side = std::max(size >> mip, 1u);
+			bytes += side * side;
+		}
+		a_entry.fineBytes = bytes * (alphaLayerFormat_ == DXGI_FORMAT_R8_UNORM ? 1 : 4);
+		a_entry.fineSlot = slot;
+		a_entry.fineSize = size;
+		a_entry.fineMips = mips;
+		a_entry.fineReady = true;
+		++fineLive_;
+		fineBytes_ += a_entry.fineBytes;
+		++alphaInfoVersion_;  // ApplyAlphaRules points the world records at it on the next frame (after this D3D11 work, which the trace waits for)
+		return true;
+	}
+
+	void Backend::ReleaseFineCopy(AlphaTextureEntry& a_entry)
+	{
+		// (R7 Q8) Caller holds alphaTexMutex_. The slot is reused after the fence of the last submission that could read it.
+		if (a_entry.fineReady) {
+			retiredFineSlots_.push_back(DeferredFree{ RetireValue(), a_entry.fineSlot, 0 });
+			fineLive_ -= std::min<std::uint32_t>(fineLive_, 1);
+			fineBytes_ -= std::min(fineBytes_, a_entry.fineBytes);
+		}
+		if (a_entry.fine12)
+			Retire(a_entry.fine12, 0, nullptr);
+		a_entry.fine12.Reset();
+		a_entry.fine11.Reset();
+		a_entry.fineSlot = UINT32_MAX;
+		a_entry.fineReady = a_entry.fineWanted = false;
 	}
 
 	// ---------------------------------------------------------------------------------------------
@@ -493,6 +653,7 @@ namespace RayTracingRT
 		if (alphaSource_.size() < alphaInfos_.size())
 			alphaSource_.resize(alphaInfos_.size());
 		alphaSource_[slot] = { a_material.flags, UINT32_MAX, 0 };  // (R3 / R4) CreateSkinAlphaInfoBody adds the shape
+		alphaSource_[slot].texture = a_texture;  // (R7 Q8)
 		++alphaInfoLive_;
 		++alphaInfoVersion_;
 		alphaStats_.infos = alphaInfoLive_;
@@ -615,6 +776,9 @@ namespace RayTracingRT
 		freeAlphaLayers_.clear();
 		retiredAlphaLayers_.clear();
 		alphaCopyQueue_.clear();
+		for (auto& entry : alphaTextures_)
+			ReleaseFineCopy(entry);  // (R7 Q8)
+		fineCopyQueue_.clear();
 		alphaInfos_.clear();
 		alphaSource_.clear();
 		drawCopies_.clear();

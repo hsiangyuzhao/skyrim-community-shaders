@@ -3665,6 +3665,12 @@ namespace RayTracingRT
 		alphaCopyQueue_.clear();
 		freeAlphaLayers_.clear();
 		nextAlphaLayer_ = 0;
+		fineCopyQueue_.clear();  // (R7 Q8) the 1024 copies went with alphaTextures_
+		freeFineSlots_.clear();
+		nextFineSlot_ = 0;
+		retiredFineSlots_.clear();
+		fineLive_ = fineRefused_ = 0;
+		fineBytes_ = 0;
 		retiredAlphaLayers_.clear();
 		retiredAlphaUv_.clear();
 		alphaInfos_.clear();

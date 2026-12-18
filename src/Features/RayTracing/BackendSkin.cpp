@@ -2048,6 +2048,26 @@ namespace RayTracingRT
 				// the new binary rule (bit 7) and their texel density per world unit: the BLAS's median texcoords per mesh unit x the material's
 				// texcoord scale / the instance scale.
 				std::uint32_t bits = 0;
+				// (R7 Q8) Under the world rule the record reads its texture's 1024 copy once made (queued here); otherwise, and without the rule,
+				// exactly what CreateAlphaInfoAt gave it (the 256 layer and the source's size / mips: the old arm unchanged).
+				if (source.texture < alphaTextures_.size() && alphaTextures_[source.texture].live) {
+					AlphaTextureEntry& tex = alphaTextures_[source.texture];
+					const bool fine = (rules & kAlphaRuleWorld) != 0u && tex.fineReady;
+					if ((rules & kAlphaRuleWorld) != 0u && !tex.fineReady && !tex.fineWanted && !tex.fineFailed && tex.sourceSize > kAlphaLayerSize) {
+						tex.fineWanted = true;
+						fineCopyQueue_.push_back(source.texture);
+					}
+					const std::uint32_t texture = fine ? tex.fineSlot : tex.gpuIndex;
+					const float size = static_cast<float>(fine ? tex.fineSize : tex.sourceSize);
+					const float levels = static_cast<float>(fine ? tex.fineMips : tex.sourceMips);
+					if (texture != info.texture || size != info.textureSize || levels != info.textureLevels) {
+						info.texture = texture;
+						info.textureSize = size;
+						info.textureLevels = levels;
+						changed = true;
+					}
+					status.worldFine += fine && (rules & kAlphaRuleWorld) != 0u ? 1u : 0u;
+				}
 				if ((rules & kAlphaRuleWorld) != 0u) {
 					const float uvScale = std::sqrt(std::abs(info.uvTransform[2] * info.uvTransform[3]));
 					float instanceScale = slot < worldScale.size() ? worldScale[slot] : 0.0f;
@@ -2124,6 +2144,10 @@ namespace RayTracingRT
 			++alphaInfoVersion_;  // every context uploads its copy again
 		alphaRules_ = rules;
 		alphaRulesSeen_ = alphaInfoVersion_;
+		fineRule_ = (rules & kAlphaRuleWorld) != 0u;  // (R7 Q8)
+		status.finePending = static_cast<std::uint32_t>(fineCopyQueue_.size());
+		status.fineRefused = fineRefused_;
+		status.fineBytes = fineBytes_;
 		alphaRuleStatus_ = status;
 	}
 }

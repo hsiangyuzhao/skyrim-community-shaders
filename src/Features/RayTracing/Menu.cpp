@@ -917,7 +917,8 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
 		}
 		DrawFamilyItem(Family::kFogThisFrame);
-		DrawFamilyItem(Family::kFoliageFur);
+		DrawFamilyItem(Family::kFoliage);
+		DrawFamilyItem(Family::kFur);  // "Fur Shells" (alphabetical: Foliage, Fur, Hair)
 		ImGui::Checkbox("New Rules: Hair (R3)", &settings.NewRuleHair);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: each hair card counts once in a shadow, however the hairstyle is built (a card drawn twice, or made of a front and a");
