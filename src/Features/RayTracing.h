@@ -1882,21 +1882,8 @@ private:
 	// (50f) The matrices the game wrote each frame's motion vectors with (recorded at every Prepass; the moving test of frame N uses frame
 	// N - 1's record: the motion vectors it reads are that frame's).
 	using MotionFrame = RayTracingDenoiseCB::MotionFrame;
-	// (R9 step 2, spec-r9 2.2 item 4 a) The pure fill vs the inline fill it replaced, once per session on the first Penumbra v2 frame: -1 not run
-	// yet, 0 byte-equal, 1 different (logged with the first differing byte; F12 r9_cb_selftest).
-	int pointCBSelfTest = -1;
-	// (R9 step 2, spec-r9 2.2 item 4 a) The same for b0 (CombineCB), once per session and upload site (kCombineSite*): -1 no site run yet, 0 every
-	// site run so far byte-equal, 1 a site differed (logged); combineCBSitesRun / combineCBSitesBad: bit per site. F12 r9_cb0_selftest.
-	enum : std::uint32_t { kCombineSiteSun = 0, kCombineSitePoint, kCombineSiteFlags, kCombineSiteCharVsScreen, kCombineSiteOwner, kCombineSiteInterior, kCombineSiteOverlay, kCombineSiteCount };
-	int combineCBSelfTest = -1;
-	std::uint32_t combineCBSitesRun = 0, combineCBSitesBad = 0;
-	bool CombineCBSelfTestDue(std::uint32_t a_site) const { return (combineCBSitesRun & (1u << a_site)) == 0; }
-	void CombineCBSelfTest(std::uint32_t a_site, const CombineCB& a_pure, const CombineCB& a_inline);
-	PointDenoiseCB LegacyPointDenoiseCB(bool a_history, bool a_plDebug, bool a_motion, bool a_clean, bool a_cleanUsed, bool a_match, bool a_wide, bool a_wideHistory, bool a_off, bool a_rr, bool a_lenHistory, std::uint32_t a_switchFlags) const;
 	std::array<MotionFrame, 2> motionFrames{};
 	void RecordMotionFrame();
-	/// (50f) Fills the moving test's constants from the last rendered frame's record; false = no record of that frame (no test this frame).
-	bool FillCleanMotion(PointDenoiseCB& a_cb) const;
 	// (50f) Per-frame counts of the PL_CLEAN variants (u8: pixels with a traced light, moving test run, moving), read back a few frames late.
 	winrt::com_ptr<ID3D11Buffer> pointCleanCounter;
 	winrt::com_ptr<ID3D11UnorderedAccessView> pointCleanCounterUAV;
@@ -1985,7 +1972,6 @@ private:
 	std::array<std::uint8_t, RayTracingPointLights::kMaxSources> pointMotionCarry{};
 	bool pointMotionCarryOn = false;
 	void CarrySkippedMotion();
-	void FillPointMotion(PointDenoiseCB& a_cb) const;
 	std::uint32_t pointHistFrame = 0;  // State::frameCount of the last denoise (its HistDist is the moving test's when it was last frame)
 	// (50f) The trace's own count of pixels with a traced light (Backend read-back word 3): the game frame of each point trace (by its
 	// serial), the newest read-back shown once in F7 (rt_pl_id_pixels / rt_pl_id_age).

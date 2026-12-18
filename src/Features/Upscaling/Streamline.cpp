@@ -1735,6 +1735,18 @@ void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end,
 	// the other late read-backs: by then the GPU has finished it). Created on first use; a creation failure turns the stamps off (logged once).
 	if (!a_commandList || evalFailed)
 		return;
+	// (D2 cost audit) Only while F7 records or an F12 save is measured (+ the read-back tail). The decision is taken at the begin stamp and kept
+	// for its end stamp; after a gap the ring restarts (no slot of an earlier session is read as this one).
+	if (!a_end) {
+		evalStampOpen = Util::FrameTrace::TelemetryActive();
+		if (!evalStampOpen) {
+			evalCount = 0;
+			evalGpuMs = -1.0f;
+			return;
+		}
+	} else if (!evalStampOpen) {
+		return;
+	}
 	const auto& swapChain = globals::features::upscaling.dx12SwapChain;
 	if (!evalQueryHeap) {
 		auto* device = swapChain.d3d12Device.get();

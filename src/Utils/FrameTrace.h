@@ -48,6 +48,11 @@ namespace Util::FrameTrace
 	bool IsRecording();
 	/// (54k) The running trace is a light one (no detail timers; for comparing builds).
 	bool IsLightRecording();
+	/// (D2 cost audit) Telemetry that only F7 and F12 read (Penumbra v2 PL_TEL counters, the DLSS evaluate timestamps) runs while this
+	/// is true: a trace is recording or an F12 / Save frame press is being measured, and for kTelemetryTailFrames frames after (their late
+	/// read-backs). Render thread.
+	bool TelemetryActive();
+	inline constexpr uint32_t kTelemetryTailFrames = 8;
 
 	// ---- collection points -------------------------------------------------------------------
 

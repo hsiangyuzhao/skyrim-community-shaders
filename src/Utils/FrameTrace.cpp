@@ -1196,7 +1196,7 @@ namespace Util::FrameTrace
 				out << "#   (CPU ms whole / vertex copies, KB copied, GPU ms, shapes). Counts are read back a few frames late; -1 = not run.\n";
 				out << "# (R9) r9_bits = 1 point filter, 2 moving history, 4 sun per-pixel penumbra, 8 anti-lag in effect (-1 = R9 not running; this build ports no\n";
 				out << "#   53bc part: the bits are 0 or 8); r9_tilesmooth_gpu_ms = PointTileSmoothCS (-1: not in this build). pv2_* (Penumbra v2, recorded whenever\n";
-				out << "#   it runs under New Rules, read back a few frames late): pv2_mv_px = moving (pixel, slot) pairs with a light; pv2_mv_l1 / l3 / l7 / l15 = %\n";
+				out << "#   it runs under New Rules while recording, read back a few frames late: the first rows -1): pv2_mv_px = moving (pixel, slot) pairs with a light; pv2_mv_l1 / l3 / l7 / l15 = %\n";
 				out << "#   of them with history length <= 1, 2-3, 4-7, 8-15; pv2_mvc_l1 = the same <= 1 share on character pixels (-1: no character mark in the\n";
 				out << "#   denoiser); pv2_st_l1 = <= 1 share on static pairs; pv2_gap_mv / st = mean |Stab output - this frame's spatial value|; pv2_clip_mv = mean\n";
 				out << "#   |history - clamped history| on moving pairs that kept history; pv2_tel_age = frames since written; ups_eval_gpu_ms = DLSS / DLSS RR\n";
@@ -2560,6 +2560,19 @@ namespace Util::FrameTrace
 	bool Active() { return g_active; }
 	bool IsRecording() { return g_recording; }
 	bool IsLightRecording() { return g_recording && g_light; }
+
+	bool TelemetryActive()
+	{
+		static uint32_t lastWanted = 0;
+		static bool everWanted = false;
+		const uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+		if (g_recording || globals::features::performanceOverlay.frameCapture.Pending()) {
+			lastWanted = frame;
+			everWanted = true;
+			return true;
+		}
+		return everWanted && frame - lastWanted <= kTelemetryTailFrames;
+	}
 
 	double DriverMsSoFar() { return g_frame.driverTotal; }
 

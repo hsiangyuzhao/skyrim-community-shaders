@@ -2,9 +2,8 @@
 // (R9 step 2, specs\spec-r9.md 2.2 item 4) Penumbra v2's constant buffer b1 (PointDenoiseCB): its layout and its fill as pure functions of
 // named inputs (no engine, no D3D). A pure move out of RayTracing::FinishPointLightsV2 / FillCleanMotion / FillPointMotion, shared by the game
 // and the offline dnreplay harness (precedent: S3.2's PointV2Plan.h, shared with plreplay / selftest-pv2plan).
-// Proof that the move is exact: RayTracing::FinishPointLightsV2 runs the replaced inline fill once per session next to this one and compares
-// the 448 bytes (log line "[RayTracing] (R9) PointDenoiseCB self-test", F12 "r9_cb_selftest"); the recorded-cb1 compare on the pl captures is
-// the harness side (spec-r9 2.2 item 4 b).
+// Proof that the move is exact: the once-per-session self-test against the replaced inline fill (R9, 20cb7efc1; removed
+// after D2 with that inline copy, D2 cost audit) and the recorded-cb1 compare on the pl captures (the harness side, spec-r9 2.2 item 4 b).
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -165,8 +164,8 @@ namespace RayTracingDenoiseCB
 	// ---------------------------------------------------------------------------------------------------------------------------------
 	// (R9 step 2, spec-r9 2.2 item 4) RayTracingCB b0 (CombineCB, Common.hlsli): its layout and the fills of every upload site of
 	// RayTracing.cpp, as pure functions of named inputs. The sun's Penumbra chain (DenoiseTileCS, DenoiseSpatialCS, CombineCS's temporal part)
-	// reads the sun fill; PrepareCS and the point-light denoisers read the point fill. Proof: RayTracing.cpp runs the replaced inline fill once
-	// per session and site next to these and compares the bytes (log "(R9) CombineCB self-test", F12 r9_cb0_selftest).
+	// reads the sun fill; PrepareCS and the point-light denoisers read the point fill. Proof: R9 (20cb7efc1) ran the replaced inline fill once
+	// per session and site next to these and compared the bytes; that self-test and the inline copies were removed after D2 (D2 cost audit).
 	struct alignas(16) CombineCB
 	{
 		float InvViewProj[16];

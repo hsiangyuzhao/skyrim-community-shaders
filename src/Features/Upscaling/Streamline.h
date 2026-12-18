@@ -361,6 +361,7 @@ private:
 	float evalGpuMs = -1.0f;
 	uint32_t evalFrame = 0;       // State::frameCount of the last stamped evaluate
 	int evalFeature = -1;         // 0 = DLSS SR, 1 = DLSS RR: the ring restarts when it changes (no read of the other feature's slots)
+	bool evalStampOpen = false;  // (D2 cost audit) the begin stamp of this evaluate was written (telemetry active)
 	void FallbackDLSSG(const char* a_reason, sl::Result a_result, sl::DLSSGStatus a_status);
 	void UpdateDLSSGFramesToGenerateMax(uint32_t a_reportedMax);
 	sl::Result SetTagsForCurrentFrame(const sl::ResourceTag* a_tags, uint32_t a_numTags, ID3D12GraphicsCommandList* a_commandList);
