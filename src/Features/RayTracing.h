@@ -915,7 +915,7 @@ public:
 		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
 		//   Keep Leaf Coverage at Distance" (3.1, Castano), SpeculativeSplitRemainder "Speculative: Split Bright and Dim Remainder" (2.5).
 		//   Each family runs alone; RayTracing::FamilyWhyNot says whether it runs and why not.
-		bool NewRuleLightSelection = true;
+		bool NewRuleLightSelection = false;  // (54m) default off: the fixed R6 still leaves large hard regions vs R1 (BluePalace 4.9 %) and more remainder flicker than R1; A/B only
 		bool NewRuleFoliage = false;
 		bool NewRuleFur = false;  // (D9-55) default off: no capture has fur and no cited precedent; an A/B switch only
 		bool NewRuleCharactersBeyond = true;
