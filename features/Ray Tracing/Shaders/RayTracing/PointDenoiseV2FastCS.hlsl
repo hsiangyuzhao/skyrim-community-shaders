@@ -1384,7 +1384,13 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 	{
 		const uint4 r4 = uint4(min(round(dbgRadius), 31.0));
 		const uint2 r2 = uint2(min(round(wideRadius), 31.0));
+#if defined(PL_TEL) && defined(PL_CLEAN)
+		// (R9 telemetry) bit 30: a moving receiver (the Moving Pixels test: states 1 - 3); PointDenoiseV2StabCS PL_TEL counts its history.
+		// PointDenoiseV2FixCS reads bits 0 - 29 only.
+		OutRadius[p] = r4.x | (r4.y << 5u) | (r4.z << 10u) | (r4.w << 15u) | (r2.x << 20u) | (r2.y << 25u) | (movingState >= 1u && movingState <= 3u ? (1u << 30u) : 0u);
+#else
 		OutRadius[p] = r4.x | (r4.y << 5u) | (r4.z << 10u) | (r4.w << 15u) | (r2.x << 20u) | (r2.y << 25u);
+#endif
 	}
 	// DLSS RR: Lighting reads this frame's decoded rays (empty slots lit).
 	[branch] if (rrMode)

@@ -271,6 +271,7 @@ void RayTracing::DrawSunPage()
 					denoiserIndex = i;
 			if (Upscaling::RRCombo("Denoiser", &denoiserIndex, denoisers, IM_ARRAYSIZE(denoisers), 2)) {
 				const int previous = settings.Denoiser;
+				sunPenumbraFault.clear();  // (R9 D-15) picking the Denoiser again retries a Penumbra that failed this session
 				settings.Denoiser = static_cast<int>(kOrder[std::clamp(denoiserIndex, 0, IM_ARRAYSIZE(kOrder) - 1)]);
 				OnDenoiserPicked(false, previous);  // (53ad) the global RR route
 			}

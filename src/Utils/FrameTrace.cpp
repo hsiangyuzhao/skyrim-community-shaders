@@ -1194,6 +1194,13 @@ namespace Util::FrameTrace
 				out << "#   fog_ratio_used = share of the lit fog cells whose 4th slot is the rest ratio, fog_lit_cells per frame; water_unanswered = lights left without a\n";
 				out << "#   ray on water per frame (past the 4 strongest), water_lit_pixels / water_unanswered_pixels per frame; water_surface_* = the water surface pass\n";
 				out << "#   (CPU ms whole / vertex copies, KB copied, GPU ms, shapes). Counts are read back a few frames late; -1 = not run.\n";
+				out << "# (R9) r9_bits = 1 point filter, 2 moving history, 4 sun per-pixel penumbra, 8 anti-lag in effect (-1 = R9 not running; this build ports no\n";
+				out << "#   53bc part: the bits are 0 or 8); r9_tilesmooth_gpu_ms = PointTileSmoothCS (-1: not in this build). pv2_* (Penumbra v2, recorded whenever\n";
+				out << "#   it runs under New Rules, read back a few frames late): pv2_mv_px = moving (pixel, slot) pairs with a light; pv2_mv_l1 / l3 / l7 / l15 = %\n";
+				out << "#   of them with history length <= 1, 2-3, 4-7, 8-15; pv2_mvc_l1 = the same <= 1 share on character pixels (-1: no character mark in the\n";
+				out << "#   denoiser); pv2_st_l1 = <= 1 share on static pairs; pv2_gap_mv / st = mean |Stab output - this frame's spatial value|; pv2_clip_mv = mean\n";
+				out << "#   |history - clamped history| on moving pairs that kept history; pv2_tel_age = frames since written; ups_eval_gpu_ms = DLSS / DLSS RR\n";
+				out << "#   evaluate on its D3D12 list (timestamps, a few evaluates old; -1 = none).\n";
 				out << "# (46g) rt_phase also 3 = black screen before the hand-off. rt_black = the black screen after a loading screen (Fader Menu open);\n";
 				out << "#   rt_since_close_ms = ms since the loading screen closed (-1 = no transition); rt_handoff = 1 on the frame every ready cell / object switched\n";
 				out << "#   from the shadow map to RT (one global switch per transition); rt_held_ready / rt_held_pending = items held back then (-1 = no hold).\n";
@@ -1527,7 +1534,9 @@ namespace Util::FrameTrace
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
 				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
 				out << ",fog_sync_gpu_ms,fog_age,fog_ratio_used,fog_lit_cells,water_unanswered,water_lit_pixels,water_unanswered_pixels,"
-				       "water_surface_cpu_ms,water_surface_copy_ms,water_surface_copy_kb,water_surface_gpu_ms,water_surface_shapes";  // (R8) the last ones now
+				       "water_surface_cpu_ms,water_surface_copy_ms,water_surface_copy_kb,water_surface_gpu_ms,water_surface_shapes";  // (R8)
+				out << ",r9_bits,r9_tilesmooth_gpu_ms,pv2_mv_px,pv2_mv_l1,pv2_mv_l3,pv2_mv_l7,pv2_mv_l15,pv2_mvc_l1,pv2_st_l1,pv2_gap_mv,pv2_gap_st,pv2_clip_mv,"
+				       "pv2_tel_age,ups_eval_gpu_ms";  // (R9) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1834,6 +1843,10 @@ namespace Util::FrameTrace
 					extra += std::format(",{:.3f},{},{:.4f},{},{},{},{},{:.3f},{:.3f},{:.1f},{:.3f},{}", r.rt.fogSyncGpuMs, r.rt.fogAge, r.rt.fogRatioUsed, r.rt.fogLitCells,
 						r.rt.waterUnanswered, r.rt.waterLitPixels, r.rt.waterUnansweredPixels, r.rt.waterSurfCpuMs, r.rt.waterSurfCopyMs, r.rt.waterSurfCopyKb,
 						r.rt.waterSurfGpuMs, r.rt.waterSurfShapes);
+					// (R9 telemetry) after the (R8) columns (the old last ones).
+					extra += std::format(",{},{:.3f},{},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f},{:.5f},{:.5f},{:.5f},{},{:.3f}", r.rt.r9Bits, r.rt.r9TileSmoothGpuMs, r.rt.pv2MvPx,
+						r.rt.pv2MvL1, r.rt.pv2MvL3, r.rt.pv2MvL7, r.rt.pv2MvL15, r.rt.pv2MvcL1, r.rt.pv2StL1, r.rt.pv2GapMv, r.rt.pv2GapSt, r.rt.pv2ClipMv, r.rt.pv2TelAge,
+						r.rt.upsEvalGpuMs);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

@@ -2131,6 +2131,8 @@ PointV2Plan::In RayTracing::PointV2PlanInput(int a_mode, bool a_wide, bool a_mot
 	in.history = pointHistoryValid && prevCameraValid;
 	in.wideHistoryValid = pointWideHistoryValid;
 	in.lenValid = pointLenValid;
+	in.tel = NewRuleBits() != 0u;  // (R9) the G7 counters run under New Rules, whatever the overlay shows
+	in.telFailed = pointV2TelFailed;
 	return in;
 }
 
@@ -2342,8 +2344,9 @@ bool RayTracing::EnsureDenoiser(bool a_half)
 		ok = create(denoiseHalfIn, fw, fh, DXGI_FORMAT_R16G16_FLOAT, 4, "RayTracing DenoiseHalfIn");
 	if (!ok) {
 		ReleaseDenoiser();
-		logger::warn("[RayTracing] Denoiser: could not create its textures; Denoiser set to Off");
-		settings.Denoiser = static_cast<int>(DenoiserMode::Off);
+		// (R9 D-15) Session-only: the saved Denoiser is never changed.
+		sunPenumbraFault = "its textures could not be created";
+		logger::warn("[RayTracing] Denoiser: could not create its textures; the sun runs without Penumbra this session (pick the Denoiser again to retry)");
 		return false;
 	}
 	denoiseIsHalf = a_half;
@@ -3236,6 +3239,7 @@ void RayTracing::ReportFrame()
 {
 	NotePointOutcome();     // (50f) F7 rt_pl_drop_reason, the short drop-out log line
 	ReadPointCleanStats();  // (50f) the moving-pixel counts of a few frames ago
+	ReadPv2Tel();  // (R9) the G7 counters of a few frames ago
 	LogCharacterEvents();   // (50p) D1 / D2
 	if (pointCapture.Busy()) [[unlikely]] {
 		// (50h) Capture Shadow Pipeline Frames: this frame's end (a frame without the denoiser is recorded with its reason), the read-backs.
@@ -3514,6 +3518,10 @@ void RayTracing::PublishCpuSplit()
 		// (R8 telemetry) Fog This Frame / Water This Frame, whatever the overlay shows (the GPU buckets run while F7 records or F12 measures).
 		detail.fogSyncGpuMs = fogAgeLast >= 0 ? std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingFogSync), 0.0f) : -1.0f;
 		detail.fogAge = fogAgeLast;
+		// (R9 telemetry) whatever the overlay shows. No 53bc part is ported in D2 (revision 1 fallback): the bits are 8 (anti-lag) or 0.
+		detail.r9Bits = R9Running() ? (settings.PointV2AntiLag ? 8 : 0) : -1;
+		detail.upsEvalGpuMs = Upscaling::streamline.EvalGpuMs();
+		FillPv2Telemetry(detail);
 		detail.fogRatioUsed = stats.fogRatioUsed;
 		detail.fogLitCells = stats.fogLitCells;
 		detail.waterUnanswered = stats.waterUnanswered;
@@ -4769,8 +4777,9 @@ void RayTracing::FinishFrame()
 		auto* vShader = pending.half ? GetShaderDefined(denoiseHalfVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (half, vertical)", "DENOISE_HALF,DENOISE_VERTICAL") :
 		                               GetShaderDefined(denoiseVCS, L"Data\\Shaders\\RayTracing\\DenoiseSpatialCS.hlsl", "DenoiseSpatialCS (vertical)", "DENOISE_VERTICAL");
 		if (!tileShader || !hShader || !vShader) {
-			logger::warn("[RayTracing] Denoiser Penumbra: a shader did not compile; Denoiser set to Off");
-			settings.Denoiser = static_cast<int>(DenoiserMode::Off);
+			// (R9 D-15) Session-only: the saved Denoiser is never changed.
+			sunPenumbraFault = "a shader did not compile (see the log)";
+			logger::warn("[RayTracing] Denoiser Penumbra: a shader did not compile; the sun runs without Penumbra this session (pick the Denoiser again to retry)");
 			history4Valid = false;
 			combineFlags &= ~(kFlagPenumbra | kFlagHistoryValid | kFlagSpatial | kFlagDenoiseHalf);
 			pending.penumbra = false;
@@ -6265,6 +6274,7 @@ void RayTracing::ReleasePointDenoiser()
 {
 	UnbindPointLights();
 	ReleasePointCleanCounter();  // (50f)
+	ReleasePv2Tel();  // (R9)
 	for (auto* t : { &pointVis[0], &pointVis[1], &pointIdx[0], &pointIdx[1], &pointDist[0], &pointDist[1] })
 		*t = {};
 	pointHistoryValid = false;
@@ -7349,6 +7359,10 @@ bool RayTracing::PointV2ApplyFailure(PointV2Plan::Fallback a_fallback, const Poi
 		pointV2FixPerfFailed = true;
 		logger::warn("[RayTracing] PointDenoiseV2FixCS (PL_FIXPERF) did not compile: History Fix Performance Mode is off this session");
 		break;
+	case PointV2Plan::Fallback::kTel:
+		pointV2TelFailed = true;
+		logger::warn("[RayTracing] (R9) a Penumbra v2 telemetry variant (PL_TEL) did not compile: F7 pv2_* stay -1 this session");
+		break;
 	default:
 		return false;  // kFail: the chain (Penumbra v2) or the decode (DLSS RR / Off): the caller takes the ladder's next rung
 	}
@@ -7519,6 +7533,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	// The plan's symbols -> this frame's views. (50f) u8: the PL_CLEAN twin's per-frame counts (cleared before the main pass, copied for the
 	// read-back after it).
 	ID3D11UnorderedAccessView* counterUAV = nullptr;
+	ID3D11UnorderedAccessView* pv2TelUAVThisPass = nullptr;  // (R9)
 	auto srvOf = [&](PointV2Plan::Res a_res) -> ID3D11ShaderResourceView* {
 		using R = PointV2Plan::Res;
 		switch (a_res) {
@@ -7560,6 +7575,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		case R::kRaw: return pointRaw.uav.get();
 		case R::kRawWide: return pointRawWide.uav.get();
 		case R::kCleanCounter: return counterUAV;
+		case R::kPv2Tel: return pv2TelUAVThisPass;
 		case R::kWideTileRaw: return pointWideTileRaw.uav.get();
 		case R::kWideTileNear: return pointWideTileNear.uav.get();
 		case R::kTapPacked: return pointTapPacked.uav.get();
@@ -7595,6 +7611,9 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		const bool mainPass = pass.shader == PointV2Plan::Shader::kMain;
 		if (mainPass)
 			counterUAV = clean ? PointCleanCounterBegin() : nullptr;
+		const bool telPass = pass.shader == PointV2Plan::Shader::kStab && plan.tel;
+		if (telPass)
+			pv2TelUAVThisPass = Pv2TelBegin();
 		for (std::uint32_t s = 0; s < pass.srvCount; ++s)
 			srvs[s] = srvOf(pass.srv[s]);
 		for (std::uint32_t u = 0; u < pass.uavCount; ++u)
@@ -7635,6 +7654,8 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		context->CSSetUnorderedAccessViews(0, pass.uavCount, nullUavs.data(), nullptr);
 		if (mainPass && counterUAV)
 			PointCleanCounterEnd();
+		if (telPass && pv2TelUAVThisPass)
+			Pv2TelEnd();
 	}
 	timers->End(bucketOf(bucket));
 	pointV2StabUsed = plan.chain;
@@ -7645,6 +7666,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	pointV2AntiLagUsed = plan.antiLag;  // (53an)
 	pointV2FixPerfUsed = plan.fixPerf;
 	pointV2RingFixUsed = plan.ringFix;  // (53aw)
+	pv2TelRan = plan.tel && pv2TelUAV;  // (R9)
 	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	if (pointCapture.Wants()) [[unlikely]]
@@ -8209,6 +8231,114 @@ void RayTracing::ReleasePointCleanCounter()
 		staging = nullptr;
 	pointCleanStagingFrame.fill(0);
 	pointCleanCursor = 0;
+}
+
+// (R9 telemetry, specs\spec-r9.md 4.3) The G7 counters of PointDenoiseV2StabCS PL_TEL: the moving-pixel counter's pattern (clear, one add per
+// word per group, copy, map a few frames later without waiting).
+ID3D11UnorderedAccessView* RayTracing::Pv2TelBegin()
+{
+	if (!pv2Tel && !pv2TelFailed) {
+		auto* device = globals::d3d::device;
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = sizeof(pv2TelWords);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+		HRESULT hr = device->CreateBuffer(&desc, nullptr, pv2Tel.put());
+		if (SUCCEEDED(hr)) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uavDesc.Buffer.NumElements = static_cast<UINT>(std::size(pv2TelWords));
+			uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+			hr = device->CreateUnorderedAccessView(pv2Tel.get(), &uavDesc, pv2TelUAV.put());
+		}
+		D3D11_BUFFER_DESC stagingDesc{};
+		stagingDesc.ByteWidth = sizeof(pv2TelWords);
+		stagingDesc.Usage = D3D11_USAGE_STAGING;
+		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		for (auto& staging : pv2TelStaging)
+			if (SUCCEEDED(hr))
+				hr = device->CreateBuffer(&stagingDesc, nullptr, staging.put());
+		if (FAILED(hr)) {
+			ReleasePv2Tel();
+			pv2TelFailed = true;  // the denoiser runs as before, only the counts are missing
+			logger::warn("[RayTracing] (R9) could not create the Penumbra v2 telemetry counter (0x{:08X}); F7 pv2_* stay -1", static_cast<std::uint32_t>(hr));
+			return nullptr;
+		}
+		logger::info("[RayTracing] (R9) Penumbra v2 telemetry counter created ({} words, {} read-back copies)", std::size(pv2TelWords), kPointCleanRing);
+	}
+	if (!pv2TelUAV)
+		return nullptr;
+	const UINT zero[4]{};
+	globals::d3d::context->ClearUnorderedAccessViewUint(pv2TelUAV.get(), zero);
+	return pv2TelUAV.get();
+}
+
+void RayTracing::Pv2TelEnd()
+{
+	const std::uint32_t slot = pv2TelCursor % kPointCleanRing;
+	if (!pv2Tel || !pv2TelStaging[slot])
+		return;
+	globals::d3d::context->CopyResource(pv2TelStaging[slot].get(), pv2Tel.get());
+	pv2TelStagingFrame[slot] = std::max(globals::state->frameCount, 1u);
+	pv2TelCursor = (pv2TelCursor + 1) % kPointCleanRing;
+}
+
+void RayTracing::ReadPv2Tel()
+{
+	auto* context = globals::d3d::context;
+	const std::uint32_t frame = globals::state->frameCount;
+	for (std::uint32_t i = 0; i < kPointCleanRing; ++i) {
+		const std::uint32_t slot = (pv2TelCursor + i) % kPointCleanRing;
+		if (pv2TelStagingFrame[slot] == 0 || frame - pv2TelStagingFrame[slot] < 2 || !pv2TelStaging[slot])
+			continue;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (context->Map(pv2TelStaging[slot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) != S_OK || !mapped.pData)
+			continue;
+		std::memcpy(pv2TelWords, mapped.pData, sizeof(pv2TelWords));
+		context->Unmap(pv2TelStaging[slot].get(), 0);
+		pv2TelFrame = pv2TelStagingFrame[slot];
+		pv2TelStagingFrame[slot] = 0;
+		break;
+	}
+}
+
+void RayTracing::ReleasePv2Tel()
+{
+	pv2TelUAV = nullptr;
+	pv2Tel = nullptr;
+	for (auto& staging : pv2TelStaging)
+		staging = nullptr;
+	pv2TelStagingFrame.fill(0);
+	pv2TelCursor = 0;
+	pv2TelFrame = 0;
+}
+
+bool RayTracing::R9Running() const
+{
+	return loaded && settings.Enabled && settings.PointLights && NewRuleBits() != 0u && pointBound && pointModeThisFrame == kPointV2;
+}
+
+void RayTracing::FillPv2Telemetry(Util::FrameTrace::RayTracingDetail& a_detail) const
+{
+	// The newest read-back (a few frames old); -1 while none arrived or the counters do not run (old rules, DLSS RR, the variant failed).
+	if (!R9Running() || !pv2TelRan || pv2TelFrame == 0)
+		return;
+	const std::uint32_t* w = pv2TelWords;
+	auto pct = [](std::uint32_t a_n, std::uint32_t a_of) { return a_of ? 100.0f * static_cast<float>(a_n) / static_cast<float>(a_of) : -1.0f; };
+	auto sum64 = [&](int a_lo) { return static_cast<double>(w[a_lo]) + 4294967296.0 * static_cast<double>(w[a_lo + 1]); };
+	a_detail.pv2MvPx = w[0];
+	a_detail.pv2MvL1 = pct(w[1], w[0]);
+	a_detail.pv2MvL3 = pct(w[2], w[0]);
+	a_detail.pv2MvL7 = pct(w[3], w[0]);
+	a_detail.pv2MvL15 = pct(w[4], w[0]);
+	a_detail.pv2MvcL1 = -1.0f;  // no character mark reaches the denoiser (gap, spec-r9 4.3)
+	a_detail.pv2StL1 = pct(w[6], w[5]);
+	a_detail.pv2GapMv = w[0] ? static_cast<float>(sum64(7) / 255.0 / w[0]) : -1.0f;
+	a_detail.pv2GapSt = w[5] ? static_cast<float>(sum64(9) / 255.0 / w[5]) : -1.0f;
+	a_detail.pv2ClipMv = w[13] ? static_cast<float>(sum64(11) / 255.0 / w[13]) : -1.0f;
+	a_detail.pv2TelAge = static_cast<int>(globals::state->frameCount - pv2TelFrame);
 }
 
 bool RayTracing::EnsurePointTileClass(std::uint32_t a_width, std::uint32_t a_height)

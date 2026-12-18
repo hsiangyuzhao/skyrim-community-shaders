@@ -84,6 +84,9 @@ std::array<RayTracing::DenoiseState, RayTracing::kDenoiseSignals> RayTracing::De
 		const char* route = SunRouteName(eff);
 		if (!loaded || !settings.Enabled || !SunOn())
 			set(Signal::kSun, false, route, Reason::kFeatureOff, "Ray Tracing or Sun Shadows off");
+		else if (!sunPenumbraFault.empty() && eff == DenoiseRoute::kSunOff &&
+				 DenoiseRoute::SunEffective(settings.Denoiser, settings.SunDenoiserNonRR, rrRunning) == DenoiseRoute::kSunPenumbra)
+			set(Signal::kSun, false, "Combine's small filter (Penumbra failed this session)", Reason::kCreationFailed, sunPenumbraFault.c_str());  // (R9 D-15)
 		else if (eff == DenoiseRoute::kSunSigma && !sigma && !sigmaFault.empty())
 			set(Signal::kSun, false, "Combine's small filter (SIGMA could not be created)", Reason::kCreationFailed, sigmaFault.c_str());
 		else if (DenoiseRoute::RRSelectedNotRunning(choice, DenoiseRoute::kSun.rr, rrRunning))
@@ -197,7 +200,11 @@ std::vector<RayTracing::DenoiseLine> RayTracing::DenoiseLines() const
 	lines.reserve(kDenoiseSignals);
 	for (std::size_t i = 0; i < kDenoiseSignals; ++i) {
 		const auto& s = states[i];
-		lines.push_back({ DenoiseRegistry::kEntries[i].name, s.running, std::string(s.routePrefix) + s.route, Why(s.reason, s.detail) });
+		std::string why = Why(s.reason, s.detail);
+		// (R9, spec-r9 4.2) The R9 filter state on the point and sun lines. Revision 1 fallback (D9-48): the 53bc front end is not in this build.
+		if (i == static_cast<std::size_t>(DenoiseRegistry::Signal::kPointSlots) || i == static_cast<std::size_t>(DenoiseRegistry::Signal::kSun))
+			why += ", R9 filter: off (not in this build)";
+		lines.push_back({ DenoiseRegistry::kEntries[i].name, s.running, std::string(s.routePrefix) + s.route, std::move(why) });
 	}
 	return lines;
 }

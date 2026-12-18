@@ -92,6 +92,8 @@ std::string RayTracing::DescribeForProfile() const
 		settings.PointV2TileClass ? (pointTileClassFailed ? "failed" : "on") : "off", settings.PointV2Entry ? "on" : "off");  // (S3.2) one chain (53aa Fast Path)
 	text += std::format(", v2 history fix performance mode {}", settings.PointV2FixPerf ? "on" : "off");  // (53ak)
 	text += std::format(", v2 anti-lag {}", settings.PointV2AntiLag ? "on" : "off");  // (53an)
+	text += std::format(", (R9) {}: 53bc front end not in this build, telemetry pv2_* {}", R9Running() ? "running" : "not running (old rules or not Penumbra v2)",
+		pointV2TelFailed ? "failed" : "on under New Rules");  // (R9 revision 1 fallback)
 	text += std::format(", v2 smaller sparkle check {}", settings.PointV2RingFix ? (pointV2RingFixFailed ? "failed" : "on") : "off");  // (53aw)
 	text += std::format(", window beams no soft hand-off {}", settings.PointBeamNoSoftCut ? "on" : "off");  // (50k)
 	text += std::format(", steady light selection {}, memoryless per-pixel choice {}, remainder ray {}", settings.PointSteadySelection ? "on" : "off",
@@ -521,6 +523,24 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "water_surface_copy_bytes", waterSurfCopyBytes }, { "water_surface_gpu_ms", timers->SmoothedMs(Util::GpuBucket::RayTracingWaterSurface) },
 			{ "water_surface_shapes", waterSurfShapes }, { "water_surface_skipped", waterSurfSkipped }, { "water_surface_layouts", waterSurfLayouts },
 			{ "water_vertex_buffers_cached", waterVbCache.size() } };
+	}
+	// (R9 telemetry, specs\spec-r9.md 4.3) Whatever the overlay shows. Revision 1 fallback (refout\r9\revision-1.md, D9-48): no 53bc part is
+	// ported in D2, so point_filter / moving_history / sun_pixel_penumbra are "not in this build"; anti-lag stays the main line's switch.
+	{
+		Util::FrameTrace::RayTracingDetail d{};
+		FillPv2Telemetry(d);
+		const bool running = R9Running();
+		const char* notPorted = "not in this build: the 53bc front end stays on batch53bc for an in-game evaluation (R9 revision 1 fallback)";
+		auto part = [&]() { return nlohmann::json{ { "on", false }, { "running", false }, { "why", notPorted } }; };
+		j["r9"] = { { "point_filter", part() }, { "moving_history", part() }, { "sun_pixel_penumbra", part() },
+			{ "anti_lag", { { "value", settings.PointV2AntiLag && !pointV2StabVarFailed }, { "decided_by", "Penumbra v2: Anti-Lag (Point Lights > Advanced); kept as on the main line (DN10)" } } },
+			{ "parts", nlohmann::json::array() }, { "running", running }, { "bits", running ? (settings.PointV2AntiLag ? 8 : 0) : -1 },
+			{ "sun_penumbra_fault", sunPenumbraFault },
+			{ "g7", { { "mv_px", d.pv2MvPx }, { "mv_l1", d.pv2MvL1 }, { "mv_l3", d.pv2MvL3 }, { "mv_l7", d.pv2MvL7 }, { "mv_l15", d.pv2MvL15 }, { "mvc_l1", d.pv2MvcL1 },
+						 { "st_l1", d.pv2StL1 }, { "gap_mv", d.pv2GapMv }, { "gap_st", d.pv2GapSt }, { "clip_mv", d.pv2ClipMv }, { "age", d.pv2TelAge },
+						 { "variant_failed", pointV2TelFailed }, { "counter_failed", pv2TelFailed },
+						 { "words", std::vector<std::uint32_t>(std::begin(pv2TelWords), std::end(pv2TelWords)) } } },
+			{ "ups_eval_gpu_ms", Upscaling::streamline.EvalGpuMs() } };
 	}
 	// (47l) Foliage sway.
 	{

@@ -1633,6 +1633,9 @@ private:
 	std::uint32_t sigmaFrame = 0;
 	bool sigmaHistoryValid = false;
 	std::string sigmaFault;
+	// (R9 D-15, S3.2 Q7) Denoiser Penumbra failed this session (a shader or its textures): the sun runs as Off until the Denoiser is picked again
+	// or the game restarts. Never written into the saved settings.
+	std::string sunPenumbraFault;
 	float sigmaPrevWorldToView[16]{}, sigmaPrevProj[16]{};
 	float sigmaPrevJitter[2]{};
 	std::uint16_t sigmaPrevRect[2]{};
@@ -1909,6 +1912,24 @@ private:
 	void PointCleanCounterEnd();
 	void ReadPointCleanStats();
 	void ReleasePointCleanCounter();
+	// (R9 telemetry, specs\spec-r9.md 4.3, G7) PointDenoiseV2StabCS PL_TEL's 16 words (moving / static history-length bins, gap and clip sums):
+	// cleared before the Stab pass, copied after it, read back a few frames late (as the moving-pixel counter). Run under New Rules only,
+	// whatever the overlay shows. pv2TelFailed: the buffer could not be created (counts -1); pointV2TelFailed: the PL_TEL variants failed.
+	winrt::com_ptr<ID3D11Buffer> pv2Tel;
+	winrt::com_ptr<ID3D11UnorderedAccessView> pv2TelUAV;
+	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> pv2TelStaging;
+	std::array<std::uint32_t, kPointCleanRing> pv2TelStagingFrame{};
+	std::uint32_t pv2TelCursor = 0;
+	bool pv2TelFailed = false, pointV2TelFailed = false, pv2TelRan = false;
+	std::uint32_t pv2TelWords[16]{};
+	std::uint32_t pv2TelFrame = 0;  // frame of the newest read-back (0 = none)
+	ID3D11UnorderedAccessView* Pv2TelBegin();
+	void Pv2TelEnd();
+	void ReadPv2Tel();
+	void ReleasePv2Tel();
+	/// (R9) R9's telemetry runs: New Rules (master) and Penumbra v2 denoising the point lights this frame.
+	[[nodiscard]] bool R9Running() const;
+	void FillPv2Telemetry(Util::FrameTrace::RayTracingDetail& a_detail) const;
 	// (50f) Per-frame point-light outcome (F7 rt_pl_drop_reason; kPLDrop*), the log line for short drop-outs, early-out counts.
 	enum PointDrop : int
 	{

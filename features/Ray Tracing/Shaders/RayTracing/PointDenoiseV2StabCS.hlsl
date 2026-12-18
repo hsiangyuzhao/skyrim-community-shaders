@@ -100,8 +100,30 @@ groupshared uint gsIds[kStabTile * kStabTile];         // Ids(PLIdx), slot s in 
 groupshared float4 gsVis[kStabTile * kStabTile];       // Spatial
 groupshared uint gsWideIds[kStabTile * kStabTile];     // Ids(PLWide.xy), bytes 0 / 1 (wideNear only)
 groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNear only)
+#if defined(PL_TEL)
+// (R9 telemetry, specs\spec-r9.md 4.3; G7) Counted whatever the overlay shows, in the variants that run under New Rules. t7: PointDenoiseV2FastCS's
+// OutRadius (bit 30 = a moving receiver, PL_TEL there). u4: 16 words, cleared every frame, read back a few frames late. Per (pixel, slot) with
+// a light: words 0 - 4 moving pairs and their history length (this frame included, OutLen) <= 1, 2 - 3, 4 - 7, 8 - 15; 5 - 6 static pairs and
+// their <= 1; 7 / 8, 9 / 10, 11 / 12 (low / high words) the sums in 1/255 of |output - this frame's spatial value| moving / static and of
+// |history - clamped history| on moving pairs with a history; 13 moving pairs with a history. Each group adds into groupshared words, then
+// one add per word (the moving-pixel counter's pattern).
+Texture2D<uint> TelRadius : register(t7);
+RWByteAddressBuffer Pv2Tel : register(u4);
+static const uint kTelWords = 14u;
+groupshared uint gsTel[kTelWords];
+void TelAdd(uint a_word, uint a_value)
+{
+	if (a_value != 0u)
+		InterlockedAdd(gsTel[a_word], a_value);
+}
+#endif
 
+#if defined(PL_TEL)
+void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
+{
+#else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+#endif
 	const int2 p = int2(dtid.xy);
 	const uint flags = asuint(PLParams.z);
 	const bool wide = (flags & kPLFlagWide) != 0u;
@@ -243,6 +265,9 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 		// 2. - 3. Per slot: the clamp, antilag, the blend.
 		const float4 hist = History[p];
 		const float hists[6] = { hist.x, hist.y, hist.z, hist.w, centreWide.z, centreWide.w };
+#if defined(PL_TEL)
+		float clip[6] = { -1.0, -1.0, -1.0, -1.0, -1.0, -1.0 };  // -1: no history
+#endif
 		[unroll] for (uint s = 0u; s < 6u; ++s)
 		{
 			if (allIds[s] == 0u)
@@ -258,6 +283,9 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			const float sigma = sqrt(abs(m2[s] / wsum[s] - mean * mean)) * lerp(kTSSigmaScale, 1.0, 1.0 / (1.0 + n0));
 			const float h = hists[s];
 			float clamped = clamp(h, mean - sigma, mean + sigma);
+#if defined(PL_TEL)
+			clip[s] = abs(clamped - h);
+#endif
 			const float antilag = saturate(1.0 - sqrt(saturate(abs(clamped - h))));
 			const float n = n0 * antilag;
 			const float historyWeight = min(n / (1.0 + n), 1.0 - kMinWeight);
@@ -267,6 +295,31 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 			if (s == 0u)
 				weight0 = 1.0 - historyWeight;
 		}
+#if defined(PL_TEL)
+		{
+			const bool moving = (TelRadius[p] & (1u << 30u)) != 0u;
+			[unroll] for (uint st = 0u; st < 6u; ++st)
+			{
+				if (allIds[st] == 0u)
+					continue;
+				const uint l = uint(round(len[st]));
+				const uint gap = uint(round(abs(saturate(result[st]) - cur[st]) * 255.0));
+				if (moving) {
+					TelAdd(0u, 1u);
+					TelAdd(l <= 1u ? 1u : (l <= 3u ? 2u : (l <= 7u ? 3u : 4u)), 1u);
+					TelAdd(7u, gap);
+					if (clip[st] >= 0.0) {
+						TelAdd(11u, uint(round(clip[st] * 255.0)));
+						TelAdd(13u, 1u);
+					}
+				} else {
+					TelAdd(5u, 1u);
+					TelAdd(6u, l <= 1u ? 1u : 0u);
+					TelAdd(9u, gap);
+				}
+			}
+		}
+#endif
 	}
 
 	OutVis[p] = saturate(float4(result[0], result[1], result[2], result[3]));
@@ -294,3 +347,20 @@ groupshared float2 gsWideVis[kStabTile * kStabTile];   // SpatialWide.xy (wideNe
 		}
 	}
 }
+#if defined(PL_TEL)
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID, uint gi : SV_GroupIndex) {
+	if (gi < kTelWords)
+		gsTel[gi] = 0u;  // ordered before any add by StabMain's first barrier
+	StabMain(dtid, gtid, gid, gi);
+	GroupMemoryBarrierWithGroupSync();
+	[branch] if (gi < kTelWords && gsTel[gi] != 0u)
+	{
+		// Words 7 - 12 are 64-bit sums (low, high): a carry out of the low word goes into the high one.
+		const bool wide64 = gi >= 7u && gi <= 12u && ((gi - 7u) & 1u) == 0u;
+		uint previous;
+		Pv2Tel.InterlockedAdd(gi * 4u, gsTel[gi], previous);
+		if (wide64 && previous + gsTel[gi] < previous)
+			Pv2Tel.InterlockedAdd((gi + 1u) * 4u, 1u, previous);
+	}
+}
+#endif

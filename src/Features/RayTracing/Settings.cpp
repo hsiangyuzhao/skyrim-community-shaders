@@ -269,7 +269,9 @@ RayTracing::DenoiserMode RayTracing::EffectiveDenoiser() const
 	// (53ad) The global RR route: DLSS RR when it is the choice (Ray Reconstruction on in Upscaling or picked on a page) and actually runs;
 	// selected but not running (FSR / TAA, RR unavailable, a failed evaluate), the last other choice -- never the grainy raw rays.
 	// (S3.2 C2) The route machine (DenoiseRoute.h): the same function, unit-tested against the code it replaced.
-	return static_cast<DenoiserMode>(DenoiseRoute::SunEffective(settings.Denoiser, settings.SunDenoiserNonRR, UpscalingRRActive()));
+	const auto mode = static_cast<DenoiserMode>(DenoiseRoute::SunEffective(settings.Denoiser, settings.SunDenoiserNonRR, UpscalingRRActive()));
+	// (R9 D-15) A Penumbra that failed this session runs as Off (session-only; the saved choice stays Penumbra).
+	return mode == DenoiserMode::Penumbra && !sunPenumbraFault.empty() ? DenoiserMode::Off : mode;
 }
 
 int RayTracing::EffectivePointDenoiser() const

@@ -192,6 +192,18 @@ namespace Util::FrameTrace
 		int64_t fogLitCells = -1, waterUnanswered = -1, waterLitPixels = -1, waterUnansweredPixels = -1;
 		float waterSurfCpuMs = -1.0f, waterSurfCopyMs = -1.0f, waterSurfCopyKb = -1.0f, waterSurfGpuMs = -1.0f;
 		int waterSurfShapes = -1;
+		// (R9 telemetry; -1 = not run / not read) r9Bits: 1 point filter, 2 moving history, 4 sun per-pixel penumbra, 8 anti-lag in effect (-1 = R9
+		// not running); r9TileSmoothGpuMs: PointTileSmoothCS (-1: not in this build). G7 (Penumbra v2 Stab, read back a few frames late): moving
+		// (pixel, slot) pairs with a light, the shares (%) of history length <= 1, 2-3, 4-7, 8-15 among them, the <= 1 share on character
+		// pixels (-1: no character mark in the denoiser) and on static pairs; mean |Stab output - this frame's spatial value| moving / static;
+		// mean |history - clamped history| on moving pairs that kept history; age of the counters (frames). upsEvalGpuMs: DLSS / RR evaluate.
+		int r9Bits = -1;
+		float r9TileSmoothGpuMs = -1.0f;
+		int64_t pv2MvPx = -1;
+		float pv2MvL1 = -1.0f, pv2MvL3 = -1.0f, pv2MvL7 = -1.0f, pv2MvL15 = -1.0f, pv2MvcL1 = -1.0f, pv2StL1 = -1.0f;
+		float pv2GapMv = -1.0f, pv2GapSt = -1.0f, pv2ClipMv = -1.0f;
+		int pv2TelAge = -1;
+		float upsEvalGpuMs = -1.0f;
 		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
 		// of the TLAS by the character cap (N13). -1 = not counted this frame.
 		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;

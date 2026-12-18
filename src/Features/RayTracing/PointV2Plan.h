@@ -59,6 +59,7 @@ namespace PointV2Plan
 		kRadius,
 		kStats,    // b90edf9c6 only (Count Filter Work's counter, removed in S3.2 C6): the oracle
 		kWideMip,  // b90edf9c6 only (Half-Resolution Wide Filter): the oracle
+		kPv2Tel,   // (R9 telemetry) PointDenoiseV2StabCS PL_TEL's 16-word counter (u4)
 		kCount
 	};
 
@@ -124,6 +125,7 @@ namespace PointV2Plan
 		bool ringFix = true, ringFixFailed = false;
 		bool followOpening = true, beamOpening = false;
 		bool history = false, wideHistoryValid = false, lenValid = false;
+		bool tel = false, telFailed = false;  // (R9) the G7 counters (PL_TEL in the main pass and Stab; New Rules only) + their session latch
 	};
 
 	/// (S3.2 N5) The plan depends on nothing but In: its bits as a cache key (RayTracing keeps the built plans and their shaders by it, so a
@@ -134,7 +136,7 @@ namespace PointV2Plan
 		int bit = 2;
 		for (const bool b : { a_in.wide, a_in.motion, a_in.debug, a_in.debugMoving, a_in.cleanFailed, a_in.matchFailed, a_in.k4, a_in.wideSRV,
 				 a_in.wideTilesFailed, a_in.tileClass, a_in.tileClassFailed, a_in.entry, a_in.antiLag, a_in.antiLagFailed, a_in.fixPerf, a_in.fixPerfFailed,
-				 a_in.ringFix, a_in.ringFixFailed, a_in.followOpening, a_in.beamOpening, a_in.history, a_in.wideHistoryValid,
+				 a_in.ringFix, a_in.ringFixFailed, a_in.followOpening, a_in.beamOpening, a_in.history, a_in.wideHistoryValid, a_in.tel, a_in.telFailed,
 #ifndef PV2_MUTATE_N5  // (pv2plan_test mutation: a field left out of the key)
 				 a_in.lenValid
 #endif
@@ -150,6 +152,7 @@ namespace PointV2Plan
 		bool tileClass = false, entry = false, antiLag = false, fixPerf = false, ringFix = false, count = false;  // count: the oracle only (b90edf9c6 Count Filter Work)
 		bool wideTiles = false, wideHistory = false, lenHistory = false;
 		bool remLds = false;  // the remainder's REM_LDS temporal pass
+		bool tel = false;     // (R9) the G7 counters (PL_TEL)
 		std::uint32_t switchFlags = 0;  // kFlagWideTiles | kFlagFollowOpening
 		std::vector<Pass> passes;
 	};
@@ -174,7 +177,7 @@ namespace PointV2Plan
 		return d;
 	}
 	/// PointDenoiseV2FastCS (the order of the b90edf9c6 define strings: the same shader cache names).
-	[[nodiscard]] inline std::string MainDefines(bool a_wide, bool a_clean, bool a_match, bool a_tileClass, bool a_entry)
+	[[nodiscard]] inline std::string MainDefines(bool a_wide, bool a_clean, bool a_match, bool a_tileClass, bool a_entry, bool a_tel = false)
 	{
 		std::string d = DecodeDefines(a_wide, a_clean, a_match);
 		if constexpr (!kMacrosResolved) {
@@ -187,9 +190,11 @@ namespace PointV2Plan
 			Append(d, "PL_ENTRY");
 			Append(d, "PL_TILEROT");
 		}
+		if (a_tel)
+			Append(d, "PL_TEL");  // (R9) the moving bit in OutRadius
 		return d;
 	}
-	[[nodiscard]] inline std::string StabDefines(bool a_antiLag)
+	[[nodiscard]] inline std::string StabDefines(bool a_antiLag, bool a_tel = false)
 	{
 		std::string d;
 		if constexpr (!kMacrosResolved) {
@@ -200,6 +205,8 @@ namespace PointV2Plan
 			Append(d, "PL_ANTILAG");
 		if constexpr (!kMacrosResolved)
 			Append(d, "PL_STABREG");
+		if (a_tel)
+			Append(d, "PL_TEL");  // (R9) the G7 counters
 		return d;
 	}
 	[[nodiscard]] inline std::string FixDefines(bool a_fixPerf, bool a_ring)
@@ -236,6 +243,7 @@ namespace PointV2Plan
 			p.antiLag = a_in.antiLag && !a_in.antiLagFailed;
 			p.fixPerf = a_in.fixPerf && !a_in.fixPerfFailed;
 			p.ringFix = a_in.ringFix && !a_in.ringFixFailed;
+			p.tel = a_in.tel && !a_in.telFailed;
 		}
 		p.remLds = p.chain;
 
@@ -300,7 +308,7 @@ namespace PointV2Plan
 			Pass m;
 			m.shader = Shader::kMain;
 			m.file = p.chain ? "PointDenoiseV2FastCS.hlsl" : "PointDenoiseV2CS.hlsl";
-			m.defines = p.chain ? MainDefines(a_in.wide, p.clean, p.match, p.tileClass, p.entry) : DecodeDefines(a_in.wide, p.clean, p.match);
+			m.defines = p.chain ? MainDefines(a_in.wide, p.clean, p.match, p.tileClass, p.entry, p.tel) : DecodeDefines(a_in.wide, p.clean, p.match);
 			m.srv = { Res::kPLVis, Res::kPLSources, Res::kDepthMask, Res::kVisRead, Res::kIdxRead, Res::kDistRead, a_in.motion ? Res::kMotion : Res::kNone,
 				a_in.wide ? Res::kPLWide : Res::kNone, p.wideHistory ? Res::kWideRead : Res::kNone, p.lenHistory ? Res::kLenRead : Res::kNone,
 				p.wideTiles ? Res::kWideTileNear : Res::kNone, p.chain ? Res::kTapPacked : Res::kNone, p.chain ? Res::kUnormRamp : Res::kNone,
@@ -322,7 +330,7 @@ namespace PointV2Plan
 			Pass s;
 			s.shader = Shader::kStab;
 			s.file = "PointDenoiseV2StabCS.hlsl";
-			s.defines = StabDefines(p.antiLag);
+			s.defines = StabDefines(p.antiLag, p.tel);
 			s.srv[0] = Res::kVisWrite;
 			s.srv[1] = Res::kPLSources;
 			s.srv[2] = Res::kDepthMask;
@@ -331,11 +339,19 @@ namespace PointV2Plan
 			s.srv[5] = a_in.wide ? Res::kPLWide : Res::kNone;
 			s.srv[6] = p.wideTiles ? Res::kWideTileNear : Res::kNone;
 			s.srvCount = 7;
+			if (p.tel) {
+				s.srv[7] = Res::kRadius;  // (R9) the moving bit
+				s.srvCount = 8;
+			}
 			s.uav[0] = Res::kSpatial;
 			s.uav[1] = Res::kLenWrite;
 			s.uav[2] = a_in.wide ? Res::kSpatialWide : Res::kNone;
 			s.uav[3] = a_in.debug ? Res::kDebugColor : Res::kNone;
 			s.uavCount = 4;
+			if (p.tel) {
+				s.uav[4] = Res::kPv2Tel;
+				s.uavCount = 5;
+			}
 			s.bucket = Bucket::kStab;
 			p.passes.push_back(s);
 			Pass f;
@@ -375,12 +391,15 @@ namespace PointV2Plan
 		kAntiLag,    // Anti-Lag off this session
 		kRingFix,    // Smaller Sparkle Check off this session
 		kFixPerf,    // History Fix Performance Mode off this session
+		kTel,        // (R9) the G7 counters off this session (the plain variants run)
 		kFail        // the chain (Penumbra v2) or the decode (DLSS RR / Off) failed: the next rung of DenoiseRoute::PointRun
 	};
 	[[nodiscard]] inline Fallback OnShaderFailed(const Plan& a_plan, Shader a_shader, bool a_wide)
 	{
 		switch (a_shader) {
 		case Shader::kMain:
+			if (a_plan.tel)  // (R9) the counters first: they never decide a picture
+				return Fallback::kTel;
 #ifndef PV2_MUTATE_SF1
 			if (a_plan.tileClass)  // the kept switch first (as Stab / Fix do): PL_TILECLASS
 				return Fallback::kTileClass;
@@ -409,6 +428,8 @@ namespace PointV2Plan
 		case Shader::kTileClassV:
 			return a_plan.tileClass ? Fallback::kTileClass : Fallback::kFail;
 		case Shader::kStab:
+			if (a_plan.tel)
+				return Fallback::kTel;
 			return a_plan.antiLag ? Fallback::kAntiLag : Fallback::kFail;
 		case Shader::kFix:
 			if (a_plan.ringFix)
@@ -445,6 +466,9 @@ namespace PointV2Plan
 			break;
 		case Fallback::kFixPerf:
 			a_in.fixPerfFailed = true;
+			break;
+		case Fallback::kTel:
+			a_in.telFailed = true;
 			break;
 		default:
 			break;

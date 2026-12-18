@@ -1683,7 +1683,9 @@ void Streamline::Upscale(ID3D12Resource* a_inputColorTexture,
 			&reactiveMaskTag,
 			&transparencyCompositionMaskTag
 		};
+		EvalStamp(a_commandList, false);  // (R9 G5)
 		const auto result = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), a_commandList);
+		EvalStamp(a_commandList, true);
 		lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 		if (result == sl::Result::eWarnOutOfVRAM)  // (46o) M3: the evaluation ran; the VRAM budget is used up
 			Util::FrameTrace::OnOutOfVram();
@@ -1709,12 +1711,72 @@ void Streamline::Upscale(ID3D12Resource* a_inputColorTexture,
 		return;
 	}
 	const sl::BaseStructure* inputs[] = { &view };
+	EvalStamp(a_commandList, false);  // (R9 G5)
 	const auto evalResult = slEvaluateFeature(sl::kFeatureDLSS, *frameToken, inputs, _countof(inputs), a_commandList);
+	EvalStamp(a_commandList, true);
 	lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 	if (evalResult == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 		Util::FrameTrace::OnOutOfVram();
 	if (evalResult != sl::Result::eOk)
 		logger::error("[Streamline] DLSS SR evaluation failed ({})", magic_enum::enum_name(evalResult));
+}
+
+void Streamline::EvalStamp(ID3D12GraphicsCommandList* a_commandList, bool a_end)
+{
+	// (R9 G5) Two timestamps per evaluate in a ring of kEvalSlots; slot s is read when it comes round again (kEvalSlots evaluates later, as
+	// the other late read-backs: by then the GPU has finished it). Created on first use; a creation failure turns the stamps off (logged once).
+	if (!a_commandList || evalFailed)
+		return;
+	const auto& swapChain = globals::features::upscaling.dx12SwapChain;
+	if (!evalQueryHeap) {
+		auto* device = swapChain.d3d12Device.get();
+		if (!device || !swapChain.commandQueue || FAILED(swapChain.commandQueue->GetTimestampFrequency(&evalFrequency)) || !evalFrequency) {
+			evalFailed = true;
+			logger::warn("[Streamline] (R9) evaluate timestamps: no D3D12 device / queue frequency; ups_eval_gpu_ms stays -1");
+			return;
+		}
+		D3D12_QUERY_HEAP_DESC qd{};
+		qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+		qd.Count = kEvalSlots * 2;
+		D3D12_HEAP_PROPERTIES hp{};
+		hp.Type = D3D12_HEAP_TYPE_READBACK;
+		D3D12_RESOURCE_DESC rd{};
+		rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+		rd.Width = kEvalSlots * 2 * sizeof(uint64_t);
+		rd.Height = 1;
+		rd.DepthOrArraySize = 1;
+		rd.MipLevels = 1;
+		rd.SampleDesc.Count = 1;
+		rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		if (FAILED(device->CreateQueryHeap(&qd, IID_PPV_ARGS(evalQueryHeap.put()))) ||
+			FAILED(device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(evalReadback.put())))) {
+			evalQueryHeap = nullptr;
+			evalReadback = nullptr;
+			evalFailed = true;
+			logger::warn("[Streamline] (R9) evaluate timestamps: query heap / read-back buffer not created; ups_eval_gpu_ms stays -1");
+			return;
+		}
+		logger::info("[Streamline] (R9) evaluate timestamps created ({} slots, {} Hz)", kEvalSlots, evalFrequency);
+	}
+	const uint32_t slot = static_cast<uint32_t>(evalCount % kEvalSlots);
+	if (!a_end) {
+		if (evalCount >= kEvalSlots) {
+			const D3D12_RANGE range{ slot * 2 * sizeof(uint64_t), (slot * 2 + 2) * sizeof(uint64_t) };
+			void* data = nullptr;
+			if (SUCCEEDED(evalReadback->Map(0, &range, &data)) && data) {
+				const auto* t = reinterpret_cast<const uint64_t*>(static_cast<const uint8_t*>(data) + range.Begin);
+				const double ms = t[1] > t[0] ? static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(evalFrequency) : -1.0;
+				evalGpuMs = ms >= 0.0 && ms < 1000.0 ? static_cast<float>(ms) : -1.0f;
+				const D3D12_RANGE none{ 0, 0 };
+				evalReadback->Unmap(0, &none);
+			}
+		}
+		a_commandList->EndQuery(evalQueryHeap.get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
+		return;
+	}
+	a_commandList->EndQuery(evalQueryHeap.get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
+	a_commandList->ResolveQueryData(evalQueryHeap.get(), D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, evalReadback.get(), slot * 2 * sizeof(uint64_t));
+	++evalCount;
 }
 
 void Streamline::SetDLSSRROptions()
@@ -1860,7 +1922,9 @@ std::optional<bool> Streamline::RayReconstruction(ID3D12Resource* a_inputColorTe
 			&colorBeforeTransparencyTag,
 			&sssGuideTag
 		};
+		EvalStamp(a_commandList, false);  // (R9 G5)
 		const auto result = slEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, _countof(inputs), a_commandList);
+		EvalStamp(a_commandList, true);
 		lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 		if (result == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 			Util::FrameTrace::OnOutOfVram();
@@ -1886,7 +1950,9 @@ std::optional<bool> Streamline::RayReconstruction(ID3D12Resource* a_inputColorTe
 		return false;
 	}
 	const sl::BaseStructure* inputs[] = { &view };
+	EvalStamp(a_commandList, false);  // (R9 G5)
 	const auto evalResult = slEvaluateFeature(sl::kFeatureDLSS_RR, *frameToken, inputs, _countof(inputs), a_commandList);
+	EvalStamp(a_commandList, true);
 	lap.Mark(Util::FrameTrace::Split::SlEvaluate);
 	if (evalResult == sl::Result::eWarnOutOfVRAM)  // (46o) M3
 		Util::FrameTrace::OnOutOfVram();
