@@ -204,6 +204,9 @@ namespace Util::FrameTrace
 		float pv2GapMv = -1.0f, pv2GapSt = -1.0f, pv2ClipMv = -1.0f;
 		int pv2TelAge = -1;
 		float upsEvalGpuMs = -1.0f;
+		// (D2 cost audit; -1 = not run) Water This Frame: the water's own lights dispatch on the D3D12 queue (timestamps, a few frames old), and
+		// that plus the surface pass's last D3D11 sample (the whole GPU cost of the rule).
+		float waterOwnGpuMs = -1.0f, waterGpuMs = -1.0f;
 		// (S3.1a C3) Unanswered-light counts, CPU part (s31-definitions S31.2): lit listed lights with no source (N5), actors in range left out
 		// of the TLAS by the character cap (N13). -1 = not counted this frame.
 		int64_t visUnansweredLights = -1, visOvercapCharacters = -1;

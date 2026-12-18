@@ -24,7 +24,7 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 	const bool on[] = { settings.NewRuleLightSelection, settings.NewRuleFoliageFur, settings.NewRuleCharactersBeyond, settings.NewRuleFogThisFrame,
 		settings.NewRuleWaterThisFrame };
 	if (!on[f])
-		return "switched off";
+		return a_family == Family::kFogThisFrame ? "switched off (off by default until its in-game F7 check: fog_sync_gpu_ms and frame pacing)" : "switched off";
 	if (NewRuleBits() == 0u)
 		return settings.VisibilityRules != 1u ? "Visibility Rules (top of this page) is Old" :
 		       !VisibilityContractCompiled()  ? "Visibility Rules was Old at launch (restart)" :
@@ -91,6 +91,7 @@ void RayTracing::DrawFamilyItem(Family a_family)
 		case Family::kFogThisFrame:
 			ImGui::Text("On: the fog's light shafts use this frame's shadows (no one-frame lag behind moving torches), and a light past the four the");
 			ImGui::Text("  fog traces shares one shadow estimate instead of being unshadowed. Off: last frame's.");
+			ImGui::Text("  Off by default until its in-game F7 check (D2 cost audit: a new wait between the queues; F7 fog_sync_gpu_ms).");
 			break;
 		default:
 			ImGui::Text("On: lamp shadows on water use this frame's water surface and the water's own lights. Off: last frame's surface and the");

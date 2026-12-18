@@ -3533,6 +3533,13 @@ void RayTracing::PublishCpuSplit()
 			detail.waterSurfGpuMs = std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingWaterSurface), 0.0f);
 			detail.waterSurfShapes = static_cast<int>(waterSurfShapes);
 		}
+		// (D2 cost audit) Water This Frame's GPU cost: its own lights (D3D12 scope) + the surface pass (D3D11 bucket); -1 when neither ran.
+		{
+			const float own = stats.lastWaterGpuMs;
+			const float surface = waterSurfCpuMs >= 0.0f ? timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingWaterSurface) : -1.0f;
+			detail.waterOwnGpuMs = own;
+			detail.waterGpuMs = own < 0.0f && surface < 0.0f ? -1.0f : std::max(own, 0.0f) + std::max(surface, 0.0f);
+		}
 		// (48a) RT reflections step 1 (-1 = not traced this frame). (48d) Their own list: no longer tied to RTAO.
 		if (activeThisFrame && stats.reflectTracedLastFrame) {
 			detail.reflGpuMs = stats.lastReflectGpuMs;

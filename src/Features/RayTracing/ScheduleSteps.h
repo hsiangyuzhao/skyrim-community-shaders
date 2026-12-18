@@ -356,6 +356,7 @@ namespace Schedule
 	};
 
 	/// (S3.3 C3) The D3D12 timestamp heap: the 45l - 48a layout kept in value (10 per context), the S3.3 pairs after it (14 per context:
+	/// (D2 cost audit) six pairs now: the water pair took one of the spare ones.
 	/// five pairs + 4 spare). Indices are query indices; the readback holds one uint64 per query at the same index.
 	struct TsLayout
 	{
@@ -375,6 +376,7 @@ namespace Schedule
 			kTlas,
 			kHair,
 			kFog,
+			kWater,  // (D2 cost audit) Water This Frame: the water's own lights dispatch, inside the fog pair
 			kCount
 		};
 		static constexpr std::size_t New(std::size_t a_contexts, std::size_t a_i, Pair a_pair)
@@ -384,6 +386,6 @@ namespace Schedule
 	};
 	static_assert(static_cast<std::size_t>(TsLayout::Pair::kCount) * 2 <= TsLayout::kNewPerContext);
 	static_assert(TsLayout::Total(8) == 192, "S3.3: kContexts x 24 = 192 queries (s33-definitions S33.3)");
-	static_assert(TsLayout::New(8, 7, TsLayout::Pair::kFog) + 1 < TsLayout::Total(8));
+	static_assert(TsLayout::New(8, 7, TsLayout::Pair::kWater) + 1 < TsLayout::Total(8));
 	static_assert(TsLayout::Reflect(8, 7) + 1 < TsLayout::New(8, 0, TsLayout::Pair::kBlas));
 }

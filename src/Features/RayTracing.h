@@ -917,7 +917,7 @@ public:
 		bool NewRuleLightSelection = true;
 		bool NewRuleFoliageFur = true;
 		bool NewRuleCharactersBeyond = true;
-		bool NewRuleFogThisFrame = true;
+		bool NewRuleFogThisFrame = false;  // (D2 cost audit, R8) off until the in-game F7 check (fog_sync_gpu_ms, frame pacing); A/B switch
 		bool NewRuleWaterThisFrame = true;
 		bool SpeculativeLeafCoverage = false;
 		bool SpeculativeSplitRemainder = false;

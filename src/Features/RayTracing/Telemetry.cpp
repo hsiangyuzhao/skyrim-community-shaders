@@ -522,7 +522,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "water_unanswered_pixels", stats.waterUnansweredPixels }, { "water_surface_cpu_ms", waterSurfCpuMs }, { "water_surface_copy_ms", waterSurfCopyMs },
 			{ "water_surface_copy_bytes", waterSurfCopyBytes }, { "water_surface_gpu_ms", timers->SmoothedMs(Util::GpuBucket::RayTracingWaterSurface) },
 			{ "water_surface_shapes", waterSurfShapes }, { "water_surface_skipped", waterSurfSkipped }, { "water_surface_layouts", waterSurfLayouts },
-			{ "water_vertex_buffers_cached", waterVbCache.size() } };
+			{ "water_vertex_buffers_cached", waterVbCache.size() }, { "water_own_gpu_ms", stats.lastWaterGpuMs } };
 	}
 	// (R9 telemetry, specs\spec-r9.md 4.3) Whatever the overlay shows. Revision 1 fallback (refout\r9\revision-1.md, D9-48): no 53bc part is
 	// ported in D2, so point_filter / moving_history / sun_pixel_penumbra are "not in this build"; anti-lag stays the main line's switch.

@@ -3435,7 +3435,9 @@ namespace RayTracingRT
 			list->SetComputeRootShaderResourceView(3, a_context.pointBuffer->GetGPUVirtualAddress());
 			list->SetPipelineState(alpha && fogWaterAlphaPipeline_ ? fogWaterAlphaPipeline_.Get() : fogWaterPipeline_.Get());
 			const auto w = static_cast<std::uint32_t>(wc.renderSize[0]), h = static_cast<std::uint32_t>(wc.renderSize[1]);
+			TsBegin(list, a_index, Schedule::TsLayout::Pair::kWater);  // (D2 cost audit) F7 water_own_gpu_ms
 			list->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
+			TsEnd(list, a_index, Schedule::TsLayout::Pair::kWater);
 		}
 		// (R8 telemetry) The R8 kernels' counters to this context's read-back slot (CollectFogCounts). The old arm's list does not copy.
 		const bool counted = fogCounter_ && fogCounterReadback_ && (water || (lights && (fog->constants.grid[3] & kFogFlagRest) != 0u));
@@ -3459,9 +3461,9 @@ namespace RayTracingRT
 		}
 		list->ResourceBarrier(postCount, post);
 		TsEnd(list, a_index, Schedule::TsLayout::Pair::kFog);
-		TsResolve(list, a_index, TsBit(Schedule::TsLayout::Pair::kFog));  // (S3.3 review SF1) the end of the fog list
+		TsResolve(list, a_index, TsBit(Schedule::TsLayout::Pair::kFog) | TsBit(Schedule::TsLayout::Pair::kWater));  // (S3.3 review SF1) the end of the fog list
 		if (FAILED(hr = list->Close())) {
-			contexts_[a_index].tsScopes = static_cast<std::uint8_t>(contexts_[a_index].tsScopes & ~TsBit(Schedule::TsLayout::Pair::kFog));  // (S3.3 review N2)
+			contexts_[a_index].tsScopes = static_cast<std::uint8_t>(contexts_[a_index].tsScopes & ~(TsBit(Schedule::TsLayout::Pair::kFog) | TsBit(Schedule::TsLayout::Pair::kWater)));  // (S3.3 review N2)
 			Fail("fog command list Close", hr);
 			return false;
 		}
@@ -4265,7 +4267,8 @@ namespace RayTracingRT
 		context.tsScopes = 0;
 		using Pair = Schedule::TsLayout::Pair;
 		constexpr std::size_t kPairs = static_cast<std::size_t>(Pair::kCount);
-		float* const out[kPairs] = { &stats_.lastBlasGpuMs, &stats_.lastSkinGpuMs, &stats_.lastTlasGpuMs, &stats_.lastHairGpuMs, &stats_.lastFogGpuMs };
+		float* const out[kPairs] = { &stats_.lastBlasGpuMs, &stats_.lastSkinGpuMs, &stats_.lastTlasGpuMs, &stats_.lastHairGpuMs, &stats_.lastFogGpuMs,
+			&stats_.lastWaterGpuMs };
 		for (float* ms : out)
 			*ms = -1.0f;
 		if (!timestampReadback_ || timestampFrequency_ == 0)

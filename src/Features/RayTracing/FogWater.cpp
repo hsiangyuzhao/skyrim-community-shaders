@@ -492,6 +492,8 @@ std::string RayTracing::R8OverlayLine() const
 		s += st.waterUnanswered >= 0 ? std::format("{} lights without a ray", st.waterUnanswered) : std::string("no water lights traced");
 		if (waterSurfCpuMs >= 0.0f)
 			s += std::format(", surface {:.2f} ms GPU, {:.2f} ms CPU", std::max(timers->SmoothedMs(Util::GpuBucket::RayTracingWaterSurface), 0.0f), waterSurfCpuMs);
+		if (st.lastWaterGpuMs >= 0.0f)
+			s += std::format(", own lights {:.2f} ms GPU", st.lastWaterGpuMs);
 	}
 	return s;
 }

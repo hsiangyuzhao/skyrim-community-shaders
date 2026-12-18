@@ -859,6 +859,7 @@ namespace RayTracingRT
 		// compaction copies, skinning + wind (+ their BLAS refits), the TLAS build, the hair pass (inside the point interval), the fog list. The
 		// blas / skin boundary (and the skin end without Early Prep) has no barrier: those two are approximate.
 		float lastBlasGpuMs = -1.0f, lastSkinGpuMs = -1.0f, lastTlasGpuMs = -1.0f, lastHairGpuMs = -1.0f, lastFogGpuMs = -1.0f;
+		float lastWaterGpuMs = -1.0f;  // (D2 cost audit) Water This Frame: the water's own lights dispatch (TraceFogCS FOG_WATER, inside the fog scope)
 		// (45n) Our queue standing idle between the end of the builds / skinning and the start of the trace: it
 		// was waiting for the game's depth copy (> 0 = the builds were not what the game queue waited for).
 		float lastQueueGapMs = -1.0f;
@@ -1818,7 +1819,7 @@ namespace RayTracingRT
 			stats_.lastQueueGapMs = -1.0f;
 			stats_.lastPointGpuMs = -1.0f;
 			stats_.lastAOGpuMs = -1.0f;
-			stats_.lastBlasGpuMs = stats_.lastSkinGpuMs = stats_.lastTlasGpuMs = stats_.lastHairGpuMs = stats_.lastFogGpuMs = -1.0f;  // (S3.3 C3)
+			stats_.lastBlasGpuMs = stats_.lastSkinGpuMs = stats_.lastTlasGpuMs = stats_.lastHairGpuMs = stats_.lastFogGpuMs = stats_.lastWaterGpuMs = -1.0f;  // (S3.3 C3)
 			stats_.pointRaysPerFrame = -1;
 			stats_.pointWaterRaysPerFrame = -1;
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
