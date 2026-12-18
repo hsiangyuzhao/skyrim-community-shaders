@@ -916,7 +916,7 @@ public:
 		//   Each family runs alone; RayTracing::FamilyWhyNot says whether it runs and why not.
 		bool NewRuleLightSelection = true;
 		bool NewRuleFoliage = false;
-		bool NewRuleFur = true;
+		bool NewRuleFur = false;  // (D9-55) default off: no capture has fur and no cited precedent; an A/B switch only
 		bool NewRuleCharactersBeyond = true;
 		bool NewRuleFogThisFrame = true;
 		bool NewRuleWaterThisFrame = true;
