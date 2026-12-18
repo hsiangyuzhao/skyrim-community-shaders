@@ -41,6 +41,12 @@ static const uint kRLAlphaR7Character = 4u;  // Backend kAlphaFlagCharacter
 static const uint kRLAlphaR7Skip = 8u;       // with kRLAlphaR7 on a character record: a fur shell that never blocks
 static const uint kRLAlphaR7Solid = 64u;     // with kRLAlphaR7 on a character record: the innermost fur shell, solid
 #define RL_R7_LIMIT 64u                      // (spec-r6-r8 3.1, Q7) binary tests per ray for these records
+// (R7 step 2, replay finding) The mip of the binary test. The spec's log2(footprint x texels per unit) prefilters the mask and then thresholds it:
+// a lattice or leaf atlas averaged over many texels passes or fails as a whole, so the pixel's average over its rays no longer equals the covered
+// share (the bias of mipmapped alpha tests: Wyman and McGuire, Hashed Alpha Testing, I3D 2017; Castano 2010). Measured against ref-v2 (mip 0,
+// full texture): with it, Solitude and Plains04 moved away from the reference. Off: mip 0, the point-sampled test whose average over the jittered
+// rays is the coverage (the reference's rule). The texel density stays in the record (it costs nothing and a coverage-preserving mip may use it).
+static const bool kRLAlphaR7FootprintMip = false;
 static bool g_rlR7Limit = false;             // this ray met the 64-test limit (RayLibTrace.inl); the includer counts and clears it
 
 bool RL_IsR7(uint instanceID)
@@ -74,12 +80,12 @@ bool RL_AlphaBlocksR7(AlphaInfo info, uint primitive, float2 bary, float footpri
 	float alpha;
 	[branch] if (info.Texture & kAlphaFallbackBit)
 	{
-		const float lod = clamp(log2(256.0 * footprintUV), 0.0, 4.0);  // the 256 x 256 copy (5 mips)
+		const float lod = kRLAlphaR7FootprintMip ? clamp(log2(256.0 * footprintUV), 0.0, 4.0) : 0.0;  // the 256 x 256 copy (5 mips)
 		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), lod);
 	}
 	else
 	{
-		const float lod = clamp(log2(info.TextureSize * footprintUV), 0.0, max(info.TextureLevels - 1.0, 0.0));
+		const float lod = kRLAlphaR7FootprintMip ? clamp(log2(info.TextureSize * footprintUV), 0.0, max(info.TextureLevels - 1.0, 0.0)) : 0.0;
 		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, lod).a;
 	}
 	RL_ALPHA_DBG(alpha * info.AlphaScale * vertexAlpha, info.Threshold);
