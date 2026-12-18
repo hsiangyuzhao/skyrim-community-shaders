@@ -367,6 +367,12 @@ namespace RayTracingRT
 				std::copy_n(geometry.vertices[v].position, 3, shape.twinSamples.data() + i * 3);
 			}
 			shape.twinSamplesOk = true;
+		} else if (geometry.boneCount > 0) {
+			// (R7) the fur rule's body test (UpdateFurGroups): every n-th rest position of an opaque skinned shape
+			const std::uint32_t step = std::max<std::uint32_t>(1u, (vertices + kBodyPoints - 1) / kBodyPoints);
+			shape.bodyPoints.reserve(static_cast<std::size_t>(vertices / step + 1) * 3);
+			for (std::uint32_t v = 0; v < vertices; v += step)
+				shape.bodyPoints.insert(shape.bodyPoints.end(), geometry.vertices[v].position, geometry.vertices[v].position + 3);
 		}
 		shape.restBytes =AlignUp(static_cast<std::uint64_t>(vertices) * kSkinVertexBytes, 256);
 		shape.indexBytes = AlignUp(static_cast<std::uint64_t>(triangles) * 3 * sizeof(std::uint32_t), 256);
@@ -529,6 +535,12 @@ namespace RayTracingRT
 				const std::size_t v = (static_cast<std::size_t>(i) * 2 + 1) * a_vertexCount / (kHairTwinSamples * 2);
 				std::copy_n(a_positions + v * 3, 3, shape.twinSamples.data() + i * 3);
 			}
+		}
+		if (!shape.bodyPoints.empty()) {  // (R7) the body test's points follow the new rest pose
+			const std::uint32_t step = std::max<std::uint32_t>(1u, (a_vertexCount + kBodyPoints - 1) / kBodyPoints);
+			std::size_t k = 0;
+			for (std::uint32_t v = 0; v < a_vertexCount && k + 3 <= shape.bodyPoints.size(); v += step, k += 3)
+				std::copy_n(a_positions + static_cast<std::size_t>(v) * 3, 3, shape.bodyPoints.data() + k);
 		}
 		if (shape.uploaded) {
 			++shape.restVersion;
@@ -1839,9 +1851,139 @@ namespace RayTracingRT
 		return true;
 	}
 
+	bool Backend::UpdateFurGroups(const FrameInput& a_input)
+	{
+		// (R7, specs\spec-r6-r8.md 3.2) Fur shells, from data only: in one character, at least 3 cut-out shapes with the same vertex, triangle and
+		// bone counts and the same texture and texcoord transform, whose sampled rest positions differ (distinct layers, not draw copies: R3).
+		// Order: the innermost shell is the one whose samples spread least around their own centroid (a shell offset outward along the normals
+		// encloses the inner ones). Rule: the group is not traced; if an opaque shape of the same character lies under the innermost shell's
+		// samples within the group's thickness (most samples), that body casts the shadow; otherwise the innermost shell is traced solid.
+		// Looked at again only when the set of the characters' cut-out draws changes.
+		static constexpr std::size_t kMinShells = 3;
+		static constexpr float kDistinct = 1.0e-3f;
+		static constexpr float kBodySlack = 2.0f;  // game units added to the thickness: the body test uses every n-th vertex, not the surface
+		if (!a_input.skinDraws)
+			return false;
+		const auto& draws = *a_input.skinDraws;
+		struct Shell
+		{
+			std::uint32_t owner, info;
+			const SkinShape* shape;
+			AlphaInfoGpu record;
+		};
+		std::vector<Shell> shells;
+		std::uint64_t key = 0xC2B2AE3D27D4EB4Full;
+		{
+			std::scoped_lock alphaLock(alphaTexMutex_);
+			for (const SkinDraw& draw : draws) {
+				if (draw.owner == 0 || draw.shape >= skins_.size())
+					continue;
+				const SkinShape& shape = skins_[draw.shape];
+				key = (key ^ shape.serial) * 0x100000001B3ull;
+				key = (key ^ (static_cast<std::uint64_t>(draw.owner) << 32 | draw.alphaInfo)) * 0x100000001B3ull;
+				if (draw.alphaInfo >= alphaInfos_.size() || !shape.live || !shape.twinSamplesOk)
+					continue;
+				const AlphaInfoGpu& record = alphaInfos_[draw.alphaInfo];
+				if (record.triangles == 0)
+					continue;
+				shells.push_back({ draw.owner, draw.alphaInfo, &shape, record });
+			}
+		}
+		key |= 1u;
+		if (key == furKey_)
+			return false;
+		furKey_ = key;
+		FurGroups found;
+		std::vector<std::string> lines;
+		std::vector<std::uint8_t> used(shells.size(), 0);
+		for (std::size_t i = 0; i < shells.size(); ++i) {
+			if (used[i])
+				continue;
+			const Shell& a = shells[i];
+			std::vector<std::size_t> group{ i };
+			for (std::size_t j = i + 1; j < shells.size(); ++j) {
+				const Shell& b = shells[j];
+				if (used[j] || b.owner != a.owner || b.info == a.info || b.shape->vertices != a.shape->vertices || b.shape->triangles != a.shape->triangles ||
+					b.shape->boneCount != a.shape->boneCount || b.record.texture != a.record.texture ||
+					std::memcmp(b.record.uvTransform, a.record.uvTransform, sizeof(a.record.uvTransform)) != 0)
+					continue;
+				bool distinct = true;  // from every shell already in the group: a draw copy (same samples) is R3's, not a shell
+				for (const std::size_t k : group) {
+					float delta = 0.0f;
+					for (std::size_t s = 0; s < a.shape->twinSamples.size(); ++s)
+						delta = std::max(delta, std::abs(shells[k].shape->twinSamples[s] - b.shape->twinSamples[s]));
+					distinct = distinct && delta > kDistinct;
+				}
+				if (distinct)
+					group.push_back(j);
+			}
+			if (group.size() < kMinShells)
+				continue;
+			for (const std::size_t k : group)
+				used[k] = 1;
+			auto spread = [&](std::size_t a_k) {
+				const auto& s = shells[a_k].shape->twinSamples;
+				double c[3] = {};
+				for (std::uint32_t v = 0; v < kHairTwinSamples; ++v)
+					for (int x = 0; x < 3; ++x)
+						c[x] += s[v * 3 + x] / double(kHairTwinSamples);
+				double sum = 0.0;
+				for (std::uint32_t v = 0; v < kHairTwinSamples; ++v)
+					sum += std::sqrt((s[v * 3] - c[0]) * (s[v * 3] - c[0]) + (s[v * 3 + 1] - c[1]) * (s[v * 3 + 1] - c[1]) + (s[v * 3 + 2] - c[2]) * (s[v * 3 + 2] - c[2]));
+				return sum;
+			};
+			std::size_t inner = group[0];
+			for (const std::size_t k : group)
+				if (spread(k) < spread(inner))
+					inner = k;
+			// The group's thickness: the largest distance of a sample from its innermost counterpart.
+			const auto& in = shells[inner].shape->twinSamples;
+			float thickness = 0.0f;
+			for (const std::size_t k : group)
+				for (std::uint32_t v = 0; v < kHairTwinSamples; ++v) {
+					const auto& s = shells[k].shape->twinSamples;
+					const float dx = s[v * 3] - in[v * 3], dy = s[v * 3 + 1] - in[v * 3 + 1], dz = s[v * 3 + 2] - in[v * 3 + 2];
+					thickness = std::max(thickness, std::sqrt(dx * dx + dy * dy + dz * dz));
+				}
+			// A body under the innermost shell: an opaque shape of the same character with a rest point within the thickness of most samples.
+			const float reach = thickness + kBodySlack;
+			std::uint32_t covered = 0;
+			{
+				std::scoped_lock alphaLock(alphaTexMutex_);
+				for (std::uint32_t v = 0; v < kHairTwinSamples; ++v) {
+					bool closeBy = false;
+					for (const SkinDraw& draw : draws) {
+						if (closeBy || draw.owner != a.owner || draw.alphaInfo != UINT32_MAX || draw.shape >= skins_.size())
+							continue;
+						const auto& body = skins_[draw.shape].bodyPoints;
+						for (std::size_t p = 0; p + 2 < body.size() && !closeBy; p += 3) {
+							const float dx = body[p] - in[v * 3], dy = body[p + 1] - in[v * 3 + 1], dz = body[p + 2] - in[v * 3 + 2];
+							closeBy = dx * dx + dy * dy + dz * dz <= reach * reach;
+						}
+					}
+					covered += closeBy ? 1u : 0u;
+				}
+			}
+			const bool body = covered * 4 >= kHairTwinSamples * 3;
+			++found.groups;
+			found.shells += static_cast<std::uint32_t>(group.size());
+			found.body += body ? 1u : 0u;
+			for (const std::size_t k : group)
+				(k == inner && !body ? found.solid : found.skip).push_back(shells[k].info);
+			lines.push_back(std::format("[RayTracing] (R7) fur shells: character {:06X}, {} shells of {} triangles, thickness {:.2f} u, {}", a.owner, group.size(),
+				a.shape->triangles, thickness, body ? "shadowed by the body" : "innermost shell traced solid"));
+		}
+		if (found == furGroups_)
+			return false;
+		furGroups_ = std::move(found);
+		for (const auto& line : lines)
+			logger::info("{}", line);
+		return true;
+	}
+
 	void Backend::ApplyAlphaRules(const FrameInput& a_input)
 	{
-		const std::uint32_t rules = a_input.alphaRules & (kAlphaRuleHair | kAlphaRuleClothing);
+		const std::uint32_t rules = a_input.alphaRules & (kAlphaRuleHair | kAlphaRuleClothing | kAlphaRuleWorld | kAlphaRuleFur);
 		bool copiesChanged = false;
 		if ((rules & kAlphaRuleHair) != 0u) {
 			NoteHairTwinBones(a_input);  // frames without Early Prep (PrepareFrame notes them otherwise)
@@ -1851,8 +1993,17 @@ namespace RayTracingRT
 			drawCopyKey_ = 0;
 			copiesChanged = true;
 		}
+		// (R7) the fur shell groups (UpdateFurGroups)
+		bool furChanged = false;
+		if ((rules & kAlphaRuleFur) != 0u)
+			furChanged = UpdateFurGroups(a_input);
+		else if (furKey_ != 0 || !furGroups_.skip.empty() || !furGroups_.solid.empty()) {
+			furGroups_ = {};
+			furKey_ = 0;
+			furChanged = true;
+		}
 		std::scoped_lock alphaLock(alphaTexMutex_);
-		if (rules == alphaRules_ && !copiesChanged && alphaRulesSeen_ == alphaInfoVersion_)
+		if (rules == alphaRules_ && !copiesChanged && !furChanged && alphaRulesSeen_ == alphaInfoVersion_)
 			return;
 		const std::uint32_t separate = alphaRuleStatus_.copiesSeparate;
 		AlphaRuleStatus status{};
@@ -1867,12 +2018,77 @@ namespace RayTracingRT
 		}
 		status.drawCopies = static_cast<std::uint32_t>(drops.size());
 		status.opaqueAbove = static_cast<std::uint32_t>(keepAbove.size());
+		// (R7, spec-r6-r8 3.1) World records: the instance scale of each record (its one instance this frame), for the texel density per world unit.
+		std::vector<float> worldScale;
+		if ((rules & kAlphaRuleWorld) != 0u && a_input.instances) {
+			worldScale.assign(alphaInfos_.size(), 0.0f);
+			for (const Instance& instance : *a_input.instances) {
+				if (instance.alphaInfo >= worldScale.size() || instance.category == kCategoryCharacter)
+					continue;
+				const float(&m)[3][3] = instance.m;
+				const double det = double(m[0][0]) * (double(m[1][1]) * m[2][2] - double(m[1][2]) * m[2][1]) - double(m[0][1]) * (double(m[1][0]) * m[2][2] - double(m[1][2]) * m[2][0]) +
+				                   double(m[0][2]) * (double(m[1][0]) * m[2][1] - double(m[1][1]) * m[2][0]);
+				const double s = std::cbrt(std::abs(det));
+				if (std::isfinite(s) && s > 1e-4)
+					worldScale[instance.alphaInfo] = static_cast<float>(s);
+			}
+		}
+		const bool furManaged = ((rules | alphaRules_) & kAlphaRuleFur) != 0u;
+		status.furGroups = furGroups_.groups;
+		status.furShells = furGroups_.shells;
+		status.furBody = furGroups_.body;
+		status.furSolid = static_cast<std::uint32_t>(furGroups_.solid.size());
 		bool changed = false;
 		for (std::size_t slot = 0; slot < alphaInfos_.size() && slot < alphaSource_.size(); ++slot) {
 			AlphaInfoGpu& info = alphaInfos_[slot];
 			const AlphaRuleSource& source = alphaSource_[slot];
-			if (info.triangles == 0 || (source.flags & kAlphaFlagCharacter) == 0u)
-				continue;  // world records never take a mode: their BLASes lack NO_DUPLICATE_ANYHIT_INVOCATION (spec section 1.4)
+			if (info.triangles == 0)
+				continue;
+			if ((source.flags & kAlphaFlagCharacter) == 0u) {
+				// World records never take a mode (their BLASes lack NO_DUPLICATE_ANYHIT_INVOCATION: spec-r3-r5 1.4). (R7) Under Foliage and Fur they carry
+				// the new binary rule (bit 7) and their texel density per world unit: the BLAS's median texcoords per mesh unit x the material's
+				// texcoord scale / the instance scale.
+				std::uint32_t bits = 0;
+				// (R7 Q8) Under the world rule the record reads its texture's 1024 copy once made (queued here); otherwise, and without the rule,
+				// exactly what CreateAlphaInfoAt gave it (the 256 layer and the source's size / mips: the old arm unchanged).
+				if (source.texture < alphaTextures_.size() && alphaTextures_[source.texture].live) {
+					AlphaTextureEntry& tex = alphaTextures_[source.texture];
+					const bool fine = (rules & kAlphaRuleWorld) != 0u && tex.fineReady;
+					if ((rules & kAlphaRuleWorld) != 0u && !tex.fineReady && !tex.fineWanted && !tex.fineFailed && tex.sourceSize > kAlphaLayerSize) {
+						tex.fineWanted = true;
+						fineCopyQueue_.push_back(source.texture);
+					}
+					const std::uint32_t texture = fine ? tex.fineSlot : tex.gpuIndex;
+					const float size = static_cast<float>(fine ? tex.fineSize : tex.sourceSize);
+					const float levels = static_cast<float>(fine ? tex.fineMips : tex.sourceMips);
+					if (texture != info.texture || size != info.textureSize || levels != info.textureLevels) {
+						info.texture = texture;
+						info.textureSize = size;
+						info.textureLevels = levels;
+						changed = true;
+					}
+					status.worldFine += fine && (rules & kAlphaRuleWorld) != 0u ? 1u : 0u;
+				}
+				if ((rules & kAlphaRuleWorld) != 0u) {
+					const float uvScale = std::sqrt(std::abs(info.uvTransform[2] * info.uvTransform[3]));
+					float instanceScale = slot < worldScale.size() ? worldScale[slot] : 0.0f;
+					if (instanceScale <= 0.0f) {
+						++status.worldNoInstance;
+						instanceScale = 1.0f;
+					}
+					const std::uint32_t density = RayTracingSheets::DensityByte(source.uvPerUnit * uvScale / instanceScale);
+					status.worldDensityUnknown += density == 0u ? 1u : 0u;
+					status.worldCopies += (info.texture & kAlphaFallbackBit) != 0u ? 1u : 0u;
+					++status.worldRecords;
+					bits = kAlphaFlagR7 | (density << kAlphaDensityShift);
+				}
+				const std::uint32_t flags = (info.flags & ~kAlphaRuleBits) | bits;
+				if (flags != info.flags) {
+					info.flags = flags;
+					changed = true;
+				}
+				continue;
+			}
 			const bool hair = (source.flags & kAlphaFlagHair) != 0u;
 			const bool on = (rules & (hair ? kAlphaRuleHair : kAlphaRuleClothing)) != 0u;
 			const SkinShape* shape = source.skin < skins_.size() && skins_[source.skin].live && skins_[source.skin].serial == source.serial ? &skins_[source.skin] : nullptr;
@@ -1907,9 +2123,18 @@ namespace RayTracingRT
 				} else
 					++status.clothRecords;
 			}
+			// (R7, spec-r6-r8 3.2) A fur shell: never blocks (bit 3), or the innermost shell without a body under it, solid (bit 6); no mode (the
+			// group's rule replaces R4's for these records).
+			if ((rules & kAlphaRuleFur) != 0u) {
+				const auto s = static_cast<std::uint32_t>(slot);
+				if (std::find(furGroups_.skip.begin(), furGroups_.skip.end(), s) != furGroups_.skip.end())
+					bits = kAlphaFlagR7 | kAlphaFlagShadowTwin;
+				else if (std::find(furGroups_.solid.begin(), furGroups_.solid.end(), s) != furGroups_.solid.end())
+					bits = kAlphaFlagR7 | kAlphaFlagR7Solid;
+			}
 			// Bit 3 is this rule's on hair records, except where the replay-only R100 policy (DetectHairTwins) flagged the record.
 			const bool policyOwns = std::find(hairTwinFlagged_.begin(), hairTwinFlagged_.end(), static_cast<std::uint32_t>(slot)) != hairTwinFlagged_.end();
-			const std::uint32_t managed = kAlphaRuleBits | (hair && !policyOwns ? kAlphaFlagShadowTwin : 0u);
+			const std::uint32_t managed = kAlphaRuleBits | ((hair && !policyOwns) || (!hair && furManaged) ? kAlphaFlagShadowTwin : 0u);
 			const std::uint32_t flags = (info.flags & ~managed) | bits;
 			if (flags != info.flags) {
 				info.flags = flags;
@@ -1920,6 +2145,10 @@ namespace RayTracingRT
 			++alphaInfoVersion_;  // every context uploads its copy again
 		alphaRules_ = rules;
 		alphaRulesSeen_ = alphaInfoVersion_;
+		fineRule_ = (rules & kAlphaRuleWorld) != 0u;  // (R7 Q8)
+		status.finePending = static_cast<std::uint32_t>(fineCopyQueue_.size());
+		status.fineRefused = fineRefused_;
+		status.fineBytes = fineBytes_;
 		alphaRuleStatus_ = status;
 	}
 }

@@ -127,11 +127,41 @@ RL_SIGNATURE
 	q.TraceRayInline(Scene, RL_FLAGS, RL_MASK, ray);
 	RL_AFTER_TRACE
 	uint budget = RL_COL(_BUDGET);
+	uint r7Left = RL_R7_LIMIT;  // (R7) the binary tests left for records under the new rule (RayLibAlpha.hlsli kRLAlphaR7)
 	RL_LOCALS
 	while (q.Proceed()) {
 		if (q.CandidateType() != CANDIDATE_NON_OPAQUE_TRIANGLE)
 			continue;
 		RL_ON_CANDIDATE
+		// (R7, spec-r6-r8 3.1 "one budget") A record under the new rule: at most RL_R7_LIMIT binary tests per ray, then blocked (counted:
+		// g_rlR7Limit); it never spends the kernel's own budget. Records without the bit keep the row's budget and ending below.
+		// The test is RL_AlphaBlocks itself at the row's footprint (no light term: the rays already sample the emitter, so a cone of the light's size
+		// would blur twice; spec-r3-r5 1.3); an unreadable record is solid there.
+		[branch] if (RL_IsR7(q.CandidateInstanceID()))
+		{
+#	if RL_COL(_R7CONE)
+			const float r7Footprint = (RL_FOOTPRINT) * saturate(1.0 - q.CandidateTriangleRayT() / max(RL_TMAX, 1e-3));  // RayLib.hlsli kPointSlot_R7CONE
+#	else
+			const float r7Footprint = RL_FOOTPRINT;
+#	endif
+			if (r7Left == 0u) {
+				g_rlR7Limit = true;
+				RL_ON_COMMIT
+				q.CommitNonOpaqueTriangleHit();
+				q.Abort();
+			} else if (RL_AlphaBlocks(q.CandidateInstanceID(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), r7Footprint)) {
+#	if RL_COL(_EXHAUST) == RL_EXHAUST_COMMIT_ABORT
+				RL_ON_ACCEPT
+#	else
+				RL_ON_COMMIT
+#	endif
+				q.CommitNonOpaqueTriangleHit();
+			} else {
+				RL_ON_REJECT
+				r7Left -= 1u;
+			}
+			continue;
+		}
 #	if RL_COL(_EXHAUST) == RL_EXHAUST_COMMIT
 		// A kept cut-out (or any candidate past the budget) commits; a released one spends the budget.
 		if (budget == 0u || RL_COL(_ALPHA)(q, RL_FOOTPRINT)) {

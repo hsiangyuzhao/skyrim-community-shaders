@@ -928,7 +928,8 @@ void RayTracing::DrawDiagnostics()
 		}
 		DrawExtraRanksItem();  // (R6, D9-55) alphabetical: after Clothing, before Fog This Frame
 		DrawFamilyItem(Family::kFogThisFrame);
-		DrawFamilyItem(Family::kFoliageFur);
+		DrawFamilyItem(Family::kFoliage);
+		DrawFamilyItem(Family::kFur);  // "Fur Shells" (alphabetical: Foliage, Fur, Hair)
 		ImGui::Checkbox("New Rules: Hair (R3)", &settings.NewRuleHair);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: each hair card counts once in a shadow, however the hairstyle is built (a card drawn twice, or made of a front and a");

@@ -113,6 +113,10 @@ namespace RayTracingRT
 	/// (47q) Captured alpha corners (ChunkGeometry::alphaUV layout, 6 uints per triangle) to the traced record (4 uints per triangle:
 	/// uv0, uv1, uv2, the three vertex alphas in 8 bits each). False = the size does not match a_triangles.
 	bool PackAlphaCorners(std::vector<std::uint32_t>& a_corners, std::uint32_t a_triangles);
+	/// (R7, spec-r6-r8 3.1) A cut-out mesh's texel density before PackAlphaCorners: median over its triangles of sqrt(texcoord area / area), texcoords
+	/// per mesh unit (0 = none measurable). BackendAlpha.cpp.
+	struct ChunkGeometry;
+	float MedianTexelDensity(const ChunkGeometry& a_geometry);
 
 	struct AlphaMaterial
 	{
@@ -131,6 +135,7 @@ namespace RayTracingRT
 	// Backend itself (FrameInput::hairTwinPolicy), never by RayTracing::Settings::RulesWord (bits 0 - 6).
 	inline constexpr std::uint32_t kRulesBbTwin = 128u;
 	inline constexpr std::uint32_t kHairTwinSamples = 16;  // (54e) Characters.h kContentSamples (the 53bb coincidence test samples)
+	inline constexpr std::uint32_t kBodyPoints = 1024;    // (R7) SkinShape::bodyPoints: rest positions kept per opaque character shape
 	inline constexpr std::uint32_t kAlphaFlagRasterShift = 8u;
 	// (R3 / R4, specs\spec-r3-r5.md section 1.2) The alpha material rule's bits of AlphaInfoGpu::flags (Visibility.hlsli VisLayerT). Written by the
 	// Backend only while the record's family is on (FrameInput::alphaRules: hair records R3, other character records R4); with it off every bit of
@@ -143,6 +148,13 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kAlphaDensityShift = 24u;      // bits 24 - 31: round(8 log2(texcoords per unit)) + 128 (0 unknown: 128 u per texture)
 	inline constexpr std::uint32_t kAlphaRuleBits = 0xFFFF00F0u;   // mode, sheer, spare, opaqueAbove, density
 	inline constexpr std::uint32_t kAlphaRuleHair = 1u, kAlphaRuleClothing = 2u;  // FrameInput::alphaRules: R3, R4
+	// (R7, specs\spec-r6-r8.md 3.1 / 3.2) "New Rules: Foliage and Fur": FrameInput::alphaRules bits 2 (world cut-outs: the raster's own test, texel
+	// density, 64 tests) and 3 (fur shell groups). Bit 7 of AlphaInfoGpu::flags (RayLibAlpha.hlsli kRLAlphaR7) marks the record; on a world record
+	// bits 24 - 31 carry its density; on a character record bit 3 = a shell that never blocks, bit 6 = the innermost shell, solid. Written by
+	// ApplyAlphaRules only while the family runs: 0 = the old arm.
+	inline constexpr std::uint32_t kAlphaRuleWorld = 4u, kAlphaRuleFur = 8u;
+	inline constexpr std::uint32_t kAlphaFlagR7 = 128u;
+	inline constexpr std::uint32_t kAlphaFlagR7Solid = 64u;
 
 	struct AlphaStats
 	{
@@ -1582,7 +1594,19 @@ namespace RayTracingRT
 			std::uint32_t drawCopies = 0, opaqueAbove = 0, copiesSeparate = 0;  // hair draw copies folded / with opaqueAbove / left separate (other texture or transform)
 			std::uint32_t densityUnknown = 0;                              // records without a texel density (128 u per texture)
 			std::uint64_t hairTriangles = 0, sheetPaired = 0, sheetDuplicates = 0;  // the hair records' shapes: triangles, in a front / back pair, never counted
+			// (R7) Foliage and Fur: world records under the new rule, of which without a texel density (128 u per texture) / without an instance this
+			// frame (scale 1) / tested on a 256 x 256 copy; fur shell groups found, their shells, groups shadowed by the body, groups whose innermost
+			// shell is solid.
+			std::uint32_t worldRecords = 0, worldDensityUnknown = 0, worldNoInstance = 0, worldCopies = 0;
+			std::uint32_t furGroups = 0, furShells = 0, furBody = 0, furSolid = 0;
+			// (R7 Q8) World records tested on their texture's 1024 x 1024 copy; copies queued / refused (limit, no slot, creation failed); their bytes.
+			std::uint32_t worldFine = 0, finePending = 0, fineRefused = 0;
+			std::uint64_t fineBytes = 0;
 		};
+		/// (D9-55) Whether the D3D11 views of alpha sources larger than the 256 copy are kept after it is made (their 1024 copy may follow): only
+		/// while Foliage (R7) is switched on, so the default path holds none. Turning it off lets the kept views go; such a texture keeps its 256
+		/// copy if the switch comes back (its 1024 copy is then refused and counted).
+		void SetAlphaSourcesKept(bool a_keep);
 		[[nodiscard]] AlphaRuleStatus GetAlphaRuleStatus() const
 		{
 			std::scoped_lock alphaLock(alphaTexMutex_);
@@ -1722,11 +1746,19 @@ namespace RayTracingRT
 		[[nodiscard]] ID3D11ShaderResourceView* WaterSurfaceSRV() const { return waterSurface_.srv11.Get(); }
 		[[nodiscard]] ID3D11ShaderResourceView* WaterOwnSRV() const { return waterOwn_.srv11.Get(); }
 		[[nodiscard]] const std::string& FogFault() const { return fogFault_; }
+		/// (R7 Q8, the replay) The 256 copy layer of an alpha texture (UINT32_MAX: none): the replay finds the captured source of its stand-in by it.
+		[[nodiscard]] std::uint32_t AlphaTextureLayer(AlphaTexture a_texture) const
+		{
+			std::scoped_lock lock(alphaTexMutex_);
+			return a_texture < alphaTextures_.size() && alphaTextures_[a_texture].live && (alphaTextures_[a_texture].gpuIndex & kAlphaFallbackBit) != 0u ?
+			           alphaTextures_[a_texture].gpuIndex & ~kAlphaFallbackBit :
+			           UINT32_MAX;
+		}
 		/// (49c) Alpha copies still to be made (D3D11, RecordAlphaCopies).
 		[[nodiscard]] std::uint32_t PendingAlphaCopies() const
 		{
 			std::scoped_lock lock(alphaTexMutex_);
-			return static_cast<std::uint32_t>(alphaCopyQueue_.size());
+			return static_cast<std::uint32_t>(alphaCopyQueue_.size() + fineCopyQueue_.size());  // (R7 Q8) with the 1024 copies
 		}
 		/// (49c) Waits (CPU, at most a_ms) until the last D3D12 submission is complete. False on a time-out or no fence.
 		bool WaitSubmitted(std::uint32_t a_ms);
@@ -1932,6 +1964,8 @@ namespace RayTracingRT
 			std::uint32_t flags = 0;  // AlphaMaterial::flags (bits 4 - 5: the capture's mode)
 			SkinHandle skin = UINT32_MAX;
 			std::uint64_t serial = 0;  // the skin shape's serial (a reused handle is not this shape)
+			float uvPerUnit = 0.0f;    // (R7) a world record: its BLAS's texel density (Blas::uvPerUnit, mesh units)
+			AlphaTexture texture = kInvalidAlphaTexture;  // (R7 Q8) the record's texture (its 1024 copy replaces the 256 layer under the world rule)
 		};
 		// (R3) A coincident pair of one character's hair draws (the rule of Characters::AssignTwins / DetectHairTwins): the dropped record never
 		// counts; the kept one takes over what the dropped copy adds (opaqueAbove = its threshold when it is test only).
@@ -1950,6 +1984,17 @@ namespace RayTracingRT
 		std::vector<DrawCopy> drawCopies_;
 		AlphaRuleStatus alphaRuleStatus_;
 		std::uint64_t drawCopyKey_ = 0;                     // the hair draws the copies were found among (0 = look again)
+		// (R7, spec-r6-r8 3.2) Fur shell groups (BackendSkin.cpp UpdateFurGroups): records whose shells never block, records of the innermost shell
+		// traced solid (no body under it), and the draws they were found among (0 = look again). Counts for the status line.
+		struct FurGroups
+		{
+			std::vector<std::uint32_t> skip, solid;
+			std::uint32_t groups = 0, shells = 0, body = 0;
+			bool operator==(const FurGroups&) const = default;
+		};
+		bool UpdateFurGroups(const FrameInput& a_input);  // true = the set changed
+		FurGroups furGroups_;
+		std::uint64_t furKey_ = 0;
 		AlphaTexture AcquireAlphaTextureBody(ID3D11Texture2D* a_texture, ID3D11ShaderResourceView* a_view);
 		std::uint32_t CreateAlphaInfoBody(BlasHandle a_blas, AlphaTexture a_texture, const AlphaMaterial& a_material);
 		SkinHandle CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry);
@@ -2117,6 +2162,7 @@ namespace RayTracingRT
 			// (47l) A wind BLAS: its WindMesh (winds_); never in the build queue, never compacted (Ready once first built).
 			std::uint32_t wind = UINT32_MAX;
 			std::uint32_t vertexColor = 0;  // (53o) ChunkGeometry::AverageColor at creation (InstanceAttrs.w)
+			float uvPerUnit = 0.0f;  // (R7, spec-r6-r8 3.1) alpha BLAS: median over its triangles of sqrt(texcoord area / area), mesh units (0 unknown)
 		};
 
 		// (47l) Foliage sway (BackendWind.cpp).
@@ -2205,6 +2251,8 @@ namespace RayTracingRT
 		static constexpr std::uint32_t kAlphaMaxInfos = 65536;
 		static constexpr std::uint64_t kAlphaUvBytes = 64ull << 20;      // about 4.2 M alpha-tested triangles ((47q) 16 bytes each)
 		static constexpr std::uint32_t kAlphaFallbackBit = 0x80000000u;  // record texture = copy layer (TraceShadowsCS)
+		static constexpr std::uint32_t kAlphaFineSize = 1024;            // (R7 Q8) world cut-out copies: 1024 x 1024 (smaller sources: their own size)
+		static constexpr std::uint32_t kAlphaFineMax = 512;              // at most this many (about 1.4 MB each with mips, R8)
 
 		struct AlphaInfoGpu
 		{
@@ -2230,6 +2278,12 @@ namespace RayTracingRT
 			std::uint32_t sourceMips = 1;             // (47q) its mip count (AlphaInfoGpu::textureLevels)
 			bool live = false;
 			bool ready = false;
+			// (R7 Q8) The 1024 copy: D3D11 texture (written by AlphaMaskCS), its D3D12 view in bindless slot fineSlot.
+			ComPtr<ID3D11Texture2D> fine11;
+			ComPtr<ID3D12Resource> fine12;
+			std::uint32_t fineSlot = UINT32_MAX, fineSize = 0, fineMips = 0;
+			std::uint64_t fineBytes = 0;
+			bool fineWanted = false, fineReady = false, fineFailed = false;
 		};
 
 		struct DeferredFree
@@ -2498,6 +2552,9 @@ namespace RayTracingRT
 			// at creation (the geometry is gone after the upload) and refreshed by UpdateSkinRest; cut-out shapes only.
 			bool twinSamplesOk = false;
 			std::array<float, kHairTwinSamples * 3> twinSamples{};
+			// (R7, spec-r6-r8 3.2) Opaque shapes: up to kBodyPoints rest positions (every n-th vertex), what the fur rule tests "a body under the
+			// shells" against. Empty for cut-out shapes.
+			std::vector<float> bodyPoints;
 			// (R3 / R4) Cut-out shapes: the texel density (texcoords per unit before the material's transform; 0 unknown) and the sheet pairing's counts
 			// (SheetPairing.h; the states themselves are in the triangles' texcoord records).
 			float uvPerUnit = 0.0f;
@@ -2775,6 +2832,18 @@ namespace RayTracingRT
 		std::vector<std::uint32_t> freeAlphaLayers_;
 		std::uint32_t nextAlphaLayer_ = 0;  // never used so far
 		std::vector<DeferredFree> retiredAlphaLayers_, retiredAlphaUv_;
+		// (R7 Q8, spec-r6-r8 3.1) 1024 x 1024 alpha copies of world cut-out textures (BackendAlpha.cpp RecordFineCopy): one shared texture each,
+		// read through the bindless table (AlphaTextures, slots 0 - kAlphaTextureSlots); made only while the world rule runs.
+		std::deque<AlphaTexture> fineCopyQueue_;
+		std::vector<std::uint32_t> freeFineSlots_;
+		std::uint32_t nextFineSlot_ = 0;
+		std::vector<DeferredFree> retiredFineSlots_;
+		std::uint32_t fineLive_ = 0, fineRefused_ = 0;
+		std::uint64_t fineBytes_ = 0;
+		bool keepAlphaSources_ = false;  // (D9-55) SetAlphaSourcesKept
+		bool fineRule_ = false;  // the last ApplyAlphaRules had the world rule: new textures queue their 1024 copy at once
+		bool RecordFineCopy(AlphaTextureEntry& a_entry, ID3D11ComputeShader* a_shader);
+		void ReleaseFineCopy(AlphaTextureEntry& a_entry);
 		std::vector<AlphaInfoGpu> alphaInfos_;
 		std::vector<std::uint32_t> freeAlphaInfos_;
 		std::uint32_t alphaInfoLive_ = 0;

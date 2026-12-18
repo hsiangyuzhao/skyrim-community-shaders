@@ -910,13 +910,14 @@ public:
 		bool NewRuleHair = false;
 		bool NewRuleClothing = false;
 		// (R6 / R7 / R8, specs\spec-r6-r8.md 0.1) The rule stage D2 families, each only while NewRuleBits() != 0 (Visibility Rules = New, New
-		//   Rules: Ray Start on). Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliageFur "New Rules:
-		//   Foliage and Fur (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
+		//   Rules: Ray Start on). Diagnostics > New Rules: NewRuleLightSelection "New Rules: Light Selection (R6)", NewRuleFoliage "New Rules:
+		//   Foliage (R7)" (default off, D9-49: until the 1024 copies pass the picture gate), NewRuleFur "New Rules: Fur Shells (R7)", NewRuleCharactersBeyond "New Rules: Characters Beyond the Limit (R7)", NewRuleFogThisFrame "New Rules: Fog This
 		//   Frame (R8)", NewRuleWaterThisFrame "New Rules: Water This Frame (R8)". Diagnostics > Speculative (off): SpeculativeLeafCoverage "Speculative:
 		//   Keep Leaf Coverage at Distance" (3.1, Castano), SpeculativeSplitRemainder "Speculative: Split Bright and Dim Remainder" (2.5).
 		//   Each family runs alone; RayTracing::FamilyWhyNot says whether it runs and why not.
 		bool NewRuleLightSelection = true;
-		bool NewRuleFoliageFur = true;
+		bool NewRuleFoliage = false;
+		bool NewRuleFur = false;  // (D9-55) default off: no capture has fur and no cited precedent; an A/B switch only
 		bool NewRuleCharactersBeyond = true;
 		bool NewRuleFogThisFrame = false;  // (D2 cost audit, R8) off until the in-game F7 check (fog_sync_gpu_ms, frame pacing); A/B switch
 		bool NewRuleWaterThisFrame = true;
@@ -1435,10 +1436,11 @@ public:
 	enum class Family : std::uint32_t
 	{
 		kLightSelection,  // R6 "New Rules: Light Selection (R6)"
-		kFoliageFur,      // R7 "New Rules: Foliage and Fur (R7)"
+		kFur,             // R7 "New Rules: Fur Shells (R7)" (3.2)
 		kBeyondLimit,     // R7 "New Rules: Characters Beyond the Limit (R7)"
 		kFogThisFrame,    // R8 "New Rules: Fog This Frame (R8)"
 		kWaterThisFrame,  // R8 "New Rules: Water This Frame (R8)"
+		kFoliage,         // R7 "New Rules: Foliage (R7)" (3.1; split from Fur Shells, D9-49: default off)
 		kCount
 	};
 	/// Null: the family runs. Else why not (for its status line).
@@ -1460,6 +1462,12 @@ public:
 		if (NewRuleBits() != 3u)
 			return 0u;
 		return (settings.NewRuleHair ? RayTracingRT::kAlphaRuleHair : 0u) | (settings.NewRuleClothing ? RayTracingRT::kAlphaRuleClothing : 0u);
+	}
+	/// (R7) What the Backend's records carry (FrameInput::alphaRules): AlphaRuleBits, plus R7's world cut-out rule while "New Rules: Foliage" runs
+	/// and the fur groups while "New Rules: Fur Shells" runs. Kept apart from AlphaRuleBits: the sun's product route (kFlagSunLayers) follows R3 / R4 only.
+	[[nodiscard]] std::uint32_t AlphaRuleInput() const
+	{
+		return AlphaRuleBits() | (FamilyRuns(Family::kFoliage) ? RayTracingRT::kAlphaRuleWorld : 0u) | (FamilyRuns(Family::kFur) ? RayTracingRT::kAlphaRuleFur : 0u);
 	}
 	/// The traces' rules word (Params.y >> 10): Settings::RulesWord + RayOrigin.hlsli kRulesRayStart / kRulesCharTable / kRulesCarried.
 	[[nodiscard]] std::uint32_t TraceRulesWord() const

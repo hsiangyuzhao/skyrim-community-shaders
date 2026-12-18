@@ -562,6 +562,8 @@ SamplerState AlphaSampler : register(s0);
 #define RL_ALPHA_DBG(a, thr) DBG_ALPHA(a, thr)
 #define RL_ALPHA_COVERAGE
 #include "RayLibAlpha.hlsli"
+#else
+static bool g_rlR7Limit = false;  // (R7) no cut-outs tested in this variant
 #endif
 
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).
@@ -1024,7 +1026,8 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			}
 		}
 	}
-	g_cntBudgetRays += g_visRayBudget ? 1u : 0u;
+	g_cntBudgetRays += (g_visRayBudget || g_rlR7Limit) ? 1u : 0u;  // (R7) + rays at the 64-test limit of the new cut-out rule
+	g_rlR7Limit = false;
 	g_visRayBudget = false;
 	// (53ax) A lit sample behind coverage candidates: a partial shadow without one blocker.
 	g_visTransmit = false;
@@ -1406,7 +1409,8 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 #endif
 	}
 	// (53az) This sample's rays went past the cut-out budget (status line: RayCounter word 13).
-	g_cntBudgetRays += g_visRayBudget ? 1u : 0u;
+	g_cntBudgetRays += (g_visRayBudget || g_rlR7Limit) ? 1u : 0u;  // (R7) + rays at the 64-test limit of the new cut-out rule
+	g_rlR7Limit = false;
 	g_visRayBudget = false;
 	// (53ax) The coverage candidates' transmittance (g_visTransmit): a lit or partly lit sample keeps that share of its light -- a partial
 	// shadow as the body rules' (the fractional encoding of kFlagSoftCut); tHit 0 when it was lit (no single blocker: the layers lie on or
