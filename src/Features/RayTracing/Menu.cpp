@@ -965,7 +965,7 @@ void RayTracing::DrawDiagnostics()
 			const auto st = backend.GetAlphaRuleStatus();
 			const bool sigmaRoute = settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma;
 			if (!asked)
-				ImGui::TextWrapped("Hair / Clothing: off (switches).");
+				ImGui::TextWrapped("Hair / Clothing: off (switches). Sheet pairing: %s.", backend.SheetPairingWanted() ? "computed (Hair or Clothing ran earlier this session)" : "not computed until Hair or Clothing runs (no CPU time spent)");
 			else if (!alpha)
 				ImGui::TextWrapped("Hair / Clothing: not running: %s.", NewRuleBits() == 0u ? "the new rules are off (see the line above)" : "they need New Rules: Character Table");
 			else

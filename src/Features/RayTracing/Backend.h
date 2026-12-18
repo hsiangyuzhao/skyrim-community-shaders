@@ -1740,6 +1740,12 @@ namespace RayTracingRT
 		/// On: attribute BLASes keep their attributes, materials can be registered. Off: nothing new is registered; the attribute buffer, the
 		/// texture pages and the table go once nothing uses them any more (MaterialHousekeeping).
 		void SetMaterialsEnabled(bool a_on);
+		/// (D2 cost audit, R3 / R4) From now on, new cut-out character shapes get the sheet pass (SheetPairing.h PairSheets: texel density
+		/// and each triangle's front / back pair state; CPU at shape creation). Spent only once New Rules: Hair or Clothing has run in this session
+		/// (sticky): nothing else reads that state. Shapes created earlier have none: the caller re-captures the characters when this returns true
+		/// (the first call). A replay that grades the families calls it before its first op (as 78bbb3e9a's strand relation).
+		bool WantSheetPairing() { return !sheetsWanted_.exchange(true); }
+		[[nodiscard]] bool SheetPairingWanted() const { return sheetsWanted_.load(); }
 		/// (48g) At enable time, on the render thread: the attribute buffer and the first texture-copy page (no-op once they exist).
 		void PrepareMaterialResources(std::uint32_t a_frame);
 		[[nodiscard]] bool MaterialsEnabled() const { return materialsEnabled_; }
@@ -1932,6 +1938,7 @@ namespace RayTracingRT
 		bool UpdateDrawCopies(const FrameInput& a_input);  // true = the set changed
 		std::vector<AlphaRuleSource> alphaSource_;          // parallel to alphaInfos_ (guarded by alphaTexMutex_ as they are)
 		std::uint32_t alphaRules_ = 0;                      // the families the records carry now
+		std::atomic<bool> sheetsWanted_{ false };  // (D2 cost audit) new cut-out character shapes get the sheet pass (WantSheetPairing)
 		std::uint64_t alphaRulesSeen_ = 0;                  // alphaInfoVersion_ after the last application
 		std::vector<DrawCopy> drawCopies_;
 		AlphaRuleStatus alphaRuleStatus_;

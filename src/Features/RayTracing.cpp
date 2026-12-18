@@ -1848,6 +1848,10 @@ void RayTracing::UpdateCharacters()
 	characters.SetSplitCarried(NewCharacterTable());  // (R2)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
+	// (D2 cost audit, R3 / R4) The sheet pass (PairSheets) only once New Rules: Hair or Clothing has run in this session (no CPU before). The first
+	// time: every character is captured again, so the shapes made before carry it too (as the other capture switches above).
+	if (AlphaRuleBits() != 0u && backend.WantSheetPairing())
+		characters.RequestFlush();
 	characters.SetKeepMaterials(settings.ReflectionsKeepMaterials);       // (53k)
 	characters.SetBodyOnlyDistance(NpcFullDistance());                   // (47q) the NPC rule
 	// (50p) Characters: Keep Shadows While Rebuilding (F1 / F2 in the backend's merged builds, F4 the 16-character cap's rank hysteresis).

@@ -339,9 +339,10 @@ namespace RayTracingRT
 			return refuse();
 		// (R3 / R4, spec-r3-r5 sections 1.3 and 2.2) One pass per cut-out shape: the texel density and each triangle's sheet state (front / back pair,
 		// duplicate), written into the free top byte of its texcoord record. Read only by records with an alpha mode (the families on); the old arm's
-		// shaders mask that byte out.
+		// shaders mask that byte out. (D2 cost audit) Only once Hair or Clothing has run this session (WantSheetPairing):
+		// before that no record reads the byte, so the pass is skipped (the byte stays 0, which the old arm masks out anyway).
 		RayTracingSheets::Result sheets;
-		if (!opaque) {
+		if (!opaque && sheetsWanted_.load(std::memory_order_relaxed)) {
 			sheets = RayTracingSheets::PairSheets(geometry.vertices, geometry.indices, a_geometry->alphaUV);
 			RayTracingSheets::WriteSheetState(a_geometry->alphaUV, sheets.state);
 		}
