@@ -3,6 +3,7 @@
 #include "Utils/D3D.h"
 #include "Utils/Dred.h"  // (53af) E.
 #include "SheetPairing.h"  // (fix54m F2) PairWorldSheets
+#include "WorldSurfaceLayout.h"  // (fix54m F4) BuildBlock
 
 #include <algorithm>
 #include <bit>
@@ -357,7 +358,9 @@ namespace RayTracingRT
 		// table stays 1 DWORD: the signature is unchanged in size); the normal variants never read them (null views until the tools run).
 		// (53ac) + the character surface records / table (RT_CHARACTERS: t6 / t7; Sun: Own Body From the Smooth Surface): the point table's t12 /
 		// t13 descriptors (kDynPointCharSurf / kDynPointCharTable, staged per context by StageCharSurface), two more ranges of this table (no root DWORD).
-		D3D12_DESCRIPTOR_RANGE ranges[7]{};
+		// (fix54m F4) + the world surface records (t8) and this frame's per-instance index (t9), raw buffers (New Rules: Ray Start: Smooth Start on
+		// World Surfaces; RayOrigin.hlsli): two more ranges of this table (no root DWORD; null views until StageWorldSurf writes them).
+		D3D12_DESCRIPTOR_RANGE ranges[9]{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -386,6 +389,14 @@ namespace RayTracingRT
 		ranges[6].NumDescriptors = 1;
 		ranges[6].BaseShaderRegister = 7;
 		ranges[6].OffsetInDescriptorsFromTableStart = kDynPointCharTable - kDynSun;
+		ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[7].NumDescriptors = 1;
+		ranges[7].BaseShaderRegister = 8;
+		ranges[7].OffsetInDescriptorsFromTableStart = kDynWorldSurf - kDynSun;
+		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[8].NumDescriptors = 1;
+		ranges[8].BaseShaderRegister = 9;
+		ranges[8].OffsetInDescriptorsFromTableStart = kDynWorldSurfIndex - kDynSun;
 
 		// (45h) Alpha-tested casters (only the RT_ALPHA variant uses them): t2 per-shape records,
 		// t3 texcoords, t4 the 256x256 copy layers, t0 space1 the bindless game textures, s0.
@@ -573,6 +584,7 @@ namespace RayTracingRT
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRemainder));
 			// (53v) The character surface records / table (t12 / t13, raw; written per context by StageCharSurface; null: no record).
 			StageNullCharSurface();
+			StageNullWorldSurf();  // (fix54m F4) the world surface records / index (sun t8 / t9, points t15 / t16; written per context by StageWorldSurf)
 			StageNullDebugTools();  // (53z) the debug tools' views (written per context by StageDebugTools while they run)
 		}
 
@@ -677,7 +689,17 @@ namespace RayTracingRT
 		// the table stays 1 DWORD; 64 in all, checked offline by tools/harness53z rootsig53z).
 		// (53aj) + the hair layer (u8, TraceHairCS: Hair: Own Shadow Rays) in the same table (one more range: the table stays 1 DWORD; 64 in all,
 		// tools/harness53z rootsig53aj).
-		D3D12_DESCRIPTOR_RANGE ranges[17]{};
+		// (fix54m F4) + the world surface records (t15) and this frame's per-instance index (t16), raw buffers, in the same table (two more ranges:
+		// the table stays 1 DWORD; 64 in all).
+		D3D12_DESCRIPTOR_RANGE ranges[19]{};
+		ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[17].NumDescriptors = 1;
+		ranges[17].BaseShaderRegister = 15;
+		ranges[17].OffsetInDescriptorsFromTableStart = kDynWorldSurf - kDynPoint;
+		ranges[18].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[18].NumDescriptors = 1;
+		ranges[18].BaseShaderRegister = 16;
+		ranges[18].OffsetInDescriptorsFromTableStart = kDynWorldSurfIndex - kDynPoint;
 		// (R6) + the band weights (u9, PLBand: New Rules: Light Selection) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		ranges[16].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[16].NumDescriptors = 1;
@@ -3773,6 +3795,11 @@ namespace RayTracingRT
 		reflectSurfBytes_ = 0;
 		reflectMatLastFrame_ = false;
 		attr_.Reset();  // the GPU is done (or the process ends): no retire
+		worldSurf_.Reset();  // (fix54m F4) likewise
+		worldSurfAlloc_.Reset(0);
+		retiredWorldSurf_.clear();
+		worldSurfUsed_ = worldSurfBlocks_ = worldSurfRecords_ = worldSurfTriangles_ = 0;
+		worldSurfFailed_ = false;
 		ReleaseMaterialResources();
 		matStats_ = {};
 		attrFailed_ = false;
@@ -4229,6 +4256,7 @@ namespace RayTracingRT
 		}
 		CollectAlphaRetired(completed);
 		CollectAttrRetired(completed);  // (48f)
+		CollectWorldSurfRetired(completed);  // (fix54m F4)
 		stats_.retiredLastCollect = count;
 		stats_.retireLastMs = static_cast<float>(QpcToMs(QpcNow() - start));
 		PumpPools();  // (46g) deferred pool frees, finished blocks, growth
@@ -4595,11 +4623,37 @@ namespace RayTracingRT
 				a_geometry->attributes = {};
 			}
 		}
+		// (fix54m F4) An opaque BLAS with captured vertex normals: its world surface block (WorldSurfaceLayout.h; curved triangles only), a range of
+		// worldSurf_ for its life (none: flat everywhere, no normals, or the buffer is full: its triangles then start flat). The normals are not kept.
+		std::vector<std::uint32_t> surfWords;
+		std::uint32_t surfOffset = UINT32_MAX, surfRecords = 0;
+		if (a_geometry->Opaque()) {
+			if (a_geometry->normals.size() == static_cast<std::size_t>(a_geometry->Vertices())) {
+				WorldSurfaceLayout::BlockStats surfStats;
+				surfWords = WorldSurfaceLayout::BuildBlock(a_geometry->positions, a_geometry->indices, a_geometry->normals, &surfStats);
+				if (!surfWords.empty() && AllocateWorldSurf(static_cast<std::uint32_t>(surfWords.size() / 4), surfOffset)) {
+					surfRecords = surfStats.records;
+					++worldSurfBlocks_;
+					worldSurfRecords_ += surfStats.records;
+					worldSurfTriangles_ += surfStats.triangles;
+				} else {
+					surfWords = {};
+					surfOffset = UINT32_MAX;
+				}
+			} else {
+				++worldSurfNoNormals_;
+			}
+		}
+		a_geometry->normals = {};
 		const BlasHandle handle = AllocateHandle();
 		auto& blas = blas_[handle];
 		blas = {};
 		blas.state = BlasState::Queued;
 		blas.triangles = a_geometry->Triangles();
+		blas.surfOffset = surfOffset;
+		blas.surfCount = static_cast<std::uint32_t>(surfWords.size() / 4);
+		blas.surfRecords = surfRecords;
+		blas.surfWords = std::move(surfWords);
 		blas.uvOffset = uvOffset;
 		blas.uvCount = uvCount;
 		blas.attrOffset = attrOffset;
@@ -4661,6 +4715,12 @@ namespace RayTracingRT
 		}
 		if (blas.attrOffset != UINT32_MAX)
 			FreeAttributes(blas.attrOffset, blas.attrCount);  // (48f)
+		if (blas.surfOffset != UINT32_MAX) {  // (fix54m F4)
+			FreeWorldSurf(blas.surfOffset, blas.surfCount);
+			worldSurfBlocks_ -= std::min<std::uint64_t>(worldSurfBlocks_, 1);
+			worldSurfRecords_ -= std::min<std::uint64_t>(worldSurfRecords_, blas.surfRecords);
+			worldSurfTriangles_ -= std::min<std::uint64_t>(worldSurfTriangles_, blas.triangles);
+		}
 		blas = {};
 		freeHandles_.push_back(a_handle);
 	}
@@ -4895,6 +4955,7 @@ namespace RayTracingRT
 			std::uint64_t uvOffset;  // (45h) alpha texcoords (alpha BLASes only)
 			D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info;
 			std::uint64_t attrOffset = 0;  // (48f) attributes (BLASes with an attribute range only)
+			std::uint64_t surfOffset = 0;  // (fix54m F4) the world surface block (BLASes with a block only)
 		};
 		std::vector<Pending> batch;
 		std::uint32_t batchTriangles = 0;
@@ -4949,6 +5010,11 @@ namespace RayTracingRT
 				entry.attrOffset = Align(uploadBytes, 256);
 				uploadBytes = entry.attrOffset + geometry.attributes.size() * sizeof(std::uint32_t);
 			}
+			const bool withSurface = blas.surfOffset != UINT32_MAX && !blas.surfWords.empty();  // (fix54m F4)
+			if (withSurface) {
+				entry.surfOffset = Align(uploadBytes, 256);
+				uploadBytes = entry.surfOffset + blas.surfWords.size() * sizeof(std::uint32_t);
+			}
 			if (!uploadPool_.Allocate(uploadBytes, entry.upload)) {
 				asPool_.Free(entry.result, 0);  // never used
 				++stats_.pools.allocFailsLastFrame;
@@ -4961,6 +5027,8 @@ namespace RayTracingRT
 				std::memcpy(mapped + entry.uvOffset, geometry.alphaUV.data(), geometry.alphaUV.size() * sizeof(std::uint32_t));
 			if (withAttributes)
 				std::memcpy(mapped + entry.attrOffset, geometry.attributes.data(), geometry.attributes.size() * sizeof(std::uint32_t));
+			if (withSurface)
+				std::memcpy(mapped + entry.surfOffset, blas.surfWords.data(), blas.surfWords.size() * sizeof(std::uint32_t));
 			scratchNeed = std::max(scratchNeed, info.ScratchDataSizeInBytes);
 			scratchSum += Align(info.ScratchDataSizeInBytes, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BYTE_ALIGNMENT);  // (46p)
 			batchTriangles += geometry.Triangles();
@@ -5027,6 +5095,26 @@ namespace RayTracingRT
 			}
 		}
 
+		// (fix54m F4) World surface blocks into their buffer likewise (a range per BLAS, fixed for its life).
+		{
+			bool any = false;
+			for (const auto& entry : batch)
+				any = any || (blas_[entry.handle].surfOffset != UINT32_MAX && !blas_[entry.handle].surfWords.empty());
+			if (any && worldSurf_) {
+				auto toCopy = Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+				a_list->ResourceBarrier(1, &toCopy);
+				for (const auto& entry : batch) {
+					auto& blas = blas_[entry.handle];
+					if (blas.surfOffset == UINT32_MAX || blas.surfWords.empty())
+						continue;
+					a_list->CopyBufferRegion(worldSurf_.Get(), static_cast<std::uint64_t>(blas.surfOffset) * 16, uploadPool_.Resource(entry.upload),
+						entry.upload.offset + entry.surfOffset, blas.surfWords.size() * sizeof(std::uint32_t));
+					blas.surfWords = {};
+				}
+				auto back = Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				a_list->ResourceBarrier(1, &back);
+			}
+		}
 		std::uint64_t scratchOffset = 0;  // (46p) Parallel BLAS Builds: this build's slice
 		for (const auto& entry : batch) {
 			auto& blas = blas_[entry.handle];
@@ -5411,6 +5499,13 @@ namespace RayTracingRT
 		std::uint32_t geometryEntries = 0;
 		if (a_input.materials && attr_ && reflectMatPipeline_ && EnsureInstanceAttrBuffer(context, maxInstances + static_cast<std::uint32_t>(skinDraws.size())))
 			instanceAttrs = static_cast<std::uint32_t*>(context.instanceAttrMapped);
+		// (fix54m F4) The world surface index (one uint per TLAS instance: its BLAS's block + 1, 0 = none), zeroed for the frame; only while blocks exist.
+		context.worldSurfIndexWritten = false;
+		std::uint32_t* surfIndex = nullptr;
+		if (worldSurf_ && worldSurfBlocks_ > 0 && EnsureWorldSurfIndex(context, maxInstances)) {
+			surfIndex = static_cast<std::uint32_t*>(context.worldSurfIndexMapped);
+			std::memset(surfIndex, 0, static_cast<std::size_t>(context.worldSurfIndexCapacity) * 4);
+		}
 		// (53z) The debug tools' class table (header, then one uint2 per written instance in TLAS order, then the merged characters' member words)
 		// and, on a probe frame, the instances' names. Nothing of it while the tools are off.
 		const bool dbgTable = a_input.debugTools.on && !dbgFailed_;
@@ -5467,6 +5562,14 @@ namespace RayTracingRT
 			desc.AccelerationStructure = asPool_.Address(blas.alloc);
 			if (a_input.validate && instance.hasExpected)
 				CheckInstance(desc, instance, blas, a_input);
+			// (fix54m F4) Its world surface block: one-sided opaque instances only (the reference's Hanika receivers, spec-s03 3.5: a cut-out or two-sided
+			// surface has no closed smooth surface); a wind BLAS reads its frozen mesh's (same triangles in the same order).
+			if (surfIndex && !alpha && !instance.twoSided && category != kCategoryTerrain && instanceCount < context.worldSurfIndexCapacity) {
+				const BlasHandle surfHandle = instance.attrBlas != kInvalidBlas ? instance.attrBlas : instance.blas;
+				if (surfHandle < blas_.size() && blas_[surfHandle].state != BlasState::Free && blas_[surfHandle].surfOffset != UINT32_MAX &&
+					blas_[surfHandle].triangles == blas.triangles)
+					surfIndex[instanceCount] = blas_[surfHandle].surfOffset + 1u;
+			}
 			++check_.written[category];
 			if (instanceAttrs) {
 				// (48f) Its attributes: the BLAS that describes its triangles (a wind BLAS: its frozen mesh), when it has them and the count fits.
@@ -5653,6 +5756,7 @@ namespace RayTracingRT
 
 		stats_.instancesLastFrame = instanceCount;
 		context.instanceAttrWritten = instanceAttrs != nullptr;  // (48f)
+		context.worldSurfIndexWritten = surfIndex != nullptr;  // (fix54m F4)
 		recWork_.tlasInstances = instanceCount;  // (46p)
 		lap(split.tlas);
 		// (45h) The alpha pipeline only on frames that hold alpha-tested instances (and their records
@@ -5776,6 +5880,7 @@ namespace RayTracingRT
 		// (53h) The reflection lamp list of this context (its SRV goes into the block below).
 		StageReflectLamps(context, a_input);
 		StageCharSurface(context);  // (53v) the character surface records / table (t12 / t13)
+		StageWorldSurf(context);  // (fix54m F4) the world surface records / index
 		// (53z) The debug tools: their views into the block (class table, per-pixel record, probe record) for the debug variants below. A probe
 		// frame starts from a zeroed record (a shorter ray list than the last probe's leaves nothing stale behind).
 		dbgPixelView_ = 0;

@@ -14,4 +14,5 @@ namespace RayTracingFamilies
 	// (fix54m) RayLibFamilies.hlsli kFamRoSheet / kFamRoTrust: the point kernel's copy of the R1 world-receiver fixes (RayOrigin.hlsli g_roFix)
 	inline constexpr std::uint32_t kFamRoSheet = 1u << 12u;
 	inline constexpr std::uint32_t kFamRoTrust = 1u << 13u;
+	inline constexpr std::uint32_t kFamRoSmooth = 1u << 14u;  // (fix54m F4)
 }

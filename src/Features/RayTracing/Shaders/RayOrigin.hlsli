@@ -55,6 +55,7 @@ static uint3 g_ownId = 0u;                // instance, geometry, triangle
 static uint g_roFix = 0u;
 static const uint kRoFixSheet = 1u;   // "Ray Start: Own Reversed Sheet": a restarted ray passes its own shape's flipped twin sheet within the shape's gap
 static const uint kRoFixTrust = 2u;   // "Ray Start: Trust the Traced Triangle": when the own triangle is found, its facing alone decides the dark side
+static const uint kRoFixSmooth = 4u;  // (F4) "Ray Start: Smooth Start on World Surfaces": a curved triangle facing away starts on its smooth surface (RoSmoothStart)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two
 // sheets cross by up to the shape's measured gap g the inner one shadows the visible one. The restarted ray (and only it: g_roSheetOrigin) ignores
@@ -87,6 +88,70 @@ float RoSheetGap(uint a_byte)
 #	define RO_SHEET_SKIP(q)
 #endif
 
+// (fix54m F4) "Ray Start: Smooth Start on World Surfaces". An opaque world triangle that faces away from the light keeps its shadow only if the
+// smooth surface the vertex normals describe faces away too; else the ray starts on that smooth surface (Hanika 2021, "Hacking the Shadow
+// Terminator", Ray Tracing Gems II ch. 4: P' = sum_i b_i (P - min(0, dot(P - p_i, n_i)) n_i); Cycles shadow_ray_smooth_surface_offset), moved off
+// it by the traced point's error bound along the face normal (Waechter & Binder, RTG ch. 6), with its own triangle excluded (Cycles: the ray's
+// self primitive). Opaque world instances are forced opaque in the TLAS, so the exclusion is by distance: the ray's crossing of the own triangle's
+// plane (t_c, within the error bound: t_c +- w) is left out of the trace -- the caller traces [0, t_c - w] and [t_c + w, end) -- which is the own
+// triangle where the crossing lies on it and only empty space or the own plane's coincident twins otherwise (convex neighbours lie below the plane
+// there). Two short traversals only for these rays, no non-opaque traversal of the scene (RAY_FLAG_FORCE_NON_OPAQUE would send every opaque
+// candidate through the shader). Records: WorldSurfaceLayout.h (written once per BLAS at CreateBlas, curved triangles only; a flat triangle's
+// smooth surface is its plane: the shadow stays).
+#if defined(RO_WORLD_SURF)
+// The includer declares ByteAddressBuffer WorldSurf (the records) and WorldSurfIndex (one uint per TLAS instance: block + 1, 0 = none).
+float3 RoOctDecode(uint p)
+{
+	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
+	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+	const float t = max(-n.z, 0.0);
+	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
+	return normalize(n);
+}
+/// 0: no record (a flat triangle, no normals): the caller's rules decide. 1: the smooth surface faces away too: the shadow stays. 2: restart from
+/// o_origin, with o_skip the own plane's crossing window on the ray (x <= 0: no first segment, y <= 0: no crossing, one trace).
+uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3 a_dir, out float3 o_origin, out float2 o_skip)
+{
+	o_origin = a_p;
+	o_skip = 0.0;
+	const uint idx = WorldSurfIndex.Load(a_id.x * 4u);
+	if (idx == 0u)
+		return 0u;
+	const uint block = (idx - 1u) * 16u;
+	const uint4 head = WorldSurf.Load4(block);  // triangles, mask entries, first record (16 B units), records
+	if (a_id.z >= head.x)
+		return 0u;
+	const uint2 m = WorldSurf.Load2(block + 16u + (a_id.z >> 5u) * 8u);
+	const uint bit = 1u << (a_id.z & 31u);
+	if ((m.x & bit) == 0u)
+		return 0u;  // flat
+	const uint rec = block + head.z * 16u + (m.y + countbits(m.x & (bit - 1u))) * 32u;
+	const uint4 nw = WorldSurf.Load4(rec);
+	const uint3 ew = WorldSurf.Load3(rec + 16u);
+	const float3x3 r = (float3x3)a_o2w;
+	const float s = length(mul(r, float3(1.0, 0.0, 0.0)));  // the instance's (uniform) scale: the heights are in object units
+	const float3 n0 = normalize(mul(r, RoOctDecode(nw.x))), n1 = normalize(mul(r, RoOctDecode(nw.y))), n2 = normalize(mul(r, RoOctDecode(nw.z)));
+	float3 nf = normalize(mul(r, RoOctDecode(nw.w)));
+	nf = dot(nf, a_p) > 0.0 ? -nf : nf;  // the side it is seen from (camera-relative positions): the offset goes there (Waechter & Binder)
+	const float3 b = float3(1.0 - a_bary.x - a_bary.y, a_bary.x, a_bary.y);
+	const float3 ns = normalize(b.x * n0 + b.y * n1 + b.z * n2);
+	if (dot(ns, a_dir) <= 0.0)
+		return 1u;  // the smooth surface faces away too: its own shadow
+	const float2 e0 = f16tof32(uint2(ew.x, ew.x >> 16u)), e1 = f16tof32(uint2(ew.y, ew.y >> 16u)), e2 = f16tof32(uint2(ew.z, ew.z >> 16u));
+	const float h0 = s * (b.y * e0.x + b.z * e0.y), h1 = s * (b.x * e1.x + b.z * e1.y), h2 = s * (b.x * e2.x + b.y * e2.y);
+	const float3 lifted = a_p - (b.x * min(0.0, h0) * n0 + b.y * min(0.0, h1) * n1 + b.z * min(0.0, h2) * n2);
+	o_origin = lifted + nf * g_roTracedErr;
+	const float dn = dot(a_dir, nf);
+	[branch] if (dn < 0.0)
+	{
+		const float tc = dot(o_origin - a_p, nf) / -dn;
+		const float w = 2.0 * g_roTracedErr / max(-dn, 0.05);
+		o_skip = float2(tc - w, tc + w);
+	}
+	return 2u;
+}
+#endif
+
 // The traced surface's own point: the lookup ray's (WorldRestart) at g_ownT, the same expression as the lookup's.
 float3 OwnPoint(float a_tol)
 {
@@ -95,9 +160,11 @@ float3 OwnPoint(float a_tol)
 }
 
 /// The second start of a ray blocked at a_t (false: the block stands). a_mask: the scene ray's.
-bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
+/// (fix54m F4) o_skip: the smooth start's own-plane window (RoSmoothStart; y <= 0: none, trace once from o_origin).
+bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out float2 o_skip)
 {
 	o_origin = g_ownP;
+	o_skip = 0.0;
 	const float tol = kOwnTolerance + g_roDepthErr;
 	if (!(a_t < 8.0 * tol))  // the own plane is tol away: farther only for rays within 7 degrees of it
 		return false;
@@ -138,6 +205,10 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 	// behind the true triangle, which the restarted ray then meets again.
 	const float side = dot(g_ownN, dir);
 	bool facing = side > 0.0, found = false;
+#if defined(RO_WORLD_SURF)
+	float2 ownBary = 0.0;
+	float3x4 ownO2W = (float3x4)0;
+#endif
 	{
 		RayDesc through;
 		through.Direction = dir;
@@ -150,6 +221,10 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 			if (all(uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex()) == g_ownId)) {
 				facing = q.CandidateTriangleFrontFace() != ((g_ownState & kOwnFront) != 0u);
 				found = true;
+#if defined(RO_WORLD_SURF)
+				ownBary = q.CandidateTriangleBarycentrics();
+				ownO2W = q.CandidateObjectToWorld3x4();
+#endif
 				break;
 			}
 		}
@@ -159,6 +234,23 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 	// restart BEHIND itself (offSide below) and leak the light through the seam. The depth normal decides only without the triangle. With the
 	// switch on, an opaque surface therefore always restarts on its visible side (Waechter & Binder, RTG ch. 6: the offset goes to the side the
 	// ray leaves from); only a cut-out (no dark side) restarts behind its card when the light is behind it.
+#if defined(RO_WORLD_SURF)
+	// (fix54m F4) An opaque own triangle facing away with a smooth record: the smooth surface decides (RoSmoothStart); without a record the
+	// rules below (F3 / 54l) decide as before.
+	[branch] if ((g_roFix & kRoFixSmooth) != 0u && found && (g_ownState & kOwnCut) == 0u && !facing)
+	{
+		float3 smoothOrigin;
+		float2 smoothSkip;
+		const uint smooth = RoSmoothStart(g_ownId, ownBary, ownO2W, ownPoint, dir, smoothOrigin, smoothSkip);
+		[branch] if (smooth != 0u)
+		{
+			g_roSheetOrigin = 1.0e30;
+			o_origin = smoothOrigin;
+			o_skip = smoothSkip;
+			return smooth == 2u;
+		}
+	}
+#endif
 	const bool trust = (g_roFix & kRoFixTrust) != 0u && found;
 	if ((trust || side <= 0.0) && (g_ownState & kOwnCut) == 0u && !facing)
 		return false;
@@ -180,5 +272,11 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 		g_roSheetOrigin = 1.0e30;
 	}
 	return true;
+}
+/// The callers without a smooth start (RTAO: RO_WORLD_SURF is not defined there, o_skip stays 0).
+bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
+{
+	float2 skip;
+	return WorldRestart(dir, a_t, a_mask, o_origin, skip);
 }
 #endif  // RAY_ORIGIN_HLSLI

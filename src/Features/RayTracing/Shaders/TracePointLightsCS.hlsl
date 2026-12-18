@@ -566,6 +566,13 @@ SamplerState AlphaSampler : register(s0);
 static bool g_rlR7Limit = false;  // (R7) no cut-outs tested in this variant
 #endif
 
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
+// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
+// per-instance index (WorldSurfaceLayout.h; Backend kDynWorldSurf / kDynWorldSurfIndex, null views read 0: no record).
+ByteAddressBuffer WorldSurf : register(t15);
+ByteAddressBuffer WorldSurfIndex : register(t16);
+#	define RO_WORLD_SURF
+#endif
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).
 #include "Visibility.hlsli"
 
@@ -986,10 +993,25 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		g_ownP = P;
 		g_ownN = N;
 		float3 again;
-		[branch] if (blocked && !RecvIsCharacter(recv) && WorldRestart(dir, tHit, kSceneMask, again))
+		float2 roSkip;
+		[branch] if (blocked && !RecvIsCharacter(recv) && WorldRestart(dir, tHit, kSceneMask, again, roSkip))
 		{
-			blocked = Blocked(again, dir, tMax - dot(again - origin, dir), kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
-			rays += 1u;
+			const float tRest = tMax - dot(again - origin, dir);
+			// (fix54m F4) A smooth start (roSkip.y > 0) leaves its own plane's crossing out: [0, roSkip.x] then [roSkip.y, tRest) (RoSmoothStart).
+			const bool split = roSkip.y > 0.0;
+			const float tEnd = split ? min(max(roSkip.x, 0.0), tRest) : tRest;
+			blocked = false;
+			[branch] if (tEnd > 0.0)
+			{
+				blocked = Blocked(again, dir, tEnd, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				rays += 1u;
+			}
+			[branch] if (split && !blocked && roSkip.y < tRest)
+			{
+				blocked = Blocked(again + dir * roSkip.y, dir, tRest - roSkip.y, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				tHit += roSkip.y;
+				rays += 1u;
+			}
 		}
 #if defined(PL_DEBUG)
 		DbgListRay(origin, dir, 0.0, tMax, kSceneMask, kRayListScene);
@@ -1731,7 +1753,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
-	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust);  // (fix54m) 0 in the old variants
+	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
 	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif

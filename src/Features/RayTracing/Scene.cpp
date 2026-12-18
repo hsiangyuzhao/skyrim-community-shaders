@@ -964,9 +964,17 @@ namespace RayTracingScene
 			colors = ReadColorFacts(a_shape);
 		}
 		const auto geometryIndex = static_cast<std::uint32_t>(a_cell.geometries.size());
+		// (fix54m F4) Its vertex normals turned as its vertices were placed (the world smooth start: Backend CreateBlas).
+		static thread_local std::vector<std::uint32_t> placedNormals;
+		placedNormals.clear();
+		{
+			Laps::Scope readLap(Laps::Read);
+			const auto xform = RayTracingSceneCore::ToXform(a_shape->world);
+			RayTracingSceneCore::AppendVertexNormals(mesh, &xform, placedNormals);
+		}
 		lap.emplace(Laps::Process);  // a full non-spatial chunk is closed inside (its CreateBlas: Commit)
 		RayTracingSceneCore::AppendPlaced(a_cell.spatial ? nullptr : gatherBackend_, a_cell, geometryIndex, mesh, placed, side, a_cell.interior, attributes, material,
-			countColors ? &colors : nullptr, config_.treeVertexColors);
+			countColors ? &colors : nullptr, config_.treeVertexColors, &placedNormals);
 		lap.reset();
 		lap.emplace(Laps::Commit);
 		a_cell.geometries.emplace_back(a_shape);

@@ -37,6 +37,7 @@ static const uint kFamExtraNoCrowd = 64u;    // R6 A/B (D9-55): extra ranks past
 static const uint kFamRoFixShift = 12u;
 static const uint kFamRoSheet = 1u << 12u;   // "New Rules: Ray Start: Own Reversed Sheet"
 static const uint kFamRoTrust = 1u << 13u;   // "New Rules: Ray Start: Trust the Traced Triangle"
+static const uint kFamRoSmooth = 1u << 14u;  // (F4) "New Rules: Ray Start: Smooth Start on World Surfaces"
 
 // The width of the hand-over band at the K boundary: 1.5 x the strongest contribution without a slot (spec-r6-r8 2.3, Q1; TracePointLightsCS
 // kSoftCutRange, the old soft cut's width).

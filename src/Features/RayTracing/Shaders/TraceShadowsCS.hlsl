@@ -67,6 +67,13 @@ static const uint kFlagCharNearest = 32768u;
 // rays (interiors and Sun Shadows Off: the pass runs for this view alone and nothing reads its .x).
 static const uint kFlagCharDebug = 65536u;
 static const uint kFlagSunOff = 131072u;
+#if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces" (RayOrigin.hlsli RoSmoothStart): the world surface records and this frame's
+// per-instance index (WorldSurfaceLayout.h; Backend kDynWorldSurf / kDynWorldSurfIndex, null views read 0: no record).
+ByteAddressBuffer WorldSurf : register(t8);
+ByteAddressBuffer WorldSurfIndex : register(t9);
+#	define RO_WORLD_SURF
+#endif
 #include "RayOrigin.hlsli"  // (R1)
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
@@ -582,24 +589,54 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	const bool worldPixel = (SunRulesWord() & kRulesRayStart) != 0u;
 #endif
 	float3 again;
-	[branch] if (worldPixel && blocked && WorldRestart(dir, tHit, RT_SCENE_MASK, again))
+	float2 roSkip;
+	[branch] if (worldPixel && blocked && WorldRestart(dir, tHit, RT_SCENE_MASK, again, roSkip))
 	{
+		// (fix54m F4) A smooth start (roSkip.y > 0) leaves its own plane's crossing out: [0, roSkip.x] then [roSkip.y, end) (RoSmoothStart).
+		const bool split = roSkip.y > 0.0;
+		const float tEnd = split ? max(roSkip.x, 0.0) : C.Params.w;
+		blocked = false;
+		tHit = 0.0;
+		[branch] if (tEnd > 0.0)
+		{
 #if defined(RT_ALPHA)
-		[branch] if (closest)
-		{
-			bool alphaHit;
-			blocked = ClosestHit(again, dir, C.Params.w, footprint, RT_SCENE_MASK, tHit, alphaHit);
-		}
-		else
-		{
-			blocked = AnyHit(again, dir, C.Params.w, footprint, outFlags, tHit);
-		}
+			[branch] if (closest)
+			{
+				bool alphaHit;
+				blocked = ClosestHit(again, dir, tEnd, footprint, RT_SCENE_MASK, tHit, alphaHit);
+			}
+			else
+			{
+				blocked = AnyHit(again, dir, tEnd, footprint, outFlags, tHit);
+			}
 #else
-		[branch] if (closest)
-			blocked = ClosestHit(again, dir, C.Params.w, RT_SCENE_MASK, tHit);
-		else
-			blocked = AnyHit(again, dir, C.Params.w, tHit);
+			[branch] if (closest)
+				blocked = ClosestHit(again, dir, tEnd, RT_SCENE_MASK, tHit);
+			else
+				blocked = AnyHit(again, dir, tEnd, tHit);
 #endif
+		}
+		[branch] if (split && !blocked && roSkip.y < C.Params.w)
+		{
+			const float3 beyond = again + dir * roSkip.y;
+#if defined(RT_ALPHA)
+			[branch] if (closest)
+			{
+				bool alphaHit;
+				blocked = ClosestHit(beyond, dir, C.Params.w - roSkip.y, footprint, RT_SCENE_MASK, tHit, alphaHit);
+			}
+			else
+			{
+				blocked = AnyHit(beyond, dir, C.Params.w - roSkip.y, footprint, outFlags, tHit);
+			}
+#else
+			[branch] if (closest)
+				blocked = ClosestHit(beyond, dir, C.Params.w - roSkip.y, RT_SCENE_MASK, tHit);
+			else
+				blocked = AnyHit(beyond, dir, C.Params.w - roSkip.y, tHit);
+#endif
+			tHit += roSkip.y;
+		}
 	}
 #if defined(SUN_DEBUG)
 	DbgListRay(origin, dir, 0.0, C.Params.w, RT_SCENE_MASK, kRayListScene);
@@ -844,7 +881,7 @@ groupshared float gsT[64];
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
-	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust);  // (fix54m) the R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust)
+	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) the R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
 #if defined(SUN_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header).

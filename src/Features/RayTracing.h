@@ -937,6 +937,10 @@ public:
 		bool NewRuleAOOwnSheer = true;
 		bool NewRuleOwnSheet = true;
 		bool NewRuleTrustTriangle = true;
+		//   (F4) NewRuleSmoothWorld "New Rules: Ray Start: Smooth Start on World Surfaces": an opaque world triangle facing away from the light starts
+		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
+		//     keeps its shadow when that surface faces away too. Sun and lamps.
+		bool NewRuleSmoothWorld = true;
 		// (S4) VisibilityRules "Visibility Rules" (Ray Tracing page, top): 0 = Old (the legacy point-light visibility reader), 1 = New (the visibility
 		//   contract, VisibilityContract.hlsli). New compiles a Lighting permutation of its own (VISIBILITY_CONTRACT, ShaderCache.cpp), so the saved
 		//   value is read once at launch (VisibilityContractCompiled): a change takes effect at the next start, never a recompile in play.

@@ -1,5 +1,6 @@
 #include "SceneCore.h"
 #include "ShapeClassify.h"
+#include "WorldSurfaceLayout.h"
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -210,6 +211,27 @@ namespace RayTracingSceneCore
 		for (int k = 0; k < 3; ++k)
 			io_sum[k] += sum[k];
 		io_colored += static_cast<double>(a_vertices);
+	}
+
+	void AppendVertexNormals(const RawMesh& a_mesh, const Xform* a_world, std::vector<std::uint32_t>& io_out)
+	{
+		// (fix54m F4) Without a normal (no VF_NORMAL, or a stride too short for it) every vertex gets 0: its triangles get no smooth record.
+		const bool has = a_mesh.normalOffset != UINT32_MAX && a_mesh.normalOffset + 3u <= a_mesh.stride &&
+		                 a_mesh.vertexBytes.size() >= static_cast<std::size_t>(a_mesh.vertexCount) * a_mesh.stride;
+		io_out.reserve(io_out.size() + a_mesh.vertexCount);
+		for (std::uint32_t v = 0; v < a_mesh.vertexCount; ++v) {
+			if (!has) {
+				io_out.push_back(0u);
+				continue;
+			}
+			const std::uint8_t* b = a_mesh.vertexBytes.data() + static_cast<std::size_t>(v) * a_mesh.stride + a_mesh.normalOffset;
+			const float n[3] = { static_cast<float>(b[0]) / 127.5f - 1.0f, static_cast<float>(b[1]) / 127.5f - 1.0f, static_cast<float>(b[2]) / 127.5f - 1.0f };
+			float w[3] = { n[0], n[1], n[2] };
+			if (a_world)
+				for (int r = 0; r < 3; ++r)
+					w[r] = a_world->rotate[r][0] * n[0] + a_world->rotate[r][1] * n[1] + a_world->rotate[r][2] * n[2];
+			io_out.push_back(WorldSurfaceLayout::OctEncode(w[0], w[1], w[2]));
+		}
 	}
 
 	void AlphaCorners(const std::uint8_t* a_bytes, std::uint32_t a_stride, std::uint32_t a_uvOffset, std::uint32_t a_colorOffset, bool a_vertexAlpha,
@@ -496,6 +518,7 @@ namespace RayTracingSceneCore
 			auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
 			geometry->positions = local;
 			geometry->indices = mesh.indices;
+			AppendVertexNormals(mesh, nullptr, geometry->normals);  // (fix54m F4) the smooth start (shared mesh: its own space)
 			// (48f) Capture Materials: texcoords + face normal per triangle (shared mesh: the material is each shape's own, on its instance).
 			if (a_config.materials && a_backend.MaterialsEnabled())
 				RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(), mesh.indices.data(),
@@ -588,6 +611,13 @@ namespace RayTracingSceneCore
 				a_cell.current[side] = std::make_unique<RayTracingRT::ChunkGeometry>();
 			auto& chunk = *a_cell.current[side];
 			// No per-shape reserve (an exact reserve per shape would copy the whole chunk again for every shape): geometric growth.
+			// (fix54m F4) The shape's vertex normals go with its vertices (in step: stageNormals has one word per staged vertex).
+			if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
+				chunk.normals.resize(chunk.Vertices(), 0u);
+			if (a_cell.stageNormals.size() * 3 == a_cell.stagePositions.size())
+				chunk.normals.insert(chunk.normals.end(), a_cell.stageNormals.begin() + shape.firstVertex, a_cell.stageNormals.begin() + shape.firstVertex + shape.vertices);
+			else
+				chunk.normals.insert(chunk.normals.end(), shape.vertices, 0u);
 			RayTracingRT::Attributes::AppendStagedShape(a_cell.stagePositions.data(), shape.firstVertex, shape.vertices, a_cell.stageIndices.data(), shape.firstIndex,
 				shape.indices, attributes ? a_cell.stageAttributes.data() : nullptr, shape.firstTriangle, chunk.positions, chunk.indices,
 				attributes ? &chunk.attributes : nullptr);
@@ -600,17 +630,26 @@ namespace RayTracingSceneCore
 				CloseChunk(a_backend, a_cell, side);
 		}
 		a_cell.stagePositions = {};
+		a_cell.stageNormals = {};
 		a_cell.stageIndices = {};
 		a_cell.stageAttributes = {};
 		a_cell.staged = {};
 	}
 
 	void AppendPlaced(RayTracingRT::Backend* a_backend, ChunkCell& a_cell, std::uint32_t a_geometry, const RawMesh& a_mesh, const std::vector<float>& a_placed, int a_side,
-		bool a_interior, bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors)
+		bool a_interior, bool a_attributes, std::uint16_t a_material, const ColorFacts* a_colors, bool a_treeVertexColors, const std::vector<std::uint32_t>* a_normals)
 	{
 		const RawMesh& mesh = a_mesh;
 		const std::vector<float>& placed = a_placed;
 		const int side = a_side;
+		// (fix54m F4) Its vertex normals, in step with its placed vertices (0 each when not captured: its triangles get no smooth record).
+		const std::uint32_t vertexCount = static_cast<std::uint32_t>(placed.size() / 3);
+		auto appendNormals = [&](std::vector<std::uint32_t>& o_out) {
+			if (a_normals && a_normals->size() == vertexCount)
+				o_out.insert(o_out.end(), a_normals->begin(), a_normals->end());
+			else
+				o_out.insert(o_out.end(), vertexCount, 0u);
+		};
 		auto colored = [&] { return VertexColored(a_colors->hasLighting, a_colors->shaderFlags, mesh.stride, mesh.colorOffset, a_treeVertexColors); };
 		if (a_cell.spatial) {
 			// (47u) Spatial Static Chunks: staged; packed by place when the cell is complete (FlushStaged).
@@ -640,6 +679,7 @@ namespace RayTracingSceneCore
 			}
 			if (a_colors)  // (53o)
 				AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices);
+			appendNormals(a_cell.stageNormals);  // (fix54m F4)
 			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
 			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
 			a_cell.staged.push_back(staged);
@@ -657,6 +697,9 @@ namespace RayTracingSceneCore
 		}
 		if (a_colors)  // (53o)
 			AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices);
+		if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))  // (fix54m F4) in step with the vertices
+			chunk.normals.resize(chunk.Vertices(), 0u);
+		appendNormals(chunk.normals);
 		const std::uint32_t base = chunk.Vertices();
 		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
 		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
