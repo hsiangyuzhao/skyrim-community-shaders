@@ -518,7 +518,8 @@ namespace RayTracingSceneCore
 			auto geometry = std::make_unique<RayTracingRT::ChunkGeometry>();
 			geometry->positions = local;
 			geometry->indices = mesh.indices;
-			AppendVertexNormals(mesh, nullptr, geometry->normals);  // (fix54m F4) the smooth start (shared mesh: its own space)
+			if (a_config.vertexNormals)
+				AppendVertexNormals(mesh, nullptr, geometry->normals);  // (fix54m F4) the smooth start (shared mesh: its own space)
 			// (48f) Capture Materials: texcoords + face normal per triangle (shared mesh: the material is each shape's own, on its instance).
 			if (a_config.materials && a_backend.MaterialsEnabled())
 				RayTracingRT::Attributes::AppendMeshAttributes(mesh.vertexBytes.data(), mesh.stride, mesh.uvOffset, mesh.vertexCount, local.data(), mesh.indices.data(),
@@ -612,12 +613,15 @@ namespace RayTracingSceneCore
 			auto& chunk = *a_cell.current[side];
 			// No per-shape reserve (an exact reserve per shape would copy the whole chunk again for every shape): geometric growth.
 			// (fix54m F4) The shape's vertex normals go with its vertices (in step: stageNormals has one word per staged vertex).
-			if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
-				chunk.normals.resize(chunk.Vertices(), 0u);
-			if (a_cell.stageNormals.size() * 3 == a_cell.stagePositions.size())
-				chunk.normals.insert(chunk.normals.end(), a_cell.stageNormals.begin() + shape.firstVertex, a_cell.stageNormals.begin() + shape.firstVertex + shape.vertices);
-			else
-				chunk.normals.insert(chunk.normals.end(), shape.vertices, 0u);
+			// Nothing when the scene captures no normals (SceneConfig::vertexNormals off: the chunk carries none).
+			if (!a_cell.stageNormals.empty()) {
+				if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
+					chunk.normals.resize(chunk.Vertices(), 0u);
+				if (a_cell.stageNormals.size() * 3 == a_cell.stagePositions.size())
+					chunk.normals.insert(chunk.normals.end(), a_cell.stageNormals.begin() + shape.firstVertex, a_cell.stageNormals.begin() + shape.firstVertex + shape.vertices);
+				else
+					chunk.normals.insert(chunk.normals.end(), shape.vertices, 0u);
+			}
 			RayTracingRT::Attributes::AppendStagedShape(a_cell.stagePositions.data(), shape.firstVertex, shape.vertices, a_cell.stageIndices.data(), shape.firstIndex,
 				shape.indices, attributes ? a_cell.stageAttributes.data() : nullptr, shape.firstTriangle, chunk.positions, chunk.indices,
 				attributes ? &chunk.attributes : nullptr);
@@ -679,7 +683,8 @@ namespace RayTracingSceneCore
 			}
 			if (a_colors)  // (53o)
 				AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, staged.colorSum, staged.colorVertices, staged.plainVertices);
-			appendNormals(a_cell.stageNormals);  // (fix54m F4)
+			if (a_normals)
+				appendNormals(a_cell.stageNormals);  // (fix54m F4)
 			a_cell.stagePositions.insert(a_cell.stagePositions.end(), placed.begin(), placed.end());
 			a_cell.stageIndices.insert(a_cell.stageIndices.end(), mesh.indices.begin(), mesh.indices.end());
 			a_cell.staged.push_back(staged);
@@ -697,9 +702,11 @@ namespace RayTracingSceneCore
 		}
 		if (a_colors)  // (53o)
 			AddVertexColors(colored(), mesh.vertexBytes.data(), mesh.stride, mesh.colorOffset, mesh.vertexCount, chunk.colorSum, chunk.colorVertices, chunk.plainVertices);
-		if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))  // (fix54m F4) in step with the vertices
-			chunk.normals.resize(chunk.Vertices(), 0u);
-		appendNormals(chunk.normals);
+		if (a_normals) {  // (fix54m F4) in step with the vertices; none at all when the scene captures no normals
+			if (chunk.normals.size() != static_cast<std::size_t>(chunk.Vertices()))
+				chunk.normals.resize(chunk.Vertices(), 0u);
+			appendNormals(chunk.normals);
+		}
 		const std::uint32_t base = chunk.Vertices();
 		chunk.positions.insert(chunk.positions.end(), placed.begin(), placed.end());
 		chunk.indices.reserve(chunk.indices.size() + mesh.indices.size());
@@ -906,6 +913,7 @@ namespace RayTracingSceneCore
 		config.vertexColors = config.materials && a_in.matchScreen && a_in.matchVertexColor;
 		config.treeVertexColors = config.vertexColors && a_in.matchScreen && a_in.matchTreeVertex;  // (53p)
 		config.leafCopy = config.materials && a_in.matchScreen && a_in.matchLeafCopy;                // (53p)
+		config.vertexNormals = a_in.smoothWorld;  // (fix54m F4) a change re-captures the scene
 		return config;
 	}
 

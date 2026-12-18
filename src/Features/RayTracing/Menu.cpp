@@ -999,6 +999,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");
 			ImGui::Text("  away from the light but the surface the lighting shades (its vertex normals) faces it, the shadow ray starts on that smooth");
 			ImGui::Text("  surface (Hanika 2021) and passes its own facet. Off: the facet decides (hard, faceted edge, 54l). Needs Ray Start (R1).");
+			ImGui::Text("  Switching it re-captures the scene (vertex normals are read only while it is on: about 10 MB indoors, 100 - 160 MB outdoors).");
 		}
 		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

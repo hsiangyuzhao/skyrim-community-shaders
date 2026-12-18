@@ -306,6 +306,7 @@ namespace RayTracingSceneCore
 		bool materials = false;
 		bool pbrMaterials = false;
 		bool leafCopy = false;
+		bool vertexNormals = false;  // (fix54m F4) SceneConfig::vertexNormals
 	};
 	/// What one shape asks for: its facts. emission / truePbr / retain are read only where the row uses them.
 	struct MaterialRequest
@@ -494,6 +495,9 @@ namespace RayTracingSceneCore
 		bool treeVertexColors = false;
 		// (53p) "Leaf Colour Without Gaps": cut-out shapes ask for an alpha-weighted texture copy. Only with materials.
 		bool leafCopy = false;
+		// (fix54m F4) "New Rules: Ray Start: Smooth Start on World Surfaces": opaque shapes carry their vertex normals to CreateBlas (the world
+		// surface records). Off: none captured, no records, no buffer. A change re-captures the scene.
+		bool vertexNormals = false;
 		bool operator==(const SceneConfig&) const = default;
 	};
 
@@ -511,6 +515,7 @@ namespace RayTracingSceneCore
 		bool materialsWanted = false;      // RayTracing::MaterialsWanted
 		bool hairFaintStrands = false;
 		bool matchScreen = false, matchPbr = false, matchVertexColor = false, matchTreeVertex = false, matchLeafCopy = false;
+		bool smoothWorld = false;  // (fix54m F4) the new rules' ray start on and Smooth Start on World Surfaces on
 	};
 	/// (45j) The scene configuration from the settings (the plugin's mapping; tools\screplay uses it with a snapshot's settings).
 	SceneConfig SceneConfigFrom(const SceneConfigInputs& a_in);

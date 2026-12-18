@@ -1814,6 +1814,7 @@ RayTracingScene::SceneConfig RayTracing::SceneConfigFromSettings() const
 	in.matchVertexColor = settings.ReflectionsMatchVertexColor;
 	in.matchTreeVertex = settings.ReflectionsMatchTreeVertex;
 	in.matchLeafCopy = settings.ReflectionsMatchLeafCopy;
+	in.smoothWorld = NewRayStart() && settings.NewRuleSmoothWorld;  // (fix54m F4)
 	return RayTracingSceneCore::SceneConfigFrom(in);
 }
 

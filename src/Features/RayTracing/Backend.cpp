@@ -4642,8 +4642,8 @@ namespace RayTracingRT
 					surfWords = {};
 					surfOffset = UINT32_MAX;
 				}
-			} else {
-				++worldSurfNoNormals_;
+			} else if (!a_geometry->normals.empty()) {
+				++worldSurfNoNormals_;  // normals out of step with the vertices (none captured: the switch off, nothing counted)
 			}
 		}
 		a_geometry->normals = {};
