@@ -50,6 +50,43 @@ static const uint kOwnCut = 8u;           // on an instance with cut-outs (a lea
 static float g_ownT = 0.0;                // (D9-56) the point's t on the lookup ray (OwnPoint), not the point: fewer registers live across the rays
 static uint3 g_ownId = 0u;                // instance, geometry, triangle
 
+// (fix54m) The world-receiver fixes of the new rules, each its own A/B switch (Diagnostics > New Rules). Set once in a kernel's main from its own
+// constant (sun: Extra.w bits 8 - 10; points: the family header's bits; AO: its flag word); 0 = the 54l rules exactly.
+static uint g_roFix = 0u;
+static const uint kRoFixSheet = 1u;   // "Ray Start: Own Reversed Sheet": a restarted ray passes its own shape's flipped twin sheet within the shape's gap
+static const uint kRoFixTrust = 2u;   // "Ray Start: Trust the Traced Triangle": when the own triangle is found, its facing alone decides the dark side
+// (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
+// winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two
+// sheets cross by up to the shape's measured gap g the inner one shadows the visible one. The restarted ray (and only it: g_roSheetOrigin) ignores
+// a candidate on the receiver's own instance and geometry that faces the other way from the own triangle and lies within the sheet band
+// t |cos| <= g + 2 e. The shape's g is in the top byte of each triangle's last texcoord word (Backend CreateBlasBody, world cut-outs only;
+// kRoSheetGapBase.. 255 = 0 .. kRoSheetGapMax units; 0 = not a two-sheet shape). Opaque two-sheet shapes are not covered (no record to read).
+static const uint kRoSheetGapBase = 3u;      // SheetPairing.h kWorldSheetByteBase: above the character sheet states 0 - 2
+static const float kRoSheetGapMax = 1.0;     // SheetPairing.h kWorldSheetGapCap
+static float3 g_roSheetOrigin = 1.0e30;      // the restarted ray's origin (no other ray starts there)
+static bool g_roSheetFront = false;          // the own triangle's CandidateTriangleFrontFace for the restarted ray's direction
+static float g_roSheetCos = 1.0;             // |dot(dir, own normal)|, at least 0.05
+float RoSheetGap(uint a_byte)
+{
+	return float(a_byte - kRoSheetGapBase) * (kRoSheetGapMax / float(255u - kRoSheetGapBase));
+}
+// The candidate hook of the scene rows (RL_ON_CANDIDATE of TraceShadowsCS AnyHit / ClosestHit, TraceAOCS Visibility / ClosestBlocker,
+// TracePointLightsCS Blocked). Compiled only into the new rules' variants with cut-outs (and the sun's debug variants, where it never fires under the old
+// rules: g_roSheetOrigin is set only by WorldRestart). Needs AlphaInfos / AlphaUVs (it expands inside the row, after their declarations).
+#if defined(RT_ALPHA) && (defined(RT_NEW_RULES) || defined(SUN_DEBUG))
+#	define RO_SHEET_SKIP(q)                                                                                                                       \
+		[branch] if (all(q.WorldRayOrigin() == g_roSheetOrigin) && q.CandidateInstanceIndex() == g_ownId.x && q.CandidateGeometryIndex() == g_ownId.y && \
+					 q.CandidateTriangleFrontFace() != g_roSheetFront && q.CandidateInstanceID() != 0u)                                                \
+		{                                                                                                                                         \
+			const AlphaInfo roInfo = AlphaInfos[q.CandidateInstanceID() - 1u];                                                                    \
+			const uint roByte = q.CandidatePrimitiveIndex() < roInfo.Triangles ? (AlphaUVs[roInfo.UvBase + q.CandidatePrimitiveIndex() * 2u + 1u].y >> 24u) : 0u; \
+			if (roByte >= kRoSheetGapBase && (roInfo.Flags & 4u) == 0u && q.CandidateTriangleRayT() * g_roSheetCos <= RoSheetGap(roByte) + 2.0 * g_roTracedErr) \
+				continue;                                                                                                                         \
+		}
+#else
+#	define RO_SHEET_SKIP(q)
+#endif
+
 // The traced surface's own point: the lookup ray's (WorldRestart) at g_ownT, the same expression as the lookup's.
 float3 OwnPoint(float a_tol)
 {
@@ -117,12 +154,31 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 			}
 		}
 	}
-	if (side <= 0.0 && (g_ownState & kOwnCut) == 0u && !facing)
+	// (fix54m F3, "Trust the Traced Triangle") When the own triangle was found, its facing alone decides the dark side: the depth normal is a
+	// one-pixel finite difference that tilts across seams and bevels (floor planks), and an opaque triangle with the light behind it would else
+	// restart BEHIND itself (offSide below) and leak the light through the seam. The depth normal decides only without the triangle. With the
+	// switch on, an opaque surface therefore always restarts on its visible side (Waechter & Binder, RTG ch. 6: the offset goes to the side the
+	// ray leaves from); only a cut-out (no dark side) restarts behind its card when the light is behind it.
+	const bool trust = (g_roFix & kRoFixTrust) != 0u && found;
+	if ((trust || side <= 0.0) && (g_ownState & kOwnCut) == 0u && !facing)
 		return false;
 	// Off the surface by the traced point's error bound, to the light's side of the traced triangle (the camera is on its visible side; without the
 	// triangle's answer, the depth normal's side), and along the ray past a twin whose normal is the other way round.
 	const float3 offSide = found ? -normalize(g_ownP) * (facing ? 1.0 : -1.0) : g_ownN * (side > 0.0 ? 1.0 : -1.0);
 	o_origin = ownPoint + (offSide + dir) * g_roTracedErr;
+	// (fix54m F2) The restarted ray passes the own shape's reversed sheet (RO_SHEET_SKIP). Only with the own triangle found on a cut-out and the
+	// light on its visible side (looking from the cloth's other face, the sheet in the way is the cloth itself: that side keeps its shadow); the
+	// own triangle's facing for this direction tells which candidates are the other sheet.
+	[branch] if ((g_roFix & kRoFixSheet) != 0u && found && facing && (g_ownState & kOwnCut) != 0u)
+	{
+		g_roSheetOrigin = o_origin;
+		g_roSheetFront = facing != ((g_ownState & kOwnFront) != 0u);
+		g_roSheetCos = max(abs(dot(dir, g_ownN)), 0.05);
+	}
+	else
+	{
+		g_roSheetOrigin = 1.0e30;
+	}
 	return true;
 }
 #endif  // RAY_ORIGIN_HLSLI

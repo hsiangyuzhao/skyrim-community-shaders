@@ -735,7 +735,7 @@ float ExitDistance(float3 origin, float3 dir)
 			continue;                                                                                                             \
 		}
 #else
-#	define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 1u);
+#	define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & 0x06u) != 0u, 5u, 1u); RO_SHEET_SKIP(q)  // (fix54m F2)
 #endif
 #define RL_ON_COMMIT DBG_CAND(q, kVerdictCommitted, kRuleNone);
 #define RL_ON_REJECT DBG_CAND(q, kVerdictRejected, kRuleAlpha);
@@ -1731,6 +1731,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
+	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust);  // (fix54m) 0 in the old variants
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
 	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif

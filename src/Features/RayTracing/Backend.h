@@ -1408,6 +1408,8 @@ namespace RayTracingRT
 		/// One line: "off (switch)", "not running: <reason>", "idle (no character skinned yet)", "partly: surface pass on the per-shape path
 		/// (<reason>)", "running (<n> merged dispatch(es) on the last skinning frame)".
 		[[nodiscard]] std::string MergedSkinStatus() const;
+		/// (fix54m F2) One line for the menu: live world cut-out shapes that are two-sheet cloths, the largest gap measured.
+		[[nodiscard]] std::string WorldSheetStatus() const;
 		[[nodiscard]] bool MergedSkinWanted() const { return mergedSkin_; }
 		[[nodiscard]] std::uint32_t MergedDispatchesLastFrame() const { return mergedDispatchesLastFrame_; }
 		static constexpr std::uint32_t kSkinHoldMaxFrames = 4;
@@ -2163,6 +2165,7 @@ namespace RayTracingRT
 			std::uint32_t wind = UINT32_MAX;
 			std::uint32_t vertexColor = 0;  // (53o) ChunkGeometry::AverageColor at creation (InstanceAttrs.w)
 			float uvPerUnit = 0.0f;  // (R7, spec-r6-r8 3.1) alpha BLAS: median over its triangles of sqrt(texcoord area / area), mesh units (0 unknown)
+			bool twoSheet = false;   // (fix54m F2) a world cut-out made of a duplicated, flipped sheet (SheetPairing.h PairWorldSheets)
 		};
 
 		// (47l) Foliage sway (BackendWind.cpp).
@@ -2315,6 +2318,10 @@ namespace RayTracingRT
 		ComPtr<ID3D12Resource> attrNext_;                  // (48g) the grown buffer, taking over at the next BuildQueued
 		std::uint64_t attrCopyBytes_ = 0;                  // (48g) bytes of the old buffer to copy into attrNext_
 		bool attrGrowFailed_ = false;
+		// (fix54m F2) World two-sheet cloths: shapes checked / paired since the start (any thread: CreateBlasBody runs on the loading thread too), the
+		// largest byte written; live alpha BLASes [0] single, [1] two-sheet (render thread: ReleaseBlas / CreateBlasBody under the backend's use).
+		std::atomic<std::uint32_t> worldSheetChecked_{ 0 }, worldSheetShapes_{ 0 }, worldSheetMaxByte_{ 0 };
+		std::uint32_t worldSheetLive_[2] = { 0, 0 };
 		std::uint32_t attrRefusedSinceGrow_ = 0;
 		std::int64_t materialsEnabledQpc_ = 0;
 		static constexpr std::uint64_t kAttrGrowStep = 32ull << 20;

@@ -135,6 +135,16 @@ static const uint kFlagNearDynamic = 131072u;   // (53c) Only Near Hits Shorten 
 static const uint kFlagRayStart = 262144u;
 static const uint kFlagCharTable = 524288u;
 static const uint kFlagActorMarks = 1048576u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
+// (fix54m) The R1 fixes (Diagnostics > New Rules), read only by the new rules' variants. kFlagOwnSheer: a skin pixel's AO ray passes its own
+// character's non-hair cut-out garment (a sheer bodysuit, stockings: a closed shell 0.05 - 0.5 u above the skin, which the new TMin 0 start now
+// sees from inside) with the transmittance 1 - coverage x strength (strength = Own Clothing Cut-outs: Shadow Strength x 255 in bits 24 - 31): the
+// 53al rule the sun and the points already apply to the same garment (Visibility.hlsli VisClothBlocks, Williams 1983 prefiltered coverage), here
+// resolved as its expected value (Heitz et al. 2016 / DXR any-hit translucency: scale the visibility and let the ray go on) instead of the
+// binary alpha test that closed the whole hemisphere. Opaque hits still block. kFlagRoSheet / kFlagRoTrust: RayOrigin.hlsli kRoFixSheet / kRoFixTrust.
+static const uint kFlagOwnSheer = 0x200000u;
+static const uint kFlagRoSheet = 0x400000u;
+static const uint kFlagRoTrust = 0x800000u;
+static const uint kSheerStrengthShift = 24u;
 #include "RayOrigin.hlsli"
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
 static bool g_aoRules = false;           // kFlagRayStart
@@ -179,8 +189,27 @@ SamplerState AlphaSampler : register(s0);
 
 // (S1.3 C1) The cut-out test is RayLib's (RayLibAlpha.hlsli), with the RTAO rule: no texel floor, the copy layers at mip 0.
 // (R3, spec-r3-r5 section 1.5) The dropped hair draw copy and duplicate sheets never block here.
+#if defined(RT_NEW_RULES)
+#	define RL_ALPHA_COVERAGE  // (fix54m) kFlagOwnSheer
+#endif
 #define RL_ALPHA_SKIP_COPIES
 #include "RayLibAlpha.hlsli"
+#if defined(RT_NEW_RULES)
+// (fix54m, kFlagOwnSheer) The receiver's own non-hair character cut-out over a skin receiver (not a card: AO_OWN_CARD keeps those), tested in the
+// AO character filters (RayLibFilters.inl): its transmittance multiplies g_aoSheerT and the ray goes on.
+static bool g_aoSheer = false;
+static float g_aoSheerStrength = 0.0;
+static float g_aoSheerT = 1.0;
+#	define AO_OWN_SHEER(q, id) (g_aoSheer && !g_aoRecvCard && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u && (AlphaInfos[(id) - 1u].Flags & 5u) == 4u)
+float AoSheerTransmit(uint a_id, uint a_prim, float2 a_bary, float a_footprint)
+{
+	float alpha;
+	uint unused;
+	if (!RL_AlphaCoverage(a_id, a_prim, a_bary, a_footprint, true, alpha, unused))
+		alpha = 1.0;  // unreadable: full coverage at the garment's strength (Visibility.hlsli VisUnreadableBlocks' cloth weight)
+	return 1.0 - saturate(alpha * g_aoSheerStrength);
+}
+#endif
 #endif
 
 float3 PositionAt(int2 p, float depth)
@@ -218,7 +247,7 @@ float InterleavedGradientNoise(float2 p, uint frame)
 #define RL_FOOTPRINT footprint
 #define RL_AFTER_TRACE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 0u);
 #define RL_LOCALS bool exceeded = false;
-#define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 1u);
+#define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 19u, 1u); RO_SHEET_SKIP(q)  // (fix54m F2)
 #define RL_EPILOGUE_LOOP                                                                                                             \
 	RL_COVER_COMMIT_IF((mask & kCharacterMasks) != 0u, q, 19u);                                                                     \
 	if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {                                                                            \
@@ -256,7 +285,7 @@ float InterleavedGradientNoise(float2 p, uint frame)
 #define RL_MASK mask
 #define RL_FOOTPRINT footprint
 #define RL_AFTER_TRACE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 0u);
-#define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 1u);
+#define RL_ON_CANDIDATE RL_COVER_EVENT_IF((mask & kCharacterMasks) != 0u, 20u, 1u); RO_SHEET_SKIP(q)  // (fix54m F2)
 #define RL_EPILOGUE                                                                                                                  \
 	RL_COVER_COMMIT_IF((mask & kCharacterMasks) != 0u, q, 20u);                                                                     \
 	if (complete && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {                                                                \
@@ -392,14 +421,22 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 		float tCharacter;
 		bool unused = false;
 		bool own = false;  // (53c)
-		const float vc = self.valid ? CharacterVisibilitySelf(origin + g_aoCharShift, dir, max(tMin, charTMin), tMax, footprint, flags, self, tCharacter, own) :
+#if defined(AO_OWN_SHEER)
+		g_aoSheerT = 1.0;  // (fix54m) the own sheer garment's transmittance on this ray (CharacterVisibilitySelf)
+#endif
+		const float vb = self.valid ? CharacterVisibilitySelf(origin + g_aoCharShift, dir, max(tMin, charTMin), tMax, footprint, flags, self, tCharacter, own) :
 		                              Visibility(origin + g_aoCharShift, dir, max(tMin, charTMin), tMax, g_aoCharMask, footprint, flags, tCharacter, unused);
+#if defined(AO_OWN_SHEER)
+		const float vc = vb * g_aoSheerT;
+#else
+		const float vc = vb;
+#endif
 		rays += 1u;
 		if (vc < v) {
 			v = vc;
 			tHit = tCharacter;
 		}
-		dyn = dyn || (vc < 1.0 && !(own && (flags & kFlagOwnNotDynamic) != 0u));  // (47n) a character blocked it; (53c) not the own one
+		dyn = dyn || (vb < 1.0 && !(own && (flags & kFlagOwnNotDynamic) != 0u));  // (47n) a character blocked it; (53c) not the own one; (fix54m) vb: without the own sheer garment
 
 	}
 	return v;
@@ -560,6 +597,13 @@ uint2 SwizzledGroup(uint2 a_group)
 			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
 			g_aoRules = (flags & kFlagRayStart) != 0u;              // (R1)
+#if defined(RT_NEW_RULES)
+			g_roFix = ((flags & kFlagRoSheet) != 0u ? kRoFixSheet : 0u) | ((flags & kFlagRoTrust) != 0u ? kRoFixTrust : 0u);  // (fix54m)
+#	if defined(RT_ALPHA)
+			g_aoSheer = (flags & kFlagOwnSheer) != 0u;
+			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
+#	endif
+#endif
 						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
 			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
 			SelfInfo self;
@@ -638,6 +682,9 @@ uint2 SwizzledGroup(uint2 a_group)
 				const bool nearBlockedByScene = sceneHit && tScene < shortLength;
 				const float charEnd = sceneHit ? shortLength : rayLength;
 				bool charOwn = false;  // (53c)
+#if defined(AO_OWN_SHEER)
+				g_aoSheerT = 1.0;  // (fix54m) the own sheer garment's transmittance on the character ray below (if it runs)
+#endif
 				[branch] if (complete && !nearBlockedByScene && characters && (SphereOnSegment(origin0, dir, charEnd, C.Spheres[0]) || SphereOnSegment(origin0, dir, charEnd, C.Spheres[1])))
 				{
 					bool unused = false;
@@ -649,6 +696,9 @@ uint2 SwizzledGroup(uint2 a_group)
 				{
 					const bool nearBlocked = nearBlockedByScene || (charHit && tChar < shortLength);
 					near0 = nearBlocked ? 0.0 : 1.0;
+#if defined(AO_OWN_SHEER)
+					near0 *= g_aoSheerT;  // (fix54m) the own sheer garment lies on the skin: inside the near range
+#endif
 					far = (!nearBlocked && (sceneHit || charHit)) ? 0.0 : 1.0;
 					// (47n) sceneDyn || charHit; (53c) the own character's hit not counted (kFlagOwnNotDynamic) and, with kFlagNearDynamic,
 					// each by its own hit distance (off: one flag, kept in dynNear).

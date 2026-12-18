@@ -236,7 +236,7 @@ SamplerState AlphaSampler : register(s0);
 #define RL_MASK RT_SCENE_MASK
 #define RL_FOOTPRINT footprint
 // Opaque triangles end the search on their own; a kept cut-out triangle ends it too.
-#define RL_ON_CANDIDATE outFlags |= kOutAlphaCandidate;
+#define RL_ON_CANDIDATE outFlags |= kOutAlphaCandidate; RO_SHEET_SKIP(q)  // (fix54m F2)
 #define RL_ON_COMMIT DBG_CAND(q, kVerdictCommitted, kRuleNone);
 #define RL_ON_REJECT DBG_CAND(q, kVerdictRejected, kRuleAlpha);
 #define RL_EPILOGUE           \
@@ -247,6 +247,7 @@ SamplerState AlphaSampler : register(s0);
 
 #define RL_ROW kSunPrepass_Closest
 #define RL_SIGNATURE bool ClosestHit(float3 origin, float3 direction, float tMax, float footprint, uint mask, out float tHit, out bool alphaHit)
+#define RL_ON_CANDIDATE RO_SHEET_SKIP(q)  // (fix54m F2)
 #define RL_ORIGIN origin
 #define RL_DIR direction
 #define RL_TMIN 0.0
@@ -842,6 +843,9 @@ groupshared float gsT[64];
 	// (45l) Blocker distance: closest hit on the first ray everywhere (45k), or only at the edges.
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
+#if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust);  // (fix54m) the R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust)
+#endif
 #if defined(SUN_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header).
 	const uint dbgMode = DbgTableMode();

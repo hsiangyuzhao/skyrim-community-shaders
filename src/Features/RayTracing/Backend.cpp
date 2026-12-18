@@ -2,6 +2,7 @@
 
 #include "Utils/D3D.h"
 #include "Utils/Dred.h"  // (53af) E.
+#include "SheetPairing.h"  // (fix54m F2) PairWorldSheets
 
 #include <algorithm>
 #include <bit>
@@ -4562,11 +4563,25 @@ namespace RayTracingRT
 		// (45h) An alpha BLAS keeps its texcoords in the shared buffer ((47q) packed: 2 entries of 8 bytes per triangle).
 		std::uint32_t uvOffset = UINT32_MAX, uvCount = 0;
 		float uvPerUnit = 0.0f;
+		std::uint32_t sheetByte = 0u;  // (fix54m F2)
 		if (!a_geometry->Opaque()) {
 			uvPerUnit = MedianTexelDensity(*a_geometry);  // (R7) before the corners are packed
 			uvCount = a_geometry->Triangles() * 2;
 			if (!PackAlphaCorners(a_geometry->alphaUV, a_geometry->Triangles()) || !AlphaAvailable() || !AllocateAlphaUv(uvCount, uvOffset))
 				return kInvalidBlas;
+			// (fix54m F2) A two-sheet cloth (a duplicated, flipped sheet): its measured gap in each triangle's top byte (RayOrigin.hlsli RO_SHEET_SKIP).
+			// Read only by the new rules' restarted rays under "New Rules: Ray Start: Own Reversed Sheet"; no other reader of world records uses the byte.
+			const auto sheets = RayTracingSheets::PairWorldSheets(a_geometry->positions, a_geometry->indices, a_geometry->alphaUV);
+			sheetByte = RayTracingSheets::WorldSheetByte(sheets);
+			if (sheetByte != 0u)
+				RayTracingSheets::WriteWorldSheetByte(a_geometry->alphaUV, sheetByte);
+			worldSheetChecked_.fetch_add(1, std::memory_order_relaxed);
+			if (sheetByte != 0u) {
+				worldSheetShapes_.fetch_add(1, std::memory_order_relaxed);
+				std::uint32_t prev = worldSheetMaxByte_.load(std::memory_order_relaxed);
+				while (prev < sheetByte && !worldSheetMaxByte_.compare_exchange_weak(prev, sheetByte, std::memory_order_relaxed)) {
+				}
+			}
 		}
 		// (48f) Capture Materials: its attributes get their own range for the BLAS's life (none when not enabled, the size is wrong or the
 		// buffer is full: the BLAS is made all the same, its hits then carry no material).
@@ -4591,6 +4606,9 @@ namespace RayTracingRT
 		blas.attrCount = attrCount;
 		blas.vertexColor = a_geometry->AverageColor();  // (53o)
 		blas.uvPerUnit = uvPerUnit;                      // (R7)
+		blas.twoSheet = sheetByte != 0u;                 // (fix54m F2)
+		if (!a_geometry->Opaque())
+			++worldSheetLive_[blas.twoSheet ? 1 : 0];
 		// (45f) Local box of the vertices the triangles use (for the TLAS self-check).
 		for (int a = 0; a < 3; ++a) {
 			blas.boundsMin[a] = FLT_MAX;
@@ -4636,8 +4654,11 @@ namespace RayTracingRT
 			asPool_.Free(blas.alloc, RetireValue(), &stats_.blasBytes, blas.bytes);
 		if (blas.postbuildSlot < kPostbuildSlots && blas.postbuildSlot < postbuildOwner_.size())
 			postbuildOwner_[blas.postbuildSlot] = 0;
-		if (blas.uvOffset != UINT32_MAX)
+		if (blas.uvOffset != UINT32_MAX) {
 			FreeAlphaUv(blas.uvOffset, blas.uvCount);
+			auto& live = worldSheetLive_[blas.twoSheet ? 1 : 0];
+			live -= std::min<std::uint32_t>(live, 1);  // (fix54m F2)
+		}
 		if (blas.attrOffset != UINT32_MAX)
 			FreeAttributes(blas.attrOffset, blas.attrCount);  // (48f)
 		blas = {};
@@ -6769,5 +6790,19 @@ namespace RayTracingRT
 			skinGroups_.pop_back();
 		}
 		budget_.groupsKept = kept;
+	}
+}
+
+namespace RayTracingRT
+{
+	std::string Backend::WorldSheetStatus() const
+	{
+		// (fix54m F2) Menu: how many live world cut-out shapes are two-sheet cloths, and the largest measured gap since the start.
+		const std::uint32_t maxByte = worldSheetMaxByte_.load(std::memory_order_relaxed);
+		const float gap = maxByte >= RayTracingSheets::kWorldSheetByteBase ?
+		                      static_cast<float>(maxByte - RayTracingSheets::kWorldSheetByteBase) * RayTracingSheets::kWorldSheetGapCap / static_cast<float>(255u - RayTracingSheets::kWorldSheetByteBase) :
+		                      0.0f;
+		return std::format("Own Reversed Sheet: {} of {} loaded cut-out shapes are two-sheet cloths (largest gap {:.2f} u since the start).", worldSheetLive_[1],
+			worldSheetLive_[0] + worldSheetLive_[1], gap);
 	}
 }
