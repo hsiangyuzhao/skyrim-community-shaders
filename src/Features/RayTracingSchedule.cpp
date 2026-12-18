@@ -246,6 +246,8 @@ winrt::com_ptr<ID3D11ComputeShader>& RayTracing::PrewarmSlot(Prewarm::Id a_id)
 		return pointRemTemporalLdsCS;
 	case Id::kPointMask:
 		return pointMaskCS;
+	case Id::kPointResolve:
+		return pointResolveCS;  // (R6)
 	case Id::kAOTemporal:
 		return aoTemporalCS;
 	case Id::kAOComposite:

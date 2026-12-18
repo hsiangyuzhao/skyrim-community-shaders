@@ -34,6 +34,7 @@ namespace Prewarm
 		kPointRemTemporal,
 		kPointRemTemporalLds,
 		kPointMask,
+		kPointResolve,  // (R6) New Rules: Light Selection: PointResolveCS (keyed with the remainder; a small pass)
 		kAOTemporal,
 		kAOComposite,
 		kAOFFullH,
@@ -87,6 +88,7 @@ namespace Prewarm
 		{ Id::kPointRemTemporal, "PointRemainderCS.hlsl", "REM_TEMPORAL", "PointRemainderCS (temporal)" },
 		{ Id::kPointRemTemporalLds, "PointRemainderCS.hlsl", "REM_TEMPORAL,REM_LDS", "PointRemainderCS (temporal, REM_LDS)" },
 		{ Id::kPointMask, "PointMaskCS.hlsl", "", "PointMaskCS" },
+		{ Id::kPointResolve, "PointResolveCS.hlsl", "", "PointResolveCS" },
 		{ Id::kAOTemporal, "RTAOTemporalCS.hlsl", "", "RTAOTemporalCS" },
 		{ Id::kAOComposite, "RTAOCompositeCS.hlsl", "", "RTAOCompositeCS" },
 		{ Id::kAOFFullH, "RTAOFilterCS.hlsl", "RTAO_FULL", "RTAOFilterCS (full, horizontal)" },
@@ -289,6 +291,7 @@ namespace Prewarm
 			k.Add(Id::kPointMask);
 			if (a_f.remainder) {
 				k.Add(Id::kPointRem);
+				k.Add(Id::kPointResolve);  // (R6) ResolvePointBand (New Rules: Light Selection runs only with the remainder)
 				k.Add(a_f.remLds ? Id::kPointRemTemporalLds : Id::kPointRemTemporal);
 			}
 			if (a_f.water)

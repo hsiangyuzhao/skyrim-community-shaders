@@ -39,6 +39,12 @@
 #include "Features/RayTracing/Internal.h"
 #include "Features/RayTracing/MenuCommon.h"
 
+namespace
+{
+	// (R6 settings) The tooltip line of a selection setting the new selection replaces (its fades and band blend do the job).
+	constexpr const char* kR6NoEffect = "No effect while New Rules: Light Selection (R6) runs (Diagnostics): its fades and band blend replace this.";
+}
+
 void RayTracing::DrawPointLightPage()
 {
 	ImGui::PushID("rtPointPage");
@@ -232,6 +238,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  real fire(s) within 320 units instead of from a large soft disc in the air: its light is shared between up to two fires,");
 			ImGui::Text("  the nearer one getting more. Fires coming or going fade the shadow over (no jump). No fire near: the soft disc as before.");
 			ImGui::Text("Off: 53o (every such light is a soft disc of its own).");
+			ImGui::Text("%s", kR6NoEffect);
 		}
 		// (53u) Smooth Hand-overs (indented under Give to Nearby Fires; off = 53t).
 		ImGui::BeginDisabled(!settings.PointGiveToFires);
@@ -244,6 +251,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  two fires back and forth. (Before, it read a new fire's shadow at once while that shadow was still fading in from nothing:");
 			ImGui::Text("  the wall it should shade lit up, then darkened again.)");
 			ImGui::Text("Off: 53t.");
+			ImGui::Text("%s", kR6NoEffect);
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
@@ -267,6 +275,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  lights stay untraced, as with Trace Soft off (they cost about half the point-light rays there and shadowed almost nothing).");
 			ImGui::Text("  The choice uses the light's own brightness and reach, decided once and held, so a light near the line never flips.");
 			ImGui::Text("Off: 53r (every window fill light traced).");
+			ImGui::Text("%s", kR6NoEffect);
 		}
 		ImGui::Checkbox("Window Fills After Candles", &settings.PointWindowFillAfter);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -275,6 +284,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  shadow on the wall vanished until you walked closer. Up to 4 window lights left over then use spare slots above Max Lights");
 			ImGui::Text("  (when the limit of 60 is not reached), so the strong ones keep their traced shadow without taking a candle's place.");
 			ImGui::Text("Off: 53r.");
+			ImGui::Text("%s", kR6NoEffect);
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
@@ -615,6 +625,7 @@ void RayTracing::DrawPointLightPage()
 			ImGui::Text("  by the light limit), so its shadow never switches between the traced one and the shadow map;");
 			ImGui::Text("  a static light that just made the list of traced lights keeps its place for 2 s (was 0.5 s), and the parts below.");
 			ImGui::Text("Off: 53p (every part below off too).");
+			ImGui::Text("%s", kR6NoEffect);
 		}
 		ImGui::BeginDisabled(!settings.PointSteadyShadows);
 		ImGui::Indent();
@@ -731,7 +742,11 @@ void RayTracing::DrawPointLightPage()
 								" (with the Remainder Ray on: within Light Merge Distance, below).");
 				changed |= ImGui::SliderFloat("Max Distance", &v.distance, 512.0f, 8192.0f, "%.0f units");
 				if (auto _tt = Util::HoverTooltipWrapper())
+				{
 					ImGui::Text("Lights farther from the camera keep their old shadows. 70 units = 1 m. High: 3500 (about 50 m).");
+					ImGui::Text("With New Rules: Light Selection (R6): such lights get no ray of their own (a traced one fades out over half a second)");
+					ImGui::Text("  and share the nearby lights' shadow estimate, like lights past Max Lights.");
+				}
 				changed |= ImGui::Checkbox("Plants and Cut-Outs Block Point Lights Outdoors", &v.alphaOutdoors);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("On (High and Ultra): at night leaves, bushes and cut-out shapes (fences, nets) cast shadows from torches and campfires,");
@@ -766,6 +781,7 @@ void RayTracing::DrawPointLightPage()
 				ImGui::Text("  a shared shadow is cast from an area as wide as its lights are spread (soft, never from an empty point between them).");
 				ImGui::Text("  0 = every light its own shadow. Larger = fewer shadows to trace (cheaper), but neighbouring fixtures start to share one.");
 				ImGui::Text("  The lights without a ray of their own at a pixel still cast a softer, shared shadow through the remainder ray.");
+				ImGui::Text("No effect while New Rules: Light Selection (R6) runs (Diagnostics): there only exact duplicates (same owner within 16 units) count as one.");
 				if (pointRemFailed)
 					ImGui::Text("The remainder ray failed this session: lights within 64 units count as one instead.");
 			}

@@ -1,0 +1,125 @@
+#pragma once
+// (R6, specs\spec-r6-r8.md 2.2 / 2.4) New Rules: Light Selection, the plugin's producer: the real per-light data of the frame (FrameIn, gathered by
+// SelectorGather.h exactly as for the old Selector) through the pure core (R6Core.h: one list, one score, a presence per table entry), written as
+// the trace's source records and as the old Selector's per-frame outputs (tags, mask entries, slot motion, beams, fill emitter bytes, emitter slots),
+// so every consumer (Light Limit Fix's tags, PointMaskCS's mask entries, the denoiser's history drop) works unchanged.
+//
+// Replaces, while the family runs, the old selection's cuts (LOD dimmer, radius, intensity, distance, frustum, Only Strong Ones), merges, groups,
+// Give to Nearby Fires, the representative / snap, the cap with its hold and the window extra slots (spec 2.1 table). Kept: validity (read, used,
+// finite, positive, inside the traced rectangle), the steady position (46s), the peak hold (50n), the glide (53q B1) per table entry, and every
+// per-light record trait (spot cone and falloff, window beam, carrier key, player, room box, window fill and aimed / soft direct fills).
+// Precedents: fade instead of cut, reserve capacity (CoD MW 2019 / HDRP light culling with fades; Boksansky, Ray Tracing Gems ch. 13 13.5.2);
+// the lights without a slot join one ratio estimate (Heitz, Hill, McGuire, I3D 2018): the next kPointGroupRecords of them are sent to the
+// trace as group-only records (Backend.h kPointGroupRecord).
+
+#include "Features/RayTracing/PointLights.h"
+#include "Features/RayTracing/R6Core.h"
+
+#include <array>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+namespace RayTracingPointLights
+{
+	struct FrameIn;
+	struct SelectorAsks;
+}
+
+namespace RayTracingR6
+{
+	/// Group-only records per frame (Backend.h kPointGroupRecords; static_assert in R6Producer.cpp).
+	inline constexpr std::uint32_t kGroupRecords = 64;
+
+	/// One frame's counts (F7 r6_* columns, the status readout).
+	struct FrameCounts
+	{
+		std::uint32_t candidates = 0;   // valid lights with an importance (duplicates included)
+		std::uint32_t table = 0;        // entries in use (wanted + leaving)
+		std::uint32_t groupOnly = 0;    // group-only records sent
+		std::uint32_t enter = 0;        // Counters::enter
+		std::uint32_t leave = 0;        // Counters::leave
+		std::uint32_t fadeDropped = 0;  // Counters::fadeDropped
+		std::uint32_t capLights = 0;    // valid lights neither in the table nor group-only (they read the neighbourhood's ratio)
+		std::uint32_t noSerial = 0;     // valid lights the registry gave no serial (left out, counted)
+		std::uint32_t spotNoCone = 0;   // spot shadow lights without a readable cone (left out: no bounded score)
+		std::uint32_t userExcluded = 0;    // player / spell-effect lights left out by the user's tier knobs (not traced, t57 word 0)
+		std::uint32_t beyondDistance = 0;  // lights past Max Distance (no ray of their own; they read the shared estimate)
+	};
+
+	class Producer
+	{
+	public:
+		/// One frame. Fills o_sources (kMaxSources records, presence in the keep byte, strength byte 0) and io_selector's per-frame outputs; the
+		/// group-only records in Group() / GroupCount(). Returns the scan (highest live entry + 1). a_in as gathered by SelectorGather.h; the census
+		/// asks are logged in o_asks for the adapter to repeat (the cache stays marked as under the old Selector).
+		std::uint32_t Select(RayTracingPointLights::Selector& io_selector, const RayTracingPointLights::Config& a_config, const double a_camera[3], const float a_rect[4],
+			std::uint32_t a_frame, RayTracingPointLights::GpuSource* o_sources, const RayTracingPointLights::FrameIn& a_in, RayTracingPointLights::SelectorAsks& o_asks);
+		[[nodiscard]] const RayTracingPointLights::GpuSource* Group() const { return group_.data(); }
+		[[nodiscard]] std::uint32_t GroupCount() const { return groupCount_; }
+		[[nodiscard]] const FrameCounts& Counts() const { return counts_; }
+		/// Whether a light holds a table entry (the light registry's holder: it does not trim an identity in use).
+		[[nodiscard]] bool Holds(const void* a_light) const;
+		/// (R6 settings) Whether the user's Player / Spell-Effect Lights knob left this light out this frame (Light Limit Fix keeps its t57 word 0:
+		/// the old shadows, as under the old selection).
+		[[nodiscard]] bool Excludes(const void* a_light) const { return std::binary_search(excluded_.begin(), excluded_.end(), a_light, std::less<const void*>()); }
+		/// Forget every entry and per-light state (feature off, loading screen, the family switched on or off).
+		void Clear();
+
+	private:
+		/// Per light (registry serial): the steady position (46s), the peak hold (50n), the direct fill's last window spot, the soft fill's emitter.
+		struct LightState
+		{
+			std::uint32_t seen = 0;  // the frame it was last listed
+			bool steadyValid = false;
+			bool steadyParent = false;
+			double steady[3]{};
+			bool peakValid = false;
+			float peakRadius = 0.0f, peakIntensity = 0.0f;
+			double peakClock = 0.0, peakUpdated = 0.0;
+			bool aimValid = false;
+			double aim[3]{};
+			double aimClock = 0.0;
+			bool fillValid = false;
+			float fillEmitter = 0.0f;
+		};
+		/// Per table entry: the light it held last frame, its traced (gliding) position and raw position, its last record (re-sent while it fades
+		/// out after its light left the lists).
+		struct EntryState
+		{
+			std::uint32_t serial = 0;
+			bool glides = false;
+			double shown[3]{};
+			double raw[3]{};
+			RayTracingPointLights::GpuSource record{};
+			double recordCamera[3]{};
+			bool boxed = false;
+			double boxLo[3]{}, boxHi[3]{};
+			std::uint8_t fillByte = 0;
+			bool emitter = false;
+			const RE::BSLight* beam = nullptr;
+			std::uint32_t tag = 0;  // its last tag (re-used while its light is gone from the lists)
+			bool mask = false;      // its last frame had a mask entry
+			RayTracingPointLights::MaskEntry maskEntry{};
+		};
+		Core core_;
+		std::unordered_map<std::uint32_t, LightState> lights_;
+		std::array<EntryState, kMaxEntries> entries_{};
+		std::array<RayTracingPointLights::GpuSource, kGroupRecords> group_{};
+		std::uint32_t groupCount_ = 0;
+		FrameCounts counts_{};
+		double clock_ = 0.0;
+		std::int64_t lastQpc_ = 0;
+		std::vector<const void*> held_;  // sorted: the keys of the table entries
+		std::vector<const void*> excluded_;  // sorted: the lights the user's Player / Spell-Effect knobs left out this frame
+	};
+}
+
+namespace RayTracingPointLights
+{
+	/// (R6) SelectOnEngine's twin for New Rules: Light Selection (SelectorEngine.cpp): the registry's holder (the producer's entries), Gather (the same
+	/// inputs as the old Selector), the producer, its census asks repeated, the census trim. The light-input recording (LightRec) and the Mirror Check
+	/// record and compare the old Selector only: neither runs on these frames.
+	std::uint32_t SelectOnEngineR6(Selector& a_selector, RayTracingR6::Producer& a_producer, const Config& a_config, const double a_camera[3], const float a_rect[4],
+		std::uint32_t a_frame, GpuSource* o_sources);
+}

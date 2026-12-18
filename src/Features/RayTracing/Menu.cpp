@@ -926,6 +926,7 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Its strength is Own Clothing Cut-outs: Shadow Strength, for everybody. A garment never shadows its own triangle.");
 			ImGui::Text("  Point lights and the sun (Penumbra / DLSS RR; SIGMA keeps the old rule). Off: the old rules. Needs Character Table and Ray Start.");
 		}
+		DrawExtraRanksItem();  // (R6, D9-55) alphabetical: after Clothing, before Fog This Frame
 		DrawFamilyItem(Family::kFogThisFrame);
 		DrawFamilyItem(Family::kFoliageFur);
 		ImGui::Checkbox("New Rules: Hair (R3)", &settings.NewRuleHair);

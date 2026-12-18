@@ -8,7 +8,7 @@ namespace
 {
 	/// Whether this build carries the family's producer (spec-r6-r8 5, the steps). A family whose producer is not built yet never runs and says so.
 	constexpr bool kBuilt[static_cast<std::size_t>(RayTracing::Family::kCount)] = {
-		false,  // R6 light selection: steps 4 - 5
+		true,   // R6 light selection: the producer (R6Producer), t57 U = 1, PointResolveCS
 		false,  // R7 foliage and fur: steps 2 - 3
 		false,  // R7 characters beyond the limit: step 6
 		true,   // R8 fog this frame: step 7
@@ -44,6 +44,18 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 		if (waterSurfFailed)
 			return "its water surface shaders could not be made (see the log)";
 	}
+	if (a_family == Family::kLightSelection) {
+		// (R6) The producer writes the point trace's table: it needs the point lights traced, the remainder ratio (the group's estimate) and its own
+		// band texture / resolve pass.
+		if (!loaded || !settings.Enabled || status == Status::Unavailable || status == Status::Failed)
+			return "Ray Tracing is off or not available";
+		if (!PointLightsOn())
+			return settings.PointLights ? "Point Light Shadows switched itself off (see its status)" : "Point Light Shadows is switched off";
+		if (pointRemFailed)
+			return "the remainder ratio (Remainder Ray) failed this session (see the log)";
+		if (pointR6Fault)
+			return pointR6Fault;
+	}
 	return nullptr;
 }
 
@@ -52,6 +64,8 @@ std::uint32_t RayTracing::FamilyBits() const
 	std::uint32_t bits = 0;
 	if (FamilyRuns(Family::kLightSelection)) {
 		bits |= RayTracingFamilies::kFamLightSelection;
+		if (settings.NewRuleExtraRanksNoCrowd)
+			bits |= RayTracingFamilies::kFamExtraNoCrowd;  // (R6, D9-55)
 		if (settings.SpeculativeSplitRemainder)
 			bits |= RayTracingFamilies::kFamSplitRemainder;
 	}
@@ -100,6 +114,28 @@ void RayTracing::DrawFamilyItem(Family a_family)
 		}
 	}
 	const char* why = FamilyWhyNot(a_family);
+	if (!why && a_family == Family::kLightSelection) {
+		// (R6) Running = this frame's point table came from the new selection (the header carries its bit); else why it waits.
+		if (pointR6ThisFrame) {
+			const auto& c = pointR6.Counts();
+			ImGui::TextWrapped("Status: running: this frame's point lights are chosen by importance (%u valid, %u in the table, %u more in the shared shadow estimate, %u past both).",
+				c.candidates, c.table, c.groupOnly, c.capLights);
+			if (c.userExcluded || c.beyondDistance)
+				ImGui::TextWrapped("  Left out by your settings: %u player / spell lights (Player / Spell-Effect Lights Cast RT Shadows off: old shadows), %u past Max Distance "
+								   "(no ray of their own: they read the shared estimate).",
+					c.userExcluded, c.beyondDistance);
+			if (pointResolveFailedThisFrame)
+				ImGui::TextWrapped("  Band blend did not run this frame (%s): slots shown as traced, without the blend (%llu frames this session).",
+					pointResolveFailWhy ? pointResolveFailWhy : "unknown", static_cast<unsigned long long>(pointResolveFailures));
+			else if (pointResolveFailures)
+				ImGui::TextWrapped("  Band blend failed on %llu frames this session (last: %s).", static_cast<unsigned long long>(pointResolveFailures),
+					pointResolveFailWhy ? pointResolveFailWhy : "unknown");
+			ImGui::TextWrapped("  No effect while this runs (the fades and the band replace them): Give to Nearby Fires (+ Smooth Hand-overs), Window Fill Lights: "
+							   "Only Strong Ones, Window Fills After Candles, Steady Light Shadows and its parts, Light Merge Distance.");
+		} else
+			ImGui::TextWrapped("Status: running, idle this frame: no point light trace (no traced point light in view, or a loading screen).");
+		return;
+	}
 	ImGui::TextWrapped("Status: %s.", why ? std::format("not running: {}", why).c_str() : "running");
 	if (!why) {
 		const std::string detail = R8StatusDetail(a_family);  // (R8) what ran last frame
@@ -141,4 +177,21 @@ void RayTracing::DrawSpeculativeItems()
 		ImGui::Text("  a dim group, each with its own shadow estimate (one more ray per pixel).");
 	}
 	DrawSpeculativeStatus(settings.SpeculativeSplitRemainder, Family::kLightSelection, "Light Selection");
+}
+
+void RayTracing::DrawExtraRanksItem()
+{
+	// (R6, D9-55) A/B: the extra ranks past K (slots 4 - 5, and past the slot count) with or without the crowding test (TracePointLightsCS r6Crowd).
+	ImGui::Checkbox("New Rules: Extra Ranks Without Crowding Test (R6)", &settings.NewRuleExtraRanksNoCrowd);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("Off (default): with Light Selection, a light past the shadow slot count gets an extra traced slot only where it is a real share of");
+		ImGui::Text("  the pixel's point light (the crowding test). On: every light past the slot count that clears the floor gets one (more rays, a");
+		ImGui::Text("  slower point light pass). Changing it does not recompile shaders.");
+	}
+	if (const char* why = FamilyWhyNot(Family::kLightSelection))
+		ImGui::TextWrapped("Status: neither runs: New Rules: Light Selection does not run (%s).", why);
+	else if (!pointR6ThisFrame)
+		ImGui::TextWrapped("Status: idle this frame: no point light trace. When it traces: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test" : "extra ranks with the crowding test");
+	else
+		ImGui::TextWrapped("Status: running: %s.", settings.NewRuleExtraRanksNoCrowd ? "extra ranks without the crowding test (uncapped)" : "extra ranks with the crowding test");
 }

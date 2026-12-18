@@ -1584,7 +1584,7 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 #if !defined(PL_HAIR_PASS)
 groupshared float3 gsMin[64];
 groupshared float3 gsMax[64];
-groupshared uint gsMask[2];
+groupshared uint gsMask[4];  // [0 - 1] the table's sources, (R6) [2 - 3] the group-only sources (kFamGroupRecord)
 groupshared uint gsOpening[64];  // (53am) the probe group's ray codes (OpeningProbe), packed after the first barrier
 
 // (53am) Softness From the Opening: one probe ray (thread a_i of probe group j) of the record pr = Sources[kOpeningProbeBase + j]:
@@ -1649,8 +1649,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint gi : SV_GroupIndex)
 {
+	// (R6) Under the family bit the wall-test area holds the group-only sources (kFamGroupRecord): no wall test.
+	const uint famBits = Sources[kFamHeaderRecord].Info.x;
+	const uint groupScan = (famBits & kFamLightSelection) != 0u ? min(asuint(Sources[kFamHeaderRecord].PosRadius.x), kFamGroupRecords) : 0u;
 	// (53s) Merge Far Lights: Not Through Walls: the first group answers this frame's wall tests (kPairRecordBase), one per thread.
-	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords) {
+	if (dtid.x < 8u && dtid.y < 8u && gi < kPairRecords && (famBits & kFamLightSelection) == 0u) {
 		const PLSource pr = Sources[kPairRecordBase + gi];
 		if (pr.Info.x != 0u) {
 			const float3 pd = pr.Atten.xyz - pr.PosRadius.xyz;
@@ -1727,7 +1730,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// The group's box, then the sources whose sphere reaches it.
 	gsMin[gi] = valid ? P : float3(1e30, 1e30, 1e30);
 	gsMax[gi] = valid ? P : float3(-1e30, -1e30, -1e30);
-	if (gi < 2u)
+	if (gi < 4u)
 		gsMask[gi] = 0u;
 	GroupMemoryBarrierWithGroupSync();
 	// (53am) The probe group's words: token, then three 10-bit ray codes per word (BeamOpening.h Unpack).
@@ -1754,6 +1757,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const float3 e = c - src.PosRadius.xyz;
 		if (src.Atten.w > 0.0 && dot(e, e) < src.PosRadius.w * src.PosRadius.w)
 			InterlockedOr(gsMask[gi >> 5], 1u << (gi & 31u));
+	}
+	// (R6) The group-only sources reaching the box (same test).
+	if (gi < groupScan && gsMin[0].x <= gsMax[0].x) {
+		const PLSource gsrc = Sources[kFamGroupRecord + gi];
+		const float3 c = clamp(gsrc.PosRadius.xyz, gsMin[0], gsMax[0]);
+		const float3 e = c - gsrc.PosRadius.xyz;
+		if (gsrc.Atten.w > 0.0 && dot(e, e) < gsrc.PosRadius.w * gsrc.PosRadius.w)
+			InterlockedOr(gsMask[2u + (gi >> 5)], 1u << (gi & 31u));
 	}
 	GroupMemoryBarrierWithGroupSync();
 
@@ -1808,7 +1819,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// needs the remainder ratio (fixed on). Per pixel: the top K by contribution, no stickiness, no body-first rank, no share cut; one floor
 	// (the absolute minimum, raised by the sun gate as a ray budget); every light that holds no slot (engine-map lights, spots and window beams
 	// included) joins the ratio group, a slotted light with its band remainder (p - w) C; the band weights go to PLBand for PointResolveCS.
-	const bool r6 = remainder && (Sources[kFamHeaderRecord].Info.x & kFamLightSelection) != 0u;
+	const bool r6 = remainder && (famBits & kFamLightSelection) != 0u;
+	// (R6, D9-55) the extra ranks past K keep the crowding test (their light holds kExtraShare of the pixel's point light, no memory) unless
+	// New Rules: Extra Ranks Without Crowding Test (kFamExtraNoCrowd, A/B, default off). Without it the extra ranks were traced 5 x as often.
+	const bool r6Crowd = r6 && (famBits & kFamExtraNoCrowd) == 0u;
+	const uint2 maskG = r6 ? uint2(gsMask[2], gsMask[3]) : uint2(0u, 0u);  // (R6) group-only sources of the tile
 	const bool sticky = (flags & kFlagSticky) != 0u && !memoryless && !r6;
 	const uint2 mask = uint2(gsMask[0], gsMask[1]);
 #if defined(PL_DEBUG)
@@ -2019,6 +2034,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	uint bestIdx[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
 	float outC = 0.0;  // (53p) the best contribution that did not make the ranking, and its source
 	uint outIdx = 0u;
+	// (R6) The ratio group's first pass, made by the ranking itself (one Contribution per light, not two): sum of p C over the tile's lights
+	// that light P, and the four largest p C (the set hash). C_x = the strongest contribution without a slot = outC or a ranked entry left
+	// without a slot (below).
+	float r6SumPC = 0.0;
+	float r6TopV[4] = { 0.0, 0.0, 0.0, 0.0 };
+	uint r6TopI[4] = { 0u, 0u, 0u, 0u };
 	float total = 0.0;
 	uint count = 0u;
 	[loop] for (uint word = 0u; word < 2u; ++word)
@@ -2033,6 +2054,23 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			const float contribution = Contribution(src, P, rankN, rankW);  // (47w) the same terms as before, in a function; (47x) NRank / wrap
 			if (contribution <= 0.0)
 				continue;
+			[branch] if (r6)
+			{
+				float tv = float((src.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * contribution;
+				r6SumPC += tv;
+				uint ti = i + 1u;
+				[unroll] for (uint t = 0u; t < 4u; ++t)
+				{
+					if (tv > r6TopV[t]) {
+						const float sv = r6TopV[t];
+						const uint si = r6TopI[t];
+						r6TopV[t] = tv;
+						r6TopI[t] = ti;
+						tv = sv;
+						ti = si;
+					}
+				}
+			}
 			// (47z, kFlagBeamRange) A window beam does not raise the share cut of the pixel's other lights.
 			if (!(beamRange && (src.Info.x & kSourceBeam)))
 				total += contribution;
@@ -2147,6 +2185,62 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		threshold = max(C.Extra.y, sunGate);
 		stickyThreshold = threshold;
 	}
+	// (R6, spec-r6-r8 2.3) C_x and the band weights before any slot ray. The slots-to-be: ranked, at the floor, slots 4 - 5 only with PLWide (the
+	// slot loop's own rules in the new arm). C_x = the strongest contribution without a slot (outC: the best that fell out of the ranking; a
+	// ranked entry under the floor; a group-only source), at least the floor. A slot whose quantized band weight is 0 shows R alone (the resolve
+	// reads w = code / 31), so its own ray has no value in the picture: it is not traced and joins the group with g = p C (cost, step 5 item 4).
+	// The group weights use the quantized w, so the resolve's w and the group's (p - w) C match exactly (the 2.3 expectation identity).
+	float r6Cx = 0.0;
+	float r6SumGO = 0.0;  // the group-only sources' sum of p C
+	uint r6Band = 0u;     // 6 x 5-bit quantized w of the planned slots
+	[branch] if (r6)
+	{
+		float cxr = outC;
+		[unroll] for (uint ck = 0u; ck < 6u; ++ck)
+		{
+			const bool planned = bestIdx[ck] != 0u && bestC[ck] >= threshold && (ck < 4u || wide) && (ck < K || !r6Crowd || bestC[ck] >= total * kExtraShare);
+			if (bestIdx[ck] != 0u && !planned)
+				cxr = max(cxr, bestC[ck]);
+		}
+		[loop] for (uint gw = 0u; gw < 2u; ++gw)
+		{
+			uint gbits = maskG[gw];
+			[loop] while (gbits != 0u)
+			{
+				const uint gbit = firstbitlow(gbits);
+				gbits &= gbits - 1u;
+				const uint gIndex = kFamGroupRecord + gw * 32u + gbit;
+				const PLSource gsrc = Sources[gIndex];
+				const float gc = max(Contribution(gsrc, P, rankN, rankW), 0.0);
+				if (gc <= 0.0)
+					continue;
+				cxr = max(cxr, gc);
+				float tv = float((gsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * gc;
+				r6SumGO += tv;
+				uint ti = gIndex + 1u;
+				[unroll] for (uint t = 0u; t < 4u; ++t)
+				{
+					if (tv > r6TopV[t]) {
+						const float sv = r6TopV[t];
+						const uint si = r6TopI[t];
+						r6TopV[t] = tv;
+						r6TopI[t] = ti;
+						tv = sv;
+						ti = si;
+					}
+				}
+			}
+		}
+		r6Cx = max(cxr, threshold);
+		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
+		{
+			[branch] if (bestIdx[bk] != 0u && bestC[bk] >= threshold && (bk < 4u || wide) && (bk < K || !r6Crowd || bestC[bk] >= total * kExtraShare))
+			{
+				const float pk = float((Sources[bestIdx[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
+				r6Band |= min(uint(round(FamBandWeight(bestC[bk], r6Cx, pk) * 31.0)), 31u) << (5u * bk);
+			}
+		}
+	}
 	const bool beamSample = ((p.x & 3) | (p.y & 3)) == 0;  // (46g) 1 of 16 pixels feeds the beam counters
 	uint rays = (((flags & kFlagRtSurface) && !probeShared) ? 1u : 0u) + bodyProbeRays;  // (46y) the surface probe above; (53v) the receiver probe
 	const bool beamSmooth = (flags & kFlagBeamSmooth) != 0u;  // (48a)
@@ -2237,7 +2331,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[branch] if (k >= K)
 		{
 			const bool wasHere = !memoryless && (any(prevIdx == bestIdx[k]) || any(prevIdx2 == bestIdx[k]));  // (50n) never with Memoryless
-			if (!firstK && !r6 && bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare))  // (R6) no share cut: the floor above
+			if (!firstK && (r6 ? (r6Crowd && bestC[k] < total * kExtraShare) : bestC[k] < total * (wasHere ? kExtraShare * 0.5 : kExtraShare)))  // (R6) crowding test unless kFamExtraNoCrowd
 				continue;
 			if (k >= 4u) {
 				extraWideWant = true;
@@ -2247,6 +2341,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			extraUsed = true;
 			softStart = max(softStart, total * kExtraShare);
 		}
+		// (R6) Band weight 0: the picture shows R alone for this light, so no ray (it joins the ratio group unslotted).
+		if (r6 && ((r6Band >> (5u * k)) & 31u) == 0u)
+			continue;
 #if defined(PL_DEBUG)
 		g_dbgLight = g_dbgProbePx ? k : 0xFFFFFFFFu;
 		DbgLightStore(1u, firstK ? kPLStatusFirst : 0u);
@@ -2405,95 +2502,46 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// p x smoothstep(C_x, 1.5 C_x, C) (FamBandWeight; C_x = the strongest contribution without a slot, at least the floor). Shown light
 	// sum(w C V_slot) + R sum(g) has the expectation sum(C V) for every w (with all p = 1): the band blends two unbiased estimators. p = the
 	// source's presence (keep byte, Info.x bits 16 - 23, written by the R6 producer). One ray, CDF over g (Heitz, Hill, McGuire 2018), as the old
-	// arm. Under the floor (the absolute minimum, or the sun gate as a ray budget) no sample (y = 0: Lighting keeps its unanswered path, U = 0 until the resolve pass lands).
+	// arm. Under the floor (the absolute minimum, or the sun gate as a ray budget) no sample (y = 0). Group-only sources (records kFamGroupRecord.., the lights past the table) join the group and the pick: every valid light is in the table or the ratio (P5).
 	// z hashes only the lights holding more than 25 % of the group (it changes smoothly with the band). The band weights go to PLBand.
 	[branch] if (r6)
 	{
 		float4 rem = float4(1.0, 0.0, 0.0, 1.0);
-		// Pass 1: C_x and the unslotted lights' weight.
-		float cx = 0.0;
-		float sumU = 0.0;
-		float topG[3] = { 0.0, 0.0, 0.0 };
-		uint topI[3] = { 0u, 0u, 0u };
-		[loop] for (uint xw = 0u; xw < 2u; ++xw)
-		{
-			uint xbits = mask[xw];
-			[loop] while (xbits != 0u)
-			{
-				const uint xbit = firstbitlow(xbits);
-				xbits &= xbits - 1u;
-				const uint xi = xw * 32u + xbit;
-				const uint xid = xi + 1u;
-				if (idxA[0] == xid || idxA[1] == xid || idxA[2] == xid || idxA[3] == xid || idxA[4] == xid || idxA[5] == xid)
-					continue;
-				const PLSource xsrc = Sources[xi];
-				const float xc = max(Contribution(xsrc, P, rankN, rankW), 0.0);
-				if (xc <= 0.0)
-					continue;
-				cx = max(cx, xc);
-				const float xg = float((xsrc.Info.x >> 16u) & 0xFFu) * (1.0 / 255.0) * xc;
-				sumU += xg;
-				// the three largest weights (the set hash)
-				float tg = xg;
-				uint ti = xid;
-				[unroll] for (uint t = 0u; t < 3u; ++t)
-				{
-					if (tg > topG[t]) {
-						const float sg = topG[t];
-						const uint si = topI[t];
-						topG[t] = tg;
-						topI[t] = ti;
-						tg = sg;
-						ti = si;
-					}
-				}
-			}
-		}
-		cx = max(cx, threshold);
-		// The slots' band weights and their remainders.
-		float wBand[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+		// The group's weight: sum(p C) over the tile's lights (the ranking's pass) and the group-only sources, minus each slot's band share w C,
+		// so the slotted lights count (p - w) C and the others p C (2.3), w = the quantized band weight (r6Band, also what the resolve reads).
+		// A planned slot left without a ray (band 0, or the slot loop's own skips) is unslotted: w = 0.
 		float gSlot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
-		float sumG = sumU;
+		float sumG = r6SumPC + r6SumGO;
 		uint band = 0u;
 		[unroll] for (uint bk = 0u; bk < 6u; ++bk)
 		{
 			[branch] if (idxA[bk] != 0u)
 			{
+				const uint code = (r6Band >> (5u * bk)) & 31u;
+				const float wq = float(code) * (1.0 / 31.0);
 				const float pk = float((Sources[idxA[bk] - 1u].Info.x >> 16u) & 0xFFu) * (1.0 / 255.0);
-				wBand[bk] = FamBandWeight(bestC[bk], cx, pk);
-				gSlot[bk] = FamGroupWeight(bestC[bk], pk, wBand[bk]);
-				sumG += gSlot[bk];
-				band |= min(uint(round(wBand[bk] * 31.0)), 31u) << (5u * bk);
-				float tg = gSlot[bk];
-				uint ti = idxA[bk];
-				[unroll] for (uint t = 0u; t < 3u; ++t)
-				{
-					if (tg > topG[t]) {
-						const float sg = topG[t];
-						const uint si = topI[t];
-						topG[t] = tg;
-						topI[t] = ti;
-						tg = sg;
-						ti = si;
-					}
-				}
+				gSlot[bk] = FamGroupWeight(bestC[bk], pk, wq);
+				sumG -= wq * bestC[bk];
+				band |= code << (5u * bk);
 			}
 		}
+		sumG = max(sumG, 0.0);
 		PLBand[p] = band;
 		[branch] if (sumG > threshold)
 		{
-			// Pass 2: the CDF walk in the same order (unslotted: p C; slotted: their g).
+			// The CDF walk (Heitz, Hill, McGuire 2018): the table's lights in mask order (slotted: their g; others: p C), then the group-only
+			// sources (p C). Source id = record + 1.
 			const float target = RemainderPick(uint2(p), PLFrame(), (flags & kFlagBlueNoise) != 0u) * sumG;
 			float acc = 0.0;
-			uint pick = 0u;  // source + 1
-			[loop] for (uint pw = 0u; pw < 2u; ++pw)
+			uint pick = 0u;  // record + 1
+			[loop] for (uint pw = 0u; pw < 4u; ++pw)
 			{
-				uint pbits = mask[pw];
+				uint pbits = pw < 2u ? mask[pw] : maskG[pw - 2u];
 				[loop] while (pbits != 0u)
 				{
 					const uint pbit = firstbitlow(pbits);
 					pbits &= pbits - 1u;
-					const uint pIndex = pw * 32u + pbit;
+					const uint pIndex = pw < 2u ? pw * 32u + pbit : kFamGroupRecord + (pw - 2u) * 32u + pbit;
 					const uint pid = pIndex + 1u;
 					float pg = -1.0;
 					[unroll] for (uint sk = 0u; sk < 6u; ++sk)
@@ -2544,11 +2592,20 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				const bool shadowed = blocked && !skip;
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
 				rem.y = 1.0;
+				// The set hash: the lights holding more than 25 % of the group (at most three). Slotted: their g; the others from the four largest
+				// p C (a light past those four can exceed 25 % only when four slotted lights with larger p C keep little g: not hashed, by design).
 				uint setHash = 0u;
-				[unroll] for (uint hs = 0u; hs < 3u; ++hs)
+				[unroll] for (uint hk = 0u; hk < 6u; ++hk)
 				{
-					if (topI[hs] != 0u && topG[hs] > 0.25 * sumG)
-						setHash ^= PcgHash(topI[hs] * 0x9E3779B9u);
+					if (idxA[hk] != 0u && gSlot[hk] > 0.25 * sumG)
+						setHash ^= PcgHash(idxA[hk] * 0x9E3779B9u);
+				}
+				[unroll] for (uint hs = 0u; hs < 4u; ++hs)
+				{
+					const uint hid = r6TopI[hs];
+					const bool slotted = hid != 0u && (idxA[0] == hid || idxA[1] == hid || idxA[2] == hid || idxA[3] == hid || idxA[4] == hid || idxA[5] == hid);
+					if (hid != 0u && !slotted && r6TopV[hs] > 0.25 * sumG)
+						setHash ^= PcgHash(hid * 0x9E3779B9u);
 				}
 				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;

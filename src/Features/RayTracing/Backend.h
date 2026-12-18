@@ -502,6 +502,13 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
 	inline constexpr std::uint32_t kPointPairWordBase = 192;    // (53s) TracePointLightsCS kPairWordBase (free words 192 - 255 of the counter)
+	// (R6, spec-r6-r8 2.3 "lights past the table also read R") Under the header's kFamLightSelection the wall-test area (deleted from the new
+	// arm) holds the GROUP-ONLY sources: the valid lights past the table, strongest first, full GpuSource records (keep byte = presence, strength
+	// byte 0), passed in PointLightInput::pairs. They never take a slot (no PLIdx id, no tag source, no denoiser history); they join the ratio
+	// group (weight p C) and its CDF pick. Their count is the header record's PosRadius.x (uint bits, 0 - kPointGroupRecords). The trace skips
+	// the wall test under the family bit. TracePointLightsCS / RayLibFamilies.hlsli kFamGroupRecord / kFamGroupRecords.
+	inline constexpr std::uint32_t kPointGroupRecord = kPointPairRecord;  // 65
+	inline constexpr std::uint32_t kPointGroupRecords = kPointPairs;      // 64
 	inline constexpr std::uint32_t kPointOpeningProbeRecord = 129;  // (53am) TracePointLightsCS kOpeningProbeBase (after the wall tests)
 	inline constexpr std::uint32_t kPointOpeningProbes = 2;         // (53am) TracePointLightsCS kOpeningProbeSlots (= BeamOpening kProbeSlots)
 	inline constexpr std::uint32_t kPointOpeningRecord = 131;       // (53am) TracePointLightsCS kOpeningRecordBase (+ the source slot)

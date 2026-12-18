@@ -735,6 +735,7 @@ namespace Util::FrameTrace
 			std::int64_t kcKept = -1, kcSwitches = -1, kcLost = -1, kcCaught = -1;
 			float sunCascadeGpuMs = -1.0f;
 			std::uint32_t selMirrorMismatch = 0;
+			std::int64_t r6Enter = -1, r6Leave = -1, r6FadeDropped = -1, r6CapLights = -1;  // (R6) New Rules: Light Selection, since the previous row
 			DetailSample detail;  // (54h)
 			ContextTiming::Frame context;  // (54k)
 			int traceMode = 0;             // (54k) trace_mode
@@ -1423,6 +1424,8 @@ namespace Util::FrameTrace
 				out << "#   start-end/units per texel. gp_* is the GPU time of the row's own frame; ph_* / opq_* GPU, dn_*, opq_pixels and grass_instances_drawn are the\n";
 				out << "#   newest result on that row, a few frames old. The first rows (timers not delivered yet) and gp_* of the last ones are -1.\n";
 				out << "#   GPU gap / idle of a frame = gpu_elapsed_ms - gpu_work_ms; untracked GPU = gpu_work_ms - gp_total_gpu_ms.\n";
+				out << "# (R6) r6_enter / r6_leave = lights that entered / left the New Rules: Light Selection table, r6_fade_dropped = fading lights dropped for a\n";
+				out << "#   stronger new one, summed since the previous row; r6_cap_lights = valid lights beyond the table and its group records (mean per selection); -1 = not running.\n";
 				out << "# (54k) ctx_* = D3D11 immediate-context calls nothing timed before, ms per kind: shader binds, constant buffers, shader resources + UAVs, samplers,\n";
 				out << "#   input assembler, output merger, rasterizer + stream output, queries (Begin / End / SetPredication), other (ClearState, command lists, DrawAuto,\n";
 				out << "#   CopyStructureCount, SetResourceMinLOD); ctx_calls = how many; ctx_world_ms = of which inside eng_world_ms (not in world_driver_ms). None of it is\n";
@@ -1534,7 +1537,8 @@ namespace Util::FrameTrace
 					out << ",opq_" << row.shortName << "_gpu_ms,opq_" << row.shortName << "_draws";
 				out << ",kc_kept,kc_switches,kc_lost,kc_caught,sun_cascade_gpu_ms,sel_mirror_mismatch";  // (54g) the last ones now
 				ForEachDetailColumn(DetailSample{}, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54h)
-				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k) the last ones now
+				ForEachContextColumn(ContextTiming::Frame{}, 0, [&out](const auto& a_name, const std::string&) { out << "," << a_name(); });  // (54k)
+				out << ",r6_enter,r6_leave,r6_fade_dropped,r6_cap_lights";  // (R6)
 				out << ",fog_sync_gpu_ms,fog_age,fog_ratio_used,fog_lit_cells,water_unanswered,water_lit_pixels,water_unanswered_pixels,"
 				       "water_surface_cpu_ms,water_surface_copy_ms,water_surface_copy_kb,water_surface_gpu_ms,water_surface_shapes";  // (R8)
 				out << ",r9_bits,r9_tilesmooth_gpu_ms,pv2_mv_px,pv2_mv_l1,pv2_mv_l3,pv2_mv_l7,pv2_mv_l15,pv2_mvc_l1,pv2_st_l1,pv2_gap_mv,pv2_gap_st,pv2_clip_mv,"
@@ -1842,7 +1846,8 @@ namespace Util::FrameTrace
 						extra += ',';
 						extra += a_value;
 					});
-					// (R8 telemetry) Fog This Frame / Water This Frame, after the (54k) columns (the old last ones).
+					extra += std::format(",{},{},{},{}", r.r6Enter, r.r6Leave, r.r6FadeDropped, r.r6CapLights);  // (R6) after the (54k) columns
+					// (R8 telemetry) Fog This Frame / Water This Frame, after the (R6) columns.
 					extra += std::format(",{:.3f},{},{:.4f},{},{},{},{},{:.3f},{:.3f},{:.1f},{:.3f},{}", r.rt.fogSyncGpuMs, r.rt.fogAge, r.rt.fogRatioUsed, r.rt.fogLitCells,
 						r.rt.waterUnanswered, r.rt.waterLitPixels, r.rt.waterUnansweredPixels, r.rt.waterSurfCpuMs, r.rt.waterSurfCopyMs, r.rt.waterSurfCopyKb,
 						r.rt.waterSurfGpuMs, r.rt.waterSurfShapes);
@@ -2840,6 +2845,20 @@ namespace Util::FrameTrace
 		/// (47p) The GPU spike watch (runs while the GPU frame timer does: overlay shown or F7 recording). Returns the excess
 		/// over the usual GPU work (0 = no spike) and logs spikes with the time since the previous one and our jobs of that
 		/// frame and the one before; three intervals in a row within 10 % of each other are reported as a periodic interruption.
+		/// (54k follow-up) The spike watch's 64-frame history starts over (recording start, end of a loading screen): the loading screen's or the
+		/// previous scene's frames must not set the usual GPU work (they made false spikes). The periodic-interruption state starts over too.
+		void ResetGpuSpikeWatch()
+		{
+			auto& w = g_spike;
+			w.usualMs = 0.0f;
+			w.recentCount = 0;
+			w.recentHead = 0;
+			w.lastSpikeQpc = 0;
+			w.intervals = {};
+			w.intervalCount = 0;
+			w.periodicLogged = false;
+		}
+
 		float WatchGpuSpike(uint64_t a_gpuFrameIndex, float a_workMs)
 		{
 			auto& w = g_spike;
@@ -2954,6 +2973,15 @@ namespace Util::FrameTrace
 		// (46n) The post-load window: the first kPassWindowFrames frames after the loading screen closes list
 		// every pass of cs_passes in the trace (frames with cs_passes over kPassSpikeMs always do).
 		bool passWindow = false;
+		{
+			// (54k follow-up) The spike watch's history starts over when a loading screen closes (recording or not: the watch also runs for the overlay).
+			static bool s_spikeLoadingWasOpen = false;
+			auto* ui = globals::game::ui;
+			const bool loadingOpen = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+			if (s_spikeLoadingWasOpen && !loadingOpen)
+				ResetGpuSpikeWatch();
+			s_spikeLoadingWasOpen = loadingOpen;
+		}
 		if (g_recording) {
 			auto* ui = globals::game::ui;
 			const bool loadingOpen = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
@@ -3153,6 +3181,8 @@ namespace Util::FrameTrace
 					r.kcCaught = s.engineRebinds;
 				}
 				r.selMirrorMismatch = RayTracingSelectorMirror::TakeTraceMismatchFrames();  // (54g)
+				if (globals::features::rayTracing.loaded)  // (R6)
+					globals::features::rayTracing.TakeR6TraceCounters(r.r6Enter, r.r6Leave, r.r6FadeDropped, r.r6CapLights);
 				{
 					const auto detailIn = DetailTiming::Current();
 					const bool overlayShown = DetailTiming::OverlayShown(detailIn);
@@ -3345,6 +3375,9 @@ namespace Util::FrameTrace
 		g_recordStart = Now();
 		g_recordEnd = g_recordStart + static_cast<int64_t>(static_cast<double>(std::clamp(a_seconds, 1.0f, 600.0f)) * static_cast<double>(g_frequency));
 		Util::LightRegistry::Get().OnTraceStart();  // (S2.1-fix) lr_* columns count from the first row of this trace
+		if (globals::features::rayTracing.loaded)
+			globals::features::rayTracing.ResetR6TraceCounters();  // (R6) r6_* count from the first row of this trace
+		ResetGpuSpikeWatch();  // (54k follow-up) the usual GPU work is learned again from this trace's frames
 		g_recording = true;
 		{
 			const auto location = CurrentLocation();

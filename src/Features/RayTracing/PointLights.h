@@ -12,6 +12,11 @@ namespace RE
 	class BSLight;
 }
 
+namespace RayTracingR6
+{
+	class Producer;  // (R6) R6Producer.h: writes the Selector's per-frame outputs while New Rules: Light Selection runs
+}
+
 /**
  * @brief (46b) Ray-traced point-light shadows: the per-frame CPU selection of shadow sources.
  *
@@ -608,6 +613,9 @@ namespace RayTracingPointLights
 		}
 
 	private:
+		/// (R6, specs\spec-r6-r8.md 2.2) New Rules: Light Selection fills this Selector's per-frame outputs (tags, mask entries, slot motion, beams,
+		/// fill emitter bytes, emitter slots, stats) in place of Select, so every consumer reads them unchanged. Engine build only (R6Producer.cpp).
+		friend class RayTracingR6::Producer;
 		std::vector<MaskEntry> maskEntries_;
 		struct Slot
 		{
