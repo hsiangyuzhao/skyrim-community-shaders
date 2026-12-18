@@ -4932,6 +4932,24 @@ namespace RayTracingRT
 		attrCopyBytes_ = 0;
 	}
 
+	void Backend::RecordWorldSurfGrowth(ID3D12GraphicsCommandList4* a_list)
+	{
+		// The pending bigger buffer takes over: copy the old content (every range keeps its offset), retire the old buffer (as RecordAttributeGrowth).
+		if (!worldSurfNext_ || !worldSurf_ || !a_list)
+			return;
+		D3D12_RESOURCE_BARRIER before[2] = { Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE),
+			Transition(worldSurfNext_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST) };
+		a_list->ResourceBarrier(2, before);
+		a_list->CopyBufferRegion(worldSurfNext_.Get(), 0, worldSurf_.Get(), 0, worldSurfLiveBytes_);
+		D3D12_RESOURCE_BARRIER after[2] = { Transition(worldSurf_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+			Transition(worldSurfNext_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) };
+		a_list->ResourceBarrier(2, after);
+		Retire(worldSurf_, 0, nullptr);
+		worldSurf_ = std::move(worldSurfNext_);
+		worldSurfNext_.Reset();
+		worldSurfLiveBytes_ = worldSurfBytes_;
+	}
+
 	std::uint32_t Backend::BuildQueued(ID3D12GraphicsCommandList4* a_list, std::uint32_t a_budget, std::size_t a_maxBuilds, std::int64_t a_deadline)
 	{
 		std::uint32_t built = 0;
