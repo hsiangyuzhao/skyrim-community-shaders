@@ -306,7 +306,6 @@ namespace RayTracingSceneCore
 		bool materials = false;
 		bool pbrMaterials = false;
 		bool leafCopy = false;
-		bool vertexNormals = false;  // (fix54m F4) SceneConfig::vertexNormals
 	};
 	/// What one shape asks for: its facts. emission / truePbr / retain are read only where the row uses them.
 	struct MaterialRequest
@@ -350,6 +349,7 @@ namespace RayTracingSceneCore
 		bool vertexColors = false;
 		bool treeVertexColors = false;
 		bool leafCopy = false;
+		bool vertexNormals = false;  // (fix54m F4) SceneConfig::vertexNormals
 	};
 	struct AlphaCaptureStats
 	{
