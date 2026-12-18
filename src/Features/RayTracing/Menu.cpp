@@ -579,6 +579,33 @@ void RayTracing::DrawObjectRows()
 			ImGui::Text("Refreshes so far: face %u, body %u, changed identity %u; updated in place %u, re-captured with the material kept %u.", ch.refreshFace,
 				ch.refreshBody, ch.refreshSig, ch.refreshInPlace, ch.refreshKeptMaterial);
 		}
+		// (54m) Characters: Sync Faces Every Frame.
+		ImGui::Checkbox("Characters: Sync Faces Every Frame", &settings.CharFaceSync);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On (default, 54m): the ray-traced copy of a face follows its expression and lip movement every frame it changes, so the");
+			ImGui::Text("  shadows and AO on lips, teeth and cheeks match the face you see while a character talks. For the player and for NPCs");
+			ImGui::Text("  traced with all their parts (nearby); farther NPCs keep the old, slower refresh. At most about 65,000 face vertices are");
+			ImGui::Text("  sent per frame, nearest face first (a face that had to wait goes earlier next frame), so many talking NPCs cannot cause a");
+			ImGui::Text("  spike. Needs Character Refresh: Update in Place. Cost in F7: rt_ch_face_* columns.");
+			ImGui::Text("Off: 54l (a changed face is refreshed at most every 64 frames, one shape per frame).");
+		}
+		{
+			const auto& ch = characters.GetStats();
+			std::string line;
+			if (!settings.CharFaceSync)
+				line = "Face sync: off";
+			else if (!settings.Enabled || !settings.Characters)
+				line = "Face sync: not running (characters are not ray traced)";
+			else if (!settings.CharRefreshInPlace)
+				line = "Face sync: not running (needs Character Refresh: Update in Place)";
+			else if (ch.faceChecked == 0)
+				line = "Face sync: running, no face near you to follow now";
+			else
+				line = std::format("Face sync: {} faces followed, {} synced this frame ({} vertices, {} waiting); last sync {} frames ago; CPU {:.3f} + {:.3f} ms",
+					ch.faceChecked, ch.faceSynced, ch.faceSyncedVertices, ch.faceDeferred,
+					ch.faceLastSyncFrame == 0 ? std::string("never") : std::to_string(characters.Frame() - ch.faceLastSyncFrame), ch.faceReadMs, ch.faceApplyMs);
+			ImGui::TextDisabled("%s", line.c_str());
+		}
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}

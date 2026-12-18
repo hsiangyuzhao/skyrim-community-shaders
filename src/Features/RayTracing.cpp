@@ -1851,6 +1851,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetBonesTolerant(PerfOptions::settings.RtBonesTolerant);  // (47p)
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
+	characters.SetFaceSync(settings.CharFaceSync);                        // (54m)
 	characters.SetSplitCarried(NewCharacterTable());  // (R2)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
@@ -3684,6 +3685,17 @@ void RayTracing::PublishCpuSplit()
 			detail.chRefreshBody = static_cast<int>(ch.refreshBodyNow);
 			detail.chRefreshSig = static_cast<int>(ch.refreshSigNow);
 			detail.chChangeGroupBuilds = static_cast<int>(sk.groupChangeBuildsLastFrame);
+			if (settings.CharFaceSync) {  // (54m)
+				detail.chFaceChecked = static_cast<int>(ch.faceChecked);
+				detail.chFaceChanged = static_cast<int>(ch.faceChanged);
+				detail.chFaceSynced = static_cast<int>(ch.faceSynced);
+				detail.chFaceDeferred = static_cast<int>(ch.faceDeferred);
+				detail.chFaceVertices = static_cast<int>(ch.faceSyncedVertices);
+				detail.chFaceKb = static_cast<float>(ch.faceSyncedVertices) * sizeof(RayTracingRT::SkinVertex) / 1024.0f;
+				detail.chFaceReadMs = ch.faceReadMs;
+				detail.chFaceApplyMs = ch.faceApplyMs;
+			}
+			detail.skinRestUploads = static_cast<int>(sk.restUploadsLastFrame);
 		}
 		if (activeThisFrame && settings.ReflectionsMode != 0) {  // (53k)
 			detail.reflShadeLamps = shadeLastFrame ? static_cast<int>(shadeLampCount) : -1;

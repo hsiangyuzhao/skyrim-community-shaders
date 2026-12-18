@@ -304,6 +304,10 @@ namespace Util::FrameTrace
 		// member list (not the periodic ones); the reflection shading's lamp count (of LLF's list), One Frame Late used (1) / waited (0), the
 		// land prep traced only near last frame's screen misses (1 / 0). -1 = not run.
 		int chRefreshFace = -1, chRefreshBody = -1, chRefreshSig = -1, chChangeGroupBuilds = -1;
+		// (54m) Sync Faces Every Frame (-1 = not run): faces followed, changed, synced, left for the vertex budget, synced vertices, upload KB
+		// (32 bytes a vertex), CPU ms of the reads (summed over the read lanes) and of the uploads; the backend's rest uploads recorded last frame.
+		int chFaceChecked = -1, chFaceChanged = -1, chFaceSynced = -1, chFaceDeferred = -1, chFaceVertices = -1, skinRestUploads = -1;
+		float chFaceKb = -1.0f, chFaceReadMs = -1.0f, chFaceApplyMs = -1.0f;
 		int reflShadeLamps = -1, reflShadeLampsAll = -1, reflLate = -1, reflMissMask = -1;
 		// (53o) The RT reflection shading / screen readout over the last 2 s: geometric and arithmetic mean, share at the 16x limit, sun-shadow
 		// disagreement (%), and per class ("T0.31/0.29 S.. C.. O.. H.. W.."; not PBR / PBR; - = too few samples). -1 / "-" = none.

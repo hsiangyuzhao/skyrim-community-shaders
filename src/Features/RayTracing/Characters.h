@@ -72,6 +72,11 @@ namespace RayTracingCharacters
 	// shape per frame; kContentSamples vertices are sampled per shape on each full scan.
 	inline constexpr std::uint32_t kRefreshMinFrames = 64;
 	inline constexpr std::uint32_t kContentSamples = 16;
+	// (54m) Characters: Sync Faces Every Frame. Faces (BSDynamicTriShape: FaceGen expression / lip-sync morphs) of the player and of NPCs that
+	// keep all their parts (the 47q NPC rule) are read whole every frame, compared with what the ray tracer holds, and a changed one is
+	// uploaded in place that frame (refit with its actor's merged BLAS, as for deforming meshes in production RT). At most this many face
+	// vertices per frame, nearest first (a face that waited is moved up): no spike when many NPCs talk; the rest follow next frame.
+	inline constexpr std::uint32_t kFaceSyncVertexBudget = 64 * 1024;
 	// (47q) The NPC rule: an NPC turns body-only beyond the distance + this, back to all its parts within the distance - this.
 	inline constexpr float kBodyOnlyHysteresis = 105.0f;  // 1.5 m
 
@@ -102,6 +107,13 @@ namespace RayTracingCharacters
 		std::uint32_t refreshFace = 0, refreshBody = 0, refreshSig = 0;
 		std::uint32_t refreshFaceNow = 0, refreshBodyNow = 0, refreshSigNow = 0;
 		std::uint32_t refreshInPlace = 0, refreshKeptMaterial = 0;
+		// (54m) Sync Faces Every Frame, this Update (F7 rt_ch_face_*): faces read and compared, of them changed, uploaded (and their vertices),
+		// left for next frame by the vertex budget; CPU ms of the reads / compares (summed over the read lanes) and of the uploads (this thread);
+		// the frame of the last upload and the total.
+		std::uint32_t faceChecked = 0, faceChanged = 0, faceSynced = 0, faceDeferred = 0;
+		std::uint32_t faceSyncedVertices = 0;
+		float faceReadMs = 0.0f, faceApplyMs = 0.0f;
+		std::uint64_t faceLastSyncFrame = 0, faceSyncedTotal = 0;
 		// Left to the shadow map (totals since the scene was dropped; each distinct shape once).
 		std::uint32_t skipPhysicsOff = 0;  // physics part with the switch off
 		std::uint32_t skipHairOff = 0;     // (45j) hair with Hair on Shadow map
@@ -173,6 +185,11 @@ namespace RayTracingCharacters
 		/// UpdateSkinRest; the shape's next draw is skinned, never reused, until that upload was skinned); a real re-capture's retiring shape names
 		/// its replacement (SkinDraw::supersededBy). Shapes captured while it is on keep their rest vertices on the CPU (backend keepRest).
 		void SetRefreshInPlace(bool a_on) { inPlace_ = a_on; }
+		/// (54m) "Characters: Sync Faces Every Frame" (kFaceSyncVertexBudget). Needs Update in Place (the faces' rest copy). Off: 54l (faces follow
+		/// the 49m sampled refresh only).
+		void SetFaceSync(bool a_on) { faceSync_ = a_on; }
+		[[nodiscard]] bool FaceSync() const { return faceSync_; }
+		[[nodiscard]] std::uint64_t Frame() const { return frame_; }
 		/// (53ac) "Skin Overlay Layers: Not Traced": an alpha-tested shape coincident with an opaque shape of the same actor (RaceMenu body / hand /
 		/// feet / face overlays: alpha-0 or tattoo layers on the body) is left out of the RT scene (OverlayOf). A change re-captures every character.
 		void SetSkipOverlays(bool a_on)
@@ -354,6 +371,14 @@ namespace RayTracingCharacters
 			float twinSamples[RayTracingRT::kHairTwinSamples * 3]{};
 			bool twinSamplesOk = false;
 			bool tinyChecked = false;  // (S1.1 review SF1) the capture asked the tiny-face rule (Drop Tiny Face Parts on, not hair)
+			// (54m) Sync Faces Every Frame: in the sync this frame (set before the reads), this frame's read differs from what the ray tracer
+			// holds, the positions read (scratch; the read lane) and the ones last given to the backend (empty = unknown: the first read syncs),
+			// frames a changed face waited for the budget.
+			bool faceSync = false;
+			bool faceDirty = false;
+			std::vector<float> faceRead;
+			std::vector<float> faceHeld;
+			std::uint32_t faceWait = 0;
 			/// (45j) Hair (legacy HairKind != 0).
 			[[nodiscard]] bool Hair() const { return record.legacyHairKind != 0; }
 			/// HDT physics part that is not hair (legacy).
@@ -399,6 +424,8 @@ namespace RayTracingCharacters
 			double skinBoundOffset[3]{};
 			double skinBoundRadius = 0.0;
 			std::uint32_t staleFrames = 0;  // (50p) D2: consecutive Updates with a stale skeleton
+			float distance = 0.0f;          // (54m) from the eye, this Update (face sync priority)
+			double faceReadMs = 0.0;        // (54m) this frame's face reads / compares (its read lane)
 		};
 		/// (S1.1b) Capture-time hair twins of one actor (spec-s11 section 4): recorded in the shapes' records, not consumed.
 		static void AssignTwins(Actor& a_actor);
@@ -451,6 +478,9 @@ namespace RayTracingCharacters
 		std::int64_t churnWindowStart_ = 0;
 		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
 		bool inPlace_ = true;            // (53k)
+		bool faceSync_ = true;           // (54m)
+		/// (54m) Sync Faces Every Frame: this frame's changed faces uploaded in place, nearest first within kFaceSyncVertexBudget.
+		void SyncFaces(RayTracingRT::Backend& a_backend);
 		bool skipOverlays_ = true;       // (53ac)
 		bool keepMaterials_ = true;      // (53k)
 		bool skinWideBones_ = true;      // (54j)

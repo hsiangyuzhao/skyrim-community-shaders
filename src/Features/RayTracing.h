@@ -710,6 +710,10 @@ public:
 		// morphs) re-uploads the rest positions into the shape's own range (same handle and serial: the next skin + refit picks it up, no
 		// merged build); a real re-capture drops the old shape from the merged BLAS once the new one is uploaded (one build, not two).
 		bool CharRefreshInPlace = true;
+		// (54m) CharFaceSync "Characters: Sync Faces Every Frame" (Objects in Ray Tracing > Characters): faces (FaceGen expression / lip-sync
+		// morphs) of the player and of NPCs traced with all their parts follow every frame they change (Characters::kFaceSyncVertexBudget).
+		// Needs CharRefreshInPlace. Off = 54l.
+		bool CharFaceSync = true;
 		// (53k addendum 3, "RT reflections may be a bit lazy"; each off / at its 53j value = 53j):
 		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
 		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.
