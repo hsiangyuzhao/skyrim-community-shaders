@@ -44,11 +44,18 @@ float RayOriginDepthError(float a_r, float a_rNear)
 static const float kOwnTolerance = 0.75;  // Visibility.hlsli kBodyOnTolBase: the raster / ray tracing mismatch of animated geometry
 static float3 g_ownP = 0.0;               // the pixel's surface point (camera-relative), set with g_roDepthErr
 static float3 g_ownN = 0.0;               // its geometric normal
-static uint g_ownState = 0u;              // 0 not looked up, 1 found, 2 none
-static float3 g_ownPoint = 0.0;
+static uint g_ownState = 0u;              // bits 0 - 1: 0 not looked up, 1 found, 2 none; (D9-56) bit 2 kOwnFront, bit 3 kOwnCut
+static const uint kOwnFront = 4u;         // the view ray meets its front
+static const uint kOwnCut = 8u;           // on an instance with cut-outs (a leaf card: both sides are lit)
+static float g_ownT = 0.0;                // (D9-56) the point's t on the lookup ray (OwnPoint), not the point: fewer registers live across the rays
 static uint3 g_ownId = 0u;                // instance, geometry, triangle
-static bool g_ownFront = false;           // the view ray meets its front
-static bool g_ownCut = false;             // on an instance with cut-outs (a leaf card: both sides are lit)
+
+// The traced surface's own point: the lookup ray's (WorldRestart) at g_ownT, the same expression as the lookup's.
+float3 OwnPoint(float a_tol)
+{
+	const float3 d = normalize(g_ownP);
+	return (g_ownP - d * a_tol) + d * g_ownT;
+}
 
 /// The second start of a ray blocked at a_t (false: the block stands). a_mask: the scene ray's.
 bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
@@ -67,21 +74,26 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 		ray.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, ray);
-		float best = 1e30;
+		// (D9-56) The loop carries the nearest candidate's t, id and two bits only (its point is OwnPoint): the same choice, fewer live registers.
+		float bestT = 1e30;
+		uint3 bestId = 0u;
+		uint bestBits = 0u;  // kOwnFront, kOwnCut
 		while (q.Proceed()) {
 			const float t = q.CandidateTriangleRayT();
-			if (abs(t - tol) < best) {
-				best = abs(t - tol);
-				g_ownPoint = ray.Origin + ray.Direction * t;
-				g_ownState = 1u;
-				g_ownId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-				g_ownFront = q.CandidateTriangleFrontFace();
-				g_ownCut = q.CandidateInstanceID() != 0u;
+			if (abs(t - tol) < abs(bestT - tol)) {
+				bestT = t;
+				bestId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+				bestBits = (q.CandidateTriangleFrontFace() ? kOwnFront : 0u) | (q.CandidateInstanceID() != 0u ? kOwnCut : 0u);
 			}
 		}
+		// Written whether found or not (read only when g_ownState is 1), so the previous values are dead here.
+		g_ownState = bestT < 1e30 ? 1u | bestBits : 2u;
+		g_ownT = bestT;
+		g_ownId = bestId;
 	}
-	if (g_ownState != 1u)
+	if ((g_ownState & 3u) != 1u)
 		return false;
+	const float3 ownPoint = OwnPoint(tol);
 	// An opaque surface that faces away from the light keeps its own shadow. The depth normal tells, or else the traced triangle (at an edge the depth
 	// normal is the neighbour's): the view ray and this ray cross it in opposite senses if the light is on the viewer's side. A cut-out has no dark side
 	// (spec-rt-refactor 3.5, VS25): the game lights both sides of a leaf with its vertex normal.
@@ -92,25 +104,25 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin)
 	{
 		RayDesc through;
 		through.Direction = dir;
-		through.Origin = g_ownPoint - dir * tol;
+		through.Origin = ownPoint - dir * tol;
 		through.TMin = 0.0;
 		through.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 		q.TraceRayInline(Scene, RAY_FLAG_NONE, a_mask, through);
 		while (q.Proceed()) {
 			if (all(uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex()) == g_ownId)) {
-				facing = q.CandidateTriangleFrontFace() != g_ownFront;
+				facing = q.CandidateTriangleFrontFace() != ((g_ownState & kOwnFront) != 0u);
 				found = true;
 				break;
 			}
 		}
 	}
-	if (side <= 0.0 && !g_ownCut && !facing)
+	if (side <= 0.0 && (g_ownState & kOwnCut) == 0u && !facing)
 		return false;
 	// Off the surface by the traced point's error bound, to the light's side of the traced triangle (the camera is on its visible side; without the
 	// triangle's answer, the depth normal's side), and along the ray past a twin whose normal is the other way round.
 	const float3 offSide = found ? -normalize(g_ownP) * (facing ? 1.0 : -1.0) : g_ownN * (side > 0.0 ? 1.0 : -1.0);
-	o_origin = g_ownPoint + (offSide + dir) * g_roTracedErr;
+	o_origin = ownPoint + (offSide + dir) * g_roTracedErr;
 	return true;
 }
 #endif  // RAY_ORIGIN_HLSLI
