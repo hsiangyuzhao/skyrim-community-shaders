@@ -27,6 +27,7 @@ namespace WorldSurfaceLayout
 	inline constexpr std::uint32_t kRecordBytes = 32;
 	inline constexpr std::uint32_t kHeaderWords = 4;
 	inline constexpr float kFlatCos = 0.9999f;  // about 0.8 degrees: closer to the face normal = flat (no lift: Hanika's offset is 0 there)
+	inline constexpr double kLiftFraction = 0.005;  // a corner below a neighbour's tangent plane by more than this x the edge: a lift (8-bit normals: ~0.4 degree noise)
 
 	/// An octahedral snorm16 x 2 normal (CharacterNormals.hlsli OctDecode's inverse, as SkinCharactersCS OctEncode). 0 = no normal.
 	inline std::uint32_t OctEncode(float a_x, float a_y, float a_z)
@@ -77,6 +78,7 @@ namespace WorldSurfaceLayout
 	struct BlockStats
 	{
 		std::uint32_t triangles = 0, records = 0;
+		std::uint32_t noLift = 0;  // curved but never lifted (concave): no record
 	};
 
 	/// The block of one BLAS (words, a multiple of 4), empty when no triangle is curved or the normals do not match the vertices.
@@ -134,6 +136,23 @@ namespace WorldSurfaceLayout
 				flat = flat && f[0] * n[k][0] + f[1] * n[k][1] + f[2] * n[k][2] >= kFlatCos;
 			if (flat)
 				continue;
+			// No lift anywhere on it: every neighbour corner lies on or above each corner's tangent plane (concave or flat within the 8-bit normals'
+			// noise, kLiftFraction of the edge). Hanika's P' is then P itself, and the restarted ray would leave below its own plane into the
+			// surface behind it (blocked there): the shadow stays, as without a record. Only convex (or saddle) triangles get one.
+			bool lifts = false;
+			for (int i = 0; i < 3; ++i)
+				for (int j = 0; j < 3; ++j) {
+					if (i == j)
+						continue;
+					const double d[3] = { p[j][0] - p[i][0], p[j][1] - p[i][1], p[j][2] - p[i][2] };
+					const double len = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+					lifts = lifts || d[0] * n[i][0] + d[1] * n[i][1] + d[2] * n[i][2] < -kLiftFraction * len;
+				}
+			if (!lifts) {
+				if (o_stats)
+					++o_stats->noLift;
+				continue;
+			}
 			mask[(t >> 5) * 2] |= 1u << (t & 31u);
 			++count;
 			auto height = [&](int i, int j) {
