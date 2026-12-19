@@ -568,7 +568,7 @@ float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)
 #if (defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)) && !defined(RT_CHARACTERS)  // (S0.4 round 4) Visibility.hlsli is not included here
 static uint g_visBb = 0u;
 static const uint kVisBbSceneRef = 2u;
-static const float kVisSceneRefPerUnit = 256.0 / 8388608.0;
+static const float kVisSceneRefPerUnit = kRoSceneRefPerUnit;  // (A2) RayOriginTable.hlsli
 #endif
 #if defined(RT_POLICY_SCENE_OFFSET)
 static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay-only: the scene ray's origin shift to the Waechter-Binder offset scale
@@ -1077,7 +1077,7 @@ groupshared float gsT[64];
 			}
 			g_sunTMinKey = code != 0u ? (code & 0xFFFFFFu) : (skinProbed ? kSunTMinAll : 0u);
 			g_sunP = P;
-			g_sunNearOrigin = P + N * kVisNearEps;
+			g_sunNearOrigin = RayOriginAlong(P, N, kVisNearEps);  // (A2) RayOriginTable.hlsli
 		}
 #	if defined(SUN_DEBUG)
 		g_dbgRecvKey = BodyRecvOpaque(g_sunRecv) ? (g_sunRecv.code & 0xFFFFFFu) : 0u;
@@ -1359,7 +1359,7 @@ groupshared float gsT[64];
 			// No traced neighbour at a similar distance (thin geometry, group corner): trace it after all.
 			filled = false;
 			traced = true;
-			origin = SunOrigin(P, N, C.Bias.x + C.Bias.y * dist, L);  // (53ay)
+			origin = SunOrigin(P, N, RayOriginOldBias(C.Bias.x, C.Bias.y, dist), L);  // (53ay)
 #if defined(RT_POLICY_SCENE_OFFSET)
 			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kVisSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
 #endif

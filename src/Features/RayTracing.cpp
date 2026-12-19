@@ -2173,7 +2173,7 @@ bool RayTracing::A2NewPathTwin(const wchar_t* a_path) const
 		return false;
 	static constexpr const wchar_t* kTwins[] = { L"\\AONormalPrepCS.hlsl", L"\\CombineCS.hlsl", L"\\DenoiseSpatialCS.hlsl", L"\\PointDenoiseV2CS.hlsl",
 		L"\\PointDenoiseV2FastCS.hlsl", L"\\PointDenoiseV2FixCS.hlsl", L"\\PointDenoiseV2StabCS.hlsl", L"\\PointRemainderCS.hlsl", L"\\PrepareCS.hlsl",
-		L"\\SigmaPrepCS.hlsl" };
+		L"\\RTAOResolveCS.hlsl", L"\\RTAOTemporalCS.hlsl", L"\\SigmaPrepCS.hlsl" };
 	const std::wstring_view path(a_path);
 	for (const wchar_t* twin : kTwins)
 		if (path.ends_with(twin))

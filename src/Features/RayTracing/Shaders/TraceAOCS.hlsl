@@ -678,8 +678,8 @@ uint2 SwizzledGroup(uint2 a_group)
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
 			// to kSelfGrazeOffset more for a grazing ray.
 			const float3 Noff = Ns;
-			const float3 origin = g_aoRules ? startNew : P + Noff * bias;
-			const float3 origin0 = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
+			const float3 origin = g_aoRules ? startNew : RayOriginAlong(P, Noff, bias);  // (A2) RayOriginTable.hlsli (the old rules' offset)
+			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
 			const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);

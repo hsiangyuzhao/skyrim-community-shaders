@@ -224,7 +224,7 @@ float3 PositionAt(int2 p, float depth)
 }
 
 #if RO_NEW_PATH
-// (A2) The octahedral decoders are Common/OctNormal.hlsli's (OctDecodeSigned, OctDecodeUnorm8): one per storage format.
+// (A2) The octahedral decoders are Common/OctNormal.hlsli's (OctDecodeUnorm11, OctDecodeUnorm8): one per storage format.
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"
 #else  // the old-rule production variants: the former copies (spec-r1-r2 A13), deleted with the old arm
 float3 OctDecode(float2 e)
@@ -234,7 +234,6 @@ float3 OctDecode(float2 e)
 	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
 	return normalize(n);
 }
-#	define OctDecodeSigned(a_e, a_wrapForm) OctDecode(a_e)
 #	define OctDecodeUnorm8(a_w) OctDecode8(a_w)
 #endif
 
@@ -738,8 +737,12 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #endif
 				// Last frame's smooth normal and roughness (AONormalPrepCS RT_REFLECT): 11 + 11 bits octahedral (0..1 = -1..1), 6 bits
 				// roughness, (53f) 2 bits confidence (0..3), 2 bits density class.
+#if RO_NEW_PATH
+				float3 N = OctDecodeUnorm11(prep);  // (A2) Common/OctNormal.hlsli
+#else
 				const float2 e = float2(prep & 0x7FFu, (prep >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0;
-				float3 N = OctDecodeSigned(e, false);
+				float3 N = OctDecode(e);
+#endif
 				if (dot(N, Ng) < 0.1)
 					N = Ng;  // a normal that disagrees with the surface (stale, wrong reprojection): the facet
 				roughness = float((prep >> 22) & 0x3Fu) / 63.0;
@@ -818,7 +821,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #if defined(RT_NEW_RULES)
 			// (A2, kFlagOneStart) RayOrigin.hlsli's receiver start for the pixels the old start kept (ownMesh).
 			float3 charOriginA = charOrigin;
-			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z;  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
+			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
 			uint3 recvId = 0xFFFFFFFFu;
 			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters)
 			{
@@ -862,7 +865,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				RayDesc ray;
 				ray.Origin = charOrigin;
 				ray.Direction = R;
-				ray.TMin = ((flags & kFlagRayStart) != 0u && !ownMesh) ? 0.0 : C.Bias.z;
+				ray.TMin = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);
 				ray.TMax = tHit;
 				RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
 				q.TraceRayInline(Scene, RAY_FLAG_NONE, characterMask, ray);

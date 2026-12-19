@@ -941,7 +941,7 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	// (47x) Close-Contact Shadows on Characters: TMin 2 units, back to Bias.z (6) where the light grazes the surface. (49m) Grazing-Angle
 	// Offset: 2 / N.L, within [2, Bias.z].
 #if RO_NEW_PATH  // (A2) the new rules take the character TMin from RayOriginTable.hlsli (per receiver, in CharacterTable); this is the old rules' ramp
-	g.charTMin = (g_visAy & kRulesRayStart) != 0u ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z;
+	g.charTMin = (g_visAy & kRulesRayStart) != 0u ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);
 	[branch] if ((flags & kFlagCloseContact) && (g_visAy & kRulesRayStart) == 0u)
 #else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	g.charTMin = C.Bias.z;
@@ -1178,7 +1178,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	// The scene ray keeps its offset (g.offset) along Ns; the into-surface test, the facing / back-face rules use Ns.
 	[branch] if ((g_visAy & kVisAyHorizon) != 0u && BodyRecvOpaque(recv) && recv.smooth != 0u)
 	{
-		origin = recv.origin + recv.ns * g.offset;
+		origin = RayOriginAlong(recv.origin, recv.ns, g.offset);  // (A2) RayOriginTable.hlsli (the old rules' offset)
 		N = recv.ns;
 		bodyN = recv.ns;
 	}
@@ -1202,7 +1202,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	float sceneTMax = tMax;
 	[branch] if ((g_visBb & kVisBbSceneRef) != 0u)
 	{
-		sceneOrigin = origin + N * (kVisSceneRefPerUnit * dist - g.offset);
+		sceneOrigin = RayOriginSceneRef(origin, N, g.offset, dist);  // (A2) RayOriginTable
 		const float3 Ls = target - sceneOrigin;
 		const float lenS = length(Ls);
 		sceneDir = Ls / max(lenS, 1e-3);
@@ -1763,7 +1763,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		return 0u;
 	const float ts = max(t0 - C.Bounds.z, 0.0);  // a margin before the box: the room's own outer faces lie on its boundary
 	RayDesc ray;
-	ray.Origin = pr.PosRadius.xyz + dir * ts;
+	ray.Origin = RayOriginAlong(pr.PosRadius.xyz, dir, ts);  // (A2) RayOriginTable.hlsli (from the light, a margin before the box)
 	ray.Direction = dir;
 	ray.TMin = 0.0;
 	ray.TMax = tEnd - ts;
@@ -3094,7 +3094,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		{
 #endif
 #if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
-			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : C.Bias.z, waterRays);
+			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z, waterRays);
 #endif

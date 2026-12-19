@@ -36,7 +36,7 @@ static const float kBodyProbe = kRoProbeReach;     // the receiver probe reaches
 static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 static const uint kBodyFrontKnown = 0x40000000u;   // receiver code bits above the 24-bit key: the outer side's front-face value is known
 static const uint kBodyOuterFront = 0x80000000u;   //   ... and is true
-static const float kBodySmoothEps = 0.02;          // (53v) the smooth start's lift along Ns (units; old rules: the new ones offset by RayOriginTracedError)
+static const float kBodySmoothEps = kRoOldSmoothLift;          // (53v) the smooth start's lift along Ns (units; old rules: the new ones offset by RayOriginTracedError)
 static const float kBodyOnTolBase = kRoMeshTolerance;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
 static const float kBodyOnTolPerUnit = kRoMeshTolPerUnit; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
 static const float kBodyOnTolMax = kRoMeshTolMax;         //   (A2) RayOrigin.hlsli's mesh tolerance: one definition
@@ -159,7 +159,7 @@ static bool g_visRayBudget = false;
 static uint g_visBb = 0u;
 static const uint kVisBbSceneRef = 2u;  // RT_POLICY_SCENE_OFFSET: the scene ray (only) starts at the Waechter-Binder offset scale
 static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kVisSheetT); bit 7 = copy
-static const float kVisSceneRefPerUnit = 256.0 / 8388608.0;  // 256 ULPs of the position's magnitude (2^-23 per unit), no grazing term
+static const float kVisSceneRefPerUnit = kRoSceneRefPerUnit;  // (A2) RayOriginTable.hlsli  // 256 ULPs of the position's magnitude (2^-23 per unit), no grazing term
 #endif
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 // (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
@@ -682,7 +682,7 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	if (dot(ns, -a_probeDir) < -0.25)
 		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
 	o_ns = ns;
-	o_origin = lifted + ns * kBodySmoothEps;
+	o_origin = RayOriginProbeHit(lifted, ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 	return true;
 }
 
@@ -795,7 +795,7 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 // two clip into each other, or P is off by the depth precision) exits through its surface and is not a shadow; no record: no block (the old
 // rule). Cut-outs: their alpha test, as the includer's character ray (a_cutoutsBlock: the variant without RT_ALPHA). Carrier rule as
 // BlockedExcept (owner != 0: its body within the clearance of the light, past ownerTMax, does not block).
-static const float kVisNearEps = 0.05;
+static const float kVisNearEps = kRoNearStart;  // (A2) RayOriginTable.hlsli
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_VIS_NEAR_OTHERS (its rule logic in RayLibFilters.inl).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_VIS_NEAR_OTHERS

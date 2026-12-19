@@ -953,7 +953,7 @@
 		{
 			const float3 nf = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
 			io_r.ns = nf;
-			io_r.origin = origin + dir * q.CommittedRayT() + nf * kBodySmoothEps;
+			io_r.origin = RayOriginProbeHit(origin + dir * q.CommittedRayT(), nf, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 			io_r.smooth = 2u;
 		}
 	}
@@ -1044,7 +1044,7 @@
 	{
 		const float3 lift = lifted - ns * kBodySmoothEps - hitP;
 		const float liftLen = length(lift);
-		io_r.origin = hitP + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0) + ns * a_err;
+		io_r.origin = RayOriginProbeHit(hitP + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0), ns, a_err);  // (A2) RayOriginTable.hlsli
 		io_r.ns = ns;
 		io_r.smooth = 1u;
 	}

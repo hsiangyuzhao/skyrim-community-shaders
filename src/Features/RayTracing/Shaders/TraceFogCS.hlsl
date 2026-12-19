@@ -326,8 +326,8 @@ float ExitDistance(float3 origin, float3 dir)
 			best[at] = r;
 			bestIdx[at] = s + 1u;
 		}
-		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : C.Lights.z;
-		const float3 origin = W + N * start;
+		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
+		const float3 origin = RayOriginScene(W, N, start);
 		const float footprint = max(waterDist * 2.0 * C.RenderSize.w, 1.0);
 		[loop] for (uint k = 0u; k < 4u; ++k)
 		{
@@ -483,8 +483,8 @@ float ExitDistance(float3 origin, float3 dir)
 				const float3 L = target - P;
 				const float len = length(L);
 				const float3 dir = L / max(len, 1e-3);
-				const float start = (C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z;
-				const float3 origin = P + dir * start;
+				const float start = (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
+				const float3 origin = RayOriginAlong(P, dir, start);
 				float tMax = len - start - max(asfloat(src.Info.y), 0.0);
 				if (beamLike && interior)
 					tMax = min(tMax, ExitDistance(origin, dir));
@@ -558,7 +558,7 @@ float ExitDistance(float3 origin, float3 dir)
 			sun.L = toSun;
 			sun.dist = C.ToSun.w;
 			ReceiverCtx rc = (ReceiverCtx)0;
-			rc.P = P + toSun * ((C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z);
+			rc.P = RayOriginAlong(P, toSun, (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z));  // (A2) RayOriginTable rows
 			rc.receiverClass = kRcFroxel;
 			rc.mask = kSunMask;
 			rc.footprint = footprint;

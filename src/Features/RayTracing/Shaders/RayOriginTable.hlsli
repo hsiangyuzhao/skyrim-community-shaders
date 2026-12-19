@@ -95,6 +95,23 @@ static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 #define RayOriginOldBias(a_bx, a_by, a_dist) ((a_bx) + (a_by) * (a_dist))
 /// The old rules' hair-pass character TMin (TraceHairCS: from the hair hit itself, the receiving triangle excluded by id).
 static const float kRoOldHairTMin = 0.02;
+/// A start moved a_off along a_dir (TraceFogCS: a froxel point's rays toward the light / the sun).
+#define RayOriginAlong(a_P, a_dir, a_off) ((a_P) + (a_dir) * (a_off))
+/// (R1) A point in air (a fog froxel) has no surface and no position error to leave: its rays start at it.
+static const float kRoAirStart = 0.0;
+/// The old rules' fixed start offset of the fog pass (C.Lights.z, a tuned distance along the normal / the ray): the switch-off arm of its
+/// kFlagRayStart until that switch is retired.
+#define RayOriginOldOffset(a_off) (a_off)
+/// The old rules' character TMin (C.Bias.z of the point and reflection passes: a tuned distance), the switch-off arm of One Start in Every Pass.
+#define RayOriginOldCharTMin(a_bz) (a_bz)
+/// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
+/// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
+static const float kRoOldSmoothLift = 0.02;
+static const float kRoNearStart = 0.05;
+/// (S0.4 replay policy RT_POLICY_SCENE_OFFSET, tools\screplay only) The scene ray's reference start: the Waechter-Binder scale alone (256 ULPs of
+/// the position's magnitude, 2^-23 per unit, no grazing term) along a_N, from a start a_from that production moved a_oldOff along a_N.
+static const float kRoSceneRefPerUnit = 256.0 / 8388608.0;
+#define RayOriginSceneRef(a_from, a_N, a_oldOff, a_dist) RayOriginScene((a_from), (a_N), kRoSceneRefPerUnit * (a_dist) - (a_oldOff))
 
 /// The character ray's start toward a_dir: Visibility.hlsli ReceiverStart (its only definition): kRoRecvSmooth / kRoRecvFlat start where the probe made the
 /// start; a card (kRoRecvCard / kRoRecvHair) has two lit sides and starts off the hit to the ray's side by the traced error bound; any other pixel at
