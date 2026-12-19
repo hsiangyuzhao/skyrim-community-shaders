@@ -47,6 +47,16 @@ struct MotionBlur : public PostProcessFeature
 		float VelocityScale = 300.0f;  // Will be mapped from MotionScale
 		int SampleCount = 8;           // Doubled internally before sending to shader
 		MotionScale ScalePreset = MotionScale::Medium;
+		// (54o) Rework, F11 > Motion Blur page. New defaults; both switches at the old side give the pre-54o effect exactly.
+		// "Camera Motion": true = Rotation Only (new: camera translation and object motion split from the G-buffer vectors, motionblur_prep),
+		// false = All (old: the G-buffer vectors as they are).
+		bool CameraRotationOnly = true;
+		// "Edge Reconstruction": true = Fixed (new: tile = blur radius, linear depth compare, consistent spread units, shutter-fraction
+		// lengths), false = Original (old: the four original passes).
+		bool EdgeReconstructionFixed = true;
+		float RotationStrength = 1.0f;     // camera turning
+		float TranslationStrength = 0.0f;  // camera moving (walking, running, riding)
+		float ObjectStrength = 1.0f;       // things that move on their own
 	};
 	Settings settings;
 
@@ -79,6 +89,12 @@ struct MotionBlur : public PostProcessFeature
 	winrt::com_ptr<ID3D11ComputeShader> neighborMaxPassShader;  // Pass 2
 	winrt::com_ptr<ID3D11ComputeShader> blurPassShader;         // Pass 3
 
+	// (54o) Rework passes (motionblur_v2common.hlsli)
+	winrt::com_ptr<ID3D11ComputeShader> prepShader;         // camera / object split -> velocity in the engine convention
+	winrt::com_ptr<ID3D11ComputeShader> tileMaxShader;      // per tile of MaxRadius px
+	winrt::com_ptr<ID3D11ComputeShader> neighborMaxShader;  // 3x3 tiles
+	winrt::com_ptr<ID3D11ComputeShader> reconstructShader;  // McGuire 2012 / Jimenez 2014 gather
+
 	// ConstantBuffer wrapper objects
 	eastl::unique_ptr<ConstantBuffer> blurConstantBufferObj;
 	eastl::unique_ptr<ConstantBuffer> reductionPassConstantBufferObj;
@@ -88,6 +104,16 @@ struct MotionBlur : public PostProcessFeature
 	eastl::unique_ptr<Texture2D> verticalPassTexture;    // [grid x grid]
 	eastl::unique_ptr<Texture2D> neighborMaxTexture;     // [grid x grid]
 	eastl::unique_ptr<Texture2D> blurOutputTexture;      // Full resolution
+	eastl::unique_ptr<Texture2D> prepVelocityTexture;    // (54o) render resolution, R16G16_FLOAT
+	eastl::unique_ptr<Texture2D> tileMaxTexture;         // (54o) [tiles], R16G16_FLOAT, output pixels
+	eastl::unique_ptr<Texture2D> tileNeighborTexture;    // (54o) [tiles], R16G16_FLOAT, output pixels
+	eastl::unique_ptr<ConstantBuffer> v2ConstantBufferObj;  // (54o) MotionBlurV2CB
+	uint32_t prepWidth = 0, prepHeight = 0;
+	uint32_t tileCountX = 0, tileCountY = 0;
+	/// (54o) When set, the original horizontal and blur passes read this velocity texture instead of the G-buffer vectors.
+	ID3D11ShaderResourceView* velocityOverride = nullptr;
+	/// (54o) "Running + reason" for the page (updated every Draw).
+	std::string statusText = "Not running: no frame drawn with Motion Blur on yet.";
 
 	// Dimensions tracking
 	uint32_t lastWidth = 0;
@@ -104,6 +130,35 @@ struct MotionBlur : public PostProcessFeature
 	{
 		float VelocityScale;
 	};
+
+	// (54o) Must match motionblur_v2common.hlsli
+	struct alignas(16) MotionBlurV2ConstantBuffer
+	{
+		float InvViewProj[16];
+		float ViewProjUnjittered[16];
+		float PrevViewProjUnjittered[16];
+		float4 CameraDelta;
+		float4 Strengths;
+		float4 DepthParams;
+		float2 OutputSize;
+		float2 VelocitySize;
+		float ShutterFraction;
+		float MaxRadiusPx;
+		uint32_t SampleCount;
+		uint32_t TileSize;
+		uint32_t TileCount[2];
+		float SoftZ;
+		float pad0;
+	};
+	static_assert(sizeof(MotionBlurV2ConstantBuffer) == 18 * 16);
+
+	/// (54o) Shutter fraction per Motion Length preset: monotonic (the original mapping gave longer presets a shorter cap).
+	static float GetShutterFromPreset(MotionScale preset)
+	{
+		constexpr float kShutter[] = { 0.25f, 0.375f, 0.5f, 0.75f, 1.0f };
+		const int i = std::clamp(static_cast<int>(preset), 0, 4);
+		return kShutter[i];
+	}
 
 	// CB instances
 	MotionBlurConstantBuffer motionBlurCB;
@@ -138,4 +193,8 @@ struct MotionBlur : public PostProcessFeature
 	void ExecuteVerticalPass();
 	void ExecuteNeighborMaxPass();
 	void ExecuteBlurPass(TextureInfo& inout_tex);
+
+	// (54o)
+	void DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV);
+	bool EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velocityHeight, uint32_t a_outputWidth, uint32_t a_outputHeight, bool a_split, bool a_fixed);
 };
