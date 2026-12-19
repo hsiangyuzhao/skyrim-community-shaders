@@ -990,7 +990,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		dirO = LO / max(lenO, 1e-3);
 		tMaxO = lenO - asfloat(src.Info.y);
 	}
-	const bool below = VisHorizonBlocks(recv, dirO) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
+	const bool below = VIS_HORIZON_BLOCKS(recv, dirO) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
 	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, dir) <= 0.0);
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, origin);

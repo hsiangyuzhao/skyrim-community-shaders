@@ -842,7 +842,7 @@ bool RecvHasHorizon(BodyRecv r)
 // reprojected); the receiver probe found an opaque character triangle with a surface record there (smooth 1: its shape -- TLAS instance and geometry --
 // and its smooth normal Ns are known); and the shading normal Nsh (the G-buffer's normal-mapped normal: RTAO's normal prep, the one 54n reads) exists
 // and lies within 87 degrees of Ns (else a failed reprojection: the old rules stay, as in VisSoftTerminator). For such a receiver:
-//   1. Facing (VisHorizonBlocks): a sample is dark without a ray only when Nsh AND Ns both face away from it; where the two disagree the ray is
+//   1. Facing (VIS_HORIZON_BLOCKS): a sample is dark without a ray only when Nsh AND Ns both face away from it; where the two disagree the ray is
 //      traced. Chiang's term (VisSoftTerminator, which takes Ns for the true surface) is not applied (SunSoftTerm / SlotRayNew).
 //   2. Release (SkinMapReleases, in CharacterTable): an opaque candidate on the receiver's OWN SHAPE -- the same TLAS instance index and geometry index
 //      (one skin shape; hair, brows, lashes, eyes, mouth, helmets, jewellery and garments of the same character are each their own geometry and are
@@ -904,19 +904,14 @@ bool SkinMapReleases(BodyRecv r, uint a_inst, uint a_geom, uint a_prim, float2 a
 
 /// (R1; 54p item 5) The horizon of the new rules, the one test of the sun and the lamps: is the sample toward dir dark without a ray? A receiver with a
 /// horizon (smooth 1 / 2) whose smooth normal faces away -- unless the Skin Facing rule runs at this pixel and the normal map faces the sample (the two
-/// disagree: the ray decides).
-bool VisHorizonBlocks(BodyRecv r, float3 dir)
-{
-	if (!RecvHasHorizon(r) || dot(r.ns, dir) > 0.0)
-		return false;
+/// disagree: the ray decides). A macro, not a function (as CharacterNormals.hlsli): a call changes the DXIL of the point trace's Count / NearSkip
+/// variants (both rule sets at run time, no VIS_SKIN_MAP), which must stay 54o's byte for byte; without VIS_SKIN_MAP it expands to 54o's expression.
 #if defined(VIS_SKIN_MAP)
-	[branch] if (SkinMapActive())
-	{
-		return dot(g_skinMapN, dir) <= 0.0;
-	}
+#	define VIS_SKIN_MAP_FACING(r, dir) && (!SkinMapActive() || dot(g_skinMapN, (dir)) <= 0.0)
+#else
+#	define VIS_SKIN_MAP_FACING(r, dir)
 #endif
-	return true;
-}
+#define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
 
 // The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
 // camera: blended hair in front of the skin writes no depth). a_err: the start's offset (RayOriginTracedError).

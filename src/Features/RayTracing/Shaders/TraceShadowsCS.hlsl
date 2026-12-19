@@ -581,7 +581,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 #if defined(RT_CHARACTERS)
 	// (R1) The horizon: a sample below the receiver's smooth tangent plane is blocked by the surface itself, at its start.
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;
-	[branch] if (newRules && VisHorizonBlocks(g_sunRecv, dir))  // (54p item 5) the one horizon test (Visibility.hlsli)
+	[branch] if (newRules && VIS_HORIZON_BLOCKS(g_sunRecv, dir))  // (54p item 5) the one horizon test (Visibility.hlsli)
 	{
 #	if defined(SUN_DEBUG)
 		g_dbgHorizonRays += 1u;  // (54n D2)
