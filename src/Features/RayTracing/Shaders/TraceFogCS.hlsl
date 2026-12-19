@@ -147,6 +147,8 @@ SamplerState AlphaSampler : register(s0);
 
 #if defined(FOG_WATER)
 #include "RayOrigin.hlsli"  // (R1) RayOriginDepthError: the water rays' start
+#else
+#include "RayOriginTable.hlsli"  // (A2) the froxel starts' rows (no ray queries)
 #endif
 
 uint HashUint(uint x)
