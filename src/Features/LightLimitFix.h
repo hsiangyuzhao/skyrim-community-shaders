@@ -134,6 +134,8 @@ public:
 	static constexpr uint kStrictFlagAmbientComposite = 1u << 17;
 	static constexpr uint kStrictFlagSkyDirectional = 1u << 18;
 	static constexpr uint kStrictFlagGgxFit = 1u << 19;
+	// (L-H1, reserved in A1; nothing sets it yet) VisibilityContract.hlsli kStrictFlagRecHairWide: bit 21. Bit 20 free for D3, 22 - 23 free.
+	static constexpr uint kStrictFlagRecHairWide = 1u << 21;
 	uint previousStrictFlags = 0;
 	float4 previousA1SunOwnerRect{};  // (A1 item 3)
 	float4 previousA1SunOwnerBand{};
