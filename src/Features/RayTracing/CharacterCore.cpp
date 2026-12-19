@@ -441,9 +441,10 @@ namespace RayTracingCharacterCore
 			o_out.hand = onHand > 0.5 * all;
 		}
 		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS). (54o E2c) Made by the one builder
-		// (CharacterVertexNormals.h): a face part with Face Normals Follow Expressions on (morphed positions read, opaque, skinned) by the crease
-		// rule from its positions (the Backend rebuilds it with the same builder on every rest update); every other part by the 54n weld rule.
-		geometry->faceNormals = a_config.faceNormals && skin && dynamic && f.morphedRead && !f.alphaTested;
+		// (CharacterVertexNormals.h): with Face Normals Follow Expressions on, a face part (RayTracingVertexNormals::FacePart) by the crease rule
+		// from its positions (the Backend rebuilds it with the same builder on every rest update); every other part, and every part with the
+		// switch off, by the 54n weld rule.
+		geometry->faceNormals = a_config.faceNormals && RayTracingVertexNormals::FacePart(f.partClass, dynamic, f.morphedRead);
 		{
 			const std::uint32_t normalOffset = (flags & V::VF_NORMAL) ? V::Offset(descBits, V::kNormal) : UINT32_MAX;
 			namespace VN = RayTracingVertexNormals;
@@ -548,10 +549,9 @@ namespace RayTracingCharacterCore
 		geometry->grouped = o_out.grouped;
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
 		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
-			(a_config.faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2c)
-		// (54o E2c) With the switch on the smoothed copy's normals are the builder's (kTessRequestFresh: SkinTessCS interpolates them, no sum of
-		// its own), so the copy follows the rule its part's normals were made by: the crease rule following the expressions for a face part
-		// (geometry->faceNormals above), the weld rule for any other part.
+			(geometry->faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2c)
+		// (54o E2c) The fork is the part's own normals rule: a head part is a face part (FacePart), so with the switch on its normals are the crease
+		// rule's and its smoothed copy interpolates them (kTessRequestFresh: SkinTessCS sums nothing of its own); with it off, 54n (kTessRequestPhong).
 		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();

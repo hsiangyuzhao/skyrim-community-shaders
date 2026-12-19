@@ -21,21 +21,18 @@
 #include <unordered_map>
 #include <vector>
 
+#include "WorldSurfaceLayout.h"  // OctEncode: the one encoder of this format (on unit vectors, as here, equal to the 54n CharacterCore one)
+
 namespace RayTracingVertexNormals
 {
-	/// A unit normal as two octahedral snorm16 halves (x low, y high; SkinCharactersCS OctDecode).
-	inline std::uint32_t OctEncode(float a_x, float a_y, float a_z)
+	/// (54o E2c) What a face part is, in one place: a head part (ShapeClassify kPartHead, whatever its vertex data: skinned or rigid, morphed
+	/// read or not) or any part whose morphed positions were read at capture (what Sync Faces Every Frame follows: eyes, mouth, brows).
+	/// With Characters: Face Normals Follow Expressions on, a face part's normals are made by Rule::Crease (and rebuilt on its rest updates),
+	/// and a smoothed head interpolates them (SkinGeometry::kTessRequestFresh); never by Rule::Weld.
+	inline bool FacePart(std::uint8_t a_partClass, bool a_dynamic, bool a_morphedRead)
 	{
-		const float s = std::abs(a_x) + std::abs(a_y) + std::abs(a_z);
-		float x = s > 1e-20f ? a_x / s : 0.0f, y = s > 1e-20f ? a_y / s : 0.0f;
-		if (a_z < 0.0f) {
-			const float ox = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
-			const float oy = (1.0f - std::abs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
-			x = ox;
-			y = oy;
-		}
-		auto q = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)) & 0xFFFF); };
-		return q(x) | (q(y) << 16);
+		constexpr std::uint8_t kPartHead = 2;  // RayTracingShapeClass::kPartHead
+		return a_partClass == kPartHead || (a_dynamic && a_morphedRead);
 	}
 
 	enum class Rule : std::uint8_t
@@ -200,9 +197,9 @@ namespace RayTracingVertexNormals
 		for (std::uint32_t v = 0; v < a_vertices; ++v) {
 			const float* p = n.data() + static_cast<std::size_t>(v) * 3;
 			if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f))
-				packed[v] = OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
+				packed[v] = WorldSurfaceLayout::OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
 			else
-				packed[v] = OctEncode(p[0], p[1], p[2]);
+				packed[v] = WorldSurfaceLayout::OctEncode(p[0], p[1], p[2]);
 		}
 		return packed;
 	}
