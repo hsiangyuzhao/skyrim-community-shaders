@@ -1039,6 +1039,7 @@ void RayTracing::DrawDiagnostics()
 			                  !VisibilityContractCompiled()      ? "off until a restart: Visibility Rules was Old at launch" :
 			                                                       "off: New Rules: Ray Start is switched off (the character table needs it)";
 			const char* detail = !bits                  ? "" :
+			                    !ContractInBuild()     ? " Light Limit Fix is not loaded, so Lighting keeps the old arm (the visibility contract needs it); only the ray-side rules apply." :  // (54o, unification audit)
 			                    !activeThisFrame       ? " Ray Tracing does not run this frame." :
 			                    skinDraws.empty()      ? " No ray-traced characters this frame: only the ray start applies." :
 			                    settings.ReflectionsMode != 0 && !backend.ReflectRulesAvailable() ? " Reflections keep the old rules (their shader was rejected by the driver)." :
