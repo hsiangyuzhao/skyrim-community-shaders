@@ -38,6 +38,7 @@ static const uint kFamRoFixShift = 12u;
 static const uint kFamRoSheet = 1u << 12u;   // "New Rules: Ray Start: Own Reversed Sheet"
 static const uint kFamRoTrust = 1u << 13u;   // "New Rules: Ray Start: Trust the Traced Triangle"
 static const uint kFamRoSmooth = 1u << 14u;  // (F4) "New Rules: Ray Start: Smooth Start on World Surfaces"
+static const uint kFamSoftTerm = 1u << 15u;  // (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)" (g_roFix kRoFixSoftTerm)
 static const uint kFamShadingWeights = 128u; // R6 fix (54m): group weights = the shading term N.L x attenuation (Heitz 2018), not the ranking value
 static const uint kFamFadeFloor = 256u;      // R6 fix (54m): the shared estimate fades to lit toward the floor instead of a hard cut
 static const uint kFamStableShared = 512u;   // R6 fix (54m): PLRem.z = the pixel's group weight (log2), for the S / U filter of PointRemainderCS

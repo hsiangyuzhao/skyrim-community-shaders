@@ -360,7 +360,13 @@ namespace RayTracingRT
 		// t13 descriptors (kDynPointCharSurf / kDynPointCharTable, staged per context by StageCharSurface), two more ranges of this table (no root DWORD).
 		// (fix54m F4) + the world surface records (t8) and this frame's per-instance index (t9), raw buffers (New Rules: Ray Start: Smooth Start on
 		// World Surfaces; RayOrigin.hlsli): two more ranges of this table (no root DWORD; null views until StageWorldSurf writes them).
-		D3D12_DESCRIPTOR_RANGE ranges[9]{};
+		// (54n D1) + the shading normal (t10: RTAO's normal prep texture, kDynAONormal; New Rules: Ray Start: Soft Terminator on Characters): one more
+		// range of this table (no root DWORD; a null view until the texture exists).
+		D3D12_DESCRIPTOR_RANGE ranges[10]{};
+		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[9].NumDescriptors = 1;
+		ranges[9].BaseShaderRegister = 10;
+		ranges[9].OffsetInDescriptorsFromTableStart = kDynAONormal - kDynSun;
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -691,7 +697,13 @@ namespace RayTracingRT
 		// tools/harness53z rootsig53aj).
 		// (fix54m F4) + the world surface records (t15) and this frame's per-instance index (t16), raw buffers, in the same table (two more ranges:
 		// the table stays 1 DWORD; 64 in all).
-		D3D12_DESCRIPTOR_RANGE ranges[19]{};
+		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; New Rules: Ray Start: Soft Terminator on
+		// Characters) in the same table (one more range: the table stays 1 DWORD; 64 in all).
+		D3D12_DESCRIPTOR_RANGE ranges[20]{};
+		ranges[19].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[19].NumDescriptors = 1;
+		ranges[19].BaseShaderRegister = 17;
+		ranges[19].OffsetInDescriptorsFromTableStart = kDynAONormal - kDynPoint;
 		ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[17].NumDescriptors = 1;
 		ranges[17].BaseShaderRegister = 15;
@@ -2582,6 +2594,30 @@ namespace RayTracingRT
 			nullSrv.Texture2D.MipLevels = 1;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynAONormal));
 		}
+	}
+
+	bool Backend::ShadeNormalsRead(const FrameInput& a_input) const
+	{
+		if (!aoNormal_.resource12)
+			return false;
+		constexpr std::uint32_t kSunSoftTerm = 2048u;     // RayTracing.cpp kPatternSoftTerm (TraceShadowsCS Extra.w)
+		constexpr std::uint32_t kPointSoftTerm = 1u << 15;  // FamilyBits.h kFamSoftTerm (header record bytes 48 - 51)
+		if (a_input.sun && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & kSunSoftTerm) != 0u)
+			return true;
+		const auto* pl = a_input.pointLights;
+		if (!pl)
+			return false;
+		// The header word the trace reads: the sources' own record when they reach it (older recordings), else the families copy (ExecuteFrameImpl).
+		const std::uint8_t* header = nullptr;
+		if (pl->sources && pl->sourceBytes >= kPointHeaderRecord * 64 + 52)
+			header = static_cast<const std::uint8_t*>(pl->sources) + kPointHeaderRecord * 64;
+		else if (pl->families)
+			header = static_cast<const std::uint8_t*>(pl->families);
+		if (!header)
+			return false;
+		std::uint32_t bits = 0;
+		std::memcpy(&bits, header + 48, sizeof(bits));
+		return (bits & kPointSoftTerm) != 0u;
 	}
 
 	void Backend::WriteAONormalDescriptor()
@@ -5889,6 +5925,12 @@ namespace RayTracingRT
 			Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 		};
 		traceList->ResourceBarrier(pointsInTraceList ? 4 : 2, pre);
+		// (54n D1) Soft Terminator on Characters: the shading normal (RTAO's normal prep texture) is read like the depth by this list's sun and point traces.
+		const bool shadeNormals = ShadeNormalsRead(a_input);
+		if (shadeNormals) {
+			D3D12_RESOURCE_BARRIER toRead = Transition(aoNormal_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			traceList->ResourceBarrier(1, &toRead);
+		}
 
 		lap(split.record);
 		ID3D12DescriptorHeap* heaps[] = { descriptorHeap_.Get() };
@@ -5992,6 +6034,10 @@ namespace RayTracingRT
 			Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 		};
 		traceList->ResourceBarrier(pointsInTraceList ? 4 : 2, post);
+		if (shadeNormals) {  // (54n D1)
+			D3D12_RESOURCE_BARRIER back = Transition(aoNormal_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+			traceList->ResourceBarrier(1, &back);
+		}
 
 		if (timestampHeap_ && timestampReadback_) {
 			// (46m) Split: this interval ends with the sun (the point lights keep their own pair).
@@ -6029,6 +6075,10 @@ namespace RayTracingRT
 				Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 			};
 			pointList->ResourceBarrier(4, pointPre);
+			if (shadeNormals) {  // (54n D1)
+				D3D12_RESOURCE_BARRIER toRead = Transition(aoNormal_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				pointList->ResourceBarrier(1, &toRead);
+			}
 			RecordPointTrace(pointList, context, index, a_input, alphaFrame, Offset(block, kDynPoint, descriptorSize_));
 			D3D12_RESOURCE_BARRIER pointPost[4] = {
 				Transition(depthMask_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON),
@@ -6037,6 +6087,10 @@ namespace RayTracingRT
 				Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 			};
 			pointList->ResourceBarrier(4, pointPost);
+			if (shadeNormals) {  // (54n D1)
+				D3D12_RESOURCE_BARRIER back = Transition(aoNormal_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+				pointList->ResourceBarrier(1, &back);
+			}
 			if (FAILED(hr = pointList->Close()))
 				return Fail("point-light command list Close", hr);
 		}

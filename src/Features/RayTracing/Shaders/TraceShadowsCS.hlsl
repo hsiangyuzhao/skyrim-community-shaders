@@ -356,6 +356,20 @@ static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none):
 static bool g_sunThisFrame = false;  // (53ay) g_sunRecv was found by this frame's probe alone (kVisAyThisFrame)
 static uint g_sunTMinKey = 0xFFFFFFFFu;  // (53ao) the receiving character's key (kSunTMinAll: unknown, the old rule; 0: a world surface)
 static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving point and the near ray's start on it (P + N x kVisNearEps)
+#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+// (54n D1) Soft Terminator on Characters: the shading normal (Backend kDynAONormal: RTAO's normal prep, packed; a null view reads 0: none).
+Texture2D<float> ShadeNormal : register(t10);
+/// The pixel's soft-terminator factor (1 = not applied) and the shading normal it used (0 = none). Only a character receiver with a horizon.
+float SunSoftTerm(int2 a_p, float3 a_l, out float3 o_nsh)
+{
+	o_nsh = float3(0.0, 0.0, 0.0);
+	[branch] if ((g_roFix & kRoFixSoftTerm) == 0u || (g_visAy & kRulesRayStart) == 0u || !RecvHasHorizon(g_sunRecv))
+		return 1.0;
+	o_nsh = VisShadeNormalDecode(asuint(ShadeNormal[a_p]));
+	return any(o_nsh != 0.0) ? VisSoftTerminator(g_sunRecv.ns, o_nsh, a_l) : 1.0;
+}
+#	endif
+static uint g_dbgHorizonRays = 0u;  // (54n D2) SUN_DEBUG: rays this pixel decided by the horizon (below the smooth tangent plane, no ray)
 
 // (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne). With RT_ALPHA alpha-tested character parts
 // (hair) are non-opaque: tested against their cut-out like AnyHit. (S1.3 C3) Row kSunChar_Any, filter RL_F_CHARACTER_ANY_HIT (RayLibFilters.inl).
@@ -560,6 +574,9 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;
 	[branch] if (newRules && RecvHasHorizon(g_sunRecv) && dot(g_sunRecv.ns, dir) <= 0.0)
 	{
+#	if defined(SUN_DEBUG)
+		g_dbgHorizonRays += 1u;  // (54n D2)
+#	endif
 		tHit = g_roTracedErr;
 		outFlags |= kOutCharacter;
 		return true;
@@ -881,7 +898,7 @@ groupshared float gsT[64];
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
-	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) the R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
+	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm);  // (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
 #if defined(SUN_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header).
@@ -1405,6 +1422,24 @@ groupshared float gsT[64];
 		}
 		dbgVis *= dbgShade;
 		DbgSunStore(48u, asuint(dbgShade));
+		// (54n D2) Soft Terminator on Characters (word 49: the factor, 1 = not applied), the receiver's triangle (50 - 52), the shading normal it used
+		// (53 - 55, 0 = none), flags (56: bit 0 the switch reached the kernel, bit 1 a shading normal was read, bit 2 new rules, bit 3 a horizon, bits 8+ BodyRecv.smooth), the rays the horizon
+		// decided without a ray (57).
+		float3 dbgNsh = float3(0.0, 0.0, 0.0);
+		float dbgSoft = 1.0;
+		[branch] if (valid && (traced || filled))
+		{
+			dbgSoft = SunSoftTerm(p, L, dbgNsh);
+		}
+		dbgVis *= dbgSoft;
+		DbgSunStore(49u, asuint(dbgSoft));
+		DbgSunStore(50u, g_sunRecv.inst);
+		DbgSunStore(51u, g_sunRecv.geom);
+		DbgSunStore(52u, g_sunRecv.prim);
+		DbgSunStore3(53u, dbgNsh);
+		DbgSunStore(56u, ((g_roFix & kRoFixSoftTerm) != 0u ? 1u : 0u) | (any(dbgNsh != 0.0) ? 2u : 0u) | ((g_visAy & kRulesRayStart) != 0u ? 4u : 0u) |
+			(RecvHasHorizon(g_sunRecv) ? 8u : 0u) | (g_sunRecv.smooth << 8u));
+		DbgSunStore(57u, g_dbgHorizonRays);
 #	endif
 		DbgSunStore(0u, kProbeMagic);
 		DbgSunStore(1u, DbgTable.Load(kDbgWordSerial * 4u));
@@ -1461,6 +1496,15 @@ groupshared float gsT[64];
 	{
 		visibility *= VisShadingOffset(dot(g_sunRecv.ns, L));
 	}
+#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+	// (54n D1) Soft Terminator on Characters (Chiang 2019): this pixel's own factor on its ray verdicts (filled pixels too: their neighbours' values
+	// are the ray verdicts alone, gsVis).
+	[branch] if (newRules && (g_roFix & kRoFixSoftTerm) != 0u)
+	{
+		float3 nsh;
+		visibility *= SunSoftTerm(p, L, nsh);
+	}
+#	endif
 #else
 	const float visibility = filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(rays);
 #endif

@@ -85,6 +85,46 @@ float VisShadingOffset(float a_cos)
 	const float a = acos(c) * kVisShadeOffsetFreq;
 	return a >= 1.5707963 ? 0.0 : min(cos(a) / c, 1.0);
 }
+// (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)" (RayOrigin.hlsli kRoFixSoftTerm). The bump-terminator shadowing term of
+// Chiang, Li & Burley 2019 ("Taming the Shadow Terminator", SIGGRAPH Talks; Cycles bump_shadowing_term): G = min(1, (Ng . L) / ((Ns . L)(Ng . Ns))),
+// smoothed G' = -G^3 + G^2 + G. Here the role of Chiang's geometric normal Ng is the receiver's smooth (skinned vertex) normal -- the surface the R1
+// horizon decides with (a sample below it is dark without a ray) -- and the role of the shading normal is the G-buffer's normal-mapped normal Lighting
+// shades with. G -> 0 continuously as the smooth N.L -> 0, so the lit side meets the horizon's dark side without a step; G = 1 wherever the normal map
+// does not lean further toward the light than the smooth surface (no dimming there, unlike the Cycles shading offset, which dims all slanted skin).
+// Composition (the paper's): the term multiplies the light's contribution; the shadow ray still decides the lit part (V' = G x V_ray); the horizon
+// (smooth N.L <= 0) still decides before any ray (G = 0 there too). Alternatives with the same contract: Estevez, Lecocq & Stein 2019 (RTG ch. 12,
+// microfacet G1 from the bump angle) and Deshmukh & Green 2020 (targeted softening, a tuned width); Chiang's is parameter-free.
+// Deviations, by the fold into the visibility Lighting multiplies in: the shading's dark side (shading N.L <= 0) keeps 1 (as VisShadingOffset: the
+// wrap / transmission terms there are left alone); a shading normal more than 87 degrees off the smooth one is taken as a failed reprojection (1).
+float VisSoftTerminator(float3 a_ns, float3 a_nsh, float3 a_l)
+{
+	const float cosS = dot(a_nsh, a_l);
+	if (!(cosS > 0.0))
+		return 1.0;
+	const float cosG = dot(a_ns, a_l);
+	if (cosG <= 0.0)
+		return 0.0;
+	const float cosNs = dot(a_ns, a_nsh);
+	if (cosNs < 0.05)
+		return 1.0;
+	const float g = cosG / (cosS * cosNs);
+	if (g >= 1.0)
+		return 1.0;
+	return g * (1.0 + g - g * g);
+}
+// (54n D1) The shading normal at a pixel: RTAO's normal prep (AONormalPrepCS: last frame's G-buffer normal reprojected to this frame, two f16 of the
+// octahedral world normal mapped to 0.25 .. 0.75; 0 = none). Returns 0 for none.
+float3 VisShadeNormalDecode(uint a_packed)
+{
+	if (a_packed == 0u)
+		return float3(0.0, 0.0, 0.0);
+	const float2 e = (f16tof32(uint2(a_packed >> 16, a_packed & 0xFFFFu)) - 0.5) * 4.0;
+	float3 s = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+	if (s.z < 0.0)
+		s.xy = (1.0 - abs(s.yx)) * float2(s.x >= 0.0 ? 1.0 : -1.0, s.y >= 0.0 ? 1.0 : -1.0);
+	const float l = length(s);
+	return l > 1e-4 ? s / l : float3(0.0, 0.0, 0.0);
+}
 #ifndef VIS_RULE_NEAR
 #	define VIS_RULE_NEAR 2u  // the debug variants name it (DebugTools kRuleNear); the normal variants never read it
 #endif
