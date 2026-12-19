@@ -1374,7 +1374,7 @@ void W1WaterBody(PS_INPUT input, float3 viewDirection, uint eyeIndex, float scre
 	{
 		// Official #1874's split (SceneLightSplit::DirectionalPart): the sun part takes the sun visibility, the rest the sky visibility
 		// (both 1 indoors).
-		const float3 dirPart = SceneLightSplit::DirectionalPart(d.refractionDiffuseColor, ambientLight, dirLight);
+		const float3 dirPart = SceneLightSplit::DirectionalPart(d.refractionDiffuseColor);
 		d.refractionDiffuseColor = dirPart * sunVisibility + (d.refractionDiffuseColor - dirPart) * skyVisibility;
 #				if !defined(REFRACTIONS)
 		d.refractionColor = d.refractionDiffuseColor;
