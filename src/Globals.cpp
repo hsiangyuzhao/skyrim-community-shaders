@@ -144,20 +144,6 @@ namespace globals
 
 		D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer = nullptr;
 		FrameBufferCache frameBufferCached{};
-		// (54o, official #3060) The world camera's PerFrame contents of this frame, captured right after the world batches draw.
-		FrameBufferCache worldFrameBufferCached{};
-		uint32_t worldFrameBufferFrame = UINT32_MAX;
-
-		const FrameBufferCache& GetWorldFrameBuffer()
-		{
-			return HasWorldFrameBuffer() ? worldFrameBufferCached : frameBufferCached;
-		}
-
-		bool HasWorldFrameBuffer()
-		{
-			// This frame or the one before: Present (and the latched DLSS-G submit inside it) runs after State::Reset advanced frameCount.
-			return globals::state && worldFrameBufferFrame != UINT32_MAX && globals::state->frameCount - worldFrameBufferFrame <= 1u;
-		}
 	}
 
 	namespace rtti

@@ -1,4 +1,5 @@
 #include "ScreenSpaceShadows.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Features/RayTracing.h"
@@ -215,7 +216,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 
 	// Helper lambda to calculate light projection for a given eye
 	auto CalculateLightProjection = [&](uint32_t eyeIndex = 0) -> std::array<float, 4> {
-		auto viewProjMat = globals::game::frameBufferCached.GetCameraViewProj(eyeIndex).Transpose();
+		auto viewProjMat = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProj(eyeIndex).Transpose();
 		auto projectedLight = DirectX::SimpleMath::Vector4::Transform(lightProjection, viewProjMat);
 		return { projectedLight.x, projectedLight.y, projectedLight.z, projectedLight.w };
 	};
@@ -331,7 +332,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		common.CameraData[2] = cameraData.z;
 		common.CameraData[3] = cameraData.w;
 
-		auto viewMat = globals::game::frameBufferCached.GetCameraView(0).Transpose();
+		auto viewMat = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraView(0).Transpose();
 		auto sunVS = DirectX::SimpleMath::Vector4::Transform(lightProjection, viewMat);
 		float3 sunDirVS = { sunVS.x, sunVS.y, sunVS.z };
 		sunDirVS.Normalize();
@@ -340,7 +341,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		common.SunDirVS[2] = sunDirVS.z;
 		common.SunDirVS[3] = 0.0f;
 
-		const auto& proj = globals::game::frameBufferCached.GetCameraProj(0);
+		const auto& proj = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraProj(0);
 		common.ProjInfo[0] = proj._11 != 0.0f ? 1.0f / proj._11 : 1.0f;
 		common.ProjInfo[1] = proj._22 != 0.0f ? 1.0f / proj._22 : 1.0f;
 		common.ProjInfo[2] = (float)viewportSize[0];

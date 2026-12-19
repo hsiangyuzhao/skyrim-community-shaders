@@ -1,4 +1,5 @@
 #include "Skin.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include <DirectXTex.h>
 
 #include "Deferred.h"
@@ -1931,7 +1932,7 @@ float4 Skin::GetWaterDepthParams(RE::BSGeometry* a_geometry)
 		return float4(0.0f, 0.0f, 0.0f, 0.0f);
 	const float waterZ = water.surfaceZ;
 	// Seen from below the surface the water is not in front of the clothes: nothing to do.
-	const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+	const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 	if (eye.z <= waterZ + 1.0f)
 		return float4(0.0f, 0.0f, 0.0f, 0.0f);
 	waterDepthPending = true;

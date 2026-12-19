@@ -254,14 +254,6 @@ namespace globals
 
 		extern D3D11_MAPPED_SUBRESOURCE* mappedFrameBuffer;
 		extern FrameBufferCache frameBufferCached;
-		/// (54o, official #3060) This frame's world camera (PerFrame right after the world batches draw); frameBufferCached also sees
-		/// first-person, screen-space and menu cameras, whichever uploaded PerFrame last.
-		extern FrameBufferCache worldFrameBufferCached;
-		extern uint32_t worldFrameBufferFrame;
-		/// This frame's world camera, or frameBufferCached when no world was drawn this frame.
-		const FrameBufferCache& GetWorldFrameBuffer();
-		/// True when worldFrameBufferCached was captured this frame.
-		bool HasWorldFrameBuffer();
 	}
 
 	namespace rtti

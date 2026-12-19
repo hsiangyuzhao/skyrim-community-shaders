@@ -1,4 +1,5 @@
 #include "MotionBlur.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "ShaderCache.h"
 
 #pragma warning(disable: 4324)
@@ -879,8 +880,9 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 	}
 
 	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
-	const bool worldSnapshot = globals::game::HasWorldFrameBuffer();
-	const auto& fb = globals::game::GetWorldFrameBuffer();
+	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
+	const auto worldCamera = UpscalingCamera::GetWorldCamera();
+	const auto& fb = *worldCamera.frameBuffer;
 	MotionBlurV2ConstantBuffer cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
 	std::memcpy(cb.ViewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(cb.ViewProjUnjittered));
@@ -947,5 +949,5 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		split ? "Rotation Only" : "All", (settings.CameraRotationOnly && !split) ? " (prep shader failed to compile: All)" : "",
 		fixed ? "Fixed" : ((settings.EdgeReconstructionFixed && !fixed) ? "Original (rework shaders failed to compile)" : "Original"),
 		fixed ? std::format(" (tile {} px, {} x {} tiles)", tile, tileCountX, tileCountY) : std::string{},
-		cb.ShutterFraction, worldSnapshot ? "the post-world snapshot" : "the current PerFrame (no world snapshot this frame)");
+		cb.ShutterFraction, worldCamera.frameBufferSource == UpscalingCamera::Source::kWorldSnapshot ? "the post-world copy (World Camera)" : "PerFrame as it is (World Camera off, or inside the world pass)");
 }

@@ -1,4 +1,5 @@
 #include "ExponentialHeightFog.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
@@ -921,7 +922,7 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
     cb.farGridZParams = { p.farZ.x, p.farZ.y, p.farZ.z, 0.0f };
     cb.farRange = { static_cast<float>(p.nearEnd), static_cast<float>(p.totalFar), 0.0f, 0.0f };
 
-    const auto& fb = globals::game::frameBufferCached;
+    const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
     cb.clipToWorld[0] = fb.GetCameraViewProjUnjittered(0).Invert();
     cb.clipToWorld[1] = REL::Module::IsVR() ? fb.GetCameraViewProjUnjittered(1).Invert() : cb.clipToWorld[0];
 

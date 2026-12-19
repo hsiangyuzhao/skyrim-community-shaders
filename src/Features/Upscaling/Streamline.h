@@ -165,7 +165,7 @@ public:
 	CameraReadStats cameraRead;
 
 public:
-	void NoteCameraRead(const UpscalingCamera::WorldCamera& a_old, const UpscalingCamera::WorldCamera& a_world, UpscalingCamera::Source a_source, std::uint32_t a_frame);
+	void NoteCameraRead(const UpscalingCamera::WorldCamera& a_world, std::uint32_t a_frame);
 
 	/**
 	 * @brief Native D3D12 resources consumed by DLSS-G at Present time.

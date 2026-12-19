@@ -14,6 +14,7 @@
 #include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the world camera module (snapshot + world-pass marker)
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Skin.h"
@@ -1014,6 +1015,8 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
+	// (54o) This frame's world pass begins: from here on PerFrame is the world camera's (UpscalingCamera::GetWorldCamera).
+	UpscalingCamera::NoteWorldPassStart();
 	// (45) Before any shadow map is drawn: whether the sun cascades leave out the casters Ray
 	// Tracing covers this frame. Nothing is latched while Ray Tracing is off.
 	if (globals::features::rayTracing.loaded)
@@ -1070,12 +1073,9 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 
 	func(This, RenderFlags);
 
-	// (54o, official #3060) The world batches just drew with PerFrame, so frameBufferCached holds the main world camera here:
-	// keep it for consumers that run after later passes have re-uploaded PerFrame (Streamline's camera, motion blur's reprojection).
-	if (globals::state->inWorld) {
-		globals::game::worldFrameBufferCached = globals::game::frameBufferCached;
-		globals::game::worldFrameBufferFrame = globals::state->frameCount;
-	}
+	// (54o, official #3060) The world batches just drew with PerFrame, so it holds the world camera here: the world camera module keeps
+	// this copy for every consumer that runs after later passes re-uploaded PerFrame (UpscalingCamera::GetWorldCamera).
+	UpscalingCamera::NoteWorldBatchesDrawn();
 
 	Util::WorldTiming::Scope worldTiming(Util::WorldTiming::Kind::OursOther);  // (46l) the end of the deferred pass and the depth copy
 	deferred->EndDeferred();

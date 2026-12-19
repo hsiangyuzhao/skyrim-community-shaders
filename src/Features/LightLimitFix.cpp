@@ -1,4 +1,5 @@
 #include "LightLimitFix.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "InverseSquareLighting.h"
 #include "LinearLighting.h"
 #include "RayTracing.h"
@@ -590,7 +591,7 @@ void LightLimitFix::UpdateLights()
 	// Cache data since cameraData can become invalid in first-person
 
 	for (int eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++) {
-		auto eyePosition = globals::game::frameBufferCached.GetCameraPosAdjust(eyeIndex);
+		auto eyePosition = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(eyeIndex);
 		eyePositionCached[eyeIndex] = { eyePosition.x, eyePosition.y, eyePosition.z };
 	}
 
