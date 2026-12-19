@@ -17,6 +17,7 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C2)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -769,6 +770,7 @@ uint32_t ExponentialHeightFog::PrepareRTFogVisibility(ID3D11DeviceContext* a_con
     const bool rawLights = wantLights && trace.lights && trace.lightVisSRV && trace.lightIdSRV;
     const bool histSun = a_historyValid && rtHistorySun && wantSun;
     const bool histLights = a_historyValid && rtHistoryLights && wantLights;
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kFroxel, !(histSun || histLights));  // (stage C, C4)
     if (!rawSun && !rawLights && !histSun) {
         rtHistorySun = rtHistoryLights = false;
         return 0;
@@ -936,6 +938,8 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
     viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
     const bool temporalHistoryValid = temporalReprojection && hasLightScatteringHistory && frameContinuous && !weatherJumped && !viewHistoryResetThisFrame;
     const bool temporalHistoryValidFar = temporalReprojection && hasLightScatteringFarHistory && frameContinuous && !weatherJumped && !viewHistoryResetThisFrame;
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kFogScatterNear, !temporalHistoryValid);  // (stage C, C4)
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kFogScatterFar, !temporalHistoryValidFar);
 
     const auto p = ComputeGridParams(currentGridSize.z, currentFarGridSize.z);
 

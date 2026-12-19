@@ -5,6 +5,7 @@
 #include "Features/Upscaling.h"
 #include "Features/Upscaling/WorldCamera.h"
 #include "Globals.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "State.h"
 
 #include <cmath>
@@ -198,6 +199,12 @@ namespace Util::ViewHistory
 	void BeginFrame()
 	{
 		auto& s = S();
+		// (stage C, C4) Close the previous frame's reset-coverage self-test (every site of that frame has reported by now, a DLSS-G submit
+		// inside Present included).
+		{
+			const Frame previous = ThisFrame();
+			HistoryRegistry::EndFrame(previous.frame, previous.bits);
+		}
 		const std::uint32_t frameNow = globals::state ? globals::state->frameCount : 0u;
 		const CameraPose pose = PoseFrom(globals::game::frameBufferCached);
 

@@ -43,6 +43,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
 #include "Utils/WaterReflections.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C3)
 #include "Features/RayTracing/Internal.h"  // (53ae) R1: the tables shared with Settings.cpp / Menu*.cpp / Telemetry.cpp
 
@@ -2597,6 +2598,7 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	std::memcpy(common.viewToClipMatrix, &projMat, sizeof(float) * 16);
 	std::memcpy(common.worldToViewMatrix, &worldToView, sizeof(float) * 16);
 	const bool restart = !sigmaHistoryValid;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSun, restart);  // (stage C, C4)
 	std::memcpy(common.viewToClipMatrixPrev, restart ? static_cast<const void*>(&projMat) : sigmaPrevProj, sizeof(float) * 16);
 	std::memcpy(common.worldToViewMatrixPrev, restart ? static_cast<const void*>(&worldToView) : sigmaPrevWorldToView, sizeof(float) * 16);
 	const auto jitter = globals::features::upscaling.jitter;
@@ -4323,6 +4325,7 @@ void RayTracing::RunFrame()
 	cbIn.blockerDist = blockerDist;
 	cbIn.historyStage = historyStage;
 	cbIn.historyValid = history4Valid && prevCameraValid;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSun, !cbIn.historyValid);  // (stage C, C4)
 	cbIn.denoiseHalf = quality.denoiseHalf;
 	cbIn.falloff = falloff;
 	cbIn.coneTan = input.constants.toSun[3];
@@ -4925,6 +4928,9 @@ void RayTracing::FinishFrame()
 			combineFlags &= ~kCombineFlagMotionHistory;
 			setFlags();
 		}
+		// (stage C, C4) Motion self-test: what the Penumbra combine is actually given (registered: camera + last frame's MVs).
+		if (penumbraActive)
+			Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kSun, (combineFlags & kCombineFlagMotionHistory) ? DenoiseRegistry::MotionSource::kCameraPlusLastFrameMV : DenoiseRegistry::MotionSource::kCamera);
 		ID3D11ShaderResourceView* srvs[8] = { mask.SRV, backend.VisibilitySRV(), backend.DepthMaskSRV(), sigmaActive ? sigmaOut.srv.get() : nullptr,
 			(combineFlags & kFlagSpatial) ? denoiseOut.srv.get() : nullptr, penumbraActive ? history4[read4].srv.get() : nullptr,
 			uniformTiles ? denoiseTiles.srv.get() : nullptr, motionSRV };
@@ -6465,6 +6471,8 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	}
 	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u, kRemStable = 8u;  // PointRemainderCS
 	const bool history = a_history && pointRemHistoryValid && a_mode != kPointOff && a_mode != kPointRR;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRemainder, !history);  // (stage C, C4)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kRemainder, DenoiseRegistry::MotionSource::kCamera);  // camera only: no motion vectors bound
 	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
 	const bool stable = pointR6ThisFrame && R6StableShared();
 	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u);
@@ -7637,6 +7645,11 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	const bool plDebug = PointDenoiserDebugView() && debugColorUAV;
 	const bool rr = a_mode == kPointRR;
 	const bool history = pointHistoryValid && prevCameraValid;
+	// (stage C, C4) History registry: the point slots and the wide tiles; motion = last frame's MVs (t6) when bound, plus the slot light motion.
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kPointSlots, !history);
+	if (wide)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kPointWide, !(history && pointWideHistoryValid));
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kPointSlots, motionSRV ? DenoiseRegistry::MotionSource::kCameraLastMVLightMotion : DenoiseRegistry::MotionSource::kCamera);
 	auto planInput = [&]() { return PointV2PlanInput(a_mode, wide, motionSRV != nullptr, plDebug); };
 	// The plan, its shaders and textures. Each narrow failure turns its part off this session and plans again (at most once per part).
 	// (S3.2 N5) The plan and its shaders come from pointV2Plans (built once per input, PointV2Plan::Key): no per-frame allocation.
@@ -10401,6 +10414,7 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 		valid = std::isfinite(moved) && moved <= kAOCutDistance && cosTurn >= kAOCutCos;
 	}
 	++(valid ? missMaskUsedFrames : missMaskFallbackFrames);
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectMissMask, !valid);  // (stage C, C4)
 	return valid;
 }
 
@@ -10508,6 +10522,7 @@ void RayTracing::ReprojectLateRecord()
 	// (stage C, C3) One Signal for All Effects: a ViewHistory screen reset instead of the 512 u / 60 degree test below (old arm).
 	if (Util::ViewHistory::Enabled()) {
 		if (Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen)) {
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, true);  // (stage C, C4)
 			++lateFallbackFrames;
 			return;
 		}
@@ -10537,10 +10552,13 @@ void RayTracing::ReprojectLateRecord()
 		forward(prev.invViewProj, b);
 		const double moved = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
 		if (!std::isfinite(moved) || moved > kAOCutDistance || a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < kAOCutCos) {
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, true);  // (stage C, C4)
 			++lateFallbackFrames;
 			return;
 		}
 	}
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, false);  // (stage C, C4) reprojected this frame (camera only)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kReflectLate, DenoiseRegistry::MotionSource::kCamera);
 	if (!reflectReprojectCS) {
 		bool failed = false;
 		if (!PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed)) {
@@ -11103,6 +11121,13 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	const bool geometryValid = v2 && prevCameraUsable && aoV2Valid && aoV2Frame + 1 == frameNow && aoV2Width == width && aoV2Height == height;
 	const bool historyValid = settings.AOTemporal && aoHistoryValid && aoHistoryFrame + 1 == globals::state->frameCount;
 	const bool detailHistoryValid = detail && settings.AOTemporal && aoDetailHistoryValid && aoDetailHistoryFrame + 1 == globals::state->frameCount;
+	// (stage C, C4) History registry: RTAO large-scale, detail, Temporal v2 (the checkerboard below).
+	if (settings.AOTemporal)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtao, !historyValid);
+	if (detail && settings.AOTemporal)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoDetail, !detailHistoryValid);
+	if (v2)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoV2, !geometryValid);
 	const std::uint32_t read = aoHistoryIndex, write = aoHistoryIndex ^ 1u;
 	const std::uint32_t detailRead = aoDetailHistoryIndex, detailWrite = aoDetailHistoryIndex ^ 1u;
 	ID3D11ShaderResourceView* contact = ssgi.contactAoThisFrame;
@@ -11221,6 +11246,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		                            prevCameraUsable && !cut && geometryOk;
 		cb.Detail[2] = static_cast<float>(shape.traceFrame);
 		cb.Detail[3] = static_cast<float>(static_cast<std::uint32_t>(shape.broadRate) | (resolveHistory ? 4u : 0u) | (v2 ? 0u : 8u));
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoCheckerboard, !resolveHistory);  // (stage C, C4)
 	}
 	aoCB->Update(cb);
 	aoPrevCamera.valid = true;

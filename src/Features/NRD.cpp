@@ -9,6 +9,7 @@
 #include "Utils/D3D.h"
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C2)
 
 namespace
@@ -404,6 +405,7 @@ const nrd::CommonSettings& NRD::GetCommonSettings()
 	nrdCommonViewHistoryReset = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
 	if (!hasCommonFrameHistory || gameFrame != lastCommonGameFrame + 1 || resourceSizeChanged || nrdCommonViewHistoryReset)
 		commonSettings.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNrdCommon, commonSettings.accumulationMode == nrd::AccumulationMode::CLEAR_AND_RESTART);  // (stage C, C4)
 	lastCommonGameFrame = gameFrame;
 	hasCommonFrameHistory = true;
 

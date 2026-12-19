@@ -24,6 +24,7 @@ static_assert(static_cast<int>(ScreenSpaceRayTracing::kDenoiserOff) == DenoiseRo
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/Game.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C2)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -2399,6 +2400,12 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
         resetReblurDiffuse = true;
         resetReblurSpecular = true;
     }
+    // (stage C, C4) History registry: what this frame's passes will do with their history (the latches are consumed later this frame).
+    if (settings.EnableDiffuse)
+        Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtDiff, historyClearPending || resetReblurDiffuse);
+    if (settings.EnableSpecular)
+        Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtSpec, historyClearPending || resetReblurSpecular);
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtRtSmooth, historyClearPending);
 }
 
 void ScreenSpaceRayTracing::Prepass()

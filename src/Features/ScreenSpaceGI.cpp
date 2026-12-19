@@ -8,6 +8,7 @@
 #include "Util.h"
 #include "Utils/Batch37b.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C2)
 #include "Features/Upscaling.h"  // (46p) Save GPU Memory switches
 
@@ -1093,6 +1094,9 @@ void ScreenSpaceGI::DrawSSGI()
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
 		context->CSSetShader(radianceDisoccCompute.get(), nullptr, 0);
 		context->Dispatch((internalRes[0] + 7u) >> 3, (internalRes[1] + 7u) >> 3, 1);
+		// (stage C, C4) History registry: SSGI and its contact AO ran; on a ViewHistory reset they dropped their history.
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsgi, ssgiHistoryResetThisFrame);
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsgiContactAo, ssgiHistoryResetThisFrame);
 
 		// Prefilter radiance texture instead of using GenerateMips for proper dynamic resolution handling
 		//

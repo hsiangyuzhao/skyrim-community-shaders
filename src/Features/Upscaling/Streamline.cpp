@@ -8,6 +8,7 @@
 #include "../../State.h"
 #include "../../Util.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "../RenderDoc.h"
 #include "../Upscaling.h"
@@ -1138,6 +1139,8 @@ void Streamline::SubmitFrameConstants()
 	const bool oneSignal = Util::ViewHistory::Enabled();
 	const bool resetThisFrame = oneSignal ? viewHistoryReset : legacyReset;
 	slConstants.reset = resetThisFrame ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kDlss, resetThisFrame);  // (stage C, C4)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kDlss, DenoiseRegistry::MotionSource::kGameMV);
 
 	slConstants.mvecScale = { (globals::game::isVR ? 0.5f : 1.0f), 1 };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;

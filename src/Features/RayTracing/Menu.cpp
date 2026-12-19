@@ -39,6 +39,7 @@
 #include "Utils/LightCensus.h"
 #include "Utils/LightRegistry.h"
 #include "Utils/WaterReflections.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Features/RayTracing/Internal.h"
 #include "Features/RayTracing/MenuCommon.h"
@@ -1006,6 +1007,15 @@ void RayTracing::DrawDiagnostics()
 		}
 		ImGui::TextDisabled("Status: %s", FogDepthWaitStatus().c_str());
 		// (stage C, C1) History Reset (last): alphabetical, after Fog Waits Before Depth Write, before Light Registry Mirror Check.
+		// (stage C, C4) History Registry: alphabetical, after Fog Waits Before Depth Write, before History Reset (last).
+		ImGui::SeparatorText("History Registry");
+		Util::HistoryRegistry::DrawDiagnostics();
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Every temporal history in the game (ray tracing, SSGI, SSRT, fog, upscalers, VRS, Skylighting, cubemaps): its reset policy, when it");
+			ImGui::Text("  last dropped its history, the motion it reprojects with, whether it runs. Reset self-test: on a frame with a history reset every");
+			ImGui::Text("  screen-space history that ran must have dropped it (F7 vh_reset_missed). Motion self-test: each row's registered motion matches");
+			ImGui::Text("  what its shader is actually given. Both are also in the log.");
+		}
 		ImGui::SeparatorText("History Reset (last)");
 		ImGui::TextWrapped("History Reset (last): %s", Util::ViewHistory::StatusLine().c_str());
 		if (auto _tt = Util::HoverTooltipWrapper()) {

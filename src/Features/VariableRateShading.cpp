@@ -8,6 +8,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/Nvapi.h"
 #include "Utils/PerfOptions.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C2)
 
 // NVAPI is only used for its types; every entry point is resolved at runtime through the
@@ -423,6 +424,7 @@ void VariableRateShading::BeginOpaquePass()
 							  lastAnalysisRenderSize[0] == cb.RenderSize[0] && lastAnalysisRenderSize[1] == cb.RenderSize[1] && !viewHistoryResetThisFrame) ?
 		                      1u :
 		                      0u;
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kVrs, cb.HistoryValid == 0u);  // (stage C, C4)
 		rateCB->Update(cb);
 
 		const uint32_t previous = currentImage;

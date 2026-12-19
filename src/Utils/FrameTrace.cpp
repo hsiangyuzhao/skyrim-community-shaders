@@ -27,6 +27,7 @@
 #include "Utils/LatencyPacer.h"
 #include "Utils/LightRegistry.h"
 #include "Utils/OnScreenMessage.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Utils/WorldTiming.h"
 
@@ -724,6 +725,7 @@ namespace Util::FrameTrace
 			// previous != current, Lighting TREE_ANIM draws in the G-buffer pass, the check's CPU time (-1 = off).
 			MotionVectors::FrameStats mv{};
 			Util::ViewHistory::Frame vh{};  // (stage C, C1)
+			uint32_t vhResetMissed = 0;     // (stage C, C4) HistoryRegistry reset self-test: misses found for the previous frame
 			std::uint32_t lrMirrorMismatches = 0;  // (S2.1) Light Registry Mirror Check mismatches since the previous row (0 = none or off)
 			float lrCostMs = 0.0f, lrMirrorMs = 0.0f;  // (S2.1-fix) the light registry's cost and the Mirror Check's since the previous row (ms)
 			float lrClassifyMs = 0.0f;  // (S2.2 C2) the registry's census reads since the previous row (ms)
@@ -1219,6 +1221,8 @@ namespace Util::FrameTrace
 				out << "#   vh_reason_bits = 1 cut, 2 teleport, 4 load, 8 POV, 16 map, 32 pause end, 64 FG resume, 128 render size; vh_epoch = resets so far; vh_frames_since_reset;\n";
 				out << "#   vh_camera_mismatch = 1 if the EarlyPrepasses camera was not the world camera (must stay 0); vh_legacy_disagree = old rules that decided\n";
 				out << "#   differently this frame (DLSS, RT cut test; logged with both reasons). Shadow mode: counted with the switch on or off.\n";
+				out << "# (stage C, C4) vh_reset_missed = history-registry rows that ran and kept their history on the previous frame's reset (self-test 1;\n";
+				out << "#   must be 0 with One Signal for All Effects on; with it off these are the frames the old per-feature rules miss). One row late.\n";
 				out << "# (46g) rt_phase also 3 = black screen before the hand-off. rt_black = the black screen after a loading screen (Fader Menu open);\n";
 				out << "#   rt_since_close_ms = ms since the loading screen closed (-1 = no transition); rt_handoff = 1 on the frame every ready cell / object switched\n";
 				out << "#   from the shadow map to RT (one global switch per transition); rt_held_ready / rt_held_pending = items held back then (-1 = no hold).\n";
@@ -1563,7 +1567,8 @@ namespace Util::FrameTrace
 				       "rt_ch_face_apply_ms,rt_skin_rest_uploads";  // (54m)
 				out << ",rt_ch_tess_heads,rt_ch_tess_tris,rt_ch_tess_vertices_frame,rt_ch_tess_kb,rt_ch_tess_gpu_ms";  // (54n E)
 				out << ",cmp_vis_n,cmp_vis_ms,cmp_diag_n,cmp_bg_n,pso_wait_ms";  // (54o)
-				out << ",vh_reset,vh_reason_bits,vh_epoch,vh_frames_since_reset,vh_camera_mismatch,vh_legacy_disagree";  // (stage C, C1) the last ones now
+				out << ",vh_reset,vh_reason_bits,vh_epoch,vh_frames_since_reset,vh_camera_mismatch,vh_legacy_disagree";  // (stage C, C1)
+				out << ",vh_reset_missed";  // (stage C, C4) the last one now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1887,6 +1892,7 @@ namespace Util::FrameTrace
 					// (stage C, C1) ViewHistory, after the (54o) runtime-compile columns. Recorded whatever the overlay shows.
 					extra += std::format(",{},{},{},{},{},{}", (r.vh.bits & Util::ViewHistory::kScreenMask) ? 1 : 0, r.vh.bits, r.vh.epoch, r.vh.framesSinceReset,
 						r.vh.cameraMismatch ? 1 : 0, r.vh.legacyDisagree);
+					extra += std::format(",{}", r.vhResetMissed);  // (stage C, C4) after vh_legacy_disagree
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;
@@ -3187,6 +3193,7 @@ namespace Util::FrameTrace
 				r.pclRefreshHz = static_cast<float>(globals::features::upscaling.refreshRate);
 				r.mv = MotionVectors::LastFrame();  // (54a)
 				r.vh = Util::ViewHistory::ThisFrame();  // (stage C, C1)
+				r.vhResetMissed = Util::HistoryRegistry::GetStats().missedLastFrame;  // (stage C, C4)
 				r.lrMirrorMismatches = Util::LightRegistry::Get().TakeTraceMismatches();  // (S2.1)
 				r.lrCostMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceCostMs());  // (S2.1-fix)
 				r.lrMirrorMs = static_cast<float>(Util::LightRegistry::Get().TakeTraceMirrorMs());

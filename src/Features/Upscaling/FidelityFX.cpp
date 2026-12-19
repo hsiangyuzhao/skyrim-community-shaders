@@ -5,6 +5,7 @@
 
 #include "../../State.h"
 #include "../../Utils/FileSystem.h"
+#include "../../Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "../../Utils/ViewHistory.h"  // (stage C, C2)
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
@@ -283,6 +284,7 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 	// Effects on; old: never (as before). Consumed every dispatch so a later switch-on does not replay old events.
 	const bool viewHistoryReset = Util::ViewHistory::ConsumeReset(Util::ViewHistory::Consumer::kFsr) != 0u;
 	fsrResetThisFrame = Util::ViewHistory::Enabled() && viewHistoryReset;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kFsr, fsrResetThisFrame);  // (stage C, C4)
 
 	{
 		FfxFsr3DispatchUpscaleDescription dispatchParameters{};
