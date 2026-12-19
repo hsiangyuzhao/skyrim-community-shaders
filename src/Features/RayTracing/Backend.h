@@ -3576,7 +3576,7 @@ namespace RayTracingRT
 		std::vector<const ComPtr<ID3D12PipelineState>*> recordRefused_;
 		[[nodiscard]] bool PsoPresent(const ComPtr<ID3D12PipelineState>& a_pso) const
 		{
-			return a_pso || (psoRecording_ && std::find(recordRefused_.begin(), recordRefused_.end(), &a_pso) == recordRefused_.end());
+			return a_pso || (psoRecording_ && std::find(recordRefused_.begin(), recordRefused_.end(), std::addressof(a_pso)) == recordRefused_.end());
 		}
 		void StartPsoWorkers();
 		void StopPsoWorkers();  // cancel and join (render thread; Shutdown)

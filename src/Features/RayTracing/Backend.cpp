@@ -260,7 +260,7 @@ namespace RayTracingRT
 			if (TakeKeptPso(key, kept, keptHr)) {
 				o_pso = kept;
 				if (psoRecording_ && FAILED(keptHr))
-					recordRefused_.push_back(&o_pso);  // PsoPresent: not present (the direct path resets it)
+					recordRefused_.push_back(std::addressof(o_pso));  // PsoPresent: not present (the direct path resets it)
 				if (psoStartupSet_) {
 					++startupKeptHits_;
 					psoTimings_.push_back({ a_name ? a_name : "", a_desc.CS.BytecodeLength, 0.0, keptHr, 0u });
