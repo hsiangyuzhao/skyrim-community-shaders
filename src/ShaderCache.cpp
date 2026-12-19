@@ -119,6 +119,10 @@ namespace SIE
 		@return A string with a valid BSShader::Type
 		*/
 		static std::string GetTypeFromShaderString(const std::string&);
+		/** @brief (54o) The one map from a shader's source file name (BSShader::fxpFilename, a key's first field, a watched file's stem) to
+		its BSShader::Type: the names that differ from the enum's (RunGrass -> Grass; IS* and ReflectionsRayTracing -> ImageSpace), else the
+		enum name itself (case-insensitive). */
+		static std::optional<RE::BSShader::Type> TypeOfShaderFile(std::string_view a_file);
 		constexpr const char* VertexShaderProfile = "vs_5_0";
 		constexpr const char* PixelShaderProfile = "ps_5_0";
 		constexpr const char* ComputeShaderProfile = "cs_5_0";
@@ -1370,14 +1374,23 @@ namespace SIE
 			return result;
 		}
 
+		std::optional<RE::BSShader::Type> TypeOfShaderFile(std::string_view a_file)
+		{
+			if (a_file == "RunGrass")
+				return RE::BSShader::Type::Grass;
+			if (a_file.starts_with("IS") || a_file == "ReflectionsRayTracing")
+				return RE::BSShader::Type::ImageSpace;
+			return magic_enum::enum_cast<RE::BSShader::Type>(a_file, magic_enum::case_insensitive);
+		}
+
 		std::string GetTypeFromShaderString(const std::string& a_key)
 		{
 			std::string type = "";
 			std::string::size_type pos = a_key.find(':');
 			if (pos != std::string::npos)
 				type = a_key.substr(0, pos);
-			if (type.starts_with("IS") || type == "ReflectionsRayTracing")
-				type = "ImageSpace";  // fix type for image space shaders
+			if (const auto known = TypeOfShaderFile(type))
+				return std::string(magic_enum::enum_name(*known));  // (54o) the one file -> type map
 			return type;
 		}
 
@@ -3557,8 +3570,9 @@ namespace SIE
 		std::unique_lock lockM{ SIE::ShaderCache::mapMutex };
 		logger::debug("Clearing shaderMap of {}", shaderTypeStr);
 		for (auto it = shaderMap.begin(); it != shaderMap.end();) {
-			auto typeInKey = SIE::SShaderCache::GetTypeFromShaderString(it->first);
-			if (typeInKey == shaderTypeStr) {
+			const auto pos = it->first.find(':');
+			const auto typeInKey = SIE::SShaderCache::TypeOfShaderFile(std::string_view(it->first).substr(0, pos));  // (54o) the one map
+			if (typeInKey && *typeInKey == a_type) {
 				it = shaderMap.erase(it);
 			} else {
 				++it;
@@ -4128,7 +4142,7 @@ namespace SIE
 		const std::string extension = filePath.extension().string();
 		const std::string shaderTypeString = filePath.stem().string();
 		std::chrono::time_point<std::chrono::system_clock> modifiedTime{};
-		auto shaderType = magic_enum::enum_cast<RE::BSShader::Type>(shaderTypeString, magic_enum::case_insensitive);
+		auto shaderType = SIE::SShaderCache::TypeOfShaderFile(shaderTypeString);  // (54o) the one file -> type map (RunGrass, IS*)
 		fileDone = true;
 		// Check if the file exists and get its modified time
 		if (std::filesystem::exists(filePath)) {
@@ -4144,7 +4158,7 @@ namespace SIE
 			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 		if (!std::filesystem::is_directory(filePath) && lowerExtension == ".hlsl") {
 			// Update cache with the modified shader
-			cache->InsertModifiedShaderMap(shaderTypeString, modifiedTime);
+			cache->InsertModifiedShaderMap(shaderType ? std::string(magic_enum::enum_name(*shaderType)) : shaderTypeString, modifiedTime);  // (54o) keyed as GetTypeFromShaderString reads it
 
 			// Attempt to mark the shader for recompilation
 			bool foundPath = cache->Clear(filePath.string());

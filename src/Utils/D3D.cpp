@@ -244,7 +244,7 @@ namespace Util
 		struct CompileEnv
 		{
 			bool vr = false;
-			bool developer = false;
+
 			bool diskCache = false;
 			std::vector<std::pair<std::string, std::string>> defines;
 		};
@@ -253,7 +253,8 @@ namespace Util
 		{
 			CompileEnv env;
 			env.vr = REL::Module::IsVR();
-			env.developer = globals::state->IsDeveloperMode();
+			// (54o) No developer-mode term: the Log Level (developer mode = debug or trace) no longer changes how utility shaders compile, so
+			// switching it never invalidates the session's made objects (it used to add D3DCOMPILE_DEBUG / skip optimization).
 			env.diskCache = globals::shaderCache && globals::shaderCache->IsDiskCache();
 			if (const auto shaderDefines = globals::state->GetDefines(); shaderDefines && !shaderDefines->empty())
 				env.defines.assign(shaderDefines->begin(), shaderDefines->end());
@@ -311,10 +312,7 @@ namespace Util
 
 			if (env.vr)
 				macros.push_back({ "VR", "" });
-			if (env.developer) {
-				macros.push_back({ "D3DCOMPILE_SKIP_OPTIMIZATION", "" });
-				macros.push_back({ "D3DCOMPILE_DEBUG", "" });
-			}
+
 			for (const auto& [name, value] : env.defines)
 				macros.push_back({ name.c_str(), value.c_str() });
 			if (!_stricmp(ProgramType, "ps_5_0"))
@@ -340,10 +338,10 @@ namespace Util
 			macros.push_back({ nullptr, nullptr });
 
 			// Compiler setup
-			uint32_t flags = !env.developer ? (D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3) : D3DCOMPILE_DEBUG;
+			uint32_t flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;  // (54o) the same at every Log Level
 			// (44j, upstream) Disk cache on = shipped, known-good shaders: skip fxc's validation pass on its own output.
 			const bool useDiskCache = env.diskCache;
-			if (useDiskCache && !env.developer)
+			if (useDiskCache)
 				flags |= D3DCOMPILE_SKIP_VALIDATION;
 
 			// (S4.14) RAII: both blobs are com_ptr (they leaked as raw pointers before, and the error blob was read uninitialised on a
@@ -442,7 +440,7 @@ namespace Util
 		{
 			std::sort(a_defines.begin(), a_defines.end());
 			std::string key = WStringToString(a_path);
-			key += std::format("|{}|{}|{}{}|", a_target ? a_target : "", a_entry ? a_entry : "", a_env.vr ? "vr" : "", a_env.developer ? "dev" : "");
+			key += std::format("|{}|{}|{}|", a_target ? a_target : "", a_entry ? a_entry : "", a_env.vr ? "vr" : "");
 			for (const auto& [n, v] : a_defines)
 				key += n + "=" + v + ";";
 			key += "|";
