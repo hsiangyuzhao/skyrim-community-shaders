@@ -2738,6 +2738,27 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	baseColor.xyz = GetWorldMapBaseColor(rawBaseColor.xyz, baseColor.xyz, projWeight);
 #	endif  // WORLD_MAP
 
+#	if defined(DEFERRED) && !defined(LANDSCAPE) && defined(TERRAIN_BLENDING_OBJECTS)
+	// (A1 item 8, official #3010 529d30202, normal half only) "Terrain Blending: Light Buried Parts Like the Ground" (Batch39Flags
+	// bit 22): Terrain Blending fades terrain over the part of an object below the ground, where the scene depth holds the terrain.
+	// That part is lit like the terrain it fades into: its normal bends up over 10 units of burial. (The PR's other half, local
+	// shadows at the visible surface, belongs to the official LLF shadow cache, which this fork does not have.)
+	[branch] if (SharedData::Batch39Flags & kA1FlagBuriedTerrainNormal)
+	{
+		const float visibleRawDepth = SharedData::DepthTexture.Load(int3(input.Position.xy, 0)).x;
+		const float visibleDepth = SharedData::GetScreenDepth(visibleRawDepth);
+		// The blended depth may be the 16-bit copy: differences within one of its steps are ignored.
+		const float depthStep = SharedData::GetScreenDepth(visibleRawDepth + 1.0 / 65535.0) - visibleDepth;
+		const float buriedDepth = max(viewPosition.z - visibleDepth - depthStep, 0.0);
+		[branch] if (buriedDepth > 0.0)
+		{
+			// A downward normal passes through zero halfway, so it falls back to up there instead of normalizing it.
+			const float3 blendedNormal = lerp(worldNormal, float3(0, 0, 1), saturate(buriedDepth / 10.0));
+			worldNormal = dot(blendedNormal, blendedNormal) > 1e-6 ? normalize(blendedNormal) : float3(0, 0, 1);
+		}
+	}
+#	endif
+
 #	if defined(MODELSPACENORMALS)
 	float3 vertexNormal = worldNormal;
 #	endif
