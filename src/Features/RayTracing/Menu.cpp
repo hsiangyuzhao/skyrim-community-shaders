@@ -27,6 +27,7 @@
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/TerrainShadows.h"     // (A1 item 3) status line
 #include "Features/VolumetricShadows.h"  // (A1 item 5) Contact Only reads RT Caster Contact Length unless it follows Skip
 #include "Utils/OcclusionOwners.h"         // (A1)
 #include "Features/Upscaling.h"
@@ -528,6 +529,20 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  Terrain Shadows' height-map shadow, instead of both multiplied (a wider, darker band at every ridge). Distant mountains");
 				ImGui::Text("  the rays cannot reach still shade through the height map; outside the area nothing changes (faded over the hand-off).");
 				ImGui::Text("Off: 54n (both multiplied everywhere).");
+			}
+			{
+				// (A1 item 3) Running or not, and why (the same test Light Limit Fix uses to hand Lighting the area).
+				float ownerRect[4]{};
+				float ownerBand = 0.0f, ownerFade = 0.0f;
+				const auto& terrainShadows = globals::features::terrainShadows;
+				if (!OcclusionOwners::settings.TerrainShadowRt)
+					ImGui::TextDisabled("Terrain shadow owner: no -- switch off (54n rule)");
+				else if (!terrainShadows.loaded)
+					ImGui::TextDisabled("Terrain shadow owner: no -- Terrain Shadows is not loaded");
+				else if (!SunOwnerArea(ownerRect, ownerBand, ownerFade))
+					ImGui::TextDisabled("Terrain shadow owner: no -- the ray tracer did not write this frame's sun shadow (interior, loading, or not running)");
+				else
+					ImGui::TextDisabled("Terrain shadow owner: yes -- inside the traced area (fade %.2f)", ownerFade);
 			}
 			ImGui::EndDisabled();
 			ImGui::TreePop();
