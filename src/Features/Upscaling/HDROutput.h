@@ -45,6 +45,9 @@ namespace HDROutput
 		float paperWhiteNits = 203.0f;
 		/// HUD and menu text brightness during gameplay (43b).
 		float hudNits = 160.0f;
+		/// (54o, official HDRDisplay idea) "UI Blending": false = Linear (as before), true = SDR-style: translucent UI (map, menu
+		/// backplates) blended over the scene in display gamma, as an SDR monitor shows it. HDROutputCS OverSDR.
+		bool uiBlendSDR = false;
 		// (44f) The 43b "Fix Mod UI Transparency" (uiBlendFix) was removed: no visible effect for the
 		// user and its counter kept rising. The old key is ignored.
 		// (44g) Removed after the user's review, now fixed; their old keys are ignored: sdrPath (lean),
@@ -60,7 +63,8 @@ namespace HDROutput
 		peakMode,
 		peakNitsManual,
 		paperWhiteNits,
-		hudNits)
+		hudNits,
+		uiBlendSDR)
 
 	/// (44a) The settings, owned by the "HDR Output" feature (HDROutputFeature) and stored here.
 	Settings& GetSettings();

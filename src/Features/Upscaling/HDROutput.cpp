@@ -34,7 +34,7 @@ namespace HDROutput
 			uint compositeMode;
 			uint useOverlay;
 			uint sceneBT2020;  // (44a) the scene is already BT.2020 (Color Grading HDR output)
-			uint pad1;
+			uint uiBlendSDR;   // (54o) CSComposite mode 1: blend the layers as SDR does (display gamma, BT.709)
 		};
 		static_assert(sizeof(OutputCB) % 16 == 0);
 
@@ -248,6 +248,7 @@ namespace HDROutput
 			data.compositeMode = a_compositeMode;
 			data.useOverlay = a_useOverlay ? 1u : 0u;
 			data.sceneBT2020 = a_sceneBT2020 ? 1u : 0u;
+			data.uiBlendSDR = GetSettings().uiBlendSDR ? 1u : 0u;  // (54o) read by CSComposite mode 1 only
 			return data;
 		}
 
@@ -1212,6 +1213,18 @@ namespace HDROutput
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted("How bright the HUD, the CS menu and other mods' widgets are during play (they are drawn on their own layer).");
 			ImGui::TextUnformatted("A little under paper white is easier on the eyes and on an OLED. Menus, the main menu and loading screens use paper white.");
+		}
+
+		// (54o, official HDRDisplay idea) How translucent UI is laid over the scene during play.
+		static constexpr const char* kUIBlend[] = { "Linear (default)", "SDR-style" };
+		int uiBlend = s.uiBlendSDR ? 1 : 0;
+		if (ImGui::Combo("UI Blending", &uiBlend, kUIBlend, IM_ARRAYSIZE(kUIBlend)))
+			s.uiBlendSDR = uiBlend == 1;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted("How see-through UI (the map, menu backplates, half-transparent HUD panels) is laid over the picture during play.");
+			ImGui::TextUnformatted("Linear (default): mixed in real light, so a 50% dark panel lets half of the scene's light through (looks lighter than in SDR).");
+			ImGui::TextUnformatted("SDR-style: mixed as an SDR monitor shows it (display gamma), so the same panel lets about a fifth through, as in SDR.");
+			ImGui::TextUnformatted("Opaque UI and text look the same either way. The main menu and loading screens are shown whole as SDR anyway.");
 		}
 
 		ImGui::EndDisabled();
