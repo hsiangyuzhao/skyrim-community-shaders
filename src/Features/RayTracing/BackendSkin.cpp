@@ -378,6 +378,7 @@ namespace RayTracingRT
 		// Weld groups.
 		std::vector<std::uint32_t> weld(traced);
 		std::uint32_t groups = 0;
+		std::uint32_t creaseSplits = 0;  // (54o E2) welded points split by the crease angle
 		{
 			std::unordered_map<std::uint64_t, std::uint32_t> byKey;
 			byKey.reserve(vertices);
@@ -388,6 +389,53 @@ namespace RayTracingRT
 				if (added)
 					++groups;
 				weld[v] = it->second;
+			}
+			// (54o E2) With the fresh request: a crease angle inside each welded point, as the offline reference welds (spec-s03 section 2.3:
+			// coincident vertices clustered by a 60 degree crease angle, greedy seeds; Boubekeur & Alexa 2008: coincident vertices on one side
+			// of a crease share one normal, crack-free; sharper edges stay hard). Without it the mouth corner's five coincident vertices (outer
+			// lips and the inner mouth folding back, their own normals up to 170 degrees apart on the vanilla head) were averaged into one
+			// normal that faces away from the outer lip (measured 140 - 155 degrees), and the smoothed surface and its normals there followed it.
+			if (a_geometry.tessRequest == SkinGeometry::kTessRequestFresh) {
+				std::vector<float> fan(static_cast<std::size_t>(vertices) * 3, 0.0f);  // each vertex's own area-weighted normal (capture positions)
+				for (std::uint32_t t = 0; t < triangles; ++t) {
+					const float* a = pos(idx[t * 3]);
+					const float* b = pos(idx[t * 3 + 1]);
+					const float* c = pos(idx[t * 3 + 2]);
+					const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+					const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+					for (std::uint32_t k = 0; k < 3; ++k)
+						for (int c3 = 0; c3 < 3; ++c3)
+							fan[static_cast<std::size_t>(idx[t * 3 + k]) * 3 + c3] += g[c3];
+				}
+				std::vector<std::vector<std::uint32_t>> members(groups);
+				for (std::uint32_t v = 0; v < vertices; ++v)
+					members[weld[v]].push_back(v);
+				constexpr float kCreaseCos = 0.5f;  // 60 degrees
+				std::uint32_t clusters = 0;
+				std::vector<std::uint32_t> seeds;
+				for (const auto& list : members) {
+					seeds.clear();
+					const std::uint32_t first = clusters;
+					for (const std::uint32_t v : list) {
+						const float* n = fan.data() + static_cast<std::size_t>(v) * 3;
+						const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+						std::uint32_t found = UINT32_MAX;
+						for (std::uint32_t s = 0; s < seeds.size() && found == UINT32_MAX; ++s) {
+							const float* m = fan.data() + static_cast<std::size_t>(seeds[s]) * 3;
+							const float ml = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+							if (!(len > 0.0f) || !(ml > 0.0f) || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] >= kCreaseCos * len * ml)
+								found = s;  // a degenerate fan joins the first cluster
+						}
+						if (found == UINT32_MAX) {
+							found = static_cast<std::uint32_t>(seeds.size());
+							seeds.push_back(v);
+						}
+						weld[v] = first + found;
+					}
+					clusters += static_cast<std::uint32_t>(seeds.size());
+					creaseSplits += seeds.size() > 1 ? 1u : 0u;
+				}
+				groups = clusters;
 			}
 			std::unordered_map<std::uint64_t, std::uint32_t> byPair;
 			byPair.reserve(edgeCount);
@@ -492,8 +540,8 @@ namespace RayTracingRT
 		static std::uint32_t logged = 0;  // the first ones (a head is re-made only when its character is captured again)
 		if (logged++ < 24)
 			logger::info("[RayTracing] Characters: Smooth Coarse Heads: a head part of {} vertices / {} triangles (median edge {:.3f} u) traced as {} vertices / {} "
-					 "sub-triangles; largest Phong lift at rest {:.3f} u; {:.0f} KB extra (topology + vertices)",
-			vertices, triangles, median, traced, triangles * 4, maxLift, static_cast<double>(bytes + io_shape.tessOutputBytes) / 1024.0);
+					 "sub-triangles; largest Phong lift at rest {:.3f} u; {:.0f} KB extra (topology + vertices); {} welded points split at a crease",
+			vertices, triangles, median, traced, triangles * 4, maxLift, static_cast<double>(bytes + io_shape.tessOutputBytes) / 1024.0, creaseSplits);
 		return true;
 	}
 
