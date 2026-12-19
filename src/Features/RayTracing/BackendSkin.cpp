@@ -991,7 +991,7 @@ namespace RayTracingRT
 			}
 			std::memcpy(uploadPool_.Mapped(entry.upload), shape.restCpu.data(), vertexBytes);
 			if (normalBytes)
-				std::memcpy(static_cast<std::uint8_t*>(uploadPool_.Mapped(entry.upload)) + vertexBytes, shape.restNormalsCpu.data(), normalBytes);
+				std::memcpy(uploadPool_.Mapped(entry.upload) + vertexBytes, shape.restNormalsCpu.data(), normalBytes);
 			bytes += size;
 			batch.push_back(entry);
 		}
