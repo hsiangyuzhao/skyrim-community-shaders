@@ -831,7 +831,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				uint recvOwner;
 				bool recvFront;
 				float3 recvHit;
-				const bool found = ReflectReceiverProbe(Pd - D * kRoProbeReach, D, tol, footprint, characterMask, recvOwner, recvFront, recvHit) ||
+				const bool found = ReflectReceiverProbe(RayOriginAlong(Pd, -D, kRoProbeReach), D, tol, footprint, characterMask, recvOwner, recvFront, recvHit) ||
 				                   ReflectReceiverProbe(RayOriginAlong(Pd, Ng, kRoProbeReach), -Ng, tol, footprint, characterMask, recvOwner, recvFront, recvHit);
 				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
 				charOriginA = found ? RayOriginProbeHit(recvHit, Ng, err) : origin;

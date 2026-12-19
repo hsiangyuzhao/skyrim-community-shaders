@@ -755,13 +755,13 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 	const float tol = a_onBody ? min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax) : 0.0;
 #endif
 	rays += 1u;
-	if (BodyProbe(P + V * kBodyProbe, -V, false, tol, a_smooth, r))
+	if (BodyProbe(RayOriginAlong(P, V, kBodyProbe), -V, false, tol, a_smooth, r))
 		return r;
 	rays += 1u;
 	if (BodyProbe(RayOriginAlong(P, N, kBodyProbe), -N, false, tol, a_smooth, r) || !a_alphaKey)
 		return r;
 	rays += 1u;
-	BodyProbe(P + V * kBodyProbe, -V, true, tol, a_smooth, r);
+	BodyProbe(RayOriginAlong(P, V, kBodyProbe), -V, true, tol, a_smooth, r);
 	return r;
 }
 
@@ -878,7 +878,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + g_roDepthErr : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
 #endif
 	rays += 1u;
-	if (ReceiverProbe(P + V * kBodyProbe, -V, a_mask, tol, a_footprint, err, r))
+	if (ReceiverProbe(RayOriginAlong(P, V, kBodyProbe), -V, a_mask, tol, a_footprint, err, r))
 		return r;
 	rays += 1u;
 	if (!ReceiverProbe(RayOriginAlong(P, N, kBodyProbe), -N, a_mask, tol, a_footprint, err, r) && a_marked)

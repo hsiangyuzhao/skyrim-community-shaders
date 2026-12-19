@@ -1034,7 +1034,7 @@
 		if (!VisTexcoordAt(bestId, io_r.prim, bestBary, g_visRecvUv, g_visRecvTexel))
 			g_visRecvUv = float2(-1.0e6, -1.0e6);
 #endif
-		io_r.origin = hitP;
+		io_r.origin = hitP;  // (A2) a recorded hit (the receiver found), not a ray start: the start is made from it by RayOriginCard / ReceiverStart
 		io_r.ns = flatN;
 		return true;
 	}

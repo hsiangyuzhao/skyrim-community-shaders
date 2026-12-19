@@ -1051,7 +1051,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			}
 			[branch] if (split && !blocked && roSkip.y < tRest)
 			{
-				blocked = Blocked(again + dir * roSkip.y, dir, tRest - roSkip.y, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				blocked = Blocked(RayOriginAlong(again, dir, roSkip.y), dir, tRest - roSkip.y, kSceneMask, 0.0, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
 				tHit += roSkip.y;
 				rays += 1u;
 			}
@@ -1799,7 +1799,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			bool pairBlocked = false;
 			if (plen > 1e-3 && pt1 > pt0) {
 				RayDesc pray;
-				pray.Origin = pr.PosRadius.xyz;
+				pray.Origin = pr.PosRadius.xyz;  // (A2) at the light itself: a point in air, RayOriginTable kRoAirStart (no offset)
 				pray.Direction = pd / plen;
 				pray.TMin = pt0;
 				pray.TMax = pt1;
