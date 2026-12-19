@@ -86,10 +86,10 @@ namespace RayTracingRT
 	bool Backend::AttrGrowthAllowed() const
 	{
 		// (48g) Never mid-play: behind a loading screen / in the black screen and fade-in (transition_), or in the first seconds after Capture
-		// Materials was switched on (its own re-capture runs then).
+		// Materials was switched on (its own re-capture runs then). (54o det-fix) That window counts frames (recorded a_frame), not wall time.
 		if (!attr_ || attrNext_ || attrBytes_ >= AttrMaxBytes() || attrGrowFailed_)
 			return false;
-		return transition_ || MatQpcToMs(MatQpc() - materialsEnabledQpc_) < kAttrEnableWindowMs;
+		return transition_ || materialsEnabledFramePending_ || matFrame_ - materialsEnabledFrame_ < kAttrEnableWindowFrames;
 	}
 
 	bool Backend::GrowAttributes(const char* a_why)
@@ -586,6 +586,7 @@ namespace RayTracingRT
 		if (!materialsEnabled_ || !ready_ || failed_)
 			return;
 		matFrame_ = a_frame;
+		AnchorMaterialsEnabledFrame(a_frame);  // (54o det-fix) the switch-on frame of the attribute growth window
 		EnsureAttributes();
 		if (matPages_.empty() && !matPageFailed_)
 			CreateMaterialPage("enable time");
@@ -595,7 +596,7 @@ namespace RayTracingRT
 	{
 		RecScope rec_(recorder_, RecOp::SetMaterialsEnabled, a_on);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		if (a_on && !materialsEnabled_) {
-			materialsEnabledQpc_ = MatQpc();
+			materialsEnabledFramePending_ = true;  // (54o det-fix) the window starts at the next PrepareMaterialResources / UpdateMaterials frame
 			matStats_.attrFull = 0;  // (48g) the panel line counts since this switch-on
 			matStats_.attrRefusedFragmented = 0;
 			attrRefusedSinceGrow_ = 0;
@@ -763,6 +764,7 @@ namespace RayTracingRT
 		RecScope rec_(recorder_, RecOp::UpdateMaterials, a_shader, a_maxCopies, a_cpuMs, a_frame, a_transition);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		const std::int64_t start = MatQpc();
 		matFrame_ = a_frame;
+		AnchorMaterialsEnabledFrame(a_frame);  // (54o det-fix) the switch-on frame of the attribute growth window
 		matStats_.copiesLastFrame = 0;
 		if (!context11_ || !device11_) {
 			matStats_.copyCpuMs = 0.0f;

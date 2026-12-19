@@ -2395,7 +2395,18 @@ namespace RayTracingRT
 		void StageWorldSurf(CommandContext& a_context);
 		void StageNullWorldSurf();
 		std::uint32_t attrRefusedSinceGrow_ = 0;
-		std::int64_t materialsEnabledQpc_ = 0;
+		// (54o det-fix) The switch-on window in frames: the a_frame of the first PrepareMaterialResources / UpdateMaterials after the switch-on
+		// (a recorded call argument, so the replay takes the same growth decision at any speed). Pending = the switch-on frame not seen yet
+		// (counts as inside the window, as the old wall-clock window started at the switch-on itself).
+		std::uint32_t materialsEnabledFrame_ = 0;
+		bool materialsEnabledFramePending_ = false;
+		void AnchorMaterialsEnabledFrame(std::uint32_t a_frame)
+		{
+			if (materialsEnabledFramePending_) {
+				materialsEnabledFrame_ = a_frame;
+				materialsEnabledFramePending_ = false;
+			}
+		}
 		static constexpr std::uint64_t kAttrGrowStep = 32ull << 20;
 		static constexpr std::uint64_t kAttrMaxBytes = 128ull << 20;
 		// (53k) "Attribute Buffer: Cap at 96 MB": no growth past 96 MB (a range that does not fit: that BLAS has no attributes, its hits take the
@@ -2432,7 +2443,11 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint64_t AttrVramFree() const { return attrVramFree_; }
 
 	private:
-		static constexpr double kAttrEnableWindowMs = 15000.0;  // growth allowed this long after the switch-on (its re-capture)
+		// (54o det-fix) Growth allowed for this many frames after the switch-on (its re-capture): 15 s at 60 fps, as the old 15000 ms window.
+		// Counted in frames, not wall time: the re-capture is metered per frame, and wall time made the decision depend on CPU load (and the
+		// replay on its speed). In the seven gate captures the last switch-on growth came at most 399 frames after the switch-on (Solitude;
+		// Riverwood02 +158 / +241 / +302), so 900 keeps over 2x headroom.
+		static constexpr std::uint32_t kAttrEnableWindowFrames = 900;
 		bool AttrGrowthAllowed() const;
 		bool GrowAttributes(const char* a_why);
 		void RecordAttributeGrowth(ID3D12GraphicsCommandList4* a_list);
