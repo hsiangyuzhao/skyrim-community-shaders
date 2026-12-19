@@ -146,7 +146,7 @@ namespace Util::HistoryRegistry
 		{ Row::kCubemapCapture, "Dynamic cubemap captures", "Dynamic Cubemaps", Key::kProbe, Policy::kWorld, std::nullopt, kNone, kNone, "world space",
 			"ViewHistory's load / teleport events (world policy)" },
 		{ Row::kVanillaVl, "Volumetric lighting temporal reprojection (ISApplyVolumetricLighting, our replacement shader)", "Volumetric Lighting", Key::kPixel,
-			Policy::kScreen, std::nullopt, kGameMV, kGameMV, "kHRVlHistory; blur kHRVlBlur", "SharedData Batch39Flags bit 15 (the screen reset): no history tap that frame" },
+			Policy::kScreen, std::nullopt, kGameMV, kGameMV, "kHRVlHistory; blur kHRVlBlur", "SharedData Batch39Flags bit 31 (the screen reset): no history tap that frame" },
 		{ Row::kDlss, "DLSS SR / RR / DLSS-G", "Upscaling", Key::kPixel, Policy::kScreenFg, std::nullopt, kGameMV, kGameMV, "DLSS internal",
 			"slConstants.reset" },
 		{ Row::kFsr, "FSR 3", "Upscaling", Key::kPixel, Policy::kScreen, std::nullopt, kGameMV, kGameMV, "FSR internal", "dispatch reset" },

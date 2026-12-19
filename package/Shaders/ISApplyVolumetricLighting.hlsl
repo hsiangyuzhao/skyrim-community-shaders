@@ -55,9 +55,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float adjustedVl = max(0, noiseGrad + vl - 0.0078125);
 
-	// (stage C) SharedData::Batch39Flags bit 15 (Batch39Engine::ShaderFlag::ViewHistoryReset): the one reset signal of this frame (History Reset: One
+	// (stage C) SharedData::Batch39Flags bit 31 (Batch39Engine::ShaderFlag::ViewHistoryReset): the one reset signal of this frame (History Reset: One
 	// Signal for All Effects on): no history tap. Never set with the switch off.
-	if (0.001 < g_IntensityX_TemporalY.y && (SharedData::Batch39Flags & (1u << 15)) == 0u) {
+	if (0.001 < g_IntensityX_TemporalY.y && (SharedData::Batch39Flags & (1u << 31)) == 0u) {
 		float2 motionVector = MotionVectorsTex.Sample(MotionVectorsSampler, screenPosition).xy;
 #	ifdef VR
 		uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(input.TexCoord);
