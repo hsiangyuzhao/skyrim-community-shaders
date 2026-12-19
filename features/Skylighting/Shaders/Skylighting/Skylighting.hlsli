@@ -116,35 +116,35 @@ namespace Skylighting
 
 		sh2 sum = 0;
 		float wsum = 0;
-		// (A1 item 9, official #3264 1176e3d6, the unroll only) Unrolled, and a probe outside the grid gets weight 0 instead of a
-		// `continue` (no divergent loop exit). Its texel then adds probe x 0 = (-)0 to the sums and 0 to the weight, which leaves both
-		// unchanged for finite probes: the output is bit-identical (proof: refout\a1 sky-equivalence test). The weight expression of an
-		// in-grid probe keeps its exact order. Not ported: #3186's rsqrt rewrite of the tangent weight (a different rounding chain), and the
-		// official tangent weight itself (ours keeps the wrapped dot * 0.5 + 0.5); the 49h far fallback above and below is unchanged.
+		// (A1 item 9, official #3264 1176e3d6) The probe loop unrolled. Only the [unroll]: the PR's "weight 0 instead of `continue`" was
+		// measured on the GPU (refout\a1\skyeq, 1 M samples) to change the rounding of 21 % of the outputs (fxc reassociates the sums),
+		// while [unroll] alone is bit-identical (0 of 1 M differ) with a different instruction stream. #3186's rsqrt rewrite and the official
+		// tangent weight are not ported; the 49h far fallback is unchanged.
 		[unroll] for (int i = 0; i < 2; i++)
 			[unroll] for (int j = 0; j < 2; j++)
-				[unroll] for (int k = 0; k < 2; k++)
-		{
-			int3 offset = int3(i, j, k);
-			int3 cellID = cell000 + offset;
-			const bool inGrid = all(cellID >= 0) && all((uint3)cellID < ARRAY_DIM);
+				[unroll] for (int k = 0; k < 2; k++) {
+					int3 offset = int3(i, j, k);
+					int3 cellID = cell000 + offset;
 
-			float3 cellCentreMS = cellID + 0.5 - ARRAY_DIM / 2;
-			cellCentreMS = cellCentreMS * CELL_SIZE;
+					if (any(cellID < 0) || any((uint3)cellID >= ARRAY_DIM))
+						continue;
 
-			// https://handmade.network/p/75/monter/blog/p/7288-engine_work__global_illumination_with_irradiance_probes
-			// basic tangent checks
-			float tangentWeight = dot(normalize(cellCentreMS - positionMSAdjusted), normalWS) * 0.5 + 0.5;
+					float3 cellCentreMS = cellID + 0.5 - ARRAY_DIM / 2;
+					cellCentreMS = cellCentreMS * CELL_SIZE;
 
-			float3 trilinearWeights = 1 - abs(offset - trilinearPos);
-			float w = inGrid ? trilinearWeights.x * trilinearWeights.y * trilinearWeights.z * tangentWeight : 0.0;
+					// https://handmade.network/p/75/monter/blog/p/7288-engine_work__global_illumination_with_irradiance_probes
+					// basic tangent checks
+					float tangentWeight = dot(normalize(cellCentreMS - positionMSAdjusted), normalWS) * 0.5 + 0.5;
 
-			uint3 cellTexID = (cellID + params.ArrayOrigin.xyz) % ARRAY_DIM;
-			sh2 probe = SphericalHarmonics::Scale(probeArray[cellTexID], w);
+					float3 trilinearWeights = 1 - abs(offset - trilinearPos);
+					float w = trilinearWeights.x * trilinearWeights.y * trilinearWeights.z * tangentWeight;
 
-			sum = SphericalHarmonics::Add(sum, probe);
-			wsum += w;
-		}
+					uint3 cellTexID = (cellID + params.ArrayOrigin.xyz) % ARRAY_DIM;
+					sh2 probe = SphericalHarmonics::Scale(probeArray[cellTexID], w);
+
+					sum = SphericalHarmonics::Add(sum, probe);
+					wsum += w;
+				}
 
 		sh2 result = SphericalHarmonics::Scale(sum, rcp(wsum + 1e-10));
 		[flatten] if (farFallback)
