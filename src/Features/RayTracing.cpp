@@ -4732,7 +4732,14 @@ void RayTracing::FinishFrame()
 	if (pending.sssNonRT && sssClaimed) {
 		// (47r) Tile Mask for RT Casters: the per-tile summary first (timed with Screen Space Shadows: its cost is theirs).
 		ID3D11ShaderResourceView* casterTiles = MakeSSSCasterTiles();  // (48o) always on
-		screenSpaceShadows->DrawDeferred(backend.VisibilitySRV(), settings.RtContactScale, pending.biasConstant, pending.biasPerUnit, casterTiles);
+		// (54n F) "Screen Space Shadows: Skip Ray-Traced Casters": an occluder sample the trace marked (kOutRtSurface: in the RT scene, world
+		// or character, hair and cut-outs included) casts no screen-space shadow at any distance: contact range 0 (bend_sss_gpu
+		// SSS_RT_CASTER_FILTER cuts it once (i + 1) x world_per_sample > 0, i.e. always). The sun ray of the RT scene is the only answer for
+		// those occluders; non-RT casters (grass, terrain, untraced objects) keep the full march. Off: 54m (RT Caster Contact Length).
+		const float contactScale = settings.SssSkipRtCasters ? 0.0f : settings.RtContactScale;
+		screenSpaceShadows->DrawDeferred(backend.VisibilitySRV(), contactScale, pending.biasConstant, pending.biasPerUnit, casterTiles);
+		sssDrawnFrame = globals::state->frameCount;
+		sssDrawnSkip = settings.SssSkipRtCasters;
 		sssClaimed = false;
 	}
 
