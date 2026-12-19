@@ -178,13 +178,93 @@ namespace RayTracingRT
 			}
 			return h;
 		}
+
+		// (54o-b review c) The bytecode's hash once per array: every pipeline's bytecode is a compiled-in array (g_*CS, fixed address and
+		// contents for the process), so its hash is computed the first time it is seen (the game start's precompile, behind the loading
+		// screen) and every later key (a restart on a visible frame) is a lookup, never a pass over the bytes again.
+		std::uint64_t BytecodeHash(const void* a_code, std::size_t a_size)
+		{
+			if (!a_code)
+				return 0ull;
+			static std::mutex memoMutex;
+			static std::unordered_map<const void*, std::pair<std::size_t, std::uint64_t>> memo;
+			std::scoped_lock lock(memoMutex);
+			auto& entry = memo[a_code];
+			if (entry.first != a_size || entry.second == 0ull) {
+				entry.first = a_size;
+				entry.second = Fnv1a(a_code, a_size) | 1ull;  // never 0: 0 marks "not computed"
+			}
+			return entry.second;
+		}
 	}
 
 	std::string Backend::PsoKey(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, const char* a_name)
 	{
 		return std::format("{}|{}|{:x}|{}|{}", a_name ? a_name : "", static_cast<const void*>(a_desc.pRootSignature),
-			a_desc.CS.pShaderBytecode ? Fnv1a(a_desc.CS.pShaderBytecode, a_desc.CS.BytecodeLength) : 0ull, a_desc.CS.BytecodeLength,
-			static_cast<std::uint32_t>(a_desc.Flags));
+			BytecodeHash(a_desc.CS.pShaderBytecode, a_desc.CS.BytecodeLength), a_desc.CS.BytecodeLength, static_cast<std::uint32_t>(a_desc.Flags));
+	}
+
+	bool Backend::StartupSetKept(ID3D11Device* a_gameDevice)
+	{
+		// (54o-b review a) A start is compile-free only when the cache holds the whole start-up set AND the device it belongs to is still
+		// usable for this game device: not removed (GetDeviceRemovedReason S_OK) and on the game's adapter (same LUID). Otherwise the cache is
+		// dropped here, so the start that follows compiles and therefore waits for a loading screen / main-menu frame.
+		ComPtr<ID3D12Device5> kept;
+		{
+			std::scoped_lock lock(keptMutex_);
+			if (!keptStartupSet_ || !keptDevice_)
+				return false;
+			kept = keptDevice_;
+		}
+		if (FAILED(kept->GetDeviceRemovedReason())) {
+			DropKept("the kept device was removed while ray tracing was off");
+			return false;
+		}
+		LUID gameLuid{};
+		if (!GameAdapterLuid(a_gameDevice, gameLuid)) {
+			DropKept("the game's adapter could not be read");
+			return false;
+		}
+		const LUID keptLuid = kept->GetAdapterLuid();
+		if (keptLuid.LowPart != gameLuid.LowPart || keptLuid.HighPart != gameLuid.HighPart) {
+			DropKept("the kept device is on another adapter than the game");
+			return false;
+		}
+		return true;
+	}
+
+	bool Backend::GameAdapterLuid(ID3D11Device* a_gameDevice, LUID& o_luid)
+	{
+		if (!a_gameDevice)
+			return false;
+		ComPtr<IDXGIDevice> dxgiDevice;
+		ComPtr<IDXGIAdapter> adapter;
+		if (FAILED(a_gameDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) || FAILED(dxgiDevice->GetAdapter(&adapter)))
+			return false;
+		DXGI_ADAPTER_DESC desc{};
+		if (FAILED(adapter->GetDesc(&desc)))
+			return false;
+		o_luid = desc.AdapterLuid;
+		return true;
+	}
+
+	void Backend::ForgetRefusals()
+	{
+		// (54o-b review b) Try Again: a refusal kept in the cache is retried (the driver is asked again). The start-up set is then no longer
+		// complete in the cache, so that start compiles and waits for a loading screen / main-menu frame.
+		std::scoped_lock lock(keptMutex_);
+		std::size_t erased = 0;
+		for (auto it = keptPsos_.begin(); it != keptPsos_.end();) {
+			if (FAILED(it->second.hr)) {
+				it = keptPsos_.erase(it);
+				++erased;
+			} else
+				++it;
+		}
+		if (erased != 0) {
+			keptStartupSet_ = false;
+			logger::info("[RayTracing] (54o-b) Try Again: {} pipeline states the driver refused are asked for again (the start waits for a loading screen)", erased);
+		}
 	}
 
 	std::string Backend::RootKey(ID3DBlob* a_blob, const char* a_name)
@@ -653,10 +733,14 @@ namespace RayTracingRT
 		HRESULT hr = S_OK;
 		{
 			// (54o-b) The device the session pipeline cache belongs to (kept across an orderly Shutdown): its root signatures and pipeline
-			// states stay usable (the same object D3D12CreateDevice would hand back: one device per adapter). A removed one is dropped.
+			// states stay usable (the same object D3D12CreateDevice would hand back: one device per adapter). A removed one, or one on another
+			// adapter than the game's (54o-b review a: checked before it is reused), is dropped and a new device made.
 			std::scoped_lock lock(keptMutex_);
-			if (keptDevice_ && SUCCEEDED(keptDevice_->GetDeviceRemovedReason()))
-				keptDevice_.As(&device);
+			if (keptDevice_ && SUCCEEDED(keptDevice_->GetDeviceRemovedReason())) {
+				const LUID keptLuid = keptDevice_->GetAdapterLuid();
+				if (keptLuid.LowPart == adapterDesc.AdapterLuid.LowPart && keptLuid.HighPart == adapterDesc.AdapterLuid.HighPart)
+					keptDevice_.As(&device);
+			}
 		}
 		if (!device) {
 			DropKept("no usable device kept");

@@ -224,6 +224,7 @@ void RayTracing::DrawMasterHeader(bool a_switch)
 	}
 	if (status == Status::Unavailable || status == Status::Failed) {
 		if (ImGui::Button("Try Again")) {
+			backend.ForgetRefusals();  // (54o-b review b) a pipeline the driver refused is asked for again
 			backendTried = false;
 			status = Status::Off;
 			statusReason.clear();

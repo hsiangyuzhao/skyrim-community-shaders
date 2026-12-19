@@ -2287,7 +2287,9 @@ bool RayTracing::EnsureBackend()
 		// compiles nothing and runs now, on this frame, and is ready at once. Otherwise its root signatures (tasks of the compile queue this
 		// thread waits for) and pipeline states would be compiled: never on a visible frame (F11 open included). There the backend stays
 		// off with a status line and starts behind the next loading screen (or on a main-menu frame: Hooks.cpp's StartBackendEarly).
-		const bool compileFree = backend.StartupSetKept();
+		// (54o-b review a) StartupSetKept also checks the kept device (not removed, the game's adapter); a device lost while ray tracing was
+		// off drops the cache there, so this start compiles and waits like any other.
+		const bool compileFree = backend.StartupSetKept(globals::d3d::device);
 		if (!behindLoadingScreen && !mainMenuOpen && !compileFree) {
 			if (status != Status::Unavailable && status != Status::Failed) {
 				status = Status::Waiting;
@@ -2306,8 +2308,9 @@ bool RayTracing::EnsureBackend()
 			return true;
 		}
 		if (compileFree && !behindLoadingScreen && !mainMenuOpen)
-			logger::warn("[RayTracing] (54o-b) The session pipeline cache did not cover this start ({} pipeline states queued): it waits for the compile queue "
-						 "(nothing is compiled on this frame's thread)",
+			logger::warn("[RayTracing] (54o-b) The session pipeline cache did not cover this start on a visible frame: any root signature it lacked was "
+						 "made on this frame (a task of the compile queue this thread waited for, counted as a visible-frame compile) and {} pipeline "
+						 "states are queued in the compile queue; ray tracing waits for them (late frames counted)",
 				backend.GetStartTimings().total);
 	}
 	if (backend.PipelinesPending()) {

@@ -1193,11 +1193,10 @@ namespace RayTracingRT
 		/// (54o-b) The session pipeline cache holds every root signature and pipeline state of the start-up set (made by an earlier start of
 		/// this session on the device it keeps): a start now compiles nothing (Initialize takes them from the cache and is ready at once), so
 		/// it may run on any frame. false: a start compiles, so it waits for a loading screen or a main-menu frame.
-		[[nodiscard]] bool StartupSetKept() const
-		{
-			std::scoped_lock lock(keptMutex_);
-			return keptStartupSet_ && keptDevice_;
-		}
+		/// (54o-b review a) Also checks the kept device: not removed and on a_gameDevice's adapter (same LUID); otherwise drops the cache.
+		[[nodiscard]] bool StartupSetKept(ID3D11Device* a_gameDevice);
+		/// (54o-b review b) Try Again: drops the refusals kept in the cache so the driver is asked again (that start then compiles).
+		void ForgetRefusals();
 		/// (54e) The D3D12 device was removed (the flight recorder's marker and its automatic save). Cheap; called only while the recorder is on.
 		[[nodiscard]] bool DeviceRemoved() const { return deviceRemovedSeen_ || (device_ && FAILED(device_->GetDeviceRemovedReason())); }
 		/// (54e review F2) A device removal seen by Fail(): kept across Shutdown (which drops the device in the same frame), so the next frame's
@@ -3571,6 +3570,7 @@ namespace RayTracingRT
 		void MarkStartupSetKept();  // a start became ready: the cache holds its whole start-up set (unless one could not be kept)
 		void DropKept(const char* a_why);
 		void AdoptKeptDeviceLocked();  // keptMutex_ held
+		static bool GameAdapterLuid(ID3D11Device* a_gameDevice, LUID& o_luid);
 		// (54o-b) While recording, a queued pipeline counts as present; one the session pipeline cache already knows the driver refused does not
 		// (exactly as the direct path, which resets it).
 		std::vector<const ComPtr<ID3D12PipelineState>*> recordRefused_;
