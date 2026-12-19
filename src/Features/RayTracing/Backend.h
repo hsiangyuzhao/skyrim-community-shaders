@@ -1096,7 +1096,70 @@ namespace RayTracingRT
 		void SetDebugPixelFourChannel(bool a_on) { dbgPixelFour_ = a_on; }
 
 		/// Creates the device, queue, fence, pipeline. On failure fills o_reason and returns false.
-		bool Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason);
+		/// (54o) a_deferPipelines: everything is made here except the compute pipeline states of the start-up set, which are compiled by
+		/// worker threads (largest first); the backend is not ready until PollPipelines publishes them (render thread). false = as before.
+		bool Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason, bool a_deferPipelines = false);
+
+		/// (54o) The deferred start-up pipelines (Initialize with a_deferPipelines).
+		enum class PipelinePoll
+		{
+			kNone,     // no deferred start (never started, or already published)
+			kPending,  // workers still compiling
+			kReady,    // published now: IsReady()
+			kFailed    // the start failed (o_reason); the backend is shut down
+		};
+		/// Render thread. a_wait: block until the workers are done (behind a loading screen only). Publishes all pipelines at once (the
+		/// workers are joined first: their writes happen-before the publication) and sets ready. A pipeline the driver refused: the old
+		/// synchronous creation runs again for the whole set, so every fallback and log line is exactly as before.
+		PipelinePoll PollPipelines(bool a_wait, std::string& o_reason);
+		[[nodiscard]] bool PipelinesPending() const { return psoDeferred_; }
+		struct PsoTiming
+		{
+			std::string name;
+			std::size_t bytes = 0;
+			double ms = 0.0;
+			HRESULT hr = S_OK;
+			std::uint32_t worker = 0;  // 0 = render thread (direct creation)
+		};
+		struct StartTimings
+		{
+			bool deferred = false;          // the last Initialize deferred its pipelines
+			double deviceMs = 0.0;          // device, queue, lists, fence, heaps, pools (before CreatePipeline)
+			double recordMs = 0.0;          // CreatePipeline: root signatures, descriptor heaps; with deferral the pipelines are only queued
+			double psoWallMs = 0.0;         // deferred: first job start to the last job end; direct: the sum of the creations
+			double psoSumMs = 0.0;          // the sum of every pipeline's creation time
+			double waitedMs = -1.0;         // PollPipelines(a_wait) blocked this long (-1: never waited)
+			double publishMs = 0.0;         // the publication (or the fallback re-creation)
+			std::uint32_t workers = 0;
+			std::uint32_t total = 0;
+			bool fallbackRerun = false;     // a refused pipeline: the whole set was made again synchronously
+			std::uint32_t diagTotal = 0, diagMade = 0;  // the low-priority diagnostic set (count, near-skip, debug tools)
+			std::string longestName;
+			double longestMs = 0.0;
+		};
+		[[nodiscard]] const StartTimings& GetStartTimings() const { return startTimings_; }
+		/// Pipelines of the deferred start finished so far (the progress line; render thread, reads the workers' atomic counter).
+		[[nodiscard]] std::uint32_t PipelinesDone() const
+		{
+			if (!psoDeferred_ || !psoShared_)
+				return startTimings_.total;
+			const std::uint32_t remaining = psoShared_->remaining.load(std::memory_order_relaxed);
+			return startTimings_.total > remaining ? startTimings_.total - remaining : 0u;
+		}
+		/// Per pipeline, after the start-up set was published (or made directly). Render thread.
+		[[nodiscard]] const std::vector<PsoTiming>& GetPsoTimings() const { return psoTimings_; }
+		/// Worker threads for the deferred start (0 = hardware threads / 2, at most 8). Tools only.
+		static void SetPipelineWorkers(std::uint32_t a_workers) { psoWorkerOverride_ = a_workers; }
+		/// (54o) Every D3D12 compute pipeline state of the backend is made here (start-up set, and on demand: count, near-skip, debug tools,
+		/// self-test). a_name: for the log, the timings and the visible-frame compile counter.
+		HRESULT CreatePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso, const char* a_name);
+		/// (54o) Every root signature of the backend is made here (timed, reported like the pipeline states).
+		HRESULT CreateRootSig(ID3DBlob* a_blob, ComPtr<ID3D12RootSignature>& o_root, const char* a_name);
+		/// (54o) Called for every pipeline state (a_kind 0) and root signature (1) the backend makes: name, ms; a_background: made by a worker
+		/// (reported when published); a_diagnostic: an on-demand diagnostic set. Set by the plugin (Util::RuntimeCompile); null in tools.
+		static inline void (*psoHook)(int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) = nullptr;
+		/// (54o) A diagnostic pipeline made in the background start (the self-test reports it instead of making a copy). Render thread.
+		[[nodiscard]] bool BankHasPso(const void* a_code, ID3D12RootSignature* a_root) const;
 		/// Releases everything. a_waitForGpu: a bounded CPU wait so resources can go now (exit / disable only).
 		void Shutdown(bool a_waitForGpu);
 		[[nodiscard]] bool IsReady() const { return ready_; }
@@ -3376,5 +3439,58 @@ namespace RayTracingRT
 		std::string adapterDescription_;
 		bool ready_ = false;
 		bool failed_ = false;
+
+		// (54o) The deferred start-up pipelines. psoRecording_: inside CreatePipeline with deferral (CreatePso queues, PsoPresent says yes).
+		// The job vector is sized before the workers start and never resized while they run; each worker writes only the jobs it took
+		// (PsoShared::next) and counts PsoShared::remaining down (release); the render thread reads results only after joining every worker.
+		struct PsoJob
+		{
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+			ComPtr<ID3D12RootSignature> root;  // kept alive for the worker
+			ComPtr<ID3D12PipelineState>* out = nullptr;
+			const char* name = "";
+			ComPtr<ID3D12PipelineState> result;
+			HRESULT hr = E_PENDING;
+			double ms = 0.0;
+			double startMs = 0.0, endMs = 0.0;  // from the workers' start
+			std::uint32_t worker = 0;
+			bool diag = false;  // the low-priority diagnostic set (psoBank_)
+		};
+		// What the workers touch lives in one shared block (each worker holds a reference): at process exit the backend can drop it and
+		// detach a worker that is still inside the driver without the worker ever touching the destroyed backend.
+		struct PsoShared
+		{
+			std::vector<PsoJob> jobs;  // sized before the workers start; never resized while they run
+			ComPtr<ID3D12Device5> device;
+			std::atomic<std::size_t> next{ 0 };
+			std::size_t production = 0;                // jobs[0, production) are the start-up set
+			std::atomic<std::uint32_t> remaining{ 0 };
+			std::atomic<std::uint32_t> diagRemaining{ 0 };
+			std::atomic<bool> cancel{ false };
+			std::int64_t startQpc = 0;
+		};
+		bool psoRecording_ = false;
+		bool psoDeferred_ = false;  // jobs queued and running (or done) but not published
+		std::vector<PsoJob> psoJobs_;  // the queue while recording; moved into psoShared_ when the workers start
+		std::shared_ptr<PsoShared> psoShared_;
+		std::vector<std::thread> psoWorkers_;
+		StartTimings startTimings_{};
+		std::vector<PsoTiming> psoTimings_;
+		bool psoStartupSet_ = false;  // inside CreatePipeline (direct or recording): creations belong to the start-up set
+		static inline std::uint32_t psoWorkerOverride_ = 0;
+		[[nodiscard]] bool PsoPresent(const ComPtr<ID3D12PipelineState>& a_pso) const { return a_pso || psoRecording_; }
+		void StartPsoWorkers();
+		void StopPsoWorkers();  // cancel and join (render thread; Shutdown)
+		static void PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index);
+		void QueueDiagnosticPsos();
+		void PollDiagnosticPsos();
+		bool TakeBankedPso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso);
+		struct BankedPso
+		{
+			const void* code;
+			ID3D12RootSignature* root;
+			ComPtr<ID3D12PipelineState> pso;
+		};
+		std::vector<BankedPso> psoBank_;  // render thread only: the diagnostic set, taken by CreatePso on demand
 	};
 }

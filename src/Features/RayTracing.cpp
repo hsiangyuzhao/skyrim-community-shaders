@@ -35,6 +35,7 @@
 #include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/PerfOptions.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
@@ -2209,10 +2210,60 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 	logger::warn("[RayTracing] Off: {}", statusReason);
 }
 
+bool RayTracing::BeginDeferredStart(const char* a_where)
+{
+	// (54o) The deferred start: Initialize makes the device, queue, lists, fence and root signatures here (milliseconds) and queues the pipeline
+	// states for its worker threads; the backend becomes ready when PollPipelines publishes them (EnsureBackend).
+	backendTried = true;
+	bgStartWhere = a_where;
+	bgStartQpc = std::chrono::steady_clock::now().time_since_epoch().count();
+	bgReadyMs = -1.0;
+	std::string reason;
+	try {
+		if (!backend.Initialize(globals::d3d::device, globals::d3d::context, reason, true)) {
+			status = Status::Unavailable;
+			statusReason = reason;
+			lastFailureReason = reason;
+			return false;
+		}
+	} catch (const std::exception& e) {
+		status = Status::Unavailable;
+		statusReason = std::format("exception during start-up: {}", e.what());
+		lastFailureReason = statusReason;
+		logger::error("[RayTracing] {}", statusReason);
+		backend.Shutdown(false);
+		return false;
+	}
+	logger::info("[RayTracing] (54o) Start Ray Tracing at the Main Menu: started at {} ({} pipeline states on {} worker threads)", a_where,
+		backend.GetStartTimings().total, backend.GetStartTimings().workers);
+	return true;
+}
+
+void RayTracing::StartBackendAtMainMenu()
+{
+	if (!loaded || !settings.StartAtMainMenu || !RtWanted() || backend.IsReady() || backend.PipelinesPending() || backendTried)
+		return;
+	if (!RenderDoc::RayTracingAllowed())
+		return;  // EnsureBackend reports it (the same path as before)
+	BeginDeferredStart("the main menu");
+}
+
+std::pair<std::uint32_t, std::uint32_t> RayTracing::PipelineProgress() const
+{
+	if (!backend.PipelinesPending())
+		return { 0u, 0u };
+	return { backend.PipelinesDone(), backend.GetStartTimings().total };
+}
+
 bool RayTracing::EnsureBackend()
 {
-	if (backend.IsReady())
+	if (backend.IsReady()) {
+		if (settings.StartAtMainMenu) {
+			std::string unused;
+			backend.PollPipelines(false, unused);  // (54o) the low-priority diagnostic set, kept once done (never waits)
+		}
 		return true;
+	}
 	// (53m) RenderDoc mode: no D3D12 device unless "RenderDoc: Keep Ray Tracing" is ticked (F11 > Debug > RenderDoc). The same path as a
 	// start-up that could not create its device: the game's shadows, Try Again on the page (after ticking it) starts it.
 	if (!RenderDoc::RayTracingAllowed()) {
@@ -2224,6 +2275,56 @@ bool RayTracing::EnsureBackend()
 		}
 		return false;
 	}
+	// (54o) Start Ray Tracing at the Main Menu: the deferred start. Behind a loading screen the rest is waited for (and counted); anywhere else
+	// nothing waits and nothing is created: the frame goes on without ray tracing (Waiting) and is counted as late.
+	const bool behindLoadingScreen = loadingOpen.load() || phase == Phase::Loading;
+	if (settings.StartAtMainMenu && !backend.PipelinesPending() && !backendTried) {
+		// Not started at the main menu (ray tracing switched on later, or the menu was skipped): the same deferred start, now.
+		auto* ui = globals::game::ui;
+		const bool mainMenu = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+		if (!BeginDeferredStart(behindLoadingScreen ? "a loading screen" : mainMenu ? "the main menu" : globals::menu && globals::menu->IsEnabled ? "a frame with F11 open" : "a visible frame"))
+			return false;
+	}
+	if (backend.PipelinesPending()) {
+		std::string reason;
+		const auto poll = backend.PollPipelines(behindLoadingScreen, reason);
+		if (poll == RayTracingRT::Backend::PipelinePoll::kFailed) {
+			status = Status::Unavailable;
+			statusReason = reason;
+			lastFailureReason = reason;
+			return false;
+		}
+		if (poll == RayTracingRT::Backend::PipelinePoll::kPending) {
+			auto* ui = globals::game::ui;
+			const bool mainMenu = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+			if (!mainMenu) {
+				++bgLateFrames;
+				bgLateLast = globals::menu && globals::menu->IsEnabled ? "F11 open" : "visible frame";
+				if (bgLateFrames <= 3 || std::has_single_bit(bgLateFrames))
+					logger::warn("[RayTracing] (54o) Ray tracing wanted on a {} but its pipeline states are still compiling ({} of {}): not traced this frame "
+								 "(frame {} so far; nothing waits, nothing is created on this frame)",
+						bgLateLast, backend.PipelinesDone(), backend.GetStartTimings().total, bgLateFrames);
+			}
+			if (status != Status::Unavailable && status != Status::Failed) {
+				status = Status::Waiting;
+				statusReason = std::format("starting: pipeline states {} of {} compiled in the background", backend.PipelinesDone(), backend.GetStartTimings().total);
+			}
+			return false;
+		}
+		if (poll == RayTracingRT::Backend::PipelinePoll::kReady) {
+			const auto& t = backend.GetStartTimings();
+			bgReadyMs = static_cast<double>(std::chrono::steady_clock::now().time_since_epoch().count() - bgStartQpc) * 1000.0 / static_cast<double>(std::chrono::steady_clock::period::den) * static_cast<double>(std::chrono::steady_clock::period::num);
+			if (t.waitedMs >= 0.0)
+				Util::RuntimeCompile::NotePsoWait(t.waitedMs, "the ray tracing pipeline states");
+			logger::info("[Precompile] Ray tracing pipelines: {} ready {:.0f} ms after the start at {} (device {:.1f} ms, root signatures {:.1f} ms, pipelines {:.0f} ms "
+						 "on {} workers, {:.0f} ms of compiles, longest {:.0f} ms {}); {}{}",
+				t.total, bgReadyMs, bgStartWhere, t.deviceMs, t.recordMs, t.psoWallMs, t.workers, t.psoSumMs, t.longestMs, t.longestName,
+				t.waitedMs >= 0.0 ? std::format("the loading screen waited {:.0f} ms", t.waitedMs) : std::string("nothing waited"),
+				t.fallbackRerun ? "; a refused pipeline: the set was made again the old way" : "");
+			logger::info("[RayTracing] Started");
+			return true;
+		}
+	}
 	if (backendTried) {
 		// Never sit at "Starting": a start-up that already failed shows its reason (and Try Again).
 		if (status != Status::Unavailable && status != Status::Failed) {
@@ -2232,6 +2333,7 @@ bool RayTracing::EnsureBackend()
 		}
 		return false;
 	}
+	// Start Ray Tracing at the Main Menu off: as before 54o (the whole start here, single-threaded).
 	backendTried = true;
 	std::string reason;
 	try {

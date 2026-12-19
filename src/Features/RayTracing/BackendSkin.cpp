@@ -83,7 +83,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("skin", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&skinRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), skinRootSignature_, "skinRootSignature_"))) {
 			skinRootSignature_.Reset();
 			logger::warn("[RayTracing] Characters unavailable: the skinning root signature failed ({})", Hr(hr));
 			return false;
@@ -92,7 +92,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = skinRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_SkinCharactersCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_SkinCharactersCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, skinPipeline_, "skinPipeline_"))) {
 			skinPipeline_.Reset();
 			skinRootSignature_.Reset();
 			logger::warn("[RayTracing] Characters unavailable: the skinning shader was rejected by the driver ({})", Hr(hr));
@@ -149,7 +149,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("skin-merged", blob.Get());  // the self-test's root signature record (G-root)
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&skinMergedRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), skinMergedRootSignature_, "skinMergedRootSignature_"))) {
 			skinMergedRootSignature_.Reset();
 			mergedPipelineOff_ = std::format("its root signature failed ({})", Hr(hr));
 			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
@@ -159,10 +159,10 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = skinMergedRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_SkinMergedCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_SkinMergedCS);
-		if (SUCCEEDED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinMergedPipeline_)))) {
+		if (SUCCEEDED(hr = CreatePso(psoDesc, skinMergedPipeline_, "skinMergedPipeline_"))) {
 			psoDesc.CS.pShaderBytecode = g_SkinSurfaceMergedCS;
 			psoDesc.CS.BytecodeLength = sizeof(g_SkinSurfaceMergedCS);
-			hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&surfaceMergedPipeline_));
+			hr = CreatePso(psoDesc, surfaceMergedPipeline_, "surfaceMergedPipeline_");
 		}
 		if (FAILED(hr)) {
 			skinMergedPipeline_.Reset();
@@ -175,10 +175,10 @@ namespace RayTracingRT
 		// (54n E) Smooth Coarse Heads (SkinTessCS): the same root signature. Not fatal: without them no shape is tessellated.
 		psoDesc.CS.pShaderBytecode = g_SkinTessCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_SkinTessCS);
-		if (SUCCEEDED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessPipeline_)))) {
+		if (SUCCEEDED(hr = CreatePso(psoDesc, skinTessPipeline_, "skinTessPipeline_"))) {
 			psoDesc.CS.pShaderBytecode = g_SkinTessNormalsCS;
 			psoDesc.CS.BytecodeLength = sizeof(g_SkinTessNormalsCS);
-			hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessNormalsPipeline_));
+			hr = CreatePso(psoDesc, skinTessNormalsPipeline_, "skinTessNormalsPipeline_");
 		}
 		if (FAILED(hr)) {
 			skinTessPipeline_.Reset();

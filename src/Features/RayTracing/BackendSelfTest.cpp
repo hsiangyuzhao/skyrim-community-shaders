@@ -278,7 +278,7 @@ namespace RayTracingRT
 		if (FAILED(hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)))
 			return failed("root signature serialization", hr);
 		NoteRootSignature("self-test", blob.Get());
-		if (FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root))))
+		if (FAILED(hr = CreateRootSig(blob.Get(), root, "root")))
 			return failed("CreateRootSignature", hr);
 		{
 			const auto note = std::find_if(rootSigNotes_.begin(), rootSigNotes_.end(), [](const RootSigNote& n) { return n.name == "self-test"; });
@@ -294,7 +294,7 @@ namespace RayTracingRT
 		psoDesc.CS.pShaderBytecode = g_SelfTestCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_SelfTestCS);
 		ComPtr<ID3D12PipelineState> pso;
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pso))))
+		if (FAILED(hr = CreatePso(psoDesc, pso, "self-test")))
 			return failed("the self-test shader was rejected by the driver", hr);
 		io_report.pipelines.push_back({ "self-test", true, "" });
 
