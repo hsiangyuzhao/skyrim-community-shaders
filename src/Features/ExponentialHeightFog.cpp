@@ -17,6 +17,7 @@
 #include "State.h"
 #include "Util.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     ExponentialHeightFog::Settings,
@@ -930,8 +931,11 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
     const auto weatherFog = GetWeatherFogData();
     const bool weatherJumped = WeatherLayerJumped(lastVolumeWeather, weatherFog);
     lastVolumeWeather = weatherFog;
-    const bool temporalHistoryValid = temporalReprojection && hasLightScatteringHistory && frameContinuous && !weatherJumped;
-    const bool temporalHistoryValidFar = temporalReprojection && hasLightScatteringFarHistory && frameContinuous && !weatherJumped;
+    // (stage C, C2) A ViewHistory screen reset (cut, load, POV, map, render size) drops the scattering histories (near, far) and, through
+    // PrepareRTFogVisibility's a_historyValid, the RT fog visibility history. The weather rule stays: it is about the medium, not the view.
+    viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+    const bool temporalHistoryValid = temporalReprojection && hasLightScatteringHistory && frameContinuous && !weatherJumped && !viewHistoryResetThisFrame;
+    const bool temporalHistoryValidFar = temporalReprojection && hasLightScatteringFarHistory && frameContinuous && !weatherJumped && !viewHistoryResetThisFrame;
 
     const auto p = ComputeGridParams(currentGridSize.z, currentFarGridSize.z);
 

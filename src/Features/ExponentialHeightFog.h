@@ -316,6 +316,7 @@ private:
 	/// (47d) The weather layer the volumes were last built with: a jump (forced weather, mode switch) drops the
 	/// temporal history so the old fog does not ghost.
 	WeatherFogData lastVolumeWeather{};
+	bool viewHistoryResetThisFrame = false;  ///< (stage C, C2) this frame's volumes dropped their history for a ViewHistory reset
 	[[nodiscard]] static bool WeatherLayerJumped(const WeatherFogData& a_previous, const WeatherFogData& a_current);
 	std::unique_ptr<VolumetricDebugState> volumetricDebug;  // (47e)
 	// (49b) RT fog visibility: VolumetricFogRTVisibilityCS writes this frame's filtered 3D textures (index rtVisIndex; the other one is its history),

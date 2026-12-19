@@ -8,6 +8,7 @@
 #include "Util.h"
 #include "Utils/Batch37b.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 #include "Features/Upscaling.h"  // (46p) Save GPU Memory switches
 
 namespace
@@ -924,7 +925,11 @@ void ScreenSpaceGI::UpdateSB()
 		data.AOPower = settings.AOPower;
 		data.GIStrength = settings.GIStrength;
 
-		data.DepthDisocclusion = settings.DepthDisocclusion;
+		// (stage C, C2) A ViewHistory screen reset (cut, load, POV, map, render size): tolerance 0 for this frame, so radianceDisocc rejects every
+		// history tap (dot(d, d) < 0 never holds): the accumulation restarts at 1 and the history weights are 0. No UAV clear, no new resource,
+		// no shader change. Old arm: the setting as before.
+		ssgiHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+		data.DepthDisocclusion = ssgiHistoryResetThisFrame ? 0.0f : settings.DepthDisocclusion;
 		data.NormalDisocclusion = settings.NormalDisocclusion;
 		data.MaxAccumFrames = settings.MaxAccumFrames;
 		data.MaxAccumFramesAO = settings.MaxAccumFramesAO;

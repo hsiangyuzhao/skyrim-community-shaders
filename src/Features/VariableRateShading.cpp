@@ -8,6 +8,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/Nvapi.h"
 #include "Utils/PerfOptions.h"
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 
 // NVAPI is only used for its types; every entry point is resolved at runtime through the
 // driver's nvapi_QueryInterface (Utils/Nvapi), so nothing is linked and a machine without an
@@ -416,8 +417,10 @@ void VariableRateShading::BeginOpaquePass()
 		RateCB cb = BuildConstants(false);
 		// Last frame's statistics are only meaningful if they were measured on the frame right
 		// before this one, at the same render resolution.
+		// (stage C, C2) ... and not across a ViewHistory screen reset (cut, load, POV, map, render size).
+		viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
 		cb.HistoryValid = (lastAnalysisFrame != 0 && lastAnalysisFrame + 1 == frameIndex &&
-							  lastAnalysisRenderSize[0] == cb.RenderSize[0] && lastAnalysisRenderSize[1] == cb.RenderSize[1]) ?
+							  lastAnalysisRenderSize[0] == cb.RenderSize[0] && lastAnalysisRenderSize[1] == cb.RenderSize[1] && !viewHistoryResetThisFrame) ?
 		                      1u :
 		                      0u;
 		rateCB->Update(cb);

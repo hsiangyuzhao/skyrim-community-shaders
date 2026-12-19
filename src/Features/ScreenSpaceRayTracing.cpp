@@ -24,6 +24,7 @@ static_assert(static_cast<int>(ScreenSpaceRayTracing::kDenoiserOff) == DenoiseRo
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/Game.h"
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     ScreenSpaceRayTracing::Settings,
@@ -2388,6 +2389,15 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
         inInterior = cell ? cell->IsInteriorCell() : true;
     } else {
         inInterior = true;
+    }
+
+    // (stage C, C2) A ViewHistory screen reset (cut, load, POV, map, render size) drops both denoisers' histories through the same latches.
+    // The cell-pointer rule above stays as a teleport source until the load-lifecycle bus (stage B2) provides one.
+    viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+    if (viewHistoryResetThisFrame) {
+        historyClearPending = true;
+        resetReblurDiffuse = true;
+        resetReblurSpecular = true;
     }
 }
 

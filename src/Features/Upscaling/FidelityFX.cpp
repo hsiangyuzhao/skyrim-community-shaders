@@ -5,6 +5,7 @@
 
 #include "../../State.h"
 #include "../../Utils/FileSystem.h"
+#include "../../Utils/ViewHistory.h"  // (stage C, C2)
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
 
@@ -278,6 +279,10 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 
 	auto screenSize = state->screenSize;
 	auto renderSize = Util::ConvertToDynamic(screenSize);
+	// (stage C, C2) FSR's history reset: the ViewHistory events since the last dispatch (cut, load, POV, map, render size) with One Signal for All
+	// Effects on; old: never (as before). Consumed every dispatch so a later switch-on does not replay old events.
+	const bool viewHistoryReset = Util::ViewHistory::ConsumeReset(Util::ViewHistory::Consumer::kFsr) != 0u;
+	fsrResetThisFrame = Util::ViewHistory::Enabled() && viewHistoryReset;
 
 	{
 		FfxFsr3DispatchUpscaleDescription dispatchParameters{};
@@ -312,7 +317,7 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 
 		dispatchParameters.cameraFovAngleVertical = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: as before)
 		dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
-		dispatchParameters.reset = false;
+		dispatchParameters.reset = fsrResetThisFrame;
 		dispatchParameters.preExposure = 1.0f;
 
 		dispatchParameters.flags = 0;

@@ -154,6 +154,7 @@ struct NRD : Feature
 	bool commonSettingsValidThisFrame = false;
 	bool guidesReadyThisFrame = false;
 	bool hasCommonFrameHistory = false;
+	bool nrdCommonViewHistoryReset = false;  ///< (stage C, C2) this frame's common settings restarted for a ViewHistory reset
 	uint32_t lastCommonGameFrame = 0;
 	uint16_t prevResourceSize[2] = {};
 	uint16_t prevRectSize[2] = {};

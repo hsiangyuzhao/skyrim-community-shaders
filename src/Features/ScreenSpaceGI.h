@@ -69,6 +69,8 @@ public:
 	bool contactAoActive = false;
 	/// @brief (batch 37b, C-2) Whether the current compile round has the GI define (IL on).
 	bool compiledWithGI = false;
+	/// (stage C, C2) This frame's UpdateSB saw a ViewHistory screen reset (the disocclusion tolerance went to 0).
+	bool ssgiHistoryResetThisFrame = false;
 	/// @brief (batch 37b, C-2) Whether the last SSGI frame skipped the IL-only passes.
 	bool ilPassesSkipped = false;
 	uint outputAoIdx = 0;
