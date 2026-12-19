@@ -104,7 +104,7 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 			const float historyN = float(o_aux.y >> 28);
 			const float historyZ = f16tof32(o_aux.y & 0xFFFFu);
 			const float3 historyNormal = RTSmoothOctDecode6((o_aux.y >> 16) & 0xFFFu);
-			valid = historyN >= 1.0 && HR_Ssrt5p4uDepthAccept(historyZ, viewZ) && HR_Ssrt5p4uNormalAccept(historyNormal, a_s.normalWS);
+			valid = HR_Accept(historyN >= 1.0, historyZ - min(viewZ, 65000.0), HR_Tolerance(viewZ, 0.0, kHRSsrt), historyNormal, a_s.normalWS, kHRSsrt);
 			[branch] if (valid)
 				o_color = RTHistoryColor[hp];
 		}

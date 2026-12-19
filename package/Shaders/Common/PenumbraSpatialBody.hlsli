@@ -126,7 +126,7 @@
 		const float len = length(N);
 		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 	}
-	const float planeTolerance = dist * 0.01 + 2.0 * float(PF_SCALE);
+	const float planeTolerance = HR_Tolerance(dist, 0.0, HR_RowWith(kHRPlane, kHRPlane.rel, kHRPlane.abs * float(PF_SCALE)));  // (stage C) the plane row at this filter's scale
 
 	const int maxTaps = clamp(int(PF_MAX_TAPS), 1, 8);
 	const int taps = min(int(ceil(radius)), maxTaps);
@@ -142,7 +142,7 @@
 		if (!PF_TRACED(q, Pq))
 			continue;
 		const float x = o / radius;
-		const float w = exp(-2.0 * x * x) * exp(-abs(dot(N, Pq - P)) / planeTolerance);
+		const float w = exp(-2.0 * x * x) * HR_EdgeWeight(dot(N, Pq - P), planeTolerance);
 		sum += PF_SOURCE[q].x * w;
 		weights += w;
 	}

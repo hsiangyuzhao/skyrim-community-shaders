@@ -73,7 +73,7 @@ float SmallFilter(int2 p, float dist, uint flags)
 			if (RTIsSky(dq) || (skipped && sq < 0.0))
 				continue;
 			const float distQ = length(RTPosition(q, dq));
-			const float wt = exp(-abs(distQ - dist) / (dist * 0.01 + 2.0)) * exp(-float(dx * dx + dy * dy) / sigma);
+			const float wt = HR_EdgeWeight(distQ - dist, HR_Tolerance(dist, 0.0, kHRPlane)) * exp(-float(dx * dx + dy * dy) / sigma);
 			sum += Visibility[q].x * wt;
 			weights += wt;
 		}
@@ -151,7 +151,7 @@ float HistoryTaps(float2 prevPos, float expected, float tolerance, out float hv,
 		const int2 q = clamp(base + o, int2(0, 0), int2(Size.xy) - 1);
 		const float4 h = History4In[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		if (h.y > 0.0 && HR_RadialAccept(h.y, expected, tolerance) && bw > 0.0) {
+		if (HR_Accept(h.y > 0.0, h.y - expected, tolerance, kHRHistoryRadial) && bw > 0.0) {
 			hv += h.x * bw;
 			hl += h.z * bw;
 			hw += bw;
@@ -203,7 +203,7 @@ float NoHistorySmooth(int2 p, float3 P, float rt, uint flags, float sigma)
 		const float len = length(N);
 		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 	}
-	const float planeTolerance = dist * 0.01 + 2.0;
+	const float planeTolerance = HR_Tolerance(dist, 0.0, kHRPlane);
 	float sum = rt, weights = 1.0;
 	[branch] if ((flags & kFlagSpatial) && (flags & kFlagDenoiseHalf))
 	{
@@ -218,7 +218,7 @@ float NoHistorySmooth(int2 p, float3 P, float rt, uint flags, float sigma)
 			[branch] if (v >= 0.0 && !RTIsSky(dq))
 			{
 				const float2 r = float2(fq) + 0.5 - (float2(p) + 0.5);
-				const float w = exp(-abs(dot(N, RTPosition(fq, dq) - P)) / planeTolerance) * exp(-dot(r, r) / 4.5);
+				const float w = HR_EdgeWeight(dot(N, RTPosition(fq, dq) - P), planeTolerance) * exp(-dot(r, r) / 4.5);
 				sum += v * w;
 				weights += w;
 			}
@@ -233,7 +233,7 @@ float NoHistorySmooth(int2 p, float3 P, float rt, uint flags, float sigma)
 			[branch] if (any(o != 0) && TracedPixel(q, flags))
 			{
 				const float v = (flags & kFlagSpatial) ? Denoised[q].x : Visibility[q].x;
-				const float w = exp(-abs(dot(N, RTPosition(q, abs(DepthMask[q])) - P)) / planeTolerance) * exp(-float(o.x * o.x + o.y * o.y) / 4.5);
+				const float w = HR_EdgeWeight(dot(N, RTPosition(q, abs(DepthMask[q])) - P), planeTolerance) * exp(-float(o.x * o.x + o.y * o.y) / 4.5);
 				sum += v * w;
 				weights += w;
 			}
@@ -260,7 +260,7 @@ float ClampedHistoryWith(int2 p, float3 P, float rt, uint flags, uint anyFlags, 
 
 	const float4 prevClip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
 	const float expected = HR_RadialExpected(P, CameraDelta.xyz);
-	const float tolerance = HR_RadialTolerance(expected);
+	const float tolerance = HR_Tolerance(expected, 0.0, kHRHistoryRadial);
 	float hv = 0.0, hl = 0.0, hw = 0.0;
 	float2 prevPos = float2(p);
 	float2 startUv = (float2(p) + 0.5) / float2(Size.xy);

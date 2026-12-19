@@ -234,7 +234,7 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		// Where this point was relative to last frame's camera: its depth then (clip.w).
 		const float3 P = h.xyz / h.w;
 		const float zExpected = abs(HR_Reproject(P, CameraDelta.xyz, PrevViewProj).w);
-		const float tol = HR_RtaoSlopeTolerance(zExpected, slope);  // (C5a) row kRtaoSlope
+		const float tol = HR_Tolerance(zExpected, slope, kHRRtao);
 		const float2 prevPix = prevUv * float2(Size.xy) - 0.5;
 		const int2 base = int2(floor(prevPix));
 		const float2 f = prevPix - float2(base);
@@ -251,7 +251,7 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 				float3 nPrev;
 				UnpackGeometry(PrevGeometry[q], zPrev, nPrev);
 				const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-				const float agree = HR_RtaoSlopeAgree(tol, zPrev, zExpected, nPrev, n);
+				const float agree = HR_Agree(zPrev - zExpected, tol, nPrev, n, kHRRtao);
 				const float w = bilinear * agree;
 				float2 len = HistoryLength[q] * 255.0;
 				// (47n) Bit 7 of the large-scale length: that pixel had a moving occluder last frame.

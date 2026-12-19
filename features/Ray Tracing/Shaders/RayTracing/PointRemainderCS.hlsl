@@ -137,7 +137,7 @@ uint Pcg(uint a_v)
 		const float dist = length(P);
 		float footprint;
 		const float3 N = DepthNormal(p, depth, P, dist, maxP, footprint);
-		const float planeTolerance = HR_RadialPlaneTolerance(dist);  // PointDenoiseV2CS
+		const float planeTolerance = HR_Tolerance(dist, 0.0, kHRPlane);  // PointDenoiseV2CS
 
 		// History: the camera reprojection, each bilinear tap gated by its distance (the same surface) and having had a sample itself.
 		float h = 1.0, n0 = -1.0;
@@ -148,7 +148,7 @@ uint Pcg(uint a_v)
 			{
 				const float2 prevUv = HR_ClipToUv(prevClip);
 				const float expected = HR_RadialExpected(P, CameraDelta.xyz);
-				const float tolerance = HR_RadialTolerance(expected);
+				const float tolerance = HR_Tolerance(expected, 0.0, kHRHistoryRadial);
 				const float2 prevPos = prevUv * float2(Size.xy) - 0.5;
 				const int2 base = int2(floor(prevPos));
 				const float2 f = prevPos - float2(base);
@@ -162,7 +162,7 @@ uint Pcg(uint a_v)
 					{
 						const float4 hr = HistRem[q];
 						const uint code = uint(hr.y * 255.0 + 0.5);
-						if (code >= 16u && HR_RadialAccept(DecodeDist(hr.zw), expected, tolerance)) {
+						if (HR_Accept(code >= 16u, DecodeDist(hr.zw) - expected, tolerance, kHRHistoryRadial)) {
 							hv += hr.x * bw;
 							hn += float(code & 15u) * bw;
 							hw += bw;
@@ -191,7 +191,7 @@ uint Pcg(uint a_v)
 				const float dq = abs(DepthMask[q]);
 				[branch] if (rq.y > 0.5 && RemSameGroup(flags, rq.z, group) && !RTIsSky(dq))
 				{
-					const float wp = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
+					const float wp = HR_EdgeWeight(dot(N, RTPosition(q, dq) - P), planeTolerance);
 					const float w = wp * RemWeightRatio(flags, rq.z, raw.z);
 					if (wp >= 0.05) {
 						sum += rq.x * w;
@@ -225,7 +225,7 @@ uint Pcg(uint a_v)
 				const float dq = abs(DepthMask[q]);
 				[branch] if (rq.y > 0.5 && RemSameGroup(flags, rq.z, group) && !RTIsSky(dq))
 				{
-					const float wp = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
+					const float wp = HR_EdgeWeight(dot(N, RTPosition(q, dq) - P), planeTolerance);
 					const float w = wp * RemWeightRatio(flags, rq.z, raw.z);
 					if (wp >= 0.05) {
 						sum += rq.x * w;
@@ -309,7 +309,7 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 			// PointDenoiseV2StabCS: the 5 x 5 moments of the filtered means on this pixel's plane (Gaussian weights, the centre 1).
 			float footprint;
 			const float3 N = DepthNormal(p, depth, P, dist, maxP, footprint);
-			const float planeGate = HR_RadialPlaneTolerance(dist) * 2.9957323;  // PointDenoiseV2StabCS
+			const float planeGate = HR_Tolerance(dist, 0.0, kHRPlane) * kHREdgeGate;  // PointDenoiseV2StabCS
 			const float zp = Raw[p].z;
 			const uint group = uint(zp * 255.0 + 0.5);  // the same remainder group only (pass 1); (54m) kRemStable: every tap, weighed g_q / g_p
 			float m1 = s.x, m2 = s.x * s.x, wsum = 1.0;
@@ -323,14 +323,14 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 					const uint tq = uint((int(gtid.y) + kBorder + j) * kRemTile + int(gtid.x) + kBorder + i);
 					const float4 sq = float4(gsRemMean[tq], 0.0, 0.0, 0.0);
 					const float zq = gsRemZ[tq];
-					[branch] if (gsRemKey[tq] != kRemNoKey && RemSameGroup(flags, zq, group) && abs(dot(N, gsRemPos[tq] - P)) <= planeGate)
+					[branch] if (gsRemKey[tq] != kRemNoKey && RemSameGroup(flags, zq, group) && HR_Accept(dot(N, gsRemPos[tq] - P), planeGate, kHRPlane))
 					{
 #else
 					const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 					const float4 sq = Scratch[q];
 					const float dq = abs(DepthMask[q]);
 					const float zq = Raw[q].z;
-					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
+					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && HR_Accept(dot(N, RTPosition(q, dq) - P), planeGate, kHRPlane))
 					{
 #endif
 						const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder)) * RemWeightRatio(flags, zq, zp);

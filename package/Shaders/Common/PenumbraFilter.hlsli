@@ -1,6 +1,8 @@
 #ifndef PENUMBRA_FILTER_HLSLI
 #define PENUMBRA_FILTER_HLSLI
 
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (also used by PenumbraSpatialBody.hlsli)
+
 // (53b) The Penumbra denoiser's filter, shared by Ray Tracing (RayTracing/DenoiseSpatialCS.hlsl, the upsample in
 // RayTracing/CombineCS.hlsl) and Volumetric Shadows' "Soft Sun Shadows by Blocker Distance" (VolumetricShadows/SoftSunShadowsCS.hlsl),
 // so the two cannot drift apart. The text is Ray Tracing's (45k-47y) with its inputs named by PF_* macros; Ray Tracing defines them
@@ -47,7 +49,7 @@ float PenumbraUpsample(int2 p, float dist, out float radiusFull)
 		const int2 fq = q * 2;
 		const float distQ = length(PF_POSITION(fq, PF_DEPTH(fq)));
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		const float w = max(bw, 1e-3) * exp(-abs(distQ - dist) / (dist * 0.02 + 4.0));
+		const float w = max(bw, 1e-3) * HR_EdgeWeight(distQ - dist, HR_Tolerance(dist, 0.0, kHRNear));
 		sum += v.x * w;
 		weights += w;
 		radiusFull = max(radiusFull, v.y * 2.0);

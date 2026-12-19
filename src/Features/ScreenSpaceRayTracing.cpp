@@ -1937,6 +1937,10 @@ std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFil
     defines.push_back({ "DIFFUSE_SPP", std::to_string(a_diffuseSPP) });
     defines.push_back({ "SSRT_SPECULAR", "" });
     defines.push_back({ "SSRT_RT_REFLECT", "" });
+    // (stage C) The one same-surface test in the gap fill gather while History Reset: One Signal for All Effects is on (a new background job
+    // when the switch changes; the plain permutation runs until it is ready, as for any define change here).
+    if (Util::ViewHistory::Enabled())
+        defines.push_back({ "HR_ONE_RULE", "" });
     return defines;
 }
 

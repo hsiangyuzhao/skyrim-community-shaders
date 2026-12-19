@@ -40,6 +40,7 @@
 //   (tools/plreplay plsoft); -0.12 ms at 1080p (worst moving case), -23 %.
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -189,8 +190,8 @@ void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
 			const float nl = length(N);
 			N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 		}
-		const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
-		const float planeGate = planeTolerance * 2.9957323;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
+		const float planeTolerance = HR_Tolerance(dist, 0.0, kHRPlane);  // PointDenoiseV2CS
+		const float planeGate = planeTolerance * kHREdgeGate;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
 		const uint allIds[6] = { ids.x, ids.y, ids.z, ids.w, wideIds.x, wideIds.y };
 		const float4 centre = Spatial[p];
 		const float4 centreWide = wide ? SpatialWide[p] : float4(1.0, 1.0, 1.0, 1.0);
@@ -220,7 +221,7 @@ void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
 					continue;
 				const uint tq = uint((int(gtid.y) + kBorder + j) * kStabTile + int(gtid.x) + kBorder + i);
 				const float dq = gsDepth[tq];
-				[branch] if (!RTIsSky(dq) && abs(dot(N, gsPos[tq] - P)) <= planeGate)
+				[branch] if (!RTIsSky(dq) && HR_Accept(dot(N, gsPos[tq] - P), planeGate, kHRPlane))
 				{
 					const float w = exp(-0.66 * dot(float2(i, j), float2(i, j)) / float(kBorder * kBorder));  // GetGaussianWeight(|o| / NRD_BORDER)
 					const uint idWord = gsIds[tq];

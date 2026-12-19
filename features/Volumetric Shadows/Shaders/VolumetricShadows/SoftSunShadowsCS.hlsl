@@ -25,6 +25,8 @@
 // Skipped (left as they are): sky, pixels beyond the last cascade (EndSplitDistances.z, the mask has no shadow there). The fade, the
 // cascade 1 blend and the character (focus) shadows are already in the mask; the blocker search takes cascade 1 too in the blend.
 
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+
 cbuffer SoftSunCB : register(b0)
 {
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse of the main view (camera-relative), as Ray Tracing's
@@ -456,7 +458,7 @@ bool Traced(int2 q, out float3 Pq)
 		const float len = length(N);
 		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 	}
-	const float planeTolerance = dist * 0.01 + 2.0 * float(kScale);
+	const float planeTolerance = HR_Tolerance(dist, 0.0, HR_RowWith(kHRPlane, kHRPlane.rel, kHRPlane.abs * float(kScale)));  // (stage C) the plane row at this filter's scale
 
 	const int maxTaps = rtMatched ? kMaxTapsRtMatched : clamp(int(Penumbra.z), 1, 8);
 	const int taps = min(int(ceil(radius)), maxTaps);
@@ -472,7 +474,7 @@ bool Traced(int2 q, out float3 Pq)
 		if (!Traced(q, Pq))
 			continue;
 		const float x = o / radius;
-		const float w = exp(-2.0 * x * x) * exp(-abs(dot(N, Pq - P)) / planeTolerance);
+		const float w = exp(-2.0 * x * x) * HR_EdgeWeight(dot(N, Pq - P), planeTolerance);
 		sum += Source[q].x * w;
 		weights += w;
 	}

@@ -11,6 +11,7 @@
 // never spreads across a silhouette onto the background).
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 Texture2D<float> Depth : register(t0);
 Texture2D<float4> Mask : register(t1);
@@ -60,7 +61,7 @@ bool SameSurfaceLastFrame(float2 uv, float a_w)
 	const float a = dot(r2.xyz, r3.xyz) / max(dot(r3.xyz, r3.xyz), 1e-20);
 	const float b = r2.w - a * r3.w;
 	const float wPrev = abs(z - a) > 1e-12 ? b / (z - a) : -1.0;
-	return !(wPrev > 0.0) || wPrev >= a_w - (a_w * 0.005 + 1.0);
+	return !(wPrev > 0.0) || wPrev >= a_w - HR_Tolerance(a_w, 0.0, kHRBodyHistory);  // (stage C) nothing nearer than the one test's tolerance
 }
 
 // (53af) D. "Skin Mark: Checked Against Last Frame" (BodyParams.x 2): the camera reprojection of a tap is consistent when last frame showed a
@@ -78,7 +79,7 @@ bool SameDepthLastFrame(float2 uv, float a_w)
 	const float a = dot(r2.xyz, r3.xyz) / max(dot(r3.xyz, r3.xyz), 1e-20);
 	const float b = r2.w - a * r3.w;
 	const float wPrev = abs(z - a) > 1e-12 ? b / (z - a) : -1.0;
-	return wPrev > 0.0 && abs(wPrev - a_w) <= a_w * 0.005 + 1.0;
+	return HR_Accept(wPrev > 0.0, wPrev - a_w, HR_Tolerance(a_w, 0.0, kHRBodyHistory), kHRBodyHistory);  // (stage C) the one same-surface test
 }
 
 // (53w) 1 = skin, 2 = the actor mark only (BodyParams.w), 0 = none (was a bool: skin).
@@ -88,7 +89,7 @@ uint BodyAt(int2 p, float depth)
 	const int2 maxP = int2(Size.xy) - 1;
 	const float3 P = RTPosition(p, depth);
 	const float dist = length(P);
-	const float tolerance = dist * 0.02 + 4.0;
+	const float tolerance = HR_Tolerance(dist, 0.0, kHRNear);
 	// The motion candidate's offset, made at the pixel and shared by the taps (a body moves as a whole at this scale).
 	const float2 uv = (float2(p) + 0.5) / size;
 	float2 m = uv;
@@ -131,9 +132,9 @@ uint BodyAt(int2 p, float depth)
 		if (RTIsSky(dq))
 			continue;
 		const float3 Pq = RTPosition(q, dq);
-		if (abs(length(Pq) - dist) > tolerance)
+		if (HR_Reject(length(Pq) - dist, tolerance, kHRNear))
 			continue;
-		if (tight && abs(dot(Pq - P, n)) > dist * 0.003 + 0.5)
+		if (tight && HR_Reject(dot(Pq - P, n), HR_Tolerance(dist, 0.0, kHRBodyPlane), kHRBodyPlane))
 			continue;
 		float wq = 0.0;  // (53v) the tap's view depth last frame (camera reprojection)
 		float2 uvCamQ = -1.0;

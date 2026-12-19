@@ -1,20 +1,164 @@
 #ifndef HISTORY_REPROJECT_HLSLI
 #define HISTORY_REPROJECT_HLSLI
 
-// (C5a) One home for the "same surface" tests of the temporal passes: the camera reprojection (this frame's camera-relative point into
-// last frame's clip space / UV) and, per signal, the form of the test that decides whether a history tap shows the same surface.
-// This commit is a pure move: every helper keeps its site's own arithmetic, operand order and types, so the compiled shaders are
-// byte-identical to before. The forms stay different on purpose (each row is what its site did); C5b replaces them with one
-// plane-distance rule with per-signal parameter rows.
-// fxc and dxc compatible: no templates, no SharedData; the callers pass their own cbuffer values.
+// (stage C, C5) The ONE "is this the same surface" test of the engine (user contract "阶段 C 历史统一", 2026-12-19), and the camera
+// reprojection the temporal passes share. Every history acceptance and every same-surface tolerance of the compute denoisers calls it:
+// CombineCS, PointDenoiseV2CS / V2FastCS / V2StabCS / V2FixCS, PointRemainderCS, PrepareCS, RTAOTemporalCS, RTAOResolveCS, RTSpecOccCS,
+// ReflectReprojectCS, DenoiseSpatialCS / SoftSunShadowsCS (PenumbraSpatialBody / PenumbraFilter), SSGI radianceDisocc and contactAo,
+// SSRT ssrt_rt_smooth and ssrt_raymarch. A signal may only choose its parameter row (the table below); nobody writes a formula of its own.
+//
+// The formula (one, for every row):
+//   tolerance  T = rel * z + slope * s + abs           z = the receiver's distance / depth, s = its depth slope (units per pixel)
+//   agreement  A = D(|d|) * N(n)                        d = the caller's separation of the two samples (a depth / distance
+//                                                         difference, a distance along the normal or between the two points)
+//     D = 1 - smoothstep(lo * T, hi * T, |d|)           (lo == hi: the hard test |d| <= lo * T)
+//     N = smoothstep(nLo, nHi, dot(n, nOther))          (nLo == nHi: the hard test dot > nLo; nLo < -1: no normal test)
+//   Filters that weight neighbours by the same test use the same T: exp(-|d| / T) (HR_EdgeWeight).
+// Precedents: SVGF (Schied et al. 2017) depth + normal agreement; NRD's disocclusion threshold relative to view depth; Unreal TAA /
+// TSR's history rejection by depth. One formula with per-signal parameter rows (NRD's per-denoiser settings) instead of a copy per pass.
+//
+// fxc and dxc compatible: no templates, no SharedData; callers pass their own cbuffer values.
+
+struct HR_Row
+{
+	float rel;    // tolerance per unit of distance / depth
+	float abs;    // tolerance in game units
+	float slope;  // tolerance per unit of the depth slope
+	float lo;     // the acceptance ramp starts at lo * T ...
+	float hi;     // ... and ends at hi * T (lo == hi: a hard test)
+	float nLo;    // normal agreement ramp (nLo < -1: none; nLo == nHi: dot > nLo)
+	float nHi;
+};
 
 // ---------------------------------------------------------------------------------------------------------------------------------
-// Camera reprojection. P: this frame's point relative to this frame's camera; cameraDelta: this camera minus last frame's (world
-// units); prevViewProj: last frame's view-projection, relative to its own camera.
-// Used by: CombineCS (ClampedHistoryWith), PointDenoiseV2FastCS (main), PointRemainderCS (pass 1), RTAOTemporalCS (clip.w only),
-// ReflectReprojectCS.
+// A row from its seven values (rows are macros over this function rather than static const structs: fxc changes the code generation of
+// a shader that merely declares static const structs, so the table would not be a pure move).
+HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, float nLo, float nHi)
+{
+	HR_Row r;
+	r.rel = rel;
+	r.abs = absTol;
+	r.slope = slope;
+	r.lo = lo;
+	r.hi = hi;
+	r.nLo = nLo;
+	r.nHi = nHi;
+	return r;
+}
 
-// Last frame's clip position of P.
+// The table: every signal's row. The values are the ones each signal used before; only the formula is shared.
+#define kHRHistoryRadial HR_MakeRow(0.02, 8.0, 0.0, 1.0, 1.0, -2.0, -2.0)   // sun history4, point slots, remainder: distance from last frame's camera
+#define kHRPlane HR_MakeRow(0.01, 2.0, 0.0, 1.0, 1.0, -2.0, -2.0)           // RT denoisers: distance of a neighbour along this surface's plane
+#define kHRNear HR_MakeRow(0.02, 4.0, 0.0, 1.0, 1.0, -2.0, -2.0)            // receiver / neighbour match: body mark, penumbra, contact AO, late reflections
+#define kHRGather HR_MakeRow(0.02, 4.0, 0.0, 0.5, 1.0, 0.8, 0.95)           // SSRT RT gather: plane distance with a soft edge + normal
+#define kHRRtao HR_MakeRow(0.02, 6.0, 2.0, 1.0, 2.0, 0.6, 0.85)             // RTAO Temporal v2 / resolve: last frame's linear depth + normal
+#define kHRSsrt HR_MakeRow(0.05, 4.0, 0.0, 1.0, 1.0, 0.9, 0.9)              // SSRT RT smoothing history: stored view depth + normal
+#define kHRClean HR_MakeRow(0.005, 3.0, 0.0, 1.0, 1.0, -2.0, -2.0)         // point slots, moving receivers: the strict history test (50e)
+#define kHRCleanPlane HR_MakeRow(0.002, 1.0, 0.0, 1.0, 1.0, -2.0, -2.0)     // ... and their plane test
+#define kHRMatch HR_MakeRow(1.0 / 2048.0, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)   // point slots, Match (50g): + the pixel footprint part (per pixel, HR_RowWith)
+#define kHRBodyHistory HR_MakeRow(0.005, 1.0, 0.0, 1.0, 1.0, -2.0, -2.0)    // body mark (53af): last frame's view depth at the reprojected tap
+#define kHRBodyPlane HR_MakeRow(0.003, 0.5, 0.0, 1.0, 1.0, -2.0, -2.0)      // body mark (53v): the tight test on the pixel's own tangent plane
+#define kHRSsgi HR_MakeRow(0.1, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)             // SSGI history: rel = the setting Movement Disocclusion (HR_RowWith)
+#define kHRSsrtPlane HR_MakeRow(0.0, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)         // SSRT SVGF history: plane distance per texel of footprint (slope = SSRTBuildHistoryPlane's tolerance)
+#define kHRSpecOcc HR_MakeRow(0.02, 0.5, 0.0, 1.0, 1.0, -2.0, -2.0)         // RT specular occlusion blur: depth scale of the bilateral weight
+
+// A row with a run-time relative / absolute part (a user setting, a per-pixel footprint, a filter scale).
+HR_Row HR_RowWith(HR_Row r, float rel, float absTol)
+{
+	HR_Row o = r;
+	o.rel = rel;
+	o.abs = absTol;
+	return o;
+}
+
+// A row with a run-time slope part (a tolerance per texel of footprint).
+HR_Row HR_RowWithSlope(HR_Row r, float slopeTol)
+{
+	HR_Row o = r;
+	o.slope = slopeTol;
+	return o;
+}
+
+// The tolerance T of the formula.
+float HR_Tolerance(float z, float s, HR_Row r)
+{
+	return z * r.rel + s * r.slope + r.abs;
+}
+
+// The agreement A of the formula for a separation d against a tolerance T (the caller may widen T, e.g. by a motion allowance) and the
+// two surfaces' normals n, nOther (rows without a normal test: use the overload without normals).
+float HR_Agree(float d, float T, float3 n, float3 nOther, HR_Row r)
+{
+	const float a = abs(d);
+	float depthTerm, normalTerm;
+	[flatten] if (r.lo < r.hi)
+		depthTerm = 1.0 - smoothstep(r.lo * T, r.hi * T, a);
+	else
+		depthTerm = a <= r.lo * T ? 1.0 : 0.0;
+	[flatten] if (r.nLo < -1.0)
+		normalTerm = 1.0;
+	else if (r.nLo < r.nHi)
+		normalTerm = smoothstep(r.nLo, r.nHi + (r.nHi > r.nLo ? 0.0 : 1.0), dot(n, nOther));  // (+0 on a live row; keeps the dead branch of a hard row free of 0 / 0)
+	else
+		normalTerm = dot(n, nOther) > r.nLo ? 1.0 : 0.0;
+	return depthTerm * normalTerm;
+}
+
+float HR_Agree(float d, float T, HR_Row r)
+{
+	return HR_Agree(d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
+}
+
+// The hard decision of the same formula (rows with lo == hi): the samples show the same surface.
+// (declared first: the precondition form below is the hard test itself)
+bool HR_Accept(bool precondition, float d, float T, float3 n, float3 nOther, HR_Row r);
+
+bool HR_Accept(float d, float T, float3 n, float3 nOther, HR_Row r)
+{
+	// A hard row's agreement is 0 or 1: the same two comparisons, without going through the weight (identical result).
+	bool accepted;
+	[flatten] if (r.lo == r.hi)
+		accepted = HR_Accept(true, d, T, n, nOther, r);
+	else
+		accepted = HR_Agree(d, T, n, nOther, r) > 0.0;
+	return accepted;
+}
+
+bool HR_Accept(float d, float T, HR_Row r)
+{
+	return HR_Accept(d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
+}
+
+// The hard test behind a caller's precondition (precondition, then depth, then normal: the order the callers always evaluated).
+bool HR_Accept(bool precondition, float d, float T, float3 n, float3 nOther, HR_Row r)
+{
+	return precondition && abs(d) <= r.lo * T && (r.nLo < -1.0 || dot(n, nOther) > r.nLo);
+}
+
+bool HR_Accept(bool precondition, float d, float T, HR_Row r)
+{
+	return HR_Accept(precondition, d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
+}
+
+// The same hard test asked the other way round (the samples are NOT the same surface: |d| > T), for callers that branch on the rejection.
+// Not !HR_Accept: a NaN separation is neither accepted nor rejected, as those callers always treated it.
+bool HR_Reject(float d, float T, HR_Row r)
+{
+	return abs(d) > r.lo * T;
+}
+
+// The separation at which HR_EdgeWeight falls to 0.05 (ln 20), in units of T: the filters' hard gate equivalent to their weight cut.
+#define kHREdgeGate 2.9957323
+
+// The same test as a filter's edge-stopping weight (the neighbour's separation against the same tolerance).
+float HR_EdgeWeight(float d, float T)
+{
+	return exp(-abs(d) / T);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Camera reprojection (not a same-surface test). P: this frame's point relative to this frame's camera; cameraDelta: this camera minus
+// last frame's (world units); prevViewProj: last frame's view-projection, relative to its own camera.
 float4 HR_Reproject(float3 P, float3 cameraDelta, row_major float4x4 prevViewProj)
 {
 	return mul(prevViewProj, float4(P + cameraDelta, 1.0));
@@ -32,110 +176,10 @@ float2 HR_ClipToUv(float4 prevClip)
 	return float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Row kRadial: the distance from last frame's camera must match the stored one within 2 % + 8 units; the denoisers that also run a
-// plane test use 1 % + 2 units for it.
-// Used by: CombineCS (sun Penumbra history: HistoryTaps, ClampedHistoryWith), PointDenoiseV2FastCS (HistoryTaps, HistoryTapsMatch,
-// main: planeTolerance and the camera reprojection), PointRemainderCS (pass 1: planeTolerance and the history taps).
-static const float kHRRadialRel = 0.02;
-static const float kHRRadialAbs = 8.0;
-static const float kHRRadialPlaneRel = 0.01;
-static const float kHRRadialPlaneAbs = 2.0;
-
-// The distance P had from last frame's camera.
+// The distance P had from last frame's camera (the radial history rows' z).
 float HR_RadialExpected(float3 P, float3 cameraDelta)
 {
 	return length(P + cameraDelta);
-}
-
-float HR_RadialTolerance(float expected)
-{
-	return expected * kHRRadialRel + kHRRadialAbs;
-}
-
-// A history tap's stored distance (histDist) shows the same surface.
-bool HR_RadialAccept(float histDist, float expected, float tolerance)
-{
-	return abs(histDist - expected) <= tolerance;
-}
-
-// The plane test's tolerance at distance dist (PointDenoiseV2FastCS px.planeTolerance, PointRemainderCS planeTolerance).
-float HR_RadialPlaneTolerance(float dist)
-{
-	return dist * kHRRadialPlaneRel + kHRRadialPlaneAbs;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Row kRtaoSlope: last frame's linear depth (clip.w) must match within 2 % + 2 x slope + 6 units (a smooth ramp out to twice that),
-// times a normal agreement ramp 0.6 .. 0.85.
-// Used by: RTAOTemporalCS (main: the 2x2 history taps).
-static const float kHRRtaoRel = 0.02;      // relative, plus the slope and kHRRtaoAbs
-static const float kHRRtaoSlope = 2.0;
-static const float kHRRtaoAbs = 6.0;       // a moving surface moves a few units a frame along the view (a running character)
-static const float kHRRtaoNormalLo = 0.6;
-static const float kHRRtaoNormalHi = 0.85;
-
-float HR_RtaoSlopeTolerance(float zExpected, float slope)
-{
-	return kHRRtaoRel * zExpected + kHRRtaoSlope * slope + kHRRtaoAbs;
-}
-
-// How well a history tap (zPrev, nPrev) agrees with this surface (zExpected, n): 0 .. 1.
-float HR_RtaoSlopeAgree(float tol, float zPrev, float zExpected, float3 nPrev, float3 n)
-{
-	return (1.0 - smoothstep(tol, 2.0 * tol, abs(zPrev - zExpected))) * smoothstep(kHRRtaoNormalLo, kHRRtaoNormalHi, dot(nPrev, n));
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Row kReflect4u2p: last frame's surface point at the reprojected pixel must lie within 4 units + 2 % of the distance of P from last
-// frame's camera.
-// Used by: ReflectReprojectCS (Reflections One Frame Late).
-static const float kHRReflectAbs = 4.0;
-static const float kHRReflectRel = 0.02;
-
-// prevP: P relative to last frame's camera (P + cameraDelta).
-float HR_Reflect4u2pTolerance(float3 prevP)
-{
-	return kHRReflectAbs + kHRReflectRel * length(prevP);
-}
-
-// Q: last frame's surface point at the reprojected pixel (relative to last frame's camera).
-bool HR_Reflect4u2pAccept(float3 Q, float3 prevP, float tolerance)
-{
-	return length(Q - prevP) < tolerance;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Row kSsrt5p4u: the stored view depth must match within 5 % + 4 units and the stored world normal within dot > 0.9.
-// Used by: ssrt_rt_smooth.hlsl (RTSmoothHistory). Two functions (not one) so the site's && chain keeps its order.
-static const float kHRSsrtRel = 0.05;
-static const float kHRSsrtAbs = 4.0;
-static const float kHRSsrtNormalMin = 0.9;
-
-// historyZ: the stored view depth (half float); viewZ: this frame's (the comparison clamps it to the half range as stored).
-bool HR_Ssrt5p4uDepthAccept(float historyZ, float viewZ)
-{
-	return abs(historyZ - min(viewZ, 65000.0)) <= kHRSsrtRel * viewZ + kHRSsrtAbs;
-}
-
-bool HR_Ssrt5p4uNormalAccept(float3 historyNormal, float3 normal)
-{
-	return dot(historyNormal, normal) > kHRSsrtNormalMin;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------
-// Row kSsgi10p: last frame's surface point must lie within a share of this pixel's depth (the setting DepthDisocclusion, 10 % by
-// default); the normal test stays off as before.
-// Used by: ScreenSpaceGI radianceDisocc.cs.hlsl (readHistory).
-float HR_Ssgi10pTolerance(float currDepth, float depthDisocclusion)
-{
-	return currDepth * depthDisocclusion;
-}
-
-// deltaPos: this frame's point minus last frame's (world units).
-bool HR_Ssgi10pAccept(float3 deltaPos, float threshold)
-{
-	return dot(deltaPos, deltaPos) < threshold * threshold;
 }
 
 #endif  // HISTORY_REPROJECT_HLSLI

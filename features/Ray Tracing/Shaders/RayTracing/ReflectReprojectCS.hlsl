@@ -64,9 +64,16 @@ float3 Unproject(float2 uv, float depth, float4x4 invViewProj)
 				const uint2 q = min(uint2(uvPrev * float2(Size.xy)), Size.xy - 1u);
 				const float prevDepth = abs(PrevDepthMask[q]);
 				const float3 Q = Unproject((float2(q) + 0.5) / float2(Size.xy), prevDepth, PrevInvViewProj);
-				const float tolerance = HR_Reflect4u2pTolerance(prevP);
+#if defined(HR_ONE_RULE)
+				const float tolerance = HR_Tolerance(length(prevP), 0.0, kHRNear);  // (stage C) the one same-surface test
 				const uint record = PrevOut[q];
-				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && HR_Reflect4u2pAccept(Q, prevP, tolerance) && (record & kTraced) && !(record & kWaterRecord))
+				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && HR_Accept(length(Q - prevP), tolerance, kHRNear) && (record & kTraced) && !(record & kWaterRecord))
+#else
+				// Old arm (History Reset: One Signal for All Effects off; removed in D4): 53k's own test.
+				const float tolerance = 4.0 + 0.02 * length(prevP);
+				const uint record = PrevOut[q];
+				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && length(Q - prevP) < tolerance && (record & kTraced) && !(record & kWaterRecord))
+#endif
 				{
 					w0 = record;
 					dir = PrevDir[q];

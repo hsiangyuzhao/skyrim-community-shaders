@@ -58,6 +58,7 @@
 
 #include "Common/GBuffer.hlsli"
 #include "RayTracing/RTAOCommon.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 Texture2D<float4> Raw : register(t0);                // TraceAOCS' output this frame
 Texture2D<unorm float4> History : register(t1);      // last frame's output of this pass
@@ -73,8 +74,7 @@ static const int kRadius = 2;  // the one-in-four clamp window (5x5); the half r
 static const int kTile = 8 + 2 * kRadius;
 static const int kTileCount = kTile * kTile;
 // Temporal v2's disocclusion test (RTAOTemporalCS RTAO_TEMPORAL_V2), the same values.
-static const float kDepthTol = 0.02;
-static const float kDepthTolUnits = 6.0;
+// (stage C) Temporal v2's disocclusion test (RTAOTemporalCS): the same row, kHRRtao in Common/HistoryReproject.hlsli.
 // The detail filter's same-surface gate (RTAOFilterCS RTAO_DETAIL), the same values.
 static const float kNormalCos = 0.707;
 static const float kMinDepth = 1e-5;
@@ -206,7 +206,7 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 		const float2 prevUv = uv + MotionVectors[p];
 		const float3 P = h.xyz / h.w;
 		const float zExpected = abs(mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0)).w);
-		const float tol = kDepthTol * zExpected + 2.0 * slope + kDepthTolUnits;
+		const float tol = HR_Tolerance(zExpected, slope, kHRRtao);
 		const float2 prevPix = prevUv * float2(Size.xy) - 0.5;
 		const int2 base = int2(floor(prevPix));
 		const float2 f = prevPix - float2(base);
@@ -224,7 +224,7 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 				float3 nPrev;
 				UnpackGeometry(PrevGeometry[q], zPrev, nPrev);
 				const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-				const float agree = (1.0 - smoothstep(tol, 2.0 * tol, abs(zPrev - zExpected))) * smoothstep(0.6, 0.85, dot(nPrev, n));
+				const float agree = HR_Agree(zPrev - zExpected, tol, nPrev, n, kHRRtao);
 				const float a = bilinear * agree;
 				sumG += a;
 				const float4 held = History[q];

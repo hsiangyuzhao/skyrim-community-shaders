@@ -21,6 +21,18 @@
 // THE SOFTWARE.
 
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+
+// (stage C) The RT gather's same-surface test (SSRT_RTFill neighbours, SSRT_RTGather): the one test (row kHRGather) in the HR_ONE_RULE build
+// (History Reset: One Signal for All Effects on); the old arm keeps 53g's own expression (fxc reassociates the shared form differently in
+// some permutations, so the old arm stays byte-identical only as written here; removed in D4).
+#if defined(HR_ONE_RULE)
+#	define SSRT_GATHER_TOLERANCE(P) HR_Tolerance(length(P), 0.0, kHRGather)
+#	define SSRT_GATHER_AGREE(PLANE, TOL, NQ, N) HR_Agree(PLANE, TOL, NQ, N, kHRGather)
+#else
+#	define SSRT_GATHER_TOLERANCE(P) 4.0 + 0.02 * length(P)
+#	define SSRT_GATHER_AGREE(PLANE, TOL, NQ, N) (1.0 - smoothstep(0.5 * TOL, TOL, PLANE)) * smoothstep(0.8, 0.95, dot(NQ, N))
+#endif
 
 // (batch 11, item A) REBLUR's front-end packing helpers, so that the ray march can write u0
 // straight into the IN_*_RADIANCE_HITDIST layout NRD expects instead of handing a second
@@ -903,7 +915,7 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     {
         static const int2 kOffsets[9] = { int2(0, 0), int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1), int2(1, 1), int2(-1, 1), int2(1, -1), int2(-1, -1) };
         static const float kTent[9] = { 1.0, 0.6, 0.6, 0.6, 0.6, 0.35, 0.35, 0.35, 0.35 };
-        const float tolerance = 4.0 + 0.02 * length(a_positionWS);
+        const float tolerance = SSRT_GATHER_TOLERANCE(a_positionWS);
         const int2 maxQ = int2(a_screenSize) - 1;
         float sumB = 0.0, sumBF = 0.0, best = 0.0;
         float3 sumC = 0.0;
@@ -925,7 +937,7 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
                 GetNormalRoughness(uint2(q), nq, rq);
                 nq = normalize(mul(FrameBuffer::CameraViewInverse[a_eye], float4(nq, 0.0)).xyz);
                 const float plane = abs(dot(Pq.xyz - a_positionWS, a_normalWS));
-                b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * (1.0 - smoothstep(0.5 * tolerance, tolerance, plane)) * smoothstep(0.8, 0.95, dot(nq, a_normalWS)) *
+                b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * SSRT_GATHER_AGREE(plane, tolerance, nq, a_normalWS) *
                      (1.0 - smoothstep(0.08, 0.2, abs(clamp(rq, 0.02, 1.0) - a_roughness)));
             }
             [branch] if (b >= 0.01)
@@ -978,7 +990,7 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
         int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2), int2(2, 1), int2(2, -1), int2(-2, 1), int2(-2, -1), int2(1, 2), int2(-1, 2), int2(1, -2), int2(-1, -2),
         int2(2, 2), int2(-2, 2), int2(2, -2), int2(-2, -2) };
     const uint maxTaken = a_smooth ? 9u : 4u;
-    const float tolerance = 4.0 + 0.02 * length(a_positionWS);
+    const float tolerance = SSRT_GATHER_TOLERANCE(a_positionWS);
     const int2 maxQ = int2(a_screenSize) - 1;
     float3 sampleColor[9];
     float sampleBF[9];
@@ -1016,7 +1028,7 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
             GetNormalRoughness(uint2(q), nq, rq);
             nq = normalize(mul(FrameBuffer::CameraViewInverse[a_eye], float4(nq, 0.0)).xyz);
             const float plane = abs(dot(Pq.xyz - a_positionWS, a_normalWS));
-            b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * (1.0 - smoothstep(0.5 * tolerance, tolerance, plane)) * smoothstep(0.8, 0.95, dot(nq, a_normalWS)) *
+            b *= (SSRT_IS_FAR_PLANE(dq) ? 0.0 : 1.0) * SSRT_GATHER_AGREE(plane, tolerance, nq, a_normalWS) *
                  (1.0 - smoothstep(0.08, 0.2, abs(clamp(rq, 0.02, 1.0) - a_roughness)));
         }
         [branch] if (b >= 0.01)

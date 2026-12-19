@@ -56,6 +56,7 @@
 // (see the 53aw numbers in RayTracing.h). Without both: the 53au shader exactly.
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -222,8 +223,8 @@ groupshared uint gsAnyYoung;
 		const float nl = length(N);
 		N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
 	}
-	const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
-	const float planeGate = planeTolerance * 2.9957323;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
+	const float planeTolerance = HR_Tolerance(dist, 0.0, kHRPlane);  // PointDenoiseV2CS
+	const float planeGate = planeTolerance * kHREdgeGate;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20
 
 	// Anti-firefly statistics, one 9x9 sweep of the same-source, same-surface neighbours: RCRS's [min, max] of the 8 around the centre, and
 	// REBLUR's ring (REBLUR_HistoryFix: "variance in NRD_BORDER x NRD_BORDER skipping central 3x3", REBLUR_ANTI_FIREFLY_FILTER_RADIUS = 4).
@@ -256,7 +257,7 @@ groupshared uint gsAnyYoung;
 				const uint t = uint((int(gtid.y) + kAntiFireflyRadius + ky) * kTile + int(gtid.x) + kAntiFireflyRadius + kx);
 				const uint idWord = gsIds[t];
 				const uint wideWord = gsWide[t];
-				[branch] if ((idWord | (wideWord & 0xFFFFu)) != 0u && abs(dot(N, gsPos[t] - P)) <= planeGate)
+				[branch] if ((idWord | (wideWord & 0xFFFFu)) != 0u && HR_Accept(dot(N, gsPos[t] - P), planeGate, kHRPlane))
 				{
 					const uint4 idq = uint4(idWord, idWord >> 8u, idWord >> 16u, idWord >> 24u) & 0xFFu;
 					const uint valWord = gsVals[t];
@@ -338,7 +339,7 @@ groupshared uint gsAnyYoung;
 				const float dq = abs(DepthMask[q]);
 				[branch] if (!RTIsSky(dq))
 				{
-					const float w = exp(-abs(dot(N, RTPosition(q, dq) - P)) / planeTolerance);
+					const float w = HR_EdgeWeight(dot(N, RTPosition(q, dq) - P), planeTolerance);
 					[branch] if (w > 1e-4)
 					{
 						const float4 wq = wide ? AccumWide[q] : float4(0.0, 0.0, 1.0, 1.0);
