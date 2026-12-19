@@ -371,14 +371,21 @@ typedef VS_OUTPUT PS_INPUT;
 static const uint kA1FlagSpecularAA = 1u << 20;           // item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019)
 static const uint kA1FlagCharLightNoTexture = 1u << 21;   // item 7: official #3215
 static const uint kA1FlagBuriedTerrainNormal = 1u << 22;  // item 8: official #3010 (normal half)
-static const uint kA1FlagTerrainShadowRt = 1u << 23;      // item 3: inside the traced area min(RT, heightmap) instead of the product
+static const uint kA1FlagTerrainShadowRt = 1u << 23;      // item 3: a ray-traced sun answer drops the heightmap term (weighted across the fade)
 static const uint kA1FlagForwardSunOwner = 1u << 24;      // item 4: one sun estimator per forward receiver class
 static const uint kA1FlagCausticsSun = 1u << 26;        // item 10: water caustics along the refracted sun, faded by the path in water
+static const uint kA1FlagDirectOwner = 1u << 27;        // item 1: per-light ray-traced share of the direct diffuse, written to SV_Target7 (deferred)
 
 /// (A1 item 6) A perceptual roughness widened by the specular-AA variance (alpha = r^2; alpha^2 + var). var 0 = r exactly.
 float A1SpecAARoughness(float a_roughness, float a_var)
 {
 	return a_var > 0.0 ? max(a_roughness, min(sqrt(sqrt(a_roughness * a_roughness * a_roughness * a_roughness + a_var)), 1.0)) : a_roughness;
+}
+
+/// (A1 item 6) The water film's G-buffer gloss widened by its own normal's variance (a_var 0 = a_wetGloss exactly).
+float A1WetGloss(float a_wetGloss, float a_var)
+{
+	return a_var > 0.0 ? 1.0 - A1SpecAARoughness(1.0 - a_wetGloss, a_var) : a_wetGloss;
 }
 
 #if defined(TERRAIN_BLENDING)
@@ -399,9 +406,10 @@ struct PS_OUTPUT
 	float4 Specular : SV_Target4;
 	float4 Reflectance : SV_Target5;
 	float4 Masks : SV_Target6;
-#	if defined(SNOW)
+	// (A1 item 1) Always declared in the deferred pass: SNOW permutations kept their engine snow parameters here, but the CS deferred pass
+	// bound nothing at slot 7 (Deferred::StartDeferred: kNONE), so they were dropped. Now x = the ray-traced share of the direct diffuse,
+	// read by the composite (Deferred binds DIRECT_OWN at slot 7 only while "AO: Ray Tracing Owns Direct-Light Occlusion" is compiled in).
 	float4 Parameters : SV_Target7;
-#	endif
 };
 #else
 struct PS_OUTPUT
@@ -1089,11 +1097,12 @@ float CapCharacterWetGloss(float wetGloss, float dryGloss, bool character)
 // (gearTarget >= 0): toward its film's gloss by the film's reflection energy, never above
 // max(dry gloss, class cap) (cloth 0.55, leather 0.7, metal 0.75): wet never turns gear into a
 // mirror, and metal that was already glossy keeps its own value. Otherwise the 42c / 44b rule.
-float CharacterWetGBufferGloss(float dryGloss, float wetWeight, bool character, float gearTarget, float gearCap)
+/// (A1 item 6) wetGloss: the water film's gloss (wetWeight unless Specular Anti-Aliasing widened it); wetWeight stays the blend weight.
+float CharacterWetGBufferGloss(float dryGloss, float wetWeight, float wetGloss, bool character, float gearTarget, float gearCap)
 {
 	[branch] if (gearTarget >= 0.0)
 		return min(lerp(dryGloss, max(dryGloss, gearTarget), saturate(wetWeight)), max(dryGloss, gearCap));
-	return CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetWeight), wetWeight), dryGloss, character);
+	return CapCharacterWetGloss(lerp(dryGloss, max(dryGloss, wetGloss), wetWeight), dryGloss, character);
 }
 
 // Clear-coat style water film: GGX with water's F0 and a fixed roughness. Caller scales by the
@@ -3828,8 +3837,20 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// small to see (and a 0/0 at its centre). Same 0.05 floor as upstream.
 	if (wetCharacter)
 		waterRoughnessSpecular = max(waterRoughnessSpecular, 0.05);
-	// (A1 item 6) The base layer's wet film (direct lobe; the gear film New path has its own AA).
-	waterRoughnessSpecular = A1SpecAARoughness(waterRoughnessSpecular, a1SpecAAVar);
+	// (A1 item 6) The wet film is shaded with its own normal (wetnessNormal: flattened toward up by the puddle, rippled by rain), so it is widened
+	// by the screen-space variance of THAT normal, not the base's (a puddle that flattens the bumps is not blurred by them). The same widened
+	// value is the water gloss the G-buffer writes for reflections (A1WetGloss(wetnessGlossinessSpecular, a1WetVar) below); the wet blend weight is unchanged. Hair, eyes excluded
+	// as for the base layer (the gear film New path has its own AA).
+	float a1WetVar = 0.0;
+#		if !defined(HAIR) && !defined(EYE)
+	[branch] if ((SharedData::Batch39Flags & kA1FlagSpecularAA) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye))
+	{
+		const float3 a1dWdx = ddx(wetnessNormal);
+		const float3 a1dWdy = ddy(wetnessNormal);
+		a1WetVar = min(dot(a1dWdx, a1dWdx) + dot(a1dWdy, a1dWdy), 0.18);
+	}
+#		endif
+	waterRoughnessSpecular = A1SpecAARoughness(waterRoughnessSpecular, a1WetVar);
 	// (44b) Anti-mirror for every character path: what the reflections (SSRT, IBL, cubemaps) see of
 	// the water on a character is never smoother than roughness 0.2 (44a did this for skin only).
 	float wetIndirectRoughness = wetCharacter ? max(waterRoughnessSpecular, 0.2) : waterRoughnessSpecular;
@@ -4113,6 +4134,98 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
+	// (A1) Who answers the sun's visibility at this fragment. a1SunArea: Ray Tracing wrote this frame's sun mask and the fragment lies in its
+	// traced area, weighted over the hand-off band and the post-load fade exactly as CombineCS fades its answer into the mask (0 outside, or
+	// when nothing was traced this frame: runtime state, never the settings). a1SunOwned: the share of the sun this fragment takes from a
+	// ray-traced answer (the screen mask of its own surface, its own hair ray, or the mask of the surface just behind for eyes); 0 where it
+	// takes a shadow map. Items 1 and 3 give the sun's occlusion to that answer alone.
+	float a1SunArea = 0.0;
+#	if defined(LIGHT_LIMIT_FIX)
+	[branch] if (LightLimitFix::A1SunOwnerBand.y > 0.0 && inWorld && !inReflection && !SharedData::InInterior)
+	{
+		const float4 a1Rect = LightLimitFix::A1SunOwnerRect;
+		const float2 a1P = input.WorldPosition.xy;
+		const float a1Edge = min(min(a1P.x - a1Rect.x, a1Rect.z - a1P.x), min(a1P.y - a1Rect.y, a1Rect.w - a1P.y));
+		a1SunArea = saturate(a1Edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
+	}
+#	endif
+	float a1SunOwned = ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) ? a1SunArea : 0.0;
+
+#	if !defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
+	// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 24, default on). One estimator per receiver class instead of
+	// the 53h-53w chain that picked among four by the depth gap (precedent: per-receiver-type visibility, UE Hair Strands' own hair shadow,
+	// the MetaHuman eye occlusion layer; RT spec 5.2 receiver classes):
+	//   hair (HAIR): its own hair ray (TraceHairCS); without one this frame, the shadow map at its own position (no ray-traced answer);
+	//   eyes: the ray-traced mask of the surface just behind (lids, brows: character casters no shadow map holds), the most lit of it and four
+	//         taps around it, never blended with a map;
+	//   glass and other forward surfaces: the screen mask where the fragment is the depth surface (traced from its own position), else the
+	//         shadow map at its own position.
+	// Runs whenever Ray Tracing wrote this frame's sun mask (not only with "Depth Check for Translucent Surfaces"). Off: the 54n chain below.
+	const bool a1ForwardOwner = (SharedData::Batch39Flags & kA1FlagForwardSunOwner) != 0;
+	[branch] if (a1ForwardOwner && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir) &&
+				 LightLimitFix::A1SunOwnerBand.y > 0.0 && inWorld && !inReflection && !SharedData::InInterior)
+	{
+		const float sceneDepth = SharedData::GetScreenDepth(screenUV, eyeIndex);
+		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
+		const bool a1IsDepthSurface = !(sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth);
+#		if defined(EYE)
+		const bool a1EyeReceiver = true;
+#		else
+		const bool a1EyeReceiver = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#		endif
+		bool a1UseMap = false;
+#		if defined(HAIR)
+		float hairSunVisibility;
+#if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old
+		[branch] if (VisContract::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
+#else
+		[branch] if (RTPointShadows::HairSun(LightLimitFix::StrictFlags, input.Position.xy, viewPosition, hairSunVisibility))
+#endif
+			shadowColor.x = hairSunVisibility;
+		else
+			a1UseMap = true;
+#		else
+		[branch] if (a1EyeReceiver)
+		{
+			// The same five taps as 53w (the most lit of the surface just behind), without its distance blend toward the map.
+			const float sunGap = max(sceneDepth - sunOwnDepth, 0.0);
+			const float sunTapRadius = min(sunGap, 6.0);
+			const float3 sunBehind = viewPosition * (sceneDepth / max(viewPosition.z, 1e-3));
+			float sunBest = shadowColor.x;
+			[loop] for (uint sunTap = 0u; sunTap < 4u; ++sunTap)
+			{
+				const float2 sunOffset = sunTap == 0u ? float2(sunTapRadius, 0.0) : (sunTap == 1u ? float2(-sunTapRadius, 0.0) : (sunTap == 2u ? float2(0.0, sunTapRadius) : float2(0.0, -sunTapRadius)));
+				const float3 sunTapView = sunBehind + float3(sunOffset, 0.0);
+				const float2 sunTapUV = FrameBuffer::ViewToUV(sunTapView, true, eyeIndex);
+				[branch] if (all(sunTapUV > 0.0) && all(sunTapUV < 1.0) && abs(SharedData::GetScreenDepth(sunTapUV, eyeIndex) - sunTapView.z) <= sunGap + sunTapRadius + 2.0 + 0.02 * sceneDepth)
+				{
+					const float2 sunTapPosition = input.Position.xy + (FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(sunTapUV) - FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV)) * SharedData::BufferDim.xy;
+					const float2 sunTapShadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition((sunTapPosition * FrameBuffer::DynamicResolutionParams2.xy) * VPOSOffset.xy + VPOSOffset.zw);
+					sunBest = max(sunBest, TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x);
+				}
+			}
+			shadowColor.x = sunBest;
+		}
+		else
+			a1UseMap = !a1IsDepthSurface;
+#		endif
+		[branch] if (a1UseMap)
+		{
+#		if defined(VOLUMETRIC_SHADOWS)
+			float vsmSunShadow;
+			[branch] if (VolumetricShadows::ForwardSoftShadowsEnabled())
+			{
+				VolumetricShadows::GetVSMShadow2D(input.WorldPosition.xyz, eyeIndex, vsmSunShadow);
+				shadowColor.x = vsmSunShadow;
+			}
+			else
+#		endif
+				shadowColor.x = ShadowSampling::GetLightingShadow(screenNoise, input.WorldPosition.xyz, eyeIndex);
+			a1SunOwned = 0.0;  // a shadow map answers
+		}
+	}
+	else
+#	endif
 #	if !defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
 	// (47h) "Sun Shadow: Depth Check for Translucent Surfaces": with Ray Tracing's sun shadow in this frame's screen mask, a forward
 	// (blended) surface that is not the one in the depth buffer (glass, a blend-only arch) would read the shadow of what lies behind
@@ -4126,20 +4239,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// (53p) Own RT Shadow Only: the screen mask only where this fragment is the masked surface itself (its own depth within 0.25 + 0.05 %),
 		// so hair 1 - 6 units in front of the back takes the cascades at its own position instead of the back's traced shadow.
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
-		// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 24, default off). The 53h-53w chain chose among four
-		// estimators by the depth gap (own hair ray / the mask of the surface behind / the map at the fragment / a max of four taps of the
-		// surface behind). On, each receiver class has one owner, decided by what it is rather than how far it floats (the receiver-class
-		// rule of RT spec 5.2; precedent: per-receiver-type visibility, e.g. UE Hair Strands' own hair shadowing and the MetaHuman eye
-		// occlusion layer): a ray from the fragment itself (its own hair ray, or the screen mask where it IS the depth surface, i.e. traced
-		// from its own position), else the shadow map at its own position. Eyes alone keep the surface-behind answer, because the brow and
-		// lid shadow is a character caster no map holds; hair never borrows the scalp's mask (the 53w stripe mismatch); glass and other
-		// forward surfaces take the map. Off: the 54n chain (Own RT Shadow Only / Shadow of the Surface Just Behind as set).
-		const bool a1ForwardOwner = (SharedData::Batch39Flags & kA1FlagForwardSunOwner) != 0;
-#		if defined(EYE)
-		const bool a1EyeReceiver = true;
-#		else
-		const bool a1EyeReceiver = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
-#		endif
 		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
 		float hairSunVisibility;
 #if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
@@ -4150,7 +4249,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			shadowColor.x = hairSunVisibility;
 		}
-		else [branch] if ((a1ForwardOwner || (LightLimitFix::StrictFlags & 4u)) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
+		else [branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
 			const float sunMaskHere = shadowColor.x;  // (53w) the screen mask at this pixel: the surface behind
 #		if defined(VOLUMETRIC_SHADOWS)
@@ -4163,12 +4262,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			else
 #		endif
 				shadowColor.x = ShadowSampling::GetLightingShadow(screenNoise, input.WorldPosition.xyz, eyeIndex);
+			a1SunOwned = 0.0;  // (A1) a shadow map answers here (the 53w borrow below hands part of it back)
 			// (53w) "Hair and Eyes: Shadow of the Surface Just Behind" (strict flags 4 + 8): a fragment at most 12 units in front of the masked
 			// surface (eyes in their sockets, hair on the scalp, face or back) also takes that surface's ray-traced screen mask -- the most lit of
 			// it and four taps at +-min(gap, 6) units around it on that surface (a hair card's own stripe shadow on the skin is not copied),
 			// full weight within 4 units, none past 12: the cascades cannot hold a brow's shadow on an eye (bias, texel size; the Soft Sun
 			// Shadow on Forward Objects VSM is 256 - 512 texels, blurred). Precedent: screen-space / contact shadows for what shadow maps miss.
-			[branch] if (a1ForwardOwner ? a1EyeReceiver : ((LightLimitFix::StrictFlags & 12u) == 12u))
+			[branch] if ((LightLimitFix::StrictFlags & 12u) == 12u)
 			{
 				const float sunGap = sceneDepth - sunOwnDepth;
 				const float sunNearby = 1.0 - smoothstep(4.0, 12.0, sunGap);
@@ -4190,6 +4290,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 						}
 					}
 					shadowColor.x = lerp(shadowColor.x, sunBest, sunNearby);
+					a1SunOwned = sunNearby * a1SunArea;  // (A1) the ray-traced share of that blend
 				}
 			}
 		}
@@ -4277,31 +4378,25 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
 	if (dirShadow != 0.0 && (inWorld || inReflection)) {
-		dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
-#	if defined(DEFERRED) && defined(LIGHT_LIMIT_FIX) && defined(TERRAIN_SHADOWS)
-		// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23): inside Ray Tracing's sun area the screen
-		// mask m already holds the landscape's shadow (CasterFilter keeps landscape out of the cascades there and the rays hit it), and the
-		// heightmap shadow t multiplied it a second time (a wider, darker band at every ridge). There the pair is combined as min(m, t), the
-		// rule CombineCS already uses for Screen Space Shadows (each occluder counted once; the heightmap still darkens with the far LOD
-		// terrain the rays cannot see); m x t outside, blended over the hand-off band and the post-load fade exactly as CombineCS blends
-		// the mask. Here m was applied above (dirLightColorMultiplier) and t inside GetWorldShadow, so the factor is 1 / max(m, t).
-		// Only where m is this frame's ray-traced mask: deferred pixels with the engine sun mask, Ray Tracing having written it.
-		[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && inWorld && !inReflection && LightLimitFix::A1SunOwnerBand.y > 0.0 &&
-					 (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
+#	if defined(TERRAIN_SHADOWS)
+		// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23): where the sun's visibility is a ray-traced
+		// answer (a1SunOwned: the traced area, faded over its hand-off band; the screen mask, a hair ray or the eye's surface-behind mask), the
+		// rays alone answer the terrain's shadow too (CasterFilter keeps landscape out of the cascades there and the rays hit it): the heightmap
+		// term no longer acts on the sun. Across the fade the two answers are blended by weight, as CombineCS blends the mask (no product, no
+		// min). Cloud shadows are light transmittance, not an occluder, and stay. Elsewhere (a shadow map answers): GetWorldShadow as in 54n.
+		[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && a1SunOwned > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
 		{
-			const float4 a1Rect = LightLimitFix::A1SunOwnerRect;
-			const float2 a1P = input.WorldPosition.xy;
-			const float a1Edge = min(min(a1P.x - a1Rect.x, a1Rect.z - a1P.x), min(a1P.y - a1Rect.y, a1Rect.w - a1P.y));
-			const float a1Owner = saturate(a1Edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
-			[branch] if (a1Owner > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
-			{
-				const float a1Terrain = TerrainShadows::GetTerrainShadow(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler);
-				const float a1Mask = shadowColor.x;
-				const float a1Larger = max(a1Mask, a1Terrain);
-				dirShadow *= lerp(1.0, a1Larger > 1e-4 ? 1.0 / a1Larger : 1.0, a1Owner);
-			}
+			const float a1Terrain = TerrainShadows::GetTerrainShadow(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler);
+			float a1Cloud = 1.0;
+#		if defined(CLOUD_SHADOWS)
+			if (!SharedData::InMapMenu)
+				a1Cloud = CloudShadows::GetCloudShadowMult(input.WorldPosition.xyz, LinearSampler);
+#		endif
+			dirShadow *= lerp(a1Terrain * a1Cloud, a1Cloud, a1SunOwned);
 		}
+		else
 #	endif
+			dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
 	}
 
 	dirLightColorMultiplier *= dirShadow;
@@ -4453,6 +4548,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		wetnessSpecular += WetnessEffects::GetWetnessSpecular(wetnessNormal, DirLightDirection, viewDirection, dirLightColor * dirDetailShadow, waterRoughnessSpecular);
 #		endif
 #	endif
+
+	// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (Batch39Flags bit 27): per light, whether its visibility at this fragment is a
+	// ray-traced answer THIS frame (the sun: a1SunOwned; a point light: rtShadow, the slot ray or the remainder sample the interpreter used).
+	// Lighting cannot apply the AO (SSGI / RTAO run after the G-buffer), so it hands the composite the answered share of the direct diffuse
+	// (SV_Target7, deferred only): the composite then applies AO and contact AO to the unanswered part alone. Answered lights keep their
+	// material micro-shadow (per light, by its own direction) and lose AO, contact AO and the terrain heightmap term.
+	const bool a1DirectOwner = (SharedData::Batch39Flags & kA1FlagDirectOwner) != 0;
+	float a1AnsweredDirect = a1DirectOwner ? a1SunOwned * Color::RGBToLuminance(lightsDiffuseColor + coatLightsDiffuseColor) : 0.0;
 
 #	if !defined(LOD)
 #		if !defined(LIGHT_LIMIT_FIX)
@@ -4680,6 +4783,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #endif
 	[loop] for (uint lightIndex = 0; lightIndex < totalLightCount; lightIndex++)
 	{
+		const float3 a1LightBefore = lightsDiffuseColor + coatLightsDiffuseColor;  // (A1 item 1)
 		LightLimitFix::Light light;
 		if (lightIndex < LightLimitFix::NumStrictLights) {
 			light = LightLimitFix::StrictLights[lightIndex];
@@ -4976,9 +5080,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			if (waterRoughnessSpecular < 1.0 && !wetFilm)
 				wetnessSpecular += WetnessEffects::GetWetnessSpecular(wetnessNormal, normalizedLightDirection, viewDirection, lightColor, waterRoughnessSpecular);
 #			endif
+		// (A1 item 1) This light's diffuse, if a ray-traced answer shadowed it this frame.
+		if (a1DirectOwner && rtShadow)
+			a1AnsweredDirect += Color::RGBToLuminance(lightsDiffuseColor + coatLightsDiffuseColor - a1LightBefore);
 	}
 #		endif
 #	endif
+	// (A1 item 1) The answered share of all direct diffuse light (energy share by luminance; the same albedo multiplies every light).
+	const float a1DirectShare = a1DirectOwner ? saturate(a1AnsweredDirect / max(Color::RGBToLuminance(lightsDiffuseColor + coatLightsDiffuseColor), 1e-6)) : 0.0;
 
 #	if defined(WETNESS_EFFECTS)
 	// (42c, 4.1) Energy conservation for the film: what the water reflects never reaches the
@@ -5849,7 +5958,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(TRUE_PBR)
 	psout.Reflectance = float4(indirectSpecularLobeWeight, psout.Diffuse.w);
 #			if defined(WETNESS_EFFECTS)
-	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CharacterWetGBufferGloss(pbrGlossiness, wetnessGlossinessSpecular, wetCharacter, charWetGlossTarget, charWetGlossCap), psout.Diffuse.w);
+	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CharacterWetGBufferGloss(pbrGlossiness, wetnessGlossinessSpecular, A1WetGloss(wetnessGlossinessSpecular, a1WetVar), wetCharacter, charWetGlossTarget, charWetGlossCap), psout.Diffuse.w);
 #			else
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), pbrGlossiness, psout.Diffuse.w);
 #			endif
@@ -5857,14 +5966,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (skinEnabled) {
 		psout.Reflectance = float4(indirectSpecularLobeWeight, psout.Diffuse.w);
 #			if defined(WETNESS_EFFECTS)
-		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), skinWetNew ? pbrGlossiness : min(lerp(pbrGlossiness, max(pbrGlossiness, wetnessGlossinessSpecular), wetnessGlossinessSpecular), max(pbrGlossiness, 0.8)), psout.Diffuse.w);  // (44a) anti-mirror; New: rain is in pbrGlossiness
+		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), skinWetNew ? pbrGlossiness : min(lerp(pbrGlossiness, max(pbrGlossiness, A1WetGloss(wetnessGlossinessSpecular, a1WetVar)), wetnessGlossinessSpecular), max(pbrGlossiness, 0.8)), psout.Diffuse.w);  // (44a) anti-mirror; New: rain is in pbrGlossiness
 #			else
 		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), pbrGlossiness, psout.Diffuse.w);
 #			endif
 	} else {
 #			if defined(WETNESS_EFFECTS)
 	psout.Reflectance = float4(max(reflectance, wetnessReflectance), psout.Diffuse.w);
-	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, wetnessGlossinessSpecular), wetnessGlossinessSpecular), 1.0 - roughness, wetCharacter), psout.Diffuse.w);
+	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, A1WetGloss(wetnessGlossinessSpecular, a1WetVar)), wetnessGlossinessSpecular), 1.0 - roughness, wetCharacter), psout.Diffuse.w);
 #			else
 	psout.Reflectance = float4(reflectance, psout.Diffuse.w);
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), 1.0 - roughness, psout.Diffuse.w);
@@ -5874,7 +5983,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	if (SharedData::hairSpecularSettings.Enabled) {
 #			if defined(WETNESS_EFFECTS)
 		psout.Reflectance = float4(indirectSpecularLobeWeightPrim + indirectSpecularLobeWeightSec + (hairWetNew ? 0.0.xxx : wetnessReflectance), psout.Diffuse.w);
-		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), hairWetNew ? 1.0 - roughness : CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, wetnessGlossinessSpecular), wetnessGlossinessSpecular), 1.0 - roughness, true), psout.Diffuse.w);
+		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), hairWetNew ? 1.0 - roughness : CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, A1WetGloss(wetnessGlossinessSpecular, a1WetVar)), wetnessGlossinessSpecular), 1.0 - roughness, true), psout.Diffuse.w);
 #			else
 		psout.Reflectance = float4(indirectSpecularLobeWeightPrim + indirectSpecularLobeWeightSec, psout.Diffuse.w);
 		psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), 1.0 - roughness, psout.Diffuse.w);
@@ -5882,7 +5991,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	} else {
 #			if defined(WETNESS_EFFECTS)
 	psout.Reflectance = float4(hairWetNew ? reflectance : max(reflectance, wetnessReflectance), psout.Diffuse.w);
-	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), hairWetNew ? 1.0 - roughness : CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, wetnessGlossinessSpecular), wetnessGlossinessSpecular), 1.0 - roughness, true), psout.Diffuse.w);
+	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), hairWetNew ? 1.0 - roughness : CapCharacterWetGloss(lerp(1.0 - roughness, max(1 - roughness, A1WetGloss(wetnessGlossinessSpecular, a1WetVar)), wetnessGlossinessSpecular), 1.0 - roughness, true), psout.Diffuse.w);
 #			else
 	psout.Reflectance = float4(reflectance, psout.Diffuse.w);
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), 1.0 - roughness, psout.Diffuse.w);
@@ -5890,7 +5999,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		elif defined(WETNESS_EFFECTS)
 	psout.Reflectance = float4(max(reflectance, wetnessReflectance), psout.Diffuse.w);
-	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CharacterWetGBufferGloss(1.0 - roughness, wetnessGlossinessSpecular, wetCharacter, charWetGlossTarget, charWetGlossCap), psout.Diffuse.w);
+	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), CharacterWetGBufferGloss(1.0 - roughness, wetnessGlossinessSpecular, A1WetGloss(wetnessGlossinessSpecular, a1WetVar), wetCharacter, charWetGlossTarget, charWetGlossCap), psout.Diffuse.w);
 #		else
 	psout.Reflectance = float4(reflectance, psout.Diffuse.w);
 	psout.NormalGlossiness = float4(GBuffer::EncodeNormal(screenSpaceNormal), 1.0 - roughness, psout.Diffuse.w);
@@ -5921,6 +6030,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	const bool additiveLighting = (Permutation::ExtraShaderDescriptor & (1u << 15)) != 0;
 	float stochasticBlend = !additiveLighting && (screenNoise * screenNoise) < psout.Diffuse.w ? 1.0 : 0.0;
 	psout.NormalGlossiness.w = stochasticBlend;
+	// (A1 item 1) The share for the composite (0 = AO acts on all of this pixel's direct light, as 54n). Additive layers add nothing.
+	psout.Parameters = float4(additiveLighting ? 0.0 : a1DirectShare, 0.0, 0.0, psout.Diffuse.w);
 #	endif
 
 	if ((!inWorld && !inReflection) && SharedData::linearLightingSettings.enableLinearLighting && !(Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow)) {

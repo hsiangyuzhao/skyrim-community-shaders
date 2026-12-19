@@ -568,6 +568,37 @@ cbuffer AlphaTestRefCB : register(b11)
 
 #	include "Common/ShadowSampling.hlsli"
 
+// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23, Lighting.hlsl kA1FlagTerrainShadowRt): grass reads the
+// screen sun mask of its own surface, which inside Ray Tracing's traced area is the ray-traced answer (landscape occluders included), so the
+// heightmap term no longer acts on it there; across the hand-off band and the post-load fade the two are blended by weight (no product, no
+// min). The area comes from Light Limit Fix's b3 (A1SunOwnerRect / Band; Deferred::StartDeferred uploads it before the first G-buffer draw).
+float A1GrassWorldShadow(float3 a_positionWS, float3 a_offset, uint a_eyeIndex)
+{
+	float worldShadow;
+#	if defined(LIGHT_LIMIT_FIX) && defined(TERRAIN_SHADOWS)
+	float owned = 0.0;
+	[branch] if ((SharedData::Batch39Flags & (1u << 23)) && LightLimitFix::A1SunOwnerBand.y > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
+	{
+		const float4 rect = LightLimitFix::A1SunOwnerRect;
+		const float edge = min(min(a_positionWS.x - rect.x, rect.z - a_positionWS.x), min(a_positionWS.y - rect.y, rect.w - a_positionWS.y));
+		owned = saturate(edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
+	}
+	[branch] if (owned > 0.0)
+	{
+		const float terrain = TerrainShadows::GetTerrainShadow(a_positionWS + a_offset, LinearSampler);
+		float cloud = 1.0;
+#		if defined(CLOUD_SHADOWS)
+		if (!SharedData::InMapMenu)
+			cloud = CloudShadows::GetCloudShadowMult(a_positionWS, LinearSampler);
+#		endif
+		worldShadow = lerp(terrain * cloud, cloud, owned);
+	}
+	else
+#	endif
+		worldShadow = ShadowSampling::GetWorldShadow(a_positionWS, a_offset, a_eyeIndex);
+	return worldShadow;
+}
+
 #	ifdef GRASS_LIGHTING
 #		if defined(TRUE_PBR)
 
@@ -787,7 +818,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			endif  // SCREEN_SPACE_SHADOWS
 
 		if (dirShadow != 0.0)
-			dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
+			dirShadow *= A1GrassWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);  // (A1 item 3)
 
 #			if defined(WATER_LIGHTING)
 		if (dirShadow > 0.0) {
@@ -1115,7 +1146,7 @@ PS_OUTPUT main(PS_INPUT input)
 #			endif  // SCREEN_SPACE_SHADOWS
 
 		if (dirShadow != 0.0)
-			dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition, FrameBuffer::CameraPosAdjust[eyeIndex], eyeIndex);
+			dirShadow *= A1GrassWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);  // (A1 item 3)
 
 #			if defined(WATER_LIGHTING)
 		if (dirShadow > 0.0) {

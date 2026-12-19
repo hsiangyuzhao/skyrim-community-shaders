@@ -335,15 +335,8 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
-	// (A1 item 3) Ray Tracing's sun area for "Terrain Shadows: Ray Tracing Owns the Traced Area" (band.y 0 = no RT sun mask this frame).
-	{
-		float rect[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-		float band = 0.0f, sunFade = 0.0f;
-		if (!globals::features::rayTracing.loaded || !globals::features::rayTracing.SunOwnerArea(rect, band, sunFade))
-			sunFade = 0.0f;
-		strictLightDataTemp.A1SunOwnerRect = { rect[0], rect[1], rect[2], rect[3] };
-		strictLightDataTemp.A1SunOwnerBand = { band, sunFade, 0.0f, 0.0f };
-	}
+	// (A1) Ray Tracing's sun area (band.y 0 = no RT sun mask this frame); also uploaded once at the deferred pass start (UploadA1SunOwner).
+	FillA1SunOwner();
 
 	strictLightDataTemp.RoomIndex = -1;
 	if (!roomNodes.empty()) {
@@ -1071,3 +1064,28 @@ void LightLimitFix::Hooks::BSWaterShader_SetupGeometry::thunk(RE::BSShader* This
 	singleton.BSLightingShader_SetupGeometry_Before(Pass);
 	singleton.BSLightingShader_SetupGeometry_After(Pass);
 };
+
+void LightLimitFix::FillA1SunOwner()
+{
+	// (A1 items 1 / 3 / 4) This frame's traced sun area, as CombineCS fades it (RayTracing::SunOwnerArea; band.y 0 = no RT sun mask this frame).
+	float rect[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	float band = 0.0f, sunFade = 0.0f;
+	if (!globals::features::rayTracing.loaded || !globals::features::rayTracing.SunOwnerArea(rect, band, sunFade))
+		sunFade = 0.0f;
+	strictLightDataTemp.A1SunOwnerRect = { rect[0], rect[1], rect[2], rect[3] };
+	strictLightDataTemp.A1SunOwnerBand = { band, sunFade, 0.0f, 0.0f };
+}
+
+void LightLimitFix::UploadA1SunOwner()
+{
+	// (A1) At the start of the deferred G-buffer pass, after Ray Tracing merged this frame's sun (FinishPrepass): b3 holds this frame's area
+	// before the first draw that reads it (Lighting, and grass, which reads b3 but never triggers the per-draw update below).
+	if (!strictLightDataCB || !globals::shaderCache->IsEnabled())
+		return;
+	FillA1SunOwner();
+	strictLightDataCB->Update(strictLightDataTemp);
+	previousA1SunOwnerRect = strictLightDataTemp.A1SunOwnerRect;
+	previousA1SunOwnerBand = strictLightDataTemp.A1SunOwnerBand;
+	ID3D11Buffer* buffer = strictLightDataCB->CB();
+	globals::d3d::context->PSSetConstantBuffers(3, 1, &buffer);
+}

@@ -140,6 +140,10 @@ public:
 	float4 previousA1SunOwnerRect{};  // (A1 item 3)
 	float4 previousA1SunOwnerBand{};
 	StrictLightDataCB strictLightDataTemp;
+	/// (A1) Fills strictLightDataTemp's sun-owner area from Ray Tracing (A1SunOwnerRect / Band).
+	void FillA1SunOwner();
+	/// (A1) Deferred::StartDeferred: uploads this frame's sun-owner area to b3 and binds it for the pixel stage.
+	void UploadA1SunOwner();
 
 	std::unique_ptr<ConstantBuffer> strictLightDataCB;
 

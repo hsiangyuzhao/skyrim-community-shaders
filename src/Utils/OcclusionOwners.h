@@ -22,10 +22,10 @@ namespace OcclusionOwners
 {
 	struct Settings
 	{
-		bool AoRtOwnsDirect = true;          ///< item 1: AO no longer darkens direct light where Ray Tracing answers its visibility
-		bool MicroShadows = true;            ///< item 2: sub-RT occlusion (material AO, contact AO) as directional micro-shadows on direct light
-		bool TerrainShadowRt = true;         ///< item 3: inside RT's sun area min(RT mask, heightmap shadow) instead of the product
-		bool ForwardSunOwner = false;        ///< item 4: one sun estimator per forward receiver class (hair / eyes / other)
+		bool AoRtOwnsDirect = true;          ///< item 1: per light, AO no longer darkens a light whose visibility Ray Tracing answered this frame
+		bool MicroShadows = true;            ///< item 2: material AO as a per-light directional micro-shadow on direct light (official #2752)
+		bool TerrainShadowRt = true;         ///< item 3: a ray-traced sun answer drops the heightmap term (weighted across the hand-off band)
+		bool ForwardSunOwner = true;         ///< item 4: one sun estimator per forward receiver class (hair / eyes / other); off = the 54n chain
 		bool ContactOnlyFollowsSkip = true;  ///< item 5: Volumetric Shadows' Contact Only follows Skip Ray-Traced Casters (no RT slider)
 		bool SpecularAA = false;             ///< item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019); default off until the A/B
 		bool CharLightNoTexture = true;      ///< item 7: official #3215, the character light ignores the leftover t11 texture
@@ -34,7 +34,7 @@ namespace OcclusionOwners
 	};
 	inline Settings settings;
 
-	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 26 of that word; 0 - 14 are Batch39Engine's own.
+	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 27 of that word; 0 - 14 are Batch39Engine's own.
 	namespace Bit
 	{
 		inline constexpr std::uint32_t SpecularAA = 1u << 20;
@@ -44,6 +44,7 @@ namespace OcclusionOwners
 		inline constexpr std::uint32_t ForwardSunOwner = 1u << 24;
 		inline constexpr std::uint32_t MicroShadows = 1u << 25;
 		inline constexpr std::uint32_t CausticsSun = 1u << 26;
+		inline constexpr std::uint32_t DirectOwner = 1u << 27;  ///< item 1: Lighting writes the per-light ray-traced share (Deferred binds DIRECT_OWN)
 	}
 
 	/// The bits of this frame (Batch39Engine::ShaderFlags): each switch, where the feature it needs is loaded.

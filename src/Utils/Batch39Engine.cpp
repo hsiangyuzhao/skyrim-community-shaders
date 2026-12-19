@@ -801,5 +801,7 @@ std::uint32_t OcclusionOwners::ShaderFlags()
 		bits |= Bit::MicroShadows;
 	if (s.CausticsSun && globals::features::waterEffects.loaded)
 		bits |= Bit::CausticsSun;
+	if (globals::features::rayTracing.AoDirectOwnerCompiled())  // the same test that binds DIRECT_OWN and selects the composite variant
+		bits |= Bit::DirectOwner;
 	return bits;
 }
