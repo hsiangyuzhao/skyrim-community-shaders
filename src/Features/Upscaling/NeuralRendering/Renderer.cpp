@@ -300,6 +300,9 @@ namespace NeuralRendering
 			finalizeCS.Reset();
 			toneStatsCS.Reset();
 			ratioCS.Reset();
+			finalizeOneCS.Reset();  // (stage C)
+			toneStatsOneCS.Reset();
+			ratioOneCS.Reset();
 			stabilizeCS.Reset();  // (49h)
 			stabilizeOneCS.Reset();  // (stage C)
 			toneCurveCS.Reset();
@@ -956,12 +959,17 @@ namespace NeuralRendering
 
 		bool Finalize(ID3D11DeviceContext* context, const Renderer::PassInput& in, ID3D11ShaderResourceView* original, FinalizePass pass)
 		{
-			auto& lazy = pass == FinalizePass::Ratio ? ratioCS : pass == FinalizePass::Stats ? toneStatsCS : finalizeCS;
+			// (stage C) The HR_ONE_RULE build (the guide's depth weight through the one same-surface weight) while History Reset: One Signal for
+			// All Effects is on; both are made at the game start (Upscaling::PrecompileAllVariants).
+			const bool oneRule = Util::ViewHistory::Enabled();
+			auto& lazy = pass == FinalizePass::Ratio ? (oneRule ? ratioOneCS : ratioCS) : pass == FinalizePass::Stats ? (oneRule ? toneStatsOneCS : toneStatsCS) : (oneRule ? finalizeOneCS : finalizeCS);
 			std::vector<std::pair<const char*, const char*>> defines;
 			if (pass == FinalizePass::Stats)
 				defines.emplace_back("STATS", "");
 			else if (pass == FinalizePass::Ratio)
 				defines.emplace_back("RATIO", "");
+			if (oneRule)
+				defines.emplace_back("HR_ONE_RULE", "");
 			auto* shader = lazy.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", defines, "cs_5_0",
 				"main", pass == FinalizePass::Ratio ? "NeuralRendering::RatioCS" : pass == FinalizePass::Stats ? "NeuralRendering::ToneStatsCS" : "NeuralRendering::FinalizeCS");
 			auto& ws = workingSet;
@@ -1224,6 +1232,7 @@ namespace NeuralRendering
 		LazyComputeShader finalizeCS;
 		LazyComputeShader toneStatsCS;
 		LazyComputeShader ratioCS;  // (batch 42a)
+		LazyComputeShader finalizeOneCS, toneStatsOneCS, ratioOneCS;  // (stage C) their HR_ONE_RULE builds
 		LazyComputeShader stabilizeCS;  // (49h)
 		LazyComputeShader stabilizeOneCS;  // (stage C) its HR_ONE_RULE build
 		std::unique_ptr<ConstantBuffer> stabilizeCB;  // (49h)

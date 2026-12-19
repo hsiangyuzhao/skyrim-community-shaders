@@ -109,9 +109,9 @@ namespace Util::HistoryRegistry
 		{ Row::kReflection, "RT reflections (SSRT specular REBLUR)", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, DenoiseRegistry::Signal::kReflection, kNone,
 			kNone, "NRD internal", "rides the SSRT specular reset" },
 		{ Row::kSsrtSpec, "SSRT specular (SVGF / REBLUR)", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, DenoiseRegistry::Signal::kSsrtSpec, kNone, kNone,
-			"NRD internal / SVGF: kHRSsrtPlane", "historyClearPending + resetReblurSpecular" },
+			"NRD internal / SVGF: kHRSsrtPlane + kHRSsrtNormal (history), kHRSsrtFilter (a-trous)", "historyClearPending + resetReblurSpecular" },
 		{ Row::kSsrtDiff, "SSRT diffuse (SVGF / REBLUR)", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, DenoiseRegistry::Signal::kSsrtDiff, kNone, kNone,
-			"NRD internal / SVGF: kHRSsrtPlane", "historyClearPending + resetReblurDiffuse" },
+			"NRD internal / SVGF: kHRSsrtPlane + kHRSsrtNormal (history), kHRSsrtFilter (a-trous, variance, pre-blur), kHRSsrtSparse (sparse resolve)", "historyClearPending + resetReblurDiffuse" },
 		{ Row::kSsgi, "SSGI (radiance, indirect light, AO accumulation)", "Screen Space GI", Key::kPixel, Policy::kScreen, DenoiseRegistry::Signal::kSsgi, kNone, kNone,
 			"kHRSsgi", "ContactFlags bit 3 (HR_ONE_RULE shaders): no history tap, accumulation back to 1" },
 		{ Row::kRtaoDetail, "RTAO detail history", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV, "kHRRtao",
@@ -119,7 +119,7 @@ namespace Util::HistoryRegistry
 		{ Row::kRtaoV2, "RTAO Temporal v2 geometry / lengths", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV, "kHRRtao",
 			"aoV2Valid cleared at the frame start" },
 		{ Row::kRtaoCheckerboard, "RTAO checkerboard reconstruction", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV,
-			"own (lattice sequence)", "its resolve history off on the reset frame" },
+			"kHRRtao (RTAOResolveCS: HR_Agree of last frame's depth + normal, bilinear 2x2)", "its resolve history off on the reset frame" },
 		{ Row::kPointWide, "RT point wide tiles", "Ray Tracing", Key::kTile, Policy::kScreen, std::nullopt, kCameraLastMVLightMotion, kRTMotionChain, "kHRHistoryRadial",
 			"pointWideHistoryValid cleared at the frame start" },
 		{ Row::kReflectLate, "Reflections One Frame Late", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kCamera, kThisFrameMV, "kHRNear",
@@ -156,7 +156,7 @@ namespace Util::HistoryRegistry
 		{ Row::kSsrtConfidence, "SSRT ambient confidence history", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV,
 			"kHRSsrtConfHistory", "historyClearPending (ClearDenoiserHistory clears it)" },
 		{ Row::kRtaoNormalHistory, "RTAO / reflections smooth-normal history (AONormalPrep)", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kCameraPlusLastFrameMV,
-			kCameraPlusLastFrameMV, "kHRAoNormalA / kHRAoNormalB", "last frame's depth / normal record dropped at the frame start" },
+			kCameraPlusLastFrameMV, "kHRAoNormalA / kHRAoNormalB (depth + normal 0.1..0.4); TraceReflectCS reads it with kHRReflectStale", "last frame's depth / normal record dropped at the frame start" },
 	} };
 
 	inline constexpr bool kRowsInOrder = [] {

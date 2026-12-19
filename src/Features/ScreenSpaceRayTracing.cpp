@@ -2116,6 +2116,19 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
         Util::PrecompileShaderVariant((dir / "ssrt_conf_blur.hlsl").wstring().c_str(),
             oneRule ? D{ { "SSRT_CONF_BLUR_VERTICAL", "1" }, { "HR_ONE_RULE", "" } } : D{ { "SSRT_CONF_BLUR_VERTICAL", "1" } }, "cs_5_0");
         Util::PrecompileShaderVariant((dir / "ssrt_conf_upsample.hlsl").wstring().c_str(), rule, "cs_5_0");
+        // ... and the SVGF passes, the sparse resolve and the temporal pass (fixed defines; the specular a-trous pass per Diffuse SPP below).
+        auto ruled = [&](D a_d) {
+            if (oneRule)
+                a_d.push_back({ "HR_ONE_RULE", "" });
+            return a_d;
+        };
+        Util::PrecompileShaderVariant((dir / "ssrt_variance.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_preblur.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_temporal.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_temporal.hlsl").wstring().c_str(), ruled(D{ { "SSRT_DENOISER_DIAG", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_spatial.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SVGF_KERNEL_5X5", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_sparse_resolve.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SPARSE_HALFRES", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_sparse_resolve.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
     }
     for (std::uint32_t spp = 1; spp <= 16; ++spp) {
         const auto base = RaymarchDefines(spp);
@@ -2129,6 +2142,7 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
         Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_HALFRES", "1" } }), "cs_5_0");
         Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
         Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" } }), "cs_5_0");
+        Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" }, { "HR_ONE_RULE", "" } }), "cs_5_0");  // (stage C)
         if (gapFillReachable) {
             for (const bool oneRule : { false, true }) {  // (stage C) History Reset: One Signal for All Effects off / on
             const auto gapFill = RTGapFillDefinesFor(spp, oneRule);
@@ -2141,6 +2155,18 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
             }
         }
     }
+}
+
+// (stage C) The files with a same-surface test that has an HR_ONE_RULE build (History Reset: One Signal for All Effects on): the diffuse
+// composite, the confidence filter passes, the SVGF a-trous / variance / pre-blur weight (CalculateWeight), the sparse resolve and the
+// SVGF history normal gate.
+static bool UsesHistoryRule(std::string_view a_file)
+{
+    for (const std::string_view f : { "ssrt_diffuse_composite.hlsl", "ssrt_conf_downsample.hlsl", "ssrt_conf_blur.hlsl", "ssrt_conf_upsample.hlsl",
+             "ssrt_spatial.hlsl", "ssrt_variance.hlsl", "ssrt_preblur.hlsl", "ssrt_sparse_resolve.hlsl", "ssrt_temporal.hlsl" })
+        if (a_file == f)
+            return true;
+    return false;
 }
 
 void ScreenSpaceRayTracing::CompileComputeShaders()
@@ -2265,8 +2291,7 @@ void ScreenSpaceRayTracing::CompileComputeShaders()
     compiledOneRule = Util::ViewHistory::Enabled();
     for (auto& info : shaderInfos) {
         auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceRayTracing") / info.filename;
-        if (compiledOneRule && (info.filename == "ssrt_diffuse_composite.hlsl" || info.filename == "ssrt_conf_downsample.hlsl" || info.filename == "ssrt_conf_blur.hlsl" ||
-                                   info.filename == "ssrt_conf_upsample.hlsl"))
+        if (compiledOneRule && UsesHistoryRule(info.filename))
             info.defines.push_back({ "HR_ONE_RULE", "" });
         if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0")))
             info.programPtr->attach(rawPtr);

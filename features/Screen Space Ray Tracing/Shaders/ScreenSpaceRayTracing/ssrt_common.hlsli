@@ -463,6 +463,9 @@ bool isFiniteSafe(float4 v) { return isFiniteSafe(v.x) && isFiniteSafe(v.y) && i
 // approximately (relative gradient per texel) / SSRT_DEPTH_WEIGHT_SCALE, i.e. a pure
 // measure of surface slope that no longer changes with the a-trous stride.
 #define SSRT_DEPTH_WEIGHT_SCALE 0.05f
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 float CalculateWeight(float depthCenter, float depthP, float phiD, float3 normalCenter, float3 normalP, float phiN,
 					  float luminanceCenter, float luminanceP, float phiL)
@@ -479,6 +482,13 @@ float CalculateWeight(float depthCenter, float depthP, float phiD, float3 normal
 	// scale-free, and rescale phiD by SSRT_DEPTH_WEIGHT_SCALE accordingly.
 	float linearCenter = SharedData::GetScreenDepth(depthCenter);
 	float linearP = SharedData::GetScreenDepth(depthP);
+#if defined(HR_ONE_RULE)
+	// (stage C) Depth and normal through the one same-surface weight (rel = phiD x SSRT_DEPTH_WEIGHT_SCALE, nPow = phiN); phiD 0: no
+	// depth term (d = 0), as before. The luminance term is not a surface test.
+	const HR_Row row = HR_RowWithNormalPower(HR_RowWith(kHRSsrtFilter, max(phiD * SSRT_DEPTH_WEIGHT_SCALE, epsilon), 0.0), phiN);
+	const float geometry = HR_Weight((phiD == 0) ? 0.0 : linearP - linearCenter, HR_Tolerance(max(linearCenter, 1e-5f), 0.0, row), normalCenter, normalP, row);
+	float weight = exp(-abs(luminanceCenter - luminanceP) / phiL) * geometry;
+#else
 	float difference = abs(linearCenter - linearP) / max(linearCenter, 1e-5f);
 	float weightDepth = (phiD == 0) ? 0.f : difference / max(phiD * SSRT_DEPTH_WEIGHT_SCALE, epsilon);
 
@@ -489,6 +499,7 @@ float CalculateWeight(float depthCenter, float depthP, float phiD, float3 normal
 	float weightLuminance = abs(luminanceCenter - luminanceP) / phiL;
 
 	float weight = exp(-weightDepth - weightLuminance) * weightNormal;
+#endif
 	return weight;
 }
 // ============================================================================================

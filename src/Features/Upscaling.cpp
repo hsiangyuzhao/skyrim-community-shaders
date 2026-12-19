@@ -2891,6 +2891,10 @@ void Upscaling::PrecompileAllVariants()
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{}, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" } }, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" } }, "cs_5_0");
+	// (stage C) Finalize's HR_ONE_RULE builds (History Reset: One Signal for All Effects on).
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "HR_ONE_RULE", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" }, { "HR_ONE_RULE", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" }, { "HR_ONE_RULE", "" } }, "cs_5_0");
 	// The HDR output passes (a native-HDR session only: fixed at the swap chain's creation).
 	if (HDROutput::IsSession()) {
 		Util::PrecompileShaderVariant(L"Data\\Shaders\\HDROutput\\HDROutputCS.hlsl", D{ { "RESOLVE_SDR", "" } }, "cs_5_0", "CSResolveSDR");

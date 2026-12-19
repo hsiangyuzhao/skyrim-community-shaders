@@ -2047,7 +2047,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			N2 /= n2Len;
 			if (dot(N2, V) < 0.0)
 				N2 = -N2;
-			if (dot(N2, N) > 0.5)
+			if (HR_Accept(0.0, 1.0, N2, N, kHRNormal60))  // (stage C) the one test
 				NRank = normalize(N + N2);
 		}
 	}
@@ -2141,7 +2141,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[unroll] for (uint ds = 0u; ds < 3u; ++ds)
 		{
 			float3 nf;
-			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && dot(nf, N) > 0.5) {
+			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && HR_Accept(0.0, 1.0, nf, N, kHRNormal60)) {  // (stage C) the one test
 				nSum += nf;
 				minCos = min(minCos, dot(nf, N));
 			}

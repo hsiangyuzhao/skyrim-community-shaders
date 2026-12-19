@@ -153,6 +153,7 @@ static const uint kFlagCharTable = 0u;
 #endif
 static const uint kFlagActorMarks = 0x800000u;  // DepthMask's two low bits are marks (RayOrigin.hlsli kRulesMarks)
 #include "RayOrigin.hlsli"
+#include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 /// The offset of a ray that starts at a hit (a_dist: the whole path).
 float HitOffset(float a_dist)
 {
@@ -662,7 +663,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				// roughness, (53f) 2 bits confidence (0..3), 2 bits density class.
 				const float2 e = float2(prep & 0x7FFu, (prep >> 11) & 0x7FFu) / 2047.0 * 2.0 - 1.0;
 				float3 N = OctDecode(e);
-				if (dot(N, Ng) < 0.1)
+				if (HR_Reject(0.0, 1.0, N, Ng, kHRReflectStale))  // (stage C) the one test
 					N = Ng;  // a normal that disagrees with the surface (stale, wrong reprojection): the facet
 				roughness = float((prep >> 22) & 0x3Fu) / 63.0;
 				confidence = (((prep >> 28) & 0x3u) * 7u + 1u) / 3u;  // 0 / 2 / 5 / 7 (the record keeps 3 bits)

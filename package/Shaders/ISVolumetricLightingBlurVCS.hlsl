@@ -1,4 +1,5 @@
 #include "Common/SharedData.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 Texture2D<float> InVLTexture : register(t0);
 Texture2D<float> DepthTexture : register(t1);
@@ -67,7 +68,7 @@ groupshared float depth[TG_DIM];
 			{
 				int tap = idx + TapOffsets[i];
 				float relativeDelta = abs(depth[tap] - depthValue) * rcpCenterDepth;
-				float weight = TapWeights[i] * (1.0 - smoothstep(DepthRejectStart, DepthRejectEnd, relativeDelta));
+				float weight = TapWeights[i] * HR_AgreeRelative(relativeDelta, HR_RowWithRamp(kHRVlBlur, DepthRejectStart, DepthRejectEnd));  // (stage C) the one test
 				weightedSum += weight * vl[tap];
 				weightSum += weight;
 			}

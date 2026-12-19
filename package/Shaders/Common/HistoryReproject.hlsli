@@ -28,6 +28,8 @@ struct HR_Row
 	float hi;     // ... and ends at hi * T (lo == hi: a hard test)
 	float nLo;    // normal agreement ramp (nLo < -1: none; nLo == nHi: dot > nLo)
 	float nHi;
+	float fall;   // the soft weight (HR_Weight): exp(-(|d| / T)^fall), fall 1 or 2
+	float nPow;   // ... times pow(max(n.n', 0), nPow)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -43,6 +45,17 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, floa
 	r.hi = hi;
 	r.nLo = nLo;
 	r.nHi = nHi;
+	r.fall = 1.0;
+	r.nPow = 1.0;
+	return r;
+}
+
+// A row of the soft weight (filters that weight their neighbours instead of accepting them): tolerance part, falloff, normal power.
+HR_Row HR_MakeWeightRow(float rel, float absTol, float slope, float fall, float nPow)
+{
+	HR_Row r = HR_MakeRow(rel, absTol, slope, 1.0, 1.0, -2.0, -2.0);
+	r.fall = fall;
+	r.nPow = nPow;
 	return r;
 }
 
@@ -64,11 +77,21 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, floa
 #define kHRRtFill HR_MakeRow(0.03, 4.0, 0.0, 1.0, 1.0, -2.0, -2.0)          // RT sun trace: group fill weights and the traced-surface mask dilation (neighbour distance)
 #define kHRSsrtConf HR_MakeRow(0.1, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)        // SSRT confidence filter: neighbour depth (relative)
 #define kHRSsrtConfHistory HR_MakeRow(0.05, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)  // SSRT confidence history: stored depth vs expected
-#define kHRAoNormalA HR_MakeRow(0.0, 1.5, 4.0, 1.0, 3.0, -2.0, -2.0)       // RTAO smooth normals history, camera candidate: 1.5 + 4 x slant, ramp T .. 3T
-#define kHRAoNormalB HR_MakeRow(0.0, 6.0, 8.0, 1.0, 3.0, -2.0, -2.0)       // ... motion-vector candidate: 6 + 8 x slant
+#define kHRAoNormalA HR_MakeRow(0.0, 1.5, 4.0, 1.0, 3.0, 0.1, 0.4)       // RTAO smooth normals history, camera candidate: 1.5 + 4 x slant, ramp T .. 3T
+#define kHRAoNormalB HR_MakeRow(0.0, 6.0, 8.0, 1.0, 3.0, 0.1, 0.4)       // ... motion-vector candidate: 6 + 8 x slant
 #define kHRSssEdge HR_MakeRow(0.03, 0.0, 0.0, 0.0, 1.0, -2.0, -2.0)        // screen-space shadow edge smoothing: neighbour depth, ramp 0 .. T
 #define kHRSsrtConfNormal HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // SSRT confidence filter passes: relative depth (rel = the pass's tolerance) + normal gate
-#define kHRSsrtConfPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)    // SSRT confidence blur: 1/z against the centre plane's prediction (SSRT_CONF_LO_PLANE_TOL)
+#define kHRSsrtConfPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // SSRT confidence blur: 1/z against the centre plane's prediction (SSRT_CONF_LO_PLANE_TOL) + 45 degree normal gate
+#define kHRSsrtFilter HR_MakeWeightRow(0.05, 0.0, 0.0, 1.0, 1.0)              // SSRT SVGF a-trous / variance / pre-blur: rel = phiD x SSRT_DEPTH_WEIGHT_SCALE, nPow = phiN (run time)
+#define kHRSsrtSparse HR_MakeWeightRow(0.05, 0.0, 0.0, 1.0, 32.0)             // SSRT sparse resolve: rel = SSRT_SPARSE_DEPTH_SCALE, nPow = SSRT_SPARSE_NORMAL_PHI (set by the caller)
+#define kHRSsrtNormal HR_MakeRow(0.0, 1.0, 0.0, 1.0, 1.0, 0.866, 0.866)        // SSRT SVGF history: the 30 degree normal gate
+#define kHRNrGuide HR_MakeWeightRow(0.1, 0.0, 0.0, 2.0, 1.0)                 // Neural Rendering Finalize: Gaussian in relative depth, rel = DepthSigma (run time)
+#define kHRAoRing HR_MakeRow(1.0, 0.0, 2.0, 0.5, 1.0, 0.5, 0.8)               // RTAO smooth normals ring: plane distance vs reach (distance + 2 footprints), 0.5..1 T, normal 0.5..0.8
+#define kHRReflectStale HR_MakeRow(0.0, 1.0, 0.0, 1.0, 1.0, 0.1, 0.1)         // RT reflections: last frame's smooth normal against the facet
+#define kHRAoKeep HR_MakeRow(0.0, 1.0, 0.0, 1.0, 1.0, 0.1, 0.3)               // RTAO: the smooth normal (AONormalPrep, from last frame) kept against the facet, 0.1 .. 0.3
+#define kHRNormal60 HR_MakeRow(0.0, 1.0, 0.0, 1.0, 1.0, 0.5, 0.5)             // RT point trace: a wider normal fit joins the pixel's (60 degrees)
+#define kHRVlBlur HR_MakeRow(1.0, 0.0, 0.0, 0.0, 1.0, -2.0, -2.0)             // volumetric lighting blur: relative depth, ramp DepthRejectStart .. End (run time)
+#define kHRSsgiBlur HR_MakeRow(0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0)             // SSGI blur: plane distance (T = 1 / DistanceNormalisation), normal ramp cos(halfAngle) .. 1 (run time)
 #define kHRRelDepth HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)        // RTAO filters: relative linear depth of a neighbour (rel = the pass's tolerance, HR_RowWith)
 #define kHRRtaoPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)       // RTAO filters / resolve: 1/z against the centre's plane prediction
 #define kHRRtaoPlaneNormal HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // ... with the 45 degree normal gate (resolve's SameSurface)
@@ -81,6 +104,31 @@ HR_Row HR_RowWith(HR_Row r, float rel, float absTol)
 	HR_Row o = r;
 	o.rel = rel;
 	o.abs = absTol;
+	return o;
+}
+
+// A row with a run-time acceptance ramp (lo, hi in units of T) or normal ramp (nLo, nHi).
+HR_Row HR_RowWithRamp(HR_Row r, float lo, float hi)
+{
+	HR_Row o = r;
+	o.lo = lo;
+	o.hi = hi;
+	return o;
+}
+
+HR_Row HR_RowWithNormalRamp(HR_Row r, float nLo, float nHi)
+{
+	HR_Row o = r;
+	o.nLo = nLo;
+	o.nHi = nHi;
+	return o;
+}
+
+// A row with a run-time normal power (a filter setting).
+HR_Row HR_RowWithNormalPower(HR_Row r, float nPow)
+{
+	HR_Row o = r;
+	o.nPow = nPow;
 	return o;
 }
 
@@ -120,6 +168,13 @@ float HR_Agree(float d, float T, float3 n, float3 nOther, HR_Row r)
 float HR_Agree(float d, float T, HR_Row r)
 {
 	return HR_Agree(d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
+}
+
+// The depth term of HR_Agree on a ramp row (lo < hi) for a caller that has already divided its separation by T (a relative depth
+// difference): 1 - smoothstep(lo, hi, |d| / T), given |d| / T.
+float HR_AgreeRelative(float aOverT, HR_Row r)
+{
+	return 1.0 - smoothstep(r.lo, r.hi, aOverT);
 }
 
 // The hard decision of the same formula (rows with lo == hi): the samples show the same surface.
@@ -178,6 +233,25 @@ bool HR_Reject(float d, float T, HR_Row r)
 float HR_EdgeWeight(float d, float T)
 {
 	return exp(-abs(d) / T);
+}
+
+// The soft weight of the same test with the row's falloff (fall 1: HR_EdgeWeight; 2: Gaussian in |d| / T) and, with normals, the row's
+// normal power: W = exp(-(|d| / T)^fall) * pow(max(n.n', 0), nPow).
+float HR_Weight(float d, float T, HR_Row r)
+{
+	const float x = abs(d) / T;
+	return exp(-(r.fall == 2.0 ? x * x : x));
+}
+
+float HR_Weight(float d, float T, float3 n, float3 nOther, HR_Row r)
+{
+	return HR_Weight(d, T, r) * pow(max(dot(n, nOther), 0.0), r.nPow);
+}
+
+// The hard test asked as a rejection with the normal gate (|d| > lo T, or n.n' < nLo), for callers that branch on the rejection.
+bool HR_Reject(float d, float T, float3 n, float3 nOther, HR_Row r)
+{
+	return abs(d) > r.lo * T || dot(n, nOther) < r.nLo;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------

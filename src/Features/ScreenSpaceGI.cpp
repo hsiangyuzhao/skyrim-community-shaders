@@ -777,7 +777,7 @@ void ScreenSpaceGI::PrecompileAllVariants()
 								defines.push_back({ "LINEAR_FILTER", "" });
 							defines.insert(defines.end(), common.begin(), common.end());
 							Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), defines, "cs_5_0");
-							if (pass == 2)  // radianceDisocc
+							if (pass == 2 || pass == 4)  // radianceDisocc, blur (stage C r4: its geometry / normal weight)
 								Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), withOneRule(defines), "cs_5_0");
 						}
 					}
@@ -876,7 +876,7 @@ void ScreenSpaceGI::CompileComputeShaders()
 
 	for (auto& info : shaderInfos) {
 		info.defines.insert(info.defines.end(), defines.begin(), defines.end());
-		if (info.programPtr == &radianceDisoccCompute)
+		if (info.programPtr == &radianceDisoccCompute || info.programPtr == &blurCompute)
 			info.defines = withOneRule(info.defines);  // (stage C)
 		if (auto rawPtr = compile(info.filename, info.defines))
 			info.programPtr->attach(rawPtr);

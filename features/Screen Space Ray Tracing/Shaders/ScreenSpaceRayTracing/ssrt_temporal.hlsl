@@ -1381,9 +1381,14 @@ uint IsValidHistory(uint2 pixel, float2 uv, SSRTHistoryPlane plane, float3 norma
         // normalGate is the un-rotated current normal by default and the previous-view-space
         // rotation of it when rotatedNormalGate is set; see SSRT_SelectNormalGate, that flag's
         // declaration, and the rotation in SSRTBuildHistoryPlane.
+#if defined(HR_ONE_RULE)
+        if (HR_Reject(0.0, 1.0, normalGate, prevNormalVS, kHRSsrtNormal))  // (stage C) the one test: cos 30 normal gate
+            reason = SSRT_HISTORY_REJ_NORMAL;
+#else
         float normalDiff = dot(normalGate, prevNormalVS);
         if (normalDiff < 0.866f) // cos 30
             reason = SSRT_HISTORY_REJ_NORMAL;
+#endif
     }
 
     return reason;
