@@ -25,7 +25,6 @@ namespace Util::RuntimeCompile
 		kD3D11Create,  // a D3D11 object from precompiled bytecode (NRD, a background compile's object)
 		kD3D12Pso,     // a D3D12 compute pipeline state
 		kD3D12RootSig, // a D3D12 root signature
-		kEngineSync,   // the engine shader cache compiled a permutation synchronously (Enable Async off)
 		kCount
 	};
 
@@ -35,7 +34,6 @@ namespace Util::RuntimeCompile
 		kPrewarm,     // inside a precompile (main menu, loading-screen top-up)
 		kLoading,     // a loading screen or the main menu
 		kBackground,  // a worker thread (never blocks a frame)
-		kMenu,        // with the F11 menu open (a settings change by the user: allowed, counted)
 		kDiagnostic,  // a diagnostic on demand (debug views, captures)
 		kVisible,     // a visible gameplay frame: the miss the precompile exists to prevent
 		kCount
@@ -95,8 +93,8 @@ namespace Util::RuntimeCompile
 	/// Per frame (F7): taken and reset once per frame by the frame trace, recorded or not.
 	struct FrameCounts
 	{
-		std::uint32_t visN = 0, menuN = 0, diagN = 0, bgN = 0;
-		float visMs = 0.0f, menuMs = 0.0f, psoWaitMs = 0.0f;
+		std::uint32_t visN = 0, diagN = 0, bgN = 0;  // (54o) a frame with F11 open counts as visible
+		float visMs = 0.0f, psoWaitMs = 0.0f;
 	};
 	FrameCounts TakeFrame();
 

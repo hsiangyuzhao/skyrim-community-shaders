@@ -625,7 +625,7 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 				ImGui::TextUnformatted(compileLine.c_str());
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("Every shader compile and pipeline creation outside the startup and main-menu precompile, by when it happened:");
-				ImGui::Text("  visible frame (a stutter), F11 open, diagnostics, loading screen, background thread. The log has each one by name");
+				ImGui::Text("  visible frame (a stutter; a frame with F11 open is one), a diagnostic the user turned on, loading screen, background thread. The log has each one by name");
 				ImGui::Text("  ([RuntimeCompile]); the F7 trace has the per-frame counts (cmp_* columns) and F12 the list.");
 			}
 		}

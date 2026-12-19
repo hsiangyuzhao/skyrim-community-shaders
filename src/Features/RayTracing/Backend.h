@@ -1113,8 +1113,8 @@ namespace RayTracingRT
 		void SetDebugPixelFourChannel(bool a_on) { dbgPixelFour_ = a_on; }
 
 		/// Creates the device, queue, fence, pipeline. On failure fills o_reason and returns false.
-		/// (54o) a_deferPipelines: everything is made here except the compute pipeline states of the start-up set, which are compiled by
-		/// worker threads (largest first); the backend is not ready until PollPipelines publishes them (render thread). false = as before.
+		/// (54o) a_deferPipelines: everything is made here except the compute pipeline states of the start-up set, which are compiled as
+		/// tasks of the compile queue (psoSubmit; the tools: the backend's own threads); the backend is not ready until PollPipelines publishes them (render thread). false = as before.
 		bool Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason, bool a_deferPipelines = false);
 
 		/// (54o) The deferred start-up pipelines (Initialize with a_deferPipelines).
@@ -1128,7 +1128,8 @@ namespace RayTracingRT
 		/// Render thread. a_wait: block until the workers are done (behind a loading screen only). Publishes all pipelines at once (the
 		/// workers are joined first: their writes happen-before the publication) and sets ready. A pipeline the driver refused: the old
 		/// synchronous creation runs again for the whole set, so every fallback and log line is exactly as before.
-		PipelinePoll PollPipelines(bool a_wait, std::string& o_reason);
+		/// (54o) a_mayRecreate false (a visible frame): a refused pipeline leaves the set unpublished (kPending) instead of the synchronous re-creation.
+		PipelinePoll PollPipelines(bool a_wait, std::string& o_reason, bool a_mayRecreate = true);
 		[[nodiscard]] bool PipelinesPending() const { return psoDeferred_; }
 		struct PsoTiming
 		{
@@ -1150,7 +1151,6 @@ namespace RayTracingRT
 			std::uint32_t workers = 0;
 			std::uint32_t total = 0;
 			bool fallbackRerun = false;     // a refused pipeline: the whole set was made again synchronously
-			std::uint32_t diagTotal = 0, diagMade = 0;  // the low-priority diagnostic set (count, near-skip, debug tools)
 			std::string longestName;
 			double longestMs = 0.0;
 		};
@@ -1167,8 +1167,8 @@ namespace RayTracingRT
 		[[nodiscard]] const std::vector<PsoTiming>& GetPsoTimings() const { return psoTimings_; }
 		/// Worker threads for the deferred start (0 = hardware threads / 2, at most 8). Tools only (the plugin uses psoSubmit).
 		static void SetPipelineWorkers(std::uint32_t a_workers) { psoWorkerOverride_ = a_workers; }
-		/// (54o) The plugin's one compile queue (the ShaderCache's, SIE::ShaderCache::SubmitWork): every pipeline state of the deferred start (start-up set and the diagnostic
-		/// set) is handed over as one task (a_costMs: estimated from the bytecode size; a_run: makes it, on a queue worker). null (the tools): the
+		/// (54o) The plugin's one compile queue (the ShaderCache's, SIE::ShaderCache::SubmitWork): every pipeline state of the deferred start (the start-up set; the diagnostic
+		/// pipelines are made on demand through psoRunNow) is handed over as one task (a_costMs: estimated from the bytecode size; a_run: makes it, on a queue worker). null (the tools): the
 		/// backend's own worker threads, as before.
 		static inline void (*psoSubmit)(double a_costMs, const char* a_name, std::function<void()> a_run) = nullptr;
 		/// (54o) The same queue for a root signature or pipeline state made on demand (CreateRootSig, CreatePso outside the deferred set): a task the
@@ -1182,8 +1182,6 @@ namespace RayTracingRT
 		/// (54o) Called for every pipeline state (a_kind 0) and root signature (1) the backend makes: name, ms; a_background: made by a worker
 		/// (reported when published); a_diagnostic: an on-demand diagnostic set. Set by the plugin (Util::RuntimeCompile); null in tools.
 		static inline void (*psoHook)(int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) = nullptr;
-		/// (54o) A diagnostic pipeline made in the background start (the self-test reports it instead of making a copy). Render thread.
-		[[nodiscard]] bool BankHasPso(const void* a_code, ID3D12RootSignature* a_root) const;
 		/// Releases everything. a_waitForGpu: a bounded CPU wait so resources can go now (exit / disable only).
 		void Shutdown(bool a_waitForGpu);
 		[[nodiscard]] bool IsReady() const { return ready_; }
@@ -1692,6 +1690,9 @@ namespace RayTracingRT
 		bool SelfTestCollect(SelfTestReport& io_report, bool a_wait);
 		/// (54e review F4) The background part of the last self-test is still running (the menu disables "Run Self-Test Again").
 		[[nodiscard]] bool SelfTestBusy() const { return selfTestLazy_ && !selfTestLazy_->done.load(std::memory_order_acquire); }
+		/// (54o) The next SelfTest makes the diagnostic pipelines not made yet (a user's Run Self-Test Again) or only reports them (the automatic run).
+		void SetSelfTestCompilesDiagnostics(bool a_on) { selfTestCompilesDiagnostics_ = a_on; }
+		bool selfTestCompilesDiagnostics_ = false;
 		/// (54e) Hair Density Counted Once: the pairs the last policy-on frame found (empty with the policy off).
 		[[nodiscard]] const std::vector<HairTwinPair>& HairTwinPairs() const { return hairTwinPairs_; }
 		/// (54e) ... and what the last detection looked at: hair draws considered, pairs of one owner compared, and why compared pairs were not twins.
@@ -3505,7 +3506,6 @@ namespace RayTracingRT
 			double ms = 0.0;
 			double startMs = 0.0, endMs = 0.0;  // from the workers' start
 			std::uint32_t worker = 0;
-			bool diag = false;  // the low-priority diagnostic set (psoBank_)
 		};
 		// What the workers touch lives in one shared block (each worker holds a reference): at process exit the backend can drop it and
 		// detach a worker that is still inside the driver without the worker ever touching the destroyed backend.
@@ -3516,7 +3516,6 @@ namespace RayTracingRT
 			std::atomic<std::size_t> next{ 0 };
 			std::size_t production = 0;                // jobs[0, production) are the start-up set
 			std::atomic<std::uint32_t> remaining{ 0 };
-			std::atomic<std::uint32_t> diagRemaining{ 0 };
 			std::atomic<bool> cancel{ false };
 			std::atomic<std::uint32_t> inFlight{ 0 };  // (54o) compile-queue tasks running now (CancelPsoWork waits for 0)
 			std::int64_t startQpc = 0;
@@ -3543,15 +3542,5 @@ namespace RayTracingRT
 		static void RunQueuedPsoJob(const std::shared_ptr<PsoShared>& a_shared, std::size_t a_index);
 		/// (54o) The estimated cold driver compile time per KB of DXIL (the development machine: pointAlpha 0.73 MB in 40.7 s serial).
 		static constexpr double kPsoMsPerKb = 55.0;
-		void QueueDiagnosticPsos();
-		void PollDiagnosticPsos();
-		bool TakeBankedPso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso);
-		struct BankedPso
-		{
-			const void* code;
-			ID3D12RootSignature* root;
-			ComPtr<ID3D12PipelineState> pso;
-		};
-		std::vector<BankedPso> psoBank_;  // render thread only: the diagnostic set, taken by CreatePso on demand
 	};
 }

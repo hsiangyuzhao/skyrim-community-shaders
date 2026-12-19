@@ -2842,6 +2842,33 @@ std::pair<uint32_t, uint32_t> Upscaling::GetRenderAllocSize(bool /*a_ssrtSet*/) 
 	return { std::min(renderAllocW, sw), std::min(renderAllocH, sh) };
 }
 
+void Upscaling::PrecompileAllVariants()
+{
+	// (54o) The encode pass for every upscale method (none / TAA, FSR, DLSS) and RCAS (output sharpening may be turned on later), at the game
+	// start (the one compile queue): a method change or sharpening switched on takes made objects.
+	Util::PrecompileShaderVariant(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", std::vector<std::pair<const char*, const char*>>{}, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", std::vector<std::pair<const char*, const char*>>{ { "FSR", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data/Shaders/Upscaling/EncodeTexturesCS.hlsl", std::vector<std::pair<const char*, const char*>>{ { "DLSS", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data/Shaders/Upscaling/RCAS/RCAS.hlsl", std::vector<std::pair<const char*, const char*>>{}, "cs_5_0");
+	using D = std::vector<std::pair<const char*, const char*>>;
+	// The motion-vector debug view (Upscaling > Diagnostics).
+	Util::PrecompileShaderVariant(L"Data/Shaders/Upscaling/MotionVectorViewCS.hlsl", D{}, "cs_5_0");
+	// DLSS Neural Rendering's passes (it may be switched on later): the same paths and defines as its LazyComputeShader getters.
+	for (const wchar_t* path : { L"Data\\Shaders\\Upscaling\\NeuralRendering\\PrepareGuidesCS.hlsl", L"Data\\Shaders\\Upscaling\\NeuralRendering\\ToneCurveCS.hlsl",
+			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\PrepareColorCS.hlsl", L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl",
+			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\CopyDepthGuideCS.hlsl" })
+		Util::PrecompileShaderVariant(path, D{}, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{}, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" } }, "cs_5_0");
+	// The HDR output passes (a native-HDR session only: fixed at the swap chain's creation).
+	if (HDROutput::IsSession()) {
+		Util::PrecompileShaderVariant(L"Data\\Shaders\\HDROutput\\HDROutputCS.hlsl", D{ { "RESOLVE_SDR", "" } }, "cs_5_0", "CSResolveSDR");
+		Util::PrecompileShaderVariant(L"Data\\Shaders\\HDROutput\\HDROutputCS.hlsl", D{ { "ENCODE_SCENE", "" } }, "cs_5_0", "CSEncodeScene");
+		Util::PrecompileShaderVariant(L"Data\\Shaders\\HDROutput\\HDROutputCS.hlsl", D{ { "COMPOSITE", "" } }, "cs_5_0", "CSComposite");
+	}
+}
+
 void Upscaling::PrecompileLazy()
 {
 	// (54o) Feature::PrecompileLazy: the shaders the first upscaled frame and the first underwater frame use (the encode pass for the

@@ -3,6 +3,7 @@
 #include <BS_thread_pool.hpp>
 #include <condition_variable>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <efsw/efsw.hpp>
@@ -354,9 +355,13 @@ namespace SIE
 		std::unordered_set<ShaderCompilationTask> processedTasks;  // completed or failed
 		std::condition_variable_any conditionVariable;
 		uint32_t rayTracingInProgress = 0;  // (54o) under compilationMutex
-		/// (54o) Under compilationMutex: the next task to take (urgent first, then the largest estimated cost; a ray tracing pipeline only
-		/// below kMaxParallelPipelines), or end().
-		std::unordered_set<ShaderCompilationTask>::iterator PickLocked();
+		/// (54o) Under compilationMutex: the available tasks by priority (urgent first, then the largest estimated cost); the ray tracing pipeline
+		/// states in their own index (taken only below kMaxParallelPipelines). PickLocked: the index to take the next task from, or null.
+		using Order = std::multimap<double, ShaderCompilationTask, std::greater<double>>;
+		Order order;
+		Order rayTracingOrder;
+		void IndexLocked(const ShaderCompilationTask& task);
+		Order* PickLocked();
 	};
 
 	struct ShaderCacheResult
@@ -438,8 +443,6 @@ namespace SIE
 		uint64_t GetKindFailed(ShaderCompilationTask::Kind a_kind) { return compilationSet.kindFailed[static_cast<size_t>(a_kind)]; }
 		bool IsEnabled() const;
 		void SetEnabled(bool value);
-		bool IsAsync() const;
-		void SetAsync(bool value);
 		bool IsDump() const;
 		void SetDump(bool value);
 
@@ -863,7 +866,6 @@ namespace SIE
 
 		bool isEnabled = true;
 		bool isDiskCache = true;
-		bool isAsync = true;
 		bool isDump = false;
 		bool hideError = false;
 		bool useFileWatcher = false;

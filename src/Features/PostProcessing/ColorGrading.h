@@ -175,6 +175,15 @@ struct ColorGrading : public PostProcessFeature
 	virtual void ReleaseResources() override;
 	virtual void ClearShaderCache() override;
 	void CompileComputeShaders();
+	/// (54o) The shaders of one tone mapper (slot, defines, entry), and all of them as tasks of the one compile queue (the game start).
+	struct ShaderVariant
+	{
+		int slot;
+		std::vector<std::pair<std::string, std::string>> defines;
+		const char* entry;
+	};
+	static std::vector<ShaderVariant> ShaderVariants(int a_tonemapper);
+	virtual void PrecompileAllVariants() override;
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json&) override;

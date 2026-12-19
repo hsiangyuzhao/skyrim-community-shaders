@@ -36,6 +36,9 @@ public:
 	ID3D11ComputeShader* GetComputeMainCompositeInterior();
 	/// (46p) Precompile Lazy Shaders: both composite variants now (main thread, outside the frame's passes).
 	void PrecompileLazyShaders();
+	/// (54o) Every composite variant the settings can reach, as tasks of the one compile queue (the game start).
+	void PrecompileAllVariants();
+	static std::vector<std::pair<const char*, const char*>> CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc);
 
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
 	ID3D11BlendState* forwardBlendStates[7][2][13][2];

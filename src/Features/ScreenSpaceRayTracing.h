@@ -1846,6 +1846,10 @@ struct ScreenSpaceRayTracing : Feature
     Util::AsyncComputeShader raymarchSpecularRTAsync;
     /// @brief (48e) The SSRT_RT_REFLECT permutation's defines (as 48d compiled them).
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> RTGapFillDefines() const;
+    /// (54o) The defines for a given Diffuse SPP (the game start's precompile of every value: PrecompileAllVariants).
+    static std::vector<std::pair<std::string, std::string>> RTGapFillDefinesFor(std::uint32_t a_diffuseSPP);
+    static std::vector<std::pair<std::string, std::string>> RaymarchDefines(std::uint32_t a_diffuseSPP);
+    virtual void PrecompileAllVariants() override;
     /// @brief (48e) Requests the gap fill permutation (non-blocking) and picks it up once ready; true when it can run this frame.
     bool PollRTGapFillShader();
     /// @brief (48e) Present hook (main menu, loading screens, every frame): starts the background compile when Gap Fill is selected.

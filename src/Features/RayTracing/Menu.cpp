@@ -799,8 +799,8 @@ void RayTracing::DrawDiagnostics()
 				line = std::format("Background Start: running since {}: pipelines {} of {} in the compile queue", bgStartWhere, backend.PipelinesDone(), t.total);
 			} else {
 				line = std::format("Background Start: done at {}, ready after {:.0f} ms (device {:.1f} ms, root signatures {:.1f} ms, pipelines {:.0f} ms in the compile queue, "
-								   "longest {:.0f} ms {}); diagnostic pipelines {} of {}",
-					bgStartWhere, bgReadyMs, t.deviceMs, t.recordMs, t.psoWallMs, t.longestMs, t.longestName, t.diagMade, t.diagTotal);
+								   "longest {:.0f} ms {}); diagnostic pipelines are made when that diagnostic is turned on",
+					bgStartWhere, bgReadyMs, t.deviceMs, t.recordMs, t.psoWallMs, t.longestMs, t.longestName);
 			}
 			if (bgLateFrames)
 				line += std::format("; NOT READY on {} visible frames (last: {})", bgLateFrames, bgLateLast);

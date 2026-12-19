@@ -36,6 +36,8 @@ struct ExponentialHeightFog : Feature
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the volumetric fog passes
+	virtual void PrecompileAllVariants() override;  // (54o) the volumetric fog passes, fog on or off
+	static std::vector<std::pair<const char*, const char*>> ShaderDefines(bool a_far, bool a_lighting);
 	/// (batch 38, A1) Builds the froxel volumes: conservative depth, medium, light scattering
 	/// (with temporal reprojection) and front-to-back integration, near then far grid.
 	virtual void Prepass() override;

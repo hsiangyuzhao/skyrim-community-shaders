@@ -610,10 +610,58 @@ bool ScreenSpaceShadows::EnsurePenumbraTexture()
 	return true;
 }
 
+void ScreenSpaceShadows::PrecompileAllVariants()
+{
+	// (54o) SAMPLE_COUNT follows the render size (GetScaledSampleCount: Sample Count 1..4 x 60 x sqrt(render area / 1080p), in steps of 8),
+	// and the render size follows the upscaler mode (render scale 1/3 .. 1 of the output: DLSS / FSR Ultra Performance .. native; no free
+	// scale exists). Every step of 8 between the smallest and the largest count this output size can reach, for the main ray march, the
+	// Ray Tracing caster-mask one (or VR's right eye) and Contact Only's, at the game start (the one compile queue): a DLSS mode or Sample
+	// Count change takes made objects. Bounds with a margin (scale 0.3) for the SDKs' rounding of the render size.
+	const float2 output = globals::state->screenSize;
+	if (output.x <= 0.0f || output.y <= 0.0f)
+		return;
+	const float areaScale = std::sqrt(output.x * output.y / (1920.0f * 1080.0f));
+	auto quantize = [](float a_count) { return std::max(((static_cast<uint>(std::round(a_count)) + 7u) / 8u) * 8u, 8u); };
+	const uint lowest = quantize(1.0f * 60.0f * 0.3f * areaScale);
+	const uint highest = quantize(4.0f * 60.0f * 1.0f * areaScale);
+	const bool terrainBlending = globals::features::terrainBlending.loaded;
+	const bool mask = !globals::game::isVR && globals::features::rayTracing.loaded;
+	const bool contact = !globals::game::isVR && globals::features::volumetricShadows.loaded;
+	std::uint32_t queued = 0;
+	for (uint count = lowest; count <= highest; count += 8u) {
+		const auto sampleCount = std::format("{}", count);
+		std::vector<std::pair<const char*, const char*>> defines{ { "SAMPLE_COUNT", sampleCount.c_str() } };
+		if (terrainBlending)
+			defines.push_back({ "TERRAIN_BLENDING", "" });
+		Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", defines, "cs_5_0");
+		++queued;
+		if (mask) {
+			auto maskDefines = defines;
+			maskDefines.push_back({ "RT_CASTER_MASK", "" });
+			Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", maskDefines, "cs_5_0");
+			++queued;
+		}
+		if (globals::game::isVR) {
+			auto rightDefines = defines;
+			rightDefines.push_back({ "RIGHT", "" });
+			Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", rightDefines, "cs_5_0");
+			++queued;
+		}
+		if (contact) {
+			std::vector<std::pair<const char*, const char*>> contactDefines{ { "SAMPLE_COUNT", sampleCount.c_str() }, { "SSS_CONTACT_ONLY", "" } };
+			if (terrainBlending)
+				contactDefines.push_back({ "TERRAIN_BLENDING", "" });
+			Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", contactDefines, "cs_5_0");
+			++queued;
+		}
+	}
+	logger::info("[Precompile] Screen-Space Shadows: SAMPLE_COUNT {}..{} for a {}x{} output: {} ray march variants", lowest, highest, output.x, output.y, queued);
+}
+
 void ScreenSpaceShadows::PrecompileLazy()
 {
-	// (54o) Feature::PrecompileLazy: every variant the current settings draw, at the current render size (SAMPLE_COUNT); a render-size change
-	// (DLSS mode) compiles again at the next loading screen's run, or on the frame it changes (counted by Util::RuntimeCompile).
+	// (54o) Feature::PrecompileLazy: the variants the current settings draw, at the current render size (SAMPLE_COUNT); every other size
+	// is made at the game start (PrecompileAllVariants), so a render-size change takes a made object.
 	GetComputeEdgeSmooth();
 	if (!bendSettings.Enable)
 		return;

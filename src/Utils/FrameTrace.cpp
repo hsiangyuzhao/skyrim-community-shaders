@@ -1555,7 +1555,7 @@ namespace Util::FrameTrace
 				out << ",rt_ch_face_checked,rt_ch_face_changed,rt_ch_face_synced,rt_ch_face_deferred,rt_ch_face_vertices,rt_ch_face_kb,rt_ch_face_read_ms,"
 				       "rt_ch_face_apply_ms,rt_skin_rest_uploads";  // (54m)
 				out << ",rt_ch_tess_heads,rt_ch_tess_tris,rt_ch_tess_vertices_frame,rt_ch_tess_kb,rt_ch_tess_gpu_ms";  // (54n E)
-				out << ",cmp_vis_n,cmp_vis_ms,cmp_menu_n,cmp_menu_ms,cmp_diag_n,cmp_bg_n,pso_wait_ms";  // (54o) the last ones now
+				out << ",cmp_vis_n,cmp_vis_ms,cmp_diag_n,cmp_bg_n,pso_wait_ms";  // (54o) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1875,7 +1875,7 @@ namespace Util::FrameTrace
 					// (54n E) Smooth Coarse Heads, after the (54m) columns (the old last ones).
 					extra += std::format(",{},{},{},{:.1f},{:.3f}", r.rt.chTessHeads, r.rt.chTessTris, r.rt.chTessVerticesFrame, r.rt.chTessKb, r.rt.chTessGpuMs);
 					// (54o) Runtime compiles (Util::RuntimeCompile), after the (54n E) columns (the old last ones).
-					extra += std::format(",{},{:.3f},{},{:.3f},{},{},{:.3f}", r.rc.visN, r.rc.visMs, r.rc.menuN, r.rc.menuMs, r.rc.diagN, r.rc.bgN, r.rc.psoWaitMs);
+					extra += std::format(",{},{:.3f},{},{},{:.3f}", r.rc.visN, r.rc.visMs, r.rc.diagN, r.rc.bgN, r.rc.psoWaitMs);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

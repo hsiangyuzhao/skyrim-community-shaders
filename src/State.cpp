@@ -458,8 +458,7 @@ void State::Load(ConfigMode a_configMode, bool a_allowReload)
 			if (general["Enable Disk Cache"].is_boolean())
 				shaderCache->SetDiskCache(general["Enable Disk Cache"]);
 
-			if (general["Enable Async"].is_boolean())
-				shaderCache->SetAsync(general["Enable Async"]);
+			// (54o) "Enable Async" is gone (every miss compiles in the background): an old file's key is ignored.
 
 			// (52c) absent in older settings: the default (on) stays
 			if (general.contains("Compile Lighting PS Without Optimization") && general["Compile Lighting PS Without Optimization"].is_boolean())
@@ -620,7 +619,6 @@ void State::Save(ConfigMode a_configMode)
 	json general;
 	general["Enable Shaders"] = shaderCache->IsEnabled();
 	general["Enable Disk Cache"] = shaderCache->IsDiskCache();
-	general["Enable Async"] = shaderCache->IsAsync();
 	general["Compile Lighting PS Without Optimization"] = lightingPSSkipOptimization.load(std::memory_order_relaxed);
 
 	settings["General"] = general;

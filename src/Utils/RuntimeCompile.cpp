@@ -39,7 +39,6 @@ namespace Util::RuntimeCompile
 			std::array<std::array<std::uint64_t, kKinds>, kWhens> count{};
 			std::array<double, kWhens> ms{};
 			std::deque<Recent> recentVisible;  // the last 10 visible-frame compiles
-			std::deque<Recent> recentMenu;     // the last 10 with F11 open
 			std::unordered_map<std::string, std::uint32_t> logCounts;
 			double psoWaitMs = 0.0, psoWaitVisibleMs = 0.0;
 			std::uint32_t psoWaits = 0, psoWaitsVisible = 0;
@@ -105,14 +104,7 @@ namespace Util::RuntimeCompile
 						s.recentVisible.pop_front();
 					logN = ToLog(s, std::format("v|{}|{}", KindName(a_kind), a_name));
 					break;
-				case When::kMenu:
-					++s.frame.menuN;
-					s.frame.menuMs += static_cast<float>(a_ms);
-					s.recentMenu.push_back({ std::string(a_name), a_kind, a_when, a_ms });
-					if (s.recentMenu.size() > 10)
-						s.recentMenu.pop_front();
-					logN = ToLog(s, std::format("m|{}|{}", KindName(a_kind), a_name));
-					break;
+
 				case When::kDiagnostic:
 					++s.frame.diagN;
 					logN = ToLog(s, std::format("d|{}|{}", KindName(a_kind), a_name));
@@ -130,8 +122,7 @@ namespace Util::RuntimeCompile
 				logger::warn("[RuntimeCompile] {} \"{}\" on a visible gameplay frame: {:.1f} ms (not precompiled; time {} this session)", KindName(a_kind), a_name, a_ms,
 					logN);
 			else
-				logger::info("[RuntimeCompile] {} \"{}\" {}: {:.1f} ms (time {} this session)", KindName(a_kind), a_name,
-					a_when == When::kMenu ? "with the F11 menu open (a settings change)" : "for a diagnostic on demand", a_ms, logN);
+				logger::info("[RuntimeCompile] {} \"{}\" for a diagnostic the user turned on: {:.1f} ms (time {} this session)", KindName(a_kind), a_name, a_ms, logN);
 		}
 	}
 
@@ -148,8 +139,6 @@ namespace Util::RuntimeCompile
 			return "D3D12 pipeline state";
 		case Kind::kD3D12RootSig:
 			return "D3D12 root signature";
-		case Kind::kEngineSync:
-			return "engine shader (synchronous)";
 		default:
 			return "?";
 		}
@@ -166,8 +155,7 @@ namespace Util::RuntimeCompile
 			return "loading screen / main menu";
 		case When::kBackground:
 			return "background";
-		case When::kMenu:
-			return "F11 open";
+
 		case When::kDiagnostic:
 			return "diagnostic";
 		case When::kVisible:
@@ -192,8 +180,8 @@ namespace Util::RuntimeCompile
 			return When::kBoot;
 		if (BehindLoadingScreen())
 			return When::kLoading;
-		if (globals::menu && globals::menu->IsEnabled)
-			return When::kMenu;
+		// (54o) A frame with the F11 menu open is a visible frame (the game keeps drawing behind it): only a diagnostic the user turned on is
+		// not counted as one.
 		if (a_diagnostic)
 			return When::kDiagnostic;
 		return When::kVisible;
@@ -227,7 +215,7 @@ namespace Util::RuntimeCompile
 	void NotePsoWait(double a_ms, std::string_view a_what)
 	{
 		const When when = ClassifyNow(false);
-		const bool visible = when == When::kVisible || when == When::kMenu;
+		const bool visible = when == When::kVisible;
 		auto& s = S();
 		{
 			std::scoped_lock lock(s.mutex);
@@ -269,9 +257,9 @@ namespace Util::RuntimeCompile
 		std::string last = s.recentVisible.empty() ? std::string() :
 		                                             std::format(" (last: {} \"{}\", {:.1f} ms)", KindName(s.recentVisible.back().kind), s.recentVisible.back().name,
 														 s.recentVisible.back().ms);
-		return std::format("Compiles on visible frames: {}{}, {:.0f} ms; with F11 open {}; diagnostics {}; background {}; start-up / precompile / loading {}; "
-						   "waits for background pipelines {} ({:.0f} ms, {} on a visible frame)",
-			visible, last, s.ms[static_cast<std::size_t>(When::kVisible)], total(When::kMenu), total(When::kDiagnostic), total(When::kBackground),
+		return std::format("Compiles on visible frames (F11 open included): {}{}, {:.0f} ms; diagnostics the user turned on {}; background {}; start-up / precompile / "
+						   "loading {}; waits for the compile queue {} ({:.0f} ms, {} on a visible frame)",
+			visible, last, s.ms[static_cast<std::size_t>(When::kVisible)], total(When::kDiagnostic), total(When::kBackground),
 			total(When::kBoot) + total(When::kPrewarm) + total(When::kLoading), s.psoWaits, s.psoWaitMs, s.psoWaitsVisible);
 	}
 
@@ -294,7 +282,6 @@ namespace Util::RuntimeCompile
 			return a;
 		};
 		j["recent_visible"] = list(s.recentVisible);
-		j["recent_menu"] = list(s.recentMenu);
 		j["pso_waits"] = s.psoWaits;
 		j["pso_wait_ms"] = s.psoWaitMs;
 		j["pso_waits_visible"] = s.psoWaitsVisible;

@@ -155,7 +155,7 @@ namespace RayTracingRT
 	}
 
 	// ---------------------------------------------------------------------------------------------
-	// (54o) Start Ray Tracing at the Main Menu: the start-up pipeline states compiled by worker threads
+	// (54o) The deferred start: the start-up pipeline states are tasks of the plugin's one compile queue (the ShaderCache's)
 	// ---------------------------------------------------------------------------------------------
 	// Precedents: Microsoft D3D12 docs (ID3D12Device is free-threaded; "Multi-engine and multi-adapter / Multithreading": create pipeline
 	// state objects on worker threads); NVIDIA "DX12 Do's and Don'ts" (create PSOs early, on parallel threads, not on the render thread);
@@ -176,10 +176,7 @@ namespace RayTracingRT
 		}
 		if (!device_)
 			return E_FAIL;
-		if (!psoStartupSet_ && TakeBankedPso(a_desc, o_pso)) {
-			logger::info("[RayTracing] (54o) {}: made at the main menu (background start), no compile now", a_name ? a_name : "");
-			return S_OK;
-		}
+
 		const std::int64_t t0 = QpcNow();
 		o_pso.Reset();
 		HRESULT hr = E_FAIL;
@@ -235,9 +232,8 @@ namespace RayTracingRT
 		job.endMs = QpcToMs(t1 - s.startQpc);
 		job.worker = a_worker;
 		// Release: the render thread's acquire load of the counter (a release sequence of RMWs) sees this job's writes.
-		auto& counter = job.diag ? s.diagRemaining : s.remaining;
-		counter.fetch_sub(1, std::memory_order_release);
-		counter.notify_all();
+		s.remaining.fetch_sub(1, std::memory_order_release);
+		s.remaining.notify_all();
 	}
 
 #ifndef SKYRIM
@@ -245,7 +241,7 @@ namespace RayTracingRT
 	// state is a task of the ShaderCache's compile queue (psoSubmit).
 	void Backend::PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index)
 	{
-		// The backend's own workers. Production jobs come first in the vector, so every production job is taken before any diagnostic one.
+		// The backend's own workers (largest first: the vector is sorted).
 		PsoShared& s = *a_shared;
 		for (;;) {
 			if (s.cancel.load(std::memory_order_relaxed))
@@ -270,57 +266,13 @@ namespace RayTracingRT
 		s.inFlight.notify_all();
 	}
 
-	void Backend::QueueDiagnosticPsos()
-	{
-		// (54o) The pipelines the diagnostics make on demand (Count Unanswered Lights 9, Capture Shadow Pipeline Frames' near-skip 2, the debug
-		// tools 6): queued after the start-up set at low priority and kept in psoBank_, so the on-demand creation (CreatePso) finds them made
-		// and the self-test reports them instead of compiling throw-away copies.
-		auto add = [&](ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size, const char* a_name) {
-			if (!a_root)
-				return;
-			PsoJob job;
-			job.desc.pRootSignature = a_root;
-			job.desc.CS.pShaderBytecode = a_code;
-			job.desc.CS.BytecodeLength = a_size;
-			job.root = a_root;
-			job.name = a_name;
-			job.diag = true;
-			psoJobs_.push_back(std::move(job));
-		};
-		ID3D12RootSignature* point = pointRootSignature_.Get();
-		ID3D12RootSignature* reflect = reflectRootSignature_.Get();
-		ID3D12RootSignature* sun = rootSignature_.Get();
-		add(point, g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS");
-		add(point, g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS");
-		add(point, g_TracePointLightsNearSkipCountCS, sizeof(g_TracePointLightsNearSkipCountCS), "TracePointLightsNearSkipCountCS");
-		add(point, g_TracePointLightsNearSkipAlphaCountCS, sizeof(g_TracePointLightsNearSkipAlphaCountCS), "TracePointLightsNearSkipAlphaCountCS");
-		add(point, g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS");
-		add(reflect, g_TraceReflectMatCountCS, sizeof(g_TraceReflectMatCountCS), "TraceReflectMatCountCS");
-		add(reflect, g_TraceReflectMatAlphaCountCS, sizeof(g_TraceReflectMatAlphaCountCS), "TraceReflectMatAlphaCountCS");
-		add(reflect, g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS");
-		add(reflect, g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS), "TraceReflectMatAlphaRulesCountCS");
-		add(point, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS), "pointNearSkipPipeline_");
-		add(point, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS), "pointNearSkipAlphaPipeline_");
-		add(sun, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS), "sun");
-		add(sun, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS), "sun (cut-outs)");
-		add(sun, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS), "sun (characters)");
-		add(sun, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), "sun (characters, cut-outs)");
-		add(point, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), "point-light");
-		add(point, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), "point-light (cut-outs)");
-	}
-
 	void Backend::StartPsoWorkers()
 	{
-		// Production first, largest first (longest-processing-time order: the shortest wall time when every job must finish; the bytecode
-		// size stands in for the driver's compile time); then the diagnostic set, also largest first.
-		std::stable_sort(psoJobs_.begin(), psoJobs_.end(), [](const PsoJob& a, const PsoJob& b) {
-			if (a.diag != b.diag)
-				return !a.diag;
-			return a.desc.CS.BytecodeLength > b.desc.CS.BytecodeLength;
-		});
-		std::uint32_t production = 0, diag = 0;
-		for (const auto& job : psoJobs_)
-			(job.diag ? diag : production) += 1;
+		// Largest first (longest-processing-time order: the shortest wall time when every job must finish; the bytecode size stands in for
+		// the driver's compile time). (54o) Only the start-up set: the diagnostic pipelines (Count Unanswered Lights, Capture Shadow Pipeline
+		// Frames' near-skip, the debug tools) are made when the user turns that diagnostic on (CreatePso, counted as a diagnostic).
+		std::stable_sort(psoJobs_.begin(), psoJobs_.end(), [](const PsoJob& a, const PsoJob& b) { return a.desc.CS.BytecodeLength > b.desc.CS.BytecodeLength; });
+		const auto production = static_cast<std::uint32_t>(psoJobs_.size());
 		std::uint32_t workers = 0;  // (54o) the plugin: the ShaderCache's compile queue runs them (no threads of the backend's own)
 #ifndef SKYRIM
 		if (!psoSubmit) {
@@ -334,14 +286,12 @@ namespace RayTracingRT
 #endif
 		startTimings_.workers = workers;
 		startTimings_.total = production;
-		startTimings_.diagTotal = diag;
 		auto shared = std::make_shared<PsoShared>();
 		shared->jobs = std::move(psoJobs_);
 		psoJobs_.clear();
 		shared->production = production;
 		shared->device = device_;
 		shared->remaining.store(production, std::memory_order_relaxed);
-		shared->diagRemaining.store(diag, std::memory_order_relaxed);
 		shared->startQpc = QpcNow();
 		psoShared_ = shared;
 		psoDeferred_ = true;
@@ -392,66 +342,12 @@ namespace RayTracingRT
 		psoShared_.reset();
 		psoJobs_.clear();
 		psoDeferred_ = false;
-		psoBank_.clear();
 	}
 
-	void Backend::PollDiagnosticPsos()
+	Backend::PipelinePoll Backend::PollPipelines(bool a_wait, std::string& o_reason, bool a_mayRecreate)
 	{
-		// The diagnostic set is done: join the workers (they have nothing left) and keep the pipelines.
-		if (psoDeferred_ || !psoShared_ || psoShared_->diagRemaining.load(std::memory_order_acquire) != 0)
-			return;
-#ifndef SKYRIM
-		for (auto& t : psoWorkers_)
-			if (t.joinable())
-				t.join();
-		psoWorkers_.clear();
-#endif
-		std::uint32_t made = 0;
-		double sum = 0.0, wall = 0.0;
-		for (std::size_t i = psoShared_->production; i < psoShared_->jobs.size(); ++i) {
-			auto& job = psoShared_->jobs[i];
-			sum += job.ms;
-			if (psoHook)
-				psoHook(0, job.name, job.ms, true, true);
-			wall = std::max(wall, job.endMs);
-			if (SUCCEEDED(job.hr) && job.result) {
-				psoBank_.push_back({ job.desc.CS.pShaderBytecode, job.desc.pRootSignature, std::move(job.result) });
-				++made;
-			}
-		}
-		psoShared_.reset();
-		startTimings_.diagMade = made;
-		logger::info("[Precompile] Ray tracing diagnostic pipelines (count, near-skip, debug tools): {} of {} made in the background ({:.0f} ms of compiles, "
-					 "all done {:.0f} ms after the start)",
-			made, startTimings_.diagTotal, sum, wall);
-	}
-
-	bool Backend::TakeBankedPso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso)
-	{
-		for (auto it = psoBank_.begin(); it != psoBank_.end(); ++it) {
-			if (it->code == a_desc.CS.pShaderBytecode && it->root == a_desc.pRootSignature) {
-				o_pso = std::move(it->pso);
-				psoBank_.erase(it);
-				return true;
-			}
-		}
-		return false;
-	}
-
-	bool Backend::BankHasPso(const void* a_code, ID3D12RootSignature* a_root) const
-	{
-		for (const auto& e : psoBank_)
-			if (e.code == a_code && e.root == a_root)
-				return true;
-		return false;
-	}
-
-	Backend::PipelinePoll Backend::PollPipelines(bool a_wait, std::string& o_reason)
-	{
-		if (!psoDeferred_) {
-			PollDiagnosticPsos();
+		if (!psoDeferred_)
 			return PipelinePoll::kNone;
-		}
 		auto& remaining = psoShared_->remaining;
 		if (remaining.load(std::memory_order_acquire) != 0) {
 			if (!a_wait)
@@ -461,8 +357,14 @@ namespace RayTracingRT
 				remaining.wait(r, std::memory_order_acquire);
 			startTimings_.waitedMs = QpcToMs(QpcNow() - w0);
 		}
-		// Every production job is done (the acquire above): its results are read and moved here; the workers may still be compiling the
-		// diagnostic jobs behind them (other elements of the same vector, which is never resized).
+		// Every job is done (the acquire above): its results are read and moved here.
+		if (!a_mayRecreate) {
+			// (54o) A refused pipeline means the whole set is made again on this thread: not on a visible frame (the backend stays waiting; the
+			// next loading screen or main-menu frame publishes it).
+			for (const auto& job : psoShared_->jobs)
+				if (FAILED(job.hr) || !job.result)
+					return PipelinePoll::kPending;
+		}
 		psoDeferred_ = false;
 		const std::int64_t p0 = QpcNow();
 		bool allMade = true;
@@ -491,8 +393,8 @@ namespace RayTracingRT
 				*jobs[i].out = std::move(jobs[i].result);
 		} else {
 			// A pipeline the driver refused: the whole start-up set again, synchronously and exactly as before (its fallbacks, its log lines;
-			// the ones already compiled come from the driver's cache). Behind the loading screen or at the main menu. The diagnostic set is
-			// dropped (its root signatures are replaced).
+			// the ones already compiled come from the driver's cache; each a task of the compile queue this thread waits for). Behind the
+			// loading screen or at the main menu only (a_mayRecreate).
 			std::string failed;
 			for (std::size_t i = 0; i < production; ++i)
 				if (FAILED(jobs[i].hr) || !jobs[i].result)
@@ -521,7 +423,7 @@ namespace RayTracingRT
 		failed_ = false;
 		logger::info("[RayTracing] D3D12 ready on {} (DXR tier 1.1, SM 6.5, {} command contexts, timestamps {})", adapterDescription_, kContexts,
 			timestampFrequency_ != 0);
-		PollDiagnosticPsos();
+		psoShared_.reset();  // every task has finished (remaining is 0)
 		return PipelinePoll::kReady;
 	}
 
@@ -552,7 +454,6 @@ namespace RayTracingRT
 #endif
 			std::ignore = new std::shared_ptr<PsoShared>(std::move(psoShared_));  // never released here: a killed worker never drops its reference either
 			psoDeferred_ = false;
-			psoBank_.clear();
 		}
 		Shutdown(false);
 	}
@@ -585,7 +486,7 @@ namespace RayTracingRT
 			startTimings_.deviceMs = startTimings_.recordMs = startTimings_.psoWallMs = startTimings_.psoSumMs = startTimings_.publishMs = 0.0;
 			startTimings_.waitedMs = -1.0;
 			startTimings_.workers = startTimings_.total = 0;
-			startTimings_.diagTotal = startTimings_.diagMade = 0;
+
 			startTimings_.fallbackRerun = false;
 			startTimings_.longestName.clear();
 			startTimings_.longestMs = 0.0;
@@ -767,11 +668,11 @@ namespace RayTracingRT
 			startTimings_.workers = 1;
 		}
 		if (a_deferPipelines) {
-			QueueDiagnosticPsos();
+
 			StartPsoWorkers();
-			logger::info("[Precompile] Ray tracing D3D12 start: device and heaps {:.1f} ms, root signatures {:.1f} ms; {} pipeline states queued (+ {} diagnostic ones at low priority) on {} worker threads "
+			logger::info("[Precompile] Ray tracing D3D12 start: device and heaps {:.1f} ms, root signatures {:.1f} ms; {} pipeline states queued in the compile queue "
 						 "(the backend is ready when all are made)",
-				startTimings_.deviceMs, startTimings_.recordMs, startTimings_.total, startTimings_.diagTotal, startTimings_.workers);
+				startTimings_.deviceMs, startTimings_.recordMs, startTimings_.total);
 			return true;
 		}
 
@@ -2259,20 +2160,26 @@ namespace RayTracingRT
 			std::size_t size;
 		};
 		std::vector<Entry> entries = {
-			{ "point near-skip", pointNearSkipPipeline_ != nullptr || BankHasPso(g_TracePointLightsNearSkipCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
-			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr || BankHasPso(g_TracePointLightsNearSkipAlphaCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
-			{ "debug sun", dbgSunPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
-			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugAlphaCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
-			{ "debug sun characters", dbgSunCharPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCharCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
-			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCharAlphaCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
-			{ "debug point", dbgPointPipeline_ != nullptr || BankHasPso(g_TracePointLightsDebugCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
-			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr || BankHasPso(g_TracePointLightsDebugAlphaCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
+			{ "point near-skip", pointNearSkipPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
+			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
+			{ "debug sun", dbgSunPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
+			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
+			{ "debug sun characters", dbgSunCharPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
+			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
+			{ "debug point", dbgPointPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
+			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
 		};
-		return [device = device_, entries = std::move(entries)]() {
+		// (54o) The automatic run (a loading screen's black frames) makes none of them: diagnostic pipelines are made only when the user turns that
+		// diagnostic on, or runs the self-test (Run Self-Test Again), as tasks of the one compile queue.
+		return [device = device_, entries = std::move(entries), compile = selfTestCompilesDiagnostics_]() {
 			std::vector<SelfTestReport::Item> items;
 			for (const auto& e : entries) {
 				if (e.made) {
 					items.push_back({ e.name, true, "made" });
+					continue;
+				}
+				if (!compile) {
+					items.push_back({ e.name, true, "not made (a diagnostic: made when it is turned on, or by Run Self-Test Again)" });
 					continue;
 				}
 				if (!e.root) {

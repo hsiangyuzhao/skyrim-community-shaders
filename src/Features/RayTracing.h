@@ -1125,6 +1125,8 @@ public:
 	/// (46p) Precompile Lazy Shaders: the D3D11 passes the current settings will use (main thread, outside the frame's passes). (S3.3 C5) The
 	/// main-menu run of RunPrewarm (Prewarm.h keys, the point plans with their failure ladder).
 	void PrecompileShaders();
+	/// (54o) Every D3D11 shader variant the ray tracer can reach (settings, runtime inputs, debug views), at the game start (the one compile queue).
+	virtual void PrecompileAllVariants() override;
 	/// (54o) The backend's deferred start (device, root signatures here; pipeline states tasks of the ShaderCache's compile queue), at the
 	/// game start (render thread; a_where: for the log). Nothing unless ray tracing is wanted and the backend has not been started.
 	void StartBackendEarly(const char* a_where);
@@ -1935,7 +1937,7 @@ private:
 	std::string statusReason;
 	std::string lastFailureReason;  // shown again if the start-up is not retried (45d)
 	bool backendTried = false;
-	// (54o) The deferred start (Start Ray Tracing at the Main Menu): where it began, when, how long until ready, the frames it was not ready on.
+	// (54o) The deferred start: where it began, when, how long until ready, the frames it was not ready on.
 	bool BeginDeferredStart(const char* a_where);
 	std::string bgStartWhere;
 	std::int64_t bgStartQpc = 0;

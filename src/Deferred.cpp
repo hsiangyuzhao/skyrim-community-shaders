@@ -928,39 +928,46 @@ void Deferred::ClearShaderCache()
 	}
 }
 
+std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc)
+{
+	// (54o) One list for the getters and the game start's precompile of every variant (PrecompileAllVariants).
+	std::vector<std::pair<const char*, const char*>> defines;
+	if (a_interior)
+		defines.push_back({ "INTERIOR", nullptr });
+
+	if (globals::features::dynamicCubemaps.loaded)
+		defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
+
+	if (!a_interior && globals::features::skylighting.loaded)
+		defines.push_back({ "SKYLIGHTING", nullptr });
+
+	if (globals::features::screenSpaceGI.loaded)
+		defines.push_back({ "SSGI", nullptr });
+	if (globals::features::screenSpaceGI.loaded && a_aoSparesDirect)
+		defines.push_back({ "SSGI_AO_SPARES_DIRECT", nullptr });
+	if (globals::features::screenSpaceGI.loaded && a_specOcc)  // (49a) RT Specular Occlusion (in SampleSSGISpecular)
+		defines.push_back({ "RT_SPECOCC", nullptr });
+
+	if (globals::features::ibl.loaded)
+		defines.push_back({ "IBL", nullptr });
+
+	if (globals::features::screenSpaceRayTracing.loaded)
+		defines.push_back({ "SSRT", nullptr });
+
+	if (!a_interior && globals::features::physicalSky.loaded)
+		defines.push_back({ "PHYSICAL_SKY", nullptr });
+
+	if (REL::Module::IsVR())
+		defines.push_back({ "FRAMEBUFFER", nullptr });
+	return defines;
+}
+
 ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 {
 	if (!mainCompositeCS) {
 		logger::debug("Compiling DeferredCompositeCS");
-
-		std::vector<std::pair<const char*, const char*>> defines;
-
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
-
-		if (globals::features::skylighting.loaded)
-			defines.push_back({ "SKYLIGHTING", nullptr });
-
-		if (globals::features::screenSpaceGI.loaded)
-			defines.push_back({ "SSGI", nullptr });
-		if (globals::features::screenSpaceGI.loaded && compositeAoSparesDirect)
-			defines.push_back({ "SSGI_AO_SPARES_DIRECT", nullptr });
-		if (globals::features::screenSpaceGI.loaded && compositeSpecOcc)  // (49a) RT Specular Occlusion (in SampleSSGISpecular)
-			defines.push_back({ "RT_SPECOCC", nullptr });
-
-		if (globals::features::ibl.loaded)
-			defines.push_back({ "IBL", nullptr });
-
-		if (globals::features::screenSpaceRayTracing.loaded)
-			defines.push_back({ "SSRT", nullptr });
-
-		if (globals::features::physicalSky.loaded)
-			defines.push_back({ "PHYSICAL_SKY", nullptr });
-
-		if (REL::Module::IsVR())
-			defines.push_back({ "FRAMEBUFFER", nullptr });
-
-		mainCompositeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0"));
+		mainCompositeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
+			CompositeDefines(false, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
 	}
 	return mainCompositeCS;
 }
@@ -980,38 +987,25 @@ void Deferred::PrecompileLazyShaders()
 	GetComputeMainCompositeInterior();
 }
 
+void Deferred::PrecompileAllVariants()
+{
+	// (54o) Every composite the settings can reach (SSGI AO Spares Direct x RT Specular Occlusion, exterior and interior), made at the game
+	// start: a flip of either setting takes a made object.
+	for (const bool interior : { false, true })
+		for (const bool aoSparesDirect : { false, true })
+			for (const bool specOcc : { false, true })
+				Util::PrecompileShaderVariant(L"Data\\Shaders\\DeferredCompositeCS.hlsl", CompositeDefines(interior, aoSparesDirect, specOcc), "cs_5_0");
+}
+
 ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 {
 	if (!mainCompositeInteriorCS) {
 		logger::debug("Compiling DeferredCompositeCS INTERIOR");
-
-		std::vector<std::pair<const char*, const char*>> defines;
-		defines.push_back({ "INTERIOR", nullptr });
-
-		if (globals::features::dynamicCubemaps.loaded)
-			defines.push_back({ "DYNAMIC_CUBEMAPS", nullptr });
-
-		if (globals::features::screenSpaceGI.loaded)
-			defines.push_back({ "SSGI", nullptr });
-		if (globals::features::screenSpaceGI.loaded && compositeAoSparesDirect)
-			defines.push_back({ "SSGI_AO_SPARES_DIRECT", nullptr });
-		if (globals::features::screenSpaceGI.loaded && compositeSpecOcc)  // (49a) RT Specular Occlusion (in SampleSSGISpecular)
-			defines.push_back({ "RT_SPECOCC", nullptr });
-
-		if (globals::features::ibl.loaded)
-			defines.push_back({ "IBL", nullptr });
-
-		if (globals::features::screenSpaceRayTracing.loaded)
-			defines.push_back({ "SSRT", nullptr });
-
-		if (REL::Module::IsVR())
-			defines.push_back({ "FRAMEBUFFER", nullptr });
-
-		mainCompositeInteriorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl", defines, "cs_5_0"));
+		mainCompositeInteriorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
+			CompositeDefines(true, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
 	}
 	return mainCompositeInteriorCS;
 }
-
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {
 	// (45) Before any shadow map is drawn: whether the sun cascades leave out the casters Ray

@@ -288,6 +288,7 @@ public:
 
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the fake-reflection update and inference passes
+	virtual void PrecompileAllVariants() override;  // (54o) the diagnostics' face preview
 	ID3D11ComputeShader* GetComputeShaderUpdate();
 	ID3D11ComputeShader* GetComputeShaderUpdateReflections();
 	ID3D11ComputeShader* GetComputeShaderUpdateFakeReflections();

@@ -807,6 +807,15 @@ void VariableRateShading::DrawSettings()
 	ImGui::EndDisabled();
 }
 
+void VariableRateShading::PrecompileAllVariants()
+{
+	// (54o) Its three passes whether or not VRS is on now, the debug overlay included, at the game start (the one compile queue).
+	using D = std::vector<std::pair<const char*, const char*>>;
+	for (const wchar_t* path : { L"Data\\Shaders\\VariableRateShading\\BuildRateImageCS.hlsl", L"Data\\Shaders\\VariableRateShading\\AnalyzeCS.hlsl",
+			 L"Data\\Shaders\\VariableRateShading\\DebugOverlayCS.hlsl" })
+		Util::PrecompileShaderVariant(path, D{}, "cs_5_0");
+}
+
 void VariableRateShading::PrecompileLazy()
 {
 	// (54o) Feature::PrecompileLazy: the two passes the first frame with VRS on uses (the debug view stays on demand).

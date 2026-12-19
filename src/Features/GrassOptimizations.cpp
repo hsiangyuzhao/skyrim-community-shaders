@@ -1510,6 +1510,15 @@ bool GrassOptimizations::PoolWanted() const
 	return globals::features::rayTracing.loaded && globals::features::rayTracing.LoadOn(true);
 }
 
+void GrassOptimizations::PrecompileAllVariants()
+{
+	// (54o) Culling, HiZ and SPD whether or not the optimizations / occlusion culling are on now (switched on later: made objects).
+	using D = std::vector<std::pair<const char*, const char*>>;
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\GrassOptimizations\\GrassCullingCS.hlsl", D{}, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\GrassOptimizations\\GrassHiZCS.hlsl", D{}, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\GrassOptimizations\\SPD\\SPD.hlsl", D{}, "cs_5_0");
+}
+
 void GrassOptimizations::PrecompileLazy()
 {
 	// (54o) Feature::PrecompileLazy: the passes the first frame with grass uses (culling; HiZ and SPD with occlusion culling).

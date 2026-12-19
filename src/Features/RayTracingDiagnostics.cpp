@@ -83,6 +83,8 @@ void RayTracing::RunSelfTestIfDue()
 		selfTestPendingLoad = true;
 		return;
 	}
+	// (54o) Only the user's Run Self-Test Again makes the diagnostic pipelines not made yet (tasks of the compile queue, counted as a diagnostic).
+	backend.SetSelfTestCompilesDiagnostics(selfTestRequested);
 	selfTestPendingLoad = false;
 	selfTestRequested = false;
 	selfTestDone = true;

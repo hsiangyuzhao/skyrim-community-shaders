@@ -1735,6 +1735,12 @@ void DynamicCubemaps::LogSkyCensus()
 	}
 }
 
+void DynamicCubemaps::PrecompileAllVariants()
+{
+	// (54o) The diagnostics' face preview (Dynamic Cubemaps > Diagnostics), so opening that node compiles nothing on its frame.
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\DynamicCubemaps\\PreviewCubeCS.hlsl", std::vector<std::pair<const char*, const char*>>{}, "cs_5_0");
+}
+
 void DynamicCubemaps::PrecompileLazy()
 {
 	// (54o) Feature::PrecompileLazy: the two fake-reflection variants (used the first time the sky is hidden, e.g. indoors; the other five are

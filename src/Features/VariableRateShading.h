@@ -90,6 +90,7 @@ struct VariableRateShading : Feature
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the rate image and analysis passes
+	virtual void PrecompileAllVariants() override;  // (54o) all three passes (the debug overlay too), VRS on or off
 	virtual void Reset() override;
 	virtual void DrawSettings() override;
 	virtual void LoadSettings(json& o_json) override;

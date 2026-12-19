@@ -91,13 +91,6 @@ void SettingsTabRenderer::RenderShadersTab()
 			ImGui::Text("Disables loading shaders from disk and prevents saving compiled shaders to disk cache.");
 		}
 
-		bool useAsync = shaderCache->IsAsync();
-		if (ImGui::Checkbox("Enable Async", &useAsync)) {
-			shaderCache->SetAsync(useAsync);
-		}
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("Skips a shader being replaced if it hasn't been compiled yet. Also makes compilation blazingly fast!");
-		}
 
 		// (52c, upstream #3196)
 		bool lightingWithoutOptimization = globals::state->lightingPSSkipOptimization.load(std::memory_order_relaxed);
@@ -110,7 +103,7 @@ void SettingsTabRenderer::RenderShadersTab()
 				"and fxc's pass mostly flattens branches: without it the first compile is about 3-4x faster, and upstream measured "
 				"slightly lower Lighting GPU time. The image should look the same.\n"
 				"Changing this reloads the Lighting shaders with the other setting. The first time for each setting they are "
-				"compiled (with Enable Async on, in the background while the game draws with its own shaders); both versions stay in the disk cache, "
+				"compiled in the background while the game draws with its own shaders; both versions stay in the disk cache, "
 				"so switching back later only reloads them. A shader that fails to compile without optimization is compiled with "
 				"it instead (one line in the log).");
 		}

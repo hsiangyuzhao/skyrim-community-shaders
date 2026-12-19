@@ -1920,13 +1920,18 @@ void ScreenSpaceRayTracing::ClearShaderCache()
 
 std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefines() const
 {
+    return RTGapFillDefinesFor(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP);
+}
+
+std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefinesFor(std::uint32_t a_diffuseSPP)
+{
     // (48e) The defines 48d compiled SSRT_RT_REFLECT with (DIFFUSE_SPP follows the compiled diffuse permutations).
     std::vector<std::pair<std::string, std::string>> defines{ { "DYNAMIC_CUBEMAPS", "" } };
     if (globals::features::screenSpaceGI.loaded)
         defines.push_back({ "SSGI", "" });
     if (globals::features::skylighting.loaded)
         defines.push_back({ "SKYLIGHTING", "" });
-    defines.push_back({ "DIFFUSE_SPP", std::to_string(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP) });
+    defines.push_back({ "DIFFUSE_SPP", std::to_string(a_diffuseSPP) });
     defines.push_back({ "SSRT_SPECULAR", "" });
     defines.push_back({ "SSRT_RT_REFLECT", "" });
     return defines;
@@ -2059,6 +2064,54 @@ void ScreenSpaceRayTracing::ReleaseRTSmooth()
 double ScreenSpaceRayTracing::RTSmoothMegabytes() const
 {
     return static_cast<double>(rtSmoothWidth) * rtSmoothHeight * 44.0 / (1024.0 * 1024.0);
+}
+
+std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RaymarchDefines(std::uint32_t a_diffuseSPP)
+{
+    // (54o) The ray march's shared defines (CompileComputeShaders' `defines`), for the game start's precompile of every Diffuse SPP.
+    std::vector<std::pair<std::string, std::string>> defines;
+    if (globals::features::dynamicCubemaps.loaded)
+        defines.push_back({ "DYNAMIC_CUBEMAPS", "" });
+    if (globals::features::screenSpaceGI.loaded)
+        defines.push_back({ "SSGI", "" });
+    if (globals::features::skylighting.loaded)
+        defines.push_back({ "SKYLIGHTING", "" });
+    defines.push_back({ "DIFFUSE_SPP", std::to_string(a_diffuseSPP) });
+    return defines;
+}
+
+void ScreenSpaceRayTracing::PrecompileAllVariants()
+{
+    // (54o) Diffuse SPP (1..16) is the only settings axis of this feature's shaders: the five permutations that read it, and the RT
+    // reflections' gap fill and smoothing permutations, for every value, at the game start (the one compile queue). Everything else has
+    // fixed defines (made by SetupResources).
+    const auto dir = std::filesystem::path("Data\\Shaders\\ScreenSpaceRayTracing");
+    const auto raymarch = (dir / "ssrt_raymarch.hlsl").wstring();
+    const auto spatial = (dir / "ssrt_spatial.hlsl").wstring();
+    const auto smooth = (dir / "ssrt_rt_smooth.hlsl").wstring();
+    const bool gapFillReachable = globals::features::rayTracing.loaded && globals::features::dynamicCubemaps.loaded;
+    for (std::uint32_t spp = 1; spp <= 16; ++spp) {
+        const auto base = RaymarchDefines(spp);
+        auto with = [&](std::initializer_list<std::pair<std::string, std::string>> a_extra) {
+            auto d = base;
+            d.insert(d.end(), a_extra);
+            return d;
+        };
+        Util::PrecompileShaderVariant(raymarch.c_str(), base, "cs_5_0");
+        Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPECULAR", "" } }), "cs_5_0");
+        Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_HALFRES", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" } }), "cs_5_0");
+        if (gapFillReachable) {
+            const auto gapFill = RTGapFillDefinesFor(spp);
+            Util::PrecompileShaderVariant(raymarch.c_str(), gapFill, "cs_5_0");
+            for (const char* pass : { "1", "2" }) {
+                auto d = gapFill;
+                d.push_back({ "SSRT_RT_SMOOTH", pass });
+                Util::PrecompileShaderVariant(smooth.c_str(), d, "cs_5_0");
+            }
+        }
+    }
 }
 
 void ScreenSpaceRayTracing::CompileComputeShaders()

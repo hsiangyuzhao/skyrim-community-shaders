@@ -82,6 +82,7 @@ public:
 	/** @brief Releases the cached compute shaders so they recompile on next use. */
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the culling, HiZ and SPD passes
+	virtual void PrecompileAllVariants() override;  // (54o) the same, the optimizations on or off
 
 	/** @brief Installs the grass capture, culling and draw hooks after all plugins have loaded. */
 	virtual void PostPostLoad() override;

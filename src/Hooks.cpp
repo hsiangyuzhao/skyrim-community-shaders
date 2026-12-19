@@ -40,9 +40,11 @@
 #include "Features/VR.h"
 #include "Features/VolumetricLighting.h"
 #include "Deferred.h"                       // (46p) Precompile Lazy Shaders
+#include "Features/NRDReblurIntegration.h"  // (54o) NRD's shader objects at the game start
 #include "Features/RayTracing.h"
 #include "Features/RenderDoc.h"  // (53k)
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/ScreenSpaceRayTracing.h"  // (54o) is REBLUR selectable
 
 #include "ShaderTools/BSShaderHooks.h"
 
@@ -728,6 +730,27 @@ struct BSShaderRenderTargets_Create
 			};
 			logger::info("[Precompile] Game start: queueing the utility shaders and the ray tracer's start (thread {})", GetCurrentThreadId());
 			Util::ShaderPrefetch::Start();
+			// Every utility-shader variant the settings, the upscaler / render-size modes and the debug views can reach (made objects for the
+			// session: a settings change takes one, nothing compiles on its frame).
+			{
+				const auto v0 = std::chrono::steady_clock::now();
+				if (globals::deferred)
+					globals::deferred->PrecompileAllVariants();
+				for (auto* feature : Feature::GetFeatureList())
+					if (feature && feature->loaded)
+						feature->PrecompileAllVariants();
+				Util::PrecompileShaderVariant(L"Data\\Shaders\\ReflectionCensusCS.hlsl", std::vector<std::pair<const char*, const char*>>{}, "cs_5_0");  // F12's census
+				const auto [variantsMade, variantsQueued] = Util::ShaderObjectCounts();
+				logger::info("[Precompile] Game start: {} utility shader variants queued ({} made already), {:.0f} ms", variantsQueued, variantsMade,
+					std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - v0).count());
+			}
+			// NRD's shader objects (D3D11, from NRD's DXBC) for every denoiser the settings can select: SSRT's REBLUR pair, ray tracing's SIGMA.
+			if (globals::features::screenSpaceRayTracing.loaded) {
+				NRDReblurIntegration::Precompile(nrd::Denoiser::REBLUR_DIFFUSE, "REBLUR diffuse");
+				NRDReblurIntegration::Precompile(nrd::Denoiser::REBLUR_SPECULAR, "REBLUR specular");
+			}
+			if (globals::features::rayTracing.loaded)
+				NRDReblurIntegration::Precompile(nrd::Denoiser::SIGMA_SHADOW, "SIGMA");
 			if (globals::features::rayTracing.loaded)
 				globals::features::rayTracing.StartBackendEarly("the game start");
 		}
@@ -1184,7 +1207,7 @@ namespace Hooks
 								const double waited = globals::shaderCache->WaitForCompilation("Loading screen");
 								if (waited > 0.0)
 									Util::RuntimeCompile::NotePsoWait(waited, "the shader compile queue (loading screen)");
-							} else if (Util::ShaderPrefetch::Running()) {
+							} else if (globals::shaderCache->backgroundCompilation) {
 								run = false;  // a later main-menu frame (only after the skip key: the game start waited otherwise)
 							}
 						}

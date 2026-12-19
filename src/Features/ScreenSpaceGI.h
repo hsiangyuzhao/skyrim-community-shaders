@@ -47,6 +47,10 @@ public:
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	void CompileComputeShaders();
+	/// (54o) One round's shared defines, and every round as tasks of the one compile queue (the game start).
+	static std::vector<std::pair<const char*, const char*>> CommonDefines(int a_resolutionMode, bool a_temporal, bool a_gi, bool a_specularGI, bool a_contactAo);
+	virtual void PrecompileAllVariants() override;
+	static constexpr std::string_view kPassFiles[6] = { "prefilterDepths.cs.hlsl", "prefilterRadiance.cs.hlsl", "radianceDisocc.cs.hlsl", "gi.cs.hlsl", "blur.cs.hlsl", "upsample.cs.hlsl" };
 	bool ShadersOK();
 
 	void DrawSSGI();

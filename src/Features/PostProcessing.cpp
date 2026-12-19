@@ -1147,3 +1147,10 @@ void PostProcessing::InstallVanillaHDRHooks()
 	stl::write_vfunc<0x1, BlendRender<1>>(RE::VTABLE_BSImagespaceShaderHDRTonemapBlendCinematicFade[3]);
 	logger::info("[Post Processing] Hooked the game's HDR passes (44e)");
 }
+
+void PostProcessing::PrecompileAllVariants()
+{
+	for (auto& pipe : pipeline)
+		if (pipe)
+			pipe->PrecompileAllVariants();
+}

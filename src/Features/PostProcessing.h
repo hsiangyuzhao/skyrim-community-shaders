@@ -127,6 +127,7 @@ struct PostProcessing : Feature
 	std::array<std::unique_ptr<PostProcessFeature>, static_cast<size_t>(FeaturePipelineIndex::COUNT)> pipeline;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileAllVariants() override;  // (54o) every sub-effect's variants
 
 	virtual void SetupResources() override;
 	virtual void Reset() override;

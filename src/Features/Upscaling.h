@@ -381,6 +381,7 @@ public:
 
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the encode / upscale / refraction / underwater shaders and RCAS
+	virtual void PrecompileAllVariants() override;  // (54o) the encode pass of every upscale method, RCAS
 
 	// Static instances instead of singletons
 	static inline Streamline streamline;

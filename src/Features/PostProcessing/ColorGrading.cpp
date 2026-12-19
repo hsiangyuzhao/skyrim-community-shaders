@@ -796,50 +796,64 @@ void ColorGrading::ClearShaderCache()
 	CompileComputeShaders();
 }
 
-void ColorGrading::CompileComputeShaders()
+std::vector<ColorGrading::ShaderVariant> ColorGrading::ShaderVariants(int a_tonemapper)
 {
+	// (54o) One list for the compile and the game start's precompile of every tone mapper (PrecompileAllVariants). Slots: 0 apply, 1 LUT,
+	// 2 fused apply; in a native-HDR session 3 / 4 / 5 the HDR ones.
 	const auto& tonemappers = TonemapperInfo::GetTonemappers();
-
-	struct ShaderCompileInfo
-	{
-		winrt::com_ptr<ID3D11ComputeShader>* programPtr;
-		std::string_view filename;
-		std::vector<std::pair<const char*, const char*>> defines;
-		std::string entry = "main";
-	};
-
-	std::vector<ShaderCompileInfo>
-		shaderInfos = {
-			{ &colorgradingCS, "colorgrading.cs.hlsl", { { "TONEMAP_FUNC", tonemappers[tonemapperType].func_name.data() } }, "CSColorGrading" },
-			{ &lutgenCS, "colorgrading.cs.hlsl", { { "TONEMAP_FUNC", tonemappers[tonemapperType].func_name.data() } }, "CSLUTGen" }
-		};
-	// (44e) COD Bloom fused into the apply.
-	shaderInfos.push_back({ &colorgradingFusedCS, "colorgrading.cs.hlsl", { { "TONEMAP_FUNC", tonemappers[tonemapperType].func_name.data() }, { "BLOOM_FUSED", "" } }, "CSColorGrading" });
+	const auto& tm = tonemappers[std::clamp<int>(a_tonemapper, 0, static_cast<int>(tonemappers.size()) - 1)];
+	std::vector<ShaderVariant> variants;
+	std::vector<std::pair<std::string, std::string>> base = { { "TONEMAP_FUNC", std::string(tm.func_name) } };
 	// (47r) The RenoDX tone mappers: their library and the display-space rule, in every variant (only theirs).
-	const bool renodx = UsesRenoDX(tonemappers[tonemapperType].name);
-	if (renodx)
-		for (auto& info : shaderInfos)
-			info.defines.insert(info.defines.end(), { { "TONEMAP_RENODX", "" }, { "TONEMAP_DISPLAY_SPACE", "" } });
-
-	// (batch 43) The HDR variants only exist in a native-HDR session, so an SDR session compiles exactly
-	// what it did before.
+	const bool renodx = UsesRenoDX(tm.name);
+	auto withRenoDX = [&](std::vector<std::pair<std::string, std::string>> a_defines) {
+		if (renodx)
+			a_defines.insert(a_defines.end(), { { "TONEMAP_RENODX", "" }, { "TONEMAP_DISPLAY_SPACE", "" } });
+		return a_defines;
+	};
+	variants.push_back({ 0, withRenoDX(base), "CSColorGrading" });
+	variants.push_back({ 1, withRenoDX(base), "CSLUTGen" });
+	// (44e) COD Bloom fused into the apply.
+	{
+		auto fused = base;
+		fused.push_back({ "BLOOM_FUSED", "" });
+		variants.push_back({ 2, withRenoDX(fused), "CSColorGrading" });
+	}
+	// (batch 43) The HDR variants only exist in a native-HDR session, so an SDR session compiles exactly what it did before.
 	if (HDROutput::IsSession()) {
-		std::vector<std::pair<const char*, const char*>> hdrDefines = { { "TONEMAP_FUNC", tonemappers[tonemapperType].func_name.data() }, { "HDR_OUTPUT", "" } };
-		if (tonemappers[tonemapperType].name == "GT7"sv)
+		std::vector<std::pair<std::string, std::string>> hdrDefines = base;
+		hdrDefines.push_back({ "HDR_OUTPUT", "" });
+		if (tm.name == "GT7"sv)
 			hdrDefines.push_back({ "TONEMAP_GT7", "" });  // (44a) GT7's Native form lives in ColorGrading()
 		if (renodx)
 			hdrDefines.insert(hdrDefines.end(), { { "TONEMAP_RENODX", "" }, { "TONEMAP_DISPLAY_SPACE", "" } });  // (47r)
-		shaderInfos.push_back({ &colorgradingHdrCS, "colorgrading.cs.hlsl", hdrDefines, "CSColorGrading" });
-		shaderInfos.push_back({ &lutgenHdrCS, "colorgrading.cs.hlsl", hdrDefines, "CSLUTGen" });
+		variants.push_back({ 3, hdrDefines, "CSColorGrading" });
+		variants.push_back({ 4, hdrDefines, "CSLUTGen" });
 		auto fusedDefines = hdrDefines;
 		fusedDefines.push_back({ "BLOOM_FUSED", "" });
-		shaderInfos.push_back({ &colorgradingHdrFusedCS, "colorgrading.cs.hlsl", fusedDefines, "CSColorGrading" });
+		variants.push_back({ 5, fusedDefines, "CSColorGrading" });
 	}
+	return variants;
+}
 
-	for (auto& info : shaderInfos) {
-		auto path = std::filesystem::path("Data\\Shaders\\PostProcessing\\ColorGrading") / info.filename;
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0", info.entry.c_str())))
-			info.programPtr->attach(rawPtr);
+void ColorGrading::PrecompileAllVariants()
+{
+	// (54o) Every tone mapper's shaders at the game start (the one compile queue): a tone mapper picked in the menu takes made objects.
+	const int count = static_cast<int>(TonemapperInfo::GetTonemappers().size());
+	for (int type = 0; type < count; ++type)
+		for (const auto& v : ShaderVariants(type))
+			Util::PrecompileShaderVariant(L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.cs.hlsl", v.defines, "cs_5_0", v.entry);
+}
+
+void ColorGrading::CompileComputeShaders()
+{
+	winrt::com_ptr<ID3D11ComputeShader>* slots[] = { &colorgradingCS, &lutgenCS, &colorgradingFusedCS, &colorgradingHdrCS, &lutgenHdrCS, &colorgradingHdrFusedCS };
+	for (const auto& v : ShaderVariants(tonemapperType)) {
+		std::vector<std::pair<const char*, const char*>> defines;
+		for (const auto& [n, value] : v.defines)
+			defines.push_back({ n.c_str(), value.c_str() });
+		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\PostProcessing\\ColorGrading\\colorgrading.cs.hlsl", defines, "cs_5_0", v.entry)))
+			slots[v.slot]->attach(rawPtr);
 	}
 
 	recompileFlag = false;

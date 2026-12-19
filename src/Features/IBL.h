@@ -111,6 +111,7 @@ public:
 	bool followDebugCompileFailed = false;
 	bool followViewCompileFailed = false;
 	ID3D11ComputeShader* GetDiffuseIBLFollowLocalCS(bool a_debug);
+	virtual void PrecompileAllVariants() override;  // (54o) the Follow Local debug variant and the validity map
 
 	/// (53ab) Readout (Image Based Lighting > Diagnostics, F12 "sky_light.ibl.follow", F7 header): this frame's diffuse integrand of each probe
 	/// split by source and direction group (IBL_FOLLOW_DEBUG, only while wanted), read back every 30 frames without waiting.

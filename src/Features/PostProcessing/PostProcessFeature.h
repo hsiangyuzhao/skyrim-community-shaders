@@ -39,6 +39,8 @@ struct PostProcessFeature
 	/// it into SetupResources would put a multi-hundred-millisecond stall on the exact frame
 	/// where the user ticks a checkbox, every time they tick it.
 	virtual void SetupShaders() {}
+	/// (54o) Every shader variant its settings can reach (Feature::PrecompileAllVariants). Default: nothing (SetupShaders makes its only ones).
+	virtual void PrecompileAllVariants() {}
 
 	/// @brief Release everything SetupResources() allocated, and nothing else.
 	///

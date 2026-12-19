@@ -2167,7 +2167,8 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
-		NoteShaderCompile(a_path, nullptr, a_name);  // (S3.3) prewarm / loading / menu / visible / diagnostic
+		if (!Util::ShaderObjectMade(a_path, {}, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
+			NoteShaderCompile(a_path, nullptr, a_name);     // (S3.3) prewarm / loading / menu / visible / diagnostic
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, {}, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
@@ -2215,7 +2216,7 @@ void RayTracing::Disable(Status a_status, std::string a_reason)
 bool RayTracing::BeginDeferredStart(const char* a_where)
 {
 	// (54o) The deferred start: Initialize makes the device, queue, lists, fence and root signatures here (milliseconds) and queues the pipeline
-	// states for its worker threads; the backend becomes ready when PollPipelines publishes them (EnsureBackend).
+	// states as tasks of the compile queue; the backend becomes ready when PollPipelines publishes them (EnsureBackend).
 	backendTried = true;
 	bgStartWhere = a_where;
 	bgStartQpc = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -2236,8 +2237,7 @@ bool RayTracing::BeginDeferredStart(const char* a_where)
 		backend.Shutdown(false);
 		return false;
 	}
-	logger::info("[RayTracing] (54o) Start Ray Tracing at the Main Menu: started at {} ({} pipeline states on {} worker threads)", a_where,
-		backend.GetStartTimings().total, backend.GetStartTimings().workers);
+	logger::info("[RayTracing] (54o) Deferred start at {}: {} pipeline states in the compile queue", a_where, backend.GetStartTimings().total);
 	return true;
 }
 
@@ -2274,11 +2274,20 @@ bool RayTracing::EnsureBackend()
 	// Behind a loading screen the game start's waiting rule applies (it waits for what is left, unless the skip key was pressed); anywhere else
 	// nothing waits and nothing is compiled on the frame: it goes on without ray tracing (Waiting) and is counted as late.
 	const bool behindLoadingScreen = loadingOpen.load() || phase == Phase::Loading;
+	auto* ui = globals::game::ui;
+	const bool mainMenuOpen = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
 	if (!backend.PipelinesPending() && !backendTried) {
-		// Not started at the game start (ray tracing switched on later, Try Again): the same deferred start, now.
-		auto* ui = globals::game::ui;
-		const bool mainMenu = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
-		if (!BeginDeferredStart(behindLoadingScreen ? "a loading screen" : mainMenu ? "the main menu" : globals::menu && globals::menu->IsEnabled ? "a frame with F11 open" : "a visible frame"))
+		// Not started at the game start (ray tracing switched on later, Try Again). The start makes the device and its root signatures on this
+		// thread (tasks of the compile queue it waits for): never on a visible frame (F11 open included). There the backend stays off with a
+		// status line and starts behind the next loading screen (or on a main-menu frame: Hooks.cpp's StartBackendEarly).
+		if (!behindLoadingScreen && !mainMenuOpen) {
+			if (status != Status::Unavailable && status != Status::Failed) {
+				status = Status::Waiting;
+				statusReason = "starts behind the next loading screen (its root signatures and pipeline states are never made on a visible frame)";
+			}
+			return false;
+		}
+		if (!BeginDeferredStart(behindLoadingScreen ? "a loading screen" : "the main menu"))
 			return false;
 	}
 	if (backend.PipelinesPending()) {
@@ -2288,7 +2297,8 @@ bool RayTracing::EnsureBackend()
 			if (waited > 0.0)
 				Util::RuntimeCompile::NotePsoWait(waited, "the compile queue (ray tracing pipeline states)");
 		}
-		const auto poll = backend.PollPipelines(false, reason);
+		// A refused pipeline is made again (the old synchronous way, tasks this thread waits for) only behind a loading screen or at the main menu.
+		const auto poll = backend.PollPipelines(false, reason, behindLoadingScreen || mainMenuOpen);
 		if (poll == RayTracingRT::Backend::PipelinePoll::kFailed) {
 			status = Status::Unavailable;
 			statusReason = reason;
@@ -2296,9 +2306,7 @@ bool RayTracing::EnsureBackend()
 			return false;
 		}
 		if (poll == RayTracingRT::Backend::PipelinePoll::kPending) {
-			auto* ui = globals::game::ui;
-			const bool mainMenu = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
-			if (!mainMenu && !behindLoadingScreen) {  // behind a loading screen only after the skip key: not a late frame
+			if (!mainMenuOpen && !behindLoadingScreen) {  // behind a loading screen only after the skip key: not a late frame
 				++bgLateFrames;
 				bgLateLast = globals::menu && globals::menu->IsEnabled ? "F11 open" : "visible frame";
 				if (bgLateFrames <= 3 || std::has_single_bit(bgLateFrames))
@@ -2452,7 +2460,6 @@ bool RayTracing::EnsureDenoiser(bool a_half)
 ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name, const char* a_define)
 {
 	if (!a_shader) {
-		NoteShaderCompile(a_path, a_define, a_name);  // (S3.3)
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (a_define) {
 			// (45l) Several defines separated by ','.
@@ -2469,6 +2476,8 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 			for (const auto& part : parts)
 				defines.emplace_back(part.c_str(), "");
 		}
+		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
+			NoteShaderCompile(a_path, a_define, a_name);        // (S3.3)
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);

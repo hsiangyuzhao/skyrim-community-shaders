@@ -1,6 +1,7 @@
 // (S3.3) RT refactor S3.3, the schedule service (spec-s33, s33-definitions): the runtime deadline check of the step table
 // (Features/RayTracing/ScheduleSteps.h). Nothing here reorders work: today's order already meets every deadline (the table's
 // static_asserts); this counts and reports a step that finished after its consumer, or whose cross-queue wait is missing.
+#include <set>
 #include "RayTracing.h"
 
 #include "Features/RayTracing/DenoiseRoute.h"
@@ -321,6 +322,85 @@ bool RayTracing::PrewarmCompile(Prewarm::Id a_id)
 	return (defines.empty() ? GetShader(slot, path.c_str(), label.c_str()) : GetShaderDefined(slot, path.c_str(), label.c_str(), defines.c_str())) != nullptr;
 }
 
+void RayTracing::PrecompileAllVariants()
+{
+	// (54o) Every D3D11 shader of the ray tracer any setting, runtime state or debug view reaches, at the game start (the one compile queue:
+	// Util::PrecompileShaderVariant; the getters below take the made objects): the prewarm table (every row, not only the current settings'
+	// keys), its diagnostic rows (the overlays, the RTAO capture pack), the contract and water surface shaders, the background (async) ones,
+	// and the point chain's passes over its whole input domain (both denoisers x every combination of its settings x the 256 runtime inputs x
+	// telemetry x the point debug views; the failure latches off: their rungs are the failure ladder's). Same file and define strings as the
+	// getters (GetShader / GetShaderDefined split the list at ',' with empty values).
+	const auto t0 = std::chrono::steady_clock::now();
+	auto variant = [](std::string_view a_file, std::string_view a_defines, const char* a_target = "cs_5_0", const char* a_entry = "main") {
+		std::wstring path = L"Data\\Shaders\\RayTracing\\";
+		for (const char c : a_file)
+			path.push_back(static_cast<wchar_t>(c));
+		std::vector<std::pair<std::string, std::string>> defines;
+		for (std::size_t start = 0; start <= a_defines.size();) {
+			const std::size_t comma = a_defines.find(',', start);
+			const std::size_t end = comma == std::string_view::npos ? a_defines.size() : comma;
+			if (end > start)
+				defines.emplace_back(std::string(a_defines.substr(start, end - start)), std::string());
+			start = end + 1;
+		}
+		Util::PrecompileShaderVariant(path.c_str(), defines, a_target, a_entry);
+	};
+	for (const auto& row : Prewarm::kRows)
+		variant(row.file, row.defines);
+	for (const auto& row : Prewarm::kExcluded)
+		if (row.file != "WaterSurfaceDraw.hlsl")
+			variant(row.file, row.defines);
+	variant("WaterSurfaceDraw.hlsl", "", "vs_5_0", "VSMain");
+	variant("WaterSurfaceDraw.hlsl", "", "ps_5_0", "PSMain");
+	// The background (AsyncComputeShader) ones: the same requests as PollAsyncShader's callers.
+	variant("AONormalPrepCS.hlsl", "RT_REFLECT");
+	variant("WaterPrepCS.hlsl", "RT_REFLECT_WATER");
+	for (const char* file : { "MaterialCopyCS.hlsl", "ReflectReprojectCS.hlsl", "ReflectShadeCS.hlsl", "ReflectDebugCS.hlsl" })
+		variant(file, "");
+	// The point chain's fixed pre-passes (PointV2PassShader's members).
+	variant("PointWideTilesCS.hlsl", "");
+	variant("PointWideTilesCS.hlsl", "PL_TILE_DILATE");
+	variant("PointTapPackCS.hlsl", "");
+	variant("PointTileClassCS.hlsl", "");
+	variant("PointTileClassCS.hlsl", "PL_TILE_DILATE_H");
+	variant("PointTileClassCS.hlsl", "PL_TILE_DILATE_V");
+	// The main / Stab / Fix passes: every plan of the domain (distinct file + defines only).
+	std::set<std::string> seen;
+	std::uint32_t plans = 0;
+	for (const int mode : { kPointV2, kPointRR }) {
+		for (std::uint32_t s = 0; s < 64u; ++s) {
+			PointV2Plan::In base;
+			base.mode = mode;
+			base.tileClass = (s & 1u) != 0;
+			base.entry = (s & 2u) != 0;
+			base.antiLag = (s & 4u) != 0;
+			base.fixPerf = (s & 8u) != 0;
+			base.ringFix = (s & 16u) != 0;
+			base.followOpening = (s & 32u) != 0;
+			for (std::uint32_t bits = 0; bits < Prewarm::kPointRuntimeCombos; ++bits) {
+				for (const bool tel : { false, true }) {
+					for (int view = 0; view < 3; ++view) {
+						base.tel = tel;
+						PointV2Plan::In in = Prewarm::PointInput(base, mode, bits, false);
+						in.debug = view != 0;
+						in.debugMoving = view == 2;
+						const PointV2Plan::Plan plan = PointV2Plan::Build(in);
+						++plans;
+						for (const auto& pass : plan.passes) {
+							if (pass.shader != PointV2Plan::Shader::kMain && pass.shader != PointV2Plan::Shader::kStab && pass.shader != PointV2Plan::Shader::kFix)
+								continue;
+							if (seen.insert(pass.file + "|" + pass.defines).second)
+								variant(pass.file, pass.defines);
+						}
+					}
+				}
+			}
+		}
+	}
+	logger::info("[Precompile] Ray tracing D3D11 shaders: {} table rows, {} diagnostic / outside rows, {} point-chain passes from {} plans ({:.0f} ms to plan)",
+		Prewarm::kRows.size(), Prewarm::kExcluded.size(), seen.size(), plans,
+		std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
 void RayTracing::PrewarmPointPlans(const Prewarm::View& a_view, std::uint32_t& io_m, std::uint32_t& io_n)
 {
 	// (G-f, G-g) Every route the settings reach x every runtime input (Prewarm::PointInput): planned, its shaders compiled, the S3.2 failure

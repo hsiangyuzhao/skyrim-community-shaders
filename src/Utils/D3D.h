@@ -19,6 +19,22 @@ namespace Util
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program = "main");
 
 	/**
+	 * @brief (54o) Every shader object CompileShader and AsyncComputeShader make is kept for the session (keyed by file, target, entry, the
+	 * defines in name order and the global compile environment), so a getter asked again (a settings change, a render-size change, a feature
+	 * switched on) takes the made object: no compile, no disk read, nothing on its frame. PrecompileShaderVariant fills it ahead: one task of
+	 * the one compile queue (the ShaderCache's) per variant, at the game start, for every variant the settings, the upscaler modes and the
+	 * debug views can reach (each feature's PrecompileAllVariants). ClearShaderObjects empties it (Clear Shader Cache).
+	 */
+	void PrecompileShaderVariant(const wchar_t* a_path, const std::vector<std::pair<std::string, std::string>>& a_defines, const char* a_target, const char* a_entry = "main");
+	/// Same, from the getters' own define lists.
+	void PrecompileShaderVariant(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main");
+	/// The object for exactly this request is made (CompileShader would return it without compiling).
+	[[nodiscard]] bool ShaderObjectMade(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main");
+	void ClearShaderObjects();
+	/// Objects kept / variants queued so far (the status line).
+	[[nodiscard]] std::pair<std::size_t, std::size_t> ShaderObjectCounts();
+
+	/**
 	 * @brief (48e) A cs_5_0 shader compiled by CompileShader (disk cache included) on a background thread.
 	 *
 	 * Request() starts the compile (once per path + defines; another key forgets the old job) and returns at once. Poll() never
@@ -66,8 +82,8 @@ namespace Util
 
 	/**
 	 * @brief (54o) CompileShader's precompile: every request CompileShader (and AsyncComputeShader) serves is recorded once in
-	 * Data/ShaderCache/CompileShader/manifest.txt; at the next start the recorded requests are compiled into the disk cache as tasks of the one
-	 * compile queue (the ShaderCache's: SIE::ShaderCache::SubmitWork; bytecode only: no D3D11 object, no feature state), so the main-menu precompile and every getter
+	 * Data/ShaderCache/CompileShader/manifest.txt; at the next start the recorded requests are made as tasks of the one
+	 * compile queue (the ShaderCache's: PrecompileShaderVariant; compiled into the disk cache, the object kept for the session), so the main-menu precompile and every getter
 	 * afterwards read the cache. The game start waits for them with every other compile (one progress bar).
 	 *
 	 * Precedent: UE's FShaderPipelineCache (record the pipelines a run uses, precompile them in background batches on the next start).
@@ -76,7 +92,6 @@ namespace Util
 	namespace ShaderPrefetch
 	{
 		void Start();
-		[[nodiscard]] bool Running();
 		/// One line for the log / status: requests, compiled, already cached, failed, ms.
 		[[nodiscard]] std::string Summary();
 	}

@@ -21,6 +21,9 @@ public:
 
 	// identifier is an arbitrary uint32 tag for this denoiser (e.g. 0)
 	bool Init(uint32_t halfWidth, uint32_t halfHeight, nrd::Denoiser denoiser, uint32_t identifier);
+	/// (54o) The game start's precompile: every shader object of a_denoiser as tasks of the one compile queue (the ShaderCache's), kept for the
+	/// session and shared by every instance (CreatePipelines takes them). Returns the number queued.
+	static std::uint32_t Precompile(nrd::Denoiser a_denoiser, const char* a_label);
 	void Shutdown();
 
 	// Call when the render resolution changes (half-res width/height)

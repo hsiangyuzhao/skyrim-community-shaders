@@ -141,6 +141,14 @@ public:
 	 */
 	virtual void PrecompileLazy() {}
 
+	/**
+	 * (54o) Every variant of the feature's own shaders the settings, the upscaler / render-size modes and the debug views can reach, as tasks
+	 * of the one compile queue (Util::PrecompileShaderVariant: compiled and the object kept for the session), at the game start behind the
+	 * one progress bar. A getter asked later (a settings change) takes the made object: nothing is compiled on its frame. Default: nothing
+	 * (a feature whose shaders take no settings-dependent defines: SetupResources / PrecompileLazy make its only variant).
+	 */
+	virtual void PrecompileAllVariants() {}
+
 	static const std::vector<Feature*>& GetFeatureList();
 
 	// Feature utility functions

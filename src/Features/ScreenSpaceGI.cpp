@@ -722,6 +722,54 @@ void ScreenSpaceGI::ClearShaderCache()
 	CompileComputeShaders();
 }
 
+std::vector<std::pair<const char*, const char*>> ScreenSpaceGI::CommonDefines(int a_resolutionMode, bool a_temporal, bool a_gi, bool a_specularGI, bool a_contactAo)
+{
+	// (54o) The permutation defines of one compile round (CompileComputeShaders) and of the game start's precompile of every round.
+	std::vector<std::pair<const char*, const char*>> defines;
+	if (REL::Module::IsVR())
+		defines.push_back({ "VR", "" });
+	if (a_resolutionMode == 1)
+		defines.push_back({ "HALF_RES", "" });
+	if (a_resolutionMode == 2)
+		defines.push_back({ "QUARTER_RES", "" });
+	if (a_temporal)
+		defines.push_back({ "TEMPORAL_DENOISER", "" });
+	if (a_gi)
+		defines.push_back({ "GI", "" });
+	if (a_specularGI)
+		defines.push_back({ "GI_SPECULAR", "" });
+	// Only upsample.cs.hlsl reads this; contactAo.cs.hlsl derives its own composite gate from
+	// the resolution defines instead. Handed to the whole set rather than to one entry because
+	// an unreferenced macro changes no bytecode, and singling out one shader here has been the
+	// source of more mistakes in this file than it has saved lines.
+	if (a_contactAo)
+		defines.push_back({ "CONTACT_AO", "" });
+	return defines;
+}
+
+void ScreenSpaceGI::PrecompileAllVariants()
+{
+	// (54o) Every compile round the settings can reach (Resolution x Temporal Denoiser x GI x Specular GI x Contact AO), at the game start
+	// (the one compile queue): a settings change takes made objects.
+	auto path = [](std::string_view a_file) { return (std::filesystem::path("Data\\Shaders\\ScreenSpaceGI") / a_file).wstring(); };
+	for (int resolution = 0; resolution <= 2; ++resolution)
+		for (const bool temporal : { false, true })
+			for (const bool gi : { false, true })
+				for (const bool specular : { false, true })
+					for (const bool contactAo : { false, true }) {
+						const auto common = CommonDefines(resolution, temporal, gi, specular, contactAo);
+						if (contactAo)
+							Util::PrecompileShaderVariant(path("contactAo.cs.hlsl").c_str(), common, "cs_5_0");
+						for (std::size_t pass = 0; pass < std::size(kPassFiles); ++pass) {
+							std::vector<std::pair<const char*, const char*>> defines;
+							if (pass == 0)
+								defines.push_back({ "LINEAR_FILTER", "" });
+							defines.insert(defines.end(), common.begin(), common.end());
+							Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), defines, "cs_5_0");
+						}
+					}
+}
+
 void ScreenSpaceGI::CompileComputeShaders()
 {
 	// (batch 37b, C-2) What this round compiles GI for. DrawSSGI decides the IL-only skips from
@@ -770,26 +818,7 @@ void ScreenSpaceGI::CompileComputeShaders()
 	// which upsample.cs.hlsl uses to decide whether to read a texture only contactAo.cs.hlsl
 	// writes. A round that gave the two different answers would bind an unwritten SRV.
 	auto commonDefines = [this](bool contactAo) {
-		std::vector<std::pair<const char*, const char*>> defines;
-		if (REL::Module::IsVR())
-			defines.push_back({ "VR", "" });
-		if (settings.ResolutionMode == 1)
-			defines.push_back({ "HALF_RES", "" });
-		if (settings.ResolutionMode == 2)
-			defines.push_back({ "QUARTER_RES", "" });
-		if (settings.EnableTemporalDenoiser)
-			defines.push_back({ "TEMPORAL_DENOISER", "" });
-		if (settings.EnableGI)
-			defines.push_back({ "GI", "" });
-		if (settings.EnableExperimentalSpecularGI)
-			defines.push_back({ "GI_SPECULAR", "" });
-		// Only upsample.cs.hlsl reads this; contactAo.cs.hlsl derives its own composite gate from
-		// the resolution defines instead. Handed to the whole set rather than to one entry because
-		// an unreferenced macro changes no bytecode, and singling out one shader here has been the
-		// source of more mistakes in this file than it has saved lines.
-		if (contactAo)
-			defines.push_back({ "CONTACT_AO", "" });
-		return defines;
+		return CommonDefines(settings.ResolutionMode, settings.EnableTemporalDenoiser, settings.EnableGI, settings.EnableExperimentalSpecularGI, contactAo);
 	};
 
 	// (contact AO) Resolved first, and the answer drives the shared define, so contact AO can
@@ -817,12 +846,12 @@ void ScreenSpaceGI::CompileComputeShaders()
 
 	std::vector<ShaderCompileInfo>
 		shaderInfos = {
-			{ &prefilterDepthsCompute, "prefilterDepths.cs.hlsl", { { "LINEAR_FILTER", "" } } },
-			{ &prefilterRadianceCompute, "prefilterRadiance.cs.hlsl", {} },
-			{ &radianceDisoccCompute, "radianceDisocc.cs.hlsl", {} },
-			{ &giCompute, "gi.cs.hlsl", {} },
-			{ &blurCompute, "blur.cs.hlsl", {} },
-			{ &upsampleCompute, "upsample.cs.hlsl", {} },
+			{ &prefilterDepthsCompute, kPassFiles[0], { { "LINEAR_FILTER", "" } } },
+			{ &prefilterRadianceCompute, kPassFiles[1], {} },
+			{ &radianceDisoccCompute, kPassFiles[2], {} },
+			{ &giCompute, kPassFiles[3], {} },
+			{ &blurCompute, kPassFiles[4], {} },
+			{ &upsampleCompute, kPassFiles[5], {} },
 		};
 
 	for (auto& info : shaderInfos) {

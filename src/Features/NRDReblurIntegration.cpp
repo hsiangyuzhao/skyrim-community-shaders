@@ -4,10 +4,14 @@
 #include "Utils/D3D.h"
 #include "Utils/DenoiserTimers.h"
 #include "Utils/RuntimeCompile.h"  // (54o)
+#include "ShaderCache.h"           // (54o) the one compile queue
 #include "Features/Upscaling.h"  // (46p) Save GPU Memory switches
 
 #include <algorithm>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
@@ -474,11 +478,84 @@ void NRDReblurIntegration::DestroyValidationTexture()
 	m_validationEnabled = false;
 }
 
+namespace
+{
+	// (54o) NRD's shader objects, made once per session by tasks of the one compile queue (the ShaderCache's) at the game start, and shared by
+	// every instance (REBLUR diffuse / specular, SIGMA): an instance made again for a new render size finds them made. Keyed by the DXBC's
+	// content (FNV-1a 64 and size), so it does not depend on where NRD keeps its bytecode.
+	struct NrdShaderCache
+	{
+		std::mutex mutex;
+		std::unordered_map<std::uint64_t, winrt::com_ptr<ID3D11ComputeShader>> shaders;
+	};
+	NrdShaderCache& Cache()
+	{
+		static NrdShaderCache* cache = new NrdShaderCache();  // never destroyed (a task may still run at process exit)
+		return *cache;
+	}
+	std::uint64_t DxbcKey(const void* a_code, std::size_t a_size)
+	{
+		std::uint64_t h = 1469598103934665603ull;
+		const auto* p = static_cast<const std::uint8_t*>(a_code);
+		for (std::size_t i = 0; i < a_size; ++i)
+			h = (h ^ p[i]) * 1099511628211ull;
+		return h ^ (static_cast<std::uint64_t>(a_size) << 1);
+	}
+	winrt::com_ptr<ID3D11ComputeShader> Cached(std::uint64_t a_key)
+	{
+		auto& c = Cache();
+		std::scoped_lock lock(c.mutex);
+		const auto it = c.shaders.find(a_key);
+		return it != c.shaders.end() ? it->second : nullptr;
+	}
+	bool MakeShader(std::uint64_t a_key, const std::vector<std::uint8_t>& a_code)
+	{
+		winrt::com_ptr<ID3D11ComputeShader> shader;
+		if (FAILED(globals::d3d::device->CreateComputeShader(a_code.data(), a_code.size(), nullptr, shader.put())) || !shader)
+			return false;
+		auto& c = Cache();
+		std::scoped_lock lock(c.mutex);
+		c.shaders.emplace(a_key, std::move(shader));
+		return true;
+	}
+}
+
+std::uint32_t NRDReblurIntegration::Precompile(nrd::Denoiser a_denoiser, const char* a_label)
+{
+	// A throw-away instance only to read the pipelines' DXBC (CPU only; no D3D11 object), then one task per shader not made yet.
+	nrd::DenoiserDesc denoiserDesc{ 0, a_denoiser };
+	nrd::InstanceCreationDesc desc{};
+	desc.denoisers = &denoiserDesc;
+	desc.denoisersNum = 1;
+	nrd::Instance* instance = nullptr;
+	if (nrd::CreateInstance(desc, instance) != nrd::Result::SUCCESS || !instance) {
+		logger::warn("[Precompile] NRD {}: CreateInstance failed; its shaders are made when it starts", a_label);
+		return 0;
+	}
+	const auto& instanceDesc = *nrd::GetInstanceDesc(*instance);
+	std::uint32_t queued = 0;
+	for (uint32_t i = 0; i < instanceDesc.pipelinesNum; i++) {
+		const auto& dxbc = instanceDesc.pipelines[i].computeShaderDXBC;
+		if (!dxbc.bytecode || !dxbc.size)
+			continue;
+		const std::uint64_t key = DxbcKey(dxbc.bytecode, static_cast<std::size_t>(dxbc.size));
+		if (Cached(key))
+			continue;
+		const auto* bytes = static_cast<const std::uint8_t*>(dxbc.bytecode);
+		std::vector<std::uint8_t> code(bytes, bytes + dxbc.size);
+		globals::shaderCache->SubmitWork(SIE::ShaderCompilationTask::Kind::Utility, std::format("NRD {} shader {}", a_label, i), 50.0,
+			[key, code = std::move(code)]() { return MakeShader(key, code); });
+		++queued;
+	}
+	nrd::DestroyInstance(*instance);
+	logger::info("[Precompile] NRD {}: {} shader objects queued", a_label, queued);
+	return queued;
+}
+
 void NRDReblurIntegration::CreatePipelines()
 {
-	// (54o) One record for the whole set (NRD's precompiled DXBC; the driver still compiles each shader object).
-	Util::RuntimeCompile::Scope compileScope(Util::RuntimeCompile::Kind::kD3D11Create, std::format("NRD pipelines ({} shaders)", nrd::GetInstanceDesc(*m_instance)->pipelinesNum));
-	auto device = globals::d3d::device;
+	// (54o) The shader objects come from the session cache (made by the game start's precompile, Precompile); one missing (a precompile that
+	// did not run) is made as a task of the one compile queue that this thread waits for, recorded by RuntimeCompile.
 	const auto& instanceDesc = *nrd::GetInstanceDesc(*m_instance);
 
 	m_pipelines.resize(instanceDesc.pipelinesNum);
@@ -488,7 +565,17 @@ void NRDReblurIntegration::CreatePipelines()
 		const auto& dxbc = pipeline.computeShaderDXBC;
 		if (!dxbc.bytecode || !dxbc.size)
 			continue;
-		DX::ThrowIfFailed(device->CreateComputeShader(dxbc.bytecode, static_cast<SIZE_T>(dxbc.size), nullptr, m_pipelines[i].put()));
+		const std::uint64_t key = DxbcKey(dxbc.bytecode, static_cast<std::size_t>(dxbc.size));
+		m_pipelines[i] = Cached(key);
+		if (!m_pipelines[i]) {
+			Util::RuntimeCompile::Scope compileScope(Util::RuntimeCompile::Kind::kD3D11Create, std::format("NRD shader {} (not precompiled)", i));
+			const auto* bytes = static_cast<const std::uint8_t*>(dxbc.bytecode);
+			const std::vector<std::uint8_t> code(bytes, bytes + dxbc.size);
+			globals::shaderCache->RunWork(SIE::ShaderCompilationTask::Kind::Utility, std::format("NRD shader {}", i), [&]() { return MakeShader(key, code); });
+			m_pipelines[i] = Cached(key);
+			if (!m_pipelines[i])
+				DX::ThrowIfFailed(E_FAIL);
+		}
 
 		// (batch 36e) Group size for the overlay's coverage column. Read once here; a failed
 		// reflection only leaves the column at "groups x ?" and touches nothing else.

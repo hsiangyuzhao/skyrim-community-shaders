@@ -482,8 +482,134 @@ namespace Util
 		}
 	}
 
+	namespace
+	{
+		// (54o) The session's shader objects (see D3D.h). Never destroyed (a task may still be running at process exit).
+		struct ObjectCache
+		{
+			std::mutex mutex;
+			std::unordered_map<std::string, winrt::com_ptr<ID3D11DeviceChild>> objects;
+			std::unordered_set<std::string> queued;  // keys handed to the queue (made or not yet)
+		};
+		ObjectCache& Objects()
+		{
+			static ObjectCache* cache = new ObjectCache();
+			return *cache;
+		}
+
+		std::string ObjectKey(const CompileEnv& a_env, const wchar_t* a_path, std::vector<std::pair<std::string, std::string>> a_defines, const char* a_target, const char* a_entry)
+		{
+			std::sort(a_defines.begin(), a_defines.end());
+			std::string key = WStringToString(a_path);
+			key += std::format("|{}|{}|{}{}|", a_target ? a_target : "", a_entry ? a_entry : "", a_env.vr ? "vr" : "", a_env.developer ? "dev" : "");
+			for (const auto& [n, v] : a_defines)
+				key += n + "=" + v + ";";
+			key += "|";
+			for (const auto& [n, v] : a_env.defines)
+				key += n + "=" + v + ";";
+			return key;
+		}
+
+		std::vector<std::pair<std::string, std::string>> OwnedDefines(const std::vector<std::pair<const char*, const char*>>& a_defines)
+		{
+			std::vector<std::pair<std::string, std::string>> owned;
+			for (const auto& [n, v] : a_defines)
+				if (n && *n)
+					owned.emplace_back(n, v ? v : "");
+			return owned;
+		}
+
+		winrt::com_ptr<ID3D11DeviceChild> FindObject(const std::string& a_key)
+		{
+			auto& c = Objects();
+			std::scoped_lock lock(c.mutex);
+			const auto it = c.objects.find(a_key);
+			return it != c.objects.end() ? it->second : nullptr;
+		}
+
+		void KeepObject(const std::string& a_key, ID3D11DeviceChild* a_object)
+		{
+			if (!a_object)
+				return;
+			winrt::com_ptr<ID3D11DeviceChild> kept;
+			kept.copy_from(a_object);
+			auto& c = Objects();
+			std::scoped_lock lock(c.mutex);
+			c.objects.emplace(a_key, std::move(kept));
+			c.queued.insert(a_key);
+		}
+	}
+
+	void PrecompileShaderVariant(const wchar_t* a_path, const std::vector<std::pair<std::string, std::string>>& a_defines, const char* a_target, const char* a_entry)
+	{
+		const CompileEnv env = CaptureCompileEnv();
+		std::string key = ObjectKey(env, a_path, a_defines, a_target, a_entry);
+		{
+			auto& c = Objects();
+			std::scoped_lock lock(c.mutex);
+			if (!c.queued.insert(key).second)
+				return;  // made, or already a task
+		}
+		std::wstring path(a_path);
+		std::string target(a_target ? a_target : "");
+		std::string entry(a_entry ? a_entry : "main");
+		auto run = [env, key, path, defines = a_defines, target, entry]() {
+			std::vector<std::pair<const char*, const char*>> macros;
+			for (const auto& [n, v] : defines)
+				macros.push_back({ n.c_str(), v.c_str() });
+			Bytecode bytecode = CompileBytecode(env, path.c_str(), macros, target.c_str(), entry.c_str(), false);
+			if (!bytecode.blob)
+				return false;
+			ID3D11DeviceChild* object = nullptr;
+			const HRESULT hr = CreateFromBytecode(bytecode, env, path.c_str(), macros, target.c_str(), entry.c_str(), &object);
+			if (FAILED(hr) || !object) {
+				if (object)
+					object->Release();
+				return false;
+			}
+			KeepObject(key, object);
+			object->Release();
+			return true;
+		};
+		const std::string name = std::format("{} {}", WStringToString(std::filesystem::path(a_path).filename().wstring()), target);
+		if (globals::shaderCache)
+			globals::shaderCache->SubmitWork(SIE::ShaderCompilationTask::Kind::Utility, name, 400.0, std::move(run));
+		else
+			run();
+	}
+
+	void PrecompileShaderVariant(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
+	{
+		PrecompileShaderVariant(a_path, OwnedDefines(a_defines), a_target, a_entry);
+	}
+
+	bool ShaderObjectMade(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
+	{
+		return FindObject(ObjectKey(CaptureCompileEnv(), a_path, OwnedDefines(a_defines), a_target, a_entry)) != nullptr;
+	}
+
+	void ClearShaderObjects()
+	{
+		auto& c = Objects();
+		std::scoped_lock lock(c.mutex);
+		c.objects.clear();
+		c.queued.clear();
+	}
+
+	std::pair<std::size_t, std::size_t> ShaderObjectCounts()
+	{
+		auto& c = Objects();
+		std::scoped_lock lock(c.mutex);
+		return { c.objects.size(), c.queued.size() };
+	}
+
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
 	{
+		// (54o) A made object (the precompile, or an earlier request): no compile, nothing recorded.
+		const CompileEnv objectEnv = CaptureCompileEnv();
+		const std::string objectKey = ObjectKey(objectEnv, FilePath, OwnedDefines(Defines), ProgramType, Program);
+		if (auto made = FindObject(objectKey))
+			return made.detach();  // the caller's reference
 		EngineTiming::CompileTimer compileTimer;  // (46n) billed to the pass that asked for it (F7 trace pass_block "s")
 		// (54o) Every request counted by when it happens (RuntimeCompile) and recorded for the next start's precompile (ShaderPrefetch).
 		RuntimeCompile::Scope compileScope(RuntimeCompile::Kind::kFxc, std::format("{} [{}]", WStringToString(std::filesystem::path(FilePath).filename().wstring()),
@@ -509,19 +635,24 @@ namespace Util
 		// the device produced (null on failure).
 		if (IsComputeTarget(ProgramType))
 			DX::ThrowIfFailed(createResult);
+		if (SUCCEEDED(createResult))
+			KeepObject(objectKey, shader);  // (54o) kept for the session
 		return shader;
 	}
 
 	// (48e) Background compiles. (48g) The worker produces bytecode only (defines captured on the main thread at Request); the shader object
 	// is created and released on the main thread (GetStatus / Reset), so an orphaned job (Reset while compiling) holds only a blob, never a
 	// D3D11 object.
+	// (54o) The compile and the object are one task of the one compile queue; the object is kept with the session's objects (a request for a
+	// made variant is ready at once, and the game start's precompile makes them ahead).
 	struct AsyncComputeShader::Job
 	{
-		std::atomic<int> state{ 1 };  // 1 compiling, 2 bytecode ready, 3 failed (release-stored by the worker)
-		Bytecode bytecode;            // written by the worker before state
+		std::atomic<int> state{ 1 };  // 1 compiling, 2 object ready, 3 failed (release-stored by the task)
+		winrt::com_ptr<ID3D11DeviceChild> object;  // written by the task before state
 		CompileEnv env;               // captured on the main thread at Request
 		std::wstring path;
 		std::vector<std::pair<std::string, std::string>> defines;
+		std::string objectKey;
 		double ms = 0.0;
 	};
 
@@ -547,9 +678,15 @@ namespace Util
 				macros.push_back({ name.c_str(), value.c_str() });
 			RecordRequest(a_path, macros, "cs_5_0", "main");
 		}
+		newJob->objectKey = ObjectKey(newJob->env, a_path, a_defines, "cs_5_0", "main");
+		if (auto made = FindObject(newJob->objectKey)) {
+			newJob->object = std::move(made);
+			newJob->state.store(2, std::memory_order_release);
+			return;  // made by the precompile (or an earlier request)
+		}
 		logger::info("[Shaders] {}: compiling in the background (disk cache {})", label, newJob->env.diskCache ? "on" : "off");
 		// (54o) A task of the one compile queue (the ShaderCache's compile threads, below normal priority, its counts and progress bar); it had
-		// its own thread before.
+		// its own thread before. It makes the object too (free-threaded creation), kept with the session's objects.
 		auto compile = [newJob]() {
 			const auto start = std::chrono::steady_clock::now();
 			bool ok = false;
@@ -558,8 +695,18 @@ namespace Util
 				macros.reserve(newJob->defines.size());
 				for (const auto& [name, value] : newJob->defines)
 					macros.push_back({ name.c_str(), value.c_str() });
-				newJob->bytecode = CompileBytecode(newJob->env, newJob->path.c_str(), macros, "cs_5_0", "main", false);
-				ok = newJob->bytecode.blob != nullptr;
+				Bytecode bytecode = CompileBytecode(newJob->env, newJob->path.c_str(), macros, "cs_5_0", "main", false);
+				if (bytecode.blob) {
+					ID3D11DeviceChild* object = nullptr;
+					const HRESULT hr = CreateFromBytecode(bytecode, newJob->env, newJob->path.c_str(), macros, "cs_5_0", "main", &object);
+					if (SUCCEEDED(hr) && object) {
+						KeepObject(newJob->objectKey, object);
+						newJob->object.attach(object);
+						ok = true;
+					} else if (object) {
+						object->Release();
+					}
+				}
 			} catch (...) {
 				ok = false;
 			}
@@ -583,27 +730,9 @@ namespace Util
 		if (!reported) {
 			reported = true;
 			compileMs = job->ms;
-			if (state == 2) {
-				// (48g) The shader object, here on the main thread.
-				std::vector<std::pair<const char*, const char*>> macros;
-				macros.reserve(job->defines.size());
-				for (const auto& [name, value] : job->defines)
-					macros.push_back({ name.c_str(), value.c_str() });
-				ID3D11DeviceChild* object = nullptr;
-				HRESULT hr = E_FAIL;
-				try {
-					const auto c0 = std::chrono::steady_clock::now();
-					hr = CreateFromBytecode(job->bytecode, job->env, job->path.c_str(), macros, "cs_5_0", "main", &object);
-					// (54o) Counted as background work (the compile ran on a worker; this is only the object, as the audit classes it).
-					RuntimeCompile::Note(RuntimeCompile::Kind::kD3D11Create, label, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count(), false, true);
-				} catch (...) {
-					hr = E_FAIL;
-				}
-				job->bytecode.blob = nullptr;
-				if (SUCCEEDED(hr) && object)
-					shader.attach(static_cast<ID3D11ComputeShader*>(object));
-				else if (object)
-					object->Release();
+			if (state == 2 && job->object) {
+				// (54o) Made by the task (or taken from the session's objects): nothing is made on this thread.
+				shader = job->object.try_as<ID3D11ComputeShader>();
 				created = shader != nullptr;
 			}
 			if (created)
@@ -629,137 +758,62 @@ namespace Util
 		reported = false;
 	}
 
-	// (54o) ShaderPrefetch: the recorded requests compiled into the disk cache by the one compile queue (see D3D.h).
+	// (54o) ShaderPrefetch: the recorded requests made (compiled into the disk cache and their objects kept) by the one compile queue (see D3D.h).
 	namespace ShaderPrefetch
 	{
 		namespace
 		{
-			struct Run
-			{
-				CompileEnv env;
-				std::vector<std::string> lines;
-				std::atomic<std::uint32_t> remaining{ 0 };
-				std::atomic<std::uint32_t> compiled{ 0 }, cached{ 0 }, failed{ 0 };
-				std::int64_t startQpc = 0;
-				std::atomic<std::int64_t> endQpc{ 0 };
-			};
-			std::shared_ptr<Run> g_run;  // render thread only (each queued task holds its own reference)
-
-			double QpcToMs(std::int64_t a_ticks)
-			{
-				LARGE_INTEGER f;
-				QueryPerformanceFrequency(&f);
-				return static_cast<double>(a_ticks) * 1000.0 / static_cast<double>(f.QuadPart);
-			}
-
-			std::string SummaryOf(const Run& a_run)
-			{
-				const std::int64_t end = a_run.endQpc.load(std::memory_order_acquire);
-				return std::format("{} requests: {} compiled now, {} already in the disk cache, {} failed{}", a_run.lines.size(), a_run.compiled.load(), a_run.cached.load(),
-					a_run.failed.load(), end ? std::format(", all done {:.0f} ms after the start", QpcToMs(end - a_run.startQpc)) : std::string());
-			}
-
-			/// One recorded request (a task of the one compile queue, on its compile thread).
-			bool CompileLine(const std::shared_ptr<Run>& a_run, std::size_t a_index)
-			{
-				Run& r = *a_run;
-				const std::uint32_t failedBefore = r.failed.load(std::memory_order_relaxed);
-				try {
-					// path \t target \t entry \t defines
-					const std::string& line = r.lines[a_index];
-					const auto t1 = line.find('\t');
-					const auto t2 = line.find('\t', t1 + 1);
-					const auto t3 = line.find('\t', t2 + 1);
-					const std::string pathText = line.substr(0, t1);
-					const std::wstring path(pathText.begin(), pathText.end());  // the inverse of WStringToString (paths are ASCII)
-					const std::string target = line.substr(t1 + 1, t2 - t1 - 1);
-					const std::string entry = line.substr(t2 + 1, t3 - t2 - 1);
-					std::vector<std::string> storage;
-					std::vector<std::pair<std::size_t, std::size_t>> pairs;  // indices into storage
-					std::size_t p = t3 + 1;
-					while (p < line.size()) {
-						const auto rs = line.find('\x1e', p);
-						if (rs == std::string::npos)
-							break;
-						const std::string item = line.substr(p, rs - p);
-						const auto us = item.find('\x1f');
-						storage.push_back(item.substr(0, us));
-						storage.push_back(us == std::string::npos ? std::string() : item.substr(us + 1));
-						pairs.push_back({ storage.size() - 2, storage.size() - 1 });
-						p = rs + 1;
-					}
-					std::vector<std::pair<const char*, const char*>> defines;
-					for (const auto& [n, v] : pairs)
-						defines.push_back({ storage[n].c_str(), storage[v].c_str() });
-					Bytecode bytecode = CompileBytecode(r.env, path.c_str(), defines, target.c_str(), entry.c_str(), false);
-					if (!bytecode.blob)
-						r.failed.fetch_add(1, std::memory_order_relaxed);
-					else if (bytecode.fromCache)
-						r.cached.fetch_add(1, std::memory_order_relaxed);
-					else {
-						if (bytecode.diskPath)
-							StoreCompileShaderBlob(*bytecode.diskPath, bytecode.blob.get());
-						r.compiled.fetch_add(1, std::memory_order_relaxed);
-					}
-				} catch (...) {
-					r.failed.fetch_add(1, std::memory_order_relaxed);
-				}
-				const bool ok = r.failed.load(std::memory_order_relaxed) == failedBefore;
-				if (r.remaining.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-					LARGE_INTEGER now;
-					QueryPerformanceCounter(&now);
-					r.endQpc.store(now.QuadPart, std::memory_order_release);
-					logger::info("[Precompile] Utility shaders: {}", SummaryOf(r));
-				}
-				return ok;
-			}
+			std::size_t g_requests = 0;
+			bool g_started = false;
 		}
 
 		void Start()
 		{
-			if (g_run)
+			if (g_started)
 				return;
-			auto run = std::make_shared<Run>();
-			run->env = CaptureCompileEnv();
-			if (!run->env.diskCache) {
-				logger::info("[Precompile] Utility shaders: the disk cache is off, nothing is precompiled");
-				return;
-			}
+			g_started = true;
+			std::vector<std::string> lines;
 			{
 				std::scoped_lock lock(g_manifestMutex);
-				run->lines = ReadManifest();
+				lines = ReadManifest();
 			}
-			std::sort(run->lines.begin(), run->lines.end());
-			run->lines.erase(std::unique(run->lines.begin(), run->lines.end()), run->lines.end());
-			run->remaining.store(static_cast<std::uint32_t>(run->lines.size()), std::memory_order_relaxed);
-			LARGE_INTEGER t;
-			QueryPerformanceCounter(&t);
-			run->startQpc = t.QuadPart;
-			g_run = run;
-			if (run->lines.empty()) {
+			std::sort(lines.begin(), lines.end());
+			lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+			if (lines.empty()) {
 				logger::info("[Precompile] Utility shaders: no recorded requests yet (the first start records them)");
 				return;
 			}
-			logger::info("[Precompile] Utility shaders: {} recorded requests into the shader compile queue (checked / compiled into the disk cache)", run->lines.size());
-			// The estimated cost: a cold fxc compile of a feature's compute shader (they are alike; only the order across the kinds uses it).
-			constexpr double kCostMs = 400.0;
-			for (std::size_t i = 0; i < run->lines.size(); ++i) {
-				const auto& line = run->lines[i];
-				globals::shaderCache->SubmitWork(SIE::ShaderCompilationTask::Kind::Utility, line.substr(0, line.find('\t')), kCostMs, [run, i]() { return CompileLine(run, i); });
+			for (const std::string& line : lines) {
+				// path \t target \t entry \t name\x1fvalue\x1e...
+				const auto t1 = line.find('\t');
+				const auto t2 = line.find('\t', t1 + 1);
+				const auto t3 = line.find('\t', t2 + 1);
+				const std::string pathText = line.substr(0, t1);
+				const std::wstring path(pathText.begin(), pathText.end());  // the inverse of WStringToString (paths are ASCII)
+				const std::string target = line.substr(t1 + 1, t2 - t1 - 1);
+				const std::string entry = line.substr(t2 + 1, t3 - t2 - 1);
+				std::vector<std::pair<std::string, std::string>> defines;
+				for (std::size_t p = t3 + 1; p < line.size();) {
+					const auto rs = line.find('\x1e', p);
+					if (rs == std::string::npos)
+						break;
+					const std::string item = line.substr(p, rs - p);
+					const auto us = item.find('\x1f');
+					defines.emplace_back(item.substr(0, us), us == std::string::npos ? std::string() : item.substr(us + 1));
+					p = rs + 1;
+				}
+				PrecompileShaderVariant(path.c_str(), defines, target.c_str(), entry.c_str());
+				++g_requests;
 			}
-		}
-
-		bool Running()
-		{
-			return g_run && g_run->remaining.load(std::memory_order_acquire) != 0;
+			logger::info("[Precompile] Utility shaders: {} recorded requests into the shader compile queue (objects kept for the session)", g_requests);
 		}
 
 		std::string Summary()
 		{
-			return g_run ? SummaryOf(*g_run) : std::string("not started");
+			const auto [made, queued] = ShaderObjectCounts();
+			return std::format("{} recorded requests; {} shader objects made of {} queued", g_requests, made, queued);
 		}
 	}
-
 	// RAII wrapper for D3D mapped resources
 	class ScopedD3DMap
 	{

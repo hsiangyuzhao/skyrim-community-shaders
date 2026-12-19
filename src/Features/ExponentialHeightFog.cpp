@@ -424,25 +424,53 @@ void ExponentialHeightFog::ClearShaderCache()
     }
 }
 
+std::vector<std::pair<const char*, const char*>> ExponentialHeightFog::ShaderDefines(bool a_far, bool a_lighting)
+{
+    std::vector<std::pair<const char*, const char*>> defines;
+    if (a_far)
+        defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
+    if (a_lighting) {
+        if (globals::features::lightLimitFix.loaded)
+            defines.emplace_back("LIGHT_LIMIT_FIX", "");
+        if (globals::features::inverseSquareLighting.loaded)
+            defines.emplace_back("ISL", "");
+        if (globals::features::terrainShadows.loaded)
+            defines.emplace_back("TERRAIN_SHADOWS", "");
+        if (globals::features::cloudShadows.loaded)
+            defines.emplace_back("CLOUD_SHADOWS", "");
+    }
+    return defines;
+}
+
 ID3D11ComputeShader* ExponentialHeightFog::GetShader(ID3D11ComputeShader*& a_cache, const wchar_t* a_file, bool a_far, bool a_lighting)
 {
-    if (!a_cache) {
-        std::vector<std::pair<const char*, const char*>> defines;
-        if (a_far)
-            defines.emplace_back("VOLUMETRIC_FOG_FAR_GRID", "");
-        if (a_lighting) {
-            if (globals::features::lightLimitFix.loaded)
-                defines.emplace_back("LIGHT_LIMIT_FIX", "");
-            if (globals::features::inverseSquareLighting.loaded)
-                defines.emplace_back("ISL", "");
-            if (globals::features::terrainShadows.loaded)
-                defines.emplace_back("TERRAIN_SHADOWS", "");
-            if (globals::features::cloudShadows.loaded)
-                defines.emplace_back("CLOUD_SHADOWS", "");
-        }
-        a_cache = static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_file, defines, "cs_5_0"));
-    }
+    if (!a_cache)
+        a_cache = static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_file, ShaderDefines(a_far, a_lighting), "cs_5_0"));
     return a_cache;
+}
+
+void ExponentialHeightFog::PrecompileAllVariants()
+{
+    // (54o) The volume passes whether or not volumetric fog is on now (it may be turned on later), at the game start (the one compile queue).
+    struct Pass
+    {
+        const wchar_t* file;
+        bool farGrid;
+        bool lighting;
+    };
+    const Pass passes[] = {
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", false, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", true, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", false, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", true, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", false, true },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", true, true },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", false, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", true, false },
+        { L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogRTVisibilityCS.hlsl", false, false },
+    };
+    for (const auto& p : passes)
+        Util::PrecompileShaderVariant(p.file, ShaderDefines(p.farGrid, p.lighting), "cs_5_0");
 }
 
 void ExponentialHeightFog::EnsureVolumetricResources()

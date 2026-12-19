@@ -564,6 +564,18 @@ ID3D11ComputeShader* IBL::GetDiffuseIBLFollowCS()
 
 // ---- (53ab) Forget Colour From Other Rooms, readout, validity map ----
 
+void IBL::PrecompileAllVariants()
+{
+	// (54o) The Follow Local debug variant and the validity map (diagnostics), at the game start (the one compile queue).
+	if (!globals::features::dynamicCubemaps.loaded)
+		return;
+	using D = std::vector<std::pair<const char*, const char*>>;
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl",
+		D{ { "DYNAMIC_CUBEMAPS", nullptr }, { "IBL_FOLLOW_POSITION", nullptr }, { "IBL_FOLLOW_LOCAL", nullptr }, { "IBL_FOLLOW_DEBUG", nullptr } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\IBL\\DiffuseIBLCS.hlsl",
+		D{ { "DYNAMIC_CUBEMAPS", nullptr }, { "IBL_FOLLOW_POSITION", nullptr }, { "IBL_FOLLOW_LOCAL", nullptr }, { "IBL_FOLLOW_VIEW", nullptr } }, "cs_5_0");
+}
+
 ID3D11ComputeShader* IBL::GetDiffuseIBLFollowLocalCS(bool a_debug)
 {
 	ID3D11ComputeShader*& shader = a_debug ? diffuseIBLFollowDebugCS : diffuseIBLFollowLocalCS;
