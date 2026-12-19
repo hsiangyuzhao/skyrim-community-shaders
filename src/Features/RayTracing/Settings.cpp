@@ -432,6 +432,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.ReflectionsAttrCap = read("ReflectionsAttrCap", defaults.ReflectionsAttrCap);
 		settings.CharRefreshInPlace = read("CharRefreshInPlace", defaults.CharRefreshInPlace);
 		settings.CharFaceSync = read("CharFaceSync", defaults.CharFaceSync);  // (54m)
+		settings.CharTessHeads = read("CharTessHeads", defaults.CharTessHeads);  // (54n E)
 		settings.ReflectionsTraceMissed = read("ReflectionsTraceMissed", defaults.ReflectionsTraceMissed);
 		settings.ReflectionsRoughLeavesSolid25 = read("ReflectionsRoughLeavesSolid25", defaults.ReflectionsRoughLeavesSolid25);
 		settings.ReflectionsLampsSmoothOnly = read("ReflectionsLampsSmoothOnly", defaults.ReflectionsLampsSmoothOnly);
@@ -763,6 +764,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["ReflectionsAttrCap"] = settings.ReflectionsAttrCap;
 	o_json["CharRefreshInPlace"] = settings.CharRefreshInPlace;
 	o_json["CharFaceSync"] = settings.CharFaceSync;  // (54m)
+	o_json["CharTessHeads"] = settings.CharTessHeads;  // (54n E)
 	o_json["ReflectionsTraceMissed"] = settings.ReflectionsTraceMissed;
 	o_json["ReflectionsRoughLeavesSolid25"] = settings.ReflectionsRoughLeavesSolid25;
 	o_json["ReflectionsLampsSmoothOnly"] = settings.ReflectionsLampsSmoothOnly;

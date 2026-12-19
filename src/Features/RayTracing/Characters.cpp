@@ -1563,7 +1563,7 @@ namespace RayTracingCharacters
 					a_failure.outside[1] == UINT32_MAX ? std::string("bad index") : std::to_string(a_failure.outside[1]), a_failure.shapeRadius, a_failure.rootRadius);
 			}
 		};
-		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_, skinWideBones_);
+		const RayTracingCharacterCore::SkinConfig config = RayTracingCharacterCore::SkinConfigFrom(strictAlpha_, materials_, inPlace_, refreshShapes_, skinWideBones_, tessHeads_);
 		RayTracingCharacterCore::SkinOut out;
 		// (S1.4a C3, fix SF2) Proc = the pure skin build S1.4c moves to a job (spec-s14 §8.2); its Backend calls count as Commit (RecScope).
 		std::optional<RayTracingRT::Laps::Scope> processLap(std::in_place, RayTracingRT::Laps::Process);

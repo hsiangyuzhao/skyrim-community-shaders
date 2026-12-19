@@ -1852,6 +1852,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetRefreshShapes(settings.CharRefreshShapes);              // (49m)
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
 	characters.SetFaceSync(settings.CharFaceSync);                        // (54m)
+	characters.SetTessHeads(settings.CharTessHeads);                     // (54n E) a change re-captures the characters
 	characters.SetSplitCarried(NewCharacterTable());  // (R2)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters
@@ -3696,6 +3697,13 @@ void RayTracing::PublishCpuSplit()
 				detail.chFaceApplyMs = ch.faceApplyMs;
 			}
 			detail.skinRestUploads = static_cast<int>(sk.restUploadsLastFrame);
+			if (settings.CharTessHeads) {  // (54n E)
+				detail.chTessHeads = static_cast<int>(sk.tessShapes);
+				detail.chTessTris = static_cast<int>(sk.tessTriangles);
+				detail.chTessVerticesFrame = static_cast<int>(sk.tessVerticesLastFrame);
+				detail.chTessKb = static_cast<float>(static_cast<double>(sk.tessBytes) / 1024.0);
+				detail.chTessGpuMs = backend.GetStats().lastTessGpuMs;
+			}
 		}
 		if (activeThisFrame && settings.ReflectionsMode != 0) {  // (53k)
 			detail.reflShadeLamps = shadeLastFrame ? static_cast<int>(shadeLampCount) : -1;

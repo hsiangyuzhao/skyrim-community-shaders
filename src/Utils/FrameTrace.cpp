@@ -1208,6 +1208,8 @@ namespace Util::FrameTrace
 				out << "#   synced vertices and upload KB, CPU ms of the whole-face reads and compares (summed over the read lanes) and of the uploads; their GPU\n";
 				out << "#   cost is in rt_skin_gpu_ms (the synced face is skinned and its character refit that frame). rt_skin_rest_uploads = rest-position uploads\n";
 				out << "#   the backend recorded last frame (old refresh + face sync). -1 = switch off / not run. Recorded whatever the overlay shows.\n";
+				out << "# (54n E) rt_ch_tess_* = Characters: Smooth Coarse Heads in RT (Phong 1->4): smoothed heads alive, their traced sub-triangles, vertices\n";
+				out << "#   smoothed this frame, extra memory KB, GPU ms of the two Phong passes (inside rt_skin_gpu_ms). -1 = switch off. Recorded whatever the overlay shows.\n";
 				out << "# (46g) rt_phase also 3 = black screen before the hand-off. rt_black = the black screen after a loading screen (Fader Menu open);\n";
 				out << "#   rt_since_close_ms = ms since the loading screen closed (-1 = no transition); rt_handoff = 1 on the frame every ready cell / object switched\n";
 				out << "#   from the shadow map to RT (one global switch per transition); rt_held_ready / rt_held_pending = items held back then (-1 = no hold).\n";
@@ -1549,7 +1551,8 @@ namespace Util::FrameTrace
 				       "pv2_tel_age,ups_eval_gpu_ms";  // (R9)
 				out << ",water_own_gpu_ms,water_gpu_ms";  // (D2 cost audit)
 				out << ",rt_ch_face_checked,rt_ch_face_changed,rt_ch_face_synced,rt_ch_face_deferred,rt_ch_face_vertices,rt_ch_face_kb,rt_ch_face_read_ms,"
-				       "rt_ch_face_apply_ms,rt_skin_rest_uploads";  // (54m) the last ones now
+				       "rt_ch_face_apply_ms,rt_skin_rest_uploads";  // (54m)
+				out << ",rt_ch_tess_heads,rt_ch_tess_tris,rt_ch_tess_vertices_frame,rt_ch_tess_kb,rt_ch_tess_gpu_ms";  // (54n E) the last ones now
 				out << "\n";
 				auto extraColumns = [](const Row& a_row) {
 					const auto& t = a_row.rt;
@@ -1866,6 +1869,8 @@ namespace Util::FrameTrace
 					// (54m) Sync Faces Every Frame, after the (D2 cost audit) columns (the old last ones).
 					extra += std::format(",{},{},{},{},{},{:.1f},{:.3f},{:.3f},{}", r.rt.chFaceChecked, r.rt.chFaceChanged, r.rt.chFaceSynced, r.rt.chFaceDeferred,
 						r.rt.chFaceVertices, r.rt.chFaceKb, r.rt.chFaceReadMs, r.rt.chFaceApplyMs, r.rt.skinRestUploads);
+					// (54n E) Smooth Coarse Heads, after the (54m) columns (the old last ones).
+					extra += std::format(",{},{},{},{:.1f},{:.3f}", r.rt.chTessHeads, r.rt.chTessTris, r.rt.chTessVerticesFrame, r.rt.chTessKb, r.rt.chTessGpuMs);
 					extra += "\n";
 					if (it == a_reflex.end()) {
 						out << (r.reflexFrame == UINT32_MAX ? std::string("-1") : std::to_string(r.reflexFrame)) << ",-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1" << engineColumns(r) << extra;

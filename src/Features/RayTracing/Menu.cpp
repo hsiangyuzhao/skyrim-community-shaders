@@ -606,6 +606,33 @@ void RayTracing::DrawObjectRows()
 					ch.faceLastSyncFrame == 0 ? std::string("never") : std::to_string(characters.Frame() - ch.faceLastSyncFrame), ch.faceReadMs, ch.faceApplyMs);
 			ImGui::TextDisabled("%s", line.c_str());
 		}
+		// (54n E) Characters: Smooth Coarse Heads in RT (Phong 1->4).
+		ImGui::Checkbox("Characters: Smooth Coarse Heads in RT (Phong 1->4)", &settings.CharTessHeads);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Some follower and NPC heads (vanilla-style heads of about 1,000 vertices) are coarse: the ray-traced copy of the face");
+			ImGui::Text("  is made of large flat triangles, so ray-traced shadows on cheeks, nose and mouth corners show facets. On: such a head");
+			ImGui::Text("  is traced as a smooth copy with 4 times the triangles, each new point lifted onto the curved surface the normals");
+			ImGui::Text("  describe (Phong tessellation), and its normals recomputed. Chosen once per head by its triangle size, never by");
+			ImGui::Text("  distance; finer heads (High Poly Head) are left as they are. Only the ray-traced copy changes, not the face you see.");
+			ImGui::Text("  Cost: about 1 MB of video memory and a small GPU pass per smoothed head; F7 columns rt_ch_tess_*.");
+			ImGui::Text("Off (default): as 54m. Changing it rebuilds the characters.");
+		}
+		{
+			const auto& sk = backend.GetSkinStats();
+			std::string line;
+			if (!settings.CharTessHeads)
+				line = "Smooth heads: off";
+			else if (!settings.Enabled || !settings.Characters)
+				line = "Smooth heads: not running (characters are not ray traced)";
+			else if (!backend.SkinTessAvailable())
+				line = "Smooth heads: not running (the driver rejected its shader; see the log)";
+			else if (sk.tessShapes == 0)
+				line = std::format("Smooth heads: running, no coarse head near you now ({} fine heads left as they are, {} refused)", sk.tessFineTotal, sk.tessRefusedTotal);
+			else
+				line = std::format("Smooth heads: {} heads, {} -> {} triangles traced, {:.1f} MB; {} smoothed this frame ({} vertices)", sk.tessShapes,
+					sk.tessParentTriangles, sk.tessTriangles, static_cast<double>(sk.tessBytes) / (1024.0 * 1024.0), sk.tessShapesLastFrame, sk.tessVerticesLastFrame);
+			ImGui::TextDisabled("%s", line.c_str());
+		}
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}
