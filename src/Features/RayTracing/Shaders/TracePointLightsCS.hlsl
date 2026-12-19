@@ -949,9 +949,9 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 #endif
 	{
 		[branch] if (flags & kFlagGrazeOffset)
-			g.charTMin = clamp(kCloseContactTMin / max(ndl, 1e-3), min(kCloseContactTMin, C.Bias.z), C.Bias.z);
+			g.charTMin = clamp(kCloseContactTMin / max(ndl, 1e-3), min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), RayOriginOldCharTMin(C.Bias.z));
 		else
-			g.charTMin = lerp(C.Bias.z, min(kCloseContactTMin, C.Bias.z), saturate(ndl / kCloseContactGraze));
+			g.charTMin = lerp(RayOriginOldCharTMin(C.Bias.z), min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), saturate(ndl / kCloseContactGraze));
 	}
 	return g;
 }
@@ -1429,7 +1429,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 #endif
 			rays += 1u;
 #if defined(PL_NEARSKIP)
-			const float nearTMin = min(kCloseContactTMin, C.Bias.z);
+			const float nearTMin = min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z));
 			[branch] if (!blocked && g.charTMin > nearTMin)
 			{
 				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
@@ -2290,7 +2290,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 	}
 
-	const float bias = newRules ? g_roDepthErr : C.Bias.x + C.Bias.y * dist;
+	const float bias = newRules ? g_roDepthErr : RayOriginOldBias(C.Bias.x, C.Bias.y, dist);  // (A2) RayOriginTable.hlsli
 	const float n0 = InterleavedGradientNoise(float2(p), PLFrame());
 	const float n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), PLFrame() * 7u + 3u);
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
@@ -3096,7 +3096,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
-			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z, waterRays);
+			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #endif
 #if defined(RL_UNANSWERED_ON)
 			// (S3.1a) N8: the lights reaching the pixel that the water trace does not trace (slots 4 - 5, no slot).

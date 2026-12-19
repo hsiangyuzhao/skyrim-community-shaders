@@ -106,6 +106,10 @@ static const float kRoAirStart = 0.0;
 #define RayOriginOldOffset(a_off) (a_off)
 /// The old rules' character TMin (C.Bias.z of the point and reflection passes: a tuned distance), the switch-off arm of One Start in Every Pass.
 #define RayOriginOldCharTMin(a_bz) (a_bz)
+/// The sun pass's old character TMin (its C.Bias.w: the character ray ignores hits closer than this) and its coverage probe length (C.Bias.z:
+/// the probes start this far in front of the pixel, on the view ray). Old rules' rows, until those rules are retired.
+#define RayOriginOldSunCharTMin(a_bw) (a_bw)
+#define RayOriginSunProbeLength(a_bz) (a_bz)
 /// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;

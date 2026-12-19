@@ -465,7 +465,7 @@ bool SunCharacterRay(float3 origin, float3 dir, float tMin, float tMax, float fo
 	float tOwn, selfOwn;
 	DBG_RAY(kRayOwnSmooth);
 	bool ownBlocked = OwnBodySmooth(g_sunRecv, dir, blocked ? tOther : tMax, mask, true, 0u, 0.0, rules, footprint, C.ToSun.w, tOwn, selfOwn);
-	if (!ownBlocked && selfOwn >= C.Bias.w) {  // an inner side with no entry: as before (past the character TMin)
+	if (!ownBlocked && selfOwn >= RayOriginOldSunCharTMin(C.Bias.w)) {  // an inner side with no entry: as before (past the character TMin)
 		ownBlocked = true;
 		tOwn = selfOwn;
 	}
@@ -711,17 +711,17 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	[branch] if (closest && (asuint(C.Params.z) & kFlagCharNearest) != 0u && charMask != 0u)
 	{
 		if (!blocked) {
-			blocked = SunCharacterRay(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, true, tHit);  // (53ac) + the own-body rules
+			blocked = SunCharacterRay(origin, dir, RayOriginOldSunCharTMin(C.Bias.w), C.Params.w, footprint, charMask, true, tHit);  // (53ac) + the own-body rules
 			outFlags |= blocked ? kOutCharacter : 0u;
-		} else if (tHit > C.Bias.w) {
+		} else if (tHit > RayOriginOldSunCharTMin(C.Bias.w)) {
 			float tChar;
-			if (SunCharacterRay(origin, dir, C.Bias.w, tHit, footprint, charMask, true, tChar))
+			if (SunCharacterRay(origin, dir, RayOriginOldSunCharTMin(C.Bias.w), tHit, footprint, charMask, true, tChar))
 				tHit = tChar;
 		}
 	}
 	else if (!blocked && charMask != 0u)
 	{
-		blocked = SunCharacterRay(origin, dir, C.Bias.w, C.Params.w, footprint, charMask, false, tHit);  // (53ac) + the own-body rules
+		blocked = SunCharacterRay(origin, dir, RayOriginOldSunCharTMin(C.Bias.w), C.Params.w, footprint, charMask, false, tHit);  // (53ac) + the own-body rules
 		outFlags |= blocked ? kOutCharacter : 0u;
 	}
 	// (53ao) Other Actors: No Character TMin: the range the character ray skipped (its start's offset off the surface + Bias.w) against the
@@ -729,7 +729,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	[branch] if (!blocked && charMask != 0u && g_sunTMinKey != kSunTMinAll)
 	{
 		// only where a character's bounds lie within the near ray's reach of the receiving point
-		const float reach = length(origin - g_sunP) + C.Bias.w;
+		const float reach = length(origin - g_sunP) + RayOriginOldSunCharTMin(C.Bias.w);
 		const float3 d0 = g_sunP - C.Spheres[0].xyz, d1 = g_sunP - C.Spheres[1].xyz;
 		const float r0 = C.Spheres[0].w + reach, r1 = C.Spheres[1].w + reach;
 		[branch] if ((C.Spheres[0].w > 0.0 && dot(d0, d0) <= r0 * r0) || (C.Spheres[1].w > 0.0 && dot(d1, d1) <= r1 * r1))
@@ -747,7 +747,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 	if (charMask != 0u) {
 		DbgListRay(origin, dir, 0.0, C.Params.w, charMask, kRayListChar);
 		if (!blocked)
-			DbgNearSkip(origin, dir, C.Bias.w, charMask, 0u, 0.0, ((asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u) ? (g_sunRecv.code & 0xFFFFFFu) : 0u);  // the character ray starts at Bias.w: nearer character parts are not looked at
+			DbgNearSkip(origin, dir, RayOriginOldSunCharTMin(C.Bias.w), charMask, 0u, 0.0, ((asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth == 1u) ? (g_sunRecv.code & 0xFFFFFFu) : 0u);  // the character ray starts at Bias.w: nearer character parts are not looked at
 	}
 #	endif
 #endif
@@ -1083,7 +1083,7 @@ groupshared float gsT[64];
 		g_dbgRecvKey = BodyRecvOpaque(g_sunRecv) ? (g_sunRecv.code & 0xFFFFFFu) : 0u;
 #	endif
 #endif
-		const float bias = C.Bias.x + C.Bias.y * dist;
+		const float bias = RayOriginOldBias(C.Bias.x, C.Bias.y, dist);  // (A2) RayOriginTable.hlsli
 		L = normalize(C.ToSun.xyz);
 		// (45j, kFlagAlphaFootprint) The cut-out mip depends on the hit distance only, not on how far
 		// the receiving pixel is from the camera.
@@ -1103,7 +1103,7 @@ groupshared float gsT[64];
 		// the view ray for a tiny offset across it.
 		if (flags & kFlagCoverage) {
 			const float cosTheta = max(abs(dot(N, V)), 0.05);
-			const float reach = min(dist * 0.5, max(64.0, C.Bias.z * 16.0));
+			const float reach = min(dist * 0.5, max(64.0, RayOriginSunProbeLength(C.Bias.z) * 16.0));
 			const float tolerance = min((bias * 2.0 + 2.0) / cosTheta, reach * 0.75);
 			float tHit;
 #if defined(RT_ALPHA)
@@ -1480,7 +1480,7 @@ groupshared float gsT[64];
 		DbgSunStore(18u, asuint(dbgVis));
 		DbgSunStore(19u, asuint(tBlocker));
 		DbgSunStore(20u, charMask);
-		DbgSunStore(21u, asuint(C.Bias.w));
+		DbgSunStore(21u, asuint(RayOriginOldSunCharTMin(C.Bias.w)));
 		DbgSunStore(22u, asuint(C.Params.w));
 		DbgSunStore3(23u, origin);
 		DbgSunStore(26u, g_dbgCount);
