@@ -22,6 +22,12 @@ namespace LightLimitFix
 	// water loop also takes the engine's shadow-casting lights (Water.hlsl). (47o) Permanent in Water.hlsl: the bit (still set by the
 	// C++) is no longer read.
 	static const uint kStrictFlagSkipWaterSpecular = 2u;
+	// (D3, reserved in A1's Lighting batch; specs\spec-d3-reflections.md section 9) StrictFlags bits 17 - 19, nothing sets or reads them yet:
+	// 17 kStrictFlagAmbientComposite (D3-6 ambient added once by the composite), 18 kStrictFlagSkyDirectional (D3-7 sky light direction),
+	// 19 kStrictFlagGgxFit (D3-9 #3178 GGX energy fit); bit 20 kept free for D3. (D3-8 #3158 uses SkylightingSettings.pad0.x bit 0.)
+	static const uint kStrictFlagAmbientComposite = 1u << 17;
+	static const uint kStrictFlagSkyDirectional = 1u << 18;
+	static const uint kStrictFlagGgxFit = 1u << 19;
 
 	StructuredBuffer<Light> lights : register(t35);
 	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3

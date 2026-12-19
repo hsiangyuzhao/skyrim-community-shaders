@@ -130,6 +130,10 @@ public:
 	static constexpr uint kStrictFlagOwnRtOnly = 4u;  // (53p) LightLimitFix.hlsli kStrictFlagOwnRtOnly (RayTracing::OwnRtShadowOnly)
 	static constexpr uint kStrictFlagNearby = 8u;    // (53w) PointLightShadows.hlsli kStrictFlagNearby (RayTracing::OwnRtNearby; Lighting tests 4 + 8)
 	static constexpr uint kStrictFlagHairOwn = 16u;  // (53aj) PointLightShadows.hlsli kStrictFlagHairOwn; bits 24 - 31: the hair-layer tag (RayTracing::HairOwnStrictBits)
+	// (D3, reserved in A1; nothing sets them yet) LightLimitFix.hlsli kStrictFlagAmbientComposite / SkyDirectional / GgxFit: bits 17 - 19.
+	static constexpr uint kStrictFlagAmbientComposite = 1u << 17;
+	static constexpr uint kStrictFlagSkyDirectional = 1u << 18;
+	static constexpr uint kStrictFlagGgxFit = 1u << 19;
 	uint previousStrictFlags = 0;
 	float4 previousA1SunOwnerRect{};  // (A1 item 3)
 	float4 previousA1SunOwnerBand{};
