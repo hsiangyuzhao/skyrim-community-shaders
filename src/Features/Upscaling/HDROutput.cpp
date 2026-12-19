@@ -1188,8 +1188,18 @@ namespace HDROutput
 		}
 		if (s.peakMode == 1) {
 			ImGui::SliderFloat("Peak (nits)", &s.peakNitsManual, kManualPeakMin, kManualPeakMax, "%.0f nits", ImGuiSliderFlags_Logarithmic);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted("Logarithmic: the common range (400-1000 nits) takes most of the slider. Ctrl+click to type a value.");
+				ImGui::Text("Your display reports %.0f nits. That is the figure stored in the monitor (EDID / Windows), not a meter reading:", display.valid ? display.maxLuminance : 0.0f);
+				ImGui::TextUnformatted("real panels can be dimmer or brighter, and a small bright window differs from a full screen.");
+			}
 		} else {
 			ImGui::TextDisabled("Display reports %.0f nits -> using %.0f (%s)", display.valid ? display.maxLuminance : 0.0f, ResolvePeakNits(), g_lastPeakSource);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted("The reported value is the figure stored in the monitor (EDID / Windows), not a meter reading:");
+				ImGui::TextUnformatted("real panels can be dimmer or brighter, and a small bright window differs from a full screen.");
+				ImGui::TextUnformatted("Switch Peak Brightness to Manual if highlights clip early or look dim.");
+			}
 		}
 
 		ImGui::SliderFloat("Paper White (nits)", &s.paperWhiteNits, kPaperWhiteMin, kPaperWhiteMax, "%.0f nits");
