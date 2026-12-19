@@ -16,6 +16,7 @@
 #include "TruePBR.h"
 #include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/LightRegistry.h"  // (S2.2a-fix F3) post-load-game pass, main thread
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Utils/WorldThread.h"  // (54i) the plugin-load thread, the world thread's fallback
 #include "Utils/WorldTiming.h"
 
@@ -144,6 +145,7 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 			if (errors.empty()) {
 				globals::OnDataLoaded();
+				Util::ViewHistory::RegisterSinks();  // (stage C, C1) before the features' own sinks
 				Util::LightRegistry::Get().SetMainThread();  // (S2.2a-fix F3) the world thread, before the first frame list
 				EngineFix::InstallOnDataLoadedFixes();
 				FrameAnnotations::OnDataLoaded();

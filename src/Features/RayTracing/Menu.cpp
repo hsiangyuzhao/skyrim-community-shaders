@@ -39,6 +39,7 @@
 #include "Utils/LightCensus.h"
 #include "Utils/LightRegistry.h"
 #include "Utils/WaterReflections.h"
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Features/RayTracing/Internal.h"
 #include "Features/RayTracing/MenuCommon.h"
 
@@ -1004,6 +1005,15 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  The fog rays are normally long finished by then, so On usually costs nothing (F7 trace: rt_fog_depth_wait, 2 = it had to wait).");
 		}
 		ImGui::TextDisabled("Status: %s", FogDepthWaitStatus().c_str());
+		// (stage C, C1) History Reset (last): alphabetical, after Fog Waits Before Depth Write, before Light Registry Mirror Check.
+		ImGui::SeparatorText("History Reset (last)");
+		ImGui::TextWrapped("History Reset (last): %s", Util::ViewHistory::StatusLine().c_str());
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The one \"the previous frame is not this view\" signal (camera moved more than 300 units or turned more than 50 degrees in a frame,");
+			ImGui::Text("  a loading screen, a first/third-person switch, the map, a render-size change). The switch is F11 > Display > Upscaling > Advanced >");
+			ImGui::Text("  History Reset (A/B). The camera check must stay at 0 mismatches; \"old rules disagreed\" counts frames where DLSS's or ray tracing's");
+			ImGui::Text("  own rule decided differently (each is in the log with both reasons). F7 columns vh_*.");
+		}
 		// (S2.1) TEMPORARY (removed in S2.2b with Utils/LegacyLights): alphabetical, after Fog Waits Before Depth Write, before Light Registry Status. Not saved.
 		ImGui::SeparatorText("Light Registry Mirror Check");
 		{

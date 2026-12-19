@@ -14,6 +14,7 @@
 #include "FidelityFX.h"
 #include "HDROutput.h"
 #include "Streamline.h"
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 
 namespace
 {
@@ -861,7 +862,7 @@ bool DX12SwapChain::UpdateDLSSGPresentationState(bool a_frameGenerationRequested
 	// interpolate from the frame before the hold. This Present stays without generation (the map-close warm-up path) and the reset goes into
 	// the next frame's constants, the first one generated from again.
 	if (holdEnded && dlssGPresentationState == DLSSGPresentationState::kGameplay) {
-		streamline.RequestTemporalReset("frame generation resumes after a hold");
+		Util::ViewHistory::NoteEvent(Util::ViewHistory::kFgResume, "frame generation resumes after a hold");  // (stage C) + Streamline's own request
 		dlssGPresentationState = DLSSGPresentationState::kResumePending;
 		dlssGResumeWarmupFrameIndex = tokenFrameIndex;
 		return false;

@@ -11,6 +11,7 @@
 #include "State.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 
 constexpr auto MIPLEVELS = 8;
 
@@ -217,8 +218,9 @@ void DynamicCubemaps::PostPostLoad()
 
 RE::BSEventNotifyControl MenuOpenCloseEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
 {
-	// When entering a new cell, reset the capture
-	if (a_event->menuName == RE::LoadingMenu::MENU_NAME) {
+	// When entering a new cell, reset the capture. (stage C) With History Reset: One Signal for All Effects on, ViewHistory's loading-screen
+	// sink resets it instead (world policy, the same moment; IBL follow sees it through captureResetCount).
+	if (a_event->menuName == RE::LoadingMenu::MENU_NAME && !Util::ViewHistory::Enabled()) {
 		if (!a_event->opening) {
 			auto& dynamicCubemaps = globals::features::dynamicCubemaps;
 			dynamicCubemaps.resetCapture[0] = true;
