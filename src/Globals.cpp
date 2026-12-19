@@ -1,4 +1,5 @@
 #include "Globals.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) NotePerFrameUpload
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
@@ -243,6 +244,7 @@ namespace globals
 			frameBufferCached.nonVR = *frameBuffer;
 		}
 		mappedFrameBuffer = nullptr;
+		UpscalingCamera::NotePerFrameUpload();  // (54o) keeps this upload if it is the world camera (checked against the engine camera table)
 	}
 
 	/**

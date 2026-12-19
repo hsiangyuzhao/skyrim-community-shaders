@@ -1,4 +1,5 @@
 #include "PhysicalSky.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <cfloat>
 #include <DirectXPackedVector.h>
@@ -1703,7 +1704,9 @@ void PhysicalSky::Reset()
 
 	RE::NiPoint3 posCam = { 0, 0, 0 };
 	if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
-		posCam = cam->cameraRoot->world.translate;
+		// (54o, contract "世界相机单一来源") The world camera's position from the one entry (off: the camera node, as before).
+		const auto worldCamera = UpscalingCamera::GetWorldCamera();
+		posCam = worldCamera.singleSource ? worldCamera.eyePosition : cam->cameraRoot->world.translate;
 		cbData.zCameraPlanet = posCam.z - cbData.zBottom + cbData.rPlanet;
 	}
 

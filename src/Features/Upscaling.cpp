@@ -10,6 +10,7 @@
 #include "Upscaling/NeuralRendering/Renderer.h"
 #include "Upscaling/NeuralRendering/Runtime.h"
 #include "Upscaling/Streamline.h"
+#include "Upscaling/WorldCamera.h"  // (54o) the world camera status
 #include "RenderDoc.h"  // (53k) RenderDoc mode
 #include "RRRoute.h"    // (53ad) the RR evaluate debounce
 #include "VR.h"
@@ -660,12 +661,18 @@ void Upscaling::DrawAdvancedSettings()
 		if (ImGui::Combo("World Camera", &camera, kCamera, IM_ARRAYSIZE(kCamera)))
 			settings.worldCameraSingleSource = camera == 1;
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted("Where the world camera (position, direction, projection) is read from by DLSS Super Resolution, Ray Reconstruction, DLSS and FSR");
-			ImGui::TextUnformatted("frame generation, motion blur, Ray Tracing, Light Limit Fix, NRD, Screen Space and Volumetric Shadows, fog, skin and the light lists.");
-			ImGui::TextUnformatted("Frame Buffer (old): whatever camera last filled the game's per-frame constants at each read, as before. After the world is drawn that can be the");
-			ImGui::TextUnformatted("first-person, a screen-space or a menu camera instead of the world camera (official #3060: distant terrain jumping while walking).");
-			ImGui::TextUnformatted("World Camera (new): one source for all of them: the engine's camera table, else the copy taken right after the world was drawn");
-			ImGui::TextUnformatted("(inside the world pass the constants are the world camera's already, so those readers see the same values as before).");
+			ImGui::TextUnformatted("Where every effect that needs the world camera (position, direction, projection, last frame's view) reads it: DLSS SR, Ray Reconstruction,");
+			ImGui::TextUnformatted("DLSS and FSR frame generation, motion blur, depth of field, Ray Tracing, Light Limit Fix, NRD, SSGI, SSS, SSRT, Screen Space and Volumetric");
+			ImGui::TextUnformatted("Shadows, fog, skin, skylighting, dynamic cubemaps, grass, water reflections and the light lists.");
+			ImGui::TextUnformatted("Frame Buffer (old): each effect reads what it read before: the game's per-frame constants or camera state at that moment, which can be a");
+			ImGui::TextUnformatted("shadow, first-person, screen-space or menu camera instead of the world camera (official #3060: distant terrain jumping while walking).");
+			ImGui::TextUnformatted("World Camera (new): one source for all of them: the engine's camera table entry for the world camera, and the last per-frame constants");
+			ImGui::TextUnformatted("upload checked to be that camera.");
+		}
+		{
+			const auto up = UpscalingCamera::GetUploadStats();
+			ImGui::TextDisabled("  World camera constants identified: %llu uploads; reads with none identified yet: %llu.", static_cast<unsigned long long>(up.matched),
+				static_cast<unsigned long long>(up.unverifiedReads));
 		}
 		const auto& cr = streamline.cameraRead;
 		if (cr.submits == 0) {

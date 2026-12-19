@@ -2,6 +2,7 @@
 // temporal LOD dither, texture clarity. See Batch39Engine.h for what the engine does and why
 // each switch is built the way it is.
 #include "Utils/Batch39Engine.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <array>
 #include <atomic>
@@ -425,8 +426,8 @@ namespace Batch39Engine
 		g_sunCascade = a_index;
 		g_smallCullOn = a_index >= 1 && PerfOptions::settings.SmallCasterCull;
 		if (g_smallCullOn) {
-			if (auto* camera = RE::Main::WorldRootCamera())
-				g_cullEye = camera->world.translate;
+			if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
+				g_cullEye = worldCamera.rootPosition;
 			else
 				g_smallCullOn = false;
 		}

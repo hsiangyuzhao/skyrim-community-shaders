@@ -1,4 +1,5 @@
 #include "Skylighting.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <DDSTextureLoader.h>
 
@@ -212,7 +213,7 @@ Skylighting::SkylightingCB Skylighting::GetCommonBufferData(bool a_inWorld)
 
 	static float3 prevCellID = { 0, 0, 0 };
 
-	auto eyePosNI = Util::GetEyePosition(0);
+	auto eyePosNI = UpscalingCamera::GetWorldCamera().eyePosition;
 	auto eyePos = float3{ eyePosNI.x, eyePosNI.y, eyePosNI.z };
 
 	float3 cellSize = {

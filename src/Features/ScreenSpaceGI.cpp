@@ -1,4 +1,5 @@
 #include "ScreenSpaceGI.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <DirectXTex.h>
 
@@ -855,15 +856,19 @@ void ScreenSpaceGI::UpdateSB()
 	SSGICB data;
 	{
 		for (int eyeIndex = 0; eyeIndex < (1 + REL::Module::IsVR()); ++eyeIndex) {
-			auto eye = Util::GetCameraData(eyeIndex);
+			// (54o, contract "世界相机单一来源") The world camera and its last-frame view from the one entry; off: the shadow state's view data and
+			// this pass's own last-frame copy, as before.
+			const auto worldCamera = UpscalingCamera::GetWorldCamera(static_cast<std::uint32_t>(eyeIndex));
+			const auto& eye = worldCamera.viewData;
 
-			data.PrevInvViewMat[eyeIndex] = prevInvView[eyeIndex];
+			data.PrevInvViewMat[eyeIndex] = worldCamera.singleSource ? (worldCamera.previousValid ? float4x4(worldCamera.previousViewInverse) : float4x4(eye.viewMat.Invert())) : prevInvView[eyeIndex];
 			data.NDCToViewMul[eyeIndex] = { 2.0f / eye.projMat(0, 0), -2.0f / eye.projMat(1, 1) };
 			data.NDCToViewAdd[eyeIndex] = { -1.0f / eye.projMat(0, 0), 1.0f / eye.projMat(1, 1) };
 			if (REL::Module::IsVR())
 				data.NDCToViewMul[eyeIndex].x *= 2;
 
-			prevInvView[eyeIndex] = eye.viewMat.Invert();
+			if (!worldCamera.singleSource)
+				prevInvView[eyeIndex] = eye.viewMat.Invert();
 		}
 
 		data.TexDim = res;

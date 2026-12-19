@@ -1,4 +1,5 @@
 #include "Game.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "State.h"
 
@@ -32,7 +33,7 @@ namespace Util
 	{
 		if (globals::game::shadowState) {
 			if (auto tes = RE::TES::GetSingleton()) {
-				auto position = GetEyePosition(0);
+				auto position = UpscalingCamera::GetWorldCamera().eyePosition;  // (54o) the world camera
 				position.x += offsetX;
 				position.y += offsetY;
 				if (auto cell = tes->GetCell(position)) {

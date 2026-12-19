@@ -1,4 +1,5 @@
 #include "SubsurfaceScattering.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Features/TerrainBlending.h"
@@ -245,7 +246,7 @@ void SubsurfaceScattering::DrawSSS()
 	auto dispatchCount = Util::GetScreenDispatchCount();
 
 	{
-		auto cameraData = Util::GetCameraData(0);
+		const auto cameraData = UpscalingCamera::GetWorldCamera().viewData;  // (54o) the world camera's projection (off: the shadow state's, as before)
 
 		blurCBData.SSSS_FOVY = atan(1.0f / cameraData.projMat.m[0][0]) * 2.0f * (180.0f / 3.14159265359f);
 

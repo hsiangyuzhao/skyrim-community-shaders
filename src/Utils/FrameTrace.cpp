@@ -1,4 +1,5 @@
 #include "Utils/FrameTrace.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Features/ExponentialHeightFog.h"
 #include "Features/GrassOptimizations.h"  // (54h) grass counters
@@ -3025,9 +3026,13 @@ namespace Util::FrameTrace
 
 			// Camera turn rate and player speed, per real frame.
 			float yawRate = 0.0f, pitchRate = 0.0f, speed = 0.0f;
-			if (auto* cam = RE::Main::WorldRootCamera()) {
-				const auto& r = cam->world.rotate;
-				const float fx = r.entry[0][0], fy = r.entry[1][0], fz = r.entry[2][0];
+			// (54o) The world camera's forward axis from the one entry (on: its view; off: the root node's look axis, as before).
+			if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera) {
+				const auto& r = worldCamera.rootCamera->world.rotate;
+				const bool on = worldCamera.singleSource;
+				const float fx = on ? worldCamera.viewInverse._31 : r.entry[0][0];
+				const float fy = on ? worldCamera.viewInverse._32 : r.entry[1][0];
+				const float fz = on ? worldCamera.viewInverse._33 : r.entry[2][0];
 				const float yaw = std::atan2(fy, fx) * 57.29578f;
 				const float pitch = std::asin(std::clamp(fz, -1.0f, 1.0f)) * 57.29578f;
 				if (g_motionValid && frameMs > 0.0f) {

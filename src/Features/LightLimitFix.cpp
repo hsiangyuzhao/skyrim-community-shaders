@@ -506,7 +506,7 @@ void LightLimitFix::SetLightPosition(LightLimitFix::LightData& a_light, RE::NiPo
 		if (a_cached) {
 			eyePosition = eyePositionCached[eyeIndex];
 		} else {
-			eyePosition = Util::GetEyePosition(eyeIndex);
+			eyePosition = UpscalingCamera::GetWorldCamera(eyeIndex).eyePosition;  // (54o) the world camera (off: the shadow state's, as before)
 		}
 
 		auto worldPos = a_initialPosition - eyePosition;
@@ -591,7 +591,7 @@ void LightLimitFix::UpdateLights()
 	// Cache data since cameraData can become invalid in first-person
 
 	for (int eyeIndex = 0; eyeIndex < eyeCount; eyeIndex++) {
-		auto eyePosition = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(eyeIndex);
+		const auto eyePosition = UpscalingCamera::GetWorldCamera(eyeIndex).posAdjust;  // (54o) the same world camera as SetLightPosition (off: PerFrame, as before)
 		eyePositionCached[eyeIndex] = { eyePosition.x, eyePosition.y, eyePosition.z };
 	}
 

@@ -1,4 +1,5 @@
 #include "DynamicCubemaps.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "IBL.h"
 #include "PhysicalSky.h"
 
@@ -403,7 +404,7 @@ void DynamicCubemaps::UpdateCubemapCapture(bool a_reflections)
 	// (batch 39b) Faster convergence while Dynamic Cubemaps alone feeds the water reflections.
 	updateData.CaptureWeight = a_reflections ? Batch39Engine::DynamicCubemapCaptureWeight() : 0.5f;
 
-	auto eyePosition = Util::GetEyePosition(0);
+	auto eyePosition = UpscalingCamera::GetWorldCamera().eyePosition;
 	updateData.CaptureEye = { eyePosition.x, eyePosition.y, eyePosition.z };  // (53ab)
 	updateData.LocalResetRatio = 0.5f;
 	updateData.LocalMinDistance = 384.0f;
@@ -823,7 +824,7 @@ float3 DynamicCubemaps::CaptureAnchor()
 		const auto p = player->GetPosition();
 		return { p.x, p.y, p.z };
 	}
-	const auto eye = Util::GetEyePosition(0);
+	const auto eye = UpscalingCamera::GetWorldCamera().eyePosition;
 	return { eye.x, eye.y, eye.z };
 }
 

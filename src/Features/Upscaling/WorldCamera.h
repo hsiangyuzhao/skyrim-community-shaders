@@ -3,63 +3,85 @@
 #include "Globals.h"
 
 // (54o, official #3060 / open-shaders#1143; user contract "世界相机单一来源" 2026-12-19) The ONE place the world camera is read.
-// DLSS SR / RR / DLSS-G, FSR, motion blur, Ray Tracing, Light Limit Fix, NRD, Screen Space Shadows, Volumetric Shadows, fog, skin and
-// the light registry / census all take the world camera from GetWorldCamera() and from nowhere else.
+// Every consumer of the world camera's position, orientation, projection, view data or last-frame view takes it from GetWorldCamera():
+// DLSS SR / RR / DLSS-G, FSR, motion blur, depth of field, Ray Tracing (incl. its scene / character / wind ranges), Light Limit Fix, NRD,
+// SSGI, SSS, SSRT, Screen Space and Volumetric Shadows, fog, skin, skylighting, dynamic cubemaps, grass collision / culling, water reflections,
+// the light registry / census, Batch 39 culling and the frame trace.
 //
-// Why a single entry: frameBufferCached holds whichever camera uploaded PerFrame last, which by the time a consumer runs can be the
-// first-person, a screen-space or a menu camera (official #3060: DLSS-G got (0,0,1) cameras; distant terrain jumped while walking).
+// Why: frameBufferCached holds whichever camera uploaded PerFrame last (a shadow cascade, the first-person, a screen-space or menu camera),
+// and the engine's shadow state follows the camera being set up at the moment; neither is "the world camera" by itself (official #3060).
 //
-// What it returns (one decision, made in WorldCamera.cpp):
-//  - the world camera's PerFrame copy (`frameBuffer`, the constant buffer layout every shader reads as FrameBuffer::): this frame's copy
-//    taken right after the world batches drew (Deferred.cpp, Main_RenderWorld_BlendedDecals); during this frame's world pass before that
-//    point, PerFrame as it is (the world camera's, the same value every consumer read before 54o); between Present and the next world pass,
-//    last frame's copy;
-//  - view / viewInverse / projectionUnjittered / posAdjust for SDKs that take a camera (Streamline, FidelityFX): the engine camera table's
-//    world root camera entry (SE/AE; the jittered entry, else the unjittered one), else the same values from `frameBuffer`.
-// Consumers whose results meet shaders that read PerFrame (motion vectors, reprojection, clusters) use `frameBuffer`: it is the copy the
-// GPU drew this world camera with.
-//
-// "World Camera: Single Source" off (F11 > Display > Upscaling > Advanced > Camera (A/B)): every field comes from frameBufferCached at the
-// moment of the call, exactly what each consumer read before 54o.
+// Where the world camera comes from (switch "World Camera" on, the default):
+//  - orientation, projection, position, view data: the engine camera table's entry for the world root camera (SE/AE; the jittered entry,
+//    else the unjittered one);
+//  - the PerFrame copy (`frameBuffer`, the constant buffer every shader reads as FrameBuffer::): the last PerFrame upload whose contents ARE
+//    that camera. Every PerFrame upload is checked against the table at the moment it is made (Globals.cpp CacheFramebuffer ->
+//    NotePerFrameUpload); PerFrame as it is is returned only while it is that camera, so a shadow-cascade or first-person upload is never
+//    handed out. If no upload has matched yet (VR, no table entry), PerFrame as it is, flagged frameBufferVerified = false.
+//  - last frame's view (previousViewInverse): the previous frame's matched upload.
+// Switch off ("Frame Buffer (old)", F11 > Display > Upscaling > Advanced > Camera (A/B)): every field is what its consumers read before 54o
+// (PerFrame as it is, the shadow state's eye position / view data, the root camera node), and singleSource = false tells the few consumers
+// with a local pre-54o read (depth of field's camera node, SSGI's own last-frame view) to keep it.
 namespace UpscalingCamera
 {
-	/// Where GetWorldCamera's view / projection / position came from.
+	/// Where GetWorldCamera's orientation / projection / position came from.
 	enum class Source : std::uint8_t
 	{
 		kCameraTable,       ///< the engine camera table's world root camera entry
-		kWorldSnapshot,     ///< the world PerFrame copy taken right after the world batches drew (this frame's, or last frame's after Present)
-		kFrameBufferCached  ///< PerFrame as it is now (inside the world pass; or the switch is off; or no world was drawn recently)
+		kWorldSnapshot,     ///< a PerFrame upload identified as the world camera (a copy)
+		kFrameBufferCached  ///< PerFrame as it is now
 	};
 
 	/// The world camera. Matrices in row-vector (DirectXMath) convention.
+	#pragma warning(push)
+	#pragma warning(disable: 4324)  // ViewData is alignas(16): the padding is intended
 	struct WorldCamera
 	{
+		bool singleSource = false;  ///< the switch: true = the world camera above, false = the pre-54o reads
 		DirectX::SimpleMath::Matrix view;
 		DirectX::SimpleMath::Matrix viewInverse;
 		DirectX::SimpleMath::Matrix projectionUnjittered;
-		DirectX::SimpleMath::Vector3 posAdjust;
+		DirectX::SimpleMath::Vector3 posAdjust;  ///< the camera's world position (PerFrame's CameraPosAdjust)
 		Source source = Source::kFrameBufferCached;
 		/// The world camera's full PerFrame copy (constant buffer layout, as FrameBuffer:: in HLSL). Never null.
 		const globals::FrameBufferCache* frameBuffer = nullptr;
-		/// Which copy `frameBuffer` is: kWorldSnapshot (taken after the world batches) or kFrameBufferCached (PerFrame as it is).
-		Source frameBufferSource = Source::kFrameBufferCached;
+		Source frameBufferSource = Source::kFrameBufferCached;  ///< kWorldSnapshot (a matched copy) or kFrameBufferCached (PerFrame as it is)
+		bool frameBufferVerified = false;                       ///< frameBuffer was checked to be the world camera (off: false)
+		/// The engine's view data of the world camera (on: the table entry; off: the shadow state's, Util::GetCameraData).
+		RE::BSGraphics::ViewData viewData{};
+		/// The eye position (on: posAdjust; off: the shadow state's, Util::GetEyePosition).
+		RE::NiPoint3 eyePosition{};
+		/// The world root camera object (both): its frustum for culling. Its position: rootPosition.
+		RE::NiCamera* rootCamera = nullptr;
+		/// The world root camera's position (on: posAdjust; off: rootCamera->world.translate).
+		RE::NiPoint3 rootPosition{};
+		/// Last frame's world view inverse (on only; previousValid false when unknown: no matched upload last frame).
+		DirectX::SimpleMath::Matrix previousViewInverse;
+		bool previousValid = false;
 	};
+	#pragma warning(pop)
 
-	/// (54o) The only world-camera read. Render thread.
-	[[nodiscard]] WorldCamera GetWorldCamera();
+	/// (54o) The only world-camera read. Render thread. a_eyeIndex: VR eye (the table is not read in VR).
+	[[nodiscard]] WorldCamera GetWorldCamera(std::uint32_t a_eyeIndex = 0);
 
 	/// (54o) The #3060 diagnostic (Streamline's status line): the pre-54o read, PerFrame as it is at the moment of the call, against a_world.
 	struct LegacyReadCheck
 	{
-		bool compared = false;  ///< false when a_world itself came from PerFrame as it is (nothing independent to compare)
+		bool compared = false;  ///< false when a_world itself is PerFrame as it is
 		float posDelta = 0.0f;  ///< game units
 		float angleDeg = 0.0f;  ///< between the forward axes
 		bool projectionDiffers = false;
 	};
 	[[nodiscard]] LegacyReadCheck CheckLegacyRead(const WorldCamera& a_world);
 
-	/// (54o) Deferred.cpp: this frame's world pass has begun (Main_RenderShadowMaps).
-	void NoteWorldPassStart();
-	/// (54o) Deferred.cpp: the world batches just drew; PerFrame holds the world camera. Takes the snapshot.
-	void NoteWorldBatchesDrawn();
+	/// (54o) Globals.cpp CacheFramebuffer, after every PerFrame upload: keeps the upload if it is the world camera.
+	void NotePerFrameUpload();
+
+	/// (54o) Status: PerFrame uploads identified as the world camera, and GetWorldCamera calls that had none to hand out (session totals).
+	struct UploadStats
+	{
+		std::uint64_t matched = 0;
+		std::uint64_t unverifiedReads = 0;
+	};
+	[[nodiscard]] UploadStats GetUploadStats();
 }
