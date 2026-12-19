@@ -965,6 +965,20 @@ public:
 		//   Chiang, Li & Burley 2019 between its smooth normal and the G-buffer shading normal (last frame's, reprojected: RTAO's normal prep), so the
 		//   lit skin meets the horizon's dark side without a hard step. Sun (not on the SIGMA route) and lamps. Off: the hard horizon (54m).
 		bool NewRuleSoftTerminator = false;
+		// (A2, reviews\a2-definitions-report.md) NewRuleOneStart "New Rules: Ray Start: One Start in Every Pass": the passes that still kept their own
+		//   character start under the new rules take RayOrigin.hlsli's table (the receiver kinds, their starts and character TMin): reflections of
+		//   land pixels on a character (the flat receiver probe, own triangle by id; was the old bias, spec-r1-r2 A5) and the point water rays
+		//   (character TMin 0; was 6 u) and the hair pass (its new-rules twin TraceHairRulesCS: card start, TMin 0; was the point itself + 0.02 u). Off: 54o.
+		//   Needs Ray Start (R1).
+		bool NewRuleOneStart = true;
+		// (A2, R3 / R4 start) NewRuleSunTransmit "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip": the sun's character query takes hair (Hair Shadow
+		//   Density), own hair (Partial Transmission) and own clothing (Average Coverage) by their expected value (TraceShadowsCS kFlagSunTransmit), as the
+		//   lamps and the hair pass do with Clothing and Hair Shadows: Stochastic (Old) off; not on the SIGMA route. Off: the per-ray coin flip (54o).
+		bool NewRuleSunTransmit = true;
+		// (A2, contract item 3) NewRuleSkinMarkNoSss "New Rules: Skin Marks Without Subsurface Scattering": Lighting writes the skin mark (Masks.y = 1) for
+		//   SKIN draws while Ray Tracing asks for the actor mark, also when SSS is not loaded (LightLimitFix StrictFlags bit 22). Off: those draws write the
+		//   actor mark 0.5 as before, so RT takes skin for clothing without SSS. Needs the Lighting recompile of the A1 batch.
+		bool NewRuleSkinMarkNoSss = false;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
@@ -1488,6 +1502,9 @@ public:
 	[[nodiscard]] bool OwnRtNearby() const { return settings.PointOwnRtOnly && settings.PointOwnRtNearby && RtWanted(); }
 	// (53aj) Hair: Own Shadow Rays: Light Limit Fix strict-flag bits (kStrictFlagHairOwn | tag << 24) while this frame's hair layer is bound, else 0.
 	[[nodiscard]] std::uint32_t HairOwnStrictBits() const;
+	/// (A2) "New Rules: Skin Marks Without Subsurface Scattering": LightLimitFix StrictFlags bit 22 (Lighting.hlsl writes the skin mark for SKIN draws
+	/// without SSS); 0 when the switch is off or Ray Tracing asks for no actor mark.
+	[[nodiscard]] std::uint32_t SkinMarkStrictBits() const { return loaded && settings.NewRuleSkinMarkNoSss && ActorMasksMark() ? (1u << 22) : 0u; }
 	/// (S4) "Visibility Rules: New" was the saved setting at launch (latched once): Lighting is compiled with VISIBILITY_CONTRACT. Thread-safe.
 	[[nodiscard]] bool VisibilityContractCompiled() const;
 	/// (S4 review S3) Lighting is compiled with VISIBILITY_CONTRACT: Ray Tracing and Light Limit Fix loaded and New latched at launch.
@@ -1654,6 +1671,16 @@ private:
 		std::uint32_t a_width, std::uint32_t a_height, bool a_validate);
 	bool ComputeRects(float o_traceRect[4], float o_coreRect[4], double a_camX, double a_camY);
 
+	/// (A2, contract 2026-12-19) The D3D11 passes with a new-path twin: their depth normal from Common/SurfaceNormal.hlsli RtDepthNormal under RT_NEW_PATH,
+	/// the former literal lines in the old variant. GetShader / GetShaderDefined (and the AONormalPrepCS sites) add RT_NEW_PATH for these files when the game
+	/// was started with Visibility Rules New (VisibilityContractCompiled: latched at launch, so the define never changes on a visible frame). They go
+	/// through the one compile queue: PrecompileAllVariants makes them at the game start with the same define lists (Util::PrecompileShaderVariant), and
+	/// a later compile is counted by Util::RuntimeCompile like any other getter's.
+	[[nodiscard]] bool A2NewPathTwin(const wchar_t* a_path) const;
+	/// Appends RT_NEW_PATH to a compile's defines for a twin (the getters, PollAsyncShader and PrecompileAllVariants use the same lists, so the
+	/// game start's precompile makes exactly the objects the getters ask for; NoteShaderCompile keeps the getter's own key).
+	void A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<const char*, const char*>>& io_defines) const;
+	void A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<std::string, std::string>>& io_defines) const;
 	ID3D11ComputeShader* GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name);
 
 	// (54c review) Declared before the Backend so that it outlives it: ~Backend -> Shutdown runs the recorder hooks if the game quits mid-pair.
@@ -2165,6 +2192,10 @@ private:
 	std::string vcStatus = "off";
 	bool pointThisFrame = false;     // the point-light trace was submitted with this frame's trace
 	bool pointWaterOn = true;         // (47o) Point Light Shadows on Water (permanent): false only after its resources failed this session
+	// (A2) The frame each pass last ran with One Start in Every Pass (for its status line: "running" only for a pass that ran with it).
+	std::uint32_t oneStartReflectFrame = UINT32_MAX;
+	std::uint32_t oneStartHairFrame = UINT32_MAX;
+	std::uint32_t oneStartWaterFrame = UINT32_MAX;
 	bool pointRequested = false;
 	std::string pointOffReason;       // why they were switched off automatically
 	std::uint32_t pointK = 0;         // K of this frame's trace (0 = none)
@@ -2591,6 +2622,9 @@ private:
 	std::uint64_t softNormalsFrames = 0, softNormalsMissed = 0;
 	/// Null: the soft terminator runs this frame (sun and lamps; the sun not on the SIGMA route). Else why not, for its status line.
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
+	/// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip" (NewRuleSunTransmit): nullptr when the sun trace takes the coverage candidates by
+	/// their expected value this frame (TraceShadowsCS kFlagSunTransmit), else why not (for the status line and the trace).
+	[[nodiscard]] const char* SunTransmitWhyNot() const;
 	std::string aoSmoothFault;  // (47n) Smooth Normals failed this session (its texture / shader): off until RTAO is switched on again
 	// (47k) RTAO debug views "Smooth Normals: Confidence" / "Ns" / "Ng": AONormalPrepCS writes the chosen view here (only while one of
 	// them is on); RTAOCompositeCS copies it into the overlay.

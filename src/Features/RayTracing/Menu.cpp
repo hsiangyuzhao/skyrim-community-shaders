@@ -11,6 +11,7 @@
 #include "Features/RayTracing/Wind.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (49b) Particles Use RT Shadows needs its volumetric fog grid
+#include "Features/SubsurfaceScattering.h"  // (A2) the skin-mark switch's status
 #include "Features/GrassOptimizations.h"  // (49c) the loading-screen thread's grass uploads, the grass staging probe
 #include "Features/LightLimitFix.h"  // (48g) the hit shading reads its light list
 #include "Features/InteriorSun.h"    // (53h) Interior Sun cells: the reflection hits' sun ray
@@ -1140,6 +1141,33 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  the ambient light through by the cloth's coverage x Own Clothing Cut-outs: Shadow Strength, as the sun and the lamps");
 			ImGui::Text("  already do. Off: the cloth counts as solid for the AO, so the skin under it goes black (54l). Needs Ray Start (R1).");
 		}
+		ImGui::Checkbox("New Rules: Ray Start: One Start in Every Pass", &settings.NewRuleOneStart);  // (A2)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: the passes that still started their rays on characters their own way now use the same start as the sun and the lamps:");
+			ImGui::Text("  a character seen in a reflection of its own body (the reflection ray starts on the traced body, skipping only the triangle it");
+			ImGui::Text("  starts on, instead of a few units off), hair's own shadow rays (from the hair card itself, 0.02 units nearer), and lamp");
+			ImGui::Text("  shadows on water (characters touching the water shadow it right up to the contact). Off: as 54o. Needs Ray Start (R1).");
+		}
+		if (settings.NewRuleOneStart) {
+			// (A2) Per pass: "running" only for a pass that ran with the table's starts within the last frame (stamped where its flag is set).
+			const std::uint32_t frame = globals::state->frameCount;
+			auto ran = [frame](std::uint32_t a_stamp) { return a_stamp != UINT32_MAX && frame - a_stamp <= 1u; };
+			if (NewRuleBits() == 0u) {
+				ImGui::TextDisabled("Status (One Start in Every Pass): not running: Ray Start (R1) does not run (see its status).");
+			} else {
+				const char* reflect = ran(oneStartReflectFrame) ? "running" :
+				                      settings.ReflectionsMode == 0          ? "not running: RT reflections are off" :
+				                      !backend.ReflectRulesAvailable()      ? "not running: the new-rules reflection shader was rejected by the driver" :
+				                                                              "not running: no reflection trace this frame";
+				const char* hair = ran(oneStartHairFrame) ? "running" :
+				                   !backend.HairRulesAvailable() ? "not running: the hair new-rules shader was rejected by the driver" :
+				                                                   "not running: no hair pass this frame (Hair: Own Shadow Rays off, or no character near)";
+				const char* water = ran(oneStartWaterFrame) ? "running (where lamps light water in view)" :
+				                    !pointWaterOn            ? "not running: Point Light Shadows on Water is unavailable" :
+				                                               "not running: no point-light trace this frame";
+				ImGui::TextDisabled("Status (One Start in Every Pass): reflections %s; hair %s; water %s.", reflect, hair, water);
+			}
+		}
 		ImGui::Checkbox("New Rules: Ray Start: Own Reversed Sheet", &settings.NewRuleOwnSheet);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: a double-sided cloth made of two copies of one sheet (market canopies, banners, tents) no longer shadows itself where");
@@ -1183,6 +1211,36 @@ void RayTracing::DrawDiagnostics()
 						softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),
 						static_cast<unsigned long long>(softNormalsMissed), EffectiveDenoiser() == DenoiserMode::Sigma ? "; the sun keeps the hard edge on the SIGMA route" : "");
 			}
+		}
+		// (A2) "New Rules: Skin Marks ..." (alphabetical: after "Ray Start", before "Sun").
+		ImGui::Checkbox("New Rules: Skin Marks Without Subsurface Scattering", &settings.NewRuleSkinMarkNoSss);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: with Subsurface Scattering not loaded, skin still tells Ray Tracing it is skin (the same mark SSS writes), so its shadow");
+			ImGui::Text("  rules (no patches on bodies, own-body shadows, skin transmission) treat it as skin, not as clothing. Off: as 54o (without SSS");
+			ImGui::Text("  skin is taken for clothing). With SSS loaded nothing changes. Takes effect after the Lighting recompile of this package.");
+		}
+		if (settings.NewRuleSkinMarkNoSss) {
+			ImGui::TextDisabled("Status (Skin Marks Without Subsurface Scattering): %s",
+				globals::features::subsurfaceScattering.loaded ? "not running: Subsurface Scattering is loaded (it writes the skin mark itself)." :
+				!ActorMasksMark()                               ? "not running: Ray Tracing asks for no character marks this session (see Ray Start (R1))." :
+				!globals::features::lightLimitFix.loaded        ? "not running: Light Limit Fix is not loaded (the flag travels in its constants)." :
+				                                                  "running.");
+		}
+		// (A2) "New Rules: Sun: ..." (alphabetical: after "Ray Start", before "Water").
+		ImGui::Checkbox("New Rules: Sun: Hair and Sheer Cloth Without Coin Flip", &settings.NewRuleSunTransmit);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: sunlight through hair (Hair Shadow Density) and through a character's own see-through clothing is dimmed by how much");
+			ImGui::Text("  the strands or the cloth cover, on every ray, as the lamps already do. Off: each sun ray is either fully blocked or fully");
+			ImGui::Text("  free by chance (a coin flip weighted by the coverage), which leaves grain on faces under hair that the denoiser cannot");
+			ImGui::Text("  smooth (54o). Not with the SIGMA denoiser (it needs lit-or-shadowed input); needs Ray Start (R1).");
+		}
+		if (settings.NewRuleSunTransmit) {
+			if (const char* why = SunTransmitWhyNot())
+				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): not running: %s.", why);
+			else if (!backend.SunTransmitRead())
+				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): not running: the sun ran without characters with cut-outs this frame (the only variant that reads it).");
+			else
+				ImGui::TextDisabled("Status (Sun: Hair and Sheer Cloth Without Coin Flip): running.");
 		}
 		DrawFamilyItem(Family::kWaterThisFrame);  // (R8) after Ray Start (alphabetical)
 		ImGui::SeparatorText("Ray Probe");

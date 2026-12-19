@@ -131,27 +131,63 @@ namespace
 	constexpr const wchar_t* kSoftSunShader = L"Data\\Shaders\\VolumetricShadows\\SoftSunShadowsCS.hlsl";
 }
 
+namespace
+{
+	// (A2) The soft-sun variants' define lists, one place for the compile and the game start's precompile. The blur carries the depth normal: its
+	// new-path twin (RT_NEW_PATH: Common/SurfaceNormal.hlsli RtDepthNormal) when the game was started with Ray Tracing's Visibility Rules New
+	// (latched at launch: the define never changes on a visible frame); otherwise the former lines.
+	enum SoftSunVariant : std::uint32_t
+	{
+		kSoftTiles, kSoftBlurH, kSoftBlurV, kSoftUpsample, kSoftOverlay, kSoftDilateH, kSoftDilateV, kSoftVariantCount
+	};
+	std::vector<std::pair<const char*, const char*>> SoftSunDefines(std::uint32_t a_variant)
+	{
+		std::vector<std::pair<const char*, const char*>> d;
+		switch (a_variant) {
+		case kSoftTiles: d = { { "SOFT_SUN_TILES", "" } }; break;
+		case kSoftBlurH: d = { { "SOFT_SUN_BLUR", "" } }; break;
+		case kSoftBlurV: d = { { "SOFT_SUN_BLUR", "" }, { "SOFT_SUN_VERTICAL", "" } }; break;
+		case kSoftUpsample: d = { { "SOFT_SUN_UPSAMPLE", "" } }; break;
+		case kSoftOverlay: d = { { "SOFT_SUN_OVERLAY", "" } }; break;
+		case kSoftDilateH: d = { { "SOFT_SUN_DILATE", "" } }; break;
+		default: d = { { "SOFT_SUN_DILATE", "" }, { "SOFT_SUN_VERTICAL", "" } }; break;
+		}
+		if ((a_variant == kSoftBlurH || a_variant == kSoftBlurV) && globals::features::rayTracing.loaded && globals::features::rayTracing.VisibilityContractCompiled())
+			d.emplace_back("RT_NEW_PATH", "");
+		return d;
+	}
+}
+
+void VolumetricShadows::PrecompileAllVariants()
+{
+	// (A2) The one compile queue at the game start (Util::PrecompileShaderVariant), the same lists CompileSoftSunShaders asks for.
+	if (globals::game::isVR)
+		return;
+	for (std::uint32_t v = 0; v < kSoftVariantCount; ++v)
+		Util::PrecompileShaderVariant(kSoftSunShader, SoftSunDefines(v), "cs_5_0");
+}
+
 void VolumetricShadows::CompileSoftSunShaders()
 {
 	if (softSunCompileFailed || globals::game::isVR)
 		return;
-	auto compile = [](std::vector<std::pair<const char*, const char*>> a_defines) {
-		return static_cast<ID3D11ComputeShader*>(Util::CompileShader(kSoftSunShader, a_defines, "cs_5_0"));
+	auto compile = [](std::uint32_t a_variant) {
+		return static_cast<ID3D11ComputeShader*>(Util::CompileShader(kSoftSunShader, SoftSunDefines(a_variant), "cs_5_0"));
 	};
 	if (!softTilesCS)
-		softTilesCS = compile({ { "SOFT_SUN_TILES", "" } });
+		softTilesCS = compile(kSoftTiles);
 	if (!softBlurHCS)
-		softBlurHCS = compile({ { "SOFT_SUN_BLUR", "" } });
+		softBlurHCS = compile(kSoftBlurH);
 	if (!softBlurVCS)
-		softBlurVCS = compile({ { "SOFT_SUN_BLUR", "" }, { "SOFT_SUN_VERTICAL", "" } });
+		softBlurVCS = compile(kSoftBlurV);
 	if (!softUpsampleCS)
-		softUpsampleCS = compile({ { "SOFT_SUN_UPSAMPLE", "" } });
+		softUpsampleCS = compile(kSoftUpsample);
 	if (!softOverlayCS)
-		softOverlayCS = compile({ { "SOFT_SUN_OVERLAY", "" } });
+		softOverlayCS = compile(kSoftOverlay);
 	if (!softDilateHCS)
-		softDilateHCS = compile({ { "SOFT_SUN_DILATE", "" } });
+		softDilateHCS = compile(kSoftDilateH);
 	if (!softDilateVCS)
-		softDilateVCS = compile({ { "SOFT_SUN_DILATE", "" }, { "SOFT_SUN_VERTICAL", "" } });
+		softDilateVCS = compile(kSoftDilateV);
 	if (!softTilesCS || !softBlurHCS || !softBlurVCS || !softUpsampleCS || !softDilateHCS || !softDilateVCS) {
 		softSunCompileFailed = true;
 		logger::warn("[VolumetricShadows] Soft Sun Shadows by Blocker Distance: a shader did not compile; the pass is off this session");

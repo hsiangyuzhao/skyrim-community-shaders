@@ -75,14 +75,7 @@ uint RTSmoothOctEncode6(float3 n)
 	return o.x | (o.y << 6);
 }
 
-float3 RTSmoothOctDecode6(uint w)
-{
-	const float2 e = float2(w & 63u, (w >> 6) & 63u) / 63.0 * 2.0 - 1.0;
-	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-	const float t = saturate(-n.z);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeUnorm6 (one per storage format; included by ssrt_raymarch.hlsl).
 
 // The previous frame's pass-B result at this surface point: reprojected by the motion vector (nearest texel), accepted only where its view
 // depth and world normal match this frame's surface. False: no history (first frame at this size, disocclusion, off screen last frame).
@@ -102,7 +95,7 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 			const float viewZ = SSRT_NRDViewZ(a_s.depth);
 			const float historyN = float(o_aux.y >> 28);
 			const float historyZ = f16tof32(o_aux.y & 0xFFFFu);
-			const float3 historyNormal = RTSmoothOctDecode6((o_aux.y >> 16) & 0xFFFu);
+			const float3 historyNormal = OctDecodeUnorm6((o_aux.y >> 16) & 0xFFFu);
 			valid = historyN >= 1.0 && abs(historyZ - min(viewZ, 65000.0)) <= 0.05 * viewZ + 4.0 && dot(historyNormal, a_s.normalWS) > 0.9;
 			[branch] if (valid)
 				o_color = RTHistoryColor[hp];

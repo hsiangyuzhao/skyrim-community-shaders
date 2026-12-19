@@ -57,6 +57,7 @@
 // valid) + 8 (write this pass's own geometry: Temporal v2 off); the camera matrices / delta as Temporal v2 reads them.
 
 #include "Common/GBuffer.hlsli"
+#include "Common/OctNormal.hlsli"  // (A2) the one decoder per normal format
 #include "RayTracing/RTAOCommon.hlsli"
 
 Texture2D<float4> Raw : register(t0);                // TraceAOCS' output this frame
@@ -101,13 +102,7 @@ float2 OctEncode(float3 n)
 	return e;
 }
 
-float3 OctDecode(float2 e)
-{
-	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-	if (n.z < 0.0)
-		n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSigned (one per storage format; RTAO's rounding: a_wrapForm true).
 
 uint PackGeometry(float a_z, float3 a_n)
 {
@@ -118,7 +113,7 @@ uint PackGeometry(float a_z, float3 a_n)
 void UnpackGeometry(uint a_packed, out float o_z, out float3 o_n)
 {
 	o_z = f16tof32(a_packed & 0xFFFFu);
-	o_n = OctDecode(float2((a_packed >> 16) & 0xFFu, a_packed >> 24) / 255.0 * 2.0 - 1.0);
+	o_n = OctDecodeSigned(float2((a_packed >> 16) & 0xFFu, a_packed >> 24) / 255.0 * 2.0 - 1.0, true);
 }
 
 // TraceAOCS' lattice: does pixel a_p carry this frame's far sample?

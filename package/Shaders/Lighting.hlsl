@@ -5792,6 +5792,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(SSS) && defined(SKIN)
 	psout.Masks = float4(saturate(baseColor.a), !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsBeastRace), Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
+#		elif defined(SKIN) && defined(LIGHT_LIMIT_FIX)
+	// (A2) "New Rules: Skin Marks Without Subsurface Scattering" (runtime: LightLimitFix StrictFlags bit 22, RayTracing::SkinMarkStrictBits; off = the
+	// branch below exactly): skin without SSS writes the skin mark (Masks.y = 1, x = 0: SSS reads nothing here) wherever Ray Tracing asks for the
+	// actor mark, so RT tells skin from clothing whether or not SSS is loaded (PrepareCS RT_BODY_MARK: skin = y > 0.75; ShapeClassify IsSkinMaterial).
+	psout.Masks = float4(0, (Permutation::ExtraShaderDescriptor & (1u << 16)) ? ((LightLimitFix::StrictFlags & (1u << 22)) ? 1.0 : 0.5) : 0.0, Color::RGBToYCoCg(directionalAmbientColor).x, psout.Diffuse.w);
 #		else
 	// (53w) Masks.y = 0.5 on a character's non-skin pixels (hair, clothing, armour) while Ray Tracing's "Hair and Clothing: Works With Characters
 	// on Shadow Map" asks (bit 16 = State::ExtraShaderDescriptors::ActorMasksMark, set with IsActorGeometry; kept out of Permutation.hlsli).

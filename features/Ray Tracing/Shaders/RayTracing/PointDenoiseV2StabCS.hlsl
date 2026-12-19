@@ -40,6 +40,9 @@
 //   (tools/plreplay plsoft); -0.12 ms at 1080p (worst moving case), -23 %.
 
 #include "RayTracing/Common.hlsli"
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
+#	include "Common/SurfaceNormal.hlsli"
+#endif
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -183,11 +186,15 @@ void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
 			const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 			const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 			const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+#if defined(RT_NEW_PATH)
+			N = RtDepthNormal(P, depth, dl, dr, du, dd, RTPosition(pl, dl), RTPosition(pr, dr), RTPosition(pu, du), RTPosition(pd, dd), (dist > 0.0 ? -P / dist : float3(0, 0, 1)), kRtNormalUnit);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 			const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
 			const float3 dy = abs(du - depth) < abs(dd - depth) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
 			N = cross(dy, dx);
 			const float nl = length(N);
 			N = nl > 1e-12 ? N / nl : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
+#endif
 		}
 		const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
 		const float planeGate = planeTolerance * 2.9957323;  // exp(-d / tolerance) >= 0.05 (PointDenoiseV2CS's 3x3 gate) <=> d <= tolerance x ln 20

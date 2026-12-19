@@ -23,6 +23,9 @@
 // The debug views are written as colour + opacity for OverlayCS.
 
 #include "RayTracing/Common.hlsli"
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
+#	include "Common/SurfaceNormal.hlsli"
+#endif
 
 Texture2D<float4> Mask : register(t0);
 Texture2D<unorm float4> Visibility : register(t1);  // r visibility, g coverage, w flags (R8G8B8A8_UNORM)
@@ -196,11 +199,15 @@ float NoHistorySmooth(int2 p, float3 P, float rt, uint flags, float sigma)
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float d0 = abs(DepthMask[p]);
 		const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+#if defined(RT_NEW_PATH)
+		N = RtDepthNormal(P, d0, dl, dr, du, dd, RTPosition(pl, dl), RTPosition(pr, dr), RTPosition(pu, du), RTPosition(pd, dd), (dist > 0.0 ? -P / dist : float3(0, 0, 1)), kRtNormalUnit);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx = abs(dl - d0) < abs(dr - d0) ? P - RTPosition(pl, dl) : RTPosition(pr, dr) - P;
 		const float3 dy = abs(du - d0) < abs(dd - d0) ? P - RTPosition(pu, du) : RTPosition(pd, dd) - P;
 		N = cross(dy, dx);
 		const float len = length(N);
 		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
+#endif
 	}
 	const float planeTolerance = dist * 0.01 + 2.0;
 	float sum = rt, weights = 1.0;

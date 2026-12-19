@@ -871,6 +871,12 @@ bool FitNormal(int2 p, int s, float depth, float3 P, float3 V, int2 maxP, out fl
 	const int2 pl = int2(max(p.x - s, 0), p.y), pr = int2(min(p.x + s, maxP.x), p.y);
 	const int2 pu = int2(p.x, max(p.y - s, 0)), pd = int2(p.x, min(p.y + s, maxP.y));
 	const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+#if RO_NEW_PATH
+	o_n = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), V, kRtNormalFlip | kRtNormalZero);  // (A2) Common/SurfaceNormal.hlsli
+	const bool made = any(o_n != 0.0);
+	o_n = made ? o_n : V;
+	return made;
+#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 	const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
 	const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
 	const float3 n = cross(dy, dx);
@@ -879,6 +885,7 @@ bool FitNormal(int2 p, int s, float depth, float3 P, float3 V, int2 maxP, out fl
 	if (dot(o_n, V) < 0.0)
 		o_n = -o_n;
 	return len > 1e-12;
+#endif
 }
 
 // (49m) What a slot's rays share (split out of the slot loop: the main ray and the edge rays use it; the values are the 49j ones unless
@@ -919,7 +926,11 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 		g.offset = bias * (1.0 + saturate(1.0 - ndl / kGrazeStart));  // (49m) Grazing-Angle Offset
 	}
 	// A point on the emitter's disc facing the surface.
+#if RO_NEW_PATH  // (A2) the new rules: the scene start of RayOriginTable.hlsli
+	const float3 L0 = g.rayTarget - ((g_visAy & kRulesRayStart) != 0u ? RayOriginScene(P, N, g_roDepthErr) : P + N * g.offset);
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float3 L0 = g.rayTarget - (P + N * g.offset);
+#endif
 	const float len0 = length(L0);
 	const float3 Ln = L0 / max(len0, 1e-3);
 	const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
@@ -929,8 +940,13 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	g.emitter = SourceEmitter(src, isAim, g.softBeam, len0, beamTan);  // (50a) + the Soft fill's per-pixel disc clamp
 	// (47x) Close-Contact Shadows on Characters: TMin 2 units, back to Bias.z (6) where the light grazes the surface. (49m) Grazing-Angle
 	// Offset: 2 / N.L, within [2, Bias.z].
+#if RO_NEW_PATH  // (A2) the new rules take the character TMin from RayOriginTable.hlsli (per receiver, in CharacterTable); this is the old rules' ramp
+	g.charTMin = (g_visAy & kRulesRayStart) != 0u ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z;
+	[branch] if ((flags & kFlagCloseContact) && (g_visAy & kRulesRayStart) == 0u)
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	g.charTMin = C.Bias.z;
 	[branch] if (flags & kFlagCloseContact)
+#endif
 	{
 		[branch] if (flags & kFlagGrazeOffset)
 			g.charTMin = clamp(kCloseContactTMin / max(ndl, 1e-3), min(kCloseContactTMin, C.Bias.z), C.Bias.z);
@@ -1566,7 +1582,11 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
 	const float3 N = float3(0.0, 0.0, 1.0);
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;  // (R1) the error bound of the water surface's own depth
+#if RO_NEW_PATH
+	const float3 origin = newRules ? RayOriginScene(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0)))) : W + N * (C.Bias.x + C.Bias.y * waterDist);  // (A2) RayOriginTable.hlsli
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float3 origin = W + N * (newRules ? RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * waterDist);
+#endif
 	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kFirstPersonNear));  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
 	[unroll] for (uint k = 0u; k < 4u; ++k)
@@ -2018,6 +2038,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 	const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 	const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+#if RO_NEW_PATH
+	const float dist = length(P);
+	const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
+	const float3 N = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 	const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
 	const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
 	const float dist = length(P);
@@ -2027,6 +2052,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	N = nLen > 1e-12 ? N / nLen : V;
 	if (dot(N, V) < 0.0)
 		N = -N;
+#endif
 	// (47x, kFlagCurvedRanking) The ranking's normal: the 1-pixel normal averaged with one fitted over the 2-pixel neighbours (per axis
 	// the side with the smaller depth step, as above), unless the wider one straddles an edge (more than 60 degrees apart); the ray
 	// origin, the surface probe and the sun gate keep the 1-pixel normal.
@@ -2038,6 +2064,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		const int2 pl2 = int2(max(p.x - 2, 0), p.y), pr2 = int2(min(p.x + 2, maxP.x), p.y);
 		const int2 pu2 = int2(p.x, max(p.y - 2, 0)), pd2 = int2(p.x, min(p.y + 2, maxP.y));
 		const float dl2 = abs(DepthMask[pl2]), dr2 = abs(DepthMask[pr2]), du2 = abs(DepthMask[pu2]), dd2 = abs(DepthMask[pd2]);
+#if RO_NEW_PATH  // (A2) Common/SurfaceNormal.hlsli: no normal = none to average in
+		const float3 N2 = RtDepthNormal(P, depth, dl2, dr2, du2, dd2, PositionAt(pl2, dl2), PositionAt(pr2, dr2), PositionAt(pu2, du2), PositionAt(pd2, dd2), V,
+			kRtNormalFlip | kRtNormalZero);
+		if (any(N2 != 0.0) && dot(N2, N) > 0.5)
+			NRank = normalize(N + N2);
+#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx2 = abs(dl2 - depth) < abs(dr2 - depth) ? P - PositionAt(pl2, dl2) : PositionAt(pr2, dr2) - P;
 		const float3 dy2 = abs(du2 - depth) < abs(dd2 - depth) ? P - PositionAt(pu2, du2) : PositionAt(pd2, dd2) - P;
 		float3 N2 = cross(dy2, dx2);
@@ -2049,6 +2081,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			if (dot(N2, N) > 0.5)
 				NRank = normalize(N + N2);
 		}
+#endif
 	}
 	// (46y) Is this surface a traced caster (an occluder for other pixels' Screen Space Point Light Shadows)?
 	bool rtSurface = false;
@@ -3060,7 +3093,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if defined(RL_UNANSWERED_ON)
 		{
 #endif
+#if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : C.Bias.z, waterRays);
+#else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
+			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : C.Bias.z, waterRays);
+#endif
 #if defined(RL_UNANSWERED_ON)
 			// (S3.1a) N8: the lights reaching the pixel that the water trace does not trace (slots 4 - 5, no slot).
 			const uint lvWaterSlots = (idxA[0] != 0u ? 1u : 0u) + (idxA[1] != 0u ? 1u : 0u) + (idxA[2] != 0u ? 1u : 0u) + (idxA[3] != 0u ? 1u : 0u);

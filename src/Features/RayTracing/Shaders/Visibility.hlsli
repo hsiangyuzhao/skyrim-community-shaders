@@ -25,15 +25,21 @@
 #	define VIS_RULE_OWNTRI_INSIDE 2u  // the debug variants name it (DebugTools kRuleOwnTriInside); the normal variants never read it
 #endif
 
+// (A2) The one ray start's table (RayOriginTable.hlsli): its constants (the mesh tolerance, the probe reach, the receiver kinds) are this library's too.
+#include "RayOriginTable.hlsli"
+#if RO_NEW_PATH
+#	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (VisShadeNormalDecode)
+#endif
+
 static const uint kVisCharacterMasks = 0x06u;      // the player | the other actors (Backend kCharacterMask | kNpcMask)
-static const float kBodyProbe = 4.0;               // the receiver probe reaches this far to either side of the pixel (TraceAOCS kSelfProbe)
+static const float kBodyProbe = kRoProbeReach;     // the receiver probe reaches this far to either side of the pixel (RayOrigin.hlsli; TraceAOCS kSelfProbe)
 static const uint kBodyKeyUnknown = 0xFFFFFFFFu;
 static const uint kBodyFrontKnown = 0x40000000u;   // receiver code bits above the 24-bit key: the outer side's front-face value is known
 static const uint kBodyOuterFront = 0x80000000u;   //   ... and is true
-static const float kBodySmoothEps = 0.02;          // (53v) the smooth start's lift along Ns (units)
-static const float kBodyOnTolBase = 0.75;          // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
-static const float kBodyOnTolPerUnit = 0.002;      //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
-static const float kBodyOnTolMax = 1.75;
+static const float kBodySmoothEps = 0.02;          // (53v) the smooth start's lift along Ns (units; old rules: the new ones offset by RayOriginTracedError)
+static const float kBodyOnTolBase = kRoMeshTolerance;     // (53v) item 6: the receiver probe's hit within this + kBodyOnTolPerUnit x distance of the pixel,
+static const float kBodyOnTolPerUnit = kRoMeshTolPerUnit; //   at most kBodyOnTolMax (a body 2 units from a wall never qualifies its wall pixels)
+static const float kBodyOnTolMax = kRoMeshTolMax;         //   (A2) RayOrigin.hlsli's mesh tolerance: one definition
 
 // (53ac) OwnBodySmooth rule flags.
 static const uint kVisOwnTriSide = 1u;
@@ -116,6 +122,9 @@ float VisSoftTerminator(float3 a_ns, float3 a_nsh, float3 a_l)
 // octahedral world normal mapped to 0.25 .. 0.75; 0 = none). Returns 0 for none.
 float3 VisShadeNormalDecode(uint a_packed)
 {
+#if RO_NEW_PATH
+	return OctDecodeHalf2(a_packed);  // (A2) Common/OctNormal.hlsli
+#else  // the old-rule production variants: the former copy (spec-r1-r2 A13), deleted with the old arm
 	if (a_packed == 0u)
 		return float3(0.0, 0.0, 0.0);
 	const float2 e = (f16tof32(uint2(a_packed >> 16, a_packed & 0xFFFFu)) - 0.5) * 4.0;
@@ -124,6 +133,7 @@ float3 VisShadeNormalDecode(uint a_packed)
 		s.xy = (1.0 - abs(s.yx)) * float2(s.x >= 0.0 ? 1.0 : -1.0, s.y >= 0.0 ? 1.0 : -1.0);
 	const float l = length(s);
 	return l > 1e-4 ? s / l : float3(0.0, 0.0, 0.0);
+#endif
 }
 #ifndef VIS_RULE_NEAR
 #	define VIS_RULE_NEAR 2u  // the debug variants name it (DebugTools kRuleNear); the normal variants never read it
@@ -660,8 +670,9 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
 	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
 	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
-	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y;
-	const float3 lifted = a_hitP - (b0 * min(d0, 0.0) * n0 + b1 * min(d1, 0.0) * n1 + b2 * min(d2, 0.0) * n2);
+	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
+	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
+	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_hitP, b0, b1, b2, n0, n1, n2, d0, d1, d2);
 	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;
 	const float len = length(ns);
 	if (!(len > 1e-4) || !all(isfinite(lifted)))
@@ -681,7 +692,7 @@ bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out
 	o_ns = 0.0;
 	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
 	const uint3 np = CHAR_SURFACE_NORMAL_WORDS(CHAR_SURFACE_RECORD_BYTE(rec, a_prim));
-	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecode(np.x) + a_bary.x * OctDecode(np.y) + a_bary.y * OctDecode(np.z);
+	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecodeSnorm16(np.x) + a_bary.x * OctDecodeSnorm16(np.y) + a_bary.y * OctDecodeSnorm16(np.z);
 	const float len = length(ns);
 	if (!(len > 1e-4))
 		return false;
@@ -738,7 +749,11 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 	g_visFlatN = N;  // (53ay) kVisAySelfId
 	BodyRecv r = BodyRecvUnknown();
 	r.code = 0u;
+#if RO_NEW_PATH
+	const float tol = a_onBody ? RayOriginReceiverTolerance(dist, false) : 0.0;  // (A2) RayOriginTable.hlsli (the old rules' row)
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float tol = a_onBody ? min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax) : 0.0;
+#endif
 	rays += 1u;
 	if (BodyProbe(P + V * kBodyProbe, -V, false, tol, a_smooth, r))
 		return r;
@@ -795,13 +810,14 @@ static const float kVisNearEps = 0.05;
 #include "RayLibTrace.inl"
 
 // ---- (R1 / R2, specs\spec-r1-r2.md) The new rules' receiver and character query. The functions above stay the old rules'. ----
-#include "RayOrigin.hlsli"
+#include "RayOrigin.hlsli"  // the restart queries (part 2), where they always were; the table (part 1) is included at the top
+// (A2) The receiver kinds, the starts and the character TMin are RayOrigin.hlsli's (included at the top): BodyRecv.smooth holds a kRoRecv* kind.
 // BodyRecv.smooth: 1 the Hanika start, 2 a flat start (no surface record), kRecvCard a drawn cut-out (hair card, lace): origin = the hit, ns = the probe's side.
-static const uint kRecvCard = 3u;
-static const uint kRecvHair = 5u;    // kRecvCard, and hair
-static const uint kRecvMissed = 4u;  // a marked character pixel without a traced surface at it: no key, no start of its own (RayOrigin.hlsli kMismatchTMin)
+static const uint kRecvCard = kRoRecvCard;
+static const uint kRecvHair = kRoRecvHair;      // kRecvCard, and hair
+static const uint kRecvMissed = kRoRecvMissed;  // a marked character pixel without a traced surface at it: no key, no start of its own (RayOriginCharTMin)
 // Remix calcShadowTerminatorOffset maxLength (2 cm): the lift of a large triangle would leak light.
-static const float kTerminatorMaxLift = 1.4;
+static const float kTerminatorMaxLift = kRoSmoothMaxLift;  // (A2) RayOrigin.hlsli
 // The carried group's key (R2): the hand parts and held items of character k carry k ^ kCarriedKey (a key may use every one of its 24 bits).
 static const uint kCarriedKey = 0x800000u;
 static const uint kPlayerMask = 0x02u, kOthersMask = 0x04u;
@@ -856,7 +872,11 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	r.code = 0u;
 	// The raster / ray tracing mismatch (kBodyOnTolBase) plus the old distance term, or (R2) nothing that depends on the camera but the depth's own error.
 	const float err = RayOriginTracedError(dist);
+#if RO_NEW_PATH
+	const float tol = RayOriginReceiverTolerance(dist, (g_visAy & kRulesCharTable) != 0u);  // (A2) RayOriginTable.hlsli
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float tol = (g_visAy & kRulesCharTable) != 0u ? kBodyOnTolBase + g_roDepthErr : min(kBodyOnTolBase + kBodyOnTolPerUnit * dist, kBodyOnTolMax);
+#endif
 	rays += 1u;
 	if (ReceiverProbe(P + V * kBodyProbe, -V, a_mask, tol, a_footprint, err, r))
 		return r;
@@ -869,17 +889,27 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 /// Where the scene ray starts: the pixel, also on a character (its mesh is not in the scene; a foot sunk into the floor must not start below the floor).
 float3 SceneStart(float3 P, float3 N, float a_depthErr)
 {
+#if RO_NEW_PATH
+	return RayOriginScene(P, N, a_depthErr);  // (A2) RayOriginTable.hlsli
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	return P + N * a_depthErr;
+#endif
 }
 
 /// Where the character ray toward dir starts: the receiver's own start, or the pixel moved off its surface by the depth error.
 float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_tracedErr, float3 dir)
 {
 	if (RecvHasHorizon(r))
-		return r.origin;
+		return r.origin;  // the receiver probe made it (the Hanika start or RayOriginProbeHit)
+#if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
+	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
+		return RayOriginCard(r.origin, r.ns, dir, a_tracedErr);
+	return RayOriginScene(P, N, a_depthErr);
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	if (r.smooth == kRecvCard || r.smooth == kRecvHair)
 		return r.origin + r.ns * (dot(r.ns, dir) >= 0.0 ? a_tracedErr : -a_tracedErr);  // a two-sided card: the light's side
 	return P + N * a_depthErr;
+#endif
 }
 
 // The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
@@ -892,7 +922,7 @@ static const uint kTableCutSolid = 0x100u;
 	float a_perT, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-#define RL_TMIN (r.smooth == kRecvMissed ? kMismatchTMin : 0.0)
+#define RL_TMIN RayOriginCharTMin(r.smooth)  // (A2) RayOrigin.hlsli
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask

@@ -120,6 +120,7 @@ public:
 	virtual void DrawSettings() override;
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileAllVariants() override;  // (A2) the soft-sun variants (the blur's depth-normal twin)
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

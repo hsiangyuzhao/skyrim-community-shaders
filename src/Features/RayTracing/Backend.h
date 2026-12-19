@@ -553,6 +553,7 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 - 128: Own / Trans / SkinMark; 8 - 15: the density)
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
+	inline constexpr std::uint32_t kHairFlagOneStart = 0x40000u;  // (A2) TraceHairCS kHairOneStart: RayOriginTable starts (One Start in Every Pass; the twin reads it)
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)
 	inline constexpr std::uint32_t kPointPairs = 64;            // (53s) TracePointLightsCS kPairRecords (= RayTracingPointLights::kPairRays)
@@ -1912,6 +1913,10 @@ namespace RayTracingRT
 		/// The RT_MATERIAL variants of the reflection shader exist.
 		/// (R1 / R2) Every reflection variant has its new-rules twin.
 		[[nodiscard]] bool ReflectRulesAvailable() const { return !ReflectAvailable() || (reflectRulesPipeline_[0] && reflectRulesPipeline_[1] && reflectRulesPipeline_[2] && reflectRulesPipeline_[3]); }
+		/// (A2) The hair pass's new-rules twin exists (else the hair pass keeps the old starts under the new rules).
+		[[nodiscard]] bool HairRulesAvailable() const { return hairRulesPipeline_ != nullptr; }
+		/// (A2) The last sun trace ran a variant that reads kFlagSunTransmit (characters with cut-outs, new rules; or its SUN_DEBUG twin).
+		[[nodiscard]] bool SunTransmitRead() const { return sunTransmitRead_; }
 		[[nodiscard]] bool MaterialTraceAvailable() const { return ReflectAvailable() && reflectMatPipeline_ != nullptr; }
 		/// A material for one shape: its diffuse texture (copied once into a 128x128 RGBA8 page layer, shared by every material using it) and
 		/// texcoord transform (offset xy, scale zw). kNoMaterial when not enabled / refused (counted). Counted per user (ReleaseMaterial).
@@ -3275,6 +3280,8 @@ namespace RayTracingRT
 		SharedTexture hairLayer_;  // (53aj) Hair: Own Shadow Rays
 		std::uint64_t hairLayerBytes_ = 0;
 		ComPtr<ID3D12PipelineState> hairPipeline_;  // (53aj) TraceHairCS (point root signature)
+		ComPtr<ID3D12PipelineState> hairRulesPipeline_;  // (A2) TraceHairRulesCS: the new rules' twin (RayOriginTable starts); null = the old kernel
+		bool sunTransmitRead_ = false;  // (A2) SunTransmitRead
 		// (S3.1a C5) Count Unanswered Lights: the count variants (point: plain, alpha, near-skip, near-skip alpha; reflection Mat: plain, alpha),
 		// created on first use (EnsureCountPipelines); the switch, a creation failure and its reason, the last submissions' state.
 		ComPtr<ID3D12PipelineState> countPointPipeline_[4], countHairPipeline_, countReflectPipeline_[4];

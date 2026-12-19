@@ -1,0 +1,127 @@
+#ifndef RAY_ORIGIN_TABLE_HLSLI
+#define RAY_ORIGIN_TABLE_HLSLI
+// (A2 contract) RO_NEW_PATH: this variant runs the new rules (the RT_NEW_RULES twins) or both rule sets (the diagnostic twins: Ray Probe / debug views,
+// the capture record, Count Unanswered Lights, the replay policies). There every ray start, TMin, normal and decoder comes from the one table and the
+// shared helpers. 0: an old-rule production variant, the only place where the former literal copies are still compiled (spec-r1-r2 A13: they keep
+// its DXIL byte-identical); they are deleted with the old arm after the baseline is confirmed.
+#if defined(RT_NEW_RULES) || defined(SUN_DEBUG) || defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED) || defined(RT_POLICY_HAIR_TWIN) || \
+	defined(RT_POLICY_SCENE_OFFSET) || defined(RT_POLICY_COVER) || defined(RT_POLICY_RECORD3)
+#	define RO_NEW_PATH 1
+#else
+#	define RO_NEW_PATH 0
+#endif
+// (A2) RayOrigin, part 1: the receiver table (constants, error bounds, kinds, starts, character TMin, the smooth lift). No ray queries: Visibility.hlsli
+// includes this part at its top (its constants are the library's), RayOrigin.hlsli (part 2, the restart queries) where it always was, so the
+// kernels' intrinsic order and their old variants' DXIL stay as they were (spec-r1-r2 A13).
+// (R1, specs\spec-r1-r2.md section 2.1) RayOrigin: the one ray start of the new rules. A ray starts on the surface, moved off it by the BOUND of the
+// position's floating-point error along the geometric normal (Waechter & Binder, "A Fast and Robust Method for Avoiding Self-Intersection", RTG ch. 6;
+// the variant of RTX Remix: along the geometric normal, the error summed over the transforms). No tuned bias, no TMin, no grazing term.
+//
+// The new rules' bits of the rules word (Params.y >> 10 of the sun, point and hair traces; RayTracing.h RulesWord). 0 - 6 are the old rules', 7 - 9 the replay's.
+static const uint kRulesRayStart = 1u << 10u;   // R1
+static const uint kRulesCharTable = 1u << 11u;  // R2 (set only with R1)
+static const uint kRulesCarried = 1u << 12u;    // R2: this frame's scene holds the carried groups (hands, held items); old recordings do not
+static const uint kRulesMarks = 1u << 13u;      // DepthMask's two low bits are this frame's skin and actor marks (else depth bits: never read them)
+// A character pixel (marked) where the receiver probe finds no traced surface: the traced mesh is another pose or level of the drawn one. Ray start bias by
+// the known mismatch of the casting mesh (Call of Duty: Modern Warfare's per-caster tBias): the old character TMin. Only for those pixels.
+static const float kMismatchTMin = 6.0;
+
+// The float spacing of the world coordinates (|x| up to 262144 units): the rasteriser's and the ray tracer's object transforms each round once.
+static const float kRoWorldUlp = 1.0 / 64.0;
+// The traversal's rounding: 256 ULP of the position's magnitude (RTG ch. 6 intScale).
+static const float kRoTraversal = 256.0 / 8388608.0;
+// The reconstruction from depth. Device depth is linear in 1 / r along a pixel's ray, so a depth step s moves the point by r^2 / rNear x s (rNear: the
+// point at device depth 0). Four steps of 2^-24: the stored depth, the NDC coordinate, two matrix rows.
+static const float kRoDepthSteps = 4.0 / 16777216.0;
+
+// This pixel's bounds, set once in a kernel's main under the new rules.
+static float g_roDepthErr = 0.0;
+static float g_roTracedErr = 0.0;
+
+/// The position error of a point the ray tracer found itself (a hit): a_path = the length of the path to it.
+float RayOriginTracedError(float a_path)
+{
+	return kRoWorldUlp + kRoTraversal * a_path;
+}
+
+/// The position error of a point reconstructed from the depth buffer: a_r its distance from the camera, a_rNear that of its pixel's ray at device depth 0.
+float RayOriginDepthError(float a_r, float a_rNear)
+{
+	return RayOriginTracedError(a_r) + a_r * a_r / max(a_rNear, 1e-3) * kRoDepthSteps;
+}
+
+// ---- (A2, plan-unification "起点、法线、分类各一份") The receiver's ray starts: ONE table for every pass (sun, points, remainder, AO, hair,
+// reflections, fog). Every kernel takes its start, its character TMin and its receiver tolerance from here; the values that legitimately differ
+// are named rows below, each with its precedent, never a kernel's own copy. (Waechter & Binder, RTG ch. 6: one offset function; Hanika 2021,
+// RTG II ch. 4: one smooth start.) The old rules' per-kernel biases (Bias.x - w, the 2 - 6 u point ramp, the AO graze offset) stay in the old
+// arm only, untouched, until D2 is accepted (spec-r1-r2 section 3).
+//
+// The raster / ray tracing mismatch of animated geometry (skinning, wind, a one-frame-old pose): a traced surface within this of the pixel is the
+// drawn one (the receiver probe's acceptance, the world restart's own-surface reach). The old rules add a distance term (0.002 / u, at most 1.75 u).
+static const float kRoMeshTolerance = 0.75;
+static const float kRoMeshTolPerUnit = 0.002;
+static const float kRoMeshTolMax = 1.75;
+// The receiver probe reaches this far to either side of the pixel (along the view ray, else along the depth normal).
+static const float kRoProbeReach = 4.0;
+
+/// The receiver probe's acceptance window (Visibility.hlsli ReceiverAt / BodyKeyAt, TraceAOCS, TraceReflectCS): the mesh mismatch plus, (R2) with the
+/// character table, nothing that depends on the camera but the depth's own error (g_roDepthErr, set first); the old distance term otherwise.
+/// A macro: as a function call it reordered the point kernel's intrinsic declarations, and its old variants' DXIL must stay byte-identical (A13).
+#define RayOriginReceiverTolerance(a_dist, a_charTable) \
+	((a_charTable) ? kRoMeshTolerance + g_roDepthErr : min(kRoMeshTolerance + kRoMeshTolPerUnit * (a_dist), kRoMeshTolMax))
+
+// The receiver's kind (Visibility.hlsli BodyRecv.smooth; the AO, hair and reflection passes take the same kinds).
+static const uint kRoRecvWorld = 0u;   // a world surface (or no character at the pixel)
+static const uint kRoRecvSmooth = 1u;  // an opaque character triangle with a surface record: the Hanika start (direct light only)
+static const uint kRoRecvFlat = 2u;    // an opaque character triangle without a record (or a pass without the records): the probe hit, off its side
+static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): the probe hit, off the card to the ray's side
+static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
+static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
+
+/// The scene ray's start: the pixel, moved off its surface by the depth's error bound -- also on a character (its mesh is not in the scene; a foot sunk
+/// into the floor must not start below the floor).
+/// (Macros, here and below: as function calls they reordered the old variants' intrinsic declarations, spec-r1-r2 A13.)
+#define RayOriginScene(a_P, a_N, a_depthErr) ((a_P) + (a_N) * (a_depthErr))
+
+/// The start on a probe hit (a point the ray tracer found): off the hit along a_n (its visible side) by the traced error bound a_err.
+#define RayOriginProbeHit(a_hit, a_n, a_err) ((a_hit) + (a_n) * (a_err))
+
+/// A card receiver (kRoRecvCard / kRoRecvHair: a hair card, lace) has two lit sides: its start is the probe hit, off the card to the ray's side by the
+/// traced error bound (Waechter & Binder: the offset goes to the side the ray leaves from).
+#define RayOriginCard(a_hit, a_n, a_dir, a_err) ((a_hit) + (a_n) * (dot((a_n), (a_dir)) >= 0.0 ? (a_err) : -(a_err)))
+
+/// The OLD rules' offset along the normal (Bias.x + Bias.y x distance: a tuned bias, not an error bound) and their character TMin (Bias.z / Bias.w):
+/// rows of this table only for the new-rules variants' switch-off arms (e.g. One Start in Every Pass off) until those switches are retired.
+#define RayOriginOldBias(a_bx, a_by, a_dist) ((a_bx) + (a_by) * (a_dist))
+/// The old rules' hair-pass character TMin (TraceHairCS: from the hair hit itself, the receiving triangle excluded by id).
+static const float kRoOldHairTMin = 0.02;
+
+/// The character ray's start toward a_dir: Visibility.hlsli ReceiverStart (its only definition): kRoRecvSmooth / kRoRecvFlat start where the probe made the
+/// start; a card (kRoRecvCard / kRoRecvHair) has two lit sides and starts off the hit to the ray's side by the traced error bound; any other pixel at
+/// RayOriginScene.
+
+/// The character ray's TMin. 0 for every receiver (the own triangle is excluded by its id, not by distance), except a marked pixel the probe missed:
+/// the traced mesh is known not to be the drawn one, the per-caster bias of Call of Duty: Modern Warfare (kMismatchTMin, the old character TMin).
+#define RayOriginCharTMin(a_kind) ((a_kind) == kRoRecvMissed ? kMismatchTMin : 0.0)
+
+// The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes
+// without the surface records): the receiving triangle (instance, geometry, primitive), excluded from its own rays by id, and whether it is a cut-out.
+static uint3 g_roRecvId = 0xFFFFFFFFu;
+static bool g_roRecvCard = false;
+
+/// The smooth surface's heights at a point of a triangle (Hanika 2021: dot(P - p_i, n_i) = sum_j b_j e_ij, e_ij the corner j's height over the
+/// tangent plane of corner i; the records store the two off-diagonal heights per corner): declares d0, d1, d2. A macro, as RAY_ORIGIN_SMOOTH_LIFT.
+#define RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2) \
+	const float d0 = b1 * e0.x + b2 * e0.y, d1 = b0 * e1.x + b2 * e1.y, d2 = b0 * e2.x + b1 * e2.y
+
+// The character smooth start's lift is clamped (Remix calcShadowTerminatorOffset maxLength, 2 cm): the records hold no triangle area to fade a large
+// triangle's lift by (spec-r1-r2 A3). The world records' lift is not clamped (F4: those triangles' records bound it by their own heights).
+static const float kRoSmoothMaxLift = 1.4;
+
+/// The point lifted onto the smooth surface (Hanika 2021, RTG II ch. 4: P' = P - sum_i b_i min(0, d_i) n_i; Cycles shadow_ray_smooth_surface_offset;
+/// RTX Remix calcShadowTerminatorOffset). The one smooth start of characters (Visibility.hlsli SmoothStartAt) and world surfaces (RoSmoothStart).
+/// A macro: as a function it reordered the point kernel's DXIL (spec-r1-r2 A13: the old variants must stay byte-identical).
+#define RAY_ORIGIN_SMOOTH_LIFT(p, b0, b1, b2, n0, n1, n2, d0, d1, d2) \
+	((p) - ((b0) * min((d0), 0.0) * (n0) + (b1) * min((d1), 0.0) * (n1) + (b2) * min((d2), 0.0) * (n2)))
+
+#endif  // RAY_ORIGIN_TABLE_HLSLI

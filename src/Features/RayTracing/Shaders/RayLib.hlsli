@@ -67,7 +67,7 @@
 // (R1 / R2) 18 - 20 are coverage counters of other queries (TraceAOCS, TraceReflectCS).
 #define RL_F_CHARACTER_TABLE 21
 #define RL_F_RECEIVER 22
-#define RL_F_AO_RECEIVER 23
+#define RL_F_FLAT_RECEIVER 23
 
 // ---- kSunPrepass: the sun prepass's scene ray (TraceShadowsCS). Mask 0x01 (character variants) / 0xF7; the cut-out test is the sun's
 // RL_AlphaBlocks directly, NOT Visibility.hlsli (an unreadable record is solid); footprint cone: + tHit x ToSun.w. ----

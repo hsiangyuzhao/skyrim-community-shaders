@@ -17,6 +17,9 @@
 // distance (Falloff) when kFlagFalloffDenoise is set; the flat-tile early-out is tested first.
 
 #include "RayTracing/Common.hlsli"
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
+#	include "Common/SurfaceNormal.hlsli"
+#endif
 
 #if defined(DENOISE_VERTICAL) || defined(DENOISE_HALF)
 Texture2D<float2> Source : register(t0);  // the horizontal pass, or (half, horizontal) the tile pass's half input

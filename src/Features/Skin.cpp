@@ -11,6 +11,7 @@
 #include "Features/DynamicSnow.h"
 #include "Features/RayTracing.h"  // (49b) Hitch fix F switch
 #include "Features/WetSkin.h"
+#include "Features/RayTracing/ShapeClassify.h"  // (A2) IsSkinMaterial: the one skin classification
 #include "Utils/FrameTrace.h"
 #include "Utils/PerfOptions.h"
 #include "Utils/WorldTiming.h"
@@ -1710,10 +1711,8 @@ void Skin::PruneSkinExtraTextures()
 void Skin::BSLightingShader_SetupMaterial(RE::BSLightingShaderMaterialBase const* material)
 {
 	auto materialFeature = material->GetFeature();
-	if (materialFeature != RE::BSShaderMaterial::Feature::kFaceGen &&
-		materialFeature != RE::BSShaderMaterial::Feature::kFaceGenRGBTint) {
+	if (!RayTracingShapeClass::IsSkinMaterial(static_cast<int>(materialFeature)))  // (A2) the one skin classification (FaceGen / FaceGenRGBTint)
 		return;
-	}
 
 	auto materialTextureSet = material->textureSet.get();
 

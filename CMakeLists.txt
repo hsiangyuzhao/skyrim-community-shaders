@@ -190,6 +190,10 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibFilters.inl"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibLight.hlsli"  # (S3.1a) receiver classes, light rows
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibLight.inl"  # (S3.1a) LightVisibility
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"  # (A2) the one ray start: every kernel includes it
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOriginTable.hlsli"  # (A2) its table (included by RayOrigin.hlsli and Visibility.hlsli)
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"  # (A2) the octahedral decoders
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE
@@ -266,7 +270,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_SHADER_HEADER}" -Vn g_SkinCharactersCS
         "${CS_RT_SKIN_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS, cs_6_5)"
     VERBATIM
 )
@@ -280,7 +284,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         SKIN_SURFACE=1 -Fh "${CS_RT_SKIN_SURFACE_SHADER_HEADER}" -Vn
         g_SkinSurfaceCS "${CS_RT_SKIN_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )
@@ -297,7 +301,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_MERGED_SHADER_HEADER}" -Vn g_SkinMergedCS
         "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS, cs_6_5)"
     VERBATIM
 )
@@ -310,7 +314,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         SKIN_SURFACE=1 -Fh "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}" -Vn
         g_SkinSurfaceMergedCS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )
@@ -327,7 +331,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_TESS_SHADER_HEADER}" -Vn g_SkinTessCS
         "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinTessCS, cs_6_5)"
     VERBATIM
 )
@@ -340,7 +344,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         TESS_NORMALS=1 -Fh "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}" -Vn
         g_SkinTessNormalsCS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinTessCS with TESS_NORMALS, cs_6_5)"
     VERBATIM
 )
@@ -436,6 +440,21 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (TraceHairCS, cs_6_5)"
     VERBATIM
 )
+# (A2) The hair pass's new-rules twin (RT_NEW_RULES): its receiver starts and TMin from RayOriginTable.hlsli (the old variant keeps its literal ones).
+set(CS_RT_HAIR_RULES_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/TraceHairRulesCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_HAIR_RULES_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        RT_ALPHA=1 -DRT_NEW_RULES=1 -Fh "${CS_RT_HAIR_RULES_SHADER_HEADER}" -Vn g_TraceHairRulesCS
+        "${CS_RT_HAIR_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_HAIR_SHADER_SOURCE}" "${CS_RT_POINT_SHADER_SOURCE}" ${CS_RT_VISIBILITY_INCLUDE}
+    COMMENT "Compiling Ray Tracing DXIL (TraceHairCS RT_NEW_RULES, cs_6_5)"
+    VERBATIM
+)
+list(APPEND CS_RT_RULES_SHADER_HEADERS "${CS_RT_HAIR_RULES_SHADER_HEADER}")
 # (53z) Diagnostics-only variants (PL_DEBUG / SUN_DEBUG): the same production trace code with the blocker /
 # geometry / ray-probe recorders compiled in; dispatched only while a 53z debug tool is active.
 set(CS_RT_DEBUG_TOOLS_INCLUDE

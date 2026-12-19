@@ -343,6 +343,13 @@ static const uint kFlagSunOtherTMin0 = 268435456u;
 // (R3 / R4, decision D-10) Moded alpha records (character cut-outs of a family on) multiply the ray's light (Visibility.hlsli VisLayerT): set on the
 // Penumbra and RR routes only (the output is a fraction); SIGMA keeps the old coin flips for every record (its input is lit / shadowed).
 static const uint kFlagSunLayers = 536870912u;
+// (A2 / R3-R4 start, plan-unification "头发降噪" item 1) "New Rules: Hair: Sun Through Hair Without Coin Flip": the sun's character query takes the
+// coverage candidates (hair under Hair Shadow Density, own hair under Partial Transmission, own clothing under Average Coverage) by their expected
+// value, as the lamps and the hair pass already do (Visibility.hlsli g_visTransmit, 53ax: DXR any-hit translucent shadows, Cycles transparent
+// shadows): the ray's light is scaled by 1 - coverage x density and goes on, instead of a per-ray 0 / 1 coin flip. Penumbra and RR routes only (the
+// output is a fraction there; RayTracing.cpp never sets it on the SIGMA route, whose input is lit / shadowed until NRD SIGMA_SHADOW_TRANSLUCENCY).
+// New rules only (CharacterTable); the light it lets through is summed into g_sunPartial like the moded records'.
+static const uint kFlagSunTransmit = 0x40000000u;
 static const uint kSunTMinAll = 0xFFFFFFFFu;
 static const float kSunBodyMargin = 8.0;  // the character spheres grown by this much for the receiver probe (TracePointLightsCS kClothBoundsMargin)
 ByteAddressBuffer CharSurface : register(t6);
@@ -502,7 +509,11 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 	{
 		g_ownP = P;
 		g_ownN = N;
+#if RO_NEW_PATH
+		return RayOriginScene(P, N, g_roDepthErr);  // (A2) RayOriginTable.hlsli
+#else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 		return P + N * g_roDepthErr;
+#endif
 	}
 #endif
 #if defined(RT_CHARACTERS)
@@ -673,6 +684,9 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 			DBG_RAY(kRaySunChar);
 #if defined(RT_ALPHA)
 			g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product on this ray
+#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)  // (A2) a run-time write here changes the old variants' DXIL (spec-r1-r2 A13)
+			g_visTransmit = (sf & kFlagSunTransmit) != 0u;  // (A2) the coverage candidates by their expected value (kFlagSunTransmit)
+#	endif
 #endif
 			[branch] if (CharacterTable(g_sunRecv, g_sunCharOrigin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
 			{
@@ -681,6 +695,9 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 				blocked = true;
 			}
 #if defined(RT_ALPHA)
+#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+			g_visTransmit = false;
+#	endif
 			if (!blocked && g_visTrans < 1.0)
 				g_sunPartial += 1.0 - g_visTrans;
 			g_visTrans = 1.0;
@@ -949,6 +966,11 @@ groupshared float gsT[64];
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
 		const float3 Pl = PositionAt(pl, dl), Pr = PositionAt(pr, dr), Pu = PositionAt(pu, du), Pd = PositionAt(pd, dd);
+#if RO_NEW_PATH
+		dist = length(P);
+		V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
+		N = RtDepthNormal(P, depth, dl, dr, du, dd, Pl, Pr, Pu, Pd, V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - Pl : Pr - P;
 		const float3 dy = abs(du - depth) < abs(dd - depth) ? P - Pu : Pd - P;
 		N = cross(dy, dx);
@@ -958,6 +980,7 @@ groupshared float gsT[64];
 		N = nLen > 1e-12 ? N / nLen : V;
 		if (dot(N, V) < 0.0)
 			N = -N;
+#endif
 		Nd = N;
 		// (45j, kFlagStableNormal) A pixel whose neighbours on one axis BOTH jump in distance (a thin
 		// leaf, a blade, the silhouette of a branch) has no usable depth normal: the one picked flips

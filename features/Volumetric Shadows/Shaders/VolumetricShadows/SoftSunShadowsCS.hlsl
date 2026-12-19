@@ -277,6 +277,9 @@ RWTexture2D<float4> Output : register(u0);
 #endif  // SOFT_SUN_DILATE
 
 #if defined(SOFT_SUN_BLUR)
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (VolumetricShadows: launch-latched with Ray Tracing's Visibility Rules New)
+#	include "Common/SurfaceNormal.hlsli"
+#endif
 Texture2D<float2> Source : register(t0);  // horizontal: the tile pass's half input; vertical: the horizontal pass
 Texture2D<float> Depth : register(t1);
 Texture2D<float4> Tiles : register(t2);  // the tile pass's tiles (average distance, count, lowest / highest visibility)
@@ -450,11 +453,15 @@ bool Traced(int2 q, out float3 Pq)
 		const int2 pu = int2(f.x, max(f.y - 1, 0)), pd = int2(f.x, min(f.y + 1, maxF.y));
 		const float d0 = Depth[f];
 		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
+#if defined(RT_NEW_PATH)
+		N = RtDepthNormal(P, d0, dl, dr, du, dd, Position(pl, dl), Position(pr, dr), Position(pu, du), Position(pd, dd), (dist > 0.0 ? -P / dist : float3(0, 0, 1)), kRtNormalUnit);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx = abs(dl - d0) < abs(dr - d0) ? P - Position(pl, dl) : Position(pr, dr) - P;
 		const float3 dy = abs(du - d0) < abs(dd - d0) ? P - Position(pu, du) : Position(pd, dd) - P;
 		N = cross(dy, dx);
 		const float len = length(N);
 		N = len > 1e-12 ? N / len : (dist > 0.0 ? -P / dist : float3(0, 0, 1));
+#endif
 	}
 	const float planeTolerance = dist * 0.01 + 2.0 * float(kScale);
 

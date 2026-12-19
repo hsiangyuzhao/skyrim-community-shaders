@@ -34,6 +34,7 @@
 #include "RayTracing/TraceShadowsDebugCharCS.dxil.h"          // (53z)
 // (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA).
 #include "RayTracing/TraceHairCS.dxil.h"
+#include "RayTracing/TraceHairRulesCS.dxil.h"  // (A2) the hair pass's new-rules twin
 // (46f) RTAO (TraceAOCS) and its alpha-tested variant.
 #include "RayTracing/TraceAOAlphaCS.dxil.h"
 #include "RayTracing/TraceAOCS.dxil.h"
@@ -1213,6 +1214,14 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] The hair shadow ray shader (TraceHairCS) was rejected by the driver ({}); Hair: Own Shadow Rays unavailable", HrString(hr));
 			hairPipeline_.Reset();
 		}
+		// (A2) The hair pass's new-rules twin (RayOriginTable starts and TMin), made here with the others (never on a visible frame): a twin the
+		// driver refuses leaves the hair pass on the old kernel (logged; the menu's status says so).
+		psoDesc.CS.pShaderBytecode = g_TraceHairRulesCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairRulesCS);
+		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&hairRulesPipeline_)))) {
+			logger::warn("[RayTracing] (A2) The hair new-rules shader (TraceHairRulesCS) was rejected by the driver ({}); hair keeps the old starts", HrString(hr));
+			hairRulesPipeline_.Reset();
+		}
 		// (46f) Its table's null views were written into the staging heap (CreatePipeline) until the textures exist.
 		return true;
 	}
@@ -1585,7 +1594,9 @@ namespace RayTracingRT
 		TsBegin(a_list, ContextIndex(a_context), Schedule::TsLayout::Pair::kHair);  // (S3.3 C3) after the PLIdx barrier and the layer's transition: exact
 		// Every root parameter set here (the point trace may have run the variant without the alpha roots, or the near-skip counter copy at root 4).
 		a_list->SetComputeRootSignature(pointRootSignature_.Get());
-		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : hairPipeline_.Get());  // (S3.1a C5)
+		// (A2) The new rules' twin when the rules word (params[1] = frame % 1024 + 1024 x word) has Ray Start (R1, word bit 10).
+		const bool hairRules = ((static_cast<std::uint32_t>(constants.params[1]) >> 10u) & (1u << 10u)) != 0u && hairRulesPipeline_;
+		a_list->SetPipelineState(a_context.pointCounted && countHairPipeline_ ? countHairPipeline_.Get() : (hairRules ? hairRulesPipeline_.Get() : hairPipeline_.Get()));  // (S3.1a C5)
 		a_list->SetComputeRoot32BitConstants(0, sizeof(PointTraceConstants) / 4, &constants, 0);
 		a_list->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(2, a_table);
@@ -4084,6 +4095,7 @@ namespace RayTracingRT
 			p.Reset();
 		pointAlphaLastFrame_ = false;
 		hairPipeline_.Reset();  // (53aj)
+		hairRulesPipeline_.Reset();  // (A2)
 		for (auto& p : countPointPipeline_)  // (S3.1a C5)
 			p.Reset();
 		countHairPipeline_.Reset();
@@ -6314,6 +6326,7 @@ namespace RayTracingRT
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)
+		sunTransmitRead_ = false;  // (A2) set below by the sun variant this frame
 		if (a_input.sun || (a_input.charProbe && characterInstances > 0)) {  // (53p) or the character probe alone
 			traceList->SetComputeRootSignature(rootSignature_.Get());
 			// (45i) The character variants only on frames with character instances: every other frame
@@ -6324,6 +6337,7 @@ namespace RayTracingRT
 			if (dbgFrameNow_)
 				dbgSun = characterFrame ? (alphaFrame ? dbgSunCharAlphaPipeline_.Get() : dbgSunCharPipeline_.Get()) :
 				                          (alphaFrame ? dbgSunAlphaPipeline_.Get() : dbgSunPipeline_.Get());
+			sunTransmitRead_ = dbgSun != nullptr && characterFrame && alphaFrame;  // (A2) SUN_DEBUG char + cut-outs reads kFlagSunTransmit too
 			if (dbgSun)
 				traceList->SetPipelineState(dbgSun);
 			else {
@@ -6332,6 +6346,7 @@ namespace RayTracingRT
 				const std::size_t twin = (characterFrame ? 2u : 0u) + (alphaFrame ? 1u : 0u);
 				ID3D12PipelineState* old = characterFrame ? (alphaFrame ? charAlphaPipeline_.Get() : charPipeline_.Get()) : (alphaFrame ? alphaPipeline_.Get() : pipeline_.Get());
 				traceList->SetPipelineState(sunRules && sunRulesPipeline_[twin] ? sunRulesPipeline_[twin].Get() : old);
+				sunTransmitRead_ = sunRules && twin == 3u && sunRulesPipeline_[3];  // (A2) the only production variant that reads kFlagSunTransmit
 			}
 			traceList->SetComputeRoot32BitConstants(0, kRootConstants, &a_input.constants, 0);
 			traceList->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());

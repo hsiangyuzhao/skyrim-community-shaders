@@ -23,6 +23,7 @@
 //                  (static block, edges byte, weld groups byte, group starts byte), (group lists byte, sub-triangle indices byte, first group, 0)
 
 #include "VertexNormalRule.hlsli"  // (54o E2d) the one character vertex-normal rule (also compiled by CharacterVertexNormals.h)
+#include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeSnorm16: the one decoder of this format
 
 cbuffer TessConstants : register(b0)
 {
@@ -49,14 +50,7 @@ uint OctEncode(float3 n)
 	return (uint(q.x) & 0xFFFFu) | ((uint(q.y) & 0xFFFFu) << 16u);
 }
 
-float3 OctDecode(uint p)
-{
-	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
-	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
-	const float t = max(-n.z, 0.0);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format).
 
 [numthreads(64, 1, 1)] void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
@@ -80,8 +74,8 @@ float3 OctDecode(uint p)
 	uint2 edge = uint2(v, v);
 	if (v >= vertices)
 		edge = min(topo.Load2(edgesAt + (v - vertices) * 8u), vertices - 1u);
-	const float3 na = OctDecode(skinned.Load(skinOffset + skinNormals + edge.x * 4u));
-	const float3 nb = OctDecode(skinned.Load(skinOffset + skinNormals + edge.y * 4u));
+	const float3 na = OctDecodeSnorm16(skinned.Load(skinOffset + skinNormals + edge.x * 4u));
+	const float3 nb = OctDecodeSnorm16(skinned.Load(skinOffset + skinNormals + edge.y * 4u));
 	base = na + nb;
 	base = dot(base, base) > 1e-20 ? normalize(base) : na;
 #if defined(TESS_NORMALS)

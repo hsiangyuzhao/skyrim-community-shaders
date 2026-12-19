@@ -5,6 +5,7 @@
 // PartClassOf, IsVegetation's word / form-type rule, IsWindowMask's path rule): every consumer reads the legacy column, so nothing traced
 // changes. The data-driven class and the twin relation are recorded only (not consumed in S1.1).
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -222,6 +223,17 @@ namespace RayTracingShapeClass
 
 	inline constexpr std::uint8_t kSubHairKind = 1, kSubPartClass = 2, kSubPhysics = 4, kSubVegetation = 8, kSubWindowMask = 16, kSubTinyFace = 32;
 
+
+	// ---- (A2, plan-unification "起点、法线、分类各一份") The ONE receiver classification of a character shape's material. Decided once per shape from
+	// its material feature (the engine picks the Lighting technique from the same feature: FACEGEN / FACEGEN_RGB_TINT = Lighting's SKIN, HairTint =
+	// Lighting's HAIR); every reader takes it from here: Ray Tracing's part classes (LegacyPartClass, LegacyHairKind), Advanced Skin
+	// (Skin::BSLightingShader_SetupMaterial), and through Lighting's G-buffer skin mark the RT receiver marks (PrepareCS) -- which Lighting now
+	// writes for every SKIN draw, with or without Subsurface Scattering (Lighting.hlsl, A2). ----
+	/// The material is skin (a FaceGen head or a tinted body / hands).
+	inline constexpr bool IsSkinMaterial(int a_materialFeature) { return a_materialFeature == kFeatureFaceGen || a_materialFeature == kFeatureFaceGenRGBTint; }
+	/// The material is hair by its shader (HairTint), the one class Lighting shades as hair. RT's name / texture-path hair (LegacyHairKind 2) is
+	/// an RT-only extension, kept for the traced shadows of wigs on other shaders (Lighting cannot change their technique).
+	inline constexpr bool IsHairMaterial(int a_materialFeature) { return a_materialFeature == kFeatureHairTint; }
 	// ---- Legacy rules, moved unchanged ----
 	/// "hair" anywhere, case-insensitive (Characters.cpp ContainsHair).
 	bool ContainsHair(const char* a_name);
@@ -246,6 +258,22 @@ namespace RayTracingShapeClass
 	/// Fills the capture-fact fields of a character record from its facts.
 	void FillCharacterFacts(const CharacterFacts& a_facts, ShapeRecord& io_record);
 	void FillWorldFacts(const WorldFacts& a_facts, ShapeRecord& io_record);
+
+	// ---- (A2, contract 2026-12-19) The ONE hair-twin test: two of one actor's hair cut-outs are one physical layer drawn twice (KS Hairdos' Feather /
+	// FeatherHl; multi-pass hair) when they have the same vertex, triangle and bone counts, the same bones (the caller says which: the bone node list
+	// at capture, this frame's bone matrices in the Backend) and every sampled rest position within kTwinEpsilon. Never by name. Callers: the
+	// capture record (FindHairTwins: Characters::AssignTwins), the R3 draw copies (Backend::UpdateDrawCopies), the replay-only R100 policy
+	// (Backend::DetectHairTwins). Which copy is kept stays each consumer's (they answer different questions); the test is this one. ----
+	inline constexpr float kTwinEpsilon = 1.0e-3f;
+	enum class TwinTest : std::uint8_t
+	{
+		Twins = 0,
+		DifferentShape,    // vertex / triangle / bone counts differ
+		DifferentBones,    // the bones differ
+		DifferentSamples,  // a sampled rest position differs by more than kTwinEpsilon (or the samples are not valid)
+	};
+	TwinTest HairTwinTest(std::uint32_t a_verticesA, std::uint32_t a_trianglesA, std::uint32_t a_bonesA, std::uint32_t a_verticesB, std::uint32_t a_trianglesB,
+		std::uint32_t a_bonesB, bool a_sameBones, const float* a_samplesA, const float* a_samplesB, std::size_t a_floats, bool a_samplesValid);
 
 	// ---- Capture-time hair twins (spec section 4; the DetectHairTwins rule moved to capture; recorded only) ----
 	inline constexpr std::uint32_t kTwinSamples = 16;  // = RayTracingRT::kHairTwinSamples (the Backend's per-frame rule samples the same vertices)

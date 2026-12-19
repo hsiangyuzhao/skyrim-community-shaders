@@ -661,7 +661,7 @@
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
 		[branch] if (g_aoRules)
 		{
-			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
 				continue;
 		}
 		const float t = q.CandidateTriangleRayT();
@@ -749,7 +749,7 @@
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
 		[branch] if (g_aoRules)
 		{
-			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
 				continue;
 		}
 		const float t = q.CandidateTriangleRayT();
@@ -1050,7 +1050,7 @@
 	}
 	else
 	{
-		io_r.origin = hitP + flatN * a_err;
+		io_r.origin = RayOriginProbeHit(hitP, flatN, a_err);  // (A2) RayOrigin.hlsli
 		io_r.ns = flatN;
 		io_r.smooth = 2u;
 	}
@@ -1183,7 +1183,7 @@
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #	endif
-#elif RL_FILTER == RL_F_AO_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl)
+#elif RL_FILTER == RL_F_FLAT_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl); (A2) ReflectReceiverProbe (TraceReflectCS.hlsl): the probe without surface records
 #	if RL_PART == RL_P_PROLOGUE
 	o_owner = 0u;
 	o_front = true;
@@ -1193,7 +1193,7 @@
 	float bestT = 0.0;
 #	elif RL_PART == RL_P_BODY
 		const float t = q.CandidateTriangleRayT();
-		if (abs(t - kSelfProbe) >= best)
+		if (abs(t - kRoProbeReach) >= best)
 			continue;
 		const uint id = q.CandidateInstanceID();
 		bool drawn = id == 0u;
@@ -1205,12 +1205,12 @@
 #endif
 		if (!drawn)
 			continue;
-		best = abs(t - kSelfProbe);
+		best = abs(t - kRoProbeReach);
 		bestT = t;
 		o_owner = q.CandidateInstanceContributionToHitGroupIndex();
 		o_front = q.CandidateTriangleFrontFace();
-		g_aoRecv = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-		g_aoRecvCard = id != 0u;
+		g_roRecvId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+		g_roRecvCard = id != 0u;
 #	elif RL_PART == RL_P_EPILOGUE
 	o_hit = origin + dir * bestT;
 	return best < 1e30;

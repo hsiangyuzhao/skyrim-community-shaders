@@ -13,6 +13,7 @@
 #include "Backend.h"
 #include "SheetPairing.h"
 #include "CharacterVertexNormals.h"  // (54o E2c) the one builder of character vertex normals (face parts rebuilt on rest updates)
+#include "ShapeClassify.h"  // (A2) HairTwinTest: the one hair-twin test
 
 #include "Utils/D3D.h"
 
@@ -1943,7 +1944,6 @@ namespace RayTracingRT
 		// position equal within kTwinEpsilon (53bb's kContentSamples sampling and epsilon). Never by name. The dropped copy: the higher raster alpha
 		// threshold (53bb's rule when the blend mode is unknown: KS Feather 40 vs FeatherHl 200 -> FeatherHl), else the later draw. Its record is
 		// flagged kAlphaFlagShadowTwin: the shadow rays skip it (Visibility.hlsli VisLayerSkip), the camera probes keep it.
-		static constexpr float kTwinEpsilon = 1.0e-3f;
 		hairTwinPairs_.clear();
 		hairTwinScan_ = {};
 		std::vector<std::uint32_t> drop;
@@ -1990,7 +1990,9 @@ namespace RayTracingRT
 					if (da.owner != db.owner || hair[i].info == hair[j].info)
 						continue;
 					++hairTwinScan_.pairsCompared;
-					if (a.vertices != b.vertices || a.triangles != b.triangles || a.boneCount != b.boneCount) {
+					// (A2) The one hair-twin test (ShapeClassify.h HairTwinTest): first its counts (the scan reports each reason).
+					if (RayTracingShapeClass::HairTwinTest(a.vertices, a.triangles, a.boneCount, b.vertices, b.triangles, b.boneCount, true, nullptr, nullptr, 0, true) ==
+						RayTracingShapeClass::TwinTest::DifferentShape) {
 						++hairTwinScan_.differentShape;
 						continue;
 					}
@@ -2014,14 +2016,13 @@ namespace RayTracingRT
 						++hairTwinScan_.noBones;
 						continue;
 					}
-					if (std::memcmp(boneA, boneB, floats * sizeof(float)) != 0) {
+					const auto test = RayTracingShapeClass::HairTwinTest(a.vertices, a.triangles, a.boneCount, b.vertices, b.triangles, b.boneCount,
+						std::memcmp(boneA, boneB, floats * sizeof(float)) == 0, a.twinSamples.data(), b.twinSamples.data(), a.twinSamples.size(), true);
+					if (test == RayTracingShapeClass::TwinTest::DifferentBones) {
 						++hairTwinScan_.differentBones;
 						continue;
 					}
-					bool same = true;
-					for (std::size_t k = 0; k < a.twinSamples.size() && same; ++k)
-						same = std::abs(a.twinSamples[k] - b.twinSamples[k]) <= kTwinEpsilon;
-					if (!same) {
+					if (test != RayTracingShapeClass::TwinTest::Twins) {
 						++hairTwinScan_.differentSamples;
 						continue;
 					}
@@ -2117,7 +2118,6 @@ namespace RayTracingRT
 		// same owner, vertex / triangle / bone counts, draw origin, bone matrices, sampled rest positions within 1e-3; never by name), run here so that
 		// recordings made before R3 get it too. Looked at again only when the set of hair draws changes (or a pair could not be compared for lack of
 		// bones: a still character's first frames).
-		static constexpr float kTwinEpsilon = 1.0e-3f;
 		if (!a_input.skinDraws)
 			return false;
 		const auto& draws = *a_input.skinDraws;
@@ -2166,7 +2166,9 @@ namespace RayTracingRT
 				const Candidate& b = hair[j];
 				if (a.draw->owner != b.draw->owner || a.info == b.info || dropped[i] || dropped[j])
 					continue;
-				if (a.shape->vertices != b.shape->vertices || a.shape->triangles != b.shape->triangles || a.shape->boneCount != b.shape->boneCount)
+				// (A2) The one hair-twin test (ShapeClassify.h HairTwinTest): its counts first (before the bones are looked up).
+				if (RayTracingShapeClass::HairTwinTest(a.shape->vertices, a.shape->triangles, a.shape->boneCount, b.shape->vertices, b.shape->triangles,
+						b.shape->boneCount, true, nullptr, nullptr, 0, true) == RayTracingShapeClass::TwinTest::DifferentShape)
 					continue;
 				if (a.draw->x != b.draw->x || a.draw->y != b.draw->y || a.draw->z != b.draw->z)
 					continue;
@@ -2176,12 +2178,9 @@ namespace RayTracingRT
 					incomplete = true;
 					continue;
 				}
-				if (std::memcmp(boneA, boneB, static_cast<std::size_t>(a.shape->boneCount) * 12 * sizeof(float)) != 0)
-					continue;
-				bool same = true;
-				for (std::size_t k = 0; k < a.shape->twinSamples.size() && same; ++k)
-					same = std::abs(a.shape->twinSamples[k] - b.shape->twinSamples[k]) <= kTwinEpsilon;
-				if (!same)
+				if (RayTracingShapeClass::HairTwinTest(a.shape->vertices, a.shape->triangles, a.shape->boneCount, b.shape->vertices, b.shape->triangles,
+						b.shape->boneCount, std::memcmp(boneA, boneB, static_cast<std::size_t>(a.shape->boneCount) * 12 * sizeof(float)) == 0,
+						a.shape->twinSamples.data(), b.shape->twinSamples.data(), a.shape->twinSamples.size(), true) != RayTracingShapeClass::TwinTest::Twins)
 					continue;
 				// Different textures or texcoord transforms: two real layers, counted separately (spec section 2.2).
 				if (a.record.texture != b.record.texture || std::memcmp(a.record.uvTransform, b.record.uvTransform, sizeof(a.record.uvTransform)) != 0) {
