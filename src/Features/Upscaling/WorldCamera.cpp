@@ -4,6 +4,9 @@
 #include "State.h"
 #include "Utils/Game.h"
 
+#include <atomic>
+#include <mutex>
+
 // (54o) See WorldCamera.h. The camera-table read, the matched PerFrame copies and the last-frame history live here and nowhere else.
 namespace UpscalingCamera
 {
@@ -159,6 +162,43 @@ namespace UpscalingCamera
 			g_tablePresentLastFrame = a_tablePresent;
 		}
 
+		/// (54o rework 7) Thread evidence for the unlocked memcpy of the table entry. The engine's write of cameraDataCacheA is not hooked here;
+		/// the observable proxy is the PerFrame upload (Globals.cpp ID3D11DeviceContext_Unmap -> CacheFramebuffer -> NotePerFrameUpload), which
+		/// the engine fills from the same camera state when it sets a camera up. Logged once: the upload thread, and every distinct thread that
+		/// calls GetWorldCamera (up to 8), with a warning if a caller is not the upload thread.
+		std::atomic<DWORD> g_uploadThread{ 0 };
+		std::mutex g_threadLogMutex;
+		DWORD g_callerThreads[8]{};
+		std::uint32_t g_callerThreadCount = 0;
+		bool g_callerThreadsFull = false;
+
+		void NoteCallerThread()
+		{
+			thread_local bool noted = false;  // one lock per thread, ever (GetWorldCamera is called many times a frame)
+			if (noted)
+				return;
+			noted = true;
+			const DWORD self = GetCurrentThreadId();
+			std::lock_guard lock(g_threadLogMutex);
+			for (std::uint32_t i = 0; i < g_callerThreadCount; ++i)
+				if (g_callerThreads[i] == self)
+					return;
+			if (g_callerThreadCount == std::size(g_callerThreads)) {
+				if (!g_callerThreadsFull) {
+					g_callerThreadsFull = true;
+					logger::warn("[World Camera] more than {} threads call GetWorldCamera; further ones are not logged", std::size(g_callerThreads));
+				}
+				return;
+			}
+			g_callerThreads[g_callerThreadCount++] = self;
+			const DWORD upload = g_uploadThread.load();
+			if (upload == 0 || upload == self)
+				logger::info("[World Camera] GetWorldCamera called on thread {} (PerFrame uploads seen on thread {})", self, upload);
+			else
+				logger::warn("[World Camera] GetWorldCamera called on thread {}, PerFrame uploads (engine camera setup) on thread {}: the table entry is "
+							 "copied without a lock from another thread than its writer", self, upload);
+		}
+
 		void FromFrameBuffer(WorldCamera& a_out, const globals::FrameBufferCache& a_frameBuffer, std::uint32_t a_eye)
 		{
 			const auto& posAdjust = a_frameBuffer.GetCameraPosAdjust(a_eye);
@@ -212,6 +252,7 @@ namespace UpscalingCamera
 		}
 
 		camera.singleSource = true;
+		NoteCallerThread();
 		const std::uint32_t frame = globals::state->frameCount;
 		// (54o rework 6) One snapshot of the table entry per call: every field of this WorldCamera is derived from it (or, without a table, from
 		// one PerFrame copy), so nothing in one result can come from two states of the entry.
@@ -233,15 +274,13 @@ namespace UpscalingCamera
 			g_tableSnap = snapshot;
 		}
 		// The PerFrame copy, always this frame's and this camera's:
-		//  - PerFrame as it is while it is the world camera (checked against the snapshot), else this frame's last upload that was;
+		//  - this frame's last upload that matched the world camera, while it still matches the snapshot (the one way a verified upload is
+		//    handed out; PerFrame as it is is never taken on its own, so a still camera cannot pick up frame N-1's upload);
 		//  - no upload matched yet this frame (start of the frame, shadow maps, early prepasses): the PerFrame-equivalent built from the
 		//    snapshot (BuildFromTable), rebuilt whenever the entry's bytes differ from the ones it was built from;
 		//  - no table at all (VR, no world root camera): PerFrame as it is, frameBufferVerified = false, counted in the status line.
 		// A match from an earlier frame is never handed out.
-		if (entry && IsCamera(globals::game::frameBufferCached, *entry)) {
-			camera.frameBuffer = &globals::game::frameBufferCached;
-			camera.frameBufferVerified = true;
-		} else if (g_uploadFrame == frame && entry && IsCamera(g_upload, *entry)) {
+		if (g_uploadFrame == frame && entry && IsCamera(g_upload, *entry)) {
 			camera.frameBuffer = &g_upload;
 			camera.frameBufferSource = Source::kWorldSnapshot;
 			camera.frameBufferVerified = true;
@@ -303,6 +342,13 @@ namespace UpscalingCamera
 	{
 		if (!globals::state || !globals::features::upscaling.settings.worldCameraSingleSource)
 			return;
+		if (DWORD expected = 0; g_uploadThread.compare_exchange_strong(expected, GetCurrentThreadId())) {
+			logger::info("[World Camera] PerFrame uploads (engine camera setup) on thread {}", GetCurrentThreadId());
+			std::lock_guard lock(g_threadLogMutex);  // callers logged before the first upload: compare them now
+			for (std::uint32_t i = 0; i < g_callerThreadCount; ++i)
+				if (g_callerThreads[i] != GetCurrentThreadId())
+					logger::warn("[World Camera] GetWorldCamera caller thread {} differs from the PerFrame upload thread {}", g_callerThreads[i], GetCurrentThreadId());
+		}
 		const CameraStateEntry* entry = FindTableEntry();
 		if (!entry || !IsCamera(globals::game::frameBufferCached, *entry))
 			return;
