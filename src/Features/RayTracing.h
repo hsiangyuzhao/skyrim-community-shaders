@@ -2789,6 +2789,18 @@ private:
 	Util::AsyncComputeShader reflectReprojectAsync;
 	std::unique_ptr<ConstantBuffer> reflectReprojectCB;
 	void ReprojectLateRecord();
+	// (stage C, C3) ViewHistory: at the frame start (Prepass) a screen reset drops every RT history (sun history4 / SIGMA, point slots, wide
+	// tiles, remainder, RTAO v1 / detail / v2 / checkerboard) with History Reset: One Signal for All Effects on. The legacy 512 u / 60 degree
+	// centre-ray test keeps running for the shadow-mode comparison (vh_legacy_disagree).
+	void ApplyViewHistoryReset();
+	bool viewHistoryResetThisFrame = false;
+	struct
+	{
+		bool valid = false;
+		std::uint32_t frame = 0;
+		double camera[3]{};
+		double forward[3]{};
+	} vhLegacyPrev;
 	void ReleaseLateRecord();
 	[[nodiscard]] RecordViews LateRecordViews() const;
 	// (53k) Lamps in Reflections: Nearest 16 Only: a lamp grid (BuildLampGrid) after the trace's lamp list and, for ReflectShadeCS, over Light Limit

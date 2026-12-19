@@ -43,6 +43,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
 #include "Utils/WaterReflections.h"
+#include "Utils/ViewHistory.h"  // (stage C, C3)
 #include "Features/RayTracing/Internal.h"  // (53ae) R1: the tables shared with Settings.cpp / Menu*.cpp / Telemetry.cpp
 
 namespace
@@ -2968,6 +2969,7 @@ void RayTracing::Prepass()
 	// (50f) Also after a frame whose prepared point trace could not go out (no free context, a failed submission): nothing of the history
 	// was touched and no FinishFrame moved prevViewProj, so it reprojects from its own camera (pointSkippedTrace; the slot motion of that
 	// frame's selection is carried, CarrySkippedMotion). Any other frame without a denoise ends it as before.
+	ApplyViewHistoryReset();  // (stage C, C3) before the point rule below, so a reset also ends the motion carry
 	pointHistoryValid = pointHistoryValid && (pointDenoised || pointSkippedTrace);
 	if (!pointHistoryValid)
 		pointMotionCarryOn = false;
@@ -10364,7 +10366,10 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 	// degrees): otherwise this frame traces as 53j (the next march writes a fresh mask).
 	bool valid = missMask.srv && missMaskFrame != UINT32_MAX && missMaskFrame + 1 == globals::state->frameCount && missMaskWidth == a_width &&
 	             missMaskHeight == a_height && aoNormalPrev.frame + 1 == globals::state->frameCount;
-	if (valid) {
+	// (stage C, C3) One Signal for All Effects: a ViewHistory screen reset instead of the 512 u / 60 degree test below (old arm).
+	if (valid && Util::ViewHistory::Enabled()) {
+		valid = !Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+	} else if (valid) {
 		const double moved = std::sqrt(static_cast<double>(a_cameraDelta[0]) * a_cameraDelta[0] + static_cast<double>(a_cameraDelta[1]) * a_cameraDelta[1] +
 										static_cast<double>(a_cameraDelta[2]) * a_cameraDelta[2]);
 		// The centre ray's direction through both frames' inverse view-projections (row-major, as the shaders read them).
@@ -10397,6 +10402,70 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 	}
 	++(valid ? missMaskUsedFrames : missMaskFallbackFrames);
 	return valid;
+}
+
+void RayTracing::ApplyViewHistoryReset()
+{
+	// The legacy rule (53k / 47l), kept for the shadow-mode comparison only: the camera moved more than kAOCutDistance or the centre ray turned
+	// more than 60 degrees since the previous frame. It reset RTAO v2, the miss mask and the one-frame-late reflections, nothing else.
+	const auto& fb = globals::game::frameBufferCached;
+	const float4 cameraPos = fb.GetCameraPosAdjust(0);
+	float m[16];
+	std::memcpy(m, &fb.GetCameraViewProjInverse(0), sizeof(m));
+	double p[2][3]{};
+	for (int k = 0; k < 2; ++k) {
+		const double v[4] = { 0.0, 0.0, k == 0 ? 0.25 : 0.75, 1.0 };
+		double h[4]{};
+		for (int r = 0; r < 4; ++r)
+			h[r] = m[r * 4 + 0] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2] + m[r * 4 + 3] * v[3];
+		for (int a = 0; a < 3; ++a)
+			p[k][a] = std::abs(h[3]) > 1e-12 ? h[a] / h[3] : 0.0;
+	}
+	double forward[3]{};
+	{
+		double len = 0.0;
+		for (int a = 0; a < 3; ++a) {
+			forward[a] = p[1][a] - p[0][a];
+			len += forward[a] * forward[a];
+		}
+		len = std::sqrt(len);
+		for (int a = 0; a < 3; ++a)
+			forward[a] = len > 1e-12 ? forward[a] / len : 0.0;
+	}
+	const std::uint32_t frameNow = globals::state->frameCount;
+	bool legacyCut = false;
+	double moved = 0.0, cosTurn = 1.0;
+	if (vhLegacyPrev.valid && vhLegacyPrev.frame + 1 == frameNow) {
+		const double dx = cameraPos.x - vhLegacyPrev.camera[0], dy = cameraPos.y - vhLegacyPrev.camera[1], dz = cameraPos.z - vhLegacyPrev.camera[2];
+		moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+		cosTurn = forward[0] * vhLegacyPrev.forward[0] + forward[1] * vhLegacyPrev.forward[1] + forward[2] * vhLegacyPrev.forward[2];
+		legacyCut = !std::isfinite(moved) || moved > kAOCutDistance || cosTurn < kAOCutCos;
+	}
+	vhLegacyPrev.valid = true;
+	vhLegacyPrev.frame = frameNow;
+	vhLegacyPrev.camera[0] = cameraPos.x;
+	vhLegacyPrev.camera[1] = cameraPos.y;
+	vhLegacyPrev.camera[2] = cameraPos.z;
+	std::copy_n(forward, 3, vhLegacyPrev.forward);
+
+	const auto frame = Util::ViewHistory::ThisFrame();
+	const bool reset = frame.frame == frameNow && (frame.bits & Util::ViewHistory::kScreenMask) != 0u;
+	Util::ViewHistory::NoteLegacyDecision("Ray Tracing (512 u / 60 deg cut test)", legacyCut, reset,
+		legacyCut ? std::format("moved {:.0f} units, turned {:.0f} degrees", moved, std::acos(std::clamp(cosTurn, -1.0, 1.0)) * 57.29578) : std::string(), frame.reasons);
+
+	viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && reset;
+	if (!viewHistoryResetThisFrame)
+		return;
+	// Every RT screen-space history, before any of this frame's passes reads it (each is set again after the pass that writes it).
+	history4Valid = false;        // sun Penumbra history4 (cbIn.historyValid)
+	sigmaHistoryValid = false;    // SIGMA: CLEAR_AND_RESTART
+	pointHistoryValid = false;    // point slots (Penumbra v2, RR route)
+	pointWideHistoryValid = false;
+	pointRemHistoryValid = false;  // remainder
+	aoHistoryValid = false;        // RTAO large-scale (also without Temporal v2: the old cut was inside "v2 &&")
+	aoDetailHistoryValid = false;  // RTAO detail
+	aoV2Valid = false;             // RTAO Temporal v2 geometry / lengths
+	aoCbValid = false;             // RTAO checkerboard reconstruction
 }
 
 RayTracing::RecordViews RayTracing::LateRecordViews() const
@@ -10436,7 +10505,13 @@ void RayTracing::ReprojectLateRecord()
 	const double delta[3] = { camera.x - prev.camera[0], camera.y - prev.camera[1], camera.z - prev.camera[2] };
 	float invViewProj[16];
 	std::memcpy(invViewProj, &fb.GetCameraViewProjInverse(0), sizeof(invViewProj));
-	{
+	// (stage C, C3) One Signal for All Effects: a ViewHistory screen reset instead of the 512 u / 60 degree test below (old arm).
+	if (Util::ViewHistory::Enabled()) {
+		if (Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen)) {
+			++lateFallbackFrames;
+			return;
+		}
+	} else {
 		// Camera cut: the centre rays of both frames (as MissMaskValid).
 		auto forward = [](const float* a_m, double o_dir[3]) {
 			double p[2][3]{};
@@ -11015,7 +11090,8 @@ void RayTracing::DrawAmbientOcclusionImpl()
 				forward[i] = d[i] / len;
 	}
 	const bool prevCameraUsable = aoPrevCamera.valid && aoPrevCamera.frame + 1 == frameNow;
-	if (v2 && prevCameraUsable) {
+	// (stage C, C3) Old arm only: with One Signal for All Effects on, ApplyViewHistoryReset (Prepass) dropped every RTAO history already.
+	if (v2 && prevCameraUsable && !Util::ViewHistory::Enabled()) {
 		const double dx = cameraPos.x - aoPrevCamera.camera[0], dy = cameraPos.y - aoPrevCamera.camera[1], dz = cameraPos.z - aoPrevCamera.camera[2];
 		const float turn = forward[0] * aoPrevCamera.forward[0] + forward[1] * aoPrevCamera.forward[1] + forward[2] * aoPrevCamera.forward[2];
 		if (dx * dx + dy * dy + dz * dz > static_cast<double>(kAOCutDistance) * kAOCutDistance || turn < kAOCutCos) {
@@ -11133,7 +11209,9 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		ReleaseAOCheckerboard();
 	if (resolve) {
 		bool cut = false;
-		if (prevCameraUsable) {
+		if (Util::ViewHistory::Enabled()) {
+			cut = Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);  // (stage C, C3)
+		} else if (prevCameraUsable) {
 			const double dx = cameraPos.x - aoPrevCamera.camera[0], dy = cameraPos.y - aoPrevCamera.camera[1], dz = cameraPos.z - aoPrevCamera.camera[2];
 			const float turn = forward[0] * aoPrevCamera.forward[0] + forward[1] * aoPrevCamera.forward[1] + forward[2] * aoPrevCamera.forward[2];
 			cut = dx * dx + dy * dy + dz * dz > static_cast<double>(kAOCutDistance) * kAOCutDistance || turn < kAOCutCos;
