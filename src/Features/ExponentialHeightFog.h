@@ -330,6 +330,8 @@ private:
 	};
 	std::unique_ptr<Texture3D> rtSunVis[2], rtLightVis[2], rtLightId[2];
 	std::unique_ptr<StructuredBuffer> rtFogData;
+	/// (54o) The grid a late RT fog creation (PrepareRTFogVisibility) failed for; zero = none. Cleared with RT off, on release and on success.
+	DirectX::XMUINT4 rtFogFailedGrid{};
 	std::unique_ptr<ConstantBuffer> rtFilterCB;
 	ID3D11ComputeShader* rtVisibilityCS = nullptr;
 	uint32_t rtVisIndex = 0;
