@@ -296,7 +296,11 @@ ExponentialHeightFog::GridParams ExponentialHeightFog::ComputeGridParams(uint32_
     p.farEnabled = p.nearEnd + 1.0 < p.totalFar;
 
     auto computeZ = [this](double a_near, double a_far, uint32_t a_slices) {
-        const double nearWithOffset = a_near + 0.095 * 100.0;
+        // (54o, official #3219) The offset must stay inside the slab: a fog start at or past Near Grid End leaves a 1-unit
+        // near slab, and a fixed 9.5-unit offset then lands past the slab's far end (gridZOffset flips sign, slices map
+        // outside the slab: a flickering black/white wall). Identical to the old value whenever the slab is >= 19 units deep.
+        constexpr double kNearOffset = 0.095 * 100.0;
+        const double nearWithOffset = a_near + std::min(kNearOffset, 0.5 * (a_far - a_near));
         const double distributionScale = std::max(static_cast<double>(volumetric.DepthDistributionScale), static_cast<double>(a_slices) / 120.0);
         const double farExp = std::exp2(std::min(static_cast<double>(a_slices) / distributionScale, 120.0));
         const double offset = (a_far - nearWithOffset * farExp) / (a_far - nearWithOffset);
