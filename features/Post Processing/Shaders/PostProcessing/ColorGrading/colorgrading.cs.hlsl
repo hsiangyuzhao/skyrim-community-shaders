@@ -85,6 +85,8 @@ cbuffer ColorCB : register(b1) {
 	// only); w: 1 = the LUT half-texel fix (upstream 350c6fe82).
 	float4 hdrParams2;
 	float4 hdrOutputTransform[3];  // (44a) processing space -> BT.2020, (709 -> 2020) x (processing -> 709)
+	// (54o) White balance, built on the CPU (ColorGrading::ComputeWhiteBalance): rows of the 3x3 in xyz; [0].w = 1 when it applies.
+	float4 whiteBalance[3];
 };
 
 #if defined(HDR_OUTPUT)
@@ -212,60 +214,16 @@ float3 ShadowsMidtonesHighlights(float3 color, float3 shadowsColor, float3 midto
     return result;
 }
 
-float2 IlluminantChromaticity(float temp)
-{
-	temp *= 1.4388 / 1.438;
-	float x = temp <= 7000 ? 0.244063 + (0.09911e3 + (2.9678e6 - 4.6070e9 / temp) / temp) / temp : 0.237040 + (0.24748e3 + (1.9018e6 - 2.0064e9 / temp) / temp) / temp;
-	float y = -3 * x * x + 2.87 * x - 0.275;
-	return float2(x, y);
-}
-
-// Accurate for 1000K < temp < 15000K
-// [Krystek 1985, "An algorithm to calculate correlated colour temperature"]
-float2 PlanckianLocusChromaticity(float temp)
-{
-	float u = (0.860117757f + 1.54118254e-4f * temp + 1.28641212e-7f * temp * temp) / (1.0f + 8.42420235e-4f * temp + 7.08145163e-7f * temp * temp);
-	float v = (0.317398726f + 4.22806245e-5f * temp + 4.20481691e-8f * temp * temp) / (1.0f - 2.89741816e-5f * temp + 1.61456053e-7f * temp * temp);
-	float x = 3 * u / (2 * u - 8 * v + 4);
-	float y = 2 * v / (2 * u - 8 * v + 4);
-	return float2(x, y);
-}
-
-// [McCamy 1992, "Correlated color temperature as an explicit function of chromaticity coordinates"]
-float2 PlanckianIsothermal(float temp, float tint)
-{
-	float u = (0.860117757f + 1.54118254e-4f * temp + 1.28641212e-7f * temp * temp) / (1.0f + 8.42420235e-4f * temp + 7.08145163e-7f * temp * temp);
-	float v = (0.317398726f + 4.22806245e-5f * temp + 4.20481691e-8f * temp * temp) / (1.0f - 2.89741816e-5f * temp + 1.61456053e-7f * temp * temp);
-	float ud = (-1.13758118e9f - 1.91615621e6f * temp - 1.53177f * temp * temp) / pow(1.41213984e6f + 1189.62f * temp + temp * temp, 2);
-	float vd = (1.97471536e9f - 705674.0f * temp - 308.607f * temp * temp) / pow(6.19363586e6f - 179.456f * temp + temp * temp, 2);
-	float2 uvd = normalize(float2(u, v));
-	u += -uvd.y * tint * 0.05;
-	v +=  uvd.x * tint * 0.05;
-	float x = 3 * u / (2 * u - 8 * v + 4);
-	float y = 2 * v / (2 * u - 8 * v + 4);
-	return float2(x, y);
-}
-
+// (54o, official #3185 idea) The white-balance matrix depends on nothing but exposureTemperatureTint, so the CPU builds it
+// once per bake (ColorGrading::ComputeWhiteBalance, the same Krystek / McCamy / Bradford formulas this file used to
+// evaluate for every LUT texel) and hands it over in whiteBalance[]. whiteBalance[0].w = 0 is the old neutral early-out
+// (temperature 6500 K and tint 0), which still returns the colour untouched.
 float3 WhiteBalance(float3 linearColor)
 {
-	if (abs(exposureTemperatureTint.y - 65) < 0.1 && abs(exposureTemperatureTint.z) < 0.001)
-		return linearColor;
-
-	float temp = exposureTemperatureTint.y * 100;
-	float tint = exposureTemperatureTint.z;
-	float2 srcWhiteDaylight = IlluminantChromaticity(temp);
-	float2 srcWhitePlankian = PlanckianLocusChromaticity(temp);
-
-	float2 srcWhite = exposureTemperatureTint.y < 4000 ? srcWhitePlankian : srcWhiteDaylight;
-	float2 d65White = float2(0.31270, 0.32900);
-
-	float2 isothermal = PlanckianIsothermal(temp, tint) - srcWhitePlankian;
-	srcWhite += isothermal;
-
-	float3x3 whiteBalance = ChromaticAdaptation(srcWhite, d65White);
-	whiteBalance = mul(XYZ_2_sRGB_MAT, mul(whiteBalance, sRGB_2_XYZ_MAT));
-
-	return mul(whiteBalance, linearColor);
+	float3 result = linearColor;  // one exit (fxc X4000 with an early return)
+	[branch] if (whiteBalance[0].w >= 0.5)
+		result = mul(float3x3(whiteBalance[0].xyz, whiteBalance[1].xyz, whiteBalance[2].xyz), linearColor);
+	return result;
 }
 
 float3 LogToLinear(float3 logColor)

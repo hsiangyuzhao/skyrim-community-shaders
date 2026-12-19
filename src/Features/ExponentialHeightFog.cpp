@@ -296,7 +296,11 @@ ExponentialHeightFog::GridParams ExponentialHeightFog::ComputeGridParams(uint32_
     p.farEnabled = p.nearEnd + 1.0 < p.totalFar;
 
     auto computeZ = [this](double a_near, double a_far, uint32_t a_slices) {
-        const double nearWithOffset = a_near + 0.095 * 100.0;
+        // (54o, official #3219) The offset must stay inside the slab: a fog start at or past Near Grid End leaves a 1-unit
+        // near slab, and a fixed 9.5-unit offset then lands past the slab's far end (gridZOffset flips sign, slices map
+        // outside the slab: a flickering black/white wall). Identical to the old value whenever the slab is >= 19 units deep.
+        constexpr double kNearOffset = 0.095 * 100.0;
+        const double nearWithOffset = a_near + std::min(kNearOffset, 0.5 * (a_far - a_near));
         const double distributionScale = std::max(static_cast<double>(volumetric.DepthDistributionScale), static_cast<double>(a_slices) / 120.0);
         const double farExp = std::exp2(std::min(static_cast<double>(a_slices) / distributionScale, 120.0));
         const double offset = (a_far - nearWithOffset * farExp) / (a_far - nearWithOffset);
@@ -583,8 +587,11 @@ void ExponentialHeightFog::EnsureVolumetricResources()
     lastPrepassFrame = UINT32_MAX;
 
     // (49b) RT fog visibility: our filtered textures, and Ray Tracing's shared atlases for this grid (both only here, with the volumes).
-    CreateRTFogResources(gridSize);
-    globals::features::rayTracing.EnsureFogResources(gridSize.x, gridSize.y, gridSize.z);
+    // (54o, unification audit 2026-12-19) Only while Ray Tracing is on; switched on later, PrepareRTFogVisibility creates them once.
+    if (globals::features::rayTracing.loaded && globals::features::rayTracing.settings.Enabled) {
+        CreateRTFogResources(gridSize);
+        globals::features::rayTracing.EnsureFogResources(gridSize.x, gridSize.y, gridSize.z);
+    }
 }
 
 void ExponentialHeightFog::ReleaseVolumetricResources()
@@ -707,6 +714,15 @@ uint32_t ExponentialHeightFog::PrepareRTFogVisibility(ID3D11DeviceContext* a_con
     const bool particles = rayTracing.ParticlesUseRT();
     const bool wantSun = volumetric.RTSunShafts || particles;
     const bool wantLights = volumetric.RTLightShadows || particles;
+    // (54o) Ray Tracing switched on after the volumes were built (they are no longer made with RT off): create our filtered textures and
+    // its atlases now, once (an F11 switch frame).
+    static DirectX::XMUINT4 lateTriedGrid{};  // one attempt per grid size (a failure logs once, keeps the shadow map)
+    if (!rtSunVis[0] && rayTracing.loaded && rayTracing.settings.Enabled && (wantSun || wantLights) && currentGridSize.x && currentGridSize.y && currentGridSize.z &&
+        (lateTriedGrid.x != currentGridSize.x || lateTriedGrid.y != currentGridSize.y || lateTriedGrid.z != currentGridSize.z)) {
+        lateTriedGrid = currentGridSize;
+        CreateRTFogResources(currentGridSize);
+        rayTracing.EnsureFogResources(currentGridSize.x, currentGridSize.y, currentGridSize.z);
+    }
     if (!rtSunVis[0] || !rtFogData || !rtFilterCB || !rtVisibilityCS || !rayTracing.loaded || (!wantSun && !wantLights)) {
         rtHistorySun = rtHistoryLights = false;
         return 0;

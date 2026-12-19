@@ -11,6 +11,7 @@
 #include "Utils/DisplayHDRInfo.h"
 #include "Utils/FileSystem.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/OnScreenMessage.h"
 
 namespace HDROutput
 {
@@ -33,7 +34,7 @@ namespace HDROutput
 			uint compositeMode;
 			uint useOverlay;
 			uint sceneBT2020;  // (44a) the scene is already BT.2020 (Color Grading HDR output)
-			uint pad1;
+			uint uiBlendSDR;   // (54o) CSComposite mode 1: blend the layers as SDR does (display gamma, BT.709)
 		};
 		static_assert(sizeof(OutputCB) % 16 == 0);
 
@@ -247,6 +248,7 @@ namespace HDROutput
 			data.compositeMode = a_compositeMode;
 			data.useOverlay = a_useOverlay ? 1u : 0u;
 			data.sceneBT2020 = a_sceneBT2020 ? 1u : 0u;
+			data.uiBlendSDR = GetSettings().uiBlendSDR ? 1u : 0u;  // (54o) read by CSComposite mode 1 only
 			return data;
 		}
 
@@ -1116,6 +1118,28 @@ namespace HDROutput
 		}
 	}
 
+	// (54o, official HDRDisplay idea) A one-time notice in addition to the status line on the HDR Output page: HDR Output is switched on,
+	// Windows reports HDR off for the game's monitor, and the game is running (not the main menu or a loading screen). Once per session.
+	void TickNotices()
+	{
+		static bool shown = false;
+		if (shown || globals::game::isVR)
+			return;
+		const auto& s = GetSettings();
+		if (!s.enabled || !globals::state || !globals::state->inWorld)
+			return;
+		auto* ui = globals::game::ui;
+		if (!ui || ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))
+			return;
+		const auto display = DisplayHDRInfo::GetDisplayState();
+		if (!display.valid || display.windowsHDR)
+			return;
+		shown = true;
+		Util::OnScreenMessage::Show(
+			"HDR Output is on, but Windows HDR is off for this monitor: the game is shown in SDR. Turn on \"Use HDR\" in Windows display settings.",
+			Util::OnScreenMessage::Kind::Error);
+	}
+
 	// ---- UI ----------------------------------------------------------------------------------------------
 
 	void DrawSettings()
@@ -1165,8 +1189,18 @@ namespace HDROutput
 		}
 		if (s.peakMode == 1) {
 			ImGui::SliderFloat("Peak (nits)", &s.peakNitsManual, kManualPeakMin, kManualPeakMax, "%.0f nits", ImGuiSliderFlags_Logarithmic);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted("Logarithmic: the common range (400-1000 nits) takes most of the slider. Ctrl+click to type a value.");
+				ImGui::Text("Your display reports %.0f nits. That is the figure stored in the monitor (EDID / Windows), not a meter reading:", display.valid ? display.maxLuminance : 0.0f);
+				ImGui::TextUnformatted("real panels can be dimmer or brighter, and a small bright window differs from a full screen.");
+			}
 		} else {
 			ImGui::TextDisabled("Display reports %.0f nits -> using %.0f (%s)", display.valid ? display.maxLuminance : 0.0f, ResolvePeakNits(), g_lastPeakSource);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted("The reported value is the figure stored in the monitor (EDID / Windows), not a meter reading:");
+				ImGui::TextUnformatted("real panels can be dimmer or brighter, and a small bright window differs from a full screen.");
+				ImGui::TextUnformatted("Switch Peak Brightness to Manual if highlights clip early or look dim.");
+			}
 		}
 
 		ImGui::SliderFloat("Paper White (nits)", &s.paperWhiteNits, kPaperWhiteMin, kPaperWhiteMax, "%.0f nits");
@@ -1179,6 +1213,18 @@ namespace HDROutput
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::TextUnformatted("How bright the HUD, the CS menu and other mods' widgets are during play (they are drawn on their own layer).");
 			ImGui::TextUnformatted("A little under paper white is easier on the eyes and on an OLED. Menus, the main menu and loading screens use paper white.");
+		}
+
+		// (54o, official HDRDisplay idea) How translucent UI is laid over the scene during play.
+		static constexpr const char* kUIBlend[] = { "Linear (default)", "SDR-style" };
+		int uiBlend = s.uiBlendSDR ? 1 : 0;
+		if (ImGui::Combo("UI Blending", &uiBlend, kUIBlend, IM_ARRAYSIZE(kUIBlend)))
+			s.uiBlendSDR = uiBlend == 1;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted("How see-through UI (the map, menu backplates, half-transparent HUD panels) is laid over the picture during play.");
+			ImGui::TextUnformatted("Linear (default): mixed in real light, so a 50% dark panel lets half of the scene's light through (looks lighter than in SDR).");
+			ImGui::TextUnformatted("SDR-style: mixed as an SDR monitor shows it (display gamma), so the same panel lets about a fifth through, as in SDR.");
+			ImGui::TextUnformatted("Opaque UI and text look the same either way. The main menu and loading screens are shown whole as SDR anyway.");
 		}
 
 		ImGui::EndDisabled();

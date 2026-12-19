@@ -845,6 +845,87 @@ void ColorGrading::CompileComputeShaders()
 	recompileFlag = false;
 }
 
+// (54o, official #3185 idea) See ColorGrading.h. Mirrors the removed colorgrading.cs.hlsl functions line by line
+// (IlluminantChromaticity, PlanckianLocusChromaticity, PlanckianIsothermal, WhiteBalance, aces.hlsli ChromaticAdaptation
+// and xyY_2_XYZ), including two quirks kept on purpose so the picture does not move: the daylight/Planckian choice compares
+// the slider value (hundreds of kelvin) with 4000, so the Planckian locus is always used, and the isothermal's unused
+// derivative terms are not evaluated.
+void ColorGrading::ComputeWhiteBalance(const float4& a_exposureTemperatureTint, float4 (&a_out)[3])
+{
+	for (auto& row : a_out)
+		row = float4{ 0.0f, 0.0f, 0.0f, 0.0f };
+	if (std::abs(a_exposureTemperatureTint.y - 65.0f) < 0.1f && std::abs(a_exposureTemperatureTint.z) < 0.001f)
+		return;
+
+	using M3 = std::array<std::array<double, 3>, 3>;
+	auto mul = [](const M3& a, const M3& b) {
+		M3 r{};
+		for (int i = 0; i < 3; ++i)
+			for (int j = 0; j < 3; ++j)
+				r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+		return r;
+	};
+	auto mulVec = [](const M3& a, const std::array<double, 3>& v) {
+		return std::array<double, 3>{ a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2], a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+			a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2] };
+	};
+	auto planckianUV = [](double t) {
+		const double u = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * t * t) / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * t * t);
+		const double v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * t * t) / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * t * t);
+		return std::array<double, 2>{ u, v };
+	};
+	auto uvToXY = [](double u, double v) {
+		return std::array<double, 2>{ 3.0 * u / (2.0 * u - 8.0 * v + 4.0), 2.0 * v / (2.0 * u - 8.0 * v + 4.0) };
+	};
+	// [Krystek 1985]
+	auto planckianLocus = [&](double t) {
+		const auto uv = planckianUV(t);
+		return uvToXY(uv[0], uv[1]);
+	};
+	auto illuminant = [](double t) {
+		t *= 1.4388 / 1.438;
+		const double x = t <= 7000.0 ? 0.244063 + (0.09911e3 + (2.9678e6 - 4.6070e9 / t) / t) / t : 0.237040 + (0.24748e3 + (1.9018e6 - 2.0064e9 / t) / t) / t;
+		return std::array<double, 2>{ x, -3.0 * x * x + 2.87 * x - 0.275 };
+	};
+	// [McCamy 1992]-style offset along the normal of the (u, v) position vector, as the shader did
+	auto isothermal = [&](double t, double tintValue) {
+		auto uv = planckianUV(t);
+		const double len = std::sqrt(uv[0] * uv[0] + uv[1] * uv[1]);
+		const double nu = uv[0] / len, nv = uv[1] / len;
+		uv[0] += -nv * tintValue * 0.05;
+		uv[1] += nu * tintValue * 0.05;
+		return uvToXY(uv[0], uv[1]);
+	};
+
+	const double temp = static_cast<double>(a_exposureTemperatureTint.y) * 100.0;
+	const double tintValue = a_exposureTemperatureTint.z;
+	const auto srcWhitePlanckian = planckianLocus(temp);
+	auto srcWhite = a_exposureTemperatureTint.y < 4000.0f ? srcWhitePlanckian : illuminant(temp);
+	const auto iso = isothermal(temp, tintValue);
+	srcWhite[0] += iso[0] - srcWhitePlanckian[0];
+	srcWhite[1] += iso[1] - srcWhitePlanckian[1];
+	const std::array<double, 2> d65White{ 0.31270, 0.32900 };
+
+	auto xyToXYZ = [](const std::array<double, 2>& xy) {
+		const double y = std::max(xy[1], 1e-10);
+		return std::array<double, 3>{ xy[0] / y, 1.0, (1.0 - xy[0] - xy[1]) / y };
+	};
+	// Bradford
+	const M3 cone{ { { 0.8951, 0.2664, -0.1614 }, { -0.7502, 1.7135, 0.0367 }, { 0.0389, -0.0685, 1.0296 } } };
+	const M3 invCone{ { { 0.9869929, -0.1470543, 0.1599627 }, { 0.4323053, 0.5183603, 0.0492912 }, { -0.0085287, 0.0400428, 0.9684867 } } };
+	const auto srcCone = mulVec(cone, xyToXYZ(srcWhite));
+	const auto dstCone = mulVec(cone, xyToXYZ(d65White));
+	const M3 vonKries{ { { dstCone[0] / srcCone[0], 0.0, 0.0 }, { 0.0, dstCone[1] / srcCone[1], 0.0 }, { 0.0, 0.0, dstCone[2] / srcCone[2] } } };
+	const M3 adaptation = mul(invCone, mul(vonKries, cone));
+
+	const M3 xyzToSRGB{ { { 3.2409699419, -1.5373831776, -0.4986107603 }, { -0.9692436363, 1.8759675015, 0.0415550574 }, { 0.0556300797, -0.2039769589, 1.0569715142 } } };
+	const M3 sRGBToXYZ{ { { 0.4123907993, 0.3575843394, 0.1804807884 }, { 0.2126390059, 0.7151686788, 0.0721923154 }, { 0.0193308187, 0.1191947798, 0.9505321522 } } };
+	const M3 m = mul(xyzToSRGB, mul(adaptation, sRGBToXYZ));
+	for (int r = 0; r < 3; ++r)
+		a_out[r] = float4{ static_cast<float>(m[r][0]), static_cast<float>(m[r][1]), static_cast<float>(m[r][2]), r == 0 ? 1.0f : 0.0f };
+}
+
+
 void ColorGrading::Draw(TextureInfo& inout_tex)
 {
 	auto context = globals::d3d::context;
@@ -944,8 +1025,11 @@ void ColorGrading::Draw(TextureInfo& inout_tex)
 		.enableColorSpaceTransform = settings.enableColorSpaceTransform,
 		.hdrParams = float4{ 0.0f, 0.0f, 0.0f, 0.0f },
 		.hdrParams2 = float4{ 0.0f, 0.0f, 0.0f, 0.0f },
-		.hdrOutputTransform = {}
+		.hdrOutputTransform = {},
+		.whiteBalance = {}
 	};
+	// (54o) White balance built once here instead of for every LUT texel (zero matrix + flag 0 when neutral).
+	ComputeWhiteBalance(colorCBData.exposureTemperatureTint, colorCBData.whiteBalance);
 	auto& tonemapperList = TonemapperInfo::GetTonemappers();
 	const std::string_view tonemapperName = tonemapperList[tonemapperType].name;
 	// (44a) The old GT7 "HDR Output" checkbox (tonemapParams[0].y) never reaches the shader.

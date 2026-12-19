@@ -21,6 +21,12 @@
 #include <sl_version.h>
 #pragma warning(pop)
 
+namespace UpscalingCamera
+{
+	struct WorldCamera;
+	enum class Source : std::uint8_t;
+}
+
 class Streamline
 {
 public:
@@ -141,6 +147,25 @@ public:
 	bool cutCameraValid = false;
 	float cutCameraPos[3] = { 0.f, 0.f, 0.f };
 	float cutCameraFwd[3] = { 0.f, 0.f, 1.f };
+
+public:
+	/// (54o, official #3060) Camera-read diagnostic: every SubmitFrameConstants compares the old read (frameBufferCached at that moment)
+	/// with the world camera (camera table, else the post-world PerFrame snapshot). Shown in Upscaling > Advanced and logged.
+	struct CameraReadStats
+	{
+		std::uint64_t submits = 0;
+		std::uint64_t mismatches = 0;        ///< submissions whose old read was not the world camera
+		std::uint64_t sources[3] = {};       ///< UpscalingCamera::Source of the world camera, per submission
+		std::uint32_t lastMismatchFrame = UINT32_MAX;
+		float lastPosDelta = 0.0f;           ///< game units between the two cameras' positions
+		float lastAngleDeg = 0.0f;           ///< degrees between their forward axes
+		bool lastProjectionDiffers = false;  ///< their unjittered projections differ
+		std::uint64_t nextLog = 1;           ///< log the 1st, 2nd, 4th, 8th... mismatch
+	};
+	CameraReadStats cameraRead;
+
+public:
+	void NoteCameraRead(const UpscalingCamera::WorldCamera& a_old, const UpscalingCamera::WorldCamera& a_world, UpscalingCamera::Source a_source, std::uint32_t a_frame);
 
 	/**
 	 * @brief Native D3D12 resources consumed by DLSS-G at Present time.

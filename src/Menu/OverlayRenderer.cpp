@@ -21,6 +21,7 @@
 #include "Features/PerformanceOverlay/ABTesting/ABTesting.h"
 #include "Features/IBL.h"
 #include "Features/VR.h"
+#include "Features/Upscaling/HDROutput.h"  // (54o) TickNotices
 
 void OverlayRenderer::RenderOverlay(
 	Menu& menu,
@@ -39,6 +40,7 @@ void OverlayRenderer::RenderOverlay(
 
 	// (42c) Display / HDR diagnostics: logged at startup and on a display change (read-only).
 	DisplayHDRInfo::Tick();
+	HDROutput::TickNotices();  // (54o) one-time "Windows HDR is off" notice
 
 	// (54h) Feeds the Performance Overlay's display state and writes a requested frame save (F12), overlay on screen or not.
 	globals::features::performanceOverlay.CaptureTick();

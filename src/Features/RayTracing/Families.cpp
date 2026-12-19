@@ -33,6 +33,9 @@ const char* RayTracing::FamilyWhyNot(Family a_family) const
 	if (!kBuilt[f])
 		return a_family == Family::kBeyondLimit ? "not enabled: the capsule stand-ins (spec step 6) are not in this build" : "not in this build yet";
 	// (R8) What the producer needs at run time.
+	// (54o, unification audit 2026-12-19) The render gates (FogThisFrameWanted / WaterThisFrameWanted) also need Ray Tracing loaded and on.
+	if ((a_family == Family::kFogThisFrame || a_family == Family::kWaterThisFrame) && (!loaded || !settings.Enabled))
+		return "Ray Tracing is off";
 	if (a_family == Family::kFogThisFrame && !backend.FogAvailable())
 		return "the ray-traced fog shaders are not available";
 	if (a_family == Family::kWaterThisFrame) {

@@ -50,6 +50,24 @@ Texture2DArray<float3> stbn_vec3_2Dx1D_128x128x64 : register(t11);
 #endif
 Texture2D<float3> AlbedoTexture : register(t12);
 
+#if defined(DYNAMIC_CUBEMAPS) && defined(SSGI) && defined(SSRT_SPECULAR)
+// (54o, feasibility 2026-12-19 eyes item 1) RT Specular Occlusion on the reflection's cubemap fallback. DeferredCompositeCS applies the
+// RT bent-normal cone (RTSpecOcc.hlsli) to its own cubemap reflection, but wherever SSRT Specular owns a pixel its result replaces that
+// value wholesale, and SSRT's miss fallback below only had the scalar Lagarde term. A low-roughness surface whose reflection points into
+// an occluder the screen cannot see (an eye under its lids and brow) kept the full sky. Same data, same formula as the composite
+// (t21 = Ray Tracing's blurred bent normal of this frame, b2 = its RTSpecOccCB, bound by DrawSSRTSpecular); RTSpecOccOn = 0 (switch
+// "Reflection Misses: Occlusion" old, RT Specular Occlusion off, or no RTAO this frame: nothing is bound) leaves the old value exactly.
+#	include "RayTracing/RTSpecOcc.hlsli"
+Texture2D<unorm float4> RTSpecOccTexture : register(t21);
+cbuffer RTSpecOccCB : register(b2)
+{
+	uint RTSpecOccOn;
+	float RTSpecOccStrength;
+	float2 RTSpecOccPad;
+};
+#	define SSRT_MISS_SPECOCC 1
+#endif
+
 // (contact noise) Deterministic near-field occlusion for the diffuse cubemap fallback.
 //
 // WHY THE VOTE IS SUPPRESSED IN THE NEAR FIELD. The fallback's near-field darkening used to come
@@ -1729,6 +1747,13 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
 #   endif
 #   if defined(SSRT_SPECULAR)
             ao = GetSpecularOcclusionFromAmbientOcclusion(NdotV, ao, roughness);
+#       if defined(SSRT_MISS_SPECOCC)
+            // (54o) The composite's specular occlusion for the cubemap part: the reflection cone's share inside the RTAO visibility cone,
+            // the scalar term above where the direction is not trusted (RTSpecOcc::Occlusion), visibility = the final AO it uses.
+            [branch] if (RTSpecOccOn != 0u)
+                ao = RTSpecOcc::Occlusion(RTSpecOccTexture[SSRT_GBUFFER_COORDS], 1 - saturate(SsgiAoTexture[SSRT_GBUFFER_COORDS].x), ao, world_space_normal,
+                    world_space_reflected_direction, roughness, RTSpecOccStrength);
+#       endif
             envColor *= ao;
             float3 ownerEnv = ReflectionOwner::kCube;  // (53p) Reflection Owner: who supplies envColor
 #       if SSRT_RT_FILL

@@ -136,7 +136,7 @@ namespace DenoiseRegistry
 		{ Signal::kReflection, "reflection", "TraceReflectCS + ReflectShadeCS", RrEligibility::kYes, "rides the SSRT specular chain",
 			{ "", "", "SSRT specular REBLUR + Gap Fill band resolve / smoothing / firefly clamp / stable hit distance", "raw with SSRT specular" },
 			"own", "NRD internal", "as SSRT specular", "SSRT composite", "WaitForReflections", "RayTracingReflectSync, RayTracingReflectShade",
-			"(Reflections page)", "as SSRT specular", MotionSource::kThisFrameMV, MotionSource::kThisFrameMV, true, Signal::kSsrtSpec,
+			"(Reflections page)", "as SSRT specular", MotionSource::kCamera /* (54o) one frame late, camera-only reprojection (unification audit 2026-12-19) */, MotionSource::kThisFrameMV, true, Signal::kSsrtSpec,
 			"ReflectionsMode, ReflectionsSmoothing, ReflectionsBandResolve, ReflectionsStableHitDistance, ReflectionsFireflyClamp" },
 		{ Signal::kSsrtSpec, "ssrt_spec", "SSRT ray march (+ RT Gap Fill / Mirrors)", RrEligibility::kYes, "specular hit distance as the RR guide",
 			{ "Off", "SVGF", "REBLUR specular (own NRD instance)", "raw to DLSS RR (specularUnderRR)" }, "own", "NRD internal", "NRD guides", "DeferredCompositeCS",

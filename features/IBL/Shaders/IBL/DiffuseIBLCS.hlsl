@@ -80,32 +80,37 @@ groupshared sh2 sharedG[TOTAL_SAMPLES];
 groupshared sh2 sharedB[TOTAL_SAMPLES];
 
 #if !defined(IBL_FOLLOW_POSITION)
-// Parallelize computation: 16x16 = 256 threads, one per sample
+// (54o, official #3218) 16x16 threads, each integrating a stratified 4x4 patch of its cell (4096 samples): a single point
+// sample per cell aliases small bright features (the sun disc, sunlit cloud edges) into a biased, view-dependent SH that
+// flickers. Same cell order and sub-sample placement as upstream's GetUniformSphereCellSample, written inline here because
+// SphericalHarmonics.hlsli is a Lighting include. The Follow Position variants below already integrate 4x4 per thread.
+#define AXIS_SUBSAMPLE_COUNT 4
 [numthreads(AXIS_SAMPLE_COUNT, AXIS_SAMPLE_COUNT, 1)]
 void main(uint3 dispatchID : SV_DispatchThreadID, uint groupIndex : SV_GroupIndex) {
-	// Each thread computes one sample of the spherical integral
 	// Note: No bounds check needed since we dispatch exactly AXIS_SAMPLE_COUNT x AXIS_SAMPLE_COUNT threads
 	uint az = dispatchID.x;
 	uint ze = dispatchID.y;
 
-	// Pre-compute constants for better performance
 	const float rcpAxisSampleCount = rcp((float)AXIS_SAMPLE_COUNT);
-	const float shFactor = 4.0 * Math::PI * rcpAxisSampleCount * rcpAxisSampleCount;
+	const float rcpAxisSubsampleCount = rcp((float)AXIS_SUBSAMPLE_COUNT);
+	const float shFactor = 4.0 * Math::PI * rcpAxisSampleCount * rcpAxisSampleCount * rcpAxisSubsampleCount * rcpAxisSubsampleCount;
 
-	// Compute sample direction (offset by 0.5 for center sampling)
-	float2 sampleCoord = (float2(az, ze) + 0.5) * rcpAxisSampleCount;
-	float3 rayDir = SphericalHarmonics::GetUniformSphereSample(sampleCoord.x, sampleCoord.y);
-
-	// Sample cubemap with optimized direction
-	float3 color = EnvTexture.SampleLevel(LinearSampler, -rayDir, 0).xyz;
-
-	// Compute spherical harmonics basis for this direction
-	sh2 sh = SphericalHarmonics::Evaluate(rayDir);
-
-	// Scale by integration weight and color contribution
-	sh2 contributionR = SphericalHarmonics::Scale(sh, color.r * shFactor);
-	sh2 contributionG = SphericalHarmonics::Scale(sh, color.g * shFactor);
-	sh2 contributionB = SphericalHarmonics::Scale(sh, color.b * shFactor);
+	sh2 contributionR = SphericalHarmonics::Zero();
+	sh2 contributionG = SphericalHarmonics::Zero();
+	sh2 contributionB = SphericalHarmonics::Zero();
+	[unroll] for (uint sy = 0; sy < AXIS_SUBSAMPLE_COUNT; ++sy)
+	{
+		[unroll] for (uint sx = 0; sx < AXIS_SUBSAMPLE_COUNT; ++sx)
+		{
+			const float2 sampleCoord = (float2(az, ze) + (float2(sx, sy) + 0.5) / AXIS_SUBSAMPLE_COUNT) / AXIS_SAMPLE_COUNT;
+			float3 rayDir = SphericalHarmonics::GetUniformSphereSample(sampleCoord.x, sampleCoord.y);
+			float3 color = EnvTexture.SampleLevel(LinearSampler, -rayDir, 0).xyz;
+			sh2 sh = SphericalHarmonics::Evaluate(rayDir);
+			contributionR = SphericalHarmonics::Add(contributionR, SphericalHarmonics::Scale(sh, color.r * shFactor));
+			contributionG = SphericalHarmonics::Add(contributionG, SphericalHarmonics::Scale(sh, color.g * shFactor));
+			contributionB = SphericalHarmonics::Add(contributionB, SphericalHarmonics::Scale(sh, color.b * shFactor));
+		}
+	}
 
 	// Store each thread's contribution in shared memory
 	sharedR[groupIndex] = contributionR;

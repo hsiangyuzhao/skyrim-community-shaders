@@ -431,10 +431,13 @@ void TerrainShadows::ReflectionsPrepass()
 
 void TerrainShadows::EarlyPrepass()
 {
-	LoadHeightmap();
-
+	// (54o, unification audit 2026-12-19) The enable check first: the heightmap was read from disk on the render thread even with
+	// Terrain Shadows off. Off, nothing is loaded and IsHeightMapReady stays false (Physical Sky then binds no terrain shadow, as it
+	// should: texShadowHeight is only updated while on).
 	if (!settings.EnableTerrainShadow)
 		return;
+
+	LoadHeightmap();
 
 	if (needPrecompute)
 		Precompute();

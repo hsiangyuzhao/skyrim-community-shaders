@@ -27,6 +27,7 @@ static_assert(static_cast<int>(ScreenSpaceRayTracing::kDenoiserOff) == DenoiseRo
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     ScreenSpaceRayTracing::Settings,
     EnableSpecular,
+    SpecularMissRTSpecOcc,
     MaxSteps,
     MaxMips,
     Thickness,
@@ -2885,7 +2886,25 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         context->CSSetUnorderedAccessViews(7, 1, &rtMissMask, nullptr);
     }
 
+    // (54o) "Reflection Misses: Occlusion" (ssrt_raymarch SSRT_MISS_SPECOCC): Ray Tracing's RT Specular Occlusion (its b2 + t21, set On only
+    // when RT Specular Occlusion is on and was traced this frame) for the cubemap fallback. Old side / RT absent: both null = the old value.
+    {
+        ID3D11Buffer* nullCB = nullptr;
+        ID3D11ShaderResourceView* nullSO = nullptr;
+        context->CSSetConstantBuffers(2, 1, &nullCB);
+        context->CSSetShaderResources(21, 1, &nullSO);
+        if (settings.SpecularMissRTSpecOcc && globals::features::rayTracing.loaded)
+            globals::features::rayTracing.BindSpecOccComposite(context);
+    }
+
     context->Dispatch((uint)dispatchCount.x, (uint)dispatchCount.y, 1);
+
+    {
+        ID3D11Buffer* nullCB = nullptr;
+        ID3D11ShaderResourceView* nullSO = nullptr;
+        context->CSSetConstantBuffers(2, 1, &nullCB);
+        context->CSSetShaderResources(21, 1, &nullSO);
+    }
 
     if (ownerUav) {
         ID3D11UnorderedAccessView* nullOwner = nullptr;

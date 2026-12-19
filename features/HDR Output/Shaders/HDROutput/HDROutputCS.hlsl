@@ -23,7 +23,7 @@ cbuffer HDROutputCB : register(b0)
 	uint CompositeMode;    // CSComposite: 0 = whole frame from the back buffer (SDR), 1 = scene + layers
 	uint UseOverlay;       // CSComposite mode 1: blend the back buffer (Present-hook overlays) on top
 	uint SceneBT2020;      // (44a) the scene's primaries are BT.2020 already (Color Grading's HDR output)
-	uint Pad1;
+	uint UIBlendSDR;     // (54o) CSComposite mode 1: 1 = blend the layers as SDR does (OverSDR), 0 = Over (as before)
 };
 
 static const float3x3 kBT709ToBT2020 = {
@@ -128,6 +128,35 @@ float3 Over(float3 below, float4 layer, float brightness)
 	return mul(kBT709ToBT2020, premultiplied) * brightness + below * (1.0 - a);
 }
 
+// (54o, official HDRDisplay's vanilla-tonemap path, HDROutputCS "compositedColorGamma22") "UI Blending: SDR-style": the layer is laid
+// over the scene in display gamma (2.2) and BT.709, as an SDR monitor composites it, then decoded back to display-linear BT.2020.
+// A 50% dark panel then passes (0.5)^2.2 ~ 0.22 of the scene light, as in SDR, instead of 0.5. The scene can be above SDR white and
+// a BT.2020 colour can be negative in BT.709: both survive the signed power (official's SignedGamma22). Texels with colour but no
+// alpha are added as in Over(). Note: official blends linearly on its Post Processing path, the one closest to ours; it blends in
+// gamma only on its vanilla ISHDR path. Hence a switch, off by default.
+float3 SignedPow(float3 v, float e)
+{
+	return sign(v) * pow(abs(v), e);
+}
+
+float3 OverSDR(float3 below, float4 layer, float brightness)
+{
+	const float a = saturate(layer.a);
+	float3 result;  // one exit (fxc X4000 with an early return)
+	[branch] if (a <= 1e-3)
+	{
+		result = Over(below, layer, brightness);
+	}
+	else
+	{
+		const float3 straight = saturate(layer.rgb / a);
+		const float3 layerGamma = pow(max(GammaToLinear(straight) * brightness, 0.0), 1.0 / 2.2);  // HUD brightness applied in light, as in Over()
+		const float3 belowGamma = SignedPow(mul(kBT2020ToBT709, below), 1.0 / 2.2);
+		result = mul(kBT709ToBT2020, SignedPow(layerGamma * a + belowGamma * (1.0 - a), 2.2));
+	}
+	return result;
+}
+
 [numthreads(8, 8, 1)] void CSComposite(uint3 id : SV_DispatchThreadID) {
 	uint w, h;
 	Output.GetDimensions(w, h);
@@ -143,9 +172,18 @@ float3 Over(float3 below, float4 layer, float brightness)
 	else
 	{
 		color = SceneToLinear2020(Scene[id.xy].rgb);
-		color = Over(color, UILayer[id.xy], HudScale);
-		[branch] if (UseOverlay)
-			color = Over(color, Overlay[id.xy], HudScale);
+		[branch] if (UIBlendSDR)
+		{
+			color = OverSDR(color, UILayer[id.xy], HudScale);
+			[branch] if (UseOverlay)
+				color = OverSDR(color, Overlay[id.xy], HudScale);
+		}
+		else
+		{
+			color = Over(color, UILayer[id.xy], HudScale);
+			[branch] if (UseOverlay)
+				color = Over(color, Overlay[id.xy], HudScale);
+		}
 	}
 	Output[id.xy] = float4(EncodeHDR10(color), 1.0);
 }

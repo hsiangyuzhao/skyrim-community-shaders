@@ -11,6 +11,7 @@
 #include "../RenderDoc.h"
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
+#include "WorldCamera.h"
 
 #include <Psapi.h>
 #include <chrono>
@@ -1021,6 +1022,48 @@ void Streamline::RequestTemporalReset(std::string_view a_reason)
 	temporalResetRequested = true;
 }
 
+// (54o, official #3060) See Streamline.h CameraReadStats. A mismatch is a position more than 0.5 units away, forward axes more than
+// 0.05 degrees apart, or a different projection: far above float noise between two copies of one camera, far below any real camera change.
+void Streamline::NoteCameraRead(const UpscalingCamera::WorldCamera& a_old, const UpscalingCamera::WorldCamera& a_world, UpscalingCamera::Source a_source, std::uint32_t a_frame)
+{
+	auto& s = cameraRead;
+	++s.submits;
+	const auto sourceIndex = static_cast<std::size_t>(a_source);
+	if (sourceIndex < std::size(s.sources))
+		++s.sources[sourceIndex];
+	if (a_source == UpscalingCamera::Source::kFrameBufferCached)
+		return;  // nothing independent to compare with
+
+	const DirectX::SimpleMath::Vector3 d = a_old.posAdjust - a_world.posAdjust;
+	const float posDelta = d.Length();
+	DirectX::SimpleMath::Vector3 fwdOld(a_old.viewInverse._31, a_old.viewInverse._32, a_old.viewInverse._33);
+	DirectX::SimpleMath::Vector3 fwdWorld(a_world.viewInverse._31, a_world.viewInverse._32, a_world.viewInverse._33);
+	fwdOld.Normalize();
+	fwdWorld.Normalize();
+	const float angleDeg = std::acos(std::clamp(fwdOld.Dot(fwdWorld), -1.0f, 1.0f)) * 57.29578f;
+	bool projectionDiffers = false;
+	const float* po = &a_old.projectionUnjittered._11;
+	const float* pw = &a_world.projectionUnjittered._11;
+	for (int i = 0; i < 16; ++i)
+		projectionDiffers |= std::abs(po[i] - pw[i]) > 1e-3f * std::max(1.0f, std::abs(pw[i]));
+	if (!(posDelta > 0.5f || angleDeg > 0.05f || projectionDiffers))
+		return;
+
+	++s.mismatches;
+	s.lastMismatchFrame = a_frame;
+	s.lastPosDelta = posDelta;
+	s.lastAngleDeg = angleDeg;
+	s.lastProjectionDiffers = projectionDiffers;
+	if (s.mismatches >= s.nextLog) {
+		s.nextLog *= 2;
+		logger::warn("[Upscaling] camera read: frameBufferCached was not the world camera at submission ({} of {} so far; this one: {:.1f} units, {:.2f} degrees, "
+					 "projection {}; world camera from the {}); {} is submitted",
+			s.mismatches, s.submits, posDelta, angleDeg, projectionDiffers ? "differs" : "same",
+			a_source == UpscalingCamera::Source::kCameraTable ? "camera table" : "post-world snapshot",
+			globals::features::upscaling.settings.streamlineWorldCamera ? "the world camera (new)" : "frameBufferCached (old)");
+	}
+}
+
 void Streamline::SubmitFrameConstants()
 {
 	if (frameConstantsValid)
@@ -1043,15 +1086,26 @@ void Streamline::SubmitFrameConstants()
 	slConstants.cameraNear = *globals::game::cameraNear;
 	slConstants.cameraFar = *globals::game::cameraFar;
 
-	auto viewMatrix = globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
-	auto cameraViewToClip = globals::game::frameBufferCached.GetCameraProjUnjittered().Transpose();
+	// (54o, official #3060) Camera read. The diagnostic compares the old read (frameBufferCached as it is now) with the world camera every
+	// submission; World Camera (new, default) submits the world camera, Frame Buffer (old) the old read exactly as before.
+	UpscalingCamera::Source worldSource = UpscalingCamera::Source::kFrameBufferCached;
+	const auto worldCamera = UpscalingCamera::GetWorldCamera(&worldSource);
+	const auto oldCamera = UpscalingCamera::GetFrameBufferCamera();
+	NoteCameraRead(oldCamera, worldCamera, worldSource, currentFrame);
+	const bool useWorldCamera = globals::features::upscaling.settings.streamlineWorldCamera;
+
+	auto viewMatrix = useWorldCamera ? worldCamera.viewInverse : globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
+	auto cameraViewToClip = useWorldCamera ? worldCamera.projectionUnjittered : globals::game::frameBufferCached.GetCameraProjUnjittered().Transpose();
 
 	slConstants.cameraMotionIncluded = sl::Boolean::eTrue;
 	slConstants.cameraPinholeOffset = { 0.f, 0.f };
 	slConstants.cameraRight = { viewMatrix._11, viewMatrix._12, viewMatrix._13 };
 	slConstants.cameraUp = { viewMatrix._21, viewMatrix._22, viewMatrix._23 };
 	slConstants.cameraFwd = { viewMatrix._31, viewMatrix._32, viewMatrix._33 };
-	slConstants.cameraPos = *(sl::float3*)&globals::game::frameBufferCached.GetCameraPosAdjust();
+	if (useWorldCamera)
+		slConstants.cameraPos = { worldCamera.posAdjust.x, worldCamera.posAdjust.y, worldCamera.posAdjust.z };
+	else
+		slConstants.cameraPos = *(sl::float3*)&globals::game::frameBufferCached.GetCameraPosAdjust();
 	slConstants.cameraViewToClip = *(sl::float4x4*)&cameraViewToClip;
 	slConstants.depthInverted = sl::Boolean::eFalse;
 
@@ -1830,8 +1884,11 @@ void Streamline::SetDLSSRROptions()
 		break;
 	}
 
-	auto worldToCameraView = globals::game::frameBufferCached.GetCameraView().Transpose();
-	auto cameraViewToWorld = globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
+	// (54o) The same camera as SubmitFrameConstants: RR and the frame constants must agree.
+	const bool useWorldCamera = globals::features::upscaling.settings.streamlineWorldCamera;
+	const auto rrCamera = useWorldCamera ? UpscalingCamera::GetWorldCamera() : UpscalingCamera::GetFrameBufferCamera();
+	auto worldToCameraView = rrCamera.view;
+	auto cameraViewToWorld = rrCamera.viewInverse;
 
 	auto state = globals::state;
 

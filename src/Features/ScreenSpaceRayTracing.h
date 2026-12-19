@@ -880,6 +880,10 @@ struct ScreenSpaceRayTracing : Feature
         /// alpha = 1 and the denoiser a passthrough. Speckles of colour along silhouettes and
         /// moving edges are normal and correct.
         bool HistoryDebugView = false;
+        /// @brief (54o) "Reflection Misses: Occlusion": true = RT Specular Occlusion (new: Ray Tracing's bent-normal cone on the cubemap
+        /// fallback of SSRT Specular, as the composite applies to its own cubemap), false = Ambient Occlusion Only (old: the scalar term).
+        /// C++ only: decides whether DrawSSRTSpecular binds Ray Tracing's data; not in SharedData.
+        bool SpecularMissRTSpecOcc = true;
     } settings;
 
     /// @brief Mirrored by the `SSRTSettings` struct in Common/SharedData.hlsli, which lives

@@ -120,7 +120,15 @@ struct ColorGrading : public PostProcessFeature
         float4 hdrParams;
         float4 hdrParams2;             // (44a) x: Native option (GT7 reference), y: BT.2020 output
         float4 hdrOutputTransform[3];  // (44a) processing -> BT.2020
+        // (54o, official #3185 idea) White balance built once on the CPU (ComputeWhiteBalance): rows in xyz, [0].w = 1 when it applies.
+        float4 whiteBalance[3];
     };
+
+    /// @brief (54o) The white-balance matrix the LUT bake used to rebuild for every texel: Krystek 1985 Planckian locus,
+    /// McCamy-style isothermal tint offset, Bradford von Kries adaptation to D65, wrapped in sRGB <-> XYZ. Same formulas and
+    /// branch structure as the old colorgrading.cs.hlsl WhiteBalance(), evaluated in double. Temperature 6500 K with tint 0
+    /// leaves out[0].w = 0 (the old early-out: no matrix at all).
+    static void ComputeWhiteBalance(const float4& a_exposureTemperatureTint, float4 (&a_out)[3]);
 	std::unique_ptr<ConstantBuffer> colorCB = nullptr;
 
     /// @brief The ColorCB contents texLUT was last baked from. CSLUTGen reads nothing but
