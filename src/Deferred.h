@@ -38,7 +38,7 @@ public:
 	void PrecompileLazyShaders();
 	/// (54o) Every composite variant the settings can reach, as tasks of the one compile queue (the game start).
 	void PrecompileAllVariants();
-	static std::vector<std::pair<const char*, const char*>> CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc);
+	static std::vector<std::pair<const char*, const char*>> CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc, bool a_aoOwner = false);
 
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
 	ID3D11BlendState* forwardBlendStates[7][2][13][2];
@@ -51,6 +51,8 @@ public:
 	bool compositeAoSparesDirect = false;
 	/// (49a) RT Specular Occlusion: DeferredCompositeCS is compiled with RT_SPECOCC (both variants rebuilt once when it flips).
 	bool compositeSpecOcc = false;
+	/// (A1 items 1 / 2) Whether the composite variants above were built with RT_AO_DIRECT_OWNER (RayTracing::AoDirectOwnerCompiled).
+	bool compositeAoOwner = false;
 
 	bool deferredPass = false;
 

@@ -42,6 +42,7 @@
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
+#include "Utils/OcclusionOwners.h"  // (A1) direct-light occlusion owners
 #include "Utils/WaterReflections.h"
 #include "Features/RayTracing/Internal.h"  // (53ae) R1: the tables shared with Settings.cpp / Menu*.cpp / Telemetry.cpp
 
@@ -1990,6 +1991,7 @@ void RayTracing::SetupResources()
 	pointMaskCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<PointMaskCB>());        // (46c)
 	aoCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AOCompositeCB>());            // (46f)
 	specOccCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<SpecOccCompositeCB>());  // (49a)
+	aoOwnerCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AoDirectOwnerCB>());  // (A1 items 1 / 2)
 	RayTracingRT::Jobs::Start();  // (S1.4a C1) workers = clamp(hardware threads / 4, 1, 3), logged
 
 	// Screen Space Shadows hand-off reads its R8 texture through a UAV.
@@ -11581,6 +11583,60 @@ void RayTracing::BindSpecOccComposite(ID3D11DeviceContext* a_context)
 	}
 	ID3D11ShaderResourceView* srv = on ? specOccOut.srv.get() : nullptr;
 	a_context->CSSetShaderResources(21, 1, &srv);
+}
+
+bool RayTracing::SunOwnerArea(float o_rect[4], float& o_band, float& o_fade) const
+{
+	// (A1) Only a sun mask Ray Tracing wrote this frame (sunMaskWrittenThisFrame, reset at the frame start and behind loading screens):
+	// the area and fade are the ones CombineCS used for it (pending.cbBytes holds that frame's CombineCB until the next trace).
+	if (!loaded || !sunMaskWrittenThisFrame)
+		return false;
+	CombineCB cb;
+	std::memcpy(&cb, pending.cbBytes.data(), sizeof(cb));
+	std::copy_n(cb.Rect, 4, o_rect);
+	o_band = cb.Band[0];
+	o_fade = std::clamp(cb.Extra[0], 0.0f, 1.0f);
+	return o_fade > 0.0f;
+}
+
+bool RayTracing::AoDirectOwnerCompiled() const
+{
+	return loaded && OcclusionOwners::settings.AoRtOwnsDirect && globals::features::screenSpaceGI.loaded;
+}
+
+void RayTracing::BindAoDirectOwner(ID3D11DeviceContext* a_context)
+{
+	// (A1 items 1 / 2) Who owns direct-light occlusion at a pixel this frame. Exterior: Ray Tracing's sun area (the sun mask it wrote).
+	// Interior: there is no sun; the lamps are answered by slot rays and the remainder, but under the old light-selection rule some lamps
+	// get neither (D9-64: their only darkening is the AO), so an interior is owned only while "New Rules: Light Selection (R6)" runs and
+	// this frame's lamps were traced. Otherwise nothing is owned and the composite keeps the 54n AO on direct light.
+	AoDirectOwnerCB cb{};
+	aoOwnerWhy = "nothing owned";
+	float rect[4]{};
+	float band = 0.0f, sunFade = 0.0f;
+	if (SunOwnerArea(rect, band, sunFade)) {
+		std::copy_n(rect, 4, cb.Rect);
+		cb.Band[0] = band;
+		cb.Band[1] = sunFade;
+		aoOwnerWhy = "owned: the ray-traced sun area";
+	} else if (combinedThisFrame && pending.interior && interiorTracedLastFrame) {
+		if (settings.NewRuleLightSelection) {
+			cb.Band[1] = 1.0f;
+			cb.Band[2] = 1.0f;
+			aoOwnerWhy = "owned: interior, every lamp answered (R6)";
+		} else
+			aoOwnerWhy = "not owned: interior without New Rules: Light Selection (R6), some lamps have no RT answer";
+	} else
+		aoOwnerWhy = "not owned: Ray Tracing did not answer the sun or the lamps this frame";
+	auto& ssgi = globals::features::screenSpaceGI;
+	ID3D11ShaderResourceView* contact = (OcclusionOwners::settings.MicroShadows && cb.Band[1] > 0.0f) ? ssgi.contactAoThisFrame : nullptr;
+	cb.Flags[0] = contact ? 1u : 0u;
+	if (aoOwnerCB) {
+		aoOwnerCB->Update(cb);
+		ID3D11Buffer* buffer = aoOwnerCB->CB();
+		a_context->CSSetConstantBuffers(4, 1, &buffer);
+	}
+	a_context->CSSetShaderResources(22, 1, &contact);
 }
 
 // ---------------------------------------------------------------------------------------------

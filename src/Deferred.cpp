@@ -719,6 +719,13 @@ void Deferred::DeferredPasses()
 		}
 		if (compositeSpecOcc)
 			rayTracingSO.BindSpecOccComposite(context);
+		// (A1 items 1 / 2) AO: Ray Tracing Owns Direct-Light Occlusion: compile-time too (off = the 54n composite byte for byte); b4 / t22.
+		if (const bool aoOwner = rayTracingSO.AoDirectOwnerCompiled(); aoOwner != compositeAoOwner) {
+			ClearShaderCache();
+			compositeAoOwner = aoOwner;
+		}
+		if (compositeAoOwner)
+			rayTracingSO.BindAoDirectOwner(context);
 		// (49h) b3: Reflection Brightness Fix and the cubemap warm-up (unbound without Dynamic Cubemaps: 49g).
 		if (dynamicCubemaps.loaded)
 			dynamicCubemaps.BindCompositeConstants(context);
@@ -929,7 +936,7 @@ void Deferred::ClearShaderCache()
 	}
 }
 
-std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc)
+std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc, bool a_aoOwner)
 {
 	// (54o) One list for the getters and the game start's precompile of every variant (PrecompileAllVariants).
 	std::vector<std::pair<const char*, const char*>> defines;
@@ -948,6 +955,8 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 		defines.push_back({ "SSGI_AO_SPARES_DIRECT", nullptr });
 	if (globals::features::screenSpaceGI.loaded && a_specOcc)  // (49a) RT Specular Occlusion (in SampleSSGISpecular)
 		defines.push_back({ "RT_SPECOCC", nullptr });
+	if (globals::features::screenSpaceGI.loaded && a_aoOwner)  // (A1 items 1 / 2) AO: Ray Tracing Owns Direct-Light Occlusion
+		defines.push_back({ "RT_AO_DIRECT_OWNER", nullptr });
 
 	if (globals::features::ibl.loaded)
 		defines.push_back({ "IBL", nullptr });
@@ -968,7 +977,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainComposite()
 	if (!mainCompositeCS) {
 		logger::debug("Compiling DeferredCompositeCS");
 		mainCompositeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
-			CompositeDefines(false, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
+			CompositeDefines(false, compositeAoSparesDirect, compositeSpecOcc, compositeAoOwner), "cs_5_0"));
 	}
 	return mainCompositeCS;
 }
@@ -983,6 +992,10 @@ void Deferred::PrecompileLazyShaders()
 	if (const bool specOcc = globals::features::rayTracing.SpecOccCompiled(); specOcc != compositeSpecOcc) {  // (49a)
 		ClearShaderCache();
 		compositeSpecOcc = specOcc;
+	}
+	if (const bool aoOwner = globals::features::rayTracing.AoDirectOwnerCompiled(); aoOwner != compositeAoOwner) {  // (A1 items 1 / 2)
+		ClearShaderCache();
+		compositeAoOwner = aoOwner;
 	}
 	GetComputeMainComposite();
 	GetComputeMainCompositeInterior();
@@ -1003,7 +1016,7 @@ ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
 	if (!mainCompositeInteriorCS) {
 		logger::debug("Compiling DeferredCompositeCS INTERIOR");
 		mainCompositeInteriorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
-			CompositeDefines(true, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
+			CompositeDefines(true, compositeAoSparesDirect, compositeSpecOcc, compositeAoOwner), "cs_5_0"));
 	}
 	return mainCompositeInteriorCS;
 }

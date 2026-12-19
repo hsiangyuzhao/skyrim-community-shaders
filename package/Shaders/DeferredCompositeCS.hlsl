@@ -201,6 +201,60 @@ bool ReflectionTintFixOn()
 	return (CompositeFixFlags & 2u) != 0u;
 }
 
+#if defined(SSGI) && defined(RT_AO_DIRECT_OWNER)
+#	include "Common/MicroShadow.hlsli"
+// (A1 items 1 and 2) "AO: Ray Tracing Owns Direct-Light Occlusion" (F11 > Ray Tracing > Ambient Occlusion; RayTracing::BindAoDirectOwner).
+// The define is set only while the switch is on (Deferred.cpp composite variants, precompiled with the others); without it this file
+// compiles as in 54n. Where Ray Tracing answers the direct light's visibility at a pixel (the sun's traced area, faded over its hand-off
+// band and after a load exactly as CombineCS fades the mask; interiors only with every lamp answered, see the C++), the AO texture no
+// longer multiplies direct light: the RT shadow already holds that occluder (one owner per lighting term; AO is an indirect-only term,
+// Jimenez et al. 2016 "Practical Realtime Strategies for Accurate Indirect Occlusion", Lagarde & de Rousiers 2014). Outside, the 54n
+// sqrt(multi-bounce AO) stays (no RT answer there). The ambient re-add below keeps the full AO in both cases.
+// Item 2 (flag bit 0): the contact AO (SSGI's contact term, t22: visibility, 1 = open) is occlusion below the ray tracer's resolution
+// (RT ray start ~2 units, terrain and grass not in the scene): on direct light it becomes a directional micro-shadow by the sun's N.L
+// (Brinck & Maximov 2016, "The Technical Art of Uncharted 4"; the aperture form of Chan 2018 that Skin and TruePBR use,
+// Common/MicroShadow.hlsli), not a flat product. Interiors have no single light direction here: the flat sqrt(multi-bounce
+// contact AO) is kept for them.
+Texture2D<unorm float> RtAoContactTexture : register(t22);
+cbuffer RtAoDirectOwnerCB : register(b4)
+{
+	float4 RtAoOwnerRect;  // camera-relative xy min / max of the traced sun area (CombineCB Rect); interiors: unused
+	float4 RtAoOwnerBand;  // x hand-off band width, y owner fade (0 = nothing owned this frame), z 1 = interior (every pixel owned), w unused
+	uint4 RtAoOwnerFlags;  // x bit 0: item 2 contact micro-shadows (t22 bound); yzw 0
+};
+
+float RtAoDirectOwner(float3 a_positionCR, float a_depth)
+{
+	float owner = 0.0;
+	[branch] if (RtAoOwnerBand.y > 0.0 && a_depth < 1.0)
+	{
+		if (RtAoOwnerBand.z > 0.5) {
+			owner = saturate(RtAoOwnerBand.y);
+		} else {
+			const float edge = min(min(a_positionCR.x - RtAoOwnerRect.x, RtAoOwnerRect.z - a_positionCR.x), min(a_positionCR.y - RtAoOwnerRect.y, RtAoOwnerRect.w - a_positionCR.y));
+			owner = saturate(edge / max(RtAoOwnerBand.x, 1.0)) * saturate(RtAoOwnerBand.y);
+		}
+	}
+	return owner;
+}
+
+/// The direct-light factor where Ray Tracing owns the pixel: 1, or (item 2) the contact AO's micro-shadow.
+float3 RtAoOwnedDirectFactor(uint2 a_pixel, float3 a_linAlbedo, float3 a_normalWS)
+{
+	float3 factor = 1.0;
+	[branch] if (RtAoOwnerFlags.x & 1u)
+	{
+		const float contactVis = saturate(RtAoContactTexture[a_pixel]);
+		if (RtAoOwnerBand.z > 0.5) {
+			factor = sqrt(Color::MultiBounceAO(a_linAlbedo, contactVis));
+		} else {
+			factor = MicroShadow::ApproximateDirectOcculusion(contactVis, saturate(dot(a_normalWS, SharedData::DirLightDirection.xyz)));
+		}
+	}
+	return factor;
+}
+#endif
+
 #if defined(PHYSICAL_SKY)
 #	define PS_DEFERRED_RSRCS
 #	define PS_DEFERRED_SAMPLERS
@@ -400,7 +454,14 @@ bool ReflectionTintFixOn()
 	float3 multiBounceAO = Color::MultiBounceAO(linAlbedo, ssgiAo);
 
 #		if !defined(SSGI_AO_SPARES_DIRECT)
-	linDiffuseColor *= sqrt(multiBounceAO);
+#			if defined(RT_AO_DIRECT_OWNER)
+	// (A1 items 1 and 2) Ray Tracing owns this pixel's direct-light occlusion: the AO stays on the ambient re-add below only.
+	const float rtAoOwner = RtAoDirectOwner(positionWS.xyz, depth);
+	[branch] if (rtAoOwner > 0.0)
+		linDiffuseColor *= lerp(sqrt(multiBounceAO), RtAoOwnedDirectFactor(dispatchID.xy, linAlbedo, normalWS), rtAoOwner);
+	else
+#			endif
+		linDiffuseColor *= sqrt(multiBounceAO);
 #		endif
 	// (batch 37b, C-4) SSGI_AO_SPARES_DIRECT ("SSGI AO does not darken direct light", off by
 	// default): what is left in linDiffuseColor here is MAIN minus the reconstructed ambient,

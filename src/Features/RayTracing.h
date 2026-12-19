@@ -1289,6 +1289,17 @@ public:
 	[[nodiscard]] bool SpecOccCompiled() const { return loaded && settings.AOSpecOcc; }
 	/// (49a) Deferred::DeferredPasses, right before the composite dispatch: t21 (this frame's blurred bent normal or null) and b2.
 	void BindSpecOccComposite(ID3D11DeviceContext* a_context);
+	/// (A1) This frame's traced sun area, as CombineCS fades the mask: the camera-relative xy rect, the hand-off band width and the
+	/// post-load fade-in. False (outputs untouched) when Ray Tracing did not write this frame's sun mask. Read by the direct-light
+	/// occlusion owners: Lighting's terrain-shadow rule (item 3, via Light Limit Fix's b3) and the composite's AO rule (item 1).
+	[[nodiscard]] bool SunOwnerArea(float o_rect[4], float& o_band, float& o_fade) const;
+	/// (A1 items 1 / 2) "AO: Ray Tracing Owns Direct-Light Occlusion": whether DeferredCompositeCS is compiled with RT_AO_DIRECT_OWNER
+	/// (the saved switch; the per-frame ownership comes through b4, BindAoDirectOwner).
+	[[nodiscard]] bool AoDirectOwnerCompiled() const;
+	/// (A1 items 1 / 2) Right before the composite dispatch, when compiled in: b4 (this frame's owned area) and t22 (SSGI's contact AO).
+	void BindAoDirectOwner(ID3D11DeviceContext* a_context);
+	/// (A1) The Ray Probe / menu status of the owner rules: owned area this frame and why not.
+	[[nodiscard]] const char* AoDirectOwnerStatus() const { return aoOwnerWhy; }
 	/// (49b) Particles Use RT Shadows (49f: on the Fog & Particles page). (49c) Main page: "Loading Screens".
 	void DrawParticlesSection();
 	/// (49b) E: the backend switch of this frame.
@@ -3007,6 +3018,14 @@ private:
 		float pad[2]{};
 	};
 	STATIC_ASSERT_ALIGNAS_16(SpecOccCompositeCB);
+	/// (A1 items 1 / 2) DeferredCompositeCS RT_AO_DIRECT_OWNER: cbuffer RtAoDirectOwnerCB (b4).
+	struct alignas(16) AoDirectOwnerCB
+	{
+		float Rect[4]{};             // camera-relative xy min / max of the traced sun area (CombineCB Rect)
+		float Band[4]{};             // x hand-off band width, y owner fade (0 = nothing owned), z 1 = interior (every pixel), w 0
+		std::uint32_t Flags[4]{};    // x bit 0: contact micro-shadows (item 2; t22 bound)
+	};
+	STATIC_ASSERT_ALIGNAS_16(AoDirectOwnerCB);
 	static constexpr std::uint32_t kAOFlagContact = 1u, kAOFlagDarker = 2u, kAOFlagHistory = 4u, kAOFlagSplit = 8u;  // RTAO*CS.hlsl (RTAOCommon.hlsli)
 	static constexpr std::uint32_t kAOFlagDetail = 16u, kAOFlagValidity = 32u, kAOFlagDetailHistory = 64u;                         // (46t)
 	[[nodiscard]] bool AOOn() const { return settings.AO && !aoAutoOff; }
@@ -3099,6 +3118,8 @@ private:
 	void NoteFogTraced(const RayTracingRT::FrameInput& a_input, bool a_traced);
 	winrt::com_ptr<ID3D11ComputeShader> specOccHCS, specOccVCS;
 	std::unique_ptr<ConstantBuffer> specOccCB;
+	std::unique_ptr<ConstantBuffer> aoOwnerCB;  // (A1 items 1 / 2)
+	const char* aoOwnerWhy = "not run yet";      // (A1) the last composite's owner state
 	bool EnsureSpecOcc(std::uint32_t a_width, std::uint32_t a_height);
 	void ReleaseSpecOcc();
 	void RunSpecOcc(ID3D11DeviceContext* a_context, ID3D11ShaderResourceView* a_depth, ID3D11ShaderResourceView* a_normal, bool a_debug);
