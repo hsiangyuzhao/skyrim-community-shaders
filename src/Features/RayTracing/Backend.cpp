@@ -3942,6 +3942,7 @@ namespace RayTracingRT
 		surfaceMergedPipeline_.Reset();
 		skinTessPipeline_.Reset();  // (54n E)
 		skinTessNormalsPipeline_.Reset();
+		skinTessBasePipeline_.Reset();  // (54o E2)
 		skinMergedRootSignature_.Reset();
 		mergedSkinOff_.clear();
 		mergedPipelineOff_.clear();  // (fix SF3)

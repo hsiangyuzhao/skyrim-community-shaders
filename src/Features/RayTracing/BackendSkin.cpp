@@ -26,6 +26,7 @@
 #include "RayTracing/SkinSurfaceMergedCS.dxil.h"  // (S1.4a C4) the surface records' merged pass (recorded in BackendNormals.cpp)
 #include "RayTracing/SkinTessCS.dxil.h"         // (54n E) Smooth Coarse Heads: the Phong edge points
 #include "RayTracing/SkinTessNormalsCS.dxil.h"  // (54n E) and the recomputed normals
+#include "RayTracing/SkinTessBaseCS.dxil.h"     // (54o E2) the Phong step's base normals from this frame's positions
 
 namespace RayTracingRT
 {
@@ -180,9 +181,15 @@ namespace RayTracingRT
 			psoDesc.CS.BytecodeLength = sizeof(g_SkinTessNormalsCS);
 			hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessNormalsPipeline_));
 		}
+		if (SUCCEEDED(hr)) {  // (54o E2) the base normals from this frame's positions
+			psoDesc.CS.pShaderBytecode = g_SkinTessBaseCS;
+			psoDesc.CS.BytecodeLength = sizeof(g_SkinTessBaseCS);
+			hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessBasePipeline_));
+		}
 		if (FAILED(hr)) {
 			skinTessPipeline_.Reset();
 			skinTessNormalsPipeline_.Reset();
+			skinTessBasePipeline_.Reset();
 			logger::warn("[RayTracing] Characters: Smooth Coarse Heads unavailable: the driver rejected its shader ({})", Hr(hr));
 		}
 		return true;
@@ -470,6 +477,7 @@ namespace RayTracingRT
 		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
 		io_shape.tess = true;
 		io_shape.tessFlip = agree < 0.0;
+		io_shape.tessFresh = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2)
 		io_shape.tessVertices = traced;
 		io_shape.tessEdges = edgeCount;
 		io_shape.tessGroups = groups;
@@ -639,6 +647,7 @@ namespace RayTracingRT
 		skinStats_.triangles += triangles;
 		if (shape.tess) {  // (54n E)
 			++skinStats_.tessShapes;
+			skinStats_.tessFreshShapes += shape.tessFresh ? 1u : 0u;  // (54o E2)
 			skinStats_.tessParentTriangles += triangles;
 			skinStats_.tessTriangles += shape.TracedTriangles();
 			skinStats_.tessVertices += shape.tessVertices;
@@ -672,6 +681,8 @@ namespace RayTracingRT
 		skinOutputPool_.Free(shape.tessOutput, RetireValue());
 		if (shape.tess) {
 			skinStats_.tessShapes -= std::min<std::uint32_t>(skinStats_.tessShapes, 1);
+			if (shape.tessFresh)
+				skinStats_.tessFreshShapes -= std::min<std::uint32_t>(skinStats_.tessFreshShapes, 1);  // (54o E2)
 			skinStats_.tessParentTriangles -= std::min<std::uint64_t>(skinStats_.tessParentTriangles, shape.triangles);
 			skinStats_.tessTriangles -= std::min<std::uint64_t>(skinStats_.tessTriangles, shape.TracedTriangles());
 			skinStats_.tessVertices -= std::min<std::uint64_t>(skinStats_.tessVertices, shape.tessVertices);
@@ -1122,12 +1133,13 @@ namespace RayTracingRT
 			return;
 		auto* groupRows = static_cast<std::uint32_t*>(a_context.tessTableMapped);
 		auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.tessTableMapped) + rowsOffset);
+		bool fresh = false;  // (54o E2) a shape whose Phong step takes this frame's base normals (TESS_BASE first)
 		std::uint32_t firstGroup = 0;
 		for (std::uint32_t row = 0; row < a_shapes.size(); ++row) {
 			const auto& shape = skins_[a_shapes[row]];
 			const std::uint32_t shapeGroups = (shape.tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
 			const auto at = [&](std::uint64_t a_rel) { return static_cast<std::uint32_t>(shape.tessStatic.offset + a_rel); };
-			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, shape.tessFlip ? 1u : 0u, shape.output.block,
+			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, (shape.tessFlip ? 1u : 0u) | (shape.tessFresh ? 2u : 0u), shape.output.block,
 				static_cast<std::uint32_t>(shape.output.offset), shape.tessOutput.block, static_cast<std::uint32_t>(shape.tessOutput.offset), shape.tessStatic.block,
 				at(shape.tessEdgeOff), at(shape.tessWeldOff), at(shape.tessGroupOff), at(shape.tessListOff), at(0), firstGroup, 0u };
 			std::memcpy(rows + static_cast<std::size_t>(row) * 16, r, sizeof(r));
@@ -1135,6 +1147,7 @@ namespace RayTracingRT
 				groupRows[firstGroup + g] = row;
 			firstGroup += shapeGroups;
 			skinStats_.tessVerticesLastFrame += shape.tessVertices;
+			fresh = fresh || shape.tessFresh;
 		}
 		const std::size_t index = static_cast<std::size_t>(&a_context - contexts_.data());
 		TsBegin(a_list, index, Schedule::TsLayout::Pair::kTess);
@@ -1147,7 +1160,10 @@ namespace RayTracingRT
 		a_list->SetComputeRootShaderResourceView(1, a_context.tessTable->GetGPUVirtualAddress());  // t1 unused here
 		a_list->SetComputeRootShaderResourceView(2, a_context.tessTable->GetGPUVirtualAddress());
 		a_list->SetComputeRootDescriptorTable(3, table);
-		for (ID3D12PipelineState* pipeline : { skinTessPipeline_.Get(), skinTessNormalsPipeline_.Get() }) {
+		// (54o E2) With a fresh-normal shape the base-normal pass runs first (its rows only; the others return at once).
+		for (ID3D12PipelineState* pipeline : { fresh ? skinTessBasePipeline_.Get() : nullptr, skinTessPipeline_.Get(), skinTessNormalsPipeline_.Get() }) {
+			if (!pipeline)
+				continue;
 			a_list->SetPipelineState(pipeline);
 			for (std::uint32_t base = 0; base < groups; base += kSkinMergedMaxGroups) {
 				const std::uint32_t constants[4] = { base, 0u, static_cast<std::uint32_t>(rowsOffset), 0u };
@@ -1155,7 +1171,7 @@ namespace RayTracingRT
 				a_list->Dispatch(std::min(groups - base, kSkinMergedMaxGroups), 1, 1);
 				++skinStats_.tessDispatchesLastFrame;
 			}
-			a_list->ResourceBarrier(1, &uav);  // the edge points before the normals read them; the normals before the builds
+			a_list->ResourceBarrier(1, &uav);  // (54o E2) the base normals before the edge points; the edge points before the normals; the normals before the builds
 		}
 		TsEnd(a_list, index, Schedule::TsLayout::Pair::kTess);
 		skinStats_.tessShapesLastFrame = static_cast<std::uint32_t>(a_shapes.size());

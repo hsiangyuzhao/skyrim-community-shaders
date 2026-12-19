@@ -210,7 +210,10 @@ namespace RayTracingRT
 		// Phong-tessellated (Boubekeur & Alexa 2008, alpha 3/4, each triangle into 4) with its vertex normals recomputed on the denser mesh.
 		// The Backend grants it only to an opaque shape with normals whose median edge (rest pose) is longer than kSkinTessMinMedianEdge, decided
 		// once here at creation (never by camera distance). Recorded (BackendRecord tag 2) only when set: streams without it are unchanged.
-		bool tessRequest = false;
+		// (54o E2) The value: kTessRequestPhong (54n: the Phong step on the skinned capture normals) or kTessRequestFresh (its base normals
+		// recomputed from each frame's skinned positions, so face morphs are followed: SkinTessCS TESS_BASE). Recorded as this byte.
+		std::uint8_t tessRequest = 0;
+		static constexpr std::uint8_t kTessRequestPhong = 1, kTessRequestFresh = 2;
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(vertices.size()); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -283,6 +286,7 @@ namespace RayTracingRT
 		// static topology + the tessellated vertices, inside bytes; the BLAS growth is in bytes too), requests refused because the head is fine
 		// enough already (median edge <= kSkinTessMinMedianEdge) or for another reason; this frame's tessellated shapes / vertices / dispatches.
 		std::uint32_t tessShapes = 0;
+		std::uint32_t tessFreshShapes = 0;  // (54o E2) of tessShapes: the Phong step's base normals from each frame's positions
 		std::uint64_t tessParentTriangles = 0;
 		std::uint64_t tessTriangles = 0;
 		std::uint64_t tessVertices = 0;
@@ -1388,7 +1392,7 @@ namespace RayTracingRT
 		}
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
 		/// (54n E) Smooth Coarse Heads can run: the Phong pipelines exist (made with the merged skinning's root signature).
-		[[nodiscard]] bool SkinTessAvailable() const { return skinTessPipeline_ && skinTessNormalsPipeline_ && skinMergedRootSignature_; }
+		[[nodiscard]] bool SkinTessAvailable() const { return skinTessPipeline_ && skinTessNormalsPipeline_ && skinTessBasePipeline_ && skinMergedRootSignature_; }
 		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
 		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
 		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
@@ -2647,6 +2651,7 @@ namespace RayTracingRT
 			// lists at tessListOff (one entry per sub-triangle corner in the group: MakeVertexNormals' welded, area-weighted rule).
 			bool tess = false;
 			bool tessFlip = false;  // the shape's normals point against its winding (MakeVertexNormals' outward sign)
+			bool tessFresh = false;  // (54o E2) the Phong step's base normals from each frame's skinned positions (SkinTessCS TESS_BASE)
 			std::uint32_t tessVertices = 0, tessEdges = 0, tessGroups = 0;
 			std::uint64_t tessEdgeOff = 0, tessWeldOff = 0, tessGroupOff = 0, tessListOff = 0;
 			std::uint64_t tessStaticBytes = 0, tessOutputBytes = 0;
@@ -2980,6 +2985,7 @@ namespace RayTracingRT
 		// (54n E) Smooth Coarse Heads: SkinTessCS (edge points) and SkinTessCS TESS_NORMALS on skinMergedRootSignature_ (no new root signature).
 		ComPtr<ID3D12PipelineState> skinTessPipeline_;
 		ComPtr<ID3D12PipelineState> skinTessNormalsPipeline_;
+		ComPtr<ID3D12PipelineState> skinTessBasePipeline_;  // (54o E2) SkinTessCS TESS_BASE: the Phong step's base normals from this frame's positions
 		static constexpr float kSkinTessMinMedianEdge = 0.45f;  // a head finer than this (High Poly Head: 0.32 u) is not tessellated
 		bool mergedSkin_ = true;
 		std::string mergedSkinOff_;

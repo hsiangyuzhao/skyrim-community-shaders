@@ -344,6 +344,20 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (SkinTessCS with TESS_NORMALS, cs_6_5)"
     VERBATIM
 )
+# (54o E2) Smooth Coarse Heads: the Phong step's base normals from this frame's (morphed, skinned) positions.
+set(CS_RT_SKIN_TESS_BASE_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinTessBaseCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SKIN_TESS_BASE_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        TESS_BASE=1 -Fh "${CS_RT_SKIN_TESS_BASE_SHADER_HEADER}" -Vn
+        g_SkinTessBaseCS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SkinTessCS with TESS_BASE, cs_6_5)"
+    VERBATIM
+)
 # (47l) Foliage sway: tree-animated meshes posed on the RT queue (the game's wind formula), their BLASes refit in place.
 set(CS_RT_WIND_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/WindFoliageCS.hlsl"
@@ -704,6 +718,7 @@ target_sources(
         "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}"
         "${CS_RT_SKIN_TESS_SHADER_HEADER}"
         "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}"
+        "${CS_RT_SKIN_TESS_BASE_SHADER_HEADER}"
         "${CS_RT_WIND_SHADER_HEADER}"
 )
 target_include_directories(

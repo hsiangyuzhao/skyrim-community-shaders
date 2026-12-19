@@ -662,10 +662,23 @@ void RayTracing::DrawObjectRows()
 			else if (sk.tessShapes == 0)
 				line = std::format("Smooth heads: running, no coarse head near you now ({} fine heads left as they are, {} refused)", sk.tessFineTotal, sk.tessRefusedTotal);
 			else
-				line = std::format("Smooth heads: {} heads, {} -> {} triangles traced, {:.1f} MB; {} smoothed this frame ({} vertices)", sk.tessShapes,
-					sk.tessParentTriangles, sk.tessTriangles, static_cast<double>(sk.tessBytes) / (1024.0 * 1024.0), sk.tessShapesLastFrame, sk.tessVerticesLastFrame);
+				line = std::format("Smooth heads: {} heads ({} following expressions), {} -> {} triangles traced, {:.1f} MB; {} smoothed this frame ({} vertices)", sk.tessShapes,
+					sk.tessFreshShapes, sk.tessParentTriangles, sk.tessTriangles, static_cast<double>(sk.tessBytes) / (1024.0 * 1024.0), sk.tessShapesLastFrame, sk.tessVerticesLastFrame);
 			ImGui::TextDisabled("%s", line.c_str());
 		}
+		// (54o E2) Smooth Heads: Follow Face Expressions (one level in, under Smooth Coarse Heads).
+		ImGui::Indent();
+		ImGui::BeginDisabled(!settings.CharTessHeads);
+		ImGui::Checkbox("Smooth Heads: Follow Face Expressions", &settings.CharTessFresh);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The smoothing bends each new point along the face's normals. Expressions, speech and blinks move the face's");
+			ImGui::Text("  points every frame, but the normals were taken once when the character was captured. On (default): the normals");
+			ImGui::Text("  used for the smoothing are worked out again from the face as it is this frame, so a smiling or talking mouth corner");
+			ImGui::Text("  is smoothed along its real shape. Off: as 54n (the captured normals; a moving mouth corner can get a small dent");
+			ImGui::Text("  that casts a false dark spot). Cost: one more tiny GPU pass per smoothed head. Changing it rebuilds the characters.");
+		}
+		ImGui::EndDisabled();
+		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}

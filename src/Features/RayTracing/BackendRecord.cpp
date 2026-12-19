@@ -301,7 +301,7 @@ namespace RayTracingRT
 		a_w.Pod(a_g->inheritAttr);
 		a_w.Pod<std::uint8_t>(a_g->keepRest ? 1 : 0);
 		if (a_g->tessRequest)
-			a_w.Pod<std::uint8_t>(1);
+			a_w.Pod<std::uint8_t>(a_g->tessRequest);  // (54o E2) 1 = 54n (54n streams hold 1), 2 = base normals from each frame's positions
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -854,7 +854,7 @@ namespace RayTracingRT
 		g->inheritAttr = a_r.Pod<std::uint32_t>();
 		g->keepRest = a_r.Pod<std::uint8_t>() != 0;
 		if (tag >= 2)  // (54n E) the Smooth Coarse Heads request
-			g->tessRequest = a_r.Pod<std::uint8_t>() != 0;
+			g->tessRequest = a_r.Pod<std::uint8_t>();  // (54o E2) 1 = 54n, 2 = fresh base normals
 		return g;
 	}
 	std::unique_ptr<WindGeometry> RecGetWind(RecReader& a_r)

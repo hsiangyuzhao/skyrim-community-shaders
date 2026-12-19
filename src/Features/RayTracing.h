@@ -718,6 +718,10 @@ public:
 		// whose median edge is over 0.45 u (the 996-vertex vanilla-style heads; High Poly Head is finer and stays as it is) is traced as a
 		// Phong-tessellated copy (Boubekeur & Alexa 2008, alpha 3/4; 4 sub-triangles each, normals recomputed). Off = 54m.
 		bool CharTessHeads = false;
+		// (54o E2) CharTessFresh "Smooth Heads: Follow Face Expressions" (under CharTessHeads): the Phong step's base normals are recomputed from
+		// each frame's skinned (morphed) positions (SkinTessCS TESS_BASE), not the capture's rest normals turned by the bones, so a smoothed
+		// mouth corner follows expressions and speech. Off = the 54n smoothing. Only acts with CharTessHeads on.
+		bool CharTessFresh = true;
 		// (53k addendum 3, "RT reflections may be a bit lazy"; each off / at its 53j value = 53j):
 		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
 		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.

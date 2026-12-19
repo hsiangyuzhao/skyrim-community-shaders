@@ -11,11 +11,21 @@
 //   TESS_NORMALS  one thread per traced vertex: the sum of cross(p1 - p0, p2 - p0) over the sub-triangle corners of its weld group (a static
 //                 list), turned by the shape's sign, octahedral-encoded after the traced positions (the skinned output's layout).
 //
+//   TESS_BASE     (54o E2, row flag 2) one thread per corner, dispatched before the edge points: the Phong step's base normal of every corner
+//                 recomputed from THIS frame's skinned positions with MakeVertexNormals' rule (the sum of cross(p_b - p_a, p_c - p_a) over the
+//                 parent triangles of its weld group, turned by the shape's sign), written to the corner's slot of the traced normals (the
+//                 normals pass overwrites it afterwards). The skinned normals are the capture's rest normals turned by the bones: face morphs
+//                 (expressions, phonemes, blinks; Sync Faces Every Frame) move the positions but never these normals (UpdateSkinRest uploads
+//                 positions only), so at a moving mouth corner the Phong step projected onto tangent planes of another expression: a dent or
+//                 ridge as large as the whole Phong lift there. Phong tessellation needs the vertex normals of the surface it refines
+//                 (Boubekeur & Alexa 2008, section 3); deforming meshes recompute them from the deformed positions (UE skin cache
+//                 "Recompute Tangents" for morph targets / cloth). The edge-point pass then reads these instead of the skinned normals.
+//
 // Root signature: the merged skinning's (Backend::CreateSkinMergedPipelines, 11 DWORDs, unchanged); Bones (t1) and Surface (u0) are unused.
 //   b0 constants: x first group of this dispatch, y the group-row array's byte offset in Table, z the row array's byte offset, w unused
 //   t2 Table: per group its row index (uint), then the rows (64 bytes each)
 //   RestBlocks (t0 space1): the static topology; OutputUav (u0 space1): the skinned outputs (read) and the traced copies (written), all UAV.
-// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip), (skinned block, skinned offset, traced block, traced offset),
+// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip, 2 = base normals from this frame's positions (54o E2)), (skinned block, skinned offset, traced block, traced offset),
 //                  (static block, edges byte, weld groups byte, group starts byte), (group lists byte, sub-triangle indices byte, first group, 0)
 
 cbuffer TessConstants : register(b0)
@@ -69,6 +79,34 @@ float3 OctDecode(uint p)
 	RWByteAddressBuffer skinned = OutputUav[NonUniformResourceIndex(skinBlock)];
 	RWByteAddressBuffer tess = OutputUav[NonUniformResourceIndex(tessBlock)];
 	const uint skinNormals = (vertices * 12u + 255u) & ~255u;
+	const uint tessNormals = (traced * 12u + 255u) & ~255u;
+#if defined(TESS_BASE)
+	// (54o E2) The corner's base normal from this frame's positions. Its weld group's list holds one sub-triangle per parent-triangle corner in
+	// the group (4t + k, k < 3: the corner's own sub-triangle), so the sum below is MakeVertexNormals' sum over the parents, each counted once
+	// per corner it has in the group. A parent's corners: a = sub(4t).x, b = sub(4t + 1).y, c = sub(4t + 2).z.
+	if (v >= vertices || (flags & 2u) == 0u)
+		return;
+	{
+		const uint weld = topo.Load(weldAt + v * 4u);
+		const uint2 span = topo.Load2(groupsAt + weld * 4u);
+		const uint last = min(span.y, span.x + kMaxRing);
+		float3 sum = 0.0;
+		for (uint i = span.x; i < last; ++i) {
+			const uint t = min(topo.Load(listsAt + i * 4u), triangles * 4u - 1u) >> 2u;
+			const uint a = min(topo.Load(indicesAt + (t * 4u) * 12u), vertices - 1u);
+			const uint b = min(topo.Load(indicesAt + (t * 4u + 1u) * 12u + 4u), vertices - 1u);
+			const uint c = min(topo.Load(indicesAt + (t * 4u + 2u) * 12u + 8u), vertices - 1u);
+			const float3 p0 = asfloat(skinned.Load3(skinOffset + a * 12u));
+			const float3 p1 = asfloat(skinned.Load3(skinOffset + b * 12u));
+			const float3 p2 = asfloat(skinned.Load3(skinOffset + c * 12u));
+			sum += cross(p1 - p0, p2 - p0);
+		}
+		if (flags & 1u)
+			sum = -sum;
+		const float3 n = all(isfinite(sum)) && dot(sum, sum) > 1e-20 ? sum : OctDecode(skinned.Load(skinOffset + skinNormals + v * 4u));
+		tess.Store(tessOffset + tessNormals + v * 4u, OctEncode(n));
+	}
+#else
 	// The skinned normal(s) this vertex's surface starts from (corner: its own; edge point: the mean of its edge's two).
 	float3 base;
 	uint2 edge = uint2(v, v);
@@ -79,7 +117,6 @@ float3 OctDecode(uint p)
 	base = na + nb;
 	base = dot(base, base) > 1e-20 ? normalize(base) : na;
 #if defined(TESS_NORMALS)
-	const uint tessNormals = (traced * 12u + 255u) & ~255u;
 	const uint weld = topo.Load(weldAt + v * 4u);
 	const uint2 span = topo.Load2(groupsAt + weld * 4u);
 	const uint last = min(span.y, span.x + kMaxRing);
@@ -104,12 +141,17 @@ float3 OctDecode(uint p)
 	else {
 		const float3 pb = asfloat(skinned.Load3(skinOffset + edge.y * 12u));
 		const float3 m = 0.5 * (pa + pb);
-		const float3 qa = m - dot(m - pa, na) * na;
-		const float3 qb = m - dot(m - pb, nb) * nb;
+		// (54o E2) Row flag 2: the corners' base normals of this frame (TESS_BASE, written to the traced normals' corner slots before this pass).
+		const bool fresh = (flags & 2u) != 0u;
+		const float3 ma = fresh ? OctDecode(tess.Load(tessOffset + tessNormals + edge.x * 4u)) : na;
+		const float3 mb = fresh ? OctDecode(tess.Load(tessOffset + tessNormals + edge.y * 4u)) : nb;
+		const float3 qa = m - dot(m - pa, ma) * ma;
+		const float3 qb = m - dot(m - pb, mb) * mb;
 		p = (1.0 - kPhongAlpha) * m + kPhongAlpha * (0.5 * qa + 0.5 * qb);
 		if (!all(isfinite(p)))
 			p = m;
 	}
 	tess.Store3(tessOffset + v * 12u, asuint(p));
 #endif
+#endif  // TESS_BASE
 }

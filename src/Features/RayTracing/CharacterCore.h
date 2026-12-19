@@ -97,12 +97,15 @@ namespace RayTracingCharacterCore
 		// partition's own bone list is only loaded, never applied. False = before 54j: that list first, accepted by the loose placement check.
 		bool skinWideBones = true;
 		bool tessHeads = false;  // (54n E) Characters: Smooth Coarse Heads in RT (Phong 1->4): head / face parts ask for SkinGeometry::tessRequest
+		// (54o E2) "Smooth Heads: Follow Face Expressions": the request asks for the Phong step's base normals from each frame's positions
+		// (SkinGeometry::kTessRequestFresh); off: the 54n request (kTessRequestPhong, the skinned capture normals).
+		bool tessFresh = true;
 	};
 	/// (S1.1a) The Characters config CaptureSkin uses, from its setters' values (RayTracing.cpp: materials = MaterialsWanted() and Reflections
 	/// Character Materials; strictAlpha = Hair: Ignore Faint Strands; inPlace / refreshShapes = Update in Place / Refresh Shapes).
-	inline SkinConfig SkinConfigFrom(bool a_strictAlpha, bool a_materials, bool a_inPlace, bool a_refreshShapes, bool a_skinWideBones = true, bool a_tessHeads = false)
+	inline SkinConfig SkinConfigFrom(bool a_strictAlpha, bool a_materials, bool a_inPlace, bool a_refreshShapes, bool a_skinWideBones = true, bool a_tessHeads = false, bool a_tessFresh = true)
 	{
-		return SkinConfig{ a_strictAlpha, a_materials, a_inPlace && a_refreshShapes, a_skinWideBones, a_tessHeads };
+		return SkinConfig{ a_strictAlpha, a_materials, a_inPlace && a_refreshShapes, a_skinWideBones, a_tessHeads, a_tessFresh };
 	}
 	/// (53k) Keep Materials When Characters Refresh: the shape this one replaces (valid: a content-only re-capture of a live shape).
 	struct InheritFacts

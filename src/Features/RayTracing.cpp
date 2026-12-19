@@ -1854,6 +1854,7 @@ void RayTracing::UpdateCharacters()
 	characters.SetRefreshInPlace(settings.CharRefreshInPlace);            // (53k)
 	characters.SetFaceSync(settings.CharFaceSync);                        // (54m)
 	characters.SetTessHeads(settings.CharTessHeads);                     // (54n E) a change re-captures the characters
+	characters.SetTessFresh(settings.CharTessFresh);                     // (54o E2) a change re-captures the characters while smoothing is on
 	characters.SetSplitCarried(NewCharacterTable());  // (R2)
 	characters.SetSkipOverlays(settings.VisReferenceRules && settings.VisSkipOverlays);  // (53ac) a change re-captures the characters
 	characters.SetSkinWideBones(charSkinWideBones);                      // (54j) a change re-captures the characters

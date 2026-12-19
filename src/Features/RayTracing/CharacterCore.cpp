@@ -639,7 +639,8 @@ namespace RayTracingCharacterCore
 		o_out.grouped = !alphaTested;
 		geometry->grouped = o_out.grouped;
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
-		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2;  // RayProbe::kPartHead
+		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
+			(a_config.tessFresh ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2)
 		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();
