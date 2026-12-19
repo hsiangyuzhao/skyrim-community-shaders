@@ -327,7 +327,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_TESS_SHADER_HEADER}" -Vn g_SkinTessCS
         "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinTessCS, cs_6_5)"
     VERBATIM
 )
@@ -340,7 +340,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         TESS_NORMALS=1 -Fh "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}" -Vn
         g_SkinTessNormalsCS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/VertexNormalRule.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinTessCS with TESS_NORMALS, cs_6_5)"
     VERBATIM
 )

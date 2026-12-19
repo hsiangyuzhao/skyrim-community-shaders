@@ -550,8 +550,8 @@ namespace RayTracingCharacterCore
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
 		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
 			(geometry->faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2c)
-		// (54o E2c) The fork is the part's own normals rule: a head part is a face part (FacePart), so with the switch on its normals are the crease
-		// rule's and its smoothed copy interpolates them (kTessRequestFresh: SkinTessCS sums nothing of its own); with it off, 54n (kTessRequestPhong).
+		// (54o E2d) The fork is the part's own normals rule: a head part is a face part (FacePart), so with the switch on its normals are the crease
+		// rule's and its smoothed copy is recomputed on the GPU by the same shared rule and clusters (kTessRequestFresh); with it off, 54n.
 		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();

@@ -369,12 +369,14 @@ namespace RayTracingRT
 		const std::uint32_t traced = vertices + edgeCount;
 		if (traced > kSkinMaxVertices || static_cast<std::uint64_t>(triangles) * 4 > kSkinMaxTriangles)
 			return false;
-		// Weld groups: the corners by the one builder's position weld (CharacterVertexNormals.h, Rule::Weld), an edge point by its two corners' groups.
+		// Weld groups: the corners by the one builder's clusters (CharacterVertexNormals.h: Rule::Crease for the face rule, Rule::Weld for 54n), an edge
+		// point by its two corners' clusters.
 		std::vector<std::uint32_t> weld(traced);
 		std::uint32_t groups = 0;
 		{
 			const RayTracingVertexNormals::Topology corners = RayTracingVertexNormals::MakeTopology(
-				RayTracingVertexNormals::Positions{ a_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) }, vertices, idx, RayTracingVertexNormals::Rule::Weld);
+				RayTracingVertexNormals::Positions{ a_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) }, vertices, idx,
+				a_geometry.tessRequest == SkinGeometry::kTessRequestFresh ? RayTracingVertexNormals::Rule::Crease : RayTracingVertexNormals::Rule::Weld);
 			std::copy(corners.cluster.begin(), corners.cluster.end(), weld.begin());
 			groups = corners.clusters;
 			std::unordered_map<std::uint64_t, std::uint32_t> byPair;
@@ -424,11 +426,10 @@ namespace RayTracingRT
 		};
 		double agree = 0.0;
 		for (std::uint32_t t = 0; t < triangles; ++t) {
-			const float* a = pos(idx[t * 3]);
-			const float* b = pos(idx[t * 3 + 1]);
-			const float* c = pos(idx[t * 3 + 2]);
-			const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-			const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+			const RayTracingVertexNormals::Positions p{ a_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) };
+			const auto f = RayTracingVertexNormalRule::VN_FaceWeighted(RayTracingVertexNormals::At(p, idx[t * 3]), RayTracingVertexNormals::At(p, idx[t * 3 + 1]),
+				RayTracingVertexNormals::At(p, idx[t * 3 + 2]));  // (54o E2d) the shared rule's face term (the GPU sum's sign)
+			const float g[3] = { f.x, f.y, f.z };
 			for (std::uint32_t k = 0; k < 3; ++k) {
 				float n[3];
 				decode(a_geometry.normals[idx[t * 3 + k]], n);
@@ -465,7 +466,7 @@ namespace RayTracingRT
 		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
 		io_shape.tess = true;
 		io_shape.tessFlip = agree < 0.0;
-		io_shape.tessInterp = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2c)
+		io_shape.tessFaceRule = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2d) row flag 2
 		io_shape.tessVertices = traced;
 		io_shape.tessEdges = edgeCount;
 		io_shape.tessGroups = groups;
@@ -1187,7 +1188,7 @@ namespace RayTracingRT
 			const auto& shape = skins_[a_shapes[row]];
 			const std::uint32_t shapeGroups = (shape.tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
 			const auto at = [&](std::uint64_t a_rel) { return static_cast<std::uint32_t>(shape.tessStatic.offset + a_rel); };
-			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, (shape.tessFlip ? 1u : 0u) | (shape.tessInterp ? 2u : 0u), shape.output.block,
+			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, (shape.tessFlip ? 1u : 0u) | (shape.tessFaceRule ? 2u : 0u), shape.output.block,
 				static_cast<std::uint32_t>(shape.output.offset), shape.tessOutput.block, static_cast<std::uint32_t>(shape.tessOutput.offset), shape.tessStatic.block,
 				at(shape.tessEdgeOff), at(shape.tessWeldOff), at(shape.tessGroupOff), at(shape.tessListOff), at(0), firstGroup, 0u };
 			std::memcpy(rows + static_cast<std::size_t>(row) * 16, r, sizeof(r));

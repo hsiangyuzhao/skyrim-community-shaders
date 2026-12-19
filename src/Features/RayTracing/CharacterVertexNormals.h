@@ -2,8 +2,9 @@
 
 // (54o E2c) The one builder of character vertex normals (contract "角色顶点法线单一实现", user 2026-12-19). Every character part's normals
 // are made here: at capture (RayTracingCharacterCore::CaptureSkin) and, for a face part whose normals follow its expressions, on every rest
-// update (Backend::UpdateSkinRestBody, Sync Faces Every Frame / Update in Place). Nothing else sums face normals into vertex normals: the
-// smoothed heads' Phong copy only reads these (SkinTessCS: corners take them skinned, edge points their normalised mean).
+// update (Backend::UpdateSkinRestBody, Sync Faces Every Frame / Update in Place). (54o E2d) The rule itself (the area-weighted sum, the
+// crease test, the seeds, the normalising and the sign) is Shaders/VertexNormalRule.hlsli, compiled here and by SkinTessCS TESS_NORMALS, which
+// recomputes a smoothed head's dense mesh with it over these clusters (one rule, two execution sites; contract clause 4, 2026-12-20).
 //
 // The rule: each vertex's own fan (the sum of cross(p1 - p0, p2 - p0) over its triangles, area-weighted), coincident vertices welded by
 // position (round(x * 100)), the welded sum normalised, turned outward on the whole (the sum of n . (p - centre) positive).
@@ -22,6 +23,7 @@
 #include <vector>
 
 #include "WorldSurfaceLayout.h"  // OctEncode: the one encoder of this format (on unit vectors, as here, equal to the 54n CharacterCore one)
+#include "Shaders/VertexNormalRule.hlsli"  // (54o E2d) the rule itself, shared with SkinTessCS (HLSL)
 
 namespace RayTracingVertexNormals
 {
@@ -58,16 +60,20 @@ namespace RayTracingVertexNormals
 		[[nodiscard]] bool Valid() const { return !cluster.empty(); }
 	};
 
+	namespace R = RayTracingVertexNormalRule;
+	inline R::float3 At(const Positions& a_p, std::uint32_t a_v)
+	{
+		const float* p = a_p(a_v);
+		return { p[0], p[1], p[2] };
+	}
+
 	/// Each vertex's own fan (area-weighted face normals of its triangles, in index order).
 	inline void Fans(const Positions& a_p, std::uint32_t a_vertices, const std::vector<std::uint32_t>& a_indices, std::vector<float>& o_fan)
 	{
 		o_fan.assign(static_cast<std::size_t>(a_vertices) * 3, 0.0f);
 		for (std::size_t t = 0; t + 2 < a_indices.size(); t += 3) {
-			const float* a = a_p(a_indices[t]);
-			const float* b = a_p(a_indices[t + 1]);
-			const float* c = a_p(a_indices[t + 2]);
-			const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-			const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+			const R::float3 f = R::VN_FaceWeighted(At(a_p, a_indices[t]), At(a_p, a_indices[t + 1]), At(a_p, a_indices[t + 2]));
+			const float g[3] = { f.x, f.y, f.z };
 			for (int k = 0; k < 3; ++k)
 				for (int c3 = 0; c3 < 3; ++c3)
 					o_fan[static_cast<std::size_t>(a_indices[t + k]) * 3 + c3] += g[c3];
@@ -99,7 +105,6 @@ namespace RayTracingVertexNormals
 		std::vector<std::vector<std::uint32_t>> members(points);
 		for (std::uint32_t v = 0; v < a_vertices; ++v)
 			members[topo.cluster[v]].push_back(v);
-		constexpr float kCreaseCos = 0.5f;  // 60 degrees
 		std::uint32_t clusters = 0;
 		std::vector<std::uint32_t> seeds, degenerate;
 		for (const auto& list : members) {
@@ -107,17 +112,14 @@ namespace RayTracingVertexNormals
 			degenerate.clear();
 			const std::uint32_t first = clusters;
 			for (const std::uint32_t v : list) {
-				const float* n = fan.data() + static_cast<std::size_t>(v) * 3;
-				const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-				if (!(len > 0.0f)) {
+				const R::float3 n = At(Positions{ fan.data(), 3 }, v);
+				if (!R::VN_CanSeed(n)) {
 					degenerate.push_back(v);  // never a seed
 					continue;
 				}
 				std::uint32_t found = UINT32_MAX;
 				for (std::uint32_t s = 0; s < seeds.size() && found == UINT32_MAX; ++s) {
-					const float* m = fan.data() + static_cast<std::size_t>(seeds[s]) * 3;
-					const float ml = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-					if (n[0] * m[0] + n[1] * m[1] + n[2] * m[2] >= kCreaseCos * len * ml)
+					if (R::VN_SameSide(n, At(Positions{ fan.data(), 3 }, seeds[s])))
 						found = s;
 				}
 				if (found == UINT32_MAX) {
@@ -176,21 +178,22 @@ namespace RayTracingVertexNormals
 			double outward = 0.0;
 			std::vector<float> computed(static_cast<std::size_t>(a_vertices) * 3, 0.0f);
 			for (std::uint32_t v = 0; v < a_vertices; ++v) {
-				const float* s = welded.data() + static_cast<std::size_t>(a_topo.cluster[v]) * 3;
-				const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-				if (len <= 1e-20f)
-					continue;
+				const R::float3 u = R::VN_Normalized(At(Positions{ welded.data(), 3 }, a_topo.cluster[v]));
+				if (u.x == 0.0f && u.y == 0.0f && u.z == 0.0f)
+					continue;  // degenerate: no normal of its own
+				const float uc[3] = { u.x, u.y, u.z };
 				for (int c3 = 0; c3 < 3; ++c3) {
-					computed[static_cast<std::size_t>(v) * 3 + c3] = s[c3] / len;
+					computed[static_cast<std::size_t>(v) * 3 + c3] = uc[c3];
 					outward += computed[static_cast<std::size_t>(v) * 3 + c3] * (a_p(v)[c3] - centre[c3]);
 				}
 			}
-			const float sign = outward < 0.0 ? -1.0f : 1.0f;
 			for (std::uint32_t v = 0; v < a_vertices; ++v) {
 				if (have[v])
 					continue;
-				for (int c3 = 0; c3 < 3; ++c3)
-					n[static_cast<std::size_t>(v) * 3 + c3] = computed[static_cast<std::size_t>(v) * 3 + c3] * sign;
+				const R::float3 o = R::VN_Oriented(At(Positions{ computed.data(), 3 }, v), outward < 0.0);
+				n[static_cast<std::size_t>(v) * 3 + 0] = o.x;
+				n[static_cast<std::size_t>(v) * 3 + 1] = o.y;
+				n[static_cast<std::size_t>(v) * 3 + 2] = o.z;
 			}
 		}
 		std::vector<std::uint32_t> packed(a_vertices);
