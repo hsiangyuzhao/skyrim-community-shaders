@@ -366,15 +366,8 @@ VS_OUTPUT main(VS_INPUT input)
 
 typedef VS_OUTPUT PS_INPUT;
 
-// (A1, stage A line 1) Runtime switches of the direct-light occlusion batch: bits of the existing SharedData::Batch39Flags word
-// (Batch39Engine::ShaderFlag::A1*, no SharedData layout change). Every bit clear = the 54n shading.
-static const uint kA1FlagSpecularAA = 1u << 20;           // item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019)
-static const uint kA1FlagCharLightNoTexture = 1u << 21;   // item 7: official #3215
-static const uint kA1FlagBuriedTerrainNormal = 1u << 22;  // item 8: official #3010 (normal half)
-static const uint kA1FlagTerrainShadowRt = 1u << 23;      // item 3: a ray-traced sun answer drops the heightmap term (weighted across the fade)
-static const uint kA1FlagForwardSunOwner = 1u << 24;      // item 4: one sun estimator per forward receiver class
-static const uint kA1FlagCausticsSun = 1u << 26;        // item 10: water caustics along the refracted sun, faded by the path in water
-static const uint kA1FlagDirectOwner = 1u << 27;        // item 1: per-light ray-traced share of the direct diffuse, written to SV_Target7 (deferred)
+// (A1, stage A line 1) The batch's runtime switches (kA1Flag*): one definition, Common/OcclusionOwners.hlsli.
+#include "Common/OcclusionOwners.hlsli"
 
 /// (A1 item 6) A perceptual roughness widened by the specular-AA variance (alpha = r^2; alpha^2 + var). var 0 = r exactly.
 float A1SpecAARoughness(float a_roughness, float a_var)
@@ -4125,7 +4118,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(WATER_EFFECTS)
-	// (A1 item 10) "Water Caustics Follow the Sun" (Batch39Flags bit 26): along the refracted sun, faded by the path in water. Off: 54n.
+	// (A1 item 10) "Water Caustics Follow the Sun" (Batch39Flags bit 17): along the refracted sun, faded by the path in water. Off: 54n.
 	[branch] if (SharedData::Batch39Flags & kA1FlagCausticsSun)
 		dirLightColorMultiplier *= WaterEffects::ComputeCausticsSun(waterData, input.WorldPosition.xyz, eyeIndex, input.Position.xy, DirLightDirection.xyz);
 	else
@@ -4143,16 +4136,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if defined(LIGHT_LIMIT_FIX)
 	[branch] if (LightLimitFix::A1SunOwnerBand.y > 0.0 && inWorld && !inReflection && !SharedData::InInterior)
 	{
-		const float4 a1Rect = LightLimitFix::A1SunOwnerRect;
-		const float2 a1P = input.WorldPosition.xy;
-		const float a1Edge = min(min(a1P.x - a1Rect.x, a1Rect.z - a1P.x), min(a1P.y - a1Rect.y, a1Rect.w - a1P.y));
-		a1SunArea = saturate(a1Edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
+		a1SunArea = LightLimitFix::A1SunOwnedArea(input.WorldPosition.xy);
 	}
 #	endif
 	float a1SunOwned = ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) ? a1SunArea : 0.0;
 
 #	if !defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
-	// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 24, default on). One estimator per receiver class instead of
+	// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 15, default on). One estimator per receiver class instead of
 	// the 53h-53w chain that picked among four by the depth gap (precedent: per-receiver-type visibility, UE Hair Strands' own hair shadow,
 	// the MetaHuman eye occlusion layer; RT spec 5.2 receiver classes):
 	//   hair (HAIR): its own hair ray (TraceHairCS); without one this frame, the shadow map at its own position (no ray-traced answer);
@@ -4185,7 +4175,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		else
 			a1UseMap = true;
 #		else
+#			if defined(EYE)
+		if (a1EyeReceiver)  // a constant here: no [branch] (fxc X3554)
+#			else
 		[branch] if (a1EyeReceiver)
+#			endif
 		{
 			// The same five taps as 53w (the most lit of the surface just behind), without its distance blend toward the map.
 			const float sunGap = max(sceneDepth - sunOwnDepth, 0.0);
@@ -4385,15 +4379,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// term no longer acts on the sun. Across the fade the two answers are blended by weight, as CombineCS blends the mask (no product, no
 		// min). Cloud shadows are light transmittance, not an occluder, and stay. Elsewhere (a shadow map answers): GetWorldShadow as in 54n.
 		[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && a1SunOwned > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
-		{
-			const float a1Terrain = TerrainShadows::GetTerrainShadow(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler);
-			float a1Cloud = 1.0;
-#		if defined(CLOUD_SHADOWS)
-			if (!SharedData::InMapMenu)
-				a1Cloud = CloudShadows::GetCloudShadowMult(input.WorldPosition.xyz, LinearSampler);
-#		endif
-			dirShadow *= lerp(a1Terrain * a1Cloud, a1Cloud, a1SunOwned);
-		}
+			dirShadow *= ShadowSampling::GetWorldShadowOwned(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, a1SunOwned);
 		else
 #	endif
 			dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
@@ -4549,12 +4535,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		endif
 #	endif
 
-	// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (Batch39Flags bit 27): per light, whether its visibility at this fragment is a
+	// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (Batch39Flags bit 18): per light, whether its visibility at this fragment is a
 	// ray-traced answer THIS frame (the sun: a1SunOwned; a point light: rtShadow, the slot ray or the remainder sample the interpreter used).
 	// Lighting cannot apply the AO (SSGI / RTAO run after the G-buffer), so it hands the composite the answered share of the direct diffuse
 	// (SV_Target7, deferred only): the composite then applies AO and contact AO to the unanswered part alone. Answered lights keep their
 	// material micro-shadow (per light, by its own direction) and lose AO, contact AO and the terrain heightmap term.
-	const bool a1DirectOwner = (SharedData::Batch39Flags & kA1FlagDirectOwner) != 0;
+	// Also computed for trees' vertex AO (bit 19, kA1FlagVertexAoOwner: Lighting applies it itself, below), which needs Ray Tracing but not SSGI.
+	const bool a1DirectOwner = (SharedData::Batch39Flags & (kA1FlagDirectOwner | kA1FlagVertexAoOwner)) != 0;
 	float a1AnsweredDirect = a1DirectOwner ? a1SunOwned * Color::RGBToLuminance(lightsDiffuseColor + coatLightsDiffuseColor) : 0.0;
 
 #	if !defined(LOD)
@@ -5416,7 +5403,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// Apply AO to direct lighting only
 			float3 originalDiffuseColor = diffuseColor;
 			diffuseColor -= lightsDiffuseColor;
-			diffuseColor += lerp(lightsDiffuseColor, lightsDiffuseColor * vertexAO, skylightingFadeOutFactor);
+			// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (bit 19): the vertex AO acts on the share of the direct light without a
+			// ray-traced answer this frame only (a1DirectShare: the sun's traced area, rtShadow lamps); an answered light's own ray already holds
+			// what the baked AO approximates. Indirect light is not in lightsDiffuseColor and is unchanged. Off: 54n.
+			[branch] if (SharedData::Batch39Flags & kA1FlagVertexAoOwner)
+				diffuseColor += lerp(lightsDiffuseColor, lightsDiffuseColor * lerp(vertexAO, 1.0, a1DirectShare), skylightingFadeOutFactor);
+			else
+				diffuseColor += lerp(lightsDiffuseColor, lightsDiffuseColor * vertexAO, skylightingFadeOutFactor);
 
 			vertexColor = lerp(vertexColor, originalVertexColor, SharedData::skylightingSettings.MinDiffuseVisibility);
 			diffuseColor = lerp(diffuseColor, originalDiffuseColor, SharedData::skylightingSettings.MinDiffuseVisibility);
@@ -5424,6 +5417,16 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 		// Brighten skylighting on vertex AO
 		vertexColor *= 1.0 + (1.0 - vertexAO) * (1.0 - skylightingDiffuse);
+
+		// (A1 item 1, bit 19) What is left of a tree's vertex AO in vertexColor (the partial removal above, MinDiffuseVisibility, beyond the
+		// Skylighting grid) multiplies every term below (color.xyz *= vertexColor), the answered direct light too. The ray-traced share of the
+		// direct light is scaled so that after that product it carries the AO-free vertex colour (input colour / vertex AO): AO no longer acts on
+		// a light Ray Tracing answered. The unanswered share and the indirect light keep 54n's vertexColor. Off: 54n.
+		[branch] if ((Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsTree) && (SharedData::Batch39Flags & kA1FlagVertexAoOwner) && a1DirectShare > 0.0)
+		{
+			const float3 a1AoFreeColor = input.Color.xyz / max(vertexAO, 1e-3);
+			diffuseColor += lightsDiffuseColor * a1DirectShare * (a1AoFreeColor / max(vertexColor, 1e-5) - 1.0);
+		}
 #		endif
 	}
 #	else

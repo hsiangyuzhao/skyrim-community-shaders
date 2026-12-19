@@ -13,7 +13,7 @@
 void TerrainBlending::DrawSettings()
 {
 	LandscapeSeamsFix::GetInstance().DrawSettings();
-	// (A1 item 8, official #3010, normal half) Lighting.hlsl kA1FlagBuriedTerrainNormal (Batch39Flags bit 22).
+	// (A1 item 8, official #3010, normal half) Common/OcclusionOwners.hlsli kA1FlagBuriedTerrainNormal (Batch39Flags bit 22).
 	ImGui::Checkbox("Light Buried Parts Like the Ground", &OcclusionOwners::settings.BuriedTerrainNormal);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("On (default): where Terrain Blending fades the ground over the buried part of a rock, root or wall, that part is lit");

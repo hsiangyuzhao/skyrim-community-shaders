@@ -1294,7 +1294,7 @@ public:
 	/// occlusion owners: Lighting's terrain-shadow rule (item 3, via Light Limit Fix's b3) and the composite's AO rule (item 1).
 	[[nodiscard]] bool SunOwnerArea(float o_rect[4], float& o_band, float& o_fade) const;
 	/// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" is on and can run (Ray Tracing and Screen Space GI loaded): Lighting writes
-	/// the per-light share (Batch39Flags bit 27), Deferred binds DIRECT_OWN at slot 7 and runs the composite's RT_AO_DIRECT_OWNER variant.
+	/// the per-light share (Batch39Flags bit 18), Deferred binds DIRECT_OWN at slot 7 and runs the composite's RT_AO_DIRECT_OWNER variant.
 	/// Which pixel / light is owned is decided per frame in Lighting from what was actually traced, never from this setting.
 	[[nodiscard]] bool AoDirectOwnerCompiled() const;
 	/// (49b) Particles Use RT Shadows (49f: on the Fog & Particles page). (49c) Main page: "Loading Screens".

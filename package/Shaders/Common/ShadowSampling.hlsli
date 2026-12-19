@@ -160,10 +160,36 @@ namespace ShadowSampling
 		return worldShadow;
 	}
 
-	float GetEffectShadow(float3 worldPosition, float3 viewDirection, float2 screenPosition, uint eyeIndex, out bool isWorldShadow)
+	/// (A1 item 3) The world shadow where a ray-traced sun answer owns the share a_rtOwned of the sun (Ray Tracing's traced area, faded over its
+	/// hand-off band): the heightmap term no longer acts on that share (the rays hit the terrain there and CasterFilter keeps it out of the
+	/// cascades), blended by weight across the band -- no product, no min. Cloud shadows are transmittance, not an occluder, and stay.
+	/// a_rtOwned 0 = GetWorldShadow. The one definition for Lighting, grass and lit effects.
+	float GetWorldShadowOwned(float3 positionWS, float3 offset, uint eyeIndex, float a_rtOwned)
+	{
+		float worldShadow = 1.0;
+		[branch] if (a_rtOwned <= 0.0)
+			worldShadow = GetWorldShadow(positionWS, offset, eyeIndex);
+		else if (!SharedData::InInterior && !SharedData::HideSky)
+		{
+			float terrain = 1.0;
+#if defined(TERRAIN_SHADOWS)
+			terrain = TerrainShadows::GetTerrainShadow(positionWS + offset, LinearSampler);
+#endif
+			float cloud = 1.0;
+#if defined(CLOUD_SHADOWS)
+			if (!SharedData::InMapMenu)
+				cloud = CloudShadows::GetCloudShadowMult(positionWS, LinearSampler);
+#endif
+			worldShadow = lerp(terrain * cloud, cloud, a_rtOwned);
+		}
+		return worldShadow;
+	}
+
+	/// (A1 item 3) a_rtOwned: the share of the sun a ray-traced answer owns at this effect (GetWorldShadowOwned); 0 = the 54n effect shadow.
+	float GetEffectShadow(float3 worldPosition, float3 viewDirection, float2 screenPosition, uint eyeIndex, out bool isWorldShadow, float a_rtOwned)
 	{
 		isWorldShadow = false;
-		float worldShadow = GetWorldShadow(worldPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
+		float worldShadow = GetWorldShadowOwned(worldPosition, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, a_rtOwned);
 		if (worldShadow != 0.0) {
 			float shadow = Get3DFilteredShadow(worldPosition, viewDirection, screenPosition, eyeIndex);
 			isWorldShadow = shadow >= worldShadow;
@@ -171,6 +197,11 @@ namespace ShadowSampling
 		}
 		isWorldShadow = true;
 		return worldShadow;
+	}
+
+	float GetEffectShadow(float3 worldPosition, float3 viewDirection, float2 screenPosition, uint eyeIndex, out bool isWorldShadow)
+	{
+		return GetEffectShadow(worldPosition, viewDirection, screenPosition, eyeIndex, isWorldShadow, 0.0);
 	}
 
 	float GetLightingShadow(float noise, float3 worldPosition, uint eyeIndex)

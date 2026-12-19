@@ -570,14 +570,25 @@ namespace RTFogVis
 		return true;
 	}
 
-	/// The ray-traced sun factor of a lit effect at a camera-relative position (1 = no data or off).
-	float ParticleSun(float3 a_positionWS, uint a_eyeIndex)
+	/// The ray-traced sun factor of a lit effect at a camera-relative position (1 = no data or off). (A1 item 3) o_answered: the factor is a
+	/// ray-traced answer (the switch is on and the effect lies in the traced grid), the condition for A1EffectSunOwned.
+	float ParticleSun(float3 a_positionWS, uint a_eyeIndex, out bool o_answered)
 	{
 		float result = 1.0;
 		float3 uvw;
+		o_answered = false;
 		[branch] if ((Flags() & kParticleSun) && ParticleCoords(a_positionWS, a_eyeIndex, uvw))
+		{
 			result = SunFactor(RTFogSun.SampleLevel(SampColorSampler, uvw, 0));
+			o_answered = true;
+		}
 		return result;
+	}
+
+	float ParticleSun(float3 a_positionWS, uint a_eyeIndex)
+	{
+		bool answered;
+		return ParticleSun(a_positionWS, a_eyeIndex, answered);
 	}
 
 	// (50a) "Smooth Shadows on Smoke and Water Sheets" (Ray Tracing > Fog & Particles, kParticleSmooth): instead of the nearest light cell
@@ -703,6 +714,22 @@ namespace RTFogVis
 #	endif
 
 #	include "Common/ShadowSampling.hlsli"
+#	include "Common/OcclusionOwners.hlsli"
+
+/// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23) for lit effects: where the effect's sun factor is a
+/// ray-traced answer (RTFogVis::ParticleSun's o_answered) inside Ray Tracing's traced area (LightLimitFix::A1SunOwnedArea, the rule Lighting and
+/// grass use), the share of the sun that answer owns; the effect shadow then drops the heightmap term on it (GetWorldShadowOwned: weighted
+/// across the hand-off band, no product, no min). The shadow map / VSM stays: it holds only the casters Ray Tracing does not trace there
+/// (CasterFilter), the same composition CombineCS uses for the screen mask. 0 = the 54n effect shadow.
+float A1EffectSunOwned(float3 a_positionWS, bool a_rtAnswered)
+{
+	float owned = 0.0;
+#	if defined(LIGHT_LIMIT_FIX)
+	[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && a_rtAnswered && LightLimitFix::A1SunOwnerBand.y > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
+		owned = LightLimitFix::A1SunOwnedArea(a_positionWS.xy);
+#	endif
+	return owned;
+}
 
 float ComputeShadowVariance(float shadow)
 {
@@ -844,14 +871,22 @@ namespace EffectScene
 		{
 			bool isWorldShadow = false;
 			float shadow;
+#	if defined(EXP_HEIGHT_FOG)
+			// (A1 item 3) The ray-traced sun factor first: where it answers, the heightmap term leaves the map shadow (A1EffectSunOwned).
+			bool a1RtAnswered;
+			const float a1RtSun = RTFogVis::ParticleSun(a_positionWS, a_eyeIndex, a1RtAnswered);
+			const float a1Owned = A1EffectSunOwned(a_positionWS, a1RtAnswered);
+#	else
+			const float a1Owned = 0.0;
+#	endif
 #	if defined(VOLUMETRIC_SHADOWS)
 			[branch] if (VolumetricShadows::ParticleShadowsEnabled())
-				shadow = VolumetricShadows::GetEffectShadow(a_positionWS, normalize(a_positionWS), a_screenPosition.xy, a_eyeIndex);
+				shadow = VolumetricShadows::GetEffectShadow(a_positionWS, normalize(a_positionWS), a_screenPosition.xy, a_eyeIndex, a1Owned);
 			else
 #	endif
-				shadow = ShadowSampling::GetEffectShadow(a_positionWS, normalize(a_positionWS), a_screenPosition.xy, a_eyeIndex, isWorldShadow);
+				shadow = ShadowSampling::GetEffectShadow(a_positionWS, normalize(a_positionWS), a_screenPosition.xy, a_eyeIndex, isWorldShadow, a1Owned);
 #	if defined(EXP_HEIGHT_FOG)
-			shadow *= RTFogVis::ParticleSun(a_positionWS, a_eyeIndex);
+			shadow *= a1RtSun;
 #	endif
 			sun *= shadow;
 			if (!isWorldShadow)
@@ -1069,16 +1104,24 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float4 screenPo
 		if (!SharedData::InInterior){
 			bool isWorldShadow = false;
 			float shadow;
+#		if defined(EXP_HEIGHT_FOG)
+			// (A1 item 3) The ray-traced sun factor first: where it answers, the heightmap term leaves the map shadow (A1EffectSunOwned).
+			bool a1RtAnswered;
+			const float a1RtSun = RTFogVis::ParticleSun(worldPosition.xyz, eyeIndex, a1RtAnswered);
+			const float a1Owned = A1EffectSunOwned(worldPosition.xyz, a1RtAnswered);
+#		else
+			const float a1Owned = 0.0;
+#		endif
 #		if defined(VOLUMETRIC_SHADOWS)
 			// (batch 38, A2) VSM along the view ray instead of the raw-cascade 3D filter
 			[branch] if (VolumetricShadows::ParticleShadowsEnabled())
-				shadow = VolumetricShadows::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex);
+				shadow = VolumetricShadows::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex, a1Owned);
 			else
 #		endif
-				shadow = ShadowSampling::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex, isWorldShadow);
+				shadow = ShadowSampling::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex, isWorldShadow, a1Owned);
 #		if defined(EXP_HEIGHT_FOG)
 			// (49b) Particles Use RT Shadows: x the ray-traced sun visibility (the casters Ray Tracing took out of the shadow map / VSM).
-			shadow *= RTFogVis::ParticleSun(worldPosition.xyz, eyeIndex);
+			shadow *= a1RtSun;
 #		endif
 			color += dirLightColor * shadow;
 			// Do not denoise world shadows
@@ -1090,9 +1133,14 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float4 screenPo
 	} else {
 		// (49b) Particles Use RT Shadows: the ray-traced sun visibility of this effect (1 = off / no data).
 		float rtSun = 1.0;
+		float a1Owned = 0.0;  // (A1 item 3) A1EffectSunOwned
 #		if defined(EXP_HEIGHT_FOG)
 		[branch] if (!SharedData::InInterior && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
-			rtSun = RTFogVis::ParticleSun(worldPosition.xyz, eyeIndex);
+		{
+			bool a1RtAnswered;
+			rtSun = RTFogVis::ParticleSun(worldPosition.xyz, eyeIndex, a1RtAnswered);
+			a1Owned = A1EffectSunOwned(worldPosition.xyz, a1RtAnswered);
+		}
 #		endif
 #		if defined(VOLUMETRIC_SHADOWS)
 		// (batch 38, A2, upstream 0f79d567a) Every other lit effect in the world: the engine hands
@@ -1100,7 +1148,7 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float4 screenPo
 		// and take the shadowed part of it away. Fully lit = exactly the old colour.
 		[branch] if (VolumetricShadows::ParticleShadowsEnabled() && !SharedData::InInterior && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
 		{
-			float shadow = VolumetricShadows::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex) * rtSun;
+			float shadow = VolumetricShadows::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex, a1Owned) * rtSun;
 			rtSun = 1.0;
 			color -= EstimateEffectDirectionalPart(color) * (1.0 - shadow);
 			shadowVariance = ComputeShadowVariance(shadow);

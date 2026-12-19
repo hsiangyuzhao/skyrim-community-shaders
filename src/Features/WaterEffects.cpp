@@ -28,7 +28,7 @@ bool WaterEffects::HasShaderDefine(RE::BSShader::Type)
 
 void WaterEffects::DrawSettings()
 {
-	// (A1 item 10) Lighting.hlsl kA1FlagCausticsSun (Batch39Flags bit 26).
+	// (A1 item 10) Common/OcclusionOwners.hlsli kA1FlagCausticsSun (Batch39Flags bit 17).
 	ImGui::Checkbox("Caustics Follow the Sun", &OcclusionOwners::settings.CausticsSun);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::Text("On (default): the light patterns on the bottom are the ones the surface focuses along the sun's refracted direction, so");

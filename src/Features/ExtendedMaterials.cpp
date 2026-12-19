@@ -87,7 +87,7 @@ void ExtendedMaterials::DrawSettings()
 		ImGui::TreePop();
 	}
 
-	// (A1 item 6) Lighting.hlsl kA1FlagSpecularAA (Batch39Flags bit 20). Saved in this feature's JSON ("SpecularAA").
+	// (A1 item 6) Common/OcclusionOwners.hlsli kA1FlagSpecularAA (Batch39Flags bit 20). Saved in this feature's JSON ("SpecularAA").
 	if (ImGui::TreeNodeEx("Specular Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::Checkbox("Specular Anti-Aliasing (Base Materials)", &OcclusionOwners::settings.SpecularAA);
 		if (auto _tt = Util::HoverTooltipWrapper()) {

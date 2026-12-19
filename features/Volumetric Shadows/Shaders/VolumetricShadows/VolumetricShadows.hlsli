@@ -162,7 +162,9 @@ namespace VolumetricShadows
 	/// effect, so a puff of smoke fades into a shadow instead of switching at one plane.
 	/// Upstream sizes the segment from the effect's bound radius (a permutation constant we do
 	/// not have); a fixed +/-128 units (about 1.8 m) is used here, 4 samples.
-	float GetEffectShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, uint eyeIndex)
+	/// (A1 item 3) a_rtOwned: the share of the sun a ray-traced answer owns at this effect (ShadowSampling::GetWorldShadowOwned, one weight for
+	/// the whole view-ray segment); 0 = the 54n effect shadow.
+	float GetEffectShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, uint eyeIndex, float a_rtOwned)
 	{
 		const float viewRayLength = 128.0;
 		float3 startPosition = positionWS - viewDirection * viewRayLength;
@@ -177,7 +179,7 @@ namespace VolumetricShadows
 		[unroll] for (uint i = 0; i < sampleCount; i++)
 		{
 			float t = (float(i) + noise) * rcpSampleCount;
-			worldShadow += ShadowSampling::GetWorldShadow(lerp(endPosition, startPosition, t), FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
+			worldShadow += ShadowSampling::GetWorldShadowOwned(lerp(endPosition, startPosition, t), FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex, a_rtOwned);
 		}
 		worldShadow *= rcpSampleCount;
 
@@ -186,6 +188,11 @@ namespace VolumetricShadows
 
 		float unusedSurfaceShadow;
 		return worldShadow * GetVSMShadow3D(startPosition, endPosition, noise, sampleCount, eyeIndex, unusedSurfaceShadow);
+	}
+
+	float GetEffectShadow(float3 positionWS, float3 viewDirection, float2 screenPosition, uint eyeIndex)
+	{
+		return GetEffectShadow(positionWS, viewDirection, screenPosition, eyeIndex, 0.0);
 	}
 }
 

@@ -5,6 +5,7 @@
 #include "Common/Color.hlsli"
 #include "Common/Math.hlsli"
 #include "Common/MicroShadow.hlsli"
+#include "Common/OcclusionOwners.hlsli"
 #include "Common/SharedData.hlsli"
 
 namespace PBR
@@ -25,9 +26,6 @@ namespace PBR
 		static const uint Glint = (1 << 11);
 		static const uint ProjectedGlint = (1 << 12);
 	}
-
-	// (A1 item 2) "Material AO as Micro-Shadows on Direct Light" (SharedData::Batch39Flags bit 25; Batch39Engine::ShaderFlag::A1MicroShadows).
-	static const uint kA1FlagMicroShadows = 1u << 25;
 
 	namespace TerrainFlags
 	{

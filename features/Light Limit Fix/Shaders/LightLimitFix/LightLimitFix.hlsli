@@ -16,6 +16,15 @@ namespace LightLimitFix
 		float4 A1SunOwnerBand;  // x hand-off band width (CombineCB Band.x), y post-load fade-in (Extra.x; 0 = Ray Tracing did not write the sun mask), zw 0
 	};
 
+	/// (A1) Ray Tracing's sun area weight at a camera-relative world position: 1 inside the traced area, faded over the hand-off band and the
+	/// post-load fade-in exactly as CombineCS weights its mask. Callers test A1SunOwnerBand.y > 0 first (0 = Ray Tracing did not write this
+	/// frame's sun mask). The one definition for every receiver: Lighting, grass (RunGrass) and lit effects (Effect).
+	float A1SunOwnedArea(float2 a_positionWS)
+	{
+		const float edge = min(min(a_positionWS.x - A1SunOwnerRect.x, A1SunOwnerRect.z - a_positionWS.x), min(a_positionWS.y - A1SunOwnerRect.y, A1SunOwnerRect.w - a_positionWS.y));
+		return saturate(edge / max(A1SunOwnerBand.x, 1.0)) * saturate(A1SunOwnerBand.y);
+	}
+
 	// (47h) Ray Tracing wrote this frame's sun shadow mask and "Sun Shadow: Depth Check for Translucent Surfaces" is on.
 	static const uint kStrictFlagSunDepthCheck = 1u;
 	// (47i) "Skip Engine Water Point-Light Highlights": the engine's NUM_SPECULAR_LIGHTS water passes add nothing, and the clustered

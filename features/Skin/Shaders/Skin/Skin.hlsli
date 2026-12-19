@@ -575,7 +575,7 @@ namespace Skin
 		return D * G * F;
 	}
 
-	// (A1) ApproximateDirectOcculusion moved unchanged to Common/MicroShadow.hlsli (one definition: skin, TruePBR material AO, composite contact AO).
+	// (A1) ApproximateDirectOcculusion moved unchanged to Common/MicroShadow.hlsli (one definition: skin and TruePBR material AO, per light).
 
 	void SkinDirectLightInput(
 		out float3 diffuse,

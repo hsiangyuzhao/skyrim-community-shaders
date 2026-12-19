@@ -15,7 +15,7 @@
  *  - BuriedTerrainNormal (item 8): F11 > Landscape & Textures > Terrain Blending (its JSON).
  *  - CausticsSun (item 10): F11 > Water > Water Effects (its JSON).
  * The Lighting-side items travel as bits of the existing SharedData::Batch39Flags word (Batch39Engine::ShaderFlags), no SharedData
- * layout change: Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows. Item 1 / 2's composite part is a DeferredCompositeCS variant
+ * layout change: Common/OcclusionOwners.hlsli kA1Flag* (Lighting, PBR, RunGrass, Effect). Item 1 / 2's composite part is a DeferredCompositeCS variant
  * (RT_AO_DIRECT_OWNER, precompiled with the other composite variants); item 5 is C++ only.
  */
 namespace OcclusionOwners
@@ -34,17 +34,19 @@ namespace OcclusionOwners
 	};
 	inline Settings settings;
 
-	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 27 of that word; 0 - 14 are Batch39Engine's own.
+	/// Batch39Flags bits (shaders: Common/OcclusionOwners.hlsli kA1Flag*, the one shader-side definition). A1 holds bits 15 - 23 of that word;
+	/// 0 - 14 are Batch39Engine's own, 24 - 30 are reserved by W1 (water).
 	namespace Bit
 	{
+		inline constexpr std::uint32_t ForwardSunOwner = 1u << 15;
+		inline constexpr std::uint32_t MicroShadows = 1u << 16;
+		inline constexpr std::uint32_t CausticsSun = 1u << 17;
+		inline constexpr std::uint32_t DirectOwner = 1u << 18;    ///< item 1: Lighting / grass write the per-light ray-traced share (Deferred binds DIRECT_OWN)
+		inline constexpr std::uint32_t VertexAoOwner = 1u << 19;  ///< item 1: trees' vertex AO acts on the direct light without a ray-traced answer only
 		inline constexpr std::uint32_t SpecularAA = 1u << 20;
 		inline constexpr std::uint32_t CharLightNoTexture = 1u << 21;
 		inline constexpr std::uint32_t BuriedTerrainNormal = 1u << 22;
-		inline constexpr std::uint32_t TerrainShadowRt = 1u << 23;
-		inline constexpr std::uint32_t ForwardSunOwner = 1u << 24;
-		inline constexpr std::uint32_t MicroShadows = 1u << 25;
-		inline constexpr std::uint32_t CausticsSun = 1u << 26;
-		inline constexpr std::uint32_t DirectOwner = 1u << 27;  ///< item 1: Lighting writes the per-light ray-traced share (Deferred binds DIRECT_OWN)
+		inline constexpr std::uint32_t TerrainShadowRt = 1u << 23;  ///< item 3: Lighting, grass and lit effects
 	}
 
 	/// The bits of this frame (Batch39Engine::ShaderFlags): each switch, where the feature it needs is loaded.

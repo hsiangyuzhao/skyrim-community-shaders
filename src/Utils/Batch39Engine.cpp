@@ -419,7 +419,7 @@ namespace Batch39Engine
 			flags |= ShaderFlag::SharpContactBaseFilter;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
-		// (A1) Direct-light occlusion owners (bits 20 - 25, OcclusionOwners.h).
+		// (A1) Direct-light occlusion owners (bits 15 - 23, OcclusionOwners.h).
 		flags |= OcclusionOwners::ShaderFlags();
 		return flags;
 	}
@@ -803,5 +803,8 @@ std::uint32_t OcclusionOwners::ShaderFlags()
 		bits |= Bit::CausticsSun;
 	if (globals::features::rayTracing.AoDirectOwnerCompiled())  // the same test that binds DIRECT_OWN and selects the composite variant
 		bits |= Bit::DirectOwner;
+	// Trees' vertex AO is applied inside Lighting (no composite involved): it needs Ray Tracing only (the per-light answers), not SSGI.
+	if (s.AoRtOwnsDirect && globals::features::rayTracing.loaded)
+		bits |= Bit::VertexAoOwner;
 	return bits;
 }

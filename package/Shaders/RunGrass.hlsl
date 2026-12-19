@@ -459,6 +459,7 @@ struct PS_OUTPUT
 	float4 Specular : SV_Target4;
 	float4 Reflectance : SV_Target5;
 	float4 Masks : SV_Target6;
+	float4 Parameters : SV_Target7;  // (A1 item 1) DIRECT_OWN: the ray-traced share of the direct light (A1GrassDirectShare)
 #	endif  // RENDER_DEPTH
 };
 #else
@@ -472,6 +473,7 @@ struct PS_OUTPUT
 	float4 Normal : SV_Target2;
 	float4 Albedo : SV_Target3;
 	float4 Masks : SV_Target6;
+	float4 Parameters : SV_Target7;  // (A1 item 1) DIRECT_OWN: the ray-traced share of the direct light (A1GrassDirectShare)
 #	endif
 };
 #endif
@@ -568,35 +570,50 @@ cbuffer AlphaTestRefCB : register(b11)
 
 #	include "Common/ShadowSampling.hlsli"
 
-// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23, Lighting.hlsl kA1FlagTerrainShadowRt): grass reads the
-// screen sun mask of its own surface, which inside Ray Tracing's traced area is the ray-traced answer (landscape occluders included), so the
-// heightmap term no longer acts on it there; across the hand-off band and the post-load fade the two are blended by weight (no product, no
-// min). The area comes from Light Limit Fix's b3 (A1SunOwnerRect / Band; Deferred::StartDeferred uploads it before the first G-buffer draw).
+#	include "Common/OcclusionOwners.hlsli"
+
+// (A1) Ray Tracing's sun area at a grass fragment (LightLimitFix::A1SunOwnedArea, the rule Lighting uses): grass reads the screen sun mask of
+// its own surface, which inside the traced area is the ray-traced answer (landscape occluders included). 0 outside it, indoors, or when Ray
+// Tracing did not write this frame's mask. The area comes from Light Limit Fix's b3 (Deferred::StartDeferred uploads it before the first
+// G-buffer draw).
+float A1GrassSunArea(float3 a_positionWS)
+{
+	float area = 0.0;
+#	if defined(LIGHT_LIMIT_FIX)
+	[branch] if (LightLimitFix::A1SunOwnerBand.y > 0.0 && !SharedData::InInterior)
+		area = LightLimitFix::A1SunOwnedArea(a_positionWS.xy);
+#	endif
+	return area;
+}
+
+// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23): inside the traced area the heightmap term no longer
+// acts on grass's sun; across the hand-off band and the post-load fade the two are blended by weight (ShadowSampling::GetWorldShadowOwned,
+// shared with Lighting and lit effects: no product, no min).
 float A1GrassWorldShadow(float3 a_positionWS, float3 a_offset, uint a_eyeIndex)
 {
 	float worldShadow;
 #	if defined(LIGHT_LIMIT_FIX) && defined(TERRAIN_SHADOWS)
 	float owned = 0.0;
-	[branch] if ((SharedData::Batch39Flags & (1u << 23)) && LightLimitFix::A1SunOwnerBand.y > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
-	{
-		const float4 rect = LightLimitFix::A1SunOwnerRect;
-		const float edge = min(min(a_positionWS.x - rect.x, rect.z - a_positionWS.x), min(a_positionWS.y - rect.y, rect.w - a_positionWS.y));
-		owned = saturate(edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
-	}
+	[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && !SharedData::HideSky)
+		owned = A1GrassSunArea(a_positionWS);
 	[branch] if (owned > 0.0)
-	{
-		const float terrain = TerrainShadows::GetTerrainShadow(a_positionWS + a_offset, LinearSampler);
-		float cloud = 1.0;
-#		if defined(CLOUD_SHADOWS)
-		if (!SharedData::InMapMenu)
-			cloud = CloudShadows::GetCloudShadowMult(a_positionWS, LinearSampler);
-#		endif
-		worldShadow = lerp(terrain * cloud, cloud, owned);
-	}
+		worldShadow = ShadowSampling::GetWorldShadowOwned(a_positionWS, a_offset, a_eyeIndex, owned);
 	else
 #	endif
 		worldShadow = ShadowSampling::GetWorldShadow(a_positionWS, a_offset, a_eyeIndex);
 	return worldShadow;
+}
+
+// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (Batch39Flags bit 18): the share of grass's direct light whose visibility is a
+// ray-traced answer this frame, for the composite (SV_Target7, DIRECT_OWN), which then applies AO and contact AO to the rest only -- the rule
+// Lighting writes for its receivers. On grass only the sun can have a ray-traced answer (the clustered lamps take the engine's shadow mask):
+// a_sunDirect is the sun's part of the direct light, a_allDirect all of it (sun and lamps, diffuse and subsurface), by luminance.
+float A1GrassDirectShare(float3 a_positionWS, float3 a_sunDirect, float3 a_allDirect)
+{
+	float share = 0.0;
+	[branch] if (SharedData::Batch39Flags & kA1FlagDirectOwner)
+		share = saturate(A1GrassSunArea(a_positionWS) * Color::RGBToLuminance(a_sunDirect) / max(Color::RGBToLuminance(a_allDirect), 1e-6));
+	return share;
 }
 
 #	ifdef GRASS_LIGHTING
@@ -787,6 +804,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 specularColorPBR = 0;
 	float3 transmissionColor = 0;
 #			endif  // TRUE_PBR
+	float3 a1SunDirect = 0;  // (A1 item 1) the sun's part of the direct light, for A1GrassDirectShare
 
 	float llDirLightMult = PhysLight::DirLightMultApplies() ? SharedData::linearLightingSettings.dirLightMult /* (49h stage 1, S8) + not indoors */ : 1.0f;
 	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
@@ -841,6 +859,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		PBR::GetDirectLightInput(dirDiffuseColor, coatDirDiffuseColor, dirTransmissionColor, dirSpecularColor, normal, normal, viewDirection, viewDirection, DirLightDirection, DirLightDirection, lightProperties, pbrSurfaceProperties, tbn, input.TexCoord.xy);
 		lightsDiffuseColor += dirDiffuseColor;
 		transmissionColor += dirTransmissionColor;
+		a1SunDirect = dirDiffuseColor + dirTransmissionColor;  // (A1 item 1) the sun's part of the direct light
 		specularColorPBR += dirSpecularColor;
 	}
 #			else
@@ -849,6 +868,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	dirLightColor *= dirDetailShadow;
 
 	lightsDiffuseColor += dirLightColor * saturate(dirLightAngle) * Color::GrassDiffuseMult();
+	a1SunDirect = lightsDiffuseColor;  // (A1 item 1) the sun's diffuse (its subsurface part: a1SunSss below)
 
 	float3 vertexColor = input.VertexColor.xyz;
 
@@ -870,6 +890,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	subsurfaceColor *= 1.0 - grassSnow;  // snow does not let light through like a blade does
 #				endif
 	float3 sss = dirLightColor * saturate(-dirLightAngle) * Color::GrassDiffuseMult();
+	const float3 a1SunSss = sss;  // (A1 item 1) the sun's subsurface light
 
 #				if defined(GRASS_OPTIMIZATIONS)
 	if (complexDetail)
@@ -1095,6 +1116,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	psout.Specular = float4(specularColor, 1);
 	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, 0);
+	// (A1 item 1) DIRECT_OWN (unbound unless the switch is on and the composite reads it): the ray-traced share of the direct light.
+#			if defined(TRUE_PBR)
+	psout.Parameters = float4(A1GrassDirectShare(input.WorldPosition.xyz, a1SunDirect, lightsDiffuseColor + transmissionColor), 0.0, 0.0, 1.0);
+#			else
+	const float3 a1Subsurface = subsurfaceColor * SharedData::grassLightingSettings.SubsurfaceScatteringAmount;
+	psout.Parameters = float4(A1GrassDirectShare(input.WorldPosition.xyz, a1SunDirect * albedo + a1SunSss * a1Subsurface, lightsDiffuseColor * albedo + sss * a1Subsurface), 0.0, 0.0, 1.0);
+#			endif
 #		endif
 	return psout;
 }
@@ -1161,6 +1189,7 @@ PS_OUTPUT main(PS_INPUT input)
 #			if defined(EXP_HEIGHT_FOG)
 	diffuseColor *= WeatherFog::SunlightAttenuation(input.WorldPosition.z);  // (47d) 1 unless "CS Fog Takes Over" applies
 #			endif
+	const float3 a1SunDirect = diffuseColor;  // (A1 item 1) the sun's direct light, for A1GrassDirectShare
 
 #			if defined(LIGHT_LIMIT_FIX)
 	uint clusterIndex = 0;
@@ -1288,6 +1317,7 @@ PS_OUTPUT main(PS_INPUT input)
 	}
 #			endif
 
+	const float3 a1AllDirect = diffuseColor;  // (A1 item 1) all direct light (sun and lamps), before the ambient
 	diffuseColor += directionalAmbientColor;
 
 	float3 albedo = baseColor.xyz * vertexColor;
@@ -1323,6 +1353,8 @@ PS_OUTPUT main(PS_INPUT input)
 
 	psout.Albedo = float4(albedo, 1);
 	psout.Masks = float4(0, 0, Color::RGBToYCoCg(directionalAmbientColor).x, 0);
+	// (A1 item 1) DIRECT_OWN (unbound unless the switch is on and the composite reads it): the ray-traced share of the direct light.
+	psout.Parameters = float4(A1GrassDirectShare(input.WorldPosition.xyz, a1SunDirect, a1AllDirect), 0.0, 0.0, 1.0);
 #		endif
 
 	return psout;
