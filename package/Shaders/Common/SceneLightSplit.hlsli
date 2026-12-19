@@ -38,12 +38,10 @@ namespace SceneLightSplit
 		return Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
 	}
 
-	/// The sun part of a CPU-lit colour (the rest, inputColor - result, is the ambient part).
-	float3 DirectionalPart(float3 inputColor)
+	/// The sun part of a CPU-lit colour (the rest, inputColor - result, is the ambient part), given AmbientColor() and DirectionalColor()
+	/// (a caller that needs those colours too evaluates them once).
+	float3 DirectionalPart(float3 inputColor, float3 ambientColor, float3 dirLightColor)
 	{
-		float3 ambientColor = AmbientColor();
-		float3 dirLightColor = DirectionalColor();
-
 		float inputLuma = Color::RGBToLuminance(inputColor);
 		float ambientLuma = Color::RGBToLuminance(ambientColor);
 		float dirLightLuma = Color::RGBToLuminance(dirLightColor);
@@ -54,6 +52,12 @@ namespace SceneLightSplit
 			ambientColor *= inputLuma / totalLuma;
 
 		return max(0.0, inputColor - ambientColor);
+	}
+
+	/// The sun part of a CPU-lit colour (the rest, inputColor - result, is the ambient part).
+	float3 DirectionalPart(float3 inputColor)
+	{
+		return DirectionalPart(inputColor, AmbientColor(), DirectionalColor());
 	}
 }
 
