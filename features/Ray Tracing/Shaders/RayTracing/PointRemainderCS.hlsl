@@ -28,6 +28,7 @@
 // remainder sample on every pixel. (A shared-memory pass 1 was measured: no gain, left out.) Without it: the 53ah shader exactly.
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"
 
 cbuffer PointRemainderCB : register(b1)
 {
@@ -136,18 +137,18 @@ uint Pcg(uint a_v)
 		const float dist = length(P);
 		float footprint;
 		const float3 N = DepthNormal(p, depth, P, dist, maxP, footprint);
-		const float planeTolerance = dist * 0.01 + 2.0;  // PointDenoiseV2CS
+		const float planeTolerance = HR_RadialPlaneTolerance(dist);  // PointDenoiseV2CS
 
 		// History: the camera reprojection, each bilinear tap gated by its distance (the same surface) and having had a sample itself.
 		float h = 1.0, n0 = -1.0;
 		[branch] if ((flags & kRemHistory) && !(flags & (kRemOff | kRemRaw)))
 		{
-			const float4 prevClip = mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0));
-			[branch] if (prevClip.w > 1e-4)
+			const float4 prevClip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
+			[branch] if (HR_ClipValid(prevClip))
 			{
-				const float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
-				const float expected = length(P + CameraDelta.xyz);
-				const float tolerance = expected * 0.02 + 8.0;
+				const float2 prevUv = HR_ClipToUv(prevClip);
+				const float expected = HR_RadialExpected(P, CameraDelta.xyz);
+				const float tolerance = HR_RadialTolerance(expected);
 				const float2 prevPos = prevUv * float2(Size.xy) - 0.5;
 				const int2 base = int2(floor(prevPos));
 				const float2 f = prevPos - float2(base);
@@ -161,7 +162,7 @@ uint Pcg(uint a_v)
 					{
 						const float4 hr = HistRem[q];
 						const uint code = uint(hr.y * 255.0 + 0.5);
-						if (code >= 16u && abs(DecodeDist(hr.zw) - expected) <= tolerance) {
+						if (code >= 16u && HR_RadialAccept(DecodeDist(hr.zw), expected, tolerance)) {
 							hv += hr.x * bw;
 							hn += float(code & 15u) * bw;
 							hw += bw;
@@ -308,7 +309,7 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 			// PointDenoiseV2StabCS: the 5 x 5 moments of the filtered means on this pixel's plane (Gaussian weights, the centre 1).
 			float footprint;
 			const float3 N = DepthNormal(p, depth, P, dist, maxP, footprint);
-			const float planeGate = (dist * 0.01 + 2.0) * 2.9957323;  // PointDenoiseV2StabCS
+			const float planeGate = HR_RadialPlaneTolerance(dist) * 2.9957323;  // PointDenoiseV2StabCS
 			const float zp = Raw[p].z;
 			const uint group = uint(zp * 255.0 + 0.5);  // the same remainder group only (pass 1); (54m) kRemStable: every tap, weighed g_q / g_p
 			float m1 = s.x, m2 = s.x * s.x, wsum = 1.0;

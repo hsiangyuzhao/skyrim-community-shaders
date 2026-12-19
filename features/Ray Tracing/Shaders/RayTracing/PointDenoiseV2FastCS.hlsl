@@ -90,6 +90,7 @@
 // rebuilds the slots with a history of at most 3 frames from a copy of the result (NRD history fix + anti-firefly), never wider than it.
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -483,7 +484,7 @@ float HistoryTaps(float2 prevPos, float expected, float tolerance, uint4 a_ids, 
 		const int2 q = clamp(base + o, int2(0, 0), maxP);
 		const float hd = HistDist[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		[branch] if (hd > 0.0 && abs(hd - expected) <= tolerance && bw > 0.0)
+		[branch] if (hd > 0.0 && HR_RadialAccept(hd, expected, tolerance) && bw > 0.0)
 		{
 			valid += bw;
 			const uint4 hid = Ids(HistIdx[q]);
@@ -543,7 +544,7 @@ float HistoryTapsMatch(float2 prevPos, float expected, float tolerance, bool a_a
 		const int2 q = clamp(base + o, int2(0, 0), maxP);
 		const float hd = HistDist[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		gate[t0] = hd > 0.0 && abs(hd - expected) <= tolerance && bw > 0.0;
+		gate[t0] = hd > 0.0 && HR_RadialAccept(hd, expected, tolerance) && bw > 0.0;
 		[branch] if (gate[t0] && a_resolved)
 		{
 			planeDist[t0] = dot(a_N, MatchHistPos(q, hd) - a_P);
@@ -1170,7 +1171,7 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 			px.N = N;
 			px.footprint = max(length(RTPosition(pr, depth) - P), 1e-3);
 		}
-		px.planeTolerance = dist * 0.01 + 2.0;
+		px.planeTolerance = HR_RadialPlaneTolerance(dist);
 #if defined(PL_CLEAN)
 		px.moving = false;
 		o_count.x = 1u;
@@ -1204,10 +1205,10 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 		bool histTaken = false;
 		[branch] if ((flags & kPLFlagHistory) && !(flags & kPLFlagV2Off))
 		{
-			const float4 prevClip = mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0));
-			const float2 prevUv = prevClip.w > 1e-4 ? float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5) : float2(-1.0, -1.0);
-			const float expected = length(P + CameraDelta.xyz);
-			const float tolerance = expected * 0.02 + 8.0;
+			const float4 prevClip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
+			const float2 prevUv = HR_ClipValid(prevClip) ? HR_ClipToUv(prevClip) : float2(-1.0, -1.0);
+			const float expected = HR_RadialExpected(P, CameraDelta.xyz);
+			const float tolerance = HR_RadialTolerance(expected);
 			histExpected = expected;
 			float tapWeight = 0.0;
 #if defined(PL_CLEAN)
@@ -1302,7 +1303,7 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 					const float2 motionPos = m * float2(Size.xy) - 0.5;
 #if defined(PL_MATCH)
 					// (50g) Own motion here = the vectors' position minus the camera reprojection (px; none known behind the camera: 0, strict).
-					const float ownPx = prevClip.w > 1e-4 ? length((m - prevUv) * float2(Size.xy)) : 0.0;
+					const float ownPx = HR_ClipValid(prevClip) ? length((m - prevUv) * float2(Size.xy)) : 0.0;
 					const float motionAnchorMax = matchTol + kMatchMotionAxes * ownPx * px.footprint;
 					const float motionWeight = HistoryTapsMatch(motionPos, expected, tolerance + kMotionTolerance, true, motionAnchorMax, P, px.N, matchTol,
 						resolved, ids, wideIds.xy, wideHistory, lenHistory, maxP, mv, mw, mn);

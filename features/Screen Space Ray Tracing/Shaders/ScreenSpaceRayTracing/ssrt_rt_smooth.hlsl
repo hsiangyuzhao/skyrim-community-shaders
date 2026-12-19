@@ -20,6 +20,7 @@
 #	define SSRT_RT_SMOOTH 1
 #endif
 #include "ScreenSpaceRayTracing/ssrt_raymarch.hlsl"
+#include "Common/HistoryReproject.hlsli"
 
 #if SSRT_RT_FILL
 RWTexture2D<float4> RTSmoothOutColor : register(u3);
@@ -103,7 +104,7 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 			const float historyN = float(o_aux.y >> 28);
 			const float historyZ = f16tof32(o_aux.y & 0xFFFFu);
 			const float3 historyNormal = RTSmoothOctDecode6((o_aux.y >> 16) & 0xFFFu);
-			valid = historyN >= 1.0 && abs(historyZ - min(viewZ, 65000.0)) <= 0.05 * viewZ + 4.0 && dot(historyNormal, a_s.normalWS) > 0.9;
+			valid = historyN >= 1.0 && HR_Ssrt5p4uDepthAccept(historyZ, viewZ) && HR_Ssrt5p4uNormalAccept(historyNormal, a_s.normalWS);
 			[branch] if (valid)
 				o_color = RTHistoryColor[hp];
 		}

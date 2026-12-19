@@ -23,6 +23,7 @@
 // The debug views are written as colour + opacity for OverlayCS.
 
 #include "RayTracing/Common.hlsli"
+#include "Common/HistoryReproject.hlsli"
 
 Texture2D<float4> Mask : register(t0);
 Texture2D<unorm float4> Visibility : register(t1);  // r visibility, g coverage, w flags (R8G8B8A8_UNORM)
@@ -150,7 +151,7 @@ float HistoryTaps(float2 prevPos, float expected, float tolerance, out float hv,
 		const int2 q = clamp(base + o, int2(0, 0), int2(Size.xy) - 1);
 		const float4 h = History4In[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
-		if (h.y > 0.0 && abs(h.y - expected) <= tolerance && bw > 0.0) {
+		if (h.y > 0.0 && HR_RadialAccept(h.y, expected, tolerance) && bw > 0.0) {
 			hv += h.x * bw;
 			hl += h.z * bw;
 			hw += bw;
@@ -257,15 +258,15 @@ float ClampedHistoryWith(int2 p, float3 P, float rt, uint flags, uint anyFlags, 
 		return rt;
 	const float lo = mean - Denoise.w * sigma - 0.02, hi = mean + Denoise.w * sigma + 0.02;
 
-	const float4 prevClip = mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0));
-	const float expected = length(P + CameraDelta.xyz);
-	const float tolerance = expected * 0.02 + 8.0;
+	const float4 prevClip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
+	const float expected = HR_RadialExpected(P, CameraDelta.xyz);
+	const float tolerance = HR_RadialTolerance(expected);
 	float hv = 0.0, hl = 0.0, hw = 0.0;
 	float2 prevPos = float2(p);
 	float2 startUv = (float2(p) + 0.5) / float2(Size.xy);
-	[branch] if (prevClip.w > 1e-4)
+	[branch] if (HR_ClipValid(prevClip))
 	{
-		const float2 prevUv = float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5);
+		const float2 prevUv = HR_ClipToUv(prevClip);
 		[branch] if (all(prevUv >= 0.0) && all(prevUv < 1.0))
 		{
 			startUv = prevUv;

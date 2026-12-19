@@ -3,6 +3,7 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#include "Common/HistoryReproject.hlsli"
 
 Texture2D<half4> srcDiffuse : register(t0);
 Texture2D<half> srcCurrDepth : register(t1);
@@ -44,9 +45,9 @@ void readHistory(
 	float3 delta_pos = curr_pos - prev_pos;
 	// float normal_prod = dot(curr_normal, prev_normal);
 
-	const float movement_thres = curr_depth * DepthDisocclusion;
+	const float movement_thres = HR_Ssgi10pTolerance(curr_depth, DepthDisocclusion);
 
-	bool depth_pass = dot(delta_pos, delta_pos) < movement_thres * movement_thres;
+	bool depth_pass = HR_Ssgi10pAccept(delta_pos, movement_thres);
 	// bool normal_pass = normal_prod * normal_prod > NormalDisocclusion;
 	if (!depth_pass)
 		return;

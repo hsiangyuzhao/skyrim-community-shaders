@@ -13,6 +13,8 @@
 //            Band Resolve reuses a neighbour's ray -- or 0 (not traced: the consumer fills from traced neighbours or keeps the cubemap).
 // Water records (bit 10) are dropped: the water SSR pass still reads this frame's record (mirrors and water must not ghost).
 
+#include "Common/HistoryReproject.hlsli"
+
 cbuffer ReflectReprojectCB : register(b0)
 {
 	row_major float4x4 InvViewProj;      // this frame (FrameBuffer::CameraViewProjInverse, jittered as the depth)
@@ -53,18 +55,18 @@ float3 Unproject(float2 uv, float depth, float4x4 invViewProj)
 		const float2 uv = (float2(p) + 0.5) / float2(Size.xy);
 		const float3 P = Unproject(uv, depth, InvViewProj);
 		const float3 prevP = P + CameraDelta.xyz;
-		const float4 clip = mul(PrevViewProj, float4(prevP, 1.0));
-		[branch] if (clip.w > 1e-4)
+		const float4 clip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
+		[branch] if (HR_ClipValid(clip))
 		{
-			const float2 uvPrev = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+			const float2 uvPrev = HR_ClipToUv(clip);
 			[branch] if (all(uvPrev >= 0.0) && all(uvPrev < 1.0))
 			{
 				const uint2 q = min(uint2(uvPrev * float2(Size.xy)), Size.xy - 1u);
 				const float prevDepth = abs(PrevDepthMask[q]);
 				const float3 Q = Unproject((float2(q) + 0.5) / float2(Size.xy), prevDepth, PrevInvViewProj);
-				const float tolerance = 4.0 + 0.02 * length(prevP);
+				const float tolerance = HR_Reflect4u2pTolerance(prevP);
 				const uint record = PrevOut[q];
-				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && length(Q - prevP) < tolerance && (record & kTraced) && !(record & kWaterRecord))
+				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && HR_Reflect4u2pAccept(Q, prevP, tolerance) && (record & kTraced) && !(record & kWaterRecord))
 				{
 					w0 = record;
 					dir = PrevDir[q];

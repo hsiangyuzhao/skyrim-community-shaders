@@ -34,6 +34,7 @@
 //   the history, blue = history length / 32, whitened = the moving-occluder flag of this frame.
 
 #include "RayTracing/RTAOCommon.hlsli"
+#include "Common/HistoryReproject.hlsli"
 
 #if defined(RTAO_TEMPORAL_V2)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -65,8 +66,6 @@ RWTexture2D<unorm float4> HistoryDebug : register(u4); // (47n) the debug view (
 static const int kTileRadius = 6;  // the history fix reaches 2 x 3 pixels
 static const int kTile = GROUP_SIZE + 2 * kTileRadius;
 static const int kTileCount = kTile * kTile;
-static const float kDepthTol = 0.02;      // relative, plus the slope and kDepthTolUnits
-static const float kDepthTolUnits = 6.0;  // a moving surface moves a few units a frame along the view (a running character)
 static const float kFixDepthTol = 0.02;
 
 groupshared float g_large[kTileCount];
@@ -234,8 +233,8 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		const float2 prevUv = uv + MotionVectors[p];
 		// Where this point was relative to last frame's camera: its depth then (clip.w).
 		const float3 P = h.xyz / h.w;
-		const float zExpected = abs(mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0)).w);
-		const float tol = kDepthTol * zExpected + 2.0 * slope + kDepthTolUnits;
+		const float zExpected = abs(HR_Reproject(P, CameraDelta.xyz, PrevViewProj).w);
+		const float tol = HR_RtaoSlopeTolerance(zExpected, slope);  // (C5a) row kRtaoSlope
 		const float2 prevPix = prevUv * float2(Size.xy) - 0.5;
 		const int2 base = int2(floor(prevPix));
 		const float2 f = prevPix - float2(base);
@@ -252,7 +251,7 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 				float3 nPrev;
 				UnpackGeometry(PrevGeometry[q], zPrev, nPrev);
 				const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-				const float agree = (1.0 - smoothstep(tol, 2.0 * tol, abs(zPrev - zExpected))) * smoothstep(0.6, 0.85, dot(nPrev, n));
+				const float agree = HR_RtaoSlopeAgree(tol, zPrev, zExpected, nPrev, n);
 				const float w = bilinear * agree;
 				float2 len = HistoryLength[q] * 255.0;
 				// (47n) Bit 7 of the large-scale length: that pixel had a moving occluder last frame.
