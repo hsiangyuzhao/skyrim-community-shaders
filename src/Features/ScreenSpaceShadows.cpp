@@ -245,6 +245,7 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 				context->CSSetShaderResources(2, 1, &a_rtTiles);
 		}
 	}
+	rtMaskLastFrame = maskShader != nullptr;  // (54n F) status line only
 
 	// (45 SSS) With Edge Smoothing the ray march writes into rawShadowsTexture and the smoothing pass
 	// writes the final texture; otherwise the ray march writes the final texture directly.

@@ -813,6 +813,9 @@ public:
 		//   kStrictFlagHairOwn + the frame tag). Needs Characters and Hair = Ray traced and point-light shadows on; off = 53ag.
 		bool HairOwnRays = true;
 		bool KeepCharactersInSunMap = true;
+		// (54n F) SssSkipRtCasters "Screen Space Shadows: Skip Ray-Traced Casters" (Sun Shadows > Advanced, before RT Caster Contact Length):
+		//   in the RT "non-RT casters only" march, occluders in the RT scene cast no screen-space shadow at all (contact range 0); off = 54m.
+		bool SssSkipRtCasters = true;
 		bool PointBodyClothMark = true;
 		// (53ac) The shared Visibility rules (Shaders/Visibility.hlsli; audit reviews/audit-rt-visibility-rules-2026-12.md, spec specs/spec-batch53ac.md).
 		// Master VisReferenceRules "Reference Rules (Debug)" (Point Light Shadows page, under the body rules): off = 53aa for every item below.
@@ -1749,6 +1752,9 @@ private:
 	int denoiserStableFrames = 0;
 	// (45k) Screen Space Shadows drawn by us this frame (non-RT casters only).
 	bool sssClaimed = false;
+	// (54n F) Status of "Screen Space Shadows: Skip Ray-Traced Casters": the frame of the last mask march drawn by us, and its switch.
+	std::uint32_t sssDrawnFrame = UINT32_MAX;
+	bool sssDrawnSkip = false;
 	// (45k) Loading screens and the warm-up after them.
 	std::atomic<bool> loadingOpen{ false };
 	std::atomic<bool> loadingClosed{ false };  // set by the menu event, consumed on the render thread

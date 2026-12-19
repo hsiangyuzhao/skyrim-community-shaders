@@ -444,11 +444,44 @@ void RayTracing::DrawSunPage()
 			}
 			ImGui::Separator();
 			// (47y) Smooth Blur Width Between Tiles and (47z) Keep Buildings in the Game's Sun Shadow Map: (48o) fixed on (no switches).
+			// (54n F) Before the slider it overrides.
+			ImGui::Checkbox("Screen Space Shadows: Skip Ray-Traced Casters", &settings.SssSkipRtCasters);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): with ray-traced sun shadows, Screen Space Shadows add shadow only from objects the ray tracer does not");
+				ImGui::Text("  have (grass, terrain, untraced objects). Anything in the ray-traced scene -- buildings, characters, clothing, hair --");
+				ImGui::Text("  is shadowed by the ray tracer alone, so there is no extra flickering band under thin straps, no extra darkening of hair");
+				ImGui::Text("  and faces, and nothing that changes with the camera distance. The slider below is then not used.");
+				ImGui::Text("Off: 54m (ray-traced objects still cast screen-space shadows within RT Caster Contact Length).");
+			}
+			{
+				// (54n F) Status: whether the last frame's Screen Space Shadows skipped the ray-traced casters, and why not.
+				const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+				const bool drawnRecently = sssDrawnFrame != UINT32_MAX && frame - sssDrawnFrame <= 2u;
+				const auto& sss = globals::features::screenSpaceShadows;
+				const char* why = nullptr;
+				if (!settings.SssSkipRtCasters)
+					why = "switch off (54m rule)";
+				else if (!sss.loaded || !sss.bendSettings.Enable)
+					why = "Screen Space Shadows is off";
+				else if (!drawnRecently)
+					why = "Ray Tracing does not draw Screen Space Shadows now (sun shadows off, interior, loading, or not running)";
+				else if (!sss.rtMaskLastFrame)
+					why = "the caster-mask ray march did not compile (see the log)";
+				else if (!sssDrawnSkip)
+					why = "not applied yet";
+				if (why)
+					ImGui::TextDisabled("SSS: skipping RT casters: no -- %s", why);
+				else
+					ImGui::TextDisabled("SSS: skipping RT casters: yes");
+			}
+			ImGui::BeginDisabled(settings.SssSkipRtCasters);
 			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x ray offset");
+			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How far (along the sun ray) a ray-traced object may still cast a small screen-space contact shadow at its base,");
 				ImGui::Text("  where the ray tracer cannot resolve it. Default 8 = about 16 units near the camera. 0 = none.");
 				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
+				ImGui::Text("  Used only with Screen Space Shadows: Skip Ray-Traced Casters off. Also sets Volumetric Shadows' Contact Only range.");
 			}
 			ImGui::EndDisabled();
 			ImGui::TreePop();
