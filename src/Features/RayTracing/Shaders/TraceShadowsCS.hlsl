@@ -533,7 +533,7 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 #define RL_PROLOGUE                                       \
 	const float cosTheta = max(abs(dot(N, V)), 0.25); \
 	const float tolerance = min(clamp(1.5 + dist * 0.002, 1.5, 24.0) / cosTheta, 48.0);
-#define RL_ORIGIN P + V * tolerance
+#define RL_ORIGIN RayOriginAlong(P, V, tolerance)  // (A2) RayOriginTable.hlsli: the probe starts on the view ray, in front of the pixel
 #define RL_DIR -V
 #define RL_TMIN 0.0
 #define RL_TMAX tolerance * 2.0
@@ -646,7 +646,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 		}
 		[branch] if (split && !blocked && roSkip.y < C.Params.w)
 		{
-			const float3 beyond = again + dir * roSkip.y;
+			const float3 beyond = RayOriginAlong(again, dir, roSkip.y);  // (A2) RayOriginTable.hlsli (the split ray's continuation)
 #if defined(RT_ALPHA)
 			[branch] if (closest)
 			{
@@ -1109,11 +1109,11 @@ groupshared float gsT[64];
 #if defined(RT_ALPHA)
 			// (45h) A match on an alpha-tested (cut-out traced) surface is its own class: 0.8.
 			bool alphaHit;
-			if (ClosestHit(P + V * reach, -V, reach * 2.0, dist * C.RenderSize.w * 1.2, 0xFF, tHit, alphaHit)) {
+			if (ClosestHit(RayOriginAlong(P, V, reach), -V, reach * 2.0, dist * C.RenderSize.w * 1.2, 0xFF, tHit, alphaHit)) {
 				const float d = reach - tHit;  // > 0: the ray tracer's surface is behind the visible one
 				coverage = abs(d) <= tolerance ? (alphaHit ? 0.8 : 1.0) : (d > 0.0 ? 0.25 : 0.5);
 #else
-			if (ClosestHit(P + V * reach, -V, reach * 2.0, 0xFF, tHit)) {
+			if (ClosestHit(RayOriginAlong(P, V, reach), -V, reach * 2.0, 0xFF, tHit)) {
 				const float d = reach - tHit;  // > 0: the ray tracer's surface is behind the visible one
 				coverage = abs(d) <= tolerance ? 1.0 : (d > 0.0 ? 0.25 : 0.5);
 #endif
@@ -1124,7 +1124,7 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 			// (45i) A match on a ray-traced character is its own class: 0.65.
 			float tCharacter;
-			if (CharacterClosestHit(P + V * reach, -V, reach * 2.0, tCharacter) && abs(reach - tCharacter) <= tolerance)
+			if (CharacterClosestHit(RayOriginAlong(P, V, reach), -V, reach * 2.0, tCharacter) && abs(reach - tCharacter) <= tolerance)
 				coverage = 0.65;
 			// (53p, kFlagCharDebug) Characters: RT vs Screen. .y: 1 the RT character surface matches the visible one, 0.6 the RT character lies
 			// IN FRONT of the visible surface (a stale pose, a misplaced limb), 0.4 BEHIND it where the visible surface matches nothing
@@ -1133,7 +1133,7 @@ groupshared float gsT[64];
 			{
 				const bool sceneMatch = coverage >= 0.79;  // 0.8 / 1: a scene surface matches (0.65 = a character, decided below)
 				float tChar;
-				if (CharacterClosestHit(P + V * reach, -V, reach * 2.0, tChar)) {
+				if (CharacterClosestHit(RayOriginAlong(P, V, reach), -V, reach * 2.0, tChar)) {
 					const float dc = reach - tChar;
 					coverage = abs(dc) <= tolerance ? 1.0 : (dc < 0.0 ? 0.6 : (sceneMatch ? 0.0 : 0.4));
 				} else {

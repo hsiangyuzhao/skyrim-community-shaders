@@ -95,6 +95,8 @@ static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 #define RayOriginOldBias(a_bx, a_by, a_dist) ((a_bx) + (a_by) * (a_dist))
 /// The old rules' hair-pass character TMin (TraceHairCS: from the hair hit itself, the receiving triangle excluded by id).
 static const float kRoOldHairTMin = 0.02;
+/// The old rules' hair-pass start: the receiver point itself (no offset; kRoOldHairTMin and the receiving triangle's id keep the ray off it).
+#define RayOriginOldHairStart(a_P) (a_P)
 /// A start moved a_off along a_dir (TraceFogCS: a froxel point's rays toward the light / the sun).
 #define RayOriginAlong(a_P, a_dir, a_off) ((a_P) + (a_dir) * (a_off))
 /// (R1) A point in air (a fog froxel) has no surface and no position error to leave: its rays start at it.

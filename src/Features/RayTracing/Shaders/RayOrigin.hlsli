@@ -142,7 +142,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 		g_ownState = 2u;
 		RayDesc ray;
 		ray.Direction = normalize(g_ownP);
-		ray.Origin = g_ownP - ray.Direction * tol;
+		ray.Origin = RayOriginAlong(g_ownP, -ray.Direction, tol);  // (A2) the table's row: tol back along the ray
 		ray.TMin = 0.0;
 		ray.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
@@ -181,7 +181,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	{
 		RayDesc through;
 		through.Direction = dir;
-		through.Origin = ownPoint - dir * tol;
+		through.Origin = RayOriginAlong(ownPoint, -dir, tol);  // (A2) the table's row: tol back along the ray
 		through.TMin = 0.0;
 		through.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;

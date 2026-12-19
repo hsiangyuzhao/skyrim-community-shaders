@@ -727,7 +727,7 @@ bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out
 #define RL_ROW kChar
 #define RL_FILTER RL_F_VIS_CARD_AT_PIXEL
 #define RL_SIGNATURE bool VisCardAtPixel(float3 P, float3 V, float a_tol, float a_footprint)
-#define RL_ORIGIN P + V * a_tol
+#define RL_ORIGIN RayOriginAlong(P, V, a_tol)  // (A2) RayOriginTable.hlsli
 #define RL_DIR -V
 #define RL_TMIN 0.0
 #define RL_TMAX 2.0 * a_tol

@@ -317,7 +317,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 				light.L = rd;
 				light.dist = tMaxL;
 #if RO_NEW_PATH  // (A2) RayOriginTable.hlsli: a hair receiver starts as a card, a skin receiver at the scene start
-				const float3 start = !oneStart ? P : (hair ? RayOriginCard(P, -dir, rd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
+				const float3 start = !oneStart ? RayOriginOldHairStart(P) : (hair ? RayOriginCard(P, -dir, rd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
 #endif
 				ReceiverCtx rc = (ReceiverCtx)0;
 #if RO_NEW_PATH
@@ -383,7 +383,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 			// mask, which holds only those (Ray Tracing keeps the traced kinds out of its cascades), at 0 here (DepthMask's sign, PrepareCS) blocks too.
 			const bool engineShadow = skin && (asuint(DepthMask[p]) & 0x80000000u) != 0u;
 #if RO_NEW_PATH  // (A2) RayOriginTable.hlsli
-			const float3 sunStart = !oneStart ? P : (hair ? RayOriginCard(P, -dir, sd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
+			const float3 sunStart = !oneStart ? RayOriginOldHairStart(P) : (hair ? RayOriginCard(P, -dir, sd, startTracedErr) : RayOriginScene(P, N, startDepthErr));
 #endif
 			g_visTrans = 1.0;  // (53ax)
 			g_visTransmit = transmit;

@@ -829,7 +829,7 @@ float ExitDistance(float3 origin, float3 dir)
 #define RL_PROLOGUE                                       \
 	const float cosTheta = max(abs(dot(N, V)), 0.25); \
 	const float tolerance = min(clamp(1.5 + dist * 0.002, 1.5, 24.0) / cosTheta, 48.0);
-#define RL_ORIGIN P + V * tolerance
+#define RL_ORIGIN RayOriginAlong(P, V, tolerance)  // (A2) RayOriginTable.hlsli: the probe starts on the view ray, in front of the pixel
 #define RL_DIR -V
 #define RL_TMIN 0.0
 #define RL_TMAX tolerance * 2.0
