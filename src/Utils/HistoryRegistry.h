@@ -61,6 +61,8 @@ namespace Util::HistoryRegistry
 		kVrs,
 		kNeuralNetwork,
 		kNeuralStable,
+		kSsrtConfidence,
+		kRtaoNormalHistory,
 		kCount
 	};
 	inline constexpr std::size_t kRowCount = static_cast<std::size_t>(Row::kCount);
@@ -124,7 +126,7 @@ namespace Util::HistoryRegistry
 			"the late record is not reprojected on the reset frame (the land Gap Fill waits for this frame's record)" },
 		{ Row::kReflectMissMask, "Reflections miss mask (53k)", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kCamera, kCamera, "-",
 			"the mask is not used on the reset frame (traces as 53j)" },
-		{ Row::kSsrtRtSmooth, "SSRT RT-smooth / confidence", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV,
+		{ Row::kSsrtRtSmooth, "SSRT RT-smooth history", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV,
 			"kHRSsrt", "rides the SSRT history clear" },
 		{ Row::kNrdCommon, "NRD common settings (SSRT REBLUR)", "NRD", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV, "NRD internal",
 			"accumulationMode = CLEAR_AND_RESTART" },
@@ -149,8 +151,12 @@ namespace Util::HistoryRegistry
 		{ Row::kVrs, "VRS rate statistics", "Variable Rate Shading", Key::kTile, Policy::kScreen, std::nullopt, kNone, kNone, "-", "HistoryValid false for the frame" },
 		{ Row::kNeuralNetwork, "Neural Rendering network history (DLSS NR)", "Upscaling", Key::kPixel, Policy::kScreen, std::nullopt, kGameMV, kGameMV, "network internal",
 			"the network's reset input (frame chain rule + ViewHistory)" },
-		{ Row::kNeuralStable, "Neural Rendering Stabilise history", "Upscaling", Key::kPixel, Policy::kScreen, std::nullopt, kGameMV, kGameMV, "StabilizeCS (own)",
+		{ Row::kNeuralStable, "Neural Rendering Stabilise history", "Upscaling", Key::kPixel, Policy::kScreen, std::nullopt, kGameMV, kGameMV, "kHRRelDepth (rel = DepthTolerance)",
 			"historyValid false for the frame" },
+		{ Row::kSsrtConfidence, "SSRT ambient confidence history", "Screen Space Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kThisFrameMV, kThisFrameMV,
+			"kHRSsrtConfHistory", "historyClearPending (ClearDenoiserHistory clears it)" },
+		{ Row::kRtaoNormalHistory, "RTAO / reflections smooth-normal history (AONormalPrep)", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kCameraPlusLastFrameMV,
+			kCameraPlusLastFrameMV, "kHRAoNormalA / kHRAoNormalB", "last frame's depth / normal record dropped at the frame start" },
 	} };
 
 	inline constexpr bool kRowsInOrder = [] {

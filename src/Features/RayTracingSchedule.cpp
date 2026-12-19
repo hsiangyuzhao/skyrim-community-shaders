@@ -346,9 +346,9 @@ void RayTracing::PrecompileAllVariants()
 	};
 	for (const auto& row : Prewarm::kRows) {
 		variant(row.file, row.defines);
-		// (stage C) The RTAO filter / resolve also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
+		// (stage C) The RTAO filter / resolve and AONormalPrepCS also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
 		// the define last): a switch change takes the other made object.
-		if (row.file == "RTAOFilterCS.hlsl" || row.file == "RTAOResolveCS.hlsl")
+		if (row.file == "RTAOFilterCS.hlsl" || row.file == "RTAOResolveCS.hlsl" || row.file == "AONormalPrepCS.hlsl")
 			variant(row.file, std::string(row.defines).empty() ? std::string("HR_ONE_RULE") : std::string(row.defines) + ",HR_ONE_RULE");
 	}
 	for (const auto& row : Prewarm::kExcluded)
@@ -358,6 +358,7 @@ void RayTracing::PrecompileAllVariants()
 	variant("WaterSurfaceDraw.hlsl", "", "ps_5_0", "PSMain");
 	// The background (AsyncComputeShader) ones: the same requests as PollAsyncShader's callers.
 	variant("AONormalPrepCS.hlsl", "RT_REFLECT");
+	variant("AONormalPrepCS.hlsl", "RT_REFLECT,HR_ONE_RULE");  // (stage C) History Reset: One Signal for All Effects on
 	variant("WaterPrepCS.hlsl", "RT_REFLECT_WATER");
 	for (const char* file : { "MaterialCopyCS.hlsl", "ReflectReprojectCS.hlsl", "ReflectShadeCS.hlsl", "ReflectDebugCS.hlsl" })
 		variant(file, "");

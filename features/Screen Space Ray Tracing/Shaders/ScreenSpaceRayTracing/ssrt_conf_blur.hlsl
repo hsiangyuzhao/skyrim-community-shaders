@@ -108,7 +108,11 @@ groupshared float3 g_normal[SSRT_CONF_TILE_COUNT];
 		// surface outright.
 		const float predictedInvDepth = centreInvDepth + (float)i * gradient;
 		const float tapInvDepth = rcp(max(tapDepth, SSRT_CONF_MIN_DEPTH));
+#if defined(HR_ONE_RULE)
+		const bool depthAgrees = HR_Accept(tapInvDepth - predictedInvDepth, HR_Tolerance(centreInvDepth, 0.0, kHRSsrtConfPlane), kHRSsrtConfPlane);  // (stage C) 1/z vs the plane prediction
+#else
 		const bool depthAgrees = abs(tapInvDepth - predictedInvDepth) <= SSRT_CONF_LO_PLANE_TOL * centreInvDepth;
+#endif
 		const bool normalAgrees = dot(tapNormal, centreNormal) >= SSRT_CONF_LO_NORMAL_COS;
 
 		const float weight = (depthAgrees && normalAgrees) ? spatialWeight : 0.0f;

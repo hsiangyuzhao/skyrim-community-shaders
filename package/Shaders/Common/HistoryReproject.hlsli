@@ -61,6 +61,14 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, floa
 #define kHRSsgi HR_MakeRow(0.1, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)             // SSGI history: rel = the setting Movement Disocclusion (HR_RowWith)
 #define kHRSsrtPlane HR_MakeRow(0.0, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)         // SSRT SVGF history: plane distance per texel of footprint (slope = SSRTBuildHistoryPlane's tolerance)
 #define kHRSpecOcc HR_MakeRow(0.02, 0.5, 0.0, 1.0, 1.0, -2.0, -2.0)         // RT specular occlusion blur: depth scale of the bilateral weight
+#define kHRRtFill HR_MakeRow(0.03, 4.0, 0.0, 1.0, 1.0, -2.0, -2.0)          // RT sun trace: group fill weights and the traced-surface mask dilation (neighbour distance)
+#define kHRSsrtConf HR_MakeRow(0.1, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)        // SSRT confidence filter: neighbour depth (relative)
+#define kHRSsrtConfHistory HR_MakeRow(0.05, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)  // SSRT confidence history: stored depth vs expected
+#define kHRAoNormalA HR_MakeRow(0.0, 1.5, 4.0, 1.0, 3.0, -2.0, -2.0)       // RTAO smooth normals history, camera candidate: 1.5 + 4 x slant, ramp T .. 3T
+#define kHRAoNormalB HR_MakeRow(0.0, 6.0, 8.0, 1.0, 3.0, -2.0, -2.0)       // ... motion-vector candidate: 6 + 8 x slant
+#define kHRSssEdge HR_MakeRow(0.03, 0.0, 0.0, 0.0, 1.0, -2.0, -2.0)        // screen-space shadow edge smoothing: neighbour depth, ramp 0 .. T
+#define kHRSsrtConfNormal HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // SSRT confidence filter passes: relative depth (rel = the pass's tolerance) + normal gate
+#define kHRSsrtConfPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)    // SSRT confidence blur: 1/z against the centre plane's prediction (SSRT_CONF_LO_PLANE_TOL)
 #define kHRRelDepth HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)        // RTAO filters: relative linear depth of a neighbour (rel = the pass's tolerance, HR_RowWith)
 #define kHRRtaoPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)       // RTAO filters / resolve: 1/z against the centre's plane prediction
 #define kHRRtaoPlaneNormal HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // ... with the 45 degree normal gate (resolve's SameSurface)
@@ -131,6 +139,9 @@ bool HR_Accept(float d, float T, float3 n, float3 nOther, HR_Row r)
 
 bool HR_Accept(float d, float T, HR_Row r)
 {
+	// No normal test on this row and a hard depth test: the comparison itself (the hard limit of HR_Agree).
+	if (r.lo == r.hi && r.nLo < -1.0)
+		return abs(d) <= r.lo * T;
 	return HR_Accept(d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
 }
 
@@ -143,6 +154,14 @@ bool HR_Accept(bool precondition, float d, float T, float3 n, float3 nOther, HR_
 bool HR_Accept(bool precondition, float d, float T, HR_Row r)
 {
 	return HR_Accept(precondition, d, T, float3(0.0, 0.0, 1.0), float3(0.0, 0.0, 1.0), r);
+}
+
+// The hard test with the tolerance taken at the receiver's distance z (no normal test): |d| <= T(z, s). The separation is measured before the
+// tolerance, the order the trace kernels always used (DXIL stays the same).
+bool HR_AcceptAt(float d, float z, float s, HR_Row r)
+{
+	const float a = abs(d);
+	return a <= r.lo * HR_Tolerance(z, s, r);
 }
 
 // The same hard test asked the other way round (the samples are NOT the same surface: |d| > T), for callers that branch on the rejection.

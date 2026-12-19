@@ -212,12 +212,26 @@ namespace Util::ViewHistory
 				g_playerSinkRegistered = true;
 			}
 		}
-		logger::info("[ViewHistory] engine sinks: loading screen {}, teleport {}", g_menuSinkRegistered ? "registered" : "MISSING",
-			g_playerSinkRegistered ? "registered" : "MISSING");
+		// One log line per change (kDataLoaded, then each retry from BeginFrame that connects one); never silent: the status line shows it too.
+		static int s_logged = -1;
+		const int state = (g_menuSinkRegistered ? 1 : 0) | (g_playerSinkRegistered ? 2 : 0);
+		if (state != s_logged) {
+			s_logged = state;
+			const auto text = std::format("[ViewHistory] engine sinks: loading screen {}, teleport {}", g_menuSinkRegistered ? "registered" : "not yet (retried every frame)",
+				g_playerSinkRegistered ? "registered" : "not yet (retried every frame)");
+			if (state == 3)
+				logger::info("{}", text);
+			else
+				logger::warn("{}", text);
+		}
 	}
 
 	void BeginFrame()
 	{
+		// (stage C) The engine sinks until both are connected (the player singleton may not exist at kDataLoaded; RayTracing::RegisterEventSinks and
+		// the light registry retry the same way).
+		if (!g_menuSinkRegistered || !g_playerSinkRegistered)
+			RegisterSinks();
 		auto& s = S();
 		// (stage C, C4) Close the previous frame's reset-coverage self-test (every site of that frame has reported by now, a DLSS-G submit
 		// inside Present included).
@@ -377,6 +391,9 @@ namespace Util::ViewHistory
 		const Stats st = GetStats();
 		const Frame f = ThisFrame();
 		std::string line = Enabled() ? "one signal for all effects (new)" : "per-feature rules (old); the one signal runs in shadow mode";
+		if (!g_menuSinkRegistered || !g_playerSinkRegistered)
+			line += std::format("; engine events NOT connected yet (loading screen {}, teleport {}; retried every frame)", g_menuSinkRegistered ? "ok" : "missing",
+				g_playerSinkRegistered ? "ok" : "missing");
 		if (st.lastResetFrame == UINT32_MAX)
 			line += "; no reset yet this session";
 		else

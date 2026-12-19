@@ -1427,6 +1427,8 @@ struct ScreenSpaceRayTracing : Feature
     bool resetReblurSpecular = true;
     /// (stage C, C2) UpdateHistoryValidity saw a ViewHistory screen reset this frame (both chains dropped their history).
     bool viewHistoryResetThisFrame = false;
+    /// (stage C) The diffuse composite permutations were built with HR_ONE_RULE (History Reset: One Signal for All Effects on).
+    bool compiledOneRule = false;
 
     /// @brief (guard G8) Player cell the history belongs to. A different pointer means a
     /// load, a fast travel, a coc or a door transition -- i.e. the whole screen changed

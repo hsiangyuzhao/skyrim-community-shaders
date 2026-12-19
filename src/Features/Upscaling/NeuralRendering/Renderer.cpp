@@ -8,6 +8,7 @@
 #include "Utils/D3D.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/HistoryRegistry.h"  // (stage C)
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #include <algorithm>
 #include <array>
@@ -300,6 +301,7 @@ namespace NeuralRendering
 			toneStatsCS.Reset();
 			ratioCS.Reset();
 			stabilizeCS.Reset();  // (49h)
+			stabilizeOneCS.Reset();  // (stage C)
 			toneCurveCS.Reset();
 			linearClamp.Reset();
 			lastRoute = "";
@@ -1030,8 +1032,12 @@ namespace NeuralRendering
 				return false;
 			if (!original || !ws.finalScratchSRV || !in.depthSRV || !in.motionSRV || !EnsureSampler())
 				return fail("a view it reads is missing");
-			auto* shader = stabilizeCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", {}, "cs_5_0", "main",
-				"NeuralRendering::StabilizeCS");
+			// (stage C) The HR_ONE_RULE build (the one same-surface test) while History Reset: One Signal for All Effects is on; both are made at the
+			// game start (Upscaling::PrecompileAllVariants), so the switch only takes the other made object.
+			auto* shader = Util::ViewHistory::Enabled() ?
+			                   stabilizeOneCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", { { "HR_ONE_RULE", "" } }, "cs_5_0", "main",
+								   "NeuralRendering::StabilizeCS (HR_ONE_RULE)") :
+			                   stabilizeCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", {}, "cs_5_0", "main", "NeuralRendering::StabilizeCS");
 			if (!shader)
 				return fail("StabilizeCS.hlsl did not compile");
 			ID3D11Device* device11 = interop.device11_.Get();
@@ -1219,6 +1225,7 @@ namespace NeuralRendering
 		LazyComputeShader toneStatsCS;
 		LazyComputeShader ratioCS;  // (batch 42a)
 		LazyComputeShader stabilizeCS;  // (49h)
+		LazyComputeShader stabilizeOneCS;  // (stage C) its HR_ONE_RULE build
 		std::unique_ptr<ConstantBuffer> stabilizeCB;  // (49h)
 		LazyComputeShader toneCurveCS;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> linearClamp;

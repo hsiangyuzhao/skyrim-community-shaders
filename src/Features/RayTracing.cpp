@@ -2170,12 +2170,21 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 // (stage C) RT compute shaders whose same-surface tests have an HR_ONE_RULE build (History Reset: One Signal for All Effects on).
 static bool RTHistoryRuleFile(const wchar_t* a_path)
 {
-	return a_path && (std::wcsstr(a_path, L"RTAOFilterCS.hlsl") || std::wcsstr(a_path, L"RTAOResolveCS.hlsl"));
+	return a_path && (std::wcsstr(a_path, L"RTAOFilterCS.hlsl") || std::wcsstr(a_path, L"RTAOResolveCS.hlsl") || std::wcsstr(a_path, L"AONormalPrepCS.hlsl"));
 }
 
 static bool RTHistoryRuleBuild(const wchar_t* a_path)
 {
 	return RTHistoryRuleFile(a_path) && Util::ViewHistory::Enabled();
+}
+
+// (stage C) AONormalPrepCS RT_REFLECT (the reflection rays' background build), with HR_ONE_RULE while the switch is on.
+static std::vector<std::pair<std::string, std::string>> AONormalReflectDefines()
+{
+	std::vector<std::pair<std::string, std::string>> defines{ { "RT_REFLECT", "" } };
+	if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
+		defines.emplace_back("HR_ONE_RULE", "");
+	return defines;
 }
 
 void RayTracing::SyncHistoryRuleShaders()
@@ -2184,7 +2193,7 @@ void RayTracing::SyncHistoryRuleShaders()
 	if (oneRule == aoRuleBuilt)
 		return;
 	aoRuleBuilt = oneRule;
-	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS })
+	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS })
 		*shader = nullptr;
 }
 
@@ -6251,6 +6260,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	const uint32_t frame = globals::state->frameCount;
 	// Last frame's depth in DepthMask at the same size, and its camera.
 	const bool prevValid = aoNormalPrev.frame != UINT32_MAX && aoNormalPrev.frame + 1 == frame && aoNormalPrev.width == a_width && aoNormalPrev.height == a_height;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoNormalHistory, !prevValid);  // (stage C)
 	auto* renderer = globals::game::renderer;
 	auto& normal = renderer->GetRuntimeData().renderTargets[NORMALROUGHNESS];
 	auto& motion = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR];
@@ -6268,7 +6278,10 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// alone it is not needed (48d compiled it anyway).
 	if ((tierSmooth || soft) && !aoNormalCS) {
 		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
-		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", {}, "cs_5_0")));
+		std::vector<std::pair<const char*, const char*>> normalDefines;
+		if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
+			normalDefines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", normalDefines, "cs_5_0")));
 		if (!aoNormalCS) {
 			aoSmoothFault = "AONormalPrepCS did not compile";
 			logger::warn("[RayTracing] RTAO: Smooth Normals: {}; switched off for this session", aoSmoothFault);
@@ -6281,7 +6294,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	bool reflectPrep = reflect;
 	if (reflectPrep && !aoNormalReflectCS) {
 		bool failed = false;
-		if (!PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", { { "RT_REFLECT", "" } },
+		if (!PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", AONormalReflectDefines(),
 				"Ray Tracing AONormalPrepCS (RT_REFLECT)", failed) &&
 			failed) {
 			reflectOffReason = "AONormalPrepCS (RT_REFLECT) did not compile";
@@ -9610,7 +9623,7 @@ void RayTracing::PrewarmReflectionShaders()
 		return;
 	if (!aoNormalReflectCS && reflectOffReason.empty()) {
 		bool failed = false;
-		PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", { { "RT_REFLECT", "" } },
+		PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", AONormalReflectDefines(),
 			"Ray Tracing AONormalPrepCS (RT_REFLECT)", failed);
 	}
 	if (LandFillMode())  // (53p) + Mirrors
@@ -10513,6 +10526,7 @@ void RayTracing::ApplyViewHistoryReset()
 	aoDetailHistoryValid = false;  // RTAO detail
 	aoV2Valid = false;             // RTAO Temporal v2 geometry / lengths
 	aoCbValid = false;             // RTAO checkerboard reconstruction
+	aoNormalPrev.frame = UINT32_MAX;  // RTAO / reflections smooth normals: last frame's depth and normal (AONormalPrepCS)
 }
 
 RayTracing::RecordViews RayTracing::LateRecordViews() const

@@ -34,6 +34,7 @@
 // previous frame, a history surface or a motion vector; it is same-frame spatial filtering
 // end to end, so it has exactly zero lag.
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
 
 // Half width of the separable blur, in quarter-resolution texels: 15 taps per pass.
 // 7 low-resolution texels reach 14 full-resolution ones, which is what buys the sample
@@ -109,8 +110,14 @@
 /// 200 taps would also dominate the cost of the whole chain.
 bool SSRTConfAccept(float a_centreDepth, float3 a_centreNormal, float a_tapDepth, float3 a_tapNormal, float a_tolerance)
 {
+#if defined(HR_ONE_RULE)
+	// (stage C) The one same-surface test: depth relative to the centre (rel = this pass's tolerance) and the normal gate.
+	return HR_Accept(a_tapDepth - a_centreDepth, HR_Tolerance(max(a_centreDepth, SSRT_CONF_MIN_DEPTH), 0.0, HR_RowWith(kHRSsrtConfNormal, a_tolerance, 0.0)), a_tapNormal,
+		a_centreNormal, kHRSsrtConfNormal);
+#else
 	const float relative = abs(a_tapDepth - a_centreDepth) / max(a_centreDepth, SSRT_CONF_MIN_DEPTH);
 	return relative < a_tolerance && dot(a_tapNormal, a_centreNormal) >= SSRT_CONF_LO_NORMAL_COS;
+#endif
 }
 
 /// @brief Central difference of 1/z along the blur axis, or zero if it cannot be trusted.

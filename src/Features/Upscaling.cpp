@@ -2886,6 +2886,8 @@ void Upscaling::PrecompileAllVariants()
 			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\PrepareColorCS.hlsl", L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl",
 			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\CopyDepthGuideCS.hlsl" })
 		Util::PrecompileShaderVariant(path, D{}, "cs_5_0");
+	// (stage C) Stabilise's HR_ONE_RULE build (History Reset: One Signal for All Effects on).
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", D{ { "HR_ONE_RULE", "" } }, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{}, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" } }, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" } }, "cs_5_0");

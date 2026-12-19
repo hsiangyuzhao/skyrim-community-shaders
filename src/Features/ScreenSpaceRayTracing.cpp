@@ -2097,6 +2097,26 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
     const auto spatial = (dir / "ssrt_spatial.hlsl").wstring();
     const auto smooth = (dir / "ssrt_rt_smooth.hlsl").wstring();
     const bool gapFillReachable = globals::features::rayTracing.loaded && globals::features::dynamicCubemaps.loaded;
+    // (stage C) The diffuse composite's four permutations and the confidence filter passes for both values of History Reset: One Signal
+    // for All Effects (HR_ONE_RULE appended last, as CompileComputeShaders does; SetupResources makes only the current value's).
+    for (const bool oneRule : { false, true }) {
+        const auto composite = (dir / "ssrt_diffuse_composite.hlsl").wstring();
+        using D = std::vector<std::pair<const char*, const char*>>;
+        for (const D& d : { D{}, D{ { "SSRT_CONF_EXTERNAL_FILTER", "1" } }, D{ { "SSRT_DIFFUSE_PACKED_INPUT", "1" } },
+                 D{ { "SSRT_CONF_EXTERNAL_FILTER", "1" }, { "SSRT_DIFFUSE_PACKED_INPUT", "1" } } }) {
+            auto withRule = d;
+            if (oneRule)
+                withRule.push_back({ "HR_ONE_RULE", "" });
+            Util::PrecompileShaderVariant(composite.c_str(), withRule, "cs_5_0");
+        }
+        // ... and the confidence filter passes (SSRTConfAccept, the blur's plane test).
+        const auto rule = oneRule ? D{ { "HR_ONE_RULE", "" } } : D{};
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_downsample.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_blur.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_blur.hlsl").wstring().c_str(),
+            oneRule ? D{ { "SSRT_CONF_BLUR_VERTICAL", "1" }, { "HR_ONE_RULE", "" } } : D{ { "SSRT_CONF_BLUR_VERTICAL", "1" } }, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_upsample.hlsl").wstring().c_str(), rule, "cs_5_0");
+    }
     for (std::uint32_t spp = 1; spp <= 16; ++spp) {
         const auto base = RaymarchDefines(spp);
         auto with = [&](std::initializer_list<std::pair<std::string, std::string>> a_extra) {
@@ -2240,8 +2260,14 @@ void ScreenSpaceRayTracing::CompileComputeShaders()
             { &sparseResolveCheckerCS, "ssrt_sparse_resolve.hlsl", definesResolveChecker },
         };
 
+    // (stage C) The diffuse composite's and the confidence filter's tests through the one same-surface test (HR_ONE_RULE, appended last) while History Reset:
+    // One Signal for All Effects is on; both builds are made at the game start (PrecompileAllVariants).
+    compiledOneRule = Util::ViewHistory::Enabled();
     for (auto& info : shaderInfos) {
         auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceRayTracing") / info.filename;
+        if (compiledOneRule && (info.filename == "ssrt_diffuse_composite.hlsl" || info.filename == "ssrt_conf_downsample.hlsl" || info.filename == "ssrt_conf_blur.hlsl" ||
+                                   info.filename == "ssrt_conf_upsample.hlsl"))
+            info.defines.push_back({ "HR_ONE_RULE", "" });
         if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0")))
             info.programPtr->attach(rawPtr);
     }
@@ -2415,6 +2441,7 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
     if (settings.EnableSpecular)
         Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtSpec, historyClearPending || resetReblurSpecular);
     Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtRtSmooth, historyClearPending);
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtConfidence, historyClearPending);
 }
 
 void ScreenSpaceRayTracing::Prepass()
@@ -2423,7 +2450,7 @@ void ScreenSpaceRayTracing::Prepass()
     // compile-time macro, and any path that changes the setting without raising the flag
     // (LoadSettings, RestoreDefaultSettings) used to leave the ray march tracing a sample
     // count the configuration no longer asks for.
-    if (recompileFlag || compiledDiffuseSPP != settings.DiffuseSPP) {
+    if (recompileFlag || compiledDiffuseSPP != settings.DiffuseSPP || compiledOneRule != Util::ViewHistory::Enabled()) {  // (stage C) + the History Reset switch
         recompileFlag = false;
         CompileComputeShaders();
     }

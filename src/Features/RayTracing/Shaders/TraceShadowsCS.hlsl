@@ -75,6 +75,7 @@ ByteAddressBuffer WorldSurfIndex : register(t9);
 #	define RO_WORLD_SURF
 #endif
 #include "RayOrigin.hlsli"  // (R1)
+#include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
 // Output.w (45j): bit flags as unorm8 (value / 255).
@@ -963,9 +964,9 @@ groupshared float gsT[64];
 		// leaf, a blade, the silhouette of a branch) has no usable depth normal: the one picked flips
 		// with the jitter from frame to frame. The view direction is used there instead.
 		if (flags & kFlagStableNormal) {
-			const float tol = dist * 0.02 + 4.0;
-			const bool edgeX = abs(length(Pl) - dist) > tol && abs(length(Pr) - dist) > tol;
-			const bool edgeY = abs(length(Pu) - dist) > tol && abs(length(Pd) - dist) > tol;
+			const float tol = HR_Tolerance(dist, 0.0, kHRNear);  // (stage C) the one test
+			const bool edgeX = HR_Reject(length(Pl) - dist, tol, kHRNear) && HR_Reject(length(Pr) - dist, tol, kHRNear);
+			const bool edgeY = HR_Reject(length(Pu) - dist, tol, kHRNear) && HR_Reject(length(Pd) - dist, tol, kHRNear);
 			if (edgeX || edgeY)
 				N = V;
 		}
@@ -1300,7 +1301,7 @@ groupshared float gsT[64];
 	{
 		// Distance-weighted average of the traced pixels around it in the group (3x3, then 5x5).
 		float sum = 0.0, weights = 0.0, tSum = 0.0, tWeights = 0.0;
-		const float tol = dist * 0.03 + 4.0;
+		const float tol = HR_Tolerance(dist, 0.0, kHRRtFill);  // (stage C) the one test
 		for (int ring = 1; ring <= 2; ++ring)
 		{
 			if (weights > 0.0)
@@ -1314,7 +1315,7 @@ groupshared float gsT[64];
 					const float v = gsVis[k];
 					if (v < 0.0)
 						continue;
-					const float w = exp(-abs(gsDist[k] - dist) / tol) / float(abs(ox) + abs(oy));
+					const float w = HR_EdgeWeight(gsDist[k] - dist, tol) / float(abs(ox) + abs(oy));
 					sum += v * w;
 					weights += w;
 					if (gsT[k] > 0.0) {
@@ -1378,7 +1379,7 @@ groupshared float gsT[64];
 	// posts, trims) is a traced surface when a traced neighbour lies at about the same distance.
 	[branch] if ((flags & kFlagRtSurface) && valid && !rtSurface)
 	{
-		const float tol = dist * 0.03 + 4.0;
+		const float tol = HR_Tolerance(dist, 0.0, kHRRtFill);  // (stage C) the one test
 		[unroll] for (int oy = -1; oy <= 1; ++oy)
 		{
 			[unroll] for (int ox = -1; ox <= 1; ++ox)
@@ -1386,7 +1387,7 @@ groupshared float gsT[64];
 				const int2 g = int2(gtid.xy) + int2(ox, oy);
 				if (all(g >= 0) && all(g < 8)) {
 					const uint k = g.y * 8 + g.x;
-					rtSurface = rtSurface || ((gsClass[k] & kClassRtSurface) && abs(gsDist[k] - dist) <= tol);
+					rtSurface = rtSurface || ((gsClass[k] & kClassRtSurface) && HR_Accept(gsDist[k] - dist, tol, kHRRtFill));
 				}
 			}
 		}

@@ -10,6 +10,10 @@
 // original times 2^r_stable; where no history is used, the network's result exactly. The stabilised r becomes the next history.
 // Only the model's change is smoothed over time: the frame's own content, its motion and its edges are this frame's.
 
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
+
 cbuffer StabilizeCB : register(b0)
 {
 	uint2 Extent;              // frame extent (Original, Result, Depth, History and both outputs share it, top-left)
@@ -98,9 +102,18 @@ float LinearDepth(float depth)
 		[branch] if (all(previousUV > 0.0) && all(previousUV < 1.0))
 		{
 			const float4 history = History.SampleLevel(LinearClamp, previousUV, 0);
+#if !defined(HR_ONE_RULE)
 			const float depthDifference = abs(history.a - depth) / max(depth, 1e-3);
 			const float motionPixels = length(motion * extent);
+#else
+			const float motionPixels = length(motion * extent);
+#endif
+#if defined(HR_ONE_RULE)
+			weight = HR_Accept(history.a - depth, HR_Tolerance(max(depth, 1e-3), 0.0, HR_RowWith(kHRRelDepth, DepthTolerance, 0.0)), kHRRelDepth) ?  // (stage C)
+				MaxWeight * saturate(1.0 - motionPixels / max(MotionPixels, 1e-3)) : 0.0;
+#else
 			weight = depthDifference <= DepthTolerance ? MaxWeight * saturate(1.0 - motionPixels / max(MotionPixels, 1e-3)) : 0.0;
+#endif
 			[branch] if (weight > 0.0)
 				stable = lerp(current, clamp(history.rgb, low, high), weight);
 		}
