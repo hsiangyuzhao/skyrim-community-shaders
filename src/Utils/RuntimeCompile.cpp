@@ -45,7 +45,6 @@ namespace Util::RuntimeCompile
 			std::uint32_t psoWaits = 0, psoWaitsVisible = 0;
 			// Per frame (F7).
 			FrameCounts frame;
-			std::vector<std::pair<std::string, std::function<std::pair<std::uint32_t, std::uint32_t>()>>> progress;
 		};
 
 		State& S()
@@ -178,7 +177,7 @@ namespace Util::RuntimeCompile
 		}
 	}
 
-	void SetMainThread() { g_mainThread.store(GetCurrentThreadId()); }
+	void SetMainThread(std::uint32_t a_threadId) { g_mainThread.store(a_threadId != 0 ? static_cast<DWORD>(a_threadId) : GetCurrentThreadId()); }
 	void SetDataLoaded() { g_dataLoaded.store(true); }
 	void SetLoadingProvider(bool (*a_provider)()) { g_loadingProvider.store(a_provider); }
 
@@ -303,25 +302,4 @@ namespace Util::RuntimeCompile
 		return j.dump();
 	}
 
-	void RegisterProgress(std::string a_label, std::function<std::pair<std::uint32_t, std::uint32_t>()> a_source)
-	{
-		auto& s = S();
-		std::scoped_lock lock(s.mutex);
-		s.progress.emplace_back(std::move(a_label), std::move(a_source));
-	}
-
-	void ForEachRunningProgress(const std::function<void(const std::string&, std::uint32_t, std::uint32_t)>& a_line)
-	{
-		std::vector<std::pair<std::string, std::function<std::pair<std::uint32_t, std::uint32_t>()>>> sources;
-		{
-			auto& s = S();
-			std::scoped_lock lock(s.mutex);
-			sources = s.progress;
-		}
-		for (const auto& [label, source] : sources) {
-			const auto [done, total] = source();
-			if (total != 0 && done < total)
-				a_line(label, done, total);
-		}
-	}
 }

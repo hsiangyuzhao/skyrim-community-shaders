@@ -14,7 +14,6 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
-#include "Utils/D3D.h"             // (54o) ShaderPrefetch
 #include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/LightRegistry.h"  // (S2.2a-fix F3) post-load-game pass, main thread
 #include "Utils/WorldThread.h"  // (54i) the plugin-load thread, the world thread's fallback
@@ -151,31 +150,21 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				auto shaderCache = globals::shaderCache;
 				shaderCache->menuLoaded = true;
-				while (shaderCache->IsCompiling() && !shaderCache->backgroundCompilation) {
-					std::this_thread::sleep_for(100ms);
-				}
+				// The game start's wait (as always: this handler, the skip key ends it). (54o) It covers every compile now: the engine shaders, the
+				// utility shaders recorded last session and the ray tracer's root signatures and pipeline states (queued at the render targets'
+				// creation, Hooks.cpp), all tasks of the one compile queue behind the one progress bar.
+				shaderCache->WaitForCompilation("Game start");
 
 				if (shaderCache->IsDiskCache()) {
 					shaderCache->WriteDiskCacheInfo();
 				}
 
-				// (54o) Runtime compiles counted by when they happen (Util::RuntimeCompile): this is the render thread; from here on a compile
-				// outside the precompile is a menu, loading or visible-frame compile. The recorded utility shaders start compiling into the disk
-				// cache on worker threads (Util::ShaderPrefetch), after the engine's own precompile above.
-				Util::RuntimeCompile::SetMainThread();
+				// (54o) Runtime compiles counted by when they happen (Util::RuntimeCompile). The main thread is the game's world / render thread, not
+				// this one (SE sends kDataLoaded from its data-loading thread): from here on a compile on it outside the precompile is a menu,
+				// loading or visible-frame compile.
+				Util::RuntimeCompile::SetMainThread(Util::LightRegistry::WorldThreadId());
 				Util::RuntimeCompile::SetDataLoaded();
 				Util::RuntimeCompile::SetLoadingProvider([]() { return globals::features::rayTracing.loaded && globals::features::rayTracing.CompileLoadingTimePublic(); });
-				RayTracingRT::Backend::psoHook = [](int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) {
-					Util::RuntimeCompile::Note(a_kind == 1 ? Util::RuntimeCompile::Kind::kD3D12RootSig : Util::RuntimeCompile::Kind::kD3D12Pso,
-						std::format("ray tracing {}", a_name ? a_name : ""), a_ms, a_diagnostic, a_background);
-				};
-				Util::RuntimeCompile::RegisterProgress("Utility shaders", []() {
-					return Util::ShaderPrefetch::Running() ? Util::ShaderPrefetch::Progress() : std::pair<std::uint32_t, std::uint32_t>{ 0u, 0u };
-				});
-				Util::RuntimeCompile::RegisterProgress("Ray tracing pipelines", []() {
-					return globals::features::rayTracing.loaded ? globals::features::rayTracing.PipelineProgress() : std::pair<std::uint32_t, std::uint32_t>{ 0u, 0u };
-				});
-				Util::ShaderPrefetch::Start();
 
 				globals::truePBR->DataLoaded();
 				for (auto* feature : Feature::GetFeatureList()) {

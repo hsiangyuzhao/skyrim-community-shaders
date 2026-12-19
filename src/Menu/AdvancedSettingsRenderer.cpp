@@ -629,6 +629,21 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 				ImGui::Text("  ([RuntimeCompile]); the F7 trace has the per-frame counts (cmp_* columns) and F12 the list.");
 			}
 		}
+		{
+			// (54o) One cache line for the one compile queue: each kind keeps the cache it has (D3D11 bytecode in the CS disk cache, D3D12
+			// pipelines in the graphics driver's cache).
+			using Kind = SIE::ShaderCompilationTask::Kind;
+			ImGui::TextUnformatted(std::format("Shader caches: engine + utility shaders (D3D11) in the CS disk cache (Data/ShaderCache, {}); ray tracing root signatures / "
+											   "pipelines (D3D12) in the graphics driver's own cache. This session: engine {} ({} failed), utility {} ({} failed), ray tracing {} ({} failed)",
+				shaderCache->IsDiskCache() ? "on" : "off", shaderCache->GetKindDone(Kind::Engine), shaderCache->GetKindFailed(Kind::Engine), shaderCache->GetKindDone(Kind::Utility),
+				shaderCache->GetKindFailed(Kind::Utility), shaderCache->GetKindDone(Kind::RayTracing), shaderCache->GetKindFailed(Kind::RayTracing))
+										   .c_str());
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Every compile is a task of one queue with one progress bar (\"Compiling Shaders\"). The D3D11 shaders are kept in the CS disk");
+				ImGui::Text("  cache (Data/ShaderCache); the ray tracing pipelines in the driver's cache, which the driver keeps per game");
+				ImGui::Text("  executable (a new driver starts it empty: the next game start compiles them again, behind the same bar).");
+			}
+		}
 		ImGui::TreePop();
 	}
 

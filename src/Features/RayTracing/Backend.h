@@ -1165,8 +1165,15 @@ namespace RayTracingRT
 		}
 		/// Per pipeline, after the start-up set was published (or made directly). Render thread.
 		[[nodiscard]] const std::vector<PsoTiming>& GetPsoTimings() const { return psoTimings_; }
-		/// Worker threads for the deferred start (0 = hardware threads / 2, at most 8). Tools only.
+		/// Worker threads for the deferred start (0 = hardware threads / 2, at most 8). Tools only (the plugin uses psoSubmit).
 		static void SetPipelineWorkers(std::uint32_t a_workers) { psoWorkerOverride_ = a_workers; }
+		/// (54o) The plugin's one compile queue (the ShaderCache's, SIE::ShaderCache::SubmitWork): every pipeline state of the deferred start (start-up set and the diagnostic
+		/// set) is handed over as one task (a_costMs: estimated from the bytecode size; a_run: makes it, on a queue worker). null (the tools): the
+		/// backend's own worker threads, as before.
+		static inline void (*psoSubmit)(double a_costMs, const char* a_name, std::function<void()> a_run) = nullptr;
+		/// (54o) The same queue for a root signature or pipeline state made on demand (CreateRootSig, CreatePso outside the deferred set): a task the
+		/// calling thread waits for. null (the tools): made on the calling thread.
+		static inline void (*psoRunNow)(const char* a_name, std::function<void()> a_run) = nullptr;
 		/// (54o) Every D3D12 compute pipeline state of the backend is made here (start-up set, and on demand: count, near-skip, debug tools,
 		/// self-test). a_name: for the log, the timings and the visible-frame compile counter.
 		HRESULT CreatePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso, const char* a_name);
@@ -3511,13 +3518,16 @@ namespace RayTracingRT
 			std::atomic<std::uint32_t> remaining{ 0 };
 			std::atomic<std::uint32_t> diagRemaining{ 0 };
 			std::atomic<bool> cancel{ false };
+			std::atomic<std::uint32_t> inFlight{ 0 };  // (54o) compile-queue tasks running now (CancelPsoWork waits for 0)
 			std::int64_t startQpc = 0;
 		};
 		bool psoRecording_ = false;
 		bool psoDeferred_ = false;  // jobs queued and running (or done) but not published
 		std::vector<PsoJob> psoJobs_;  // the queue while recording; moved into psoShared_ when the workers start
 		std::shared_ptr<PsoShared> psoShared_;
-		std::vector<std::thread> psoWorkers_;
+#ifndef SKYRIM
+		std::vector<std::thread> psoWorkers_;  // (54o) the tools only (the plugin's pipeline states are tasks of the ShaderCache's compile queue)
+#endif
 		StartTimings startTimings_{};
 		std::vector<PsoTiming> psoTimings_;
 		bool psoStartupSet_ = false;  // inside CreatePipeline (direct or recording): creations belong to the start-up set
@@ -3525,7 +3535,14 @@ namespace RayTracingRT
 		[[nodiscard]] bool PsoPresent(const ComPtr<ID3D12PipelineState>& a_pso) const { return a_pso || psoRecording_; }
 		void StartPsoWorkers();
 		void StopPsoWorkers();  // cancel and join (render thread; Shutdown)
-		static void PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index);
+		void CancelPsoWork();   // (54o) cancel; join the own workers, wait for the compile queue's tasks in flight
+#ifndef SKYRIM
+		static void PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index);  // (54o) the tools only
+#endif
+		static void RunPsoJob(PsoShared& a_shared, std::size_t a_index, std::uint32_t a_worker);
+		static void RunQueuedPsoJob(const std::shared_ptr<PsoShared>& a_shared, std::size_t a_index);
+		/// (54o) The estimated cold driver compile time per KB of DXIL (the development machine: pointAlpha 0.73 MB in 40.7 s serial).
+		static constexpr double kPsoMsPerKb = 55.0;
 		void QueueDiagnosticPsos();
 		void PollDiagnosticPsos();
 		bool TakeBankedPso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso);

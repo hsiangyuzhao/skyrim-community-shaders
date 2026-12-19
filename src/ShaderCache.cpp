@@ -2,10 +2,12 @@
 
 #include <d3dcompiler.h>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <set>
 
 #include "Deferred.h"
+#include "Menu.h"  // (54o) the skip key (WaitForCompilation)
 #include "State.h"
 #include "Utils/CompileDedupe.h"
 #include "Utils/FrameTrace.h"
@@ -2685,7 +2687,10 @@ namespace SIE
 				Util::WorldTiming::AddMiss(missStart);
 		} else {
 			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
-			auto* made = MakeAndAddVertexShader(shader, descriptor);
+			// (54o) Enable Async off: still a task of the compile queue (counted in the bar), and this caller waits for it, as it always did.
+			RE::BSGraphics::VertexShader* made = nullptr;
+			RunWork(ShaderCompilationTask::Kind::Engine, std::format("{} vertex {:08X}", shader.fxpFilename, descriptor),
+				[&]() { made = MakeAndAddVertexShader(shader, descriptor); return made != nullptr; });
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
 			return made;
@@ -2746,7 +2751,10 @@ namespace SIE
 				Util::WorldTiming::AddMiss(missStart);
 		} else {
 			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
-			auto* made = MakeAndAddPixelShader(shader, descriptor);
+			// (54o) Enable Async off: still a task of the compile queue (counted in the bar), and this caller waits for it, as it always did.
+			RE::BSGraphics::PixelShader* made = nullptr;
+			RunWork(ShaderCompilationTask::Kind::Engine, std::format("{} pixel {:08X}", shader.fxpFilename, descriptor),
+				[&]() { made = MakeAndAddPixelShader(shader, descriptor); return made != nullptr; });
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
 			return made;
@@ -2795,7 +2803,11 @@ namespace SIE
 			compilationSet.Add({ ShaderClass::Compute, shader, descriptor });
 		} else {
 			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
-			return MakeAndAddComputeShader(shader, descriptor);
+			// (54o) Enable Async off: still a task of the compile queue (counted in the bar), and this caller waits for it, as it always did.
+			RE::BSGraphics::ComputeShader* made = nullptr;
+			RunWork(ShaderCompilationTask::Kind::Engine, std::format("{} compute {:08X}", shader.fxpFilename, descriptor),
+				[&]() { made = MakeAndAddComputeShader(shader, descriptor); return made != nullptr; });
+			return made;
 		}
 
 		return nullptr;
@@ -3086,7 +3098,77 @@ namespace SIE
 
 	bool ShaderCache::IsCompiling()
 	{
-		return compilationSet.totalTasks && compilationSet.completedTasks + compilationSet.failedTasks < compilationSet.totalTasks;
+		// (54o) Every kind of task: the engine shaders by the counts as before, the other kinds also by their own outstanding count (a Clear
+		// resets the counts but never drops them).
+		return (compilationSet.totalTasks && compilationSet.completedTasks + compilationSet.failedTasks < compilationSet.totalTasks) ||
+		       compilationSet.workOutstanding.load() != 0;
+	}
+
+	namespace
+	{
+		thread_local bool t_compileThread = false;  // (54o) one of the pool's compile threads
+	}
+
+	bool ShaderCache::OnCompileThread() { return t_compileThread; }
+
+	void ShaderCache::SubmitWork(ShaderCompilationTask::Kind a_kind, std::string a_name, double a_costMs, std::function<bool()> a_run)
+	{
+		auto work = std::make_shared<ShaderCompilationTask::Work>();
+		work->run = std::move(a_run);
+		work->name = std::move(a_name);
+		work->costMs = a_costMs;
+		compilationSet.AddWork(ShaderCompilationTask(a_kind, std::move(work)));
+	}
+
+	bool ShaderCache::RunWork(ShaderCompilationTask::Kind a_kind, std::string a_name, std::function<bool()> a_run)
+	{
+		if (t_compileThread) {
+			// A compile thread waiting for a queued task could hold the last free slot: it runs here (and is counted as one task).
+			bool ok = false;
+			try {
+				ok = a_run && a_run();
+			} catch (...) {
+				ok = false;
+			}
+			compilationSet.CountInline(a_kind, ok);
+			return ok;
+		}
+		auto work = std::make_shared<ShaderCompilationTask::Work>();
+		work->run = std::move(a_run);
+		work->name = std::move(a_name);
+		work->urgent = true;
+		compilationSet.AddWork(ShaderCompilationTask(a_kind, work));
+		std::unique_lock lock(work->mutex);
+		work->cv.wait(lock, [&]() { return work->done; });
+		return work->ok;
+	}
+
+	double ShaderCache::WaitForCompilation(const char* a_what)
+	{
+		if (backgroundCompilation || !IsCompiling())
+			return 0.0;
+		const auto t0 = std::chrono::steady_clock::now();
+		logger::info("[Precompile] {}: waiting for the shader compilation ({} of {} tasks done; the skip key goes on without it)", a_what,
+			GetCompletedTasks() + GetFailedTasks(), GetTotalTasks());
+		const auto key = static_cast<int>(Menu::GetSingleton()->GetSettings().SkipCompilationKey);
+		bool keyWasDown = key != 0 && (GetAsyncKeyState(key) & 0x8000) != 0;
+		while (IsCompiling() && !backgroundCompilation) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			if (key != 0) {
+				const bool down = (GetAsyncKeyState(key) & 0x8000) != 0;
+				DWORD pid = 0;
+				if (HWND window = GetForegroundWindow())
+					GetWindowThreadProcessId(window, &pid);
+				if (down && !keyWasDown && pid == GetCurrentProcessId()) {
+					backgroundCompilation = true;  // the skip key, as the menu's handler does it
+					logger::info("[Precompile] {}: the skip key: the rest compiles in the background", a_what);
+				}
+				keyWasDown = down;
+			}
+		}
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+		logger::info("[Precompile] {}: waited {:.0f} ms ({})", a_what, ms, IsCompiling() ? "skipped; the rest compiles in the background" : "all compiled");
+		return ms;
 	}
 
 	bool ShaderCache::IsEnabled() const
@@ -3680,42 +3762,82 @@ namespace SIE
 		}
 
 		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-		task.Perform();
+		t_compileThread = true;  // (54o) RunWork from here runs at once
+		const bool ok = task.Perform();
 
 		if (stoken.stop_requested()) {
 			return;
 		}
 
-		compilationSet.Complete(task);
+		compilationSet.Complete(task, ok);
 	}
 
 	ShaderCompilationTask::ShaderCompilationTask(ShaderClass aShaderClass,
 		const RE::BSShader& aShader,
 		uint32_t aDescriptor) :
 		shaderClass(aShaderClass),
-		shader(aShader), descriptor(aDescriptor)
+		shader(&aShader), descriptor(aDescriptor)
 	{}
 
-	void ShaderCompilationTask::Perform() const
+	ShaderCompilationTask::ShaderCompilationTask(Kind a_kind, std::shared_ptr<Work> a_work) :
+		kind(a_kind), work(std::move(a_work))
 	{
-		if (shaderClass == ShaderClass::Vertex) {
-			ShaderCache::Instance().MakeAndAddVertexShader(shader, descriptor);
-		} else if (shaderClass == ShaderClass::Pixel) {
-			ShaderCache::Instance().MakeAndAddPixelShader(shader, descriptor);
-		} else if (shaderClass == ShaderClass::Compute) {
-			ShaderCache::Instance().MakeAndAddComputeShader(shader, descriptor);
+		static std::atomic<uint64_t> nextWorkId{ 1 };
+		workId = nextWorkId.fetch_add(1, std::memory_order_relaxed);
+	}
+
+	bool ShaderCompilationTask::Perform() const
+	{
+		if (work) {
+			// (54o) A Utility / RayTracing task (or an engine shader a caller waits for with Enable Async off).
+			bool ok = false;
+			try {
+				ok = work->run && work->run();
+			} catch (const std::exception& e) {
+				logger::warn("[Precompile] {} threw: {}", work->name, e.what());
+			} catch (...) {
+				logger::warn("[Precompile] {} threw", work->name);
+			}
+			return ok;
 		}
+		if (shaderClass == ShaderClass::Vertex) {
+			return ShaderCache::Instance().MakeAndAddVertexShader(*shader, descriptor) != nullptr;
+		} else if (shaderClass == ShaderClass::Pixel) {
+			return ShaderCache::Instance().MakeAndAddPixelShader(*shader, descriptor) != nullptr;
+		} else if (shaderClass == ShaderClass::Compute) {
+			return ShaderCache::Instance().MakeAndAddComputeShader(*shader, descriptor) != nullptr;
+		}
+		return false;
 	}
 
 	size_t ShaderCompilationTask::GetId() const
 	{
-		return descriptor + (static_cast<size_t>(shader.shaderType.underlying()) << 32) +
+		if (work)
+			return (static_cast<size_t>(1) << 63) | workId;  // (54o) engine ids stay below bit 62 (class << 60, class <= 2)
+		return descriptor + (static_cast<size_t>(shader->shaderType.underlying()) << 32) +
 		       (static_cast<size_t>(shaderClass) << 60);
 	}
 
 	std::string ShaderCompilationTask::GetString() const
 	{
-		return SIE::SShaderCache::GetShaderString(shaderClass, shader, descriptor, true);
+		if (work)
+			return work->name;
+		return SIE::SShaderCache::GetShaderString(shaderClass, *shader, descriptor, true);
+	}
+
+	double ShaderCompilationTask::EstimateCostMs() const
+	{
+		// (54o) Only the order uses it: the queue takes the largest first across every kind (longest-processing-time order: the shortest
+		// wall time when every task must finish). The work's own estimate (ray tracing: from the bytecode size); engine shaders: rough fxc times of
+		// a cold cache (Lighting pixel shaders are the longest D3D11 compiles by far). A disk-cache hit costs milliseconds whatever the estimate.
+		if (work)
+			return work->costMs;
+		const auto type = shader->shaderType.get();
+		if (shaderClass == ShaderClass::Pixel)
+			return type == RE::BSShader::Type::Lighting ? 3000.0 : (type == RE::BSShader::Type::Water || type == RE::BSShader::Type::Effect) ? 1200.0 : 600.0;
+		if (shaderClass == ShaderClass::Vertex)
+			return type == RE::BSShader::Type::Lighting ? 600.0 : 300.0;
+		return 500.0;
 	}
 
 	bool ShaderCompilationTask::operator==(const ShaderCompilationTask& other) const
@@ -3723,18 +3845,39 @@ namespace SIE
 		return GetId() == other.GetId();
 	}
 
+	std::unordered_set<ShaderCompilationTask>::iterator CompilationSet::PickLocked()
+	{
+		auto best = availableTasks.end();
+		double bestCost = -1.0;
+		for (auto it = availableTasks.begin(); it != availableTasks.end(); ++it) {
+			if (it->GetKind() == ShaderCompilationTask::Kind::RayTracing && !it->IsUrgent() && rayTracingInProgress >= kMaxParallelPipelines)
+				continue;
+			const double cost = it->IsUrgent() ? std::numeric_limits<double>::max() : it->EstimateCostMs();
+			if (cost > bestCost) {
+				bestCost = cost;
+				best = it;
+			}
+		}
+		return best;
+	}
+
 	std::optional<ShaderCompilationTask> CompilationSet::WaitTake(std::stop_token stoken)
 	{
 		std::unique_lock lock(compilationMutex);
 		auto shaderCache = globals::shaderCache;
+		auto picked = availableTasks.end();
 		if (!conditionVariable.wait(
 				lock, stoken,
-				[this, &shaderCache]() { return !availableTasks.empty() &&
-			                                    // check against all tasks in queue to trickle the work. It cannot be the active tasks count because the thread pool itself is maximum.
-			                                    // (44j) The management loop is no longer a pool task, so "<" keeps exactly N compiles in flight
-			                                    // (before: "<=" with the manager counted, i.e. N compiles plus the manager on N+1 pool threads).
-			                                    (int)shaderCache->compilationPool.get_tasks_total() <
-			                                        (!shaderCache->backgroundCompilation ? shaderCache->compilationThreadCount : shaderCache->backgroundCompilationThreadCount); })) {
+				[this, &shaderCache, &picked]() {
+					// check against all tasks in queue to trickle the work. It cannot be the active tasks count because the thread pool itself is maximum.
+					// (44j) The management loop is no longer a pool task, so "<" keeps exactly N compiles in flight
+					// (before: "<=" with the manager counted, i.e. N compiles plus the manager on N+1 pool threads).
+					if (availableTasks.empty() || (int)shaderCache->compilationPool.get_tasks_total() >=
+														(!shaderCache->backgroundCompilation ? shaderCache->compilationThreadCount : shaderCache->backgroundCompilationThreadCount))
+						return false;
+					picked = PickLocked();  // (54o) urgent first, then the largest; a ray tracing pipeline only below its cap
+					return picked != availableTasks.end();
+				})) {
 			/*Woke up because of a stop request. */
 			return std::nullopt;
 		}
@@ -3742,8 +3885,10 @@ namespace SIE
 			QueryPerformanceCounter(&lastReset);
 			lastCalculation = lastReset;
 		}
-		auto node = availableTasks.extract(availableTasks.begin());
+		auto node = availableTasks.extract(picked);
 		auto& task = node.value();
+		if (task.GetKind() == ShaderCompilationTask::Kind::RayTracing && !task.IsUrgent())
+			++rayTracingInProgress;
 		tasksInProgress.insert(std::move(node));
 		return task;
 	}
@@ -3755,19 +3900,47 @@ namespace SIE
 		auto processedIt = processedTasks.find(task);
 		if (inProgressIt == tasksInProgress.end() && processedIt == processedTasks.end() && !globals::shaderCache->GetCompletedShader(task)) {
 			auto [availableIt, wasAdded] = availableTasks.insert(task);
-			lock.unlock();
 			if (wasAdded) {
-				conditionVariable.notify_one();
-				totalTasks++;
+				totalTasks++;  // (54o) counted before a compile thread can take it (it was counted after the notify)
+				kindTotal[static_cast<size_t>(ShaderCompilationTask::Kind::Engine)]++;
 			}
+			lock.unlock();
+			if (wasAdded)
+				conditionVariable.notify_one();
 		}
 	}
 
-	void CompilationSet::Complete(const ShaderCompilationTask& task)
+	void CompilationSet::AddWork(const ShaderCompilationTask& task)
+	{
+		// (54o) A Utility / RayTracing task (or a waited-for engine shader): its id is unique, so it is always new.
+		{
+			std::scoped_lock lock(compilationMutex);
+			availableTasks.insert(task);
+			totalTasks++;
+			kindTotal[static_cast<size_t>(task.GetKind())]++;
+			workOutstanding++;
+		}
+		conditionVariable.notify_all();  // the urgent one may be the only task a free slot may take
+	}
+
+	void CompilationSet::CountInline(ShaderCompilationTask::Kind a_kind, bool a_ok)
+	{
+		std::scoped_lock lock(compilationMutex);
+		totalTasks++;
+		completedTasks++;
+		kindTotal[static_cast<size_t>(a_kind)]++;
+		kindDone[static_cast<size_t>(a_kind)]++;
+		if (!a_ok)
+			kindFailed[static_cast<size_t>(a_kind)]++;
+	}
+
+	void CompilationSet::Complete(const ShaderCompilationTask& task, bool a_ok)
 	{
 		auto& cache = ShaderCache::Instance();
 		auto key = task.GetString();
-		auto shaderBlob = cache.GetCompletedShader(task);
+		const auto& work = task.GetWork();
+		// An engine shader is judged by its blob, as before; other work by its own result.
+		const bool succeeded = work ? a_ok : cache.GetCompletedShader(task) != nullptr;
 
 		bool shouldLogCompletion = false;
 		double completionTimeMs = 0.0;
@@ -3777,13 +3950,26 @@ namespace SIE
 			std::scoped_lock lock(compilationMutex);
 
 			// Update task counters
-			if (shaderBlob) {
+			const auto kindIndex = static_cast<size_t>(task.GetKind());
+			kindDone[kindIndex]++;
+			if (succeeded) {
 				logger::debug("Compiling Task succeeded: {}", key);
 				completedTasks++;
+			} else if (work) {
+				// (54o) Not an engine shader: counted done (the bar moves on), failed per kind; its owner reports it (the error banner is the
+				// engine shaders').
+				logger::debug("Compiling Task failed: {}", key);
+				completedTasks++;
+				kindFailed[kindIndex]++;
 			} else {
 				logger::debug("Compiling Task failed: {}", key);
 				failedTasks++;
+				kindFailed[kindIndex]++;
 			}
+			if (work)
+				workOutstanding--;
+			if (task.GetKind() == ShaderCompilationTask::Kind::RayTracing && !task.IsUrgent() && rayTracingInProgress > 0)
+				--rayTracingInProgress;
 
 			// Update timing
 			LARGE_INTEGER now;
@@ -3799,8 +3985,17 @@ namespace SIE
 			}
 
 			// Update task tracking
-			processedTasks.insert(task);
+			if (!work)
+				processedTasks.insert(task);  // (54o) work ids are never reused: nothing to dedupe against
 			tasksInProgress.erase(task);
+		}
+
+		if (work) {
+			// (54o) A caller waiting for it (RunWork) goes on now.
+			std::scoped_lock workLock(work->mutex);
+			work->ok = a_ok;
+			work->done = true;
+			work->cv.notify_all();
 		}
 
 		// Log completion outside the lock
@@ -3813,6 +4008,9 @@ namespace SIE
 				compiledTasks.load(), contentStoreHitTasks.load(), contentDedupeTasks.load(), diskHitTasks.load(), failedTasks.load(),
 				!globals::shaderCache->backgroundCompilation ? globals::shaderCache->compilationThreadCount : globals::shaderCache->backgroundCompilationThreadCount,
 				globals::shaderCache->backgroundCompilation ? " (background)" : "");
+			// (54o) Per kind of task in the one queue.
+			logger::info("Shader compile summary by kind: engine shaders {} ({} failed), utility shaders {} ({} failed), ray tracing root signatures / pipelines {} ({} failed)",
+				kindDone[0].load(), kindFailed[0].load(), kindDone[1].load(), kindFailed[1].load(), kindDone[2].load(), kindFailed[2].load());
 			// (46j, B0) Per shader type: where the time went. Thread time summed over the workers, so it can exceed the wall time.
 			for (size_t index = 0; index < typeStats.size(); ++index) {
 				const auto& stats = typeStats[index];
@@ -3828,16 +4026,39 @@ namespace SIE
 			compileDedupe.Clear();
 		}
 
-		conditionVariable.notify_one();
+		conditionVariable.notify_all();  // (54o) a slot, and maybe a ray tracing pipeline slot, came free
 	}
 
 	void CompilationSet::Clear()
 	{
 		std::scoped_lock lock(compilationMutex);
+		// (54o) The Utility / RayTracing tasks are not entries of this cache: a Clear (a shader edit, a cleared cache) never drops them (callers
+		// wait for them; the ray tracer counts them down). They stay queued / in progress and are the new totals.
+		std::vector<ShaderCompilationTask> keptAvailable, keptInProgress;
+		for (const auto& t : availableTasks)
+			if (t.GetWork())
+				keptAvailable.push_back(t);
+		for (const auto& t : tasksInProgress)
+			if (t.GetWork())
+				keptInProgress.push_back(t);
 		availableTasks.clear();
 		tasksInProgress.clear();
 		processedTasks.clear();
-		totalTasks = 0;
+		for (auto& k : kindTotal)
+			k = 0;
+		for (auto& k : kindDone)
+			k = 0;
+		for (auto& k : kindFailed)
+			k = 0;
+		for (auto& t : keptAvailable) {
+			kindTotal[static_cast<size_t>(t.GetKind())]++;
+			availableTasks.insert(std::move(t));
+		}
+		for (auto& t : keptInProgress) {
+			kindTotal[static_cast<size_t>(t.GetKind())]++;
+			tasksInProgress.insert(std::move(t));
+		}
+		totalTasks = availableTasks.size() + tasksInProgress.size();
 		completedTasks = 0;
 		failedTasks = 0;
 		cacheHitTasks = 0;

@@ -707,6 +707,30 @@ struct BSShaderRenderTargets_Create
 		func();
 		globals::ReInit();
 		globals::state->Setup();
+		// (54o) The game start's compile work goes into the ShaderCache's compile queue here (the one queue: its compile threads, its counts,
+		// its "Compiling Shaders" bar), on the render thread, before the main menu: the utility shaders recorded last session and the ray tracer's
+		// root signatures and pipeline states, alongside the engine shaders the game loads. The game start (kDataLoaded) waits for all of it.
+		static bool queued = false;
+		if (!queued) {
+			queued = true;
+			// The ray tracer's creations: counted (Util::RuntimeCompile) and run as tasks of the queue (the backend has no threads of its own here).
+			RayTracingRT::Backend::psoHook = [](int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) {
+				Util::RuntimeCompile::Note(a_kind == 1 ? Util::RuntimeCompile::Kind::kD3D12RootSig : Util::RuntimeCompile::Kind::kD3D12Pso,
+					std::format("ray tracing {}", a_name ? a_name : ""), a_ms, a_diagnostic, a_background);
+			};
+			RayTracingRT::Backend::psoSubmit = [](double a_costMs, const char* a_name, std::function<void()> a_run) {
+				globals::shaderCache->SubmitWork(SIE::ShaderCompilationTask::Kind::RayTracing, std::format("ray tracing {}", a_name ? a_name : ""), a_costMs,
+					[run = std::move(a_run)]() { run(); return true; });
+			};
+			RayTracingRT::Backend::psoRunNow = [](const char* a_name, std::function<void()> a_run) {
+				globals::shaderCache->RunWork(SIE::ShaderCompilationTask::Kind::RayTracing, std::format("ray tracing {}", a_name ? a_name : ""),
+					[&a_run]() { a_run(); return true; });
+			};
+			logger::info("[Precompile] Game start: queueing the utility shaders and the ray tracer's start (thread {})", GetCurrentThreadId());
+			Util::ShaderPrefetch::Start();
+			if (globals::features::rayTracing.loaded)
+				globals::features::rayTracing.StartBackendEarly("the game start");
+		}
 	}
 	static inline REL::Relocation<decltype(thunk)> func;
 };
@@ -1139,28 +1163,30 @@ namespace Hooks
 				pacer.marginMs = upscaling.settings.reflexPacerMarginMs;
 				// (46p) Precompile Lazy Shaders (always, 47m): once, on the first main-menu or loading-screen frame (the main thread,
 				// before this frame renders): the deferred composite variants, screen-space shadows' edge pass, ray tracing's D3D11 passes.
-				// (54o) One precompile for every feature (Feature::PrecompileLazy), counted by Util::RuntimeCompile as precompile work:
-				//   1. the ray tracer's D3D12 start begins at once (its pipeline states compile on worker threads; overlay "Ray tracing pipelines");
-				//   2. the getters run once Util::CompileShader's recorded requests are in the disk cache (worker threads since kDataLoaded; overlay
-				//      "Utility shaders"): on a later main-menu frame (no frame blocks), or behind a loading screen (waited for, counted);
-				//   3. again once per loading screen (settings changed after the main menu).
+				// (54o) One precompile for every feature (Feature::PrecompileLazy), counted by Util::RuntimeCompile as precompile work. Every compile
+				// is a task of the ShaderCache's compile queue with one waiting rule: the game start waited for it (kDataLoaded) unless the skip key
+				// was pressed; a main-menu frame never waits (the getters run on a later one), and a loading screen waits for what is left unless the
+				// skip key was pressed (then the old fallbacks: async engine shaders, ray tracing when ready). Again once per loading screen.
 				static bool precompiled = false;
 				static bool loadingSeen = false;
 				if (auto* ui = globals::game::ui) {
 					const bool mainMenu = ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
 					const bool loadingMenu = ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
 					if ((mainMenu || loadingMenu) && globals::features::rayTracing.loaded)
-						globals::features::rayTracing.StartBackendAtMainMenu();
+						globals::features::rayTracing.StartBackendEarly(mainMenu ? "the main menu" : "a loading screen");  // not started at the game start
 					const bool loadingEdge = loadingMenu && !loadingSeen;
 					loadingSeen = loadingMenu;
 					const bool firstRun = !precompiled && (mainMenu || loadingMenu);
 					if (firstRun || (precompiled && loadingEdge)) {
 						bool run = true;
-						if (Util::ShaderPrefetch::Running()) {
-							if (loadingMenu)
-								Util::RuntimeCompile::NotePsoWait(Util::ShaderPrefetch::Wait(), "the utility shaders' background precompile");
-							else
-								run = false;  // a later main-menu frame
+						if (globals::shaderCache->IsCompiling()) {
+							if (loadingMenu) {
+								const double waited = globals::shaderCache->WaitForCompilation("Loading screen");
+								if (waited > 0.0)
+									Util::RuntimeCompile::NotePsoWait(waited, "the shader compile queue (loading screen)");
+							} else if (Util::ShaderPrefetch::Running()) {
+								run = false;  // a later main-menu frame (only after the skip key: the game start waited otherwise)
+							}
 						}
 						if (run) {
 							precompiled = true;

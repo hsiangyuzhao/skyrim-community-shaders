@@ -162,10 +162,19 @@ namespace RayTracingRT
 		// is reused instead of starting another.
 		if (!SelfTestBusy()) {
 			auto state = std::make_shared<SelfTestLazyState>();
-			std::thread([state, job = SelfTestLazyJob()]() {
+			auto lazy = [state, job = SelfTestLazyJob()]() {
 				state->items = job();
 				state->done.store(true, std::memory_order_release);
-			}).detach();
+			};
+			if (psoSubmit)
+				psoSubmit(1000.0, "ray tracing self-test pipelines", std::move(lazy));  // (54o) the plugin: a task of the one compile queue
+#ifndef SKYRIM
+			else
+				std::thread(std::move(lazy)).detach();  // the tools (screplay selftest-device): a thread of their own
+#else
+			else
+				lazy();  // the plugin always sets psoSubmit (Hooks.cpp); should it not: here
+#endif
 			selfTestLazy_ = std::move(state);
 		}
 		report.lazyPending = true;

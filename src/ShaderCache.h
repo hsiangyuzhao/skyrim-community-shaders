@@ -1,6 +1,10 @@
 #pragma once
 
 #include <BS_thread_pool.hpp>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <efsw/efsw.hpp>
 #include <d3dcommon.h>
 #include <thread>
@@ -221,19 +225,50 @@ namespace SIE
 			Failed,
 			Completed
 		};
+		/// (54o) What a task of the compile queue compiles. The queue is this cache's own (CompilationSet, compilationPool, the management
+		/// thread, the completed / total counts, the "Compiling Shaders" bar): every compile of the plugin is one of its tasks.
+		enum class Kind : uint8_t
+		{
+			Engine,      // a permutation of an engine shader (Lighting, Water, Effect, ...)
+			Utility,     // a feature's own shader (Util::CompileShader, its recorded requests, AsyncComputeShader)
+			RayTracing,  // a D3D12 root signature or pipeline state of the ray tracer
+			Count
+		};
+		/// (54o) The work of a task that is not an engine shader. run returns success; a caller that waits for it (RunWork) is woken by done.
+		struct Work
+		{
+			std::function<bool()> run;
+			std::string name;
+			double costMs = 0.0;
+			bool urgent = false;  // a caller waits for it: taken before any other queued task
+			std::mutex mutex;
+			std::condition_variable cv;
+			bool done = false;
+			bool ok = false;
+		};
 		ShaderCompilationTask(ShaderClass shaderClass, const RE::BSShader& shader,
 			uint32_t descriptor);
-		void Perform() const;
+		ShaderCompilationTask(Kind a_kind, std::shared_ptr<Work> a_work);
+		/// Runs the task (a compile thread of the pool); false = it failed.
+		bool Perform() const;
 
 		size_t GetId() const;
 		std::string GetString() const;
+		/// (54o) The estimated compile time (ms): the queue takes the largest first (urgent work before everything).
+		double EstimateCostMs() const;
+		Kind GetKind() const { return kind; }
+		bool IsUrgent() const { return work && work->urgent; }
+		const std::shared_ptr<Work>& GetWork() const { return work; }
 
 		bool operator==(const ShaderCompilationTask& other) const;
 
 	protected:
-		ShaderClass shaderClass;
-		const RE::BSShader& shader;
-		uint32_t descriptor;
+		ShaderClass shaderClass = ShaderClass::Total;
+		const RE::BSShader* shader = nullptr;
+		uint32_t descriptor = 0;
+		Kind kind = Kind::Engine;
+		std::shared_ptr<Work> work;  // (54o) Utility / RayTracing
+		uint64_t workId = 0;
 	};
 }
 
@@ -267,8 +302,13 @@ namespace SIE
 
 		std::optional<ShaderCompilationTask> WaitTake(std::stop_token stoken);
 		void Add(const ShaderCompilationTask& task);
-		void Complete(const ShaderCompilationTask& task);
+		/// (54o) A task that is not an engine shader (a Utility or RayTracing Kind).
+		void AddWork(const ShaderCompilationTask& task);
+		/// (54o) a_ok: what Perform returned (the work's own result; an engine shader is judged by its blob, as before).
+		void Complete(const ShaderCompilationTask& task, bool a_ok = true);
 		void Clear();
+		/// (54o) A Utility / RayTracing task that ran at once on a compile thread (RunWork from a compile thread): counted as one queued and done.
+		void CountInline(ShaderCompilationTask::Kind a_kind, bool a_ok);
 		std::string GetHumanTime(double a_totalMs);
 		double GetEta();
 		std::string GetStatsString(bool a_timeOnly = false, bool a_elapsedOnly = false);
@@ -280,6 +320,15 @@ namespace SIE
 		std::atomic<uint64_t> compiledTasks = 0;         // (44j) actually ran the compiler
 		std::atomic<uint64_t> contentStoreHitTasks = 0;  // (44j) restored from the persistent content store
 		std::atomic<uint64_t> contentDedupeTasks = 0;    // (44j) shared an identical compile from this session
+		// (54o) Per kind of task (the small text under the bar), and the Utility / RayTracing tasks not done yet (a Clear keeps them).
+		static constexpr size_t kKinds = static_cast<size_t>(ShaderCompilationTask::Kind::Count);
+		std::array<std::atomic<uint64_t>, kKinds> kindTotal{};
+		std::array<std::atomic<uint64_t>, kKinds> kindDone{};
+		std::array<std::atomic<uint64_t>, kKinds> kindFailed{};
+		std::atomic<uint64_t> workOutstanding = 0;
+		/// (54o) At most this many ray tracing pipeline states compile at once: the driver's compiles slow each other down (measured, see the
+		/// b-onequeue report); the other slots take other tasks meanwhile.
+		static constexpr uint32_t kMaxParallelPipelines = 4;
 		std::mutex compilationMutex;
 
 		/** @brief (46j, B0) Where one shader type's compile-run time went; times are thread time summed over workers. */
@@ -304,6 +353,10 @@ namespace SIE
 		std::unordered_set<ShaderCompilationTask> tasksInProgress;
 		std::unordered_set<ShaderCompilationTask> processedTasks;  // completed or failed
 		std::condition_variable_any conditionVariable;
+		uint32_t rayTracingInProgress = 0;  // (54o) under compilationMutex
+		/// (54o) Under compilationMutex: the next task to take (urgent first, then the largest estimated cost; a ray tracing pipeline only
+		/// below kMaxParallelPipelines), or end().
+		std::unordered_set<ShaderCompilationTask>::iterator PickLocked();
 	};
 
 	struct ShaderCacheResult
@@ -369,6 +422,20 @@ namespace SIE
 		inline static bool IsShaderSourceAvailable(const RE::BSShader& shader);
 
 		bool IsCompiling();
+		/// (54o) The one compile queue's entry for compile work that is not an engine shader (a feature's own shaders, the ray tracer's root
+		/// signatures and pipeline states): a task of this cache's queue, on its compile threads, in its counts and its progress bar.
+		void SubmitWork(ShaderCompilationTask::Kind a_kind, std::string a_name, double a_costMs, std::function<bool()> a_run);
+		/// (54o) Same, and the caller waits for it (it is taken before every other queued task); on a compile thread it runs at once.
+		bool RunWork(ShaderCompilationTask::Kind a_kind, std::string a_name, std::function<bool()> a_run);
+		/// (54o) The waiting rule of the game start (the kDataLoaded handler), also behind a loading screen: while anything is compiling,
+		/// unless the skip key was pressed (backgroundCompilation; the key is read here too: a wait on the main thread stops the game's own
+		/// input handling). Returns the ms waited.
+		double WaitForCompilation(const char* a_what);
+		/// (54o) The calling thread is one of the compile threads.
+		static bool OnCompileThread();
+		uint64_t GetKindTotal(ShaderCompilationTask::Kind a_kind) { return compilationSet.kindTotal[static_cast<size_t>(a_kind)]; }
+		uint64_t GetKindDone(ShaderCompilationTask::Kind a_kind) { return compilationSet.kindDone[static_cast<size_t>(a_kind)]; }
+		uint64_t GetKindFailed(ShaderCompilationTask::Kind a_kind) { return compilationSet.kindFailed[static_cast<size_t>(a_kind)]; }
 		bool IsEnabled() const;
 		void SetEnabled(bool value);
 		bool IsAsync() const;

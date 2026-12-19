@@ -342,7 +342,6 @@ void RayTracing::LoadSettings(json& o_json)
 			}
 		};
 		settings.CellEventMs = read("CellEventMs", defaults.CellEventMs);
-		settings.StartAtMainMenu = read("StartAtMainMenu", defaults.StartAtMainMenu);  // (54o)
 		settings.PointLightsBeamSoftness = read("PointLightsBeamSoftness", defaults.PointLightsBeamSoftness);  // (46o)
 		// (53b) "Lights Without a Visible Flame" fixed at Soft: "PointLightsFlameless" / "PointLightsMeshless" are ignored.
 		// (46t) RTAO ((47n) Fine Detail, Normal-Guided Filter, Single Long Ray, Character Self-Occlusion Fix and Smooth Normals v2
@@ -733,7 +732,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json = settings;
 	// (46n) Outside the macro (it takes at most 64 members).
 	o_json["CellEventMs"] = settings.CellEventMs;
-	o_json["StartAtMainMenu"] = settings.StartAtMainMenu;  // (54o)
 	o_json["PointLightsBeamSoftness"] = settings.PointLightsBeamSoftness;  // (46o)
 	// (53b) PointLightsFlameless / PointLightsMeshless: fixed at Soft, not written.
 	o_json["AODetailStrength"] = settings.AODetailStrength;  // (46t)

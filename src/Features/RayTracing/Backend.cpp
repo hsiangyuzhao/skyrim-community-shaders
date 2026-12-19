@@ -182,7 +182,13 @@ namespace RayTracingRT
 		}
 		const std::int64_t t0 = QpcNow();
 		o_pso.Reset();
-		const HRESULT hr = device_->CreateComputePipelineState(&a_desc, IID_PPV_ARGS(&o_pso));  // RT_PSO_HELPER
+		HRESULT hr = E_FAIL;
+		// (54o) In the plugin a task of the one compile queue (the ShaderCache's), which this thread waits for; the tools make it here.
+		auto make = [&]() { hr = device_->CreateComputePipelineState(&a_desc, IID_PPV_ARGS(&o_pso)); };  // RT_PSO_HELPER
+		if (psoRunNow)
+			psoRunNow(a_name ? a_name : "pipeline state", make);
+		else
+			make();
 		const double ms = QpcToMs(QpcNow() - t0);
 		if (psoStartupSet_) {
 			psoTimings_.push_back({ a_name ? a_name : "", a_desc.CS.BytecodeLength, ms, hr, 0u });
@@ -204,17 +210,42 @@ namespace RayTracingRT
 			return E_FAIL;
 		const std::int64_t t0 = QpcNow();
 		o_root.Reset();
-		const HRESULT hr = device_->CreateRootSignature(0, a_blob->GetBufferPointer(), a_blob->GetBufferSize(), IID_PPV_ARGS(&o_root));  // RT_PSO_HELPER
+		HRESULT hr = E_FAIL;
+		// (54o) In the plugin a task of the one compile queue (the ShaderCache's), which this thread waits for; the tools make it here.
+		auto make = [&]() { hr = device_->CreateRootSignature(0, a_blob->GetBufferPointer(), a_blob->GetBufferSize(), IID_PPV_ARGS(&o_root)); };  // RT_PSO_HELPER
+		if (psoRunNow)
+			psoRunNow(a_name ? a_name : "root signature", make);
+		else
+			make();
 		if (psoHook)
 			psoHook(1, a_name ? a_name : "", QpcToMs(QpcNow() - t0), false, !psoStartupSet_);
 		return hr;
 	}
 
+	void Backend::RunPsoJob(PsoShared& s, std::size_t a_index, std::uint32_t a_worker)
+	{
+		// Touches only the shared block: the job it was given and the counters. The device is free-threaded; the job holds its root
+		// signature. Never the backend itself (it may be gone at process exit).
+		PsoJob& job = s.jobs[a_index];
+		const std::int64_t t0 = QpcNow();
+		job.hr = s.device ? s.device->CreateComputePipelineState(&job.desc, IID_PPV_ARGS(&job.result)) : E_FAIL;  // RT_PSO_HELPER
+		const std::int64_t t1 = QpcNow();
+		job.ms = QpcToMs(t1 - t0);
+		job.startMs = QpcToMs(t0 - s.startQpc);
+		job.endMs = QpcToMs(t1 - s.startQpc);
+		job.worker = a_worker;
+		// Release: the render thread's acquire load of the counter (a release sequence of RMWs) sees this job's writes.
+		auto& counter = job.diag ? s.diagRemaining : s.remaining;
+		counter.fetch_sub(1, std::memory_order_release);
+		counter.notify_all();
+	}
+
+#ifndef SKYRIM
+	// (54o) The tools only (screplay: no plugin, no compile queue). The plugin (SKYRIM defined) has no PSO threads of its own: every pipeline
+	// state is a task of the ShaderCache's compile queue (psoSubmit).
 	void Backend::PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index)
 	{
-		// Touches only the shared block: the jobs it takes (next) and the counters. The device is free-threaded; the job holds its root
-		// signature. Never the backend itself (it may be gone at process exit). Production jobs come first in the vector, so every
-		// production job is taken before any diagnostic one.
+		// The backend's own workers. Production jobs come first in the vector, so every production job is taken before any diagnostic one.
 		PsoShared& s = *a_shared;
 		for (;;) {
 			if (s.cancel.load(std::memory_order_relaxed))
@@ -222,19 +253,21 @@ namespace RayTracingRT
 			const std::size_t i = s.next.fetch_add(1, std::memory_order_relaxed);
 			if (i >= s.jobs.size())
 				return;
-			PsoJob& job = s.jobs[i];
-			const std::int64_t t0 = QpcNow();
-			job.hr = s.device ? s.device->CreateComputePipelineState(&job.desc, IID_PPV_ARGS(&job.result)) : E_FAIL;  // RT_PSO_HELPER
-			const std::int64_t t1 = QpcNow();
-			job.ms = QpcToMs(t1 - t0);
-			job.startMs = QpcToMs(t0 - s.startQpc);
-			job.endMs = QpcToMs(t1 - s.startQpc);
-			job.worker = a_index + 1;
-			// Release: the render thread's acquire load of the counter (a release sequence of RMWs) sees this job's writes.
-			auto& counter = job.diag ? s.diagRemaining : s.remaining;
-			counter.fetch_sub(1, std::memory_order_release);
-			counter.notify_all();
+			RunPsoJob(s, i, a_index + 1);
 		}
+	}
+#endif
+
+	void Backend::RunQueuedPsoJob(const std::shared_ptr<PsoShared>& a_shared, std::size_t a_index)
+	{
+		// (54o) A task of the plugin's one compile queue. inFlight first, then cancel (both sequentially consistent): a cancel that StopPsoWorkers
+		// stores before it reads inFlight == 0 is seen here, so nothing runs after the backend let its root signatures go.
+		PsoShared& s = *a_shared;
+		s.inFlight.fetch_add(1);
+		if (!s.cancel.load())
+			RunPsoJob(s, a_index, 1);
+		s.inFlight.fetch_sub(1);
+		s.inFlight.notify_all();
 	}
 
 	void Backend::QueueDiagnosticPsos()
@@ -288,12 +321,17 @@ namespace RayTracingRT
 		std::uint32_t production = 0, diag = 0;
 		for (const auto& job : psoJobs_)
 			(job.diag ? diag : production) += 1;
-		std::uint32_t workers = psoWorkerOverride_;
-		if (workers == 0) {
-			const std::uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
-			workers = std::clamp(hw / 2u, 1u, 8u);
+		std::uint32_t workers = 0;  // (54o) the plugin: the ShaderCache's compile queue runs them (no threads of the backend's own)
+#ifndef SKYRIM
+		if (!psoSubmit) {
+			workers = psoWorkerOverride_;
+			if (workers == 0) {
+				const std::uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+				workers = std::clamp(hw / 2u, 1u, 8u);
+			}
+			workers = std::min<std::uint32_t>(workers, static_cast<std::uint32_t>(std::max<std::size_t>(psoJobs_.size(), 1)));
 		}
-		workers = std::min<std::uint32_t>(workers, static_cast<std::uint32_t>(std::max<std::size_t>(psoJobs_.size(), 1)));
+#endif
 		startTimings_.workers = workers;
 		startTimings_.total = production;
 		startTimings_.diagTotal = diag;
@@ -307,20 +345,50 @@ namespace RayTracingRT
 		shared->startQpc = QpcNow();
 		psoShared_ = shared;
 		psoDeferred_ = true;
+		if (psoSubmit) {
+			// (54o) One task per pipeline state into the plugin's one compile queue (its largest-first order across every type and its cap on
+			// parallel pipeline compiles); the estimated cost from the bytecode size (the cold driver compile of the development machine).
+			for (std::size_t i = 0; i < shared->jobs.size(); ++i) {
+				const auto& job = shared->jobs[i];
+				psoSubmit(static_cast<double>(job.desc.CS.BytecodeLength) / 1024.0 * kPsoMsPerKb, job.name, [shared, i]() { RunQueuedPsoJob(shared, i); });
+			}
+			return;
+		}
+#ifndef SKYRIM
 		psoWorkers_.reserve(workers);
 		for (std::uint32_t w = 0; w < workers; ++w)
 			psoWorkers_.emplace_back(&Backend::PsoWorker, shared, w);  // std::thread's start synchronizes-with the writes above
+#else
+		// The plugin always sets psoSubmit before the first start (Hooks.cpp, the game start); should it not: made here, on this thread.
+		logger::error("[RayTracing] (54o) no compile queue for the pipeline states: made on the calling thread");
+		for (std::size_t i = 0; i < shared->jobs.size(); ++i)
+			RunPsoJob(*shared, i, 0);
+#endif
 	}
 
-	void Backend::StopPsoWorkers()
+	void Backend::CancelPsoWork()
 	{
-		// Shutdown / a new Initialize: cancel (each worker finishes at most the pipeline it is compiling) and join.
+		// Cancel, then wait for what is compiling now (each finishes at most the pipeline it is compiling): the backend's own workers are
+		// joined, the compile queue's tasks drained (a task not started yet sees the cancel and does nothing).
 		if (psoShared_)
 			psoShared_->cancel.store(true);
+#ifndef SKYRIM
 		for (auto& t : psoWorkers_)
 			if (t.joinable())
 				t.join();
 		psoWorkers_.clear();
+#endif
+		if (psoShared_) {
+			auto& inFlight = psoShared_->inFlight;
+			for (std::uint32_t n = inFlight.load(); n != 0; n = inFlight.load())
+				inFlight.wait(n);
+		}
+	}
+
+	void Backend::StopPsoWorkers()
+	{
+		// Shutdown / a new Initialize: cancel and wait for the compiles in flight.
+		CancelPsoWork();
 		psoShared_.reset();
 		psoJobs_.clear();
 		psoDeferred_ = false;
@@ -332,10 +400,12 @@ namespace RayTracingRT
 		// The diagnostic set is done: join the workers (they have nothing left) and keep the pipelines.
 		if (psoDeferred_ || !psoShared_ || psoShared_->diagRemaining.load(std::memory_order_acquire) != 0)
 			return;
+#ifndef SKYRIM
 		for (auto& t : psoWorkers_)
 			if (t.joinable())
 				t.join();
 		psoWorkers_.clear();
+#endif
 		std::uint32_t made = 0;
 		double sum = 0.0, wall = 0.0;
 		for (std::size_t i = psoShared_->production; i < psoShared_->jobs.size(); ++i) {
@@ -427,12 +497,8 @@ namespace RayTracingRT
 			for (std::size_t i = 0; i < production; ++i)
 				if (FAILED(jobs[i].hr) || !jobs[i].result)
 					failed += std::format("{}{} ({})", failed.empty() ? "" : ", ", jobs[i].name, HrString(jobs[i].hr));
-			logger::warn("[RayTracing] (54o) Start at the main menu: the driver refused {}; the start-up pipelines are made again the old way", failed);
-			psoShared_->cancel.store(true);
-			for (auto& t : psoWorkers_)
-				if (t.joinable())
-					t.join();
-			psoWorkers_.clear();
+			logger::warn("[RayTracing] (54o) Background start: the driver refused {}; the start-up pipelines are made again the old way", failed);
+			CancelPsoWork();
 			psoShared_.reset();
 			startTimings_.fallbackRerun = true;
 			psoTimings_.clear();
@@ -478,10 +544,12 @@ namespace RayTracingRT
 		// the rest is released as before (Shutdown).
 		if (psoShared_) {
 			psoShared_->cancel.store(true);
+#ifndef SKYRIM
 			for (auto& t : psoWorkers_)
 				if (t.joinable())
 					t.detach();
 			psoWorkers_.clear();
+#endif
 			std::ignore = new std::shared_ptr<PsoShared>(std::move(psoShared_));  // never released here: a killed worker never drops its reference either
 			psoDeferred_ = false;
 			psoBank_.clear();

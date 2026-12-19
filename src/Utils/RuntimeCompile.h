@@ -44,8 +44,8 @@ namespace Util::RuntimeCompile
 	[[nodiscard]] const char* KindName(Kind a_kind);
 	[[nodiscard]] const char* WhenName(When a_when);
 
-	/// The main (render) thread; called once at plugin load and again at kDataLoaded (same thread).
-	void SetMainThread();
+	/// The main (world / render) thread: (54o) its id, from the game's own record (SE sends kDataLoaded from its data-loading thread).
+	void SetMainThread(std::uint32_t a_threadId);
 	/// The game data is loaded: from now on nothing counts as Boot.
 	void SetDataLoaded();
 	/// An extra "behind a loading screen" test (the ray tracer's loading phase and black screen); null = only the menus count.
@@ -105,9 +105,4 @@ namespace Util::RuntimeCompile
 	/// The F12 section (JSON text of an object).
 	std::string DescribeJson();
 
-	/// (54o) Progress lines in the shader compilation overlay ("Utility shaders x / y", "Ray tracing pipelines x / y"): a source returns
-	/// done / total (total 0 = nothing to show). Render thread.
-	void RegisterProgress(std::string a_label, std::function<std::pair<std::uint32_t, std::uint32_t>()> a_source);
-	/// Calls a_line(label, done, total) for each source that is still running (done < total).
-	void ForEachRunningProgress(const std::function<void(const std::string&, std::uint32_t, std::uint32_t)>& a_line);
 }
