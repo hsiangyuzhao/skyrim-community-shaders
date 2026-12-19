@@ -1192,13 +1192,32 @@ void RayTracing::DrawAOPage()
 				ImGui::Text("On (default): the AO rays also note which way each spot is open, and the environment reflection (cubemap) is darkened");
 				ImGui::Text("  by how much of the reflected direction is blocked, not just by how dark the AO is overall: shiny floors along walls,");
 				ImGui::Text("  under tables, in doorways and inside armour folds stop glowing, while reflections that point into the open stay bright.");
-				ImGui::Text("Only where RTAO is traced (about 1.4 m around each surface) and only the cubemap part (SSRT's own reflections are");
+				ImGui::Text("Only where RTAO is traced (about 1.4 m around each surface) and only the cubemap part (SSRT's own reflection hits are");
 				ImGui::Text("  unchanged); rough surfaces keep the old darkening. Off: exactly as before (the composite is rebuilt once).");
 			}
 			ImGui::BeginDisabled(!settings.AOSpecOcc);
 			ImGui::SliderFloat("Specular Occlusion Strength", &settings.AOSpecOccStrength, 0.0f, 1.0f, "%.2f");
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("1 (default) = the direction-aware darkening where it is trusted; 0 = the old darkening.");
+			// (54o) The cubemap fallback inside SSRT Specular (its misses), which replaces the composite's cubemap wherever SSRT owns a pixel.
+			if (auto& ssrtMiss = globals::features::screenSpaceRayTracing; ssrtMiss.loaded) {
+				static constexpr const char* kMiss[] = { "Ambient Occlusion Only (old)", "RT Specular Occlusion (new)" };
+				int miss = ssrtMiss.settings.SpecularMissRTSpecOcc ? 1 : 0;
+				if (ImGui::Combo("Reflection Misses: Occlusion", &miss, kMiss, IM_ARRAYSIZE(kMiss)))
+					ssrtMiss.settings.SpecularMissRTSpecOcc = miss == 1;
+				if (auto _tt = Util::HoverTooltipWrapper()) {
+					ImGui::Text("Where SSRT's screen-space reflection finds nothing it falls back to the cubemap, and that fallback replaces the darkened");
+					ImGui::Text("  cubemap above. Ambient Occlusion Only (old): the fallback is darkened by the overall AO only, so a glossy spot whose reflection");
+					ImGui::Text("  points into something off screen (an eye under its lids and brow) keeps the full sky. RT Specular Occlusion (new):");
+					ImGui::Text("  the same direction-aware darkening as above, on that fallback too. Needs SSRT Specular and Screen Space GI.");
+				}
+				ImGui::TextDisabled("  %s", !ssrtMiss.settings.EnableSpecular ? "Not running: SSRT Specular is off." :
+				                                (!ssrtMiss.settings.SpecularMissRTSpecOcc ? "Off: the old darkening." :
+				                                (!settings.AOSpecOcc ? "Not running: RT Specular Occlusion is off." :
+				                                (!specOccFault.empty() ? "Not running: RT Specular Occlusion failed (see above)." :
+				                                (specOccFrame == globals::state->frameCount ? "Running: applied to SSRT's cubemap fallback this frame." :
+				                                "Waiting: no RTAO traced this frame.")))));
+			}
 			ImGui::EndDisabled();
 			if (!specOccFault.empty())
 				RtErrorLine("RT Specular Occlusion was switched off for this session", specOccFault);
