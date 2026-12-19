@@ -671,8 +671,16 @@ void Upscaling::DrawAdvancedSettings()
 		}
 		{
 			const auto up = UpscalingCamera::GetUploadStats();
-			ImGui::TextDisabled("  World camera constants identified: %llu uploads; reads with no identified upload in that frame (given PerFrame as it is, unverified): %llu.", static_cast<unsigned long long>(up.matched),
-				static_cast<unsigned long long>(up.unverifiedReads));
+			const auto line = std::format("  World camera constants: {} matched uploads last frame ({} in total); reads before the frame's first match, given the table-built "
+										  "constants: {}; reads with no camera table (VR), given PerFrame as it is: {}.",
+				up.matchedLastFrame, up.matched, up.tableBuiltReads, up.unverifiedReads);
+			if (settings.worldCameraSingleSource && up.framesWithoutMatch >= 600) {
+				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetWarning());
+				ImGui::TextWrapped("%s No upload has matched for %u frames: check this in play (0 matched uploads in play = the check never matches).", line.c_str(), up.framesWithoutMatch);
+				ImGui::PopStyleColor();
+			} else {
+				ImGui::TextDisabled("%s", line.c_str());
+			}
 		}
 		const auto& cr = streamline.cameraRead;
 		if (cr.submits == 0) {
