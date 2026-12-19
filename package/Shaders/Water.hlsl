@@ -1349,7 +1349,7 @@ void W1WaterBody(PS_INPUT input, float3 viewDirection, uint eyeIndex, float scre
 		sunVisibility *= WeatherFog::SunlightAttenuation(input.WPosition.z);  // as the sun highlight (1 unless "CS Fog Takes Over" applies)
 #				endif
 #				if defined(SKYLIGHTING)
-		// Lighting's diffuse sky occlusion (SKYLIGHTING_DIFFUSE_VISIBILITY, the one definition), for an up-facing surface.
+		// Lighting's diffuse sky occlusion (SKYLIGHTING_DIFFUSE_VISIBILITY, shared with Lighting), for an up-facing surface.
 #					if defined(VR)
 		const float3 positionMSSkylight = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
 #					else

@@ -146,8 +146,7 @@ void WaterEffects::DrawSettings()
 {
 	auto& s = settings;
 	const bool interior = Util::IsInterior();
-	bool useDepth = true, useRefractions = true, useDisplacements = true;
-	const bool depthKnown = EngineBool("bUseWaterDepth:Water", useDepth);
+	bool useRefractions = true, useDisplacements = true;
 	const bool refractionsKnown = EngineBool("bUseWaterRefractions:Water", useRefractions);
 	const bool displacementsKnown = EngineBool("bUseWaterDisplacements:Water", useDisplacements);
 	const bool census = g_censusValid && globals::state->frameCount - g_censusFrame < 120u;
@@ -196,10 +195,15 @@ void WaterEffects::DrawSettings()
 				"Reflections keep the game's strength. With a water mod (e.g. Water Mod) its colours and distances are used as they are.\n"
 				"Off: as in 54o (one shallow-to-deep colour blend, clear until a distance, then opaque).");
 		if (s.BodyAbsorption) {
-			if ((depthKnown && !useDepth) || (refractionsKnown && !useRefractions))
-				status(false, "needs bUseWaterDepth=1 and bUseWaterRefractions=1 (SkyrimPrefs.ini [Water]); distant water still gets the deep colour");
-			else
-				status(census && c.refraction > 0, censusText(c.refraction, "see through to the bed"));
+			// (W1 rework 2) From the draw census only: every main water draw runs it (refracting draws over their path, the others with the
+			// deep colour).
+			if (!census || c.main == 0)
+				status(false, "no water drawn in the last second");
+			else {
+				static std::string absorptionText;
+				absorptionText = std::format("{} water draws in the last second; {} of them see through to the bed, the rest show the deep colour", c.main, c.refraction);
+				status(true, absorptionText.c_str());
+			}
 		}
 
 		ImGui::Checkbox("Refraction: Scale by Depth", &s.RefractionDepth);
@@ -211,10 +215,9 @@ void WaterEffects::DrawSettings()
 				"Off: as in 54o.");
 		if (s.RefractionDepth) {
 			// (W1 rework) The depth scaling runs only in refraction permutations with measured depth, the #3377 clamp in every refraction one.
-			if (refractionsKnown && !useRefractions)
-				status(false, "the game's refraction is off (bUseWaterRefractions=0 in SkyrimPrefs.ini [Water])");
-			else if (!census || c.refraction == 0)
-				status(false, "no refracting water drawn in the last second");
+			if (!census || c.refraction == 0)
+				status(false, (refractionsKnown && !useRefractions) ? "no refracting water drawn in the last second (the game's refraction is off: bUseWaterRefractions=0)" :
+				                                                       "no refracting water drawn in the last second");
 			else {
 				static std::string refractionText;
 				refractionText = std::format("{} of {} water draws in the last second refract (clamp); depth scaling in {} of them", c.refraction, c.main, c.refractionDepth);
@@ -253,10 +256,11 @@ void WaterEffects::DrawSettings()
 		if (s.StrongRipples) {
 			if (!globals::features::wetnessEffects.loaded)
 				status(false, "needs Wetness Effects (its normal reorientation is the blend this switch uses)");
-			else if (displacementsKnown && !useDisplacements)
-				status(false, "the game's ripple simulation is off (bUseWaterDisplacements=0 in SkyrimPrefs.ini [Water])");
+			else if (!census || c.wading == 0)
+				status(false, (displacementsKnown && !useDisplacements) ? "no water with the ripple simulation drawn in the last second (bUseWaterDisplacements=0)" :
+				                                                          "no water with the ripple simulation drawn in the last second");
 			else
-				status(census && c.wading > 0, censusText(c.wading, "carry the ripple simulation"));
+				status(true, censusText(c.wading, "carry the ripple simulation"));
 		}
 
 		ImGui::Checkbox("Flowing Water: Sharp, Stable Normals", &s.FlowMipFix);
