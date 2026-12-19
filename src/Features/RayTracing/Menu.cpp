@@ -1416,8 +1416,10 @@ void RayTracing::DrawDiagnostics()
 				// Last samples per pass (the GPU timers run while the overlay table or an F7 trace is on).
 				auto* timers = Util::GpuPassTimers::GetSingleton();
 				auto ms = [&](Util::GpuBucket a_bucket) { return std::max(timers->LastSampleMs(a_bucket), 0.0f); };
-				ImGui::Text("GPU last frame: builds/skinning/TLAS %.2f, trace %.2f; denoiser tiles %.2f, filter %.2f, SIGMA %.2f; combine %.2f; game queue waiting %.2f ms",
-					std::max(rt.lastPrepGpuMs, 0.0f), std::max(rt.lastTraceGpuMs, 0.0f), ms(Util::GpuBucket::RayTracingDenoise), ms(Util::GpuBucket::RayTracingDenoiseFilter),
+				// (54o, unification audit) "-" on frames that did not trace (F7 writes -1 there); the readback would be a stale value.
+				const auto rtMs = [this](float a_ms) { return activeThisFrame ? std::format("{:.2f}", std::max(a_ms, 0.0f)) : std::string("-"); };
+				ImGui::Text("GPU last frame: builds/skinning/TLAS %s, trace %s; denoiser tiles %.2f, filter %.2f, SIGMA %.2f; combine %.2f; game queue waiting %.2f ms",
+					rtMs(rt.lastPrepGpuMs).c_str(), rtMs(rt.lastTraceGpuMs).c_str(), ms(Util::GpuBucket::RayTracingDenoise), ms(Util::GpuBucket::RayTracingDenoiseFilter),
 					ms(Util::GpuBucket::RayTracingSigma), ms(Util::GpuBucket::RayTracingCombine), ms(Util::GpuBucket::RayTracingSync));
 			}
 			{

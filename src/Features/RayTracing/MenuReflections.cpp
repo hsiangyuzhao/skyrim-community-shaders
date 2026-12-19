@@ -712,7 +712,8 @@ void RayTracing::DrawReflectionsPage()
 				const auto& rs = backend.GetStats();
 				const auto& sc = scene.GetStats();
 				const double pixels = std::max(1.0, static_cast<double>(reflectInput.constants.renderSize[0]) * reflectInput.constants.renderSize[1]);
-				ImGui::Text("Rays: %.2f ms (wall), %.0f %% of pixels traced; gap fill %s; terrain: %u of %u cells built, %s", std::max(rs.lastReflectGpuMs, 0.0f),
+				ImGui::Text("Rays: %s ms (wall), %.0f %% of pixels traced; gap fill %s; terrain: %u of %u cells built, %s",
+					reflectThisFrame ? std::format("{:.2f}", std::max(rs.lastReflectGpuMs, 0.0f)).c_str() : "-",  // (54o) "-" on frames without reflection rays
 					rs.reflectPixelsPerFrame > 0 ? 100.0 * static_cast<double>(rs.reflectPixelsPerFrame) / pixels : 0.0, reflectGapFillUsedLastFrame ? "used" : "not used",
 					sc.terrainBuilt, sc.terrainCells, Megabytes(sc.terrainBytes + backend.ReflectBytes()).c_str());
 				if (auto _tt = Util::HoverTooltipWrapper()) {

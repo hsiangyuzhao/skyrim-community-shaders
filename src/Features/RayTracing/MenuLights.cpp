@@ -928,8 +928,9 @@ void RayTracing::DrawPointLightPage()
 						ns.surfaceGroupsLastFrame, ns.surfaceGroupsMissingLastFrame, static_cast<double>(ns.surfaceTrianglesLastFrame) / 1e6,
 						static_cast<double>(sk.normalBytes) / (1024.0 * 1024.0), static_cast<double>(ns.surfaceBytes) / (1024.0 * 1024.0));
 				}
-				ImGui::Text("Cost: trace %.2f ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
-					std::max(rt.lastPointGpuMs, 0.0f), rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
+				ImGui::Text("Cost: trace %s ms GPU, %s rays per frame; denoiser %.2f ms GPU; selection %.3f ms CPU",
+					pointThisFrame ? std::format("{:.2f}", std::max(rt.lastPointGpuMs, 0.0f)).c_str() : "-",  // (54o) "-" on frames without a point trace
+					rt.pointRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.pointRaysPerFrame) / 1e6).c_str() : "?",
 					PointDenoiserGpuMs(false), pointCpuMs);
 				if (auto _tt = Util::HoverTooltipWrapper()) {
 					ImGui::Text("GPU times are the last samples (the denoiser's only while the Performance Overlay or an F7 trace runs).");
@@ -1301,8 +1302,8 @@ void RayTracing::DrawAOPage()
 				}
 				const auto& rt = backend.GetStats();
 				auto* timers = Util::GpuPassTimers::GetSingleton();
-				ImGui::Text("This frame: %s; rays %.2f ms GPU (%s per frame), filter %.2f ms, game queue waiting %.2f ms; leaves / cut-outs tested %s",
-					aoComposited ? "mixed in" : "not used", std::max(rt.lastAOGpuMs, 0.0f),
+				ImGui::Text("This frame: %s; rays %s ms GPU (%s per frame), filter %.2f ms, game queue waiting %.2f ms; leaves / cut-outs tested %s",
+					aoComposited ? "mixed in" : "not used", aoThisFrame ? std::format("{:.2f}", std::max(rt.lastAOGpuMs, 0.0f)).c_str() : "-",  // (54o)
 					rt.aoRaysPerFrame >= 0 ? std::format("{:.2f} M", static_cast<double>(rt.aoRaysPerFrame) / 1e6).c_str() : "?",
 					std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingAO), 0.0f), std::max(timers->LastSampleMs(Util::GpuBucket::RayTracingAOSync), 0.0f),
 					rt.aoAlphaLastFrame ? "yes" : "no");
