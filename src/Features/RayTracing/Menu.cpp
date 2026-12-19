@@ -1029,19 +1029,36 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  surface (Hanika 2021) and passes its own facet. Off: the facet decides (hard, faceted edge, 54l). Needs Ray Start (R1).");
 			ImGui::Text("  Switching it re-captures the scene (vertex normals are read only while it is on: about 10 MB indoors, 100 - 160 MB outdoors).");
 		}
+		ImGui::Checkbox("New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)", &settings.NewRuleSoftTerminator);  // (54n D1)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: on skin and other character surfaces near a low sun or lamp, the lit side fades into the shadowed side instead of");
+			ImGui::Text("  stopping at a hard, polygon-shaped line. It uses Chiang, Li & Burley 2019 (\"Taming the Shadow Terminator\", the term");
+			ImGui::Text("  film renderers use): how far the shading normal (with the normal map) leans past the smooth body surface toward the light");
+			ImGui::Text("  dims the light there smoothly to 0 at that surface's edge. Off: the surface's edge cuts hard (54m). Sun (not with SIGMA)");
+			ImGui::Text("  and lamps; needs Ray Start (R1). Runs RTAO's normal prep every frame (about 0.1 ms at 4K) even when RTAO is off.");
+		}
 		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: whether a surface faces away from a light is told by its own traced triangle, not by the screen's one-pixel normal,");
 			ImGui::Text("  so a ray never restarts behind a floor or wall and light cannot leak through plank seams. Sun, lamps and AO.");
 			ImGui::Text("  Off: the screen normal decides first (54l). Needs Ray Start (R1).");
 		}
-		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld || settings.NewRuleTrustTriangle))
+		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld || settings.NewRuleSoftTerminator ||
+		                             settings.NewRuleTrustTriangle))
 			ImGui::TextDisabled("Status: the Ray Start fixes above do nothing: Ray Start (R1) does not run (see its status).");
 		else {
 			if (settings.NewRuleOwnSheet)
 				ImGui::TextDisabled("Status (Own Reversed Sheet): %s", backend.WorldSheetStatus().c_str());
 			if (settings.NewRuleSmoothWorld)
 				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());
+			if (settings.NewRuleSoftTerminator) {  // (54n D1)
+				if (const char* why = SoftTerminatorWhyNot())
+					ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
+				else
+					ImGui::TextDisabled("Status (Soft Terminator on Characters): running; shading normals this frame: %s (%llu frames with, %llu without)%s.",
+						softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),
+						static_cast<unsigned long long>(softNormalsMissed), EffectiveDenoiser() == DenoiserMode::Sigma ? "; the sun keeps the hard edge on the SIGMA route" : "");
+			}
 		}
 		DrawFamilyItem(Family::kWaterThisFrame);  // (R8) after Ray Start (alphabetical)
 		ImGui::SeparatorText("Ray Probe");

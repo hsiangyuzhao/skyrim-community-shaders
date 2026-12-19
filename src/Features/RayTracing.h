@@ -945,6 +945,11 @@ public:
 		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
 		//     keeps its shadow when that surface faces away too. Sun and lamps.
 		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
+		// (54n D1, reviews\fix54n-d-report.md) NewRuleSoftTerminator "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": a character
+		//   receiver with a horizon (R1: a sample below its smooth tangent plane is dark without a ray) takes the bump-terminator shadowing term of
+		//   Chiang, Li & Burley 2019 between its smooth normal and the G-buffer shading normal (last frame's, reprojected: RTAO's normal prep), so the
+		//   lit skin meets the horizon's dark side without a hard step. Sun (not on the SIGMA route) and lamps. Off: the hard horizon (54m).
+		bool NewRuleSoftTerminator = false;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
@@ -2548,6 +2553,13 @@ private:
 		double camera[3]{};
 	} aoNormalPrev;
 	bool aoNormalsThisFrame = false;
+	// (54n D1) New Rules: Ray Start: Soft Terminator on Characters. softNormalsThisFrame: this frame's normal prep wrote the shading normals the sun /
+	// point traces read (else the texture was cleared to "none"); softNormalsFrames / softNormalsMissed: frames with / without them since the switch went on.
+	bool softNormalsThisFrame = false;
+	bool softWantedThisFrame = false;
+	std::uint64_t softNormalsFrames = 0, softNormalsMissed = 0;
+	/// Null: the soft terminator runs this frame (sun and lamps; the sun not on the SIGMA route). Else why not, for its status line.
+	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
 	std::string aoSmoothFault;  // (47n) Smooth Normals failed this session (its texture / shader): off until RTAO is switched on again
 	// (47k) RTAO debug views "Smooth Normals: Confidence" / "Ns" / "Ng": AONormalPrepCS writes the chosen view here (only while one of
 	// them is on); RTAOCompositeCS copies it into the overlay.

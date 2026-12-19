@@ -66,6 +66,7 @@ namespace
 	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kPatternRoSheet = 256u, kPatternRoTrust = 512u, kPatternRoSmooth = 1024u;  // (fix54m) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSheet / kRoFixTrust << 8
+	constexpr std::uint32_t kPatternSoftTerm = 2048u;  // (54n D1) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSoftTerm << 8 (Backend::ShadeNormalsRead)
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
@@ -4094,7 +4095,8 @@ void RayTracing::RunFrame()
 	input.constants.extra[2] = quality.falloffEnd;
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u) |
 	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
-	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u);  // (fix54m)
+	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) |
+	                                  (SoftTerminatorWhyNot() == nullptr && !sigmaMode ? kPatternSoftTerm : 0u);  // (fix54m); (54n D1) not on the SIGMA route (its penumbra input is lit / shadowed)
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
 	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
@@ -5791,6 +5793,17 @@ void RayTracing::DispatchAONormal(ID3D11DeviceContext* a_context, ID3D11ShaderRe
 	a_context->CSSetShader(nullptr, nullptr, 0);
 }
 
+const char* RayTracing::SoftTerminatorWhyNot() const
+{
+	if (!settings.NewRuleSoftTerminator)
+		return "off";
+	if (!NewRayStart())
+		return "the new rules' Ray Start (R1) is not in effect";
+	if (!aoSmoothFault.empty())
+		return "the shading normal prep failed this session (RTAO: Smooth Normals fault)";
+	return nullptr;
+}
+
 bool RayTracing::EarlyNormalPrepPossible(std::uint32_t a_width, std::uint32_t a_height)
 {
 	// (47u) Start Sun Trace Earlier: the normal prep may go behind the ready signal only when its "last frame's depth" can come from the
@@ -5938,11 +5951,26 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	bool defer = false;
 	reflectPrepThisFrame = false;  // (48a)
 	// (48d) Also for the reflection rays alone (RTAO off): the prep (RT_REFLECT variant) then writes only their input.
-	if (a_input.ao || reflectWantedThisFrame) {
-		const bool possible = EarlyNormalPrepPossible(a_width, a_height);
+	// (54n D1) Soft Terminator on Characters: the sun / point traces read the prep's shading normals, so the prep runs (also without RTAO and
+	// reflections) and never behind the ready signal (those traces start at it).
+	softWantedThisFrame = SoftTerminatorWhyNot() == nullptr;
+	softNormalsThisFrame = false;
+	if (a_input.ao || reflectWantedThisFrame || softWantedThisFrame) {
+		const bool possible = !softWantedThisFrame && EarlyNormalPrepPossible(a_width, a_height);
 		RunAONormalPrep(a_context, a_depth, a_width, a_height, possible, a_input.ao != nullptr);
 		defer = possible && aoNormalDeferred.active;
 		earlyNormalThisFrame = aoNormalsThisFrame ? (defer ? 1 : 0) : -1;
+	}
+	if (softWantedThisFrame) {
+		// (54n D1) A frame without this frame's shading normals (the first after a resize or camera cut: no last frame to reproject; a fault):
+		// "none" everywhere, so the traces keep the hard horizon instead of reading an older frame's normals.
+		if (!softNormalsThisFrame && backend.HasAONormalTexture() && backend.AONormalUAV()) {
+			const UINT zero[4] = { 0u, 0u, 0u, 0u };
+			a_context->ClearUnorderedAccessViewUint(backend.AONormalUAV(), zero);
+		}
+		++(softNormalsThisFrame ? softNormalsFrames : softNormalsMissed);
+	} else {
+		softNormalsFrames = softNormalsMissed = 0;
 	}
 	// (48a) RT reflections: their rays go out only on a frame whose prep wrote their input. (48d) Their own list: RTAO not needed.
 	a_input.reflect = (reflectWantedThisFrame && reflectPrepThisFrame) ? &reflectInput : nullptr;
@@ -6071,7 +6099,8 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// (48a) RT reflections: the same prep (RT_REFLECT variant) feeds the reflection rays; it then runs even where the tier does not want
 	// smooth normals for RTAO (RTAO keeps its depth normal then: its flag below only with the tier).
 	const bool reflect = reflectWantedThisFrame && aoSmoothFault.empty();
-	const bool smooth = tierSmooth || reflect;
+	const bool soft = softWantedThisFrame && aoSmoothFault.empty();  // (54n D1) the sun / point traces read the texture
+	const bool smooth = tierSmooth || reflect || soft;
 	if ((!normalView || !tierSmooth) && aoNormalDebug.texture) {
 		aoNormalDebug = {};
 		aoNormalDebugWidth = aoNormalDebugHeight = 0;
@@ -6090,16 +6119,16 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	if (!prevValid || !a_depth || !normal.SRV || !motion.SRV || !backend.DepthMaskSRV())
 		return false;
 	// (48d) RTAO's texture (u0) only when RTAO reads it; for the reflection rays alone u0 stays unbound (its writes are dropped).
-	if (tierSmooth && !backend.EnsureAONormalTexture(a_width, a_height)) {
+	if ((tierSmooth || soft) && !backend.EnsureAONormalTexture(a_width, a_height)) {
 		aoSmoothFault = "its shared texture could not be created";
 		logger::warn("[RayTracing] RTAO: Smooth Normals: {}; switched off for this session", aoSmoothFault);
 		return false;
 	}
-	if (!tierSmooth && backend.HasAONormalTexture())
+	if (!tierSmooth && !soft && backend.HasAONormalTexture())
 		backend.ReleaseAONormalTexture();
 	// (48e) The plain variant only where RTAO's smooth normals read it (synchronous on first use, as before 48d); for the reflection rays
 	// alone it is not needed (48d compiled it anyway).
-	if (tierSmooth && !aoNormalCS) {
+	if ((tierSmooth || soft) && !aoNormalCS) {
 		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
 		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", {}, "cs_5_0")));
 		if (!aoNormalCS) {
@@ -6122,7 +6151,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		}
 	}
 	reflectPrep = reflectPrep && aoNormalReflectCS && backend.ReflectPrepUAV();
-	if (!tierSmooth && !reflectPrep)
+	if (!tierSmooth && !reflectPrep && !soft)
 		return false;
 	if (!aoNormalCB)
 		aoNormalCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AONormalConstants>());
@@ -6174,7 +6203,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		cb.ReflectFlags[3] = (settings.ReflectionsSpreadPhases ? 1u : 0u) | (missMaskUsedThisFrame ? 2u : 0u);
 	}
 	// (47p) Pixels the trace does not read (its weight is 0 there: outside its rect or beyond the fade end) keep "no smooth normal".
-	if (PerfOptions::settings.RtaoNormalFold && !writeDebug) {
+	if (PerfOptions::settings.RtaoNormalFold && !writeDebug && !soft) {
 		std::copy_n(aoInput.constants.rect, 4, cb.SkipRect);
 		cb.SkipFade[0] = aoInput.constants.fade[1];
 		cb.SkipFade[1] = 1.0f;
@@ -6188,6 +6217,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		DispatchAONormal(a_context, a_depth, backend.DepthMaskSRV(), a_width, a_height, writeDebug, reflectPrep);
 	}
 	reflectPrepThisFrame = reflectPrep;  // (48a)
+	softNormalsThisFrame = soft && !a_defer;  // (54n D1) dispatched before the ready signal (PrepareDepthMask never defers it then)
 	if (!tierSmooth)
 		return true;  // (48a) only the reflection rays read it: RTAO keeps its depth normal (its flags unchanged)
 	// The trace reads it.
@@ -7038,7 +7068,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		std::uint32_t bits = FamilyBits() & ~(RayTracingFamilies::kFamLightSelection | RayTracingFamilies::kFamSplitRemainder);
 		if (NewRayStart())  // (fix54m) the R1 world-receiver fixes of the point kernel
 			bits |= (settings.NewRuleOwnSheet ? RayTracingFamilies::kFamRoSheet : 0u) | (settings.NewRuleTrustTriangle ? RayTracingFamilies::kFamRoTrust : 0u) |
-			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u);  // (fix54m F4)
+			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u) |
+			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u);  // (fix54m F4); (54n D1)
 		if (pointR6ThisFrame)
 			bits |= RayTracingFamilies::kFamLightSelection;
 		std::memset(pointFamilies.data(), 0, 64);

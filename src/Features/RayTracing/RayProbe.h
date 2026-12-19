@@ -139,7 +139,8 @@ namespace RayProbe
 								   kStatusBeam = 128, kStatusCharTest = 256, kStatusCharCulled = 512, kStatusOwnLight = 1024, kStatusBelowSmooth = 2048,
 								   kStatusSmoothRay = 4096, kStatusBlocked = 8192, kStatusCut = 16384, kStatusFirst = 32768,
 								   kStatusBelowTested = 65536,  // (53ac) below the smooth surface, tested from the smooth start anyway
-								   kStatusShadeOffset = 131072;  // (53ai) Own Body: Shading Offset scaled the sample (light word 50: the factor)
+								   kStatusShadeOffset = 131072,  // (53ai) Own Body: Shading Offset scaled the sample (light word 50: the factor)
+								   kStatusSoftTerm = 262144;  // (54n D1) Soft Terminator on Characters scaled the sample (light word 51: the factor)
 
 	/// A TLAS instance as the probe frame wrote it (names copied on that frame only).
 	struct InstanceName

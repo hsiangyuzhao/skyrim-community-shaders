@@ -47,6 +47,40 @@ namespace RayProbe
 			return name;
 		}
 
+		/// (54n D2) The part class of a TLAS instance's geometry (a merged character's member, else the instance's own).
+		std::uint32_t ShapeClass(const Capture& a_capture, std::uint32_t a_inst, std::uint32_t a_geom)
+		{
+			if (a_inst >= a_capture.instances.size())
+				return kPartNone;
+			const auto& inst = a_capture.instances[a_inst];
+			return a_geom < inst.memberClasses.size() ? inst.memberClasses[a_geom] : inst.partClass;
+		}
+
+		/// (54n D2) The sun record's receiver (header words 40 - 57: code, flags, smooth origin and normal, triangle, soft terminator), as text lines.
+		void SunReceiverLines(const Capture& a_capture, const Words& a_w, std::uint32_t S, json& a_out, std::vector<std::string>& a_lines)
+		{
+			const std::uint32_t code = a_w.U(S + 40), flags56 = a_w.U(S + 56);
+			const bool body = code != 0u && code != 0xFFFFFFFFu && (code & 0x40000000u) != 0u;
+			const std::uint32_t smooth = (flags56 >> 8) & 0xFFu;
+			const std::uint32_t inst = a_w.U(S + 50), geom = a_w.U(S + 51), prim = a_w.U(S + 52);
+			a_out["receiverCharacter"] = body;
+			if (!body) {
+				a_lines.push_back("  receiver: not a ray-traced character (the sun's receiver probe found none)");
+				return;
+			}
+			const auto ns = a_w.V(S + 45);
+			a_out["receiverShape"] = ShapeName(a_capture, inst, geom);
+			a_out["receiverPartClass"] = PartClassName(ShapeClass(a_capture, inst, geom));
+			a_out["receiverPrimitive"] = prim;
+			a_out["receiverSmoothKind"] = smooth;
+			a_out["receiverSmoothNormal"] = Vec(ns);
+			a_lines.push_back(std::format("  receiver: {} -- {} (primitive {}), character key {:06X}", PartClassName(ShapeClass(a_capture, inst, geom)),
+				ShapeName(a_capture, inst, geom), prim, code & 0xFFFFFFu));
+			const char* kind = smooth == 1u ? "smooth (skinned vertex) normal" : smooth == 2u ? "flat start normal (no surface record)" :
+			                   smooth == 3u || smooth == 5u ? "cut-out card side" : "no smooth start";
+			a_lines.push_back(std::format("  receiver {}: {}{}", kind, VecText(ns), smooth == 0u ? " (unused)" : ""));
+		}
+
 		struct Candidate
 		{
 			std::uint32_t order = 0;
@@ -136,6 +170,7 @@ namespace RayProbe
 			add(kStatusBelowSmooth, "below the smooth surface (own body not tested)");
 			add(kStatusBelowTested, "below the smooth surface, own body tested anyway (53ac)");
 			add(kStatusShadeOffset, "shading offset applied (53ai)");
+			add(kStatusSoftTerm, "soft terminator applied (54n, Chiang 2019)");
 			add(kStatusBlocked, "BLOCKED");
 			return out.empty() ? std::string("-") : out;
 		}
@@ -209,6 +244,28 @@ namespace RayProbe
 				recv["triangleVertexNormals"] = json::array({ Vec(w.V(72)), Vec(w.V(75)), Vec(w.V(78)) });
 				recv["barycentrics"] = Vec(w.V(81));
 			}
+			// (54n D2) The point trace stops before its receiver analysis where no lamp reaches the pixel (header flag 256, or an invalid pixel):
+			// its receiver words are not written then, so the receiver comes from the sun trace's record (same pixel, same frame).
+			const bool pointEarly = (hflags & 256u) != 0u || (hflags & 1u) == 0u;
+			const std::uint32_t SR = kProbeSun;
+			const bool sunRecord = a_capture.sunTraced && w.U(SR) == kProbeMagic && w.U(SR + 1) == a_capture.serial;
+			if (pointEarly) {
+				recv = json{ { "worldPosition", Vec(world(P)) }, { "cameraRelative", Vec(P) }, { "rasterDepth", w.F(7) }, { "distance", w.F(8) },
+					{ "pointTraceStoppedEarly", true }, { "source", sunRecord ? "sun trace" : "none" } };
+				lines.push_back("RECEIVER");
+				lines.push_back(std::format("  world {} (camera-relative {}), raster depth {:.6f}, distance {:.1f}", VecText(world(P)), VecText(P), w.F(7), w.F(8)));
+				lines.push_back(std::format("  the point trace stopped early here ({}): receiver from the sun trace's record",
+					(hflags & 1u) == 0u ? "not a traced pixel" : "no lamp reaches this pixel"));
+				if (sunRecord) {
+					lines.push_back(std::format("  geometric normal {}", VecText(w.V(SR + 8))));
+					recv["geometricNormal"] = Vec(w.V(SR + 8));
+					SunReceiverLines(a_capture, w, SR, recv, lines);
+				} else
+					lines.push_back("  (no sun record this frame either)");
+				j["receiver"] = recv;
+				lines.push_back("");
+			}
+			if (!pointEarly) {
 			j["receiver"] = recv;
 			lines.push_back("RECEIVER");
 			lines.push_back(std::format("  world {} (camera-relative {}), raster depth {:.6f}, distance {:.1f}", VecText(world(P)), VecText(P), w.F(7), w.F(8)));
@@ -232,6 +289,7 @@ namespace RayProbe
 				j["receiver"]["probeCandidates"] = cands;
 			}
 			lines.push_back("");
+			}
 
 			point["flags"] = std::format("{:08X}", w.U(30));
 			// (53ac) The shared Visibility rules in this frame's second flag word (TracePointLightsCS kBody2NoGate / OwnTriSide / HairCaster / WaterTMin0).
@@ -288,6 +346,22 @@ namespace RayProbe
 				if (status & kStatusShadeOffset) {  // (53ai)
 					s["shadingOffsetFactor"] = w.F(L + 50);
 					lines.push_back(std::format("    shading offset (53ai): the sample's lit share x {:.3f} (the smooth skin turns away from this light)", w.F(L + 50)));
+				}
+				// (54n D2) The horizon decision (new rules: words 52 / 53, written by the new-rules ray start; 0 / 0 in the old arm).
+				if (w.U(L + 52) != 0u || w.U(L + 53) != 0u) {
+					const float nlSmooth = w.F(L + 52), nlShade = w.F(L + 53);
+					s["smoothNdotL"] = nlSmooth;
+					if (nlShade > -1.5f)
+						s["shadingNdotL"] = nlShade;
+					const std::string shadeText = nlShade > -1.5f ? std::format(", shading N.L = {:.3f}", nlShade) : std::string(", no shading normal read");
+					if (status & kStatusInto)
+						lines.push_back(std::format("    horizon: dark side by the smooth normal, N.L = {:.3f}{}: no ray", nlSmooth, shadeText));
+					else
+						lines.push_back(std::format("    horizon: lit side by the smooth normal, N.L = {:.3f}{}: the ray decides", nlSmooth, shadeText));
+				}
+				if (status & kStatusSoftTerm) {  // (54n D1)
+					s["softTerminatorFactor"] = w.F(L + 51);
+					lines.push_back(std::format("    soft terminator (Chiang 2019): the sample's lit share x {:.3f}", w.F(L + 51)));
 				}
 				if (status & kStatusTraced) {
 					const auto origin = w.V(L + 2);
@@ -438,6 +512,39 @@ namespace RayProbe
 				if (sunOwnRule && sunRecvBody && (sunRecvFlags & 1u) && w.F(S + 48) < 1.0f) {
 					sun["shadingOffsetFactor"] = w.F(S + 48);
 					lines.push_back(std::format("  shading offset (53ai): visibility x {:.3f} (the smooth skin turns away from the sun)", w.F(S + 48)));
+				}
+				// (54n D2) The receiver (shape, part class, smooth normal: words 45 - 47, 50 - 52) and the horizon decision; (54n D1) the soft
+				// terminator (words 49, 53 - 57).
+				{
+					json sunRecvJson;
+					SunReceiverLines(a_capture, w, S, sunRecvJson, lines);
+					sun["receiver"] = sunRecvJson;
+					const std::uint32_t f56 = w.U(S + 56);
+					const bool newRules = (f56 & 4u) != 0u, horizon = (f56 & 8u) != 0u;
+					const auto toSun = w.V(S + 11), ns = w.V(S + 45), nsh = w.V(S + 53);
+					const float nlSmooth = ns[0] * toSun[0] + ns[1] * toSun[1] + ns[2] * toSun[2];
+					const bool haveNsh = (f56 & 2u) != 0u;
+					const float nlShade = nsh[0] * toSun[0] + nsh[1] * toSun[1] + nsh[2] * toSun[2];
+					sun["horizon"] = { { "newRules", newRules }, { "receiverHasHorizon", horizon }, { "smoothNdotL", nlSmooth }, { "raysDecidedByHorizon", w.U(S + 57) } };
+					if (!sunRecvBody)
+						{}  // not a character: SunReceiverLines said so
+					else if (!newRules)
+						lines.push_back("  horizon: old rules (no smooth-normal horizon)");
+					else if (!horizon)
+						lines.push_back("  horizon: none (the receiver has no smooth normal)");
+					else if (nlSmooth <= 0.0f)
+						lines.push_back(std::format("  horizon: dark side by the smooth normal, N.L = {:.3f}, no ray ({} of {} rays decided this way){}", nlSmooth, w.U(S + 57),
+							w.U(S + 14), haveNsh ? std::format("; shading N.L = {:.3f}", nlShade) : std::string()));
+					else
+						lines.push_back(std::format("  horizon: lit side by the smooth normal, N.L = {:.3f}: the rays decide ({} decided by the horizon: the cone's edge){}",
+							nlSmooth, w.U(S + 57), haveNsh ? std::format("; shading N.L = {:.3f}", nlShade) : std::string()));
+					const float soft = w.F(S + 49);
+					sun["softTerminator"] = { { "on", (f56 & 1u) != 0u }, { "shadingNormalRead", haveNsh }, { "factor", soft } };
+					if (haveNsh)
+						sun["softTerminator"]["shadingNormal"] = Vec(nsh);
+					if ((f56 & 1u) != 0u)
+						lines.push_back(std::format("  soft terminator (Chiang 2019): {}", !haveNsh ? std::string("no shading normal at this pixel this frame (hard edge kept)") :
+							std::format("shading normal {}, visibility x {:.3f}", VecText(nsh), soft)));
 				}
 			} else {
 				lines.push_back("SUN -- not traced (no sun this frame: the trace ran for the RT Geometry view only)");

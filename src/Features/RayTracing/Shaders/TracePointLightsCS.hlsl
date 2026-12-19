@@ -114,7 +114,8 @@ static const uint kPLStatusTraced = 1u, kPLStatusSkip = 2u, kPLStatusInto = 4u, 
 				  kPLStatusSmoothOwn = 64u, kPLStatusBeam = 128u, kPLStatusCharTest = 256u, kPLStatusCharCulled = 512u, kPLStatusOwnLight = 1024u,
 				  kPLStatusBelowSmooth = 2048u, kPLStatusSmoothRay = 4096u, kPLStatusBlocked = 8192u, kPLStatusCut = 16384u, kPLStatusFirst = 32768u,
 				  kPLStatusBelowTested = 65536u,  // (53ac) a sample below the smooth surface tested from the smooth start anyway (kBody2NoGate)
-				  kPLStatusShadeOffset = 131072u;  // (53ai) Own Body: Shading Offset scaled this sample (word 50: the factor)
+				  kPLStatusShadeOffset = 131072u,  // (53ai) Own Body: Shading Offset scaled this sample (word 50: the factor)
+				  kPLStatusSoftTerm = 262144u;     // (54n D1) Soft Terminator on Characters scaled this sample (word 51: the factor; 52 / 53 the smooth / shading N.L)
 void DbgLightStore(uint a_word, uint a_value)
 {
 	if (g_dbgLight < kProbeLights)
@@ -575,6 +576,12 @@ ByteAddressBuffer WorldSurfIndex : register(t16);
 #endif
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).
 #include "Visibility.hlsli"
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
+// (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
+// normal prep, packed; a null view reads 0: none). Read once per pixel in main into g_shadeN.
+Texture2D<float> ShadeNormal : register(t17);
+#endif
+static float3 g_shadeN = float3(0.0, 0.0, 0.0);  // (54n D1) this pixel's shading normal (0 = none / not read)
 
 float3 PositionAt(int2 p, float depth)
 {
@@ -1087,7 +1094,38 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 #endif
 	}
 	g_visTrans = 1.0;
+	// (54n D1) Soft Terminator on Characters (Chiang, Li & Burley 2019; Visibility.hlsli VisSoftTerminator): above the horizon, the sample's lit share
+	// times G(smooth normal, shading normal, the sample's direction) -- the term the paper multiplies into the light's contribution, the ray deciding
+	// the lit part. A full shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: a property of the receiving
+	// point, not of a blocker). Below the horizon the sample stays dark without a ray (G = 0 there as well: continuous).
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)  // (the old variants' DXIL stays as 54m: the R6 remainder reaches SlotRayNew there too)
+	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0))
+	{
+		const float soft = VisSoftTerminator(recv.ns, g_shadeN, dirO);
+		[branch] if (soft < 1.0)
+		{
+			const float lit = blocked ? 1.0 - o_shadow : 1.0;
 #if defined(PL_DEBUG)
+			if (!blocked && g_dbgPix) {
+				g_dbgHit = true;
+				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength
+				g_dbgHitT = 0.0;
+			}
+#endif
+			if (!blocked)
+				tHit = 0.0;
+			blocked = true;
+			o_shadow = 1.0 - lit * soft;
+		}
+#if defined(PL_DEBUG)
+		DbgLightOr(soft < 1.0 ? kPLStatusSoftTerm : 0u);
+		DbgLightStore(51u, asuint(soft));
+#endif
+	}
+#endif
+#if defined(PL_DEBUG)
+	DbgLightStore(52u, asuint(dot(recv.ns, dirO)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
+	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, dirO) : -2.0));  // the shading normal's N.L (-2: none read)
 	if (below && g_dbgPix) {
 		g_dbgHit = true;
 		g_dbgHitClass = kPartNoRay;
@@ -1773,7 +1811,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const uint paramWord = uint(C.Params.w);
 	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
+	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm);  // (fix54m) 0 in the old variants; (54n D1) + bit 15
+#else
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
+#endif
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
 	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)
 #endif
@@ -1933,6 +1975,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[unroll] for (uint dl = 0u; dl < kProbeLights; ++dl)
 		{
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords) * 4u, 0u);  // no light in this record (yet)
+			[unroll] for (uint dw = 51u; dw <= 53u; ++dw)  // (54n D2) the soft terminator / horizon words: none until a new-rules sample writes them
+				DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + dw) * 4u, 0u);
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + 1u) * 4u, 0u);
 		}
 		DbgProbe.Store((kProbeLightBase + kProbeRecvLight * kProbeLightWords + 32u) * 4u, 0u);
@@ -1961,6 +2005,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 		return;
 	}
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
+	// (54n D1) Soft Terminator on Characters: the pixel's shading normal (applied only to character receivers with a horizon, SlotRayNew).
+	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u)
+	{
+		g_shadeN = VisShadeNormalDecode(asuint(ShadeNormal[p]));
+	}
+#endif
 
 	// Normal from depth: per axis the neighbour with the smaller depth step (as the sun trace).
 	const int2 maxP = int2(C.RenderSize.xy) - 1;
