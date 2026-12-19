@@ -11,6 +11,7 @@
 #include "Utils/DisplayHDRInfo.h"
 #include "Utils/FileSystem.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/OnScreenMessage.h"
 
 namespace HDROutput
 {
@@ -1114,6 +1115,28 @@ namespace HDROutput
 				globals::d3d::context->ClearRenderTargetView(backBuffer->rtv, clear);
 			}
 		}
+	}
+
+	// (54o, official HDRDisplay idea) A one-time notice in addition to the status line on the HDR Output page: HDR Output is switched on,
+	// Windows reports HDR off for the game's monitor, and the game is running (not the main menu or a loading screen). Once per session.
+	void TickNotices()
+	{
+		static bool shown = false;
+		if (shown || globals::game::isVR)
+			return;
+		const auto& s = GetSettings();
+		if (!s.enabled || !globals::state || !globals::state->inWorld)
+			return;
+		auto* ui = globals::game::ui;
+		if (!ui || ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))
+			return;
+		const auto display = DisplayHDRInfo::GetDisplayState();
+		if (!display.valid || display.windowsHDR)
+			return;
+		shown = true;
+		Util::OnScreenMessage::Show(
+			"HDR Output is on, but Windows HDR is off for this monitor: the game is shown in SDR. Turn on \"Use HDR\" in Windows display settings.",
+			Util::OnScreenMessage::Kind::Error);
 	}
 
 	// ---- UI ----------------------------------------------------------------------------------------------

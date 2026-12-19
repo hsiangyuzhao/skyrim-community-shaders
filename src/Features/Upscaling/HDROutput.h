@@ -143,6 +143,8 @@ namespace HDROutput
 	ID3D12Resource* CompositeForPresent();
 	/// After the real Present: per-frame reset, colour-space changes for the next frame.
 	void AfterPresent();
+	/// (54o) Once per presented frame, HDR session or not: the one-time "Windows HDR is off" notice once the game is running.
+	void TickNotices();
 
 	// ---- UI ------------------------------------------------------------------------------------------
 
