@@ -1,5 +1,6 @@
 #include "MotionBlur.h"
-#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
+#include "Features/Upscaling/MotionVectors.h"  // (54p) the frame's render space
+#include "Features/Upscaling/WorldCamera.h"    // (54o) the one world-camera read
 #include "ShaderCache.h"
 #include "State.h"  // (54o rework 3) frameCount
 
@@ -52,7 +53,8 @@ void MotionBlur::SetupResources()
 		// Create constant buffers using the ConstantBuffer helper class
 		blurConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurConstantBuffer>());
 		reductionPassConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<ReductionPassConstantBuffer>());
-		v2ConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurV2ConstantBuffer>());  // (54o)
+		v2ConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurV2ConstantBuffer>());             // (54o)
+		renderSpaceConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<RenderSpace::ShaderConstants>());  // (54p)
 
 		// Initial update
 		blurConstantBufferObj->Update(motionBlurCB);
@@ -92,7 +94,8 @@ void MotionBlur::ReleaseResources()
 	blurOutputTexture = nullptr;
 
 	lastWidth = lastHeight = 0;
-	v2ConstantBufferObj = nullptr;  // (54o)
+	v2ConstantBufferObj = nullptr;           // (54o)
+	renderSpaceConstantBufferObj = nullptr;  // (54p)
 	prepVelocityTexture = nullptr;
 	tileMaxTexture = nullptr;
 	mvPreForwardTexture = nullptr;  // (54o rework 3)
@@ -183,6 +186,7 @@ void MotionBlur::ClearShaderCache()
 	mvPreForwardTexture = nullptr;  // (54o rework 3)
 	tileNeighborTexture = nullptr;
 	v2ConstantBufferObj = nullptr;
+	renderSpaceConstantBufferObj = nullptr;  // (54p)
 	prepWidth = prepHeight = tileCountX = tileCountY = 0;
 
 	lastWidth = lastHeight = 0;
@@ -237,8 +241,15 @@ void MotionBlur::DrawSettings()
 	if (ImGui::Combo("Motion Length", &preset, presets, IM_ARRAYSIZE(presets))) {
 		settings.ScalePreset = static_cast<MotionScale>(preset);
 	}
-	if (auto _tt = Util::HoverTooltipWrapper())
-		ImGui::Text("How long the motion blur streaks are when the camera or objects move.");
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		// (54p) What the presets are (MotionBlurParams): the whole streak as a fraction of how far the point moves on screen in one frame.
+		ImGui::TextUnformatted("How long the motion blur streaks are when the camera or objects move.");
+		ImGui::TextUnformatted("With Edge Reconstruction: Fixed (new), a streak is this fraction of how far a point moves on screen in one frame:");
+		ImGui::TextUnformatted("Very Short 1/8, Short 3/16, Medium 1/4, Long 3/8, Very Long 1/2 (a film camera's 180-degree shutter).");
+		ImGui::Text("No streak is longer than %.0f%% of the screen width, at any resolution or upscaler setting.", MotionBlurParams::kMaxStreakWidthFraction * 100.0f);
+		ImGui::TextUnformatted("The lower the frame rate, the farther things move per frame, so the longer the streaks.");
+		ImGui::TextUnformatted("With Edge Reconstruction: Original (old), the original fixed lengths apply.");
+	}
 
 	// Samples (each UI sample represents 2 actual samples)
 	ImGui::SliderInt("Samples", &settings.SampleCount, 8, 16, "%d");
@@ -283,7 +294,7 @@ void MotionBlur::DrawSettings()
 		ImGui::TextUnformatted("How the blur is spread around moving edges.");
 		ImGui::TextUnformatted("Original (old): screen cut into 20 x 20 large cells, near/far test not working, lengths inconsistent between presets.");
 		ImGui::TextUnformatted("Fixed (new): cells as large as the longest blur, a working near/far test (fast ground no longer smears onto the house behind it),");
-		ImGui::TextUnformatted("blur length = the movement in one frame x the Motion Length's shutter (Very Short 1/4 ... Very Long a full frame).");
+		ImGui::TextUnformatted("streak length = the movement in one frame x the Motion Length (Very Short 1/8 ... Very Long 1/2 of it), at most a fixed share of the screen width.");
 	}
 	ImGui::TextDisabled("%s", statusText.c_str());
 }
@@ -322,24 +333,76 @@ void MotionBlur::Draw(TextureInfo& inout_tex)
 			return;
 		}
 
+		// (54p) The frame's render space, from the one computation the motion-vector debug view uses (MotionVectors::FrameRenderSpace, the
+		// upscaler's render size of this frame). With DLSS / FSR below render scale 1 the motion vectors and the pre-upscale depth fill only the
+		// top-left render rectangle of output-sized textures; every pass reads them through motionblur_renderspace.hlsli with these constants.
+		const auto frameSpace = MotionVectors::FrameRenderSpace();
+		if (!frameSpace || !renderSpaceConstantBufferObj) {
+			statusText = !frameSpace ? "Not running: no render size yet (the first frame after upscaling sets it)." : "Not running: resources missing (see the log).";
+			return;
+		}
+		const RenderSpace::Space& space = *frameSpace;
+		// (54p) The pre-upscale final depth in the motion vectors' space: kMAIN_COPY (the copy Upscaling::UpscaleDepth takes right before it
+		// upscales kMAIN in place) when an upscaler ran below render scale 1, kMAIN itself otherwise (not upscaled).
+		auto& finalDepth = renderer->GetDepthStencilData().depthStencils[space.Scaled() ? RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN_COPY : RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+		{
+			// Every render-space texture must have the motion vectors' layout, and the colour the output size: otherwise one set of
+			// constants cannot address them all. Refuse (status line + one warning) rather than read the wrong texels.
+			const auto sizeOf = [](ID3D11Texture2D* a_texture) {
+				D3D11_TEXTURE2D_DESC desc{};
+				if (a_texture)
+					a_texture->GetDesc(&desc);
+				return std::pair{ desc.Width, desc.Height };
+			};
+			const auto mvSize = sizeOf(motionVectorTex.texture);
+			const auto preSize = sizeOf(depthData.texture);
+			const auto finalSize = finalDepth.texture ? sizeOf(finalDepth.texture) : mvSize;
+			const auto outSize = sizeOf(inout_tex.tex);
+			const bool layoutOk = mvSize == std::pair{ space.textureWidth, space.textureHeight } && preSize == mvSize && finalSize == mvSize &&
+			                      outSize == std::pair{ space.outputWidth, space.outputHeight };
+			if (!layoutOk) {
+				statusText = std::format("Not running: texture sizes disagree (motion vectors {}x{}, depth {}x{} / {}x{}, colour {}x{}; expected {}x{} and output {}x{}).",
+					mvSize.first, mvSize.second, preSize.first, preSize.second, finalSize.first, finalSize.second, outSize.first, outSize.second, space.textureWidth,
+					space.textureHeight, space.outputWidth, space.outputHeight);
+				if (!layoutWarned) {
+					layoutWarned = true;
+					logger::warn("[Motion Blur] {}", statusText);
+				}
+				return;
+			}
+		}
+		const RenderSpace::ShaderConstants spaceConstants = RenderSpace::MakeShaderConstants(space);
+		renderSpaceConstantBufferObj->Update(spaceConstants);
+		ID3D11Buffer* spaceCB = renderSpaceConstantBufferObj->CB();
+		auto context = globals::d3d::context;
+		context->CSSetConstantBuffers(1, 1, &spaceCB);  // b1 of every pass for the whole effect
+		struct UnbindSpace
+		{
+			ID3D11DeviceContext* context;
+			~UnbindSpace()
+			{
+				ID3D11Buffer* none = nullptr;
+				context->CSSetConstantBuffers(1, 1, &none);
+			}
+		} unbindSpace{ context };
+		const std::string spaceText = std::format("render {}x{} of output {}x{}", space.renderWidth, space.renderHeight, space.outputWidth, space.outputHeight);
+
 		// (54o) Either rework switch at the new side: the rework path (the original passes may still run, see DrawRework).
 		if (settings.CameraRotationOnly || settings.EdgeReconstructionFixed) {
-			// (54o rework 2) The rework reads the final scene depth (kMAIN, as Depth of Field does here): kPOST_ZPREPASS_COPY is taken before water
-			// and the forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth.
-			auto& finalDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-			DrawRework(inout_tex, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV, depthData.depthSRV);
+			// (54o rework 2) The rework reads the final scene depth (as Depth of Field does): kPOST_ZPREPASS_COPY is taken before water and the
+			// forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth. (54p) Pre-upscale.
+			DrawRework(inout_tex, space, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV, depthData.depthSRV);
+			statusText += " " + spaceText + ".";
 			return;
 		}
 
 		// Check for resize and update resources if needed
 		CheckAndResizeResources(inout_tex);
 
-		// (54o) lastWidth / lastHeight are the size the textures were built for. They used to be overwritten here with the
-		// dynamic-resolution size, so a ratio below 1 would have made CheckAndResizeResources rebuild every texture on every frame
-		// (and the dispatches cover part of the output). After upscaling the ratio is 1 (FrameTrace: ConvertToDynamic outside the
-		// frame's dynamic-resolution window gives the output size), so dropping the overwrite changes nothing that ran.
+		// (54o) lastWidth / lastHeight are the output size the textures were built for (the grid and the blur dispatch cover the output).
+		// (54p) Where the vectors and the depth are inside their textures is the render space above (b1), not these sizes.
 
-		statusText = "Running: the original effect (Camera Motion: All, Edge Reconstruction: Original).";
+		statusText = "Running: the original effect (Camera Motion: All, Edge Reconstruction: Original), " + spaceText + ".";
 
 		// Update constant buffers
 		UpdateConstantBuffers();
@@ -840,7 +903,7 @@ bool MotionBlur::EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velo
 			prepWidth = prepHeight = 0;
 		}
 		if (a_fixed) {
-			const uint32_t tile = static_cast<uint32_t>(std::clamp(std::round(a_outputHeight * (32.0f / 1080.0f)), 16.0f, 64.0f));
+			const uint32_t tile = MotionBlurParams::TileSize(a_outputWidth);  // (54p) the largest reach, a share of the output width
 			const uint32_t countX = (a_outputWidth + tile - 1) / tile;
 			const uint32_t countY = (a_outputHeight + tile - 1) / tile;
 			if (!tileMaxTexture || !tileNeighborTexture || countX != tileCountX || countY != tileCountY) {
@@ -862,8 +925,8 @@ bool MotionBlur::EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velo
 	       (!a_fixed || (tileMaxTexture && tileMaxTexture->uav && tileNeighborTexture && tileNeighborTexture->uav));
 }
 
-void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV,
-	ID3D11ShaderResourceView* depthPreSRV)
+void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_space, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture,
+	ID3D11ShaderResourceView* depthSRV, ID3D11ShaderResourceView* depthPreSRV)
 {
 	auto context = globals::d3d::context;
 
@@ -914,7 +977,6 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		mvPreForwardFrame = UINT32_MAX;
 	}
 
-
 	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
 	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
 	const auto worldCamera = UpscalingCamera::GetWorldCamera();
@@ -925,15 +987,19 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 	std::memcpy(cb.PrevViewProjUnjittered, &fb.GetCameraPreviousViewProjUnjittered(0), sizeof(cb.PrevViewProjUnjittered));
 	const float4 posNow = fb.GetCameraPosAdjust(0), posPrev = fb.GetCameraPreviousPosAdjust(0);
 	// The world origin moves with the player in large absolute coordinates: subtract in double, hand over the small difference.
-	cb.CameraDelta = float4{ static_cast<float>(static_cast<double>(posNow.x) - posPrev.x), static_cast<float>(static_cast<double>(posNow.y) - posPrev.y),
-		static_cast<float>(static_cast<double>(posNow.z) - posPrev.z), 0.0f };
-	cb.Strengths = float4{ settings.RotationStrength, settings.TranslationStrength, settings.ObjectStrength, 0.0f };
-	cb.DepthParams = Util::GetCameraData();
-	cb.OutputSize = float2{ static_cast<float>(outputDesc.Width), static_cast<float>(outputDesc.Height) };
-	cb.VelocitySize = float2{ static_cast<float>(velocityDesc.Width), static_cast<float>(velocityDesc.Height) };
-	cb.ShutterFraction = GetShutterFromPreset(settings.ScalePreset);
-	const uint32_t tile = static_cast<uint32_t>(std::clamp(std::round(outputDesc.Height * (32.0f / 1080.0f)), 16.0f, 64.0f));
-	cb.MaxRadiusPx = static_cast<float>(tile);
+	cb.CameraDelta[0] = static_cast<float>(static_cast<double>(posNow.x) - posPrev.x);
+	cb.CameraDelta[1] = static_cast<float>(static_cast<double>(posNow.y) - posPrev.y);
+	cb.CameraDelta[2] = static_cast<float>(static_cast<double>(posNow.z) - posPrev.z);
+	cb.Strengths[0] = settings.RotationStrength;
+	cb.Strengths[1] = settings.TranslationStrength;
+	cb.Strengths[2] = settings.ObjectStrength;
+	const float4 cameraData = Util::GetCameraData();
+	std::memcpy(cb.DepthParams, &cameraData, sizeof(cb.DepthParams));
+	// (54p) Sizes and addresses come from the render-space constants (b1); strength in shutter terms (MotionBlurParams).
+	const int preset = static_cast<int>(settings.ScalePreset);
+	cb.ReachPerMotion = MotionBlurParams::ReachPerMotion(preset);
+	const uint32_t tile = MotionBlurParams::TileSize(outputDesc.Width);
+	cb.MaxRadiusPx = MotionBlurParams::MaxRadiusPx(outputDesc.Width);
 	cb.SampleCount = static_cast<uint32_t>((settings.SampleCount * 2) & ~1);
 	cb.TileSize = tile;
 	cb.TileCount[0] = tileCountX;
@@ -951,7 +1017,7 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		// (54o rework 3) t2 / t3: the motion vectors and depth from before water and the forward passes (null without this frame's copy: Flags says so).
 		ID3D11ShaderResourceView* srvs[] = { motionVectorSRV, depthSRV, preForward ? mvPreForwardTexture->srv.get() : nullptr, preForward ? depthPreSRV : nullptr };
 		SetupComputePass(prepShader.get(), srvs, 4, prepVelocityTexture->uav.get(), v2CB);
-		context->Dispatch((velocityDesc.Width + 7) / 8, (velocityDesc.Height + 7) / 8, 1);
+		context->Dispatch((a_space.renderWidth + 7) / 8, (a_space.renderHeight + 7) / 8, 1);  // (54p) one thread per valid render texel
 		ClearComputeResources(4);
 		velocitySRV = prepVelocityTexture->srv.get();
 	}
@@ -986,11 +1052,13 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		velocityOverride = nullptr;
 	}
 
-	statusText = std::format("Running: camera motion {}{}, edge reconstruction {}{}, shutter {:.3f} of a frame; camera from {}.",
+	statusText = std::format("Running: camera motion {}{}, edge reconstruction {}{}; camera from {};",
 		split ? "Rotation Only" : "All", (settings.CameraRotationOnly && !split) ? " (prep shader failed to compile: All)" : "",
 		fixed ? "Fixed" : ((settings.EdgeReconstructionFixed && !fixed) ? "Original (rework shaders failed to compile)" : "Original"),
-		fixed ? std::format(" (tile {} px, {} x {} tiles)", tile, tileCountX, tileCountY) : std::string{},
-		cb.ShutterFraction, !worldCamera.singleSource ? "PerFrame as it is (World Camera off)" : (worldCamera.frameBufferVerified ? "the world camera's PerFrame (World Camera)" : "PerFrame as it is (World Camera: none identified yet)"));
+		fixed ? std::format(" (streak {:.4g} of a frame's motion, at most {:.0f}% of the width; tile {} px, {} x {} tiles)", MotionBlurParams::Shutter(preset),
+					MotionBlurParams::kMaxStreakWidthFraction * 100.0f, tile, tileCountX, tileCountY) :
+				std::string(" (original lengths)"),
+		!worldCamera.singleSource ? "PerFrame as it is (World Camera off)" : (worldCamera.frameBufferVerified ? "the world camera's PerFrame (World Camera)" : "PerFrame as it is (World Camera: none identified yet)"));
 }
 
 // (54o rework 3) Deferred.cpp, right after kPOST_ZPREPASS_COPY is taken (end of Main_RenderWorld_BlendedDecals): the motion vectors as they

@@ -12,6 +12,8 @@
  */
 
 #include "../../Buffer.h"
+#include "Features/PostProcessing/MotionBlurParams.h"
+#include "Features/Upscaling/RenderSpace.h"
 #include "PostProcessFeature.h"
 #include <EASTL/unique_ptr.h>
 
@@ -104,7 +106,7 @@ struct MotionBlur : public PostProcessFeature
 	eastl::unique_ptr<Texture2D> verticalPassTexture;    // [grid x grid]
 	eastl::unique_ptr<Texture2D> neighborMaxTexture;     // [grid x grid]
 	eastl::unique_ptr<Texture2D> blurOutputTexture;      // Full resolution
-	eastl::unique_ptr<Texture2D> prepVelocityTexture;    // (54o) render resolution, R16G16_FLOAT
+	eastl::unique_ptr<Texture2D> prepVelocityTexture;    // (54o) R16G16_FLOAT, the motion-vector texture's size and layout (54p: valid in the render rectangle)
 	/// (54o rework 3) The motion vectors as they were when the depth copy kPOST_ZPREPASS_COPY was taken (Deferred.cpp, end of
 	/// Main_RenderWorld_BlendedDecals): with that depth copy it tells which pixels a later pass gave motion but no depth (blended effects).
 	eastl::unique_ptr<Texture2D> mvPreForwardTexture;
@@ -117,12 +119,15 @@ struct MotionBlur : public PostProcessFeature
 	eastl::unique_ptr<Texture2D> tileMaxTexture;         // (54o) [tiles], R16G16_FLOAT, output pixels
 	eastl::unique_ptr<Texture2D> tileNeighborTexture;    // (54o) [tiles], R16G16_FLOAT, output pixels
 	eastl::unique_ptr<ConstantBuffer> v2ConstantBufferObj;  // (54o) MotionBlurV2CB
+	/// (54p) MotionBlurRenderSpaceCB (b1 of every pass, motionblur_renderspace.hlsli): the frame's render space, filled once per Draw.
+	eastl::unique_ptr<ConstantBuffer> renderSpaceConstantBufferObj;
 	uint32_t prepWidth = 0, prepHeight = 0;
 	uint32_t tileCountX = 0, tileCountY = 0;
 	/// (54o) When set, the original horizontal and blur passes read this velocity texture instead of the G-buffer vectors.
 	ID3D11ShaderResourceView* velocityOverride = nullptr;
 	/// (54o) "Running + reason" for the page (updated every Draw).
 	std::string statusText = "Not running: no frame drawn with Motion Blur on yet.";
+	bool layoutWarned = false;  ///< (54p) the "texture sizes disagree" warning was logged
 
 	// Dimensions tracking
 	uint32_t lastWidth = 0;
@@ -140,34 +145,8 @@ struct MotionBlur : public PostProcessFeature
 		float VelocityScale;
 	};
 
-	// (54o) Must match motionblur_v2common.hlsli
-	struct alignas(16) MotionBlurV2ConstantBuffer
-	{
-		float InvViewProj[16];
-		float ViewProjUnjittered[16];
-		float PrevViewProjUnjittered[16];
-		float4 CameraDelta;
-		float4 Strengths;
-		float4 DepthParams;
-		float2 OutputSize;
-		float2 VelocitySize;
-		float ShutterFraction;
-		float MaxRadiusPx;
-		uint32_t SampleCount;
-		uint32_t TileSize;
-		uint32_t TileCount[2];
-		float SoftZ;
-		uint32_t Flags;  // (54o rework 3) kFlagPreForward, kFlagFirstPerson (motionblur_v2common.hlsli)
-	};
-	static_assert(sizeof(MotionBlurV2ConstantBuffer) == 18 * 16);
-
-	/// (54o) Shutter fraction per Motion Length preset: monotonic (the original mapping gave longer presets a shorter cap).
-	static float GetShutterFromPreset(MotionScale preset)
-	{
-		constexpr float kShutter[] = { 0.25f, 0.375f, 0.5f, 0.75f, 1.0f };
-		const int i = std::clamp(static_cast<int>(preset), 0, 4);
-		return kShutter[i];
-	}
+	// (54o) Must match motionblur_v2common.hlsli. (54p) Defined in MotionBlurParams.h so tools\motionblur_gpu_test fills the same layout.
+	using MotionBlurV2ConstantBuffer = MotionBlurParams::V2Constants;
 
 	// CB instances
 	MotionBlurConstantBuffer motionBlurCB;
@@ -204,7 +183,8 @@ struct MotionBlur : public PostProcessFeature
 	void ExecuteBlurPass(TextureInfo& inout_tex);
 
 	// (54o)
-	void DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV,
-		ID3D11ShaderResourceView* depthPreSRV);
+	/// (54p) a_space: the frame's render space (MotionVectors::FrameRenderSpace); a_depthSRV: the pre-upscale final depth (render space).
+	void DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_space, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture,
+		ID3D11ShaderResourceView* depthSRV, ID3D11ShaderResourceView* depthPreSRV);
 	bool EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velocityHeight, uint32_t a_outputWidth, uint32_t a_outputHeight, bool a_split, bool a_fixed);
 };

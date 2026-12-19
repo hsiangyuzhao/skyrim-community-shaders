@@ -1,5 +1,9 @@
 #pragma once
 
+#include "Features/Upscaling/RenderSpace.h"
+
+#include <optional>
+
 /**
  * (54a) Motion-vector track M1 (specs/brief-54a.md, reviews/audit-motion-vectors-2026-12.md, specs/spec-batch54a.md).
  *
@@ -43,6 +47,13 @@ namespace MotionVectors
 	 * @param a_renderSize the frame's render size, taken inside the dynamic-resolution window (before PerformUpscaling).
 	 */
 	void OnBeforePostProcessing(float2 a_renderSize);
+
+	/**
+	 * @brief (54p) The frame's render space: RenderSpace::Compute of the screen size, the render size handed to OnBeforePostProcessing
+	 * (before PerformUpscaling) and the kMOTION_VECTOR texture. The one source of the "Motion Vectors (Game)" debug view and Motion Blur;
+	 * empty before the first frame.
+	 */
+	std::optional<RenderSpace::Space> FrameRenderSpace();
 
 	void ClearShaderCache();
 
