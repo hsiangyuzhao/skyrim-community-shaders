@@ -2238,7 +2238,10 @@ bool RayTracing::BeginDeferredStart(const char* a_where)
 		backend.Shutdown(false);
 		return false;
 	}
-	logger::info("[RayTracing] (54o) Deferred start at {}: {} pipeline states in the compile queue", a_where, backend.GetStartTimings().total);
+	if (backend.IsReady())
+		logger::info("[RayTracing] (54o-b) Start at {}: {} pipeline states from the session pipeline cache (nothing compiled)", a_where, backend.GetStartTimings().total);
+	else
+		logger::info("[RayTracing] (54o) Deferred start at {}: {} pipeline states in the compile queue", a_where, backend.GetStartTimings().total);
 	return true;
 }
 
@@ -2278,18 +2281,34 @@ bool RayTracing::EnsureBackend()
 	auto* ui = globals::game::ui;
 	const bool mainMenuOpen = ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
 	if (!backend.PipelinesPending() && !backendTried) {
-		// Not started at the game start (ray tracing switched on later, Try Again). The start makes the device and its root signatures on this
-		// thread (tasks of the compile queue it waits for): never on a visible frame (F11 open included). There the backend stays off with a
-		// status line and starts behind the next loading screen (or on a main-menu frame: Hooks.cpp's StartBackendEarly).
-		if (!behindLoadingScreen && !mainMenuOpen) {
+		// Not started yet, or stopped since (switched on later, Try Again, the fidelity pair's restart, a switch-on after it).
+		// (54o-b) The one rule for every such start: it waits only when it would compile. When the session pipeline cache holds every root
+		// signature and pipeline state of the start-up set (an earlier start of this session made them on the device it keeps), the start
+		// compiles nothing and runs now, on this frame, and is ready at once. Otherwise its root signatures (tasks of the compile queue this
+		// thread waits for) and pipeline states would be compiled: never on a visible frame (F11 open included). There the backend stays
+		// off with a status line and starts behind the next loading screen (or on a main-menu frame: Hooks.cpp's StartBackendEarly).
+		const bool compileFree = backend.StartupSetKept();
+		if (!behindLoadingScreen && !mainMenuOpen && !compileFree) {
 			if (status != Status::Unavailable && status != Status::Failed) {
 				status = Status::Waiting;
 				statusReason = "starts behind the next loading screen (its root signatures and pipeline states are never made on a visible frame)";
 			}
 			return false;
 		}
-		if (!BeginDeferredStart(behindLoadingScreen ? "a loading screen" : "the main menu"))
+		if (!BeginDeferredStart(behindLoadingScreen ? "a loading screen" : mainMenuOpen ? "the main menu" : "a visible frame (from the session pipeline cache)"))
 			return false;
+		if (backend.IsReady()) {
+			// (54o-b) Everything came from the session pipeline cache: ready now, nothing compiled.
+			bgReadyMs = static_cast<double>(std::chrono::steady_clock::now().time_since_epoch().count() - bgStartQpc) * 1000.0 /
+			            static_cast<double>(std::chrono::steady_clock::period::den) * static_cast<double>(std::chrono::steady_clock::period::num);
+			logger::info("[RayTracing] Started at once at {} ({:.1f} ms): every root signature and pipeline state from the session pipeline cache, nothing compiled",
+				bgStartWhere, bgReadyMs);
+			return true;
+		}
+		if (compileFree && !behindLoadingScreen && !mainMenuOpen)
+			logger::warn("[RayTracing] (54o-b) The session pipeline cache did not cover this start ({} pipeline states queued): it waits for the compile queue "
+						 "(nothing is compiled on this frame's thread)",
+				backend.GetStartTimings().total);
 	}
 	if (backend.PipelinesPending()) {
 		std::string reason;
