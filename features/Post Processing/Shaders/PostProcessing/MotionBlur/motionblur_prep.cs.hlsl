@@ -23,7 +23,9 @@
 #include "PostProcessing/MotionBlur/motionblur_v2common.hlsli"
 
 Texture2D<float4> TexVelocity : register(t0);  // the G-buffer motion vectors (kMOTION_VECTOR)
-Texture2D<float> TexDepth : register(t1);      // kPOST_ZPREPASS_COPY
+Texture2D<float> TexDepth : register(t1);      // (54o rework 2) the final scene depth (kMAIN: water and depth-writing forward passes included)
+
+static const float kRefDistance = 100.0f;  // game units: a point on the pixel's ray that fixes its epipolar line
 RWTexture2D<float2> RWTexVelocity : register(u0);
 
 float2 ProjectNDC(float4x4 m, float3 p, out bool valid)
@@ -62,6 +64,36 @@ float2 ProjectNDC(float4x4 m, float3 p, out bool valid)
 	{
 		float2 translation = camera - rotation;
 		float2 object = mv - camera;
+
+		// (54o rework 2) Surfaces the depth buffer does not hold. The depth here is the final scene depth (water and every depth-writing forward
+		// pass included), but blended effects write motion vectors without depth, so the depth under them is the background's. For such a pixel
+		// "mv - camera(depth)" is large whenever the camera moves, and a static effect would be blurred by forward motion.
+		// Epipolar constraint (static-scene motion segmentation, e.g. Irani & Anandan 1998 "A Unified Approach to Moving Object Detection in
+		// 2D and 3D Scenes"): every static point on this pixel's ray moves, after the camera rotation is removed, along one line in the image (the
+		// projection of the ray translated by the camera move), by an amount set by its distance. So "mv - rotation" of ANY static surface on the
+		// ray lies on that line on the side the camera's translation pushes it. The line is taken from a reference point on the ray; the position on
+		// it of the depth-buffer surface is kDepth. A vector on the line, past kDepth (a static surface IN FRONT of the depth-buffer one: something
+		// that wrote no depth), is that surface's own translation flow, not object motion. Behind the depth-buffer surface nothing can be seen, so
+		// those are left to the depth test above. Confidence medium: a moving object travelling exactly along this line while the camera also
+		// translates, with no depth of its own, is read as static.
+		float3 refPoint = positionWS.xyz * (kRefDistance / max(length(positionWS.xyz), 1e-3f));
+		bool validRef;
+		float2 ndcRef = ProjectNDC(PrevViewProjUnjittered, refPoint + CameraDelta.xyz, validRef);
+		float2 lineDir = float2(-0.5f, 0.5f) * (ndcNow - ndcRef) - rotation;  // translation flow of a static point at kRefDistance
+		float lineLen2 = dot(lineDir, lineDir);
+		[branch] if (validRef && lineLen2 * dot(OutputSize, OutputSize) > 1e-4f)
+		{
+			float2 residual = mv - rotation;
+			float k = dot(residual, lineDir) / lineLen2;
+			float kDepth = dot(translation, lineDir) / lineLen2;
+			float2 offLine = residual - max(k, 0.0f) * lineDir;
+			[flatten] if (k > kDepth * 1.02f + 1e-3f && length(offLine * OutputSize) < length(object * OutputSize))
+			{
+				translation = k * lineDir;
+				object = offLine;
+			}
+		}
+
 		float objectPx = length(object * OutputSize);
 		float moving = saturate(objectPx - 0.5f);  // 0 at <= 0.5 output px of own motion, 1 at >= 1.5 px
 		float2 staticPart = rotation * Strengths.x + translation * Strengths.y;

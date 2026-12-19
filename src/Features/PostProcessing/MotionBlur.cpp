@@ -320,7 +320,10 @@ void MotionBlur::Draw(TextureInfo& inout_tex)
 
 		// (54o) Either rework switch at the new side: the rework path (the original passes may still run, see DrawRework).
 		if (settings.CameraRotationOnly || settings.EdgeReconstructionFixed) {
-			DrawRework(inout_tex, motionVectorTex.SRV, motionVectorTex.texture, depthData.depthSRV);
+			// (54o rework 2) The rework reads the final scene depth (kMAIN, as Depth of Field does here): kPOST_ZPREPASS_COPY is taken before water
+			// and the forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth.
+			auto& finalDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+			DrawRework(inout_tex, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV);
 			return;
 		}
 
