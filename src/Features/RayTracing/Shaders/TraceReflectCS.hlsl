@@ -312,6 +312,25 @@ void CharacterSurfaceRecord(uint instanceIndex, uint geometryIndex, uint primiti
 			return;
 		inst = InstanceAttrs[inst.x + geometryIndex];
 	}
+	[branch] if (inst.w & 0x80000000u)
+	{
+		// (54n E) Smooth Coarse Heads: a Phong 1->4 copy (Backend kInstanceAttrTessellated). Sub-triangle k of parent t = (a, ab, ca), (ab, b, bc),
+		// (ca, bc, c), (ab, bc, ca) with edge points at the edge middles in the parent's parameter domain: the parent's barycentrics are affine in
+		// the sub-triangle's (Phong moves the point off the flat triangle, not its parameters).
+		const uint k = primitive & 3u;
+		const float w0 = 1.0 - bary.x - bary.y;
+		float3 p;  // parent weights of corners a, b, c
+		if (k == 0u)
+			p = float3(w0 + 0.5 * (bary.x + bary.y), 0.5 * bary.x, 0.5 * bary.y);
+		else if (k == 1u)
+			p = float3(0.5 * w0, 0.5 * w0 + bary.x + 0.5 * bary.y, 0.5 * bary.y);
+		else if (k == 2u)
+			p = float3(0.5 * w0, 0.5 * bary.x, 0.5 * w0 + 0.5 * bary.x + bary.y);
+		else
+			p = float3(0.5 * (w0 + bary.y), 0.5 * (w0 + bary.x), 0.5 * (bary.x + bary.y));
+		bary = p.yz;
+		primitive >>= 2u;
+	}
 	if (inst.x == 0xFFFFFFFFu || primitive >= inst.y || (inst.z & 0xFFFFu) == kMatNone)
 		return;
 	const uint4 a = Attributes[inst.x + primitive];

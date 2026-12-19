@@ -714,6 +714,10 @@ public:
 		// morphs) of the player and of NPCs traced with all their parts follow every frame they change (Characters::kFaceSyncVertexBudget).
 		// Needs CharRefreshInPlace. Off = 54l.
 		bool CharFaceSync = true;
+		// (54n E) CharTessHeads "Characters: Smooth Coarse Heads in RT (Phong 1->4)" (Objects in Ray Tracing > Characters): a head / face part
+		// whose median edge is over 0.45 u (the 996-vertex vanilla-style heads; High Poly Head is finer and stays as it is) is traced as a
+		// Phong-tessellated copy (Boubekeur & Alexa 2008, alpha 3/4; 4 sub-triangles each, normals recomputed). Off = 54m.
+		bool CharTessHeads = false;
 		// (53k addendum 3, "RT reflections may be a bit lazy"; each off / at its 53j value = 53j):
 		// ReflectionsTraceMissed "Trace Only Where the Screen Missed": land pixels trace only where last frame's SSRT march had no confident
 		//   screen hit (its miss mask reprojected by the prep, dilated); a camera cut / resize / no mask traces as 53j for that frame.

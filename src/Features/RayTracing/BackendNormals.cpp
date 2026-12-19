@@ -76,11 +76,11 @@ namespace RayTracingRT
 			std::uint32_t base = 0, triangles = 0;
 			if (d < a_draws.size() && a_draws[d].shape < skins_.size()) {
 				const auto& member = skins_[a_draws[d].shape];
-				if (member.live && member.uploaded && member.skinned && member.normals && member.output.Valid() && member.index.Valid()) {
+				if (member.live && member.uploaded && member.skinned && member.normals && member.TracedReady()) {
 					base = static_cast<std::uint32_t>(n.frameRecords);
-					triangles = member.triangles;
+					triangles = member.TracedTriangles();  // (54n E) one record per sub-triangle when tessellated
 					n.jobs.push_back(SurfaceJob{ a_draws[d].shape, base });
-					n.frameRecords += member.triangles;
+					n.frameRecords += member.TracedTriangles();
 					any = true;
 				}
 			}
@@ -157,7 +157,7 @@ namespace RayTracingRT
 		if (mergedSkin_ && surfaceMergedPipeline_) {
 			std::uint32_t groups = 0;
 			for (const auto& job : normals_.jobs)
-				groups += (skins_[job.shape].triangles + kSkinGroupSize - 1) / kSkinGroupSize;
+				groups += (skins_[job.shape].TracedTriangles() + kSkinGroupSize - 1) / kSkinGroupSize;
 			const std::uint64_t rowsOffset = (static_cast<std::uint64_t>(groups) * 4 + 255) & ~255ull;
 			const std::uint64_t tableBytes = rowsOffset + normals_.jobs.size() * 48;
 			D3D12_GPU_DESCRIPTOR_HANDLE table{};
@@ -168,9 +168,9 @@ namespace RayTracingRT
 				std::uint32_t row = 0, firstGroup = 0;
 				for (const auto& job : normals_.jobs) {
 					const auto& shape = skins_[job.shape];
-					const std::uint32_t jobGroups = (shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize;
-					const std::uint32_t r[12] = { shape.triangles, job.base, 0u, shape.vertices, shape.index.block, static_cast<std::uint32_t>(shape.index.offset),
-						shape.output.block, static_cast<std::uint32_t>(shape.output.offset), firstGroup, 0u, 0u, 0u };
+					const std::uint32_t jobGroups = (shape.TracedTriangles() + kSkinGroupSize - 1) / kSkinGroupSize;
+					const std::uint32_t r[12] = { shape.TracedTriangles(), job.base, 0u, shape.TracedVertices(), shape.TracedIndex().block,
+						static_cast<std::uint32_t>(shape.TracedIndex().offset), shape.TracedOutput().block, static_cast<std::uint32_t>(shape.TracedOutput().offset), firstGroup, 0u, 0u, 0u };
 					std::memcpy(rows + static_cast<std::size_t>(row) * 12, r, sizeof(r));
 					for (std::uint32_t g = 0; g < jobGroups; ++g)
 						groupRows[firstGroup + g] = row;
@@ -199,12 +199,12 @@ namespace RayTracingRT
 			a_list->SetPipelineState(normals_.pipeline.Get());
 			for (const auto& job : normals_.jobs) {
 				const auto& shape = skins_[job.shape];
-				const std::uint32_t constants[4] = { shape.triangles, job.base, 0u, shape.vertices };
+				const std::uint32_t constants[4] = { shape.TracedTriangles(), job.base, 0u, shape.TracedVertices() };  // (54n E)
 				a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
-				a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.index));
-				a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.output));
+				a_list->SetComputeRootShaderResourceView(1, skinStaticPool_.Address(shape.TracedIndex()));
+				a_list->SetComputeRootShaderResourceView(2, skinOutputPool_.Address(shape.TracedOutput()));
 				a_list->SetComputeRootUnorderedAccessView(3, surface);
-				a_list->Dispatch((shape.triangles + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
+				a_list->Dispatch((shape.TracedTriangles() + kSkinGroupSize - 1) / kSkinGroupSize, 1, 1);
 			}
 		}
 		auto back = SkinTransition(normals_.records.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);

@@ -206,6 +206,11 @@ namespace RayTracingRT
 		// the upload (UpdateSkinRest re-uploads them with new positions).
 		std::uint32_t inheritAttr = UINT32_MAX;  // a SkinHandle (declared below)
 		bool keepRest = false;
+		// (54n E) "Characters: Smooth Coarse Heads in RT (Phong 1->4)": the capture asks for the ray-traced copy of a head / face part to be
+		// Phong-tessellated (Boubekeur & Alexa 2008, alpha 3/4, each triangle into 4) with its vertex normals recomputed on the denser mesh.
+		// The Backend grants it only to an opaque shape with normals whose median edge (rest pose) is longer than kSkinTessMinMedianEdge, decided
+		// once here at creation (never by camera distance). Recorded (BackendRecord tag 2) only when set: streams without it are unchanged.
+		bool tessRequest = false;
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(vertices.size()); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -274,6 +279,21 @@ namespace RayTracingRT
 		std::uint64_t restUploadsTotal = 0;
 		std::uint64_t attrInheritedTotal = 0;
 		std::uint64_t normalBytes = 0;  // rest + skinned vertex normals of the live shapes (inside bytes)
+		// (54n E) Smooth Coarse Heads (Phong 1->4): live tessellated shapes, their parent and traced (sub-)triangles, their extra memory (the
+		// static topology + the tessellated vertices, inside bytes; the BLAS growth is in bytes too), requests refused because the head is fine
+		// enough already (median edge <= kSkinTessMinMedianEdge) or for another reason; this frame's tessellated shapes / vertices / dispatches.
+		std::uint32_t tessShapes = 0;
+		std::uint64_t tessParentTriangles = 0;
+		std::uint64_t tessTriangles = 0;
+		std::uint64_t tessVertices = 0;
+		std::uint64_t tessBytes = 0;
+		std::uint64_t tessFineTotal = 0;
+		std::uint64_t tessRefusedTotal = 0;
+		std::uint32_t tessShapesLastFrame = 0;
+		std::uint64_t tessVerticesLastFrame = 0;
+		std::uint32_t tessDispatchesLastFrame = 0;
+		float tessMedianEdgeLast = 0.0f;  // the last granted shape's median edge (rest units)
+		float tessMaxLiftLast = 0.0f;     // its largest Phong displacement from the flat triangles (rest pose)
 	};
 
 	/// (53v; S1.2 review, moved from SkinStats into the normals owner unit) Smooth-Surface Ray Start: surface records made last frame
@@ -882,6 +902,7 @@ namespace RayTracingRT
 		// compaction copies, skinning + wind (+ their BLAS refits), the TLAS build, the hair pass (inside the point interval), the fog list. The
 		// blas / skin boundary (and the skin end without Early Prep) has no barrier: those two are approximate.
 		float lastBlasGpuMs = -1.0f, lastSkinGpuMs = -1.0f, lastTlasGpuMs = -1.0f, lastHairGpuMs = -1.0f, lastFogGpuMs = -1.0f;
+		float lastTessGpuMs = -1.0f;  // (54n E) the Phong passes of Smooth Coarse Heads (inside lastSkinGpuMs); -1 = none this submission
 		float lastWaterGpuMs = -1.0f;  // (D2 cost audit) Water This Frame: the water's own lights dispatch (TraceFogCS FOG_WATER, inside the fog scope)
 		// (45n) Our queue standing idle between the end of the builds / skinning and the start of the trace: it
 		// was waiting for the game's depth copy (> 0 = the builds were not what the game queue waited for).
@@ -1366,6 +1387,8 @@ namespace RayTracingRT
 			skinFault_.clear();
 		}
 		[[nodiscard]] const SkinStats& GetSkinStats() const { return skinStats_; }
+		/// (54n E) Smooth Coarse Heads can run: the Phong pipelines exist (made with the merged skinning's root signature).
+		[[nodiscard]] bool SkinTessAvailable() const { return skinTessPipeline_ && skinTessNormalsPipeline_ && skinMergedRootSignature_; }
 		/// (53v) The character normals' counters (the owner unit, BackendNormals.cpp).
 		[[nodiscard]] const NormalsStats& GetNormalsStats() const { return normals_.stats; }
 		/// (50p) "Characters: Keep Shadows While Rebuilding" (RecordSkinning's merged builds): F1 a changed member list that cannot be built this
@@ -1872,7 +1895,7 @@ namespace RayTracingRT
 			stats_.lastQueueGapMs = -1.0f;
 			stats_.lastPointGpuMs = -1.0f;
 			stats_.lastAOGpuMs = -1.0f;
-			stats_.lastBlasGpuMs = stats_.lastSkinGpuMs = stats_.lastTlasGpuMs = stats_.lastHairGpuMs = stats_.lastFogGpuMs = stats_.lastWaterGpuMs = -1.0f;  // (S3.3 C3)
+			stats_.lastBlasGpuMs = stats_.lastSkinGpuMs = stats_.lastTlasGpuMs = stats_.lastHairGpuMs = stats_.lastFogGpuMs = stats_.lastWaterGpuMs = stats_.lastTessGpuMs = -1.0f;  // (S3.3 C3); (54n E) tess
 			stats_.pointRaysPerFrame = -1;
 			stats_.pointWaterRaysPerFrame = -1;
 			stats_.pointTracedPixelsPerFrame = stats_.pointExtraPixelsPerFrame = stats_.pointExtraWideWantPerFrame = -1;  // (48c)
@@ -2081,6 +2104,10 @@ namespace RayTracingRT
 			ComPtr<ID3D12Resource> surfaceTable;
 			void* surfaceTableMapped = nullptr;
 			std::uint64_t surfaceTableCapacity = 0;  // bytes
+			// (54n E) Smooth Coarse Heads: this context's Phong pass table (group rows + 64-byte shape rows), the same rules.
+			ComPtr<ID3D12Resource> tessTable;
+			void* tessTableMapped = nullptr;
+			std::uint64_t tessTableCapacity = 0;  // bytes
 			// (46b) This context's point-light sources (upload heap, persistently mapped) and whether its
 			// submission traced them (timestamps / ray counter to read back).
 			ComPtr<ID3D12Resource> pointBuffer;
@@ -2611,9 +2638,29 @@ namespace RayTracingRT
 			// (SheetPairing.h; the states themselves are in the triangles' texcoord records).
 			float uvPerUnit = 0.0f;
 			std::uint32_t sheetPaired = 0, sheetDuplicates = 0;
+			// (54n E) Smooth Coarse Heads (Phong 1->4; SkinTessCS.hlsl). tess: granted at creation (fixed for the shape's life). The traced copy is
+			// then tessVertices = vertices + edges vertices (the skinned corners, then one Phong edge point per unique edge) in tessOutput (positions,
+			// then the recomputed vertex normals at TracedOutputNormalOffset) and 4 x triangles sub-triangles: sub-triangle 4t + k of parent t =
+			// (a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca); parent = prim >> 2 (TessParentBary in CharacterNormals.hlsli maps the
+			// barycentrics). tessStatic holds (byte offsets from its start) the sub-triangle indices at 0, the edges (uint2) at tessEdgeOff, each
+			// traced vertex's weld group at tessWeldOff, the groups' first list entry (groups + 1) at tessGroupOff, and the groups' sub-triangle
+			// lists at tessListOff (one entry per sub-triangle corner in the group: MakeVertexNormals' welded, area-weighted rule).
+			bool tess = false;
+			bool tessFlip = false;  // the shape's normals point against its winding (MakeVertexNormals' outward sign)
+			std::uint32_t tessVertices = 0, tessEdges = 0, tessGroups = 0;
+			std::uint64_t tessEdgeOff = 0, tessWeldOff = 0, tessGroupOff = 0, tessListOff = 0;
+			std::uint64_t tessStaticBytes = 0, tessOutputBytes = 0;
+			ArenaAlloc tessStatic, tessOutput;
+			std::vector<std::uint32_t> tessStaticCpu;  // until uploaded
 			[[nodiscard]] std::uint64_t RestNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * sizeof(SkinVertex) + 255) & ~255ull; }
 			[[nodiscard]] std::uint64_t OutputNormalOffset() const { return (static_cast<std::uint64_t>(vertices) * 12 + 255) & ~255ull; }
-			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes; }
+			[[nodiscard]] std::uint64_t Bytes() const { return restBytes + indexBytes + outputBytes + blasBytes + tessStaticBytes + tessOutputBytes; }
+			// (54n E) What the BLAS, the surface records and the TLAS read: the tessellated copy when tess, else the skinned shape itself.
+			[[nodiscard]] std::uint32_t TracedVertices() const { return tess ? tessVertices : vertices; }
+			[[nodiscard]] std::uint32_t TracedTriangles() const { return tess ? triangles * 4 : triangles; }
+			[[nodiscard]] const ArenaAlloc& TracedOutput() const { return tess ? tessOutput : output; }
+			[[nodiscard]] const ArenaAlloc& TracedIndex() const { return tess ? tessStatic : index; }
+			[[nodiscard]] bool TracedReady() const { return output.Valid() && index.Valid() && (!tess || (tessOutput.Valid() && tessStatic.Valid())); }
 		};
 
 		// (46m) Merge Character Parts: one BLAS per character (SkinDraw::group) holding its opaque shapes as geometries,
@@ -2667,6 +2714,11 @@ namespace RayTracingRT
 		/// Skins this frame's draws, builds / refits their BLASes; o_ready[i] = draw i can be traced.
 		void RecordSkinning(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input,
 			std::vector<std::uint8_t>& o_ready);
+		/// (54n E) Smooth Coarse Heads: the Phong passes (SkinTessCS: edge points, then the recomputed normals) of the tessellated shapes skinned
+		/// this frame (a_shapes), between the skinning and the builds; the skinned-output blocks are UAV. Uses the merged root signature.
+		void RecordSkinTess(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const std::vector<SkinHandle>& a_shapes);
+		/// (54n E) Builds the tessellated topology of a requested shape (CreateSkinShapeBody); false = not tessellated (o_fine: fine enough).
+		bool BuildSkinTess(const SkinGeometry& a_geometry, SkinShape& io_shape, bool& o_fine);
 		std::uint32_t CreateAlphaInfoAt(std::uint32_t a_uvOffset, std::uint32_t a_triangles, AlphaTexture a_texture, const AlphaMaterial& a_material);
 
 		struct Retired
@@ -2925,6 +2977,10 @@ namespace RayTracingRT
 		ComPtr<ID3D12RootSignature> skinMergedRootSignature_;
 		ComPtr<ID3D12PipelineState> skinMergedPipeline_;
 		ComPtr<ID3D12PipelineState> surfaceMergedPipeline_;
+		// (54n E) Smooth Coarse Heads: SkinTessCS (edge points) and SkinTessCS TESS_NORMALS on skinMergedRootSignature_ (no new root signature).
+		ComPtr<ID3D12PipelineState> skinTessPipeline_;
+		ComPtr<ID3D12PipelineState> skinTessNormalsPipeline_;
+		static constexpr float kSkinTessMinMedianEdge = 0.45f;  // a head finer than this (High Poly Head: 0.32 u) is not tessellated
 		bool mergedSkin_ = true;
 		std::string mergedSkinOff_;
 		std::string mergedPipelineOff_;

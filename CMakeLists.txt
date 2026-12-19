@@ -314,6 +314,36 @@ add_custom_command(
     COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )
+# (54n E) Smooth Coarse Heads in RT (Phong 1->4): the edge points and the recomputed normals of tessellated head / face parts.
+set(CS_RT_SKIN_TESS_SHADER_SOURCE
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SkinTessCS.hlsl"
+)
+set(CS_RT_SKIN_TESS_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinTessCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SKIN_TESS_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
+        "${CS_RT_SKIN_TESS_SHADER_HEADER}" -Vn g_SkinTessCS
+        "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SkinTessCS, cs_6_5)"
+    VERBATIM
+)
+set(CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/RayTracing/SkinTessNormalsCS.dxil.h"
+)
+add_custom_command(
+    OUTPUT "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}"
+    COMMAND
+        "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
+        TESS_NORMALS=1 -Fh "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}" -Vn
+        g_SkinTessNormalsCS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    DEPENDS "${CS_RT_SKIN_TESS_SHADER_SOURCE}"
+    COMMENT "Compiling Ray Tracing DXIL (SkinTessCS with TESS_NORMALS, cs_6_5)"
+    VERBATIM
+)
 # (47l) Foliage sway: tree-animated meshes posed on the RT queue (the game's wind formula), their BLASes refit in place.
 set(CS_RT_WIND_SHADER_SOURCE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/WindFoliageCS.hlsl"
@@ -672,6 +702,8 @@ target_sources(
         "${CS_RT_SKIN_SURFACE_SHADER_HEADER}"
         "${CS_RT_SKIN_MERGED_SHADER_HEADER}"
         "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}"
+        "${CS_RT_SKIN_TESS_SHADER_HEADER}"
+        "${CS_RT_SKIN_TESS_NORMALS_SHADER_HEADER}"
         "${CS_RT_WIND_SHADER_HEADER}"
 )
 target_include_directories(

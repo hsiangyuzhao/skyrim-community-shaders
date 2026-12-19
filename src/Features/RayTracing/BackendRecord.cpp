@@ -287,7 +287,8 @@ namespace RayTracingRT
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<SkinGeometry>& a_g)
 	{
-		a_w.Pod<std::uint8_t>(a_g ? 1 : 0);
+		// (54n E) Tag 2 = with the Smooth Coarse Heads request byte after the 53k fields (written only when set: other streams are unchanged).
+		a_w.Pod<std::uint8_t>(a_g ? (a_g->tessRequest ? 2 : 1) : 0);
 		if (!a_g)
 			return;
 		a_w.Vec(a_g->vertices);
@@ -299,6 +300,8 @@ namespace RayTracingRT
 		a_w.Pod<std::uint8_t>(a_g->grouped ? 1 : 0);
 		a_w.Pod(a_g->inheritAttr);
 		a_w.Pod<std::uint8_t>(a_g->keepRest ? 1 : 0);
+		if (a_g->tessRequest)
+			a_w.Pod<std::uint8_t>(1);
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -837,7 +840,8 @@ namespace RayTracingRT
 	}
 	std::unique_ptr<SkinGeometry> RecGetSkin(RecReader& a_r)
 	{
-		if (a_r.Pod<std::uint8_t>() == 0)
+		const auto tag = a_r.Pod<std::uint8_t>();
+		if (tag == 0)
 			return nullptr;
 		auto g = std::make_unique<SkinGeometry>();
 		g->vertices = a_r.Vec<SkinVertex>();
@@ -849,6 +853,8 @@ namespace RayTracingRT
 		g->grouped = a_r.Pod<std::uint8_t>() != 0;
 		g->inheritAttr = a_r.Pod<std::uint32_t>();
 		g->keepRest = a_r.Pod<std::uint8_t>() != 0;
+		if (tag >= 2)  // (54n E) the Smooth Coarse Heads request
+			g->tessRequest = a_r.Pod<std::uint8_t>() != 0;
 		return g;
 	}
 	std::unique_ptr<WindGeometry> RecGetWind(RecReader& a_r)

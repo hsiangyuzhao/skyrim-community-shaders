@@ -308,6 +308,10 @@ namespace Util::FrameTrace
 		// (32 bytes a vertex), CPU ms of the reads (summed over the read lanes) and of the uploads; the backend's rest uploads recorded last frame.
 		int chFaceChecked = -1, chFaceChanged = -1, chFaceSynced = -1, chFaceDeferred = -1, chFaceVertices = -1, skinRestUploads = -1;
 		float chFaceKb = -1.0f, chFaceReadMs = -1.0f, chFaceApplyMs = -1.0f;
+		// (54n E) Smooth Coarse Heads in RT (-1 = switch off): smoothed heads alive, their traced sub-triangles, vertices smoothed this frame, the
+		// extra memory (KB) and the GPU ms of the two Phong passes (inside rt_skin_gpu_ms; a few frames old, -1 = none this submission).
+		int chTessHeads = -1, chTessTris = -1, chTessVerticesFrame = -1;
+		float chTessKb = -1.0f, chTessGpuMs = -1.0f;
 		int reflShadeLamps = -1, reflShadeLampsAll = -1, reflLate = -1, reflMissMask = -1;
 		// (53o) The RT reflection shading / screen readout over the last 2 s: geometric and arithmetic mean, share at the 16x limit, sun-shadow
 		// disagreement (%), and per class ("T0.31/0.29 S.. C.. O.. H.. W.."; not PBR / PBR; - = too few samples). -1 / "-" = none.

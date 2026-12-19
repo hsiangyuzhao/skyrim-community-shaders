@@ -365,7 +365,7 @@ nlohmann::json RayTracing::DescribeJson() const
 			{ "trace_missed", settings.ReflectionsTraceMissed }, { "miss_mask_frames", missMaskUsedFrames }, { "miss_mask_fallback_frames", missMaskFallbackFrames },
 			{ "rough_leaves_solid_25", settings.ReflectionsRoughLeavesSolid25 }, { "lamps_smooth_only", settings.ReflectionsLampsSmoothOnly },
 			{ "rough_limit", settings.ReflectionsRoughLimit }, { "max_distance", settings.ReflectionsMaxDistance }, { "water_max_distance", settings.ReflectionsWaterMaxDistance },
-			{ "char_refresh_in_place", settings.CharRefreshInPlace }, { "char_face_sync", settings.CharFaceSync }, { "interior_sun_ray", reflectInteriorSun && reflectSunRayThisFrame },
+			{ "char_refresh_in_place", settings.CharRefreshInPlace }, { "char_face_sync", settings.CharFaceSync }, { "char_tess_heads", settings.CharTessHeads }, { "interior_sun_ray", reflectInteriorSun && reflectSunRayThisFrame },
 			{ "leaves_see_through", settings.ReflectionsLeavesSeeThrough }, { "show_yourself", settings.ReflectionsShowYourself } };
 		// (48f) Capture Materials.
 		const auto& ms = backend.GetMaterialStats();

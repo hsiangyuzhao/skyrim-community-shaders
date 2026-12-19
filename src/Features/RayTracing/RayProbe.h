@@ -153,6 +153,9 @@ namespace RayProbe
 		std::uint32_t owner = 0;       // character key
 		std::vector<std::string> members;           // merged character BLAS: per geometry (GeometryIndex order)
 		std::vector<std::uint8_t> memberClasses;
+		// (54n E) Smooth Coarse Heads: the shape (own BLAS) / member is the Phong 1->4 copy: its primitive ids are sub-triangles, parent = prim >> 2.
+		bool tess = false;
+		std::vector<std::uint8_t> memberTess;
 	};
 	/// A traced point-light source slot (the selector's group), for the probe's light list.
 	struct LightLabel

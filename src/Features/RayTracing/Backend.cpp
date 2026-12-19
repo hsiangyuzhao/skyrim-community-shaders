@@ -107,6 +107,9 @@ namespace RayTracingRT
 		// elements; UINT32_MAX = none), its triangle count, the instance material | type << 16, (53o) its BLAS's average vertex colour (RGB8 |
 		// 1 << 24; 0 = none: TraceReflectCS kFlagVertexColor).
 		constexpr std::uint32_t kInstanceAttrTerrain = 1u, kInstanceAttrCharacter = 2u, kInstanceAttrCharacterGroup = 3u;  // (48g) group
+		// (54n E) Smooth Coarse Heads: .w of a character entry whose BLAS holds the Phong-tessellated copy (sub-triangle 4t + k of attribute triangle t;
+		// TraceReflectCS CharacterSurfaceRecord maps it back with TessParentBary). Characters never read .w otherwise.
+		constexpr std::uint32_t kInstanceAttrTessellated = 0x80000000u;
 		void WriteInstanceAttr(std::uint32_t* a_table, std::uint32_t a_index, std::uint32_t a_base, std::uint32_t a_triangles, std::uint16_t a_material, std::uint32_t a_type,
 			std::uint32_t a_vertexColor = 0)
 		{
@@ -3685,6 +3688,8 @@ namespace RayTracingRT
 				context.skinTable->Unmap(0, nullptr);  // (S1.4a C4)
 			if (context.surfaceTable && context.surfaceTableMapped)
 				context.surfaceTable->Unmap(0, nullptr);
+			if (context.tessTable && context.tessTableMapped)
+				context.tessTable->Unmap(0, nullptr);  // (54n E)
 			if (context.pointBuffer && context.pointMapped)
 				context.pointBuffer->Unmap(0, nullptr);
 			if (context.reflectLampBuffer && context.reflectLampMapped)
@@ -3935,6 +3940,8 @@ namespace RayTracingRT
 		NormalsRelease();  // (53v)
 		skinMergedPipeline_.Reset();  // (S1.4a C4)
 		surfaceMergedPipeline_.Reset();
+		skinTessPipeline_.Reset();  // (54n E)
+		skinTessNormalsPipeline_.Reset();
 		skinMergedRootSignature_.Reset();
 		mergedSkinOff_.clear();
 		mergedPipelineOff_.clear();  // (fix SF3)
@@ -4407,7 +4414,7 @@ namespace RayTracingRT
 		using Pair = Schedule::TsLayout::Pair;
 		constexpr std::size_t kPairs = static_cast<std::size_t>(Pair::kCount);
 		float* const out[kPairs] = { &stats_.lastBlasGpuMs, &stats_.lastSkinGpuMs, &stats_.lastTlasGpuMs, &stats_.lastHairGpuMs, &stats_.lastFogGpuMs,
-			&stats_.lastWaterGpuMs };
+			&stats_.lastWaterGpuMs, &stats_.lastTessGpuMs };
 		for (float* ms : out)
 			*ms = -1.0f;
 		if (!timestampReadback_ || timestampFrequency_ == 0)
@@ -5703,7 +5710,8 @@ namespace RayTracingRT
 			desc.AccelerationStructure = asPool_.Address(skin.blas);
 			++check_.written[kCategoryCharacter];
 			if (instanceAttrs)
-				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter);  // (48g) its texcoords + material
+				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
+					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
 			NormalsAlphaInstance();  // (53v) an alpha-tested shape: no record (the receiver probe never commits it)
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
@@ -5716,6 +5724,7 @@ namespace RayTracingRT
 					name.partClass = static_cast<std::uint8_t>(partClass);
 					name.character = true;
 					name.npc = draw.npc;
+					name.tess = skin.tess;  // (54n E) its primitives are sub-triangles (parent = prim >> 2)
 					name.owner = draw.owner & 0xFFFFFFu;
 					dbgProbeRecording_.instances.push_back(std::move(name));
 				}
@@ -5749,14 +5758,16 @@ namespace RayTracingRT
 					for (std::uint32_t m = 0; m < group.members; ++m) {
 						const std::uint32_t d = skinGroupMembers_[group.firstMember + m];
 						std::uint32_t base = UINT32_MAX, triangles = 0;
+						std::uint32_t tessellated = 0;  // (54n E)
 						std::uint16_t material = kNoMaterial;
 						if (d < skinDraws.size() && skinDraws[d].shape < skins_.size() && skins_[skinDraws[d].shape].live) {
 							const auto& member = skins_[skinDraws[d].shape];
 							base = member.attrOffset;
 							triangles = member.attrOffset != UINT32_MAX ? member.attrCount : 0u;
 							material = skinDraws[d].material;
+							tessellated = member.tess ? kInstanceAttrTessellated : 0u;
 						}
-						WriteInstanceAttr(instanceAttrs, geometryBase + geometryEntries + m, base, triangles, material, kInstanceAttrCharacter);
+						WriteInstanceAttr(instanceAttrs, geometryBase + geometryEntries + m, base, triangles, material, kInstanceAttrCharacter, tessellated);
 					}
 					geometryEntries += group.members;
 				} else {
@@ -5779,6 +5790,7 @@ namespace RayTracingRT
 					if (dbgNames) {
 						name.members.emplace_back(valid && skinDraws[d].name ? skinDraws[d].name : "");
 						name.memberClasses.push_back(static_cast<std::uint8_t>(partClass));
+						name.memberTess.push_back(valid && skinDraws[d].shape < skins_.size() && skins_[skinDraws[d].shape].live && skins_[skinDraws[d].shape].tess ? 1 : 0);  // (54n E)
 					}
 				}
 				if (dbgNames) {
@@ -6059,7 +6071,7 @@ namespace RayTracingRT
 		// (S3.3 review SF1) The prep / TLAS pairs (the prep list's, or with Early Prep PrepareFrame's and the TLAS list's: the same queue, as
 		// the prep pair) and the sun-only hair pair, resolved once at the end of the trace list.
 		TsResolve(traceList, index,
-			TsBit(Schedule::TsLayout::Pair::kBlas) | TsBit(Schedule::TsLayout::Pair::kSkin) | TsBit(Schedule::TsLayout::Pair::kTlas) | TsBit(Schedule::TsLayout::Pair::kHair));
+			TsBit(Schedule::TsLayout::Pair::kBlas) | TsBit(Schedule::TsLayout::Pair::kSkin) | TsBit(Schedule::TsLayout::Pair::kTlas) | TsBit(Schedule::TsLayout::Pair::kHair) | TsBit(Schedule::TsLayout::Pair::kTess));
 		if (FAILED(hr = traceList->Close()))
 			return Fail("command list Close", hr);
 		if (splitSun) {

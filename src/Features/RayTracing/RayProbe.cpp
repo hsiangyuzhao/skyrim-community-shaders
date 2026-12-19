@@ -28,6 +28,19 @@ namespace RayProbe
 		std::string VecText(const std::array<float, 3>& a_v) { return std::format("({:.2f}, {:.2f}, {:.2f})", a_v[0], a_v[1], a_v[2]); }
 		std::string NumText(float a_v) { return std::isfinite(a_v) ? std::format("{:.2f}", a_v) : std::string("n/a"); }
 
+		/// (54n E) Smooth Coarse Heads: the hit shape is the Phong 1->4 copy (its primitive is sub-triangle prim & 3 of parent prim >> 2).
+		bool Tessellated(const Capture& a_capture, std::uint32_t a_inst, std::uint32_t a_geom)
+		{
+			if (a_inst >= a_capture.instances.size())
+				return false;
+			const auto& inst = a_capture.instances[a_inst];
+			return !inst.memberTess.empty() ? (a_geom < inst.memberTess.size() && inst.memberTess[a_geom] != 0) : inst.tess;
+		}
+		std::string PrimText(const Capture& a_capture, std::uint32_t a_inst, std::uint32_t a_geom, std::uint32_t a_prim)
+		{
+			return Tessellated(a_capture, a_inst, a_geom) ? std::format("{}, sub-triangle {} of parent {} (smoothed head)", a_prim, a_prim & 3u, a_prim >> 2) : std::to_string(a_prim);
+		}
+
 		std::string ShapeName(const Capture& a_capture, std::uint32_t a_inst, std::uint32_t a_geom)
 		{
 			if (a_inst >= a_capture.instances.size())
@@ -119,6 +132,8 @@ namespace RayProbe
 				{ "rule", RuleName(c.rule) }, { "shape", ShapeName(a_capture, c.inst, c.geom) }, { "partClass", PartClassName(c.cls) },
 				{ "face", c.front ? "front" : "back" }, { "instance", c.inst }, { "geometry", c.geom }, { "primitive", c.prim },
 				{ "characterKey", c.key & 0xFFFFFFu }, { "alphaTested", c.id != 0u } };
+			if (Tessellated(a_capture, c.inst, c.geom))
+				j["parentPrimitive"] = c.prim >> 2;  // (54n E)
 			if (c.alpha >= 0.0f) {
 				j["alpha"] = c.alpha;
 				j["alphaThreshold"] = c.threshold;
@@ -235,6 +250,8 @@ namespace RayProbe
 				recv["shape"] = ShapeName(a_capture, w.U(20), w.U(21));
 				recv["characterKey"] = recvCode & 0xFFFFFFu;
 				recv["primitive"] = w.U(22);
+				if (Tessellated(a_capture, w.U(20), w.U(21)))
+					recv["parentPrimitive"] = w.U(22) >> 2;  // (54n E)
 				recv["outerSideFront"] = (recvCode & 0x80000000u) != 0u;
 			}
 			if (w.U(23) == 1u) {
@@ -271,7 +288,7 @@ namespace RayProbe
 			lines.push_back(std::format("  world {} (camera-relative {}), raster depth {:.6f}, distance {:.1f}", VecText(world(P)), VecText(P), w.F(7), w.F(8)));
 			lines.push_back(std::format("  geometric normal {}, ranking normal {}, body normal {}", VecText(w.V(9)), VecText(w.V(12)), VecText(w.V(15))));
 			lines.push_back(std::format("  part class: {}{}", recvKnown ? PartClassName(recvClass) : "not a ray-traced character (or unknown)",
-				recvKnown ? std::format(" -- shape {} (primitive {})", ShapeName(a_capture, w.U(20), w.U(21)), w.U(22)) : std::string()));
+				recvKnown ? std::format(" -- shape {} (primitive {})", ShapeName(a_capture, w.U(20), w.U(21)), PrimText(a_capture, w.U(20), w.U(21), w.U(22))) : std::string()));
 			if (w.U(23) == 1u)
 				lines.push_back(std::format("  smooth (skinned vertex) normal {}, smooth-start origin {}, lift {:.2f}", VecText(w.V(27)), VecText(w.V(24)), w.F(55)));
 			else

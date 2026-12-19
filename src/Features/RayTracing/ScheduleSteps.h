@@ -377,6 +377,7 @@ namespace Schedule
 			kHair,
 			kFog,
 			kWater,  // (D2 cost audit) Water This Frame: the water's own lights dispatch, inside the fog pair
+			kTess,   // (54n E) Smooth Coarse Heads: the two Phong passes, inside the skin pair
 			kCount
 		};
 		static constexpr std::size_t New(std::size_t a_contexts, std::size_t a_i, Pair a_pair)

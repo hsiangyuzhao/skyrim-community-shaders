@@ -189,6 +189,14 @@ namespace RayTracingCharacters
 		/// the 49m sampled refresh only).
 		void SetFaceSync(bool a_on) { faceSync_ = a_on; }
 		[[nodiscard]] bool FaceSync() const { return faceSync_; }
+		/// (54n E) "Characters: Smooth Coarse Heads in RT (Phong 1->4)": CharacterCore::SkinConfig::tessHeads. A change re-captures every character.
+		void SetTessHeads(bool a_on)
+		{
+			if (a_on != tessHeads_)
+				RequestFlush();
+			tessHeads_ = a_on;
+		}
+		[[nodiscard]] bool TessHeads() const { return tessHeads_; }
 		[[nodiscard]] std::uint64_t Frame() const { return frame_; }
 		/// (53ac) "Skin Overlay Layers: Not Traced": an alpha-tested shape coincident with an opaque shape of the same actor (RaceMenu body / hand /
 		/// feet / face overlays: alpha-0 or tattoo layers on the body) is left out of the RT scene (OverlayOf). A change re-captures every character.
@@ -479,6 +487,7 @@ namespace RayTracingCharacters
 		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
 		bool inPlace_ = true;            // (53k)
 		bool faceSync_ = true;           // (54m)
+		bool tessHeads_ = false;         // (54n E)
 		/// (54m) Sync Faces Every Frame: this frame's changed faces uploaded in place, nearest first within kFaceSyncVertexBudget.
 		void SyncFaces(RayTracingRT::Backend& a_backend);
 		bool skipOverlays_ = true;       // (53ac)

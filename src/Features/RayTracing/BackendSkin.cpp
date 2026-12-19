@@ -17,12 +17,15 @@
 
 #include <algorithm>
 #include <bit>
+#include <unordered_map>
 
 // Generated at build time from Shaders/SkinCharactersCS.hlsl by the Windows SDK's dxc (CMakeLists.txt). (53v) The SKIN_SURFACE variant (the
 // surface record pass) is the normals unit's (BackendNormals.cpp).
 #include "RayTracing/SkinCharactersCS.dxil.h"
 #include "RayTracing/SkinMergedCS.dxil.h"         // (S1.4a C4)
 #include "RayTracing/SkinSurfaceMergedCS.dxil.h"  // (S1.4a C4) the surface records' merged pass (recorded in BackendNormals.cpp)
+#include "RayTracing/SkinTessCS.dxil.h"         // (54n E) Smooth Coarse Heads: the Phong edge points
+#include "RayTracing/SkinTessNormalsCS.dxil.h"  // (54n E) and the recomputed normals
 
 namespace RayTracingRT
 {
@@ -169,6 +172,19 @@ namespace RayTracingRT
 			logger::warn("[RayTracing] Characters: Merged Skin Dispatch unavailable: {}; one dispatch per shape", mergedPipelineOff_);
 			return false;
 		}
+		// (54n E) Smooth Coarse Heads (SkinTessCS): the same root signature. Not fatal: without them no shape is tessellated.
+		psoDesc.CS.pShaderBytecode = g_SkinTessCS;
+		psoDesc.CS.BytecodeLength = sizeof(g_SkinTessCS);
+		if (SUCCEEDED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessPipeline_)))) {
+			psoDesc.CS.pShaderBytecode = g_SkinTessNormalsCS;
+			psoDesc.CS.BytecodeLength = sizeof(g_SkinTessNormalsCS);
+			hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&skinTessNormalsPipeline_));
+		}
+		if (FAILED(hr)) {
+			skinTessPipeline_.Reset();
+			skinTessNormalsPipeline_.Reset();
+			logger::warn("[RayTracing] Characters: Smooth Coarse Heads unavailable: the driver rejected its shader ({})", Hr(hr));
+		}
 		return true;
 	}
 
@@ -307,6 +323,172 @@ namespace RayTracingRT
 		logger::error("[RayTracing] Characters: {} -- switched off", skinFault_);
 	}
 
+	bool Backend::BuildSkinTess(const SkinGeometry& a_geometry, SkinShape& io_shape, bool& o_fine)
+	{
+		// (54n E) Smooth Coarse Heads (Phong 1->4, SkinTessCS.hlsl). Topology only (the positions are the skinned ones, every frame): the unique
+		// edges, the sub-triangles, the weld groups (MakeVertexNormals' position key for the corners; an edge point's group = its edge's two corner
+		// groups, so a UV seam's duplicated edge points share one normal) and each group's sub-triangle corners. Decided here once per shape.
+		o_fine = false;
+		const std::uint32_t vertices = a_geometry.Vertices(), triangles = a_geometry.Triangles();
+		if (!SkinTessAvailable() || !a_geometry.Opaque() || a_geometry.normals.size() != vertices || vertices == 0 || triangles == 0)
+			return false;
+		const auto& idx = a_geometry.indices;
+		auto pos = [&](std::uint32_t a_v) { return a_geometry.vertices[a_v].position; };
+		std::unordered_map<std::uint64_t, std::uint32_t> edgeIds;
+		edgeIds.reserve(static_cast<std::size_t>(triangles) * 2);
+		std::vector<std::uint32_t> edges;
+		std::vector<std::uint32_t> mids(static_cast<std::size_t>(triangles) * 3);
+		std::vector<float> lengths;
+		for (std::uint32_t t = 0; t < triangles; ++t) {
+			for (std::uint32_t k = 0; k < 3; ++k) {
+				const std::uint32_t i = idx[t * 3 + k], j = idx[t * 3 + (k + 1) % 3];
+				const std::uint64_t key = (static_cast<std::uint64_t>(std::min(i, j)) << 32) | std::max(i, j);
+				auto [it, added] = edgeIds.try_emplace(key, static_cast<std::uint32_t>(edges.size() / 2));
+				if (added) {
+					edges.push_back(std::min(i, j));
+					edges.push_back(std::max(i, j));
+					const float* a = pos(i);
+					const float* b = pos(j);
+					const float d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+					lengths.push_back(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]));
+				}
+				mids[t * 3 + k] = it->second;
+			}
+		}
+		const std::uint32_t edgeCount = static_cast<std::uint32_t>(edges.size() / 2);
+		if (edgeCount == 0)
+			return false;
+		std::vector<float> sorted = lengths;
+		std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
+		const float median = sorted[sorted.size() / 2];
+		if (!(median > kSkinTessMinMedianEdge)) {
+			o_fine = true;
+			return false;
+		}
+		const std::uint32_t traced = vertices + edgeCount;
+		if (traced > kSkinMaxVertices || static_cast<std::uint64_t>(triangles) * 4 > kSkinMaxTriangles)
+			return false;
+		// Weld groups.
+		std::vector<std::uint32_t> weld(traced);
+		std::uint32_t groups = 0;
+		{
+			std::unordered_map<std::uint64_t, std::uint32_t> byKey;
+			byKey.reserve(vertices);
+			auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
+			for (std::uint32_t v = 0; v < vertices; ++v) {
+				const float* p = pos(v);
+				const auto [it, added] = byKey.try_emplace(q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42), groups);
+				if (added)
+					++groups;
+				weld[v] = it->second;
+			}
+			std::unordered_map<std::uint64_t, std::uint32_t> byPair;
+			byPair.reserve(edgeCount);
+			for (std::uint32_t e = 0; e < edgeCount; ++e) {
+				const std::uint32_t ga = weld[edges[e * 2]], gb = weld[edges[e * 2 + 1]];
+				const auto [it, added] = byPair.try_emplace((static_cast<std::uint64_t>(std::min(ga, gb)) << 32) | std::max(ga, gb), groups);
+				if (added)
+					++groups;
+				weld[vertices + e] = it->second;
+			}
+		}
+		// Sub-triangles: 4t + k of parent (a, b, c) = (a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca) (winding kept).
+		std::vector<std::uint32_t> sub(static_cast<std::size_t>(triangles) * 12);
+		for (std::uint32_t t = 0; t < triangles; ++t) {
+			const std::uint32_t a = idx[t * 3], b = idx[t * 3 + 1], c = idx[t * 3 + 2];
+			const std::uint32_t ab = vertices + mids[t * 3], bc = vertices + mids[t * 3 + 1], ca = vertices + mids[t * 3 + 2];
+			const std::uint32_t s[12] = { a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca };
+			std::copy_n(s, 12, sub.data() + static_cast<std::size_t>(t) * 12);
+		}
+		// Each group's sub-triangle corners (CSR).
+		std::vector<std::uint32_t> starts(static_cast<std::size_t>(groups) + 1, 0);
+		for (const std::uint32_t v : sub)
+			++starts[weld[v] + 1];
+		for (std::uint32_t g = 0; g < groups; ++g) {
+			if (starts[g + 1] > 128)  // SkinTessCS kMaxRing
+				return false;
+			starts[g + 1] += starts[g];
+		}
+		std::vector<std::uint32_t> lists(starts[groups]);
+		{
+			std::vector<std::uint32_t> fill(starts.begin(), starts.end() - 1);
+			for (std::size_t k = 0; k < sub.size(); ++k)
+				lists[fill[weld[sub[k]]]++] = static_cast<std::uint32_t>(k / 3);
+		}
+		// The shape's sign (MakeVertexNormals: the normals turned outward as a whole) and the Phong lift at rest (reported).
+		auto decode = [](std::uint32_t a_p, float o_n[3]) {
+			float x = static_cast<float>(static_cast<std::int16_t>(a_p & 0xFFFFu)) / 32767.0f, y = static_cast<float>(static_cast<std::int16_t>(a_p >> 16)) / 32767.0f;
+			float z = 1.0f - std::abs(x) - std::abs(y);
+			const float t = std::max(-z, 0.0f);
+			x += x >= 0.0f ? -t : t;
+			y += y >= 0.0f ? -t : t;
+			const float l = std::sqrt(x * x + y * y + z * z);
+			o_n[0] = l > 0.0f ? x / l : 0.0f;
+			o_n[1] = l > 0.0f ? y / l : 0.0f;
+			o_n[2] = l > 0.0f ? z / l : 1.0f;
+		};
+		double agree = 0.0;
+		for (std::uint32_t t = 0; t < triangles; ++t) {
+			const float* a = pos(idx[t * 3]);
+			const float* b = pos(idx[t * 3 + 1]);
+			const float* c = pos(idx[t * 3 + 2]);
+			const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+			const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+			for (std::uint32_t k = 0; k < 3; ++k) {
+				float n[3];
+				decode(a_geometry.normals[idx[t * 3 + k]], n);
+				agree += static_cast<double>(g[0] * n[0] + g[1] * n[1] + g[2] * n[2]);
+			}
+		}
+		float maxLift = 0.0f;
+		for (std::uint32_t e = 0; e < edgeCount; ++e) {
+			const float* pa = pos(edges[e * 2]);
+			const float* pb = pos(edges[e * 2 + 1]);
+			float na[3], nb[3];
+			decode(a_geometry.normals[edges[e * 2]], na);
+			decode(a_geometry.normals[edges[e * 2 + 1]], nb);
+			const float h[3] = { 0.5f * (pb[0] - pa[0]), 0.5f * (pb[1] - pa[1]), 0.5f * (pb[2] - pa[2]) };
+			const float da = h[0] * na[0] + h[1] * na[1] + h[2] * na[2];   // (m - pa) . na
+			const float db = -(h[0] * nb[0] + h[1] * nb[1] + h[2] * nb[2]);  // (m - pb) . nb
+			float lift[3];
+			for (int k = 0; k < 3; ++k)
+				lift[k] = 0.75f * 0.5f * (-da * na[k] - db * nb[k]);
+			maxLift = std::max(maxLift, std::sqrt(lift[0] * lift[0] + lift[1] * lift[1] + lift[2] * lift[2]));
+		}
+		// The static block (byte offsets from its start): sub-triangle indices, edges, weld groups, group starts, lists.
+		auto align = [](std::uint64_t a_v, std::uint64_t a_a) { return (a_v + a_a - 1) & ~(a_a - 1); };
+		const std::uint64_t edgeOff = align(sub.size() * 4, 16);
+		const std::uint64_t weldOff = align(edgeOff + edges.size() * 4, 16);
+		const std::uint64_t groupOff = align(weldOff + weld.size() * 4, 16);
+		const std::uint64_t listOff = align(groupOff + starts.size() * 4, 16);
+		const std::uint64_t bytes = align(listOff + lists.size() * 4, 256);
+		io_shape.tessStaticCpu.assign(bytes / 4, 0u);
+		std::copy(sub.begin(), sub.end(), io_shape.tessStaticCpu.begin());
+		std::copy(edges.begin(), edges.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(edgeOff / 4));
+		std::copy(weld.begin(), weld.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(weldOff / 4));
+		std::copy(starts.begin(), starts.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(groupOff / 4));
+		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
+		io_shape.tess = true;
+		io_shape.tessFlip = agree < 0.0;
+		io_shape.tessVertices = traced;
+		io_shape.tessEdges = edgeCount;
+		io_shape.tessGroups = groups;
+		io_shape.tessEdgeOff = edgeOff;
+		io_shape.tessWeldOff = weldOff;
+		io_shape.tessGroupOff = groupOff;
+		io_shape.tessListOff = listOff;
+		io_shape.tessStaticBytes = bytes;
+		io_shape.tessOutputBytes = align(static_cast<std::uint64_t>(traced) * 12, 256) + align(static_cast<std::uint64_t>(traced) * 4, 256);
+		skinStats_.tessMedianEdgeLast = median;
+		skinStats_.tessMaxLiftLast = maxLift;
+		static std::uint32_t logged = 0;  // the first ones (a head is re-made only when its character is captured again)
+		if (logged++ < 24)
+			logger::info("[RayTracing] Characters: Smooth Coarse Heads: a head part of {} vertices / {} triangles (median edge {:.3f} u) traced as {} vertices / {} "
+					 "sub-triangles; largest Phong lift at rest {:.3f} u; {:.0f} KB extra (topology + vertices)",
+			vertices, triangles, median, traced, triangles * 4, maxLift, static_cast<double>(bytes + io_shape.tessOutputBytes) / 1024.0);
+		return true;
+	}
+
 	SkinHandle Backend::CreateSkinShapeBody(std::unique_ptr<SkinGeometry> a_geometry)
 	{
 		if (!SkinAvailable() || !a_geometry)
@@ -384,15 +566,21 @@ namespace RayTracingRT
 			shape.restBytes = shape.RestNormalOffset() + normalBytes;
 			shape.outputBytes = shape.OutputNormalOffset() + normalBytes;
 		}
+		// (54n E) Smooth Coarse Heads: only when the capture asked (a head / face part with the switch on); otherwise nothing here runs.
+		if (geometry.tessRequest) {
+			bool fine = false;
+			if (!BuildSkinTess(geometry, shape, fine))
+				++(fine ? skinStats_.tessFineTotal : skinStats_.tessRefusedTotal);
+		}
 		if (!grouped) {
 			// Sizes up front (the budget is checked before anything is created).
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
 			geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 			geometryDesc.Flags = opaque ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kSkinCutoutGeometryFlags;  // (53ax) as the build below
 			geometryDesc.Triangles.VertexBuffer.StrideInBytes = kSkinOutputStride;
-			geometryDesc.Triangles.VertexCount = vertices;
+			geometryDesc.Triangles.VertexCount = shape.TracedVertices();  // (54n E) the tessellated copy when granted
 			geometryDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-			geometryDesc.Triangles.IndexCount = triangles * 3;
+			geometryDesc.Triangles.IndexCount = shape.TracedTriangles() * 3;
 			geometryDesc.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs{};
 			inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
@@ -449,6 +637,13 @@ namespace RayTracingRT
 			skinStats_.normalBytes += 2 * AlignUp(static_cast<std::uint64_t>(vertices) * sizeof(std::uint32_t), 256);  // (53v)
 		skinStats_.vertices += vertices;
 		skinStats_.triangles += triangles;
+		if (shape.tess) {  // (54n E)
+			++skinStats_.tessShapes;
+			skinStats_.tessParentTriangles += triangles;
+			skinStats_.tessTriangles += shape.TracedTriangles();
+			skinStats_.tessVertices += shape.tessVertices;
+			skinStats_.tessBytes += shape.tessStaticBytes + shape.tessOutputBytes;
+		}
 		skins_[handle] = std::move(shape);
 		++skinLive_;
 		skinStats_.shapes = skinLive_;
@@ -473,6 +668,15 @@ namespace RayTracingRT
 		skinStaticPool_.Free(shape.rest, RetireValue());
 		skinStaticPool_.Free(shape.index, RetireValue());
 		skinOutputPool_.Free(shape.output, RetireValue());
+		skinStaticPool_.Free(shape.tessStatic, RetireValue());  // (54n E) invalid ranges are ignored
+		skinOutputPool_.Free(shape.tessOutput, RetireValue());
+		if (shape.tess) {
+			skinStats_.tessShapes -= std::min<std::uint32_t>(skinStats_.tessShapes, 1);
+			skinStats_.tessParentTriangles -= std::min<std::uint64_t>(skinStats_.tessParentTriangles, shape.triangles);
+			skinStats_.tessTriangles -= std::min<std::uint64_t>(skinStats_.tessTriangles, shape.TracedTriangles());
+			skinStats_.tessVertices -= std::min<std::uint64_t>(skinStats_.tessVertices, shape.tessVertices);
+			skinStats_.tessBytes -= std::min<std::uint64_t>(skinStats_.tessBytes, shape.tessStaticBytes + shape.tessOutputBytes);
+		}
 		asPool_.Free(shape.blas, RetireValue());
 		if (shape.uvOffset != UINT32_MAX)
 			FreeAlphaUv(shape.uvOffset, shape.uvCount);
@@ -667,6 +871,7 @@ namespace RayTracingRT
 			};
 			retireTable(context.skinTable, context.skinTableMapped, context.skinTableCapacity);
 			retireTable(context.surfaceTable, context.surfaceTableMapped, context.surfaceTableCapacity);
+			retireTable(context.tessTable, context.tessTableMapped, context.tessTableCapacity);  // (54n E)
 			if (!context.boneBuffer)
 				continue;
 			if (context.boneMapped)
@@ -703,6 +908,7 @@ namespace RayTracingRT
 			SkinHandle handle;
 			ArenaAlloc upload;
 			std::uint64_t indexOffset, uvOffset, attrOffset;  // inside the upload range ((48g) attributes)
+			std::uint64_t tessOffset = 0;  // (54n E) the tessellated topology
 		};
 		std::vector<Pending> batch;
 		std::uint32_t batchVertices = 0;
@@ -733,16 +939,24 @@ namespace RayTracingRT
 				entry.attrOffset = AlignUp(uploadBytes, 256);  // (48g)
 				uploadBytes = entry.attrOffset + geometry.attributes.size() * sizeof(std::uint32_t);
 			}
+			if (shape.tess) {
+				entry.tessOffset = AlignUp(uploadBytes, 256);  // (54n E)
+				uploadBytes = entry.tessOffset + shape.tessStaticBytes;
+			}
 			ArenaAlloc rest, index, output, blas;
+			ArenaAlloc tessStatic, tessOutput;  // (54n E)
 			// (46m) A merged shape has no BLAS of its own (its character's merged BLAS holds it).
 			const bool ok = skinStaticPool_.Allocate(shape.restBytes, rest) && skinStaticPool_.Allocate(shape.indexBytes, index) &&
 			                skinOutputPool_.Allocate(shape.outputBytes, output) && (shape.grouped || asPool_.Allocate(shape.blasBytes, blas)) &&
+			                (!shape.tess || (skinStaticPool_.Allocate(shape.tessStaticBytes, tessStatic) && skinOutputPool_.Allocate(shape.tessOutputBytes, tessOutput))) &&
 			                uploadPool_.Allocate(uploadBytes, entry.upload);
 			if (!ok) {
 				// Nothing recorded with them: back at once.
 				skinStaticPool_.Free(rest, 0);
 				skinStaticPool_.Free(index, 0);
 				skinOutputPool_.Free(output, 0);
+				skinStaticPool_.Free(tessStatic, 0);
+				skinOutputPool_.Free(tessOutput, 0);
 				asPool_.Free(blas, 0);
 				uploadPool_.Free(entry.upload, 0);
 				++stats_.pools.allocFailsLastFrame;
@@ -764,7 +978,11 @@ namespace RayTracingRT
 				std::memcpy(mapped + entry.uvOffset, geometry.alphaUV.data(), geometry.alphaUV.size() * sizeof(std::uint32_t));
 			if (shape.attrOffset != UINT32_MAX && !geometry.attributes.empty())
 				std::memcpy(mapped + entry.attrOffset, geometry.attributes.data(), geometry.attributes.size() * sizeof(std::uint32_t));  // (48g)
+			if (shape.tess)
+				std::memcpy(mapped + entry.tessOffset, shape.tessStaticCpu.data(), shape.tessStaticBytes);  // (54n E)
 			shape.rest = rest;
+			shape.tessStatic = tessStatic;
+			shape.tessOutput = tessOutput;
 			shape.index = index;
 			shape.output = output;
 			shape.blas = blas;
@@ -781,6 +999,8 @@ namespace RayTracingRT
 		for (const auto& entry : batch) {
 			blocks.push_back(skins_[entry.handle].rest.block);
 			blocks.push_back(skins_[entry.handle].index.block);
+			if (skins_[entry.handle].tess)
+				blocks.push_back(skins_[entry.handle].tessStatic.block);  // (54n E)
 		}
 		std::sort(blocks.begin(), blocks.end());
 		blocks.erase(std::unique(blocks.begin(), blocks.end()), blocks.end());
@@ -794,6 +1014,8 @@ namespace RayTracingRT
 				shape.normals ? shape.RestNormalOffset() + geometry.normals.size() * sizeof(std::uint32_t) : geometry.vertices.size() * sizeof(SkinVertex));  // (53v) + the normals
 			a_list->CopyBufferRegion(skinStaticPool_.Resource(shape.index), shape.index.offset, upload, entry.upload.offset + entry.indexOffset,
 				geometry.indices.size() * sizeof(std::uint32_t));
+			if (shape.tess)
+				a_list->CopyBufferRegion(skinStaticPool_.Resource(shape.tessStatic), shape.tessStatic.offset, upload, entry.upload.offset + entry.tessOffset, shape.tessStaticBytes);  // (54n E)
 			anyUv = anyUv || (!geometry.Opaque() && shape.uvOffset != UINT32_MAX);
 		}
 		TransitionBlocks(a_list, skinStaticPool_, blocks, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -840,6 +1062,7 @@ namespace RayTracingRT
 					shape.restNormalsCpu = std::move(shape.geometry->normals);  // (54k) SkinHeldRest
 			}
 			shape.geometry.reset();
+			shape.tessStaticCpu = {};  // (54n E) on the GPU now
 			++skinUploadsTotal_;
 		}
 	}
@@ -876,6 +1099,66 @@ namespace RayTracingRT
 		recWork_.groupRefits += skinStats_.groupRefitsLastFrame;
 		recWork_.skinDispatches += skinStats_.dispatchesLastFrame;
 		recWork_.skinVertices += skinStats_.verticesLastFrame;
+	}
+
+	void Backend::RecordSkinTess(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const std::vector<SkinHandle>& a_shapes)
+	{
+		// (54n E) Smooth Coarse Heads (SkinTessCS.hlsl): one row per tessellated shape skinned this frame, the edge-point pass, a UAV barrier, the
+		// normals pass. Every skinned-output block is UAV here (RecordSkinning), so the skinned positions / normals are read through the UAVs. A
+		// frame that cannot record it leaves the traced copy as it was (last frame's pose): the BLAS is still refit from it (never undefined data).
+		if (!SkinTessAvailable())
+			return;
+		std::uint32_t groups = 0;
+		for (const SkinHandle h : a_shapes)
+			groups += (skins_[h].tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
+		if (groups == 0)
+			return;
+		const std::uint64_t rowsOffset = AlignUp(static_cast<std::uint64_t>(groups) * 4, 256);
+		const std::uint64_t tableBytes = rowsOffset + a_shapes.size() * 64;
+		D3D12_GPU_DESCRIPTOR_HANDLE table{};
+		std::string reason;
+		if (!WriteSkinMergedDescriptors(a_context, SkinMergedRange::Skinning, table, reason) ||
+			!EnsureSkinTable(a_context.tessTable, a_context.tessTableMapped, a_context.tessTableCapacity, tableBytes, L"CS RayTracing smooth heads table"))
+			return;
+		auto* groupRows = static_cast<std::uint32_t*>(a_context.tessTableMapped);
+		auto* rows = reinterpret_cast<std::uint32_t*>(static_cast<std::uint8_t*>(a_context.tessTableMapped) + rowsOffset);
+		std::uint32_t firstGroup = 0;
+		for (std::uint32_t row = 0; row < a_shapes.size(); ++row) {
+			const auto& shape = skins_[a_shapes[row]];
+			const std::uint32_t shapeGroups = (shape.tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
+			const auto at = [&](std::uint64_t a_rel) { return static_cast<std::uint32_t>(shape.tessStatic.offset + a_rel); };
+			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, shape.tessFlip ? 1u : 0u, shape.output.block,
+				static_cast<std::uint32_t>(shape.output.offset), shape.tessOutput.block, static_cast<std::uint32_t>(shape.tessOutput.offset), shape.tessStatic.block,
+				at(shape.tessEdgeOff), at(shape.tessWeldOff), at(shape.tessGroupOff), at(shape.tessListOff), at(0), firstGroup, 0u };
+			std::memcpy(rows + static_cast<std::size_t>(row) * 16, r, sizeof(r));
+			for (std::uint32_t g = 0; g < shapeGroups; ++g)
+				groupRows[firstGroup + g] = row;
+			firstGroup += shapeGroups;
+			skinStats_.tessVerticesLastFrame += shape.tessVertices;
+		}
+		const std::size_t index = static_cast<std::size_t>(&a_context - contexts_.data());
+		TsBegin(a_list, index, Schedule::TsLayout::Pair::kTess);
+		D3D12_RESOURCE_BARRIER uav{};
+		uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;  // every UAV (the skinned-output blocks)
+		a_list->ResourceBarrier(1, &uav);  // the skinning's writes before the edge points read them
+		ID3D12DescriptorHeap* heaps[] = { descriptorHeap_.Get() };
+		a_list->SetDescriptorHeaps(1, heaps);
+		a_list->SetComputeRootSignature(skinMergedRootSignature_.Get());
+		a_list->SetComputeRootShaderResourceView(1, a_context.tessTable->GetGPUVirtualAddress());  // t1 unused here
+		a_list->SetComputeRootShaderResourceView(2, a_context.tessTable->GetGPUVirtualAddress());
+		a_list->SetComputeRootDescriptorTable(3, table);
+		for (ID3D12PipelineState* pipeline : { skinTessPipeline_.Get(), skinTessNormalsPipeline_.Get() }) {
+			a_list->SetPipelineState(pipeline);
+			for (std::uint32_t base = 0; base < groups; base += kSkinMergedMaxGroups) {
+				const std::uint32_t constants[4] = { base, 0u, static_cast<std::uint32_t>(rowsOffset), 0u };
+				a_list->SetComputeRoot32BitConstants(0, 4, constants, 0);
+				a_list->Dispatch(std::min(groups - base, kSkinMergedMaxGroups), 1, 1);
+				++skinStats_.tessDispatchesLastFrame;
+			}
+			a_list->ResourceBarrier(1, &uav);  // the edge points before the normals read them; the normals before the builds
+		}
+		TsEnd(a_list, index, Schedule::TsLayout::Pair::kTess);
+		skinStats_.tessShapesLastFrame = static_cast<std::uint32_t>(a_shapes.size());
 	}
 
 	void Backend::RecordSkinning(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context, const FrameInput& a_input,
@@ -1009,12 +1292,12 @@ namespace RayTracingRT
 			D3D12_RAYTRACING_GEOMETRY_DESC desc{};
 			desc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 			desc.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
-			desc.Triangles.VertexBuffer.StartAddress = skinOutputPool_.Address(a_shape.output);
+			desc.Triangles.VertexBuffer.StartAddress = skinOutputPool_.Address(a_shape.TracedOutput());  // (54n E) the tessellated copy when granted
 			desc.Triangles.VertexBuffer.StrideInBytes = kSkinOutputStride;
-			desc.Triangles.VertexCount = a_shape.vertices;
+			desc.Triangles.VertexCount = a_shape.TracedVertices();
 			desc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-			desc.Triangles.IndexBuffer = skinStaticPool_.Address(a_shape.index);
-			desc.Triangles.IndexCount = a_shape.triangles * 3;
+			desc.Triangles.IndexBuffer = skinStaticPool_.Address(a_shape.TracedIndex());
+			desc.Triangles.IndexCount = a_shape.TracedTriangles() * 3;
 			desc.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			return desc;
 		};
@@ -1137,7 +1420,7 @@ namespace RayTracingRT
 			auto& group = skinGroups_[g];
 			std::uint64_t triangles = 0;
 			for (std::size_t m = 0; m < count; ++m)
-				triangles += skins_[draws[skinGroupMembers_[first + m]].shape].triangles;
+				triangles += skins_[draws[skinGroupMembers_[first + m]].shape].TracedTriangles();  // (54n E)
 			// (50p) F1: a changed member list that cannot be built now keeps the last built BLAS (allocated, its own copy of the geometry) in
 			// the TLAS at this frame's origin, without a refit (its pose is the last build / refit's; removed members still in it) -- as a
 			// body-only NPC's off frame (47q). Only the members it holds count as traced; new members keep their shadow-map shadow. False: no
@@ -1360,6 +1643,19 @@ namespace RayTracingRT
 				outputBlocks.push_back(skins_[draws[op.draw].shape].output.block);
 			for (const auto d : groupSkins)
 				outputBlocks.push_back(skins_[draws[d].shape].output.block);
+			// (54n E) Smooth Coarse Heads: the tessellated shapes skinned now; their traced copies are written below (UAV with the rest).
+			std::vector<SkinHandle> tessShapes;
+			auto noteTess = [&](std::size_t a_draw) {
+				const SkinHandle h = draws[a_draw].shape;
+				if (skins_[h].tess && skins_[h].TracedReady()) {
+					tessShapes.push_back(h);
+					outputBlocks.push_back(skins_[h].tessOutput.block);
+				}
+			};
+			for (const auto& op : ops)
+				noteTess(op.draw);
+			for (const auto d : groupSkins)
+				noteTess(d);
 			std::sort(outputBlocks.begin(), outputBlocks.end());
 			outputBlocks.erase(std::unique(outputBlocks.begin(), outputBlocks.end()), outputBlocks.end());
 			TransitionBlocks(a_list, skinOutputPool_, outputBlocks, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -1448,6 +1744,11 @@ namespace RayTracingRT
 				for (const auto d : groupSkins)
 					dispatch(d);
 			}
+			skinStats_.tessShapesLastFrame = 0;
+			skinStats_.tessVerticesLastFrame = 0;
+			skinStats_.tessDispatchesLastFrame = 0;
+			if (!tessShapes.empty())
+				RecordSkinTess(a_list, a_context, tessShapes);  // (54n E)
 			TransitionBlocks(a_list, skinOutputPool_, outputBlocks, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		}
 
@@ -1458,12 +1759,12 @@ namespace RayTracingRT
 			D3D12_RAYTRACING_GEOMETRY_DESC geometryDesc{};
 			geometryDesc.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
 			geometryDesc.Flags = shape.uvOffset == UINT32_MAX ? D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE : kSkinCutoutGeometryFlags;  // (53ax)
-			geometryDesc.Triangles.VertexBuffer.StartAddress = skinOutputPool_.Address(shape.output);
+			geometryDesc.Triangles.VertexBuffer.StartAddress = skinOutputPool_.Address(shape.TracedOutput());  // (54n E)
 			geometryDesc.Triangles.VertexBuffer.StrideInBytes = kSkinOutputStride;
-			geometryDesc.Triangles.VertexCount = shape.vertices;
+			geometryDesc.Triangles.VertexCount = shape.TracedVertices();
 			geometryDesc.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
-			geometryDesc.Triangles.IndexBuffer = skinStaticPool_.Address(shape.index);
-			geometryDesc.Triangles.IndexCount = shape.triangles * 3;
+			geometryDesc.Triangles.IndexBuffer = skinStaticPool_.Address(shape.TracedIndex());
+			geometryDesc.Triangles.IndexCount = shape.TracedTriangles() * 3;
 			geometryDesc.Triangles.IndexFormat = DXGI_FORMAT_R32_UINT;
 			D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC buildDesc{};
 			buildDesc.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
@@ -1519,7 +1820,7 @@ namespace RayTracingRT
 						auto& shape = skins_[draws[skinGroupMembers_[op.firstMember + m]].shape];
 						group.serials.push_back(shape.serial);
 						shape.built = true;  // traced from now on (the caster filter may take it out of the shadow map)
-						recWork_.groupTriangles += shape.triangles;  // (46p)
+						recWork_.groupTriangles += shape.TracedTriangles();  // (46p)
 					}
 					++skinStats_.groupBuildsLastFrame;
 					++skinStats_.buildsTotal;
