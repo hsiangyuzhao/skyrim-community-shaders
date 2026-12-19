@@ -78,7 +78,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	neuralRendering,
 	motionVectorsTreeSway,
 	motionVectorsDLSSInternalDilation,
-	streamlineWorldCamera);
+	streamlineWorldCamera,
+	dlssExtraMipBias);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
 
@@ -369,6 +370,19 @@ void Upscaling::DrawUpscalingSettings()
 						ImGui::TextUnformatted("F = newest model and NVIDIA's default. E = the transformer model the SDK calls latest (DoF guide). D = the older model this mod used before.");
 					}
 				}
+			}
+
+			// (54o, feasibility 2026-12-19 option A) The extra mip bias DLSS gets on top of log2(render / output).
+			ImGui::SliderFloat("Texture Sharpness Under Upscaling", &settings.dlssExtraMipBias, -1.0f, 0.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::TextUnformatted("How sharp textures are sampled while DLSS renders at a lower resolution. -1 (default, as before): one mip sharper than");
+				ImGui::TextUnformatted("the resolution ratio alone, NVIDIA's DLSS guide (section 3.5) recommendation. 0: just the resolution ratio, as Intel XeSS recommends.");
+				ImGui::TextUnformatted("Towards 0 calms shimmer and moire on fine repeating patterns (fishnet, lace, woven or silky clothing, fences) at the cost of");
+				ImGui::TextUnformatted("slightly softer textures everywhere (the guide's 3.5.1 caveat on high-frequency textures). Applies at once, no shader rebuild.");
+			}
+			{
+				const float ratioBias = std::log2(std::max(resolutionScale.x, 1e-3f));
+				ImGui::TextDisabled("  Now: texture mip bias %.2f (resolution ratio %.2f, extra %.2f).", ratioBias + settings.dlssExtraMipBias, ratioBias, settings.dlssExtraMipBias);
 			}
 		}
 	}

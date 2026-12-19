@@ -243,6 +243,9 @@ public:
 		// (54o, official #3060) Advanced > Camera (A/B): true = DLSS SR / RR / DLSS-G get the world camera (camera table, else the post-world
 		// PerFrame snapshot); false = frameBufferCached as it is at submission (before 54o).
 		bool streamlineWorldCamera = true;
+		// (54o, feasibility 2026-12-19 option A) "Texture Sharpness Under Upscaling": the extra mip bias DLSS gets on top of
+		// log2(render / output) (State.cpp SharedData MipBias). -1 = the value hardcoded before (NVIDIA DLSS guide 3.5); 0 = ratio only.
+		float dlssExtraMipBias = -1.0f;
 	};
 
 	Settings settings;

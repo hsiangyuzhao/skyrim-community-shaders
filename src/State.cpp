@@ -975,8 +975,9 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 			if (temporal && upscaleMethod != Upscaling::UpscaleMethod::kTAA) {
 				auto renderSize = Util::ConvertToDynamic(screenSize, true);
 				data.MipBias = std::log2f(renderSize.x / screenSize.x);
+				// (54o) The extra DLSS bias is the "Texture Sharpness Under Upscaling" slider (default -1 = the value hardcoded before).
 				if (upscaleMethod == Upscaling::UpscaleMethod::kDLSS)
-					data.MipBias -= 1.0f;
+					data.MipBias += std::clamp(upscaling.settings.dlssExtraMipBias, -1.0f, 0.0f);
 			} else {
 				data.MipBias = 0;
 			}
