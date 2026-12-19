@@ -7,6 +7,7 @@
 #include "Features/ScreenSpaceShadows.h"
 #include "Menu.h"
 #include "State.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/GpuTimers.h"
 #include "Utils/UI.h"
 
@@ -467,7 +468,12 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 	if (a_path)
 		for (const wchar_t c : Prewarm::FileOfW(a_path))
 			file.push_back(static_cast<char>(c));
-	const bool covered = Prewarm::Covers(file, a_defines ? std::string_view(a_defines) : std::string_view());
+	// (54o) Only the diagnostic keys (Prewarm::IsDiagnosticKey) are diagnostic; any other key is a miss outside the precompile (it was: any key
+	// outside the prewarm table). The shader compile that follows is counted the same way by Util::RuntimeCompile.
+	const bool diagnostic = Prewarm::IsDiagnosticKey(file, a_defines ? std::string_view(a_defines) : std::string_view());
+	const bool covered = !diagnostic;
+	if (diagnostic)
+		Util::RuntimeCompile::MarkNextDiagnostic();
 	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), covered, CompileWithMenuOpen());
 	++compileCounts[static_cast<std::size_t>(c)];
 	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {

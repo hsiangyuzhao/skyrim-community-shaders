@@ -3,6 +3,7 @@
 #include "Globals.h"
 #include "Utils/D3D.h"
 #include "Utils/DenoiserTimers.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Features/Upscaling.h"  // (46p) Save GPU Memory switches
 
 #include <algorithm>
@@ -475,6 +476,8 @@ void NRDReblurIntegration::DestroyValidationTexture()
 
 void NRDReblurIntegration::CreatePipelines()
 {
+	// (54o) One record for the whole set (NRD's precompiled DXBC; the driver still compiles each shader object).
+	Util::RuntimeCompile::Scope compileScope(Util::RuntimeCompile::Kind::kD3D11Create, std::format("NRD pipelines ({} shaders)", nrd::GetInstanceDesc(*m_instance)->pipelinesNum));
 	auto device = globals::d3d::device;
 	const auto& instanceDesc = *nrd::GetInstanceDesc(*m_instance);
 

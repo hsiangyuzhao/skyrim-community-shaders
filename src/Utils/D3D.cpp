@@ -6,6 +6,7 @@
 #include "Utils/EngineTiming.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/Format.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 
 #include <atomic>
 #include <chrono>
@@ -14,6 +15,7 @@
 #include <thread>
 #include <mutex>
 #include <optional>
+#include <unordered_set>
 
 namespace Util
 {
@@ -337,6 +339,9 @@ namespace Util
 				if (auto cachedBlob = SIE::SShaderCache::ReadIntactBlob(*result.diskPath)) {
 					result.blob = std::move(cachedBlob);
 					result.fromCache = true;
+					// (54o) Renewed on every hit: the folder is trimmed oldest first (ShaderCache.cpp), so the entries in use stay.
+					std::error_code timeError;
+					std::filesystem::last_write_time(*result.diskPath, std::filesystem::file_time_type::clock::now(), timeError);
 					return result;
 				}
 			}
@@ -394,11 +399,83 @@ namespace Util
 		}
 	}
 
+	namespace
+	{
+		// (54o) The request manifest (ShaderPrefetch). One line per request: path \t target \t entry \t name\x1fvalue\x1e... (UTF-8).
+		constexpr const wchar_t* kManifestPath = L"Data/ShaderCache/CompileShader/manifest.txt";
+		std::mutex g_manifestMutex;
+		std::unordered_set<std::string>* g_manifestSeen = nullptr;  // never freed (used until process exit)
+
+		std::string ManifestLine(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
+		{
+			std::string line = WStringToString(a_path);
+			line += '\t';
+			line += a_target ? a_target : "";
+			line += '\t';
+			line += a_entry ? a_entry : "";
+			line += '\t';
+			for (const auto& [name, value] : a_defines) {
+				if (!name || !*name)
+					continue;
+				line += name;
+				line += '\x1f';
+				line += value ? value : "";
+				line += '\x1e';
+			}
+			return line;
+		}
+
+		std::vector<std::string> ReadManifest()
+		{
+			std::vector<std::string> lines;
+			std::ifstream file(kManifestPath, std::ios::binary);
+			if (!file.is_open())
+				return lines;
+			std::string line;
+			while (std::getline(file, line))
+				if (!line.empty() && std::count(line.begin(), line.end(), '\t') == 3)
+					lines.push_back(line);
+			return lines;
+		}
+
+		void RecordRequest(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
+		{
+			if (!IsCacheableTarget(a_target ? a_target : ""))
+				return;
+			std::string line = ManifestLine(a_path, a_defines, a_target, a_entry);
+			std::scoped_lock lock(g_manifestMutex);
+			if (!g_manifestSeen) {
+				g_manifestSeen = new std::unordered_set<std::string>();
+				for (auto& l : ReadManifest())
+					g_manifestSeen->insert(std::move(l));
+			}
+			if (!g_manifestSeen->insert(line).second)
+				return;
+			std::error_code ec;
+			std::filesystem::create_directories(std::filesystem::path(kManifestPath).parent_path(), ec);
+			std::ofstream out(kManifestPath, std::ios::binary | std::ios::app);
+			if (out.is_open())
+				out << line << '\n';
+		}
+	}
+
 	ID3D11DeviceChild* CompileShader(const wchar_t* FilePath, const std::vector<std::pair<const char*, const char*>>& Defines, const char* ProgramType, const char* Program)
 	{
 		EngineTiming::CompileTimer compileTimer;  // (46n) billed to the pass that asked for it (F7 trace pass_block "s")
+		// (54o) Every request counted by when it happens (RuntimeCompile) and recorded for the next start's precompile (ShaderPrefetch).
+		RuntimeCompile::Scope compileScope(RuntimeCompile::Kind::kFxc, std::format("{} [{}]", WStringToString(std::filesystem::path(FilePath).filename().wstring()),
+																		   [&] {
+																			   std::string d;
+																			   for (const auto& [name, value] : Defines)
+																				   if (name && *name)
+																					   d += (d.empty() ? "" : " ") + std::string(name);
+																			   return d;
+																		   }()));
+		RecordRequest(FilePath, Defines, ProgramType, Program);
 		const CompileEnv env = CaptureCompileEnv();
 		Bytecode bytecode = CompileBytecode(env, FilePath, Defines, ProgramType, Program, false);
+		if (bytecode.fromCache)
+			compileScope.SetKind(RuntimeCompile::Kind::kDiskHit);
 		if (!bytecode.blob)
 			return nullptr;
 		ID3D11DeviceChild* shader = nullptr;
@@ -440,6 +517,13 @@ namespace Util
 		newJob->path = a_path;
 		newJob->defines = a_defines;
 		job = newJob;
+		{
+			// (54o) Recorded for the next start's precompile (ShaderPrefetch), as CompileShader's requests.
+			std::vector<std::pair<const char*, const char*>> macros;
+			for (const auto& [name, value] : a_defines)
+				macros.push_back({ name.c_str(), value.c_str() });
+			RecordRequest(a_path, macros, "cs_5_0", "main");
+		}
 		logger::info("[Shaders] {}: compiling in the background (disk cache {})", label, newJob->env.diskCache ? "on" : "off");
 		try {
 			std::thread([newJob]() {
@@ -485,7 +569,10 @@ namespace Util
 				ID3D11DeviceChild* object = nullptr;
 				HRESULT hr = E_FAIL;
 				try {
+					const auto c0 = std::chrono::steady_clock::now();
 					hr = CreateFromBytecode(job->bytecode, job->env, job->path.c_str(), macros, "cs_5_0", "main", &object);
+					// (54o) Counted as background work (the compile ran on a worker; this is only the object, as the audit classes it).
+					RuntimeCompile::Note(RuntimeCompile::Kind::kD3D11Create, label, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count(), false, true);
 				} catch (...) {
 					hr = E_FAIL;
 				}
@@ -517,6 +604,164 @@ namespace Util
 		key.clear();
 		compileMs = 0.0;
 		reported = false;
+	}
+
+	// (54o) ShaderPrefetch: the recorded requests compiled into the disk cache on worker threads (see D3D.h).
+	namespace ShaderPrefetch
+	{
+		namespace
+		{
+			struct Run
+			{
+				CompileEnv env;
+				std::vector<std::string> lines;
+				std::atomic<std::size_t> next{ 0 };
+				std::atomic<std::uint32_t> remaining{ 0 };
+				std::atomic<std::uint32_t> compiled{ 0 }, cached{ 0 }, failed{ 0 };
+				std::int64_t startQpc = 0;
+				double wallMs = 0.0;
+			};
+			std::shared_ptr<Run> g_run;  // render thread only (the workers hold their own reference)
+			bool g_summaryLogged = false;
+
+			void Worker(std::shared_ptr<Run> a_run)
+			{
+				Run& r = *a_run;
+				for (;;) {
+					const std::size_t i = r.next.fetch_add(1, std::memory_order_relaxed);
+					if (i >= r.lines.size())
+						return;
+					try {
+						// path \t target \t entry \t defines
+						const std::string& line = r.lines[i];
+						const auto t1 = line.find('\t');
+						const auto t2 = line.find('\t', t1 + 1);
+						const auto t3 = line.find('\t', t2 + 1);
+						const std::string pathText = line.substr(0, t1);
+						const std::wstring path(pathText.begin(), pathText.end());  // the inverse of WStringToString (paths are ASCII)
+						const std::string target = line.substr(t1 + 1, t2 - t1 - 1);
+						const std::string entry = line.substr(t2 + 1, t3 - t2 - 1);
+						std::vector<std::string> storage;
+						std::vector<std::pair<std::size_t, std::size_t>> pairs;  // indices into storage
+						std::size_t p = t3 + 1;
+						while (p < line.size()) {
+							const auto rs = line.find('\x1e', p);
+							if (rs == std::string::npos)
+								break;
+							const std::string item = line.substr(p, rs - p);
+							const auto us = item.find('\x1f');
+							storage.push_back(item.substr(0, us));
+							storage.push_back(us == std::string::npos ? std::string() : item.substr(us + 1));
+							pairs.push_back({ storage.size() - 2, storage.size() - 1 });
+							p = rs + 1;
+						}
+						std::vector<std::pair<const char*, const char*>> defines;
+						for (const auto& [n, v] : pairs)
+							defines.push_back({ storage[n].c_str(), storage[v].c_str() });
+						Bytecode bytecode = CompileBytecode(r.env, path.c_str(), defines, target.c_str(), entry.c_str(), false);
+						if (!bytecode.blob)
+							r.failed.fetch_add(1, std::memory_order_relaxed);
+						else if (bytecode.fromCache)
+							r.cached.fetch_add(1, std::memory_order_relaxed);
+						else {
+							if (bytecode.diskPath)
+								StoreCompileShaderBlob(*bytecode.diskPath, bytecode.blob.get());
+							r.compiled.fetch_add(1, std::memory_order_relaxed);
+						}
+					} catch (...) {
+						r.failed.fetch_add(1, std::memory_order_relaxed);
+					}
+					r.remaining.fetch_sub(1, std::memory_order_release);
+					r.remaining.notify_all();
+				}
+			}
+
+			void LogSummaryOnce()
+			{
+				if (g_summaryLogged || !g_run || g_run->remaining.load(std::memory_order_acquire) != 0)
+					return;
+				g_summaryLogged = true;
+				LARGE_INTEGER now, f;
+				QueryPerformanceCounter(&now);
+				QueryPerformanceFrequency(&f);
+				g_run->wallMs = static_cast<double>(now.QuadPart - g_run->startQpc) * 1000.0 / static_cast<double>(f.QuadPart);
+				logger::info("[Precompile] Utility shaders: {}", Summary());
+			}
+		}
+
+		void Start()
+		{
+			if (g_run)
+				return;
+			auto run = std::make_shared<Run>();
+			run->env = CaptureCompileEnv();
+			if (!run->env.diskCache) {
+				logger::info("[Precompile] Utility shaders: the disk cache is off, nothing is precompiled in the background");
+				return;
+			}
+			{
+				std::scoped_lock lock(g_manifestMutex);
+				run->lines = ReadManifest();
+			}
+			std::sort(run->lines.begin(), run->lines.end());
+			run->lines.erase(std::unique(run->lines.begin(), run->lines.end()), run->lines.end());
+			run->remaining.store(static_cast<std::uint32_t>(run->lines.size()), std::memory_order_relaxed);
+			LARGE_INTEGER t;
+			QueryPerformanceCounter(&t);
+			run->startQpc = t.QuadPart;
+			g_run = run;
+			if (run->lines.empty()) {
+				logger::info("[Precompile] Utility shaders: no recorded requests yet (the first start records them)");
+				g_summaryLogged = true;
+				return;
+			}
+			const std::uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+			const std::uint32_t workers = std::min<std::uint32_t>(std::clamp(hw / 2u, 1u, 8u), static_cast<std::uint32_t>(run->lines.size()));
+			logger::info("[Precompile] Utility shaders: {} recorded requests, checking / compiling into the disk cache on {} worker threads", run->lines.size(), workers);
+			for (std::uint32_t w = 0; w < workers; ++w) {
+				try {
+					std::thread(Worker, run).detach();  // holds its own reference: nothing waits for it at process exit
+				} catch (...) {
+				}
+			}
+		}
+
+		bool Running()
+		{
+			const bool running = g_run && g_run->remaining.load(std::memory_order_acquire) != 0;
+			if (!running)
+				LogSummaryOnce();
+			return running;
+		}
+
+		double Wait()
+		{
+			if (!g_run)
+				return 0.0;
+			const auto start = std::chrono::steady_clock::now();
+			auto& remaining = g_run->remaining;
+			for (std::uint32_t r = remaining.load(std::memory_order_acquire); r != 0; r = remaining.load(std::memory_order_acquire))
+				remaining.wait(r, std::memory_order_acquire);
+			LogSummaryOnce();
+			return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		}
+
+		std::pair<std::uint32_t, std::uint32_t> Progress()
+		{
+			if (!g_run)
+				return { 0u, 0u };
+			const auto total = static_cast<std::uint32_t>(g_run->lines.size());
+			const std::uint32_t remaining = g_run->remaining.load(std::memory_order_relaxed);
+			return { total - std::min(total, remaining), total };
+		}
+
+		std::string Summary()
+		{
+			if (!g_run)
+				return "not started";
+			return std::format("{} requests: {} compiled now, {} already in the disk cache, {} failed{}", g_run->lines.size(), g_run->compiled.load(), g_run->cached.load(),
+				g_run->failed.load(), g_summaryLogged && g_run->wallMs > 0.0 ? std::format(", {:.0f} ms", g_run->wallMs) : std::string());
+		}
 	}
 
 	// RAII wrapper for D3D mapped resources

@@ -501,6 +501,17 @@ namespace Prewarm
 		return IsPointFile(a_file);
 	}
 
+	/// (54o) A key that is a diagnostic on demand (a kExcluded row whose reason starts "diagnostic:"; a row without defines covers the file).
+	/// Only these are counted as diagnostic compiles; any other key that compiles outside the precompile is a miss (visible or menu), table row
+	/// or not (before 54o every key outside the table counted as diagnostic, which hid new first-use getters).
+	[[nodiscard]] constexpr bool IsDiagnosticKey(std::string_view a_file, std::string_view a_defines)
+	{
+		for (const auto& e : kExcluded)
+			if (e.reason.starts_with("diagnostic:") && e.file == a_file && (e.defines.empty() || a_defines.find(e.defines) != std::string_view::npos))
+				return true;
+		return false;
+	}
+
 	/// (S3.3 C7) A compile's class (s33-definitions S33.4).
 	enum class CompileClass : std::uint8_t
 	{

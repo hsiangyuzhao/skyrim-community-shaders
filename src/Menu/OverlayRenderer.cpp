@@ -10,6 +10,7 @@
 #include "FeatureIssues.h"
 #include "Features/RenderDoc.h"
 #include "Menu.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -146,6 +147,16 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 	auto percent = (float)compiledShaders / (float)totalShaders;
 	auto progressOverlay = fmt::format("{}/{} ({:2.1f}%)", compiledShaders, totalShaders, 100 * percent);
 
+	// (54o) The other precompile work in the same overlay: Util::CompileShader's recorded requests and the ray tracing pipelines, on worker threads.
+	std::vector<std::pair<std::string, std::pair<uint32_t, uint32_t>>> extraProgress;
+	Util::RuntimeCompile::ForEachRunningProgress([&](const std::string& a_label, uint32_t a_done, uint32_t a_total) { extraProgress.push_back({ a_label, { a_done, a_total } }); });
+	auto drawExtraProgress = [&]() {
+		for (const auto& [label, p] : extraProgress) {
+			ImGui::TextUnformatted(fmt::format("{} (background): {} / {}", label, p.first, p.second).c_str());
+			ImGui::ProgressBar(p.second ? static_cast<float>(p.first) / static_cast<float>(p.second) : 0.0f, ImVec2(0.0f, 0.0f), fmt::format("{}/{}", p.first, p.second).c_str());
+		}
+	};
+
 	if (shaderCache->IsCompiling()) {
 		ImGui::SetNextWindowPos(ImVec2(ThemeManager::Constants::OVERLAY_WINDOW_POSITION, ThemeManager::Constants::OVERLAY_WINDOW_POSITION));
 		if (!ImGui::Begin("ShaderCompilationInfo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
@@ -154,6 +165,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 		}
 		ImGui::TextUnformatted(progressTitle.c_str());
 		ImGui::ProgressBar(percent, ImVec2(0.0f, 0.0f), progressOverlay.c_str());
+		drawExtraProgress();
 		if (!shaderCache->backgroundCompilation && shaderCache->menuLoaded) {
 			auto skipShadersText = fmt::format(
 				"Press {} to proceed without completing shader compilation. ",
@@ -175,6 +187,7 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 			}
 
 			ImGui::TextColored(themeSettings.StatusPalette.Error, "ERROR: %d shaders failed to compile. Check installation and CommunityShaders.log", failed, totalShaders);
+			drawExtraProgress();
 
 			// Check for features that may cause shader compilation issues
 			if (FeatureIssues::HasPotentialShaderModifyingFeatures()) {
@@ -186,6 +199,16 @@ void OverlayRenderer::RenderShaderCompilationStatus(const std::function<const ch
 
 			ImGui::End();
 		}
+	} else if (!extraProgress.empty()) {
+		ImGui::SetNextWindowPos(ImVec2(ThemeManager::Constants::OVERLAY_WINDOW_POSITION, ThemeManager::Constants::OVERLAY_WINDOW_POSITION));
+		if (!ImGui::Begin("ShaderCompilationInfo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {
+			ImGui::End();
+			return;
+		}
+		drawExtraProgress();
+		if (renderDocAvailable)
+			ImGui::TextColored(themeSettings.StatusPalette.Warning, renderDocInformation.c_str());
+		ImGui::End();
 	} else if (renderDocAvailable) {
 		ImGui::SetNextWindowPos(ImVec2(ThemeManager::Constants::OVERLAY_WINDOW_POSITION, ThemeManager::Constants::OVERLAY_WINDOW_POSITION));
 		if (!ImGui::Begin("ShaderCompilationInfo", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings)) {

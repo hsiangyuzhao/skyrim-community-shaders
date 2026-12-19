@@ -9,6 +9,7 @@
 #include "State.h"
 #include "Utils/CompileDedupe.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/ShaderCompileFlags.h"
 #include "Utils/WorldTiming.h"
 #include "Utils/ShaderContentStore.h"
@@ -1914,8 +1915,39 @@ namespace SIE
 						uintmax_t bytes = 0;
 						const auto blobs = CountBlobs(dir, &bytes);
 						if (bytes > kCompileShaderMaxBytes) {
-							std::filesystem::remove_all(dir, ec);
-							logger::info("Disk cache [{}]: dropped {} shaders ({} MB over the {} MB limit)", displayName, blobs, bytes >> 20, kCompileShaderMaxBytes >> 20);
+							// (54o) Oldest first (a cache hit renews an entry's time, D3D.cpp), down to three quarters of the limit: the entries in
+							// use stay, so a start after the trim does not compile every utility shader again (it used to drop the whole folder).
+							struct Entry
+							{
+								std::filesystem::path path;
+								std::filesystem::file_time_type time;
+								uintmax_t size;
+							};
+							std::vector<Entry> entries;
+							for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+								std::error_code fe;
+								auto ext = it->path().extension().wstring();
+								std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+								if (ext != L".cso")
+									continue;
+								const auto size = it->file_size(fe);
+								const auto time = fe ? std::filesystem::file_time_type::min() : it->last_write_time(fe);
+								entries.push_back({ it->path(), time, fe ? 0 : size });
+							}
+							std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.time < b.time; });
+							uintmax_t left = bytes;
+							std::size_t dropped = 0;
+							for (const auto& e : entries) {
+								if (left <= kCompileShaderMaxBytes / 4 * 3)
+									break;
+								std::error_code re;
+								if (std::filesystem::remove(e.path, re)) {
+									left -= std::min(left, e.size);
+									++dropped;
+								}
+							}
+							logger::info("Disk cache [{}]: {} MB over the {} MB limit: dropped the {} oldest of {} shaders (now {} MB)", displayName, bytes >> 20,
+								kCompileShaderMaxBytes >> 20, dropped, blobs, left >> 20);
 						} else {
 							logger::info("Disk cache [{}]: kept {} shaders (keyed by their own preprocessed source)", displayName, blobs);
 						}
@@ -2652,6 +2684,7 @@ namespace SIE
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
 		} else {
+			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
 			auto* made = MakeAndAddVertexShader(shader, descriptor);
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
@@ -2712,6 +2745,7 @@ namespace SIE
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
 		} else {
+			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
 			auto* made = MakeAndAddPixelShader(shader, descriptor);
 			if (worldTimed)
 				Util::WorldTiming::AddMiss(missStart);
@@ -2760,6 +2794,7 @@ namespace SIE
 		if (IsAsync()) {
 			compilationSet.Add({ ShaderClass::Compute, shader, descriptor });
 		} else {
+			Util::RuntimeCompile::Scope engineScope(Util::RuntimeCompile::Kind::kEngineSync, std::format("{} {:08X}", shader.fxpFilename, descriptor));  // (54o)
 			return MakeAndAddComputeShader(shader, descriptor);
 		}
 
