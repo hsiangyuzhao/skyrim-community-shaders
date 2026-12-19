@@ -83,6 +83,7 @@ public:
 	ID3D11ComputeShader* depthBlendShader = nullptr;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the offset depth VS and the depth blend
 
 	void RenderTerrainBlendingPasses();
 

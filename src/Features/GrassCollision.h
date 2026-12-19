@@ -69,6 +69,7 @@ public:
 	eastl::unique_ptr<Buffer> collisionInstances = nullptr;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the collision update pass
 
 	ID3D11ComputeShader* GetCollisionUpdateCS();
 	ID3D11ComputeShader* collisionUpdateCS;

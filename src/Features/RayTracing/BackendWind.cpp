@@ -103,7 +103,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("wind", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&windRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), windRootSignature_, "windRootSignature_"))) {
 			windRootSignature_.Reset();
 			logger::warn("[RayTracing] Foliage sway unavailable: the wind root signature failed ({})", WindHr(hr));
 			return false;
@@ -112,7 +112,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = windRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_WindFoliageCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_WindFoliageCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&windPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, windPipeline_, "windPipeline_"))) {
 			windPipeline_.Reset();
 			windRootSignature_.Reset();
 			logger::warn("[RayTracing] Foliage sway unavailable: the wind shader was rejected by the driver ({})", WindHr(hr));

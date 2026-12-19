@@ -25,7 +25,7 @@ namespace RayTracingRT
 		a_desc.CS.pShaderBytecode = g_SkinSurfaceCS;
 		a_desc.CS.BytecodeLength = sizeof(g_SkinSurfaceCS);
 		HRESULT hr;
-		if (FAILED(hr = device_->CreateComputePipelineState(&a_desc, IID_PPV_ARGS(&normals_.pipeline)))) {
+		if (FAILED(hr = CreatePso(a_desc, normals_.pipeline, "normals_.pipeline"))) {
 			normals_.pipeline.Reset();
 			logger::warn("[RayTracing] Characters: the surface record shader was rejected by the driver ({}); Own Body: Smooth-Surface Ray Start unavailable",
 				std::format("0x{:08X}", static_cast<std::uint32_t>(hr)));

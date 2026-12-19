@@ -235,6 +235,11 @@ public:
 		// behind it. The fade-in after the loading screen (Fader Menu open, the picture still mostly dark) gets budgets that start
 		// large and shrink. Outside the settings macro (it takes at most 64 members): read / written in Load / SaveSettings.
 		float CellEventMs = 12.0f;
+		// (54o) StartAtMainMenu "Start Ray Tracing at the Main Menu" (Ray Tracing > Developer > Loading screens): the D3D12 start (device, root
+		// signatures) runs in the main-menu precompile and its pipeline states are compiled by worker threads there; the first loading screen waits
+		// only for what is left, and no frame ever starts the backend synchronously. Off = before 54o (the whole start, single-threaded, at the first
+		// loading screen or the first frame that needs it). Outside the settings macro.
+		bool StartAtMainMenu = true;
 		// (46q) Outside the settings macro too. Carrier Casts Shadows (always on since 47m): a light carried by a traced character is
 		// blocked by the carrier's own body except within CarrierClearance units of the light.
 		static constexpr float CarrierClearance = 28.0f;  // (50b) retired, fixed (key ignored)
@@ -1117,6 +1122,13 @@ public:
 	/// (46p) Precompile Lazy Shaders: the D3D11 passes the current settings will use (main thread, outside the frame's passes). (S3.3 C5) The
 	/// main-menu run of RunPrewarm (Prewarm.h keys, the point plans with their failure ladder).
 	void PrecompileShaders();
+	/// (54o) Start Ray Tracing at the Main Menu: the backend's deferred start (device, root signatures here; pipeline states on worker threads), from the
+	/// main-menu precompile (render thread). Nothing unless the switch is on, ray tracing is wanted and the backend has not been started.
+	void StartBackendAtMainMenu();
+	/// (54o) The deferred start's progress (done, total; 0 / 0 when none runs): the shader compilation overlay.
+	[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> PipelineProgress() const;
+	/// (54o) Behind a loading screen or in the ray tracer's loading phase (Util::RuntimeCompile's loading test).
+	[[nodiscard]] bool CompileLoadingTimePublic() const { return CompileIsLoadingTime(); }
 	virtual void DataLoaded() override;
 	virtual void PostPostLoad() override;
 	virtual void Prepass() override;
@@ -1922,6 +1934,13 @@ private:
 	std::string statusReason;
 	std::string lastFailureReason;  // shown again if the start-up is not retried (45d)
 	bool backendTried = false;
+	// (54o) The deferred start (Start Ray Tracing at the Main Menu): where it began, when, how long until ready, the frames it was not ready on.
+	bool BeginDeferredStart(const char* a_where);
+	std::string bgStartWhere;
+	std::int64_t bgStartQpc = 0;
+	double bgReadyMs = -1.0;       // start to published
+	std::uint32_t bgLateFrames = 0; // frames that wanted ray tracing while the pipelines were not ready (no loading screen to wait behind)
+	std::string bgLateLast;         // where the last one was
 	bool activeThisFrame = false;
 	bool sunMaskWrittenThisFrame = false;  // (47h) FinishFrame merged the trace into the engine's sun shadow mask this frame
 	std::uint32_t sunMaskFrame = UINT32_MAX;  // (47h) State::frameCount of that frame

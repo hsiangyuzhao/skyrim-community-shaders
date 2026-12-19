@@ -20,6 +20,7 @@
 #include "Util.h"
 #include "Utils/Format.h"
 #include "Utils/UI.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 
 #include <future>
 
@@ -614,6 +615,20 @@ void AdvancedSettingsRenderer::RenderDeveloperSection()
 	// Statistics section (moved from Advanced/Logging)
 	if (ImGui::TreeNodeEx("Statistics", ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::Text(std::format("Shader Compiler : {}", shaderCache->GetShaderStatsString()).c_str());
+		{
+			// (54o) Runtime compiles by when they happened (Util::RuntimeCompile); orange when something compiled on a visible frame.
+			bool compileWarn = false;
+			const auto compileLine = Util::RuntimeCompile::StatusLine(compileWarn);
+			if (compileWarn)
+				ImGui::TextColored({ 1.0f, 0.6f, 0.2f, 1.0f }, "%s", compileLine.c_str());
+			else
+				ImGui::TextUnformatted(compileLine.c_str());
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Every shader compile and pipeline creation outside the startup and main-menu precompile, by when it happened:");
+				ImGui::Text("  visible frame (a stutter), F11 open, diagnostics, loading screen, background thread. The log has each one by name");
+				ImGui::Text("  ([RuntimeCompile]); the F7 trace has the per-frame counts (cmp_* columns) and F12 the list.");
+			}
+		}
 		ImGui::TreePop();
 	}
 

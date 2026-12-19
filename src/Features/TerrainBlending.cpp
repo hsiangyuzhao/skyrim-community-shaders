@@ -387,3 +387,9 @@ void TerrainBlending::RenderTerrainBlendingPasses()
 	auto& mainDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 	mainDepth.depthSRV = depthSRVBackup;
 }
+void TerrainBlending::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the shaders the first frame with terrain uses (GetTerrainVertexShader has no caller).
+	GetTerrainOffsetVertexShader();
+	GetDepthBlendShader();
+}

@@ -162,27 +162,8 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx)
 	sourceWidth = srcW;
 	sourceHeight = srcH;
 
-	// One variant only, since the only source is the game's R24_UNORM_X8_TYPELESS prepass copy.
-	if (!baseCS) {
-		if (baseCSFailed)
-			return false;
-		baseCS = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassHiZCS.hlsl", {}, "cs_5_0"));
-		if (!baseCS) {
-			baseCSFailed = true;
-			logger::error("[GRASS OPTIMIZATIONS] HiZ CS load failed — occlusion culling disabled");
-			return false;
-		}
-	}
-
-	if (!spdCS && !spdCSFailed) {
-		spdCS = static_cast<ID3D11ComputeShader*>(
-			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\SPD\\SPD.hlsl", {}, "cs_5_0"));
-		if (!spdCS) {
-			spdCSFailed = true;
-			logger::error("[GRASS OPTIMIZATIONS] SPD load failed — large instances will not be occlusion culled");
-		}
-	}
+	if (!EnsureShaders())
+		return false;
 
 	// Threads past the rendered sub-rect read beyond it, so the base pass's out-of-bounds guard writes 1.0 there and neither the padding nor the unrendered margin can cull.
 	paramsCB->Update(BaseParams{ srcW, srcH, padW, padH });
@@ -258,5 +239,32 @@ bool HiZPyramid::Build(ID3D11Device* device, ID3D11DeviceContext* ctx)
 	}
 
 	valid = true;
+	return true;
+}
+
+bool HiZPyramid::EnsureShaders()
+{
+	// One variant only, since the only source is the game's R24_UNORM_X8_TYPELESS prepass copy. (54o) Moved out of Build so the precompile
+	// (GrassOptimizations::PrecompileLazy) makes them before the first frame with grass.
+	if (!baseCS) {
+		if (baseCSFailed)
+			return false;
+		baseCS = static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\GrassHiZCS.hlsl", {}, "cs_5_0"));
+		if (!baseCS) {
+			baseCSFailed = true;
+			logger::error("[GRASS OPTIMIZATIONS] HiZ CS load failed — occlusion culling disabled");
+			return false;
+		}
+	}
+
+	if (!spdCS && !spdCSFailed) {
+		spdCS = static_cast<ID3D11ComputeShader*>(
+			Util::CompileShader(L"Data\\Shaders\\GrassOptimizations\\SPD\\SPD.hlsl", {}, "cs_5_0"));
+		if (!spdCS) {
+			spdCSFailed = true;
+			logger::error("[GRASS OPTIMIZATIONS] SPD load failed — large instances will not be occlusion culled");
+		}
+	}
 	return true;
 }

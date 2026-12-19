@@ -137,6 +137,7 @@ public:
 	virtual void SaveSettings(json& o_json) override;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the four blur passes
 	ID3D11ComputeShader* GetComputeShaderPrepassV2();
 	ID3D11ComputeShader* GetComputeShaderHorizontalBlurV2();
 	ID3D11ComputeShader* GetComputeShaderVerticalBlurV2();

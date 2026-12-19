@@ -1509,3 +1509,13 @@ bool GrassOptimizations::PoolWanted() const
 	// (49c) The grass part of "Finish Loading Work Behind the Loading Screen" (F11 > Ray Tracing > Ray Tracing > Loading Screens).
 	return globals::features::rayTracing.loaded && globals::features::rayTracing.LoadOn(true);
 }
+
+void GrassOptimizations::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the passes the first frame with grass uses (culling; HiZ and SPD with occlusion culling).
+	if (!settings.Enabled)
+		return;
+	GetCullCS();
+	if (settings.EnableOcclusionCulling)
+		hiZ.EnsureShaders();
+}

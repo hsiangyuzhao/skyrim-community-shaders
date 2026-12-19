@@ -758,10 +758,49 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  loading screen. CPU time per loaded cell: the loading screen gets longer by about this much per cell (about 25 cells");
 			ImGui::Text("  per fast travel).");
 		}
+		// (54o) Start Ray Tracing at the Main Menu (default on; off = before 54o).
+		ImGui::Checkbox("Start Ray Tracing at the Main Menu", &settings.StartAtMainMenu);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: ray tracing starts while the main menu is up. Its graphics-card programs (about 40) are prepared on several CPU");
+			ImGui::Text("  cores in the background, so the first loading screen only waits for what is left (usually nothing), and no frame");
+			ImGui::Text("  you see ever starts ray tracing: until it is ready, frames go on without it.");
+			ImGui::Text("Off: as before 54o (everything at once, on one core, at the first loading screen or frame that needs it).");
+			ImGui::Text("Takes effect at the next game start (or Try Again).");
+		}
 		ImGui::TreePop();
 	}
 
 	if (ImGui::TreeNodeEx("Diagnostics")) {
+		{
+			// (54o) Background Start (alphabetical: before Capture Fidelity Pair): Start Ray Tracing at the Main Menu's report.
+			const auto& t = backend.GetStartTimings();
+			std::string line;
+			bool warn = bgLateFrames > 0;
+			if (!t.deferred) {
+				line = settings.StartAtMainMenu ? (backendTried ? "Background Start: not used (started the old way)" : "Background Start: not started yet") :
+				                                  "Background Start: off (Start Ray Tracing at the Main Menu)";
+			} else if (backend.PipelinesPending()) {
+				line = std::format("Background Start: running since {}: pipelines {} of {} on {} worker threads", bgStartWhere, backend.PipelinesDone(), t.total, t.workers);
+			} else {
+				line = std::format("Background Start: done at {}, ready after {:.0f} ms (device {:.1f} ms, root signatures {:.1f} ms, pipelines {:.0f} ms on {} threads, "
+								   "longest {:.0f} ms {}); first loading screen waited {}; diagnostic pipelines {} of {}",
+					bgStartWhere, bgReadyMs, t.deviceMs, t.recordMs, t.psoWallMs, t.workers, t.longestMs, t.longestName,
+					t.waitedMs >= 0.0 ? std::format("{:.0f} ms", t.waitedMs) : std::string("0 ms"), t.diagMade, t.diagTotal);
+			}
+			if (bgLateFrames)
+				line += std::format("; NOT READY on {} visible frames (last: {})", bgLateFrames, bgLateLast);
+			if (t.fallbackRerun)
+				line += "; a pipeline was refused: the set was made again the old way";
+			if (warn)
+				ImGui::TextColored({ 1.0f, 0.6f, 0.2f, 1.0f }, "%s", line.c_str());
+			else
+				ImGui::TextDisabled("%s", line.c_str());
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Start Ray Tracing at the Main Menu (Developer > Loading screens): where the start began, how long each stage took,");
+				ImGui::Text("  how long the first loading screen waited for it, and the frames that wanted ray tracing before it was ready (they");
+				ImGui::Text("  went on without it; nothing is ever compiled on such a frame). The log has the per-pipeline times ([Precompile]).");
+			}
+		}
 		DrawPairUI();      // (54c) "Capture Fidelity Pair" (alphabetical: first)
 		DrawSnapshotUI();  // (54b) "Capture Scene Snapshot"
 		// (54j) A/B (alphabetical: after Capture Scene Snapshot, before Count Unanswered Lights). Not saved.

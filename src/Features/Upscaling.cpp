@@ -2841,3 +2841,15 @@ std::pair<uint32_t, uint32_t> Upscaling::GetRenderAllocSize(bool /*a_ssrtSet*/) 
 		return { sw, sh };
 	return { std::min(renderAllocW, sw), std::min(renderAllocH, sh) };
 }
+
+void Upscaling::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the shaders the first upscaled frame and the first underwater frame use (the encode pass for the
+	// current upscale method), and RCAS when DLSS output sharpening is on.
+	GetEncodeTexturesCS();
+	GetUpscaleVS();
+	GetDepthRefractionUpscalePS();
+	GetUnderwaterMaskUpscalePS();
+	if (settings.sharpnessRCAS > 0.0f)
+		rcas.EnsureResources();
+}

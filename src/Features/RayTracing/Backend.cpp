@@ -147,6 +147,316 @@ namespace RayTracingRT
 			}();
 			return static_cast<std::int64_t>(a_ms * perMs);
 		}
+
+		// (54o) CreatePso's names of the twins' slots.
+		constexpr const char* kSunRulesNames[4] = { "sunRulesPipeline_[0]", "sunRulesPipeline_[1]", "sunRulesPipeline_[2]", "sunRulesPipeline_[3]" };
+		constexpr const char* kReflectRulesNames[4] = { "reflectRulesPipeline_[0]", "reflectRulesPipeline_[1]", "reflectRulesPipeline_[2]",
+			"reflectRulesPipeline_[3]" };
+	}
+
+	// ---------------------------------------------------------------------------------------------
+	// (54o) Start Ray Tracing at the Main Menu: the start-up pipeline states compiled by worker threads
+	// ---------------------------------------------------------------------------------------------
+	// Precedents: Microsoft D3D12 docs (ID3D12Device is free-threaded; "Multi-engine and multi-adapter / Multithreading": create pipeline
+	// state objects on worker threads); NVIDIA "DX12 Do's and Don'ts" (create PSOs early, on parallel threads, not on the render thread);
+	// UE PSO precaching (compile at load, publish when complete, never block the render thread on a first use). The backend is not ready
+	// until the whole set is published on the render thread, so no frame can see a half-made set.
+
+	HRESULT Backend::CreatePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso, const char* a_name)
+	{
+		if (psoRecording_) {
+			// Queued: the worker makes it; o_pso stays empty until PollPipelines publishes the set.
+			PsoJob job;
+			job.desc = a_desc;
+			job.root = a_desc.pRootSignature;
+			job.out = &o_pso;
+			job.name = a_name ? a_name : "";
+			psoJobs_.push_back(std::move(job));
+			return S_OK;
+		}
+		if (!device_)
+			return E_FAIL;
+		if (!psoStartupSet_ && TakeBankedPso(a_desc, o_pso)) {
+			logger::info("[RayTracing] (54o) {}: made at the main menu (background start), no compile now", a_name ? a_name : "");
+			return S_OK;
+		}
+		const std::int64_t t0 = QpcNow();
+		o_pso.Reset();
+		const HRESULT hr = device_->CreateComputePipelineState(&a_desc, IID_PPV_ARGS(&o_pso));  // RT_PSO_HELPER
+		const double ms = QpcToMs(QpcNow() - t0);
+		if (psoStartupSet_) {
+			psoTimings_.push_back({ a_name ? a_name : "", a_desc.CS.BytecodeLength, ms, hr, 0u });
+			startTimings_.psoSumMs += ms;
+			startTimings_.psoWallMs += ms;
+			if (ms > startTimings_.longestMs) {
+				startTimings_.longestMs = ms;
+				startTimings_.longestName = a_name ? a_name : "";
+			}
+		}
+		if (psoHook)
+			psoHook(0, a_name ? a_name : "", ms, false, !psoStartupSet_);
+		return hr;
+	}
+
+	HRESULT Backend::CreateRootSig(ID3DBlob* a_blob, ComPtr<ID3D12RootSignature>& o_root, const char* a_name)
+	{
+		if (!device_ || !a_blob)
+			return E_FAIL;
+		const std::int64_t t0 = QpcNow();
+		o_root.Reset();
+		const HRESULT hr = device_->CreateRootSignature(0, a_blob->GetBufferPointer(), a_blob->GetBufferSize(), IID_PPV_ARGS(&o_root));  // RT_PSO_HELPER
+		if (psoHook)
+			psoHook(1, a_name ? a_name : "", QpcToMs(QpcNow() - t0), false, !psoStartupSet_);
+		return hr;
+	}
+
+	void Backend::PsoWorker(std::shared_ptr<PsoShared> a_shared, std::uint32_t a_index)
+	{
+		// Touches only the shared block: the jobs it takes (next) and the counters. The device is free-threaded; the job holds its root
+		// signature. Never the backend itself (it may be gone at process exit). Production jobs come first in the vector, so every
+		// production job is taken before any diagnostic one.
+		PsoShared& s = *a_shared;
+		for (;;) {
+			if (s.cancel.load(std::memory_order_relaxed))
+				return;
+			const std::size_t i = s.next.fetch_add(1, std::memory_order_relaxed);
+			if (i >= s.jobs.size())
+				return;
+			PsoJob& job = s.jobs[i];
+			const std::int64_t t0 = QpcNow();
+			job.hr = s.device ? s.device->CreateComputePipelineState(&job.desc, IID_PPV_ARGS(&job.result)) : E_FAIL;  // RT_PSO_HELPER
+			const std::int64_t t1 = QpcNow();
+			job.ms = QpcToMs(t1 - t0);
+			job.startMs = QpcToMs(t0 - s.startQpc);
+			job.endMs = QpcToMs(t1 - s.startQpc);
+			job.worker = a_index + 1;
+			// Release: the render thread's acquire load of the counter (a release sequence of RMWs) sees this job's writes.
+			auto& counter = job.diag ? s.diagRemaining : s.remaining;
+			counter.fetch_sub(1, std::memory_order_release);
+			counter.notify_all();
+		}
+	}
+
+	void Backend::QueueDiagnosticPsos()
+	{
+		// (54o) The pipelines the diagnostics make on demand (Count Unanswered Lights 9, Capture Shadow Pipeline Frames' near-skip 2, the debug
+		// tools 6): queued after the start-up set at low priority and kept in psoBank_, so the on-demand creation (CreatePso) finds them made
+		// and the self-test reports them instead of compiling throw-away copies.
+		auto add = [&](ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size, const char* a_name) {
+			if (!a_root)
+				return;
+			PsoJob job;
+			job.desc.pRootSignature = a_root;
+			job.desc.CS.pShaderBytecode = a_code;
+			job.desc.CS.BytecodeLength = a_size;
+			job.root = a_root;
+			job.name = a_name;
+			job.diag = true;
+			psoJobs_.push_back(std::move(job));
+		};
+		ID3D12RootSignature* point = pointRootSignature_.Get();
+		ID3D12RootSignature* reflect = reflectRootSignature_.Get();
+		ID3D12RootSignature* sun = rootSignature_.Get();
+		add(point, g_TracePointLightsCountCS, sizeof(g_TracePointLightsCountCS), "TracePointLightsCountCS");
+		add(point, g_TracePointLightsAlphaCountCS, sizeof(g_TracePointLightsAlphaCountCS), "TracePointLightsAlphaCountCS");
+		add(point, g_TracePointLightsNearSkipCountCS, sizeof(g_TracePointLightsNearSkipCountCS), "TracePointLightsNearSkipCountCS");
+		add(point, g_TracePointLightsNearSkipAlphaCountCS, sizeof(g_TracePointLightsNearSkipAlphaCountCS), "TracePointLightsNearSkipAlphaCountCS");
+		add(point, g_TraceHairCountCS, sizeof(g_TraceHairCountCS), "TraceHairCountCS");
+		add(reflect, g_TraceReflectMatCountCS, sizeof(g_TraceReflectMatCountCS), "TraceReflectMatCountCS");
+		add(reflect, g_TraceReflectMatAlphaCountCS, sizeof(g_TraceReflectMatAlphaCountCS), "TraceReflectMatAlphaCountCS");
+		add(reflect, g_TraceReflectMatRulesCountCS, sizeof(g_TraceReflectMatRulesCountCS), "TraceReflectMatRulesCountCS");
+		add(reflect, g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS), "TraceReflectMatAlphaRulesCountCS");
+		add(point, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS), "pointNearSkipPipeline_");
+		add(point, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS), "pointNearSkipAlphaPipeline_");
+		add(sun, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS), "sun");
+		add(sun, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS), "sun (cut-outs)");
+		add(sun, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS), "sun (characters)");
+		add(sun, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), "sun (characters, cut-outs)");
+		add(point, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), "point-light");
+		add(point, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), "point-light (cut-outs)");
+	}
+
+	void Backend::StartPsoWorkers()
+	{
+		// Production first, largest first (longest-processing-time order: the shortest wall time when every job must finish; the bytecode
+		// size stands in for the driver's compile time); then the diagnostic set, also largest first.
+		std::stable_sort(psoJobs_.begin(), psoJobs_.end(), [](const PsoJob& a, const PsoJob& b) {
+			if (a.diag != b.diag)
+				return !a.diag;
+			return a.desc.CS.BytecodeLength > b.desc.CS.BytecodeLength;
+		});
+		std::uint32_t production = 0, diag = 0;
+		for (const auto& job : psoJobs_)
+			(job.diag ? diag : production) += 1;
+		std::uint32_t workers = psoWorkerOverride_;
+		if (workers == 0) {
+			const std::uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
+			workers = std::clamp(hw / 2u, 1u, 8u);
+		}
+		workers = std::min<std::uint32_t>(workers, static_cast<std::uint32_t>(std::max<std::size_t>(psoJobs_.size(), 1)));
+		startTimings_.workers = workers;
+		startTimings_.total = production;
+		startTimings_.diagTotal = diag;
+		auto shared = std::make_shared<PsoShared>();
+		shared->jobs = std::move(psoJobs_);
+		psoJobs_.clear();
+		shared->production = production;
+		shared->device = device_;
+		shared->remaining.store(production, std::memory_order_relaxed);
+		shared->diagRemaining.store(diag, std::memory_order_relaxed);
+		shared->startQpc = QpcNow();
+		psoShared_ = shared;
+		psoDeferred_ = true;
+		psoWorkers_.reserve(workers);
+		for (std::uint32_t w = 0; w < workers; ++w)
+			psoWorkers_.emplace_back(&Backend::PsoWorker, shared, w);  // std::thread's start synchronizes-with the writes above
+	}
+
+	void Backend::StopPsoWorkers()
+	{
+		// Shutdown / a new Initialize: cancel (each worker finishes at most the pipeline it is compiling) and join.
+		if (psoShared_)
+			psoShared_->cancel.store(true);
+		for (auto& t : psoWorkers_)
+			if (t.joinable())
+				t.join();
+		psoWorkers_.clear();
+		psoShared_.reset();
+		psoJobs_.clear();
+		psoDeferred_ = false;
+		psoBank_.clear();
+	}
+
+	void Backend::PollDiagnosticPsos()
+	{
+		// The diagnostic set is done: join the workers (they have nothing left) and keep the pipelines.
+		if (psoDeferred_ || !psoShared_ || psoShared_->diagRemaining.load(std::memory_order_acquire) != 0)
+			return;
+		for (auto& t : psoWorkers_)
+			if (t.joinable())
+				t.join();
+		psoWorkers_.clear();
+		std::uint32_t made = 0;
+		double sum = 0.0, wall = 0.0;
+		for (std::size_t i = psoShared_->production; i < psoShared_->jobs.size(); ++i) {
+			auto& job = psoShared_->jobs[i];
+			sum += job.ms;
+			if (psoHook)
+				psoHook(0, job.name, job.ms, true, true);
+			wall = std::max(wall, job.endMs);
+			if (SUCCEEDED(job.hr) && job.result) {
+				psoBank_.push_back({ job.desc.CS.pShaderBytecode, job.desc.pRootSignature, std::move(job.result) });
+				++made;
+			}
+		}
+		psoShared_.reset();
+		startTimings_.diagMade = made;
+		logger::info("[Precompile] Ray tracing diagnostic pipelines (count, near-skip, debug tools): {} of {} made in the background ({:.0f} ms of compiles, "
+					 "all done {:.0f} ms after the start)",
+			made, startTimings_.diagTotal, sum, wall);
+	}
+
+	bool Backend::TakeBankedPso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso)
+	{
+		for (auto it = psoBank_.begin(); it != psoBank_.end(); ++it) {
+			if (it->code == a_desc.CS.pShaderBytecode && it->root == a_desc.pRootSignature) {
+				o_pso = std::move(it->pso);
+				psoBank_.erase(it);
+				return true;
+			}
+		}
+		return false;
+	}
+
+	bool Backend::BankHasPso(const void* a_code, ID3D12RootSignature* a_root) const
+	{
+		for (const auto& e : psoBank_)
+			if (e.code == a_code && e.root == a_root)
+				return true;
+		return false;
+	}
+
+	Backend::PipelinePoll Backend::PollPipelines(bool a_wait, std::string& o_reason)
+	{
+		if (!psoDeferred_) {
+			PollDiagnosticPsos();
+			return PipelinePoll::kNone;
+		}
+		auto& remaining = psoShared_->remaining;
+		if (remaining.load(std::memory_order_acquire) != 0) {
+			if (!a_wait)
+				return PipelinePoll::kPending;
+			const std::int64_t w0 = QpcNow();
+			for (std::uint32_t r = remaining.load(std::memory_order_acquire); r != 0; r = remaining.load(std::memory_order_acquire))
+				remaining.wait(r, std::memory_order_acquire);
+			startTimings_.waitedMs = QpcToMs(QpcNow() - w0);
+		}
+		// Every production job is done (the acquire above): its results are read and moved here; the workers may still be compiling the
+		// diagnostic jobs behind them (other elements of the same vector, which is never resized).
+		psoDeferred_ = false;
+		const std::int64_t p0 = QpcNow();
+		bool allMade = true;
+		double wall = 0.0;
+		psoTimings_.clear();
+		auto& jobs = psoShared_->jobs;
+		const std::size_t production = psoShared_->production;
+		for (std::size_t i = 0; i < production; ++i) {
+			const auto& job = jobs[i];
+			psoTimings_.push_back({ job.name, job.desc.CS.BytecodeLength, job.ms, job.hr, job.worker });
+			if (psoHook)
+				psoHook(0, job.name, job.ms, true, false);  // made by a worker: background work, reported now
+			startTimings_.psoSumMs += job.ms;
+			wall = std::max(wall, job.endMs);
+			if (job.ms > startTimings_.longestMs) {
+				startTimings_.longestMs = job.ms;
+				startTimings_.longestName = job.name;
+			}
+			if (FAILED(job.hr) || !job.result)
+				allMade = false;
+		}
+		startTimings_.psoWallMs = wall;
+		if (allMade) {
+			// Every pipeline was made, so CreateFogPipeline's check skipped while recording (sun and lights present) holds.
+			for (std::size_t i = 0; i < production; ++i)
+				*jobs[i].out = std::move(jobs[i].result);
+		} else {
+			// A pipeline the driver refused: the whole start-up set again, synchronously and exactly as before (its fallbacks, its log lines;
+			// the ones already compiled come from the driver's cache). Behind the loading screen or at the main menu. The diagnostic set is
+			// dropped (its root signatures are replaced).
+			std::string failed;
+			for (std::size_t i = 0; i < production; ++i)
+				if (FAILED(jobs[i].hr) || !jobs[i].result)
+					failed += std::format("{}{} ({})", failed.empty() ? "" : ", ", jobs[i].name, HrString(jobs[i].hr));
+			logger::warn("[RayTracing] (54o) Start at the main menu: the driver refused {}; the start-up pipelines are made again the old way", failed);
+			psoShared_->cancel.store(true);
+			for (auto& t : psoWorkers_)
+				if (t.joinable())
+					t.join();
+			psoWorkers_.clear();
+			psoShared_.reset();
+			startTimings_.fallbackRerun = true;
+			psoTimings_.clear();
+			startTimings_.psoSumMs = 0.0;
+			startTimings_.psoWallMs = 0.0;
+			startTimings_.longestMs = 0.0;
+			std::string reason;
+			psoStartupSet_ = true;
+			const bool ok = CreatePipeline(reason);
+			psoStartupSet_ = false;
+			if (!ok) {
+				o_reason = reason;
+				logger::warn("[RayTracing] Not available: {}", o_reason);
+				Shutdown(false);
+				return PipelinePoll::kFailed;
+			}
+		}
+		startTimings_.publishMs = QpcToMs(QpcNow() - p0);
+		ready_ = true;
+		failed_ = false;
+		logger::info("[RayTracing] D3D12 ready on {} (DXR tier 1.1, SM 6.5, {} command contexts, timestamps {})", adapterDescription_, kContexts,
+			timestampFrequency_ != 0);
+		PollDiagnosticPsos();
+		return PipelinePoll::kReady;
 	}
 
 	// Process exit: no GPU wait (the GPU work of a closing game does not matter any more).
@@ -163,6 +473,19 @@ namespace RayTracingRT
 		}
 		submitStaged_.clear();
 		submitOn_ = false;
+		// (54o) Process exit while the start-up pipelines are still compiling (quit from the main menu): the workers may already be gone
+		// (killed by ExitProcess, possibly inside the driver), so they are not waited for: detached, and the block they use is never freed;
+		// the rest is released as before (Shutdown).
+		if (psoShared_) {
+			psoShared_->cancel.store(true);
+			for (auto& t : psoWorkers_)
+				if (t.joinable())
+					t.detach();
+			psoWorkers_.clear();
+			std::ignore = new std::shared_ptr<PsoShared>(std::move(psoShared_));  // never released here: a killed worker never drops its reference either
+			psoDeferred_ = false;
+			psoBank_.clear();
+		}
 		Shutdown(false);
 	}
 
@@ -183,10 +506,23 @@ namespace RayTracingRT
 		return false;
 	}
 
-	bool Backend::Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason)
+	bool Backend::Initialize(ID3D11Device* a_device, ID3D11DeviceContext* a_context, std::string& o_reason, bool a_deferPipelines)
 	{
 		RecScope rec_(recorder_, RecOp::Initialize);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
 		Shutdown(false);
+		const std::int64_t initQpc = QpcNow();  // (54o)
+		{
+			const bool keepDeferredFlag = a_deferPipelines;
+			startTimings_.deferred = keepDeferredFlag;
+			startTimings_.deviceMs = startTimings_.recordMs = startTimings_.psoWallMs = startTimings_.psoSumMs = startTimings_.publishMs = 0.0;
+			startTimings_.waitedMs = -1.0;
+			startTimings_.workers = startTimings_.total = 0;
+			startTimings_.diagTotal = startTimings_.diagMade = 0;
+			startTimings_.fallbackRerun = false;
+			startTimings_.longestName.clear();
+			startTimings_.longestMs = 0.0;
+			psoTimings_.clear();
+		}
 		failed_ = false;
 		lastError_.clear();
 		auto fail = [&](std::string a_reason) {
@@ -344,9 +680,32 @@ namespace RayTracingRT
 		}
 		InitPools();  // (46g)
 
+		// (54o) The start-up set: timed per pipeline; with a_deferPipelines only queued here (CreatePso), compiled by the workers.
+		startTimings_.deviceMs = QpcToMs(QpcNow() - initQpc);
+		const std::int64_t recordQpc = QpcNow();
 		std::string pipelineReason;
-		if (!CreatePipeline(pipelineReason))
+		psoStartupSet_ = true;
+		psoRecording_ = a_deferPipelines;
+		const bool pipelineMade = CreatePipeline(pipelineReason);
+		psoRecording_ = false;
+		psoStartupSet_ = false;
+		startTimings_.recordMs = QpcToMs(QpcNow() - recordQpc);
+		if (!pipelineMade) {
+			psoJobs_.clear();
 			return fail(pipelineReason);
+		}
+		if (!a_deferPipelines) {
+			startTimings_.total = static_cast<std::uint32_t>(psoTimings_.size());
+			startTimings_.workers = 1;
+		}
+		if (a_deferPipelines) {
+			QueueDiagnosticPsos();
+			StartPsoWorkers();
+			logger::info("[Precompile] Ray tracing D3D12 start: device and heaps {:.1f} ms, root signatures {:.1f} ms; {} pipeline states queued (+ {} diagnostic ones at low priority) on {} worker threads "
+						 "(the backend is ready when all are made)",
+				startTimings_.deviceMs, startTimings_.recordMs, startTimings_.total, startTimings_.diagTotal, startTimings_.workers);
+			return true;
+		}
 
 		ready_ = true;
 		failed_ = false;
@@ -468,7 +827,7 @@ namespace RayTracingRT
 				error ? std::string(static_cast<const char*>(error->GetBufferPointer()), error->GetBufferSize()) : std::string());
 			return false;
 		}
-		if (FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&rootSignature_)))) {
+		if (FAILED(hr = CreateRootSig(blob.Get(), rootSignature_, "rootSignature_"))) {
 			o_reason = std::format("CreateRootSignature failed ({})", HrString(hr));
 			return false;
 		}
@@ -477,7 +836,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = rootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_TraceShadowsCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, pipeline_, "pipeline_"))) {
 			o_reason = std::format("the ray query shader was rejected by the driver ({})", HrString(hr));
 			return false;
 		}
@@ -622,7 +981,7 @@ namespace RayTracingRT
 		// (45h) The alpha variant: not fatal when the driver refuses it (the switch then stays unavailable).
 		psoDesc.CS.pShaderBytecode = g_TraceShadowsAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsAlphaCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&alphaPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, alphaPipeline_, "alphaPipeline_"))) {
 			alphaPipeline_.Reset();
 			logger::warn("[RayTracing] The alpha-tested ray query shader was rejected by the driver ({}); Alpha-tested casters unavailable", HrString(hr));
 		}
@@ -630,13 +989,13 @@ namespace RayTracingRT
 		// (45i) The character variants and the skinning shader: not fatal either (Characters then stays unavailable).
 		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&charPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, charPipeline_, "charPipeline_"))) {
 			charPipeline_.Reset();
 			logger::warn("[RayTracing] The character ray query shader was rejected by the driver ({}); Characters unavailable", HrString(hr));
 		}
 		psoDesc.CS.pShaderBytecode = g_TraceShadowsCharAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceShadowsCharAlphaCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&charAlphaPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, charAlphaPipeline_, "charAlphaPipeline_"))) {
 			charAlphaPipeline_.Reset();
 			logger::warn("[RayTracing] The character + alpha ray query shader was rejected by the driver ({}); alpha-tested character parts unavailable",
 				HrString(hr));
@@ -650,13 +1009,13 @@ namespace RayTracingRT
 			for (std::size_t i = 0; i < 4; ++i) {
 				psoDesc.CS.pShaderBytecode = twins[i].first;
 				psoDesc.CS.BytecodeLength = twins[i].second;
-				if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&sunRulesPipeline_[i])))) {
+				if (FAILED(hr = CreatePso(psoDesc, sunRulesPipeline_[i], kSunRulesNames[i]))) {
 					sunRulesPipeline_[i].Reset();
 					logger::warn("[RayTracing] (D9-56) The sun's new-rules ray query shader {} was rejected by the driver ({}); that variant keeps the old rules", i, HrString(hr));
 				}
 			}
 		}
-		if (charPipeline_ && !CreateSkinPipelines())
+		if (PsoPresent(charPipeline_) && !CreateSkinPipelines())  // (54o) PsoPresent: queued counts while recording
 			charPipeline_.Reset();
 		// (46b) The point-light trace: not fatal either (point-light shadows then stay unavailable).
 		if (!CreatePointPipeline())
@@ -665,7 +1024,7 @@ namespace RayTracingRT
 		if (!CreateAOPipeline())
 			aoPipeline_.Reset();
 		// (48a) RT reflections step 1: not fatal either (the switch then stays unavailable); rides in the RTAO list.
-		if (aoPipeline_ && !CreateReflectPipeline())
+		if (PsoPresent(aoPipeline_) && !CreateReflectPipeline())
 			reflectPipeline_.Reset();
 		// (49b) RT fog: not fatal either (the fog then keeps the shadow map).
 		if (!CreateFogPipeline()) {
@@ -840,7 +1199,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("point", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&pointRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), pointRootSignature_, "pointRootSignature_"))) {
 			logger::warn("[RayTracing] Point-light root signature failed ({}); point-light shadows unavailable", HrString(hr));
 			pointRootSignature_.Reset();
 			return false;
@@ -849,7 +1208,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = pointRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_TracePointLightsCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, pointPipeline_, "pointPipeline_"))) {
 			logger::warn("[RayTracing] The point-light ray query shader was rejected by the driver ({}); point-light shadows unavailable", HrString(hr));
 			pointPipeline_.Reset();
 			pointRootSignature_.Reset();
@@ -858,7 +1217,7 @@ namespace RayTracingRT
 		// (46c) The alpha-tested variant: not fatal (window masks are then left out of the interior scene).
 		psoDesc.CS.pShaderBytecode = g_TracePointLightsAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsAlphaCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointAlphaPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, pointAlphaPipeline_, "pointAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested point-light ray query shader was rejected by the driver ({}); window masks unavailable", HrString(hr));
 			pointAlphaPipeline_.Reset();
 		}
@@ -871,7 +1230,7 @@ namespace RayTracingRT
 			for (std::size_t i = 0; i < 2; ++i) {
 				psoDesc.CS.pShaderBytecode = twins[i].first;
 				psoDesc.CS.BytecodeLength = twins[i].second;
-				if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointRulesPipeline_[i])))) {
+				if (FAILED(hr = CreatePso(psoDesc, pointRulesPipeline_[i], i == 0 ? "pointRulesPipeline_[0]" : "pointRulesPipeline_[1]"))) {
 					pointRulesPipeline_[i].Reset();
 					logger::warn("[RayTracing] (D9-56) The point-light new-rules ray query shader {} was rejected by the driver ({}); that variant keeps the old rules", i,
 						HrString(hr));
@@ -881,7 +1240,7 @@ namespace RayTracingRT
 		// (53aj) Hair: Own Shadow Rays (TraceHairCS, RT_ALPHA): not fatal (hair then keeps the 53w rule).
 		psoDesc.CS.pShaderBytecode = g_TraceHairCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceHairCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&hairPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, hairPipeline_, "hairPipeline_"))) {
 			logger::warn("[RayTracing] The hair shadow ray shader (TraceHairCS) was rejected by the driver ({}); Hair: Own Shadow Rays unavailable", HrString(hr));
 			hairPipeline_.Reset();
 		}
@@ -927,7 +1286,7 @@ namespace RayTracingRT
 			psoDesc.pRootSignature = v.root;
 			psoDesc.CS.pShaderBytecode = v.code;
 			psoDesc.CS.BytecodeLength = v.size;
-			const HRESULT hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(v.pso->ReleaseAndGetAddressOf()));
+			const HRESULT hr = CreatePso(psoDesc, *v.pso, v.name);
 			if (FAILED(hr)) {
 				// (R1/R2 review) A variant the driver rejects leaves out only its own submissions (they take the production shader); the
 				// other variants, the old rules' among them, keep counting.
@@ -972,11 +1331,11 @@ namespace RayTracingRT
 			psoDesc.pRootSignature = pointRootSignature_.Get();
 			psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipCS;
 			psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipCS);
-			HRESULT hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointNearSkipPipeline_));
+			HRESULT hr = CreatePso(psoDesc, pointNearSkipPipeline_, "pointNearSkipPipeline_");
 			if (SUCCEEDED(hr)) {
 				psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipAlphaCS;
 				psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipAlphaCS);
-				hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pointNearSkipAlphaPipeline_));
+				hr = CreatePso(psoDesc, pointNearSkipAlphaPipeline_, "pointNearSkipAlphaPipeline_");
 			}
 			if (FAILED(hr)) {
 				logger::warn("[RayTracing] The point-light near-skip capture shader was rejected ({}); captures go on without that record", HrString(hr));
@@ -1751,7 +2110,7 @@ namespace RayTracingRT
 				desc.pRootSignature = a_root;
 				desc.CS.pShaderBytecode = a_code;
 				desc.CS.BytecodeLength = a_size;
-				const HRESULT hr = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(&o_pipeline));
+				const HRESULT hr = CreatePso(desc, o_pipeline, a_name);
 				if (FAILED(hr)) {
 					o_pipeline.Reset();
 					logger::warn("[RayTracing] Diagnostics: the {} debug variant was rejected by the driver ({}); that trace runs without the debug tools", a_name,
@@ -1832,14 +2191,14 @@ namespace RayTracingRT
 			std::size_t size;
 		};
 		std::vector<Entry> entries = {
-			{ "point near-skip", pointNearSkipPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
-			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
-			{ "debug sun", dbgSunPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
-			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
-			{ "debug sun characters", dbgSunCharPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
-			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr, rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
-			{ "debug point", dbgPointPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
-			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr, pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
+			{ "point near-skip", pointNearSkipPipeline_ != nullptr || BankHasPso(g_TracePointLightsNearSkipCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsNearSkipCS, sizeof(g_TracePointLightsNearSkipCS) },
+			{ "point near-skip cut-outs", pointNearSkipAlphaPipeline_ != nullptr || BankHasPso(g_TracePointLightsNearSkipAlphaCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsNearSkipAlphaCS, sizeof(g_TracePointLightsNearSkipAlphaCS) },
+			{ "debug sun", dbgSunPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS) },
+			{ "debug sun cut-outs", dbgSunAlphaPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugAlphaCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS) },
+			{ "debug sun characters", dbgSunCharPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCharCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS) },
+			{ "debug sun characters cut-outs", dbgSunCharAlphaPipeline_ != nullptr || BankHasPso(g_TraceShadowsDebugCharAlphaCS, rootSignature_.Get()), rootSignature_, g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS) },
+			{ "debug point", dbgPointPipeline_ != nullptr || BankHasPso(g_TracePointLightsDebugCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS) },
+			{ "debug point cut-outs", dbgPointAlphaPipeline_ != nullptr || BankHasPso(g_TracePointLightsDebugAlphaCS, pointRootSignature_.Get()), pointRootSignature_, g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS) },
 		};
 		return [device = device_, entries = std::move(entries)]() {
 			std::vector<SelfTestReport::Item> items;
@@ -1857,7 +2216,7 @@ namespace RayTracingRT
 				desc.CS.pShaderBytecode = e.code;
 				desc.CS.BytecodeLength = e.size;
 				ComPtr<ID3D12PipelineState> pipeline;
-				const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline));
+				const HRESULT hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pipeline));  // RT_PSO_HELPER: the self-test worker (its own device reference; reported in the self-test)
 				items.push_back({ e.name, SUCCEEDED(hr), SUCCEEDED(hr) ? "created for the test" : std::format("rejected ({})", HrString(hr)) });
 			}
 			return items;
@@ -2400,7 +2759,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("ao", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&aoRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), aoRootSignature_, "aoRootSignature_"))) {
 			logger::warn("[RayTracing] RTAO root signature failed ({}); ray-traced ambient occlusion unavailable", HrString(hr));
 			aoRootSignature_.Reset();
 			return false;
@@ -2409,7 +2768,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = aoRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_TraceAOCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&aoPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, aoPipeline_, "aoPipeline_"))) {
 			logger::warn("[RayTracing] The RTAO ray query shader was rejected by the driver ({}); ray-traced ambient occlusion unavailable", HrString(hr));
 			aoPipeline_.Reset();
 			aoRootSignature_.Reset();
@@ -2417,20 +2776,20 @@ namespace RayTracingRT
 		}
 		psoDesc.CS.pShaderBytecode = g_TraceAOAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOAlphaCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&aoAlphaPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, aoAlphaPipeline_, "aoAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested RTAO ray query shader was rejected by the driver ({}); RTAO ignores cut-outs", HrString(hr));
 			aoAlphaPipeline_.Reset();
 		}
 		// (D9-56) The new rules' twins (RT_NEW_RULES; [plain, cut-outs]); a refused one leaves that variant on the old rules (logged).
 		psoDesc.CS.pShaderBytecode = g_TraceAORulesCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceAORulesCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&aoRulesPipeline_[0])))) {
+		if (FAILED(hr = CreatePso(psoDesc, aoRulesPipeline_[0], "aoRulesPipeline_[0]"))) {
 			logger::warn("[RayTracing] (D9-56) The RTAO new-rules ray query shader was rejected by the driver ({}); RTAO keeps the old rules", HrString(hr));
 			aoRulesPipeline_[0].Reset();
 		}
 		psoDesc.CS.pShaderBytecode = g_TraceAOAlphaRulesCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceAOAlphaRulesCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&aoRulesPipeline_[1])))) {
+		if (FAILED(hr = CreatePso(psoDesc, aoRulesPipeline_[1], "aoRulesPipeline_[1]"))) {
 			logger::warn("[RayTracing] (D9-56) The alpha-tested RTAO new-rules ray query shader was rejected by the driver ({}); it keeps the old rules", HrString(hr));
 			aoRulesPipeline_[1].Reset();
 		}
@@ -2866,7 +3225,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("reflect", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflectRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), reflectRootSignature_, "reflectRootSignature_"))) {
 			logger::warn("[RayTracing] Reflection root signature failed ({}); RT reflections unavailable", HrString(hr));
 			reflectRootSignature_.Reset();
 			return false;
@@ -2875,7 +3234,7 @@ namespace RayTracingRT
 		psoDesc.pRootSignature = reflectRootSignature_.Get();
 		psoDesc.CS.pShaderBytecode = g_TraceReflectCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, reflectPipeline_, "reflectPipeline_"))) {
 			logger::warn("[RayTracing] The reflection ray query shader was rejected by the driver ({}); RT reflections unavailable", HrString(hr));
 			reflectPipeline_.Reset();
 			reflectRootSignature_.Reset();
@@ -2883,20 +3242,20 @@ namespace RayTracingRT
 		}
 		psoDesc.CS.pShaderBytecode = g_TraceReflectAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectAlphaCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectAlphaPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, reflectAlphaPipeline_, "reflectAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested reflection ray query shader was rejected by the driver ({}); reflection rays ignore cut-outs", HrString(hr));
 			reflectAlphaPipeline_.Reset();
 		}
 		// (48f) Capture Materials: the RT_MATERIAL variants (the surface record). Without them the rays run the 48e variants (no material record).
 		psoDesc.CS.pShaderBytecode = g_TraceReflectMatCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatCS);
-		if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectMatPipeline_)))) {
+		if (FAILED(hr = CreatePso(psoDesc, reflectMatPipeline_, "reflectMatPipeline_"))) {
 			logger::warn("[RayTracing] The reflection material shader was rejected by the driver ({}); reflection materials unavailable", HrString(hr));
 			reflectMatPipeline_.Reset();
 		}
 		psoDesc.CS.pShaderBytecode = g_TraceReflectMatAlphaCS;
 		psoDesc.CS.BytecodeLength = sizeof(g_TraceReflectMatAlphaCS);
-		if (reflectMatPipeline_ && FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectMatAlphaPipeline_)))) {
+		if (PsoPresent(reflectMatPipeline_) && FAILED(hr = CreatePso(psoDesc, reflectMatAlphaPipeline_, "reflectMatAlphaPipeline_"))) {
 			logger::warn("[RayTracing] The alpha-tested reflection material shader was rejected by the driver ({}); frames with cut-outs run without materials",
 				HrString(hr));
 			reflectMatAlphaPipeline_.Reset();
@@ -2907,7 +3266,7 @@ namespace RayTracingRT
 		for (std::size_t i = 0; i < std::size(rules); ++i) {
 			psoDesc.CS.pShaderBytecode = rules[i].first;
 			psoDesc.CS.BytecodeLength = rules[i].second;
-			if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&reflectRulesPipeline_[i])))) {
+			if (FAILED(hr = CreatePso(psoDesc, reflectRulesPipeline_[i], kReflectRulesNames[i]))) {
 				logger::warn("[RayTracing] The reflection shader {} with the new rules was rejected by the driver ({}); reflections keep the old rules there", i, HrString(hr));
 				reflectRulesPipeline_[i].Reset();
 			}
@@ -3342,7 +3701,7 @@ namespace RayTracingRT
 		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error);
 		if (SUCCEEDED(hr))
 			NoteRootSignature("fog", blob.Get());  // (54e) the self-test root signature record
-		if (FAILED(hr) || FAILED(hr = device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&fogRootSignature_)))) {
+		if (FAILED(hr) || FAILED(hr = CreateRootSig(blob.Get(), fogRootSignature_, "fogRootSignature_"))) {
 			logger::warn("[RayTracing] RT fog root signature failed ({}); the volumetric fog keeps the shadow map", HrString(hr));
 			fogRootSignature_.Reset();
 			return false;
@@ -3353,26 +3712,27 @@ namespace RayTracingRT
 			std::size_t size;
 			ComPtr<ID3D12PipelineState>* pso;
 			const char* name;
+			const char* fullName;  // (54o) CreatePso's name
 		};
 		const Variant variants[] = {
-			{ g_TraceFogSunCS, sizeof(g_TraceFogSunCS), &fogSunPipeline_, "sun" },
-			{ g_TraceFogSunAlphaCS, sizeof(g_TraceFogSunAlphaCS), &fogSunAlphaPipeline_, "sun (alpha-tested)" },
-			{ g_TraceFogLightsCS, sizeof(g_TraceFogLightsCS), &fogLightPipeline_, "point lights" },
-			{ g_TraceFogLightsAlphaCS, sizeof(g_TraceFogLightsAlphaCS), &fogLightAlphaPipeline_, "point lights (alpha-tested)" },
-			{ g_TraceFogWaterCS, sizeof(g_TraceFogWaterCS), &fogWaterPipeline_, "water lights (R8)" },
-			{ g_TraceFogWaterAlphaCS, sizeof(g_TraceFogWaterAlphaCS), &fogWaterAlphaPipeline_, "water lights (R8, alpha-tested)" },
+			{ g_TraceFogSunCS, sizeof(g_TraceFogSunCS), &fogSunPipeline_, "sun", "fogSunPipeline_" },
+			{ g_TraceFogSunAlphaCS, sizeof(g_TraceFogSunAlphaCS), &fogSunAlphaPipeline_, "sun (alpha-tested)", "fogSunAlphaPipeline_" },
+			{ g_TraceFogLightsCS, sizeof(g_TraceFogLightsCS), &fogLightPipeline_, "point lights", "fogLightPipeline_" },
+			{ g_TraceFogLightsAlphaCS, sizeof(g_TraceFogLightsAlphaCS), &fogLightAlphaPipeline_, "point lights (alpha-tested)", "fogLightAlphaPipeline_" },
+			{ g_TraceFogWaterCS, sizeof(g_TraceFogWaterCS), &fogWaterPipeline_, "water lights (R8)", "fogWaterPipeline_" },
+			{ g_TraceFogWaterAlphaCS, sizeof(g_TraceFogWaterAlphaCS), &fogWaterAlphaPipeline_, "water lights (R8, alpha-tested)", "fogWaterAlphaPipeline_" },
 		};
 		for (const auto& v : variants) {
 			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
 			psoDesc.pRootSignature = fogRootSignature_.Get();
 			psoDesc.CS.pShaderBytecode = v.code;
 			psoDesc.CS.BytecodeLength = v.size;
-			if (FAILED(hr = device_->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(v.pso->ReleaseAndGetAddressOf())))) {
+			if (FAILED(hr = CreatePso(psoDesc, *v.pso, v.fullName))) {
 				logger::warn("[RayTracing] The RT fog {} shader was rejected by the driver ({})", v.name, HrString(hr));
 				v.pso->Reset();
 			}
 		}
-		if (!fogSunPipeline_ || !fogLightPipeline_) {
+		if (!psoRecording_ && (!fogSunPipeline_ || !fogLightPipeline_)) {  // (54o) checked at the publication otherwise
 			fogFault_ = "its ray query shaders were rejected by the driver";
 			return false;
 		}
@@ -3631,6 +3991,7 @@ namespace RayTracingRT
 	void Backend::Shutdown(bool a_waitForGpu)
 	{
 		RecScope rec_(recorder_, RecOp::Shutdown, a_waitForGpu);  // (54c) the pair recorder (BackendRecord.h; nothing without one)
+		StopPsoWorkers();  // (54o) a deferred start still compiling: cancelled and joined before anything it uses goes
 		// (46q) Everything handed to the submit thread goes out first (its lists and fences are released below).
 		if (queue_)
 			StopSubmitThread();

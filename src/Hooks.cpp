@@ -14,6 +14,8 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
+#include "Utils/D3D.h"              // (54o) ShaderPrefetch
 #include "Utils/LatencyPacer.h"
 #include "Utils/Screenshot.h"
 #include "TruePBR.h"
@@ -1137,26 +1139,62 @@ namespace Hooks
 				pacer.marginMs = upscaling.settings.reflexPacerMarginMs;
 				// (46p) Precompile Lazy Shaders (always, 47m): once, on the first main-menu or loading-screen frame (the main thread,
 				// before this frame renders): the deferred composite variants, screen-space shadows' edge pass, ray tracing's D3D11 passes.
+				// (54o) One precompile for every feature (Feature::PrecompileLazy), counted by Util::RuntimeCompile as precompile work:
+				//   1. the ray tracer's D3D12 start begins at once (its pipeline states compile on worker threads; overlay "Ray tracing pipelines");
+				//   2. the getters run once Util::CompileShader's recorded requests are in the disk cache (worker threads since kDataLoaded; overlay
+				//      "Utility shaders"): on a later main-menu frame (no frame blocks), or behind a loading screen (waited for, counted);
+				//   3. again once per loading screen (settings changed after the main menu).
 				static bool precompiled = false;
-				if (!precompiled) {
-					auto* ui = globals::game::ui;
-					if (ui && (ui->IsMenuOpen(RE::MainMenu::MENU_NAME) || ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME))) {
-						precompiled = true;
-						LARGE_INTEGER q0, q1, qf;
-						QueryPerformanceCounter(&q0);
-						try {
-							if (globals::deferred)
-								globals::deferred->PrecompileLazyShaders();
-							if (globals::features::screenSpaceShadows.loaded)
-								globals::features::screenSpaceShadows.GetComputeEdgeSmooth();
-							if (globals::features::rayTracing.loaded)
-								globals::features::rayTracing.PrecompileShaders();
-						} catch (const std::exception& e) {
-							logger::warn("[Precompile] {}", e.what());
+				static bool loadingSeen = false;
+				if (auto* ui = globals::game::ui) {
+					const bool mainMenu = ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
+					const bool loadingMenu = ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
+					if ((mainMenu || loadingMenu) && globals::features::rayTracing.loaded)
+						globals::features::rayTracing.StartBackendAtMainMenu();
+					const bool loadingEdge = loadingMenu && !loadingSeen;
+					loadingSeen = loadingMenu;
+					const bool firstRun = !precompiled && (mainMenu || loadingMenu);
+					if (firstRun || (precompiled && loadingEdge)) {
+						bool run = true;
+						if (Util::ShaderPrefetch::Running()) {
+							if (loadingMenu)
+								Util::RuntimeCompile::NotePsoWait(Util::ShaderPrefetch::Wait(), "the utility shaders' background precompile");
+							else
+								run = false;  // a later main-menu frame
 						}
-						QueryPerformanceCounter(&q1);
-						QueryPerformanceFrequency(&qf);
-						logger::info("[Precompile] (46p) Lazy shaders prepared in {:.1f} ms", static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart));
+						if (run) {
+							precompiled = true;
+							Util::RuntimeCompile::PrewarmGuard prewarm;
+							LARGE_INTEGER q0, q1, qf;
+							QueryPerformanceCounter(&q0);
+							try {
+								if (globals::deferred)
+									globals::deferred->PrecompileLazyShaders();
+								if (globals::features::screenSpaceShadows.loaded)
+									globals::features::screenSpaceShadows.GetComputeEdgeSmooth();
+								if (firstRun && globals::features::rayTracing.loaded)
+									globals::features::rayTracing.PrecompileShaders();  // the loading screens run its own top-up
+								// TruePBR glints: the noise texture and its generator (state saved and restored), made before the first world prepass.
+								if (globals::truePBR && !globals::truePBR->glintsNoiseTexture)
+									globals::truePBR->SetupGlintsTexture();
+								for (auto* feature : Feature::GetFeatureList()) {
+									if (feature && feature->loaded) {
+										try {
+											feature->PrecompileLazy();
+										} catch (const std::exception& e) {
+											logger::warn("[Precompile] {}: {}", feature->GetName(), e.what());
+										}
+									}
+								}
+							} catch (const std::exception& e) {
+								logger::warn("[Precompile] {}", e.what());
+							}
+							QueryPerformanceCounter(&q1);
+							QueryPerformanceFrequency(&qf);
+							logger::info("[Precompile] (46p) Lazy shaders prepared in {:.1f} ms ({}; utility shaders in the background: {})",
+								static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart), firstRun ? (mainMenu ? "main menu" : "loading screen") : "loading-screen top-up",
+								Util::ShaderPrefetch::Summary());
+						}
 					}
 				}
 				if (auto* ui = globals::game::ui)  // (46o) the pacer starts over when these end

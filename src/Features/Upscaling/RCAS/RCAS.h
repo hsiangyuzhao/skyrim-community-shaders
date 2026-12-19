@@ -36,8 +36,10 @@ public:
 	/// Drops the compiled shader so the next use recompiles it.
 	void ClearShaderCache();
 
-private:
+	/// (54o) Compiles the shader now (the precompile, Upscaling::PrecompileLazy); true if it is available.
 	bool EnsureResources();
+
+private:
 
 	winrt::com_ptr<ID3D11ComputeShader> computeShader;
 	std::unique_ptr<ConstantBuffer> configCB;

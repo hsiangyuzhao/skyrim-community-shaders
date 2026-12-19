@@ -38,6 +38,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "BuildLabel.h"
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/ABCompare.h"
 #include "Utils/Batch39Engine.h"
 #include "Utils/DisplayHDRInfo.h"
@@ -5428,6 +5429,8 @@ nlohmann::json PerformanceOverlay::BuildFrameJson(const PerfView::ViewConfig& a_
 		}
 		m["location"] = std::move(loc);
 		m["ray_tracing"] = globals::features::rayTracing.DescribeJson();
+		// (54o) Runtime compiles by when they happened (Util::RuntimeCompile): counts per class, the recent visible-frame and menu ones, PSO waits.
+		m["runtime_compiles"] = json::parse(Util::RuntimeCompile::DescribeJson(), nullptr, false);
 		// (53b) Volumetric Shadows' Soft Sun Shadows by Blocker Distance: switches, whether it ran, cascade texel sizes from the matrices.
 		if (globals::features::volumetricShadows.loaded)
 			m["soft_sun_shadows"] = globals::features::volumetricShadows.SoftSunJson();

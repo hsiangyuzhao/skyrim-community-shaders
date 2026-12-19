@@ -806,3 +806,12 @@ void VariableRateShading::DrawSettings()
 
 	ImGui::EndDisabled();
 }
+
+void VariableRateShading::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the two passes the first frame with VRS on uses (the debug view stays on demand).
+	if (!IsActive())
+		return;
+	GetShader(buildCS, L"Data\\Shaders\\VariableRateShading\\BuildRateImageCS.hlsl");
+	GetShader(analyzeCS, L"Data\\Shaders\\VariableRateShading\\AnalyzeCS.hlsl");
+}
