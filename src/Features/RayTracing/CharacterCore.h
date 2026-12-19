@@ -173,10 +173,6 @@ namespace RayTracingCharacterCore
 	SkinResult CaptureSkin(RayTracingRT::Backend& a_backend, const SkinFacts& a_facts, const SkinConfig& a_config, const InheritFacts& a_inherit, std::uint64_t a_signature,
 		const RayTracingShapeClass::ShapeRecord& a_record, SkinStats a_stats, const SkinLog& a_log, SkinOut& o_out);
 
-	/// (53v) Smooth-Surface Ray Start: the vertex normals (SkinGeometry::normals).
-	std::vector<std::uint32_t> MakeVertexNormals(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::uint8_t* a_bytes, std::uint32_t a_stride,
-		std::uint32_t a_normalOffset, std::uint32_t a_vertexCount);
-
 	/// What CollectDraws reads of a captured shape and its actor.
 	struct DrawShape
 	{

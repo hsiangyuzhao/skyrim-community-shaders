@@ -1,7 +1,7 @@
 // (54n E) "Characters: Smooth Coarse Heads in RT (Phong 1->4)": the ray-traced copy of a coarse head / face part (the vanilla 996-vertex head,
 // ~0.66 u edges around nose and lips) refined once into 4 sub-triangles per triangle with Phong tessellation (Boubekeur & Alexa 2008,
-// alpha = 3/4, the offline reference's tess5 surface), and its vertex normals recomputed on the denser mesh (the welded, area-weighted rule of
-// CharacterCore MakeVertexNormals). Runs after the skinning (SkinMergedCS / SkinCharactersCS) and before the BLAS builds / refits, every frame
+// alpha = 3/4, the offline reference's tess5 surface), and its vertex normals on the denser mesh (54n: recomputed, welded and area-weighted;
+// 54o E2c row flag 2: the CPU builder's, interpolated). Runs after the skinning (SkinMergedCS / SkinCharactersCS) and before the BLAS builds / refits, every frame
 // the shape is skinned, so poses and face morphs (Sync Faces Every Frame) are followed.
 //
 // Two dispatches (Backend::RecordSkinTess), a UAV barrier between them:
@@ -10,12 +10,16 @@
 //                 from the skinned positions and normals.
 //   TESS_NORMALS  one thread per traced vertex: the sum of cross(p1 - p0, p2 - p0) over the sub-triangle corners of its weld group (a static
 //                 list), turned by the shape's sign, octahedral-encoded after the traced positions (the skinned output's layout).
+//                 (54o E2c) Row flag 2 (Characters: Face Normals Follow Expressions on): no sum here: the corner keeps the skinned normal
+//                 the one CPU builder made (CharacterVertexNormals.h), an edge point takes its two corners' normalised mean (Phong
+//                 tessellation shades with the interpolated vertex normals, Boubekeur & Alexa 2008 section 3), so the builder's rule
+//                 (crease, following expressions) is the only one deciding the traced normals.
 //
 // Root signature: the merged skinning's (Backend::CreateSkinMergedPipelines, 11 DWORDs, unchanged); Bones (t1) and Surface (u0) are unused.
 //   b0 constants: x first group of this dispatch, y the group-row array's byte offset in Table, z the row array's byte offset, w unused
 //   t2 Table: per group its row index (uint), then the rows (64 bytes each)
 //   RestBlocks (t0 space1): the static topology; OutputUav (u0 space1): the skinned outputs (read) and the traced copies (written), all UAV.
-// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip), (skinned block, skinned offset, traced block, traced offset),
+// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip, 2 = normals interpolated (54o E2c)), (skinned block, skinned offset, traced block, traced offset),
 //                  (static block, edges byte, weld groups byte, group starts byte), (group lists byte, sub-triangle indices byte, first group, 0)
 
 cbuffer TessConstants : register(b0)
@@ -79,6 +83,10 @@ float3 OctDecode(uint p)
 	base = na + nb;
 	base = dot(base, base) > 1e-20 ? normalize(base) : na;
 #if defined(TESS_NORMALS)
+	if (flags & 2u) {  // (54o E2c) the builder's normals: the corner's own, an edge point's mean
+		tess.Store(tessOffset + ((traced * 12u + 255u) & ~255u) + v * 4u, OctEncode(base));
+		return;
+	}
 	const uint tessNormals = (traced * 12u + 255u) & ~255u;
 	const uint weld = topo.Load(weldAt + v * 4u);
 	const uint2 span = topo.Load2(groupsAt + weld * 4u);
