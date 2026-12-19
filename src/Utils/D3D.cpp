@@ -422,65 +422,6 @@ namespace Util
 		}
 	}
 
-	namespace
-	{
-		// (54o) The request manifest (ShaderPrefetch). One line per request: path \t target \t entry \t name\x1fvalue\x1e... (UTF-8).
-		constexpr const wchar_t* kManifestPath = L"Data/ShaderCache/CompileShader/manifest.txt";
-		std::mutex g_manifestMutex;
-		std::unordered_set<std::string>* g_manifestSeen = nullptr;  // never freed (used until process exit)
-
-		std::string ManifestLine(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
-		{
-			std::string line = WStringToString(a_path);
-			line += '\t';
-			line += a_target ? a_target : "";
-			line += '\t';
-			line += a_entry ? a_entry : "";
-			line += '\t';
-			for (const auto& [name, value] : a_defines) {
-				if (!name || !*name)
-					continue;
-				line += name;
-				line += '\x1f';
-				line += value ? value : "";
-				line += '\x1e';
-			}
-			return line;
-		}
-
-		std::vector<std::string> ReadManifest()
-		{
-			std::vector<std::string> lines;
-			std::ifstream file(kManifestPath, std::ios::binary);
-			if (!file.is_open())
-				return lines;
-			std::string line;
-			while (std::getline(file, line))
-				if (!line.empty() && std::count(line.begin(), line.end(), '\t') == 3)
-					lines.push_back(line);
-			return lines;
-		}
-
-		void RecordRequest(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
-		{
-			if (!IsCacheableTarget(a_target ? a_target : ""))
-				return;
-			std::string line = ManifestLine(a_path, a_defines, a_target, a_entry);
-			std::scoped_lock lock(g_manifestMutex);
-			if (!g_manifestSeen) {
-				g_manifestSeen = new std::unordered_set<std::string>();
-				for (auto& l : ReadManifest())
-					g_manifestSeen->insert(std::move(l));
-			}
-			if (!g_manifestSeen->insert(line).second)
-				return;
-			std::error_code ec;
-			std::filesystem::create_directories(std::filesystem::path(kManifestPath).parent_path(), ec);
-			std::ofstream out(kManifestPath, std::ios::binary | std::ios::app);
-			if (out.is_open())
-				out << line << '\n';
-		}
-	}
 
 	namespace
 	{
@@ -611,7 +552,7 @@ namespace Util
 		if (auto made = FindObject(objectKey))
 			return made.detach();  // the caller's reference
 		EngineTiming::CompileTimer compileTimer;  // (46n) billed to the pass that asked for it (F7 trace pass_block "s")
-		// (54o) Every request counted by when it happens (RuntimeCompile) and recorded for the next start's precompile (ShaderPrefetch).
+		// (54o) A request that is not made yet (outside every precompile): counted by when it happens (RuntimeCompile).
 		RuntimeCompile::Scope compileScope(RuntimeCompile::Kind::kFxc, std::format("{} [{}]", WStringToString(std::filesystem::path(FilePath).filename().wstring()),
 																		   [&] {
 																			   std::string d;
@@ -620,7 +561,6 @@ namespace Util
 																					   d += (d.empty() ? "" : " ") + std::string(name);
 																			   return d;
 																		   }()));
-		RecordRequest(FilePath, Defines, ProgramType, Program);
 		const CompileEnv env = CaptureCompileEnv();
 		Bytecode bytecode = QueuedCompileBytecode(env, FilePath, Defines, ProgramType, Program, false);  // (54o) a task of the one compile queue
 		if (bytecode.fromCache)
@@ -671,13 +611,7 @@ namespace Util
 		newJob->path = a_path;
 		newJob->defines = a_defines;
 		job = newJob;
-		{
-			// (54o) Recorded for the next start's precompile (ShaderPrefetch), as CompileShader's requests.
-			std::vector<std::pair<const char*, const char*>> macros;
-			for (const auto& [name, value] : a_defines)
-				macros.push_back({ name.c_str(), value.c_str() });
-			RecordRequest(a_path, macros, "cs_5_0", "main");
-		}
+
 		newJob->objectKey = ObjectKey(newJob->env, a_path, a_defines, "cs_5_0", "main");
 		if (auto made = FindObject(newJob->objectKey)) {
 			newJob->object = std::move(made);
@@ -758,62 +692,6 @@ namespace Util
 		reported = false;
 	}
 
-	// (54o) ShaderPrefetch: the recorded requests made (compiled into the disk cache and their objects kept) by the one compile queue (see D3D.h).
-	namespace ShaderPrefetch
-	{
-		namespace
-		{
-			std::size_t g_requests = 0;
-			bool g_started = false;
-		}
-
-		void Start()
-		{
-			if (g_started)
-				return;
-			g_started = true;
-			std::vector<std::string> lines;
-			{
-				std::scoped_lock lock(g_manifestMutex);
-				lines = ReadManifest();
-			}
-			std::sort(lines.begin(), lines.end());
-			lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
-			if (lines.empty()) {
-				logger::info("[Precompile] Utility shaders: no recorded requests yet (the first start records them)");
-				return;
-			}
-			for (const std::string& line : lines) {
-				// path \t target \t entry \t name\x1fvalue\x1e...
-				const auto t1 = line.find('\t');
-				const auto t2 = line.find('\t', t1 + 1);
-				const auto t3 = line.find('\t', t2 + 1);
-				const std::string pathText = line.substr(0, t1);
-				const std::wstring path(pathText.begin(), pathText.end());  // the inverse of WStringToString (paths are ASCII)
-				const std::string target = line.substr(t1 + 1, t2 - t1 - 1);
-				const std::string entry = line.substr(t2 + 1, t3 - t2 - 1);
-				std::vector<std::pair<std::string, std::string>> defines;
-				for (std::size_t p = t3 + 1; p < line.size();) {
-					const auto rs = line.find('\x1e', p);
-					if (rs == std::string::npos)
-						break;
-					const std::string item = line.substr(p, rs - p);
-					const auto us = item.find('\x1f');
-					defines.emplace_back(item.substr(0, us), us == std::string::npos ? std::string() : item.substr(us + 1));
-					p = rs + 1;
-				}
-				PrecompileShaderVariant(path.c_str(), defines, target.c_str(), entry.c_str());
-				++g_requests;
-			}
-			logger::info("[Precompile] Utility shaders: {} recorded requests into the shader compile queue (objects kept for the session)", g_requests);
-		}
-
-		std::string Summary()
-		{
-			const auto [made, queued] = ShaderObjectCounts();
-			return std::format("{} recorded requests; {} shader objects made of {} queued", g_requests, made, queued);
-		}
-	}
 	// RAII wrapper for D3D mapped resources
 	class ScopedD3DMap
 	{

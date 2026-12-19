@@ -61,8 +61,7 @@ Override files use JSON format and should contain only the settings you want to 
 ```json
 {
     "General": {
-        "Enable Shaders": true,
-        "Enable Async": true
+        "Enable Shaders": true
     },
     "Advanced": {
         "Log Level": "info",

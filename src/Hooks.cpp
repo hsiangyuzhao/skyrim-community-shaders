@@ -15,7 +15,7 @@
 #include "State.h"
 #include "Utils/FrameTrace.h"
 #include "Utils/RuntimeCompile.h"  // (54o)
-#include "Utils/D3D.h"              // (54o) ShaderPrefetch
+#include "Utils/D3D.h"              // (54o) PrecompileShaderVariant, ShaderObjectCounts
 #include "Utils/LatencyPacer.h"
 #include "Utils/Screenshot.h"
 #include "TruePBR.h"
@@ -728,8 +728,7 @@ struct BSShaderRenderTargets_Create
 				globals::shaderCache->RunWork(SIE::ShaderCompilationTask::Kind::RayTracing, std::format("ray tracing {}", a_name ? a_name : ""),
 					[&a_run]() { a_run(); return true; });
 			};
-			logger::info("[Precompile] Game start: queueing the utility shaders and the ray tracer's start (thread {})", GetCurrentThreadId());
-			Util::ShaderPrefetch::Start();
+			logger::info("[Precompile] Game start: queueing every utility shader variant and the ray tracer's start (thread {})", GetCurrentThreadId());
 			// Every utility-shader variant the settings, the upscaler / render-size modes and the debug views can reach (made objects for the
 			// session: a settings change takes one, nothing compiles on its frame).
 			{
@@ -1240,9 +1239,10 @@ namespace Hooks
 							}
 							QueryPerformanceCounter(&q1);
 							QueryPerformanceFrequency(&qf);
-							logger::info("[Precompile] (46p) Lazy shaders prepared in {:.1f} ms ({}; utility shaders in the background: {})",
+							const auto [objectsMade, objectsQueued] = Util::ShaderObjectCounts();
+							logger::info("[Precompile] (46p) Lazy shaders prepared in {:.1f} ms ({}; utility shader objects: {} made of {} queued)",
 								static_cast<double>(q1.QuadPart - q0.QuadPart) * 1000.0 / static_cast<double>(qf.QuadPart), firstRun ? (mainMenu ? "main menu" : "loading screen") : "loading-screen top-up",
-								Util::ShaderPrefetch::Summary());
+								objectsMade, objectsQueued);
 						}
 					}
 				}

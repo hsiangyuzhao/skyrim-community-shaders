@@ -1153,4 +1153,6 @@ void PostProcessing::PrecompileAllVariants()
 	for (auto& pipe : pipeline)
 		if (pipe)
 			pipe->PrecompileAllVariants();
+	// The effects that can be added from the effect list (PostProcessFeatureConstructor::GetFeatureConstructors), instance or not.
+	ColourTransforms::PrecompileAllTransforms();
 }

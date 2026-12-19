@@ -3293,7 +3293,9 @@ namespace SIE
 				pathStr += std::format("{}; ", path);
 			}
 			logger::debug("ShaderCache watching for changes in {}", pathStr);
-			compilationPool.push_task(&SIE::UpdateListener::processQueue, listener);
+			// (54o) Its own thread: the watch loop is not compile work, so it never holds one of the compile queue's slots (with one compiler
+			// thread it would have left none, and a RunWork caller would wait forever). Detached: the loop ends when the watcher is switched off.
+			std::thread([l = listener]() { l->processQueue(); }).detach();
 		} else {
 			logger::debug("ShaderCache already enabled");
 		}

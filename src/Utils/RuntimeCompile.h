@@ -4,9 +4,11 @@
 //
 // Precedents: UE's PSO precaching and FShaderPipelineCache (compile what a run uses before it is drawn, record the misses with a counter
 // and a log line: r.PSOPrecache.*, r.ShaderPipelineCache.*), Microsoft's D3D12 guidance (create pipeline states early and off the render
-// thread), NVIDIA "DX12 Do's and Don'ts" (never create a PSO on a frame that is shown). Every site goes through one of the six hooks:
-// Util::CompileShader, AsyncComputeShader's creation, the ray tracer's CreatePso / CreateRootSig, NRD's pipeline creation, the engine
-// shader cache's synchronous miss and the wait for the background pipelines. A compile on a visible gameplay frame is never silent:
+// thread), NVIDIA "DX12 Do's and Don'ts" (never create a PSO on a frame that is shown). (54o) Every compile runs as a task of the one compile
+// queue (the ShaderCache's); a caller that has to wait for one is recorded here: Util::CompileShader's miss (not made by the game start's
+// precompile), the ray tracer's CreatePso / CreateRootSig, NRD's missing shader objects, the ray tracer's first-use creations and the waits
+// for the queue (loading screens). An engine shader miss never waits (it is queued; the game draws its own shader meanwhile). A compile on a
+// visible gameplay frame (F11 open included) is never silent:
 // a warn line, an F7 column, an F12 section and a status line under F11 > Advanced > Statistics.
 //
 // Not included by any shader; no SharedData change.

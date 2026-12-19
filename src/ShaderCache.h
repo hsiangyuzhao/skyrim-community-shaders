@@ -231,7 +231,7 @@ namespace SIE
 		enum class Kind : uint8_t
 		{
 			Engine,      // a permutation of an engine shader (Lighting, Water, Effect, ...)
-			Utility,     // a feature's own shader (Util::CompileShader, its recorded requests, AsyncComputeShader)
+			Utility,     // a feature's own shader (Util::CompileShader, PrecompileShaderVariant, AsyncComputeShader, NRD's objects, override PS)
 			RayTracing,  // a D3D12 root signature or pipeline state of the ray tracer
 			Count
 		};

@@ -80,21 +80,7 @@ namespace Util
 		bool reported = false;
 	};
 
-	/**
-	 * @brief (54o) CompileShader's precompile: every request CompileShader (and AsyncComputeShader) serves is recorded once in
-	 * Data/ShaderCache/CompileShader/manifest.txt; at the next start the recorded requests are made as tasks of the one
-	 * compile queue (the ShaderCache's: PrecompileShaderVariant; compiled into the disk cache, the object kept for the session), so the main-menu precompile and every getter
-	 * afterwards read the cache. The game start waits for them with every other compile (one progress bar).
-	 *
-	 * Precedent: UE's FShaderPipelineCache (record the pipelines a run uses, precompile them in background batches on the next start).
-	 * A request recorded with defines the session no longer uses only costs a background compile. Start: the game start (render thread).
-	 */
-	namespace ShaderPrefetch
-	{
-		void Start();
-		/// One line for the log / status: requests, compiled, already cached, failed, ms.
-		[[nodiscard]] std::string Summary();
-	}
+
 
 	// Texture manipulation utilities
 	void ApplyHighlightTintToTexture(ID3D11Texture2D* texture, bool isHighlighted, const std::array<float, 4>& highlightColor = { 1.0f, 0.5f, 0.0f, 0.3f });

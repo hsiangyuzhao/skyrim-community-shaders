@@ -24,6 +24,10 @@ struct ColourTransforms : public PostProcessFeature
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
 	void CompileComputeShaders();
+	/// (54o) One transform's defines (the only list), and every selectable transform as tasks of the one compile queue (the game start).
+	static std::vector<std::pair<const char*, const char*>> ShaderDefines(int a_transform);
+	static void PrecompileAllTransforms();
+	static constexpr const wchar_t* kShaderPath = L"Data\\Shaders\\PostProcessing\\ColourTransforms\\transform.cs.hlsl";
 
 	virtual void RestoreDefaultSettings() override;
 	virtual void LoadSettings(json&) override;

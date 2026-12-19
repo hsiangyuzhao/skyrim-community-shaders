@@ -134,10 +134,9 @@ public:
 	virtual void WriteDiskCacheInfo(CSimpleIniA& a_ini);
 	virtual void ClearShaderCache() {}
 	/**
-	 * (54o) Compiles the shaders the current settings will use on their first frame (the getters a pass calls on first use), so none is
-	 * compiled on a visible gameplay frame. Called on the render thread from the main-menu precompile and once per loading screen (after the
-	 * background precompile of Util::CompileShader's recorded requests, so the getters normally read the disk cache). Getters already made
-	 * return at once. Default: nothing.
+	 * (54o) Makes the shaders the current settings will use on their first frame (the getters a pass calls on first use), so none is
+	 * compiled on a visible gameplay frame. Called on the render thread from the main-menu precompile and once per loading screen; the
+	 * getters take the objects the game start's PrecompileAllVariants made (no compile). Default: nothing.
 	 */
 	virtual void PrecompileLazy() {}
 

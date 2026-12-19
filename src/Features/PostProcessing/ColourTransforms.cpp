@@ -513,28 +513,28 @@ void ColourTransforms::ClearShaderCache()
 
 void ColourTransforms::CompileComputeShaders()
 {
-	const auto& transforms = TransformInfo::GetTransforms();
-
-	struct ShaderCompileInfo
-	{
-		winrt::com_ptr<ID3D11ComputeShader>* programPtr;
-		std::string_view filename;
-		std::vector<std::pair<const char*, const char*>> defines;
-		std::string entry = "main";
-	};
-
-	std::vector<ShaderCompileInfo>
-		shaderInfos = {
-			{ &tonemapCS, "transform.cs.hlsl", { { "TRANSFORM_FUNC", transforms[transformType].func_name.data() } } },
-		};
-
-	for (auto& info : shaderInfos) {
-		auto path = std::filesystem::path("Data\\Shaders\\PostProcessing\\ColourTransforms") / info.filename;
-		if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0", info.entry.c_str())))
-			info.programPtr->attach(rawPtr);
-	}
+	if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(kShaderPath, ShaderDefines(transformType), "cs_5_0")))
+		tonemapCS.attach(rawPtr);
 
 	recompileFlag = false;
+}
+
+std::vector<std::pair<const char*, const char*>> ColourTransforms::ShaderDefines(int a_transform)
+{
+	// (54o) The one list of this effect's variant defines: the compile and the game start's precompile of every transform.
+	const auto& transforms = TransformInfo::GetTransforms();
+	const auto& t = transforms[std::clamp<int>(a_transform, 0, static_cast<int>(transforms.size()) - 1)];
+	return { { "TRANSFORM_FUNC", t.func_name.data() } };
+}
+
+void ColourTransforms::PrecompileAllTransforms()
+{
+	// (54o) Every selectable transform (the menu's "_" rows are section headers, not transforms), at the game start (the one compile queue):
+	// a transform picked in F11 takes a made object. Static: covers the effect whether or not an instance exists.
+	const auto& transforms = TransformInfo::GetTransforms();
+	for (int i = 0; i < static_cast<int>(transforms.size()); ++i)
+		if (transforms[i].name != "_"sv)
+			Util::PrecompileShaderVariant(kShaderPath, ShaderDefines(i), "cs_5_0");
 }
 
 void ColourTransforms::Draw(TextureInfo& inout_tex)
