@@ -34,7 +34,9 @@
 // previous frame, a history surface or a motion vector; it is same-frame spatial filtering
 // end to end, so it has exactly zero lag.
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 // Half width of the separable blur, in quarter-resolution texels: 15 taps per pass.
 // 7 low-resolution texels reach 14 full-resolution ones, which is what buys the sample

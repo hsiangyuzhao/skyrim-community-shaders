@@ -2,6 +2,7 @@
 #define SSPLS_COMMON
 
 #include "Common/FrameBuffer.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #include "Common/SharedData.hlsli"
 
 namespace ScreenSpacePointLightShadows
@@ -76,7 +77,7 @@ namespace ScreenSpacePointLightShadows
 #if defined(RT_POINT_LIGHT_SHADOWS_HLSLI)
 		const int3 pixel = int3(int2(a_position), 0);
 		p.ids = uint4(RTPointShadows::Sources.Load(pixel) * 255.0 + 0.5) & RTPointShadows::kSourceMask;
-		p.surface = abs(SharedData::GetScreenDepth(a_screenUV, a_eyeIndex) - a_viewDepth) <= a_viewDepth * 0.02 + 4.0;
+		p.surface = HR_AcceptAt(SharedData::GetScreenDepth(a_screenUV, a_eyeIndex) - a_viewDepth, a_viewDepth, 0.0, kHRNear);  // (stage C) the one test
 		p.valid = true;
 #endif
 		return p;

@@ -3,7 +3,9 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"
+#endif
 
 Texture2D<half4> srcDiffuse : register(t0);
 Texture2D<half> srcCurrDepth : register(t1);
@@ -50,7 +52,6 @@ void readHistory(
 	const float movement_thres = HR_Tolerance(curr_depth, 0.0, HR_RowWith(kHRSsgi, DepthDisocclusion, kHRSsgi.abs));
 	bool depth_pass = !(ContactFlags & kSSGIFlagHistoryReset) && HR_Accept(length(delta_pos), movement_thres, kHRSsgi);
 #else
-	// Old arm (History Reset: One Signal for All Effects off; removed in D4).
 	const float movement_thres = curr_depth * DepthDisocclusion;
 
 	bool depth_pass = dot(delta_pos, delta_pos) < movement_thres * movement_thres;

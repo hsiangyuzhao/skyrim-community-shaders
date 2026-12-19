@@ -101,6 +101,7 @@ namespace Batch39Engine
 		inline constexpr uint32_t WaterReflDebug = 1u << 12;     ///< debug view "Water Reflection Source"
 		inline constexpr uint32_t WaterReflBlurValid = 1u << 13; ///< the engine bound the blurred SSR texture last frame
 		inline constexpr uint32_t SharpContactBaseFilter = 1u << 14;  ///< (53b) Utility.hlsl kSharpContactBaseFilterFlag (Volumetric Shadows)
+		inline constexpr uint32_t ViewHistoryReset = 1u << 15;  ///< (stage C) the screen reset of this frame (Util::ViewHistory, the switch on): ISApplyVolumetricLighting takes no history
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

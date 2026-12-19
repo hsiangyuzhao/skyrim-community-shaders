@@ -21,7 +21,9 @@
 // (47k) Debug (Flags.y, u1 RGBA8): 1 confidence (green used, red fell back, blue no data), 2 Ns, 3 Ng (RGB = xyz * 0.5 + 0.5).
 
 #include "Common/GBuffer.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 cbuffer AONormalCB : register(b0)
 {
@@ -429,7 +431,11 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 				debug = (dataA || dataB) ? float4(lerp(float3(1.0, 0.15, 0.1), float3(0.1, 1.0, 0.2), c), 1.0) : float4(0.1, 0.2, 1.0, 1.0);
 			} else if (debugView == 2u) {
 				// As TraceAOCS uses it: bent back toward Ng where they disagree by more than ~73 degrees.
+#if defined(HR_ONE_RULE)
 				const float keep = HR_Agree(0.0, 1.0, n, Ng, kHRAoKeep);  // (stage C) as TraceAOCS
+#else
+				const float keep = smoothstep(0.1, 0.3, dot(n, Ng));
+#endif
 				const float3 b = normalize(lerp(Ng, n, keep));
 				debug = float4(b * 0.5 + 0.5, 1.0);
 			} else {

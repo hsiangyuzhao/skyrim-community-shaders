@@ -3,6 +3,7 @@
 // each switch is built the way it is.
 #include "Utils/Batch39Engine.h"
 #include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #include <array>
 #include <atomic>
@@ -415,6 +416,14 @@ namespace Batch39Engine
 			flags |= ShaderFlag::SharpContactBaseFilter;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
+		// (stage C) The one reset signal for the volumetric lighting apply (our replacement ISApplyVolumetricLighting): the screen reset of this
+		// frame, with History Reset: One Signal for All Effects on. Before ViewHistory::BeginFrame (the depth prepass update) the frame does not
+		// match and the bit stays clear.
+		{
+			const auto frame = Util::ViewHistory::ThisFrame();
+			if (Util::ViewHistory::Enabled() && globals::state && frame.frame == globals::state->frameCount && (frame.bits & Util::ViewHistory::kScreenMask) != 0u)
+				flags |= ShaderFlag::ViewHistoryReset;
+		}
 		return flags;
 	}
 

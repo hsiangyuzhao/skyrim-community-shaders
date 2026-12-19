@@ -1,4 +1,7 @@
 #include "Common/Color.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 #include "Common/DummyVSTexCoord.hlsl"
 #include "Common/FrameBuffer.hlsli"
 
@@ -59,9 +62,14 @@ PS_OUTPUT main(PS_INPUT input)
 		float2 adjustedIterationTexCoord = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(iterationTexCoord);
 		float3 iterationSourceColor = snowDiffuseTex.SampleLevel(snowDiffuseSampler, adjustedIterationTexCoord, 0).xyz;
 		float iterationDepth = depthTex.SampleLevel(depthSampler, adjustedIterationTexCoord, 0).x;
+#if defined(HR_ONE_RULE)
+		// (stage C) The tap keeps its colour by the one same-surface weight (kHRSnowSss: 1 - saturate(|d| / T), T = 1 / depthDiffFactor).
+		sssColor += iterationParameters[iterationIndex].xyz * lerp(sourceColor, iterationSourceColor, HR_Weight(depth - iterationDepth, rcp(depthDiffFactor), kHRSnowSss));
+#else
 		float iterationDiffuseFactor = min(1, depthDiffFactor * abs(depth - iterationDepth));
 
 		sssColor += iterationParameters[iterationIndex].xyz * lerp(iterationSourceColor, sourceColor, iterationDiffuseFactor);
+#endif
 	}
 	float sssLuminance = Color::RGBToLuminanceAlternative(sssColor);
 	float3 darkColor = max(0, lerp(g_SSSDarkColor.xyz * g_SSSDarkColor.w, sourceColor, sssLuminance));

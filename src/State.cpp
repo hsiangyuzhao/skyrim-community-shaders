@@ -24,6 +24,8 @@
 #include "ShaderCache.h"
 #include "TruePBR.h"
 #include "Utils/Batch39Engine.h"
+#include "Utils/HistoryRegistry.h"  // (stage C)
+#include "Features/VolumetricLighting.h"  // (stage C)
 #include "Utils/DetailTiming.h"
 #include "Utils/WaterReflections.h"
 #include "Utils/FileSystem.h"
@@ -986,6 +988,10 @@ void State::UpdateSharedData([[maybe_unused]] bool a_inWorld, [[maybe_unused]] b
 		// (batch 39) Temporal LOD dither, extended mip bias, water cubemap hand-off. Read the same
 		// way for the depth prepass (EarlyPrepasses) and the main pass (StartDeferred) of a frame.
 		data.Batch39Flags = Batch39Engine::ShaderFlags();
+		// (stage C) The volumetric lighting apply's history (our ISApplyVolumetricLighting) in the history registry: it drops its history tap on the
+		// frame the reset bit is set.
+		if (a_inWorld && globals::features::volumetricLighting.loaded && globals::features::volumetricLighting.IsVanillaVLRunning())
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kVanillaVl, (data.Batch39Flags & Batch39Engine::ShaderFlag::ViewHistoryReset) != 0u);
 
 		sharedDataCB->Update(data);
 	}

@@ -2,6 +2,9 @@
 
 #include "Common/FastMath.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<half> srcDepth : register(t0);
 Texture2D<half> srcAo : register(t1);           // half-res
@@ -63,8 +66,15 @@ RWTexture2D<half4> outGiSpecular : register(u3);
 		float bgdepth = srcDepth[dtid];
 
 		//note: depth weighing from https://www.ppsloan.org/publications/ProxyPG.pdf#page=5
+#if defined(HR_ONE_RULE)
+		// (stage C) The one same-surface weight (kHRSsgiUpsample: inverse depth distance), per tap.
+		const float T = HR_Tolerance(0.0, 0.0, kHRSsgiUpsample);
+		float4 w = float4(HR_Weight(d.x - bgdepth, T, kHRSsgiUpsample), HR_Weight(d.y - bgdepth, T, kHRSsgiUpsample), HR_Weight(d.z - bgdepth, T, kHRSsgiUpsample),
+			HR_Weight(d.w - bgdepth, T, kHRSsgiUpsample));
+#else
 		float4 dd = abs(d - bgdepth);
 		float4 w = 1.0 / (dd + 0.00001);
+#endif
 		float sumw = w.x + w.y + w.z + w.w;
 
 		ao = BLEND_WEIGHT(srcAo[px00], srcAo[px01], srcAo[px10], srcAo[px11], w, sumw);

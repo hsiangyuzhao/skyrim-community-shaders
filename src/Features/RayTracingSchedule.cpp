@@ -346,9 +346,9 @@ void RayTracing::PrecompileAllVariants()
 	};
 	for (const auto& row : Prewarm::kRows) {
 		variant(row.file, row.defines);
-		// (stage C) The RTAO filter / resolve and AONormalPrepCS also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
+		// (stage C) The shaders with a same-surface test (Prewarm::HistoryRuleFile) also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
 		// the define last): a switch change takes the other made object.
-		if (row.file == "RTAOFilterCS.hlsl" || row.file == "RTAOResolveCS.hlsl" || row.file == "AONormalPrepCS.hlsl")
+		if (Prewarm::HistoryRuleFile(row.file))
 			variant(row.file, std::string(row.defines).empty() ? std::string("HR_ONE_RULE") : std::string(row.defines) + ",HR_ONE_RULE");
 	}
 	for (const auto& row : Prewarm::kExcluded)
@@ -395,8 +395,11 @@ void RayTracing::PrecompileAllVariants()
 						for (const auto& pass : plan.passes) {
 							if (pass.shader != PointV2Plan::Shader::kMain && pass.shader != PointV2Plan::Shader::kStab && pass.shader != PointV2Plan::Shader::kFix)
 								continue;
-							if (seen.insert(pass.file + "|" + pass.defines).second)
+							if (seen.insert(pass.file + "|" + pass.defines).second) {
 								variant(pass.file, pass.defines);
+								if (Prewarm::HistoryRuleFile(pass.file))  // (stage C) + the HR_ONE_RULE build
+									variant(pass.file, pass.defines.empty() ? std::string("HR_ONE_RULE") : pass.defines + ",HR_ONE_RULE");
+							}
 						}
 					}
 				}

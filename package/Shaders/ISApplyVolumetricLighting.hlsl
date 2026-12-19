@@ -3,6 +3,7 @@
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/VR.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 typedef VS_OUTPUT PS_INPUT;
 
@@ -54,7 +55,9 @@ PS_OUTPUT main(PS_INPUT input)
 
 	float adjustedVl = max(0, noiseGrad + vl - 0.0078125);
 
-	if (0.001 < g_IntensityX_TemporalY.y) {
+	// (stage C) SharedData::Batch39Flags bit 15 (Batch39Engine::ShaderFlag::ViewHistoryReset): the one reset signal of this frame (History Reset: One
+	// Signal for All Effects on): no history tap. Never set with the switch off.
+	if (0.001 < g_IntensityX_TemporalY.y && (SharedData::Batch39Flags & (1u << 15)) == 0u) {
 		float2 motionVector = MotionVectorsTex.Sample(MotionVectorsSampler, screenPosition).xy;
 #	ifdef VR
 		uint eyeIndex = Stereo::GetEyeIndexFromTexCoord(input.TexCoord);
@@ -84,7 +87,7 @@ PS_OUTPUT main(PS_INPUT input)
 		isValid = isValid && abs(previousDepth) > 0.0001;
 #	endif
 
-		float temporalContribution = g_IntensityX_TemporalY.y * (1 - smoothstep(0, 1, min(1, 100 * abs(depth - previousDepth))));
+		float temporalContribution = g_IntensityX_TemporalY.y * HR_Agree(depth - previousDepth, HR_Tolerance(0.0, 0.0, kHRVlHistory), kHRVlHistory);  // (stage C) the one test
 		psout.VL = lerp(adjustedVl, previousVl, temporalContribution * isValid);
 	} else {
 		psout.VL = adjustedVl;

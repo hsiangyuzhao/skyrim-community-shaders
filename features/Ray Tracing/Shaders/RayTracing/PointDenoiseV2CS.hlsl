@@ -61,7 +61,9 @@
 // rebuilds the slots with a history of at most 3 frames from a copy of the result (NRD history fix + anti-firefly), never wider than it.
 
 #include "RayTracing/Common.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 cbuffer PointDenoiseCB : register(b1)
 {
@@ -160,8 +162,17 @@ static const uint kPLFlagClean = 4096u;        // (50e) the values PointDenoiseC
 static const uint kPLFlagCleanDetect = 8192u;
 static const float kCleanResidualPx = 1.5;
 static const float kCleanResidualShare = 0.25;
+#if defined(HR_ONE_RULE)
 // (stage C) The strict history test of moving receivers and its plane test: Common/HistoryReproject.hlsli rows kHRClean, kHRCleanPlane.
+#else
+static const float kCleanTolScale = 0.005;
+static const float kCleanTolBase = 3.0;
+#endif
 static const float kCleanMinTapWeight = 0.75;
+#if !defined(HR_ONE_RULE)
+static const float kCleanPlaneScale = 0.002;
+static const float kCleanPlaneBase = 1.0;
+#endif
 static const float kCleanMovingLen = 1.0;
 static const float kCleanBandMax = 0.3;
 static const uint kViewPLMoving = 17u;  // RayTracing::DebugView::PLMoving
@@ -186,7 +197,11 @@ static const uint kCleanHistIsPrev = 2u;  // (50f) PLCleanParams.w: HistDist hol
 static const float kMatchTapNormalPx = 1.0;
 static const float kMatchGrazingNoV = 0.25;
 static const float kMatchStaticMotionPx = 1.5;
+#if defined(HR_ONE_RULE)
 // (stage C) kMatchDistPrecision (1 / 2048 of the distance) is row kHRMatch.rel in Common/HistoryReproject.hlsli.
+#else
+static const float kMatchDistPrecision = 1.0 / 2048.0;
+#endif
 // Motion-vector history: the surface's own displacement along its normal is at most its own displacement, of which the motion vectors show
 // the lateral part (own motion, px x footprint); kMatchMotionAxes = sqrt(2) allows an equal part towards / away from the camera. Faster
 // radial motion (walking straight at the camera) loses that history (young slot, v2's wide estimate) rather than take another surface's.
@@ -327,7 +342,11 @@ float HistoryTaps(float2 prevPos, float expected, float tolerance, uint4 ids, bo
 		const int2 q = clamp(base + o, int2(0, 0), maxP);
 		const float hd = HistDist[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+#if defined(HR_ONE_RULE)
 		[branch] if (HR_Accept(hd > 0.0, hd - expected, tolerance, kHRHistoryRadial) && bw > 0.0)
+#else
+		[branch] if (hd > 0.0 && abs(hd - expected) <= tolerance && bw > 0.0)
+#endif
 		{
 			valid += bw;
 			const uint4 hid = Ids(HistIdx[q]);
@@ -386,7 +405,11 @@ float HistoryTapsMatch(float2 prevPos, float expected, float tolerance, bool a_a
 		const int2 q = clamp(base + o, int2(0, 0), maxP);
 		const float hd = HistDist[q];
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+#if defined(HR_ONE_RULE)
 		gate[t0] = HR_Accept(hd > 0.0, hd - expected, tolerance, kHRHistoryRadial) && bw > 0.0;
+#else
+		gate[t0] = hd > 0.0 && abs(hd - expected) <= tolerance && bw > 0.0;
+#endif
 		[branch] if (gate[t0] && a_resolved)
 		{
 			planeDist[t0] = dot(a_N, MatchHistPos(q, hd) - a_P);
@@ -398,13 +421,21 @@ float HistoryTapsMatch(float2 prevPos, float expected, float tolerance, bool a_a
 	}
 	if (!a_anchored)
 		anchor = 0.0;
+#if defined(HR_ONE_RULE)
 	const bool anchorOk = HR_Accept(anchor, a_anchorMax, kHRMatch);  // the surface cannot have moved along its normal by more than a_anchorMax
+#else
+	const bool anchorOk = abs(anchor) <= a_anchorMax;  // the surface cannot have moved along its normal by more than a_anchorMax
+#endif
 	[unroll] for (int t = 0; t < 4; ++t)
 	{
 		const int2 o = int2(t & 1, t >> 1);
 		const int2 q = clamp(base + o, int2(0, 0), maxP);
 		const float bw = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y);
+#if defined(HR_ONE_RULE)
 		[branch] if (gate[t] && (!a_resolved || (anchorOk && HR_Accept(planeDist[t] - anchor, a_planeTol, kHRMatch))))
+#else
+		[branch] if (gate[t] && (!a_resolved || (anchorOk && abs(planeDist[t] - anchor) <= a_planeTol)))
+#endif
 		{
 			valid += bw;
 			const uint4 hid = Ids(HistIdx[q]);
@@ -463,7 +494,11 @@ bool CleanMoving(int2 p, float3 P, out float2 o_mc)
 #if defined(PL_MATCH)
 	{
 		const float expectedThen = length(Y);
+#if defined(HR_ONE_RULE)
 		o_uncovered = hd > 0.0 && hd < expectedThen - HR_Tolerance(expectedThen, 0.0, kHRClean);
+#else
+		o_uncovered = hd > 0.0 && hd < expectedThen - (expectedThen * kCleanTolScale + kCleanTolBase);
+#endif
 	}
 #endif
 	[branch] if (hd > 0.0)
@@ -536,7 +571,11 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 		const float dq = abs(DepthMask[q]);
 		float wPlane = 0.0;
 		if (!RTIsSky(dq))
+#if defined(HR_ONE_RULE)
 			wPlane = HR_EdgeWeight(dot(N, RTPosition(q, dq) - P), a_px.planeTolerance);
+#else
+			wPlane = exp(-abs(dot(N, RTPosition(q, dq) - P)) / a_px.planeTolerance);
+#endif
 		[branch] if (wPlane >= 0.05)
 		{
 			const uint4 idq = Ids(PLIdx[q]);
@@ -640,7 +679,11 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 						const float dq = abs(DepthMask[qp]);
 						[branch] if (!RTIsSky(dq))
 						{
+#if defined(HR_ONE_RULE)
 							const float wPlane = HR_EdgeWeight(dot(N, RTPosition(qp, dq) - P), a_px.planeTolerance);
+#else
+							const float wPlane = exp(-abs(dot(N, RTPosition(qp, dq) - P)) / a_px.planeTolerance);
+#endif
 							const float4 wq = WideAt(qp, flags);
 							const int slot = wPlane >= 0.05 ? FindSlot(Ids(PLIdx[qp]), wq, id) : -1;
 							float t;
@@ -678,7 +721,11 @@ float4 DenoiseSet(PixelFrame a_px, uint4 ids, float4 raw, float4 hv, float4 hw, 
 						const float dq = abs(DepthMask[qp]);
 						[branch] if (any(o != 0) && !RTIsSky(dq))
 						{
+#if defined(HR_ONE_RULE)
 							const float wPlane = HR_EdgeWeight(dot(N, RTPosition(qp, dq) - P), a_px.planeTolerance);
+#else
+							const float wPlane = exp(-abs(dot(N, RTPosition(qp, dq) - P)) / a_px.planeTolerance);
+#endif
 							const float4 wq = WideAt(qp, flags);
 							const int slot = wPlane >= 0.05 ? FindSlot(Ids(PLIdx[qp]), wq, id) : -1;
 							if (slot >= 0) {
@@ -796,7 +843,11 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 			px.N = N;
 			px.footprint = max(length(RTPosition(pr, depth) - P), 1e-3);
 		}
+#if defined(HR_ONE_RULE)
 		px.planeTolerance = HR_Tolerance(dist, 0.0, kHRPlane);
+#else
+		px.planeTolerance = dist * 0.01 + 2.0;
+#endif
 #if defined(PL_CLEAN)
 		px.moving = false;
 		o_count.x = 1u;
@@ -806,7 +857,11 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 		// (50g) F1: the history taps' plane tolerance (kMatch* constants) and whether this pixel's tangent plane describes its 3x3 (at least
 		// kMatchResolvedNeighbours of the 8 neighbours on it, same tolerance: the neighbours are 1 - sqrt(2) px away like the bilinear taps).
 		const float noV = abs(dot(px.N, P)) / max(dist, 1e-6);
+#if defined(HR_ONE_RULE)
 		const float matchTol = HR_Tolerance(dist, 0.0, HR_RowWith(kHRMatch, kHRMatch.rel, px.footprint * (kMatchTapNormalPx / max(noV, kMatchGrazingNoV) + kMatchStaticMotionPx)));
+#else
+		const float matchTol = px.footprint * (kMatchTapNormalPx / max(noV, kMatchGrazingNoV) + kMatchStaticMotionPx) + dist * kMatchDistPrecision;
+#endif
 		uint coplanar = 0u;
 		[unroll] for (int kn = 0; kn < 9; ++kn)
 		{
@@ -814,7 +869,11 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 			const float dqn = abs(DepthMask[qn]);
 			[branch] if (any(qn != p) && !RTIsSky(dqn))
 			{
+#if defined(HR_ONE_RULE)
 				if (HR_Accept(dot(px.N, RTPosition(qn, dqn) - P), matchTol, kHRMatch))
+#else
+				if (abs(dot(px.N, RTPosition(qn, dqn) - P)) <= matchTol)
+#endif
 					++coplanar;
 			}
 		}
@@ -833,7 +892,11 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 			const float4 prevClip = mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0));
 			const float2 prevUv = prevClip.w > 1e-4 ? float2(prevClip.x / prevClip.w * 0.5 + 0.5, 0.5 - prevClip.y / prevClip.w * 0.5) : float2(-1.0, -1.0);
 			const float expected = length(P + CameraDelta.xyz);
+#if defined(HR_ONE_RULE)
 			const float tolerance = HR_Tolerance(expected, 0.0, kHRHistoryRadial);
+#else
+			const float tolerance = expected * 0.02 + 8.0;
+#endif
 			histExpected = expected;
 			float tapWeight = 0.0;
 #if defined(PL_CLEAN)
@@ -860,14 +923,22 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 					// Only the motion-vector history, strictly; none otherwise. The strict plane test for the spatial passes.
 					movingClean = true;
 					px.moving = true;
+#if defined(HR_ONE_RULE)
 					px.planeTolerance = HR_Tolerance(dist, 0.0, kHRCleanPlane);
+#else
+					px.planeTolerance = dist * kCleanPlaneScale + kCleanPlaneBase;
+#endif
 					movingState = 2u;
 #if defined(PL_MATCH)
 					px.ownMotion = ownMotion;
 #endif
 					[branch] if (all(mc >= 0.0) && all(mc < 1.0))
 					{
+#if defined(HR_ONE_RULE)
 						const float tolc = HR_Tolerance(expected, 0.0, kHRClean);
+#else
+						const float tolc = expected * kCleanTolScale + kCleanTolBase;
+#endif
 						const float2 motionPos = mc * float2(Size.xy) - 0.5;
 						float4 mv, mw, mn;
 #if defined(PL_MATCH)

@@ -28,7 +28,7 @@ namespace RTWaterOwn
 			const int3 pixel = int3(int2(a_position), 0);
 			const uint raw = Surface.Load(pixel);
 			const float distance = length(a_viewPosition);
-			[branch] if (raw != 0xFFFFFFFFu && abs(asfloat(raw) - distance) <= distance * 0.02 + 4.0)
+			[branch] if (raw != 0xFFFFFFFFu && HR_AcceptAt(asfloat(raw) - distance, distance, 0.0, kHRNear))  // (stage C) the one test
 			{
 				const uint4 own = Own.Load(pixel);
 				const uint4 ids = own & 0x7Fu;

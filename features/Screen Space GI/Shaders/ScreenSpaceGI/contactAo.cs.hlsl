@@ -39,7 +39,9 @@
 #include "Common/Random.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 // Full resolution is the only mode without an upsample pass, so it is the only one where this pass
 // has to do the composite into the AO channel itself. In half and quarter res the upsample pass is
@@ -354,7 +356,6 @@ float EvaluateContact(uint2 a_px, float3 a_posVS, float3 a_normalVS, float a_vie
 				const float tol = HR_Tolerance(viewZ, 0.0, kHRNear);  // (stage C) the one same-surface test
 				keep = HR_Accept(length(delta), tol, kHRNear);
 #else
-				// Old arm (History Reset: One Signal for All Effects off; removed in D4).
 				const float tol = 0.02 * viewZ + 4.0;
 				keep = dot(delta, delta) <= tol * tol;
 #endif

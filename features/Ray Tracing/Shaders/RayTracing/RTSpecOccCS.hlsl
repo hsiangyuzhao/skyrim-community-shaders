@@ -9,7 +9,9 @@
 #include "Common/GBuffer.hlsli"
 #include "RayTracing/RTAOCommon.hlsli"
 #include "RayTracing/RTSpecOcc.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<unorm float4> Input : register(t0);
 Texture2D<float> Depth : register(t1);
@@ -45,7 +47,11 @@ float LinearDepth(float a_depth)
 	}
 	const float z = LinearDepth(depth);
 	const float3 n = GBuffer::DecodeNormal(NormalRoughness[p].xy);
+#if defined(HR_ONE_RULE)
 	const float depthScale = HR_Tolerance(z, 0.0, kHRSpecOcc);
+#else
+	const float depthScale = 0.02 * z + 0.5;
+#endif
 #if defined(RTSO_VERTICAL)
 	const int2 axis = int2(0, 1);
 #else
@@ -62,11 +68,17 @@ float LinearDepth(float a_depth)
 		if (!(dq < 0.999999 && dq > 0.0))
 			continue;
 		const float g = exp(-float(i * i) / (2.0 * 2.5 * 2.5));
-		const float wd = HR_EdgeWeight(LinearDepth(dq) - z, depthScale);
+#if defined(HR_ONE_RULE)
+		const float3 nq = GBuffer::DecodeNormal(NormalRoughness[q].xy);
+		// (stage C) Depth and normal through the one same-surface weight (kHRSpecOcc: exp(-|d| / T), normal power 8).
+		const float w = g * HR_Weight(LinearDepth(dq) - z, depthScale, n, nq, kHRSpecOcc);
+#else
+		const float wd = exp(-abs(LinearDepth(dq) - z) / depthScale);
 		const float3 nq = GBuffer::DecodeNormal(NormalRoughness[q].xy);
 		const float nd = saturate(dot(n, nq));
 		const float wn = nd * nd * nd * nd;
 		const float w = g * wd * wn * wn;  // dot^8, as the RTAO filters' normal weight
+#endif
 		const float4 t = Input[q];
 		const float data = saturate(t.a);
 		sumWeight += w;

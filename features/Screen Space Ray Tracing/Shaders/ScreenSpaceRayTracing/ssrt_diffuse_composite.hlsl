@@ -4,7 +4,9 @@
 // (NormalRoughnessTexture at t2, LinearSampler at s0) are not referenced here and fxc
 // strips them, so the compiled binding table is unchanged.
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 // (batch 36f) SSRT_DIFFUSE_PACKED_INPUT: t0 is REBLUR's OUT_DIFF_RADIANCE_HITDIST surface (YCoCg
 // radiance + normalized hit distance) -- or its IN_ twin if the REBLUR dispatch did not complete --

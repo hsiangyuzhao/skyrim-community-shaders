@@ -2170,7 +2170,13 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 // (stage C) RT compute shaders whose same-surface tests have an HR_ONE_RULE build (History Reset: One Signal for All Effects on).
 static bool RTHistoryRuleFile(const wchar_t* a_path)
 {
-	return a_path && (std::wcsstr(a_path, L"RTAOFilterCS.hlsl") || std::wcsstr(a_path, L"RTAOResolveCS.hlsl") || std::wcsstr(a_path, L"AONormalPrepCS.hlsl"));
+	if (!a_path)
+		return false;
+	const wchar_t* slash = std::wcsrchr(a_path, L'\\');
+	std::string file;
+	for (const wchar_t* c = slash ? slash + 1 : a_path; *c; ++c)
+		file.push_back(static_cast<char>(*c));
+	return Prewarm::HistoryRuleFile(file);
 }
 
 static bool RTHistoryRuleBuild(const wchar_t* a_path)
@@ -2193,8 +2199,13 @@ void RayTracing::SyncHistoryRuleShaders()
 	if (oneRule == aoRuleBuilt)
 		return;
 	aoRuleBuilt = oneRule;
-	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS })
+	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS, &prepareCS, &prepareBodyCS, &combineCS, &denoiseHCS, &denoiseVCS,
+			 &denoiseHalfHCS, &denoiseHalfVCS, &pointRemCS, &pointRemTemporalCS, &pointRemTemporalLdsCS, &aoTemporalCS, &aoDetailTemporalCS, &aoTemporalV2CS, &aoTemporalV2WideCS,
+			 &specOccHCS, &specOccVCS })
 		*shader = nullptr;
+	// The point chain's passes (PointDenoiseV2* by plan): their objects and the plans that hold them.
+	pointV2PassShaders.clear();
+	pointV2Plans.clear();
 }
 
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)

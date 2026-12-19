@@ -7,6 +7,7 @@
 #include "Features/VolumetricLighting.h"
 #include "Menu.h"
 #include "State.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 #include "Util.h"
 #include "Utils/GpuTimers.h"
 
@@ -135,7 +136,18 @@ void VolumetricShadows::CompileSoftSunShaders()
 {
 	if (softSunCompileFailed || globals::game::isVR)
 		return;
-	auto compile = [](std::vector<std::pair<const char*, const char*>> a_defines) {
+	// (stage C) The HR_ONE_RULE build (the one same-surface test in the penumbra filter) while History Reset: One Signal for All Effects is on;
+	// both builds are made at the game start (PrecompileAllVariants), so a switch change takes the other made object.
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (softTilesCS && softSunOneRule != oneRule) {
+		ReleaseSoftSunShaders();
+		if (softSunCompileFailed)
+			return;
+	}
+	softSunOneRule = oneRule;
+	auto compile = [oneRule](std::vector<std::pair<const char*, const char*>> a_defines) {
+		if (oneRule)
+			a_defines.push_back({ "HR_ONE_RULE", "" });
 		return static_cast<ID3D11ComputeShader*>(Util::CompileShader(kSoftSunShader, a_defines, "cs_5_0"));
 	};
 	if (!softTilesCS)
@@ -156,6 +168,22 @@ void VolumetricShadows::CompileSoftSunShaders()
 		softSunCompileFailed = true;
 		logger::warn("[VolumetricShadows] Soft Sun Shadows by Blocker Distance: a shader did not compile; the pass is off this session");
 	}
+}
+
+// (stage C) Soft Sun Shadows' seven passes for both values of History Reset: One Signal for All Effects (HR_ONE_RULE appended last, as
+// CompileSoftSunShaders does); SetupResources makes the current value's.
+void VolumetricShadows::PrecompileAllVariants()
+{
+	if (globals::game::isVR)
+		return;
+	using D = std::vector<std::pair<const char*, const char*>>;
+	for (const bool oneRule : { false, true })
+		for (D d : { D{ { "SOFT_SUN_TILES", "" } }, D{ { "SOFT_SUN_BLUR", "" } }, D{ { "SOFT_SUN_BLUR", "" }, { "SOFT_SUN_VERTICAL", "" } }, D{ { "SOFT_SUN_UPSAMPLE", "" } },
+				 D{ { "SOFT_SUN_OVERLAY", "" } }, D{ { "SOFT_SUN_DILATE", "" } }, D{ { "SOFT_SUN_DILATE", "" }, { "SOFT_SUN_VERTICAL", "" } } }) {
+			if (oneRule)
+				d.push_back({ "HR_ONE_RULE", "" });
+			Util::PrecompileShaderVariant(kSoftSunShader, d, "cs_5_0");
+		}
 }
 
 void VolumetricShadows::ReleaseSoftSunShaders()
@@ -350,6 +378,8 @@ void VolumetricShadows::ReadSoftSunDiagnostics()
 
 void VolumetricShadows::SoftSunPrepass()
 {
+	if (settings.SoftSunShadows && softTilesCS && softSunOneRule != Util::ViewHistory::Enabled())
+		CompileSoftSunShaders();  // (stage C) the other made build after a History Reset switch change
 	if (!settings.SoftSunShadows) {
 		SkipSoftSun("off", false);
 		return;

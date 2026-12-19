@@ -15,6 +15,7 @@
 // Else the light keeps Screen Space Point Light Shadows / its shadow map as before.
 
 #include "Common/SharedData.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 
 namespace RTPointShadows
 {
@@ -59,8 +60,7 @@ namespace RTPointShadows
 #else
 	static const bool kPrepassSurface = false;
 #endif
-	static const float kOwnTolerance = 0.25;
-	static const float kOwnTolerancePerUnit = 0.0005;
+	// (stage C) The tolerance is the row kHROwnSurface of Common/HistoryReproject.hlsli (0.25 + 0.0005 x depth).
 	// Light Limit Fix's strict-light flag word (LightLimitFix::StrictFlags) bit for the switch (C++ LightLimitFix::kStrictFlagOwnRtOnly; kept
 	// here, not in LightLimitFix.hlsli, so the shaders that do not read it keep their source text).
 	static const uint kStrictFlagOwnRtOnly = 4u;
@@ -74,8 +74,8 @@ namespace RTPointShadows
 	// kHairTolerancePerUnit x distance) and the entry carries this frame's tag; otherwise (other hair layers, eyes, glass, a light not in the
 	// slots 0 - 3, a stale entry) the 53p / 53w rules as before. Slots 4 - 5 and the remainder ratio are not traced from the hair.
 	static const uint kStrictFlagHairOwn = 16u;
-	static const float kHairTolerance = 0.5;
-	static const float kHairTolerancePerUnit = 0.001;
+	// (stage C) The tolerances are the rows kHRHairRecord (0.5 + 0.001 x distance) and kHRHairShell (6 + 0.001 x distance) of
+	// Common/HistoryReproject.hlsli.
 	static const uint kHairNone = 63u;
 	// (53ax) R16G16B16A16_UINT (53aj's R32G32_UINT is not shareable with D3D12: the layer was never created): the two words as 16-bit halves.
 	Texture2D<uint4> HairLayer : register(t56);
@@ -95,7 +95,7 @@ namespace RTPointShadows
 			const uint2 entry = HairLayerLoad(a_position);
 			const float recorded = asfloat(entry.x & 0xFFFFFF00u);
 			const float own = length(a_viewPosition);
-			[branch] if ((entry.x & 0xFFu) == (a_strict >> 24u) && recorded > 0.0 && abs(recorded - own) <= kHairTolerance + kHairTolerancePerUnit * own)
+			[branch] if ((entry.x & 0xFFu) == (a_strict >> 24u) && recorded > 0.0 && HR_AcceptAt(recorded - own, own, 0.0, kHRHairRecord))  // (stage C) the one test
 			{
 				o_bits = entry.y;
 				found = true;
@@ -321,11 +321,11 @@ namespace RTPointShadows
 			[branch] if (a_own && !kPrepassSurface)
 			{
 				fragmentDepth = SharedData::GetScreenDepth(a_fragmentZ);
-				here = abs(sceneDepth - fragmentDepth) <= kOwnTolerance + kOwnTolerancePerUnit * fragmentDepth;
+				here = HR_AcceptAt(sceneDepth - fragmentDepth, fragmentDepth, 0.0, kHROwnSurface);  // (stage C) the one test
 			}
 			else
 			{
-				here = abs(sceneDepth - a_viewPosition.z) <= a_viewPosition.z * 0.02 + 4.0;
+				here = HR_AcceptAt(sceneDepth - a_viewPosition.z, a_viewPosition.z, 0.0, kHRNear);  // (stage C) the one test
 			}
 			[branch] if (here)
 			{
@@ -394,7 +394,7 @@ namespace RTPointShadows
 			{
 				const float traced = WaterDistance.Load(pixel);
 				const float distance = length(a_viewPosition);
-				[branch] if (traced > 0.0 && abs(traced - distance) <= distance * 0.02 + 4.0)
+				[branch] if (traced > 0.0 && HR_AcceptAt(traced - distance, distance, 0.0, kHRNear))  // (stage C) the one test
 				{
 					const float4 visibility = WaterVisibility.Load(pixel);
 					const float v1 = match.x ? visibility.x : (match.y ? visibility.y : (match.z ? visibility.z : visibility.w));

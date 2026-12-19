@@ -34,7 +34,9 @@
 //   the history, blue = history length / 32, whitened = the moving-occluder flag of this frame.
 
 #include "RayTracing/RTAOCommon.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"
+#endif
 
 #if defined(RTAO_TEMPORAL_V2)
 // ---------------------------------------------------------------------------------------------------------------------
@@ -66,6 +68,10 @@ RWTexture2D<unorm float4> HistoryDebug : register(u4); // (47n) the debug view (
 static const int kTileRadius = 6;  // the history fix reaches 2 x 3 pixels
 static const int kTile = GROUP_SIZE + 2 * kTileRadius;
 static const int kTileCount = kTile * kTile;
+#if !defined(HR_ONE_RULE)
+static const float kDepthTol = 0.02;      // relative, plus the slope and kDepthTolUnits
+static const float kDepthTolUnits = 6.0;  // a moving surface moves a few units a frame along the view (a running character)
+#endif
 static const float kFixDepthTol = 0.02;
 
 groupshared float g_large[kTileCount];
@@ -119,9 +125,17 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		{
 			const int slot = a_centre + (dy * kTile + dx) * a_step;
 			const float reach = (float)(max(abs(dx), abs(dy)) * a_step);
+#if defined(HR_ONE_RULE)
 			const float tol = HR_Tolerance(a_z, a_slope * reach, HR_RowWith(kHRFixBlur, kFixDepthTol, kHRFixBlur.abs));  // (stage C) the one test
+#else
+			const float tol = kFixDepthTol * a_z + a_slope * reach * 1.5 + 1.0;
+#endif
 			const float spatial = exp(-(float)(dx * dx + dy * dy) / 4.5);
+#if defined(HR_ONE_RULE)
 			const float w = HR_Accept(g_z[slot] - a_z, tol, g_n[slot], a_n, kHRFixBlur) ? spatial : 0.0;
+#else
+			const float w = (abs(g_z[slot] - a_z) <= tol && dot(g_n[slot], a_n) > 0.82) ? spatial : 0.0;
+#endif
 			sum += w * (a_detail ? g_detail[slot] : g_large[slot]);
 			sumW += w;
 		}
@@ -233,8 +247,13 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		const float2 prevUv = uv + MotionVectors[p];
 		// Where this point was relative to last frame's camera: its depth then (clip.w).
 		const float3 P = h.xyz / h.w;
+#if defined(HR_ONE_RULE)
 		const float zExpected = abs(HR_Reproject(P, CameraDelta.xyz, PrevViewProj).w);
 		const float tol = HR_Tolerance(zExpected, slope, kHRRtao);
+#else
+		const float zExpected = abs(mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0)).w);
+		const float tol = kDepthTol * zExpected + 2.0 * slope + kDepthTolUnits;
+#endif
 		const float2 prevPix = prevUv * float2(Size.xy) - 0.5;
 		const int2 base = int2(floor(prevPix));
 		const float2 f = prevPix - float2(base);
@@ -251,7 +270,11 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 				float3 nPrev;
 				UnpackGeometry(PrevGeometry[q], zPrev, nPrev);
 				const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+#if defined(HR_ONE_RULE)
 				const float agree = HR_Agree(zPrev - zExpected, tol, nPrev, n, kHRRtao);
+#else
+				const float agree = (1.0 - smoothstep(tol, 2.0 * tol, abs(zPrev - zExpected))) * smoothstep(0.6, 0.85, dot(nPrev, n));
+#endif
 				const float w = bilinear * agree;
 				float2 len = HistoryLength[q] * 255.0;
 				// (47n) Bit 7 of the large-scale length: that pixel had a moving occluder last frame.

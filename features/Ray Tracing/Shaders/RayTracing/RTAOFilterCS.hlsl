@@ -28,7 +28,9 @@
 
 #include "Common/GBuffer.hlsli"
 #include "RayTracing/RTAOCommon.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 Texture2D<float4> Raw : register(t0);  // TraceAOCS (47h: RGBA16F, or RGBA8 where the GPU cannot share it)
 Texture2D<float> DepthTexture : register(t1);

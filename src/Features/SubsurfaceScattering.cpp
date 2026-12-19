@@ -6,6 +6,7 @@
 #include "Features/Upscaling.h"
 #include "ShaderCache.h"
 #include "State.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 #include "Utils/GpuTimers.h"
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SubsurfaceScattering::DiffusionProfile,
@@ -588,29 +589,63 @@ ID3D11ComputeShader* SubsurfaceScattering::GetComputeShaderPrepassV2()
 	return prepassSSV2;
 }
 
+// (stage C) The blur passes' defines with HR_ONE_RULE appended while History Reset: One Signal for All Effects is on (the tap's depth weight through the
+// one same-surface test); a switch change drops the three objects (the getters take the other made build: PrecompileAllVariants made both).
+static std::vector<std::pair<const char*, const char*>> sssDefines(std::vector<std::pair<const char*, const char*>> a_defines, bool a_oneRule)
+{
+	if (a_oneRule)
+		a_defines.push_back({ "HR_ONE_RULE", "" });
+	return a_defines;
+}
+
+void SubsurfaceScattering::SyncHistoryRule()
+{
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (oneRule == blurOneRule)
+		return;
+	blurOneRule = oneRule;
+	for (auto** shader : { &horizontalSSBlurV2, &verticalSSBlurV2, &burleySSV2 }) {
+		if (*shader) {
+			(*shader)->Release();
+			*shader = nullptr;
+		}
+	}
+}
+
+void SubsurfaceScattering::PrecompileAllVariants()
+{
+	using D = std::vector<std::pair<const char*, const char*>>;
+	for (const bool oneRule : { false, true })
+		for (const D& d : { D{ { "HORIZONTAL", "" } }, D{}, D{ { "BURLEY", "" } } })
+			Util::PrecompileShaderVariant(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", sssDefines(d, oneRule), "cs_5_0");
+}
+
 ID3D11ComputeShader* SubsurfaceScattering::GetComputeShaderHorizontalBlurV2()
 {
+	SyncHistoryRule();
 	if (!horizontalSSBlurV2) {
 		logger::debug("Compiling horizontalSSBlurV2");
-		horizontalSSBlurV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", { { "HORIZONTAL", "" } }, "cs_5_0");
+		horizontalSSBlurV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", sssDefines({ { "HORIZONTAL", "" } }, blurOneRule), "cs_5_0");
 	}
 	return horizontalSSBlurV2;
 }
 
 ID3D11ComputeShader* SubsurfaceScattering::GetComputeShaderVerticalBlurV2()
 {
+	SyncHistoryRule();
 	if (!verticalSSBlurV2) {
 		logger::debug("Compiling verticalSSBlurV2");
-		verticalSSBlurV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", {}, "cs_5_0");
+		verticalSSBlurV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", sssDefines({}, blurOneRule), "cs_5_0");
 	}
 	return verticalSSBlurV2;
 }
 
 ID3D11ComputeShader* SubsurfaceScattering::GetComputeShaderBurleyV2()
 {
+	SyncHistoryRule();
 	if (!burleySSV2) {
 		logger::debug("Compiling burleySSV2");
-		burleySSV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", { { "BURLEY", "" } }, "cs_5_0");
+		burleySSV2 = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\SubsurfaceScattering\\SeparableSSSV2CS.hlsl", sssDefines({ { "BURLEY", "" } }, blurOneRule), "cs_5_0");
 	}
 	return burleySSV2;
 }

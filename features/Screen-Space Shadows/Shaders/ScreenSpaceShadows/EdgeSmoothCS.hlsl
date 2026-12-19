@@ -16,7 +16,9 @@ Texture2D<unorm float> PenumbraTexture : register(t2);   // (52e) Soft Shadows: 
 RWTexture2D<unorm float> OutputTexture : register(u0);   // ScreenSpaceShadows texture (R8_UNORM)
 
 #include "ScreenSpaceShadows/RaymarchCB.hlsli"
+#if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 float LinearDepth(float depth)
 {

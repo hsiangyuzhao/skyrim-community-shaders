@@ -12,8 +12,8 @@
 
 #if defined(HR_ONE_RULE)
 #	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
-#endif
 
+#endif
 cbuffer StabilizeCB : register(b0)
 {
 	uint2 Extent;              // frame extent (Original, Result, Depth, History and both outputs share it, top-left)
@@ -104,10 +104,8 @@ float LinearDepth(float depth)
 			const float4 history = History.SampleLevel(LinearClamp, previousUV, 0);
 #if !defined(HR_ONE_RULE)
 			const float depthDifference = abs(history.a - depth) / max(depth, 1e-3);
-			const float motionPixels = length(motion * extent);
-#else
-			const float motionPixels = length(motion * extent);
 #endif
+			const float motionPixels = length(motion * extent);
 #if defined(HR_ONE_RULE)
 			weight = HR_Accept(history.a - depth, HR_Tolerance(max(depth, 1e-3), 0.0, HR_RowWith(kHRRelDepth, DepthTolerance, 0.0)), kHRRelDepth) ?  // (stage C)
 				MaxWeight * saturate(1.0 - motionPixels / max(MotionPixels, 1e-3)) : 0.0;
