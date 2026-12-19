@@ -158,7 +158,7 @@ static float g_aoCharTMin = 0.0;         // kMismatchTMin on a marked character 
 static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) CharacterAt: the probe reaches this far to either side of the pixel (units)
-static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
+static const float kSelfGrazeOffset = kRoOldAoGraze;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
 static const float kFirstPersonNear = 96.0;
@@ -418,7 +418,7 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
-		const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
+		const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
 		float tCharacter;
 		bool unused = false;
 		bool own = false;  // (53c)
@@ -609,7 +609,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float3 dir = AboveNg(CosineDirection(float2(u1, u2), T, B, Ns), N, smoothOn);
 
 			const float rayLength = C.Params.z;
-			const float bias = C.Fade.z + C.Fade.w * dist;
+			const float bias = RayOriginOldBias(C.Fade.z, C.Fade.w, dist);  // (A2) RayOriginTable.hlsli: AO's old offset (its C.Fade.z + w per unit)
 			const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
 			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
@@ -680,7 +680,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float3 Noff = Ns;
 			const float3 origin = g_aoRules ? startNew : RayOriginAlong(P, Noff, bias);  // (A2) RayOriginTable.hlsli (the old rules' offset)
 			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
-			const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
+			const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
 			// (50q) The lattice test (quad / farHere) is above the noise now.

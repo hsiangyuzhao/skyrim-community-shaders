@@ -64,7 +64,7 @@ struct RFConstants
 	row_major float4x4 InvViewProj;  // FrameBuffer::CameraViewProjInverse (jittered, as the depth)
 	float4 RenderSize;               // xy render size, zw 1 / size
 	float4 Params;                   // x frame, y flags (asuint), z max ray length (units), w (53f) camera world z (water heights are absolute)
-	float4 Bias;                     // x constant ray offset, y per unit of distance, z character ray TMin, w unused
+	float4 Bias;                     // x constant ray offset, y per unit of distance, z character ray TMin, w the packed Max Distance limits (land tMax bits 0 - 15, water 16 - 31; kFlagRangeLimit)
 	float4 Spheres[2];               // character bounds (camera-relative xyz, radius; 0 = none): [0] the player, [1] the others
 #if defined(RT_MATERIAL)
 	float4 Sun;                      // (48g) xyz the direction to the sun (world), w 1 = trace the sun visibility ray

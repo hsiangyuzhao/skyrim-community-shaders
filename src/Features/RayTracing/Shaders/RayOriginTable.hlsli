@@ -110,6 +110,8 @@ static const float kRoAirStart = 0.0;
 /// the probes start this far in front of the pixel, on the view ray). Old rules' rows, until those rules are retired.
 #define RayOriginOldSunCharTMin(a_bw) (a_bw)
 #define RayOriginSunProbeLength(a_bz) (a_bz)
+/// (47h) The old rules' AO graze offset: up to this much more start offset at a character pixel for a ray along the surface (units).
+static const float kRoOldAoGraze = 1.5;
 /// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;

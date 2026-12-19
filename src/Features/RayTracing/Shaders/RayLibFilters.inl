@@ -648,7 +648,7 @@
 		return 1.0;
 #	elif RL_PART == RL_P_AFTER_TRACE
 	RL_COVER_EVENT(10u, 0u);
-	const float charTMin = C.Extra.x;
+	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
 	bool enteredSelf = false;  // an outer-side hit on the own character before the TMin
 	float innerT = tMax + 1.0; // the nearest own inner-side hit in [tStart, tMax]
 #if defined(RT_ALPHA)
@@ -738,7 +738,7 @@
 	bool complete = true;
 #	elif RL_PART == RL_P_AFTER_TRACE
 	RL_COVER_EVENT(11u, 0u);
-	const float charTMin = C.Extra.x;
+	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
 	bool enteredSelf = false;
 	float innerT = tMax + 1.0;
 #if defined(RT_ALPHA)
