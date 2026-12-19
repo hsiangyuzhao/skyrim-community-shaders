@@ -13,6 +13,7 @@
  *  - SpecularAA (item 6): F11 > Materials > Extended Materials (its JSON).
  *  - CharLightNoTexture (item 7): F11 > Characters > Skin (its JSON).
  *  - BuriedTerrainNormal (item 8): F11 > Landscape & Textures > Terrain Blending (its JSON).
+ *  - CausticsSun (item 10): F11 > Water > Water Effects (its JSON).
  * The Lighting-side items travel as bits of the existing SharedData::Batch39Flags word (Batch39Engine::ShaderFlags), no SharedData
  * layout change: Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows. Item 1 / 2's composite part is a DeferredCompositeCS variant
  * (RT_AO_DIRECT_OWNER, precompiled with the other composite variants); item 5 is C++ only.
@@ -29,10 +30,11 @@ namespace OcclusionOwners
 		bool SpecularAA = false;             ///< item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019); default off until the A/B
 		bool CharLightNoTexture = true;      ///< item 7: official #3215, the character light ignores the leftover t11 texture
 		bool BuriedTerrainNormal = true;     ///< item 8: official #3010 (normal half), buried parts lit like the ground
+		bool CausticsSun = true;             ///< item 10: water caustics along the refracted sun, faded by the path in water
 	};
 	inline Settings settings;
 
-	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 25 of that word; 0 - 14 are Batch39Engine's own.
+	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 26 of that word; 0 - 14 are Batch39Engine's own.
 	namespace Bit
 	{
 		inline constexpr std::uint32_t SpecularAA = 1u << 20;
@@ -41,6 +43,7 @@ namespace OcclusionOwners
 		inline constexpr std::uint32_t TerrainShadowRt = 1u << 23;
 		inline constexpr std::uint32_t ForwardSunOwner = 1u << 24;
 		inline constexpr std::uint32_t MicroShadows = 1u << 25;
+		inline constexpr std::uint32_t CausticsSun = 1u << 26;
 	}
 
 	/// The bits of this frame (Batch39Engine::ShaderFlags): each switch, where the feature it needs is loaded.

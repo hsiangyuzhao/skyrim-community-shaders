@@ -22,6 +22,7 @@
 #include "Features/RayTracing.h"
 #include "Features/TerrainBlending.h"
 #include "Features/VolumetricShadows.h"
+#include "Features/WaterEffects.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
@@ -798,5 +799,7 @@ std::uint32_t OcclusionOwners::ShaderFlags()
 		bits |= Bit::ForwardSunOwner;
 	if (s.MicroShadows)
 		bits |= Bit::MicroShadows;
+	if (s.CausticsSun && globals::features::waterEffects.loaded)
+		bits |= Bit::CausticsSun;
 	return bits;
 }

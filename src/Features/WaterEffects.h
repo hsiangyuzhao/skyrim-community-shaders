@@ -35,6 +35,10 @@ public:
 	virtual void Prepass() override;
 
 	virtual void DrawSettings() override;
+	// (A1 item 10) "Water Caustics Follow the Sun" (OcclusionOwners::settings.CausticsSun), saved here ("CausticsFollowSun").
+	virtual void SaveSettings(json& o_json) override;
+	virtual void LoadSettings(json& o_json) override;
+	virtual void RestoreDefaultSettings() override;
 
 	virtual bool SupportsVR() override { return true; };
 };

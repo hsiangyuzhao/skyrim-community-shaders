@@ -373,6 +373,7 @@ static const uint kA1FlagCharLightNoTexture = 1u << 21;   // item 7: official #3
 static const uint kA1FlagBuriedTerrainNormal = 1u << 22;  // item 8: official #3010 (normal half)
 static const uint kA1FlagTerrainShadowRt = 1u << 23;      // item 3: inside the traced area min(RT, heightmap) instead of the product
 static const uint kA1FlagForwardSunOwner = 1u << 24;      // item 4: one sun estimator per forward receiver class
+static const uint kA1FlagCausticsSun = 1u << 26;        // item 10: water caustics along the refracted sun, faded by the path in water
 
 /// (A1 item 6) A perceptual roughness widened by the specular-AA variance (alpha = r^2; alpha^2 + var). var 0 = r exactly.
 float A1SpecAARoughness(float a_roughness, float a_var)
@@ -4103,7 +4104,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	endif
 
 #	if defined(WATER_EFFECTS)
-	dirLightColorMultiplier *= WaterEffects::ComputeCaustics(waterData, input.WorldPosition.xyz, eyeIndex, input.Position.xy);
+	// (A1 item 10) "Water Caustics Follow the Sun" (Batch39Flags bit 26): along the refracted sun, faded by the path in water. Off: 54n.
+	[branch] if (SharedData::Batch39Flags & kA1FlagCausticsSun)
+		dirLightColorMultiplier *= WaterEffects::ComputeCausticsSun(waterData, input.WorldPosition.xyz, eyeIndex, input.Position.xy, DirLightDirection.xyz);
+	else
+		dirLightColorMultiplier *= WaterEffects::ComputeCaustics(waterData, input.WorldPosition.xyz, eyeIndex, input.Position.xy);
 #	endif
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
