@@ -1923,10 +1923,10 @@ void ScreenSpaceRayTracing::ClearShaderCache()
 
 std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefines() const
 {
-    return RTGapFillDefinesFor(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP);
+    return RTGapFillDefinesFor(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP, Util::ViewHistory::Enabled());
 }
 
-std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefinesFor(std::uint32_t a_diffuseSPP)
+std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefinesFor(std::uint32_t a_diffuseSPP, bool a_oneRule)
 {
     // (48e) The defines 48d compiled SSRT_RT_REFLECT with (DIFFUSE_SPP follows the compiled diffuse permutations).
     std::vector<std::pair<std::string, std::string>> defines{ { "DYNAMIC_CUBEMAPS", "" } };
@@ -1937,9 +1937,9 @@ std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFil
     defines.push_back({ "DIFFUSE_SPP", std::to_string(a_diffuseSPP) });
     defines.push_back({ "SSRT_SPECULAR", "" });
     defines.push_back({ "SSRT_RT_REFLECT", "" });
-    // (stage C) The one same-surface test in the gap fill gather while History Reset: One Signal for All Effects is on (a new background job
-    // when the switch changes; the plain permutation runs until it is ready, as for any define change here).
-    if (Util::ViewHistory::Enabled())
+    // (stage C) The one same-surface test in the gap fill gather while History Reset: One Signal for All Effects is on. Both builds are made at
+    // the game start (PrecompileAllVariants), so the switch only takes the other made object.
+    if (a_oneRule)
         defines.push_back({ "HR_ONE_RULE", "" });
     return defines;
 }
@@ -2110,12 +2110,14 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
         Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
         Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" } }), "cs_5_0");
         if (gapFillReachable) {
-            const auto gapFill = RTGapFillDefinesFor(spp);
-            Util::PrecompileShaderVariant(raymarch.c_str(), gapFill, "cs_5_0");
-            for (const char* pass : { "1", "2" }) {
-                auto d = gapFill;
-                d.push_back({ "SSRT_RT_SMOOTH", pass });
-                Util::PrecompileShaderVariant(smooth.c_str(), d, "cs_5_0");
+            for (const bool oneRule : { false, true }) {  // (stage C) History Reset: One Signal for All Effects off / on
+            const auto gapFill = RTGapFillDefinesFor(spp, oneRule);
+                Util::PrecompileShaderVariant(raymarch.c_str(), gapFill, "cs_5_0");
+                for (const char* pass : { "1", "2" }) {
+                    auto d = gapFill;
+                    d.push_back({ "SSRT_RT_SMOOTH", pass });
+                    Util::PrecompileShaderVariant(smooth.c_str(), d, "cs_5_0");
+                }
             }
         }
     }

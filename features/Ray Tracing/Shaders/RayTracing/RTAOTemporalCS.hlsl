@@ -119,9 +119,9 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 		{
 			const int slot = a_centre + (dy * kTile + dx) * a_step;
 			const float reach = (float)(max(abs(dx), abs(dy)) * a_step);
-			const float tol = kFixDepthTol * a_z + a_slope * reach * 1.5 + 1.0;
+			const float tol = HR_Tolerance(a_z, a_slope * reach, HR_RowWith(kHRFixBlur, kFixDepthTol, kHRFixBlur.abs));  // (stage C) the one test
 			const float spatial = exp(-(float)(dx * dx + dy * dy) / 4.5);
-			const float w = (abs(g_z[slot] - a_z) <= tol && dot(g_n[slot], a_n) > 0.82) ? spatial : 0.0;
+			const float w = HR_Accept(g_z[slot] - a_z, tol, g_n[slot], a_n, kHRFixBlur) ? spatial : 0.0;
 			sum += w * (a_detail ? g_detail[slot] : g_large[slot]);
 			sumW += w;
 		}

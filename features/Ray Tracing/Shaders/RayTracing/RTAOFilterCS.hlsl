@@ -28,6 +28,7 @@
 
 #include "Common/GBuffer.hlsli"
 #include "RayTracing/RTAOCommon.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
 
 Texture2D<float4> Raw : register(t0);  // TraceAOCS (47h: RGBA16F, or RGBA8 where the GPU cannot share it)
 Texture2D<float> DepthTexture : register(t1);
@@ -74,14 +75,22 @@ float3 GNormal(int2 a_p)
 float NormalWeight(float3 a_centre, float3 a_tap)
 {
 	const float c = dot(a_centre, a_tap);
+#if defined(HR_ONE_RULE)
+	if (!HR_Accept(0.0, 0.0, a_centre, a_tap, kHRNormal45))  // (stage C) the one test'"'"'s normal gate
+#else
 	if (!(c >= kNormalCos))
+#endif
 		return 0.0;
 	return pow(saturate(c), Detail.y);
 }
 
 bool DepthNear(float a_centre, float a_tap, float a_tol)
 {
+#if defined(HR_ONE_RULE)
+	return HR_Accept(a_tap - a_centre, HR_Tolerance(max(a_centre, kMinDepth), 0.0, HR_RowWith(kHRRelDepth, a_tol, 0.0)), kHRRelDepth);  // (stage C)
+#else
 	return abs(a_tap - a_centre) / max(a_centre, kMinDepth) < a_tol;
+#endif
 }
 
 // The large-scale sample of a pixel: (value, weight). Two scales: the far sample and its weight (TraceAOCS .b; (47n) decoded: it
@@ -95,14 +104,22 @@ float2 LargeSample(float4 a_raw)
 // plane 1/z is affine in screen position, so the prediction keeps the kernel wide on grazing ground (ssrt_conf_filter).
 float PlaneGradient(float a_c, float3 a_cn, float a_m, float3 a_mn, float a_p, float3 a_pn, float a_tol)
 {
+#if defined(HR_ONE_RULE)
+	const bool usable = DepthNear(a_c, a_m, a_tol) && DepthNear(a_c, a_p, a_tol) && HR_Accept(0.0, 0.0, a_cn, a_mn, kHRNormal45) && HR_Accept(0.0, 0.0, a_cn, a_pn, kHRNormal45);
+#else
 	const bool usable = DepthNear(a_c, a_m, a_tol) && DepthNear(a_c, a_p, a_tol) && dot(a_cn, a_mn) >= kNormalCos && dot(a_cn, a_pn) >= kNormalCos;
+#endif
 	const float g = 0.5 * (rcp(max(a_p, kMinDepth)) - rcp(max(a_m, kMinDepth)));
 	return (usable && abs(g) < 1e30) ? g : 0.0;
 }
 
 bool PlaneAgrees(float a_centreInv, float a_predictedInv, float a_tap)
 {
+#if defined(HR_ONE_RULE)
+	return HR_Accept(rcp(max(a_tap, kMinDepth)) - a_predictedInv, HR_Tolerance(a_centreInv, 0.0, kHRRtaoPlane), kHRRtaoPlane);  // (stage C)
+#else
 	return abs(rcp(max(a_tap, kMinDepth)) - a_predictedInv) <= kPlaneTol * a_centreInv;
+#endif
 }
 
 #if defined(RTAO_DOWN)

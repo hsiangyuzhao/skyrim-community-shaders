@@ -761,14 +761,24 @@ void ScreenSpaceGI::PrecompileAllVariants()
 				for (const bool specular : { false, true })
 					for (const bool contactAo : { false, true }) {
 						const auto common = CommonDefines(resolution, temporal, gi, specular, contactAo);
+						// (stage C) contactAo and radianceDisocc also with HR_ONE_RULE (History Reset: One Signal for All Effects on), appended last as
+						// CompileComputeShaders does: the switch only takes the other made object.
+						auto withOneRule = [](std::vector<std::pair<const char*, const char*>> a_defines) {
+							a_defines.push_back({ "HR_ONE_RULE", "" });
+							return a_defines;
+						};
 						if (contactAo)
 							Util::PrecompileShaderVariant(path("contactAo.cs.hlsl").c_str(), common, "cs_5_0");
+						if (contactAo)
+							Util::PrecompileShaderVariant(path("contactAo.cs.hlsl").c_str(), withOneRule(common), "cs_5_0");
 						for (std::size_t pass = 0; pass < std::size(kPassFiles); ++pass) {
 							std::vector<std::pair<const char*, const char*>> defines;
 							if (pass == 0)
 								defines.push_back({ "LINEAR_FILTER", "" });
 							defines.insert(defines.end(), common.begin(), common.end());
 							Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), defines, "cs_5_0");
+							if (pass == 2)  // radianceDisocc
+								Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), withOneRule(defines), "cs_5_0");
 						}
 					}
 }
@@ -992,8 +1002,8 @@ void ScreenSpaceGI::DrawSSGI()
 	// (46p) Save GPU Memory switched: the indirect-light textures follow on the recompile.
 	if (ilMainDesc.Width != 0 && IlTexturesOmitted() == (texRadiance != nullptr))
 		recompileFlag = true;
-	// (stage C) History Reset: One Signal for All Effects switched: radianceDisocc and contactAo are rebuilt with / without HR_ONE_RULE (a
-	// menu-switch recompile, logged by the shader compiler as every SSGI rebuild).
+	// (stage C) History Reset: One Signal for All Effects switched: radianceDisocc and contactAo switch to the build with / without HR_ONE_RULE
+	// (both made at the game start by PrecompileAllVariants: the round takes made objects, nothing compiles on a visible frame).
 	if (compiledOneRule != Util::ViewHistory::Enabled())
 		recompileFlag = true;
 	if (recompileFlag)

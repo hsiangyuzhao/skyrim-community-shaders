@@ -61,6 +61,11 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, floa
 #define kHRSsgi HR_MakeRow(0.1, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)             // SSGI history: rel = the setting Movement Disocclusion (HR_RowWith)
 #define kHRSsrtPlane HR_MakeRow(0.0, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)         // SSRT SVGF history: plane distance per texel of footprint (slope = SSRTBuildHistoryPlane's tolerance)
 #define kHRSpecOcc HR_MakeRow(0.02, 0.5, 0.0, 1.0, 1.0, -2.0, -2.0)         // RT specular occlusion blur: depth scale of the bilateral weight
+#define kHRRelDepth HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)        // RTAO filters: relative linear depth of a neighbour (rel = the pass's tolerance, HR_RowWith)
+#define kHRRtaoPlane HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, -2.0, -2.0)       // RTAO filters / resolve: 1/z against the centre's plane prediction
+#define kHRRtaoPlaneNormal HR_MakeRow(0.02, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)  // ... with the 45 degree normal gate (resolve's SameSurface)
+#define kHRNormal45 HR_MakeRow(0.0, 0.0, 0.0, 1.0, 1.0, 0.707, 0.707)       // RTAO filters: the 45 degree normal gate alone (d = 0, T = 0)
+#define kHRFixBlur HR_MakeRow(0.0, 1.0, 1.5, 1.0, 1.0, 0.82, 0.82)         // RTAO Temporal v2 fix blur: rel = kFixDepthTol (HR_RowWith), slope x reach
 
 // A row with a run-time relative / absolute part (a user setting, a per-pixel footprint, a filter scale).
 HR_Row HR_RowWith(HR_Row r, float rel, float absTol)

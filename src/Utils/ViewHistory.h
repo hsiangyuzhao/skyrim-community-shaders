@@ -107,7 +107,7 @@ namespace Util::ViewHistory
 	/// Deferred::EarlyPrepasses, after UpdateSharedData: compares this frame's camera with the previous world camera, latches the events.
 	void BeginFrame();
 
-	/// Main_RenderWorld_BlendedDecals, right after worldFrameBufferCached is taken: keeps the world camera for the next BeginFrame and checks
+	/// Main_RenderWorld_BlendedDecals, after the world batches drew: keeps the world camera (GetWorldCamera) for the next BeginFrame and checks
 	/// that BeginFrame's camera was the world camera (vh_camera_mismatch).
 	void NoteWorldCamera();
 

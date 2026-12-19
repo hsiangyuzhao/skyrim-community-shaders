@@ -2167,12 +2167,36 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
 }
 
+// (stage C) RT compute shaders whose same-surface tests have an HR_ONE_RULE build (History Reset: One Signal for All Effects on).
+static bool RTHistoryRuleFile(const wchar_t* a_path)
+{
+	return a_path && (std::wcsstr(a_path, L"RTAOFilterCS.hlsl") || std::wcsstr(a_path, L"RTAOResolveCS.hlsl"));
+}
+
+static bool RTHistoryRuleBuild(const wchar_t* a_path)
+{
+	return RTHistoryRuleFile(a_path) && Util::ViewHistory::Enabled();
+}
+
+void RayTracing::SyncHistoryRuleShaders()
+{
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (oneRule == aoRuleBuilt)
+		return;
+	aoRuleBuilt = oneRule;
+	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS })
+		*shader = nullptr;
+}
+
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
-		if (!Util::ShaderObjectMade(a_path, {}, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
+		std::vector<std::pair<const char*, const char*>> defines;
+		if (RTHistoryRuleBuild(a_path))
+			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
 			NoteShaderCompile(a_path, nullptr, a_name);     // (S3.3) prewarm / loading / menu / visible / diagnostic
-		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, {}, "cs_5_0")));
+		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
 	}
@@ -2479,6 +2503,8 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 			for (const auto& part : parts)
 				defines.emplace_back(part.c_str(), "");
 		}
+		if (RTHistoryRuleBuild(a_path))
+			defines.emplace_back("HR_ONE_RULE", "");  // (stage C) appended last, as PrecompileAllVariants makes it
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
 			NoteShaderCompile(a_path, a_define, a_name);        // (S3.3)
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
@@ -2971,6 +2997,7 @@ void RayTracing::Prepass()
 	// (50f) Also after a frame whose prepared point trace could not go out (no free context, a failed submission): nothing of the history
 	// was touched and no FinishFrame moved prevViewProj, so it reprojects from its own camera (pointSkippedTrace; the slot motion of that
 	// frame's selection is carried, CarrySkippedMotion). Any other frame without a denoise ends it as before.
+	SyncHistoryRuleShaders();  // (stage C) the RTAO filter / resolve build for the History Reset switch
 	ApplyViewHistoryReset();  // (stage C, C3) before the point rule below, so a reset also ends the motion carry
 	pointHistoryValid = pointHistoryValid && (pointDenoised || pointSkippedTrace);
 	if (!pointHistoryValid)
@@ -9596,7 +9623,7 @@ void RayTracing::PrewarmReflectionShaders()
 		if (failed)
 			waterPrepReflectFailed = true;
 	}
-	// (stage C) The build for the current History Reset switch (HR_ONE_RULE while it is on).
+	// (stage C) The build for the current History Reset switch (HR_ONE_RULE while it is on; both builds are made at the game start).
 	const bool oneRule = Util::ViewHistory::Enabled();
 	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !(oneRule ? reflectReprojectOneCS : reflectReprojectCS)) {
 		bool failed = false;

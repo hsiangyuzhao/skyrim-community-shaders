@@ -2797,6 +2797,10 @@ private:
 	// centre-ray test keeps running for the shadow-mode comparison (vh_legacy_disagree).
 	void ApplyViewHistoryReset();
 	bool viewHistoryResetThisFrame = false;
+	// (stage C) The RTAO filter / resolve objects in use were built for this History Reset switch value (HR_ONE_RULE: the one same-surface test);
+	// a switch change drops them so the getters take the other made object (both are made at the game start).
+	bool aoRuleBuilt = false;
+	void SyncHistoryRuleShaders();
 	struct
 	{
 		bool valid = false;

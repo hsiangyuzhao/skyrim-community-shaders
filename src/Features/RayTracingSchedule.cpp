@@ -344,8 +344,13 @@ void RayTracing::PrecompileAllVariants()
 		}
 		Util::PrecompileShaderVariant(path.c_str(), defines, a_target, a_entry);
 	};
-	for (const auto& row : Prewarm::kRows)
+	for (const auto& row : Prewarm::kRows) {
 		variant(row.file, row.defines);
+		// (stage C) The RTAO filter / resolve also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
+		// the define last): a switch change takes the other made object.
+		if (row.file == "RTAOFilterCS.hlsl" || row.file == "RTAOResolveCS.hlsl")
+			variant(row.file, std::string(row.defines).empty() ? std::string("HR_ONE_RULE") : std::string(row.defines) + ",HR_ONE_RULE");
+	}
 	for (const auto& row : Prewarm::kExcluded)
 		if (row.file != "WaterSurfaceDraw.hlsl")
 			variant(row.file, row.defines);
@@ -356,6 +361,7 @@ void RayTracing::PrecompileAllVariants()
 	variant("WaterPrepCS.hlsl", "RT_REFLECT_WATER");
 	for (const char* file : { "MaterialCopyCS.hlsl", "ReflectReprojectCS.hlsl", "ReflectShadeCS.hlsl", "ReflectDebugCS.hlsl" })
 		variant(file, "");
+	variant("ReflectReprojectCS.hlsl", "HR_ONE_RULE");  // (stage C) History Reset: One Signal for All Effects on
 	// The point chain's fixed pre-passes (PointV2PassShader's members).
 	variant("PointWideTilesCS.hlsl", "");
 	variant("PointWideTilesCS.hlsl", "PL_TILE_DILATE");
