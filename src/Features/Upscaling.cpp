@@ -671,7 +671,7 @@ void Upscaling::DrawAdvancedSettings()
 		}
 		{
 			const auto up = UpscalingCamera::GetUploadStats();
-			ImGui::TextDisabled("  World camera constants identified: %llu uploads; reads with none identified yet: %llu.", static_cast<unsigned long long>(up.matched),
+			ImGui::TextDisabled("  World camera constants identified: %llu uploads; reads with no identified upload in that frame (given PerFrame as it is, unverified): %llu.", static_cast<unsigned long long>(up.matched),
 				static_cast<unsigned long long>(up.unverifiedReads));
 		}
 		const auto& cr = streamline.cameraRead;

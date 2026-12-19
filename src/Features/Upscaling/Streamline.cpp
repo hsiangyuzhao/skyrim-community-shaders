@@ -1072,7 +1072,7 @@ void Streamline::SubmitFrameConstants()
 		slConstants.cameraAspectRatio = state->screenSize.x / state->screenSize.y;
 	}
 
-	slConstants.cameraFOV = Util::GetVerticalFOVRad();
+	slConstants.cameraFOV = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: the game's FOV setting, as before)
 	slConstants.cameraNear = *globals::game::cameraNear;
 	slConstants.cameraFar = *globals::game::cameraFar;
 

@@ -1,4 +1,5 @@
 #include "TerrainBlending.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "EngineFixes/LandscapeSeamsFix.h"
@@ -267,7 +268,7 @@ void TerrainBlending::Hooks::Main_RenderDepth::thunk(bool a1, bool a2)
 	auto& mainDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
 	auto& zPrepassCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 
-	singleton.averageEyePosition = Util::GetAverageEyePosition();
+	singleton.averageEyePosition = UpscalingCamera::GetWorldCamera().averageEyePosition;  // (54o) the world camera (off: the shadow state's, as before)
 
 	if (shaderCache->IsEnabled()) {
 		mainDepth.depthSRV = singleton.blendedDepthTexture->srv.get();

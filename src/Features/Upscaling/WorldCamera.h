@@ -14,11 +14,12 @@
 // Where the world camera comes from (switch "World Camera" on, the default):
 //  - orientation, projection, position, view data: the engine camera table's entry for the world root camera (SE/AE; the jittered entry,
 //    else the unjittered one);
-//  - the PerFrame copy (`frameBuffer`, the constant buffer every shader reads as FrameBuffer::): the last PerFrame upload whose contents ARE
-//    that camera. Every PerFrame upload is checked against the table at the moment it is made (Globals.cpp CacheFramebuffer ->
-//    NotePerFrameUpload); PerFrame as it is is returned only while it is that camera, so a shadow-cascade or first-person upload is never
-//    handed out. If no upload has matched yet (VR, no table entry), PerFrame as it is, flagged frameBufferVerified = false.
-//  - last frame's view (previousViewInverse): the previous frame's matched upload.
+//  - the PerFrame copy (`frameBuffer`, the constant buffer every shader reads as FrameBuffer::): this frame's last PerFrame upload whose
+//    contents ARE that camera. Every PerFrame upload is checked against the table at the moment it is made (Globals.cpp CacheFramebuffer ->
+//    NotePerFrameUpload): view rotation, unjittered projection and PosAdjust, so a shadow-cascade or first-person upload is never accepted.
+//  - every matched upload is valid only in the frame it was matched in: with no match yet this frame, PerFrame as it is is handed out,
+//    frameBufferVerified = false and counted (status line); a match from an earlier frame is never handed out as this frame's camera;
+//  - last frame's view (previousViewInverse): the matched upload of exactly the frame before (history, labelled as such).
 // Switch off ("Frame Buffer (old)", F11 > Display > Upscaling > Advanced > Camera (A/B)): every field is what its consumers read before 54o
 // (PerFrame as it is, the shadow state's eye position / view data, the root camera node), and singleSource = false tells the few consumers
 // with a local pre-54o read (depth of field's camera node, SSGI's own last-frame view) to keep it.
@@ -51,6 +52,10 @@ namespace UpscalingCamera
 		RE::BSGraphics::ViewData viewData{};
 		/// The eye position (on: posAdjust; off: the shadow state's, Util::GetEyePosition).
 		RE::NiPoint3 eyePosition{};
+		/// The average of the eyes (VR: both; otherwise the eye) (on: posAdjust, VR without a table: PerFrame's two eyes; off: Util::GetAverageEyePosition).
+		RE::NiPoint3 averageEyePosition{};
+		/// Vertical field of view, radians (on: from projectionUnjittered; off: Util::GetVerticalFOVRad, the game's FOV setting).
+		float verticalFovRad = 0.0f;
 		/// The world root camera object (both): its frustum for culling. Its position: rootPosition.
 		RE::NiCamera* rootCamera = nullptr;
 		/// The world root camera's position (on: posAdjust; off: rootCamera->world.translate).

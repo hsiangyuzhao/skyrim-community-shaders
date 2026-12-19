@@ -1703,10 +1703,12 @@ void PhysicalSky::Reset()
 	}
 
 	RE::NiPoint3 posCam = { 0, 0, 0 };
-	if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
-		// (54o, contract "世界相机单一来源") The world camera's position from the one entry (off: the camera node, as before).
-		const auto worldCamera = UpscalingCamera::GetWorldCamera();
-		posCam = worldCamera.singleSource ? worldCamera.eyePosition : cam->cameraRoot->world.translate;
+	// (54o, contract "世界相机单一来源") The world camera's position from the one entry; off: the camera node, as before.
+	if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.singleSource) {
+		posCam = worldCamera.eyePosition;
+		cbData.zCameraPlanet = posCam.z - cbData.zBottom + cbData.rPlanet;
+	} else if (auto cam = RE::PlayerCamera::GetSingleton(); cam && cam->cameraRoot) {
+		posCam = cam->cameraRoot->world.translate;  // switch off: the pre-54o read
 		cbData.zCameraPlanet = posCam.z - cbData.zBottom + cbData.rPlanet;
 	}
 

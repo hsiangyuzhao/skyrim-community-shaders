@@ -143,7 +143,7 @@ void FidelityFX::Present(bool a_useFrameGeneration)
 		dispatchParameters.cameraFar = *globals::game::cameraFar;
 		dispatchParameters.cameraNear = *globals::game::cameraNear;
 
-		dispatchParameters.cameraFovAngleVertical = Util::GetVerticalFOVRad();
+		dispatchParameters.cameraFovAngleVertical = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: as before)
 		dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
 
 		dispatchParameters.frameID = frameID;
@@ -310,7 +310,7 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 		dispatchParameters.enableSharpening = true;
 		dispatchParameters.sharpness = a_sharpness;
 
-		dispatchParameters.cameraFovAngleVertical = Util::GetVerticalFOVRad();
+		dispatchParameters.cameraFovAngleVertical = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: as before)
 		dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
 		dispatchParameters.reset = false;
 		dispatchParameters.preExposure = 1.0f;

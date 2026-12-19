@@ -11,8 +11,8 @@ namespace UpscalingCamera
 	{
 		globals::FrameBufferCache g_upload{};          // the last PerFrame upload that was the world camera
 		std::uint32_t g_uploadFrame = UINT32_MAX;      // State::frameCount of that upload
-		globals::FrameBufferCache g_previousUpload{};  // the matched upload of the frame before
-		bool g_previousValid = false;
+		globals::FrameBufferCache g_previousUpload{};  // the last matched upload of the frame before
+		std::uint32_t g_previousFrame = UINT32_MAX;     // State::frameCount of that one
 		UploadStats g_stats{};
 
 		// Flat (SE/AE) layout of a BSGraphics::State::cameraDataCacheA entry; the ALL build of CommonLib compiles these fields out.
@@ -58,9 +58,17 @@ namespace UpscalingCamera
 			return match;
 		}
 
-		/// A PerFrame copy is the table entry's camera: the same view rotation (PerFrame stores it transposed) and the same PosAdjust.
+		/// A PerFrame copy is the table entry's camera: the same view rotation (PerFrame stores it transposed), the same unjittered projection
+		/// (a first-person or shadow upload at the same pose has another projection) and the same PosAdjust. SE/AE only: the table is not read
+		/// in VR (FindTableEntry), so in VR no upload is ever verified and the eye index never has to be told apart.
 		bool IsCamera(const globals::FrameBufferCache& a_frameBuffer, const CameraStateEntry& a_entry)
 		{
+			const DirectX::SimpleMath::Matrix proj = a_frameBuffer.GetCameraProjUnjittered().Transpose();
+			const auto& tp = a_entry.viewData.projMatrixUnjittered;
+			for (int r = 0; r < 4; ++r)
+				for (int c = 0; c < 4; ++c)
+					if (std::abs(proj.m[r][c] - tp.m[r][c]) > 1e-4f * std::max(1.0f, std::abs(tp.m[r][c])))
+						return false;
 			const DirectX::SimpleMath::Matrix view = a_frameBuffer.GetCameraView().Transpose();
 			const auto& t = a_entry.viewData.viewMat;
 			for (int r = 0; r < 3; ++r)
@@ -115,19 +123,24 @@ namespace UpscalingCamera
 			if (globals::game::shadowState) {
 				camera.viewData = Util::GetCameraData(static_cast<int>(a_eyeIndex));
 				camera.eyePosition = Util::GetEyePosition(static_cast<int>(a_eyeIndex));
+				camera.averageEyePosition = Util::GetAverageEyePosition();
 			}
 			if (camera.rootCamera)
 				camera.rootPosition = camera.rootCamera->world.translate;
+			camera.verticalFovRad = Util::GetVerticalFOVRad();
 			return camera;
 		}
 
 		camera.singleSource = true;
+		const std::uint32_t frame = globals::state->frameCount;
 		const CameraStateEntry* entry = FindTableEntry();
-		// The PerFrame copy: PerFrame as it is while it is the world camera, else the last upload that was.
+		// The PerFrame copy, this frame only: PerFrame as it is while it is the world camera, else this frame's last upload that was. No
+		// upload matched yet this frame (early in the frame, the main menu, VR, no table entry): PerFrame as it is, unverified and counted.
+		// A match from an earlier frame is never handed out.
 		if (entry && IsCamera(globals::game::frameBufferCached, *entry)) {
 			camera.frameBuffer = &globals::game::frameBufferCached;
 			camera.frameBufferVerified = true;
-		} else if (g_uploadFrame != UINT32_MAX) {
+		} else if (g_uploadFrame == frame) {
 			camera.frameBuffer = &g_upload;
 			camera.frameBufferSource = Source::kWorldSnapshot;
 			camera.frameBufferVerified = true;
@@ -136,6 +149,7 @@ namespace UpscalingCamera
 			++g_stats.unverifiedReads;
 		}
 		if (entry) {
+			// The table entry is the current state of the world camera: the same frame as the PerFrame copy chosen above (both "now").
 			// Row-vector matrices: viewProj = view * proj, so proj = view^-1 * viewProj.
 			camera.view = entry->viewData.viewMat;
 			camera.viewInverse = camera.view.Invert();
@@ -150,8 +164,21 @@ namespace UpscalingCamera
 		}
 		camera.eyePosition = ToNi(camera.posAdjust);
 		camera.rootPosition = camera.eyePosition;
-		if (g_previousValid) {
+		if (entry || !REL::Module::IsVR()) {
+			camera.averageEyePosition = camera.eyePosition;
+		} else {
+			// VR without a table: the average of the two eyes of the PerFrame copy, as Util::GetAverageEyePosition averages them.
+			const auto& e0 = camera.frameBuffer->GetCameraPosAdjust(0);
+			const auto& e1 = camera.frameBuffer->GetCameraPosAdjust(1);
+			camera.averageEyePosition = RE::NiPoint3((e0.x + e1.x) * 0.5f, (e0.y + e1.y) * 0.5f, (e0.z + e1.z) * 0.5f);
+		}
+		camera.verticalFovRad = 2.0f * std::atan(1.0f / std::max(std::abs(camera.projectionUnjittered._22), 1e-6f));
+		// Last frame's view: the matched upload of exactly the frame before this one.
+		if (g_previousFrame != UINT32_MAX && frame - g_previousFrame == 1u) {
 			camera.previousViewInverse = g_previousUpload.GetCameraViewInverse(a_eyeIndex).Transpose();
+			camera.previousValid = true;
+		} else if (g_uploadFrame != UINT32_MAX && g_uploadFrame != frame && frame - g_uploadFrame == 1u) {
+			camera.previousViewInverse = g_upload.GetCameraViewInverse(a_eyeIndex).Transpose();  // no upload matched yet this frame
 			camera.previousValid = true;
 		}
 		return camera;
@@ -166,9 +193,9 @@ namespace UpscalingCamera
 			return;
 		const std::uint32_t frame = globals::state->frameCount;
 		if (g_uploadFrame != UINT32_MAX && g_uploadFrame != frame) {
-			// A new frame's first world upload: the last one of the frame before becomes the history (one frame back only).
+			// A new frame's first world upload: the last one of the frame before becomes the history.
 			g_previousUpload = g_upload;
-			g_previousValid = frame - g_uploadFrame == 1u;
+			g_previousFrame = g_uploadFrame;
 		}
 		g_upload = globals::game::frameBufferCached;
 		g_uploadFrame = frame;
