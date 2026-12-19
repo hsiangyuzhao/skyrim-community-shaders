@@ -19,6 +19,8 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/RayTracing.h"
+#include "Features/TerrainBlending.h"
 #include "Features/VolumetricShadows.h"
 #include "Globals.h"
 #include "Menu.h"
@@ -26,6 +28,7 @@
 #include "Util.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/OcclusionOwners.h"
 #include "Utils/PerfOptions.h"
 #include "Utils/UI.h"
 #include "Utils/WaterReflections.h"
@@ -415,6 +418,8 @@ namespace Batch39Engine
 			flags |= ShaderFlag::SharpContactBaseFilter;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
+		// (A1) Direct-light occlusion owners (bits 20 - 25, OcclusionOwners.h).
+		flags |= OcclusionOwners::ShaderFlags();
 		return flags;
 	}
 
@@ -773,4 +778,25 @@ namespace Batch39Engine
 
 		ImGui::TreePop();
 	}
+}
+
+std::uint32_t OcclusionOwners::ShaderFlags()
+{
+	// (A1) Each switch only where the feature it acts with is loaded (TerrainBlending for item 8, Ray Tracing for items 3 / 4); items 2, 6
+	// and 7 are material / engine-light rules that hold with or without Ray Tracing.
+	const auto& s = settings;
+	std::uint32_t bits = 0;
+	if (s.SpecularAA)
+		bits |= Bit::SpecularAA;
+	if (s.CharLightNoTexture)
+		bits |= Bit::CharLightNoTexture;
+	if (s.BuriedTerrainNormal && globals::features::terrainBlending.loaded)
+		bits |= Bit::BuriedTerrainNormal;
+	if (s.TerrainShadowRt && globals::features::rayTracing.loaded)
+		bits |= Bit::TerrainShadowRt;
+	if (s.ForwardSunOwner && globals::features::rayTracing.loaded)
+		bits |= Bit::ForwardSunOwner;
+	if (s.MicroShadows)
+		bits |= Bit::MicroShadows;
+	return bits;
 }

@@ -34,6 +34,7 @@
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
+#include "Utils/OcclusionOwners.h"  // (A1)
 #include "Utils/WaterReflections.h"
 #include "Features/RayTracing/Internal.h"
 
@@ -473,6 +474,16 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.HairOwnRays = read("HairOwnRays", defaults.HairOwnRays);  // (53aj)
 		settings.KeepCharactersInSunMap = read("KeepCharactersInSunMap", defaults.KeepCharactersInSunMap);
 		settings.SssSkipRtCasters = read("SssSkipRtCasters", defaults.SssSkipRtCasters);  // (54n F) new key, default on
+		// (A1) Direct-light occlusion owners drawn on the Ambient Occlusion and Sun Shadows pages (OcclusionOwners.h); new keys.
+		{
+			const OcclusionOwners::Settings ownerDefaults{};
+			auto& owners = OcclusionOwners::settings;
+			owners.AoRtOwnsDirect = read("A1AoRtOwnsDirect", ownerDefaults.AoRtOwnsDirect);
+			owners.MicroShadows = read("A1MicroShadows", ownerDefaults.MicroShadows);
+			owners.TerrainShadowRt = read("A1TerrainShadowRt", ownerDefaults.TerrainShadowRt);
+			owners.ForwardSunOwner = read("A1ForwardSunOwner", ownerDefaults.ForwardSunOwner);
+			owners.ContactOnlyFollowsSkip = read("A1ContactOnlyFollowsSkip", ownerDefaults.ContactOnlyFollowsSkip);
+		}
 		settings.PointBodyClothMark = read("PointBodyClothMark", defaults.PointBodyClothMark);
 		// (53ac) the shared Visibility rules
 		settings.VisReferenceRules = read("VisReferenceRules", defaults.VisReferenceRules);
@@ -802,6 +813,11 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["HairOwnRays"] = settings.HairOwnRays;  // (53aj)
 	o_json["KeepCharactersInSunMap"] = settings.KeepCharactersInSunMap;
 	o_json["SssSkipRtCasters"] = settings.SssSkipRtCasters;  // (54n F)
+	o_json["A1AoRtOwnsDirect"] = OcclusionOwners::settings.AoRtOwnsDirect;  // (A1)
+	o_json["A1MicroShadows"] = OcclusionOwners::settings.MicroShadows;
+	o_json["A1TerrainShadowRt"] = OcclusionOwners::settings.TerrainShadowRt;
+	o_json["A1ForwardSunOwner"] = OcclusionOwners::settings.ForwardSunOwner;
+	o_json["A1ContactOnlyFollowsSkip"] = OcclusionOwners::settings.ContactOnlyFollowsSkip;
 	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
 	o_json["VisReferenceRules"] = settings.VisReferenceRules;  // (53ac)
 	o_json["VisNoGate"] = settings.VisNoGate;
@@ -934,6 +950,16 @@ void RayTracing::SaveSettings(json& o_json)
 void RayTracing::RestoreDefaultSettings()
 {
 	settings = {};
+	{
+		// (A1) the RT-page owner switches back to their defaults (the other OcclusionOwners switches belong to their own pages)
+		const OcclusionOwners::Settings ownerDefaults{};
+		auto& owners = OcclusionOwners::settings;
+		owners.AoRtOwnsDirect = ownerDefaults.AoRtOwnsDirect;
+		owners.MicroShadows = ownerDefaults.MicroShadows;
+		owners.TerrainShadowRt = ownerDefaults.TerrainShadowRt;
+		owners.ForwardSunOwner = ownerDefaults.ForwardSunOwner;
+		owners.ContactOnlyFollowsSkip = ownerDefaults.ContactOnlyFollowsSkip;
+	}
 	debugView = DebugView::Off;
 	aoDebugView = AODebugView::Off;
 	rrSeenEpoch = RRRoute::kNeverSeen;  // (53ad) the defaults follow the global RR route

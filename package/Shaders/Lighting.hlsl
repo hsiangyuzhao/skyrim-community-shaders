@@ -366,6 +366,24 @@ VS_OUTPUT main(VS_INPUT input)
 
 typedef VS_OUTPUT PS_INPUT;
 
+// (A1, stage A line 1) Runtime switches of the direct-light occlusion batch: bits of the existing SharedData::Batch39Flags word
+// (Batch39Engine::ShaderFlag::A1*, no SharedData layout change). Every bit clear = the 54n shading.
+static const uint kA1FlagSpecularAA = 1u << 20;           // item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019)
+static const uint kA1FlagCharLightNoTexture = 1u << 21;   // item 7: official #3215
+static const uint kA1FlagBuriedTerrainNormal = 1u << 22;  // item 8: official #3010 (normal half)
+static const uint kA1FlagTerrainShadowRt = 1u << 23;      // item 3: inside the traced area min(RT, heightmap) instead of the product
+static const uint kA1FlagForwardSunOwner = 1u << 24;      // item 4: one sun estimator per forward receiver class
+
+/// (A1 item 6) A perceptual roughness widened by the specular-AA variance (alpha = r^2; alpha^2 + var). var 0 = r exactly.
+float A1SpecAARoughness(float a_roughness, float a_var)
+{
+	return a_var > 0.0 ? max(a_roughness, min(sqrt(sqrt(a_roughness * a_roughness * a_roughness * a_roughness + a_var)), 1.0)) : a_roughness;
+}
+
+#if defined(TERRAIN_BLENDING)
+// (A1 item 8, official #3010) Terrain Blending is loaded; objects keep this after the undef below (they only need to know it runs).
+#	define TERRAIN_BLENDING_OBJECTS
+#endif
 #if !defined(LANDSCAPE)
 #	undef TERRAIN_BLENDING
 #endif

@@ -1,0 +1,48 @@
+#pragma once
+
+#include <cstdint>
+
+/**
+ * @brief (A1, stage A line 1, principle 1) Who darkens direct light: one owner per lighting term.
+ *
+ * One switch per item; every switch off = the 54n picture (the shaders keep the old path verbatim behind each bit / define).
+ * Report: reviews\a1-occlusion-report.md. Where each switch is drawn and saved:
+ *  - AoRtOwnsDirect (item 1), MicroShadows (item 2): F11 > Ray Tracing > Ambient Occlusion (RayTracing JSON).
+ *  - TerrainShadowRt (item 3), ForwardSunOwner (item 4), ContactOnlyFollowsSkip (item 5): F11 > Ray Tracing > Sun Shadows > Advanced
+ *    (RayTracing JSON).
+ *  - SpecularAA (item 6): F11 > Materials > Extended Materials (its JSON).
+ *  - CharLightNoTexture (item 7): F11 > Characters > Skin (its JSON).
+ *  - BuriedTerrainNormal (item 8): F11 > Landscape & Textures > Terrain Blending (its JSON).
+ * The Lighting-side items travel as bits of the existing SharedData::Batch39Flags word (Batch39Engine::ShaderFlags), no SharedData
+ * layout change: Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows. Item 1 / 2's composite part is a DeferredCompositeCS variant
+ * (RT_AO_DIRECT_OWNER, precompiled with the other composite variants); item 5 is C++ only.
+ */
+namespace OcclusionOwners
+{
+	struct Settings
+	{
+		bool AoRtOwnsDirect = true;          ///< item 1: AO no longer darkens direct light where Ray Tracing answers its visibility
+		bool MicroShadows = true;            ///< item 2: sub-RT occlusion (material AO, contact AO) as directional micro-shadows on direct light
+		bool TerrainShadowRt = true;         ///< item 3: inside RT's sun area min(RT mask, heightmap shadow) instead of the product
+		bool ForwardSunOwner = false;        ///< item 4: one sun estimator per forward receiver class (hair / eyes / other)
+		bool ContactOnlyFollowsSkip = true;  ///< item 5: Volumetric Shadows' Contact Only follows Skip Ray-Traced Casters (no RT slider)
+		bool SpecularAA = false;             ///< item 6: base-material specular AA (Tokuyoshi & Kaplanyan 2019); default off until the A/B
+		bool CharLightNoTexture = true;      ///< item 7: official #3215, the character light ignores the leftover t11 texture
+		bool BuriedTerrainNormal = true;     ///< item 8: official #3010 (normal half), buried parts lit like the ground
+	};
+	inline Settings settings;
+
+	/// Batch39Flags bits (Lighting.hlsl kA1Flag*, PBR.hlsli kA1FlagMicroShadows). Bits 20 - 25 of that word; 0 - 14 are Batch39Engine's own.
+	namespace Bit
+	{
+		inline constexpr std::uint32_t SpecularAA = 1u << 20;
+		inline constexpr std::uint32_t CharLightNoTexture = 1u << 21;
+		inline constexpr std::uint32_t BuriedTerrainNormal = 1u << 22;
+		inline constexpr std::uint32_t TerrainShadowRt = 1u << 23;
+		inline constexpr std::uint32_t ForwardSunOwner = 1u << 24;
+		inline constexpr std::uint32_t MicroShadows = 1u << 25;
+	}
+
+	/// The bits of this frame (Batch39Engine::ShaderFlags): each switch, where the feature it needs is loaded.
+	std::uint32_t ShaderFlags();
+}
