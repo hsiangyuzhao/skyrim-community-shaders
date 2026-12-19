@@ -376,6 +376,13 @@ namespace RayProbe
 					else
 						lines.push_back(std::format("    horizon: lit side by the smooth normal, N.L = {:.3f}{}: the ray decides", nlSmooth, shadeText));
 				}
+				// (54p item 5) Skin Facing From the Normal Map (words 54 - 56): the horizon above already shows its decision (status "into" = no ray).
+				if ((w.U(L + 54) & 1u) != 0u) {
+					const bool ran = (w.U(L + 54) & 2u) != 0u;
+					s["skinFacingFromNormalMap"] = { { "ran", ran }, { "releaseDistance", w.F(L + 55) }, { "smoothDotShading", w.F(L + 56) } };
+					lines.push_back(ran ? std::format("    skin facing from the normal map: runs here (no ray only where both normals face away; own-skin hits nearer than {:.2f} u released)", w.F(L + 55)) :
+										  std::string("    skin facing from the normal map: not at this pixel"));
+				}
 				if (status & kStatusSoftTerm) {  // (54n D1)
 					s["softTerminatorFactor"] = w.F(L + 51);
 					lines.push_back(std::format("    soft terminator (Chiang 2019): the sample's lit share x {:.3f}", w.F(L + 51)));
@@ -549,6 +556,11 @@ namespace RayProbe
 						lines.push_back("  horizon: old rules (no smooth-normal horizon)");
 					else if (!horizon)
 						lines.push_back("  horizon: none (the receiver has no smooth normal)");
+					else if ((w.U(S + 58) & 2u) != 0u && (nlSmooth <= 0.0f) != (nlShade <= 0.0f))  // (54p item 5) the two normals disagree: the rays decide
+						lines.push_back(std::format("  horizon: smooth N.L = {:.3f} and shading N.L = {:.3f} disagree: the rays decide (Skin Facing From the Normal Map)", nlSmooth, nlShade));
+					else if ((w.U(S + 58) & 2u) != 0u && nlSmooth <= 0.0f)
+						lines.push_back(std::format("  horizon: dark side by both the smooth normal (N.L = {:.3f}) and the normal map (N.L = {:.3f}), no ray ({} of {} rays decided this way)",
+							nlSmooth, nlShade, w.U(S + 57), w.U(S + 14)));
 					else if (nlSmooth <= 0.0f)
 						lines.push_back(std::format("  horizon: dark side by the smooth normal, N.L = {:.3f}, no ray ({} of {} rays decided this way){}", nlSmooth, w.U(S + 57),
 							w.U(S + 14), haveNsh ? std::format("; shading N.L = {:.3f}", nlShade) : std::string()));
@@ -562,6 +574,19 @@ namespace RayProbe
 					if ((f56 & 1u) != 0u)
 						lines.push_back(std::format("  soft terminator (Chiang 2019): {}", !haveNsh ? std::string("no shading normal at this pixel this frame (hard edge kept)") :
 							std::format("shading normal {}, visibility x {:.3f}", VecText(nsh), soft)));
+					// (54p item 5) Skin Facing From the Normal Map (words 58 - 60).
+					{
+						const std::uint32_t f58 = w.U(S + 58);
+						const float cosNs = w.F(S + 59), release = w.F(S + 60);
+						sun["skinFacingFromNormalMap"] = { { "switchReachedKernel", (f58 & 1u) != 0u }, { "ran", (f58 & 2u) != 0u }, { "skinMark", (f58 & 4u) != 0u },
+							{ "smoothDotShading", cosNs }, { "releaseDistance", release } };
+						if ((f58 & 1u) != 0u)
+							lines.push_back((f58 & 2u) != 0u ?
+								std::format("  skin facing from the normal map: runs here; smooth vs shading normal {:.1f} degrees, own-skin hits nearer than {:.2f} u on the same stretch of skin released; soft terminator not applied",
+									std::acos(std::clamp(cosNs, -1.0f, 1.0f)) * 57.29578f, release) :
+								std::format("  skin facing from the normal map: not at this pixel ({})", (f58 & 4u) == 0u ? "no skin mark" :
+									!haveNsh ? "no shading normal" : "not an opaque traced skin triangle with a surface record, or the normals more than 87 degrees apart"));
+					}
 				}
 			} else {
 				lines.push_back("SUN -- not traced (no sun this frame: the trace ran for the RT Geometry view only)");

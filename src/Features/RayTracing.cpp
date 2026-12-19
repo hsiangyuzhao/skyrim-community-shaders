@@ -70,6 +70,7 @@ namespace
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kPatternRoSheet = 256u, kPatternRoTrust = 512u, kPatternRoSmooth = 1024u;  // (fix54m) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSheet / kRoFixTrust << 8
 	constexpr std::uint32_t kPatternSoftTerm = 2048u;  // (54n D1) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSoftTerm << 8 (Backend::ShadeNormalsRead)
+	constexpr std::uint32_t kPatternSkinMap = 4096u;   // (54p item 5) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSkinMap << 8 (Backend::ShadeNormalsRead)
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
@@ -4192,7 +4193,8 @@ void RayTracing::RunFrame()
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u) |
 	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
 	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) |
-	                                  (SoftTerminatorWhyNot() == nullptr && !sigmaMode ? kPatternSoftTerm : 0u);  // (fix54m); (54n D1) not on the SIGMA route (its penumbra input is lit / shadowed)
+	                                  (SoftTerminatorWhyNot() == nullptr && !sigmaMode ? kPatternSoftTerm : 0u) |  // (fix54m); (54n D1) not on the SIGMA route (its penumbra input is lit / shadowed)
+	                                  (SkinMapSend() ? kPatternSkinMap : 0u);  // (54p item 5) every route: it changes ray verdicts only
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
 	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
@@ -5907,6 +5909,25 @@ const char* RayTracing::SoftTerminatorWhyNot() const
 	return nullptr;
 }
 
+const char* RayTracing::SkinMapWhyNot() const
+{
+	if (!settings.NewRuleSkinNormalMap)
+		return "off";
+	if (!NewRayStart())
+		return "the new rules' Ray Start (R1) is not in effect";
+	if (!aoSmoothFault.empty())
+		return "the shading normal prep failed this session (RTAO: Smooth Normals fault)";
+	return nullptr;
+}
+
+bool RayTracing::SkinMapSend()
+{
+	if (SkinMapWhyNot() != nullptr)
+		return false;
+	skinMapSentFrame = globals::state->frameCount;
+	return true;
+}
+
 bool RayTracing::EarlyNormalPrepPossible(std::uint32_t a_width, std::uint32_t a_height)
 {
 	// (47u) Start Sun Trace Earlier: the normal prep may go behind the ready signal only when its "last frame's depth" can come from the
@@ -6056,7 +6077,8 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (48d) Also for the reflection rays alone (RTAO off): the prep (RT_REFLECT variant) then writes only their input.
 	// (54n D1) Soft Terminator on Characters: the sun / point traces read the prep's shading normals, so the prep runs (also without RTAO and
 	// reflections) and never behind the ready signal (those traces start at it).
-	softWantedThisFrame = SoftTerminatorWhyNot() == nullptr;
+	// (54p item 5) Skin Facing From the Normal Map reads the same shading normals.
+	softWantedThisFrame = SoftTerminatorWhyNot() == nullptr || SkinMapWhyNot() == nullptr;
 	softNormalsThisFrame = false;
 	if (a_input.ao || reflectWantedThisFrame || softWantedThisFrame) {
 		const bool possible = !softWantedThisFrame && EarlyNormalPrepPossible(a_width, a_height);
@@ -7172,7 +7194,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		if (NewRayStart())  // (fix54m) the R1 world-receiver fixes of the point kernel
 			bits |= (settings.NewRuleOwnSheet ? RayTracingFamilies::kFamRoSheet : 0u) | (settings.NewRuleTrustTriangle ? RayTracingFamilies::kFamRoTrust : 0u) |
 			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u) |
-			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u);  // (fix54m F4); (54n D1)
+			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u) |  // (fix54m F4); (54n D1)
+			        (SkinMapSend() ? RayTracingFamilies::kFamSkinMap : 0u);  // (54p item 5)
 		if (pointR6ThisFrame)
 			bits |= RayTracingFamilies::kFamLightSelection;
 		std::memset(pointFamilies.data(), 0, 64);

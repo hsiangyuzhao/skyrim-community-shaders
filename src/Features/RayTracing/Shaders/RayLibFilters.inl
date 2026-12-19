@@ -1060,7 +1060,11 @@
 #	if RL_PART == RL_P_PROLOGUE
 	const uint ownKey = RecvIsCharacter(r) ? (r.code & 0xFFFFFFu) : 0u;
 	const bool closest = (a_rules & kVisClosest) != 0u;
+#if defined(VIS_SKIN_MAP)
+	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u && !SkinMapActive();  // (54p item 5) replaced by SkinMapReleases there
+#else
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u;
+#endif
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
 	g_visLayers = 0u;  // (R3 / R4)
@@ -1088,6 +1092,16 @@
 		}
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
+#if defined(VIS_SKIN_MAP)
+		// (54p item 5) Skin Facing From the Normal Map: the receiver's own skin shape within the disagreement's release distance (Visibility.hlsli).
+		[branch] if (blocks && own &&
+					 SkinMapReleases(r, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+						 q.CandidateTriangleFrontFace(), t))
+		{
+			DBG_CAND(q, kVerdictRejected, VIS_RULE_SKIN_MAP);
+			continue;
+		}
+#endif
 		[branch] if (blocks && own && nearRelease && t < kVisNearReleaseT)
 		{
 			// SC51 (53ai): the receiver's own sheet within the facet scale; settled by the reference (spec-r1-r2 section 7.5).

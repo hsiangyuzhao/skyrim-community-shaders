@@ -109,6 +109,7 @@ static const float kFirstPersonNear = 96.0;
 #	include "DebugTools.hlsli"
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside  // (53ac) Visibility.hlsli
 #	define VIS_RULE_NEAR kRuleNear  // (53ai) Visibility.hlsli
+#	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5) Visibility.hlsli
 static bool g_dbgProbePx = false;
 void DbgSunStore(uint a_word, uint a_value)
 {
@@ -350,6 +351,9 @@ ByteAddressBuffer CharSurfaceTable : register(t7);
 #	if !defined(RT_ALPHA)
 #		define RECV_CUT_SOLID
 #	endif
+#	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
+#		define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
+#	endif
 #	include "Visibility.hlsli"
 static float3 g_sunCharOrigin = 0.0;  // (R1) the character ray's start (SunOrigin)
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
@@ -360,12 +364,17 @@ static float3 g_sunP = 0.0, g_sunNearOrigin = 0.0;  // (53ao) the receiving poin
 // (54n D1) Soft Terminator on Characters: the shading normal (Backend kDynAONormal: RTAO's normal prep, packed; a null view reads 0: none).
 Texture2D<float> ShadeNormal : register(t10);
 /// The pixel's soft-terminator factor (1 = not applied) and the shading normal it used (0 = none). Only a character receiver with a horizon.
+/// (54p item 5) Not on a receiver the Skin Facing rule runs at (the normal map, not the smooth normal, is its surface there).
 float SunSoftTerm(int2 a_p, float3 a_l, out float3 o_nsh)
 {
 	o_nsh = float3(0.0, 0.0, 0.0);
 	[branch] if ((g_roFix & kRoFixSoftTerm) == 0u || (g_visAy & kRulesRayStart) == 0u || !RecvHasHorizon(g_sunRecv))
 		return 1.0;
 	o_nsh = VisShadeNormalDecode(asuint(ShadeNormal[a_p]));
+	[branch] if (SkinMapActive())
+	{
+		return 1.0;
+	}
 	return any(o_nsh != 0.0) ? VisSoftTerminator(g_sunRecv.ns, o_nsh, a_l) : 1.0;
 }
 #	endif
@@ -572,7 +581,7 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 #if defined(RT_CHARACTERS)
 	// (R1) The horizon: a sample below the receiver's smooth tangent plane is blocked by the surface itself, at its start.
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;
-	[branch] if (newRules && RecvHasHorizon(g_sunRecv) && dot(g_sunRecv.ns, dir) <= 0.0)
+	[branch] if (newRules && VisHorizonBlocks(g_sunRecv, dir))  // (54p item 5) the one horizon test (Visibility.hlsli)
 	{
 #	if defined(SUN_DEBUG)
 		g_dbgHorizonRays += 1u;  // (54n D2)
@@ -898,7 +907,7 @@ groupshared float gsT[64];
 	const bool closestFirst = blockerDist && (flags & kFlagBlockerEdges) == 0u;
 	const uint patternBits = asuint(C.Extra.w);
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
-	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm);  // (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
+	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
 #if defined(SUN_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header).
@@ -989,6 +998,13 @@ groupshared float gsT[64];
 				g_sunRecv = ReceiverAt(P, V, Nd, dist, firstPerson && charTable ? kNpcMask : kAllCharacters, dist * C.RenderSize.w * 1.2,
 					(g_visAy & kRulesMarks) != 0u && (asuint(dm) & 3u) != 0u, recvRays);
 				VisSetPixelSeed(uint2(p), frame);
+#	if defined(VIS_SKIN_MAP)
+				// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
+				[branch] if ((g_roFix & kRoFixSkinMap) != 0u)
+				{
+					SkinMapBegin(g_sunRecv, (g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u, VisShadeNormalDecode(asuint(ShadeNormal[p])));
+				}
+#	endif
 			}
 			// The view model sits in the camera: inside the player's own bounds.
 			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kFirstPersonNear;
@@ -1440,6 +1456,12 @@ groupshared float gsT[64];
 		DbgSunStore(56u, ((g_roFix & kRoFixSoftTerm) != 0u ? 1u : 0u) | (any(dbgNsh != 0.0) ? 2u : 0u) | ((g_visAy & kRulesRayStart) != 0u ? 4u : 0u) |
 			(RecvHasHorizon(g_sunRecv) ? 8u : 0u) | (g_sunRecv.smooth << 8u));
 		DbgSunStore(57u, g_dbgHorizonRays);
+		// (54p item 5) Skin Facing From the Normal Map (words 58 - 60): 58 bit 0 the switch reached the kernel, bit 1 the rule ran at this pixel, bit 2
+		// the skin mark; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
+		DbgSunStore(58u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) |
+			(((g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u) ? 4u : 0u));
+		DbgSunStore(59u, asuint(g_skinMapCos));
+		DbgSunStore(60u, asuint(g_skinMapT));
 #	endif
 		DbgSunStore(0u, kProbeMagic);
 		DbgSunStore(1u, DbgTable.Load(kDbgWordSerial * 4u));

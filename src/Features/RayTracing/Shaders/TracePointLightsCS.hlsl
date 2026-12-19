@@ -154,6 +154,7 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 		DbgHeaderStore3(84u, ns)
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside
 #	define VIS_RULE_NEAR kRuleNear  // (53ai)
+#	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5)
 #else
 #	define DBG_CAND(q, verdict, rule)
 #	define DBG_AFTER(q, logOpaque)
@@ -575,6 +576,9 @@ ByteAddressBuffer WorldSurfIndex : register(t16);
 #	define RO_WORLD_SURF
 #endif
 // (53ac) The shared character / surface visibility rules (receiver probe, smooth start, own-body verdict).
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)
+#	define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
+#endif
 #include "Visibility.hlsli"
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 // (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
@@ -986,7 +990,8 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		dirO = LO / max(lenO, 1e-3);
 		tMaxO = lenO - asfloat(src.Info.y);
 	}
-	const bool below = (RecvHasHorizon(recv) && dot(recv.ns, dirO) <= 0.0) || (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, dir) <= 0.0);
+	const bool below = VisHorizonBlocks(recv, dirO) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
+	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, dir) <= 0.0);
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, origin);
 	DbgLightStore3(5u, origin - P);
@@ -1099,7 +1104,8 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	// the lit part. A full shadow stays full; a lit or partly lit sample becomes a partial shadow (tHit 0 when it was lit: a property of the receiving
 	// point, not of a blocker). Below the horizon the sample stays dark without a ray (G = 0 there as well: continuous).
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)  // (the old variants' DXIL stays as 54m: the R6 remainder reaches SlotRayNew there too)
-	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0))
+	// (54p item 5) Not on a receiver the Skin Facing rule runs at (Visibility.hlsli SkinMapBegin: the normal map is its surface there).
+	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0) && !SkinMapActive())
 	{
 		const float soft = VisSoftTerminator(recv.ns, g_shadeN, dirO);
 		[branch] if (soft < 1.0)
@@ -1126,6 +1132,9 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 #if defined(PL_DEBUG)
 	DbgLightStore(52u, asuint(dot(recv.ns, dirO)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
 	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, dirO) : -2.0));  // the shading normal's N.L (-2: none read)
+	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u));  // (54p item 5) bit 0 the Skin Facing switch reached the kernel, bit 1 it runs at this pixel
+	DbgLightStore(55u, asuint(g_skinMapT));  // (54p item 5) its release distance (dot(Ns, Nsh): word 56)
+	DbgLightStore(56u, asuint(g_skinMapCos));
 	if (below && g_dbgPix) {
 		g_dbgHit = true;
 		g_dbgHitClass = kPartNoRay;
@@ -1812,7 +1821,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_visAy = PointRulesWord();  // (53ay) (D9-56) the variant's rules
 	g_visAz = (g_visAy >> 5u) & 3u;  // (53az)
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm);  // (fix54m) 0 in the old variants; (54n D1) + bit 15
+	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (fix54m) 0 in the old variants; (54n D1) + bit 15; (54p item 5) + bit 16
 #else
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
 #endif
@@ -1975,7 +1984,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[unroll] for (uint dl = 0u; dl < kProbeLights; ++dl)
 		{
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords) * 4u, 0u);  // no light in this record (yet)
-			[unroll] for (uint dw = 51u; dw <= 53u; ++dw)  // (54n D2) the soft terminator / horizon words: none until a new-rules sample writes them
+			[unroll] for (uint dw = 51u; dw <= 56u; ++dw)  // (54p item 5) + 54 - 56; (54n D2) the soft terminator / horizon words: none until a new-rules sample writes them
 				DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + dw) * 4u, 0u);
 			DbgProbe.Store((kProbeLightBase + dl * kProbeLightWords + 1u) * 4u, 0u);
 		}
@@ -2007,7 +2016,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 	// (54n D1) Soft Terminator on Characters: the pixel's shading normal (applied only to character receivers with a horizon, SlotRayNew).
-	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u)
+	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u)  // (54p item 5) the Skin Facing rule reads it too
 	{
 		g_shadeN = VisShadeNormalDecode(asuint(ShadeNormal[p]));
 	}
@@ -2088,6 +2097,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w,
 				(g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, bodyProbeRays);
 		}
+#if defined(VIS_SKIN_MAP)
+		// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
+		[branch] if ((g_roFix & kRoFixSkinMap) != 0u)
+		{
+			SkinMapBegin(recv, (g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 1u) != 0u, g_shadeN);
+		}
+#endif
 		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kFirstPersonNear;  // it sits in the camera: inside the player's bounds
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}

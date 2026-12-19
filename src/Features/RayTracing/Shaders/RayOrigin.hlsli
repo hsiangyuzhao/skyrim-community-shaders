@@ -59,6 +59,9 @@ static const uint kRoFixSmooth = 4u;  // (F4) "Ray Start: Smooth Start on World 
 // (54n D1) "Ray Start: Soft Terminator on Characters (Chiang 2019)": a character receiver with a horizon (smooth 1 / 2) takes the bump-terminator
 // shadowing term of its shading normal against its smooth normal (Visibility.hlsli VisSoftTerminator). Sun: Extra.w bit 11; points: family bit 15.
 static const uint kRoFixSoftTerm = 8u;
+// (54p item 5) "Ray Start: Skin Facing From the Normal Map": character skin with a normal map takes its facing from the normal map and releases its own
+// skin shape's hits within a distance set by the coarse / normal-map disagreement (Visibility.hlsli SkinMapBegin). Sun: Extra.w bit 12; points: family bit 16.
+static const uint kRoFixSkinMap = 16u;
 static const float kRoSmoothReach = 64.0;  // (F4) the smooth start looks up blocks up to this x the own tolerance (rays down to ~1 degree off the facet)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two

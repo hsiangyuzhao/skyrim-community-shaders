@@ -512,6 +512,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleTrustTriangle = read("NewRuleTrustTriangle", defaults.NewRuleTrustTriangle);
 		settings.NewRuleSmoothWorld = read("NewRuleSmoothWorld", defaults.NewRuleSmoothWorld);  // (fix54m F4)
 		settings.NewRuleSoftTerminator = read("NewRuleSoftTerminator", defaults.NewRuleSoftTerminator);  // (54n D1)
+		settings.NewRuleSkinNormalMap = read("NewRuleSkinNormalMap", defaults.NewRuleSkinNormalMap);  // (54p item 5)
 		settings.NewRuleHair = read("NewRuleHair", defaults.NewRuleHair);  // (R3 / R4)
 		settings.NewRuleClothing = read("NewRuleClothing", defaults.NewRuleClothing);
 		settings.NewRuleLightSelection = read("NewRuleLightSelection", defaults.NewRuleLightSelection);  // (R6 - R8)
@@ -839,6 +840,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleTrustTriangle"] = settings.NewRuleTrustTriangle;
 	o_json["NewRuleSmoothWorld"] = settings.NewRuleSmoothWorld;  // (fix54m F4)
 	o_json["NewRuleSoftTerminator"] = settings.NewRuleSoftTerminator;  // (54n D1)
+	o_json["NewRuleSkinNormalMap"] = settings.NewRuleSkinNormalMap;  // (54p item 5)
 	o_json["NewRuleHair"] = settings.NewRuleHair;  // (R3 / R4)
 	o_json["NewRuleClothing"] = settings.NewRuleClothing;
 	o_json["NewRuleLightSelection"] = settings.NewRuleLightSelection;  // (R6 - R8)
