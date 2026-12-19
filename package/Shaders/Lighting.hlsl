@@ -4071,6 +4071,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		// (53p) Own RT Shadow Only: the screen mask only where this fragment is the masked surface itself (its own depth within 0.25 + 0.05 %),
 		// so hair 1 - 6 units in front of the back takes the cascades at its own position instead of the back's traced shadow.
 		const float sunOwnDepth = SharedData::GetScreenDepth(input.Position.z);
+		// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 24, default off). The 53h-53w chain chose among four
+		// estimators by the depth gap (own hair ray / the mask of the surface behind / the map at the fragment / a max of four taps of the
+		// surface behind). On, each receiver class has one owner, decided by what it is rather than how far it floats (the receiver-class
+		// rule of RT spec 5.2; precedent: per-receiver-type visibility, e.g. UE Hair Strands' own hair shadowing and the MetaHuman eye
+		// occlusion layer): a ray from the fragment itself (its own hair ray, or the screen mask where it IS the depth surface, i.e. traced
+		// from its own position), else the shadow map at its own position. Eyes alone keep the surface-behind answer, because the brow and
+		// lid shadow is a character caster no map holds; hair never borrows the scalp's mask (the 53w stripe mismatch); glass and other
+		// forward surfaces take the map. Off: the 54n chain (Own RT Shadow Only / Shadow of the Surface Just Behind as set).
+		const bool a1ForwardOwner = (SharedData::Batch39Flags & kA1FlagForwardSunOwner) != 0;
+#		if defined(EYE)
+		const bool a1EyeReceiver = true;
+#		else
+		const bool a1EyeReceiver = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
+#		endif
+		const bool a1OwnDepthTest = a1ForwardOwner || (LightLimitFix::StrictFlags & 4u) != 0;
+		const bool a1BorrowBehind = a1ForwardOwner ? a1EyeReceiver : ((LightLimitFix::StrictFlags & 12u) == 12u);
 		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
 		float hairSunVisibility;
 #if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
@@ -4081,7 +4097,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			shadowColor.x = hairSunVisibility;
 		}
-		else [branch] if ((LightLimitFix::StrictFlags & 4u) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
+		else [branch] if (a1OwnDepthTest ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
 			const float sunMaskHere = shadowColor.x;  // (53w) the screen mask at this pixel: the surface behind
 #		if defined(VOLUMETRIC_SHADOWS)
@@ -4099,7 +4115,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// it and four taps at +-min(gap, 6) units around it on that surface (a hair card's own stripe shadow on the skin is not copied),
 			// full weight within 4 units, none past 12: the cascades cannot hold a brow's shadow on an eye (bias, texel size; the Soft Sun
 			// Shadow on Forward Objects VSM is 256 - 512 texels, blurred). Precedent: screen-space / contact shadows for what shadow maps miss.
-			[branch] if ((LightLimitFix::StrictFlags & 12u) == 12u)
+			[branch] if (a1BorrowBehind)
 			{
 				const float sunGap = sceneDepth - sunOwnDepth;
 				const float sunNearby = 1.0 - smoothstep(4.0, 12.0, sunGap);
@@ -4207,8 +4223,33 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif  // defined(EMAT) && (defined(SKINNED) || !defined(MODELSPACENORMALS))
 
-	if (dirShadow != 0.0 && (inWorld || inReflection))
+	if (dirShadow != 0.0 && (inWorld || inReflection)) {
 		dirShadow *= ShadowSampling::GetWorldShadow(input.WorldPosition.xyz, FrameBuffer::CameraPosAdjust[eyeIndex].xyz, eyeIndex);
+#	if defined(DEFERRED) && defined(LIGHT_LIMIT_FIX) && defined(TERRAIN_SHADOWS)
+		// (A1 item 3) "Terrain Shadows: Ray Tracing Owns the Traced Area" (Batch39Flags bit 23): inside Ray Tracing's sun area the screen
+		// mask m already holds the landscape's shadow (CasterFilter keeps landscape out of the cascades there and the rays hit it), and the
+		// heightmap shadow t multiplied it a second time (a wider, darker band at every ridge). There the pair is combined as min(m, t), the
+		// rule CombineCS already uses for Screen Space Shadows (each occluder counted once; the heightmap still darkens with the far LOD
+		// terrain the rays cannot see); m x t outside, blended over the hand-off band and the post-load fade exactly as CombineCS blends
+		// the mask. Here m was applied above (dirLightColorMultiplier) and t inside GetWorldShadow, so the factor is 1 / max(m, t).
+		// Only where m is this frame's ray-traced mask: deferred pixels with the engine sun mask, Ray Tracing having written it.
+		[branch] if ((SharedData::Batch39Flags & kA1FlagTerrainShadowRt) && inWorld && !inReflection && LightLimitFix::A1SunOwnerBand.y > 0.0 &&
+					 (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir))
+		{
+			const float4 a1Rect = LightLimitFix::A1SunOwnerRect;
+			const float2 a1P = input.WorldPosition.xy;
+			const float a1Edge = min(min(a1P.x - a1Rect.x, a1Rect.z - a1P.x), min(a1P.y - a1Rect.y, a1Rect.w - a1P.y));
+			const float a1Owner = saturate(a1Edge / max(LightLimitFix::A1SunOwnerBand.x, 1.0)) * saturate(LightLimitFix::A1SunOwnerBand.y);
+			[branch] if (a1Owner > 0.0 && !SharedData::InInterior && !SharedData::HideSky)
+			{
+				const float a1Terrain = TerrainShadows::GetTerrainShadow(input.WorldPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz, LinearSampler);
+				const float a1Mask = shadowColor.x;
+				const float a1Larger = max(a1Mask, a1Terrain);
+				dirShadow *= lerp(1.0, a1Larger > 1e-4 ? 1.0 / a1Larger : 1.0, a1Owner);
+			}
+		}
+#	endif
+	}
 
 	dirLightColorMultiplier *= dirShadow;
 

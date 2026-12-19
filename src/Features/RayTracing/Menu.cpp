@@ -27,6 +27,8 @@
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
+#include "Features/VolumetricShadows.h"  // (A1 item 5) Contact Only reads RT Caster Contact Length unless it follows Skip
+#include "Utils/OcclusionOwners.h"         // (A1)
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
@@ -475,10 +477,11 @@ void RayTracing::DrawSunPage()
 				else
 					ImGui::TextDisabled("SSS: skipping RT casters: yes");
 			}
-			// (54o, unification audit 2026-12-19) Volumetric Shadows' Contact Only reads this length whatever Skip Ray-Traced Casters says
-			// (ScreenSpaceShadows contact variant: GetSunPenumbraParams), so it is greyed only when neither user is active.
+			// (A1 item 5) Volumetric Shadows' Contact Only reads the slider unless Contact Only: Follow Skip Ray-Traced Casters is on (below),
+			// so it is greyed exactly when nothing reads it.
 			const auto& volShadows = globals::features::volumetricShadows;
-			const bool contactOnlyReads = volShadows.loaded && volShadows.settings.SssContactOnly && volShadows.settings.SoftSunShadows;
+			const bool contactOnlyReads = volShadows.loaded && volShadows.settings.SssContactOnly && volShadows.settings.SoftSunShadows &&
+			                              !(settings.SssSkipRtCasters && OcclusionOwners::settings.ContactOnlyFollowsSkip);
 			ImGui::BeginDisabled(settings.SssSkipRtCasters && !contactOnlyReads);
 			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x ray offset");
 			ImGui::EndDisabled();
@@ -486,8 +489,45 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("How far (along the sun ray) a ray-traced object may still cast a small screen-space contact shadow at its base,");
 				ImGui::Text("  where the ray tracer cannot resolve it. Default 8 = about 16 units near the camera. 0 = none.");
 				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
-				ImGui::Text("  Used by Screen Space Shadows while Skip Ray-Traced Casters is off, and by Volumetric Shadows' Screen Space Shadows: Contact Only");
-				ImGui::Text("  (with Soft Sun Shadows) whether Skip is on or off. Greyed out only when neither uses it.");
+				ImGui::Text("  Used by Screen Space Shadows while Skip Ray-Traced Casters is off, and by Volumetric Shadows' Screen Space Shadows:");
+				ImGui::Text("  Contact Only (with Soft Sun Shadows) unless Contact Only: Follow Skip Ray-Traced Casters is on. Greyed out when unused.");
+			}
+			// (A1 item 5)
+			ImGui::Checkbox("Contact Only: Follow Skip Ray-Traced Casters", &OcclusionOwners::settings.ContactOnlyFollowsSkip);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default), with Skip Ray-Traced Casters on: Volumetric Shadows' Screen Space Shadows: Contact Only (used on frames");
+				ImGui::Text("  the ray tracer does not merge the sun) adds a contact shadow only as long as the shadow map itself loses at that spot,");
+				ImGui::Text("  at least the ray tracer's start gap; RT Caster Contact Length is no longer read (no ~8-12 unit bands under straps).");
+				ImGui::Text("Off: 54n (Contact Only sized by RT Caster Contact Length).");
+			}
+			{
+				const auto& sssFeat = globals::features::screenSpaceShadows;
+				const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+				if (!OcclusionOwners::settings.ContactOnlyFollowsSkip)
+					ImGui::TextDisabled("Contact Only follows Skip: no -- switch off (54n rule)");
+				else if (!settings.SssSkipRtCasters)
+					ImGui::TextDisabled("Contact Only follows Skip: no -- Skip Ray-Traced Casters is off");
+				else if (sssFeat.contactFollowsSkipFrame != UINT32_MAX && frame - sssFeat.contactFollowsSkipFrame <= 2u)
+					ImGui::TextDisabled("Contact Only follows Skip: yes (Contact Only ran in the last frames)");
+				else
+					ImGui::TextDisabled("Contact Only follows Skip: idle -- Contact Only has not run lately (the ray tracer merges the sun)");
+			}
+			// (A1 item 4)
+			ImGui::Checkbox("Forward Receivers: One Sun Answer per Class", &OcclusionOwners::settings.ForwardSunOwner);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("Off (default, as 54n): hair, eyes, glass and other see-through surfaces pick among four sun shadows by how far they float");
+				ImGui::Text("  in front of the surface behind (own hair ray / the surface behind / the shadow map / the brightest spot behind).");
+				ImGui::Text("On: one answer per kind of surface: a shadow traced from the surface itself (hair's own rays, or the screen shadow where it");
+				ImGui::Text("  is the visible surface), otherwise the shadow map at its own position. Eyes keep the shadow of the lids and brows");
+				ImGui::Text("  behind them; hair no longer copies the scalp's shadow. Changes Lighting only (no rebuild when toggled).");
+			}
+			// (A1 item 3)
+			ImGui::Checkbox("Terrain Shadows: Ray Tracing Owns the Traced Area", &OcclusionOwners::settings.TerrainShadowRt);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): inside the ray-traced area a hill's shadow is counted once -- the darker of the ray-traced shadow and");
+				ImGui::Text("  Terrain Shadows' height-map shadow, instead of both multiplied (a wider, darker band at every ridge). Distant mountains");
+				ImGui::Text("  the rays cannot reach still shade through the height map; outside the area nothing changes (faded over the hand-off).");
+				ImGui::Text("Off: 54n (both multiplied everywhere).");
 			}
 			ImGui::EndDisabled();
 			ImGui::TreePop();

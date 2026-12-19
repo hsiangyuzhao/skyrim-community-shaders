@@ -119,6 +119,9 @@ public:
 		uint ShadowBitMask;
 		uint Flags;  // (47h) was pad0. kStrictFlagSunDepthCheck: RayTracing::SunMaskDepthCheckActive() (Lighting.hlsl, forward draws)
 		LightData StrictLights[15];
+		// (A1 item 3) LightLimitFix.hlsli A1SunOwnerRect / A1SunOwnerBand: Ray Tracing's sun area this frame (RayTracing::SunOwnerArea).
+		float4 A1SunOwnerRect;
+		float4 A1SunOwnerBand;
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
 
@@ -128,6 +131,8 @@ public:
 	static constexpr uint kStrictFlagNearby = 8u;    // (53w) PointLightShadows.hlsli kStrictFlagNearby (RayTracing::OwnRtNearby; Lighting tests 4 + 8)
 	static constexpr uint kStrictFlagHairOwn = 16u;  // (53aj) PointLightShadows.hlsli kStrictFlagHairOwn; bits 24 - 31: the hair-layer tag (RayTracing::HairOwnStrictBits)
 	uint previousStrictFlags = 0;
+	float4 previousA1SunOwnerRect{};  // (A1 item 3)
+	float4 previousA1SunOwnerBand{};
 	StrictLightDataCB strictLightDataTemp;
 
 	std::unique_ptr<ConstantBuffer> strictLightDataCB;

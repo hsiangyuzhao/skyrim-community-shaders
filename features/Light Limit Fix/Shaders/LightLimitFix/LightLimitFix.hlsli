@@ -11,6 +11,9 @@ namespace LightLimitFix
 		uint ShadowBitMask;
 		uint StrictFlags;  // (47h) was pad0 (LightLimitFix::StrictLightDataCB::Flags)
 		Light StrictLights[15];
+		// (A1 item 3) Ray Tracing's sun area this frame (RayTracing::SunOwnerArea), for the occlusion owner rules in Lighting:
+		float4 A1SunOwnerRect;  // camera-relative xy min / max of the traced area (CombineCB Rect)
+		float4 A1SunOwnerBand;  // x hand-off band width (CombineCB Band.x), y post-load fade-in (Extra.x; 0 = Ray Tracing did not write the sun mask), zw 0
 	};
 
 	// (47h) Ray Tracing wrote this frame's sun shadow mask and "Sun Shadow: Depth Check for Translucent Surfaces" is on.

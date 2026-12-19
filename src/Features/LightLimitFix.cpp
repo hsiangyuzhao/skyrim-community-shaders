@@ -335,6 +335,15 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();
+	// (A1 item 3) Ray Tracing's sun area for "Terrain Shadows: Ray Tracing Owns the Traced Area" (band.y 0 = no RT sun mask this frame).
+	{
+		float rect[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		float band = 0.0f, sunFade = 0.0f;
+		if (!globals::features::rayTracing.loaded || !globals::features::rayTracing.SunOwnerArea(rect, band, sunFade))
+			sunFade = 0.0f;
+		strictLightDataTemp.A1SunOwnerRect = { rect[0], rect[1], rect[2], rect[3] };
+		strictLightDataTemp.A1SunOwnerBand = { band, sunFade, 0.0f, 0.0f };
+	}
 
 	strictLightDataTemp.RoomIndex = -1;
 	if (!roomNodes.empty()) {
@@ -422,13 +431,16 @@ void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass*)
 	const auto strictFlags = strictLightDataTemp.Flags;  // (47h)
 
 	if (!isEmpty || (isEmpty && !wasEmpty) || isWorld != wasWorld || previousRoomIndex != roomIndex || shadowBitMask != previousShadowBitMask ||
-		strictFlags != previousStrictFlags) {
+		strictFlags != previousStrictFlags || strictLightDataTemp.A1SunOwnerRect != previousA1SunOwnerRect ||
+		strictLightDataTemp.A1SunOwnerBand != previousA1SunOwnerBand) {
 		strictLightDataCB->Update(strictLightDataTemp);
 		wasEmpty = isEmpty;
 		wasWorld = isWorld;
 		previousRoomIndex = roomIndex;
 		previousShadowBitMask = shadowBitMask;
 		previousStrictFlags = strictFlags;
+		previousA1SunOwnerRect = strictLightDataTemp.A1SunOwnerRect;  // (A1 item 3)
+		previousA1SunOwnerBand = strictLightDataTemp.A1SunOwnerBand;
 	}
 
 	if (frameChecker.IsNewFrame()) {

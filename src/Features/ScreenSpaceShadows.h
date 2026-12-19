@@ -98,6 +98,7 @@ public:
 	bool contactCompileFailed = false;
 	ID3D11ComputeShader* GetComputeRaymarchContact();
 	bool contactOnlyLastFrame = false;  ///< (53b) diagnostics: the last ray march was Contact Only
+	std::uint32_t contactFollowsSkipFrame = UINT32_MAX;  ///< (A1 item 5) the last frame Contact Only used the map-loss length (Follow Skip)
 	bool rtMaskLastFrame = false;       ///< (54n F) diagnostics: the last ray march was the RT_CASTER_MASK variant (with Ray Tracing's mask)
 
 	std::unique_ptr<Texture2D> screenSpaceShadowsTexture;
