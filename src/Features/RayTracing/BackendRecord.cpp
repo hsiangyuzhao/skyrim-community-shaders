@@ -288,7 +288,8 @@ namespace RayTracingRT
 	void RecPut(RecWriter& a_w, const std::unique_ptr<SkinGeometry>& a_g)
 	{
 		// (54n E) Tag 2 = with the Smooth Coarse Heads request byte after the 53k fields (written only when set: other streams are unchanged).
-		a_w.Pod<std::uint8_t>(a_g ? (a_g->tessRequest ? 2 : 1) : 0);
+		// (54o E2b) Tag 3 = also the face-normals byte after it (written only when set).
+		a_w.Pod<std::uint8_t>(a_g ? (a_g->faceNormals ? 3 : a_g->tessRequest ? 2 : 1) : 0);
 		if (!a_g)
 			return;
 		a_w.Vec(a_g->vertices);
@@ -300,8 +301,10 @@ namespace RayTracingRT
 		a_w.Pod<std::uint8_t>(a_g->grouped ? 1 : 0);
 		a_w.Pod(a_g->inheritAttr);
 		a_w.Pod<std::uint8_t>(a_g->keepRest ? 1 : 0);
-		if (a_g->tessRequest)
-			a_w.Pod<std::uint8_t>(a_g->tessRequest);  // (54o E2) 1 = 54n (54n streams hold 1), 2 = base normals from each frame's positions
+		if (a_g->tessRequest || a_g->faceNormals)
+			a_w.Pod<std::uint8_t>(a_g->tessRequest);  // (54o E2) 0 none (tag 3 only), 1 = 54n (54n streams hold 1), 2 = welded with the crease
+		if (a_g->faceNormals)
+			a_w.Pod<std::uint8_t>(1);  // (54o E2b)
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -854,7 +857,9 @@ namespace RayTracingRT
 		g->inheritAttr = a_r.Pod<std::uint32_t>();
 		g->keepRest = a_r.Pod<std::uint8_t>() != 0;
 		if (tag >= 2)  // (54n E) the Smooth Coarse Heads request
-			g->tessRequest = a_r.Pod<std::uint8_t>();  // (54o E2) 1 = 54n, 2 = fresh base normals
+			g->tessRequest = a_r.Pod<std::uint8_t>();  // (54o E2) 1 = 54n, 2 = welded with the crease
+		if (tag >= 3)  // (54o E2b) Faces: Normals Follow Expressions
+			g->faceNormals = a_r.Pod<std::uint8_t>() != 0;
 		return g;
 	}
 	std::unique_ptr<WindGeometry> RecGetWind(RecReader& a_r)

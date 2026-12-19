@@ -639,6 +639,32 @@ void RayTracing::DrawObjectRows()
 					ch.faceLastSyncFrame == 0 ? std::string("never") : std::to_string(characters.Frame() - ch.faceLastSyncFrame), ch.faceReadMs, ch.faceApplyMs);
 			ImGui::TextDisabled("%s", line.c_str());
 		}
+		// (54o E2b) Characters: Face Normals Follow Expressions (every face part: smoothed heads and the others alike, one rule).
+		ImGui::Checkbox("Characters: Face Normals Follow Expressions", &settings.CharFaceNormals);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("The ray-traced copy of a face needs the direction its surface faces at each point (its normals): shadows on the face");
+			ImGui::Text("  start from them and the smoothing of coarse heads bends along them. They were worked out once, when the character was");
+			ImGui::Text("  captured, and smoothed straight across the sharp fold at the mouth corner (where the lips turn into the mouth), so a");
+			ImGui::Text("  smiling or talking mouth kept the normals of another expression and the mouth corner could get a false dark spot.");
+			ImGui::Text("On (default): every face's normals are worked out again from the face as it is whenever it changes (with Sync Faces");
+			ImGui::Text("  Every Frame: each frame it moves), keeping sharp folds sharp. Smoothed and unsmoothed heads alike. Cost: a few");
+			ImGui::Text("  hundredths of a millisecond of CPU per face that changed, within the face sync's own per-frame limit; no GPU cost.");
+			ImGui::Text("Off: as 54n (the normals from the capture). Changing it rebuilds the characters.");
+		}
+		{
+			const auto& sk = backend.GetSkinStats();
+			std::string line;
+			if (!settings.CharFaceNormals)
+				line = "Face normals: off (taken once at capture)";
+			else if (!settings.Enabled || !settings.Characters)
+				line = "Face normals: not running (characters are not ray traced)";
+			else if (sk.faceNormalShapes == 0)
+				line = "Face normals: running, no face near you now";
+			else
+				line = std::format("Face normals: {} face parts follow their expressions ({} sharp folds kept in total); {} rebuilt this frame ({} vertices)",
+					sk.faceNormalShapes, sk.faceNormalSplits, sk.faceNormalRebuildsLastFrame, sk.faceNormalVerticesLastFrame);
+			ImGui::TextDisabled("%s", line.c_str());
+		}
 		// (54n E) Characters: Smooth Coarse Heads in RT (Phong 1->4).
 		ImGui::Checkbox("Characters: Smooth Coarse Heads in RT (Phong 1->4)", &settings.CharTessHeads);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -662,23 +688,10 @@ void RayTracing::DrawObjectRows()
 			else if (sk.tessShapes == 0)
 				line = std::format("Smooth heads: running, no coarse head near you now ({} fine heads left as they are, {} refused)", sk.tessFineTotal, sk.tessRefusedTotal);
 			else
-				line = std::format("Smooth heads: {} heads ({} following expressions), {} -> {} triangles traced, {:.1f} MB; {} smoothed this frame ({} vertices)", sk.tessShapes,
-					sk.tessFreshShapes, sk.tessParentTriangles, sk.tessTriangles, static_cast<double>(sk.tessBytes) / (1024.0 * 1024.0), sk.tessShapesLastFrame, sk.tessVerticesLastFrame);
+				line = std::format("Smooth heads: {} heads, {} -> {} triangles traced, {:.1f} MB; {} smoothed this frame ({} vertices)", sk.tessShapes,
+					sk.tessParentTriangles, sk.tessTriangles, static_cast<double>(sk.tessBytes) / (1024.0 * 1024.0), sk.tessShapesLastFrame, sk.tessVerticesLastFrame);
 			ImGui::TextDisabled("%s", line.c_str());
 		}
-		// (54o E2) Smooth Heads: Follow Face Expressions (one level in, under Smooth Coarse Heads).
-		ImGui::Indent();
-		ImGui::BeginDisabled(!settings.CharTessHeads);
-		ImGui::Checkbox("Smooth Heads: Follow Face Expressions", &settings.CharTessFresh);
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("The smoothing bends each new point along the face's normals. Expressions, speech and blinks move the face's");
-			ImGui::Text("  points every frame, but the normals were taken once when the character was captured. On (default): the normals");
-			ImGui::Text("  used for the smoothing are worked out again from the face as it is this frame, so a smiling or talking mouth corner");
-			ImGui::Text("  is smoothed along its real shape. Off: as 54n (the captured normals; a moving mouth corner can get a small dent");
-			ImGui::Text("  that casts a false dark spot). Cost: one more tiny GPU pass per smoothed head. Changing it rebuilds the characters.");
-		}
-		ImGui::EndDisabled();
-		ImGui::Unindent();
 		ImGui::EndDisabled();
 		ImGui::Unindent();
 	}

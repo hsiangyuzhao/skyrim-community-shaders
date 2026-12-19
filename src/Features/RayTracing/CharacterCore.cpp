@@ -640,7 +640,10 @@ namespace RayTracingCharacterCore
 		geometry->grouped = o_out.grouped;
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
 		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
-			(a_config.tessFresh ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2)
+			(a_config.faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2)
+		// (54o E2b) Characters: Face Normals Follow Expressions: a face part (its morphed positions read: what Sync Faces Every Frame follows),
+		// opaque and skinned, asks for its normals to be rebuilt from its positions (the Backend, at creation and on every rest update).
+		geometry->faceNormals = a_config.faceNormals && skin && dynamic && f.morphedRead && !alphaTested;
 		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();

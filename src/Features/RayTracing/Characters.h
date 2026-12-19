@@ -197,14 +197,14 @@ namespace RayTracingCharacters
 			tessHeads_ = a_on;
 		}
 		[[nodiscard]] bool TessHeads() const { return tessHeads_; }
-		/// (54o E2) "Smooth Heads: Follow Face Expressions" (CharacterCore::SkinConfig::tessFresh). A change re-captures the characters while smoothing is on.
-		void SetTessFresh(bool a_on)
+		/// (54o E2b) "Characters: Face Normals Follow Expressions" (CharacterCore::SkinConfig::faceNormals). A change re-captures every character.
+		void SetFaceNormals(bool a_on)
 		{
-			if (a_on != tessFresh_ && tessHeads_)
+			if (a_on != faceNormals_)
 				RequestFlush();
-			tessFresh_ = a_on;
+			faceNormals_ = a_on;
 		}
-		[[nodiscard]] bool TessFresh() const { return tessFresh_; }
+		[[nodiscard]] bool FaceNormals() const { return faceNormals_; }
 		[[nodiscard]] std::uint64_t Frame() const { return frame_; }
 		/// (53ac) "Skin Overlay Layers: Not Traced": an alpha-tested shape coincident with an opaque shape of the same actor (RaceMenu body / hand /
 		/// feet / face overlays: alpha-0 or tattoo layers on the body) is left out of the RT scene (OverlayOf). A change re-captures every character.
@@ -496,7 +496,7 @@ namespace RayTracingCharacters
 		bool inPlace_ = true;            // (53k)
 		bool faceSync_ = true;           // (54m)
 		bool tessHeads_ = false;         // (54n E)
-		bool tessFresh_ = true;          // (54o E2)
+		bool faceNormals_ = true;        // (54o E2b)
 		/// (54m) Sync Faces Every Frame: this frame's changed faces uploaded in place, nearest first within kFaceSyncVertexBudget.
 		void SyncFaces(RayTracingRT::Backend& a_backend);
 		bool skipOverlays_ = true;       // (53ac)
