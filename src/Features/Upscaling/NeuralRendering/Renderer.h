@@ -128,6 +128,8 @@ namespace NeuralRendering
 			bool tuningAtCreate = false;
 			/// Ask the network to drop its history this frame.
 			bool reset = false;
+			/// (stage C) A ViewHistory screen reset this frame (History Reset: One Signal for All Effects on): also the Stabilise history.
+			bool viewHistoryReset = false;
 			Tuning tuning{};
 			/// (batch 42a) Below 100%: 0 = additive edit (41b), 1 = log-ratio split (FinalizeCS.hlsl).
 			std::uint32_t residualMode = 1;
@@ -160,6 +162,8 @@ namespace NeuralRendering
 		/// @param unloadRuntime false = (batch 38a) keep nvngx_dlssnr.dll mapped (it holds no video memory).
 		void Reset(bool unloadRuntime = true);
 		void ResetHistory();
+		/// (stage C) The network drops its recurrent history at its next run (no wait, no feature rebuild): the ViewHistory reset of the legacy route.
+		void RequestHistoryReset();
 
 		[[nodiscard]] bool IsFailureLatched() const;
 		[[nodiscard]] std::uint32_t NgxResult() const;

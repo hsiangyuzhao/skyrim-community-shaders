@@ -71,10 +71,11 @@ namespace Util::ViewHistory
 				s.events.pop_front();
 		}
 
-		// Streamline's camera reading, from a PerFrame copy: posAdjust, the normalised forward axis of the inverse view, the unjittered projection.
-		CameraPose PoseFrom(const globals::FrameBufferCache& a_frameBuffer)
+		// The world camera, read ONLY through UpscalingCamera::GetWorldCamera (contract "世界相机单一来源"): posAdjust, the normalised forward
+		// axis of the inverse view, the unjittered projection (Streamline's reading of the same camera).
+		CameraPose WorldPose()
 		{
-			const auto camera = UpscalingCamera::detail::FromFrameBuffer(a_frameBuffer);
+			const auto camera = UpscalingCamera::GetWorldCamera();
 			CameraPose pose;
 			pose.pos[0] = camera.posAdjust.x;
 			pose.pos[1] = camera.posAdjust.y;
@@ -131,6 +132,18 @@ namespace Util::ViewHistory
 		// The old arm (and the shadow-mode comparison) keeps Streamline's own request exactly as before stage C.
 		if (a_legacy && (a_bits & kLegacyDlssEvents))
 			Upscaling::streamline.RequestTemporalReset(a_reason);
+		// World policy (new arm): world-space histories (Skylighting accumulation, the dynamic cubemap captures, and through their reset count IBL
+		// follow) reset at the event itself, as their own loading-screen sinks did (those sinks stand down while the switch is on).
+		if (Enabled() && (a_bits & kWorldMask)) {
+			if (globals::features::skylighting.loaded)
+				globals::features::skylighting.queuedResetSkylighting = true;
+			if (globals::features::dynamicCubemaps.loaded) {
+				globals::features::dynamicCubemaps.resetCapture[0] = true;
+				globals::features::dynamicCubemaps.resetCapture[1] = true;
+			}
+			HistoryRegistry::NoteRan(HistoryRegistry::Row::kSkylighting, true);
+			HistoryRegistry::NoteRan(HistoryRegistry::Row::kCubemapCapture, true);
+		}
 	}
 
 	void NoteEvent(std::uint32_t a_bits, std::string_view a_reason)
@@ -149,7 +162,7 @@ namespace Util::ViewHistory
 		auto* camera = RE::PlayerCamera::GetSingleton();
 		const int firstPerson = camera ? (camera->IsInFirstPerson() ? 1 : 0) : -1;
 		if (s.wasLoading && !loading)
-			NoteEvent(kLoad, "loading screen ended");
+			Upscaling::streamline.RequestTemporalReset("loading screen ended");  // old arm only: ViewHistory's kLoad is the loading-screen event below
 		else if (s.wasPaused && !paused)
 			NoteEvent(kPauseEnd, "menu closed");
 		if (s.firstPerson >= 0 && firstPerson >= 0 && firstPerson != s.firstPerson)
@@ -161,39 +174,46 @@ namespace Util::ViewHistory
 
 	namespace
 	{
-		struct LoadingSink : RE::BSTEventSink<RE::MenuOpenCloseEvent>
+		// The engine events of the one signal: a loading screen's end (kLoad) and the end of a player teleport (kTeleport: doors, fast travel,
+		// coc, scripted moves; PositionPlayerEvent kFinish, the event RayTracing's ArrivalPrepare(kTeleport) follows).
+		struct EngineSinks :
+			RE::BSTEventSink<RE::MenuOpenCloseEvent>,
+			RE::BSTEventSink<RE::PositionPlayerEvent>
 		{
 			RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
 			{
-				if (a_event && a_event->menuName == RE::LoadingMenu::MENU_NAME && !a_event->opening) {
-					// Not forwarded to Streamline: its loading-screen reset comes from the poll above (as before).
-					NoteEventImpl(kLoad, "loading screen closed (event)", false);
-					// World policy, new arm: the world-space histories reset here, synchronously, as their own sinks do in the old arm.
-					if (Enabled()) {
-						if (globals::features::skylighting.loaded)
-							globals::features::skylighting.queuedResetSkylighting = true;
-						if (globals::features::dynamicCubemaps.loaded) {
-							globals::features::dynamicCubemaps.resetCapture[0] = true;
-							globals::features::dynamicCubemaps.resetCapture[1] = true;
-						}
-					}
-				}
+				if (a_event && a_event->menuName == RE::LoadingMenu::MENU_NAME && !a_event->opening)
+					NoteEventImpl(kLoad, "loading screen ended", false);  // Streamline's old-arm request comes from PollEngineEvents
+				return RE::BSEventNotifyControl::kContinue;
+			}
+			RE::BSEventNotifyControl ProcessEvent(const RE::PositionPlayerEvent* a_event, RE::BSTEventSource<RE::PositionPlayerEvent>*) override
+			{
+				if (a_event && a_event->type.get() == RE::PositionPlayerEvent::EVENT_TYPE::kFinish)
+					NoteEventImpl(kTeleport, "teleport (player moved by the game)", false);
 				return RE::BSEventNotifyControl::kContinue;
 			}
 		};
-		LoadingSink g_loadingSink;
-		bool g_sinkRegistered = false;
+		EngineSinks g_sinks;
+		bool g_menuSinkRegistered = false;
+		bool g_playerSinkRegistered = false;
 	}
 
 	void RegisterSinks()
 	{
-		if (g_sinkRegistered)
-			return;
-		if (auto* ui = RE::UI::GetSingleton()) {
-			ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_loadingSink);
-			g_sinkRegistered = true;
-			logger::info("[ViewHistory] loading-screen sink registered");
+		if (!g_menuSinkRegistered) {
+			if (auto* ui = RE::UI::GetSingleton()) {
+				ui->AddEventSink<RE::MenuOpenCloseEvent>(&g_sinks);
+				g_menuSinkRegistered = true;
+			}
 		}
+		if (!g_playerSinkRegistered) {
+			if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+				player->AsPositionPlayerEventSource()->AddEventSink(&g_sinks);
+				g_playerSinkRegistered = true;
+			}
+		}
+		logger::info("[ViewHistory] engine sinks: loading screen {}, teleport {}", g_menuSinkRegistered ? "registered" : "MISSING",
+			g_playerSinkRegistered ? "registered" : "MISSING");
 	}
 
 	void BeginFrame()
@@ -206,7 +226,7 @@ namespace Util::ViewHistory
 			HistoryRegistry::EndFrame(previous.frame, previous.bits);
 		}
 		const std::uint32_t frameNow = globals::state ? globals::state->frameCount : 0u;
-		const CameraPose pose = PoseFrom(globals::game::frameBufferCached);
+		const CameraPose pose = WorldPose();
 
 		// The render size (upscaler quality mode): screen size x the upscaler's scale this frame.
 		std::uint32_t renderW = 0, renderH = 0;
@@ -265,7 +285,7 @@ namespace Util::ViewHistory
 	void NoteWorldCamera()
 	{
 		auto& s = S();
-		const CameraPose world = PoseFrom(globals::game::worldFrameBufferCached);
+		const CameraPose world = WorldPose();
 		const std::uint32_t frameNow = globals::state ? globals::state->frameCount : 0u;
 		std::scoped_lock l(s.lock);
 		if (s.frame.frame == frameNow && s.begin.valid && world.valid) {

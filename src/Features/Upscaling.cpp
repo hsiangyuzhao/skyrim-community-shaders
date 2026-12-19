@@ -718,6 +718,8 @@ void Upscaling::DrawAdvancedSettings()
 			ImGui::TextUnformatted("events) that DLSS, FSR, the ray-traced shadows / ambient occlusion / reflections, SSGI, SSRT, the volumetric fog and VRS all follow.");
 			ImGui::TextUnformatted("Each Effect's Own Rule (old): as before: DLSS has its own check, ray tracing another (512 units / 60 degrees, not for every effect),");
 			ImGui::TextUnformatted("SSGI, SSRT and the fog mostly keep their history, FSR never resets.");
+			ImGui::TextUnformatted("New also judges \"is last frame's pixel the same surface\" with one test for every effect (Common/HistoryReproject.hlsli); old: each");
+			ImGui::TextUnformatted("effect's own test. Switching rebuilds a few small SSGI / reflection shaders once.");
 			ImGui::TextUnformatted("Status: F11 > Ray Tracing > Ray Tracing > Diagnostics > History Reset (last).");
 		}
 		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));

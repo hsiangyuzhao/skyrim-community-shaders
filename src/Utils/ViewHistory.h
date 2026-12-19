@@ -22,7 +22,7 @@ namespace Util::ViewHistory
 	enum Bits : std::uint32_t
 	{
 		kCut = 1u << 0,               ///< the world camera moved more than kCutDistance or turned more than kCutAngle since the previous world frame
-		kTeleport = 1u << 1,          ///< reserved for the load-lifecycle bus (stage B2); a teleport without a loading screen is a cut today
+		kTeleport = 1u << 1,          ///< the player was moved by the game (PositionPlayerEvent kFinish: doors, fast travel, coc, scripts)
 		kLoad = 1u << 2,              ///< a loading screen ended
 		kPovSwitch = 1u << 3,         ///< first person <-> third person
 		kMapContext = 1u << 4,        ///< the world map opened or closed (a different camera domain)
@@ -100,8 +100,8 @@ namespace Util::ViewHistory
 	/// ConfigureUpscaling (Main_UpdateJitter): loading screen end, pause end, POV switch (moved from Upscaling; same order, same frame).
 	void PollEngineEvents();
 
-	/// Registers the LoadingMenu sink (kDataLoaded). On a loading screen's end: kLoad and, while the switch is on, the world-policy
-	/// consumers (Skylighting accumulation, dynamic cubemap captures) are reset synchronously, exactly as their own sinks did.
+	/// Registers the engine sinks (kDataLoaded): a loading screen's end (kLoad) and a player teleport's end (kTeleport). On either, while
+	/// the switch is on, the world-policy consumers (Skylighting accumulation, dynamic cubemap captures) are reset synchronously.
 	void RegisterSinks();
 
 	/// Deferred::EarlyPrepasses, after UpdateSharedData: compares this frame's camera with the previous world camera, latches the events.

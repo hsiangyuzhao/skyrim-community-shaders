@@ -2787,6 +2787,9 @@ private:
 	std::uint32_t lateUsedFrames = 0, lateFallbackFrames = 0;  // F12
 	winrt::com_ptr<ID3D11ComputeShader> reflectReprojectCS;
 	Util::AsyncComputeShader reflectReprojectAsync;
+	// (stage C) The HR_ONE_RULE build (the one same-surface test), used while History Reset: One Signal for All Effects is on.
+	winrt::com_ptr<ID3D11ComputeShader> reflectReprojectOneCS;
+	Util::AsyncComputeShader reflectReprojectOneAsync;
 	std::unique_ptr<ConstantBuffer> reflectReprojectCB;
 	void ReprojectLateRecord();
 	// (stage C, C3) ViewHistory: at the frame start (Prepass) a screen reset drops every RT history (sun history4 / SIGMA, point slots, wide

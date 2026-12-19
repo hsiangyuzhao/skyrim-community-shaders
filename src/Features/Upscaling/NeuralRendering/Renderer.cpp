@@ -7,6 +7,7 @@
 #include "D3D12Interop.h"
 #include "Utils/D3D.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C)
 
 #include <algorithm>
 #include <array>
@@ -171,6 +172,7 @@ namespace NeuralRendering
 				eye.color.resource12.Get(), eye.depth.resource12.Get(), eye.motionVectors.resource12.Get(),
 				eye.output.resource12.Get(), guideWidth, guideHeight, colorWidth, colorHeight,
 				motionVectorScaleX, motionVectorScaleY, tuning, resetPending[eyeIndex]);
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralNetwork, resetPending[eyeIndex]);  // (stage C) legacy route
 			for (auto& barrier : barriers)
 				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
 			commandList->ResourceBarrier(static_cast<UINT>(std::size(barriers)), barriers);
@@ -310,6 +312,8 @@ namespace NeuralRendering
 			resetPending = { true, true };
 		}
 
+		void RequestHistoryReset() { resetPending = { true, true }; }  // (stage C)
+
 		// ---- (batch 38a) ------------------------------------------------------------------
 
 		bool Run(ID3D11Device* device, ID3D11DeviceContext* context, const Renderer::PassInput& in)
@@ -418,6 +422,7 @@ namespace NeuralRendering
 				ws.output.resource12.Get(), in.paddedWidth, in.paddedHeight, in.paddedWidth, in.paddedHeight,
 				static_cast<float>(in.workWidth), static_cast<float>(in.workHeight), in.tuning,
 				in.reset || resetPending[0], 1.0f, in.tuningAtCreate, controlMask, in.maskSkyValue);
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralNetwork, in.reset || resetPending[0]);  // (stage C)
 			for (UINT index = 0; index < barrierCount; ++index)
 				std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
 			commandList->ResourceBarrier(barrierCount, barriers);
@@ -1069,7 +1074,8 @@ namespace NeuralRendering
 			constants.motionOffset[0] = in.motionOffsetX;
 			constants.motionOffset[1] = in.motionOffsetY;
 			constants.displayEncoded = in.placement == Renderer::Placement::AfterUpscaling ? 1u : 0u;
-			constants.historyValid = ws.stableHistoryValid && !resetPending[0] ? 1u : 0u;
+			constants.historyValid = ws.stableHistoryValid && !resetPending[0] && !in.viewHistoryReset ? 1u : 0u;  // (stage C) + ViewHistory
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralStable, constants.historyValid == 0u);
 			constants.cameraNear = in.cameraNear;
 			constants.cameraFar = std::max(in.cameraFar, in.cameraNear + 1.0f);
 			constants.maxWeight = 0.65f;
@@ -1259,6 +1265,7 @@ namespace NeuralRendering
 	std::uint32_t Renderer::BackpressureWaits() const { return state_->BackpressureWaits(); }
 	void Renderer::Reset(bool unloadRuntime) { state_->Reset(unloadRuntime); }
 	void Renderer::ResetHistory() { state_->ResetHistory(); }
+	void Renderer::RequestHistoryReset() { state_->RequestHistoryReset(); }
 	const char* Renderer::LastRoute() const { return state_->LastRoute(); }
 	bool Renderer::IsFailureLatched() const { return state_->IsFailureLatched(); }
 	std::uint32_t Renderer::NgxResult() const { return Runtime::Instance().NgxResult(); }

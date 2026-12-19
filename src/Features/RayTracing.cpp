@@ -9596,9 +9596,15 @@ void RayTracing::PrewarmReflectionShaders()
 		if (failed)
 			waterPrepReflectFailed = true;
 	}
-	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !reflectReprojectCS) {
+	// (stage C) The build for the current History Reset switch (HR_ONE_RULE while it is on).
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !(oneRule ? reflectReprojectOneCS : reflectReprojectCS)) {
 		bool failed = false;
-		PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
+		if (oneRule)
+			PollAsyncShader(reflectReprojectOneAsync, reflectReprojectOneCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", { { "HR_ONE_RULE", "" } },
+				"Ray Tracing ReflectReprojectCS (HR_ONE_RULE)", failed);
+		else
+			PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
 	}
 	// (48g) The shading pass (Gap Fill + Capture Materials + Off-screen Hit Color: Material), in the background as well.
 	if ((settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
@@ -10557,11 +10563,15 @@ void RayTracing::ReprojectLateRecord()
 			return;
 		}
 	}
-	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, false);  // (stage C, C4) reprojected this frame (camera only)
-	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kReflectLate, DenoiseRegistry::MotionSource::kCamera);
-	if (!reflectReprojectCS) {
+	// (stage C) The build for the current History Reset switch (HR_ONE_RULE: the one same-surface test).
+	const bool oneRule = Util::ViewHistory::Enabled();
+	auto& reprojectCS = oneRule ? reflectReprojectOneCS : reflectReprojectCS;
+	if (!reprojectCS) {
 		bool failed = false;
-		if (!PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed)) {
+		const bool ready = oneRule ? PollAsyncShader(reflectReprojectOneAsync, reflectReprojectOneCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl",
+												 { { "HR_ONE_RULE", "" } }, "Ray Tracing ReflectReprojectCS (HR_ONE_RULE)", failed) :
+		                             PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
+		if (!ready) {
 			if (failed) {
 				logger::warn("[RayTracing] Reflections One Frame Late: ReflectReprojectCS did not compile; the land Gap Fill keeps waiting for this frame's record");
 				settings.ReflectionsOneFrameLate = false;
@@ -10570,6 +10580,8 @@ void RayTracing::ReprojectLateRecord()
 			return;
 		}
 	}
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, false);  // (stage C, C4) reprojected this frame (camera only)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kReflectLate, DenoiseRegistry::MotionSource::kCamera);
 	if (!lateRecord[0].texture || lateWidth != width || lateHeight != height) {
 		ReleaseLateRecord();
 		auto* device = globals::d3d::device;
@@ -10624,7 +10636,7 @@ void RayTracing::ReprojectLateRecord()
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetShaderResources(0, 6, srvs);
 	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-	context->CSSetShader(reflectReprojectCS.get(), nullptr, 0);
+	context->CSSetShader(reprojectCS.get(), nullptr, 0);
 	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 	ID3D11ShaderResourceView* nullSrvs[6]{};
 	ID3D11UnorderedAccessView* nullUavs[4]{};

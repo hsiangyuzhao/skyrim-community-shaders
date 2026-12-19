@@ -2377,7 +2377,11 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
     // anything once the view is somewhere else.
     if (auto player = RE::PlayerCharacter::GetSingleton()) {
         auto cell = player->GetParentCell();
-        if (cell != lastCell) {
+        // (stage C) With History Reset: One Signal for All Effects on, a cell change is not a reset source of its own: loads and teleports
+        // come from ViewHistory below (the one signal every effect sees); walking across an exterior cell border is not a view change.
+        if (cell != lastCell && Util::ViewHistory::Enabled()) {
+            lastCell = cell;
+        } else if (cell != lastCell) {
             lastCell = cell;
             historyClearPending = true;
             // (batch C1) REBLUR's accumulated history is just as screen-space as
@@ -2392,8 +2396,7 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
         inInterior = true;
     }
 
-    // (stage C, C2) A ViewHistory screen reset (cut, load, POV, map, render size) drops both denoisers' histories through the same latches.
-    // The cell-pointer rule above stays as a teleport source until the load-lifecycle bus (stage B2) provides one.
+    // (stage C) A ViewHistory screen reset (cut, teleport, load, POV, map, render size) drops both denoisers' histories through the same latches.
     viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
     if (viewHistoryResetThisFrame) {
         historyClearPending = true;

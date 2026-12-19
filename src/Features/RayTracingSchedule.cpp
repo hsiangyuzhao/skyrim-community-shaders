@@ -723,7 +723,7 @@ void RayTracing::CountAsyncLate()
 			pumpForeignFrames, pumpMidTeleport);
 	}
 	std::uint32_t late = 0;
-	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync })
+	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync, &reflectReprojectOneAsync })  // (stage C) + the HR_ONE_RULE build
 		late += async->GetStatus() == Util::AsyncComputeShader::Status::Compiling ? 1u : 0u;
 	if (late > 0) {
 		asyncLate += late;
