@@ -28,8 +28,6 @@ struct HR_Row
 	float hi;     // ... and ends at hi * T (lo == hi: a hard test)
 	float nLo;    // normal agreement ramp (nLo < -1: none; nLo == nHi: dot > nLo)
 	float nHi;
-	float fall;   // the soft weight (HR_Weight): exp(-(|d| / T)^fall), fall 1 or 2
-	float nPow;   // ... times pow(max(n.n', 0), nPow)
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -45,18 +43,15 @@ HR_Row HR_MakeRow(float rel, float absTol, float slope, float lo, float hi, floa
 	r.hi = hi;
 	r.nLo = nLo;
 	r.nHi = nHi;
-	r.fall = 1.0;
-	r.nPow = 1.0;
 	return r;
 }
 
-// A row of the soft weight (filters that weight their neighbours instead of accepting them): tolerance part, falloff, normal power.
+// A row of the soft weight (filters that weight their neighbours instead of accepting them): the tolerance part, the falloff exponent and
+// the normal power. On such a row lo = hi = the falloff exponent and nLo = nHi = the normal power (the soft weight has no acceptance ramp;
+// the struct keeps its seven fields: a larger struct changes fxc's code for every shader that includes this file).
 HR_Row HR_MakeWeightRow(float rel, float absTol, float slope, float fall, float nPow)
 {
-	HR_Row r = HR_MakeRow(rel, absTol, slope, 1.0, 1.0, -2.0, -2.0);
-	r.fall = fall;
-	r.nPow = nPow;
-	return r;
+	return HR_MakeRow(rel, absTol, slope, fall, fall, nPow, nPow);
 }
 
 // The table: every signal's row. The values are the ones each signal used before; only the formula is shared.
@@ -128,7 +123,8 @@ HR_Row HR_RowWithNormalRamp(HR_Row r, float nLo, float nHi)
 HR_Row HR_RowWithNormalPower(HR_Row r, float nPow)
 {
 	HR_Row o = r;
-	o.nPow = nPow;
+	o.nLo = nPow;
+	o.nHi = nPow;
 	return o;
 }
 
@@ -236,16 +232,16 @@ float HR_EdgeWeight(float d, float T)
 }
 
 // The soft weight of the same test with the row's falloff (fall 1: HR_EdgeWeight; 2: Gaussian in |d| / T) and, with normals, the row's
-// normal power: W = exp(-(|d| / T)^fall) * pow(max(n.n', 0), nPow).
+// normal power: W = exp(-(|d| / T)^fall) * pow(max(n.n', 0), nPow) (fall = r.lo, nPow = r.nLo on a weight row).
 float HR_Weight(float d, float T, HR_Row r)
 {
 	const float x = abs(d) / T;
-	return exp(-(r.fall == 2.0 ? x * x : x));
+	return exp(-(r.lo == 2.0 ? x * x : x));  // weight row: lo = the falloff exponent
 }
 
 float HR_Weight(float d, float T, float3 n, float3 nOther, HR_Row r)
 {
-	return HR_Weight(d, T, r) * pow(max(dot(n, nOther), 0.0), r.nPow);
+	return HR_Weight(d, T, r) * pow(max(dot(n, nOther), 0.0), r.nLo);  // weight row: nLo = the normal power
 }
 
 // The hard test asked as a rejection with the normal gate (|d| > lo T, or n.n' < nLo), for callers that branch on the rejection.
