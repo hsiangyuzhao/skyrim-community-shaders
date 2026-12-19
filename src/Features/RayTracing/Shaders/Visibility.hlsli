@@ -758,7 +758,7 @@ BodyRecv BodyKeyAt(float3 P, float3 V, float3 N, float dist, bool a_alphaKey, bo
 	if (BodyProbe(P + V * kBodyProbe, -V, false, tol, a_smooth, r))
 		return r;
 	rays += 1u;
-	if (BodyProbe(P + N * kBodyProbe, -N, false, tol, a_smooth, r) || !a_alphaKey)
+	if (BodyProbe(RayOriginAlong(P, N, kBodyProbe), -N, false, tol, a_smooth, r) || !a_alphaKey)
 		return r;
 	rays += 1u;
 	BodyProbe(P + V * kBodyProbe, -V, true, tol, a_smooth, r);
@@ -881,7 +881,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 	if (ReceiverProbe(P + V * kBodyProbe, -V, a_mask, tol, a_footprint, err, r))
 		return r;
 	rays += 1u;
-	if (!ReceiverProbe(P + N * kBodyProbe, -N, a_mask, tol, a_footprint, err, r) && a_marked)
+	if (!ReceiverProbe(RayOriginAlong(P, N, kBodyProbe), -N, a_mask, tol, a_footprint, err, r) && a_marked)
 		r.smooth = kRecvMissed;
 	return r;
 }

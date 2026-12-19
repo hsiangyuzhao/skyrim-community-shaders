@@ -339,7 +339,7 @@ SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 	s.outerFront = true;
 	// Along the view ray from the camera side first (the surface the camera sees), else along the normal (silhouettes, where the
 	// traced mesh is off the drawn one sideways).
-	if (ProbeCharacter(P + V * kSelfProbe, -V, s.owner, s.outerFront) || ProbeCharacter(P + N * kSelfProbe, -N, s.owner, s.outerFront))
+	if (ProbeCharacter(RayOriginAlong(P, V, kSelfProbe), -V, s.owner, s.outerFront) || ProbeCharacter(RayOriginAlong(P, N, kSelfProbe), -N, s.owner, s.outerFront))
 		s.valid = true;
 	return s;
 }
@@ -657,8 +657,8 @@ uint2 SwizzledGroup(uint2 a_group)
 					const float tol = charTable ? 0.75 + depthErr : min(0.75 + 0.002 * dist, 1.75);
 #endif
 					float3 hit = 0.0;
-					self.valid = ReceiverProbe(P + V * kSelfProbe, -V, tol, footprint, self.owner, self.outerFront, hit) ||
-					             ReceiverProbe(P + N * kSelfProbe, -N, tol, footprint, self.owner, self.outerFront, hit);
+					self.valid = ReceiverProbe(RayOriginAlong(P, V, kSelfProbe), -V, tol, footprint, self.owner, self.outerFront, hit) ||
+					             ReceiverProbe(RayOriginAlong(P, N, kSelfProbe), -N, tol, footprint, self.owner, self.outerFront, hit);
 					if (self.valid)
 #if defined(RT_NEW_RULES)
 						g_aoCharShift = RayOriginProbeHit(hit, N, err) - startNew;  // (A2) RayOrigin.hlsli: the flat start
@@ -772,7 +772,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				// Offsets of the R2 sequence: the extra directions stay well spread around the first one.
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
-				const float3 originExtra = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;
+				const float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
 				float tExtra;
 				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;

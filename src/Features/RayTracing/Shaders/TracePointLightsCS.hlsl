@@ -927,7 +927,7 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 	}
 	// A point on the emitter's disc facing the surface.
 #if RO_NEW_PATH  // (A2) the new rules: the scene start of RayOriginTable.hlsli
-	const float3 L0 = g.rayTarget - ((g_visAy & kRulesRayStart) != 0u ? RayOriginScene(P, N, g_roDepthErr) : P + N * g.offset);
+	const float3 L0 = g.rayTarget - ((g_visAy & kRulesRayStart) != 0u ? RayOriginScene(P, N, g_roDepthErr) : RayOriginAlong(P, N, g.offset));
 #else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float3 L0 = g.rayTarget - (P + N * g.offset);
 #endif
@@ -1450,7 +1450,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 		// own (the others' sphere holds every other actor), so the player's sphere is skipped there.
 		[branch] if (!blocked && g_tminKey != kTMinAll)
 		{
-			const float3 originN = P + N * kVisNearEps;
+			const float3 originN = RayOriginAlong(P, N, kVisNearEps);  // (A2) RayOriginTable.hlsli (as the sun's near origin)
 			const float3 LN = target - originN;
 			const float lenN = length(LN);
 			const float3 dirN = LN / max(lenN, 1e-3);
@@ -1583,7 +1583,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	const float3 N = float3(0.0, 0.0, 1.0);
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;  // (R1) the error bound of the water surface's own depth
 #if RO_NEW_PATH
-	const float3 origin = newRules ? RayOriginScene(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0)))) : W + N * (C.Bias.x + C.Bias.y * waterDist);  // (A2) RayOriginTable.hlsli
+	const float3 origin = newRules ? RayOriginScene(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0)))) : RayOriginScene(W, N, RayOriginOldBias(C.Bias.x, C.Bias.y, waterDist));  // (A2) RayOriginTable.hlsli (One Start off: the old rules' row)
 #else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float3 origin = W + N * (newRules ? RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * waterDist);
 #endif
@@ -2570,7 +2570,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_nearSkip = false;
 #endif
 		RL_COVER_ROW(2u);  // (S1.3 C0) coverage row kPointSlot
-		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+		const bool blocked = LightVisibilityB(kLvPointSlot)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 			darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_NEARSKIP)
 		if (!blocked && !skip && g_nearSkip)
@@ -2761,7 +2761,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				g_dbgLight = 0xFFFFFFFFu;
 #endif
 				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 				const bool shadowed = blocked && !skip;
 				rem.x = shadowed ? 1.0 - SourceStrength(src, true, tHit, len) * shadowAmount : 1.0;
@@ -2897,7 +2897,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				DbgLightStore(36u, asuint(sumR));
 #endif
 				RL_COVER_ROW(3u);  // (S1.3 C0) coverage row kPointRemainder
-				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, P + N * g.offset, u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
+				const bool blocked = LightVisibilityB(kLvPointRemainder)(src, g, RayOriginAlong(P, N, g.offset), u, P, V, N, dist, flags, characters, beamSmooth, darkSide, darkN, darkLimit, rtSurface,
 					darkProbed, darkTraced, bodyBeam, bodyLamp, bodyN, bodyMargin, bodyRules, clothCand, recv, rays, tHit, len, skip, shadowAmount);
 #if defined(PL_DEBUG)
 				DbgLightStore(32u, g_dbgCount);

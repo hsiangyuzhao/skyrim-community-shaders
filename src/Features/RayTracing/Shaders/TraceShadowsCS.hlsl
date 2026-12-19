@@ -519,10 +519,10 @@ float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 #if defined(RT_CHARACTERS)
 	[branch] if ((g_visAy & kVisAyHorizon) != 0u && (asuint(C.Params.z) & kFlagSunOwnBody) != 0u && BodyRecvOpaque(g_sunRecv) && g_sunRecv.smooth != 0u)
 	{
-		return g_sunRecv.origin + g_sunRecv.ns * a_bias + L * (a_bias * 0.5);
+		return RayOriginAlong(RayOriginAlong(g_sunRecv.origin, g_sunRecv.ns, a_bias), L, a_bias * 0.5);  // (A2) RayOriginTable.hlsli
 	}
 #endif
-	return P + N * a_bias + L * (a_bias * 0.5);
+	return RayOriginAlong(RayOriginAlong(P, N, a_bias), L, a_bias * 0.5);  // (A2) RayOriginTable.hlsli (the old rules' 53ay start)
 }
 
 // (45k, kFlagRtSurface) Is the visible surface at P part of the ray-traced scene? A short segment

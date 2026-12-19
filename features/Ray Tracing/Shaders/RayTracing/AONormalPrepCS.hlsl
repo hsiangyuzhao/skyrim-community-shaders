@@ -192,6 +192,12 @@ bool RingNormal(int2 q, int2 maxP, out float3 o_pos, out float3 o_normal)
 		return false;
 	const float dx = Depth[qc + int2(1, 0)], dy = Depth[qc + int2(0, 1)];
 	o_pos = PositionAtPixel(qc, d0);
+#if defined(RT_NEW_PATH)
+	// (A2) Common/SurfaceNormal.hlsli: forward differences, facing the camera, 0 where none.
+	o_normal = RtDepthNormal(o_pos, d0, d0, dx, d0, dy, o_pos, PositionAtPixel(qc + int2(1, 0), dx), o_pos, PositionAtPixel(qc + int2(0, 1), dy), -o_pos,
+		kRtNormalForward | kRtNormalFlip | kRtNormalZero);
+	return any(o_normal != 0.0);
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 	const float3 n = cross(PositionAtPixel(qc + int2(0, 1), dy) - o_pos, PositionAtPixel(qc + int2(1, 0), dx) - o_pos);
 	const float l = length(n);
 	if (!(l > 1e-12))
@@ -200,6 +206,7 @@ bool RingNormal(int2 q, int2 maxP, out float3 o_pos, out float3 o_normal)
 	if (dot(o_normal, -o_pos) < 0.0)
 		o_normal = -o_normal;
 	return true;
+#endif
 }
 
 // (47k) Depth-only smoothed normal: Ng plus a sparse ring (8 at 12 px) of depth normals that lie on the same smooth surface (close to
