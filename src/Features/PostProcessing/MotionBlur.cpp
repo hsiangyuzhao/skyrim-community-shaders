@@ -391,8 +391,19 @@ void MotionBlur::Draw(TextureInfo& inout_tex)
 		if (settings.CameraRotationOnly || settings.EdgeReconstructionFixed) {
 			// (54o rework 2) The rework reads the final scene depth (as Depth of Field does): kPOST_ZPREPASS_COPY is taken before water and the
 			// forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth. (54p) Pre-upscale.
-			DrawRework(inout_tex, space, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV, depthData.depthSRV);
+			// (54p) Without a view of the final depth the rework reads kPOST_ZPREPASS_COPY (pre-upscale too, but taken before water and the forward
+			// passes): said on the status line and logged once, never silently.
+			const bool finalDepthMissing = !finalDepth.depthSRV;
+			DrawRework(inout_tex, space, motionVectorTex.SRV, motionVectorTex.texture, finalDepthMissing ? depthData.depthSRV : finalDepth.depthSRV, depthData.depthSRV);
 			statusText += " " + spaceText + ".";
+			if (finalDepthMissing) {
+				const char* depthName = space.Scaled() ? "kMAIN_COPY" : "kMAIN";
+				statusText += std::format(" Final depth ({}) has no shader view: using kPOST_ZPREPASS_COPY (water and forward passes not in it).", depthName);
+				if (!depthFallbackWarned) {
+					depthFallbackWarned = true;
+					logger::warn("[Motion Blur] the final depth {} has no shader view; the rework reads kPOST_ZPREPASS_COPY instead (water and forward passes are not in it)", depthName);
+				}
+			}
 			return;
 		}
 

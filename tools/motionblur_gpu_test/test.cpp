@@ -702,7 +702,10 @@ namespace
 				color[i] = color[i + 1] = color[i + 2] = XMConvertFloatToHalf(1.0f);
 				color[i + 3] = XMConvertFloatToHalf(1.0f);
 			}
-			for (float motion : { 0.014f, 0.04f }) {  // per-frame motion, share of the width (0.014 = a 90 deg/s turn at 60 fps, review section 2)
+			// Per-frame motion, share of the width: 0.014 = a 90 deg/s turn at 60 fps (review section 2); 0.10 = a fast flick, where Long (3.75 %) and
+			// Very Long (5 %) exceed the 3 % cap: the cap path, checked against the cap and against the uncapped length.
+			int cappedRows = 0;
+			for (float motion : { 0.014f, 0.04f, 0.10f }) {
 				g_streakMotion = motion;
 				std::printf("  output %ux%u, motion %.1f%% of the width per frame (%.1f px):\n", o.w, o.h, motion * 100.0f, motion * o.w);
 				std::printf("    %-10s %-8s %-10s | %-28s | %-28s | %s\n", "preset", "shutter", "expected", "scale 1.0: extent / box (ratio)", "scale 0.5: extent / box (ratio)",
@@ -711,7 +714,10 @@ namespace
 					Settings set;
 					set.fixed = true;
 					set.preset = preset;
-					const double expected = std::min(static_cast<double>(MotionBlurParams::Shutter(preset)) * motion, static_cast<double>(MotionBlurParams::kMaxStreakWidthFraction)) * o.w;
+					const double uncapped = static_cast<double>(MotionBlurParams::Shutter(preset)) * motion * o.w;
+					const double cap = static_cast<double>(MotionBlurParams::kMaxStreakWidthFraction) * o.w;
+					const bool capped = uncapped > cap;
+					const double expected = capped ? cap : uncapped;
 					Streak s[2];
 					int k = 0;
 					for (float scale : { 1.0f, 0.5f }) {
@@ -725,15 +731,21 @@ namespace
 						old = MeasureStreak(Run54o(a_old, sc, set, nullptr).output, o.w, o.h / 2);
 					}
 					const double f10 = s[0].extent / o.w, f05 = s[1].extent / o.w;
-					std::printf("    %-10s %-8.4f %6.2f px  | %5.0f px / %6.2f px (%5.3f)   | %5.0f px / %6.2f px (%5.3f)   | %.5f vs %.5f   | %4.0f px\n", presetName[preset],
+					std::printf("    %-10s %-8.4f %6.2f px  | %5.0f px / %6.2f px (%5.3f)   | %5.0f px / %6.2f px (%5.3f)   | %.5f vs %.5f   | %4.0f px%s\n", presetName[preset],
 						MotionBlurParams::Shutter(preset), expected, s[0].extent, s[0].boxLength, s[0].extent / expected, s[1].extent, s[1].boxLength,
-						s[1].extent / expected, f10, f05, old.extent);
+						s[1].extent / expected, f10, f05, old.extent, capped ? "  (capped at 3% of the width)" : "");
 					const std::string tag = std::string(presetName[preset]) + " " + std::to_string(o.w) + "x" + std::to_string(o.h) + " motion " + std::to_string(motion);
 					for (int i = 0; i < 2; ++i)
 						Check(std::fabs(s[i].extent - expected) <= std::max(2.5, 0.10 * expected), "T4 streak length = shutter x motion (" + tag + (i ? ", scale 0.5)" : ", scale 1)"));
 					Check(std::fabs(s[0].extent - s[1].extent) <= 1.0 && std::fabs(s[0].boxLength - s[1].boxLength) <= std::max(1.0, 0.05 * s[0].boxLength), "T4 the same share of the width at scale 0.5 and 1 (" + tag + ")");
+					if (capped) {
+						++cappedRows;
+						for (int i = 0; i < 2; ++i)
+							Check(s[i].extent <= cap + 2.5 && s[i].extent < uncapped - 0.5 * (uncapped - cap), "T4 cap: the streak stops at the cap, short of the uncapped length (" + tag + (i ? ", scale 0.5)" : ", scale 1)"));
+					}
 				}
 			}
+			Check(cappedRows >= 2, "T4 cap: at least two presets exceed the cap at " + std::to_string(o.w) + "x" + std::to_string(o.h));
 		}
 	}
 }

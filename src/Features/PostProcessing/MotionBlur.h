@@ -128,6 +128,7 @@ struct MotionBlur : public PostProcessFeature
 	/// (54o) "Running + reason" for the page (updated every Draw).
 	std::string statusText = "Not running: no frame drawn with Motion Blur on yet.";
 	bool layoutWarned = false;  ///< (54p) the "texture sizes disagree" warning was logged
+	bool depthFallbackWarned = false;  ///< (54p) the "final depth has no shader view" warning was logged
 
 	// Dimensions tracking
 	uint32_t lastWidth = 0;
