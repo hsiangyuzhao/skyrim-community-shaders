@@ -112,6 +112,9 @@ static const float kRoAirStart = 0.0;
 #define RayOriginSunProbeLength(a_bz) (a_bz)
 /// (47h) The old rules' AO graze offset: up to this much more start offset at a character pixel for a ray along the surface (units).
 static const float kRoOldAoGraze = 1.5;
+/// (R3, spec-r1-r2 A12) A card receiver's near range: a cut-out of the receiving character met nearer than this (AO: its C.Extra.x, the old
+/// character TMin) is the card's own twin or layer, not an occluder (AO_OWN_CARD).
+#define RayOriginCardNearRange(a_range) (a_range)
 /// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;
