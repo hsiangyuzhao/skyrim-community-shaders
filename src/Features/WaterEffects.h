@@ -36,6 +36,8 @@ public:
 		bool BodyShadows = true;         ///< Water Body: Shadows and Sky Occlusion
 		bool BodyAbsorption = true;      ///< Water Body: Colour by Depth (per-channel absorption; deep colour on far water)
 		bool RefractionDepth = true;     ///< Refraction: Scale by Depth (+ clamp to the rendered area, official #3377)
+		bool StrongRipples = true;       ///< Ripples: Stronger, Keep Surface Detail
+		bool FlowMipFix = true;          ///< Flowing Water: Sharp, Stable Normals (official #2644)
 	};
 	Settings settings;
 

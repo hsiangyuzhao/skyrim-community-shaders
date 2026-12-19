@@ -13,7 +13,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	WaterEffects::Settings,
 	BodyShadows,
 	BodyAbsorption,
-	RefractionDepth)
+	RefractionDepth,
+	StrongRipples,
+	FlowMipFix)
 
 namespace
 {
@@ -75,6 +77,10 @@ uint32_t WaterEffects::ShaderFlagBits() const
 		flags |= ShaderFlag::W1Absorption;
 	if (settings.RefractionDepth)
 		flags |= ShaderFlag::W1Refraction;
+	if (settings.StrongRipples)
+		flags |= ShaderFlag::W1Ripples;
+	if (settings.FlowMipFix)
+		flags |= ShaderFlag::W1FlowMip;
 	return flags;
 }
 
@@ -130,9 +136,10 @@ void WaterEffects::DrawSettings()
 {
 	auto& s = settings;
 	const bool interior = Util::IsInterior();
-	bool useDepth = true, useRefractions = true;
+	bool useDepth = true, useRefractions = true, useDisplacements = true;
 	const bool depthKnown = EngineBool("bUseWaterDepth:Water", useDepth);
 	const bool refractionsKnown = EngineBool("bUseWaterRefractions:Water", useRefractions);
+	const bool displacementsKnown = EngineBool("bUseWaterDisplacements:Water", useDisplacements);
 	const bool census = g_censusValid && globals::state->frameCount - g_censusFrame < 120u;
 	const auto& c = g_censusShown;
 	// One status line under a switch: why it does or does not act right now.
@@ -195,6 +202,31 @@ void WaterEffects::DrawSettings()
 		ImGui::TreePop();
 	}
 
+	if (ImGui::TreeNodeEx("Ripples and Flow", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::Checkbox("Ripples: Stronger, Keep Surface Detail", &s.StrongRipples);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(
+				"On (default): the game's own ripple simulation (rings around wading and swimming people and animals, splashes of\n"
+				"things falling in, arrows and spells that hit the water) shows twice as strongly, and the water's small waves stay\n"
+				"visible on top of the rings instead of being flattened by them.\n"
+				"Off: as in 54o.");
+		if (s.StrongRipples) {
+			if (displacementsKnown && !useDisplacements)
+				status(false, "the game's ripple simulation is off (bUseWaterDisplacements=0 in SkyrimPrefs.ini [Water])");
+			else
+				status(census && c.wading > 0, censusText(c.wading, "carry the ripple simulation"));
+		}
+
+		ImGui::Checkbox("Flowing Water: Sharp, Stable Normals", &s.FlowMipFix);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(
+				"On (default): the waves on rivers and streams no longer shimmer or turn into blurry patches where the current changes\n"
+				"direction (the texture detail level is now picked from the smooth, unrotated surface, official Community Shaders #2644).\n"
+				"Off: as in 54o.");
+		if (s.FlowMipFix)
+			status(census && c.flowmap > 0, censusText(c.flowmap, "are flowing water"));
+		ImGui::TreePop();
+	}
 
 	Batch39Engine::DrawWaterReflectionSettings();
 	WaterReflections::DrawSettings();  // (52f)

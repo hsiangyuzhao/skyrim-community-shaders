@@ -552,11 +552,22 @@ FlowmapData GetFlowmapDataUV(PS_INPUT input, float2 uvShift)
  * @note The returned Z component contains the original flowmap strength value
  *       which can be used for blending between flow and non-flow normals
  */
-float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset)
+float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset, float2 a_baseDx, float2 a_baseDy)
 {
 	FlowmapData flowData = GetFlowmapDataUV(input, uvShift);
 	float2 uv = offset + (flowData.flowVector - float2(multiplier * ((0.001 * ReflectionColor.w) * flowData.color.w), 0));
-	return float3(FlowMapNormalsTex.SampleBias(FlowMapNormalsSampler, uv, SharedData::MipBias).xy, flowData.color.z);
+	float2 flowNormal;
+	// (W1, official #2644) "Flowing Water: Sharp, Stable Normals": the flow-rotated UV changes direction from one flowmap texel to the
+	// next, so its screen derivatives (the hardware's mip choice) jump there: shimmer and blurry patches. The mip level comes from the
+	// continuous, unrotated UV (a_baseDx / a_baseDy = derivatives of 64 x TexCoord3), scaled like flowVector (sqrt(1.01 - B)) and
+	// by the game's mip bias. Off: the hardware's choice from the rotated UV, as before.
+	if (W1Flags() & kW1FlowMipFlag) {
+		const float mipScale = exp2(SharedData::MipBias) * sqrt(1.01 - flowData.color.z);
+		flowNormal = FlowMapNormalsTex.SampleGrad(FlowMapNormalsSampler, uv, a_baseDx * mipScale, a_baseDy * mipScale).xy;
+	} else {
+		flowNormal = FlowMapNormalsTex.SampleBias(FlowMapNormalsSampler, uv, SharedData::MipBias).xy;
+	}
+	return float3(flowNormal, flowData.color.z);
 }
 
 /**
@@ -623,6 +634,21 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 // (W1) Water body helpers (absorption mapping, lighting split); water only, not included by Lighting.
 #			include "Common/WaterBody.hlsli"
 
+static const float kW1RippleGain = 2.0;  // (W1) "Ripples: Stronger": x the slope the game's ripple simulation encodes
+
+/// (W1) Reoriented normal mapping (Barre-Brisebois & Hill 2012): a_detail laid onto a_base. With Wetness Effects loaded this is its
+/// ReorientNormal (the raindrops' blend), so there is one formula; without it the same three lines.
+float3 W1ReorientNormal(float3 a_base, float3 a_detail)
+{
+#			if defined(WETNESS_EFFECTS)
+	return normalize(WetnessEffects::ReorientNormal(a_base, a_detail));
+#			else
+	a_base += float3(0, 0, 1);
+	a_detail *= float3(-1, -1, 1);
+	return normalize(a_base * dot(a_base, a_detail) / a_base.z - a_detail);
+#			endif
+}
+
 // Structure to return both normal and ripple/splash color information
 struct WaterNormalData
 {
@@ -645,10 +671,14 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 		0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * input.TexCoord4)) * 2 - 1));
 	float uvShift = 1 / (128 * input.TexCoord4);
 
-	float3 flowmapNormal0 = GetFlowmapNormal(input, uvShift.xx, 9.92, 0);
-	float3 flowmapNormal1 = GetFlowmapNormal(input, float2(0, uvShift), 10.64, 0.27);
-	float3 flowmapNormal2 = GetFlowmapNormal(input, 0.0.xx, 8, 0);
-	float3 flowmapNormal3 = GetFlowmapNormal(input, float2(uvShift, 0), 8.48, 0.62);
+	// (W1, #2644) One mip footprint for all four phases: the derivatives of the unrotated flow UV (same scale as flowVector).
+	const float2 w1FlowBaseUV = 64 * input.TexCoord3.xy;
+	const float2 w1FlowBaseDx = ddx(w1FlowBaseUV);
+	const float2 w1FlowBaseDy = ddy(w1FlowBaseUV);
+	float3 flowmapNormal0 = GetFlowmapNormal(input, uvShift.xx, 9.92, 0, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal1 = GetFlowmapNormal(input, float2(0, uvShift), 10.64, 0.27, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal2 = GetFlowmapNormal(input, 0.0.xx, 8, 0, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal3 = GetFlowmapNormal(input, float2(uvShift, 0), 8.48, 0.62, w1FlowBaseDx, w1FlowBaseDy);
 
 	float2 flowmapNormalWeighted =
 		normalMul.y * (normalMul.x * flowmapNormal2.xy + (1 - normalMul.x) * flowmapNormal3.xy) +
@@ -714,7 +744,20 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 #				endif
 	float3 displacement = normalize(float3(NormalsAmplitude.w * (-0.5 + DisplacementTex.Sample(DisplacementSampler, displacementUv).zw),
 		0.04));
-	finalNormal = lerp(displacement, finalNormal, displacement.z);
+	[branch] if (W1Flags() & kW1RipplesFlag)
+	{
+		// (W1) "Ripples: Stronger, Keep Surface Detail": the game's own ripple simulation (ISWaterDisplacement: wading actors,
+		// TESWaterSystem::AddRipple splashes, rain) gives the slope of its height field. Before, its normal replaced the water's
+		// normal by the ripple's steepness (lerp by displacement.z), so faint rings were invisible and strong ones flattened the
+		// surface detail. Now the ripple slope is doubled and the water's detail normal is reoriented onto the ripple normal
+		// (Barre-Brisebois & Hill 2012, "Blending in Detail", the reorientation Wetness Effects' raindrops already use).
+		const float2 w1RippleSlope = kW1RippleGain * displacement.xy / max(displacement.z, 1e-3);
+		finalNormal = W1ReorientNormal(normalize(float3(w1RippleSlope, 1.0)), finalNormal);
+	}
+	else
+	{
+		finalNormal = lerp(displacement, finalNormal, displacement.z);
+	}
 #			endif
 
 #			if defined(WETNESS_EFFECTS)
