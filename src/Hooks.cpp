@@ -710,8 +710,8 @@ struct BSShaderRenderTargets_Create
 		globals::ReInit();
 		globals::state->Setup();
 		// (54o) The game start's compile work goes into the ShaderCache's compile queue here (the one queue: its compile threads, its counts,
-		// its "Compiling Shaders" bar), on the render thread, before the main menu: the utility shaders recorded last session and the ray tracer's
-		// root signatures and pipeline states, alongside the engine shaders the game loads. The game start (kDataLoaded) waits for all of it.
+		// its "Compiling Shaders" bar), on the render thread, before the main menu: every utility shader variant the settings can reach
+		// (PrecompileAllVariants), NRD's shader objects and the ray tracer's root signatures and pipeline states, alongside the engine shaders. The game start (kDataLoaded) waits for all of it.
 		static bool queued = false;
 		if (!queued) {
 			queued = true;

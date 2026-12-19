@@ -113,8 +113,13 @@ void LightLimitFix::DrawSettings()
 		}
 		currentEnableLightsVisualisation = settings.EnableLightsVisualisation;
 		if (previousEnableLightsVisualisation != currentEnableLightsVisualisation) {
-			globals::state->SetDefines(settings.EnableLightsVisualisation ? "LLFDEBUG" : "");
+			// (54o) LLFDEBUG is an engine-shader define (Lighting, Effect, RunGrass read it), not a global one: it no longer replaces the
+			// global "Shader Defines" (which every utility shader's compile key holds), so the precompiled utility objects stay valid. The
+			// engine shaders it changes are dropped and queued again (the game draws its own shaders until they are ready).
+			globals::state->llfDebugDefine.store(settings.EnableLightsVisualisation, std::memory_order_relaxed);
 			shaderCache->Clear(RE::BSShader::Type::Lighting);
+			shaderCache->Clear(RE::BSShader::Type::Effect);
+			shaderCache->Clear(RE::BSShader::Type::Grass);
 			previousEnableLightsVisualisation = currentEnableLightsVisualisation;
 		}
 

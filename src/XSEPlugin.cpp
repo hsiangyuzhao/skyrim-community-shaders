@@ -150,8 +150,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 
 				auto shaderCache = globals::shaderCache;
 				shaderCache->menuLoaded = true;
-				// The game start's wait (as always: this handler, the skip key ends it). (54o) It covers every compile now: the engine shaders, the
-				// utility shaders recorded last session and the ray tracer's root signatures and pipeline states (queued at the render targets'
+				// The game start's wait (as always: this handler, the skip key ends it). (54o) It covers every compile now: the engine shaders, every
+				// utility shader variant the settings can reach, NRD's shader objects and the ray tracer's root signatures and pipeline states (queued at the render targets'
 				// creation, Hooks.cpp), all tasks of the one compile queue behind the one progress bar.
 				shaderCache->WaitForCompilation("Game start");
 

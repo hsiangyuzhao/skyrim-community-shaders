@@ -1498,6 +1498,8 @@ namespace SIE
 			auto shaderDefines = globals::state->GetDefines();
 			for (const auto& [name, definition] : *shaderDefines)
 				a_defines[lastIndex++] = { name.c_str(), definition.c_str() };
+			if (globals::state->llfDebugDefine.load(std::memory_order_relaxed))  // (54o) Light Limit Fix's visualisation: engine shaders only
+				a_defines[lastIndex++] = { "LLFDEBUG", nullptr };
 			a_defines[lastIndex] = { nullptr, nullptr };  // do final entry
 			GetShaderDefines(a_shader, a_descriptor, std::span{ a_defines }.subspan(lastIndex));
 		}
@@ -3304,6 +3306,7 @@ namespace SIE
 	void ShaderCache::StopFileWatcher()
 	{
 		logger::info("Stopping FileWatcher");
+		useFileWatcher = false;  // (54o) its own thread's loop (UpdateListener::processQueue) checks this and ends
 		if (fileWatcher) {
 			fileWatcher->removeWatch(watchID);
 			fileWatcher = nullptr;

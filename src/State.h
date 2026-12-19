@@ -136,6 +136,8 @@ public:
 	spdlog::level::level_enum GetLogLevel();
 
 	void SetDefines(std::string defines);
+	/// (54o) Light Limit Fix's light visualisation: LLFDEBUG for the engine shaders only (ShaderCache's defines), never in the global defines.
+	std::atomic<bool> llfDebugDefine{ false };
 	std::vector<std::pair<std::string, std::string>>* GetDefines();
 
 	/*
