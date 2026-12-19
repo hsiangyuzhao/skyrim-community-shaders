@@ -4990,7 +4990,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #	if !defined(LANDSCAPE)
 	if (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::CharacterLight) {
 		float charLightMul = saturate(dot(viewDirection, worldNormal.xyz)) * CharacterLightParams.x + CharacterLightParams.y * saturate(dot(float2(0.164398998, -0.986393988), worldNormal.yz));
-		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z * TexCharacterLightProjNoiseSampler.Sample(SampCharacterLightProjNoiseSampler, baseShadowUV).x));
+		// (A1 item 7, official #3215) "Character Light: Ignore the Leftover Texture" (Batch39Flags bit 21): t11 is whatever the last
+		// material or image-space pass left there (often a luminance target), so the engine's character light flickered with the
+		// camera. On: the light's own strength only (official a6e89268). Off: the old texture-scaled value.
+		float charLightTex = (SharedData::Batch39Flags & kA1FlagCharLightNoTexture) ? 1.0 : TexCharacterLightProjNoiseSampler.Sample(SampCharacterLightProjNoiseSampler, baseShadowUV).x;
+		float charLightColor = min(CharacterLightParams.w, max(0, CharacterLightParams.z * charLightTex));
 		diffuseColor += (charLightMul * charLightColor).xxx;
 	}
 #	endif
