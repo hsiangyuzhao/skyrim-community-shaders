@@ -3,6 +3,7 @@
 #include <DDSTextureLoader.h>
 
 #include "Features/Skylighting.h"
+#include "Features/WetnessEffects.h"
 #include "ShaderCache.h"
 #include "State.h"
 #include "Util.h"
@@ -27,7 +28,8 @@ namespace
 	{
 		uint32_t main = 0;       // main water surface draws
 		uint32_t depth = 0;      // with measured depth (DEPTH, not vertex-alpha depth): Colour by Depth over the measured path, Shore Foam
-		uint32_t refraction = 0; // with refraction (REFRACTIONS)
+		uint32_t refraction = 0; // with refraction (REFRACTIONS): the #3377 clamp, Colour by Depth over the refraction
+		uint32_t refractionDepth = 0;  // with refraction and measured depth: Refraction: Scale by Depth
 		uint32_t wading = 0;     // with the game's ripple simulation bound (WADING)
 		uint32_t flowmap = 0;    // flowing water (FLOWMAP)
 		uint32_t lod = 0;        // distant (LOD) water
@@ -116,6 +118,8 @@ void WaterEffects::NoteWaterDraw(uint32_t a_pixelDescriptor)
 		++c.depth;
 	if (has(F::Refractions))
 		++c.refraction;
+	if (has(F::Refractions) && has(F::Depth) && !has(F::VertexAlphaDepth))
+		++c.refractionDepth;
 	if (has(F::Wading))
 		++c.wading;
 	if (has(F::Flowmap))
@@ -170,12 +174,15 @@ void WaterEffects::DrawSettings()
 				"next to it does. The shadow is taken a little way down into the water, so its edge is soft.\n"
 				"Off: as in 54o (the water's colour is as bright in shadow as in sun; only the glint is shadowed).");
 		if (s.BodyShadows) {
+			// (W1 rework) Only from the draw census: "running" needs main water draws in the last second (not only underwater / stencil).
 			if (interior)
 				status(false, "indoors (no sun, no sky light)");
+			else if (!census || c.main == 0)
+				status(false, "no water drawn in the last second");
 			else if (!globals::features::skylighting.loaded)
-				status(true, "sun shadow only (the sky occlusion needs Skylighting)");
+				status(true, censusText(c.main, "(sun shadow only: the sky occlusion needs Skylighting)"));
 			else
-				status(true, "sun shadow and sky occlusion");
+				status(true, censusText(c.main, "(sun shadow and sky occlusion)"));
 		}
 
 		ImGui::Checkbox("Water Body: Colour by Depth", &s.BodyAbsorption);
@@ -202,8 +209,18 @@ void WaterEffects::DrawSettings()
 				"from about 70 cm down. Rocks, legs and boat hulls at the shore are no longer smeared into the water around them.\n"
 				"Also keeps the refraction inside the rendered picture under upscaling (official Community Shaders #3377).\n"
 				"Off: as in 54o.");
-		if (s.RefractionDepth)
-			status(census && c.depth > 0, censusText(c.depth, "measure the depth"));
+		if (s.RefractionDepth) {
+			// (W1 rework) The depth scaling runs only in refraction permutations with measured depth, the #3377 clamp in every refraction one.
+			if (refractionsKnown && !useRefractions)
+				status(false, "the game's refraction is off (bUseWaterRefractions=0 in SkyrimPrefs.ini [Water])");
+			else if (!census || c.refraction == 0)
+				status(false, "no refracting water drawn in the last second");
+			else {
+				static std::string refractionText;
+				refractionText = std::format("{} of {} water draws in the last second refract (clamp); depth scaling in {} of them", c.refraction, c.main, c.refractionDepth);
+				status(true, refractionText.c_str());
+			}
+		}
 
 		ImGui::Checkbox("Shore Foam", &s.ShoreFoam);
 		if (auto _tt = Util::HoverTooltipWrapper())
@@ -234,7 +251,9 @@ void WaterEffects::DrawSettings()
 				"visible on top of the rings instead of being flattened by them.\n"
 				"Off: as in 54o.");
 		if (s.StrongRipples) {
-			if (displacementsKnown && !useDisplacements)
+			if (!globals::features::wetnessEffects.loaded)
+				status(false, "needs Wetness Effects (its normal reorientation is the blend this switch uses)");
+			else if (displacementsKnown && !useDisplacements)
 				status(false, "the game's ripple simulation is off (bUseWaterDisplacements=0 in SkyrimPrefs.ini [Water])");
 			else
 				status(census && c.wading > 0, censusText(c.wading, "carry the ripple simulation"));
