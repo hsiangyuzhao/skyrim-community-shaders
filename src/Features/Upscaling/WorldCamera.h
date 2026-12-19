@@ -18,10 +18,11 @@
 //    contents ARE that camera. Every PerFrame upload is checked against the table at the moment it is made (Globals.cpp CacheFramebuffer ->
 //    NotePerFrameUpload): view rotation, unjittered projection and PosAdjust, so a shadow-cascade or first-person upload is never accepted.
 //  - every matched upload is valid only in the frame it was matched in; with no match yet this frame (start of the frame, shadow maps,
-//    early prepasses) the PerFrame-equivalent built from the table entry (BuildFromTable), so every field of one WorldCamera is this frame's
-//    and this camera's. PerFrame as it is only without any table (VR, no world root camera): frameBufferVerified = false, counted.
+//    early prepasses) the PerFrame-equivalent built from the table entry (BuildFromTable, rebuilt whenever the entry's bytes change); every
+//    field of one WorldCamera is derived from one snapshot of the entry taken at the call. PerFrame as it is only without any table
+//    (VR, no world root camera): frameBufferVerified = false, counted.
 //    Status line and log: matched uploads per frame (0 in play would mean the check never matches);
-//  - last frame's view (previousViewInverse): the matched upload of exactly the frame before (history, labelled as such).
+//  - last frame's view (previousViewInverse): the matched upload of exactly the frame before, else that frame's table snapshot (history).
 // Switch off ("Frame Buffer (old)", F11 > Display > Upscaling > Advanced > Camera (A/B)): every field is what its consumers read before 54o
 // (PerFrame as it is, the shadow state's eye position / view data, the root camera node), and singleSource = false tells the few consumers
 // with a local pre-54o read (depth of field's camera node, SSGI's own last-frame view) to keep it.

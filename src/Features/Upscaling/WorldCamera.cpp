@@ -14,8 +14,7 @@ namespace UpscalingCamera
 		globals::FrameBufferCache g_previousUpload{};  // the last matched upload of the frame before
 		std::uint32_t g_previousFrame = UINT32_MAX;     // State::frameCount of that one
 		UploadStats g_stats{};
-		globals::FrameBufferCache g_tableBuilt{};  // (54o rework 5) BuildFromTable, this frame's when no upload matched yet
-		std::uint32_t g_tableBuiltFrame = UINT32_MAX;
+		globals::FrameBufferCache g_tableBuilt{};  // (54o rework 5) BuildFromTable output (keyed on g_tableBuiltKey)
 		std::uint32_t g_countFrame = UINT32_MAX;
 		std::uint32_t g_matchesThisFrame = 0;
 		bool g_tablePresentLastFrame = false;
@@ -40,6 +39,12 @@ namespace UpscalingCamera
 		static_assert(offsetof(CameraStateEntry, posAdjust) == 0x260);
 		static_assert(offsetof(CameraStateEntry, previousPosAdjust) == 0x278);
 		static_assert(sizeof(CameraStateEntry) == 0x290);
+		CameraStateEntry g_tableBuiltKey{};          // (54o rework 6) the entry snapshot g_tableBuilt was built from (cache key: its bytes)
+		bool g_tableBuiltValid = false;
+		CameraStateEntry g_tableSnap{};              // (54o rework 6) the last entry snapshot of g_tableSnapFrame
+		std::uint32_t g_tableSnapFrame = UINT32_MAX;
+		CameraStateEntry g_previousTableSnap{};      // the last entry snapshot of the frame before
+		std::uint32_t g_previousTableSnapFrame = UINT32_MAX;
 
 		/// The world root camera's entry: the jittered one the scene draws with, else the unjittered one. Null on VR or when absent.
 		const CameraStateEntry* FindTableEntry()
@@ -208,25 +213,43 @@ namespace UpscalingCamera
 
 		camera.singleSource = true;
 		const std::uint32_t frame = globals::state->frameCount;
-		const CameraStateEntry* entry = FindTableEntry();
+		// (54o rework 6) One snapshot of the table entry per call: every field of this WorldCamera is derived from it (or, without a table, from
+		// one PerFrame copy), so nothing in one result can come from two states of the entry.
+		const CameraStateEntry* live = FindTableEntry();
+		CameraStateEntry snapshot{};
+		if (live)
+			std::memcpy(&snapshot, live, sizeof(CameraStateEntry));
+		const CameraStateEntry* entry = live ? &snapshot : nullptr;
 		RollFrame(frame, entry != nullptr);
+		if (entry) {
+			// Per-frame table history (last frame's view when no upload ever matched).
+			if (g_tableSnapFrame != frame) {
+				if (g_tableSnapFrame != UINT32_MAX) {
+					g_previousTableSnap = g_tableSnap;
+					g_previousTableSnapFrame = g_tableSnapFrame;
+				}
+				g_tableSnapFrame = frame;
+			}
+			g_tableSnap = snapshot;
+		}
 		// The PerFrame copy, always this frame's and this camera's:
-		//  - PerFrame as it is while it is the world camera (checked against the table entry), else this frame's last upload that was;
-		//  - no upload matched yet this frame (start of the frame, shadow maps, early prepasses): the PerFrame-equivalent built from the table
-		//    entry (BuildFromTable), once per frame;
+		//  - PerFrame as it is while it is the world camera (checked against the snapshot), else this frame's last upload that was;
+		//  - no upload matched yet this frame (start of the frame, shadow maps, early prepasses): the PerFrame-equivalent built from the
+		//    snapshot (BuildFromTable), rebuilt whenever the entry's bytes differ from the ones it was built from;
 		//  - no table at all (VR, no world root camera): PerFrame as it is, frameBufferVerified = false, counted in the status line.
 		// A match from an earlier frame is never handed out.
 		if (entry && IsCamera(globals::game::frameBufferCached, *entry)) {
 			camera.frameBuffer = &globals::game::frameBufferCached;
 			camera.frameBufferVerified = true;
-		} else if (g_uploadFrame == frame) {
+		} else if (g_uploadFrame == frame && entry && IsCamera(g_upload, *entry)) {
 			camera.frameBuffer = &g_upload;
 			camera.frameBufferSource = Source::kWorldSnapshot;
 			camera.frameBufferVerified = true;
 		} else if (entry) {
-			if (g_tableBuiltFrame != frame) {
+			if (!g_tableBuiltValid || std::memcmp(&g_tableBuiltKey, entry, sizeof(CameraStateEntry)) != 0) {
 				BuildFromTable(g_tableBuilt, *entry);
-				g_tableBuiltFrame = frame;
+				std::memcpy(&g_tableBuiltKey, entry, sizeof(CameraStateEntry));
+				g_tableBuiltValid = true;
 			}
 			camera.frameBuffer = &g_tableBuilt;
 			camera.frameBufferSource = Source::kCameraTable;
@@ -237,8 +260,8 @@ namespace UpscalingCamera
 			++g_stats.unverifiedReads;
 		}
 		if (entry) {
-			// The table entry is the current state of the world camera: the same frame as the PerFrame copy chosen above (both "now").
-			// Row-vector matrices: viewProj = view * proj, so proj = view^-1 * viewProj.
+			// Row-vector matrices: viewProj = view * proj, so proj = view^-1 * viewProj. All from the same snapshot as the PerFrame copy above
+			// (a matched upload equals it within the IsCamera tolerances).
 			camera.view = entry->viewData.viewMat;
 			camera.viewInverse = camera.view.Invert();
 			camera.projectionUnjittered = TableProjectionUnjittered(*entry);
@@ -267,6 +290,10 @@ namespace UpscalingCamera
 			camera.previousValid = true;
 		} else if (g_uploadFrame != UINT32_MAX && g_uploadFrame != frame && frame - g_uploadFrame == 1u) {
 			camera.previousViewInverse = g_upload.GetCameraViewInverse(a_eyeIndex).Transpose();  // no upload matched yet this frame
+			camera.previousValid = true;
+		} else if (g_previousTableSnapFrame != UINT32_MAX && frame - g_previousTableSnapFrame == 1u) {
+			// (54o rework 6) No upload matched last frame: last frame's table snapshot of the world camera (never the current view as "previous").
+			camera.previousViewInverse = DirectX::SimpleMath::Matrix(g_previousTableSnap.viewData.viewMat).Invert();
 			camera.previousValid = true;
 		}
 		return camera;
