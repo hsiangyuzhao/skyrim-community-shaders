@@ -446,6 +446,26 @@ float3 ApplyWaterAerialPerspective(float3 a_color, float3 a_positionWS, float2 a
 
 #		include "Common/ShadowSampling.hlsli"
 
+// (W1) Water body (F11 > Water > Water Effects > Water Body / Ripples and Flow): runtime switches as bits 24-30 of the existing
+// SharedData::Batch39Flags word (Batch39Engine::ShaderFlag::W1*, set by WaterEffects; SharedData.hlsli untouched). Every bit 0 = 54o.
+// W1_FORCE_OLD exists only for the offline proof that the old paths compile byte for byte as before (never defined by the game).
+static const uint kW1BodyShadowFlag = (1u << 24);  // the water body takes the sun shadow and the sky occlusion
+static const uint kW1AbsorptionFlag = (1u << 25);  // per-channel Beer-Lambert absorption + in-scatter, deep-water fallback without depth
+static const uint kW1RefractionFlag = (1u << 26);  // refraction offset scaled by water depth, clamped to the rendered area (#3377)
+static const uint kW1RipplesFlag = (1u << 27);     // the engine's wading/splash ripples: stronger, keep the surface detail
+static const uint kW1FlowMipFlag = (1u << 28);     // flowing water: mip level from the unrotated UVs (official #2644)
+static const uint kW1ShoreFoamFlag = (1u << 29);   // thin shore / contact foam band
+static const uint kW1RapidsFlag = (1u << 30);      // white water on fast flow
+
+uint W1Flags()
+{
+#		if defined(W1_FORCE_OLD)
+	return 0u;
+#		else
+	return SharedData::Batch39Flags;
+#		endif
+}
+
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 #			if defined(FLOWMAP)
 
@@ -599,6 +619,9 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #			if defined(WETNESS_EFFECTS)
 #				include "WetnessEffects/WetnessEffects.hlsli"
 #			endif
+
+// (W1) Water body helpers (absorption mapping, lighting split); water only, not included by Lighting.
+#			include "Common/WaterBody.hlsli"
 
 // Structure to return both normal and ripple/splash color information
 struct WaterNormalData
@@ -1018,14 +1041,39 @@ struct DiffuseOutput
 	float3 refractionDiffuseColor;
 	float depth;
 	float refractionMul;
+	float w1PathLength;  // (W1) unsaturated length of the (refracted) view ray under the water, game units; < 0: no measured depth
 };
 
-DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, uint eyeIndex, float3 viewPosition, float noise, float depth)
+/// a_w1VerticalDepth / a_w1PathLength (W1): the water depth under this pixel and the unrefracted under-water ray length from main()
+/// (unsaturated, game units; < 0 where the permutation has no measured depth). Unused while the W1 switches are off.
+DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, uint eyeIndex, float3 viewPosition, float noise, float depth, float a_w1VerticalDepth, float a_w1PathLength)
 {
+	float w1PathLength = a_w1PathLength;
 #			if defined(REFRACTIONS)
-	float4 refractionNormal = mul(transpose(TextureProj[eyeIndex]), float4((VarAmounts.w * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
+	// (W1) "Refraction: Scale by Depth": the screen-space refraction offset grows with the water depth (none at the water line, full
+	// from 48 units down), as CryEngine 2 scales its refraction perturbation by depth (Sousa, GDC 2008): the shore no longer smears
+	// above-water objects into the refraction. Unknown depth (< 0): unchanged. Off: x 1.
+	const float w1RefractionScale = ((W1Flags() & kW1RefractionFlag) && a_w1VerticalDepth >= 0.0) ? W1Body::RefractionDepthScale(a_w1VerticalDepth) : 1.0;
+	float4 refractionNormal = mul(transpose(TextureProj[eyeIndex]), float4((VarAmounts.w * refractionsDepthFactor * w1RefractionScale * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
+#				if !defined(VR)
+	// (W1, official #3377) The same switch keeps the refracted UV half a texel inside the rendered region of both the refraction and the
+	// depth targets: under dynamic resolution / upscaling, reads past it hit stale texels or out-of-range loads.
+	const bool w1RefractionClamp = (W1Flags() & kW1RefractionFlag) != 0;
+	float2 w1RefractionMinUV = 0.0;
+	float2 w1RefractionMaxUV = 1.0;
+	[branch] if (w1RefractionClamp)
+	{
+		uint2 refractionDimensions;
+		RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
+		const float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
+		const float2 depthRenderSize = FrameBuffer::DynamicResolutionParams1.xy / VPOSOffset.xy;
+		w1RefractionMinUV = max(0.5 / refractionRenderSize, 0.5 / depthRenderSize);
+		w1RefractionMaxUV = min((floor(refractionRenderSize) - 0.5) / refractionRenderSize, (floor(depthRenderSize) - 0.5) / depthRenderSize);
+		refractionUvRaw = clamp(refractionUvRaw, w1RefractionMinUV, w1RefractionMaxUV);
+	}
+#				endif
 	refractionUvRaw = Stereo::ConvertToStereoUV(refractionUvRaw, eyeIndex);  // need to convert here for VR due to refractionNormal values
 
 #				if defined(VR)
@@ -1056,6 +1104,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		refractionUvRaw = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;  // This value is already stereo converted for VR
 	} else {
 		distanceMul = saturate(refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z);
+		w1PathLength = refractionPlaneMul * length(refractionDepthAdjustedViewDirection);  // (W1) the refracted ray's length under the water
 
 #					if defined(VR)
 		refractionWorldPosition = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4((refractionUvRawNoStereo * 2 - 1), DepthTex.Load(float3(refractionScreenPosition, 0)).x, 1));
@@ -1066,6 +1115,11 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	}
 #				endif
 
+#				if !defined(VR)
+	// (W1, #3377) Clamped again: the in-front-of-water fallback above replaces refractionUvRaw.
+	[flatten] if (w1RefractionClamp)
+		refractionUvRaw = clamp(refractionUvRaw, w1RefractionMinUV, w1RefractionMaxUV);
+#				endif
 	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw);
 	float3 refractionColor = RefractionTex.Sample(RefractionSampler, refractionUV).xyz;
 	float3 refractionDiffuseColor = lerp(Color::Water(ShallowColor.xyz), Color::Water(DeepColor.xyz), distanceMul.y);
@@ -1081,6 +1135,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = refractionMul;
+	output.w1PathLength = w1PathLength;
 	return output;
 #			else
 	DiffuseOutput output;
@@ -1088,6 +1143,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = output.refractionColor;
 	output.depth = 1;
 	output.refractionMul = 1;
+	output.w1PathLength = -1.0;  // (W1) no refraction: no measured depth (LOD, simple water)
 	return output;
 #			endif
 }
@@ -1108,6 +1164,86 @@ float3 GetSunColor(float3 normal, float3 viewDirection)
 	return reflectionMul * Color::DirectionalLight(SunColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * SunDir.w * DeepColor.w * llDirLightMult;
 #			endif
 }
+
+#			if !defined(UNDERWATER)
+/// (W1) What the water body switches add to one water pixel (see W1WaterBody).
+struct W1BodyResult
+{
+	float3 transmittance;  // per-channel transmittance of the water column ("Colour by Depth"; 0 = opaque / no refraction)
+};
+
+/// (W1) Water body: the sun shadow / sky occlusion of the water's own colour, per-channel absorption. Called only while one of
+/// those switches is on. Updates the colour GetWaterDiffuseColor returned (refractionDiffuseColor = the water's scatter colour).
+/// Lighting-term ownership: the water body's direct-sun occlusion = ShadowSampling::GetWaterShadow (the water's existing sun-shadow
+/// owner, the same call the sun highlight uses; nobody shadowed the body before); its sky occlusion = the Skylighting probes (owner of
+/// diffuse sky occlusion; nobody occluded the body before).
+void W1WaterBody(PS_INPUT input, float3 viewDirection, uint eyeIndex, float screenNoise, uint flags, float verticalDepth, inout DiffuseOutput d, out W1BodyResult r)
+{
+	r.transmittance = 0.0;
+
+	const bool interior = (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior) || SharedData::InInterior;
+	float3 dirLight, ambientLight;
+	W1Body::LightColors(dirLight, ambientLight);
+
+	// Sun visibility through the water column (the midpoint of its first 128 units along the refracted ray) and sky visibility at the
+	// surface.
+	float sunVisibility = 1.0;
+	float skyVisibility = 1.0;
+	[branch] if (!interior && (flags & kW1BodyShadowFlag))
+	{
+		float3 refracted = refract(viewDirection, float3(0, 0, 1), 1.0 / 1.333);
+		refracted = dot(refracted, refracted) > 0.0 ? refracted : viewDirection;
+		const float column = d.w1PathLength > 0.0 ? min(d.w1PathLength, 128.0) : 0.0;
+		const float3 samplePosition = input.WPosition.xyz + refracted * (0.5 * column);
+		sunVisibility = ShadowSampling::GetWaterShadow(screenNoise, samplePosition, eyeIndex);
+#				if defined(EXP_HEIGHT_FOG)
+		sunVisibility *= WeatherFog::SunlightAttenuation(input.WPosition.z);  // as the sun highlight (1 unless "CS Fog Takes Over" applies)
+#				endif
+#				if defined(SKYLIGHTING)
+		// As Lighting's diffuse sky occlusion (Skylighting probes, cosine lobe up, far fade, Min Diffuse Visibility).
+#					if defined(VR)
+		const float3 positionMSSkylight = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
+#					else
+		const float3 positionMSSkylight = input.WPosition.xyz;
+#					endif
+		sh2 skylightingSH = Skylighting::sample(SharedData::skylightingSettings, Skylighting::SkylightingProbeArray, Skylighting::stbn_vec3_2Dx1D_128x128x64, input.HPosition.xy, positionMSSkylight, float3(0, 0, 1));
+		float skylightingDiffuse = saturate(SphericalHarmonics::FuncProductIntegral(skylightingSH, SphericalHarmonics::EvaluateCosineLobe(float3(0, 0, 1))) / Math::PI);
+		skylightingDiffuse = lerp(1.0, skylightingDiffuse, PhysLight::On(PhysLight::kFarSkylight) ? 1.0 : Skylighting::getFadeOutFactorRaw(input.WPosition.xyz));
+		skyVisibility = Skylighting::mixDiffuse(SharedData::skylightingSettings, skylightingDiffuse);
+#				endif
+	}
+
+#				if !defined(REFRACTIONS)
+	// "Colour by Depth" without depth (LOD / simple water): infinitely deep water, i.e. the Deep colour, as near deep water shows it
+	// (the game used lerp(Shallow, Deep, Fresnel) x sun angle here: a different colour than the near water next to it).
+	[flatten] if (flags & kW1AbsorptionFlag)
+	{
+		d.refractionDiffuseColor = Color::Water(DeepColor.xyz);
+		d.refractionColor = d.refractionDiffuseColor;
+	}
+#				endif
+
+	[branch] if (flags & kW1BodyShadowFlag)
+	{
+		float3 dirPart, ambientPart;
+		W1Body::SplitLighting(d.refractionDiffuseColor, interior ? 0.0 : dirLight, ambientLight, dirPart, ambientPart);
+		d.refractionDiffuseColor = dirPart * sunVisibility + ambientPart * skyVisibility;
+#				if !defined(REFRACTIONS)
+		d.refractionColor = d.refractionDiffuseColor;
+#				endif
+	}
+
+#				if defined(REFRACTIONS)
+	[branch] if (flags & kW1AbsorptionFlag)
+	{
+		const float3 relativeAbsorption = W1Body::RelativeAbsorption(Color::Water(ShallowColor.xyz), dirLight + ambientLight);
+		const float meanFreePath = W1Body::MeanFreePath(FogParam.z, FogParam.w, FogNearColor.w);
+		r.transmittance = W1Body::Transmittance(d.w1PathLength, meanFreePath, relativeAbsorption, 1.0 - d.refractionMul);
+	}
+#				endif
+
+}
+#			endif
 #		endif
 
 #		if defined(LIGHT_LIMIT_FIX)
@@ -1189,6 +1325,10 @@ PS_OUTPUT main(PS_INPUT input)
 	bool isSpecular = false;
 
 	float depth = 0;
+	// (W1) Measured water depth under this pixel and the under-water length of the (unrefracted) view ray, unsaturated game units;
+	// < 0 = the permutation measures no depth (vertex-alpha depth, LOD, simple). Only the W1 paths read them.
+	float w1VerticalDepth = -1.0;
+	float w1PathLength = -1.0;
 
 #			if defined(DEPTH)
 #				if defined(VERTEX_ALPHA_DEPTH)
@@ -1214,6 +1354,8 @@ PS_OUTPUT main(PS_INPUT input)
 	distanceMul = saturate(
 		planeMul * float4(length(depthAdjustedViewDirection).xx, abs(viewSurfaceAngle).xx) /
 		FogParam.z);
+	w1VerticalDepth = max(planeMul * abs(viewSurfaceAngle), 0.0);
+	w1PathLength = max(planeMul * length(depthAdjustedViewDirection), 0.0);
 #				endif
 #			endif
 
@@ -1269,9 +1411,23 @@ PS_OUTPUT main(PS_INPUT input)
 	float screenNoise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
 
 	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceFactor, depthControl.y, eyeIndex);
-	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, eyeIndex, viewPosition, screenNoise, depth);
+	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, eyeIndex, viewPosition, screenNoise, depth, w1VerticalDepth, w1PathLength);
+
+#				if !defined(UNDERWATER)
+	// (W1) Water body switches (all off: nothing below runs and the colour is 54o's).
+	const uint w1Flags = W1Flags();
+	W1BodyResult w1Body;
+	w1Body.transmittance = 0.0;
+	[branch] if (w1Flags & (kW1BodyShadowFlag | kW1AbsorptionFlag))
+		W1WaterBody(input, viewDirection, eyeIndex, screenNoise, w1Flags, w1VerticalDepth, diffuseOutput, w1Body);
+#				endif
 
 	float3 diffuseColor = lerp(diffuseOutput.refractionColor, diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionMul);
+#				if !defined(UNDERWATER)
+	// (W1) Colour by Depth: what the refraction keeps per channel, the rest is the water's (shadowed) scatter colour.
+	[flatten] if (w1Flags & kW1AbsorptionFlag)
+		diffuseColor = lerp(diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionColor, w1Body.transmittance);
+#				endif
 
 	depthControl = DepthControl * (distanceMul - 1) + 1;
 
@@ -1411,6 +1567,25 @@ PS_OUTPUT main(PS_INPUT input)
 #					else
 	float specularFraction = lerp(1, fresnel, distanceFactor);
 	float3 finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
+	// (W1) Colour by Depth. The game composes final = lerp(refraction, surface, m) (m = refractionMul, its opacity curve;
+	// surface = lerp(scatter, reflection, F') + sun, fogged). With Colour by Depth the reflection keeps the game's weight W = m x F'
+	// (reflections and the RT water layer look as before), and the rest (1 - W) is the water body, per channel:
+	//   T x refraction + (1 - T) x scatter.
+	// As one surface term for the unchanged fog chain below (the fog and the aerial perspective are affine, so fog(N / q) x q = the fog
+	// of each part with its own weight): refraction weight wR = (1 - W) T (per channel), surface weight q = 1 - wR, surface colour N / q
+	// with N = (1 - W)(1 - T) scatter + W reflection + m sun.
+	float3 w1RefractionWeight = 0.0;
+	float3 w1SurfaceWeight = 1.0;
+	[branch] if (w1Flags & kW1AbsorptionFlag)
+	{
+		const float w1Opacity = diffuseOutput.refractionMul;
+		const float reflectionWeight = w1Opacity * specularFraction;
+		w1RefractionWeight = (1.0 - reflectionWeight) * w1Body.transmittance;
+		w1SurfaceWeight = 1.0 - w1RefractionWeight;
+		finalColorPreFog = ((1.0 - reflectionWeight) * (1.0 - w1Body.transmittance) * diffuseOutput.refractionDiffuseColor +
+							   reflectionWeight * specularColor + w1Opacity * sunColor * depthControl.w) /
+		                   max(w1SurfaceWeight, 1e-4);
+	}
 	float3 preFogColor = Color::Fog(input.FogParam.xyz);
 	float preFogFactor = Color::FogAlpha(input.FogParam.w);
 	float weatherFogAmount = 0.0;  // (47b)
@@ -1458,6 +1633,8 @@ PS_OUTPUT main(PS_INPUT input)
 	refractionColor = lerp(refractionColor, fogColor, Color::FogAlpha(fogFactor));
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, diffuseOutput.refractionMul);
+	[flatten] if (w1Flags & kW1AbsorptionFlag)
+		finalColor = w1RefractionWeight * refractionColor + w1SurfaceWeight * finalColorPreFog;  // (W1) see above
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);

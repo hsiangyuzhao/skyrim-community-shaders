@@ -20,6 +20,7 @@
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
 #include "Features/VolumetricShadows.h"
+#include "Features/WaterEffects.h"
 #include "Globals.h"
 #include "Menu.h"
 #include "State.h"
@@ -415,6 +416,8 @@ namespace Batch39Engine
 			flags |= ShaderFlag::SharpContactBaseFilter;
 		// (52f) Water > Water Effects > Water Reflections (bits 7-13).
 		flags |= WaterReflections::ShaderFlagBits();
+		// (W1) Water > Water Effects > Water Body / Ripples and Flow (bits 24-30; 0 while Water Effects is not loaded).
+		flags |= globals::features::waterEffects.ShaderFlagBits();
 		return flags;
 	}
 
