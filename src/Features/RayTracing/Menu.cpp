@@ -21,6 +21,7 @@
 #include "Features/WetnessEffects.h"  // (53p) Shading Matches Screen: Wet Banks
 #include "Features/WindowLight.h"   // (53o) Shading Matches Screen: Window Light Glass
 #include "Features/Skylighting.h"    // (48g) and its probes
+#include "Features/VolumetricShadows.h"  // (54o) RT Caster Contact Length: Contact Only reads it
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpacePointLightShadows.h"
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
@@ -474,14 +475,19 @@ void RayTracing::DrawSunPage()
 				else
 					ImGui::TextDisabled("SSS: skipping RT casters: yes");
 			}
-			ImGui::BeginDisabled(settings.SssSkipRtCasters);
+			// (54o, unification audit 2026-12-19) Volumetric Shadows' Contact Only reads this length whatever Skip Ray-Traced Casters says
+			// (ScreenSpaceShadows contact variant: GetSunPenumbraParams), so it is greyed only when neither user is active.
+			const auto& volShadows = globals::features::volumetricShadows;
+			const bool contactOnlyReads = volShadows.loaded && volShadows.settings.SssContactOnly && volShadows.settings.SoftSunShadows;
+			ImGui::BeginDisabled(settings.SssSkipRtCasters && !contactOnlyReads);
 			ImGui::SliderFloat("RT Caster Contact Length", &settings.RtContactScale, 0.0f, 32.0f, "%.1f x ray offset");
 			ImGui::EndDisabled();
 			if (auto _tt = Util::HoverTooltipWrapper()) {
 				ImGui::Text("How far (along the sun ray) a ray-traced object may still cast a small screen-space contact shadow at its base,");
 				ImGui::Text("  where the ray tracer cannot resolve it. Default 8 = about 16 units near the camera. 0 = none.");
 				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
-				ImGui::Text("  Used only with Screen Space Shadows: Skip Ray-Traced Casters off. Also sets Volumetric Shadows' Contact Only range.");
+				ImGui::Text("  Used by Screen Space Shadows while Skip Ray-Traced Casters is off, and by Volumetric Shadows' Screen Space Shadows: Contact Only");
+				ImGui::Text("  (with Soft Sun Shadows) whether Skip is on or off. Greyed out only when neither uses it.");
 			}
 			ImGui::EndDisabled();
 			ImGui::TreePop();
