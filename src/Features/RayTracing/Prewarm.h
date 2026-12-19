@@ -512,24 +512,6 @@ namespace Prewarm
 		return false;
 	}
 
-	/// (S3.3 C7) A compile's class (s33-definitions S33.4).
-	enum class CompileClass : std::uint8_t
-	{
-		kPrewarm,     // inside RunPrewarm
-		kLoading,     // a loading screen or the main menu (not a miss)
-		kDiagnostic,  // a key the prewarm does not cover (diagnostics, on demand)
-		kMenu,        // with F11 open (a settings change by the user)
-		kVisible,     // a visible frame: the miss the prewarm exists to prevent
-		kCount
-	};
-	[[nodiscard]] constexpr CompileClass Classify(bool a_inPrewarm, bool a_loading, bool a_covered, bool a_menuOpen)
-	{
-		if (a_inPrewarm)
-			return CompileClass::kPrewarm;
-		if (a_loading)
-			return CompileClass::kLoading;
-		if (!a_covered)
-			return CompileClass::kDiagnostic;
-		return a_menuOpen ? CompileClass::kMenu : CompileClass::kVisible;
-	}
+	// (54o) A compile's class is Util::RuntimeCompile's (the one compile counter; a frame with F11 open is a visible frame): the RT getters only
+	// mark a diagnostic key (IsDiagnosticKey) before the compile it counts.
 }

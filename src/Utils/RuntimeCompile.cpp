@@ -242,6 +242,16 @@ namespace Util::RuntimeCompile
 		return f;
 	}
 
+	std::uint64_t SessionCount(When a_when)
+	{
+		auto& s = S();
+		std::scoped_lock lock(s.mutex);
+		std::uint64_t n = 0;
+		for (const auto c : s.count[static_cast<std::size_t>(a_when)])
+			n += c;
+		return n;
+	}
+
 	std::string StatusLine(bool& o_warn)
 	{
 		auto& s = S();

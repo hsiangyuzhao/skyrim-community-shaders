@@ -1,6 +1,7 @@
 // (53ae) R1: moved verbatim from RayTracing.cpp (no logic change); member definitions of class RayTracing.
 
 #include "Features/RayTracing.h"
+#include "Utils/RuntimeCompile.h"  // (54o) the one compile counter
 #include <bit>  // (53k) std::bit_ceil
 
 #include "Deferred.h"
@@ -257,9 +258,8 @@ nlohmann::json RayTracing::DescribeJson() const
 	}
 	// (S3.3 C7) The schedule service: deadline violations, the prewarm's coverage and misses (s33-definitions S33.4).
 	j["schedule"] = { { "deadline_violations", scheduleTracker.total }, { "prewarm_n", prewarmN }, { "prewarm_m", prewarmM },
-		{ "prewarm_miss_visible", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kVisible)] },
-		{ "prewarm_miss_menu", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kMenu)] },
-		{ "prewarm_compile_diagnostic", compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kDiagnostic)] },
+		{ "prewarm_miss_visible", Util::RuntimeCompile::SessionCount(Util::RuntimeCompile::When::kVisible) },  // (54o) the one compile counter (F11 open counts)
+		{ "prewarm_compile_diagnostic", Util::RuntimeCompile::SessionCount(Util::RuntimeCompile::When::kDiagnostic) },
 		{ "prewarm_async_late", asyncLate }, { "prewarm_topup_ms", prewarmTopUpLastMs }, { "sigma", prewarmSigmaState },
 		{ "prewarm_topups", prewarmTopUps }, { "prewarm_topup_from", prewarmTopUps ? TopUpFromName(prewarmTopUpFrom) : "none yet" },  // (54g)
 		{ "prewarm_topups_missed", prewarmTopUpMissed } };

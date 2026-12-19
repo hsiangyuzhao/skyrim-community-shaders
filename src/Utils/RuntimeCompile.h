@@ -98,6 +98,8 @@ namespace Util::RuntimeCompile
 	};
 	FrameCounts TakeFrame();
 
+	/// (54o) Compiles (and creations) of one class since the session started, every kind together (the ray tracer's schedule counters read these).
+	[[nodiscard]] std::uint64_t SessionCount(When a_when);
 	/// The status line (F11 > Advanced > Statistics); a_warn: something compiled on a visible frame.
 	std::string StatusLine(bool& o_warn);
 	/// The F12 section (JSON text of an object).

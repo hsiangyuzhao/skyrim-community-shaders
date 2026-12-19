@@ -4,6 +4,7 @@
 // is created or bound.
 
 #include "Features/RayTracing.h"
+#include "Utils/RuntimeCompile.h"  // (54o) the one compile counter
 
 #include "ContractSize.h"  // (54i) the prewarm's size
 #include "Features/LightLimitFix.h"
@@ -111,7 +112,7 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 	const std::uint32_t width = std::max(a_width, 1u), height = std::max(a_height, 1u);
 	if (!vcRecordA.texture || vcRecordWidth != width || vcRecordHeight != height) {
 		NoteFirstUse("the visibility contract's forward records", true);
-		const Prewarm::CompileClass when = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), true, CompileWithMenuOpen());
+		const auto when = prewarmActive ? Util::RuntimeCompile::When::kPrewarm : Util::RuntimeCompile::ClassifyNow(false);  // (54o) the one counter's classes
 		const std::string old = vcRecordA.texture ? std::format("{}x{}", vcRecordWidth, vcRecordHeight) : std::string("none");
 		// (54i) Not in the prewarm: it runs on the main thread while the loading-screen thread owns the immediate context. The old records stay
 		// bound (the context holds them) until the next UnbindPointLights / translation; Lighting reads them only with kStrictFlagRecValid,
@@ -134,9 +135,8 @@ bool RayTracing::EnsureContractResources(std::uint32_t a_width, std::uint32_t a_
 		vcRecordHeight = height;
 		// (54i) Every one, with the old size and when: a size that goes back and forth shows here.
 		logger::info("[RayTracing] Visibility contract: forward records A / B (t54 / t58) made: {} -> {}x{}, {}", old, width, height,
-			when == Prewarm::CompileClass::kVisible ? "on a VISIBLE frame" :
-			when == Prewarm::CompileClass::kMenu    ? "with the F11 menu open" :
-			when == Prewarm::CompileClass::kPrewarm ? "by the prewarm (not visible)" :
+			when == Util::RuntimeCompile::When::kVisible ? "on a VISIBLE frame (F11 open counts)" :
+			when == Util::RuntimeCompile::When::kPrewarm ? "by the prewarm (not visible)" :
 													  "behind a loading screen or at the main menu (not visible)");
 	}
 	return true;

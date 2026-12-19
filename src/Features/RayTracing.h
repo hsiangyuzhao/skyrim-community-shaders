@@ -235,9 +235,9 @@ public:
 		// behind it. The fade-in after the loading screen (Fader Menu open, the picture still mostly dark) gets budgets that start
 		// large and shrink. Outside the settings macro (it takes at most 64 members): read / written in Load / SaveSettings.
 		float CellEventMs = 12.0f;
-		// (54o) "Start Ray Tracing at the Main Menu" is gone (folded into the one compile queue): the start is always the deferred one, at the game
-		// start, its root signatures and pipeline states tasks of the ShaderCache's compile queue; the old synchronous start compiled them on the frame that first needed them. The saved
-		// "StartAtMainMenu" key is ignored.
+		// (54o) "Start Ray Tracing at the Main Menu" is gone: the start is always the deferred one (its root signatures and pipeline states are
+		// tasks of the ShaderCache's compile queue), at the game start, or later on a loading-screen / main-menu frame (never on a visible frame).
+		// A saved "StartAtMainMenu" key is not read (the next save drops it).
 		// (46q) Outside the settings macro too. Carrier Casts Shadows (always on since 47m): a light carried by a traced character is
 		// blocked by the carrier's own body except within CarrierClearance units of the light.
 		static constexpr float CarrierClearance = 28.0f;  // (50b) retired, fixed (key ignored)
@@ -2258,11 +2258,10 @@ private:
 	std::uint32_t prewarmRuns = 0;
 	float prewarmLastMs = -1.0f;
 	bool prewarmLastTopUp = false;
-	// (S3.3 C5 / C7) Compiles by class (Prewarm::CompileClass) since the session started; the keys already logged as a miss.
+	// (S3.3 C5 / C7, 54o) An RT getter about to compile: a diagnostic key is marked for Util::RuntimeCompile (the one compile counter, which
+	// classifies and counts the compile); a miss outside the prewarm is logged by name. The keys already logged as a miss.
 	void NoteShaderCompile(const wchar_t* a_path, const char* a_defines, const char* a_name);
 	[[nodiscard]] bool CompileIsLoadingTime() const;
-	[[nodiscard]] bool CompileWithMenuOpen() const;
-	std::array<std::uint64_t, static_cast<std::size_t>(Prewarm::CompileClass::kCount)> compileCounts{};
 	std::map<std::string, std::uint32_t> missCounts;  // (54i) per item: how often it was a miss (the log names repeats too)
 	std::uint32_t MissToLog(const std::string& a_key);
 	// (S3.3 C6) The loading-screen top-up (TopUpPrewarm, once per loading screen: TransitionEvents::loadingOpen) and its duration for F7

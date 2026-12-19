@@ -144,8 +144,7 @@ void RayTracing::FillScheduleDetail(Util::FrameTrace::RayTracingDetail& a_detail
 	a_detail.schedViolations = scheduleTracker.total;  // session total (the row is written before this frame's consumers run)
 	a_detail.prewarmN = prewarmN;
 	a_detail.prewarmM = prewarmM;
-	a_detail.prewarmMissVisible = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kVisible)];
-	a_detail.prewarmMissMenu = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kMenu)];
+	a_detail.prewarmMissVisible = Util::RuntimeCompile::SessionCount(Util::RuntimeCompile::When::kVisible);  // (54o) the one compile counter
 	a_detail.prewarmAsyncLate = asyncLate;
 }
 
@@ -471,7 +470,8 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 		return;
 	const auto start = std::chrono::steady_clock::now();
 	prewarmActive = true;
-	const std::uint64_t compiledBefore = compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kPrewarm)];
+	Util::RuntimeCompile::PrewarmGuard prewarmGuard;  // (54o) its compiles are precompile work in the one counter
+	const std::uint64_t compiledBefore = Util::RuntimeCompile::SessionCount(Util::RuntimeCompile::When::kPrewarm);
 	std::uint32_t m = 0, n = 0;
 	// Non-point keys. A failing key takes its session latch as the pass would (the same log line), and the keys are worked out again with
 	// the latch (SIGMA thin -> plain, REM_LDS -> plain temporal): at most a few rounds.
@@ -533,7 +533,7 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 	prewarmActive = false;
 	prewarmM = m;
 	prewarmN = n;
-	prewarmCompiled = static_cast<std::uint32_t>(compileCounts[static_cast<std::size_t>(Prewarm::CompileClass::kPrewarm)] - compiledBefore);
+	prewarmCompiled = static_cast<std::uint32_t>(Util::RuntimeCompile::SessionCount(Util::RuntimeCompile::When::kPrewarm) - compiledBefore);
 	prewarmLastMs = static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 	prewarmLastTopUp = a_when == PrewarmWhen::kTopUp;
 	++prewarmRuns;
@@ -543,23 +543,20 @@ void RayTracing::RunPrewarm(PrewarmWhen a_when)
 
 void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines, const char* a_name)
 {
-	// (S3.3 C5 / C7) Every RT getter about to compile (its slot is empty): counted by class (Prewarm::Classify).
+	// (S3.3 C5 / C7, 54o) Every RT getter about to compile (its slot is empty and no object is made). The compile itself is classified and
+	// counted by Util::RuntimeCompile (the one counter: a frame with F11 open is a visible frame); here only a diagnostic key is marked for it
+	// (Prewarm::IsDiagnosticKey) and a visible-frame miss is logged by name.
 	std::string file;
 	if (a_path)
 		for (const wchar_t c : Prewarm::FileOfW(a_path))
 			file.push_back(static_cast<char>(c));
-	// (54o) Only the diagnostic keys (Prewarm::IsDiagnosticKey) are diagnostic; any other key is a miss outside the precompile (it was: any key
-	// outside the prewarm table). The shader compile that follows is counted the same way by Util::RuntimeCompile.
 	const bool diagnostic = Prewarm::IsDiagnosticKey(file, a_defines ? std::string_view(a_defines) : std::string_view());
-	const bool covered = !diagnostic;
 	if (diagnostic)
 		Util::RuntimeCompile::MarkNextDiagnostic();
-	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), covered, CompileWithMenuOpen());
-	++compileCounts[static_cast<std::size_t>(c)];
-	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
+	if (!diagnostic && Util::RuntimeCompile::ClassifyNow(false) == Util::RuntimeCompile::When::kVisible) {
 		if (const std::uint32_t n = MissToLog(file + "|" + (a_defines ? a_defines : "")); n != 0)
-			logger::warn("[RayTracing] Schedule: {} compiled on a {} frame (not prewarmed; s33-definitions S33.4; time {} this session)",
-				a_name ? a_name : file.c_str(), c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu", n);
+			logger::warn("[RayTracing] Schedule: {} compiled on a visible frame (F11 open counts; not prewarmed; s33-definitions S33.4; time {} this session)",
+				a_name ? a_name : file.c_str(), n);
 	}
 }
 
@@ -573,14 +570,13 @@ std::uint32_t RayTracing::MissToLog(const std::string& a_key)
 
 void RayTracing::NoteFirstUse(const char* a_what, bool a_covered)
 {
-	// (S3.3 review SF3) A first-use creation that is not a shader compile (the NRD SIGMA instance): the same classes and
-	// counters as NoteShaderCompile (F7 prewarm_miss_visible / _menu), and the same log lines.
-	const Prewarm::CompileClass c = Prewarm::Classify(prewarmActive, CompileIsLoadingTime(), a_covered, CompileWithMenuOpen());
-	++compileCounts[static_cast<std::size_t>(c)];
-	if (c == Prewarm::CompileClass::kVisible || c == Prewarm::CompileClass::kMenu) {
+	// (S3.3 review SF3, 54o) A first-use creation that is not a shader compile (the NRD SIGMA instance, the contract's records): recorded in the
+	// one compile counter (Util::RuntimeCompile; a_covered false = a diagnostic), and a visible-frame one logged by name.
+	const bool visible = a_covered && Util::RuntimeCompile::ClassifyNow(false) == Util::RuntimeCompile::When::kVisible;
+	Util::RuntimeCompile::Note(Util::RuntimeCompile::Kind::kD3D11Create, std::string("ray tracing first use: ") + a_what, 0.0, !a_covered);
+	if (visible) {
 		if (const std::uint32_t n = MissToLog(std::string("first use|") + a_what); n != 0)
-			logger::warn("[RayTracing] Schedule: {} made on a {} frame (not prewarmed; s33-definitions S33.4; time {} this session)", a_what,
-				c == Prewarm::CompileClass::kVisible ? "visible" : "F11 menu", n);
+			logger::warn("[RayTracing] Schedule: {} made on a visible frame (F11 open counts; not prewarmed; s33-definitions S33.4; time {} this session)", a_what, n);
 	}
 }
 
@@ -593,10 +589,7 @@ bool RayTracing::CompileIsLoadingTime() const
 	return ui && ui->IsMenuOpen(RE::MainMenu::MENU_NAME);
 }
 
-bool RayTracing::CompileWithMenuOpen() const
-{
-	return globals::menu && globals::menu->IsEnabled;
-}
+
 
 // ---------------------------------------------------------------------------------------------
 // (S3.3 C6) The loading-screen top-up (G-h), SIGMA (G-a, Q3), async late (G-e)
@@ -769,15 +762,15 @@ void RayTracing::DrawScheduleStatus()
 	}
 	// Prewarm.
 	{
-		const auto count = [&](Prewarm::CompileClass a_c) { return compileCounts[static_cast<std::size_t>(a_c)]; };
-		const std::uint64_t visible = count(Prewarm::CompileClass::kVisible), menu = count(Prewarm::CompileClass::kMenu);
+		using Util::RuntimeCompile::When;  // (54o) the one compile counter
+		const std::uint64_t visible = Util::RuntimeCompile::SessionCount(When::kVisible);
 		if (prewarmRuns == 0)
 			line(false, "Prewarm: not run yet (runs at the main menu and on the first frame of every loading screen)");
 		else
 			line(visible > 0 || prewarmN < prewarmM,
-				std::format("Prewarm: {} of {} ready (last run: {}, {} compiled, {:.1f} ms); compiles or SIGMA creations on a visible frame {}, with F11 open {}, diagnostic {}, async late {}",
-					prewarmN, prewarmM, prewarmLastTopUp ? "loading-screen top-up" : "main menu", prewarmCompiled, prewarmLastMs, visible, menu,
-					count(Prewarm::CompileClass::kDiagnostic), asyncLate));
+				std::format("Prewarm: {} of {} ready (last run: {}, {} compiled, {:.1f} ms); compiles or creations on a visible frame (F11 open counts) {}, diagnostic {}, async late {}",
+					prewarmN, prewarmM, prewarmLastTopUp ? "loading-screen top-up" : "main menu", prewarmCompiled, prewarmLastMs, visible,
+					Util::RuntimeCompile::SessionCount(When::kDiagnostic), asyncLate));
 		line(false, prewarmTopUps == 0 ? std::string("Loading-screen top-up: not run yet (the first frame of every loading screen)") :
 		                                 std::format("Loading-screen top-up: last {:.1f} ms from the {} ({} so far: {} on a loading-screen frame, {} at Prepare When "
 		                                             "Arriving, {} at a cell load, {} at post-load-game; it may lengthen a loading screen after a settings change)",

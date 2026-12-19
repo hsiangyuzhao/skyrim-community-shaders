@@ -401,7 +401,7 @@ namespace
 			t.ConsumerRan(Consumer::kFogThisFrame, frame);
 			// The timestamp layout, the compile classifier, the key table.
 			sink += Schedule::TsLayout::New(8, frame % 8, static_cast<Schedule::TsLayout::Pair>(frame % 5));
-			sink += static_cast<std::uint64_t>(Prewarm::Classify(false, (frame & 1u) != 0, Prewarm::Covers("RTAOFilterCS.hlsl", "RTAO_DOWN"), false));
+			sink += Prewarm::Covers("RTAOFilterCS.hlsl", "RTAO_DOWN") ? 1u : 0u;  // (54o) the compile classes are Util::RuntimeCompile's
 			sink += Prewarm::NonPointKeys(v).count + Prewarm::PointModes(v).count;
 #ifdef S33_MUTATE_ALLOC  // (mutation: a per-frame string, as a status line built with std::format would)
 			sink += std::string("Deadlines: violations ").append(std::to_string(frame)).append(" (last: S10 sun denoise)").size();

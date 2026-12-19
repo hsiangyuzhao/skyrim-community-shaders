@@ -227,7 +227,7 @@ namespace Util::FrameTrace
 		// and with F11 open, async reflection shaders late (session totals); the loading-screen top-up's ms on the first row after it (-1 otherwise).
 		uint64_t schedViolations = 0;
 		uint32_t prewarmN = 0, prewarmM = 0;
-		uint64_t prewarmMissVisible = 0, prewarmMissMenu = 0, prewarmAsyncLate = 0;
+		uint64_t prewarmMissVisible = 0, prewarmAsyncLate = 0;  // (54o) the one compile counter; no F11 class
 		float prewarmTopUpMs = -1.0f;
 		// (S4) Visibility contract: vc_arm 0 = Old build, 1 = New with this frame's translated records, 2 = New without records this frame, 3 = New fell back to the old arm (fault);
 		// vc_translate_ms = ContractForwardCS (GPU, -1 = not run); vc_debug_view = Diagnostics > Visibility Contract View (0 = off).

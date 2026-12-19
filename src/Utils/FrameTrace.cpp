@@ -1415,8 +1415,8 @@ namespace Util::FrameTrace
 				out << "#   filter + SIGMA + combine; point: Penumbra v2 main + stabilise + fix or the RR decode; rem: the remainder; rtao: the RTAO filter;\n";
 				out << "#   refl: shading + RT smoothing). The waits are not included. -1 = none of its passes ran.\n";
 				out << "# (S3.3) sched_deadline_violations = RT steps that missed their deadline, session total (s33-definitions S33.2; 0 expected).\n";
-				out << "#   prewarm_n / prewarm_m = the last shader prewarm's keys ready / reachable by the settings; prewarm_miss_visible / _menu = RT shader\n";
-				out << "#   compiles (and SIGMA instance creations) on a visible frame / with F11 open since the session started; prewarm_async_late = background reflection shaders not ready\n";
+				out << "#   prewarm_n / prewarm_m = the last shader prewarm's keys ready / reachable by the settings; prewarm_miss_visible = compiles\n";
+				out << "#   (and first-use creations) on a visible frame, F11 open included, since the session started (Util::RuntimeCompile); prewarm_async_late = background reflection shaders not ready\n";
 				out << "#   at the first world frame after a loading screen (total); prewarm_topup_ms = the loading-screen top-up (first row after it, else -1).\n";
 				out << "# (54g) kc_kept / kc_switches / kc_lost / kc_caught = RT casters kept in the game's sun shadow map, last completed frame: draws, render-target\n";
 				out << "#   switches, draws whose target was found changed (lost), engine target changes caught by the Lost-Draw Fix (-1: Ray Tracing not loaded);\n";
@@ -1537,7 +1537,7 @@ namespace Util::FrameTrace
 					   "vis_unanswered_prepass,vis_unanswered_water,vis_unanswered_hair,vis_unanswered_reflect,"  // (S3.1a C5)
 					   "rt_blas_gpu_ms,rt_skin_gpu_ms,rt_tlas_gpu_ms,rt_hair_gpu_ms,rt_fog_gpu_ms,"  // (S3.3 C3)
 					   "dn_sun_gpu_ms,dn_point_gpu_ms,dn_rem_gpu_ms,dn_rtao_gpu_ms,dn_refl_gpu_ms,"  // (S3.3 C4)
-					   "sched_deadline_violations,prewarm_n,prewarm_m,prewarm_miss_visible,prewarm_miss_menu,prewarm_async_late,prewarm_topup_ms,"  // (S3.3 C7)
+					   "sched_deadline_violations,prewarm_n,prewarm_m,prewarm_miss_visible,prewarm_async_late,prewarm_topup_ms,"  // (S3.3 C7)
 					   "vc_arm,vc_translate_ms,vc_debug_view";  // (S4) the last ones
 				// (perf-matsplit) The opaque pass by material, the last columns now.
 				out << ",opq_split,opq_tb_replayed_draws,opq_pixel_count_frame";
@@ -1836,7 +1836,7 @@ namespace Util::FrameTrace
 					extra += std::format(",{:.3f},{:.3f},{:.3f},{:.3f},{:.3f}\n", r.rt.dnGpuMs[0], r.rt.dnGpuMs[1], r.rt.dnGpuMs[2], r.rt.dnGpuMs[3], r.rt.dnGpuMs[4]);
 					// (S3.3 C7) The schedule service's counters, after dn_refl_gpu_ms.
 					extra.pop_back();
-					extra += std::format(",{},{},{},{},{},{},{:.1f}\n", r.rt.schedViolations, r.rt.prewarmN, r.rt.prewarmM, r.rt.prewarmMissVisible, r.rt.prewarmMissMenu,
+					extra += std::format(",{},{},{},{},{},{:.1f}\n", r.rt.schedViolations, r.rt.prewarmN, r.rt.prewarmM, r.rt.prewarmMissVisible,
 						r.rt.prewarmAsyncLate, r.rt.prewarmTopUpMs);
 					// (S4) The visibility contract, after prewarm_topup_ms.
 					extra.pop_back();
