@@ -3023,6 +3023,22 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float3 transmissionColor = 0;
 #	endif
 
+	// (A1 item 6) "Specular Anti-Aliasing (Base Materials)" (Batch39Flags bit 20, default off): the projected-space NDF filtering of
+	// Tokuyoshi & Kaplanyan (I3D 2019 / JCGT 2021; Kaplanyan et al. HPG 2016): the screen-space variance of the final shading normal
+	// widens the GGX lobe, alpha^2 += min(2 sigma^2 (|dN/dx|^2 + |dN/dy|^2), kappa), with the constants the wet-gear film already uses
+	// (2 sigma^2 = 1, kappa = 0.18). Derivatives once, here, in uniform control flow (the bit is per frame). Applied to every base
+	// roughness entry point below (TruePBR base and coat, vanilla / Vanilla Fresnel, skin lobes, the wet film) and therefore to the
+	// G-buffer roughness reflections read. Hair (anisotropic, own WetSpecAA), eyes (sphere normal) and glints (intended sparkle) excluded.
+	float a1SpecAAVar = 0.0;
+#	if !defined(HAIR) && !defined(EYE)
+	[branch] if ((SharedData::Batch39Flags & kA1FlagSpecularAA) && !(Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye))
+	{
+		const float3 a1dNdx = ddx(worldNormal.xyz);
+		const float3 a1dNdy = ddy(worldNormal.xyz);
+		a1SpecAAVar = min(dot(a1dNdx, a1dNdx) + dot(a1dNdy, a1dNdy), 0.18);
+	}
+#	endif
+
 #	if defined(TRUE_PBR)
 	PBR::SurfaceProperties pbrSurfaceProperties = PBR::InitSurfaceProperties();
 
@@ -3106,6 +3122,12 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float3 specularColorPBR = 0;
 	float3 transmissionColor = 0;
+
+#		if !defined(GLINT)
+	// (A1 item 6) TruePBR base and coat roughness, before the G-buffer gloss is derived from it (glints keep their sparkle).
+	pbrSurfaceProperties.Roughness = A1SpecAARoughness(pbrSurfaceProperties.Roughness, a1SpecAAVar);
+	pbrSurfaceProperties.CoatRoughness = A1SpecAARoughness(pbrSurfaceProperties.CoatRoughness, a1SpecAAVar);
+#		endif
 
 	float pbrGlossiness = 1 - pbrSurfaceProperties.Roughness;
 #	endif  // TRUE_PBR
@@ -3326,6 +3348,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	//
 	// Non-eye pixels take the `roughness` value unchanged, so nothing outside eye materials
 	// changes; with VANILLA_FRESNEL off this is a plain copy that fxc folds away.
+	// (A1 item 6) Vanilla / Vanilla Fresnel roughness: the direct lobes and the G-buffer gloss (1 - roughness) both take the widened value.
+	roughness = A1SpecAARoughness(roughness, a1SpecAAVar);
 	float directSpecularRoughness = roughness;
 
 	// (batch 15) Which lighting model the direct lobes use, and whether the vanilla per-pixel
@@ -3424,6 +3448,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 	skinSurfaceProperties.RoughnessPrimary = min(1.0, skinSurfaceProperties.RoughnessPrimary + ExtraRoughness);
 	skinSurfaceProperties.RoughnessSecondary = min(1.0, skinSurfaceProperties.RoughnessSecondary + ExtraRoughness);
+	// (A1 item 6) Both skin lobes (and so the averaged roughness the G-buffer gloss and the wet blend use).
+	skinSurfaceProperties.RoughnessPrimary = A1SpecAARoughness(skinSurfaceProperties.RoughnessPrimary, a1SpecAAVar);
+	skinSurfaceProperties.RoughnessSecondary = A1SpecAARoughness(skinSurfaceProperties.RoughnessSecondary, a1SpecAAVar);
 	skinSurfaceProperties.SecondarySpecIntensity = SharedData::skinData.skinParams2.x;
 	skinSurfaceProperties.Thickness = 1 - skinsk.x;
 	skinSurfaceProperties.SubsurfaceColor = skinsk.xyz;
@@ -3779,6 +3806,8 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	// small to see (and a 0/0 at its centre). Same 0.05 floor as upstream.
 	if (wetCharacter)
 		waterRoughnessSpecular = max(waterRoughnessSpecular, 0.05);
+	// (A1 item 6) The base layer's wet film (direct lobe; the gear film New path has its own AA).
+	waterRoughnessSpecular = A1SpecAARoughness(waterRoughnessSpecular, a1SpecAAVar);
 	// (44b) Anti-mirror for every character path: what the reflections (SSRT, IBL, cubemaps) see of
 	// the water on a character is never smoother than roughness 0.2 (44a did this for skin only).
 	float wetIndirectRoughness = wetCharacter ? max(waterRoughnessSpecular, 0.2) : waterRoughnessSpecular;
