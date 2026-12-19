@@ -1,4 +1,5 @@
 #include "GrassOptimizations.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Features/RayTracing.h"  // (49c) the bucket buffer pool follows its Loading Screens master
 #include "ShaderCache.h"
@@ -444,7 +445,9 @@ void GrassOptimizations::UpdateGrass()
 		return;
 	}
 
-	RE::NiCamera* cam = RE::Main::WorldRootCamera();
+	// (54o) The world camera from the one entry: the root camera object for the frustum, its position (off: the root node's, as before).
+	const auto worldCamera = UpscalingCamera::GetWorldCamera();
+	RE::NiCamera* cam = worldCamera.rootCamera;
 	if (!cam)
 		return;
 
@@ -453,7 +456,7 @@ void GrassOptimizations::UpdateGrass()
 
 	RE::NiFrustumPlanes frustum{};
 	ComputeFrustumPlanes(frustum, cam->GetRuntimeData2().viewFrustum, cam->world);
-	const RE::NiPoint3 camPos = cam->world.translate;
+	const RE::NiPoint3 camPos = worldCamera.rootPosition;
 	const __m128 camPosV = _mm_setr_ps(camPos.x, camPos.y, camPos.z, 0.0f);
 	FrustumSoA frustumSoA;
 	BuildFrustumSoA(frustumSoA, frustum);

@@ -26,7 +26,7 @@ cbuffer MotionBlurV2CB : register(b0)
 	uint TileSize;                              // output pixels per tile edge
 	uint2 TileCount;
 	float SoftZ;                                // depth-compare soft extent, game units
-	float pad0;
+	uint Flags;                                 // (54o rework 3) bit 0: the pre-forward motion-vector and depth copies are this frame's; bit 1: first person
 };
 
 /// Raw hardware depth -> linear view depth in game units (SharedData::GetScreenDepth with the same CameraData).
@@ -42,5 +42,8 @@ float2 VelocityToPixels(float2 velocityUV)
 	float len = length(v);
 	return len > MaxRadiusPx ? v * (MaxRadiusPx / len) : v;
 }
+
+static const uint kFlagPreForward = 1u;
+static const uint kFlagFirstPerson = 2u;
 
 #endif

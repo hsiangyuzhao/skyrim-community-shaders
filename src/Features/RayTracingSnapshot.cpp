@@ -1,5 +1,6 @@
 // (54b) RT refactor S0.1: the scene snapshot's frame hooks and sections owned by Ray Tracing (SceneSnapshot.h; format specs\spec-batch54b.md).
 #include "RayTracing.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "BuildLabel.h"
 #include "Deferred.h"
@@ -294,7 +295,7 @@ void RayTracing::SnapshotCameraPiece()
 	// ---- camera ----
 	auto& out = sceneSnapshot.Out();
 	auto& up = globals::features::upscaling;
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	json camera;
 	camera["view"] = MatrixJson(&fb.GetCameraView(0));
 	camera["proj"] = MatrixJson(&fb.GetCameraProj(0));

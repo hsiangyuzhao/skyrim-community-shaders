@@ -10,6 +10,7 @@
 #include "Upscaling/NeuralRendering/Renderer.h"
 #include "Upscaling/NeuralRendering/Runtime.h"
 #include "Upscaling/Streamline.h"
+#include "Upscaling/WorldCamera.h"  // (54o) the world camera status
 #include "RenderDoc.h"  // (53k) RenderDoc mode
 #include "RRRoute.h"    // (53ad) the RR evaluate debounce
 #include "VR.h"
@@ -78,7 +79,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	neuralRendering,
 	motionVectorsTreeSway,
 	motionVectorsDLSSInternalDilation,
-	streamlineWorldCamera,
+	worldCameraSingleSource,
 	dlssExtraMipBias);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
@@ -651,18 +652,35 @@ void Upscaling::DrawAdvancedSettings()
 
 	// (46p) "Pacer: Smooth GPU Phase" (48o) removed, fixed off (its reflexPacerSmoothPhase key is ignored).
 
-	// (54o, official #3060) Camera (A/B): which camera DLSS SR / RR / DLSS-G are told about. Alphabetically before Motion Vectors (A/B).
+	// (54o, official #3060, contract "世界相机单一来源") Camera (A/B): where every consumer takes the world camera from (UpscalingCamera::GetWorldCamera).
+	// Alphabetically before Motion Vectors (A/B).
 	{
 		ImGui::SeparatorText("Camera (A/B)");
 		static constexpr const char* kCamera[] = { "Frame Buffer (old)", "World Camera (new)" };
-		int camera = settings.streamlineWorldCamera ? 1 : 0;
-		if (ImGui::Combo("DLSS / Frame Generation Camera", &camera, kCamera, IM_ARRAYSIZE(kCamera)))
-			settings.streamlineWorldCamera = camera == 1;
+		int camera = settings.worldCameraSingleSource ? 1 : 0;
+		if (ImGui::Combo("World Camera", &camera, kCamera, IM_ARRAYSIZE(kCamera)))
+			settings.worldCameraSingleSource = camera == 1;
 		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::TextUnformatted("The camera position, direction and projection given to DLSS Super Resolution, Ray Reconstruction and DLSS frame generation.");
-			ImGui::TextUnformatted("Frame Buffer (old): whatever camera last filled the game's per-frame constants when they are sent. By then that can be the");
-			ImGui::TextUnformatted("first-person, a screen-space or a menu camera instead of the world camera (official #3060: distant terrain jumping while walking).");
-			ImGui::TextUnformatted("World Camera (new): the world camera from the engine's camera table, else the copy taken right after the world was drawn.");
+			ImGui::TextUnformatted("Where every effect that needs the world camera (position, direction, projection, last frame's view) reads it: DLSS SR, Ray Reconstruction,");
+			ImGui::TextUnformatted("DLSS and FSR frame generation, motion blur, depth of field, Ray Tracing, Light Limit Fix, NRD, SSGI, SSS, SSRT, Screen Space and Volumetric");
+			ImGui::TextUnformatted("Shadows, fog, skin, skylighting, dynamic cubemaps, grass, water reflections and the light lists.");
+			ImGui::TextUnformatted("Frame Buffer (old): each effect reads what it read before: the game's per-frame constants or camera state at that moment, which can be a");
+			ImGui::TextUnformatted("shadow, first-person, screen-space or menu camera instead of the world camera (official #3060: distant terrain jumping while walking).");
+			ImGui::TextUnformatted("World Camera (new): one source for all of them: the engine's camera table entry for the world camera, and the last per-frame constants");
+			ImGui::TextUnformatted("upload checked to be that camera.");
+		}
+		{
+			const auto up = UpscalingCamera::GetUploadStats();
+			const auto line = std::format("  World camera constants: {} matched uploads last frame ({} in total); reads before the frame's first match, given the table-built "
+										  "constants: {}; reads with no camera table (VR), given PerFrame as it is: {}.",
+				up.matchedLastFrame, up.matched, up.tableBuiltReads, up.unverifiedReads);
+			if (settings.worldCameraSingleSource && up.framesWithoutMatch >= 600) {
+				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetWarning());
+				ImGui::TextWrapped("%s No upload has matched for %u frames: check this in play (0 matched uploads in play = the check never matches).", line.c_str(), up.framesWithoutMatch);
+				ImGui::PopStyleColor();
+			} else {
+				ImGui::TextDisabled("%s", line.c_str());
+			}
 		}
 		const auto& cr = streamline.cameraRead;
 		if (cr.submits == 0) {
@@ -673,7 +691,7 @@ void Upscaling::DrawAdvancedSettings()
 										  "snapshot {}, none {}. In effect: {}.",
 				cr.mismatches, cr.submits, pct,
 				cr.mismatches ? std::format("; last {:.1f} units, {:.2f} degrees, projection {}", cr.lastPosDelta, cr.lastAngleDeg, cr.lastProjectionDiffers ? "differs" : "same") : std::string{},
-				cr.sources[0], cr.sources[1], cr.sources[2], settings.streamlineWorldCamera ? "world camera (new)" : "frame buffer (old)");
+				cr.sources[0], cr.sources[1], cr.sources[2], settings.worldCameraSingleSource ? "world camera (new)" : "frame buffer (old)");
 			if (cr.mismatches) {
 				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetWarning());
 				ImGui::TextWrapped("%s", text.c_str());

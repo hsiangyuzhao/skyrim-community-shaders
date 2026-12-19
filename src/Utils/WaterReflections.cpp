@@ -2,6 +2,7 @@
 // (52g) The fog redone: every reflected colour gets the fog it has on screen (Common/WaterReflectionFog.hlsli).
 // See WaterReflections.h, specs/spec-batch52f.md and specs/spec-batch52g.md.
 #include "Utils/WaterReflections.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <array>
 #include <d3d11_1.h>
@@ -425,7 +426,7 @@ namespace WaterReflections
 			ID3D11ShaderResourceView* positions = nullptr;
 			if (dc.loaded && dc.reflectionsCaptureValid && dc.envCapturePositionReflectionsTexture && dc.envCapturePositionReflectionsTexture->srv) {
 				positions = dc.envCapturePositionReflectionsTexture->srv.get();
-				const auto eye = Util::GetEyePosition(0);
+				const auto eye = UpscalingCamera::GetWorldCamera().eyePosition;
 				params.CaptureOffset[0] = eye.x - dc.reflectionsCaptureEye.x;
 				params.CaptureOffset[1] = eye.y - dc.reflectionsCaptureEye.y;
 				params.CaptureOffset[2] = eye.z - dc.reflectionsCaptureEye.z;
@@ -708,7 +709,7 @@ namespace WaterReflections
 					srvs[1] = CaptureArrayView(interiorCapture ? g_viewRawPlain : g_viewRawReflections, raw);
 				}
 				if (srvs[0] && srvs[1]) {
-					const auto eye = Util::GetEyePosition(0);
+					const auto eye = UpscalingCamera::GetWorldCamera().eyePosition;
 					params.CaptureOffset[0] = eye.x - captureEye.x;
 					params.CaptureOffset[1] = eye.y - captureEye.y;
 					params.CaptureOffset[2] = eye.z - captureEye.z;

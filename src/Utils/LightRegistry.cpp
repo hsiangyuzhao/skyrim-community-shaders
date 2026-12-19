@@ -1,4 +1,5 @@
 #include "Utils/LightRegistry.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Features/RayTracing.h"
 #include "Features/SkySync.h"
@@ -311,7 +312,7 @@ namespace Util::LightRegistry
 		if (f.frame != now) {
 			f.frame = now;
 			f.valid = false;
-			const auto cam = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+			const auto cam = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 			f.camera = { cam.x, cam.y, cam.z };
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* cell = player ? player->GetParentCell() : nullptr;
@@ -862,7 +863,7 @@ namespace Util::LightRegistry
 		queued.clear();
 		classifyStats_.waiting3D = 0;
 		deferred_.Forget(tickFrame_);
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		// (S2.2a-fix F2, review SF1 / N1) The walk: a cached listed light is marked asked (Find; its legacy twin too while the Mirror Check
 		// runs) and costs one hash lookup; an uncached one waiting for 3D costs one more lookup (no engine read until its retry is due); the
 		// rest one SEH read each. Bound per frame: list size x ~0.1 us + uncached-and-due x ~1 us (the reads themselves are under the cap).
@@ -1035,7 +1036,7 @@ namespace Util::LightRegistry
 		const std::int64_t start = QpcNow();
 		published_.clear();
 		publishedLights_.clear();
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		const auto& llf = globals::features::lightLimitFix;
 		const bool presenceOn = llf.loaded && llf.settings.PresenceFade;
 		using namespace LightRegistryGpu;

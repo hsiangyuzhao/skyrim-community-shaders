@@ -1,4 +1,5 @@
 #include "Scene.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "SceneCoreEngine.h"  // (S1.1a)
 #include "ArrivalGate.h"  // (54k) when a cell may be captured behind a loading screen
 
@@ -2262,8 +2263,8 @@ namespace RayTracingScene
 		auto* eyePlayer = transition_ ? RE::PlayerCharacter::GetSingleton() : nullptr;
 		if (eyePlayer)
 			eye = eyePlayer->GetPosition();  // (46k) behind the loading screen the camera is still at the place left
-		else if (auto* camera = RE::Main::WorldRootCamera())
-			eye = camera->world.translate;
+		else if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
+			eye = worldCamera.rootPosition;
 		const double qpcPerMs = 1.0 / QpcMs();
 		const std::int64_t deadline = frameStart + static_cast<std::int64_t>(static_cast<double>(a_budgetMs) * qpcPerMs);
 		for (;;) {
@@ -3095,10 +3096,10 @@ namespace RayTracingScene
 			radius = std::min(globals.fadeEnd + kWindRadiusMargin, kWindMaxRadius);
 		windStats_.radius = radius;
 		double camera[3]{};
-		if (auto* worldCamera = RE::Main::WorldRootCamera()) {
-			camera[0] = worldCamera->world.translate.x;
-			camera[1] = worldCamera->world.translate.y;
-			camera[2] = worldCamera->world.translate.z;
+		if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera) {  // (54o) the world camera (off: the root node, as before)
+			camera[0] = worldCamera.rootPosition.x;
+			camera[1] = worldCamera.rootPosition.y;
+			camera[2] = worldCamera.rootPosition.z;
 		}
 		for (const auto& cell : cells_)
 			for (auto& shape : cell->alphaShapes)

@@ -1,4 +1,5 @@
 #include "Characters.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "CharacterCore.h"   // (S1.1a)
 #include "SceneCoreEngine.h"  // (S1.1a)
@@ -1715,8 +1716,8 @@ namespace RayTracingCharacters
 		RE::NiPoint3 eye{};
 		if (a_eye)
 			eye = *a_eye;
-		else if (auto* camera = RE::Main::WorldRootCamera())
-			eye = camera->world.translate;
+		else if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.rootCamera)  // (54o) the world camera (off: the root node, as before)
+			eye = worldCamera.rootPosition;
 		auto& candidates = candidates_;
 		candidates.clear();
 		auto consider = [&](RE::Actor* a_actor) {

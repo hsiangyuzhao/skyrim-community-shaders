@@ -105,6 +105,15 @@ struct MotionBlur : public PostProcessFeature
 	eastl::unique_ptr<Texture2D> neighborMaxTexture;     // [grid x grid]
 	eastl::unique_ptr<Texture2D> blurOutputTexture;      // Full resolution
 	eastl::unique_ptr<Texture2D> prepVelocityTexture;    // (54o) render resolution, R16G16_FLOAT
+	/// (54o rework 3) The motion vectors as they were when the depth copy kPOST_ZPREPASS_COPY was taken (Deferred.cpp, end of
+	/// Main_RenderWorld_BlendedDecals): with that depth copy it tells which pixels a later pass gave motion but no depth (blended effects).
+	eastl::unique_ptr<Texture2D> mvPreForwardTexture;
+	std::uint32_t mvPreForwardFrame = UINT32_MAX;  ///< State::frameCount of the last copy
+	static constexpr std::uint32_t kFlagPreForward = 1u, kFlagFirstPerson = 2u;
+	/// (54o rework 3) Deferred.cpp, right after the depth copy: copies the motion vectors when the camera split runs.
+	static void NotePreForward();
+	void CopyPreForward();
+	static inline MotionBlur* instance = nullptr;
 	eastl::unique_ptr<Texture2D> tileMaxTexture;         // (54o) [tiles], R16G16_FLOAT, output pixels
 	eastl::unique_ptr<Texture2D> tileNeighborTexture;    // (54o) [tiles], R16G16_FLOAT, output pixels
 	eastl::unique_ptr<ConstantBuffer> v2ConstantBufferObj;  // (54o) MotionBlurV2CB
@@ -148,7 +157,7 @@ struct MotionBlur : public PostProcessFeature
 		uint32_t TileSize;
 		uint32_t TileCount[2];
 		float SoftZ;
-		float pad0;
+		uint32_t Flags;  // (54o rework 3) kFlagPreForward, kFlagFirstPerson (motionblur_v2common.hlsli)
 	};
 	static_assert(sizeof(MotionBlurV2ConstantBuffer) == 18 * 16);
 
@@ -195,6 +204,7 @@ struct MotionBlur : public PostProcessFeature
 	void ExecuteBlurPass(TextureInfo& inout_tex);
 
 	// (54o)
-	void DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV);
+	void DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV,
+		ID3D11ShaderResourceView* depthPreSRV);
 	bool EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velocityHeight, uint32_t a_outputWidth, uint32_t a_outputHeight, bool a_split, bool a_fixed);
 };

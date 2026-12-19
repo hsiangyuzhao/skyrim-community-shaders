@@ -6,6 +6,7 @@
 
 #if !defined(LEGACYLIGHTS_A2_ONLY)
 #include "Globals.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "State.h"
 #endif
 
@@ -220,7 +221,7 @@ namespace LegacyLights
 		if (f.frame != now) {
 			f.frame = now;
 			f.valid = false;
-			const auto cam = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+			const auto cam = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 			f.camera = { cam.x, cam.y, cam.z };
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* cell = player ? player->GetParentCell() : nullptr;

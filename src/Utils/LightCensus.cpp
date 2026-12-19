@@ -1,4 +1,5 @@
 #include "Utils/LightCensus.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "BuildLabel.h"
 #include "Features/InteriorSun.h"
@@ -1545,7 +1546,7 @@ namespace Util::LightCensus
 			ctx.player3D[0] = ctx.player->Get3D(false);
 			ctx.player3D[1] = ctx.player->Get3D(true);
 		}
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		ctx.camera = { eye.x, eye.y, eye.z };
 		if (!FillRecordSafe(a_light, &r, &ctx))
 			return 0;
@@ -1646,7 +1647,7 @@ namespace Util::LightCensus
 			ctx.player3D[0] = ctx.player->Get3D(false);
 			ctx.player3D[1] = ctx.player->Get3D(true);
 		}
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		ctx.camera = { eye.x, eye.y, eye.z };
 		if (!FillRecordSafe(a_light, &r, &ctx))
 			r.readError = true;
@@ -1790,7 +1791,7 @@ namespace Util::LightCensus
 			ctx.player3D[0] = player->Get3D(false);
 			ctx.player3D[1] = player->Get3D(true);
 		}
-		const auto eye = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const auto eye = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		ctx.camera = { eye.x, eye.y, eye.z };
 
 		std::vector<FixtureRef> fixtures;

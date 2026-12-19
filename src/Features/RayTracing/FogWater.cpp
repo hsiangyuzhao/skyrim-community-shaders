@@ -10,6 +10,7 @@
 // at the water point (normal up, TraceFogCS FOG_WATER) and the water draws read them in the same frame behind the fog fence (Water.hlsl
 // RayTracing/WaterOwnLights.hlsli, t120 / t121). The vertex waves are not reproduced (Water.hlsl's 2 % + 4 u tolerance, spec 4.3.4).
 #include "Features/RayTracing.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "State.h"
 #include "Utils/D3D.h"
@@ -176,7 +177,7 @@ bool RayTracing::DrawWaterSurface(std::uint32_t a_width, std::uint32_t a_height)
 	};
 	std::vector<Shape> shapes;
 	std::vector<std::pair<ID3D11Buffer*, D3D11_BUFFER_DESC>> buffers;  // this frame's distinct vertex buffers
-	const float4 camera = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+	const float4 camera = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 	if (system) {
 		for (const auto& object : system->waterObjects) {
 			auto* shape = object ? object->shape.get() : nullptr;

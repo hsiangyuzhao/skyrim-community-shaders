@@ -1,4 +1,5 @@
 #include "FidelityFX.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <directx/d3dx12.h>
 
@@ -142,7 +143,7 @@ void FidelityFX::Present(bool a_useFrameGeneration)
 		dispatchParameters.cameraFar = *globals::game::cameraFar;
 		dispatchParameters.cameraNear = *globals::game::cameraNear;
 
-		dispatchParameters.cameraFovAngleVertical = Util::GetVerticalFOVRad();
+		dispatchParameters.cameraFovAngleVertical = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: as before)
 		dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
 
 		dispatchParameters.frameID = frameID;
@@ -152,8 +153,9 @@ void FidelityFX::Present(bool a_useFrameGeneration)
 
 		ffx::DispatchDescFrameGenerationPrepareCameraInfo cameraConfig{};
 
-		auto viewMatrix = globals::game::frameBufferCached.GetCameraViewInverse().Transpose();
-		auto cameraViewToClip = globals::game::frameBufferCached.GetCameraProjUnjittered().Transpose();
+		// (54o, official #3060, contract "世界相机单一来源") The world camera, not whatever uploaded PerFrame last (off: the same values as before).
+		const auto worldCamera = UpscalingCamera::GetWorldCamera();
+		auto viewMatrix = worldCamera.viewInverse;
 
 		cameraConfig.cameraRight[0] = viewMatrix._11;
 		cameraConfig.cameraRight[1] = viewMatrix._12;
@@ -167,9 +169,9 @@ void FidelityFX::Present(bool a_useFrameGeneration)
 		cameraConfig.cameraForward[1] = viewMatrix._32;
 		cameraConfig.cameraForward[2] = viewMatrix._33;
 
-		cameraConfig.cameraPosition[0] = globals::game::frameBufferCached.GetCameraPosAdjust().x;
-		cameraConfig.cameraPosition[1] = globals::game::frameBufferCached.GetCameraPosAdjust().y;
-		cameraConfig.cameraPosition[2] = globals::game::frameBufferCached.GetCameraPosAdjust().z;
+		cameraConfig.cameraPosition[0] = worldCamera.posAdjust.x;
+		cameraConfig.cameraPosition[1] = worldCamera.posAdjust.y;
+		cameraConfig.cameraPosition[2] = worldCamera.posAdjust.z;
 
 		if (ffx::Dispatch(frameGenContext, dispatchParameters, cameraConfig) != ffx::ReturnCode::Ok) {
 			logger::critical("[FidelityFX] Failed to dispatch frame generation!");
@@ -308,7 +310,7 @@ void FidelityFX::Upscale(ID3D11Resource* a_upscalingTexture, ID3D11Resource* a_r
 		dispatchParameters.enableSharpening = true;
 		dispatchParameters.sharpness = a_sharpness;
 
-		dispatchParameters.cameraFovAngleVertical = Util::GetVerticalFOVRad();
+		dispatchParameters.cameraFovAngleVertical = UpscalingCamera::GetWorldCamera().verticalFovRad;  // (54o) the world camera (off: as before)
 		dispatchParameters.viewSpaceToMetersFactor = 0.01428222656f;
 		dispatchParameters.reset = false;
 		dispatchParameters.preExposure = 1.0f;

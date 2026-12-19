@@ -1,6 +1,7 @@
 ﻿#include "DoF.h"
 
 #include "Menu.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "State.h"
 #include "Util.h"
 
@@ -388,6 +389,10 @@ void DoF::CompileComputeShaders()
 // Thanks Ershin!
 RE::NiPoint3 DoF::GetCameraPos()
 {
+	// (54o, contract "世界相机单一来源") The world camera's position from the one entry; off: the camera node as before (below).
+	if (const auto worldCamera = UpscalingCamera::GetWorldCamera(); worldCamera.singleSource)
+		return worldCamera.eyePosition;
+
 	auto player = RE::PlayerCharacter::GetSingleton();
 	auto playerCamera = RE::PlayerCamera::GetSingleton();
 	RE::NiPoint3 ret;

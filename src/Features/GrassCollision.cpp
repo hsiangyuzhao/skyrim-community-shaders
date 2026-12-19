@@ -1,4 +1,5 @@
 #include "GrassCollision.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "State.h"
 #include "Utils/ActorUtils.h"
@@ -42,7 +43,7 @@ void GrassCollision::UpdateCollisions(PerFrame& perFrameData)
 	if (auto player = RE::PlayerCharacter::GetSingleton())
 		actorList.push_back(player);
 
-	RE::NiPoint3 cameraPosition = Util::GetEyePosition(0);
+	RE::NiPoint3 cameraPosition = UpscalingCamera::GetWorldCamera().eyePosition;
 
 	// Sort actors by distance to eye, closest first
 	std::sort(actorList.begin(), actorList.end(), [&cameraPosition](RE::Actor* a, RE::Actor* b) {
@@ -161,7 +162,7 @@ void GrassCollision::Update()
 
 		static float2 prevCellID = { 0, 0 };
 
-		auto eyePosNI = Util::GetEyePosition(0);
+		auto eyePosNI = UpscalingCamera::GetWorldCamera().eyePosition;
 		static auto prevEyePosNI = eyePosNI;
 
 		auto eyePos = float2{ eyePosNI.x, eyePosNI.y };

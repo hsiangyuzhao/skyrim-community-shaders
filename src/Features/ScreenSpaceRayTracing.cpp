@@ -1,4 +1,5 @@
 #include "ScreenSpaceRayTracing.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include <DDSTextureLoader.h>
 
@@ -2854,7 +2855,7 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
                 ssrCBData.RTShadeScale = fill.shadeScale;  // (48g)
                 ssrCBData.RTMatchRelative = 0.04f;  // 4 % of the hit's camera distance ...
                 ssrCBData.RTMatchMin = 32.0f;       // ... plus about half a metre (camera movement since the capture, filtering)
-                const auto eye = Util::GetEyePosition(0);
+                const auto eye = UpscalingCamera::GetWorldCamera().eyePosition;
                 const auto& capture = dynamicCubemaps.plainCaptureEye;
                 ssrCBData.RTCaptureOffset[0] = dynamicCubemaps.plainCaptureValid ? eye.x - capture.x : 0.0f;
                 ssrCBData.RTCaptureOffset[1] = dynamicCubemaps.plainCaptureValid ? eye.y - capture.y : 0.0f;

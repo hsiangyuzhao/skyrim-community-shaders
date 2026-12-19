@@ -1,4 +1,5 @@
 #include "NRD.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Menu.h"
@@ -368,10 +369,10 @@ const nrd::CommonSettings& NRD::GetCommonSettings()
 	commonSettings.rectSizePrev[0] = hasCommonFrameHistory ? prevRectSize[0] : rectSize[0];
 	commonSettings.rectSizePrev[1] = hasCommonFrameHistory ? prevRectSize[1] : rectSize[1];
 
-	auto viewMat = globals::game::frameBufferCached.GetCameraView().Transpose();
-	auto projMat = globals::game::frameBufferCached.GetCameraProj().Transpose();
+	auto viewMat = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraView().Transpose();
+	auto projMat = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraProj().Transpose();
 
-	float3 cameraWorldPos = float3(globals::game::frameBufferCached.GetCameraPosAdjust());
+	float3 cameraWorldPos = float3(UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust());
 	DirectX::XMMATRIX translationMat = DirectX::XMMatrixTranslation(-cameraWorldPos.x, -cameraWorldPos.y, -cameraWorldPos.z);
 	worldToViewMat = DirectX::XMMatrixMultiply(translationMat, viewMat);
 

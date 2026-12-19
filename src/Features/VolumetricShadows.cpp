@@ -1,4 +1,5 @@
 #include "VolumetricShadows.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Features/RayTracing.h"
@@ -432,7 +433,7 @@ void VolumetricShadows::SoftSunPrepass()
 	// The sun's Penumbra denoiser parameters (Ray Tracing's tier in effect, its one sun-size slider), read with Ray Tracing off too.
 	const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
 	SoftSunCB cb{};
-	const auto& invViewProj = globals::game::frameBufferCached.GetCameraViewProjInverse(0);
+	const auto& invViewProj = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0);
 	static_assert(sizeof(invViewProj) == sizeof(cb.InvViewProj));
 	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
 	const bool rtMatched = settings.RtMatchedPenumbraWidth;  // (53d)

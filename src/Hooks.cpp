@@ -1,4 +1,5 @@
 #include "Hooks.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/WndProcPseudoHandleFix.h"
@@ -1094,10 +1095,13 @@ namespace Hooks
 		{
 			auto ret = func(a_player, a_target, unk1, unk2);
 
+			// (54o, contract "世界相机单一来源") The world camera's position from the one entry (off: the camera node, as before).
 			auto camera = RE::PlayerCamera::GetSingleton();
-			ret->x = camera->cameraRoot->world.translate.x;
-			ret->y = camera->cameraRoot->world.translate.y;
-			ret->z = camera->cameraRoot->world.translate.z;
+			const auto worldCamera = UpscalingCamera::GetWorldCamera();
+			const RE::NiPoint3 position = worldCamera.singleSource ? worldCamera.eyePosition : camera->cameraRoot->world.translate;
+			ret->x = position.x;
+			ret->y = position.y;
+			ret->z = position.z;
 
 			return ret;
 		}

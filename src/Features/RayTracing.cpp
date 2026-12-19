@@ -1,4 +1,5 @@
 #include "RayTracing.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include <bit>  // (53k) std::bit_ceil
 
 #include "Deferred.h"
@@ -2586,7 +2587,7 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	D3D11_TEXTURE2D_DESC desc{};
 	sigmaOut.texture->GetDesc(&desc);
 	nrd::CommonSettings common{};
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const Matrix viewMat = fb.GetCameraView().Transpose();
 	const Matrix projMat = fb.GetCameraProj().Transpose();
 	const float3 cameraWorldPos = float3(fb.GetCameraPosAdjust());
@@ -3990,7 +3991,7 @@ void RayTracing::RunFrame()
 	}
 	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
 
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double camX = camera.x, camY = camera.y, camZ = camera.z;
 	float traceRect[4], coreRect[4];
@@ -4548,7 +4549,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	// (47n) Outdoors with Sun Shadows "Off": the point lights (no sun gate: sunStrength 0) and RTAO over the same scene and TLAS, as an
 	// interior frame does it; nothing of the sun is traced, denoised or combined, the engine's mask and Screen Space Shadows stay as the
 	// game made them (LatchFrame / ClaimScreenSpaceShadows leave the cascades and SSS alone while the sun is Off).
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const auto& invViewProj = fb.GetCameraViewProjInverse(0);
 	RayTracingRT::FrameInput input;
 	std::memcpy(input.constants.invViewProj, &invViewProj, sizeof(input.constants.invViewProj));
@@ -6102,7 +6103,7 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 					bodyMarkCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<BodyMarkConstants>());
 				// Last frame's unjittered view-projection takes positions relative to last frame's camera: this frame's camera-relative
 				// position + (camera now - camera then) folded into its translation column (FillCleanMotion's fold).
-				const auto& fb = globals::game::frameBufferCached;
+				const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 				BodyMarkConstants cb{};
 				float prev[16];
 				std::memcpy(prev, &fb.GetCameraPreviousViewProjUnjittered(0), sizeof(prev));
@@ -6257,7 +6258,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		return false;
 	if (!aoNormalCB)
 		aoNormalCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AONormalConstants>());
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	AONormalConstants cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
@@ -6333,7 +6334,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 
 void RayTracing::RememberAONormalFrame(std::uint32_t a_width, std::uint32_t a_height)
 {
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	aoNormalPrev.frame = globals::state->frameCount;
 	aoNormalPrev.width = a_width;
@@ -7122,7 +7123,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	const double camera[3] = { a_camX, a_camY, a_camZ };
 	const float worldRect[4] = { static_cast<float>(a_traceRect[0] + a_camX), static_cast<float>(a_traceRect[1] + a_camY),
 		static_cast<float>(a_traceRect[2] + a_camX), static_cast<float>(a_traceRect[3] + a_camY) };
-	const auto& viewProj = globals::game::frameBufferCached.GetCameraViewProj(0);
+	const auto& viewProj = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProj(0);
 	static_assert(sizeof(viewProj) == sizeof(float) * 16);
 	float viewProjF[16];
 	std::memcpy(viewProjF, &viewProj, sizeof(viewProjF));
@@ -7398,7 +7399,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	// none (a matrix that is not a jittered copy). Recorded every trace, so the first frame after the switch goes on has last frame's too.
 	float jitterNow[2] = { 0.0f, 0.0f };
 	{
-		const auto& unjittered = globals::game::frameBufferCached.GetCameraViewProjUnjittered(0);
+		const auto& unjittered = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjUnjittered(0);
 		float unjitteredF[16];
 		std::memcpy(unjitteredF, &unjittered, sizeof(unjitteredF));
 		double w2 = 0.0;
@@ -8032,7 +8033,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, const std::str
 		m["chain_format"] = 2;  // (S3.2) absent = b90edf9c6 and before (the 53w chain: PointDenoiseV2CS [PL_STAB,PL_FILL] + Stab + Fix)
 	}
 	{
-		const auto& fb = globals::game::frameBufferCached;
+		const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 		json cam;
 		cam["position_world"] = { pending.camera[0], pending.camera[1], pending.camera[2] };
 		float view[16];
@@ -8293,7 +8294,7 @@ void RayTracing::RecordMotionFrame()
 	auto& r = motionFrames[frame & 1u];
 	if (r.frame == frame && frame != 0)
 		return;
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	static_assert(sizeof(fb.GetCameraViewProjInverse(0)) == sizeof(r.invViewProj));
 	std::memcpy(r.invViewProj, &fb.GetCameraViewProjInverse(0), sizeof(r.invViewProj));
 	std::memcpy(r.viewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(r.viewProjUnjittered));
@@ -9291,7 +9292,7 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 		// The weight starts to fall only beyond the camera's farthest corner of the interior's box, so it is 1 for every
 		// surface inside it (the trace's rect test still leaves whatever lies outside the box to SSGI's AO).
 		const auto& sc = scene.GetStats();
-		const float4 camera = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+		const float4 camera = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 		const float cam[3] = { camera.x, camera.y, camera.z };
 		float farthest = 0.0f;
 		for (int axis = 0; axis < 3; ++axis) {
@@ -9535,7 +9536,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	reflectRecordCam.width = width;
 	reflectRecordCam.height = height;
 	std::memcpy(reflectRecordCam.invViewProj, a_input.constants.invViewProj, sizeof(reflectRecordCam.invViewProj));
-	std::memcpy(reflectRecordCam.viewProj, &globals::game::frameBufferCached.GetCameraViewProj(0), sizeof(reflectRecordCam.viewProj));
+	std::memcpy(reflectRecordCam.viewProj, &UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProj(0), sizeof(reflectRecordCam.viewProj));
 	reflectRecordCam.camera[0] = a_input.cameraX;
 	reflectRecordCam.camera[1] = a_input.cameraY;
 	reflectRecordCam.camera[2] = a_input.cameraZ;
@@ -10387,7 +10388,7 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 				o_dir[a] = len > 1e-12 ? o_dir[a] / len : 0.0;
 		};
 		float now[16];
-		std::memcpy(now, &globals::game::frameBufferCached.GetCameraViewProjInverse(0), sizeof(now));
+		std::memcpy(now, &UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0), sizeof(now));
 		double a[3], b[3];
 		forward(now, a);
 		forward(aoNormalPrev.invViewProj, b);
@@ -10430,7 +10431,7 @@ void RayTracing::ReprojectLateRecord()
 		++lateFallbackFrames;
 		return;
 	}
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double delta[3] = { camera.x - prev.camera[0], camera.y - prev.camera[1], camera.z - prev.camera[2] };
 	float invViewProj[16];
@@ -10991,7 +10992,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		aoV2Valid = false;
 		aoV2Last = v2;
 	}
-	const auto& fbAO = globals::game::frameBufferCached;
+	const auto& fbAO = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 cameraPos = fbAO.GetCameraPosAdjust(0);
 	float forward[3]{};
 	{
@@ -11871,7 +11872,7 @@ void RayTracing::RunInteriorFrame()
 	}
 	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
 
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double camX = camera.x, camY = camera.y, camZ = camera.z;
 	float world[4];
@@ -12192,7 +12193,7 @@ void RayTracing::WritePointMask(bool a_traced)
 			ch.Flags[0] |= kMaskWrite | (e.spot ? kMaskSpot : 0u);
 		}
 	}
-	const float4 cameraNow = globals::game::frameBufferCached.GetCameraPosAdjust(0);
+	const float4 cameraNow = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraPosAdjust(0);
 	for (const auto& skipped : skippedMaps) {
 		auto& ch = cb.Channels[std::min<std::uint32_t>(skipped.channel, 3)];
 		// (46e) No traced entry for this channel this frame: its cone from last frame's (else a skipped spot light, a
@@ -12239,7 +12240,7 @@ void RayTracing::WritePointMask(bool a_traced)
 	if (width == 0 || height == 0)
 		return;
 	{
-		const CombineCB c = RayTracingDenoiseCB::FillOverlayOnly(reinterpret_cast<const float*>(&globals::game::frameBufferCached.GetCameraViewProjInverse(0)), width, height,
+		const CombineCB c = RayTracingDenoiseCB::FillOverlayOnly(reinterpret_cast<const float*>(&UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0)), width, height,
 			static_cast<std::uint32_t>(debugView), frameIndex);  // (R9 step 2) pure fill
 		UpdateCombineCB(c);
 	}

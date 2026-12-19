@@ -1,4 +1,5 @@
 #include "ExponentialHeightFog.h"
+#include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 
 #include "Deferred.h"
 #include "Features/CloudShadows.h"
@@ -626,6 +627,7 @@ void ExponentialHeightFog::ReleaseVolumetricResources()
 {
     if (!vBufferA)
         return;
+    rtFogFailedGrid = {};  // (54o) the next build may try RT fog again
     vBufferA.reset();
     vBufferAFar.reset();
     conservativeDepth.reset();
@@ -742,14 +744,20 @@ uint32_t ExponentialHeightFog::PrepareRTFogVisibility(ID3D11DeviceContext* a_con
     const bool particles = rayTracing.ParticlesUseRT();
     const bool wantSun = volumetric.RTSunShafts || particles;
     const bool wantLights = volumetric.RTLightShadows || particles;
-    // (54o) Ray Tracing switched on after the volumes were built (they are no longer made with RT off): create our filtered textures and
-    // its atlases now, once (an F11 switch frame).
-    static DirectX::XMUINT4 lateTriedGrid{};  // one attempt per grid size (a failure logs once, keeps the shadow map)
-    if (!rtSunVis[0] && rayTracing.loaded && rayTracing.settings.Enabled && (wantSun || wantLights) && currentGridSize.x && currentGridSize.y && currentGridSize.z &&
-        (lateTriedGrid.x != currentGridSize.x || lateTriedGrid.y != currentGridSize.y || lateTriedGrid.z != currentGridSize.z)) {
-        lateTriedGrid = currentGridSize;
+    // (54o) Ray Tracing switched on after the volumes were built (they are not made with RT off): create our filtered textures and its atlases
+    // now (an F11 switch frame). State, no statics: a failed attempt is remembered for its grid only (rtFogFailedGrid, so a failure logs once and
+    // the fog keeps the shadow map), and forgotten whenever Ray Tracing is off, the volumes are released or a creation succeeds.
+    const bool rtOn = rayTracing.loaded && rayTracing.settings.Enabled;
+    if (!rtOn)
+        rtFogFailedGrid = {};
+    const bool gridValid = currentGridSize.x && currentGridSize.y && currentGridSize.z;
+    const bool failedHere = rtFogFailedGrid.x == currentGridSize.x && rtFogFailedGrid.y == currentGridSize.y && rtFogFailedGrid.z == currentGridSize.z;
+    if (!rtSunVis[0] && rtOn && (wantSun || wantLights) && gridValid && !failedHere) {
         CreateRTFogResources(currentGridSize);
-        rayTracing.EnsureFogResources(currentGridSize.x, currentGridSize.y, currentGridSize.z);
+        if (rtSunVis[0] && rayTracing.EnsureFogResources(currentGridSize.x, currentGridSize.y, currentGridSize.z))
+            rtFogFailedGrid = {};
+        else
+            rtFogFailedGrid = currentGridSize;
     }
     if (!rtSunVis[0] || !rtFogData || !rtFilterCB || !rtVisibilityCS || !rayTracing.loaded || (!wantSun && !wantLights)) {
         rtHistorySun = rtHistoryLights = false;
@@ -949,7 +957,7 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
     cb.farGridZParams = { p.farZ.x, p.farZ.y, p.farZ.z, 0.0f };
     cb.farRange = { static_cast<float>(p.nearEnd), static_cast<float>(p.totalFar), 0.0f, 0.0f };
 
-    const auto& fb = globals::game::frameBufferCached;
+    const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
     cb.clipToWorld[0] = fb.GetCameraViewProjUnjittered(0).Invert();
     cb.clipToWorld[1] = REL::Module::IsVR() ? fb.GetCameraViewProjUnjittered(1).Invert() : cb.clipToWorld[0];
 

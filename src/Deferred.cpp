@@ -14,6 +14,7 @@
 #include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
+#include "Features/PostProcessing/MotionBlur.h"  // (54o rework 3) NotePreForward
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Skin.h"
@@ -1064,13 +1065,6 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 
 	func(This, RenderFlags);
 
-	// (54o, official #3060) The world batches just drew with PerFrame, so frameBufferCached holds the main world camera here:
-	// keep it for consumers that run after later passes have re-uploaded PerFrame (Streamline's camera, motion blur's reprojection).
-	if (globals::state->inWorld) {
-		globals::game::worldFrameBufferCached = globals::game::frameBufferCached;
-		globals::game::worldFrameBufferFrame = globals::state->frameCount;
-	}
-
 	Util::WorldTiming::Scope worldTiming(Util::WorldTiming::Kind::OursOther);  // (46l) the end of the deferred pass and the depth copy
 	deferred->EndDeferred();
 	WaterReflections::NoteEndDeferred();  // (52f) draw-order diagnostics
@@ -1083,6 +1077,9 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	auto depthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 
 	context->CopyResource(depthCopy.texture, depth.texture);
+	// (54o rework 3) Motion blur's camera split: the motion vectors at the same moment, so it can tell which pixels a later pass gave motion
+	// but no depth (blended effects).
+	MotionBlur::NotePreForward();
 
 	// After this point, water starts rendering
 };
