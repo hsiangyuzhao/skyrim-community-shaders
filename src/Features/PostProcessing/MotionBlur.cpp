@@ -1,6 +1,7 @@
 #include "MotionBlur.h"
 #include "Features/Upscaling/WorldCamera.h"  // (54o) the one world-camera read
 #include "ShaderCache.h"
+#include "State.h"  // (54o rework 3) frameCount
 
 #pragma warning(disable: 4324)
 
@@ -64,6 +65,7 @@ void MotionBlur::SetupResources()
 		logger::error("Motion blur error initializing constant buffers: {}", e.what());
 	}
 
+	instance = this;  // (54o rework 3) NotePreForward
 	logger::info("Motion blur resources initialized");
 }
 
@@ -93,6 +95,7 @@ void MotionBlur::ReleaseResources()
 	v2ConstantBufferObj = nullptr;  // (54o)
 	prepVelocityTexture = nullptr;
 	tileMaxTexture = nullptr;
+	mvPreForwardTexture = nullptr;  // (54o rework 3)
 	tileNeighborTexture = nullptr;
 	prepWidth = prepHeight = tileCountX = tileCountY = 0;
 }
@@ -177,6 +180,7 @@ void MotionBlur::ClearShaderCache()
 	reconstructShader = nullptr;
 	prepVelocityTexture = nullptr;
 	tileMaxTexture = nullptr;
+	mvPreForwardTexture = nullptr;  // (54o rework 3)
 	tileNeighborTexture = nullptr;
 	v2ConstantBufferObj = nullptr;
 	prepWidth = prepHeight = tileCountX = tileCountY = 0;
@@ -323,7 +327,7 @@ void MotionBlur::Draw(TextureInfo& inout_tex)
 			// (54o rework 2) The rework reads the final scene depth (kMAIN, as Depth of Field does here): kPOST_ZPREPASS_COPY is taken before water
 			// and the forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth.
 			auto& finalDepth = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
-			DrawRework(inout_tex, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV);
+			DrawRework(inout_tex, motionVectorTex.SRV, motionVectorTex.texture, finalDepth.depthSRV ? finalDepth.depthSRV : depthData.depthSRV, depthData.depthSRV);
 			return;
 		}
 
@@ -858,7 +862,8 @@ bool MotionBlur::EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velo
 	       (!a_fixed || (tileMaxTexture && tileMaxTexture->uav && tileNeighborTexture && tileNeighborTexture->uav));
 }
 
-void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV)
+void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture, ID3D11ShaderResourceView* depthSRV,
+	ID3D11ShaderResourceView* depthPreSRV)
 {
 	auto context = globals::d3d::context;
 
@@ -881,6 +886,34 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		statusText = "Not running: rework textures could not be created (see the log).";
 		return;
 	}
+	// (54o rework 3) The pre-forward motion-vector copy (NotePreForward fills it after the depth copy): same texture description as the
+	// motion vectors (CopyResource), shader-resource only. Made here with the other rework textures; gone while the camera split is off.
+	if (split) {
+		D3D11_TEXTURE2D_DESC preDesc = velocityDesc;
+		preDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		preDesc.MiscFlags = 0;
+		preDesc.CPUAccessFlags = 0;
+		preDesc.Usage = D3D11_USAGE_DEFAULT;
+		D3D11_TEXTURE2D_DESC have{};
+		if (mvPreForwardTexture && mvPreForwardTexture->resource)
+			mvPreForwardTexture->resource->GetDesc(&have);
+		if (!mvPreForwardTexture || have.Width != preDesc.Width || have.Height != preDesc.Height || have.Format != preDesc.Format) {
+			try {
+				D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+				motionVectorSRV->GetDesc(&srvDesc);
+				mvPreForwardTexture = eastl::make_unique<Texture2D>(preDesc);
+				mvPreForwardTexture->CreateSRV(srvDesc);
+				mvPreForwardFrame = UINT32_MAX;
+			} catch (const std::exception& e) {
+				logger::error("Motion blur error creating the pre-forward motion vector copy: {}", e.what());
+				mvPreForwardTexture = nullptr;
+			}
+		}
+	} else if (mvPreForwardTexture) {
+		mvPreForwardTexture = nullptr;
+		mvPreForwardFrame = UINT32_MAX;
+	}
+
 
 	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
 	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
@@ -906,15 +939,20 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 	cb.TileCount[0] = tileCountX;
 	cb.TileCount[1] = tileCountY;
 	cb.SoftZ = 1.0f / 0.5625f;  // Jimenez 2014's one inch; a Skyrim unit is 0.5625 inch
+	// (54o rework 3) The pre-forward motion-vector copy is this frame's (NotePreForward ran after the depth copy), and whether the player is in first person.
+	const bool preForward = split && mvPreForwardTexture && mvPreForwardTexture->srv && depthPreSRV && mvPreForwardFrame == globals::state->frameCount;
+	const auto* playerCamera = RE::PlayerCamera::GetSingleton();
+	cb.Flags = (preForward ? kFlagPreForward : 0u) | (playerCamera && playerCamera->IsInFirstPerson() ? kFlagFirstPerson : 0u);
 	v2ConstantBufferObj->Update(cb);
 	ID3D11Buffer* v2CB = v2ConstantBufferObj->CB();
 
 	ID3D11ShaderResourceView* velocitySRV = motionVectorSRV;
 	if (split) {
-		ID3D11ShaderResourceView* srvs[] = { motionVectorSRV, depthSRV };
-		SetupComputePass(prepShader.get(), srvs, 2, prepVelocityTexture->uav.get(), v2CB);
+		// (54o rework 3) t2 / t3: the motion vectors and depth from before water and the forward passes (null without this frame's copy: Flags says so).
+		ID3D11ShaderResourceView* srvs[] = { motionVectorSRV, depthSRV, preForward ? mvPreForwardTexture->srv.get() : nullptr, preForward ? depthPreSRV : nullptr };
+		SetupComputePass(prepShader.get(), srvs, 4, prepVelocityTexture->uav.get(), v2CB);
 		context->Dispatch((velocityDesc.Width + 7) / 8, (velocityDesc.Height + 7) / 8, 1);
-		ClearComputeResources(2);
+		ClearComputeResources(4);
 		velocitySRV = prepVelocityTexture->srv.get();
 	}
 
@@ -952,5 +990,32 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, ID3D11ShaderResourceView* mo
 		split ? "Rotation Only" : "All", (settings.CameraRotationOnly && !split) ? " (prep shader failed to compile: All)" : "",
 		fixed ? "Fixed" : ((settings.EdgeReconstructionFixed && !fixed) ? "Original (rework shaders failed to compile)" : "Original"),
 		fixed ? std::format(" (tile {} px, {} x {} tiles)", tile, tileCountX, tileCountY) : std::string{},
-		cb.ShutterFraction, worldCamera.frameBufferSource == UpscalingCamera::Source::kWorldSnapshot ? "the post-world copy (World Camera)" : "PerFrame as it is (World Camera off, or inside the world pass)");
+		cb.ShutterFraction, !worldCamera.singleSource ? "PerFrame as it is (World Camera off)" : (worldCamera.frameBufferVerified ? "the world camera's PerFrame (World Camera)" : "PerFrame as it is (World Camera: none identified yet)"));
+}
+
+// (54o rework 3) Deferred.cpp, right after kPOST_ZPREPASS_COPY is taken (end of Main_RenderWorld_BlendedDecals): the motion vectors as they
+// are at the same moment. Only while the camera split runs and its copy texture exists (DrawRework makes it).
+void MotionBlur::NotePreForward()
+{
+	if (instance)
+		instance->CopyPreForward();
+}
+
+void MotionBlur::CopyPreForward()
+{
+	if (!enabled || !settings.CameraRotationOnly || !prepShader || !mvPreForwardTexture || !mvPreForwardTexture->resource || !globals::state)
+		return;
+	auto* renderer = globals::game::renderer;
+	if (!renderer)
+		return;
+	auto& motionVectorTex = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
+	if (!motionVectorTex.texture)
+		return;
+	D3D11_TEXTURE2D_DESC src{}, dst{};
+	motionVectorTex.texture->GetDesc(&src);
+	mvPreForwardTexture->resource->GetDesc(&dst);
+	if (src.Width != dst.Width || src.Height != dst.Height || src.Format != dst.Format)
+		return;
+	globals::d3d::context->CopyResource(mvPreForwardTexture->resource.get(), motionVectorTex.texture);
+	mvPreForwardFrame = globals::state->frameCount;
 }

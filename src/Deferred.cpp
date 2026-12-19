@@ -14,6 +14,7 @@
 #include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
+#include "Features/PostProcessing/MotionBlur.h"  // (54o rework 3) NotePreForward
 #include "Features/ScreenSpaceGI.h"
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/Skin.h"
@@ -1082,6 +1083,9 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	auto depthCopy = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
 
 	context->CopyResource(depthCopy.texture, depth.texture);
+	// (54o rework 3) Motion blur's camera split: the motion vectors at the same moment, so it can tell which pixels a later pass gave motion
+	// but no depth (blended effects).
+	MotionBlur::NotePreForward();
 
 	// After this point, water starts rendering
 };
