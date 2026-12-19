@@ -388,3 +388,9 @@ void GrassCollision::UpdateCollisionTexture()
 	ID3D11UnorderedAccessView* null_uavs[1] = { nullptr };
 	context->CSSetUnorderedAccessViews(0, 1, null_uavs, nullptr);
 }
+
+void GrassCollision::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the pass the first frame with grass uses.
+	GetCollisionUpdateCS();
+}

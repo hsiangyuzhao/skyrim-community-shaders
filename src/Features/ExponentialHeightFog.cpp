@@ -1470,3 +1470,19 @@ void ExponentialHeightFog::DrawSettings()
         }
     }
 }
+
+void ExponentialHeightFog::PrecompileLazy()
+{
+    // (54o) Feature::PrecompileLazy: the volume passes RunPrepass compiles on the first frame with volumetric fog (same defines).
+    if (!VolumetricFogRequested())
+        return;
+    GetShader(materialSetupCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", false, false);
+    GetShader(farMaterialSetupCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogMaterialCS.hlsl", true, false);
+    GetShader(conservativeDepthCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", false, false);
+    GetShader(farConservativeDepthCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogConservativeDepthCS.hlsl", true, false);
+    GetShader(lightScatteringCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", false, true);
+    GetShader(farLightScatteringCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogLightScatteringCS.hlsl", true, true);
+    GetShader(integrationCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", false, false);
+    GetShader(farIntegrationCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogIntegrationCS.hlsl", true, false);
+    GetShader(rtVisibilityCS, L"Data\\Shaders\\ExponentialHeightFog\\VolumetricFogRTVisibilityCS.hlsl", false, false);
+}

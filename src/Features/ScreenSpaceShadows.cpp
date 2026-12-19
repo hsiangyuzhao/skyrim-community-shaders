@@ -609,3 +609,20 @@ bool ScreenSpaceShadows::EnsurePenumbraTexture()
 	}
 	return true;
 }
+
+void ScreenSpaceShadows::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: every variant the current settings draw, at the current render size (SAMPLE_COUNT); a render-size change
+	// (DLSS mode) compiles again at the next loading screen's run, or on the frame it changes (counted by Util::RuntimeCompile).
+	GetComputeEdgeSmooth();
+	if (!bendSettings.Enable)
+		return;
+	const bool saved = deferredThisFrame;
+	// The RT caster-mask variant when Ray Tracing may claim these shadows (it is drawn from DrawDeferred with the mask).
+	deferredThisFrame = !globals::game::isVR && globals::features::rayTracing.loaded && globals::features::rayTracing.settings.Enabled;
+	CompileRaymarchShaders();
+	deferredThisFrame = saved;
+	auto& volumetricShadows = globals::features::volumetricShadows;
+	if (volumetricShadows.loaded && volumetricShadows.settings.SssContactOnly && volumetricShadows.settings.SoftSunShadows)
+		GetComputeRaymarchContact();
+}

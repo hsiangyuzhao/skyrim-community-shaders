@@ -114,6 +114,7 @@ public:
 	virtual void DrawSettings() override;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the ray march (main, RT caster mask, Contact Only) and the edge pass
 	void ReleaseRaymarchShaders();
 	/** @brief Ray sample count for the current render (dynamic) resolution, quantized to steps of 8. */
 	uint GetScaledSampleCount();

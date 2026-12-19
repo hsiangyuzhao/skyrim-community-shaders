@@ -1734,3 +1734,11 @@ void DynamicCubemaps::LogSkyCensus()
 								 std::string(" | constants not read"));
 	}
 }
+
+void DynamicCubemaps::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the two fake-reflection variants (used the first time the sky is hidden, e.g. indoors; the other five are
+	// compiled at start-up).
+	GetComputeShaderUpdateFakeReflections();
+	GetComputeShaderInferrenceFakeReflections();
+}

@@ -40,6 +40,8 @@ public:
 	void SetupResources();
 	/** @brief Releases the cached compute shaders so they recompile on next use. */
 	void ClearShaderCache();
+	/// (54o) Compiles the base and SPD passes (Feature::PrecompileLazy); false if the base pass is unavailable.
+	bool EnsureShaders();
 
 private:
 	struct alignas(16) BaseParams

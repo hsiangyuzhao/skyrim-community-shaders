@@ -14,6 +14,8 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "TruePBR.h"
+#include "Utils/D3D.h"             // (54o) ShaderPrefetch
+#include "Utils/RuntimeCompile.h"  // (54o)
 #include "Utils/LightRegistry.h"  // (S2.2a-fix F3) post-load-game pass, main thread
 #include "Utils/WorldThread.h"  // (54i) the plugin-load thread, the world thread's fallback
 #include "Utils/WorldTiming.h"
@@ -156,6 +158,24 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				if (shaderCache->IsDiskCache()) {
 					shaderCache->WriteDiskCacheInfo();
 				}
+
+				// (54o) Runtime compiles counted by when they happen (Util::RuntimeCompile): this is the render thread; from here on a compile
+				// outside the precompile is a menu, loading or visible-frame compile. The recorded utility shaders start compiling into the disk
+				// cache on worker threads (Util::ShaderPrefetch), after the engine's own precompile above.
+				Util::RuntimeCompile::SetMainThread();
+				Util::RuntimeCompile::SetDataLoaded();
+				Util::RuntimeCompile::SetLoadingProvider([]() { return globals::features::rayTracing.loaded && globals::features::rayTracing.CompileLoadingTimePublic(); });
+				RayTracingRT::Backend::psoHook = [](int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) {
+					Util::RuntimeCompile::Note(a_kind == 1 ? Util::RuntimeCompile::Kind::kD3D12RootSig : Util::RuntimeCompile::Kind::kD3D12Pso,
+						std::format("ray tracing {}", a_name ? a_name : ""), a_ms, a_diagnostic, a_background);
+				};
+				Util::RuntimeCompile::RegisterProgress("Utility shaders", []() {
+					return Util::ShaderPrefetch::Running() ? Util::ShaderPrefetch::Progress() : std::pair<std::uint32_t, std::uint32_t>{ 0u, 0u };
+				});
+				Util::RuntimeCompile::RegisterProgress("Ray tracing pipelines", []() {
+					return globals::features::rayTracing.loaded ? globals::features::rayTracing.PipelineProgress() : std::pair<std::uint32_t, std::uint32_t>{ 0u, 0u };
+				});
+				Util::ShaderPrefetch::Start();
 
 				globals::truePBR->DataLoaded();
 				for (auto* feature : Feature::GetFeatureList()) {

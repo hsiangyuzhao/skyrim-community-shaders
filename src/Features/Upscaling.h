@@ -374,6 +374,7 @@ public:
 	std::unique_ptr<Texture2D> motionVectorCopyTexture;
 
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the encode / upscale / refraction / underwater shaders and RCAS
 
 	// Static instances instead of singletons
 	static inline Streamline streamline;

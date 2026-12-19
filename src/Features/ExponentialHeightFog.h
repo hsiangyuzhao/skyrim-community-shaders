@@ -35,6 +35,7 @@ struct ExponentialHeightFog : Feature
 	void DrawRayTracedFogSettings();
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileLazy() override;  // (54o) the volumetric fog passes
 	/// (batch 38, A1) Builds the froxel volumes: conservative depth, medium, light scattering
 	/// (with temporal reprojection) and front-to-back integration, near then far grid.
 	virtual void Prepass() override;

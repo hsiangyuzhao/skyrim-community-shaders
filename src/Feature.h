@@ -133,6 +133,13 @@ public:
 	virtual bool ValidateCache(CSimpleIniA& a_ini);
 	virtual void WriteDiskCacheInfo(CSimpleIniA& a_ini);
 	virtual void ClearShaderCache() {}
+	/**
+	 * (54o) Compiles the shaders the current settings will use on their first frame (the getters a pass calls on first use), so none is
+	 * compiled on a visible gameplay frame. Called on the render thread from the main-menu precompile and once per loading screen (after the
+	 * background precompile of Util::CompileShader's recorded requests, so the getters normally read the disk cache). Getters already made
+	 * return at once. Default: nothing.
+	 */
+	virtual void PrecompileLazy() {}
 
 	static const std::vector<Feature*>& GetFeatureList();
 

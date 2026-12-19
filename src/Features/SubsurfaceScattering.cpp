@@ -659,3 +659,12 @@ void SubsurfaceScattering::Hooks::BSLightingShader_SetupGeometry::thunk(RE::BSSh
 	globals::features::subsurfaceScattering.BSLightingShader_SetupSkin(Pass);
 	func(This, Pass, RenderFlags);
 }
+
+void SubsurfaceScattering::PrecompileLazy()
+{
+	// (54o) Feature::PrecompileLazy: the passes the first frame with skin uses (they were compiled on that frame).
+	GetComputeShaderPrepassV2();
+	GetComputeShaderHorizontalBlurV2();
+	GetComputeShaderVerticalBlurV2();
+	GetComputeShaderBurleyV2();
+}
