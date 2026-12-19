@@ -1,7 +1,7 @@
 // (54n E) "Characters: Smooth Coarse Heads in RT (Phong 1->4)": the ray-traced copy of a coarse head / face part (the vanilla 996-vertex head,
 // ~0.66 u edges around nose and lips) refined once into 4 sub-triangles per triangle with Phong tessellation (Boubekeur & Alexa 2008,
-// alpha = 3/4, the offline reference's tess5 surface), and its vertex normals recomputed on the denser mesh (the welded, area-weighted rule of
-// CharacterCore MakeVertexNormals). Runs after the skinning (SkinMergedCS / SkinCharactersCS) and before the BLAS builds / refits, every frame
+// alpha = 3/4, the offline reference's tess5 surface), and its vertex normals on the denser mesh (54n: recomputed, welded and area-weighted;
+// 54o E2d row flag 2: the same, by the rule shared with the CPU builder). Runs after the skinning (SkinMergedCS / SkinCharactersCS) and before the BLAS builds / refits, every frame
 // the shape is skinned, so poses and face morphs (Sync Faces Every Frame) are followed.
 //
 // Two dispatches (Backend::RecordSkinTess), a UAV barrier between them:
@@ -10,13 +10,19 @@
 //                 from the skinned positions and normals.
 //   TESS_NORMALS  one thread per traced vertex: the sum of cross(p1 - p0, p2 - p0) over the sub-triangle corners of its weld group (a static
 //                 list), turned by the shape's sign, octahedral-encoded after the traced positions (the skinned output's layout).
+//                 (54o E2d) The sum, the sign and (row flag 2) the normalising are VertexNormalRule.hlsli's, the one rule the CPU builder
+//                 (CharacterVertexNormals.h) compiles too. Row flag 2 (Characters: Face Normals Follow Expressions on): the weld groups are
+//                 the builder's crease clusters (an edge point: its two corners' clusters), so the dense mesh is recomputed by the same rule
+//                 as the offline reference's tess5 (normals recomputed on the denser mesh, 60 degree crease).
 //
 // Root signature: the merged skinning's (Backend::CreateSkinMergedPipelines, 11 DWORDs, unchanged); Bones (t1) and Surface (u0) are unused.
 //   b0 constants: x first group of this dispatch, y the group-row array's byte offset in Table, z the row array's byte offset, w unused
 //   t2 Table: per group its row index (uint), then the rows (64 bytes each)
 //   RestBlocks (t0 space1): the static topology; OutputUav (u0 space1): the skinned outputs (read) and the traced copies (written), all UAV.
-// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip), (skinned block, skinned offset, traced block, traced offset),
+// Row (uint4 x 4): (traced vertices, vertices, triangles, flags: 1 = flip, 2 = the face rule: crease clusters, normalised (54o E2d)), (skinned block, skinned offset, traced block, traced offset),
 //                  (static block, edges byte, weld groups byte, group starts byte), (group lists byte, sub-triangle indices byte, first group, 0)
+
+#include "VertexNormalRule.hlsli"  // (54o E2d) the one character vertex-normal rule (also compiled by CharacterVertexNormals.h)
 
 cbuffer TessConstants : register(b0)
 {
@@ -90,10 +96,11 @@ float3 OctDecode(uint p)
 		const float3 p0 = asfloat(tess.Load3(tessOffset + idx.x * 12u));
 		const float3 p1 = asfloat(tess.Load3(tessOffset + idx.y * 12u));
 		const float3 p2 = asfloat(tess.Load3(tessOffset + idx.z * 12u));
-		sum += cross(p1 - p0, p2 - p0);
+		sum += VN_FaceWeighted(p0, p1, p2);
 	}
-	if (flags & 1u)
-		sum = -sum;
+	sum = VN_Oriented(sum, (flags & 1u) != 0u);
+	if (flags & 2u)
+		sum = VN_Normalized(sum);  // (54o E2d) as the CPU builder (54n: unnormalised; the encoder divides by the L1 length)
 	const float3 n = all(isfinite(sum)) && dot(sum, sum) > 1e-20 ? sum : base;
 	tess.Store(tessOffset + tessNormals + v * 4u, OctEncode(n));
 #else

@@ -655,6 +655,8 @@ void RayTracing::DrawObjectRows()
 			ImGui::Text("On (default): every face's normals are worked out again from the face as it is whenever it changes (with Sync Faces");
 			ImGui::Text("  Every Frame: each frame it moves), keeping sharp folds sharp. Smoothed and unsmoothed heads alike. Cost: a few");
 			ImGui::Text("  hundredths of a millisecond of CPU per face that changed, within the face sync's own per-frame limit; no GPU cost.");
+			ImGui::Text("  Worst case: about 30 faces changing expression in the same frame (the face sync's full limit) cost about 1.5 ms");
+			ImGui::Text("  of CPU in that frame.");
 			ImGui::Text("Off: as 54n (the normals from the capture). Changing it rebuilds the characters.");
 		}
 		{

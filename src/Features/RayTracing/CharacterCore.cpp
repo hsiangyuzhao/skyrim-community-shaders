@@ -1,4 +1,5 @@
 #include "CharacterCore.h"
+#include "CharacterVertexNormals.h"  // (54o E2c) the one builder of character vertex normals
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -8,7 +9,7 @@
 #include <cstring>
 #include <unordered_map>
 
-// (S1.1a) The bodies below are moved from Characters.cpp (Capture from its vertex data on, MakeVertexNormals, OctEncode, ReadBoneMatrices, Apply,
+// (S1.1a) The bodies below are moved from Characters.cpp (Capture from its vertex data on, ReadBoneMatrices, Apply,
 // CollectDraws' add) with their engine reads replaced by the facts the callers pass. Statement order and arithmetic are kept.
 namespace RayTracingCharacterCore
 {
@@ -19,21 +20,6 @@ namespace RayTracingCharacterCore
 	{
 		constexpr std::uint32_t kPlacementSamples = 64;
 
-		/// (53v) A unit normal as two octahedral snorm16 halves (x low, y high; SkinCharactersCS OctDecode).
-		std::uint32_t OctEncode(float a_x, float a_y, float a_z)
-		{
-			const float s = std::abs(a_x) + std::abs(a_y) + std::abs(a_z);
-			float x = s > 1e-20f ? a_x / s : 0.0f, y = s > 1e-20f ? a_y / s : 0.0f;
-			if (a_z < 0.0f) {
-				const float ox = (1.0f - std::abs(y)) * (x >= 0.0f ? 1.0f : -1.0f);
-				const float oy = (1.0f - std::abs(x)) * (y >= 0.0f ? 1.0f : -1.0f);
-				x = ox;
-				y = oy;
-			}
-			auto q = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)) & 0xFFFF); };
-			return q(x) | (q(y) << 16);
-		}
-
 		/// A 3x4 bone matrix applied to a point (Characters.cpp Apply).
 		void Apply(const float* a_m, const float a_p[3], float o_q[3])
 		{
@@ -41,90 +27,6 @@ namespace RayTracingCharacterCore
 			o_q[1] = a_m[4] * a_p[0] + a_m[5] * a_p[1] + a_m[6] * a_p[2] + a_m[7];
 			o_q[2] = a_m[8] * a_p[0] + a_m[9] * a_p[1] + a_m[10] * a_p[2] + a_m[11];
 		}
-	}
-
-	std::vector<std::uint32_t> MakeVertexNormals(const std::vector<float>& a_positions, const std::vector<std::uint32_t>& a_indices, const std::uint8_t* a_bytes, std::uint32_t a_stride,
-		std::uint32_t a_normalOffset, std::uint32_t a_vertexCount)
-	{
-		std::vector<float> n(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-		std::vector<std::uint8_t> have(a_vertexCount, 0);
-		std::uint32_t missing = a_vertexCount;
-		if (a_bytes && a_normalOffset != UINT32_MAX && a_normalOffset + 3 <= a_stride) {
-			missing = 0;
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-				const std::uint8_t* p = a_bytes + static_cast<std::size_t>(v) * a_stride + a_normalOffset;
-				const float x = p[0] * (2.0f / 255.0f) - 1.0f, y = p[1] * (2.0f / 255.0f) - 1.0f, z = p[2] * (2.0f / 255.0f) - 1.0f;
-				const float len = std::sqrt(x * x + y * y + z * z);
-				if (len > 0.5f) {
-					n[v * 3 + 0] = x / len;
-					n[v * 3 + 1] = y / len;
-					n[v * 3 + 2] = z / len;
-					have[v] = 1;
-				} else
-					++missing;
-			}
-		}
-		if (missing > 0) {
-			// Face normals (the winding's own sign), welded by position.
-			std::vector<float> f(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-			for (std::size_t t = 0; t + 2 < a_indices.size(); t += 3) {
-				const float* a = a_positions.data() + static_cast<std::size_t>(a_indices[t]) * 3;
-				const float* b = a_positions.data() + static_cast<std::size_t>(a_indices[t + 1]) * 3;
-				const float* c = a_positions.data() + static_cast<std::size_t>(a_indices[t + 2]) * 3;
-				const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-				const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-				for (int k = 0; k < 3; ++k)
-					for (int c3 = 0; c3 < 3; ++c3)
-						f[static_cast<std::size_t>(a_indices[t + k]) * 3 + c3] += g[c3];
-			}
-			std::unordered_map<std::uint64_t, std::array<float, 3>> welded;
-			welded.reserve(a_vertexCount);
-			auto key = [&](std::uint32_t v) {
-				const float* p = a_positions.data() + static_cast<std::size_t>(v) * 3;
-				auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
-				return q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42);
-			};
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-				auto& s = welded[key(v)];
-				for (int c3 = 0; c3 < 3; ++c3)
-					s[c3] += f[static_cast<std::size_t>(v) * 3 + c3];
-			}
-			// Outward on the whole: the sum of n . (p - centre) over the vertices positive.
-			double centre[3] = { 0.0, 0.0, 0.0 };
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v)
-				for (int c3 = 0; c3 < 3; ++c3)
-					centre[c3] += a_positions[static_cast<std::size_t>(v) * 3 + c3];
-			for (double& c3 : centre)
-				c3 /= std::max<std::uint32_t>(a_vertexCount, 1);
-			double outward = 0.0;
-			std::vector<float> computed(static_cast<std::size_t>(a_vertexCount) * 3, 0.0f);
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-				const auto& s = welded[key(v)];
-				const float len = std::sqrt(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]);
-				if (len <= 1e-20f)
-					continue;
-				for (int c3 = 0; c3 < 3; ++c3) {
-					computed[static_cast<std::size_t>(v) * 3 + c3] = s[c3] / len;
-					outward += computed[static_cast<std::size_t>(v) * 3 + c3] * (a_positions[static_cast<std::size_t>(v) * 3 + c3] - centre[c3]);
-				}
-			}
-			const float sign = outward < 0.0 ? -1.0f : 1.0f;
-			for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-				if (have[v])
-					continue;
-				for (int c3 = 0; c3 < 3; ++c3)
-					n[static_cast<std::size_t>(v) * 3 + c3] = computed[static_cast<std::size_t>(v) * 3 + c3] * sign;
-			}
-		}
-		std::vector<std::uint32_t> packed(a_vertexCount);
-		for (std::uint32_t v = 0; v < a_vertexCount; ++v) {
-			const float* p = n.data() + static_cast<std::size_t>(v) * 3;
-			if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2]) || (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f))
-				packed[v] = OctEncode(0.0f, 0.0f, 1.0f);  // unused / degenerate: a valid unit normal (never NaN on the GPU)
-			else
-				packed[v] = OctEncode(p[0], p[1], p[2]);
-		}
-		return packed;
 	}
 
 	bool BoneMatrices(const BoneFacts* a_bones, std::size_t a_count, const double a_origin[3], float* o_out)
@@ -538,10 +440,17 @@ namespace RayTracingCharacterCore
 			}
 			o_out.hand = onHand > 0.5 * all;
 		}
-		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS).
+		// (53v) Smooth-Surface Ray Start: the vertex normals, skinned with the positions (SkinCharactersCS). (54o E2c) Made by the one builder
+		// (CharacterVertexNormals.h): with Face Normals Follow Expressions on, a face part (RayTracingVertexNormals::FacePart) by the crease rule
+		// from its positions (the Backend rebuilds it with the same builder on every rest update); every other part, and every part with the
+		// switch off, by the 54n weld rule.
+		geometry->faceNormals = a_config.faceNormals && RayTracingVertexNormals::FacePart(f.partClass, dynamic, f.morphedRead);
 		{
 			const std::uint32_t normalOffset = (flags & V::VF_NORMAL) ? V::Offset(descBits, V::kNormal) : UINT32_MAX;
-			geometry->normals = MakeVertexNormals(positions, indices, rawVertices ? bytes.data() : nullptr, stride, normalOffset, vertexCount);
+			namespace VN = RayTracingVertexNormals;
+			const VN::Rule rule = geometry->faceNormals ? VN::Rule::Crease : VN::Rule::Weld;
+			const VN::Positions p{ positions.data(), 3 };
+			geometry->normals = VN::Build(VN::MakeTopology(p, vertexCount, indices, rule), rule, p, vertexCount, indices, rawVertices ? bytes.data() : nullptr, stride, normalOffset);
 			if (f.heldNormals.size() == vertexCount)
 				geometry->normals = f.heldNormals;
 		}
@@ -640,10 +549,9 @@ namespace RayTracingCharacterCore
 		geometry->grouped = o_out.grouped;
 		// (54n E) Smooth Coarse Heads in RT: a head / face part asks for the Phong 1->4 copy (the Backend decides by its median edge).
 		geometry->tessRequest = a_config.tessHeads && !alphaTested && f.partClass == 2 ?  // RayProbe::kPartHead
-			(a_config.faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2)
-		// (54o E2b) Characters: Face Normals Follow Expressions: a face part (its morphed positions read: what Sync Faces Every Frame follows),
-		// opaque and skinned, asks for its normals to be rebuilt from its positions (the Backend, at creation and on every rest update).
-		geometry->faceNormals = a_config.faceNormals && skin && dynamic && f.morphedRead && !alphaTested;
+			(geometry->faceNormals ? RayTracingRT::SkinGeometry::kTessRequestFresh : RayTracingRT::SkinGeometry::kTessRequestPhong) : std::uint8_t{ 0 };  // (54o E2c)
+		// (54o E2d) The fork is the part's own normals rule: a head part is a face part (FacePart), so with the switch on its normals are the crease
+		// rule's and its smoothed copy is recomputed on the GPU by the same shared rule and clusters (kTessRequestFresh); with it off, 54n.
 		// (S1.1b) The twin samples of a cut-out: the same vertices as the Backend's per-frame rule (DetectHairTwins), recorded at capture.
 		if (alphaTested && !geometry->vertices.empty()) {
 			const std::size_t count = geometry->vertices.size();

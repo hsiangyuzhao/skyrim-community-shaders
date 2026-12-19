@@ -28,6 +28,7 @@
 #include "Utils/FrameTrace.h"  // (46p) VramOwner, RtPrepWork
 #include "MaterialAttributes.h"  // (48f) kNoMaterial, attribute layout
 #include "RayProbe.h"           // (53z) the debug tools' probe capture
+#include "CharacterVertexNormals.h"  // (54o E2c) SkinShape::faceTopology
 #include "BackendRecord.h"      // (54c) the fidelity pair's recorder seam
 #include "CharacterNormalsLayout.h"  // (S1.2) the published skinned-normals buffer's layout
 #include "ScheduleSteps.h"        // (S3.3) the named timestamp layout (Schedule::TsLayout)
@@ -210,13 +211,14 @@ namespace RayTracingRT
 		// Phong-tessellated (Boubekeur & Alexa 2008, alpha 3/4, each triangle into 4) with its vertex normals recomputed on the denser mesh.
 		// The Backend grants it only to an opaque shape with normals whose median edge (rest pose) is longer than kSkinTessMinMedianEdge, decided
 		// once here at creation (never by camera distance). Recorded (BackendRecord tag 2) only when set: streams without it are unchanged.
-		// (54o E2) The value: kTessRequestPhong (54n: weld groups by position only) or kTessRequestFresh (weld groups split by the reference's
-		// 60 degree crease angle, the "Faces: Normals Follow Expressions" rule; the Phong step's base normals are then the face normals below).
+		// (54o E2d) The value: kTessRequestPhong (54n: the dense copy welded by position, its normals summed on the GPU) or kTessRequestFresh
+		// (a face part with Characters: Face Normals Follow Expressions on: welded by the builder's crease clusters and recomputed on the GPU by
+		// the same shared rule, Shaders/VertexNormalRule.hlsli; SkinTessCS row flag 2).
 		std::uint8_t tessRequest = 0;
 		static constexpr std::uint8_t kTessRequestPhong = 1, kTessRequestFresh = 2;
-		// (54o E2b) "Faces: Normals Follow Expressions": a face part (morphed positions read at capture). Its vertex normals are rebuilt by the
-		// Backend from its own positions with the reference's rule (spec-s03 section 2.3: welded by position, clustered by a 60 degree crease
-		// angle, area-weighted), at creation and on every UpdateSkinRest (Sync Faces Every Frame / Update in Place), uploaded with the positions,
+		// (54o E2c) "Characters: Face Normals Follow Expressions": a face part (morphed positions read at capture). Its vertex normals are the one
+		// builder's (CharacterVertexNormals.h, crease rule: welded by position, clustered by a 60 degree crease angle, area-weighted) from its
+		// own positions, at capture, at creation and on every UpdateSkinRest (Sync Faces Every Frame / Update in Place), uploaded with the positions,
 		// so expressions, phonemes and blinks move the normals too; the bones then turn them as any skinned normal. Recorded (BackendRecord
 		// tag 3) only when set: streams without it are unchanged.
 		bool faceNormals = false;
@@ -2747,15 +2749,17 @@ namespace RayTracingRT
 			// (a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca); parent = prim >> 2 (TessParentBary in CharacterNormals.hlsli maps the
 			// barycentrics). tessStatic holds (byte offsets from its start) the sub-triangle indices at 0, the edges (uint2) at tessEdgeOff, each
 			// traced vertex's weld group at tessWeldOff, the groups' first list entry (groups + 1) at tessGroupOff, and the groups' sub-triangle
-			// lists at tessListOff (one entry per sub-triangle corner in the group: MakeVertexNormals' welded, area-weighted rule).
+			// lists at tessListOff (one entry per sub-triangle corner in the group: the 54n welded, area-weighted sum on the GPU, switch off only).
 			bool tess = false;
-			bool tessFlip = false;  // the shape's normals point against its winding (MakeVertexNormals' outward sign)
-			// (54o E2b) Faces: Normals Follow Expressions (SkinGeometry::faceNormals): the weld clusters (faceWeld, per vertex), each cluster's
-			// triangle-corner list (faceStarts: clusters + 1, faceLists: one triangle per corner in the cluster), the indices, the shape's sign
-			// (the capture normals' orientation) and the capture normals (where a cluster is degenerate). Empty = not a followed face.
-			std::vector<std::uint32_t> faceWeld, faceStarts, faceLists, faceIndices, faceFallback;
-			bool faceFlip = false;
-			[[nodiscard]] bool FaceNormals() const { return !faceWeld.empty(); }
+			bool tessFlip = false;  // the shape's normals point against its winding (the builder's outward sign)
+			// (54o E2c) Characters: Face Normals Follow Expressions (SkinGeometry::faceNormals): the one builder's clusters (crease rule, from the
+			// capture positions) and the indices, for its rebuild on every rest update. Empty = not a followed face.
+			RayTracingVertexNormals::Topology faceTopology;
+			std::vector<std::uint32_t> faceIndices;
+			[[nodiscard]] bool FaceNormals() const { return faceTopology.Valid(); }
+			// (54o E2d) kTessRequestFresh (row flag 2): the dense copy's weld groups are the builder's crease clusters and SkinTessCS TESS_NORMALS
+			// recomputes its normals by the shared rule (Shaders/VertexNormalRule.hlsli), normalised as on the CPU.
+			bool tessFaceRule = false;
 			std::uint32_t tessVertices = 0, tessEdges = 0, tessGroups = 0;
 			std::uint64_t tessEdgeOff = 0, tessWeldOff = 0, tessGroupOff = 0, tessListOff = 0;
 			std::uint64_t tessStaticBytes = 0, tessOutputBytes = 0;

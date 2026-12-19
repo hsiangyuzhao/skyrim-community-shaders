@@ -12,7 +12,7 @@
 
 #include "Backend.h"
 #include "SheetPairing.h"
-#include "WorldSurfaceLayout.h"  // (54o E2b) OctEncode / OctDecode of the face normals
+#include "CharacterVertexNormals.h"  // (54o E2c) the one builder of character vertex normals (face parts rebuilt on rest updates)
 
 #include "Utils/D3D.h"
 
@@ -54,74 +54,6 @@ namespace RayTracingRT
 				return static_cast<double>(f.QuadPart) / 1000.0;
 			}();
 			return perMs;
-		}
-
-		/// (54o E2b) The corners' weld clusters, shared by Smooth Coarse Heads (BuildSkinTess) and Faces: Normals Follow Expressions
-		/// (BuildFaceNormals): coincident vertices (MakeVertexNormals' position key, round(x * 100)) form a welded point; with a_crease each point
-		/// is split into clusters by the offline reference's 60 degree crease angle (spec-s03 section 2.3: greedy seeds over the vertices' own
-		/// area-weighted normals at capture; Boubekeur & Alexa 2008: coincident vertices on one side of a crease share one normal, crack-free,
-		/// sharper edges stay hard). Without it the vanilla head's mouth corner (five coincident vertices of the outer lips and the inner mouth
-		/// folding back, their own normals up to 170 degrees apart) is averaged into one normal 140 - 155 degrees off the outer lip's.
-		/// o_weld[v] (v < vertices) = the cluster; returns the cluster count. o_splits: welded points split into two or more clusters.
-		std::uint32_t WeldCorners(const SkinGeometry& a_geometry, bool a_crease, std::vector<std::uint32_t>& o_weld, std::uint32_t& o_splits)
-		{
-			const std::uint32_t vertices = a_geometry.Vertices(), triangles = a_geometry.Triangles();
-			const auto& idx = a_geometry.indices;
-			auto pos = [&](std::uint32_t a_v) { return a_geometry.vertices[a_v].position; };
-			std::uint32_t groups = 0;
-			o_splits = 0;
-			std::unordered_map<std::uint64_t, std::uint32_t> byKey;
-			byKey.reserve(vertices);
-			auto q = [](float x) { return static_cast<std::uint64_t>(static_cast<std::int64_t>(std::lround(x * 100.0f)) & 0x1FFFFF); };
-			for (std::uint32_t v = 0; v < vertices; ++v) {
-				const float* p = pos(v);
-				const auto [it, added] = byKey.try_emplace(q(p[0]) | (q(p[1]) << 21) | (q(p[2]) << 42), groups);
-				if (added)
-					++groups;
-				o_weld[v] = it->second;
-			}
-			if (!a_crease)
-				return groups;
-			std::vector<float> fan(static_cast<std::size_t>(vertices) * 3, 0.0f);  // each vertex's own area-weighted normal (capture positions)
-			for (std::uint32_t t = 0; t < triangles; ++t) {
-				const float* a = pos(idx[t * 3]);
-				const float* b = pos(idx[t * 3 + 1]);
-				const float* c = pos(idx[t * 3 + 2]);
-				const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-				const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
-				for (std::uint32_t k = 0; k < 3; ++k)
-					for (int c3 = 0; c3 < 3; ++c3)
-						fan[static_cast<std::size_t>(idx[t * 3 + k]) * 3 + c3] += g[c3];
-			}
-			std::vector<std::vector<std::uint32_t>> members(groups);
-			for (std::uint32_t v = 0; v < vertices; ++v)
-				members[o_weld[v]].push_back(v);
-			constexpr float kCreaseCos = 0.5f;  // 60 degrees
-			std::uint32_t clusters = 0;
-			std::vector<std::uint32_t> seeds;
-			for (const auto& list : members) {
-				seeds.clear();
-				const std::uint32_t first = clusters;
-				for (const std::uint32_t v : list) {
-					const float* n = fan.data() + static_cast<std::size_t>(v) * 3;
-					const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-					std::uint32_t found = UINT32_MAX;
-					for (std::uint32_t s = 0; s < seeds.size() && found == UINT32_MAX; ++s) {
-						const float* m = fan.data() + static_cast<std::size_t>(seeds[s]) * 3;
-						const float ml = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
-						if (!(len > 0.0f) || !(ml > 0.0f) || n[0] * m[0] + n[1] * m[1] + n[2] * m[2] >= kCreaseCos * len * ml)
-							found = s;  // a degenerate fan joins the first cluster
-					}
-					if (found == UINT32_MAX) {
-						found = static_cast<std::uint32_t>(seeds.size());
-						seeds.push_back(v);
-					}
-					o_weld[v] = first + found;
-				}
-				clusters += static_cast<std::uint32_t>(seeds.size());
-				o_splits += seeds.size() > 1 ? 1u : 0u;
-			}
-			return clusters;
 		}
 	}
 
@@ -395,7 +327,7 @@ namespace RayTracingRT
 	bool Backend::BuildSkinTess(const SkinGeometry& a_geometry, SkinShape& io_shape, bool& o_fine)
 	{
 		// (54n E) Smooth Coarse Heads (Phong 1->4, SkinTessCS.hlsl). Topology only (the positions are the skinned ones, every frame): the unique
-		// edges, the sub-triangles, the weld groups (MakeVertexNormals' position key for the corners; an edge point's group = its edge's two corner
+		// edges, the sub-triangles, the weld groups (the one builder's position weld, CharacterVertexNormals.h, for the corners; an edge point's group = its edge's two corner
 		// groups, so a UV seam's duplicated edge points share one normal) and each group's sub-triangle corners. Decided here once per shape.
 		o_fine = false;
 		const std::uint32_t vertices = a_geometry.Vertices(), triangles = a_geometry.Triangles();
@@ -437,11 +369,16 @@ namespace RayTracingRT
 		const std::uint32_t traced = vertices + edgeCount;
 		if (traced > kSkinMaxVertices || static_cast<std::uint64_t>(triangles) * 4 > kSkinMaxTriangles)
 			return false;
-		// Weld groups (the corners: WeldCorners, crease-split with the fresh request; an edge point: its edge's two corner clusters).
+		// Weld groups: the corners by the one builder's clusters (CharacterVertexNormals.h: Rule::Crease for the face rule, Rule::Weld for 54n), an edge
+		// point by its two corners' clusters.
 		std::vector<std::uint32_t> weld(traced);
-		std::uint32_t creaseSplits = 0;  // (54o E2) welded points split by the crease angle
-		std::uint32_t groups = WeldCorners(a_geometry, a_geometry.tessRequest == SkinGeometry::kTessRequestFresh, weld, creaseSplits);
+		std::uint32_t groups = 0;
 		{
+			const RayTracingVertexNormals::Topology corners = RayTracingVertexNormals::MakeTopology(
+				RayTracingVertexNormals::Positions{ a_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) }, vertices, idx,
+				a_geometry.tessRequest == SkinGeometry::kTessRequestFresh ? RayTracingVertexNormals::Rule::Crease : RayTracingVertexNormals::Rule::Weld);
+			std::copy(corners.cluster.begin(), corners.cluster.end(), weld.begin());
+			groups = corners.clusters;
 			std::unordered_map<std::uint64_t, std::uint32_t> byPair;
 			byPair.reserve(edgeCount);
 			for (std::uint32_t e = 0; e < edgeCount; ++e) {
@@ -475,7 +412,7 @@ namespace RayTracingRT
 			for (std::size_t k = 0; k < sub.size(); ++k)
 				lists[fill[weld[sub[k]]]++] = static_cast<std::uint32_t>(k / 3);
 		}
-		// The shape's sign (MakeVertexNormals: the normals turned outward as a whole) and the Phong lift at rest (reported).
+		// The shape's sign (the builder's outward sign) and the Phong lift at rest (reported).
 		auto decode = [](std::uint32_t a_p, float o_n[3]) {
 			float x = static_cast<float>(static_cast<std::int16_t>(a_p & 0xFFFFu)) / 32767.0f, y = static_cast<float>(static_cast<std::int16_t>(a_p >> 16)) / 32767.0f;
 			float z = 1.0f - std::abs(x) - std::abs(y);
@@ -489,11 +426,10 @@ namespace RayTracingRT
 		};
 		double agree = 0.0;
 		for (std::uint32_t t = 0; t < triangles; ++t) {
-			const float* a = pos(idx[t * 3]);
-			const float* b = pos(idx[t * 3 + 1]);
-			const float* c = pos(idx[t * 3 + 2]);
-			const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
-			const float g[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+			const RayTracingVertexNormals::Positions p{ a_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) };
+			const auto f = RayTracingVertexNormalRule::VN_FaceWeighted(RayTracingVertexNormals::At(p, idx[t * 3]), RayTracingVertexNormals::At(p, idx[t * 3 + 1]),
+				RayTracingVertexNormals::At(p, idx[t * 3 + 2]));  // (54o E2d) the shared rule's face term (the GPU sum's sign)
+			const float g[3] = { f.x, f.y, f.z };
 			for (std::uint32_t k = 0; k < 3; ++k) {
 				float n[3];
 				decode(a_geometry.normals[idx[t * 3 + k]], n);
@@ -530,6 +466,7 @@ namespace RayTracingRT
 		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
 		io_shape.tess = true;
 		io_shape.tessFlip = agree < 0.0;
+		io_shape.tessFaceRule = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2d) row flag 2
 		io_shape.tessVertices = traced;
 		io_shape.tessEdges = edgeCount;
 		io_shape.tessGroups = groups;
@@ -544,95 +481,38 @@ namespace RayTracingRT
 		static std::uint32_t logged = 0;  // the first ones (a head is re-made only when its character is captured again)
 		if (logged++ < 24)
 			logger::info("[RayTracing] Characters: Smooth Coarse Heads: a head part of {} vertices / {} triangles (median edge {:.3f} u) traced as {} vertices / {} "
-					 "sub-triangles; largest Phong lift at rest {:.3f} u; {:.0f} KB extra (topology + vertices); {} welded points split at a crease",
-			vertices, triangles, median, traced, triangles * 4, maxLift, static_cast<double>(bytes + io_shape.tessOutputBytes) / 1024.0, creaseSplits);
+					 "sub-triangles; largest Phong lift at rest {:.3f} u; {:.0f} KB extra (topology + vertices)",
+			vertices, triangles, median, traced, triangles * 4, maxLift, static_cast<double>(bytes + io_shape.tessOutputBytes) / 1024.0);
 		return true;
 	}
 
 	void Backend::BuildFaceNormals(SkinGeometry& io_geometry, SkinShape& io_shape)
 	{
-		// (54o E2b) "Faces: Normals Follow Expressions". A face part's vertex normals were made once at capture (CharacterCore MakeVertexNormals:
-		// the vanilla FaceGen head has no vertex normals, its shading comes from a model-space normal map) from the positions of that frame,
-		// welded by position without a crease angle, and never again: Sync Faces Every Frame / Update in Place upload new positions only, so
-		// expressions, phonemes and blinks moved the surface but not its normals (the smooth ray start, the horizon test and the Phong step
-		// read them). Deforming meshes recompute their normals from the deformed positions (UE skin cache "Recompute Tangents" for morph
-		// targets; Boubekeur & Alexa 2008 section 3 for the Phong step); the rule here is the offline reference's (spec-s03 section 2.3).
-		// Built once at creation: the clusters from the capture positions (WeldCorners with the crease), each cluster's triangle-corner
-		// list, the sign that keeps the capture normals' orientation, and the capture normals where a cluster is degenerate.
-		const std::uint32_t vertices = io_geometry.Vertices(), triangles = io_geometry.Triangles();
-		if (!io_geometry.faceNormals || vertices == 0 || triangles == 0 || io_geometry.normals.size() != vertices)
+		// (54o E2c) Characters: Face Normals Follow Expressions. A face part's normals are the one builder's (CharacterVertexNormals.h, crease
+		// rule) from its own positions: made here at creation (the capture made the same ones; a recording made before 54o carries others) and
+		// again on every rest update (UpdateSkinRestBody) with the clusters kept here (from the capture positions, so a fold stays the same fold).
+		const std::uint32_t vertices = io_geometry.Vertices();
+		if (!io_geometry.faceNormals || vertices == 0 || io_geometry.Triangles() == 0 || io_geometry.normals.size() != vertices)
 			return;
-		std::vector<std::uint32_t> weld(vertices);
-		std::uint32_t splits = 0;
-		const std::uint32_t clusters = WeldCorners(io_geometry, true, weld, splits);
-		std::vector<std::uint32_t> starts(static_cast<std::size_t>(clusters) + 1, 0);
-		for (const std::uint32_t corner : io_geometry.indices)
-			++starts[weld[corner] + 1];
-		for (std::uint32_t c = 0; c < clusters; ++c)
-			starts[c + 1] += starts[c];
-		std::vector<std::uint32_t> lists(io_geometry.indices.size());
-		{
-			std::vector<std::uint32_t> fill(starts.begin(), starts.end() - 1);
-			for (std::size_t k = 0; k < io_geometry.indices.size(); ++k)
-				lists[fill[weld[io_geometry.indices[k]]]++] = static_cast<std::uint32_t>(k / 3);
-		}
-		io_shape.faceWeld = std::move(weld);
-		io_shape.faceStarts = std::move(starts);
-		io_shape.faceLists = std::move(lists);
+		namespace VN = RayTracingVertexNormals;
+		const VN::Positions p{ io_geometry.vertices.front().position, sizeof(SkinVertex) / sizeof(float) };
+		VN::Topology topo = VN::MakeTopology(p, vertices, io_geometry.indices, VN::Rule::Crease);
+		const std::uint32_t splits = topo.splits;
+		io_shape.faceTopology = std::move(topo);
 		io_shape.faceIndices = io_geometry.indices;
-		io_shape.faceFallback = io_geometry.normals;
-		// The sign: the rebuilt normals agree with the capture normals on the whole (MakeVertexNormals turned them outward as a whole).
-		io_shape.faceFlip = false;
-		std::vector<std::uint32_t> rebuilt(vertices);
-		RebuildFaceNormals(io_shape, io_geometry.vertices.data(), rebuilt.data());
-		double agree = 0.0;
-		for (std::uint32_t v = 0; v < vertices; ++v) {
-			float a[3], b[3];
-			WorldSurfaceLayout::OctDecode(rebuilt[v], a);
-			WorldSurfaceLayout::OctDecode(io_geometry.normals[v], b);
-			agree += static_cast<double>(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]);
-		}
-		if (agree < 0.0) {
-			io_shape.faceFlip = true;
-			RebuildFaceNormals(io_shape, io_geometry.vertices.data(), rebuilt.data());
-		}
-		io_geometry.normals = std::move(rebuilt);  // the creation's own (with the crease); uploaded with the rest vertices
+		RebuildFaceNormals(io_shape, io_geometry.vertices.data(), io_geometry.normals.data());
 		skinStats_.faceNormalSplits += splits;
 	}
 
 	double Backend::RebuildFaceNormals(const SkinShape& a_shape, const SkinVertex* a_vertices, std::uint32_t* o_normals)
 	{
+		// (54o E2c) The one builder (crease rule) on these positions with the shape's clusters.
 		LARGE_INTEGER begin;
 		QueryPerformanceCounter(&begin);
-		// (54o E2b) Per cluster the sum of cross(p_b - p_a, p_c - p_a) over its triangle corners (MakeVertexNormals' welded, area-weighted sum;
-		// a triangle counted once per corner it has in the cluster), turned by the shape's sign; every vertex of the cluster takes it.
-		const std::uint32_t vertices = static_cast<std::uint32_t>(a_shape.faceWeld.size());
-		const std::uint32_t clusters = static_cast<std::uint32_t>(a_shape.faceStarts.size()) - 1;
-		thread_local std::vector<float> sums;
-		sums.assign(static_cast<std::size_t>(clusters) * 3, 0.0f);
-		const auto& idx = a_shape.faceIndices;
-		for (std::uint32_t c = 0; c < clusters; ++c) {
-			float s[3] = { 0.0f, 0.0f, 0.0f };
-			for (std::uint32_t i = a_shape.faceStarts[c]; i < a_shape.faceStarts[c + 1]; ++i) {
-				const std::uint32_t t = a_shape.faceLists[i];
-				const float* a = a_vertices[idx[t * 3]].position;
-				const float* b = a_vertices[idx[t * 3 + 1]].position;
-				const float* d = a_vertices[idx[t * 3 + 2]].position;
-				const float e1[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, e2[3] = { d[0] - a[0], d[1] - a[1], d[2] - a[2] };
-				s[0] += e1[1] * e2[2] - e1[2] * e2[1];
-				s[1] += e1[2] * e2[0] - e1[0] * e2[2];
-				s[2] += e1[0] * e2[1] - e1[1] * e2[0];
-			}
-			const float sign = a_shape.faceFlip ? -1.0f : 1.0f;
-			std::copy_n(s, 3, sums.data() + static_cast<std::size_t>(c) * 3);
-			for (int k = 0; k < 3; ++k)
-				sums[static_cast<std::size_t>(c) * 3 + k] *= sign;
-		}
-		for (std::uint32_t v = 0; v < vertices; ++v) {
-			const float* s = sums.data() + static_cast<std::size_t>(a_shape.faceWeld[v]) * 3;
-			const std::uint32_t packed = std::isfinite(s[0]) && std::isfinite(s[1]) && std::isfinite(s[2]) ? WorldSurfaceLayout::OctEncode(s[0], s[1], s[2]) : 0u;
-			o_normals[v] = packed != 0u ? packed : a_shape.faceFallback[v];  // a degenerate cluster: the capture normal
-		}
+		namespace VN = RayTracingVertexNormals;
+		const std::uint32_t vertices = static_cast<std::uint32_t>(a_shape.faceTopology.cluster.size());
+		const std::vector<std::uint32_t> normals = VN::Build(a_shape.faceTopology, VN::Rule::Crease, VN::Positions{ a_vertices->position, sizeof(SkinVertex) / sizeof(float) }, vertices, a_shape.faceIndices);
+		std::copy(normals.begin(), normals.end(), o_normals);
 		LARGE_INTEGER end;
 		QueryPerformanceCounter(&end);
 		const double ms = static_cast<double>(end.QuadPart - begin.QuadPart) / QpcPerMs();
@@ -1308,7 +1188,7 @@ namespace RayTracingRT
 			const auto& shape = skins_[a_shapes[row]];
 			const std::uint32_t shapeGroups = (shape.tessVertices + kSkinGroupSize - 1) / kSkinGroupSize;
 			const auto at = [&](std::uint64_t a_rel) { return static_cast<std::uint32_t>(shape.tessStatic.offset + a_rel); };
-			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, shape.tessFlip ? 1u : 0u, shape.output.block,
+			const std::uint32_t r[16] = { shape.tessVertices, shape.vertices, shape.triangles, (shape.tessFlip ? 1u : 0u) | (shape.tessFaceRule ? 2u : 0u), shape.output.block,
 				static_cast<std::uint32_t>(shape.output.offset), shape.tessOutput.block, static_cast<std::uint32_t>(shape.tessOutput.offset), shape.tessStatic.block,
 				at(shape.tessEdgeOff), at(shape.tessWeldOff), at(shape.tessGroupOff), at(shape.tessListOff), at(0), firstGroup, 0u };
 			std::memcpy(rows + static_cast<std::size_t>(row) * 16, r, sizeof(r));
