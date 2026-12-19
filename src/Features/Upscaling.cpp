@@ -77,7 +77,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	reflexPacerMarginMs,
 	neuralRendering,
 	motionVectorsTreeSway,
-	motionVectorsDLSSInternalDilation);
+	motionVectorsDLSSInternalDilation,
+	streamlineWorldCamera);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
 
@@ -635,6 +636,39 @@ void Upscaling::DrawAdvancedSettings()
 	}
 
 	// (46p) "Pacer: Smooth GPU Phase" (48o) removed, fixed off (its reflexPacerSmoothPhase key is ignored).
+
+	// (54o, official #3060) Camera (A/B): which camera DLSS SR / RR / DLSS-G are told about. Alphabetically before Motion Vectors (A/B).
+	{
+		ImGui::SeparatorText("Camera (A/B)");
+		static constexpr const char* kCamera[] = { "Frame Buffer (old)", "World Camera (new)" };
+		int camera = settings.streamlineWorldCamera ? 1 : 0;
+		if (ImGui::Combo("DLSS / Frame Generation Camera", &camera, kCamera, IM_ARRAYSIZE(kCamera)))
+			settings.streamlineWorldCamera = camera == 1;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted("The camera position, direction and projection given to DLSS Super Resolution, Ray Reconstruction and DLSS frame generation.");
+			ImGui::TextUnformatted("Frame Buffer (old): whatever camera last filled the game's per-frame constants when they are sent. By then that can be the");
+			ImGui::TextUnformatted("first-person, a screen-space or a menu camera instead of the world camera (official #3060: distant terrain jumping while walking).");
+			ImGui::TextUnformatted("World Camera (new): the world camera from the engine's camera table, else the copy taken right after the world was drawn.");
+		}
+		const auto& cr = streamline.cameraRead;
+		if (cr.submits == 0) {
+			ImGui::TextDisabled("  Camera read: nothing submitted yet (DLSS / DLSS-G not running).");
+		} else {
+			const double pct = 100.0 * static_cast<double>(cr.mismatches) / static_cast<double>(cr.submits);
+			const auto text = std::format("  Camera read: the old read was not the world camera in {} of {} submissions ({:.1f}%){}. World camera from: table {}, "
+										  "snapshot {}, none {}. In effect: {}.",
+				cr.mismatches, cr.submits, pct,
+				cr.mismatches ? std::format("; last {:.1f} units, {:.2f} degrees, projection {}", cr.lastPosDelta, cr.lastAngleDeg, cr.lastProjectionDiffers ? "differs" : "same") : std::string{},
+				cr.sources[0], cr.sources[1], cr.sources[2], settings.streamlineWorldCamera ? "world camera (new)" : "frame buffer (old)");
+			if (cr.mismatches) {
+				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetWarning());
+				ImGui::TextWrapped("%s", text.c_str());
+				ImGui::PopStyleColor();
+			} else {
+				ImGui::TextDisabled("%s", text.c_str());
+			}
+		}
+	}
 
 	// (54a) Motion Vectors (A/B): DLSS dilation, wind-swayed foliage sway.
 	MotionVectors::DrawSwitches();

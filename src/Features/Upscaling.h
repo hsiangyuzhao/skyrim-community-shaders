@@ -240,6 +240,9 @@ public:
 		// get the engine-dilated field, as before; FG always gets the raw copy).
 		bool motionVectorsTreeSway = true;
 		bool motionVectorsDLSSInternalDilation = false;
+		// (54o, official #3060) Advanced > Camera (A/B): true = DLSS SR / RR / DLSS-G get the world camera (camera table, else the post-world
+		// PerFrame snapshot); false = frameBufferCached as it is at submission (before 54o).
+		bool streamlineWorldCamera = true;
 	};
 
 	Settings settings;
