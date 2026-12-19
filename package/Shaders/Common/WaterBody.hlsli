@@ -2,7 +2,7 @@
 #define __WATER_BODY_HLSLI__
 
 // (W1) Water body (F11 > Water > Water Effects > Water Body): helpers for Water.hlsl only (not included by Lighting or any other shader).
-// Includer contract: Common/Color.hlsli, Common/SharedData.hlsli.
+// Includer contract: Common/Color.hlsli, Common/SharedData.hlsli, Common/Random.hlsli.
 //
 // Water colour model ("Water Body: Colour by Depth"), per colour channel c, along the under-water view ray of length d:
 //   body_c = T_c(d) * refraction_c + (1 - T_c(d)) * scatter_c,   T_c(d) = exp(-w_c * d / mfp)
@@ -19,6 +19,18 @@
 namespace W1Body
 {
 	static const float kRefractionDepthRef = 48.0;  // "Refraction: Scale by Depth": full offset from this water depth (game units) down
+	static const float kShoreFoamWidth = 20.0;      // "Shore Foam": band width in water depth (game units, about 29 cm)
+	static const float kFoamScale = 14.0;           // foam cell size on still water (game units)
+	static const float kFoamFadeStart = 2048.0;     // foam fades out with distance (procedural noise would alias farther away)
+	static const float kFoamFadeEnd = 6144.0;
+	static const float kFoamAlbedo = 0.8;
+	static const float kFoamMaxAlpha = 0.85;
+	// Flowmap speed (alpha = speed / 500 units per second, ISWaterFlow): shore foam gives way to Natural Waterfalls' own rapid foam meshes
+	// on fast water; "Rapids White Water" starts there.
+	static const float kFastFlowStart = 0.4;
+	static const float kFastFlowEnd = 0.7;
+	static const float kRapidsStart = 0.5;
+	static const float kRapidsEnd = 0.8;
 
 	float RefractionDepthScale(float a_depth)
 	{
@@ -76,6 +88,44 @@ namespace W1Body
 		if (a_pathLength >= 0.0)
 			return exp(-a_relativeAbsorption * (a_pathLength / max(a_meanFreePath, 1.0)));
 		return pow(saturate(a_gameTransmittance), a_relativeAbsorption);
+	}
+
+	/// Cellular (Worley F1) value in [0, 1], 1 at the cell points: round foam bubbles. Integer hash (pcg2d), stable at world coordinates.
+	float FoamCells(float2 a_p)
+	{
+		const float2 cell = floor(a_p);
+		const float2 f = a_p - cell;
+		float minDist2 = 8.0;
+		[loop] for (int y = -1; y <= 1; ++y)  // (compile time: the 3 x 3 x 2 octaves x 4 flow phases unrolled doubled the Water compile)
+		{
+			[unroll] for (int x = -1; x <= 1; ++x)
+			{
+				const int2 c = int2(cell) + int2(x, y);
+				const uint2 h = Random::pcg2d(asuint(c));
+				const float2 jitter = float2(h & 0xFFFFu) * (1.0 / 65535.0);
+				const float2 d = float2(x, y) + jitter - f;
+				minDist2 = min(minDist2, dot(d, d));
+			}
+		}
+		return saturate(1.0 - sqrt(minDist2));
+	}
+
+	/// Two octaves of cells: foam texture generated in the shader (no texture file).
+	float FoamNoise(float2 a_p)
+	{
+		return 0.65 * FoamCells(a_p) + 0.35 * FoamCells(a_p * 2.31 + float2(17.13, 5.71));
+	}
+
+	/// Coverage from noise and amount (Sea of Thieves / Crest style threshold: more amount = the noise is cut lower, the foam joins up).
+	float FoamCoverage(float a_noise, float a_amount)
+	{
+		const float a = saturate(a_amount);
+		return saturate((a_noise - (1.0 - a)) * 3.0) * a * kFoamMaxAlpha;
+	}
+
+	float FoamDistanceFade(float a_distance)
+	{
+		return 1.0 - smoothstep(kFoamFadeStart, kFoamFadeEnd, a_distance);
 	}
 }
 

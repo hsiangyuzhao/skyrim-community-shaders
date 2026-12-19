@@ -38,6 +38,8 @@ public:
 		bool RefractionDepth = true;     ///< Refraction: Scale by Depth (+ clamp to the rendered area, official #3377)
 		bool StrongRipples = true;       ///< Ripples: Stronger, Keep Surface Detail
 		bool FlowMipFix = true;          ///< Flowing Water: Sharp, Stable Normals (official #2644)
+		bool ShoreFoam = true;           ///< Shore Foam
+		bool RapidsWhiteWater = false;   ///< Rapids White Water (off: Natural Waterfalls already places foam meshes on rapids)
 	};
 	Settings settings;
 

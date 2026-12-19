@@ -15,7 +15,9 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	BodyAbsorption,
 	RefractionDepth,
 	StrongRipples,
-	FlowMipFix)
+	FlowMipFix,
+	ShoreFoam,
+	RapidsWhiteWater)
 
 namespace
 {
@@ -24,7 +26,7 @@ namespace
 	struct WaterCensus
 	{
 		uint32_t main = 0;       // main water surface draws
-		uint32_t depth = 0;      // with measured depth (DEPTH, not vertex-alpha depth): Colour by Depth over the measured path
+		uint32_t depth = 0;      // with measured depth (DEPTH, not vertex-alpha depth): Colour by Depth over the measured path, Shore Foam
 		uint32_t refraction = 0; // with refraction (REFRACTIONS)
 		uint32_t wading = 0;     // with the game's ripple simulation bound (WADING)
 		uint32_t flowmap = 0;    // flowing water (FLOWMAP)
@@ -81,6 +83,10 @@ uint32_t WaterEffects::ShaderFlagBits() const
 		flags |= ShaderFlag::W1Ripples;
 	if (settings.FlowMipFix)
 		flags |= ShaderFlag::W1FlowMip;
+	if (settings.ShoreFoam)
+		flags |= ShaderFlag::W1ShoreFoam;
+	if (settings.RapidsWhiteWater)
+		flags |= ShaderFlag::W1Rapids;
 	return flags;
 }
 
@@ -199,6 +205,23 @@ void WaterEffects::DrawSettings()
 		if (s.RefractionDepth)
 			status(census && c.depth > 0, censusText(c.depth, "measure the depth"));
 
+		ImGui::Checkbox("Shore Foam", &s.ShoreFoam);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(
+				"On (default): a thin band of foam where the water is shallowest: along the shore, around rocks and posts, around legs.\n"
+				"The foam is generated in the shader (no texture), drifts with the current on rivers, and fades out in the distance.\n"
+				"On fast water it gives way, because Natural Waterfalls already places foam meshes on rapids and falls.\n"
+				"Off: no foam (as in 54o).");
+		if (s.ShoreFoam)
+			status(census && c.depth > 0, censusText(c.depth, "measure the depth"));
+
+		ImGui::Checkbox("Rapids White Water", &s.RapidsWhiteWater);
+		if (auto _tt = Util::HoverTooltipWrapper())
+			ImGui::TextUnformatted(
+				"Off (default): Natural Waterfalls / Rapid Rocks already place white-water meshes on rapids; this would add a second layer.\n"
+				"On: fast-flowing river water gets drifting white water of its own (from about 3.5 m/s of the river's flow map).");
+		if (s.RapidsWhiteWater)
+			status(census && c.flowmap > 0, censusText(c.flowmap, "are flowing water"));
 		ImGui::TreePop();
 	}
 
