@@ -4140,8 +4140,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		else
 		const bool a1EyeReceiver = (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::IsEye) != 0;
 #		endif
-		const bool a1OwnDepthTest = a1ForwardOwner || (LightLimitFix::StrictFlags & 4u) != 0;
-		const bool a1BorrowBehind = a1ForwardOwner ? a1EyeReceiver : ((LightLimitFix::StrictFlags & 12u) == 12u);
 		// (53aj) "Hair: Own Shadow Rays": the hair card the camera sees takes the sun ray traced from itself (TraceHairCS), not the surface behind.
 		float hairSunVisibility;
 #if defined(VISIBILITY_CONTRACT)  // (S4) New / else Old = the pre-S4 text
@@ -4152,7 +4150,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		{
 			shadowColor.x = hairSunVisibility;
 		}
-		else [branch] if (a1OwnDepthTest ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
+		else [branch] if ((a1ForwardOwner || (LightLimitFix::StrictFlags & 4u)) ? (sceneDepth - sunOwnDepth > 0.25 + 0.0005 * sunOwnDepth) : (sceneDepth - viewPosition.z > max(viewPosition.z * 0.02 + 4.0, 32.0)))
 		{
 			const float sunMaskHere = shadowColor.x;  // (53w) the screen mask at this pixel: the surface behind
 #		if defined(VOLUMETRIC_SHADOWS)
@@ -4170,7 +4168,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			// it and four taps at +-min(gap, 6) units around it on that surface (a hair card's own stripe shadow on the skin is not copied),
 			// full weight within 4 units, none past 12: the cascades cannot hold a brow's shadow on an eye (bias, texel size; the Soft Sun
 			// Shadow on Forward Objects VSM is 256 - 512 texels, blurred). Precedent: screen-space / contact shadows for what shadow maps miss.
-			[branch] if (a1BorrowBehind)
+			[branch] if (a1ForwardOwner ? a1EyeReceiver : ((LightLimitFix::StrictFlags & 12u) == 12u))
 			{
 				const float sunGap = sceneDepth - sunOwnDepth;
 				const float sunNearby = 1.0 - smoothstep(4.0, 12.0, sunGap);
