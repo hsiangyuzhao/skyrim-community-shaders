@@ -25,6 +25,16 @@ static const uint kDbgWordPixel = 1u;   // probe pixel x | y << 16
 static const uint kDbgWordSerial = 2u;  // probe serial (echoed into the record: the CPU matches it)
 static const uint kDbgWordCount = 3u;   // TLAS instances described
 static const uint kDbgViewNone = 0u, kDbgViewBlockers = 1u, kDbgViewGeometry = 2u;
+// (U1-2) "Characters: Receiver Match" (the sun trace's debug variants with characters): the per-pixel record of the receiving surface's entry
+// (Visibility.hlsli SurfaceHitAt), searched kDbgRecvSearch to either side of the pixel so that a surface the tolerance refuses is still measured.
+//   x: bits 0 - 3 the part class of the receiving surface (not valid: of the nearest drawn character surface; kPartUnknown none);
+//      bits 4 - 7 why (kSurf*: 0 valid, 1 no character, 2 marked pixel missed, 3 ambiguous, 4 version; 5 = 1 or 2 with a drawn surface within the search);
+//      bit 8 skin mark, 9 actor mark, 10 inside a character's bounds (probed), 11 found along the depth normal, 12 has a surface record, 13 version
+//      assumed (a recording before the versions), 14 an older pose accepted by its bound, 15 a drawn surface was met within the search;
+//      bits 16 - 23 the candidates accepted (255 = more); bits 24 - 31 the tolerance in 1 / 1024 units (255 = more).
+//   y: float bits of the traced surface's distance from the drawn point along the probe (valid: the receiver's; else the nearest drawn surface's).
+static const uint kDbgViewReceiver = 3u;
+static const float kDbgRecvSearch = 4.0;
 static const uint kDbgLightStrongest = 0u, kDbgLightSun = 7u;  // 1..6 = traced slot 1..6
 // Per instance uint2: x = class | flags << 8 | members << 16, y = the first member word (absolute word index; class per member geometry).
 static const uint kDbgInstCharacter = 1u, kDbgInstNpc = 2u, kDbgInstMembers = 4u;

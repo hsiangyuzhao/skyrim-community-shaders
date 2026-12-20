@@ -1265,4 +1265,105 @@
 	o_front = q.CommittedTriangleFrontFace();
 	return true;
 #	endif
+#elif RL_FILTER == RL_F_SURFACE  // (U1-2 / U1-3) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
+#	if RL_PART == RL_P_AFTER_TRACE
+	float best = 1e30;      // the nearest accepted candidate's distance from the pixel
+	float lo = 1e30, hi = -1e30;  // the accepted candidates' span along the probe
+	float bestT = 0.0, bestDeform = 0.0;
+	uint bestId = 0u, bestContribution = 0u;
+	uint3 bestTri = uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+	uint2 bestFrames = uint2(0u, 0u);
+	bool bestFront = false, bestAssumed = false;
+	float2 bestBary = 0.0;
+#	elif RL_PART == RL_P_BODY
+		const float t = q.CandidateTriangleRayT();
+		const float d = t - a_window;  // from the pixel's own point along the probe (behind it: positive)
+		const uint id = q.CandidateInstanceID();
+#if defined(RT_ALPHA)
+		// (R3) The dropped draw copy is its kept copy's triangles at the same distance (spec-r3-r5 section 2.2): never the receiver.
+		if (g_visLayersOn && id != 0u && (AlphaInfos[id - 1u].Flags & kAlphaFlagHair) != 0u && (AlphaInfos[id - 1u].Flags & kAlphaModeMask) != 0u &&
+			(AlphaInfos[id - 1u].Flags & kAlphaFlagDrop) != 0u) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			continue;
+		}
+#endif
+		// Is it drawn at this pixel (a cut-out: its raster alpha test at the pixel's footprint)?
+#if defined(RECV_CUT_SOLID)  // the sun without RT_ALPHA: the scene takes cut-outs as solid, so does the receiver
+		bool drawn = true;
+#else
+		bool drawn = id == 0u;
+#endif
+#if defined(RT_ALPHA)
+		[branch] if (id != 0u)
+		{
+			float alpha;
+			uint aflags;
+			drawn = true;
+			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
+			{
+				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
+				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
+			}
+		}
+#endif
+		if (!drawn) {
+			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
+			continue;
+		}
+		const uint3 tri = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+		// The diagnostics' note: the nearest drawn character surface of the whole searched interval, accepted or not.
+		if (abs(d) < abs(io_s.nearAny)) {
+			io_s.nearAny = d;
+			io_s.nearInst = tri.x;
+			io_s.nearGeom = tri.y;
+		}
+		// Its deformation version decides its tolerance: this frame's geometry none, an older pose its bound, no bound no acceptance.
+		const CharVersion version = CharVersionAt(tri.x, tri.y);
+		if (!version.current && !version.bounded) {
+			io_s.versionRejects += abs(d) <= a_tol ? 1u : 0u;
+			DBG_CAND(q, kVerdictRejected, kRuleNone);
+			continue;
+		}
+		if (abs(d) > a_tol + version.poseBound) {
+			DBG_CAND(q, kVerdictRejected, kRuleNone);
+			continue;
+		}
+		DBG_CAND(q, kVerdictAccepted, kRuleNone);
+		io_s.accepted += 1u;
+		lo = min(lo, d);
+		hi = max(hi, d);
+		// The nearest to the pixel; of equally near ones the smallest identity (the traversal's order must not decide).
+		const bool smaller = tri.x != bestTri.x ? tri.x < bestTri.x : (tri.y != bestTri.y ? tri.y < bestTri.y : tri.z < bestTri.z);
+		if (abs(d) > best || (abs(d) == best && !smaller))
+			continue;
+		best = abs(d);
+		bestT = t;
+		bestDeform = version.poseBound;
+		bestId = id;
+		bestContribution = q.CandidateInstanceContributionToHitGroupIndex();
+		bestTri = tri;
+		bestFrames = uint2(version.poseFrame, version.morphFrame);
+		bestFront = q.CandidateTriangleFrontFace();
+		bestAssumed = version.assumed;
+		bestBary = q.CandidateTriangleBarycentrics();
+#	elif RL_PART == RL_P_EPILOGUE
+	if (best >= 1e30)
+		return false;
+	io_h.position = origin + dir * bestT;
+	io_h.offset = bestT - a_window;
+	io_h.inst = bestTri.x;
+	io_h.geom = bestTri.y;
+	io_h.prim = bestTri.z;
+	io_h.bary = bestBary;
+	io_h.surface = (bestContribution & 0xFFFFFFu) | (bestFront ? kSurfFront : 0u);
+	io_h.material = bestId;
+	io_h.poseFrame = bestFrames.x;
+	io_h.morphFrame = bestFrames.y;
+	io_h.deform = bestDeform;
+	io_h.flags |= bestAssumed ? kSurfAssumed : 0u;
+	// (U1-3) One surface: every accepted candidate lies at one point within the traced error (a duplicate, a back-to-back copy: the same
+	// physical point). Candidates farther apart are two surfaces that both fit the pixel: the receiver cannot be told.
+	io_h.reason = (hi - lo) > 2.0 * a_err ? kSurfAmbiguous : kSurfValid;
+	return true;
+#	endif
 #endif

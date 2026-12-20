@@ -109,6 +109,7 @@ namespace RayProbe
 	inline constexpr std::uint32_t kTableHeaderWords = 16;
 	inline constexpr std::uint32_t kTableWordMode = 0, kTableWordPixel = 1, kTableWordSerial = 2, kTableWordCount = 3;
 	inline constexpr std::uint32_t kViewNone = 0, kViewBlockers = 1, kViewGeometry = 2;
+	inline constexpr std::uint32_t kViewReceiver = 3;  // (U1-2) Characters: Receiver Match (DebugTools.hlsli kDbgViewReceiver: the record's layout)
 	inline constexpr std::uint32_t kLightStrongest = 0, kLightSun = 7;  // 1..6 = traced slot 1..6
 	inline constexpr std::uint32_t kInstCharacter = 1, kInstNpc = 2, kInstMembers = 4;
 	/// The table's mode word: view (bits 0-3), light (4-7), probe (bit 8), class filter (16-23, 0 = all).

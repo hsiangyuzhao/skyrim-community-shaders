@@ -68,6 +68,7 @@
 #define RL_F_CHARACTER_TABLE 21
 #define RL_F_RECEIVER 22
 #define RL_F_FLAT_RECEIVER 23
+#define RL_F_SURFACE 24  // (U1-2) SurfaceHitProbe (Visibility.hlsli): the receiving surface's one probe
 
 // ---- kSunPrepass: the sun prepass's scene ray (TraceShadowsCS). Mask 0x01 (character variants) / 0xF7; the cut-out test is the sun's
 // RL_AlphaBlocks directly, NOT Visibility.hlsli (an unreadable record is solid); footprint cone: + tHit x ToSun.w. ----

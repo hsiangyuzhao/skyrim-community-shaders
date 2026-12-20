@@ -942,6 +942,7 @@ groupshared float gsT[64];
 	g_dbgCandStride = 0u;
 	g_dbgCandMax = kProbeSunCandMax;
 	uint2 dbgRec = uint2(0x80000000u, 0u);
+	uint2 dbgRecv = uint2(0u, 0u);  // (U1-2) Characters: Receiver Match
 #if defined(RT_POLICY_RECORD3)
 	uint dbgRec3 = 0u, dbgRec4 = 0u;
 #endif
@@ -1008,6 +1009,33 @@ groupshared float gsT[64];
 
 		g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 		g_roTracedErr = RayOriginTracedError(dist);
+#if defined(SUN_DEBUG) && defined(RT_CHARACTERS) && RO_SURFACE_HIT
+		// (U1-2) Characters: Receiver Match: this pixel's record of the receiving surface's entry (DebugTools.hlsli kDbgViewReceiver).
+		[branch] if ((dbgMode & 0xFu) == kDbgViewReceiver)
+		{
+			const float3 rd0 = P - C.Spheres[0].xyz, rd1 = P - C.Spheres[1].xyz;
+			const float rr0 = C.Spheres[0].w + kSunBodyMargin, rr1 = C.Spheres[1].w + kSunBodyMargin;
+			const bool inBounds = (C.Spheres[0].w > 0.0 && dot(rd0, rd0) <= rr0 * rr0) || (C.Spheres[1].w > 0.0 && dot(rd1, rd1) <= rr1 * rr1);
+			const uint marks = (g_visAy & kRulesMarks) != 0u ? (asuint(dm) & 3u) : 0u;
+			dbgRecv.x = kPartUnknown | (kSurfNone << 4u) | (marks << 8u);
+			dbgRecv.y = asuint(1.0e30);
+			[branch] if (inBounds)
+			{
+				SurfaceProbeNotes notes;
+				uint recvRays = 0u;
+				const SurfaceHit h = SurfaceHitAt(P, V, Nd, dist, kAllCharacters, RayOriginReceiverFootprint(dist, C.RenderSize.w), marks != 0u, kDbgRecvSearch, notes, recvRays);
+				const bool met = notes.nearAny < 1.0e29;
+				uint clsFlags;
+				const uint cls = h.reason == kSurfValid || h.reason == kSurfAmbiguous ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
+				const uint why = (h.reason == kSurfNone || h.reason == kSurfMissed) && met ? 5u : h.reason;
+				const float tol = RayOriginSurfaceTolerance(g_roDepthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), g_roTracedErr, 0.0);
+				dbgRecv.x = (cls & 0xFu) | (why << 4u) | (marks << 8u) | (1u << 10u) | ((h.flags & kSurfNormalProbe) != 0u ? 1u << 11u : 0u) |
+				            ((h.flags & kSurfRecord) != 0u ? 1u << 12u : 0u) | ((h.flags & kSurfAssumed) != 0u ? 1u << 13u : 0u) | (h.deform > 0.0 ? 1u << 14u : 0u) |
+				            (met ? 1u << 15u : 0u) | (min(notes.accepted, 255u) << 16u) | (min(uint(tol * 1024.0 + 0.5), 255u) << 24u);
+				dbgRecv.y = asuint(h.reason == kSurfValid || h.reason == kSurfAmbiguous ? h.offset : notes.nearAny);
+			}
+		}
+#endif
 #if defined(RT_CHARACTERS)
 		// (R1) The receiver of the new rules (the old rules' probes below are skipped). (R2) In first person the hidden third-person body is never
 		// a receiver; an actor pixel (last frame's raster mark) that is no other actor's is the view model, which that body does not shadow.
@@ -1453,6 +1481,10 @@ groupshared float gsT[64];
 		DbgPixel[p] = uint4(DbgSunGeometry(p), 0u, 0u);
 #else
 		DbgPixel[p] = DbgSunGeometry(p);
+#endif
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+	if ((dbgMode & 0xFu) == kDbgViewReceiver)
+		DbgPixel[p] = valid ? dbgRecv : uint2(0u, 0u);  // (U1-2) Characters: Receiver Match
 #endif
 	if (g_dbgProbePx) {
 		float dbgVis = !valid ? 1.0 : ((!traced && !filled) ? 0.0 : (filled ? filledVis : 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u))));

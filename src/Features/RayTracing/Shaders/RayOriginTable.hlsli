@@ -70,6 +70,33 @@ static const float kRoProbeReach = 4.0;
 #define RayOriginReceiverTolerance(a_dist, a_charTable) \
 	((a_charTable) ? kRoMeshTolerance + g_roDepthErr : min(kRoMeshTolerance + kRoMeshTolPerUnit * (a_dist), kRoMeshTolMax))
 
+// ---- (U1-2, refout contract "character RT shadow" U1) The receiving surface's ONE entry (Visibility.hlsli SurfaceHitAt): which variants compile it.
+// The RT_NEW_RULES twins and the plugin's own diagnostic variants; never an old-rule production variant (RO_NEW_PATH 0) and never a replay policy
+// build (RT_POLICY_*): those keep the former probe byte for byte until the old path's cleanup unit (contract E1).
+#if (defined(RT_NEW_RULES) || defined(SUN_DEBUG) || defined(PL_DEBUG) || defined(PL_NEARSKIP) || defined(RT_COUNT_UNANSWERED)) && !defined(RT_POLICY_HAIR_TWIN) && \
+	!defined(RT_POLICY_SCENE_OFFSET) && !defined(RT_POLICY_COVER) && !defined(RT_POLICY_RECORD3)
+#	define RO_SURFACE_HIT 1
+#else
+#	define RO_SURFACE_HIT 0
+#endif
+#if RO_SURFACE_HIT
+// The acceptance of a traced surface as the drawn one is an ERROR INTERVAL, not a tuned distance (the report's section 3.2): the drawn point and the
+// traced point are the same point when they lie within the sum of
+//   the depth error       the drawn point's own bound: RayOriginDepthError (its transform's rounding and the depth reconstruction's steps);
+//   the projection error  the pixel's ray is known to RayOriginDepthSteps of its distance across the view; on a surface seen at the angle whose
+//                         cosine is a_cos that moves the point along the ray by tan of that angle (a surface seen flatter than kRoMinFacing has
+//                         no better bound than the one at kRoMinFacing);
+//   the transform error   the traced point's own bound: RayOriginTracedError;
+//   the deformation bound 0 when the traced geometry's deformation version is this frame's (CharacterNormals.hlsli CharVersionAt), the bound of
+//                         its bones' displacement when its pose is an older frame's, and no acceptance at all when there is no such bound.
+static const float kRoMinFacing = 1.0 / 64.0;
+#define RayOriginProjectionError(a_r, a_cos) ((a_r) * kRoDepthSteps * sqrt(saturate(1.0 - (a_cos) * (a_cos))) / max((a_cos), kRoMinFacing))
+#define RayOriginSurfaceTolerance(a_depthErr, a_projErr, a_tracedErr, a_deform) ((a_depthErr) + (a_projErr) + (a_tracedErr) + (a_deform))
+// The pixel's footprint at the receiver (the cut-out test's mip: is the card drawn at this pixel?): one row for every pass.
+static const float kRoRecvPixels = 2.0;
+#define RayOriginReceiverFootprint(a_dist, a_pixelPerUnit) ((a_dist) * (a_pixelPerUnit) * kRoRecvPixels)
+#endif
+
 // The receiver's kind (Visibility.hlsli BodyRecv.smooth; the AO, hair and reflection passes take the same kinds).
 static const uint kRoRecvWorld = 0u;   // a world surface (or no character at the pixel)
 static const uint kRoRecvSmooth = 1u;  // an opaque character triangle with a surface record: the Hanika start (direct light only)

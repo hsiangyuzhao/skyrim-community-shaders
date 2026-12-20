@@ -6602,7 +6602,8 @@ namespace RayTracingRT
 				RecordDebugPixelBarrier(traceList, false);
 				const std::uint32_t view = a_input.debugTools.mode & 0xFu;
 				const std::uint32_t light = (a_input.debugTools.mode >> 4) & 0xFu;
-				if ((view == RayProbe::kViewBlockers && light == RayProbe::kLightSun && a_input.sun) || (view == RayProbe::kViewGeometry && characterFrame))
+				if ((view == RayProbe::kViewBlockers && light == RayProbe::kLightSun && a_input.sun) ||
+					((view == RayProbe::kViewGeometry || view == RayProbe::kViewReceiver) && characterFrame))  // (U1-2) + Receiver Match
 					dbgPixelView_ = view;
 				if (dbgProbeNow_) {
 					RecordProbePixelCopy(traceList, visibility_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, kDbgSlotSun, a_input.debugTools.probeX,
