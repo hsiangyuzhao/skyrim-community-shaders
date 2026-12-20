@@ -166,7 +166,18 @@ namespace RayTracingCharacterCore
 		// (S1.1b) Capture-time hair twins: the rest positions the Backend's per-frame rule samples (kHairTwinSamples; cut-outs only).
 		float twinSamples[RayTracingRT::kHairTwinSamples * 3]{};
 		bool twinSamplesOk = false;
+		// (U1-1) The box of the rest positions given to the Backend (min x y z, max x y z): PoseDisplacementBound's domain.
+		float restBox[6]{};
+		bool restBoxOk = false;
 	};
+	/// (U1-1) The box (min x y z, max x y z) of a_count positions of a_stride floats each (x y z first). False: none, or a value that is not finite.
+	bool PositionBox(const float* a_positions, std::size_t a_count, std::size_t a_stride, float o_box[6]);
+	/// (U1-1) An upper bound, in units, of how far any vertex of a skinned shape moves between two poses: a_fresh and a_held are the shape's bone
+	/// matrices (12 floats each, rows of 3 x 4, translation last in each row; relative to the same origin), a_box the box of its rest positions.
+	/// A skinned vertex is a convex combination of its bones' transforms of its rest position (weights normalized, none negative), so it moves at
+	/// most as far as the farthest any bone's change moves any point of the box, and that is reached at a corner (a norm of an affine map is
+	/// convex). Grown by the float rounding of the two skinnings. < 0: not known (no bone, a value that is not finite).
+	float PoseDisplacementBound(const float* a_fresh, const float* a_held, std::size_t a_bones, const float a_box[6]);
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,
 	/// texcoords and material, the cut-out, CreateSkinShape / AcquireAlphaTexture / CreateSkinAlphaInfo.
 	/// a_record: the shape's record (built before the capture): its kind's row of the one material policy decides the material (S1.2).
@@ -190,6 +201,10 @@ namespace RayTracingCharacterCore
 		RayTracingRT::SkinHandle replacedBy = RayTracingRT::kInvalidSkin;
 		bool reuse = false;
 		bool carried = false;  // (R2) drawn in its character's carried group (hands, held items)
+		// (U1-1) SkinDraw's deformation version (Backend.h): the producer's frame, the frame the matrices were read, the frame the rest positions
+		// were last known to be the game's, and (reuse) the bound of the held pose against this frame's read (< 0: unknown).
+		std::uint32_t frame = 0, poseFrame = 0, morphFrame = 0;
+		float poseBound = -1.0f;
 	};
 	struct DrawActor
 	{

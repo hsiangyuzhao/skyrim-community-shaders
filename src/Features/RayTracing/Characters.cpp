@@ -1251,6 +1251,7 @@ namespace RayTracingCharacters
 					shape->faceDirty = false;
 					continue;
 				}
+				shape->faceReadOk = true;  // (U1-1) read: "not dirty" now means equal to what the ray tracer holds
 				shape->faceDirty = shape->faceHeld.size() != shape->faceRead.size() ||
 				                   std::memcmp(shape->faceHeld.data(), shape->faceRead.data(), shape->faceRead.size() * sizeof(float)) != 0;
 			}
@@ -1598,6 +1599,11 @@ namespace RayTracingCharacters
 		}
 		shape->matrices = std::move(out.matrices);
 		std::copy_n(out.origin, 3, shape->origin);
+		// (U1-1) Captured now: its bones and its rest positions are this frame's read.
+		shape->poseFrame = shape->morphFrame = static_cast<std::uint32_t>(frame_);
+		std::copy_n(out.restBox, 6, shape->restBox);
+		shape->restBoxOk = out.restBoxOk;
+		shape->dynamic = a_geometry && a_geometry->GetType().get() == RE::BSGeometry::Type::kDynamicTriShape;
 		return shape;
 	}
 
@@ -1641,12 +1647,14 @@ namespace RayTracingCharacters
 			}
 			if (!a_backend.UpdateSkinRest(shape.handle, shape.faceRead.data(), shape.vertices)) {
 				shape.faceDirty = false;  // not taken (not live / not kept / a value out of range): tried again next frame from a new read
+				shape.faceReadOk = false;  // (U1-1) ... and what the ray tracer holds is not this frame's face
 				continue;
 			}
 			vertices += shape.vertices;
 			shape.faceHeld.swap(shape.faceRead);
 			shape.faceDirty = false;
 			shape.faceWait = 0;
+			shape.restBoxOk = RayTracingCharacterCore::PositionBox(shape.faceHeld.data(), shape.vertices, 3, shape.restBox);  // (U1-1) the new rest positions' box
 			// (S1.1b) The twin samples follow the new rest positions (as the old refresh path and the Backend's UpdateSkinRest do).
 			if (shape.twinSamplesOk) {
 				for (std::uint32_t i = 0; i < RayTracingRT::kHairTwinSamples; ++i) {
@@ -1660,6 +1668,12 @@ namespace RayTracingCharacters
 			stats_.faceLastSyncFrame = frame_;
 		}
 		stats_.faceSyncedVertices = vertices;
+		// (U1-1) The morph frame of the synced faces: this frame's where this frame's read equals what the ray tracer holds (unchanged, or just
+		// given to it). A face that waits for the budget, was not read, or was not taken keeps the last frame it was.
+		for (auto& actor : actors_)
+			for (auto& shape : actor->shapes)
+				if (shape->faceSync && shape->faceReadOk && !shape->faceDirty)
+					shape->morphFrame = static_cast<std::uint32_t>(frame_);
 		stats_.faceApplyMs = static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
 	}
 
@@ -1836,6 +1850,7 @@ namespace RayTracingCharacters
 			for (auto& shape : actor->shapes) {
 				shape->faceSync = band && shape->face && shape->vertices > 0 && a_backend.SkinRestKept(shape->handle);
 				shape->faceDirty = false;
+				shape->faceReadOk = false;  // (U1-1) until this frame's read
 				if (!shape->faceSync) {
 					shape->faceWait = 0;
 					if (!shape->faceHeld.empty()) {  // left the band: what it holds is not followed any more
@@ -1915,6 +1930,11 @@ namespace RayTracingCharacters
 					// (53k) Update in Place: the new rest positions into the shape's own range instead (same handle, serial, merged member list:
 					// the next skin + refit picks them up; no capture budget used). Keep Materials: a re-capture keeps material and attributes.
 					if (same && refreshShapes_ && it->content != 0 && !shape->faceSync) {  // (54m) a synced face follows every frame (SyncFaces)
+						// (U1-1) This full scan's sample against the one the ray tracer's rest positions were captured with: a changed one waits for
+						// its refresh below (the morph frame stays); an equal one of a morphing shape outside the sync is this frame's knowledge of it.
+						shape->morphPending = shape->content != 0 && it->content != shape->content;
+						if (shape->dynamic && shape->content != 0 && !shape->morphPending)
+							shape->morphFrame = static_cast<std::uint32_t>(frame_);
 						if (shape->content == 0) {
 							shape->content = it->content;  // captured without a sample (switch turned on later): adopt this one
 							std::copy_n(it->samples, kContentSamples * 3, shape->samples);
@@ -1943,6 +1963,10 @@ namespace RayTracingCharacters
 										}
 										std::copy_n(it->samples, kContentSamples * 3, shape->samples);
 										shape->capturedFrame = frame_;  // the per-shape rate limit as for a re-capture
+										// (U1-1) The ray tracer holds this frame's rest positions again.
+										shape->morphPending = false;
+										shape->morphFrame = static_cast<std::uint32_t>(frame_);
+										shape->restBoxOk = RayTracingCharacterCore::PositionBox(positions.data(), shape->vertices, 3, shape->restBox);
 										++stats_.refreshInPlace;
 									}
 								}
@@ -2069,8 +2093,24 @@ namespace RayTracingCharacters
 			// pose (moved with the actor's root), no skinning, no refit. Explicit user exception (2026-10-20) for distant NPCs only.
 			const bool offFrame = actor->bodyOnly && ((frame_ + actor->serial) & 1u) != 0u;
 			bool skipped = false;
+			// (U1-1) A reused shape keeps the pose its matrices hold (poseFrame stays): how far that pose lies from this frame's read, for the
+			// receivers that still match it (fresh: this frame's read; matrices: the held pose; both relative to the origin the instance moves
+			// with). A smoothed head (Smooth Coarse Heads) is not a convex combination of its bones: no bound unless the pose is identical.
+			const std::uint32_t frame32 = static_cast<std::uint32_t>(frame_);
+			auto heldBound = [&](Shape& a_shape) {
+				a_shape.boundFrame = frame32;
+				if (std::memcmp(a_shape.fresh.data(), a_shape.matrices.data(), a_shape.fresh.size() * sizeof(float)) == 0)
+					a_shape.poseBound = 0.0f;
+				else if (a_shape.restBoxOk && !(tessHeads_ && a_shape.PartClass() == 2))
+					a_shape.poseBound = RayTracingCharacterCore::PoseDisplacementBound(a_shape.fresh.data(), a_shape.matrices.data(), a_shape.matrices.size() / 12, a_shape.restBox);
+			};
 			for (auto& shape : actor->shapes) {
 				shape->reuse = false;
+				shape->poseBound = -1.0f;  // (U1-1)
+				// (U1-1) The morph of a shape the engine does not morph: the game's unless a changed sample waits for its refresh. (A synced face:
+				// SyncFaces; a morphing shape outside the sync: its full scans.)
+				if (!shape->faceSync && !shape->dynamic && !shape->morphPending)
+					shape->morphFrame = frame32;
 				if (!shape->freshOk)
 					continue;  // not read (captured this frame: read at capture; or a bad read: the last ones)
 				shape->freshOk = false;
@@ -2078,6 +2118,7 @@ namespace RayTracingCharacters
 				// face in the BLAS is never the old one.
 				if (a_backend.SkinRestStale(shape->handle)) {
 					shape->matrices.swap(shape->fresh);
+					shape->poseFrame = frame32;  // (U1-1) this frame's read
 					std::copy_n(actor->origin, 3, shape->origin);
 					continue;
 				}
@@ -2085,6 +2126,7 @@ namespace RayTracingCharacters
 					a_backend.IsSkinShapeReady(shape->handle)) {
 					std::copy_n(actor->origin, 3, shape->origin);  // (47u) the pose it holds (its matrices stay), at the root
 					shape->reuse = true;
+					heldBound(*shape);  // (U1-1)
 					actor->culled = true;
 					continue;
 				}
@@ -2092,6 +2134,7 @@ namespace RayTracingCharacters
 					a_backend.IsSkinShapeReady(shape->handle)) {
 					std::copy_n(actor->origin, 3, shape->origin);
 					shape->reuse = true;
+					heldBound(*shape);  // (U1-1)
 					skipped = skipped || std::memcmp(shape->fresh.data(), shape->matrices.data(), shape->fresh.size() * sizeof(float)) != 0;
 					continue;
 				}
@@ -2105,8 +2148,12 @@ namespace RayTracingCharacters
 				const bool still = comparable &&
 				                   (std::memcmp(shape->fresh.data(), shape->matrices.data(), shape->fresh.size() * sizeof(float)) == 0 ||
 									   (bonesTolerant_ && BonesWithinTolerance(shape->fresh, shape->matrices)));
-				if (!still)
+				if (still)
+					heldBound(*shape);  // (U1-1) 0 for a bit-identical pose; within the bone tolerance (47p): its bound
+				if (!still) {
 					shape->matrices.swap(shape->fresh);
+					shape->poseFrame = frame32;  // (U1-1) this frame's read
+				}
 				std::copy_n(actor->origin, 3, shape->origin);
 				if (still) {
 					shape->reuse = true;
@@ -2259,6 +2306,11 @@ namespace RayTracingCharacters
 			shape.name = a_shape.geometry ? a_shape.geometry->name.c_str() : nullptr;
 			shape.replacedBy = a_shape.replacedBy;
 			shape.reuse = a_shape.reuse;
+			// (U1-1) Its deformation version; the bound only when it was made for this frame's read (a retiring shape has none).
+			shape.frame = static_cast<std::uint32_t>(frame_);
+			shape.poseFrame = a_shape.poseFrame;
+			shape.morphFrame = a_shape.morphFrame;
+			shape.poseBound = a_shape.boundFrame == shape.frame ? a_shape.poseBound : -1.0f;
 			// (R2) The carried group: the hand parts and the items held.
 			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || (!a_shape.skin && UnderHand(a_shape.geometry.get(), a_actor.root.get())));
 			if (shape.carried && shape.drawable && a_shape.hand && std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end())

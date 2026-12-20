@@ -1586,6 +1586,9 @@ void RayTracing::DrawDiagnostics()
 					ch.candidatesMs, ch.readsMs, ch.lanes, ch.bonesRead, ch.rescans, ch.captureMs, ch.commitMs, ch.filterMs, characters.LastCollectMs());
 				ImGui::Text("  Merged: %u characters (%u parts), %u built, %u refit, %u kept; %u TLAS instances, %u skinning dispatches", sk.groupsLastFrame,
 					sk.groupShapesLastFrame, sk.groupBuildsLastFrame, sk.groupRefitsLastFrame, sk.groupKeptLastFrame, sk.instancesLastFrame, sk.dispatchesLastFrame);
+				// (U1-1) The deformation versions published with the traced geometry (diagnostic counts only).
+				ImGui::Text("  Deformation versions: %u traced geometries, %u not this frame's pose or morph (%u of them without a bound: their receivers are unmatched)",
+					sk.versionGeometriesLastFrame, sk.versionStaleLastFrame, sk.versionUnboundLastFrame);
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
 				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",

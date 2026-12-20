@@ -429,7 +429,8 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 			json draws = json::array();
 			for (const auto& d : *a_input->skinDraws)
 				draws.push_back(json{ { "shape", d.shape }, { "origin", { d.x, d.y, d.z } }, { "boneOffset", d.boneOffset }, { "alphaInfo", d.alphaInfo }, { "npc", d.npc },
-					{ "owner", d.owner }, { "reuse", d.reuse }, { "group", d.group }, { "partClass", d.partClass } });
+					{ "owner", d.owner }, { "reuse", d.reuse }, { "group", d.group }, { "partClass", d.partClass },
+					{ "frame", d.frame }, { "poseFrame", d.poseFrame }, { "morphFrame", d.morphFrame }, { "poseBound", d.poseBound } });  // (U1-1) the deformation version
 			json bones = ctx.WriteBlob("characters/frame_bones.bin", a_input->skinBones->data(), a_input->skinBones->size() * sizeof(float));
 			out.Close("characters/frame_bones.bin");
 			out.WriteJson("characters/frame_draws.json", json{ { "draws", draws }, { "bones", bones }, { "boneLayout", "12 floats per bone (3x4 row-major), relative to the draw origin" } });

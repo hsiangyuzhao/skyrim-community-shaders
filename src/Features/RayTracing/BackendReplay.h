@@ -3,6 +3,7 @@
 #include "Backend.h"
 
 #include <nlohmann/json.hpp>
+#include <unordered_map>
 
 /**
  * @brief (54c) The decoding side of the Backend stream (BackendRecord.h), next to its encoders in BackendRecord.cpp so the two cannot drift.
@@ -45,6 +46,11 @@ namespace RayTracingRT
 		std::vector<std::uint32_t> lamps;
 		FogInput fog{};
 		bool afterReady = false;  // the recorded frame had an afterReady callback
+		// (U1-1) A stream before the deformation versions (RecGetFrameInput states the assumption): the frame number given to the decoded draw
+		// lists, the last list (a repeated one is the same frame), and per shape the last frame the stream gave bones for it.
+		std::uint32_t assumedSkinFrame = 0;
+		std::vector<std::uint8_t> assumedSkinDraws;
+		std::unordered_map<std::uint32_t, std::uint32_t> assumedSkinned;
 	};
 
 	std::unique_ptr<ChunkGeometry> RecGetChunk(RecReader& a_r);

@@ -253,6 +253,24 @@ namespace RayTracingRT
 		// shape names; the engine's pooled string, copied only on a probe frame). Read only while a 53z tool is on.
 		std::uint8_t partClass = 0;
 		const char* name = nullptr;
+		// (U1-1) The deformation version the producer knows of this draw (Characters; 0 = unknown). frame: the producer's frame counter of this draw
+		// list (the same in every draw of a frame). poseFrame: the frame its bone pose was read from the game -- the uploaded bones' (not reused), or
+		// the pose the producer takes the Backend to hold (reuse). morphFrame: the last frame the rest positions the Backend was given were known to
+		// equal the game's (a face whose sync waits, a shape whose refresh waits: an older frame). poseBound (reuse only): an upper bound, in units,
+		// of how far any vertex of the shape lies from where this frame's pose would put it (0: a bit-identical pose; < 0: unknown).
+		std::uint32_t frame = 0;
+		std::uint32_t poseFrame = 0;
+		std::uint32_t morphFrame = 0;
+		float poseBound = -1.0f;
+	};
+
+	/// (U1-1) A skinned shape's deformation version as a reader sees it (CharacterNormalsLayout.h, the version entries): the frames its pose and its
+	/// rest positions (morph) belong to, and the bound of a pose that is not this frame's (< 0: unknown).
+	struct SkinVersion
+	{
+		std::uint32_t poseFrame = 0;
+		std::uint32_t morphFrame = 0;
+		float poseBound = -1.0f;
 	};
 
 	struct SkinStats
@@ -309,6 +327,11 @@ namespace RayTracingRT
 		std::uint64_t tessBytes = 0;
 		std::uint64_t tessFineTotal = 0;
 		std::uint64_t tessRefusedTotal = 0;
+		// (U1-1) Deformation versions published last frame: character geometries in the TLAS, of them not this frame's pose or morph (stale), of
+		// those without a bound (a reader takes them as unmatched).
+		std::uint32_t versionGeometriesLastFrame = 0;
+		std::uint32_t versionStaleLastFrame = 0;
+		std::uint32_t versionUnboundLastFrame = 0;
 		std::uint32_t tessShapesLastFrame = 0;
 		std::uint64_t tessVerticesLastFrame = 0;
 		std::uint32_t tessDispatchesLastFrame = 0;
@@ -728,6 +751,9 @@ namespace RayTracingRT
 		// records (SkinSurfaceCS) and the TLAS-order table are made this frame and bound to the passes that read them (53v: the point trace, t12 /
 		// t13). Asked for by any consumer; false = not made (null views).
 		bool characterNormals = false;
+		// (U1-1) The skin draws come from a recording made before the deformation versions (BackendRecord fills them by the assumption it states):
+		// the published table carries the flag (CharacterNormalsLayout::kVersionFlagAssumed) and the Backend logs it once.
+		bool skinVersionsAssumed = false;
 		// (53z) Ray-tracing occluder diagnostics (zero cost while off: the normal variants run, nothing is uploaded).
 		DebugToolsInput debugTools{};
 		// (54e) S0.4 policy switch "Hair Density Counted Once" (R100; the twin part of 53bb's "Each Layer Counted Once", dbab02fae / a5f1d1d5e):
@@ -2744,6 +2770,12 @@ namespace RayTracingRT
 			bool keepRest = false;
 			std::uint32_t restVersion = 0, restApplied = 0, restSkinned = 0;
 			bool restQueued = false;
+			// (U1-1) The deformation version of its skinned vertices: the frame of the bones its last skinning read (SkinDraw::poseFrame) and the
+			// morph frame the producer gave with them. Written at ONE place, RecordSkinning's skinning dispatch (every skinning kernel passes it).
+			std::uint32_t poseFrame = 0, morphFrame = 0;
+			// ... and of the copy its own BLAS holds (a shape with a BLAS of its own: built / refit in the frame it is skinned), with the rest
+			// version that skinning read.
+			std::uint32_t blasPoseFrame = 0, blasMorphFrame = 0, blasRest = 0;
 			// (53v) Smooth-Surface Ray Start: the rest range holds the vertex normals after the vertices (at RestNormalOffset), the output range the
 			// skinned ones after the skinned positions (at OutputNormalOffset); false = none (SkinCharactersCS skips them, no surface record).
 			bool normals = false;
@@ -2801,6 +2833,9 @@ namespace RayTracingRT
 			std::uint64_t blasBytes = 0;  // allocated (a little above the member list's need: small additions fit in place)
 			std::uint64_t buildScratch = 0, updateScratch = 0;
 			std::vector<std::uint64_t> serials;  // the built BLAS's members, in geometry order
+			// (U1-1) Per member, in geometry order: the deformation version its skinned vertices had when this BLAS last read them (a build or a
+			// refit) and the rest version that skinning had read: uint3 (pose frame, morph frame, rest version). A held BLAS keeps them.
+			std::vector<std::uint32_t> versions;
 			bool built = false;
 			bool seen = false;  // drawn this frame (unseen groups are released)
 			std::uint32_t refits = 0;
@@ -2821,7 +2856,18 @@ namespace RayTracingRT
 			std::uint32_t members = 0;
 			std::uint32_t firstMember = 0;  // (48g) its member draws (geometry order) at skinGroupMembers_[firstMember ..]
 			bool held = false;  // (50p) F1: the last built BLAS (its geometry order is not this frame's member list: no per-member records)
+			std::uint32_t firstVersion = 0, versions = 0;  // (U1-1) its geometries' published versions at skinGroupVersions_[firstVersion ..]
 		};
+		// (U1-1) This frame's published versions of the merged instances' geometries (SkinGroupInstance::firstVersion), made by RecordSkinning.
+		std::vector<SkinVersion> skinGroupVersions_;
+		// (U1-1) ... and of the draws with a BLAS of their own, by draw index (made with the same draw list; a draw not traced: unknown).
+		std::vector<SkinVersion> skinDrawVersions_;
+		std::uint32_t skinFrame_ = 0;       // (U1-1) the producer's frame of this frame's draws (SkinDraw::frame; 0: none / unknown)
+		bool skinVersionsAssumed_ = false;  // (U1-1) the draws come from a recording without versions (BackendRecord states the assumption made)
+		bool skinVersionsAssumedLogged_ = false;
+		std::uint32_t skinVersionsStale_ = 0;  // (U1-1) geometries published this frame whose pose or morph is not this frame's
+		/// (U1-1) A draw's geometry version as published: a_pose / a_morph / a_rest are the copy the traced BLAS holds.
+		[[nodiscard]] SkinVersion PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest) const;
 		bool skinKeep_ = false;  // (50p)
 		std::uint64_t skinRecordFrame_ = 0;  // (50p) RecordSkinning calls that reached the merged groups
 		std::mutex skinEventMutex_;
@@ -3161,6 +3207,11 @@ namespace RayTracingRT
 			std::uint32_t charBase = 0;            // the first character instance
 			std::vector<std::uint32_t> inst;       // uint2 per character instance: (member entry relative to the member list, members)
 			std::vector<std::uint32_t> members;    // uint2 per member: (first record, triangles)
+			// (U1-1) uint2 per character instance: (version entry relative to the version list, geometries), and the version list (kVersionWords
+			// per geometry; CharacterNormalsLayout.h).
+			std::vector<std::uint32_t> versionInst;
+			std::vector<std::uint32_t> versions;
+			float versionBoundMax = 0.0f;  // the largest bound of an older pose published this frame (0: none)
 			std::uint64_t frameRecords = 0;
 			NormalsStats stats;  // (S1.2 review) the counters (moved from SkinStats)
 		};
@@ -3183,8 +3234,9 @@ namespace RayTracingRT
 		}
 		static constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads (the skinning and record passes' dispatch size)
 		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
-		void NormalsAlphaInstance();
+		void NormalsAlphaInstance(const SkinVersion& a_version);  // (U1-1) + its one geometry's version
 		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);
+		void NormalsVersion(const SkinVersion& a_version);  // (U1-1) one geometry's version entry
 		void NormalsPublish(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);  // (S1.4a C4) + the context (the merged pass's table)
 		void NormalsRelease();
 		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);

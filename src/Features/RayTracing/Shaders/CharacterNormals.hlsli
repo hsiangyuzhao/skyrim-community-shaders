@@ -43,4 +43,54 @@
 /// The corner normals' words (uint3) of the record at byte a_base; decode each with OctDecode. A macro too (as above).
 #define CHAR_SURFACE_NORMAL_WORDS(a_base) CharSurface.Load3(a_base)
 
+// (U1-1) The deformation version of a character hit's geometry as the traced BLAS holds it (CharacterNormalsLayout.h, "Deformation versions").
+// The only reader of the version entries; never called by an old-rule variant (an unused function leaves their DXIL as it is).
+struct CharVersion
+{
+	bool known;       // the table describes this geometry and this frame's producer frame is known
+	bool current;     // its pose and its morph are this frame's: no deformation between the drawn and the traced geometry
+	bool bounded;     // not current, but the morph is and the pose's displacement has an upper bound (poseBound)
+	bool assumed;     // the versions are a recording's assumption (a capture made before them)
+	float poseBound;  // the bound (0 when current; meaningless unless current or bounded)
+	uint poseFrame, morphFrame, frame;
+};
+
+CharVersion CharVersionAt(uint a_inst, uint a_geom)
+{
+	CharVersion v;
+	v.known = false;
+	v.current = false;
+	v.bounded = false;
+	v.assumed = false;
+	v.poseBound = 0.0;
+	v.poseFrame = 0u;
+	v.morphFrame = 0u;
+	v.frame = 0u;
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	if (a_inst < head.x || a_inst - head.x >= head.y)
+		return v;
+	const uint2 frame = CharSurfaceTable.Load2((1u + head.y) * 8u);
+	const uint2 entry = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
+	v.frame = frame.x;
+	v.assumed = (frame.y & 1u) != 0u;
+	if (a_geom >= entry.y)
+		return v;
+	const uint4 words = CharSurfaceTable.Load4((entry.x + a_geom * 2u) * 8u);
+	v.poseFrame = words.x;
+	v.morphFrame = words.y;
+	v.known = frame.x != 0u;
+	const bool morphNow = v.known && words.y == frame.x;
+	v.current = morphNow && words.x == frame.x;
+	v.bounded = morphNow && !v.current && words.z != 0xFFFFFFFFu;
+	v.poseBound = v.bounded ? asfloat(words.z) : 0.0;
+	return v;
+}
+
+/// (U1-1) The largest pose bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
+float CharVersionBoundMax()
+{
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	return head.y != 0u ? max(asfloat(CharSurfaceTable.Load((2u + head.y) * 8u)), 0.0) : 0.0;
+}
+
 #endif  // CHARACTER_NORMALS_HLSLI

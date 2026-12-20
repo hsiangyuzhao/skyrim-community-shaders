@@ -395,6 +395,18 @@ namespace RayTracingCharacters
 			std::vector<float> faceRead;
 			std::vector<float> faceHeld;
 			std::uint32_t faceWait = 0;
+			// (U1-1) The deformation version this producer knows (SkinDraw; the Backend stamps it on the skinning that reads these bones):
+			// poseFrame: the frame `matrices` were read from the game. morphFrame: the last frame the rest positions the Backend holds were known
+			// to be the game's (a synced face: compared every frame; a shape whose changed sample waits for its refresh, a face outside the sync:
+			// the last frame they were). poseBound / boundFrame: on a reused frame, how far any vertex of the held pose lies from this frame's
+			// read (CharacterCore::PoseDisplacementBound; < 0 unknown) and the frame it was made in. restBox: the rest positions' box.
+			std::uint32_t poseFrame = 0, morphFrame = 0, boundFrame = 0;
+			float poseBound = -1.0f;
+			float restBox[6]{};
+			bool restBoxOk = false;
+			bool dynamic = false;       // the engine morphs its vertices (a BSDynamicTriShape: FaceGen head parts)
+			bool morphPending = false;  // a full scan found its vertex sample changed and the refresh has not been made yet
+			bool faceReadOk = false;    // this frame's face read succeeded (faceDirty false then means "equal", not "not read")
 			/// (45j) Hair (legacy HairKind != 0).
 			[[nodiscard]] bool Hair() const { return record.legacyHairKind != 0; }
 			/// HDT physics part that is not hair (legacy).

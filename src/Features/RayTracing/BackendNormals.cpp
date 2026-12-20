@@ -48,21 +48,58 @@ namespace RayTracingRT
 		n.charBase = a_charBase;
 		n.inst.clear();
 		n.members.clear();
+		n.versionInst.clear();  // (U1-1)
+		n.versions.clear();
+		n.versionBoundMax = 0.0f;
+		skinStats_.versionGeometriesLastFrame = skinStats_.versionStaleLastFrame = skinStats_.versionUnboundLastFrame = 0;
 		n.frameRecords = 0;
 		normals_.stats.surfaceGroupsLastFrame = normals_.stats.surfaceGroupsMissingLastFrame = 0;
 	}
 
-	void Backend::NormalsAlphaInstance()
+	void Backend::NormalsAlphaInstance(const SkinVersion& a_version)
 	{
 		if (normals_.wanted) {
 			normals_.inst.push_back(UINT32_MAX);
 			normals_.inst.push_back(0);
+			// (U1-1) Its one geometry's version (a shape with a BLAS of its own).
+			normals_.versionInst.push_back(static_cast<std::uint32_t>(normals_.versions.size() / CharacterNormalsLayout::kVersionWords));
+			normals_.versionInst.push_back(1u);
 		}
+		NormalsVersion(a_version);
+	}
+
+	void Backend::NormalsVersion(const SkinVersion& a_version)
+	{
+		// (U1-1) One geometry's version entry (CharacterNormalsLayout.h) and the diagnostics' counts (made with or without the table).
+		const bool current = skinFrame_ != 0 && a_version.poseFrame == skinFrame_ && a_version.morphFrame == skinFrame_;
+		const bool bound = skinFrame_ != 0 && a_version.morphFrame == skinFrame_ && a_version.poseBound >= 0.0f;
+		++skinStats_.versionGeometriesLastFrame;
+		skinStats_.versionStaleLastFrame += current ? 0u : 1u;
+		skinStats_.versionUnboundLastFrame += (current || bound) ? 0u : 1u;
+		if (!current && bound)
+			normals_.versionBoundMax = std::max(normals_.versionBoundMax, a_version.poseBound);  // the widest search a reader needs
+		if (!normals_.wanted)
+			return;
+		std::uint32_t boundBits = CharacterNormalsLayout::kVersionNoBound;
+		if (a_version.poseBound >= 0.0f)
+			std::memcpy(&boundBits, &a_version.poseBound, sizeof(boundBits));
+		normals_.versions.push_back(a_version.poseFrame);
+		normals_.versions.push_back(a_version.morphFrame);
+		normals_.versions.push_back(boundBits);
+		normals_.versions.push_back(0u);
 	}
 
 	void Backend::NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws)
 	{
 		auto& n = normals_;
+		// (U1-1) The versions of the geometries its BLAS holds (RecordSkinning made them; a held BLAS has them too: it has no records, not no version).
+		const bool versioned = static_cast<std::size_t>(a_group.firstVersion) + a_group.versions <= skinGroupVersions_.size();
+		if (n.wanted) {
+			n.versionInst.push_back(static_cast<std::uint32_t>(n.versions.size() / CharacterNormalsLayout::kVersionWords));
+			n.versionInst.push_back(versioned ? a_group.versions : 0u);
+		}
+		for (std::uint32_t g = 0; versioned && g < a_group.versions; ++g)
+			NormalsVersion(skinGroupVersions_[a_group.firstVersion + g]);
 		if (!n.wanted)
 			return;
 		// (53v) One member entry per geometry (CommittedGeometryIndex = the build's member order, as the attribute entries above); a member
@@ -120,13 +157,28 @@ namespace RayTracingRT
 			} else
 				normals_.stats.surfaceTrianglesLastFrame = surfRecords;
 			const std::uint32_t chars = static_cast<std::uint32_t>(n.inst.size() / 2);
-			n.table.reserve(2 + n.inst.size() + n.members.size());
+			// (U1-1) The versions lie between the instance entries and the member entries (CharacterNormalsLayout.h): the version header, an entry
+			// per character instance, the version list. A reader of the records alone follows the instance entries' absolute member index as before.
+			const std::uint32_t versionFirst = 3 + 2 * chars;  // in uint2 entries
+			const std::uint32_t memberFirst = versionFirst + static_cast<std::uint32_t>(n.versions.size() / 2);
+			n.table.reserve(2 * static_cast<std::size_t>(memberFirst) + n.members.size());
 			n.table.push_back(n.charBase);
 			n.table.push_back(chars);
 			for (std::size_t k = 0; k < n.inst.size(); k += 2) {
-				n.table.push_back(n.inst[k] == UINT32_MAX ? UINT32_MAX : n.inst[k] + 1 + chars);
+				n.table.push_back(n.inst[k] == UINT32_MAX ? UINT32_MAX : n.inst[k] + memberFirst);
 				n.table.push_back(n.inst[k + 1]);
 			}
+			n.table.push_back(skinFrame_);
+			n.table.push_back(skinVersionsAssumed_ ? CharacterNormalsLayout::kVersionFlagAssumed : 0u);
+			std::uint32_t boundMaxBits = 0;
+			std::memcpy(&boundMaxBits, &n.versionBoundMax, sizeof(boundMaxBits));
+			n.table.push_back(boundMaxBits);
+			n.table.push_back(0u);
+			for (std::size_t k = 0; k < n.versionInst.size(); k += 2) {
+				n.table.push_back(versionFirst + n.versionInst[k] * (CharacterNormalsLayout::kVersionWords / 2));
+				n.table.push_back(n.versionInst[k + 1]);
+			}
+			n.table.insert(n.table.end(), n.versions.begin(), n.versions.end());
 			n.table.insert(n.table.end(), n.members.begin(), n.members.end());
 			RecordSkinSurfaces(a_list, a_context);
 		}
@@ -230,7 +282,9 @@ namespace RayTracingRT
 		// (53v) Smooth-Surface Ray Start: this frame's character surface table into the context's upload buffer (the context is recorded only once
 		// its last submission completed), its raw SRV and the record buffer's into the staging slots t13 / t12; PublishDescriptors copies them into
 		// the block. No table (not wanted, no character): null views (the shader reads 0 characters: the 53u own-body ray).
-		if (!normals_.wanted || normals_.table.size() < 2 || !normals_.records) {
+		// (U1-1) The table also carries the deformation versions: staged whenever it was made, with a null record view when no record exists (its
+		// member entries then all read "none").
+		if (!normals_.wanted || normals_.table.size() < 2) {
 			StageNullCharSurface();
 			return;
 		}
@@ -264,7 +318,7 @@ namespace RayTracingRT
 		raw.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
 		raw.Buffer.NumElements = entries;
 		device_->CreateShaderResourceView(a_context.normalsTable.buffer.Get(), &raw, StagingCpu(kDynPointCharTable));
-		raw.Buffer.NumElements = static_cast<UINT>(normals_.capacity * (kCharSurfRecordBytes / 4));
+		raw.Buffer.NumElements = normals_.records ? static_cast<UINT>(normals_.capacity * (kCharSurfRecordBytes / 4)) : 1u;
 		device_->CreateShaderResourceView(normals_.records.Get(), &raw, StagingCpu(kDynPointCharSurf));
 	}
 

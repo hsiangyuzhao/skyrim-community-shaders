@@ -1232,6 +1232,17 @@ namespace RayTracingRT
 		skinStats_.groupShapesLastFrame = skinStats_.dispatchesLastFrame = skinStats_.mergedDispatchesLastFrame = 0;
 		skinStats_.groupChangeBuildsLastFrame = skinStats_.supersededLastFrame = 0;  // (53k)
 		skinGroupFrame_.clear();
+		// (U1-1) This frame's producer frame (every draw carries it) and whether the draws' versions are a recording's assumption.
+		skinGroupVersions_.clear();
+		skinDrawVersions_.clear();
+		skinFrame_ = a_input.skinDraws && !a_input.skinDraws->empty() ? a_input.skinDraws->front().frame : 0u;
+		skinVersionsAssumed_ = a_input.skinVersionsAssumed;
+		if (skinVersionsAssumed_ && !skinVersionsAssumedLogged_) {
+			skinVersionsAssumedLogged_ = true;
+			logger::info("[RayTracing] Characters: deformation versions ASSUMED: this recording predates them. Every skinned draw is taken as posed and morphed "
+						 "in its own frame; a reused draw is taken as holding a STILL pose (the one last skinned, displacement bound 0): exact for a paused "
+						 "game, off by the bone-noise tolerance otherwise, and wrong for an off-frame or culled reuse, which such a recording cannot tell.");
+		}
 		UploadSkinShapes(a_list, a_input.skinUploadCpuMs > 0.0f ? a_input.skinUploadCpuMs : kPlaySkinUploadCpuMs);
 		if (skinFault_.empty() && !failed_)
 			UploadSkinRest(a_list);  // (53k) Update in Place: before the skinning that reads the new rest positions
@@ -1725,6 +1736,12 @@ namespace RayTracingRT
 				auto& shape = skins_[draws[a_draw].shape];
 				shape.skinned = true;
 				shape.restSkinned = shape.restApplied;  // (53k) the rest positions this skinning read
+				// (U1-1) THE write of a shape's deformation version: the frame of the bones this skinning reads, and the producer's morph frame when
+				// the rest positions it read are the last ones the producer gave (else the morph stays the one last stamped: an update still waits).
+				// Every skinning kernel passes here: the merged dispatch, the per-shape dispatch, and the tessellated copy made from either below.
+				shape.poseFrame = draws[a_draw].poseFrame;
+				if (shape.restApplied == shape.restVersion)
+					shape.morphFrame = draws[a_draw].morphFrame;
 				skinStats_.verticesLastFrame += shape.vertices;
 				++skinStats_.dispatchesLastFrame;  // (S1.4a C4) shapes skinned (one dispatch each on the per-shape path)
 			};
@@ -1841,6 +1858,10 @@ namespace RayTracingRT
 				buildDesc.SourceAccelerationStructureData = buildDesc.DestAccelerationStructureData;  // in place
 			}
 			a_list->BuildRaytracingAccelerationStructure(&buildDesc, 0, nullptr);
+			// (U1-1) Its BLAS holds the vertices just skinned: the version's copy (not a second version).
+			shape.blasPoseFrame = shape.poseFrame;
+			shape.blasMorphFrame = shape.morphFrame;
+			shape.blasRest = shape.restSkinned;
 			if (op.build) {
 				shape.built = true;
 				shape.refits = 0;
@@ -1890,6 +1911,15 @@ namespace RayTracingRT
 					++group.refits;
 					++skinStats_.groupRefitsLastFrame;
 				}
+				// (U1-1) The BLAS just read every member's skinned vertices (a build, or a refit of the same member list): the versions' copies,
+				// in geometry order. A kept or held BLAS keeps the ones of its last build / refit.
+				group.versions.resize(op.memberCount * 3);
+				for (std::size_t m = 0; m < op.memberCount; ++m) {
+					const auto& shape = skins_[draws[skinGroupMembers_[op.firstMember + m]].shape];
+					group.versions[m * 3] = shape.poseFrame;
+					group.versions[m * 3 + 1] = shape.morphFrame;
+					group.versions[m * 3 + 2] = shape.restSkinned;
+				}
 			} else {
 				++skinStats_.groupKeptLastFrame;
 			}
@@ -1906,11 +1936,57 @@ namespace RayTracingRT
 			instance.owner = lead.owner;
 			instance.members = static_cast<std::uint32_t>(op.memberCount);
 			instance.firstMember = static_cast<std::uint32_t>(op.firstMember);  // (48g)
+			// (U1-1) The versions this instance's geometries are published with: one per geometry of the BLAS in the TLAS (the last build's order).
+			// A held BLAS: its geometries are the last build's members; one that left the member list, or whose shape is another one now, has no
+			// draw to take a bound from.
+			instance.firstVersion = static_cast<std::uint32_t>(skinGroupVersions_.size());
+			const std::size_t geometries = group.versions.size() / 3;
+			for (std::size_t g = 0; g < geometries; ++g) {
+				const SkinDraw* member = nullptr;
+				if (!op.held && g < op.memberCount)
+					member = &draws[skinGroupMembers_[op.firstMember + g]];
+				for (std::size_t m = 0; op.held && !member && m < op.memberCount && g < group.serials.size(); ++m)
+					if (skins_[draws[skinGroupMembers_[op.firstMember + m]].shape].serial == group.serials[g])
+						member = &draws[skinGroupMembers_[op.firstMember + m]];
+				SkinVersion version;
+				version.poseFrame = group.versions[g * 3];
+				version.morphFrame = group.versions[g * 3 + 1];
+				if (member)
+					version = PublishedVersion(*member, skins_[member->shape], group.versions[g * 3], group.versions[g * 3 + 1], group.versions[g * 3 + 2]);
+				skinGroupVersions_.push_back(version);
+			}
+			instance.versions = static_cast<std::uint32_t>(geometries);
 			skinGroupFrame_.push_back(instance);
 			++skinStats_.groupsLastFrame;
 			skinStats_.groupShapesLastFrame += instance.members;
 		}
+		// (U1-1) The published versions of the draws with a BLAS of their own (skinned and built / refit now, or reused as built).
+		skinDrawVersions_.assign(draws.size(), SkinVersion{});
+		for (std::size_t d = 0; d < draws.size(); ++d) {
+			const auto& draw = draws[d];
+			if (draw.group != 0 || draw.shape >= skins_.size() || !o_ready[d])
+				continue;
+			const auto& shape = skins_[draw.shape];
+			skinDrawVersions_[d] = PublishedVersion(draw, shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
+		}
 		finishGroups();
+	}
+
+	SkinVersion Backend::PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest) const
+	{
+		// (U1-1) What a reader may take the traced geometry for. The pose is this frame's when the BLAS read vertices skinned with this frame's
+		// bones (bound 0); a reused draw's bound holds only for the pose the producer names, so only when the BLAS holds exactly that pose. The
+		// morph: the producer's frame when the BLAS holds the rest positions the Backend was last given, else the frame stamped with the copy.
+		SkinVersion version;
+		version.poseFrame = a_pose;
+		version.morphFrame = a_morph;
+		if (skinFrame_ != 0 && a_pose == skinFrame_)
+			version.poseBound = 0.0f;
+		else if (a_draw.reuse && a_pose != 0 && a_draw.poseFrame == a_pose && a_draw.poseBound >= 0.0f)
+			version.poseBound = a_draw.poseBound;
+		if (a_rest == a_shape.restVersion && a_draw.morphFrame != 0)
+			version.morphFrame = a_draw.morphFrame;
+		return version;
 	}
 }
 

@@ -115,6 +115,16 @@ namespace RayTracingRT
 			std::uint32_t supersededBy;
 			std::uint8_t partClass;
 		};
+		// (U1-1) The draws block's second form (presence byte 2): the first form and the draw's deformation version. A stream with the first form
+		// (presence byte 1) was recorded before the versions: RecGetFrameInput states the assumption it fills them by.
+		struct PackedSkinDraw2
+		{
+			PackedSkinDraw draw;
+			std::uint32_t frame;
+			std::uint32_t poseFrame;
+			std::uint32_t morphFrame;
+			float poseBound;
+		};
 #pragma pack(pop)
 
 		PackedInstance Pack(const Instance& a_i)
@@ -551,12 +561,12 @@ namespace RayTracingRT
 			lastInstances_ = std::move(packed);
 			lastInstanceCount_ = count;
 		}
-		a_w.Pod<std::uint8_t>(a_in.skinDraws ? 1 : 0);
+		a_w.Pod<std::uint8_t>(a_in.skinDraws ? 2 : 0);  // (U1-1) 2: with the deformation versions (1: a stream before them)
 		if (a_in.skinDraws) {
-			std::vector<PackedSkinDraw> draws;
+			std::vector<PackedSkinDraw2> draws;
 			draws.reserve(a_in.skinDraws->size());
 			for (const auto& d : *a_in.skinDraws)
-				draws.push_back(Pack(d));
+				draws.push_back(PackedSkinDraw2{ Pack(d), d.frame, d.poseFrame, d.morphFrame, d.poseBound });
 			a_w.Vec(draws);
 		}
 		a_w.Pod<std::uint8_t>(a_in.skinBones ? 1 : 0);
@@ -957,12 +967,52 @@ namespace RayTracingRT
 			}
 			o_in.instances = &io_s.instances;
 		}
-		if (a_r.Pod<std::uint8_t>()) {
-			const auto packed = a_r.Vec<PackedSkinDraw>();
+		if (const std::uint8_t form = a_r.Pod<std::uint8_t>(); form != 0) {
+			// (U1-1) Form 2 carries each draw's deformation version. Form 1 (a stream recorded before the versions) has none, and the replay must
+			// not take such draws as matching without saying so. THE ASSUMPTION, stated to the reader by FrameInput::skinVersionsAssumed (the
+			// Backend logs it, the published table carries the flag, the Receiver Match record a bit):
+			//   - each draw list that differs from the one decoded before it is a new frame (the prepare and the execute input of one frame are
+			//     the same list);
+			//   - a draw that is skinned (not reused) is posed and morphed in that frame;
+			//   - a reused draw holds the pose of the last frame the stream gave bones for its shape, and that pose is taken as STILL: bound 0.
+			//     Exact for the still-pose reuse of a paused game (bit-identical bones); the bone-noise tolerance (47p) lets it be off by its
+			//     1e-4 relative bound, and an off-frame (47q) or culled (47u) reuse cannot be told from a still one in such a stream.
+			std::vector<PackedSkinDraw> packed;
+			std::vector<PackedSkinDraw2> packed2;
+			if (form == 2) {
+				packed2 = a_r.Vec<PackedSkinDraw2>();
+				packed.reserve(packed2.size());
+				for (const auto& p : packed2)
+					packed.push_back(p.draw);
+			} else {
+				packed = a_r.Vec<PackedSkinDraw>();
+				const std::size_t bytes = packed.size() * sizeof(PackedSkinDraw);
+				if (io_s.assumedSkinFrame == 0 || bytes != io_s.assumedSkinDraws.size() || (bytes != 0 && std::memcmp(packed.data(), io_s.assumedSkinDraws.data(), bytes) != 0)) {
+					++io_s.assumedSkinFrame;
+					io_s.assumedSkinDraws.assign(reinterpret_cast<const std::uint8_t*>(packed.data()), reinterpret_cast<const std::uint8_t*>(packed.data()) + bytes);
+				}
+				o_in.skinVersionsAssumed = true;
+			}
 			io_s.skinDraws.assign(packed.size(), SkinDraw{});
 			for (std::size_t i = 0; i < packed.size(); ++i) {
 				const auto& p = packed[i];
 				auto& d = io_s.skinDraws[i];
+				if (form == 2) {
+					d.frame = packed2[i].frame;
+					d.poseFrame = packed2[i].poseFrame;
+					d.morphFrame = packed2[i].morphFrame;
+					d.poseBound = packed2[i].poseBound;
+				} else {
+					d.frame = io_s.assumedSkinFrame;
+					d.morphFrame = io_s.assumedSkinFrame;
+					if (p.reuse == 0) {
+						d.poseFrame = io_s.assumedSkinFrame;
+						io_s.assumedSkinned[p.shape] = io_s.assumedSkinFrame;
+					} else if (const auto last = io_s.assumedSkinned.find(p.shape); last != io_s.assumedSkinned.end()) {
+						d.poseFrame = last->second;
+						d.poseBound = 0.0f;
+					}
+				}
 				d.shape = p.shape;
 				d.x = p.x;
 				d.y = p.y;

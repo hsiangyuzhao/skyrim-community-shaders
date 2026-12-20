@@ -14,6 +14,16 @@
 //   0 triangles = none (a shape without normals, not skinned yet).
 // Lookup from a hit (instance, geometry, primitive): h = table[0]; valid if h.x <= inst < h.x + h.y; e = table[1 + inst - h.x]; valid if
 //   e.x != kNoEntry && geom < e.y; m = table[e.x + geom]; valid if prim < m.y; the record at byte (m.x + prim) x kRecordBytes.
+// (U1-1) Deformation versions, in the same table between the instance entries and the member entries (a reader of the records alone never
+//   meets them: it follows e.x): table[1 + h.y] = (this frame's producer frame, flags: kVersionFlagAssumed); table[2 + h.y] = (the largest
+//   pose bound published this frame as float bits, 0): how far a reader must search; then per character instance in
+//   TLAS order (first version entry, geometries) -- EVERY character instance has one, also an alpha-tested own-BLAS shape and a held merged
+//   BLAS; then per geometry kVersionWords words = (pose frame, morph frame, pose bound as float bits or kVersionNoBound, 0): the frames the
+//   pose and the rest positions (morph) of the geometry AS THE TRACED BLAS HOLDS IT belong to, and for a pose that is not this frame's the
+//   upper bound of any vertex's distance from this frame's pose. Frame 0 = unknown. The one writer of a shape's version is the skinning
+//   dispatch (Backend::RecordSkinning); Backend::PublishedVersion decides what a reader is told.
+// Version lookup from a hit (instance, geometry): h as above; v = table[3 + h.y + inst - h.x]; valid if geom < v.y; the words at entry
+//   v.x + geom x (kVersionWords / 2). Current: both frames equal table[1 + h.y].x (not 0). Bounded: the morph frame current and a bound.
 // Binding: two ranges of the reader's descriptor table at the staged slots Backend::kDynPointCharSurf (records) / kDynPointCharTable (table):
 //   no root DWORD. Null views when not made this frame (reads 0: no character).
 
@@ -29,4 +39,7 @@ namespace CharacterNormalsLayout
 	inline constexpr std::uint32_t kNormalWord[3] = { 0, 1, 2 };  // n0, n1, n2 (octahedral snorm16 x 2)
 	inline constexpr std::uint32_t kFaceNormalWord = 3;           // nf
 	inline constexpr std::uint32_t kHeightsByte = 16;             // the second uint4 (half2 corner heights)
+	inline constexpr std::uint32_t kVersionWords = 4;             // (U1-1) per geometry: pose frame, morph frame, pose bound (float bits), 0
+	inline constexpr std::uint32_t kVersionNoBound = 0xFFFFFFFFu; // (U1-1) no bound for a pose that is not this frame's
+	inline constexpr std::uint32_t kVersionFlagAssumed = 1u;      // (U1-1) the versions are a recording's assumption (BackendRecord), not the producer's
 }

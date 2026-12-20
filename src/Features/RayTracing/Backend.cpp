@@ -6296,7 +6296,8 @@ namespace RayTracingRT
 			if (instanceAttrs)
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
 					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
-			NormalsAlphaInstance();  // (53v) an alpha-tested shape: no record (the receiver probe never commits it)
+			// (53v) an alpha-tested shape: no record (the receiver probe never commits it); (U1-1) its version: its own BLAS's copy
+			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{});
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
 				dbgTable_.push_back(RayProbe::InstanceWord(partClass, RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));
