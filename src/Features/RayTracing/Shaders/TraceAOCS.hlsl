@@ -110,7 +110,7 @@ static const uint kFlagSelfFix = 256u;    // (47h) RTAO: Character Self-Occlusio
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
 static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2 (with kFlagSmoothNormals): offsets along Ns, projection
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
-static const uint kMovingKey = 0x800000u;       // (47n) Backend kMovingInstanceKey: a scene instance that moved since last frame
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kFlagQuarterFar = 4096u;      // (47q) two scales: the far part on one pixel of each 2x2, rotating every frame
 static const uint kFlagBent = 8192u;            // (49a) RT Specular Occlusion: write the bent normal (AOBentOut, see main)
 // (50p) Capture RTAO Frames (only while a capture records this frame; never otherwise): AOBentOut holds the long ray's blocker instead of
@@ -159,14 +159,9 @@ static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) CharacterAt: the probe reaches this far to either side of the pixel (units)
 static const float kSelfGrazeOffset = kRoOldAoGraze;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
-static const uint kSceneMask = 0x01u;
-static const uint kCharacterMasks = 0x06u;
 
 #if defined(RT_ALPHA)
-static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;   // per ray; past it the ray counts as blocked (bounded cost)
-#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {

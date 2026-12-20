@@ -89,11 +89,10 @@ static const uint kOutRtSurfaceRaw = 128u;      // (47q) ... and found a traced 
 static const float kBlockerRange = 4096.0;     // (45k) Output.z = sqrt(t / range), 0 = no blocker
 // The sum over this pixel's rays of the light the moded cut-outs took (1 - their product) on rays nothing blocked; 0 without kFlagSunLayers.
 static float g_sunPartial = 0.0;
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 #if defined(RT_CHARACTERS)
 static const uint kFlagFirstPerson = 4u;             // (45i) player in first person: no character ray for near pixels
-static const uint kSceneMask = 0x01u;                // every instance but characters
 static const uint kCharacterMask = 0x02u;            // the player (Backend::kCharacterMask)
-static const uint kNpcMask = 0x04u;                  // (45l) the other actors (Backend::kNpcMask)
 static const uint kAllCharacters = 0x06u;
 #	define RT_SCENE_MASK kSceneMask
 #else
@@ -193,11 +192,8 @@ float2 WorldNoise(float3 P, float dist)
 // instance ID = 1 + their record. A candidate triangle is kept when the alpha of its texture at
 // the hit (times material and vertex alpha) passes the shape's alpha test, as the game's own
 // Lighting shader decides it. Opaque instances (ID 0) never reach this code.
-static const uint kAlphaTextureSlots = 4096u;    // Backend::kAlphaTextureSlots
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 32u;   // per ray; past it the ray counts as blocked (bounded cost)
 static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
-#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {
@@ -566,7 +562,6 @@ float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)
 // (45l) charMask: which characters the character ray tests (0 = none: no character ray).
 #if (defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)) && !defined(RT_CHARACTERS)  // (S0.4 round 4) Visibility.hlsli is not included here
 static uint g_visBb = 0u;
-static const uint kVisBbSceneRef = 2u;
 #endif
 #if defined(RT_POLICY_SCENE_OFFSET)
 static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay-only: the scene ray's origin shift to the Waechter-Binder offset scale

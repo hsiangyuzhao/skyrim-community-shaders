@@ -50,10 +50,8 @@ static const uint kFlagCharTable = 4u;  // (R2) characters shadow the lights in 
 // filter (VolumetricFogRTVisibilityCS, same id) and the scattering pass average the one-sample estimate. Off (old arm): the four strongest, as before.
 static const uint kFlagRest = 8u;
 static const uint kRestId = 127u;
-static const uint kSourceNoPlayer = 32u; // TracePointLightsCS
-static const uint kCharacterMasks = 0x06u;
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kSunMask = 0xF7u;    // every instance but terrain (TraceShadowsCS RT_SCENE_MASK)
-static const uint kSceneMask = 0x01u;  // every instance but characters (TracePointLightsCS kSceneMask)
 
 #if defined(FOG_LIGHTS)
 struct PLSource
@@ -74,13 +72,6 @@ void CountAdd(uint a_word, uint a_value)
 	if (WaveIsFirstLane() && sum != 0u)
 		FogCount.InterlockedAdd(a_word * 4u, sum);
 }
-static const uint kSourceISL = 1u;
-static const uint kSourceSpot = 8u;
-static const uint kSourceBeam = 16u;
-static const uint kSourceAim = 64u;
-static const uint kSourceRoomBox = 256u;
-#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
-static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
 #endif
 
 #if defined(FOG_WATER)
@@ -93,8 +84,6 @@ RWTexture2D<uint4> WaterOwn : register(u3);
 
 #if defined(RT_ALPHA)
 // As TraceShadowsCS RT_ALPHA (same registers and records).
-static const uint kAlphaTextureSlots = 4096u;
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;  // per ray; past it the ray counts as blocked (the fog is coarse; bounded cost)
 
 struct AlphaInfo

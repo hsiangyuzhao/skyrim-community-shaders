@@ -156,7 +156,6 @@ static bool g_visRayBudget = false;
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies (tools\screplay policy build)
 // The rules word's bits 7 (kVisBbTwin) and 8 (kVisBbSceneRef): g_visBb = (g_visAy >> 7) & 3. Never set by the plugin's RulesWord.
 static uint g_visBb = 0u;
-static const uint kVisBbSceneRef = 2u;  // RT_POLICY_SCENE_OFFSET: the scene ray (only) starts at the Waechter-Binder offset scale
 static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kRoSheetT); bit 7 = copy
 #endif
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay

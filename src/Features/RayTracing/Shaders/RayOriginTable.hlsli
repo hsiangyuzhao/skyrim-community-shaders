@@ -135,6 +135,7 @@ static const float kRoNearStart = 0.05;
 /// (S0.4 replay policy RT_POLICY_SCENE_OFFSET, tools\screplay only) The scene ray's reference start: the Waechter-Binder scale alone (256 ULPs of
 /// the position's magnitude, 2^-23 per unit, no grazing term) along a_N, from a start a_from that production moved a_oldOff along a_N.
 static const float kRoSceneRefPerUnit = 256.0 / 8388608.0;
+static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1): the replay policy that selects RayOriginSceneRef (tools\screplay only)
 #define RayOriginSceneRef(a_from, a_N, a_oldOff, a_dist) RayOriginScene((a_from), (a_N), kRoSceneRefPerUnit * (a_dist) - (a_oldOff))
 
 /// The character ray's start toward a_dir: Visibility.hlsli ReceiverStart (its only definition): kRoRecvSmooth / kRoRecvFlat start where the probe made the

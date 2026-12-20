@@ -169,21 +169,15 @@ float HitOffset(float a_dist)
 }
 static const uint kRoughRecord = 0x2000u;
 static const uint kWaterRecord = 0x400u;  // (53f) ReflectOut bit 10: a water mirror ray
-static const uint kNpcMask = 0x04u;       // Backend::kNpcMask (the player is kCharacterMask 0x02)
-static const uint kSceneMask = 0x01u;
-static const uint kCharacterMasks = 0x06u;
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kTerrainMask = 0x08u;      // Backend::kTerrainMask
 static const uint kTerrainKey = 0x400000u;   // Backend kTerrainInstanceKey
 static const uint kObjectKey = 0x200000u;    // Backend kObjectInstanceKey
-static const uint kMovingKey = 0x800000u;    // Backend kMovingInstanceKey (moved objects)
 static const uint kHitMiss = 0u, kHitStatic = 1u, kHitObject = 2u, kHitCutout = 3u, kHitCharacter = 4u, kHitTerrain = 5u, kHitRangeEnd = 6u;
 static const uint kTraced = 0x80u;
 
 #if defined(RT_ALPHA)
-static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 16u;  // per ray; past it the ray stops (counts as a cut-out hit there: bounded cost)
-#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {

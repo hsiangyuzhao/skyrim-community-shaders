@@ -178,7 +178,7 @@ static const uint kFlagCharCull = 4u;     // the character ray only where the se
 static const uint kFlagSticky = 8u;          // (46g) last frame's sources of the pixel rank x kStickyBonus and pass at half the share cut
 // (46g) Window beam rays cull triangles facing the ray start (the room shell from inside). (47q) Always (Window Beam Culling has been fixed
 // at "Faces Toward the Room" since 47m): the flag (16) and the cull-back flag (32, gone in 47n) are no more.
-static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kFlagRtSurface = 64u;      // (46y) probe whether the visible surface is a traced caster (PLIdx.w bit 7)
 static const uint kFlagWater = 128u;         // (47i) trace the pixel's sources from last frame's water surface too (PLWaterVis)
 static const uint kFlagSunProbe = 256u;      // (47q) with kFlagRtSurface: the sun pass's probe (SunVisibility.w) where it made one ((47r) both variants)
@@ -432,14 +432,8 @@ static const uint kChurnWord = 1u;           // (46g) RayCounter words: [1] pixe
 static const uint kWaterRayWord = 2u;        // (47j) RayCounter word [2]: the rays traced from the water surface (also in [0])
 static const uint kBeamWordBase = 64u;       // ... from 64: per slot, sampled beam cone pixels traced / blocked
 static const uint kCoverageWordBase = 256u;  // (47w) ... from 256: per slot, lit pixels / of which not in the pixel's top K (Backend kPointCoverageBase)
-static const uint kSourceISL = 1u;
 static const uint kSourceNative = 4u;  // (47w) RayTracingPointLights::kSourceNative: holds an engine shadow-map light
-static const uint kSourceSpot = 8u;   // (46c) RayTracingPointLights::kSourceSpot
-static const uint kSourceBeam = 16u;  // (46c) RayTracingPointLights::kSourceBeam
-static const uint kSourceNoPlayer = 32u;  // (46d) RayTracingPointLights::kSourceNoPlayer: the player's own light
-static const uint kSourceAim = 64u;        // (46x) RayTracingPointLights::kSourceAim: Spot.xyz = the ray target (a window spot), beam-like rays
 static const uint kSourceEmitter = 128u;   // (46x) Spot.w = this source's emitter radius
-static const uint kSourceRoomBox = 256u;   // (46x) Spot.xyz (uint bits) = its rooms' box, half floats: pixels outside do not rank it
 // (50a) RayTracingPointLights::kSourceFill: a Soft fill light (Lights Without a Visible Flame), with kSourceEmitter (Spot.w = its emitter
 // radius, up to ~320 units). Its disc is clamped per pixel to kFillDiscFraction x the receiver-light distance: every disc point is then
 // within atan(0.5) = 26.6 degrees of the light's centre seen from the receiver, so a receiver facing the light at N.L >= 0.45 never aims a
@@ -517,10 +511,6 @@ float BeamTan(PLSource a_src, uint a_slot, float3 a_P, uint a_flags, out bool o_
 	}
 	return t;
 }
-static const uint kSceneMask = 0x01u;
-static const uint kCharacterMasks = 0x06u;
-static const uint kNpcMask = 0x04u;  // (46d) the other actors only (Backend::kNpcMask): rays of the player's own lights
-#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 // (46o) Soft window beams: their blocked samples encode sqrt(blocker distance / kBeamBlockerRange) instead of the ratio to the
 // (far away) light; PointDenoiseCS turns it into the penumbra width blocker distance x tan(angle). Same constant there.
 static const float kBeamBlockerRange = 2048.0;
@@ -528,8 +518,6 @@ static const float kBeamBlockerRange = 2048.0;
 #if defined(RT_ALPHA)
 // (46c) Alpha-tested instances (instance ID = 1 + record), as TraceShadowsCS RT_ALPHA: a candidate blocks when the
 // alpha of its texture at the hit passes the shape's test.
-static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 24u;  // per ray; past it the ray counts as blocked (bounded cost)
 static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
 
