@@ -64,7 +64,7 @@ bool SameSurfaceLastFrame(float2 uv, float a_w)
 	const float b = r2.w - a * r3.w;
 	const float wPrev = abs(z - a) > 1e-12 ? b / (z - a) : -1.0;
 #if defined(HR_ONE_RULE)
-	return !(wPrev > 0.0) || wPrev >= a_w - HR_Tolerance(a_w, 0.0, kHRBodyHistory);  // (stage C) nothing nearer than the one test's tolerance
+	return !(wPrev > 0.0) || HR_Accept(wPrev - a_w, HR_Tolerance(a_w, 0.0, kHRBodyNotNearer), kHRBodyNotNearer);  // (stage C) the one test, one-sided: nothing nearer by more than T
 #else
 	return !(wPrev > 0.0) || wPrev >= a_w - (a_w * 0.005 + 1.0);
 #endif

@@ -96,7 +96,7 @@ namespace Util::HistoryRegistry
 	using enum MotionSource;
 	inline constexpr std::array<Info, kRowCount> kRows = { {
 		{ Row::kSun, "RT sun (Penumbra history4 / SIGMA)", "Ray Tracing", Key::kPixel, Policy::kScreen, DenoiseRegistry::Signal::kSun, kNone, kNone,
-			"kHRHistoryRadial; filters kHRPlane + kHREdge; body mark kHRNear, kHRBodyHistory, kHRBodyPlane; trace group fill kHRRtFill + kHREdge, stable normal kHRNear",
+			"kHRHistoryRadial; filters kHRPlane + kHREdge; body mark kHRNear, kHRBodyHistory, kHRBodyPlane, kHRBodyNotNearer; trace group fill kHRRtFill + kHREdge, stable normal kHRNear",
 			"history4Valid / sigmaHistoryValid cleared at the frame start (SIGMA: CLEAR_AND_RESTART)" },
 		{ Row::kPointSlots, "RT point slots (Penumbra v2)", "Ray Tracing", Key::kPixelPerLight, Policy::kScreen, DenoiseRegistry::Signal::kPointSlots, kNone, kNone,
 			"kHRHistoryRadial + kHRPlane; moving receivers kHRClean + kHRCleanPlane; Match kHRMatch; edge weights kHREdge; trace: stable selection kHRHistoryRadial, normal fits kHRNormal60, sun reuse kHRNear", "pointHistoryValid cleared at the frame start" },
@@ -161,7 +161,7 @@ namespace Util::HistoryRegistry
 		{ Row::kRtaoNormalHistory, "RTAO / reflections smooth-normal history (AONormalPrep)", "Ray Tracing", Key::kPixel, Policy::kScreen, std::nullopt, kCameraPlusLastFrameMV,
 			kCameraPlusLastFrameMV, "kHRAoNormalA / kHRAoNormalB (depth + normal 0.1..0.4), ring kHRAoRing; TraceReflectCS reads it with kHRReflectStale", "last frame's depth / normal record dropped at the frame start" },
 		{ Row::kSpatialFilters, "Same-surface neighbour weights without a history", "several", Key::kNone, Policy::kNone, std::nullopt, kNone, kNone,
-			"Screen-Space Shadows edge smoothing kHRSssEdge; Soft Sun Shadows kHRPlane + kHREdge; Subsurface Scattering kHRSssNeighbour, snow SSS kHRSnowSss", "no history" },
+			"Screen-Space Shadows edge smoothing kHRSssEdge; Soft Sun Shadows kHRPlane + kHREdge; Subsurface Scattering kHRSssNeighbour + Burley kHRSssBurleyNormal, snow SSS kHRSnowSss", "no history" },
 		{ Row::kReceiverIdentity, "Shaded fragment against the depth buffer / its record (no history)", "Lighting / Water", Key::kNone, Policy::kNone, std::nullopt, kNone,
 			kNone, "kHRNear (SSPLS, RT point / water records), kHROwnSurface, kHRHairRecord, kHRHairShell", "no history" },
 	} };

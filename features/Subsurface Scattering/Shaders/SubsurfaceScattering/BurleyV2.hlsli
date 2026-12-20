@@ -13,6 +13,9 @@
 #include "Common/SharedData.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/Math.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 // [Per H. Christensen, Brent Burley 2015, "Approximate Reflectance Profiles for Efficient Subsurface Scattering"]
 // https://graphics.pixar.com/library/ApproxBSSRDF/paper.pdf
@@ -187,7 +190,11 @@ float4 BurleyNormalizedSSV2(uint2 DTid, float2 texCoord, uint eyeIndex, float ss
 		float radiusSampledInMM = sqrt(radius * radius + deltaDepth * deltaDepth);
 
 		float3 diffusionProfile = GetBurleyProfile(diffuseMeanFreePath.xyz, s3d, radiusSampledInMM);
+#if defined(HR_ONE_RULE)
+		float normalWeight = HR_Weight(0.0, 1.0, sampleNormalWS, normalWS, kHRSssBurleyNormal);  // (stage C) the one same-surface weight (sqrt half-Lambert)
+#else
 		float normalWeight = sqrt(saturate(dot(sampleNormalWS, normalWS) * 0.5f + 0.5f));
+#endif
 		float3 sampleWeight = (diffusionProfile / pdf) * normalWeight * maskSample;
 
 		colorSum += sampleWeight * sampleColor;
