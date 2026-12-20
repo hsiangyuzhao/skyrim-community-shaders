@@ -251,9 +251,8 @@ groupshared float gsHairDist[64];
 			[branch] if (!(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && (RayOriginInBounds(Ps, C.Spheres[0]) || RayOriginInBounds(Ps, C.Spheres[1])))
 			{
 				// The pixel as every pass sees it (SURFACE_PIXEL_AT: its own point, view direction, depth normal and bounds; nothing of this pass's).
-				g_roPixelPerUnit = C.RenderSize.w;
 				SurfaceProbeNotes notes;
-				g_surfHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), g_recvMask, (hairFlags & kHairSkinMark) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, 0.0, notes, rays);
+				g_surfHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (hairFlags & kHairFirstPerson) != 0u, (g_visAy & kRulesMarks) != 0u, 0.0, notes, rays);  // the frame's marks: ActorMarks, as every pass
 				skin = g_surfHit.valid;
 				recvKey = g_surfHit.surface & 0xFFFFFFu;
 				skinNoAnswer = !g_surfHit.valid && g_surfHit.reason != kSurfNone;  // (U1-3)
@@ -476,7 +475,7 @@ groupshared float gsHairDist[64];
 			donorY |= (vis[k] >= 0.0 ? min(uint(round(saturate(vis[k]) * 62.0)), 62u) : kHairNone) << (6u * k);
 		donorY |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
 		const uint gi = gtid.y * 8u + gtid.x;
-		const bool marksOn = (hairFlags & kHairSkinMark) != 0u;
+		const bool marksOn = (g_visAy & kRulesMarks) != 0u;  // the frame's marks (ActorMarks), as every pass's entry and fill
 		gsHairNa[gi] = uint4(NaIdentity(true, recvKey, g_surfHit.geom), NaMarks(inside ? DepthMask[p] : 0.0, marksOn) | ((write && skin) ? 256u : 0u), donorY);
 		gsHairDist[gi] = tSurface;
 		GroupMemoryBarrierWithGroupSync();
@@ -507,11 +506,16 @@ groupshared float gsHairDist[64];
 		}
 		const uint naCount = WaveActiveCountBits(write && skinNoAnswer);
 		const uint naFilled = WaveActiveCountBits(write && skinNoAnswer && naY != 0u);
+		// (U1-3) A filled skin receiver with lamps at the pixel: its lamp fields stay "none" (above), those lamps fall back to Lighting's own path.
+		const bool ownLamps = (hairFlags & kHairPoints) != 0u && inside && any((uint4(PLIdx[p] * 255.0 + 0.5) & 0x7Fu) != 0u) && uint(PLIdx[p].x * 255.0 + 0.5) != 0xFFu;
+		const uint naLampFallback = WaveActiveCountBits(write && skinNoAnswer && naY != 0u && ownLamps);
 		if (WaveIsFirstLane() && naCount > 0u) {
 			uint previousNa;
 			RayCounter.InterlockedAdd(kHairNoAnswerWord * 4u, naCount, previousNa);
 			RayCounter.InterlockedAdd(kHairFilledWord * 4u, naFilled, previousNa);
 			RayCounter.InterlockedAdd(kHairFallbackWord * 4u, naCount - naFilled, previousNa);
+			if (naLampFallback > 0u)
+				RayCounter.InterlockedAdd(kHairLampFallbackWord * 4u, naLampFallback, previousNa);
 		}
 	}
 #endif

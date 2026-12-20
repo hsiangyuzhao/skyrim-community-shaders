@@ -1661,20 +1661,27 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 // (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., between the coverage words and PL_NEARSKIP's kNearSkipWordBase): [384] pixels
 // of this pass without an answer, [385] the hair pass's skin receivers without one, [386] of them filled from the group, [387] fallen back.
 static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWord = 386u, kHairFallbackWord = 387u;
+// (U1-3) [388] of the hair pass's filled skin receivers, those with lamps traced at the pixel: their lamp fields stay "none" (the donor's
+// slots are another pixel's ranking), so those lamps take Lighting's path without a hair-pass answer: fallen back.
+static const uint kHairLampFallbackWord = 388u;
 #endif
 #if RO_SURFACE_HIT
 // (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
 // fallen back to the engine's mask). Neither is a sample of the gate's filter; at the pixel itself a fallen-back sun has no ray-traced answer
-// (0: no sun term, the gate skips no lamp on it), a filled one its filled value. (The coverage debug views write their class to .y on their
-// frames, read the same way here: those debug frames only.)
+// (0: no sun term, the gate skips no lamp on it), a filled one its filled value. Read only on the frames whose sun output carries the codes
+// (kFlagSunCodes, the C++ sets it as Combine's: a traced sun, not a coverage debug view, whose class owns .y): never a debug class read as a code.
+static const uint kFlagSunCodes = 32u;  // RayTracing.cpp kPointFlagSunCodes (free since 47n)
+static bool g_sunCodes = false;
 bool SunNoSample(float4 a_sun)
 {
+	if (!g_sunCodes)
+		return false;
 	const float c = a_sun.y * 255.0;
 	return abs(c - 128.0) < 0.5 || c > 254.5;
 }
 float SunGateAt(float4 a_sun)
 {
-	return a_sun.y * 255.0 > 254.5 ? 0.0 : a_sun.x;
+	return g_sunCodes && a_sun.y * 255.0 > 254.5 ? 0.0 : a_sun.x;
 }
 #endif
 float FilteredSunVisibility(int2 p, float dist, int2 maxP)
@@ -2136,9 +2143,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 	g_roTracedErr = RayOriginTracedError(dist);
 #if RO_SURFACE_HIT
-	g_roPixelPerUnit = C.RenderSize.w;
 	g_surfHit = SurfaceHitNone();
 	g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
+	g_sunCodes = (flags & kFlagSunCodes) != 0u;  // (U1-3) the sun output carries its no-answer codes this frame
 #endif
 	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12

@@ -210,6 +210,7 @@ namespace
 	constexpr std::uint32_t kPointFlagRtSurface = 64u;  // (46y) TracePointLightsCS: mark traced-caster surfaces for SSPLS
 	constexpr std::uint32_t kPointFlagWater = 128u;     // (47i) TracePointLightsCS: trace the sources from last frame's water too
 	constexpr std::uint32_t kPointFlagSunProbe = 256u;  // (47q) TracePointLightsCS: reuse the sun pass's surface probe (its alpha variant)
+	constexpr std::uint32_t kPointFlagSunCodes = 32u;  // (U1-3) TracePointLightsCS kFlagSunCodes: the sun output carries its no-answer codes (as Combine's kFlagSunCodes)
 	constexpr std::uint32_t kPointFlagCoverage = 512u;  // (47w) TracePointLightsCS: count the engine shadow-map lights' uncovered pixels
 	constexpr std::uint32_t kPointFlagCurvedRanking = 1024u;  // (47x) TracePointLightsCS: wider-fit normal + wrapped facing in the ranking
 	constexpr std::uint32_t kPointFlagCloseContact = 2048u;   // (47x) TracePointLightsCS: character ray TMin 2 units (its kCloseContactTMin)
@@ -4380,6 +4381,14 @@ void RayTracing::RunFrame()
 			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
 			std::memcpy(&input.constants.params[2], &traceFlags, sizeof(float));
 		}
+	}
+	// (U1-3) The sun gate reads the sun output's no-answer codes only on the frames that carry them: a traced sun, not a coverage debug view (its
+	// class owns .y) -- the frames Combine reads them on (kCombineFlagSunCodes).
+	if (input.pointLights && input.sun && !(traceFlags & kFlagCoverage)) {
+		std::uint32_t pointFlags;
+		std::memcpy(&pointFlags, &pointInput.constants.params[2], sizeof(pointFlags));
+		pointFlags |= kPointFlagSunCodes;
+		std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
 	}
 	// (46f) RTAO: its own list right behind the trace, its own fence (the D3D11 queue waits for it in DrawAmbientOcclusion).
 	{

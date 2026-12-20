@@ -932,7 +932,6 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 	uint naState = 0u;      // (U1-3) for such a pixel: kNaFilled from its group, or kNaFallback
 	float naVis = 1.0, naT = 0.0;
 	g_surfHit = SurfaceHitNone();
-	g_roPixelPerUnit = C.RenderSize.w;
 #	endif
 #endif
 	uint extraRaysPx = uint(C.Extra.x);
@@ -1045,8 +1044,8 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 			{
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
-				g_roPixelPerUnit = C.RenderSize.w;
-				const SurfaceHit h = SurfaceHitAt(g_surfPixel, recvMask, marks != 0u, kDbgRecvSearch, notes, recvRays);
+				const SurfaceHit h = SurfaceHitAt(g_surfPixel, (flags & kFlagFirstPerson) != 0u && (g_visAy & kRulesCharTable) != 0u, (g_visAy & kRulesMarks) != 0u, kDbgRecvSearch, notes,
+					recvRays);
 				const bool met = notes.nearAny < 1.0e29;
 				const bool has = h.reason == kSurfValid || h.reason == kSurfAmbiguous;
 				uint clsFlags;

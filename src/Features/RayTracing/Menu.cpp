@@ -1609,8 +1609,8 @@ void RayTracing::DrawDiagnostics()
 						num(rt.sunNoAnswerPerFrame).c_str(), num(rt.sunFilledPerFrame).c_str(), num(rt.sunFallbackPerFrame).c_str(),
 						sunRoute == DenoiserMode::Sigma ? "SIGMA" : "DLSS RR", sunExternal ? num(rt.sunFilledPerFrame).c_str() : "0", num(rt.pointNoAnswerPerFrame).c_str(),
 						num(na[0]).c_str(), num(na[1]).c_str());
-					ImGui::Text("    remainder filled %s, fallen back %s), hair-pass skin %s (filled %s, fallen back %s), RTAO %s (filled %s, fallen back %s),",
-						num(na[6]).c_str(), num(na[7]).c_str(), num(rt.hairNoAnswerPerFrame).c_str(), num(rt.hairFilledPerFrame).c_str(),
+					ImGui::Text("    remainder filled %s, fallen back %s), hair-pass skin %s (filled %s, of them lamp fields fallen back %s; fallen back %s), RTAO %s (filled %s, fallen back %s),",
+						num(na[6]).c_str(), num(na[7]).c_str(), num(rt.hairNoAnswerPerFrame).c_str(), num(rt.hairFilledPerFrame).c_str(), num(rt.hairLampFallbackPerFrame).c_str(),
 						num(rt.hairFallbackPerFrame).c_str(), num(rt.aoNoAnswerPerFrame).c_str(), num(na[2]).c_str(), num(na[3]).c_str());
 					ImGui::Text("    reflections %s (filled %s, fallen back %s; filled into REBLUR %s)", num(rt.reflectNoAnswerPerFrame).c_str(), num(na[4]).c_str(),
 						num(na[5]).c_str(), reblur ? num(na[4]).c_str() : "0");
@@ -1618,6 +1618,9 @@ void RayTracing::DrawDiagnostics()
 						ImGui::Text("No answer: a character pixel whose traced surface the receiving-surface entry could not tell (missed, ambiguous, stale pose).");
 						ImGui::Text("Nothing is traced there. Filled: taken from a valid neighbour on the same surface (same marks, same depth plane).");
 						ImGui::Text("Fallen back: no such neighbour; the channel's answer without ray tracing (shadow map, SSGI AO, screen reflections).");
+						ImGui::Text("Reflections: filled / fallen back count only the pixels that need a ray-traced reflection (not those the screen reflection answers");
+						ImGui::Text("  or out of its roughness range), so there no answer >= filled + fallen back. Hair-pass skin: a filled receiver keeps its lamp fields empty (another pixel's lamps),");
+						ImGui::Text("  so its lamps take Lighting's own path: counted as lamp fields fallen back.");
 						ImGui::Text("Filled into SIGMA / DLSS RR / REBLUR: filled values those denoisers accumulate (their own history).");
 						ImGui::Text("The reflections count only pixels whose screen-space reflection needed the ray-traced one.");
 					}

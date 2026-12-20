@@ -359,9 +359,40 @@ namespace
 		a_p.count = false;
 	}
 
+	/// (U1-3, contract "character RT shadow" U1-3) The no-answer fill's bindings, added to every plan after the oracle (PointV2Plan.h): the main
+	/// pass's u11 counter (kNaCounter), the trace's raw PLVis at the Stab pass's t8 and the Fix pass's t6 (RayTracing/PointNoAnswer.hlsli).
+	/// Normalised away on the new side; returns false when a plan lacks one of them (the fill must run on every chain).
+	bool NormaliseNoAnswer(Plan& a_p)
+	{
+		bool ok = true;
+		for (auto& pass : a_p.passes) {
+			if (pass.shader == Shader::kMain) {
+				ok = ok && pass.uavCount == 12 && pass.uav[11] == Res::kNaCounter;
+				if (pass.uav[11] == Res::kNaCounter) {
+					pass.uav[11] = Res::kNone;
+					pass.uavCount = pass.uav[10] == Res::kRadius ? 11 : (pass.uav[8] == Res::kCleanCounter ? 9 : 8);  // the count before (U1-3)
+				}
+			} else if (pass.shader == Shader::kStab) {
+				ok = ok && pass.srvCount == 9 && pass.srv[8] == Res::kPLVis;
+				if (pass.srv[8] == Res::kPLVis) {
+					pass.srv[8] = Res::kNone;
+					pass.srvCount = pass.srv[7] == Res::kRadius ? 8 : 7;
+				}
+			} else if (pass.shader == Shader::kFix) {
+				ok = ok && pass.srvCount == 7 && pass.srv[6] == Res::kPLVis;
+				if (pass.srv[6] == Res::kPLVis) {
+					pass.srv[6] = Res::kNone;
+					pass.srvCount = 6;
+				}
+			}
+		}
+		return ok;
+	}
+
 	std::string Diff(const Plan& a_old, const Plan& a_new)
 	{
 		Plan o = a_old, n = a_new;
+		const bool noAnswerBound = NormaliseNoAnswer(n);
 		NormaliseCount(o);
 		NormaliseCount(n);
 		auto flag = [](const char* a_name, bool a_a, bool a_b) { return a_a != a_b ? std::string(a_name) + " " : std::string(); };
@@ -372,6 +403,8 @@ namespace
 		                flag("lenHistory", o.lenHistory, n.lenHistory) + flag("remLds", o.remLds, n.remLds);
 		if (o.switchFlags != n.switchFlags)
 			d += "switchFlags ";
+		if (!noAnswerBound)
+			d += "noAnswerBindings ";  // (U1-3)
 		if (o.passes.size() != n.passes.size())
 			return d + "passCount";
 		for (std::size_t i = 0; i < o.passes.size(); ++i) {

@@ -993,7 +993,7 @@ namespace RayTracingRT
 		// RTAO (its word 1), the reflections (their word 9). The D3D11 consumers count their own fills (RayTracing::NaCounterValues).
 		std::int64_t sunNoAnswerPerFrame = -1, sunFilledPerFrame = -1, sunFallbackPerFrame = -1;
 		std::int64_t pointNoAnswerPerFrame = -1;
-		std::int64_t hairNoAnswerPerFrame = -1, hairFilledPerFrame = -1, hairFallbackPerFrame = -1;
+		std::int64_t hairNoAnswerPerFrame = -1, hairFilledPerFrame = -1, hairFallbackPerFrame = -1, hairLampFallbackPerFrame = -1;  // (word 388: filled, lamp fields fallen back)
 		std::int64_t aoNoAnswerPerFrame = -1, reflectNoAnswerPerFrame = -1;
 		std::int64_t ayBodyPixelsPerFrame = -1, ayAddedPixelsPerFrame = -1;  // (53ay) words 10 / 11: body receivers, of which found by this frame's probe alone
 		std::int64_t azHairBudgetRaysPerFrame = -1, azPointBudgetPerFrame = -1, azUnreadablePerFrame = -1;  // (53az) words 12 / 13 / 14
@@ -3397,12 +3397,13 @@ namespace RayTracingRT
 		// (46g) Counter words (TracePointLightsCS RayCounter): [0] rays, [1] pixels whose top-K source set changed, from
 		// kPointBeamBase per slot: sampled cone pixels traced / blocked of a window beam. The whole block is read back per context.
 		// (47w) From kPointCoverageBase per slot: an engine shadow-map light's lit pixels / of which not in the pixel's top K.
-		static constexpr std::uint32_t kPointCounterWords = 388, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
+		static constexpr std::uint32_t kPointCounterWords = 389, kPointBeamBase = 64, kPointBeamSlots = 64, kPointCoverageBase = 256;
 		static constexpr std::uint32_t kReflectReadWords = 10;  // (S3.1a C5) the reflection counter words read back per submission: 0 and 1 - 8; (U1-3) 9 no answer
 		static constexpr std::uint32_t kPointNoAnswerWord = 384, kHairNoAnswerWord = 385, kHairFilledWord = 386, kHairFallbackWord = 387;  // (U1-3) TracePointLightsCS / TraceHairCS
+		static constexpr std::uint32_t kHairLampFallbackWord = 388;  // (U1-3) TraceHairCS: filled skin receivers whose lamp fields stay "none" (fallen back)
 		static constexpr std::uint32_t kAOReadWords = 2;  // (U1-3) the RTAO counter words read back per submission: 0 rays, 1 no-answer pixels
 		static constexpr std::uint32_t kSunReadWords = 4;  // (U1-3) the sun counter (TraceShadowsCS u3): 0 no-answer pixels, 1 filled, 2 fallen back, 3 unused
-		static_assert(kHairFallbackWord < kPointCounterWords);
+		static_assert(kHairLampFallbackWord < kPointCounterWords);
 		// (50i) PL_NEARSKIP's per-pixel words start here in its larger copy of the counter (TracePointLightsCS kNearSkipWordBase): the words before it
 		// are copied in and back; (U1-3) the no-answer words 384 - 387 stay in the real counter (the PL_NEARSKIP variants do not count them).
 		static constexpr std::uint32_t kPointNearSkipBase = 384;

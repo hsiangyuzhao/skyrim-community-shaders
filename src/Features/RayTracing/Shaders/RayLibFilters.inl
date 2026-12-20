@@ -1279,30 +1279,7 @@
 		const float t = q.CandidateTriangleRayT();
 		const float d = t - a_window;  // from the pixel's own point along the probe (behind it: positive)
 		const uint id = q.CandidateInstanceID();
-#if defined(RT_ALPHA) && defined(SURF_HAIR_LAYERS)
-		// (R3) The dropped draw copy is its kept copy's triangles at the same distance (spec-r3-r5 section 2.2): never the receiver.
-		if (g_visLayersOn && id != 0u && (AlphaInfos[id - 1u].Flags & kAlphaFlagHair) != 0u && (AlphaInfos[id - 1u].Flags & kAlphaModeMask) != 0u &&
-			(AlphaInfos[id - 1u].Flags & kAlphaFlagDrop) != 0u) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-			continue;
-		}
-#endif
-		// Is it drawn at this pixel (a cut-out: its raster alpha test at the pixel's footprint)?
-#if defined(RECV_CUT_SOLID)  // the sun without RT_ALPHA: the scene takes cut-outs as solid, so does the receiver
-		bool drawn = true;
-#else
-		bool drawn = id == 0u;
-#endif
-#if defined(RT_ALPHA)
-		[branch] if (id != 0u)
-		{
-			drawn = SurfaceDrawn(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint);  // SurfaceHit.hlsli: the same test in every pass
-		}
-#endif
-		if (!drawn) {
-			DBG_CAND(q, kVerdictRejected, kRuleAlpha);
-			continue;
-		}
+		// Every candidate counts, cut-out or opaque, in every pass and variant: no alpha test, no layer rule (SurfaceHit.hlsli: one rule).
 		const uint3 tri = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
 		// The diagnostics' note: the nearest drawn character surface of the whole searched interval, accepted or not.
 		if (abs(d) < abs(io_s.nearAny)) {

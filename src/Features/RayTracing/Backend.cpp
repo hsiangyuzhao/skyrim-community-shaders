@@ -5129,6 +5129,7 @@ namespace RayTracingRT
 				stats_.hairNoAnswerPerFrame = perFrame(kHairNoAnswerWord);
 				stats_.hairFilledPerFrame = perFrame(kHairFilledWord);
 				stats_.hairFallbackPerFrame = perFrame(kHairFallbackWord);
+				stats_.hairLampFallbackPerFrame = perFrame(kHairLampFallbackWord);
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;

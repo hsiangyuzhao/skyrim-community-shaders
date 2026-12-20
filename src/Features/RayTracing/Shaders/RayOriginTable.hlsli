@@ -92,9 +92,6 @@ static const float kRoProbeReach = 4.0;
 static const float kRoMinFacing = 1.0 / 64.0;
 #define RayOriginProjectionError(a_r, a_cos) ((a_r) * kRoDepthSteps * sqrt(saturate(1.0 - (a_cos) * (a_cos))) / max((a_cos), kRoMinFacing))
 #define RayOriginSurfaceTolerance(a_depthErr, a_projErr, a_tracedErr, a_deform) ((a_depthErr) + (a_projErr) + (a_tracedErr) + (a_deform))
-// The pixel's footprint at the receiver (the cut-out test's mip: is the card drawn at this pixel?): one row for every pass.
-static const float kRoRecvPixels = 2.0;
-#define RayOriginReceiverFootprint(a_dist, a_pixelPerUnit) ((a_dist) * (a_pixelPerUnit) * kRoRecvPixels)
 #endif
 
 // The receiver's kind (Visibility.hlsli BodyRecv.smooth; the AO, hair and reflection passes take the same kinds).
@@ -110,8 +107,6 @@ static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 // nothing from such a pixel: it is a missing sample, filled from a valid neighbour on its surface or, without one, left to its channel's answer
 // without ray tracing (package/Shaders/Common/NoAnswerFill.hlsli). No TMin stands in for the missing surface.
 static const uint kRoRecvNoAnswer = 6u;
-// The pixel's size per unit of distance (the kernel's 1 / render height), set once in a kernel's main before the entry (RayOriginReceiverFootprint).
-static float g_roPixelPerUnit = 0.0;
 // The entry is asked where the pixel lies inside a character's bounds (camera-relative xyz, radius; 0 = none) grown by this margin: the same in
 // every pass (the sun's kSunBodyMargin and the lamps' kClothBoundsMargin are this value), so that no pass asks where another does not.
 static const float kRoRecvBoundsMargin = 8.0;

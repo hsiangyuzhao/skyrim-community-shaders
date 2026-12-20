@@ -5,8 +5,7 @@
 //
 // The includer declares before including: RaytracingAccelerationStructure Scene; ByteAddressBuffer CharSurface / CharSurfaceTable (the character
 // surface records and table with the deformation versions: Backend kDynPointCharSurf / kDynPointCharTable); RayLib.hlsli and RayOrigin.hlsli
-// (the table); with RT_ALPHA RL_AlphaCoverage (RayLibAlpha.hlsli). Optional: SURF_HAIR_LAYERS (Visibility.hlsli: the moded hair layers' rule),
-// DBG_CAND (the debug variants' candidate hook; empty otherwise).
+// (the table); RayLibConstants.hlsli (the character masks); DepthMask, PositionAt and C.RenderSize (SURFACE_PIXEL_AT). Optional: DBG_CAND (the debug variants' candidate hook; empty otherwise).
 #include "CharacterNormals.hlsli"
 #ifndef DBG_CAND
 #	define DBG_CAND(q, verdict, rule)
@@ -14,7 +13,13 @@
 
 // ---- (U1-2 / U1-3) The receiving surface: THE entry of every pass that asks which traced character surface a pixel shows (the sun, the lamps and
 // their remainder, the hair pass, AO, the reflections). One probe (SurfaceHitProbe), one tolerance (RayOriginSurfaceTolerance: an error interval),
-// one footprint (RayOriginReceiverFootprint), one drawn test (SurfaceDrawn), one answer: the surface record below, valid or not, with the reason.
+// one answer: the surface record below, valid or not, with the reason. The SAME rule for every pass and every new-rule variant:
+// the entry reads nothing but the pixel (SURFACE_PIXEL_AT: the depth buffer's point, normal, bounds and marks) and two facts of the frame the
+// C++ gives every pass alike (first person, the marks valid: ActorMarks); no pass, route, variant or caller policy selects another rule. In
+// particular no alpha test: a cut-out candidate counts as an opaque one, whether it is the pixel's surface rests on the error interval alone
+// (the variants without RT_ALPHA have no alpha data, the 256 x 256 copies cannot resolve the raster's mip, and a pass that tests where another
+// cannot gives the pixel another receiver: the contract's blocking condition), and no hair-layer rule (a dropped draw copy is its kept copy's
+// triangles at the same point: one physical point, the smallest identity names it in every pass; the hair layers' own pairing is U4 / U5's).
 // (U1-3) A record invalid for any reason but kSurfNone is NO ANSWER: its pass traces nothing from the pixel and writes its channel's no-answer
 // code; the pixel is a missing sample, filled from a valid neighbour on its surface or left to the channel's answer without ray tracing
 // (package/Shaders/Common/NoAnswerFill.hlsli). Never a ray with a longer TMin.
@@ -79,54 +84,6 @@ SurfaceHit SurfaceHitNone()
 	return h;
 }
 
-#if defined(RT_ALPHA)
-/// Is a cut-out candidate (alpha record a_id, not 0) drawn at the pixel? Its raster alpha test (NiAlphaProperty: the threshold and comparison in the
-/// record's flags) on the coverage at the pixel's own footprint mip, with no texel floor: the mip the rasteriser draws it with. One function for
-/// every pass (the passes' own cut-out tests pick their mips by their own rules: the sun's fine mips, the lamps' texel floor), so the same
-/// candidate is the receiver in all of them or in none. A record that cannot be read is drawn (solid), as in the passes' own tests.
-bool SurfaceDrawn(uint a_id, uint a_prim, float2 a_bary, float a_footprint)
-{
-	const AlphaInfo info = AlphaInfos[a_id - 1u];
-	if (a_prim >= info.Triangles)
-		return true;
-	[branch] if ((info.Flags & (kRLAlphaR7 | kRLAlphaR7Character)) == (kRLAlphaR7 | kRLAlphaR7Character))
-	{
-		return RL_AlphaBlocksR7(info, a_prim, a_bary, a_footprint);  // (R7) a fur shell: never drawn / solid
-	}
-	const uint base = info.UvBase + a_prim * 2u;
-	const uint2 c0 = AlphaUVs[base];
-	const uint2 c1 = AlphaUVs[base + 1u];
-	const float w0 = 1.0 - a_bary.x - a_bary.y;
-	float2 uv = UnpackTexcoord(c0.x) * w0 + UnpackTexcoord(c0.y) * a_bary.x + UnpackTexcoord(c1.x) * a_bary.y;
-	const float3 cornerAlpha = float3(uint3(c1.y, c1.y >> 8u, c1.y >> 16u) & 0xFFu) / 255.0;
-	const float vertexAlpha = cornerAlpha.x * w0 + cornerAlpha.y * a_bary.x + cornerAlpha.z * a_bary.y;
-	uv = uv * info.UvTransform.zw + info.UvTransform.xy;
-	if (!all(isfinite(uv)))
-		return true;
-	const float footprintUV = max(a_footprint, 1e-3) / kAlphaTextureWorld;
-	float alpha;
-	[branch] if (info.Texture & kAlphaFallbackBit)
-	{
-		// (U1-3) The copy holds the texture at 256 x 256 (Backend's alpha copies of the textures D3D12 cannot open). Where the raster samples the
-		// texture finer than that -- its mip (the full texture's rule below) under the copy's finest, log2(TextureSize / 256) -- the copy averages
-		// the texels the raster tests one by one: a lace or a net reads as one grey there and fails the test exactly where the raster drew it (the
-		// replays' no-answer pixels on such equipment: the rejected candidate at the pixel, its copy alpha 0.2 - 0.3 under the threshold). The test
-		// cannot be decided at this pixel: the candidate is drawn, as every cut-out of the variants without RT_ALPHA (RECV_CUT_SOLID); whether it
-		// is the pixel's surface rests on the tolerance alone, as for an opaque one.
-		if (log2(info.TextureSize * footprintUV) + 0.5 < log2(max(info.TextureSize, 1.0) / 256.0))
-			return true;
-		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), clamp(log2(256.0 * footprintUV) + 0.5, 0.0, 4.0));  // the 256 x 256 copy (5 mips)
-	}
-	else
-	{
-		alpha = AlphaTextures[NonUniformResourceIndex(info.Texture)].SampleLevel(AlphaSampler, uv, clamp(log2(info.TextureSize * footprintUV) + 0.5, 0.0, max(info.TextureLevels - 1.0, 0.0))).a;
-	}
-	const float coverage = alpha * info.AlphaScale * vertexAlpha;
-	const float raster = float((info.Flags >> 8u) & 0xFFu) * (1.0 / 255.0);
-	return (info.Flags & 2u) != 0u ? coverage > raster : coverage >= raster;  // 2: the raster test is "greater" (Backend kAlphaFlagGreater)
-}
-#endif
-
 /// The surface record's normals of a character triangle: the geometric normal of the triangle the BLAS holds (the record is made from the same
 /// skinned vertices) and the interpolated vertex normal. False: no record.
 bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ng, out float3 o_ns)
@@ -145,16 +102,17 @@ bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out 
 }
 
 // The pixel as the entry sees it: its point, view direction, depth normal (the probe's fall-back direction at silhouettes), distance, the depth and
-// traced error bounds and the cut-out test's footprint. Made by ONE function from the depth buffer's values (SURFACE_PIXEL_AT), every value
+// traced error bounds and its two mark bits. Made by ONE function from the depth buffer's values (SURFACE_PIXEL_AT), every value
 // precise: each pass compiles this into its own kernel, and a contraction or reassociation there rounds the normal or a bound differently, which
 // at the error interval's edge gives the same pixel another receiver in another pass. The entry reads nothing of the pass's own state.
 struct SurfacePixel
 {
 	float3 P, V, Nd;
-	float dist, depthErr, tracedErr, footprint;
+	float dist, depthErr, tracedErr;
+	uint marks;  // the depth buffer's two mark bits at the pixel (PrepareCS: skin, actor); read only where the frame's marks are valid
 };
 SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, float a_dr, float a_du, float a_dd, float3 a_PL, float3 a_PR, float3 a_PU,
-	float3 a_PD, float a_pixelPerUnit)
+	float3 a_PD, uint a_marks)
 {
 	precise float3 P = a_P;
 	precise float dist = length(P);
@@ -162,7 +120,6 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 	precise float3 Nd = RtDepthNormal(P, a_d, a_dl, a_dr, a_du, a_dd, a_PL, a_PR, a_PU, a_PD, V, kRtNormalFlip);  // Common/SurfaceNormal.hlsli
 	precise float depthErr = RayOriginDepthError(dist, length(a_P0));
 	precise float tracedErr = RayOriginTracedError(dist);
-	precise float footprint = RayOriginReceiverFootprint(dist, a_pixelPerUnit);
 	SurfacePixel s;
 	s.P = P;
 	s.V = V;
@@ -170,11 +127,10 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 	s.dist = dist;
 	s.depthErr = depthErr;
 	s.tracedErr = tracedErr;
-	s.footprint = footprint;
+	s.marks = a_marks & 3u;
 	return s;
 }
-/// The pixel a_p (a_d: its depth-buffer value) for the entry, in the includer's own frame (its PositionAt, DepthMask, render size and
-/// g_roPixelPerUnit): the neighbours per axis as every pass takes them (the depth normal's rule, SurfaceNormal.hlsli).
+/// The pixel a_p (a_d: its depth-buffer value) for the entry, in the includer's own frame (its PositionAt, DepthMask and render size): the neighbours per axis as every pass takes them (the depth normal's rule, SurfaceNormal.hlsli).
 #define SURFACE_PIXEL_AT(a_p, a_d) \
 	SurfacePixelOf(PositionAt(a_p, a_d), PositionAt(a_p, 0.0), a_d, abs(DepthMask[int2(max((a_p).x - 1, 0), (a_p).y)]), \
 		abs(DepthMask[int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y)]), abs(DepthMask[int2((a_p).x, max((a_p).y - 1, 0))]), \
@@ -183,14 +139,14 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 		PositionAt(int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y), abs(DepthMask[int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y)])), \
 		PositionAt(int2((a_p).x, max((a_p).y - 1, 0)), abs(DepthMask[int2((a_p).x, max((a_p).y - 1, 0))])), \
 		PositionAt(int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1)), abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))])), \
-		g_roPixelPerUnit)
+		asuint(DepthMask[a_p]))
 
 // One probe through the pixel's point: origin = the point moved a_window back along the probe, so a candidate at t lies t - a_window from the point.
 // a_window: the searched interval's half width (the tolerance and the largest deformation bound; the diagnostics search wider and only note).
 // a_tol: the acceptance of a geometry of this frame's version; a_err: the traced error (two candidates within twice of it are one point).
 #define RL_ROW kChar
 #define RL_FILTER RL_F_SURFACE
-#define RL_SIGNATURE bool SurfaceHitProbe(float3 origin, float3 dir, uint a_mask, float a_window, float a_tol, float a_err, float a_footprint, inout SurfaceHit io_h, \
+#define RL_SIGNATURE bool SurfaceHitProbe(float3 origin, float3 dir, uint a_mask, float a_window, float a_tol, float a_err, inout SurfaceHit io_h, \
 	inout SurfaceProbeNotes io_s)
 #define RL_ORIGIN origin
 #define RL_DIR dir
@@ -201,12 +157,16 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 #include "RayLibTrace.inl"
 
 /// THE receiving surface at a pixel. a_px: the pixel (SURFACE_PIXEL_AT: its point, view direction, depth normal -- the match's fall-back probe
-/// direction at silhouettes, nothing else --, bounds and footprint); a_marked: a mark names the pixel a character's. a_search: 0, or the
-/// diagnostics' wider search interval (acceptance is the tolerance's alone).
-SurfaceHit SurfaceHitAt(SurfacePixel a_px, uint a_mask, bool a_marked, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
+/// direction at silhouettes, nothing else --, bounds and marks); a_firstPerson: the frame is first person with the character table (the
+/// hidden third-person body is no receiver); a_marksValid: the depth buffer's marks are this frame's (RayTracing::ActorMarks, the same bit in
+/// every pass). a_search: 0, or the diagnostics' wider search interval (acceptance is the tolerance's alone).
+SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
 {
 	const float3 P = a_px.P, V = a_px.V, Nd = a_px.Nd;
-	const float dist = a_px.dist, a_footprint = a_px.footprint;
+	const float dist = a_px.dist;
+	// The characters asked: in first person the hidden third-person body is never a receiver (R2), else every character.
+	const uint a_mask = a_firstPerson ? kNpcMask : kCharacterMasks;
+	const bool a_marked = a_marksValid && a_px.marks != 0u;
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
@@ -217,11 +177,11 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, uint a_mask, bool a_marked, float a_s
 	// The largest deformation bound of this frame's character geometry widens the search (the acceptance stays each candidate's own).
 	precise float window = max(tol + CharVersionBoundMax(), a_search);
 	rays += 1u;
-	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, a_footprint, h, o_notes);
+	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, h, o_notes);
 	[branch] if (!found)
 	{
 		rays += 1u;
-		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, a_px.tracedErr, a_footprint, h, o_notes);
+		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, a_px.tracedErr, h, o_notes);
 		h.flags |= found ? kSurfNormalProbe : 0u;
 	}
 	[branch] if (!found)

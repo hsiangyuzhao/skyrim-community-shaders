@@ -662,8 +662,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				[branch] if (RayOriginInBounds(P, C.Spheres[0]) || RayOriginInBounds(P, C.Spheres[1]))
 				{
 					SurfaceProbeNotes notes;
-					g_roPixelPerUnit = C.RenderSize.w;
-					const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), g_aoCharMask, marked, 0.0, notes, rays);  // the pixel as every pass sees it
+					const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), firstPerson, (flags & kFlagActorMarks) != 0u, 0.0, notes, rays);  // the pixel as every pass sees it
 					self.valid = h.valid;
 					self.owner = h.surface & 0xFFFFFFu;
 					self.outerFront = (h.surface & kSurfFront) != 0u;

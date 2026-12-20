@@ -1017,7 +1017,6 @@ bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, 
 #if RO_SURFACE_HIT
 // (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt): its own file, so that every pass includes the same one (this library for the sun
 // and the lamps; TraceAOCS and TraceReflectCS directly).
-#	define SURF_HAIR_LAYERS  // the moded hair layers' dropped draw copy is never the receiver (g_visLayersOn, this library's)
 #	include "SurfaceHit.hlsli"
 #endif
 
@@ -1128,7 +1127,7 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 }
 
 /// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
-/// the pixel shows. a_footprint: the table-off arm's own (the entry takes RayOriginReceiverFootprint, the same in every pass).
+/// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and the frame's facts).
 BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
 {
 	[branch] if ((g_visAy & kRulesCharTable) == 0u)
@@ -1137,7 +1136,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 		return ReceiverAtTableOff(P, V, N, dist, a_mask, a_footprint, a_marked, rays);  // (contract E2)
 	}
 	SurfaceProbeNotes notes;
-	g_surfHit = SurfaceHitAt(g_surfPixel, a_mask, a_marked, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT)
+	g_surfHit = SurfaceHitAt(g_surfPixel, (a_mask & kPlayerMask) == 0u, (g_visAy & kRulesMarks) != 0u, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT)
 	return ReceiverFromSurface(g_surfHit, V, N);
 }
 #endif

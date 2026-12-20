@@ -816,11 +816,9 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			SurfaceHit naHit = SurfaceHitNone();
 			[branch] if (naAsked)
 			{
-				g_roPixelPerUnit = C.RenderSize.w;
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
-				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
-				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks, marked, 0.0, notes,
+				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u, (flags & kFlagActorMarks) != 0u, 0.0, notes,
 					recvRays);  // the pixel as every pass sees it
 			}
 			reflectNoAnswer = naAsked && !naHit.valid && naHit.reason != kSurfNone && !(naViewModel && naHit.reason == kSurfMissed);
