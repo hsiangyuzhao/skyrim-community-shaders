@@ -2076,7 +2076,7 @@ void RayTracing::SetCharacterProbe(RayTracingRT::FrameInput& a_input, bool a_cha
 	// (53p) Only for the view and only with characters in the scene (the probe needs the character pipeline). The constants: the
 	// sun shader's view-ray probe (kFlagCoverage) with the character classes (kFlagCharDebug), no sun rays (kFlagSunOff); bias as outdoors.
 	// (53z) "Characters: RT Geometry" too: its primary rays run in the sun shader's debug variant (the probe frame then carries them).
-	if ((debugView != DebugView::CharVsScreen && debugView != DebugView::CharRtGeometry) || !a_characters)
+	if ((debugView != DebugView::CharVsScreen && !CharRecordView()) || !a_characters)
 		return;
 	a_input.charProbe = true;
 	a_input.constants.toSun[0] = 0.0f;
@@ -5162,7 +5162,7 @@ void RayTracing::DrawDebugOverlay()
 	// (46f) RTAO's views (Raw / Filtered / the split line) wrote debugColor this frame, whatever the shadow view.
 	if (!(RtWanted() && (aoDebugDrawn || reflectDebugDrawn))) {  // (48a) or the reflection rays' view
 		// (53z) The two character diagnostics draw late (DrawLateCharacterOverlay): nothing of theirs here.
-		if (!RtWanted() || debugView == DebugView::Off || BlockerRecordView() || debugView == DebugView::CharRtGeometry || !combinedThisFrame ||
+		if (!RtWanted() || debugView == DebugView::Off || BlockerRecordView() || CharRecordView() || !combinedThisFrame ||
 			lastOverlayFrame + 1 != frameIndex)
 			return;
 		// (46c) Indoors only the point-light views have content (nothing of the sun was traced or combined).
@@ -5241,7 +5241,7 @@ namespace
 
 bool RayTracing::DebugToolsWanted() const
 {
-	return BlockerRecordView() || debugView == DebugView::CharRtGeometry || rayProbeEnabled;  // (54e) + Deciding Family
+	return BlockerRecordView() || CharRecordView() || rayProbeEnabled;  // (54e) + Deciding Family
 }
 
 void RayTracing::RequestRayProbe()
@@ -5271,6 +5271,9 @@ void RayTracing::FillDebugTools(RayTracingRT::FrameInput& a_input)
 	} else if (debugView == DebugView::CharRtGeometry) {
 		view = RayProbe::kViewGeometry;
 		filter = static_cast<std::uint32_t>(std::clamp(dbgGeometryClass, 0, static_cast<int>(RayProbe::kPartPhysics)));
+	} else if (debugView == DebugView::CharReceiver) {  // (U1-2) the sun trace's debug variant writes the record
+		view = RayProbe::kViewReceiver;
+		light = RayProbe::kLightSun;
 	}
 	const bool probe = rayProbeEnabled && rayProbeRequested.load() && !rayProbeWaiting && !backend.ProbeInFlight() && a_input.renderWidth > 0 &&
 	                   a_input.renderHeight > 0;
@@ -5390,7 +5393,7 @@ void RayTracing::DrawLateCharacterOverlay()
 	PollRayProbe();
 	if (!loaded || !globals::state)
 		return;
-	const bool view = (BlockerRecordView() || debugView == DebugView::CharRtGeometry) && dbgPixelFrame == globals::state->frameCount &&
+	const bool view = (BlockerRecordView() || CharRecordView()) && dbgPixelFrame == globals::state->frameCount &&
 	                  backend.DebugPixelSRV() != nullptr;
 	const bool crosshair = rayProbeEnabled;
 	if (!view && !crosshair)
@@ -5411,7 +5414,7 @@ void RayTracing::DrawLateCharacterOverlay()
 	std::copy_n(dbgSpheres, 8, cb.Spheres);
 	cb.Size[0] = static_cast<std::uint32_t>(renderSize.x);
 	cb.Size[1] = static_cast<std::uint32_t>(renderSize.y);
-	cb.Size[2] = view ? (debugView == DebugView::CharFamily && dbgPixelView == RayProbe::kViewBlockers ? 3u : dbgPixelView) : 0u;  // (54e) 3 = Deciding Family (OverlayCS)
+	cb.Size[2] = view ? (debugView == DebugView::CharFamily && dbgPixelView == RayProbe::kViewBlockers ? 3u : (dbgPixelView == RayProbe::kViewReceiver ? 4u : dbgPixelView)) : 0u;  // (54e) 3 = Deciding Family; (U1-2) 4 = Receiver Match (OverlayCS)
 	cb.Size[3] = crosshair ? 1u : 0u;
 	cb.Params[0] = debugView == DebugView::CharRtGeometry ? static_cast<std::uint32_t>(std::clamp(dbgGeometryClass, 0, 15)) : 0u;
 	dbgOverlayCB->Update(cb);

@@ -886,7 +886,7 @@ void RayTracing::DrawDiagnostics()
 		const char* views[] = { "Off", "Shadow Source", "RT vs Shadow Map", "BLAS Coverage", "Raw RT Visibility", "RT Hit vs Depth", "Penumbra Radius",
 			"History Length", "Adaptive Rays", "SSS: RT Casters", "Distance Quality", "Character Rays", "Point Lights: Candidates", "Point Lights: Traced Lights",
 			"Point Lights: Raw Rays", "Point Lights: Denoised", "Point Lights: SSPLS Coverage", "Point Lights: Moving Pixels", "Point Lights: Filter Path", "Characters: RT vs Screen",
-			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry", "Shadow Rays: Deciding Rule Family" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2, (54e) + 1
+			"Point Lights: Character Smooth Normal", "Characters: Shadow Blockers", "Characters: RT Geometry", "Shadow Rays: Deciding Rule Family", "Characters: Receiver Match" };  // (48m) + 2, (53p) + 1, (53v) + 1, (53z) + 2, (54e) + 1, (U1-2) + 1
 		static_assert(IM_ARRAYSIZE(views) == static_cast<int>(DebugView::Count));
 		// (49h) "Point Lights: SSPLS Coverage" is retired (its Lighting code is gone): the list skips it; the enum keeps its value.
 		if (debugView == DebugView::PLSsplsCoverage)
@@ -978,6 +978,11 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("Shadow Rays: Deciding Rule Family (every pixel, not only characters): the same record as Shadow Blockers (same Blocker Light), each pixel coloured by the family of rules that");
 			ImGui::Text("  decided its ray: what blocked it, or for a lit pixel the rule that let a hit through. Colours: see the legend line.");
 			ImGui::Text("  Strong colour = shadowed by that family, light colour = lit because of that family's rule. No colour = lit, nothing met.");
+			// (U1-2)
+			ImGui::Text("Characters: Receiver Match (outdoors, the sun trace): which ray-traced character surface each pixel inside a character's bounds receives on.");
+			ImGui::Text("  Light green = one surface found (cyan: found along the surface normal at a silhouette, blue: an older pose accepted by its bound).");
+			ImGui::Text("  Red = no answer: a character pixel with no traced surface within the error interval; yellow = more than one surface fits;");
+			ImGui::Text("  magenta = the only surface is an older pose with no bound. No colour = a world surface (or not asked).");
 			// (47h)
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
 			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
@@ -1002,13 +1007,13 @@ void RayTracing::DrawDiagnostics()
 			if (auto _tt = Util::HoverTooltipWrapper())
 				ImGui::Text("Not saved. Shows one part class of the ray-traced characters alone (the others are see-through), e.g. Hair.");
 		}
-		if (BlockerRecordView() || debugView == DebugView::CharRtGeometry) {
+		if (BlockerRecordView() || CharRecordView()) {
 			if (backend.DebugToolsFailed())
 				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "The debug variants could not be set up (see the log): this view stays empty.");
 			else if (dbgPixelFrame != UINT32_MAX && globals::state && globals::state->frameCount - dbgPixelFrame <= 2u)
 				ImGui::TextDisabled("Drawn this frame.");
 			else
-				ImGui::TextDisabled(debugView == DebugView::CharRtGeometry ? "Nothing drawn: no ray-traced character in the scene (or Ray Tracing not running here)." :
+				ImGui::TextDisabled(CharRecordView() ? "Nothing drawn: no ray-traced character in the scene (or Ray Tracing not running here)." :
 				                    dbgBlockerLight == 7 ? "Nothing drawn: no sun trace here (indoors, or Sun Shadows Off)." :
 				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
 		}

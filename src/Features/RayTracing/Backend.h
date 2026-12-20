@@ -3206,6 +3206,7 @@ namespace RayTracingRT
 			std::vector<SurfaceJob> jobs;          // this frame's record jobs
 			std::vector<std::uint32_t> table;      // this frame's table (uint2 entries, CharacterNormalsLayout.h)
 			bool wanted = false;                   // this frame asked for them (FrameInput::characterNormals)
+			bool cutoutRecords = false;            // (U1-2) and the cut-out shapes' records: only while the receiving surface's entry is asked (NormalsBegin)
 			// This frame's build in the TLAS loop (NormalsBegin / NormalsAlphaInstance / NormalsGroup, then NormalsPublish).
 			std::uint32_t charBase = 0;            // the first character instance
 			std::vector<std::uint32_t> inst;       // uint2 per character instance: (member entry relative to the member list, members)

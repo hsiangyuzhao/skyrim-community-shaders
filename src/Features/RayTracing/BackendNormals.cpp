@@ -45,6 +45,13 @@ namespace RayTracingRT
 		// (U1-1) The table carries the deformation versions, so it is made whenever the frame asks, also without the record pass (then no geometry
 		// has a record). Under the new rules the frame always asks while a character is drawn (RayTracing: NewRayStart), no setting involved.
 		n.wanted = a_input.characterNormals && SkinAvailable();
+		// (U1-2) The cut-out shapes' records have one reader, the receiving surface's entry (SurfaceHit.hlsli): compiled into the new rules' twins and
+		// asked only while the rules word (Params.y >> 10 of the sun and the point trace) carries kRulesRayStart and kRulesCharTable
+		// (RayOriginTable.hlsli bits 10 / 11). Under the old rules, or with the character table off, nothing reads them: not made.
+		constexpr std::uint32_t kEntryRules = (1u << 10u) | (1u << 11u);
+		const auto entryAsked = [&](float a_paramsY) { return ((static_cast<std::uint32_t>(a_paramsY) >> 10u) & kEntryRules) == kEntryRules; };
+		n.cutoutRecords = n.wanted && (((a_input.sun || a_input.charProbe) && entryAsked(a_input.constants.params[1])) ||
+		                                  (a_input.pointLights && entryAsked(a_input.pointLights->constants.params[1])));
 		n.jobs.clear();
 		n.table.clear();
 		n.charBase = a_charBase;
@@ -72,7 +79,7 @@ namespace RayTracingRT
 			n.versionInst.push_back(1u);
 			// (U1-2) Its surface records (the receiving surface's geometric normal comes from the triangle the BLAS holds: a cut-out receiver --
 			// a hair card, lace -- has one too): a record job like a merged member's, found through its version entry (the fourth word).
-			if (n.pipeline && a_shape < skins_.size()) {
+			if (n.cutoutRecords && n.pipeline && a_shape < skins_.size()) {
 				const auto& shape = skins_[a_shape];
 				if (shape.live && shape.uploaded && shape.skinned && shape.normals && shape.TracedReady()) {
 					firstRecord = static_cast<std::uint32_t>(n.frameRecords) + 1u;

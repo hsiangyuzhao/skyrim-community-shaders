@@ -103,6 +103,7 @@ public:
 		CharBlockers,    // (53z) characters: what blocked each pixel's ray (the production trace's debug variant; part class, distance, released hits)
 		CharRtGeometry,  // (53z) characters: the ray-traced characters seen by primary rays (part class, triangles, vs the final depth)
 		CharFamily,      // (54e) S0.4 provenance "Deciding Family": the Shadow Blockers record mapped to the R-family (DecidingFamily.hlsli; OverlayCS view 3)
+		CharReceiver,    // (U1-2) characters: the receiving surface's entry per pixel (DebugTools.hlsli kDbgViewReceiver; OverlayCS view 4)
 		Count
 	};
 
@@ -1191,6 +1192,8 @@ public:
 	bool capturingRayProbeKey = false;
 	/// (54e) Debug Views that read the Shadow Blockers record (the trace runs the same debug variant for both).
 	[[nodiscard]] bool BlockerRecordView() const { return debugView == DebugView::CharBlockers || debugView == DebugView::CharFamily; }
+	/// (U1-2) The views drawn from the trace's per-pixel record after the forward pass that are not the Shadow Blockers record.
+	[[nodiscard]] bool CharRecordView() const { return debugView == DebugView::CharRtGeometry || debugView == DebugView::CharReceiver; }
 	// (54e) S0.4 device self-test (Backend::SelfTest): once after the first world frame (inside the black screen after a load when there is one),
 	// again on the menu button. Nothing per frame after it ran (one bool test).
 	RayTracingRT::SelfTestReport selfTestReport;
