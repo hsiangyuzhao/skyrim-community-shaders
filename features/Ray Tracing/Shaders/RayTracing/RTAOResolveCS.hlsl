@@ -58,6 +58,9 @@
 
 #include "Common/GBuffer.hlsli"
 #include "RayTracing/RTAOCommon.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<float4> Raw : register(t0);                // TraceAOCS' output this frame
 Texture2D<unorm float4> History : register(t1);      // last frame's output of this pass
@@ -73,8 +76,12 @@ static const int kRadius = 2;  // the one-in-four clamp window (5x5); the half r
 static const int kTile = 8 + 2 * kRadius;
 static const int kTileCount = kTile * kTile;
 // Temporal v2's disocclusion test (RTAOTemporalCS RTAO_TEMPORAL_V2), the same values.
+#if defined(HR_ONE_RULE)
+// (stage C) Temporal v2's disocclusion test (RTAOTemporalCS): the same row, kHRRtao in Common/HistoryReproject.hlsli.
+#else
 static const float kDepthTol = 0.02;
 static const float kDepthTolUnits = 6.0;
+#endif
 // The detail filter's same-surface gate (RTAOFilterCS RTAO_DETAIL), the same values.
 static const float kNormalCos = 0.707;
 static const float kMinDepth = 1e-5;
@@ -133,15 +140,25 @@ bool TracedHere(int2 a_p, uint a_frame, uint a_rate)
 // RTAOFilterCS PlaneGradient / PlaneAgrees / NormalWeight (the detail filter's same-surface gate).
 float PlaneGradient(float a_c, float3 a_cn, float a_m, float3 a_mn, float a_p, float3 a_pn)
 {
+#if defined(HR_ONE_RULE)
+	const bool usable = HR_Accept(a_m - a_c, HR_Tolerance(max(a_c, kMinDepth), 0.0, HR_RowWith(kHRRelDepth, kGradTol, 0.0)), kHRRelDepth) &&  // (stage C)
+	                    HR_Accept(a_p - a_c, HR_Tolerance(max(a_c, kMinDepth), 0.0, HR_RowWith(kHRRelDepth, kGradTol, 0.0)), kHRRelDepth) &&
+	                    HR_Accept(0.0, 0.0, a_cn, a_mn, kHRNormal45) && HR_Accept(0.0, 0.0, a_cn, a_pn, kHRNormal45);
+#else
 	const bool usable = abs(a_m - a_c) / max(a_c, kMinDepth) < kGradTol && abs(a_p - a_c) / max(a_c, kMinDepth) < kGradTol && dot(a_cn, a_mn) >= kNormalCos &&
 	                    dot(a_cn, a_pn) >= kNormalCos;
+#endif
 	const float g = 0.5 * (rcp(max(a_p, kMinDepth)) - rcp(max(a_m, kMinDepth)));
 	return (usable && abs(g) < 1e30) ? g : 0.0;
 }
 
 bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a_cn, float3 a_tn)
 {
+#if defined(HR_ONE_RULE)
+	return HR_Accept(a_tapZ > 0.0, rcp(max(a_tapZ, kMinDepth)) - a_predictedInv, HR_Tolerance(a_centreInv, 0.0, kHRRtaoPlane), a_cn, a_tn, kHRRtaoPlaneNormal);  // (stage C)
+#else
 	return a_tapZ > 0.0 && abs(rcp(max(a_tapZ, kMinDepth)) - a_predictedInv) <= kPlaneTol * a_centreInv && dot(a_cn, a_tn) >= kNormalCos;
+#endif
 }
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -206,7 +223,11 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 		const float2 prevUv = uv + MotionVectors[p];
 		const float3 P = h.xyz / h.w;
 		const float zExpected = abs(mul(PrevViewProj, float4(P + CameraDelta.xyz, 1.0)).w);
+#if defined(HR_ONE_RULE)
+		const float tol = HR_Tolerance(zExpected, slope, kHRRtao);
+#else
 		const float tol = kDepthTol * zExpected + 2.0 * slope + kDepthTolUnits;
+#endif
 		const float2 prevPix = prevUv * float2(Size.xy) - 0.5;
 		const int2 base = int2(floor(prevPix));
 		const float2 f = prevPix - float2(base);
@@ -224,7 +245,11 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 				float3 nPrev;
 				UnpackGeometry(PrevGeometry[q], zPrev, nPrev);
 				const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
+#if defined(HR_ONE_RULE)
+				const float agree = HR_Agree(zPrev - zExpected, tol, nPrev, n, kHRRtao);
+#else
 				const float agree = (1.0 - smoothstep(tol, 2.0 * tol, abs(zPrev - zExpected))) * smoothstep(0.6, 0.85, dot(nPrev, n));
+#endif
 				const float a = bilinear * agree;
 				sumG += a;
 				const float4 held = History[q];

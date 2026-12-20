@@ -39,6 +39,9 @@
 #include "Common/Random.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 // Full resolution is the only mode without an upsample pass, so it is the only one where this pass
 // has to do the composite into the AO channel itself. In half and quarter res the upsample pass is
@@ -349,10 +352,19 @@ float EvaluateContact(uint2 a_px, float3 a_posVS, float3 a_normalVS, float a_vie
 				const float3 prevVS = ScreenToViewPosition(prevScreenPos, prevZ, eyeIndex);
 				const float3 prevWS = ViewToWorldPosition(prevVS, PrevInvViewMat[eyeIndex]) + FrameBuffer::CameraPreviousPosAdjust[eyeIndex].xyz;
 				const float3 delta = currWS - prevWS;
+#if defined(HR_ONE_RULE)
+				const float tol = HR_Tolerance(viewZ, 0.0, kHRNear);  // (stage C) the one same-surface test
+				keep = HR_Accept(length(delta), tol, kHRNear);
+#else
 				const float tol = 0.02 * viewZ + 4.0;
 				keep = dot(delta, delta) <= tol * tol;
+#endif
 			}
 		}
+#if defined(HR_ONE_RULE)
+		// (stage C) A ViewHistory reset this frame (cut, teleport, load, POV, map, render size): no history.
+		keep = keep && !(ContactFlags & kSSGIFlagHistoryReset);
+#endif
 		const float frames = (ContactFlags & kContactFlagGhostFix) ? ContactAccumFramesShort : ContactAccumFrames;
 		accum = keep ? lerp(clamp(hist, fenceLo, fenceHi), curr, rcp(frames)) : curr;
 	}

@@ -155,16 +155,16 @@ namespace VisContract
 			const float recorded = asfloat(e.x & 0xFFFFFF00u);
 			[branch] if ((e.x & 0xFFu) == (a_strict >> 24u) && recorded > 0.0)
 			{
-				const float gap = abs(recorded - own);
-				if (gap <= RTPointShadows::kHairTolerance + RTPointShadows::kHairTolerancePerUnit * own)
+				const float gap = recorded - own;
+				if (HR_AcceptAt(gap, own, 0.0, kHRHairRecord))  // (stage C) the one test
 					kind = kRecOwn;
-				else if (kHairPermutation && Bit(a_strict, kStrictFlagRecShell) && gap <= 6.0 + RTPointShadows::kHairTolerancePerUnit * own)
+				else if (kHairPermutation && Bit(a_strict, kStrictFlagRecShell) && HR_AcceptAt(gap, own, 0.0, kHRHairShell))
 					kind = kRecShell;
 				o_rec = e;
 			}
 			[branch] if (kind == 0u && kHairPermutation && Bit(a_strict, kStrictFlagRecNeighbour))
 			{
-				float bestGap = 6.0 + RTPointShadows::kHairTolerancePerUnit * own;
+				float bestGap = HR_Tolerance(own, 0.0, kHRHairShell);  // (stage C) the shell row'"'"'s tolerance: the search limit
 				[unroll] for (int dy = -1; dy <= 1; ++dy)
 				{
 					[unroll] for (int dx = -1; dx <= 1; ++dx)
@@ -331,7 +331,7 @@ namespace VisContract
 					{
 						const float sceneDepth = SharedData::GetScreenDepth(a_screenUV, a_eyeIndex);
 						const float depth = (own && !RTPointShadows::kPrepassSurface) ? SharedData::GetScreenDepth(a_fragmentZ) : a_viewPosition.z;
-						const bool here = (own && !RTPointShadows::kPrepassSurface) ? abs(sceneDepth - depth) <= RTPointShadows::kOwnTolerance + RTPointShadows::kOwnTolerancePerUnit * depth : abs(sceneDepth - depth) <= depth * 0.02 + 4.0;
+						const bool here = (own && !RTPointShadows::kPrepassSurface) ? HR_AcceptAt(sceneDepth - depth, depth, 0.0, kHROwnSurface) : HR_AcceptAt(sceneDepth - depth, depth, 0.0, kHRNear);  // (stage C) the one test
 						o_estimator = ScreenEstimator(a_tag, pixel, here);
 					}
 				}

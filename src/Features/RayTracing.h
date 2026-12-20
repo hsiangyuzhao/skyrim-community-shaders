@@ -2787,8 +2787,27 @@ private:
 	std::uint32_t lateUsedFrames = 0, lateFallbackFrames = 0;  // F12
 	winrt::com_ptr<ID3D11ComputeShader> reflectReprojectCS;
 	Util::AsyncComputeShader reflectReprojectAsync;
+	// (stage C) The HR_ONE_RULE build (the one same-surface test), used while History Reset: One Signal for All Effects is on.
+	winrt::com_ptr<ID3D11ComputeShader> reflectReprojectOneCS;
+	Util::AsyncComputeShader reflectReprojectOneAsync;
 	std::unique_ptr<ConstantBuffer> reflectReprojectCB;
 	void ReprojectLateRecord();
+	// (stage C, C3) ViewHistory: at the frame start (Prepass) a screen reset drops every RT history (sun history4 / SIGMA, point slots, wide
+	// tiles, remainder, RTAO v1 / detail / v2 / checkerboard) with History Reset: One Signal for All Effects on. The legacy 512 u / 60 degree
+	// centre-ray test keeps running for the shadow-mode comparison (vh_legacy_disagree).
+	void ApplyViewHistoryReset();
+	bool viewHistoryResetThisFrame = false;
+	// (stage C) The RTAO filter / resolve objects in use were built for this History Reset switch value (HR_ONE_RULE: the one same-surface test);
+	// a switch change drops them so the getters take the other made object (both are made at the game start).
+	bool aoRuleBuilt = false;
+	void SyncHistoryRuleShaders();
+	struct
+	{
+		bool valid = false;
+		std::uint32_t frame = 0;
+		double camera[3]{};
+		double forward[3]{};
+	} vhLegacyPrev;
 	void ReleaseLateRecord();
 	[[nodiscard]] RecordViews LateRecordViews() const;
 	// (53k) Lamps in Reflections: Nearest 16 Only: a lamp grid (BuildLampGrid) after the trace's lamp list and, for ReflectShadeCS, over Light Limit

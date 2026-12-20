@@ -92,6 +92,7 @@ public:
 	ID3D11ComputeShader* raymarchCS = nullptr;
 	ID3D11ComputeShader* raymarchRightCS = nullptr;
 	ID3D11ComputeShader* edgeSmoothCS = nullptr;  ///< (45 SSS) Edge Smoothing
+	bool edgeSmoothOneRule = false;  ///< (stage C) edgeSmoothCS is the HR_ONE_RULE build
 	ID3D11ComputeShader* raymarchMaskCS = nullptr;  ///< (45k) RT_CASTER_MASK variant (Ray Tracing "non-RT casters only")
 	/// (53b) Volumetric Shadows' Soft Sun Shadows: Contact Only: the SSS_CONTACT_ONLY ray march (first use); (53d) the normal smoothing.
 	ID3D11ComputeShader* raymarchContactCS = nullptr;

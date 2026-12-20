@@ -7,6 +7,8 @@
 #include "D3D12Interop.h"
 #include "Utils/D3D.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C)
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #include <algorithm>
 #include <array>
@@ -171,6 +173,7 @@ namespace NeuralRendering
 				eye.color.resource12.Get(), eye.depth.resource12.Get(), eye.motionVectors.resource12.Get(),
 				eye.output.resource12.Get(), guideWidth, guideHeight, colorWidth, colorHeight,
 				motionVectorScaleX, motionVectorScaleY, tuning, resetPending[eyeIndex]);
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralNetwork, resetPending[eyeIndex]);  // (stage C) legacy route
 			for (auto& barrier : barriers)
 				std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
 			commandList->ResourceBarrier(static_cast<UINT>(std::size(barriers)), barriers);
@@ -297,7 +300,11 @@ namespace NeuralRendering
 			finalizeCS.Reset();
 			toneStatsCS.Reset();
 			ratioCS.Reset();
+			finalizeOneCS.Reset();  // (stage C)
+			toneStatsOneCS.Reset();
+			ratioOneCS.Reset();
 			stabilizeCS.Reset();  // (49h)
+			stabilizeOneCS.Reset();  // (stage C)
 			toneCurveCS.Reset();
 			linearClamp.Reset();
 			lastRoute = "";
@@ -309,6 +316,8 @@ namespace NeuralRendering
 			Runtime::Instance().ResetFeatures();
 			resetPending = { true, true };
 		}
+
+		void RequestHistoryReset() { resetPending = { true, true }; }  // (stage C)
 
 		// ---- (batch 38a) ------------------------------------------------------------------
 
@@ -418,6 +427,7 @@ namespace NeuralRendering
 				ws.output.resource12.Get(), in.paddedWidth, in.paddedHeight, in.paddedWidth, in.paddedHeight,
 				static_cast<float>(in.workWidth), static_cast<float>(in.workHeight), in.tuning,
 				in.reset || resetPending[0], 1.0f, in.tuningAtCreate, controlMask, in.maskSkyValue);
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralNetwork, in.reset || resetPending[0]);  // (stage C)
 			for (UINT index = 0; index < barrierCount; ++index)
 				std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
 			commandList->ResourceBarrier(barrierCount, barriers);
@@ -949,12 +959,17 @@ namespace NeuralRendering
 
 		bool Finalize(ID3D11DeviceContext* context, const Renderer::PassInput& in, ID3D11ShaderResourceView* original, FinalizePass pass)
 		{
-			auto& lazy = pass == FinalizePass::Ratio ? ratioCS : pass == FinalizePass::Stats ? toneStatsCS : finalizeCS;
+			// (stage C) The HR_ONE_RULE build (the guide's depth weight through the one same-surface weight) while History Reset: One Signal for
+			// All Effects is on; both are made at the game start (Upscaling::PrecompileAllVariants).
+			const bool oneRule = Util::ViewHistory::Enabled();
+			auto& lazy = pass == FinalizePass::Ratio ? (oneRule ? ratioOneCS : ratioCS) : pass == FinalizePass::Stats ? (oneRule ? toneStatsOneCS : toneStatsCS) : (oneRule ? finalizeOneCS : finalizeCS);
 			std::vector<std::pair<const char*, const char*>> defines;
 			if (pass == FinalizePass::Stats)
 				defines.emplace_back("STATS", "");
 			else if (pass == FinalizePass::Ratio)
 				defines.emplace_back("RATIO", "");
+			if (oneRule)
+				defines.emplace_back("HR_ONE_RULE", "");
 			auto* shader = lazy.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", defines, "cs_5_0",
 				"main", pass == FinalizePass::Ratio ? "NeuralRendering::RatioCS" : pass == FinalizePass::Stats ? "NeuralRendering::ToneStatsCS" : "NeuralRendering::FinalizeCS");
 			auto& ws = workingSet;
@@ -1025,8 +1040,12 @@ namespace NeuralRendering
 				return false;
 			if (!original || !ws.finalScratchSRV || !in.depthSRV || !in.motionSRV || !EnsureSampler())
 				return fail("a view it reads is missing");
-			auto* shader = stabilizeCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", {}, "cs_5_0", "main",
-				"NeuralRendering::StabilizeCS");
+			// (stage C) The HR_ONE_RULE build (the one same-surface test) while History Reset: One Signal for All Effects is on; both are made at the
+			// game start (Upscaling::PrecompileAllVariants), so the switch only takes the other made object.
+			auto* shader = Util::ViewHistory::Enabled() ?
+			                   stabilizeOneCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", { { "HR_ONE_RULE", "" } }, "cs_5_0", "main",
+								   "NeuralRendering::StabilizeCS (HR_ONE_RULE)") :
+			                   stabilizeCS.Get(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", {}, "cs_5_0", "main", "NeuralRendering::StabilizeCS");
 			if (!shader)
 				return fail("StabilizeCS.hlsl did not compile");
 			ID3D11Device* device11 = interop.device11_.Get();
@@ -1069,7 +1088,8 @@ namespace NeuralRendering
 			constants.motionOffset[0] = in.motionOffsetX;
 			constants.motionOffset[1] = in.motionOffsetY;
 			constants.displayEncoded = in.placement == Renderer::Placement::AfterUpscaling ? 1u : 0u;
-			constants.historyValid = ws.stableHistoryValid && !resetPending[0] ? 1u : 0u;
+			constants.historyValid = ws.stableHistoryValid && !resetPending[0] && !in.viewHistoryReset ? 1u : 0u;  // (stage C) + ViewHistory
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNeuralStable, constants.historyValid == 0u);
 			constants.cameraNear = in.cameraNear;
 			constants.cameraFar = std::max(in.cameraFar, in.cameraNear + 1.0f);
 			constants.maxWeight = 0.65f;
@@ -1212,7 +1232,9 @@ namespace NeuralRendering
 		LazyComputeShader finalizeCS;
 		LazyComputeShader toneStatsCS;
 		LazyComputeShader ratioCS;  // (batch 42a)
+		LazyComputeShader finalizeOneCS, toneStatsOneCS, ratioOneCS;  // (stage C) their HR_ONE_RULE builds
 		LazyComputeShader stabilizeCS;  // (49h)
+		LazyComputeShader stabilizeOneCS;  // (stage C) its HR_ONE_RULE build
 		std::unique_ptr<ConstantBuffer> stabilizeCB;  // (49h)
 		LazyComputeShader toneCurveCS;
 		Microsoft::WRL::ComPtr<ID3D11SamplerState> linearClamp;
@@ -1259,6 +1281,7 @@ namespace NeuralRendering
 	std::uint32_t Renderer::BackpressureWaits() const { return state_->BackpressureWaits(); }
 	void Renderer::Reset(bool unloadRuntime) { state_->Reset(unloadRuntime); }
 	void Renderer::ResetHistory() { state_->ResetHistory(); }
+	void Renderer::RequestHistoryReset() { state_->RequestHistoryReset(); }
 	const char* Renderer::LastRoute() const { return state_->LastRoute(); }
 	bool Renderer::IsFailureLatched() const { return state_->IsFailureLatched(); }
 	std::uint32_t Renderer::NgxResult() const { return Runtime::Instance().NgxResult(); }

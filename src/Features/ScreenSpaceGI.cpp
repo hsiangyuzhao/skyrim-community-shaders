@@ -8,6 +8,8 @@
 #include "Util.h"
 #include "Utils/Batch37b.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 #include "Features/Upscaling.h"  // (46p) Save GPU Memory switches
 
 namespace
@@ -759,14 +761,24 @@ void ScreenSpaceGI::PrecompileAllVariants()
 				for (const bool specular : { false, true })
 					for (const bool contactAo : { false, true }) {
 						const auto common = CommonDefines(resolution, temporal, gi, specular, contactAo);
+						// (stage C) contactAo and radianceDisocc also with HR_ONE_RULE (History Reset: One Signal for All Effects on), appended last as
+						// CompileComputeShaders does: the switch only takes the other made object.
+						auto withOneRule = [](std::vector<std::pair<const char*, const char*>> a_defines) {
+							a_defines.push_back({ "HR_ONE_RULE", "" });
+							return a_defines;
+						};
 						if (contactAo)
 							Util::PrecompileShaderVariant(path("contactAo.cs.hlsl").c_str(), common, "cs_5_0");
+						if (contactAo)
+							Util::PrecompileShaderVariant(path("contactAo.cs.hlsl").c_str(), withOneRule(common), "cs_5_0");
 						for (std::size_t pass = 0; pass < std::size(kPassFiles); ++pass) {
 							std::vector<std::pair<const char*, const char*>> defines;
 							if (pass == 0)
 								defines.push_back({ "LINEAR_FILTER", "" });
 							defines.insert(defines.end(), common.begin(), common.end());
 							Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), defines, "cs_5_0");
+							if (pass == 2 || pass == 4 || pass == 5)  // radianceDisocc, blur, upsample (stage C: their same-surface weights)
+								Util::PrecompileShaderVariant(path(kPassFiles[pass]).c_str(), withOneRule(defines), "cs_5_0");
 						}
 					}
 }
@@ -832,10 +844,17 @@ void ScreenSpaceGI::CompileComputeShaders()
 	// SSGI permanently dead with nothing in the log, because nothing had ever been compiled. The
 	// availability of one optional pass is now a property this function decides and records,
 	// rather than a verdict on the whole feature.
+	// (stage C) The one same-surface test and the ViewHistory reset bit (HR_ONE_RULE) while History Reset: One Signal for All Effects is on.
+	compiledOneRule = Util::ViewHistory::Enabled();
+	auto withOneRule = [this](std::vector<std::pair<const char*, const char*>> a_defines) {
+		if (compiledOneRule)
+			a_defines.push_back({ "HR_ONE_RULE", "" });
+		return a_defines;
+	};
 	contactAoCompute = nullptr;
 	contactAoActive = false;
 	if (settings.EnableContactAo) {
-		if (auto rawPtr = compile("contactAo.cs.hlsl", commonDefines(true))) {
+		if (auto rawPtr = compile("contactAo.cs.hlsl", withOneRule(commonDefines(true)))) {
 			contactAoCompute.attach(rawPtr);
 			contactAoActive = true;
 		} else {
@@ -857,6 +876,8 @@ void ScreenSpaceGI::CompileComputeShaders()
 
 	for (auto& info : shaderInfos) {
 		info.defines.insert(info.defines.end(), defines.begin(), defines.end());
+		if (info.programPtr == &radianceDisoccCompute || info.programPtr == &blurCompute || info.programPtr == &upsampleCompute)
+			info.defines = withOneRule(info.defines);  // (stage C)
 		if (auto rawPtr = compile(info.filename, info.defines))
 			info.programPtr->attach(rawPtr);
 	}
@@ -925,6 +946,9 @@ void ScreenSpaceGI::UpdateSB()
 		data.GIStrength = settings.GIStrength;
 
 		data.DepthDisocclusion = settings.DepthDisocclusion;
+		// (stage C) A ViewHistory screen reset (cut, teleport, load, POV, map, render size) with the shaders built for it (HR_ONE_RULE: History
+		// Reset: One Signal for All Effects on): ContactFlags bit 3, radianceDisocc and contactAo take no history this frame.
+		ssgiHistoryResetThisFrame = compiledOneRule && Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
 		data.NormalDisocclusion = settings.NormalDisocclusion;
 		data.MaxAccumFrames = settings.MaxAccumFrames;
 		data.MaxAccumFramesAO = settings.MaxAccumFramesAO;
@@ -941,6 +965,8 @@ void ScreenSpaceGI::UpdateSB()
 		data.PrevFrameDim = (prevFrameDim.x > 0.0f && prevFrameDim.y > 0.0f) ? prevFrameDim : dynres;
 		// (47n) Contact AO: bit 0 the uncovered-area test + 4-frame window, bit 1 last frame's contact depth is there to test against.
 		data.ContactFlags = 1u | (contactDepthValid ? 2u : 0u) | 4u;  // (48o) ContactGhostFix always on; (49h) bit 2 Smooth Contact AO, (53b) always on
+		if (ssgiHistoryResetThisFrame)
+			data.ContactFlags |= 8u;  // (stage C) kSSGIFlagHistoryReset (ScreenSpaceGI/common.hlsli)
 		data.ssgiPad0 = 0.0f;
 	}
 
@@ -975,6 +1001,10 @@ void ScreenSpaceGI::DrawSSGI()
 	// cleared inside the recompile, so a genuine compile failure cannot spin here.
 	// (46p) Save GPU Memory switched: the indirect-light textures follow on the recompile.
 	if (ilMainDesc.Width != 0 && IlTexturesOmitted() == (texRadiance != nullptr))
+		recompileFlag = true;
+	// (stage C) History Reset: One Signal for All Effects switched: radianceDisocc and contactAo switch to the build with / without HR_ONE_RULE
+	// (both made at the game start by PrecompileAllVariants: the round takes made objects, nothing compiles on a visible frame).
+	if (compiledOneRule != Util::ViewHistory::Enabled())
 		recompileFlag = true;
 	if (recompileFlag)
 		ClearShaderCache();
@@ -1088,6 +1118,8 @@ void ScreenSpaceGI::DrawSSGI()
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
 		context->CSSetShader(radianceDisoccCompute.get(), nullptr, 0);
 		context->Dispatch((internalRes[0] + 7u) >> 3, (internalRes[1] + 7u) >> 3, 1);
+		// (stage C, C4) History registry: SSGI and its contact AO ran; on a ViewHistory reset they dropped their history.
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsgi, ssgiHistoryResetThisFrame);
 
 		// Prefilter radiance texture instead of using GenerateMips for proper dynamic resolution handling
 		//
@@ -1233,6 +1265,7 @@ void ScreenSpaceGI::DrawSSGI()
 		context->CSSetShaderResources(0, (uint)srvs.size(), srvs.data());
 		context->CSSetUnorderedAccessViews(0, (uint)uavs.size(), uavs.data(), nullptr);
 		context->CSSetShader(contactAoCompute.get(), nullptr, 0);
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsgiContactAo, ssgiHistoryResetThisFrame);  // (stage C) its accumulation, reset by the flag
 		context->Dispatch((resolution[0] + 7u) >> 3, (resolution[1] + 7u) >> 3, 1);
 
 		contactIdx = !contactIdx;

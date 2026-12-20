@@ -243,6 +243,9 @@ public:
 		// (54o, official #3060, contract "世界相机单一来源") Advanced > Camera (A/B) "World Camera": true = every consumer takes the world camera
 		// from UpscalingCamera::GetWorldCamera (camera table, else the post-world PerFrame copy); false = PerFrame as it is at each read (before 54o).
 		bool worldCameraSingleSource = true;
+		// (stage C, C1) Advanced > History Reset (A/B): true = every temporal history (DLSS, FSR, RT, SSGI, SSRT, NRD, fog, VRS, Skylighting,
+		// cubemaps) reads Util::ViewHistory's one cut / teleport / load signal; false = each feature's own rule (par54o).
+		bool historyResetOneSignal = true;
 		// (54o, feasibility 2026-12-19 option A) "Texture Sharpness Under Upscaling": the extra mip bias DLSS gets on top of
 		// log2(render / output) (State.cpp SharedData MipBias). -1 = the value hardcoded before (NVIDIA DLSS guide 3.5); 0 = ratio only.
 		float dlssExtraMipBias = -1.0f;
@@ -481,10 +484,7 @@ public:
 
 private:
 	bool dlssGMapRenderingContextActive = false;
-	// (52g) camera-cut events of the previous frame (ConfigureUpscaling)
-	bool cutWasLoading = false;
-	bool cutWasPaused = false;
-	int cutFirstPerson = -1;
+	// (52g) The camera-cut events of the previous frame moved to Util::ViewHistory (stage C, C1).
 
 	// (45a) DrawSettings sections, in page order.
 	void DrawUpscalingSettings();

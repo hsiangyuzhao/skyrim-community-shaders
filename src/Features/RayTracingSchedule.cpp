@@ -344,8 +344,13 @@ void RayTracing::PrecompileAllVariants()
 		}
 		Util::PrecompileShaderVariant(path.c_str(), defines, a_target, a_entry);
 	};
-	for (const auto& row : Prewarm::kRows)
+	for (const auto& row : Prewarm::kRows) {
 		variant(row.file, row.defines);
+		// (stage C) The shaders with a same-surface test (Prewarm::HistoryRuleFile) also as their HR_ONE_RULE build (History Reset: One Signal for All Effects on; the getters append
+		// the define last): a switch change takes the other made object.
+		if (Prewarm::HistoryRuleFile(row.file))
+			variant(row.file, std::string(row.defines).empty() ? std::string("HR_ONE_RULE") : std::string(row.defines) + ",HR_ONE_RULE");
+	}
 	for (const auto& row : Prewarm::kExcluded)
 		if (row.file != "WaterSurfaceDraw.hlsl")
 			variant(row.file, row.defines);
@@ -353,9 +358,11 @@ void RayTracing::PrecompileAllVariants()
 	variant("WaterSurfaceDraw.hlsl", "", "ps_5_0", "PSMain");
 	// The background (AsyncComputeShader) ones: the same requests as PollAsyncShader's callers.
 	variant("AONormalPrepCS.hlsl", "RT_REFLECT");
+	variant("AONormalPrepCS.hlsl", "RT_REFLECT,HR_ONE_RULE");  // (stage C) History Reset: One Signal for All Effects on
 	variant("WaterPrepCS.hlsl", "RT_REFLECT_WATER");
 	for (const char* file : { "MaterialCopyCS.hlsl", "ReflectReprojectCS.hlsl", "ReflectShadeCS.hlsl", "ReflectDebugCS.hlsl" })
 		variant(file, "");
+	variant("ReflectReprojectCS.hlsl", "HR_ONE_RULE");  // (stage C) History Reset: One Signal for All Effects on
 	// The point chain's fixed pre-passes (PointV2PassShader's members).
 	variant("PointWideTilesCS.hlsl", "");
 	variant("PointWideTilesCS.hlsl", "PL_TILE_DILATE");
@@ -388,8 +395,11 @@ void RayTracing::PrecompileAllVariants()
 						for (const auto& pass : plan.passes) {
 							if (pass.shader != PointV2Plan::Shader::kMain && pass.shader != PointV2Plan::Shader::kStab && pass.shader != PointV2Plan::Shader::kFix)
 								continue;
-							if (seen.insert(pass.file + "|" + pass.defines).second)
+							if (seen.insert(pass.file + "|" + pass.defines).second) {
 								variant(pass.file, pass.defines);
+								if (Prewarm::HistoryRuleFile(pass.file))  // (stage C) + the HR_ONE_RULE build
+									variant(pass.file, pass.defines.empty() ? std::string("HR_ONE_RULE") : pass.defines + ",HR_ONE_RULE");
+							}
 						}
 					}
 				}
@@ -723,7 +733,7 @@ void RayTracing::CountAsyncLate()
 			pumpForeignFrames, pumpMidTeleport);
 	}
 	std::uint32_t late = 0;
-	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync })
+	for (Util::AsyncComputeShader* async : { &aoNormalReflectAsync, &waterPrepReflectAsync, &reflectShadeAsync, &reflectReprojectAsync, &reflectReprojectOneAsync })  // (stage C) + the HR_ONE_RULE build
 		late += async->GetStatus() == Util::AsyncComputeShader::Status::Compiling ? 1u : 0u;
 	if (late > 0) {
 		asyncLate += late;

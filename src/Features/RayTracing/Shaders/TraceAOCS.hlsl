@@ -146,6 +146,7 @@ static const uint kFlagRoSheet = 0x400000u;
 static const uint kFlagRoTrust = 0x800000u;
 static const uint kSheerStrengthShift = 24u;
 #include "RayOrigin.hlsli"
+#include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
 static bool g_aoRules = false;           // kFlagRayStart
 static uint3 g_aoRecv = 0xFFFFFFFFu;     // the receiving triangle (instance, geometry, primitive)
@@ -579,7 +580,7 @@ uint2 SwizzledGroup(uint2 a_group)
 					[branch] if (sl > 1e-4)
 					{
 						s /= sl;
-						const float keep = smoothstep(0.1, 0.3, dot(s, N));
+						const float keep = HR_Agree(0.0, 1.0, s, N, kHRAoKeep);  // (stage C) the one test
 						const float3 b = lerp(N, s, keep);
 						const float bl = length(b);
 						Ns = bl > 1e-4 ? b / bl : N;

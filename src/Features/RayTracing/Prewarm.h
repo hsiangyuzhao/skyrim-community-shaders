@@ -17,6 +17,18 @@
 // its "PSO miss" stats); Unity ShaderVariantCollection.WarmUp; the project rule "load work goes into loading" (CLAUDE.md).
 namespace Prewarm
 {
+	// (stage C) The ray tracer's shaders with a same-surface test that has an HR_ONE_RULE build (History Reset: One Signal for All Effects on):
+	// the getters append HR_ONE_RULE last while the switch is on, the game start makes both builds.
+	inline bool HistoryRuleFile(std::string_view a_file)
+	{
+		for (const std::string_view f : { "RTAOFilterCS.hlsl", "RTAOResolveCS.hlsl", "AONormalPrepCS.hlsl", "CombineCS.hlsl", "DenoiseSpatialCS.hlsl",
+				 "PointDenoiseV2CS.hlsl", "PointDenoiseV2FastCS.hlsl", "PointDenoiseV2StabCS.hlsl", "PointDenoiseV2FixCS.hlsl", "PointRemainderCS.hlsl", "PrepareCS.hlsl",
+				 "RTAOTemporalCS.hlsl", "RTSpecOccCS.hlsl" })
+			if (a_file == f)
+				return true;
+		return false;
+	}
+
 	enum class Id : std::uint8_t
 	{
 		kPrepare,

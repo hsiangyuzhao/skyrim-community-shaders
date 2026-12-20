@@ -8,6 +8,9 @@
 #include "Common/Random.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<half> srcDepth : register(t0);
 Texture2D<half4> srcNormalRoughness : register(t1);
@@ -158,10 +161,16 @@ float2x2 getRotationMatrix(float noise)
 		float4 normalRoughnessSample = srcNormalRoughness.SampleLevel(samplerPointClamp, uvSample * frameScale, 0);
 		float3 normalSample = GBuffer::DecodeNormal(normalRoughnessSample.xy);
 
+#if defined(HR_ONE_RULE)
+		// (stage C) Geometry and normal weight through the one same-surface test (plane distance against 1 / DistanceNormalisation; normal
+		// ramp from cos(halfAngle) to 1).
+		w *= HR_Agree(dot(normal, posSample - pos), rcp(DistanceNormalisation), normalSample, normal, HR_RowWithNormalRamp(kHRSsgiBlur, cos(halfAngle), 1.0));
+#else
 		// geometry weight
 		w *= saturate(1 - abs(dot(normal, posSample - pos)) * DistanceNormalisation);
 		// normal weight
 		w *= 1 - saturate(FastMath::acosFast4(saturate(dot(normalSample, normal))) / halfAngle);
+#endif
 
 		w = max(w, 0.01);
 

@@ -179,6 +179,7 @@ private:
 	uint64_t lastBuildFrame = 0;
 	uint64_t lastBoundFrame = 0;  // frame whose opaque pass had rateImage[currentImage] bound
 	uint64_t lastAnalysisFrame = 0;
+	bool viewHistoryResetThisFrame = false;  ///< (stage C, C2) the rate build ignored last frame's statistics for a ViewHistory reset
 	uint32_t lastAnalysisRenderSize[2] = {};
 
 	bool opaqueWindow = false;  // between BeginOpaquePass and EndOpaquePass with the image bound

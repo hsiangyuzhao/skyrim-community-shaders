@@ -8,6 +8,8 @@
 #include "../../State.h"
 #include "../../Util.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "../RenderDoc.h"
 #include "../Upscaling.h"
 #include "DX12SwapChain.h"
@@ -1127,7 +1129,18 @@ void Streamline::SubmitFrameConstants()
 		cutCameraValid = true;
 	}
 
-	slConstants.reset = temporalResetRequested ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	// (stage C, C1) Who decides the reset: History Reset: One Signal for All Effects (new) = ViewHistory (the world camera at EarlyPrepasses,
+	// the same 300 units / 50 degrees, the same events); old = the request built above (the block above is the legacy arm and keeps running
+	// so the two can be compared: vh_legacy_disagree).
+	std::string viewHistoryReason;
+	const bool legacyReset = temporalResetRequested;
+	const bool viewHistoryReset = Util::ViewHistory::ConsumeReset(Util::ViewHistory::Consumer::kDlss, &viewHistoryReason) != 0u;
+	Util::ViewHistory::NoteLegacyDecision("DLSS", legacyReset, viewHistoryReset, temporalResetReason, viewHistoryReason);
+	const bool oneSignal = Util::ViewHistory::Enabled();
+	const bool resetThisFrame = oneSignal ? viewHistoryReset : legacyReset;
+	slConstants.reset = resetThisFrame ? sl::Boolean::eTrue : sl::Boolean::eFalse;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kDlss, resetThisFrame);  // (stage C, C4)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kDlss, DenoiseRegistry::MotionSource::kGameMV);
 
 	slConstants.mvecScale = { (globals::game::isVR ? 0.5f : 1.0f), 1 };
 	slConstants.motionVectors3D = sl::Boolean::eFalse;
@@ -1145,7 +1158,12 @@ void Streamline::SubmitFrameConstants()
 		return;
 	}
 
-	if (temporalResetRequested) {
+	if (oneSignal) {
+		if (viewHistoryReset)
+			logger::info("[Upscaling] temporal reset: {} (DLSS SR / DLSS-G history, frame {}; one signal)", viewHistoryReason, currentFrame);
+		temporalResetRequested = false;
+		temporalResetReason.clear();
+	} else if (temporalResetRequested) {
 		logger::info("[Upscaling] temporal reset: {} (DLSS SR / DLSS-G history, frame {})", temporalResetReason, currentFrame);
 		temporalResetRequested = false;
 		temporalResetReason.clear();

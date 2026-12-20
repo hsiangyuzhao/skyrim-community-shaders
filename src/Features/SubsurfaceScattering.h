@@ -91,6 +91,7 @@ public:
 	ID3D11ComputeShader* horizontalSSBlurV2 = nullptr;
 	ID3D11ComputeShader* verticalSSBlurV2 = nullptr;
 	ID3D11ComputeShader* burleySSV2 = nullptr;
+	bool blurOneRule = false;  // (stage C) the blur objects are the HR_ONE_RULE build
 
 	/// @brief (batch 38) Whether DrawSSS ran at all in the last ~second (faces on screen).
 	std::chrono::steady_clock::time_point lastDrawTime{};
@@ -138,6 +139,8 @@ public:
 
 	virtual void ClearShaderCache() override;
 	virtual void PrecompileLazy() override;  // (54o) the four blur passes
+	virtual void PrecompileAllVariants() override;  // (stage C) the blur passes, both History Reset builds
+	void SyncHistoryRule();                         // (stage C) drops the blur objects after a History Reset switch change
 	ID3D11ComputeShader* GetComputeShaderPrepassV2();
 	ID3D11ComputeShader* GetComputeShaderHorizontalBlurV2();
 	ID3D11ComputeShader* GetComputeShaderVerticalBlurV2();

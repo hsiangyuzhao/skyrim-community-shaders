@@ -1,4 +1,7 @@
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<float4> HistoryTexture : register(t0);
 Texture2D<float4> MotionVectorTexture : register(t1);
@@ -1359,7 +1362,11 @@ uint IsValidHistory(uint2 pixel, float2 uv, SSRTHistoryPlane plane, float3 norma
             reason = SSRT_HISTORY_REJ_PLANE;
         // The comparison itself, in linear view depth along the view ray -- the same quantity the
         // folded-row form measured, so SSRT_HISTORY_PLANE_TILT keeps its meaning.
+#if defined(HR_ONE_RULE)
+        else if (HR_Reject(tapLinear - 1.0f / invZPlane, HR_Tolerance(0.0, tapTexels, HR_RowWithSlope(kHRSsrtPlane, plane.tolerancePerTexel)), kHRSsrtPlane))
+#else
         else if (abs(tapLinear - 1.0f / invZPlane) > plane.tolerancePerTexel * tapTexels)
+#endif
             reason = SSRT_HISTORY_REJ_PLANE;
     }
 
@@ -1380,8 +1387,12 @@ uint IsValidHistory(uint2 pixel, float2 uv, SSRTHistoryPlane plane, float3 norma
         // normalGate is the un-rotated current normal by default and the previous-view-space
         // rotation of it when rotatedNormalGate is set; see SSRT_SelectNormalGate, that flag's
         // declaration, and the rotation in SSRTBuildHistoryPlane.
+#if defined(HR_ONE_RULE)
+        if (HR_Reject(0.0, 1.0, normalGate, prevNormalVS, kHRSsrtNormal))  // (stage C) the one test: cos 30 normal gate
+#else
         float normalDiff = dot(normalGate, prevNormalVS);
         if (normalDiff < 0.866f) // cos 30
+#endif
             reason = SSRT_HISTORY_REJ_NORMAL;
     }
 

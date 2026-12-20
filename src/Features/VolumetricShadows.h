@@ -120,6 +120,7 @@ public:
 	virtual void DrawSettings() override;
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
+	virtual void PrecompileAllVariants() override;  ///< (stage C) Soft Sun Shadows, both History Reset builds
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
@@ -184,6 +185,7 @@ private:
 	ID3D11ComputeShader* softDilateHCS = nullptr;  ///< (53d) RT-Matched Penumbra Width: the tiles over +-Size.w tiles
 	ID3D11ComputeShader* softDilateVCS = nullptr;
 	bool softSunCompileFailed = false;
+	bool softSunOneRule = false;  ///< (stage C) the soft sun passes are the HR_ONE_RULE build
 	std::unique_ptr<ConstantBuffer> softSunCB;
 	winrt::com_ptr<ID3D11SamplerState> pointSampler;
 	SoftSunTexture softTiles, softHalf, softHalfH, softHalfOut, softMaskTemp, softDebug;

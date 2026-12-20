@@ -27,6 +27,7 @@ public:
 	ffx::Context swapChainContext{};
 	ffx::Context frameGenContext;
 	FfxFsr3Context fsrContext;
+	bool fsrResetThisFrame = false;  ///< (stage C, C2) the last dispatch reset FSR's history (ViewHistory)
 
 	bool featureFSR3FG = false;
 

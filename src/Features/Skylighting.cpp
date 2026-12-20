@@ -7,6 +7,7 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #include <numbers>
 
@@ -669,8 +670,9 @@ void Skylighting::Main_Precipitation_RenderOcclusion::thunk()
 
 RE::BSEventNotifyControl Skylighting::MenuOpenCloseEventHandler::ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*)
 {
-	// When entering a new cell through a loadscreen, update every frame until completion
-	if (a_event->menuName == RE::LoadingMenu::MENU_NAME) {
+	// When entering a new cell through a loadscreen, update every frame until completion. (stage C) With History Reset: One Signal for All
+	// Effects on, ViewHistory's loading-screen sink resets the accumulation instead (world policy, the same moment).
+	if (a_event->menuName == RE::LoadingMenu::MENU_NAME && !Util::ViewHistory::Enabled()) {
 		if (!a_event->opening)
 			globals::features::skylighting.queuedResetSkylighting = true;
 	}

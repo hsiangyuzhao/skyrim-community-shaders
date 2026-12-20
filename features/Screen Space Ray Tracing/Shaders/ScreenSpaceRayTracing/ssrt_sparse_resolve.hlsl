@@ -144,6 +144,25 @@ void SSRT_SparseStore(uint2 px, float4 color, float confidence, float hitDist)
 	float bestHitDist = SSRT_SPARSE_NO_SAMPLE_HITDIST;
 	float bestGeomWeight = -1.0f;
 
+#if defined(HR_ONE_RULE)
+	// (stage C) The tap's depth + normal weight: the one same-surface weight (HR_ONE_RULE) or the original expression.
+#	define kHRSsrtSparseHere HR_RowWithNormalPower(HR_RowWith(kHRSsrtSparse, SSRT_SPARSE_DEPTH_SCALE, 0.0), SSRT_SPARSE_NORMAL_PHI)
+#	define SSRT_SPARSE_GEOMETRY(linearTap, guidePx, valid)                                                     \
+		float3 _normalTap;                                                                                     \
+		float _roughnessTap;                                                                                   \
+		GetNormalRoughness(guidePx, _normalTap, _roughnessTap);                                                \
+		const float _geom = HR_Weight(linearTap - linearFull, HR_Tolerance(max(linearFull, 1e-5f), 0.0, kHRSsrtSparseHere), normalFull, \
+			_normalTap, kHRSsrtSparseHere) * valid;
+#else
+#	define SSRT_SPARSE_GEOMETRY(linearTap, guidePx, valid)                                                     \
+		const float _relative = abs(linearTap - linearFull) / max(linearFull, 1e-5f);                           \
+		const float _weightDepth = exp(-_relative / SSRT_SPARSE_DEPTH_SCALE);                                  \
+		float3 _normalTap;                                                                                     \
+		float _roughnessTap;                                                                                   \
+		GetNormalRoughness(guidePx, _normalTap, _roughnessTap);                                                \
+		const float _weightNormal = pow(max(0.0f, dot(normalFull, _normalTap)), SSRT_SPARSE_NORMAL_PHI);       \
+		const float _geom = _weightDepth * _weightNormal * valid;
+#endif
 	// One tap: `tap` is the compact texel, `guidePx` the full-resolution pixel its guide is read
 	// from, `guideDepth` the depth of the surface the sample was actually traced from, and
 	// `spatial` the reconstruction weight (bilinear for half resolution, uniform for
@@ -155,13 +174,7 @@ void SSRT_SparseStore(uint2 px, float4 color, float confidence, float hitDist)
 		/* render sub-rect. Excluded outright rather than down-weighted. */                                     \
 		const float _valid = SSRT_IS_FAR_PLANE(_tapDepth) ? 0.0f : 1.0f;                                       \
 		const float _linearTap = SharedData::GetScreenDepth(_tapDepth);                                        \
-		const float _relative = abs(_linearTap - linearFull) / max(linearFull, 1e-5f);                          \
-		const float _weightDepth = exp(-_relative / SSRT_SPARSE_DEPTH_SCALE);                                  \
-		float3 _normalTap;                                                                                     \
-		float _roughnessTap;                                                                                   \
-		GetNormalRoughness((guidePx), _normalTap, _roughnessTap);                                              \
-		const float _weightNormal = pow(max(0.0f, dot(normalFull, _normalTap)), SSRT_SPARSE_NORMAL_PHI);       \
-		const float _geom = _weightDepth * _weightNormal * _valid;                                             \
+		SSRT_SPARSE_GEOMETRY(_linearTap, (guidePx), _valid)                                                     \
 		const float4 _color = SparseColorTexture[(tap)];                                                       \
 		const float _conf = SparseConfidenceTexture[(tap)];                                                    \
 		const float _hitd = SparseHitDistTexture[(tap)];                                                       \

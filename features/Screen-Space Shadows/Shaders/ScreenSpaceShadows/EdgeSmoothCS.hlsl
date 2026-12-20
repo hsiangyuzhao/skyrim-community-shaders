@@ -16,6 +16,9 @@ Texture2D<unorm float> PenumbraTexture : register(t2);   // (52e) Soft Shadows: 
 RWTexture2D<unorm float> OutputTexture : register(u0);   // ScreenSpaceShadows texture (R8_UNORM)
 
 #include "ScreenSpaceShadows/RaymarchCB.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 float LinearDepth(float depth)
 {
@@ -49,7 +52,11 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 		[branch] if (penumbra > 0.0)
 		{
 			const float darkness = 1.0 - RawShadowTexture.Load(int3(p, 0));
+#if defined(HR_ONE_RULE)
+			const float sameSurface = HR_Agree(LinearDepth(DepthTexture.Load(int3(p, 0))) - centerZ, HR_Tolerance(centerZ, 0.0, kHRSssEdge), kHRSssEdge);  // (stage C)
+#else
 			const float sameSurface = saturate(1.0 - abs(LinearDepth(DepthTexture.Load(int3(p, 0))) - centerZ) * invTolerance);
+#endif
 			radiusSum += penumbra * darkness * sameSurface;
 			radiusWeight += darkness * sameSurface;
 		}
@@ -64,7 +71,11 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 	[unroll] for (uint j = 0; j < kBlurTaps; j++)
 	{
 		const int2 p = clamp((int2)dtid + (int2)round(DiscTap(j, kBlurTaps, rotation + 1.0) * radius), 0, size - 1);
+#if defined(HR_ONE_RULE)
+		const float w = HR_Agree(LinearDepth(DepthTexture.Load(int3(p, 0))) - centerZ, HR_Tolerance(centerZ, 0.0, kHRSssEdge), kHRSssEdge);  // (stage C)
+#else
 		const float w = saturate(1.0 - abs(LinearDepth(DepthTexture.Load(int3(p, 0))) - centerZ) * invTolerance);
+#endif
 		sum += RawShadowTexture.Load(int3(p, 0)) * w;
 		weightSum += w;
 	}
@@ -110,7 +121,11 @@ float SoftBlur(uint2 dtid, int2 size, float centerShadow, float centerZ, float i
 			const float d = DepthTexture.Load(int3(p, 0));
 			const float s = RawShadowTexture.Load(int3(p, 0));
 			const float kernel = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
+#if defined(HR_ONE_RULE)
+			const float w = kernel * HR_Agree(LinearDepth(d) - centerZ, HR_Tolerance(centerZ, 0.0, kHRSssEdge), kHRSssEdge);  // (stage C)
+#else
 			const float w = kernel * saturate(1.0 - abs(LinearDepth(d) - centerZ) * invTolerance);
+#endif
 			sum += s * w;
 			weightSum += w;
 		}

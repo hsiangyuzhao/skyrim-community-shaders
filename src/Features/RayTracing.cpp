@@ -43,6 +43,8 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
 #include "Utils/WaterReflections.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
+#include "Utils/ViewHistory.h"  // (stage C, C3)
 #include "Features/RayTracing/Internal.h"  // (53ae) R1: the tables shared with Settings.cpp / Menu*.cpp / Telemetry.cpp
 
 namespace
@@ -2165,12 +2167,56 @@ float RayTracing::PointDenoiserGpuMs(bool a_smoothed) const
 	       std::max(timers->LastSampleMsIfRan(Util::GpuBucket::RayTracingPointFix), 0.0f);
 }
 
+// (stage C) RT compute shaders whose same-surface tests have an HR_ONE_RULE build (History Reset: One Signal for All Effects on).
+static bool RTHistoryRuleFile(const wchar_t* a_path)
+{
+	if (!a_path)
+		return false;
+	const wchar_t* slash = std::wcsrchr(a_path, L'\\');
+	std::string file;
+	for (const wchar_t* c = slash ? slash + 1 : a_path; *c; ++c)
+		file.push_back(static_cast<char>(*c));
+	return Prewarm::HistoryRuleFile(file);
+}
+
+static bool RTHistoryRuleBuild(const wchar_t* a_path)
+{
+	return RTHistoryRuleFile(a_path) && Util::ViewHistory::Enabled();
+}
+
+// (stage C) AONormalPrepCS RT_REFLECT (the reflection rays' background build), with HR_ONE_RULE while the switch is on.
+static std::vector<std::pair<std::string, std::string>> AONormalReflectDefines()
+{
+	std::vector<std::pair<std::string, std::string>> defines{ { "RT_REFLECT", "" } };
+	if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
+		defines.emplace_back("HR_ONE_RULE", "");
+	return defines;
+}
+
+void RayTracing::SyncHistoryRuleShaders()
+{
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (oneRule == aoRuleBuilt)
+		return;
+	aoRuleBuilt = oneRule;
+	for (auto* shader : { &aoFFullHCS, &aoFFullVCS, &aoFDownCS, &aoFBlurHCS, &aoFBlurVCS, &aoFUpCS, &aoFDetailCS, &aoTileMarkCS, &aoTileDistHCS, &aoTileDistVCS, &aoResolveCS, &aoNormalCS, &aoNormalReflectCS, &prepareCS, &prepareBodyCS, &combineCS, &denoiseHCS, &denoiseVCS,
+			 &denoiseHalfHCS, &denoiseHalfVCS, &pointRemCS, &pointRemTemporalCS, &pointRemTemporalLdsCS, &aoTemporalCS, &aoDetailTemporalCS, &aoTemporalV2CS, &aoTemporalV2WideCS,
+			 &specOccHCS, &specOccVCS })
+		*shader = nullptr;
+	// The point chain's passes (PointDenoiseV2* by plan): their objects and the plans that hold them.
+	pointV2PassShaders.clear();
+	pointV2Plans.clear();
+}
+
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
-		if (!Util::ShaderObjectMade(a_path, {}, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
+		std::vector<std::pair<const char*, const char*>> defines;
+		if (RTHistoryRuleBuild(a_path))
+			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
 			NoteShaderCompile(a_path, nullptr, a_name);     // (S3.3) prewarm / loading / menu / visible / diagnostic
-		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, {}, "cs_5_0")));
+		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
 	}
@@ -2499,6 +2545,8 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 			for (const auto& part : parts)
 				defines.emplace_back(part.c_str(), "");
 		}
+		if (RTHistoryRuleBuild(a_path))
+			defines.emplace_back("HR_ONE_RULE", "");  // (stage C) appended last, as PrecompileAllVariants makes it
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
 			NoteShaderCompile(a_path, a_define, a_name);        // (S3.3)
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
@@ -2618,6 +2666,7 @@ bool RayTracing::RunSigma(const float a_toSun[3])
 	std::memcpy(common.viewToClipMatrix, &projMat, sizeof(float) * 16);
 	std::memcpy(common.worldToViewMatrix, &worldToView, sizeof(float) * 16);
 	const bool restart = !sigmaHistoryValid;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSun, restart);  // (stage C, C4)
 	std::memcpy(common.viewToClipMatrixPrev, restart ? static_cast<const void*>(&projMat) : sigmaPrevProj, sizeof(float) * 16);
 	std::memcpy(common.worldToViewMatrixPrev, restart ? static_cast<const void*>(&worldToView) : sigmaPrevWorldToView, sizeof(float) * 16);
 	const auto jitter = globals::features::upscaling.jitter;
@@ -2990,6 +3039,8 @@ void RayTracing::Prepass()
 	// (50f) Also after a frame whose prepared point trace could not go out (no free context, a failed submission): nothing of the history
 	// was touched and no FinishFrame moved prevViewProj, so it reprojects from its own camera (pointSkippedTrace; the slot motion of that
 	// frame's selection is carried, CarrySkippedMotion). Any other frame without a denoise ends it as before.
+	SyncHistoryRuleShaders();  // (stage C) the RTAO filter / resolve build for the History Reset switch
+	ApplyViewHistoryReset();  // (stage C, C3) before the point rule below, so a reset also ends the motion carry
 	pointHistoryValid = pointHistoryValid && (pointDenoised || pointSkippedTrace);
 	if (!pointHistoryValid)
 		pointMotionCarryOn = false;
@@ -4343,6 +4394,7 @@ void RayTracing::RunFrame()
 	cbIn.blockerDist = blockerDist;
 	cbIn.historyStage = historyStage;
 	cbIn.historyValid = history4Valid && prevCameraValid;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSun, !cbIn.historyValid);  // (stage C, C4)
 	cbIn.denoiseHalf = quality.denoiseHalf;
 	cbIn.falloff = falloff;
 	cbIn.coneTan = input.constants.toSun[3];
@@ -4945,6 +4997,9 @@ void RayTracing::FinishFrame()
 			combineFlags &= ~kCombineFlagMotionHistory;
 			setFlags();
 		}
+		// (stage C, C4) Motion self-test: what the Penumbra combine is actually given (registered: camera + last frame's MVs).
+		if (penumbraActive)
+			Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kSun, (combineFlags & kCombineFlagMotionHistory) ? DenoiseRegistry::MotionSource::kCameraPlusLastFrameMV : DenoiseRegistry::MotionSource::kCamera);
 		ID3D11ShaderResourceView* srvs[8] = { mask.SRV, backend.VisibilitySRV(), backend.DepthMaskSRV(), sigmaActive ? sigmaOut.srv.get() : nullptr,
 			(combineFlags & kFlagSpatial) ? denoiseOut.srv.get() : nullptr, penumbraActive ? history4[read4].srv.get() : nullptr,
 			uniformTiles ? denoiseTiles.srv.get() : nullptr, motionSRV };
@@ -6238,6 +6293,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	const uint32_t frame = globals::state->frameCount;
 	// Last frame's depth in DepthMask at the same size, and its camera.
 	const bool prevValid = aoNormalPrev.frame != UINT32_MAX && aoNormalPrev.frame + 1 == frame && aoNormalPrev.width == a_width && aoNormalPrev.height == a_height;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoNormalHistory, !prevValid);  // (stage C)
 	auto* renderer = globals::game::renderer;
 	auto& normal = renderer->GetRuntimeData().renderTargets[NORMALROUGHNESS];
 	auto& motion = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGET::kMOTION_VECTOR];
@@ -6255,7 +6311,10 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// alone it is not needed (48d compiled it anyway).
 	if ((tierSmooth || soft) && !aoNormalCS) {
 		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
-		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", {}, "cs_5_0")));
+		std::vector<std::pair<const char*, const char*>> normalDefines;
+		if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
+			normalDefines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", normalDefines, "cs_5_0")));
 		if (!aoNormalCS) {
 			aoSmoothFault = "AONormalPrepCS did not compile";
 			logger::warn("[RayTracing] RTAO: Smooth Normals: {}; switched off for this session", aoSmoothFault);
@@ -6268,7 +6327,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	bool reflectPrep = reflect;
 	if (reflectPrep && !aoNormalReflectCS) {
 		bool failed = false;
-		if (!PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", { { "RT_REFLECT", "" } },
+		if (!PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", AONormalReflectDefines(),
 				"Ray Tracing AONormalPrepCS (RT_REFLECT)", failed) &&
 			failed) {
 			reflectOffReason = "AONormalPrepCS (RT_REFLECT) did not compile";
@@ -6485,6 +6544,8 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	}
 	constexpr std::uint32_t kRemHistory = 1u, kRemOff = 2u, kRemRaw = 4u, kRemStable = 8u;  // PointRemainderCS
 	const bool history = a_history && pointRemHistoryValid && a_mode != kPointOff && a_mode != kPointRR;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRemainder, !history);  // (stage C, C4)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kRemainder, DenoiseRegistry::MotionSource::kCamera);  // camera only: no motion vectors bound
 	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
 	const bool stable = pointR6ThisFrame && R6StableShared();
 	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u);
@@ -7657,6 +7718,11 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	const bool plDebug = PointDenoiserDebugView() && debugColorUAV;
 	const bool rr = a_mode == kPointRR;
 	const bool history = pointHistoryValid && prevCameraValid;
+	// (stage C, C4) History registry: the point slots and the wide tiles; motion = last frame's MVs (t6) when bound, plus the slot light motion.
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kPointSlots, !history);
+	if (wide)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kPointWide, !(history && pointWideHistoryValid));
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kPointSlots, motionSRV ? DenoiseRegistry::MotionSource::kCameraLastMVLightMotion : DenoiseRegistry::MotionSource::kCamera);
 	auto planInput = [&]() { return PointV2PlanInput(a_mode, wide, motionSRV != nullptr, plDebug); };
 	// The plan, its shaders and textures. Each narrow failure turns its part off this session and plans again (at most once per part).
 	// (S3.2 N5) The plan and its shaders come from pointV2Plans (built once per input, PointV2Plan::Key): no per-frame allocation.
@@ -9590,7 +9656,7 @@ void RayTracing::PrewarmReflectionShaders()
 		return;
 	if (!aoNormalReflectCS && reflectOffReason.empty()) {
 		bool failed = false;
-		PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", { { "RT_REFLECT", "" } },
+		PollAsyncShader(aoNormalReflectAsync, aoNormalReflectCS, L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", AONormalReflectDefines(),
 			"Ray Tracing AONormalPrepCS (RT_REFLECT)", failed);
 	}
 	if (LandFillMode())  // (53p) + Mirrors
@@ -9603,9 +9669,15 @@ void RayTracing::PrewarmReflectionShaders()
 		if (failed)
 			waterPrepReflectFailed = true;
 	}
-	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !reflectReprojectCS) {
+	// (stage C) The build for the current History Reset switch (HR_ONE_RULE while it is on; both builds are made at the game start).
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (settings.ReflectionsMode == 2 && settings.ReflectionsOneFrameLate && !(oneRule ? reflectReprojectOneCS : reflectReprojectCS)) {
 		bool failed = false;
-		PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
+		if (oneRule)
+			PollAsyncShader(reflectReprojectOneAsync, reflectReprojectOneCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", { { "HR_ONE_RULE", "" } },
+				"Ray Tracing ReflectReprojectCS (HR_ONE_RULE)", failed);
+		else
+			PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
 	}
 	// (48g) The shading pass (Gap Fill + Capture Materials + Off-screen Hit Color: Material), in the background as well.
 	if ((settings.ReflectionsMode >= 2 && settings.ReflectionsMode <= 4) && settings.ReflectionsMaterials && settings.ReflectionsOffscreenColor == 1 && !reflectShadeCS && !reflectShadeFailed) {
@@ -10386,7 +10458,10 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 	// degrees): otherwise this frame traces as 53j (the next march writes a fresh mask).
 	bool valid = missMask.srv && missMaskFrame != UINT32_MAX && missMaskFrame + 1 == globals::state->frameCount && missMaskWidth == a_width &&
 	             missMaskHeight == a_height && aoNormalPrev.frame + 1 == globals::state->frameCount;
-	if (valid) {
+	// (stage C, C3) One Signal for All Effects: a ViewHistory screen reset instead of the 512 u / 60 degree test below (old arm).
+	if (valid && Util::ViewHistory::Enabled()) {
+		valid = !Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+	} else if (valid) {
 		const double moved = std::sqrt(static_cast<double>(a_cameraDelta[0]) * a_cameraDelta[0] + static_cast<double>(a_cameraDelta[1]) * a_cameraDelta[1] +
 										static_cast<double>(a_cameraDelta[2]) * a_cameraDelta[2]);
 		// The centre ray's direction through both frames' inverse view-projections (row-major, as the shaders read them).
@@ -10418,7 +10493,73 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 		valid = std::isfinite(moved) && moved <= kAOCutDistance && cosTurn >= kAOCutCos;
 	}
 	++(valid ? missMaskUsedFrames : missMaskFallbackFrames);
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectMissMask, !valid);  // (stage C, C4)
 	return valid;
+}
+
+void RayTracing::ApplyViewHistoryReset()
+{
+	// The legacy rule (53k / 47l), kept for the shadow-mode comparison only: the camera moved more than kAOCutDistance or the centre ray turned
+	// more than 60 degrees since the previous frame. It reset RTAO v2, the miss mask and the one-frame-late reflections, nothing else.
+	const auto& fb = globals::game::frameBufferCached;
+	const float4 cameraPos = fb.GetCameraPosAdjust(0);
+	float m[16];
+	std::memcpy(m, &fb.GetCameraViewProjInverse(0), sizeof(m));
+	double p[2][3]{};
+	for (int k = 0; k < 2; ++k) {
+		const double v[4] = { 0.0, 0.0, k == 0 ? 0.25 : 0.75, 1.0 };
+		double h[4]{};
+		for (int r = 0; r < 4; ++r)
+			h[r] = m[r * 4 + 0] * v[0] + m[r * 4 + 1] * v[1] + m[r * 4 + 2] * v[2] + m[r * 4 + 3] * v[3];
+		for (int a = 0; a < 3; ++a)
+			p[k][a] = std::abs(h[3]) > 1e-12 ? h[a] / h[3] : 0.0;
+	}
+	double forward[3]{};
+	{
+		double len = 0.0;
+		for (int a = 0; a < 3; ++a) {
+			forward[a] = p[1][a] - p[0][a];
+			len += forward[a] * forward[a];
+		}
+		len = std::sqrt(len);
+		for (int a = 0; a < 3; ++a)
+			forward[a] = len > 1e-12 ? forward[a] / len : 0.0;
+	}
+	const std::uint32_t frameNow = globals::state->frameCount;
+	bool legacyCut = false;
+	double moved = 0.0, cosTurn = 1.0;
+	if (vhLegacyPrev.valid && vhLegacyPrev.frame + 1 == frameNow) {
+		const double dx = cameraPos.x - vhLegacyPrev.camera[0], dy = cameraPos.y - vhLegacyPrev.camera[1], dz = cameraPos.z - vhLegacyPrev.camera[2];
+		moved = std::sqrt(dx * dx + dy * dy + dz * dz);
+		cosTurn = forward[0] * vhLegacyPrev.forward[0] + forward[1] * vhLegacyPrev.forward[1] + forward[2] * vhLegacyPrev.forward[2];
+		legacyCut = !std::isfinite(moved) || moved > kAOCutDistance || cosTurn < kAOCutCos;
+	}
+	vhLegacyPrev.valid = true;
+	vhLegacyPrev.frame = frameNow;
+	vhLegacyPrev.camera[0] = cameraPos.x;
+	vhLegacyPrev.camera[1] = cameraPos.y;
+	vhLegacyPrev.camera[2] = cameraPos.z;
+	std::copy_n(forward, 3, vhLegacyPrev.forward);
+
+	const auto frame = Util::ViewHistory::ThisFrame();
+	const bool reset = frame.frame == frameNow && (frame.bits & Util::ViewHistory::kScreenMask) != 0u;
+	Util::ViewHistory::NoteLegacyDecision("Ray Tracing (512 u / 60 deg cut test)", legacyCut, reset,
+		legacyCut ? std::format("moved {:.0f} units, turned {:.0f} degrees", moved, std::acos(std::clamp(cosTurn, -1.0, 1.0)) * 57.29578) : std::string(), frame.reasons);
+
+	viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && reset;
+	if (!viewHistoryResetThisFrame)
+		return;
+	// Every RT screen-space history, before any of this frame's passes reads it (each is set again after the pass that writes it).
+	history4Valid = false;        // sun Penumbra history4 (cbIn.historyValid)
+	sigmaHistoryValid = false;    // SIGMA: CLEAR_AND_RESTART
+	pointHistoryValid = false;    // point slots (Penumbra v2, RR route)
+	pointWideHistoryValid = false;
+	pointRemHistoryValid = false;  // remainder
+	aoHistoryValid = false;        // RTAO large-scale (also without Temporal v2: the old cut was inside "v2 &&")
+	aoDetailHistoryValid = false;  // RTAO detail
+	aoV2Valid = false;             // RTAO Temporal v2 geometry / lengths
+	aoCbValid = false;             // RTAO checkerboard reconstruction
+	aoNormalPrev.frame = UINT32_MAX;  // RTAO / reflections smooth normals: last frame's depth and normal (AONormalPrepCS)
 }
 
 RayTracing::RecordViews RayTracing::LateRecordViews() const
@@ -10458,7 +10599,14 @@ void RayTracing::ReprojectLateRecord()
 	const double delta[3] = { camera.x - prev.camera[0], camera.y - prev.camera[1], camera.z - prev.camera[2] };
 	float invViewProj[16];
 	std::memcpy(invViewProj, &fb.GetCameraViewProjInverse(0), sizeof(invViewProj));
-	{
+	// (stage C, C3) One Signal for All Effects: a ViewHistory screen reset instead of the 512 u / 60 degree test below (old arm).
+	if (Util::ViewHistory::Enabled()) {
+		if (Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen)) {
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, true);  // (stage C, C4)
+			++lateFallbackFrames;
+			return;
+		}
+	} else {
 		// Camera cut: the centre rays of both frames (as MissMaskValid).
 		auto forward = [](const float* a_m, double o_dir[3]) {
 			double p[2][3]{};
@@ -10484,13 +10632,20 @@ void RayTracing::ReprojectLateRecord()
 		forward(prev.invViewProj, b);
 		const double moved = std::sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
 		if (!std::isfinite(moved) || moved > kAOCutDistance || a[0] * b[0] + a[1] * b[1] + a[2] * b[2] < kAOCutCos) {
+			Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, true);  // (stage C, C4)
 			++lateFallbackFrames;
 			return;
 		}
 	}
-	if (!reflectReprojectCS) {
+	// (stage C) The build for the current History Reset switch (HR_ONE_RULE: the one same-surface test).
+	const bool oneRule = Util::ViewHistory::Enabled();
+	auto& reprojectCS = oneRule ? reflectReprojectOneCS : reflectReprojectCS;
+	if (!reprojectCS) {
 		bool failed = false;
-		if (!PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed)) {
+		const bool ready = oneRule ? PollAsyncShader(reflectReprojectOneAsync, reflectReprojectOneCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl",
+												 { { "HR_ONE_RULE", "" } }, "Ray Tracing ReflectReprojectCS (HR_ONE_RULE)", failed) :
+		                             PollAsyncShader(reflectReprojectAsync, reflectReprojectCS, L"Data\\Shaders\\RayTracing\\ReflectReprojectCS.hlsl", {}, "Ray Tracing ReflectReprojectCS", failed);
+		if (!ready) {
 			if (failed) {
 				logger::warn("[RayTracing] Reflections One Frame Late: ReflectReprojectCS did not compile; the land Gap Fill keeps waiting for this frame's record");
 				settings.ReflectionsOneFrameLate = false;
@@ -10499,6 +10654,8 @@ void RayTracing::ReprojectLateRecord()
 			return;
 		}
 	}
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kReflectLate, false);  // (stage C, C4) reprojected this frame (camera only)
+	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kReflectLate, DenoiseRegistry::MotionSource::kCamera);
 	if (!lateRecord[0].texture || lateWidth != width || lateHeight != height) {
 		ReleaseLateRecord();
 		auto* device = globals::d3d::device;
@@ -10553,7 +10710,7 @@ void RayTracing::ReprojectLateRecord()
 	context->CSSetConstantBuffers(0, 1, cbs);
 	context->CSSetShaderResources(0, 6, srvs);
 	context->CSSetUnorderedAccessViews(0, 4, uavs, nullptr);
-	context->CSSetShader(reflectReprojectCS.get(), nullptr, 0);
+	context->CSSetShader(reprojectCS.get(), nullptr, 0);
 	context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 	ID3D11ShaderResourceView* nullSrvs[6]{};
 	ID3D11UnorderedAccessView* nullUavs[4]{};
@@ -11037,7 +11194,8 @@ void RayTracing::DrawAmbientOcclusionImpl()
 				forward[i] = d[i] / len;
 	}
 	const bool prevCameraUsable = aoPrevCamera.valid && aoPrevCamera.frame + 1 == frameNow;
-	if (v2 && prevCameraUsable) {
+	// (stage C, C3) Old arm only: with One Signal for All Effects on, ApplyViewHistoryReset (Prepass) dropped every RTAO history already.
+	if (v2 && prevCameraUsable && !Util::ViewHistory::Enabled()) {
 		const double dx = cameraPos.x - aoPrevCamera.camera[0], dy = cameraPos.y - aoPrevCamera.camera[1], dz = cameraPos.z - aoPrevCamera.camera[2];
 		const float turn = forward[0] * aoPrevCamera.forward[0] + forward[1] * aoPrevCamera.forward[1] + forward[2] * aoPrevCamera.forward[2];
 		if (dx * dx + dy * dy + dz * dz > static_cast<double>(kAOCutDistance) * kAOCutDistance || turn < kAOCutCos) {
@@ -11049,6 +11207,13 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	const bool geometryValid = v2 && prevCameraUsable && aoV2Valid && aoV2Frame + 1 == frameNow && aoV2Width == width && aoV2Height == height;
 	const bool historyValid = settings.AOTemporal && aoHistoryValid && aoHistoryFrame + 1 == globals::state->frameCount;
 	const bool detailHistoryValid = detail && settings.AOTemporal && aoDetailHistoryValid && aoDetailHistoryFrame + 1 == globals::state->frameCount;
+	// (stage C, C4) History registry: RTAO large-scale, detail, Temporal v2 (the checkerboard below).
+	if (settings.AOTemporal)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtao, !historyValid);
+	if (detail && settings.AOTemporal)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoDetail, !detailHistoryValid);
+	if (v2)
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoV2, !geometryValid);
 	const std::uint32_t read = aoHistoryIndex, write = aoHistoryIndex ^ 1u;
 	const std::uint32_t detailRead = aoDetailHistoryIndex, detailWrite = aoDetailHistoryIndex ^ 1u;
 	ID3D11ShaderResourceView* contact = ssgi.contactAoThisFrame;
@@ -11155,7 +11320,9 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		ReleaseAOCheckerboard();
 	if (resolve) {
 		bool cut = false;
-		if (prevCameraUsable) {
+		if (Util::ViewHistory::Enabled()) {
+			cut = Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);  // (stage C, C3)
+		} else if (prevCameraUsable) {
 			const double dx = cameraPos.x - aoPrevCamera.camera[0], dy = cameraPos.y - aoPrevCamera.camera[1], dz = cameraPos.z - aoPrevCamera.camera[2];
 			const float turn = forward[0] * aoPrevCamera.forward[0] + forward[1] * aoPrevCamera.forward[1] + forward[2] * aoPrevCamera.forward[2];
 			cut = dx * dx + dy * dy + dz * dz > static_cast<double>(kAOCutDistance) * kAOCutDistance || turn < kAOCutCos;
@@ -11165,6 +11332,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		                            prevCameraUsable && !cut && geometryOk;
 		cb.Detail[2] = static_cast<float>(shape.traceFrame);
 		cb.Detail[3] = static_cast<float>(static_cast<std::uint32_t>(shape.broadRate) | (resolveHistory ? 4u : 0u) | (v2 ? 0u : 8u));
+		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoCheckerboard, !resolveHistory);  // (stage C, C4)
 	}
 	aoCB->Update(cb);
 	aoPrevCamera.valid = true;

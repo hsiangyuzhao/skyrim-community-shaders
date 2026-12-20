@@ -69,6 +69,10 @@ public:
 	bool contactAoActive = false;
 	/// @brief (batch 37b, C-2) Whether the current compile round has the GI define (IL on).
 	bool compiledWithGI = false;
+	/// (stage C) This frame's UpdateSB saw a ViewHistory screen reset and set ContactFlags bit 3 (shaders built with HR_ONE_RULE).
+	bool ssgiHistoryResetThisFrame = false;
+	/// (stage C) radianceDisocc and contactAo were built with HR_ONE_RULE (the one same-surface test and the reset bit).
+	bool compiledOneRule = false;
 	/// @brief (batch 37b, C-2) Whether the last SSGI frame skipped the IL-only passes.
 	bool ilPassesSkipped = false;
 	uint outputAoIdx = 0;

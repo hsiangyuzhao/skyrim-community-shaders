@@ -24,6 +24,8 @@ static_assert(static_cast<int>(ScreenSpaceRayTracing::kDenoiserOff) == DenoiseRo
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/Game.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     ScreenSpaceRayTracing::Settings,
@@ -1921,10 +1923,10 @@ void ScreenSpaceRayTracing::ClearShaderCache()
 
 std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefines() const
 {
-    return RTGapFillDefinesFor(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP);
+    return RTGapFillDefinesFor(compiledDiffuseSPP ? compiledDiffuseSPP : settings.DiffuseSPP, Util::ViewHistory::Enabled());
 }
 
-std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefinesFor(std::uint32_t a_diffuseSPP)
+std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFillDefinesFor(std::uint32_t a_diffuseSPP, bool a_oneRule)
 {
     // (48e) The defines 48d compiled SSRT_RT_REFLECT with (DIFFUSE_SPP follows the compiled diffuse permutations).
     std::vector<std::pair<std::string, std::string>> defines{ { "DYNAMIC_CUBEMAPS", "" } };
@@ -1935,6 +1937,10 @@ std::vector<std::pair<std::string, std::string>> ScreenSpaceRayTracing::RTGapFil
     defines.push_back({ "DIFFUSE_SPP", std::to_string(a_diffuseSPP) });
     defines.push_back({ "SSRT_SPECULAR", "" });
     defines.push_back({ "SSRT_RT_REFLECT", "" });
+    // (stage C) The one same-surface test in the gap fill gather while History Reset: One Signal for All Effects is on. Both builds are made at
+    // the game start (PrecompileAllVariants), so the switch only takes the other made object.
+    if (a_oneRule)
+        defines.push_back({ "HR_ONE_RULE", "" });
     return defines;
 }
 
@@ -2091,6 +2097,39 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
     const auto spatial = (dir / "ssrt_spatial.hlsl").wstring();
     const auto smooth = (dir / "ssrt_rt_smooth.hlsl").wstring();
     const bool gapFillReachable = globals::features::rayTracing.loaded && globals::features::dynamicCubemaps.loaded;
+    // (stage C) The diffuse composite's four permutations and the confidence filter passes for both values of History Reset: One Signal
+    // for All Effects (HR_ONE_RULE appended last, as CompileComputeShaders does; SetupResources makes only the current value's).
+    for (const bool oneRule : { false, true }) {
+        const auto composite = (dir / "ssrt_diffuse_composite.hlsl").wstring();
+        using D = std::vector<std::pair<const char*, const char*>>;
+        for (const D& d : { D{}, D{ { "SSRT_CONF_EXTERNAL_FILTER", "1" } }, D{ { "SSRT_DIFFUSE_PACKED_INPUT", "1" } },
+                 D{ { "SSRT_CONF_EXTERNAL_FILTER", "1" }, { "SSRT_DIFFUSE_PACKED_INPUT", "1" } } }) {
+            auto withRule = d;
+            if (oneRule)
+                withRule.push_back({ "HR_ONE_RULE", "" });
+            Util::PrecompileShaderVariant(composite.c_str(), withRule, "cs_5_0");
+        }
+        // ... and the confidence filter passes (SSRTConfAccept, the blur's plane test).
+        const auto rule = oneRule ? D{ { "HR_ONE_RULE", "" } } : D{};
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_downsample.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_blur.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_blur.hlsl").wstring().c_str(),
+            oneRule ? D{ { "SSRT_CONF_BLUR_VERTICAL", "1" }, { "HR_ONE_RULE", "" } } : D{ { "SSRT_CONF_BLUR_VERTICAL", "1" } }, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_conf_upsample.hlsl").wstring().c_str(), rule, "cs_5_0");
+        // ... and the SVGF passes, the sparse resolve and the temporal pass (fixed defines; the specular a-trous pass per Diffuse SPP below).
+        auto ruled = [&](D a_d) {
+            if (oneRule)
+                a_d.push_back({ "HR_ONE_RULE", "" });
+            return a_d;
+        };
+        Util::PrecompileShaderVariant((dir / "ssrt_variance.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_preblur.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_temporal.hlsl").wstring().c_str(), rule, "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_temporal.hlsl").wstring().c_str(), ruled(D{ { "SSRT_DENOISER_DIAG", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_spatial.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SVGF_KERNEL_5X5", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_sparse_resolve.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SPARSE_HALFRES", "1" } }), "cs_5_0");
+        Util::PrecompileShaderVariant((dir / "ssrt_sparse_resolve.hlsl").wstring().c_str(), ruled(D{ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
+    }
     for (std::uint32_t spp = 1; spp <= 16; ++spp) {
         const auto base = RaymarchDefines(spp);
         auto with = [&](std::initializer_list<std::pair<std::string, std::string>> a_extra) {
@@ -2103,16 +2142,31 @@ void ScreenSpaceRayTracing::PrecompileAllVariants()
         Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_HALFRES", "1" } }), "cs_5_0");
         Util::PrecompileShaderVariant(raymarch.c_str(), with({ { "SSRT_SPARSE_CHECKERBOARD", "1" } }), "cs_5_0");
         Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" } }), "cs_5_0");
+        Util::PrecompileShaderVariant(spatial.c_str(), with({ { "SSRT_SPECULAR", "" }, { "HR_ONE_RULE", "" } }), "cs_5_0");  // (stage C)
         if (gapFillReachable) {
-            const auto gapFill = RTGapFillDefinesFor(spp);
-            Util::PrecompileShaderVariant(raymarch.c_str(), gapFill, "cs_5_0");
-            for (const char* pass : { "1", "2" }) {
-                auto d = gapFill;
-                d.push_back({ "SSRT_RT_SMOOTH", pass });
-                Util::PrecompileShaderVariant(smooth.c_str(), d, "cs_5_0");
+            for (const bool oneRule : { false, true }) {  // (stage C) History Reset: One Signal for All Effects off / on
+            const auto gapFill = RTGapFillDefinesFor(spp, oneRule);
+                Util::PrecompileShaderVariant(raymarch.c_str(), gapFill, "cs_5_0");
+                for (const char* pass : { "1", "2" }) {
+                    auto d = gapFill;
+                    d.push_back({ "SSRT_RT_SMOOTH", pass });
+                    Util::PrecompileShaderVariant(smooth.c_str(), d, "cs_5_0");
+                }
             }
         }
     }
+}
+
+// (stage C) The files with a same-surface test that has an HR_ONE_RULE build (History Reset: One Signal for All Effects on): the diffuse
+// composite, the confidence filter passes, the SVGF a-trous / variance / pre-blur weight (CalculateWeight), the sparse resolve and the
+// SVGF history normal gate.
+static bool UsesHistoryRule(std::string_view a_file)
+{
+    for (const std::string_view f : { "ssrt_diffuse_composite.hlsl", "ssrt_conf_downsample.hlsl", "ssrt_conf_blur.hlsl", "ssrt_conf_upsample.hlsl",
+             "ssrt_spatial.hlsl", "ssrt_variance.hlsl", "ssrt_preblur.hlsl", "ssrt_sparse_resolve.hlsl", "ssrt_temporal.hlsl" })
+        if (a_file == f)
+            return true;
+    return false;
 }
 
 void ScreenSpaceRayTracing::CompileComputeShaders()
@@ -2232,8 +2286,13 @@ void ScreenSpaceRayTracing::CompileComputeShaders()
             { &sparseResolveCheckerCS, "ssrt_sparse_resolve.hlsl", definesResolveChecker },
         };
 
+    // (stage C) The diffuse composite's and the confidence filter's tests through the one same-surface test (HR_ONE_RULE, appended last) while History Reset:
+    // One Signal for All Effects is on; both builds are made at the game start (PrecompileAllVariants).
+    compiledOneRule = Util::ViewHistory::Enabled();
     for (auto& info : shaderInfos) {
         auto path = std::filesystem::path("Data\\Shaders\\ScreenSpaceRayTracing") / info.filename;
+        if (compiledOneRule && UsesHistoryRule(info.filename))
+            info.defines.push_back({ "HR_ONE_RULE", "" });
         if (auto rawPtr = reinterpret_cast<ID3D11ComputeShader*>(Util::CompileShader(path.c_str(), info.defines, "cs_5_0")))
             info.programPtr->attach(rawPtr);
     }
@@ -2375,7 +2434,11 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
     // anything once the view is somewhere else.
     if (auto player = RE::PlayerCharacter::GetSingleton()) {
         auto cell = player->GetParentCell();
-        if (cell != lastCell) {
+        // (stage C) With History Reset: One Signal for All Effects on, a cell change is not a reset source of its own: loads and teleports
+        // come from ViewHistory below (the one signal every effect sees); walking across an exterior cell border is not a view change.
+        if (cell != lastCell && Util::ViewHistory::Enabled()) {
+            lastCell = cell;
+        } else if (cell != lastCell) {
             lastCell = cell;
             historyClearPending = true;
             // (batch C1) REBLUR's accumulated history is just as screen-space as
@@ -2389,6 +2452,21 @@ void ScreenSpaceRayTracing::UpdateHistoryValidity()
     } else {
         inInterior = true;
     }
+
+    // (stage C) A ViewHistory screen reset (cut, teleport, load, POV, map, render size) drops both denoisers' histories through the same latches.
+    viewHistoryResetThisFrame = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+    if (viewHistoryResetThisFrame) {
+        historyClearPending = true;
+        resetReblurDiffuse = true;
+        resetReblurSpecular = true;
+    }
+    // (stage C, C4) History registry: what this frame's passes will do with their history (the latches are consumed later this frame).
+    if (settings.EnableDiffuse)
+        Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtDiff, historyClearPending || resetReblurDiffuse);
+    if (settings.EnableSpecular)
+        Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtSpec, historyClearPending || resetReblurSpecular);
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtRtSmooth, historyClearPending);
+    Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kSsrtConfidence, historyClearPending);
 }
 
 void ScreenSpaceRayTracing::Prepass()
@@ -2397,7 +2475,7 @@ void ScreenSpaceRayTracing::Prepass()
     // compile-time macro, and any path that changes the setting without raising the flag
     // (LoadSettings, RestoreDefaultSettings) used to leave the ray march tracing a sample
     // count the configuration no longer asks for.
-    if (recompileFlag || compiledDiffuseSPP != settings.DiffuseSPP) {
+    if (recompileFlag || compiledDiffuseSPP != settings.DiffuseSPP || compiledOneRule != Util::ViewHistory::Enabled()) {  // (stage C) + the History Reset switch
         recompileFlag = false;
         CompileComputeShaders();
     }

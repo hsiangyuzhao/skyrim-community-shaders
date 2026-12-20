@@ -4,6 +4,9 @@
 // (NormalRoughnessTexture at t2, LinearSampler at s0) are not referenced here and fxc
 // strips them, so the compiled binding table is unchanged.
 #include "ScreenSpaceRayTracing/ssrt_common.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 // (batch 36f) SSRT_DIFFUSE_PACKED_INPUT: t0 is REBLUR's OUT_DIFF_RADIANCE_HITDIST surface (YCoCg
 // radiance + normalized hit distance) -- or its IN_ twin if the REBLUR dispatch did not complete --
@@ -236,8 +239,12 @@ groupshared float g_ssrtConfDepthTile[SSRT_CONF_TILE * SSRT_CONF_TILE];
             [unroll] for (int x = -SSRT_CONF_BLUR_RADIUS; x <= SSRT_CONF_BLUR_RADIUS; x++)
             {
                 const uint slot = (c.y + y) * SSRT_CONF_TILE + (c.x + x);
+#if defined(HR_ONE_RULE)
+                const float weight = HR_Accept(g_ssrtConfDepthTile[slot] - centreDepth, HR_Tolerance(max(centreDepth, 1e-5f), 0.0, kHRSsrtConf), kHRSsrtConf) ? 1.0f : 0.0f;  // (stage C)
+#else
                 const float relative = abs(g_ssrtConfDepthTile[slot] - centreDepth) / max(centreDepth, 1e-5f);
                 const float weight = relative < SSRT_CONF_DEPTH_TOLERANCE ? 1.0f : 0.0f;
+#endif
                 sum += g_ssrtConfTile[slot] * weight;
                 weightSum += weight;
             }
@@ -328,7 +335,11 @@ groupshared float g_ssrtConfDepthTile[SSRT_CONF_TILE * SSRT_CONF_TILE];
                 // sample.
                 prevFrames > 0.0f &&
                 isFiniteSafe(storedZ) &&
+#if defined(HR_ONE_RULE)
+                HR_Accept(storedZ - expectedPrevZ, HR_Tolerance(expectedPrevZ, 0.0, kHRSsrtConfHistory), kHRSsrtConfHistory);  // (stage C)
+#else
                 abs(storedZ - expectedPrevZ) <= SSRT_CONF_HISTORY_DEPTH_TOLERANCE * expectedPrevZ;
+#endif
 
             // alpha = 1/(n+1) until the window length is reached, then the constant floor. The
             // counter form is what makes a fresh pixel converge as 1/n from its very first frame

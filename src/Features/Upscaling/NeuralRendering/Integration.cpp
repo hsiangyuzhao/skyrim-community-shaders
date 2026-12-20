@@ -11,6 +11,7 @@
 #include "State.h"
 #include "Utils/Batch38.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #include <d3d11.h>
 #include <dxgi1_4.h>
@@ -171,6 +172,9 @@ namespace NeuralRendering
 				// the two differ whenever DLSS is upscaling, which is the normal case. Motion vector
 				// scale is the guide extent because the engine stores its vectors in normalised
 				// screen units and the model wants pixels.
+				// (stage C) A ViewHistory screen reset (switch on): the network starts its history again at this run.
+				if (Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen))
+					Renderer::Instance().RequestHistoryReset();
 				Util::GpuPassTimers::GetSingleton()->Begin(Util::GpuBucket::NeuralRendering);
 				applied = Renderer::Instance().Apply(device, context, 0,
 					color, depth.texture, depth.depthSRV, motionVectors,
@@ -242,6 +246,7 @@ namespace NeuralRendering
 			std::uint32_t modelPercent = 100;
 			bool pad = false;  ///< (batch 38c) pad the network extent to kNetworkAlign
 			bool reset = false;
+			bool viewHistoryReset = false;  ///< (stage C) a ViewHistory screen reset this frame (switch on)
 			std::uint32_t frame = 0;
 		};
 
@@ -517,6 +522,7 @@ namespace NeuralRendering
 				input.cameraFar = std::max(*globals::game::cameraFar, input.cameraNear + 1.0f);
 			}
 			input.reset = decision.reset;
+			input.viewHistoryReset = decision.viewHistoryReset;  // (stage C)
 			input.tuningAtCreate = nr.tuningAtCreate;
 			const auto current = MakeTuning(nr);
 			input.tuning = nr.tuningAtCreate ? SettledTuning(current, decision.frame) : current;
@@ -698,7 +704,10 @@ namespace NeuralRendering
 		g_decision.renderHeight = renderHeight;
 		g_decision.modelPercent = modelPercent;
 		g_decision.pad = pad;
-		g_decision.reset = !continuous;
+		// (stage C) ... and, with History Reset: One Signal for All Effects on, a ViewHistory screen reset (cut, teleport, load, POV, map, render size):
+		// the network's recurrent history and the Stabilise history both start again (old arm: the frame-chain rule only, as before).
+		g_decision.viewHistoryReset = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+		g_decision.reset = !continuous || g_decision.viewHistoryReset;
 
 		if (!before)
 			return;  // ApplyLdr runs it, after the post chain

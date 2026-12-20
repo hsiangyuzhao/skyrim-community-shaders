@@ -9,6 +9,8 @@
 #include "Utils/D3D.h"
 #include "Utils/DenoiserTimers.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/HistoryRegistry.h"  // (stage C, C4)
+#include "Utils/ViewHistory.h"  // (stage C, C2)
 
 namespace
 {
@@ -398,8 +400,12 @@ const nrd::CommonSettings& NRD::GetCommonSettings()
 
 	// A changing rect is normal dynamic-resolution operation; NRD consumes both
 	// rectSize and rectSizePrev and should retain history across that transition.
-	if (!hasCommonFrameHistory || gameFrame != lastCommonGameFrame + 1 || resourceSizeChanged)
+	// (stage C, C2) Also on a ViewHistory screen reset (cut, load, POV, map, render size), with One Signal for All Effects on. frameIndex stays
+	// +1 per real frame and NRD keeps its own timing (SSRT hard constraint #4).
+	nrdCommonViewHistoryReset = Util::ViewHistory::Enabled() && Util::ViewHistory::Reset(Util::ViewHistory::Consumer::kScreen);
+	if (!hasCommonFrameHistory || gameFrame != lastCommonGameFrame + 1 || resourceSizeChanged || nrdCommonViewHistoryReset)
 		commonSettings.accumulationMode = nrd::AccumulationMode::CLEAR_AND_RESTART;
+	Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kNrdCommon, commonSettings.accumulationMode == nrd::AccumulationMode::CLEAR_AND_RESTART);  // (stage C, C4)
 	lastCommonGameFrame = gameFrame;
 	hasCommonFrameHistory = true;
 

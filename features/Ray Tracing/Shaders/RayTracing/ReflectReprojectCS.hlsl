@@ -13,6 +13,10 @@
 //            Band Resolve reuses a neighbour's ray -- or 0 (not traced: the consumer fills from traced neighbours or keeps the cubemap).
 // Water records (bit 10) are dropped: the water SSR pass still reads this frame's record (mirrors and water must not ghost).
 
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"
+
+#endif
 cbuffer ReflectReprojectCB : register(b0)
 {
 	row_major float4x4 InvViewProj;      // this frame (FrameBuffer::CameraViewProjInverse, jittered as the depth)
@@ -53,18 +57,35 @@ float3 Unproject(float2 uv, float depth, float4x4 invViewProj)
 		const float2 uv = (float2(p) + 0.5) / float2(Size.xy);
 		const float3 P = Unproject(uv, depth, InvViewProj);
 		const float3 prevP = P + CameraDelta.xyz;
+#if defined(HR_ONE_RULE)
+		const float4 clip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
+		[branch] if (HR_ClipValid(clip))
+#else
 		const float4 clip = mul(PrevViewProj, float4(prevP, 1.0));
 		[branch] if (clip.w > 1e-4)
+#endif
 		{
+#if defined(HR_ONE_RULE)
+			const float2 uvPrev = HR_ClipToUv(clip);
+#else
 			const float2 uvPrev = float2(clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5);
+#endif
 			[branch] if (all(uvPrev >= 0.0) && all(uvPrev < 1.0))
 			{
 				const uint2 q = min(uint2(uvPrev * float2(Size.xy)), Size.xy - 1u);
 				const float prevDepth = abs(PrevDepthMask[q]);
 				const float3 Q = Unproject((float2(q) + 0.5) / float2(Size.xy), prevDepth, PrevInvViewProj);
+#if defined(HR_ONE_RULE)
+				const float tolerance = HR_Tolerance(length(prevP), 0.0, kHRNear);  // (stage C) the one same-surface test
+#else
 				const float tolerance = 4.0 + 0.02 * length(prevP);
+#endif
 				const uint record = PrevOut[q];
+#if defined(HR_ONE_RULE)
+				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && HR_Accept(length(Q - prevP), tolerance, kHRNear) && (record & kTraced) && !(record & kWaterRecord))
+#else
 				[branch] if (prevDepth > 0.0 && prevDepth < 1.0 && length(Q - prevP) < tolerance && (record & kTraced) && !(record & kWaterRecord))
+#endif
 				{
 					w0 = record;
 					dir = PrevDir[q];

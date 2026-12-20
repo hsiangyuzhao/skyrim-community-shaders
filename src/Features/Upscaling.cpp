@@ -27,6 +27,7 @@
 #include "Utils/Dred.h"  // (53af) E.
 #include "Utils/EngineTiming.h"
 #include "Utils/FrameTrace.h"
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LatencyPacer.h"
@@ -80,6 +81,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	motionVectorsTreeSway,
 	motionVectorsDLSSInternalDilation,
 	worldCameraSingleSource,
+	historyResetOneSignal,
 	dlssExtraMipBias);
 
 decltype(&D3D11CreateDeviceAndSwapChain) ptrD3D11CreateDeviceAndSwapChainUpscaling;
@@ -700,6 +702,29 @@ void Upscaling::DrawAdvancedSettings()
 				ImGui::TextDisabled("%s", text.c_str());
 			}
 		}
+	}
+
+	// (stage C, C1) History Reset (A/B): alphabetically after Camera (A/B), before Motion Vectors (A/B).
+	{
+		ImGui::SeparatorText("History Reset (A/B)");
+		static constexpr const char* kReset[] = { "Each Effect's Own Rule (old)", "One Signal for All Effects (new)" };
+		int reset = settings.historyResetOneSignal ? 1 : 0;
+		if (ImGui::Combo("History Reset: One Signal for All Effects", &reset, kReset, IM_ARRAYSIZE(kReset)))
+			settings.historyResetOneSignal = reset == 1;
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::TextUnformatted("When the previous frame has nothing to do with this one (a camera cut, a loading screen, a first/third-person switch, the map,");
+			ImGui::TextUnformatted("a change of the upscaler's quality mode), every effect that blends in earlier frames must throw them away.");
+			ImGui::TextUnformatted("One Signal for All Effects (new): one check per frame (camera moved more than 300 units or turned more than 50 degrees, plus those");
+			ImGui::TextUnformatted("events) that DLSS, FSR, the ray-traced shadows / ambient occlusion / reflections, SSGI, SSRT, the volumetric fog and VRS all follow.");
+			ImGui::TextUnformatted("Each Effect's Own Rule (old): as before: DLSS has its own check, ray tracing another (512 units / 60 degrees, not for every effect),");
+			ImGui::TextUnformatted("SSGI, SSRT and the fog mostly keep their history, FSR never resets.");
+			ImGui::TextUnformatted("New also judges \"is last frame's pixel the same surface\" with one test for every effect (Common/HistoryReproject.hlsli); old: each");
+			ImGui::TextUnformatted("effect's own test. Switching rebuilds a few small SSGI / reflection shaders once.");
+			ImGui::TextUnformatted("Status: F11 > Ray Tracing > Ray Tracing > Diagnostics > History Reset (last).");
+		}
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+		ImGui::TextWrapped("  Status: %s", Util::ViewHistory::StatusLine().c_str());
+		ImGui::PopStyleColor();
 	}
 
 	// (54a) Motion Vectors (A/B): DLSS dilation, wind-swayed foliage sway.
@@ -1434,37 +1459,22 @@ void Upscaling::ConfigureUpscaling(RE::BSGraphics::State* a_viewport)
 		if (mapRenderingContext) {
 			// The map uses a different camera domain. Reset SR on its first frame,
 			// while the Present state machine keeps FG off for that token only.
-			streamline.RequestTemporalReset("map opened");
+			Util::ViewHistory::NoteEvent(Util::ViewHistory::kMapContext, "map opened");  // (stage C) + Streamline's own request
 			logger::info("[Upscaling] MapMenu opened; resetting DLSS SR while frame generation remains off for one token");
 		} else {
 			// ConfigureUpscaling runs before the deferred constants and DLSS SR
 			// dispatch for this world frame, so the reset reaches SR before it can
 			// consume the preceding map-camera history.
-			streamline.RequestTemporalReset("map closed");
+			Util::ViewHistory::NoteEvent(Util::ViewHistory::kMapContext, "map closed");
 			logger::info("[Upscaling] MapMenu closed; resetting DLSS SR history for the first world frame");
 		}
 		dlssGMapRenderingContextActive = mapRenderingContext;
 	}
 
-	// (52g; always on since 53a) Temporal reset on camera cuts: the events after which the previous frame has nothing to do with this one.
-	// ConfigureUpscaling runs before this frame's constants are submitted, so the reset lands in this frame. (Camera jumps are detected
-	// in Streamline::SubmitFrameConstants; frame generation resuming after a hold in DX12SwapChain::UpdateDLSSGPresentationState.)
-	{
-		auto* ui = globals::game::ui;
-		const bool loading = ui && ui->IsMenuOpen(RE::LoadingMenu::MENU_NAME);
-		const bool paused = ui && ui->GameIsPaused();
-		auto* camera = RE::PlayerCamera::GetSingleton();
-		const int firstPerson = camera ? (camera->IsInFirstPerson() ? 1 : 0) : -1;
-		if (cutWasLoading && !loading)
-			streamline.RequestTemporalReset("loading screen ended");
-		else if (cutWasPaused && !paused)
-			streamline.RequestTemporalReset("menu closed");
-		if (cutFirstPerson >= 0 && firstPerson >= 0 && firstPerson != cutFirstPerson)
-			streamline.RequestTemporalReset(firstPerson ? "switched to first person" : "switched to third person");
-		cutWasLoading = loading;
-		cutWasPaused = paused;
-		cutFirstPerson = firstPerson;
-	}
+	// (52g; always on since 53a) Temporal reset on camera cuts: the events after which the previous frame has nothing to do with this one
+	// (loading screen end, menu close, POV switch). (stage C, C1) Detected by ViewHistory now (one detector; it also feeds Streamline's own
+	// request for the old arm). ConfigureUpscaling runs before this frame's constants are submitted, so the reset lands in this frame.
+	Util::ViewHistory::PollEngineEvents();
 
 	// Delete or create resources as necessary
 	CheckResources(upscaleMethod);
@@ -2876,9 +2886,15 @@ void Upscaling::PrecompileAllVariants()
 			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\PrepareColorCS.hlsl", L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl",
 			 L"Data\\Shaders\\Upscaling\\NeuralRendering\\CopyDepthGuideCS.hlsl" })
 		Util::PrecompileShaderVariant(path, D{}, "cs_5_0");
+	// (stage C) Stabilise's HR_ONE_RULE build (History Reset: One Signal for All Effects on).
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\StabilizeCS.hlsl", D{ { "HR_ONE_RULE", "" } }, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{}, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" } }, "cs_5_0");
 	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" } }, "cs_5_0");
+	// (stage C) Finalize's HR_ONE_RULE builds (History Reset: One Signal for All Effects on).
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "HR_ONE_RULE", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "STATS", "" }, { "HR_ONE_RULE", "" } }, "cs_5_0");
+	Util::PrecompileShaderVariant(L"Data\\Shaders\\Upscaling\\NeuralRendering\\FinalizeCS.hlsl", D{ { "RATIO", "" }, { "HR_ONE_RULE", "" } }, "cs_5_0");
 	// The HDR output passes (a native-HDR session only: fixed at the swap chain's creation).
 	if (HDROutput::IsSession()) {
 		Util::PrecompileShaderVariant(L"Data\\Shaders\\HDROutput\\HDROutputCS.hlsl", D{ { "RESOLVE_SDR", "" } }, "cs_5_0", "CSResolveSDR");

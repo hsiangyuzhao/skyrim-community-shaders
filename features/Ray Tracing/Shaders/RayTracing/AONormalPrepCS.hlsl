@@ -21,6 +21,9 @@
 // (47k) Debug (Flags.y, u1 RGBA8): 1 confidence (green used, red fell back, blue no data), 2 Ns, 3 Ng (RGB = xyz * 0.5 + 0.5).
 
 #include "Common/GBuffer.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
+#endif
 
 cbuffer AONormalCB : register(b0)
 {
@@ -157,7 +160,9 @@ float CandidateFinish(bool a_inScreen, int2 q, float err, float a_tolerance, flo
 	if (all(raw.xy == 0.0))
 		return 0.0;  // a cleared / never written G-buffer
 	o_data = true;
+#if !defined(HR_ONE_RULE)
 	const float depthConf = 1.0 - smoothstep(a_tolerance, 3.0 * a_tolerance, err);
+#endif
 	const float3 nVS = GBuffer::DecodeNormal(raw.xy);
 	float3 n = mul((float3x3)PrevViewInverse, nVS);
 	const float len = length(n);
@@ -165,9 +170,14 @@ float CandidateFinish(bool a_inScreen, int2 q, float err, float a_tolerance, flo
 		return 0.0;
 	n /= len;
 	o_normal = n;
+#if defined(HR_ONE_RULE)
+	// (stage C) Depth and normal agreement in one call of the one test (normal ramp 0.1 .. 0.4 in the row).
+	return HR_Agree(err, a_tolerance, n, Ng, kHRAoNormalA);
+#else
 	// Normal agreement with the depth normal: a smooth normal differs from its facet by tens of degrees at most.
 	const float agree = smoothstep(0.1, 0.4, dot(n, Ng));
 	return depthConf * agree;
+#endif
 }
 
 float Candidate(float2 prevUv, float3 a_expected, float a_tolerance, float3 Ng, out float3 o_normal, out bool o_data)
@@ -212,9 +222,13 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 		float3 Q, Nq;
 		[branch] if (RingNormal(p + int2(round(kRing[k] * 12.0)), maxP, Q, Nq))
 		{
+#if defined(HR_ONE_RULE)
+			const float w = HR_Agree(dot(Q - P, Ng), HR_Tolerance(length(Q - P), footprint, kHRAoRing), Nq, Ng, kHRAoRing);  // (stage C) the one test
+#else
 			const float reach = length(Q - P) + 2.0 * footprint;
 			const float plane = abs(dot(Q - P, Ng));
 			const float w = (1.0 - smoothstep(0.5 * reach, reach, plane)) * smoothstep(0.5, 0.8, dot(Nq, Ng));
+#endif
 			sum += Nq * w;
 		}
 	}
@@ -266,8 +280,13 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 		// (47k) Tolerances by the pixel's world size over the view angle.
 		const float footprint = length(PositionAt((float2(p) + float2(1.5, 0.5)) * RenderSize.zw, depth, InvViewProj) - P);
 		const float slant = footprint / max(dot(Ng, V), 0.2);
+#if defined(HR_ONE_RULE)
+		const float tolA = HR_Tolerance(0.0, slant, kHRAoNormalA);  // (stage C) the one test
+		const float tolB = HR_Tolerance(0.0, slant, kHRAoNormalB);
+#else
 		const float tolA = 1.5 + 4.0 * slant;
 		const float tolB = 6.0 + 8.0 * slant;
+#endif
 
 		// A. Camera only: this point in last frame's camera space and screen.
 		const float3 prevP = P + CameraDelta.xyz;
@@ -412,7 +431,11 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 				debug = (dataA || dataB) ? float4(lerp(float3(1.0, 0.15, 0.1), float3(0.1, 1.0, 0.2), c), 1.0) : float4(0.1, 0.2, 1.0, 1.0);
 			} else if (debugView == 2u) {
 				// As TraceAOCS uses it: bent back toward Ng where they disagree by more than ~73 degrees.
+#if defined(HR_ONE_RULE)
+				const float keep = HR_Agree(0.0, 1.0, n, Ng, kHRAoKeep);  // (stage C) as TraceAOCS
+#else
 				const float keep = smoothstep(0.1, 0.3, dot(n, Ng));
+#endif
 				const float3 b = normalize(lerp(Ng, n, keep));
 				debug = float4(b * 0.5 + 0.5, 1.0);
 			} else {

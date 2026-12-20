@@ -190,6 +190,7 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibFilters.inl"
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibLight.hlsli"  # (S3.1a) receiver classes, light rows
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibLight.inl"  # (S3.1a) LightVisibility
+    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/HistoryReproject.hlsli"  # (stage C) the one same-surface test
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE

@@ -65,6 +65,7 @@ Texture2D<float> DepthMask : register(t1);
 Texture2D<unorm float4> SunVisibility : register(t2);  // this frame's sun trace (.x: 1 lit, 0 shadow)
 StructuredBuffer<PLSource> Sources : register(t3);
 #include "RayLibFamilies.hlsli"  // (R6) the family header record (kFamHeaderRecord), the band functions
+#include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 RWTexture2D<unorm float4> PLVis : register(u0);
 RWTexture2D<unorm float4> PLIdx : register(u1);
 RWByteAddressBuffer RayCounter : register(u2);  // rays traced (monotonic, read back for the F7 trace)
@@ -1654,7 +1655,7 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 			[branch] if (dq > 0.0 && dq < 0.999999)
 			{
 				const float distQ = length(PositionAt(q, dq));
-				if (abs(distQ - dist) <= dist * 0.02 + 4.0) {
+				if (HR_AcceptAt(distQ - dist, dist, 0.0, kHRNear)) {  // (stage C) the one test
 					sum += SunVisibility[q].x;
 					count += 1.0;
 				}
@@ -1917,7 +1918,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 					const float p23 = m.Spot.w - p22 * asfloat(m.Info.w);
 					const float zPrev = abs(DepthPrev[prevP]);
 					const float wPrev = (zPrev > 0.0 && zPrev < 0.999999 && abs(zPrev - p22) > 1e-12) ? p23 / (zPrev - p22) : -1.0;
-					sameSurface = wPrev > 0.0 && abs(wPrev - prevClip.w) <= prevClip.w * 0.02 + 8.0;
+					sameSurface = wPrev > 0.0 && HR_AcceptAt(wPrev - prevClip.w, prevClip.w, 0.0, kHRHistoryRadial);  // (stage C) the one test
 				}
 				[branch] if (sameSurface)
 				{
@@ -2046,7 +2047,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			N2 /= n2Len;
 			if (dot(N2, V) < 0.0)
 				N2 = -N2;
-			if (dot(N2, N) > 0.5)
+			if (HR_Accept(0.0, 1.0, N2, N, kHRNormal60))  // (stage C) the one test
 				NRank = normalize(N + N2);
 		}
 	}
@@ -2140,7 +2141,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		[unroll] for (uint ds = 0u; ds < 3u; ++ds)
 		{
 			float3 nf;
-			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && dot(nf, N) > 0.5) {
+			if (FitNormal(p, int(2u << ds), depth, P, V, maxP, nf) && HR_Accept(0.0, 1.0, nf, N, kHRNormal60)) {  // (stage C) the one test
 				nSum += nf;
 				minCos = min(minCos, dot(nf, N));
 			}

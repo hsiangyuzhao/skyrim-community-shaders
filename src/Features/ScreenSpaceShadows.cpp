@@ -7,6 +7,7 @@
 #include "Features/VolumetricShadows.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/ViewHistory.h"  // (stage C)
 
 #pragma warning(push)
 #pragma warning(disable: 4838 4244)
@@ -122,10 +123,20 @@ ID3D11ComputeShader* ScreenSpaceShadows::GetComputeRaymarchContact()
 
 ID3D11ComputeShader* ScreenSpaceShadows::GetComputeEdgeSmooth()
 {
+	// (stage C) The HR_ONE_RULE build (the one same-surface test) while History Reset: One Signal for All Effects is on; both builds are made at
+	// the game start (PrecompileAllVariants), so a switch change only takes the other made object.
+	const bool oneRule = Util::ViewHistory::Enabled();
+	if (edgeSmoothCS && edgeSmoothOneRule != oneRule) {
+		edgeSmoothCS->Release();
+		edgeSmoothCS = nullptr;
+	}
 	if (!edgeSmoothCS) {
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (globals::features::terrainBlending.loaded)
 			defines.push_back({ "TERRAIN_BLENDING", "" });
+		if (oneRule)
+			defines.push_back({ "HR_ONE_RULE", "" });
+		edgeSmoothOneRule = oneRule;
 		edgeSmoothCS = (ID3D11ComputeShader*)Util::CompileShader(L"Data\\Shaders\\ScreenSpaceShadows\\EdgeSmoothCS.hlsl", defines, "cs_5_0");
 	}
 	return edgeSmoothCS;
@@ -655,6 +666,15 @@ void ScreenSpaceShadows::PrecompileAllVariants()
 			Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\RaymarchCS.hlsl", contactDefines, "cs_5_0");
 			++queued;
 		}
+	}
+	// (stage C) Edge Smoothing, both History Reset builds (the getter appends HR_ONE_RULE last).
+	for (const bool oneRule : { false, true }) {
+		std::vector<std::pair<const char*, const char*>> edgeDefines;
+		if (globals::features::terrainBlending.loaded)
+			edgeDefines.push_back({ "TERRAIN_BLENDING", "" });
+		if (oneRule)
+			edgeDefines.push_back({ "HR_ONE_RULE", "" });
+		Util::PrecompileShaderVariant(L"Data\\Shaders\\ScreenSpaceShadows\\EdgeSmoothCS.hlsl", edgeDefines, "cs_5_0");
 	}
 	logger::info("[Precompile] Screen-Space Shadows: SAMPLE_COUNT {}..{} for a {}x{} output: {} ray march variants", lowest, highest, output.x, output.y, queued);
 }

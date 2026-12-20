@@ -51,6 +51,9 @@
 
 #define NR_TONE_CURVE_REGISTER t3
 #include "Upscaling/NeuralRendering/Common.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 Texture2D<float4> EncodedInput : register(t1);   // what the network read (network extent)
 Texture2D<float4> NetworkOutput : register(t2);  // what it returned (network extent)
@@ -149,8 +152,12 @@ float3 UpsampledEdit(uint2 pixel)
 		const float3 edit = NetworkOutput[texel].rgb - EncodedInput[texel].rgb;
 		const float difference = abs(LinearDepth(DepthWork[texel]) - pixelDepth) / max(pixelDepth, 1e-3);
 		const float bilinear = (offset.x ? fraction.x : 1.0 - fraction.x) * (offset.y ? fraction.y : 1.0 - fraction.y);
+#if defined(HR_ONE_RULE)
+		const float weight = bilinear * HR_Weight(LinearDepth(DepthWork[texel]) - pixelDepth, HR_Tolerance(max(pixelDepth, 1e-3), 0.0, HR_RowWith(kHRNrGuide, DepthSigma, 0.0)), kHRNrGuide);  // (stage C)
+#else
 		const float ratio = difference / DepthSigma;
 		const float weight = bilinear * exp(-ratio * ratio);
+#endif
 		sum += weight * edit;
 		weightSum += weight;
 		if (difference < nearestDifference) {
@@ -187,8 +194,12 @@ float3 SplitRatio(uint2 pixel, float guideLogLuma)
 			const uint2 texel = uint2(clamp(int2(base) + offset, int2(0, 0), int2(WorkExtent) - 1));
 			const float4 tap = Ratio[texel];
 			const float difference = abs(LinearDepth(DepthWork[texel]) - pixelDepth) / max(pixelDepth, 1e-3);
+#if defined(HR_ONE_RULE)
+			const float depthWeight = HR_Weight(LinearDepth(DepthWork[texel]) - pixelDepth, HR_Tolerance(max(pixelDepth, 1e-3), 0.0, HR_RowWith(kHRNrGuide, DepthSigma, 0.0)), kHRNrGuide);  // (stage C)
+#else
 			const float depthRatio = difference / DepthSigma;
 			const float depthWeight = exp(-depthRatio * depthRatio);
+#endif
 
 			const float2 delta = float2(offset) - fraction;
 			const float spatial = exp(-0.5 * dot(delta, delta));

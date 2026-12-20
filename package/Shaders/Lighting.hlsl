@@ -11,6 +11,7 @@
 #include "Common/PhysicalLighting.hlsli"
 #include "Common/Random.hlsli"
 #include "Common/SharedData.hlsli"
+#include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #include "Common/Skinned.hlsli"
 
 #if defined(FACEGEN) || defined(FACEGEN_RGB_TINT)
@@ -4479,7 +4480,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #				if defined(DEFERRED)
 	const bool ssplsHere = true;
 #				else
-	const bool ssplsHere = abs(SharedData::GetScreenDepth(screenUV, eyeIndex) - viewPosition.z) <= viewPosition.z * 0.02 + 4.0;
+	const bool ssplsHere = HR_AcceptAt(SharedData::GetScreenDepth(screenUV, eyeIndex) - viewPosition.z, viewPosition.z, 0.0, kHRNear);  // (stage C) the one test
 #				endif
 #			endif
 	uint numClusteredLights = 0;

@@ -3,6 +3,9 @@
 #include "Common/GBuffer.hlsli"
 #include "Common/VR.hlsli"
 #include "ScreenSpaceGI/common.hlsli"
+#if defined(HR_ONE_RULE)
+#include "Common/HistoryReproject.hlsli"
+#endif
 
 Texture2D<half4> srcDiffuse : register(t0);
 Texture2D<half> srcCurrDepth : register(t1);
@@ -44,9 +47,15 @@ void readHistory(
 	float3 delta_pos = curr_pos - prev_pos;
 	// float normal_prod = dot(curr_normal, prev_normal);
 
+#if defined(HR_ONE_RULE)
+	// (stage C) The one same-surface test (row kHRSsgi: the setting Movement Disocclusion x depth), and the ViewHistory reset of this frame.
+	const float movement_thres = HR_Tolerance(curr_depth, 0.0, HR_RowWith(kHRSsgi, DepthDisocclusion, kHRSsgi.abs));
+	bool depth_pass = !(ContactFlags & kSSGIFlagHistoryReset) && HR_Accept(length(delta_pos), movement_thres, kHRSsgi);
+#else
 	const float movement_thres = curr_depth * DepthDisocclusion;
 
 	bool depth_pass = dot(delta_pos, delta_pos) < movement_thres * movement_thres;
+#endif
 	// bool normal_pass = normal_prod * normal_prod > NormalDisocclusion;
 	if (!depth_pass)
 		return;

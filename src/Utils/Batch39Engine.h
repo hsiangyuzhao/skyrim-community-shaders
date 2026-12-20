@@ -109,6 +109,7 @@ namespace Batch39Engine
 		inline constexpr uint32_t W1FlowMip = 1u << 28;     ///< Flowing Water: Sharp, Stable Normals (#2644)
 		inline constexpr uint32_t W1ShoreFoam = 1u << 29;   ///< Shore Foam
 		inline constexpr uint32_t W1Rapids = 1u << 30;      ///< Rapids White Water
+		inline constexpr uint32_t ViewHistoryReset = 1u << 31;  ///< (stage C; bit 31: bits 15-23 are A1's, 24-30 W1's) the screen reset of this frame (Util::ViewHistory, the switch on): ISApplyVolumetricLighting takes no history
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

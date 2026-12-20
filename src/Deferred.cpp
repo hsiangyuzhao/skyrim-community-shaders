@@ -33,6 +33,7 @@
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/ReflectionCensus.h"
+#include "Utils/ViewHistory.h"  // (stage C, C1)
 #include "Utils/WorldTiming.h"
 
 // CPU-side timing of our own work. Purely observational: every one of these is a
@@ -393,6 +394,8 @@ void Deferred::EarlyPrepasses()
 		Util::CpuPassScope timer("Shared Data");
 		globals::state->UpdateSharedData(false, true);
 	}
+	// (stage C, C1) The one history-reset signal of this frame, before the first temporal consumer (the RT prepass, SSGI, SSRT, fog, DLSS).
+	Util::ViewHistory::BeginFrame();
 
 	ZoneScoped;
 	TracyD3D11Zone(globals::game::graphicsState->tracyCtx, "Early Prepass");
@@ -1064,6 +1067,11 @@ void Deferred::Hooks::Main_RenderWorld_BlendedDecals::thunk(RE::BSShaderAccumula
 	// Deferred blended decals
 
 	func(This, RenderFlags);
+
+	// (stage C, C1) The world batches just drew: keep the world camera (UpscalingCamera::GetWorldCamera) for the next frame's cut test, and
+	// check this frame's BeginFrame camera against it (vh_camera_mismatch).
+	if (globals::state->inWorld)
+		Util::ViewHistory::NoteWorldCamera();
 
 	Util::WorldTiming::Scope worldTiming(Util::WorldTiming::Kind::OursOther);  // (46l) the end of the deferred pass and the depth copy
 	deferred->EndDeferred();

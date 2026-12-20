@@ -45,6 +45,9 @@
 
 #include "Common/Math.hlsli"
 #include "Common/Random.hlsli"
+#if defined(HR_ONE_RULE)
+#	include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#endif
 
 float4 SSSSBlurCSV2(
 	float2 texcoord,
@@ -116,9 +119,14 @@ float4 SSSSBlurCSV2(
 		float depth = DepthTexture.SampleLevel(PointSampler, sampleCoord, 0).r;
 		depth = SharedData::GetScreenDepth(depth);
 
+#if defined(HR_ONE_RULE)
+		// (stage C) The tap keeps its colour by the one same-surface weight (kHRSssNeighbour: 1 - saturate(|d| / T)^2, T = 1 / the kernel's depth scale).
+		color = lerp(colorM.rgb, color, HR_Weight(depthM - depth, rcp(profile.y * distanceToProjectionWindow), kHRSssNeighbour));
+#else
 		// If the difference in depth is huge, we lerp color back to "colorM":
 		float s = saturate(profile.y * distanceToProjectionWindow * abs(depthM - depth));
 		color = lerp(color, colorM.rgb, s * s);
+#endif
 		// (53ag) B4: a tap on hair, eyes or clothing (no skin mask) counts as the centre, like a tap across a depth step (UE: other profiles
 		// rejected), so their light does not bleed into the skin.
 		[branch] if (skinTaps)

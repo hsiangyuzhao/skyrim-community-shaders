@@ -89,6 +89,11 @@ SamplerState samplerLinearClamp : register(s1);
 #define FP_Z (18.0)
 
 #define ISNAN(x) (!(x < 0.f || x > 0.f || x == 0.f))
+#if defined(HR_ONE_RULE)
+// (stage C) ContactFlags bit 3: a ViewHistory screen reset this frame (radianceDisocc and contactAo drop their history; HR_ONE_RULE only).
+static const uint kSSGIFlagHistoryReset = 8u;
+
+#endif
 float filterNaN(float v)
 {
 	return ISNAN(v) ? 0 : v;

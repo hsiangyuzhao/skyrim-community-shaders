@@ -1425,6 +1425,10 @@ struct ScreenSpaceRayTracing : Feature
     /// clear its own flag only after it has actually consumed the reset.
     bool resetReblurDiffuse = true;
     bool resetReblurSpecular = true;
+    /// (stage C, C2) UpdateHistoryValidity saw a ViewHistory screen reset this frame (both chains dropped their history).
+    bool viewHistoryResetThisFrame = false;
+    /// (stage C) The diffuse composite permutations were built with HR_ONE_RULE (History Reset: One Signal for All Effects on).
+    bool compiledOneRule = false;
 
     /// @brief (guard G8) Player cell the history belongs to. A different pointer means a
     /// load, a fast travel, a coc or a door transition -- i.e. the whole screen changed
@@ -1847,7 +1851,7 @@ struct ScreenSpaceRayTracing : Feature
     /// @brief (48e) The SSRT_RT_REFLECT permutation's defines (as 48d compiled them).
     [[nodiscard]] std::vector<std::pair<std::string, std::string>> RTGapFillDefines() const;
     /// (54o) The defines for a given Diffuse SPP (the game start's precompile of every value: PrecompileAllVariants).
-    static std::vector<std::pair<std::string, std::string>> RTGapFillDefinesFor(std::uint32_t a_diffuseSPP);
+    static std::vector<std::pair<std::string, std::string>> RTGapFillDefinesFor(std::uint32_t a_diffuseSPP, bool a_oneRule);
     static std::vector<std::pair<std::string, std::string>> RaymarchDefines(std::uint32_t a_diffuseSPP);
     virtual void PrecompileAllVariants() override;
     /// @brief (48e) Requests the gap fill permutation (non-blocking) and picks it up once ready; true when it can run this frame.
