@@ -379,6 +379,9 @@ namespace SIE
 		/** @brief Writes through a unique sibling temp file and a rename, so a crash mid-write cannot leave a torn blob at diskPath. */
 		bool WriteBlobAtomic(const std::wstring& diskPath, ID3DBlob* blob);
 
+		/** @brief (V0) A CompileShader cache hit could not renew its entry's time: this session is not counted as a complete start. */
+		void NoteCompileShaderRenewFailed();
+
 		/** @brief (46j) The disk-cache file of one shader: its descriptor plus a hash of its compile inputs (defines, flags, compiler). */
 		std::wstring GetDiskCachePath(ShaderClass shaderClass, const RE::BSShader& shader, uint32_t descriptor);
 	}
@@ -460,6 +463,11 @@ namespace SIE
 		 */
 		void ValidateDiskCache();
 		void WriteDiskCacheInfo();
+		/**
+		 * @brief (V0) Counts this session as a complete start for the CompileShader retention rule (Util::CompileShaderRetention), once the
+		 * game-start compile ran to the end; a skipped or unfinished compile is logged and not counted.
+		 */
+		void RecordCompleteStart();
 
 		/** @brief (44j) Deletes every blob in the persistent content store, whether or not the setting is on. */
 		void ClearContentStore();

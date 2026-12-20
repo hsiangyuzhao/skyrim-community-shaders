@@ -146,7 +146,8 @@ namespace Util
 		 *        defines expanded), the entry point, the target, the flags and D3D_COMPILER_VERSION.
 		 *
 		 * Entries are named by content and never replaced; they are dropped by Clear Shader Cache, a cache-version or
-		 * installed-feature change, or (46j) when the folder outgrows its size limit. Source edits do not drop them.
+		 * installed-feature change, or (V0) once none of the last three complete starts used them (Util::CompileShaderRetention).
+		 * Source edits do not drop them; there is no size limit.
 		 * @return The path, or nullopt when the source cannot be read, preprocessed or hashed.
 		 */
 		std::optional<std::wstring> GetCompileShaderDiskPath(const wchar_t* filePath, const D3D_SHADER_MACRO* macros, ID3DInclude* include, const char* program, const char* programType, uint32_t flags)
@@ -360,9 +361,12 @@ namespace Util
 				if (auto cachedBlob = SIE::SShaderCache::ReadIntactBlob(*result.diskPath)) {
 					result.blob = std::move(cachedBlob);
 					result.fromCache = true;
-					// (54o) Renewed on every hit: the folder is trimmed oldest first (ShaderCache.cpp), so the entries in use stay.
+					// (V0) Renewed on every hit: the retention rule (Util::CompileShaderRetention) keeps every entry a recent complete
+					// start used. A failed renewal keeps this session from counting as a complete start.
 					std::error_code timeError;
 					std::filesystem::last_write_time(*result.diskPath, std::filesystem::file_time_type::clock::now(), timeError);
+					if (timeError)
+						SIE::SShaderCache::NoteCompileShaderRenewFailed();
 					return result;
 				}
 			}

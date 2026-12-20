@@ -10,6 +10,7 @@
 #include "Menu.h"  // (54o) the skip key (WaitForCompilation)
 #include "State.h"
 #include "Utils/CompileDedupe.h"
+#include "Utils/CompileShaderRetention.h"
 #include "Utils/D3D.h"  // (54o) the session's shader objects
 #include "Utils/FrameTrace.h"
 #include "Utils/RuntimeCompile.h"  // (54o)
@@ -1597,8 +1598,6 @@ namespace SIE
 			constexpr std::string_view kStampHeader = "cs-source-stamp-v1";
 			constexpr std::wstring_view kStampName = L"Sources.stamp";
 			constexpr std::wstring_view kCompileShaderDir = L"CompileShader";
-			/** CompileShader entries are keyed by their preprocessed source, so they stay valid; this only bounds the folder. */
-			constexpr uintmax_t kCompileShaderMaxBytes = 32ull << 20;
 
 			static const std::filesystem::path& ShaderRoot()
 			{
@@ -1888,7 +1887,7 @@ namespace SIE
 			}
 
 			/** @brief Counts blobs in a type directory and removes temp files a crash left behind. */
-			static size_t CountBlobs(const std::filesystem::path& a_dir, uintmax_t* a_bytes = nullptr)
+			static size_t CountBlobs(const std::filesystem::path& a_dir)
 			{
 				size_t blobs = 0;
 				std::error_code ec;
@@ -1902,15 +1901,32 @@ namespace SIE
 						std::filesystem::remove(it->path(), fileError);
 						continue;
 					}
-					if (a_bytes) {
-						const auto size = it->file_size(fileError);
-						if (!fileError)
-							*a_bytes += size;
-					}
 					if (extension == L".pso" || extension == L".vso" || extension == L".cso")
 						++blobs;
 				}
 				return blobs;
+			}
+
+			/// (V0) This session's start for the CompileShader retention rule, taken before any entry is used (ValidateDiskCache).
+			static std::atomic<Util::CompileShaderRetention::Ticks> compileShaderSessionStart{ 0 };
+			/// (V0) CompileShader cache hits this session whose time could not be renewed (D3D.cpp): such a session is not counted.
+			static std::atomic<uint32_t> compileShaderRenewFailures{ 0 };
+
+			static std::filesystem::path CompileShaderDir() { return CacheRoot() / kCompileShaderDir; }
+
+			/** @brief (V0) Applies the CompileShader folder's one retention rule once per session; logs one line. */
+			static void ApplyCompileShaderRetention(const std::filesystem::path& a_dir, const std::string& a_displayName)
+			{
+				namespace R = Util::CompileShaderRetention;
+				const auto result = R::Apply(a_dir, compileShaderSessionStart.load());
+				logger::info("Disk cache [{}]: {} shaders, {} MB; {} complete starts on record; dropped {} shaders ({} MB) none of the last {} complete starts used{}",
+					a_displayName, result.entries, result.bytes >> 20, result.starts, result.dropped, result.droppedBytes >> 20, R::kUnusedStarts,
+					result.starts < R::kUnusedStarts ? " (too few on record: nothing dropped)" :
+					result.clockBehind               ? " (the clock is behind the record: nothing dropped)" :
+													   "");
+				if (result.bytes - result.droppedBytes > R::kWarnBytes)
+					logger::warn("Disk cache [{}]: {} MB, more than {} MB; nothing is dropped for size", a_displayName,
+						(result.bytes - result.droppedBytes) >> 20, R::kWarnBytes >> 20);
 			}
 
 			/** @brief Keeps or drops every type directory on its own; logs one line per directory. */
@@ -1930,45 +1946,10 @@ namespace SIE
 					if (dirName == Util::ShaderContentStore::kDirName)
 						continue;
 					if (dirName == kCompileShaderDir) {
-						uintmax_t bytes = 0;
-						const auto blobs = CountBlobs(dir, &bytes);
-						if (bytes > kCompileShaderMaxBytes) {
-							// (54o) Oldest first (a cache hit renews an entry's time, D3D.cpp), down to three quarters of the limit: the entries in
-							// use stay, so a start after the trim does not compile every utility shader again (it used to drop the whole folder).
-							struct Entry
-							{
-								std::filesystem::path path;
-								std::filesystem::file_time_type time;
-								uintmax_t size;
-							};
-							std::vector<Entry> entries;
-							for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-								std::error_code fe;
-								auto ext = it->path().extension().wstring();
-								std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
-								if (ext != L".cso")
-									continue;
-								const auto size = it->file_size(fe);
-								const auto time = fe ? std::filesystem::file_time_type::min() : it->last_write_time(fe);
-								entries.push_back({ it->path(), time, fe ? 0 : size });
-							}
-							std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.time < b.time; });
-							uintmax_t left = bytes;
-							std::size_t dropped = 0;
-							for (const auto& e : entries) {
-								if (left <= kCompileShaderMaxBytes / 4 * 3)
-									break;
-								std::error_code re;
-								if (std::filesystem::remove(e.path, re)) {
-									left -= std::min(left, e.size);
-									++dropped;
-								}
-							}
-							logger::info("Disk cache [{}]: {} MB over the {} MB limit: dropped the {} oldest of {} shaders (now {} MB)", displayName, bytes >> 20,
-								kCompileShaderMaxBytes >> 20, dropped, blobs, left >> 20);
-						} else {
-							logger::info("Disk cache [{}]: kept {} shaders (keyed by their own preprocessed source)", displayName, blobs);
-						}
+						// (V0) Entries are keyed by their own preprocessed source, so they stay valid. No size limit: the folder's one
+						// retention rule (Util::CompileShaderRetention) drops only the entries none of the last three complete starts used.
+						CountBlobs(dir);  // the temp files a crash left behind
+						ApplyCompileShaderRetention(dir, displayName);
 						continue;
 					}
 					const auto blobs = CountBlobs(dir);
@@ -3210,9 +3191,43 @@ namespace SIE
 		SShaderCache::SourceStamps::ForgetStamps();
 	}
 
+	void SShaderCache::NoteCompileShaderRenewFailed()
+	{
+		SShaderCache::SourceStamps::compileShaderRenewFailures.fetch_add(1);
+	}
+
+	void ShaderCache::RecordCompleteStart()
+	{
+		// (V0) Only a start whose game-start compile ran to the end counts (not skipped, still compiling or quit before here), and only
+		// when every CompileShader hit renewed its entry: then every entry this session used carries a time at or after its start.
+		const char* reason = nullptr;
+		if (!IsDiskCache())
+			reason = "the disk cache is off";
+		else if (backgroundCompilation)
+			reason = "the game-start compile was skipped";
+		else if (IsCompiling())
+			reason = "the game-start compile is still running";
+		else if (const auto failures = SShaderCache::SourceStamps::compileShaderRenewFailures.load(); failures != 0)
+			reason = "a cache hit could not renew its entry";
+		else if (SShaderCache::SourceStamps::compileShaderSessionStart.load() == 0)
+			reason = "the disk cache was not validated";
+		if (reason) {
+			logger::info("Disk cache [CompileShader]: this start is not counted as complete ({})", reason);
+			return;
+		}
+		const auto onRecord = Util::CompileShaderRetention::RecordCompleteStart(SShaderCache::SourceStamps::CompileShaderDir(),
+			SShaderCache::SourceStamps::compileShaderSessionStart.load(), std::format(L"{}", GetCurrentProcessId()));
+		if (onRecord)
+			logger::info("Disk cache [CompileShader]: recorded a complete start ({} on record)", onRecord);
+		else
+			logger::warn("Disk cache [CompileShader]: failed to record a complete start");
+	}
+
 	void ShaderCache::ValidateDiskCache()
 	{
 		const auto start = std::chrono::steady_clock::now();
+		// (V0) This session's start for the CompileShader retention rule: before any entry is used or the folder is checked.
+		SShaderCache::SourceStamps::compileShaderSessionStart.store(Util::CompileShaderRetention::Now());
 		// (46j) Fingerprint every shader source's include closure first: the per-type check below and every stamp
 		// written later in this session use these startup values.
 		const auto filesRead = SShaderCache::SourceStamps::SnapshotSources();

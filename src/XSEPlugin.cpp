@@ -160,6 +160,8 @@ void MessageHandler(SKSE::MessagingInterface::Message* message)
 				if (shaderCache->IsDiskCache()) {
 					shaderCache->WriteDiskCacheInfo();
 				}
+				// (V0) A start whose game-start compile ran to the end counts for the CompileShader cache's retention rule.
+				shaderCache->RecordCompleteStart();
 
 				// (54o) Runtime compiles counted by when they happen (Util::RuntimeCompile). The main thread is the game's world / render thread, not
 				// this one (SE sends kDataLoaded from its data-loading thread): from here on a compile on it outside the precompile is a menu,
