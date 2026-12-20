@@ -161,13 +161,12 @@ static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) Cha
 static const float kSelfGrazeOffset = kRoOldAoGraze;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
-static const float kFirstPersonNear = 96.0;
 
 #if defined(RT_ALPHA)
 static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;   // per ray; past it the ray counts as blocked (bounded cost)
-static const float kAlphaTextureWorld = 128.0;  // assumed world size of one texture repeat (mip estimate only)
+#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {
@@ -621,7 +620,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
 #	endif
 #endif
-						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
+						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
 			SelfInfo self;
 			self.valid = false;
@@ -672,7 +671,7 @@ uint2 SwizzledGroup(uint2 a_group)
 						g_aoCharTMin = kMismatchTMin;
 #endif
 				}
-				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kFirstPersonNear;
+				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up

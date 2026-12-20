@@ -79,7 +79,7 @@ static const uint kSourceSpot = 8u;
 static const uint kSourceBeam = 16u;
 static const uint kSourceAim = 64u;
 static const uint kSourceRoomBox = 256u;
-static const float kScaledUnitsSq = 0.8 * 70.0 * 70.0;  // InverseSquareLighting SCALED_UNITS_SQ
+#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
 #endif
 
@@ -96,7 +96,6 @@ RWTexture2D<uint4> WaterOwn : register(u3);
 static const uint kAlphaTextureSlots = 4096u;
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;  // per ray; past it the ray counts as blocked (the fog is coarse; bounded cost)
-static const float kAlphaTextureWorld = 128.0;
 
 struct AlphaInfo
 {

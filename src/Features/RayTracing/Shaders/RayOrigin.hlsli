@@ -130,7 +130,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 {
 	o_origin = g_ownP;
 	o_skip = 0.0;
-	const float tol = kRoMeshTolerance + g_roDepthErr;
+	const float tol = RayOriginReceiverTolerance(0.0, true);  // (A2) the receiver tolerance row (character table: mesh mismatch + depth error)
 	const bool nearStart = a_t < 8.0 * tol;  // the own plane is tol away: farther only for rays within 7 degrees of it
 	// (fix54m F4) The smooth start's cases are grazing by nature (a facet turned slightly away from the light: the start's own plane is met at
 	// tol / |cos|): with the switch on, blocks up to kRoSmoothReach x tol (about 1 degree) are looked up too, for RoSmoothStart only.

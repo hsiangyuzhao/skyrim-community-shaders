@@ -59,20 +59,19 @@ static const uint kVisClosest = 4u;
 static const uint kVisHairOnly = 16u;
 static const uint kVisHairStoch = 32u;
 // (53ai) kVisNearRelease  Own Body: Facet-Scale Hits Ignored: on a skin receiver whose smooth normal faces the sample (Ns . dir > 0), an own opaque
-//                     hit nearer than kVisNearReleaseT whose smooth normal lies within acos(kVisNearReleaseCos) of the receiver's (the same
+//                     hit nearer than kRoNearReleaseT whose smooth normal lies within acos(kVisNearReleaseCos) of the receiver's (the same
 //                     sheet of skin) is not a candidate. The coarse character mesh's neighbouring facets rise above the smooth surface where
 //                     Hanika's lift does not reach (concave regions: no lift by construction) and block grazing rays a fraction of a unit
 //                     from the start (the notched terminator); in the smooth limit the same sheet cannot shadow a sample above its tangent
-//                     plane that close. Folds (the blocker facing back toward the receiver) and casters from kVisNearReleaseT on still block.
+//                     plane that close. Folds (the blocker facing back toward the receiver) and casters from kRoNearReleaseT on still block.
 //                     No published precedent for this exact test (Cycles / Hanika handle the convex case only); thresholds measured.
 static const uint kVisNearRelease = 64u;
-// Values: tools/bodyrender "ai" on the user's head and body, 4 views x 9 lights (specs/spec-batch53ai.md). kVisNearReleaseT: the largest
+// Values: tools/bodyrender "ai" on the user's head and body, 4 views x 9 lights (specs/spec-batch53ai.md). kRoNearReleaseT: the largest
 // distance that leaves the own shadows from 1.5 u on (nose, chin, breasts) unchanged in every case (1.5 already lets some through: 16 of 36 cases, up to +0.007);
 // the facet re-hits (2-ring blockers) lie at t p50 0.3 - 1.0, p90 0.6 - 2.0 (t / the pixel triangle's longest edge p90 1.6).
 // kVisNearReleaseCos: the folds (under the breasts, the armpit, the jaw over the neck) meet skin whose smooth normal is turned away
 // (Ns . Ns_blocker p50 -0.4 .. 0.0, p90 0.3 - 0.55), the facet re-hits face the same way (p50 0.6 - 0.99); without this test the near
 // rule let the jaw-over-neck contact through (mean visibility 0.02 -> 0.81 under a side light).
-static const float kVisNearReleaseT = 1.0;
 static const float kVisNearReleaseCos = 0.5;
 // (53ai) Own Body: Shading Offset (callers; kBody2ShadeOffset / kFlagSunShadeOffset): Cycles' second shadow-terminator control
 // (kernel/closure/bsdf.h shift_cos_in, "taken from Appleseed", applied in bsdf_eval to every closure while cos = N . wo >= 0; object
@@ -158,8 +157,7 @@ static bool g_visRayBudget = false;
 // The rules word's bits 7 (kVisBbTwin) and 8 (kVisBbSceneRef): g_visBb = (g_visAy >> 7) & 3. Never set by the plugin's RulesWord.
 static uint g_visBb = 0u;
 static const uint kVisBbSceneRef = 2u;  // RT_POLICY_SCENE_OFFSET: the scene ray (only) starts at the Waechter-Binder offset scale
-static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kVisSheetT); bit 7 = copy
-static const float kVisSceneRefPerUnit = kRoSceneRefPerUnit;  // (A2) RayOriginTable.hlsli  // 256 ULPs of the position's magnitude (2^-23 per unit), no grazing term
+static const uint kVisBbSheet = 4u;     // (S0.4 round 6) rules bit 9: hairTwin=sheet (a second hit on the same shape within kRoSheetT); bit 7 = copy
 #endif
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 // (54e) S0.4 policy switch "Hair Density Counted Once" (R100): the twin part of 53bb's "Each Layer Counted Once" (dbab02fae / a5f1d1d5e), ported
@@ -169,15 +167,14 @@ static const float kVisSceneRefPerUnit = kRoSceneRefPerUnit;  // (A2) RayOriginT
 //               owner, vertex / triangle / bone counts, bone matrices, sampled rest positions; KS Hairdos ship every style twice, Feather.nif blended
 //               + tested > 40 and FeatherHl.nif tested > 200, the multi-pass hair of ATI Ruby / NVIDIA Nalu, 2004 - 2005: one physical layer drawn
 //               twice) is not a candidate of shadow rays (the camera probes keep it); (b) a second hit on the same shape (instance + geometry)
-//               within kVisSheetT of the previous one on the same ray is the card's coincident back sheet (double-sided by a duplicated, flipped
+//               within kRoSheetT of the previous one on the same ray is the card's coincident back sheet (double-sided by a duplicated, flipped
 //               copy) and is not counted again.
-// kVisSheetT (53bb): probe 20261208-213509 measured the front / back sheets of one card 0.01 u apart; a ray crossing the card at 10 deg from its
+// kRoSheetT (53bb): probe 20261208-213509 measured the front / back sheets of one card 0.01 u apart; a ray crossing the card at 10 deg from its
 // plane meets the second sheet 0.01 / sin(10 deg) = 0.058 u later, so 0.06 u takes every crossing steeper than about 10 deg. Distinct cards of one
 // hairstyle lie 0.1 - 0.5 u apart. Fails where: a ray grazes a card within ~10 deg of its plane (the back sheet still counts); two real cards of
 // the same shape crossed within 0.06 u of each other (one layer lost).
 static const uint kVisBbTwin = 1u;
 static const uint kAlphaFlagShadowTwin = 8u;  // Backend kAlphaFlagShadowTwin
-static const float kVisSheetT = 0.06;
 /// The last hair hit of a ray (kVisBbTwin (b)): its shape and distance.
 struct VisSheet
 {
@@ -256,7 +253,7 @@ static float g_visPixelFootprint = 0.0;  // (53al) the sun: the pixel's footprin
 //                     id), facet-scale same-sheet hits released as 53ai (the near release, now sound because of kVisAyExit). Replaces the 53ac
 //                     "below the smooth surface, tested anyway" gate (callers treat every sample as tested).
 //   kVisAyExit        Exit Hits Always Shadow: an own-body hit met from inside (leaving a part of the body) blocks like an entry when it lies past
-//                     the facet scale (kVisNearReleaseT) -- any opaque crossing blocks, there is no facing-weighted discount (53r / 53t, which let
+//                     the facet scale (kRoNearReleaseT) -- any opaque crossing blocks, there is no facing-weighted discount (53r / 53t, which let
 //                     the PL_Embers / under-breast light through after the entry was released). Inside the facet scale it is the receiver's own
 //                     sheet (a start inside an overlapping mesh: the feet over the body) and does not count.
 //   kVisAySelfId      Self by Triangle, Not Distance: a receiver whose probe found its triangle but no smooth record gets a flat start (the probe
@@ -295,7 +292,7 @@ bool VisLayerSkip(inout VisSheet io_s, uint a_id, uint a_inst, uint a_geom, floa
 	if ((flags & kAlphaFlagHair) == 0u)
 		return false;
 	const bool skip = ((g_visBb & kVisBbTwin) != 0u && (flags & kAlphaFlagShadowTwin) != 0u) ||
-	                  ((g_visBb & kVisBbSheet) != 0u && io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kVisSheetT);
+	                  ((g_visBb & kVisBbSheet) != 0u && io_s.inst == a_inst && io_s.geom == a_geom && abs(a_t - io_s.t) <= kRoSheetT);
 	if (!skip) {
 		io_s.inst = a_inst;
 		io_s.geom = a_geom;
@@ -474,7 +471,6 @@ static const uint kSheetPairedState = 1u, kSheetDuplicateState = 2u;
 // DXR reports exactly those as back faces. Backend SheetPairing.h kSheetCountFrontFace.
 static const bool kSheetCountFront = false;
 static const uint kVisLayerMax = 64u;   // counted layers per ray; past them the ray keeps its transmittance (g_visRayBudget counts it)
-static const float kVisMateT = 0.25;    // a hair receiver's own front / back mate: this near, and its texcoord within kVisMateTexels
 static const float kVisMateTexels = 2.0;
 static const uint kVisLayerSalt = 0x7F4A7C15u;  // the stochastic texture filter's random numbers (own salt and own pixel seed: VisXi's users untouched)
 static uint g_visLayerSeed = 0u;
@@ -607,7 +603,7 @@ bool VisLayerCounts(uint a_flags, uint a_id, uint a_prim, float2 a_bary, bool a_
 			return false;
 		float2 uv;
 		float texel;
-		if (a_receiverMate && a_t <= kVisMateT && VisTexcoordAt(a_id, a_prim, a_bary, uv, texel) &&
+		if (a_receiverMate && a_t <= kRoMateT && VisTexcoordAt(a_id, a_prim, a_bary, uv, texel) &&
 			all(abs(uv - g_visRecvUv) <= kVisMateTexels * max(texel, g_visRecvTexel)))
 			return false;
 	}

@@ -15,7 +15,7 @@
 //   2. From that point, per slot of the pixel's point trace (PLIdx: the same sources, the same slots Lighting looks the lights up in), one
 //      ray toward the source's emitter disc as the point trace's (clearance, beams, spots, the carrier's own light rule), and one sun ray in
 //      the sun's cone. The scene ray is the point trace's Blocked(); the character ray (HairCharBlocked) counts every character hit from
-//      kHairTMin on, except the receiving triangle itself (a ray never starts inside the card it leaves: the own-primitive exclusion) and
+//      kRoOldHairTMin on, except the receiving triangle itself (a ray never starts inside the card it leaves: the own-primitive exclusion) and
 //      except what the carrier / player's-own-light rules leave out; the wearer's own hair cards are tested like the 53af own-hair rule
 //      (Partial Transmission with kHairStoch), every other cut-out at its ray-tracing alpha test. Other hair cards of the same head do block:
 //      hair-on-hair shadow (depth) stays.
@@ -57,7 +57,7 @@ RWTexture2D<uint4> HairLayer : register(u8);
 
 static const uint kHairPoints = 1u;       // PLIdx holds this frame's slots: trace them
 static const uint kHairSun = 2u;          // trace the sun
-static const uint kHairFirstPerson = 4u;  // the player is in first person: nothing nearer than kFirstPersonNear (the third-person body)
+static const uint kHairFirstPerson = 4u;  // the player is in first person: nothing nearer than kRoFirstPersonNear (the third-person body)
 // 8u: (53aj draft) the 3 x 3 group filter -- removed (harness 53aj: it doubled the error of the accumulated result, the upscaler's history
 // already takes the noise of one ray per light per frame).
 static const uint kHairStoch = 16u;       // the wearer's own hair cards by Partial Transmission (53af C, Visibility.hlsli kVisHairStoch)
@@ -68,7 +68,7 @@ static const float kTransFrontCos = 0.5;  // a light this far in front of the sk
 static const uint kTransEntry = 0x80000000u;  // HairLayer.x of a skin (transmission) entry: sign bit + tag (distance -0: never a hair match)
 // (53al2) Hair Shadow Density (RayTracing.cpp kHairFlagDensity): hair cards shadow a hair pixel (and, 53ap, the B5 skin receivers' transmission ray) by density x coverage (Visibility.hlsli
 // VisDensityBlocks; the density x 255 in bits 8 - 15 of Params.x). Own Clothing Cut-outs: Average Coverage does not apply to hair receivers
-// (this pass has no character TMin split to fix: every cut-out is tested from kHairTMin at its ray-tracing alpha test, as before).
+// (this pass has no character TMin split to fix: every cut-out is tested from kRoOldHairTMin at its ray-tracing alpha test, as before).
 static const uint kHairDensity = 0x10000u;  // (53ap) bit 16: 32 - 128 are kHairOwn / kHairTrans / kHairSkinMark, 8 - 15 the density
 // (53ax) bit 17: deterministic transmittance for the coverage candidates (Visibility.hlsli g_visTransmit; RayTracing.cpp kHairFlagTransmit):
 // hair under Hair Shadow Density and own hair under Partial Transmission scale the ray's light instead of the per-ray coin flip.
@@ -84,9 +84,7 @@ static const uint kHairPixelWord = 9u;
 static const uint kHairOneStart = 0x40000u;
 static float g_hairCharTMin = kRoOldHairTMin;  // HairCharBlocked's TMin
 #else  // the old-rule production variant (spec-r1-r2 A13), deleted with the old arm
-static const float kHairTMin = 0.02;      // the character ray's start (the receiving triangle is excluded by its id, not by distance)
 #endif
-static const float kHairNear = 1.0;       // the camera probe's start
 static uint g_recvMask = 0x06u;           // (R2) the receiver probes' mask
 static const uint kHairProbeBudget = 32u; // rejected (undrawn) cut-out candidates of the camera probe; past it: no answer
 static const uint kHairNone = 63u;
@@ -106,7 +104,7 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 #define RL_MASK g_recvMask
 #include "RayLibTrace.inl"
 
-/// The character ray of a hair receiver (step 2): every character hit from kHairTMin on blocks, except the receiving triangle, the carrier's
+/// The character ray of a hair receiver (step 2): every character hit from kRoOldHairTMin on blocks, except the receiving triangle, the carrier's
 /// own instances past ownerTMax (owner != 0) and undrawn cut-out texels; the wearer's own hair cards by VisOwnCutBlocks (a_stoch: Partial
 /// Transmission), other cut-outs by AlphaBlocks ((53al2) VisCutBlocks: hair cards under Hair Shadow Density); past kAlphaCandidateBudget rejected cut-out candidates the ray counts as blocked.
 // (S1.3 C3) The loop is RayLib's filter form: row kChar, filter RL_F_HAIR_CHAR_BLOCKED (its rule logic in RayLibFilters.inl).
@@ -119,7 +117,7 @@ static const float kHairSunTan = 1.0e-3;  // a sun cone narrower than this: the 
 #if RO_NEW_PATH
 #	define RL_TMIN g_hairCharTMin
 #else
-#	define RL_TMIN kHairTMin
+#	define RL_TMIN kRoOldHairTMin
 #endif
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
@@ -205,7 +203,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	const float tEnd = surface ? tSurface + tSurfTol : tMax;
 	// (R2) In first person the hidden third-person body is told by identity: it is never a receiver (the probes' mask), at any distance.
 	const bool charTable = (g_visAy & kRulesCharTable) != 0u;
-	const float tMin = ((hairFlags & kHairFirstPerson) != 0u && !charTable) ? kFirstPersonNear : kHairNear;
+	const float tMin = ((hairFlags & kHairFirstPerson) != 0u && !charTable) ? kRoFirstPersonNear : kRoHairNear;
 	g_recvMask = ((hairFlags & kHairFirstPerson) != 0u && charTable) ? kNpcMask : kCharacterMasks;
 	bool write = false;  // inside a character's bounds: this pixel's entry is written (answer or none)
 	bool hair = false;
@@ -307,7 +305,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 #if RO_NEW_PATH
 				if (tMaxL <= g_hairCharTMin)
 #else
-				if (tMaxL <= kHairTMin)
+				if (tMaxL <= kRoOldHairTMin)
 #endif
 					continue;  // inside the fixture clearance: lit (as the point trace's skip)
 				float tHit;
@@ -339,7 +337,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 					// farther than the clearance from the light.
 					const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
 					const uint owner = src.Info.w & kOwnerMask;  // (R2) + kCarriedHand
-					const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
+					const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
 #if RO_NEW_PATH
 					if (skin)
 						blocked = ExtCharBlocked(start, rd, tMaxL, ownLight ? kNpcMask : kCharacterMasks, recvKey, owner, ownerTMax, footprint, stoch, tHit);

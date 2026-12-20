@@ -190,19 +190,17 @@ static const uint kFlagCoverage = 512u;
 // away from a light the smooth shading normal is still lit by, rank that light (47w: the 1-pixel depth normal, N.L > 0).
 static const uint kFlagCurvedRanking = 1024u;
 static const float kRankWrap = 0.4;
-// (47x) Close-Contact Shadows on Characters: the character ray's TMin is kCloseContactTMin instead of Bias.z (6), rising back to Bias.z
+// (47x) Close-Contact Shadows on Characters: the character ray's TMin is kRoOldCloseContactTMin instead of Bias.z (6), rising back to Bias.z
 // where the light grazes the ranking normal (N.L 0.3 -> 0: the terminator, where facets of the body itself would shadow it).
 static const uint kFlagCloseContact = 2048u;
-static const float kCloseContactTMin = 2.0;
 #if defined(PL_NEARSKIP)
 // (50i) Capture-only variant (Point Lights > Diagnostics > Capture Shadow Pipeline Frames; the normal variants are compiled without it): per
 // pixel and slot, was this frame's ray lit only because the character ray ignored a character hit nearer than its TMin (charTMin)? The
-// unblocked character ray is tested again from min(kCloseContactTMin, Bias.z) to charTMin. Written to RayCounter (Backend binds a larger
+// unblocked character ray is tested again from min(kRoOldCloseContactTMin, Bias.z) to charTMin. Written to RayCounter (Backend binds a larger
 // copy of the counter buffer for these frames) from word kNearSkipWordBase: one word per pixel, (frame & 0xFFFF) << 16 | slot bits.
 static const uint kNearSkipWordBase = 384u;  // Backend kPointCounterWords
 static bool g_nearSkip = false;
 #endif
-static const float kCloseContactGraze = 0.3;
 // (47z) Window Beams: Respect Their Range: a window beam ranks 0 past its radius (PosRadius.w; the per-group sphere test already used it, so
 // whole 8x8 tiles gained / lost a full-strength beam: stair steps in the candidate / traced-light regions) and stays out of the share
 // cut's total (its full strength pushed the pixel's other lights under the minimum share). The coverage count takes the same Contribution.
@@ -250,7 +248,7 @@ static const float kDarkMarginSpread = 1.0;
 static const float kDarkMarginMax = 0.35;
 // (49m) "Grazing-Angle Offset": where a light grazes the surface the ray start moves out further: the scene ray's normal offset x (1 + the
 // grazing share, saturate(1 - N.L / kGrazeStart): up to 2x at N.L <= 0), and with Close-Contact Shadows the character ray's TMin is
-// kCloseContactTMin / N.L (clamped to [kCloseContactTMin, Bias.z]) instead of the 47x linear ramp: a mismatch d between the raster and the traced
+// kRoOldCloseContactTMin / N.L (clamped to [kRoOldCloseContactTMin, Bias.z]) instead of the 47x linear ramp: a mismatch d between the raster and the traced
 // surface along the normal is crossed after d / N.L along the ray (47x: 2 units down to N.L = 0.3, so a 1-unit mismatch shadowed a body lit at
 // N.L 0.3 - 0.5). Off: exactly 49j.
 static const uint kFlagGrazeOffset = 2097152u;
@@ -522,8 +520,7 @@ float BeamTan(PLSource a_src, uint a_slot, float3 a_P, uint a_flags, out bool o_
 static const uint kSceneMask = 0x01u;
 static const uint kCharacterMasks = 0x06u;
 static const uint kNpcMask = 0x04u;  // (46d) the other actors only (Backend::kNpcMask): rays of the player's own lights
-static const float kFirstPersonNear = 96.0;
-static const float kScaledUnitsSq = 0.8 * 70.0 * 70.0;  // InverseSquareLighting SCALED_UNITS_SQ
+#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 // (46o) Soft window beams: their blocked samples encode sqrt(blocker distance / kBeamBlockerRange) instead of the ratio to the
 // (far away) light; PointDenoiseCS turns it into the penumbra width blocker distance x tan(angle). Same constant there.
 static const float kBeamBlockerRange = 2048.0;
@@ -535,7 +532,6 @@ static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 24u;  // per ray; past it the ray counts as blocked (bounded cost)
 static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
-static const float kAlphaTextureWorld = 128.0;  // assumed world size of one texture repeat (mip estimate only)
 
 struct AlphaInfo
 {
@@ -949,9 +945,9 @@ SlotGeom MakeSlotGeom(PLSource src, uint slot, float3 P, float3 N, float3 NRank,
 #endif
 	{
 		[branch] if (flags & kFlagGrazeOffset)
-			g.charTMin = clamp(kCloseContactTMin / max(ndl, 1e-3), min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), RayOriginOldCharTMin(C.Bias.z));
+			g.charTMin = clamp(kRoOldCloseContactTMin / max(ndl, 1e-3), min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), RayOriginOldCharTMin(C.Bias.z));
 		else
-			g.charTMin = lerp(RayOriginOldCharTMin(C.Bias.z), min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), saturate(ndl / kCloseContactGraze));
+			g.charTMin = lerp(RayOriginOldCharTMin(C.Bias.z), min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z)), saturate(ndl / kRoOldCloseContactGraze));
 	}
 	return g;
 }
@@ -1073,11 +1069,10 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		[branch] if (mask != 0u)
 		{
 			const uint owner = src.Info.w & kOwnerMask;
-			const float clearance = max(C.Extra.w, 0.0);
 			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
 			g_visConePerT = g.emitter / max(len, 1.0);
 			DBG_RAY(kRayBody);
-			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, max(lenO - clearance, 0.0), rules, footprint, 0.0, tHit);
+			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, RayOriginOwnerTMax(lenO, C.Extra.w), rules, footprint, 0.0, tHit);
 			rays += 1u;
 #if defined(PL_DEBUG)
 			DbgLightOr(kPLStatusCharTest);
@@ -1086,7 +1081,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			[branch] if (aimLamp && !blocked)
 			{
 				DBG_RAY(kRayCharacter);
-				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, max(lenC - clearance, 0.0), rules, footprint, 0.0, tHit);
+				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, RayOriginOwnerTMax(lenC, C.Extra.w), rules, footprint, 0.0, tHit);
 				rays += 1u;
 			}
 		}
@@ -1342,12 +1337,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			// (46e) A light carried by a traced character (Info.w = its key): that character's body is not tested.
 			const uint owner = src.Info.w & 0xFFFFFFu;
 			// (46q) Carrier Casts Shadows (Extra.w >= 0): its body blocks except within the carrier clearance of the light.
-			const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
+			const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
 			// (53t) Item 1 inside (bodyRules). (53v) Smooth-Surface Ray Start: the receiver's opaque triangles from the smooth start instead.
 			[branch] if (ownRule && recv.code != 0u)
 			{
 				const uint charMask = ownLight ? kNpcMask : kCharacterMasks;
-				const float ownerTMaxO = aimLamp ? max(lenO - max(C.Extra.w, 0.0), 0.0) : ownerTMax;  // (53ax)
+				const float ownerTMaxO = aimLamp ? RayOriginOwnerTMax(lenO, C.Extra.w) : ownerTMax;  // (53ax)
 				const bool smoothOwn = (bodyRules & kBody2Smooth) != 0u && recv.smooth != 0u;  // (53ay) 2 = the flat start of kVisAySelfId
 				// The same sample point seen from the smooth start. 53v: above the smooth surface only (below it the smooth body was taken as entered
 				// at once and left to the lighting's soft term). (53ac) kBody2NoGate: every sample (Hanika 2021 / Cycles trace every shadow ray of a
@@ -1398,7 +1393,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 					{
 						float tOwn, selfOwn;
 						DBG_RAY(kRayOwnSmooth);
-						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, max(lenS - max(C.Extra.w, 0.0), 0.0), visRules,
+						blocked = OwnBodySmooth(recv, dirS, tMaxS, charMask, (bodyRules & kBody2Side) != 0u, owner, RayOriginOwnerTMax(lenS, C.Extra.w), visRules,
 							footprint, 0.0, tOwn, selfOwn);
 						rays += 1u;
 						if (blocked)
@@ -1429,7 +1424,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 #endif
 			rays += 1u;
 #if defined(PL_NEARSKIP)
-			const float nearTMin = min(kCloseContactTMin, RayOriginOldCharTMin(C.Bias.z));
+			const float nearTMin = min(kRoOldCloseContactTMin, RayOriginOldCharTMin(C.Bias.z));
 			[branch] if (!blocked && g.charTMin > nearTMin)
 			{
 				g_visTransmit = false;  // (53ax) a diagnostic ray: its candidates do not belong to the sample's transmittance
@@ -1465,7 +1460,7 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 			[branch] if (nearTest)
 			{
 				const uint owner = src.Info.w & 0xFFFFFFu;
-				const float ownerTMaxN = max(lenN - max(C.Extra.w, 0.0), 0.0);
+				const float ownerTMaxN = RayOriginOwnerTMax(lenN, C.Extra.w);
 				float tNearHit;
 				DBG_RAY(kRayNear);
 				blocked = VisNearOthers(originN, dirN, tMaxN, ownLight ? kNpcMask : kCharacterMasks, g_tminKey, owner, ownerTMaxN, footprint, 0.0, false, tNearHit);
@@ -1587,7 +1582,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 #else  // the old-rule production variants (spec-r1-r2 A13), deleted with the old arm
 	const float3 origin = W + N * (newRules ? RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))) : C.Bias.x + C.Bias.y * waterDist);
 #endif
-	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kFirstPersonNear));  // (R2) water is a world surface
+	const bool characters = (flags & kFlagCharacters) && ((g_visAy & kRulesCharTable) != 0u || !((flags & kFlagFirstPerson) && waterDist < kRoFirstPersonNear));  // (R2) water is a world surface
 	const float footprint = waterDist * 2.0 * C.RenderSize.w;
 	[unroll] for (uint k = 0u; k < 4u; ++k)
 	{
@@ -1634,7 +1629,7 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 				test = (!ownLight && SphereOnSegment(origin, dir, tMax, C.Spheres[0])) || SphereOnSegment(origin, dir, tMax, C.Spheres[1]);
 			if (test) {
 				const uint owner = src.Info.w & 0xFFFFFFu;
-				const float ownerTMax = max(len - max(C.Extra.w, 0.0), 0.0);
+				const float ownerTMax = RayOriginOwnerTMax(len, C.Extra.w);
 				[branch] if (newRules)
 				{
 					BodyRecv none = BodyRecvUnknown();
@@ -2105,7 +2100,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 	g_roTracedErr = RayOriginTracedError(dist);
-	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
+	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
 	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
 	// finds a character at the pixel itself (before the ranking, which the rules change); the probe's answer is the receiver for its rays.
@@ -2121,7 +2116,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			recv = ReceiverAt(P, V, N, dist, firstPerson && charTable ? kOthersMask : kCharacterMasks, dist * 2.0 * C.RenderSize.w,
 				(g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, bodyProbeRays);
 		}
-		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kFirstPersonNear;  // it sits in the camera: inside the player's bounds
+		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)

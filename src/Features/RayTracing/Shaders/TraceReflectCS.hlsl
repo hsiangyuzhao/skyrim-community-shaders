@@ -101,7 +101,6 @@ Texture2D<float> WaterHeight : register(t8);   // (53f) last frame's water surfa
 StructuredBuffer<uint4> Lamps : register(t9);
 static const uint kLampTested = 0x800u, kLampLit = 0x1000u;  // ReflectOut bits 11 / 12
 static const uint kLightInverseSquare = 1u << 10;              // LightLimitFix::LightFlags::InverseSquare
-static const float kIslScaledUnitsSq = 0.8 * 70.0 * 70.0;      // InverseSquareLighting::SCALED_UNITS_SQ
 static const uint kMatNone = 0xFFFFu, kMatNoAttr = 0xFFFEu, kMatCharacter = 0xFFFDu;  // Backend: kNoMaterial, markers past kMaterialMaxIds
 static const uint kInstTerrain = 1u;                                                   // Backend.cpp kInstanceAttrTerrain
 static const uint kInstCharacterGroup = 3u;                                            // (48g) Backend.cpp kInstanceAttrCharacterGroup
@@ -177,7 +176,6 @@ static const uint kTerrainMask = 0x08u;      // Backend::kTerrainMask
 static const uint kTerrainKey = 0x400000u;   // Backend kTerrainInstanceKey
 static const uint kObjectKey = 0x200000u;    // Backend kObjectInstanceKey
 static const uint kMovingKey = 0x800000u;    // Backend kMovingInstanceKey (moved objects)
-static const float kFirstPersonNear = 96.0;
 static const uint kHitMiss = 0u, kHitStatic = 1u, kHitObject = 2u, kHitCutout = 3u, kHitCharacter = 4u, kHitTerrain = 5u, kHitRangeEnd = 6u;
 static const uint kTraced = 0x80u;
 
@@ -185,7 +183,7 @@ static const uint kTraced = 0x80u;
 static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 16u;  // per ray; past it the ray stops (counts as a cut-out hit there: bounded cost)
-static const float kAlphaTextureWorld = 128.0;  // assumed world size of one texture repeat (mip estimate only)
+#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {
@@ -418,7 +416,7 @@ void LampScore(uint i, float3 hitPos, float3 n, inout float best, inout float su
 	[branch] if (flags & kLightInverseSquare)
 	{
 		const float t = saturate((radius - d) * asfloat(b.z));
-		attenuation = kIslScaledUnitsSq / (d * d + asfloat(b.w)) * (t * t * (3.0 - 2.0 * t));
+		attenuation = kScaledUnitsSq / (d * d + asfloat(b.w)) * (t * t * (3.0 - 2.0 * t));
 	}
 	else
 	{
@@ -807,10 +805,10 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			// camera (it sits inside the body); water rays start on the water.
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
-			const bool viewModel = charTable && !water && dist < kFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
+			const bool viewModel = charTable && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
 			                       SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);  // the view model sits in the camera: inside the player's bounds
 			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
-			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kFirstPersonNear));
+			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear));
 			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.
 			const bool ownMesh = (flags & kFlagRayStart) != 0u && !water && (SphereOnSegment(origin, R, 0.0, C.Spheres[0]) || SphereOnSegment(origin, R, 0.0, C.Spheres[1]));
 #if RO_NEW_PATH  // (A2) RayOriginTable.hlsli (One Start off: the old rules' row, spec-r1-r2 A5)

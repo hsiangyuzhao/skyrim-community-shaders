@@ -115,6 +115,19 @@ static const float kRoOldAoGraze = 1.5;
 /// (R3, spec-r1-r2 A12) A card receiver's near range: a cut-out of the receiving character met nearer than this (AO: its C.Extra.x, the old
 /// character TMin) is the card's own twin or layer, not an occluder (AO_OWN_CARD).
 #define RayOriginCardNearRange(a_range) (a_range)
+
+// (A2 r9) The ray-interval distances that were local constants of the passes, one row each:
+static const float kRoFirstPersonNear = 96.0;  // first person: a pixel nearer than this is the view model (arms, weapon); its own rules
+static const float kRoHairNear = 1.0;          // the hair pass's camera probe starts this far from the camera
+static const float kRoNearReleaseT = 1.0;      // (53ai) Own Body: Facet-Scale Hits Ignored: an own hit on the same sheet nearer than this
+static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
+static const float kRoSheetT = 0.06;           // (53bb) a hit within this of the previous one on the same shape is its coincident back sheet
+/// (47x) The old rules' Close-Contact Shadows on Characters (point pass): the character TMin from this (units) up to the old character TMin
+/// where the light grazes the surface (N.L below kRoOldCloseContactGraze).
+static const float kRoOldCloseContactTMin = 2.0;
+static const float kRoOldCloseContactGraze = 0.3;
+/// A carried light's carrier is not tested past the light minus the clearance (C.Extra.w of the point pass): the owner's tMax.
+#define RayOriginOwnerTMax(a_len, a_clearance) max((a_len) - max((a_clearance), 0.0), 0.0)
 /// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;

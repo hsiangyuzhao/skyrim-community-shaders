@@ -20,7 +20,7 @@
 // ray skips them (mask kSceneMask) and a second ray (mask kCharacterMask, TMin = Bias.w) tests
 // them alone: hits closer than Bias.w are ignored, which keeps a character's own coarse polygons
 // from shadowing the smooth surface the game draws (terminator acne). In first person the
-// character ray is not traced for pixels nearer than kFirstPersonNear (the arms and weapon sit
+// character ray is not traced for pixels nearer than kRoFirstPersonNear (the arms and weapon sit
 // inside the player's third-person body). Without RT_CHARACTERS the source is exactly 45h's.
 
 struct TraceConstants
@@ -95,7 +95,6 @@ static const uint kSceneMask = 0x01u;                // every instance but chara
 static const uint kCharacterMask = 0x02u;            // the player (Backend::kCharacterMask)
 static const uint kNpcMask = 0x04u;                  // (45l) the other actors (Backend::kNpcMask)
 static const uint kAllCharacters = 0x06u;
-static const float kFirstPersonNear = 96.0;
 #	define RT_SCENE_MASK kSceneMask
 #else
 #	define RT_SCENE_MASK 0xF7  // (48a) every instance but terrain (Backend::kTerrainMask 0x08, RT reflections only); 0xFF before: identical without terrain
@@ -198,7 +197,7 @@ static const uint kAlphaTextureSlots = 4096u;    // Backend::kAlphaTextureSlots
 static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 32u;   // per ray; past it the ray counts as blocked (bounded cost)
 static bool g_alphaUnread = false;  // (53az) AlphaBlocks met no readable record (set by it, read by Visibility.hlsli VisCutBlocks / VisOwnCutBlocks)
-static const float kAlphaTextureWorld = 128.0;   // assumed world size of one texture repeat (mip estimate only)
+#include "RayLibConstants.hlsli"  // (A2 r9) kAlphaTextureWorld, kScaledUnitsSq: one definition
 
 struct AlphaInfo
 {
@@ -568,7 +567,6 @@ float3 SunRay(float3 L, float3 T, float3 B, float n0, float n1, uint i, bool r2)
 #if (defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)) && !defined(RT_CHARACTERS)  // (S0.4 round 4) Visibility.hlsli is not included here
 static uint g_visBb = 0u;
 static const uint kVisBbSceneRef = 2u;
-static const float kVisSceneRefPerUnit = kRoSceneRefPerUnit;  // (A2) RayOriginTable.hlsli
 #endif
 #if defined(RT_POLICY_SCENE_OFFSET)
 static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay-only: the scene ray's origin shift to the Waechter-Binder offset scale
@@ -1001,7 +999,7 @@ groupshared float gsT[64];
 		newRules = (g_visAy & kRulesRayStart) != 0u;
 		charTable = (g_visAy & kRulesCharTable) != 0u;
 		const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
-		nearCut = firstPerson && !charTable && dist < kFirstPersonNear;
+		nearCut = firstPerson && !charTable && dist < kRoFirstPersonNear;
 		[branch] if (newRules && !nearCut)
 		{
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
@@ -1014,13 +1012,13 @@ groupshared float gsT[64];
 				VisSetPixelSeed(uint2(p), frame);
 			}
 			// The view model sits in the camera: inside the player's own bounds.
-			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kFirstPersonNear;
+			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 		}
 #endif
 #if defined(RT_CHARACTERS)
 		// (53ac) Sun: Own Body From the Smooth Surface: the receiving character at this pixel (only inside a character's bounds; the probe hit must lie
 		// at the pixel itself, 53v item 6) and its smooth start. Elsewhere code 0: every ray exactly as 53aa.
-		[branch] if (!newRules && (flags & kFlagSunOwnBody) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		[branch] if (!newRules && (flags & kFlagSunOwnBody) != 0u && !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear))
 		{
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
 			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
@@ -1059,7 +1057,7 @@ groupshared float gsT[64];
 		// (53ao) Other Actors: No Character TMin: the character this pixel belongs to -- the skin probe above (a skin-marked pixel it missed keeps
 		// the old rule), else a probe that also accepts alpha-tested keys within the on-body tolerance (as the point lights' hair / clothing probe);
 		// none found, or outside every character's bounds (each traced character lies inside its sphere): a world surface (0).
-		[branch] if (!newRules && (flags & kFlagSunOtherTMin0) != 0u && !((flags & kFlagFirstPerson) && dist < kFirstPersonNear))
+		[branch] if (!newRules && (flags & kFlagSunOtherTMin0) != 0u && !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear))
 		{
 			const float3 d0 = P - C.Spheres[0].xyz, d1 = P - C.Spheres[1].xyz;
 			const float r0 = C.Spheres[0].w + kSunBodyMargin, r1 = C.Spheres[1].w + kSunBodyMargin;
@@ -1186,7 +1184,7 @@ groupshared float gsT[64];
 			traced = true;
 			origin = SunOrigin(P, N, bias, L);  // (53ay) the smooth start on a character receiver
 #if defined(RT_POLICY_SCENE_OFFSET)
-			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kVisSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
+			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kRoSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
 #endif
 			// Cone around the light direction (sun disc softness), jittered per pixel (and per frame, or
 			// per world position with kFlagWorldNoise).
@@ -1207,7 +1205,7 @@ groupshared float gsT[64];
 				n1 = InterleavedGradientNoise(float2(p.yx) + 17.0, frame + 7u);
 			}
 #if defined(RT_CHARACTERS)
-			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear);
 			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12
 			if (!firstPersonCut) {
 				charMask = kAllCharacters;
@@ -1361,7 +1359,7 @@ groupshared float gsT[64];
 			traced = true;
 			origin = SunOrigin(P, N, RayOriginOldBias(C.Bias.x, C.Bias.y, dist), L);  // (53ay)
 #if defined(RT_POLICY_SCENE_OFFSET)
-			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kVisSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
+			g_sunSceneShift = (g_visBb & kVisBbSceneRef) != 0u ? SunOrigin(P, N, kRoSceneRefPerUnit * dist, L) - origin : float3(0.0, 0.0, 0.0);
 #endif
 			const float3 helper = abs(L.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 			T = normalize(cross(helper, L));
@@ -1369,7 +1367,7 @@ groupshared float gsT[64];
 			n0 = InterleavedGradientNoise(float2(p), frame);
 			n1 = InterleavedGradientNoise(float2(p.yx) + float2(29.0, 61.0), frame * 7u + 3u);
 #if defined(RT_CHARACTERS)
-			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kFirstPersonNear);
+			const bool firstPersonCut = newRules ? nearCut : ((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear);
 			RL_UNANSWERED_ADD(1u, firstPersonCut ? 1u : 0u);  // (S3.1a) N12 (fill)
 			if (!firstPersonCut)
 				charMask = viewModel ? kNpcMask : kAllCharacters;

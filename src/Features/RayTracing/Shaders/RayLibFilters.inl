@@ -260,10 +260,10 @@
 				continue;
 			}
 		}
-		// (53ai) kVisNearRelease: a hit nearer than kVisNearReleaseT on the same sheet of the surface (its smooth normal within
+		// (53ai) kVisNearRelease: a hit nearer than kRoNearReleaseT on the same sheet of the surface (its smooth normal within
 		// acos(kVisNearReleaseCos) of the receiver's: a neighbouring facet or a coincident seam), the smooth surface facing the sample.
 		// A fold (the blocker facing the receiver: under the breasts, the jaw over the neck) keeps blocking.
-		[branch] if (nearRelease && t < kVisNearReleaseT)
+		[branch] if (nearRelease && t < kRoNearReleaseT)
 		{
 			float3 nh;
 			if (VisSmoothNormalAt(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), nh) &&
@@ -275,7 +275,7 @@
 		// (53ay) kVisAyExit: an entry (or a hit whose side is unknown) blocks; an exit blocks past the facet scale, inside it it is the own sheet.
 		[branch] if (exitRule)
 		{
-			if (!side || front == outerFront || t >= kVisNearReleaseT) {
+			if (!side || front == outerFront || t >= kRoNearReleaseT) {
 				DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
 				q.CommitNonOpaqueTriangleHit();
 				if (!closest)
@@ -1088,7 +1088,7 @@
 		}
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
-		[branch] if (blocks && own && nearRelease && t < kVisNearReleaseT)
+		[branch] if (blocks && own && nearRelease && t < kRoNearReleaseT)
 		{
 			// SC51 (53ai): the receiver's own sheet within the facet scale; settled by the reference (spec-r1-r2 section 7.5).
 			float3 nh;
