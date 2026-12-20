@@ -196,6 +196,246 @@ static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1
 #	define RayOriginCharTMinTableOff(a_kind) RayOriginCharTMin(a_kind)
 #endif
 
+// ---- (U2, refout contract "character RT shadow" U2-1 / U2-2 / U2-3) THE ray segment: the ONE place where a visibility ray of the new rules gets its
+// start, direction, TMin and TMax (the sun, the lamps' slots and remainder, the direct fills, the hair pass, AO, the reflections' rays and their
+// sun and lamp rays, the fog's lamps and sun, the lamps on water). Which variants compile it: those with the receiving surface's entry
+// (RO_SURFACE_HIT) and the fog kernel (one DXIL, no old twin; it asks for it with RO_FOG_SEGMENT), never an old-rule production variant and never
+// a replay policy build (contract E1: they keep their DXIL byte for byte). Its callers use it only in the arm whose switches are on (New Rules: Ray
+// Start, Character Table and, where the pass has it, One Start); a switched-off arm keeps its former start (contract E2).
+#if RO_SURFACE_HIT || (defined(RO_FOG_SEGMENT) && !defined(RT_POLICY_HAIR_TWIN) && !defined(RT_POLICY_SCENE_OFFSET) && !defined(RT_POLICY_COVER) && \
+						!defined(RT_POLICY_RECORD3))
+#	define RO_RAY_SEGMENT 1
+#else
+#	define RO_RAY_SEGMENT 0
+#endif
+#if RO_RAY_SEGMENT
+// The receiving surface as the segment takes it (U2-1: the surface position of the receiving surface's record, its unit geometric normal Ng to the
+// side it was seen from, its position error bound per axis). A character receiver: SurfaceHit.hlsli RaySurfaceOf (the entry's record; a smooth
+// receiver of the direct light gives its lifted point, the lift's constraint and clamp are U3's); a world pixel: its depth-buffer point, the depth
+// normal (the geometric normal of the drawn triangle as the depth buffer gives it) and the depth's error bound; a traced hit: the hit, its
+// triangle's normal and the traced error bound; a fog froxel: a point in air.
+static const uint kRaySurfOpaque = 0u;    // one lit side (Ng to the side it was seen from); a ray still leaves from the side it goes to (U2-1)
+static const uint kRaySurfTwoSided = 1u;  // a cut-out card (hair, lace, a leaf) or a transmission receiver: two lit sides
+static const uint kRaySurfAir = 2u;       // a point in air: no surface, no position error to leave (Ng 0)
+static const uint kRaySurfNone = 3u;      // no receiving surface (U1-3: no answer): no ray, no sample (the channel's no-answer code)
+struct RaySurface
+{
+	float3 p;
+	float3 ng;
+	float3 err;
+	uint kind;
+};
+RaySurface RaySurfaceMake(float3 a_p, float3 a_ng, float3 a_err, uint a_kind)
+{
+	RaySurface s;
+	s.p = a_p;
+	s.ng = a_ng;
+	s.err = a_err;
+	s.kind = a_kind;
+	return s;
+}
+/// U2-3: the receiving surface is valid (the channels' one test before any ray: no answer = kRaySurfNone).
+#	define RaySurfaceValid(a_s) ((a_s).kind != kRaySurfNone)
+// The kernel is in the segment's arm for this pixel (set by the kernel once its switches are known; RayOrigin.hlsli WorldRestart reads it), and the
+// world restart's surface (WorldRestart / RoSmoothStart: the traced point a blocked world ray starts again from; the caller builds its segment).
+static bool g_roSegArm = false;
+static RaySurface g_roRestart;
+
+// What the segment goes to: a point on a light (a_point: the light's sampled point; a_clear: the lamp end's clearance, a property of the lamp --
+// the fixture clearance PLSource.Info.y, the carrier's yield, the reflections' 24 units + 3 %; contract E3: values as they were, until R5's fixture
+// part rule -- and a_litWithin: an interval no longer than this is inside the clearance, lit without a ray, the former threshold of the pass), or a
+// direction to the scene's bound (a_bound: the pass's scene bound -- the sun's kMaxRayLength row, AO's ray length, a reflection's range). A beam or
+// aimed fill inside an interior also ends where the ray leaves the interior's box (the box and its margin: C.Rect / C.Bounds of the pass).
+struct RayTarget
+{
+	float3 at;
+	bool toPoint;
+	float clear;
+	float litWithin;
+	float bound;
+	bool inBox;
+	float3 boxLo;
+	float3 boxHi;
+	float boxMargin;
+	float carrier;
+};
+RayTarget RayTargetLamp(float3 a_point, float a_clear, float a_litWithin)
+{
+	RayTarget t;
+	t.at = a_point;
+	t.toPoint = true;
+	t.clear = a_clear;
+	t.litWithin = a_litWithin;
+	t.bound = 0.0;
+	t.inBox = false;
+	t.boxLo = 0.0;
+	t.boxHi = 0.0;
+	t.boxMargin = 0.0;
+	t.carrier = 0.0;
+	return t;
+}
+RayTarget RayTargetToward(float3 a_dir, float a_bound)
+{
+	RayTarget t = RayTargetLamp(a_dir, 0.0, 0.0);
+	t.toPoint = false;
+	t.bound = a_bound;
+	return t;
+}
+/// A carried light (contract E3: the carrier's yield, C.Extra.w of the point and hair passes): the carrier's own instances are not tested past the
+/// light's point less this (RaySegment.ownerTMax, the filters' ownerTMax).
+RayTarget RayTargetCarrier(RayTarget a_t, float a_clearance)
+{
+	RayTarget t = a_t;
+	t.carrier = RayOriginOwnerClearance(a_clearance);
+	return t;
+}
+RayTarget RayTargetInBox(RayTarget a_t, bool a_on, float3 a_lo, float3 a_hi, float a_margin)
+{
+	RayTarget t = a_t;
+	t.inBox = a_on;
+	t.boxLo = a_lo;
+	t.boxHi = a_hi;
+	t.boxMargin = a_margin;
+	return t;
+}
+
+// The segment. state: kRaySegEmit trace [tMin, tMax] = [0, tMax] from origin along the unit dir; kRaySegLit no ray: the interval is empty because
+// the lamp's clearance reaches the start (lit by the clearance rule, as before); kRaySegNone no ray and no sample (no receiving surface, or a zero /
+// non-finite direction). lampDist: the start's distance to the light's point (the behind-the-lamp check; 1e30 toward a direction).
+static const uint kRaySegEmit = 0u;
+static const uint kRaySegLit = 1u;
+static const uint kRaySegNone = 2u;
+/// U2-2: the segment's TMin, the same for every ray (the receiving triangle is excluded by its identity, never by a distance). The character
+/// queries of the segment's arm read it (Visibility.hlsli CharacterTable, TraceHairCS HairCharBlocked).
+static const float kRaySegTMin = 0.0;
+struct RaySegment
+{
+	float3 origin;
+	float3 dir;
+	float tMin;
+	float tMax;
+	float lampDist;
+	float ownerTMax;
+	uint state;
+};
+
+// (U2-3) The counters of the segment (one framework, every pass: each kernel adds them once per wave to its counter buffer, the Backend reads them
+// back with the pass's other words; Diagnostics shows them): [0] a candidate on the receiving triangle itself, counted before the identity filter
+// drops it (RO_SEG_SELF_HIT at each receiving-triangle test of the filters); [1] a blocking hit at or behind the light's point (RaySegCountHit);
+// [2] a segment with an empty interval (in the clearance, or a zero / non-finite direction).
+static uint g_roSegSelf = 0u;
+static uint g_roSegBehind = 0u;
+static uint g_roSegEmpty = 0u;
+#	define RO_SEG_SELF_HIT() g_roSegSelf += g_roSegArm ? 1u : 0u
+
+/// The box exit of a beam / aimed fill (the former ExitDistance of the point and fog passes, as a row of the segment).
+float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float a_margin)
+{
+	float tExit = 1e30;
+	[unroll] for (uint a = 0u; a < 3u; ++a)
+	{
+		if (a_dir[a] > 1e-6)
+			tExit = min(tExit, (a_hi[a] - a_origin[a]) / a_dir[a]);
+		else if (a_dir[a] < -1e-6)
+			tExit = min(tExit, (a_lo[a] - a_origin[a]) / a_dir[a]);
+	}
+	return max(tExit, 0.0) + a_margin;
+}
+
+/// THE ray segment (U2-1, U2-2, U2-3).
+/// U2-1 the start: the surface position moved off along its unit geometric normal, to the side the ray leaves from, by the projection of its error
+///   box on that normal, dot(|Ng|, err) (Waechter & Binder, RTG ch. 6) -- nothing else: no tuned bias, no lift, no part or material term. The side is the
+///   exit side of the ray for every surface (the side of Ng the ray goes to: a ray never crosses its own plane, so it never meets its own triangle --
+///   the receiving-triangle counter); whether a sample behind an opaque surface is dark is the horizon's or the surface's own business, not the
+///   start's. A point in air does not move.
+/// U2-2 the interval: the direction from the moved start, unit; TMin 0; TMax the scene's bound, or the float below (distance from the moved start to
+///   the light's point - the lamp end's clearance), and no farther than an interior's box exit where the pass asks for it.
+/// U2-3 no surface, a zero or non-finite direction: no ray, no sample; an interval no longer than a_litWithin: no ray, lit (the clearance rule).
+RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
+{
+	RaySegment g;
+	g.origin = a_s.p;
+	g.dir = 0.0;
+	g.tMin = kRaySegTMin;
+	g.tMax = 0.0;
+	g.lampDist = 1e30;
+	g.ownerTMax = 0.0;
+	g.state = kRaySegNone;
+	[branch] if (a_s.kind == kRaySurfNone)
+		return g;
+	const float3 toward = a_t.toPoint ? a_t.at - a_s.p : a_t.at;
+	const float3 n = dot(a_s.ng, toward) < 0.0 ? -a_s.ng : a_s.ng;  // the exit side (Ng 0 in air: no offset)
+	g.origin = a_s.p + n * dot(abs(n), a_s.err);
+	const float3 L = a_t.toPoint ? a_t.at - g.origin : a_t.at;
+	const float len = length(L);
+	[branch] if (!(len > 0.0) || !(len < 1e30) || !all(abs(g.origin) < 1e30))
+	{
+		g_roSegEmpty += 1u;
+		return g;
+	}
+	g.dir = L / len;
+	float tMax = a_t.bound;
+	[branch] if (a_t.toPoint)
+	{
+		g.lampDist = len;
+		g.ownerTMax = RayOriginOwnerTMaxFrom(len, a_t.carrier);
+		const float reach = len - a_t.clear;
+		tMax = reach > 0.0 ? asfloat(asuint(reach) - 1u) : reach;  // the float below: the light's own end never in the interval
+	}
+	[branch] if (a_t.inBox)
+	{
+		tMax = min(tMax, RaySegExit(g.origin, g.dir, a_t.boxLo, a_t.boxHi, a_t.boxMargin));
+	}
+	g.tMax = tMax;
+	g.state = tMax > a_t.litWithin ? kRaySegEmit : kRaySegLit;
+	g_roSegEmpty += g.state == kRaySegLit ? 1u : 0u;
+	return g;
+}
+
+/// The part of a segment up to a_to (the first of the smooth world start's two pieces; no other use).
+RaySegment RaySegmentUntil(RaySegment a_g, float a_to)
+{
+	RaySegment g = a_g;
+	g.tMax = min(a_g.tMax, a_to);
+	return g;
+}
+/// The part of a segment from a_from on (the smooth world start's two pieces around its own plane's crossing, RayOrigin.hlsli RoSmoothStart: the same
+/// segment, its interval split; no other use).
+RaySegment RaySegmentFrom(RaySegment a_g, float a_from)
+{
+	RaySegment g = a_g;
+	g.origin = a_g.origin + a_g.dir * a_from;
+	g.tMax = a_g.tMax - a_from;
+	g.lampDist = a_g.lampDist - a_from;
+	g.ownerTMax = max(a_g.ownerTMax - a_from, 0.0);
+	return g;
+}
+
+/// (U2-3) A traced segment's answer: a blocking hit at or behind the light's point (the interval must never reach it) is counted.
+void RaySegCountHit(RaySegment a_g, bool a_blocked, float a_tHit)
+{
+	g_roSegBehind += (a_blocked && a_g.state == kRaySegEmit && a_tHit >= a_g.lampDist) ? 1u : 0u;
+}
+
+/// (U2-3) A kernel's counter words: once per wave, after its rays (a_buf: its counter buffer, a_word: the first of three words).
+#	define RO_SEG_COUNTERS_FLUSH(a_buf, a_word)                                                                    \
+		{                                                                                                         \
+			const uint3 roSegWave = uint3(WaveActiveSum(g_roSegSelf), WaveActiveSum(g_roSegBehind), WaveActiveSum(g_roSegEmpty)); \
+			[branch] if (WaveIsFirstLane() && any(roSegWave != 0u))                                                \
+			{                                                                                                     \
+				uint roSegPrev;                                                                                   \
+				if (roSegWave.x != 0u)                                                                            \
+					a_buf.InterlockedAdd(((a_word) + 0u) * 4u, roSegWave.x, roSegPrev);                           \
+				if (roSegWave.y != 0u)                                                                            \
+					a_buf.InterlockedAdd(((a_word) + 1u) * 4u, roSegWave.y, roSegPrev);                           \
+				if (roSegWave.z != 0u)                                                                            \
+					a_buf.InterlockedAdd(((a_word) + 2u) * 4u, roSegWave.z, roSegPrev);                           \
+			}                                                                                                     \
+		}
+#else
+#	define RO_SEG_SELF_HIT()
+#endif
+
 // The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes
 // without the surface records): the receiving triangle (instance, geometry, primitive), excluded from its own rays by id, and whether it is a cut-out.
 static uint3 g_roRecvId = 0xFFFFFFFFu;

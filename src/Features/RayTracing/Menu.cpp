@@ -1625,6 +1625,28 @@ void RayTracing::DrawDiagnostics()
 						ImGui::Text("The reflections count only pixels whose screen-space reflection needed the ray-traced one.");
 					}
 				}
+				{
+					// (U2-3) The ray segment's counters (RayOriginTable.hlsli RaySegmentOf: the one start, direction and interval of every visibility ray
+					// of the new rules), per frame, by pass; "?" = not known yet (the pass did not run, or the arm with New Rules: Ray Start / Character
+					// Table off). Expected 0 for the first two.
+					auto num = [](std::int64_t a_v) { return a_v >= 0 ? std::to_string(a_v) : std::string("?"); };
+					static const char* const kPass[RayTracingRT::Stats::kSegPasses] = { "sun", "point lights", "hair pass", "RTAO", "reflections", "fog (per read-back)" };
+					std::array<std::int64_t, 3> total{ -1, -1, -1 };  // the passes known
+					for (const auto& s : rt.segPerFrame)
+						for (std::size_t i = 0; i < 3; ++i)
+							if (s[i] >= 0)
+								total[i] = std::max<std::int64_t>(total[i], 0) + s[i];
+					ImGui::Text("  Ray segments, per frame: receiving-triangle hits %s, hits behind the light %s, empty intervals %s", num(total[0]).c_str(),
+						num(total[1]).c_str(), num(total[2]).c_str());
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("Every visibility ray of the new rules starts on its receiving surface, moved off along the geometric normal by the surface's");
+						ImGui::Text("floating-point error bound only; its direction and length are recomputed from that start (to the light's point, less the lamp's clearance).");
+						ImGui::Text("Receiving-triangle hits: candidates on the receiving triangle itself, counted before the identity filter drops them (expected 0).");
+						ImGui::Text("Hits behind the light: a blocker at or past the light's point (expected 0). Empty intervals: no ray (inside the lamp's clearance: lit).");
+						for (std::size_t p = 0; p < RayTracingRT::Stats::kSegPasses; ++p)
+							ImGui::Text("  %s: %s / %s / %s", kPass[p], num(rt.segPerFrame[p][0]).c_str(), num(rt.segPerFrame[p][1]).c_str(), num(rt.segPerFrame[p][2]).c_str());
+					}
+				}
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
 				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",

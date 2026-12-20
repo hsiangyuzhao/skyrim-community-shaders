@@ -398,6 +398,11 @@ namespace RayProbe
 					lines.push_back(std::format("    ray: origin {} offset {} (|{:.2f}|), tMin 0 / character tMin {:.2f}, tMax {:.1f} of {:.1f} to the light",
 						VecText(world(origin)), VecText(w.V(L + 5)), w.F(L + 8), w.F(L + 10), w.F(L + 9), w.F(L + 11)));
 					lines.push_back(std::format("    start rule: {}", StartRule(w, status)));
+					// (U2) The ray segment's arm: word 8 is the start's offset off the receiving surface along Ng, words 57 / 58 the pixel's
+					// receiving-triangle hits and hits behind the light so far, word 15 the direction.
+					s["segment"] = { { "direction", Vec(w.V(L + 15)) }, { "receivingTriangleHits", w.U(L + 57) }, { "hitsBehindLight", w.U(L + 58) } };
+					lines.push_back(std::format("    ray segment (U2 arm): direction {}, receiving-triangle hits {}, hits behind the light {}", VecText(w.V(L + 15)), w.U(L + 57),
+						w.U(L + 58)));
 				}
 				const std::uint32_t count = std::min(w.U(L + 32), kProbeCandMax), listed = std::min(w.U(L + 33), kProbeCandMax), lost = w.U(L + 34);
 				const auto prod = ReadList(w, kProbeCandBase + k * kProbeCandPerLight * kProbeCandWords, count);
@@ -528,6 +533,14 @@ namespace RayProbe
 					(f & 4u) ? " (filled from neighbours: not traced at this pixel this frame)" : "", (f & 8u) ? " (left to the engine shadow map)" : ""));
 				lines.push_back(std::format("  ray origin {}, to the sun {}, character tMin {:.2f}, character mask {}", VecText(world(w.V(S + 23))), VecText(w.V(S + 11)),
 					w.F(S + 21), w.U(S + 20)));
+				// (U2) The ray segment of the new rules (words 33 - 39: the first ray's start offset off the receiving surface along Ng, its direction and
+				// TMax; this pixel's receiving-triangle hits and hits behind the light). Zero words: the switched-off arm (no segment).
+				if (w.U(S + 33) != 0u || w.U(S + 37) != 0u) {
+					sun["segment"] = { { "startOffset", w.F(S + 33) }, { "direction", Vec(w.V(S + 34)) }, { "tMax", w.F(S + 37) }, { "receivingTriangleHits", w.U(S + 38) },
+						{ "hitsBehindLight", w.U(S + 39) } };
+					lines.push_back(std::format("  ray segment (U2): start offset {:.6f} along Ng, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {}, hits behind the light {}",
+						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 39)));
+				}
 				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "53aa rule (own hits nearer than the character tMin ignored)" :
 					(!sunRecvBody ? "rule on, the pixel is not on an opaque ray-traced character (53aa rays)" :
 					((sunRecvFlags & 1u) ? std::format("tested from the smooth start {} (53ac shared rules)", VecText(world(w.V(S + 42)))) :

@@ -202,4 +202,26 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	return h;
 }
 
+// ---- (U2-1 / U2-3) The pixel's receiving surface as the ray segment takes it (RayOriginTable.hlsli RaySurface / RaySegmentOf): the ONE mapping of
+// every pass. a_kind: what the pixel is -- kRoRecvWorld (no character surface: kSurfNone, or the view model a pass treats as a world pixel),
+// kRoRecvNoAnswer (U1-3: the entry could not tell the surface), else a character receiver of the record h. a_pos: the surface position the
+// pass's receiver kind takes (h.position; a smooth receiver of the direct light: its lifted point, whose constraint and clamp are U3's).
+// a_P / a_Nd / a_depthErr: the pixel's depth-buffer point, depth normal and depth error bound (a world pixel's surface).
+// A character triangle: its record's geometric normal (h.ng, to the side the probe met); a triangle without a record (not expected: every drawn
+// character shape has records while the entry is asked) has no geometric normal but the depth normal to that side. The error bound: the record's
+// (h.error: the traced point's bound, the same on every axis -- each coordinate's rounding is within it).
+RaySurface RaySurfaceOf(SurfaceHit h, uint a_kind, float3 a_pos, float3 a_P, float3 a_Nd, float a_depthErr)
+{
+	[branch] if (a_kind == kRoRecvNoAnswer)
+		return RaySurfaceMake(a_P, 0.0, 0.0, kRaySurfNone);
+	[branch] if (a_kind == kRoRecvWorld || !h.valid)
+		return RaySurfaceMake(a_P, a_Nd, a_depthErr, kRaySurfOpaque);
+	const float3 probe = (h.flags & kSurfNormalProbe) != 0u ? -a_Nd : normalize(a_P);
+	const float3 ng = (h.flags & kSurfRecord) != 0u ? h.ng : (dot(a_Nd, probe) > 0.0 ? -a_Nd : a_Nd);
+	return RaySurfaceMake(a_pos, ng, h.error, h.material != 0u ? kRaySurfTwoSided : kRaySurfOpaque);
+}
+/// The pixel's kind from the entry's record alone (the passes without a BodyRecv: AO, the reflections, the hair pass's skin receiver); a_world: the
+/// pass treats the pixel as a world one (its view model).
+#define RaySurfaceKindOf(a_h, a_world) (((a_h).valid && !(a_world)) ? kRoRecvSmooth : (((a_h).reason == kSurfNone || (a_world)) ? kRoRecvWorld : kRoRecvNoAnswer))
+
 #endif  // SURFACE_HIT_HLSLI

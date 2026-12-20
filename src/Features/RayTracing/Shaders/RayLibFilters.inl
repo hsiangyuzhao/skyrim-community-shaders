@@ -559,7 +559,10 @@
 		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
 			continue;
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
+		{
+			RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 			continue;  // the card the ray leaves
+		}
 		const uint id = q.CandidateInstanceID();
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
@@ -608,6 +611,11 @@
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const uint id = q.CandidateInstanceID();
 		const bool own = SameCharacter(key, recvKey);
+#if RO_SURFACE_HIT
+		// (U2-3) The skin receiver's own triangle (the entry's record), counted before the body's filter drops it.
+		if (g_surfHit.valid && q.CandidateInstanceIndex() == g_surfHit.inst && q.CandidateGeometryIndex() == g_surfHit.geom && q.CandidatePrimitiveIndex() == g_surfHit.prim)
+			RO_SEG_SELF_HIT();
+#endif
 		if (own && !VisIsHair(id))
 			continue;  // the body itself (and its other cut-outs): crossed
 		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
@@ -662,7 +670,10 @@
 		[branch] if (g_aoRules)
 		{
 			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
+			{
+				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 				continue;
+			}
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
@@ -750,7 +761,10 @@
 		[branch] if (g_aoRules)
 		{
 			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
+			{
+				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 				continue;
+			}
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
@@ -840,6 +854,9 @@
 	o_inst = 0u;
 	o_geom = 0u;
 	o_prim = 0u;
+#if RO_SURFACE_HIT
+	o_bary = 0.0;  // (U2-1) the ray segment's geometric normal (SurfaceNormalsAt)
+#endif
 #	elif RL_PART == RL_P_AFTER_TRACE
 	RL_COVER_EVENT(15u, 0u);
 	uint budget = kHairProbeBudget;
@@ -879,6 +896,9 @@
 		o_inst = q.CommittedInstanceIndex();
 		o_geom = q.CommittedGeometryIndex();
 		o_prim = q.CommittedPrimitiveIndex();
+#if RO_SURFACE_HIT
+		o_bary = q.CommittedTriangleBarycentrics();
+#endif
 	}
 	return hair;
 #	endif
@@ -1085,6 +1105,7 @@
 		}
 		// Self: the receiving triangle by its id.
 		if (own && q.CandidatePrimitiveIndex() == r.prim && q.CandidateGeometryIndex() == r.geom && q.CandidateInstanceIndex() == r.inst) {
+			RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 			DBG_CAND(q, kVerdictRejected, kRulePrimitive);
 			continue;
 		}

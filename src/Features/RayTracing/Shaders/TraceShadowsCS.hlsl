@@ -111,6 +111,7 @@ static const uint kAllCharacters = 0x06u;
 #	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5) Visibility.hlsli
 #	define VIS_RULE_SKIN_FADE kRuleSkinFade  // (V1 F2) Visibility.hlsli
 static bool g_dbgProbePx = false;
+static bool g_dbgSegStored = false;  // (U2) the first segment is on the probe record (words 33 - 37)
 void DbgSunStore(uint a_word, uint a_value)
 {
 	if (g_dbgProbePx)
@@ -500,8 +501,26 @@ uint SunRulesWord()
 
 // (53ay) The sun ray's start: on an opaque character receiver with a smooth (or flat) start under kVisAyHorizon, offset from the Hanika-lifted
 // surface along its interpolated normal (not the 1-pixel depth normal: one facet's, which flipped whole triangles at a grazing sun).
+#if RO_RAY_SEGMENT
+// (U2) The pixel's receiving surface for the ray segment (RayOriginTable.hlsli RaySegmentOf: every sun ray of the new rules, the scene and the
+// character query from the same segment), set by SunOrigin in the arm whose switches are on (New Rules: Ray Start and Character Table); g_roSegArm
+// false: a switched-off arm, its former starts (contract E2).
+static RaySurface g_sunSurf;
+#endif
 float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 {
+#if RO_RAY_SEGMENT
+	[branch] if ((SunRulesWord() & (kRulesRayStart | kRulesCharTable)) == (kRulesRayStart | kRulesCharTable))
+	{
+		g_ownP = P;
+		g_ownN = N;
+#	if !defined(RT_CHARACTERS)
+		g_sunSurf = RaySurfaceMake(P, N, g_roDepthErr, kRaySurfOpaque);  // a world pixel (the character variants made it in main, from the receiver)
+		g_roSegArm = true;
+#	endif
+		return RaySegmentOf(g_sunSurf, RayTargetToward(L, C.Params.w)).origin;  // the segment's start (the culling tests' origin)
+	}
+#endif
 #if defined(RT_CHARACTERS)
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)
 	{
@@ -580,8 +599,144 @@ static float3 g_sunSceneShift = float3(0.0, 0.0, 0.0);  // (S0.4 round 4) replay
 #else
 #	define RT_SUN_SCENE_ORIGIN origin
 #endif
+#if RO_RAY_SEGMENT
+// (U2) The scene query of one segment (rows kSunPrepass_Any / _Closest).
+bool SunSceneSeg(RaySegment a_g, float footprint, bool closest, inout uint outFlags, out float tHit)
+{
+#	if defined(RT_ALPHA)
+	[branch] if (closest)
+	{
+		bool alphaHit;
+		return ClosestHit(a_g.origin, a_g.dir, a_g.tMax, footprint, RT_SCENE_MASK, tHit, alphaHit);
+	}
+	return AnyHit(a_g.origin, a_g.dir, a_g.tMax, footprint, outFlags, tHit);
+#	else
+	[branch] if (closest)
+		return ClosestHit(a_g.origin, a_g.dir, a_g.tMax, RT_SCENE_MASK, tHit);
+	return AnyHit(a_g.origin, a_g.dir, a_g.tMax, tHit);
+#	endif
+}
+
+// (U2) One sun ray of the segment's arm: its start, direction and interval are the ray segment's (RayOriginTable.hlsli RaySegmentOf: the pixel's
+// receiving surface g_sunSurf toward the jittered sun direction, to the scene bound C.Params.w); the scene query, the world restart's segment and the
+// one character query all from it. The rules around the rays (the horizon, the restart's dark side, the character table) as they were.
+bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
+{
+	tHit = 0.0;
+	const RaySegment seg = RaySegmentOf(g_sunSurf, RayTargetToward(a_dir, C.Params.w));
+#	if defined(SUN_DEBUG)
+	if (!g_dbgSegStored)
+	{
+		g_dbgSegStored = true;  // (U2) the probe's record of the pixel's first segment: the start's offset off the surface (along Ng), direction, TMax
+		DbgSunStore(33u, asuint(length(seg.origin - g_sunSurf.p)));
+		DbgSunStore3(34u, seg.dir);
+		DbgSunStore(37u, asuint(seg.tMax));
+	}
+#	endif
+	[branch] if (seg.state != kRaySegEmit)
+		return false;  // no ray (U2-3)
+#	if defined(RT_CHARACTERS)
+	// (R1) The horizon: a sample below the receiver's smooth tangent plane is blocked by the surface itself, at its start.
+	[branch] if (VIS_HORIZON_BLOCKS(g_sunRecv, seg.dir))  // (54p item 5) the one horizon test (Visibility.hlsli)
+	{
+#		if defined(SUN_DEBUG)
+		g_dbgHorizonRays += 1u;  // (54n D2)
+#		endif
+		tHit = g_roTracedErr;
+		outFlags |= kOutCharacter;
+		return true;
+	}
+#	endif
+	DBG_RAY(kRaySunScene);
+	bool blocked = SunSceneSeg(seg, footprint, closest, outFlags, tHit);
+	RaySegCountHit(seg, blocked, tHit);
+	// (R1) A world pixel blocked close to its start: again from the traced surface (RayOrigin.hlsli), its own segment toward the same direction.
+#	if defined(RT_CHARACTERS)
+	const bool worldPixel = !RecvIsCharacter(g_sunRecv);
+#	else
+	const bool worldPixel = true;
+#	endif
+	float3 again;
+	float2 roSkip;
+	[branch] if (worldPixel && blocked && WorldRestart(seg.dir, tHit, RT_SCENE_MASK, again, roSkip))
+	{
+		const RaySegment rs = RaySegmentOf(g_roRestart, RayTargetToward(seg.dir, C.Params.w));
+		RoRestartSegment(rs);
+		// (fix54m F4) A smooth start (roSkip.y > 0) leaves its own plane's crossing out: [0, roSkip.x] then [roSkip.y, end) (RoSmoothStart).
+		const bool split = roSkip.y > 0.0;
+		const RaySegment first = RaySegmentUntil(rs, split ? max(roSkip.x, 0.0) : rs.tMax);
+		blocked = false;
+		tHit = 0.0;
+		[branch] if (rs.state == kRaySegEmit && first.tMax > 0.0)
+		{
+			blocked = SunSceneSeg(first, footprint, closest, outFlags, tHit);
+			RaySegCountHit(first, blocked, tHit);
+		}
+		[branch] if (rs.state == kRaySegEmit && split && !blocked && roSkip.y < rs.tMax)
+		{
+			const RaySegment beyond = RaySegmentFrom(rs, roSkip.y);
+			blocked = SunSceneSeg(beyond, footprint, closest, outFlags, tHit);
+			RaySegCountHit(beyond, blocked, tHit);
+			tHit += roSkip.y;
+		}
+	}
+#	if defined(SUN_DEBUG)
+	DbgListRay(seg.origin, seg.dir, seg.tMin, seg.tMax, RT_SCENE_MASK, kRayListScene);
+	DBG_RAY(kRaySunChar);
+#	endif
+#	if defined(RT_CHARACTERS)
+	// (R1 / R2) One character query from the same segment (Visibility.hlsli CharacterTable). SIGMA: the nearest of both blockers.
+	const bool nearest = closest && (asuint(C.Params.z) & kFlagCharNearest) != 0u;
+	[branch] if (charMask != 0u && (!blocked || nearest))
+	{
+		const uint sf = asuint(C.Params.z);
+		const uint rules = (nearest ? kVisClosest : 0u) | ((sf & kFlagSunNearRelease) != 0u ? kVisNearRelease : 0u) |
+		                   ((sf & kFlagSunHairStoch) != 0u ? kVisHairStoch : 0u) | kTableCutSolid;
+		float tChar;
+		DBG_RAY(kRaySunChar);
+#		if defined(RT_ALPHA)
+		g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product on this ray
+		g_visTransmit = (sf & kFlagSunTransmit) != 0u;  // (A2) the coverage candidates by their expected value (kFlagSunTransmit)
+#		elif defined(VIS_SKIN_MAP)
+		g_visTrans = 1.0;  // (V1 F2) the faded own bumps' product on this ray (Visibility.hlsli SkinMapFadeWeight)
+#		endif
+		const RaySegment charSeg = RaySegmentUntil(seg, blocked ? tHit : seg.tMax);  // nearer than the scene's blocker only
+		const bool charBlocked = CharacterTable(g_sunRecv, charSeg.origin, charSeg.dir, charSeg.tMax, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar);
+		RaySegCountHit(charSeg, charBlocked, tChar);
+		[branch] if (charBlocked)
+		{
+			outFlags |= blocked ? 0u : kOutCharacter;
+			tHit = tChar;
+			blocked = true;
+		}
+#		if defined(RT_ALPHA)
+		g_visTransmit = false;
+		if (!blocked && g_visTrans < 1.0)
+			g_sunPartial += 1.0 - g_visTrans;
+		g_visTrans = 1.0;
+#		elif defined(VIS_SKIN_MAP)
+		if (!blocked && g_visTrans < 1.0)
+			g_sunPartial += 1.0 - g_visTrans;  // (V1 F2) the light the faded own bumps took, as the moded records' (RT_ALPHA above)
+		g_visTrans = 1.0;
+#		endif
+	}
+#		if defined(SUN_DEBUG)
+	if (charMask != 0u)
+		DbgListRay(seg.origin, seg.dir, seg.tMin, seg.tMax, charMask, kRayListChar);
+#		endif
+#	endif
+	return blocked;
+}
+#endif
+
 bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
 {
+#if RO_RAY_SEGMENT
+	[branch] if (g_roSegArm)
+	{
+		return SunRaySeg(dir, footprint, charMask, closest, outFlags, tHit);  // (U2) the segment's arm
+	}
+#endif
 	tHit = 0.0;
 	bool blocked;
 #if defined(RT_CHARACTERS)
@@ -877,9 +1032,13 @@ groupshared float gsT[64];
 // mask. Per pixel: its receiving surface's identity (NaIdentity: x key, y geometry) and its DepthMask marks (z).
 #	include "../../../../package/Shaders/Common/NoAnswerFill.hlsli"
 groupshared uint3 gsNa[64];
-// The counter (Backend sunCounter_, root UAV u3): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back (monotonic).
-RWByteAddressBuffer SunCounter : register(u3);
 static const uint kNaFilled = 1u, kNaFallback = 2u;
+#endif
+#if RO_RAY_SEGMENT
+// The counter (Backend sunCounter_, root UAV u3 of every sun dispatch): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back
+// (U1-3, the character variants); (U2-3) 3 - 5 the ray segment's counters (RO_SEG_COUNTERS_FLUSH). Monotonic.
+RWByteAddressBuffer SunCounter : register(u3);
+static const uint kSunSegWord = 3u;
 #endif
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
@@ -1099,7 +1258,14 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 			            dist < kRoFirstPersonNear;
 			if (viewModel)
 				g_sunRecv.smooth = kRoRecvWorld;
-			noAnswer = g_sunRecv.smooth == kRoRecvNoAnswer;
+			// (U2-3) The segment's arm (the character table on): the receiving surface for the ray segment, and NO ANSWER is its valid bit (the
+			// segment makes no ray from it: RayOriginTable.hlsli RaySegmentOf). Table off: never no answer (contract E2).
+			[branch] if (charTable)
+			{
+				g_sunSurf = RecvSurface(g_sunRecv, P, N, g_roDepthErr);
+				g_roSegArm = true;
+				noAnswer = !RaySurfaceValid(g_sunSurf);
+			}
 #	else
 			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 #	endif
@@ -1579,6 +1745,9 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 		}
 	}
 
+#if RO_RAY_SEGMENT
+	RO_SEG_COUNTERS_FLUSH(SunCounter, kSunSegWord);  // (U2-3) every lane's rays are traced by here
+#endif
 	if (!inside)
 		return;
 #if defined(SUN_DEBUG)
@@ -1665,6 +1834,10 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 		DbgSunStore(32u, asuint(C.ToSun.w));
 #	if defined(RT_CHARACTERS)
 		// (53ac) The own-body receiver (RayProbe.h SunHeader: words 40 - 47).
+#	if RO_RAY_SEGMENT
+		DbgSunStore(38u, g_roSegSelf);  // (U2-3) this pixel's receiving-triangle hits and hits behind the light
+		DbgSunStore(39u, g_roSegBehind);
+#	endif
 		DbgSunStore(40u, g_sunRecv.code);
 		DbgSunStore(41u, g_sunRecv.smooth | ((flags & kFlagSunOwnBody) != 0u ? 2u : 0u));
 		DbgSunStore3(42u, g_sunRecv.origin);

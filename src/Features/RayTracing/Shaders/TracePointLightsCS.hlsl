@@ -1150,6 +1150,216 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	return blocked;
 }
 
+#if RO_RAY_SEGMENT
+// (U2) The pixel's receiving surface for the ray segment (set in main in the segment's arm, from the receiver: SurfaceHit.hlsli RaySurfaceOf).
+static RaySurface g_plSurf;
+/// (U2) The segment toward a lamp's point (RayOriginTable.hlsli RaySegmentOf): the fixture clearance PLSource.Info.y, the carrier's yield
+/// C.Extra.w, a beam / aimed fill ending at the interior box's exit (C.Rect / C.Bounds), as the point pass had them (contract E3).
+RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
+{
+	return RaySegmentOf(a_s, RayTargetInBox(RayTargetCarrier(RayTargetLamp(a_point, asfloat(src.Info.y), 0.0), C.Extra.w), a_box,
+		float3(C.Rect.x, C.Rect.y, C.Bounds.x), float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Bounds.z));
+}
+
+// (U2) SlotRay of the segment's arm: one segment per sample from the pixel's receiving surface (g_plSurf) to the sampled lamp point -- the scene
+// ray, the world restart's segment and the character query all from it (one start, its direction and interval: RayOriginTable.hlsli
+// RaySegmentOf); Direct Fills: Own-Body Shadow Toward the Lamp's self cell its own segment to its own point. The rules around the rays (the horizon,
+// the beam's plane test, the character table, the partial shadows, the soft terminator) as SlotRayNew has them.
+bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
+	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
+{
+	float sn, cs;
+	sincos(6.2831853 * u.y, sn, cs);
+	const float3 target = g.rayTarget + (g.T * cs + g.B * sn) * (sqrt(u.x) * g.emitter);
+	const RaySegment seg = PointSeg(g_plSurf, src, target, g.beamLike);
+	o_len = seg.lampDist;
+	o_tHit = 0.0;
+	o_skip = false;
+	o_shadow = 1.0;
+	// (53ax) Direct Fills: Own-Body Shadow Toward the Lamp: the self cell aims where the shading does (its own point on the lamp, its own segment).
+	const bool aimLamp = RecvIsCharacter(recv) && g_aimOwnLamp && (src.Info.x & kSourceAim) != 0u;
+	RaySegment segO = seg;
+	[branch] if (aimLamp)
+	{
+		const float3 Lc = src.PosRadius.xyz - seg.origin;
+		const float lc = length(Lc);
+		const float3 nc = Lc / max(lc, 1e-3);
+		const float3 helperC = abs(nc.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+		const float3 Tc = normalize(cross(helperC, nc));
+		const float3 Bc = cross(nc, Tc);
+		segO = PointSeg(g_plSurf, src, src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)), false);
+	}
+	[branch] if (seg.state == kRaySegNone)
+	{
+		o_skip = true;  // (U2-3) no ray, no sample (a zero / non-finite direction)
+		return false;
+	}
+	const bool below = VIS_HORIZON_BLOCKS(recv, segO.dir) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
+	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, seg.dir) <= 0.0);
+#if defined(PL_DEBUG)
+	DbgLightStore3(2u, seg.origin);
+	DbgLightStore3(5u, seg.origin - P);
+	DbgLightStore(8u, asuint(length(seg.origin - g_plSurf.p)));  // (U2) the start's offset off the receiving surface (along Ng)
+	DbgLightStore(9u, asuint(seg.tMax));
+	DbgLightStore(10u, asuint(seg.tMin));
+	DbgLightStore(11u, asuint(seg.lampDist));
+	DbgLightStore3(12u, target);
+	DbgLightStore3(15u, seg.dir);
+	DbgLightStore(40u, asuint(u.x));
+	DbgLightStore(41u, asuint(u.y));
+	DbgLightStore(42u, asuint(g.emitter));
+	DbgLightOr(kPLStatusTraced | (g.beamLike ? kPLStatusBeam : 0u) | (RecvIsCharacter(recv) ? kPLStatusOwn : 0u) | (below ? kPLStatusInto : 0u) |
+			   ((seg.state == kRaySegLit && !below) ? kPLStatusSkip : 0u));
+#endif
+	if (seg.state == kRaySegLit && !below) {
+		o_skip = true;  // the surface is inside the fixture clearance: lit (U2-3: the clearance rule, as before)
+		return false;
+	}
+	g_visTrans = 1.0;
+	g_visTransmit = g_visTransmitOn;
+	float tHit = 0.0;
+	const float footprint = dist * 2.0 * C.RenderSize.w;
+	bool blocked = below;
+	[branch] if (!below)
+	{
+		DBG_RAY(kRayScene);
+		blocked = Blocked(seg.origin, seg.dir, seg.tMax, kSceneMask, seg.tMin, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+		RaySegCountHit(seg, blocked, tHit);
+		rays += 1u;
+		// (R1) A world pixel blocked close to its start: again from the traced surface (RayOrigin.hlsli), its own segment to the same lamp point.
+		g_ownP = P;
+		g_ownN = N;
+		float3 again;
+		float2 roSkip;
+		[branch] if (blocked && !RecvIsCharacter(recv) && WorldRestart(seg.dir, tHit, kSceneMask, again, roSkip))
+		{
+			const RaySegment rs = PointSeg(g_roRestart, src, target, g.beamLike);
+			RoRestartSegment(rs);
+			// (fix54m F4) A smooth start (roSkip.y > 0) leaves its own plane's crossing out: [0, roSkip.x] then [roSkip.y, end) (RoSmoothStart).
+			const bool split = roSkip.y > 0.0;
+			const RaySegment first = RaySegmentUntil(rs, split ? max(roSkip.x, 0.0) : rs.tMax);
+			blocked = false;
+			[branch] if (rs.state == kRaySegEmit && first.tMax > 0.0)
+			{
+				blocked = Blocked(first.origin, first.dir, first.tMax, kSceneMask, first.tMin, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				RaySegCountHit(first, blocked, tHit);
+				rays += 1u;
+			}
+			[branch] if (rs.state == kRaySegEmit && split && !blocked && roSkip.y < rs.tMax)
+			{
+				const RaySegment beyond = RaySegmentFrom(rs, roSkip.y);
+				blocked = Blocked(beyond.origin, beyond.dir, beyond.tMax, kSceneMask, beyond.tMin, footprint, g.beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+				RaySegCountHit(beyond, blocked, tHit);
+				tHit += roSkip.y;
+				rays += 1u;
+			}
+		}
+#if defined(PL_DEBUG)
+		DbgListRay(seg.origin, seg.dir, seg.tMin, seg.tMax, kSceneMask, kRayListScene);
+#endif
+	}
+	[branch] if (!blocked && characters)
+	{
+		// kSourceNoPlayer: the player's own light in first person while the hand can't be told by identity (no carrier key).
+		const bool noPlayer = g_viewModel || (src.Info.x & kSourceNoPlayer) != 0u;
+		uint mask = 0u;
+		if ((flags & kFlagCharCull) != 0u && !aimLamp) {
+			mask = ((!noPlayer && SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[0])) ? kPlayerMask : 0u) | (SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[1]) ? kOthersMask : 0u);
+		} else {
+			mask = noPlayer ? kOthersMask : kCharacterMasks;
+		}
+		[branch] if (mask != 0u)
+		{
+			const uint owner = src.Info.w & kOwnerMask;
+			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
+			g_visConePerT = g.emitter / max(seg.lampDist, 1.0);
+			DBG_RAY(kRayBody);
+			[branch] if (segO.state == kRaySegEmit)
+			{
+				blocked = CharacterTable(recv, segO.origin, segO.dir, segO.tMax, mask, aimLamp ? 1u : 0u, owner, segO.ownerTMax, rules, footprint, 0.0, tHit);
+				RaySegCountHit(segO, blocked, tHit);
+				rays += 1u;
+			}
+#if defined(PL_DEBUG)
+			DbgLightOr(kPLStatusCharTest);
+			DbgListRay(segO.origin, segO.dir, segO.tMin, segO.tMax, mask, kRayListChar);
+#endif
+			[branch] if (aimLamp && !blocked && seg.state == kRaySegEmit)
+			{
+				DBG_RAY(kRayCharacter);
+				blocked = CharacterTable(recv, seg.origin, seg.dir, seg.tMax, mask, 2u, owner, seg.ownerTMax, rules, footprint, 0.0, tHit);
+				RaySegCountHit(seg, blocked, tHit);
+				rays += 1u;
+			}
+		}
+	}
+	g_cntBudgetRays += (g_visRayBudget || g_rlR7Limit) ? 1u : 0u;  // (R7) + rays at the 64-test limit of the new cut-out rule
+	g_rlR7Limit = false;
+	g_visRayBudget = false;
+	// (53ax) A lit sample behind coverage candidates: a partial shadow without one blocker.
+	g_visTransmit = false;
+	[branch] if (g_visTrans < 1.0 && !blocked)
+	{
+		blocked = true;
+		tHit = 0.0;
+		o_shadow = 1.0 - g_visTrans;
+#if defined(PL_DEBUG)
+		if (g_dbgPix) {
+			g_dbgHit = true;
+			g_dbgHitClass = kPartTransmit;
+			g_dbgHitT = 0.0;
+		}
+#endif
+	}
+	g_visTrans = 1.0;
+	// (54n D1) Soft Terminator on Characters (Visibility.hlsli VisSoftTerminator): as SlotRayNew.
+#if defined(RT_NEW_RULES) || defined(PL_DEBUG)  // (as SlotRayNew: the count / near-skip variants have no soft terminator)
+	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0) && !SkinMapActive())
+	{
+		const float soft = VisSoftTerminator(recv.ns, g_shadeN, segO.dir);
+		[branch] if (soft < 1.0)
+		{
+			const float lit = blocked ? 1.0 - o_shadow : 1.0;
+#if defined(PL_DEBUG)
+			if (!blocked && g_dbgPix) {
+				g_dbgHit = true;
+				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength
+				g_dbgHitT = 0.0;
+			}
+#endif
+			if (!blocked)
+				tHit = 0.0;
+			blocked = true;
+			o_shadow = 1.0 - lit * soft;
+		}
+#if defined(PL_DEBUG)
+		DbgLightOr(soft < 1.0 ? kPLStatusSoftTerm : 0u);
+		DbgLightStore(51u, asuint(soft));
+#endif
+	}
+#endif
+#if defined(PL_DEBUG)
+	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
+	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, segO.dir) : -2.0));  // the shading normal's N.L (-2: none read)
+	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 4u : 0u));
+	DbgLightStore(55u, asuint(g_skinMapT));
+	DbgLightStore(56u, asuint(g_skinMapCos));
+	if (below && g_dbgPix) {
+		g_dbgHit = true;
+		g_dbgHitClass = kPartNoRay;
+		g_dbgHitT = 0.0;
+	}
+	DbgLightStore(57u, g_roSegSelf);  // (U2-3) the pixel's receiving-triangle hits and hits behind the light so far
+	DbgLightStore(58u, g_roSegBehind);
+	DbgLightStore(18u, asuint(tHit));
+	DbgLightStore(19u, asuint(o_shadow));
+	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
+#endif
+	o_tHit = tHit;
+	return blocked;
+}
+#endif
+
 // (49m) One ray of a slot from origin toward the point rayTarget + (T cos + B sin) sqrt(u.x) emitter (split out of the slot loop, unchanged:
 // the main ray and the edge rays). Returns true = blocked (o_tHit; 0 = into the surface without a ray), false = lit; o_skip: the surface lies
 // inside the fixture clearance (lit, no ray). darkN / darkLimit: Consistent Dark Side's normal and N.L limit (48k: NRank, 0).
@@ -1163,6 +1373,12 @@ bool SlotRay(PLSource src, SlotGeom g, float3 origin, float2 u, float3 P, float3
 	bool bodyBeam, bool bodyLamp, float3 bodyN, float bodyMargin, uint bodyRules, bool clothCand, inout BodyRecv recv, inout uint rays,
 	out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
+#if RO_RAY_SEGMENT
+	[branch] if (g_roSegArm)  // (U2) the segment's arm (New Rules: Ray Start and Character Table)
+	{
+		return SlotRaySeg(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
+	}
+#endif
 	[branch] if ((g_visAy & kRulesRayStart) != 0u)  // (R1 / R2)
 	{
 		return SlotRayNew(src, g, u, P, N, dist, flags, characters, beamSmooth, bodyRules, recv, rays, o_tHit, o_len, o_skip, o_shadow);
@@ -1653,6 +1869,76 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 	return vis;
 }
 
+#if RO_RAY_SEGMENT
+// (U2) TraceFromWater of the segment's arm: the water point is a world receiving surface (this frame's view ray at waterDist, normal up, the depth
+// error bound of the water's own distance); every lamp's scene ray and character query from one segment to its sampled point (RayOriginTable.hlsli
+// RaySegmentOf). The rules around the rays (a light below the water lit, the character table, the source strength) as TraceFromWater has them.
+float4 TraceFromWaterSeg(int2 p, uint4 idx, float waterDist, uint flags, float n0, float n1, inout uint rays)
+{
+	float4 vis = 1.0;
+	const float3 W = normalize(PositionAt(p, 0.5)) * waterDist;
+	const float3 N = float3(0.0, 0.0, 1.0);
+	const RaySurface water = RaySurfaceMake(W, N, RayOriginDepthError(waterDist, length(PositionAt(p, 0.0))), kRaySurfOpaque);
+	const float3 start = RaySegmentOf(water, RayTargetToward(N, 1.0)).origin;  // the segments' start (the emitter disc faces it)
+	const bool characters = (flags & kFlagCharacters) != 0u;  // (R2) water is a world surface (the character table is on in this arm)
+	const float footprint = waterDist * 2.0 * C.RenderSize.w;
+	[unroll] for (uint k = 0u; k < 4u; ++k)
+	{
+		const uint id = idx[k] & 0x7Fu;
+		if (id == 0u)
+			continue;
+		const PLSource src = Sources[id - 1u];
+		const bool isAim = (src.Info.x & kSourceAim) != 0u;
+		const bool beamLike = (src.Info.x & kSourceBeam) != 0u || isAim;
+		bool opening = false;  // (53am) Softness From the Opening at the water point
+		const float beamTan = beamLike ? BeamTan(src, id - 1u, W, flags, opening) : C.Bounds.w;
+		const bool softBeam = beamLike && (C.Bounds.w > 0.0 || opening);
+		const float3 rayTarget = isAim ? src.Spot.xyz : src.PosRadius.xyz;
+		if (dot(N, rayTarget - W) <= 0.0)
+			continue;  // the light is below the water surface: no shadow from here (lit)
+		const float3 L0 = rayTarget - start;
+		const float len0 = length(L0);
+		const float3 Ln = L0 / max(len0, 1e-3);
+		const float3 helper = abs(Ln.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
+		const float3 T = normalize(cross(helper, Ln));
+		const float3 B = cross(Ln, T);
+		const float u1 = frac(n0 + float(k) * 0.7548776662);
+		const float u2 = frac(n1 + float(k) * 0.5698402910);
+		float sn, cs;
+		sincos(6.2831853 * u2, sn, cs);
+		const float emitter = SourceEmitter(src, isAim, softBeam, len0, beamTan);  // (50a)
+		const RaySegment seg = PointSeg(water, src, rayTarget + (T * cs + B * sn) * (sqrt(u1) * emitter), beamLike);
+		if (seg.state != kRaySegEmit)
+			continue;  // inside the fixture clearance: lit (U2-3, as before); no ray without a direction
+		float tHit;
+		bool blocked = LightVisibilityB(kLvPointWater)(seg.origin, seg.dir, seg.tMax, kSceneMask, seg.tMin, footprint, beamLike ? kBeamCull : RAY_FLAG_NONE, tHit);
+		RaySegCountHit(seg, blocked, tHit);
+		float waterTrans = 1.0;
+		rays += 1u;
+		if (!blocked && characters) {
+			const bool ownLight = (src.Info.x & kSourceNoPlayer) != 0u;
+			bool test = true;
+			if (flags & kFlagCharCull)
+				test = (!ownLight && SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[0])) || SphereOnSegment(seg.origin, seg.dir, seg.tMax, C.Spheres[1]);
+			if (test) {
+				BodyRecv none = BodyRecvUnknown();
+				g_visTrans = 1.0;  // (R3 / R4) the moded cut-outs' product (nothing else multiplies here: g_visTransmit is off on water rays)
+				blocked = CharacterTable(none, seg.origin, seg.dir, seg.tMax, ownLight ? kOthersMask : kCharacterMasks, 0u, src.Info.w & kOwnerMask, seg.ownerTMax, 0u, footprint, 0.0, tHit);
+				RaySegCountHit(seg, blocked, tHit);
+				waterTrans = g_visTrans;
+				g_visTrans = 1.0;
+				rays += 1u;
+			}
+		}
+		if (blocked)
+			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0);  // (53q) 0 at full strength (no SSPLS on water: no kept share)
+		else if (waterTrans < 1.0)
+			vis[k] = 1.0 - SourceStrength(src, false, 0.0, 0.0) * (1.0 - waterTrans);  // (R3 / R4) the light through moded cut-outs, scaled as a full block is
+	}
+	return vis;
+}
+#endif
+
 // (50n) Memoryless Per-Pixel Choice: the sun gate's sun visibility, spatially filtered: the mean of this frame's sun rays (SunVisibility.x, one
 // binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
 // the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
@@ -1664,6 +1950,10 @@ static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWor
 // (U1-3) [388] of the hair pass's filled skin receivers, those with lamps traced at the pixel: their lamp fields stay "none" (the donor's
 // slots are another pixel's ranking), so those lamps take Lighting's path without a hair-pass answer: fallen back.
 static const uint kHairLampFallbackWord = 388u;
+// (U2-3) The ray segment's counters (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH: receiving-triangle hits, hits behind the light, empty intervals):
+// [389 - 391] this pass's rays (not counted by the PL_NEARSKIP variants: their per-pixel words start at kNearSkipWordBase), [392 - 394] the hair pass's
+// (Backend kPointSegWord / kHairSegWord).
+static const uint kPointSegWord = 389u, kHairSegWord = 392u;
 #endif
 #if RO_SURFACE_HIT
 // (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
@@ -2190,7 +2480,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// with the remainder, PLRem.z 1 (no sample: z unread). The D3D11 consumers fill it from a valid neighbour on its surface (PointDenoiseV2FastCS /
 	// PointDenoiseV2CS: the slots; PointRemainderCS: the remainder; package/Shaders/Common/NoAnswerFill.hlsli) or leave it to that fall-back. RayCounter
 	// word kNoAnswerWord: such pixels.
-	[branch] if (newRules && recv.smooth == kRoRecvNoAnswer)
+	// (U2-3) The segment's arm (New Rules: Ray Start and Character Table): the pixel's receiving surface for the ray segment (RayOriginTable.hlsli
+	// RaySegmentOf), and NO ANSWER is its valid bit. Table off: never no answer (contract E2).
+	[branch] if (newRules && charTable)
+	{
+		g_plSurf = RecvSurface(recv, P, N, g_roDepthErr);
+		g_roSegArm = true;
+	}
+	[branch] if (g_roSegArm && !RaySurfaceValid(g_plSurf))
 	{
 #	if defined(PL_DEBUG)
 		if (dbgPixelOut)
@@ -3196,6 +3493,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #endif
 #if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : RayOriginOldCharTMin(C.Bias.z), waterRays);
+#elif RO_RAY_SEGMENT  // (U2) the segment's arm: TraceFromWaterSeg; a switched-off arm as before (contract E2)
+			PLWaterVis[p] = g_roSegArm ? TraceFromWaterSeg(p, idx, waterDist, flags, n0, n1, waterRays) :
+			                             TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #endif
@@ -3220,5 +3520,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveRays, previous);
 	}
+#if RO_SURFACE_HIT && !defined(PL_NEARSKIP)
+	RO_SEG_COUNTERS_FLUSH(RayCounter, kPointSegWord);  // (U2-3)
+#endif
 }
 #endif  // !PL_HAIR_PASS

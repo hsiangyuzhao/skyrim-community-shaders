@@ -5085,6 +5085,8 @@ namespace RayTracingRT
 					stats_.sunNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[0] - sunCounterLast_[0]) / frames);
 					stats_.sunFilledPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[1] - sunCounterLast_[1]) / frames);
 					stats_.sunFallbackPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[2] - sunCounterLast_[2]) / frames);
+					for (std::size_t i = 0; i < 3; ++i)  // (U2-3) the ray segment's counters
+						stats_.segPerFrame[Stats::kSegSun][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[3 + i] - sunCounterLast_[3 + i]) / frames);
 				}
 				if (!sunCounterValid_ || context.sunFrame > sunCounterLastFrame_) {
 					std::copy_n(words, kSunReadWords, sunCounterLast_.begin());
@@ -5130,6 +5132,10 @@ namespace RayTracingRT
 				stats_.hairFilledPerFrame = perFrame(kHairFilledWord);
 				stats_.hairFallbackPerFrame = perFrame(kHairFallbackWord);
 				stats_.hairLampFallbackPerFrame = perFrame(kHairLampFallbackWord);
+				for (std::uint32_t i = 0; i < 3; ++i) {  // (U2-3) the ray segment's counters (the PL_NEARSKIP variants leave them: their frames count 0)
+					stats_.segPerFrame[Stats::kSegPoint][i] = perFrame(kPointSegWord + i);
+					stats_.segPerFrame[Stats::kSegHair][i] = perFrame(kHairSegWord + i);
+				}
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;
@@ -5179,10 +5185,14 @@ namespace RayTracingRT
 				if (aoCounterValid_ && context.aoFrame > aoCounterLastFrame_) {
 					stats_.aoRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - aoCounterLast_) / (context.aoFrame - aoCounterLastFrame_));
 					stats_.aoNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(noAnswer - aoNoAnswerLast_) / (context.aoFrame - aoCounterLastFrame_));
+					for (std::size_t i = 0; i < 3; ++i)  // (U2-3) the ray segment's counters
+						stats_.segPerFrame[Stats::kSegAO][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 2u + i] - aoSegLast_[i]) / (context.aoFrame - aoCounterLastFrame_));
 				}
 				if (!aoCounterValid_ || context.aoFrame > aoCounterLastFrame_) {
 					aoCounterLast_ = value;
 					aoNoAnswerLast_ = noAnswer;
+					for (std::size_t i = 0; i < 3; ++i)
+						aoSegLast_[i] = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 2u + i];
 					aoCounterLastFrame_ = context.aoFrame;
 					aoCounterValid_ = true;
 				}
@@ -5215,6 +5225,8 @@ namespace RayTracingRT
 						                                  static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[1 + w] - reflectCounterWords_[1 + w]) / (context.reflectFrame - reflectCounterLastFrame_)) :
 						                                  -1;
 					stats_.reflectNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[9] - reflectCounterWords_[9]) / (context.reflectFrame - reflectCounterLastFrame_));  // (U1-3)
+					for (std::size_t i = 0; i < 3; ++i)  // (U2-3) the ray segment's counters
+						stats_.segPerFrame[Stats::kSegReflect][i] = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[10 + i] - reflectCounterWords_[10 + i]) / (context.reflectFrame - reflectCounterLastFrame_));
 				}
 				if (!reflectCounterValid_ || context.reflectFrame > reflectCounterLastFrame_) {
 					reflectCounterLast_ = value;

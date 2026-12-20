@@ -657,6 +657,43 @@ bool BodyRecvOpaque(BodyRecv r)
 // read through CharacterNormals.hlsli, S1.2)
 // -> the shading point lifted onto the smooth surface (Hanika 2021: P' = P_hit - sum_i b_i min(0, dot(P_hit - p_i, n_i)) n_i, with
 // dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
+#if RO_SURFACE_HIT
+/// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns. False as SmoothStartAt.
+bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
+{
+	o_lifted = 0.0;
+	o_ns = 0.0;
+	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
+	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
+	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
+	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
+	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
+	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
+	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_hitP, b0, b1, b2, n0, n1, n2, d0, d1, d2);
+	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;
+	const float len = length(ns);
+	if (!(len > 1e-4) || !all(isfinite(lifted)))
+		return false;
+	ns /= len;
+	VIS_DBG_SMOOTH(length(lifted - a_hitP), a_hitP, n0, n1, n2, float3(b0, b1, b2), ns);
+	if (dot(ns, -a_probeDir) < -0.25)
+		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
+	o_ns = ns;
+	o_lifted = lifted;
+	return true;
+}
+/// The former start (contract E2: the Character Table switch-off arm's probe, RayLibFilters.inl RL_F_RECEIVER / RL_F_BODY_PROBE): the lifted point
+/// moved kBodySmoothEps along Ns.
+bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
+{
+	float3 lifted;
+	o_origin = 0.0;
+	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns))
+		return false;
+	o_origin = RayOriginProbeHit(lifted, o_ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
+	return true;
+}
+#else  // the variants without the receiving surface's entry: as it was
 bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
 {
 	o_origin = 0.0;
@@ -680,6 +717,7 @@ bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 
 	o_origin = RayOriginProbeHit(lifted, ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 	return true;
 }
+#endif
 
 // (53ai) The interpolated vertex normal of a character triangle at a hit (the same surface record as SmoothStartAt). False: no record.
 bool VisSmoothNormalAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ns)
@@ -1108,23 +1146,31 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 		return r;
 	}
 	r.code |= kBodyFrontKnown | ((h.surface & kSurfFront) != 0u ? kBodyOuterFront : 0u);
+	// (U2-1) r.origin is the SURFACE POSITION the ray segment starts from (RayOriginTable.hlsli RaySegmentOf moves it off along the record's
+	// geometric normal by its error bound, SurfaceHit.hlsli RaySurfaceOf): the lifted point of the smooth surface (Hanika; its clamp
+	// kTerminatorMaxLift and its constraint are U3's), else the traced point. No offset here (the former kBodySmoothEps added and taken off again,
+	// and the offset along Ns / the depth normal by the global g_roTracedErr, are gone with U2).
 	float3 lifted, ns;
-	[branch] if (SmoothStartAt(h.inst, h.geom, h.prim, h.bary, h.position, dir, lifted, ns))
+	[branch] if (SmoothLiftAt(h.inst, h.geom, h.prim, h.bary, h.position, dir, lifted, ns))
 	{
-		const float3 lift = lifted - ns * kBodySmoothEps - h.position;
+		const float3 lift = lifted - h.position;
 		const float liftLen = length(lift);
-		r.origin = RayOriginProbeHit(h.position + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0), ns, g_roTracedErr);
+		r.origin = h.position + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0);
 		r.ns = ns;
 		r.smooth = 1u;
 	}
 	else
 	{
-		r.origin = RayOriginProbeHit(h.position, flatN, g_roTracedErr);
+		r.origin = h.position;
 		r.ns = flatN;
 		r.smooth = 2u;
 	}
 	return r;
 }
+
+/// (U2) The pixel's receiving surface for the ray segment of the sun and the lamps (their BodyRecv: the kind, and r.origin the surface position).
+#	define RecvSurface(a_r, a_P, a_N, a_depthErr) \
+		RaySurfaceOf(g_surfHit, RecvIsCharacter(a_r) ? kRoRecvSmooth : ((a_r).smooth == kRoRecvNoAnswer ? kRoRecvNoAnswer : kRoRecvWorld), (a_r).origin, (a_P), (a_N), (a_depthErr))
 
 /// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
 /// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and the frame's facts).
@@ -1178,7 +1224,8 @@ static const uint kTableCutSolid = 0x100u;
 #define RL_ORIGIN origin
 #define RL_DIR dir
 #if RO_SURFACE_HIT
-#	define RL_TMIN RayOriginCharTMinTableOff(r.smooth)  // (contract E2) the table-off arm's missed pixel; 0 for every receiver the entry makes
+// (U2-2) The segment's arm: the segment's TMin (RayOriginTable.hlsli kRaySegTMin). (contract E2) The table-off arm: its missed pixel's row.
+#	define RL_TMIN (g_roSegArm ? kRaySegTMin : RayOriginCharTMinTableOff(r.smooth))
 #else
 #	define RL_TMIN RayOriginCharTMin(r.smooth)  // (A2) RayOrigin.hlsli
 #endif

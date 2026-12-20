@@ -156,6 +156,9 @@ static bool g_aoRules = false;           // kFlagRayStart
 #define AO_OWN_CARD(q, t) (g_aoRules && g_roRecvCard && t < RayOriginCardNearRange(C.Extra.x) && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
 static float3 g_aoCharShift = 0.0;        // the character ray's start less the scene ray's (a character pixel: the traced mesh's point)
 static float g_aoCharTMin = 0.0;         // kMismatchTMin on a marked character pixel the probe misses
+#if RO_SURFACE_HIT
+static RaySurface g_aoSurf;              // (U2) the pixel's receiving surface for the ray segment (the segment's arm)
+#endif
 static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
 static const uint kMaxDetailRays = 4u;
 static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) CharacterAt: the probe reaches this far to either side of the pixel (units)
@@ -421,8 +424,13 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
+#if RO_SURFACE_HIT
+		const float charTMin = g_roSegArm ? kRaySegTMin : (g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x));  // (U2-2) the segment's TMin in its arm
+		float tCharacter;
+#else
 		const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
 		float tCharacter;
+#endif
 		bool unused = false;
 		bool own = false;  // (53c)
 #if defined(AO_OWN_SHEER)
@@ -655,6 +663,11 @@ uint2 SwizzledGroup(uint2 a_group)
 			// or NO ANSWER (an invalid record of anything but a world pixel): nothing is traced, the output carries the no-answer code (below).
 			// Table off: the former probe below, as it was (contract E2).
 			bool aoMissed = false, aoNoAnswer = false;
+			// (U2) The segment's arm (New Rules: Ray Start and Character Table): every AO ray from the ray segment of the pixel's receiving surface
+			// (RayOriginTable.hlsli RaySegmentOf): a world pixel's depth point, else the entry's record (SurfaceHit.hlsli RaySurfaceOf). NO ANSWER is its valid bit.
+			g_roSegArm = g_aoRules && charTable;
+			g_aoSurf = RaySurfaceMake(P, N, depthErr, kRaySurfOpaque);
+			SurfaceHit aoHit = SurfaceHitNone();
 			[branch] if (g_aoRules && characters && charTable)
 			{
 				if (firstPerson)
@@ -668,17 +681,17 @@ uint2 SwizzledGroup(uint2 a_group)
 					self.outerFront = (h.surface & kSurfFront) != 0u;
 					[branch] if (h.valid)
 					{
-						g_aoCharShift = RayOriginProbeHit(h.position, N, g_roTracedErr) - startNew;  // the flat start, as it was
 						g_roRecvId = uint3(h.inst, h.geom, h.prim);
 						g_roRecvCard = h.material != 0u;
 					}
+					aoHit = h;
 					aoMissed = h.reason == kSurfMissed;
-					aoNoAnswer = !h.valid && h.reason != kSurfNone;  // (U1-3) no TMin stands in for the missing surface
 				}
 				// The view model (R2), as it was: "missed" is the entry's verdict alone (kSurfMissed). (U1-3) It keeps its own handling (a world
 				// pixel against the other actors), not NO ANSWER.
 				const bool viewModel = firstPerson && aoMissed && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
-				aoNoAnswer = aoNoAnswer && !viewModel;
+				g_aoSurf = RaySurfaceOf(aoHit, RaySurfaceKindOf(aoHit, viewModel), aoHit.position, P, N, depthErr);
+				aoNoAnswer = !RaySurfaceValid(g_aoSurf);  // (U1-3) no TMin stands in for the missing surface
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			[branch] if (g_aoRules && characters && !charTable)
@@ -731,9 +744,18 @@ uint2 SwizzledGroup(uint2 a_group)
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
 			// to kSelfGrazeOffset more for a grazing ray.
 			const float3 Noff = Ns;
+#if RO_SURFACE_HIT
+			// (U2) The segment's arm: the start and TMin of the ray segment toward this direction (RayOriginTable.hlsli RaySegmentOf; AO keeps its own
+			// directions and ranges: contract U2, AO takes the receiving surface, the start and the TMin only). The scene and the character rays from it.
+			const RaySegment aoSeg = RaySegmentOf(g_aoSurf, RayTargetToward(dir, rayLength));
+			const float3 origin = g_roSegArm ? aoSeg.origin : (g_aoRules ? startNew : RayOriginAlong(P, Noff, bias));  // (A2) RayOriginTable.hlsli (the old rules' offset)
+			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
+			const float charTMin = g_roSegArm ? aoSeg.tMin : (g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x));  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
+#else
 			const float3 origin = g_aoRules ? startNew : RayOriginAlong(P, Noff, bias);  // (A2) RayOriginTable.hlsli (the old rules' offset)
 			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
 			const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
+#endif
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
 			// (50q) The lattice test (quad / farHere) is above the noise now.
@@ -825,7 +847,12 @@ uint2 SwizzledGroup(uint2 a_group)
 				// Offsets of the R2 sequence: the extra directions stay well spread around the first one.
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
+#if RO_SURFACE_HIT
+				const float3 originExtra = g_roSegArm ? RaySegmentOf(g_aoSurf, RayTargetToward(dirExtra, shortLength)).origin :  // (U2) this direction's segment
+				                           ((self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin);  // (A2) RayOriginTable.hlsli
+#else
 				const float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
+#endif
 				float tExtra;
 				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;
@@ -874,5 +901,6 @@ uint2 SwizzledGroup(uint2 a_group)
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(4u, waveNoAnswer, previousNoAnswer);
 	}
+	RO_SEG_COUNTERS_FLUSH(RayCounter, 2u);  // (U2-3) RayCounter words 2 - 4: the ray segment's counters (Backend kAoSegWord)
 #endif
 }

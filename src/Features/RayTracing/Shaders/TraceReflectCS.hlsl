@@ -569,6 +569,52 @@ static const uint kReflectNoAnswerWord = 9u;
 #define RL_MASK a_mask
 #include "RayLibTrace.inl"
 
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+// (U2) The hit's sun and lamp rays of the segment's arm: the same rows, from a ray segment (RayOriginTable.hlsli RaySegmentOf: the reflection
+// hit as a traced surface -- the hit, its record's normal, the traced bound of the whole path; a leaf card two-sided -- toward the sun to the
+// row's scene bound C.Params.z x 4, or toward the lamp's point with its fixture clearance 24 units + 3 % and its former "lit within 1 unit").
+#	define RL_ROW kReflectSun_Plain
+#	define RL_SIGNATURE bool SunVisibleSeg(RaySegment a_g, uint sceneMask)
+#	define RL_ORIGIN a_g.origin
+#	define RL_DIR a_g.dir
+#	define RL_TMIN a_g.tMin
+#	define RL_TMAX a_g.tMax
+#	define RL_FLAGS RAY_FLAG_NONE
+#	define RL_MASK sceneMask
+#	define RL_FOOTPRINT 0.0
+#	define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#	include "RayLibTrace.inl"
+#	if defined(RT_ALPHA)
+#		define RL_ROW kReflectSun_Alpha
+#		define RL_SIGNATURE bool SunVisibleAlphaSeg(RaySegment a_g, uint sceneMask, float footprint, uint a_budget)
+#		define RL_ORIGIN a_g.origin
+#		define RL_DIR a_g.dir
+#		define RL_TMIN a_g.tMin
+#		define RL_TMAX a_g.tMax
+#		define RL_FLAGS RAY_FLAG_NONE
+#		define RL_MASK sceneMask
+#		define RL_FOOTPRINT footprint
+#		define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#		include "RayLibTrace.inl"
+#	endif
+#	define RL_ROW kReflectLamp
+#	define RL_SIGNATURE bool LampVisibleSeg(RaySegment a_g, uint sceneMask)
+#	define RL_ORIGIN a_g.origin
+#	define RL_DIR a_g.dir
+#	define RL_TMIN a_g.tMin
+#	define RL_TMAX a_g.tMax
+#	define RL_FLAGS RAY_FLAG_NONE
+#	define RL_MASK sceneMask
+#	define RL_FOOTPRINT 0.0
+#	define RL_EPILOGUE return q.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
+#	include "RayLibTrace.inl"
+/// The hit's surface for its sun and lamp segments.
+RaySurface ReflectHitSurface(float3 a_hitPos, float3 a_n, float a_path, bool a_twoSided)
+{
+	return RaySurfaceMake(a_hitPos, a_n, RayOriginTracedError(a_path), a_twoSided ? kRaySurfTwoSided : kRaySurfOpaque);
+}
+#endif
+
 /// (A2) The character ray of a land pixel whose receiver the probe found: closest hit, cut-outs solid (as the reflection's character ray), the receiving
 /// triangle (a_recv) excluded by its id -- the own-triangle rule of every other pass (RayOrigin.hlsli). a_recv.x = 0xFFFFFFFF: none excluded.
 bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tMax, uint a_mask, uint3 a_recv, out uint3 o_id, out float2 o_bary, out float o_t)
@@ -585,7 +631,10 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 		RL_COVER_EVENT(18u, 0u);
 		while (q.Proceed()) {
 			if (q.CandidateInstanceIndex() == a_recv.x && q.CandidateGeometryIndex() == a_recv.y && q.CandidatePrimitiveIndex() == a_recv.z)
+			{
+				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 				continue;
+			}
 			q.CommitNonOpaqueTriangleHit();  // the nearest so far (the traversal goes on with the shorter ray)
 		}
 		RL_COVER_COMMIT(q, 18u);
@@ -821,7 +870,20 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u, (flags & kFlagActorMarks) != 0u, 0.0, notes,
 					recvRays);  // the pixel as every pass sees it
 			}
-			reflectNoAnswer = naAsked && !naHit.valid && naHit.reason != kSurfNone && !(naViewModel && naHit.reason == kSurfMissed);
+			// (U2) The segment's arm (New Rules: Ray Start, One Start in Every Pass, Character Table): the pixel's receiving surface for the ray segment
+			// (RayOriginTable.hlsli RaySegmentOf) -- the water surface, a land pixel's depth point and normal, or the entry's record -- and NO ANSWER is its
+			// valid bit. The reflection ray and the character ray start from its segment (with their own direction and range: contract U2, the
+			// reflections take the receiving surface, the start and the TMin only).
+			const bool reflSegArm = (flags & (kFlagRayStart | kFlagOneStart | kFlagCharTable)) == (kFlagRayStart | kFlagOneStart | kFlagCharTable);
+			g_roSegArm = reflSegArm;
+			const float reflDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
+			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, naViewModel && naHit.reason == kSurfMissed), naHit.position, Pd, Ng, reflDepthErr);
+			if (water)
+				reflSurf = RaySurfaceMake(D * waterDist, float3(0.0, 0.0, 1.0), reflDepthErr, kRaySurfOpaque);  // the water surface
+			reflectNoAnswer = reflSegArm && !RaySurfaceValid(reflSurf);
+			RaySegment reflSeg = RaySegmentOf(reflSurf, RayTargetToward(R, tMax));
+			if (reflSegArm)
+				origin = reflSeg.origin;
 			[branch] if (!reflectNoAnswer)
 			{
 #endif
@@ -830,9 +892,17 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const uint sceneMask = kSceneMask | ((flags & kFlagTerrain) ? kTerrainMask : 0u);
 #if defined(RT_MATERIAL)
 			uint surf0 = 0u, surf1 = kMatNone, vertexColor = 0u;
+#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);  // (U2-2) the segment's TMin in its arm
+#	else
 			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit, surf0, surf1, vertexColor);
+#	endif
 #else
+#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+			ClosestHit(origin, R, reflSegArm ? reflSeg.tMin : 0.0, tMax, sceneMask, footprint, budget, type, tHit);  // (U2-2) the segment's TMin in its arm
+#	else
 			ClosestHit(origin, R, 0.0, tMax, sceneMask, footprint, budget, type, tHit);
+#	endif
 #endif
 			// Characters: (53f) the player only when allowed (first person: "Show Yourself"); in first person never for land pixels near the
 			// camera (it sits inside the body); water rays start on the water.
@@ -866,13 +936,13 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			[branch] if (naAsked)
 			{
 				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-				const float keepTracedErr = g_roTracedErr;  // the start takes the pixel's traced bound; this pass's own value is kept
-				g_roTracedErr = RayOriginTracedError(dist);
 				const SurfaceHit h = naHit;
-				charOriginA = h.valid ? RayOriginProbeHit(h.position, Ng, g_roTracedErr) : origin;  // the flat start, as it was
-				g_roTracedErr = keepTracedErr;
-				charTMinA = RayOriginCharTMin(h.valid ? kRoRecvFlat : kRoRecvWorld);
 				recvId = h.valid ? uint3(h.inst, h.geom, h.prim) : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+			}
+			[branch] if (reflSegArm)
+			{
+				charOriginA = reflSeg.origin;  // (U2) the character ray from the same segment, its TMin
+				charTMinA = reflSeg.tMin;
 			}
 			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters && !charTable)
 #	else
@@ -961,6 +1031,30 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				// (R2) Characters shadow the scene at a hit. A hit on a character: its record's normal is not its surface's (48g, 53p), so it stays as it was (F1).
 				const uint sunMask = sceneMask | ((charTable && (flags & kFlagCharacters) != 0u && type != kHitCharacter) ? (noPlayer ? kNpcMask : kCharacterMasks) : 0u);
 				result |= kSunTested;
+#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+				[branch] if (reflSegArm)  // (U2) the segment's arm: the hit's sun ray from its segment (the rules: as below)
+				{
+#		if defined(RT_ALPHA)
+					const bool leafSeg = (flags & kFlagSunAlpha) && type == kHitCutout;
+					const bool alphaSeg = leafSeg || (flags & kFlagSunAlphaAll) != 0u;
+#		else
+					const bool leafSeg = false, alphaSeg = false;
+#		endif
+					[branch] if (leafSeg || dot(n, L) > 0.0)
+					{
+						const RaySegment sunSeg = RaySegmentOf(ReflectHitSurface(origin + R * tHit, n, dist + tHit, leafSeg), RayTargetToward(L, C.Params.z * 4.0));
+#		if defined(RT_ALPHA)
+						const bool sunLit = sunSeg.state != kRaySegEmit || (alphaSeg ? SunVisibleAlphaSeg(sunSeg, sunMask, footprint + tHit * 0.002, leafSeg ? budget : max(budget, 8u)) : SunVisibleSeg(sunSeg, sunMask));
+#		else
+						const bool sunLit = sunSeg.state != kRaySegEmit || SunVisibleSeg(sunSeg, sunMask);
+#		endif
+						if (sunLit)
+							result |= kSunLit;
+					}
+				}
+				else
+				{
+#	endif
 #	if defined(RT_ALPHA)
 				// (53o) Foliage: a leaf card's sun ray tests the cut-outs on the way (and traces from the far side when it faces away).
 				const bool leaf = (flags & kFlagSunAlpha) && type == kHitCutout;
@@ -987,6 +1081,9 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #	if defined(RT_ALPHA)
 				}
 #	endif
+#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+				}
+#	endif
 			}
 			// (53h) Shadows for Off-screen Hits: one ray to the strongest lamp where it carries enough of the hit's light (bit 11 tested,
 			// bit 12 lit). The sun's part in the gate: its raw luminance x N.L, x its ray's answer when traced.
@@ -1008,6 +1105,16 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				[branch] if (StrongestLamp(hitPos, n, sunTerm, flags, toLamp, lampDist))
 				{
 					result |= kLampTested;
+#	if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+					[branch] if (reflSegArm)  // (U2) the segment's arm: to the lamp's point, its fixture clearance (24 units + 3 % of the lamp's distance, as before)
+					{
+						const RaySegment lampSeg = RaySegmentOf(ReflectHitSurface(hitPos, n, dist + tHit, false), RayTargetLamp(hitPos + toLamp, 24.0 + 0.03 * lampDist, 1.0));
+						const bool lampLit = lampSeg.state == kRaySegLit || (lampSeg.state == kRaySegEmit && LampVisibleSeg(lampSeg, sceneMask));
+						if (lampLit)
+							result |= kLampLit;
+					}
+					else
+#	endif
 					if (LightVisibilityB(kLvReflectLamp)(hitPos, n, toLamp, lampDist, dist + tHit, sceneMask))
 						result |= kLampLit;
 				}
@@ -1049,5 +1156,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(kReflectNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
 	}
+	RO_SEG_COUNTERS_FLUSH(RayCounter, 10u);  // (U2-3) RayCounter words 10 - 12: the ray segment's counters (Backend kReflectSegWord)
 #endif
 }
