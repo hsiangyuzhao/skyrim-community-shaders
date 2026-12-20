@@ -1064,6 +1064,8 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 #if RO_SURFACE_HIT
 // (U1-2) This pixel's surface record, as the entry answered it (the kernels' diagnostics read it; the rays read the receiver made from it).
 static SurfaceHit g_surfHit;
+// (U1-2) This pixel as the entry sees it: set by the kernel (SURFACE_PIXEL_AT, SurfaceHit.hlsli) before it asks ReceiverAt.
+static SurfacePixel g_surfPixel;
 
 /// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
 /// from the entry's surface record with the starts' own formulas as they were: an opaque triangle with a surface record takes the Hanika start,
@@ -1131,7 +1133,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 		return ReceiverAtTableOff(P, V, N, dist, a_mask, a_footprint, a_marked, rays);  // (contract E2)
 	}
 	SurfaceProbeNotes notes;
-	g_surfHit = SurfaceHitAt(P, V, N, dist, a_mask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), a_marked, 0.0, notes, rays);
+	g_surfHit = SurfaceHitAt(g_surfPixel, a_mask, a_marked, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT)
 	return ReceiverFromSurface(g_surfHit, V, N);
 }
 #endif

@@ -839,8 +839,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
 				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
-				const SurfaceHit h = SurfaceHitAt(Pd, -D, Ng, dist, (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks,
-					RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marked, 0.0, notes, recvRays);
+				const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks, marked, 0.0, notes,
+					recvRays);  // the pixel as every pass sees it
 				charOriginA = h.valid ? RayOriginProbeHit(h.position, Ng, g_roTracedErr) : origin;  // the flat start, as it was
 				g_roTracedErr = keepTracedErr;
 				charTMinA = RayOriginCharTMin(h.valid ? kRoRecvFlat : (h.reason != kSurfNone ? kRoRecvMissed : kRoRecvWorld));

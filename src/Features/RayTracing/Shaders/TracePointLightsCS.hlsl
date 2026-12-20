@@ -2106,6 +2106,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if RO_SURFACE_HIT
 	g_roPixelPerUnit = C.RenderSize.w;
 	g_surfHit = SurfaceHitNone();
+	g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
 #endif
 	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12

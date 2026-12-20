@@ -1013,6 +1013,9 @@ groupshared float gsT[64];
 
 		g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 		g_roTracedErr = RayOriginTracedError(dist);
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+		g_surfPixel = SURFACE_PIXEL_AT(p, depth);  // (U1-2) the pixel as the receiving surface's entry sees it, the same in every pass
+#endif
 #if defined(SUN_DEBUG) && defined(RT_CHARACTERS) && RO_SURFACE_HIT
 		// (U1-2) Characters: Receiver Match: this pixel's record of the receiving surface's entry (DebugTools.hlsli kDbgViewReceiver), asked exactly as
 		// the trace below asks it (the same mask, footprint and marks) but searched wider, and beside it the former receiver probe's answer (the
@@ -1030,13 +1033,13 @@ groupshared float gsT[64];
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
 				g_roPixelPerUnit = C.RenderSize.w;
-				const SurfaceHit h = SurfaceHitAt(P, V, Nd, dist, recvMask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marks != 0u, kDbgRecvSearch, notes, recvRays);
+				const SurfaceHit h = SurfaceHitAt(g_surfPixel, recvMask, marks != 0u, kDbgRecvSearch, notes, recvRays);
 				const bool met = notes.nearAny < 1.0e29;
 				const bool has = h.reason == kSurfValid || h.reason == kSurfAmbiguous;
 				uint clsFlags;
 				const uint cls = has ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
 				const uint why = (h.reason == kSurfNone || h.reason == kSurfMissed) && met ? 5u : h.reason;
-				const float tol = RayOriginSurfaceTolerance(g_roDepthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), g_roTracedErr, 0.0);
+				const float tol = RayOriginSurfaceTolerance(g_surfPixel.depthErr, RayOriginProjectionError(g_surfPixel.dist, abs(dot(g_surfPixel.Nd, g_surfPixel.V))), g_surfPixel.tracedErr, 0.0);
 				const BodyRecv oldSun = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * C.RenderSize.w * 1.2, marks != 0u, recvRays);
 				const BodyRecv oldLamp = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * 2.0 * C.RenderSize.w, marks != 0u, recvRays);
 				const bool sameSun = has && oldSun.smooth != 0u && oldSun.smooth != kRecvMissed && oldSun.inst == h.inst && oldSun.geom == h.geom && oldSun.prim == h.prim;

@@ -660,7 +660,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				{
 					SurfaceProbeNotes notes;
 					g_roPixelPerUnit = C.RenderSize.w;
-					const SurfaceHit h = SurfaceHitAt(P, V, N, dist, g_aoCharMask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marked, 0.0, notes, rays);
+					const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), g_aoCharMask, marked, 0.0, notes, rays);  // the pixel as every pass sees it
 					self.valid = h.valid;
 					self.owner = h.surface & 0xFFFFFFu;
 					self.outerFront = (h.surface & kSurfFront) != 0u;

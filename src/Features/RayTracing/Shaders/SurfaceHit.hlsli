@@ -135,6 +135,47 @@ bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out 
 	return true;
 }
 
+// The pixel as the entry sees it: its point, view direction, depth normal (the probe's fall-back direction at silhouettes), distance, the depth and
+// traced error bounds and the cut-out test's footprint. Made by ONE function from the depth buffer's values (SURFACE_PIXEL_AT), every value
+// precise: each pass compiles this into its own kernel, and a contraction or reassociation there rounds the normal or a bound differently, which
+// at the error interval's edge gives the same pixel another receiver in another pass. The entry reads nothing of the pass's own state.
+struct SurfacePixel
+{
+	float3 P, V, Nd;
+	float dist, depthErr, tracedErr, footprint;
+};
+SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, float a_dr, float a_du, float a_dd, float3 a_PL, float3 a_PR, float3 a_PU,
+	float3 a_PD, float a_pixelPerUnit)
+{
+	precise float3 P = a_P;
+	precise float dist = length(P);
+	precise float3 V = dist > 0.0 ? -P / dist : float3(0.0, 0.0, 1.0);
+	precise float3 Nd = RtDepthNormal(P, a_d, a_dl, a_dr, a_du, a_dd, a_PL, a_PR, a_PU, a_PD, V, kRtNormalFlip);  // Common/SurfaceNormal.hlsli
+	precise float depthErr = RayOriginDepthError(dist, length(a_P0));
+	precise float tracedErr = RayOriginTracedError(dist);
+	precise float footprint = RayOriginReceiverFootprint(dist, a_pixelPerUnit);
+	SurfacePixel s;
+	s.P = P;
+	s.V = V;
+	s.Nd = Nd;
+	s.dist = dist;
+	s.depthErr = depthErr;
+	s.tracedErr = tracedErr;
+	s.footprint = footprint;
+	return s;
+}
+/// The pixel a_p (a_d: its depth-buffer value) for the entry, in the includer's own frame (its PositionAt, DepthMask, render size and
+/// g_roPixelPerUnit): the neighbours per axis as every pass takes them (the depth normal's rule, SurfaceNormal.hlsli).
+#define SURFACE_PIXEL_AT(a_p, a_d) \
+	SurfacePixelOf(PositionAt(a_p, a_d), PositionAt(a_p, 0.0), a_d, abs(DepthMask[int2(max((a_p).x - 1, 0), (a_p).y)]), \
+		abs(DepthMask[int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y)]), abs(DepthMask[int2((a_p).x, max((a_p).y - 1, 0))]), \
+		abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))]), \
+		PositionAt(int2(max((a_p).x - 1, 0), (a_p).y), abs(DepthMask[int2(max((a_p).x - 1, 0), (a_p).y)])), \
+		PositionAt(int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y), abs(DepthMask[int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y)])), \
+		PositionAt(int2((a_p).x, max((a_p).y - 1, 0)), abs(DepthMask[int2((a_p).x, max((a_p).y - 1, 0))])), \
+		PositionAt(int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1)), abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))])), \
+		g_roPixelPerUnit)
+
 // One probe through the pixel's point: origin = the point moved a_window back along the probe, so a candidate at t lies t - a_window from the point.
 // a_window: the searched interval's half width (the tolerance and the largest deformation bound; the diagnostics search wider and only note).
 // a_tol: the acceptance of a geometry of this frame's version; a_err: the traced error (two candidates within twice of it are one point).
@@ -150,26 +191,28 @@ bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out 
 #define RL_MASK a_mask
 #include "RayLibTrace.inl"
 
-/// THE receiving surface at a pixel. P: the pixel's point from the depth buffer; V: toward the camera; Nd: the depth normal (the match's fall-back
-/// probe direction at silhouettes, nothing else); a_marked: a mark names the pixel a character's. a_search: 0, or the diagnostics' wider search
-/// interval (acceptance is the tolerance's alone). g_roDepthErr / g_roTracedErr: the pixel's bounds (set first).
-SurfaceHit SurfaceHitAt(float3 P, float3 V, float3 Nd, float dist, uint a_mask, float a_footprint, bool a_marked, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
+/// THE receiving surface at a pixel. a_px: the pixel (SURFACE_PIXEL_AT: its point, view direction, depth normal -- the match's fall-back probe
+/// direction at silhouettes, nothing else --, bounds and footprint); a_marked: a mark names the pixel a character's. a_search: 0, or the
+/// diagnostics' wider search interval (acceptance is the tolerance's alone).
+SurfaceHit SurfaceHitAt(SurfacePixel a_px, uint a_mask, bool a_marked, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
 {
+	const float3 P = a_px.P, V = a_px.V, Nd = a_px.Nd;
+	const float dist = a_px.dist, a_footprint = a_px.footprint;
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
 	o_notes.accepted = 0u;
 	o_notes.versionRejects = 0u;
 	SurfaceHit h = SurfaceHitNone();
-	const float tol = RayOriginSurfaceTolerance(g_roDepthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), g_roTracedErr, 0.0);
+	precise float tol = RayOriginSurfaceTolerance(a_px.depthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), a_px.tracedErr, 0.0);
 	// The largest deformation bound of this frame's character geometry widens the search (the acceptance stays each candidate's own).
-	const float window = max(tol + CharVersionBoundMax(), a_search);
+	precise float window = max(tol + CharVersionBoundMax(), a_search);
 	rays += 1u;
-	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, g_roTracedErr, a_footprint, h, o_notes);
+	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, a_footprint, h, o_notes);
 	[branch] if (!found)
 	{
 		rays += 1u;
-		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, g_roTracedErr, a_footprint, h, o_notes);
+		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, a_px.tracedErr, a_footprint, h, o_notes);
 		h.flags |= found ? kSurfNormalProbe : 0u;
 	}
 	[branch] if (!found)
@@ -177,7 +220,7 @@ SurfaceHit SurfaceHitAt(float3 P, float3 V, float3 Nd, float dist, uint a_mask, 
 		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : (a_marked ? kSurfMissed : kSurfNone);
 		return h;
 	}
-	h.error = g_roTracedErr;
+	h.error = a_px.tracedErr;
 	float3 ng, ns;
 	[branch] if (SurfaceNormalsAt(h.inst, h.geom, h.prim, h.bary, ng, ns))
 	{
