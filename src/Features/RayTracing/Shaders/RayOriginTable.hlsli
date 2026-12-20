@@ -121,6 +121,11 @@ static const float kRoFirstPersonNear = 96.0;  // first person: a pixel nearer t
 static const float kRoHairNear = 1.0;          // the hair pass's camera probe starts this far from the camera
 static const float kRoNearReleaseT = 1.0;      // (53ai) Own Body: Facet-Scale Hits Ignored: an own hit on the same sheet nearer than this
 static const float kRoSkinMapCap = 1.0;        // (54p item 5) Skin Facing From the Normal Map: the most a skin receiver's own-shape release reaches (Visibility.hlsli SkinMapBegin)
+// (V1 F2) Skin Facing: Fade Near Own Bumps: an own entry on the same stretch of skin fades (Visibility.hlsli SkinMapFadeWeight) up to this distance,
+// fully to kRoSkinMapCap, nothing from here on. Basis (captures 20261220-153454 / -155637, probes of the dark face pixels): the coarse FaceGen head's
+// bump entries lie at t p50 1.0 / 1.6, p90 1.4 / 3.3 (front / side light); the jaw cast on the neck at t p50 2.6, the nose tip cast at 0.6 (kept by
+// the fade's angle and N.L terms and the sheet test only in part: 8 - 18 % of those pixels lighten, mean +0.25 - 0.34 visibility).
+static const float kRoSkinFadeReach = 3.0;
 static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
 static const float kRoSheetT = 0.06;           // (53bb) a hit within this of the previous one on the same shape is its coincident back sheet
 /// (47x) The old rules' Close-Contact Shadows on Characters (point pass): the character TMin from this (units) up to the old character TMin

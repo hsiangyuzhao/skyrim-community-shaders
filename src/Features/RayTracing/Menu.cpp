@@ -1234,6 +1234,19 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  disagree the ray decides. The mesh's own skin no longer shadows itself within a short distance set by how far the");
 			ImGui::Text("  two disagree (none where they agree, at most 1 unit); hair, brows, helmets and other parts always cast. The Soft");
 			ImGui::Text("  Terminator is not applied to such skin. Sun and lamps; needs Ray Start (R1). Off: the 54o rules.");
+			ImGui::Text("  Also (always with it): where the ray starts under the low-poly skin and only leaves the head further on, with no skin");
+			ImGui::Text("  surface met before, the head no longer shadows that skin (the dark patches on side-lit cheeks and lips).");
+		}
+		{
+			ImGui::Indent();
+			ImGui::Checkbox("New Rules: Ray Start: Skin Facing: Fade Near Own Bumps", &settings.NewRuleSkinNearFade);  // (V1 F2)
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (with Skin Facing From the Normal Map): a bump of the low-poly skin a little way off (under 3 units) on the same stretch");
+				ImGui::Text("  of skin no longer shadows it outright: the more the normal map and the mesh disagree there, and the lower the light");
+				ImGui::Text("  stands over the normal-mapped skin, the more light it lets through (none past 3 units; folds turned back toward the");
+				ImGui::Text("  skin, and other parts -- hair, brows, clothes -- always cast). Sun (not with SIGMA) and lamps. Off: such bumps shadow fully.");
+			}
+			ImGui::Unindent();
 		}
 		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1275,6 +1288,12 @@ void RayTracing::DrawDiagnostics()
 					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running this frame: no shading normals (first frame after a cut or resize).");
 				else
 					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): running (sun and lamps; skin pixels with a shading normal). Ray Probe: per pixel.");
+				if (const char* why = SkinFadeWhyNot())  // (V1 F2)
+					ImGui::TextDisabled("Status (Fade Near Own Bumps): not running: %s.", why);
+				else if (settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma)
+					ImGui::TextDisabled("Status (Fade Near Own Bumps): with the rule above, lamps only (the sun is denoised by SIGMA, whose input is lit or shadowed).");
+				else
+					ImGui::TextDisabled("Status (Fade Near Own Bumps): with the rule above (sun and lamps).");
 			}
 			if (settings.NewRuleSmoothWorld)
 				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());

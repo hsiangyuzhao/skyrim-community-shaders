@@ -29,6 +29,10 @@ static const uint kRoFixSoftTerm = 8u;
 // (54p item 5) "Ray Start: Skin Facing From the Normal Map": character skin with a normal map takes its facing from the normal map and releases its own
 // skin shape's hits within a distance set by the coarse / normal-map disagreement (Visibility.hlsli SkinMapBegin). Sun: Extra.w bit 12; points: family bit 16.
 static const uint kRoFixSkinMap = 16u;
+// (V1 F2) "Ray Start: Skin Facing: Fade Near Own Bumps" (under kRoFixSkinMap): an own entry on the same stretch of skin within kRoSkinFadeReach fades by
+// the normal-map disagreement (Visibility.hlsli SkinMapFadeWeight). Sun: Extra.w bit 13 (not on the SIGMA route); points: family bit 18 (kFamSkinFade:
+// bit 17 above the family shift is kFamOneStart, so the point kernel maps it by name).
+static const uint kRoFixSkinFade = 32u;
 static const float kRoSmoothReach = 64.0;  // (F4) the smooth start looks up blocks up to this x the own tolerance (rays down to ~1 degree off the facet)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two

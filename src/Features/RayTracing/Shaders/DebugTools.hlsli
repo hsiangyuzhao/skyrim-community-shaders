@@ -67,6 +67,7 @@ static const uint kRuleNotOwn = 9u;       // a candidate this query ignores by d
 static const uint kRuleOwnTriInside = 10u;  // (53ac) the receiving triangle met from inside (the light above its plane: Cycles skips it then)
 static const uint kRuleNear = 11u;  // (53ai) an own hit nearer than kRoNearReleaseT on the same sheet (Own Body: Facet-Scale Hits Ignored)
 static const uint kRuleSkinMap = 12u;  // (54p item 5) the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map)
+static const uint kRuleSkinFade = 13u;  // (V1 F2) the receiver's own skin shape: a near bump on the same stretch of skin faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps)
 
 // --- Candidate verdicts.
 static const uint kVerdictRejected = 0u;

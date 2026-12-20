@@ -866,14 +866,44 @@ bool RecvHasHorizon(BodyRecv r)
 // lowers it first if the eye sockets, nostril wings or the lip shadow flatten in game). kSkinMapFullAngle 30 degrees: the cheek of the 54o probe (24
 // degrees between Ns and Nsh, own-head hit at t 0.14 u) gets 0.8 u. No published method scales a self-hit distance by the normal disagreement
 // (diagnosis section 3); the nearest are Hanika 2021 (an offset scaled by the geometry / vertex-normal discrepancy) and slope-scaled shadow-map bias.
+// (V1, roadmap "V1 面部光追阴影", contract F1 / F2) Two more parts of the same rule, in the same entry (SkinMapReleases, sun and lamps alike):
+//   F1. An exit of the own shape (met from inside) beyond g_skinMapT is no longer capped when no entry of the own shape lies nearer on the ray: the ray
+//      started under the coarse skin (Ns faces away, Nsh toward the light: VIS_HORIZON_BLOCKS traced it) and the first own surface it meets is where it
+//      leaves the head (the capture: such exits at 2.44 u side-lit / 1.30 u front-lit against a 0.82 u release). An exit after an own entry hit (the
+//      ray went through a lump of the head: the nose, a lip) still blocks; an entry this rule releases (the start's own neighbouring facet, met at
+//      t 0.1 - 0.7) is the same stretch of skin, not a hit. The candidates come in no order, so such exits are held (g_skinMapExit*) and decided
+//      after the query (SkinMapHeldExitBlocks): they block when an own entry hit was met nearer than the farthest of them.
+//   F2 (switch g_roFix kRoFixSkinFade, "Skin Facing: Fade Near Own Bumps", default on). An entry of the own shape on the same stretch of skin (the
+//      53ai sheet test: folds facing back toward the receiver keep blocking) beyond g_skinMapT and nearer than
+//      kRoSkinFadeReach no longer blocks outright: it multiplies the ray's light by 1 - w (Visibility.hlsli g_visTrans, the 53ax deterministic
+//      transmittance) and the ray goes on; its exit within kRoSkinFadeReach is released with it (one bump, one fade). SkinMapFadeWeight:
+//      w = A x B x C, A = min(angle(Ns, Nsh) / kSkinMapFullAngle, 1) (the disagreement share, the same ramp as g_skinMapT); B = 1 - smoothstep(s, 2 s,
+//      Nsh . L), s = sin(angle(Ns, Nsh)): the ray rises above the normal map's tangent plane by t (Nsh . L) at distance t, the mesh's tilt alone
+//      can stand t s above it there, so a hit is explained by the disagreement while Nsh . L <= s and is real relief from 2 s on; C = 1 - smoothstep(
+//      kRoSkinMapCap, kRoSkinFadeReach, t) (the facet scale fully, nothing from kRoSkinFadeReach on: RayOriginTable.hlsli gives its basis).
 #if defined(VIS_SKIN_MAP)
 static const float kSkinMapFullAngle = 0.52359878;  // 30 degrees
 static const float kSkinMapMinCos = 0.05;           // VisSoftTerminator's failed-reprojection limit (about 87 degrees)
 static float3 g_skinMapN = float3(0.0, 0.0, 0.0);   // the receiver's shading normal while the rule runs at this pixel (0: it does not)
 static float g_skinMapT = 0.0;                      // the release distance on the receiver's own shape
 static float g_skinMapCos = 0.0;                    // dot(Ns, Nsh) of the qualifying receiver (the Ray Probe)
+static float g_skinMapA = 0.0;                      // (V1 F2) min(angle(Ns, Nsh) / kSkinMapFullAngle, 1): g_skinMapT = kRoSkinMapCap x this
+// (V1 F1) Per ray (SkinMapRayBegin, CharacterTable's prologue): the nearest own entry hit (not released by this rule) and the held own exits beyond g_skinMapT.
+static float g_skinMapEntryT = 1.0e30;
+static float g_skinMapExitNear = 1.0e30;
+static float g_skinMapExitFar = -1.0;
+static uint4 g_skinMapExitNearId = uint4(0u, 0u, 0u, 0u);  // instance, geometry, primitive, hit-group key (the debug variants' record)
+static uint4 g_skinMapExitFarId = uint4(0u, 0u, 0u, 0u);
+// SkinMapReleases' verdicts.
+static const uint kSkinMapKeep = 0u;     // not this rule's: the candidate goes on to the table
+static const uint kSkinMapRelease = 1u;  // released (within g_skinMapT; F2: the exit of a faded bump)
+static const uint kSkinMapFade = 2u;     // (F2) faded: the ray's light was multiplied, the ray goes on
+static const uint kSkinMapHold = 3u;     // (F1) an exit beyond g_skinMapT, decided after the query
 #	ifndef VIS_RULE_SKIN_MAP
 #		define VIS_RULE_SKIN_MAP 2u  // the debug variants name it (DebugTools kRuleSkinMap); the normal variants never read it
+#	endif
+#	ifndef VIS_RULE_SKIN_FADE
+#		define VIS_RULE_SKIN_FADE 2u  // (V1 F2) the debug variants name it (DebugTools kRuleSkinFade)
 #	endif
 
 /// Once per pixel, in each kernel's main after its receiver probe. a_skinMark: this frame's skin mark at the pixel; a_nsh: the shading normal (0: none).
@@ -883,6 +913,7 @@ bool SkinMapBegin(BodyRecv r, bool a_skinMark, float3 a_nsh)
 	g_skinMapN = float3(0.0, 0.0, 0.0);
 	g_skinMapT = 0.0;
 	g_skinMapCos = 0.0;
+	g_skinMapA = 0.0;
 	if ((g_roFix & kRoFixSkinMap) == 0u || (g_visAy & kRulesRayStart) == 0u || !a_skinMark || r.smooth != 1u || !BodyRecvOpaque(r))
 		return false;
 	const float c = dot(r.ns, a_nsh);
@@ -890,7 +921,8 @@ bool SkinMapBegin(BodyRecv r, bool a_skinMark, float3 a_nsh)
 		return false;
 	g_skinMapN = a_nsh;
 	g_skinMapCos = c;
-	g_skinMapT = kRoSkinMapCap * saturate(acos(min(c, 1.0)) / kSkinMapFullAngle);
+	g_skinMapA = saturate(acos(min(c, 1.0)) / kSkinMapFullAngle);
+	g_skinMapT = kRoSkinMapCap * g_skinMapA;
 	return true;
 }
 
@@ -900,15 +932,69 @@ bool SkinMapActive()
 	return any(g_skinMapN != 0.0);
 }
 
-/// Rule 2: is this opaque own candidate (TLAS instance, geometry, primitive, barycentrics, front face, distance) released for the receiver r?
-bool SkinMapReleases(BodyRecv r, uint a_inst, uint a_geom, uint a_prim, float2 a_bary, bool a_front, float a_t)
+/// (V1 F1) Once per character query, before its candidates: no own entry met, no exit held.
+void SkinMapRayBegin()
 {
-	if (!SkinMapActive() || r.smooth != 1u || !(a_t < g_skinMapT) || a_inst != r.inst || a_geom != r.geom)
-		return false;
+	g_skinMapEntryT = 1.0e30;
+	g_skinMapExitNear = 1.0e30;
+	g_skinMapExitFar = -1.0;
+}
+
+/// (V1 F2) The share of an own entry's shadow that the normal-map disagreement explains at distance a_t toward a_dir (0: none, it blocks).
+float SkinMapFadeWeight(float a_t, float3 a_dir)
+{
+	const float s = sqrt(saturate(1.0 - g_skinMapCos * g_skinMapCos));  // sin(angle(Ns, Nsh))
+	const float b = s > 0.0 ? 1.0 - smoothstep(s, 2.0 * s, dot(g_skinMapN, a_dir)) : 0.0;
+	return g_skinMapA * b * (1.0 - smoothstep(kRoSkinMapCap, kRoSkinFadeReach, a_t));
+}
+
+/// Rule 2 (with V1 F1 / F2): this opaque own candidate (TLAS instance, geometry, primitive, barycentrics, front face, distance, the ray's direction, its
+/// hit-group key) for the receiver r: kSkinMapKeep / kSkinMapRelease / kSkinMapFade / kSkinMapHold.
+uint SkinMapReleases(BodyRecv r, uint a_inst, uint a_geom, uint a_prim, float2 a_bary, bool a_front, float a_t, float3 a_dir, uint a_key)
+{
+	if (!SkinMapActive() || r.smooth != 1u || a_inst != r.inst || a_geom != r.geom)
+		return kSkinMapKeep;
+	const bool fade = (g_roFix & kRoFixSkinFade) != 0u;
 	if (a_front != ((r.code & kBodyOuterFront) != 0u))
-		return true;  // met from inside: leaving the skin the start lies under
+	{
+		// Met from inside: leaving the skin. Within g_skinMapT: released (54p). (F2) Within the fade's reach: the exit of a bump whose entry was
+		// faded (an entry the fade kept has blocked the ray already). (F1) Beyond: held, decided after the query by the own entries met.
+		if (a_t < g_skinMapT || (fade && a_t < kRoSkinFadeReach))
+			return kSkinMapRelease;
+		const uint4 id = uint4(a_inst, a_geom, a_prim, a_key);
+		if (a_t < g_skinMapExitNear) {
+			g_skinMapExitNear = a_t;
+			g_skinMapExitNearId = id;
+		}
+		if (a_t > g_skinMapExitFar) {
+			g_skinMapExitFar = a_t;
+			g_skinMapExitFarId = id;
+		}
+		return kSkinMapHold;
+	}
+	// (F1) An entry counts as a hit before the held exits unless this rule releases it (a released entry -- the receiver's own neighbouring facet,
+	// crossed at t 0.1 - 0.7 just after the start -- is the same stretch of skin, not a hit: counting it kept every exit of the capture blocked).
 	float3 nh;
-	return VisSmoothNormalAt(a_inst, a_geom, a_prim, a_bary, nh) && dot(nh, r.ns) > kVisNearReleaseCos;
+	const bool sheet = (a_t < g_skinMapT || (fade && a_t < kRoSkinFadeReach)) && VisSmoothNormalAt(a_inst, a_geom, a_prim, a_bary, nh) &&
+	                   dot(nh, r.ns) > kVisNearReleaseCos;  // the same stretch of skin (not a fold), within this rule's reach
+	if (sheet && a_t < g_skinMapT)
+		return kSkinMapRelease;
+	g_skinMapEntryT = min(g_skinMapEntryT, a_t);  // a hit: kept (it blocks) or faded below
+	if (!sheet)
+		return kSkinMapKeep;
+	const float w = SkinMapFadeWeight(a_t, a_dir);
+	return (w > 0.0 && !VisTransmitThrough(1.0 - w)) ? kSkinMapFade : kSkinMapKeep;
+}
+
+/// (V1 F1) After the character query: does a held own exit block (an own entry lies nearer than it)? a_committed / a_committedT: the query's own
+/// result (a nearer committed hit stands). o_t: the held exit's distance (the nearest held exit beyond the nearest entry when that is known, else
+/// the farthest); o_id: its instance, geometry, primitive and key.
+bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, out uint4 o_id)
+{
+	const bool nearOne = g_skinMapExitNear > g_skinMapEntryT;
+	o_t = nearOne ? g_skinMapExitNear : g_skinMapExitFar;
+	o_id = nearOne ? g_skinMapExitNearId : g_skinMapExitFarId;
+	return g_skinMapExitFar > g_skinMapEntryT && (!a_committed || o_t < a_committedT);
 }
 #endif
 

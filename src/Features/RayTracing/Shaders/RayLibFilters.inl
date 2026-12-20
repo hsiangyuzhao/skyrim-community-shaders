@@ -1058,6 +1058,9 @@
 #	endif
 #elif RL_FILTER == RL_F_CHARACTER_TABLE  // (R1 / R2) CharacterTable (Visibility.hlsli)
 #	if RL_PART == RL_P_PROLOGUE
+#if defined(VIS_SKIN_MAP)
+	SkinMapRayBegin();  // (V1 F1) no own entry met, no own exit held on this ray
+#endif
 	const uint ownKey = RecvIsCharacter(r) ? (r.code & 0xFFFFFFu) : 0u;
 	const bool closest = (a_rules & kVisClosest) != 0u;
 #if defined(VIS_SKIN_MAP)
@@ -1093,13 +1096,16 @@
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
 #if defined(VIS_SKIN_MAP)
-		// (54p item 5) Skin Facing From the Normal Map: the receiver's own skin shape within the disagreement's release distance (Visibility.hlsli).
-		[branch] if (blocks && own &&
-					 SkinMapReleases(r, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
-						 q.CandidateTriangleFrontFace(), t))
+		// (54p item 5) Skin Facing From the Normal Map: the receiver's own skin shape within the disagreement's release distance (Visibility.hlsli);
+		// (V1 F1) its exits beyond it held for the epilogue, (V1 F2) its near entries faded.
+		[branch] if (blocks && own)
 		{
-			DBG_CAND(q, kVerdictRejected, VIS_RULE_SKIN_MAP);
-			continue;
+			const uint skin = SkinMapReleases(r, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
+				q.CandidateTriangleFrontFace(), t, dir, q.CandidateInstanceContributionToHitGroupIndex());
+			if (skin != kSkinMapKeep) {
+				DBG_CAND(q, kVerdictRejected, skin == kSkinMapFade ? VIS_RULE_SKIN_FADE : VIS_RULE_SKIN_MAP);
+				continue;
+			}
 		}
 #endif
 		[branch] if (blocks && own && nearRelease && t < kRoNearReleaseT)
@@ -1194,6 +1200,19 @@
 				q.Abort();
 		}
 #	elif RL_PART == RL_P_EPILOGUE
+#if defined(VIS_SKIN_MAP)
+	// (V1 F1) A held own exit blocks when an own entry lies nearer than it (Visibility.hlsli SkinMapHeldExitBlocks); a nearer committed hit stands.
+	float skinExitT;
+	uint4 skinExitId;
+	[branch] if (SkinMapHeldExitBlocks(q.CommittedStatus() == COMMITTED_TRIANGLE_HIT, q.CommittedRayT(), skinExitT, skinExitId))
+	{
+#	if defined(SUN_DEBUG) || defined(PL_DEBUG)
+		DbgCand(skinExitId.x, skinExitId.y, skinExitId.z, skinExitId.w, 0u, skinExitT, (r.code & kBodyOuterFront) == 0u, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
+#	endif
+		o_tHit = skinExitT;
+		return true;
+	}
+#endif
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #	endif

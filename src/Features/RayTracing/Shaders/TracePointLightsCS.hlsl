@@ -156,6 +156,7 @@ void DbgHeaderStore3(uint a_word, float3 a_value)
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside
 #	define VIS_RULE_NEAR kRuleNear  // (53ai)
 #	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5)
+#	define VIS_RULE_SKIN_FADE kRuleSkinFade  // (V1 F2)
 #else
 #	define DBG_CAND(q, verdict, rule)
 #	define DBG_AFTER(q, logOpaque)
@@ -1133,7 +1134,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 #if defined(PL_DEBUG)
 	DbgLightStore(52u, asuint(dot(recv.ns, dirO)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
 	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, dirO) : -2.0));  // the shading normal's N.L (-2: none read)
-	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u));  // (54p item 5) bit 0 the Skin Facing switch reached the kernel, bit 1 it runs at this pixel
+	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 4u : 0u));  // (54p item 5) bit 0 the Skin Facing switch reached the kernel, bit 1 it runs at this pixel; (V1 F2) bit 2 Fade Near Own Bumps reached the kernel
 	DbgLightStore(55u, asuint(g_skinMapT));  // (54p item 5) its release distance (dot(Ns, Nsh): word 56)
 	DbgLightStore(56u, asuint(g_skinMapCos));
 	if (below && g_dbgPix) {
@@ -1829,6 +1830,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (fix54m) 0 in the old variants; (54n D1) + bit 15; (54p item 5) + bit 16
 #else
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
+#endif
+#if defined(VIS_SKIN_MAP)
+	g_roFix |= (PointFamilyBits() & kFamSkinFade) != 0u ? kRoFixSkinFade : 0u;  // (V1 F2) family bit 18 by name (bit 17 above the shift is kFamOneStart)
 #endif
 #if defined(RT_POLICY_HAIR_TWIN) || defined(RT_POLICY_SCENE_OFFSET)  // (S0.4 round 4) the replay-only policies
 	g_visBb = (g_visAy >> 7u) & 7u;  // (S0.4 round 6) + bit 9 kVisBbSheet  // bit 7 kVisBbTwin, bit 8 kVisBbSceneRef (set only by tools\screplay)

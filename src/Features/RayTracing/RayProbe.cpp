@@ -379,8 +379,8 @@ namespace RayProbe
 				// (54p item 5) Skin Facing From the Normal Map (words 54 - 56): the horizon above already shows its decision (status "into" = no ray).
 				if ((w.U(L + 54) & 1u) != 0u) {
 					const bool ran = (w.U(L + 54) & 2u) != 0u;
-					s["skinFacingFromNormalMap"] = { { "ran", ran }, { "releaseDistance", w.F(L + 55) }, { "smoothDotShading", w.F(L + 56) } };
-					lines.push_back(ran ? std::format("    skin facing from the normal map: runs here (no ray only where both normals face away; own-skin hits nearer than {:.2f} u released)", w.F(L + 55)) :
+					s["skinFacingFromNormalMap"] = { { "ran", ran }, { "releaseDistance", w.F(L + 55) }, { "smoothDotShading", w.F(L + 56) }, { "fadeNearOwnBumps", (w.U(L + 54) & 4u) != 0u } };  // (V1 F2) bit 2
+					lines.push_back(ran ? std::format("    skin facing from the normal map: runs here (no ray only where both normals face away; own-skin hits nearer than {:.2f} u released; own exits with no own entry nearer released; near own bumps {})", w.F(L + 55), (w.U(L + 54) & 4u) != 0u ? "faded (V1 F2)" : "block") :
 										  std::string("    skin facing from the normal map: not at this pixel"));
 				}
 				if (status & kStatusSoftTerm) {  // (54n D1)
@@ -578,12 +578,12 @@ namespace RayProbe
 					{
 						const std::uint32_t f58 = w.U(S + 58);
 						const float cosNs = w.F(S + 59), release = w.F(S + 60);
-						sun["skinFacingFromNormalMap"] = { { "switchReachedKernel", (f58 & 1u) != 0u }, { "ran", (f58 & 2u) != 0u }, { "skinMark", (f58 & 4u) != 0u },
+						sun["skinFacingFromNormalMap"] = { { "switchReachedKernel", (f58 & 1u) != 0u }, { "ran", (f58 & 2u) != 0u }, { "skinMark", (f58 & 4u) != 0u }, { "fadeNearOwnBumps", (f58 & 8u) != 0u },  // (V1 F2)
 							{ "smoothDotShading", cosNs }, { "releaseDistance", release } };
 						if ((f58 & 1u) != 0u)
 							lines.push_back((f58 & 2u) != 0u ?
-								std::format("  skin facing from the normal map: runs here; smooth vs shading normal {:.1f} degrees, own-skin hits nearer than {:.2f} u on the same stretch of skin released; soft terminator not applied",
-									std::acos(std::clamp(cosNs, -1.0f, 1.0f)) * 57.29578f, release) :
+								std::format("  skin facing from the normal map: runs here; smooth vs shading normal {:.1f} degrees, own-skin hits nearer than {:.2f} u on the same stretch of skin released; soft terminator not applied; own exits with no own entry nearer released (V1 F1); near own bumps {}",
+									std::acos(std::clamp(cosNs, -1.0f, 1.0f)) * 57.29578f, release, (f58 & 8u) != 0u ? "faded by the disagreement (V1 F2)" : "block (fade off)") :
 								std::format("  skin facing from the normal map: not at this pixel ({})", (f58 & 4u) == 0u ? "no skin mark" :
 									!haveNsh ? "no shading normal" : "not an opaque traced skin triangle with a surface record, or the normals more than 87 degrees apart"));
 					}

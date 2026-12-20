@@ -75,6 +75,7 @@ namespace
 	constexpr std::uint32_t kPatternRoSheet = 256u, kPatternRoTrust = 512u, kPatternRoSmooth = 1024u;  // (fix54m) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSheet / kRoFixTrust << 8
 	constexpr std::uint32_t kPatternSoftTerm = 2048u;  // (54n D1) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSoftTerm << 8 (Backend::ShadeNormalsRead)
 	constexpr std::uint32_t kPatternSkinMap = 4096u;   // (54p item 5) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSkinMap << 8 (Backend::ShadeNormalsRead)
+	constexpr std::uint32_t kPatternSkinFade = 8192u;  // (V1 F2) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSkinFade << 8 (not on the SIGMA route)
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
@@ -4304,7 +4305,8 @@ void RayTracing::RunFrame()
 	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
 	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) |
 	                                  (SoftTerminatorWhyNot() == nullptr && !sigmaMode ? kPatternSoftTerm : 0u) |  // (fix54m); (54n D1) not on the SIGMA route (its penumbra input is lit / shadowed)
-	                                  (SkinMapSend() ? kPatternSkinMap : 0u);  // (54p item 5) every route: it changes ray verdicts only
+	                                  (SkinMapSend() ? kPatternSkinMap : 0u) |  // (54p item 5) every route: it changes ray verdicts only
+	                                  (SkinFadeWhyNot() == nullptr && !sigmaMode ? kPatternSkinFade : 0u);  // (V1 F2) a partial shadow: not on the SIGMA route (lit / shadowed input)
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
 	input.constants.params[0] = static_cast<float>(baseRays);
 	input.constants.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53ay) + the 53ay rules word (TraceShadowsCS: >> 10)
@@ -6051,6 +6053,15 @@ const char* RayTracing::SkinMapWhyNot() const
 	return nullptr;
 }
 
+const char* RayTracing::SkinFadeWhyNot() const
+{
+	if (!settings.NewRuleSkinNearFade)
+		return "off";
+	if (SkinMapWhyNot() != nullptr)
+		return "Skin Facing From the Normal Map does not run (see its status)";
+	return nullptr;
+}
+
 bool RayTracing::SkinMapSend()
 {
 	if (SkinMapWhyNot() != nullptr)
@@ -7336,7 +7347,8 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u) |
 			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u) |  // (fix54m F4); (54n D1)
 			        (settings.NewRuleOneStart ? RayTracingFamilies::kFamOneStart : 0u) |      // (A2) One Start in Every Pass
-			        (SkinMapSend() ? RayTracingFamilies::kFamSkinMap : 0u);  // (54p item 5)
+			        (SkinMapSend() ? RayTracingFamilies::kFamSkinMap : 0u) |  // (54p item 5)
+			        (SkinFadeWhyNot() == nullptr ? RayTracingFamilies::kFamSkinFade : 0u);  // (V1 F2)
 		if (NewRayStart() && settings.NewRuleOneStart && pointWaterOn)
 			oneStartWaterFrame = globals::state->frameCount;  // (A2) the point kernel's new-rules twin reads the bit (its water rays, where water is in view)
 		if (pointR6ThisFrame)

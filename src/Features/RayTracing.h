@@ -985,6 +985,10 @@ public:
 		//   the receiver's own skin shape's hits nearer than 1 unit x min(angle(smooth, shading) / 30 degrees, 1) are released (same stretch of skin
 		//   only). One rule for the sun and the lamps (Visibility.hlsli SkinMapBegin / VisHorizonBlocks / SkinMapReleases). Off: the 54o rules.
 		bool NewRuleSkinNormalMap = true;
+		// (V1 F2, roadmap "V1 面部光追阴影") NewRuleSkinNearFade "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (under the rule above):
+		//   an own-skin bump on the same stretch of skin nearer than 3 units no longer shadows outright; it lets through the share of light the
+		//   normal-map disagreement explains (Visibility.hlsli SkinMapFadeWeight). Sun (not on the SIGMA route) and lamps. Off: such bumps block (F1 only).
+		bool NewRuleSkinNearFade = true;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
@@ -2640,6 +2644,9 @@ private:
 	[[nodiscard]] const char* SkinMapWhyNot() const;
 	/// The rule's bit goes to the traces this frame (SkinMapWhyNot() is null); records the frame for the status line.
 	[[nodiscard]] bool SkinMapSend();
+	/// (V1 F2) Null: "Skin Facing: Fade Near Own Bumps" goes with the Skin Facing rule this frame (its switch on, SkinMapWhyNot() null). Else why not.
+	/// The sun takes it off the SIGMA route only (its input is lit / shadowed): RayTracing.cpp kPatternSkinFade.
+	[[nodiscard]] const char* SkinFadeWhyNot() const;
 	/// Null: the soft terminator runs this frame (sun and lamps; the sun not on the SIGMA route). Else why not, for its status line.
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
 	/// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip" (NewRuleSunTransmit): nullptr when the sun trace takes the coverage candidates by

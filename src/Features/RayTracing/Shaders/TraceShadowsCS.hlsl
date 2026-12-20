@@ -109,6 +109,7 @@ static const uint kAllCharacters = 0x06u;
 #	define VIS_RULE_OWNTRI_INSIDE kRuleOwnTriInside  // (53ac) Visibility.hlsli
 #	define VIS_RULE_NEAR kRuleNear  // (53ai) Visibility.hlsli
 #	define VIS_RULE_SKIN_MAP kRuleSkinMap  // (54p item 5) Visibility.hlsli
+#	define VIS_RULE_SKIN_FADE kRuleSkinFade  // (V1 F2) Visibility.hlsli
 static bool g_dbgProbePx = false;
 void DbgSunStore(uint a_word, uint a_value)
 {
@@ -690,6 +691,8 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 #	if defined(RT_NEW_RULES) || defined(SUN_DEBUG)  // (A2) a run-time write here changes the old variants' DXIL (spec-r1-r2 A13)
 			g_visTransmit = (sf & kFlagSunTransmit) != 0u;  // (A2) the coverage candidates by their expected value (kFlagSunTransmit)
 #	endif
+#elif defined(VIS_SKIN_MAP)
+			g_visTrans = 1.0;  // (V1 F2) the faded own bumps' product on this ray (Visibility.hlsli SkinMapFadeWeight)
 #endif
 			[branch] if (CharacterTable(g_sunRecv, g_sunCharOrigin, dir, blocked ? tHit : C.Params.w, charMask, 0u, 0u, 0.0, rules, footprint, C.ToSun.w, tChar))
 			{
@@ -703,6 +706,10 @@ bool SunRayBlocked(float3 origin, float3 dir, float footprint, uint charMask, bo
 #	endif
 			if (!blocked && g_visTrans < 1.0)
 				g_sunPartial += 1.0 - g_visTrans;
+			g_visTrans = 1.0;
+#elif defined(VIS_SKIN_MAP)
+			if (!blocked && g_visTrans < 1.0)
+				g_sunPartial += 1.0 - g_visTrans;  // (V1 F2) the light the faded own bumps took, as the moded records' (RT_ALPHA above)
 			g_visTrans = 1.0;
 #endif
 		}
@@ -919,6 +926,9 @@ groupshared float gsT[64];
 	const uint patternBits = asuint(C.Extra.w);
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
+#endif
+#if defined(VIS_SKIN_MAP)
+	g_roFix |= (patternBits >> 8u) & kRoFixSkinFade;  // (V1 F2) bit 13: Skin Facing: Fade Near Own Bumps (RayTracing.cpp kPatternSkinFade)
 #endif
 #if defined(SUN_DEBUG)
 	// (53z) The diagnostics' mode (DebugTools.hlsli table header).
@@ -1474,9 +1484,9 @@ groupshared float gsT[64];
 			(RecvHasHorizon(g_sunRecv) ? 8u : 0u) | (g_sunRecv.smooth << 8u));
 		DbgSunStore(57u, g_dbgHorizonRays);
 		// (54p item 5) Skin Facing From the Normal Map (words 58 - 60): 58 bit 0 the switch reached the kernel, bit 1 the rule ran at this pixel, bit 2
-		// the skin mark; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
+		// the skin mark, (V1 F2) bit 3 Fade Near Own Bumps reached the kernel; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
 		DbgSunStore(58u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) |
-			(((g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u) ? 4u : 0u));
+			(((g_visAy & kRulesMarks) != 0u && (asuint(dm) & 1u) != 0u) ? 4u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 8u : 0u));
 		DbgSunStore(59u, asuint(g_skinMapCos));
 		DbgSunStore(60u, asuint(g_skinMapT));
 #	endif

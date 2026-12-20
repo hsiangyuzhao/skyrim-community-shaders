@@ -61,6 +61,7 @@ namespace RayProbe
 		kRuleOwnTriInside = 10,  // (53ac)
 		kRuleNear = 11,          // (53ai)
 		kRuleSkinMap = 12,       // (54p item 5)
+		kRuleSkinFade = 13,      // (V1 F2)
 		kRules
 	};
 	inline constexpr const char* kRuleNames[kRules] = { "none", "inside hit (own body, leaving the body it entered)", "primitive exclusion (the receiving triangle)",
@@ -69,7 +70,8 @@ namespace RayProbe
 		"not this query's (another actor / cut-out in the own-body query)",
 		"the receiving triangle met from inside (the light above it: skipped, 53ac)",
 		"the same stretch of skin within the facet scale (Own Body: Facet-Scale Hits Ignored, 53ai)",
-		"the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map, 54p)" };
+		"the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map, 54p)",
+		"the receiver's own skin: a near bump on the same stretch of skin, faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps, V1)" };
 	[[nodiscard]] inline const char* RuleName(std::uint32_t a_rule) { return a_rule < kRules ? kRuleNames[a_rule] : "?"; }
 
 	enum Verdict : std::uint8_t

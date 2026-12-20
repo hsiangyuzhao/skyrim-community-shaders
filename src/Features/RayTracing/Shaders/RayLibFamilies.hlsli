@@ -41,6 +41,7 @@ static const uint kFamRoSmooth = 1u << 14u;  // (F4) "New Rules: Ray Start: Smoo
 static const uint kFamSoftTerm = 1u << 15u;  // (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)" (g_roFix kRoFixSoftTerm)
 static const uint kFamOneStart = 1u << 17u;  // (54p merge: bit 16 is kFamSkinMap) (A2) "New Rules: Ray Start: One Start in Every Pass": the water rays' character TMin is RayOrigin.hlsli's (0: a water point is a world receiver)
 static const uint kFamSkinMap = 1u << 16u;   // (54p item 5) "New Rules: Ray Start: Skin Facing From the Normal Map" (g_roFix kRoFixSkinMap)
+static const uint kFamSkinFade = 1u << 18u;  // (V1 F2) "New Rules: Ray Start: Skin Facing: Fade Near Own Bumps" (g_roFix kRoFixSkinFade, mapped by name: bit 17 is kFamOneStart)
 static const uint kFamShadingWeights = 128u; // R6 fix (54m): group weights = the shading term N.L x attenuation (Heitz 2018), not the ranking value
 static const uint kFamFadeFloor = 256u;      // R6 fix (54m): the shared estimate fades to lit toward the floor instead of a hard cut
 static const uint kFamStableShared = 512u;   // R6 fix (54m): PLRem.z = the pixel's group weight (log2), for the S / U filter of PointRemainderCS
