@@ -6,29 +6,41 @@
 #include "ShaderCache.h"
 #include "State.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/OcclusionOwners.h"  // (A1 item 8)
 
 // (49f) This page holds Landscape Seams' switch ("Terrain Seams") and (49g) "Fix Dark Bands Between Textures" ("PBR Terrain"); their values are saved in this feature's settings block. State::Load
 // also reads it there when Terrain Blending is not installed (the seams work without it).
 void TerrainBlending::DrawSettings()
 {
 	LandscapeSeamsFix::GetInstance().DrawSettings();
+	// (A1 item 8, official #3010, normal half) Common/OcclusionOwners.hlsli kA1FlagBuriedTerrainNormal (Batch39Flags bit 22).
+	ImGui::Checkbox("Light Buried Parts Like the Ground", &OcclusionOwners::settings.BuriedTerrainNormal);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On (default): where Terrain Blending fades the ground over the buried part of a rock, root or wall, that part is lit");
+		ImGui::Text("  like the ground it fades into (its normal turns up over 10 units of burial), so the seam loses its dark ring");
+		ImGui::Text("  (official fix #3010). Off: 54n.");
+	}
 	// (53b) (49g) "PBR Terrain" (Fix Dark Bands Between Textures) removed: always on.
 }
 
 void TerrainBlending::SaveSettings(json& o_json)
 {
 	LandscapeSeamsFix::GetInstance().Save(o_json);
+	o_json["BuriedPartsTerrainNormal"] = OcclusionOwners::settings.BuriedTerrainNormal;  // (A1 item 8)
 }
 
 void TerrainBlending::LoadSettings(json& o_json)
 {
 	LandscapeSeamsFix::GetInstance().Load(o_json);
+	if (o_json.is_object() && o_json.contains("BuriedPartsTerrainNormal") && o_json["BuriedPartsTerrainNormal"].is_boolean())  // (A1 item 8)
+		OcclusionOwners::settings.BuriedTerrainNormal = o_json["BuriedPartsTerrainNormal"].get<bool>();
 }
 
 void TerrainBlending::RestoreDefaultSettings()
 {
 	LandscapeSeamsFix::GetInstance().SetEnabled(true);
 	LandscapeSeamsFix::GetInstance().SetRMAOSFixEnabled(true);
+	OcclusionOwners::settings.BuriedTerrainNormal = OcclusionOwners::Settings{}.BuriedTerrainNormal;  // (A1 item 8)
 }
 
 ID3D11VertexShader* TerrainBlending::GetTerrainVertexShader()

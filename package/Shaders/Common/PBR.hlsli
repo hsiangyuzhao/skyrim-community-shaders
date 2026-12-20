@@ -4,6 +4,8 @@
 #include "Common/BRDF.hlsli"
 #include "Common/Color.hlsli"
 #include "Common/Math.hlsli"
+#include "Common/MicroShadow.hlsli"
+#include "Common/OcclusionOwners.hlsli"
 #include "Common/SharedData.hlsli"
 
 namespace PBR
@@ -381,6 +383,17 @@ namespace PBR
 				specular += coatSpecular * surfaceProperties.CoatStrength;
 			}
 #endif
+
+			// (A1 item 2, official #2752 b1815a67f) The material AO is occlusion below the ray tracer's resolution (seams, rivets, weave):
+			// on direct light it acts as a directional micro-shadow, not a flat product; the light's own shadow (RT or map) stays the
+			// owner of everything larger. Official strength 1.0 (its default); hair (Marschner) and transmission untouched as there.
+			[branch] if ((SharedData::Batch39Flags & kA1FlagMicroShadows) != 0)
+			{
+				const float microShadow = MicroShadow::ApproximateDirectOcculusion(surfaceProperties.AO, satNdotL);
+				diffuse *= microShadow;
+				specular *= microShadow;
+				coatDiffuse *= microShadow;
+			}
 		}
 	}
 

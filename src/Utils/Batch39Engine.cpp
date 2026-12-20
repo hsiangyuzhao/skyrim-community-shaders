@@ -20,6 +20,8 @@
 #include "Deferred.h"
 #include "Features/RayTracing/CasterFilter.h"
 #include "Features/DynamicCubemaps.h"
+#include "Features/RayTracing.h"
+#include "Features/TerrainBlending.h"
 #include "Features/VolumetricShadows.h"
 #include "Features/WaterEffects.h"
 #include "Globals.h"
@@ -28,6 +30,7 @@
 #include "Util.h"
 #include "Utils/GpuPhaseTimeline.h"
 #include "Utils/GpuTimers.h"
+#include "Utils/OcclusionOwners.h"
 #include "Utils/PerfOptions.h"
 #include "Utils/UI.h"
 #include "Utils/WaterReflections.h"
@@ -427,6 +430,8 @@ namespace Batch39Engine
 			if (Util::ViewHistory::Enabled() && globals::state && frame.frame == globals::state->frameCount && (frame.bits & Util::ViewHistory::kScreenMask) != 0u)
 				flags |= ShaderFlag::ViewHistoryReset;
 		}
+		// (A1) Direct-light occlusion owners (bits 15 - 23, OcclusionOwners.h).
+		flags |= OcclusionOwners::ShaderFlags();
 		return flags;
 	}
 
@@ -785,4 +790,30 @@ namespace Batch39Engine
 
 		ImGui::TreePop();
 	}
+}
+
+std::uint32_t OcclusionOwners::ShaderFlags()
+{
+	// (A1) Each switch only where the feature it acts with is loaded (TerrainBlending for item 8, Ray Tracing for items 3 / 4); items 2, 6
+	// and 7 are material / engine-light rules that hold with or without Ray Tracing.
+	const auto& s = settings;
+	std::uint32_t bits = 0;
+	if (s.SpecularAA)
+		bits |= Bit::SpecularAA;
+	if (s.CharLightNoTexture)
+		bits |= Bit::CharLightNoTexture;
+	if (s.BuriedTerrainNormal && globals::features::terrainBlending.loaded)
+		bits |= Bit::BuriedTerrainNormal;
+	if (s.ForwardSunOwner && globals::features::rayTracing.loaded)
+		bits |= Bit::ForwardSunOwner;
+	if (s.MicroShadows)
+		bits |= Bit::MicroShadows;
+	if (s.CausticsSun && globals::features::waterEffects.loaded)
+		bits |= Bit::CausticsSun;
+	if (globals::features::rayTracing.AoDirectOwnerCompiled())  // the same test that binds DIRECT_OWN and selects the composite variant
+		bits |= Bit::DirectOwner;
+	// Trees' vertex AO is applied inside Lighting (no composite involved): it needs Ray Tracing only (the per-light answers), not SSGI.
+	if (s.AoRtOwnsDirect && globals::features::rayTracing.loaded)
+		bits |= Bit::VertexAoOwner;
+	return bits;
 }

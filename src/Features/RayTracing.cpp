@@ -42,6 +42,7 @@
 #include "Utils/Batch39Engine.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/LightCensus.h"
+#include "Utils/OcclusionOwners.h"  // (A1) direct-light occlusion owners
 #include "Utils/WaterReflections.h"
 #include "Utils/HistoryRegistry.h"  // (stage C, C4)
 #include "Utils/ViewHistory.h"  // (stage C, C3)
@@ -11862,6 +11863,27 @@ void RayTracing::BindSpecOccComposite(ID3D11DeviceContext* a_context)
 	ID3D11ShaderResourceView* srv = on ? specOccOut.srv.get() : nullptr;
 	a_context->CSSetShaderResources(21, 1, &srv);
 }
+
+bool RayTracing::SunOwnerArea(float o_rect[4], float& o_band, float& o_fade) const
+{
+	// (A1) Only a sun mask Ray Tracing wrote this frame (sunMaskWrittenThisFrame, reset at the frame start and behind loading screens):
+	// the area and fade are the ones CombineCS used for it (pending.cbBytes holds that frame's CombineCB until the next trace).
+	if (!loaded || !sunMaskWrittenThisFrame)
+		return false;
+	CombineCB cb;
+	std::memcpy(&cb, pending.cbBytes.data(), sizeof(cb));
+	std::copy_n(cb.Rect, 4, o_rect);
+	o_band = cb.Band[0];
+	o_fade = std::clamp(cb.Extra[0], 0.0f, 1.0f);
+	return o_fade > 0.0f;
+}
+
+bool RayTracing::AoDirectOwnerCompiled() const
+{
+	// (A1 item 1) Ray Tracing and Screen Space GI loaded and the switch on; nothing per frame here (Lighting decides per light).
+	return loaded && OcclusionOwners::settings.AoRtOwnsDirect && globals::features::screenSpaceGI.loaded;
+}
+
 
 // ---------------------------------------------------------------------------------------------
 // (46c) Interiors

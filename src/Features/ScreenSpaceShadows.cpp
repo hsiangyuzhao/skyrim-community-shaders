@@ -8,6 +8,7 @@
 #include "State.h"
 #include "Utils/GpuTimers.h"
 #include "Utils/ViewHistory.h"  // (stage C)
+#include "Utils/OcclusionOwners.h"  // (A1 item 5)
 
 #pragma warning(push)
 #pragma warning(disable: 4838 4244)
@@ -334,6 +335,19 @@ void ScreenSpaceShadows::DrawShadows(ID3D11ShaderResourceView* a_rtMask, ID3D11S
 		common.settings.RtContactScale = pen.contactScale;
 		common.settings.RtBiasConstant = pen.biasConstant;
 		common.settings.RtBiasPerUnit = pen.biasPerUnit;
+		// (A1 item 5) "Contact Only: Follow Skip Ray-Traced Casters" (with Skip Ray-Traced Casters on): the 54n rule is that a screen-space
+		// contact shadow covers only what the answering system loses, with no RT slider (RT casters got contact 0 because the ray answers
+		// them). Contact Only runs on frames Ray Tracing does not merge the sun, where the cascades answer those casters; so its contact
+		// length becomes exactly what the shadow map loses (bend_sss_gpu SssContactLength: 0.5 x scale x L with scale 2 = L) with the
+		// ray-start gap as the floor (scale x bias / 2 = bias), and the 53d fallback the ray-start gap itself (2 x (b / 2 + p z / 2)).
+		// RT Caster Contact Length (user 4: 2 x the map's loss, floor 8 units) is then not read anywhere, as its greyed slider says.
+		// Off: 53g-54n (RT Caster Contact Length).
+		if (OcclusionOwners::settings.ContactOnlyFollowsSkip && globals::features::rayTracing.loaded && globals::features::rayTracing.settings.SssSkipRtCasters) {
+			common.settings.RtContactScale = 2.0f;
+			common.settings.RtBiasConstant = 0.5f * pen.biasConstant;
+			common.settings.RtBiasPerUnit = 0.5f * pen.biasPerUnit;
+			contactFollowsSkipFrame = globals::state->frameCount;
+		}
 	}
 	{
 		// (45 SSS) Linear depth, the sun in view space and the projection scale: Edge Smoothing and (45k) the RT_CASTER_MASK contact range.

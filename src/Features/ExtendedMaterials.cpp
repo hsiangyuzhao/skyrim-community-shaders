@@ -1,4 +1,5 @@
 #include "ExtendedMaterials.h"
+#include "Utils/OcclusionOwners.h"  // (A1 item 6)
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	ExtendedMaterials::Settings,
@@ -85,21 +86,37 @@ void ExtendedMaterials::DrawSettings()
 		ImGui::Spacing();
 		ImGui::TreePop();
 	}
+
+	// (A1 item 6) Common/OcclusionOwners.hlsli kA1FlagSpecularAA (Batch39Flags bit 20). Saved in this feature's JSON ("SpecularAA").
+	if (ImGui::TreeNodeEx("Specular Anti-Aliasing", ImGuiTreeNodeFlags_DefaultOpen)) {
+		ImGui::Checkbox("Specular Anti-Aliasing (Base Materials)", &OcclusionOwners::settings.SpecularAA);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("Off (default, as 54n). On: where a surface's bumps change faster than a pixel (fine weave, chain mail, distant");
+			ImGui::Text("  normal-mapped walls), its highlight is widened just enough not to sparkle or crawl (Tokuyoshi & Kaplanyan 2019).");
+			ImGui::Text("  Every PBR, vanilla and skin material, the wet film, and what reflections see. Hair, eyes and glints keep theirs.");
+			ImGui::Text("  Shiny close-up surfaces may look a little less crisp. Helps shimmer on shiny fabrics, not the moire of fishnet.");
+		}
+		ImGui::TreePop();
+	}
 }
 
 void ExtendedMaterials::LoadSettings(json& o_json)
 {
 	settings = o_json;
+	if (o_json.is_object() && o_json.contains("SpecularAA") && o_json["SpecularAA"].is_boolean())  // (A1 item 6)
+		OcclusionOwners::settings.SpecularAA = o_json["SpecularAA"].get<bool>();
 }
 
 void ExtendedMaterials::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["SpecularAA"] = OcclusionOwners::settings.SpecularAA;  // (A1 item 6)
 }
 
 void ExtendedMaterials::RestoreDefaultSettings()
 {
 	settings = {};
+	OcclusionOwners::settings.SpecularAA = OcclusionOwners::Settings{}.SpecularAA;  // (A1 item 6)
 }
 
 bool ExtendedMaterials::HasShaderDefine(RE::BSShader::Type shaderType)

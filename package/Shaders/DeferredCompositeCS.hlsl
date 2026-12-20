@@ -201,6 +201,17 @@ bool ReflectionTintFixOn()
 	return (CompositeFixFlags & 2u) != 0u;
 }
 
+#if defined(SSGI) && defined(RT_AO_DIRECT_OWNER)
+// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" (F11 > Ray Tracing > Ambient Occlusion > Advanced). Compiled as its own
+// variant (Deferred: both variants precompiled at load, the switch selects one; without the define this file is 54n).
+// Lighting decides per light whether its visibility at the pixel is a ray-traced answer this frame (the sun inside the traced area, faded
+// as CombineCS fades the mask; a point light whose slot ray or remainder sample shadowed it) and writes the answered share of the direct
+// diffuse to the G-buffer (t22, DIRECT_OWN, R8). The AO texture (SSGI or RTAO, contact AO included) then darkens only the unanswered share
+// of the direct light: answered lights have exactly one occlusion owner, the ray-traced answer (one owner per lighting term; AO is an
+// indirect-only term, Jimenez et al. 2016, Lagarde & de Rousiers 2014). The ambient re-add below keeps the full AO.
+Texture2D<unorm float> DirectOwnShareTexture : register(t22);
+#endif
+
 #if defined(PHYSICAL_SKY)
 #	define PS_DEFERRED_RSRCS
 #	define PS_DEFERRED_SAMPLERS
@@ -400,7 +411,14 @@ bool ReflectionTintFixOn()
 	float3 multiBounceAO = Color::MultiBounceAO(linAlbedo, ssgiAo);
 
 #		if !defined(SSGI_AO_SPARES_DIRECT)
-	linDiffuseColor *= sqrt(multiBounceAO);
+#			if defined(RT_AO_DIRECT_OWNER)
+	// (A1 item 1) Per light: the share of the direct diffuse a ray-traced answer shadowed loses the AO; the ambient re-add below keeps it.
+	const float directOwnShare = DirectOwnShareTexture[dispatchID.xy];
+	[branch] if (directOwnShare > 0.0)
+		linDiffuseColor *= lerp(sqrt(multiBounceAO), 1.0, directOwnShare);  // the unanswered share keeps the AO, the answered share none
+	else
+#			endif
+		linDiffuseColor *= sqrt(multiBounceAO);
 #		endif
 	// (batch 37b, C-4) SSGI_AO_SPARES_DIRECT ("SSGI AO does not darken direct light", off by
 	// default): what is left in linDiffuseColor here is MAIN minus the reconstructed ambient,

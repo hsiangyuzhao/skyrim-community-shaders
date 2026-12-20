@@ -11,7 +11,19 @@ namespace LightLimitFix
 		uint ShadowBitMask;
 		uint StrictFlags;  // (47h) was pad0 (LightLimitFix::StrictLightDataCB::Flags)
 		Light StrictLights[15];
+		// (A1 items 1 / 4) Ray Tracing's sun area this frame (RayTracing::SunOwnerArea), for the occlusion owner rules in Lighting and grass:
+		float4 A1SunOwnerRect;  // camera-relative xy min / max of the traced area (CombineCB Rect)
+		float4 A1SunOwnerBand;  // x hand-off band width (CombineCB Band.x), y post-load fade-in (Extra.x; 0 = Ray Tracing did not write the sun mask), zw 0
 	};
+
+	/// (A1) Ray Tracing's sun area weight at a camera-relative world position: 1 inside the traced area, faded over the hand-off band and the
+	/// post-load fade-in exactly as CombineCS weights its mask. Callers test A1SunOwnerBand.y > 0 first (0 = Ray Tracing did not write this
+	/// frame's sun mask). The one definition for every receiver: Lighting and grass (RunGrass).
+	float A1SunOwnedArea(float2 a_positionWS)
+	{
+		const float edge = min(min(a_positionWS.x - A1SunOwnerRect.x, A1SunOwnerRect.z - a_positionWS.x), min(a_positionWS.y - A1SunOwnerRect.y, A1SunOwnerRect.w - a_positionWS.y));
+		return saturate(edge / max(A1SunOwnerBand.x, 1.0)) * saturate(A1SunOwnerBand.y);
+	}
 
 	// (47h) Ray Tracing wrote this frame's sun shadow mask and "Sun Shadow: Depth Check for Translucent Surfaces" is on.
 	static const uint kStrictFlagSunDepthCheck = 1u;
@@ -19,6 +31,12 @@ namespace LightLimitFix
 	// water loop also takes the engine's shadow-casting lights (Water.hlsl). (47o) Permanent in Water.hlsl: the bit (still set by the
 	// C++) is no longer read.
 	static const uint kStrictFlagSkipWaterSpecular = 2u;
+	// (D3, reserved in A1's Lighting batch; specs\spec-d3-reflections.md section 9) StrictFlags bits 17 - 19, nothing sets or reads them yet:
+	// 17 kStrictFlagAmbientComposite (D3-6 ambient added once by the composite), 18 kStrictFlagSkyDirectional (D3-7 sky light direction),
+	// 19 kStrictFlagGgxFit (D3-9 #3178 GGX energy fit); bit 20 kept free for D3. (D3-8 #3158 uses SkylightingSettings.pad0.x bit 0.)
+	static const uint kStrictFlagAmbientComposite = 1u << 17;
+	static const uint kStrictFlagSkyDirectional = 1u << 18;
+	static const uint kStrictFlagGgxFit = 1u << 19;
 
 	StructuredBuffer<Light> lights : register(t35);
 	StructuredBuffer<uint> lightList : register(t36);       //MAX_CLUSTER_LIGHTS * 16^3

@@ -11,6 +11,7 @@
 #include "Features/DynamicCubemaps.h"
 #include "Features/ExponentialHeightFog.h"  // (R8) Fog This Frame: its passes after FinishPrepass
 #include "Features/IBL.h"
+#include "Features/LightLimitFix.h"  // (A1) the sun-owner area upload at the deferred start
 #include "Features/NRD.h"
 #include "Features/PhysicalSky.h"
 #include "Features/RayTracing.h"
@@ -206,6 +207,8 @@ void Deferred::SetupResources()
 		SetupRenderTarget(NORMALROUGHNESS, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
 		// Masks
 		SetupRenderTarget(MASKS, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+		// (A1 item 1) The ray-traced share of the direct diffuse (Lighting SV_Target7; composite t22).
+		SetupRenderTarget(DIRECT_OWN, texDesc, srvDesc, rtvDesc, uavDesc, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
 	}
 
 	{
@@ -487,7 +490,7 @@ void Deferred::StartDeferred()
 		SPECULAR,
 		REFLECTANCE,
 		MASKS,
-		RE::RENDER_TARGET::kNONE
+		globals::features::rayTracing.AoDirectOwnerCompiled() ? DIRECT_OWN : RE::RENDER_TARGET::kNONE  // (A1 item 1) slot 7: the per-light share
 	};
 
 	for (uint i = 2; i < 8; i++) {
@@ -498,6 +501,10 @@ void Deferred::StartDeferred()
 	stateUpdateFlags.set(RE::BSGraphics::ShaderFlags::DIRTY_RENDERTARGET);  // Run OMSetRenderTargets again
 
 	deferredPass = true;
+
+	// (A1) This frame's ray-traced sun area into Light Limit Fix's b3 before the first G-buffer draw (Lighting and grass read it).
+	if (globals::features::lightLimitFix.loaded)
+		globals::features::lightLimitFix.UploadA1SunOwner();
 
 	// (54a) Wind-swayed foliage motion-vector switch (VS b3) right before the G-buffer draws, as well as at Renderer_ResetState.
 	MotionVectors::BindVertexConstants(globals::d3d::context);
@@ -722,10 +729,17 @@ void Deferred::DeferredPasses()
 		}
 		if (compositeSpecOcc)
 			rayTracingSO.BindSpecOccComposite(context);
+		// (A1 item 1) AO: Ray Tracing Owns Direct-Light Occlusion: its own variant, made at the game start beside the 54n one (PrecompileAllVariants);
+		// the switch only selects which one runs (no compile on a visible frame). t22: this frame's per-light share from the G-buffer.
+		const bool aoOwner = rayTracingSO.AoDirectOwnerCompiled();
+		if (aoOwner) {
+			ID3D11ShaderResourceView* share = renderer->GetRuntimeData().renderTargets[DIRECT_OWN].SRV;
+			context->CSSetShaderResources(22, 1, &share);
+		}
 		// (49h) b3: Reflection Brightness Fix and the cubemap warm-up (unbound without Dynamic Cubemaps: 49g).
 		if (dynamicCubemaps.loaded)
 			dynamicCubemaps.BindCompositeConstants(context);
-		auto shader = interior ? GetComputeMainCompositeInterior() : GetComputeMainComposite();
+		auto shader = interior ? GetComputeMainCompositeInterior(aoOwner) : GetComputeMainComposite(aoOwner);
 		context->CSSetShader(shader, nullptr, 0);
 
 		context->Dispatch(dispatchCount.x, dispatchCount.y, 1);
@@ -733,7 +747,7 @@ void Deferred::DeferredPasses()
 
 	// Clear
 	{
-		ID3D11ShaderResourceView* views[22]{};  // (49a) + t21
+		ID3D11ShaderResourceView* views[23]{};  // (49a) + t21, (A1 item 1) + t22
 		context->CSSetShaderResources(0, ARRAYSIZE(views), views);
 
 		ID3D11UnorderedAccessView* uavs[3]{ nullptr, nullptr, nullptr };
@@ -930,9 +944,15 @@ void Deferred::ClearShaderCache()
 		mainCompositeInteriorCS->Release();
 		mainCompositeInteriorCS = nullptr;
 	}
+	for (auto** cs : { &mainCompositeOwnerCS, &mainCompositeOwnerInteriorCS }) {  // (A1 item 1)
+		if (*cs) {
+			(*cs)->Release();
+			*cs = nullptr;
+		}
+	}
 }
 
-std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc)
+std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc, bool a_aoOwner)
 {
 	// (54o) One list for the getters and the game start's precompile of every variant (PrecompileAllVariants).
 	std::vector<std::pair<const char*, const char*>> defines;
@@ -951,6 +971,8 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 		defines.push_back({ "SSGI_AO_SPARES_DIRECT", nullptr });
 	if (globals::features::screenSpaceGI.loaded && a_specOcc)  // (49a) RT Specular Occlusion (in SampleSSGISpecular)
 		defines.push_back({ "RT_SPECOCC", nullptr });
+	if (globals::features::screenSpaceGI.loaded && a_aoOwner)  // (A1 items 1 / 2) AO: Ray Tracing Owns Direct-Light Occlusion
+		defines.push_back({ "RT_AO_DIRECT_OWNER", nullptr });
 
 	if (globals::features::ibl.loaded)
 		defines.push_back({ "IBL", nullptr });
@@ -966,14 +988,15 @@ std::vector<std::pair<const char*, const char*>> Deferred::CompositeDefines(bool
 	return defines;
 }
 
-ID3D11ComputeShader* Deferred::GetComputeMainComposite()
+ID3D11ComputeShader* Deferred::GetComputeMainComposite(bool a_aoOwner)
 {
-	if (!mainCompositeCS) {
+	ID3D11ComputeShader*& slot = a_aoOwner ? mainCompositeOwnerCS : mainCompositeCS;  // (A1 item 1) one slot per variant
+	if (!slot) {
 		logger::debug("Compiling DeferredCompositeCS");
-		mainCompositeCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
-			CompositeDefines(false, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
+		slot = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
+			CompositeDefines(false, compositeAoSparesDirect, compositeSpecOcc, a_aoOwner), "cs_5_0"));
 	}
-	return mainCompositeCS;
+	return slot;
 }
 
 void Deferred::PrecompileLazyShaders()
@@ -989,26 +1012,37 @@ void Deferred::PrecompileLazyShaders()
 	}
 	GetComputeMainComposite();
 	GetComputeMainCompositeInterior();
+	// (A1 item 1) The owner variants too, whenever the switch could select them this session (Ray Tracing and Screen Space GI loaded): the
+	// menu switch then never compiles on a visible frame.
+	if (globals::features::rayTracing.loaded && globals::features::screenSpaceGI.loaded) {
+		GetComputeMainComposite(true);
+		GetComputeMainCompositeInterior(true);
+	}
 }
 
 void Deferred::PrecompileAllVariants()
 {
 	// (54o) Every composite the settings can reach (SSGI AO Spares Direct x RT Specular Occlusion, exterior and interior), made at the game
-	// start: a flip of either setting takes a made object.
+	// start: a flip of either setting takes a made object. (A1 item 1) x AO: Ray Tracing Owns Direct-Light Occlusion when the switch can select
+	// it this session (Ray Tracing and Screen Space GI loaded): the menu switch never compiles on a visible frame.
+	const bool ownerReachable = globals::features::rayTracing.loaded && globals::features::screenSpaceGI.loaded;
 	for (const bool interior : { false, true })
 		for (const bool aoSparesDirect : { false, true })
 			for (const bool specOcc : { false, true })
-				Util::PrecompileShaderVariant(L"Data\\Shaders\\DeferredCompositeCS.hlsl", CompositeDefines(interior, aoSparesDirect, specOcc), "cs_5_0");
+				for (const bool aoOwner : { false, true })
+					if (!aoOwner || ownerReachable)
+						Util::PrecompileShaderVariant(L"Data\\Shaders\\DeferredCompositeCS.hlsl", CompositeDefines(interior, aoSparesDirect, specOcc, aoOwner), "cs_5_0");
 }
 
-ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior()
+ID3D11ComputeShader* Deferred::GetComputeMainCompositeInterior(bool a_aoOwner)
 {
-	if (!mainCompositeInteriorCS) {
+	ID3D11ComputeShader*& slot = a_aoOwner ? mainCompositeOwnerInteriorCS : mainCompositeInteriorCS;  // (A1 item 1)
+	if (!slot) {
 		logger::debug("Compiling DeferredCompositeCS INTERIOR");
-		mainCompositeInteriorCS = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
-			CompositeDefines(true, compositeAoSparesDirect, compositeSpecOcc), "cs_5_0"));
+		slot = static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\DeferredCompositeCS.hlsl",
+			CompositeDefines(true, compositeAoSparesDirect, compositeSpecOcc, a_aoOwner), "cs_5_0"));
 	}
-	return mainCompositeInteriorCS;
+	return slot;
 }
 void Deferred::Hooks::Main_RenderShadowMaps::thunk()
 {

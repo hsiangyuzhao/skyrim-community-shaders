@@ -7,7 +7,9 @@
 #define REFLECTANCE RE::RENDER_TARGETS::kRAWINDIRECT
 #define NORMALROUGHNESS RE::RENDER_TARGETS::kRAWINDIRECT_DOWNSCALED
 #define MASKS RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS
-#define MASKS2 RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS_DOWNSCALED
+// (A1 item 1) Was the unused alias MASKS2. R8_UNORM: the share of a pixel's direct diffuse a ray-traced answer shadowed this frame (Lighting
+// SV_Target7, bound at slot 7 only while "AO: Ray Tracing Owns Direct-Light Occlusion" is on; read by the composite at t22).
+#define DIRECT_OWN RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS_DOWNSCALED
 
 class Deferred
 {
@@ -32,13 +34,14 @@ public:
 
 	void ClearShaderCache();
 
-	ID3D11ComputeShader* GetComputeMainComposite();
-	ID3D11ComputeShader* GetComputeMainCompositeInterior();
+	/// a_aoOwner (A1 item 1): the RT_AO_DIRECT_OWNER variant. Both variants are made at the game start (PrecompileAllVariants, the unified queue) and at load (PrecompileLazyShaders); the switch selects one.
+	ID3D11ComputeShader* GetComputeMainComposite(bool a_aoOwner = false);
+	ID3D11ComputeShader* GetComputeMainCompositeInterior(bool a_aoOwner = false);
 	/// (46p) Precompile Lazy Shaders: both composite variants now (main thread, outside the frame's passes).
 	void PrecompileLazyShaders();
 	/// (54o) Every composite variant the settings can reach, as tasks of the one compile queue (the game start).
 	void PrecompileAllVariants();
-	static std::vector<std::pair<const char*, const char*>> CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc);
+	static std::vector<std::pair<const char*, const char*>> CompositeDefines(bool a_interior, bool a_aoSparesDirect, bool a_specOcc, bool a_aoOwner = false);
 
 	ID3D11BlendState* deferredBlendStates[7][2][13][2];
 	ID3D11BlendState* forwardBlendStates[7][2][13][2];
@@ -47,6 +50,8 @@ public:
 
 	ID3D11ComputeShader* mainCompositeCS = nullptr;
 	ID3D11ComputeShader* mainCompositeInteriorCS = nullptr;
+	ID3D11ComputeShader* mainCompositeOwnerCS = nullptr;          // (A1 item 1) RT_AO_DIRECT_OWNER
+	ID3D11ComputeShader* mainCompositeOwnerInteriorCS = nullptr;  // (A1 item 1)
 	/// (batch 37b, C-4) Whether the composite variants above were built with SSGI_AO_SPARES_DIRECT.
 	bool compositeAoSparesDirect = false;
 	/// (49a) RT Specular Occlusion: DeferredCompositeCS is compiled with RT_SPECOCC (both variants rebuilt once when it flips).

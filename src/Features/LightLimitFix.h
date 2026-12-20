@@ -119,6 +119,9 @@ public:
 		uint ShadowBitMask;
 		uint Flags;  // (47h) was pad0. kStrictFlagSunDepthCheck: RayTracing::SunMaskDepthCheckActive() (Lighting.hlsl, forward draws)
 		LightData StrictLights[15];
+		// (A1 items 1 / 4) LightLimitFix.hlsli A1SunOwnerRect / A1SunOwnerBand: Ray Tracing's sun area this frame (RayTracing::SunOwnerArea).
+		float4 A1SunOwnerRect;
+		float4 A1SunOwnerBand;
 	};
 	STATIC_ASSERT_ALIGNAS_16(StrictLightDataCB);
 
@@ -127,8 +130,20 @@ public:
 	static constexpr uint kStrictFlagOwnRtOnly = 4u;  // (53p) LightLimitFix.hlsli kStrictFlagOwnRtOnly (RayTracing::OwnRtShadowOnly)
 	static constexpr uint kStrictFlagNearby = 8u;    // (53w) PointLightShadows.hlsli kStrictFlagNearby (RayTracing::OwnRtNearby; Lighting tests 4 + 8)
 	static constexpr uint kStrictFlagHairOwn = 16u;  // (53aj) PointLightShadows.hlsli kStrictFlagHairOwn; bits 24 - 31: the hair-layer tag (RayTracing::HairOwnStrictBits)
+	// (D3, reserved in A1; nothing sets them yet) LightLimitFix.hlsli kStrictFlagAmbientComposite / SkyDirectional / GgxFit: bits 17 - 19.
+	static constexpr uint kStrictFlagAmbientComposite = 1u << 17;
+	static constexpr uint kStrictFlagSkyDirectional = 1u << 18;
+	static constexpr uint kStrictFlagGgxFit = 1u << 19;
+	// (L-H1, reserved in A1; nothing sets it yet) VisibilityContract.hlsli kStrictFlagRecHairWide: bit 21. Bit 20 free for D3, 22 - 23 free.
+	static constexpr uint kStrictFlagRecHairWide = 1u << 21;
 	uint previousStrictFlags = 0;
+	float4 previousA1SunOwnerRect{};  // (A1 items 1 / 4)
+	float4 previousA1SunOwnerBand{};
 	StrictLightDataCB strictLightDataTemp;
+	/// (A1) Fills strictLightDataTemp's sun-owner area from Ray Tracing (A1SunOwnerRect / Band).
+	void FillA1SunOwner();
+	/// (A1) Deferred::StartDeferred: uploads this frame's sun-owner area to b3 and binds it for the pixel stage.
+	void UploadA1SunOwner();
 
 	std::unique_ptr<ConstantBuffer> strictLightDataCB;
 

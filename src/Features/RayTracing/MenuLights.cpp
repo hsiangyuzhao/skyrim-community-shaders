@@ -27,6 +27,7 @@
 #include "Features/Skin.h"  // (53ax) the hair pass status line (Transmission Not Cut by Shadows uses the same layer)
 #include "Features/Upscaling.h"
 #include "Features/RRRoute.h"  // (53ad) the global DLSS RR route
+#include "Utils/OcclusionOwners.h"  // (A1 items 1 / 2)
 #include "Menu.h"  // (53p) Attribute Buffer: Grow With Free VRAM (DXGI budget)
 #include "BuildLabel.h"  // (53z) the Ray Probe's header
 #include "State.h"
@@ -1223,6 +1224,31 @@ void RayTracing::DrawAOPage()
 			if (!specOccFault.empty())
 				RtErrorLine("RT Specular Occlusion was switched off for this session", specOccFault);
 			ImGui::EndDisabled();
+			// (A1 items 1 / 2) Direct-light occlusion owners. Not under the RTAO switch: they act on SSGI's AO too.
+			ImGui::EndDisabled();  // (A1) out of the Advanced section's RTAO-off greying, restored below
+			ImGui::Checkbox("AO: Ray Tracing Owns Direct-Light Occlusion", &OcclusionOwners::settings.AoRtOwnsDirect);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): per light and per pixel, a light whose shadow the ray tracer answered this frame (the sun inside the");
+				ImGui::Text("  ray-traced area, a lamp whose ray or remainder sample shadowed it) is no longer darkened a second time by ambient");
+				ImGui::Text("  occlusion or contact AO: the ray-traced shadow already holds that occluder. Lights without a ray-traced answer keep");
+				ImGui::Text("  the AO exactly as before; ambient light always keeps it. Screen-space AO needs Screen Space GI; trees' baked vertex AO");
+				ImGui::Text("  follows the same rule with ray tracing alone (indoors and outdoors).");
+				ImGui::Text("Off: 54n (AO darkens all direct light, unless SSGI's own 'AO does not darken direct light' is on). Both versions of");
+				ImGui::Text("  the deferred composite are compiled while loading; the switch only picks one.");
+			}
+			if (!OcclusionOwners::settings.AoRtOwnsDirect)
+				ImGui::TextDisabled("Status: off (54n rule)");
+			else if (!AoDirectOwnerCompiled())
+				ImGui::TextDisabled("Status: not running -- Screen Space GI is not loaded");
+			else
+				ImGui::TextDisabled("Status: running; this frame's sun %s ray-traced", sunMaskWrittenThisFrame ? "is" : "is not (lamps only, where traced)");
+			ImGui::Checkbox("Micro-Shadows for Material AO", &OcclusionOwners::settings.MicroShadows);
+			if (auto _tt = Util::HoverTooltipWrapper()) {
+				ImGui::Text("On (default): a PBR material's own AO map (seams, rivets, weave: occlusion finer than the ray tracer resolves) darkens");
+				ImGui::Text("  each light by that light's own angle (a micro-shadow, as Uncharted 4 and Call of Duty; official #2752), also for lights");
+				ImGui::Text("  the ray tracer answers. Works with or without ray tracing. Off: material AO does not touch direct light (54n).");
+			}
+			ImGui::BeginDisabled(!settings.AO);
 			// (50b) Retired, always on: (49h) Count Contact Once, (46f) Temporal.
 			{
 				const char* kBudget[] = { "Blocked (as before)", "Half Open", "Open" };

@@ -130,9 +130,13 @@ namespace Skylighting
 
 		sh2 sum = 0;
 		float wsum = 0;
-		for (int i = 0; i < 2; i++)
-			for (int j = 0; j < 2; j++)
-				for (int k = 0; k < 2; k++) {
+		// (A1 item 9, official #3264 1176e3d6) The probe loop unrolled. Only the [unroll]: the PR's "weight 0 instead of `continue`" was
+		// measured on the GPU (refout\a1\skyeq, 1 M samples) to change the rounding of 21 % of the outputs (fxc reassociates the sums),
+		// while [unroll] alone is bit-identical (0 of 1 M differ) with a different instruction stream. #3186's rsqrt rewrite and the official
+		// tangent weight are not ported; the 49h far fallback is unchanged.
+		[unroll] for (int i = 0; i < 2; i++)
+			[unroll] for (int j = 0; j < 2; j++)
+				[unroll] for (int k = 0; k < 2; k++) {
 					int3 offset = int3(i, j, k);
 					int3 cellID = cell000 + offset;
 

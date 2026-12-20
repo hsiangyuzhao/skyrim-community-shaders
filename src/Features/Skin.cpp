@@ -12,6 +12,7 @@
 #include "Features/RayTracing.h"  // (49b) Hitch fix F switch
 #include "Features/WetSkin.h"
 #include "Features/RayTracing/ShapeClassify.h"  // (A2) IsSkinMaterial: the one skin classification
+#include "Utils/OcclusionOwners.h"  // (A1 item 7)
 #include "Utils/FrameTrace.h"
 #include "Utils/PerfOptions.h"
 #include "Utils/WorldTiming.h"
@@ -158,6 +159,14 @@ void Skin::DrawSettings()
 
 	// (49b) The 49a fixes (pore detail, shading fixes, no direct-light AO) are fixed on; the _wet / _rfaos compare switch and its status
 	// line are gone (the textures are always used, as in 48n; the per-path log lines stay).
+
+	// (A1 item 7, official #3215)
+	ImGui::Checkbox("Character Light: Ignore the Leftover Texture", &OcclusionOwners::settings.CharLightNoTexture);
+	if (auto _tt = Util::HoverTooltipWrapper()) {
+		ImGui::Text("On (default): the game's character light (the soft fill on people and creatures) uses only its own strength. Before, it");
+		ImGui::Text("  was multiplied by whatever texture the previous draw left in its slot, so it flickered with the camera, came out too");
+		ImGui::Text("  bright after the world map and almost vanished after a load (official fix #3215). Off: 54n.");
+	}
 
 	// (47m) In a "Tools" node, closed by default.
 	if (ImGui::TreeNode("Tools")) {
@@ -593,16 +602,20 @@ void Skin::LoadSettings(json& o_json)
 	// (44a) The skin wetness options moved to Wet Skin, which takes them from here once.
 	WetSkin::StashLegacySkinJson(o_json);
 	settings = o_json;
+	if (o_json.is_object() && o_json.contains("CharacterLightNoTexture") && o_json["CharacterLightNoTexture"].is_boolean())  // (A1 item 7)
+		OcclusionOwners::settings.CharLightNoTexture = o_json["CharacterLightNoTexture"].get<bool>();
 }
 
 void Skin::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["CharacterLightNoTexture"] = OcclusionOwners::settings.CharLightNoTexture;  // (A1 item 7)
 }
 
 void Skin::RestoreDefaultSettings()
 {
 	settings = {};
+	OcclusionOwners::settings.CharLightNoTexture = OcclusionOwners::Settings{}.CharLightNoTexture;  // (A1 item 7)
 }
 
 void Skin::PruneActorWetStates(uint32_t a_frame)

@@ -575,13 +575,7 @@ namespace Skin
 		return D * G * F;
 	}
 
-	// a contact shadow approximation, totally not physically correct; a riff on "Chan 2018, "Material Advances in Call of Duty: WWII" and "The Technical Art of Uncharted 4" http://advances.realtimerendering.com/other/2016/naughty_dog/NaughtyDog_TechArt_Final.pdf (microshadowing)"
-	float ApproximateDirectOcculusion(float aoVisibility, float NdotL)
-	{
-		float aperture = rsqrt(1.0000001 - aoVisibility);
-		NdotL += 0.1;  // when using bent normals, avoids overshadowing - bent normals are just approximation anyhow
-		return saturate(NdotL * aperture);
-	}
+	// (A1) ApproximateDirectOcculusion moved unchanged to Common/MicroShadow.hlsli (one definition: skin and TruePBR material AO, per light).
 
 	void SkinDirectLightInput(
 		out float3 diffuse,
@@ -609,7 +603,7 @@ namespace Skin
 		// (49a) "No Extra AO on Direct Light" (upstream #3154 removed it): the skin AO (detail texture alpha, _rfaos blue) only
 		// darkens the ambient / reflections then.
 		if (!Fix49a(kFix49aNoDirectAO))
-			light.LightColor *= ApproximateDirectOcculusion(skin.AO, NdotL);
+			light.LightColor *= MicroShadow::ApproximateDirectOcculusion(skin.AO, NdotL);
 
 		float averageRoughness = lerp(skin.RoughnessPrimary, skin.RoughnessSecondary, skin.SecondarySpecIntensity);
 

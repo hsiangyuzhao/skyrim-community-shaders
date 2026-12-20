@@ -35,6 +35,10 @@ namespace VisContract
 	static const uint kStrictFlagRemB1 = 1u << 14;                 // remainder bucket 1 (t59) is bound
 	static const uint kStrictFlagRecValid = 1u << 15;              // forward records valid this frame (tag in bits 24 - 31)
 	static const uint kStrictFlagNoScreenInReflection = 1u << 16;  // engine reflection-pass fragments take no screen answer
+	// (L-H1, spec-r3-hair-denoiser 2.5 (b); reserved in A1's Lighting batch, OFF: nothing sets it yet) a HAIR fragment that kinds 1 - 3 left
+	// without a record takes the 3 x 3 record (centre included) with the smallest distance gap, no 6-unit limit (kind 4). Shared strict-bit map:
+	// 17 - 19 D3 (LightLimitFix.hlsli), 20 free (D3), 21 this, 22 - 23 free.
+	static const uint kStrictFlagRecHairWide = 1u << 21;
 
 	// --- views (bits 6 - 9) ---
 	static const uint kViewEstimator = 1u;
@@ -128,6 +132,7 @@ namespace VisContract
 	static const uint kRecOwn = 1u;
 	static const uint kRecShell = 2u;
 	static const uint kRecNeighbour = 3u;
+	static const uint kRecHairWide = 4u;  // (L-H1)
 
 	uint4 RecordLoad(int3 a_pixel)
 	{
@@ -179,6 +184,28 @@ namespace VisContract
 							bestGap = nGap;
 							o_rec = n;
 							kind = kRecNeighbour;
+						}
+					}
+				}
+			}
+			// (L-H1, bit 21, OFF until the hair denoiser lands) No record within the shell anywhere in the 3 x 3: the nearest one, no distance limit, so a
+			// deep hair layer or a fringe without its own record does not fall back to the skin behind. Point and HairSunContract treat kind 4 like
+			// kind 3 (any record). Non-HAIR permutations unchanged (a wig on a plain shader keeps the kind-1 rule).
+			[branch] if (kind == 0u && kHairPermutation && Bit(a_strict, kStrictFlagRecHairWide))
+			{
+				float bestGap = 3.402823466e+38;
+				[unroll] for (int wy = -1; wy <= 1; ++wy)
+				{
+					[unroll] for (int wx = -1; wx <= 1; ++wx)
+					{
+						const uint4 n = RecordLoad(int3(int2(a_position) + int2(wx, wy), 0));
+						const float nRecorded = asfloat(n.x & 0xFFFFFF00u);
+						const float nGap = abs(nRecorded - own);
+						[flatten] if ((n.x & 0xFFu) == (a_strict >> 24u) && nRecorded > 0.0 && nGap < bestGap)
+						{
+							bestGap = nGap;
+							o_rec = n;
+							kind = kRecHairWide;
 						}
 					}
 				}
@@ -565,6 +592,8 @@ namespace VisContract
 					o = float3(0.0, 1.0, 0.0);
 				else if (kind == kRecShell)
 					o = float3(0.0, 1.0, 1.0);
+				else if (Bit(strict, kStrictFlagRecHairWide) && kind == kRecHairWide)
+					o = float3(0.6, 0.0, 1.0);  // (L-H1) purple: the nearest 3 x 3 record, no shell limit
 				else if (kind == kRecNeighbour)
 					o = float3(0.0, 0.3, 1.0);
 				else if (kHairPermutation && Bit(strict, kStrictFlagRecExternal) && SkinRecord(strict, int3(int2(a_position), 0), skin))
