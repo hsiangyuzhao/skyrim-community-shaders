@@ -56,6 +56,7 @@
 // (see the 53aw numbers in RayTracing.h). Without both: the 53au shader exactly.
 
 #include "RayTracing/Common.hlsli"
+#include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #endif
@@ -78,6 +79,9 @@ Texture2D<uint> Radius : register(t5);
 RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<unorm float4> OutWide : register(u2);
 RWTexture2D<unorm float4> DebugColor : register(u3);
+// (U1-3) The trace's raw PLVis (t1 is its raw PLIdx): a pixel without an answer (PointNoAnswer.hlsli PLNoAnswer) is no sample of its
+// neighbours' rebuild -- its slots 0 - 3 are empty in PLIdx already, its slots 4 - 5 (its donor's, AccumWide) are left out here.
+Texture2D<unorm float4> NaVis : register(t6);
 
 static const uint kPLFlagDebug = 2u;
 static const uint kPLFlagWide = 32u;
@@ -188,7 +192,7 @@ groupshared uint gsAnyYoung;
 					const uint4 vq = uint4(Accum[q] * 255.0 + 0.5);
 					idWord = iq.x | (iq.y << 8u) | (iq.z << 16u) | (iq.w << 24u);
 					valWord = vq.x | (vq.y << 8u) | (vq.z << 16u) | (vq.w << 24u);
-					[branch] if (wide)
+					[branch] if (wide && !PLNoAnswer(NaVis[q], PLIdx[q]))  // (U1-3)
 					{
 						const float4 wq = AccumWide[q];
 						const uint2 wi = Ids(wq.xyxy).xy;
@@ -365,7 +369,7 @@ groupshared uint gsAnyYoung;
 					[branch] if (w > 1e-4)
 					{
 						const float4 wq = wide ? AccumWide[q] : float4(0.0, 0.0, 1.0, 1.0);
-						const uint2 widq = wide ? Ids(wq.xyxy).xy : uint2(0u, 0u);
+						const uint2 widq = (wide && !PLNoAnswer(NaVis[q], PLIdx[q])) ? Ids(wq.xyxy).xy : uint2(0u, 0u);  // (U1-3)
 						const float v = SourceValue(Ids(PLIdx[q]), Accum[q], widq, wq.zw, id);
 						if (v >= 0.0) {
 							sum += v * w;

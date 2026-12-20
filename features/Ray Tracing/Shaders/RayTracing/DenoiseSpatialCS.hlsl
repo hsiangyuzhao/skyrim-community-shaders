@@ -45,6 +45,13 @@ int2 FullPixel(int2 q)
 	return q * kScale;
 }
 
+#if !defined(DENOISE_HALF)
+// (U1-3) The trace's own output at full resolution (both passes): a pixel without an answer (Common.hlsli RTSunNoSample) is no sample of its
+// neighbours' filter (a filled centre still filters itself and its traced neighbours).
+Texture2D<unorm float4> SunCodes : register(t3);
+static int2 g_centre = int2(-1, -1);
+#endif
+
 bool Traced(int2 q, out float3 Pq)
 {
 	Pq = 0.0;
@@ -64,6 +71,8 @@ bool Traced(int2 q, out float3 Pq)
 #else
 	if (RTIsSky(d) || ((asuint(Band.z) & kFlagTraceSkipped) && sd < 0.0))
 		return false;
+	if (any(q != g_centre) && RTSunNoSample(SunCodes[f], asuint(Band.z)))
+		return false;  // (U1-3)
 	Pq = RTPosition(f, d);
 	return Pq.x >= Rect.x && Pq.y >= Rect.y && Pq.x <= Rect.z && Pq.y <= Rect.w;
 #endif
@@ -93,5 +102,8 @@ bool Traced(int2 q, out float3 Pq)
 #define PF_OUTPUT Output
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
+#if !defined(DENOISE_HALF)
+	g_centre = int2(dtid.xy);  // (U1-3)
+#endif
 #include "Common/PenumbraSpatialBody.hlsli"
 }

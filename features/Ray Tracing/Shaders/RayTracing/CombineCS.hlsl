@@ -41,6 +41,9 @@ RWTexture2D<unorm float4> OutMask : register(u0);
 RWTexture2D<unorm float> ScreenSpaceShadows : register(u1);
 RWTexture2D<unorm float4> DebugColor : register(u2);
 RWTexture2D<float4> History4Out : register(u4);  // (45k)
+// (U1-3) 1 where the trace had no answer and no valid neighbour filled it (the engine's mask stands here: Common.hlsli RTSunFallback), inside
+// the traced area; 0 elsewhere. Lighting's A1 owner of the sun reads it per pixel (LightLimitFix.hlsli A1SunAnswered, PS t66).
+RWTexture2D<unorm float> SunFallbackOut : register(u3);
 
 bool TracedPixel(int2 q, uint flags)
 {
@@ -50,6 +53,13 @@ bool TracedPixel(int2 q, uint flags)
 		return false;
 	const float3 Pq = RTPosition(q, dq);
 	return Pq.x >= Rect.x && Pq.y >= Rect.y && Pq.x <= Rect.z && Pq.y <= Rect.w;
+}
+
+/// (U1-3) A traced pixel that is a sample of pixel a_p's statistics: not one without an answer (Common.hlsli RTSunNoSample), unless it is a_p
+/// itself (a filled pixel takes its own value into its own output).
+bool TracedSample(int2 q, int2 a_p, uint flags)
+{
+	return TracedPixel(q, flags) && (all(q == a_p) || !RTSunNoSample(Visibility[q], flags));
 }
 
 uint VisFlags(int2 q)
@@ -77,6 +87,8 @@ float SmallFilter(int2 p, float dist, uint flags)
 			const float dq = abs(sq);
 			if (RTIsSky(dq) || (skipped && sq < 0.0))
 				continue;
+			if (any(q != p) && RTSunNoSample(Visibility[q], flags))
+				continue;  // (U1-3) a pixel without an answer is no sample of its neighbours
 			const float distQ = length(RTPosition(q, dq));
 #if defined(HR_ONE_RULE)
 			const float wt = HR_EdgeWeight(distQ - dist, HR_Tolerance(dist, 0.0, kHRPlane)) * exp(-float(dx * dx + dy * dy) / sigma);
@@ -128,7 +140,7 @@ void TemporalStats(int2 p, uint flags, out float mean, out float sigma, out floa
 			[unroll] for (int dx = -1; dx <= 1; ++dx)
 			{
 				const int2 q = clamp(p + int2(dx, dy), int2(0, 0), int2(Size.xy) - 1);
-				if (!TracedPixel(q, flags))
+				if (!TracedSample(q, p, flags))  // (U1-3)
 					continue;
 				const float v = (flags & kFlagSpatial) ? Denoised[q].x : Visibility[q].x;
 				mean += v;
@@ -255,7 +267,7 @@ float NoHistorySmooth(int2 p, float3 P, float rt, uint flags, float sigma)
 		{
 			const int2 o = int2(int(k % 5u) - 2, int(k / 5u) - 2);
 			const int2 q = clamp(p + o, int2(0, 0), maxP);
-			[branch] if (any(o != 0) && TracedPixel(q, flags))
+			[branch] if (any(o != 0) && TracedSample(q, p, flags))  // (U1-3)
 			{
 				const float v = (flags & kFlagSpatial) ? Denoised[q].x : Visibility[q].x;
 #if defined(HR_ONE_RULE)
@@ -406,6 +418,7 @@ uint UniformTiles(int2 a_tile, uint a_gi)
 	float historyLength = 0.0;
 	float radiusShown = 0.0;
 	float dist = 0.0;
+	float fallenBack = 0.0;  // (U1-3)
 
 	if (!RTIsSky(depth)) {
 		const float3 P = RTPosition(p, depth);
@@ -413,6 +426,16 @@ uint UniformTiles(int2 a_tile, uint a_gi)
 		const float edge = min(min(P.x - Rect.x, Rect.z - P.x), min(P.y - Rect.y, Rect.w - P.y));
 		// (45k) Extra.x fades the traced result in after a loading screen (1 otherwise).
 		w = saturate(edge / max(Band.x, 1.0)) * saturate(Extra.x);
+		// (U1-3) The trace had no answer here and no valid neighbour on its surface filled it: the engine's own shadow mask (the answer without
+		// ray tracing) and its screen-space shadow, no filter and no history; the "fallen back" plane tells Lighting. A filled pixel goes on as
+		// a traced one below, but starts no history.
+		const float4 naCode = Visibility[p];
+		const bool naFilled = RTSunFilled(naCode, flags);
+		[branch] if (w > 0.0 && RTSunFallback(naCode, flags))
+		{
+			fallenBack = 1.0;
+			w = 0.0;
+		}
 
 		[branch] if (w > 0.0)
 		{
@@ -455,7 +478,7 @@ uint UniformTiles(int2 a_tile, uint a_gi)
 						rt = ClampedHistoryWith(p, P, rt, flags, anyFlags, float(uniformTiles - 1u), 0.0, 1.0, historyLength);
 					else
 						rt = ClampedHistory(p, P, rt, flags, anyFlags, historyLength);
-					history4 = float4(rt, dist, historyLength, 0.0);
+					history4 = naFilled ? float4(1.0, -1.0, 0.0, 0.0) : float4(rt, dist, historyLength, 0.0);  // (U1-3) a filled pixel: no history
 				}
 			}
 
@@ -472,6 +495,7 @@ uint UniformTiles(int2 a_tile, uint a_gi)
 	}
 
 	OutMask[p] = mask;
+	SunFallbackOut[p] = fallenBack;  // (U1-3)
 	if (flags & kFlagPenumbra)
 		History4Out[p] = history4;
 	if (flags & kFlagDebug) {

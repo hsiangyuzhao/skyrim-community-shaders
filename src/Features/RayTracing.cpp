@@ -81,6 +81,7 @@ namespace
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
 	// per-pixel penumbra radius between tile centres.
 	constexpr std::uint32_t kCombineFlagMotionHistory = 16384u, kCombineFlagNoHistorySmooth = 32768u, kCombineFlagSmoothTileRadius = 65536u;
+	constexpr std::uint32_t kCombineFlagSunCodes = 131072u;  // (U1-3) Common.hlsli kFlagSunCodes: Visibility.y carries the trace's no-answer codes (not a coverage frame)
 	constexpr float kBlockerRange = 4096.0f;    // TraceShadowsCS kBlockerRange
 	// (45k) Loading screens: build budgets (frame time does not matter there), warm-up after them.
 	constexpr std::uint32_t kLoadingBuildTriangles = 1u << 20;  // per submission (TDR-safe: about 8 frames' worth of normal builds)
@@ -2453,6 +2454,9 @@ void RayTracing::ReleaseD3D11Resources()
 	ReleaseSigma();
 	ReleasePointDenoiser();  // (46b)
 	ReleaseAOFilter();       // (46f)
+	ReleaseNaCounter();      // (U1-3)
+	sunFallback = {};        // (U1-3)
+	sunFallbackWidth = sunFallbackHeight = 0;
 	ReleaseForwardShadowMap();             // (47z)
 	RayTracingCasterFilter::ReleaseKept();
 	pointPrevValid = false;
@@ -3454,6 +3458,7 @@ void RayTracing::ReportFrame()
 	NotePointOutcome();     // (50f) F7 rt_pl_drop_reason, the short drop-out log line
 	ReadPointCleanStats();  // (50f) the moving-pixel counts of a few frames ago
 	ReadPv2Tel();  // (R9) the G7 counters of a few frames ago
+	ReadNaCounter();  // (U1-3) the D3D11 no-answer fills and fall-backs of a few frames ago
 	LogCharacterEvents();   // (50p) D1 / D2
 	if (pointCapture.Busy()) [[unlikely]] {
 		// (50h) Capture Shadow Pipeline Frames: this frame's end (a frame without the denoiser is recorded with its reason), the read-backs.
@@ -4929,6 +4934,12 @@ void RayTracing::FinishFrame()
 		RayTracingDenoiseCB::SetCombineFlags(cb, combineFlags);  // (R9 step 2) the pure fill (DenoiseCB.h)
 		UpdateCombineCB(cb);
 	};
+	// (U1-3) Every frame but the coverage debug views' (their class owns Visibility.y): the trace's no-answer codes are there to be read (the old
+	// rules never write one, so reading them changes nothing there).
+	if (!(pending.sunTraceFlags & kFlagCoverage)) {
+		combineFlags |= kCombineFlagSunCodes;
+		setFlags();
+	}
 	ID3D11Buffer* cbs[1] = { combineCB->CB() };
 
 	// 2. (45k) Screen Space Shadows "non-RT casters only", now that the trace marked the traced casters.
@@ -4964,7 +4975,6 @@ void RayTracing::FinishFrame()
 			setFlags();
 		} else {
 			context->CSSetConstantBuffers(0, 1, cbs);
-			ID3D11ShaderResourceView* nullSrvs[3]{};
 			ID3D11UnorderedAccessView* nullUavs[2]{};
 			timers->Begin(Util::GpuBucket::RayTracingDenoise);
 			{
@@ -4979,25 +4989,29 @@ void RayTracing::FinishFrame()
 			timers->End(Util::GpuBucket::RayTracingDenoise);
 			timers->Begin(Util::GpuBucket::RayTracingDenoiseFilter);
 			const UINT fx = pending.half ? ((width + 1) / 2 + 7) / 8 : groupsX, fy = pending.half ? ((height + 1) / 2 + 7) / 8 : groupsY;
+			// (U1-3) t3: the trace's output at full resolution for both full-resolution passes (DenoiseSpatialCS SunCodes: a pixel without an answer
+			// is no sample of its neighbours); the half passes read the half input, which the tile pass made without them.
+			ID3D11ShaderResourceView* sunCodes = pending.half ? nullptr : backend.VisibilitySRV();
+			ID3D11ShaderResourceView* nullSrvs4[4]{};
 			{
-				ID3D11ShaderResourceView* srvs[3] = { pending.half ? denoiseHalfIn.srv.get() : backend.VisibilitySRV(), backend.DepthMaskSRV(), denoiseTiles.srv.get() };
+				ID3D11ShaderResourceView* srvs[4] = { pending.half ? denoiseHalfIn.srv.get() : backend.VisibilitySRV(), backend.DepthMaskSRV(), denoiseTiles.srv.get(), sunCodes };
 				ID3D11UnorderedAccessView* uav = denoiseH.uav.get();
-				context->CSSetShaderResources(0, 3, srvs);
+				context->CSSetShaderResources(0, 4, srvs);
 				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 				context->CSSetShader(hShader, nullptr, 0);
 				context->Dispatch(fx, fy, 1);
 				context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
-				context->CSSetShaderResources(0, 3, nullSrvs);
+				context->CSSetShaderResources(0, 4, nullSrvs4);
 			}
 			{
-				ID3D11ShaderResourceView* srvs[3] = { denoiseH.srv.get(), backend.DepthMaskSRV(), denoiseTiles.srv.get() };
+				ID3D11ShaderResourceView* srvs[4] = { denoiseH.srv.get(), backend.DepthMaskSRV(), denoiseTiles.srv.get(), sunCodes };
 				ID3D11UnorderedAccessView* uav = denoiseOut.uav.get();
-				context->CSSetShaderResources(0, 3, srvs);
+				context->CSSetShaderResources(0, 4, srvs);
 				context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
 				context->CSSetShader(vShader, nullptr, 0);
 				context->Dispatch(fx, fy, 1);
 				context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
-				context->CSSetShaderResources(0, 3, nullSrvs);
+				context->CSSetShaderResources(0, 4, nullSrvs4);
 			}
 			timers->End(Util::GpuBucket::RayTracingDenoiseFilter);
 		}
@@ -5044,11 +5058,29 @@ void RayTracing::FinishFrame()
 		ID3D11ShaderResourceView* srvs[8] = { mask.SRV, backend.VisibilitySRV(), backend.DepthMaskSRV(), sigmaActive ? sigmaOut.srv.get() : nullptr,
 			(combineFlags & kFlagSpatial) ? denoiseOut.srv.get() : nullptr, penumbraActive ? history4[read4].srv.get() : nullptr,
 			uniformTiles ? denoiseTiles.srv.get() : nullptr, motionSRV };
+		// (U1-3) The "fallen back" plane (u3), the mask's work size, made on first use (a failure leaves Lighting's t66 unbound: read as 0, every
+		// pixel of the area answered, as before).
+		{
+			D3D11_TEXTURE2D_DESC maskDescNow{};
+			maskTemp->GetDesc(&maskDescNow);
+			if (!sunFallback.texture || sunFallbackWidth != maskDescNow.Width || sunFallbackHeight != maskDescNow.Height) {
+				sunFallback = {};
+				sunFallbackWidth = sunFallbackHeight = 0;
+				if (CreateDenoiseTexture(this, sunFallback.texture, sunFallback.srv, sunFallback.uav, maskDescNow.Width, maskDescNow.Height, DXGI_FORMAT_R8_UNORM, "RayTracing SunFallback")) {
+					sunFallbackWidth = maskDescNow.Width;
+					sunFallbackHeight = maskDescNow.Height;
+				} else {
+					sunFallback = {};
+				}
+			}
+			ID3D11ShaderResourceView* nullPs60[1]{};
+			context->PSSetShaderResources(66, 1, nullPs60);  // a UAV write needs it unbound (bound again below)
+		}
 		ID3D11UnorderedAccessView* uavs[5] = {
 			maskTempUAV.get(),
 			writeSSS ? screenSpaceShadows->screenSpaceShadowsTexture->uav.get() : nullptr,
 			pending.debug ? debugColorUAV.get() : nullptr,
-			nullptr,
+			sunFallback.uav.get(),
 			penumbraActive ? history4[write4].uav.get() : nullptr
 		};
 		// Screen Space Shadows bound its texture to PS t45 in its own Prepass; a UAV write needs it unbound.
@@ -5074,6 +5106,12 @@ void RayTracing::FinishFrame()
 		if (writeSSS) {
 			ID3D11ShaderResourceView* sssView = screenSpaceShadows->screenSpaceShadowsTexture->srv.get();
 			context->PSSetShaderResources(45, 1, &sssView);
+		}
+		// (U1-3) The "fallen back" plane for Lighting's A1 owner of the sun (LightLimitFix.hlsli A1SunFallback, PS t66): read only while this
+		// frame's mask is Ray Tracing's (A1SunOwnerBand.y > 0, set with this pass); the view left bound on other frames is never sampled.
+		if (sunFallback.srv) {
+			ID3D11ShaderResourceView* fallbackView = sunFallback.srv.get();
+			context->PSSetShaderResources(66, 1, &fallbackView);
 		}
 		// Only the render area was written; the rest of the work texture is never read.
 		D3D11_BOX box{ 0, 0, 0, width, height, 1 };
@@ -6641,7 +6679,9 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kRemainder, DenoiseRegistry::MotionSource::kCamera);  // camera only: no motion vectors bound
 	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
 	const bool stable = pointR6ThisFrame && R6StableShared();
-	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u);
+	constexpr std::uint32_t kRemNaMarks = 16u;  // (U1-3) PointRemainderCS: DepthMask's marks for the no-answer donor search (ActorMarks)
+	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u) |
+	                            (ActorMarks() ? kRemNaMarks : 0u);
 	PointRemainderCB cb{};
 	cb.Params[0] = std::max(settings.PointLightsSize, 0.5f);
 	std::memcpy(&cb.Params[1], &flags, sizeof(float));
@@ -6672,13 +6712,15 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	context->CSSetConstantBuffers(0, 2, cbs);
 	{
 		ID3D11ShaderResourceView* srvs[3] = { backend.PointRemainderSRV(), backend.DepthMaskSRV(), history ? pointRem[a_read].srv.get() : nullptr };
-		ID3D11UnorderedAccessView* uav = pointRemScratch.uav.get();
+		// (U1-3) u1: the no-answer counter (PointRemainderCS: a pixel without an answer filled from its donor or not; nullptr: uncounted).
+		ID3D11UnorderedAccessView* uavs1[2] = { pointRemScratch.uav.get(), NaCounterUAV() };
+		ID3D11UnorderedAccessView* nullUavs1[2]{};
 		context->CSSetShaderResources(0, 3, srvs);
-		context->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+		context->CSSetUnorderedAccessViews(0, 2, uavs1, nullptr);
 		context->CSSetShader(pass1, nullptr, 0);
 		context->Dispatch(groupsX, groupsY, 1);
 		context->CSSetShaderResources(0, 3, nullSrvs);
-		context->CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+		context->CSSetUnorderedAccessViews(0, 2, nullUavs1, nullptr);
 	}
 	{
 		ID3D11ShaderResourceView* srvs[3] = { pointRemScratch.srv.get(), backend.DepthMaskSRV(), backend.PointRemainderSRV() };
@@ -6973,16 +7015,22 @@ bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11Shade
 	DenoiseTexture& main = a_effects ? pointResolvedFx : pointResolved;
 	DenoiseTexture& wide = a_effects ? pointResolvedFxWide : pointResolvedWide;
 	auto* context = globals::d3d::context;
-	ID3D11ShaderResourceView* srvs[4] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder };
+	// (U1-3) t4 - t6: the trace's raw PLVis / PLIdx and DepthMask, b0 / b1 the frame's RayTracingCB and point CB (positions, the marks flag): a pixel
+	// without an answer that took its donor's slots takes the donor's band weights (RayTracing/PointNoAnswer.hlsli, the denoiser's donor).
+	ID3D11ShaderResourceView* srvs[7] = { a_slots, a_wide, backend.PointBandSRV(), a_remainder, backend.PointVisibilitySRV(), backend.PointSourcesSRV(), backend.DepthMaskSRV() };
 	ID3D11UnorderedAccessView* uavs[2] = { main.uav.get(), a_wide ? wide.uav.get() : nullptr };
-	context->CSSetShaderResources(0, 4, srvs);
+	ID3D11Buffer* cbs[2] = { combineCB->CB(), pointDenoiseCB->CB() };
+	ID3D11Buffer* nullCbs[2]{};
+	context->CSSetConstantBuffers(0, 2, cbs);
+	context->CSSetShaderResources(0, 7, srvs);
 	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
-	ID3D11ShaderResourceView* nullSrvs[4]{};
+	ID3D11ShaderResourceView* nullSrvs[7]{};
 	ID3D11UnorderedAccessView* nullUavs[2]{};
-	context->CSSetShaderResources(0, 4, nullSrvs);
+	context->CSSetShaderResources(0, 7, nullSrvs);
 	context->CSSetUnorderedAccessViews(0, 2, nullUavs, nullptr);
+	context->CSSetConstantBuffers(0, 2, nullCbs);
 	context->CSSetShader(nullptr, nullptr, 0);
 	return true;
 }
@@ -7925,6 +7973,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	cbIn.rr = rr;
 	cbIn.lenHistory = plan.lenHistory;
 	cbIn.switchFlags = plan.switchFlags;  // (53ax) Follow Opening Softness; (53s) Extra Lights: Skip Where Unused (fixed on, S3.2)
+	cbIn.naMarks = ActorMarks();  // (U1-3) the no-answer donor search's same-surface test reads DepthMask's marks only then
 	cbIn.k = pointK;
 	cbIn.beamMask = pointBeamMask;
 	cbIn.beamTan = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
@@ -7986,6 +8035,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 		case R::kRawWide: return pointRawWide.uav.get();
 		case R::kCleanCounter: return counterUAV;
 		case R::kPv2Tel: return pv2TelUAVThisPass;
+		case R::kNaCounter: return NaCounterUAV();  // (U1-3) the no-answer fills / fall-backs (nullptr: uncounted)
 		case R::kWideTileRaw: return pointWideTileRaw.uav.get();
 		case R::kWideTileNear: return pointWideTileNear.uav.get();
 		case R::kTapPacked: return pointTapPacked.uav.get();
@@ -8657,6 +8707,96 @@ void RayTracing::ReleasePv2Tel()
 	pv2TelStagingFrame.fill(0);
 	pv2TelCursor = 0;
 	pv2TelFrame = 0;
+}
+
+ID3D11UnorderedAccessView* RayTracing::NaCounterUAV()
+{
+	constexpr UINT kWords = 8;  // NoAnswerFill.hlsli kNaWords
+	static_assert(std::tuple_size_v<decltype(naCounterValues)> == kWords);
+	if (!naCounter && !naCounterFailed) {
+		auto* device = globals::d3d::device;
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = kWords * sizeof(std::uint32_t);
+		desc.Usage = D3D11_USAGE_DEFAULT;
+		desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+		HRESULT hr = device->CreateBuffer(&desc, nullptr, naCounter.put());
+		if (SUCCEEDED(hr)) {
+			D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+			uavDesc.Format = DXGI_FORMAT_R32_TYPELESS;
+			uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+			uavDesc.Buffer.NumElements = kWords;
+			uavDesc.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+			hr = device->CreateUnorderedAccessView(naCounter.get(), &uavDesc, naCounterUAV.put());
+		}
+		D3D11_BUFFER_DESC stagingDesc{};
+		stagingDesc.ByteWidth = kWords * sizeof(std::uint32_t);
+		stagingDesc.Usage = D3D11_USAGE_STAGING;
+		stagingDesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+		for (auto& staging : naCounterStaging)
+			if (SUCCEEDED(hr))
+				hr = device->CreateBuffer(&stagingDesc, nullptr, staging.put());
+		if (FAILED(hr)) {
+			ReleaseNaCounter();
+			naCounterFailed = true;  // the passes run as before, only these counts are missing
+			logger::warn("[RayTracing] (U1-3) could not create the no-answer counter (0x{:08X}); its diagnostics stay unknown", static_cast<std::uint32_t>(hr));
+			return nullptr;
+		}
+	}
+	if (!naCounterUAV)
+		return nullptr;
+	// The first use in this frame: the last frame's words go to the read-back ring, then the buffer starts from 0 (every pass of a frame adds).
+	const std::uint32_t frame = std::max(globals::state->frameCount, 1u);
+	if (naCounterClearedFrame != frame) {
+		auto* context = globals::d3d::context;
+		if (naCounterClearedFrame != 0) {
+			const std::uint32_t slot = naCounterCursor % kPointCleanRing;
+			if (naCounterStaging[slot]) {
+				context->CopyResource(naCounterStaging[slot].get(), naCounter.get());
+				naCounterStagingFrame[slot] = naCounterClearedFrame;
+				naCounterCursor = (naCounterCursor + 1) % kPointCleanRing;
+			}
+		}
+		const UINT zero[4]{};
+		context->ClearUnorderedAccessViewUint(naCounterUAV.get(), zero);
+		naCounterClearedFrame = frame;
+	}
+	return naCounterUAV.get();
+}
+
+void RayTracing::ReadNaCounter()
+{
+	auto* context = globals::d3d::context;
+	const std::uint32_t frame = globals::state->frameCount;
+	for (std::uint32_t i = 0; i < kPointCleanRing; ++i) {
+		const std::uint32_t slot = (naCounterCursor + i) % kPointCleanRing;
+		if (naCounterStagingFrame[slot] == 0 || frame - naCounterStagingFrame[slot] < 2 || !naCounterStaging[slot])
+			continue;
+		D3D11_MAPPED_SUBRESOURCE mapped{};
+		if (context->Map(naCounterStaging[slot].get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped) != S_OK || !mapped.pData)
+			continue;
+		std::uint32_t words[8]{};
+		std::memcpy(words, mapped.pData, sizeof(words));
+		context->Unmap(naCounterStaging[slot].get(), 0);
+		for (std::size_t w = 0; w < naCounterValues.size(); ++w)
+			naCounterValues[w] = words[w];
+		naCounterValuesFrame = naCounterStagingFrame[slot];
+		naCounterStagingFrame[slot] = 0;
+		break;
+	}
+}
+
+void RayTracing::ReleaseNaCounter()
+{
+	naCounterUAV = nullptr;
+	naCounter = nullptr;
+	for (auto& staging : naCounterStaging)
+		staging = nullptr;
+	naCounterStagingFrame.fill(0);
+	naCounterCursor = 0;
+	naCounterClearedFrame = 0;
+	naCounterValues.fill(-1);
+	naCounterValuesFrame = 0;
 }
 
 bool RayTracing::R9Running() const
@@ -9842,6 +9982,8 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	const RecordViews record = late ? LateRecordViews() : CurrentRecordViews();
 	o_fill.hit = record.out;
 	o_fill.dir = record.dir;
+	o_fill.depthMask = backend.DepthMaskSRV();  // (U1-3) the band resolve's marks for a record without an answer
+	o_fill.marks = ActorMarks();
 	if (reflectDebugView == ReflectDebugView::Use && EnsureDebugColor() && debugColorUAV) {
 		o_fill.debug = debugColorUAV.get();
 		o_fill.flags |= kGapFillDebug;
@@ -11440,6 +11582,15 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		cb.Detail[3] = static_cast<float>(static_cast<std::uint32_t>(shape.broadRate) | (resolveHistory ? 4u : 0u) | (v2 ? 0u : 8u));
 		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoCheckerboard, !resolveHistory);  // (stage C, C4)
 	}
+	// (U1-3) RTAOCommon.hlsli kFlagNaMarks: DepthMask's low bits are marks (as this frame's trace read them: its kAOTraceActorMarks), for the
+	// same-surface test of a pixel without an answer (NoAnswerFill.hlsli).
+	constexpr std::uint32_t kAOFlagNaMarks = 16384u;
+	{
+		std::uint32_t aoTraceFlags = 0;
+		std::memcpy(&aoTraceFlags, &aoInput.constants.params[1], sizeof(aoTraceFlags));
+		if (aoTraceFlags & kAOTraceActorMarks)
+			cb.Size[2] |= kAOFlagNaMarks;
+	}
 	aoCB->Update(cb);
 	aoPrevCamera.valid = true;
 	aoPrevCamera.frame = frameNow;
@@ -11549,6 +11700,12 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	timers->Begin(Util::GpuBucket::RayTracingAO);
 	ID3D11Buffer* cbs[1] = { aoCB->CB() };
 	context->CSSetConstantBuffers(0, 1, cbs);
+	// (U1-3) t11 the raw trace (RTAOCommon.hlsli NaRaw: its no-answer code, where a pass's t0 is another input), t12 DepthMask (the marks) for
+	// every pass below up to the composite.
+	{
+		ID3D11ShaderResourceView* naViews[2] = { backend.AORawSRV(), backend.DepthMaskSRV() };
+		context->CSSetShaderResources(11, 2, naViews);
+	}
 	if (tileSkip) {
 		// 1b. (47r) Which 8x8 tiles were traced, then the distance (tiles) to the nearest one; t10 for every pass below.
 		const UINT tw = (width + 7) / 8, th = (height + 7) / 8;
@@ -11701,9 +11858,20 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	ID3D11SamplerState* nullSampler = nullptr;
 	context->CSSetSamplers(0, 1, &nullSampler);
 	// 4. The mix with SSGI's AO into the texture its consumers read (DeferredComposite, SSRT) for this frame.
+	{
+		// (U1-3) t13 / t14: this frame's filtered textures, read at a pixel without an answer (the history passes keep its value out of their
+		// history: RTAOCompositeCS NaFiltered / NaDetailFiltered).
+		ID3D11ShaderResourceView* naFiltered[2] = { aoFiltered.srv.get(), detail ? aoDetailFiltered.srv.get() : nullptr };
+		context->CSSetShaderResources(13, 2, naFiltered);
+	}
 	dispatch(composite, { blended->srv.get(), backend.AORawSRV(), ssgi.GetOwnAoSRV(), contact, detailBlended ? detailBlended->srv.get() : nullptr,
 							normalDebug ? aoNormalDebug.srv.get() : nullptr },
-		{ aoOut.uav.get(), debugOverlay ? debugColorUAV.get() : nullptr }, groupsX, groupsY);
+		{ aoOut.uav.get(), debugOverlay ? debugColorUAV.get() : nullptr, NaCounterUAV() }, groupsX, groupsY);  // (U1-3) u2: the no-answer counts
+	{
+		ID3D11ShaderResourceView* nullNa[2]{};
+		context->CSSetShaderResources(11, 2, nullNa);  // (U1-3)
+		context->CSSetShaderResources(13, 2, nullNa);  // (U1-3)
+	}
 	if (capture) [[unlikely]] {
 		// (50p) Capture RTAO Frames: pack this frame's channels (still under this frame's constants, b0), then record the packs and, on the first
 		// frame / after a camera move, the geometry inputs.

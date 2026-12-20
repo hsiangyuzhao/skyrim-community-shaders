@@ -12,6 +12,8 @@
 //   output = last frame's record words at q (hit / direction / surface record) -- the ray reused from this pixel's own surface point, as
 //            Band Resolve reuses a neighbour's ray -- or 0 (not traced: the consumer fills from traced neighbours or keeps the cubemap).
 // Water records (bit 10) are dropped: the water SSR pass still reads this frame's record (mirrors and water must not ghost).
+// (U1-3) A record WITHOUT AN ANSWER (0x40: TraceReflectCS could not tell the pixel's receiving surface and traced nothing) is carried as it is
+// (on the same surface test): the consumer (SSRT's band resolve) then fills it only from neighbours with its marks, as with this frame's record.
 
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"
@@ -38,6 +40,7 @@ RWTexture2D<uint> LateSurf0 : register(u2);
 RWTexture2D<uint> LateSurf1 : register(u3);
 
 static const uint kTraced = 0x80u, kWaterRecord = 0x400u;
+static const uint kNoAnswer = 0x40u;  // (U1-3) TraceReflectCS kReflectNoAnswer
 
 float3 Unproject(float2 uv, float depth, float4x4 invViewProj)
 {
@@ -91,6 +94,14 @@ float3 Unproject(float2 uv, float depth, float4x4 invViewProj)
 					dir = PrevDir[q];
 					s0 = PrevSurf0[q];
 					s1 = PrevSurf1[q];
+				}
+#if defined(HR_ONE_RULE)
+				else if (prevDepth > 0.0 && prevDepth < 1.0 && HR_Accept(length(Q - prevP), tolerance, kHRNear) && (record & 0xC0u) == kNoAnswer)
+#else
+				else if (prevDepth > 0.0 && prevDepth < 1.0 && length(Q - prevP) < tolerance && (record & 0xC0u) == kNoAnswer)
+#endif
+				{
+					w0 = kNoAnswer;  // (U1-3) no ray, no direction or surface words
 				}
 			}
 		}

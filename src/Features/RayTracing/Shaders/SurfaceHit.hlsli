@@ -15,8 +15,9 @@
 // ---- (U1-2 / U1-3) The receiving surface: THE entry of every pass that asks which traced character surface a pixel shows (the sun, the lamps and
 // their remainder, the hair pass, AO, the reflections). One probe (SurfaceHitProbe), one tolerance (RayOriginSurfaceTolerance: an error interval),
 // one footprint (RayOriginReceiverFootprint), one drawn test (SurfaceDrawn), one answer: the surface record below, valid or not, with the reason.
-// What a pass does with an invalid record is the pass's: until the no-answer step (contract U1-3) a pixel whose record is invalid for any reason
-// but kSurfNone still takes the former missed pixel's path (kRoRecvMissed, RayOriginCharTMin).
+// (U1-3) A record invalid for any reason but kSurfNone is NO ANSWER: its pass traces nothing from the pixel and writes its channel's no-answer
+// code; the pixel is a missing sample, filled from a valid neighbour on its surface or left to the channel's answer without ray tracing
+// (package/Shaders/Common/NoAnswerFill.hlsli). Never a ray with a longer TMin.
 // The hair pass's HAIR receiver (a blended card that writes no depth, found along the view ray in front of the depth surface: TraceHairCS
 // HairProbe) is not asked here: the contract's one registered second determination (U1-2's exception, left to U4 / U5).
 static const uint kSurfValid = 0u;      // the receiving surface
@@ -106,6 +107,14 @@ bool SurfaceDrawn(uint a_id, uint a_prim, float2 a_bary, float a_footprint)
 	float alpha;
 	[branch] if (info.Texture & kAlphaFallbackBit)
 	{
+		// (U1-3) The copy holds the texture at 256 x 256 (Backend's alpha copies of the textures D3D12 cannot open). Where the raster samples the
+		// texture finer than that -- its mip (the full texture's rule below) under the copy's finest, log2(TextureSize / 256) -- the copy averages
+		// the texels the raster tests one by one: a lace or a net reads as one grey there and fails the test exactly where the raster drew it (the
+		// replays' no-answer pixels on such equipment: the rejected candidate at the pixel, its copy alpha 0.2 - 0.3 under the threshold). The test
+		// cannot be decided at this pixel: the candidate is drawn, as every cut-out of the variants without RT_ALPHA (RECV_CUT_SOLID); whether it
+		// is the pixel's surface rests on the tolerance alone, as for an opaque one.
+		if (log2(info.TextureSize * footprintUV) + 0.5 < log2(max(info.TextureSize, 1.0) / 256.0))
+			return true;
 		alpha = AlphaLayers.SampleLevel(AlphaSampler, float3(uv, float(info.Texture & 0xFFFFu)), clamp(log2(256.0 * footprintUV) + 0.5, 0.0, 4.0));  // the 256 x 256 copy (5 mips)
 	}
 	else

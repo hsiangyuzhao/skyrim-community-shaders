@@ -835,7 +835,11 @@ bool VisCarrierSkip(uint a_key, uint a_owner, float a_t, float a_ownerTMax)
 
 bool RecvIsCharacter(BodyRecv r)
 {
+#if RO_SURFACE_HIT
+	return r.smooth != 0u && r.smooth != kRecvMissed && r.smooth != kRoRecvNoAnswer;  // (U1-3) a pixel without an answer has no receiver
+#else
 	return r.smooth != 0u && r.smooth != kRecvMissed;
+#endif
 }
 
 bool RecvHasHorizon(BodyRecv r)
@@ -1070,8 +1074,8 @@ static SurfacePixel g_surfPixel;
 /// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
 /// from the entry's surface record with the starts' own formulas as they were: an opaque triangle with a surface record takes the Hanika start,
 /// one without a flat start off the depth normal's side, a drawn cut-out its hit (its start is made per ray). No valid record: a world surface
-/// (kSurfNone); any other reason (a marked pixel missed, more than one surface, a version without a bound) is kRecvMissed here: until the
-/// no-answer step (contract U1-3) such a pixel keeps the former missed pixel's path (RayOriginCharTMin), exactly as before this entry.
+/// (kSurfNone), or (U1-3) NO ANSWER (kRoRecvNoAnswer: a marked pixel missed, more than one surface, a version without a bound): the kernels trace
+/// nothing from it (no TMin stands in for the missing surface).
 BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 {
 	g_visFlatN = N;
@@ -1082,7 +1086,7 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 	r.code = 0u;
 	[branch] if (!h.valid)
 	{
-		r.smooth = h.reason == kSurfNone ? 0u : kRecvMissed;
+		r.smooth = h.reason == kSurfNone ? 0u : kRoRecvNoAnswer;
 		return r;
 	}
 	const float3 dir = (h.flags & kSurfNormalProbe) != 0u ? -N : -V;  // the probe that met it
@@ -1174,7 +1178,11 @@ static const uint kTableCutSolid = 0x100u;
 	float a_perT, out float o_tHit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
-#define RL_TMIN RayOriginCharTMin(r.smooth)  // (A2) RayOrigin.hlsli
+#if RO_SURFACE_HIT
+#	define RL_TMIN RayOriginCharTMinTableOff(r.smooth)  // (contract E2) the table-off arm's missed pixel; 0 for every receiver the entry makes
+#else
+#	define RL_TMIN RayOriginCharTMin(r.smooth)  // (A2) RayOrigin.hlsli
+#endif
 #define RL_TMAX tMax
 #define RL_FLAGS RAY_FLAG_NONE
 #define RL_MASK mask

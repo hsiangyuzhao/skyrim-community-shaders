@@ -1657,6 +1657,26 @@ float4 TraceFromWater(int2 p, uint4 idx, float waterDist, uint flags, float n0, 
 // binary sample per pixel) over 3 x 3 taps at a 2-pixel stride (a 5 x 5 footprint), each tap only where it shows this surface (its distance from
 // the camera within 2 % + 4 units of P's, the history test of the denoisers). One binary ray per pixel made the gate flicker per pixel and frame
 // in sun penumbrae (a point light passing / failing it with the noise); the filtered value is this frame's data only (no history).
+#if RO_SURFACE_HIT
+// (U1-3) RayCounter words 384 - 387 (Backend kPointNoAnswerWord ..., between the coverage words and PL_NEARSKIP's kNearSkipWordBase): [384] pixels
+// of this pass without an answer, [385] the hair pass's skin receivers without one, [386] of them filled from the group, [387] fallen back.
+static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWord = 386u, kHairFallbackWord = 387u;
+#endif
+#if RO_SURFACE_HIT
+// (U1-3) The sun trace's no-answer codes (RayTracing/Common.hlsli RTSunFilled / RTSunFallback: .y 128 / 255 filled from its surface, 255 / 255
+// fallen back to the engine's mask). Neither is a sample of the gate's filter; at the pixel itself a fallen-back sun has no ray-traced answer
+// (0: no sun term, the gate skips no lamp on it), a filled one its filled value. (The coverage debug views write their class to .y on their
+// frames, read the same way here: those debug frames only.)
+bool SunNoSample(float4 a_sun)
+{
+	const float c = a_sun.y * 255.0;
+	return abs(c - 128.0) < 0.5 || c > 254.5;
+}
+float SunGateAt(float4 a_sun)
+{
+	return a_sun.y * 255.0 > 254.5 ? 0.0 : a_sun.x;
+}
+#endif
 float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 {
 	float sum = 0.0, count = 0.0;
@@ -1669,14 +1689,26 @@ float FilteredSunVisibility(int2 p, float dist, int2 maxP)
 			[branch] if (dq > 0.0 && dq < 0.999999)
 			{
 				const float distQ = length(PositionAt(q, dq));
+#if RO_SURFACE_HIT
+				const float4 sunQ = SunVisibility[q];
+				if (HR_AcceptAt(distQ - dist, dist, 0.0, kHRNear) && !SunNoSample(sunQ)) {  // (stage C) the one test; (U1-3) no code
+					sum += sunQ.x;
+					count += 1.0;
+				}
+#else
 				if (HR_AcceptAt(distQ - dist, dist, 0.0, kHRNear)) {  // (stage C) the one test
 					sum += SunVisibility[q].x;
 					count += 1.0;
 				}
+#endif
 			}
 		}
 	}
+#if RO_SURFACE_HIT
+	return count > 0.0 ? sum / count : SunGateAt(SunVisibility[p]);
+#else
 	return count > 0.0 ? sum / count : SunVisibility[p].x;
+#endif
 }
 
 // (53aj) TraceHairCS.hlsl includes this file for its helpers (PL_HAIR_PASS) and has a main of its own.
@@ -2133,14 +2165,55 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #endif
 #if RO_SURFACE_HIT
 		// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
-		// reason for an invalid record. The view model's own handling is as it was (R2).
-		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && g_surfHit.reason == kSurfMissed && PointInSphere(P, C.Spheres[0], 0.0) &&
+		// reason for an invalid record. (U1-3) The view model keeps its own handling (R2): a world pixel, traced against the other actors only;
+		// every other pixel without an answer is traced not at all (NO ANSWER, below).
+		g_viewModel = firstPerson && charTable && recv.smooth == kRoRecvNoAnswer && g_surfHit.reason == kSurfMissed && PointInSphere(P, C.Spheres[0], 0.0) &&
 		              dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
+		if (g_viewModel)
+			recv.smooth = kRoRecvWorld;
 #else
 		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
 #endif
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
+#if RO_SURFACE_HIT
+	// (U1-3) NO ANSWER: the receiving surface's entry could not tell this pixel's surface. No lamp is traced from it (no TMin stands in for the
+	// missing surface). It is written with the existing codes for "no ray-traced answer here" -- no slot, no remainder sample (Lighting goes on
+	// with the lamps' own shadows) -- marked as a pixel WITHOUT an answer in fields those codes leave unread: PLVis 0 (an empty pixel has 1) and,
+	// with the remainder, PLRem.z 1 (no sample: z unread). The D3D11 consumers fill it from a valid neighbour on its surface (PointDenoiseV2FastCS /
+	// PointDenoiseV2CS: the slots; PointRemainderCS: the remainder; package/Shaders/Common/NoAnswerFill.hlsli) or leave it to that fall-back. RayCounter
+	// word kNoAnswerWord: such pixels.
+	[branch] if (newRules && recv.smooth == kRoRecvNoAnswer)
+	{
+#	if defined(PL_DEBUG)
+		if (dbgPixelOut)
+#		if defined(RT_POLICY_RECORD3)
+			DbgPixel[p] = uint4(0x80000000u, 0u, 0u, 0u);  // no traced light here
+#		else
+			DbgPixel[p] = uint2(0x80000000u, 0u);  // no traced light here
+#		endif
+#	endif
+		PLVis[p] = 0.0;
+		PLIdx[p] = 0.0;
+		[branch] if (wide)
+			PLWide[p] = float4(0.0, 0.0, 1.0, 1.0);
+		[branch] if (remainder)
+			PLRem[p] = float4(1.0, 0.0, 1.0, 1.0);  // no remainder sample, without an answer
+		[branch] if (r6)
+			PLBand[p] = 0u;  // no slot
+		const uint unanswered = WaveActiveCountBits(true);
+		const uint emptiedNow = WaveActiveCountBits(any(prevIdx != 0u) || any(prevIdx2 != 0u));
+		if (WaveIsFirstLane()) {
+			uint previousNoAnswer;
+#	if !defined(PL_NEARSKIP)  // its larger counter copy holds per-pixel words from kNearSkipWordBase: this frame is not counted
+			RayCounter.InterlockedAdd(kNoAnswerWord * 4u, unanswered, previousNoAnswer);
+#	endif
+			if (emptiedNow > 0u)
+				RayCounter.InterlockedAdd(kChurnWord * 4u, emptiedNow, previousNoAnswer);
+		}
+		return;
+	}
+#endif
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)
 	{
 #if defined(PL_DEBUG)
@@ -2359,7 +2432,11 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	float sunGate = 0.0;
 	[branch] if (C.Sun.w > 0.0)
 	{
+#if RO_SURFACE_HIT
+		const float sunVisibility = memoryless ? FilteredSunVisibility(p, dist, maxP) : SunGateAt(SunVisibility[p]);  // (U1-3)
+#else
 		const float sunVisibility = memoryless ? FilteredSunVisibility(p, dist, maxP) : SunVisibility[p].x;
+#endif
 		const float sunTerm = C.Sun.w * saturate(dot(N, C.Sun.xyz)) * sunVisibility;
 		sunGate = sunTerm * C.Extra.z;
 		threshold = max(threshold, sunGate);

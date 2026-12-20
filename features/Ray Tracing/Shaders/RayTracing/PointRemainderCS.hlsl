@@ -34,7 +34,7 @@
 #if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
 #	include "Common/SurfaceNormal.hlsli"
 #endif
-
+#include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 cbuffer PointRemainderCB : register(b1)
 {
 	float4 RemParams;  // x emitter radius (Light Size, units), y flags (asuint), z unused, w frame (asuint)
@@ -50,6 +50,12 @@ static const uint kRemRaw = 4u;
 // same-group taps while the camera moves: the 1-sample noise went straight into the history). The temporal clamp takes NRD SIGMA's band
 // (SIGMA_TS_SIGMA_SCALE 3) instead of 1.5: with the wider spatial support the means it is built from are steady enough.
 static const uint kRemStable = 8u;
+// (U1-3) DepthMask's two low bits are this frame's marks (RayTracing::ActorMarks): the no-answer donor search's same-surface test reads them.
+// A pixel WITHOUT AN ANSWER (PointNoAnswer.hlsli PLRemNoAnswer: no sample, PLRem.z 1) takes, in pass 1, the raw sample of the nearest
+// same-surface pixel with a sample (PLNaDonor kPLNaRemainder) as its own -- in its own computation only: neighbours read Raw, where it has
+// no sample -- and reads no history; pass 2 writes it without history (the far distance bytes: next frame's distance gate fails) and keeps it
+// out of its neighbours' moments. No donor: no sample (the lamps' own shadows).
+static const uint kRemNaMarks = 16u;
 static const float kRemWeightLog2Bias = 24.0;   // RayLibFamilies.hlsli
 static const float kRemWeightLog2Range = 48.0;  // RayLibFamilies.hlsli
 static const float kRemStableSigmaScale = 3.0;  // NRD SIGMA_TS_SIGMA_SCALE
@@ -120,6 +126,7 @@ float DecodeDist(float2 a_bytes)
 Texture2D<unorm float4> Raw : register(t0);           // TracePointLightsCS PLRem
 Texture2D<unorm float4> HistRem : register(t2);       // last frame's output
 RWTexture2D<unorm float4> Scratch : register(u0);
+RWByteAddressBuffer NaCounter : register(u1);  // (U1-3) RayTracing::NaCounterUAV: kNaWordRemFilled / kNaWordRemFallback
 
 uint Pcg(uint a_v)
 {
@@ -133,7 +140,17 @@ uint Pcg(uint a_v)
 	if (any(dtid.xy >= Size.xy))
 		return;
 	const uint flags = asuint(RemParams.y);
-	const float4 raw = Raw[p];
+	float4 raw = Raw[p];
+	bool naFilled = false;  // (U1-3)
+	[branch] if (PLRemNoAnswer(raw))
+	{
+		const int2 donor = PLNaDonor(kPLNaRemainder, Raw, Raw, DepthMask, p, (flags & kRemNaMarks) != 0u);
+		naFilled = all(donor >= 0);
+		if (naFilled)
+			raw = Raw[donor];
+		uint previousNa;
+		NaCounter.InterlockedAdd((naFilled ? kNaWordRemFilled : kNaWordRemFallback) * 4u, 1u, previousNa);
+	}
 	// The remainder group's composition (TracePointLightsCS: a hash of the pixel's traced set): the ratio jumps where it changes, so only taps
 	// of the same group are averaged (as the slot denoiser averages only taps of the same source).
 	const uint group = uint(raw.z * 255.0 + 0.5);
@@ -154,7 +171,7 @@ uint Pcg(uint a_v)
 
 		// History: the camera reprojection, each bilinear tap gated by its distance (the same surface) and having had a sample itself.
 		float h = 1.0, n0 = -1.0;
-		[branch] if ((flags & kRemHistory) && !(flags & (kRemOff | kRemRaw)))
+		[branch] if ((flags & kRemHistory) && !(flags & (kRemOff | kRemRaw)) && !naFilled)  // (U1-3) a filled pixel reads no history
 		{
 #if defined(HR_ONE_RULE)
 			const float4 prevClip = HR_Reproject(P, CameraDelta.xyz, PrevViewProj);
@@ -270,7 +287,8 @@ uint Pcg(uint a_v)
 				}
 			}
 		}
-		outScratch = float4(sum / wsum, 1.0, h, n0 < 0.0 ? 0.0 : (min(n0, kLenMax) + 1.0) / 16.0);
+		// (U1-3) A filled pixel: z its donor's raw sample (the DLSS RR route's "sample as it is"), w 0 (no history).
+		outScratch = naFilled ? float4(sum / wsum, 1.0, raw.x, 0.0) : float4(sum / wsum, 1.0, h, n0 < 0.0 ? 0.0 : (min(n0, kLenMax) + 1.0) / 16.0);
 	}
 	Scratch[p] = outScratch;
 }
@@ -306,9 +324,10 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 			const float dq = abs(DepthMask[q]);
 			uint key = kRemNoKey;
 			float3 pos = 0.0;
-			[branch] if (sq.y > 0.5 && !RTIsSky(dq))
+			const float4 rawQ = Raw[q];
+			[branch] if (sq.y > 0.5 && !RTIsSky(dq) && !PLRemNoAnswer(rawQ))  // (U1-3) a filled pixel is no neighbour's sample
 			{
-				key = uint(Raw[q].z * 255.0 + 0.5);
+				key = uint(rawQ.z * 255.0 + 0.5);
 				pos = RTPosition(q, dq);
 			}
 			gsRemZ[t] = key == kRemNoKey ? 0.0 : float(key) * (1.0 / 255.0);
@@ -337,7 +356,11 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 		const float dist = length(P);
 		const float2 distBytes = EncodeDist(dist);
 		const float n0 = s.w > 0.0 ? s.w * 16.0 - 1.0 : -1.0;
-		if (flags & kRemRaw) {
+		if (PLRemNoAnswer(Raw[p])) {
+			// (U1-3) Filled in pass 1 (a sample here, its donor's): this frame alone (the RR route: the donor's raw sample), and no history -- the far
+			// distance bytes (EncodeDist's maximum, ~262000 units) fail next frame's distance gate.
+			result = (flags & kRemRaw) ? float4(s.z, 16.0 / 255.0, 1.0, 1.0) : float4(s.x, 17.0 / 255.0, 1.0, 1.0);
+		} else if (flags & kRemRaw) {
 			result = float4(Raw[p].x, 16.0 / 255.0, distBytes);
 		} else if ((flags & kRemOff) || n0 < 0.0) {
 			result = float4(s.x, 17.0 / 255.0, distBytes);  // no history: this frame's filtered mean, length 1
@@ -373,11 +396,12 @@ groupshared float gsRemZ[kRemTile * kRemTile];  // (54m) PLRem.z (the weight und
 					const int2 q = clamp(p + int2(i, j), int2(0, 0), maxP);
 					const float4 sq = Scratch[q];
 					const float dq = abs(DepthMask[q]);
-					const float zq = Raw[q].z;
+					const float4 rawQ = Raw[q];
+					const float zq = rawQ.z;
 #if defined(HR_ONE_RULE)
-					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && HR_Accept(dot(N, RTPosition(q, dq) - P), planeGate, kHRPlane))
+					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && HR_Accept(dot(N, RTPosition(q, dq) - P), planeGate, kHRPlane) && !PLRemNoAnswer(rawQ))  // (U1-3)
 #else
-					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate)
+					[branch] if (sq.y > 0.5 && RemSameGroup(flags, zq, group) && !RTIsSky(dq) && abs(dot(N, RTPosition(q, dq) - P)) <= planeGate && !PLRemNoAnswer(rawQ))  // (U1-3)
 #endif
 					{
 #endif

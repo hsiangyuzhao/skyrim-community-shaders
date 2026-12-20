@@ -4141,6 +4141,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 	float a1SunOwned = ((Permutation::PixelShaderDescriptor & Permutation::LightingFlags::DefShadow) && (Permutation::PixelShaderDescriptor & Permutation::LightingFlags::ShadowDir)) ? a1SunArea : 0.0;
+#	if defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
+	// (U1-3) Per pixel, not by the area alone: where the sun trace had no answer for this pixel's surface and no valid neighbour filled it,
+	// CombineCS fell back to the engine's own mask (its "fallen back" plane, LightLimitFix::A1SunAnswered): nothing of the sun here is a
+	// ray-traced answer, so its AO stays. A filled pixel holds a ray-traced answer.
+	[branch] if (a1SunOwned > 0.0)
+	{
+		a1SunOwned *= LightLimitFix::A1SunAnswered(uint2(input.Position.xy));
+	}
+#	endif
 
 #	if !defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
 	// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 15, default on). One estimator per receiver class instead of

@@ -1071,6 +1071,10 @@ public:
 		float roughStart = 0.30f, roughEnd = 0.65f;  // (53f) the RT weight's roughness ramp (Full Roughness Range: 2 / 3)
 		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve; (53h) kGapFillResolve* bits
 		ID3D11UnorderedAccessView* missMask = nullptr;  // (53k) Trace Only Where the Screen Missed: u7 of the march (flags kGapFillMissMask)
+		// (U1-3) A record without an answer (0x40) is filled by the band resolve only from neighbours with its DepthMask marks: this frame's
+		// DepthMask (t23 of the march and of RT Smoothing's passes, the record's pixel grid) and whether it carries the marks (ActorMarks).
+		ID3D11ShaderResourceView* depthMask = nullptr;
+		bool marks = false;
 	};
 	/// (53k) The march wrote the miss mask at this size (next frame's prep may use it).
 	void NoteMissMaskWritten(std::uint32_t a_width, std::uint32_t a_height);
@@ -1590,6 +1594,13 @@ public:
 	/// (R1 / R2) This frame's DepthMask carries the skin and actor marks for the new rules (PrepareDepthMask makes them in every path). False: its low
 	/// bits are depth bits, and no kernel may read them as marks.
 	[[nodiscard]] bool ActorMarks() const;
+	/// (U1-3) The D3D11 consumers' no-answer counters (package/Shaders/Common/NoAnswerFill.hlsli kNaWord*: the fills and fall-backs decided in
+	/// PV2, the remainder, RTAO's composite and SSRT's band resolve): one raw buffer, cleared on its first use in a frame (last frame's words are
+	/// copied for the read-back then), read back a few frames late (ReadNaCounter). nullptr: it could not be created (the passes run, uncounted).
+	ID3D11UnorderedAccessView* NaCounterUAV();
+	/// (U1-3) The newest read-back of those words (per frame; -1 = not known) and its frame (0 = none).
+	[[nodiscard]] const std::array<std::int64_t, 8>& NaCounterValues() const { return naCounterValues; }
+	[[nodiscard]] std::uint32_t NaCounterFrame() const { return naCounterValuesFrame; }
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
@@ -1762,6 +1773,10 @@ private:
 	};
 	// (45l) denoiseHalfIn: the half-resolution filter input (RG16F); denoiseH / denoiseOut are half size when denoiseIsHalf.
 	DenoiseTexture denoiseTiles, denoiseH, denoiseOut, denoiseHalfIn, history4[2];
+	// (U1-3) CombineCS's "fallen back" plane (R8, the mask's work size): 1 where the sun trace had no answer and no valid neighbour filled it
+	// (the engine's mask stands there), bound for Lighting at PS t66 (LightLimitFix.hlsli A1SunAnswered) with this frame's mask.
+	DenoiseTexture sunFallback;
+	std::uint32_t sunFallbackWidth = 0, sunFallbackHeight = 0;
 	bool denoiseIsHalf = false;
 	std::uint32_t history4Index = 0;
 	bool history4Valid = false;
@@ -2069,6 +2084,18 @@ private:
 	void Pv2TelEnd();
 	void ReadPv2Tel();
 	void ReleasePv2Tel();
+	// (U1-3) NaCounterUAV's buffer, its staging ring and the frame it was last cleared in.
+	winrt::com_ptr<ID3D11Buffer> naCounter;
+	winrt::com_ptr<ID3D11UnorderedAccessView> naCounterUAV;
+	std::array<winrt::com_ptr<ID3D11Buffer>, kPointCleanRing> naCounterStaging;
+	std::array<std::uint32_t, kPointCleanRing> naCounterStagingFrame{};
+	std::uint32_t naCounterCursor = 0;
+	std::uint32_t naCounterClearedFrame = 0;  // 0 = never used
+	bool naCounterFailed = false;
+	std::array<std::int64_t, 8> naCounterValues{ -1, -1, -1, -1, -1, -1, -1, -1 };
+	std::uint32_t naCounterValuesFrame = 0;
+	void ReadNaCounter();
+	void ReleaseNaCounter();
 	/// (R9) R9's telemetry runs: New Rules (master) and Penumbra v2 denoising the point lights this frame.
 	[[nodiscard]] bool R9Running() const;
 	void FillPv2Telemetry(Util::FrameTrace::RayTracingDetail& a_detail) const;

@@ -93,3 +93,34 @@ bool TilesFar(int2 a_lo, int2 a_hi, uint a_reach)
 			d = min(d, TileDist[int2(x, y)]);
 	return d > a_reach;
 }
+
+// ---- (U1-3, contract "character RT shadow" U1-3) NO ANSWER: TraceAOCS writes (w, 0, 117 / 255, 0) for a pixel whose receiving surface the
+// entry could not tell (no ray: a missing sample, never a valid one); w is the RT weight the pixel would have had (its distance fade).
+//   g 0: no ray-traced AO measured here (tile marks, RTAOResolveCS, the composite's old weight and debug views read it as untraced);
+//   b 117 / 255: inside the far-only gap (RawFarOnly), RawFarWeight 0: never a sample of the large-scale chain. No traced pixel writes it
+//     with a 0 (a far weight of 1 / 12 or more needs an open near segment, so a >= 2 / 255) and the far-only codes of a traced pixel are
+//     115 / 127 / 139 (+ the sheer garments' continuous far weights, again with a > 0); RTAOResolveCS's own codes come with a = 1. (An untraced
+//     pixel is (1, 0, 0.4, 1); a traced pixel with its weight rounded to 0 at the fade's end keeps its own b and a.)
+//   a 0: told apart by it (the detail filter takes no no-answer pixel as a sample: RTAOFilterCS RTAO_DETAIL).
+// It is no sample of any filter or history; its moving-occluder code (RawDynamic) is not a flag. Its value is the large-scale filter's fill
+// from its surface (NoAnswerFill.hlsli: the same DepthMask marks, besides each pass's own depth / normal gates), or with no support there
+// SSGI's AO (RTAOCompositeCS). Only the true trace (t0 of the detail pass, NaRaw t11 of the others) carries the code: the resolve's output
+// (the far input of the large-scale passes) does not.
+static const uint kFlagNaMarks = 16384u;  // (U1-3) DepthMask's two low bits are this frame's marks (RayTracing::ActorMarks)
+Texture2D<float4> NaRaw : register(t11);      // (U1-3) the raw trace (Backend AORawSRV), where a pass's t0 is another input
+Texture2D<float> NaDepthMask : register(t12); // (U1-3) the RT signed depth with the marks (Backend DepthMaskSRV)
+#include "Common/HistoryReproject.hlsli"
+#include "Common/NoAnswerFill.hlsli"
+bool RawNoAnswer(float4 a_raw)
+{
+	return a_raw.g <= 0.0 && abs(a_raw.b * 255.0 - 117.0) < 0.5 && a_raw.a <= (0.5 / 255.0);
+}
+/// The marks of the pixel a_p (NoAnswerFill.hlsli NaMarks; 0 where no marks were made this frame).
+uint AoMarks(int2 a_p)
+{
+	return NaMarks(NaDepthMask[a_p], (Size.z & kFlagNaMarks) != 0u);
+}
+// The large-scale visibility of a no-answer pixel in the filtered (R16_UNORM) textures: a fill is stored x kAoNaFillScale (at most 65534 / 65535),
+// no support as exactly 1 (65535) -- no other value reaches it. Valid pixels keep their own values. RTAOTemporalCS passes it through.
+static const float kAoNaFillScale = 65534.0 / 65535.0;
+static const float kAoNaNoSupport = 65534.5 / 65535.0;  // stored value at or above: no support (RTAOCompositeCS)

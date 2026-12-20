@@ -980,10 +980,10 @@ namespace RayTracingRT
 		alphaRanges[1].RegisterSpace = 1;
 		alphaRanges[1].OffsetInDescriptorsFromTableStart = 1;
 
-		// (50d) 64-DWORD budget: constants, TLAS t0 / t2 / t3, two tables.
-		static constexpr RootSignatureBudget kBudget{ kRootConstants, 3, 2 };
+		// (50d) 64-DWORD budget: constants, TLAS t0 / t2 / t3, two tables; (U1-3) + the counter u3 (a root UAV: 62 DWORDs).
+		static constexpr RootSignatureBudget kBudget{ kRootConstants, 4, 2 };
 		static_assert(kBudget.Dwords() <= kMaxRootSignatureDwords, "the sun trace root signature is over 64 DWORDs");
-		D3D12_ROOT_PARAMETER params[6]{};
+		D3D12_ROOT_PARAMETER params[7]{};
 		static_assert(std::extent_v<decltype(params)> == kBudget.Parameters());
 		params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 		params[0].Constants.ShaderRegister = 0;
@@ -1006,6 +1006,11 @@ namespace RayTracingRT
 		params[5].DescriptorTable.NumDescriptorRanges = 2;
 		params[5].DescriptorTable.pDescriptorRanges = alphaRanges;
 		params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		// (U1-3) The counter (TraceShadowsCS SunCounter u3: the RO_SURFACE_HIT variants' pixels without an answer, filled, fallen back), bound on
+		// every sun dispatch (sunCounter_).
+		params[6].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+		params[6].Descriptor.ShaderRegister = 3;
+		params[6].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
 		D3D12_STATIC_SAMPLER_DESC sampler{};
 		sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1564,7 +1569,7 @@ namespace RayTracingRT
 			pointNearSkip_.Reset();
 			pointNearSkipReadback_.Reset();
 			const std::uint64_t pixels = static_cast<std::uint64_t>(a_width) * a_height;
-			pointNearSkip_ = CreateBuffer((kPointCounterWords + pixels) * sizeof(std::uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+			pointNearSkip_ = CreateBuffer((kPointNearSkipBase + pixels) * sizeof(std::uint32_t), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
 			pointNearSkipReadback_ = CreateBuffer(pixels * sizeof(std::uint32_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 			if (!pointNearSkip_ || !pointNearSkipReadback_) {
 				pointNearSkip_.Reset();
@@ -2658,7 +2663,7 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
 				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
 			a_list->ResourceBarrier(2, pre);
-			a_list->CopyBufferRegion(pointNearSkip_.Get(), 0, pointCounter_.Get(), 0, sizeof(std::uint32_t) * kPointCounterWords);
+			a_list->CopyBufferRegion(pointNearSkip_.Get(), 0, pointCounter_.Get(), 0, sizeof(std::uint32_t) * kPointNearSkipBase);
 			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 				Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
 			a_list->ResourceBarrier(2, post);
@@ -2868,8 +2873,8 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER pre[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
 				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST) };
 			a_list->ResourceBarrier(2, pre);
-			a_list->CopyBufferRegion(pointCounter_.Get(), 0, pointNearSkip_.Get(), 0, sizeof(std::uint32_t) * kPointCounterWords);
-			a_list->CopyBufferRegion(pointNearSkipReadback_.Get(), 0, pointNearSkip_.Get(), sizeof(std::uint32_t) * kPointCounterWords,
+			a_list->CopyBufferRegion(pointCounter_.Get(), 0, pointNearSkip_.Get(), 0, sizeof(std::uint32_t) * kPointNearSkipBase);
+			a_list->CopyBufferRegion(pointNearSkipReadback_.Get(), 0, pointNearSkip_.Get(), sizeof(std::uint32_t) * kPointNearSkipBase,
 				sizeof(std::uint32_t) * static_cast<std::uint64_t>(pointNearSkipWidth_) * pointNearSkipHeight_);
 			D3D12_RESOURCE_BARRIER post[2] = { Transition(pointNearSkip_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
 				Transition(pointCounter_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS) };
@@ -3078,7 +3083,7 @@ namespace RayTracingRT
 			}
 		}
 		aoCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
-		aoCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+		aoCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kAOReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
 		void* mapped = nullptr;
 		if (!aoCounter_ || !aoCounterReadback_ || FAILED(aoCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
 			aoRaw_ = {};
@@ -3094,6 +3099,24 @@ namespace RayTracingRT
 		aoBytes_ = static_cast<std::uint64_t>(a_width) * a_height * (AOIs8Bit() ? 4 : 8);
 		WriteAODescriptors();
 		logger::info("[RayTracing] RTAO texture {}x{} ({})", a_width, a_height, AOIs8Bit() ? "RGBA8, dithered weight" : "RGBA16F");
+		return true;
+	}
+
+	/// (U1-3) The sun trace's counter (root UAV u3 of every sun dispatch) and its read-back (kSunReadWords per context), made once.
+	bool Backend::EnsureSunCounter()
+	{
+		if (sunCounter_ && sunCounterMapped_)
+			return true;
+		sunCounter_ = CreateBuffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, true);
+		sunCounterReadback_ = CreateBuffer(sizeof(std::uint32_t) * kSunReadWords * kContexts, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, false);
+		void* mapped = nullptr;
+		if (!sunCounter_ || !sunCounterReadback_ || FAILED(sunCounterReadback_->Map(0, nullptr, &mapped)) || !mapped) {
+			sunCounter_.Reset();
+			sunCounterReadback_.Reset();
+			return false;
+		}
+		sunCounterMapped_ = static_cast<const std::uint32_t*>(mapped);
+		sunCounterValid_ = false;
 		return true;
 	}
 
@@ -3121,6 +3144,7 @@ namespace RayTracingRT
 		for (auto& context : contexts_)
 			context.aoPending = false;
 		stats_.aoRaysPerFrame = -1;
+		stats_.aoNoAnswerPerFrame = -1;  // (U1-3)
 		stats_.lastAOGpuMs = -1.0f;
 		stats_.aoTracedLastFrame = false;
 		if (stagingHeap_ && device_) {
@@ -3336,7 +3360,7 @@ namespace RayTracingRT
 		// The ray counter's value after this frame, into this context's read-back slot.
 		D3D12_RESOURCE_BARRIER toCopy = Transition(aoCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		list->ResourceBarrier(1, &toCopy);
-		list->CopyBufferRegion(aoCounterReadback_.Get(), sizeof(std::uint32_t) * a_index, aoCounter_.Get(), 0, sizeof(std::uint32_t));
+		list->CopyBufferRegion(aoCounterReadback_.Get(), sizeof(std::uint32_t) * kAOReadWords * a_index, aoCounter_.Get(), 0, sizeof(std::uint32_t) * kAOReadWords);  // (U1-3) + word 1
 		D3D12_RESOURCE_BARRIER toUav = Transition(aoCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		list->ResourceBarrier(1, &toUav);
 		if (timestampHeap_ && timestampReadback_)
@@ -3591,6 +3615,7 @@ namespace RayTracingRT
 			context.reflectPending = false;
 		stats_.lastReflectGpuMs = -1.0f;
 		stats_.reflectPixelsPerFrame = -1;
+		stats_.reflectNoAnswerPerFrame = -1;  // (U1-3)
 		stats_.reflectTracedLastFrame = false;
 		stats_.reflectSubmittedLastFrame = false;
 		if (stagingHeap_ && device_) {
@@ -3828,7 +3853,7 @@ namespace RayTracingRT
 		D3D12_RESOURCE_BARRIER toCopy = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 		a_list->ResourceBarrier(1, &toCopy);
 		a_list->CopyBufferRegion(reflectCounterReadback_.Get(), sizeof(std::uint32_t) * kReflectReadWords * a_index, reflectCounter_.Get(), 0,
-			sizeof(std::uint32_t) * kReflectReadWords);  // (S3.1a C5) word 0 and the Count Unanswered Lights words 1 - 8
+			sizeof(std::uint32_t) * kReflectReadWords);  // (S3.1a C5) word 0 and the Count Unanswered Lights words 1 - 8; (U1-3) 9
 		D3D12_RESOURCE_BARRIER toUav = Transition(reflectCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 		a_list->ResourceBarrier(1, &toUav);
 		if (timestampHeap_ && timestampReadback_)
@@ -4362,6 +4387,13 @@ namespace RayTracingRT
 		countPointLast_ = countReflectLast_ = false;
 		hairRecorded_ = false;
 		pointRootSignature_.Reset();
+		// (U1-3)
+		if (sunCounterReadback_ && sunCounterMapped_)
+			sunCounterReadback_->Unmap(0, nullptr);
+		sunCounterMapped_ = nullptr;
+		sunCounter_.Reset();
+		sunCounterReadback_.Reset();
+		sunCounterValid_ = false;
 		// (46f)
 		if (aoCounterReadback_ && aoCounterMapped_)
 			aoCounterReadback_->Unmap(0, nullptr);
@@ -5043,6 +5075,24 @@ namespace RayTracingRT
 		CollectDebugProbe(a_index);  // (53z) a probe frame's record and pixel copies
 		CollectScopeTimestamps(a_index);  // (S3.3 C3)
 		CollectFogCounts(a_index);  // (R8 telemetry)
+		// (U1-3) The sun trace's no-answer counter (words 0 - 2 per frame since the last read).
+		if (context.sunCounterPending) {
+			context.sunCounterPending = false;
+			if (sunCounterMapped_) {
+				const std::uint32_t* words = sunCounterMapped_ + static_cast<std::size_t>(kSunReadWords) * a_index;
+				if (sunCounterValid_ && context.sunFrame > sunCounterLastFrame_) {
+					const auto frames = static_cast<std::uint32_t>(context.sunFrame - sunCounterLastFrame_);
+					stats_.sunNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[0] - sunCounterLast_[0]) / frames);
+					stats_.sunFilledPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[1] - sunCounterLast_[1]) / frames);
+					stats_.sunFallbackPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[2] - sunCounterLast_[2]) / frames);
+				}
+				if (!sunCounterValid_ || context.sunFrame > sunCounterLastFrame_) {
+					std::copy_n(words, kSunReadWords, sunCounterLast_.begin());
+					sunCounterLastFrame_ = context.sunFrame;
+					sunCounterValid_ = true;
+				}
+			}
+		}
 		// (46b) The point-light trace of this submission: its ray counter (rays per frame since the last read)
 		// and its two timestamps (read below with the others).
 		const bool pointPending = context.pointPending;
@@ -5073,6 +5123,12 @@ namespace RayTracingRT
 				stats_.azHairBudgetRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[12] - pointCounterWords_[12]) / frames);  // (53az)
 				stats_.azPointBudgetPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[13] - pointCounterWords_[13]) / frames);
 				stats_.azUnreadablePerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(words[14] - pointCounterWords_[14]) / frames);
+				// (U1-3) Pixels without an answer: the point trace's, the hair pass's skin receivers' (of them filled / fallen back).
+				auto perFrame = [&](std::uint32_t a_word) { return static_cast<std::int64_t>(static_cast<std::uint32_t>(words[a_word] - pointCounterWords_[a_word]) / frames); };
+				stats_.pointNoAnswerPerFrame = perFrame(kPointNoAnswerWord);
+				stats_.hairNoAnswerPerFrame = perFrame(kHairNoAnswerWord);
+				stats_.hairFilledPerFrame = perFrame(kHairFilledWord);
+				stats_.hairFallbackPerFrame = perFrame(kHairFallbackWord);
 				// (50f) Which trace(s) this read-back covers; a want in any of them (the undivided count) marks the newest.
 				stats_.pointCounterReadTrace = context.pointFrame;
 				stats_.pointCounterReadTraces = frames;
@@ -5117,11 +5173,15 @@ namespace RayTracingRT
 		if (context.aoPending) {
 			context.aoPending = false;
 			if (aoCounterMapped_) {
-				const std::uint32_t value = aoCounterMapped_[a_index];
-				if (aoCounterValid_ && context.aoFrame > aoCounterLastFrame_)
+				const std::uint32_t value = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index];
+				const std::uint32_t noAnswer = aoCounterMapped_[static_cast<std::size_t>(kAOReadWords) * a_index + 1u];  // (U1-3)
+				if (aoCounterValid_ && context.aoFrame > aoCounterLastFrame_) {
 					stats_.aoRaysPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(value - aoCounterLast_) / (context.aoFrame - aoCounterLastFrame_));
+					stats_.aoNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(noAnswer - aoNoAnswerLast_) / (context.aoFrame - aoCounterLastFrame_));
+				}
 				if (!aoCounterValid_ || context.aoFrame > aoCounterLastFrame_) {
 					aoCounterLast_ = value;
+					aoNoAnswerLast_ = noAnswer;
 					aoCounterLastFrame_ = context.aoFrame;
 					aoCounterValid_ = true;
 				}
@@ -5153,6 +5213,7 @@ namespace RayTracingRT
 						stats_.unansweredReflect[w] = context.reflectCounted ?
 						                                  static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[1 + w] - reflectCounterWords_[1 + w]) / (context.reflectFrame - reflectCounterLastFrame_)) :
 						                                  -1;
+					stats_.reflectNoAnswerPerFrame = static_cast<std::int64_t>(static_cast<std::uint32_t>(rwords[9] - reflectCounterWords_[9]) / (context.reflectFrame - reflectCounterLastFrame_));  // (U1-3)
 				}
 				if (!reflectCounterValid_ || context.reflectFrame > reflectCounterLastFrame_) {
 					reflectCounterLast_ = value;
@@ -6584,6 +6645,8 @@ namespace RayTracingRT
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		lap(split.publish);  // (46g)
 		sunTransmitRead_ = false;  // (A2) set below by the sun variant this frame
+		if ((a_input.sun || (a_input.charProbe && characterInstances > 0)) && !EnsureSunCounter())
+			return Fail("the sun trace's counter", E_OUTOFMEMORY);  // (U1-3) bound on every sun dispatch (root UAV u3)
 		if (a_input.sun || (a_input.charProbe && characterInstances > 0)) {  // (53p) or the character probe alone
 			traceList->SetComputeRootSignature(rootSignature_.Get());
 			// (45i) The character variants only on frames with character instances: every other frame
@@ -6608,6 +6671,7 @@ namespace RayTracingRT
 			traceList->SetComputeRoot32BitConstants(0, kRootConstants, &a_input.constants, 0);
 			traceList->SetComputeRootShaderResourceView(1, tlas_->GetGPUVirtualAddress());
 			traceList->SetComputeRootDescriptorTable(2, Offset(block, kDynSun, descriptorSize_));
+			traceList->SetComputeRootUnorderedAccessView(6, sunCounter_->GetGPUVirtualAddress());  // (U1-3)
 			if (alphaFrame) {
 				traceList->SetComputeRootShaderResourceView(3, context.alphaInfoBuffer->GetGPUVirtualAddress());
 				traceList->SetComputeRootShaderResourceView(4, alphaUv_->GetGPUVirtualAddress());
@@ -6618,6 +6682,16 @@ namespace RayTracingRT
 			if (dbgSun)
 				RecordDebugPixelBarrier(traceList, true);
 			traceList->Dispatch((a_input.renderWidth + 7) / 8, (a_input.renderHeight + 7) / 8, 1);
+			{
+				// (U1-3) The counter's words after this dispatch, into this context's read-back slot.
+				D3D12_RESOURCE_BARRIER toCopy = Transition(sunCounter_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				traceList->ResourceBarrier(1, &toCopy);
+				traceList->CopyBufferRegion(sunCounterReadback_.Get(), sizeof(std::uint32_t) * kSunReadWords * index, sunCounter_.Get(), 0, sizeof(std::uint32_t) * kSunReadWords);
+				D3D12_RESOURCE_BARRIER toUav = Transition(sunCounter_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+				traceList->ResourceBarrier(1, &toUav);
+				context.sunCounterPending = true;
+				context.sunFrame = ++sunCounterFrame_;
+			}
 			if (dbgSun) {
 				RecordDebugPixelBarrier(traceList, false);
 				const std::uint32_t view = a_input.debugTools.mode & 0xFu;

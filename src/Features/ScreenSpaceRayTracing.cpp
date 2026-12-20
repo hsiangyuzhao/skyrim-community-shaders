@@ -2905,6 +2905,8 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     std::array<ID3D11ShaderResourceView*, 4> rtSrvs = { nullptr };
     ID3D11ShaderResourceView* rtShadeSrv = nullptr;  // (48g) t18: the shaded colours of the hits (t17 stays SharedData's)
     ID3D11UnorderedAccessView* rtMissMask = nullptr;  // (53k) u7: Trace Only Where the Screen Missed
+    ID3D11ShaderResourceView* rtDepthMaskSrv = nullptr;  // (U1-3) t23: Ray Tracing's DepthMask (the marks of a record without an answer)
+    ID3D11UnorderedAccessView* rtNaCounter = nullptr;     // (U1-3) u5: Ray Tracing's no-answer counter (null: not counted)
     bool gapFill = false;
     {
         RayTracing::ReflectionGapFill fill{};
@@ -2942,6 +2944,9 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
                 ssrCBData.RTRoughStart = fill.roughStart;  // (53f)
                 ssrCBData.RTRoughEnd = fill.roughEnd;
                 ssrCBData.RTResolve = fill.resolve;
+                ssrCBData.RTMarks = fill.marks ? 1u : 0u;  // (U1-3)
+                rtDepthMaskSrv = fill.depthMask;
+                rtNaCounter = rayTracing.NaCounterUAV();
                 ssrtCB->Update(ssrCBData);
                 rtBeyondThisFrame = (fill.flags & RayTracing::kGapFillBeyond) != 0 && DistanceLimitOnChain(true);
             }
@@ -2953,6 +2958,12 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         context->CSSetShaderResources(13, (uint)rtSrvs.size(), rtSrvs.data());
     if (rtShadeSrv)
         context->CSSetShaderResources(18, 1, &rtShadeSrv);
+    // (U1-3) The band resolve's marks (t23) and the no-answer counter (u5) for RT Smoothing's pass A and the march (both declare them; the
+    // march's u0 - u2 / u3 / u7 and pass A's u3 / u4 do not touch u5).
+    if (gapFill) {
+        context->CSSetShaderResources(23, 1, &rtDepthMaskSrv);
+        context->CSSetUnorderedAccessViews(5, 1, &rtNaCounter, nullptr);
+    }
     // (53h) RT Smoothing: pass A (spatial) and pass B (temporal) with the march's bindings, then the march reads pass B's result at t19 / t20.
     // Not ready / not wanted: the Smooth bit is cleared and the march runs 53g's in-march resolve.
     bool rtSmooth = false;
@@ -3054,6 +3065,10 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     if (gapFill) {
         rtSrvs.fill(nullptr);
         context->CSSetShaderResources(13, (uint)rtSrvs.size(), rtSrvs.data());
+        ID3D11ShaderResourceView* nullDepthMask = nullptr;  // (U1-3)
+        context->CSSetShaderResources(23, 1, &nullDepthMask);
+        ID3D11UnorderedAccessView* nullNaCounter = nullptr;
+        context->CSSetUnorderedAccessViews(5, 1, &nullNaCounter, nullptr);
         if (rtShadeSrv) {
             ID3D11ShaderResourceView* nullShade = nullptr;
             context->CSSetShaderResources(18, 1, &nullShade);

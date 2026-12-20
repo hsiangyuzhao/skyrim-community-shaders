@@ -10,6 +10,7 @@
 //     yellow / black checks = the texture copy is still pending, purple = a character without material data ((48g) characters now have
 //     their texcoords and material), dim blue / grey = miss / range end; dark
 //     magenta everywhere = this frame has no surface record (materials off or not ready).
+// (U1-3) Every view: bright magenta = a pixel WITHOUT AN ANSWER (record 0x40: its receiving surface could not be told, nothing was traced).
 
 cbuffer ReflectDebugCB : register(b0)
 {
@@ -166,6 +167,8 @@ float4 AlbedoColor(uint2 p, uint type, float distance)
 		} else {
 			color = float4(lerp(float3(1.0, 0.15, 0.1), float3(0.1, 1.0, 0.2), confidence), 0.6);
 		}
+	} else if ((v & 0xC0u) == 0x40u) {
+		color = float4(1.0, 0.0, 1.0, 0.85);  // (U1-3) no answer (TraceReflectCS kReflectNoAnswer)
 	}
 	DebugColor[dtid.xy] = color;
 }

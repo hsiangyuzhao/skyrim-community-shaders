@@ -105,6 +105,11 @@ static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card
 static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 #if RO_SURFACE_HIT
+// (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a marked pixel without a traced
+// surface within the tolerance, more than one surface within it, a geometry of an older deformation version without a bound). The passes trace
+// nothing from such a pixel: it is a missing sample, filled from a valid neighbour on its surface or, without one, left to its channel's answer
+// without ray tracing (package/Shaders/Common/NoAnswerFill.hlsli). No TMin stands in for the missing surface.
+static const uint kRoRecvNoAnswer = 6u;
 // The pixel's size per unit of distance (the kernel's 1 / render height), set once in a kernel's main before the entry (RayOriginReceiverFootprint).
 static float g_roPixelPerUnit = 0.0;
 // The entry is asked where the pixel lies inside a character's bounds (camera-relative xyz, radius; 0 = none) grown by this margin: the same in
@@ -189,6 +194,12 @@ static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1
 /// The character ray's TMin. 0 for every receiver (the own triangle is excluded by its id, not by distance), except a marked pixel the probe missed:
 /// the traced mesh is known not to be the drawn one, the per-caster bias of Call of Duty: Modern Warfare (kMismatchTMin, the old character TMin).
 #define RayOriginCharTMin(a_kind) ((a_kind) == kRoRecvMissed ? kMismatchTMin : 0.0)
+#if RO_SURFACE_HIT
+/// (contract E2) The same row under the name of its only remaining producer in these variants: the switch-off arm of "New Rules: Character Table"
+/// (kRulesCharTable off: the former receiver probe, which still names a missed pixel kRoRecvMissed). With the table on the receiving surface's entry
+/// never makes that kind (a pixel without an answer is kRoRecvNoAnswer and is not traced), so this is 0 there.
+#	define RayOriginCharTMinTableOff(a_kind) RayOriginCharTMin(a_kind)
+#endif
 
 // The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes
 // without the surface records): the receiving triangle (instance, geometry, primitive), excluded from its own rays by id, and whether it is a cut-out.

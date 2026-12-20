@@ -12,10 +12,23 @@
 // measured visibility there (never "lit" for want of R).
 // The outputs are separate textures: the denoiser's history (t0 / t1 here) stays the slot's own value.
 
+#include "RayTracing/Common.hlsli"
+#include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
+cbuffer PointDenoiseCB : register(b1)
+{
+	float4 PLParams;  // z flags (asuint): kPLFlagNaMarks; the rest of PointDenoiseCB is not read here
+};
+
 Texture2D<unorm float4> SlotVis : register(t0);    // slots 0 - 3: denoised visibility (DLSS RR route: the decoded rays)
 Texture2D<unorm float4> WideVis : register(t1);    // slots 4 - 5: xy source + 1, zw visibility (null with K <= 4)
-Texture2D<uint> Band : register(t2);               // PLBand
+Texture2D<uint> BandIn : register(t2);             // PLBand ((U1-3) named apart from RayTracing/Common.hlsli's cbuffer member Band)
 Texture2D<unorm float4> Remainder : register(t3);  // PointRemainderCS output: x ratio, y byte >= 16 = a sample here
+
+// (U1-3) The trace's raw PLVis / PLIdx and DepthMask: a pixel without an answer that took its donor's slots (PointNoAnswer.hlsli, the same donor
+// as the denoiser's) takes the donor's band weights with them.
+Texture2D<unorm float4> NaVis : register(t4);
+Texture2D<unorm float4> NaIdx : register(t5);
+Texture2D<float> NaDepthMask : register(t6);
 
 RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<unorm float4> OutWide : register(u1);  // null with K <= 4
@@ -32,7 +45,8 @@ float BandWeight(uint a_band, uint a_slot)
 	if (a_id.x >= width || a_id.y >= height)
 		return;
 	const int3 p = int3(a_id.xy, 0);
-	const uint band = Band.Load(p);
+	const int2 naSrc = PLSlotSource(NaVis, NaIdx, NaDepthMask, p.xy, (asuint(PLParams.z) & kPLFlagNaMarks) != 0u);  // (U1-3) p, or its donor
+	const uint band = BandIn.Load(int3(all(naSrc >= 0) ? naSrc : p.xy, 0));
 	const float2 rem = Remainder.Load(p).xy;
 	const bool haveRem = rem.y > (15.5 / 255.0);  // PointLightShadows.hlsli's test
 	float4 v = SlotVis.Load(p);

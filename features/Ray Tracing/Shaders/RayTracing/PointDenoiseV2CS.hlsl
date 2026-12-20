@@ -61,6 +61,7 @@
 // rebuilds the slots with a history of at most 3 frames from a copy of the result (NRD history fix + anti-firefly), never wider than it.
 
 #include "RayTracing/Common.hlsli"
+#include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #endif
@@ -111,6 +112,9 @@ RWTexture2D<unorm float4> OutWide : register(u4);
 RWTexture2D<uint> OutLen : register(u5);
 RWTexture2D<unorm float4> OutRaw : register(u6);
 RWTexture2D<unorm float4> OutRawWide : register(u7);
+// (U1-3) The D3D11 no-answer counter (RayTracing::NaCounterUAV; package/Shaders/Common/NoAnswerFill.hlsli kNaWordPoint*): per pixel without
+// an answer, filled from a donor or not.
+RWByteAddressBuffer NaCounter : register(u11);
 #if defined(PL_CLEAN)
 RWByteAddressBuffer PLCleanCounter : register(u8);  // (50f) per frame: [0] pixels with a traced light, [1] moving test run, [2] moving
 #endif
@@ -807,12 +811,25 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 	g_wideNear = !wide || (flags & kPLFlagWideTiles) == 0u || WideNear[uint2(p) >> 3] != 0u;  // (53s)
 	const bool lenHistory = (flags & kPLFlagLenHistory) != 0u;
 	const bool rrMode = (flags & kPLFlagV2RR) != 0u;
-	const float4 idxRaw = PLIdx[p];
+	// (U1-3) A pixel WITHOUT AN ANSWER (RayTracing/PointNoAnswer.hlsli: the trace's marker) takes the whole raw input (ids, rays, slots 4 - 5) of
+	// its donor on the same surface as its own; it starts no history (below). No donor: it stays empty (the lamps' own shadows). Every other
+	// pixel reads its own input (src = p).
+	int2 src = p;
+	bool naFilled = false;
+	[branch] if (PLNoAnswer(PLVis[p], PLIdx[p]))
+	{
+		const int2 donor = PLNaDonor(kPLNaSlots, PLVis, PLIdx, DepthMask, p, (flags & kPLFlagNaMarks) != 0u);
+		naFilled = all(donor >= 0);
+		src = naFilled ? donor : p;
+		uint previousNa;
+		NaCounter.InterlockedAdd((naFilled ? kNaWordPointFilled : kNaWordPointFallback) * 4u, 1u, previousNa);
+	}
+	const float4 idxRaw = PLIdx[src];
 	const uint4 ids = Ids(idxRaw);
-	const float4 wideRaw = WideAt(p, flags);
+	const float4 wideRaw = WideAt(src, flags);
 	const uint4 wideIds = uint4(Ids(float4(wideRaw.xy, 0.0, 0.0)).xy, 0u, 0u);
 	const float depth = abs(DepthMask[p]);
-	const float4 raw = PLVis[p];
+	const float4 raw = PLVis[src];
 	float4 result = 1.0;
 	float2 wideResult = 1.0;
 	float4 len = 0.0;
@@ -1047,6 +1064,13 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 		}
 	}
 
+	// (U1-3) A filled pixel starts no history: no distance (next frame's history taps need hd > 0) and length 0.
+	[branch] if (naFilled)
+	{
+		dist = -1.0;
+		len = 0.0;
+		wideLen = 0.0;
+	}
 	OutVis[p] = saturate(result);
 	OutIdx[p] = idxRaw;
 	OutDist[p] = dist;

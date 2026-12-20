@@ -871,6 +871,16 @@ groupshared float gsDist[64];
 // (45l) The traced result per pixel (-1 = not traced this frame) and its blocker distance, for the pattern fill.
 groupshared float gsVis[64];
 groupshared float gsT[64];
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+// (U1-3) A pixel without an answer (the receiving surface's entry could not tell its surface) is not traced: it is filled from the valid
+// pixels of its group on its surface (package/Shaders/Common/NoAnswerFill.hlsli: the one same-surface test) or falls back to the engine's
+// mask. Per pixel: its receiving surface's identity (NaIdentity: x key, y geometry) and its DepthMask marks (z).
+#	include "../../../../package/Shaders/Common/NoAnswerFill.hlsli"
+groupshared uint3 gsNa[64];
+// The counter (Backend sunCounter_, root UAV u3): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back (monotonic).
+RWByteAddressBuffer SunCounter : register(u3);
+static const uint kNaFilled = 1u, kNaFallback = 2u;
+#endif
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint gi : SV_GroupIndex)
 {
@@ -918,6 +928,9 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS)
 	bool newRules = false, charTable = false, nearCut = false, viewModel = false;  // (R1 / R2)
 #	if RO_SURFACE_HIT
+	bool noAnswer = false;  // (U1-3) the receiving surface's entry could not tell this pixel's surface: no ray
+	uint naState = 0u;      // (U1-3) for such a pixel: kNaFilled from its group, or kNaFallback
+	float naVis = 1.0, naT = 0.0;
 	g_surfHit = SurfaceHitNone();
 	g_roPixelPerUnit = C.RenderSize.w;
 #	endif
@@ -1081,9 +1094,13 @@ groupshared float gsT[64];
 			// The view model sits in the camera: inside the player's own bounds.
 #	if RO_SURFACE_HIT
 			// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
-			// reason for an invalid record. The view model's own handling is as it was (R2).
-			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && g_surfHit.reason == kSurfMissed && CharSphereContains(P, C.Spheres[0]) &&
+			// reason for an invalid record. (U1-3) The view model keeps its own handling (R2): a world pixel, traced against the other actors only;
+			// every other pixel without an answer is traced not at all (NO ANSWER, below).
+			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRoRecvNoAnswer && g_surfHit.reason == kSurfMissed && CharSphereContains(P, C.Spheres[0]) &&
 			            dist < kRoFirstPersonNear;
+			if (viewModel)
+				g_sunRecv.smooth = kRoRecvWorld;
+			noAnswer = g_sunRecv.smooth == kRoRecvNoAnswer;
 #	else
 			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 #	endif
@@ -1252,8 +1269,16 @@ groupshared float gsT[64];
 		}
 
 		skipped = ((flags & kFlagSkipShadowed) && dm < 0.0) || (flags & kFlagSunOff) != 0u;  // (53p) kFlagSunOff: the probe only
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+		// (U1-3) A pixel without an answer is no sample: neither traced nor filled by the pattern (its neighbours' answers are not its own); it is
+		// filled below from its surface or falls back. Skipped (the engine's mask is 0 there): that answer stands, as for every pixel.
+		noAnswer = noAnswer && !skipped;
+		filled = !skipped && !active && !noAnswer;
+		[branch] if (!skipped && active && !noAnswer)
+#else
 		filled = !skipped && !active;
 		[branch] if (!skipped && active)
+#endif
 		{
 			traced = true;
 			origin = SunOrigin(P, N, bias, L);  // (53ay) the smooth start on a character receiver
@@ -1390,6 +1415,10 @@ groupshared float gsT[64];
 	// (45l) Second exchange: this frame's traced results, for the pixels the pattern left out.
 	gsVis[gi] = traced ? 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u)) : -1.0;  // (R3 / R4) + the cut-outs' share
 	gsT[gi] = tBlocker;
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+	// (U1-3) This pixel as a donor: its receiving surface (the entry's record: a valid character surface, else a world surface) and its marks.
+	gsNa[gi] = uint3(NaIdentity(g_surfHit.valid, g_surfHit.surface, g_surfHit.geom), NaMarks(dm, (g_visAy & kRulesMarks) != 0u));
+#endif
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (filled)
 	{
@@ -1468,6 +1497,70 @@ groupshared float gsT[64];
 		if (filled)
 			filledVis = sum / weights;
 	}
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+	// (U1-3) NO ANSWER: a missing sample, filled from this frame's traced pixels of the group on the same surface (NoAnswerFill.hlsli: the same
+	// marks, depth continuity by the group fill's own row kHRRtFill, and only the NEAREST donor's receiving surface), ring by ring outwards: the
+	// first ring holding a donor gives the distance-weighted average of its donors of that surface (the pattern fill's weights). A filled value is
+	// never a donor (gsVis holds traced pixels only). No donor in the group: the engine's mask (kNaFallback).
+	[branch] if (noAnswer)
+	{
+		const uint marks = gsNa[gi].z;
+		const float tol = HR_Tolerance(dist, 0.0, kHRRtFill);
+		float sum = 0.0, weights = 0.0, tSum = 0.0, tWeights = 0.0;
+		[loop] for (int ring = 1; ring <= kNaFillRings; ++ring)
+		{
+			int nearest = 1000;
+			uint2 identity = 0u;
+			[loop] for (int oy = -ring; oy <= ring; ++oy) {
+				[loop] for (int ox = -ring; ox <= ring; ++ox) {
+					const int2 g = int2(gtid.xy) + int2(ox, oy);
+					if (max(abs(ox), abs(oy)) != ring || any(g < 0) || any(g >= 8))
+						continue;
+					const uint k = g.y * 8 + g.x;
+					if (gsVis[k] < 0.0 || !NaSameSurface(marks, gsNa[k].z, dist, gsDist[k], kHRRtFill))
+						continue;
+					if (abs(ox) + abs(oy) < nearest) {
+						nearest = abs(ox) + abs(oy);
+						identity = gsNa[k].xy;
+					}
+				}
+			}
+			if (nearest == 1000)
+				continue;
+			[loop] for (int qy = -ring; qy <= ring; ++qy) {
+				[loop] for (int qx = -ring; qx <= ring; ++qx) {
+					const int2 g = int2(gtid.xy) + int2(qx, qy);
+					if (max(abs(qx), abs(qy)) != ring || any(g < 0) || any(g >= 8))
+						continue;
+					const uint k = g.y * 8 + g.x;
+					if (gsVis[k] < 0.0 || !NaSameSurface(marks, gsNa[k].z, dist, gsDist[k], kHRRtFill) || !NaSameIdentity(gsNa[k].xy, identity))
+						continue;
+					const float w = HR_EdgeWeight(gsDist[k] - dist, tol) / float(abs(qx) + abs(qy));
+					sum += gsVis[k] * w;
+					weights += w;
+					if (gsT[k] > 0.0) {
+						tSum += gsT[k] * w;
+						tWeights += w;
+					}
+				}
+			}
+			break;
+		}
+		naState = weights > 0.0 ? kNaFilled : kNaFallback;
+		naVis = weights > 0.0 ? sum / weights : 1.0;
+		naT = tWeights > 0.0 ? tSum / tWeights : 0.0;
+	}
+	{
+		const uint naCount = WaveActiveCountBits(noAnswer);
+		const uint naFilledCount = WaveActiveCountBits(naState == kNaFilled);
+		if (WaveIsFirstLane() && naCount > 0u) {
+			uint previousNa;
+			SunCounter.InterlockedAdd(0u, naCount, previousNa);
+			SunCounter.InterlockedAdd(4u, naFilledCount, previousNa);
+			SunCounter.InterlockedAdd(8u, naCount - naFilledCount, previousNa);
+		}
+	}
+#endif
 
 	// (45k) Mask dilation by one pixel inside the group: a silhouette pixel the probe missed (thin
 	// posts, trims) is a traced surface when a traced neighbour lies at about the same distance.
@@ -1586,6 +1679,20 @@ groupshared float gsT[64];
 		Output[p] = float4(1.0, 0.0, 0.0, 0.0);
 		return;
 	}
+#if defined(RT_CHARACTERS) && RO_SURFACE_HIT
+	// (U1-3) NO ANSWER (RayTracing/Common.hlsli RTSunCode): .y 128 / 255 filled from the group (.x the filled value, .z its blocker distance), 255 / 255
+	// fallen back (.x 1: a reader that only takes the minimum with the engine's mask keeps the engine's). No filter or history takes either as a
+	// sample (CombineCS and the denoisers). The coverage debug views own .y while they run (Common.hlsli kFlagSunCodes is clear then).
+	[branch] if (noAnswer)
+	{
+		const bool naFilledHere = naState == kNaFilled;
+		float naZ = hitDelta;
+		if (blockerDist)
+			naZ = (naFilledHere && naT > 0.0) ? max(sqrt(saturate(naT / kBlockerRange)), 1.0 / 255.0) : 0.0;
+		Output[p] = float4(naFilledHere ? naVis : 1.0, (flags & kFlagCoverage) != 0u ? coverage : (naFilledHere ? 128.0 / 255.0 : 1.0), naZ, float(outFlags) / 255.0);
+		return;
+	}
+#endif
 	if (!traced && !filled) {
 		// Engine mask already 0 (skipped): min() keeps it.
 		Output[p] = float4(0.0, coverage, hitDelta, float(outFlags) / 255.0);

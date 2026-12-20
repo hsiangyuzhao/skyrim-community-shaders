@@ -548,6 +548,11 @@ float3 ImportanceSampleGGX(float2 E, float a2)
 ByteAddressBuffer CharSurface : register(t10);
 ByteAddressBuffer CharSurfaceTable : register(t11);
 #	include "SurfaceHit.hlsli"
+// (U1-3) NO ANSWER: the record of a pixel whose receiving surface the entry could not tell. Nothing is traced from it (kTraced clear: every
+// reader goes on with its own reflection, as for a pixel this pass did not trace); the consumers tell it from 0 (SSRT's band resolve fills it
+// from neighbours on its surface only: package/Shaders/Common/NoAnswerFill.hlsli). RayCounter word [9]: such pixels (Backend reflectNoAnswerPerFrame).
+static const uint kReflectNoAnswer = 0x40u;
+static const uint kReflectNoAnswerWord = 9u;
 #endif
 #if defined(RT_NEW_RULES)
 // (A2, kFlagOneStart) The flat receiver probe (RayLibFilters.inl RL_F_FLAT_RECEIVER, shared with TraceAOCS): of the character surfaces within a_tol
@@ -675,6 +680,9 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 	const uint flags = asuint(C.Params.y);
 	uint result = 0u;
 	uint traced = 0u;
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+	bool reflectNoAnswer = false;  // (U1-3)
+#endif
 	[branch] if (inside)
 	{
 		const float depth = abs(DepthMask[p]);
@@ -795,6 +803,30 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			}
 			const bool shortened = tMax < fullRange * 0.999 && (!water || (flags & kFlagRangeLimit));  // water: 53j never shortened
 			const float footprint = dist * 2.0 * C.RenderSize.w;
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, where the character table's arm below takes its
+			// receiver (the same condition: One Start, the new start, a land pixel, characters, the table, inside a character's bounds; with the
+			// table on and no water "characters" is kFlagCharacters alone): a pixel without an answer traces nothing. The view model (R2, its own
+			// handling: the marks, first person, near, its ray through the player's bounds) whose surface the entry missed (kSurfMissed, the entry's
+			// verdict alone) is a world pixel, as before.
+			const bool naViewModel = (flags & kFlagCharTable) != 0u && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) &&
+			                         (asuint(DepthMask[p]) & 3u) != 0u && SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);
+			const bool naAsked = (flags & kFlagOneStart) != 0u && (flags & kFlagRayStart) != 0u && !water && (flags & kFlagCharacters) != 0u && (flags & kFlagCharTable) != 0u &&
+			                     (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1]));
+			SurfaceHit naHit = SurfaceHitNone();
+			[branch] if (naAsked)
+			{
+				g_roPixelPerUnit = C.RenderSize.w;
+				SurfaceProbeNotes notes;
+				uint recvRays = 0u;
+				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
+				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks, marked, 0.0, notes,
+					recvRays);  // the pixel as every pass sees it
+			}
+			reflectNoAnswer = naAsked && !naHit.valid && naHit.reason != kSurfNone && !(naViewModel && naHit.reason == kSurfMissed);
+			[branch] if (!reflectNoAnswer)
+			{
+#endif
 			uint type = kHitMiss;
 			float tHit = tMax;
 			const uint sceneMask = kSceneMask | ((flags & kFlagTerrain) ? kTerrainMask : 0u);
@@ -808,8 +840,12 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			// camera (it sits inside the body); water rays start on the water.
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+			const bool viewModel = naViewModel;  // (U1-3) computed once above (the entry is asked before any ray)
+#else
 			const bool viewModel = charTable && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
 			                       SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);  // the view model sits in the camera: inside the player's bounds
+#endif
 			const uint characterMask = (noPlayer || viewModel) ? kNpcMask : kCharacterMasks;
 			const bool characters = (flags & kFlagCharacters) && (water || charTable || !((flags & kFlagFirstPerson) && dist < kRoFirstPersonNear));
 			// (R1) A land pixel that may lie on a character keeps the old start and TMin for the character query.
@@ -825,25 +861,19 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
 			uint3 recvId = 0xFFFFFFFFu;
 #	if RO_SURFACE_HIT
-			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from (asked
-			// inside the same bounds, with the receiver's own mask: the hidden first-person body is never one). An invalid record of anything but
-			// a world pixel keeps the former missed pixel's TMin until the no-answer step (contract U1-3). Table off: the former probe below, as
-			// it was (contract E2).
-			[branch] if ((flags & kFlagOneStart) != 0u && (flags & kFlagRayStart) != 0u && !water && characters && charTable &&
-						 (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1])))
+			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt, asked above before any ray): the same surface the sun and
+			// the lamps start from (asked inside the same bounds, with the receiver's own mask: the hidden first-person body is never one).
+			// (U1-3) A pixel without an answer never comes here (it traced nothing); the view model (R2) is a world pixel: no TMin stands in for a
+			// missing surface. Table off: the former probe below, as it was (contract E2).
+			[branch] if (naAsked)
 			{
 				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-				const float keepTracedErr = g_roTracedErr;  // the entry reads the pixel's traced bound from the table's static; this pass's own value is kept
+				const float keepTracedErr = g_roTracedErr;  // the start takes the pixel's traced bound; this pass's own value is kept
 				g_roTracedErr = RayOriginTracedError(dist);
-				g_roPixelPerUnit = C.RenderSize.w;
-				SurfaceProbeNotes notes;
-				uint recvRays = 0u;
-				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
-				const SurfaceHit h = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks, marked, 0.0, notes,
-					recvRays);  // the pixel as every pass sees it
+				const SurfaceHit h = naHit;
 				charOriginA = h.valid ? RayOriginProbeHit(h.position, Ng, g_roTracedErr) : origin;  // the flat start, as it was
 				g_roTracedErr = keepTracedErr;
-				charTMinA = RayOriginCharTMin(h.valid ? kRoRecvFlat : (h.reason != kSurfNone ? kRoRecvMissed : kRoRecvWorld));
+				charTMinA = RayOriginCharTMin(h.valid ? kRoRecvFlat : kRoRecvWorld);
 				recvId = h.valid ? uint3(h.inst, h.geom, h.prim) : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 			}
 			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters && !charTable)
@@ -1000,6 +1030,13 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			ReflectSurf0[p] = surf0;
 			ReflectSurf1[p] = surf1;
 #endif
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+			}
+			else
+			{
+				result = kReflectNoAnswer;  // (U1-3) no ray: the record says the receiving surface is not known
+			}
+#endif
 		}
 		ReflectOut[p] = result;
 	}
@@ -1008,4 +1045,11 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveTraced, previous);
 	}
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+	const uint waveNoAnswer = WaveActiveCountBits(reflectNoAnswer);  // (U1-3) the diagnostics' count
+	if (WaveIsFirstLane() && waveNoAnswer > 0u) {
+		uint previousNoAnswer;
+		RayCounter.InterlockedAdd(kReflectNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
+	}
+#endif
 }

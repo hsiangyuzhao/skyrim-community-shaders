@@ -60,6 +60,7 @@ namespace PointV2Plan
 		kStats,    // b90edf9c6 only (Count Filter Work's counter, removed in S3.2 C6): the oracle
 		kWideMip,  // b90edf9c6 only (Half-Resolution Wide Filter): the oracle
 		kPv2Tel,   // (R9 telemetry) PointDenoiseV2StabCS PL_TEL's 16-word counter (u4)
+		kNaCounter,  // (U1-3) RayTracing::NaCounterUAV: the no-answer fills / fall-backs of the main pass (u11)
 		kCount
 	};
 
@@ -323,6 +324,9 @@ namespace PointV2Plan
 				m.uav[10] = Res::kRadius;
 				m.uavCount = 11;
 			}
+			// (U1-3) u11: the no-answer counter (RayTracing/PointNoAnswer.hlsli: a pixel without an answer filled from its donor or not).
+			m.uav[11] = Res::kNaCounter;
+			m.uavCount = 12;
 			m.setCB = true;
 			p.passes.push_back(m);
 		}
@@ -343,6 +347,9 @@ namespace PointV2Plan
 				s.srv[7] = Res::kRadius;  // (R9) the moving bit
 				s.srvCount = 8;
 			}
+			// (U1-3) t8: the trace's raw PLVis (RayTracing/PointNoAnswer.hlsli: a pixel without an answer takes its donor's slots).
+			s.srv[8] = Res::kPLVis;
+			s.srvCount = 9;
 			s.uav[0] = Res::kSpatial;
 			s.uav[1] = Res::kLenWrite;
 			s.uav[2] = a_in.wide ? Res::kSpatialWide : Res::kNone;
@@ -364,7 +371,8 @@ namespace PointV2Plan
 			f.srv[3] = Res::kLenWrite;
 			f.srv[4] = a_in.wide ? Res::kSpatialWide : Res::kNone;
 			f.srv[5] = Res::kRadius;
-			f.srvCount = 6;
+			f.srv[6] = Res::kPLVis;  // (U1-3) the trace's raw PLVis: a pixel without an answer is no sample (RayTracing/PointNoAnswer.hlsli)
+			f.srvCount = 7;
 			f.uav[0] = Res::kVisWrite;
 			f.uav[1] = Res::kNone;  // (S3.2 C6) was Count Filter Work's counter
 			f.uav[2] = a_in.wide ? Res::kWideWrite : Res::kNone;

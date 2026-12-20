@@ -40,6 +40,7 @@
 //   (tools/plreplay plsoft); -0.12 ms at 1080p (worst moving case), -23 %.
 
 #include "RayTracing/Common.hlsli"
+#include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 #endif
@@ -64,6 +65,9 @@ RWTexture2D<unorm float4> OutVis : register(u0);
 RWTexture2D<uint> OutLen : register(u1);
 RWTexture2D<unorm float4> OutWide : register(u2);
 RWTexture2D<unorm float4> DebugColor : register(u3);
+// (U1-3) The trace's raw PLVis (t1 is its raw PLIdx): a pixel without an answer takes its donor's slots as its own (PointNoAnswer.hlsli, the
+// same donor PointDenoiseV2FastCS took); its neighbours read the raw ids, where it is empty (never their sample).
+Texture2D<unorm float4> NaVis : register(t8);
 
 static const uint kPLFlagDebug = 2u;
 static const uint kPLFlagWide = 32u;
@@ -169,8 +173,10 @@ void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
 	GroupMemoryBarrierWithGroupSync();
 	if (any(dtid.xy >= Size.xy))
 		return;
-	const uint4 ids = Ids(PLIdx[p]);
-	const float4 wideRaw = wide ? PLWide[p] : float4(0.0, 0.0, 1.0, 1.0);
+	const int2 naSrc = PLSlotSource(NaVis, PLIdx, DepthMask, p, (flags & kPLFlagNaMarks) != 0u);  // (U1-3) p, or its donor
+	const int2 src = all(naSrc >= 0) ? naSrc : p;
+	const uint4 ids = Ids(PLIdx[src]);
+	const float4 wideRaw = wide ? PLWide[src] : float4(0.0, 0.0, 1.0, 1.0);
 	const uint2 wideIds = wide ? Ids(wideRaw.xyxy).xy : uint2(0u, 0u);
 	const uint code = OutLen[p];
 	float result[6] = { 1.0, 1.0, 1.0, 1.0, 1.0, 1.0 };

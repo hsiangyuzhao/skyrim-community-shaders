@@ -24,6 +24,12 @@ Texture2D<unorm float> DetailAO : register(t4); // (46t) filtered (and history-b
 Texture2D<unorm float4> NormalDebug : register(t5);  // (47k) AONormalPrepCS's Smooth Normals debug view (kFlagNormalDebug)
 RWTexture2D<unorm float> Output : register(u0);
 RWTexture2D<unorm float4> Debug : register(u1);
+// (U1-3) RayTracing::NaCounterUAV (NoAnswerFill.hlsli kNaWordAoFilled / kNaWordAoFallback; a null view when it could not be made: no count).
+RWByteAddressBuffer NaCounter : register(u2);
+// (U1-3) This frame's filtered textures, read at a pixel without an answer: the history passes keep its own value out of their history (they
+// store its reprojected history there, or its valid neighbours'), so its value for this frame is the filter's.
+Texture2D<unorm float> NaFiltered : register(t13);        // the large-scale filter's output (aoFiltered)
+Texture2D<unorm float> NaDetailFiltered : register(t14);  // the detail filter's output (aoDetailFiltered; kFlagDetail)
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID) {
 	if (any(dtid.xy >= Size.xy))
@@ -31,7 +37,20 @@ RWTexture2D<unorm float4> Debug : register(u1);
 	const int2 p = int2(dtid.xy);
 	const float ssgiOcclusion = saturate(SsgiAo[p]);
 	const float4 raw = Raw[p];
-	const float weight = saturate(raw.g * Params.w);
+	// (U1-3) A pixel without an answer (RTAOCommon.hlsli RawNoAnswer): the large-scale filter filled it from its surface (its value is stored
+	// x kAoNaFillScale) -- then it is composited as a traced pixel with the RT weight it would have had (raw.r) --, or found no support there
+	// (kAoNaNoSupport, also every group the filters or the history pass skipped): SSGI's AO, the answer without ray tracing. Each counted.
+	const bool noAnswer = RawNoAnswer(raw);
+	bool naFilled = false;
+	[branch] if (noAnswer)
+	{
+		const float naLarge = NaFiltered[p];
+		naFilled = naLarge < kAoNaNoSupport;
+		uint previousNa;
+		NaCounter.InterlockedAdd((naFilled ? kNaWordAoFilled : kNaWordAoFallback) * 4u, 1u, previousNa);
+	}
+	// No support: weight 0 = SSGI's AO exactly (lerp(x, y, 0) = x; with Filter Only Where Traced the early-out below).
+	const float weight = noAnswer ? (naFilled ? saturate(raw.r * Params.w) : 0.0) : saturate(raw.g * Params.w);
 	// (47r) RTAO: Filter Only Where Traced: not traced = SSGI's AO exactly (lerp(x, y, 0) = x); the filtered textures are not read (the
 	// filter skipped most such pixels). Not with a debug view (the flag is off then).
 	[branch] if ((Size.z & kFlagTileSkip) && !(weight > 0.0))
@@ -39,9 +58,9 @@ RWTexture2D<unorm float4> Debug : register(u1);
 		Output[p] = ssgiOcclusion;
 		return;
 	}
-	const float largeVis = 1.0 - saturate((1.0 - RTAO[p]) * Params.x);
+	const float largeVis = 1.0 - saturate((1.0 - (noAnswer ? saturate(NaFiltered[p] / kAoNaFillScale) : RTAO[p])) * Params.x);
 	const bool detail = (Size.z & kFlagDetail) != 0;
-	const float detailVis = detail ? 1.0 - saturate((1.0 - DetailAO[p]) * Detail.x) : 1.0;
+	const float detailVis = detail ? 1.0 - saturate((1.0 - (noAnswer ? NaDetailFiltered[p] : DetailAO[p])) * Detail.x) : 1.0;
 	const float rtVis = largeVis * detailVis;
 	float mixed;
 	[branch] if (Size.z & kFlagDarker)

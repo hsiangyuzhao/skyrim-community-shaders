@@ -188,7 +188,7 @@ bool SameSurface(float a_centreInv, float a_predictedInv, float a_tapZ, float3 a
 			const float d = DepthTexture[q];
 			g_z[slot] = (d > 0.0 && d < 1.0) ? LinearDepth(d) : 0.0;
 			g_n[slot] = float3(GBuffer::DecodeNormal(NormalRoughness[q].xy));
-			g_dyn[slot] = RawDynamic(raw.b) ? 1u : 0u;  // (53c) any range (the far-only code included)
+			g_dyn[slot] = (RawDynamic(raw.b) && !RawNoAnswer(raw)) ? 1u : 0u;  // (53c) any range (the far-only code included); (U1-3) a no-answer code is no flag
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();

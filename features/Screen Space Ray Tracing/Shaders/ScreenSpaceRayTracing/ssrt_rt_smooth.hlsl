@@ -158,6 +158,10 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 		}
 		result = float4(color, weight);
 		normHit = lerp(1.0, distance > 0.0 ? REBLUR_FrontEnd_GetNormHitDist(distance, SSRT_NRDViewZ(s.depth), SSRT_NRDHitDistParams(), s.rawRoughness) : 1.0, share);
+		// (U1-3) A pixel without an answer (record 0x40): filled by the gather from its surface (its marks), or no RT colour. Counted here, where
+		// RT Smoothing decides (the march reads pass B's result and does not count again).
+		[branch] if (SSRT_RTNoAnswer(p))
+			SSRT_RTNaCount(weight > 0.0);
 	}
 	RTSmoothOutColor[p] = result;
 	RTSmoothOutAux[p] = RTSmoothPackAux(distance, normHit);
@@ -187,18 +191,21 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 		{
 			[unroll] for (int dx = -1; dx <= 1; ++dx)
 			{
-				const float4 a = RTSmoothColor[clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ)];
-				const float4 b = RTSmoothColor[clamp(int2(p) + 2 * int2(dx, dy), int2(0, 0), maxQ)];
-				wMin = min(wMin, a.a);
-				wMax = max(wMax, a.a);
-				[branch] if (b.a > 1e-3)
+				const int2 qa = clamp(int2(p) + int2(dx, dy), int2(0, 0), maxQ), qb = clamp(int2(p) + 2 * int2(dx, dy), int2(0, 0), maxQ);
+				const float4 a = RTSmoothColor[qa];
+				const float4 b = RTSmoothColor[qb];
+				// (U1-3) A pixel without an answer holds a filled value: never a sample of its neighbours' clamp box, weight range or reference.
+				const bool naA = SSRT_RTNoAnswer(uint2(qa)), naB = SSRT_RTNoAnswer(uint2(qb));
+				wMin = naA ? wMin : min(wMin, a.a);
+				wMax = naA ? wMax : max(wMax, a.a);
+				[branch] if (b.a > 1e-3 && !naB)
 				{
 					const float3 y = Color::RGBToYCoCg(b.rgb);
 					m1 += y;
 					m2 += y * y;
 					n += 1.0;
 				}
-				[flatten] if ((dx != 0 || dy != 0) && a.a > 1e-3)
+				[flatten] if ((dx != 0 || dy != 0) && a.a > 1e-3 && !naA)
 				{
 					lumOthers += Color::RGBToLuminance(a.rgb);
 					nOthers += 1.0;
@@ -234,7 +241,9 @@ bool RTSmoothHistory(RTSmoothPixel a_s, uint2 a_screenSize, out float4 o_color, 
 		}
 	}
 	RTSmoothOutColor[p] = result;
-	RTSmoothOutAux[p] = uint2(RTSmoothPackAux(distance, normHit), f32tof16(min(viewZ, 65000.0)) | (RTSmoothOctEncode6(s.normalWS) << 16) | (uint(s.valid ? N : 0.0) << 28));
+	// (U1-3) A pixel without an answer (a filled value) starts no history: N 0 (RTSmoothHistory takes N >= 1 only).
+	RTSmoothOutAux[p] = uint2(RTSmoothPackAux(distance, normHit), f32tof16(min(viewZ, 65000.0)) | (RTSmoothOctEncode6(s.normalWS) << 16) |
+	                                                                (uint((s.valid && !SSRT_RTNoAnswer(p)) ? N : 0.0) << 28));
 }
 #	endif
 #else

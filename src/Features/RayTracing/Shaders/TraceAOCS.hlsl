@@ -499,6 +499,9 @@ uint2 SwizzledGroup(uint2 a_group)
 	float4 bentResult = float4(0.5, 0.5, 0.5, 0.0);  // (49a) kFlagBent: not traced
 	float capT = -1.0;   // (50p) kFlagCaptureHit: the recorded blocker distance (-1 = the pixel was not traced)
 	uint capBits = 0u;
+#if RO_SURFACE_HIT
+	uint aoNoAnswerPixels = 0u;  // (U1-3) this pixel had no answer (RayCounter word 1)
+#endif
 	[branch] if (depth < 0.999999 && depth > 0.0)
 	{
 		const float3 P = PositionAt(p, depth);
@@ -648,10 +651,10 @@ uint2 SwizzledGroup(uint2 a_group)
 			g_roTracedErr = RayOriginTracedError(dist);
 			const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
 #if RO_SURFACE_HIT
-			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from. An
-			// invalid record of anything but a world pixel keeps the former missed pixel's TMin until the no-answer step (contract U1-3). Table
-			// off: the former probe below, as it was (contract E2).
-			bool aoMissed = false;
+			// (U1-2 / U1-3) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from,
+			// or NO ANSWER (an invalid record of anything but a world pixel): nothing is traced, the output carries the no-answer code (below).
+			// Table off: the former probe below, as it was (contract E2).
+			bool aoMissed = false, aoNoAnswer = false;
 			[branch] if (g_aoRules && characters && charTable)
 			{
 				if (firstPerson)
@@ -671,11 +674,12 @@ uint2 SwizzledGroup(uint2 a_group)
 						g_roRecvCard = h.material != 0u;
 					}
 					aoMissed = h.reason == kSurfMissed;
-					if (!h.valid && h.reason != kSurfNone)
-						g_aoCharTMin = RayOriginCharTMin(kRoRecvMissed);  // (A2) RayOriginTable.hlsli: as the former probe's missed pixel
+					aoNoAnswer = !h.valid && h.reason != kSurfNone;  // (U1-3) no TMin stands in for the missing surface
 				}
-				// The view model (R2), as it was: "missed" is the entry's verdict alone (kSurfMissed).
+				// The view model (R2), as it was: "missed" is the entry's verdict alone (kSurfMissed). (U1-3) It keeps its own handling (a world
+				// pixel against the other actors), not NO ANSWER.
 				const bool viewModel = firstPerson && aoMissed && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
+				aoNoAnswer = aoNoAnswer && !viewModel;
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			[branch] if (g_aoRules && characters && !charTable)
@@ -712,6 +716,19 @@ uint2 SwizzledGroup(uint2 a_group)
 				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
+#if RO_SURFACE_HIT
+			[branch] if (aoNoAnswer)
+			{
+				// (U1-3) NO ANSWER (features\Ray Tracing\Shaders\RayTracing\RTAOCommon.hlsli RawNoAnswer): no ray. g 0 = no ray-traced AO measured here
+				// (tile marks, resolve, debug: untraced), b 117 / 255 = a far-only code with far weight 0 (never a sample of the large-scale filter),
+				// a 0 (told apart from every traced pixel by it); r = the RT weight this pixel would have had (its distance fade): the composite takes
+				// it when the filter filled the pixel from its surface, else SSGI's AO (RTAOCompositeCS). An untraced pixel is (1, 0, 0.4, 1).
+				result = float4(weight, 0.0, 117.0 / 255.0, 0.0);
+				aoNoAnswerPixels = 1u;
+			}
+			else
+			{
+#endif
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
 			// to kSelfGrazeOffset more for a grazing ray.
 			const float3 Noff = Ns;
@@ -832,6 +849,9 @@ uint2 SwizzledGroup(uint2 a_group)
 				const float d1 = InterleavedGradientNoise(float2(p.yx) + float2(5.0, 91.0), frame * 3u + 1u);
 				result.g = saturate(result.g + (d0 + d1 - 1.0) * (0.5 / 255.0));
 			}
+#if RO_SURFACE_HIT
+			}
+#endif
 		}
 	}
 	AOOut[p] = result;
@@ -849,4 +869,11 @@ uint2 SwizzledGroup(uint2 a_group)
 		uint previous;
 		RayCounter.InterlockedAdd(0, waveRays, previous);
 	}
+#if RO_SURFACE_HIT
+	const uint waveNoAnswer = WaveActiveSum(aoNoAnswerPixels);  // (U1-3) RayCounter word 1: pixels without an answer (Backend aoNoAnswerPerFrame)
+	if (WaveIsFirstLane() && waveNoAnswer > 0u) {
+		uint previousNoAnswer;
+		RayCounter.InterlockedAdd(4u, waveNoAnswer, previousNoAnswer);
+	}
+#endif
 }

@@ -49,7 +49,8 @@ groupshared float gsMax[64];
 	if (all(dtid.xy < Size.xy)) {
 		const float sd = DepthMask[p];
 		const float d = abs(sd);
-		const bool skipped = (flags & kFlagTraceSkipped) && sd < 0.0;
+		// (U1-3) A pixel without an answer (Common.hlsli RTSunNoSample) is no sample of its tile or of the half input.
+		const bool skipped = ((flags & kFlagTraceSkipped) && sd < 0.0) || RTSunNoSample(Visibility[p], flags);
 		if (!RTIsSky(d) && !skipped) {
 			const float3 P = RTPosition(p, d);
 			if (P.x >= Rect.x && P.y >= Rect.y && P.x <= Rect.z && P.y <= Rect.w) {

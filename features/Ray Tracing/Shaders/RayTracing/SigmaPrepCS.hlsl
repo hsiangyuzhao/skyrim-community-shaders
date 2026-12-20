@@ -46,7 +46,9 @@ float PackPenumbra(float distanceToOccluder, float tanOfLightAngularRadius)
 
 	if (!RTIsSky(depth)) {
 		const float3 P = RTPosition(p, depth);
-		const bool inside = P.x >= Rect.x && P.y >= Rect.y && P.x <= Rect.z && P.y <= Rect.w;
+		// (U1-3) A fallen-back pixel without an answer (Common.hlsli RTSunFallback) gets no surface (as outside the traced area): no sample of its
+		// neighbours, nothing of SIGMA's at it (CombineCS keeps the engine's mask there). A filled one is SIGMA's input (its accumulator's).
+		const bool inside = P.x >= Rect.x && P.y >= Rect.y && P.x <= Rect.z && P.y <= Rect.w && !RTSunFallback(Visibility[p], flags);
 		if (inside) {
 			viewZ = CameraData.w / (-depth * CameraData.z + CameraData.x);
 

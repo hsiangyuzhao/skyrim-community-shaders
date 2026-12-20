@@ -33,6 +33,7 @@ static const uint kFlagUniformTiles = 8192u;     // (47r) CombineCS: the fast pa
 static const uint kFlagMotionHistory = 16384u;   // (47y) CombineCS: a motion-vector history candidate where the camera's fails (t7 = last frame's motion vectors)
 static const uint kFlagNoHistorySmooth = 32768u; // (47y) CombineCS: pixels without history take a small plane-weighted mean instead of this frame alone
 static const uint kFlagSmoothTileRadius = 65536u;  // (47y) DenoiseSpatialCS: the penumbra radius interpolated between tile centres per pixel
+static const uint kFlagSunCodes = 131072u;  // (U1-3) Visibility.y carries the trace's no-answer codes (every frame but the coverage debug views')
 
 static const uint kViewOff = 0u;
 static const uint kViewShadowSource = 1u;
@@ -55,6 +56,25 @@ static const uint kOutExtraRays = 8u;   // (45k)
 static const uint kOutCharRay = 16u;    // (45l)
 static const uint kOutFilled = 32u;     // (45l)
 static const float kBlockerRange = 4096.0;  // (45k) Visibility.z = sqrt(t / range)
+
+// (U1-3) NO ANSWER in the sun trace's output (TraceShadowsCS: the receiving surface's entry could not tell the pixel's surface, so no ray was
+// traced there): .y 128 / 255 = filled in the trace from valid pixels of its group on its surface (.x the filled value, .z its blocker
+// distance), 255 / 255 = no such pixel, fallen back (.x 1). (.y is 0 otherwise; the coverage debug views own .y and kFlagSunCodes is clear
+// then.) Neither code is a sample of any filter, tile or history: a filled pixel takes its value into its own output only (no history of its
+// own either), a fallen-back pixel keeps the engine's mask and writes CombineCS's "fallen back" plane (Lighting's A1 owner reads it).
+bool RTSunFilled(float4 a_visibility, uint a_flags)
+{
+	return (a_flags & kFlagSunCodes) != 0u && abs(a_visibility.y * 255.0 - 128.0) < 0.5;
+}
+bool RTSunFallback(float4 a_visibility, uint a_flags)
+{
+	return (a_flags & kFlagSunCodes) != 0u && a_visibility.y * 255.0 > 254.5;
+}
+/// Not a sample of its neighbours' filters, tiles or statistics (either code).
+bool RTSunNoSample(float4 a_visibility, uint a_flags)
+{
+	return RTSunFilled(a_visibility, a_flags) || RTSunFallback(a_visibility, a_flags);
+}
 
 float3 RTPosition(int2 p, float depth)
 {

@@ -280,17 +280,29 @@ RWTexture2D<float> VisibilityOut : register(u0);
 	const float2 loCoord = (float2(p) + 0.5) * 0.5 - 0.5;
 	const int2 loBase = int2(floor(loCoord));
 	const float2 f = loCoord - float2(loBase);
+	// (U1-3) A pixel without an answer (RTAOCommon.hlsli RawNoAnswer) takes only quarter-resolution samples of its own marks (the sample's
+	// reference pixel, RTAO_DOWN's ref): NoAnswerFill.hlsli's same-surface test besides this pass's depth / normal gates.
+	const bool noAnswer = RawNoAnswer(NaRaw[p]);
+	const uint naMarks = noAnswer ? AoMarks(p) : 0u;
 	float sumV = 0.0, sumW = 0.0, sumA = 0.0;
 	[unroll] for (int tap = 0; tap < 4; ++tap)
 	{
 		const int2 o = int2(tap & 1, tap >> 1);
 		const int2 lp = clamp(loBase + o, int2(0, 0), loMax);
 		const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
-		const float a = DepthNear(cDepth, LoDepth[lp], kUpDepthTol) ? bilinear * NormalWeight(cNormal, LoNormal[lp].xyz) : 0.0;
+		float a = DepthNear(cDepth, LoDepth[lp], kUpDepthTol) ? bilinear * NormalWeight(cNormal, LoNormal[lp].xyz) : 0.0;
+		if (noAnswer && AoMarks(min(lp << 1, hiSize - 1)) != naMarks)
+			a = 0.0;
 		const float2 s = Signal[lp];
 		sumV += a * s.y * s.x;
 		sumW += a * s.y;
 		sumA += a;
+	}
+	[branch] if (noAnswer)
+	{
+		// (U1-3) Filled from its surface (scaled: RTAOCommon.hlsli kAoNaFillScale), or no far sample of its surface around: no support (1).
+		VisibilityOut[p] = sumW > 1e-6 ? saturate(sumV / sumW) * kAoNaFillScale : 1.0;
+		return;
 	}
 	float v;
 	if (sumA > 0.0) {
@@ -323,6 +335,9 @@ RWTexture2D<float2> SignalOut : register(u0);
 groupshared float2 g_signal[TILE_COUNT];
 groupshared float g_depth[TILE_COUNT];
 groupshared float3 g_normal[TILE_COUNT];
+#	if defined(RTAO_VERTICAL)
+groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), for a centre without an answer
+#	endif
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
@@ -337,6 +352,7 @@ groupshared float3 g_normal[TILE_COUNT];
 			const int2 p = clamp(tileOrigin + int2(slot % TILE_W, slot / TILE_W), int2(0, 0), maxP);
 #	if defined(RTAO_VERTICAL)
 			g_signal[slot] = Signal[p];
+			g_marks[slot] = AoMarks(p);
 #	else
 			g_signal[slot] = LargeSample(Raw[p]);
 #	endif
@@ -355,6 +371,13 @@ groupshared float3 g_normal[TILE_COUNT];
 	const float cInv = rcp(max(cDepth, kMinDepth));
 	const float gradient = PlaneGradient(cDepth, cNormal, g_depth[centreSlot - slotStep], g_normal[centreSlot - slotStep], g_depth[centreSlot + slotStep],
 		g_normal[centreSlot + slotStep], kGradTolFull);
+#	if defined(RTAO_VERTICAL)
+	// (U1-3) A pixel without an answer (RTAOCommon.hlsli RawNoAnswer) takes only the columns' samples (the horizontal pass's row sums) of
+	// pixels with its own marks: NoAnswerFill.hlsli's same-surface test besides this pass's plane / normal gates. (The horizontal pass is
+	// left as it is: its row sums are every vertical centre's input.)
+	const bool noAnswer = RawNoAnswer(NaRaw[dtid.xy]);
+	const uint naMarks = noAnswer ? g_marks[centreSlot] : 0u;
+#	endif
 	float sumV = 0.0, sumW = 0.0, sumG = 0.0;
 	[branch] if (Size.z & kFlagTemporalV2)
 	{
@@ -368,8 +391,10 @@ groupshared float3 g_normal[TILE_COUNT];
 			if (any(q < 0) || any(q > maxP))
 				continue;
 			const float spatial = exp(-(float)(o * o) / (2.0 * sigma * sigma));
-			const float w = PlaneAgrees(cInv, cInv + (float)o * gradient, LinearDepth(DepthTexture[q])) ? spatial * NormalWeight(cNormal, GNormal(q)) : 0.0;
+			float w = PlaneAgrees(cInv, cInv + (float)o * gradient, LinearDepth(DepthTexture[q])) ? spatial * NormalWeight(cNormal, GNormal(q)) : 0.0;
 #	if defined(RTAO_VERTICAL)
+			if (noAnswer && AoMarks(q) != naMarks)
+				w = 0.0;
 			const float2 s = Signal[q];
 #	else
 			const float2 s = LargeSample(Raw[q]);
@@ -385,7 +410,11 @@ groupshared float3 g_normal[TILE_COUNT];
 		{
 			const float spatial = exp(-(float)(i * i) / (2.0 * FULL_SIGMA * FULL_SIGMA));
 			const int slot = centreSlot + i * slotStep;
-			const float w = PlaneAgrees(cInv, cInv + (float)i * gradient, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
+			float w = PlaneAgrees(cInv, cInv + (float)i * gradient, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
+#	if defined(RTAO_VERTICAL)
+			if (noAnswer && g_marks[slot] != naMarks)
+				w = 0.0;
+#	endif
 			const float2 s = g_signal[slot];
 			sumV += w * s.y * s.x;
 			sumW += w * s.y;
@@ -394,6 +423,12 @@ groupshared float3 g_normal[TILE_COUNT];
 	}
 	const float2 own = g_signal[centreSlot];
 #	if defined(RTAO_VERTICAL)
+	[branch] if (noAnswer)
+	{
+		// (U1-3) Filled from its surface (scaled: RTAOCommon.hlsli kAoNaFillScale), or no far sample of its surface around: no support (1).
+		VisibilityOut[dtid.xy] = sumW > 1e-6 ? saturate(sumV / sumW) * kAoNaFillScale : 1.0;
+		return;
+	}
 	VisibilityOut[dtid.xy] = saturate(sumW > 1e-6 ? sumV / sumW : (own.y > 0.0 ? own.x : 1.0));
 #	else
 	SignalOut[dtid.xy] = sumG > 0.0 ? saturate(float2(sumW > 1e-6 ? sumV / sumW : 1.0, sumW / sumG)) : own;
@@ -412,9 +447,10 @@ RWTexture2D<float> VisibilityOut : register(u0);
 #	define DTILE (8 + 2 * DETAIL_RADIUS)
 #	define DTILE_COUNT (DTILE * DTILE)
 
-groupshared float g_value[DTILE_COUNT];
+groupshared float g_value[DTILE_COUNT];  // (U1-3) -1: a pixel without an answer (no sample)
 groupshared float g_depth[DTILE_COUNT];
 groupshared float3 g_normal[DTILE_COUNT];
+groupshared uint g_marks[DTILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), for a centre without an answer
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
@@ -427,7 +463,9 @@ groupshared float3 g_normal[DTILE_COUNT];
 		const uint lane = gtid.y * 8 + gtid.x;
 		for (uint slot = lane; slot < DTILE_COUNT; slot += 64) {
 			const int2 p = clamp(tileOrigin + int2(slot % DTILE, slot / DTILE), int2(0, 0), maxP);
-			g_value[slot] = Raw[p].a;
+			const float4 raw = Raw[p];
+			g_value[slot] = RawNoAnswer(raw) ? -1.0 : raw.a;  // (U1-3) RTAOCommon.hlsli: no sample
+			g_marks[slot] = AoMarks(p);
 			g_depth[slot] = LinearDepth(DepthTexture[p]);
 			g_normal[slot] = GNormal(p);
 		}
@@ -442,6 +480,9 @@ groupshared float3 g_normal[DTILE_COUNT];
 	const float cInv = rcp(max(cDepth, kMinDepth));
 	const float gx = PlaneGradient(cDepth, cNormal, g_depth[c - 1], g_normal[c - 1], g_depth[c + 1], g_normal[c + 1], kGradTolFull);
 	const float gy = PlaneGradient(cDepth, cNormal, g_depth[c - DTILE], g_normal[c - DTILE], g_depth[c + DTILE], g_normal[c + DTILE], kGradTolFull);
+	// (U1-3) A pixel without an answer is no sample (w 0); a centre without one takes only samples of its own marks (NoAnswerFill.hlsli's
+	// same-surface test besides the plane / normal gates) and without any is open (1): this term holds no information there.
+	const bool noAnswer = g_value[c] < 0.0;
 	float sum = 0.0, sumW = 0.0;
 	[unroll] for (int dy = -DETAIL_RADIUS; dy <= DETAIL_RADIUS; ++dy)
 	{
@@ -450,12 +491,14 @@ groupshared float3 g_normal[DTILE_COUNT];
 			const int slot = c + dy * DTILE + dx;
 			const float spatial = exp(-(float)(dx * dx + dy * dy) / (2.0 * DETAIL_SIGMA * DETAIL_SIGMA));
 			const float predicted = cInv + (float)dx * gx + (float)dy * gy;
-			const float w = PlaneAgrees(cInv, predicted, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
+			float w = PlaneAgrees(cInv, predicted, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
+			if (g_value[slot] < 0.0 || (noAnswer && g_marks[slot] != g_marks[c]))
+				w = 0.0;
 			sum += w * g_value[slot];
 			sumW += w;
 		}
 	}
-	VisibilityOut[dtid.xy] = saturate(sumW > 0.0 ? sum / sumW : g_value[c]);
+	VisibilityOut[dtid.xy] = saturate(sumW > 0.0 ? sum / sumW : (noAnswer ? 1.0 : g_value[c]));
 }
 
 #elif defined(RTAO_TILE_MARK)

@@ -21,6 +21,7 @@
 #include "Features/DynamicSnow.h"     // (53p) Shading Matches Screen: Snow
 #include "Features/WetnessEffects.h"  // (53p) Shading Matches Screen: Wet Banks
 #include "Features/WindowLight.h"   // (53o) Shading Matches Screen: Window Light Glass
+#include "Features/ScreenSpaceRayTracing.h"  // (U1-3) the reflections' fills go into its REBLUR
 #include "Features/Skylighting.h"    // (48g) and its probes
 #include "Features/VolumetricShadows.h"  // (54o) RT Caster Contact Length: Contact Only reads it
 #include "Features/ScreenSpaceGI.h"
@@ -1594,6 +1595,33 @@ void RayTracing::DrawDiagnostics()
 				// (U1-1) The deformation versions published with the traced geometry (diagnostic counts only).
 				ImGui::Text("  Deformation versions: %u traced geometries, %u not this frame's pose or morph (%u of them without a bound: their receivers are unmatched)",
 					sk.versionGeometriesLastFrame, sk.versionStaleLastFrame, sk.versionUnboundLastFrame);
+				{
+					// (U1-3) Pixels without an answer (the receiving surface's entry could not tell their surface: nothing traced there), per frame, by
+					// channel: counted in the traces (no answer; the sun and the hair pass also fill in the trace), the D3D11 fills / fall-backs read back
+					// a few frames late (RayTracing::NaCounterValues). "?" = not known yet. Filled = from a valid neighbour on the same surface;
+					// fallen back = no such neighbour: the channel's answer without ray tracing.
+					auto num = [](std::int64_t a_v) { return a_v >= 0 ? std::to_string(a_v) : std::string("?"); };
+					const auto& na = NaCounterValues();
+					const DenoiserMode sunRoute = EffectiveDenoiser();
+					const bool sunExternal = sunRoute == DenoiserMode::DLSSRR || sunRoute == DenoiserMode::Sigma;
+					const bool reblur = globals::features::screenSpaceRayTracing.ReblurSelected();
+					ImGui::Text("  No answer, pixels per frame: sun %s (filled %s, fallen back %s; filled into %s %s), point lights %s (filled %s, fallen back %s;",
+						num(rt.sunNoAnswerPerFrame).c_str(), num(rt.sunFilledPerFrame).c_str(), num(rt.sunFallbackPerFrame).c_str(),
+						sunRoute == DenoiserMode::Sigma ? "SIGMA" : "DLSS RR", sunExternal ? num(rt.sunFilledPerFrame).c_str() : "0", num(rt.pointNoAnswerPerFrame).c_str(),
+						num(na[0]).c_str(), num(na[1]).c_str());
+					ImGui::Text("    remainder filled %s, fallen back %s), hair-pass skin %s (filled %s, fallen back %s), RTAO %s (filled %s, fallen back %s),",
+						num(na[6]).c_str(), num(na[7]).c_str(), num(rt.hairNoAnswerPerFrame).c_str(), num(rt.hairFilledPerFrame).c_str(),
+						num(rt.hairFallbackPerFrame).c_str(), num(rt.aoNoAnswerPerFrame).c_str(), num(na[2]).c_str(), num(na[3]).c_str());
+					ImGui::Text("    reflections %s (filled %s, fallen back %s; filled into REBLUR %s)", num(rt.reflectNoAnswerPerFrame).c_str(), num(na[4]).c_str(),
+						num(na[5]).c_str(), reblur ? num(na[4]).c_str() : "0");
+					if (auto _tt = Util::HoverTooltipWrapper()) {
+						ImGui::Text("No answer: a character pixel whose traced surface the receiving-surface entry could not tell (missed, ambiguous, stale pose).");
+						ImGui::Text("Nothing is traced there. Filled: taken from a valid neighbour on the same surface (same marks, same depth plane).");
+						ImGui::Text("Fallen back: no such neighbour; the channel's answer without ray tracing (shadow map, SSGI AO, screen reflections).");
+						ImGui::Text("Filled into SIGMA / DLSS RR / REBLUR: filled values those denoisers accumulate (their own history).");
+						ImGui::Text("The reflections count only pixels whose screen-space reflection needed the ray-traced one.");
+					}
+				}
 				ImGui::Text("  Left to the shadow map: physics off %u, alpha off %u, alpha failed %u, shader %u, type %u, no CPU data %u, bad data %u,",
 					ch.skipPhysicsOff, ch.skipAlphaOff, ch.skipAlphaFailed, ch.skipShader, ch.skipGeometryType, ch.skipNoCpuData, ch.skipBadData);
 				ImGui::Text("    placement %u, budget/size %u (VRAM %llu), shape cap %u; bone indices: partition list %u, skin-wide %u; faces (morphs at capture) %u",

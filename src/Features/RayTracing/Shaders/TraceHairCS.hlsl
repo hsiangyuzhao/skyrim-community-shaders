@@ -170,7 +170,22 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 #define RL_MASK mask
 #include "RayLibTrace.inl"
 
+#if RO_SURFACE_HIT
+// (U1-3) A skin (transmission) receiver without an answer (the receiving surface's entry could not tell the depth-buffer surface) traces nothing;
+// it takes the transmission answer of the nearest skin receiver of its group on its surface (package/Shaders/Common/NoAnswerFill.hlsli: the one
+// same-surface test -- the same marks, depth continuity by kHRRtFill as the sun trace's group, only the nearest donor's surface: character key +
+// geometry), marked filled; none: no entry (the hair layer's existing "none": Lighting's own path), counted. Only the SUN's field is taken: a point
+// slot's field is keyed to the slot order of the pixel's own sources (Lighting matches it against the denoised source ids at the pixel, which the
+// point denoiser fills from its own donor in D3D11), so a donor's slot fields could name other lights; they stay "none" (Lighting's own path).
+// Per pixel: x / y its receiver's identity (NaIdentity), z its marks | 256 a skin entry was written (a donor), w its entry's y word; and its
+// distance from the camera.
+#	include "../../../../package/Shaders/Common/NoAnswerFill.hlsli"
+groupshared uint4 gsHairNa[64];
+groupshared float gsHairDist[64];
+[numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
+#else
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID)
+#endif
 {
 	const int2 p = int2(dtid.xy);
 	const uint hairFlags = asuint(C.Params.x);
@@ -208,6 +223,9 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 	bool write = false;  // inside a character's bounds: this pixel's entry is written (answer or none)
 	bool hair = false;
 	bool skin = false;  // (B5) a skin (transmission) receiver: the depth-buffer surface of character recvKey
+#if RO_SURFACE_HIT
+	bool skinNoAnswer = false;  // (U1-3) the entry could not tell the depth-buffer surface: no skin receiver, filled from the group or none
+#endif
 	uint rays = 0u;
 	float tHair = 0.0;
 	uint recvKey = 0u, recvInst = 0u, recvGeom = 0u, recvPrim = 0u;
@@ -238,6 +256,7 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 				g_surfHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), g_recvMask, (hairFlags & kHairSkinMark) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, 0.0, notes, rays);
 				skin = g_surfHit.valid;
 				recvKey = g_surfHit.surface & 0xFFFFFFu;
+				skinNoAnswer = !g_surfHit.valid && g_surfHit.reason != kSurfNone;  // (U1-3)
 			}
 		}
 		[branch] if (!skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
@@ -448,6 +467,54 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 		}
 	}
 
+#if RO_SURFACE_HIT
+	// (U1-3) The group's skin entries, for the skin receivers without an answer.
+	uint naY = 0u;
+	{
+		uint donorY = 0u;
+		[unroll] for (uint k = 0u; k < 4u; ++k)
+			donorY |= (vis[k] >= 0.0 ? min(uint(round(saturate(vis[k]) * 62.0)), 62u) : kHairNone) << (6u * k);
+		donorY |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
+		const uint gi = gtid.y * 8u + gtid.x;
+		const bool marksOn = (hairFlags & kHairSkinMark) != 0u;
+		gsHairNa[gi] = uint4(NaIdentity(true, recvKey, g_surfHit.geom), NaMarks(inside ? DepthMask[p] : 0.0, marksOn) | ((write && skin) ? 256u : 0u), donorY);
+		gsHairDist[gi] = tSurface;
+		GroupMemoryBarrierWithGroupSync();
+		[branch] if (write && skinNoAnswer)
+		{
+			const uint marks = gsHairNa[gi].z & 3u;
+			int nearest = 1000;
+			uint donor = 0u;
+			[loop] for (int ring = 1; ring <= kNaFillRings && nearest == 1000; ++ring)
+			{
+				[loop] for (int oy = -ring; oy <= ring; ++oy) {
+					[loop] for (int ox = -ring; ox <= ring; ++ox) {
+						const int2 g = int2(gtid.xy) + int2(ox, oy);
+						if (max(abs(ox), abs(oy)) != ring || any(g < 0) || any(g >= 8))
+							continue;
+						const uint k = uint(g.y) * 8u + uint(g.x);
+						if ((gsHairNa[k].z & 256u) == 0u || !NaSameSurface(marks, gsHairNa[k].z & 3u, tSurface, gsHairDist[k], kHRRtFill))
+							continue;
+						if (abs(ox) + abs(oy) < nearest) {
+							nearest = abs(ox) + abs(oy);
+							donor = k;
+						}
+					}
+				}
+			}
+			// One donor (the nearest: its surface alone, criterion (4)); its sun field, every slot field "none" (see above).
+			naY = nearest != 1000 ? ((gsHairNa[donor].w & (63u << 24u)) | (kHairNone | (kHairNone << 6u) | (kHairNone << 12u) | (kHairNone << 18u))) : 0u;
+		}
+		const uint naCount = WaveActiveCountBits(write && skinNoAnswer);
+		const uint naFilled = WaveActiveCountBits(write && skinNoAnswer && naY != 0u);
+		if (WaveIsFirstLane() && naCount > 0u) {
+			uint previousNa;
+			RayCounter.InterlockedAdd(kHairNoAnswerWord * 4u, naCount, previousNa);
+			RayCounter.InterlockedAdd(kHairFilledWord * 4u, naFilled, previousNa);
+			RayCounter.InterlockedAdd(kHairFallbackWord * 4u, naCount - naFilled, previousNa);
+		}
+	}
+#endif
 	[branch] if (write)
 	{
 		uint y = 0u;
@@ -457,7 +524,13 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 			y |= b << (6u * k);
 		}
 		y |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
+#if RO_SURFACE_HIT
+		if (naY != 0u)
+			y = naY;  // (U1-3) filled from the group (a skin entry, below)
+		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : ((skin || naY != 0u) ? (kTransEntry | tag) : tag);
+#else
 		const uint word0 = hair ? ((asuint(tHair) & 0xFFFFFF00u) | tag) : (skin ? (kTransEntry | tag) : tag);
+#endif
 		HairLayer[p] = uint4(word0 & 0xFFFFu, word0 >> 16u, y & 0xFFFFu, y >> 16u);
 #if defined(RL_UNANSWERED_ON)
 		// (S3.1a) The forward / hair / eyes proxy (spec-s31 N7, s31-definitions amendment 3): on a receiver this pass found (hair or skin),

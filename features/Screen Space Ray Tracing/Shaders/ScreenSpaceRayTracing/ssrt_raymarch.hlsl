@@ -244,7 +244,7 @@ cbuffer SSRTCB : register(b1)
     float RTRoughStart;
     float RTRoughEnd;
     uint RTResolve;           // kRTResolve* bits
-    float RTPad;
+    uint RTMarks;             // (U1-3) 1 = Ray Tracing's DepthMask (t23) carries this frame's skin / actor marks in its two low bits
 #endif
 };
 
@@ -291,6 +291,29 @@ static const float kRTFireflyRatio = 4.0;
 // f16 mean hit distance (bits 0-15, -1 = no hit) | unorm16 the stable normalised hit distance for REBLUR (bits 16-31).
 Texture2D<float4> RTSmoothColor : register(t19);
 Texture2D<uint4> RTSmoothAux : register(t20);
+// (U1-3) A pixel WITHOUT AN ANSWER (Ray Tracing's TraceReflectCS: record 0x40, bit 7 clear -- its receiving surface could not be told, nothing
+// was traced from it) is a missing sample: it is never a donor (not traced), and the band resolve fills it only from traced neighbours on its
+// surface: package/Shaders/Common/NoAnswerFill.hlsli's test, here (2) the same DepthMask marks (Ray Tracing's DepthMask at t23, this frame's,
+// the record's own pixel grid) on top of the gather's own same-surface gates (plane distance kHRGather, normal, roughness: (3)). Band Resolve
+// off, or no such neighbour: no RT colour (SSR + cubemap). Counted (NoAnswerFill.hlsli kNaWordReflect*) in Ray Tracing's no-answer counter
+// (u5; null = not counted) where the resolve decides: RT Smoothing's pass A, else the march.
+#   include "Common/HistoryReproject.hlsli"  // NoAnswerFill.hlsli's includer rule (also without HR_ONE_RULE)
+#   include "Common/NoAnswerFill.hlsli"
+Texture2D<float> RTDepthMask : register(t23);
+RWByteAddressBuffer RTNaCounter : register(u5);
+bool SSRT_RTNoAnswer(uint2 a_pixel)
+{
+    return (RTReflectHit[a_pixel] & 0xC0u) == 0x40u;
+}
+uint SSRT_RTMarks(uint2 a_pixel)
+{
+    return NaMarks(RTDepthMask[a_pixel], RTMarks != 0u);
+}
+void SSRT_RTNaCount(bool a_filled)
+{
+    uint previous;
+    RTNaCounter.InterlockedAdd((a_filled ? kNaWordReflectFilled : kNaWordReflectFallback) * 4u, 1u, previous);
+}
 #else
 #   define SSRT_RT_FILL 0
 #endif
@@ -897,6 +920,8 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     o_hitDistance = -1.0;
     float result = 0.0;
     const bool selfTraced = (RTReflectHit[a_pixel] & (0x80u | kRTRecordWater)) == 0x80u;
+    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours with its marks (above)
+    const uint naMarks = naSelf ? SSRT_RTMarks(a_pixel) : 0u;
     [branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && a_roughness < 0.15))
     {
         result = SSRT_RTFill(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
@@ -918,7 +943,8 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
         {
             const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
             float b = 0.0;
-            [branch] if (taken < 4u && (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u)
+            [branch] if (taken < 4u && (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u &&
+                         (!naSelf || SSRT_RTMarks(uint2(q)) == naMarks))
                 b = kTent[k];
             [branch] if (b > 0.0 && k > 0u)
             {
@@ -988,6 +1014,8 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
         int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2), int2(2, 1), int2(2, -1), int2(-2, 1), int2(-2, -1), int2(1, 2), int2(-1, 2), int2(1, -2), int2(-1, -2),
         int2(2, 2), int2(-2, 2), int2(2, -2), int2(-2, -2) };
     const uint maxTaken = a_smooth ? 9u : 4u;
+    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours with its marks (above)
+    const uint naMarks = naSelf ? SSRT_RTMarks(a_pixel) : 0u;
 #if defined(HR_ONE_RULE)
     const float tolerance = SSRT_GATHER_TOLERANCE(a_positionWS);
 #else
@@ -1013,7 +1041,8 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
         [branch] if (k == 9u && !(a_smooth && ring1Traced >= 1u && ring1Traced < 3u))
             break;  // the 5x5 ring only for the class-3 lattice (RT Smoothing; at least one ray in the 3x3, else nothing traces here)
         const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
-        const bool traced = (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u;
+        const bool traced = (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u &&
+                            (!naSelf || SSRT_RTMarks(uint2(q)) == naMarks);
         if (k < 9u && traced)
             ++ring1Traced;
         float b = 0.0;
@@ -1803,6 +1832,8 @@ float SSRT_RTResolveMarch(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS,
                     float rtHitShare;
                     rtWeight = SSRT_RTResolveMarch(coords.xy, positionWS.xyz, world_space_normal, roughness, screen_size, eyeIndex, Color::RGBToLuminance(envColor), rtColor,
                         rtUse, rtHitDistance, rtHitShare);  // (53f) (53h)
+                    [branch] if (SSRT_RTNoAnswer(coords.xy))
+                        SSRT_RTNaCount(rtWeight > 0.0);  // (U1-3) filled by the band resolve, or SSR + cubemap
                     [branch] if (RTResolve & kRTResolveStableDist)
                         rtNormHit = lerp(1.0, rtHitDistance > 0.0 ? REBLUR_FrontEnd_GetNormHitDist(rtHitDistance, SSRT_NRDViewZ(depth), SSRT_NRDHitDistParams(), nrdFrontEndRoughness) : 1.0,
                             rtHitShare);

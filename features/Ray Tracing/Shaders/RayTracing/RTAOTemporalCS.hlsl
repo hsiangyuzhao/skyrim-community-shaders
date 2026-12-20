@@ -79,6 +79,8 @@ groupshared float g_detail[kTileCount];
 groupshared float g_z[kTileCount];
 groupshared float3 g_n[kTileCount];
 groupshared uint g_dyn[kTileCount];  // (47n) this frame's moving-occluder flag per tile pixel: 1 any range, (53c) 2 near (the detail term's)
+// (U1-3) g_dyn bit 4 (kNaSlot): a pixel without an answer (RTAOCommon.hlsli RawNoAnswer): no flag, no sample of any statistic or blur here.
+static const uint kNaSlot = 4u;
 
 float LinearDepth(float a_depth)
 {
@@ -140,10 +142,12 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 #endif
 			const float spatial = exp(-(float)(dx * dx + dy * dy) / 4.5);
 #if defined(HR_ONE_RULE)
-			const float w = HR_Accept(g_z[slot] - a_z, tol, g_n[slot], a_n, kHRFixBlur) ? spatial : 0.0;
+			float w = HR_Accept(g_z[slot] - a_z, tol, g_n[slot], a_n, kHRFixBlur) ? spatial : 0.0;
 #else
-			const float w = (abs(g_z[slot] - a_z) <= tol && dot(g_n[slot], a_n) > 0.82) ? spatial : 0.0;
+			float w = (abs(g_z[slot] - a_z) <= tol && dot(g_n[slot], a_n) > 0.82) ? spatial : 0.0;
 #endif
+			if ((g_dyn[slot] & kNaSlot) != 0u)
+				w = 0.0;  // (U1-3) no sample
 			sum += w * (a_detail ? g_detail[slot] : g_large[slot]);
 			sumW += w;
 		}
@@ -180,9 +184,11 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 			const float d = DepthTexture[q];
 			g_z[slot] = (d > 0.0 && d < 1.0) ? LinearDepth(d) : 0.0;
 			g_n[slot] = float3(GBuffer::DecodeNormal(NormalRoughness[q].xy));
-			const float rawB = Raw[q].b;
+			const float4 rawQ = Raw[q];
+			const float rawB = rawQ.b;
 			const bool nearOwn = (Size.z & kFlagDetailNearDynamic) != 0u;  // (53c)
-			g_dyn[slot] = (Size.z & kFlagDynamicHistory) != 0u ? ((RawDynamic(rawB) ? 1u : 0u) | ((nearOwn ? RawDynamicNear(rawB) : RawDynamic(rawB)) ? 2u : 0u)) : 0u;
+			g_dyn[slot] = RawNoAnswer(rawQ) ? kNaSlot :  // (U1-3)
+			              ((Size.z & kFlagDynamicHistory) != 0u ? ((RawDynamic(rawB) ? 1u : 0u) | ((nearOwn ? RawDynamicNear(rawB) : RawDynamic(rawB)) ? 2u : 0u)) : 0u);
 		}
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -191,6 +197,18 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	const int2 p = int2(dtid.xy);
 	const int c = (int(gtid.y) + kTileRadius) * kTile + int(gtid.x) + kTileRadius;
 	const bool detailNear = (Size.z & kFlagDetailNearDynamic) != 0u;  // (53c)
+	// (U1-3) A pixel without an answer accumulates nothing: this frame's filtered values pass through untouched (the large-scale filter's fill
+	// or its no-support code: RTAOCommon.hlsli kAoNaFillScale), and it leaves no history (length 0, geometry 0: no tap of the next frame
+	// agrees with it).
+	[branch] if ((g_dyn[c] & kNaSlot) != 0u)
+	{
+		Output[p] = g_large[c];
+		if (detail)
+			OutputDetail[p] = g_detail[c];
+		LengthOut[p] = 0.0;
+		GeometryOut[p] = 0u;
+		return;
+	}
 	const float z = g_z[c];
 	const float3 nView = g_n[c];
 	float3 n = mul((float3x3)ViewInverse, nView);
@@ -203,27 +221,41 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	// +- Clamp.z for the large-scale term, Clamp.y for the detail term), widened to include this frame's own value.
 	const float current = g_large[c];
 	const float currentDetail = g_detail[c];
-	float m1 = 0.0, m2 = 0.0, d1 = 0.0, d2 = 0.0;
+	// (U1-3) A pixel without an answer is no sample (keep 0); with all 25 kept the statistics are exactly the former ones.
+	float m1 = 0.0, m2 = 0.0, d1 = 0.0, d2 = 0.0, kept5 = 0.0;
 	[unroll] for (int ey = -2; ey <= 2; ++ey)
 	{
 		[unroll] for (int ex = -2; ex <= 2; ++ex)
 		{
-			const float s = g_large[c + ey * kTile + ex];
+			const float keep = (g_dyn[c + ey * kTile + ex] & kNaSlot) != 0u ? 0.0 : 1.0;
+			const float s = keep * g_large[c + ey * kTile + ex];
 			m1 += s;
 			m2 += s * s;
-			const float t = g_detail[c + ey * kTile + ex];
+			const float t = keep * g_detail[c + ey * kTile + ex];
 			d1 += t;
 			d2 += t * t;
+			kept5 += keep;
 		}
 	}
-	m1 /= 25.0;
-	d1 /= 25.0;
-	float halfWidth = max(Clamp.x * sqrt(max(m2 / 25.0 - m1 * m1, 0.0)), Clamp.z);
-	float halfWidthDetail = max(Clamp.x * sqrt(max(d2 / 25.0 - d1 * d1, 0.0)), Clamp.y);
+	float halfWidth, halfWidthDetail;
+	[branch] if (kept5 >= 25.0)
+	{
+		m1 /= 25.0;
+		d1 /= 25.0;
+		halfWidth = max(Clamp.x * sqrt(max(m2 / 25.0 - m1 * m1, 0.0)), Clamp.z);
+		halfWidthDetail = max(Clamp.x * sqrt(max(d2 / 25.0 - d1 * d1, 0.0)), Clamp.y);
+	}
+	else
+	{
+		m1 /= kept5;  // the centre is kept: kept5 >= 1
+		d1 /= kept5;
+		halfWidth = max(Clamp.x * sqrt(max(m2 / kept5 - m1 * m1, 0.0)), Clamp.z);
+		halfWidthDetail = max(Clamp.x * sqrt(max(d2 / kept5 - d1 * d1, 0.0)), Clamp.y);
+	}
 	// (47n) The moving-occluder flag of this frame in the 3x3 around the pixel, and the 3x3 statistics for its tight clamp.
 	bool dynNow = false;
 	bool dynNowNear = false;  // (53c) the detail term's (= dynNow without kFlagDetailNearDynamic)
-	float s1 = 0.0, s2 = 0.0, t1 = 0.0, t2 = 0.0;
+	float s1 = 0.0, s2 = 0.0, t1 = 0.0, t2 = 0.0, kept3 = 0.0;
 	[unroll] for (int fy = -1; fy <= 1; ++fy)
 	{
 		[unroll] for (int fx = -1; fx <= 1; ++fx)
@@ -231,12 +263,16 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 			const int slot = c + fy * kTile + fx;
 			dynNow = dynNow || (g_dyn[slot] & 1u) != 0u;
 			dynNowNear = dynNowNear || (g_dyn[slot] & 2u) != 0u;
-			s1 += g_large[slot];
-			s2 += g_large[slot] * g_large[slot];
-			t1 += g_detail[slot];
-			t2 += g_detail[slot] * g_detail[slot];
+			const float keep = (g_dyn[slot] & kNaSlot) != 0u ? 0.0 : 1.0;  // (U1-3)
+			const float sl = keep * g_large[slot], sd = keep * g_detail[slot];
+			s1 += sl;
+			s2 += sl * sl;
+			t1 += sd;
+			t2 += sd * sd;
+			kept3 += keep;
 		}
 	}
+	const bool all3 = kept3 >= 9.0;  // (U1-3) every 3x3 sample kept: the former statistics exactly (the literal divisor)
 
 	// Last frame: the 2x2 bilinear taps around where the motion vectors put this pixel, each weighted by how well its stored
 	// geometry matches this surface (depth where the camera says it must have been, normal).
@@ -323,8 +359,8 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	[branch] if (dynamicPixel)
 	{
 		nLarge = min(nLarge, 1.0);
-		const float mean = s1 / 9.0;
-		halfWidth = max(sqrt(max(s2 / 9.0 - mean * mean, 0.0)), Clamp.z);
+		const float mean = all3 ? s1 / 9.0 : s1 / kept3;
+		halfWidth = max(sqrt(max((all3 ? s2 / 9.0 : s2 / kept3) - mean * mean, 0.0)), Clamp.z);
 		lo = min(mean - halfWidth, current);
 		hi = max(mean + halfWidth, current);
 	}
@@ -336,8 +372,8 @@ float FixBlur(bool a_detail, int a_centre, float a_z, float a_slope, float3 a_n,
 	[branch] if (dynamicDetail)
 	{
 		nDetail = min(nDetail, 1.0);
-		const float meanD = t1 / 9.0;
-		halfWidthDetail = max(sqrt(max(t2 / 9.0 - meanD * meanD, 0.0)), Clamp.y);
+		const float meanD = all3 ? t1 / 9.0 : t1 / kept3;
+		halfWidthDetail = max(sqrt(max((all3 ? t2 / 9.0 : t2 / kept3) - meanD * meanD, 0.0)), Clamp.y);
 		dLo = min(meanD - halfWidthDetail, currentDetail);
 		dHi = max(meanD + halfWidthDetail, currentDetail);
 	}
@@ -408,6 +444,41 @@ RWTexture2D<unorm float> Output : register(u0);
 	const int2 p = int2(dtid.xy);
 	const int2 maxP = int2(Size.xy) - 1;
 	const float current = Current[p];
+	// (U1-3) A pixel without an answer (RTAOCommon.hlsli RawNoAnswer) accumulates nothing, and its value enters no history: this output is next
+	// frame's history, sampled bilinearly without a per-texel test, so it keeps the pixel's reprojected history (carried unchanged), or without
+	// one the mean of this frame's valid 3 x 3 neighbours -- never the pixel's own (filled) value. Its value for this frame is the filter's
+	// (RTAOCompositeCS reads the filtered texture there).
+	[branch] if (RawNoAnswer(Raw[p]))
+	{
+		float carried = current;
+		bool have = false;
+		[branch] if (Size.z & kHistoryFlag)
+		{
+			const float2 naUv = (float2(p) + 0.5) / float2(Size.xy) + MotionVectors[p];
+			if (all(naUv >= 0.0) && all(naUv <= 1.0)) {
+				carried = History.SampleLevel(LinearClamp, naUv, 0);
+				have = true;
+			}
+		}
+		[branch] if (!have)
+		{
+			float sum = 0.0, n = 0.0;
+			[unroll] for (int ny = -1; ny <= 1; ++ny)
+			{
+				[unroll] for (int nx = -1; nx <= 1; ++nx)
+				{
+					const int2 q = clamp(p + int2(nx, ny), int2(0, 0), maxP);
+					if (any(q != p) && !RawNoAnswer(Raw[q])) {
+						sum += Current[q];
+						n += 1.0;
+					}
+				}
+			}
+			carried = n > 0.0 ? sum / n : 1.0;  // none valid around: open (no value of a pixel without an answer)
+		}
+		Output[p] = carried;
+		return;
+	}
 	float lo = current;
 	float hi = current;
 	bool dyn = false;  // (47n) a moving occluder in the 3x3 this frame: half of this frame, no clamp slack
@@ -416,15 +487,18 @@ RWTexture2D<unorm float> Output : register(u0);
 		[unroll] for (int dx = -1; dx <= 1; ++dx)
 		{
 			const int2 q = clamp(p + int2(dx, dy), int2(0, 0), maxP);
+			const float4 rawQ = Raw[q];
+			if (RawNoAnswer(rawQ))
+				continue;  // (U1-3) no sample, no flag
 			const float s = Current[q];
 			lo = min(lo, s);
 			hi = max(hi, s);
 #	if defined(RTAO_DETAIL_HISTORY)
 			// (53c) kFlagDetailNearDynamic: the detail history only by a moving occluder nearer than the detail length.
-			const float rawB = Raw[q].b;
+			const float rawB = rawQ.b;
 			dyn = dyn || ((Size.z & kFlagDynamicHistory) != 0u && ((Size.z & kFlagDetailNearDynamic) ? RawDynamicNear(rawB) : RawDynamic(rawB)));
 #	else
-			dyn = dyn || ((Size.z & kFlagDynamicHistory) != 0u && RawDynamic(Raw[q].b));
+			dyn = dyn || ((Size.z & kFlagDynamicHistory) != 0u && RawDynamic(rawQ.b));
 #	endif
 		}
 	}
