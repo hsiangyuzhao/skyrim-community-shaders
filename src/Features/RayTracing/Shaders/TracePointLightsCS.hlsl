@@ -1057,10 +1057,11 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		[branch] if (mask != 0u)
 		{
 			const uint owner = src.Info.w & kOwnerMask;
+			const float clearance = RayOriginOwnerClearance(C.Extra.w);
 			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
 			g_visConePerT = g.emitter / max(len, 1.0);
 			DBG_RAY(kRayBody);
-			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, RayOriginOwnerTMax(lenO, C.Extra.w), rules, footprint, 0.0, tHit);
+			blocked = CharacterTable(recv, charOrigin, dirO, tMaxO, mask, aimLamp ? 1u : 0u, owner, RayOriginOwnerTMaxFrom(lenO, clearance), rules, footprint, 0.0, tHit);
 			rays += 1u;
 #if defined(PL_DEBUG)
 			DbgLightOr(kPLStatusCharTest);
@@ -1069,7 +1070,7 @@ bool SlotRayNew(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 			[branch] if (aimLamp && !blocked)
 			{
 				DBG_RAY(kRayCharacter);
-				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, RayOriginOwnerTMax(lenC, C.Extra.w), rules, footprint, 0.0, tHit);
+				blocked = CharacterTable(recv, charOrigin, dirC, tMaxC, mask, 2u, owner, RayOriginOwnerTMaxFrom(lenC, clearance), rules, footprint, 0.0, tHit);
 				rays += 1u;
 			}
 		}

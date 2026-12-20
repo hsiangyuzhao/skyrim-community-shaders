@@ -127,7 +127,9 @@ static const float kRoSheetT = 0.06;           // (53bb) a hit within this of th
 static const float kRoOldCloseContactTMin = 2.0;
 static const float kRoOldCloseContactGraze = 0.3;
 /// A carried light's carrier is not tested past the light minus the clearance (C.Extra.w of the point pass): the owner's tMax.
-#define RayOriginOwnerTMax(a_len, a_clearance) max((a_len) - max((a_clearance), 0.0), 0.0)
+#define RayOriginOwnerClearance(a_clearance) max((a_clearance), 0.0)
+#define RayOriginOwnerTMaxFrom(a_len, a_clear) max((a_len) - (a_clear), 0.0)  // a_clear: RayOriginOwnerClearance, computed once
+#define RayOriginOwnerTMax(a_len, a_clearance) RayOriginOwnerTMaxFrom(a_len, RayOriginOwnerClearance(a_clearance))
 /// The old rules' smooth-start lift along Ns (53v: Visibility.hlsli kBodySmoothEps; the new rules lift by RayOriginTracedError) and the near
 /// ray's start on the receiving surface (53ao: kVisNearEps; Hanika 2021 / Cycles offset the shadow ray only by a hair).
 static const float kRoOldSmoothLift = 0.02;
