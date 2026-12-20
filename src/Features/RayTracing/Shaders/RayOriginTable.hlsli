@@ -120,6 +120,7 @@ static const float kRoOldAoGraze = 1.5;
 static const float kRoFirstPersonNear = 96.0;  // first person: a pixel nearer than this is the view model (arms, weapon); its own rules
 static const float kRoHairNear = 1.0;          // the hair pass's camera probe starts this far from the camera
 static const float kRoNearReleaseT = 1.0;      // (53ai) Own Body: Facet-Scale Hits Ignored: an own hit on the same sheet nearer than this
+static const float kRoSkinMapCap = 1.0;        // (54p item 5) Skin Facing From the Normal Map: the most a skin receiver's own-shape release reaches (Visibility.hlsli SkinMapBegin)
 static const float kRoMateT = 0.25;            // (R3) a hair receiver's own front / back mate: this near (and its texcoord within kVisMateTexels)
 static const float kRoSheetT = 0.06;           // (53bb) a hit within this of the previous one on the same shape is its coincident back sheet
 /// (47x) The old rules' Close-Contact Shadows on Characters (point pass): the character TMin from this (units) up to the old character TMin

@@ -3181,7 +3181,9 @@ namespace RayTracingRT
 			return false;
 		constexpr std::uint32_t kSunSoftTerm = 2048u;     // RayTracing.cpp kPatternSoftTerm (TraceShadowsCS Extra.w)
 		constexpr std::uint32_t kPointSoftTerm = 1u << 15;  // FamilyBits.h kFamSoftTerm (header record bytes 48 - 51)
-		if (a_input.sun && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & kSunSoftTerm) != 0u)
+		constexpr std::uint32_t kSunSkinMap = 4096u;      // (54p item 5) RayTracing.cpp kPatternSkinMap (TraceShadowsCS Extra.w)
+		constexpr std::uint32_t kPointSkinMap = 1u << 16;  // (54p item 5) FamilyBits.h kFamSkinMap
+		if (a_input.sun && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & (kSunSoftTerm | kSunSkinMap)) != 0u)
 			return true;
 		const auto* pl = a_input.pointLights;
 		if (!pl)
@@ -3196,7 +3198,7 @@ namespace RayTracingRT
 			return false;
 		std::uint32_t bits = 0;
 		std::memcpy(&bits, header + 48, sizeof(bits));
-		return (bits & kPointSoftTerm) != 0u;
+		return (bits & (kPointSoftTerm | kPointSkinMap)) != 0u;
 	}
 
 	void Backend::WriteAONormalDescriptor()

@@ -843,6 +843,86 @@ bool RecvHasHorizon(BodyRecv r)
 	return r.smooth == 1u || r.smooth == 2u;
 }
 
+// ---- (54p item 5, specs\contracts\face-normalmap-facing.zh.md; diagnosis reviews\face-selfshadow-54o-2026-12-20.md section 4.1) ----
+// "New Rules: Ray Start: Skin Facing From the Normal Map": the ONE rule of the sun and the lamps for character skin with a normal map. On such skin the
+// normal map (baked from the high-poly sculpt) is the accurate surface and the traced mesh -- its vertex normals Ns and the Phong surface built from
+// them -- the approximation, so Ns no longer decides the facing and the mesh's own near hits within the disagreement's reach do not shadow it.
+// Compiled only where the includer defines VIS_SKIN_MAP (the sun's and the point trace's new-rules and debug variants): the old variants never see it.
+// A receiver qualifies (SkinMapBegin, once per pixel in each kernel's main) when: the switch reached the kernel (g_roFix kRoFixSkinMap); the new ray
+// start runs; the pixel carries this frame's skin mark (DepthMask bit 0 under kRulesMarks: drawn with the skin shader, Lighting's SKIN mask
+// reprojected); the receiver probe found an opaque character triangle with a surface record there (smooth 1: its shape -- TLAS instance and geometry --
+// and its smooth normal Ns are known); and the shading normal Nsh (the G-buffer's normal-mapped normal: RTAO's normal prep, the one 54n reads) exists
+// and lies within 87 degrees of Ns (else a failed reprojection: the old rules stay, as in VisSoftTerminator). For such a receiver:
+//   1. Facing (VIS_HORIZON_BLOCKS): a sample is dark without a ray only when Nsh AND Ns both face away from it; where the two disagree the ray is
+//      traced. Chiang's term (VisSoftTerminator, which takes Ns for the true surface) is not applied (SunSoftTerm / SlotRayNew).
+//   2. Release (SkinMapReleases, in CharacterTable): an opaque candidate on the receiver's OWN SHAPE -- the same TLAS instance index and geometry index
+//      (one skin shape; hair, brows, lashes, eyes, mouth, helmets, jewellery and garments of the same character are each their own geometry and are
+//      never released) -- nearer than g_skinMapT is released when it is the same stretch of skin: met from inside (leaving the skin it started under),
+//      or met from outside with its smooth normal within acos(kVisNearReleaseCos) of the receiver's (53ai's sheet test: folds -- the brow over the eye,
+//      the lip over the mouth corner, the nostril wing -- face the other way and keep blocking).
+//      g_skinMapT = kRoSkinMapCap x min(angle(Ns, Nsh) / kSkinMapFullAngle, 1): 0 where the mesh and the normal map agree, monotonic, at most kRoSkinMapCap.
+//   53ai's Facet-Scale Hits Ignored (kVisNearRelease) is not applied to such a receiver (CharacterTable): this rule replaces it.
+// Values: kRoSkinMapCap 1 unit = 53ai's facet scale (own shadows from 1.5 u on -- the nose on the cheek, the chin on the neck -- are untouched; the user
+// lowers it first if the eye sockets, nostril wings or the lip shadow flatten in game). kSkinMapFullAngle 30 degrees: the cheek of the 54o probe (24
+// degrees between Ns and Nsh, own-head hit at t 0.14 u) gets 0.8 u. No published method scales a self-hit distance by the normal disagreement
+// (diagnosis section 3); the nearest are Hanika 2021 (an offset scaled by the geometry / vertex-normal discrepancy) and slope-scaled shadow-map bias.
+#if defined(VIS_SKIN_MAP)
+static const float kSkinMapFullAngle = 0.52359878;  // 30 degrees
+static const float kSkinMapMinCos = 0.05;           // VisSoftTerminator's failed-reprojection limit (about 87 degrees)
+static float3 g_skinMapN = float3(0.0, 0.0, 0.0);   // the receiver's shading normal while the rule runs at this pixel (0: it does not)
+static float g_skinMapT = 0.0;                      // the release distance on the receiver's own shape
+static float g_skinMapCos = 0.0;                    // dot(Ns, Nsh) of the qualifying receiver (the Ray Probe)
+#	ifndef VIS_RULE_SKIN_MAP
+#		define VIS_RULE_SKIN_MAP 2u  // the debug variants name it (DebugTools kRuleSkinMap); the normal variants never read it
+#	endif
+
+/// Once per pixel, in each kernel's main after its receiver probe. a_skinMark: this frame's skin mark at the pixel; a_nsh: the shading normal (0: none).
+/// True: the rule runs at this pixel.
+bool SkinMapBegin(BodyRecv r, bool a_skinMark, float3 a_nsh)
+{
+	g_skinMapN = float3(0.0, 0.0, 0.0);
+	g_skinMapT = 0.0;
+	g_skinMapCos = 0.0;
+	if ((g_roFix & kRoFixSkinMap) == 0u || (g_visAy & kRulesRayStart) == 0u || !a_skinMark || r.smooth != 1u || !BodyRecvOpaque(r))
+		return false;
+	const float c = dot(r.ns, a_nsh);
+	if (!(c >= kSkinMapMinCos))  // no shading normal (0), or a failed reprojection
+		return false;
+	g_skinMapN = a_nsh;
+	g_skinMapCos = c;
+	g_skinMapT = kRoSkinMapCap * saturate(acos(min(c, 1.0)) / kSkinMapFullAngle);
+	return true;
+}
+
+/// The rule runs at this pixel.
+bool SkinMapActive()
+{
+	return any(g_skinMapN != 0.0);
+}
+
+/// Rule 2: is this opaque own candidate (TLAS instance, geometry, primitive, barycentrics, front face, distance) released for the receiver r?
+bool SkinMapReleases(BodyRecv r, uint a_inst, uint a_geom, uint a_prim, float2 a_bary, bool a_front, float a_t)
+{
+	if (!SkinMapActive() || r.smooth != 1u || !(a_t < g_skinMapT) || a_inst != r.inst || a_geom != r.geom)
+		return false;
+	if (a_front != ((r.code & kBodyOuterFront) != 0u))
+		return true;  // met from inside: leaving the skin the start lies under
+	float3 nh;
+	return VisSmoothNormalAt(a_inst, a_geom, a_prim, a_bary, nh) && dot(nh, r.ns) > kVisNearReleaseCos;
+}
+#endif
+
+/// (R1; 54p item 5) The horizon of the new rules, the one test of the sun and the lamps: is the sample toward dir dark without a ray? A receiver with a
+/// horizon (smooth 1 / 2) whose smooth normal faces away -- unless the Skin Facing rule runs at this pixel and the normal map faces the sample (the two
+/// disagree: the ray decides). A macro, not a function (as CharacterNormals.hlsli): a call changes the DXIL of the point trace's Count / NearSkip
+/// variants (both rule sets at run time, no VIS_SKIN_MAP), which must stay 54o's byte for byte; without VIS_SKIN_MAP it expands to 54o's expression.
+#if defined(VIS_SKIN_MAP)
+#	define VIS_SKIN_MAP_FACING(r, dir) && (!SkinMapActive() || dot(g_skinMapN, (dir)) <= 0.0)
+#else
+#	define VIS_SKIN_MAP_FACING(r, dir)
+#endif
+#define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
+
 // The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
 // camera: blended hair in front of the skin writes no depth). a_err: the start's offset (RayOriginTracedError).
 #define RL_ROW kChar

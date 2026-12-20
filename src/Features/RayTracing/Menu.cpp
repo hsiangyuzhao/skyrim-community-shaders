@@ -1195,6 +1195,14 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  its hidden inner copy pokes through the visible one (black patches stuck on the cloth). Sun, lamps and AO.");
 			ImGui::Text("  Off: the hidden copy blocks (54l). Needs Ray Start (R1).");
 		}
+		ImGui::Checkbox("New Rules: Ray Start: Skin Facing From the Normal Map", &settings.NewRuleSkinNormalMap);  // (54p item 5)
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("On: on character skin, which way the skin faces a light is taken from its normal map (the detailed face you see), not");
+			ImGui::Text("  from the low-poly mesh the rays hit. The skin is dark without a ray only where both say it faces away; where they");
+			ImGui::Text("  disagree the ray decides. The mesh's own skin no longer shadows itself within a short distance set by how far the");
+			ImGui::Text("  two disagree (none where they agree, at most 1 unit); hair, brows, helmets and other parts always cast. The Soft");
+			ImGui::Text("  Terminator is not applied to such skin. Sun and lamps; needs Ray Start (R1). Off: the 54o rules.");
+		}
 		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");
@@ -1217,11 +1225,25 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  Off: the screen normal decides first (54l). Needs Ray Start (R1).");
 		}
 		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld || settings.NewRuleSoftTerminator ||
-		                             settings.NewRuleTrustTriangle))
+		                             settings.NewRuleTrustTriangle || settings.NewRuleSkinNormalMap))
 			ImGui::TextDisabled("Status: the Ray Start fixes above do nothing: Ray Start (R1) does not run (see its status).");
 		else {
 			if (settings.NewRuleOwnSheet)
 				ImGui::TextDisabled("Status (Own Reversed Sheet): %s", backend.WorldSheetStatus().c_str());
+			if (settings.NewRuleSkinNormalMap) {  // (54p item 5): running only when this frame's traces got the rule with its inputs
+				const std::uint32_t frame = globals::state->frameCount;
+				const bool sent = skinMapSentFrame != UINT32_MAX && frame - skinMapSentFrame <= 1u;
+				if (const char* why = SkinMapWhyNot())
+					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: %s.", why);
+				else if (!sent)
+					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: no sun or lamp trace this frame.");
+				else if (!bodyMarkMade)
+					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running: no skin mark this frame (no traced character, or Subsurface Scattering off).");
+				else if (!softNormalsThisFrame)
+					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): not running this frame: no shading normals (first frame after a cut or resize).");
+				else
+					ImGui::TextDisabled("Status (Skin Facing From the Normal Map): running (sun and lamps; skin pixels with a shading normal). Ray Probe: per pixel.");
+			}
 			if (settings.NewRuleSmoothWorld)
 				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());
 			if (settings.NewRuleSoftTerminator) {  // (54n D1)

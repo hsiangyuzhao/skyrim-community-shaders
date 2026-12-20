@@ -979,6 +979,12 @@ public:
 		//   SKIN draws while Ray Tracing asks for the actor mark, also when SSS is not loaded (LightLimitFix StrictFlags bit 22). Off: those draws write the
 		//   actor mark 0.5 as before, so RT takes skin for clothing without SSS. Needs the Lighting recompile of the A1 batch.
 		bool NewRuleSkinMarkNoSss = false;
+		// (54p item 5, specs\contracts\face-normalmap-facing.zh.md) NewRuleSkinNormalMap "New Rules: Ray Start: Skin Facing From the Normal Map":
+		//   on character skin with a normal map (this frame's skin mark, an opaque traced receiver with a surface record, a shading normal within 87
+		//   degrees of its smooth normal) the normal map decides the facing (no ray only where both normals face away; Chiang's term not applied) and
+		//   the receiver's own skin shape's hits nearer than 1 unit x min(angle(smooth, shading) / 30 degrees, 1) are released (same stretch of skin
+		//   only). One rule for the sun and the lamps (Visibility.hlsli SkinMapBegin / VisHorizonBlocks / SkinMapReleases). Off: the 54o rules.
+		bool NewRuleSkinNormalMap = true;
 		// (R6 fix 54m, reviews\fix54m-b-report.md) the R6 shared estimate's fixes, one new / old switch each (Diagnostics > New Rules):
 		//   NewRuleR6MergedEmitters "New Rules: Light Selection: Merged Emitters": lights within Light Merge Distance cast from their cluster's
 		//     disc (Lightcuts' representative; the old 50o merge emitter) while ranking and weights stay per light;
@@ -2620,6 +2626,12 @@ private:
 	bool softNormalsThisFrame = false;
 	bool softWantedThisFrame = false;
 	std::uint64_t softNormalsFrames = 0, softNormalsMissed = 0;
+	// (54p item 5) Skin Facing From the Normal Map: the last frame whose sun or point trace was sent the rule's bit (UINT32_MAX: never), for its status line.
+	std::uint32_t skinMapSentFrame = UINT32_MAX;
+	/// Null: the Skin Facing rule may run this frame (switch on, Ray Start (R1) in effect, the shading normal prep usable). Else why not.
+	[[nodiscard]] const char* SkinMapWhyNot() const;
+	/// The rule's bit goes to the traces this frame (SkinMapWhyNot() is null); records the frame for the status line.
+	[[nodiscard]] bool SkinMapSend();
 	/// Null: the soft terminator runs this frame (sun and lamps; the sun not on the SIGMA route). Else why not, for its status line.
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
 	/// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip" (NewRuleSunTransmit): nullptr when the sun trace takes the coverage candidates by

@@ -3407,6 +3407,7 @@ namespace RayTracingRT
 		void WriteAONormalDescriptor();
 		/// (54n D1) This frame's sun or point trace reads the shading normal (RTAO's normal prep texture: the sun pattern word's bit 11 or the point
 		/// family header's kFamSoftTerm) and the texture exists. The plugin sets those bits only under the new rules with Soft Terminator on Characters on.
+		/// (54p item 5) Also Skin Facing From the Normal Map: sun bit 12, point kFamSkinMap.
 		[[nodiscard]] bool ShadeNormalsRead(const FrameInput& a_input) const;
 		std::uint32_t aoWidth_ = 0, aoHeight_ = 0;
 		ComPtr<ID3D12Resource> aoCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
