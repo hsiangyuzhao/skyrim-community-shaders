@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PoseBound.h"  // (U1-1) a reused pose's displacement bound
 #include "SceneCore.h"
 
 #include <functional>
@@ -170,14 +171,7 @@ namespace RayTracingCharacterCore
 		float restBox[6]{};
 		bool restBoxOk = false;
 	};
-	/// (U1-1) The box (min x y z, max x y z) of a_count positions of a_stride floats each (x y z first). False: none, or a value that is not finite.
-	bool PositionBox(const float* a_positions, std::size_t a_count, std::size_t a_stride, float o_box[6]);
-	/// (U1-1) An upper bound, in units, of how far any vertex of a skinned shape moves between two poses: a_fresh and a_held are the shape's bone
-	/// matrices (12 floats each, rows of 3 x 4, translation last in each row; relative to the same origin), a_box the box of its rest positions.
-	/// A skinned vertex is a convex combination of its bones' transforms of its rest position (weights normalized, none negative), so it moves at
-	/// most as far as the farthest any bone's change moves any point of the box, and that is reached at a corner (a norm of an affine map is
-	/// convex). Grown by the float rounding of the two skinnings. < 0: not known (no bone, a value that is not finite).
-	float PoseDisplacementBound(const float* a_fresh, const float* a_held, std::size_t a_bones, const float a_box[6]);
+	// (U1-1) PositionBox / PoseDisplacementBound (a reused pose's displacement bound): PoseBound.h, included above.
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,
 	/// texcoords and material, the cut-out, CreateSkinShape / AcquireAlphaTexture / CreateSkinAlphaInfo.
 	/// a_record: the shape's record (built before the capture): its kind's row of the one material policy decides the material (S1.2).
