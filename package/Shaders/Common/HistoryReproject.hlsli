@@ -192,13 +192,13 @@ float HR_Weight(float d, float T, float3 n, float3 nOther, HR_Row r)
 		[flatten] if (r.shape.x == kHRStep)
 			depthTerm = a <= r.lo * T ? 1.0 : 0.0;
 		else if (r.shape.x == kHRRamp)
-			depthTerm = 1.0 - smoothstep(r.lo * T, r.hi * T, a);
+			depthTerm = 1.0 - smoothstep(r.lo * T, (r.hi + (r.hi > r.lo ? 0.0 : 1.0)) * T, a);  // (+0 on a live row; a dead branch of another shape stays free of 0 / 0)
 		else if (r.shape.x == kHRExp)
 			depthTerm = exp(-a / (r.lo * T));
 		else if (r.shape.x == kHRLinear)
-			depthTerm = 1.0 - saturate((a - r.lo * T) / ((r.hi - r.lo) * T));
+			depthTerm = 1.0 - saturate((a - r.lo * T) / ((r.hi - r.lo + (r.hi > r.lo ? 0.0 : 1.0)) * T));
 		else if (r.shape.x == kHRQuad)
-			depthTerm = 1.0 - saturate((a - r.lo * T) / ((r.hi - r.lo) * T)) * saturate((a - r.lo * T) / ((r.hi - r.lo) * T));
+			depthTerm = 1.0 - saturate((a - r.lo * T) / ((r.hi - r.lo + (r.hi > r.lo ? 0.0 : 1.0)) * T)) * saturate((a - r.lo * T) / ((r.hi - r.lo + (r.hi > r.lo ? 0.0 : 1.0)) * T));
 		else if (r.shape.x == kHRInverse)
 			depthTerm = (r.lo * T) / (r.lo * T + a);
 		else if (r.shape.x == kHRNotNearer)
@@ -213,7 +213,7 @@ float HR_Weight(float d, float T, float3 n, float3 nOther, HR_Row r)
 		else if (r.shape.y == kHRNStepGE)
 			normalTerm = dot(n, nOther) >= r.nLo ? 1.0 : 0.0;
 		else if (r.shape.y == kHRNRamp)
-			normalTerm = smoothstep(r.nLo, r.nHi, dot(n, nOther));
+			normalTerm = smoothstep(r.nLo, r.nHi + (r.nHi > r.nLo ? 0.0 : 1.0), dot(n, nOther));  // (+0 on a live row)
 		else if (r.shape.y == kHRNHalfPow)
 			normalTerm = pow(saturate(dot(n, nOther) * 0.5 + 0.5), r.nPow);
 		else
