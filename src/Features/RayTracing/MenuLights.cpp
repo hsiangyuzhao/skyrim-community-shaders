@@ -1231,7 +1231,8 @@ void RayTracing::DrawAOPage()
 				ImGui::Text("On (default): per light and per pixel, a light whose shadow the ray tracer answered this frame (the sun inside the");
 				ImGui::Text("  ray-traced area, a lamp whose ray or remainder sample shadowed it) is no longer darkened a second time by ambient");
 				ImGui::Text("  occlusion or contact AO: the ray-traced shadow already holds that occluder. Lights without a ray-traced answer keep");
-				ImGui::Text("  the AO exactly as before; ambient light always keeps it. Needs Screen Space GI.");
+				ImGui::Text("  the AO exactly as before; ambient light always keeps it. Screen-space AO needs Screen Space GI; trees' baked vertex AO");
+				ImGui::Text("  follows the same rule with ray tracing alone (indoors and outdoors).");
 				ImGui::Text("Off: 54n (AO darkens all direct light, unless SSGI's own 'AO does not darken direct light' is on). Both versions of");
 				ImGui::Text("  the deferred composite are compiled while loading; the switch only picks one.");
 			}

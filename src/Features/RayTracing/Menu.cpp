@@ -27,7 +27,6 @@
 #include "Features/RenderDoc.h"  // (53m) RenderDoc: Keep Ray Tracing
 #include "Features/ScreenSpaceRayTracing.h"
 #include "Features/ScreenSpaceShadows.h"
-#include "Features/TerrainShadows.h"     // (A1 item 3) status line
 #include "Features/VolumetricShadows.h"  // (A1 item 5) Contact Only reads RT Caster Contact Length unless it follows Skip
 #include "Utils/OcclusionOwners.h"         // (A1)
 #include "Features/Upscaling.h"
@@ -521,29 +520,6 @@ void RayTracing::DrawSunPage()
 				ImGui::Text("  Larger = softer bases, but thin posts get fatter. Everything the ray tracer does not see keeps its contact shadows.");
 				ImGui::Text("  Used by Screen Space Shadows while Skip Ray-Traced Casters is off, and by Volumetric Shadows' Screen Space Shadows:");
 				ImGui::Text("  Contact Only (with Soft Sun Shadows) unless Contact Only: Follow Skip Ray-Traced Casters is on. Greyed out when unused.");
-			}
-			// (A1 item 3)
-			ImGui::Checkbox("Terrain Shadows: Ray Tracing Owns the Traced Area", &OcclusionOwners::settings.TerrainShadowRt);
-			if (auto _tt = Util::HoverTooltipWrapper()) {
-				ImGui::Text("On (default): wherever the sun's shadow is a ray-traced answer (inside the ray-traced area: terrain, objects, grass,");
-				ImGui::Text("  hair and eyes reading the traced shadow), the hills' shadow comes from the rays alone; Terrain Shadows' height map no");
-				ImGui::Text("  longer darkens the sun there a second time (no wider, darker band at every ridge). Across the hand-off band the two");
-				ImGui::Text("  answers fade into each other. Elsewhere, and on surfaces that use the shadow map, nothing changes.");
-				ImGui::Text("Off: 54n (the height-map shadow multiplies every sun shadow).");
-			}
-			{
-				// (A1 item 3) Running or not, and why (the same test Light Limit Fix uses to hand Lighting the area).
-				float ownerRect[4]{};
-				float ownerBand = 0.0f, ownerFade = 0.0f;
-				const auto& terrainShadows = globals::features::terrainShadows;
-				if (!OcclusionOwners::settings.TerrainShadowRt)
-					ImGui::TextDisabled("Terrain shadow owner: no -- switch off (54n rule)");
-				else if (!terrainShadows.loaded)
-					ImGui::TextDisabled("Terrain shadow owner: no -- Terrain Shadows is not loaded");
-				else if (!SunOwnerArea(ownerRect, ownerBand, ownerFade))
-					ImGui::TextDisabled("Terrain shadow owner: no -- the ray tracer did not write this frame's sun shadow (interior, loading, or not running)");
-				else
-					ImGui::TextDisabled("Terrain shadow owner: yes -- inside the traced area (fade %.2f)", ownerFade);
 			}
 			ImGui::EndDisabled();
 			ImGui::TreePop();

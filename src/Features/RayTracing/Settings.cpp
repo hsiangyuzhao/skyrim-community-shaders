@@ -480,7 +480,6 @@ void RayTracing::LoadSettings(json& o_json)
 			auto& owners = OcclusionOwners::settings;
 			owners.AoRtOwnsDirect = read("A1AoRtOwnsDirect", ownerDefaults.AoRtOwnsDirect);
 			owners.MicroShadows = read("A1MicroShadows", ownerDefaults.MicroShadows);
-			owners.TerrainShadowRt = read("A1TerrainShadowRt", ownerDefaults.TerrainShadowRt);
 			owners.ForwardSunOwner = read("A1ForwardSunOwner", ownerDefaults.ForwardSunOwner);
 			owners.ContactOnlyFollowsSkip = read("A1ContactOnlyFollowsSkip", ownerDefaults.ContactOnlyFollowsSkip);
 		}
@@ -815,7 +814,6 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["SssSkipRtCasters"] = settings.SssSkipRtCasters;  // (54n F)
 	o_json["A1AoRtOwnsDirect"] = OcclusionOwners::settings.AoRtOwnsDirect;  // (A1)
 	o_json["A1MicroShadows"] = OcclusionOwners::settings.MicroShadows;
-	o_json["A1TerrainShadowRt"] = OcclusionOwners::settings.TerrainShadowRt;
 	o_json["A1ForwardSunOwner"] = OcclusionOwners::settings.ForwardSunOwner;
 	o_json["A1ContactOnlyFollowsSkip"] = OcclusionOwners::settings.ContactOnlyFollowsSkip;
 	o_json["PointBodyClothMark"] = settings.PointBodyClothMark;
@@ -956,7 +954,6 @@ void RayTracing::RestoreDefaultSettings()
 		auto& owners = OcclusionOwners::settings;
 		owners.AoRtOwnsDirect = ownerDefaults.AoRtOwnsDirect;
 		owners.MicroShadows = ownerDefaults.MicroShadows;
-		owners.TerrainShadowRt = ownerDefaults.TerrainShadowRt;
 		owners.ForwardSunOwner = ownerDefaults.ForwardSunOwner;
 		owners.ContactOnlyFollowsSkip = ownerDefaults.ContactOnlyFollowsSkip;
 	}

@@ -793,8 +793,6 @@ std::uint32_t OcclusionOwners::ShaderFlags()
 		bits |= Bit::CharLightNoTexture;
 	if (s.BuriedTerrainNormal && globals::features::terrainBlending.loaded)
 		bits |= Bit::BuriedTerrainNormal;
-	if (s.TerrainShadowRt && globals::features::rayTracing.loaded)
-		bits |= Bit::TerrainShadowRt;
 	if (s.ForwardSunOwner && globals::features::rayTracing.loaded)
 		bits |= Bit::ForwardSunOwner;
 	if (s.MicroShadows)

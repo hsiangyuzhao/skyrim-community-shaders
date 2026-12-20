@@ -1291,7 +1291,7 @@ public:
 	void BindSpecOccComposite(ID3D11DeviceContext* a_context);
 	/// (A1) This frame's traced sun area, as CombineCS fades the mask: the camera-relative xy rect, the hand-off band width and the
 	/// post-load fade-in. False (outputs untouched) when Ray Tracing did not write this frame's sun mask. Read by the direct-light
-	/// occlusion owners: Lighting's terrain-shadow rule (item 3, via Light Limit Fix's b3) and the composite's AO rule (item 1).
+	/// occlusion owners: Lighting's and grass's ray-traced share of the sun (items 1 / 4, via Light Limit Fix's b3) and the composite's AO rule (item 1).
 	[[nodiscard]] bool SunOwnerArea(float o_rect[4], float& o_band, float& o_fade) const;
 	/// (A1 item 1) "AO: Ray Tracing Owns Direct-Light Occlusion" is on and can run (Ray Tracing and Screen Space GI loaded): Lighting writes
 	/// the per-light share (Batch39Flags bit 18), Deferred binds DIRECT_OWN at slot 7 and runs the composite's RT_AO_DIRECT_OWNER variant.

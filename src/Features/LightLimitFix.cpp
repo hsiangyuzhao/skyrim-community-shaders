@@ -432,7 +432,7 @@ void LightLimitFix::BSLightingShader_SetupGeometry_After(RE::BSRenderPass*)
 		previousRoomIndex = roomIndex;
 		previousShadowBitMask = shadowBitMask;
 		previousStrictFlags = strictFlags;
-		previousA1SunOwnerRect = strictLightDataTemp.A1SunOwnerRect;  // (A1 item 3)
+		previousA1SunOwnerRect = strictLightDataTemp.A1SunOwnerRect;  // (A1 items 1 / 4)
 		previousA1SunOwnerBand = strictLightDataTemp.A1SunOwnerBand;
 	}
 

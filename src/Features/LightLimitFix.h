@@ -119,7 +119,7 @@ public:
 		uint ShadowBitMask;
 		uint Flags;  // (47h) was pad0. kStrictFlagSunDepthCheck: RayTracing::SunMaskDepthCheckActive() (Lighting.hlsl, forward draws)
 		LightData StrictLights[15];
-		// (A1 item 3) LightLimitFix.hlsli A1SunOwnerRect / A1SunOwnerBand: Ray Tracing's sun area this frame (RayTracing::SunOwnerArea).
+		// (A1 items 1 / 4) LightLimitFix.hlsli A1SunOwnerRect / A1SunOwnerBand: Ray Tracing's sun area this frame (RayTracing::SunOwnerArea).
 		float4 A1SunOwnerRect;
 		float4 A1SunOwnerBand;
 	};
@@ -137,7 +137,7 @@ public:
 	// (L-H1, reserved in A1; nothing sets it yet) VisibilityContract.hlsli kStrictFlagRecHairWide: bit 21. Bit 20 free for D3, 22 - 23 free.
 	static constexpr uint kStrictFlagRecHairWide = 1u << 21;
 	uint previousStrictFlags = 0;
-	float4 previousA1SunOwnerRect{};  // (A1 item 3)
+	float4 previousA1SunOwnerRect{};  // (A1 items 1 / 4)
 	float4 previousA1SunOwnerBand{};
 	StrictLightDataCB strictLightDataTemp;
 	/// (A1) Fills strictLightDataTemp's sun-owner area from Ray Tracing (A1SunOwnerRect / Band).
