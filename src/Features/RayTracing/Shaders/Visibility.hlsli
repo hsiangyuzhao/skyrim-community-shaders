@@ -875,7 +875,7 @@ bool RecvHasHorizon(BodyRecv r)
 //      after the query (SkinMapHeldExitBlocks): they block when an own entry hit was met nearer than the farthest of them.
 //   F2 (switch g_roFix kRoFixSkinFade, "Skin Facing: Fade Near Own Bumps", default on). An entry of the own shape on the same stretch of skin (the
 //      53ai sheet test: folds facing back toward the receiver keep blocking) beyond g_skinMapT and nearer than
-//      kRoSkinFadeReach no longer blocks outright: it multiplies the ray's light by 1 - w (Visibility.hlsli g_visTrans, the 53ax deterministic
+//      kRoSkinFadeReach no longer blocks outright: it keeps the share 1 - w of its shadow: VisTransmitThrough(1 - w) multiplies the ray's light by w (g_visTrans, the 53ax deterministic
 //      transmittance) and the ray goes on; its exit within kRoSkinFadeReach is released with it (one bump, one fade). SkinMapFadeWeight:
 //      w = A x B x C, A = min(angle(Ns, Nsh) / kSkinMapFullAngle, 1) (the disagreement share, the same ramp as g_skinMapT); B = 1 - smoothstep(s, 2 s,
 //      Nsh . L), s = sin(angle(Ns, Nsh)): the ray rises above the normal map's tangent plane by t (Nsh . L) at distance t, the mesh's tilt alone
@@ -940,7 +940,8 @@ void SkinMapRayBegin()
 	g_skinMapExitFar = -1.0;
 }
 
-/// (V1 F2) The share of an own entry's shadow that the normal-map disagreement explains at distance a_t toward a_dir (0: none, it blocks).
+/// (V1 F2) w: the share of an own entry's shadow that the normal-map disagreement explains at distance a_t toward a_dir, i.e. the share of the ray's
+/// light it lets through (the caller multiplies the light by w; 0: none, it blocks).
 float SkinMapFadeWeight(float a_t, float3 a_dir)
 {
 	const float s = sqrt(saturate(1.0 - g_skinMapCos * g_skinMapCos));  // sin(angle(Ns, Nsh))
