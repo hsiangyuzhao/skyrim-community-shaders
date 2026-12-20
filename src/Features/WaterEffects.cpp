@@ -131,16 +131,20 @@ void WaterEffects::LoadSettings(json& o_json)
 {
 	if (o_json.is_object())
 		settings = o_json;
+	if (o_json.is_object() && o_json.contains("CausticsFollowSun") && o_json["CausticsFollowSun"].is_boolean())
+		OcclusionOwners::settings.CausticsSun = o_json["CausticsFollowSun"].get<bool>();  // (A1 item 10)
 }
 
 void WaterEffects::SaveSettings(json& o_json)
 {
 	o_json = settings;
+	o_json["CausticsFollowSun"] = OcclusionOwners::settings.CausticsSun;  // (A1 item 10)
 }
 
 void WaterEffects::RestoreDefaultSettings()
 {
 	settings = {};
+	OcclusionOwners::settings.CausticsSun = OcclusionOwners::Settings{}.CausticsSun;  // (A1 item 10)
 }
 
 void WaterEffects::DrawSettings()
@@ -284,20 +288,4 @@ void WaterEffects::DrawSettings()
 	}
 	Batch39Engine::DrawWaterReflectionSettings();
 	WaterReflections::DrawSettings();  // (52f)
-}
-
-void WaterEffects::SaveSettings(json& o_json)
-{
-	o_json["CausticsFollowSun"] = OcclusionOwners::settings.CausticsSun;  // (A1 item 10)
-}
-
-void WaterEffects::LoadSettings(json& o_json)
-{
-	if (o_json.is_object() && o_json.contains("CausticsFollowSun") && o_json["CausticsFollowSun"].is_boolean())
-		OcclusionOwners::settings.CausticsSun = o_json["CausticsFollowSun"].get<bool>();
-}
-
-void WaterEffects::RestoreDefaultSettings()
-{
-	OcclusionOwners::settings.CausticsSun = OcclusionOwners::Settings{}.CausticsSun;
 }

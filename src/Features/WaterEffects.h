@@ -48,6 +48,7 @@ public:
 	/// (W1) Every water draw (WaterReflections::OnDraw): counts the main water passes by their permutation for the "running" lines.
 	static void NoteWaterDraw(uint32_t a_pixelDescriptor);
 
+	// (W1) settings; (A1 item 10) also "Water Caustics Follow the Sun" (OcclusionOwners::settings.CausticsSun), saved in the same JSON ("CausticsFollowSun").
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;
@@ -57,10 +58,6 @@ public:
 	virtual void Prepass() override;
 
 	virtual void DrawSettings() override;
-	// (A1 item 10) "Water Caustics Follow the Sun" (OcclusionOwners::settings.CausticsSun), saved here ("CausticsFollowSun").
-	virtual void SaveSettings(json& o_json) override;
-	virtual void LoadSettings(json& o_json) override;
-	virtual void RestoreDefaultSettings() override;
 
 	virtual bool SupportsVR() override { return true; };
 };
