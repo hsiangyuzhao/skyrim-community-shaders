@@ -392,7 +392,11 @@ namespace MotionVectors
 				desc.Width, desc.Height, desc.MipLevels, desc.SampleDesc.Count);
 		}
 
-		void DrawView(float2 a_renderSize)
+		// ---- (54p) The frame's render space (RenderSpace.h): one computation for the debug view and Motion Blur ------------------------
+		RenderSpace::Space frameSpace;
+		bool frameSpaceSet = false;
+
+		void DrawView()
 		{
 			if (!debugView) {
 				viewOffReason = "switched off";
@@ -429,19 +433,20 @@ namespace MotionVectors
 				return;
 			}
 			const float2 output = globals::state->screenSize;
-			const uint32_t outW = static_cast<uint32_t>(output.x), outH = static_cast<uint32_t>(output.y);
-			const uint32_t renW = std::max(1u, static_cast<uint32_t>(a_renderSize.x)), renH = std::max(1u, static_cast<uint32_t>(a_renderSize.y));
-			if (!outW || !outH) {
+			if (output.x < 1.0f || output.y < 1.0f) {
 				viewOffReason = "no screen size yet";
 				return;
 			}
+			// (54p) The frame's render space, the same values Motion Blur reads (RenderSpace::MakeShaderConstants).
+			const auto space = RenderSpace::MakeShaderConstants(frameSpace);
+			const uint32_t outW = frameSpace.outputWidth, outH = frameSpace.outputHeight;
 			ViewCB cb{};
 			cb.outputSize[0] = outW;
 			cb.outputSize[1] = outH;
-			cb.renderSize[0] = std::min(renW, mvWidth ? mvWidth : renW);
-			cb.renderSize[1] = std::min(renH, mvHeight ? mvHeight : renH);
-			cb.outputToRender[0] = static_cast<float>(cb.renderSize[0]) / static_cast<float>(outW);
-			cb.outputToRender[1] = static_cast<float>(cb.renderSize[1]) / static_cast<float>(outH);
+			cb.renderSize[0] = frameSpace.renderWidth;
+			cb.renderSize[1] = frameSpace.renderHeight;
+			cb.outputToRender[0] = space.OutputToRender[0];
+			cb.outputToRender[1] = space.OutputToRender[1];
 			cb.fullScalePixels = kFullScales[std::clamp(viewScaleIndex, 0, 2)];
 			viewCB->Update(cb);
 
@@ -623,8 +628,19 @@ namespace MotionVectors
 	void OnBeforePostProcessing(float2 a_renderSize)
 	{
 		LogFormat();
+		// (54p) The one render-space computation of the frame (RenderSpace.h): the debug view below and Motion Blur read it.
+		const float2 screen = globals::state->screenSize;
+		frameSpace = RenderSpace::Compute(screen.x, screen.y, a_renderSize.x, a_renderSize.y, mvWidth, mvHeight);
+		frameSpaceSet = screen.x >= 1.0f && screen.y >= 1.0f;
 		CloseFrame();
-		DrawView(a_renderSize);
+		DrawView();
+	}
+
+	std::optional<RenderSpace::Space> FrameRenderSpace()
+	{
+		if (!frameSpaceSet)
+			return std::nullopt;
+		return frameSpace;
 	}
 
 	void ClearShaderCache()

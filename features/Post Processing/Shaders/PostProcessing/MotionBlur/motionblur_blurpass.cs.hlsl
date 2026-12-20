@@ -3,17 +3,21 @@
  * 
  * Final pass that applies motion blur using neighborhood velocities
  * Uses depth-aware sampling to prevent foreground/background bleeding
+ *
+ * (54p) The colour and the grid are in output pixels; the motion vectors and the depth (kPOST_ZPREPASS_COPY, pre-upscale) are in
+ * render space and are read only through motionblur_renderspace.hlsli. At render scale 1 every read is the one it was before.
  */
 
 #include "Common/FrameBuffer.hlsli"
 #include "Common/MotionBlur.hlsli"
+#include "PostProcessing/MotionBlur/motionblur_renderspace.hlsli"
 #include "PostProcessing/common.hlsli"
 
 // Textures and buffers
 Texture2D<float4> TexColor : register(t0);        // Color buffer
-Texture2D<float4> TexVelocity : register(t1);     // Motion vectors
+Texture2D<float4> TexVelocity : register(t1);     // Motion vectors (render space)
 Texture2D<float4> TexNeighborMax : register(t2);  // Neighborhood velocities (20×20 grid)
-Texture2D<float> TexDepth : register(t3);         // Depth buffer
+Texture2D<float> TexDepth : register(t3);         // Depth buffer (pre-upscale, render space)
 RWTexture2D<float4> RWTexOut : register(u0);      // Output
 
 // Samplers
@@ -82,8 +86,7 @@ float GetDitheredOffset(uint2 position, float sampleIndex)
 }
 
 // Main function
-[numthreads(8, 8, 1)] void main(uint3 DTid
-								: SV_DispatchThreadID) {
+[numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
 	// Get dimensions and check bounds
 	uint2 dimensions;
 	TexColor.GetDimensions(dimensions.x, dimensions.y);
@@ -96,8 +99,8 @@ float GetDitheredOffset(uint2 position, float sampleIndex)
 	// Sample center pixel data
 	float2 texCoord = (pixelPos + 0.5f) / float2(dimensions);
 	float4 centerColor = TexColor.SampleLevel(LinearSampler, texCoord, 0);
-	float centerDepth = TexDepth.SampleLevel(PointSampler, texCoord, 0);
-	float2 centerVelocity = TexVelocity.SampleLevel(PointSampler, texCoord, 0).xy;
+	float centerDepth = MBSample(TexDepth, PointSampler, texCoord);
+	float2 centerVelocity = MBSample(TexVelocity, PointSampler, texCoord).xy;
 
 	centerVelocity *= g_VelocityScale;
 
@@ -146,11 +149,11 @@ float GetDitheredOffset(uint2 position, float sampleIndex)
 		float2 sampleTexCoordsBck = (pixelPos + pixelOffsetBck + 0.5f) / float2(dimensions);
 
 		// Sample depth and velocity
-		float sampleDepthFwd = TexDepth.SampleLevel(PointSampler, sampleTexCoordsFwd, 0);
-		float sampleDepthBck = TexDepth.SampleLevel(PointSampler, sampleTexCoordsBck, 0);
+		float sampleDepthFwd = MBSample(TexDepth, PointSampler, sampleTexCoordsFwd);
+		float sampleDepthBck = MBSample(TexDepth, PointSampler, sampleTexCoordsBck);
 
-		float4 rawVelocityDepthFwd = TexVelocity.SampleLevel(PointSampler, sampleTexCoordsFwd, 0);
-		float4 rawVelocityDepthBck = TexVelocity.SampleLevel(PointSampler, sampleTexCoordsBck, 0);
+		float4 rawVelocityDepthFwd = MBSample(TexVelocity, PointSampler, sampleTexCoordsFwd);
+		float4 rawVelocityDepthBck = MBSample(TexVelocity, PointSampler, sampleTexCoordsBck);
 
 		float2 sampleVelocityFwd = rawVelocityDepthFwd.xy * g_VelocityScale;
 		float2 sampleVelocityBck = rawVelocityDepthBck.xy * g_VelocityScale;

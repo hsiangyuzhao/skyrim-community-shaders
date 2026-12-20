@@ -8,7 +8,11 @@
  *     Jimenez's one inch (1.78 Skyrim units);
  *   - spread: it compared a spread in sample units with an offset in pixels. Here offset and both spreads are in sample units
  *     (pixels / sample spacing), so a pixel contributes only as far as its own blur actually reaches;
- *   - lengths: per-frame pixel motion x shutter fraction, one clamp (MaxRadiusPx = tile size), no preset square root, no 20 px cap.
+ *   - lengths: (54p) reach on each side = per-frame pixel motion x half the shutter fraction, so the whole streak is the shutter fraction
+ *     of the per-frame motion; one clamp (MaxRadiusPx = tile size, a fixed fraction of the output width), no preset square root, no 20 px cap.
+ *
+ * (54p) Render space: the velocities and the depth are the pre-upscale ones (render texels), read at output UVs through
+ * motionblur_renderspace.hlsli; only the colour is read at output resolution.
  */
 
 #include "PostProcessing/MotionBlur/motionblur_v2common.hlsli"
@@ -16,7 +20,7 @@
 Texture2D<float4> TexColor : register(t0);
 Texture2D<float2> TexVelocity : register(t1);     // engine convention (UV per frame): the G-buffer vectors or the camera split's output
 Texture2D<float2> TexNeighborMax : register(t2);  // output pixels
-Texture2D<float> TexDepth : register(t3);
+Texture2D<float> TexDepth : register(t3);         // (54p) the pre-upscale final depth (render space), the camera split's depth
 RWTexture2D<float4> RWTexOut : register(u0);
 
 SamplerState LinearSampler : register(s0);
@@ -42,10 +46,10 @@ float DitherSamples(uint2 position)
 }
 
 [numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
-	if (any(DTid.xy >= (uint2)OutputSize))
+	if (any(DTid.xy >= (uint2)RSOutputSize))
 		return;
 
-	const float2 invOutput = 1.0f / OutputSize;
+	const float2 invOutput = 1.0f / RSOutputSize;
 	const float2 uv = (DTid.xy + 0.5f) * invOutput;
 	const float4 centerColor = TexColor[DTid.xy];
 
@@ -63,8 +67,8 @@ float DitherSamples(uint2 position)
 	const float stepPx = lenN / halfCount;  // sample spacing along one direction
 	const float pxToSamples = 1.0f / stepPx;
 
-	const float centerDepth = LinearDepth(TexDepth.SampleLevel(PointSampler, uv, 0));
-	const float centerSpread = length(VelocityToPixels(TexVelocity.SampleLevel(PointSampler, uv, 0))) * pxToSamples;
+	const float centerDepth = LinearDepth(MBSample(TexDepth, PointSampler, uv));
+	const float centerSpread = length(VelocityToPixels(MBSample(TexVelocity, PointSampler, uv))) * pxToSamples;
 	const float jitter = DitherSamples(DTid.xy);
 
 	float4 sum = 0.0f;
@@ -74,8 +78,8 @@ float DitherSamples(uint2 position)
 		[unroll] for (int side = 0; side < 2; side++)
 		{
 			const float2 sampleUV = side == 0 ? uv + offsetUV : uv - offsetUV;
-			const float sampleDepth = LinearDepth(TexDepth.SampleLevel(PointSampler, sampleUV, 0));
-			const float sampleSpread = length(VelocityToPixels(TexVelocity.SampleLevel(PointSampler, sampleUV, 0))) * pxToSamples;
+			const float sampleDepth = LinearDepth(MBSample(TexDepth, PointSampler, sampleUV));
+			const float sampleSpread = length(VelocityToPixels(MBSample(TexVelocity, PointSampler, sampleUV))) * pxToSamples;
 			const float weight = dot(DepthCmp(centerDepth, sampleDepth), SpreadCmp(offsetSamples, float2(centerSpread, sampleSpread)));
 			const float3 sampleColor = TexColor.SampleLevel(LinearSampler, sampleUV, 0).rgb;
 			sum += weight * float4(sampleColor, 1.0f);

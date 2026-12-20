@@ -4,12 +4,17 @@
  * Performs horizontal reduction from [width x height] to [grid x height]
  * Each thread processes a horizontal strip of input pixels
  * First stage of the separable approach for maximum velocity calculation
+ *
+ * (54p) Width and height are the output's (the grid covers the screen); each output strip reads the render texels under it through
+ * motionblur_renderspace.hlsli (with DLSS / FSR below render scale 1 the vectors fill only the top-left render rectangle of the
+ * texture). At render scale 1 it reads exactly the texels it read before.
  */
 
+#include "PostProcessing/MotionBlur/motionblur_renderspace.hlsli"
 #include "PostProcessing/common.hlsli"
 
 // Textures
-Texture2D<float4> TexVelocity : register(t0);        // Full resolution motion vectors
+Texture2D<float4> TexVelocity : register(t0);        // Motion vectors (render space)
 RWTexture2D<float4> RWTexHorizontal : register(u0);  // [20 x height] output
 
 // Constants
@@ -22,11 +27,9 @@ cbuffer MotionBlurCB : register(b0)
 static const uint GRID_SIZE = 20;  // Fixed grid size
 
 // Process horizontal strips
-[numthreads(8, 8, 1)] void main(uint3 DTid
-								: SV_DispatchThreadID) {
-	// Get dimensions and check bounds
-	uint2 dimensions;
-	TexVelocity.GetDimensions(dimensions.x, dimensions.y);
+[numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
+	// Get dimensions and check bounds (54p: output pixels)
+	const uint2 dimensions = (uint2)RSOutputSize;
 
 	if (DTid.y >= dimensions.y)
 		return;
@@ -41,15 +44,21 @@ static const uint GRID_SIZE = 20;  // Fixed grid size
 	uint xTileSize = (dimensions.x + GRID_SIZE - 1) / GRID_SIZE;
 	uint xStart = DTid.x * xTileSize;
 	uint xEnd = min(xStart + xTileSize, dimensions.x);
+	// (54p) the render texels under the strip; an empty strip stays empty
+	uint2 r0, r1;
+	MBRenderTexelsOfOutputRange(float2(xStart, DTid.y), float2(xEnd, DTid.y + 1), r0, r1);
+	if (xStart >= xEnd)
+		r1.x = r0.x;
+	const uint renderRow = MBRenderTexelOfOutputPixel(uint2(0, DTid.y)).y;
 
 	// Track maximum velocity
 	float maxVelocityMagnitude = 0.0f;
 	float2 maxVelocity = float2(0.0f, 0.0f);
 
 	// Process horizontal strip
-	for (uint x = xStart; x < xEnd; x++) {
+	for (uint x = r0.x; x < r1.x; x++) {
 		// Get velocity from motion vector buffer
-		float2 velocity = TexVelocity[uint2(x, DTid.y)].xy;
+		float2 velocity = MBLoad(TexVelocity, uint2(x, renderRow)).xy;
 
 		// Apply velocity scale
 		velocity *= g_VelocityScale;

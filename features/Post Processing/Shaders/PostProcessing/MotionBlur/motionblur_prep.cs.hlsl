@@ -18,12 +18,16 @@
  * and blur them by motion they do not have on screen. The 0.5 -> 1.5 px ramp between the two is this file's choice (medium confidence).
  *
  * Output: a velocity texture in the engine's convention (UV per frame), so either reconstruction can read it.
+ *
+ * (54p) Render space: one thread per valid render texel (motionblur_renderspace.hlsli). The motion vectors and the depth are read at the
+ * same render texel through the helper; the depth is the pre-upscale final depth (kMAIN_COPY after UpscaleDepth, kMAIN at render scale 1),
+ * so vector and depth always describe the same screen point. The output keeps the motion-vector texture layout (valid render rectangle).
  */
 
 #include "PostProcessing/MotionBlur/motionblur_v2common.hlsli"
 
-Texture2D<float4> TexVelocity : register(t0);  // the G-buffer motion vectors (kMOTION_VECTOR)
-Texture2D<float> TexDepth : register(t1);      // (54o rework 2) the final scene depth (kMAIN: water and depth-writing forward passes included)
+Texture2D<float4> TexVelocity : register(t0);     // the G-buffer motion vectors (kMOTION_VECTOR)
+Texture2D<float> TexDepth : register(t1);         // (54o rework 2) the final scene depth, water and depth-writing forward passes included (54p: pre-upscale, render space)
 Texture2D<float4> TexVelocityPre : register(t2);  // (54o rework 3) the motion vectors when kPOST_ZPREPASS_COPY was taken (before water and forward passes)
 Texture2D<float> TexDepthPre : register(t3);      // (54o rework 3) kPOST_ZPREPASS_COPY
 
@@ -42,14 +46,13 @@ float2 ProjectNDC(float4x4 m, float3 p, out bool valid)
 }
 
 [numthreads(8, 8, 1)] void main(uint3 DTid : SV_DispatchThreadID) {
-	if (any(DTid.xy >= (uint2)VelocitySize))
+	if (any(DTid.xy >= MBRenderTexelCount()))
 		return;
 
-	float2 mv = TexVelocity[DTid.xy].xy;
-	float2 uv = (DTid.xy + 0.5f) / VelocitySize;
-	uint2 depthSize;
-	TexDepth.GetDimensions(depthSize.x, depthSize.y);
-	float depth = TexDepth[min((uint2)(uv * depthSize), depthSize - 1)];  // same texel when the two sizes match
+	const uint2 texel = DTid.xy;
+	float2 mv = MBLoad(TexVelocity, texel).xy;
+	float2 uv = MBScreenUVOfRenderTexel(texel);
+	float depth = MBLoad(TexDepth, texel);
 	float4 positionWS = mul(InvViewProj, float4(2.0f * uv.x - 1.0f, 1.0f - 2.0f * uv.y, depth, 1.0f));
 	positionWS.xyz /= positionWS.w;
 
@@ -59,8 +62,8 @@ float2 ProjectNDC(float4x4 m, float3 p, out bool valid)
 	//  - view model: first person, a surface drawn after the copy, nearer than kFirstPersonNear: it moves with the camera; it keeps its own
 	//    motion vector (as a moving object), whatever the camera does.
 	const bool preForward = (Flags & kFlagPreForward) != 0u;
-	const float depthPre = preForward ? TexDepthPre[min((uint2)(uv * depthSize), depthSize - 1)] : depth;
-	const float2 mvPre = preForward ? TexVelocityPre[DTid.xy].xy : mv;
+	const float depthPre = preForward ? MBLoad(TexDepthPre, texel) : depth;
+	const float2 mvPre = preForward ? MBLoad(TexVelocityPre, texel).xy : mv;
 	const bool depthless = preForward && depth == depthPre && any(mv != mvPre);
 	const bool viewModel = (Flags & kFlagFirstPerson) != 0u && depth != depthPre && length(positionWS.xyz) < kFirstPersonNear;
 
@@ -98,23 +101,23 @@ float2 ProjectNDC(float4x4 m, float3 p, out bool valid)
 		float2 ndcRef = ProjectNDC(PrevViewProjUnjittered, refPoint + CameraDelta.xyz, validRef);
 		float2 lineDir = float2(-0.5f, 0.5f) * (ndcNow - ndcRef) - rotation;  // translation flow of a static point at kRefDistance
 		float lineLen2 = dot(lineDir, lineDir);
-		[branch] if (depthless && validRef && lineLen2 * dot(OutputSize, OutputSize) > 1e-4f)
+		[branch] if (depthless && validRef && lineLen2 * dot(RSOutputSize, RSOutputSize) > 1e-4f)
 		{
 			float2 residual = mv - rotation;
 			float k = dot(residual, lineDir) / lineLen2;
 			float kDepth = dot(translation, lineDir) / lineLen2;
 			float2 offLine = residual - max(k, 0.0f) * lineDir;
-			[flatten] if (k > kDepth * 1.02f + 1e-3f && length(offLine * OutputSize) < length(object * OutputSize))
+			[flatten] if (k > kDepth * 1.02f + 1e-3f && length(offLine * RSOutputSize) < length(object * RSOutputSize))
 			{
 				translation = k * lineDir;
 				object = offLine;
 			}
 		}
 
-		float objectPx = length(object * OutputSize);
+		float objectPx = length(object * RSOutputSize);
 		float moving = saturate(objectPx - 0.5f);  // 0 at <= 0.5 output px of own motion, 1 at >= 1.5 px
 		float2 staticPart = rotation * Strengths.x + translation * Strengths.y;
 		result = lerp(staticPart, mv * Strengths.z, moving);
 	}
-	RWTexVelocity[DTid.xy] = result;
+	RWTexVelocity[texel] = result;
 }
