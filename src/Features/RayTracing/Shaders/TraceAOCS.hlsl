@@ -574,7 +574,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				const float3 s = OctDecodeHalf2(packed);
 				[branch] if (any(s != 0.0))
 				{
-					const float keep = smoothstep(0.1, 0.3, dot(s, N));
+					const float keep = HR_Agree(0.0, 1.0, s, N, kHRAoKeep);  // (stage C) the one test (54p merge: also in A2's new-path copy)
 					const float3 b = lerp(N, s, keep);
 					const float bl = length(b);
 					Ns = bl > 1e-4 ? b / bl : N;

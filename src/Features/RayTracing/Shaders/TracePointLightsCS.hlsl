@@ -2061,7 +2061,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #if RO_NEW_PATH  // (A2) Common/SurfaceNormal.hlsli: no normal = none to average in
 		const float3 N2 = RtDepthNormal(P, depth, dl2, dr2, du2, dd2, PositionAt(pl2, dl2), PositionAt(pr2, dr2), PositionAt(pu2, du2), PositionAt(pd2, dd2), V,
 			kRtNormalFlip | kRtNormalZero);
-		if (any(N2 != 0.0) && dot(N2, N) > 0.5)
+		if (any(N2 != 0.0) && HR_Accept(0.0, 1.0, N2, N, kHRNormal60))  // (stage C) the one test (54p merge: also in A2's new-path copy)
 			NRank = normalize(N + N2);
 #else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx2 = abs(dl2 - depth) < abs(dr2 - depth) ? P - PositionAt(pl2, dl2) : PositionAt(pr2, dr2) - P;
