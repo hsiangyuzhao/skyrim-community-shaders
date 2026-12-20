@@ -1,5 +1,5 @@
 /**
- * Motion Blur (54o) - neighbour max ("Edge Reconstruction: Fixed (new)").
+ * Motion Blur (54o) - neighbour max.
  *
  * The longest tile vector in the 3x3 tiles around each tile (McGuire et al. 2012). All nine tiles take part: the blur is mirrored
  * (samples on both sides of the pixel), so a diagonal tile's vector reaches the centre tile whichever way it points.

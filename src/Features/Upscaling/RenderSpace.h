@@ -88,15 +88,6 @@ namespace RenderSpace
 		}
 	}
 
-	/// Output pixel -> the render texel under its centre. MBRenderTexelOfOutputPixel.
-	inline void OutputPixelToRenderTexel(const ShaderConstants& c, const uint32_t a_pixel[2], uint32_t a_out[2])
-	{
-		for (int i = 0; i < 2; ++i) {
-			const uint32_t t = static_cast<uint32_t>((static_cast<float>(a_pixel[i]) + 0.5f) * c.OutputToRender[i]);
-			a_out[i] = std::min(t, static_cast<uint32_t>(c.RenderSize[i]) - 1u);
-		}
-	}
-
 	/// Output pixel range [o0, o1) -> the render texels [r0, r1) under it (at least one). MBRenderTexelsOfOutputRange.
 	inline void OutputRangeToRenderTexels(const ShaderConstants& c, const float a_o0[2], const float a_o1[2], uint32_t a_r0[2], uint32_t a_r1[2])
 	{

@@ -2,18 +2,16 @@
 #include "Features/Upscaling/MotionVectors.h"  // (54p) the frame's render space
 #include "Features/Upscaling/WorldCamera.h"    // (54o) the one world-camera read
 #include "ShaderCache.h"
-#include "State.h"  // (54o rework 3) frameCount
+#include "State.h"              // (54o rework 3) frameCount
+#include "Utils/ViewHistory.h"  // (V2 M4) view resets
 
 #pragma warning(disable: 4324)
 
-// Define serialization for settings
+// Define serialization for settings. (V2 M5) Only these keys are read: the removed settings' keys in an old file are ignored, no error.
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MotionBlur::Settings,
-	VelocityScale,
 	SampleCount,
-	ScalePreset,
-	CameraRotationOnly,
-	EdgeReconstructionFixed,
+	ExposureTimeMs,
 	RotationStrength,
 	TranslationStrength,
 	ObjectStrength)
@@ -38,31 +36,9 @@ void MotionBlur::SetupResources()
 	samplerDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
 	device->CreateSamplerState(&samplerDesc, pointSampler.put());
 
-	// Initialize constant buffer structs
-	motionBlurCB = {
-		.VelocityScale = GetScaleValueFromPreset(settings.ScalePreset),
-		.SampleCount = (settings.SampleCount * 2) & ~1  // Double and ensure it's always even
-	};
-
-	reductionPassCB = {
-		.VelocityScale = GetScaleValueFromPreset(settings.ScalePreset)
-	};
-
-	// Create the actual D3D constant buffers
 	try {
-		// Create constant buffers using the ConstantBuffer helper class
-		blurConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurConstantBuffer>());
-		reductionPassConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<ReductionPassConstantBuffer>());
 		v2ConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<MotionBlurV2ConstantBuffer>());             // (54o)
 		renderSpaceConstantBufferObj = eastl::make_unique<ConstantBuffer>(ConstantBufferDesc<RenderSpace::ShaderConstants>());  // (54p)
-
-		// Initial update
-		blurConstantBufferObj->Update(motionBlurCB);
-		reductionPassConstantBufferObj->Update(reductionPassCB);
-
-		// Cache the initial values
-		lastMotionBlurCB = motionBlurCB;
-		lastReductionPassCB = reductionPassCB;
 	} catch (const std::exception& e) {
 		logger::error("Motion blur error initializing constant buffers: {}", e.what());
 	}
@@ -79,37 +55,22 @@ void MotionBlur::SetupShaders()
 	CompileComputeShaders();
 }
 
-// (batch 16, item P14) Mirror of SetupResources plus CheckAndResizeResources: motion blur is
-// the one sub-feature that was already allocating its grid textures lazily, so the release
-// side has to cover both. Zeroing lastWidth/lastHeight is what makes CheckAndResizeResources
-// rebuild them from scratch on the next draw.
+// (batch 16, item P14) Mirror of SetupResources plus EnsureResources (the textures are made lazily on the first draw). Zeroing the sizes
+// makes EnsureResources rebuild them from scratch on the next draw.
 void MotionBlur::ReleaseResources()
 {
-	blurConstantBufferObj = nullptr;
-	reductionPassConstantBufferObj = nullptr;
-
-	horizontalPassTexture = nullptr;
-	verticalPassTexture = nullptr;
-	neighborMaxTexture = nullptr;
 	blurOutputTexture = nullptr;
-
-	lastWidth = lastHeight = 0;
 	v2ConstantBufferObj = nullptr;           // (54o)
 	renderSpaceConstantBufferObj = nullptr;  // (54p)
 	prepVelocityTexture = nullptr;
 	tileMaxTexture = nullptr;
 	mvPreForwardTexture = nullptr;  // (54o rework 3)
 	tileNeighborTexture = nullptr;
-	prepWidth = prepHeight = tileCountX = tileCountY = 0;
+	prepWidth = prepHeight = tileCountX = tileCountY = outputWidth = outputHeight = 0;
 }
 
 void MotionBlur::CompileComputeShaders()
 {
-	// Clear existing shaders
-	horizontalPassShader = nullptr;
-	verticalPassShader = nullptr;
-	neighborMaxPassShader = nullptr;
-	blurPassShader = nullptr;
 	prepShader = nullptr;
 	tileMaxShader = nullptr;
 	neighborMaxShader = nullptr;
@@ -121,19 +82,14 @@ void MotionBlur::CompileComputeShaders()
 		const char* filename;
 	};
 
+	// Compiled at startup (SetupShaders), never on a visible frame; a missing one makes every frame pass through (DrawPasses).
 	ShaderInfo shaders[] = {
-		{ &horizontalPassShader, "motionblur_horizontalpass.cs.hlsl" },
-		{ &verticalPassShader, "motionblur_verticalpass.cs.hlsl" },
-		{ &neighborMaxPassShader, "motionblur_neighborpass.cs.hlsl" },
-		{ &blurPassShader, "motionblur_blurpass.cs.hlsl" },
-		// (54o) Rework passes, compiled with the originals at startup (no first-use compile).
 		{ &prepShader, "motionblur_prep.cs.hlsl" },
 		{ &tileMaxShader, "motionblur_tilemax.cs.hlsl" },
 		{ &neighborMaxShader, "motionblur_neighbormax.cs.hlsl" },
 		{ &reconstructShader, "motionblur_reconstruct.cs.hlsl" }
 	};
 
-	// Compile each shader
 	for (const auto& info : shaders) {
 		auto path = std::filesystem::path("Data\\Shaders\\PostProcessing\\MotionBlur") / info.filename;
 
@@ -152,53 +108,22 @@ void MotionBlur::CompileComputeShaders()
 		}
 	}
 
-	if (!horizontalPassShader || !verticalPassShader || !neighborMaxPassShader || !blurPassShader) {
-		logger::error("One or more motion blur shaders failed to compile");
-	}
 	if (!prepShader || !tileMaxShader || !neighborMaxShader || !reconstructShader)
-		logger::error("One or more motion blur rework shaders failed to compile: the switches that need them fall back to the original passes");
+		logger::error("One or more motion blur shaders failed to compile: frames pass through unblurred");
 }
 
 void MotionBlur::ClearShaderCache()
 {
-	// Release resources
-	horizontalPassShader = nullptr;
-	verticalPassShader = nullptr;
-	neighborMaxPassShader = nullptr;
-	blurPassShader = nullptr;
-
-	horizontalPassTexture = nullptr;
-	verticalPassTexture = nullptr;
-	neighborMaxTexture = nullptr;
-	blurOutputTexture = nullptr;
-
-	// Release constant buffer objects
-	blurConstantBufferObj = nullptr;
-	reductionPassConstantBufferObj = nullptr;
-
-	// (54o)
 	prepShader = nullptr;
 	tileMaxShader = nullptr;
 	neighborMaxShader = nullptr;
 	reconstructShader = nullptr;
-	prepVelocityTexture = nullptr;
-	tileMaxTexture = nullptr;
-	mvPreForwardTexture = nullptr;  // (54o rework 3)
-	tileNeighborTexture = nullptr;
-	v2ConstantBufferObj = nullptr;
-	renderSpaceConstantBufferObj = nullptr;  // (54p)
-	prepWidth = prepHeight = tileCountX = tileCountY = 0;
-
-	lastWidth = lastHeight = 0;
+	ReleaseResources();
 }
 
 void MotionBlur::RestoreDefaultSettings()
 {
-	// Reset to defaults
-	settings = Settings{};
-	settings.VelocityScale = 300.0f;
-	settings.SampleCount = 8;  // 8 base samples = 16 actual samples
-	settings.ScalePreset = MotionScale::Medium;
+	settings = Settings{};  // 8 base samples = 16 actual samples
 }
 
 void MotionBlur::LoadSettings(json& j)
@@ -207,17 +132,13 @@ void MotionBlur::LoadSettings(json& j)
 		settings = j;
 
 		// Enforce valid ranges
-		settings.VelocityScale = std::clamp(settings.VelocityScale, 10.0f, 800.0f);
 		settings.SampleCount = std::clamp(settings.SampleCount, 8, 16);
 		settings.RotationStrength = std::clamp(settings.RotationStrength, 0.0f, 1.0f);  // (54o)
 		settings.TranslationStrength = std::clamp(settings.TranslationStrength, 0.0f, 1.0f);
 		settings.ObjectStrength = std::clamp(settings.ObjectStrength, 0.0f, 1.0f);
-
-		// Ensure valid enum value
-		int scalePreset = static_cast<int>(settings.ScalePreset);
-		if (scalePreset < 0 || scalePreset > 4) {
-			settings.ScalePreset = MotionScale::Medium;
-		}
+		if (!std::isfinite(settings.ExposureTimeMs))
+			settings.ExposureTimeMs = MotionBlurParams::kDefaultExposureMs;
+		settings.ExposureTimeMs = std::clamp(settings.ExposureTimeMs, MotionBlurParams::kMinExposureMs, MotionBlurParams::kMaxExposureMs);
 	} catch (json::exception&) {
 		RestoreDefaultSettings();
 	}
@@ -232,23 +153,16 @@ void MotionBlur::DrawSettings()
 {
 	ImGui::Text("Motion Blur Settings");
 
-	// Motion scale presets
-	const char* presets[] = {
-		"Very Short", "Short", "Medium", "Long", "Very Long"
-	};
-
-	int preset = static_cast<int>(settings.ScalePreset);
-	if (ImGui::Combo("Motion Length", &preset, presets, IM_ARRAYSIZE(presets))) {
-		settings.ScalePreset = static_cast<MotionScale>(preset);
-	}
+	// (V2 M1) Exposure time in milliseconds: the streak is the on-screen speed x this time
+	// (MotionBlurParams::ExposureFraction: per-frame motion x exposure / the frame's real time, at most one frame).
+	ImGui::SliderFloat("Exposure Time (ms)", &settings.ExposureTimeMs, MotionBlurParams::kMinExposureMs, MotionBlurParams::kMaxExposureMs, "%.1f",
+		ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		// (54p) What the presets are (MotionBlurParams): the whole streak as a fraction of how far the point moves on screen in one frame.
-		ImGui::TextUnformatted("How long the motion blur streaks are when the camera or objects move.");
-		ImGui::TextUnformatted("With Edge Reconstruction: Fixed (new), a streak is this fraction of how far a point moves on screen in one frame:");
-		ImGui::TextUnformatted("Very Short 1/8, Short 3/16, Medium 1/4, Long 3/8, Very Long 1/2 (a film camera's 180-degree shutter).");
+		ImGui::TextUnformatted("How long the virtual camera shutter stays open. Longer = longer motion blur streaks; 0 = no blur.");
+		ImGui::TextUnformatted("A streak is how far a point moves on screen during this time, so the same camera turn gives the same blur");
+		ImGui::TextUnformatted("at any frame rate (40, 60 or 120 fps). At most one frame's worth: above the frame time, the streak is one frame's movement.");
 		ImGui::Text("No streak is longer than %.0f%% of the screen width, at any resolution or upscaler setting.", MotionBlurParams::kMaxStreakWidthFraction * 100.0f);
-		ImGui::TextUnformatted("The lower the frame rate, the farther things move per frame, so the longer the streaks.");
-		ImGui::TextUnformatted("With Edge Reconstruction: Original (old), the original fixed lengths apply.");
+		ImGui::Text("Default %.1f ms (about 1/8 of a frame at 60 fps).", MotionBlurParams::kDefaultExposureMs);
 	}
 
 	// Samples (each UI sample represents 2 actual samples)
@@ -261,41 +175,17 @@ void MotionBlur::DrawSettings()
 		ImGui::EndTooltip();
 	}
 
-	// (54o) Rework switches, alphabetical: "Camera Motion", then "Edge Reconstruction". Both at the old side = the original effect exactly.
-	ImGui::SeparatorText("Rework (A/B)");
-	static constexpr const char* kCameraMotion[] = { "All (old)", "Rotation Only (new)" };
-	int cameraMotion = settings.CameraRotationOnly ? 1 : 0;
-	if (ImGui::Combo("Camera Motion", &cameraMotion, kCameraMotion, IM_ARRAYSIZE(kCameraMotion)))
-		settings.CameraRotationOnly = cameraMotion == 1;
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted("Which movement gets blurred.");
-		ImGui::TextUnformatted("All (old): every on-screen movement, so running forward blurs the buildings ahead (they zoom outwards on screen).");
-		ImGui::TextUnformatted("Rotation Only (new): turning the camera blurs; moving the camera (walking, running, riding) only by Walking Blur Strength;");
-		ImGui::TextUnformatted("things that move by themselves (people, animals, objects) keep their full blur.");
-	}
-	if (settings.CameraRotationOnly) {
-		ImGui::Indent();
-		ImGui::SliderFloat("Turning Blur Strength", &settings.RotationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Blur from turning the camera. 1 = full.");
-		ImGui::SliderFloat("Walking Blur Strength", &settings.TranslationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Blur from moving the camera through the world (walking, running, riding). 0 = none (default), 1 = as with All.");
-		ImGui::SliderFloat("Moving Object Blur Strength", &settings.ObjectStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
-		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Blur of things that move by themselves (people, animals, objects). 1 = full.");
-		ImGui::Unindent();
-	}
-	static constexpr const char* kEdges[] = { "Original (old)", "Fixed (new)" };
-	int edges = settings.EdgeReconstructionFixed ? 1 : 0;
-	if (ImGui::Combo("Edge Reconstruction", &edges, kEdges, IM_ARRAYSIZE(kEdges)))
-		settings.EdgeReconstructionFixed = edges == 1;
-	if (auto _tt = Util::HoverTooltipWrapper()) {
-		ImGui::TextUnformatted("How the blur is spread around moving edges.");
-		ImGui::TextUnformatted("Original (old): screen cut into 20 x 20 large cells, near/far test not working, lengths inconsistent between presets.");
-		ImGui::TextUnformatted("Fixed (new): cells as large as the longest blur, a working near/far test (fast ground no longer smears onto the house behind it),");
-		ImGui::TextUnformatted("streak length = the movement in one frame x the Motion Length (Very Short 1/8 ... Very Long 1/2 of it), at most a fixed share of the screen width.");
-	}
+	// (54o) Which movement gets blurred (motionblur_prep's split). (V2 M5) Always on: the A/B switches are gone.
+	ImGui::SeparatorText("Blur Strength");
+	ImGui::SliderFloat("Turning Blur Strength", &settings.RotationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted("Blur from turning the camera, i.e. the camera's movement relative to your character (first person: turning; third person: also orbiting). 1 = full.");
+	ImGui::SliderFloat("Walking Blur Strength", &settings.TranslationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted("Blur from your character moving through the world, which carries the camera along (walking, running, riding). 0 = none (default), 1 = full.");
+	ImGui::SliderFloat("Moving Object Blur Strength", &settings.ObjectStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+	if (auto _tt = Util::HoverTooltipWrapper())
+		ImGui::TextUnformatted("Blur of things that move by themselves (people, animals, objects). 1 = full.");
 	ImGui::TextDisabled("%s", statusText.c_str());
 }
 
@@ -387,227 +277,26 @@ void MotionBlur::Draw(TextureInfo& inout_tex)
 		} unbindSpace{ context };
 		const std::string spaceText = std::format("render {}x{} of output {}x{}", space.renderWidth, space.renderHeight, space.outputWidth, space.outputHeight);
 
-		// (54o) Either rework switch at the new side: the rework path (the original passes may still run, see DrawRework).
-		if (settings.CameraRotationOnly || settings.EdgeReconstructionFixed) {
-			// (54o rework 2) The rework reads the final scene depth (as Depth of Field does): kPOST_ZPREPASS_COPY is taken before water and the
-			// forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth. (54p) Pre-upscale.
-			// (54p) Without a view of the final depth the rework reads kPOST_ZPREPASS_COPY (pre-upscale too, but taken before water and the forward
-			// passes): said on the status line and logged once, never silently.
-			const bool finalDepthMissing = !finalDepth.depthSRV;
-			DrawRework(inout_tex, space, motionVectorTex.SRV, motionVectorTex.texture, finalDepthMissing ? depthData.depthSRV : finalDepth.depthSRV, depthData.depthSRV);
-			statusText += " " + spaceText + ".";
-			if (finalDepthMissing) {
-				const char* depthName = space.Scaled() ? "kMAIN_COPY" : "kMAIN";
-				statusText += std::format(" Final depth ({}) has no shader view: using kPOST_ZPREPASS_COPY (water and forward passes not in it).", depthName);
-				if (!depthFallbackWarned) {
-					depthFallbackWarned = true;
-					logger::warn("[Motion Blur] the final depth {} has no shader view; the rework reads kPOST_ZPREPASS_COPY instead (water and forward passes are not in it)", depthName);
-				}
+		// (54o rework 2) The passes read the final scene depth (as Depth of Field does): kPOST_ZPREPASS_COPY is taken before water and the
+		// forward passes (Deferred.cpp, end of Main_RenderWorld_BlendedDecals), so their pixels had another surface's depth. (54p) Pre-upscale.
+		// (54p) Without a view of the final depth they read kPOST_ZPREPASS_COPY (pre-upscale too, but taken before water and the forward
+		// passes): said on the status line and logged once, never silently.
+		const bool finalDepthMissing = !finalDepth.depthSRV;
+		DrawPasses(inout_tex, space, motionVectorTex.SRV, motionVectorTex.texture, finalDepthMissing ? depthData.depthSRV : finalDepth.depthSRV, depthData.depthSRV);
+		statusText += " " + spaceText + ".";
+		if (finalDepthMissing) {
+			const char* depthName = space.Scaled() ? "kMAIN_COPY" : "kMAIN";
+			statusText += std::format(" Final depth ({}) has no shader view: using kPOST_ZPREPASS_COPY (water and forward passes not in it).", depthName);
+			if (!depthFallbackWarned) {
+				depthFallbackWarned = true;
+				logger::warn("[Motion Blur] the final depth {} has no shader view; motion blur reads kPOST_ZPREPASS_COPY instead (water and forward passes are not in it)", depthName);
 			}
-			return;
 		}
-
-		// Check for resize and update resources if needed
-		CheckAndResizeResources(inout_tex);
-
-		// (54o) lastWidth / lastHeight are the output size the textures were built for (the grid and the blur dispatch cover the output).
-		// (54p) Where the vectors and the depth are inside their textures is the render space above (b1), not these sizes.
-
-		statusText = "Running: the original effect (Camera Motion: All, Edge Reconstruction: Original), " + spaceText + ".";
-
-		// Update constant buffers
-		UpdateConstantBuffers();
-
-		// Execute passes
-		ExecuteVerticalPass();
-		ExecuteNeighborMaxPass();
-		ExecuteBlurPass(inout_tex);
 	} catch (const std::exception& e) {
 		logger::error("Motion blur error: {}", e.what());
 	} catch (...) {
 		logger::error("Motion blur error: Unknown exception occurred");
 	}
-}
-
-bool MotionBlur::CheckAndResizeResources(const TextureInfo& inout_tex)
-{
-	if (!inout_tex.tex) {
-		logger::error("Motion blur error: Input texture is null in CheckAndResizeResources");
-		return false;
-	}
-
-	try {
-		// Get dimensions
-		D3D11_TEXTURE2D_DESC texDesc;
-		inout_tex.tex->GetDesc(&texDesc);
-		uint32_t width = texDesc.Width;
-		uint32_t height = texDesc.Height;
-
-		// Check if dimensions changed
-		if (width == lastWidth && height == lastHeight && verticalPassTexture) {
-			return false;
-		}
-
-		// Update tracking
-		lastWidth = width;
-		lastHeight = height;
-
-		auto device = globals::d3d::device;
-		if (!device) {
-			logger::error("Motion blur error: D3D device is null in CheckAndResizeResources");
-			return false;
-		}
-
-		// Fixed grid dimensions
-		uint32_t gridWidth = FixedGridSize;
-		uint32_t gridHeight = FixedGridSize;
-		uint32_t horizontalPassHeight = height;
-
-		// Create texture descriptor
-		D3D11_TEXTURE2D_DESC gridDesc = {
-			.Width = gridWidth,
-			.Height = gridHeight,
-			.MipLevels = 1,
-			.ArraySize = 1,
-			.Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
-			.SampleDesc = { 1, 0 },
-			.Usage = D3D11_USAGE_DEFAULT,
-			.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
-			.CPUAccessFlags = 0,
-			.MiscFlags = 0
-		};
-
-		// Create horizontal pass texture descriptor
-		D3D11_TEXTURE2D_DESC horizontalDesc = gridDesc;
-		horizontalDesc.Height = horizontalPassHeight;
-
-		// Release previous resources
-		verticalPassTexture = nullptr;
-		neighborMaxTexture = nullptr;
-		blurOutputTexture = nullptr;
-		horizontalPassTexture = nullptr;
-
-		// Create textures with error handling
-		try {
-			// For grid-based textures (using R16G16B16A16_FLOAT format)
-			D3D11_SHADER_RESOURCE_VIEW_DESC gridSrvDesc = {
-				.Format = gridDesc.Format,
-				.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-			};
-
-			D3D11_UNORDERED_ACCESS_VIEW_DESC gridUavDesc = {
-				.Format = gridDesc.Format,
-				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MipSlice = 0 }
-			};
-
-			horizontalPassTexture = eastl::make_unique<Texture2D>(horizontalDesc);
-			horizontalPassTexture->CreateSRV(gridSrvDesc);
-			horizontalPassTexture->CreateUAV(gridUavDesc);
-
-			verticalPassTexture = eastl::make_unique<Texture2D>(gridDesc);
-			verticalPassTexture->CreateSRV(gridSrvDesc);
-			verticalPassTexture->CreateUAV(gridUavDesc);
-
-			neighborMaxTexture = eastl::make_unique<Texture2D>(gridDesc);
-			neighborMaxTexture->CreateSRV(gridSrvDesc);
-			neighborMaxTexture->CreateUAV(gridUavDesc);
-
-			// Create full-resolution output texture with format matching the input texture
-			D3D11_TEXTURE2D_DESC blurDesc = texDesc;
-			blurDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-
-			// Output texture views need to match its format
-			D3D11_SHADER_RESOURCE_VIEW_DESC blurSrvDesc = {
-				.Format = blurDesc.Format,
-				.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 }
-			};
-
-			D3D11_UNORDERED_ACCESS_VIEW_DESC blurUavDesc = {
-				.Format = blurDesc.Format,
-				.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D,
-				.Texture2D = { .MipSlice = 0 }
-			};
-
-			blurOutputTexture = eastl::make_unique<Texture2D>(blurDesc);
-			blurOutputTexture->CreateSRV(blurSrvDesc);
-			blurOutputTexture->CreateUAV(blurUavDesc);
-		} catch (const std::exception& e) {
-			logger::error("Motion blur error creating textures: {}", e.what());
-			return false;
-		}
-
-		// Validate that all textures were created successfully
-		if (!horizontalPassTexture || !verticalPassTexture || !neighborMaxTexture || !blurOutputTexture) {
-			logger::error("Motion blur error: Failed to create one or more required textures");
-			return false;
-		}
-
-		return true;
-	} catch (const std::exception& e) {
-		logger::error("Motion blur resource resize error: {}", e.what());
-		return false;
-	} catch (...) {
-		logger::error("Motion blur resource resize error: Unknown exception occurred");
-		return false;
-	}
-}
-
-bool MotionBlur::UpdateConstantBuffers()
-{
-	auto context = globals::d3d::context;
-	if (!context) {
-		logger::error("Motion blur error: D3D context is null in UpdateConstantBuffers");
-		return false;
-	}
-
-	if (!blurConstantBufferObj || !reductionPassConstantBufferObj) {
-		logger::error("Motion blur error: Constant buffers are invalid");
-		return false;
-	}
-
-	bool updated = false;
-
-	// Get actual velocity scale value from preset
-	float velocityScale = GetScaleValueFromPreset(settings.ScalePreset);
-
-	// Set current values
-	motionBlurCB = {
-		.VelocityScale = velocityScale,
-		.SampleCount = (settings.SampleCount * 2) & ~1  // Double and ensure it's always even
-	};
-
-	reductionPassCB = {
-		.VelocityScale = velocityScale
-	};
-
-	// Update blur constant buffer if needed
-	if (memcmp(&motionBlurCB, &lastMotionBlurCB, sizeof(MotionBlurConstantBuffer)) != 0) {
-		try {
-			blurConstantBufferObj->Update(motionBlurCB);
-			lastMotionBlurCB = motionBlurCB;
-			updated = true;
-		} catch (const std::exception& e) {
-			logger::error("Motion blur error updating blur constant buffer: {}", e.what());
-			return false;
-		}
-	}
-
-	// Update reduction pass constant buffer if needed
-	if (memcmp(&reductionPassCB, &lastReductionPassCB, sizeof(ReductionPassConstantBuffer)) != 0) {
-		try {
-			reductionPassConstantBufferObj->Update(reductionPassCB);
-			lastReductionPassCB = reductionPassCB;
-			updated = true;
-		} catch (const std::exception& e) {
-			logger::error("Motion blur error updating reduction constant buffer: {}", e.what());
-			return false;
-		}
-	}
-
-	return updated;
 }
 
 void MotionBlur::SetupComputePass(
@@ -637,249 +326,12 @@ void MotionBlur::ClearComputeResources(uint32_t srvCount)
 	context->CSSetConstantBuffers(0, 1, nullCB);
 }
 
-void MotionBlur::ExecuteVerticalPass()
-{
-	auto context = globals::d3d::context;
-	if (!context) {
-		logger::error("Motion blur error: D3D context is null in vertical pass");
-		return;
-	}
-
-	// First do horizontal reduction
-	ExecuteHorizontalPass();
-
-	// Validate resources before vertical pass
-	if (!verticalPassTexture || !verticalPassTexture->uav) {
-		logger::error("Motion blur error: Vertical pass texture is invalid");
-		return;
-	}
-
-	if (!horizontalPassTexture || !horizontalPassTexture->srv) {
-		logger::error("Motion blur error: Horizontal pass texture is invalid in vertical pass");
-		return;
-	}
-
-	if (!verticalPassShader) {
-		logger::error("Motion blur error: Vertical pass shader is invalid");
-		return;
-	}
-
-	// Check if constant buffer is valid
-	if (!reductionPassConstantBufferObj) {
-		logger::error("Motion blur error: Reduction pass constant buffer is null in vertical pass");
-		return;
-	}
-
-	// Setup vertical pass with horizontal pass texture as input
-	ID3D11ShaderResourceView* horizontalSRV = horizontalPassTexture->srv.get();
-	ID3D11Buffer* reductionCB = reductionPassConstantBufferObj->CB();
-	SetupComputePass(verticalPassShader.get(), &horizontalSRV, 1, verticalPassTexture->uav.get(), reductionCB);
-
-	// Dispatch vertical pass. verticalPassTexture is FixedGridSize x FixedGridSize and the
-	// shader early-outs above GRID_SIZE in both axes, so the dispatch domain is the grid, not
-	// the screen. Sizing it off lastWidth/lastHeight launched a full-screen grid of groups
-	// (~131k at 4K) of which only these few did any work.
-	uint32_t dispatchX = (FixedGridSize + 7) / 8;
-	uint32_t dispatchY = (FixedGridSize + 7) / 8;
-	context->Dispatch(dispatchX, dispatchY, 1);
-
-	ClearComputeResources(1);
-}
-
-void MotionBlur::ExecuteHorizontalPass()
-{
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!context || !renderer) {
-		logger::error("Motion blur error: D3D context or renderer is null");
-		return;
-	}
-
-	// Get motion vectors from engine
-	auto& motionVectorTex = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-
-	// Safety check for valid texture and SRV
-	if (!motionVectorTex.texture || !motionVectorTex.SRV) {
-		logger::error("Motion blur error: Motion vector texture is invalid in horizontal pass");
-		return;
-	}
-
-	ID3D11ShaderResourceView* velocitySRV = velocityOverride ? velocityOverride : motionVectorTex.SRV;  // (54o) the camera split's output
-
-	// Validate before use
-	D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc;
-	velocitySRV->GetDesc(&srvDesc);
-	if (srvDesc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D) {
-		logger::error("Motion blur error: Motion vector SRV has invalid dimension");
-		return;
-	}
-
-	// Validate horizontal pass texture
-	if (!horizontalPassTexture || !horizontalPassTexture->uav) {
-		logger::error("Motion blur error: Horizontal pass texture is invalid");
-		return;
-	}
-
-	// Check if constant buffer is valid
-	if (!reductionPassConstantBufferObj) {
-		logger::error("Motion blur error: Reduction pass constant buffer is null");
-		return;
-	}
-
-	if (!horizontalPassShader) {
-		logger::error("Motion blur error: Horizontal pass shader is null");
-		return;
-	}
-
-	// Setup horizontal pass
-	ID3D11Buffer* reductionCB = reductionPassConstantBufferObj->CB();
-	SetupComputePass(horizontalPassShader.get(), &velocitySRV, 1, horizontalPassTexture->uav.get(), reductionCB);
-
-	// Dispatch horizontal pass. It reduces [width x height] down to
-	// [FixedGridSize x height], so only the height axis spans the screen -- the shader
-	// early-outs above the output width. X was previously sized off the screen width.
-	uint32_t dispatchX = (FixedGridSize + 7) / 8;
-	uint32_t dispatchY = (lastHeight + 7) / 8;
-	context->Dispatch(dispatchX, dispatchY, 1);
-
-	ClearComputeResources(1);
-}
-
-void MotionBlur::ExecuteNeighborMaxPass()
-{
-	auto context = globals::d3d::context;
-	if (!context) {
-		logger::error("Motion blur error: D3D context is null in neighbor max pass");
-		return;
-	}
-
-	// Validate resources before neighbor pass
-	if (!verticalPassTexture || !verticalPassTexture->srv) {
-		logger::error("Motion blur error: Vertical pass texture is invalid in neighbor pass");
-		return;
-	}
-
-	if (!neighborMaxTexture || !neighborMaxTexture->uav) {
-		logger::error("Motion blur error: Neighbor max texture is invalid");
-		return;
-	}
-
-	if (!neighborMaxPassShader) {
-		logger::error("Motion blur error: Neighbor max pass shader is invalid");
-		return;
-	}
-
-	if (!reductionPassConstantBufferObj) {
-		logger::error("Motion blur error: Reduction pass constant buffer is invalid in neighbor pass");
-		return;
-	}
-
-	// Setup neighbor pass
-	ID3D11ShaderResourceView* verticalPassSRV = verticalPassTexture->srv.get();
-	ID3D11Buffer* reductionCB = reductionPassConstantBufferObj->CB();
-	SetupComputePass(neighborMaxPassShader.get(), &verticalPassSRV, 1, neighborMaxTexture->uav.get(), reductionCB);
-
-	// Dispatch neighbor pass. Reads and writes FixedGridSize x FixedGridSize textures and the
-	// shader early-outs above GRID_SIZE, so the dispatch domain is the grid, not the screen.
-	uint32_t dispatchX = (FixedGridSize + 7) / 8;
-	uint32_t dispatchY = (FixedGridSize + 7) / 8;
-	context->Dispatch(dispatchX, dispatchY, 1);
-
-	ClearComputeResources(1);
-}
-
-void MotionBlur::ExecuteBlurPass(TextureInfo& inout_tex)
-{
-	auto context = globals::d3d::context;
-	auto renderer = globals::game::renderer;
-	if (!context || !renderer) {
-		logger::error("Motion blur error: D3D context or renderer is null in blur pass");
-		return;
-	}
-
-	// Get engine resources
-	auto& motionVectorTex = renderer->GetRuntimeData().renderTargets[RE::RENDER_TARGETS::kMOTION_VECTOR];
-	auto& depthData = renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kPOST_ZPREPASS_COPY];
-
-	// Validate resources
-	if (!motionVectorTex.texture || !motionVectorTex.SRV) {
-		logger::error("Motion blur error: Motion vector texture is invalid in blur pass");
-		return;
-	}
-
-	if (!depthData.texture || !depthData.depthSRV) {
-		logger::error("Motion blur error: Depth texture is invalid in blur pass");
-		return;
-	}
-
-	if (!inout_tex.tex || !inout_tex.srv) {
-		logger::error("Motion blur error: Input texture is invalid in blur pass");
-		return;
-	}
-
-	if (!neighborMaxTexture || !neighborMaxTexture->srv) {
-		logger::error("Motion blur error: Neighborhood max texture is invalid");
-		return;
-	}
-
-	if (!blurOutputTexture || !blurOutputTexture->uav) {
-		logger::error("Motion blur error: Blur output texture is invalid");
-		return;
-	}
-
-	ID3D11ShaderResourceView* velocitySRV = velocityOverride ? velocityOverride : motionVectorTex.SRV;  // (54o) the camera split's output
-	ID3D11ShaderResourceView* depthSRV = depthData.depthSRV;
-
-	// Set samplers
-	if (!linearSampler || !pointSampler) {
-		logger::error("Motion blur error: Samplers are invalid");
-		return;
-	}
-
-	ID3D11SamplerState* samplers[] = { linearSampler.get(), pointSampler.get() };
-	context->CSSetSamplers(0, 2, samplers);
-
-	// Make sure constant buffer is valid
-	if (!blurConstantBufferObj) {
-		logger::error("Motion blur error: Blur constant buffer is null");
-		return;
-	}
-
-	// Setup blur pass
-	ID3D11ShaderResourceView* srvs[] = { inout_tex.srv, velocitySRV, neighborMaxTexture->srv.get(), depthSRV };
-	ID3D11Buffer* blurCB = blurConstantBufferObj->CB();
-
-	if (!blurPassShader) {
-		logger::error("Motion blur error: Blur pass shader is invalid");
-		return;
-	}
-
-	SetupComputePass(blurPassShader.get(), srvs, 4, blurOutputTexture->uav.get(), blurCB);
-
-	// Dispatch blur pass
-	uint32_t width = lastWidth;
-	uint32_t height = lastHeight;
-	uint32_t dispatchX = (width + 7) / 8;
-	uint32_t dispatchY = (height + 7) / 8;
-	context->Dispatch(dispatchX, dispatchY, 1);
-
-	// Cleanup
-	ClearComputeResources(4);
-	ID3D11SamplerState* nullSamplers[2] = { nullptr, nullptr };
-	context->CSSetSamplers(0, 2, nullSamplers);
-	context->CSSetShader(nullptr, nullptr, 0);
-
-	// Set output only if we have valid resources
-	if (blurOutputTexture && blurOutputTexture->resource && blurOutputTexture->srv) {
-		inout_tex = { blurOutputTexture->resource.get(), blurOutputTexture->srv.get() };
-	}
-}
 // ---------------------------------------------------------------------------------------------
-// (54o) Motion blur rework: camera / object split (motionblur_prep) and the fixed reconstruction (tile max = blur radius,
-// neighbour max, McGuire 2012 / Jimenez 2014 gather). See the shader headers for the precedents.
+// (54o) camera / object split (motionblur_prep) and the reconstruction (tile max = blur radius, neighbour max, McGuire 2012 / Jimenez 2014
+// gather). See the shader headers for the precedents. (V2 M5) The only path.
 // ---------------------------------------------------------------------------------------------
 
-bool MotionBlur::EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velocityHeight, uint32_t a_outputWidth, uint32_t a_outputHeight, bool a_split, bool a_fixed)
+bool MotionBlur::EnsureResources(const D3D11_TEXTURE2D_DESC& a_colorDesc, uint32_t a_velocityWidth, uint32_t a_velocityHeight)
 {
 	const auto makeRG16 = [](uint32_t a_width, uint32_t a_height) {
 		D3D11_TEXTURE2D_DESC desc = {
@@ -903,52 +355,76 @@ bool MotionBlur::EnsureReworkResources(uint32_t a_velocityWidth, uint32_t a_velo
 	};
 
 	try {
-		if (a_split) {
-			if (!prepVelocityTexture || prepWidth != a_velocityWidth || prepHeight != a_velocityHeight) {
-				prepVelocityTexture = makeRG16(a_velocityWidth, a_velocityHeight);
-				prepWidth = a_velocityWidth;
-				prepHeight = a_velocityHeight;
-			}
-		} else if (prepVelocityTexture) {
-			prepVelocityTexture = nullptr;  // hand the memory back while the switch is at the old side
-			prepWidth = prepHeight = 0;
+		// The output: the colour's size and format, shader resource + unordered access.
+		D3D11_TEXTURE2D_DESC have{};
+		if (blurOutputTexture && blurOutputTexture->resource)
+			blurOutputTexture->resource->GetDesc(&have);
+		if (!blurOutputTexture || outputWidth != a_colorDesc.Width || outputHeight != a_colorDesc.Height || have.Format != a_colorDesc.Format) {
+			blurOutputTexture = nullptr;
+			D3D11_TEXTURE2D_DESC blurDesc = a_colorDesc;
+			blurDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+			D3D11_SHADER_RESOURCE_VIEW_DESC blurSrvDesc = { .Format = blurDesc.Format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = { .MostDetailedMip = 0, .MipLevels = 1 } };
+			D3D11_UNORDERED_ACCESS_VIEW_DESC blurUavDesc = { .Format = blurDesc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D, .Texture2D = { .MipSlice = 0 } };
+			blurOutputTexture = eastl::make_unique<Texture2D>(blurDesc);
+			blurOutputTexture->CreateSRV(blurSrvDesc);
+			blurOutputTexture->CreateUAV(blurUavDesc);
+			outputWidth = a_colorDesc.Width;
+			outputHeight = a_colorDesc.Height;
 		}
-		if (a_fixed) {
-			const uint32_t tile = MotionBlurParams::TileSize(a_outputWidth);  // (54p) the largest reach, a share of the output width
-			const uint32_t countX = (a_outputWidth + tile - 1) / tile;
-			const uint32_t countY = (a_outputHeight + tile - 1) / tile;
-			if (!tileMaxTexture || !tileNeighborTexture || countX != tileCountX || countY != tileCountY) {
-				tileMaxTexture = makeRG16(countX, countY);
-				tileNeighborTexture = makeRG16(countX, countY);
-				tileCountX = countX;
-				tileCountY = countY;
-			}
-		} else if (tileMaxTexture || tileNeighborTexture) {
-			tileMaxTexture = nullptr;
-			tileNeighborTexture = nullptr;
-			tileCountX = tileCountY = 0;
+		if (!prepVelocityTexture || prepWidth != a_velocityWidth || prepHeight != a_velocityHeight) {
+			prepVelocityTexture = makeRG16(a_velocityWidth, a_velocityHeight);
+			prepWidth = a_velocityWidth;
+			prepHeight = a_velocityHeight;
+		}
+		const uint32_t tile = MotionBlurParams::TileSize(a_colorDesc.Width);  // (54p) the largest reach, a share of the output width
+		const uint32_t countX = (a_colorDesc.Width + tile - 1) / tile;
+		const uint32_t countY = (a_colorDesc.Height + tile - 1) / tile;
+		if (!tileMaxTexture || !tileNeighborTexture || countX != tileCountX || countY != tileCountY) {
+			tileMaxTexture = makeRG16(countX, countY);
+			tileNeighborTexture = makeRG16(countX, countY);
+			tileCountX = countX;
+			tileCountY = countY;
 		}
 	} catch (const std::exception& e) {
-		logger::error("Motion blur error creating rework textures: {}", e.what());
+		logger::error("Motion blur error creating textures: {}", e.what());
+		blurOutputTexture = nullptr;
+		outputWidth = outputHeight = 0;
 		return false;
 	}
-	return (!a_split || (prepVelocityTexture && prepVelocityTexture->srv && prepVelocityTexture->uav)) &&
-	       (!a_fixed || (tileMaxTexture && tileMaxTexture->uav && tileNeighborTexture && tileNeighborTexture->uav));
+	return blurOutputTexture && blurOutputTexture->srv && blurOutputTexture->uav && prepVelocityTexture && prepVelocityTexture->srv && prepVelocityTexture->uav &&
+	       tileMaxTexture && tileMaxTexture->uav && tileNeighborTexture && tileNeighborTexture->uav;
 }
 
-void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_space, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture,
+void MotionBlur::DrawPasses(TextureInfo& inout_tex, const RenderSpace::Space& a_space, ID3D11ShaderResourceView* motionVectorSRV, ID3D11Texture2D* motionVectorTexture,
 	ID3D11ShaderResourceView* depthSRV, ID3D11ShaderResourceView* depthPreSRV)
 {
 	auto context = globals::d3d::context;
 
-	// The shaders are compiled at startup with the originals; if one failed, the switches that need it fall back to the original passes.
-	const bool split = settings.CameraRotationOnly && prepShader;
-	const bool fixed = settings.EdgeReconstructionFixed && tileMaxShader && neighborMaxShader && reconstructShader;
+	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
+	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
+	// (V2 M2/M3) The player's positions and the real frame time come with it (WorldCamera's frame record, the same frames).
+	const auto worldCamera = UpscalingCamera::GetWorldCamera();
 
-	// The output texture (and the original passes' grids, small) as before.
-	CheckAndResizeResources(inout_tex);
-	if (!blurOutputTexture || !blurOutputTexture->uav || !v2ConstantBufferObj) {
-		statusText = "Not running: resources missing (see the log).";
+	// (V2 M4/M5) The one skip exit: the colour passes through untouched (inout_tex unchanged) when
+	//  - a shader is missing (compiled at startup; never compiled on a visible frame),
+	//  - the previous frame is not this view (ViewHistory: cut, teleport, load, POV switch, map, render-size change, end of a pausing menu):
+	//    the per-frame motion spans the cut,
+	//  - the split or the exposure lacks its input (the player's last position, the frame time).
+	std::string skip;
+	if (!prepShader || !tileMaxShader || !neighborMaxShader || !reconstructShader)
+		skip = "a motion blur shader failed to compile (see the log)";
+	if (skip.empty() && Util::ViewHistory::Enabled()) {
+		if (const std::uint32_t bits = Util::ViewHistory::ResetBits(Util::ViewHistory::Consumer::kMotionBlur))
+			skip = "view reset (" + Util::ViewHistory::BitNames(bits) + ")";
+	}
+	if (skip.empty() && !worldCamera.playerValid)
+		skip = "player position of the last frame unknown";
+	if (skip.empty() && !MotionBlurParams::FrameTimeKnown(worldCamera.realFrameSeconds))
+		skip = "frame time unknown";
+	if (!skip.empty()) {
+		++skippedFrames;
+		lastSkipReason = skip;
+		statusText = std::format("Skipped this frame: {} (frames skipped so far: {}).", skip, skippedFrames);
 		return;
 	}
 
@@ -956,13 +432,13 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	motionVectorTexture->GetDesc(&velocityDesc);
 	D3D11_TEXTURE2D_DESC outputDesc{};
 	inout_tex.tex->GetDesc(&outputDesc);
-	if (!EnsureReworkResources(velocityDesc.Width, velocityDesc.Height, outputDesc.Width, outputDesc.Height, split, fixed)) {
-		statusText = "Not running: rework textures could not be created (see the log).";
+	if (!v2ConstantBufferObj || !EnsureResources(outputDesc, velocityDesc.Width, velocityDesc.Height)) {
+		statusText = "Not running: resources missing (see the log).";
 		return;
 	}
 	// (54o rework 3) The pre-forward motion-vector copy (NotePreForward fills it after the depth copy): same texture description as the
-	// motion vectors (CopyResource), shader-resource only. Made here with the other rework textures; gone while the camera split is off.
-	if (split) {
+	// motion vectors (CopyResource), shader-resource only. Without it the prep runs without the depthless / view-model tests (Flags says so).
+	{
 		D3D11_TEXTURE2D_DESC preDesc = velocityDesc;
 		preDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 		preDesc.MiscFlags = 0;
@@ -983,14 +459,8 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 				mvPreForwardTexture = nullptr;
 			}
 		}
-	} else if (mvPreForwardTexture) {
-		mvPreForwardTexture = nullptr;
-		mvPreForwardFrame = UINT32_MAX;
 	}
 
-	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
-	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
-	const auto worldCamera = UpscalingCamera::GetWorldCamera();
 	const auto& fb = *worldCamera.frameBuffer;
 	MotionBlurV2ConstantBuffer cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
@@ -1001,14 +471,24 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	cb.CameraDelta[0] = static_cast<float>(static_cast<double>(posNow.x) - posPrev.x);
 	cb.CameraDelta[1] = static_cast<float>(static_cast<double>(posNow.y) - posPrev.y);
 	cb.CameraDelta[2] = static_cast<float>(static_cast<double>(posNow.z) - posPrev.z);
+	// (V2 M2) The player's move between the same two frames (WorldCamera's frame record): the prep reprojects with CameraDelta - PlayerDelta
+	// for the camera's motion relative to the player (known here: an unknown last position skipped the frame above).
+	{
+		const auto& p = worldCamera.playerPosition;
+		const auto& q = worldCamera.previousPlayerPosition;
+		cb.PlayerDelta[0] = static_cast<float>(static_cast<double>(p.x) - q.x);
+		cb.PlayerDelta[1] = static_cast<float>(static_cast<double>(p.y) - q.y);
+		cb.PlayerDelta[2] = static_cast<float>(static_cast<double>(p.z) - q.z);
+	}
 	cb.Strengths[0] = settings.RotationStrength;
 	cb.Strengths[1] = settings.TranslationStrength;
 	cb.Strengths[2] = settings.ObjectStrength;
 	const float4 cameraData = Util::GetCameraData();
 	std::memcpy(cb.DepthParams, &cameraData, sizeof(cb.DepthParams));
-	// (54p) Sizes and addresses come from the render-space constants (b1); strength in shutter terms (MotionBlurParams).
-	const int preset = static_cast<int>(settings.ScalePreset);
-	cb.ReachPerMotion = MotionBlurParams::ReachPerMotion(preset);
+	// (54p) Sizes and addresses come from the render-space constants (b1). (V2 M1/M3) Strength in exposure terms: the user's exposure time over
+	// this rendered frame's real time, at most 1 (MotionBlurParams).
+	const float exposureFraction = MotionBlurParams::ExposureFraction(settings.ExposureTimeMs, worldCamera.realFrameSeconds);
+	cb.ReachPerFrameMotion = MotionBlurParams::ReachPerFrameMotion(settings.ExposureTimeMs, worldCamera.realFrameSeconds);
 	const uint32_t tile = MotionBlurParams::TileSize(outputDesc.Width);
 	cb.MaxRadiusPx = MotionBlurParams::MaxRadiusPx(outputDesc.Width);
 	cb.SampleCount = static_cast<uint32_t>((settings.SampleCount * 2) & ~1);
@@ -1017,63 +497,50 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	cb.TileCount[1] = tileCountY;
 	cb.SoftZ = 1.0f / 0.5625f;  // Jimenez 2014's one inch; a Skyrim unit is 0.5625 inch
 	// (54o rework 3) The pre-forward motion-vector copy is this frame's (NotePreForward ran after the depth copy), and whether the player is in first person.
-	const bool preForward = split && mvPreForwardTexture && mvPreForwardTexture->srv && depthPreSRV && mvPreForwardFrame == globals::state->frameCount;
+	const bool preForward = mvPreForwardTexture && mvPreForwardTexture->srv && depthPreSRV && mvPreForwardFrame == globals::state->frameCount;
 	const auto* playerCamera = RE::PlayerCamera::GetSingleton();
 	cb.Flags = (preForward ? kFlagPreForward : 0u) | (playerCamera && playerCamera->IsInFirstPerson() ? kFlagFirstPerson : 0u);
 	v2ConstantBufferObj->Update(cb);
 	ID3D11Buffer* v2CB = v2ConstantBufferObj->CB();
 
-	ID3D11ShaderResourceView* velocitySRV = motionVectorSRV;
-	if (split) {
-		// (54o rework 3) t2 / t3: the motion vectors and depth from before water and the forward passes (null without this frame's copy: Flags says so).
+	// prep: (54o rework 3) t2 / t3: the motion vectors and depth from before water and the forward passes (null without this frame's copy: Flags says so).
+	{
 		ID3D11ShaderResourceView* srvs[] = { motionVectorSRV, depthSRV, preForward ? mvPreForwardTexture->srv.get() : nullptr, preForward ? depthPreSRV : nullptr };
 		SetupComputePass(prepShader.get(), srvs, 4, prepVelocityTexture->uav.get(), v2CB);
 		context->Dispatch((a_space.renderWidth + 7) / 8, (a_space.renderHeight + 7) / 8, 1);  // (54p) one thread per valid render texel
 		ClearComputeResources(4);
-		velocitySRV = prepVelocityTexture->srv.get();
 	}
+	ID3D11ShaderResourceView* velocitySRV = prepVelocityTexture->srv.get();
 
-	if (fixed) {
-		SetupComputePass(tileMaxShader.get(), &velocitySRV, 1, tileMaxTexture->uav.get(), v2CB);
-		context->Dispatch(tileCountX, tileCountY, 1);
-		ClearComputeResources(1);
+	SetupComputePass(tileMaxShader.get(), &velocitySRV, 1, tileMaxTexture->uav.get(), v2CB);
+	context->Dispatch(tileCountX, tileCountY, 1);
+	ClearComputeResources(1);
 
-		ID3D11ShaderResourceView* tileSRV = tileMaxTexture->srv.get();
-		SetupComputePass(neighborMaxShader.get(), &tileSRV, 1, tileNeighborTexture->uav.get(), v2CB);
-		context->Dispatch((tileCountX + 7) / 8, (tileCountY + 7) / 8, 1);
-		ClearComputeResources(1);
+	ID3D11ShaderResourceView* tileSRV = tileMaxTexture->srv.get();
+	SetupComputePass(neighborMaxShader.get(), &tileSRV, 1, tileNeighborTexture->uav.get(), v2CB);
+	context->Dispatch((tileCountX + 7) / 8, (tileCountY + 7) / 8, 1);
+	ClearComputeResources(1);
 
-		ID3D11SamplerState* samplers[] = { linearSampler.get(), pointSampler.get() };
-		context->CSSetSamplers(0, 2, samplers);
-		ID3D11ShaderResourceView* srvs[] = { inout_tex.srv, velocitySRV, tileNeighborTexture->srv.get(), depthSRV };
-		SetupComputePass(reconstructShader.get(), srvs, 4, blurOutputTexture->uav.get(), v2CB);
-		context->Dispatch((outputDesc.Width + 7) / 8, (outputDesc.Height + 7) / 8, 1);
-		ClearComputeResources(4);
-		ID3D11SamplerState* nullSamplers[2] = { nullptr, nullptr };
-		context->CSSetSamplers(0, 2, nullSamplers);
-		context->CSSetShader(nullptr, nullptr, 0);
-		inout_tex = { blurOutputTexture->resource.get(), blurOutputTexture->srv.get() };
-	} else {
-		// Camera split into the original reconstruction: the original passes read the split's velocity instead of the G-buffer's.
-		UpdateConstantBuffers();
-		velocityOverride = velocitySRV;
-		ExecuteVerticalPass();
-		ExecuteNeighborMaxPass();
-		ExecuteBlurPass(inout_tex);
-		velocityOverride = nullptr;
-	}
+	ID3D11SamplerState* samplers[] = { linearSampler.get(), pointSampler.get() };
+	context->CSSetSamplers(0, 2, samplers);
+	ID3D11ShaderResourceView* srvs[] = { inout_tex.srv, velocitySRV, tileNeighborTexture->srv.get(), depthSRV };
+	SetupComputePass(reconstructShader.get(), srvs, 4, blurOutputTexture->uav.get(), v2CB);
+	context->Dispatch((outputDesc.Width + 7) / 8, (outputDesc.Height + 7) / 8, 1);
+	ClearComputeResources(4);
+	ID3D11SamplerState* nullSamplers[2] = { nullptr, nullptr };
+	context->CSSetSamplers(0, 2, nullSamplers);
+	context->CSSetShader(nullptr, nullptr, 0);
+	inout_tex = { blurOutputTexture->resource.get(), blurOutputTexture->srv.get() };
 
-	statusText = std::format("Running: camera motion {}{}, edge reconstruction {}{}; camera from {};",
-		split ? "Rotation Only" : "All", (settings.CameraRotationOnly && !split) ? " (prep shader failed to compile: All)" : "",
-		fixed ? "Fixed" : ((settings.EdgeReconstructionFixed && !fixed) ? "Original (rework shaders failed to compile)" : "Original"),
-		fixed ? std::format(" (streak {:.4g} of a frame's motion, at most {:.0f}% of the width; tile {} px, {} x {} tiles)", MotionBlurParams::Shutter(preset),
-					MotionBlurParams::kMaxStreakWidthFraction * 100.0f, tile, tileCountX, tileCountY) :
-				std::string(" (original lengths)"),
+	statusText = std::format("Running: exposure {:.1f} ms over a {:.2f} ms frame: streak {:.3g} of the frame's motion, at most {:.0f}% of the width; tile {} px, {} x {} tiles; camera from {};",
+		settings.ExposureTimeMs, worldCamera.realFrameSeconds * 1000.0f, exposureFraction, MotionBlurParams::kMaxStreakWidthFraction * 100.0f, tile, tileCountX, tileCountY,
 		!worldCamera.singleSource ? "PerFrame as it is (World Camera off)" : (worldCamera.frameBufferVerified ? "the world camera's PerFrame (World Camera)" : "PerFrame as it is (World Camera: none identified yet)"));
+	if (skippedFrames)
+		statusText += std::format(" frames skipped so far: {} (last: {});", skippedFrames, lastSkipReason);
 }
 
 // (54o rework 3) Deferred.cpp, right after kPOST_ZPREPASS_COPY is taken (end of Main_RenderWorld_BlendedDecals): the motion vectors as they
-// are at the same moment. Only while the camera split runs and its copy texture exists (DrawRework makes it).
+// are at the same moment. Only while the effect runs and its copy texture exists (DrawPasses makes it).
 void MotionBlur::NotePreForward()
 {
 	if (instance)
@@ -1082,7 +549,7 @@ void MotionBlur::NotePreForward()
 
 void MotionBlur::CopyPreForward()
 {
-	if (!enabled || !settings.CameraRotationOnly || !prepShader || !mvPreForwardTexture || !mvPreForwardTexture->resource || !globals::state)
+	if (!enabled || !prepShader || !mvPreForwardTexture || !mvPreForwardTexture->resource || !globals::state)
 		return;
 	auto* renderer = globals::game::renderer;
 	if (!renderer)

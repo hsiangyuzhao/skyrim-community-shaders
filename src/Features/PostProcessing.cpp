@@ -376,7 +376,7 @@ void PostProcessing::ClearShaderCache()
 		if (pipe) {
 			pipe->ClearShaderCache();
 			// (batch 16, item P14) Some sub-features drop more than shaders here --
-			// MotionBlur::ClearShaderCache nulls its constant buffers and grid textures too.
+			// MotionBlur::ClearShaderCache nulls its constant buffers and textures too.
 			// Nothing used to put those back, so motion blur was quietly broken after any
 			// shader-cache clear. Invalidating the residency flag makes the next draw rebuild
 			// them, which fixes that as a side effect of keeping our bookkeeping honest.

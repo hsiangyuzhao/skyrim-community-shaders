@@ -66,6 +66,15 @@ namespace UpscalingCamera
 		/// Last frame's world view inverse (on only; previousValid false when unknown: no matched upload last frame).
 		DirectX::SimpleMath::Matrix previousViewInverse;
 		bool previousValid = false;
+		/// (V2 M2/M3) The frame record, kept with the camera (both switch positions; NoteFrameRecord): the player's world position in this
+		/// frame and in the frame before (the frames whose cameras give this frame's and last frame's matrices: the last record of each frame,
+		/// written during that frame's rendering), and this rendered frame's real time step. The one source of both for motion blur.
+		RE::NiPoint3 playerPosition{};
+		RE::NiPoint3 previousPlayerPosition{};
+		bool playerValid = false;  ///< both positions known and the previous one is from exactly the frame before
+		/// Real seconds since the previous rendered frame: the engine's BSTimer::realTimeDelta of this frame (wall-clock time, not game time:
+		/// no time scale, not 0 while paused; frame generation's inserted frames are not engine frames). 0 when unknown.
+		float realFrameSeconds = 0.0f;
 	};
 	#pragma warning(pop)
 

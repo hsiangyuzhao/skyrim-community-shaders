@@ -1,8 +1,8 @@
 /**
- * Motion Blur (54o) - reconstruction ("Edge Reconstruction: Fixed (new)").
+ * Motion Blur (54o) - reconstruction.
  *
  * McGuire et al. 2012 "A Reconstruction Filter for Plausible Motion Blur" with the mirrored sampling and depth / spread classification
- * of Jimenez 2014 "Next Generation Post Processing in Call of Duty: Advanced Warfare". What the original pass got wrong:
+ * of Jimenez 2014 "Next Generation Post Processing in Call of Duty: Advanced Warfare". What the original pass (removed in V2 M5) got wrong:
  *   - depth: it compared raw hardware depth, whose neighbour differences are ~1e-3, against a soft extent of 1, so every sample was
  *     weighted (0.5, 0.5) and fast pixels bled both ways. Here both depths are linear view depth in game units and the soft extent is
  *     Jimenez's one inch (1.78 Skyrim units);
@@ -38,7 +38,7 @@ float2 SpreadCmp(float offsetSamples, float2 spreadSamples)
 	return saturate(spreadSamples - max(offsetSamples - 1.0f, 0.0f));
 }
 
-// 2x2 checkerboard jitter of +-0.25 sample, as the original pass (removes banding between neighbouring pixels).
+// 2x2 checkerboard jitter of +-0.25 sample, as the original pass did (removes banding between neighbouring pixels).
 float DitherSamples(uint2 position)
 {
 	uint2 m = position & 1;

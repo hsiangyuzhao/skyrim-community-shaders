@@ -229,6 +229,54 @@ namespace UpscalingCamera
 		{
 			return RE::NiPoint3(a_v.x, a_v.y, a_v.z);
 		}
+
+		/// (V2 M2/M3) The frame record: the player's world position and the engine's real time step, written by every world-camera read and
+		/// every PerFrame upload, so the last record of a frame is taken while that frame renders (after the game update moved the player and
+		/// the camera). The last record of the frame before is the history. The one place motion blur's player position and frame time are read.
+		struct FrameRecord
+		{
+			RE::NiPoint3 player{};
+			bool playerKnown = false;
+			float realSeconds = 0.0f;  ///< BSTimer::realTimeDelta (wall clock between engine frames; not the game-time delta, not 0 while paused)
+		};
+		std::mutex g_recordMutex;  // GetWorldCamera may be called off the render thread (NoteCallerThread logs it)
+		FrameRecord g_record{};
+		std::uint32_t g_recordFrame = UINT32_MAX;
+		FrameRecord g_previousRecord{};
+		std::uint32_t g_previousRecordFrame = UINT32_MAX;
+
+		void NoteFrameRecord(std::uint32_t a_frame)
+		{
+			FrameRecord r;
+			if (const auto* player = RE::PlayerCharacter::GetSingleton()) {
+				r.player = player->GetPosition();
+				r.playerKnown = true;
+			}
+			if (const auto* timer = RE::BSTimer::GetSingleton())
+				r.realSeconds = timer->realTimeDelta;
+			std::lock_guard lock(g_recordMutex);
+			if (g_recordFrame != a_frame) {
+				if (g_recordFrame != UINT32_MAX) {
+					g_previousRecord = g_record;
+					g_previousRecordFrame = g_recordFrame;
+				}
+				g_recordFrame = a_frame;
+			}
+			g_record = r;
+		}
+
+		void FillFrameRecord(WorldCamera& a_out, std::uint32_t a_frame)
+		{
+			std::lock_guard lock(g_recordMutex);
+			if (g_recordFrame != a_frame)
+				return;
+			a_out.playerPosition = g_record.player;
+			a_out.realFrameSeconds = g_record.realSeconds;
+			if (g_record.playerKnown && g_previousRecord.playerKnown && g_previousRecordFrame != UINT32_MAX && a_frame - g_previousRecordFrame == 1u) {
+				a_out.previousPlayerPosition = g_previousRecord.player;
+				a_out.playerValid = true;
+			}
+		}
 	}
 
 	WorldCamera GetWorldCamera(std::uint32_t a_eyeIndex)
@@ -248,6 +296,10 @@ namespace UpscalingCamera
 			if (camera.rootCamera)
 				camera.rootPosition = camera.rootCamera->world.translate;
 			camera.verticalFovRad = Util::GetVerticalFOVRad();
+			if (globals::state) {
+				NoteFrameRecord(globals::state->frameCount);
+				FillFrameRecord(camera, globals::state->frameCount);
+			}
 			return camera;
 		}
 
@@ -335,6 +387,8 @@ namespace UpscalingCamera
 			camera.previousViewInverse = DirectX::SimpleMath::Matrix(g_previousTableSnap.viewData.viewMat).Invert();
 			camera.previousValid = true;
 		}
+		NoteFrameRecord(frame);
+		FillFrameRecord(camera, frame);
 		return camera;
 	}
 
@@ -353,6 +407,7 @@ namespace UpscalingCamera
 		if (!entry || !IsCamera(globals::game::frameBufferCached, *entry))
 			return;
 		const std::uint32_t frame = globals::state->frameCount;
+		NoteFrameRecord(frame);  // (V2) with the world camera's own upload
 		RollFrame(frame, true);
 		++g_matchesThisFrame;
 		if (g_uploadFrame != UINT32_MAX && g_uploadFrame != frame) {

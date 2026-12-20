@@ -43,12 +43,6 @@ float2 MBScreenUVOfRenderTexel(uint2 texel)
 	return (texel + 0.5f) / RSRenderSize;
 }
 
-/// Output pixel -> the render texel under its centre.
-uint2 MBRenderTexelOfOutputPixel(uint2 pixel)
-{
-	return min((uint2)((pixel + 0.5f) * RSOutputToRender), (uint2)RSRenderSize - 1);
-}
-
 /// Output pixel range [o0, o1) -> the render texels [r0, r1) under it, at least one.
 void MBRenderTexelsOfOutputRange(float2 o0, float2 o1, out uint2 r0, out uint2 r1)
 {

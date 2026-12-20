@@ -1,5 +1,5 @@
 /**
- * Motion Blur (54o) - tile max ("Edge Reconstruction: Fixed (new)").
+ * Motion Blur (54o) - tile max.
  *
  * One thread group per tile of TileSize x TileSize output pixels, TileSize = the largest blur radius (McGuire et al. 2012: a tile
  * no larger than the radius, so the 3x3 neighbour max below covers every pixel whose blur can reach the tile and nothing beyond).
