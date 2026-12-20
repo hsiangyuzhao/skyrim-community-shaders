@@ -233,10 +233,10 @@ void WaterEffects::DrawSettings()
 		ImGui::Checkbox("Shore Foam", &s.ShoreFoam);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted(
-				"On (default): a thin band of foam where the water is shallowest: along the shore, around rocks and posts, around legs.\n"
+				"On: a thin band of foam where the water is shallowest: along the shore, around rocks and posts, around legs.\n"
 				"The foam is generated in the shader (no texture), drifts with the current on rivers, and fades out in the distance.\n"
 				"On fast water it gives way, because Natural Waterfalls already places foam meshes on rapids and falls.\n"
-				"Off: no foam (as in 54o).");
+				"Off (default until the foam is reworked): no foam (as in 54o).");
 		if (s.ShoreFoam)
 			status(census && c.depth > 0, censusText(c.depth, "measure the depth"));
 
