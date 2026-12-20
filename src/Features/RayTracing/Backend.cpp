@@ -162,8 +162,192 @@ namespace RayTracingRT
 	// UE PSO precaching (compile at load, publish when complete, never block the render thread on a first use). The backend is not ready
 	// until the whole set is published on the render thread, so no frame can see a half-made set.
 
+	// ---------------------------------------------------------------------------------------------
+	// (54o-b) The session pipeline cache (Backend.h keptPsos_): a restart in the same session compiles nothing
+	// ---------------------------------------------------------------------------------------------
+
+	namespace
+	{
+		std::uint64_t Fnv1a(const void* a_data, std::size_t a_size)
+		{
+			std::uint64_t h = 14695981039346656037ull;
+			const auto* p = static_cast<const std::uint8_t*>(a_data);
+			for (std::size_t i = 0; i < a_size; ++i) {
+				h ^= p[i];
+				h *= 1099511628211ull;
+			}
+			return h;
+		}
+
+		// (54o-b review c) The bytecode's hash once per array: every pipeline's bytecode is a compiled-in array (g_*CS, fixed address and
+		// contents for the process), so its hash is computed the first time it is seen (the game start's precompile, behind the loading
+		// screen) and every later key (a restart on a visible frame) is a lookup, never a pass over the bytes again.
+		std::uint64_t BytecodeHash(const void* a_code, std::size_t a_size)
+		{
+			if (!a_code)
+				return 0ull;
+			static std::mutex memoMutex;
+			static std::unordered_map<const void*, std::pair<std::size_t, std::uint64_t>> memo;
+			std::scoped_lock lock(memoMutex);
+			auto& entry = memo[a_code];
+			if (entry.first != a_size || entry.second == 0ull) {
+				entry.first = a_size;
+				entry.second = Fnv1a(a_code, a_size) | 1ull;  // never 0: 0 marks "not computed"
+			}
+			return entry.second;
+		}
+	}
+
+	std::string Backend::PsoKey(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, const char* a_name)
+	{
+		return std::format("{}|{}|{:x}|{}|{}", a_name ? a_name : "", static_cast<const void*>(a_desc.pRootSignature),
+			BytecodeHash(a_desc.CS.pShaderBytecode, a_desc.CS.BytecodeLength), a_desc.CS.BytecodeLength, static_cast<std::uint32_t>(a_desc.Flags));
+	}
+
+	bool Backend::StartupSetKept(ID3D11Device* a_gameDevice)
+	{
+		// (54o-b review a) A start is compile-free only when the cache holds the whole start-up set AND the device it belongs to is still
+		// usable for this game device: not removed (GetDeviceRemovedReason S_OK) and on the game's adapter (same LUID). Otherwise the cache is
+		// dropped here, so the start that follows compiles and therefore waits for a loading screen / main-menu frame.
+		ComPtr<ID3D12Device5> kept;
+		{
+			std::scoped_lock lock(keptMutex_);
+			if (!keptStartupSet_ || !keptDevice_)
+				return false;
+			kept = keptDevice_;
+		}
+		if (FAILED(kept->GetDeviceRemovedReason())) {
+			DropKept("the kept device was removed while ray tracing was off");
+			return false;
+		}
+		LUID gameLuid{};
+		if (!GameAdapterLuid(a_gameDevice, gameLuid)) {
+			DropKept("the game's adapter could not be read");
+			return false;
+		}
+		const LUID keptLuid = kept->GetAdapterLuid();
+		if (keptLuid.LowPart != gameLuid.LowPart || keptLuid.HighPart != gameLuid.HighPart) {
+			DropKept("the kept device is on another adapter than the game");
+			return false;
+		}
+		return true;
+	}
+
+	bool Backend::GameAdapterLuid(ID3D11Device* a_gameDevice, LUID& o_luid)
+	{
+		if (!a_gameDevice)
+			return false;
+		ComPtr<IDXGIDevice> dxgiDevice;
+		ComPtr<IDXGIAdapter> adapter;
+		if (FAILED(a_gameDevice->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) || FAILED(dxgiDevice->GetAdapter(&adapter)))
+			return false;
+		DXGI_ADAPTER_DESC desc{};
+		if (FAILED(adapter->GetDesc(&desc)))
+			return false;
+		o_luid = desc.AdapterLuid;
+		return true;
+	}
+
+	void Backend::ForgetRefusals()
+	{
+		// (54o-b review b) Try Again: a refusal kept in the cache is retried (the driver is asked again). The start-up set is then no longer
+		// complete in the cache, so that start compiles and waits for a loading screen / main-menu frame.
+		std::scoped_lock lock(keptMutex_);
+		std::size_t erased = 0;
+		for (auto it = keptPsos_.begin(); it != keptPsos_.end();) {
+			if (FAILED(it->second.hr)) {
+				it = keptPsos_.erase(it);
+				++erased;
+			} else
+				++it;
+		}
+		if (erased != 0) {
+			keptStartupSet_ = false;
+			logger::info("[RayTracing] (54o-b) Try Again: {} pipeline states the driver refused are asked for again (the start waits for a loading screen)", erased);
+		}
+	}
+
+	std::string Backend::RootKey(ID3DBlob* a_blob, const char* a_name)
+	{
+		return std::format("{}|{:x}|{}", a_name ? a_name : "", Fnv1a(a_blob->GetBufferPointer(), a_blob->GetBufferSize()), a_blob->GetBufferSize());
+	}
+
+	bool Backend::TakeKeptPso(const std::string& a_key, ComPtr<ID3D12PipelineState>& o_pso, HRESULT& o_hr)
+	{
+		std::scoped_lock lock(keptMutex_);
+		if (!device_ || keptDevice_.Get() != device_.Get())
+			return false;
+		const auto it = keptPsos_.find(a_key);
+		if (it == keptPsos_.end())
+			return false;
+		o_pso = it->second.pso;
+		o_hr = it->second.hr;
+		return true;
+	}
+
+	void Backend::KeepPso(const std::string& a_key, const ComPtr<ID3D12PipelineState>& a_pso, HRESULT a_hr, bool a_startup)
+	{
+		// A refusal is kept as its result (the driver refuses the same object again); out of memory is not a refusal: not kept.
+		if (!device_ || a_hr == E_OUTOFMEMORY || (SUCCEEDED(a_hr) && !a_pso)) {
+			if (a_startup)
+				startupUncached_ = true;
+			return;
+		}
+		std::scoped_lock lock(keptMutex_);
+		AdoptKeptDeviceLocked();
+		keptPsos_[a_key] = { a_pso, a_hr };
+	}
+
+	void Backend::MarkStartupSetKept()
+	{
+		// Render thread, the moment a start becomes ready: every start-up root signature and pipeline state went through CreateRootSig /
+		// CreatePso / the publication above, so the cache holds the whole set unless one could not be kept.
+		std::scoped_lock lock(keptMutex_);
+		keptStartupSet_ = !startupUncached_ && keptDevice_ && keptDevice_.Get() == device_.Get();
+	}
+
+	void Backend::AdoptKeptDeviceLocked()
+	{
+		// keptMutex_ held. The cache belongs to one device: another device (a new one after a drop) starts it empty.
+		if (keptDevice_.Get() == device_.Get())
+			return;
+		keptPsos_.clear();
+		keptRoots_.clear();
+		keptStartupSet_ = false;
+		keptDevice_ = device_;
+	}
+
+	void Backend::DropKept(const char* a_why)
+	{
+		std::scoped_lock lock(keptMutex_);
+		if (!keptDevice_ && keptPsos_.empty() && keptRoots_.empty())
+			return;
+		logger::info("[RayTracing] (54o-b) Session pipeline cache dropped ({}): {} pipeline states, {} root signatures; the next start compiles them again",
+			a_why, keptPsos_.size(), keptRoots_.size());
+		keptPsos_.clear();
+		keptRoots_.clear();
+		keptStartupSet_ = false;
+		keptDevice_.Reset();
+	}
+
 	HRESULT Backend::CreatePso(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, ComPtr<ID3D12PipelineState>& o_pso, const char* a_name)
 	{
+		// (54o-b) Made earlier this session on this device: taken from the cache (no compile, no queue task, nothing counted).
+		const std::string key = PsoKey(a_desc, a_name);
+		{
+			ComPtr<ID3D12PipelineState> kept;
+			HRESULT keptHr = E_FAIL;
+			if (TakeKeptPso(key, kept, keptHr)) {
+				o_pso = kept;
+				if (psoRecording_ && FAILED(keptHr))
+					recordRefused_.push_back(std::addressof(o_pso));  // PsoPresent: not present (the direct path resets it)
+				if (psoStartupSet_) {
+					++startupKeptHits_;
+					psoTimings_.push_back({ a_name ? a_name : "", a_desc.CS.BytecodeLength, 0.0, keptHr, 0u });
+				}
+				return keptHr;
+			}
+		}
 		if (psoRecording_) {
 			// Queued: the worker makes it; o_pso stays empty until PollPipelines publishes the set.
 			PsoJob job;
@@ -187,6 +371,7 @@ namespace RayTracingRT
 		else
 			make();
 		const double ms = QpcToMs(QpcNow() - t0);
+		KeepPso(key, o_pso, hr, psoStartupSet_);  // (54o-b)
 		if (psoStartupSet_) {
 			psoTimings_.push_back({ a_name ? a_name : "", a_desc.CS.BytecodeLength, ms, hr, 0u });
 			startTimings_.psoSumMs += ms;
@@ -205,6 +390,20 @@ namespace RayTracingRT
 	{
 		if (!device_ || !a_blob)
 			return E_FAIL;
+		// (54o-b) Made earlier this session on this device: taken from the cache (no compile, no queue task, nothing counted).
+		const std::string key = RootKey(a_blob, a_name);
+		{
+			std::scoped_lock lock(keptMutex_);
+			if (keptDevice_.Get() == device_.Get()) {
+				const auto it = keptRoots_.find(key);
+				if (it != keptRoots_.end() && it->second) {
+					o_root = it->second;
+					if (psoStartupSet_)
+						++startupKeptHits_;
+					return S_OK;
+				}
+			}
+		}
 		const std::int64_t t0 = QpcNow();
 		o_root.Reset();
 		HRESULT hr = E_FAIL;
@@ -216,6 +415,12 @@ namespace RayTracingRT
 			make();
 		if (psoHook)
 			psoHook(1, a_name ? a_name : "", QpcToMs(QpcNow() - t0), false, !psoStartupSet_);
+		if (SUCCEEDED(hr) && o_root) {  // (54o-b) a refused root signature fails the start: never kept
+			std::scoped_lock lock(keptMutex_);
+			AdoptKeptDeviceLocked();
+			keptRoots_[key] = o_root;
+		} else if (psoStartupSet_)
+			startupUncached_ = true;
 		return hr;
 	}
 
@@ -389,8 +594,10 @@ namespace RayTracingRT
 		startTimings_.psoWallMs = wall;
 		if (allMade) {
 			// Every pipeline was made, so CreateFogPipeline's check skipped while recording (sun and lights present) holds.
-			for (std::size_t i = 0; i < production; ++i)
+			for (std::size_t i = 0; i < production; ++i) {
+				KeepPso(PsoKey(jobs[i].desc, jobs[i].name), jobs[i].result, jobs[i].hr, true);  // (54o-b) the session pipeline cache
 				*jobs[i].out = std::move(jobs[i].result);
+			}
 		} else {
 			// A pipeline the driver refused: the whole start-up set again, synchronously and exactly as before (its fallbacks, its log lines;
 			// the ones already compiled come from the driver's cache; each a task of the compile queue this thread waits for). Behind the
@@ -421,6 +628,7 @@ namespace RayTracingRT
 		startTimings_.publishMs = QpcToMs(QpcNow() - p0);
 		ready_ = true;
 		failed_ = false;
+		MarkStartupSetKept();  // (54o-b)
 		logger::info("[RayTracing] D3D12 ready on {} (DXR tier 1.1, SM 6.5, {} command contexts, timestamps {})", adapterDescription_, kContexts,
 			timestampFrequency_ != 0);
 		psoShared_.reset();  // every task has finished (remaining is 0)
@@ -491,6 +699,8 @@ namespace RayTracingRT
 			startTimings_.longestName.clear();
 			startTimings_.longestMs = 0.0;
 			psoTimings_.clear();
+			startupKeptHits_ = 0;        // (54o-b)
+			startupUncached_ = false;
 		}
 		failed_ = false;
 		lastError_.clear();
@@ -520,10 +730,25 @@ namespace RayTracingRT
 
 		// Same adapter as the game (the LUID check guards against a hybrid-GPU surprise).
 		ComPtr<ID3D12Device> device;
-		Util::Dred::EnableBeforeDeviceCreation();  // (53af) E.: before the process's first D3D12 device
-		HRESULT hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
-		if (FAILED(hr))
-			return fail(std::format("D3D12CreateDevice failed ({})", HrString(hr)));
+		HRESULT hr = S_OK;
+		{
+			// (54o-b) The device the session pipeline cache belongs to (kept across an orderly Shutdown): its root signatures and pipeline
+			// states stay usable (the same object D3D12CreateDevice would hand back: one device per adapter). A removed one, or one on another
+			// adapter than the game's (54o-b review a: checked before it is reused), is dropped and a new device made.
+			std::scoped_lock lock(keptMutex_);
+			if (keptDevice_ && SUCCEEDED(keptDevice_->GetDeviceRemovedReason())) {
+				const LUID keptLuid = keptDevice_->GetAdapterLuid();
+				if (keptLuid.LowPart == adapterDesc.AdapterLuid.LowPart && keptLuid.HighPart == adapterDesc.AdapterLuid.HighPart)
+					keptDevice_.As(&device);
+			}
+		}
+		if (!device) {
+			DropKept("no usable device kept");
+			Util::Dred::EnableBeforeDeviceCreation();  // (53af) E.: before the process's first D3D12 device
+			hr = D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
+			if (FAILED(hr))
+				return fail(std::format("D3D12CreateDevice failed ({})", HrString(hr)));
+		}
 		const LUID luid = device->GetAdapterLuid();
 		if (luid.LowPart != adapterDesc.AdapterLuid.LowPart || luid.HighPart != adapterDesc.AdapterLuid.HighPart)
 			return fail("D3D12 device is on a different adapter than the game");
@@ -654,21 +879,26 @@ namespace RayTracingRT
 		const std::int64_t recordQpc = QpcNow();
 		std::string pipelineReason;
 		psoStartupSet_ = true;
+		recordRefused_.clear();  // (54o-b)
 		psoRecording_ = a_deferPipelines;
 		const bool pipelineMade = CreatePipeline(pipelineReason);
 		psoRecording_ = false;
+		recordRefused_.clear();
 		psoStartupSet_ = false;
 		startTimings_.recordMs = QpcToMs(QpcNow() - recordQpc);
 		if (!pipelineMade) {
 			psoJobs_.clear();
 			return fail(pipelineReason);
 		}
-		if (!a_deferPipelines) {
+		if (!a_deferPipelines || psoJobs_.empty()) {
+			// (54o-b) Also a deferred start with nothing queued: the whole start-up set came from the session pipeline cache, so it is ready now.
 			startTimings_.total = static_cast<std::uint32_t>(psoTimings_.size());
-			startTimings_.workers = 1;
+			startTimings_.workers = a_deferPipelines ? 0u : 1u;
 		}
-		if (a_deferPipelines) {
-
+		if (startupKeptHits_ != 0)
+			logger::info("[Precompile] (54o-b) Ray tracing start: {} root signatures / pipeline states from the session pipeline cache (nothing compiled for them){}",
+				startupKeptHits_, a_deferPipelines ? std::format("; {} pipeline states queued in the compile queue", psoJobs_.size()) : std::string());
+		if (a_deferPipelines && !psoJobs_.empty()) {
 			StartPsoWorkers();
 			logger::info("[Precompile] Ray tracing D3D12 start: device and heaps {:.1f} ms, root signatures {:.1f} ms; {} pipeline states queued in the compile queue "
 						 "(the backend is ready when all are made)",
@@ -678,6 +908,7 @@ namespace RayTracingRT
 
 		ready_ = true;
 		failed_ = false;
+		MarkStartupSetKept();  // (54o-b)
 		logger::info("[RayTracing] D3D12 ready on {} (DXR tier 1.1, SM 6.5, {} command contexts, timestamps {})",
 			adapterDescription_, kContexts, timestampFrequency_ != 0);
 		return true;
@@ -3707,7 +3938,7 @@ namespace RayTracingRT
 				v.pso->Reset();
 			}
 		}
-		if (!psoRecording_ && (!fogSunPipeline_ || !fogLightPipeline_)) {  // (54o) checked at the publication otherwise
+		if (!PsoPresent(fogSunPipeline_) || !PsoPresent(fogLightPipeline_)) {  // (54o) a queued one is checked at the publication
 			fogFault_ = "its ray query shaders were rejected by the driver";
 			return false;
 		}
@@ -3995,6 +4226,9 @@ namespace RayTracingRT
 			if (SUCCEEDED(reflectFence_->SetEventOnCompletion(reflectFenceValue_, fenceEvent_)))
 				WaitForSingleObject(fenceEvent_, 2000);
 		}
+		// (54o-b) An orderly shutdown keeps the session pipeline cache (with its device reference); a failure or a removed device drops it.
+		if (failed_ || deviceRemovedSeen_ || (device_ && FAILED(device_->GetDeviceRemovedReason())))
+			DropKept(failed_ ? "the backend failed" : "the device was removed");
 		ready_ = false;
 		// (45n) Whatever the release thread still holds goes first (it never touches anything else of ours).
 		StopReleaseThread();

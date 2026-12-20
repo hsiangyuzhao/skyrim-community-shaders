@@ -5,6 +5,7 @@
 // (S3.1a C5) Count Unanswered Lights exists (SetCountUnanswered; screplay's --switch countUnanswered tests for it).
 #define RT_BACKEND_COUNT_UNANSWERED 1
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -1185,8 +1186,17 @@ namespace RayTracingRT
 		/// (reported when published); a_diagnostic: an on-demand diagnostic set. Set by the plugin (Util::RuntimeCompile); null in tools.
 		static inline void (*psoHook)(int a_kind, const char* a_name, double a_ms, bool a_background, bool a_diagnostic) = nullptr;
 		/// Releases everything. a_waitForGpu: a bounded CPU wait so resources can go now (exit / disable only).
+		/// (54o-b) An orderly Shutdown keeps the session pipeline cache (the device and every root signature / pipeline state made on it); a
+		/// failed or removed device drops it.
 		void Shutdown(bool a_waitForGpu);
 		[[nodiscard]] bool IsReady() const { return ready_; }
+		/// (54o-b) The session pipeline cache holds every root signature and pipeline state of the start-up set (made by an earlier start of
+		/// this session on the device it keeps): a start now compiles nothing (Initialize takes them from the cache and is ready at once), so
+		/// it may run on any frame. false: a start compiles, so it waits for a loading screen or a main-menu frame.
+		/// (54o-b review a) Also checks the kept device: not removed and on a_gameDevice's adapter (same LUID); otherwise drops the cache.
+		[[nodiscard]] bool StartupSetKept(ID3D11Device* a_gameDevice);
+		/// (54o-b review b) Try Again: drops the refusals kept in the cache so the driver is asked again (that start then compiles).
+		void ForgetRefusals();
 		/// (54e) The D3D12 device was removed (the flight recorder's marker and its automatic save). Cheap; called only while the recorder is on.
 		[[nodiscard]] bool DeviceRemoved() const { return deviceRemovedSeen_ || (device_ && FAILED(device_->GetDeviceRemovedReason())); }
 		/// (54e review F2) A device removal seen by Fail(): kept across Shutdown (which drops the device in the same frame), so the next frame's
@@ -3535,7 +3545,39 @@ namespace RayTracingRT
 		std::vector<PsoTiming> psoTimings_;
 		bool psoStartupSet_ = false;  // inside CreatePipeline (direct or recording): creations belong to the start-up set
 		static inline std::uint32_t psoWorkerOverride_ = 0;
-		[[nodiscard]] bool PsoPresent(const ComPtr<ID3D12PipelineState>& a_pso) const { return a_pso || psoRecording_; }
+
+		// (54o-b) The session pipeline cache: every root signature and pipeline state CreateRootSig / CreatePso (and the deferred start's
+		// publication) made, kept with the device they belong to across an orderly Shutdown, so a restart in the same session (the fidelity
+		// pair's restart, a switch-on after it) takes them instead of compiling them again. Keyed by name + the bytes that define the object
+		// (root signature blob; bytecode, root signature, flags); a pipeline the driver refused is kept as its result (it refuses again).
+		// Dropped with the device on a failure or a removed device (Shutdown, Fail). Render thread (the mutex: CreatePso on demand elsewhere).
+		struct KeptPso
+		{
+			ComPtr<ID3D12PipelineState> pso;
+			HRESULT hr = S_OK;
+		};
+		mutable std::mutex keptMutex_;
+		ComPtr<ID3D12Device5> keptDevice_;
+		std::unordered_map<std::string, KeptPso> keptPsos_;
+		std::unordered_map<std::string, ComPtr<ID3D12RootSignature>> keptRoots_;
+		bool keptStartupSet_ = false;     // every start-up root signature / pipeline state is in the cache (set when a start became ready)
+		bool startupUncached_ = false;    // this start made a start-up object the cache could not keep (out of memory)
+		std::uint32_t startupKeptHits_ = 0;  // this start: start-up objects taken from the cache
+		static std::string PsoKey(const D3D12_COMPUTE_PIPELINE_STATE_DESC& a_desc, const char* a_name);
+		static std::string RootKey(ID3DBlob* a_blob, const char* a_name);
+		bool TakeKeptPso(const std::string& a_key, ComPtr<ID3D12PipelineState>& o_pso, HRESULT& o_hr);
+		void KeepPso(const std::string& a_key, const ComPtr<ID3D12PipelineState>& a_pso, HRESULT a_hr, bool a_startup);
+		void MarkStartupSetKept();  // a start became ready: the cache holds its whole start-up set (unless one could not be kept)
+		void DropKept(const char* a_why);
+		void AdoptKeptDeviceLocked();  // keptMutex_ held
+		static bool GameAdapterLuid(ID3D11Device* a_gameDevice, LUID& o_luid);
+		// (54o-b) While recording, a queued pipeline counts as present; one the session pipeline cache already knows the driver refused does not
+		// (exactly as the direct path, which resets it).
+		std::vector<const ComPtr<ID3D12PipelineState>*> recordRefused_;
+		[[nodiscard]] bool PsoPresent(const ComPtr<ID3D12PipelineState>& a_pso) const
+		{
+			return a_pso || (psoRecording_ && std::find(recordRefused_.begin(), recordRefused_.end(), std::addressof(a_pso)) == recordRefused_.end());
+		}
 		void StartPsoWorkers();
 		void StopPsoWorkers();  // cancel and join (render thread; Shutdown)
 		void CancelPsoWork();   // (54o) cancel; join the own workers, wait for the compile queue's tasks in flight
