@@ -33,22 +33,14 @@ struct MotionBlur : public PostProcessFeature
 	static constexpr int UseDepthBounds = 1;
 	static constexpr int FixedGridSize = 20;
 
-	// Motion scale presets
-	enum class MotionScale
-	{
-		VeryShort = 0,
-		Short = 1,
-		Medium = 2,
-		Long = 3,
-		VeryLong = 4
-	};
-
 	// Settings
 	struct Settings
 	{
-		float VelocityScale = 300.0f;  // Will be mapped from MotionScale
+		float VelocityScale = 300.0f;  // the original passes' length (Edge Reconstruction: Original); (V2) no longer overwritten by a preset
 		int SampleCount = 8;           // Doubled internally before sending to shader
-		MotionScale ScalePreset = MotionScale::Medium;
+		// (V2 M1) Exposure time, milliseconds (Edge Reconstruction: Fixed): streak = on-screen speed x this, at any frame rate (MotionBlurParams).
+		// Replaces the five "Motion Length" presets; an old saved ScalePreset is ignored.
+		float ExposureTimeMs = MotionBlurParams::kDefaultExposureMs;
 		// (54o) Rework, F11 > Motion Blur page. New defaults; both switches at the old side give the pre-54o effect exactly.
 		// "Camera Motion": true = Rotation Only (new: camera translation and object motion split from the G-buffer vectors, motionblur_prep),
 		// false = All (old: the G-buffer vectors as they are).
@@ -61,25 +53,6 @@ struct MotionBlur : public PostProcessFeature
 		float ObjectStrength = 1.0f;       // things that move on their own
 	};
 	Settings settings;
-
-	// Function to map MotionScale enum to actual velocity scale value
-	float GetScaleValueFromPreset(MotionScale preset) const
-	{
-		switch (preset) {
-		case MotionScale::VeryShort:
-			return 100.0f;
-		case MotionScale::Short:
-			return 200.0f;
-		case MotionScale::Medium:
-			return 300.0f;
-		case MotionScale::Long:
-			return 400.0f;
-		case MotionScale::VeryLong:
-			return 500.0f;
-		default:
-			return 300.0f;
-		}
-	}
 
 	// D3D Resources
 	winrt::com_ptr<ID3D11SamplerState> linearSampler;
@@ -129,6 +102,8 @@ struct MotionBlur : public PostProcessFeature
 	std::string statusText = "Not running: no frame drawn with Motion Blur on yet.";
 	bool layoutWarned = false;  ///< (54p) the "texture sizes disagree" warning was logged
 	bool depthFallbackWarned = false;  ///< (54p) the "final depth has no shader view" warning was logged
+	std::uint64_t skippedFrames = 0;  ///< (V2 M4) frames the rework passed through (view reset, or no player position / frame time)
+	std::string lastSkipReason;
 
 	// Dimensions tracking
 	uint32_t lastWidth = 0;

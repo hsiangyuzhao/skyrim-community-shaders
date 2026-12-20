@@ -1249,7 +1249,6 @@
         "enabled": false,
         "settings": {
             "SampleCount": 8,
-            "ScalePreset": 4,
             "VelocityScale": 300.0
         }
     },

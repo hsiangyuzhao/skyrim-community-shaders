@@ -2,7 +2,8 @@
 #include "Features/Upscaling/MotionVectors.h"  // (54p) the frame's render space
 #include "Features/Upscaling/WorldCamera.h"    // (54o) the one world-camera read
 #include "ShaderCache.h"
-#include "State.h"  // (54o rework 3) frameCount
+#include "State.h"              // (54o rework 3) frameCount
+#include "Utils/ViewHistory.h"  // (V2 M4) view resets
 
 #pragma warning(disable: 4324)
 
@@ -11,7 +12,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 	MotionBlur::Settings,
 	VelocityScale,
 	SampleCount,
-	ScalePreset,
+	ExposureTimeMs,
 	CameraRotationOnly,
 	EdgeReconstructionFixed,
 	RotationStrength,
@@ -40,12 +41,12 @@ void MotionBlur::SetupResources()
 
 	// Initialize constant buffer structs
 	motionBlurCB = {
-		.VelocityScale = GetScaleValueFromPreset(settings.ScalePreset),
+		.VelocityScale = settings.VelocityScale,
 		.SampleCount = (settings.SampleCount * 2) & ~1  // Double and ensure it's always even
 	};
 
 	reductionPassCB = {
-		.VelocityScale = GetScaleValueFromPreset(settings.ScalePreset)
+		.VelocityScale = settings.VelocityScale
 	};
 
 	// Create the actual D3D constant buffers
@@ -198,7 +199,6 @@ void MotionBlur::RestoreDefaultSettings()
 	settings = Settings{};
 	settings.VelocityScale = 300.0f;
 	settings.SampleCount = 8;  // 8 base samples = 16 actual samples
-	settings.ScalePreset = MotionScale::Medium;
 }
 
 void MotionBlur::LoadSettings(json& j)
@@ -212,12 +212,10 @@ void MotionBlur::LoadSettings(json& j)
 		settings.RotationStrength = std::clamp(settings.RotationStrength, 0.0f, 1.0f);  // (54o)
 		settings.TranslationStrength = std::clamp(settings.TranslationStrength, 0.0f, 1.0f);
 		settings.ObjectStrength = std::clamp(settings.ObjectStrength, 0.0f, 1.0f);
-
-		// Ensure valid enum value
-		int scalePreset = static_cast<int>(settings.ScalePreset);
-		if (scalePreset < 0 || scalePreset > 4) {
-			settings.ScalePreset = MotionScale::Medium;
-		}
+		// (V2 M1) An old file's ScalePreset is not a field any more: from_json ignores it (no error, nothing else rewritten).
+		if (!std::isfinite(settings.ExposureTimeMs))
+			settings.ExposureTimeMs = MotionBlurParams::kDefaultExposureMs;
+		settings.ExposureTimeMs = std::clamp(settings.ExposureTimeMs, MotionBlurParams::kMinExposureMs, MotionBlurParams::kMaxExposureMs);
 	} catch (json::exception&) {
 		RestoreDefaultSettings();
 	}
@@ -232,23 +230,17 @@ void MotionBlur::DrawSettings()
 {
 	ImGui::Text("Motion Blur Settings");
 
-	// Motion scale presets
-	const char* presets[] = {
-		"Very Short", "Short", "Medium", "Long", "Very Long"
-	};
-
-	int preset = static_cast<int>(settings.ScalePreset);
-	if (ImGui::Combo("Motion Length", &preset, presets, IM_ARRAYSIZE(presets))) {
-		settings.ScalePreset = static_cast<MotionScale>(preset);
-	}
+	// (V2 M1) Exposure time in milliseconds, in place of the five "Motion Length" presets: the streak is the on-screen speed x this time
+	// (MotionBlurParams::ExposureFraction: per-frame motion x exposure / the frame's real time, at most one frame).
+	ImGui::SliderFloat("Exposure Time (ms)", &settings.ExposureTimeMs, MotionBlurParams::kMinExposureMs, MotionBlurParams::kMaxExposureMs, "%.1f",
+		ImGuiSliderFlags_AlwaysClamp);
 	if (auto _tt = Util::HoverTooltipWrapper()) {
-		// (54p) What the presets are (MotionBlurParams): the whole streak as a fraction of how far the point moves on screen in one frame.
-		ImGui::TextUnformatted("How long the motion blur streaks are when the camera or objects move.");
-		ImGui::TextUnformatted("With Edge Reconstruction: Fixed (new), a streak is this fraction of how far a point moves on screen in one frame:");
-		ImGui::TextUnformatted("Very Short 1/8, Short 3/16, Medium 1/4, Long 3/8, Very Long 1/2 (a film camera's 180-degree shutter).");
+		ImGui::TextUnformatted("How long the virtual camera shutter stays open. Longer = longer motion blur streaks; 0 = no blur.");
+		ImGui::TextUnformatted("A streak is how far a point moves on screen during this time, so the same camera turn gives the same blur");
+		ImGui::TextUnformatted("at any frame rate (40, 60 or 120 fps). At most one frame's worth: above the frame time, the streak is one frame's movement.");
 		ImGui::Text("No streak is longer than %.0f%% of the screen width, at any resolution or upscaler setting.", MotionBlurParams::kMaxStreakWidthFraction * 100.0f);
-		ImGui::TextUnformatted("The lower the frame rate, the farther things move per frame, so the longer the streaks.");
-		ImGui::TextUnformatted("With Edge Reconstruction: Original (old), the original fixed lengths apply.");
+		ImGui::Text("Default %.1f ms (about 1/8 of a frame at 60 fps). Applies with Edge Reconstruction: Fixed (new);", MotionBlurParams::kDefaultExposureMs);
+		ImGui::TextUnformatted("Edge Reconstruction: Original (old) keeps its own fixed length.");
 	}
 
 	// Samples (each UI sample represents 2 actual samples)
@@ -270,17 +262,18 @@ void MotionBlur::DrawSettings()
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted("Which movement gets blurred.");
 		ImGui::TextUnformatted("All (old): every on-screen movement, so running forward blurs the buildings ahead (they zoom outwards on screen).");
-		ImGui::TextUnformatted("Rotation Only (new): turning the camera blurs; moving the camera (walking, running, riding) only by Walking Blur Strength;");
+		ImGui::TextUnformatted("Rotation Only (new): turning the camera blurs (in third person: the camera moving around your character, who stays sharp);");
+		ImGui::TextUnformatted("your character's own movement (walking, running, riding) blurs only by Walking Blur Strength;");
 		ImGui::TextUnformatted("things that move by themselves (people, animals, objects) keep their full blur.");
 	}
 	if (settings.CameraRotationOnly) {
 		ImGui::Indent();
 		ImGui::SliderFloat("Turning Blur Strength", &settings.RotationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Blur from turning the camera. 1 = full.");
+			ImGui::TextUnformatted("Blur from turning the camera, i.e. the camera's movement relative to your character (first person: turning; third person: also orbiting). 1 = full.");
 		ImGui::SliderFloat("Walking Blur Strength", &settings.TranslationStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
-			ImGui::TextUnformatted("Blur from moving the camera through the world (walking, running, riding). 0 = none (default), 1 = as with All.");
+			ImGui::TextUnformatted("Blur from your character moving through the world, which carries the camera along (walking, running, riding). 0 = none (default), 1 = as with All.");
 		ImGui::SliderFloat("Moving Object Blur Strength", &settings.ObjectStrength, 0.0f, 1.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp);
 		if (auto _tt = Util::HoverTooltipWrapper())
 			ImGui::TextUnformatted("Blur of things that move by themselves (people, animals, objects). 1 = full.");
@@ -292,9 +285,9 @@ void MotionBlur::DrawSettings()
 		settings.EdgeReconstructionFixed = edges == 1;
 	if (auto _tt = Util::HoverTooltipWrapper()) {
 		ImGui::TextUnformatted("How the blur is spread around moving edges.");
-		ImGui::TextUnformatted("Original (old): screen cut into 20 x 20 large cells, near/far test not working, lengths inconsistent between presets.");
+		ImGui::TextUnformatted("Original (old): screen cut into 20 x 20 large cells, near/far test not working, its own fixed length (Exposure Time does not apply).");
 		ImGui::TextUnformatted("Fixed (new): cells as large as the longest blur, a working near/far test (fast ground no longer smears onto the house behind it),");
-		ImGui::TextUnformatted("streak length = the movement in one frame x the Motion Length (Very Short 1/8 ... Very Long 1/2 of it), at most a fixed share of the screen width.");
+		ImGui::TextUnformatted("streak length = the on-screen movement during the Exposure Time (the same at any frame rate), at most a fixed share of the screen width.");
 	}
 	ImGui::TextDisabled("%s", statusText.c_str());
 }
@@ -570,8 +563,8 @@ bool MotionBlur::UpdateConstantBuffers()
 
 	bool updated = false;
 
-	// Get actual velocity scale value from preset
-	float velocityScale = GetScaleValueFromPreset(settings.ScalePreset);
+	// The original passes' own length (V2: no preset maps onto it any more)
+	float velocityScale = settings.VelocityScale;
 
 	// Set current values
 	motionBlurCB = {
@@ -945,6 +938,30 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	const bool split = settings.CameraRotationOnly && prepShader;
 	const bool fixed = settings.EdgeReconstructionFixed && tileMaxShader && neighborMaxShader && reconstructShader;
 
+	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
+	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
+	// (V2 M2/M3) The player's positions and the real frame time come with it (WorldCamera's frame record, the same frames).
+	const auto worldCamera = UpscalingCamera::GetWorldCamera();
+
+	// (V2 M4) Frames whose previous frame is not this view (ViewHistory: cut, teleport, load, POV switch, map, render-size change, end of a
+	// pausing menu) are not blurred: their per-frame motion spans the cut. Also frames without what the split / the exposure needs. The
+	// colour passes through untouched (inout_tex unchanged).
+	std::string skip;
+	if (Util::ViewHistory::Enabled()) {
+		if (const std::uint32_t bits = Util::ViewHistory::ResetBits(Util::ViewHistory::Consumer::kMotionBlur))
+			skip = "view reset (" + Util::ViewHistory::BitNames(bits) + ")";
+	}
+	if (skip.empty() && split && !worldCamera.playerValid)
+		skip = "player position of the last frame unknown";
+	if (skip.empty() && fixed && !MotionBlurParams::FrameTimeKnown(worldCamera.realFrameSeconds))
+		skip = "frame time unknown";
+	if (!skip.empty()) {
+		++skippedFrames;
+		lastSkipReason = skip;
+		statusText = std::format("Skipped this frame: {} (frames skipped so far: {}).", skip, skippedFrames);
+		return;
+	}
+
 	// The output texture (and the original passes' grids, small) as before.
 	CheckAndResizeResources(inout_tex);
 	if (!blurOutputTexture || !blurOutputTexture->uav || !v2ConstantBufferObj) {
@@ -988,9 +1005,6 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 		mvPreForwardFrame = UINT32_MAX;
 	}
 
-	// The world camera these motion vectors were written with: PerFrame right after the world batches drew (Deferred.cpp snapshot).
-	// (contract "世界相机单一来源") The world camera's PerFrame copy from the one entry: the matrices the G-buffer vectors were drawn with.
-	const auto worldCamera = UpscalingCamera::GetWorldCamera();
 	const auto& fb = *worldCamera.frameBuffer;
 	MotionBlurV2ConstantBuffer cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
@@ -1001,14 +1015,24 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	cb.CameraDelta[0] = static_cast<float>(static_cast<double>(posNow.x) - posPrev.x);
 	cb.CameraDelta[1] = static_cast<float>(static_cast<double>(posNow.y) - posPrev.y);
 	cb.CameraDelta[2] = static_cast<float>(static_cast<double>(posNow.z) - posPrev.z);
+	// (V2 M2) The player's move between the same two frames (WorldCamera's frame record): the prep reprojects with CameraDelta - PlayerDelta
+	// for the camera's motion relative to the player. Without a known last position the split does not run (skipped above).
+	if (worldCamera.playerValid) {
+		const auto& p = worldCamera.playerPosition;
+		const auto& q = worldCamera.previousPlayerPosition;
+		cb.PlayerDelta[0] = static_cast<float>(static_cast<double>(p.x) - q.x);
+		cb.PlayerDelta[1] = static_cast<float>(static_cast<double>(p.y) - q.y);
+		cb.PlayerDelta[2] = static_cast<float>(static_cast<double>(p.z) - q.z);
+	}
 	cb.Strengths[0] = settings.RotationStrength;
 	cb.Strengths[1] = settings.TranslationStrength;
 	cb.Strengths[2] = settings.ObjectStrength;
 	const float4 cameraData = Util::GetCameraData();
 	std::memcpy(cb.DepthParams, &cameraData, sizeof(cb.DepthParams));
-	// (54p) Sizes and addresses come from the render-space constants (b1); strength in shutter terms (MotionBlurParams).
-	const int preset = static_cast<int>(settings.ScalePreset);
-	cb.ReachPerMotion = MotionBlurParams::ReachPerMotion(preset);
+	// (54p) Sizes and addresses come from the render-space constants (b1). (V2 M1/M3) Strength in exposure terms: the user's exposure time over
+	// this rendered frame's real time, at most 1 (MotionBlurParams).
+	const float exposureFraction = MotionBlurParams::ExposureFraction(settings.ExposureTimeMs, worldCamera.realFrameSeconds);
+	cb.ReachPerFrameMotion = MotionBlurParams::ReachPerFrameMotion(settings.ExposureTimeMs, worldCamera.realFrameSeconds);
 	const uint32_t tile = MotionBlurParams::TileSize(outputDesc.Width);
 	cb.MaxRadiusPx = MotionBlurParams::MaxRadiusPx(outputDesc.Width);
 	cb.SampleCount = static_cast<uint32_t>((settings.SampleCount * 2) & ~1);
@@ -1066,10 +1090,13 @@ void MotionBlur::DrawRework(TextureInfo& inout_tex, const RenderSpace::Space& a_
 	statusText = std::format("Running: camera motion {}{}, edge reconstruction {}{}; camera from {};",
 		split ? "Rotation Only" : "All", (settings.CameraRotationOnly && !split) ? " (prep shader failed to compile: All)" : "",
 		fixed ? "Fixed" : ((settings.EdgeReconstructionFixed && !fixed) ? "Original (rework shaders failed to compile)" : "Original"),
-		fixed ? std::format(" (streak {:.4g} of a frame's motion, at most {:.0f}% of the width; tile {} px, {} x {} tiles)", MotionBlurParams::Shutter(preset),
-					MotionBlurParams::kMaxStreakWidthFraction * 100.0f, tile, tileCountX, tileCountY) :
+		fixed ? std::format(" (exposure {:.1f} ms over a {:.2f} ms frame: streak {:.3g} of the frame's motion, at most {:.0f}% of the width; tile {} px, {} x {} tiles)",
+					settings.ExposureTimeMs, worldCamera.realFrameSeconds * 1000.0f, exposureFraction, MotionBlurParams::kMaxStreakWidthFraction * 100.0f, tile,
+					tileCountX, tileCountY) :
 				std::string(" (original lengths)"),
 		!worldCamera.singleSource ? "PerFrame as it is (World Camera off)" : (worldCamera.frameBufferVerified ? "the world camera's PerFrame (World Camera)" : "PerFrame as it is (World Camera: none identified yet)"));
+	if (skippedFrames)
+		statusText += std::format(" frames skipped so far: {} (last: {});", skippedFrames, lastSkipReason);
 }
 
 // (54o rework 3) Deferred.cpp, right after kPOST_ZPREPASS_COPY is taken (end of Main_RenderWorld_BlendedDecals): the motion vectors as they

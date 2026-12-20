@@ -37,6 +37,8 @@ namespace Util::ViewHistory
 	/// DLSS SR / RR / DLSS-G: the screen policy plus pause end and FG resume (today's DLSS events). The render-size change is left out: DLSS
 	/// re-creates its feature when the render size changes and never had a reset for it, so its reset frames stay identical (gate C-G1).
 	inline constexpr std::uint32_t kDlssMask = (kScreenMask | kPauseEnd | kFgResume) & ~kResolutionChange;
+	/// (V2 M4) Motion Blur: the screen policy plus pause end (a frame after a pausing menu may reproject against a camera from before it).
+	inline constexpr std::uint32_t kMotionBlurMask = kScreenMask | kPauseEnd;
 
 	/// The one threshold (the DLSS values, user-tested since 52g). RayTracing's 512 u / 60 degrees is retired behind the switch.
 	inline constexpr float kCutDistance = 300.0f;
@@ -57,6 +59,7 @@ namespace Util::ViewHistory
 		kFsr,     ///< FSR 3 upscaler (screen)
 		kScreen,  ///< every other screen-space history: RT sun / points / remainder / RTAO / reflections / fog, SSGI, SSRT, NRD, EHF, VRS
 		kWorld,   ///< Skylighting accumulation, dynamic cubemap captures (and IBL follow through their reset count)
+		kMotionBlur,  ///< (V2 M4) Motion Blur: skips the frame (screen + pause end): its per-frame motion would span the cut
 		kCount
 	};
 
@@ -70,6 +73,8 @@ namespace Util::ViewHistory
 			return kScreenMask;
 		case Consumer::kWorld:
 			return kWorldMask;
+		case Consumer::kMotionBlur:
+			return kMotionBlurMask;
 		default:
 			return 0u;
 		}
@@ -85,6 +90,8 @@ namespace Util::ViewHistory
 			return Policy::kScreen;
 		case Consumer::kWorld:
 			return Policy::kWorld;
+		case Consumer::kMotionBlur:
+			return Policy::kScreen;
 		default:
 			return Policy::kNone;
 		}
