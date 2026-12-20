@@ -1189,9 +1189,10 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		const float3 Bc = cross(nc, Tc);
 		segO = PointSeg(g_plSurf, src, src.PosRadius.xyz + (Tc * cs + Bc * sn) * (sqrt(u.x) * min(C.Bias.w, kFillDiscFraction * lc)), false);
 	}
-	[branch] if (seg.state == kRaySegNone)
+	// (U2-3) No valid segment (a non-finite start or direction): no ray and no sample -- the caller leaves this light out (g_roSegVoid).
+	g_roSegVoid = seg.state == kRaySegNone || (aimLamp && segO.state == kRaySegNone);
+	[branch] if (g_roSegVoid)
 	{
-		o_skip = true;  // (U2-3) no ray, no sample (a zero / non-finite direction)
 		return false;
 	}
 	const bool below = VIS_HORIZON_BLOCKS(recv, segO.dir) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
@@ -2992,6 +2993,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_dbgPix = false;
 		g_dbgLight = 0xFFFFFFFFu;
 #endif
+#if RO_RAY_SEGMENT
+		[branch] if (g_roSegVoid)  // (U2-3) no valid segment: this light has no ray-traced sample here (an empty slot: its own shadow)
+		{
+			g_roSegVoid = false;
+			idxA[k] = 0u;
+			continue;
+		}
+#endif
 		if (skip)
 			continue;  // the surface is inside the clearance: lit
 		if (blocked) {
@@ -3194,6 +3203,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 					rem.z = saturate((log2(max(sumG, 1e-30)) + kRemWeightLog2Bias) * (1.0 / kRemWeightLog2Range));
 				}
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
+#if RO_RAY_SEGMENT
+				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
+				{
+					g_roSegVoid = false;
+					rem = float4(1.0, 0.0, 0.0, 1.0);
+				}
+#endif
 			}
 		}
 		PLRem[p] = rem;
@@ -3317,6 +3333,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 				}
 				rem.z = float((setHash ^ (setHash >> 8u) ^ (setHash >> 16u) ^ (setHash >> 24u)) & 0xFFu) / 255.0;
 				rem.w = shadowed ? min(sqrt(saturate(((flags & kFlagBeamOpening) && g.softBeam ? tHit * g.encScale : tHit) / (g.softBeam ? kBeamBlockerRange : max(len, 1.0)))), 1.0) : 1.0;
+#if RO_RAY_SEGMENT
+				[branch] if (g_roSegVoid)  // (U2-3) no valid segment: no remainder sample
+				{
+					g_roSegVoid = false;
+					rem = float4(1.0, 0.0, 0.0, 1.0);
+				}
+#endif
 			}
 		}
 		PLRem[p] = rem;
@@ -3493,9 +3516,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #endif
 #if PL_RULES_ARM == 0  // the old variants: their DXIL stays byte-identical (spec-r1-r2 A13)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, (bodyRules & kBody2WaterTMin0) != 0u ? 0.0 : RayOriginOldCharTMin(C.Bias.z), waterRays);
-#elif RO_RAY_SEGMENT  // (U2) the segment's arm: TraceFromWaterSeg; a switched-off arm as before (contract E2)
-			PLWaterVis[p] = g_roSegArm ? TraceFromWaterSeg(p, idx, waterDist, flags, n0, n1, waterRays) :
-			                             TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
+#elif RO_RAY_SEGMENT  // (U2) the segment's arm (Ray Start, Character Table and One Start in Every Pass: the switches that governed the water rays'
+			// start and character TMin) takes TraceFromWaterSeg; any of them off: as before (contract E2: One Start off keeps the 6-unit TMin unless kBody2WaterTMin0)
+		{
+			[branch] if (g_roSegArm && (PointFamilyBits() & kFamOneStart) != 0u)
+				PLWaterVis[p] = TraceFromWaterSeg(p, idx, waterDist, flags, n0, n1, waterRays);
+			else
+				PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
+		}
 #else  // (A2) One Start in Every Pass: a water point is a world receiver (RayOriginCharTMin)
 			PLWaterVis[p] = TraceFromWater(p, idx, waterDist, flags, n0, n1, ((bodyRules & kBody2WaterTMin0) != 0u || (PointFamilyBits() & kFamOneStart) != 0u) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z), waterRays);
 #endif

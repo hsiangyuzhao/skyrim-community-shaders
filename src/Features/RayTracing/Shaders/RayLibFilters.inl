@@ -556,13 +556,15 @@
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(8u, 1u);
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+#if RO_RAY_SEGMENT
+		// (U2-3) The receiving card itself, counted before any filter drops a candidate (the carrier's, the identity's).
+		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
+			RO_SEG_SELF_HIT();
+#endif
 		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
 			continue;
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
-		{
-			RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 			continue;  // the card the ray leaves
-		}
 		const uint id = q.CandidateInstanceID();
 #if defined(RT_POLICY_HAIR_TWIN)  // (54e review) the R100 replay policy: compiled only for tools\screplay
 		if (VisLayerSkip(sheet, id, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleRayT()))  // (54e) a hair layer already counted
@@ -667,13 +669,15 @@
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(10u, 1u);
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
+#if RO_RAY_SEGMENT
+		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
+		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
+			RO_SEG_SELF_HIT();
+#endif
 		[branch] if (g_aoRules)
 		{
 			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			{
-				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 				continue;
-			}
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
@@ -758,13 +762,15 @@
 #	elif RL_PART == RL_P_BODY
 		RL_COVER_EVENT(11u, 1u);
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
+#if RO_RAY_SEGMENT
+		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
+		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
+			RO_SEG_SELF_HIT();
+#endif
 		[branch] if (g_aoRules)
 		{
 			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			{
-				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 				continue;
-			}
 		}
 		const float t = q.CandidateTriangleRayT();
 		const uint id = q.CandidateInstanceID();
@@ -1099,13 +1105,17 @@
 		const uint key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
 		const float t = q.CandidateTriangleRayT();
 		const bool own = ownKey != 0u && SameCharacter(key, ownKey);
+#if RO_RAY_SEGMENT
+		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate (the own / other cells of a_which, the identity's).
+		if (own && q.CandidatePrimitiveIndex() == r.prim && q.CandidateGeometryIndex() == r.geom && q.CandidateInstanceIndex() == r.inst)
+			RO_SEG_SELF_HIT();
+#endif
 		if (a_which != 0u && own != (a_which == 1u)) {
 			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
 			continue;
 		}
 		// Self: the receiving triangle by its id.
 		if (own && q.CandidatePrimitiveIndex() == r.prim && q.CandidateGeometryIndex() == r.geom && q.CandidateInstanceIndex() == r.inst) {
-			RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
 			DBG_CAND(q, kVerdictRejected, kRulePrimitive);
 			continue;
 		}

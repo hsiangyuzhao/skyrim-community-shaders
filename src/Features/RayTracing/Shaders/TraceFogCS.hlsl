@@ -331,10 +331,20 @@ float ExitDistance(float3 origin, float3 dir)
 #if RO_RAY_SEGMENT
 			// (U2) The segment's arm: the water point's segment to the lamp's point (its fixture clearance, its former "lit within 1 unit", an interior
 			// beam's box exit; RayOriginTable.hlsli RaySegmentOf). The switched-off arm as before (contract E2).
-			const RaySegment seg = RaySegmentOf(RaySurfaceMake(W, N, RayOriginDepthError(waterDist, rNear), kRaySurfOpaque),
-				RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
-					float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
 			const bool segArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
+			g_roSegArm = segArm;
+			RaySegment seg = (RaySegment)0;  // made in the segment's arm only
+			[branch] if (segArm)
+			{
+				seg = RaySegmentOf(RaySurfaceMake(W, N, RayOriginDepthError(waterDist, rNear), kRaySurfOpaque),
+					RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
+						float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
+			}
+			[branch] if (segArm && seg.state == kRaySegNone)
+			{
+				outv[k] = 0u;  // (U2-3) no valid segment: no sample for this light (no source in the slot)
+				continue;
+			}
 			const float3 L = target - origin;
 			const float len = length(L);
 			const float3 dir = segArm ? seg.dir : L / max(len, 1e-3);
@@ -501,9 +511,19 @@ float ExitDistance(float3 origin, float3 dir)
 				// (U2) The segment's arm: the froxel point (a point in air: no offset) to the lamp's point, its fixture clearance, its former "lit within
 				// 1 unit", an interior beam's box exit (RayOriginTable.hlsli RaySegmentOf). The switched-off arm as before (contract E2).
 				const bool segArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
-				const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir),
-					RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
-						float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
+				g_roSegArm = segArm;
+				RaySegment seg = (RaySegment)0;  // made in the segment's arm only
+				[branch] if (segArm)
+				{
+					seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir),
+						RayTargetInBox(RayTargetLamp(target, max(asfloat(src.Info.y), 0.0), 1.0), beamLike && interior, float3(C.Rect.x, C.Rect.y, C.Bounds.x),
+							float3(C.Rect.z, C.Rect.w, C.Bounds.y), C.Lights.w));
+				}
+				[branch] if (segArm && seg.state == kRaySegNone)
+				{
+					ids[k] = 0u;  // (U2-3) no valid segment: no sample for this light (no light in the slot)
+					continue;
+				}
 				const float3 L = target - P;
 				const float len = length(L);
 				const float3 dir = segArm ? seg.dir : L / max(len, 1e-3);
@@ -603,9 +623,12 @@ float ExitDistance(float3 origin, float3 dir)
 			ReceiverCtx rc = (ReceiverCtx)0;
 #if RO_RAY_SEGMENT
 			// (U2) The segment's arm: the froxel point (in air) toward the sun, to the scene bound C.ToSun.w (RayOriginTable.hlsli RaySegmentOf).
-			const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir), RayTargetToward(toSun, C.ToSun.w));
-			[branch] if ((C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable))
+			g_roSegArm = (C.Grid.w & (kFlagRayStart | kFlagCharTable)) == (kFlagRayStart | kFlagCharTable);
+			[branch] if (g_roSegArm)
 			{
+				const RaySegment seg = RaySegmentOf(RaySurfaceMake(P, 0.0, 0.0, kRaySurfAir), RayTargetToward(toSun, C.ToSun.w));
+				if (seg.state == kRaySegNone)
+					continue;  // (U2-3) no valid segment: no sample in this cell (its trust stays 0: no data)
 				rc.P = seg.origin;
 				rc.tMin = seg.tMin;
 				sun.L = seg.dir;

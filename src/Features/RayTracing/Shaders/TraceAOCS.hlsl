@@ -747,7 +747,13 @@ uint2 SwizzledGroup(uint2 a_group)
 #if RO_SURFACE_HIT
 			// (U2) The segment's arm: the start and TMin of the ray segment toward this direction (RayOriginTable.hlsli RaySegmentOf; AO keeps its own
 			// directions and ranges: contract U2, AO takes the receiving surface, the start and the TMin only). The scene and the character rays from it.
-			const RaySegment aoSeg = RaySegmentOf(g_aoSurf, RayTargetToward(dir, rayLength));
+			RaySegment aoSeg = (RaySegment)0;  // made in the segment's arm only (a switched-off arm makes no segment)
+			[branch] if (g_roSegArm)
+			{
+				aoSeg = RaySegmentOf(g_aoSurf, RayTargetToward(dir, rayLength));
+			}
+			// (U2-3) No valid segment toward the main direction: it is left out of the estimate (no near, no far sample, no weight).
+			const bool aoMainVoid = g_roSegArm && aoSeg.state == kRaySegNone;
 			const float3 origin = g_roSegArm ? aoSeg.origin : (g_aoRules ? startNew : RayOriginAlong(P, Noff, bias));  // (A2) RayOriginTable.hlsli (the old rules' offset)
 			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
 			const float charTMin = g_roSegArm ? aoSeg.tMin : (g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x));  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
@@ -768,7 +774,11 @@ uint2 SwizzledGroup(uint2 a_group)
 			// (46y, Single Long Ray: always, 47n) One closest-hit ray over [0, L]: blocked before D = near blocked (no far sample),
 			// between D and L = near open and far blocked, nothing = both open: the two segments' result with one ray. The character ray
 			// likewise, over [Extra.x, D] when the scene already blocks the far part, else over [Extra.x, L].
+#if RO_SURFACE_HIT
+			[branch] if (!aoMainVoid && farHere && shortLength < rayLength)
+#else
 			[branch] if (farHere && shortLength < rayLength)
+#endif
 			{
 				bool sceneHit, charHit = false;
 				float tScene, tChar = rayLength;
@@ -821,7 +831,11 @@ uint2 SwizzledGroup(uint2 a_group)
 					capBits = kCapLongRay | (charNearer ? kCapCharacter : 0u);
 				}
 			}
+#if RO_SURFACE_HIT
+			[branch] if (!traced && !aoMainVoid)
+#else
 			[branch] if (!traced)
+#endif
 			{
 				float tNear;
 				near0 = Segment(origin0, dir, 0.0, shortLength, footprint, flags, characters, self, rays, tNear, dynNear);
@@ -841,6 +855,14 @@ uint2 SwizzledGroup(uint2 a_group)
 			capBits |= (farHere ? kCapFarHere : 0u) | (near0 < 1.0 ? kCapNearBlocked : 0u);
 			float nearSum = near0;
 			float3 bentSum = dir * near0;  // (49a) kFlagBent: open directions (the near segments, as the detail term)
+#if RO_SURFACE_HIT
+			uint aoValid = aoMainVoid ? 0u : 1u;  // (U2-3) the directions with a valid segment (the estimate's weight)
+			[branch] if (aoMainVoid)
+			{
+				nearSum = 0.0;
+				bentSum = 0.0;
+			}
+#endif
 			const uint extra = min(uint(C.Extra.z), kMaxDetailRays);
 			[loop] for (uint i = 1u; i <= extra; ++i)
 			{
@@ -848,8 +870,15 @@ uint2 SwizzledGroup(uint2 a_group)
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
 #if RO_SURFACE_HIT
-				const float3 originExtra = g_roSegArm ? RaySegmentOf(g_aoSurf, RayTargetToward(dirExtra, shortLength)).origin :  // (U2) this direction's segment
-				                           ((self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin);  // (A2) RayOriginTable.hlsli
+				float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
+				[branch] if (g_roSegArm)  // (U2) this direction's own segment; none valid: out of the estimate (U2-3)
+				{
+					const RaySegment segExtra = RaySegmentOf(g_aoSurf, RayTargetToward(dirExtra, shortLength));
+					if (segExtra.state == kRaySegNone)
+						continue;
+					originExtra = segExtra.origin;
+				}
+				aoValid += 1u;
 #else
 				const float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
 #endif
@@ -858,16 +887,32 @@ uint2 SwizzledGroup(uint2 a_group)
 				nearSum += openExtra;
 				bentSum += dirExtra * openExtra;
 			}
+#if RO_SURFACE_HIT
+			bentResult = float4(saturate(bentSum / float(max(aoValid, 1u)) * 0.5 + 0.5), 1.0);
+#else
 			bentResult = float4(saturate(bentSum / float(extra + 1u) * 0.5 + 0.5), 1.0);
+#endif
 			// .b: the far weight x 0.4, + 0.6 for a pixel with a moving occluder (kFlagDynamic; see the top). (53c) kFlagNearDynamic: a pixel
 			// flagged only by a hit beyond D gets the far-only code (115 + 24 w) / 255 instead (see the top); off, or a near hit: as 47n.
 			const bool dyn = dynNear || dynFar;
 			const bool dynamicHere = dyn && (flags & kFlagDynamic) != 0u;
 			const bool farOnly = dynamicHere && !dynNear && (flags & kFlagNearDynamic) != 0u;
 			capBits |= dyn ? kCapDynamic : 0u;  // (50p) kFlagCaptureHit
+#if RO_SURFACE_HIT
+			const float farWeight = (farHere && !aoMainVoid) ? near0 : 0.0;
+			const float code = farOnly ? (115.0 + 24.0 * farWeight) / 255.0 : farWeight * 0.4 + (dynamicHere ? 0.6 : 0.0);
+			result = float4(far, weight, code, nearSum / float(max(aoValid, 1u)));
+			[branch] if (aoValid == 0u)
+			{
+				result = float4(weight, 0.0, 117.0 / 255.0, 0.0);  // (U2-3) no valid sample at the pixel: RTAO's no-answer code (RTAOCommon.hlsli RawNoAnswer)
+				bentResult = float4(0.5, 0.5, 0.5, 0.0);
+			}
+#else
 			const float farWeight = farHere ? near0 : 0.0;
 			const float code = farOnly ? (115.0 + 24.0 * farWeight) / 255.0 : farWeight * 0.4 + (dynamicHere ? 0.6 : 0.0);
-			result = float4(far, weight, code, nearSum / float(extra + 1u));			// (47h) RGBA8 output: the weight's distance fade gets a +-0.5 LSB triangular dither (two uniform numbers), only inside
+			result = float4(far, weight, code, nearSum / float(extra + 1u));
+#endif
+			// (47h) RGBA8 output: the weight's distance fade gets a +-0.5 LSB triangular dither (two uniform numbers), only inside
 			// the fade (exactly 0 and 1 stay exact).
 			[branch] if ((flags & kFlagDither8) && result.g > 0.0 && result.g < 1.0)
 			{

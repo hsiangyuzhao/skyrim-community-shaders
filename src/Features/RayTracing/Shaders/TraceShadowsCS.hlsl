@@ -506,6 +506,9 @@ uint SunRulesWord()
 // character query from the same segment), set by SunOrigin in the arm whose switches are on (New Rules: Ray Start and Character Table); g_roSegArm
 // false: a switched-off arm, its former starts (contract E2).
 static RaySurface g_sunSurf;
+static uint g_sunVoids = 0u;       // (U2-3) this pixel's rays without a valid segment (left out of its estimate)
+static uint g_sunVoidsTaken = 0u;  // ... of them already taken off its ray count
+#	define SUN_SEG_VOIDS_OFF(a_rays) { a_rays -= g_sunVoids - g_sunVoidsTaken; g_sunVoidsTaken = g_sunVoids; }
 #endif
 float3 SunOrigin(float3 P, float3 N, float a_bias, float3 L)
 {
@@ -624,6 +627,8 @@ bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout
 {
 	tHit = 0.0;
 	const RaySegment seg = RaySegmentOf(g_sunSurf, RayTargetToward(a_dir, C.Params.w));
+	g_roSegVoid = seg.state == kRaySegNone;
+	g_sunVoids += g_roSegVoid ? 1u : 0u;  // (U2-3) no valid segment: this ray is left out of the pixel's estimate (main: rays -= its voids)
 #	if defined(SUN_DEBUG)
 	if (!g_dbgSegStored)
 	{
@@ -634,7 +639,7 @@ bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout
 	}
 #	endif
 	[branch] if (seg.state != kRaySegEmit)
-		return false;  // no ray (U2-3)
+		return false;  // no ray (U2-3): lit inside a clearance (never toward the sun), or no sample (counted in g_sunVoids)
 #	if defined(RT_CHARACTERS)
 	// (R1) The horizon: a sample below the receiver's smooth tangent plane is blocked by the surface itself, at its start.
 	[branch] if (VIS_HORIZON_BLOCKS(g_sunRecv, seg.dir))  // (54p item 5) the one horizon test (Visibility.hlsli)
@@ -1513,6 +1518,9 @@ static const uint kSunSegWord = 3u;
 				}
 			}
 			rays = baseRays;
+#if RO_RAY_SEGMENT
+			SUN_SEG_VOIDS_OFF(rays)  // (U2-3) the rays without a valid segment are no samples
+#endif
 		}
 	}
 
@@ -1520,6 +1528,10 @@ static const uint kSunSegWord = 3u;
 	uint cls = kClassNone;
 	if (traced)
 		cls = (hits == 0u && g_sunPartial == 0.0) ? kClassLit : (hits == rays ? kClassShadow : kClassMixed);  // (R3 / R4) light through cut-outs: mixed
+#if RO_RAY_SEGMENT
+	if (traced && rays == 0u)
+		cls = kClassNone;  // (U2-3) no valid sample: no class for its neighbours
+#endif
 	gsClass[gi] = cls | (rtSurface ? kClassRtSurface : 0u);
 	gsDist[gi] = dist;
 	GroupMemoryBarrierWithGroupSync();
@@ -1568,6 +1580,9 @@ static const uint kSunSegWord = 3u;
 				}
 			}
 			rays += extraRaysPx;
+#if RO_RAY_SEGMENT
+			SUN_SEG_VOIDS_OFF(rays)
+#endif
 			outFlags |= kOutExtraRays;
 			if (tClosest > 0.0)
 				tBlocker = tClosest;
@@ -1579,6 +1594,10 @@ static const uint kSunSegWord = 3u;
 
 	// (45l) Second exchange: this frame's traced results, for the pixels the pattern left out.
 	gsVis[gi] = traced ? 1.0 - (float(hits) + g_sunPartial) / float(max(rays, 1u)) : -1.0;  // (R3 / R4) + the cut-outs' share
+#if RO_RAY_SEGMENT
+	if (traced && rays == 0u)
+		gsVis[gi] = -1.0;  // (U2-3) no valid sample: never a donor
+#endif
 	gsT[gi] = tBlocker;
 #if defined(RT_CHARACTERS) && RO_SURFACE_HIT
 	// (U1-3) This pixel as a donor: its receiving surface (the entry's record: a valid character surface, else a world surface) and its marks.
@@ -1657,6 +1676,9 @@ static const uint kSunSegWord = 3u;
 			g_sunPartial = blocked ? 0.0 : g_sunPartial;
 			hits = blocked ? 1u : 0u;
 			rays = 1u;
+#if RO_RAY_SEGMENT
+			SUN_SEG_VOIDS_OFF(rays)
+#endif
 			tBlocker = blocked ? tHit : 0.0;
 		}
 		if (filled)
@@ -1862,6 +1884,15 @@ static const uint kSunSegWord = 3u;
 		if (blockerDist)
 			naZ = (naFilledHere && naT > 0.0) ? max(sqrt(saturate(naT / kBlockerRange)), 1.0 / 255.0) : 0.0;
 		Output[p] = float4(naFilledHere ? naVis : 1.0, (flags & kFlagCoverage) != 0u ? coverage : (naFilledHere ? 128.0 / 255.0 : 1.0), naZ, float(outFlags) / 255.0);
+		return;
+	}
+#endif
+#if RO_RAY_SEGMENT
+	// (U2-3) Traced, but no ray had a valid segment: no sample at this pixel -- the channel's no-answer code, fallen back (RayTracing/Common.hlsli
+	// RTSunCode: .x 1, .y 255 / 255; the coverage debug views own .y), as a pixel without an answer.
+	[branch] if (traced && rays == 0u)
+	{
+		Output[p] = float4(1.0, (flags & kFlagCoverage) != 0u ? coverage : 1.0, hitDelta, float(outFlags) / 255.0);
 		return;
 	}
 #endif

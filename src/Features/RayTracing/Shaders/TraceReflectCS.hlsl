@@ -880,10 +880,14 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, naViewModel && naHit.reason == kSurfMissed), naHit.position, Pd, Ng, reflDepthErr);
 			if (water)
 				reflSurf = RaySurfaceMake(D * waterDist, float3(0.0, 0.0, 1.0), reflDepthErr, kRaySurfOpaque);  // the water surface
-			reflectNoAnswer = reflSegArm && !RaySurfaceValid(reflSurf);
-			RaySegment reflSeg = RaySegmentOf(reflSurf, RayTargetToward(R, tMax));
-			if (reflSegArm)
+			RaySegment reflSeg = (RaySegment)0;  // made in the segment's arm only (a switched-off arm makes no segment)
+			[branch] if (reflSegArm)
+			{
+				reflSeg = RaySegmentOf(reflSurf, RayTargetToward(R, tMax));
 				origin = reflSeg.origin;
+			}
+			// (U2-3) No answer: no valid receiving surface, or no valid segment (a non-finite start or direction): no ray, the no-answer code.
+			reflectNoAnswer = reflSegArm && (!RaySurfaceValid(reflSurf) || reflSeg.state == kRaySegNone);
 			[branch] if (!reflectNoAnswer)
 			{
 #endif
@@ -1043,11 +1047,20 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					[branch] if (leafSeg || dot(n, L) > 0.0)
 					{
 						const RaySegment sunSeg = RaySegmentOf(ReflectHitSurface(origin + R * tHit, n, dist + tHit, leafSeg), RayTargetToward(L, C.Params.z * 4.0));
+						bool sunLit = sunSeg.state == kRaySegLit;
+						[branch] if (sunSeg.state == kRaySegEmit)
+						{
 #		if defined(RT_ALPHA)
-						const bool sunLit = sunSeg.state != kRaySegEmit || (alphaSeg ? SunVisibleAlphaSeg(sunSeg, sunMask, footprint + tHit * 0.002, leafSeg ? budget : max(budget, 8u)) : SunVisibleSeg(sunSeg, sunMask));
+							[branch] if (alphaSeg)
+								sunLit = SunVisibleAlphaSeg(sunSeg, sunMask, footprint + tHit * 0.002, leafSeg ? budget : max(budget, 8u));
+							else
+								sunLit = SunVisibleSeg(sunSeg, sunMask);
 #		else
-						const bool sunLit = sunSeg.state != kRaySegEmit || SunVisibleSeg(sunSeg, sunMask);
+							sunLit = SunVisibleSeg(sunSeg, sunMask);
 #		endif
+						}
+						if (sunSeg.state == kRaySegNone)
+							result &= ~kSunTested;  // (U2-3) no valid segment: the hit's sun has no answer (not tested)
 						if (sunLit)
 							result |= kSunLit;
 					}
@@ -1109,7 +1122,13 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 					[branch] if (reflSegArm)  // (U2) the segment's arm: to the lamp's point, its fixture clearance (24 units + 3 % of the lamp's distance, as before)
 					{
 						const RaySegment lampSeg = RaySegmentOf(ReflectHitSurface(hitPos, n, dist + tHit, false), RayTargetLamp(hitPos + toLamp, 24.0 + 0.03 * lampDist, 1.0));
-						const bool lampLit = lampSeg.state == kRaySegLit || (lampSeg.state == kRaySegEmit && LampVisibleSeg(lampSeg, sceneMask));
+						bool lampLit = lampSeg.state == kRaySegLit;
+						[branch] if (lampSeg.state == kRaySegEmit)
+						{
+							lampLit = LampVisibleSeg(lampSeg, sceneMask);
+						}
+						if (lampSeg.state == kRaySegNone)
+							result &= ~kLampTested;  // (U2-3) no valid segment: the lamp has no answer (not tested)
 						if (lampLit)
 							result |= kLampLit;
 					}

@@ -184,8 +184,10 @@ float HairLampSeg(RaySurface a_s, PLSource src, float3 a_target, bool a_beamLike
 	float footprint, bool a_stoch, bool a_transmit, inout uint rays)
 {
 	const RaySegment seg = PointSeg(a_s, src, a_target, a_beamLike);
-	if (seg.state != kRaySegEmit)
-		return 1.0;  // inside the fixture clearance: lit (as the point trace's skip, U2-3); no ray without a direction
+	if (seg.state == kRaySegLit)
+		return 1.0;  // inside the fixture clearance: lit (as the point trace's skip, U2-3)
+	if (seg.state == kRaySegNone)
+		return -1.0;  // (U2-3) no valid segment: no sample for this light (the hair layer's "none" for it)
 	float tHit;
 	g_visTrans = 1.0;  // (53ax) this ray's transmittance through the coverage candidates
 	g_visTransmit = a_transmit;
@@ -231,9 +233,11 @@ float HairSunSeg(RaySurface a_s, float3 a_dir, bool a_engineShadow, bool a_skin,
 	bool a_stoch, bool a_transmit, inout uint rays)
 {
 	const RaySegment seg = RaySegmentOf(a_s, RayTargetToward(a_dir, C.Extra.x));
+	[branch] if (!a_engineShadow && seg.state == kRaySegNone)
+		return -1.0;  // (U2-3) no valid segment: no sample (the hair layer's "none" for the sun)
 	g_visTrans = 1.0;  // (53ax)
 	g_visTransmit = a_transmit;
-	bool blocked = a_engineShadow || seg.state != kRaySegEmit;
+	bool blocked = a_engineShadow;
 	float tHit;
 	[branch] if (!blocked)
 	{

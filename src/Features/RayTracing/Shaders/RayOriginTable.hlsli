@@ -300,8 +300,8 @@ RayTarget RayTargetInBox(RayTarget a_t, bool a_on, float3 a_lo, float3 a_hi, flo
 }
 
 // The segment. state: kRaySegEmit trace [tMin, tMax] = [0, tMax] from origin along the unit dir; kRaySegLit no ray: the interval is empty because
-// the lamp's clearance reaches the start (lit by the clearance rule, as before); kRaySegNone no ray and no sample (no receiving surface, or a zero /
-// non-finite direction). lampDist: the start's distance to the light's point (the behind-the-lamp check; 1e30 toward a direction).
+// the lamp's clearance reaches the start, or the start is the light's sampled point (lit by the clearance rule, as before); kRaySegNone no ray and no
+// sample (no receiving surface, a non-finite start or direction, a zero direction toward the scene bound). lampDist: the start's distance to the light's point (the behind-the-lamp check; 1e30 toward a direction).
 static const uint kRaySegEmit = 0u;
 static const uint kRaySegLit = 1u;
 static const uint kRaySegNone = 2u;
@@ -326,6 +326,9 @@ struct RaySegment
 static uint g_roSegSelf = 0u;
 static uint g_roSegBehind = 0u;
 static uint g_roSegEmpty = 0u;
+// (U2-3) The sample a channel function just made had no valid segment (kRaySegNone): its caller leaves it out of the estimate -- not lit, not
+// blocked, no weight -- and, with no valid sample left at the pixel, writes the channel's no-answer code (B2 of the U2 review: one rule).
+static bool g_roSegVoid = false;
 #	define RO_SEG_SELF_HIT() g_roSegSelf += g_roSegArm ? 1u : 0u
 
 /// The box exit of a beam / aimed fill (the former ExitDistance of the point and fog passes, as a row of the segment).
@@ -368,9 +371,18 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 	g.origin = a_s.p + n * dot(abs(n), a_s.err);
 	const float3 L = a_t.toPoint ? a_t.at - g.origin : a_t.at;
 	const float len = length(L);
-	[branch] if (!(len > 0.0) || !(len < 1e30) || !all(abs(g.origin) < 1e30))
+	// U2-3: a non-finite start or direction (or a zero direction toward the scene bound): no ray, no sample. A zero length toward a light's point
+	// (the start on the light's sampled point) lies inside its clearance: lit by the clearance rule.
+	[branch] if (!(len < 1e30) || !all(abs(g.origin) < 1e30) || !(len > 0.0 || a_t.toPoint))
 	{
-		g_roSegEmpty += 1u;
+		g_roSegEmpty += g_roSegArm ? 1u : 0u;
+		return g;
+	}
+	[branch] if (!(len > 0.0))
+	{
+		g.lampDist = 0.0;
+		g.state = kRaySegLit;
+		g_roSegEmpty += g_roSegArm ? 1u : 0u;
 		return g;
 	}
 	g.dir = L / len;
@@ -388,7 +400,7 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 	}
 	g.tMax = tMax;
 	g.state = tMax > a_t.litWithin ? kRaySegEmit : kRaySegLit;
-	g_roSegEmpty += g.state == kRaySegLit ? 1u : 0u;
+	g_roSegEmpty += (g_roSegArm && g.state == kRaySegLit) ? 1u : 0u;  // the segment's arm only (a switched-off arm makes no segment)
 	return g;
 }
 

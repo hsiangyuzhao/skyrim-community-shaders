@@ -263,7 +263,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	// The switched-off arm: the former start (contract E2).
 	[branch] if (g_roSegArm)
 	{
-		g_roRestart = RaySurfaceMake(ownPoint, (found ? facing : side > 0.0) ? g_ownN : -g_ownN, g_roTracedErr, kRaySurfOpaque);
+		g_roRestart = RaySurfaceMake(ownPoint, g_ownN, g_roTracedErr, kRaySurfOpaque);
 		o_origin = RaySegmentOf(g_roRestart, RayTargetToward(dir, 1.0)).origin;
 	}
 	else
