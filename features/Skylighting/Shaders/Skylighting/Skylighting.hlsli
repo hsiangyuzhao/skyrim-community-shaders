@@ -67,6 +67,20 @@ namespace Skylighting
 		return lerp(params.MinSpecularVisibility, 1.0, saturate(visibility));
 	}
 
+	/// (W1) SKYLIGHTING_DIFFUSE_VISIBILITY: the diffuse sky visibility of a surface with normal a_normalWS from its probe sample, written
+	/// into a_visibility (a float variable): cosine-lobe projection / pi, saturate, the 49h far fallback (a_fadeOutFactorRaw =
+	/// getFadeOutFactorRaw at the surface; ignored with PhysLight kFarSkylight), Min Diffuse Visibility. The definition Lighting.hlsl and
+	/// Water.hlsl (W1 water body sky occlusion) share. Remaining debt (same shape, older, each with its own far-fade handling: sampleNoBias,
+	/// getFadeOutFactor, folded normals; not yet moved here): Effect.hlsl, DistantTree.hlsl, RunGrass.hlsl, DeferredCompositeCS.hlsl,
+	/// ssrt_raymarch.hlsl, RayTracing ReflectShadeCS.hlsl, VolumetricFogLightScatteringCS.hlsl. A macro, not a function: Lighting's pixel shaders compile without optimization
+	/// (General > Compile Lighting PS Without Optimization, default on), where a function boundary adds register moves; the macro keeps
+	/// Lighting's DXBC byte for byte (W1 report). Evaluates a_fadeOutFactorRaw once.
+#define SKYLIGHTING_DIFFUSE_VISIBILITY(a_visibility, a_params, a_skylightingSH, a_normalWS, a_fadeOutFactorRaw)                                         \
+	a_visibility = SphericalHarmonics::FuncProductIntegral(a_skylightingSH, SphericalHarmonics::EvaluateCosineLobe(a_normalWS)) / Math::PI; \
+	a_visibility = saturate(a_visibility);                                                                                                  \
+	a_visibility = lerp(1.0, a_visibility, PhysLight::On(PhysLight::kFarSkylight) ? 1.0 : a_fadeOutFactorRaw);                             \
+	a_visibility = Skylighting::mixDiffuse(a_params, a_visibility)
+
 #if defined(PSHADER)
 	void applySkylighting(inout float3 diffuseColor, inout float3 directionalAmbientColor, float3 albedo, float skylightingDiffuse)
 	{

@@ -4971,10 +4971,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	float skylightingFadeOutFactor = 1.0;
 	if (!SharedData::InInterior) {
 		skylightingFadeOutFactor = Skylighting::getFadeOutFactorRaw(input.WorldPosition.xyz);  // (49h stage 1) raw: also the vertex AO hand-off
-		skylightingDiffuse = SphericalHarmonics::FuncProductIntegral(skylightingSH, SphericalHarmonics::EvaluateCosineLobe(ambientNormal)) / Math::PI;
-		skylightingDiffuse = saturate(skylightingDiffuse);
-		skylightingDiffuse = lerp(1.0, skylightingDiffuse, PhysLight::On(PhysLight::kFarSkylight) ? 1.0 : skylightingFadeOutFactor);  // (49h stage 1, S4b) far fallback in the probe
-		skylightingDiffuse = Skylighting::mixDiffuse(SharedData::skylightingSettings, skylightingDiffuse);
+		// (W1) SKYLIGHTING_DIFFUSE_VISIBILITY (Skylighting.hlsli): shared with Water (cosine lobe, (49h stage 1, S4b) far fallback in the
+		// probe, Min Diffuse Visibility).
+		SKYLIGHTING_DIFFUSE_VISIBILITY(skylightingDiffuse, SharedData::skylightingSettings, skylightingSH, ambientNormal, skylightingFadeOutFactor);
 	}
 #	endif
 

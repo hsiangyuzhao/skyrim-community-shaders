@@ -101,6 +101,14 @@ namespace Batch39Engine
 		inline constexpr uint32_t WaterReflDebug = 1u << 12;     ///< debug view "Water Reflection Source"
 		inline constexpr uint32_t WaterReflBlurValid = 1u << 13; ///< the engine bound the blurred SSR texture last frame
 		inline constexpr uint32_t SharpContactBaseFilter = 1u << 14;  ///< (53b) Utility.hlsl kSharpContactBaseFilterFlag (Volumetric Shadows)
+		// (W1) Water > Water Effects > Water Body / Ripples and Flow (WaterEffects::Settings; Water.hlsl kW1*Flag). Bits 24-30 reserved by W1.
+		inline constexpr uint32_t W1BodyShadow = 1u << 24;  ///< Water Body: Shadows and Sky Occlusion
+		inline constexpr uint32_t W1Absorption = 1u << 25;  ///< Water Body: Colour by Depth
+		inline constexpr uint32_t W1Refraction = 1u << 26;  ///< Refraction: Scale by Depth (+ #3377 clamp)
+		inline constexpr uint32_t W1Ripples = 1u << 27;     ///< Ripples: Stronger, Keep Surface Detail
+		inline constexpr uint32_t W1FlowMip = 1u << 28;     ///< Flowing Water: Sharp, Stable Normals (#2644)
+		inline constexpr uint32_t W1ShoreFoam = 1u << 29;   ///< Shore Foam
+		inline constexpr uint32_t W1Rapids = 1u << 30;      ///< Rapids White Water
 	}
 
 	// ---- engine hooks -----------------------------------------------------------------------

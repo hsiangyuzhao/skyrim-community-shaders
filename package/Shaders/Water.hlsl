@@ -446,6 +446,29 @@ float3 ApplyWaterAerialPerspective(float3 a_color, float3 a_positionWS, float2 a
 
 #		include "Common/ShadowSampling.hlsli"
 
+// (W1) Water body (F11 > Water > Water Effects > Water Body / Ripples and Flow): runtime switches as bits 24-30 of the existing
+// SharedData::Batch39Flags word (Batch39Engine::ShaderFlag::W1*, set by WaterEffects; SharedData.hlsli untouched). Every bit 0 = 54o.
+// W1_FORCE_OLD / W1_RUNTIME_ZERO_PROOF exist only for the offline proofs that the old paths compile byte for byte as before (never
+// defined by the game): the first with the word replaced by 0, the second with the runtime word and only bits 24-30 known clear.
+static const uint kW1BodyShadowFlag = (1u << 24);  // the water body takes the sun shadow and the sky occlusion
+static const uint kW1AbsorptionFlag = (1u << 25);  // per-channel Beer-Lambert absorption + in-scatter, deep-water fallback without depth
+static const uint kW1RefractionFlag = (1u << 26);  // refraction offset scaled by water depth, clamped to the rendered area (#3377)
+static const uint kW1RipplesFlag = (1u << 27);     // the engine's wading/splash ripples: stronger, keep the surface detail
+static const uint kW1FlowMipFlag = (1u << 28);     // flowing water: mip level from the unrotated UVs (official #2644)
+static const uint kW1ShoreFoamFlag = (1u << 29);   // thin shore / contact foam band
+static const uint kW1RapidsFlag = (1u << 30);      // white water on fast flow
+
+uint W1Flags()
+{
+#		if defined(W1_FORCE_OLD)
+	return 0u;
+#		elif defined(W1_RUNTIME_ZERO_PROOF)
+	return SharedData::Batch39Flags & 0x80FFFFFFu;  // proof only: the runtime word with bits 24-30 (the W1 switches) clear
+#		else
+	return SharedData::Batch39Flags;
+#		endif
+}
+
 #		if defined(SIMPLE) || defined(UNDERWATER) || defined(LOD) || defined(SPECULAR)
 #			if defined(FLOWMAP)
 
@@ -478,13 +501,19 @@ struct FlowmapData
  *
  * @see GetFlowmapDataUV() for UV-space normal sampling (applies transpose transformation)
  */
-FlowmapData GetFlowmapDataTextureSpace(PS_INPUT input, float2 uvShift)
+/// (W1) The decode of one flowmap sample (shared by the game's sampled path and W1's foam, which reads mip 0 inside flow control).
+FlowmapData DecodeFlowmapTextureSpace(PS_INPUT input, float4 a_color)
 {
 	FlowmapData data;
-	data.color = FlowMapTex.Sample(FlowMapSampler, input.TexCoord2.zw + uvShift);
+	data.color = a_color;
 	data.flowVector = (64 * input.TexCoord3.xy) * sqrt(1.01 - data.color.z);
 	// NOTE: flowVector is NOT transformed yet - this is the raw vector before rotation matrix
 	return data;
+}
+
+FlowmapData GetFlowmapDataTextureSpace(PS_INPUT input, float2 uvShift)
+{
+	return DecodeFlowmapTextureSpace(input, FlowMapTex.Sample(FlowMapSampler, input.TexCoord2.zw + uvShift));
 }
 /**
  * Samples flowmap texture and calculates UV-space flow data for texture sampling
@@ -506,13 +535,18 @@ FlowmapData GetFlowmapDataTextureSpace(PS_INPUT input, float2 uvShift)
  *       - Blue channel: Flow strength (0 = no flow, 1 = maximum flow)
  *       - Alpha channel: Flow mask/intensity multiplier
  */
-FlowmapData GetFlowmapDataUV(PS_INPUT input, float2 uvShift)
+/// (W1) The UV-space rotation of decoded flowmap data (shared as above).
+FlowmapData RotateFlowmapToUV(FlowmapData data)
 {
-	FlowmapData data = GetFlowmapDataTextureSpace(input, uvShift);
 	float2 flowSinCos = data.color.xy * 2 - 1;
 	float2x2 flowRotationMatrix = float2x2(flowSinCos.x, flowSinCos.y, -flowSinCos.y, flowSinCos.x);
 	data.flowVector = mul(transpose(flowRotationMatrix), data.flowVector);
 	return data;
+}
+
+FlowmapData GetFlowmapDataUV(PS_INPUT input, float2 uvShift)
+{
+	return RotateFlowmapToUV(GetFlowmapDataTextureSpace(input, uvShift));
 }
 
 /**
@@ -532,11 +566,31 @@ FlowmapData GetFlowmapDataUV(PS_INPUT input, float2 uvShift)
  * @note The returned Z component contains the original flowmap strength value
  *       which can be used for blending between flow and non-flow normals
  */
-float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset)
+float3 GetFlowmapNormal(PS_INPUT input, float2 uvShift, float multiplier, float offset, float2 a_baseDx, float2 a_baseDy)
 {
 	FlowmapData flowData = GetFlowmapDataUV(input, uvShift);
 	float2 uv = offset + (flowData.flowVector - float2(multiplier * ((0.001 * ReflectionColor.w) * flowData.color.w), 0));
-	return float3(FlowMapNormalsTex.SampleBias(FlowMapNormalsSampler, uv, SharedData::MipBias).xy, flowData.color.z);
+	float2 flowNormal;
+	// (W1, official #2644) "Flowing Water: Sharp, Stable Normals": the flow-rotated UV changes direction from one flowmap texel to the
+	// next, so its screen derivatives (the hardware's mip choice) jump there: shimmer and blurry patches. The mip level comes from the
+	// continuous, unrotated UV (a_baseDx / a_baseDy = derivatives of 64 x TexCoord3), scaled like flowVector (sqrt(1.01 - B)) and
+	// by the game's mip bias. Off: the hardware's choice from the rotated UV, as before.
+	if (W1Flags() & kW1FlowMipFlag) {
+		const float mipScale = exp2(SharedData::MipBias) * sqrt(1.01 - flowData.color.z);
+		flowNormal = FlowMapNormalsTex.SampleGrad(FlowMapNormalsSampler, uv, a_baseDx * mipScale, a_baseDy * mipScale).xy;
+	} else {
+		flowNormal = FlowMapNormalsTex.SampleBias(FlowMapNormalsSampler, uv, SharedData::MipBias).xy;
+	}
+	return float3(flowNormal, flowData.color.z);
+}
+
+/// (W1) Shore Foam / Rapids White Water on flowing water: the flow-advected UV of one of GetWaterNormal's four flowmap phases (the
+/// same UV the flow normals are read at), so the foam pattern drifts exactly with the flow normals (Vlachos 2010, flowing colour maps).
+float2 W1FlowmapPhaseUV(PS_INPUT input, float2 uvShift, float multiplier, float offset, out float4 a_flowColor)
+{
+	FlowmapData flowData = RotateFlowmapToUV(DecodeFlowmapTextureSpace(input, FlowMapTex.SampleLevel(FlowMapSampler, input.TexCoord2.zw + uvShift, 0)));
+	a_flowColor = flowData.color;
+	return offset + (flowData.flowVector - float2(multiplier * ((0.001 * ReflectionColor.w) * flowData.color.w), 0));
 }
 
 /**
@@ -600,6 +654,11 @@ FlowmapData GetFlowmapDataWorldSpace(FlowmapData textureSpaceData)
 #				include "WetnessEffects/WetnessEffects.hlsli"
 #			endif
 
+// (W1) Water body helpers (absorption mapping, foam noise); water only, not included by Lighting.
+#			include "Common/WaterBody.hlsli"
+
+static const float kW1RippleGain = 2.0;  // (W1) "Ripples: Stronger": x the slope the game's ripple simulation encodes
+
 // Structure to return both normal and ripple/splash color information
 struct WaterNormalData
 {
@@ -622,10 +681,14 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 		0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * input.TexCoord4)) * 2 - 1));
 	float uvShift = 1 / (128 * input.TexCoord4);
 
-	float3 flowmapNormal0 = GetFlowmapNormal(input, uvShift.xx, 9.92, 0);
-	float3 flowmapNormal1 = GetFlowmapNormal(input, float2(0, uvShift), 10.64, 0.27);
-	float3 flowmapNormal2 = GetFlowmapNormal(input, 0.0.xx, 8, 0);
-	float3 flowmapNormal3 = GetFlowmapNormal(input, float2(uvShift, 0), 8.48, 0.62);
+	// (W1, #2644) One mip footprint for all four phases: the derivatives of the unrotated flow UV (same scale as flowVector).
+	const float2 w1FlowBaseUV = 64 * input.TexCoord3.xy;
+	const float2 w1FlowBaseDx = ddx(w1FlowBaseUV);
+	const float2 w1FlowBaseDy = ddy(w1FlowBaseUV);
+	float3 flowmapNormal0 = GetFlowmapNormal(input, uvShift.xx, 9.92, 0, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal1 = GetFlowmapNormal(input, float2(0, uvShift), 10.64, 0.27, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal2 = GetFlowmapNormal(input, 0.0.xx, 8, 0, w1FlowBaseDx, w1FlowBaseDy);
+	float3 flowmapNormal3 = GetFlowmapNormal(input, float2(uvShift, 0), 8.48, 0.62, w1FlowBaseDx, w1FlowBaseDy);
 
 	float2 flowmapNormalWeighted =
 		normalMul.y * (normalMul.x * flowmapNormal2.xy + (1 - normalMul.x) * flowmapNormal3.xy) +
@@ -691,7 +754,23 @@ WaterNormalData GetWaterNormal(PS_INPUT input, float distanceFactor, float norma
 #				endif
 	float3 displacement = normalize(float3(NormalsAmplitude.w * (-0.5 + DisplacementTex.Sample(DisplacementSampler, displacementUv).zw),
 		0.04));
-	finalNormal = lerp(displacement, finalNormal, displacement.z);
+#				if defined(WETNESS_EFFECTS)
+	[branch] if (W1Flags() & kW1RipplesFlag)
+	{
+		// (W1) "Ripples: Stronger, Keep Surface Detail": the game's own ripple simulation (ISWaterDisplacement: wading actors,
+		// TESWaterSystem::AddRipple splashes, rain) gives the slope of its height field. Before, its normal replaced the water's
+		// normal by the ripple's steepness (lerp by displacement.z), so faint rings were invisible and strong ones flattened the
+		// surface detail. Now the ripple slope is doubled and the water's detail normal is reoriented onto the ripple normal with
+		// Wetness Effects' ReorientNormal (Barre-Brisebois & Hill 2012, "Blending in Detail"; the one definition, the raindrops' blend).
+		// Without Wetness Effects the switch has no blend to use: the old path runs (the menu says so).
+		const float2 w1RippleSlope = kW1RippleGain * displacement.xy / max(displacement.z, 1e-3);
+		finalNormal = normalize(WetnessEffects::ReorientNormal(normalize(float3(w1RippleSlope, 1.0)), finalNormal));
+	}
+	else
+#				endif
+	{
+		finalNormal = lerp(displacement, finalNormal, displacement.z);
+	}
 #			endif
 
 #			if defined(WETNESS_EFFECTS)
@@ -1018,14 +1097,39 @@ struct DiffuseOutput
 	float3 refractionDiffuseColor;
 	float depth;
 	float refractionMul;
+	float w1PathLength;  // (W1) unsaturated length of the (refracted) view ray under the water, game units; < 0: no measured depth
 };
 
-DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, uint eyeIndex, float3 viewPosition, float noise, float depth)
+/// a_w1VerticalDepth / a_w1PathLength (W1): the water depth under this pixel and the unrefracted under-water ray length from main()
+/// (unsaturated, game units; < 0 where the permutation has no measured depth). Unused while the W1 switches are off.
+DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDirection, inout float4 distanceMul, float refractionsDepthFactor, float fresnel, uint eyeIndex, float3 viewPosition, float noise, float depth, float a_w1VerticalDepth, float a_w1PathLength)
 {
+	float w1PathLength = a_w1PathLength;
 #			if defined(REFRACTIONS)
-	float4 refractionNormal = mul(transpose(TextureProj[eyeIndex]), float4((VarAmounts.w * refractionsDepthFactor * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
+	// (W1) "Refraction: Scale by Depth": the screen-space refraction offset grows with the water depth (none at the water line, full
+	// from 48 units down), as CryEngine 2 scales its refraction perturbation by depth (Sousa, GDC 2008): the shore no longer smears
+	// above-water objects into the refraction. Unknown depth (< 0): unchanged. Off: x 1.
+	const float w1RefractionScale = ((W1Flags() & kW1RefractionFlag) && a_w1VerticalDepth >= 0.0) ? W1Body::RefractionDepthScale(a_w1VerticalDepth) : 1.0;
+	float4 refractionNormal = mul(transpose(TextureProj[eyeIndex]), float4((VarAmounts.w * refractionsDepthFactor * w1RefractionScale * normal.xy) + input.MPosition.xy, input.MPosition.z, 1));
 
 	float2 refractionUvRaw = float2(refractionNormal.x, refractionNormal.w - refractionNormal.y) / refractionNormal.ww;
+#				if !defined(VR)
+	// (W1, official #3377) The same switch keeps the refracted UV half a texel inside the rendered region of both the refraction and the
+	// depth targets: under dynamic resolution / upscaling, reads past it hit stale texels or out-of-range loads.
+	const bool w1RefractionClamp = (W1Flags() & kW1RefractionFlag) != 0;
+	float2 w1RefractionMinUV = 0.0;
+	float2 w1RefractionMaxUV = 1.0;
+	[branch] if (w1RefractionClamp)
+	{
+		uint2 refractionDimensions;
+		RefractionTex.GetDimensions(refractionDimensions.x, refractionDimensions.y);
+		const float2 refractionRenderSize = float2(refractionDimensions) * FrameBuffer::DynamicResolutionParams1.xy;
+		const float2 depthRenderSize = FrameBuffer::DynamicResolutionParams1.xy / VPOSOffset.xy;
+		w1RefractionMinUV = max(0.5 / refractionRenderSize, 0.5 / depthRenderSize);
+		w1RefractionMaxUV = min((floor(refractionRenderSize) - 0.5) / refractionRenderSize, (floor(depthRenderSize) - 0.5) / depthRenderSize);
+		refractionUvRaw = clamp(refractionUvRaw, w1RefractionMinUV, w1RefractionMaxUV);
+	}
+#				endif
 	refractionUvRaw = Stereo::ConvertToStereoUV(refractionUvRaw, eyeIndex);  // need to convert here for VR due to refractionNormal values
 
 #				if defined(VR)
@@ -1056,6 +1160,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 		refractionUvRaw = FrameBuffer::DynamicResolutionParams2.xy * input.HPosition.xy * VPOSOffset.xy + VPOSOffset.zw;  // This value is already stereo converted for VR
 	} else {
 		distanceMul = saturate(refractionPlaneMul * float4(length(refractionDepthAdjustedViewDirection).xx, abs(refractionViewSurfaceAngle).xx) / FogParam.z);
+		w1PathLength = refractionPlaneMul * length(refractionDepthAdjustedViewDirection);  // (W1) the refracted ray's length under the water
 
 #					if defined(VR)
 		refractionWorldPosition = mul(FrameBuffer::CameraViewProjInverse[eyeIndex], float4((refractionUvRawNoStereo * 2 - 1), DepthTex.Load(float3(refractionScreenPosition, 0)).x, 1));
@@ -1066,6 +1171,11 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	}
 #				endif
 
+#				if !defined(VR)
+	// (W1, #3377) Clamped again: the in-front-of-water fallback above replaces refractionUvRaw.
+	[flatten] if (w1RefractionClamp)
+		refractionUvRaw = clamp(refractionUvRaw, w1RefractionMinUV, w1RefractionMaxUV);
+#				endif
 	float2 refractionUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(refractionUvRaw);
 	float3 refractionColor = RefractionTex.Sample(RefractionSampler, refractionUV).xyz;
 	float3 refractionDiffuseColor = lerp(Color::Water(ShallowColor.xyz), Color::Water(DeepColor.xyz), distanceMul.y);
@@ -1081,6 +1191,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = refractionDiffuseColor;
 	output.depth = depth;
 	output.refractionMul = refractionMul;
+	output.w1PathLength = w1PathLength;
 	return output;
 #			else
 	DiffuseOutput output;
@@ -1088,6 +1199,7 @@ DiffuseOutput GetWaterDiffuseColor(PS_INPUT input, float3 normal, float3 viewDir
 	output.refractionDiffuseColor = output.refractionColor;
 	output.depth = 1;
 	output.refractionMul = 1;
+	output.w1PathLength = -1.0;  // (W1) no refraction: no measured depth (LOD, simple water)
 	return output;
 #			endif
 }
@@ -1172,6 +1284,149 @@ float3 WaterReflectionFogMix(PS_INPUT input, float3 a_dynamicCubemap, float3 a_e
 #			include "RayTracing/WaterOwnLights.hlsli"  // (R8) New Rules: Water This Frame
 #		endif
 // (47o) "Skip SSPLS on Water" (47k) is permanent: water draws no screen-space point-light shadows (SSPLS.hlsli is not included).
+#		if (defined(SIMPLE) || defined(LOD) || defined(SPECULAR)) && !defined(UNDERWATER)
+// (W1) The water body (after the IBL include: the shared light split uses ImageBasedLighting).
+#			include "Common/SceneLightSplit.hlsli"
+
+/// (W1) What the water body switches add to one water pixel (see W1WaterBody).
+struct W1BodyResult
+{
+	float3 transmittance;  // per-channel transmittance of the water column ("Colour by Depth"; 0 = opaque / no refraction)
+	float foamAlpha;       // foam coverage ("Shore Foam", "Rapids White Water")
+	float3 foamColor;      // lit foam colour
+};
+
+#				if defined(FLOWMAP)
+/// (W1) Foam noise on flowing water: evaluated at the four flow-advected UVs GetWaterNormal reads the flow normals at, blended with the
+/// same weights, so the foam drifts with the flow (Vlachos 2010). a_speed / a_mask: the flowmap's speed (alpha) and blend mask (blue).
+float W1FlowFoamNoise(PS_INPUT input, out float a_speed, out float a_mask)
+{
+	const float2 normalMul = 0.5 + -(-0.5 + abs(frac(input.TexCoord2.zw * (64 * input.TexCoord4)) * 2 - 1));
+	const float uvShift = 1 / (128 * input.TexCoord4);
+	float4 c0, c1, c2, c3;
+	const float2 uv0 = W1FlowmapPhaseUV(input, uvShift.xx, 9.92, 0, c0);
+	const float2 uv1 = W1FlowmapPhaseUV(input, float2(0, uvShift), 10.64, 0.27, c1);
+	const float2 uv2 = W1FlowmapPhaseUV(input, 0.0.xx, 8, 0, c2);
+	const float2 uv3 = W1FlowmapPhaseUV(input, float2(uvShift, 0), 8.48, 0.62, c3);
+	const float4 weights = float4((1 - normalMul.y) * (1 - normalMul.x), (1 - normalMul.y) * normalMul.x, normalMul.y * normalMul.x, normalMul.y * (1 - normalMul.x));
+	const float4 color = weights.x * c0 + weights.y * c1 + weights.z * c2 + weights.w * c3;
+	a_speed = color.w;
+	a_mask = color.z;
+	// The flow UV repeats the flowmap normal texture once per unit; foam cells at 3 per unit.
+	const float4 noise = float4(W1Body::FoamNoise(uv0 * 3.0), W1Body::FoamNoise(uv1 * 3.0), W1Body::FoamNoise(uv2 * 3.0), W1Body::FoamNoise(uv3 * 3.0));
+	return dot(noise, weights);
+}
+#				endif
+
+/// (W1) Water body: the sun shadow / sky occlusion of the water's own colour, per-channel absorption, foam. Called only while one of
+/// those switches is on. Updates the colour GetWaterDiffuseColor returned (refractionDiffuseColor = the water's scatter colour).
+/// Lighting-term ownership: the water body's direct-sun occlusion = ShadowSampling::GetWaterShadow (the water's existing sun-shadow
+/// owner, the same call the sun highlight uses; nobody shadowed the body before); its sky occlusion = the Skylighting probes (owner of
+/// diffuse sky occlusion; nobody occluded the body before).
+void W1WaterBody(PS_INPUT input, float3 viewDirection, uint eyeIndex, float screenNoise, uint flags, float verticalDepth, inout DiffuseOutput d, out W1BodyResult r)
+{
+	r.transmittance = 0.0;
+	r.foamAlpha = 0.0;
+	r.foamColor = 0.0;
+
+	const bool interior = (Permutation::PixelShaderDescriptor & Permutation::WaterFlags::Interior) || SharedData::InInterior;
+	// The sun and ambient light the engine lit the water colours with (SceneLightSplit: the one split Effect also uses).
+	const float3 dirLight = SceneLightSplit::DirectionalColor();
+	const float3 ambientLight = SceneLightSplit::AmbientColor();
+
+	// Sun visibility through the water column (the midpoint of its first 128 units along the refracted ray) and sky visibility at the
+	// surface: for the body's own colour and for the foam.
+	float sunVisibility = 1.0;
+	float skyVisibility = 1.0;
+	[branch] if (!interior && (flags & (kW1BodyShadowFlag | kW1ShoreFoamFlag | kW1RapidsFlag)))
+	{
+		float3 refracted = refract(viewDirection, float3(0, 0, 1), 1.0 / 1.333);
+		refracted = dot(refracted, refracted) > 0.0 ? refracted : viewDirection;
+		const float column = d.w1PathLength > 0.0 ? min(d.w1PathLength, 128.0) : 0.0;
+		const float3 samplePosition = input.WPosition.xyz + refracted * (0.5 * column);
+		sunVisibility = ShadowSampling::GetWaterShadow(screenNoise, samplePosition, eyeIndex);
+#				if defined(EXP_HEIGHT_FOG)
+		sunVisibility *= WeatherFog::SunlightAttenuation(input.WPosition.z);  // as the sun highlight (1 unless "CS Fog Takes Over" applies)
+#				endif
+#				if defined(SKYLIGHTING)
+		// Lighting's diffuse sky occlusion (SKYLIGHTING_DIFFUSE_VISIBILITY, shared with Lighting), for an up-facing surface.
+#					if defined(VR)
+		const float3 positionMSSkylight = input.WPosition.xyz + FrameBuffer::CameraPosAdjust[eyeIndex].xyz - FrameBuffer::CameraPosAdjust[0].xyz;
+#					else
+		const float3 positionMSSkylight = input.WPosition.xyz;
+#					endif
+		sh2 skylightingSH = Skylighting::sample(SharedData::skylightingSettings, Skylighting::SkylightingProbeArray, Skylighting::stbn_vec3_2Dx1D_128x128x64, input.HPosition.xy, positionMSSkylight, float3(0, 0, 1));
+		SKYLIGHTING_DIFFUSE_VISIBILITY(skyVisibility, SharedData::skylightingSettings, skylightingSH, float3(0, 0, 1), Skylighting::getFadeOutFactorRaw(input.WPosition.xyz));
+#				endif
+	}
+
+#				if !defined(REFRACTIONS)
+	// "Colour by Depth" without depth (LOD / simple water): infinitely deep water, i.e. the Deep colour, as near deep water shows it
+	// (the game used lerp(Shallow, Deep, Fresnel) x sun angle here: a different colour than the near water next to it).
+	[flatten] if (flags & kW1AbsorptionFlag)
+	{
+		d.refractionDiffuseColor = Color::Water(DeepColor.xyz);
+		d.refractionColor = d.refractionDiffuseColor;
+	}
+#				endif
+
+	[branch] if (flags & kW1BodyShadowFlag)
+	{
+		// Official #1874's split (SceneLightSplit::DirectionalPart): the sun part takes the sun visibility, the rest the sky visibility
+		// (both 1 indoors).
+		const float3 dirPart = SceneLightSplit::DirectionalPart(d.refractionDiffuseColor);
+		d.refractionDiffuseColor = dirPart * sunVisibility + (d.refractionDiffuseColor - dirPart) * skyVisibility;
+#				if !defined(REFRACTIONS)
+		d.refractionColor = d.refractionDiffuseColor;
+#				endif
+	}
+
+#				if defined(REFRACTIONS)
+	[branch] if (flags & kW1AbsorptionFlag)
+	{
+		const float3 relativeAbsorption = W1Body::RelativeAbsorption(Color::Water(ShallowColor.xyz), dirLight + ambientLight);
+		const float meanFreePath = W1Body::MeanFreePath(FogParam.z, FogParam.w, FogNearColor.w);
+		r.transmittance = W1Body::Transmittance(d.w1PathLength, meanFreePath, relativeAbsorption, 1.0 - d.refractionMul);
+	}
+#				endif
+
+	// Foam: a thin band where the water is shallow (shore, rocks, legs), broken up by generated foam cells; on fast flow it gives way to
+	// the rapids' own foam meshes (Natural Waterfalls), and "Rapids White Water" (off by default for that reason) covers fast flow.
+	float foamAmount = 0.0;
+	float flowSpeed = 0.0;
+	float flowMask = 0.0;
+#				if defined(FLOWMAP)
+	{
+		const float4 flowColor = FlowMapTex.SampleLevel(FlowMapSampler, input.TexCoord2.zw, 0);
+		flowSpeed = flowColor.w;
+		flowMask = flowColor.z;
+	}
+#				endif
+#				if defined(DEPTH) && !defined(VERTEX_ALPHA_DEPTH)
+	[flatten] if ((flags & kW1ShoreFoamFlag) && verticalDepth >= 0.0)
+		foamAmount = (1.0 - smoothstep(0.0, W1Body::kShoreFoamWidth, verticalDepth)) * (1.0 - smoothstep(W1Body::kFastFlowStart, W1Body::kFastFlowEnd, flowSpeed));
+#				endif
+#				if defined(FLOWMAP)
+	[flatten] if (flags & kW1RapidsFlag)
+		foamAmount = max(foamAmount, smoothstep(W1Body::kRapidsStart, W1Body::kRapidsEnd, flowSpeed) * saturate(flowMask * 2.0) * 0.8);
+#				endif
+	foamAmount *= W1Body::FoamDistanceFade(input.WPosition.w);
+	[branch] if (foamAmount > 1e-3)
+	{
+#				if defined(FLOWMAP)
+		float noiseSpeed, noiseMask;
+		const float noise = W1FlowFoamNoise(input, noiseSpeed, noiseMask);
+#				else
+		const float2 worldXY = input.WPosition.xy + FrameBuffer::CameraPosAdjust[eyeIndex].xy;
+		const float noise = W1Body::FoamNoise(worldXY / W1Body::kFoamScale + float2(0.11, 0.07) * SharedData::Timer);
+#				endif
+		r.foamAlpha = W1Body::FoamCoverage(noise, foamAmount);
+		const float sunTerm = interior ? 0.0 : saturate(SharedData::DirLightDirection.z) * sunVisibility;
+		r.foamColor = W1Body::kFoamAlbedo * (dirLight * sunTerm + ambientLight * skyVisibility);
+	}
+}
+#		endif
+
 
 PS_OUTPUT main(PS_INPUT input)
 {
@@ -1189,6 +1444,10 @@ PS_OUTPUT main(PS_INPUT input)
 	bool isSpecular = false;
 
 	float depth = 0;
+	// (W1) Measured water depth under this pixel and the under-water length of the (unrefracted) view ray, unsaturated game units;
+	// < 0 = the permutation measures no depth (vertex-alpha depth, LOD, simple). Only the W1 paths read them.
+	float w1VerticalDepth = -1.0;
+	float w1PathLength = -1.0;
 
 #			if defined(DEPTH)
 #				if defined(VERTEX_ALPHA_DEPTH)
@@ -1214,6 +1473,8 @@ PS_OUTPUT main(PS_INPUT input)
 	distanceMul = saturate(
 		planeMul * float4(length(depthAdjustedViewDirection).xx, abs(viewSurfaceAngle).xx) /
 		FogParam.z);
+	w1VerticalDepth = max(planeMul * abs(viewSurfaceAngle), 0.0);
+	w1PathLength = max(planeMul * length(depthAdjustedViewDirection), 0.0);
 #				endif
 #			endif
 
@@ -1269,9 +1530,25 @@ PS_OUTPUT main(PS_INPUT input)
 	float screenNoise = Random::InterleavedGradientNoise(input.HPosition.xy, SharedData::FrameCount);
 
 	float3 specularColor = GetWaterSpecularColor(input, normal, viewDirection, distanceFactor, depthControl.y, eyeIndex);
-	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, eyeIndex, viewPosition, screenNoise, depth);
+	DiffuseOutput diffuseOutput = GetWaterDiffuseColor(input, normal, viewDirection, distanceMul, depthControl.y, fresnel, eyeIndex, viewPosition, screenNoise, depth, w1VerticalDepth, w1PathLength);
+
+#				if !defined(UNDERWATER)
+	// (W1) Water body switches (all off: nothing below runs and the colour is 54o's).
+	const uint w1Flags = W1Flags();
+	W1BodyResult w1Body;
+	w1Body.transmittance = 0.0;
+	w1Body.foamAlpha = 0.0;
+	w1Body.foamColor = 0.0;
+	[branch] if (w1Flags & (kW1BodyShadowFlag | kW1AbsorptionFlag | kW1ShoreFoamFlag | kW1RapidsFlag))
+		W1WaterBody(input, viewDirection, eyeIndex, screenNoise, w1Flags, w1VerticalDepth, diffuseOutput, w1Body);
+#				endif
 
 	float3 diffuseColor = lerp(diffuseOutput.refractionColor, diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionMul);
+#				if !defined(UNDERWATER)
+	// (W1) Colour by Depth: what the refraction keeps per channel, the rest is the water's (shadowed) scatter colour.
+	[flatten] if (w1Flags & kW1AbsorptionFlag)
+		diffuseColor = lerp(diffuseOutput.refractionDiffuseColor, diffuseOutput.refractionColor, w1Body.transmittance);
+#				endif
 
 	depthControl = DepthControl * (distanceMul - 1) + 1;
 
@@ -1373,6 +1650,9 @@ PS_OUTPUT main(PS_INPUT input)
 #					if defined(VC)
 	float specularFraction = lerp(1, fresnel * diffuseOutput.refractionMul, distanceFactor);
 	float3 finalColorPreFog = lerp(diffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
+	// (W1) Foam covers the water (body, reflection and sun highlight) before the fog.
+	[flatten] if (w1Flags & (kW1ShoreFoamFlag | kW1RapidsFlag))
+		finalColorPreFog = lerp(finalColorPreFog, w1Body.foamColor, w1Body.foamAlpha);
 	float3 fogColor = Color::Fog(input.FogParam.xyz);
 	float fogFactor = Color::FogAlpha(input.FogParam.w);
 	float weatherFogAmount = 0.0;  // (47b)
@@ -1411,6 +1691,37 @@ PS_OUTPUT main(PS_INPUT input)
 #					else
 	float specularFraction = lerp(1, fresnel, distanceFactor);
 	float3 finalColorPreFog = lerp(diffuseOutput.refractionDiffuseColor, specularColor, specularFraction) + sunColor * depthControl.w;
+	// (W1) Colour by Depth / foam. The game composes final = lerp(refraction, surface, m) (m = refractionMul, its opacity curve;
+	// surface = lerp(scatter, reflection, F') + sun, fogged). With Colour by Depth the reflection keeps the game's weight W = m x F'
+	// (reflections and the RT water layer look as before), and the rest (1 - W) is the water body, per channel:
+	//   T x refraction + (1 - T) x scatter;
+	// foam (alpha a) covers all of it. As one surface term for the unchanged fog chain below (the fog and the aerial perspective are
+	// affine, so fog(N / q) x q = the fog of each part with its own weight): refraction weight wR = (1 - a)(1 - W) T (per channel),
+	// surface weight q = 1 - wR, surface colour N / q with N = (1 - a)[(1 - W)(1 - T) scatter + W reflection + m sun] + a foam.
+	// Foam without Colour by Depth: the game's own composition with wR = (1 - a)(1 - m), N = (1 - a) m surface + a foam.
+	float3 w1RefractionWeight = 0.0;
+	float3 w1SurfaceWeight = 1.0;
+	[branch] if (w1Flags & (kW1AbsorptionFlag | kW1ShoreFoamFlag | kW1RapidsFlag))
+	{
+		const float w1Opacity = diffuseOutput.refractionMul;
+		float3 refractionWeight;
+		float3 surfaceNumerator;
+		[flatten] if (w1Flags & kW1AbsorptionFlag)
+		{
+			const float reflectionWeight = w1Opacity * specularFraction;
+			refractionWeight = (1.0 - reflectionWeight) * w1Body.transmittance;
+			surfaceNumerator = (1.0 - reflectionWeight) * (1.0 - w1Body.transmittance) * diffuseOutput.refractionDiffuseColor +
+			                   reflectionWeight * specularColor + w1Opacity * sunColor * depthControl.w;
+		}
+		else
+		{
+			refractionWeight = 1.0 - w1Opacity;
+			surfaceNumerator = w1Opacity * finalColorPreFog;
+		}
+		w1RefractionWeight = (1.0 - w1Body.foamAlpha) * refractionWeight;
+		w1SurfaceWeight = 1.0 - w1RefractionWeight;
+		finalColorPreFog = ((1.0 - w1Body.foamAlpha) * surfaceNumerator + w1Body.foamAlpha * w1Body.foamColor) / max(w1SurfaceWeight, 1e-4);
+	}
 	float3 preFogColor = Color::Fog(input.FogParam.xyz);
 	float preFogFactor = Color::FogAlpha(input.FogParam.w);
 	float weatherFogAmount = 0.0;  // (47b)
@@ -1458,6 +1769,8 @@ PS_OUTPUT main(PS_INPUT input)
 	refractionColor = lerp(refractionColor, fogColor, Color::FogAlpha(fogFactor));
 
 	float3 finalColor = lerp(refractionColor, finalColorPreFog, diffuseOutput.refractionMul);
+	[flatten] if (w1Flags & (kW1AbsorptionFlag | kW1ShoreFoamFlag | kW1RapidsFlag))
+		finalColor = w1RefractionWeight * refractionColor + w1SurfaceWeight * finalColorPreFog;  // (W1) see above
 #						if defined(WETNESS_EFFECTS) && defined(DEBUG_WETNESS_EFFECTS)
 	// DEBUG MODE: Override water color with debug visualization
 	float3 debugColor = WetnessEffects::GetDebugWetnessColorStandard(waterData.rippleInfo, 2.0, 3.0);

@@ -17,6 +17,7 @@
 #include "Features/ExponentialHeightFog.h"
 #include "Features/RayTracing.h"
 #include "Features/ScreenSpaceRayTracing.h"
+#include "Features/WaterEffects.h"
 #include "Globals.h"
 #include "State.h"
 #include "Utils/Batch39Engine.h"
@@ -991,6 +992,7 @@ namespace WaterReflections
 			BindFogInputs(context);  // (52g) every water draw (main, LOD, simple, the light passes; unused where the shader has no fog)
 			BindChainInputs(context, CounterWanted() && g_counter);  // (53e) Choose Cubemap by Parallax, the debug view's cube colours
 			NoteWaterCensus(a_pixelDescriptor);                       // (53e) one-time log
+			WaterEffects::NoteWaterDraw(a_pixelDescriptor);           // (W1) Water Body / Ripples and Flow "running" lines
 			const uint32_t technique = (a_pixelDescriptor >> 11) & 0xF;
 			constexpr uint32_t kStencil = static_cast<uint32_t>(SIE::ShaderCache::WaterShaderTechniques::Stencil);
 			if (technique == kStencil) {

@@ -946,41 +946,9 @@ namespace EffectScene
 }
 
 #	if defined(LIGHTING) && (defined(VOLUMETRIC_SHADOWS) || defined(EXP_HEIGHT_FOG))  // (47d) + the sunlight in the weather's fog
-// (batch 38, A2) Port of upstream ShadowSampling::ExtractLighting (0f79d567a): split the
-// engine's combined effect light colour into sun and ambient by the luminance ratio of the
-// sun colour and the ambient (DALC, with IBL where it replaces part of it). Returns the sun
-// part; the rest is ambient.
-float3 EstimateEffectDirectionalPart(float3 inputColor)
-{
-	float3 ambientColor = max(0, mul(SharedData::DirectionalAmbient, float4(0, 0, 1, 1)));
-	if (PhysLight::On(PhysLight::kSmallFixes))  // (49h stage 1, S8) the weather ambient converted like every other ambient
-		ambientColor = Color::Ambient(ambientColor);
-#		if defined(IBL)
-	if (SharedData::iblSettings.EnableDiffuseIBL && (!SharedData::InInterior || SharedData::iblSettings.EnableInterior)) {
-		ambientColor *= SharedData::iblSettings.DALCAmount;
-#			if defined(SKYLIGHTING) && !defined(INTERIOR)
-		float3 iblColor = ImageBasedLighting::GetIBLColor(float3(0, 0, -1), 1.0);
-#			else
-		float3 iblColor = ImageBasedLighting::GetIBLColor(float3(0, 0, -1));
-#			endif
-		ambientColor += Color::IrradianceToGamma(Color::Saturation(iblColor, SharedData::iblSettings.IBLSaturation) * SharedData::iblSettings.DiffuseIBLScale);
-	}
-#		endif
-
-	float llDirLightMult = PhysLight::DirLightMultApplies() ? SharedData::linearLightingSettings.dirLightMult /* (49h stage 1, S8) + not indoors */ : 1.0f;
-	float3 dirLightColor = Color::DirectionalLight(SharedData::DirLightColor.xyz / max(llDirLightMult, 1e-5), SharedData::linearLightingSettings.isDirLightLinear) * llDirLightMult;
-
-	float inputLuma = Color::RGBToLuminance(inputColor);
-	float ambientLuma = Color::RGBToLuminance(ambientColor);
-	float dirLightLuma = Color::RGBToLuminance(dirLightColor);
-	float totalLuma = ambientLuma + dirLightLuma;
-
-	// Scale the ambient so that ambient + sun luminance matches the input
-	if (totalLuma > 0.0 && ambientLuma > 0.0)
-		ambientColor *= inputLuma / totalLuma;
-
-	return max(0.0, inputColor - ambientColor);
-}
+// (batch 38, A2) Port of upstream ShadowSampling::ExtractLighting (0f79d567a): SceneLightSplit::DirectionalPart (W1: moved to
+// Common/SceneLightSplit.hlsli, the one definition Effect and Water share).
+#		include "Common/SceneLightSplit.hlsli"
 #	endif
 
 #	if defined(LIGHTING)
@@ -1102,19 +1070,19 @@ float3 GetLightingColor(float3 msPosition, float3 worldPosition, float4 screenPo
 		{
 			float shadow = VolumetricShadows::GetEffectShadow(worldPosition.xyz, normalize(worldPosition.xyz), screenPosition.xy, eyeIndex) * rtSun;
 			rtSun = 1.0;
-			color -= EstimateEffectDirectionalPart(color) * (1.0 - shadow);
+			color -= SceneLightSplit::DirectionalPart(color) * (1.0 - shadow);
 			shadowVariance = ComputeShadowVariance(shadow);
 		}
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
 		// (49b) Without the Volumetric Shadows term: the ray-traced visibility alone takes the shadowed part of the sun's share away.
 		[branch] if (rtSun < 1.0)
-			color -= EstimateEffectDirectionalPart(color) * (1.0 - rtSun);
+			color -= SceneLightSplit::DirectionalPart(color) * (1.0 - rtSun);
 #		endif
 #		if defined(EXP_HEIGHT_FOG)
 		// (47d) "CS Fog Takes Over": the sun's share of the engine's colour, dimmed by the weather's fog toward the sun.
 		[branch] if (WeatherFog::Active() && (Permutation::ExtraShaderDescriptor & Permutation::ExtraFlags::InWorld))
-			color -= EstimateEffectDirectionalPart(color) * (1.0 - WeatherFog::SunTransmittance(worldPosition.z));
+			color -= SceneLightSplit::DirectionalPart(color) * (1.0 - WeatherFog::SunTransmittance(worldPosition.z));
 #		endif
 #		if defined(SKYLIGHTING)
 #			if defined(VR)

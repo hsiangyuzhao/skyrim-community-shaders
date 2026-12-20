@@ -30,6 +30,28 @@ public:
 
 	bool HasShaderDefine(RE::BSShader::Type shaderType) override;
 
+	/// (W1) Water body and ripples (F11 > Water > Water Effects > Water Body / Ripples and Flow). One new/old switch per fix; all off = 54o.
+	struct Settings
+	{
+		bool BodyShadows = true;         ///< Water Body: Shadows and Sky Occlusion
+		bool BodyAbsorption = true;      ///< Water Body: Colour by Depth (per-channel absorption; deep colour on far water)
+		bool RefractionDepth = true;     ///< Refraction: Scale by Depth (+ clamp to the rendered area, official #3377)
+		bool StrongRipples = true;       ///< Ripples: Stronger, Keep Surface Detail
+		bool FlowMipFix = true;          ///< Flowing Water: Sharp, Stable Normals (official #2644)
+		bool ShoreFoam = true;           ///< Shore Foam
+		bool RapidsWhiteWater = false;   ///< Rapids White Water (off: Natural Waterfalls already places foam meshes on rapids)
+	};
+	Settings settings;
+
+	/// (W1) SharedData::Batch39Flags bits 24-30 (Batch39Engine::ShaderFlag::W1*); 0 while the feature is not loaded.
+	uint32_t ShaderFlagBits() const;
+	/// (W1) Every water draw (WaterReflections::OnDraw): counts the main water passes by their permutation for the "running" lines.
+	static void NoteWaterDraw(uint32_t a_pixelDescriptor);
+
+	virtual void LoadSettings(json& o_json) override;
+	virtual void SaveSettings(json& o_json) override;
+	virtual void RestoreDefaultSettings() override;
+
 	virtual void SetupResources() override;
 
 	virtual void Prepass() override;
