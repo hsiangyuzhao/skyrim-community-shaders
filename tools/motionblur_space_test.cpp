@@ -51,7 +51,7 @@ int main()
 			check(space.renderWidth == static_cast<uint32_t>(renderWInt) && space.renderHeight == static_cast<uint32_t>(renderHInt), "render size = the configured render pixels");
 			check(space.Scaled() == (base < 1.0f), "Scaled() exactly below render scale 1");
 			if (base == 1.0f) {
-				// 2. Render scale 1: the helper is the identity (the old arm stays bit-identical to 54o).
+				// 2. Render scale 1: the helper is the identity.
 				check(c.RenderUVScale[0] == 1.0f && c.RenderUVScale[1] == 1.0f && c.OutputToRender[0] == 1.0f && c.OutputToRender[1] == 1.0f, "identity constants at scale 1");
 			}
 
@@ -60,21 +60,9 @@ int main()
 				const uint32_t out = axis ? space.outputHeight : space.outputWidth;
 				const uint32_t ren = axis ? space.renderHeight : space.renderWidth;
 				const uint32_t tex = axis ? space.textureHeight : space.textureWidth;
-				std::vector<uint32_t> hits(ren, 0);
-				uint32_t prev = 0;
-				bool monotonic = true, inside = true, identity = true, uvInside = true, uvIdentity = true;
+				bool uvInside = true, uvIdentity = true;
 				for (uint32_t p = 0; p < out; ++p) {
-					// 3. Output pixel -> render texel (loads: horizontal pass rows; centre texel).
-					uint32_t px[2] = { p, p }, t[2];
-					RenderSpace::OutputPixelToRenderTexel(c, px, t);
-					const uint32_t r = t[axis];
-					inside &= r < ren;
-					monotonic &= p == 0 || r >= prev;
-					identity &= base != 1.0f || r == p;
-					prev = r;
-					if (r < ren)
-						++hits[r];
-					// 4. Screen UV of the pixel centre -> texture UV (samples): the point tap lands in the valid rectangle, at least half a
+					// 3. Screen UV of the pixel centre -> texture UV (samples): the point tap lands in the valid rectangle, at least half a
 					// texel inside it; at scale 1 the UV is unchanged.
 					const float uv[2] = { (p + 0.5f) / out, (p + 0.5f) / out };
 					float tuv[2];
@@ -85,27 +73,11 @@ int main()
 					// The 54o addressing: output UV x texture size (VelocitySize = the texture's size), no render scale.
 					const uint32_t old = static_cast<uint32_t>(uv[axis] * static_cast<float>(tex));
 					inRect54o += old < ren;
-					inRect54p += r < ren;
+					inRect54p += static_cast<uint32_t>(texel) < ren;
 					++total;
 				}
-				check(inside, "every output pixel maps inside [0, render)");
-				check(monotonic, "the map is monotonic");
-				check(identity, "scale 1: pixel -> texel is the identity");
 				check(uvInside, "every sample UV stays half a texel inside the valid rectangle");
 				check(uvIdentity, "scale 1: in-range UVs are unchanged");
-				uint32_t first = UINT32_MAX, last = 0;
-				{
-					uint32_t a[2] = { 0, 0 }, b[2] = { out - 1, out - 1 }, ta[2], tb[2];
-					RenderSpace::OutputPixelToRenderTexel(c, a, ta);
-					RenderSpace::OutputPixelToRenderTexel(c, b, tb);
-					first = ta[axis];
-					last = tb[axis];
-				}
-				check(first == 0 && last == ren - 1, "corners: first output pixel -> texel 0, last -> texel render - 1");
-				bool onto = true;
-				for (uint32_t r = 0; r < ren; ++r)
-					onto &= hits[r] > 0;
-				check(onto, "onto: every render texel is under some output pixel");
 
 				// Out-of-range sample UVs (gather offsets past the screen edge) clamp into the valid rectangle (edge leak guard).
 				for (float uvOut : { -0.2f, -1e-4f, 1.0f, 1.0f + 1e-4f, 1.3f }) {
@@ -116,7 +88,7 @@ int main()
 					check(texel >= 0.5f - 1e-3f && texel <= static_cast<float>(ren) - 0.5f + 1e-3f, "out-of-screen UV clamps half a texel inside");
 				}
 
-				// 5. Tile max: the render texels under each tile's output rectangle cover [0, render) without gaps, each range inside.
+				// 4. Tile max: the render texels under each tile's output rectangle cover [0, render) without gaps, each range inside.
 				const uint32_t tile = MotionBlurParams::TileSize(space.outputWidth);
 				const uint32_t tiles = (out + tile - 1) / tile;
 				uint32_t covered = 0;
@@ -130,24 +102,7 @@ int main()
 				}
 				check(tileOk && covered == ren, "tile max: tiles cover every render texel, inside the rectangle");
 
-				// 6. The original pass's 20 horizontal strips (x only): the same, with the strip widths in output pixels.
-				if (axis == 0) {
-					const uint32_t strip = (out + 19) / 20;
-					uint32_t cov = 0;
-					bool stripOk = true;
-					for (uint32_t i = 0; i < 20; ++i) {
-						const uint32_t xs = i * strip, xe = std::min(xs + strip, out);
-						if (xs >= xe)
-							continue;
-						const float o0[2] = { static_cast<float>(xs), 0.0f }, o1[2] = { static_cast<float>(xe), 1.0f };
-						uint32_t r0[2], r1[2];
-						RenderSpace::OutputRangeToRenderTexels(c, o0, o1, r0, r1);
-						stripOk &= r0[0] <= cov && r1[0] <= ren && (base != 1.0f || (r0[0] == xs && r1[0] == xe));
-						cov = std::max(cov, r1[0]);
-					}
-					check(stripOk && cov == ren, "horizontal strips: cover every render column; scale 1: exactly the old strip");
-				}
-				// 7. Dispatch domains: prep one thread per render texel, reconstruct per output pixel, tiles cover the output.
+				// 5. Dispatch domains: prep one thread per render texel, reconstruct per output pixel, tiles cover the output.
 				check(((ren + 7) / 8) * 8 >= ren && tiles * tile >= out, "dispatch domains cover their spaces");
 			}
 			std::printf("%4dx%-5d %-6.3f %4ux%-5u %.4f,%.4f / %.4f,%.4f   %6.2f %%                  %6.2f %%\n", s.w, s.h, base, space.renderWidth, space.renderHeight,

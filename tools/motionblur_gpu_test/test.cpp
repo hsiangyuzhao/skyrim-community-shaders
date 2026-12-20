@@ -1,27 +1,28 @@
-// (54p) motionblur_gpu_test: the motion blur passes on the real driver with synthetic motion vectors, depth and colour
-// (contract specs\contracts\motion-blur-render-space.zh.md; the replay tool has no motion blur, so this is the GPU check the contract asks for).
-// The shaders are the shipped files, compiled by build.bat with fxc as the plugin compiles them (cs_5_0, /O3 /Ges, no defines); the constants
-// come from the plugin's own headers (RenderSpace.h, MotionBlurParams.h); the dispatch sequence mirrors MotionBlur::Draw / DrawRework.
+// (54p, V2 M5) motionblur_gpu_test: the motion blur passes on the real driver with synthetic motion vectors, depth and colour (the replay tool
+// has no motion blur, so this is the GPU check). The shaders are the shipped files, compiled by build.bat with fxc as the plugin compiles them
+// (cs_5_0, /O3 /Ges, no defines); the constants come from the plugin's own headers (RenderSpace.h, MotionBlurParams.h); the dispatch sequence
+// mirrors MotionBlur::Draw / DrawPasses (V2 M5: prep -> tile max -> neighbour max -> reconstruct, the only path).
 //
-//   T1  render scale 1: the original passes ("Camera Motion: All" + "Edge Reconstruction: Original") of this tree against 54o (279104752):
-//       every intermediate texture and the output bit-identical (sizes 1920x1080, 3840x2160, 1366x768; all five original lengths (VelocityScale 100 ... 500); 16 and 32 samples).
-//   T2  render scale 1: the camera split (motionblur_prep) of this tree against 54o with the camera carried by the player (PlayerDelta =
-//       CameraDelta, first person: V2 M2's relative motion is then 54o's rotation exactly): bit-identical without the pre-forward copies; with
-//       them, bit-identical outside the depthless band, and inside it the same split up to rounding (the epipolar test now solves the near
-//       surface's distance exactly instead of 54o's linear step along the line).
-//   T3  render scale 0.5 (DLSS Performance at 4K): every switch combination; the texture outside the render rectangle is NaN (a sentinel):
-//       no NaN may reach the output, and blur must be present in all four corners and quadrants. A second motion field moves only the
-//       bottom-right screen quadrant: blur must appear there and nowhere else (catches "output pixel reads the wrong screen point").
-//       The 54o shaders under the 54o addressing are run on the same input to show what the check catches.
+//   T1  (V2 M5) render scale 1 and 0.5: this tree against the baseline tree (8030d1e6b, the reworked path with both former A/B switches at
+//       the new side): prep, tile max, neighbour max and the output bit-identical (sizes 1920x1080, 3840x2160, 1366x768; exposure 2 / 8.33 ms;
+//       16 and 32 samples; pre-forward flags none / pre-forward / both + first person; a turning and stepping perspective camera).
+//   T2  (V2 M2, optional: a third shader root of 54o) render scale 1: the camera split (motionblur_prep) against 54o with the camera carried by
+//       the player (PlayerDelta = CameraDelta, first person: the motion relative to the player is then 54o's rotation exactly): bit-identical
+//       without the pre-forward copies; with them, bit-identical outside the depthless band, and inside it the same split up to rounding (the
+//       epipolar test solves the near surface's distance exactly instead of 54o's linear step along the line).
+//   T3  render scale 0.5 (DLSS Performance at 4K): the texture outside the render rectangle is NaN (a sentinel): no NaN may reach the output,
+//       and blur must be present in all four corners and quadrants. A second motion field moves only the bottom-right screen quadrant: blur
+//       must appear there and nowhere else (catches "output pixel reads the wrong screen point").
 //   T4  (V2 M1/M3) streak lengths of a 1-pixel line under uniform horizontal screen speed, at 40 / 60 / 120 fps (per-frame motion = speed /
 //       fps) and exposure times 2 / 8.33 / 16.7 ms, at 4K and 1080p output, render scale 1 and 0.5: measured streak against exposure fraction x
 //       per-frame motion (capped), the same streak at every frame rate when no frame clamps (within 5 %), and the 0.5-vs-1.0 equality.
 //
-// Usage: test.exe <cso folder> [--warp]. Exit 0 = every check holds, 1 = a check failed, 2 = harness failure.
+// Usage: test.exe <cso folder> [--warp]. The folder holds new\ and base\ (and 54o\ for T2). Exit 0 = every check holds, 1 = a check failed,
+// 2 = harness failure.
 #include "Features/PostProcessing/MotionBlurParams.h"
 #include "Features/Upscaling/RenderSpace.h"
 
-#pragma warning(disable: 4324)  // the original passes' constant structs are padded to 16 bytes on purpose (MotionBlur.h)
+#pragma warning(disable: 4324)  // the constant structs are padded to 16 bytes on purpose
 #include <DirectXPackedVector.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -180,15 +181,11 @@ namespace
 	// ---- The shader sets ----------------------------------------------------------------------------------------------------------
 	struct Shaders
 	{
-		ComPtr<ID3D11ComputeShader> horizontal, vertical, neighbor, blur, prep, tileMax, neighborMax, reconstruct;
+		ComPtr<ID3D11ComputeShader> prep, tileMax, neighborMax, reconstruct;
 	};
 	Shaders LoadSet(const std::string& a_prefix)
 	{
 		Shaders s;
-		s.horizontal = LoadCS(a_prefix + "mb_horizontalpass");
-		s.vertical = LoadCS(a_prefix + "mb_verticalpass");
-		s.neighbor = LoadCS(a_prefix + "mb_neighborpass");
-		s.blur = LoadCS(a_prefix + "mb_blurpass");
 		s.prep = LoadCS(a_prefix + "mb_prep");
 		s.tileMax = LoadCS(a_prefix + "mb_tilemax");
 		s.neighborMax = LoadCS(a_prefix + "mb_neighbormax");
@@ -196,17 +193,7 @@ namespace
 		return s;
 	}
 
-	// The original passes' constants (MotionBlur.h, unchanged since 54o).
-	struct alignas(16) BlurCB
-	{
-		float VelocityScale;
-		int32_t SampleCount;
-	};
-	struct alignas(16) ReductionCB
-	{
-		float VelocityScale;
-	};
-	// The 54o rework constants (MotionBlur.h at 279104752), for T2 / T3's 54o runs.
+	// The 54o rework constants (MotionBlur.h at 279104752), for T2's 54o prep run.
 	struct alignas(16) V2Constants54o
 	{
 		float InvViewProj[16];
@@ -226,12 +213,6 @@ namespace
 		uint32_t Flags;
 	};
 	static_assert(sizeof(V2Constants54o) == 18 * 16);
-
-	float OldVelocityScale(int a_length)
-	{
-		const float k[5] = { 100.0f, 200.0f, 300.0f, 400.0f, 500.0f };  // the 54o-era preset table (removed in V2): the original passes now read Settings::VelocityScale
-		return k[a_length];
-	}
 
 	// ---- The scene ---------------------------------------------------------------------------------------------------------------
 	/// Output-size inputs: colour (output), motion vectors / depth (texture = output size, valid in the render rectangle).
@@ -281,9 +262,7 @@ namespace
 
 	struct Settings
 	{
-		bool split = false, fixed = false;
-		int legacyLength = 0;                                     // the original passes' VelocityScale index (100 ... 500) and 54o's shutter preset, for the runs that use them
-		float exposureMs = MotionBlurParams::kDefaultExposureMs;  // (V2 M1) this tree's fixed reconstruction
+		float exposureMs = MotionBlurParams::kDefaultExposureMs;  // (V2 M1)
 		float frameSeconds = 1.0f / 60.0f;                        // (V2 M3) the real frame time
 		int samples = 8;                                          // the menu value (doubled for the shader)
 		uint32_t flags = 0;
@@ -295,11 +274,11 @@ namespace
 
 	struct Result
 	{
-		std::vector<uint8_t> output, horizontal, vertical, neighbor, prep, tileMax, tileNeighbor;
+		std::vector<uint8_t> output, prep, tileMax, tileNeighbor;
 	};
 
-	/// MotionBlur::Draw / DrawRework of this tree (54p): render space at b1 for every pass.
-	Result RunNew(const Shaders& a_s, const Scene& a_sc, const Settings& a_set)
+	/// MotionBlur::Draw / DrawPasses (V2 M5): render space at b1 for every pass; prep -> tile max -> neighbour max -> reconstruct.
+	Result RunPasses(const Shaders& a_s, const Scene& a_sc, const Settings& a_set)
 	{
 		const auto space = RenderSpace::Compute(static_cast<float>(a_sc.outW), static_cast<float>(a_sc.outH), static_cast<float>(a_sc.renW), static_cast<float>(a_sc.renH),
 			a_sc.mv.w, a_sc.mv.h);
@@ -307,9 +286,7 @@ namespace
 		auto cb1 = MakeCB(&spaceConstants, sizeof(spaceConstants));
 		Result r;
 		Tex out = MakeTex(a_sc.outW, a_sc.outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-		ID3D11ShaderResourceView* velocity = a_sc.mv.srv.Get();
 		ID3D11ShaderResourceView* finalDepth = a_sc.depth.srv.Get();  // kMAIN_COPY (scaled) / kMAIN (scale 1): the pre-upscale final depth
-		Tex prep, tileMax, tileNeighbor;
 
 		MotionBlurParams::V2Constants cb{};
 		std::memcpy(cb.InvViewProj, a_set.camera.invViewProj, sizeof(cb.InvViewProj));
@@ -332,52 +309,25 @@ namespace
 		cb.Flags = a_set.flags;
 		auto cb0 = MakeCB(&cb, sizeof(cb));
 
-		if (a_set.split) {
-			prep = MakeTex(a_sc.mv.w, a_sc.mv.h, DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			Run(a_s.prep.Get(), { a_sc.mv.srv.Get(), finalDepth, a_set.flags & 1 ? a_sc.mvPre.srv.Get() : nullptr, a_set.flags & 1 ? a_sc.depthPre.srv.Get() : nullptr },
-				prep.uav.Get(), cb0.Get(), cb1.Get(), (space.renderWidth + 7) / 8, (space.renderHeight + 7) / 8);
-			velocity = prep.srv.Get();
-			r.prep = Read(prep);
-		}
-		if (a_set.fixed) {
-			tileMax = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			tileNeighbor = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			Run(a_s.tileMax.Get(), { velocity }, tileMax.uav.Get(), cb0.Get(), cb1.Get(), cb.TileCount[0], cb.TileCount[1]);
-			Run(a_s.neighborMax.Get(), { tileMax.srv.Get() }, tileNeighbor.uav.Get(), cb0.Get(), cb1.Get(), (cb.TileCount[0] + 7) / 8, (cb.TileCount[1] + 7) / 8);
-			Run(a_s.reconstruct.Get(), { a_sc.color.srv.Get(), velocity, tileNeighbor.srv.Get(), finalDepth }, out.uav.Get(), cb0.Get(), cb1.Get(), (a_sc.outW + 7) / 8,
-				(a_sc.outH + 7) / 8);
-			r.tileMax = Read(tileMax);
-			r.tileNeighbor = Read(tileNeighbor);
-		} else {
-			const ReductionCB red{ OldVelocityScale(a_set.legacyLength) };
-			const BlurCB blur{ OldVelocityScale(a_set.legacyLength), (a_set.samples * 2) & ~1 };
-			auto redCB = MakeCB(&red, sizeof(red));
-			auto blurCB = MakeCB(&blur, sizeof(blur));
-			Tex horizontal = MakeTex(20, a_sc.outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Tex vertical = MakeTex(20, 20, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Tex neighbor = MakeTex(20, 20, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Run(a_s.horizontal.Get(), { velocity }, horizontal.uav.Get(), redCB.Get(), cb1.Get(), (20 + 7) / 8, (a_sc.outH + 7) / 8);
-			Run(a_s.vertical.Get(), { horizontal.srv.Get() }, vertical.uav.Get(), redCB.Get(), cb1.Get(), (20 + 7) / 8, (20 + 7) / 8);
-			Run(a_s.neighbor.Get(), { vertical.srv.Get() }, neighbor.uav.Get(), redCB.Get(), cb1.Get(), (20 + 7) / 8, (20 + 7) / 8);
-			// The original blur reads kPOST_ZPREPASS_COPY (pre-upscale, render space).
-			Run(a_s.blur.Get(), { a_sc.color.srv.Get(), velocity, neighbor.srv.Get(), a_sc.depthPre.srv.Get() }, out.uav.Get(), blurCB.Get(), cb1.Get(), (a_sc.outW + 7) / 8,
-				(a_sc.outH + 7) / 8);
-			r.horizontal = Read(horizontal);
-			r.vertical = Read(vertical);
-			r.neighbor = Read(neighbor);
-		}
+		Tex prep = MakeTex(a_sc.mv.w, a_sc.mv.h, DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
+		Run(a_s.prep.Get(), { a_sc.mv.srv.Get(), finalDepth, a_set.flags & 1 ? a_sc.mvPre.srv.Get() : nullptr, a_set.flags & 1 ? a_sc.depthPre.srv.Get() : nullptr },
+			prep.uav.Get(), cb0.Get(), cb1.Get(), (space.renderWidth + 7) / 8, (space.renderHeight + 7) / 8);
+		Tex tileMax = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
+		Tex tileNeighbor = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
+		Run(a_s.tileMax.Get(), { prep.srv.Get() }, tileMax.uav.Get(), cb0.Get(), cb1.Get(), cb.TileCount[0], cb.TileCount[1]);
+		Run(a_s.neighborMax.Get(), { tileMax.srv.Get() }, tileNeighbor.uav.Get(), cb0.Get(), cb1.Get(), (cb.TileCount[0] + 7) / 8, (cb.TileCount[1] + 7) / 8);
+		Run(a_s.reconstruct.Get(), { a_sc.color.srv.Get(), prep.srv.Get(), tileNeighbor.srv.Get(), finalDepth }, out.uav.Get(), cb0.Get(), cb1.Get(), (a_sc.outW + 7) / 8,
+			(a_sc.outH + 7) / 8);
+		r.prep = Read(prep);
+		r.tileMax = Read(tileMax);
+		r.tileNeighbor = Read(tileNeighbor);
 		r.output = Read(out);
 		return r;
 	}
 
-	/// MotionBlur::Draw / DrawRework at 54o (279104752): no render space; VelocitySize = the motion-vector texture; the rework's depth is kMAIN.
-	Result Run54o(const Shaders& a_s, const Scene& a_sc, const Settings& a_set, const Tex* a_finalDepth54o)
+	/// 54o's prep (279104752): no render space (scale 1 only); its constants layout V2Constants54o. For T2.
+	std::vector<uint8_t> RunPrep54o(ID3D11ComputeShader* a_prep54o, const Scene& a_sc, const Settings& a_set)
 	{
-		Result r;
-		Tex out = MakeTex(a_sc.outW, a_sc.outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-		ID3D11ShaderResourceView* velocity = a_sc.mv.srv.Get();
-		ID3D11ShaderResourceView* finalDepth = a_finalDepth54o ? a_finalDepth54o->srv.Get() : a_sc.depth.srv.Get();
-		Tex prep, tileMax, tileNeighbor;
 		V2Constants54o cb{};
 		std::memcpy(cb.InvViewProj, a_set.camera.invViewProj, sizeof(cb.InvViewProj));
 		std::memcpy(cb.ViewProjUnjittered, a_set.camera.viewProj, sizeof(cb.ViewProjUnjittered));
@@ -391,50 +341,17 @@ namespace
 		cb.OutputSize[1] = static_cast<float>(a_sc.outH);
 		cb.VelocitySize[0] = static_cast<float>(a_sc.mv.w);
 		cb.VelocitySize[1] = static_cast<float>(a_sc.mv.h);
-		const float shutter54o[5] = { 0.25f, 0.375f, 0.5f, 0.75f, 1.0f };
-		cb.ShutterFraction = shutter54o[a_set.legacyLength];
-		const uint32_t tile = static_cast<uint32_t>(std::clamp(std::round(a_sc.outH * (32.0f / 1080.0f)), 16.0f, 64.0f));
-		cb.MaxRadiusPx = static_cast<float>(tile);
-		cb.SampleCount = static_cast<uint32_t>((a_set.samples * 2) & ~1);
-		cb.TileSize = tile;
-		cb.TileCount[0] = (a_sc.outW + tile - 1) / tile;
-		cb.TileCount[1] = (a_sc.outH + tile - 1) / tile;
+		cb.ShutterFraction = 0.25f;
+		cb.MaxRadiusPx = 32.0f;
+		cb.SampleCount = 16;
+		cb.TileSize = 32;
 		cb.SoftZ = 1.0f / 0.5625f;
 		cb.Flags = a_set.flags;
 		auto cb0 = MakeCB(&cb, sizeof(cb));
-		if (a_set.split) {
-			prep = MakeTex(a_sc.mv.w, a_sc.mv.h, DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			Run(a_s.prep.Get(), { a_sc.mv.srv.Get(), finalDepth, a_set.flags & 1 ? a_sc.mvPre.srv.Get() : nullptr, a_set.flags & 1 ? a_sc.depthPre.srv.Get() : nullptr },
-				prep.uav.Get(), cb0.Get(), nullptr, (a_sc.mv.w + 7) / 8, (a_sc.mv.h + 7) / 8);
-			velocity = prep.srv.Get();
-			r.prep = Read(prep);
-		}
-		if (a_set.fixed) {
-			tileMax = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			tileNeighbor = MakeTex(cb.TileCount[0], cb.TileCount[1], DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
-			Run(a_s.tileMax.Get(), { velocity }, tileMax.uav.Get(), cb0.Get(), nullptr, cb.TileCount[0], cb.TileCount[1]);
-			Run(a_s.neighborMax.Get(), { tileMax.srv.Get() }, tileNeighbor.uav.Get(), cb0.Get(), nullptr, (cb.TileCount[0] + 7) / 8, (cb.TileCount[1] + 7) / 8);
-			Run(a_s.reconstruct.Get(), { a_sc.color.srv.Get(), velocity, tileNeighbor.srv.Get(), finalDepth }, out.uav.Get(), cb0.Get(), nullptr, (a_sc.outW + 7) / 8,
-				(a_sc.outH + 7) / 8);
-		} else {
-			const ReductionCB red{ OldVelocityScale(a_set.legacyLength) };
-			const BlurCB blur{ OldVelocityScale(a_set.legacyLength), (a_set.samples * 2) & ~1 };
-			auto redCB = MakeCB(&red, sizeof(red));
-			auto blurCB = MakeCB(&blur, sizeof(blur));
-			Tex horizontal = MakeTex(20, a_sc.outH, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Tex vertical = MakeTex(20, 20, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Tex neighbor = MakeTex(20, 20, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, true);
-			Run(a_s.horizontal.Get(), { velocity }, horizontal.uav.Get(), redCB.Get(), nullptr, (20 + 7) / 8, (a_sc.outH + 7) / 8);
-			Run(a_s.vertical.Get(), { horizontal.srv.Get() }, vertical.uav.Get(), redCB.Get(), nullptr, (20 + 7) / 8, (20 + 7) / 8);
-			Run(a_s.neighbor.Get(), { vertical.srv.Get() }, neighbor.uav.Get(), redCB.Get(), nullptr, (20 + 7) / 8, (20 + 7) / 8);
-			Run(a_s.blur.Get(), { a_sc.color.srv.Get(), velocity, neighbor.srv.Get(), a_sc.depthPre.srv.Get() }, out.uav.Get(), blurCB.Get(), nullptr, (a_sc.outW + 7) / 8,
-				(a_sc.outH + 7) / 8);
-			r.horizontal = Read(horizontal);
-			r.vertical = Read(vertical);
-			r.neighbor = Read(neighbor);
-		}
-		r.output = Read(out);
-		return r;
+		Tex prep = MakeTex(a_sc.mv.w, a_sc.mv.h, DXGI_FORMAT_R16G16_FLOAT, nullptr, true);
+		Run(a_prep54o, { a_sc.mv.srv.Get(), a_sc.depth.srv.Get(), a_set.flags & 1 ? a_sc.mvPre.srv.Get() : nullptr, a_set.flags & 1 ? a_sc.depthPre.srv.Get() : nullptr },
+			prep.uav.Get(), cb0.Get(), nullptr, (a_sc.mv.w + 7) / 8, (a_sc.mv.h + 7) / 8);
+		return Read(prep);
 	}
 
 	// ---- Scene builders ----------------------------------------------------------------------------------------------------------
@@ -534,10 +451,49 @@ namespace
 		return n == 0;
 	}
 
-	// ---- T1 / T2: render scale 1 against 54o ----------------------------------------------------------------------------------------
-	void TestNative(const Shaders& a_new, const Shaders& a_old)
+	// ---- T1: this tree against 8030d1e6b (V2 M5) ---------------------------------------------------------------------------------------
+	void TestBaseline(const Shaders& a_new, const Shaders& a_base)
 	{
-		std::printf("\nT1/T2: render scale 1, this tree against 54o (bit-identical)\n");
+		std::printf("\nT1: this tree against the baseline (8030d1e6b, both former A/B switches at the new side): prep, tiles and output bit-identical\n");
+		std::mt19937 rng(54);
+		struct Size
+		{
+			uint32_t w, h;
+		};
+		for (const Size sz : { Size{ 1920, 1080 }, Size{ 3840, 2160 }, Size{ 1366, 768 } })
+			for (const float scale : { 1.0f, 0.5f }) {
+				const auto color = RandomColor(sz.w, sz.h, rng);
+				Scene sc = BuildScene(sz.w, sz.h, scale, color, nullptr, 0.0f, true, &rng, true);
+				int runs = 0, ok = 0;
+				for (const float exposureMs : { 2.0f, 1000.0f / 120.0f })
+					for (int samples : { 8, 16 })
+						for (uint32_t flags : { 0u, 1u, 3u }) {
+							Settings set;
+							set.exposureMs = exposureMs;
+							set.samples = samples;
+							set.flags = flags;
+							set.camera = PerspectiveCamera(0.004, 5.0f);  // a 0.23 deg turn and a 5-unit step
+							set.camera.playerDelta[0] = 3.0f;             // the player took most of the step (third person: the camera also moved)
+							const Result a = RunPasses(a_new, sc, set), b = RunPasses(a_base, sc, set);
+							size_t diffs = 0;
+							const bool same = Same(a.prep, b.prep) && Same(a.tileMax, b.tileMax) && Same(a.tileNeighbor, b.tileNeighbor) && Same(a.output, b.output, &diffs);
+							++runs;
+							ok += same;
+							Check(same, "T1 " + std::to_string(sz.w) + "x" + std::to_string(sz.h) + " scale " + std::to_string(scale) + " exposure " + std::to_string(exposureMs) +
+											" samples " + std::to_string(samples) + " flags " + std::to_string(flags) + ": " + std::to_string(diffs) + " output bytes differ");
+						}
+				std::printf("  %4ux%-4u scale %.1f: %d/%d runs bit-identical (prep, tile max, neighbour max, output)\n", sz.w, sz.h, scale, ok, runs);
+			}
+	}
+
+	// ---- T2: the camera split against 54o with a carried camera (V2 M2; optional) --------------------------------------------------------
+	void TestSplit54o(const Shaders& a_new, ID3D11ComputeShader* a_prep54o)
+	{
+		std::printf("\nT2: render scale 1, this tree's prep against 54o's with the camera carried by the player (PlayerDelta = CameraDelta)\n");
+		if (!a_prep54o) {
+			std::printf("  not run: no 54o shader root given (run.sh <out> <new root> <base root> <54o root>)\n");
+			return;
+		}
 		std::mt19937 rng(54);
 		struct Size
 		{
@@ -546,29 +502,12 @@ namespace
 		for (const Size sz : { Size{ 1920, 1080 }, Size{ 3840, 2160 }, Size{ 1366, 768 } }) {
 			const auto color = RandomColor(sz.w, sz.h, rng);
 			Scene sc = BuildScene(sz.w, sz.h, 1.0f, color, nullptr, 0.0f, true, &rng, true);
-			int t1 = 0, t1ok = 0, t2 = 0, t2ok = 0;
-			for (int length = 0; length < 5; ++length)
-				for (int samples : { 8, 16 }) {
-					Settings set;
-					set.legacyLength = length;
-					set.samples = samples;
-					const Result a = RunNew(a_new, sc, set), b = Run54o(a_old, sc, set, nullptr);
-					size_t diffs = 0;
-					const bool ok = Same(a.horizontal, b.horizontal) && Same(a.vertical, b.vertical) && Same(a.neighbor, b.neighbor) && Same(a.output, b.output, &diffs);
-					++t1;
-					t1ok += ok;
-					Check(ok, "T1 original passes, " + std::to_string(sz.w) + "x" + std::to_string(sz.h) + " length " + std::to_string(length) + " samples " +
-								  std::to_string(samples) + ": " + std::to_string(diffs) + " output bytes differ");
-				}
-			// T2: the camera split at scale 1 (54o's prep read kMAIN, as this tree does at scale 1), flags none / pre-forward / both, a rotating camera.
-			// (V2 M2) The camera is carried by the player (PlayerDelta = CameraDelta): the motion relative to the player is 54o's rotation.
 			for (uint32_t flags : { 0u, 1u, 3u }) {
 				Settings set;
-				set.split = true;
 				set.flags = flags;
-				set.camera = PerspectiveCamera(0.004, 5.0f);  // a turn of 0.23 deg and a 5-unit step since last frame (V2: a perspective camera)
+				set.camera = PerspectiveCamera(0.004, 5.0f);  // a turn of 0.23 deg and a 5-unit step since last frame
 				set.camera.playerDelta[0] = 5.0f;             // the step is the player's
-				const Result a = RunNew(a_new, sc, set), b = Run54o(a_old, sc, set, nullptr);
+				const std::vector<uint8_t> a = RunPasses(a_new, sc, set).prep, b = RunPrep54o(a_prep54o, sc, set);
 				// Outside the depthless band (BuildScene: rows h/3 .. h/2 changed after the pre-forward copy) bit-identical; inside it (flags 1, 3)
 				// 54o's linear step along the epipolar line vs this tree's exact solve: the same split up to rounding, so the velocities may differ by
 				// a sliver of a pixel, and a texel right at the 2 % in-front threshold may switch side (counted, at most 0.1 % of the band).
@@ -579,9 +518,9 @@ namespace
 						const size_t i = (static_cast<size_t>(y) * sc.mv.w + x) * 2;
 						const bool band = y >= sc.renH / 3 && y < sc.renH / 2;
 						bandTexels += band;
-						const double dx = (H(a.prep, i) - H(b.prep, i)) * sc.outW, dy = (H(a.prep, i + 1) - H(b.prep, i + 1)) * sc.outH;
+						const double dx = (H(a, i) - H(b, i)) * sc.outW, dy = (H(a, i + 1) - H(b, i + 1)) * sc.outH;
 						const double d = std::hypot(dx, dy);
-						const bool differs = std::memcmp(a.prep.data() + i * 2, b.prep.data() + i * 2, 4) != 0;
+						const bool differs = std::memcmp(a.data() + i * 2, b.data() + i * 2, 4) != 0;
 						if (!band)
 							outside += differs;
 						else if (differs) {
@@ -593,22 +532,11 @@ namespace
 						}
 					}
 				const bool ok = outside == 0 && (flags == 0u ? inside == 0 : flipped * 1000 <= bandTexels);
-				++t2;
-				t2ok += ok;
 				Check(ok, "T2 camera split, " + std::to_string(sz.w) + "x" + std::to_string(sz.h) + " flags " + std::to_string(flags) + ": " + std::to_string(outside) +
 							  " texels differ outside the depthless band, " + std::to_string(inside) + " inside (" + std::to_string(flipped) + " by more than 0.05 px)");
-				std::printf("  %4ux%-4u  T2 flags %u: outside the band %zu differ; inside %zu differ, %zu by > 0.05 px (of %zu), others at most %.4f px\n", sz.w, sz.h,
-					flags, outside, inside, flipped, bandTexels, maxInside);
-				// The split's output through the original passes ("Rotation Only" + "Original"): identical when the split is.
-				if (flags == 0u) {
-					const bool ok2 = Same(a.output, b.output);
-					++t2;
-					t2ok += ok2;
-					Check(ok2, "T2 camera split + original passes, " + std::to_string(sz.w) + "x" + std::to_string(sz.h) + " flags " + std::to_string(flags));
-				}
+				std::printf("  %4ux%-4u flags %u: outside the band %zu differ; inside %zu differ, %zu by > 0.05 px (of %zu), others at most %.4f px\n", sz.w, sz.h, flags,
+					outside, inside, flipped, bandTexels, maxInside);
 			}
-			std::printf("  %4ux%-4u  original passes %d/%d bit-identical (horizontal, vertical, neighbour, output); camera split checks %d/%d passed\n", sz.w, sz.h, t1ok,
-				t1, t2ok, t2);
 		}
 	}
 
@@ -645,7 +573,7 @@ namespace
 		return n;
 	}
 
-	void TestCorners(const Shaders& a_new, const Shaders& a_old)
+	void TestCorners(const Shaders& a_new)
 	{
 		std::printf("\nT3: 3840x2160 output, render scale 0.5 (1920x1080 in the top-left of 3840x2160 textures, NaN outside)\n");
 		const uint32_t W = 3840, Hh = 2160, m = 256;
@@ -661,56 +589,42 @@ namespace
 		turning.prevViewProj[3] = 2.0f * 0.012f;
 		turning.prevViewProj[7] = -2.0f * 0.005f;
 
-		for (const char* tree : { "54p", "54o" }) {
-			const bool is54o = tree[1] == '4' && tree[2] == 'o';
-			for (int combo = 0; combo < 4; ++combo) {
-				Settings set;
-				set.split = combo & 1;
-				set.fixed = (combo & 2) != 0;
-				set.legacyLength = 4;                     // 54o: Very Long (1/2 of a frame)
-				set.exposureMs = 0.5f * 1000.0f / 60.0f;  // this tree: the same half frame at 60 fps
-				set.camera = turning;
-				Scene uniform = BuildScene(W, Hh, 0.5f, color, UniformMotion, 0.5f, false, nullptr, false);
-				Scene quadrant = BuildScene(W, Hh, 0.5f, color, QuadrantMotion, 0.5f, false, nullptr, false);
-				// 54o read kMAIN for the rework: output-res after UpscaleDepth (valid everywhere).
-				std::vector<float> upscaled(static_cast<size_t>(W) * Hh, 0.5f);
-				Tex kMain = MakeTex(W, Hh, DXGI_FORMAT_R32_FLOAT, upscaled.data(), false);
-				Settings setQ = set;
-				setQ.camera = IdentityCamera();  // the quadrant moves by itself (object motion), the camera is still
-				const Result ru = is54o ? Run54o(a_old, uniform, set, &kMain) : RunNew(a_new, uniform, set);
-				const Result rq = is54o ? Run54o(a_old, quadrant, setQ, &kMain) : RunNew(a_new, quadrant, setQ);
-				const char* name[4] = { "All + Original", "Rotation Only + Original", "All + Fixed", "Rotation Only + Fixed" };
-				std::printf("  %s %-26s corners blurred:", tree, name[combo]);
-				bool cornersOk = true;
-				for (const auto& r : corners) {
-					const double share = ChangedShare(ru.output, color, W, r);
-					std::printf(" %s %3.0f%%", r.name, 100.0 * share);
-					cornersOk &= share > 0.5;
-				}
-				bool quadOk = true;
-				std::printf(" | quadrants:");
-				for (const auto& r : quadrants) {
-					const double share = ChangedShare(ru.output, color, W, r);
-					std::printf(" %s %3.0f%%", r.name, 100.0 * share);
-					quadOk &= share > 0.5;
-				}
-				const size_t nan = NaNs(ru.output) + NaNs(rq.output);
-				std::printf(" | NaN %zu\n", nan);
-				std::printf("      bottom-right-only motion, blurred share of each quadrant interior:");
-				bool placeOk = true;
-				for (const auto& r : interiors) {
-					const double share = ChangedShare(rq.output, color, W, r);
-					std::printf(" %s %3.0f%%", r.name, 100.0 * share);
-					placeOk &= (r.name[0] == 'B' && r.name[1] == 'R') ? share > 0.5 : share < 0.01;
-				}
-				std::printf("\n");
-				if (!is54o) {
-					Check(cornersOk && quadOk, std::string("T3 ") + name[combo] + ": blur in all four corners and quadrants");
-					Check(nan == 0, std::string("T3 ") + name[combo] + ": no sentinel (NaN outside the render rectangle) reaches the output");
-					Check(placeOk, std::string("T3 ") + name[combo] + ": bottom-right motion blurs the bottom-right quadrant only");
-				}
-			}
+		Settings set;
+		set.exposureMs = 0.5f * 1000.0f / 60.0f;  // half a frame at 60 fps
+		set.camera = turning;
+		Scene uniform = BuildScene(W, Hh, 0.5f, color, UniformMotion, 0.5f, false, nullptr, false);
+		Scene quadrant = BuildScene(W, Hh, 0.5f, color, QuadrantMotion, 0.5f, false, nullptr, false);
+		Settings setQ = set;
+		setQ.camera = IdentityCamera();  // the quadrant moves by itself (object motion), the camera is still
+		const Result ru = RunPasses(a_new, uniform, set);
+		const Result rq = RunPasses(a_new, quadrant, setQ);
+		std::printf("  corners blurred:");
+		bool cornersOk = true;
+		for (const auto& r : corners) {
+			const double share = ChangedShare(ru.output, color, W, r);
+			std::printf(" %s %3.0f%%", r.name, 100.0 * share);
+			cornersOk &= share > 0.5;
 		}
+		bool quadOk = true;
+		std::printf(" | quadrants:");
+		for (const auto& r : quadrants) {
+			const double share = ChangedShare(ru.output, color, W, r);
+			std::printf(" %s %3.0f%%", r.name, 100.0 * share);
+			quadOk &= share > 0.5;
+		}
+		const size_t nan = NaNs(ru.output) + NaNs(rq.output);
+		std::printf(" | NaN %zu\n", nan);
+		std::printf("  bottom-right-only motion, blurred share of each quadrant interior:");
+		bool placeOk = true;
+		for (const auto& r : interiors) {
+			const double share = ChangedShare(rq.output, color, W, r);
+			std::printf(" %s %3.0f%%", r.name, 100.0 * share);
+			placeOk &= (r.name[0] == 'B' && r.name[1] == 'R') ? share > 0.5 : share < 0.01;
+		}
+		std::printf("\n");
+		Check(cornersOk && quadOk, "T3: blur in all four corners and quadrants");
+		Check(nan == 0, "T3: no sentinel (NaN outside the render rectangle) reaches the output");
+		Check(placeOk, "T3: bottom-right motion blurs the bottom-right quadrant only");
 	}
 
 	// ---- T4: streak lengths -------------------------------------------------------------------------------------------------------
@@ -742,9 +656,9 @@ namespace
 	float g_streakMotion = 0.0f;
 	float StreakMotion(float, float, int c) { return c == 0 ? g_streakMotion : 0.0f; }
 
-	void TestStreaks(const Shaders& a_new, const Shaders& /*a_old*/)
+	void TestStreaks(const Shaders& a_new)
 	{
-		std::printf("\nT4 (V2 M1/M3): streak length of a 1-pixel line under uniform horizontal screen speed (Camera Motion All, Edge Reconstruction Fixed, 16 samples)\n");
+		std::printf("\nT4 (V2 M1/M3): streak length of a 1-pixel line under uniform horizontal screen speed (identity camera: the motion is object motion, 16 samples)\n");
 		std::printf(
 			"    per-frame motion = speed / fps; expected = exposure fraction (exposure / frame time, at most 1) x per-frame motion, capped at %.0f%% of the width.\n"
 			"    extent = first to last pixel of the row above 1e-3 (criterion: within 3 px or 10%%: the 1 px line + a 1 px bilinear footprint at each end).\n"
@@ -775,7 +689,6 @@ namespace
 					int fi = 0;
 					for (const float fps : { 40.0f, 60.0f, 120.0f }) {
 						Settings set;
-						set.fixed = true;
 						set.exposureMs = exposureMs;
 						set.frameSeconds = 1.0f / fps;
 						g_streakMotion = speed / fps;
@@ -791,7 +704,7 @@ namespace
 						int k = 0;
 						for (float scale : { 1.0f, 0.5f }) {
 							Scene sc = BuildScene(o.w, o.h, scale, color, StreakMotion, 0.5f, false, nullptr, false);
-							const Result r = RunNew(a_new, sc, set);
+							const Result r = RunPasses(a_new, sc, set);
 							s[k++] = MeasureStreak(r.output, o.w, o.h / 2);
 						}
 						extent[fi][0] = s[0].extent;
@@ -857,10 +770,14 @@ int main(int argc, char** argv)
 	sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
 	CHECK_HR(g_dev->CreateSamplerState(&sd, &g_point));
 
-	const Shaders now = LoadSet("new\\"), old = LoadSet("base\\");
-	TestNative(now, old);
-	TestCorners(now, old);
-	TestStreaks(now, old);
+	const Shaders now = LoadSet("new\\"), base = LoadSet("base\\");
+	ComPtr<ID3D11ComputeShader> prep54o;
+	if (std::ifstream(g_csoDir + "\\54o\\mb_prep.cso", std::ios::binary))
+		prep54o = LoadCS("54o\\mb_prep");
+	TestBaseline(now, base);
+	TestSplit54o(now, prep54o.Get());
+	TestCorners(now);
+	TestStreaks(now);
 
 	std::printf("\nmotionblur_gpu_test: %d checks, %d failures -> %s\n", g_checks, g_failures, g_failures ? "FAIL" : "PASS");
 	return g_failures ? 1 : 0;

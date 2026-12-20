@@ -1,5 +1,5 @@
 /**
- * Motion Blur (54o) - camera / object split ("Camera Motion: Rotation Only (new)").
+ * Motion Blur (54o) - camera / object split.
  *
  * The G-buffer motion vector holds camera rotation, camera translation and object motion summed together, so running forward blurs
  * the whole scene ahead (a radial zoom field). The camera's own contribution is rebuilt from depth with the same matrices the
@@ -11,7 +11,7 @@
  *     person, orbiting the camera around a standing player moves the camera on a circle, and the player at the centre of that circle barely
  *     moves on screen (54p reprojected about the eye instead: a pure rotation, which blurred the player as if the camera had turned in place);
  *   - the player's own motion ("walking", running, riding) = full camera - relative; object = G-buffer vector - full camera.
- *   PlayerDelta comes from UpscalingCamera::WorldCamera, recorded in the same frames as the matrices (MotionBlur::DrawRework).
+ *   PlayerDelta comes from UpscalingCamera::WorldCamera, recorded in the same frames as the matrices (MotionBlur::DrawPasses).
  * Precedent: Unity HDRP Motion Blur "Camera Clamp Mode" (camera motion handled apart from object motion, from a depth-reprojected camera
  * vector); Unreal's split of camera motion blur (depth reprojection of static pixels) from per-object velocity.
  *
@@ -20,7 +20,7 @@
  * the camera's translation from things carried with the camera (first-person hands, a horse's head, a companion walking alongside)
  * and blur them by motion they do not have on screen. The 0.5 -> 1.5 px ramp between the two is this file's choice (medium confidence).
  *
- * Output: a velocity texture in the engine's convention (UV per frame), so either reconstruction can read it.
+ * Output: a velocity texture in the engine's convention (UV per frame), which the reconstruction reads (V2 M5: the only path).
  *
  * (54p) Render space: one thread per valid render texel (motionblur_renderspace.hlsli). The motion vectors and the depth are read at the
  * same render texel through the helper; the depth is the pre-upscale final depth (kMAIN_COPY after UpscaleDepth, kMAIN at render scale 1),

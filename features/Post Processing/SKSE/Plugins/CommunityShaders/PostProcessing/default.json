@@ -1248,8 +1248,7 @@
     "Motion Blur": {
         "enabled": false,
         "settings": {
-            "SampleCount": 8,
-            "VelocityScale": 300.0
+            "SampleCount": 8
         }
     },
     "PotatoFX Camera": {
