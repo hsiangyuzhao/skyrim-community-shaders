@@ -192,6 +192,8 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibLight.inl"  # (S3.1a) LightVisibility
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/HistoryReproject.hlsli"  # (stage C) the one same-surface test
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOrigin.hlsli"  # (A2) the one ray start: every kernel includes it
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/SurfaceHit.hlsli"  # (U1-2) the receiving surface's one entry (every kernel that asks for it)
+    "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharacterNormals.hlsli"  # (U1-1) the character surface table and its deformation versions
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayOriginTable.hlsli"  # (A2) its table (included by RayOrigin.hlsli and Visibility.hlsli)
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibConstants.hlsli"  # (A2 r9) the shared kernel constants
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)

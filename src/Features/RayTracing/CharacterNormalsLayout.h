@@ -18,7 +18,8 @@
 //   meets them: it follows e.x): table[1 + h.y] = (this frame's producer frame, flags: kVersionFlagAssumed); table[2 + h.y] = (the largest
 //   pose bound published this frame as float bits, 0): how far a reader must search; then per character instance in
 //   TLAS order (first version entry, geometries) -- EVERY character instance has one, also an alpha-tested own-BLAS shape and a held merged
-//   BLAS; then per geometry kVersionWords words = (pose frame, morph frame, pose bound as float bits or kVersionNoBound, 0): the frames the
+//   BLAS; then per geometry kVersionWords words = (pose frame, morph frame, pose bound as float bits or kVersionNoBound, first record + 1
+//   of a cut-out shape with a BLAS of its own -- 0: none; a merged member's records are in its member entry): the frames the
 //   pose and the rest positions (morph) of the geometry AS THE TRACED BLAS HOLDS IT belong to, and for a pose that is not this frame's the
 //   upper bound of any vertex's distance from this frame's pose. Frame 0 = unknown. The one writer of a shape's version is the skinning
 //   dispatch (Backend::RecordSkinning); Backend::PublishedVersion decides what a reader is told.
@@ -39,7 +40,7 @@ namespace CharacterNormalsLayout
 	inline constexpr std::uint32_t kNormalWord[3] = { 0, 1, 2 };  // n0, n1, n2 (octahedral snorm16 x 2)
 	inline constexpr std::uint32_t kFaceNormalWord = 3;           // nf
 	inline constexpr std::uint32_t kHeightsByte = 16;             // the second uint4 (half2 corner heights)
-	inline constexpr std::uint32_t kVersionWords = 4;             // (U1-1) per geometry: pose frame, morph frame, pose bound (float bits), 0
+	inline constexpr std::uint32_t kVersionWords = 4;             // (U1-1) per geometry: pose frame, morph frame, pose bound (float bits), cut-out first record + 1
 	inline constexpr std::uint32_t kVersionNoBound = 0xFFFFFFFFu; // (U1-1) no bound for a pose that is not this frame's
 	inline constexpr std::uint32_t kVersionFlagAssumed = 1u;      // (U1-1) the versions are a recording's assumption (BackendRecord), not the producer's
 }

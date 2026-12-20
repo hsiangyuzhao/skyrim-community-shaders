@@ -1011,138 +1011,10 @@ bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, 
 #define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
 
 #if RO_SURFACE_HIT
-// ---- (U1-2 / U1-3) The receiving surface: THE entry of every pass that asks which traced character surface a pixel shows (the sun, the lamps and
-// their remainder, the hair pass, AO, the reflections). One probe (SurfaceHitProbe), one tolerance (RayOriginSurfaceTolerance: an error interval),
-// one footprint (RayOriginReceiverFootprint), one answer: the surface record below, valid or not. An invalid record is NO ANSWER: its pass traces
-// nothing from it and writes its channel's no-answer code, never a ray with a longer TMin.
-static const uint kSurfValid = 0u;      // the receiving surface
-static const uint kSurfNone = 1u;       // no character surface within the tolerance at a pixel no mark names a character: a world surface
-static const uint kSurfMissed = 2u;     // a marked character pixel with no traced surface within the tolerance (another pose, level or mesh)
-static const uint kSurfAmbiguous = 3u;  // more than one surface within the tolerance: the receiver cannot be told
-static const uint kSurfVersion = 4u;    // the only surface there is of an older deformation version without a bound
-static const uint kSurfFront = 0x80000000u;   // SurfaceHit.surface: the probe met the triangle's front face
-static const uint kSurfNormalProbe = 1u;      // SurfaceHit.flags: found by the probe along the depth normal (silhouettes), not the view ray
-static const uint kSurfRecord = 2u;           //   its triangle has a surface record (ng, ns)
-static const uint kSurfAssumed = 4u;          //   its deformation version is a recording's assumption
-struct SurfaceHit
-{
-	float3 position;  // the traced surface's point at the pixel (camera-relative)
-	float3 error;     // its position error bound, per axis
-	float3 ng;        // the traced triangle's geometric normal, to the side the probe met (0: no surface record holds it)
-	float3 ns;        // the smooth (interpolated vertex) normal (0: none)
-	uint inst, geom, prim;  // the triangle: TLAS instance, geometry, primitive
-	float2 bary;
-	uint surface;     // the physical surface it belongs to: the character's key (24 bits) | kSurfFront
-	uint material;    // its cut-out record + 1 (0: opaque)
-	uint poseFrame, morphFrame;  // its deformation version (the frames its pose and its morph belong to)
-	float deform;     // the deformation bound its acceptance used (0: this frame's geometry)
-	float offset;     // the traced point's distance from the drawn one along the probe
-	uint reason;      // kSurf*: kSurfValid, or why there is no answer
-	uint flags;
-	bool valid;       // reason == kSurfValid
-};
-// The probe's notes for the diagnostics (never a decision): the nearest drawn character surface of the searched interval (its distance from the
-// pixel, 1e30 none), the candidates accepted, those within the tolerance whose version has no bound.
-struct SurfaceProbeNotes
-{
-	float nearAny;
-	uint nearInst, nearGeom;
-	uint accepted;
-	uint versionRejects;
-};
-
-SurfaceHit SurfaceHitNone()
-{
-	SurfaceHit h;
-	h.position = 0.0;
-	h.error = 0.0;
-	h.ng = 0.0;
-	h.ns = 0.0;
-	h.inst = 0u;
-	h.geom = 0u;
-	h.prim = 0u;
-	h.bary = 0.0;
-	h.surface = 0u;
-	h.material = 0u;
-	h.poseFrame = 0u;
-	h.morphFrame = 0u;
-	h.deform = 0.0;
-	h.offset = 0.0;
-	h.reason = kSurfNone;
-	h.flags = 0u;
-	h.valid = false;
-	return h;
-}
-
-/// The surface record's normals of a character triangle: the geometric normal of the triangle the BLAS holds (the record is made from the same
-/// skinned vertices) and the interpolated vertex normal. False: no record.
-bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ng, out float3 o_ns)
-{
-	o_ng = 0.0;
-	o_ns = 0.0;
-	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);
-	const uint4 w = CharSurface.Load4(CHAR_SURFACE_RECORD_BYTE(rec, a_prim));
-	o_ng = OctDecodeSnorm16(w.w);
-	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecodeSnorm16(w.x) + a_bary.x * OctDecodeSnorm16(w.y) + a_bary.y * OctDecodeSnorm16(w.z);
-	const float len = length(ns);
-	o_ns = len > 1e-4 ? ns / len : float3(0.0, 0.0, 0.0);
-	return true;
-}
-
-// One probe through the pixel's point: origin = the point moved a_window back along the probe, so a candidate at t lies t - a_window from the point.
-// a_window: the searched interval's half width (the tolerance and the largest deformation bound; the diagnostics search wider and only note).
-// a_tol: the acceptance of a geometry of this frame's version; a_err: the traced error (two candidates within twice of it are one point).
-#define RL_ROW kChar
-#define RL_FILTER RL_F_SURFACE
-#define RL_SIGNATURE bool SurfaceHitProbe(float3 origin, float3 dir, uint a_mask, float a_window, float a_tol, float a_err, float a_footprint, inout SurfaceHit io_h, \
-	inout SurfaceProbeNotes io_s)
-#define RL_ORIGIN origin
-#define RL_DIR dir
-#define RL_TMIN 0.0
-#define RL_TMAX 2.0 * a_window
-#define RL_FLAGS RAY_FLAG_NONE
-#define RL_MASK a_mask
-#include "RayLibTrace.inl"
-
-/// THE receiving surface at a pixel. P: the pixel's point from the depth buffer; V: toward the camera; Nd: the depth normal (the match's fall-back
-/// probe direction at silhouettes, nothing else); a_marked: a mark names the pixel a character's. a_search: 0, or the diagnostics' wider search
-/// interval (acceptance is the tolerance's alone). g_roDepthErr / g_roTracedErr: the pixel's bounds (set first).
-SurfaceHit SurfaceHitAt(float3 P, float3 V, float3 Nd, float dist, uint a_mask, float a_footprint, bool a_marked, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
-{
-	o_notes.nearAny = 1e30;
-	o_notes.nearInst = 0u;
-	o_notes.nearGeom = 0u;
-	o_notes.accepted = 0u;
-	o_notes.versionRejects = 0u;
-	SurfaceHit h = SurfaceHitNone();
-	const float tol = RayOriginSurfaceTolerance(g_roDepthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), g_roTracedErr, 0.0);
-	// The largest deformation bound of this frame's character geometry widens the search (the acceptance stays each candidate's own).
-	const float window = max(tol + CharVersionBoundMax(), a_search);
-	rays += 1u;
-	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, g_roTracedErr, a_footprint, h, o_notes);
-	[branch] if (!found)
-	{
-		rays += 1u;
-		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, g_roTracedErr, a_footprint, h, o_notes);
-		h.flags |= found ? kSurfNormalProbe : 0u;
-	}
-	[branch] if (!found)
-	{
-		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : (a_marked ? kSurfMissed : kSurfNone);
-		return h;
-	}
-	h.error = g_roTracedErr;
-	float3 ng, ns;
-	[branch] if (SurfaceNormalsAt(h.inst, h.geom, h.prim, h.bary, ng, ns))
-	{
-		const float3 side = (h.flags & kSurfNormalProbe) != 0u ? Nd : V;
-		h.ng = dot(ng, side) < 0.0 ? -ng : ng;
-		h.ns = ns;
-		h.flags |= kSurfRecord;
-	}
-	h.valid = h.reason == kSurfValid;
-	return h;
-}
+// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt): its own file, so that every pass includes the same one (this library for the sun
+// and the lamps; TraceAOCS and TraceReflectCS directly).
+#	define SURF_HAIR_LAYERS  // the moded hair layers' dropped draw copy is never the receiver (g_visLayersOn, this library's)
+#	include "SurfaceHit.hlsli"
 #endif
 
 // The receiver: of the character surfaces the picture draws within a_tol of the pixel along the probe, the one nearest the pixel (not the one nearest the
@@ -1159,7 +1031,13 @@ SurfaceHit SurfaceHitAt(float3 P, float3 V, float3 Nd, float dist, uint a_mask, 
 #include "RayLibTrace.inl"
 
 /// The character surface at the pixel (smooth 0: none, a world surface): along the view ray, else along the normal (silhouettes).
+#if RO_SURFACE_HIT
+/// (contract E2) In the variants with the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone, kept as it was
+/// until the old path's cleanup unit: ReceiverAt (below) takes it only while kRulesCharTable is off.
+BodyRecv ReceiverAtTableOff(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
+#else
 BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
+#endif
 {
 	g_visFlatN = N;
 #if defined(RT_ALPHA)
@@ -1182,6 +1060,81 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 		r.smooth = kRecvMissed;
 	return r;
 }
+
+#if RO_SURFACE_HIT
+// (U1-2) This pixel's surface record, as the entry answered it (the kernels' diagnostics read it; the rays read the receiver made from it).
+static SurfaceHit g_surfHit;
+
+/// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
+/// from the entry's surface record with the starts' own formulas as they were: an opaque triangle with a surface record takes the Hanika start,
+/// one without a flat start off the depth normal's side, a drawn cut-out its hit (its start is made per ray). No valid record: a world surface
+/// (kSurfNone); any other reason (a marked pixel missed, more than one surface, a version without a bound) is kRecvMissed here: until the
+/// no-answer step (contract U1-3) such a pixel keeps the former missed pixel's path (RayOriginCharTMin), exactly as before this entry.
+BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
+{
+	g_visFlatN = N;
+#if defined(RT_ALPHA)
+	g_visRecvUv = float2(-1.0e6, -1.0e6);  // (R3) set below when the receiver is a card
+#endif
+	BodyRecv r = BodyRecvUnknown();
+	r.code = 0u;
+	[branch] if (!h.valid)
+	{
+		r.smooth = h.reason == kSurfNone ? 0u : kRecvMissed;
+		return r;
+	}
+	const float3 dir = (h.flags & kSurfNormalProbe) != 0u ? -N : -V;  // the probe that met it
+	const float3 flatN = dot(N, dir) > 0.0 ? -N : N;
+	r.inst = h.inst;
+	r.geom = h.geom;
+	r.prim = h.prim;
+	r.behind = h.offset;
+	r.code = h.surface & 0xFFFFFFu;
+	[branch] if (h.material != 0u)
+	{
+		r.smooth = VisIsHair(h.material) ? kRecvHair : kRecvCard;
+#if defined(RT_ALPHA)
+		// (R3) The card receiver's texcoord: its front / back mate is told apart by it (VisLayerCounts).
+		if (!VisTexcoordAt(h.material, h.prim, h.bary, g_visRecvUv, g_visRecvTexel))
+			g_visRecvUv = float2(-1.0e6, -1.0e6);
+#endif
+		r.origin = h.position;
+		r.ns = flatN;
+		return r;
+	}
+	r.code |= kBodyFrontKnown | ((h.surface & kSurfFront) != 0u ? kBodyOuterFront : 0u);
+	float3 lifted, ns;
+	[branch] if (SmoothStartAt(h.inst, h.geom, h.prim, h.bary, h.position, dir, lifted, ns))
+	{
+		const float3 lift = lifted - ns * kBodySmoothEps - h.position;
+		const float liftLen = length(lift);
+		r.origin = RayOriginProbeHit(h.position + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0), ns, g_roTracedErr);
+		r.ns = ns;
+		r.smooth = 1u;
+	}
+	else
+	{
+		r.origin = RayOriginProbeHit(h.position, flatN, g_roTracedErr);
+		r.ns = flatN;
+		r.smooth = 2u;
+	}
+	return r;
+}
+
+/// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
+/// the pixel shows. a_footprint: the table-off arm's own (the entry takes RayOriginReceiverFootprint, the same in every pass).
+BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
+{
+	[branch] if ((g_visAy & kRulesCharTable) == 0u)
+	{
+		g_surfHit = SurfaceHitNone();
+		return ReceiverAtTableOff(P, V, N, dist, a_mask, a_footprint, a_marked, rays);  // (contract E2)
+	}
+	SurfaceProbeNotes notes;
+	g_surfHit = SurfaceHitAt(P, V, N, dist, a_mask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), a_marked, 0.0, notes, rays);
+	return ReceiverFromSurface(g_surfHit, V, N);
+}
+#endif
 
 /// Where the scene ray starts: the pixel, also on a character (its mesh is not in the scene; a foot sunk into the floor must not start below the floor).
 float3 SceneStart(float3 P, float3 N, float a_depthErr)

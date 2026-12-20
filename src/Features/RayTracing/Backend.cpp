@@ -2902,7 +2902,17 @@ namespace RayTracingRT
 		// Its own root signature: constants b0, TLAS t0, table (depth t1, AO u0), ray counter u1;
 		// the alpha-tested variant also: records t2, texcoords t3, table (copy layers t4, bindless game textures t0 space1), s0.
 		// 44 + 2 + 1 + 2 + 2 + 2 + 1 = 54 DWORDs.
-		D3D12_DESCRIPTOR_RANGE ranges[4]{};  // (49a) + the bent normal
+		D3D12_DESCRIPTOR_RANGE ranges[6]{};  // (49a) + the bent normal; (U1-2) + the character surface records and table
+		// (U1-2) The receiving surface's entry (SurfaceHit.hlsli) reads the character surface records (t6) and the table with the deformation
+		// versions (t7): the staged slots the sun and point tables already hold, two more ranges of this table, no root DWORD (still 54).
+		ranges[4].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[4].NumDescriptors = 1;
+		ranges[4].BaseShaderRegister = 6;
+		ranges[4].OffsetInDescriptorsFromTableStart = kDynPointCharSurf - kDynAO;
+		ranges[5].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[5].NumDescriptors = 1;
+		ranges[5].BaseShaderRegister = 7;
+		ranges[5].OffsetInDescriptorsFromTableStart = kDynPointCharTable - kDynAO;
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -2945,7 +2955,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 4;  // (47j) + the smooth normals ((47n) the 47l blue noise is gone); (49a) + the bent normal
+		params[2].DescriptorTable.NumDescriptorRanges = static_cast<UINT>(std::extent_v<decltype(ranges)>);  // (47j) + the smooth normals; (49a) + the bent normal; (U1-2) + the character surface
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -3353,11 +3363,21 @@ namespace RayTracingRT
 		// (53f) + the water height SRV (t8, table offset kDynReflectWater - kDynReflect): one more range in the same table, so the root
 		// signature stays 54 DWORDs. (53h) + the lamp list SRV (t9, table offset kDynReflectLamps - kDynReflect = 19): again one more range in
 		// the same table, still 54 DWORDs (verified offline: tools\aocap\reflectrootsig53h).
-		D3D12_DESCRIPTOR_RANGE ranges[8]{};
+		D3D12_DESCRIPTOR_RANGE ranges[10]{};
 		ranges[7].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[7].NumDescriptors = 1;
 		ranges[7].BaseShaderRegister = 9;
 		ranges[7].OffsetInDescriptorsFromTableStart = kDynReflectLamps - kDynReflect;
+		// (U1-2) The receiving surface's entry (SurfaceHit.hlsli): the character surface records (t10) and the table with the deformation versions
+		// (t11), the staged slots the sun and point tables already hold: two more ranges of this table, still 54 DWORDs.
+		ranges[8].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[8].NumDescriptors = 1;
+		ranges[8].BaseShaderRegister = 10;
+		ranges[8].OffsetInDescriptorsFromTableStart = kDynPointCharSurf - kDynReflect;
+		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[9].NumDescriptors = 1;
+		ranges[9].BaseShaderRegister = 11;
+		ranges[9].OffsetInDescriptorsFromTableStart = kDynPointCharTable - kDynReflect;
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -3407,7 +3427,7 @@ namespace RayTracingRT
 		params[1].Descriptor.ShaderRegister = 0;
 		params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-		params[2].DescriptorTable.NumDescriptorRanges = 8;
+		params[2].DescriptorTable.NumDescriptorRanges = static_cast<UINT>(std::extent_v<decltype(ranges)>);  // (U1-2) + the character surface
 		params[2].DescriptorTable.pDescriptorRanges = ranges;
 		params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
@@ -6297,7 +6317,7 @@ namespace RayTracingRT
 				WriteInstanceAttr(instanceAttrs, instanceCount, skin.attrOffset, skin.attrCount, draw.material, kInstanceAttrCharacter,
 					skin.tess ? kInstanceAttrTessellated : 0u);  // (48g) its texcoords + material
 			// (53v) an alpha-tested shape: no record (the receiver probe never commits it); (U1-1) its version: its own BLAS's copy
-			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{});
+			NormalsAlphaInstance(d < skinDrawVersions_.size() ? skinDrawVersions_[d] : SkinVersion{}, alpha ? draw.shape : kInvalidSkin);
 			if (dbgTable) {
 				const std::uint32_t partClass = draw.partClass != 0 ? draw.partClass : RayProbe::kPartUnknown;
 				dbgTable_.push_back(RayProbe::InstanceWord(partClass, RayProbe::kInstCharacter | (draw.npc ? RayProbe::kInstNpc : 0u), 0));

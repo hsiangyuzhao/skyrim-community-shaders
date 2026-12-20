@@ -42,7 +42,9 @@ namespace RayTracingRT
 	{
 		// (53v) This frame's table starts at the first character instance; the records are wanted only when the frame asks and the pass exists.
 		auto& n = normals_;
-		n.wanted = a_input.characterNormals && n.pipeline && SkinAvailable();
+		// (U1-1) The table carries the deformation versions, so it is made whenever the frame asks, also without the record pass (then no geometry
+		// has a record). Under the new rules the frame always asks while a character is drawn (RayTracing: NewRayStart), no setting involved.
+		n.wanted = a_input.characterNormals && SkinAvailable();
 		n.jobs.clear();
 		n.table.clear();
 		n.charBase = a_charBase;
@@ -54,21 +56,37 @@ namespace RayTracingRT
 		skinStats_.versionGeometriesLastFrame = skinStats_.versionStaleLastFrame = skinStats_.versionUnboundLastFrame = 0;
 		n.frameRecords = 0;
 		normals_.stats.surfaceGroupsLastFrame = normals_.stats.surfaceGroupsMissingLastFrame = 0;
+		normals_.stats.surfaceCutoutShapesLastFrame = 0;
+		normals_.stats.surfaceCutoutTrianglesLastFrame = 0;
 	}
 
-	void Backend::NormalsAlphaInstance(const SkinVersion& a_version)
+	void Backend::NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape)
 	{
-		if (normals_.wanted) {
-			normals_.inst.push_back(UINT32_MAX);
-			normals_.inst.push_back(0);
+		auto& n = normals_;
+		std::uint32_t firstRecord = 0;  // + 1; 0 = none
+		if (n.wanted) {
+			n.inst.push_back(UINT32_MAX);  // no member entry: a reader of the merged characters' records (the smooth start) never meets a cut-out
+			n.inst.push_back(0);
 			// (U1-1) Its one geometry's version (a shape with a BLAS of its own).
-			normals_.versionInst.push_back(static_cast<std::uint32_t>(normals_.versions.size() / CharacterNormalsLayout::kVersionWords));
-			normals_.versionInst.push_back(1u);
+			n.versionInst.push_back(static_cast<std::uint32_t>(n.versions.size() / CharacterNormalsLayout::kVersionWords));
+			n.versionInst.push_back(1u);
+			// (U1-2) Its surface records (the receiving surface's geometric normal comes from the triangle the BLAS holds: a cut-out receiver --
+			// a hair card, lace -- has one too): a record job like a merged member's, found through its version entry (the fourth word).
+			if (n.pipeline && a_shape < skins_.size()) {
+				const auto& shape = skins_[a_shape];
+				if (shape.live && shape.uploaded && shape.skinned && shape.normals && shape.TracedReady()) {
+					firstRecord = static_cast<std::uint32_t>(n.frameRecords) + 1u;
+					n.jobs.push_back(SurfaceJob{ a_shape, static_cast<std::uint32_t>(n.frameRecords) });
+					n.frameRecords += shape.TracedTriangles();
+					++n.stats.surfaceCutoutShapesLastFrame;
+					n.stats.surfaceCutoutTrianglesLastFrame += shape.TracedTriangles();
+				}
+			}
 		}
-		NormalsVersion(a_version);
+		NormalsVersion(a_version, firstRecord);
 	}
 
-	void Backend::NormalsVersion(const SkinVersion& a_version)
+	void Backend::NormalsVersion(const SkinVersion& a_version, std::uint32_t a_firstRecord)
 	{
 		// (U1-1) One geometry's version entry (CharacterNormalsLayout.h) and the diagnostics' counts (made with or without the table).
 		const bool current = skinFrame_ != 0 && a_version.poseFrame == skinFrame_ && a_version.morphFrame == skinFrame_;
@@ -86,7 +104,7 @@ namespace RayTracingRT
 		normals_.versions.push_back(a_version.poseFrame);
 		normals_.versions.push_back(a_version.morphFrame);
 		normals_.versions.push_back(boundBits);
-		normals_.versions.push_back(0u);
+		normals_.versions.push_back(a_firstRecord);  // (U1-2) a cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry)
 	}
 
 	void Backend::NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws)
@@ -113,7 +131,7 @@ namespace RayTracingRT
 			std::uint32_t base = 0, triangles = 0;
 			if (d < a_draws.size() && a_draws[d].shape < skins_.size()) {
 				const auto& member = skins_[a_draws[d].shape];
-				if (member.live && member.uploaded && member.skinned && member.normals && member.TracedReady()) {
+				if (n.pipeline && member.live && member.uploaded && member.skinned && member.normals && member.TracedReady()) {
 					base = static_cast<std::uint32_t>(n.frameRecords);
 					triangles = member.TracedTriangles();  // (54n E) one record per sub-triangle when tessellated
 					n.jobs.push_back(SurfaceJob{ a_draws[d].shape, base });
@@ -154,6 +172,8 @@ namespace RayTracingRT
 				n.jobs.clear();  // no records this frame: every member reads "none"
 				for (std::size_t k = 1; k < n.members.size(); k += 2)
 					n.members[k] = 0;
+				for (std::size_t k = 3; k < n.versions.size(); k += CharacterNormalsLayout::kVersionWords)
+					n.versions[k] = 0;  // (U1-2) ... and every cut-out shape
 			} else
 				normals_.stats.surfaceTrianglesLastFrame = surfRecords;
 			const std::uint32_t chars = static_cast<std::uint32_t>(n.inst.size() / 2);

@@ -2103,6 +2103,10 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 	g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 	g_roTracedErr = RayOriginTracedError(dist);
+#if RO_SURFACE_HIT
+	g_roPixelPerUnit = C.RenderSize.w;
+	g_surfHit = SurfaceHitNone();
+#endif
 	const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 	RL_UNANSWERED_ADD(7u, ((flags & kFlagCharacters) && !characters) ? 1u : 0u);  // (S3.1a) N12
 	// (53v item 6) No Shadow Ghost Next to Bodies: with characters in the BVH a marked pixel takes the body rules only where the receiver probe
@@ -2126,7 +2130,14 @@ uint OpeningProbe(PLSource pr, uint a_i)
 			SkinMapBegin(recv, (g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 1u) != 0u, g_shadeN);
 		}
 #endif
+#if RO_SURFACE_HIT
+		// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
+		// reason for an invalid record. The view model's own handling is as it was (R2).
+		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && g_surfHit.reason == kSurfMissed && PointInSphere(P, C.Spheres[0], 0.0) &&
+		              dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
+#else
 		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
+#endif
 		bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && BodyRecvOpaque(recv);  // the ranking's body rules
 	}
 	[branch] if (!newRules && bodyPixel && characters && (bodyRules & kBody2OnBody) != 0u)

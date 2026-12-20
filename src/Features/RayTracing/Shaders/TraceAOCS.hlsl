@@ -352,6 +352,14 @@ SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 #define RL_MASK g_aoCharMask
 #include "RayLibTrace.inl"
 
+#if RO_SURFACE_HIT
+// (U1-2) The receiving surface's entry (SurfaceHit.hlsli): the character surface records and table with the deformation versions (Backend
+// kDynPointCharSurf / kDynPointCharTable: two more ranges of this pass's descriptor table, no root DWORD).
+ByteAddressBuffer CharSurface : register(t6);
+ByteAddressBuffer CharSurfaceTable : register(t7);
+#	include "SurfaceHit.hlsli"
+#endif
+
 bool PointInSphere(float3 P, float4 sphere)
 {
 	const float3 d = P - sphere.xyz;
@@ -639,7 +647,41 @@ uint2 SwizzledGroup(uint2 a_group)
 			g_roDepthErr = depthErr;
 			g_roTracedErr = RayOriginTracedError(dist);
 			const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
+#if RO_SURFACE_HIT
+			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from. An
+			// invalid record of anything but a world pixel keeps the former missed pixel's TMin until the no-answer step (contract U1-3). Table
+			// off: the former probe below, as it was (contract E2).
+			bool aoMissed = false;
+			[branch] if (g_aoRules && characters && charTable)
+			{
+				if (firstPerson)
+					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver
+				[branch] if (RayOriginInBounds(P, C.Spheres[0]) || RayOriginInBounds(P, C.Spheres[1]))
+				{
+					SurfaceProbeNotes notes;
+					g_roPixelPerUnit = C.RenderSize.w;
+					const SurfaceHit h = SurfaceHitAt(P, V, N, dist, g_aoCharMask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marked, 0.0, notes, rays);
+					self.valid = h.valid;
+					self.owner = h.surface & 0xFFFFFFu;
+					self.outerFront = (h.surface & kSurfFront) != 0u;
+					[branch] if (h.valid)
+					{
+						g_aoCharShift = RayOriginProbeHit(h.position, N, g_roTracedErr) - startNew;  // the flat start, as it was
+						g_roRecvId = uint3(h.inst, h.geom, h.prim);
+						g_roRecvCard = h.material != 0u;
+					}
+					aoMissed = h.reason == kSurfMissed;
+					if (!h.valid && h.reason != kSurfNone)
+						g_aoCharTMin = RayOriginCharTMin(kRoRecvMissed);  // (A2) RayOriginTable.hlsli: as the former probe's missed pixel
+				}
+				// The view model (R2), as it was: "missed" is the entry's verdict alone (kSurfMissed).
+				const bool viewModel = firstPerson && aoMissed && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
+				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
+			}
+			[branch] if (g_aoRules && characters && !charTable)
+#else
 			[branch] if (g_aoRules && characters)
+#endif
 			{
 				if (firstPerson && charTable)
 					g_aoCharMask = 0x04u;  // the hidden third-person body is never a receiver

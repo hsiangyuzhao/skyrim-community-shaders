@@ -221,7 +221,40 @@ float2 HairSample(int2 p, uint frame, uint k, uint source, uint pointFlags)
 			hair = !(P.x < C.Rect.x || P.y < C.Rect.y || P.x > C.Rect.z || P.y > C.Rect.w);  // the TLAS holds the scene inside the traced rect only
 		}
 		// (53aj B5) No hair answer: a skin receiver where the depth-buffer surface is a character's (the skin mark when it is valid), inside the rect.
+#if RO_SURFACE_HIT
+		// (U1-2) The skin (transmission) receiver is the depth-buffer surface: with the character table and One Start it is the receiving
+		// surface's entry's (SurfaceHitAt), as in every other pass; no valid surface there: no skin receiver, so this pixel's entry holds no
+		// transmission answer (the hair layer's existing "none"). The HAIR receiver above (a blended card that writes no depth, found along the
+		// view ray in front of the depth surface: HairProbe) is not this entry's: contract U1-2's one registered exception, left to U4 / U5.
+		const bool skinEntry = (g_visAy & kRulesCharTable) != 0u && (g_visAy & kRulesRayStart) != 0u && (hairFlags & kHairOneStart) != 0u;
+		[branch] if (skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
+		{
+			const float3 Ps = PositionAt(p, depth);
+			[branch] if (!(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && (RayOriginInBounds(Ps, C.Spheres[0]) || RayOriginInBounds(Ps, C.Spheres[1])))
+			{
+				const int2 maxPs = int2(C.RenderSize.xy) - 1;
+				const int2 sl = int2(max(p.x - 1, 0), p.y), sr = int2(min(p.x + 1, maxPs.x), p.y);
+				const int2 su = int2(p.x, max(p.y - 1, 0)), sd = int2(p.x, min(p.y + 1, maxPs.y));
+				const float el = abs(DepthMask[sl]), er = abs(DepthMask[sr]), eu = abs(DepthMask[su]), ed = abs(DepthMask[sd]);
+				const float3 Nd = RtDepthNormal(Ps, depth, el, er, eu, ed, PositionAt(sl, el), PositionAt(sr, er), PositionAt(su, eu), PositionAt(sd, ed), -dir, kRtNormalFlip);
+				// The entry reads the pixel's bounds from the table's statics; this pass keeps its own (its rays below pass theirs explicitly).
+				const float keepDepthErr = g_roDepthErr, keepTracedErr = g_roTracedErr;
+				g_roDepthErr = RayOriginDepthError(tSurface, length(PositionAt(p, 0.0)));
+				g_roTracedErr = RayOriginTracedError(tSurface);
+				g_roPixelPerUnit = C.RenderSize.w;
+				SurfaceProbeNotes notes;
+				g_surfHit = SurfaceHitAt(Ps, -dir, Nd, tSurface, g_recvMask, RayOriginReceiverFootprint(tSurface, g_roPixelPerUnit),
+					(hairFlags & kHairSkinMark) != 0u && (asuint(DepthMask[p]) & 3u) != 0u, 0.0, notes, rays);
+				g_roDepthErr = keepDepthErr;
+				g_roTracedErr = keepTracedErr;
+				skin = g_surfHit.valid;
+				recvKey = g_surfHit.surface & 0xFFFFFFu;
+			}
+		}
+		[branch] if (!skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
+#else
 		[branch] if (!hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
+#endif
 		{
 			const float3 Ps = PositionAt(p, depth);
 			skin = !(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && SurfaceKey(dir, max(tSurface - tSurfTol, tMin), tEnd, recvKey);

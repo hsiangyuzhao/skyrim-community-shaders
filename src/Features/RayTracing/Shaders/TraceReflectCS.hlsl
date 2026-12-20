@@ -542,9 +542,17 @@ float3 ImportanceSampleGGX(float2 E, float a2)
 #include "RayLibTrace.inl"
 #undef RL_SURFACE_RECORD
 
+#if defined(RT_NEW_RULES) && RO_SURFACE_HIT
+// (U1-2) The receiving surface's entry (SurfaceHit.hlsli): the character surface records and table with the deformation versions (Backend
+// kDynPointCharSurf / kDynPointCharTable: two more ranges of this pass's descriptor table, no root DWORD).
+ByteAddressBuffer CharSurface : register(t10);
+ByteAddressBuffer CharSurfaceTable : register(t11);
+#	include "SurfaceHit.hlsli"
+#endif
 #if defined(RT_NEW_RULES)
 // (A2, kFlagOneStart) The flat receiver probe (RayLibFilters.inl RL_F_FLAT_RECEIVER, shared with TraceAOCS): of the character surfaces within a_tol
 // of the pixel along the probe, the one nearest to it; its triangle in g_roRecvId.
+// (contract E2) With the receiving surface's entry this is the switch-off arm of "New Rules: Character Table" alone.
 #define RL_ROW kChar
 #define RL_FILTER RL_F_FLAT_RECEIVER
 #define RL_SIGNATURE bool ReflectReceiverProbe(float3 origin, float3 dir, float a_tol, float a_footprint, uint a_mask, out uint o_owner, out bool o_front, out float3 o_hit)
@@ -816,7 +824,32 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			float3 charOriginA = charOrigin;
 			float charTMinA = ((flags & kFlagRayStart) != 0u && !ownMesh) ? RayOriginCharTMin(kRoRecvWorld) : RayOriginOldCharTMin(C.Bias.z);  // (A2) RayOriginTable.hlsli; Bias.z: the old rules' TMin (One Start off)
 			uint3 recvId = 0xFFFFFFFFu;
+#	if RO_SURFACE_HIT
+			// (U1-2) With the character table the receiver is the entry's (SurfaceHitAt): the same surface the sun and the lamps start from (asked
+			// inside the same bounds, with the receiver's own mask: the hidden first-person body is never one). An invalid record of anything but
+			// a world pixel keeps the former missed pixel's TMin until the no-answer step (contract U1-3). Table off: the former probe below, as
+			// it was (contract E2).
+			[branch] if ((flags & kFlagOneStart) != 0u && (flags & kFlagRayStart) != 0u && !water && characters && charTable &&
+						 (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1])))
+			{
+				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
+				const float keepTracedErr = g_roTracedErr;  // the entry reads the pixel's traced bound from the table's static; this pass's own value is kept
+				g_roTracedErr = RayOriginTracedError(dist);
+				g_roPixelPerUnit = C.RenderSize.w;
+				SurfaceProbeNotes notes;
+				uint recvRays = 0u;
+				const bool marked = (flags & kFlagActorMarks) != 0u && (asuint(DepthMask[p]) & 3u) != 0u;
+				const SurfaceHit h = SurfaceHitAt(Pd, -D, Ng, dist, (flags & kFlagFirstPerson) != 0u ? kNpcMask : kCharacterMasks,
+					RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marked, 0.0, notes, recvRays);
+				charOriginA = h.valid ? RayOriginProbeHit(h.position, Ng, g_roTracedErr) : origin;  // the flat start, as it was
+				g_roTracedErr = keepTracedErr;
+				charTMinA = RayOriginCharTMin(h.valid ? kRoRecvFlat : (h.reason != kSurfNone ? kRoRecvMissed : kRoRecvWorld));
+				recvId = h.valid ? uint3(h.inst, h.geom, h.prim) : uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+			}
+			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters && !charTable)
+#	else
 			[branch] if ((flags & kFlagOneStart) != 0u && ownMesh && characters)
+#	endif
 			{
 				g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 				const float err = RayOriginTracedError(dist);

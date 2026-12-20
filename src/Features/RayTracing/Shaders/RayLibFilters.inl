@@ -1279,7 +1279,7 @@
 		const float t = q.CandidateTriangleRayT();
 		const float d = t - a_window;  // from the pixel's own point along the probe (behind it: positive)
 		const uint id = q.CandidateInstanceID();
-#if defined(RT_ALPHA)
+#if defined(RT_ALPHA) && defined(SURF_HAIR_LAYERS)
 		// (R3) The dropped draw copy is its kept copy's triangles at the same distance (spec-r3-r5 section 2.2): never the receiver.
 		if (g_visLayersOn && id != 0u && (AlphaInfos[id - 1u].Flags & kAlphaFlagHair) != 0u && (AlphaInfos[id - 1u].Flags & kAlphaModeMask) != 0u &&
 			(AlphaInfos[id - 1u].Flags & kAlphaFlagDrop) != 0u) {
@@ -1296,14 +1296,7 @@
 #if defined(RT_ALPHA)
 		[branch] if (id != 0u)
 		{
-			float alpha;
-			uint aflags;
-			drawn = true;
-			[branch] if (RL_AlphaCoverage(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint, false, alpha, aflags))
-			{
-				const float raster = float((aflags >> 8u) & 0xFFu) * (1.0 / 255.0);
-				drawn = (aflags & kAlphaFlagGreater) != 0u ? alpha > raster : alpha >= raster;
-			}
+			drawn = SurfaceDrawn(id, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), a_footprint);  // SurfaceHit.hlsli: the same test in every pass
 		}
 #endif
 		if (!drawn) {

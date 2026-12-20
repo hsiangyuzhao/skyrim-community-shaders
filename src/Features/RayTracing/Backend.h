@@ -348,6 +348,9 @@ namespace RayTracingRT
 		std::uint64_t surfaceBytes = 0;
 		std::uint32_t surfaceGroupsLastFrame = 0;
 		std::uint32_t surfaceGroupsMissingLastFrame = 0;
+		// (U1-2) Cut-out character shapes (a BLAS of their own) with surface records last frame, and their triangles (inside surfaceTrianglesLastFrame).
+		std::uint32_t surfaceCutoutShapesLastFrame = 0;
+		std::uint64_t surfaceCutoutTrianglesLastFrame = 0;
 	};
 
 	// (47l) Foliage sway: a tree-animated mesh posed every frame on our queue (WindFoliageCS: the game's wind formula from the
@@ -3234,9 +3237,9 @@ namespace RayTracingRT
 		}
 		static constexpr std::uint32_t kSkinGroupSize = 64;  // SkinCharactersCS numthreads (the skinning and record passes' dispatch size)
 		void NormalsBegin(const FrameInput& a_input, std::uint32_t a_charBase);
-		void NormalsAlphaInstance(const SkinVersion& a_version);  // (U1-1) + its one geometry's version
+		void NormalsAlphaInstance(const SkinVersion& a_version, SkinHandle a_shape);  // (U1-1) + its one geometry's version; (U1-2) + its surface records
 		void NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws);
-		void NormalsVersion(const SkinVersion& a_version);  // (U1-1) one geometry's version entry
+		void NormalsVersion(const SkinVersion& a_version, std::uint32_t a_firstRecord = 0);  // (U1-1) one geometry's version entry
 		void NormalsPublish(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);  // (S1.4a C4) + the context (the merged pass's table)
 		void NormalsRelease();
 		void RecordSkinSurfaces(ID3D12GraphicsCommandList4* a_list, CommandContext& a_context);

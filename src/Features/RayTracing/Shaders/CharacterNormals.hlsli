@@ -86,6 +86,31 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	return v;
 }
 
+/// (U1-2) The byte offset of a character triangle's surface record: a merged character's member (its member entry, as CHAR_SURFACE_WALK_OR_RETURN),
+/// else a cut-out shape with a BLAS of its own (its version entry's fourth word: first record + 1). False: no record. Only the receiving
+/// surface's entry reads a cut-out's record (SurfaceHit.hlsli); the smooth start's readers keep the member walk and never meet one.
+bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
+{
+	o_byte = 0u;
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	if (a_inst < head.x || a_inst - head.x >= head.y)
+		return false;
+	const uint2 entry = CharSurfaceTable.Load2((1u + a_inst - head.x) * 8u);
+	if (entry.x != 0xFFFFFFFFu) {
+		if (a_geom >= entry.y)
+			return false;
+		const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
+		o_byte = (member.x + a_prim) * 32u;
+		return a_prim < member.y;
+	}
+	const uint2 version = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
+	if (a_geom >= version.y)
+		return false;
+	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u);
+	o_byte = (first - 1u + a_prim) * 32u;
+	return first != 0u;
+}
+
 /// (U1-1) The largest pose bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()
 {

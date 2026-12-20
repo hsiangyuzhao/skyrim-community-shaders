@@ -917,6 +917,10 @@ groupshared float gsT[64];
 	uint charMask = 0u;
 #if defined(RT_CHARACTERS)
 	bool newRules = false, charTable = false, nearCut = false, viewModel = false;  // (R1 / R2)
+#	if RO_SURFACE_HIT
+	g_surfHit = SurfaceHitNone();
+	g_roPixelPerUnit = C.RenderSize.w;
+#	endif
 #endif
 	uint extraRaysPx = uint(C.Extra.x);
 	const bool r2 = (flags & kFlagR2Noise) != 0u;
@@ -1010,29 +1014,39 @@ groupshared float gsT[64];
 		g_roDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
 		g_roTracedErr = RayOriginTracedError(dist);
 #if defined(SUN_DEBUG) && defined(RT_CHARACTERS) && RO_SURFACE_HIT
-		// (U1-2) Characters: Receiver Match: this pixel's record of the receiving surface's entry (DebugTools.hlsli kDbgViewReceiver).
+		// (U1-2) Characters: Receiver Match: this pixel's record of the receiving surface's entry (DebugTools.hlsli kDbgViewReceiver), asked exactly as
+		// the trace below asks it (the same mask, footprint and marks) but searched wider, and beside it the former receiver probe's answer (the
+		// character table's switch-off row with the table's own tolerance: what this pixel's receiver was before the entry), with the sun's and
+		// with the lamps' former footprint: the replay tells every changed pixel by them.
 		[branch] if ((dbgMode & 0xFu) == kDbgViewReceiver)
 		{
-			const float3 rd0 = P - C.Spheres[0].xyz, rd1 = P - C.Spheres[1].xyz;
-			const float rr0 = C.Spheres[0].w + kSunBodyMargin, rr1 = C.Spheres[1].w + kSunBodyMargin;
-			const bool inBounds = (C.Spheres[0].w > 0.0 && dot(rd0, rd0) <= rr0 * rr0) || (C.Spheres[1].w > 0.0 && dot(rd1, rd1) <= rr1 * rr1);
+			const bool inBounds = RayOriginInBounds(P, C.Spheres[0]) || RayOriginInBounds(P, C.Spheres[1]);
 			const uint marks = (g_visAy & kRulesMarks) != 0u ? (asuint(dm) & 3u) : 0u;
-			dbgRecv.x = kPartUnknown | (kSurfNone << 4u) | (marks << 8u);
+			const uint recvMask = ((flags & kFlagFirstPerson) != 0u && (g_visAy & kRulesCharTable) != 0u) ? kNpcMask : kAllCharacters;
+			dbgRecv.x = kPartUnknown | (kSurfNone << 4u) | (marks << 7u);
 			dbgRecv.y = asuint(1.0e30);
 			[branch] if (inBounds)
 			{
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
-				const SurfaceHit h = SurfaceHitAt(P, V, Nd, dist, kAllCharacters, RayOriginReceiverFootprint(dist, C.RenderSize.w), marks != 0u, kDbgRecvSearch, notes, recvRays);
+				g_roPixelPerUnit = C.RenderSize.w;
+				const SurfaceHit h = SurfaceHitAt(P, V, Nd, dist, recvMask, RayOriginReceiverFootprint(dist, g_roPixelPerUnit), marks != 0u, kDbgRecvSearch, notes, recvRays);
 				const bool met = notes.nearAny < 1.0e29;
+				const bool has = h.reason == kSurfValid || h.reason == kSurfAmbiguous;
 				uint clsFlags;
-				const uint cls = h.reason == kSurfValid || h.reason == kSurfAmbiguous ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
+				const uint cls = has ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
 				const uint why = (h.reason == kSurfNone || h.reason == kSurfMissed) && met ? 5u : h.reason;
 				const float tol = RayOriginSurfaceTolerance(g_roDepthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), g_roTracedErr, 0.0);
-				dbgRecv.x = (cls & 0xFu) | (why << 4u) | (marks << 8u) | (1u << 10u) | ((h.flags & kSurfNormalProbe) != 0u ? 1u << 11u : 0u) |
-				            ((h.flags & kSurfRecord) != 0u ? 1u << 12u : 0u) | ((h.flags & kSurfAssumed) != 0u ? 1u << 13u : 0u) | (h.deform > 0.0 ? 1u << 14u : 0u) |
-				            (met ? 1u << 15u : 0u) | (min(notes.accepted, 255u) << 16u) | (min(uint(tol * 1024.0 + 0.5), 255u) << 24u);
-				dbgRecv.y = asuint(h.reason == kSurfValid || h.reason == kSurfAmbiguous ? h.offset : notes.nearAny);
+				const BodyRecv oldSun = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * C.RenderSize.w * 1.2, marks != 0u, recvRays);
+				const BodyRecv oldLamp = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * 2.0 * C.RenderSize.w, marks != 0u, recvRays);
+				const bool sameSun = has && oldSun.smooth != 0u && oldSun.smooth != kRecvMissed && oldSun.inst == h.inst && oldSun.geom == h.geom && oldSun.prim == h.prim;
+				const bool sameLamp = has && oldLamp.smooth != 0u && oldLamp.smooth != kRecvMissed && oldLamp.inst == h.inst && oldLamp.geom == h.geom && oldLamp.prim == h.prim;
+				dbgRecv.x = (cls & 0xFu) | (why << 4u) | (marks << 7u) | (1u << 9u) | ((h.flags & kSurfNormalProbe) != 0u ? 1u << 10u : 0u) |
+				            ((h.flags & kSurfRecord) != 0u ? 1u << 11u : 0u) | ((h.flags & kSurfAssumed) != 0u ? 1u << 12u : 0u) | (h.deform > 0.0 ? 1u << 13u : 0u) |
+				            (met ? 1u << 14u : 0u) | (min(notes.accepted, 3u) << 15u) | (min(oldSun.smooth, 7u) << 17u) | (sameSun ? 1u << 20u : 0u) |
+				            (min(oldLamp.smooth, 7u) << 21u) | (sameLamp ? 1u << 24u : 0u) | (has && h.material != 0u ? 1u << 25u : 0u) |
+				            (min(uint(tol * 256.0 + 0.5), 63u) << 26u);
+				dbgRecv.y = asuint(has ? h.offset : notes.nearAny);
 			}
 		}
 #endif
@@ -1062,7 +1076,14 @@ groupshared float gsT[64];
 #	endif
 			}
 			// The view model sits in the camera: inside the player's own bounds.
+#	if RO_SURFACE_HIT
+			// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
+			// reason for an invalid record. The view model's own handling is as it was (R2).
+			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && g_surfHit.reason == kSurfMissed && CharSphereContains(P, C.Spheres[0]) &&
+			            dist < kRoFirstPersonNear;
+#	else
 			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
+#	endif
 		}
 #endif
 #if defined(RT_CHARACTERS)

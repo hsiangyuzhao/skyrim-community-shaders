@@ -104,6 +104,15 @@ static const uint kRoRecvFlat = 2u;    // an opaque character triangle without a
 static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card, lace): the probe hit, off the card to the ray's side
 static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
+#if RO_SURFACE_HIT
+// The pixel's size per unit of distance (the kernel's 1 / render height), set once in a kernel's main before the entry (RayOriginReceiverFootprint).
+static float g_roPixelPerUnit = 0.0;
+// The entry is asked where the pixel lies inside a character's bounds (camera-relative xyz, radius; 0 = none) grown by this margin: the same in
+// every pass (the sun's kSunBodyMargin and the lamps' kClothBoundsMargin are this value), so that no pass asks where another does not.
+static const float kRoRecvBoundsMargin = 8.0;
+#define RayOriginInBounds(a_P, a_sphere) \
+	((a_sphere).w > 0.0 && dot((a_P) - (a_sphere).xyz, (a_P) - (a_sphere).xyz) <= ((a_sphere).w + kRoRecvBoundsMargin) * ((a_sphere).w + kRoRecvBoundsMargin))
+#endif
 
 /// The scene ray's start: the pixel, moved off its surface by the depth's error bound -- also on a character (its mesh is not in the scene; a foot sunk
 /// into the floor must not start below the floor).
