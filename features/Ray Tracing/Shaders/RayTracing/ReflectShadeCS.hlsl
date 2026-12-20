@@ -60,6 +60,7 @@
 //   the lit shading, or the other way round). kFlagWaterOnly dispatches write the debug colour only on water records (the land's is kept).
 
 #include "Common/Color.hlsli"
+#include "Common/OctNormal.hlsli"  // (A2) the one decoder per normal format
 #include "Common/FrameBuffer.hlsli"
 #include "Common/SharedData.hlsli"
 #include "Common/Spherical Harmonics/SphericalHarmonics.hlsli"
@@ -188,23 +189,7 @@ groupshared float gsLog[64];  // (48h) per-pixel log2(shaded / screen), clamped;
 groupshared float gsRatio[64];  // (53o) shaded / screen (clamped 1/16 .. 16) where gsClass holds a bucket
 groupshared uint gsClass[64];  // (53o) the compared pixel's bucket (class x 2 + PBR) | 0x100 at -4 | 0x200 at +4 | 0x400 sun matters | 0x800 sun disagrees; 0xFF none
 
-float3 OctDecode(float2 e)
-{
-	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-	const float t = saturate(-n.z);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
-
-float3 OctDecode16(uint w)
-{
-	return OctDecode(float2(w & 0xFFFFu, w >> 16) / 65535.0 * 2.0 - 1.0);
-}
-
-float3 OctDecode8(uint w)
-{
-	return OctDecode(float2(w & 0xFFu, (w >> 8) & 0xFFu) / 255.0 * 2.0 - 1.0);
-}
+// (A2) The octahedral decoders are Common/OctNormal.hlsli's (OctDecodeUnorm8, OctDecodeUnorm16): one per storage format.
 
 float3 SamplePage(uint layer, float2 uv, float lod)
 {
@@ -774,7 +759,7 @@ bool ClearlyOnScreen(float3 hitPos)
 		[branch] if ((w0 & 0x80u) && type != 0u && type != 6u && shadeThis)
 		{
 			const float distance = f16tof32(w0 >> 16);
-			const float3 R = OctDecode16(ReflectDir[p]);
+			const float3 R = OctDecodeUnorm16(ReflectDir[p]);
 			// (53f) Water mirror rays start on last frame's water plane (Size.w & kFlagWater, t16); land rays on this frame's surface.
 			float3 P;
 			[branch] if ((Size.w & kFlagWater) && (w0 & kWaterRecord))
@@ -820,7 +805,7 @@ bool ClearlyOnScreen(float3 hitPos)
 					// (53p) Snow: Dynamic Snow's accumulation on the hit's albedo (Lighting: baseColor = lerp(baseColor, SnowColor, coverage)).
 					[branch] if (Size.w & kFlagSnow)
 					{
-						const float snow = SnowCoverageRT(p, hitPos, OctDecode8(s1 >> 16), length(hitPos));
+						const float snow = SnowCoverageRT(p, hitPos, OctDecodeUnorm8(s1 >> 16), length(hitPos));
 						albedo = lerp(albedo, Color::ColorToLinear(SharedData::dynamicSnowSettings.SnowColor), snow);
 					}
 					// (53p) Wet Banks: a water ray's hit near its own water line takes Wetness Effects' shore darkening (Lighting: shoreFactorAlbedo x
@@ -834,7 +819,7 @@ bool ClearlyOnScreen(float3 hitPos)
 						wet *= wet;
 						albedo = lerp(albedo, pow(abs(albedo), 1.0 + wet), 0.5);
 					}
-					color = ShadeHit(p, w0, hitPos, OctDecode8(s1 >> 16), albedo, pbr, m, uv, lod, litLum, shadowLum);
+					color = ShadeHit(p, w0, hitPos, OctDecodeUnorm8(s1 >> 16), albedo, pbr, m, uv, lod, litLum, shadowLum);
 					pbrHit = pbr;
 				}
 			}

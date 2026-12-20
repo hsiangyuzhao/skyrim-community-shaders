@@ -260,10 +260,10 @@
 				continue;
 			}
 		}
-		// (53ai) kVisNearRelease: a hit nearer than kVisNearReleaseT on the same sheet of the surface (its smooth normal within
+		// (53ai) kVisNearRelease: a hit nearer than kRoNearReleaseT on the same sheet of the surface (its smooth normal within
 		// acos(kVisNearReleaseCos) of the receiver's: a neighbouring facet or a coincident seam), the smooth surface facing the sample.
 		// A fold (the blocker facing the receiver: under the breasts, the jaw over the neck) keeps blocking.
-		[branch] if (nearRelease && t < kVisNearReleaseT)
+		[branch] if (nearRelease && t < kRoNearReleaseT)
 		{
 			float3 nh;
 			if (VisSmoothNormalAt(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), nh) &&
@@ -275,7 +275,7 @@
 		// (53ay) kVisAyExit: an entry (or a hit whose side is unknown) blocks; an exit blocks past the facet scale, inside it it is the own sheet.
 		[branch] if (exitRule)
 		{
-			if (!side || front == outerFront || t >= kVisNearReleaseT) {
+			if (!side || front == outerFront || t >= kRoNearReleaseT) {
 				DBG_CAND(q, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);
 				q.CommitNonOpaqueTriangleHit();
 				if (!closest)
@@ -648,7 +648,7 @@
 		return 1.0;
 #	elif RL_PART == RL_P_AFTER_TRACE
 	RL_COVER_EVENT(10u, 0u);
-	const float charTMin = C.Extra.x;
+	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
 	bool enteredSelf = false;  // an outer-side hit on the own character before the TMin
 	float innerT = tMax + 1.0; // the nearest own inner-side hit in [tStart, tMax]
 #if defined(RT_ALPHA)
@@ -661,7 +661,7 @@
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
 		[branch] if (g_aoRules)
 		{
-			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
 				continue;
 		}
 		const float t = q.CandidateTriangleRayT();
@@ -738,7 +738,7 @@
 	bool complete = true;
 #	elif RL_PART == RL_P_AFTER_TRACE
 	RL_COVER_EVENT(11u, 0u);
-	const float charTMin = C.Extra.x;
+	const float charTMin = RayOriginOldCharTMin(C.Extra.x);  // (A2) RayOriginTable.hlsli: AO's character TMin (its C.Extra.x)
 	bool enteredSelf = false;
 	float innerT = tMax + 1.0;
 #if defined(RT_ALPHA)
@@ -749,7 +749,7 @@
 		// (R1) The receiving triangle by its id; every other hit blocks, entry or exit.
 		[branch] if (g_aoRules)
 		{
-			if (q.CandidateInstanceIndex() == g_aoRecv.x && q.CandidateGeometryIndex() == g_aoRecv.y && q.CandidatePrimitiveIndex() == g_aoRecv.z)
+			if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
 				continue;
 		}
 		const float t = q.CandidateTriangleRayT();
@@ -953,7 +953,7 @@
 		{
 			const float3 nf = dot(g_visFlatN, dir) > 0.0 ? -g_visFlatN : g_visFlatN;
 			io_r.ns = nf;
-			io_r.origin = origin + dir * q.CommittedRayT() + nf * kBodySmoothEps;
+			io_r.origin = RayOriginProbeHit(origin + dir * q.CommittedRayT(), nf, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 			io_r.smooth = 2u;
 		}
 	}
@@ -1034,7 +1034,7 @@
 		if (!VisTexcoordAt(bestId, io_r.prim, bestBary, g_visRecvUv, g_visRecvTexel))
 			g_visRecvUv = float2(-1.0e6, -1.0e6);
 #endif
-		io_r.origin = hitP;
+		io_r.origin = hitP;  // (A2) a recorded hit (the receiver found), not a ray start: the start is made from it by RayOriginCard / ReceiverStart
 		io_r.ns = flatN;
 		return true;
 	}
@@ -1044,13 +1044,13 @@
 	{
 		const float3 lift = lifted - ns * kBodySmoothEps - hitP;
 		const float liftLen = length(lift);
-		io_r.origin = hitP + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0) + ns * a_err;
+		io_r.origin = RayOriginProbeHit(hitP + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0), ns, a_err);  // (A2) RayOriginTable.hlsli
 		io_r.ns = ns;
 		io_r.smooth = 1u;
 	}
 	else
 	{
-		io_r.origin = hitP + flatN * a_err;
+		io_r.origin = RayOriginProbeHit(hitP, flatN, a_err);  // (A2) RayOrigin.hlsli
 		io_r.ns = flatN;
 		io_r.smooth = 2u;
 	}
@@ -1088,7 +1088,7 @@
 		}
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
-		[branch] if (blocks && own && nearRelease && t < kVisNearReleaseT)
+		[branch] if (blocks && own && nearRelease && t < kRoNearReleaseT)
 		{
 			// SC51 (53ai): the receiver's own sheet within the facet scale; settled by the reference (spec-r1-r2 section 7.5).
 			float3 nh;
@@ -1183,7 +1183,7 @@
 	o_tHit = q.CommittedRayT();
 	return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 #	endif
-#elif RL_FILTER == RL_F_AO_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl)
+#elif RL_FILTER == RL_F_FLAT_RECEIVER  // (R1) ReceiverProbe (TraceAOCS.hlsl); (A2) ReflectReceiverProbe (TraceReflectCS.hlsl): the probe without surface records
 #	if RL_PART == RL_P_PROLOGUE
 	o_owner = 0u;
 	o_front = true;
@@ -1193,7 +1193,7 @@
 	float bestT = 0.0;
 #	elif RL_PART == RL_P_BODY
 		const float t = q.CandidateTriangleRayT();
-		if (abs(t - kSelfProbe) >= best)
+		if (abs(t - kRoProbeReach) >= best)
 			continue;
 		const uint id = q.CandidateInstanceID();
 		bool drawn = id == 0u;
@@ -1205,12 +1205,12 @@
 #endif
 		if (!drawn)
 			continue;
-		best = abs(t - kSelfProbe);
+		best = abs(t - kRoProbeReach);
 		bestT = t;
 		o_owner = q.CandidateInstanceContributionToHitGroupIndex();
 		o_front = q.CandidateTriangleFrontFace();
-		g_aoRecv = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-		g_aoRecvCard = id != 0u;
+		g_roRecvId = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
+		g_roRecvCard = id != 0u;
 #	elif RL_PART == RL_P_EPILOGUE
 	o_hit = origin + dir * bestT;
 	return best < 1e30;

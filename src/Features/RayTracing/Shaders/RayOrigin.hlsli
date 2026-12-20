@@ -1,47 +1,14 @@
 #ifndef RAY_ORIGIN_HLSLI
 #define RAY_ORIGIN_HLSLI
-// (R1, specs\spec-r1-r2.md section 2.1) RayOrigin: the one ray start of the new rules. A ray starts on the surface, moved off it by the BOUND of the
-// position's floating-point error along the geometric normal (Waechter & Binder, "A Fast and Robust Method for Avoiding Self-Intersection", RTG ch. 6;
-// the variant of RTX Remix: along the geometric normal, the error summed over the transforms). No tuned bias, no TMin, no grazing term.
-//
-// The new rules' bits of the rules word (Params.y >> 10 of the sun, point and hair traces; RayTracing.h RulesWord). 0 - 6 are the old rules', 7 - 9 the replay's.
-static const uint kRulesRayStart = 1u << 10u;   // R1
-static const uint kRulesCharTable = 1u << 11u;  // R2 (set only with R1)
-static const uint kRulesCarried = 1u << 12u;    // R2: this frame's scene holds the carried groups (hands, held items); old recordings do not
-static const uint kRulesMarks = 1u << 13u;      // DepthMask's two low bits are this frame's skin and actor marks (else depth bits: never read them)
-// A character pixel (marked) where the receiver probe finds no traced surface: the traced mesh is another pose or level of the drawn one. Ray start bias by
-// the known mismatch of the casting mesh (Call of Duty: Modern Warfare's per-caster tBias): the old character TMin. Only for those pixels.
-static const float kMismatchTMin = 6.0;
-
-// The float spacing of the world coordinates (|x| up to 262144 units): the rasteriser's and the ray tracer's object transforms each round once.
-static const float kRoWorldUlp = 1.0 / 64.0;
-// The traversal's rounding: 256 ULP of the position's magnitude (RTG ch. 6 intScale).
-static const float kRoTraversal = 256.0 / 8388608.0;
-// The reconstruction from depth. Device depth is linear in 1 / r along a pixel's ray, so a depth step s moves the point by r^2 / rNear x s (rNear: the
-// point at device depth 0). Four steps of 2^-24: the stored depth, the NDC coordinate, two matrix rows.
-static const float kRoDepthSteps = 4.0 / 16777216.0;
-
-// This pixel's bounds, set once in a kernel's main under the new rules.
-static float g_roDepthErr = 0.0;
-static float g_roTracedErr = 0.0;
-
-/// The position error of a point the ray tracer found itself (a hit): a_path = the length of the path to it.
-float RayOriginTracedError(float a_path)
-{
-	return kRoWorldUlp + kRoTraversal * a_path;
-}
-
-/// The position error of a point reconstructed from the depth buffer: a_r its distance from the camera, a_rNear that of its pixel's ray at device depth 0.
-float RayOriginDepthError(float a_r, float a_rNear)
-{
-	return RayOriginTracedError(a_r) + a_r * a_r / max(a_rNear, 1e-3) * kRoDepthSteps;
-}
-
+// (A2) Part 1, the receiver table (RayOriginTable.hlsli); part 2 below: the restart queries and the world smooth start.
+#include "RayOriginTable.hlsli"
+// (A2) The one depth-reconstructed normal (shared with the D3D11 passes; by its path in the source tree). Macros only.
+#include "../../../../package/Shaders/Common/SurfaceNormal.hlsli"
 // The traced surface of a WORLD pixel. Where the drawn and the traced surface differ by more than the error bound (a swaying plant's pose; a leaf card,
 // whose one-pixel depth normal is a neighbour's), the surface would shadow itself. So a ray that is blocked close to its start starts again as a
 // character pixel's does: at the traced surface's own point, with that surface (and a coincident twin card) behind the start. Every other triangle
 // blocks, however near. Looked up once per pixel, only for such rays.
-static const float kOwnTolerance = 0.75;  // Visibility.hlsli kBodyOnTolBase: the raster / ray tracing mismatch of animated geometry
+// (A2) The own-surface reach is the receiver's mesh tolerance, kRoMeshTolerance (one constant; PointLightShadows.hlsli kOwnTolerance is Lighting's hair-entry match, another quantity).
 static float3 g_ownP = 0.0;               // the pixel's surface point (camera-relative), set with g_roDepthErr
 static float3 g_ownN = 0.0;               // its geometric normal
 static uint g_ownState = 0u;              // bits 0 - 1: 0 not looked up, 1 found, 2 none; (D9-56) bit 2 kOwnFront, bit 3 kOwnCut
@@ -104,14 +71,8 @@ float RoSheetGap(uint a_byte)
 // smooth surface is its plane: the shadow stays).
 #if defined(RO_WORLD_SURF)
 // The includer declares ByteAddressBuffer WorldSurf (the records) and WorldSurfIndex (one uint per TLAS instance: block + 1, 0 = none).
-float3 RoOctDecode(uint p)
-{
-	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
-	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
-	const float t = max(-n.z, 0.0);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format), included here where RoOctDecode stood.
+#include "../../../../package/Shaders/Common/OctNormal.hlsli"
 /// 0: no record (a flat triangle, no normals): the caller's rules decide. 1: the smooth surface faces away too: the shadow stays. 2: restart from
 /// o_origin, with o_skip the own plane's crossing window on the ray (x <= 0: no first segment, y <= 0: no crossing, one trace).
 uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3 a_dir, out float3 o_origin, out float2 o_skip)
@@ -134,16 +95,16 @@ uint RoSmoothStart(uint3 a_id, float2 a_bary, float3x4 a_o2w, float3 a_p, float3
 	const uint3 ew = WorldSurf.Load3(rec + 16u);
 	const float3x3 r = (float3x3)a_o2w;
 	const float s = length(mul(r, float3(1.0, 0.0, 0.0)));  // the instance's (uniform) scale: the heights are in object units
-	const float3 n0 = normalize(mul(r, RoOctDecode(nw.x))), n1 = normalize(mul(r, RoOctDecode(nw.y))), n2 = normalize(mul(r, RoOctDecode(nw.z)));
-	float3 nf = normalize(mul(r, RoOctDecode(nw.w)));
+	const float3 n0 = normalize(mul(r, OctDecodeSnorm16(nw.x))), n1 = normalize(mul(r, OctDecodeSnorm16(nw.y))), n2 = normalize(mul(r, OctDecodeSnorm16(nw.z)));
+	float3 nf = normalize(mul(r, OctDecodeSnorm16(nw.w)));
 	nf = dot(nf, a_p) > 0.0 ? -nf : nf;  // the side it is seen from (camera-relative positions): the offset goes there (Waechter & Binder)
 	const float3 b = float3(1.0 - a_bary.x - a_bary.y, a_bary.x, a_bary.y);
 	const float3 ns = normalize(b.x * n0 + b.y * n1 + b.z * n2);
 	if (dot(ns, a_dir) <= 0.0)
 		return 1u;  // the smooth surface faces away too: its own shadow
 	const float2 e0 = f16tof32(uint2(ew.x, ew.x >> 16u)), e1 = f16tof32(uint2(ew.y, ew.y >> 16u)), e2 = f16tof32(uint2(ew.z, ew.z >> 16u));
-	const float h0 = s * (b.y * e0.x + b.z * e0.y), h1 = s * (b.x * e1.x + b.z * e1.y), h2 = s * (b.x * e2.x + b.y * e2.y);
-	const float3 lifted = a_p - (b.x * min(0.0, h0) * n0 + b.y * min(0.0, h1) * n1 + b.z * min(0.0, h2) * n2);
+	RAY_ORIGIN_SMOOTH_HEIGHTS(h0, h1, h2, b.x, b.y, b.z, e0, e1, e2);  // (A2) the one smooth start (RayOriginTable.hlsli)
+	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_p, b.x, b.y, b.z, n0, n1, n2, s * h0, s * h1, s * h2);
 	o_origin = lifted + nf * g_roTracedErr;
 	const float dn = dot(a_dir, nf);
 	[branch] if (dn < 0.0)
@@ -169,7 +130,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 {
 	o_origin = g_ownP;
 	o_skip = 0.0;
-	const float tol = kOwnTolerance + g_roDepthErr;
+	const float tol = RayOriginReceiverTolerance(0.0, true);  // (A2) the receiver tolerance row (character table: mesh mismatch + depth error)
 	const bool nearStart = a_t < 8.0 * tol;  // the own plane is tol away: farther only for rays within 7 degrees of it
 	// (fix54m F4) The smooth start's cases are grazing by nature (a facet turned slightly away from the light: the start's own plane is met at
 	// tol / |cos|): with the switch on, blocks up to kRoSmoothReach x tol (about 1 degree) are looked up too, for RoSmoothStart only.
@@ -181,7 +142,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 		g_ownState = 2u;
 		RayDesc ray;
 		ray.Direction = normalize(g_ownP);
-		ray.Origin = g_ownP - ray.Direction * tol;
+		ray.Origin = RayOriginAlong(g_ownP, -ray.Direction, tol);  // (A2) the table's row: tol back along the ray
 		ray.TMin = 0.0;
 		ray.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
@@ -220,7 +181,7 @@ bool WorldRestart(float3 dir, float a_t, uint a_mask, out float3 o_origin, out f
 	{
 		RayDesc through;
 		through.Direction = dir;
-		through.Origin = ownPoint - dir * tol;
+		through.Origin = RayOriginAlong(ownPoint, -dir, tol);  // (A2) the table's row: tol back along the ray
 		through.TMin = 0.0;
 		through.TMax = 2.0 * tol;
 		RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;

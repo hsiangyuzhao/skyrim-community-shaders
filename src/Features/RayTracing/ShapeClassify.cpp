@@ -59,7 +59,7 @@ namespace RayTracingShapeClass
 
 	int LegacyHairKind(const CharacterFacts& a_facts)
 	{
-		if (a_facts.materialFeature == kFeatureHairTint)
+		if (IsHairMaterial(a_facts.materialFeature))  // (A2) the one material class
 			return 1;
 		if (ContainsHair(a_facts.name.c_str()))
 			return 2;
@@ -123,10 +123,8 @@ namespace RayTracingShapeClass
 		}
 		if (has("hand") && !has("glove") && !has("gauntlet"))
 			return kPartHands;
-		if (a_facts.materialFeature == kFeatureFaceGenRGBTint)
-			return kPartBody;
-		if (a_facts.materialFeature == kFeatureFaceGen)
-			return kPartHead;
+		if (IsSkinMaterial(a_facts.materialFeature))  // (A2) the one skin class: a tinted body (RGB tint) or a FaceGen head
+			return a_facts.materialFeature == kFeatureFaceGenRGBTint ? kPartBody : kPartHead;
 		if (has("body") && !has("armor") && !has("armour") && !has("cloth"))
 			return kPartBody;
 		return kPartClothing;
@@ -210,7 +208,7 @@ namespace RayTracingShapeClass
 		if (a_facts.materialAlpha <= 1.0f / 255.0f)
 			return set(DataClass::Helper, Rule::C0, Confidence::High);
 		// C1: the hair-tint material (what the game's and Community Shaders' hair shading key on).
-		if (a_facts.materialFeature == kFeatureHairTint)
+		if (IsHairMaterial(a_facts.materialFeature))  // (A2)
 			return set(DataClass::Hair, Rule::C1, Confidence::High);
 		// C2 - C4 read the head-part type first: without it nothing below can be decided in order.
 		const int headPartType = DataHeadPartType(a_facts);
@@ -220,8 +218,7 @@ namespace RayTracingShapeClass
 			return set(DataClass::Hair, Rule::C2, Confidence::High);
 		if (headPartType == kHeadEyes || headPartType == kHeadEyebrows || headPartType == kHeadFacialHair || headPartType == kHeadMisc)
 			return set(DataClass::FaceDetail, Rule::C3, Confidence::Medium);  // D7: record-only class; kMisc covers mouth, teeth and lashes [I]
-		if (headPartType == kHeadFace || headPartType == kHeadScar || a_facts.materialFeature == kFeatureFaceGen ||
-			a_facts.materialFeature == kFeatureFaceGenRGBTint)
+		if (headPartType == kHeadFace || headPartType == kHeadScar || IsSkinMaterial(a_facts.materialFeature))  // (A2)
 			return set(DataClass::Body, Rule::C4, Confidence::High);
 		if (a_facts.bipedSlot == kNotCaptured)
 			return set(DataClass::Undetermined, Rule::UBiped, Confidence::Undetermined);
@@ -267,9 +264,23 @@ namespace RayTracingShapeClass
 		set(DataClass::WorldOpaque, Rule::W5, Confidence::High);
 	}
 
+	TwinTest HairTwinTest(std::uint32_t a_verticesA, std::uint32_t a_trianglesA, std::uint32_t a_bonesA, std::uint32_t a_verticesB, std::uint32_t a_trianglesB,
+		std::uint32_t a_bonesB, bool a_sameBones, const float* a_samplesA, const float* a_samplesB, std::size_t a_floats, bool a_samplesValid)
+	{
+		if (a_verticesA != a_verticesB || a_trianglesA != a_trianglesB || a_bonesA != a_bonesB)
+			return TwinTest::DifferentShape;
+		if (!a_sameBones)
+			return TwinTest::DifferentBones;
+		if (!a_samplesValid)
+			return TwinTest::DifferentSamples;
+		for (std::size_t k = 0; k < a_floats; ++k)
+			if (!(std::abs(a_samplesA[k] - a_samplesB[k]) <= kTwinEpsilon))
+				return TwinTest::DifferentSamples;
+		return TwinTest::Twins;
+	}
+
 	std::vector<TwinPair> FindHairTwins(const std::vector<TwinFacts>& a_shapes)
 	{
-		static constexpr float kTwinEpsilon = 1.0e-3f;  // the Backend's per-frame rule (DetectHairTwins)
 		std::vector<TwinPair> pairs;
 		std::vector<std::uint8_t> dropped(a_shapes.size(), 0);
 		for (std::size_t i = 0; i < a_shapes.size(); ++i) {
@@ -280,12 +291,9 @@ namespace RayTracingShapeClass
 				const auto& b = a_shapes[j];
 				if (!b.hairPart || !b.cutout || !b.samplesValid)
 					continue;
-				if (a.vertices != b.vertices || a.triangles != b.triangles || a.bones != b.bones || a.boneNodes != b.boneNodes)
-					continue;
-				bool same = true;
-				for (std::size_t k = 0; k < kTwinSamples * 3 && same; ++k)
-					same = std::abs(a.samples[k] - b.samples[k]) <= kTwinEpsilon;
-				if (!same)
+				// (A2) the one hair-twin test; the bones are the capture's node lists
+				if (HairTwinTest(a.vertices, a.triangles, a.bones, b.vertices, b.triangles, b.bones, a.boneNodes == b.boneNodes, a.samples, b.samples, kTwinSamples * 3, true) !=
+					TwinTest::Twins)
 					continue;
 				// The dropped copy: the higher raster threshold, else the later capture.
 				const bool dropA = a.threshold != b.threshold ? a.threshold > b.threshold : a.captureOrder > b.captureOrder;

@@ -108,6 +108,9 @@ float2 OctEncode(float3 n)
 	return e;
 }
 
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing A2NewPathTwin: latched with Visibility Rules New): Common/OctNormal.hlsli
+#	include "Common/OctNormal.hlsli"
+#else  // the old-rule variant: the former decoder (its own rounding of the unfold; spec-r1-r2 A13), deleted with the old arm
 float3 OctDecode(float2 e)
 {
 	float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
@@ -115,6 +118,7 @@ float3 OctDecode(float2 e)
 		n.xy = (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
 	return normalize(n);
 }
+#endif
 
 uint PackGeometry(float a_z, float3 a_n)
 {
@@ -125,7 +129,11 @@ uint PackGeometry(float a_z, float3 a_n)
 void UnpackGeometry(uint a_packed, out float o_z, out float3 o_n)
 {
 	o_z = f16tof32(a_packed & 0xFFFFu);
+#if defined(RT_NEW_PATH)
+	o_n = OctDecodeUnorm8(a_packed >> 16);  // (A2) 2 x 8-bit unorm in bits 16 - 31
+#else
 	o_n = OctDecode(float2((a_packed >> 16) & 0xFFu, a_packed >> 24) / 255.0 * 2.0 - 1.0);
+#endif
 }
 
 // TraceAOCS' lattice: does pixel a_p carry this frame's far sample?

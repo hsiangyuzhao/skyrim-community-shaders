@@ -110,7 +110,7 @@ static const uint kFlagSelfFix = 256u;    // (47h) RTAO: Character Self-Occlusio
 static const uint kFlagSmoothNormals = 512u;  // (47j) RTAO: Smooth Normals (see main)
 static const uint kFlagSmoothNormals2 = 1024u;  // (47k) RTAO: Smooth Normals v2 (with kFlagSmoothNormals): offsets along Ns, projection
 static const uint kFlagDynamic = 2048u;         // (47n) RTAO: Tight History Near Moving Things (see the top)
-static const uint kMovingKey = 0x800000u;       // (47n) Backend kMovingInstanceKey: a scene instance that moved since last frame
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kFlagQuarterFar = 4096u;      // (47q) two scales: the far part on one pixel of each 2x2, rotating every frame
 static const uint kFlagBent = 8192u;            // (49a) RT Specular Occlusion: write the bent normal (AOBentOut, see main)
 // (50p) Capture RTAO Frames (only while a capture records this frame; never otherwise): AOBentOut holds the long ray's blocker instead of
@@ -147,27 +147,22 @@ static const uint kFlagRoTrust = 0x800000u;
 static const uint kSheerStrengthShift = 24u;
 #include "RayOrigin.hlsli"
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
+#if RO_NEW_PATH
+#	include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeHalf2 (the smooth normals)
+#endif
 static const uint kAoKeys = 0x7FFFFFu;   // (R2) an instance key without the carried group bit (Visibility.hlsli kCarriedKey)
 static bool g_aoRules = false;           // kFlagRayStart
-static uint3 g_aoRecv = 0xFFFFFFFFu;     // the receiving triangle (instance, geometry, primitive)
-static bool g_aoRecvCard = false;        // it is a cut-out (hair, lace)
 // A cut-out of the receiving character within the old near range of a cut-out receiver: its twin and layers, R3's (spec-r1-r2 A12).
-#define AO_OWN_CARD(q, t) (g_aoRules && g_aoRecvCard && t < C.Extra.x && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
+#define AO_OWN_CARD(q, t) (g_aoRules && g_roRecvCard && t < RayOriginCardNearRange(C.Extra.x) && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u)
 static float3 g_aoCharShift = 0.0;        // the character ray's start less the scene ray's (a character pixel: the traced mesh's point)
 static float g_aoCharTMin = 0.0;         // kMismatchTMin on a marked character pixel the probe misses
 static uint g_aoCharMask = 0x06u;        // the character ray's mask (view model: the other actors)
 static const uint kMaxDetailRays = 4u;
-static const float kSelfProbe = 4.0;          // (47h) CharacterAt: the probe reaches this far to either side of the pixel (units)
-static const float kSelfGrazeOffset = 1.5;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
-static const uint kSceneMask = 0x01u;
-static const uint kCharacterMasks = 0x06u;
-static const float kFirstPersonNear = 96.0;
+static const float kSelfProbe = kRoProbeReach; // (47h, A2: RayOrigin.hlsli) CharacterAt: the probe reaches this far to either side of the pixel (units)
+static const float kSelfGrazeOffset = kRoOldAoGraze;    // (47h) extra ray start offset at a character pixel for a ray along the surface (units)
 
 #if defined(RT_ALPHA)
-static const uint kAlphaTextureSlots = 4096u;   // Backend::kAlphaTextureSlots
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;   // per ray; past it the ray counts as blocked (bounded cost)
-static const float kAlphaTextureWorld = 128.0;  // assumed world size of one texture repeat (mip estimate only)
 
 struct AlphaInfo
 {
@@ -201,7 +196,7 @@ SamplerState AlphaSampler : register(s0);
 static bool g_aoSheer = false;
 static float g_aoSheerStrength = 0.0;
 static float g_aoSheerT = 1.0;
-#	define AO_OWN_SHEER(q, id) (g_aoSheer && !g_aoRecvCard && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u && (AlphaInfos[(id) - 1u].Flags & 5u) == 4u)
+#	define AO_OWN_SHEER(q, id) (g_aoSheer && !g_roRecvCard && ((q.CandidateInstanceContributionToHitGroupIndex() ^ self.owner) & kAoKeys) == 0u && (AlphaInfos[(id) - 1u].Flags & 5u) == 4u)
 float AoSheerTransmit(uint a_id, uint a_prim, float2 a_bary, float a_footprint)
 {
 	float alpha;
@@ -339,7 +334,7 @@ SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 	s.outerFront = true;
 	// Along the view ray from the camera side first (the surface the camera sees), else along the normal (silhouettes, where the
 	// traced mesh is off the drawn one sideways).
-	if (ProbeCharacter(P + V * kSelfProbe, -V, s.owner, s.outerFront) || ProbeCharacter(P + N * kSelfProbe, -N, s.owner, s.outerFront))
+	if (ProbeCharacter(RayOriginAlong(P, V, kSelfProbe), -V, s.owner, s.outerFront) || ProbeCharacter(RayOriginAlong(P, N, kSelfProbe), -N, s.owner, s.outerFront))
 		s.valid = true;
 	return s;
 }
@@ -347,7 +342,7 @@ SelfInfo CharacterAt(float3 P, float3 V, float3 N)
 // (R1) The receiver probe (Visibility.hlsli ReceiverProbe without the surface records): of the character surfaces within a_tol of the pixel, the
 // one nearest to it, cut-outs where their alpha test keeps them.
 #define RL_ROW kChar
-#define RL_FILTER RL_F_AO_RECEIVER
+#define RL_FILTER RL_F_FLAT_RECEIVER
 #define RL_SIGNATURE bool ReceiverProbe(float3 origin, float3 dir, float a_tol, float a_footprint, out uint o_owner, out bool o_front, out float3 o_hit)
 #define RL_ORIGIN origin
 #define RL_DIR dir
@@ -418,7 +413,7 @@ float Segment(float3 origin, float3 dir, float tMin, float tMax, float footprint
 	}
 	[branch] if (v > 0.0 && characters && (SphereOnSegment(origin, dir, tMax, C.Spheres[0]) || SphereOnSegment(origin, dir, tMax, C.Spheres[1])))
 	{
-		const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
+		const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
 		float tCharacter;
 		bool unused = false;
 		bool own = false;  // (53c)
@@ -509,6 +504,10 @@ uint2 SwizzledGroup(uint2 a_group)
 			const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 			const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 			const float dl = abs(DepthMask[pl]), dr = abs(DepthMask[pr]), du = abs(DepthMask[pu]), dd = abs(DepthMask[pd]);
+#if RO_NEW_PATH
+			const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
+			const float3 N = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAt(pl, dl), PositionAt(pr, dr), PositionAt(pu, du), PositionAt(pd, dd), V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule production variants: the former lines (spec-r1-r2 A13), deleted with the old arm
 			const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAt(pl, dl) : PositionAt(pr, dr) - P;
 			const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAt(pu, du) : PositionAt(pd, dd) - P;
 			const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
@@ -517,6 +516,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			N = nLen > 1e-12 ? N / nLen : V;
 			if (dot(N, V) < 0.0)
 				N = -N;
+#endif
 
 			// Cosine-weighted direction (noise changes every frame; the D3D11 filter averages it).
 			const uint frame = uint(C.Params.x);
@@ -570,6 +570,16 @@ uint2 SwizzledGroup(uint2 a_group)
 			[branch] if (smoothOn)
 			{
 				const uint packed = asuint(AONormals[p]);
+#if RO_NEW_PATH  // (A2) Common/OctNormal.hlsli OctDecodeHalf2 (0 where none)
+				const float3 s = OctDecodeHalf2(packed);
+				[branch] if (any(s != 0.0))
+				{
+					const float keep = smoothstep(0.1, 0.3, dot(s, N));
+					const float3 b = lerp(N, s, keep);
+					const float bl = length(b);
+					Ns = bl > 1e-4 ? b / bl : N;
+				}
+#else  // the old-rule production variants: the former copy (spec-r1-r2 A13), deleted with the old arm
 				[branch] if (packed != 0u)
 				{
 					const float2 e = (f16tof32(uint2(packed >> 16, packed & 0xFFFFu)) - 0.5) * 4.0;
@@ -586,6 +596,7 @@ uint2 SwizzledGroup(uint2 a_group)
 						Ns = bl > 1e-4 ? b / bl : N;
 					}
 				}
+#endif
 			}
 			const float3 helper = abs(Ns.z) < 0.999 ? float3(0, 0, 1) : float3(1, 0, 0);
 			const float3 T = normalize(cross(helper, Ns));
@@ -593,7 +604,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			const float3 dir = AboveNg(CosineDirection(float2(u1, u2), T, B, Ns), N, smoothOn);
 
 			const float rayLength = C.Params.z;
-			const float bias = C.Fade.z + C.Fade.w * dist;
+			const float bias = RayOriginOldBias(C.Fade.z, C.Fade.w, dist);  // (A2) RayOriginTable.hlsli: AO's old offset (its C.Fade.z + w per unit)
 			const float footprint = dist * 2.0 * C.RenderSize.w;  // about a pixel's size there (alpha mip choice)
 			const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
@@ -605,7 +616,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			g_aoSheerStrength = float(flags >> kSheerStrengthShift) * (1.0 / 255.0);
 #	endif
 #endif
-						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kFirstPersonNear));
+						const bool characters = (flags & kFlagCharacters) && (charTable || !(firstPerson && dist < kRoFirstPersonNear));
 			// (47h) Character Self-Occlusion Fix (always, 47n): is this pixel a character (only inside the character bounds)?
 			SelfInfo self;
 			self.valid = false;
@@ -622,7 +633,7 @@ uint2 SwizzledGroup(uint2 a_group)
 			// (R1) The start on the surface itself: the traced mesh's point on a character, else the pixel moved by the depth error along Ng (the
 			// directions never go below that plane, AboveNg).
 			const float depthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-			const float3 startNew = P + N * depthErr;
+			const float3 startNew = RayOriginScene(P, N, depthErr);  // (A2) RayOrigin.hlsli
 			g_ownP = P;
 			g_ownN = N;
 			g_roDepthErr = depthErr;
@@ -635,24 +646,36 @@ uint2 SwizzledGroup(uint2 a_group)
 				[branch] if (PointInSphere(P, C.Spheres[0]) || PointInSphere(P, C.Spheres[1]))
 				{
 					const float err = RayOriginTracedError(dist);
-					const float tol = charTable ? 0.75 + depthErr : min(0.75 + 0.002 * dist, 1.75);  // Visibility.hlsli ReceiverAt
+#if defined(RT_NEW_RULES)
+					const float tol = RayOriginReceiverTolerance(dist, charTable);  // (A2) RayOrigin.hlsli, as Visibility.hlsli ReceiverAt
+#else  // dead in the old variants (g_aoRules folds to false); the literal keeps their DXIL byte-identical (spec-r1-r2 A13)
+					const float tol = charTable ? 0.75 + depthErr : min(0.75 + 0.002 * dist, 1.75);
+#endif
 					float3 hit = 0.0;
-					self.valid = ReceiverProbe(P + V * kSelfProbe, -V, tol, footprint, self.owner, self.outerFront, hit) ||
-					             ReceiverProbe(P + N * kSelfProbe, -N, tol, footprint, self.owner, self.outerFront, hit);
+					self.valid = ReceiverProbe(RayOriginAlong(P, V, kSelfProbe), -V, tol, footprint, self.owner, self.outerFront, hit) ||
+					             ReceiverProbe(RayOriginAlong(P, N, kSelfProbe), -N, tol, footprint, self.owner, self.outerFront, hit);
 					if (self.valid)
+#if defined(RT_NEW_RULES)
+						g_aoCharShift = RayOriginProbeHit(hit, N, err) - startNew;  // (A2) RayOrigin.hlsli: the flat start
+#else
 						g_aoCharShift = hit + N * err - startNew;
+#endif
 					else if (marked)
+#if defined(RT_NEW_RULES)
+						g_aoCharTMin = RayOriginCharTMin(kRoRecvMissed);  // (A2) RayOrigin.hlsli
+#else
 						g_aoCharTMin = kMismatchTMin;
+#endif
 				}
-				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kFirstPersonNear;
+				const bool viewModel = firstPerson && charTable && !self.valid && marked && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
 				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
 			}
 			// The ray start: the 47g offset along the normal ((47k) the smooth one; Ns = N without data); (47h) at a character pixel up
 			// to kSelfGrazeOffset more for a grazing ray.
 			const float3 Noff = Ns;
-			const float3 origin = g_aoRules ? startNew : P + Noff * bias;
-			const float3 origin0 = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
-			const float charTMin = g_aoRules ? g_aoCharTMin : C.Extra.x;  // (R1)
+			const float3 origin = g_aoRules ? startNew : RayOriginAlong(P, Noff, bias);  // (A2) RayOriginTable.hlsli (the old rules' offset)
+			const float3 origin0 = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dir)))) : origin;
+			const float charTMin = g_aoRules ? g_aoCharTMin : RayOriginOldCharTMin(C.Extra.x);  // (R1; A2 RayOriginTable.hlsli: the old rules' row)
 			// (46t) Two scales (always, 47n): the long direction's near and (where that is open) far segment, more near-only directions.
 			const float shortLength = clamp(C.Extra.y, 1.0, rayLength);
 			// (50q) The lattice test (quad / farHere) is above the noise now.
@@ -744,7 +767,7 @@ uint2 SwizzledGroup(uint2 a_group)
 				// Offsets of the R2 sequence: the extra directions stay well spread around the first one.
 				const float2 u = frac(float2(u1, u2) + float(i) * float2(0.7548776662, 0.5698402910));
 				const float3 dirExtra = AboveNg(CosineDirection(u, T, B, Ns), N, smoothOn);
-				const float3 originExtra = (self.valid && !g_aoRules) ? P + Noff * (bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;
+				const float3 originExtra = (self.valid && !g_aoRules) ? RayOriginAlong(P, Noff, bias + kSelfGrazeOffset * (1.0 - abs(dot(Noff, dirExtra)))) : origin;  // (A2) RayOriginTable.hlsli
 				float tExtra;
 				const float openExtra = Segment(originExtra, dirExtra, 0.0, shortLength, footprint, flags, characters, self, rays, tExtra, dynNear);
 				nearSum += openExtra;

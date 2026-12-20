@@ -342,6 +342,7 @@ void RayTracing::PrecompileAllVariants()
 				defines.emplace_back(std::string(a_defines.substr(start, end - start)), std::string());
 			start = end + 1;
 		}
+		globals::features::rayTracing.A2NewPathDefines(path.c_str(), defines);  // (A2) a depth-normal twin: the same list its getter compiles
 		Util::PrecompileShaderVariant(path.c_str(), defines, a_target, a_entry);
 	};
 	for (const auto& row : Prewarm::kRows) {

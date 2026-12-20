@@ -24,6 +24,9 @@
 #if defined(HR_ONE_RULE)
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test (HR_ONE_RULE build)
 #endif
+#if defined(RT_NEW_PATH)  // (A2) the new-path twin (RayTracing GetShader: launch-latched with Visibility Rules New)
+#	include "Common/SurfaceNormal.hlsli"
+#endif
 
 cbuffer AONormalCB : register(b0)
 {
@@ -199,6 +202,12 @@ bool RingNormal(int2 q, int2 maxP, out float3 o_pos, out float3 o_normal)
 		return false;
 	const float dx = Depth[qc + int2(1, 0)], dy = Depth[qc + int2(0, 1)];
 	o_pos = PositionAtPixel(qc, d0);
+#if defined(RT_NEW_PATH)
+	// (A2) Common/SurfaceNormal.hlsli: forward differences, facing the camera, 0 where none.
+	o_normal = RtDepthNormal(o_pos, d0, d0, dx, d0, dy, o_pos, PositionAtPixel(qc + int2(1, 0), dx), o_pos, PositionAtPixel(qc + int2(0, 1), dy), -o_pos,
+		kRtNormalForward | kRtNormalFlip | kRtNormalZero);
+	return any(o_normal != 0.0);
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 	const float3 n = cross(PositionAtPixel(qc + int2(0, 1), dy) - o_pos, PositionAtPixel(qc + int2(1, 0), dx) - o_pos);
 	const float l = length(n);
 	if (!(l > 1e-12))
@@ -207,6 +216,7 @@ bool RingNormal(int2 q, int2 maxP, out float3 o_pos, out float3 o_normal)
 	if (dot(o_normal, -o_pos) < 0.0)
 		o_normal = -o_normal;
 	return true;
+#endif
 }
 
 // (47k) Depth-only smoothed normal: Ng plus a sparse ring (8 at 12 px) of depth normals that lie on the same smooth surface (close to
@@ -269,6 +279,10 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 		const int2 pl = int2(max(p.x - 1, 0), p.y), pr = int2(min(p.x + 1, maxP.x), p.y);
 		const int2 pu = int2(p.x, max(p.y - 1, 0)), pd = int2(p.x, min(p.y + 1, maxP.y));
 		const float dl = Depth[pl], dr = Depth[pr], du = Depth[pu], dd = Depth[pd];
+#if defined(RT_NEW_PATH)
+		const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
+		float3 Ng = RtDepthNormal(P, depth, dl, dr, du, dd, PositionAtPixel(pl, dl), PositionAtPixel(pr, dr), PositionAtPixel(pu, du), PositionAtPixel(pd, dd), V, kRtNormalFlip);  // (A2) Common/SurfaceNormal.hlsli
+#else  // the old-rule variant: the former lines (spec-r1-r2 A13), deleted with the old arm
 		const float3 dx = abs(dl - depth) < abs(dr - depth) ? P - PositionAtPixel(pl, dl) : PositionAtPixel(pr, dr) - P;
 		const float3 dy = abs(du - depth) < abs(dd - depth) ? P - PositionAtPixel(pu, du) : PositionAtPixel(pd, dd) - P;
 		const float3 V = dist > 0.0 ? -P / dist : float3(0, 0, 1);
@@ -277,6 +291,7 @@ float3 RingSmoothedNormal(int2 p, float3 P, float3 Ng, float footprint)
 		Ng = nLen > 1e-12 ? Ng / nLen : V;
 		if (dot(Ng, V) < 0.0)
 			Ng = -Ng;
+#endif
 		// (47k) Tolerances by the pixel's world size over the view angle.
 		const float footprint = length(PositionAt((float2(p) + float2(1.5, 0.5)) * RenderSize.zw, depth, InvViewProj) - P);
 		const float slant = footprint / max(dot(Ng, V), 0.2);

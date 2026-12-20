@@ -1449,7 +1449,7 @@ namespace RayTracingCharacters
 		const char* rawName = a_geometry->name.c_str();
 		classFacts.name = rawName ? rawName : "";
 		classFacts.materialFeature = static_cast<int>(MaterialFeature(lighting));
-		if (classFacts.materialFeature != static_cast<int>(RE::BSShaderMaterial::Feature::kHairTint) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
+		if (!RayTracingShapeClass::IsHairMaterial(classFacts.materialFeature) && !RayTracingShapeClass::ContainsHair(classFacts.name.c_str())) {
 			classFacts.invisibleHelper = InvisibleHelper(lighting);
 			if (!classFacts.invisibleHelper) {
 				char path[512];

@@ -50,10 +50,8 @@ static const uint kFlagCharTable = 4u;  // (R2) characters shadow the lights in 
 // filter (VolumetricFogRTVisibilityCS, same id) and the scattering pass average the one-sample estimate. Off (old arm): the four strongest, as before.
 static const uint kFlagRest = 8u;
 static const uint kRestId = 127u;
-static const uint kSourceNoPlayer = 32u; // TracePointLightsCS
-static const uint kCharacterMasks = 0x06u;
+#include "RayLibConstants.hlsli"  // (A2 r9) the shared kernel constants: one definition each
 static const uint kSunMask = 0xF7u;    // every instance but terrain (TraceShadowsCS RT_SCENE_MASK)
-static const uint kSceneMask = 0x01u;  // every instance but characters (TracePointLightsCS kSceneMask)
 
 #if defined(FOG_LIGHTS)
 struct PLSource
@@ -74,13 +72,6 @@ void CountAdd(uint a_word, uint a_value)
 	if (WaveIsFirstLane() && sum != 0u)
 		FogCount.InterlockedAdd(a_word * 4u, sum);
 }
-static const uint kSourceISL = 1u;
-static const uint kSourceSpot = 8u;
-static const uint kSourceBeam = 16u;
-static const uint kSourceAim = 64u;
-static const uint kSourceRoomBox = 256u;
-static const float kScaledUnitsSq = 0.8 * 70.0 * 70.0;  // InverseSquareLighting SCALED_UNITS_SQ
-static const uint kBeamCull = RAY_FLAG_CULL_FRONT_FACING_TRIANGLES;
 #endif
 
 #if defined(FOG_WATER)
@@ -93,10 +84,7 @@ RWTexture2D<uint4> WaterOwn : register(u3);
 
 #if defined(RT_ALPHA)
 // As TraceShadowsCS RT_ALPHA (same registers and records).
-static const uint kAlphaTextureSlots = 4096u;
-static const uint kAlphaFallbackBit = 0x80000000u;
 static const uint kAlphaCandidateBudget = 8u;  // per ray; past it the ray counts as blocked (the fog is coarse; bounded cost)
-static const float kAlphaTextureWorld = 128.0;
 
 struct AlphaInfo
 {
@@ -147,6 +135,8 @@ SamplerState AlphaSampler : register(s0);
 
 #if defined(FOG_WATER)
 #include "RayOrigin.hlsli"  // (R1) RayOriginDepthError: the water rays' start
+#else
+#include "RayOriginTable.hlsli"  // (A2) the froxel starts' rows (no ray queries)
 #endif
 
 uint HashUint(uint x)
@@ -326,8 +316,8 @@ float ExitDistance(float3 origin, float3 dir)
 			best[at] = r;
 			bestIdx[at] = s + 1u;
 		}
-		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : C.Lights.z;
-		const float3 origin = W + N * start;
+		const float start = (C.Grid.w & kFlagRayStart) != 0u ? RayOriginDepthError(waterDist, rNear) : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
+		const float3 origin = RayOriginScene(W, N, start);
 		const float footprint = max(waterDist * 2.0 * C.RenderSize.w, 1.0);
 		[loop] for (uint k = 0u; k < 4u; ++k)
 		{
@@ -483,8 +473,8 @@ float ExitDistance(float3 origin, float3 dir)
 				const float3 L = target - P;
 				const float len = length(L);
 				const float3 dir = L / max(len, 1e-3);
-				const float start = (C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z;
-				const float3 origin = P + dir * start;
+				const float start = (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z);  // (A2) RayOriginTable rows
+				const float3 origin = RayOriginAlong(P, dir, start);
 				float tMax = len - start - max(asfloat(src.Info.y), 0.0);
 				if (beamLike && interior)
 					tMax = min(tMax, ExitDistance(origin, dir));
@@ -558,7 +548,7 @@ float ExitDistance(float3 origin, float3 dir)
 			sun.L = toSun;
 			sun.dist = C.ToSun.w;
 			ReceiverCtx rc = (ReceiverCtx)0;
-			rc.P = P + toSun * ((C.Grid.w & kFlagRayStart) != 0u ? 0.0 : C.Lights.z);
+			rc.P = RayOriginAlong(P, toSun, (C.Grid.w & kFlagRayStart) != 0u ? kRoAirStart : RayOriginOldOffset(C.Lights.z));  // (A2) RayOriginTable rows
 			rc.receiverClass = kRcFroxel;
 			rc.mask = kSunMask;
 			rc.footprint = footprint;

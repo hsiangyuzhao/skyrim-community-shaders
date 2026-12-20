@@ -23,6 +23,7 @@
 //      uint4 (half2 (e01, e02), half2 (e10, e12), half2 (e20, e21), 0) with eij = dot(p_j - p_i, n_i): the corner tangent-plane heights
 //      Hanika's shading-point offset needs (dot(P - p_i, n_i) = sum_j b_j eij for P = sum_j b_j p_j).
 
+#include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeSnorm16: the one decoder of this format
 cbuffer SkinConstants : register(b0)
 {
 	uint VertexCount;
@@ -47,14 +48,7 @@ uint OctEncode(float3 n)
 	return (uint(q.x) & 0xFFFFu) | ((uint(q.y) & 0xFFFFu) << 16u);
 }
 
-float3 OctDecode(uint p)
-{
-	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
-	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
-	const float t = max(-n.z, 0.0);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format).
 
 #if defined(SKIN_SURFACE)
 
@@ -69,7 +63,7 @@ float3 OctDecode(uint p)
 	const uint normalBase = (vertices * 12u + 255u) & ~255u;
 	const float3 p0 = asfloat(Bones.Load3(idx.x * 12u)), p1 = asfloat(Bones.Load3(idx.y * 12u)), p2 = asfloat(Bones.Load3(idx.z * 12u));
 	const uint3 np = uint3(Bones.Load(normalBase + idx.x * 4u), Bones.Load(normalBase + idx.y * 4u), Bones.Load(normalBase + idx.z * 4u));
-	const float3 n0 = OctDecode(np.x), n1 = OctDecode(np.y), n2 = OctDecode(np.z);
+	const float3 n0 = OctDecodeSnorm16(np.x), n1 = OctDecodeSnorm16(np.y), n2 = OctDecodeSnorm16(np.z);
 	float3 e01e02 = float3(dot(p1 - p0, n0), dot(p2 - p0, n0), 0.0);
 	float3 e10e12 = float3(dot(p0 - p1, n1), dot(p2 - p1, n1), 0.0);
 	float3 e20e21 = float3(dot(p0 - p2, n2), dot(p1 - p2, n2), 0.0);
@@ -133,7 +127,7 @@ float3 Transform(uint bone, float4 position)
 	// (53v) The vertex normal through the same bones' rotation part (w = 0: no translation), renormalised.
 	[branch] if (Flags & kFlagNormals)
 	{
-		const float4 n = float4(OctDecode(Rest.Load(((VertexCount * 32u + 255u) & ~255u) + v * 4u)), 0.0);
+		const float4 n = float4(OctDecodeSnorm16(Rest.Load(((VertexCount * 32u + 255u) & ~255u) + v * 4u)), 0.0);
 		float3 sn = 0.0;
 		[unroll] for (uint j = 0u; j < 4u; ++j)
 		{

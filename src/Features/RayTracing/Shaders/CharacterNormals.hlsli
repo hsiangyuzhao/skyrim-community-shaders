@@ -10,14 +10,9 @@
 #define CHARACTER_NORMALS_HLSLI
 
 // (53v) An octahedral snorm16 x 2 normal (SkinCharactersCS OctEncode).
-float3 OctDecode(uint p)
-{
-	const float2 e = float2(asint(uint2(p << 16u, p)) >> 16) * (1.0 / 32767.0);
-	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
-	const float t = max(-n.z, 0.0);
-	n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-	return normalize(n);
-}
+// (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format), included here: where the old OctDecode stood (dxc declares
+// intrinsics in first-use order, so the kernels keep their DXIL).
+#include "../../../../package/Shaders/Common/OctNormal.hlsli"
 
 /// The table walk: the record of a character hit (TLAS instance, geometry, primitive), expanded in the reader. It returns false from the
 /// reader when there is no record (not a character instance of this frame's table, an instance without member entries, a member without
@@ -41,7 +36,7 @@ float3 OctDecode(uint p)
 #define CHAR_SURFACE_LOAD(a_base, n0, n1, n2, e0, e1, e2) \
 	const uint3 n0##n1##Words = CharSurface.Load3(a_base); \
 	const uint3 e0##e1##Words = CharSurface.Load3((a_base) + 16u); \
-	const float3 n0 = OctDecode(n0##n1##Words.x), n1 = OctDecode(n0##n1##Words.y), n2 = OctDecode(n0##n1##Words.z); \
+	const float3 n0 = OctDecodeSnorm16(n0##n1##Words.x), n1 = OctDecodeSnorm16(n0##n1##Words.y), n2 = OctDecodeSnorm16(n0##n1##Words.z); \
 	const float2 e0 = f16tof32(uint2(e0##e1##Words.x, e0##e1##Words.x >> 16u)), e1 = f16tof32(uint2(e0##e1##Words.y, e0##e1##Words.y >> 16u)), \
 	             e2 = f16tof32(uint2(e0##e1##Words.z, e0##e1##Words.z >> 16u))
 

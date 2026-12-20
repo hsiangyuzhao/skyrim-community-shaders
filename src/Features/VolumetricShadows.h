@@ -120,7 +120,7 @@ public:
 	virtual void DrawSettings() override;
 	virtual void SetupResources() override;
 	virtual void ClearShaderCache() override;
-	virtual void PrecompileAllVariants() override;  ///< (stage C) Soft Sun Shadows, both History Reset builds
+	virtual void PrecompileAllVariants() override;  ///< (A2 + stage C) the soft-sun variants (the blur's depth-normal twin), both History Reset builds
 	virtual void LoadSettings(json& o_json) override;
 	virtual void SaveSettings(json& o_json) override;
 	virtual void RestoreDefaultSettings() override;

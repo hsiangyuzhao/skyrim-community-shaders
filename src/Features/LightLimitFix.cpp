@@ -332,6 +332,9 @@ void LightLimitFix::BSLightingShader_SetupGeometry_Before(RE::BSRenderPass* a_pa
 	// (53aj) Hair: Own Shadow Rays: this frame's hair layer at t56 (kStrictFlagHairOwn and its tag; 0 when not bound).
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.HairOwnStrictBits();
+	// (A2) New Rules: Skin Marks Without Subsurface Scattering (bit 22; A1 reserved 17 - 19 and 21).
+	if (globals::features::rayTracing.loaded)
+		strictLightDataTemp.Flags |= globals::features::rayTracing.SkinMarkStrictBits();
 	// (S4) The visibility contract (New build only; 0 otherwise): arm bit 5, view bits 6 - 9, forward records valid bit 15.
 	if (globals::features::rayTracing.loaded)
 		strictLightDataTemp.Flags |= globals::features::rayTracing.ContractStrictBits();

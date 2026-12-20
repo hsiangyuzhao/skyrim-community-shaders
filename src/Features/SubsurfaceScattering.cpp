@@ -8,6 +8,7 @@
 #include "State.h"
 #include "Utils/ViewHistory.h"  // (stage C)
 #include "Utils/GpuTimers.h"
+#include "Features/RayTracing/ShapeClassify.h"  // (A2) IsSkinMaterial: the one skin classification
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SubsurfaceScattering::DiffusionProfile,
 	BlurRadius, Thickness, Strength, Falloff)
@@ -670,7 +671,10 @@ void SubsurfaceScattering::BSLightingShader_SetupSkin(RE::BSRenderPass* a_pass)
 	auto state = globals::state;
 
 	if (deferred->deferredPass) {
-		if (a_pass->shaderProperty->flags.any(RE::BSShaderProperty::EShaderPropertyFlag::kFace, RE::BSShaderProperty::EShaderPropertyFlag::kFaceGenRGBTint)) {
+		// (A2) The one skin classification (ShapeClassify.h IsSkinMaterial: the material's FaceGen / FaceGenRGBTint feature, from which the engine
+		// sets kFace / kFaceGenRGBTint and picks Lighting's SKIN technique).
+		const auto* skinMaterial = static_cast<const RE::BSLightingShaderMaterialBase*>(a_pass->shaderProperty->material);
+		if (skinMaterial && RayTracingShapeClass::IsSkinMaterial(static_cast<int>(skinMaterial->GetFeature()))) {
 			bool isBeastRace = true;
 
 			auto geometry = a_pass->geometry;

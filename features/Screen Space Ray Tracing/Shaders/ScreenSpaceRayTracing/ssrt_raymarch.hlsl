@@ -37,6 +37,7 @@
 // symbol in it is prefixed _NRD_ / NRD_ / REBLUR_, so it cannot collide with anything
 // ssrt_common.hlsli brings in.
 #include "NRD/NRDReblurSH.hlsli"
+#include "Common/OctNormal.hlsli"  // (A2) the one decoder per normal format (OctDecodeUnorm16, OctDecodeUnorm6)
 
 
 Texture2D<float4> HistoryTexture : register(t0);
@@ -652,15 +653,7 @@ float SSRT_CubemapNormalizationRatio(float ambientLuminance, float envLuminance)
 }
 
 #if SSRT_RT_FILL
-// (48d) The inverse of TraceReflectCS's octahedral direction word.
-float3 SSRT_RTOctDecode(uint a_packed)
-{
-    const float2 e = float2(a_packed & 0xFFFFu, a_packed >> 16) / 65535.0 * 2.0 - 1.0;
-    float3 n = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-    const float t = saturate(-n.z);
-    n.xy += float2(n.x >= 0.0 ? -t : t, n.y >= 0.0 ? -t : t);
-    return normalize(n);
-}
+// (48d) The inverse of TraceReflectCS's octahedral direction word: (A2) Common/OctNormal.hlsli OctDecodeUnorm16 (one decoder per format).
 
 // (48d) The cubemap colour the old fallback gives in direction a_dir (the same textures, mip 0, CubemapNormalization), linear; a_sky false
 // leaves the sky part out. Outdoors with skylighting the sky part is added whole: the ray saw the sky, so no occlusion guess.
@@ -754,7 +747,7 @@ float SSRT_RTFill(uint2 a_src, float3 a_positionWS, float3 a_normalWS, float a_r
     const uint type = w0 & 7u;
     if (type == 6u)
         return 0.0;  // nothing within a rough ray's shortened range: unknown, the old path
-    const float3 R = SSRT_RTOctDecode(RTReflectDir[a_src]);
+    const float3 R = OctDecodeUnorm16(RTReflectDir[a_src]);
     const float3 V = -normalize(a_positionWS);
     // The prep's confidence in last frame's normal (0..7), and the ray above this frame's surface; (53f) x the roughness ramp.
     float weight = smoothstep(0.2, 0.7, float((w0 >> 3) & 7u) / 7.0) * smoothstep(0.0, 0.05, dot(a_normalWS, R)) *

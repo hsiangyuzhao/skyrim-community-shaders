@@ -69,6 +69,7 @@ namespace
 	constexpr std::uint32_t kFlagSunHairDensity = 67108864u, kFlagSunClothCov = 134217728u;  // (53al) TraceShadowsCS: thin see-through layers (density: world[3])
 	constexpr std::uint32_t kFlagSunOtherTMin0 = 268435456u;  // (53ao) TraceShadowsCS: Other Actors: No Character TMin
 	constexpr std::uint32_t kFlagSunLayers = 536870912u;      // (R3 / R4) TraceShadowsCS: moded alpha records multiply (not on the SIGMA route)
+	constexpr std::uint32_t kFlagSunTransmit = 0x40000000u;   // (A2) TraceShadowsCS: coverage candidates by their expected value (not on the SIGMA route)
 	constexpr std::uint32_t kPatternNpcReduced = 16u;                                                  // TraceShadowsCS Extra.w
 	constexpr std::uint32_t kPatternRoSheet = 256u, kPatternRoTrust = 512u, kPatternRoSmooth = 1024u;  // (fix54m) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSheet / kRoFixTrust << 8
 	constexpr std::uint32_t kPatternSoftTerm = 2048u;  // (54n D1) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSoftTerm << 8 (Backend::ShadeNormalsRead)
@@ -317,6 +318,7 @@ namespace
 	constexpr std::uint32_t kAOTraceOwnSheer = 0x200000u, kAOTraceRoSheet = 0x400000u, kAOTraceRoTrust = 0x800000u;  // (fix54m) TraceAOCS kFlagOwnSheer / kFlagRoSheet / kFlagRoTrust
 	constexpr std::uint32_t kAOTraceSheerStrengthShift = 24u;  // (fix54m) TraceAOCS: the own sheer garment's strength x 255 in bits 24 - 31
 	constexpr std::uint32_t kReflectTraceRayStart = 0x200000u, kReflectTraceCharTable = 0x400000u;  // (R1 / R2) TraceReflectCS
+	constexpr std::uint32_t kReflectTraceOneStart = 0x1000000u;  // (A2) TraceReflectCS kFlagOneStart (RT_NEW_RULES variants)
 	constexpr std::uint32_t kPointSourceCarriedHand = 1u << 24;                                     // (R2) PLSource.Info.w above the key (Visibility.hlsli)
 	constexpr std::uint32_t kAOTraceNearDynamic = 131072u;   // (53c) TraceAOCS: Only Near Hits Shorten the Detail History (.b far-only code)
 	constexpr std::uint32_t kAOFlagNormalDebug = 128u;       // (47k) RTAOCompositeCS: t5 holds this frame's Smooth Normals debug view
@@ -2208,14 +2210,43 @@ void RayTracing::SyncHistoryRuleShaders()
 	pointV2Plans.clear();
 }
 
+bool RayTracing::A2NewPathTwin(const wchar_t* a_path) const
+{
+	if (!a_path || !VisibilityContractCompiled())
+		return false;
+	static constexpr const wchar_t* kTwins[] = { L"\\AONormalPrepCS.hlsl", L"\\CombineCS.hlsl", L"\\DenoiseSpatialCS.hlsl", L"\\PointDenoiseV2CS.hlsl",
+		L"\\PointDenoiseV2FastCS.hlsl", L"\\PointDenoiseV2FixCS.hlsl", L"\\PointDenoiseV2StabCS.hlsl", L"\\PointRemainderCS.hlsl", L"\\PrepareCS.hlsl",
+		L"\\RTAOResolveCS.hlsl", L"\\RTAOTemporalCS.hlsl", L"\\SigmaPrepCS.hlsl" };
+	const std::wstring_view path(a_path);
+	for (const wchar_t* twin : kTwins)
+		if (path.ends_with(twin))
+			return true;
+	return false;
+}
+
+void RayTracing::A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<const char*, const char*>>& io_defines) const
+{
+	if (A2NewPathTwin(a_path))
+		io_defines.emplace_back("RT_NEW_PATH", "");
+}
+
+void RayTracing::A2NewPathDefines(const wchar_t* a_path, std::vector<std::pair<std::string, std::string>>& io_defines) const
+{
+	if (A2NewPathTwin(a_path))
+		io_defines.emplace_back("RT_NEW_PATH", "");
+}
+
 ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& a_shader, const wchar_t* a_path, const char* a_name)
 {
 	if (!a_shader) {
 		std::vector<std::pair<const char*, const char*>> defines;
 		if (RTHistoryRuleBuild(a_path))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		// (A2) A depth-normal twin compiles its new-path variant (RT_NEW_PATH, latched at launch, after HR_ONE_RULE as the precompile appends it); the
+		// compile record keeps the getter's own key.
+		A2NewPathDefines(a_path, defines);
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
-			NoteShaderCompile(a_path, nullptr, a_name);     // (S3.3) prewarm / loading / menu / visible / diagnostic
+			NoteShaderCompile(a_path, nullptr, a_name);          // (S3.3) prewarm / loading / menu / visible / diagnostic
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
@@ -2547,6 +2578,7 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 		}
 		if (RTHistoryRuleBuild(a_path))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C) appended last, as PrecompileAllVariants makes it
+		A2NewPathDefines(a_path, defines);  // (A2) the depth-normal twin's new-path variant (latched at launch); the record keeps a_define
 		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
 			NoteShaderCompile(a_path, a_define, a_name);        // (S3.3)
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
@@ -4252,6 +4284,10 @@ void RayTracing::RunFrame()
 		// its input as lit / shadowed until its translucent instance exists (R3 step 7): there the moded records keep the old per-ray rules.
 		if (AlphaRuleBits() != 0u && !sigmaMode)
 			traceFlags |= kFlagSunLayers;
+		// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip": the sun takes the coverage candidates by their expected value, as the lamps and
+		// the hair pass do with "Clothing and Hair Shadows: Stochastic (Old)" off (one value source for hair transmittance). Not on the SIGMA route.
+		if (SunTransmitWhyNot() == nullptr && !sigmaMode)
+			traceFlags |= kFlagSunTransmit;
 		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
 			traceFlags |= kFlagSunClothCov;
 	}
@@ -5653,6 +5689,10 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 		flags |= RayTracingRT::kHairFlagDensity | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f)) << RayTracingRT::kHairDensityShift);
 	if (!settings.VisCoverageStochastic)
 		flags |= RayTracingRT::kHairFlagTransmit;  // (53ax)
+	if (NewRayStart() && settings.NewRuleOneStart && backend.HairRulesAvailable()) {
+		flags |= RayTracingRT::kHairFlagOneStart;  // (A2) One Start in Every Pass (the twin TraceHairRulesCS reads it)
+		oneStartHairFrame = globals::state->frameCount;
+	}
 	const std::uint32_t tag = frameIndex % 255u + 1u;  // 1 - 255 (0 = the cleared layer)
 	std::memcpy(&c.params[0], &flags, sizeof(float));
 	c.params[1] = static_cast<float>(frameIndex % 1024 + 1024u * TraceRulesWord());  // (53az) + the rules word (TraceHairCS: the 53az cut-out policies)
@@ -5984,6 +6024,19 @@ const char* RayTracing::SoftTerminatorWhyNot() const
 	return nullptr;
 }
 
+const char* RayTracing::SunTransmitWhyNot() const
+{
+	if (!settings.NewRuleSunTransmit)
+		return "off";
+	if (!NewRayStart())
+		return "the new rules' Ray Start (R1) is not in effect (the old sun rules keep the coin flip)";
+	if (settings.VisCoverageStochastic)
+		return "Clothing and Hair Shadows: Stochastic (Old) is on: every light keeps the coin flip";
+	if (settings.SunShadows && EffectiveDenoiser() == DenoiserMode::Sigma)
+		return "the sun is denoised by SIGMA, whose input is lit or shadowed (no partial light)";
+	return nullptr;
+}
+
 bool RayTracing::EarlyNormalPrepPossible(std::uint32_t a_width, std::uint32_t a_height)
 {
 	// (47u) Start Sun Trace Earlier: the normal prep may go behind the ready signal only when its "last frame's depth" can come from the
@@ -6310,11 +6363,14 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 	// (48e) The plain variant only where RTAO's smooth normals read it (synchronous on first use, as before 48d); for the reflection rays
 	// alone it is not needed (48d compiled it anyway).
 	if ((tierSmooth || soft) && !aoNormalCS) {
-		NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
-		std::vector<std::pair<const char*, const char*>> normalDefines;
+		// (A2) The depth-normal twin compiles its new-path variant (RT_NEW_PATH, latched at launch); the record keeps the getter's own key.
+		std::vector<std::pair<const char*, const char*>> defines;
 		if (RTHistoryRuleBuild(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl"))
-			normalDefines.emplace_back("HR_ONE_RULE", "");  // (stage C)
-		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", normalDefines, "cs_5_0")));
+			defines.emplace_back("HR_ONE_RULE", "");  // (stage C)
+		A2NewPathDefines(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines);
+		if (!Util::ShaderObjectMade(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines, "cs_5_0"))  // (54o) made at the game start: no compile
+			NoteShaderCompile(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", nullptr, "AONormalPrepCS");  // (S3.3) prewarmed (G-b)
+		aoNormalCS.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(L"Data\\Shaders\\RayTracing\\AONormalPrepCS.hlsl", defines, "cs_5_0")));
 		if (!aoNormalCS) {
 			aoSmoothFault = "AONormalPrepCS did not compile";
 			logger::warn("[RayTracing] RTAO: Smooth Normals: {}; switched off for this session", aoSmoothFault);
@@ -7255,7 +7311,10 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		if (NewRayStart())  // (fix54m) the R1 world-receiver fixes of the point kernel
 			bits |= (settings.NewRuleOwnSheet ? RayTracingFamilies::kFamRoSheet : 0u) | (settings.NewRuleTrustTriangle ? RayTracingFamilies::kFamRoTrust : 0u) |
 			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u) |
-			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u);  // (fix54m F4); (54n D1)
+			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u) |  // (fix54m F4); (54n D1)
+			        (settings.NewRuleOneStart ? RayTracingFamilies::kFamOneStart : 0u);       // (A2) One Start in Every Pass
+		if (NewRayStart() && settings.NewRuleOneStart && pointWaterOn)
+			oneStartWaterFrame = globals::state->frameCount;  // (A2) the point kernel's new-rules twin reads the bit (its water rays, where water is in view)
 		if (pointR6ThisFrame)
 			bits |= RayTracingFamilies::kFamLightSelection;
 		std::memset(pointFamilies.data(), 0, 64);
@@ -9532,6 +9591,11 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	if (settings.ReflectionsRoughSolid)
 		flags |= kReflectTraceRoughSolid;  // (48d)
 	flags |= (NewRayStart() ? kReflectTraceRayStart : 0u) | (NewCharacterTable() ? kReflectTraceCharTable : 0u) | (ActorMarks() ? kReflectTraceActorMarks : 0u);  // (R1 / R2)
+	if (NewRayStart() && settings.NewRuleOneStart) {
+		flags |= kReflectTraceOneStart;  // (A2) One Start in Every Pass
+		if (backend.ReflectRulesAvailable())
+			oneStartReflectFrame = globals::state->frameCount;  // the new-rules reflection kernel reads it this frame
+	}
 	// (53f) Water mirror rays: last frame's water height prep (after last frame's water draws) is this frame's input; with no prep last frame
 	// (no water drawn, or the texture just made) the water class stays off (a stale height is never traced).
 	reflWaterTraced = false;
@@ -9635,7 +9699,10 @@ bool RayTracing::PollAsyncShader(Util::AsyncComputeShader& a_async, winrt::com_p
 {
 	// (48e) Never blocks (Request is a no-op while the job exists).
 	a_failed = false;
-	a_async.Request(a_path, a_defines, a_label);
+	// (A2) A depth-normal twin (AONormalPrepCS RT_REFLECT): its new-path variant when Visibility Rules New was latched at launch.
+	auto defines = a_defines;
+	globals::features::rayTracing.A2NewPathDefines(a_path, defines);  // (static helper: the one RayTracing instance)
+	a_async.Request(a_path, defines, a_label);
 	switch (a_async.GetStatus()) {
 	case Util::AsyncComputeShader::Status::Ready:
 		a_shader.copy_from(a_async.Poll());

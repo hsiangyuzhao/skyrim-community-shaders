@@ -16,6 +16,7 @@ namespace RayTracingFamilies
 	inline constexpr std::uint32_t kFamRoTrust = 1u << 13u;
 	inline constexpr std::uint32_t kFamRoSmooth = 1u << 14u;  // (fix54m F4)
 	inline constexpr std::uint32_t kFamSoftTerm = 1u << 15u;  // (54n D1) Soft Terminator on Characters (Chiang 2019)
+	inline constexpr std::uint32_t kFamOneStart = 1u << 16u;  // (A2) One Start in Every Pass (the water rays' character TMin)
 	inline constexpr std::uint32_t kFamShadingWeights = 128u;  // R6 fix (54m): the group weights are the shading term N.L x attenuation (Heitz 2018)
 	inline constexpr std::uint32_t kFamFadeFloor = 256u;       // R6 fix (54m): the shared estimate fades out toward the floor (no hard cut)
 	inline constexpr std::uint32_t kFamStableShared = 512u;    // R6 fix (54m): PLRem.z = the group weight (log), the denoiser filters S and U together
