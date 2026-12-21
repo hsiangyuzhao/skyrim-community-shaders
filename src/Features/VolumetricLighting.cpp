@@ -106,12 +106,9 @@ void VolumetricLighting::BindWorldShadowResources() const
 	ID3D11Buffer* buffers[2] = { state->sharedDataCB->CB(), state->featureDataCB->CB() };
 	context->CSSetConstantBuffers(5, 2, buffers);
 
-	auto& cloudShadows = globals::features::cloudShadows;
-	if (cloudShadows.loaded && cloudShadows.texCubemapCloudOcc && globals::game::sky &&
-		globals::game::sky->mode.get() == RE::Sky::Mode::kFull && globals::game::sky->currentClimate) {
-		ID3D11ShaderResourceView* srv = cloudShadows.texCubemapCloudOcc->srv.get();
-		context->CSSetShaderResources(25, 1, &srv);
-	}
+	// (54q-cloudfix3) t25 through Cloud Shadows' one binding (the occlusion copy while its capture window is current, else null).
+	if (globals::features::cloudShadows.loaded)
+		globals::features::cloudShadows.BindOcclusion();
 
 	auto& terrainShadows = globals::features::terrainShadows;
 	if (terrainShadows.loaded && terrainShadows.settings.EnableTerrainShadow && terrainShadows.texShadowHeight) {

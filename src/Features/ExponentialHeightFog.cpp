@@ -1054,11 +1054,6 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
         hasLocalLights ? lightLimitFix.lightIndexList->srv.get() : nullptr,
         hasLocalLights ? lightLimitFix.lightGrid->srv.get() : nullptr
     };
-    ID3D11ShaderResourceView* cloudSrv = nullptr;
-    auto& cloudShadows = globals::features::cloudShadows;
-    if (cloudShadows.loaded && cloudShadows.texCubemapCloudOcc && globals::game::sky &&
-        globals::game::sky->mode.get() == RE::Sky::Mode::kFull && globals::game::sky->currentClimate)
-        cloudSrv = cloudShadows.texCubemapCloudOcc->srv.get();
     ID3D11ShaderResourceView* terrainSrv = nullptr;
     auto& terrainShadows = globals::features::terrainShadows;
     if (terrainShadows.loaded && terrainShadows.texShadowHeight)
@@ -1066,7 +1061,9 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
 
     context->CSSetShaderResources(17, 1, &depthSrv);
     context->CSSetShaderResources(19, 1, &shadowDataSrv);
-    context->CSSetShaderResources(25, 1, &cloudSrv);
+    // (54q-cloudfix3) t25 through Cloud Shadows' one binding (the occlusion copy while its capture window is current, else null;
+    // null too while Cloud Shadows is not loaded).
+    globals::features::cloudShadows.BindOcclusion();
     context->CSSetShaderResources(35, 3, localLightSrvs);
     // (49b) The Ray Tracing source id of each light (RT Light Shadows in Fog).
     ID3D11ShaderResourceView* fogIdsSrv = hasLocalLights && lightLimitFix.fogLightIds ? lightLimitFix.fogLightIds->srv.get() : nullptr;

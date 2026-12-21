@@ -29,6 +29,7 @@
 #include "Utils/GpuTimers.h"
 #include "Utils/WorldTiming.h"
 
+#include "Features/CloudShadows.h"  // (54q-cloudfix4) capture-origin diagnostics
 #include "Features/DynamicCubemaps.h"
 #include "Features/GrassOptimizations.h"
 #include "Features/InteriorSun.h"
@@ -1095,10 +1096,20 @@ namespace Hooks
 		{
 			auto ret = func(a_player, a_target, unk1, unk2);
 
-			// (54o, contract "世界相机单一来源") The world camera's position from the one entry (off: the camera node, as before).
+			// (54q-cloudfix4, contract "云影拍摄点") The ONE place the reflection cube's capture point is decided (the water's reflections
+			// and Cloud Shadows' exterior reflection both update through TESWaterReflections::UpdateActor and come here). The cube is a
+			// picture of the sky dome, and the clouds are attached to the dome: with the full sky showing it is captured from the dome's
+			// centre (sky->root), so every face shows the clouds from the same point of the dome whichever frame draws it. Without a full
+			// sky (interiors, no sky root) the camera's eye, as before (world camera; off: the camera node).
 			auto camera = RE::PlayerCamera::GetSingleton();
 			const auto worldCamera = UpscalingCamera::GetWorldCamera();
-			const RE::NiPoint3 position = worldCamera.singleSource ? worldCamera.eyePosition : camera->cameraRoot->world.translate;
+			const RE::NiPoint3 eye = worldCamera.singleSource ? worldCamera.eyePosition : camera->cameraRoot->world.translate;
+			const auto sky = globals::game::sky;
+			const bool haveDome = sky && sky->root;
+			const bool fromDome = haveDome && sky->mode.get() == RE::Sky::Mode::kFull;
+			const RE::NiPoint3 dome = haveDome ? sky->root->world.translate : eye;
+			const RE::NiPoint3 position = fromDome ? dome : eye;
+			globals::features::cloudShadows.DiagNoteCaptureOrigin(eye, dome, haveDome, position, fromDome);  // observation only
 			ret->x = position.x;
 			ret->y = position.y;
 			ret->z = position.z;
