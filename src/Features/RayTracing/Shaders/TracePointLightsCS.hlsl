@@ -565,6 +565,7 @@ ByteAddressBuffer WorldSurfIndex : register(t16);
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 #	define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
 #endif
+#define VIS_REF_NORMAL_REGISTER u10  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynPointRefNormal; null unless the point trace writes it)
 #include "Visibility.hlsli"
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 // (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
@@ -1195,7 +1196,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	{
 		return false;
 	}
-	const bool below = VIS_HORIZON_BLOCKS(recv, segO.dir) ||  // (R1; 54p item 5) the one horizon test (Visibility.hlsli)
+	const bool below = VIS_SEG_HORIZON_BLOCKS(recv, segO.dir) ||  // (R1; U3-2) the segment's one horizon test (Visibility.hlsli): the reference normal
 	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, seg.dir) <= 0.0);
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, seg.origin);
@@ -1272,7 +1273,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 		[branch] if (mask != 0u)
 		{
 			const uint owner = src.Info.w & kOwnerMask;
-			const uint rules = ((bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u) | ((bodyRules & kBody2NearRelease) != 0u ? kVisNearRelease : 0u);
+			const uint rules = (bodyRules & kBody2HairStoch) != 0u ? kVisHairStoch : 0u;  // (U3-1) no near release
 			g_visConePerT = g.emitter / max(seg.lampDist, 1.0);
 			DBG_RAY(kRayBody);
 			[branch] if (segO.state == kRaySegEmit)
@@ -1313,38 +1314,16 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 #endif
 	}
 	g_visTrans = 1.0;
-	// (54n D1) Soft Terminator on Characters (Visibility.hlsli VisSoftTerminator): as SlotRayNew.
-#if defined(RT_NEW_RULES) || defined(PL_DEBUG)  // (as SlotRayNew: the count / near-skip variants have no soft terminator)
-	[branch] if ((g_roFix & kRoFixSoftTerm) != 0u && !below && RecvHasHorizon(recv) && any(g_shadeN != 0.0) && !(blocked && o_shadow >= 1.0) && !SkinMapActive())
-	{
-		const float soft = VisSoftTerminator(recv.ns, g_shadeN, segO.dir);
-		[branch] if (soft < 1.0)
-		{
-			const float lit = blocked ? 1.0 - o_shadow : 1.0;
+	// (U3-3) No trace-side terminator term here: in the segment's arm it is Lighting's alone (RayTracing/ShadingTerminator.hlsli, with this pixel's
+	// reference normal, Visibility.hlsli ReferenceNormalStore); the visibility is the geometry's and the materials' transmission only.
 #if defined(PL_DEBUG)
-			if (!blocked && g_dbgPix) {
-				g_dbgHit = true;
-				g_dbgHitClass = kPartShadeOffset;  // the Shadow Blockers view: a rule without a ray, at partial strength
-				g_dbgHitT = 0.0;
-			}
-#endif
-			if (!blocked)
-				tHit = 0.0;
-			blocked = true;
-			o_shadow = 1.0 - lit * soft;
-		}
-#if defined(PL_DEBUG)
-		DbgLightOr(soft < 1.0 ? kPLStatusSoftTerm : 0u);
-		DbgLightStore(51u, asuint(soft));
-#endif
-	}
-#endif
-#if defined(PL_DEBUG)
-	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (54n D2) the smooth normal's N.L toward this sample (the horizon's test)
-	DbgLightStore(53u, asuint(any(g_shadeN != 0.0) ? dot(g_shadeN, segO.dir) : -2.0));  // the shading normal's N.L (-2: none read)
-	DbgLightStore(54u, ((g_roFix & kRoFixSkinMap) != 0u ? 1u : 0u) | (SkinMapActive() ? 2u : 0u) | ((g_roFix & kRoFixSkinFade) != 0u ? 4u : 0u));
-	DbgLightStore(55u, asuint(g_skinMapT));
-	DbgLightStore(56u, asuint(g_skinMapCos));
+	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (U3-2) the reference normal's N.L toward this sample (the horizon's test; 0 normal: no horizon)
+	// (U3) Words 53 - 56 in the segment's arm (RayProbe.cpp): the surface position's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8 (this
+	// arm), the lift (|surface position - record point|), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
+	DbgLightStore(53u, (recv.smooth == 1u ? 1u : (recv.smooth == 2u ? (any(recv.ns != 0.0) ? 2u : 3u) : 0u)) | 8u);
+	DbgLightStore(54u, asuint(g_surfHit.valid ? length(recv.origin - g_surfHit.position) : 0.0));
+	DbgLightStore(55u, ((g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(recv) && any(recv.ns != 0.0)) ? 1u : 0u);
+	DbgLightStore(56u, 0xFFFFFFFFu);  // the segment's arm (never a float the switch-off arm writes here)
 	if (below && g_dbgPix) {
 		g_dbgHit = true;
 		g_dbgHitClass = kPartNoRay;
@@ -2357,7 +2336,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	}
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 	// (54n D1) Soft Terminator on Characters: the pixel's shading normal (applied only to character receivers with a horizon, SlotRayNew).
+#	if RO_SURFACE_HIT
+	// (U3-1 / U3-3) Only for the switch-off arm of New Rules: Character Table (contract E2: SlotRayNew's trace-side term and the Skin Facing rule); the
+	// segment's arm (Ray Start and Character Table both on) reads no shading normal.
+	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable))
+#	else
 	[branch] if ((g_roFix & (kRoFixSoftTerm | kRoFixSkinMap)) != 0u)  // (54p item 5) the Skin Facing rule reads it too
+#	endif
 	{
 		g_shadeN = VisShadeNormalDecode(asuint(ShadeNormal[p]));
 	}
@@ -2458,7 +2443,12 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 #if defined(VIS_SKIN_MAP)
 		// (54p item 5) Skin Facing From the Normal Map: does the rule run at this pixel (skin mark bit 0, the receiver, its shading normal)?
+#	if RO_SURFACE_HIT
+		// (U3-1) Only in the switch-off arm of New Rules: Character Table (contract E2); the segment's arm reads no normal map.
+		[branch] if ((g_roFix & kRoFixSkinMap) != 0u && !charTable)
+#	else
 		[branch] if ((g_roFix & kRoFixSkinMap) != 0u)
+#	endif
 		{
 			SkinMapBegin(recv, (g_visAy & kRulesMarks) != 0u && (asuint(DepthMask[p]) & 1u) != 0u, g_shadeN);
 		}
@@ -2491,6 +2481,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_roSegLifted = recv.smooth == 1u && any(recv.origin != g_surfHit.position);  // (U2-3) a lifted start (the counters' split)
 		g_roSegNg = g_plSurf.ng;
 		g_roSegArm = true;
+		ReferenceNormalStore(p, recv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless this pass writes it)
 	}
 	[branch] if (g_roSegArm && !RaySurfaceValid(g_plSurf))
 	{

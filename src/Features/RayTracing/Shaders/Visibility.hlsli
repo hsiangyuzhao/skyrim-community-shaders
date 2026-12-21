@@ -659,10 +659,13 @@ bool BodyRecvOpaque(BodyRecv r)
 // dot(P_hit - p_i, n_i) = sum_j b_j e_ij) and the interpolated normal Ns. False: no record, or a normal facing away from the side the probe met.
 #if RO_SURFACE_HIT
 /// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns. False as SmoothStartAt.
-bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
+/// (U3-2) o_reach: the largest height of the triangle's own record (max |e_ij|): within the triangle no lift is longer (the lift is a convex
+/// combination of the corners' projections, each no longer than its height), the bound the receiver's surface takes instead of a global clamp.
+bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
 {
 	o_lifted = 0.0;
 	o_ns = 0.0;
+	o_reach = 0.0;
 	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
 	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
 	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
@@ -680,6 +683,7 @@ bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a
 		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
 	o_ns = ns;
 	o_lifted = lifted;
+	o_reach = max(max(max(abs(e0.x), abs(e0.y)), max(abs(e1.x), abs(e1.y))), max(abs(e2.x), abs(e2.y)));
 	return true;
 }
 /// The former start (contract E2: the Character Table switch-off arm's probe, RayLibFilters.inl RL_F_RECEIVER / RL_F_BODY_PROBE): the lifted point
@@ -687,8 +691,9 @@ bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a
 bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
 {
 	float3 lifted;
+	float reach;
 	o_origin = 0.0;
-	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns))
+	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns, reach))
 		return false;
 	o_origin = RayOriginProbeHit(lifted, o_ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 	return true;
@@ -1051,6 +1056,14 @@ bool SkinMapHeldExitBlocks(bool a_committed, float a_committedT, out float o_t, 
 #	define VIS_SKIN_MAP_FACING(r, dir)
 #endif
 #define VIS_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && dot((r).ns, (dir)) <= 0.0 VIS_SKIN_MAP_FACING(r, dir))
+#if RO_SURFACE_HIT
+/// (U3-2, refout contract "character RT shadow" U3) THE horizon of the segment's arm (New Rules: Ray Start and Character Table; the sun's SunRaySeg
+/// and the lamps' SlotRaySeg): is the sample toward dir dark without a ray? Only the receiver's REFERENCE NORMAL decides, the normal of the same
+/// surface representation its start lies on (ReceiverSurfaceAt: the smooth surface's Ns with the lifted start, the record's geometric normal Ng with
+/// the record point); no depth normal and no normal map (the shading normal is Lighting's: its terminator term, RTTerminator). A receiver without a
+/// reference normal (no surface record) has no horizon: its rays decide. VIS_HORIZON_BLOCKS above stays the switch-off arm's (contract E2).
+#	define VIS_SEG_HORIZON_BLOCKS(r, dir) (RecvHasHorizon(r) && any((r).ns != 0.0) && dot((r).ns, (dir)) <= 0.0)
+#endif
 
 #if RO_SURFACE_HIT
 // (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt): its own file, so that every pass includes the same one (this library for the sun
@@ -1108,9 +1121,46 @@ static SurfaceHit g_surfHit;
 // (U1-2) This pixel as the entry sees it: set by the kernel (SURFACE_PIXEL_AT, SurfaceHit.hlsli) before it asks ReceiverAt.
 static SurfacePixel g_surfPixel;
 
+/// (U3-2, refout contract "character RT shadow" U3) THE continuous surface of an opaque character receiver, made in ONE place on its receiving surface
+/// record h (SurfaceHit.hlsli): o_pos the surface position its rays start from (the ray segment moves it off by its error bound), o_ref the reference
+/// normal of that same surface (the segment's horizon, VIS_SEG_HORIZON_BLOCKS, and Lighting's terminator term read it: ReferenceNormalStore). Returns
+/// the kind:
+///   kRoRecvSmooth  the smooth surface (Hanika 2021; the record's corner normals and heights, RAY_ORIGIN_SMOOTH_* via SmoothLiftAt): the lifted point and
+///                  the interpolated vertex normal Ns. The lift is bounded by the triangle's OWN quantities only: no longer than its record's largest
+///                  height (o_reach of SmoothLiftAt; no global clamp), and taken only where Ns and the lifted point lie on the outer side of the
+///                  triangle's own plane, the side of its geometric normal Ng the probe met (Cycles shadow_ray_smooth_surface_offset: no offset
+///                  unless the normal points out). A ray from the start toward Ng's upper half then never meets its own triangle.
+///   kRoRecvFlat    else the flat triangle: the record point and the record's geometric normal Ng (no depth normal, no normal map); without a
+///                  surface record (not expected while the entry is asked: every drawn character shape has records) no reference normal (0).
+/// The probe direction is the entry's own pixel (g_surfPixel, precise and the same in every pass), not the kernel's.
+uint ReceiverSurfaceAt(SurfaceHit h, out float3 o_pos, out float3 o_ref)
+{
+	o_pos = h.position;
+	o_ref = 0.0;
+	[branch] if ((h.flags & kSurfRecord) == 0u)
+		return kRoRecvFlat;
+	o_ref = h.ng;
+	const float3 probe = (h.flags & kSurfNormalProbe) != 0u ? -g_surfPixel.Nd : -g_surfPixel.V;
+	float3 lifted, ns;
+	float reach;
+	[branch] if (SmoothLiftAt(h.inst, h.geom, h.prim, h.bary, h.position, probe, lifted, ns, reach))
+	{
+		float3 lift = lifted - h.position;
+		const float liftLen = length(lift);
+		lift *= liftLen > reach ? reach / liftLen : 1.0;  // the triangle's own bound (inside it, a no-op)
+		[branch] if (dot(ns, h.ng) > 0.0 && dot(lift, h.ng) >= 0.0)
+		{
+			o_pos = h.position + lift;
+			o_ref = ns;
+			return kRoRecvSmooth;
+		}
+	}
+	return kRoRecvFlat;
+}
+
 /// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
-/// from the entry's surface record with the starts' own formulas as they were: an opaque triangle with a surface record takes the Hanika start,
-/// one without a flat start off the depth normal's side, a drawn cut-out its hit (its start is made per ray). No valid record: a world surface
+/// from the entry's surface record: an opaque triangle its continuous surface (U3-2, ReceiverSurfaceAt: the Hanika start or the flat one, each with
+/// its reference normal), a drawn cut-out its hit (its start is made per ray). No valid record: a world surface
 /// (kSurfNone), or (U1-3) NO ANSWER (kRoRecvNoAnswer: a marked pixel missed, more than one surface, a version without a bound): the kernels trace
 /// nothing from it (no TMin stands in for the missing surface).
 BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
@@ -1147,30 +1197,33 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 	}
 	r.code |= kBodyFrontKnown | ((h.surface & kSurfFront) != 0u ? kBodyOuterFront : 0u);
 	// (U2-1) r.origin is the SURFACE POSITION the ray segment starts from (RayOriginTable.hlsli RaySegmentOf moves it off along the record's
-	// geometric normal by its error bound, SurfaceHit.hlsli RaySurfaceOf): the lifted point of the smooth surface (Hanika; its clamp
-	// kTerminatorMaxLift and its constraint are U3's), else the traced point. No offset here (the former kBodySmoothEps added and taken off again,
-	// and the offset along Ns / the depth normal by the global g_roTracedErr, are gone with U2).
-	float3 lifted, ns;
-	[branch] if (SmoothLiftAt(h.inst, h.geom, h.prim, h.bary, h.position, dir, lifted, ns))
-	{
-		const float3 lift = lifted - h.position;
-		const float liftLen = length(lift);
-		r.origin = h.position + lift * (liftLen > kTerminatorMaxLift ? kTerminatorMaxLift / liftLen : 1.0);
-		r.ns = ns;
-		r.smooth = 1u;
-	}
-	else
-	{
-		r.origin = h.position;
-		r.ns = flatN;
-		r.smooth = 2u;
-	}
+	// geometric normal by its error bound, SurfaceHit.hlsli RaySurfaceOf). (U3-2) It, the horizon's normal and Lighting's reference normal are the
+	// ONE continuous surface of the record (ReceiverSurfaceAt): r.ns is that reference normal (0: none).
+	r.smooth = ReceiverSurfaceAt(h, r.origin, r.ns);
 	return r;
 }
 
 /// (U2) The pixel's receiving surface for the ray segment of the sun and the lamps (their BodyRecv: the kind, and r.origin the surface position).
 #	define RecvSurface(a_r, a_P, a_N, a_depthErr) \
 		RaySurfaceOf(g_surfHit, RecvIsCharacter(a_r) ? kRoRecvSmooth : ((a_r).smooth == kRoRecvNoAnswer ? kRoRecvNoAnswer : kRoRecvWorld), (a_r).origin, (a_P), (a_N), (a_depthErr))
+
+#	if defined(VIS_REF_NORMAL_REGISTER)
+// (U3-3, refout contract "character RT shadow" U3) The per-pixel reference normal of Lighting's terminator term (RayTracing/ShadingTerminator.hlsli,
+// PS t67): ONE texture (Backend refNormal_), cleared to 0 ("none") before the trace; its UAV is in the table of the ONE pass that writes it this
+// frame -- the sun trace when it runs, else the point trace (Backend kDynSunRefNormal / kDynPointRefNormal: the other pass's view is null). The
+// includer names the register (the sun's u4, the point trace's u10).
+RWTexture2D<unorm float4> RefNormalOut : register(VIS_REF_NORMAL_REGISTER);
+/// THE write of the reference normal: the receiving surface's (ReceiverSurfaceAt, carried as r.ns of a receiver with a horizon) at pixel a_p, in the
+/// segment's arm with Soft Terminator on (g_roFix kRoFixSoftTerm: in that arm it asks for Lighting's term; the switch-off arm keeps the former
+/// trace-side term, contract E2). Nothing for any other pixel (the cleared 0: Lighting's term is 1 there). xyz = n / 2 + 1/2, w = 1.
+void ReferenceNormalStore(int2 a_p, BodyRecv r)
+{
+	[branch] if (g_roSegArm && (g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(r) && any(r.ns != 0.0))
+	{
+		RefNormalOut[a_p] = float4(r.ns * 0.5 + 0.5, 1.0);
+	}
+}
+#	endif
 
 /// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
 /// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and the frame's facts).

@@ -1712,6 +1712,12 @@ namespace RayTracingRT
 		[[nodiscard]] std::uint64_t HairLayerBytes() const { return hairLayerBytes_; }
 		/// The last ExecuteFrame recorded the hair pass (its result is covered by WaitForTrace()).
 		[[nodiscard]] bool HairRecordedLastFrame() const { return hairRecorded_; }
+		/// (U3-3, refout contract "character RT shadow" U3) The per-pixel reference normal of Lighting's terminator term (RayTracing/ShadingTerminator.hlsli,
+		/// PS t67; xyz = n / 2 + 1/2, w 1, 0 = none): written by the ONE trace pass of the last ExecuteFrame that wrote it (the sun's, else the point
+		/// trace's: TraceShadowsCS / TracePointLightsCS via Visibility.hlsli ReferenceNormalStore), cleared before it. Null when no pass wrote it.
+		[[nodiscard]] ID3D11ShaderResourceView* RefNormalSRV() const { return refNormalRecorded_ ? refNormal_.srv11.Get() : nullptr; }
+		/// (U3-3) Its size in bytes (render size x 4; it lives with the shared depth / visibility pair).
+		[[nodiscard]] std::uint64_t RefNormalBytes() const { return refNormal_.resource11 ? static_cast<std::uint64_t>(textureWidth_) * textureHeight_ * 4u : 0u; }
 		/// (47i) Point Light Shadows on Water: last frame's water distance (R32F; D3D11 writes it after the water draws, the trace
 		/// reads it) and the visibility traced from the water (RGBA8, same slots as PLVis). Created on use, sized like the point
 		/// textures; false = not available.
@@ -2201,6 +2207,7 @@ namespace RayTracingRT
 		// Both on D3D11's guaranteed-shareable list; the shaders' declared types follow these.
 		static constexpr DXGI_FORMAT kDepthMaskFormat = DXGI_FORMAT_R32_FLOAT;        // depth; negative = engine mask already 0
 		static constexpr DXGI_FORMAT kVisibilityFormat = DXGI_FORMAT_R8G8B8A8_UNORM;  // r visibility, g coverage
+		static constexpr DXGI_FORMAT kRefNormalFormat = DXGI_FORMAT_R8G8B8A8_UNORM;   // (U3-3) xyz the reference normal / 2 + 1/2, w 1 (0 = none)
 
 		struct SharedTexture
 		{
@@ -3107,6 +3114,8 @@ namespace RayTracingRT
 
 		SharedTexture depthMask_;   // kDepthMaskFormat
 		SharedTexture visibility_;  // kVisibilityFormat
+		SharedTexture refNormal_;   // (U3-3) kRefNormalFormat: the reference normal for Lighting's terminator term (RefNormalSRV)
+		bool refNormalRecorded_ = false;  // (U3-3) the last ExecuteFrame's trace wrote it
 		std::uint32_t textureWidth_ = 0, textureHeight_ = 0;
 
 		ComPtr<ID3D12Resource> tlas_;
@@ -3459,8 +3468,8 @@ namespace RayTracingRT
 		// (47z) + last frame's PLIdx SRV (point table offset 9, t8).
 		static constexpr std::uint32_t kDynSun = 0, kDynPoint = 2, kDynAO = 6, kDynWater = 8, kDynAONormal = 10, kDynPointPrev = 11, kDynPointWide = 12, kDynPointWidePrev = 13,
 		                               kDynReflect = 14, kDynAOBent = 20, kDynFog = 21, kDynPointBlueNoise = 29, kDynPointDepthPrev = 30, kDynPointRemainder = 31,
-		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49,
-		                               kDynamicDescriptors = 50;  // (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
+		                               kDynReflectWater = 32, kDynReflectLamps = 33, kDynPointCharSurf = 34, kDynPointCharTable = 35, kDynDbgTable = 36, kDynDbgPixel = 37, kDynDbgProbe = 38, kDynPointHair = 39, kDynFogWater = 40, kDynFogCount = 42, kDynPointBand = 47, kDynWorldSurf = 48, kDynWorldSurfIndex = 49, kDynSunRefNormal = 50, kDynPointRefNormal = 51,
+		                               kDynamicDescriptors = 52;  // (U3-3) + the reference normal's UAV in the sun table (u4) and in the point table (u10): the writing pass's, null for the other. (fix54m F4) + the world surface records (raw SRV) and this frame's per-instance index (raw SRV): ranges of the sun table (t8 / t9) and the point table (t15 / t16). (merge refactor-d2) R6 band at slot 47 = point table offset 45 (after R8 fog slots 40-46; R6 had 40 on its own branch). (R6) + the band weights UAV (point table offset 45, u9: New Rules: Light Selection). (R8) + the fog tables' water ranges (table offsets 19 / 20: surface SRV t6, own lights UAV u3), slots 40 / 41 for set 0 and 44 / 45 for set 1, and (R8 telemetry) the counter UAV u4 (table offset 21: slots 42 / 46; 43 unused). (53aj) + the hair layer UAV (point table offset 37, u8: Hair: Own Shadow Rays). (53z) + the debug tools' class table (raw SRV), per-pixel record (UAV) and probe record (raw UAV): ranges of both the sun table (t5 / u1 / u2, offsets 36 - 38) and the point table (t14 / u6 / u7). (53v) + the point trace's character surface records (point table offset 32, t12) and table (offset 33, t13: Smooth-Surface Ray Start). (53h) + the reflection trace's lamp list SRV (reflection table offset 19, t9: Shadows for Off-screen Hits; written per context before the block is published). (53f) + the reflection trace's water height SRV (reflection table offset 18, t8). (50n) + the point trace's remainder-ray UAV (point table offset 29, u5: Remainder Ray). (50l) + the point trace's previous depth SRV (point table offset 28, t11: Stable Light Choice: Same Surface Only). (50d) + the point trace's blue noise raw SRV (point table offset 27, t10; was a root SRV in 50b, over the 64-DWORD limit). (49b) + the fog tables (2 sets x depth SRV t5, sun UAV u0, light vis UAV u1, light id UAV u2). (49a) + the RTAO bent normal UAV (RTAO table offset 14, u2). (48f) + the surface record UAVs u3 / u4 (reflection table offsets 4, 5). (47j) + the RTAO smooth normals SRV (RTAO table offset 4); (48a) + the wide slots UAV / prev SRV (point table offsets 10, 11) and the reflection table (depth SRV t1, output UAV u0, prep SRV t5; (48d) + direction UAV u2)
 		static constexpr std::uint32_t kDynamicBase = kPointDescriptorBase + kPointDescriptors;  // after the (unused) 46b point slots
 		ComPtr<ID3D12DescriptorHeap> stagingHeap_;
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE StagingCpu(std::uint32_t a_slot) const;
@@ -3492,7 +3501,14 @@ namespace RayTracingRT
 		/// (54n D1) This frame's sun or point trace reads the shading normal (RTAO's normal prep texture: the sun pattern word's bit 11 or the point
 		/// family header's kFamSoftTerm) and the texture exists. The plugin sets those bits only under the new rules with Soft Terminator on Characters on.
 		/// (54p item 5) Also Skin Facing From the Normal Map: sun bit 12, point kFamSkinMap.
+		/// (U3-1 / U3-3) Only in the switch-off arm of New Rules: Character Table (contract E2): a pass whose rules word has Ray Start and Character Table
+		/// (the segment's arm) reads no shading normal, whatever its bits say (there bit 11 / kFamSoftTerm asks for the reference normal instead).
 		[[nodiscard]] bool ShadeNormalsRead(const FrameInput& a_input) const;
+		/// (U3-3) This frame's reference normal: which trace pass writes it (RefNormalWriter), from its constants: the segment's arm with Soft Terminator.
+		enum class RefNormalWriter : std::uint8_t { kNone, kSun, kPoint };
+		[[nodiscard]] RefNormalWriter RefNormalWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const;
+		/// (U3-3) The two views of the reference normal (Backend kDynSunRefNormal / kDynPointRefNormal): the writer's UAV, null for the other pass.
+		void StageRefNormal(RefNormalWriter a_writer);
 		std::uint32_t aoWidth_ = 0, aoHeight_ = 0;
 		ComPtr<ID3D12Resource> aoCounter_;          // default heap, UAV: rays traced (monotonic, wraps)
 		ComPtr<ID3D12Resource> aoCounterReadback_;  // per context kAOReadWords uint32 copies of it

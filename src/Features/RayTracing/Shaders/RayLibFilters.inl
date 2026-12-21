@@ -1084,6 +1084,19 @@
 #	endif
 #elif RL_FILTER == RL_F_CHARACTER_TABLE  // (R1 / R2) CharacterTable (Visibility.hlsli)
 #	if RL_PART == RL_P_PROLOGUE
+#if RO_SURFACE_HIT
+	// (U3-1, refout contract "character RT shadow" U3) The candidates are decided by geometry alone (the receiving triangle by its identity) and the
+	// material's transmission. Gone from every arm here: the 53ai near release (its bit is never sent while New Rules: Ray Start runs, and this
+	// query runs only then). The Skin Facing rule (SkinMap*) runs only in the switch-off arm of New Rules: Character Table (contract E2: g_roSegArm
+	// false; its readers are kept there until the old path's cleanup unit); in the segment's arm it has no reader.
+#	if defined(VIS_SKIN_MAP)
+	const bool skinMapArm = !g_roSegArm;
+	if (skinMapArm)
+		SkinMapRayBegin();  // (V1 F1) no own entry met, no own exit held on this ray
+#	endif
+	const uint ownKey = RecvIsCharacter(r) ? (r.code & 0xFFFFFFu) : 0u;
+	const bool closest = (a_rules & kVisClosest) != 0u;
+#else
 #if defined(VIS_SKIN_MAP)
 	SkinMapRayBegin();  // (V1 F1) no own entry met, no own exit held on this ray
 #endif
@@ -1093,6 +1106,7 @@
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u && !SkinMapActive();  // (54p item 5) replaced by SkinMapReleases there
 #else
 	const bool nearRelease = (a_rules & kVisNearRelease) != 0u && r.smooth == 1u;
+#endif
 #endif
 #if defined(RT_ALPHA)
 	uint budget = kAlphaCandidateBudget;
@@ -1129,7 +1143,11 @@
 #if defined(VIS_SKIN_MAP)
 		// (54p item 5) Skin Facing From the Normal Map: the receiver's own skin shape within the disagreement's release distance (Visibility.hlsli);
 		// (V1 F1) its exits beyond it held for the epilogue, (V1 F2) its near entries faded.
+#	if RO_SURFACE_HIT
+		[branch] if (blocks && own && skinMapArm)  // (U3-1) the switch-off arm only (contract E2)
+#	else
 		[branch] if (blocks && own)
+#	endif
 		{
 			const uint skin = SkinMapReleases(r, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(),
 				q.CandidateTriangleFrontFace(), t, dir, q.CandidateInstanceContributionToHitGroupIndex());
@@ -1139,6 +1157,7 @@
 			}
 		}
 #endif
+#if !RO_SURFACE_HIT  // (U3-1) the near release: gone from the variants with the receiving surface's entry (dead in both of their arms)
 		[branch] if (blocks && own && nearRelease && t < kRoNearReleaseT)
 		{
 			// SC51 (53ai): the receiver's own sheet within the facet scale; settled by the reference (spec-r1-r2 section 7.5).
@@ -1150,6 +1169,7 @@
 				continue;
 			}
 		}
+#endif
 		[branch] if (id != 0u)
 		{
 #if defined(RT_ALPHA)
@@ -1235,7 +1255,11 @@
 	// (V1 F1) A held own exit blocks when an own entry lies nearer than it (Visibility.hlsli SkinMapHeldExitBlocks); a nearer committed hit stands.
 	float skinExitT;
 	uint4 skinExitId;
+#	if RO_SURFACE_HIT
+	[branch] if (skinMapArm && SkinMapHeldExitBlocks(q.CommittedStatus() == COMMITTED_TRIANGLE_HIT, q.CommittedRayT(), skinExitT, skinExitId))  // (U3-1) contract E2 only
+#	else
 	[branch] if (SkinMapHeldExitBlocks(q.CommittedStatus() == COMMITTED_TRIANGLE_HIT, q.CommittedRayT(), skinExitT, skinExitId))
+#	endif
 	{
 #	if defined(SUN_DEBUG) || defined(PL_DEBUG)
 		DbgCand(skinExitId.x, skinExitId.y, skinExitId.z, skinExitId.w, 0u, skinExitT, (r.code & kBodyOuterFront) == 0u, closest ? kVerdictAccepted : kVerdictCommitted, kRuleNone);

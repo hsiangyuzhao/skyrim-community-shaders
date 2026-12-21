@@ -364,8 +364,18 @@ namespace RayProbe
 					s["shadingOffsetFactor"] = w.F(L + 50);
 					lines.push_back(std::format("    shading offset (53ai): the sample's lit share x {:.3f} (the smooth skin turns away from this light)", w.F(L + 50)));
 				}
+				// (U3) The segment's arm (word 56 = 0xFFFFFFFF): word 52 the reference normal's N.L toward this sample (the horizon), 53 the surface
+				// position's source (1 smooth, 2 flat with Ng, 3 flat without a record), 54 the lift, 55 the reference normal written for Lighting.
+				const bool segArm = w.U(L + 56) == 0xFFFFFFFFu;
+				if (segArm) {
+					const std::uint32_t surfSrc = w.U(L + 53) & 3u;
+					const char* srcText = surfSrc == 1u ? "the smooth surface (lifted, Ns)" : (surfSrc == 2u ? "the flat triangle (record point, Ng)" : (surfSrc == 3u ? "the flat triangle without a record (no reference normal)" : "none"));
+					s["receiverSurface"] = { { "source", surfSrc }, { "lift", w.F(L + 54) }, { "referenceNdotL", w.F(L + 52) }, { "referenceNormalWritten", w.U(L + 55) != 0u } };
+					lines.push_back(std::format("    surface (U3): {}, lift {:.4f}; horizon: reference N.L = {:.3f} ({}); reference normal for Lighting {}", srcText, w.F(L + 54),
+						w.F(L + 52), (status & kStatusInto) ? "dark side: no ray" : "the ray decides", w.U(L + 55) != 0u ? "written" : "not written"));
+				}
 				// (54n D2) The horizon decision (new rules: words 52 / 53, written by the new-rules ray start; 0 / 0 in the old arm).
-				if (w.U(L + 52) != 0u || w.U(L + 53) != 0u) {
+				if (!segArm && (w.U(L + 52) != 0u || w.U(L + 53) != 0u)) {
 					const float nlSmooth = w.F(L + 52), nlShade = w.F(L + 53);
 					s["smoothNdotL"] = nlSmooth;
 					if (nlShade > -1.5f)
@@ -377,7 +387,7 @@ namespace RayProbe
 						lines.push_back(std::format("    horizon: lit side by the smooth normal, N.L = {:.3f}{}: the ray decides", nlSmooth, shadeText));
 				}
 				// (54p item 5) Skin Facing From the Normal Map (words 54 - 56): the horizon above already shows its decision (status "into" = no ray).
-				if ((w.U(L + 54) & 1u) != 0u) {
+				if (!segArm && (w.U(L + 54) & 1u) != 0u) {
 					const bool ran = (w.U(L + 54) & 2u) != 0u;
 					s["skinFacingFromNormalMap"] = { { "ran", ran }, { "releaseDistance", w.F(L + 55) }, { "smoothDotShading", w.F(L + 56) }, { "fadeNearOwnBumps", (w.U(L + 54) & 4u) != 0u } };  // (V1 F2) bit 2
 					lines.push_back(ran ? std::format("    skin facing from the normal map: runs here (no ray only where both normals face away; own-skin hits nearer than {:.2f} u released; own exits with no own entry nearer released; near own bumps {})", w.F(L + 55), (w.U(L + 54) & 4u) != 0u ? "faded (V1 F2)" : "block") :
@@ -400,9 +410,11 @@ namespace RayProbe
 					lines.push_back(std::format("    start rule: {}", StartRule(w, status)));
 					// (U2) The ray segment's arm: word 8 is the start's offset off the receiving surface along Ng, words 57 / 58 the pixel's
 					// receiving-triangle hits and hits behind the light so far, word 15 the direction.
-					s["segment"] = { { "direction", Vec(w.V(L + 15)) }, { "receivingTriangleHits", w.U(L + 57) }, { "hitsBehindLight", w.U(L + 58) } };
-					lines.push_back(std::format("    ray segment (U2 arm): direction {}, receiving-triangle hits {}, hits behind the light {}", VecText(w.V(L + 15)), w.U(L + 57),
-						w.U(L + 58)));
+					// (U3) Words 59 / 60: the receiving-triangle hits from a lifted start toward Ng (Ng . dir > 0, U3-2's count) and across its own plane.
+					s["segment"] = { { "direction", Vec(w.V(L + 15)) }, { "receivingTriangleHits", w.U(L + 57) }, { "hitsBehindLight", w.U(L + 58) },
+						{ "liftedTowardNgHits", w.U(L + 59) }, { "liftedAcrossHits", w.U(L + 60) } };
+					lines.push_back(std::format("    ray segment (U2 arm): direction {}, receiving-triangle hits {} (from a lifted start: {} toward Ng, {} across), hits behind the light {}",
+						VecText(w.V(L + 15)), w.U(L + 57), w.U(L + 59), w.U(L + 60), w.U(L + 58)));
 				}
 				const std::uint32_t count = std::min(w.U(L + 32), kProbeCandMax), listed = std::min(w.U(L + 33), kProbeCandMax), lost = w.U(L + 34);
 				const auto prod = ReadList(w, kProbeCandBase + k * kProbeCandPerLight * kProbeCandWords, count);
@@ -535,11 +547,13 @@ namespace RayProbe
 					w.F(S + 21), w.U(S + 20)));
 				// (U2) The ray segment of the new rules (words 33 - 39: the first ray's start offset off the receiving surface along Ng, its direction and
 				// TMax; this pixel's receiving-triangle hits and hits behind the light). Zero words: the switched-off arm (no segment).
-				if (w.U(S + 33) != 0u || w.U(S + 37) != 0u) {
+				const bool sunSegArm = w.U(S + 33) != 0u || w.U(S + 37) != 0u;
+				if (sunSegArm) {
+					// (U3) Words 61 / 62: the receiving-triangle hits from a lifted start toward Ng (Ng . dir > 0, U3-2's count) and across its own plane.
 					sun["segment"] = { { "startOffset", w.F(S + 33) }, { "direction", Vec(w.V(S + 34)) }, { "tMax", w.F(S + 37) }, { "receivingTriangleHits", w.U(S + 38) },
-						{ "hitsBehindLight", w.U(S + 39) } };
-					lines.push_back(std::format("  ray segment (U2): start offset {:.6f} along Ng, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {}, hits behind the light {}",
-						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 39)));
+						{ "hitsBehindLight", w.U(S + 39) }, { "liftedTowardNgHits", w.U(S + 61) }, { "liftedAcrossHits", w.U(S + 62) } };
+					lines.push_back(std::format("  ray segment (U2): start offset {:.6f} along Ng, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {} (from a lifted start: {} toward Ng, {} across), hits behind the light {}",
+						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 61), w.U(S + 62), w.U(S + 39)));
 				}
 				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "53aa rule (own hits nearer than the character tMin ignored)" :
 					(!sunRecvBody ? "rule on, the pixel is not on an opaque ray-traced character (53aa rays)" :
@@ -563,7 +577,18 @@ namespace RayProbe
 					const bool haveNsh = (f56 & 2u) != 0u;
 					const float nlShade = nsh[0] * toSun[0] + nsh[1] * toSun[1] + nsh[2] * toSun[2];
 					sun["horizon"] = { { "newRules", newRules }, { "receiverHasHorizon", horizon }, { "smoothNdotL", nlSmooth }, { "raysDecidedByHorizon", w.U(S + 57) } };
-					if (!sunRecvBody)
+					if (sunSegArm) {
+						// (U3) The segment's arm: words 45 - 47 the reference normal (its continuous surface's), 58 the surface position's source | 4 the
+						// reference normal written for Lighting | 8, 59 the lift, 60 the reference N.L toward this sun sample.
+						const std::uint32_t f58 = w.U(S + 58), src = f58 & 3u;
+						const char* srcText = src == 1u ? "the smooth surface (lifted, Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not a character receiver with a horizon)"));
+						sun["receiverSurface"] = { { "source", src }, { "lift", w.F(S + 59) }, { "referenceNormal", Vec(ns) }, { "referenceNdotL", w.F(S + 60) },
+							{ "referenceNormalWritten", (f58 & 4u) != 0u }, { "raysDecidedByHorizon", w.U(S + 57) } };
+						if (src != 0u)
+							lines.push_back(std::format("  surface (U3): {}, lift {:.4f}, reference normal {}; horizon: reference N.L = {:.3f} ({}; {} of {} rays decided by it); reference normal for Lighting {}",
+								srcText, w.F(S + 59), VecText(ns), w.F(S + 60), w.F(S + 60) <= 0.0f && src != 3u ? "dark side" : "the rays decide", w.U(S + 57), w.U(S + 14),
+								(f58 & 4u) != 0u ? "written" : "not written"));
+					} else if (!sunRecvBody)
 						{}  // not a character: SunReceiverLines said so
 					else if (!newRules)
 						lines.push_back("  horizon: old rules (no smooth-normal horizon)");
@@ -584,11 +609,13 @@ namespace RayProbe
 					sun["softTerminator"] = { { "on", (f56 & 1u) != 0u }, { "shadingNormalRead", haveNsh }, { "factor", soft } };
 					if (haveNsh)
 						sun["softTerminator"]["shadingNormal"] = Vec(nsh);
-					if ((f56 & 1u) != 0u)
+					if ((f56 & 1u) != 0u && sunSegArm)
+						lines.push_back("  soft terminator (Chiang 2019): Lighting's term (U3-3: with the reference normal above), not in the ray visibility");
+					else if ((f56 & 1u) != 0u)
 						lines.push_back(std::format("  soft terminator (Chiang 2019): {}", !haveNsh ? std::string("no shading normal at this pixel this frame (hard edge kept)") :
 							std::format("shading normal {}, visibility x {:.3f}", VecText(nsh), soft)));
-					// (54p item 5) Skin Facing From the Normal Map (words 58 - 60).
-					{
+					// (54p item 5) Skin Facing From the Normal Map (words 58 - 60; the switch-off arm of Character Table only, U3).
+					if (!sunSegArm) {
 						const std::uint32_t f58 = w.U(S + 58);
 						const float cosNs = w.F(S + 59), release = w.F(S + 60);
 						sun["skinFacingFromNormalMap"] = { { "switchReachedKernel", (f58 & 1u) != 0u }, { "ran", (f58 & 2u) != 0u }, { "skinMark", (f58 & 4u) != 0u }, { "fadeNearOwnBumps", (f58 & 8u) != 0u },  // (V1 F2)

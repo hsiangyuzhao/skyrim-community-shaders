@@ -94,6 +94,14 @@ namespace RayTracingRT
 			return barrier;
 		}
 
+		/// (U3-1 / U3-3) A trace's constants word params[1] (frame % 1024 + 1024 x the rules word, RayTracing::TraceRulesWord): the rules word has New Rules:
+		/// Ray Start (bit 10) and Character Table (bit 11), i.e. the pass runs the segment's arm (RayOriginTable.hlsli g_roSegArm).
+		bool SegmentArmOf(float a_param1)
+		{
+			constexpr std::uint32_t kArm = (1u << 10u) | (1u << 11u);
+			return ((static_cast<std::uint32_t>(a_param1) >> 10u) & kArm) == kArm;
+		}
+
 		D3D12_RESOURCE_BARRIER UavBarrier(ID3D12Resource* a_resource = nullptr)
 		{
 			D3D12_RESOURCE_BARRIER barrier{};
@@ -925,7 +933,13 @@ namespace RayTracingRT
 		// World Surfaces; RayOrigin.hlsli): two more ranges of this table (no root DWORD; null views until StageWorldSurf writes them).
 		// (54n D1) + the shading normal (t10: RTAO's normal prep texture, kDynAONormal; New Rules: Ray Start: Soft Terminator on Characters): one more
 		// range of this table (no root DWORD; a null view until the texture exists).
-		D3D12_DESCRIPTOR_RANGE ranges[10]{};
+		// (U3-3) + the reference normal UAV (u4: Lighting's terminator term; Visibility.hlsli ReferenceNormalStore): one more range (no root DWORD; a null
+		// view unless the sun trace writes it this frame, StageRefNormal).
+		D3D12_DESCRIPTOR_RANGE ranges[11]{};
+		ranges[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[10].NumDescriptors = 1;
+		ranges[10].BaseShaderRegister = 4;
+		ranges[10].OffsetInDescriptorsFromTableStart = kDynSunRefNormal - kDynSun;
 		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[9].NumDescriptors = 1;
 		ranges[9].BaseShaderRegister = 10;
@@ -1096,6 +1110,10 @@ namespace RayTracingRT
 			// (R6) New Rules: Light Selection: the band weights UAV (u9; filled while its texture exists).
 			nullUav.Format = DXGI_FORMAT_R32_UINT;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointBand));
+			// (U3-3) The reference normal's UAVs (sun u4, point u10): null unless that pass writes it this frame (StageRefNormal).
+			nullUav.Format = kRefNormalFormat;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynSunRefNormal));
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRefNormal));
 			// (47i) Point Light Shadows on Water.
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynWater));
@@ -1267,7 +1285,12 @@ namespace RayTracingRT
 		// the table stays 1 DWORD; 64 in all).
 		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; New Rules: Ray Start: Soft Terminator on
 		// Characters) in the same table (one more range: the table stays 1 DWORD; 64 in all).
-		D3D12_DESCRIPTOR_RANGE ranges[20]{};
+		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
+		D3D12_DESCRIPTOR_RANGE ranges[21]{};
+		ranges[20].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[20].NumDescriptors = 1;
+		ranges[20].BaseShaderRegister = 10;
+		ranges[20].OffsetInDescriptorsFromTableStart = kDynPointRefNormal - kDynPoint;
 		ranges[19].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[19].NumDescriptors = 1;
 		ranges[19].BaseShaderRegister = 17;
@@ -3217,10 +3240,12 @@ namespace RayTracingRT
 		constexpr std::uint32_t kPointSoftTerm = 1u << 15;  // FamilyBits.h kFamSoftTerm (header record bytes 48 - 51)
 		constexpr std::uint32_t kSunSkinMap = 4096u;      // (54p item 5) RayTracing.cpp kPatternSkinMap (TraceShadowsCS Extra.w)
 		constexpr std::uint32_t kPointSkinMap = 1u << 16;  // (54p item 5) FamilyBits.h kFamSkinMap
-		if (a_input.sun && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & (kSunSoftTerm | kSunSkinMap)) != 0u)
+		// (U3-1 / U3-3) The segment's arm (rules word bits 10 and 11: Ray Start and Character Table) reads no shading normal (contract E2: only the
+		// switch-off arm keeps the trace-side terminator term and the Skin Facing rule).
+		if (a_input.sun && !SegmentArmOf(a_input.constants.params[1]) && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & (kSunSoftTerm | kSunSkinMap)) != 0u)
 			return true;
 		const auto* pl = a_input.pointLights;
-		if (!pl)
+		if (!pl || SegmentArmOf(pl->constants.params[1]))
 			return false;
 		// The header word the trace reads: the sources' own record when they reach it (older recordings), else the families copy (ExecuteFrameImpl).
 		const std::uint8_t* header = nullptr;
@@ -3233,6 +3258,45 @@ namespace RayTracingRT
 		std::uint32_t bits = 0;
 		std::memcpy(&bits, header + 48, sizeof(bits));
 		return (bits & (kPointSoftTerm | kPointSkinMap)) != 0u;
+	}
+
+	Backend::RefNormalWriter Backend::RefNormalWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const
+	{
+		// (U3-3) The bit that asks for the reference normal in the segment's arm: the sun pattern word's bit 11 (RayTracing.cpp kPatternSoftTerm) / the
+		// point family header's kFamSoftTerm (Soft Terminator on Characters: Lighting's term). The sun trace writes it whenever it runs (every pixel of
+		// the frame reaches its receiver section); the point trace only on a frame without a sun dispatch (it is then in this list, never split).
+		if (!refNormal_.resource12)
+			return RefNormalWriter::kNone;
+		constexpr std::uint32_t kSunSoftTerm = 2048u;
+		constexpr std::uint32_t kPointSoftTerm = 1u << 15;
+		if (a_sunDispatch)
+			return (SegmentArmOf(a_input.constants.params[1]) && (std::bit_cast<std::uint32_t>(a_input.constants.extra[3]) & kSunSoftTerm) != 0u) ? RefNormalWriter::kSun : RefNormalWriter::kNone;
+		const auto* pl = a_input.pointLights;
+		if (!a_pointInTraceList || !pl || !SegmentArmOf(pl->constants.params[1]))
+			return RefNormalWriter::kNone;
+		const std::uint8_t* header = nullptr;
+		if (pl->sources && pl->sourceBytes >= kPointHeaderRecord * 64 + 52)
+			header = static_cast<const std::uint8_t*>(pl->sources) + kPointHeaderRecord * 64;
+		else if (pl->families)
+			header = static_cast<const std::uint8_t*>(pl->families);
+		if (!header)
+			return RefNormalWriter::kNone;
+		std::uint32_t bits = 0;
+		std::memcpy(&bits, header + 48, sizeof(bits));
+		return (bits & kPointSoftTerm) != 0u ? RefNormalWriter::kPoint : RefNormalWriter::kNone;
+	}
+
+	void Backend::StageRefNormal(RefNormalWriter a_writer)
+	{
+		if (!stagingHeap_)
+			return;
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = kRefNormalFormat;
+		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		ID3D12Resource* sun = a_writer == RefNormalWriter::kSun ? refNormal_.resource12.Get() : nullptr;
+		ID3D12Resource* point = a_writer == RefNormalWriter::kPoint ? refNormal_.resource12.Get() : nullptr;
+		device_->CreateUnorderedAccessView(sun, nullptr, &uavDesc, StagingCpu(kDynSunRefNormal));
+		device_->CreateUnorderedAccessView(point, nullptr, &uavDesc, StagingCpu(kDynPointRefNormal));
 	}
 
 	void Backend::WriteAONormalDescriptor()
@@ -4712,6 +4776,10 @@ namespace RayTracingRT
 			Retire(depthMask_.resource12, 0, nullptr);
 		if (visibility_.resource12)
 			Retire(visibility_.resource12, 0, nullptr);
+		if (refNormal_.resource12)
+			Retire(refNormal_.resource12, 0, nullptr);  // (U3-3)
+		refNormal_ = {};
+		refNormalRecorded_ = false;
 		depthMask_ = {};
 		visibility_ = {};
 		textureWidth_ = textureHeight_ = 0;
@@ -4832,6 +4900,10 @@ namespace RayTracingRT
 			Retire(depthMask_.resource12, 0, nullptr);
 		if (visibility_.resource12)
 			Retire(visibility_.resource12, 0, nullptr);
+		if (refNormal_.resource12)
+			Retire(refNormal_.resource12, 0, nullptr);  // (U3-3)
+		refNormal_ = {};
+		refNormalRecorded_ = false;
 		depthMask_ = {};
 		visibility_ = {};
 		textureWidth_ = textureHeight_ = 0;
@@ -4843,9 +4915,17 @@ namespace RayTracingRT
 			o_reason = lastError_;
 			return false;
 		}
+		// (U3-3) The reference normal of Lighting's terminator term: written by D3D12 (one trace pass per frame), read by D3D11 (Lighting t67). Not fatal:
+		// without it no pass writes one and Lighting's term is 1 everywhere.
+		if (!CreateSharedTexture(a_width, a_height, kRefNormalFormat, false, true, refNormal_, "RayTracing RefNormal", false)) {
+			refNormal_ = {};
+			logger::warn("[RayTracing] The reference normal texture {}x{} could not be made: Lighting's terminator term stays 1", a_width, a_height);
+		}
 		textureWidth_ = a_width;
 		textureHeight_ = a_height;
 		stats_.sharedTextureBytes = static_cast<std::uint64_t>(a_width) * a_height * (4 + 4);
+		if (refNormal_.resource12)
+			stats_.sharedTextureBytes += static_cast<std::uint64_t>(a_width) * a_height * 4;  // (U3-3)
 		WriteDescriptors();
 		if (pointVis_.resource12)
 			WritePointDescriptors();  // (46b) the depth SRV of its table
@@ -6654,8 +6734,23 @@ namespace RayTracingRT
 			D3D12_RESOURCE_BARRIER zeroPost = Transition(dbgProbe_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			traceList->ResourceBarrier(1, &zeroPost);
 		}
+		// (U3-3) The reference normal's writer this frame (its UAV staged into that pass's table, null into the other's).
+		const bool sunDispatch = a_input.sun || (a_input.charProbe && characterInstances > 0);
+		const RefNormalWriter refWriter = RefNormalWriterOf(a_input, sunDispatch, pointsInTraceList);
+		StageRefNormal(refWriter);
+		refNormalRecorded_ = refWriter != RefNormalWriter::kNone;
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
+		if (refNormalRecorded_) {
+			// (U3-3) Cleared to "none" (0), then written by its pass at the pixels whose receiver has a reference normal (Visibility.hlsli ReferenceNormalStore).
+			D3D12_RESOURCE_BARRIER toUav = Transition(refNormal_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			traceList->ResourceBarrier(1, &toUav);
+			const std::uint32_t slot = refWriter == RefNormalWriter::kSun ? kDynSunRefNormal : kDynPointRefNormal;
+			const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+			traceList->ClearUnorderedAccessViewFloat(Offset(block, slot, descriptorSize_), StagingCpu(slot), refNormal_.resource12.Get(), zero, 0, nullptr);
+			D3D12_RESOURCE_BARRIER cleared = UavBarrier(refNormal_.resource12.Get());
+			traceList->ResourceBarrier(1, &cleared);
+		}
 		lap(split.publish);  // (46g)
 		sunTransmitRead_ = false;  // (A2) set below by the sun variant this frame
 		if ((a_input.sun || (a_input.charProbe && characterInstances > 0)) && !EnsureSunCounter())
@@ -6742,6 +6837,10 @@ namespace RayTracingRT
 			Transition(pointIdx_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON),
 		};
 		traceList->ResourceBarrier(pointsInTraceList ? 4 : 2, post);
+		if (refNormalRecorded_) {  // (U3-3) its writer ran in this list (the sun, or the point trace on a frame without the sun: never split)
+			D3D12_RESOURCE_BARRIER back = Transition(refNormal_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			traceList->ResourceBarrier(1, &back);
+		}
 		if (shadeNormals) {  // (54n D1)
 			D3D12_RESOURCE_BARRIER back = Transition(aoNormal_.resource12.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
 			traceList->ResourceBarrier(1, &back);

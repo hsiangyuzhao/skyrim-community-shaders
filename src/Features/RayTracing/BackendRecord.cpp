@@ -710,6 +710,7 @@ namespace RayTracingRT
 		};
 		shared("DepthMask", depthMask_);
 		shared("Visibility", visibility_);
+		shared("RefNormal", refNormal_);  // (U3-3)
 		shared("DebugPixel", dbgPixel_);
 		shared("PointVisibility", pointVis_);
 		shared("PointSources", pointIdx_);

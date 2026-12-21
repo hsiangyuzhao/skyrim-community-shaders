@@ -4310,7 +4310,9 @@ void RayTracing::RunFrame()
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u) |
 	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
 	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) |
-	                                  (SoftTerminatorWhyNot() == nullptr && !sigmaMode ? kPatternSoftTerm : 0u) |  // (fix54m); (54n D1) not on the SIGMA route (its penumbra input is lit / shadowed)
+	                                  // (fix54m); (54n D1) the switch-off arm's trace-side term: not on the SIGMA route (its penumbra input is lit / shadowed). (U3-3) In
+	                                  // the segment's arm (Character Table on) the bit asks for the reference normal of Lighting's term: every route.
+	                                  (SoftTerminatorWhyNot() == nullptr && (NewCharacterTable() || !sigmaMode) ? kPatternSoftTerm : 0u) |
 	                                  (SkinMapSend() ? kPatternSkinMap : 0u) |  // (54p item 5) every route: it changes ray verdicts only
 	                                  (SkinFadeWhyNot() == nullptr && !sigmaMode ? kPatternSkinFade : 0u);  // (V1 F2) a partial shadow: not on the SIGMA route (lit / shadowed input)
 	std::memcpy(&input.constants.extra[3], &patternBits, sizeof(float));
@@ -4913,6 +4915,7 @@ void RayTracing::FinishFrame()
 			}
 		}
 		BindHairLayer();  // (53aj) the trace was waited for in step 1
+		BindRefNormal();  // (U3-3) likewise
 		if (pending.interior)
 			WritePointMask(pointThisFrame && pointDenoised);
 		interiorTracedLastFrame = pending.interior && pointThisFrame && pointDenoised;
@@ -5152,6 +5155,7 @@ void RayTracing::FinishFrame()
 		}
 	}
 	BindHairLayer();  // (53aj) after the whole trace was waited for (step 1, or step 5 with Split Trace Sync)
+	BindRefNormal();  // (U3-3) likewise
 	// This frame's camera is the history's next time.
 	std::copy_n(pending.viewProj, 16, prevViewProj);
 	std::copy_n(pending.invViewProj, 16, prevInvViewProj);  // (50g)
@@ -5645,6 +5649,11 @@ void RayTracing::UnbindPointLights()
 		globals::d3d::context->PSSetShaderResources(56, 1, &nullHair);
 		hairBound = false;
 	}
+	if (refNormalBound) {  // (U3-3) t67
+		ID3D11ShaderResourceView* nullRef = nullptr;
+		globals::d3d::context->PSSetShaderResources(kRefNormalSlot, 1, &nullRef);
+		refNormalBound = false;
+	}
 	if (!pointBound)
 		return;
 	ID3D11ShaderResourceView* nulls[4]{};
@@ -5760,6 +5769,25 @@ void RayTracing::PrepareHair(RayTracingRT::FrameInput& a_input, const float a_tr
 	hairInput.sun = sun;
 	hairTagThisFrame = tag;
 	a_input.hair = &hairInput;
+}
+
+void RayTracing::BindRefNormal()
+{
+	// (U3-3, refout contract "character RT shadow" U3) After WaitForTrace: the reference normal its one writer pass traced this frame (Backend
+	// RefNormalSRV: null when no pass wrote it -- Soft Terminator off, Character Table off, no trace) for Lighting's terminator term
+	// (RayTracing/ShadingTerminator.hlsli RTTerminator, PS t67). Unbound (UnbindPointLights) it reads 0: no reference normal, the term is 1.
+	ID3D11ShaderResourceView* view = SoftTerminatorInLighting() ? backend.RefNormalSRV() : nullptr;
+	if (!view) {
+		if (refNormalBound) {  // a frame without one: not last frame's
+			ID3D11ShaderResourceView* nullRef = nullptr;
+			globals::d3d::context->PSSetShaderResources(kRefNormalSlot, 1, &nullRef);
+			refNormalBound = false;
+		}
+		return;
+	}
+	globals::d3d::context->PSSetShaderResources(kRefNormalSlot, 1, &view);
+	refNormalBound = true;
+	refNormalFrames += 1;
 }
 
 void RayTracing::BindHairLayer()
@@ -6074,7 +6102,9 @@ const char* RayTracing::SoftTerminatorWhyNot() const
 		return "off";
 	if (!NewRayStart())
 		return "the new rules' Ray Start (R1) is not in effect";
-	if (!aoSmoothFault.empty())
+	// (U3-3) With Character Table on the term is Lighting's (RayTracing/ShadingTerminator.hlsli, the traces' reference normal): no shading normal prep.
+	// Off (contract E2): the former trace-side term, which reads the prep.
+	if (!NewCharacterTable() && !aoSmoothFault.empty())
 		return "the shading normal prep failed this session (RTAO: Smooth Normals fault)";
 	return nullptr;
 }
@@ -6098,6 +6128,10 @@ const char* RayTracing::SkinMapWhyNot() const
 		return "off";
 	if (!NewRayStart())
 		return "the new rules' Ray Start (R1) is not in effect";
+	// (U3-1) Geometric visibility no longer reads the normal map: under the new rules with Character Table on the rule has no reader. Only the
+	// switch-off arm of Character Table keeps it (contract E2) until the switch is removed (U6).
+	if (NewCharacterTable())
+		return "no reader: geometric visibility does not read the normal map with New Rules: Character Table on (the switch is kept until its removal)";
 	if (!aoSmoothFault.empty())
 		return "the shading normal prep failed this session (RTAO: Smooth Normals fault)";
 	return nullptr;
@@ -6270,7 +6304,8 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 	// (54n D1) Soft Terminator on Characters: the sun / point traces read the prep's shading normals, so the prep runs (also without RTAO and
 	// reflections) and never behind the ready signal (those traces start at it).
 	// (54p item 5) Skin Facing From the Normal Map reads the same shading normals.
-	softWantedThisFrame = SoftTerminatorWhyNot() == nullptr || SkinMapWhyNot() == nullptr;
+	// (U3-3) Only the switch-off arm of Character Table reads the shading normals in the traces (contract E2): with the table on, neither runs there.
+	softWantedThisFrame = (SoftTerminatorWhyNot() == nullptr && !NewCharacterTable()) || SkinMapWhyNot() == nullptr;
 	softNormalsThisFrame = false;
 	if (a_input.ao || reflectWantedThisFrame || softWantedThisFrame) {
 		const bool possible = !softWantedThisFrame && EarlyNormalPrepPossible(a_width, a_height);

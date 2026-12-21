@@ -1233,6 +1233,10 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  its hidden inner copy pokes through the visible one (black patches stuck on the cloth). Sun, lamps and AO.");
 			ImGui::Text("  Off: the hidden copy blocks (54l). Needs Ray Start (R1).");
 		}
+		// (U3-1) With New Rules: Character Table on, geometric visibility no longer reads the normal map: these two switches have no reader there and are
+		// shown greyed with a note (their saved values are kept; only the Character Table switch-off arm still reads them until they are removed).
+		const bool skinFacingIdle = NewCharacterTable();
+		ImGui::BeginDisabled(skinFacingIdle);
 		ImGui::Checkbox("New Rules: Ray Start: Skin Facing From the Normal Map", &settings.NewRuleSkinNormalMap);  // (54p item 5)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: on character skin, which way the skin faces a light is taken from its normal map (the detailed face you see), not");
@@ -1254,6 +1258,9 @@ void RayTracing::DrawDiagnostics()
 			}
 			ImGui::Unindent();
 		}
+		ImGui::EndDisabled();
+		if (skinFacingIdle)
+			ImGui::TextDisabled("  (no effect with Character Table on: shadows no longer read the normal map; the setting is kept)");
 		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");
@@ -1268,6 +1275,9 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  film renderers use): how far the shading normal (with the normal map) leans past the smooth body surface toward the light");
 			ImGui::Text("  dims the light there smoothly to 0 at that surface's edge. Off: the surface's edge cuts hard (54m). Sun (not with SIGMA)");
 			ImGui::Text("  and lamps; needs Ray Start (R1). Runs RTAO's normal prep every frame (about 0.1 ms at 4K) even when RTAO is off.");
+			ImGui::Text("  (U3) With Character Table on, the term is applied where the surface is shaded (Lighting), with the surface the rays");
+			ImGui::Text("  start from as its reference: the shadow rays carry no terminator term any more, and no normal prep runs for it.");
+			ImGui::Text("  Sun and lamps, every denoiser route. Off: the light is not dimmed toward the edge (the shadow rays alone).");
 		}
 		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
@@ -1306,6 +1316,9 @@ void RayTracing::DrawDiagnostics()
 			if (settings.NewRuleSoftTerminator) {  // (54n D1)
 				if (const char* why = SoftTerminatorWhyNot())
 					ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
+				else if (SoftTerminatorInLighting())  // (U3-3)
+					ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lamps); reference normal %s this frame (%llu frames bound).",
+						refNormalBound ? "bound" : "not traced", static_cast<unsigned long long>(refNormalFrames));
 				else
 					ImGui::TextDisabled("Status (Soft Terminator on Characters): running; shading normals this frame: %s (%llu frames with, %llu without)%s.",
 						softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),

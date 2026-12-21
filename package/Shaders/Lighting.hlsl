@@ -1188,10 +1188,18 @@ namespace Perf47p
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
 #		include "RayTracing/PointLightShadows.hlsli"
+#		include "RayTracing/ShadingTerminator.hlsli"  // (U3-3) the terminator term of the direct light (RTTerminator)
 #if defined(VISIBILITY_CONTRACT)  // (S4) New only
 #		include "RayTracing/VisibilityContract.hlsli"
 #endif
 #	else
+// (U3-3) Without Ray Tracing or Light Limit Fix: no reference normal is ever traced, so the term (RayTracing/ShadingTerminator.hlsli) is 1 everywhere
+// and is not compiled; these two only stand in for "none".
+namespace RTTerminator
+{
+	float3 ReferenceNormalAt(float2 a_position, bool a_traced) { return 0.0; }
+	float Term(float3 a_nr, float3 a_nsh, float3 a_l) { return 1.0; }
+}
 // (53aj) Without Ray Tracing or Light Limit Fix: no hair layer (the 47h block and the B5 transmittance call these).
 namespace RTPointShadows
 {
@@ -4128,6 +4136,15 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 	float dirLightAngle = dot(worldNormal.xyz, DirLightDirection.xyz);
 
+	// (U3-3) The terminator term (RayTracing/ShadingTerminator.hlsli RTTerminator): the reference normal the trace wrote at this pixel, read only by the
+	// fragment that is the traced depth surface (deferred, not hair, in the world, not a reflection); 0 elsewhere, where every term below is 1.
+#	if defined(DEFERRED) && !defined(HAIR)
+	const float3 rtRefNormal = RTTerminator::ReferenceNormalAt(input.Position.xy, inWorld && !inReflection);
+#	else
+	const float3 rtRefNormal = 0.0;
+#	endif
+	const float rtSunTerm = RTTerminator::Term(rtRefNormal, worldNormal.xyz, DirLightDirection.xyz);
+
 	// (A1) Who answers the sun's visibility at this fragment. a1SunArea: Ray Tracing wrote this frame's sun mask and the fragment lies in its
 	// traced area, weighted over the hand-off band and the post-load fade exactly as CombineCS fades its answer into the mask (0 outside, or
 	// when nothing was traced this frame: runtime state, never the settings). a1SunOwned: the share of the sun this fragment takes from a
@@ -4406,6 +4423,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		PBR::LightProperties lightProperties = PBR::InitLightProperties(dirLightColor, dirLightColorMultiplier * dirDetailShadow, parallaxShadow);
 		float3 dirDiffuseColor, coatDirDiffuseColor, dirTransmissionColor, dirSpecularColor;
 		PBR::GetDirectLightInput(dirDiffuseColor, coatDirDiffuseColor, dirTransmissionColor, dirSpecularColor, worldNormal.xyz, coatWorldNormal, refractedViewDirection, viewDirection, refractedDirLightDirection, DirLightDirection, lightProperties, pbrSurfaceProperties, tbnTr, uvOriginal);
+		// (U3-3) The terminator term on the direct reflection (diffuse, coat, specular); the transmission is independent.
+		dirDiffuseColor *= rtSunTerm;
+		coatDirDiffuseColor *= rtSunTerm;
+		dirSpecularColor *= rtSunTerm;
 		lightsDiffuseColor += dirDiffuseColor;
 		coatLightsDiffuseColor += coatDirDiffuseColor;
 		transmissionColor += dirTransmissionColor;
@@ -4425,6 +4446,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		PBR::LightProperties lightProperties = PBR::InitLightProperties(dirLightColor, dirLightColorMultiplier * dirDetailShadow, parallaxShadow);
 		float3 dirDiffuseColor, dirTransmissionColor, dirSpecularColor;
 		Skin::SkinDirectLightInput(dirDiffuseColor, dirTransmissionColor, dirSpecularColor, lightProperties, skinSurfaceProperties, originalWorldNormal, viewDirection, DirLightDirection, wetWorldNormal);
+		// (U3-3) The terminator term on the direct reflection (the skin BRDF's own shading normal); its transmission and subsurface transmittance are independent.
+		const float rtSkinSunTerm = RTTerminator::Term(rtRefNormal, originalWorldNormal, DirLightDirection.xyz);
+		dirDiffuseColor *= rtSkinSunTerm;
+		dirSpecularColor *= rtSkinSunTerm;
 		lightsDiffuseColor += dirDiffuseColor;
 		transmissionColor += dirTransmissionColor;
 		float3 sssTransmittance = 0.0;
@@ -4468,6 +4493,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(SPECULAR) || defined(SPARKLE)
 		lightsSpecularColor = GetLightSpecularInput(input, DirLightDirection, viewDirection, worldNormal.xyz, dirLightColor.xyz * dirDetailShadow, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
 #		endif
+		// (U3-3) The terminator term on the sun's direct reflection (the diffuse and the specular above).
+		dirDiffuseColor *= rtSunTerm;
+		lightsSpecularColor *= rtSunTerm;
 
 		lightsDiffuseColor += dirDiffuseColor;
 
@@ -4526,6 +4554,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		lightsSpecularColor = GetLightSpecularInput(input, DirLightDirection, viewDirection, worldNormal.xyz, dirLightColor.xyz * dirDetailShadow, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
 #		endif
 	}
+	// (U3-3) The terminator term on the sun's direct reflection (the Lambert diffuse and the specular; the soft, rim and back light are independent).
+	dirDiffuseColor *= rtSunTerm;
+	lightsSpecularColor *= rtSunTerm;
 
 	lightsDiffuseColor += dirDiffuseColor;
 
@@ -4860,6 +4891,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			lightShadow *= rtVisibility;
 
 		float3 normalizedLightDirection = normalize(lightDirection);
+		const float rtLightTerm = RTTerminator::Term(rtRefNormal, worldNormal.xyz, normalizedLightDirection);  // (U3-3) the terminator term (RayTracing/ShadingTerminator.hlsli)
 		float lightAngle = dot(worldNormal.xyz, normalizedLightDirection.xyz);
 
 #			if defined(SSPLS)
@@ -4958,6 +4990,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			PBR::LightProperties lightProperties = PBR::InitLightProperties(lightColor, lightShadow, parallaxShadow);
 			float3 pointDiffuseColor, coatPointDiffuseColor, pointTransmissionColor, pointSpecularColor;
 			PBR::GetDirectLightInput(pointDiffuseColor, coatPointDiffuseColor, pointTransmissionColor, pointSpecularColor, worldNormal.xyz, coatWorldNormal, refractedViewDirection, viewDirection, refractedLightDirection, normalizedLightDirection, lightProperties, pbrSurfaceProperties, tbnTr, uvOriginal);
+			// (U3-3) The terminator term on the direct reflection (diffuse, coat, specular); the transmission is independent.
+			pointDiffuseColor *= rtLightTerm;
+			coatPointDiffuseColor *= rtLightTerm;
+			pointSpecularColor *= rtLightTerm;
 			lightsDiffuseColor += pointDiffuseColor;
 			coatLightsDiffuseColor += coatPointDiffuseColor;
 			transmissionColor += pointTransmissionColor;
@@ -4974,6 +5010,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			PBR::LightProperties lightProperties = PBR::InitLightProperties(lightColor, lightShadow, parallaxShadow);
 			float3 pointDiffuseColor, pointTransmissionColor, pointSpecularColor;
 			Skin::SkinDirectLightInput(pointDiffuseColor, pointTransmissionColor, pointSpecularColor, lightProperties, skinSurfaceProperties, originalWorldNormal, viewDirection, normalizedLightDirection, wetWorldNormal);
+			// (U3-3) The terminator term on the direct reflection (the skin BRDF's own shading normal); its transmission and subsurface transmittance are independent.
+			const float rtSkinLightTerm = RTTerminator::Term(rtRefNormal, originalWorldNormal, normalizedLightDirection);
+			pointDiffuseColor *= rtSkinLightTerm;
+			pointSpecularColor *= rtSkinLightTerm;
 			lightsDiffuseColor += pointDiffuseColor;
 			transmissionColor += pointTransmissionColor;
 			float3 sssTransmittance = 0.0;
@@ -5008,9 +5048,10 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #else
 			float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
 #endif
+			lightDiffuseColor *= rtLightTerm;  // (U3-3) the terminator term on the direct reflection
 
 #				if defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
-			lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
+			lightsSpecularColor += rtLightTerm * GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
 #				endif
 
 			lightsDiffuseColor += lightDiffuseColor;
@@ -5023,6 +5064,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #else
 		float3 lightDiffuseColor = lightColor * parallaxShadow * saturate(lightAngle.xxx) * Color::VanillaDiffuseMult();
 #endif
+		lightDiffuseColor *= rtLightTerm;  // (U3-3) the terminator term on the direct reflection (the Lambert term; the soft, rim and back light below are independent)
 		float lightBacklighting = 1.0 + saturate(dot(normalizedLightDirection.xyz, viewDirection));
 
 #				if defined(SOFT_LIGHTING)
@@ -5053,11 +5095,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			transmissionColor += lightTransmissionColor;
 		} else {
 #					if defined(SPECULAR)
-			lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
+			lightsSpecularColor += rtLightTerm * GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
 #					endif
 		}
 #				elif defined(SPECULAR) || (defined(SPARKLE) && !defined(SNOW))
-		lightsSpecularColor += GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
+		lightsSpecularColor += rtLightTerm * GetLightSpecularInput(input, normalizedLightDirection, viewDirection, worldNormal.xyz, lightColor, F0, directSpecularRoughness, shininess, uv, eyeUseVanillaDirectLobe) * Color::VanillaSpecularMult();
 #				endif
 
 		lightsDiffuseColor += lightDiffuseColor;

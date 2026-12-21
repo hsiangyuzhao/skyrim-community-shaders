@@ -2588,6 +2588,11 @@ private:
 	/// for (FinishFrame) the hair layer bound at t56 for Lighting.
 	void PrepareHair(RayTracingRT::FrameInput& a_input, const float a_traceRect[4]);
 	void BindHairLayer();
+	/// (U3-3) The reference normal of Lighting's terminator term (Backend::RefNormalSRV) at PS t67 for this frame, or unbound (none: the term is 1).
+	void BindRefNormal();
+	static constexpr UINT kRefNormalSlot = 67;  // PS t67 (RayTracing/ShadingTerminator.hlsli; free in every Lighting permutation and every feature's PS bindings)
+	bool refNormalBound = false;
+	std::uint64_t refNormalFrames = 0;  // (U3-3) frames it was bound (Diagnostics)
 	/// (S4) The D1 translation of the hair layer (t56) and the point ids (t41) into the contract's forward records (t54 / t58); true when bound.
 	bool TranslateContract();
 	/// (S4 review S2) ContractForwardCS and records A / B at the given size; false (and vcFault) on a failure. Counted outside the prewarm.
@@ -2677,8 +2682,12 @@ private:
 	/// (V1 F2) Null: "Skin Facing: Fade Near Own Bumps" goes with the Skin Facing rule this frame (its switch on, SkinMapWhyNot() null). Else why not.
 	/// The sun takes it off the SIGMA route only (its input is lit / shadowed): RayTracing.cpp kPatternSkinFade.
 	[[nodiscard]] const char* SkinFadeWhyNot() const;
-	/// Null: the soft terminator runs this frame (sun and lamps; the sun not on the SIGMA route). Else why not, for its status line.
+	/// Null: the soft terminator runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
+	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting); off, the former trace-side term (contract
+	/// E2: sun and lamps, the sun not on the SIGMA route).
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;
+	/// (U3-3) The switch runs Lighting's terminator term this frame (the traces write the reference normal; Lighting reads it at t67).
+	[[nodiscard]] bool SoftTerminatorInLighting() const { return SoftTerminatorWhyNot() == nullptr && NewCharacterTable(); }
 	/// (A2) "New Rules: Sun: Hair and Sheer Cloth Without Coin Flip" (NewRuleSunTransmit): nullptr when the sun trace takes the coverage candidates by
 	/// their expected value this frame (TraceShadowsCS kFlagSunTransmit), else why not (for the status line and the trace).
 	[[nodiscard]] const char* SunTransmitWhyNot() const;
