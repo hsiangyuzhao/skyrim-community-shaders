@@ -283,7 +283,7 @@ RWTexture2D<float> VisibilityOut : register(u0);
 	// (U1-3) A pixel without an answer (RTAOCommon.hlsli RawNoAnswer) takes only quarter-resolution samples of its own marks (the sample's
 	// reference pixel, RTAO_DOWN's ref): NoAnswerFill.hlsli's same-surface test besides this pass's depth / normal gates.
 	const bool noAnswer = RawNoAnswer(NaRaw[p]);
-	const uint naMarks = noAnswer ? AoMarks(p) : 0u;
+	const uint naId = noAnswer ? AoIdentity(p) : 0u;  // (F2-D) its surface identity
 	float sumV = 0.0, sumW = 0.0, sumA = 0.0;
 	[unroll] for (int tap = 0; tap < 4; ++tap)
 	{
@@ -291,7 +291,7 @@ RWTexture2D<float> VisibilityOut : register(u0);
 		const int2 lp = clamp(loBase + o, int2(0, 0), loMax);
 		const float bilinear = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
 		float a = DepthNear(cDepth, LoDepth[lp], kUpDepthTol) ? bilinear * NormalWeight(cNormal, LoNormal[lp].xyz) : 0.0;
-		if (noAnswer && AoMarks(min(lp << 1, hiSize - 1)) != naMarks)
+		if (noAnswer && !NaIdentityMatch(naId, AoIdentity(min(lp << 1, hiSize - 1))))
 			a = 0.0;
 		const float2 s = Signal[lp];
 		sumV += a * s.y * s.x;
@@ -336,7 +336,7 @@ groupshared float2 g_signal[TILE_COUNT];
 groupshared float g_depth[TILE_COUNT];
 groupshared float3 g_normal[TILE_COUNT];
 #	if defined(RTAO_VERTICAL)
-groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), for a centre without an answer
+groupshared uint g_marks[TILE_COUNT];  // (U1-3) (F2-D) the surface identity (AoIdentity), for a centre without an answer
 #	endif
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
@@ -352,7 +352,7 @@ groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), fo
 			const int2 p = clamp(tileOrigin + int2(slot % TILE_W, slot / TILE_W), int2(0, 0), maxP);
 #	if defined(RTAO_VERTICAL)
 			g_signal[slot] = Signal[p];
-			g_marks[slot] = AoMarks(p);
+			g_marks[slot] = AoIdentity(p);
 #	else
 			g_signal[slot] = LargeSample(Raw[p]);
 #	endif
@@ -376,7 +376,7 @@ groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), fo
 	// pixels with its own marks: NoAnswerFill.hlsli's same-surface test besides this pass's plane / normal gates. (The horizontal pass is
 	// left as it is: its row sums are every vertical centre's input.)
 	const bool noAnswer = RawNoAnswer(NaRaw[dtid.xy]);
-	const uint naMarks = noAnswer ? g_marks[centreSlot] : 0u;
+	const uint naId = noAnswer ? g_marks[centreSlot] : 0u;  // (F2-D) its surface identity
 #	endif
 	float sumV = 0.0, sumW = 0.0, sumG = 0.0;
 	[branch] if (Size.z & kFlagTemporalV2)
@@ -393,7 +393,7 @@ groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), fo
 			const float spatial = exp(-(float)(o * o) / (2.0 * sigma * sigma));
 			float w = PlaneAgrees(cInv, cInv + (float)o * gradient, LinearDepth(DepthTexture[q])) ? spatial * NormalWeight(cNormal, GNormal(q)) : 0.0;
 #	if defined(RTAO_VERTICAL)
-			if (noAnswer && AoMarks(q) != naMarks)
+			if (noAnswer && !NaIdentityMatch(naId, AoIdentity(q)))
 				w = 0.0;
 			const float2 s = Signal[q];
 #	else
@@ -412,7 +412,7 @@ groupshared uint g_marks[TILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), fo
 			const int slot = centreSlot + i * slotStep;
 			float w = PlaneAgrees(cInv, cInv + (float)i * gradient, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
 #	if defined(RTAO_VERTICAL)
-			if (noAnswer && g_marks[slot] != naMarks)
+			if (noAnswer && !NaIdentityMatch(naId, g_marks[slot]))
 				w = 0.0;
 #	endif
 			const float2 s = g_signal[slot];
@@ -450,7 +450,7 @@ RWTexture2D<float> VisibilityOut : register(u0);
 groupshared float g_value[DTILE_COUNT];  // (U1-3) -1: a pixel without an answer (no sample)
 groupshared float g_depth[DTILE_COUNT];
 groupshared float3 g_normal[DTILE_COUNT];
-groupshared uint g_marks[DTILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), for a centre without an answer
+groupshared uint g_marks[DTILE_COUNT];  // (U1-3) (F2-D) the surface identity (AoIdentity), for a centre without an answer
 
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
 {
@@ -465,7 +465,7 @@ groupshared uint g_marks[DTILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), f
 			const int2 p = clamp(tileOrigin + int2(slot % DTILE, slot / DTILE), int2(0, 0), maxP);
 			const float4 raw = Raw[p];
 			g_value[slot] = RawNoAnswer(raw) ? -1.0 : raw.a;  // (U1-3) RTAOCommon.hlsli: no sample
-			g_marks[slot] = AoMarks(p);
+			g_marks[slot] = AoIdentity(p);
 			g_depth[slot] = LinearDepth(DepthTexture[p]);
 			g_normal[slot] = GNormal(p);
 		}
@@ -492,7 +492,7 @@ groupshared uint g_marks[DTILE_COUNT];  // (U1-3) DepthMask's marks (AoMarks), f
 			const float spatial = exp(-(float)(dx * dx + dy * dy) / (2.0 * DETAIL_SIGMA * DETAIL_SIGMA));
 			const float predicted = cInv + (float)dx * gx + (float)dy * gy;
 			float w = PlaneAgrees(cInv, predicted, g_depth[slot]) ? spatial * NormalWeight(cNormal, g_normal[slot]) : 0.0;
-			if (g_value[slot] < 0.0 || (noAnswer && g_marks[slot] != g_marks[c]))
+			if (g_value[slot] < 0.0 || (noAnswer && !NaIdentityMatch(g_marks[c], g_marks[slot])))
 				w = 0.0;
 			sum += w * g_value[slot];
 			sumW += w;

@@ -55,7 +55,7 @@ static const uint kRemStable = 8u;
 // same-surface pixel with a sample (PLNaDonor kPLNaRemainder) as its own -- in its own computation only: neighbours read Raw, where it has
 // no sample -- and reads no history; pass 2 writes it without history (the far distance bytes: next frame's distance gate fails) and keeps it
 // out of its neighbours' moments. No donor: no sample (the lamps' own shadows).
-static const uint kRemNaMarks = 16u;
+static const uint kRemNaIdentity = 16u;
 static const float kRemWeightLog2Bias = 24.0;   // RayLibFamilies.hlsli
 static const float kRemWeightLog2Range = 48.0;  // RayLibFamilies.hlsli
 static const float kRemStableSigmaScale = 3.0;  // NRD SIGMA_TS_SIGMA_SCALE
@@ -144,7 +144,7 @@ uint Pcg(uint a_v)
 	bool naFilled = false;  // (U1-3)
 	[branch] if (PLRemNoAnswer(raw))
 	{
-		const int2 donor = PLNaDonor(kPLNaRemainder, Raw, Raw, DepthMask, p, (flags & kRemNaMarks) != 0u);
+		const int2 donor = PLNaDonor(kPLNaRemainder, Raw, Raw, DepthMask, p, (flags & kRemNaIdentity) != 0u);
 		naFilled = all(donor >= 0);
 		if (naFilled)
 			raw = Raw[donor];

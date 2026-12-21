@@ -864,8 +864,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			{
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
-				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u, (flags & kFlagActorMarks) != 0u, 0.0, notes,
-					recvRays);  // the pixel as every pass sees it
+				naHit = SurfaceHitAt(SURFACE_PIXEL_AT(p, depth), (flags & kFlagFirstPerson) != 0u, 0.0, notes, recvRays);  // the pixel as every pass sees it (F2-D: no marks)
 			}
 			// (U2) The segment's arm (New Rules: Ray Start, One Start in Every Pass, Character Table): the pixel's receiving surface for the ray segment
 			// (RayOriginTable.hlsli RaySegmentOf) -- the water surface, a land pixel's depth point and normal, or the entry's record -- and NO ANSWER is its

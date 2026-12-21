@@ -982,7 +982,8 @@ void RayTracing::DrawDiagnostics()
 			// (U1-2)
 			ImGui::Text("Characters: Receiver Match (outdoors, the sun trace): which ray-traced character surface each pixel inside a character's bounds receives on.");
 			ImGui::Text("  Light green = one surface found (cyan: found along the surface normal at a silhouette, blue: an older pose accepted by its bound).");
-			ImGui::Text("  Red = no answer: a character pixel with no traced surface within the error interval; yellow = more than one surface fits;");
+			ImGui::Text("  Red = no answer: a traced character surface lies near the pixel but none fits its error interval; yellow = more than one fits;");
+
 			ImGui::Text("  magenta = the only surface is an older pose with no bound. No colour = a world surface (or not asked).");
 			// (47h)
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");

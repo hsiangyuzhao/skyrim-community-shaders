@@ -10,16 +10,17 @@
 // remainder sample has z 0: z is read only with a sample). An old-rule frame never writes either marker.
 //
 // Such a pixel is a missing sample: it takes the WHOLE raw input of the nearest valid donor on its surface (package/Shaders/Common/
-// NoAnswerFill.hlsli: the same marks, depth continuity by kHRPlane, the D3D11 consumers' row; rings 1 .. kNaFillRings, then the smallest
+// NoAnswerFill.hlsli: (F2-D) the same surface identity, depth continuity by kHRPlane, the D3D11 consumers' row; rings 1 .. kNaFillRings, then the smallest
 // |dx| + |dy|, then the scan order) as ITS OWN input; it starts no history and is no sample of any neighbour (neighbours read the raw inputs,
 // where it is still empty). No donor: it stays the empty encoding (Lighting goes on with the lamps' own shadows). The raw inputs are never
 // written, so a filled value is never a donor.
 // Includer: RayTracing/Common.hlsli (Size, RTPosition, RTIsSky) first.
 #include "Common/HistoryReproject.hlsli"
+#define NA_SURF_ID_REGISTER t28  // (F2-D) NoAnswerFill.hlsli NaSurfId: the entry's per-pixel surface identity (RayTracing::BindNaSurfId)
 #include "Common/NoAnswerFill.hlsli"
 
-// PointDenoiseCB PLParams.z (DenoiseCB.h kFlagNaMarks): DepthMask's two low bits are this frame's marks (RayTracing::ActorMarks).
-static const uint kPLFlagNaMarks = 4194304u;
+// PointDenoiseCB PLParams.z (DenoiseCB.h kFlagNaIdentity): (F2-D) the surface identity texture was written this frame (Backend SurfIdSRV).
+static const uint kPLFlagNaIdentity = 4194304u;
 
 /// The slots' marker: no slot and PLVis 0 (a_vis, a_idx: the trace's raw PLVis / PLIdx at the pixel).
 bool PLNoAnswer(float4 a_vis, float4 a_idx)
@@ -37,8 +38,8 @@ static const uint kPLNaRemainder = 1u;  // a donor of the remainder: a pixel wit
 static const int2 kPLNaNone = int2(-1, -1);
 
 /// THE donor of the pixel a_p without an answer (kPLNaNone: none within the reach). a_a / a_b: kPLNaSlots the raw PLVis / PLIdx,
-/// kPLNaRemainder the raw PLRem (twice); a_depthMask: DepthMask (the signed depth with the marks).
-int2 PLNaDonor(uint a_kind, Texture2D<unorm float4> a_a, Texture2D<unorm float4> a_b, Texture2D<float> a_depthMask, int2 a_p, bool a_marksOn)
+/// kPLNaRemainder the raw PLRem (twice); a_depthMask: DepthMask (the signed depth); a_idOn: the identity texture is this frame's (F2-D).
+int2 PLNaDonor(uint a_kind, Texture2D<unorm float4> a_a, Texture2D<unorm float4> a_b, Texture2D<float> a_depthMask, int2 a_p, bool a_idOn)
 {
 	int2 found = kPLNaNone;
 	const float dmP = a_depthMask[a_p];
@@ -46,7 +47,7 @@ int2 PLNaDonor(uint a_kind, Texture2D<unorm float4> a_a, Texture2D<unorm float4>
 	[branch] if (!RTIsSky(dP))
 	{
 		const float distP = length(RTPosition(a_p, dP));
-		const uint marksP = NaMarks(dmP, a_marksOn);
+		const uint idP = NaIdentityAt(a_p, a_idOn);  // (F2-D)
 		const int2 maxP = int2(Size.xy) - 1;
 		// Ring by ring outwards; the first ring holding a donor ends the search (found is set there).
 		[loop] for (int ring = 1; ring <= kNaFillRings && found.x < 0; ++ring)
@@ -64,7 +65,7 @@ int2 PLNaDonor(uint a_kind, Texture2D<unorm float4> a_a, Texture2D<unorm float4>
 					if (RTIsSky(dQ))
 						continue;
 					const bool valid = a_kind == kPLNaSlots ? !PLNoAnswer(a_a[q], a_b[q]) : a_a[q].y > 0.5;
-					if (!valid || !NaSameSurface(marksP, NaMarks(dmQ, a_marksOn), distP, length(RTPosition(q, dQ)), kHRPlane))
+					if (!valid || !NaSameSurface(idP, NaIdentityAt(q, a_idOn), distP, length(RTPosition(q, dQ)), kHRPlane))
 						continue;
 					nearest = abs(ox) + abs(oy);
 					found = q;
@@ -76,12 +77,12 @@ int2 PLNaDonor(uint a_kind, Texture2D<unorm float4> a_a, Texture2D<unorm float4>
 }
 
 /// The pixel whose slots (ids, rays, slots 4 - 5) a_p takes: a_p itself, or for a pixel without an answer its donor (kPLNaNone: none).
-int2 PLSlotSource(Texture2D<unorm float4> a_vis, Texture2D<unorm float4> a_idx, Texture2D<float> a_depthMask, int2 a_p, bool a_marksOn)
+int2 PLSlotSource(Texture2D<unorm float4> a_vis, Texture2D<unorm float4> a_idx, Texture2D<float> a_depthMask, int2 a_p, bool a_idOn)
 {
 	int2 src = a_p;
 	[branch] if (PLNoAnswer(a_vis[a_p], a_idx[a_p]))
 	{
-		src = PLNaDonor(kPLNaSlots, a_vis, a_idx, a_depthMask, a_p, a_marksOn);
+		src = PLNaDonor(kPLNaSlots, a_vis, a_idx, a_depthMask, a_p, a_idOn);
 	}
 	return src;
 }

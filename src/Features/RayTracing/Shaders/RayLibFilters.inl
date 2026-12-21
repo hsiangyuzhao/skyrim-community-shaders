@@ -1329,7 +1329,7 @@
 	uint bestId = 0u, bestContribution = 0u;
 	uint3 bestTri = uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 	uint2 bestFrames = uint2(0u, 0u);
-	bool bestFront = false, bestAssumed = false;
+	bool bestFront = false, bestAssumed = false, bestSkin = false;
 	float2 bestBary = 0.0;
 #	elif RL_PART == RL_P_BODY
 		const float t = q.CandidateTriangleRayT();
@@ -1338,15 +1338,19 @@
 		// Every candidate counts, cut-out or opaque, in every pass and variant: no alpha test, no layer rule (SurfaceHit.hlsli: one rule).
 		const uint3 tri = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
 		// The diagnostics' note: the nearest drawn character surface of the whole searched interval, accepted or not.
-		if (abs(d) < abs(io_s.nearAny)) {
+		const bool nearest = abs(d) < abs(io_s.nearAny);
+		if (nearest) {
 			io_s.nearAny = d;
 			io_s.nearInst = tri.x;
 			io_s.nearGeom = tri.y;
+			io_s.nearKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;  // (F2-D) its character: a pixel without an answer's identity
 		}
 		// Its deformation version decides its tolerance: this frame's geometry none, an older one its bound, no bound no acceptance. (54r F1) And
 		// its weight term at its own distance from the camera (SurfaceAcceptance, the one acceptance).
 		precise float candDist = length(origin + dir * t);
 		const CharVersion version = CharVersionAt(tri.x, tri.y);
+		if (nearest)
+			io_s.nearSkin = version.skin;  // (F2-D) its geometry's skin bit
 		if (!version.current && !version.bounded) {
 			io_s.versionRejects += abs(d) <= SurfaceAcceptance(a_tol, 0.0, version.weightErr, candDist) ? 1u : 0u;
 			DBG_CAND(q, kVerdictRejected, kRuleNone);
@@ -1376,6 +1380,7 @@
 		bestFrames = uint2(version.poseFrame, version.morphFrame);
 		bestFront = q.CandidateTriangleFrontFace();
 		bestAssumed = version.assumed;
+		bestSkin = version.skin;
 		bestBary = q.CandidateTriangleBarycentrics();
 #	elif RL_PART == RL_P_EPILOGUE
 	if (best >= 1e30)
@@ -1392,7 +1397,7 @@
 	io_h.morphFrame = bestFrames.y;
 	io_h.deform = bestDeform;
 	io_h.accept = bestAccept;
-	io_h.flags |= bestAssumed ? kSurfAssumed : 0u;
+	io_h.flags |= (bestAssumed ? kSurfAssumed : 0u) | (bestSkin ? kSurfSkin : 0u);  // (F2-D) skin: the found triangle's geometry
 	// (U1-3) One surface: every accepted candidate lies at one point within the traced error (a duplicate, a back-to-back copy: the same
 	// physical point). Candidates farther apart are two surfaces that both fit the pixel: the receiver cannot be told. (54r F1) Each candidate's
 	// point is known to its own error -- the traced error, its deformation bound and its weight term (the same SurfaceAcceptance, the traced

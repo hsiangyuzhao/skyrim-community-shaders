@@ -244,7 +244,7 @@ cbuffer SSRTCB : register(b1)
     float RTRoughStart;
     float RTRoughEnd;
     uint RTResolve;           // kRTResolve* bits
-    uint RTMarks;             // (U1-3) 1 = Ray Tracing's DepthMask (t23) carries this frame's skin / actor marks in its two low bits
+    uint RTNaIdentity;        // (U1-3) (F2-D) 1 = Ray Tracing's surface identity texture (t28) was written this frame (RayTracing::BindNaSurfId)
 #endif
 };
 
@@ -293,11 +293,12 @@ Texture2D<float4> RTSmoothColor : register(t19);
 Texture2D<uint4> RTSmoothAux : register(t20);
 // (U1-3) A pixel WITHOUT AN ANSWER (Ray Tracing's TraceReflectCS: record 0x40, bit 7 clear -- its receiving surface could not be told, nothing
 // was traced from it) is a missing sample: it is never a donor (not traced), and the band resolve fills it only from traced neighbours on its
-// surface: package/Shaders/Common/NoAnswerFill.hlsli's test, here (2) the same DepthMask marks (Ray Tracing's DepthMask at t23, this frame's,
-// the record's own pixel grid) on top of the gather's own same-surface gates (plane distance kHRGather, normal, roughness: (3)). Band Resolve
+// surface: package/Shaders/Common/NoAnswerFill.hlsli's test, here (2) (F2-D) the same surface identity (Ray Tracing's identity texture at t28,
+// this frame's, the record's own pixel grid) on top of the gather's own same-surface gates (plane distance kHRGather, normal, roughness: (3)). Band Resolve
 // off, or no such neighbour: no RT colour (SSR + cubemap). Counted (NoAnswerFill.hlsli kNaWordReflect*) in Ray Tracing's no-answer counter
 // (u5; null = not counted) where the resolve decides: RT Smoothing's pass A, else the march.
 #   include "Common/HistoryReproject.hlsli"  // NoAnswerFill.hlsli's includer rule (also without HR_ONE_RULE)
+#   define NA_SURF_ID_REGISTER t28  // (F2-D) NoAnswerFill.hlsli NaSurfId
 #   include "Common/NoAnswerFill.hlsli"
 Texture2D<float> RTDepthMask : register(t23);
 RWByteAddressBuffer RTNaCounter : register(u5);
@@ -305,9 +306,9 @@ bool SSRT_RTNoAnswer(uint2 a_pixel)
 {
     return (RTReflectHit[a_pixel] & 0xC0u) == 0x40u;
 }
-uint SSRT_RTMarks(uint2 a_pixel)
+uint SSRT_RTIdentity(uint2 a_pixel)
 {
-    return NaMarks(RTDepthMask[a_pixel], RTMarks != 0u);
+    return NaIdentityAt(int2(a_pixel), RTNaIdentity != 0u);  // (F2-D)
 }
 void SSRT_RTNaCount(bool a_filled)
 {
@@ -920,8 +921,8 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
     o_hitDistance = -1.0;
     float result = 0.0;
     const bool selfTraced = (RTReflectHit[a_pixel] & (0x80u | kRTRecordWater)) == 0x80u;
-    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours with its marks (above)
-    const uint naMarks = naSelf ? SSRT_RTMarks(a_pixel) : 0u;
+    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours of its surface identity (above)
+    const uint naId = naSelf ? SSRT_RTIdentity(a_pixel) : 0u;
     [branch] if (!(RTResolve & kRTResolveOn) || (selfTraced && a_roughness < 0.15))
     {
         result = SSRT_RTFill(a_pixel, a_positionWS, a_normalWS, a_roughness, a_screenSize, a_eye, o_color, o_use, o_hitDistance);
@@ -944,7 +945,7 @@ float SSRT_RTResolve(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, floa
             const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
             float b = 0.0;
             [branch] if (taken < 4u && (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u &&
-                         (!naSelf || SSRT_RTMarks(uint2(q)) == naMarks))
+                         (!naSelf || NaIdentityMatch(naId, SSRT_RTIdentity(uint2(q)))))
                 b = kTent[k];
             [branch] if (b > 0.0 && k > 0u)
             {
@@ -1014,8 +1015,8 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
         int2(2, 0), int2(-2, 0), int2(0, 2), int2(0, -2), int2(2, 1), int2(2, -1), int2(-2, 1), int2(-2, -1), int2(1, 2), int2(-1, 2), int2(1, -2), int2(-1, -2),
         int2(2, 2), int2(-2, 2), int2(2, -2), int2(-2, -2) };
     const uint maxTaken = a_smooth ? 9u : 4u;
-    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours with its marks (above)
-    const uint naMarks = naSelf ? SSRT_RTMarks(a_pixel) : 0u;
+    const bool naSelf = SSRT_RTNoAnswer(a_pixel);  // (U1-3) only neighbours of its surface identity (above)
+    const uint naId = naSelf ? SSRT_RTIdentity(a_pixel) : 0u;
 #if defined(HR_ONE_RULE)
     const float tolerance = SSRT_GATHER_TOLERANCE(a_positionWS);
 #else
@@ -1042,7 +1043,7 @@ float SSRT_RTGather(uint2 a_pixel, float3 a_positionWS, float3 a_normalWS, float
             break;  // the 5x5 ring only for the class-3 lattice (RT Smoothing; at least one ray in the 3x3, else nothing traces here)
         const int2 q = clamp(int2(a_pixel) + kOffsets[k], int2(0, 0), maxQ);
         const bool traced = (k == 0u || any(q != int2(a_pixel))) && (RTReflectHit[q] & (0x80u | kRTRecordWater)) == 0x80u &&
-                            (!naSelf || SSRT_RTMarks(uint2(q)) == naMarks);
+                            (!naSelf || NaIdentityMatch(naId, SSRT_RTIdentity(uint2(q))));
         if (k < 9u && traced)
             ++ring1Traced;
         float b = 0.0;

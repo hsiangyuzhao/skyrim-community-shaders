@@ -103,22 +103,23 @@ bool TilesFar(int2 a_lo, int2 a_hi, uint a_reach)
 //     pixel is (1, 0, 0.4, 1); a traced pixel with its weight rounded to 0 at the fade's end keeps its own b and a.)
 //   a 0: told apart by it (the detail filter takes no no-answer pixel as a sample: RTAOFilterCS RTAO_DETAIL).
 // It is no sample of any filter or history; its moving-occluder code (RawDynamic) is not a flag. Its value is the large-scale filter's fill
-// from its surface (NoAnswerFill.hlsli: the same DepthMask marks, besides each pass's own depth / normal gates), or with no support there
+// from its surface (NoAnswerFill.hlsli: (F2-D) the same surface identity, besides each pass's own depth / normal gates), or with no support there
 // SSGI's AO (RTAOCompositeCS). Only the true trace (t0 of the detail pass, NaRaw t11 of the others) carries the code: the resolve's output
 // (the far input of the large-scale passes) does not.
-static const uint kFlagNaMarks = 16384u;  // (U1-3) DepthMask's two low bits are this frame's marks (RayTracing::ActorMarks)
+static const uint kFlagNaIdentity = 16384u;  // (F2-D) the surface identity texture (t28) was written this frame (RayTracing::BindNaSurfId)
 Texture2D<float4> NaRaw : register(t11);      // (U1-3) the raw trace (Backend AORawSRV), where a pass's t0 is another input
 Texture2D<float> NaDepthMask : register(t12); // (U1-3) the RT signed depth with the marks (Backend DepthMaskSRV)
 #include "Common/HistoryReproject.hlsli"
+#define NA_SURF_ID_REGISTER t28  // (F2-D) NoAnswerFill.hlsli NaSurfId (RayTracing::BindNaSurfId)
 #include "Common/NoAnswerFill.hlsli"
 bool RawNoAnswer(float4 a_raw)
 {
 	return a_raw.g <= 0.0 && abs(a_raw.b * 255.0 - 117.0) < 0.5 && a_raw.a <= (0.5 / 255.0);
 }
-/// The marks of the pixel a_p (NoAnswerFill.hlsli NaMarks; 0 where no marks were made this frame).
-uint AoMarks(int2 a_p)
+/// (F2-D) The surface identity of the pixel a_p (NoAnswerFill.hlsli NaIdentityAt; 0 where none: then it matches nothing, NaIdentityMatch).
+uint AoIdentity(int2 a_p)
 {
-	return NaMarks(NaDepthMask[a_p], (Size.z & kFlagNaMarks) != 0u);
+	return NaIdentityAt(a_p, (Size.z & kFlagNaIdentity) != 0u);
 }
 // The large-scale visibility of a no-answer pixel in the filtered (R16_UNORM) textures: a fill is stored x kAoNaFillScale (at most 65534 / 65535),
 // no support as exactly 1 (65535) -- no other value reaches it. Valid pixels keep their own values. RTAOTemporalCS passes it through.

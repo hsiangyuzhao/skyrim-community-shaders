@@ -360,6 +360,7 @@ ByteAddressBuffer CharSurfaceTable : register(t7);
 #		define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
 #	endif
 #	define VIS_REF_NORMAL_REGISTER u4  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynSunRefNormal; null unless the sun writes it)
+#	define VIS_SURF_ID_REGISTER u5     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynSunSurfId; null unless the sun writes it)
 #	include "Visibility.hlsli"
 static float3 g_sunCharOrigin = 0.0;  // (R1) the character ray's start (SunOrigin)
 static BodyRecv g_sunRecv;  // this pixel's receiving character (code 0 = none): set in main before its rays
@@ -1035,9 +1036,9 @@ groupshared float gsT[64];
 #if defined(RT_CHARACTERS) && RO_SURFACE_HIT
 // (U1-3) A pixel without an answer (the receiving surface's entry could not tell its surface) is not traced: it is filled from the valid
 // pixels of its group on its surface (package/Shaders/Common/NoAnswerFill.hlsli: the one same-surface test) or falls back to the engine's
-// mask. Per pixel: its receiving surface's identity (NaIdentity: x key, y geometry) and its DepthMask marks (z).
+// mask. Per pixel: (F2-D) its surface identity (the entry's SurfaceHit::identity; 0: not asked).
 #	include "../../../../package/Shaders/Common/NoAnswerFill.hlsli"
-groupshared uint3 gsNa[64];
+groupshared uint gsNa[64];
 static const uint kNaFilled = 1u, kNaFallback = 2u;
 #endif
 #if RO_RAY_SEGMENT
@@ -1209,8 +1210,7 @@ static const uint kSunSegWord = 3u;
 			{
 				SurfaceProbeNotes notes;
 				uint recvRays = 0u;
-				const SurfaceHit h = SurfaceHitAt(g_surfPixel, (flags & kFlagFirstPerson) != 0u && (g_visAy & kRulesCharTable) != 0u, (g_visAy & kRulesMarks) != 0u, kDbgRecvSearch, notes,
-					recvRays);
+				const SurfaceHit h = SurfaceHitAt(g_surfPixel, (flags & kFlagFirstPerson) != 0u && (g_visAy & kRulesCharTable) != 0u, kDbgRecvSearch, notes, recvRays);
 				const bool met = notes.nearAny < 1.0e29;
 				const bool has = h.reason == kSurfValid || h.reason == kSurfAmbiguous;
 				uint clsFlags;
@@ -1277,6 +1277,7 @@ static const uint kSunSegWord = 3u;
 				g_roSegArm = true;
 				noAnswer = !RaySurfaceValid(g_sunSurf);
 				ReferenceNormalStore(p, g_sunRecv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless the sun writes it)
+				SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless the sun writes it)
 			}
 #	else
 			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRecvMissed && CharSphereContains(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
@@ -1607,8 +1608,8 @@ static const uint kSunSegWord = 3u;
 #endif
 	gsT[gi] = tBlocker;
 #if defined(RT_CHARACTERS) && RO_SURFACE_HIT
-	// (U1-3) This pixel as a donor: its receiving surface (the entry's record: a valid character surface, else a world surface) and its marks.
-	gsNa[gi] = uint3(NaIdentity(g_surfHit.valid, g_surfHit.surface, g_surfHit.geom), NaMarks(dm, (g_visAy & kRulesMarks) != 0u));
+	// (U1-3) This pixel as a donor, (F2-D) and a pixel without an answer as the one filled: its surface identity (the entry's record: SurfaceHit::identity).
+	gsNa[gi] = g_surfHit.identity;
 #endif
 	GroupMemoryBarrierWithGroupSync();
 	[branch] if (filled)
@@ -1692,43 +1693,28 @@ static const uint kSunSegWord = 3u;
 			filledVis = sum / weights;
 	}
 #if defined(RT_CHARACTERS) && RO_SURFACE_HIT
-	// (U1-3) NO ANSWER: a missing sample, filled from this frame's traced pixels of the group on the same surface (NoAnswerFill.hlsli: the same
-	// marks, depth continuity by the group fill's own row kHRRtFill, and only the NEAREST donor's receiving surface), ring by ring outwards: the
-	// first ring holding a donor gives the distance-weighted average of its donors of that surface (the pattern fill's weights). A filled value is
-	// never a donor (gsVis holds traced pixels only). No donor in the group: the engine's mask (kNaFallback).
+	// (U1-3) NO ANSWER: a missing sample, filled from this frame's traced pixels of the group on the same surface (NoAnswerFill.hlsli: (F2-D) the
+	// same surface identity -- the entry's, from this frame's geometry -- and depth continuity by the group fill's own row kHRRtFill), ring by ring
+	// outwards: the first ring holding a donor gives the distance-weighted average of its donors (the pattern fill's weights; every donor is of
+	// the pixel's one identity, so no mix of surfaces). A filled value is never a donor (gsVis holds traced pixels only). No donor in the group:
+	// the engine's mask (kNaFallback).
 	[branch] if (noAnswer)
 	{
-		const uint marks = gsNa[gi].z;
+		const uint identity = gsNa[gi];
 		const float tol = HR_Tolerance(dist, 0.0, kHRRtFill);
 		float sum = 0.0, weights = 0.0, tSum = 0.0, tWeights = 0.0;
 		[loop] for (int ring = 1; ring <= kNaFillRings; ++ring)
 		{
-			int nearest = 1000;
-			uint2 identity = 0u;
-			[loop] for (int oy = -ring; oy <= ring; ++oy) {
-				[loop] for (int ox = -ring; ox <= ring; ++ox) {
-					const int2 g = int2(gtid.xy) + int2(ox, oy);
-					if (max(abs(ox), abs(oy)) != ring || any(g < 0) || any(g >= 8))
-						continue;
-					const uint k = g.y * 8 + g.x;
-					if (gsVis[k] < 0.0 || !NaSameSurface(marks, gsNa[k].z, dist, gsDist[k], kHRRtFill))
-						continue;
-					if (abs(ox) + abs(oy) < nearest) {
-						nearest = abs(ox) + abs(oy);
-						identity = gsNa[k].xy;
-					}
-				}
-			}
-			if (nearest == 1000)
-				continue;
+			bool donors = false;
 			[loop] for (int qy = -ring; qy <= ring; ++qy) {
 				[loop] for (int qx = -ring; qx <= ring; ++qx) {
 					const int2 g = int2(gtid.xy) + int2(qx, qy);
 					if (max(abs(qx), abs(qy)) != ring || any(g < 0) || any(g >= 8))
 						continue;
 					const uint k = g.y * 8 + g.x;
-					if (gsVis[k] < 0.0 || !NaSameSurface(marks, gsNa[k].z, dist, gsDist[k], kHRRtFill) || !NaSameIdentity(gsNa[k].xy, identity))
+					if (gsVis[k] < 0.0 || !NaSameSurface(identity, gsNa[k], dist, gsDist[k], kHRRtFill))
 						continue;
+					donors = true;
 					const float w = HR_EdgeWeight(gsDist[k] - dist, tol) / float(abs(qx) + abs(qy));
 					sum += gsVis[k] * w;
 					weights += w;
@@ -1738,7 +1724,8 @@ static const uint kSunSegWord = 3u;
 					}
 				}
 			}
-			break;
+			if (donors)
+				break;  // the first ring holding a donor
 		}
 		naState = weights > 0.0 ? kNaFilled : kNaFallback;
 		naVis = weights > 0.0 ? sum / weights : 1.0;

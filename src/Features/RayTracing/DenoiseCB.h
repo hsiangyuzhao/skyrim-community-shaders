@@ -46,8 +46,8 @@ namespace RayTracingDenoiseCB
 	// PointDenoiseCB flag bits (Params[2] as uint), as RayTracing.cpp declares them.
 	inline constexpr std::uint32_t kFlagHistory = 1u, kFlagDebug = 2u, kFlagMotion = 8u, kFlagWide = 32u, kFlagWideHistory = 64u, kFlagClean = 4096u,
 								   kFlagCleanDetect = 8192u, kFlagFractional = 65536u, kFlagV2Off = 131072u, kFlagV2RR = 262144u, kFlagV2LenHistory = 524288u;
-	// (U1-3) RayTracing/PointNoAnswer.hlsli kPLFlagNaMarks: DepthMask's two low bits are this frame's marks (the no-answer donor search reads them).
-	inline constexpr std::uint32_t kFlagNaMarks = 4194304u;
+	// (U1-3) (F2-D) RayTracing/PointNoAnswer.hlsli kPLFlagNaIdentity: the entry's surface identity (t28) was written this frame (the no-answer donor search reads it).
+	inline constexpr std::uint32_t kFlagNaIdentity = 4194304u;
 	inline constexpr std::uint32_t kCleanHistIsPrev = 2u;  // (50f) PointDenoise*CS PL_CLEAN: HistDist holds the last rendered frame's distances
 
 	// (50f) The matrices the game wrote a frame's motion vectors with (recorded at every Prepass).
@@ -114,7 +114,7 @@ namespace RayTracingDenoiseCB
 		const float* matchHistInv = nullptr;  // 16 floats (prevInvViewProj)
 		bool fractional = false, wide = false, wideHistory = false, off = false, rr = false, lenHistory = false;
 		std::uint32_t switchFlags = 0;  // plan.switchFlags
-		bool naMarks = false;           // (U1-3) RayTracing::ActorMarks
+		bool naIdentity = false;        // (U1-3) (F2-D) Backend SurfIdSRV: the surface identity was written this frame
 		std::uint32_t k = 0;            // pointK
 		std::uint64_t beamMask = 0;
 		float beamTan = 0.0f;  // PointBeamDenoiseTan() (only used with a beam)
@@ -143,7 +143,8 @@ namespace RayTracingDenoiseCB
 		flags |= a_in.off ? kFlagV2Off : (a_in.rr ? kFlagV2RR : 0u);
 		flags |= a_in.lenHistory ? kFlagV2LenHistory : 0u;
 		flags |= a_in.switchFlags;
-		flags |= a_in.naMarks ? kFlagNaMarks : 0u;  // (U1-3)
+		flags |= a_in.naIdentity ? kFlagNaIdentity : 0u;  // (U1-3) (F2-D)
+
 		std::memcpy(&cb.Params[2], &flags, sizeof(float));
 		cb.Params[3] = a_in.maxFilterRadius;
 		cb.Extra[0] = static_cast<float>(a_in.k);

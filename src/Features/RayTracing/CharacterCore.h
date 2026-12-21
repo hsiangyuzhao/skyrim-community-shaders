@@ -174,6 +174,9 @@ namespace RayTracingCharacterCore
 		// and the drawn vertices left out of it (positive weight sum <= 1e-6: the trace takes weights[0] = 1, the raster's point is degenerate).
 		float weightErr = 0.0f;
 		std::uint32_t weightDegenerate = 0;
+		// (F2-D) The shape is skin: THE skin classification (ShapeClassify.h IsSkinMaterial of the record's material feature), decided here once;
+		// the version entries carry it to the receiving surface's entry (SurfaceHit kSurfSkin: "is it skin" is the found triangle's).
+		bool skin = false;
 	};
 	// (U1-1) PositionBox / PoseDisplacementBound (a reused pose's displacement bound): PoseBound.h, included above.
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,

@@ -1161,16 +1161,10 @@ void Deferred::Hooks::Main_RenderFirstPersonView::thunk(bool a1, bool a2)
 {
 	auto* const state = globals::state;
 	state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
-	// (54r F2) Ray Tracing tells the first-person view's own draws by the depth they change (its marks are left out where they are made).
-	const bool rayTracingMarks = globals::features::rayTracing.loaded;
-	if (rayTracingMarks)
-		globals::features::rayTracing.FirstPersonViewBegin();
 	{
 		Util::GpuPhaseScope gpuPhase(Util::GpuScope::FirstPerson);
 		func(a1, a2);
 	}
-	if (rayTracingMarks)
-		globals::features::rayTracing.FirstPersonViewEnd();
 	state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::InWorld);
 }
 

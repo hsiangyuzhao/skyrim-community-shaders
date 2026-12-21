@@ -1190,7 +1190,7 @@ void DenoisePixel(uint3 dtid) {  // (53aa) main (end of file) fills the UNORM ta
 	bool naFilled = false;
 	[branch] if (PLNoAnswer(PLVis[p], PLIdx[p]))
 	{
-		const int2 donor = PLNaDonor(kPLNaSlots, PLVis, PLIdx, DepthMask, p, (flags & kPLFlagNaMarks) != 0u);
+		const int2 donor = PLNaDonor(kPLNaSlots, PLVis, PLIdx, DepthMask, p, (flags & kPLFlagNaIdentity) != 0u);
 		naFilled = all(donor >= 0);
 		src = naFilled ? donor : p;
 		uint previousNa;

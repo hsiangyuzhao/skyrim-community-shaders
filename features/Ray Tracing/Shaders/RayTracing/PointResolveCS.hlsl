@@ -16,7 +16,7 @@
 #include "RayTracing/PointNoAnswer.hlsli"  // (U1-3)
 cbuffer PointDenoiseCB : register(b1)
 {
-	float4 PLParams;  // z flags (asuint): kPLFlagNaMarks; the rest of PointDenoiseCB is not read here
+	float4 PLParams;  // z flags (asuint): kPLFlagNaIdentity; the rest of PointDenoiseCB is not read here
 };
 
 Texture2D<unorm float4> SlotVis : register(t0);    // slots 0 - 3: denoised visibility (DLSS RR route: the decoded rays)
@@ -45,7 +45,7 @@ float BandWeight(uint a_band, uint a_slot)
 	if (a_id.x >= width || a_id.y >= height)
 		return;
 	const int3 p = int3(a_id.xy, 0);
-	const int2 naSrc = PLSlotSource(NaVis, NaIdx, NaDepthMask, p.xy, (asuint(PLParams.z) & kPLFlagNaMarks) != 0u);  // (U1-3) p, or its donor
+	const int2 naSrc = PLSlotSource(NaVis, NaIdx, NaDepthMask, p.xy, (asuint(PLParams.z) & kPLFlagNaIdentity) != 0u);  // (U1-3) p, or its donor
 	const uint band = BandIn.Load(int3(all(naSrc >= 0) ? naSrc : p.xy, 0));
 	const float2 rem = Remainder.Load(p).xy;
 	const bool haveRem = rem.y > (15.5 / 255.0);  // PointLightShadows.hlsli's test

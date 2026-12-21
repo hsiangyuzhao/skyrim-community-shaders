@@ -1072,10 +1072,12 @@ public:
 		float roughStart = 0.30f, roughEnd = 0.65f;  // (53f) the RT weight's roughness ramp (Full Roughness Range: 2 / 3)
 		std::uint32_t resolve = 0;                 // (53f) 1 = Band Resolve; (53h) kGapFillResolve* bits
 		ID3D11UnorderedAccessView* missMask = nullptr;  // (53k) Trace Only Where the Screen Missed: u7 of the march (flags kGapFillMissMask)
-		// (U1-3) A record without an answer (0x40) is filled by the band resolve only from neighbours with its DepthMask marks: this frame's
-		// DepthMask (t23 of the march and of RT Smoothing's passes, the record's pixel grid) and whether it carries the marks (ActorMarks).
+		// (U1-3) A record without an answer (0x40) is filled by the band resolve only from neighbours of its surface: this frame's DepthMask
+		// (t23 of the march and of RT Smoothing's passes, the record's pixel grid) and (F2-D) the entry's surface identity (t28: Backend SurfIdSRV;
+		// null: no pass wrote it this frame, then no donor).
 		ID3D11ShaderResourceView* depthMask = nullptr;
-		bool marks = false;
+		ID3D11ShaderResourceView* surfId = nullptr;
+
 	};
 	/// (53k) The march wrote the miss mask at this size (next frame's prep may use it).
 	void NoteMissMaskWritten(std::uint32_t a_width, std::uint32_t a_height);
@@ -1599,6 +1601,16 @@ public:
 	/// PV2, the remainder, RTAO's composite and SSRT's band resolve): one raw buffer, cleared on its first use in a frame (last frame's words are
 	/// copied for the read-back then), read back a few frames late (ReadNaCounter). nullptr: it could not be created (the passes run, uncounted).
 	ID3D11UnorderedAccessView* NaCounterUAV();
+	/// (F2-D) The D3D11 no-answer fills' register of the entry's surface identity (NoAnswerFill.hlsli NaSurfId: NA_SURF_ID_REGISTER t28 in every
+	/// D3D11 consumer -- PointNoAnswer.hlsli, RTAOCommon.hlsli, ssrt_raymarch.hlsl).
+	static constexpr UINT kNaSurfIdSlot = 28;
+	/// (F2-D) Binds the surface identity the last trace wrote (Backend SurfIdSRV; null when none) at kNaSurfIdSlot of the compute stage.
+	void BindNaSurfId(ID3D11DeviceContext* a_context)
+	{
+		ID3D11ShaderResourceView* srv = backend.SurfIdSRV();
+		a_context->CSSetShaderResources(kNaSurfIdSlot, 1, &srv);
+	}
+
 	/// (U1-3) The newest read-back of those words (per frame; -1 = not known) and its frame (0 = none).
 	[[nodiscard]] const std::array<std::int64_t, 8>& NaCounterValues() const { return naCounterValues; }
 	[[nodiscard]] std::uint32_t NaCounterFrame() const { return naCounterValuesFrame; }
@@ -1744,21 +1756,6 @@ private:
 	std::uint64_t depthMaskFrame = UINT64_MAX;
 	std::uint32_t depthMaskWidth = 0, depthMaskHeight = 0;
 	bool CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t a_width, std::uint32_t a_height);
-public:
-	/// (54r F2) The first-person view's own draws (Deferred::Hooks::Main_RenderFirstPersonView, around the engine's call): kMAIN's depth copied
-	/// right before and right after it. Where the two differ the view drew (arms, weapon): next frame's PrepareCS leaves its marks out there (the
-	/// mark's producer tells the view model by the draw that made it; no trace kernel tells it by distance). Only in first person, with the new
-	/// rules' character table and the marks (ActorMarks); otherwise nothing is copied and PrepareCS reads null views (no change).
-	void FirstPersonViewBegin();
-	void FirstPersonViewEnd();
-private:
-	bool FirstPersonCopy(std::uint32_t a_slot);
-	winrt::com_ptr<ID3D11Texture2D> fpDepth[2];             // (54r F2) [0] before, [1] after the first-person view (kMAIN depth's format)
-	winrt::com_ptr<ID3D11ShaderResourceView> fpDepthSRV[2];
-	D3D11_TEXTURE2D_DESC fpDepthDesc{};
-	bool fpDepthBegun = false;   // this frame's view: the before copy was taken
-	bool fpDepthFresh = false;   // both copies of the last view are in and not yet read by PrepareCS
-	std::uint64_t fpViewsCopied = 0, fpViewsRead = 0;  // (54r F2) counts for the diagnostics
 	winrt::com_ptr<ID3D11ComputeShader> combineCS;
 	winrt::com_ptr<ID3D11ComputeShader> overlayCS;
 	winrt::com_ptr<ID3D11ComputeShader> alphaMaskCS;  // (45h) 256x256 alpha copies

@@ -15,11 +15,18 @@
 #define CHAR_VERSION_CURRENT(a_pose, a_morph, a_frame) ((a_frame) != 0u && (a_pose) == (a_frame) && (a_morph) == (a_frame))
 #define CHAR_VERSION_BOUNDED(a_pose, a_morph, a_frame, a_boundBits) \
 	(!CHAR_VERSION_CURRENT(a_pose, a_morph, a_frame) && (a_frame) != 0u && (a_boundBits) != CHAR_VERSION_NO_BOUND)
+// (F2-D) The entry's bound is taken by a current geometry too (its only part there: Smooth Coarse Heads' Phong lift, PublishedVersion; 0 else)
+// and by a bounded one; never where there is none.
+#define CHAR_VERSION_TAKES_BOUND(a_pose, a_morph, a_frame, a_boundBits) \
+	((CHAR_VERSION_CURRENT(a_pose, a_morph, a_frame) || CHAR_VERSION_BOUNDED(a_pose, a_morph, a_frame, a_boundBits)) && (a_boundBits) != CHAR_VERSION_NO_BOUND)
 
-// (54r F1) The fourth word: first record + 1 in CHAR_VERSION_RECORD_MASK (the record count stays below 2^22: CharacterNormalsLayout::kMaxRecords),
+
+// (54r F1) The fourth word: first record + 1 in CHAR_VERSION_RECORD_MASK (the record count stays below 2^22 - 1: CharacterNormalsLayout::kMaxRecords),
+// (F2-D) the geometry's skin bit CHAR_VERSION_SKIN_BIT (ShapeClassify IsSkinMaterial, decided once per shape at capture: CaptureSkin),
 // the weight term max |S - 1| above it as a 9-bit code rounded UP (a float's sign, exponent and top 4 mantissa bits, offset; code 0 = none):
 // decode = asfloat((code + CHAR_WEIGHT_CODE_BIAS) << 19), from 2^-29 to 7.5, at most 1/16 above the value (a value above 7.5 is no skin weight sum: coded 7.5).
-#define CHAR_VERSION_RECORD_MASK 0x007FFFFFu
+#define CHAR_VERSION_RECORD_MASK 0x003FFFFFu
+#define CHAR_VERSION_SKIN_BIT 0x00400000u
 #define CHAR_WEIGHT_CODE_SHIFT 23u
 #define CHAR_WEIGHT_CODE_BIAS 1567u
 #define CHAR_WEIGHT_CODE_MAX 511u

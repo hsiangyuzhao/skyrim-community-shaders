@@ -54,6 +54,7 @@ struct CharVersion
 	bool assumed;     // the versions are a recording's assumption (a capture made before them)
 	float bound;      // (54r F3) the deformation bound (0 when current; meaningless unless current or bounded)
 	float weightErr;  // (54r F1) the geometry's weight term max |S - 1| (decoded, rounded up; 0 none)
+	bool skin;        // (F2-D) the geometry is skin (ShapeClassify IsSkinMaterial at capture: the entry's CHAR_VERSION_SKIN_BIT)
 	uint poseFrame, morphFrame, frame;
 };
 
@@ -66,6 +67,7 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.assumed = false;
 	v.bound = 0.0;
 	v.weightErr = 0.0;
+	v.skin = false;
 	v.poseFrame = 0u;
 	v.morphFrame = 0u;
 	v.frame = 0u;
@@ -84,9 +86,11 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.known = frame.x != 0u;
 	v.current = CHAR_VERSION_CURRENT(words.x, words.y, frame.x);
 	v.bounded = CHAR_VERSION_BOUNDED(words.x, words.y, frame.x, words.z);
-	v.bound = v.bounded ? asfloat(words.z) : 0.0;
+	v.bound = CHAR_VERSION_TAKES_BOUND(words.x, words.y, frame.x, words.z) ? asfloat(words.z) : 0.0;  // (F2-D) a current geometry's lift too
+
 	const uint weightCode = words.w >> CHAR_WEIGHT_CODE_SHIFT;
 	v.weightErr = weightCode != 0u ? asfloat((weightCode + CHAR_WEIGHT_CODE_BIAS) << 19u) : 0.0;
+	v.skin = (words.w & CHAR_VERSION_SKIN_BIT) != 0u;
 	return v;
 }
 
@@ -110,7 +114,7 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 	const uint2 version = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
 	if (a_geom >= version.y)
 		return false;
-	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u) & CHAR_VERSION_RECORD_MASK;  // (54r F1) the weight code above it
+	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u) & CHAR_VERSION_RECORD_MASK;  // (54r F1 / F2-D) the skin bit and the weight code above it
 	o_byte = (first - 1u + a_prim) * 32u;
 	return first != 0u;
 }

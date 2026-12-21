@@ -566,6 +566,7 @@ ByteAddressBuffer WorldSurfIndex : register(t16);
 #	define VIS_SKIN_MAP  // (54p item 5) Skin Facing From the Normal Map (Visibility.hlsli): the new-rules and debug variants only
 #endif
 #define VIS_REF_NORMAL_REGISTER u10  // (U3-3) Visibility.hlsli ReferenceNormalStore: this table's view (Backend kDynPointRefNormal; null unless the point trace writes it)
+#define VIS_SURF_ID_REGISTER u11     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynPointSurfId; null unless the point trace writes it)
 #include "Visibility.hlsli"
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
 // (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
@@ -2414,7 +2415,13 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	const bool softCut = (flags & kFlagSoftCut) != 0u;         // (49m)
 	// (53r) No Patches on Bodies: a body pixel (character skin, marked by PrepareCS in DepthMask's lowest mantissa bit; only with a body
 	// switch on is the bit a mark) and its switches.
+#if RO_SURFACE_HIT
+	// (F2-D) The new rules' arm (Ray Start and Character Table): a body pixel is the entry's alone (below: its opaque receiver), never last frame's mark.
+	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (g_visAy & (kRulesRayStart | kRulesCharTable)) != (kRulesRayStart | kRulesCharTable) &&
+	                 (asuint(DepthMask[p]) & 1u) != 0u;
+#else
 	bool bodyPixel = softCut && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && (asuint(DepthMask[p]) & 1u) != 0u;
+#endif
 	const bool newRules = (g_visAy & kRulesRayStart) != 0u;    // (R1)
 	const bool charTable = (g_visAy & kRulesCharTable) != 0u;  // (R2)
 	const bool firstPerson = (flags & kFlagFirstPerson) != 0u;
@@ -2477,6 +2484,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		g_roSegNg = g_plSurf.ng;
 		g_roSegArm = true;
 		ReferenceNormalStore(p, recv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless this pass writes it)
+		SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless this pass writes it)
 	}
 	[branch] if (g_roSegArm && !RaySurfaceValid(g_plSurf))
 	{
@@ -2681,9 +2689,16 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	// (53t item 4) Hair and Clothing: Same as Skin: a pixel the mark misses, inside a traced character's bounds (the receiver probe decides, in
 	// SlotRay, on first need).
 	// (53w) Without characters in the BVH: the actor mark (kBody2ClothMark, DepthMask bit 1).
+#if RO_SURFACE_HIT
+	// (F2-D) In the new rules' arm no mark names a character: without characters in the BVH there is none to find (a world pixel).
+	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
+	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
+	                                     (!(newRules && charTable) && (bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
+#else
 	const bool clothCand = softCut && (bodyRules & kBody2Cloth) != 0u && (flags & (kFlagBodyBeam | kFlagBodyLamp)) != 0u && !bodyPixel &&
 	                       (characters ? (PointInSphere(P, C.Spheres[0], kClothBoundsMargin) || PointInSphere(P, C.Spheres[1], kClothBoundsMargin)) :
 	                                     ((bodyRules & kBody2ClothMark) != 0u && (asuint(DepthMask[p]) & 2u) != 0u));
+#endif
 	// (53r) The receiving character for the body rules' rays (53v: once per pixel, at this one probe site; with item 6 the skin pixels already
 	// have it from before the ranking). Hair / clothing candidates accept an alpha-tested key (item 4); item 6 keeps every probe at the pixel.
 	[branch] if (recv.code == kBodyKeyUnknown && characters && (bodyPixel || clothCand))

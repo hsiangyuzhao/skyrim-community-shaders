@@ -1032,7 +1032,8 @@ struct ScreenSpaceRayTracing : Feature
         float RTRoughStart = 0.0f;
         float RTRoughEnd = 0.0f;
         uint RTResolve = 0;
-        uint RTMarks = 0;  // (U1-3) 1 = Ray Tracing's DepthMask (t23) carries this frame's marks (RayTracing::ReflectionGapFill::marks)
+        uint RTNaIdentity = 0;  // (U1-3) (F2-D) 1 = Ray Tracing's surface identity (t28) was written this frame (RayTracing::ReflectionGapFill::surfId)
+
     };
     static_assert(sizeof(SSRTCB) == 128,
         "ScreenSpaceRayTracing::SSRTCB must stay whole 16-byte constant buffer rows; "

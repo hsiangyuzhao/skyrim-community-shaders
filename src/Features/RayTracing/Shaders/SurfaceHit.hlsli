@@ -14,8 +14,10 @@
 // ---- (U1-2 / U1-3) The receiving surface: THE entry of every pass that asks which traced character surface a pixel shows (the sun, the lamps and
 // their remainder, the hair pass, AO, the reflections). One probe (SurfaceHitProbe), one tolerance (RayOriginSurfaceTolerance: an error interval),
 // one answer: the surface record below, valid or not, with the reason. The SAME rule for every pass and every new-rule variant:
-// the entry reads nothing but the pixel (SURFACE_PIXEL_AT: the depth buffer's point, normal, bounds and marks) and two facts of the frame the
-// C++ gives every pass alike (first person, the marks valid: ActorMarks); no pass, route, variant or caller policy selects another rule. In
+// the entry reads nothing but the pixel (SURFACE_PIXEL_AT: the depth buffer's point, normal and bounds) and one fact of the frame the C++ gives
+// every pass alike (first person); no pass, route, variant or caller policy selects another rule. (F2-D) The pixel's identity is this frame's
+// geometry alone: a traced character surface found along the view ray within the error interval makes it a character pixel, none a world one;
+// last frame's raster marks (PrepareCS) take no part (they stay the old rules' and the table-off arm's, E1 / E2). In
 // particular no alpha test: a cut-out candidate counts as an opaque one, whether it is the pixel's surface rests on the error interval alone
 // (the variants without RT_ALPHA have no alpha data, the 256 x 256 copies cannot resolve the raster's mip, and a pass that tests where another
 // cannot gives the pixel another receiver: the contract's blocking condition), and no hair-layer rule (a dropped draw copy is its kept copy's
@@ -26,14 +28,15 @@
 // The hair pass's HAIR receiver (a blended card that writes no depth, found along the view ray in front of the depth surface: TraceHairCS
 // HairProbe) is not asked here: the contract's one registered second determination (U1-2's exception, left to U4 / U5).
 static const uint kSurfValid = 0u;      // the receiving surface
-static const uint kSurfNone = 1u;       // no character surface within the tolerance at a pixel no mark names a character: a world surface
-static const uint kSurfMissed = 2u;     // a marked character pixel with no traced surface within the tolerance (another pose, level or mesh)
+static const uint kSurfNone = 1u;       // (F2-D) no traced character surface within the searched window: a world surface
+static const uint kSurfMissed = 2u;     // (F2-D) a traced character surface met within the window, none accepted: NO ANSWER (never a world pixel)
 static const uint kSurfAmbiguous = 3u;  // more than one surface within the tolerance: the receiver cannot be told
 static const uint kSurfVersion = 4u;    // the only surface there is of an older deformation version without a bound
 static const uint kSurfFront = 0x80000000u;   // SurfaceHit.surface: the probe met the triangle's front face
 static const uint kSurfNormalProbe = 1u;      // SurfaceHit.flags: found by the probe along the depth normal (silhouettes), not the view ray
 static const uint kSurfRecord = 2u;           //   its triangle has a surface record (ng, ns)
 static const uint kSurfAssumed = 4u;          //   its deformation version is a recording's assumption
+static const uint kSurfSkin = 8u;             //   (F2-D) its geometry is skin (ShapeClassify IsSkinMaterial, the version entry's bit): "is it skin" is the found triangle's
 struct SurfaceHit
 {
 	float3 position;  // the traced surface's point at the pixel (camera-relative)
@@ -51,6 +54,7 @@ struct SurfaceHit
 	uint reason;      // kSurf*: kSurfValid, or why there is no answer
 	uint flags;
 	bool valid;       // reason == kSurfValid
+	uint identity;    // (F2-D) THE pixel's surface identity (SurfaceIdentityOf; 0 = not asked): the no-answer fills' same-surface test
 };
 // The probe's notes for the diagnostics (never a decision): the nearest drawn character surface of the searched interval (its distance from the
 // pixel, 1e30 none), the candidates accepted, those within the tolerance whose version has no bound.
@@ -59,7 +63,8 @@ struct SurfaceProbeNotes
 	float tol;        // (54r F1) the pixel's tolerance (SurfaceTolerance): the diagnostics show it, never compute their own
 	float reach;      // (F2-D) the production search's half width (a drawn surface met within it makes a pixel "missed", not a world one)
 	float nearAny;
-	uint nearInst, nearGeom;
+	uint nearInst, nearGeom, nearKey;  // (F2-D) nearKey: its character's key
+	bool nearSkin;    // (F2-D) its geometry is skin (the version entry's bit): a pixel without an answer's skin
 	uint accepted;
 	uint versionRejects;
 };
@@ -85,6 +90,7 @@ SurfaceHit SurfaceHitNone()
 	h.reason = kSurfNone;
 	h.flags = 0u;
 	h.valid = false;
+	h.identity = 0u;
 	return h;
 }
 
@@ -106,17 +112,16 @@ bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out 
 }
 
 // The pixel as the entry sees it: its point, view direction, depth normal (the probe's fall-back direction at silhouettes), distance, the depth and
-// traced error bounds and its two mark bits. Made by ONE function from the depth buffer's values (SURFACE_PIXEL_AT), every value
+// traced error bounds. Made by ONE function from the depth buffer's values (SURFACE_PIXEL_AT), every value
 // precise: each pass compiles this into its own kernel, and a contraction or reassociation there rounds the normal or a bound differently, which
 // at the error interval's edge gives the same pixel another receiver in another pass. The entry reads nothing of the pass's own state.
 struct SurfacePixel
 {
 	float3 P, V, Nd;
 	float dist, depthErr, tracedErr;
-	uint marks;  // the depth buffer's two mark bits at the pixel (PrepareCS: skin, actor); read only where the frame's marks are valid
 };
 SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, float a_dr, float a_du, float a_dd, float3 a_PL, float3 a_PR, float3 a_PU,
-	float3 a_PD, uint a_marks)
+	float3 a_PD)
 {
 	precise float3 P = a_P;
 	precise float dist = length(P);
@@ -131,7 +136,6 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 	s.dist = dist;
 	s.depthErr = depthErr;
 	s.tracedErr = tracedErr;
-	s.marks = a_marks & 3u;
 	return s;
 }
 /// The pixel a_p (a_d: its depth-buffer value) for the entry, in the includer's own frame (its PositionAt, DepthMask and render size): the neighbours per axis as every pass takes them (the depth normal's rule, SurfaceNormal.hlsli).
@@ -142,8 +146,7 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 		PositionAt(int2(max((a_p).x - 1, 0), (a_p).y), abs(DepthMask[int2(max((a_p).x - 1, 0), (a_p).y)])), \
 		PositionAt(int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y), abs(DepthMask[int2(min((a_p).x + 1, int(C.RenderSize.x) - 1), (a_p).y)])), \
 		PositionAt(int2((a_p).x, max((a_p).y - 1, 0)), abs(DepthMask[int2((a_p).x, max((a_p).y - 1, 0))])), \
-		PositionAt(int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1)), abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))])), \
-		asuint(DepthMask[a_p]))
+		PositionAt(int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1)), abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))])))
 
 /// (54r F1) THE tolerance of a pixel's receiving surface: its error interval (RayOriginTable.hlsli: depth, projection and traced error bounds).
 /// Every reader of the entry's tolerance takes it from here (the diagnostics through SurfaceProbeNotes::tol).
@@ -178,22 +181,37 @@ float SurfaceAcceptance(float a_tol, float a_bound, float a_weightErr, float a_d
 #define RL_MASK a_mask
 #include "RayLibTrace.inl"
 
+/// (F2-D) THE pixel's identity (SurfaceHit::identity), made here alone from the entry's answer: a surface found (valid or more than one) its
+/// character's key and geometry; no answer (missed, version) the nearest traced character surface met; no character surface a world one.
+/// One word (the D3D11 copy is a shareable R32_UINT texture): 0 not asked (SurfaceHitNone; the texture's cleared value), 1 a world surface, else
+/// bit 31 | the geometry in bits 24 - 30 (geometries past 126 share 127: one character's) | the character's key in bits 0 - 23.
+/// Every no-answer fill compares these alone (NoAnswerFill.hlsli NaSameSurface): the D3D12 group fills from the record, the D3D11 consumers
+/// from the one copy SurfaceIdentityStore (Visibility.hlsli) writes.
+uint SurfaceIdentityOf(SurfaceHit h, SurfaceProbeNotes a_notes)
+{
+	[branch] if (h.reason == kSurfValid || h.reason == kSurfAmbiguous)
+		return 0x80000000u | (min(h.geom, 127u) << 24u) | (h.surface & 0xFFFFFFu);
+	[branch] if (h.reason == kSurfNone)
+		return 1u;
+	return 0x80000000u | (min(a_notes.nearGeom, 127u) << 24u) | (a_notes.nearKey & 0xFFFFFFu);
+}
+
 /// THE receiving surface at a pixel. a_px: the pixel (SURFACE_PIXEL_AT: its point, view direction, depth normal -- the match's fall-back probe
-/// direction at silhouettes, nothing else --, bounds and marks); a_firstPerson: the frame is first person with the character table (the
-/// hidden third-person body is no receiver); a_marksValid: the depth buffer's marks are this frame's (RayTracing::ActorMarks, the same bit in
-/// every pass). a_search: 0, or the diagnostics' wider search interval (acceptance is the tolerance's alone).
-SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
+/// direction at silhouettes, nothing else --, and bounds); a_firstPerson: the frame is first person with the character table (the hidden
+/// third-person body is no receiver). a_search: 0, or the diagnostics' wider search interval (acceptance is the tolerance's alone).
+SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, out SurfaceProbeNotes o_notes, inout uint rays)
 {
 	const float3 P = a_px.P, V = a_px.V, Nd = a_px.Nd;
 	const float dist = a_px.dist;
 	// The characters asked: in first person the hidden third-person body is never a receiver (R2), else every character.
 	const uint a_mask = a_firstPerson ? kNpcMask : kCharacterMasks;
-	const bool a_marked = a_marksValid && a_px.marks != 0u;
 	o_notes.tol = 0.0;
 	o_notes.reach = 0.0;
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
+	o_notes.nearKey = 0u;
+	o_notes.nearSkin = false;
 	o_notes.accepted = 0u;
 	o_notes.versionRejects = 0u;
 	SurfaceHit h = SurfaceHitNone();
@@ -216,11 +234,12 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	}
 	[branch] if (!found)
 	{
-		// (54r F2) A character pixel without an answer is never a world one: marked (last frame's raster), or a drawn character surface met within
-		// the searched window (only a pixel on or next to a character's surface has one: the window is the acceptance's), it is "missed" (no
-		// answer); only a pixel with neither is a world surface. A missing mark (its dilation) no longer hands such a pixel to the world trace.
+		// (F2-D) This frame's geometry alone decides: a traced character surface met within the searched window (the production reach: only a
+		// pixel on or next to a character's surface has one) but none accepted is "missed" (no answer); none met is a world surface. No mark
+		// (last frame's raster) takes part.
 		const bool metCharacter = abs(o_notes.nearAny) <= reach;
-		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : ((a_marked || metCharacter) ? kSurfMissed : kSurfNone);
+		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : (metCharacter ? kSurfMissed : kSurfNone);
+		h.identity = SurfaceIdentityOf(h, o_notes);
 		return h;
 	}
 	h.error = a_px.tracedErr;
@@ -233,6 +252,7 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 		h.flags |= kSurfRecord;
 	}
 	h.valid = h.reason == kSurfValid;
+	h.identity = SurfaceIdentityOf(h, o_notes);
 	return h;
 }
 

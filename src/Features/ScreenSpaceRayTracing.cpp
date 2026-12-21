@@ -2905,7 +2905,8 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     std::array<ID3D11ShaderResourceView*, 4> rtSrvs = { nullptr };
     ID3D11ShaderResourceView* rtShadeSrv = nullptr;  // (48g) t18: the shaded colours of the hits (t17 stays SharedData's)
     ID3D11UnorderedAccessView* rtMissMask = nullptr;  // (53k) u7: Trace Only Where the Screen Missed
-    ID3D11ShaderResourceView* rtDepthMaskSrv = nullptr;  // (U1-3) t23: Ray Tracing's DepthMask (the marks of a record without an answer)
+    ID3D11ShaderResourceView* rtDepthMaskSrv = nullptr;  // (U1-3) t23: Ray Tracing's DepthMask
+    ID3D11ShaderResourceView* rtSurfIdSrv = nullptr;     // (F2-D) t28: Ray Tracing's surface identity (a record without an answer's same-surface test)
     ID3D11UnorderedAccessView* rtNaCounter = nullptr;     // (U1-3) u5: Ray Tracing's no-answer counter (null: not counted)
     bool gapFill = false;
     {
@@ -2944,8 +2945,9 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
                 ssrCBData.RTRoughStart = fill.roughStart;  // (53f)
                 ssrCBData.RTRoughEnd = fill.roughEnd;
                 ssrCBData.RTResolve = fill.resolve;
-                ssrCBData.RTMarks = fill.marks ? 1u : 0u;  // (U1-3)
+                ssrCBData.RTNaIdentity = fill.surfId ? 1u : 0u;  // (U1-3) (F2-D)
                 rtDepthMaskSrv = fill.depthMask;
+                rtSurfIdSrv = fill.surfId;
                 rtNaCounter = rayTracing.NaCounterUAV();
                 ssrtCB->Update(ssrCBData);
                 rtBeyondThisFrame = (fill.flags & RayTracing::kGapFillBeyond) != 0 && DistanceLimitOnChain(true);
@@ -2962,6 +2964,7 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
     // march's u0 - u2 / u3 / u7 and pass A's u3 / u4 do not touch u5).
     if (gapFill) {
         context->CSSetShaderResources(23, 1, &rtDepthMaskSrv);
+        context->CSSetShaderResources(28, 1, &rtSurfIdSrv);  // (F2-D) NoAnswerFill.hlsli NaSurfId
         context->CSSetUnorderedAccessViews(5, 1, &rtNaCounter, nullptr);
     }
     // (53h) RT Smoothing: pass A (spatial) and pass B (temporal) with the march's bindings, then the march reads pass B's result at t19 / t20.
@@ -3067,6 +3070,8 @@ void ScreenSpaceRayTracing::DrawSSRTSpecular()
         context->CSSetShaderResources(13, (uint)rtSrvs.size(), rtSrvs.data());
         ID3D11ShaderResourceView* nullDepthMask = nullptr;  // (U1-3)
         context->CSSetShaderResources(23, 1, &nullDepthMask);
+        context->CSSetShaderResources(28, 1, &nullDepthMask);  // (F2-D)
+
         ID3D11UnorderedAccessView* nullNaCounter = nullptr;
         context->CSSetUnorderedAccessViews(5, 1, &nullNaCounter, nullptr);
         if (rtShadeSrv) {

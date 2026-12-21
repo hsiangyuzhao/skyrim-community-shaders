@@ -107,7 +107,7 @@ namespace RayTracingRT
 		++skinStats_.versionGeometriesLastFrame;
 		skinStats_.versionStaleLastFrame += current ? 0u : 1u;
 		skinStats_.versionUnboundLastFrame += (current || bound) ? 0u : 1u;
-		if (bound)
+		if (CHAR_VERSION_TAKES_BOUND(a_version.poseFrame, a_version.morphFrame, skinFrame_, boundBits))  // (F2-D) a current one's lift too
 			normals_.versionBoundMax = std::max(normals_.versionBoundMax, a_version.bound);  // the widest search a reader needs
 		// (54r F1) The weight term as the reader decodes it (rounded up), and the largest of the frame (the readers' search window).
 		const std::uint32_t weightCode = CharacterNormalsLayout::WeightCode(a_version.weightErr);
@@ -117,8 +117,10 @@ namespace RayTracingRT
 		normals_.versions.push_back(a_version.poseFrame);
 		normals_.versions.push_back(a_version.morphFrame);
 		normals_.versions.push_back(boundBits);
-		// (U1-2) A cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry); (54r F1) the weight code above it.
-		normals_.versions.push_back((a_firstRecord & CHAR_VERSION_RECORD_MASK) | (weightCode << CHAR_WEIGHT_CODE_SHIFT));
+		// (U1-2) A cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry); (F2-D) the skin bit and (54r F1)
+		// the weight code above it.
+		normals_.versions.push_back((a_firstRecord & CHAR_VERSION_RECORD_MASK) | (a_version.skin ? CHAR_VERSION_SKIN_BIT : 0u) | (weightCode << CHAR_WEIGHT_CODE_SHIFT));
+
 	}
 
 	void Backend::NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws)

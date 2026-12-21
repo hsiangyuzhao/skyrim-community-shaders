@@ -1090,7 +1090,12 @@ namespace RayTracingRT
 		// range of this table (no root DWORD; a null view until the texture exists).
 		// (U3-3) + the reference normal UAV (u4: Lighting's terminator term; Visibility.hlsli ReferenceNormalStore): one more range (no root DWORD; a null
 		// view unless the sun trace writes it this frame, StageRefNormal).
-		D3D12_DESCRIPTOR_RANGE ranges[11]{};
+		// (F2-D) + the surface identity UAV (u5: Visibility.hlsli SurfaceIdentityStore; a null view unless the sun trace writes it, StageSurfId).
+		D3D12_DESCRIPTOR_RANGE ranges[12]{};
+		ranges[11].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[11].NumDescriptors = 1;
+		ranges[11].BaseShaderRegister = 5;
+		ranges[11].OffsetInDescriptorsFromTableStart = kDynSunSurfId - kDynSun;
 		ranges[10].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[10].NumDescriptors = 1;
 		ranges[10].BaseShaderRegister = 4;
@@ -1269,6 +1274,10 @@ namespace RayTracingRT
 			nullUav.Format = kRefNormalFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynSunRefNormal));
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRefNormal));
+			// (F2-D) The surface identity's UAVs (sun u5, point u11): null unless that pass writes it this frame (StageSurfId).
+			nullUav.Format = kSurfIdFormat;
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynSunSurfId));
+			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointSurfId));
 			// (U3) The trace tables' shading-normal view (sun t10, point t17): null unless ShadeNormalsRead (StageTraceShadeNormal).
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynTraceShadeNormal));
 			// (47i) Point Light Shadows on Water.
@@ -1443,7 +1452,12 @@ namespace RayTracingRT
 		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; New Rules: Ray Start: Soft Terminator on
 		// Characters) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
-		D3D12_DESCRIPTOR_RANGE ranges[21]{};
+		// (F2-D) + the surface identity UAV (u11; a null view unless the point trace writes it this frame, StageSurfId).
+		D3D12_DESCRIPTOR_RANGE ranges[22]{};
+		ranges[21].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[21].NumDescriptors = 1;
+		ranges[21].BaseShaderRegister = 11;
+		ranges[21].OffsetInDescriptorsFromTableStart = kDynPointSurfId - kDynPoint;
 		ranges[20].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
 		ranges[20].NumDescriptors = 1;
 		ranges[20].BaseShaderRegister = 10;
@@ -3472,7 +3486,33 @@ namespace RayTracingRT
 		device_->CreateShaderResourceView(a_read ? aoNormal_.resource12.Get() : nullptr, &srvDesc, StagingCpu(kDynTraceShadeNormal));
 	}
 
+	Backend::RefNormalWriter Backend::SurfIdWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const
+	{
+		// (F2-D) The surface identity's writer: the reference normal's rule without its switch -- the sun trace when it runs in the segment's arm
+		// (every pixel of the frame reaches its receiver section), else the point trace in the segment's arm (then in this list, never split).
+		if (!surfId_.resource12)
+			return RefNormalWriter::kNone;
+		if (a_sunDispatch)
+			return SegmentArmOf(a_input.constants.params[1]) ? RefNormalWriter::kSun : RefNormalWriter::kNone;
+		const auto* pl = a_input.pointLights;
+		return (a_pointInTraceList && pl && SegmentArmOf(pl->constants.params[1])) ? RefNormalWriter::kPoint : RefNormalWriter::kNone;
+	}
+
+	void Backend::StageSurfId(RefNormalWriter a_writer)
+	{
+		if (!stagingHeap_)
+			return;
+		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+		uavDesc.Format = kSurfIdFormat;
+		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		ID3D12Resource* sun = a_writer == RefNormalWriter::kSun ? surfId_.resource12.Get() : nullptr;
+		ID3D12Resource* point = a_writer == RefNormalWriter::kPoint ? surfId_.resource12.Get() : nullptr;
+		device_->CreateUnorderedAccessView(sun, nullptr, &uavDesc, StagingCpu(kDynSunSurfId));
+		device_->CreateUnorderedAccessView(point, nullptr, &uavDesc, StagingCpu(kDynPointSurfId));
+	}
+
 	void Backend::StageRefNormal(RefNormalWriter a_writer)
+
 	{
 		if (!stagingHeap_)
 			return;
@@ -4967,6 +5007,10 @@ namespace RayTracingRT
 			Retire(refNormal_.resource12, 0, nullptr);  // (U3-3)
 		refNormal_ = {};
 		refNormalRecorded_ = false;
+		if (surfId_.resource12)
+			Retire(surfId_.resource12, 0, nullptr);  // (F2-D)
+		surfId_ = {};
+		surfIdRecorded_ = false;
 		depthMask_ = {};
 		visibility_ = {};
 		textureWidth_ = textureHeight_ = 0;
@@ -5091,6 +5135,10 @@ namespace RayTracingRT
 			Retire(refNormal_.resource12, 0, nullptr);  // (U3-3)
 		refNormal_ = {};
 		refNormalRecorded_ = false;
+		if (surfId_.resource12)
+			Retire(surfId_.resource12, 0, nullptr);  // (F2-D)
+		surfId_ = {};
+		surfIdRecorded_ = false;
 		depthMask_ = {};
 		visibility_ = {};
 		textureWidth_ = textureHeight_ = 0;
@@ -5108,11 +5156,19 @@ namespace RayTracingRT
 			refNormal_ = {};
 			logger::warn("[RayTracing] The reference normal texture {}x{} could not be made: Lighting's terminator term stays 1", a_width, a_height);
 		}
+		// (F2-D) The per-pixel surface identity (Visibility.hlsli SurfaceIdentityStore): written by D3D12 (one trace pass per frame), read by the
+		// D3D11 no-answer fills (NoAnswerFill.hlsli NaSurfId, t28). Not fatal: without it no pass writes one and those fills take no donor.
+		if (!CreateSharedTexture(a_width, a_height, kSurfIdFormat, false, true, surfId_, "RayTracing SurfaceIdentity", false)) {
+			surfId_ = {};
+			logger::warn("[RayTracing] The surface identity texture {}x{} could not be made: pixels without an answer take no donor in the D3D11 fills", a_width, a_height);
+		}
 		textureWidth_ = a_width;
 		textureHeight_ = a_height;
 		stats_.sharedTextureBytes = static_cast<std::uint64_t>(a_width) * a_height * (4 + 4);
 		if (refNormal_.resource12)
 			stats_.sharedTextureBytes += static_cast<std::uint64_t>(a_width) * a_height * 4;  // (U3-3)
+		if (surfId_.resource12)
+			stats_.sharedTextureBytes += static_cast<std::uint64_t>(a_width) * a_height * 4;  // (F2-D)
 		WriteDescriptors();
 		if (pointVis_.resource12)
 			WritePointDescriptors();  // (46b) the depth SRV of its table
@@ -6927,6 +6983,9 @@ namespace RayTracingRT
 		StageRefNormal(refWriter);
 		StageTraceShadeNormal(shadeNormals);  // (U3-1 / U3-3) the traces see the shading normal only in the switch-off arm (contract E2)
 		refNormalRecorded_ = refWriter != RefNormalWriter::kNone;
+		const RefNormalWriter idWriter = SurfIdWriterOf(a_input, sunDispatch, pointsInTraceList);  // (F2-D)
+		StageSurfId(idWriter);
+		surfIdRecorded_ = idWriter != RefNormalWriter::kNone;
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
 		if (refNormalRecorded_) {
@@ -6937,6 +6996,16 @@ namespace RayTracingRT
 			const float zero[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 			traceList->ClearUnorderedAccessViewFloat(Offset(block, slot, descriptorSize_), StagingCpu(slot), refNormal_.resource12.Get(), zero, 0, nullptr);
 			D3D12_RESOURCE_BARRIER cleared = UavBarrier(refNormal_.resource12.Get());
+			traceList->ResourceBarrier(1, &cleared);
+		}
+		if (surfIdRecorded_) {
+			// (F2-D) Cleared to "not asked" (0), then written by its pass at the pixels the entry was asked at (Visibility.hlsli SurfaceIdentityStore).
+			D3D12_RESOURCE_BARRIER toUav = Transition(surfId_.resource12.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			traceList->ResourceBarrier(1, &toUav);
+			const std::uint32_t slot = idWriter == RefNormalWriter::kSun ? kDynSunSurfId : kDynPointSurfId;
+			const UINT zero[4] = { 0u, 0u, 0u, 0u };
+			traceList->ClearUnorderedAccessViewUint(Offset(block, slot, descriptorSize_), StagingCpu(slot), surfId_.resource12.Get(), zero, 0, nullptr);
+			D3D12_RESOURCE_BARRIER cleared = UavBarrier(surfId_.resource12.Get());
 			traceList->ResourceBarrier(1, &cleared);
 		}
 		lap(split.publish);  // (46g)
@@ -7027,6 +7096,10 @@ namespace RayTracingRT
 		traceList->ResourceBarrier(pointsInTraceList ? 4 : 2, post);
 		if (refNormalRecorded_) {  // (U3-3) its writer ran in this list (the sun, or the point trace on a frame without the sun: never split)
 			D3D12_RESOURCE_BARRIER back = Transition(refNormal_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+			traceList->ResourceBarrier(1, &back);
+		}
+		if (surfIdRecorded_) {  // (F2-D) likewise
+			D3D12_RESOURCE_BARRIER back = Transition(surfId_.resource12.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
 			traceList->ResourceBarrier(1, &back);
 		}
 		if (shadeNormals) {  // (54n D1)

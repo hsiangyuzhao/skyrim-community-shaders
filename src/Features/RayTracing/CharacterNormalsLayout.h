@@ -21,7 +21,7 @@
 //   TLAS order (first version entry, geometries) -- EVERY character instance has one, also an alpha-tested own-BLAS shape and a held merged
 //   BLAS; then per geometry kVersionWords words = (pose frame, morph frame, (54r F3) the deformation bound -- pose and morph -- as float bits or
 //   kVersionNoBound, first record + 1 of a cut-out shape with a BLAS of its own -- 0: none; a merged member's records are in its member entry --
-//   in the low 23 bits and (54r F1) the weight term's code in the high 9: Shaders/CharVersionRule.hlsli): the frames the
+//   in the low 22 bits, (F2-D) the geometry's skin bit (bit 22: ShapeClassify IsSkinMaterial) and (54r F1) the weight term's code in the high 9: Shaders/CharVersionRule.hlsli): the frames the
 //   pose and the rest positions (morph) of the geometry AS THE TRACED BLAS HOLDS IT belong to, and for a pose that is not this frame's the
 //   upper bound of any vertex's distance from this frame's pose. Frame 0 = unknown. The one writer of a shape's version is the skinning
 //   dispatch (Backend::RecordSkinning); Backend::PublishedVersion decides what a reader is told.
@@ -39,7 +39,7 @@
 namespace CharacterNormalsLayout
 {
 	inline constexpr std::uint64_t kRecordBytes = 32;           // per triangle
-	inline constexpr std::uint64_t kMaxRecords = 4ull << 20;    // 128 MB at most; past it: no records this frame
+	inline constexpr std::uint64_t kMaxRecords = (4ull << 20) - 2;  // 128 MB at most; past it: no records this frame. (F2-D) first record + 1 fits 22 bits (the skin bit above it)
 	inline constexpr std::uint64_t kMinCapacity = 128 * 1024;   // the record buffer grows in powers of two from here
 	inline constexpr std::uint32_t kTableEntryWords = 2;        // uint2
 	inline constexpr std::uint32_t kNoEntry = 0xFFFFFFFFu;      // an instance without member entries
@@ -50,7 +50,7 @@ namespace CharacterNormalsLayout
 	inline constexpr std::uint32_t kVersionNoBound = 0xFFFFFFFFu; // (U1-1) no bound for a pose that is not this frame's
 	inline constexpr std::uint32_t kVersionFlagAssumed = 1u;      // (U1-1) the versions are a recording's assumption (BackendRecord), not the producer's
 	static_assert(kVersionNoBound == CHAR_VERSION_NO_BOUND);
-	static_assert(kMaxRecords + 1 <= CHAR_VERSION_RECORD_MASK, "(54r F1) a cut-out's first record + 1 must fit below the weight code");
+	static_assert(kMaxRecords + 1 <= CHAR_VERSION_RECORD_MASK, "(54r F1 / F2-D) a cut-out's first record + 1 must fit below the skin bit and the weight code");
 
 	/// (54r F1) The weight term's 9-bit code (CharVersionRule.hlsli), rounded up: the decoded value is never below a_weightErr (up to 7.5).
 	inline std::uint32_t WeightCode(float a_weightErr)

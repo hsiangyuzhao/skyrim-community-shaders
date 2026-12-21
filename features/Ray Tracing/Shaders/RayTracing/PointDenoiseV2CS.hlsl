@@ -818,7 +818,7 @@ void DenoisePixel(uint3 dtid, inout uint3 o_count) {
 	bool naFilled = false;
 	[branch] if (PLNoAnswer(PLVis[p], PLIdx[p]))
 	{
-		const int2 donor = PLNaDonor(kPLNaSlots, PLVis, PLIdx, DepthMask, p, (flags & kPLFlagNaMarks) != 0u);
+		const int2 donor = PLNaDonor(kPLNaSlots, PLVis, PLIdx, DepthMask, p, (flags & kPLFlagNaIdentity) != 0u);
 		naFilled = all(donor >= 0);
 		src = naFilled ? donor : p;
 		uint previousNa;

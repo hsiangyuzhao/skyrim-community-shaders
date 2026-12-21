@@ -466,6 +466,8 @@ namespace RayTracingRT
 		std::copy(starts.begin(), starts.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(groupOff / 4));
 		std::copy(lists.begin(), lists.end(), io_shape.tessStaticCpu.begin() + static_cast<std::ptrdiff_t>(listOff / 4));
 		io_shape.tess = true;
+		io_shape.tessLift = maxLift;  // (F2-D) the one place the lift is made: PublishedVersion folds it into the bound
+		skinTessLiftMax_ = std::max(skinTessLiftMax_, maxLift);
 		io_shape.tessFlip = agree < 0.0;
 		io_shape.tessFaceRule = a_geometry.tessRequest == SkinGeometry::kTessRequestFresh;  // (54o E2d) row flag 2
 		io_shape.tessVertices = traced;
@@ -571,6 +573,7 @@ namespace RayTracingRT
 		shape.keepRest = geometry.keepRest;  // (53k)
 		shape.serial = ++skinSerial_;
 		shape.weightErr = geometry.weightErr;  // (54r F1) the version entries carry it (PublishedVersion)
+		shape.skin = geometry.skin;            // (F2-D) likewise the skin bit
 		shape.vertices = vertices;
 		shape.triangles = triangles;
 		shape.boneCount = geometry.boneCount;
@@ -2004,11 +2007,19 @@ namespace RayTracingRT
 		version.bound = version.poseBound >= 0.0f && morphBound >= 0.0f ? version.poseBound + morphBound : -1.0f;
 		if (a_shape && a_draw) {
 			version.weightErr = a_shape->weightErr;
+			version.skin = a_shape->skin;  // (F2-D)
 		} else {
 			version.weightErr = skinWeightErrFrameMax_;
 			++skinStats_.versionWeightAssumedLastFrame;
 		}
+		// (F2-D, roadmap "F2-D 修订" item 2) Smooth Coarse Heads: the traced head is its sub-triangles lifted off the flat triangles the raster
+		// draws, by at most the shape's largest Phong lift (BuildSkinTess, the one place): a third part of the bound (pose + morph + lift), also
+		// for a geometry of this frame's version. A held merged BLAS's geometry without its shape: the largest lift made this session.
+		const float tessLift = (a_shape && a_draw) ? (a_shape->tess ? a_shape->tessLift : 0.0f) : skinTessLiftMax_;
+		if (version.bound >= 0.0f)
+			version.bound += tessLift;
 		return version;
+
 	}
 }
 

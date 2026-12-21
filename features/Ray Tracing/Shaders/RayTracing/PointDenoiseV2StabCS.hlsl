@@ -173,7 +173,7 @@ void StabMain(uint3 dtid, uint3 gtid, uint3 gid, uint gi)
 	GroupMemoryBarrierWithGroupSync();
 	if (any(dtid.xy >= Size.xy))
 		return;
-	const int2 naSrc = PLSlotSource(NaVis, PLIdx, DepthMask, p, (flags & kPLFlagNaMarks) != 0u);  // (U1-3) p, or its donor
+	const int2 naSrc = PLSlotSource(NaVis, PLIdx, DepthMask, p, (flags & kPLFlagNaIdentity) != 0u);  // (U1-3) p, or its donor
 	const int2 src = all(naSrc >= 0) ? naSrc : p;
 	const uint4 ids = Ids(PLIdx[src]);
 	const float4 wideRaw = wide ? PLWide[src] : float4(0.0, 0.0, 1.0, 1.0);

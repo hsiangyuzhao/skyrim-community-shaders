@@ -307,8 +307,10 @@ namespace RayTracingRT
 		// (54n E) Tag 2 = with the Smooth Coarse Heads request byte after the 53k fields (written only when set: other streams are unchanged).
 		// (54o E2b) Tag 3 = also the face-normals byte after it (written only when set).
 		// (54r F1) Tag 4 = also the weight term after them (written only when set: a stream without it reads 0, the term's absence).
-		const bool weights = a_g && (a_g->weightErr != 0.0f || a_g->weightDegenerate != 0);
-		a_w.Pod<std::uint8_t>(a_g ? (weights ? 4 : a_g->faceNormals ? 3 : a_g->tessRequest ? 2 : 1) : 0);
+		// (F2-D) Tag 5 = also the skin bit after them (written only when set).
+		const bool skin = a_g && a_g->skin;
+		const bool weights = a_g && (a_g->weightErr != 0.0f || a_g->weightDegenerate != 0 || skin);
+		a_w.Pod<std::uint8_t>(a_g ? (skin ? 5 : weights ? 4 : a_g->faceNormals ? 3 : a_g->tessRequest ? 2 : 1) : 0);
 		if (!a_g)
 			return;
 		a_w.Vec(a_g->vertices);
@@ -328,6 +330,8 @@ namespace RayTracingRT
 			a_w.Pod(a_g->weightErr);  // (54r F1)
 			a_w.Pod(a_g->weightDegenerate);
 		}
+		if (skin)
+			a_w.Pod<std::uint8_t>(1);  // (F2-D)
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -724,6 +728,7 @@ namespace RayTracingRT
 		shared("DepthMask", depthMask_);
 		shared("Visibility", visibility_);
 		shared("RefNormal", refNormal_);  // (U3-3)
+		shared("SurfaceIdentity", surfId_);  // (F2-D)
 		shared("DebugPixel", dbgPixel_);
 		shared("PointVisibility", pointVis_);
 		shared("PointSources", pointIdx_);
@@ -888,6 +893,9 @@ namespace RayTracingRT
 			g->weightErr = a_r.Pod<float>();
 			g->weightDegenerate = a_r.Pod<std::uint32_t>();
 		}
+		if (tag >= 5)  // (F2-D) the skin bit
+			g->skin = a_r.Pod<std::uint8_t>() != 0;
+
 		return g;
 	}
 	std::unique_ptr<WindGeometry> RecGetWind(RecReader& a_r)

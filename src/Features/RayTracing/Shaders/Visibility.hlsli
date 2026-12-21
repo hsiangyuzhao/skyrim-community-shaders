@@ -1224,9 +1224,26 @@ void ReferenceNormalStore(int2 a_p, BodyRecv r)
 	}
 }
 #	endif
+#	if defined(VIS_SURF_ID_REGISTER)
+// (F2-D, refout contract "F2-D 本帧几何身份") The per-pixel surface identity the D3D11 no-answer fills compare (package/Shaders/Common/
+// NoAnswerFill.hlsli; PointNoAnswer.hlsli, RTAOCommon.hlsli, ssrt_raymarch.hlsl): ONE R32_UINT texture (Backend surfId_), cleared to 0 ("not
+// asked") before the trace; its UAV is in the table of the ONE pass that writes it this frame -- the reference normal's writer rule without its
+// switch: the sun trace when it runs in the segment's arm, else the point trace (Backend kDynSunSurfId / kDynPointSurfId: the other pass's view is
+// null). The includer names the register (the sun's u5, the point trace's u11).
+RWTexture2D<uint> SurfIdOut : register(VIS_SURF_ID_REGISTER);
+/// THE write of the identity: the entry's own (SurfaceHit::identity, made by SurfaceIdentityOf from this frame's geometry) at pixel a_p, in the
+/// segment's arm, for a pixel the entry was asked at. Nothing for any other pixel (the cleared 0).
+void SurfaceIdentityStore(int2 a_p)
+{
+	[branch] if (g_roSegArm && g_surfHit.identity != 0u)
+	{
+		SurfIdOut[a_p] = g_surfHit.identity;
+	}
+}
+#	endif
 
 /// (U1-2) The receiver of the new rules: the receiving surface's entry (SurfaceHitAt), the ONLY place that tells which traced character surface
-/// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and the frame's facts).
+/// the pixel shows. a_footprint / a_marked: the table-off arm's own (the entry reads the pixel itself, g_surfPixel, and first person; F2-D: no mark).
 BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float a_footprint, bool a_marked, inout uint rays)
 {
 	[branch] if ((g_visAy & kRulesCharTable) == 0u)
@@ -1235,7 +1252,7 @@ BodyRecv ReceiverAt(float3 P, float3 V, float3 N, float dist, uint a_mask, float
 		return ReceiverAtTableOff(P, V, N, dist, a_mask, a_footprint, a_marked, rays);  // (contract E2)
 	}
 	SurfaceProbeNotes notes;
-	g_surfHit = SurfaceHitAt(g_surfPixel, (a_mask & kPlayerMask) == 0u, (g_visAy & kRulesMarks) != 0u, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT)
+	g_surfHit = SurfaceHitAt(g_surfPixel, (a_mask & kPlayerMask) == 0u, 0.0, notes, rays);  // the pixel as the kernel set it (SURFACE_PIXEL_AT); (F2-D) no marks
 	return ReceiverFromSurface(g_surfHit, V, N);
 }
 #endif

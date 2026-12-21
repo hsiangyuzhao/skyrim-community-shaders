@@ -1,5 +1,6 @@
 #include "CharacterCore.h"
 #include "CharacterVertexNormals.h"  // (54o E2c) the one builder of character vertex normals
+#include "ShapeClassify.h"  // (F2-D) IsSkinMaterial: the one skin classification (the shape's skin bit)
 
 #include <DirectXPackedVector.h>
 #include <algorithm>
@@ -583,6 +584,10 @@ namespace RayTracingCharacterCore
 		// (54r F1) The weight term goes with the shape (static: its weights never change while it lives).
 		geometry->weightErr = o_out.weightErr;
 		geometry->weightDegenerate = o_out.weightDegenerate;
+		// (F2-D) The skin bit goes with the shape the same way (THE skin classification: ShapeClassify.h IsSkinMaterial).
+		o_out.skin = RayTracingShapeClass::IsSkinMaterial(a_record.materialFeature);
+		geometry->skin = o_out.skin;
+
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));
 		if (o_out.handle == RayTracingRT::kInvalidSkin) {
 			++a_stats.skipBackend;

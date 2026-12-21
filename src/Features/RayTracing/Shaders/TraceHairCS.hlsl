@@ -273,14 +273,14 @@ float HairSunSeg(RaySurface a_s, float3 a_dir, bool a_engineShadow, bool a_skin,
 
 // (U1-3) A skin (transmission) receiver without an answer (the receiving surface's entry could not tell the depth-buffer surface) traces nothing;
 // it takes the transmission answer of the nearest skin receiver of its group on its surface (package/Shaders/Common/NoAnswerFill.hlsli: the one
-// same-surface test -- the same marks, depth continuity by kHRRtFill as the sun trace's group, only the nearest donor's surface: character key +
-// geometry), marked filled; none: no entry (the hair layer's existing "none": Lighting's own path), counted. Only the SUN's field is taken: a point
+// same-surface test -- (F2-D) the same surface identity (the entry's, from this frame's geometry: character key + geometry), depth continuity by
+// kHRRtFill as the sun trace's group, the nearest donor), marked filled; none: no entry (the hair layer's existing "none": Lighting's own path), counted. Only the SUN's field is taken: a point
 // slot's field is keyed to the slot order of the pixel's own sources (Lighting matches it against the denoised source ids at the pixel, which the
 // point denoiser fills from its own donor in D3D11), so a donor's slot fields could name other lights; they stay "none" (Lighting's own path).
-// Per pixel: x / y its receiver's identity (NaIdentity), z its marks | 256 a skin entry was written (a donor), w its entry's y word; and its
+// Per pixel: x its surface identity (SurfaceHit::identity; 0 not asked), y 256 a skin entry was written (a donor), z its entry's y word; and its
 // distance from the camera.
 #	include "../../../../package/Shaders/Common/NoAnswerFill.hlsli"
-groupshared uint4 gsHairNa[64];
+groupshared uint3 gsHairNa[64];
 groupshared float gsHairDist[64];
 [numthreads(8, 8, 1)] void main(uint3 dtid : SV_DispatchThreadID, uint3 gtid : SV_GroupThreadID)
 #else
@@ -352,8 +352,10 @@ groupshared float gsHairDist[64];
 		// surface's entry's (SurfaceHitAt), as in every other pass; no valid surface there: no skin receiver, so this pixel's entry holds no
 		// transmission answer (the hair layer's existing "none"). The HAIR receiver above (a blended card that writes no depth, found along the
 		// view ray in front of the depth surface: HairProbe) is not this entry's: contract U1-2's one registered exception, left to U4 / U5.
+		// (F2-D) Which pixel is skin is this frame's geometry's: the entry's found triangle (its geometry's skin bit, ShapeClassify IsSkinMaterial;
+		// without an answer, the nearest traced character surface it met), never last frame's skin mark (kHairSkinMark: the table-off arm, E2).
 		const bool skinEntry = (g_visAy & kRulesCharTable) != 0u && (g_visAy & kRulesRayStart) != 0u && (hairFlags & kHairOneStart) != 0u;
-		[branch] if (skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
+		[branch] if (skinEntry && !hair && (hairFlags & kHairTrans) && surface)
 		{
 			const float3 Ps = PositionAt(p, depth);
 			[branch] if (!(Ps.x < C.Rect.x || Ps.y < C.Rect.y || Ps.x > C.Rect.z || Ps.y > C.Rect.w) && (RayOriginInBounds(Ps, C.Spheres[0]) || RayOriginInBounds(Ps, C.Spheres[1])))
@@ -361,15 +363,22 @@ groupshared float gsHairDist[64];
 				// The pixel as every pass sees it (SURFACE_PIXEL_AT: its own point, view direction, depth normal and bounds; nothing of this pass's).
 				SurfaceProbeNotes notes;
 				const SurfacePixel sp = SURFACE_PIXEL_AT(p, depth);
-				g_surfHit = SurfaceHitAt(sp, (hairFlags & kHairFirstPerson) != 0u, (g_visAy & kRulesMarks) != 0u, 0.0, notes, rays);  // the frame's marks: ActorMarks, as every pass
-				// (U2-1 / U2-3) The skin receiver's surface for the ray segment: the entry's record (its traced point, geometric normal, error bound).
-				// A transmission receiver: its rays leave from the side they go to (through the body), a two-sided surface for the segment. NO
-				// ANSWER is the surface's valid bit (U1-3).
-				hairSurf = RaySurfaceOf(g_surfHit, RaySurfaceKindOf(g_surfHit, false), g_surfHit.position, sp.P, sp.Nd, sp.depthErr);
-				hairSurf.kind = hairSurf.kind == kRaySurfOpaque && g_surfHit.valid ? kRaySurfTwoSided : hairSurf.kind;
-				skin = g_surfHit.valid;
-				recvKey = g_surfHit.surface & 0xFFFFFFu;
-				skinNoAnswer = !RaySurfaceValid(hairSurf);  // (U1-3)
+				g_surfHit = SurfaceHitAt(sp, (hairFlags & kHairFirstPerson) != 0u, 0.0, notes, rays);  // as every pass (F2-D: no marks)
+				// (F2-D) A skin receiver: the found triangle's geometry is skin (a surface found: its skin bit; no answer: the nearest traced
+				// character surface met, its skin bit; a world surface: none). Any other pixel is no skin receiver (as an unmarked one was).
+				const bool found = g_surfHit.reason == kSurfValid || g_surfHit.reason == kSurfAmbiguous;
+				const bool skinGeometry = found ? (g_surfHit.flags & kSurfSkin) != 0u : (g_surfHit.reason != kSurfNone && notes.nearSkin);
+				[branch] if (skinGeometry)
+				{
+					// (U2-1 / U2-3) The skin receiver's surface for the ray segment: the entry's record (its traced point, geometric normal, error
+					// bound). A transmission receiver: its rays leave from the side they go to (through the body), a two-sided surface for the
+					// segment. NO ANSWER is the surface's valid bit (U1-3).
+					hairSurf = RaySurfaceOf(g_surfHit, RaySurfaceKindOf(g_surfHit, false), g_surfHit.position, sp.P, sp.Nd, sp.depthErr);
+					hairSurf.kind = hairSurf.kind == kRaySurfOpaque && g_surfHit.valid ? kRaySurfTwoSided : hairSurf.kind;
+					skin = g_surfHit.valid;
+					recvKey = g_surfHit.surface & 0xFFFFFFu;
+					skinNoAnswer = !RaySurfaceValid(hairSurf);  // (U1-3)
+				}
 			}
 		}
 		[branch] if (!skinEntry && !hair && (hairFlags & kHairTrans) && surface && ((hairFlags & kHairSkinMark) == 0u || (asuint(DepthMask[p]) & 1u) != 0u))
@@ -626,13 +635,12 @@ groupshared float gsHairDist[64];
 			donorY |= (vis[k] >= 0.0 ? min(uint(round(saturate(vis[k]) * 62.0)), 62u) : kHairNone) << (6u * k);
 		donorY |= (sunVis >= 0.0 ? min(uint(round(saturate(sunVis) * 62.0)), 62u) : kHairNone) << 24u;
 		const uint gi = gtid.y * 8u + gtid.x;
-		const bool marksOn = (g_visAy & kRulesMarks) != 0u;  // the frame's marks (ActorMarks), as every pass's entry and fill
-		gsHairNa[gi] = uint4(NaIdentity(true, recvKey, g_surfHit.geom), NaMarks(inside ? DepthMask[p] : 0.0, marksOn) | ((write && skin) ? 256u : 0u), donorY);
+		gsHairNa[gi] = uint3(g_surfHit.identity, (write && skin) ? 256u : 0u, donorY);  // (F2-D) the entry's identity, no marks
 		gsHairDist[gi] = tSurface;
 		GroupMemoryBarrierWithGroupSync();
 		[branch] if (write && skinNoAnswer)
 		{
-			const uint marks = gsHairNa[gi].z & 3u;
+			const uint identity = gsHairNa[gi].x;
 			int nearest = 1000;
 			uint donor = 0u;
 			[loop] for (int ring = 1; ring <= kNaFillRings && nearest == 1000; ++ring)
@@ -643,7 +651,7 @@ groupshared float gsHairDist[64];
 						if (max(abs(ox), abs(oy)) != ring || any(g < 0) || any(g >= 8))
 							continue;
 						const uint k = uint(g.y) * 8u + uint(g.x);
-						if ((gsHairNa[k].z & 256u) == 0u || !NaSameSurface(marks, gsHairNa[k].z & 3u, tSurface, gsHairDist[k], kHRRtFill))
+						if ((gsHairNa[k].y & 256u) == 0u || !NaSameSurface(identity, gsHairNa[k].x, tSurface, gsHairDist[k], kHRRtFill))
 							continue;
 						if (abs(ox) + abs(oy) < nearest) {
 							nearest = abs(ox) + abs(oy);
@@ -652,8 +660,8 @@ groupshared float gsHairDist[64];
 					}
 				}
 			}
-			// One donor (the nearest: its surface alone, criterion (4)); its sun field, every slot field "none" (see above).
-			naY = nearest != 1000 ? ((gsHairNa[donor].w & (63u << 24u)) | (kHairNone | (kHairNone << 6u) | (kHairNone << 12u) | (kHairNone << 18u))) : 0u;
+			// One donor (the nearest: its surface alone); its sun field, every slot field "none" (see above).
+			naY = nearest != 1000 ? ((gsHairNa[donor].z & (63u << 24u)) | (kHairNone | (kHairNone << 6u) | (kHairNone << 12u) | (kHairNone << 18u))) : 0u;
 		}
 		const uint naCount = WaveActiveCountBits(write && skinNoAnswer);
 		const uint naFilled = WaveActiveCountBits(write && skinNoAnswer && naY != 0u);

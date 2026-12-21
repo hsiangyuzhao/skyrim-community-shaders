@@ -6291,103 +6291,6 @@ bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t
 	return true;
 }
 
-bool RayTracing::FirstPersonCopy(std::uint32_t a_slot)
-{
-	// (54r F2) kMAIN's depth into fpDepth[a_slot] (made at its size and format; typeless depth formats get their depth-channel view).
-	auto* device = globals::d3d::device;
-	auto* context = globals::d3d::context;
-	auto* source = globals::game::renderer ? globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture : nullptr;
-	if (!device || !context || !source)
-		return false;
-	D3D11_TEXTURE2D_DESC desc{};
-	source->GetDesc(&desc);
-	if (!fpDepth[a_slot] || desc.Width != fpDepthDesc.Width || desc.Height != fpDepthDesc.Height || desc.Format != fpDepthDesc.Format) {
-		DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
-		switch (desc.Format) {
-		case DXGI_FORMAT_R24G8_TYPELESS:
-			view = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
-			break;
-		case DXGI_FORMAT_R32G8X24_TYPELESS:
-			view = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
-			break;
-		case DXGI_FORMAT_R32_TYPELESS:
-			view = DXGI_FORMAT_R32_FLOAT;
-			break;
-		case DXGI_FORMAT_R16_TYPELESS:
-			view = DXGI_FORMAT_R16_UNORM;
-			break;
-		default:
-			break;
-		}
-		for (std::uint32_t s = 0; s < 2; ++s) {
-			if (fpDepth[s])
-				d3d11Bytes -= std::min<std::uint64_t>(d3d11Bytes, static_cast<std::uint64_t>(fpDepthDesc.Width) * fpDepthDesc.Height * 4);
-			fpDepth[s] = nullptr;
-			fpDepthSRV[s] = nullptr;
-		}
-		fpDepthDesc = {};
-		if (view == DXGI_FORMAT_UNKNOWN || desc.SampleDesc.Count != 1) {
-			static bool warned = false;
-			if (!std::exchange(warned, true))
-				logger::warn("[RayTracing] First-person marks: the main depth's format {} cannot be copied for a view; the first-person view's marks are not left out",
-					static_cast<int>(desc.Format));
-			return false;
-		}
-		D3D11_TEXTURE2D_DESC copyDesc = desc;
-		copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-		copyDesc.MiscFlags = 0;
-		copyDesc.CPUAccessFlags = 0;
-		copyDesc.Usage = D3D11_USAGE_DEFAULT;
-		copyDesc.MipLevels = 1;
-		copyDesc.ArraySize = 1;
-		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-		srvDesc.Format = view;
-		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-		srvDesc.Texture2D.MipLevels = 1;
-		for (std::uint32_t s = 0; s < 2; ++s) {
-			winrt::com_ptr<ID3D11Texture2D> texture;
-			winrt::com_ptr<ID3D11ShaderResourceView> srv;
-			if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), &srvDesc, srv.put()))) {
-				fpDepth[0] = fpDepth[1] = nullptr;
-				fpDepthSRV[0] = fpDepthSRV[1] = nullptr;
-				static bool warned = false;
-				if (!std::exchange(warned, true))
-					logger::warn("[RayTracing] First-person marks: could not create the depth copies ({}x{}); the first-person view's marks are not left out", desc.Width,
-						desc.Height);
-				return false;
-			}
-			Util::SetResourceName(texture.get(), s == 0 ? "RayTracing FirstPerson DepthBefore" : "RayTracing FirstPerson DepthAfter");
-			fpDepth[s] = texture;
-			fpDepthSRV[s] = srv;
-			d3d11Bytes += static_cast<std::uint64_t>(desc.Width) * desc.Height * 4;
-		}
-		fpDepthDesc = desc;
-	}
-	if (!fpDepth[a_slot])
-		return false;
-	context->CopyResource(fpDepth[a_slot].get(), source);
-	return true;
-}
-
-void RayTracing::FirstPersonViewBegin()
-{
-	// (54r F2) Before the engine draws the first-person view: only in first person, with the new rules' character table and its marks.
-	fpDepthBegun = false;
-	auto* camera = RE::PlayerCamera::GetSingleton();
-	if (!loaded || !camera || !camera->IsInFirstPerson() || !NewCharacterTable() || !ActorMarks())
-		return;
-	fpDepthBegun = FirstPersonCopy(0);
-}
-
-void RayTracing::FirstPersonViewEnd()
-{
-	// (54r F2) After it: the second copy; both are next frame's PrepareCS input (t5 / t6), read once.
-	if (!std::exchange(fpDepthBegun, false))
-		return;
-	fpDepthFresh = FirstPersonCopy(1);
-	fpViewsCopied += fpDepthFresh ? 1u : 0u;
-}
-
 bool RayTracing::ActorMarks() const
 {
 	if (!NewRayStart() || skinDraws.empty() || !prepareBodyCS || !globals::game::renderer)
@@ -6502,26 +6405,21 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
 		}
 		ID3D11Buffer* cbs[2] = { combineCB->CB(), marking ? bodyMarkCB->CB() : nullptr };
-		// (54r F2) Last frame's first-person view (its depth before / after: FirstPersonViewBegin / End), read once, with the new rules' character
-		// table only: the marks it drew are left out (PrepareCS MarkAt). Not first person last frame: null views (both read 0, no change).
-		const bool fpRead = std::exchange(fpDepthFresh, false) && marking && NewCharacterTable() && fpDepthSRV[0] && fpDepthSRV[1];
-		fpViewsRead += fpRead ? 1u : 0u;
-		ID3D11ShaderResourceView* srvs[7] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
-			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr,  // (53v) t4
-			fpRead ? fpDepthSRV[0].get() : nullptr, fpRead ? fpDepthSRV[1].get() : nullptr };  // (54r F2) t5 / t6
+		ID3D11ShaderResourceView* srvs[5] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
+			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr };  // (53v) t4
 		ID3D11UnorderedAccessView* uavs[1] = { backend.DepthMaskUAV() };
 		a_context->CSSetConstantBuffers(0, marking ? 2 : 1, cbs);
-		a_context->CSSetShaderResources(0, marking ? 7 : 2, srvs);
+		a_context->CSSetShaderResources(0, marking ? 5 : 2, srvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		a_context->CSSetShader(shader, nullptr, 0);
 		a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
 		depthMaskFrame = globals::state->frameCount;  // (53v) DepthMask holds this frame's depth (the next tight mark's previous depth)
 		depthMaskWidth = a_width;
 		depthMaskHeight = a_height;
-		ID3D11ShaderResourceView* nullSrvs[7]{};
+		ID3D11ShaderResourceView* nullSrvs[5]{};
 		ID3D11UnorderedAccessView* nullUavs[1]{};
 		ID3D11Buffer* nullCbs[1]{};
-		a_context->CSSetShaderResources(0, marking ? 7 : 2, nullSrvs);
+		a_context->CSSetShaderResources(0, marking ? 5 : 2, nullSrvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 		if (marking)
 			a_context->CSSetConstantBuffers(1, 1, nullCbs);
@@ -6831,9 +6729,9 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 	Util::HistoryRegistry::NoteMotion(Util::HistoryRegistry::Row::kRemainder, DenoiseRegistry::MotionSource::kCamera);  // camera only: no motion vectors bound
 	// (R6 fix 54m) Stable Shared Estimate: the trace wrote the group weight in PLRem.z (kFamStableShared, the same test in FamilyBits).
 	const bool stable = pointR6ThisFrame && R6StableShared();
-	constexpr std::uint32_t kRemNaMarks = 16u;  // (U1-3) PointRemainderCS: DepthMask's marks for the no-answer donor search (ActorMarks)
+	constexpr std::uint32_t kRemNaIdentity = 16u;  // (U1-3) (F2-D) PointRemainderCS: the surface identity (t28) for the no-answer donor search
 	const std::uint32_t flags = (history ? kRemHistory : 0u) | (a_mode == kPointOff ? kRemOff : 0u) | (a_mode == kPointRR ? kRemRaw : 0u) | (stable ? kRemStable : 0u) |
-	                            (ActorMarks() ? kRemNaMarks : 0u);
+	                            (backend.SurfIdSRV() ? kRemNaIdentity : 0u);
 	PointRemainderCB cb{};
 	cb.Params[0] = std::max(settings.PointLightsSize, 0.5f);
 	std::memcpy(&cb.Params[1], &flags, sizeof(float));
@@ -6868,8 +6766,10 @@ void RayTracing::DenoisePointRemainder(std::uint32_t a_write, std::uint32_t a_re
 		ID3D11UnorderedAccessView* uavs1[2] = { pointRemScratch.uav.get(), NaCounterUAV() };
 		ID3D11UnorderedAccessView* nullUavs1[2]{};
 		context->CSSetShaderResources(0, 3, srvs);
+		BindNaSurfId(context);  // (F2-D) t28: the donor search's surface identity (RayTracing/PointNoAnswer.hlsli)
 		context->CSSetUnorderedAccessViews(0, 2, uavs1, nullptr);
 		context->CSSetShader(pass1, nullptr, 0);
+
 		context->Dispatch(groupsX, groupsY, 1);
 		context->CSSetShaderResources(0, 3, nullSrvs);
 		context->CSSetUnorderedAccessViews(0, 2, nullUavs1, nullptr);
@@ -7175,6 +7075,7 @@ bool RayTracing::ResolvePointBand(ID3D11ShaderResourceView* a_slots, ID3D11Shade
 	ID3D11Buffer* nullCbs[2]{};
 	context->CSSetConstantBuffers(0, 2, cbs);
 	context->CSSetShaderResources(0, 7, srvs);
+	BindNaSurfId(context);  // (F2-D) t28: the donor search's surface identity (RayTracing/PointNoAnswer.hlsli)
 	context->CSSetUnorderedAccessViews(0, 2, uavs, nullptr);
 	context->CSSetShader(shader, nullptr, 0);
 	context->Dispatch((pending.width + 7) / 8, (pending.height + 7) / 8, 1);
@@ -8125,7 +8026,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	cbIn.rr = rr;
 	cbIn.lenHistory = plan.lenHistory;
 	cbIn.switchFlags = plan.switchFlags;  // (53ax) Follow Opening Softness; (53s) Extra Lights: Skip Where Unused (fixed on, S3.2)
-	cbIn.naMarks = ActorMarks();  // (U1-3) the no-answer donor search's same-surface test reads DepthMask's marks only then
+	cbIn.naIdentity = backend.SurfIdSRV() != nullptr;  // (U1-3) (F2-D) the no-answer donor search's same-surface test: the surface identity (t28)
 	cbIn.k = pointK;
 	cbIn.beamMask = pointBeamMask;
 	cbIn.beamTan = pointBeamMask ? PointBeamDenoiseTan() : 0.0f;  // (53am) kTanMax with openings
@@ -8210,6 +8111,7 @@ void RayTracing::FinishPointLightsV2(int a_mode)
 	ID3D11Buffer* nullCbs[2]{};
 	const std::uint32_t tw = (pending.width + 7) / 8, th = (pending.height + 7) / 8;
 	PointV2Plan::Bucket bucket = PointV2Plan::Bucket::kDenoise;
+	BindNaSurfId(context);  // (F2-D) t28 for the no-answer donor search of the passes below (RayTracing/PointNoAnswer.hlsli)
 	timers->Begin(bucketOf(bucket));
 	for (std::size_t i = 0; i < plan.passes.size(); ++i) {
 		const auto& pass = plan.passes[i];
@@ -10135,7 +10037,7 @@ bool RayTracing::AcquireReflectionGapFill(std::uint32_t a_width, std::uint32_t a
 	o_fill.hit = record.out;
 	o_fill.dir = record.dir;
 	o_fill.depthMask = backend.DepthMaskSRV();  // (U1-3) the band resolve's marks for a record without an answer
-	o_fill.marks = ActorMarks();
+	o_fill.surfId = backend.SurfIdSRV();  // (F2-D) the surface identity (null: none this frame)
 	if (reflectDebugView == ReflectDebugView::Use && EnsureDebugColor() && debugColorUAV) {
 		o_fill.debug = debugColorUAV.get();
 		o_fill.flags |= kGapFillDebug;
@@ -11741,15 +11643,12 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		cb.Detail[3] = static_cast<float>(static_cast<std::uint32_t>(shape.broadRate) | (resolveHistory ? 4u : 0u) | (v2 ? 0u : 8u));
 		Util::HistoryRegistry::NoteRan(Util::HistoryRegistry::Row::kRtaoCheckerboard, !resolveHistory);  // (stage C, C4)
 	}
-	// (U1-3) RTAOCommon.hlsli kFlagNaMarks: DepthMask's low bits are marks (as this frame's trace read them: its kAOTraceActorMarks), for the
+	// (U1-3) (F2-D) RTAOCommon.hlsli kFlagNaIdentity: the entry's surface identity (t28, Backend SurfIdSRV) was written this frame, for the
 	// same-surface test of a pixel without an answer (NoAnswerFill.hlsli).
-	constexpr std::uint32_t kAOFlagNaMarks = 16384u;
-	{
-		std::uint32_t aoTraceFlags = 0;
-		std::memcpy(&aoTraceFlags, &aoInput.constants.params[1], sizeof(aoTraceFlags));
-		if (aoTraceFlags & kAOTraceActorMarks)
-			cb.Size[2] |= kAOFlagNaMarks;
-	}
+	constexpr std::uint32_t kAOFlagNaIdentity = 16384u;
+	if (backend.SurfIdSRV())
+		cb.Size[2] |= kAOFlagNaIdentity;
+
 	aoCB->Update(cb);
 	aoPrevCamera.valid = true;
 	aoPrevCamera.frame = frameNow;
@@ -11864,6 +11763,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 	{
 		ID3D11ShaderResourceView* naViews[2] = { backend.AORawSRV(), backend.DepthMaskSRV() };
 		context->CSSetShaderResources(11, 2, naViews);
+		BindNaSurfId(context);  // (F2-D) t28: the surface identity (RTAOCommon.hlsli AoIdentity)
 	}
 	if (tileSkip) {
 		// 1b. (47r) Which 8x8 tiles were traced, then the distance (tiles) to the nearest one; t10 for every pass below.
@@ -12030,6 +11930,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		ID3D11ShaderResourceView* nullNa[2]{};
 		context->CSSetShaderResources(11, 2, nullNa);  // (U1-3)
 		context->CSSetShaderResources(13, 2, nullNa);  // (U1-3)
+		context->CSSetShaderResources(kNaSurfIdSlot, 1, nullNa);  // (F2-D)
 	}
 	if (capture) [[unlikely]] {
 		// (50p) Capture RTAO Frames: pack this frame's channels (still under this frame's constants, b0), then record the packs and, on the first
