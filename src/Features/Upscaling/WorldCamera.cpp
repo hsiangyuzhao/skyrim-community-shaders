@@ -3,9 +3,10 @@
 #include "Features/Upscaling.h"
 #include "State.h"
 #include "Utils/Game.h"
-#include "Utils/Batch39Engine.h"  // (54r F5) InDepthPrepass
+#include "Utils/Batch39Engine.h"  // (54r F5) InDepthPrepass (54s: the record of the prepass uploads)
 
 #include <atomic>
+#include <bit>
 #include <mutex>
 
 // (54o) See WorldCamera.h. The camera-table read, the matched PerFrame copies and the last-frame history live here and nowhere else.
@@ -395,16 +396,28 @@ namespace UpscalingCamera
 
 	namespace
 	{
-		// (54r F5) The depth prepass's own upload (GetDepthCamera).
-		globals::FrameBufferCache g_depthUpload{};
-		std::uint32_t g_depthFrame = UINT32_MAX;     // State::frameCount of g_depthUpload
+		// (54s F5 fix) The depth reconstruction's projection (GetDepthCamera). The rule is DepthCameraSelect::Resolve (DepthCameraSelect.h); here
+		// only its inputs are recorded during the prepass (the uploads with their raw bytes, the draws with the viewport bound at them) and its
+		// result is turned into the one copy every reconstruction reads.
+		namespace DCS = DepthCameraSelect;
+		DCS::Record g_prepassRecord{};
+		globals::FrameBufferCache g_prepassFrameBuffers[DCS::kMaxUploads]{};  // the bytes of each recorded upload (unfolded)
+		float g_prepassUploadViewport[DCS::kMaxUploads][2]{};                  // logs and captures only: the viewport at the moment of the upload
+		std::uint32_t g_prepassFrame = UINT32_MAX;                              // State::frameCount of g_prepassRecord
+		DCS::WorldReference g_prepassWorld{};                                   // the world camera the last resolution compared with
+		DCS::Selection g_selection{};
+		std::uint32_t g_selectionFrame = UINT32_MAX;  // State::frameCount of g_selection
+		DCS::History g_depthHistory{};                // the last selected frame's depth range (the fallback's)
+		globals::FrameBufferCache g_depthUpload{};    // the selected upload, its draws' depth range folded in
+		globals::FrameBufferCache g_depthFallback{};  // the world camera, the last selected frame's depth range folded in
 		std::uint32_t g_depthLookFrame = UINT32_MAX;  // the last frame GetDepthCamera counted
 		DepthCameraStats g_depthStats{};
-		D3D11_VIEWPORT g_depthViewport{};
 		std::uint32_t g_depthLogged = 0;
+		std::uint32_t g_depthErrorsLogged = 0;
+		bool g_loggedFallback[4]{};
 
-		/// (54r F5) The prepass viewport's depth range into a copy's projections (HLSL row_major, mul(M, v): the stored depth is
-		/// MinDepth w + (MaxDepth - MinDepth) z): forward matrices' z row, inverse matrices' z and w columns. 0 to 1: nothing.
+		/// (54r F5) A viewport depth range into a copy's projections (HLSL row_major, mul(M, v): the stored depth is MinDepth w + (MaxDepth -
+		/// MinDepth) z): forward matrices' z row, inverse matrices' z and w columns. 0 to 1: nothing.
 		void FoldDepthRange(globals::FrameBuffer& io_fb, float a_min, float a_max)
 		{
 			if (a_min == 0.0f && a_max == 1.0f)
@@ -422,61 +435,240 @@ namespace UpscalingCamera
 					m->m[r][3] -= col2 * a_min / scale;
 				}
 		}
+
+		DCS::Upload UploadOf(const globals::FrameBufferCache& a_fb, bool a_atEntry)
+		{
+			DCS::Upload u;
+			const DirectX::SimpleMath::Matrix view = a_fb.nonVR.CameraView.Transpose();  // row-vector, as the camera table's viewMat
+			for (int r = 0; r < 3; ++r)
+				for (int c = 0; c < 3; ++c)
+					u.view[r][c] = view.m[r][c];
+			u.posAdjust[0] = a_fb.nonVR.CameraPosAdjust.x;
+			u.posAdjust[1] = a_fb.nonVR.CameraPosAdjust.y;
+			u.posAdjust[2] = a_fb.nonVR.CameraPosAdjust.z;
+			for (int c = 0; c < 4; ++c)
+				u.projRow2[c] = a_fb.nonVR.CameraProj.m[2][c];
+			u.atEntry = a_atEntry;
+			return u;
+		}
+
+		/// This frame's world camera (the camera table's entry for the world root camera): the reference of the main-camera test.
+		DCS::WorldReference WorldReferenceNow()
+		{
+			DCS::WorldReference w;
+			const CameraStateEntry* live = FindTableEntry();
+			if (!live)
+				return w;
+			CameraStateEntry snapshot{};
+			std::memcpy(&snapshot, live, sizeof(CameraStateEntry));
+			const DirectX::SimpleMath::Matrix view = snapshot.viewData.viewMat;
+			for (int r = 0; r < 3; ++r)
+				for (int c = 0; c < 3; ++c)
+					w.view[r][c] = view.m[r][c];
+			w.posAdjust[0] = snapshot.posAdjust.x;
+			w.posAdjust[1] = snapshot.posAdjust.y;
+			w.posAdjust[2] = snapshot.posAdjust.z;
+			w.valid = true;
+			return w;
+		}
+
+		/// Starts this frame's record when the frame changed (every prepass of a frame adds to the same record).
+		void BeginRecordFrame(std::uint32_t a_frame)
+		{
+			if (g_prepassFrame == a_frame)
+				return;
+			g_prepassRecord.Clear();
+			g_prepassFrame = a_frame;
+		}
+
+		void AddRecordedUpload(const globals::FrameBufferCache& a_fb, bool a_atEntry)
+		{
+			const std::uint32_t slot = g_prepassRecord.uploadCount;
+			g_prepassRecord.AddUpload(UploadOf(a_fb, a_atEntry));
+			if (g_prepassRecord.uploadCount == slot)
+				return;  // past kMaxUploads (counted in the record)
+			g_prepassFrameBuffers[slot] = a_fb;
+			UINT viewports = 1;
+			D3D11_VIEWPORT vp{};
+			if (globals::d3d::context)
+				globals::d3d::context->RSGetViewports(&viewports, &vp);  // log / capture only: never the depth range (the draws' is)
+			g_prepassUploadViewport[slot][0] = viewports ? vp.MinDepth : -1.0f;
+			g_prepassUploadViewport[slot][1] = viewports ? vp.MaxDepth : -1.0f;
+		}
+
+		/// Rule 4: upload number -> camera (near plane, PosAdjust, main or not) -> viewports of its draws, and the choice.
+		void LogPrepass(std::uint32_t a_frame, const char* a_why)
+		{
+			const auto& r = g_prepassRecord;
+			const auto& s = g_selection;
+			logger::info("[World Camera] (54s F5) frame {} ({}): {} prepass upload(s){}, {} draw group(s){}; world camera {}", a_frame, a_why, r.uploadCount,
+				r.uploadsDropped ? std::format(" (+{} not recorded)", r.uploadsDropped) : std::string{}, r.groupCount,
+				r.drawsDropped ? std::format(" (+{} draws not recorded)", r.drawsDropped) : std::string{},
+				g_prepassWorld.valid ? std::format("posAdjust ({:.3f} {:.3f} {:.3f})", g_prepassWorld.posAdjust[0], g_prepassWorld.posAdjust[1], g_prepassWorld.posAdjust[2]) :
+									   std::string("not available"));
+			for (std::uint32_t i = 0; i < r.uploadCount; ++i) {
+				const auto& u = r.uploads[i];
+				float viewDelta = 0.0f, posDelta = 0.0f;
+				for (int a = 0; a < 3; ++a) {
+					for (int b = 0; b < 3; ++b)
+						viewDelta = std::max(viewDelta, std::abs(u.view[a][b] - g_prepassWorld.view[a][b]));
+					posDelta = std::max(posDelta, std::abs(u.posAdjust[a] - g_prepassWorld.posAdjust[a]));
+				}
+				std::string draws;
+				for (std::uint32_t g = 0; g < r.groupCount; ++g)
+					if (r.groups[g].upload == static_cast<std::int32_t>(i))
+						draws += std::format(" [viewport {:.9g}..{:.9g}: {} world, {} character]", r.groups[g].minDepth, r.groups[g].maxDepth, r.groups[g].world, r.groups[g].character);
+				logger::info("[World Camera] (54s F5)   upload #{}{} -> camera near {:.6g} (row 2 {:.9g} {:.9g}) posAdjust ({:.3f} {:.3f} {:.3f}) {} (view max diff {:.3g}, posAdjust max diff {:.3g}) "
+							 "-> viewport at upload {:.9g}..{:.9g}, draws:{}{}",
+					i, u.atEntry ? " (bound at prepass entry)" : "", DCS::NearPlane(u.projRow2), u.projRow2[2], u.projRow2[3], u.posAdjust[0], u.posAdjust[1], u.posAdjust[2],
+					(s.mainMask >> i) & 1u ? "MAIN" : "other camera", viewDelta, posDelta, g_prepassUploadViewport[i][0], g_prepassUploadViewport[i][1], draws.empty() ? " none" : draws,
+					s.outcome == DCS::Outcome::kSelected && s.upload == static_cast<std::int32_t>(i) ? "  <== SELECTED" : "");
+			}
+			for (std::uint32_t g = 0; g < r.groupCount; ++g)
+				if (r.groups[g].upload < 0)
+					logger::info("[World Camera] (54s F5)   draws with no recorded upload: [viewport {:.9g}..{:.9g}: {} world, {} character]", r.groups[g].minDepth, r.groups[g].maxDepth,
+						r.groups[g].world, r.groups[g].character);
+			logger::info("[World Camera] (54s F5)   result: {}; depth range {:.9g}..{:.9g} ({} of {} main-camera draws at it; {} draws with another camera excluded); mixed viewports {}; "
+						 "world / character viewport {:.9g}..{:.9g} / {:.9g}..{:.9g}{}",
+				DCS::OutcomeName(s.outcome), s.minDepth, s.maxDepth, s.chosenDraws, s.mainDraws, s.otherDraws, s.mixedViewports ? "yes" : "no", s.worldMin, s.worldMax,
+				s.characterMin, s.characterMax, s.worldCharacterConflict ? " CONFLICT (error, counted)" : "");
+		}
 	}
 
 	DepthCamera GetDepthCamera()
 	{
 		DepthCamera camera;
 		const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
-		camera.fromPrepass = !REL::Module::IsVR() && g_depthFrame == frame;
-		if (camera.fromPrepass) {
+		const bool resolved = !REL::Module::IsVR() && g_selectionFrame == frame;
+		// Not resolved this frame (a read before the prepass ended, a frame without one, VR): the rule's no-prepass fallback.
+		const DCS::Selection s = resolved ? g_selection : DCS::Resolve(nullptr, DCS::WorldReference{}, g_depthHistory);
+		camera.minDepth = s.minDepth;
+		camera.maxDepth = s.maxDepth;
+		if (s.outcome == DCS::Outcome::kSelected) {
 			camera.frameBuffer = &g_depthUpload;
-			camera.minDepth = g_depthViewport.MinDepth;
-			camera.maxDepth = g_depthViewport.MaxDepth;
-		} else
-			camera.frameBuffer = GetWorldCamera().frameBuffer;
+			camera.fromPrepass = true;
+		} else {
+			// Rule 3: the world camera with the last selected frame's depth range.
+			const globals::FrameBufferCache* world = GetWorldCamera().frameBuffer;
+			if (s.minDepth == 0.0f && s.maxDepth == 1.0f) {
+				camera.frameBuffer = world;
+			} else {
+				g_depthFallback = *world;
+				FoldDepthRange(g_depthFallback.nonVR, s.minDepth, s.maxDepth);
+				camera.frameBuffer = &g_depthFallback;
+			}
+		}
+		camera.outcome = s.outcome;
 		if (g_depthLookFrame != frame) {
 			g_depthLookFrame = frame;
-			++(camera.fromPrepass ? g_depthStats.prepassFrames : g_depthStats.fallbackFrames);
-			if (!camera.fromPrepass && g_depthStats.fallbackFrames == 1)
-				logger::warn("[World Camera] (54r F5) frame {}: no depth prepass upload this frame; the depth reconstruction falls back to the world camera (counted)", frame);
+			if (!resolved && !REL::Module::IsVR()) {
+				++g_depthStats.noPrepassFrames;
+				if (!g_loggedFallback[static_cast<int>(DCS::Outcome::kNoPrepass)]) {
+					g_loggedFallback[static_cast<int>(DCS::Outcome::kNoPrepass)] = true;
+					logger::warn("[World Camera] (54s F5) frame {}: the depth camera was read before any prepass was recorded this frame: the world camera with the last selected "
+								 "frame's depth range {:.9g}..{:.9g} (counted: Upscaling > Advanced > Camera (A/B))",
+						frame, s.minDepth, s.maxDepth);
+				}
+			}
 		}
 		return camera;
 	}
 
 	DepthCameraStats GetDepthCameraStats() { return g_depthStats; }
 
+	PrepassReport GetPrepassReport()
+	{
+		PrepassReport report;
+		report.frame = g_prepassFrame;
+		report.resolvedFrame = g_selectionFrame;
+		report.record = g_prepassRecord;
+		report.selection = g_selection;
+		report.world = g_prepassWorld;
+		report.frameBuffers = g_prepassFrameBuffers;
+		report.uploadViewports = g_prepassUploadViewport;
+		return report;
+	}
+
+	void NotePrepassBegin()
+	{
+		if (!globals::state || REL::Module::IsVR())
+			return;
+		BeginRecordFrame(globals::state->frameCount);
+		// The PerFrame already bound: the draws before this prepass's own first upload are made with it.
+		AddRecordedUpload(globals::game::frameBufferCached, true);
+	}
+
+	void NotePrepassDraw(bool a_character)
+	{
+		if (!globals::state || REL::Module::IsVR() || g_prepassFrame != globals::state->frameCount || !globals::d3d::context)
+			return;
+		UINT viewports = 1;
+		D3D11_VIEWPORT vp{};
+		globals::d3d::context->RSGetViewports(&viewports, &vp);  // after the draw: the viewport it was made with
+		if (viewports == 0)
+			return;  // no viewport bound: the draw wrote nothing
+		g_prepassRecord.AddDraw(vp.MinDepth, vp.MaxDepth, a_character);
+	}
+
+	void NotePrepassEnd()
+	{
+		if (!globals::state || REL::Module::IsVR() || g_prepassFrame != globals::state->frameCount)
+			return;
+		const std::uint32_t frame = globals::state->frameCount;
+		const bool first = g_selectionFrame != frame;
+		g_prepassWorld = WorldReferenceNow();
+		g_selection = DCS::Resolve(&g_prepassRecord, g_prepassWorld, g_depthHistory);
+		g_selectionFrame = frame;
+		const auto& s = g_selection;
+		if (s.outcome == DCS::Outcome::kSelected) {
+			g_depthUpload = g_prepassFrameBuffers[s.upload];
+			FoldDepthRange(g_depthUpload.nonVR, s.minDepth, s.maxDepth);
+		}
+		if (first) {
+			// Counted once per frame (a second prepass of the same frame re-resolves with everything recorded so far).
+			switch (s.outcome) {
+			case DCS::Outcome::kSelected:
+				++g_depthStats.selectedFrames;
+				break;
+			case DCS::Outcome::kNoMainUpload:
+				++g_depthStats.noMainUploadFrames;
+				break;
+			case DCS::Outcome::kNoDraws:
+				++g_depthStats.noDrawsFrames;
+				break;
+			default:
+				++g_depthStats.noPrepassFrames;
+				break;
+			}
+			g_depthStats.mixedViewportFrames += s.mixedViewports ? 1u : 0u;
+			g_depthStats.worldCharacterConflictFrames += s.worldCharacterConflict ? 1u : 0u;
+		}
+		g_depthStats.lastOutcome = s.outcome;
+		g_depthStats.minDepth = s.minDepth;
+		g_depthStats.maxDepth = s.maxDepth;
+		g_depthStats.lastUploads = g_prepassRecord.uploadCount;
+		g_depthStats.lastMainUploads = static_cast<std::uint32_t>(std::popcount(s.mainMask));
+		if (g_depthLogged < 3 || frame % 3600u == 0u) {
+			++g_depthLogged;
+			LogPrepass(frame, "periodic");
+		} else if (s.worldCharacterConflict && g_depthErrorsLogged < 3) {
+			++g_depthErrorsLogged;
+			logger::error("[World Camera] (54s F5) frame {}: the world draws' and the character draws' viewports differ in the depth prepass (counted)", frame);
+			LogPrepass(frame, "world / character viewport conflict");
+		} else if (s.outcome != DCS::Outcome::kSelected && !g_loggedFallback[static_cast<int>(s.outcome)]) {
+			g_loggedFallback[static_cast<int>(s.outcome)] = true;
+			logger::warn("[World Camera] (54s F5) frame {}: {} (counted)", frame, DCS::OutcomeName(s.outcome));
+			LogPrepass(frame, "first fallback of its kind");
+		}
+	}
+
 	void NotePerFrameUpload()
 	{
-		// (54r F5) Inside the depth prepass: the last upload there is the reconstruction's projection (never replaced after the prepass).
+		// (54s F5 fix) Inside the depth prepass: every upload is recorded (never copied over the reconstruction's projection; NotePrepassEnd
+		// chooses by DepthCameraSelect::Resolve).
 		if (globals::state && !REL::Module::IsVR() && Batch39Engine::InDepthPrepass()) {
-			const std::uint32_t frame = globals::state->frameCount;
-			g_depthUpload = globals::game::frameBufferCached;
-			g_depthFrame = frame;
-			UINT viewports = 1;
-			D3D11_VIEWPORT vp{};
-			vp.MaxDepth = 1.0f;
-			if (globals::d3d::context)
-				globals::d3d::context->RSGetViewports(&viewports, &vp);
-			if (viewports == 0) {
-				vp.MinDepth = 0.0f;
-				vp.MaxDepth = 1.0f;
-			}
-			g_depthViewport = vp;
-			g_depthStats.minDepth = vp.MinDepth;
-			g_depthStats.maxDepth = vp.MaxDepth;
-			FoldDepthRange(g_depthUpload.nonVR, vp.MinDepth, vp.MaxDepth);
-			// The in-game evidence: the prepass projection's z row against the world camera's, and the viewport's depth range, in the same frame
-			// (the first frames, then every 3600th).
-			if (g_depthLogged < 3 || frame % 3600u == 0u) {
-				++g_depthLogged;
-				const auto& pre = globals::game::frameBufferCached.nonVR.CameraProj;
-				const auto& wc = g_upload.nonVR.CameraProj;
-				logger::info("[World Camera] (54r F5) frame {}: prepass projection row 2 ({:.9g} {:.9g} {:.9g} {:.9g}), world camera ({}) row 2 ({:.9g} {:.9g} {:.9g} {:.9g}); "
-							 "prepass viewport depth {:.9g} to {:.9g}",
-					frame, pre.m[2][0], pre.m[2][1], pre.m[2][2], pre.m[2][3], g_uploadFrame == frame ? "this frame" : "an earlier frame", wc.m[2][0], wc.m[2][1], wc.m[2][2],
-					wc.m[2][3], vp.MinDepth, vp.MaxDepth);
-			}
+			BeginRecordFrame(globals::state->frameCount);
+			AddRecordedUpload(globals::game::frameBufferCached, false);
 		}
 		if (!globals::state || !globals::features::upscaling.settings.worldCameraSingleSource)
 			return;

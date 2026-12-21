@@ -169,6 +169,10 @@ namespace Batch39Engine
 				RE::BSRenderPass* previous = g_currentPass;
 				g_currentPass = a_pass;
 				func(a_pass, a_technique, a_alphaTest, a_renderFlags);
+				// (54s F5 fix) A prepass draw: the viewport it was made with (bound now, after the draw) and whether it is a character's, for the
+				// depth camera's depth range (UpscalingCamera::NotePrepassDraw; DepthCameraSelect::Resolve decides).
+				if (g_inDepthPrepass)
+					UpscalingCamera::NotePrepassDraw(a_pass && a_pass->geometry && IsCharacterPart(a_pass->geometry));
 				g_currentPass = previous;
 				if (redirect)
 					RayTracingCasterFilter::EndRedirect();
@@ -182,8 +186,10 @@ namespace Batch39Engine
 			{
 				const bool previous = g_inDepthPrepass;
 				g_inDepthPrepass = true;
+				UpscalingCamera::NotePrepassBegin();  // (54s F5 fix) the PerFrame bound at the entry
 				func(a1, a2);
 				g_inDepthPrepass = previous;
+				UpscalingCamera::NotePrepassEnd();  // (54s F5 fix) this frame's depth camera (DepthCameraSelect::Resolve)
 			}
 			static inline REL::Relocation<decltype(thunk)> func;
 		};

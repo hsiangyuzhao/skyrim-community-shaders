@@ -684,6 +684,23 @@ void Upscaling::DrawAdvancedSettings()
 				ImGui::TextDisabled("%s", line.c_str());
 			}
 		}
+		{
+			// (54s F5 fix) The depth reconstruction's camera (UpscalingCamera::GetDepthCamera, DepthCameraSelect::Resolve): which prepass upload and
+			// depth range it took, and every frame it had to fall back (the world camera with the last selected frame's depth range).
+			const auto dc = UpscalingCamera::GetDepthCameraStats();
+			const auto line = std::format("  Depth reconstruction camera: last frame {} ({} prepass uploads, {} of them the main camera), depth range {:.9g} to {:.9g}. Frames: main-camera "
+										  "prepass upload {}; fallback to the world camera: no main-camera upload {}, no world / character draw {}, read before the prepass {}; "
+										  "world and character draws at different viewports (error) {}; draws at more than one viewport {}.",
+				DepthCameraSelect::OutcomeName(dc.lastOutcome), dc.lastUploads, dc.lastMainUploads, dc.minDepth, dc.maxDepth, dc.selectedFrames, dc.noMainUploadFrames,
+				dc.noDrawsFrames, dc.noPrepassFrames, dc.worldCharacterConflictFrames, dc.mixedViewportFrames);
+			if (dc.lastOutcome != DepthCameraSelect::Outcome::kSelected || dc.worldCharacterConflictFrames > 0) {
+				ImGui::PushStyleColor(ImGuiCol_Text, Util::Colors::GetWarning());
+				ImGui::TextWrapped("%s", line.c_str());
+				ImGui::PopStyleColor();
+			} else {
+				ImGui::TextDisabled("%s", line.c_str());
+			}
+		}
 		const auto& cr = streamline.cameraRead;
 		if (cr.submits == 0) {
 			ImGui::TextDisabled("  Camera read: nothing submitted yet (DLSS / DLSS-G not running).");

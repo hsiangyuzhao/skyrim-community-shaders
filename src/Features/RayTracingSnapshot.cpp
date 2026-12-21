@@ -323,6 +323,40 @@ void RayTracing::SnapshotCameraPiece()
 		prepass["previousViewProjUnjittered"] = MatrixJson(&pre.GetCameraPreviousViewProjUnjittered(0));
 		prepass["viewProjInverse"] = MatrixJson(&pre.GetCameraViewProjInverse(0));
 		prepass["posAdjust"] = Float4Json(pre.GetCameraPosAdjust(0));
+		prepass["outcome"] = DepthCameraSelect::OutcomeName(depthCamera.outcome);
+		// (54s F5 fix) Every upload of the last prepass record (raw, unfolded; "uploadViewport" is the viewport at the moment of the upload,
+		// information only), the viewports of the world / character draws made with each, and the choice: the offline check of the rule.
+		const auto report = UpscalingCamera::GetPrepassReport();
+		const auto& rec = report.record;
+		const auto& sel = report.selection;
+		json uploads = json::array();
+		for (std::uint32_t i = 0; i < rec.uploadCount; ++i) {
+			const auto& fbu = report.frameBuffers[i];
+			const auto& u = rec.uploads[i];
+			json draws = json::array();
+			for (std::uint32_t g = 0; g < rec.groupCount; ++g)
+				if (rec.groups[g].upload == static_cast<std::int32_t>(i))
+					draws.push_back(json{ { "viewport", { rec.groups[g].minDepth, rec.groups[g].maxDepth } }, { "world", rec.groups[g].world }, { "character", rec.groups[g].character } });
+			uploads.push_back(json{ { "index", i }, { "atPrepassEntry", u.atEntry }, { "mainCamera", ((sel.mainMask >> i) & 1u) != 0 },
+				{ "selected", sel.outcome == DepthCameraSelect::Outcome::kSelected && sel.upload == static_cast<std::int32_t>(i) },
+				{ "nearPlane", DepthCameraSelect::NearPlane(u.projRow2) }, { "view", MatrixJson(&fbu.GetCameraView(0)) }, { "proj", MatrixJson(&fbu.GetCameraProj(0)) },
+				{ "projUnjittered", MatrixJson(&fbu.GetCameraProjUnjittered(0)) }, { "viewProj", MatrixJson(&fbu.GetCameraViewProj(0)) },
+				{ "viewProjInverse", MatrixJson(&fbu.GetCameraViewProjInverse(0)) }, { "posAdjust", Float4Json(fbu.GetCameraPosAdjust(0)) },
+				{ "uploadViewport", { report.uploadViewports[i][0], report.uploadViewports[i][1] } }, { "draws", draws } });
+		}
+		json noUpload = json::array();
+		for (std::uint32_t g = 0; g < rec.groupCount; ++g)
+			if (rec.groups[g].upload < 0)
+				noUpload.push_back(json{ { "viewport", { rec.groups[g].minDepth, rec.groups[g].maxDepth } }, { "world", rec.groups[g].world }, { "character", rec.groups[g].character } });
+		camera["prepassUploads"] = uploads;
+		prepass["selection"] = json{ { "recordFrame", report.frame }, { "resolvedFrame", report.resolvedFrame }, { "outcome", DepthCameraSelect::OutcomeName(sel.outcome) },
+			{ "upload", sel.upload }, { "depthRange", { sel.minDepth, sel.maxDepth } }, { "mainDraws", sel.mainDraws }, { "chosenDraws", sel.chosenDraws },
+			{ "otherCameraDraws", sel.otherDraws }, { "mixedViewports", sel.mixedViewports }, { "worldCharacterConflict", sel.worldCharacterConflict },
+			{ "worldViewport", { sel.worldMin, sel.worldMax } }, { "characterViewport", { sel.characterMin, sel.characterMax } },
+			{ "worldDraws", sel.worldDraws }, { "characterDraws", sel.characterDraws }, { "drawsWithNoRecordedUpload", noUpload },
+			{ "uploadsNotRecorded", rec.uploadsDropped }, { "drawsNotRecorded", rec.drawsDropped },
+			{ "worldCamera", { { "valid", report.world.valid }, { "posAdjust", { report.world.posAdjust[0], report.world.posAdjust[1], report.world.posAdjust[2] } } } },
+			{ "tolerance", { { "view", DepthCameraSelect::kViewTolerance }, { "posAdjust", DepthCameraSelect::kPosAdjustTolerance } } } };
 		camera["prepass"] = prepass;
 	}
 	camera["jitter"] = { up.jitter.x, up.jitter.y };

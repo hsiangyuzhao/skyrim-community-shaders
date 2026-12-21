@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Globals.h"
+#include "DepthCameraSelect.h"
 
 // (54o, official #3060 / open-shaders#1143; user contract "世界相机单一来源" 2026-12-19) The ONE place the world camera is read.
 // Every consumer of the world camera's position, orientation, projection, view data or last-frame view takes it from GetWorldCamera():
@@ -91,29 +92,57 @@ namespace UpscalingCamera
 	};
 	[[nodiscard]] LegacyReadCheck CheckLegacyRead(const WorldCamera& a_world);
 
-	/// (54o) Globals.cpp CacheFramebuffer, after every PerFrame upload: keeps the upload if it is the world camera.
+	/// (54o) Globals.cpp CacheFramebuffer, after every PerFrame upload: keeps the upload if it is the world camera. (54s F5 fix) Inside the
+	/// depth prepass also records the upload for the depth camera (never copied over it).
 	void NotePerFrameUpload();
+	/// (54s F5 fix) Batch39Engine's prepass hooks: Main_RenderDepth entry (records the PerFrame bound at the entry) and exit (resolves this
+	/// frame's depth camera: DepthCameraSelect::Resolve), and every pass drawn in the prepass (after the draw: the viewport bound at it, and
+	/// whether the geometry is a character's).
+	void NotePrepassBegin();
+	void NotePrepassDraw(bool a_character);
+	void NotePrepassEnd();
 
-	/// (54r F5) THE projection of every reconstruction from the depth buffer: the PerFrame constants the engine uploaded while it drew the depth
-	/// prepass (the last upload inside Main_RenderDepth: the depth the trace reads was written with exactly these bytes), never chosen by the
-	/// world camera's tolerance (IsCamera's 1e-3: a projection a few parts in a million off passes it, and the depth reconstructed with it lies
-	/// off by about r^2 1.3e-7). Uploads after the prepass never replace it. The prepass viewport's depth range, when it is not 0 to 1, is
-	/// folded into the copy's projection matrices here (nowhere else). A frame without a prepass upload: the world camera's (counted, logged).
+	/// (54r F5, rule fixed in 54s) THE projection of every reconstruction from the depth buffer: the projection the depth prepass actually
+	/// used to write the depth. Chosen by DepthCameraSelect::Resolve (the one rule; see DepthCameraSelect.h): the main camera's prepass upload
+	/// (view rotation and PosAdjust equal to this frame's world camera; the first-person arm camera and every other camera are never taken,
+	/// never "the last upload"), with the depth range of the viewport bound at the world and character draws made with it, folded into the
+	/// copy's projection matrices here (nowhere else). No such upload or no such draw this frame: the world camera with the last selected
+	/// frame's depth range (counted, logged, shown in Upscaling > Advanced > Camera (A/B)).
 	/// Position, view and the other world-camera uses stay GetWorldCamera's (only reconstruction and its paired forward projection read this).
 	struct DepthCamera
 	{
-		const globals::FrameBufferCache* frameBuffer = nullptr;  ///< never null: the prepass copy, or the world camera's (fromPrepass false)
+		const globals::FrameBufferCache* frameBuffer = nullptr;  ///< never null: the selected prepass copy, or the world camera's (fromPrepass false)
 		bool fromPrepass = false;
-		float minDepth = 0.0f, maxDepth = 1.0f;  ///< the prepass viewport's depth range (already folded into frameBuffer's matrices)
+		float minDepth = 0.0f, maxDepth = 1.0f;  ///< the depth range folded into frameBuffer's matrices
+		DepthCameraSelect::Outcome outcome = DepthCameraSelect::Outcome::kNoPrepass;
 	};
 	[[nodiscard]] DepthCamera GetDepthCamera();
-	/// (54r F5) Counts: frames whose reconstruction took the prepass upload, frames that fell back to the world camera (session totals).
+	/// (54s F5 fix) Session counts of the depth camera's resolution, one per frame (Upscaling > Advanced > Camera (A/B)).
 	struct DepthCameraStats
 	{
-		std::uint64_t prepassFrames = 0, fallbackFrames = 0;
-		float minDepth = 0.0f, maxDepth = 1.0f;
+		std::uint64_t selectedFrames = 0;                ///< a main-camera upload and its draws' viewport
+		std::uint64_t noMainUploadFrames = 0;            ///< fallback: no prepass upload was the main camera
+		std::uint64_t noDrawsFrames = 0;                 ///< fallback: no world / character draw with a main-camera upload
+		std::uint64_t noPrepassFrames = 0;               ///< frames in which the depth camera was read with nothing resolved yet that frame
+		std::uint64_t worldCharacterConflictFrames = 0;  ///< error: the world and the character draws' viewports differ
+		std::uint64_t mixedViewportFrames = 0;           ///< main-camera draws at more than one viewport (the most-used one taken)
+		DepthCameraSelect::Outcome lastOutcome = DepthCameraSelect::Outcome::kNoPrepass;
+		float minDepth = 0.0f, maxDepth = 1.0f;          ///< the last resolution's depth range
+		std::uint32_t lastUploads = 0, lastMainUploads = 0;
 	};
 	[[nodiscard]] DepthCameraStats GetDepthCameraStats();
+	/// (54s F5 fix) The last prepass record, its world camera reference and its resolution (the capture's camera.json prepassUploads).
+	struct PrepassReport
+	{
+		std::uint32_t frame = UINT32_MAX;          ///< State::frameCount of the record
+		std::uint32_t resolvedFrame = UINT32_MAX;  ///< State::frameCount of the selection
+		DepthCameraSelect::Record record{};
+		DepthCameraSelect::Selection selection{};
+		DepthCameraSelect::WorldReference world{};
+		const globals::FrameBufferCache* frameBuffers = nullptr;  ///< record.uploadCount raw (unfolded) uploads
+		const float (*uploadViewports)[2] = nullptr;              ///< the viewport at the moment of each upload (information only)
+	};
+	[[nodiscard]] PrepassReport GetPrepassReport();
 
 	/// (54o) Status: PerFrame uploads identified as the world camera, and GetWorldCamera calls that had none to hand out (session totals).
 	struct UploadStats
