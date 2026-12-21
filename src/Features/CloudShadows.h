@@ -87,6 +87,55 @@ public:
 	void CheckResourcesSide(int side);
 	void ModifySky(RE::BSRenderPass* Pass);
 
+	// ---- (54q-clouddiag) Observation only: per-frame record of the occlusion cube's writers and readers, and a session-only freeze ----
+	/// Session-only (never saved): neither writer clears or redraws the cube, and the stale-age cutoff of the readers is ignored.
+	bool diagFreezeOcc = false;
+	struct DiagFrame
+	{
+		uint32_t frame = UINT32_MAX;
+		// main-view path (ModifySky / CaptureFromViewIfPending)
+		uint32_t skyLayers = 0;  ///< SO_CLOUDS passes of the main view that ModifySky saw
+		uint32_t capturedLayers = 0;
+		uint32_t skipReflDone = 0, skipNotWorld = 0, skipMap = 0, pendingOverwritten = 0;
+		uint32_t earlyNoTri = 0, earlyIndex0 = 0, earlyNoIndexBuf = 0, earlyNotSky = 0, earlyNoVS = 0, frozenSkip = 0;
+		uint32_t mainClearedMask = 0;
+		uint32_t mainDrawn[6] = {};
+		// reflection path (SkyShaderHacks)
+		uint32_t reflSkyLayers = 0;
+		uint32_t reflNoSide = 0;
+		uint32_t reflClearedMask = 0;
+		uint32_t reflDrawn[6] = {};
+		// snapshot at EarlyPrepass
+		bool snapped = false;
+		uint32_t age = UINT32_MAX;
+		int bound = 0;  ///< 0 not applicable (no full sky), 1 bound, 2 null (stale cutoff)
+		uint32_t vhBits = 0;
+		std::string vhReasons;
+		float turnDeg = 0.0f;
+		float movedUnits = 0.0f;
+	};
+	struct DiagTotals
+	{
+		uint64_t frames = 0, anomalyFrames = 0, fastTurnFrames = 0, linesWritten = 0;
+		uint64_t clearNoDraw = 0, layerChange = 0, earlyReturns = 0, timeoutOff = 0, timeoutOn = 0, cuts = 0, srcSwitch = 0, staleFace = 0;
+		uint64_t skyLayersSum = 0, capturedSum = 0, reflFrames = 0, mainFrames = 0, lostLayers = 0;
+		bool truncated = false;
+	};
+	DiagFrame diagCur;
+	DiagTotals diagTotals;
+	uint32_t diagFaceWritten[6] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
+	uint32_t diagPrevSkyLayers = UINT32_MAX;
+	int diagPrevSource = -1;
+	int diagPrevBound = 0;
+	float diagPrevFwd[3] = {};
+	float diagPrevPos[3] = {};
+	bool diagPrevCamValid = false;
+	std::mutex diagSummaryLock;
+	std::string diagLastSummary;
+	DiagFrame& DiagCur();
+	void DiagBeginFrame();
+	void DiagSettle(const DiagFrame& f);
+
 	virtual void ReflectionsPrepass() override;
 	virtual void EarlyPrepass() override;
 
