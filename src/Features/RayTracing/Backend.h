@@ -223,6 +223,10 @@ namespace RayTracingRT
 		// so expressions, phonemes and blinks move the normals too; the bones then turn them as any skinned normal. Recorded (BackendRecord
 		// tag 3) only when set: streams without it are unchanged.
 		bool faceNormals = false;
+		// (54r F1) The weight term (CharacterCore CaptureSkin, the one place): max |S - 1| of the drawn vertices (the raster's raw half weight sum S)
+		// and the drawn vertices left out of it (degenerate weights). Static for the shape's life; the version entries carry it (SkinVersion).
+		float weightErr = 0.0f;
+		std::uint32_t weightDegenerate = 0;
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(vertices.size()); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -262,6 +266,10 @@ namespace RayTracingRT
 		std::uint32_t poseFrame = 0;
 		std::uint32_t morphFrame = 0;
 		float poseBound = -1.0f;
+		// (54r F3) When morphFrame is not frame: an upper bound, in units, of how far any vertex of the rest positions the Backend was last given
+		// lies from the game's this frame (a synced face that waits for the budget: its read against what the ray tracer holds; < 0: unknown --
+		// not read, or the read failed). Meaningless when morphFrame == frame (confirmed: 0).
+		float morphBound = -1.0f;
 	};
 
 	/// (U1-1) A skinned shape's deformation version as a reader sees it (CharacterNormalsLayout.h, the version entries): the frames its pose and its
@@ -271,6 +279,12 @@ namespace RayTracingRT
 		std::uint32_t poseFrame = 0;
 		std::uint32_t morphFrame = 0;
 		float poseBound = -1.0f;
+		// (54r F3) The deformation bound THE version function (Backend::PublishedVersion) gives the reader: the pose's part plus the morph's part
+		// (0 where this frame's, the producer's bound since its last confirmation where not); < 0: no bound (CharVersionRule.hlsli).
+		float bound = -1.0f;
+		// (54r F1) The shape's weight term max |S - 1| (SkinGeometry::weightErr); a held merged BLAS's geometry that left its member list: the
+		// frame's largest (Backend::PublishedVersion).
+		float weightErr = 0.0f;
 	};
 
 	struct SkinStats
@@ -332,6 +346,7 @@ namespace RayTracingRT
 		std::uint32_t versionGeometriesLastFrame = 0;
 		std::uint32_t versionStaleLastFrame = 0;
 		std::uint32_t versionUnboundLastFrame = 0;
+		std::uint32_t versionWeightAssumedLastFrame = 0;  // (54r F1) a held merged BLAS's geometry without its shape: the frame's largest weight term
 		std::uint32_t tessShapesLastFrame = 0;
 		std::uint64_t tessVerticesLastFrame = 0;
 		std::uint32_t tessDispatchesLastFrame = 0;
@@ -808,6 +823,7 @@ namespace RayTracingRT
 		std::vector<Item> resources;  // every shared-texture kind the Backend makes (a 64 x 64 one created on the device and dropped), live resources
 		// The known-answer trace: one triangle in a BLAS, one TLAS instance, a hit ray (expected t = 10) and a miss ray.
 		bool lazyPending = false;  // the lazily made pipeline states are still being checked on a worker thread (Backend::SelfTestCollect)
+		bool knownAnswerPending = false;  // (54r F4) the known-answer trace waits for its pipeline (a task of the compile queue); lazyPending is set too
 		bool traceRan = false, hitOk = false, missOk = false;
 		float hitT = -1.0f, missT = -1.0f;
 		std::uint32_t hitFlag = 0, missFlag = 0;
@@ -1481,6 +1497,15 @@ namespace RayTracingRT
 			RecScope rec(recorder_, RecOp::CreateSkinShape, a_geometry);
 			return rec.Ret(CreateSkinShapeBody(std::move(a_geometry)));
 		}
+#ifndef SKYRIM
+		/// (54r F1) The tools only (screplay): a stream recorded before the weight term (SkinGeometry tag < 4) gives its shapes the term
+		/// CharacterCore::CaptureSkin makes from the capture's own vertex data, so the replay's version entries carry it as the plugin's do.
+		void ReplaySetSkinWeightErr(SkinHandle a_shape, float a_weightErr)
+		{
+			if (a_shape < skins_.size())
+				skins_[a_shape].weightErr = a_weightErr;
+		}
+#endif
 		/// Its GPU resources go once every submission that may use them has completed.
 		void ReleaseSkinShape(SkinHandle a_shape);
 		/// Built at least once: from now on it is skinned, refit and traced on every frame it is drawn.
@@ -1752,7 +1777,11 @@ namespace RayTracingRT
 		/// Returns true when io_report is final. One check of a future per call.
 		bool SelfTestCollect(SelfTestReport& io_report, bool a_wait);
 		/// (54e review F4) The background part of the last self-test is still running (the menu disables "Run Self-Test Again").
-		[[nodiscard]] bool SelfTestBusy() const { return selfTestLazy_ && !selfTestLazy_->done.load(std::memory_order_acquire); }
+		[[nodiscard]] bool SelfTestBusy() const
+		{
+			auto pending = [](const std::shared_ptr<DiagJob>& j) { return j && !j->done.load(std::memory_order_acquire); };
+			return (selfTestLazy_ && !selfTestLazy_->done.load(std::memory_order_acquire)) || pending(knownAnswerJobs_[0]) || pending(knownAnswerJobs_[1]);  // (54r F4)
+		}
 		/// (54o) The next SelfTest makes the diagnostic pipelines not made yet (a user's Run Self-Test Again) or only reports them (the automatic run).
 		void SetSelfTestCompilesDiagnostics(bool a_on) { selfTestCompilesDiagnostics_ = a_on; }
 		bool selfTestCompilesDiagnostics_ = false;
@@ -1800,6 +1829,10 @@ namespace RayTracingRT
 		bool TakeProbeResult(RayProbe::Capture& o_capture);
 		/// (53z) The debug pipelines / per-pixel texture compiled and created (on the first debug frame); false after a failure (logged).
 		[[nodiscard]] bool DebugToolsFailed() const { return dbgFailed_; }
+		/// (54r F4) The debug variants are still being made in the compile queue (the view shows nothing yet; the production trace runs).
+		[[nodiscard]] bool DebugToolsPreparing() const { return dbgPreparing_; }
+		/// (54r F4) Any diagnostic pipeline (debug tools, count variants, near-skip record, the self-test's known-answer trace) still in the queue.
+		[[nodiscard]] bool DiagnosticsPreparing() const;
 		/// (53z) Frees the per-pixel texture and the probe buffers (the tools were switched off). Render thread.
 		void ReleaseDebugTools();
 		[[nodiscard]] ID3D11ShaderResourceView* PointWideSRV() const { return pointWide_.srv11.Get(); }
@@ -2117,6 +2150,7 @@ namespace RayTracingRT
 		std::vector<RootSigNote> rootSigNotes_;
 		void NoteRootSignature(const char* a_name, ID3DBlob* a_blob);
 		void RunKnownAnswerTrace(SelfTestReport& io_report);
+		void KnownAnswerVerdict(SelfTestReport& io_report);  // (54r F4) the known-answer checks (SelfTest or, once its pipeline is in, SelfTestCollect)
 		/// The lazily made pipeline states (capture / debug variants): a job that creates those not made yet and drops them (Backend.cpp: the bytecode
 		/// lives there); run on a worker thread (seconds of driver compilation).
 		std::function<std::vector<SelfTestReport::Item>()> SelfTestLazyJob();
@@ -2788,6 +2822,7 @@ namespace RayTracingRT
 			bool grouped = false;
 			bool skinned = false;
 			std::uint64_t serial = 0;
+			float weightErr = 0.0f;  // (54r F1) SkinGeometry::weightErr (static)
 			// (53k) attrOwned: its attribute range is its own (false: a replacement took it over; not freed with this shape). restCpu: the rest
 			// vertices kept after the upload (keepRest); restVersion counts UpdateSkinRest calls, restApplied the version uploaded, restSkinned the
 			// version its last skinning read; restQueued: in skinRestQueue_.
@@ -2894,7 +2929,8 @@ namespace RayTracingRT
 		bool skinVersionsAssumedLogged_ = false;
 		std::uint32_t skinVersionsStale_ = 0;  // (U1-1) geometries published this frame whose pose or morph is not this frame's
 		/// (U1-1) A draw's geometry version as published: a_pose / a_morph / a_rest are the copy the traced BLAS holds.
-		[[nodiscard]] SkinVersion PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest) const;
+		SkinVersion PublishedVersion(const SkinDraw* a_draw, const SkinShape* a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest);
+		float skinWeightErrFrameMax_ = 0.0f;  // (54r F1) this frame's largest weight term of the drawn shapes (PublishedVersion's stand-in)
 		bool skinKeep_ = false;  // (50p)
 		std::uint64_t skinRecordFrame_ = 0;  // (50p) RecordSkinning calls that reached the merged groups
 		std::mutex skinEventMutex_;
@@ -3242,6 +3278,7 @@ namespace RayTracingRT
 			std::vector<std::uint32_t> versionInst;
 			std::vector<std::uint32_t> versions;
 			float versionBoundMax = 0.0f;  // the largest bound of an older pose published this frame (0: none)
+			float versionWeightMax = 0.0f;  // (54r F1) the largest weight term published this frame (decoded)
 			std::uint64_t frameRecords = 0;
 			NormalsStats stats;  // (S1.2 review) the counters (moved from SkinStats)
 		};
@@ -3381,6 +3418,33 @@ namespace RayTracingRT
 		std::string countFailReason_;
 		bool countPointLast_ = false, countReflectLast_ = false;
 		bool EnsureCountPipelines();
+		// (54r F4) THE entry of every diagnostic pipeline state and root signature (the debug tools, the count variants, the near-skip record, the
+		// self-test's known-answer trace): made as a task of the one compile queue (psoSubmit), never on the render thread. Until it is in, its
+		// caller goes on without it (the production trace runs, the menu says "preparing"). The tools (no psoSubmit) make it at once, as before.
+		struct DiagJob
+		{
+			std::atomic<bool> done{ false };
+			ComPtr<ID3D12PipelineState> pso;
+			ComPtr<ID3D12RootSignature> root;
+			HRESULT hr = E_PENDING;
+			double ms = 0.0;
+			std::string key;         // the session pipeline cache's key (render thread)
+			bool published = false;  // taken over by the render thread (kept, counted)
+		};
+		enum class DiagReady
+		{
+			kPending,  // a task of the compile queue
+			kReady,
+			kFailed    // refused by the driver (kept: not asked again this session), or no root signature
+		};
+		DiagReady DiagnosticPso(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12PipelineState>& io_pso, ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size,
+			const char* a_name);
+		DiagReady DiagnosticRootSig(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12RootSignature>& io_root, ID3DBlob* a_blob, const char* a_name);
+		std::shared_ptr<DiagJob> dbgJobs_[6], countJobs_[9], nearSkipJobs_[2], knownAnswerJobs_[2];  // their jobs (null: not asked yet)
+		ComPtr<ID3D12RootSignature> knownAnswerRoot_;                                               // (54r F4) the self-test's known-answer trace
+		ComPtr<ID3D12PipelineState> knownAnswerPso_;
+		bool dbgPreparing_ = false, countPreparing_ = false, nearSkipPreparing_ = false;            // the last request found a job still in the queue
+		void ResetDiagnosticJobs();
 		bool hairRecorded_ = false;
 		// (53ax) Was R32G32_UINT (53aj): not D3D11-shareable (FORMAT_SUPPORT2 lacks SHAREABLE, CreateTexture2D E_INVALIDARG on the RTX 4070 Ti
 		// SUPER), so the layer was never created. The same 64 bits as four 16-bit halves: R16G16B16A16_UINT is on D3D11's shareable list

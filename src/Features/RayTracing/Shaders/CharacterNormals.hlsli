@@ -8,6 +8,7 @@
 
 #ifndef CHARACTER_NORMALS_HLSLI
 #define CHARACTER_NORMALS_HLSLI
+#include "CharVersionRule.hlsli"  // (54r F1 / F3) the version entry's rule, one text with the C++ (macros only)
 
 // (53v) An octahedral snorm16 x 2 normal (SkinCharactersCS OctEncode).
 // (A2) The decoder is Common/OctNormal.hlsli OctDecodeSnorm16 (one per storage format), included here: where the old OctDecode stood (dxc declares
@@ -49,9 +50,10 @@ struct CharVersion
 {
 	bool known;       // the table describes this geometry and this frame's producer frame is known
 	bool current;     // its pose and its morph are this frame's: no deformation between the drawn and the traced geometry
-	bool bounded;     // not current, but the morph is and the pose's displacement has an upper bound (poseBound)
+	bool bounded;     // (54r F3) not current, and the version function gave a deformation bound (pose and morph): CharVersionRule.hlsli
 	bool assumed;     // the versions are a recording's assumption (a capture made before them)
-	float poseBound;  // the bound (0 when current; meaningless unless current or bounded)
+	float bound;      // (54r F3) the deformation bound (0 when current; meaningless unless current or bounded)
+	float weightErr;  // (54r F1) the geometry's weight term max |S - 1| (decoded, rounded up; 0 none)
 	uint poseFrame, morphFrame, frame;
 };
 
@@ -62,7 +64,8 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.current = false;
 	v.bounded = false;
 	v.assumed = false;
-	v.poseBound = 0.0;
+	v.bound = 0.0;
+	v.weightErr = 0.0;
 	v.poseFrame = 0u;
 	v.morphFrame = 0u;
 	v.frame = 0u;
@@ -79,10 +82,11 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.poseFrame = words.x;
 	v.morphFrame = words.y;
 	v.known = frame.x != 0u;
-	const bool morphNow = v.known && words.y == frame.x;
-	v.current = morphNow && words.x == frame.x;
-	v.bounded = morphNow && !v.current && words.z != 0xFFFFFFFFu;
-	v.poseBound = v.bounded ? asfloat(words.z) : 0.0;
+	v.current = CHAR_VERSION_CURRENT(words.x, words.y, frame.x);
+	v.bounded = CHAR_VERSION_BOUNDED(words.x, words.y, frame.x, words.z);
+	v.bound = v.bounded ? asfloat(words.z) : 0.0;
+	const uint weightCode = words.w >> CHAR_WEIGHT_CODE_SHIFT;
+	v.weightErr = weightCode != 0u ? asfloat((weightCode + CHAR_WEIGHT_CODE_BIAS) << 19u) : 0.0;
 	return v;
 }
 
@@ -106,16 +110,23 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 	const uint2 version = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
 	if (a_geom >= version.y)
 		return false;
-	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u);
+	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u) & CHAR_VERSION_RECORD_MASK;  // (54r F1) the weight code above it
 	o_byte = (first - 1u + a_prim) * 32u;
 	return first != 0u;
 }
 
-/// (U1-1) The largest pose bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
+/// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()
 {
 	const uint2 head = CharSurfaceTable.Load2(0u);
 	return head.y != 0u ? max(asfloat(CharSurfaceTable.Load((2u + head.y) * 8u)), 0.0) : 0.0;
+}
+
+/// (54r F1) The largest weight term of this frame's character geometry (decoded as CharVersionAt decodes each; 0: none).
+float CharWeightErrMax()
+{
+	const uint2 head = CharSurfaceTable.Load2(0u);
+	return head.y != 0u ? max(asfloat(CharSurfaceTable.Load((2u + head.y) * 8u + 4u)), 0.0) : 0.0;
 }
 
 #endif  // CHARACTER_NORMALS_HLSLI

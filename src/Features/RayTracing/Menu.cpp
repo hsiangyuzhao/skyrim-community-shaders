@@ -988,6 +988,9 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("Note: see-through surfaces drawn after the solid pass (glass, blended arches and banners, water, particles) are drawn");
 			ImGui::Text("  over these views: the colours there describe what lies behind them, not the see-through surface itself.");
 		}
+		// (54r F4) A diagnostic's shaders compile in the background on first use (the game never waits for them): until then its view is empty.
+		if (const std::string preparing = DiagnosticsPreparingText(); !preparing.empty())
+			ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "%s", preparing.c_str());
 		// (53z) The two character views' own choices, and the Ray Probe (all not saved).
 		if (debugView == DebugView::CharFamily) {
 			// (54e) The legend (DecidingFamily.hlsli; OverlayCS DbgFamilyColour).
@@ -1011,6 +1014,8 @@ void RayTracing::DrawDiagnostics()
 		if (BlockerRecordView() || CharRecordView()) {
 			if (backend.DebugToolsFailed())
 				ImGui::TextColored({ 1.0f, 0.5f, 0.3f, 1.0f }, "The debug variants could not be set up (see the log): this view stays empty.");
+			else if (backend.DebugToolsPreparing())
+				ImGui::TextColored({ 1.0f, 0.8f, 0.3f, 1.0f }, "Preparing: the debug variants are compiling in the background (the game goes on; the view appears when they are in).");  // (54r F4)
 			else if (dbgPixelFrame != UINT32_MAX && globals::state && globals::state->frameCount - dbgPixelFrame <= 2u)
 				ImGui::TextDisabled("Drawn this frame.");
 			else
@@ -1608,6 +1613,10 @@ void RayTracing::DrawDiagnostics()
 				// (U1-1) The deformation versions published with the traced geometry (diagnostic counts only).
 				ImGui::Text("  Deformation versions: %u traced geometries, %u not this frame's pose or morph (%u of them without a bound: their receivers are unmatched)",
 					sk.versionGeometriesLastFrame, sk.versionStaleLastFrame, sk.versionUnboundLastFrame);
+				// (54r F3 / F1) Where the morphs' bounds came from, and the weight term's stand-ins (a held character's part that left it).
+				ImGui::Text("  Morphs: %u faces waiting with a bound, %u face reads failed (no bound: no answer there), %u other morphing parts checked (%u unchanged); "
+				            "%u weight terms taken as the frame's largest",
+					ch.faceBounded, ch.faceReadFailed, ch.morphChecked, ch.morphConfirmed, sk.versionWeightAssumedLastFrame);
 				{
 					// (U1-3) Pixels without an answer (the receiving surface's entry could not tell their surface: nothing traced there), per frame, by
 					// channel: counted in the traces (no answer; the sun and the hair pass also fill in the trace), the D3D11 fills / fall-backs read back

@@ -12,6 +12,7 @@
 #include <dxgi1_4.h>
 #include <fstream>  // (50b) the point trace's blue noise
 #include <iterator>
+#include <span>  // (54r F4)
 
 // Generated at build time from Shaders/TraceShadowsCS.hlsl by the Windows SDK's dxc (CMakeLists.txt).
 #include "RayTracing/TraceShadowsCS.dxil.h"
@@ -431,6 +432,160 @@ namespace RayTracingRT
 		} else if (psoStartupSet_)
 			startupUncached_ = true;
 		return hr;
+	}
+
+	Backend::DiagReady Backend::DiagnosticPso(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12PipelineState>& io_pso, ID3D12RootSignature* a_root, const void* a_code,
+		std::size_t a_size, const char* a_name)
+	{
+		// (54r F4) THE entry of the diagnostic pipeline states (Backend.h DiagJob). A visible frame never waits for a driver compile here.
+		if (io_pso)
+			return DiagReady::kReady;
+		if (io_job) {
+			if (!io_job->done.load(std::memory_order_acquire))
+				return DiagReady::kPending;
+			if (!io_job->published) {
+				io_job->published = true;
+				KeepPso(io_job->key, io_job->pso, io_job->hr, false);  // the session pipeline cache (54o-b)
+				if (psoHook)
+					psoHook(0, a_name ? a_name : "", io_job->ms, true, true);  // made by a task of the queue: background work, reported now
+			}
+			if (FAILED(io_job->hr) || !io_job->pso)
+				return DiagReady::kFailed;
+			io_pso = io_job->pso;
+			return DiagReady::kReady;
+		}
+		if (!device_ || !a_root)
+			return DiagReady::kFailed;
+		D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
+		desc.pRootSignature = a_root;
+		desc.CS.pShaderBytecode = a_code;
+		desc.CS.BytecodeLength = a_size;
+		if (!psoSubmit) {
+			// The tools (screplay): no compile queue and no visible frame; made here, as before.
+			const HRESULT hr = CreatePso(desc, io_pso, a_name);
+			if (FAILED(hr))
+				io_pso.Reset();
+			io_job = std::make_shared<DiagJob>();
+			io_job->hr = hr;
+			io_job->pso = io_pso;
+			io_job->published = true;
+			io_job->done.store(true, std::memory_order_release);
+			return io_pso ? DiagReady::kReady : DiagReady::kFailed;
+		}
+		auto job = std::make_shared<DiagJob>();
+		job->key = PsoKey(desc, a_name);
+		{
+			ComPtr<ID3D12PipelineState> kept;
+			HRESULT keptHr = E_FAIL;
+			if (TakeKeptPso(job->key, kept, keptHr)) {  // made earlier this session on this device: no task
+				job->pso = kept;
+				job->hr = keptHr;
+				job->published = true;
+				job->done.store(true, std::memory_order_release);
+				io_job = std::move(job);
+				if (FAILED(keptHr) || !kept)
+					return DiagReady::kFailed;
+				io_pso = kept;
+				return DiagReady::kReady;
+			}
+		}
+		// The task holds its own references (device, root signature; the bytecode is static) and touches only its job.
+		psoSubmit(static_cast<double>(a_size) / 1024.0 * kPsoMsPerKb, a_name ? a_name : "diagnostic pipeline state",
+			[job, device = device_, root = ComPtr<ID3D12RootSignature>(a_root), desc]() mutable {
+				desc.pRootSignature = root.Get();
+				const std::int64_t t0 = QpcNow();
+				job->hr = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&job->pso));  // RT_PSO_HELPER: (54r F4) the diagnostic entry's task
+				job->ms = QpcToMs(QpcNow() - t0);
+				job->done.store(true, std::memory_order_release);
+			});
+		io_job = std::move(job);
+		return DiagReady::kPending;
+	}
+
+	Backend::DiagReady Backend::DiagnosticRootSig(std::shared_ptr<DiagJob>& io_job, ComPtr<ID3D12RootSignature>& io_root, ID3DBlob* a_blob, const char* a_name)
+	{
+		// (54r F4) The diagnostic root signatures (the self-test's known-answer trace): the same entry as DiagnosticPso.
+		if (io_root)
+			return DiagReady::kReady;
+		if (io_job) {
+			if (!io_job->done.load(std::memory_order_acquire))
+				return DiagReady::kPending;
+			if (!io_job->published) {
+				io_job->published = true;
+				if (SUCCEEDED(io_job->hr) && io_job->root) {
+					std::scoped_lock lock(keptMutex_);
+					AdoptKeptDeviceLocked();
+					keptRoots_[io_job->key] = io_job->root;
+				}
+				if (psoHook)
+					psoHook(1, a_name ? a_name : "", io_job->ms, true, true);
+			}
+			if (FAILED(io_job->hr) || !io_job->root)
+				return DiagReady::kFailed;
+			io_root = io_job->root;
+			return DiagReady::kReady;
+		}
+		if (!device_ || !a_blob)
+			return DiagReady::kFailed;
+		if (!psoSubmit) {
+			const HRESULT hr = CreateRootSig(a_blob, io_root, a_name);
+			if (FAILED(hr))
+				io_root.Reset();
+			io_job = std::make_shared<DiagJob>();
+			io_job->hr = hr;
+			io_job->root = io_root;
+			io_job->published = true;
+			io_job->done.store(true, std::memory_order_release);
+			return io_root ? DiagReady::kReady : DiagReady::kFailed;
+		}
+		auto job = std::make_shared<DiagJob>();
+		job->key = RootKey(a_blob, a_name);
+		{
+			std::scoped_lock lock(keptMutex_);
+			if (keptDevice_.Get() == device_.Get()) {
+				const auto it = keptRoots_.find(job->key);
+				if (it != keptRoots_.end() && it->second) {
+					io_root = it->second;
+					job->root = it->second;
+					job->hr = S_OK;
+					job->published = true;
+					job->done.store(true, std::memory_order_release);
+					io_job = std::move(job);
+					return DiagReady::kReady;
+				}
+			}
+		}
+		psoSubmit(1.0, a_name ? a_name : "diagnostic root signature", [job, device = device_, blob = ComPtr<ID3DBlob>(a_blob)]() {
+			const std::int64_t t0 = QpcNow();
+			job->hr = device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&job->root));  // RT_PSO_HELPER: (54r F4) the diagnostic entry's task
+			job->ms = QpcToMs(QpcNow() - t0);
+			job->done.store(true, std::memory_order_release);
+		});
+		io_job = std::move(job);
+		return DiagReady::kPending;
+	}
+
+	void Backend::ResetDiagnosticJobs()
+	{
+		// (54r F4) A task still in the queue finishes into its own job and is dropped.
+		for (auto list : { std::span<std::shared_ptr<DiagJob>>(dbgJobs_), std::span<std::shared_ptr<DiagJob>>(countJobs_),
+				 std::span<std::shared_ptr<DiagJob>>(nearSkipJobs_), std::span<std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
+			for (auto& j : list)
+				j.reset();
+		knownAnswerRoot_.Reset();
+		knownAnswerPso_.Reset();
+		dbgPreparing_ = countPreparing_ = nearSkipPreparing_ = false;
+	}
+
+	bool Backend::DiagnosticsPreparing() const
+	{
+		auto pending = [](const std::shared_ptr<DiagJob>& j) { return j && !j->done.load(std::memory_order_acquire); };
+		for (auto list : { std::span<const std::shared_ptr<DiagJob>>(dbgJobs_), std::span<const std::shared_ptr<DiagJob>>(countJobs_),
+				 std::span<const std::shared_ptr<DiagJob>>(nearSkipJobs_), std::span<const std::shared_ptr<DiagJob>>(knownAnswerJobs_) })
+			for (const auto& j : list)
+				if (pending(j))
+					return true;
+		return false;
 	}
 
 	void Backend::RunPsoJob(PsoShared& s, std::size_t a_index, std::uint32_t a_worker)
@@ -1520,13 +1675,19 @@ namespace RayTracingRT
 			{ &countReflectPipeline_[3], reflectRootSignature_.Get(), g_TraceReflectMatAlphaRulesCountCS, sizeof(g_TraceReflectMatAlphaRulesCountCS),
 				"TraceReflectMatAlphaRulesCountCS" },
 		};
-		for (const auto& v : variants) {
-			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
-			psoDesc.pRootSignature = v.root;
-			psoDesc.CS.pShaderBytecode = v.code;
-			psoDesc.CS.BytecodeLength = v.size;
-			const HRESULT hr = CreatePso(psoDesc, *v.pso, v.name);
-			if (FAILED(hr)) {
+		static_assert(std::size(variants) == std::size(countJobs_));
+		// (54r F4) Each a task of the compile queue (DiagnosticPso), never made on this thread: until all are in, no count variant runs (the
+		// production shaders do; the status says "preparing").
+		bool pending = false;
+		for (std::size_t i = 0; i < std::size(variants); ++i)
+			pending |= DiagnosticPso(countJobs_[i], *variants[i].pso, variants[i].root, variants[i].code, variants[i].size, variants[i].name) == DiagReady::kPending;
+		countPreparing_ = pending;
+		if (pending)
+			return false;
+		for (std::size_t i = 0; i < std::size(variants); ++i) {
+			const auto& v = variants[i];
+			const HRESULT hr = countJobs_[i] ? countJobs_[i]->hr : E_FAIL;
+			if (!*v.pso) {
 				// (R1/R2 review) A variant the driver rejects leaves out only its own submissions (they take the production shader); the
 				// other variants, the old rules' among them, keep counting.
 				v.pso->Reset();
@@ -1550,6 +1711,8 @@ namespace RayTracingRT
 			return "off (switch)";
 		if (countFailed_)
 			return "not running: " + countFailReason_;
+		if (countPreparing_)
+			return "preparing: the count variants are being compiled in the background (the production shaders run meanwhile)";  // (54r F4)
 		if (!countCreated_)
 			return "not running: no point-light, hair or reflection trace since it was switched on";
 		if (!countPointLast_ && !countReflectLast_)
@@ -1565,18 +1728,17 @@ namespace RayTracingRT
 		// captured frame; a failure leaves the capture without the record (never the normal trace).
 		if (pointNearSkipFailed_ || !pointRootSignature_ || !pointCounter_ || a_width == 0 || a_height == 0)
 			return false;
-		if (!pointNearSkipPipeline_) {
-			D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
-			psoDesc.pRootSignature = pointRootSignature_.Get();
-			psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipCS;
-			psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipCS);
-			HRESULT hr = CreatePso(psoDesc, pointNearSkipPipeline_, "pointNearSkipPipeline_");
-			if (SUCCEEDED(hr)) {
-				psoDesc.CS.pShaderBytecode = g_TracePointLightsNearSkipAlphaCS;
-				psoDesc.CS.BytecodeLength = sizeof(g_TracePointLightsNearSkipAlphaCS);
-				hr = CreatePso(psoDesc, pointNearSkipAlphaPipeline_, "pointNearSkipAlphaPipeline_");
-			}
-			if (FAILED(hr)) {
+		if (!pointNearSkipPipeline_ || !pointNearSkipAlphaPipeline_) {
+			// (54r F4) Tasks of the compile queue (DiagnosticPso): a captured frame before they are in goes without the record.
+			const DiagReady plain = DiagnosticPso(nearSkipJobs_[0], pointNearSkipPipeline_, pointRootSignature_.Get(), g_TracePointLightsNearSkipCS,
+				sizeof(g_TracePointLightsNearSkipCS), "pointNearSkipPipeline_");
+			const DiagReady cut = DiagnosticPso(nearSkipJobs_[1], pointNearSkipAlphaPipeline_, pointRootSignature_.Get(), g_TracePointLightsNearSkipAlphaCS,
+				sizeof(g_TracePointLightsNearSkipAlphaCS), "pointNearSkipAlphaPipeline_");
+			nearSkipPreparing_ = plain == DiagReady::kPending || cut == DiagReady::kPending;
+			if (nearSkipPreparing_)
+				return false;
+			const HRESULT hr = plain == DiagReady::kFailed ? (nearSkipJobs_[0] ? nearSkipJobs_[0]->hr : E_FAIL) : (nearSkipJobs_[1] ? nearSkipJobs_[1]->hr : E_FAIL);
+			if (plain == DiagReady::kFailed || cut == DiagReady::kFailed) {
 				logger::warn("[RayTracing] The point-light near-skip capture shader was rejected ({}); captures go on without that record", HrString(hr));
 				pointNearSkipPipeline_.Reset();
 				pointNearSkipAlphaPipeline_.Reset();
@@ -2343,27 +2505,37 @@ namespace RayTracingRT
 		if (dbgFailed_ || !device_ || a_width == 0 || a_height == 0)
 			return false;
 		if (!dbgPipelinesMade_) {
-			dbgPipelinesMade_ = true;
-			auto make = [&](ID3D12RootSignature* a_root, const void* a_code, std::size_t a_size, ComPtr<ID3D12PipelineState>& o_pipeline, const char* a_name) {
-				if (!a_root)
-					return;
-				D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};
-				desc.pRootSignature = a_root;
-				desc.CS.pShaderBytecode = a_code;
-				desc.CS.BytecodeLength = a_size;
-				const HRESULT hr = CreatePso(desc, o_pipeline, a_name);
-				if (FAILED(hr)) {
-					o_pipeline.Reset();
-					logger::warn("[RayTracing] Diagnostics: the {} debug variant was rejected by the driver ({}); that trace runs without the debug tools", a_name,
-						HrString(hr));
-				}
+			// (54r F4) The debug variants are tasks of the compile queue (DiagnosticPso), never made on this thread (a first diagnostic view used to
+			// stall the game for the driver's compile). Until all six are in, this frame runs the production variants and the view says "preparing".
+			struct Variant
+			{
+				ID3D12RootSignature* root;
+				const void* code;
+				std::size_t size;
+				ComPtr<ID3D12PipelineState>* pipeline;
+				const char* name;
 			};
-			make(rootSignature_.Get(), g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS), dbgSunPipeline_, "sun");
-			make(rootSignature_.Get(), g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS), dbgSunAlphaPipeline_, "sun (cut-outs)");
-			make(rootSignature_.Get(), g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS), dbgSunCharPipeline_, "sun (characters)");
-			make(rootSignature_.Get(), g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), dbgSunCharAlphaPipeline_, "sun (characters, cut-outs)");
-			make(pointRootSignature_.Get(), g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), dbgPointPipeline_, "point-light");
-			make(pointRootSignature_.Get(), g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), dbgPointAlphaPipeline_, "point-light (cut-outs)");
+			const Variant variants[] = {
+				{ rootSignature_.Get(), g_TraceShadowsDebugCS, sizeof(g_TraceShadowsDebugCS), &dbgSunPipeline_, "sun" },
+				{ rootSignature_.Get(), g_TraceShadowsDebugAlphaCS, sizeof(g_TraceShadowsDebugAlphaCS), &dbgSunAlphaPipeline_, "sun (cut-outs)" },
+				{ rootSignature_.Get(), g_TraceShadowsDebugCharCS, sizeof(g_TraceShadowsDebugCharCS), &dbgSunCharPipeline_, "sun (characters)" },
+				{ rootSignature_.Get(), g_TraceShadowsDebugCharAlphaCS, sizeof(g_TraceShadowsDebugCharAlphaCS), &dbgSunCharAlphaPipeline_, "sun (characters, cut-outs)" },
+				{ pointRootSignature_.Get(), g_TracePointLightsDebugCS, sizeof(g_TracePointLightsDebugCS), &dbgPointPipeline_, "point-light" },
+				{ pointRootSignature_.Get(), g_TracePointLightsDebugAlphaCS, sizeof(g_TracePointLightsDebugAlphaCS), &dbgPointAlphaPipeline_, "point-light (cut-outs)" },
+			};
+			static_assert(std::size(variants) == std::size(dbgJobs_));
+			bool pending = false;
+			for (std::size_t i = 0; i < std::size(variants); ++i)
+				if (variants[i].root)  // no root signature: that trace has no debug variant
+					pending |= DiagnosticPso(dbgJobs_[i], *variants[i].pipeline, variants[i].root, variants[i].code, variants[i].size, variants[i].name) == DiagReady::kPending;
+			dbgPreparing_ = pending;
+			if (pending)
+				return false;
+			dbgPipelinesMade_ = true;
+			for (std::size_t i = 0; i < std::size(variants); ++i)
+				if (variants[i].root && !*variants[i].pipeline)
+					logger::warn("[RayTracing] Diagnostics: the {} debug variant was rejected by the driver ({}); that trace runs without the debug tools", variants[i].name,
+						HrString(dbgJobs_[i] ? dbgJobs_[i]->hr : E_FAIL));
 			if (!dbgSunPipeline_ && !dbgPointPipeline_) {
 				logger::warn("[RayTracing] Diagnostics: no debug variant was accepted; the debug tools stay off this session");
 				dbgFailed_ = true;
@@ -4429,6 +4601,7 @@ namespace RayTracingRT
 		dbgSunCharPipeline_.Reset();
 		dbgSunCharAlphaPipeline_.Reset();
 		dbgPipelinesMade_ = dbgFailed_ = false;
+		ResetDiagnosticJobs();  // (54r F4) every diagnostic job of this device (a new start asks again)
 		dbgPixel_ = {};
 		dbgPixelWidth_ = dbgPixelHeight_ = 0;
 		dbgProbe_.Reset();

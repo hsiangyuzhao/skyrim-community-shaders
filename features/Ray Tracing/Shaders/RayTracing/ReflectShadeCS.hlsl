@@ -73,6 +73,10 @@ cbuffer ReflectShadeCB : register(b0)
 	float4 Params;      // x fade-in frames, y global fade (0..1), z light count, w (53f) the camera's world z (water heights are absolute)
 	float4 LampBound;   // (53k) unused (kept: the C++ constant layout)
 	float4 LampParams;  // (53k) x kFlagLampNear: a lamp adding less than this share of the hit's other light (shadowed sun + ambient) is left out
+	// (54r F5) The depth prepass's projection (UpscalingCamera::GetDepthCamera): the pixel's surface from its depth and the hit's projection back
+	// onto the screen, never the PerFrame bound at this dispatch (a later upload than the one the depth was written with).
+	row_major float4x4 DepthInvViewProj;
+	row_major float4x4 DepthViewProj;
 };
 
 static const uint kFlagSkylighting = 1u, kFlagLights = 2u, kFlagDebug = 4u, kFlagStats = 8u, kFlagSunVisibility = 16u;
@@ -216,7 +220,7 @@ float3 PositionAt(uint2 p, float depth)
 {
 	const float2 uv = (float2(p) + 0.5) / float2(Size.xy);
 	const float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
-	const float4 pos = mul(FrameBuffer::CameraViewProjInverse[0], clip);
+	const float4 pos = mul(DepthInvViewProj, clip);  // (54r F5)
 	return pos.xyz / pos.w;
 }
 
@@ -717,7 +721,7 @@ float3 ShadeHit(uint2 p, uint w0, float3 hitPos, float3 N, float3 albedo, bool a
 bool ClearlyOnScreen(float3 hitPos)
 {
 	bool ok = false;
-	const float4 clip = mul(FrameBuffer::CameraViewProj[0], float4(hitPos, 1.0));
+	const float4 clip = mul(DepthViewProj, float4(hitPos, 1.0));  // (54r F5)
 	[branch] if (clip.w > 1e-4)
 	{
 		const float3 ndc = clip.xyz / clip.w;
@@ -829,7 +833,7 @@ bool ClearlyOnScreen(float3 hitPos)
 			// On screen as well (projected, the depth there is the hit's): the brightness comparison and the debug view.
 			[branch] if ((Size.w & (kFlagDebug | kFlagStats)) && use > 0.0)
 			{
-				const float4 clip = mul(FrameBuffer::CameraViewProj[0], float4(hitPos, 1.0));
+				const float4 clip = mul(DepthViewProj, float4(hitPos, 1.0));  // (54r F5)
 				bool onScreen = false;
 				float3 screen = 0.0;
 				[branch] if (clip.w > 1e-4)

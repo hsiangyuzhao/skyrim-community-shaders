@@ -74,4 +74,46 @@ namespace RayTracingCharacterCore
 		const double rounding = 32.0 * 1.1920929e-7 * std::max(1.0, scale + 2.0 * reach);
 		return static_cast<float>(std::sqrt(worst) * (1.0 + 1e-5) + rounding);
 	}
+
+	// (54r F3) The largest distance between two copies of the same rest positions (x y z per vertex; a_countA / a_countB floats): how far a morph
+	// moved any vertex in the mesh's own space. < 0: not comparable (another size, empty, a value that is not finite).
+	inline float PositionsDistanceMax(const float* a_a, const float* a_b, std::size_t a_countA, std::size_t a_countB)
+	{
+		if (!a_a || !a_b || a_countA != a_countB || a_countA == 0 || a_countA % 3 != 0)
+			return -1.0f;
+		double worst = 0.0;
+		for (std::size_t i = 0; i < a_countA; i += 3) {
+			const double dx = static_cast<double>(a_a[i]) - a_b[i], dy = static_cast<double>(a_a[i + 1]) - a_b[i + 1], dz = static_cast<double>(a_a[i + 2]) - a_b[i + 2];
+			worst = std::max(worst, dx * dx + dy * dy + dz * dz);
+		}
+		return std::isfinite(worst) ? static_cast<float>(std::sqrt(worst) * (1.0 + 1e-6)) : -1.0f;
+	}
+
+	// (54r F3) A morph's bound after skinning: a vertex moved by at most a_delta in the mesh's space moves, skinned with a_matrices (a_bones of 12
+	// floats, rows of 3 x 4), by at most a_delta times the largest bone's 3 x 3 norm (a convex combination of the bones; the Frobenius norm bounds the
+	// spectral one), grown by the float rounding of the two skinnings (as PoseDisplacementBound). a_delta 0: 0 (the same rest positions). < 0: unknown.
+	inline float MorphDisplacementBound(float a_delta, const float* a_matrices, std::size_t a_bones, const float a_box[6])
+	{
+		if (!(a_delta >= 0.0f) || !a_matrices || a_bones == 0)
+			return -1.0f;
+		if (a_delta == 0.0f)
+			return 0.0f;
+		double norm = 0.0, scale = 0.0;
+		for (std::size_t b = 0; b < a_bones; ++b) {
+			const float* m = a_matrices + b * 12;
+			double f = 0.0;
+			for (int k = 0; k < 12; ++k) {
+				if (k % 4 == 3)
+					scale = std::max(scale, std::abs(static_cast<double>(m[k])));
+				else
+					f += static_cast<double>(m[k]) * m[k];
+			}
+			norm = std::max(norm, std::sqrt(f));
+		}
+		double reach = 0.0;
+		for (int k = 0; a_box && k < 6; ++k)
+			reach = std::max(reach, std::abs(static_cast<double>(a_box[k])));
+		const double bound = a_delta * norm * (1.0 + 1e-5) + 32.0 * 1.1920929e-7 * std::max(1.0, scale + 2.0 * (reach + a_delta));
+		return std::isfinite(bound) ? static_cast<float>(bound) : -1.0f;
+	}
 }

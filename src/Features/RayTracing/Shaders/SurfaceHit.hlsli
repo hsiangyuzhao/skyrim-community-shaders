@@ -46,6 +46,7 @@ struct SurfaceHit
 	uint material;    // its cut-out record + 1 (0: opaque)
 	uint poseFrame, morphFrame;  // its deformation version (the frames its pose and its morph belong to)
 	float deform;     // the deformation bound its acceptance used (0: this frame's geometry)
+	float accept;     // (54r F1) its acceptance: SurfaceAcceptance (tolerance + deformation bound + weight term at its distance)
 	float offset;     // the traced point's distance from the drawn one along the probe
 	uint reason;      // kSurf*: kSurfValid, or why there is no answer
 	uint flags;
@@ -55,6 +56,7 @@ struct SurfaceHit
 // pixel, 1e30 none), the candidates accepted, those within the tolerance whose version has no bound.
 struct SurfaceProbeNotes
 {
+	float tol;        // (54r F1) the pixel's tolerance (SurfaceTolerance): the diagnostics show it, never compute their own
 	float nearAny;
 	uint nearInst, nearGeom;
 	uint accepted;
@@ -77,6 +79,7 @@ SurfaceHit SurfaceHitNone()
 	h.poseFrame = 0u;
 	h.morphFrame = 0u;
 	h.deform = 0.0;
+	h.accept = 0.0;
 	h.offset = 0.0;
 	h.reason = kSurfNone;
 	h.flags = 0u;
@@ -141,6 +144,24 @@ SurfacePixel SurfacePixelOf(float3 a_P, float3 a_P0, float a_d, float a_dl, floa
 		PositionAt(int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1)), abs(DepthMask[int2((a_p).x, min((a_p).y + 1, int(C.RenderSize.y) - 1))])), \
 		asuint(DepthMask[a_p]))
 
+/// (54r F1) THE tolerance of a pixel's receiving surface: its error interval (RayOriginTable.hlsli: depth, projection and traced error bounds).
+/// Every reader of the entry's tolerance takes it from here (the diagnostics through SurfaceProbeNotes::tol).
+float SurfaceTolerance(SurfacePixel a_px)
+{
+	precise float tol = RayOriginSurfaceTolerance(a_px.depthErr, RayOriginProjectionError(a_px.dist, abs(dot(a_px.Nd, a_px.V))), a_px.tracedErr, 0.0);
+	return tol;
+}
+/// (54r F1 / F3) THE acceptance of one candidate: the pixel's tolerance, plus its geometry's deformation bound (the version function's: pose and
+/// morph), plus its weight term: the raster skins with the raw half weights about the camera (Common/Skinned.hlsli: S (X - C)), the trace with
+/// normalized ones (X - C), so the drawn point lies |S - 1| |X - C| from the traced one along the view ray, |S - 1| <= the shape's max (a_weightErr,
+/// CharacterCore CaptureSkin) and |X - C| = a_dist, the candidate's distance from the camera. One function: the probe below, its window, the
+/// version rejects and the diagnostics.
+float SurfaceAcceptance(float a_tol, float a_bound, float a_weightErr, float a_dist)
+{
+	precise float accept = a_tol + a_bound + a_weightErr * a_dist;
+	return accept;
+}
+
 // One probe through the pixel's point: origin = the point moved a_window back along the probe, so a candidate at t lies t - a_window from the point.
 // a_window: the searched interval's half width (the tolerance and the largest deformation bound; the diagnostics search wider and only note).
 // a_tol: the acceptance of a geometry of this frame's version; a_err: the traced error (two candidates within twice of it are one point).
@@ -167,15 +188,21 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	// The characters asked: in first person the hidden third-person body is never a receiver (R2), else every character.
 	const uint a_mask = a_firstPerson ? kNpcMask : kCharacterMasks;
 	const bool a_marked = a_marksValid && a_px.marks != 0u;
+	o_notes.tol = 0.0;
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
 	o_notes.accepted = 0u;
 	o_notes.versionRejects = 0u;
 	SurfaceHit h = SurfaceHitNone();
-	precise float tol = RayOriginSurfaceTolerance(a_px.depthErr, RayOriginProjectionError(dist, abs(dot(Nd, V))), a_px.tracedErr, 0.0);
-	// The largest deformation bound of this frame's character geometry widens the search (the acceptance stays each candidate's own).
-	precise float window = max(tol + CharVersionBoundMax(), a_search);
+	precise float tol = SurfaceTolerance(a_px);
+	o_notes.tol = tol;
+	// The largest deformation bound and (54r F1) the largest weight term of this frame's character geometry widen the search (the acceptance stays
+	// each candidate's own): a candidate within the window lies at most dist + window from the camera, so a window w >= tol + boundMax +
+	// wMax (dist + w) reaches every acceptable one. A weight term of 1/2 or more is no skin (CaptureSkin leaves degenerate weights out): searched as 1/2.
+	const float wMax = min(CharWeightErrMax(), 0.5);
+	precise float reach = (tol + CharVersionBoundMax() + wMax * dist) / (1.0 - wMax);  // the production search (the diagnostics may search wider)
+	precise float window = max(reach, a_search);
 	rays += 1u;
 	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, h, o_notes);
 	[branch] if (!found)
@@ -186,7 +213,11 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	}
 	[branch] if (!found)
 	{
-		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : (a_marked ? kSurfMissed : kSurfNone);
+		// (54r F2) A character pixel without an answer is never a world one: marked (last frame's raster), or a drawn character surface met within
+		// the searched window (only a pixel on or next to a character's surface has one: the window is the acceptance's), it is "missed" (no
+		// answer); only a pixel with neither is a world surface. A missing mark (its dilation) no longer hands such a pixel to the world trace.
+		const bool metCharacter = abs(o_notes.nearAny) <= reach;
+		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : ((a_marked || metCharacter) ? kSurfMissed : kSurfNone);
 		return h;
 	}
 	h.error = a_px.tracedErr;

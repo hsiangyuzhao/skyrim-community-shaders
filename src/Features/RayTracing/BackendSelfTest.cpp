@@ -229,35 +229,57 @@ namespace RayTracingRT
 		mark = std::chrono::steady_clock::now();
 		RunKnownAnswerTrace(report);
 		report.msTrace = phase(mark);
-		if (!report.traceRan)
-			fail(report.failure.empty() ? "the known-answer trace did not run" : report.failure);
-		else if (!report.hitOk)
-			fail(std::format("the known-answer hit ray returned flag {} t {} (expected a hit at 10)", report.hitFlag, report.hitT));
-		else if (!report.missOk)
-			fail(std::format("the known-answer miss ray returned flag {} (expected a miss)", report.missFlag));
+		if (report.knownAnswerPending) {
+			report.lazyPending = true;  // (54r F4) its pipeline is in the compile queue: the trace runs once it is in (SelfTestCollect)
+			return finish();
+		}
+		KnownAnswerVerdict(report);
 		return finish();
+	}
+
+	void Backend::KnownAnswerVerdict(SelfTestReport& io_report)
+	{
+		auto fail = [&](const std::string& a_reason) {
+			if (io_report.failure.empty())
+				io_report.failure = a_reason;
+		};
+		if (!io_report.traceRan)
+			fail(io_report.failure.empty() ? "the known-answer trace did not run" : io_report.failure);
+		else if (!io_report.hitOk)
+			fail(std::format("the known-answer hit ray returned flag {} t {} (expected a hit at 10)", io_report.hitFlag, io_report.hitT));
+		else if (!io_report.missOk)
+			fail(std::format("the known-answer miss ray returned flag {} (expected a miss)", io_report.missFlag));
 	}
 
 	bool Backend::SelfTestCollect(SelfTestReport& io_report, bool a_wait)
 	{
 		if (!io_report.lazyPending)
 			return true;
-		if (!selfTestLazy_) {
-			io_report.lazyPending = false;
-			return true;
+		if (selfTestLazy_) {
+			if (!selfTestLazy_->done.load(std::memory_order_acquire)) {
+				if (!a_wait)
+					return false;
+				while (!selfTestLazy_->done.load(std::memory_order_acquire))  // a_wait: tools only (screplay selftest-device)
+					std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			const auto items = std::move(selfTestLazy_->items);
+			selfTestLazy_.reset();
+			for (const auto& item : items) {
+				io_report.pipelines.push_back(item);
+				if (!item.ok && io_report.failure.empty())
+					io_report.failure = std::format("the {} pipeline state was not created ({})", item.name, item.note);
+			}
 		}
-		if (!selfTestLazy_->done.load(std::memory_order_acquire)) {
-			if (!a_wait)
-				return false;
-			while (!selfTestLazy_->done.load(std::memory_order_acquire))  // a_wait: tools only (screplay selftest-device)
+		if (io_report.knownAnswerPending) {
+			// (54r F4) The known-answer trace once its pipeline is in (one check per call; the tools make it at once and never get here).
+			RunKnownAnswerTrace(io_report);
+			while (io_report.knownAnswerPending && a_wait) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(5));
-		}
-		const auto items = std::move(selfTestLazy_->items);
-		selfTestLazy_.reset();
-		for (const auto& item : items) {
-			io_report.pipelines.push_back(item);
-			if (!item.ok && io_report.failure.empty())
-				io_report.failure = std::format("the {} pipeline state was not created ({})", item.name, item.note);
+				RunKnownAnswerTrace(io_report);
+			}
+			if (io_report.knownAnswerPending)
+				return false;
+			KnownAnswerVerdict(io_report);
 		}
 		io_report.lazyPending = false;
 		io_report.passed = io_report.failure.empty();
@@ -287,8 +309,16 @@ namespace RayTracingRT
 		if (FAILED(hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &error)))
 			return failed("root signature serialization", hr);
 		NoteRootSignature("self-test", blob.Get());
-		if (FAILED(hr = CreateRootSig(blob.Get(), root, "root")))
-			return failed("CreateRootSignature", hr);
+		// (54r F4) Root signature and pipeline state through the diagnostic entry: tasks of the compile queue, never made on this thread (the
+		// render thread: Run Self-Test Again in play). Not in yet: the trace runs on a later frame (SelfTestCollect).
+		const DiagReady rootReady = DiagnosticRootSig(knownAnswerJobs_[0], knownAnswerRoot_, blob.Get(), "self-test root");
+		if (rootReady == DiagReady::kPending) {
+			io_report.knownAnswerPending = true;
+			return;
+		}
+		if (rootReady == DiagReady::kFailed)
+			return failed("CreateRootSignature", knownAnswerJobs_[0] ? knownAnswerJobs_[0]->hr : E_FAIL);
+		root = knownAnswerRoot_;
 		{
 			const auto note = std::find_if(rootSigNotes_.begin(), rootSigNotes_.end(), [](const RootSigNote& n) { return n.name == "self-test"; });
 			SelfTestReport::RootSignature r;
@@ -298,13 +328,19 @@ namespace RayTracingRT
 			r.ok = r.dwords <= kMaxRootSignatureDwords;
 			io_report.rootSignatures.push_back(r);
 		}
-		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
-		psoDesc.pRootSignature = root.Get();
-		psoDesc.CS.pShaderBytecode = g_SelfTestCS;
-		psoDesc.CS.BytecodeLength = sizeof(g_SelfTestCS);
 		ComPtr<ID3D12PipelineState> pso;
-		if (FAILED(hr = CreatePso(psoDesc, pso, "self-test")))
-			return failed("the self-test shader was rejected by the driver", hr);
+		{
+			const DiagReady psoReady = DiagnosticPso(knownAnswerJobs_[1], knownAnswerPso_, root.Get(), g_SelfTestCS, sizeof(g_SelfTestCS), "self-test");
+			if (psoReady == DiagReady::kPending) {
+				io_report.rootSignatures.pop_back();  // reported again with the trace
+				io_report.knownAnswerPending = true;
+				return;
+			}
+			if (psoReady == DiagReady::kFailed)
+				return failed("the self-test shader was rejected by the driver", knownAnswerJobs_[1] ? knownAnswerJobs_[1]->hr : E_FAIL);
+			pso = knownAnswerPso_;
+		}
+		io_report.knownAnswerPending = false;
 		io_report.pipelines.push_back({ "self-test", true, "" });
 
 		// Geometry: one triangle (vertex buffer: 3 x float3), the instance translated by (2, 3, 4) (identity rotation).

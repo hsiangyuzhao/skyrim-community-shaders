@@ -570,6 +570,7 @@ namespace RayTracingRT
 		shape.grouped = grouped;
 		shape.keepRest = geometry.keepRest;  // (53k)
 		shape.serial = ++skinSerial_;
+		shape.weightErr = geometry.weightErr;  // (54r F1) the version entries carry it (PublishedVersion)
 		shape.vertices = vertices;
 		shape.triangles = triangles;
 		shape.boneCount = geometry.boneCount;
@@ -1237,6 +1238,13 @@ namespace RayTracingRT
 		skinDrawVersions_.clear();
 		skinFrame_ = a_input.skinDraws && !a_input.skinDraws->empty() ? a_input.skinDraws->front().frame : 0u;
 		skinVersionsAssumed_ = a_input.skinVersionsAssumed;
+		// (54r F1) The largest weight term of this frame's drawn shapes: the stand-in of a held merged BLAS's geometry without its shape (ruling 5).
+		skinWeightErrFrameMax_ = 0.0f;
+		skinStats_.versionWeightAssumedLastFrame = 0;
+		if (a_input.skinDraws)
+			for (const auto& draw : *a_input.skinDraws)
+				if (draw.shape < skins_.size() && skins_[draw.shape].live)
+					skinWeightErrFrameMax_ = std::max(skinWeightErrFrameMax_, skins_[draw.shape].weightErr);
 		if (skinVersionsAssumed_ && !skinVersionsAssumedLogged_) {
 			skinVersionsAssumedLogged_ = true;
 			logger::info("[RayTracing] Characters: deformation versions ASSUMED: this recording predates them. Every skinned draw is taken as posed and morphed "
@@ -1948,12 +1956,9 @@ namespace RayTracingRT
 				for (std::size_t m = 0; op.held && !member && m < op.memberCount && g < group.serials.size(); ++m)
 					if (skins_[draws[skinGroupMembers_[op.firstMember + m]].shape].serial == group.serials[g])
 						member = &draws[skinGroupMembers_[op.firstMember + m]];
-				SkinVersion version;
-				version.poseFrame = group.versions[g * 3];
-				version.morphFrame = group.versions[g * 3 + 1];
-				if (member)
-					version = PublishedVersion(*member, skins_[member->shape], group.versions[g * 3], group.versions[g * 3 + 1], group.versions[g * 3 + 2]);
-				skinGroupVersions_.push_back(version);
+				// (54r F3) Through the version function also without a member (its bound, its weight term's stand-in).
+				skinGroupVersions_.push_back(PublishedVersion(member, member ? &skins_[member->shape] : nullptr, group.versions[g * 3], group.versions[g * 3 + 1],
+					group.versions[g * 3 + 2]));
 			}
 			instance.versions = static_cast<std::uint32_t>(geometries);
 			skinGroupFrame_.push_back(instance);
@@ -1967,25 +1972,42 @@ namespace RayTracingRT
 			if (draw.group != 0 || draw.shape >= skins_.size() || !o_ready[d])
 				continue;
 			const auto& shape = skins_[draw.shape];
-			skinDrawVersions_[d] = PublishedVersion(draw, shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
+			skinDrawVersions_[d] = PublishedVersion(&draw, &shape, shape.blasPoseFrame, shape.blasMorphFrame, shape.blasRest);
 		}
 		finishGroups();
 	}
 
-	SkinVersion Backend::PublishedVersion(const SkinDraw& a_draw, const SkinShape& a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest) const
+	SkinVersion Backend::PublishedVersion(const SkinDraw* a_draw, const SkinShape* a_shape, std::uint32_t a_pose, std::uint32_t a_morph, std::uint32_t a_rest)
 	{
 		// (U1-1) What a reader may take the traced geometry for. The pose is this frame's when the BLAS read vertices skinned with this frame's
 		// bones (bound 0); a reused draw's bound holds only for the pose the producer names, so only when the BLAS holds exactly that pose. The
 		// morph: the producer's frame when the BLAS holds the rest positions the Backend was last given, else the frame stamped with the copy.
+		// (54r F3) THE version function: it also gives the deformation bound the reader accepts with -- the pose's part plus the morph's part:
+		// 0 where this frame's; a morph not confirmed this frame: the producer's bound since its last confirmation (SkinDraw::morphBound: a face
+		// that waits for the budget), valid only while the BLAS holds the rest positions it describes; none known: no bound.
+		// (54r F1) And the shape's weight term (static); a held merged BLAS's geometry without its shape (a_draw null): the frame's largest.
 		SkinVersion version;
 		version.poseFrame = a_pose;
 		version.morphFrame = a_morph;
 		if (skinFrame_ != 0 && a_pose == skinFrame_)
 			version.poseBound = 0.0f;
-		else if (a_draw.reuse && a_pose != 0 && a_draw.poseFrame == a_pose && a_draw.poseBound >= 0.0f)
-			version.poseBound = a_draw.poseBound;
-		if (a_rest == a_shape.restVersion && a_draw.morphFrame != 0)
-			version.morphFrame = a_draw.morphFrame;
+		else if (a_draw && a_draw->reuse && a_pose != 0 && a_draw->poseFrame == a_pose && a_draw->poseBound >= 0.0f)
+			version.poseBound = a_draw->poseBound;
+		const bool restHeld = a_draw && a_shape && a_rest == a_shape->restVersion;
+		if (restHeld && a_draw->morphFrame != 0)
+			version.morphFrame = a_draw->morphFrame;
+		float morphBound = -1.0f;
+		if (skinFrame_ != 0 && version.morphFrame == skinFrame_)
+			morphBound = 0.0f;
+		else if (restHeld && a_draw->morphBound >= 0.0f)
+			morphBound = a_draw->morphBound;
+		version.bound = version.poseBound >= 0.0f && morphBound >= 0.0f ? version.poseBound + morphBound : -1.0f;
+		if (a_shape && a_draw) {
+			version.weightErr = a_shape->weightErr;
+		} else {
+			version.weightErr = skinWeightErrFrameMax_;
+			++skinStats_.versionWeightAssumedLastFrame;
+		}
 		return version;
 	}
 }

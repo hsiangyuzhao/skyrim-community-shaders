@@ -1324,7 +1324,8 @@
 #	if RL_PART == RL_P_AFTER_TRACE
 	float best = 1e30;      // the nearest accepted candidate's distance from the pixel
 	float lo = 1e30, hi = -1e30;  // the accepted candidates' span along the probe
-	float bestT = 0.0, bestDeform = 0.0;
+	float bestT = 0.0, bestDeform = 0.0, bestAccept = 0.0;
+	float spreadErr = a_err;  // (54r F1) the widest error of an accepted candidate's own point (SurfaceAcceptance with the traced error)
 	uint bestId = 0u, bestContribution = 0u;
 	uint3 bestTri = uint3(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
 	uint2 bestFrames = uint2(0u, 0u);
@@ -1342,14 +1343,17 @@
 			io_s.nearInst = tri.x;
 			io_s.nearGeom = tri.y;
 		}
-		// Its deformation version decides its tolerance: this frame's geometry none, an older pose its bound, no bound no acceptance.
+		// Its deformation version decides its tolerance: this frame's geometry none, an older one its bound, no bound no acceptance. (54r F1) And
+		// its weight term at its own distance from the camera (SurfaceAcceptance, the one acceptance).
+		precise float candDist = length(origin + dir * t);
 		const CharVersion version = CharVersionAt(tri.x, tri.y);
 		if (!version.current && !version.bounded) {
-			io_s.versionRejects += abs(d) <= a_tol ? 1u : 0u;
+			io_s.versionRejects += abs(d) <= SurfaceAcceptance(a_tol, 0.0, version.weightErr, candDist) ? 1u : 0u;
 			DBG_CAND(q, kVerdictRejected, kRuleNone);
 			continue;
 		}
-		if (abs(d) > a_tol + version.poseBound) {
+		const float accept = SurfaceAcceptance(a_tol, version.bound, version.weightErr, candDist);
+		if (abs(d) > accept) {
 			DBG_CAND(q, kVerdictRejected, kRuleNone);
 			continue;
 		}
@@ -1357,13 +1361,15 @@
 		io_s.accepted += 1u;
 		lo = min(lo, d);
 		hi = max(hi, d);
+		spreadErr = max(spreadErr, SurfaceAcceptance(a_err, version.bound, version.weightErr, candDist));
 		// The nearest to the pixel; of equally near ones the smallest identity (the traversal's order must not decide).
 		const bool smaller = tri.x != bestTri.x ? tri.x < bestTri.x : (tri.y != bestTri.y ? tri.y < bestTri.y : tri.z < bestTri.z);
 		if (abs(d) > best || (abs(d) == best && !smaller))
 			continue;
 		best = abs(d);
 		bestT = t;
-		bestDeform = version.poseBound;
+		bestDeform = version.bound;
+		bestAccept = accept;
 		bestId = id;
 		bestContribution = q.CandidateInstanceContributionToHitGroupIndex();
 		bestTri = tri;
@@ -1385,10 +1391,14 @@
 	io_h.poseFrame = bestFrames.x;
 	io_h.morphFrame = bestFrames.y;
 	io_h.deform = bestDeform;
+	io_h.accept = bestAccept;
 	io_h.flags |= bestAssumed ? kSurfAssumed : 0u;
 	// (U1-3) One surface: every accepted candidate lies at one point within the traced error (a duplicate, a back-to-back copy: the same
-	// physical point). Candidates farther apart are two surfaces that both fit the pixel: the receiver cannot be told.
-	io_h.reason = (hi - lo) > 2.0 * a_err ? kSurfAmbiguous : kSurfValid;
+	// physical point). Candidates farther apart are two surfaces that both fit the pixel: the receiver cannot be told. (54r F1) Each candidate's
+	// point is known to its own error -- the traced error, its deformation bound and its weight term (the same SurfaceAcceptance, the traced
+	// error in place of the pixel's tolerance: the pixel's own terms are common to every candidate) -- so two points closer than twice the
+	// widest of them can be one point; no other tolerance is set for this.
+	io_h.reason = (hi - lo) > 2.0 * spreadErr ? kSurfAmbiguous : kSurfValid;
 	return true;
 #	endif
 #endif

@@ -267,6 +267,14 @@ namespace RayTracingCharacterCore
 				logOther("unknown skinning layout");
 				return SkinResult::Skipped;
 			}
+			// (54r F1) The weight term of the receiving surface's error interval: the raster skins with the four raw half weights about the camera
+			// (Common/Skinned.hlsli: S (X - C), S = their sum, negatives kept), the trace with the normalized ones below (X - C): a drawn vertex lies
+			// (S - 1)|X - C| from the traced one along the view ray. Taken HERE, where the weights are decoded, over the drawn (indexed) vertices
+			// only, before the clamp and the division: max |S - 1| of the shape (SkinOut::weightErr). A vertex the division below cannot normalize
+			// (positive sum <= 1e-6: weights[0] = 1) is counted apart (its raster point collapses to the camera): not in the maximum.
+			std::vector<std::uint8_t> drawn(vertexCount, 0);
+			for (const auto index : indices)
+				drawn[index] = 1;
 			for (std::uint32_t v = 0; v < vertexCount; ++v) {
 				const std::uint8_t* p = bytes.data() + static_cast<std::size_t>(v) * stride + offset;
 				DirectX::PackedVector::HALF h[4];
@@ -274,10 +282,18 @@ namespace RayTracingCharacterCore
 				auto& influence = influences[v];
 				std::memcpy(influence.bones, p + 8, 4);
 				float sum = 0.0f;
+				float rasterSum = 0.0f;  // (54r F1) S: the raw values the raster blends with (a non-finite one is no weight there either)
 				for (int i = 0; i < 4; ++i) {
 					const float w = DirectX::PackedVector::XMConvertHalfToFloat(h[i]);
+					rasterSum += std::isfinite(w) ? w : 0.0f;
 					influence.weights[i] = std::isfinite(w) && w > 0.0f ? w : 0.0f;
 					sum += influence.weights[i];
+				}
+				if (drawn[v]) {
+					if (sum > 1.0e-6f)
+						o_out.weightErr = std::max(o_out.weightErr, std::abs(rasterSum - 1.0f));
+					else
+						++o_out.weightDegenerate;
 				}
 				if (sum > 1.0e-6f) {
 					for (float& w : influence.weights)
@@ -564,6 +580,9 @@ namespace RayTracingCharacterCore
 		// (U1-1) The rest positions' box (PoseDisplacementBound's domain), before the geometry is handed over.
 		o_out.restBoxOk = !geometry->vertices.empty() &&
 		                  PositionBox(geometry->vertices.front().position, geometry->vertices.size(), sizeof(RayTracingRT::SkinVertex) / sizeof(float), o_out.restBox);
+		// (54r F1) The weight term goes with the shape (static: its weights never change while it lives).
+		geometry->weightErr = o_out.weightErr;
+		geometry->weightDegenerate = o_out.weightDegenerate;
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));
 		if (o_out.handle == RayTracingRT::kInvalidSkin) {
 			++a_stats.skipBackend;
@@ -624,6 +643,7 @@ namespace RayTracingCharacterCore
 		draw.poseFrame = a_shape.poseFrame;
 		draw.morphFrame = a_shape.morphFrame;
 		draw.poseBound = draw.reuse ? a_shape.poseBound : -1.0f;
+		draw.morphBound = a_shape.morphBound;  // (54r F3) with the morph frame: the Backend's version function reads it
 		if (!draw.reuse) {
 			const std::size_t at = o_bones.size();
 			o_bones.insert(o_bones.end(), a_shape.matrices->begin(), a_shape.matrices->end());

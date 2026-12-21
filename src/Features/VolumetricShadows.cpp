@@ -484,7 +484,7 @@ void VolumetricShadows::SoftSunPrepass()
 	// The sun's Penumbra denoiser parameters (Ray Tracing's tier in effect, its one sun-size slider), read with Ray Tracing off too.
 	const auto pen = globals::features::rayTracing.GetSunPenumbraParams();
 	SoftSunCB cb{};
-	const auto& invViewProj = UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0);
+	const auto& invViewProj = UpscalingCamera::GetDepthCamera().frameBuffer->GetCameraViewProjInverse(0);  // (54r F5) the depth prepass's projection
 	static_assert(sizeof(invViewProj) == sizeof(cb.InvViewProj));
 	std::memcpy(cb.InvViewProj, &invViewProj, sizeof(cb.InvViewProj));
 	const bool rtMatched = settings.RtMatchedPenumbraWidth;  // (53d)

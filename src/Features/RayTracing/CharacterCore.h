@@ -170,6 +170,10 @@ namespace RayTracingCharacterCore
 		// (U1-1) The box of the rest positions given to the Backend (min x y z, max x y z): PoseDisplacementBound's domain.
 		float restBox[6]{};
 		bool restBoxOk = false;
+		// (54r F1) max |S - 1| over the drawn vertices (S: the sum of the four raw half weights the raster blends with; 0: rigid, or every S is 1)
+		// and the drawn vertices left out of it (positive weight sum <= 1e-6: the trace takes weights[0] = 1, the raster's point is degenerate).
+		float weightErr = 0.0f;
+		std::uint32_t weightDegenerate = 0;
 	};
 	// (U1-1) PositionBox / PoseDisplacementBound (a reused pose's displacement bound): PoseBound.h, included above.
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,
@@ -199,6 +203,7 @@ namespace RayTracingCharacterCore
 		// were last known to be the game's, and (reuse) the bound of the held pose against this frame's read (< 0: unknown).
 		std::uint32_t frame = 0, poseFrame = 0, morphFrame = 0;
 		float poseBound = -1.0f;
+		float morphBound = -1.0f;  // (54r F3) SkinDraw::morphBound (skinned units; meaningful when morphFrame is not frame)
 	};
 	struct DrawActor
 	{

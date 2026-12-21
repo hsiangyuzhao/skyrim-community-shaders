@@ -965,7 +965,7 @@ void ExponentialHeightFog::RunPrepass(bool a_late)
     cb.farGridZParams = { p.farZ.x, p.farZ.y, p.farZ.z, 0.0f };
     cb.farRange = { static_cast<float>(p.nearEnd), static_cast<float>(p.totalFar), 0.0f, 0.0f };
 
-    const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+    const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (clipToWorld reconstructs from depth)
     cb.clipToWorld[0] = fb.GetCameraViewProjUnjittered(0).Invert();
     cb.clipToWorld[1] = REL::Module::IsVR() ? fb.GetCameraViewProjUnjittered(1).Invert() : cb.clipToWorld[0];
 

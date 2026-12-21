@@ -1216,7 +1216,8 @@ static const uint kSunSegWord = 3u;
 				uint clsFlags;
 				const uint cls = has ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
 				const uint why = (h.reason == kSurfNone || h.reason == kSurfMissed) && met ? 5u : h.reason;
-				const float tol = RayOriginSurfaceTolerance(g_surfPixel.depthErr, RayOriginProjectionError(g_surfPixel.dist, abs(dot(g_surfPixel.Nd, g_surfPixel.V))), g_surfPixel.tracedErr, 0.0);
+				// (54r F1) The entry's own tolerance (never computed here): the accepted candidate's acceptance, else the pixel's tolerance.
+				const float tol = has ? h.accept : notes.tol;
 				const BodyRecv oldSun = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * C.RenderSize.w * 1.2, marks != 0u, recvRays);
 				const BodyRecv oldLamp = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * 2.0 * C.RenderSize.w, marks != 0u, recvRays);
 				const bool sameSun = has && oldSun.smooth != 0u && oldSun.smooth != kRecvMissed && oldSun.inst == h.inst && oldSun.geom == h.geom && oldSun.prim == h.prim;
@@ -1262,13 +1263,9 @@ static const uint kSunSegWord = 3u;
 			}
 			// The view model sits in the camera: inside the player's own bounds.
 #	if RO_SURFACE_HIT
-			// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
-			// reason for an invalid record. (U1-3) The view model keeps its own handling (R2): a world pixel, traced against the other actors only;
-			// every other pixel without an answer is traced not at all (NO ANSWER, below).
-			viewModel = firstPerson && charTable && g_sunRecv.smooth == kRoRecvNoAnswer && g_surfHit.reason == kSurfMissed && CharSphereContains(P, C.Spheres[0]) &&
-			            dist < kRoFirstPersonNear;
-			if (viewModel)
-				g_sunRecv.smooth = kRoRecvWorld;
+			// (54r F2) No view model rule: a pixel the entry gives no answer is traced not at all (NO ANSWER, below), an NPC's never as a world one.
+			// The first-person view is drawn after the depth copy the trace reads, so no pixel here is its; its marks are left out where they are
+			// made (PrepareCS: the first-person view's own draws, told by their depth), never told here by distance or the player's bounds.
 			// (U2-3) The segment's arm (the character table on): the receiving surface for the ray segment, and NO ANSWER is its valid bit (the
 			// segment makes no ray from it: RayOriginTable.hlsli RaySegmentOf). Table off: never no answer (contract E2).
 			[branch] if (charTable)

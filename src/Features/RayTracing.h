@@ -19,6 +19,7 @@
 #include "Features/RayTracing/ScheduleSteps.h"  // (S3.3)
 #include "Features/RayTracing/FlightRecorder.h"  // (54e)
 #include <map>
+#include <set>  // (54r F4)
 
 /**
  * @brief (45) Ray Tracing (prototype): ray-traced sun shadows inside the loaded exterior cells.
@@ -1743,6 +1744,21 @@ private:
 	std::uint64_t depthMaskFrame = UINT64_MAX;
 	std::uint32_t depthMaskWidth = 0, depthMaskHeight = 0;
 	bool CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t a_width, std::uint32_t a_height);
+public:
+	/// (54r F2) The first-person view's own draws (Deferred::Hooks::Main_RenderFirstPersonView, around the engine's call): kMAIN's depth copied
+	/// right before and right after it. Where the two differ the view drew (arms, weapon): next frame's PrepareCS leaves its marks out there (the
+	/// mark's producer tells the view model by the draw that made it; no trace kernel tells it by distance). Only in first person, with the new
+	/// rules' character table and the marks (ActorMarks); otherwise nothing is copied and PrepareCS reads null views (no change).
+	void FirstPersonViewBegin();
+	void FirstPersonViewEnd();
+private:
+	bool FirstPersonCopy(std::uint32_t a_slot);
+	winrt::com_ptr<ID3D11Texture2D> fpDepth[2];             // (54r F2) [0] before, [1] after the first-person view (kMAIN depth's format)
+	winrt::com_ptr<ID3D11ShaderResourceView> fpDepthSRV[2];
+	D3D11_TEXTURE2D_DESC fpDepthDesc{};
+	bool fpDepthBegun = false;   // this frame's view: the before copy was taken
+	bool fpDepthFresh = false;   // both copies of the last view are in and not yet read by PrepareCS
+	std::uint64_t fpViewsCopied = 0, fpViewsRead = 0;  // (54r F2) counts for the diagnostics
 	winrt::com_ptr<ID3D11ComputeShader> combineCS;
 	winrt::com_ptr<ID3D11ComputeShader> overlayCS;
 	winrt::com_ptr<ID3D11ComputeShader> alphaMaskCS;  // (45h) 256x256 alpha copies
@@ -2340,6 +2356,15 @@ private:
 	// (S3.3 C5 / C7, 54o) An RT getter about to compile: a diagnostic key is marked for Util::RuntimeCompile (the one compile counter, which
 	// classifies and counts the compile); a miss outside the prewarm is logged by name. The keys already logged as a miss.
 	void NoteShaderCompile(const wchar_t* a_path, const char* a_defines, const char* a_name);
+	/// (54r F4) A getter's request (a_list: its exact define list) for a diagnostic key (Prewarm::IsDiagnosticKey) whose object is not made: handed
+	/// to the one compile queue (Util::PrecompileShaderVariant; once per key), never compiled on this thread. True: the caller returns nullptr
+	/// (its diagnostic draws nothing this frame; the menu says "preparing", or "could not compile" once the task failed). False: not a diagnostic.
+	bool DiagnosticShaderNotReady(const wchar_t* a_path, const char* a_defines, const std::vector<std::pair<const char*, const char*>>& a_list, const char* a_name);
+	[[nodiscard]] static bool IsDiagnosticShader(const wchar_t* a_path, const char* a_defines);  // (54r F4) the one test (Prewarm::IsDiagnosticKey)
+	std::string diagShaderPreparing;              // (54r F4) the last diagnostic shader asked while not ready ("" none)
+	std::uint32_t diagShaderPreparingFrame = 0;   //   the frame it was asked
+	std::set<std::string> diagShaderFailed;       //   diagnostic shaders whose compile failed (named in the menu, logged once)
+	[[nodiscard]] std::string DiagnosticsPreparingText() const;  // (54r F4) the menu's status line ("" nothing preparing)
 	[[nodiscard]] bool CompileIsLoadingTime() const;
 	std::map<std::string, std::uint32_t> missCounts;  // (54i) per item: how often it was a miss (the log names repeats too)
 	std::uint32_t MissToLog(const std::string& a_key);

@@ -2454,13 +2454,8 @@ uint OpeningProbe(PLSource pr, uint a_i)
 		}
 #endif
 #if RO_SURFACE_HIT
-		// (U1-2) "Missed" is the entry's verdict alone (kSurfMissed: a marked pixel with no traced surface within the tolerance), not any other
-		// reason for an invalid record. (U1-3) The view model keeps its own handling (R2): a world pixel, traced against the other actors only;
-		// every other pixel without an answer is traced not at all (NO ANSWER, below).
-		g_viewModel = firstPerson && charTable && recv.smooth == kRoRecvNoAnswer && g_surfHit.reason == kSurfMissed && PointInSphere(P, C.Spheres[0], 0.0) &&
-		              dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
-		if (g_viewModel)
-			recv.smooth = kRoRecvWorld;
+		// (54r F2) No view model rule (as the sun: TraceShadowsCS): a pixel without an answer traces no lamp (NO ANSWER, below); g_viewModel stays
+		// false. The first-person view's marks are left out where they are made (PrepareCS).
 #else
 		g_viewModel = firstPerson && charTable && recv.smooth == kRecvMissed && PointInSphere(P, C.Spheres[0], 0.0) && dist < kRoFirstPersonNear;  // it sits in the camera: inside the player's bounds
 #endif

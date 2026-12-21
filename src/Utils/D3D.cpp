@@ -433,6 +433,7 @@ namespace Util
 			std::mutex mutex;
 			std::unordered_map<std::string, winrt::com_ptr<ID3D11DeviceChild>> objects;
 			std::unordered_set<std::string> queued;  // keys handed to the queue (made or not yet)
+			std::unordered_set<std::string> failed;  // (54r F4) keys whose task could not make the object (not asked again this session)
 		};
 		ObjectCache& Objects()
 		{
@@ -500,14 +501,22 @@ namespace Util
 			std::vector<std::pair<const char*, const char*>> macros;
 			for (const auto& [n, v] : defines)
 				macros.push_back({ n.c_str(), v.c_str() });
+			auto noteFailed = [&key]() {
+				auto& c = Objects();
+				std::scoped_lock lock(c.mutex);
+				c.failed.insert(key);  // (54r F4) ShaderObjectFailed
+			};
 			Bytecode bytecode = CompileBytecode(env, path.c_str(), macros, target.c_str(), entry.c_str(), false);
-			if (!bytecode.blob)
+			if (!bytecode.blob) {
+				noteFailed();
 				return false;
+			}
 			ID3D11DeviceChild* object = nullptr;
 			const HRESULT hr = CreateFromBytecode(bytecode, env, path.c_str(), macros, target.c_str(), entry.c_str(), &object);
 			if (FAILED(hr) || !object) {
 				if (object)
 					object->Release();
+				noteFailed();
 				return false;
 			}
 			KeepObject(key, object);
@@ -531,12 +540,21 @@ namespace Util
 		return FindObject(ObjectKey(CaptureCompileEnv(), a_path, OwnedDefines(a_defines), a_target, a_entry)) != nullptr;
 	}
 
+	bool ShaderObjectFailed(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry)
+	{
+		const std::string key = ObjectKey(CaptureCompileEnv(), a_path, OwnedDefines(a_defines), a_target, a_entry);
+		auto& c = Objects();
+		std::scoped_lock lock(c.mutex);
+		return c.failed.contains(key);
+	}
+
 	void ClearShaderObjects()
 	{
 		auto& c = Objects();
 		std::scoped_lock lock(c.mutex);
 		c.objects.clear();
 		c.queued.clear();
+		c.failed.clear();
 	}
 
 	std::pair<std::size_t, std::size_t> ShaderObjectCounts()

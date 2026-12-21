@@ -94,6 +94,27 @@ namespace UpscalingCamera
 	/// (54o) Globals.cpp CacheFramebuffer, after every PerFrame upload: keeps the upload if it is the world camera.
 	void NotePerFrameUpload();
 
+	/// (54r F5) THE projection of every reconstruction from the depth buffer: the PerFrame constants the engine uploaded while it drew the depth
+	/// prepass (the last upload inside Main_RenderDepth: the depth the trace reads was written with exactly these bytes), never chosen by the
+	/// world camera's tolerance (IsCamera's 1e-3: a projection a few parts in a million off passes it, and the depth reconstructed with it lies
+	/// off by about r^2 1.3e-7). Uploads after the prepass never replace it. The prepass viewport's depth range, when it is not 0 to 1, is
+	/// folded into the copy's projection matrices here (nowhere else). A frame without a prepass upload: the world camera's (counted, logged).
+	/// Position, view and the other world-camera uses stay GetWorldCamera's (only reconstruction and its paired forward projection read this).
+	struct DepthCamera
+	{
+		const globals::FrameBufferCache* frameBuffer = nullptr;  ///< never null: the prepass copy, or the world camera's (fromPrepass false)
+		bool fromPrepass = false;
+		float minDepth = 0.0f, maxDepth = 1.0f;  ///< the prepass viewport's depth range (already folded into frameBuffer's matrices)
+	};
+	[[nodiscard]] DepthCamera GetDepthCamera();
+	/// (54r F5) Counts: frames whose reconstruction took the prepass upload, frames that fell back to the world camera (session totals).
+	struct DepthCameraStats
+	{
+		std::uint64_t prepassFrames = 0, fallbackFrames = 0;
+		float minDepth = 0.0f, maxDepth = 1.0f;
+	};
+	[[nodiscard]] DepthCameraStats GetDepthCameraStats();
+
 	/// (54o) Status: PerFrame uploads identified as the world camera, and GetWorldCamera calls that had none to hand out (session totals).
 	struct UploadStats
 	{

@@ -125,6 +125,13 @@ namespace RayTracingRT
 			std::uint32_t morphFrame;
 			float poseBound;
 		};
+		// (54r F3) The third form (presence byte 3): the second and the morph's bound (SkinDraw::morphBound). A second-form stream reads it
+		// unknown (-1): a morph not confirmed in its frame has no bound there, as when it was recorded.
+		struct PackedSkinDraw3
+		{
+			PackedSkinDraw2 draw2;
+			float morphBound;
+		};
 #pragma pack(pop)
 
 		PackedInstance Pack(const Instance& a_i)
@@ -299,7 +306,9 @@ namespace RayTracingRT
 	{
 		// (54n E) Tag 2 = with the Smooth Coarse Heads request byte after the 53k fields (written only when set: other streams are unchanged).
 		// (54o E2b) Tag 3 = also the face-normals byte after it (written only when set).
-		a_w.Pod<std::uint8_t>(a_g ? (a_g->faceNormals ? 3 : a_g->tessRequest ? 2 : 1) : 0);
+		// (54r F1) Tag 4 = also the weight term after them (written only when set: a stream without it reads 0, the term's absence).
+		const bool weights = a_g && (a_g->weightErr != 0.0f || a_g->weightDegenerate != 0);
+		a_w.Pod<std::uint8_t>(a_g ? (weights ? 4 : a_g->faceNormals ? 3 : a_g->tessRequest ? 2 : 1) : 0);
 		if (!a_g)
 			return;
 		a_w.Vec(a_g->vertices);
@@ -311,10 +320,14 @@ namespace RayTracingRT
 		a_w.Pod<std::uint8_t>(a_g->grouped ? 1 : 0);
 		a_w.Pod(a_g->inheritAttr);
 		a_w.Pod<std::uint8_t>(a_g->keepRest ? 1 : 0);
-		if (a_g->tessRequest || a_g->faceNormals)
-			a_w.Pod<std::uint8_t>(a_g->tessRequest);  // (54o E2) 0 none (tag 3 only), 1 = 54n (54n streams hold 1), 2 = welded with the crease
-		if (a_g->faceNormals)
-			a_w.Pod<std::uint8_t>(1);  // (54o E2b)
+		if (a_g->tessRequest || a_g->faceNormals || weights)
+			a_w.Pod<std::uint8_t>(a_g->tessRequest);  // (54o E2) 0 none (tag 3 / 4 only), 1 = 54n (54n streams hold 1), 2 = welded with the crease
+		if (a_g->faceNormals || weights)
+			a_w.Pod<std::uint8_t>(a_g->faceNormals ? 1 : 0);  // (54o E2b)
+		if (weights) {
+			a_w.Pod(a_g->weightErr);  // (54r F1)
+			a_w.Pod(a_g->weightDegenerate);
+		}
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -561,12 +574,12 @@ namespace RayTracingRT
 			lastInstances_ = std::move(packed);
 			lastInstanceCount_ = count;
 		}
-		a_w.Pod<std::uint8_t>(a_in.skinDraws ? 2 : 0);  // (U1-1) 2: with the deformation versions (1: a stream before them)
+		a_w.Pod<std::uint8_t>(a_in.skinDraws ? 3 : 0);  // (U1-1) 2: with the deformation versions (1: a stream before them); (54r F3) 3: and the morph's bound
 		if (a_in.skinDraws) {
-			std::vector<PackedSkinDraw2> draws;
+			std::vector<PackedSkinDraw3> draws;
 			draws.reserve(a_in.skinDraws->size());
 			for (const auto& d : *a_in.skinDraws)
-				draws.push_back(PackedSkinDraw2{ Pack(d), d.frame, d.poseFrame, d.morphFrame, d.poseBound });
+				draws.push_back(PackedSkinDraw3{ PackedSkinDraw2{ Pack(d), d.frame, d.poseFrame, d.morphFrame, d.poseBound }, d.morphBound });
 			a_w.Vec(draws);
 		}
 		a_w.Pod<std::uint8_t>(a_in.skinBones ? 1 : 0);
@@ -871,6 +884,10 @@ namespace RayTracingRT
 			g->tessRequest = a_r.Pod<std::uint8_t>();  // (54o E2) 1 = 54n, 2 = welded with the crease
 		if (tag >= 3)  // (54o E2b) Faces: Normals Follow Expressions
 			g->faceNormals = a_r.Pod<std::uint8_t>() != 0;
+		if (tag >= 4) {  // (54r F1) the weight term
+			g->weightErr = a_r.Pod<float>();
+			g->weightDegenerate = a_r.Pod<std::uint32_t>();
+		}
 		return g;
 	}
 	std::unique_ptr<WindGeometry> RecGetWind(RecReader& a_r)
@@ -980,8 +997,18 @@ namespace RayTracingRT
 			//     1e-4 relative bound, and an off-frame (47q) or culled (47u) reuse cannot be told from a still one in such a stream.
 			std::vector<PackedSkinDraw> packed;
 			std::vector<PackedSkinDraw2> packed2;
-			if (form == 2) {
+			std::vector<float> morphBounds;  // (54r F3) the third form's
+			if (form == 3) {
+				const auto packed3 = a_r.Vec<PackedSkinDraw3>();
+				packed2.reserve(packed3.size());
+				morphBounds.reserve(packed3.size());
+				for (const auto& p : packed3) {
+					packed2.push_back(p.draw2);
+					morphBounds.push_back(p.morphBound);
+				}
+			} else if (form == 2)
 				packed2 = a_r.Vec<PackedSkinDraw2>();
+			if (form >= 2) {
 				packed.reserve(packed2.size());
 				for (const auto& p : packed2)
 					packed.push_back(p.draw);
@@ -998,11 +1025,12 @@ namespace RayTracingRT
 			for (std::size_t i = 0; i < packed.size(); ++i) {
 				const auto& p = packed[i];
 				auto& d = io_s.skinDraws[i];
-				if (form == 2) {
+				if (form >= 2) {
 					d.frame = packed2[i].frame;
 					d.poseFrame = packed2[i].poseFrame;
 					d.morphFrame = packed2[i].morphFrame;
 					d.poseBound = packed2[i].poseBound;
+					d.morphBound = i < morphBounds.size() ? morphBounds[i] : -1.0f;  // (54r F3)
 				} else {
 					d.frame = io_s.assumedSkinFrame;
 					d.morphFrame = io_s.assumedSkinFrame;

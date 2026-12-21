@@ -855,11 +855,8 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 #if defined(RT_NEW_RULES) && RO_SURFACE_HIT
 			// (U1-2 / U1-3) The receiving surface's entry (SurfaceHitAt) is asked BEFORE any ray, where the character table's arm below takes its
 			// receiver (the same condition: One Start, the new start, a land pixel, characters, the table, inside a character's bounds; with the
-			// table on and no water "characters" is kFlagCharacters alone): a pixel without an answer traces nothing. The view model (R2, its own
-			// handling: the marks, first person, near, its ray through the player's bounds) whose surface the entry missed (kSurfMissed, the entry's
-			// verdict alone) is a world pixel, as before.
-			const bool naViewModel = (flags & kFlagCharTable) != 0u && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) &&
-			                         (asuint(DepthMask[p]) & 3u) != 0u && SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);
+			// table on and no water "characters" is kFlagCharacters alone): a pixel without an answer traces nothing. (54r F2) No view model rule
+			// (as the sun): such a pixel is never a world one; the first-person view's marks are left out where they are made (PrepareCS).
 			const bool naAsked = (flags & kFlagOneStart) != 0u && (flags & kFlagRayStart) != 0u && !water && (flags & kFlagCharacters) != 0u && (flags & kFlagCharTable) != 0u &&
 			                     (RayOriginInBounds(Pd, C.Spheres[0]) || RayOriginInBounds(Pd, C.Spheres[1]));
 			SurfaceHit naHit = SurfaceHitNone();
@@ -877,7 +874,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const bool reflSegArm = (flags & (kFlagRayStart | kFlagOneStart | kFlagCharTable)) == (kFlagRayStart | kFlagOneStart | kFlagCharTable);
 			g_roSegArm = reflSegArm;
 			const float reflDepthErr = RayOriginDepthError(dist, length(PositionAt(p, 0.0)));
-			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, naViewModel && naHit.reason == kSurfMissed), naHit.position, Pd, Ng, reflDepthErr);
+			RaySurface reflSurf = RaySurfaceOf(naHit, RaySurfaceKindOf(naHit, false), naHit.position, Pd, Ng, reflDepthErr);
 			if (water)
 				reflSurf = RaySurfaceMake(D * waterDist, float3(0.0, 0.0, 1.0), reflDepthErr, kRaySurfOpaque);  // the water surface
 			RaySegment reflSeg = (RaySegment)0;  // made in the segment's arm only (a switched-off arm makes no segment)
@@ -913,7 +910,7 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 			const bool noPlayer = (flags & kFlagNoPlayer) != 0u;
 			const bool charTable = (flags & kFlagCharTable) != 0u;  // (R2)
 #if defined(RT_NEW_RULES) && RO_SURFACE_HIT
-			const bool viewModel = naViewModel;  // (U1-3) computed once above (the entry is asked before any ray)
+			const bool viewModel = false;  // (54r F2) no view model rule
 #else
 			const bool viewModel = charTable && !water && dist < kRoFirstPersonNear && (flags & (kFlagFirstPerson | kFlagActorMarks)) == (kFlagFirstPerson | kFlagActorMarks) && (asuint(DepthMask[p]) & 3u) != 0u &&
 			                       SphereOnSegment(Pd, R, 0.0, C.Spheres[0]);  // the view model sits in the camera: inside the player's bounds

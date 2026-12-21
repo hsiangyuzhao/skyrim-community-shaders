@@ -30,6 +30,8 @@ namespace Util
 	void PrecompileShaderVariant(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main");
 	/// The object for exactly this request is made (CompileShader would return it without compiling).
 	[[nodiscard]] bool ShaderObjectMade(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main");
+	/// (54r F4) The task PrecompileShaderVariant gave this request could not make the object (compile error); it is not queued again.
+	[[nodiscard]] bool ShaderObjectFailed(const wchar_t* a_path, const std::vector<std::pair<const char*, const char*>>& a_defines, const char* a_target, const char* a_entry = "main");
 	void ClearShaderObjects();
 	/// Objects kept / variants queued so far (the status line).
 	[[nodiscard]] std::pair<std::size_t, std::size_t> ShaderObjectCounts();

@@ -461,7 +461,8 @@ void MotionBlur::DrawPasses(TextureInfo& inout_tex, const RenderSpace::Space& a_
 		}
 	}
 
-	const auto& fb = *worldCamera.frameBuffer;
+	// (54r F5) The depth prepass's projection: the reconstruction from depth (InvViewProj) and its forward pair (this and last frame's).
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;
 	MotionBlurV2ConstantBuffer cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
 	std::memcpy(cb.ViewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(cb.ViewProjUnjittered));

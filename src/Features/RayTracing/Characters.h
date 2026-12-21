@@ -112,6 +112,9 @@ namespace RayTracingCharacters
 		// the frame of the last upload and the total.
 		std::uint32_t faceChecked = 0, faceChanged = 0, faceSynced = 0, faceDeferred = 0;
 		std::uint32_t faceSyncedVertices = 0;
+		// (54r F3) This Update: synced faces whose read failed (no bound: their pixels have no answer), deferred ones given a bound (their read
+		// against what the ray tracer holds); morphing shapes outside the sync checked by their content sample (confirmed / changed).
+		std::uint32_t faceReadFailed = 0, faceBounded = 0, morphChecked = 0, morphConfirmed = 0;
 		float faceReadMs = 0.0f, faceApplyMs = 0.0f;
 		std::uint64_t faceLastSyncFrame = 0, faceSyncedTotal = 0;
 		// Left to the shadow map (totals since the scene was dropped; each distinct shape once).
@@ -407,6 +410,13 @@ namespace RayTracingCharacters
 			bool dynamic = false;       // the engine morphs its vertices (a BSDynamicTriShape: FaceGen head parts)
 			bool morphPending = false;  // a full scan found its vertex sample changed and the refresh has not been made yet
 			bool faceReadOk = false;    // this frame's face read succeeded (faceDirty false then means "equal", not "not read")
+			// (54r F3) The morph's bound this frame (mesh units; SkinDraw::morphBound after the bones' scale): how far any vertex of the rest
+			// positions the Backend was last given lies from the game's now -- 0 confirmed (morphFrame = this frame), a synced face waiting for
+			// the budget: its read against what the ray tracer holds (faceDelta); < 0 unknown (a failed read). Reset every Update.
+			float morphDelta = -1.0f;
+			float faceDelta = -1.0f;       // (54r F3) this frame's read against faceHeld (the read lane; < 0: not comparable)
+			bool faceReadFailed = false;   // (54r F3) a synced face whose read failed this frame (counted by SyncFaces)
+			std::uint8_t morphCheck = 0;   // (54r F3) a morphing shape outside the sync: this frame's content sample against the held one (1 equal, 2 changed)
 			/// (45j) Hair (legacy HairKind != 0).
 			[[nodiscard]] bool Hair() const { return record.legacyHairKind != 0; }
 			/// HDT physics part that is not hair (legacy).

@@ -26,6 +26,12 @@ RWTexture2D<float> Output : register(u0);
 Texture2D<float4> PrevMasks : register(t2);   // RE::RENDER_TARGETS::kRAWINDIRECT_PREVIOUS (MASKS): last frame's
 Texture2D<float2> PrevMotion : register(t3);  // kMOTION_VECTOR: last frame's
 Texture2D<float> PrevDepth : register(t4);    // (53v) a copy of last frame's DepthMask (BodyParams.z)
+// (54r F2) The first-person view's own draws, last frame: kMAIN's depth copied right before it (t5) and right after it (t6). Where they differ,
+// the first-person view (arms, weapon) drew the pixel, and so wrote its masks: a mark there names no character (the view is drawn after the
+// depth copy the trace reads: under it lies the world or an NPC). Null views (not first person last frame, or not the new rules with the
+// character table: RayTracing::PrepareDepthMask): both read 0, no change.
+Texture2D<float> PrevFirstPersonBefore : register(t5);
+Texture2D<float> PrevFirstPersonAfter : register(t6);
 
 cbuffer BodyMarkCB : register(b1)
 {
@@ -46,7 +52,10 @@ uint MarkAt(float2 uv)
 {
 	if (any(uv < 0.0) || any(uv >= 1.0))
 		return 0u;
-	const float2 m = PrevMasks[int2(uv * float2(Size.xy))].xy;
+	const int2 t = int2(uv * float2(Size.xy));
+	if (PrevFirstPersonBefore[t] != PrevFirstPersonAfter[t])
+		return 0u;  // (54r F2) drawn by the first-person view: no character's mark
+	const float2 m = PrevMasks[t].xy;
 	if (BodyParams.w > 0.0)
 		return (m.x > kSkinThreshold || m.y > kSkinMarkMin) ? 1u : (m.y > kActorMarkMin ? 2u : 0u);
 	return (m.x > kSkinThreshold || m.y > kSkinThreshold) ? 1u : 0u;

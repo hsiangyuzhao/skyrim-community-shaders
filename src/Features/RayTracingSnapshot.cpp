@@ -309,6 +309,22 @@ void RayTracing::SnapshotCameraPiece()
 	camera["previousPosAdjust"] = Float4Json(fb.GetCameraPreviousPosAdjust(0));
 	camera["frameParams"] = Float4Json(fb.GetFrameParams());
 	camera["dynamicResolution"] = { Float4Json(fb.GetDynamicResolutionParams1()), Float4Json(fb.GetDynamicResolutionParams2()) };
+	{
+		// (54r F5) The depth prepass's projection (UpscalingCamera::GetDepthCamera, the reconstruction's one source; its viewport depth range
+		// already folded in): the replay reconstructs from these. The fields above stay the world camera's (older readers).
+		const auto depthCamera = UpscalingCamera::GetDepthCamera();
+		const auto& pre = *depthCamera.frameBuffer;
+		json prepass;
+		prepass["fromPrepass"] = depthCamera.fromPrepass;
+		prepass["depthRange"] = { depthCamera.minDepth, depthCamera.maxDepth };
+		prepass["proj"] = MatrixJson(&pre.GetCameraProj(0));
+		prepass["viewProj"] = MatrixJson(&pre.GetCameraViewProj(0));
+		prepass["viewProjUnjittered"] = MatrixJson(&pre.GetCameraViewProjUnjittered(0));
+		prepass["previousViewProjUnjittered"] = MatrixJson(&pre.GetCameraPreviousViewProjUnjittered(0));
+		prepass["viewProjInverse"] = MatrixJson(&pre.GetCameraViewProjInverse(0));
+		prepass["posAdjust"] = Float4Json(pre.GetCameraPosAdjust(0));
+		camera["prepass"] = prepass;
+	}
 	camera["jitter"] = { up.jitter.x, up.jitter.y };
 	camera["matrixLayout"] = "row-major as HLSL row_major (FrameBuffer.hlsli), camera-relative (world minus posAdjust)";
 	json ring = json::array();
@@ -430,7 +446,7 @@ void RayTracing::SnapshotCpuSections(const RayTracingRT::FrameInput* a_input)
 			for (const auto& d : *a_input->skinDraws)
 				draws.push_back(json{ { "shape", d.shape }, { "origin", { d.x, d.y, d.z } }, { "boneOffset", d.boneOffset }, { "alphaInfo", d.alphaInfo }, { "npc", d.npc },
 					{ "owner", d.owner }, { "reuse", d.reuse }, { "group", d.group }, { "partClass", d.partClass },
-					{ "frame", d.frame }, { "poseFrame", d.poseFrame }, { "morphFrame", d.morphFrame }, { "poseBound", d.poseBound } });  // (U1-1) the deformation version
+					{ "frame", d.frame }, { "poseFrame", d.poseFrame }, { "morphFrame", d.morphFrame }, { "poseBound", d.poseBound }, { "morphBound", d.morphBound } });  // (U1-1) the deformation version; (54r F3) the morph's bound
 			json bones = ctx.WriteBlob("characters/frame_bones.bin", a_input->skinBones->data(), a_input->skinBones->size() * sizeof(float));
 			out.Close("characters/frame_bones.bin");
 			out.WriteJson("characters/frame_draws.json", json{ { "draws", draws }, { "bones", bones }, { "boneLayout", "12 floats per bone (3x4 row-major), relative to the draw origin" } });

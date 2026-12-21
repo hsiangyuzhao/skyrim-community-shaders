@@ -1249,13 +1249,27 @@ namespace RayTracingCharacters
 					continue;
 				if (!ReadRestPositions(shape->geometry.get(), shape->vertices, shape->faceRead)) {
 					shape->faceDirty = false;
+					shape->faceReadFailed = true;  // (54r F3) no bound this frame (counted by SyncFaces)
 					continue;
 				}
 				shape->faceReadOk = true;  // (U1-1) read: "not dirty" now means equal to what the ray tracer holds
 				shape->faceDirty = shape->faceHeld.size() != shape->faceRead.size() ||
 				                   std::memcmp(shape->faceHeld.data(), shape->faceRead.data(), shape->faceRead.size() * sizeof(float)) != 0;
+				// (54r F3) How far the game's face is from what the ray tracer holds: the bound of a face that waits for the budget (strict: both
+				// whole copies). Not comparable (nothing held yet, another size): unknown.
+				shape->faceDelta = shape->faceDirty ? RayTracingCharacterCore::PositionsDistanceMax(shape->faceHeld.data(), shape->faceRead.data(), shape->faceHeld.size(),
+				                                          shape->faceRead.size()) :
+				                                      0.0f;
 			}
 			a_actor.faceReadMs = static_cast<double>(Qpc() - faceStart) * QpcMs();
+		}
+		// (54r F3) A morphing shape outside the sync (a far face, a dead one's head, a shape without readable morphs): its content sample, every
+		// frame, against the one the ray tracer's rest positions were taken with: the cheap confirmation that keeps an unchanged one this frame's.
+		for (auto& shape : a_actor.shapes) {
+			shape->morphCheck = 0;
+			if (shape->faceSync || !shape->dynamic || shape->content == 0 || !shape->geometry)
+				continue;
+			shape->morphCheck = ContentHash(shape->geometry.get()) == shape->content ? 1 : 2;
 		}
 		a_actor.readOk = true;
 	}
@@ -1601,8 +1615,13 @@ namespace RayTracingCharacters
 		std::copy_n(out.origin, 3, shape->origin);
 		// (U1-1) Captured now: its bones and its rest positions are this frame's read.
 		shape->poseFrame = shape->morphFrame = static_cast<std::uint32_t>(frame_);
+		shape->morphDelta = 0.0f;  // (54r F3) captured from this frame's positions
 		std::copy_n(out.restBox, 6, shape->restBox);
 		shape->restBoxOk = out.restBoxOk;
+		// (54r F1) Drawn vertices whose weights the trace cannot normalize are not in the shape's weight term: named once per capture.
+		if (out.weightDegenerate != 0)
+			logger::info("[RayTracing] Characters: {} has {} drawn vertices with no usable skin weight (left out of its weight term {:.3g})",
+				shape->geometry ? shape->geometry->name.c_str() : "a shape", out.weightDegenerate, out.weightErr);
 		shape->dynamic = a_geometry && a_geometry->GetType().get() == RE::BSGeometry::Type::kDynamicTriShape;
 		return shape;
 	}
@@ -1643,15 +1662,23 @@ namespace RayTracingCharacters
 			if (vertices > 0 && vertices + shape.vertices > kFaceSyncVertexBudget) {
 				++shape.faceWait;
 				++stats_.faceDeferred;
+				// (54r F3) It waits: the ray tracer holds faceHeld, the game shows faceRead: their largest distance bounds every vertex.
+				shape.morphDelta = shape.faceDelta;
+				stats_.faceBounded += shape.faceDelta >= 0.0f ? 1u : 0u;
 				continue;
 			}
 			if (!a_backend.UpdateSkinRest(shape.handle, shape.faceRead.data(), shape.vertices)) {
 				shape.faceDirty = false;  // not taken (not live / not kept / a value out of range): tried again next frame from a new read
 				shape.faceReadOk = false;  // (U1-1) ... and what the ray tracer holds is not this frame's face
+				shape.morphDelta = shape.faceDelta;  // (54r F3) it still holds faceHeld: the same bound as a face that waits
+				stats_.faceBounded += shape.faceDelta >= 0.0f ? 1u : 0u;
 				continue;
 			}
 			vertices += shape.vertices;
 			shape.faceHeld.swap(shape.faceRead);
+			// (54r F3) Its content sample follows what the ray tracer now holds (a face leaving the sync is then checked against it).
+			if (shape.content != 0 && shape.geometry)
+				shape.content = ContentHash(shape.geometry.get(), shape.samples);
 			shape.faceDirty = false;
 			shape.faceWait = 0;
 			shape.restBoxOk = RayTracingCharacterCore::PositionBox(shape.faceHeld.data(), shape.vertices, 3, shape.restBox);  // (U1-1) the new rest positions' box
@@ -1670,10 +1697,15 @@ namespace RayTracingCharacters
 		stats_.faceSyncedVertices = vertices;
 		// (U1-1) The morph frame of the synced faces: this frame's where this frame's read equals what the ray tracer holds (unchanged, or just
 		// given to it). A face that waits for the budget, was not read, or was not taken keeps the last frame it was.
+		// (54r F3) ... and confirmed: no displacement. A face whose read failed has no bound (no answer at its pixels): counted.
 		for (auto& actor : actors_)
-			for (auto& shape : actor->shapes)
-				if (shape->faceSync && shape->faceReadOk && !shape->faceDirty)
+			for (auto& shape : actor->shapes) {
+				if (shape->faceSync && shape->faceReadOk && !shape->faceDirty) {
 					shape->morphFrame = static_cast<std::uint32_t>(frame_);
+					shape->morphDelta = 0.0f;
+				}
+				stats_.faceReadFailed += shape->faceSync && shape->faceReadFailed ? 1u : 0u;
+			}
 		stats_.faceApplyMs = static_cast<float>(static_cast<double>(Qpc() - start) * QpcMs());
 	}
 
@@ -1841,6 +1873,7 @@ namespace RayTracingCharacters
 		// minus NPCs the 47u skip keeps culled (their BLASes are not refit). A face = a shape whose morphed positions its capture read (Shape::face)
 		// and whose rest copy the backend kept (Update in Place).
 		stats_.faceChecked = stats_.faceChanged = stats_.faceSynced = stats_.faceDeferred = stats_.faceSyncedVertices = 0;
+		stats_.faceReadFailed = stats_.faceBounded = stats_.morphChecked = stats_.morphConfirmed = 0;  // (54r F3)
 		stats_.faceReadMs = stats_.faceApplyMs = 0.0f;
 		for (auto& actor : actors_) {
 			const float d = std::sqrt(eye.GetSquaredDistance(actor->ref->GetPosition()));
@@ -1851,6 +1884,9 @@ namespace RayTracingCharacters
 				shape->faceSync = band && shape->face && shape->vertices > 0 && a_backend.SkinRestKept(shape->handle);
 				shape->faceDirty = false;
 				shape->faceReadOk = false;  // (U1-1) until this frame's read
+				shape->morphDelta = shape->faceDelta = -1.0f;  // (54r F3) until this frame's confirmation or bound
+				shape->faceReadFailed = false;
+				shape->morphCheck = 0;
 				if (!shape->faceSync) {
 					shape->faceWait = 0;
 					if (!shape->faceHeld.empty()) {  // left the band: what it holds is not followed any more
@@ -1933,8 +1969,10 @@ namespace RayTracingCharacters
 						// (U1-1) This full scan's sample against the one the ray tracer's rest positions were captured with: a changed one waits for
 						// its refresh below (the morph frame stays); an equal one of a morphing shape outside the sync is this frame's knowledge of it.
 						shape->morphPending = shape->content != 0 && it->content != shape->content;
-						if (shape->dynamic && shape->content != 0 && !shape->morphPending)
+						if (shape->dynamic && shape->content != 0 && !shape->morphPending) {
 							shape->morphFrame = static_cast<std::uint32_t>(frame_);
+							shape->morphDelta = 0.0f;  // (54r F3)
+						}
 						if (shape->content == 0) {
 							shape->content = it->content;  // captured without a sample (switch turned on later): adopt this one
 							std::copy_n(it->samples, kContentSamples * 3, shape->samples);
@@ -1966,6 +2004,7 @@ namespace RayTracingCharacters
 										// (U1-1) The ray tracer holds this frame's rest positions again.
 										shape->morphPending = false;
 										shape->morphFrame = static_cast<std::uint32_t>(frame_);
+										shape->morphDelta = 0.0f;  // (54r F3)
 										shape->restBoxOk = RayTracingCharacterCore::PositionBox(positions.data(), shape->vertices, 3, shape->restBox);
 										++stats_.refreshInPlace;
 									}
@@ -2109,8 +2148,20 @@ namespace RayTracingCharacters
 				shape->poseBound = -1.0f;  // (U1-1)
 				// (U1-1) The morph of a shape the engine does not morph: the game's unless a changed sample waits for its refresh. (A synced face:
 				// SyncFaces; a morphing shape outside the sync: its full scans.)
-				if (!shape->faceSync && !shape->dynamic && !shape->morphPending)
+				if (!shape->faceSync && !shape->dynamic && !shape->morphPending) {
 					shape->morphFrame = frame32;
+					shape->morphDelta = 0.0f;  // (54r F3)
+				}
+				// (54r F3) A morphing shape outside the sync: this frame's content sample equals the one its rest positions were taken with
+				// (ReadActor): confirmed this frame. A changed one waits for its refresh (the full scans): no bound until then.
+				if (!shape->faceSync && shape->dynamic && shape->morphCheck != 0) {
+					++stats_.morphChecked;
+					if (shape->morphCheck == 1 && !shape->morphPending) {
+						shape->morphFrame = frame32;
+						shape->morphDelta = 0.0f;
+						++stats_.morphConfirmed;
+					}
+				}
 				if (!shape->freshOk)
 					continue;  // not read (captured this frame: read at capture; or a bad read: the last ones)
 				shape->freshOk = false;
@@ -2311,6 +2362,10 @@ namespace RayTracingCharacters
 			shape.poseFrame = a_shape.poseFrame;
 			shape.morphFrame = a_shape.morphFrame;
 			shape.poseBound = a_shape.boundFrame == shape.frame ? a_shape.poseBound : -1.0f;
+			// (54r F3) The morph's bound in skinned units (the held pose's bones scale it); only when the morph is not this frame's.
+			shape.morphBound = a_shape.morphFrame == shape.frame ? 0.0f :
+			                   RayTracingCharacterCore::MorphDisplacementBound(a_shape.morphDelta, a_shape.matrices.data(), a_shape.matrices.size() / 12,
+								   a_shape.restBoxOk ? a_shape.restBox : nullptr);
 			// (R2) The carried group: the hand parts and the items held.
 			shape.carried = splitCarried_ && a_owner != 0 && (a_shape.hand || (!a_shape.skin && UnderHand(a_shape.geometry.get(), a_actor.root.get())));
 			if (shape.carried && shape.drawable && a_shape.hand && std::find(carriedHands_.begin(), carriedHands_.end(), a_owner) == carriedHands_.end())

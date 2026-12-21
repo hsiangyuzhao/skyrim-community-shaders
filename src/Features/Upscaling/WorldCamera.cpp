@@ -3,6 +3,7 @@
 #include "Features/Upscaling.h"
 #include "State.h"
 #include "Utils/Game.h"
+#include "Utils/Batch39Engine.h"  // (54r F5) InDepthPrepass
 
 #include <atomic>
 #include <mutex>
@@ -392,8 +393,91 @@ namespace UpscalingCamera
 		return camera;
 	}
 
+	namespace
+	{
+		// (54r F5) The depth prepass's own upload (GetDepthCamera).
+		globals::FrameBufferCache g_depthUpload{};
+		std::uint32_t g_depthFrame = UINT32_MAX;     // State::frameCount of g_depthUpload
+		std::uint32_t g_depthLookFrame = UINT32_MAX;  // the last frame GetDepthCamera counted
+		DepthCameraStats g_depthStats{};
+		D3D11_VIEWPORT g_depthViewport{};
+		std::uint32_t g_depthLogged = 0;
+
+		/// (54r F5) The prepass viewport's depth range into a copy's projections (HLSL row_major, mul(M, v): the stored depth is
+		/// MinDepth w + (MaxDepth - MinDepth) z): forward matrices' z row, inverse matrices' z and w columns. 0 to 1: nothing.
+		void FoldDepthRange(globals::FrameBuffer& io_fb, float a_min, float a_max)
+		{
+			if (a_min == 0.0f && a_max == 1.0f)
+				return;
+			const float scale = a_max - a_min;
+			if (!(std::abs(scale) > 1e-6f))
+				return;
+			for (DirectX::SimpleMath::Matrix* m : { &io_fb.CameraProj, &io_fb.CameraViewProj, &io_fb.CameraViewProjUnjittered, &io_fb.CameraProjUnjittered })
+				for (int c = 0; c < 4; ++c)
+					m->m[2][c] = a_min * m->m[3][c] + scale * m->m[2][c];
+			for (DirectX::SimpleMath::Matrix* m : { &io_fb.CameraViewProjInverse, &io_fb.CameraProjInverse, &io_fb.CameraProjUnjitteredInverse })
+				for (int r = 0; r < 4; ++r) {
+					const float col2 = m->m[r][2];
+					m->m[r][2] = col2 / scale;
+					m->m[r][3] -= col2 * a_min / scale;
+				}
+		}
+	}
+
+	DepthCamera GetDepthCamera()
+	{
+		DepthCamera camera;
+		const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+		camera.fromPrepass = !REL::Module::IsVR() && g_depthFrame == frame;
+		if (camera.fromPrepass) {
+			camera.frameBuffer = &g_depthUpload;
+			camera.minDepth = g_depthViewport.MinDepth;
+			camera.maxDepth = g_depthViewport.MaxDepth;
+		} else
+			camera.frameBuffer = GetWorldCamera().frameBuffer;
+		if (g_depthLookFrame != frame) {
+			g_depthLookFrame = frame;
+			++(camera.fromPrepass ? g_depthStats.prepassFrames : g_depthStats.fallbackFrames);
+			if (!camera.fromPrepass && g_depthStats.fallbackFrames == 1)
+				logger::warn("[World Camera] (54r F5) frame {}: no depth prepass upload this frame; the depth reconstruction falls back to the world camera (counted)", frame);
+		}
+		return camera;
+	}
+
+	DepthCameraStats GetDepthCameraStats() { return g_depthStats; }
+
 	void NotePerFrameUpload()
 	{
+		// (54r F5) Inside the depth prepass: the last upload there is the reconstruction's projection (never replaced after the prepass).
+		if (globals::state && !REL::Module::IsVR() && Batch39Engine::InDepthPrepass()) {
+			const std::uint32_t frame = globals::state->frameCount;
+			g_depthUpload = globals::game::frameBufferCached;
+			g_depthFrame = frame;
+			UINT viewports = 1;
+			D3D11_VIEWPORT vp{};
+			vp.MaxDepth = 1.0f;
+			if (globals::d3d::context)
+				globals::d3d::context->RSGetViewports(&viewports, &vp);
+			if (viewports == 0) {
+				vp.MinDepth = 0.0f;
+				vp.MaxDepth = 1.0f;
+			}
+			g_depthViewport = vp;
+			g_depthStats.minDepth = vp.MinDepth;
+			g_depthStats.maxDepth = vp.MaxDepth;
+			FoldDepthRange(g_depthUpload.nonVR, vp.MinDepth, vp.MaxDepth);
+			// The in-game evidence: the prepass projection's z row against the world camera's, and the viewport's depth range, in the same frame
+			// (the first frames, then every 3600th).
+			if (g_depthLogged < 3 || frame % 3600u == 0u) {
+				++g_depthLogged;
+				const auto& pre = globals::game::frameBufferCached.nonVR.CameraProj;
+				const auto& wc = g_upload.nonVR.CameraProj;
+				logger::info("[World Camera] (54r F5) frame {}: prepass projection row 2 ({:.9g} {:.9g} {:.9g} {:.9g}), world camera ({}) row 2 ({:.9g} {:.9g} {:.9g} {:.9g}); "
+							 "prepass viewport depth {:.9g} to {:.9g}",
+					frame, pre.m[2][0], pre.m[2][1], pre.m[2][2], pre.m[2][3], g_uploadFrame == frame ? "this frame" : "an earlier frame", wc.m[2][0], wc.m[2][1], wc.m[2][2],
+					wc.m[2][3], vp.MinDepth, vp.MaxDepth);
+			}
+		}
 		if (!globals::state || !globals::features::upscaling.settings.worldCameraSingleSource)
 			return;
 		if (DWORD expected = 0; g_uploadThread.compare_exchange_strong(expected, GetCurrentThreadId())) {

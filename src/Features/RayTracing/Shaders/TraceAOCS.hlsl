@@ -687,12 +687,11 @@ uint2 SwizzledGroup(uint2 a_group)
 					aoHit = h;
 					aoMissed = h.reason == kSurfMissed;
 				}
-				// The view model (R2), as it was: "missed" is the entry's verdict alone (kSurfMissed). (U1-3) It keeps its own handling (a world
-				// pixel against the other actors), not NO ANSWER.
-				const bool viewModel = firstPerson && aoMissed && PointInSphere(P, C.Spheres[0]) && dist < kRoFirstPersonNear;
-				g_aoSurf = RaySurfaceOf(aoHit, RaySurfaceKindOf(aoHit, viewModel), aoHit.position, P, N, depthErr);
+				// (54r F2) No view model rule (as the sun): a pixel without an answer is NO ANSWER, never a world one; the first-person view's marks
+				// are left out where they are made (PrepareCS).
+				g_aoSurf = RaySurfaceOf(aoHit, RaySurfaceKindOf(aoHit, false), aoHit.position, P, N, depthErr);
 				aoNoAnswer = !RaySurfaceValid(g_aoSurf);  // (U1-3) no TMin stands in for the missing surface
-				g_aoCharMask = viewModel ? 0x04u : kCharacterMasks;
+				g_aoCharMask = kCharacterMasks;
 			}
 			[branch] if (g_aoRules && characters && !charTable)
 #else

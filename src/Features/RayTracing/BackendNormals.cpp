@@ -60,6 +60,7 @@ namespace RayTracingRT
 		n.versionInst.clear();  // (U1-1)
 		n.versions.clear();
 		n.versionBoundMax = 0.0f;
+		n.versionWeightMax = 0.0f;  // (54r F1)
 		skinStats_.versionGeometriesLastFrame = skinStats_.versionStaleLastFrame = skinStats_.versionUnboundLastFrame = 0;
 		n.frameRecords = 0;
 		normals_.stats.surfaceGroupsLastFrame = normals_.stats.surfaceGroupsMissingLastFrame = 0;
@@ -96,22 +97,28 @@ namespace RayTracingRT
 	void Backend::NormalsVersion(const SkinVersion& a_version, std::uint32_t a_firstRecord)
 	{
 		// (U1-1) One geometry's version entry (CharacterNormalsLayout.h) and the diagnostics' counts (made with or without the table).
-		const bool current = skinFrame_ != 0 && a_version.poseFrame == skinFrame_ && a_version.morphFrame == skinFrame_;
-		const bool bound = skinFrame_ != 0 && a_version.morphFrame == skinFrame_ && a_version.poseBound >= 0.0f;
+		// (54r F3) Current / bounded: THE rule the shaders read the entry with (Shaders/CharVersionRule.hlsli, included by the layout header);
+		// the bound is the version function's (PublishedVersion: the pose's part plus the morph's).
+		std::uint32_t boundBits = CharacterNormalsLayout::kVersionNoBound;
+		if (a_version.bound >= 0.0f)
+			std::memcpy(&boundBits, &a_version.bound, sizeof(boundBits));
+		const bool current = CHAR_VERSION_CURRENT(a_version.poseFrame, a_version.morphFrame, skinFrame_);
+		const bool bound = CHAR_VERSION_BOUNDED(a_version.poseFrame, a_version.morphFrame, skinFrame_, boundBits);
 		++skinStats_.versionGeometriesLastFrame;
 		skinStats_.versionStaleLastFrame += current ? 0u : 1u;
 		skinStats_.versionUnboundLastFrame += (current || bound) ? 0u : 1u;
-		if (!current && bound)
-			normals_.versionBoundMax = std::max(normals_.versionBoundMax, a_version.poseBound);  // the widest search a reader needs
+		if (bound)
+			normals_.versionBoundMax = std::max(normals_.versionBoundMax, a_version.bound);  // the widest search a reader needs
+		// (54r F1) The weight term as the reader decodes it (rounded up), and the largest of the frame (the readers' search window).
+		const std::uint32_t weightCode = CharacterNormalsLayout::WeightCode(a_version.weightErr);
+		normals_.versionWeightMax = std::max(normals_.versionWeightMax, CharacterNormalsLayout::WeightDecode(weightCode));
 		if (!normals_.wanted)
 			return;
-		std::uint32_t boundBits = CharacterNormalsLayout::kVersionNoBound;
-		if (a_version.poseBound >= 0.0f)
-			std::memcpy(&boundBits, &a_version.poseBound, sizeof(boundBits));
 		normals_.versions.push_back(a_version.poseFrame);
 		normals_.versions.push_back(a_version.morphFrame);
 		normals_.versions.push_back(boundBits);
-		normals_.versions.push_back(a_firstRecord);  // (U1-2) a cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry)
+		// (U1-2) A cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry); (54r F1) the weight code above it.
+		normals_.versions.push_back((a_firstRecord & CHAR_VERSION_RECORD_MASK) | (weightCode << CHAR_WEIGHT_CODE_SHIFT));
 	}
 
 	void Backend::NormalsGroup(const SkinGroupInstance& a_group, const std::vector<SkinDraw>& a_draws)
@@ -180,7 +187,7 @@ namespace RayTracingRT
 				for (std::size_t k = 1; k < n.members.size(); k += 2)
 					n.members[k] = 0;
 				for (std::size_t k = 3; k < n.versions.size(); k += CharacterNormalsLayout::kVersionWords)
-					n.versions[k] = 0;  // (U1-2) ... and every cut-out shape
+					n.versions[k] &= ~CHAR_VERSION_RECORD_MASK;  // (U1-2) ... and every cut-out shape ((54r F1) its weight code stays)
 			} else
 				normals_.stats.surfaceTrianglesLastFrame = surfRecords;
 			const std::uint32_t chars = static_cast<std::uint32_t>(n.inst.size() / 2);
@@ -200,7 +207,9 @@ namespace RayTracingRT
 			std::uint32_t boundMaxBits = 0;
 			std::memcpy(&boundMaxBits, &n.versionBoundMax, sizeof(boundMaxBits));
 			n.table.push_back(boundMaxBits);
-			n.table.push_back(0u);
+			std::uint32_t weightMaxBits = 0;  // (54r F1) the largest weight term published: the readers' search window
+			std::memcpy(&weightMaxBits, &n.versionWeightMax, sizeof(weightMaxBits));
+			n.table.push_back(weightMaxBits);
 			for (std::size_t k = 0; k < n.versionInst.size(); k += 2) {
 				n.table.push_back(versionFirst + n.versionInst[k] * (CharacterNormalsLayout::kVersionWords / 2));
 				n.table.push_back(n.versionInst[k + 1]);

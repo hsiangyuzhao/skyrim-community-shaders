@@ -2250,8 +2250,11 @@ ID3D11ComputeShader* RayTracing::GetShader(winrt::com_ptr<ID3D11ComputeShader>& 
 		// (A2) A depth-normal twin compiles its new-path variant (RT_NEW_PATH, latched at launch, after HR_ONE_RULE as the precompile appends it); the
 		// compile record keeps the getter's own key.
 		A2NewPathDefines(a_path, defines);
-		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
-			NoteShaderCompile(a_path, nullptr, a_name);          // (S3.3) prewarm / loading / menu / visible / diagnostic
+		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0")) {  // (54o) a made object (the game start's precompile) is no compile
+			if (DiagnosticShaderNotReady(a_path, nullptr, defines, a_name))
+				return nullptr;                                    // (54r F4) a diagnostic: a task of the compile queue, not ready yet
+			NoteShaderCompile(a_path, nullptr, a_name);            // (S3.3) prewarm / loading / menu / visible
+		}
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
@@ -2587,8 +2590,11 @@ ID3D11ComputeShader* RayTracing::GetShaderDefined(winrt::com_ptr<ID3D11ComputeSh
 		if (RTHistoryRuleBuild(a_path))
 			defines.emplace_back("HR_ONE_RULE", "");  // (stage C) appended last, as PrecompileAllVariants makes it
 		A2NewPathDefines(a_path, defines);  // (A2) the depth-normal twin's new-path variant (latched at launch); the record keeps a_define
-		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0"))  // (54o) a made object (the game start's precompile) is no compile
-			NoteShaderCompile(a_path, a_define, a_name);        // (S3.3)
+		if (!Util::ShaderObjectMade(a_path, defines, "cs_5_0")) {  // (54o) a made object (the game start's precompile) is no compile
+			if (DiagnosticShaderNotReady(a_path, a_define, defines, a_name))
+				return nullptr;                                    // (54r F4) a diagnostic: a task of the compile queue, not ready yet
+			NoteShaderCompile(a_path, a_define, a_name);           // (S3.3)
+		}
 		a_shader.attach(static_cast<ID3D11ComputeShader*>(Util::CompileShader(a_path, defines, "cs_5_0")));
 		if (!a_shader)
 			logger::error("[RayTracing] Could not compile {}", a_name);
@@ -4105,7 +4111,7 @@ void RayTracing::RunFrame()
 	}
 	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
 
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double camX = camera.x, camY = camera.y, camZ = camera.z;
 	float traceRect[4], coreRect[4];
@@ -4680,7 +4686,7 @@ void RayTracing::RunNoSunFrame(ID3D11ShaderResourceView* a_depth, ID3D11ShaderRe
 	// (47n) Outdoors with Sun Shadows "Off": the point lights (no sun gate: sunStrength 0) and RTAO over the same scene and TLAS, as an
 	// interior frame does it; nothing of the sun is traced, denoised or combined, the engine's mask and Screen Space Shadows stay as the
 	// game made them (LatchFrame / ClaimScreenSpaceShadows leave the cascades and SSS alone while the sun is Off).
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const auto& invViewProj = fb.GetCameraViewProjInverse(0);
 	RayTracingRT::FrameInput input;
 	std::memcpy(input.constants.invViewProj, &invViewProj, sizeof(input.constants.invViewProj));
@@ -6285,6 +6291,103 @@ bool RayTracing::CopyBodyPrevDepth(ID3D11DeviceContext* a_context, std::uint32_t
 	return true;
 }
 
+bool RayTracing::FirstPersonCopy(std::uint32_t a_slot)
+{
+	// (54r F2) kMAIN's depth into fpDepth[a_slot] (made at its size and format; typeless depth formats get their depth-channel view).
+	auto* device = globals::d3d::device;
+	auto* context = globals::d3d::context;
+	auto* source = globals::game::renderer ? globals::game::renderer->GetDepthStencilData().depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture : nullptr;
+	if (!device || !context || !source)
+		return false;
+	D3D11_TEXTURE2D_DESC desc{};
+	source->GetDesc(&desc);
+	if (!fpDepth[a_slot] || desc.Width != fpDepthDesc.Width || desc.Height != fpDepthDesc.Height || desc.Format != fpDepthDesc.Format) {
+		DXGI_FORMAT view = DXGI_FORMAT_UNKNOWN;
+		switch (desc.Format) {
+		case DXGI_FORMAT_R24G8_TYPELESS:
+			view = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+			break;
+		case DXGI_FORMAT_R32G8X24_TYPELESS:
+			view = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+			break;
+		case DXGI_FORMAT_R32_TYPELESS:
+			view = DXGI_FORMAT_R32_FLOAT;
+			break;
+		case DXGI_FORMAT_R16_TYPELESS:
+			view = DXGI_FORMAT_R16_UNORM;
+			break;
+		default:
+			break;
+		}
+		for (std::uint32_t s = 0; s < 2; ++s) {
+			if (fpDepth[s])
+				d3d11Bytes -= std::min<std::uint64_t>(d3d11Bytes, static_cast<std::uint64_t>(fpDepthDesc.Width) * fpDepthDesc.Height * 4);
+			fpDepth[s] = nullptr;
+			fpDepthSRV[s] = nullptr;
+		}
+		fpDepthDesc = {};
+		if (view == DXGI_FORMAT_UNKNOWN || desc.SampleDesc.Count != 1) {
+			static bool warned = false;
+			if (!std::exchange(warned, true))
+				logger::warn("[RayTracing] First-person marks: the main depth's format {} cannot be copied for a view; the first-person view's marks are not left out",
+					static_cast<int>(desc.Format));
+			return false;
+		}
+		D3D11_TEXTURE2D_DESC copyDesc = desc;
+		copyDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		copyDesc.MiscFlags = 0;
+		copyDesc.CPUAccessFlags = 0;
+		copyDesc.Usage = D3D11_USAGE_DEFAULT;
+		copyDesc.MipLevels = 1;
+		copyDesc.ArraySize = 1;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = view;
+		srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Texture2D.MipLevels = 1;
+		for (std::uint32_t s = 0; s < 2; ++s) {
+			winrt::com_ptr<ID3D11Texture2D> texture;
+			winrt::com_ptr<ID3D11ShaderResourceView> srv;
+			if (FAILED(device->CreateTexture2D(&copyDesc, nullptr, texture.put())) || FAILED(device->CreateShaderResourceView(texture.get(), &srvDesc, srv.put()))) {
+				fpDepth[0] = fpDepth[1] = nullptr;
+				fpDepthSRV[0] = fpDepthSRV[1] = nullptr;
+				static bool warned = false;
+				if (!std::exchange(warned, true))
+					logger::warn("[RayTracing] First-person marks: could not create the depth copies ({}x{}); the first-person view's marks are not left out", desc.Width,
+						desc.Height);
+				return false;
+			}
+			Util::SetResourceName(texture.get(), s == 0 ? "RayTracing FirstPerson DepthBefore" : "RayTracing FirstPerson DepthAfter");
+			fpDepth[s] = texture;
+			fpDepthSRV[s] = srv;
+			d3d11Bytes += static_cast<std::uint64_t>(desc.Width) * desc.Height * 4;
+		}
+		fpDepthDesc = desc;
+	}
+	if (!fpDepth[a_slot])
+		return false;
+	context->CopyResource(fpDepth[a_slot].get(), source);
+	return true;
+}
+
+void RayTracing::FirstPersonViewBegin()
+{
+	// (54r F2) Before the engine draws the first-person view: only in first person, with the new rules' character table and its marks.
+	fpDepthBegun = false;
+	auto* camera = RE::PlayerCamera::GetSingleton();
+	if (!loaded || !camera || !camera->IsInFirstPerson() || !NewCharacterTable() || !ActorMarks())
+		return;
+	fpDepthBegun = FirstPersonCopy(0);
+}
+
+void RayTracing::FirstPersonViewEnd()
+{
+	// (54r F2) After it: the second copy; both are next frame's PrepareCS input (t5 / t6), read once.
+	if (!std::exchange(fpDepthBegun, false))
+		return;
+	fpDepthFresh = FirstPersonCopy(1);
+	fpViewsCopied += fpDepthFresh ? 1u : 0u;
+}
+
 bool RayTracing::ActorMarks() const
 {
 	if (!NewRayStart() || skinDraws.empty() || !prepareBodyCS || !globals::game::renderer)
@@ -6399,21 +6502,26 @@ void RayTracing::PrepareDepthMask(ID3D11DeviceContext* a_context, ID3D11ComputeS
 			std::memcpy(&pointInput.constants.params[2], &pointFlags, sizeof(pointFlags));
 		}
 		ID3D11Buffer* cbs[2] = { combineCB->CB(), marking ? bodyMarkCB->CB() : nullptr };
-		ID3D11ShaderResourceView* srvs[5] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
-			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr };  // (53v) t4
+		// (54r F2) Last frame's first-person view (its depth before / after: FirstPersonViewBegin / End), read once, with the new rules' character
+		// table only: the marks it drew are left out (PrepareCS MarkAt). Not first person last frame: null views (both read 0, no change).
+		const bool fpRead = std::exchange(fpDepthFresh, false) && marking && NewCharacterTable() && fpDepthSRV[0] && fpDepthSRV[1];
+		fpViewsRead += fpRead ? 1u : 0u;
+		ID3D11ShaderResourceView* srvs[7] = { a_depth, a_mask, marking ? bodySrvs[0] : nullptr, marking ? bodySrvs[1] : nullptr,
+			marking && bodyPrevValid ? bodyPrevDepthSRV.get() : nullptr,  // (53v) t4
+			fpRead ? fpDepthSRV[0].get() : nullptr, fpRead ? fpDepthSRV[1].get() : nullptr };  // (54r F2) t5 / t6
 		ID3D11UnorderedAccessView* uavs[1] = { backend.DepthMaskUAV() };
 		a_context->CSSetConstantBuffers(0, marking ? 2 : 1, cbs);
-		a_context->CSSetShaderResources(0, marking ? 5 : 2, srvs);
+		a_context->CSSetShaderResources(0, marking ? 7 : 2, srvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, uavs, nullptr);
 		a_context->CSSetShader(shader, nullptr, 0);
 		a_context->Dispatch((a_width + 7) / 8, (a_height + 7) / 8, 1);
 		depthMaskFrame = globals::state->frameCount;  // (53v) DepthMask holds this frame's depth (the next tight mark's previous depth)
 		depthMaskWidth = a_width;
 		depthMaskHeight = a_height;
-		ID3D11ShaderResourceView* nullSrvs[5]{};
+		ID3D11ShaderResourceView* nullSrvs[7]{};
 		ID3D11UnorderedAccessView* nullUavs[1]{};
 		ID3D11Buffer* nullCbs[1]{};
-		a_context->CSSetShaderResources(0, marking ? 5 : 2, nullSrvs);
+		a_context->CSSetShaderResources(0, marking ? 7 : 2, nullSrvs);
 		a_context->CSSetUnorderedAccessViews(0, 1, nullUavs, nullptr);
 		if (marking)
 			a_context->CSSetConstantBuffers(1, 1, nullCbs);
@@ -6514,7 +6622,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 		return false;
 	if (!aoNormalCB)
 		aoNormalCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<AONormalConstants>());
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	AONormalConstants cb{};
 	std::memcpy(cb.InvViewProj, &fb.GetCameraViewProjInverse(0), sizeof(cb.InvViewProj));
@@ -6590,7 +6698,7 @@ bool RayTracing::RunAONormalPrep(ID3D11DeviceContext* a_context, ID3D11ShaderRes
 
 void RayTracing::RememberAONormalFrame(std::uint32_t a_width, std::uint32_t a_height)
 {
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	aoNormalPrev.frame = globals::state->frameCount;
 	aoNormalPrev.width = a_width;
@@ -8313,7 +8421,7 @@ void RayTracing::CapturePointDispatch(const PointDenoiseCB& a_cb, const std::str
 		m["chain_format"] = 2;  // (S3.2) absent = b90edf9c6 and before (the 53w chain: PointDenoiseV2CS [PL_STAB,PL_FILL] + Stab + Fix)
 	}
 	{
-		const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+		const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 		json cam;
 		cam["position_world"] = { pending.camera[0], pending.camera[1], pending.camera[2] };
 		float view[16];
@@ -8574,7 +8682,7 @@ void RayTracing::RecordMotionFrame()
 	auto& r = motionFrames[frame & 1u];
 	if (r.frame == frame && frame != 0)
 		return;
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	static_assert(sizeof(fb.GetCameraViewProjInverse(0)) == sizeof(r.invViewProj));
 	std::memcpy(r.invViewProj, &fb.GetCameraViewProjInverse(0), sizeof(r.invViewProj));
 	std::memcpy(r.viewProjUnjittered, &fb.GetCameraViewProjUnjittered(0), sizeof(r.viewProjUnjittered));
@@ -9911,7 +10019,7 @@ void RayTracing::PrepareReflectionsImpl(RayTracingRT::FrameInput& a_input)
 	reflectRecordCam.width = width;
 	reflectRecordCam.height = height;
 	std::memcpy(reflectRecordCam.invViewProj, a_input.constants.invViewProj, sizeof(reflectRecordCam.invViewProj));
-	std::memcpy(reflectRecordCam.viewProj, &UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProj(0), sizeof(reflectRecordCam.viewProj));
+	std::memcpy(reflectRecordCam.viewProj, &UpscalingCamera::GetDepthCamera().frameBuffer->GetCameraViewProj(0), sizeof(reflectRecordCam.viewProj));  // (54r F5) paired with invViewProj
 	reflectRecordCam.camera[0] = a_input.cameraX;
 	reflectRecordCam.camera[1] = a_input.cameraY;
 	reflectRecordCam.camera[2] = a_input.cameraZ;
@@ -10542,6 +10650,8 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 		float Params[4];
 		float LampBound[4];   // (53k)
 		float LampParams[4];  // (53k)
+		float DepthInvViewProj[16];  // (54r F5) the depth prepass's projection: the pixel's surface from its depth, and the hit's forward projection
+		float DepthViewProj[16];
 	};
 	if (!reflectShadeCB)
 		reflectShadeCB = std::make_unique<ConstantBuffer>(ConstantBufferDesc<ReflectShadeConstants>());
@@ -10576,6 +10686,11 @@ bool RayTracing::ShadeReflections(std::uint32_t a_width, std::uint32_t a_height,
 	ID3D11ShaderResourceView* snowMaskSrv = snowSrvOk ? dynamicSnow.ColdMaskSRV() : nullptr;
 	const bool wetBanks = MatchOn(settings.ReflectionsMatchWetBanks) && globals::features::wetnessEffects.loaded;
 	ReflectShadeConstants cb{};
+	{
+		const auto& depthFb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) never the PerFrame bound at the dispatch
+		std::memcpy(cb.DepthInvViewProj, &depthFb.GetCameraViewProjInverse(0), sizeof(cb.DepthInvViewProj));
+		std::memcpy(cb.DepthViewProj, &depthFb.GetCameraViewProj(0), sizeof(cb.DepthViewProj));
+	}
 	cb.Size[0] = a_width;
 	cb.Size[1] = a_height;
 	cb.Size[2] = globals::state->frameCount;
@@ -10777,7 +10892,7 @@ bool RayTracing::MissMaskValid(std::uint32_t a_width, std::uint32_t a_height, co
 				o_dir[a] = len > 1e-12 ? o_dir[a] / len : 0.0;
 		};
 		float now[16];
-		std::memcpy(now, &UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0), sizeof(now));
+		std::memcpy(now, &UpscalingCamera::GetDepthCamera().frameBuffer->GetCameraViewProjInverse(0), sizeof(now));  // (54r F5)
 		double a[3], b[3];
 		forward(now, a);
 		forward(aoNormalPrev.invViewProj, b);
@@ -10793,7 +10908,7 @@ void RayTracing::ApplyViewHistoryReset()
 {
 	// The legacy rule (53k / 47l), kept for the shadow-mode comparison only: the camera moved more than kAOCutDistance or the centre ray turned
 	// more than 60 degrees since the previous frame. It reset RTAO v2, the miss mask and the one-frame-late reflections, nothing else.
-	const auto& fb = globals::game::frameBufferCached;
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection
 	const float4 cameraPos = fb.GetCameraPosAdjust(0);
 	float m[16];
 	std::memcpy(m, &fb.GetCameraViewProjInverse(0), sizeof(m));
@@ -10886,7 +11001,7 @@ void RayTracing::ReprojectLateRecord()
 		++lateFallbackFrames;
 		return;
 	}
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double delta[3] = { camera.x - prev.camera[0], camera.y - prev.camera[1], camera.z - prev.camera[2] };
 	float invViewProj[16];
@@ -11463,7 +11578,7 @@ void RayTracing::DrawAmbientOcclusionImpl()
 		aoV2Valid = false;
 		aoV2Last = v2;
 	}
-	const auto& fbAO = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fbAO = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 cameraPos = fbAO.GetCameraPosAdjust(0);
 	float forward[3]{};
 	{
@@ -12401,7 +12516,7 @@ void RayTracing::RunInteriorFrame()
 	}
 	scene.Update(backend, overVramBudget ? 0.0f : (blackScreen ? kBlackCaptureBudgetMs : kCaptureBudgetMs), globals::state->frameCount);
 
-	const auto& fb = *UpscalingCamera::GetWorldCamera().frameBuffer;  // (54o) the world camera (UpscalingCamera)
+	const auto& fb = *UpscalingCamera::GetDepthCamera().frameBuffer;  // (54r F5) the depth prepass's projection (reconstruction and its pairs)
 	const float4 camera = fb.GetCameraPosAdjust(0);
 	const double camX = camera.x, camY = camera.y, camZ = camera.z;
 	float world[4];
@@ -12769,7 +12884,7 @@ void RayTracing::WritePointMask(bool a_traced)
 	if (width == 0 || height == 0)
 		return;
 	{
-		const CombineCB c = RayTracingDenoiseCB::FillOverlayOnly(reinterpret_cast<const float*>(&UpscalingCamera::GetWorldCamera().frameBuffer->GetCameraViewProjInverse(0)), width, height,
+		const CombineCB c = RayTracingDenoiseCB::FillOverlayOnly(reinterpret_cast<const float*>(&UpscalingCamera::GetDepthCamera().frameBuffer->GetCameraViewProjInverse(0)), width, height,
 			static_cast<std::uint32_t>(debugView), frameIndex);  // (R9 step 2) pure fill
 		UpdateCombineCB(c);
 	}

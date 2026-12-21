@@ -9,6 +9,7 @@
 #include "Menu.h"
 #include "State.h"
 #include "Utils/RuntimeCompile.h"  // (54o)
+#include "Utils/D3D.h"  // (54r F4) PrecompileShaderVariant / ShaderObjectFailed
 #include "Utils/GpuTimers.h"
 #include "Utils/UI.h"
 
@@ -561,7 +562,7 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 	if (a_path)
 		for (const wchar_t c : Prewarm::FileOfW(a_path))
 			file.push_back(static_cast<char>(c));
-	const bool diagnostic = Prewarm::IsDiagnosticKey(file, a_defines ? std::string_view(a_defines) : std::string_view());
+	const bool diagnostic = IsDiagnosticShader(a_path, a_defines);  // (54r F4) the getters hand a diagnostic to the queue first: not expected here
 	if (diagnostic)
 		Util::RuntimeCompile::MarkNextDiagnostic();
 	if (!diagnostic && Util::RuntimeCompile::ClassifyNow(false) == Util::RuntimeCompile::When::kVisible) {
@@ -569,6 +570,50 @@ void RayTracing::NoteShaderCompile(const wchar_t* a_path, const char* a_defines,
 			logger::warn("[RayTracing] Schedule: {} compiled on a visible frame (F11 open counts; not prewarmed; s33-definitions S33.4; time {} this session)",
 				a_name ? a_name : file.c_str(), n);
 	}
+}
+
+bool RayTracing::IsDiagnosticShader(const wchar_t* a_path, const char* a_defines)
+{
+	std::string file;
+	if (a_path)
+		for (const wchar_t c : Prewarm::FileOfW(a_path))
+			file.push_back(static_cast<char>(c));
+	return Prewarm::IsDiagnosticKey(file, a_defines ? std::string_view(a_defines) : std::string_view());
+}
+
+bool RayTracing::DiagnosticShaderNotReady(const wchar_t* a_path, const char* a_defines, const std::vector<std::pair<const char*, const char*>>& a_list, const char* a_name)
+{
+	// (54r F4) THE entry of the D3D11 diagnostic shaders (OverlayCS's views, RTAOCapturePackCS): a task of the one compile queue, never compiled
+	// on this thread (the render thread: a debug view's first frame used to wait for fxc).
+	if (!IsDiagnosticShader(a_path, a_defines))
+		return false;
+	const std::string name = a_name ? a_name : "a diagnostic shader";
+	if (Util::ShaderObjectFailed(a_path, a_list, "cs_5_0")) {
+		if (diagShaderFailed.insert(name).second)
+			logger::error("[RayTracing] Could not compile {} (diagnostic; compiled in the background): that view stays empty", name);
+		return true;
+	}
+	Util::PrecompileShaderVariant(a_path, a_list, "cs_5_0");  // once per key (made, or already a task: nothing)
+	diagShaderPreparing = name;
+	diagShaderPreparingFrame = globals::state ? globals::state->frameCount : 0u;
+	return true;
+}
+
+std::string RayTracing::DiagnosticsPreparingText() const
+{
+	// (54r F4) The menu's line while a diagnostic is still compiling in the background (its view or count shows nothing yet; the picture and
+	// the production traces are unaffected).
+	std::string s;
+	const std::uint32_t frame = globals::state ? globals::state->frameCount : 0u;
+	if (!diagShaderPreparing.empty() && frame - diagShaderPreparingFrame <= 2u)
+		s = diagShaderPreparing;
+	if (backend.DiagnosticsPreparing())
+		s += std::string(s.empty() ? "" : ", ") + "the ray tracer's diagnostic variants";
+	if (!s.empty())
+		s = "Preparing (compiling in the background; the view stays empty until then): " + s;
+	for (const auto& f : diagShaderFailed)
+		s += std::string(s.empty() ? "" : "; ") + "could not compile " + f;
+	return s;
 }
 
 std::uint32_t RayTracing::MissToLog(const std::string& a_key)
