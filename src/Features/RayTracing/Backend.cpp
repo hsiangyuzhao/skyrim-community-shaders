@@ -943,7 +943,7 @@ namespace RayTracingRT
 		ranges[9].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[9].NumDescriptors = 1;
 		ranges[9].BaseShaderRegister = 10;
-		ranges[9].OffsetInDescriptorsFromTableStart = kDynAONormal - kDynSun;
+		ranges[9].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynSun;  // (U3) the trace tables' own view (StageTraceShadeNormal)
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = 1;
 		ranges[0].BaseShaderRegister = 1;
@@ -1114,6 +1114,8 @@ namespace RayTracingRT
 			nullUav.Format = kRefNormalFormat;
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynSunRefNormal));
 			device_->CreateUnorderedAccessView(nullptr, nullptr, &nullUav, StagingCpu(kDynPointRefNormal));
+			// (U3) The trace tables' shading-normal view (sun t10, point t17): null unless ShadeNormalsRead (StageTraceShadeNormal).
+			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynTraceShadeNormal));
 			// (47i) Point Light Shadows on Water.
 			nullSrv.Format = kPointWaterDistFormat;
 			device_->CreateShaderResourceView(nullptr, &nullSrv, StagingCpu(kDynWater));
@@ -1294,7 +1296,7 @@ namespace RayTracingRT
 		ranges[19].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[19].NumDescriptors = 1;
 		ranges[19].BaseShaderRegister = 17;
-		ranges[19].OffsetInDescriptorsFromTableStart = kDynAONormal - kDynPoint;
+		ranges[19].OffsetInDescriptorsFromTableStart = kDynTraceShadeNormal - kDynPoint;  // (U3) the trace tables' own view (StageTraceShadeNormal)
 		ranges[17].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[17].NumDescriptors = 1;
 		ranges[17].BaseShaderRegister = 15;
@@ -3284,6 +3286,18 @@ namespace RayTracingRT
 		std::uint32_t bits = 0;
 		std::memcpy(&bits, header + 48, sizeof(bits));
 		return (bits & kPointSoftTerm) != 0u ? RefNormalWriter::kPoint : RefNormalWriter::kNone;
+	}
+
+	void Backend::StageTraceShadeNormal(bool a_read)
+	{
+		if (!stagingHeap_)
+			return;
+		D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+		srvDesc.Format = kDepthMaskFormat;
+		srvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		srvDesc.Texture2D.MipLevels = 1;
+		device_->CreateShaderResourceView(a_read ? aoNormal_.resource12.Get() : nullptr, &srvDesc, StagingCpu(kDynTraceShadeNormal));
 	}
 
 	void Backend::StageRefNormal(RefNormalWriter a_writer)
@@ -6738,6 +6752,7 @@ namespace RayTracingRT
 		const bool sunDispatch = a_input.sun || (a_input.charProbe && characterInstances > 0);
 		const RefNormalWriter refWriter = RefNormalWriterOf(a_input, sunDispatch, pointsInTraceList);
 		StageRefNormal(refWriter);
+		StageTraceShadeNormal(shadeNormals);  // (U3-1 / U3-3) the traces see the shading normal only in the switch-off arm (contract E2)
 		refNormalRecorded_ = refWriter != RefNormalWriter::kNone;
 		// (46f) This context's copy of the run-time descriptors (sun, point and RTAO tables).
 		const D3D12_GPU_DESCRIPTOR_HANDLE block = PublishDescriptors(index);
