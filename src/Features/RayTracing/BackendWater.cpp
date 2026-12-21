@@ -130,7 +130,7 @@ namespace RayTracingRT
 			} else {
 				stats_.waterLitPixels = stats_.waterUnanswered = stats_.waterUnansweredPixels = -1;
 			}
-			for (std::size_t i = 0; i < 3; ++i)  // (U2-3) the fog lamps' / water lamps' ray segment counters, per read-back
+			for (std::size_t i = 0; i < Stats::kSegCounters; ++i)  // (U2-3) the fog lamps' / water lamps' ray segment counters, per read-back
 				stats_.segPerFrame[Stats::kSegFog][i] = d(8 + i);
 		}
 		fogCounterPrev_ = words;

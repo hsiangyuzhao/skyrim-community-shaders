@@ -632,7 +632,7 @@ bool ReflectCharacterHit(float3 a_origin, float3 a_dir, float a_tMin, float a_tM
 		while (q.Proceed()) {
 			if (q.CandidateInstanceIndex() == a_recv.x && q.CandidateGeometryIndex() == a_recv.y && q.CandidatePrimitiveIndex() == a_recv.z)
 			{
-				RO_SEG_SELF_HIT();  // (U2-3) counted before the identity filter drops it
+				RO_SEG_SELF_HIT(a_dir);  // (U2-3) counted before the identity filter drops it
 				continue;
 			}
 			q.CommitNonOpaqueTriangleHit();  // the nearest so far (the traversal goes on with the shorter ray)
@@ -1175,6 +1175,6 @@ bool WaterOrigin(int2 p, float3 D, float a_opaqueDist, int a_stride, bool a_fill
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(kReflectNoAnswerWord * 4u, waveNoAnswer, previousNoAnswer);
 	}
-	RO_SEG_COUNTERS_FLUSH(RayCounter, 10u);  // (U2-3) RayCounter words 10 - 12: the ray segment's counters (Backend kReflectSegWord)
+	RO_SEG_COUNTERS_FLUSH(RayCounter, 10u);  // (U2-3) RayCounter words 10 - 14: the ray segment's counters (Backend kReflectSegWord)
 #endif
 }

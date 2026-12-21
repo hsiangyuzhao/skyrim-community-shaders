@@ -1041,7 +1041,7 @@ static const uint kNaFilled = 1u, kNaFallback = 2u;
 #endif
 #if RO_RAY_SEGMENT
 // The counter (Backend sunCounter_, root UAV u3 of every sun dispatch): words 0 pixels without an answer, 1 of them filled, 2 of them fallen back
-// (U1-3, the character variants); (U2-3) 3 - 5 the ray segment's counters (RO_SEG_COUNTERS_FLUSH). Monotonic.
+// (U1-3, the character variants); (U2-3) 3 - 7 the ray segment's counters (RO_SEG_COUNTERS_FLUSH). Monotonic.
 RWByteAddressBuffer SunCounter : register(u3);
 static const uint kSunSegWord = 3u;
 #endif
@@ -1268,6 +1268,8 @@ static const uint kSunSegWord = 3u;
 			[branch] if (charTable)
 			{
 				g_sunSurf = RecvSurface(g_sunRecv, P, N, g_roDepthErr);
+				g_roSegLifted = g_sunRecv.smooth == 1u && any(g_sunRecv.origin != g_surfHit.position);  // (U2-3) a lifted start (the counters' split)
+				g_roSegNg = g_sunSurf.ng;
 				g_roSegArm = true;
 				noAnswer = !RaySurfaceValid(g_sunSurf);
 			}
@@ -1859,6 +1861,8 @@ static const uint kSunSegWord = 3u;
 #	if RO_RAY_SEGMENT
 		DbgSunStore(38u, g_roSegSelf);  // (U2-3) this pixel's receiving-triangle hits and hits behind the light
 		DbgSunStore(39u, g_roSegBehind);
+		DbgSunStore(61u, g_roSegSelfLiftUp);  // ... from a lifted start toward Ng / across its own plane
+		DbgSunStore(62u, g_roSegSelfLiftDown);
 #	endif
 		DbgSunStore(40u, g_sunRecv.code);
 		DbgSunStore(41u, g_sunRecv.smooth | ((flags & kFlagSunOwnBody) != 0u ? 2u : 0u));

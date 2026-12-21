@@ -320,16 +320,34 @@ struct RaySegment
 };
 
 // (U2-3) The counters of the segment (one framework, every pass: each kernel adds them once per wave to its counter buffer, the Backend reads them
-// back with the pass's other words; Diagnostics shows them): [0] a candidate on the receiving triangle itself, counted before the identity filter
-// drops it (RO_SEG_SELF_HIT at each receiving-triangle test of the filters); [1] a blocking hit at or behind the light's point (RaySegCountHit);
-// [2] a segment with an empty interval (in the clearance, or a zero / non-finite direction).
+// back with the pass's other words; Diagnostics shows them). A candidate on the receiving triangle itself, counted before any filter drops a
+// candidate (RO_SEG_SELF_HIT at the head of each receiving-triangle filter), split by its ray's start (contract U2-3 as revised 12-21):
+//   [0] the start is the receiving surface's record point (not lifted): U2's blocking count;
+//   [1] a lifted start (the smooth receiver of the sun and the lamps) with the ray in Ng's upper half (Ng . dir > 0): U3-2's blocking count;
+//   [2] a lifted start with Ng . dir <= 0 (the ray crosses its own plane on the way to the light): diagnostic;
+// [3] a blocking hit at or behind the light's point (RaySegCountHit); [4] a segment with an empty interval (in the clearance, or no valid segment).
 static uint g_roSegSelf = 0u;
+static uint g_roSegSelfLiftUp = 0u;
+static uint g_roSegSelfLiftDown = 0u;
 static uint g_roSegBehind = 0u;
 static uint g_roSegEmpty = 0u;
+// The pixel's receiving surface position is a lifted one (set by the sun and point kernels with their smooth receiver; false elsewhere) and its
+// unit geometric normal to the side it was seen from (the record's Ng: the [1] / [2] split).
+static bool g_roSegLifted = false;
+static float3 g_roSegNg = 0.0;
 // (U2-3) The sample a channel function just made had no valid segment (kRaySegNone): its caller leaves it out of the estimate -- not lit, not
 // blocked, no weight -- and, with no valid sample left at the pixel, writes the channel's no-answer code (B2 of the U2 review: one rule).
 static bool g_roSegVoid = false;
-#	define RO_SEG_SELF_HIT() g_roSegSelf += g_roSegArm ? 1u : 0u
+#	define RO_SEG_SELF_HIT(a_dir)                                                                   \
+		[branch] if (g_roSegArm)                                                                           \
+		{                                                                                                   \
+			if (!g_roSegLifted)                                                                           \
+				g_roSegSelf += 1u;                                                                          \
+			else if (dot(g_roSegNg, (a_dir)) > 0.0)                                                      \
+				g_roSegSelfLiftUp += 1u;                                                                    \
+			else                                                                                          \
+				g_roSegSelfLiftDown += 1u;                                                                  \
+		}
 
 /// The box exit of a beam / aimed fill (the former ExitDistance of the point and fog passes, as a row of the segment).
 float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float a_margin)
@@ -429,23 +447,24 @@ void RaySegCountHit(RaySegment a_g, bool a_blocked, float a_tHit)
 	g_roSegBehind += (a_blocked && a_g.state == kRaySegEmit && a_tHit >= a_g.lampDist) ? 1u : 0u;
 }
 
-/// (U2-3) A kernel's counter words: once per wave, after its rays (a_buf: its counter buffer, a_word: the first of three words).
-#	define RO_SEG_COUNTERS_FLUSH(a_buf, a_word)                                                                    \
-		{                                                                                                         \
-			const uint3 roSegWave = uint3(WaveActiveSum(g_roSegSelf), WaveActiveSum(g_roSegBehind), WaveActiveSum(g_roSegEmpty)); \
-			[branch] if (WaveIsFirstLane() && any(roSegWave != 0u))                                                \
-			{                                                                                                     \
-				uint roSegPrev;                                                                                   \
-				if (roSegWave.x != 0u)                                                                            \
-					a_buf.InterlockedAdd(((a_word) + 0u) * 4u, roSegWave.x, roSegPrev);                           \
-				if (roSegWave.y != 0u)                                                                            \
-					a_buf.InterlockedAdd(((a_word) + 1u) * 4u, roSegWave.y, roSegPrev);                           \
-				if (roSegWave.z != 0u)                                                                            \
-					a_buf.InterlockedAdd(((a_word) + 2u) * 4u, roSegWave.z, roSegPrev);                           \
-			}                                                                                                     \
+/// (U2-3) A kernel's counter words: once per wave, after its rays (a_buf: its counter buffer, a_word: the first of five words, in the order above).
+#	define RO_SEG_COUNTER_ADD(a_buf, a_word, a_value)                                                       \
+		{                                                                                                   \
+			const uint roSegSum = WaveActiveSum(a_value);                                                     \
+			uint roSegPrev;                                                                                   \
+			if (WaveIsFirstLane() && roSegSum != 0u)                                                         \
+				a_buf.InterlockedAdd((a_word) * 4u, roSegSum, roSegPrev);                                   \
+		}
+#	define RO_SEG_COUNTERS_FLUSH(a_buf, a_word)                                                           \
+		{                                                                                                   \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 0u, g_roSegSelf)                                           \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 1u, g_roSegSelfLiftUp)                                     \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 2u, g_roSegSelfLiftDown)                                   \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 3u, g_roSegBehind)                                         \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 4u, g_roSegEmpty)                                          \
 		}
 #else
-#	define RO_SEG_SELF_HIT()
+#	define RO_SEG_SELF_HIT(a_dir)
 #endif
 
 // The flat receiver probe's answer (RayLibFilters.inl RL_F_FLAT_RECEIVER: TraceAOCS ReceiverProbe, TraceReflectCS ReflectReceiverProbe; the passes

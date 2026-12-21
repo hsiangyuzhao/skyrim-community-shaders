@@ -946,6 +946,6 @@ uint2 SwizzledGroup(uint2 a_group)
 		uint previousNoAnswer;
 		RayCounter.InterlockedAdd(4u, waveNoAnswer, previousNoAnswer);
 	}
-	RO_SEG_COUNTERS_FLUSH(RayCounter, 2u);  // (U2-3) RayCounter words 2 - 4: the ray segment's counters (Backend kAoSegWord)
+	RO_SEG_COUNTERS_FLUSH(RayCounter, 2u);  // (U2-3) RayCounter words 2 - 6: the ray segment's counters (Backend kAoSegWord)
 #endif
 }

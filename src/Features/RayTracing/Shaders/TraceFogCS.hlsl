@@ -392,7 +392,7 @@ float ExitDistance(float3 origin, float3 dir)
 	CountAdd(4u, unanswered);
 	CountAdd(5u, unanswered != 0u ? 1u : 0u);
 #if RO_RAY_SEGMENT
-	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 10: the ray segment's counters (Backend kSegFog)
+	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 12: the ray segment's counters (Backend kSegFog)
 #endif
 	if (all(dtid.xy == 0u))
 		FogCount.InterlockedAdd(6u * 4u, 1u);
@@ -571,7 +571,7 @@ float ExitDistance(float3 origin, float3 dir)
 		cellsRest += ids.w == kRestId ? 1u : 0u;
 	}
 #if RO_RAY_SEGMENT
-	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 10: the ray segment's counters (Backend kSegFog)
+	RO_SEG_COUNTERS_FLUSH(FogCount, 8u);  // (U2-3) words 8 - 12: the ray segment's counters (Backend kSegFog)
 #endif
 	[branch] if (rest)  // (R8 telemetry) uniform: the old arm writes nothing
 	{

@@ -559,7 +559,7 @@
 #if RO_RAY_SEGMENT
 		// (U2-3) The receiving card itself, counted before any filter drops a candidate (the carrier's, the identity's).
 		if (q.CandidateInstanceIndex() == recvInst && q.CandidateGeometryIndex() == recvGeom && q.CandidatePrimitiveIndex() == recvPrim)
-			RO_SEG_SELF_HIT();
+			RO_SEG_SELF_HIT(dir);
 #endif
 		if (VisCarrierSkip(key, owner, q.CandidateTriangleRayT(), ownerTMax))
 			continue;
@@ -616,7 +616,7 @@
 #if RO_SURFACE_HIT
 		// (U2-3) The skin receiver's own triangle (the entry's record), counted before the body's filter drops it.
 		if (g_surfHit.valid && q.CandidateInstanceIndex() == g_surfHit.inst && q.CandidateGeometryIndex() == g_surfHit.geom && q.CandidatePrimitiveIndex() == g_surfHit.prim)
-			RO_SEG_SELF_HIT();
+			RO_SEG_SELF_HIT(dir);
 #endif
 		if (own && !VisIsHair(id))
 			continue;  // the body itself (and its other cut-outs): crossed
@@ -672,7 +672,7 @@
 #if RO_RAY_SEGMENT
 		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
 		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			RO_SEG_SELF_HIT();
+			RO_SEG_SELF_HIT(dir);
 #endif
 		[branch] if (g_aoRules)
 		{
@@ -765,7 +765,7 @@
 #if RO_RAY_SEGMENT
 		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate.
 		if (q.CandidateInstanceIndex() == g_roRecvId.x && q.CandidateGeometryIndex() == g_roRecvId.y && q.CandidatePrimitiveIndex() == g_roRecvId.z)
-			RO_SEG_SELF_HIT();
+			RO_SEG_SELF_HIT(dir);
 #endif
 		[branch] if (g_aoRules)
 		{
@@ -1108,7 +1108,7 @@
 #if RO_RAY_SEGMENT
 		// (U2-3) The receiving triangle itself, counted before any filter drops a candidate (the own / other cells of a_which, the identity's).
 		if (own && q.CandidatePrimitiveIndex() == r.prim && q.CandidateGeometryIndex() == r.geom && q.CandidateInstanceIndex() == r.inst)
-			RO_SEG_SELF_HIT();
+			RO_SEG_SELF_HIT(dir);
 #endif
 		if (a_which != 0u && own != (a_which == 1u)) {
 			DBG_CAND(q, kVerdictRejected, kRuleNotOwn);
