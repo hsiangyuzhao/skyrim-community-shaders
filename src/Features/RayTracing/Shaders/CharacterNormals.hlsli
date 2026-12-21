@@ -119,6 +119,17 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 	return first != 0u;
 }
 
+/// (F6-2) The mesh scale s of a character triangle: its surface record's scale word (CharVersionRule.hlsli CHAR_RECORD_SCALE_WORD, the triangle's
+/// longest edge as the record pass skinned it). 0: no record, or no finite positive scale. The one reader of that word.
+float CharRecordScaleAt(uint a_inst, uint a_geom, uint a_prim)
+{
+	uint byte;
+	if (!CharSurfaceRecordAt(a_inst, a_geom, a_prim, byte))
+		return 0.0;
+	const float s = asfloat(CharSurface.Load(byte + 28u));
+	return (isfinite(s) && s > 0.0) ? s : 0.0;
+}
+
 /// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()
 {

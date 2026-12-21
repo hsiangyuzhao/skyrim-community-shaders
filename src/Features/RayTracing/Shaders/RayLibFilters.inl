@@ -1096,6 +1096,9 @@
 #	endif
 	const uint ownKey = RecvIsCharacter(r) ? (r.code & 0xFFFFFFu) : 0u;
 	const bool closest = (a_rules & kVisClosest) != 0u;
+	// (F6) The receiver's own skin near-field rules (Visibility.hlsli SelfSkinReach / SelfSkinRelease): whether they apply, and F6-2's reach.
+	bool selfSkin = false;
+	const float selfReach = ownKey != 0u ? SelfSkinReach(r, selfSkin) : 0.0;
 #else
 #if defined(VIS_SKIN_MAP)
 	SkinMapRayBegin();  // (V1 F1) no own entry met, no own exit held on this ray
@@ -1140,6 +1143,17 @@
 		}
 		const uint id = q.CandidateInstanceID();
 		bool blocks = id == 0u;
+#if RO_SURFACE_HIT
+		// (F6-1 / F6-2) The receiver's own opaque skin: met from its back face (the start lies inside), or nearer than k x s. Segment's arm only.
+		[branch] if (selfSkin && own && blocks)
+		{
+			const uint selfRule = SelfSkinRelease(r, selfReach, q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidateTriangleFrontFace(), t);
+			if (selfRule != kSelfKeep) {
+				DBG_CAND(q, kVerdictRejected, selfRule == kSelfInside ? kRuleInside : kRuleNear);
+				continue;
+			}
+		}
+#endif
 #if defined(VIS_SKIN_MAP)
 		// (54p item 5) Skin Facing From the Normal Map: the receiver's own skin shape within the disagreement's release distance (Visibility.hlsli);
 		// (V1 F1) its exits beyond it held for the epilogue, (V1 F2) its near entries faded.

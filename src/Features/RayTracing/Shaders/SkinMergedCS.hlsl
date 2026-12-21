@@ -18,6 +18,7 @@
 // Surface row (uint4 x 3): (triangles, first record, 0, vertex count), (index block, index offset, output block, output offset), (first group, 0, 0, 0)
 
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeSnorm16: the one decoder of this format
+#include "CharVersionRule.hlsli"  // (F6-2) the surface record's scale word (CHAR_RECORD_SCALE_WORD): one definition for both record passes
 cbuffer MergedConstants : register(b0)
 {
 	uint GroupBase;
@@ -91,7 +92,7 @@ uint OctEncode(float3 n)
 	const uint base = (recordBase + t) * 32u;
 	Surface.Store4(base, uint4(np, OctEncode(g)));
 	Surface.Store4(base + 16u, uint4(f32tof16(e01e02.x) | (f32tof16(e01e02.y) << 16u), f32tof16(e10e12.x) | (f32tof16(e10e12.y) << 16u),
-								   f32tof16(e20e21.x) | (f32tof16(e20e21.y) << 16u), 0u));
+								   f32tof16(e20e21.x) | (f32tof16(e20e21.y) << 16u), CHAR_RECORD_SCALE_WORD(p0, p1, p2)));  // (F6-2) s
 }
 
 #else

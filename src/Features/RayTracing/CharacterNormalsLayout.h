@@ -6,7 +6,8 @@
 // Records (one default-heap raw buffer, rewritten every frame for the merged characters in the TLAS, TLAS order):
 //   kRecordBytes per triangle = uint4 (n0, n1, n2, nf): the corners' skinned vertex normals in index order and the face normal (turned to the
 //   corner normals' side), octahedral snorm16 x 2 each (x low 16 bits, y high); then uint4 (half2 (e01, e02), half2 (e10, e12), half2 (e20, e21),
-//   0) with eij = dot(p_j - p_i, n_i), the corner tangent-plane heights of Hanika's shading-point offset. Positions and normals are in
+//   s) with eij = dot(p_j - p_i, n_i), the corner tangent-plane heights of Hanika's shading-point offset, and (F6-2) s the triangle's longest
+//   edge as float bits (Shaders/CharVersionRule.hlsli CHAR_RECORD_SCALE_WORD; 0 not finite). Positions and normals are in
 //   camera-relative world axes (character instances have identity rotation).
 // Table (per frame and command context, raw upload buffer, uint2 entries):
 //   [0] = (first character TLAS instance, character instance count); then per character instance in TLAS order (first member entry, member

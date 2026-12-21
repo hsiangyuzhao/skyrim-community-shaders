@@ -1283,6 +1283,39 @@ float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_t
 #endif
 }
 
+#if RO_SURFACE_HIT
+// ---- (F6, refout contract "F6 face near-field self-occlusion"; U3-1 amended: one purely geometric near-field rule) The receiver's own skin, in
+// the segment's arm of the character table only (g_roSegArm; the switch-off arm is the old rules', unchanged). It applies to an opaque character
+// receiver (BodyRecvOpaque: its outer side's winding is known) whose geometry is skin (the version entry's skin bit, ShapeClassify
+// IsSkinMaterial at capture) and to a candidate of the same character that is opaque (instance ID 0) and skin. Geometry only: the candidate
+// triangle's winding against the ray, its distance t and the receiving triangle's own mesh scale; no shading normal, no normal map.
+//   F6-1  An own skin triangle met from its back face: the ray's start lies inside the closed skin (a start behind the drawn surface at a
+//         crease, the ray leaving through a neighbour's back face). That hit is ignored and the ray goes on. Contract: "the own back face met
+//         FIRST"; candidates arrive in traversal order, not by distance, so the rule is applied to every own skin back face: on closed skin
+//         any later back face lies behind a front face of the same skin, which either blocks (the verdict and the nearest hit are that
+//         front face's) or is released by F6-2 (then that back face is the first own hit counted, the case the contract ignores).
+//   F6-2  An own skin triangle nearer than k x s (s: the receiving triangle's longest edge, its surface record's scale word; k = kSelfNearK):
+//         the low-poly mesh's own neighbours (eyelid, upper lip, nostril) at the facet scale, released.
+static const float kSelfNearK = 2.0;
+static const uint kSelfKeep = 0u, kSelfInside = 1u, kSelfNear = 2u;
+/// Once per character query: whether the F6 rules apply to this receiver (o_on) and their reach k x s (0: no record scale, F6-2 off).
+float SelfSkinReach(BodyRecv r, out bool o_on)
+{
+	o_on = g_roSegArm && BodyRecvOpaque(r) && CharVersionAt(r.inst, r.geom).skin;
+	return o_on ? kSelfNearK * CharRecordScaleAt(r.inst, r.geom, r.prim) : 0.0;
+}
+/// THE F6 decision for one candidate of the receiver's own character (opaque: instance ID 0): kSelfKeep (not the own skin, or neither rule),
+/// kSelfInside (F6-1) or kSelfNear (F6-2).
+uint SelfSkinRelease(BodyRecv r, float a_reach, uint a_inst, uint a_geom, bool a_frontFace, float a_t)
+{
+	if (!CharVersionAt(a_inst, a_geom).skin)
+		return kSelfKeep;
+	if (a_frontFace != ((r.code & kBodyOuterFront) != 0u))
+		return kSelfInside;
+	return a_t < a_reach ? kSelfNear : kSelfKeep;
+}
+#endif
+
 // The character query (one per shadow ray): every candidate decided by its cell of the character table (spec-r1-r2 section 2.2).
 // a_which: 0 every character, 1 the receiver's own, 2 the others (Direct Fills: the own body is tested toward the lamp, SC65).
 // a_rules: kVisClosest, kVisNearRelease, kVisHairStoch, kTableCutSolid (the sun's variant without RT_ALPHA takes cut-outs as solid).
