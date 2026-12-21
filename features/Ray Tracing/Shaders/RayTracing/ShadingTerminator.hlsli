@@ -8,8 +8,9 @@
 //        record (Visibility.hlsli ReceiverSurfaceAt / ReferenceNormalStore: the smooth surface's Ns with the lifted start, the triangle's Ng with the
 //        flat one), the same normal the traces' horizon decides with -- so G reaches 0 where that horizon turns the light off (Nr . L = 0);
 //   Nsh  this frame's real shading normal, the one the fragment's BRDF uses (with its normal map).
-// It multiplies the direct REFLECTION of the sun and of every point light (diffuse and specular); the transmission terms (skin subsurface
-// transmission, back / soft / rim light, PBR transmission) are independent and never take it. The ray-traced visibility stays the geometry's and the
+// It multiplies the direct REFLECTION of the sun and of every point light: the BRDF's diffuse, coat and specular (Nsh = the normal that BRDF
+// uses), the wet layers' direct specular (the wet film and the wetness specular, each with its own layer normal) and the LOD land blend's
+// direct diffuse; the transmission terms (skin subsurface transmission, back / soft / rim light, PBR transmission) are independent and never take it. The ray-traced visibility stays the geometry's and the
 // materials' transmission alone: V' = V x G, so a geometric visibility of 0 still gives no direct reflection, whatever the normal map says.
 // No reference normal at the pixel (a world surface, a card, a frame without one, the texture unbound: w = 0) or a fragment that is not the traced
 // depth surface (forward fragments, reflections): G = 1. The halves where the term has no meaning: Nsh . L <= 0 (the BRDF's own dark side) 1;

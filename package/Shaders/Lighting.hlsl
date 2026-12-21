@@ -4432,13 +4432,13 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		transmissionColor += dirTransmissionColor;
 		specularColorPBR += dirSpecularColor * !SharedData::InInterior;
 #		if defined(LOD_LAND_BLEND)
-		lodLandDiffuseColor += dirLightColor / Math::PI * saturate(dirLightAngle) * dirLightColorMultiplier * dirDetailShadow * parallaxShadow;
+		lodLandDiffuseColor += rtSunTerm * dirLightColor / Math::PI * saturate(dirLightAngle) * dirLightColorMultiplier * dirDetailShadow * parallaxShadow;
 #		endif
 #		if defined(WETNESS_EFFECTS)
 		if (wetFilmGeneric)
-			wetFilmSpecular += GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, wetFilmRoughness);
+			wetFilmSpecular += RTTerminator::Term(rtRefNormal, wetFilmNormal, DirLightDirection.xyz) * GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, wetFilmRoughness);
 		else if (waterRoughnessSpecular < 1.0 && !wetFilm)
-			specularColorPBR += PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, waterRoughnessSpecular) * wetnessGlossinessSpecular;
+			specularColorPBR += RTTerminator::Term(rtRefNormal, wetnessNormal, DirLightDirection.xyz) * PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, waterRoughnessSpecular) * wetnessGlossinessSpecular;
 #		endif
 	}
 #	elif defined(SKIN) && defined(CS_SKIN)
@@ -4479,7 +4479,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #		if defined(WETNESS_EFFECTS)
 		// (42c) With the film on, the Advanced Skin BRDF above already drew it.
 		if (waterRoughnessSpecular < 1.0 && !wetFilmInSkin && skinRainStrength <= 0.0)
-			specularColorPBR += PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, max(waterRoughnessSpecular, 0.2)) * wetnessGlossinessSpecular;
+			specularColorPBR += RTTerminator::Term(rtRefNormal, wetnessNormal, DirLightDirection.xyz) * PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, DirLightDirection, lightProperties.CoatLightColor, max(waterRoughnessSpecular, 0.2)) * wetnessGlossinessSpecular;
 #		endif
 	} else {
 		dirDetailShadow *= parallaxShadow;
@@ -4501,9 +4501,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(WETNESS_EFFECTS)
 		if (wetFilmGeneric)
-			wetFilmSpecular += GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, dirLightColor * dirDetailShadow, wetFilmRoughness);
+			wetFilmSpecular += RTTerminator::Term(rtRefNormal, wetFilmNormal, DirLightDirection.xyz) * GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, dirLightColor * dirDetailShadow, wetFilmRoughness);
 		else if (waterRoughnessSpecular < 1.0 && !wetFilm)
-			wetnessSpecular += WetnessEffects::GetWetnessSpecular(wetnessNormal, DirLightDirection, viewDirection, dirLightColor * dirDetailShadow, waterRoughnessSpecular);
+			wetnessSpecular += RTTerminator::Term(rtRefNormal, wetnessNormal, DirLightDirection.xyz) * WetnessEffects::GetWetnessSpecular(wetnessNormal, DirLightDirection, viewDirection, dirLightColor * dirDetailShadow, waterRoughnessSpecular);
 #		endif
 	}
 #	else
@@ -4562,9 +4562,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 
 #		if defined(WETNESS_EFFECTS)
 	if (wetFilmGeneric)
-		wetFilmSpecular += GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, dirLightColor * dirDetailShadow, wetFilmRoughness);
+		wetFilmSpecular += RTTerminator::Term(rtRefNormal, wetFilmNormal, DirLightDirection.xyz) * GetWetFilmSpecular(wetFilmNormal, viewDirection, DirLightDirection, dirLightColor * dirDetailShadow, wetFilmRoughness);
 	else if (waterRoughnessSpecular < 1.0 && !wetFilm)
-		wetnessSpecular += WetnessEffects::GetWetnessSpecular(wetnessNormal, DirLightDirection, viewDirection, dirLightColor * dirDetailShadow, waterRoughnessSpecular);
+		wetnessSpecular += RTTerminator::Term(rtRefNormal, wetnessNormal, DirLightDirection.xyz) * WetnessEffects::GetWetnessSpecular(wetnessNormal, DirLightDirection, viewDirection, dirLightColor * dirDetailShadow, waterRoughnessSpecular);
 #		endif
 #	endif
 
@@ -5000,9 +5000,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			specularColorPBR += pointSpecularColor;
 #				if defined(WETNESS_EFFECTS)
 			if (wetFilmGeneric)
-				wetFilmSpecular += GetWetFilmSpecular(wetFilmNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, wetFilmRoughness);
+				wetFilmSpecular += RTTerminator::Term(rtRefNormal, wetFilmNormal, normalizedLightDirection) * GetWetFilmSpecular(wetFilmNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, wetFilmRoughness);
 			else if (waterRoughnessSpecular < 1.0 && !wetFilm)
-				specularColorPBR += PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, waterRoughnessSpecular) * wetnessGlossinessSpecular;
+				specularColorPBR += RTTerminator::Term(rtRefNormal, wetnessNormal, normalizedLightDirection) * PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, waterRoughnessSpecular) * wetnessGlossinessSpecular;
 #				endif
 		}
 #			elif defined(SKIN) && defined(CS_SKIN)
@@ -5038,7 +5038,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 			specularColorPBR += pointSpecularColor;
 #				if defined(WETNESS_EFFECTS)
 			if (waterRoughnessSpecular < 1.0 && !wetFilmInSkin && skinRainStrength <= 0.0)
-				specularColorPBR += PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, max(waterRoughnessSpecular, 0.2)) * wetnessGlossinessSpecular;
+				specularColorPBR += RTTerminator::Term(rtRefNormal, wetnessNormal, normalizedLightDirection) * PBR::GetWetnessDirectLightSpecularInput(wetnessNormal, viewDirection, normalizedLightDirection, lightProperties.CoatLightColor, max(waterRoughnessSpecular, 0.2)) * wetnessGlossinessSpecular;
 #				endif
 		} else {
 			lightColor *= lightShadow;
@@ -5108,11 +5108,11 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 #			if defined(WETNESS_EFFECTS)
 #				if !defined(TRUE_PBR)
 		if (wetFilmGeneric)
-			wetFilmSpecular += GetWetFilmSpecular(wetFilmNormal, viewDirection, normalizedLightDirection, lightColor, wetFilmRoughness);
+			wetFilmSpecular += RTTerminator::Term(rtRefNormal, wetFilmNormal, normalizedLightDirection) * GetWetFilmSpecular(wetFilmNormal, viewDirection, normalizedLightDirection, lightColor, wetFilmRoughness);
 		else
 #				endif
 			if (waterRoughnessSpecular < 1.0 && !wetFilm)
-				wetnessSpecular += WetnessEffects::GetWetnessSpecular(wetnessNormal, normalizedLightDirection, viewDirection, lightColor, waterRoughnessSpecular);
+				wetnessSpecular += RTTerminator::Term(rtRefNormal, wetnessNormal, normalizedLightDirection) * WetnessEffects::GetWetnessSpecular(wetnessNormal, normalizedLightDirection, viewDirection, lightColor, waterRoughnessSpecular);
 #			endif
 		// (A1 item 1) This light's diffuse, if a ray-traced answer shadowed it this frame.
 		if (a1DirectOwner && rtShadow) {
