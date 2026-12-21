@@ -1294,25 +1294,31 @@ float3 ReceiverStart(BodyRecv r, float3 P, float3 N, float a_depthErr, float a_t
 //         FIRST"; candidates arrive in traversal order, not by distance, so the rule is applied to every own skin back face: on closed skin
 //         any later back face lies behind a front face of the same skin, which either blocks (the verdict and the nearest hit are that
 //         front face's) or is released by F6-2 (then that back face is the first own hit counted, the case the contract ignores).
-//   F6-2  An own skin triangle nearer than k x s (s: the receiving triangle's longest edge, its surface record's scale word; k = kSelfNearK):
-//         the low-poly mesh's own neighbours (eyelid, upper lip, nostril) at the facet scale, released.
+//   F6-2  HEAD skin only (main agent ruling 12-22: the receiver AND the candidate are head skin -- skin of the legacy part class head, the
+//         version entry's CHAR_VERSION_HEAD_SKIN_BIT made once at capture; body skin keeps its contact shadows, arm on torso, under the
+//         breasts): an own head skin triangle nearer than k x s (s: the receiving triangle's longest edge, its surface record's scale word;
+//         k = kSelfNearK), the low-poly head's own neighbours (eyelid, upper lip, nostril) at the facet scale, released. F6-1 stays on all
+//         own skin: a ray that starts outside a closed mesh cannot meet its back face first, on the body as on the head.
 static const float kSelfNearK = 2.0;
 static const uint kSelfKeep = 0u, kSelfInside = 1u, kSelfNear = 2u;
-/// Once per character query: whether the F6 rules apply to this receiver (o_on) and their reach k x s (0: no record scale, F6-2 off).
+/// Once per character query: whether the F6 rules apply to this receiver (o_on: F6-1) and F6-2's reach k x s (0: not head skin, or no record
+/// scale: F6-2 off).
 float SelfSkinReach(BodyRecv r, out bool o_on)
 {
-	o_on = g_roSegArm && BodyRecvOpaque(r) && CharVersionAt(r.inst, r.geom).skin;
-	return o_on ? kSelfNearK * CharRecordScaleAt(r.inst, r.geom, r.prim) : 0.0;
+	const CharVersion v = CharVersionAt(r.inst, r.geom);
+	o_on = g_roSegArm && BodyRecvOpaque(r) && v.skin;
+	return (o_on && v.headSkin) ? kSelfNearK * CharRecordScaleAt(r.inst, r.geom, r.prim) : 0.0;
 }
 /// THE F6 decision for one candidate of the receiver's own character (opaque: instance ID 0): kSelfKeep (not the own skin, or neither rule),
 /// kSelfInside (F6-1) or kSelfNear (F6-2).
 uint SelfSkinRelease(BodyRecv r, float a_reach, uint a_inst, uint a_geom, bool a_frontFace, float a_t)
 {
-	if (!CharVersionAt(a_inst, a_geom).skin)
+	const CharVersion v = CharVersionAt(a_inst, a_geom);
+	if (!v.skin)
 		return kSelfKeep;
 	if (a_frontFace != ((r.code & kBodyOuterFront) != 0u))
-		return kSelfInside;
-	return a_t < a_reach ? kSelfNear : kSelfKeep;
+		return kSelfInside;  // F6-1: any own skin
+	return (v.headSkin && a_t < a_reach) ? kSelfNear : kSelfKeep;  // F6-2: head skin to head skin (a_reach is 0 unless the receiver is head skin)
 }
 #endif
 

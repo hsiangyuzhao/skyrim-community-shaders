@@ -181,6 +181,8 @@ namespace RayTracingCharacterCore
 		// (F2-D) The shape is skin: THE skin classification (ShapeClassify.h IsSkinMaterial of the captured material feature, SkinFacts), decided here once;
 		// the version entries carry it to the receiving surface's entry (SurfaceHit kSurfSkin: "is it skin" is the found triangle's).
 		bool skin = false;
+		// (F6-2) The shape is head skin: skin and of the legacy part class head (SkinFacts::partClass == ShapeClassify kPartHead), decided here once.
+		bool headSkin = false;
 	};
 	// (U1-1) PositionBox / PoseDisplacementBound (a reused pose's displacement bound): PoseBound.h, included above.
 	/// Characters::Capture from the vertex data on: positions, indices of the visible partitions, weights, the placement check, normals,

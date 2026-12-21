@@ -331,7 +331,7 @@ namespace RayTracingRT
 			a_w.Pod(a_g->weightDegenerate);
 		}
 		if (skin)
-			a_w.Pod<std::uint8_t>(1);  // (F2-D)
+			a_w.Pod<std::uint8_t>(static_cast<std::uint8_t>(a_g->headSkin ? 3u : 1u));  // (F2-D) (F6-2) bit 1: head skin
 	}
 	void RecPut(RecWriter& a_w, const std::unique_ptr<WindGeometry>& a_g)
 	{
@@ -894,7 +894,11 @@ namespace RayTracingRT
 			g->weightDegenerate = a_r.Pod<std::uint32_t>();
 		}
 		if (tag >= 5)  // (F2-D) the skin bit
-			g->skin = a_r.Pod<std::uint8_t>() != 0;
+		{
+			const std::uint8_t skinByte = a_r.Pod<std::uint8_t>();
+			g->skin = skinByte != 0;
+			g->headSkin = (skinByte & 2u) != 0;  // (F6-2) bit 1 (a stream before it: 0)
+		}
 
 		return g;
 	}
