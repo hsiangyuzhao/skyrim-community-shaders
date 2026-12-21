@@ -86,6 +86,10 @@ namespace RayTracingCharacterCore
 		// The classification's decisions the capture uses (legacy column in S1.1b).
 		bool hair = false;
 		std::uint8_t partClass = 0;
+		// (F6-3) The material's feature (BSShaderMaterial::Feature, kNone 0 when unreadable) as the capture read it (Characters::Capture: the read
+		// its classification made). The skin bit is decided from it at capture, never from the shape's record: the game fills the record's facts
+		// only when the record is completed later (CompleteRecords, on demand).
+		int materialFeature = 0;
 	};
 	struct SkinConfig
 	{
@@ -174,7 +178,7 @@ namespace RayTracingCharacterCore
 		// and the drawn vertices left out of it (positive weight sum <= 1e-6: the trace takes weights[0] = 1, the raster's point is degenerate).
 		float weightErr = 0.0f;
 		std::uint32_t weightDegenerate = 0;
-		// (F2-D) The shape is skin: THE skin classification (ShapeClassify.h IsSkinMaterial of the record's material feature), decided here once;
+		// (F2-D) The shape is skin: THE skin classification (ShapeClassify.h IsSkinMaterial of the captured material feature, SkinFacts), decided here once;
 		// the version entries carry it to the receiving surface's entry (SurfaceHit kSurfSkin: "is it skin" is the found triangle's).
 		bool skin = false;
 	};

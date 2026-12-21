@@ -584,8 +584,9 @@ namespace RayTracingCharacterCore
 		// (54r F1) The weight term goes with the shape (static: its weights never change while it lives).
 		geometry->weightErr = o_out.weightErr;
 		geometry->weightDegenerate = o_out.weightDegenerate;
-		// (F2-D) The skin bit goes with the shape the same way (THE skin classification: ShapeClassify.h IsSkinMaterial).
-		o_out.skin = RayTracingShapeClass::IsSkinMaterial(a_record.materialFeature);
+		// (F2-D) The skin bit goes with the shape the same way (THE skin classification: ShapeClassify.h IsSkinMaterial). (F6-3) Of the material
+		// feature the capture read (SkinFacts): the record's facts are not filled yet while the game captures (pending until CompleteRecords).
+		o_out.skin = RayTracingShapeClass::IsSkinMaterial(f.materialFeature);
 		geometry->skin = o_out.skin;
 
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));

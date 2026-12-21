@@ -1558,6 +1558,7 @@ namespace RayTracingCharacters
 		facts.alphaTested = alphaTested;
 		facts.hair = shape->Hair();
 		facts.partClass = shape->PartClass();
+		facts.materialFeature = classFacts.materialFeature;  // (F6-3) the skin bit's input, read above (the record's own copy is filled at completion)
 		RayTracingCharacterCore::InheritFacts inherit;
 		if (a_inherit) {
 			inherit.present = true;
