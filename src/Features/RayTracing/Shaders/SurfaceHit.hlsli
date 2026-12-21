@@ -57,6 +57,7 @@ struct SurfaceHit
 struct SurfaceProbeNotes
 {
 	float tol;        // (54r F1) the pixel's tolerance (SurfaceTolerance): the diagnostics show it, never compute their own
+	float reach;      // (F2-D) the production search's half width (a drawn surface met within it makes a pixel "missed", not a world one)
 	float nearAny;
 	uint nearInst, nearGeom;
 	uint accepted;
@@ -189,6 +190,7 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	const uint a_mask = a_firstPerson ? kNpcMask : kCharacterMasks;
 	const bool a_marked = a_marksValid && a_px.marks != 0u;
 	o_notes.tol = 0.0;
+	o_notes.reach = 0.0;
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
@@ -203,6 +205,7 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, bool a_marksValid
 	const float wMax = min(CharWeightErrMax(), 0.5);
 	precise float reach = (tol + CharVersionBoundMax() + wMax * dist) / (1.0 - wMax);  // the production search (the diagnostics may search wider)
 	precise float window = max(reach, a_search);
+	o_notes.reach = reach;
 	rays += 1u;
 	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, h, o_notes);
 	[branch] if (!found)

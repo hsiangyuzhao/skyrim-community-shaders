@@ -28,13 +28,14 @@ static const uint kDbgViewNone = 0u, kDbgViewBlockers = 1u, kDbgViewGeometry = 2
 // (U1-2) "Characters: Receiver Match" (the sun trace's debug variants with characters): the per-pixel record of the receiving surface's entry
 // (Visibility.hlsli SurfaceHitAt), searched kDbgRecvSearch to either side of the pixel so that a surface the tolerance refuses is still measured.
 //   x: bits 0 - 3 the part class of the receiving surface (not valid: of the nearest drawn character surface; kPartUnknown none);
-//      bits 4 - 6 why (kSurf*: 0 valid, 1 no character, 2 marked pixel missed, 3 ambiguous, 4 version; 5 = 1 or 2 with a drawn surface within the search);
+//      bits 4 - 6 why: the entry's own reason (kSurf*: 0 valid, 1 a world surface, 2 no answer -- missed --, 3 ambiguous, 4 version; F2-D);
 //      bit 7 skin mark, 8 actor mark, 9 inside a character's bounds (asked), 10 found along the depth normal, 11 has a surface record, 12 version
 //      assumed (a recording before the versions), 13 an older pose accepted by its bound, 14 a drawn surface was met within the search;
 //      bits 15 - 16 the candidates accepted (3 = more);
 //      bits 17 - 19 the FORMER receiver probe's kind at this pixel (kRoRecv*: 0 world, 1 smooth, 2 flat, 3 card, 4 missed, 5 hair) with the sun's
 //      former footprint, bit 20 its triangle is the entry's; bits 21 - 23 and bit 24 the same with the lamps' former footprint;
-//      bit 25 the receiving surface is a cut-out; bits 26 - 31 the tolerance in 1 / 256 units (63 = more).
+//      bit 25 the receiving surface is a cut-out; bits 26 - 31 (F2-D) the production search's window (SurfaceProbeNotes::reach) in quarter
+//      octaves from 1/256, rounded up: reach <= 2^(code / 4 - 8) (0: at most 1/256; 63 = more).
 //   y: float bits of the traced surface's distance from the drawn point along the probe (valid: the receiver's; else the nearest drawn surface's).
 static const uint kDbgViewReceiver = 3u;
 static const float kDbgRecvSearch = 4.0;

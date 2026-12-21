@@ -1215,9 +1215,10 @@ static const uint kSunSegWord = 3u;
 				const bool has = h.reason == kSurfValid || h.reason == kSurfAmbiguous;
 				uint clsFlags;
 				const uint cls = has ? DbgClassOf(h.inst, h.geom, clsFlags) : (met ? DbgClassOf(notes.nearInst, notes.nearGeom, clsFlags) : kPartUnknown);
-				const uint why = (h.reason == kSurfNone || h.reason == kSurfMissed) && met ? 5u : h.reason;
-				// (54r F1) The entry's own tolerance (never computed here): the accepted candidate's acceptance, else the pixel's tolerance.
-				const float tol = has ? h.accept : notes.tol;
+				// (F2-D) The entry's own reason, as production takes it (no merged code): 1 world, 2 no answer.
+				const uint why = h.reason;
+				// (F2-D) The production search's window (SurfaceProbeNotes::reach, never computed here) in quarter octaves from 1/256 (rounded up).
+				const uint reachCode = notes.reach > 0.00390625 ? min(uint(ceil(4.0 * log2(notes.reach * 256.0))), 63u) : 0u;
 				const BodyRecv oldSun = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * C.RenderSize.w * 1.2, marks != 0u, recvRays);
 				const BodyRecv oldLamp = ReceiverAtTableOff(P, V, Nd, dist, recvMask, dist * 2.0 * C.RenderSize.w, marks != 0u, recvRays);
 				const bool sameSun = has && oldSun.smooth != 0u && oldSun.smooth != kRecvMissed && oldSun.inst == h.inst && oldSun.geom == h.geom && oldSun.prim == h.prim;
@@ -1226,7 +1227,7 @@ static const uint kSunSegWord = 3u;
 				            ((h.flags & kSurfRecord) != 0u ? 1u << 11u : 0u) | ((h.flags & kSurfAssumed) != 0u ? 1u << 12u : 0u) | (h.deform > 0.0 ? 1u << 13u : 0u) |
 				            (met ? 1u << 14u : 0u) | (min(notes.accepted, 3u) << 15u) | (min(oldSun.smooth, 7u) << 17u) | (sameSun ? 1u << 20u : 0u) |
 				            (min(oldLamp.smooth, 7u) << 21u) | (sameLamp ? 1u << 24u : 0u) | (has && h.material != 0u ? 1u << 25u : 0u) |
-				            (min(uint(tol * 256.0 + 0.5), 63u) << 26u);
+				            (reachCode << 26u);
 				dbgRecv.y = asuint(has ? h.offset : notes.nearAny);
 			}
 		}

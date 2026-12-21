@@ -155,15 +155,14 @@ bool DbgGeomHit(uint2 p, out uint o_hash)
 			color.rgb = lerp(color.rgb, DbgFamilyColour(family), ((rec.x >> 16u) & 3u) == 1u ? 0.55 : 0.8);  // lit (a released rule): lighter
 	} else if (DbgSize.z == 4u) {
 		// (U1-2) Receiver Match: the receiving surface's entry per pixel (DebugTools.hlsli kDbgViewReceiver): x bit 9 asked, bits 4 - 6 why (0 one
-		// surface, 1 world, 2 a marked pixel missed, 3 more than one, 4 an older pose without a bound, 5 = 1 or 2 with a drawn surface met),
-		// bits 7 - 8 the marks, bit 10 found along the depth normal, bit 13 an older pose accepted by its bound. No colour: a world surface.
+		// surface, 1 world, 2 no answer: a drawn character surface met but none accepted, 3 more than one, 4 an older pose without a bound: the
+		// entry's own reason, F2-D), bit 10 found along the depth normal, bit 13 an older pose accepted by its bound. No colour: a world surface.
 		const uint2 rec = DbgPixel[p];
 		if ((rec.x & 0x200u) != 0u) {
 			const uint why = (rec.x >> 4u) & 7u;
-			const bool marked = ((rec.x >> 7u) & 3u) != 0u;
 			if (why == 0u)
 				color.rgb = lerp(color.rgb, (rec.x & 0x2000u) != 0u ? float3(0.2, 0.4, 1.0) : ((rec.x & 0x400u) != 0u ? float3(0.0, 0.9, 0.9) : float3(0.3, 1.0, 0.3)), 0.3);
-			else if (why == 2u || (why == 5u && marked))
+			else if (why == 2u)
 				color.rgb = lerp(color.rgb, float3(1.0, 0.0, 0.0), 0.85);
 			else if (why == 3u)
 				color.rgb = lerp(color.rgb, float3(1.0, 0.9, 0.0), 0.85);
