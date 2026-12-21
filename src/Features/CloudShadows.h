@@ -84,6 +84,22 @@ public:
 	// ---- (54q-clouddiag) Observation only: per-frame record of the occlusion cube's writers and readers, and a session-only freeze ----
 	/// Session-only (never saved): the cube is neither cleared nor written and the capture window is ignored by the readers.
 	bool diagFreezeOcc = false;
+	/// (54q-cloudfix4, contract "云影拍摄点") One capture-point decision of the GetLOSPosition hook (Hooks.cpp, the one entry).
+	struct CaptureOrigin
+	{
+		uint32_t frame = UINT32_MAX;
+		RE::NiPoint3 eye{};       ///< the camera's eye (world camera; off: the camera node)
+		RE::NiPoint3 dome{};      ///< the sky dome's centre (sky->root->world.translate; the eye when there is no sky root)
+		RE::NiPoint3 returned{};  ///< the capture point the hook returned
+		bool haveDome = false;    ///< a sky root existed
+		bool fromDome = false;    ///< returned = dome (full sky); false = eye fallback
+		float EyeDomeDistance() const { return haveDome ? eye.GetDistance(dome) : 0.0f; }
+	};
+	/** @brief Observation only, called by the GetLOSPosition hook for every reflection update: remembers the capture point it decided. */
+	void DiagNoteCaptureOrigin(const RE::NiPoint3& a_eye, const RE::NiPoint3& a_dome, bool a_haveDome, const RE::NiPoint3& a_returned, bool a_fromDome);
+	CaptureOrigin diagLastOrigin;            ///< the hook's last decision
+	CaptureOrigin diagFaceOriginLast[6] = {};  ///< capture point of the last write of each face (the cube as it is now)
+	static constexpr float kOriginOffsetUnits = 10.0f;  ///< eye-to-dome distance flagged ORIGIN_OFFSET
 	struct DiagFrame
 	{
 		uint32_t frame = UINT32_MAX;
@@ -114,6 +130,9 @@ public:
 		std::string vhReasons;
 		float turnDeg = 0.0f;
 		float movedUnits = 0.0f;
+		// (54q-cloudfix4) Capture point of each face drawn this frame (the GetLOSPosition hook's decision before the face's draw)
+		uint32_t originFaceMask = 0;      ///< faces drawn this frame with a capture point noted in the same frame
+		CaptureOrigin faceOrigin[6] = {};
 	};
 	struct DiagTotals
 	{
@@ -121,6 +140,13 @@ public:
 		uint64_t clearNoDraw = 0, layerChange = 0, timeoutOff = 0, timeoutOn = 0, cuts = 0, srcSwitch = 0, staleFace = 0;
 		uint64_t mainLayersSum = 0, reflDrawSum = 0, reflFrames = 0, exteriorFrames = 0, waterFrames = 0, noCaptureFrames = 0;
 		uint64_t lostLayers = 0, lostFaces = 0, unmatched = 0, currentFrames = 0, clearedNoClouds = 0;
+		// (54q-cloudfix4) capture points, per 300-frame window (reset after each summary)
+		uint64_t originFaces = 0, originFromDome = 0, originFromEye = 0, originOffsetFaces = 0, originNoNote = 0;
+		double originDistSum = 0.0;
+		float originDistMax = 0.0f;
+		float originSpreadMax = 0.0f;     ///< max spread of the 6 faces' capture points (world)
+		float originRelSpreadMax = 0.0f;  ///< max spread of the 6 faces' capture points relative to the dome at their capture
+		float originOffDomeMax = 0.0f;    ///< max distance of a returned point from the dome centre (0 when every face uses the dome)
 		bool truncated = false;
 	};
 	DiagFrame diagCur;

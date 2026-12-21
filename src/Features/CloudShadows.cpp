@@ -205,6 +205,12 @@ void CloudShadows::SkyShaderHacks()
 				diag.reflExterior++;
 			diagFaceWritten[side] = frame;
 			diagFaceSource[side] = exterior ? 2 : 1;
+			// (54q-cloudfix4) the capture point this face was drawn from: the hook's decision of this frame's reflection update
+			if (diagLastOrigin.frame == frame) {
+				diag.originFaceMask |= 1u << side;
+				diag.faceOrigin[side] = diagLastOrigin;
+				diagFaceOriginLast[side] = diagLastOrigin;
+			}
 		}
 	} else {
 		DiagCur().reflNoSide++;
@@ -382,6 +388,18 @@ void CloudShadows::SetupResources()
 
 // ---- (54q-clouddiag) Observation only ----
 
+void CloudShadows::DiagNoteCaptureOrigin(const RE::NiPoint3& a_eye, const RE::NiPoint3& a_dome, bool a_haveDome, const RE::NiPoint3& a_returned, bool a_fromDome)
+{
+	if (!globals::state)
+		return;
+	diagLastOrigin.frame = globals::state->frameCount;
+	diagLastOrigin.eye = a_eye;
+	diagLastOrigin.dome = a_dome;
+	diagLastOrigin.returned = a_returned;
+	diagLastOrigin.haveDome = a_haveDome;
+	diagLastOrigin.fromDome = a_fromDome;
+}
+
 CloudShadows::DiagFrame& CloudShadows::DiagCur()
 {
 	const uint32_t frame = globals::state->frameCount;
@@ -461,6 +479,46 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 		staleFace |= faceAge[i] == kCaptureFramesPerCube + 1;
 	}
 
+	// (54q-cloudfix4) Capture points: eye-to-dome distance of each face drawn this frame, and the spread of the capture points of the
+	// faces that make up the current cube (each face's last write within the capture window): in world units, and relative to the
+	// dome centre at each face's capture (what decides where the clouds land in the cube).
+	float originDistMax = 0.0f, originDistSum = 0.0f;
+	uint32_t originFaces = 0, originNoNote = 0, originFromDome = 0, originFromEye = 0, originOffsetFaces = 0;
+	float originOffDome = 0.0f;
+	for (uint32_t i = 0; i < 6; ++i) {
+		if (!f.reflDrawn[i])
+			continue;
+		if (!((f.originFaceMask >> i) & 1u)) {
+			++originNoNote;
+			continue;
+		}
+		const auto& o = f.faceOrigin[i];
+		const float dist = o.EyeDomeDistance();
+		++originFaces;
+		originDistSum += dist;
+		originDistMax = std::max(originDistMax, dist);
+		originOffDome = std::max(originOffDome, o.haveDome ? o.returned.GetDistance(o.dome) : 0.0f);
+		(o.fromDome ? originFromDome : originFromEye)++;
+		if (dist > kOriginOffsetUnits)
+			++originOffsetFaces;
+	}
+	float originSpread = 0.0f, originRelSpread = 0.0f;
+	uint32_t originCubeFaces = 0;
+	for (uint32_t i = 0; i < 6; ++i) {
+		const auto& a = diagFaceOriginLast[i];
+		if (faceAge[i] > kCaptureFramesPerCube || a.frame == UINT32_MAX)
+			continue;
+		++originCubeFaces;
+		for (uint32_t j = i + 1; j < 6; ++j) {
+			const auto& b = diagFaceOriginLast[j];
+			if (faceAge[j] > kCaptureFramesPerCube || b.frame == UINT32_MAX)
+				continue;
+			originSpread = std::max(originSpread, a.returned.GetDistance(b.returned));
+			originRelSpread = std::max(originRelSpread, (a.returned - a.dome).GetDistance(b.returned - b.dome));
+		}
+	}
+	const bool originOffset = originOffsetFaces != 0;
+
 	std::string flags;
 	auto flag = [&](bool on, const char* name) {
 		if (on) {
@@ -486,6 +544,7 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 	flag(srcSwitch, "SOURCE_SWITCH");
 	flag(staleFace, "FACE_STALE");
 	flag(f.clearedNoClouds, "CLEARED_NO_CLOUDS");
+	flag(originOffset, "ORIGIN_OFFSET");
 	const bool anomaly = !flags.empty();
 	const bool fastTurn = f.turnDeg > kFastTurnDeg;
 	flag(fastTurn, "FAST_TURN");
@@ -508,6 +567,16 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 	t.cuts += cut ? 1 : 0;
 	t.srcSwitch += srcSwitch ? 1 : 0;
 	t.staleFace += staleFace ? 1 : 0;
+	t.originFaces += originFaces;
+	t.originFromDome += originFromDome;
+	t.originFromEye += originFromEye;
+	t.originOffsetFaces += originOffsetFaces;
+	t.originNoNote += originNoNote;
+	t.originDistSum += originDistSum;
+	t.originDistMax = std::max(t.originDistMax, originDistMax);
+	t.originSpreadMax = std::max(t.originSpreadMax, originSpread);
+	t.originRelSpreadMax = std::max(t.originRelSpreadMax, originRelSpread);
+	t.originOffDomeMax = std::max(t.originOffDomeMax, originOffDome);
 	if (anomaly)
 		++t.anomalyFrames;
 	else if (fastTurn)
@@ -521,10 +590,23 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 		if (faces.empty())
 			faces = "-";
 		const char* src = source == 2 ? "exterior" : source == 1 ? "water" : "none";
+		// (54q-cloudfix4) every face drawn this frame: eye, dome centre, their distance, the returned capture point and its source
+		std::string originText;
+		for (uint32_t i = 0; i < 6; ++i) {
+			if (!((f.originFaceMask >> i) & 1u))
+				continue;
+			const auto& o = f.faceOrigin[i];
+			originText += std::format("{}face{} src={} eye=({:.1f},{:.1f},{:.1f}) dome={}({:.1f},{:.1f},{:.1f}) dist={:.1f} ret=({:.1f},{:.1f},{:.1f})",
+				originText.empty() ? "" : "; ", i, o.fromDome ? "sky" : "eye", o.eye.x, o.eye.y, o.eye.z, o.haveDome ? "" : "none", o.dome.x, o.dome.y,
+				o.dome.z, o.EyeDomeDistance(), o.returned.x, o.returned.y, o.returned.z);
+		}
+		if (originText.empty())
+			originText = "-";
 		const std::string line = std::format(
 			"[CloudOccDiag] f={} flags={} | main: layers={} unmatched={} | refl: layers={} unmatched={} faces[{}] exteriorDraws={} noside={} | "
 			"cube: src={} water={} exterior={} fix={} | numLayers={} fullSky={} | window: current={} age={} copied={} bound={} frozen={}{} | "
-			"vh=0x{:X}{} turn={:.1f}deg moved={:.1f} | faceAge[{} {} {} {} {} {}] faceSrc[{} {} {} {} {} {}]",
+			"vh=0x{:X}{} turn={:.1f}deg moved={:.1f} | faceAge[{} {} {} {} {} {}] faceSrc[{} {} {} {} {} {}] | origin: {} distMax={:.1f} distAvg={:.1f} "
+			"offDome={:.1f} cubeSpread={:.1f} cubeRelSpread={:.1f} cubeFaces={} noNote={}",
 			f.frame, flags, f.mainLayers, f.mainUnmatched, f.reflSkyLayers, f.reflUnmatched, faces, f.reflExterior, f.reflNoSide,
 			src, f.waterCube ? 1 : 0, f.exteriorCube ? 1 : 0, ExteriorResultName(f.exteriorResult), f.numLayers, f.fullSky ? 1 : 0,
 			f.windowCurrent ? 1 : 0, f.age == UINT32_MAX ? -1 : static_cast<int64_t>(f.age), f.copied ? 1 : 0,
@@ -534,7 +616,9 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 			static_cast<int64_t>(faceAge[2] == UINT32_MAX ? -1 : faceAge[2]), static_cast<int64_t>(faceAge[3] == UINT32_MAX ? -1 : faceAge[3]),
 			static_cast<int64_t>(faceAge[4] == UINT32_MAX ? -1 : faceAge[4]), static_cast<int64_t>(faceAge[5] == UINT32_MAX ? -1 : faceAge[5]),
 			FaceSourceName(diagFaceSource[0]), FaceSourceName(diagFaceSource[1]), FaceSourceName(diagFaceSource[2]),
-			FaceSourceName(diagFaceSource[3]), FaceSourceName(diagFaceSource[4]), FaceSourceName(diagFaceSource[5]));
+			FaceSourceName(diagFaceSource[3]), FaceSourceName(diagFaceSource[4]), FaceSourceName(diagFaceSource[5]),
+			originText, originDistMax, originFaces ? originDistSum / static_cast<float>(originFaces) : 0.0f, originOffDome, originSpread,
+			originRelSpread, originCubeFaces, originNoNote);
 		if (anomaly) {
 			std::scoped_lock l(diagSummaryLock);
 			diagLastSummary = std::format("f={} {} (main={} refl faces[{}] src={} current={} turn={:.0f}deg)", f.frame, flags, f.mainLayers, faces, src,
@@ -553,10 +637,18 @@ void CloudShadows::DiagSettle(const DiagFrame& f)
 		logger::info(
 			"[CloudOccDiag] summary frames={} anomalyFrames={} fastTurnFrames={} lines={}{} | mainLayers={} reflDraws={} lostLayers={} lostFaces={} unmatched={} | "
 			"reflFrames={} waterFrames={} exteriorFrames={} noCaptureFrames={} currentFrames={} | clearNoDraw={} clearedNoClouds={} layersChanged={} "
-			"timeoutOff={} timeoutRestored={} cuts={} srcSwitch={} faceStale={} | frozen={}",
+			"timeoutOff={} timeoutRestored={} cuts={} srcSwitch={} faceStale={} | frozen={} | origin(last 300): faces={} sky={} eye={} noNote={} "
+			"ORIGIN_OFFSET faces={} distMax={:.1f} distAvg={:.1f} offDomeMax={:.1f} cubeSpreadMax={:.1f} cubeRelSpreadMax={:.1f}",
 			t.frames, t.anomalyFrames, t.fastTurnFrames, t.linesWritten, t.truncated ? " (truncated)" : "", t.mainLayersSum, t.reflDrawSum, t.lostLayers,
 			t.lostFaces, t.unmatched, t.reflFrames, t.waterFrames, t.exteriorFrames, t.noCaptureFrames, t.currentFrames, t.clearNoDraw, t.clearedNoClouds,
-			t.layerChange, t.timeoutOff, t.timeoutOn, t.cuts, t.srcSwitch, t.staleFace, diagFreezeOcc ? 1 : 0);
+			t.layerChange, t.timeoutOff, t.timeoutOn, t.cuts, t.srcSwitch, t.staleFace, diagFreezeOcc ? 1 : 0, t.originFaces, t.originFromDome,
+			t.originFromEye, t.originNoNote, t.originOffsetFaces, t.originDistMax,
+			t.originFaces ? static_cast<float>(t.originDistSum / static_cast<double>(t.originFaces)) : 0.0f, t.originOffDomeMax, t.originSpreadMax,
+			t.originRelSpreadMax);
+		// the capture-point figures are per 300-frame window
+		t.originFaces = t.originFromDome = t.originFromEye = t.originOffsetFaces = t.originNoNote = 0;
+		t.originDistSum = 0.0;
+		t.originDistMax = t.originSpreadMax = t.originRelSpreadMax = t.originOffDomeMax = 0.0f;
 	}
 
 	diagPrevMainLayers = f.mainLayers;
