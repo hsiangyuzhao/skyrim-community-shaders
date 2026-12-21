@@ -1,5 +1,7 @@
 #pragma once
 
+#include "CloudCaptureWindow.h"
+
 // TODO: consider cam height in cloud intersection
 
 struct CloudShadows : Feature
@@ -37,35 +39,27 @@ public:
 	bool overrideSky = false;
 	void SkyShaderHacks();
 
-	// ---- (48n) Capture from the main view (official CS PR #3166, adapted to this single-cubemap version) ----
-	// The game renders the reflection cube (where clouds are captured) only for water with a dynamic cubemap reflection.
-	// With none in range nothing was captured: the cloud shadows froze (or stayed empty after a load). On frames the
-	// reflection pass did not capture, each main-view cloud layer is redrawn into two faces of the occlusion cube with
-	// a CLOUD_SHADOWS_CAPTURE variant of the sky vertex shader (a whole cube every three frames).
-	static constexpr uint32_t kCaptureFacesPerFrame = 2;
+	// ---- (54q-cloudfix3) The occlusion is captured only in the reflection cube pass (official CS #2872, #3331, #3166) ----
+	// The cube renders outdoors every frame, with or without water (WaterReflectionCubemapFix). Each cloud layer of the current
+	// weather drawn into a reflection face also writes the occlusion of that face (fourth render target).
+	static constexpr int kMaxCloudLayers = RE::Clouds::kTotalLayers;
+	/// Faces the reflection cube draws per frame: the engine asks for 2, Batch39Engine::FilterCubemapFaces draws 1 (permanent
+	/// since 44f), so a whole cube takes 6 frames.
+	static constexpr uint32_t kCaptureFacesPerFrame = 1;
 	static constexpr uint32_t kCaptureFramesPerCube = 6 / kCaptureFacesPerFrame;
-	/// The occlusion is bound only while the last capture is at most this many frames old (the reflection pass draws one
-	/// face per frame since batch 39, so a whole cube every 6 frames).
-	static constexpr uint32_t kCaptureMaxAgeFrames = 6;
-	static constexpr UINT kCaptureFaceSlot = 7;  ///< VS cbuffer CloudShadowsCapture in Sky.hlsl
-	uint32_t lastCaptureFrame = 0;
-	uint32_t lastReflectionsCaptureFrame = UINT32_MAX;
-	uint32_t lastViewCaptureFrame = UINT32_MAX;
-	uint32_t viewCaptureFrame = UINT32_MAX;
-	uint32_t viewCaptureFaces[kCaptureFacesPerFrame] = {};
-	uint32_t mapMenuCheckedFrame = UINT32_MAX;
-	bool mapMenuOpen = false;
-	bool viewCapturePending = false;
-	bool viewCaptureShaderMissing = false;
-	RE::BSGeometry* captureGeometry = nullptr;
-	winrt::com_ptr<ID3D11RasterizerState> captureRasterizerState;
-	winrt::com_ptr<ID3D11Buffer> captureFaceCBs[6];
-	/** @brief Redraws the current main-view cloud layer into this frame's capture faces, then restores the bound state. State::Draw. */
-	void CaptureFromViewIfPending();
-	/** @brief Frames since the last capture from either source, or UINT32_MAX before the first. */
-	uint32_t FramesSinceCapture() const;
-	/** @brief (53o) The occlusion copy this frame's draws read (as EarlyPrepass binds it), or null (not loaded, no full sky, a stale capture). */
+	/** @brief (#3331) The occlusion is bound at t25 only while this reports it current. */
+	CloudCaptureWindow captureWindow{ .framesPerCube = kCaptureFramesPerCube };
+	/** @brief (#3166) Set when a face of the occlusion was written since it was last copied for binding. */
+	bool occlusionChanged = true;
+	/** @brief (#2872) Set once the occlusion has been cleared for a weather without cloud layers. */
+	bool occlusionClearedWithoutClouds = false;
+
+	/** @brief (#2872) The index of the current weather's cloud layer this pass draws, or -1 (slots past numLayers can hold a previous weather's geometry). */
+	int FindCloudLayer(RE::BSRenderPass* Pass) const;
+	/** @brief The occlusion copy this frame's draws read, or null (not loaded, no full sky, or the capture window is not current). The one decision every reader uses. */
 	ID3D11ShaderResourceView* ReflectionShadowSRV() const;
+	/** @brief (#3331) The one t25 binding: binds ReflectionShadowSRV() for pixel and compute shaders. */
+	void BindOcclusion();
 
 	std::unique_ptr<Texture2D> texCubemapCloudOcc;
 	std::unique_ptr<Texture2D> texCubemapCloudOccCopy;
@@ -88,27 +82,34 @@ public:
 	void ModifySky(RE::BSRenderPass* Pass);
 
 	// ---- (54q-clouddiag) Observation only: per-frame record of the occlusion cube's writers and readers, and a session-only freeze ----
-	/// Session-only (never saved): neither writer clears or redraws the cube, and the stale-age cutoff of the readers is ignored.
+	/// Session-only (never saved): the cube is neither cleared nor written and the capture window is ignored by the readers.
 	bool diagFreezeOcc = false;
 	struct DiagFrame
 	{
 		uint32_t frame = UINT32_MAX;
-		// main-view path (ModifySky / CaptureFromViewIfPending)
-		uint32_t skyLayers = 0;  ///< SO_CLOUDS passes of the main view that ModifySky saw
-		uint32_t capturedLayers = 0;
-		uint32_t skipReflDone = 0, skipNotWorld = 0, skipMap = 0, pendingOverwritten = 0;
-		uint32_t earlyNoTri = 0, earlyIndex0 = 0, earlyNoIndexBuf = 0, earlyNotSky = 0, earlyNoVS = 0, frozenSkip = 0;
-		uint32_t mainClearedMask = 0;
-		uint32_t mainDrawn[6] = {};
-		// reflection path (SkyShaderHacks)
-		uint32_t reflSkyLayers = 0;
+		// main view (reference only: the main view writes nothing)
+		uint32_t mainLayers = 0;     ///< main-view cloud passes of the current weather (FindCloudLayer >= 0)
+		uint32_t mainUnmatched = 0;  ///< main-view SO_CLOUDS passes not in the current weather's layers
+		// reflection cube (SkyShaderHacks)
+		uint32_t reflSkyLayers = 0;  ///< reflection cloud passes of the current weather
+		uint32_t reflUnmatched = 0;  ///< reflection SO_CLOUDS passes not in the current weather's layers
 		uint32_t reflNoSide = 0;
 		uint32_t reflClearedMask = 0;
-		uint32_t reflDrawn[6] = {};
+		uint32_t reflDrawn[6] = {};    ///< cloud layers drawn into each face this frame
+		uint32_t reflExterior = 0;     ///< of those, drawn while CS's own reflection rendered (WaterReflectionCubemapFix)
+		uint32_t frozenSkip = 0;
+		bool clearedNoClouds = false;  ///< (#2872) cleared this frame for a weather without cloud layers
 		// snapshot at EarlyPrepass
 		bool snapped = false;
+		bool fullSky = false;
+		uint32_t numLayers = 0;  ///< sky->clouds->numLayers
 		uint32_t age = UINT32_MAX;
-		int bound = 0;  ///< 0 not applicable (no full sky), 1 bound, 2 null (stale cutoff)
+		bool windowCurrent = false;
+		bool copied = false;
+		int bound = 0;  ///< 0 not applicable (no full sky), 1 bound, 2 null (capture window not current)
+		uint32_t exteriorResult = 0;  ///< WaterReflectionCubemapFix::ExteriorResult of this frame (0 not checked)
+		bool waterCube = false;       ///< a water reflection rendered the cube this frame
+		bool exteriorCube = false;    ///< CS's own reflection rendered the cube this frame
 		uint32_t vhBits = 0;
 		std::string vhReasons;
 		float turnDeg = 0.0f;
@@ -117,14 +118,16 @@ public:
 	struct DiagTotals
 	{
 		uint64_t frames = 0, anomalyFrames = 0, fastTurnFrames = 0, linesWritten = 0;
-		uint64_t clearNoDraw = 0, layerChange = 0, earlyReturns = 0, timeoutOff = 0, timeoutOn = 0, cuts = 0, srcSwitch = 0, staleFace = 0;
-		uint64_t skyLayersSum = 0, capturedSum = 0, reflFrames = 0, mainFrames = 0, lostLayers = 0;
+		uint64_t clearNoDraw = 0, layerChange = 0, timeoutOff = 0, timeoutOn = 0, cuts = 0, srcSwitch = 0, staleFace = 0;
+		uint64_t mainLayersSum = 0, reflDrawSum = 0, reflFrames = 0, exteriorFrames = 0, waterFrames = 0, noCaptureFrames = 0;
+		uint64_t lostLayers = 0, lostFaces = 0, unmatched = 0, currentFrames = 0, clearedNoClouds = 0;
 		bool truncated = false;
 	};
 	DiagFrame diagCur;
 	DiagTotals diagTotals;
 	uint32_t diagFaceWritten[6] = { UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX };
-	uint32_t diagPrevSkyLayers = UINT32_MAX;
+	int diagFaceSource[6] = {};  ///< 1 water reflection, 2 CS's own reflection (last writer of each face)
+	uint32_t diagPrevMainLayers = UINT32_MAX;
 	int diagPrevSource = -1;
 	int diagPrevBound = 0;
 	float diagPrevFwd[3] = {};
@@ -135,6 +138,26 @@ public:
 	DiagFrame& DiagCur();
 	void DiagBeginFrame();
 	void DiagSettle(const DiagFrame& f);
+	/** @brief Frames since the last face capture, or UINT32_MAX before the first. */
+	uint32_t FramesSinceCapture() const;
+
+	/// (54q-cloudfix2, kept as a diagnostic) Sampled readback of the live occlusion cube: about every kDiagReadbackInterval frames one
+	/// face (in turn) is copied to a staging texture created once in SetupResources, mapped with DO_NOT_WAIT kDiagReadbackDelay or more
+	/// frames later (never blocks), and its mean / max occlusion logged.
+	static constexpr uint32_t kDiagReadbackInterval = 60;
+	static constexpr uint32_t kDiagReadbackDelay = 2;
+	winrt::com_ptr<ID3D11Texture2D> diagReadbackStaging;
+	uint32_t diagReadbackMips = 1;  ///< the cube's mip count (subresource index)
+	uint32_t diagReadbackMip = 0;   ///< the mip the capture writes
+	bool diagReadbackPending = false;
+	uint32_t diagReadbackIssuedFrame = 0;
+	uint32_t diagReadbackLastIssue = UINT32_MAX;
+	uint32_t diagReadbackFace = 0;
+	uint32_t diagReadbackNextFace = 0;
+	int diagReadbackSource = 0;    ///< diagFaceSource of the face when the copy was issued
+	bool diagReadbackCurrent = false;  ///< capture window current when the copy was issued
+	std::string diagReadbackLast;  ///< menu status line (guarded by diagSummaryLock)
+	void DiagReadback();
 
 	virtual void ReflectionsPrepass() override;
 	virtual void EarlyPrepass() override;
@@ -156,4 +179,8 @@ public:
 		}
 	};
 	virtual bool SupportsVR() override { return true; };
+
+private:
+	/** @brief (#2978) Once per frame: ReflectionsPrepass runs before every reflection cube call. */
+	Util::FrameChecker reflectionsPrepassFrame;
 };

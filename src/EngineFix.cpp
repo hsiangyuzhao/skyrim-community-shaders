@@ -2,14 +2,17 @@
 
 #include "EngineFixes/LandscapeSeamsFix.h"
 #include "EngineFixes/ShadowmapCascadeCullingFix.h"
+#include "EngineFixes/WaterReflectionCubemapFix.h"
 
 const std::vector<EngineFix*>& EngineFix::GetOnPostPostLoadFixesList()
 {
 	static ShadowmapCascadeCullingFix shadowmapCascadeCullingFix;
+	static WaterReflectionCubemapFix waterReflectionCubemapFix;  // (54q-cloudfix3) official #3166
 
 	static std::vector<EngineFix*> fixes = {
 		&LandscapeSeamsFix::GetInstance(),
-		&shadowmapCascadeCullingFix
+		&shadowmapCascadeCullingFix,
+		&waterReflectionCubemapFix
 	};
 
 	return fixes;
