@@ -962,6 +962,10 @@ public:
 		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
 		//     keeps its shadow when that surface faces away too. Sun and lamps.
 		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
+		// (contract S, a TEMPORARY A/B: the user picks one in game, the other is deleted) NewRuleCharacterSmoothStart "New Rules: Ray Start: Smooth
+		//   Start on Characters (Temporary A/B)": the sun's and the lamps' rays of an opaque character surface start from its smooth surface (Hanika
+		//   2021, U3-2) instead of the seen point; the side they leave from is the same. Needs Ray Start (R1) and Character Table. Read every frame.
+		bool NewRuleCharacterSmoothStart = false;
 		// (54n D1, reviews\fix54n-d-report.md) NewRuleSoftTerminator "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": a character
 		//   receiver with a horizon (R1: a sample below its smooth tangent plane is dark without a ray) takes the bump-terminator shadowing term of
 		//   Chiang, Li & Burley 2019 between its smooth normal and the G-buffer shading normal (last frame's, reprojected: RTAO's normal prep), so the
@@ -2704,6 +2708,8 @@ private:
 	/// (V1 F2) Null: "Skin Facing: Fade Near Own Bumps" goes with the Skin Facing rule this frame (its switch on, SkinMapWhyNot() null). Else why not.
 	/// The sun takes it off the SIGMA route only (its input is lit / shadowed): RayTracing.cpp kPatternSkinFade.
 	[[nodiscard]] const char* SkinFadeWhyNot() const;
+	/// (contract S) Smooth Start on Characters reaches the sun's and the lamps' traces this frame (the segment's arm only).
+	[[nodiscard]] bool CharacterSmoothStart() const { return settings.NewRuleCharacterSmoothStart && NewRayStart() && NewCharacterTable(); }
 	/// Null: the soft terminator runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
 	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting); off, the former trace-side term (contract
 	/// E2: sun and lamps, the sun not on the SIGMA route).

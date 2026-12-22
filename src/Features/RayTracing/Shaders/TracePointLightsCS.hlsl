@@ -2142,6 +2142,9 @@ uint OpeningProbe(PLSource pr, uint a_i)
 #else
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
 #endif
+#if RO_SURFACE_HIT
+	g_roFix |= (PointFamilyBits() & kFamCharSmooth) != 0u ? kRoFixCharSmooth : 0u;  // (contract S) family bit 19 by name
+#endif
 #if defined(VIS_SKIN_MAP)
 	g_roFix |= (PointFamilyBits() & kFamSkinFade) != 0u ? kRoFixSkinFade : 0u;  // (V1 F2) family bit 18 by name (bit 17 above the shift is kFamOneStart)
 #endif

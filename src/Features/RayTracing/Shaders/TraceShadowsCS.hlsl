@@ -1096,6 +1096,9 @@ static const uint kSunSegWord = 3u;
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
+#if RO_SURFACE_HIT
+	g_roFix |= (patternBits >> 8u) & kRoFixCharSmooth;  // (contract S) bit 14: Smooth Start on Characters (RayTracing.cpp kPatternCharSmooth)
+#endif
 #if defined(VIS_SKIN_MAP)
 	g_roFix |= (patternBits >> 8u) & kRoFixSkinFade;  // (V1 F2) bit 13: Skin Facing: Fade Near Own Bumps (RayTracing.cpp kPatternSkinFade)
 #endif

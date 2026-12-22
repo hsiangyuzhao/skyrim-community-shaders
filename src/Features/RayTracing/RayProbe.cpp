@@ -369,7 +369,7 @@ namespace RayProbe
 				const bool segArm = w.U(L + 56) == 0xFFFFFFFFu;
 				if (segArm) {
 					const std::uint32_t surfSrc = w.U(L + 53) & 3u;
-					const char* srcText = surfSrc == 1u ? "the smooth surface (lifted, Ns)" : (surfSrc == 2u ? "the flat triangle (record point, Ng)" : (surfSrc == 3u ? "the flat triangle without a record (no reference normal)" : "none"));
+					const char* srcText = surfSrc == 1u ? "the smooth surface (Ns)" : (surfSrc == 2u ? "the flat triangle (record point, Ng)" : (surfSrc == 3u ? "the flat triangle without a record (no reference normal)" : "none"));
 					s["receiverSurface"] = { { "source", surfSrc }, { "lift", w.F(L + 54) }, { "referenceNdotL", w.F(L + 52) }, { "referenceNormalWritten", w.U(L + 55) != 0u } };
 					lines.push_back(std::format("    surface (U3): {}, lift {:.4f}; reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}", srcText, w.F(L + 54),
 						w.F(L + 52), w.U(L + 55) != 0u ? "written" : "not written"));
@@ -581,7 +581,7 @@ namespace RayProbe
 						// (U3) The segment's arm: words 45 - 47 the reference normal (its continuous surface's), 58 the surface position's source | 4 the
 						// reference normal written for Lighting | 8, 59 the lift, 60 the reference N.L toward this sun sample.
 						const std::uint32_t f58 = w.U(S + 58), src = f58 & 3u;
-						const char* srcText = src == 1u ? "the smooth surface (lifted, Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not an opaque character receiver)"));
+						const char* srcText = src == 1u ? "the smooth surface (Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not an opaque character receiver)"));
 						sun["receiverSurface"] = { { "source", src }, { "lift", w.F(S + 59) }, { "referenceNormal", Vec(ns) }, { "referenceNdotL", w.F(S + 60) },
 							{ "referenceNormalWritten", (f58 & 4u) != 0u } };
 						if (src != 0u)

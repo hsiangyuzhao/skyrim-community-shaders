@@ -1128,7 +1128,7 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 	// reference normal by its error bound, SurfaceHit.hlsli RaySurfaceOf). (U3-2) It and r.ns, the reference normal (0: none), are the ONE continuous
 	// surface of the record (SurfaceHit.hlsli ReceiverSurfaceAt).
 	r.smooth = (h.flags & kSurfSmooth) != 0u ? kRoRecvSmooth : kRoRecvFlat;
-	r.origin = h.position + h.lift;
+	r.origin = h.position + ((g_roFix & kRoFixCharSmooth) != 0u ? h.lift : float3(0.0, 0.0, 0.0));  // (contract S) the lift: a temporary A/B, default off
 	r.ns = h.ref;
 	return r;
 }

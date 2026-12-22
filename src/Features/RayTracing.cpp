@@ -76,6 +76,7 @@ namespace
 	constexpr std::uint32_t kPatternSoftTerm = 2048u;  // (54n D1) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSoftTerm << 8 (Backend::ShadeNormalsRead)
 	constexpr std::uint32_t kPatternSkinMap = 4096u;   // (54p item 5) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSkinMap << 8 (Backend::ShadeNormalsRead)
 	constexpr std::uint32_t kPatternSkinFade = 8192u;  // (V1 F2) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixSkinFade << 8 (not on the SIGMA route)
+	constexpr std::uint32_t kPatternCharSmooth = 16384u;  // (contract S) TraceShadowsCS Extra.w: RayOrigin.hlsli kRoFixCharSmooth << 8
 	constexpr std::uint32_t kFlagSpatial = 512u, kFlagDenoiseHalf = 1024u, kFlagSigma = 2048u, kFlagFalloffDenoise = 4096u;  // Common.hlsli
 	constexpr std::uint32_t kCombineFlagUniformTiles = 8192u;  // (47r) Common.hlsli kFlagUniformTiles: CombineCS fast path (t6 = the denoiser's tiles)
 	// (47y) Common.hlsli: CombineCS motion-vector history candidate (t7 = the motion vectors), CombineCS no-history smoothing, DenoiseSpatialCS
@@ -4315,7 +4316,7 @@ void RayTracing::RunFrame()
 	input.constants.extra[2] = quality.falloffEnd;
 	const std::uint32_t patternBits = (tracePattern & 3u) | ((farPattern & 3u) << 2) | (quality.npcReduced ? kPatternNpcReduced : 0u) |
 	                                  (NewRayStart() && settings.NewRuleOwnSheet ? kPatternRoSheet : 0u) | (NewRayStart() && settings.NewRuleTrustTriangle ? kPatternRoTrust : 0u) |
-	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) |
+	                                  (NewRayStart() && settings.NewRuleSmoothWorld ? kPatternRoSmooth : 0u) | (CharacterSmoothStart() ? kPatternCharSmooth : 0u) |
 	                                  // (fix54m); (54n D1) the switch-off arm's trace-side term: not on the SIGMA route (its penumbra input is lit / shadowed). (U3-3) In
 	                                  // the segment's arm (Character Table on) the bit asks for the reference normal of Lighting's term: every route.
 	                                  (SoftTerminatorWhyNot() == nullptr && (NewCharacterTable() || !sigmaMode) ? kPatternSoftTerm : 0u) |
@@ -7449,6 +7450,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		if (NewRayStart())  // (fix54m) the R1 world-receiver fixes of the point kernel
 			bits |= (settings.NewRuleOwnSheet ? RayTracingFamilies::kFamRoSheet : 0u) | (settings.NewRuleTrustTriangle ? RayTracingFamilies::kFamRoTrust : 0u) |
 			        (settings.NewRuleSmoothWorld ? RayTracingFamilies::kFamRoSmooth : 0u) |
+			        (CharacterSmoothStart() ? RayTracingFamilies::kFamCharSmooth : 0u) |  // (contract S)
 			        (SoftTerminatorWhyNot() == nullptr ? RayTracingFamilies::kFamSoftTerm : 0u) |  // (fix54m F4); (54n D1)
 			        (settings.NewRuleOneStart ? RayTracingFamilies::kFamOneStart : 0u) |      // (A2) One Start in Every Pass
 			        (SkinMapSend() ? RayTracingFamilies::kFamSkinMap : 0u) |  // (54p item 5)
