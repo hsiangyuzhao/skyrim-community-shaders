@@ -16,9 +16,6 @@
 
 #include "Common/SharedData.hlsli"
 #include "Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
-#if defined(RT_OWN_LAYER)
-#	include "Common/SurfaceIdentity.hlsli"  // (contract S3) whose surface a pixel shows
-#endif
 
 namespace RTPointShadows
 {
@@ -207,81 +204,6 @@ namespace RTPointShadows
 		return found;
 	}
 
-#if defined(RT_OWN_LAYER)
-	// (contract S3) A character's own blended and alpha-tested garment is drawn after the depth the shadow rays start from: its fragment borrows the answer
-	// of a depth surface. Where that surface is the wearer's own, its rays crossed the garment and multiplied their light by 1 - strength x coverage
-	// (src Visibility.hlsli VisClothBlocks); the light that reaches the fragment is the borrowed one without that factor, at most 1. Any other
-	// answer -- another character's or the world's surface, the engine's shadow map, an unshadowed remainder -- never had it and stays as it is.
-	// WithoutOwnLayer is THE only division, and it asks first whose surface the answer's pixel shows (Common/SurfaceIdentity.hlsli: the word the
-	// receiving surface's entry made this frame, which a filled pixel shares with its donor); no distance or depth takes part. The sun (Lighting:
-	// SunWithoutOwnLayer) and the lamps (SlotVisibility: LampWithoutOwnLayer, for every slot, the remainder and each of the five points) pass it
-	// their ray-traced part alone. Lighting defines RT_OWN_LAYER for its forward alpha-tested permutations that can be such a garment.
-	// Bound together by RayTracing::BindOwnLayer on frames that traced such a garment, else unbound: they read 0, nothing is taken off.
-	Texture2D<uint> LayerSurface : register(t68);        // the surface identity of the depth buffer's pixels
-	StructuredBuffer<uint4> LayerTable : register(t69);  // OwnLayer.h: [0] this frame's strengths; [source + 1] that lamp's position, carrier and strength
-	static const uint kLayerKeyMask = 0x1FFFu;     // OwnLayer.h: the wearer's / the carrier's key
-	static const uint kLayerSun = 1u << 13u;       // the draw: every sun ray of its wearer's surfaces met it
-	static const uint kLayerCarried = 1u << 14u;   // the draw: a hand part or a held item (the wearer's carried group)
-	static const uint kLayerHeld = 1u << 13u;      // the lamp: held in its carrier's hand (Visibility.hlsli kCarriedHand)
-	static uint g_layer = 0u;                      // this draw's word (0: no such garment)
-	static float g_layerAlpha = 0.0;
-	static float3 g_layerPosition = 0.0;           // the fragment, camera-relative
-
-	void OwnLayerBegin(uint a_extraDescriptor, float a_alpha, float3 a_position)
-	{
-		g_layer = a_extraDescriptor >> 17u;  // State::ExtraShaderDescriptors::OwnLayer
-		g_layerAlpha = saturate(a_alpha);
-		g_layerPosition = a_position;
-	}
-	/// The ray-traced visibility a_visibility of pixel a_pixel without this layer's share. a_strength: the layer's strength in those rays (0: they did
-	/// not take its coverage). An opaque share (transmittance 0) leaves nothing to divide: the answer stays.
-	float WithoutOwnLayer(float a_visibility, int3 a_pixel, float a_strength)
-	{
-		float visibility = a_visibility;
-		[branch] if (a_strength > 0.0 && SurfIdOfCharacter(LayerSurface.Load(a_pixel), g_layer & kLayerKeyMask))
-		{
-			const float t = 1.0 - a_strength * g_layerAlpha;
-			visibility = t > 0.0 ? min(a_visibility / t, 1.0) : a_visibility;
-		}
-		return visibility;
-	}
-	/// A lamp's answer (a_source: its source + 1). The rays toward a lamp the wearer carries skip the wearer's hand and held item (a lamp held in the
-	/// hand) or all of the wearer within the carrier clearance of the lamp (any other): Visibility.hlsli VisCarrierSkip; a layer they skipped has no share.
-	/// A source below full strength (fading, the distance band) leaves 1 - S of its light unshadowed (TracePointLightsCS SourceStrength): only the
-	/// rest is the rays'. (Where a blocker near the lamp kept its full shadow this takes off less than the share, never more.)
-	float LampWithoutOwnLayer(float a_visibility, uint a_source, int3 a_pixel)
-	{
-		float visibility = a_visibility;
-		[branch] if (g_layer != 0u)
-		{
-			const uint4 frame = LayerTable[0];
-			const uint4 lamp = LayerTable[a_source];
-			const bool carrier = ((lamp.w ^ g_layer) & kLayerKeyMask) == 0u;
-			const bool skipped = carrier && ((lamp.w & kLayerHeld) != 0u ? (g_layer & kLayerCarried) != 0u : distance(asfloat(lamp.xyz), g_layerPosition) <= asfloat(frame.z));
-			const float strength = 1.0 - float(lamp.w >> 24u) / 255.0;
-			const float traced = strength > 0.0 ? 1.0 - (1.0 - a_visibility) / strength : 0.0;
-			[branch] if (!skipped && traced > 0.0)
-			{
-				visibility = 1.0 - strength * (1.0 - WithoutOwnLayer(traced, a_pixel, asfloat(frame.y)));
-			}
-		}
-		return visibility;
-	}
-	/// The sun's screen mask at pixel a_pixel (a_mask: as sampled). CombineCS wrote lerp(E, min(E, rt), w) -- E the engine's own mask -- and its parts
-	/// beside it (LightLimitFix::A1SunFallback): the same with rt without the layer's share. Only while Ray Tracing wrote this frame's mask.
-	float SunWithoutOwnLayer(float a_mask, int3 a_pixel)
-	{
-		float mask = a_mask;
-		[branch] if ((g_layer & kLayerSun) != 0u)
-		{
-			const float4 parts = LightLimitFix::A1SunFallback.Load(a_pixel);
-			const float rt = WithoutOwnLayer(parts.z, a_pixel, asfloat(LayerTable[0].x));
-			mask = rt != parts.z ? lerp(parts.y, min(parts.y, rt), parts.w) : a_mask;
-		}
-		return mask;
-	}
-#endif
-
 	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
 	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
 	{
@@ -304,9 +226,6 @@ namespace RTPointShadows
 			other = rem.x;
 		}
 		o_visibility = match.x ? a_visibility.x : (match.y ? a_visibility.y : (match.z ? a_visibility.z : (match.w ? a_visibility.w : other)));
-#if defined(RT_OWN_LAYER)
-		o_visibility = LampWithoutOwnLayer(o_visibility, a_source, a_pixel);  // (contract S3)
-#endif
 		return traced;
 	}
 

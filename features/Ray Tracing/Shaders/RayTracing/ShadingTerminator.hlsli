@@ -4,8 +4,9 @@
 // (U3-3, refout contract "character RT shadow" U3) THE terminator correction of the direct light, in Lighting's shading stage only (Lighting.hlsl
 // includes this with RT_POINT_SHADOWS and LIGHT_LIMIT_FIX). Chiang, Li & Burley 2019 ("Taming the Shadow Terminator", SIGGRAPH Talks; Cycles
 // bump_shadowing_term): g = (Nr . L) / ((Nsh . L) (Nr . Nsh)), G = g + g^2 - g^3 for g < 1, 1 from g >= 1 on, where
-//   Nr   the REFERENCE normal: the outer side the shadow rays leave from, written per pixel by the trace pass from the receiving surface's record
-//        (SurfaceHit.hlsli ReceiverSurfaceAt, Visibility.hlsli ReferenceNormalStore: the smooth surface's Ns where it holds, else the triangle's Ng);
+//   Nr   the REFERENCE normal: the normal of the surface the shadow rays start from, written per pixel by the trace pass from the receiving surface's
+//        record (Visibility.hlsli ReceiverSurfaceAt / ReferenceNormalStore: the smooth surface's Ns with the lifted start, the triangle's Ng with the
+//        flat one), the same normal the traces' horizon decides with -- so G reaches 0 where that horizon turns the light off (Nr . L = 0);
 //   Nsh  this frame's real shading normal, the one the fragment's BRDF uses (with its normal map).
 // It multiplies the direct REFLECTION of the sun and of every point light: the BRDF's diffuse, coat and specular (Nsh = the normal that BRDF
 // uses), the wet layers' direct specular (the wet film and the wetness specular, each with its own layer normal) and the LOD land blend's
@@ -14,8 +15,7 @@
 // No reference normal at the pixel (a world surface, a card, a frame without one, the texture unbound: w = 0) or a fragment that is not the traced
 // depth surface (forward fragments, reflections): G = 1. The halves where the term has no meaning: Nsh . L <= 0 (the BRDF's own dark side) 1;
 // Nr . L <= 0 (the reference surface faces away) 0; Nr . Nsh <= 0 (the denominator has no valid sign: normals more than 90 degrees apart) 1.
-// (contract S) A DEBUG item, default off: Diagnostics > Debug Options > "Soft Terminator on Characters". Off: nothing writes, clears or binds the
-// texture, it does not exist, and every term is exactly 1.
+// The switch is "New Rules: Ray Start: Soft Terminator on Characters": off, the texture is not bound (G = 1).
 namespace RTTerminator
 {
 	Texture2D<unorm float4> ReferenceNormal : register(t67);  // RayTracing::kRefNormalSlot (Backend refNormal_): xyz = n / 2 + 1/2, w 1 (0 = none)

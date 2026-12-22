@@ -282,22 +282,6 @@ namespace RayTracingCharacters
 		void EndFrame(RayTracingRT::Backend& a_backend);
 		void ReleaseAll(RayTracingRT::Backend& a_backend);
 		[[nodiscard]] bool Empty() const { return actors_.empty() && retiring_.empty(); }
-		/// (contract S3) A character's own blended and alpha-tested part (not hair) as this frame's CollectDraws handed it to the trace: a forward layer that
-		/// shadows the surface behind it. key: the wearer's (SkinDraw::owner, the key the rays and the surface identity carry); carried: the part is in its
-		/// carried group (the key's CharacterCore::kCarriedKey bit).
-		struct OwnLayer
-		{
-			RayTracingRT::SkinHandle shape = RayTracingRT::kInvalidSkin;
-			std::uint32_t key = 0;
-			bool carried = false;
-			bool npc = false;
-		};
-		[[nodiscard]] const OwnLayer* FindOwnLayer(const RE::BSGeometry* a_geometry) const
-		{
-			const auto it = ownLayers_.find(a_geometry);
-			return it != ownLayers_.end() ? &it->second : nullptr;
-		}
-		[[nodiscard]] bool HasOwnLayers() const { return !ownLayers_.empty(); }
 		[[nodiscard]] const Stats& GetStats() const { return stats_; }
 		/// (45l) Bounding spheres of the traced characters, camera-relative xyz + radius (radius 0 = none):
 		/// the player, and one sphere around every other actor. For the trace's character-ray culling.
@@ -531,7 +515,6 @@ namespace RayTracingCharacters
 		ankerl::unordered_dense::map<const void*, ChurnEntry> churn_;
 		std::int64_t churnWindowStart_ = 0;
 		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
-		mutable ankerl::unordered_dense::map<const RE::BSGeometry*, OwnLayer> ownLayers_;  // (contract S3) CollectDraws
 		bool inPlace_ = true;            // (53k)
 		bool faceSync_ = true;           // (54m)
 		bool tessHeads_ = false;         // (54n E)

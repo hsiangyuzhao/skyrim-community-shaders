@@ -9,7 +9,6 @@
 #include "Features/RayTracing/Backend.h"
 #include "Features/RayTracing/Characters.h"
 #include "Features/RayTracing/DenoiseCB.h"  // (R9 step 2)
-#include "Features/RayTracing/OwnLayer.h"  // (contract S3)
 #include "Features/RayTracing/PointCapture.h"
 #include "Features/RayTracing/PointLights.h"
 #include "Features/RayTracing/PointV2Plan.h"  // (S3.2)
@@ -1620,31 +1619,6 @@ public:
 	/// (U1-3) The newest read-back of those words (per frame; -1 = not known) and its frame (0 = none).
 	[[nodiscard]] const std::array<std::int64_t, 8>& NaCounterValues() const { return naCounterValues; }
 	[[nodiscard]] std::uint32_t NaCounterFrame() const { return naCounterValuesFrame; }
-	/// (contract S3) A character's own blended and alpha-tested garment (not hair) that this frame's shadow rays held as a caster: whose it is (OwnLayer.h;
-	/// 0: any other geometry, or nothing bound for its fragments). Hooks.cpp puts it into State::ExtraShaderDescriptors::OwnLayer per draw.
-	[[nodiscard]] std::uint32_t OwnLayerWord(const RE::BSGeometry* a_geometry) const
-	{
-		if (!ownLayerBound)
-			return 0u;
-		const auto* layer = characters.FindOwnLayer(a_geometry);
-		if (!layer || !backend.CutoutTraced(layer->shape))
-			return 0u;
-		if (layer->key > RayTracingOwnLayer::kKeyMask)
-			return 0u;
-		return layer->key | (layer->carried ? RayTracingOwnLayer::kCarried : 0u) | (layer->npc && ownLayerSunPlayerOnly ? 0u : RayTracingOwnLayer::kSun);
-	}
-	/// (contract S3) The strength of the receiving character's own garments in a pass's character rays, as RayLibFilters.inl RL_F_CHARACTER_TABLE resolves
-	/// them: by the alpha material rule (a_layers: the pass multiplies its layers; New Rules: Clothing on) or by Average Coverage (a_coverage) their
-	/// Shadow Strength; else by partial transmission (a_stochastic) their whole alpha; else a raster test, whose drawn texels leave no light: 0,
-	/// nothing to take off.
-	[[nodiscard]] float OwnLayerStrength(bool a_layers, bool a_coverage, bool a_stochastic) const
-	{
-		if ((a_layers && (AlphaRuleBits() & RayTracingRT::kAlphaRuleClothing) != 0u) || a_coverage)
-			return static_cast<float>(ClothStrengthByte()) / 255.0f;
-		return a_stochastic ? 1.0f : 0.0f;
-	}
-	/// Own Clothing Cut-outs: Shadow Strength as every reader gets it: the sun's and the lamps' constants, RTAO's, and the garment's own fragments.
-	[[nodiscard]] std::uint32_t ClothStrengthByte() const { return static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)); }
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{
@@ -1775,13 +1749,6 @@ private:
 	winrt::com_ptr<ID3D11ComputeShader> prepareBodyCS;
 	std::unique_ptr<ConstantBuffer> bodyMarkCB;
 	bool bodyMarkThisFrame = false;
-	// (contract S3) A garment layer's own share (OwnLayer.h): the table of this frame's constants and sources, its buffer (PS t69, with the surface
-	// identity at t68: bound by BindOwnLayer after the trace, unbound with the point lights' views at every frame's start).
-	RayTracingOwnLayer::Table ownLayerTable{};
-	winrt::com_ptr<ID3D11Buffer> ownLayerBuffer;
-	winrt::com_ptr<ID3D11ShaderResourceView> ownLayerSRV;
-	bool ownLayerBound = false;
-	bool ownLayerSunPlayerOnly = false;  // the sun's extra rays leave other actors out (their garments' share is not in every ray)
 	bool bodyMarkMade = false;  // (53ac) this frame's PrepareDepthMask wrote the skin mark (the sun's own-body rule reads it only then)
 	// (53v) No Shadow Ghost Next to Bodies: the tight mark this frame (BodyParams.y) and last frame's DepthMask copied before PrepareCS overwrites
 	// it (t4: a static pixel's skin samples must show this surface last frame); depthMaskFrame / Size: the frame and size PrepareCS last wrote.
@@ -2650,9 +2617,6 @@ private:
 	void BindHairLayer();
 	/// (U3-3) The reference normal of Lighting's terminator term (Backend::RefNormalSRV) at PS t67 for this frame, or unbound (none: the term is 1).
 	void BindRefNormal();
-	/// (contract S3) After WaitForTrace: PS t68 / t69 for the garment layers' forward fragments, on frames that traced such a garment.
-	void BindOwnLayer();
-	static constexpr UINT kOwnLayerSlot = 68;  // PS t68 - t69 (RayTracing/PointLightShadows.hlsli LayerSurface, LayerTable; free in every feature's PS bindings)
 	static constexpr UINT kRefNormalSlot = 67;  // PS t67 (RayTracing/ShadingTerminator.hlsli; free in every Lighting permutation and every feature's PS bindings)
 	bool refNormalBound = false;
 	std::uint64_t refNormalFrames = 0;  // (U3-3) frames it was bound (Diagnostics)

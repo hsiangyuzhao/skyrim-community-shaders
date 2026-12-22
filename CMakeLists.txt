@@ -199,7 +199,6 @@ set(CS_RT_RAYLIB_INCLUDE
     "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/RayLibConstants.hlsli"  # (A2 r9) the shared kernel constants
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceNormal.hlsli"  # (A2) the one depth normal (included by RayOrigin.hlsli)
     "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"  # (A2) the octahedral decoders
-    "${CMAKE_SOURCE_DIR}/package/Shaders/Common/SurfaceIdentity.hlsli"  # (contract S3) the surface identity word's layout (included by SurfaceHit.hlsli)
 )
 # (53ac) The shared character / surface visibility rules (included by TraceShadowsCS RT_CHARACTERS and TracePointLightsCS).
 set(CS_RT_VISIBILITY_INCLUDE

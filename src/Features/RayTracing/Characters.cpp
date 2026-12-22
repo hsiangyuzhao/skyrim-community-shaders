@@ -656,7 +656,6 @@ namespace RayTracingCharacters
 		if (a_shape.registered)
 			RayTracingCasterFilter::Remove(a_shape.geometry.get());
 		a_shape.registered = false;
-		ownLayers_.erase(a_shape.geometry.get());
 		if (a_shape.info != RayTracingRT::kInvalidAlphaInfo)
 			a_backend.ReleaseAlphaInfo(a_shape.info);
 		if (a_shape.texture != RayTracingRT::kInvalidAlphaTexture)
@@ -2238,7 +2237,6 @@ namespace RayTracingCharacters
 		stats_.vertices = 0;
 		stats_.hairShapes = 0;
 		stats_.remappedShapes = stats_.remappedTraced = 0;  // (54j)
-		ownLayers_.clear();
 		// (45j) In first person (weapons drawn especially) camera mods hide or fold the third-person
 		// arms outside the shadow pass: the traced player then lost its arms. By default the player
 		// stays in the shadow map in first person (still traced on the frame it switches).
@@ -2343,7 +2341,6 @@ namespace RayTracingCharacters
 		owners_.clear();
 		carriedHands_.clear();
 		heldLights_.clear();
-		ownLayers_.clear();
 		playerKey_ = 0;
 		auto add = [&](const Shape& a_shape, const Actor& a_actor, bool a_npc, std::uint32_t a_owner) {
 			// (S1.1a) The draw: CharacterCore::AddDraw.
@@ -2377,12 +2374,7 @@ namespace RayTracingCharacters
 			RayTracingCharacterCore::DrawActor actor;
 			actor.serial = a_actor.serial;
 			std::copy_n(a_actor.origin, 3, actor.origin);
-			const std::size_t drawn = o_draws.size();
 			RayTracingCharacterCore::AddDraw(shape, actor, a_npc, a_owner, o_draws, o_bones);
-			// (contract S3) What the rays test by its coverage and the picture draws after the depth the rays start from (the alpha record's hair flag:
-			// CharacterCore CaptureSkin, the same part class). A reference without a key (0) has no own body to its rays.
-			if (o_draws.size() != drawn && a_owner != 0 && a_shape.alpha && a_shape.record.alphaTest && a_shape.record.alphaBlend && shape.partClass != RayProbe::kPartHair)
-				ownLayers_.try_emplace(a_shape.geometry.get(), OwnLayer{ o_draws.back().shape, a_owner, shape.carried, a_npc });
 		};
 		for (const auto* list : { &actors_, &retiring_ }) {
 			for (const auto& actor : *list) {
