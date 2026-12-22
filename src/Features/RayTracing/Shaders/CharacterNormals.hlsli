@@ -55,7 +55,6 @@ struct CharVersion
 	float bound;      // (54r F3) the deformation bound (0 when current; meaningless unless current or bounded)
 	float weightErr;  // (54r F1) the geometry's weight term max |S - 1| (decoded, rounded up; 0 none)
 	bool skin;        // (F2-D) the geometry is skin (ShapeClassify IsSkinMaterial at capture: the entry's CHAR_VERSION_SKIN_BIT)
-	bool headSkin;    // (F6-2) the geometry is head skin (skin of the legacy part class head, CaptureSkin: the entry's CHAR_VERSION_HEAD_SKIN_BIT)
 	uint poseFrame, morphFrame, frame;
 };
 
@@ -69,7 +68,6 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.bound = 0.0;
 	v.weightErr = 0.0;
 	v.skin = false;
-	v.headSkin = false;
 	v.poseFrame = 0u;
 	v.morphFrame = 0u;
 	v.frame = 0u;
@@ -82,7 +80,7 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	v.assumed = (frame.y & 1u) != 0u;
 	if (a_geom >= entry.y)
 		return v;
-	const uint4 words = CharSurfaceTable.Load4((entry.x + a_geom * 3u) * 8u);  // (F6-2) kVersionWords 6: three uint2 per geometry
+	const uint4 words = CharSurfaceTable.Load4((entry.x + a_geom * 2u) * 8u);
 	v.poseFrame = words.x;
 	v.morphFrame = words.y;
 	v.known = frame.x != 0u;
@@ -93,7 +91,6 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 	const uint weightCode = words.w >> CHAR_WEIGHT_CODE_SHIFT;
 	v.weightErr = weightCode != 0u ? asfloat((weightCode + CHAR_WEIGHT_CODE_BIAS) << 19u) : 0.0;
 	v.skin = (words.w & CHAR_VERSION_SKIN_BIT) != 0u;
-	v.headSkin = v.skin && (CharSurfaceTable.Load((entry.x + a_geom * 3u) * 8u + 16u) & CHAR_VERSION_HEAD_SKIN_BIT) != 0u;  // (F6-2) the fifth word
 	return v;
 }
 
@@ -117,20 +114,9 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 	const uint2 version = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
 	if (a_geom >= version.y)
 		return false;
-	const uint first = CharSurfaceTable.Load((version.x + a_geom * 3u) * 8u + 12u) & CHAR_VERSION_RECORD_MASK;  // (54r F1 / F2-D) the skin bit and the weight code above it
+	const uint first = CharSurfaceTable.Load((version.x + a_geom * 2u) * 8u + 12u) & CHAR_VERSION_RECORD_MASK;  // (54r F1 / F2-D) the skin bit and the weight code above it
 	o_byte = (first - 1u + a_prim) * 32u;
 	return first != 0u;
-}
-
-/// (F6-2) The mesh scale s of a character triangle: its surface record's scale word (CharVersionRule.hlsli CHAR_RECORD_SCALE_WORD, the triangle's
-/// longest edge as the record pass skinned it). 0: no record, or no finite positive scale. The one reader of that word.
-float CharRecordScaleAt(uint a_inst, uint a_geom, uint a_prim)
-{
-	uint byte;
-	if (!CharSurfaceRecordAt(a_inst, a_geom, a_prim, byte))
-		return 0.0;
-	const float s = asfloat(CharSurface.Load(byte + 28u));
-	return (isfinite(s) && s > 0.0) ? s : 0.0;
 }
 
 /// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).

@@ -20,11 +20,10 @@
 //   t0 the shape's index buffer (raw, uint32 x 3 per triangle), t1 its output range (skinned positions + normals, as above)
 //   u0 Surface (raw): per triangle 32 bytes (the scene's character normals buffer, layout in spec-batch53v.md "Scene: skinned normals
 //      buffer") = uint4 (n0, n1, n2: the corners' skinned vertex normals in index order, nf: the face normal; octahedral snorm16 x 2 each),
-//      uint4 (half2 (e01, e02), half2 (e10, e12), half2 (e20, e21), s) with eij = dot(p_j - p_i, n_i): the corner tangent-plane heights
+//      uint4 (half2 (e01, e02), half2 (e10, e12), half2 (e20, e21), 0) with eij = dot(p_j - p_i, n_i): the corner tangent-plane heights
 //      Hanika's shading-point offset needs (dot(P - p_i, n_i) = sum_j b_j eij for P = sum_j b_j p_j).
 
 #include "../../../../package/Shaders/Common/OctNormal.hlsli"  // (A2) OctDecodeSnorm16: the one decoder of this format
-#include "CharVersionRule.hlsli"  // (F6-2) the surface record's scale word (CHAR_RECORD_SCALE_WORD): one definition for both record passes
 cbuffer SkinConstants : register(b0)
 {
 	uint VertexCount;
@@ -87,7 +86,7 @@ uint OctEncode(float3 n)
 	const uint base = (BoneBase + t) * 32u;
 	Out.Store4(base, uint4(np, OctEncode(g)));
 	Out.Store4(base + 16u, uint4(f32tof16(e01e02.x) | (f32tof16(e01e02.y) << 16u), f32tof16(e10e12.x) | (f32tof16(e10e12.y) << 16u),
-							   f32tof16(e20e21.x) | (f32tof16(e20e21.y) << 16u), CHAR_RECORD_SCALE_WORD(p0, p1, p2)));  // (F6-2) s
+							   f32tof16(e20e21.x) | (f32tof16(e20e21.y) << 16u), 0u));
 }
 
 #else

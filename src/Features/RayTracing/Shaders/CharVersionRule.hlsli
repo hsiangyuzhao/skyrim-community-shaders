@@ -31,16 +31,4 @@
 #define CHAR_WEIGHT_CODE_BIAS 1567u
 #define CHAR_WEIGHT_CODE_MAX 511u
 
-// (F6-2) The fifth word: the geometry's flags. CHAR_VERSION_HEAD_SKIN_BIT: the geometry is head skin -- skin (the skin bit above) and of the
-// legacy part class head (ShapeClassify LegacyPartClass kPartHead), decided once per shape at capture (CaptureSkin). The sixth word is 0.
-#define CHAR_VERSION_HEAD_SKIN_BIT 0x00000001u
-
-// (F6-2, refout contract "F6 face near-field self-occlusion") The surface record's last word (byte 28: the fourth word of its second uint4,
-// CharacterNormalsLayout.h): the triangle's mesh scale s, its longest edge (camera-relative world units) as float bits, 0 when not finite.
-// Written by the record passes (SkinCharactersCS / SkinMergedCS SKIN_SURFACE) from the same skinned corners as the record's heights; read only by
-// CharacterNormals.hlsli CharRecordScaleAt (the near-field rule's receiver scale, Visibility.hlsli SelfSkinReach). ONE definition for both passes.
-#define CHAR_RECORD_EDGE_MAX(a_p0, a_p1, a_p2) max(max(length((a_p1) - (a_p0)), length((a_p2) - (a_p1))), length((a_p0) - (a_p2)))
-#define CHAR_RECORD_SCALE_WORD(a_p0, a_p1, a_p2) \
-	(isfinite(CHAR_RECORD_EDGE_MAX(a_p0, a_p1, a_p2)) ? asuint(CHAR_RECORD_EDGE_MAX(a_p0, a_p1, a_p2)) : 0u)
-
 #endif  // CHAR_VERSION_RULE_HLSLI

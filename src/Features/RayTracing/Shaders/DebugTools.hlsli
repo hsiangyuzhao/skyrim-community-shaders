@@ -69,7 +69,7 @@ static const uint kDbgTransHair = 1u, kDbgTransCharacter = 2u, kDbgTransWorld = 
 
 // --- Why a candidate did not block (RayProbe.h ReleaseRule).
 static const uint kRuleNone = 0u;
-static const uint kRuleInside = 1u;       // (53t item 1) an own-body inner side after an entry: the ray leaving the body it entered (F6-1: the receiver's own skin met from its back face)
+static const uint kRuleInside = 1u;       // (53t item 1) an own-body inner side after an entry: the ray leaving the body it entered
 static const uint kRulePrimitive = 2u;    // (53v) the receiving triangle itself (smooth start: the smooth surface lies above it)
 static const uint kRuleAlpha = 3u;        // the cut-out test let it through (faint strand / alpha below the threshold)
 static const uint kRuleSmooth = 4u;       // (53v) an own-body hit of the raw ray left to the smooth-start ray (which then started past it)
@@ -79,7 +79,7 @@ static const uint kRuleFacing = 7u;       // (53r) an own-body hit weighed by th
 static const uint kRuleBelowSmooth = 8u;  // (53v) the sample lies below the smooth surface: the own body is not tested from the smooth start
 static const uint kRuleNotOwn = 9u;       // a candidate this query ignores by design (another actor / a cut-out in the own-body-only query)
 static const uint kRuleOwnTriInside = 10u;  // (53ac) the receiving triangle met from inside (the light above its plane: Cycles skips it then)
-static const uint kRuleNear = 11u;  // (53ai) an own hit nearer than kRoNearReleaseT on the same sheet (Own Body: Facet-Scale Hits Ignored) (F6-2: the own skin nearer than k x s)
+static const uint kRuleNear = 11u;  // (53ai) an own hit nearer than kRoNearReleaseT on the same sheet (Own Body: Facet-Scale Hits Ignored)
 static const uint kRuleSkinMap = 12u;  // (54p item 5) the receiver's own skin shape within the normal-map disagreement's release distance (Skin Facing From the Normal Map)
 static const uint kRuleSkinFade = 13u;  // (V1 F2) the receiver's own skin shape: a near bump on the same stretch of skin faded by the normal-map disagreement (Skin Facing: Fade Near Own Bumps)
 

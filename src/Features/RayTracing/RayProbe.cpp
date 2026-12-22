@@ -364,15 +364,15 @@ namespace RayProbe
 					s["shadingOffsetFactor"] = w.F(L + 50);
 					lines.push_back(std::format("    shading offset (53ai): the sample's lit share x {:.3f} (the smooth skin turns away from this light)", w.F(L + 50)));
 				}
-				// (U3) The segment's arm (word 56 = 0xFFFFFFFF): word 52 the reference normal's N.L toward this sample (the horizon), 53 the surface
+				// (U3) The segment's arm (word 56 = 0xFFFFFFFF): word 52 the reference normal's N.L toward this sample, 53 the surface
 				// position's source (1 smooth, 2 flat with Ng, 3 flat without a record), 54 the lift, 55 the reference normal written for Lighting.
 				const bool segArm = w.U(L + 56) == 0xFFFFFFFFu;
 				if (segArm) {
 					const std::uint32_t surfSrc = w.U(L + 53) & 3u;
 					const char* srcText = surfSrc == 1u ? "the smooth surface (lifted, Ns)" : (surfSrc == 2u ? "the flat triangle (record point, Ng)" : (surfSrc == 3u ? "the flat triangle without a record (no reference normal)" : "none"));
 					s["receiverSurface"] = { { "source", surfSrc }, { "lift", w.F(L + 54) }, { "referenceNdotL", w.F(L + 52) }, { "referenceNormalWritten", w.U(L + 55) != 0u } };
-					lines.push_back(std::format("    surface (U3): {}, lift {:.4f}; horizon: reference N.L = {:.3f} ({}); reference normal for Lighting {}", srcText, w.F(L + 54),
-						w.F(L + 52), (status & kStatusInto) ? "dark side: no ray" : "the ray decides", w.U(L + 55) != 0u ? "written" : "not written"));
+					lines.push_back(std::format("    surface (U3): {}, lift {:.4f}; reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}", srcText, w.F(L + 54),
+						w.F(L + 52), w.U(L + 55) != 0u ? "written" : "not written"));
 				}
 				// (54n D2) The horizon decision (new rules: words 52 / 53, written by the new-rules ray start; 0 / 0 in the old arm).
 				if (!segArm && (w.U(L + 52) != 0u || w.U(L + 53) != 0u)) {
@@ -581,13 +581,12 @@ namespace RayProbe
 						// (U3) The segment's arm: words 45 - 47 the reference normal (its continuous surface's), 58 the surface position's source | 4 the
 						// reference normal written for Lighting | 8, 59 the lift, 60 the reference N.L toward this sun sample.
 						const std::uint32_t f58 = w.U(S + 58), src = f58 & 3u;
-						const char* srcText = src == 1u ? "the smooth surface (lifted, Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not a character receiver with a horizon)"));
+						const char* srcText = src == 1u ? "the smooth surface (lifted, Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not an opaque character receiver)"));
 						sun["receiverSurface"] = { { "source", src }, { "lift", w.F(S + 59) }, { "referenceNormal", Vec(ns) }, { "referenceNdotL", w.F(S + 60) },
-							{ "referenceNormalWritten", (f58 & 4u) != 0u }, { "raysDecidedByHorizon", w.U(S + 57) } };
+							{ "referenceNormalWritten", (f58 & 4u) != 0u } };
 						if (src != 0u)
-							lines.push_back(std::format("  surface (U3): {}, lift {:.4f}, reference normal {}; horizon: reference N.L = {:.3f} ({}; {} of {} rays decided by it); reference normal for Lighting {}",
-								srcText, w.F(S + 59), VecText(ns), w.F(S + 60), w.F(S + 60) <= 0.0f && src != 3u ? "dark side" : "the rays decide", w.U(S + 57), w.U(S + 14),
-								(f58 & 4u) != 0u ? "written" : "not written"));
+							lines.push_back(std::format("  surface (U3): {}, lift {:.4f}, reference normal {}; reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}",
+								srcText, w.F(S + 59), VecText(ns), w.F(S + 60), (f58 & 4u) != 0u ? "written" : "not written"));
 					} else if (!sunRecvBody)
 						{}  // not a character: SunReceiverLines said so
 					else if (!newRules)

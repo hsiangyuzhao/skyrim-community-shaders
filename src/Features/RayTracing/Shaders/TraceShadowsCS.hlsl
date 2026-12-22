@@ -391,7 +391,7 @@ float SunSoftTerm(int2 a_p, float3 a_l, out float3 o_nsh)
 	return any(o_nsh != 0.0) ? VisSoftTerminator(g_sunRecv.ns, o_nsh, a_l) : 1.0;
 }
 #	endif
-static uint g_dbgHorizonRays = 0u;  // (54n D2) SUN_DEBUG: rays this pixel decided by the horizon (below the smooth tangent plane, no ray)
+static uint g_dbgHorizonRays = 0u;  // (54n D2) SUN_DEBUG: rays this pixel decided by the horizon (below the smooth tangent plane, no ray; Character Table off only)
 
 // (45i) The character ray: characters only, hits nearer than tMin ignored (self-shadow acne). With RT_ALPHA alpha-tested character parts
 // (hair) are non-opaque: tested against their cut-out like AnyHit. (S1.3 C3) Row kSunChar_Any, filter RL_F_CHARACTER_ANY_HIT (RayLibFilters.inl).
@@ -630,7 +630,7 @@ bool SunSceneSeg(RaySegment a_g, float footprint, bool closest, inout uint outFl
 
 // (U2) One sun ray of the segment's arm: its start, direction and interval are the ray segment's (RayOriginTable.hlsli RaySegmentOf: the pixel's
 // receiving surface g_sunSurf toward the jittered sun direction, to the scene bound C.Params.w); the scene query, the world restart's segment and the
-// one character query all from it. The rules around the rays (the horizon, the restart's dark side, the character table) as they were.
+// one character query all from it. The rules around the rays (the restart's dark side, the character table) as they were; (contract S) no horizon: the rays decide.
 bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout uint outFlags, out float tHit)
 {
 	tHit = 0.0;
@@ -648,19 +648,6 @@ bool SunRaySeg(float3 a_dir, float footprint, uint charMask, bool closest, inout
 #	endif
 	[branch] if (seg.state != kRaySegEmit)
 		return false;  // no ray (U2-3): lit inside a clearance (never toward the sun), or no sample (counted in g_sunVoids)
-#	if defined(RT_CHARACTERS)
-	// (R1; U3-2) The horizon: a sample below the receiver's reference tangent plane (its continuous surface's, Visibility.hlsli ReceiverSurfaceAt) is
-	// blocked by the surface itself, at its start.
-	[branch] if (VIS_SEG_HORIZON_BLOCKS(g_sunRecv, seg.dir))  // (U3-2) the segment's one horizon test (Visibility.hlsli)
-	{
-#		if defined(SUN_DEBUG)
-		g_dbgHorizonRays += 1u;  // (54n D2)
-#		endif
-		tHit = g_roTracedErr;
-		outFlags |= kOutCharacter;
-		return true;
-	}
-#	endif
 	DBG_RAY(kRaySunScene);
 	bool blocked = SunSceneSeg(seg, footprint, closest, outFlags, tHit);
 	RaySegCountHit(seg, blocked, tHit);
@@ -1822,7 +1809,7 @@ static const uint kSunSegWord = 3u;
 		// (U3) In the segment's arm the Skin Facing rule has no reader (contract U3-1): words 58 - 60 hold the receiver's continuous surface instead
 		// (Visibility.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the surface position's source (1 the smooth surface, 2 the flat triangle with
 		// its Ng, 3 the flat triangle without a record, 0 none), bit 2 the reference normal was written for Lighting (ReferenceNormalStore), bit 3 the
-		// segment's arm; 59 the lift (|surface position - record point|); 60 dot(reference normal, L) toward this sun sample (the horizon: <= 0 dark).
+		// segment's arm; 59 the lift (|surface position - record point|); 60 dot(reference normal, L) toward this sun sample.
 		[branch] if (g_roSegArm)
 		{
 			const uint dbgSrc = g_sunRecv.smooth == 1u ? 1u : (g_sunRecv.smooth == 2u ? (any(g_sunRecv.ns != 0.0) ? 2u : 3u) : 0u);

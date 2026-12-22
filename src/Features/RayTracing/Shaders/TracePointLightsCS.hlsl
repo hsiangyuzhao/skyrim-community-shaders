@@ -1165,8 +1165,8 @@ RaySegment PointSeg(RaySurface a_s, PLSource src, float3 a_point, bool a_box)
 
 // (U2) SlotRay of the segment's arm: one segment per sample from the pixel's receiving surface (g_plSurf) to the sampled lamp point -- the scene
 // ray, the world restart's segment and the character query all from it (one start, its direction and interval: RayOriginTable.hlsli
-// RaySegmentOf); Direct Fills: Own-Body Shadow Toward the Lamp's self cell its own segment to its own point. The rules around the rays (the horizon,
-// the beam's plane test, the character table, the partial shadows, the soft terminator) as SlotRayNew has them.
+// RaySegmentOf); Direct Fills: Own-Body Shadow Toward the Lamp's self cell its own segment to its own point. The rules around the rays (the beam's
+// plane test, the character table, the partial shadows, the soft terminator) as SlotRayNew has them.
 bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float dist, uint flags, bool characters, bool beamSmooth, uint bodyRules, BodyRecv recv,
 	inout uint rays, out float o_tHit, out float o_len, out bool o_skip, out float o_shadow)
 {
@@ -1197,8 +1197,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	{
 		return false;
 	}
-	const bool below = VIS_SEG_HORIZON_BLOCKS(recv, segO.dir) ||  // (R1; U3-2) the segment's one horizon test (Visibility.hlsli): the reference normal
-	                    (beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, seg.dir) <= 0.0);
+	const bool below = beamSmooth && g.beamLike && !RecvIsCharacter(recv) && dot(N, seg.dir) <= 0.0;  // a world pixel's beam plane test; (contract S) characters have no horizon
 #if defined(PL_DEBUG)
 	DbgLightStore3(2u, seg.origin);
 	DbgLightStore3(5u, seg.origin - P);
@@ -1318,7 +1317,7 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	// (U3-3) No trace-side terminator term here: in the segment's arm it is Lighting's alone (RayTracing/ShadingTerminator.hlsli, with this pixel's
 	// reference normal, Visibility.hlsli ReferenceNormalStore); the visibility is the geometry's and the materials' transmission only.
 #if defined(PL_DEBUG)
-	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (U3-2) the reference normal's N.L toward this sample (the horizon's test; 0 normal: no horizon)
+	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (U3-2) the reference normal's N.L toward this sample
 	// (U3) Words 53 - 56 in the segment's arm (RayProbe.cpp): the surface position's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8 (this
 	// arm), the lift (|surface position - record point|), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
 	DbgLightStore(53u, (recv.smooth == 1u ? 1u : (recv.smooth == 2u ? (any(recv.ns != 0.0) ? 2u : 3u) : 0u)) | 8u);

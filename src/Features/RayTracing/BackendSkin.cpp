@@ -574,7 +574,6 @@ namespace RayTracingRT
 		shape.serial = ++skinSerial_;
 		shape.weightErr = geometry.weightErr;  // (54r F1) the version entries carry it (PublishedVersion)
 		shape.skin = geometry.skin;            // (F2-D) likewise the skin bit
-		shape.headSkin = geometry.headSkin;    // (F6-2) and the head skin bit
 		shape.vertices = vertices;
 		shape.triangles = triangles;
 		shape.boneCount = geometry.boneCount;
@@ -2009,7 +2008,6 @@ namespace RayTracingRT
 		if (a_shape && a_draw) {
 			version.weightErr = a_shape->weightErr;
 			version.skin = a_shape->skin;  // (F2-D)
-			version.headSkin = a_shape->headSkin;  // (F6-2)
 		} else {
 			version.weightErr = skinWeightErrFrameMax_;
 			++skinStats_.versionWeightAssumedLastFrame;

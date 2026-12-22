@@ -587,10 +587,6 @@ namespace RayTracingCharacterCore
 		// (F2-D) The skin bit goes with the shape the same way (THE skin classification: ShapeClassify.h IsSkinMaterial). (F6-3) Of the material
 		// feature the capture read (SkinFacts): the record's facts are not filled yet while the game captures (pending until CompleteRecords).
 		o_out.skin = RayTracingShapeClass::IsSkinMaterial(f.materialFeature);
-		// (F6-2) Head skin: skin of the legacy part class head (ShapeClassify LegacyPartClass, the capture's own classification: SkinFacts::partClass).
-		// Only head skin takes the near-field release; body skin (torso, arms, hands) keeps its contact shadows.
-		o_out.headSkin = o_out.skin && f.partClass == RayTracingShapeClass::kPartHead;
-		geometry->headSkin = o_out.headSkin;
 		geometry->skin = o_out.skin;
 
 		o_out.handle = a_backend.CreateSkinShape(std::move(geometry));

@@ -367,8 +367,7 @@ float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float 
 /// U2-1 the start: the surface position moved off along its unit geometric normal, to the side the ray leaves from, by the projection of its error
 ///   box on that normal, dot(|Ng|, err) (Waechter & Binder, RTG ch. 6) -- nothing else: no tuned bias, no lift, no part or material term. The side is the
 ///   exit side of the ray for every surface (the side of Ng the ray goes to: a ray never crosses its own plane, so it never meets its own triangle --
-///   the receiving-triangle counter); whether a sample behind an opaque surface is dark is the horizon's or the surface's own business, not the
-///   start's. A point in air does not move.
+///   the receiving-triangle counter); whether a sample behind an opaque surface is dark is the rays' business, not the start's. A point in air does not move.
 /// U2-2 the interval: the direction from the moved start, unit; TMin 0; TMax the scene's bound, or the float below (distance from the moved start to
 ///   the light's point - the lamp end's clearance), and no farther than an interior's box exit where the pass asks for it.
 /// U2-3 no surface, a zero or non-finite direction: no ray, no sample; an interval no longer than a_litWithin: no ray, lit (the clearance rule).

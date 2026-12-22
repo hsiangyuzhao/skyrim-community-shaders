@@ -276,7 +276,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_SHADER_HEADER}" -Vn g_SkinCharactersCS
         "${CS_RT_SKIN_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"  # (F6-2) the record scale word
+    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS, cs_6_5)"
     VERBATIM
 )
@@ -290,7 +290,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         SKIN_SURFACE=1 -Fh "${CS_RT_SKIN_SURFACE_SHADER_HEADER}" -Vn
         g_SkinSurfaceCS "${CS_RT_SKIN_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"
+    DEPENDS "${CS_RT_SKIN_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinCharactersCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )
@@ -307,7 +307,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -Fh
         "${CS_RT_SKIN_MERGED_SHADER_HEADER}" -Vn g_SkinMergedCS
         "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS, cs_6_5)"
     VERBATIM
 )
@@ -320,7 +320,7 @@ add_custom_command(
         "${CS_SDK_DXC}" -nologo -T cs_6_5 -E main -O3 -WX -Qstrip_reflect -D
         SKIN_SURFACE=1 -Fh "${CS_RT_SKIN_SURFACE_MERGED_SHADER_HEADER}" -Vn
         g_SkinSurfaceMergedCS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}"
-    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli" "${CMAKE_SOURCE_DIR}/src/Features/RayTracing/Shaders/CharVersionRule.hlsli"
+    DEPENDS "${CS_RT_SKIN_MERGED_SHADER_SOURCE}" "${CMAKE_SOURCE_DIR}/package/Shaders/Common/OctNormal.hlsli"
     COMMENT "Compiling Ray Tracing DXIL (SkinMergedCS with SKIN_SURFACE, cs_6_5)"
     VERBATIM
 )

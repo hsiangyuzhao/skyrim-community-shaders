@@ -230,9 +230,6 @@ namespace RayTracingRT
 		// (F2-D) The shape is skin (CharacterCore CaptureSkin: ShapeClassify.h IsSkinMaterial, the one classification). Static; the version
 		// entries carry it (SkinVersion, CHAR_VERSION_SKIN_BIT). Recorded (BackendRecord tag 5) only when set.
 		bool skin = false;
-		// (F6-2) The shape is head skin: skin and of the legacy part class head (CharacterCore CaptureSkin, the one place: ShapeClassify LegacyPartClass
-		// kPartHead). Static; the version entries carry it (CHAR_VERSION_HEAD_SKIN_BIT, the fifth word). Recorded in the tag-5 skin byte (bit 1).
-		bool headSkin = false;
 		[[nodiscard]] std::uint32_t Triangles() const { return static_cast<std::uint32_t>(indices.size() / 3); }
 		[[nodiscard]] std::uint32_t Vertices() const { return static_cast<std::uint32_t>(vertices.size()); }
 		[[nodiscard]] bool Opaque() const { return alphaUV.empty(); }
@@ -292,7 +289,6 @@ namespace RayTracingRT
 		// frame's largest (Backend::PublishedVersion).
 		float weightErr = 0.0f;
 		bool skin = false;  // (F2-D) the shape's skin bit (SkinGeometry::skin); a held merged BLAS's geometry without its shape: not skin (counted)
-		bool headSkin = false;  // (F6-2) SkinGeometry::headSkin; likewise not head skin without its shape
 		// (F2-D) Smooth Coarse Heads: the largest Phong lift of the shape's traced sub-triangles from its flat triangles (Backend::BuildTess, at
 		// creation; 0 for an untessellated shape), folded into the bound (PublishedVersion: pose + morph + this). Not a field of the entry.
 		float tessLift = 0.0f;
@@ -1521,12 +1517,6 @@ namespace RayTracingRT
 		{
 			if (a_shape < skins_.size())
 				skins_[a_shape].skin = a_skin;
-		}
-		/// (F6-2) The tools only: likewise the head skin bit.
-		void ReplaySetSkinHead(SkinHandle a_shape, bool a_headSkin)
-		{
-			if (a_shape < skins_.size())
-				skins_[a_shape].headSkin = a_headSkin;
 		}
 #endif
 		/// Its GPU resources go once every submission that may use them has completed.
@@ -2852,7 +2842,6 @@ namespace RayTracingRT
 			std::uint64_t serial = 0;
 			float weightErr = 0.0f;  // (54r F1) SkinGeometry::weightErr (static)
 			bool skin = false;       // (F2-D) SkinGeometry::skin (static)
-			bool headSkin = false;   // (F6-2) SkinGeometry::headSkin (static)
 			float tessLift = 0.0f;   // (F2-D) Smooth Coarse Heads: the largest Phong lift of the traced sub-triangles (BuildTess; 0 untessellated)
 
 			// (53k) attrOwned: its attribute range is its own (false: a replacement took it over; not freed with this shape). restCpu: the rest

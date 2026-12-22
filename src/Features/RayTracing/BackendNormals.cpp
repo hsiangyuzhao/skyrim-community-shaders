@@ -120,9 +120,6 @@ namespace RayTracingRT
 		// (U1-2) A cut-out shape's first surface record + 1 (0: none; a merged member's are in its member entry); (F2-D) the skin bit and (54r F1)
 		// the weight code above it.
 		normals_.versions.push_back((a_firstRecord & CHAR_VERSION_RECORD_MASK) | (a_version.skin ? CHAR_VERSION_SKIN_BIT : 0u) | (weightCode << CHAR_WEIGHT_CODE_SHIFT));
-		// (F6-2) The fifth word: the geometry's flags (CHAR_VERSION_HEAD_SKIN_BIT); the sixth: 0 (the entry stays uint2-aligned).
-		normals_.versions.push_back(a_version.headSkin ? CHAR_VERSION_HEAD_SKIN_BIT : 0u);
-		normals_.versions.push_back(0u);
 
 	}
 
