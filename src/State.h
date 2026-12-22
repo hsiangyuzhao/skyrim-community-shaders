@@ -257,7 +257,11 @@ public:
 		AdditiveLighting = 1 << 15,
 		// (53w) Set with IsActorGeometry by the same hook while Ray Tracing's "Hair and Clothing: Works With Characters on Shadow Map" is on:
 		// Lighting writes 0.5 into the G-buffer masks' .y on non-skin pixels (PrepareCS RT_BODY_MARK reads it next frame).
-		ActorMasksMark = 1 << 16
+		ActorMasksMark = 1 << 16,
+		// (contract S3) Set per draw by the same hook on a character's own blended and alpha-tested garment while the ray tracer holds it as a caster:
+		// Own Clothing Cut-outs: Shadow Strength x 255 (RayTracing::OwnLayerStrength; 0 = none). Lighting takes the layer's own share off the shadow
+		// it borrows from the surface behind (RayTracing/PointLightShadows.hlsli OwnLayer*).
+		OwnLayerStrength = 0xFFu << 17
 	};
 
 	enum class ExtraFeatureDescriptors : uint32_t

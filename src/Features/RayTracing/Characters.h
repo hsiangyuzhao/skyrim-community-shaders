@@ -282,6 +282,9 @@ namespace RayTracingCharacters
 		void EndFrame(RayTracingRT::Backend& a_backend);
 		void ReleaseAll(RayTracingRT::Backend& a_backend);
 		[[nodiscard]] bool Empty() const { return actors_.empty() && retiring_.empty(); }
+		/// (contract S3) The geometry is a character's own blended and alpha-tested part (not hair) in this frame's trace: a forward layer that shadows the
+		/// surface behind it. Rebuilt every Update.
+		[[nodiscard]] bool IsOwnLayer(const RE::BSGeometry* a_geometry) const { return !ownLayers_.empty() && ownLayers_.contains(a_geometry); }
 		[[nodiscard]] const Stats& GetStats() const { return stats_; }
 		/// (45l) Bounding spheres of the traced characters, camera-relative xyz + radius (radius 0 = none):
 		/// the player, and one sphere around every other actor. For the trace's character-ray culling.
@@ -515,6 +518,7 @@ namespace RayTracingCharacters
 		ankerl::unordered_dense::map<const void*, ChurnEntry> churn_;
 		std::int64_t churnWindowStart_ = 0;
 		std::uint32_t churnLogged_ = 0;  // refresh lines logged in this window
+		ankerl::unordered_dense::set<const RE::BSGeometry*> ownLayers_;  // (contract S3) IsOwnLayer
 		bool inPlace_ = true;            // (53k)
 		bool faceSync_ = true;           // (54m)
 		bool tessHeads_ = false;         // (54n E)

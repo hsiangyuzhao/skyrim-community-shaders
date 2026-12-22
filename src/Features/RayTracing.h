@@ -1619,6 +1619,15 @@ public:
 	/// (U1-3) The newest read-back of those words (per frame; -1 = not known) and its frame (0 = none).
 	[[nodiscard]] const std::array<std::int64_t, 8>& NaCounterValues() const { return naCounterValues; }
 	[[nodiscard]] std::uint32_t NaCounterFrame() const { return naCounterValuesFrame; }
+	/// (contract S3) A character's own blended and alpha-tested garment (not hair) that this frame's shadow rays hold as a caster: Own Clothing Cut-outs:
+	/// Shadow Strength x 255, exactly as the traces get it (ClothStrengthByte); 0: any other geometry, or its coverage is not what the rays take
+	/// (Average Coverage or the own-body rules off). Hooks.cpp puts it into State::ExtraShaderDescriptors::OwnLayerStrength per draw.
+	[[nodiscard]] std::uint32_t OwnLayerStrength(const RE::BSGeometry* a_geometry) const
+	{
+		return loaded && bodyMarkThisFrame && settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage && characters.IsOwnLayer(a_geometry) ? ClothStrengthByte() : 0u;
+	}
+	/// Own Clothing Cut-outs: Shadow Strength as every reader gets it: the sun's and the lamps' constants, RTAO's, and the garment's own fragments.
+	[[nodiscard]] std::uint32_t ClothStrengthByte() const { return static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)); }
 	// (53w) Lighting writes the actor mark into the G-buffer masks (Hooks.cpp sets State::ExtraShaderDescriptors::ActorMasksMark).
 	[[nodiscard]] bool ActorMasksMark() const
 	{

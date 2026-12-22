@@ -1187,6 +1187,10 @@ namespace Perf47p
 
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
+// (contract S3) The forward alpha-tested permutations a character's blended garment can be drawn with (their final alpha is known before the lighting).
+#		if defined(DO_ALPHA_TEST) && !defined(DEFERRED) && !defined(HAIR) && !defined(EYE) && !defined(SPARKLE) && !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(LODOBJECTSHD) && !defined(LODOBJECTS)
+#			define RT_OWN_LAYER
+#		endif
 #		include "RayTracing/PointLightShadows.hlsli"
 #		include "RayTracing/ShadingTerminator.hlsli"  // (U3-3) the terminator term of the direct light (RTTerminator)
 #if defined(VISIBILITY_CONTRACT)  // (S4) New only
@@ -2418,6 +2422,9 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 		discard;
 	}
 #		endif      // DO_ALPHA_TEST
+#		if defined(RT_OWN_LAYER)
+	RTPointShadows::g_ownLayerT = RTPointShadows::OwnLayerTransmittance(Permutation::ExtraShaderDescriptor, alpha);  // (contract S3)
+#		endif
 #	endif
 
 #	if defined(SNOW) && !defined(TRUE_PBR)
@@ -4315,6 +4322,14 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				}
 			}
 		}
+	}
+#	endif
+#	if defined(RT_OWN_LAYER)
+	// (contract S3) The sun's answer borrowed from the surface behind, without this layer's own share: only what of it is ray-traced (a1SunOwned; a pixel
+	// the trace had no answer for holds the engine's mask).
+	[branch] if (a1SunOwned > 0.0)
+	{
+		shadowColor.x = RTPointShadows::WithoutOwnLayer(shadowColor.x, a1SunOwned * LightLimitFix::A1SunAnswered(uint2(input.Position.xy)));
 	}
 #	endif
 	// (53aj) B5 "Skin: Transmission Not Cut by Shadows": the sun's multiplier before its shadow (sky transmittance, fog, caustics kept).

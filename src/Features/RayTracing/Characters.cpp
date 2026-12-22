@@ -656,6 +656,7 @@ namespace RayTracingCharacters
 		if (a_shape.registered)
 			RayTracingCasterFilter::Remove(a_shape.geometry.get());
 		a_shape.registered = false;
+		ownLayers_.erase(a_shape.geometry.get());
 		if (a_shape.info != RayTracingRT::kInvalidAlphaInfo)
 			a_backend.ReleaseAlphaInfo(a_shape.info);
 		if (a_shape.texture != RayTracingRT::kInvalidAlphaTexture)
@@ -2237,6 +2238,7 @@ namespace RayTracingCharacters
 		stats_.vertices = 0;
 		stats_.hairShapes = 0;
 		stats_.remappedShapes = stats_.remappedTraced = 0;  // (54j)
+		ownLayers_.clear();
 		// (45j) In first person (weapons drawn especially) camera mods hide or fold the third-person
 		// arms outside the shadow pass: the traced player then lost its arms. By default the player
 		// stays in the shadow map in first person (still traced on the frame it switches).
@@ -2273,6 +2275,10 @@ namespace RayTracingCharacters
 					}
 					shape->drawable = !shape->alpha || a_backend.IsAlphaTextureReady(shape->texture);
 				}
+				// (contract S3) What the rays test by its coverage and the picture draws after the depth the rays start from (the alpha record's hair flag:
+				// CharacterCore CaptureSkin, the same part class).
+				if (shape->drawable && shape->alpha && shape->record.alphaTest && shape->record.alphaBlend && shape->PartClass() != RayProbe::kPartHair)
+					ownLayers_.insert(shape->geometry.get());
 				++stats_.shapes;
 				stats_.registered += shape->registered ? 1 : 0;
 				++(shape->skin ? stats_.skinnedShapes : stats_.rigidShapes);

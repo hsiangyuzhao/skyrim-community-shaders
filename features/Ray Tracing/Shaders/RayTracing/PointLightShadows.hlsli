@@ -204,6 +204,28 @@ namespace RTPointShadows
 		return found;
 	}
 
+#if defined(RT_OWN_LAYER)
+	// (contract S3) A character's own blended and alpha-tested garment is drawn after the depth the shadow rays start from: its fragment borrows the answer
+	// of the surface behind it, and that surface's rays crossed the garment itself, whose own share is in the answer. The fragment knows that
+	// share: the rays multiply their light by 1 - strength x coverage at the layer (src Visibility.hlsli VisClothBlocks), strength = Own Clothing Cut-outs:
+	// Shadow Strength (per draw, State::ExtraShaderDescriptors::OwnLayerStrength; 0 = no such layer), coverage = the texture's, the material's and the
+	// vertices' alpha -- its own. So the light that reaches the fragment is the borrowed one divided by it, at most 1. ONE definition for the
+	// sun (Lighting) and the lamps (SlotVisibility below: every slot, the remainder and the five points). Lighting defines RT_OWN_LAYER for its forward
+	// alpha-tested permutations that can be such a garment; the others keep their text.
+	static float g_ownLayerT = 1.0;  // this fragment's own transmittance (set once by Lighting; 1 = no own layer)
+	float OwnLayerTransmittance(uint a_extraDescriptor, float a_alpha)
+	{
+		return 1.0 - float((a_extraDescriptor >> 17u) & 0xFFu) / 255.0 * saturate(a_alpha);
+	}
+	/// The borrowed visibility without the own layer. a_traced: the share of it that is a ray-traced answer (the lamps' 1). An opaque own layer
+	/// (transmittance 0) leaves nothing to divide: the answer stays.
+	float WithoutOwnLayer(float a_visibility, float a_traced)
+	{
+		const float t = lerp(1.0, g_ownLayerT, a_traced);
+		return t > 0.0 ? min(a_visibility / t, 1.0) : a_visibility;
+	}
+#endif
+
 	/// The visibility of source a_source at this pixel, if the pixel traced it (slots 0 - 3, 4 - 5, or the remainder ratio).
 	bool SlotVisibility(uint a_source, uint a_tag, int3 a_pixel, uint4 a_ids, float4 a_visibility, out float o_visibility)
 	{
@@ -226,6 +248,9 @@ namespace RTPointShadows
 			other = rem.x;
 		}
 		o_visibility = match.x ? a_visibility.x : (match.y ? a_visibility.y : (match.z ? a_visibility.z : (match.w ? a_visibility.w : other)));
+#if defined(RT_OWN_LAYER)
+		o_visibility = WithoutOwnLayer(o_visibility, 1.0);  // (contract S3)
+#endif
 		return traced;
 	}
 

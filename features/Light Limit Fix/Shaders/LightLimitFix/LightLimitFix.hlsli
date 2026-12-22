@@ -27,8 +27,8 @@ namespace LightLimitFix
 
 	// (U1-3) Where the sun trace had NO ANSWER and no valid neighbour on its surface filled it, CombineCS fell back to the engine's own mask:
 	// its "fallen back" plane (RayTracing::sunFallback, R8: 1 there, 0 elsewhere; Ray Tracing binds it at t66 whenever it writes this frame's
-	// sun mask, A1SunOwnerBand.y > 0). A filled pixel holds a ray-traced answer. (t60 is Terrain Shadows'.) Read only by fragments that take the screen mask of their own
-	// surface (deferred), inside the area (callers test the area first).
+	// sun mask, A1SunOwnerBand.y > 0). A filled pixel holds a ray-traced answer. (t60 is Terrain Shadows'.) Read by fragments that take the screen mask of their own
+	// surface (deferred) and by a forward garment layer that borrows it (Lighting, contract S3), inside the area (callers test the area first).
 	Texture2D<unorm float> A1SunFallback : register(t66);
 
 	/// (U1-3) 1 where the frame's sun mask at this pixel is a ray-traced answer (traced, or filled from its surface), 0 where it fell back.

@@ -4288,7 +4288,7 @@ void RayTracing::RunFrame()
 		// (53al) Hair Shadow Density (other actors' hair too: not tied to the own-body rule) and Own Clothing Cut-outs: Average Coverage (needs
 		// the own-body receiver). Both resolved per ray (0 / 1), so they are right on the SIGMA route as well.
 		// (53ax) World.w = the hair density x 255 (bits 0 - 7) + Own Clothing Cut-outs: Shadow Strength x 255 (bits 8 - 15), exact in a float.
-		std::uint32_t sunWorldW = static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << 8;
+		std::uint32_t sunWorldW = ClothStrengthByte() << 8;
 		if (settings.VisReferenceRules && settings.VisHairDensityOn) {
 			traceFlags |= kFlagSunHairDensity;
 			sunWorldW |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisHairDensity, 0.0f, 1.0f) * 255.0f));
@@ -7747,7 +7747,7 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 		paramWord |= kPointParamOtherTMin0;  // (53ao) Other Actors: No Character TMin
 	if (settings.VisReferenceRules && settings.VisClothCoverage && bodyMarkThisFrame)
 		paramWord |= kPointParamClothCov;
-	paramWord |= static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kPointParamClothStrengthShift;  // (53ax)
+	paramWord |= ClothStrengthByte() << kPointParamClothStrengthShift;  // (53ax)
 	if (!settings.VisCoverageStochastic)
 		paramWord |= kPointParamTransmit;  // (53ax) deterministic transmittance (off: the 53al coin flip)
 	if (settings.PointDirectFillFollowLamp)
@@ -9629,7 +9629,7 @@ bool RayTracing::PrepareAO(RayTracingRT::FrameInput& a_input, const float a_trac
 	// (fix54m) The R1 fixes of the AO kernel; with the own sheer garment rule its strength (Own Clothing Cut-outs: Shadow Strength) in bits 24 - 31.
 	if (NewRayStart()) {
 		if (settings.NewRuleAOOwnSheer)
-			flags |= kAOTraceOwnSheer | (static_cast<std::uint32_t>(std::lround(std::clamp(settings.VisClothStrength, 0.0f, 1.0f) * 255.0f)) << kAOTraceSheerStrengthShift);
+			flags |= kAOTraceOwnSheer | (ClothStrengthByte() << kAOTraceSheerStrengthShift);
 		flags |= (settings.NewRuleOwnSheet ? kAOTraceRoSheet : 0u) | (settings.NewRuleTrustTriangle ? kAOTraceRoTrust : 0u);
 	}
 	// (49a) RT Specular Occlusion: the trace also writes the bent normal (its shared texture at render size). Off (or failed): the
