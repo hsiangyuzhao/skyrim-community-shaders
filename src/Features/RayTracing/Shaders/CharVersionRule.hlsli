@@ -9,7 +9,8 @@
 // bits) and the weight term's code (high 9 bits).
 //   current:  both frames are this frame's (the table's producer frame, not 0): no deformation between the drawn and the traced geometry.
 //   bounded:  not current, and the version function gave a bound: a candidate is accepted within the tolerance plus that bound.
-//   neither:  no bound (a failed face read; a pose no bound was made for): a candidate within the tolerance is not accepted (kSurfVersion).
+//   neither:  no bound (a failed face read; a pose no bound was made for): a candidate is never accepted; one met on the pixel's view ray within
+//             the acceptance, with no surface accepted there, leaves the pixel without an answer (kSurfVersion; SurfaceHit.hlsli SurfaceHitAt).
 // (54r F3) The former rule "the morph not confirmed this frame: no bound" is gone: the morph's part of the bound is the version function's.
 #define CHAR_VERSION_NO_BOUND 0xFFFFFFFFu
 #define CHAR_VERSION_CURRENT(a_pose, a_morph, a_frame) ((a_frame) != 0u && (a_pose) == (a_frame) && (a_morph) == (a_frame))

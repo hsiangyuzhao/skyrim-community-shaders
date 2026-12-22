@@ -102,8 +102,8 @@ static const uint kRoRecvCard = 3u;    // a drawn character cut-out (a hair card
 static const uint kRoRecvMissed = 4u;  // a marked character pixel without a traced surface at it (another pose / LOD of the drawn mesh)
 static const uint kRoRecvHair = 5u;    // kRoRecvCard, and hair
 #if RO_SURFACE_HIT
-// (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a marked pixel without a traced
-// surface within the tolerance, more than one surface within it, a geometry of an older deformation version without a bound). The passes trace
+// (U1-3) NO ANSWER: the receiving surface's entry (SurfaceHit.hlsli SurfaceHitAt) could not tell the pixel's surface (a traced character surface met on
+// the view ray in front of the pixel and none accepted, more than one surface, the surface at the pixel of an older version without a bound). The passes trace
 // nothing from such a pixel: it is a missing sample, filled from a valid neighbour on its surface or, without one, left to its channel's answer
 // without ray tracing (package/Shaders/Common/NoAnswerFill.hlsli). No TMin stands in for the missing surface.
 static const uint kRoRecvNoAnswer = 6u;

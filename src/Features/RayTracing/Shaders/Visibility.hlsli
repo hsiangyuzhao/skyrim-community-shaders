@@ -1086,10 +1086,11 @@ static SurfaceHit g_surfHit;
 static SurfacePixel g_surfPixel;
 
 /// (U1-2) The receiver the kernels' rays still start from (BodyRecv: the start's form until the ray segment's unit replaces it), made in ONE place
-/// from the entry's surface record: an opaque triangle its continuous surface (U3-2, SurfaceHit.hlsli ReceiverSurfaceAt: the smooth one or the flat
-/// one, each with its reference normal), a drawn cut-out its hit (its start is made per ray). No valid record: a world surface
-/// (kSurfNone), or (U1-3) NO ANSWER (kRoRecvNoAnswer: a marked pixel missed, more than one surface, a version without a bound): the kernels trace
-/// nothing from it (no TMin stands in for the missing surface).
+/// from the entry's surface record: an opaque triangle its traced point -- (contract T) raised for skin by the shallow relief tolerance
+/// (SurfaceHit.hlsli ReceiverLightStart) -- with its reference normal (ReceiverSurfaceAt), a drawn cut-out its hit (its start is made per ray). No
+/// valid record: a world surface (kSurfNone), or (U1-3) NO ANSWER (kRoRecvNoAnswer; the entry's reason: a traced character surface met on the view
+/// ray in front of the pixel and none accepted, more than one surface, or the surface at the pixel of an older version without a bound): the
+/// kernels trace nothing from it (no TMin stands in for the missing surface).
 BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 {
 	g_visFlatN = N;
