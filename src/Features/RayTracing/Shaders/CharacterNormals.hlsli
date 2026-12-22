@@ -33,13 +33,15 @@
 
 /// One record, expanded in the reader: declares the corners' skinned vertex normals n0, n1, n2 (decoded) and the corner tangent-plane
 /// heights e0 = (e01, e02), e1 = (e10, e12), e2 = (e20, e21) with eij = dot(p_j - p_i, n_i) (Hanika 2021), from the record at byte a_base.
-/// A macro for the same reason as the walk.
+/// A macro for the same reason as the walk. CHAR_SURFACE_DECODE: the same from the record's words already read (its normal and its height words).
+#define CHAR_SURFACE_DECODE(a_normalWords, a_heightWords, n0, n1, n2, e0, e1, e2) \
+	const float3 n0 = OctDecodeSnorm16(a_normalWords.x), n1 = OctDecodeSnorm16(a_normalWords.y), n2 = OctDecodeSnorm16(a_normalWords.z); \
+	const float2 e0 = f16tof32(uint2(a_heightWords.x, a_heightWords.x >> 16u)), e1 = f16tof32(uint2(a_heightWords.y, a_heightWords.y >> 16u)), \
+	             e2 = f16tof32(uint2(a_heightWords.z, a_heightWords.z >> 16u))
 #define CHAR_SURFACE_LOAD(a_base, n0, n1, n2, e0, e1, e2) \
 	const uint3 n0##n1##Words = CharSurface.Load3(a_base); \
 	const uint3 e0##e1##Words = CharSurface.Load3((a_base) + 16u); \
-	const float3 n0 = OctDecodeSnorm16(n0##n1##Words.x), n1 = OctDecodeSnorm16(n0##n1##Words.y), n2 = OctDecodeSnorm16(n0##n1##Words.z); \
-	const float2 e0 = f16tof32(uint2(e0##e1##Words.x, e0##e1##Words.x >> 16u)), e1 = f16tof32(uint2(e0##e1##Words.y, e0##e1##Words.y >> 16u)), \
-	             e2 = f16tof32(uint2(e0##e1##Words.z, e0##e1##Words.z >> 16u))
+	CHAR_SURFACE_DECODE(n0##n1##Words, e0##e1##Words, n0, n1, n2, e0, e1, e2)
 
 /// The corner normals' words (uint3) of the record at byte a_base; decode each with OctDecode. A macro too (as above).
 #define CHAR_SURFACE_NORMAL_WORDS(a_base) CharSurface.Load3(a_base)
@@ -97,9 +99,11 @@ CharVersion CharVersionAt(uint a_inst, uint a_geom)
 /// (U1-2) The byte offset of a character triangle's surface record: a merged character's member (its member entry, as CHAR_SURFACE_WALK_OR_RETURN),
 /// else a cut-out shape with a BLAS of its own (its version entry's fourth word: first record + 1). False: no record. Only the receiving
 /// surface's entry reads a cut-out's record (SurfaceHit.hlsli); the smooth start's readers keep the member walk and never meet one.
-bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
+/// o_member: it is a merged character's member (what CHAR_SURFACE_WALK_OR_RETURN finds, by the same tests).
+bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte, out bool o_member)
 {
 	o_byte = 0u;
+	o_member = false;
 	const uint2 head = CharSurfaceTable.Load2(0u);
 	if (a_inst < head.x || a_inst - head.x >= head.y)
 		return false;
@@ -109,7 +113,8 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 			return false;
 		const uint2 member = CharSurfaceTable.Load2((entry.x + a_geom) * 8u);
 		o_byte = (member.x + a_prim) * 32u;
-		return a_prim < member.y;
+		o_member = a_prim < member.y;
+		return o_member;
 	}
 	const uint2 version = CharSurfaceTable.Load2((3u + head.y + a_inst - head.x) * 8u);
 	if (a_geom >= version.y)
@@ -123,17 +128,16 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 #	ifndef VIS_DBG_SMOOTH
 #		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth start)
 #	endif
-/// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns. False as SmoothStartAt.
+/// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns, from the words of the
+/// triangle's record (the receiving surface's entry has read it; SmoothLiftAt below looks it up). False as SmoothStartAt.
 /// (U3-2) o_reach: the largest height of the triangle's own record (max |e_ij|): within the triangle no lift is longer (the lift is a convex
 /// combination of the corners' projections, each no longer than its height), the bound the receiver's surface takes instead of a global clamp.
-bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
+bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
 {
 	o_lifted = 0.0;
 	o_ns = 0.0;
 	o_reach = 0.0;
-	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
-	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
-	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
+	CHAR_SURFACE_DECODE(a_normalWords, a_heightWords, n0, n1, n2, e0, e1, e2);
 	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
 	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
 	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
@@ -150,6 +154,16 @@ bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a
 	o_lifted = lifted;
 	o_reach = max(max(max(abs(e0.x), abs(e0.y)), max(abs(e1.x), abs(e1.y))), max(abs(e2.x), abs(e2.y)));
 	return true;
+}
+/// The same of a character hit whose record is not read yet (the switch-off arm's probe, Visibility.hlsli SmoothStartAt: contract E2).
+bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
+{
+	o_lifted = 0.0;
+	o_ns = 0.0;
+	o_reach = 0.0;
+	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
+	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
+	return SmoothLiftOf(CharSurface.Load3(base), CharSurface.Load3(base + 16u), a_bary, a_hitP, a_probeDir, o_lifted, o_ns, o_reach);
 }
 #endif
 

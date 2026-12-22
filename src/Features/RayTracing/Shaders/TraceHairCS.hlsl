@@ -413,7 +413,8 @@ groupshared float gsHairDist[64];
 		[branch] if (segArm && hair)
 		{
 			float3 cardNg, cardNs;
-			const bool cardRecord = SurfaceNormalsAt(recvInst, recvGeom, recvPrim, recvBary, cardNg, cardNs);
+			CharSurfaceRecord cardSurface;
+			const bool cardRecord = SurfaceNormalsAt(recvInst, recvGeom, recvPrim, recvBary, cardNg, cardNs, cardSurface);
 			hairSurf = RaySurfaceMake(P, cardRecord ? cardNg : -dir, startTracedErr, kRaySurfTwoSided);
 		}
 		[branch] if (segArm)

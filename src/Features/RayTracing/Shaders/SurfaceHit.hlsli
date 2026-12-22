@@ -100,15 +100,22 @@ SurfaceHit SurfaceHitNone()
 }
 
 /// The surface record's normals of a character triangle: the geometric normal of the triangle the BLAS holds (the record is made from the same
-/// skinned vertices) and the interpolated vertex normal. False: no record.
-bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ng, out float3 o_ns)
+/// skinned vertices) and the interpolated vertex normal. False: no record. o_record: the record itself, for the smooth surface (ReceiverSurfaceAt).
+struct CharSurfaceRecord
+{
+	uint3 normals;  // its corner normals' words
+	uint at;        // its byte offset
+	bool member;    // a merged character's member (an opaque shape's; a cut-out's has no smooth surface)
+};
+bool SurfaceNormalsAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, out float3 o_ng, out float3 o_ns, out CharSurfaceRecord o_record)
 {
 	o_ng = 0.0;
 	o_ns = 0.0;
-	uint recordByte;
-	if (!CharSurfaceRecordAt(a_inst, a_geom, a_prim, recordByte))  // a merged character's member, or a cut-out shape with a BLAS of its own
+	o_record.normals = 0u;
+	if (!CharSurfaceRecordAt(a_inst, a_geom, a_prim, o_record.at, o_record.member))  // a merged character's member, or a cut-out shape with a BLAS of its own
 		return false;
-	const uint4 w = CharSurface.Load4(recordByte);
+	const uint4 w = CharSurface.Load4(o_record.at);
+	o_record.normals = w.xyz;
 	o_ng = OctDecodeSnorm16(w.w);
 	const float3 ns = (1.0 - a_bary.x - a_bary.y) * OctDecodeSnorm16(w.x) + a_bary.x * OctDecodeSnorm16(w.y) + a_bary.y * OctDecodeSnorm16(w.z);
 	const float len = length(ns);
@@ -204,21 +211,21 @@ uint SurfaceIdentityOf(SurfaceHit h, SurfaceProbeNotes a_notes)
 /// (U3-2; contract S) THE continuous surface of an opaque character receiver, made in ONE place, for every pass, on its receiving surface record h: h.ref
 /// the reference normal -- the outer side its rays leave from (RaySurfaceOf) and the one Lighting's debug terminator term compares with
 /// (Visibility.hlsli ReferenceNormalStore) -- and h.lift, from the record point to that same surface.
-///   kSurfSmooth    the smooth surface (Hanika 2021; the record's corner normals and heights, SmoothLiftAt): the interpolated vertex normal Ns and
+///   kSurfSmooth    the smooth surface (Hanika 2021; the record's corner normals and heights, SmoothLiftOf): the interpolated vertex normal Ns and
 ///                  the lift. The lift is bounded by the triangle's OWN quantities only: no longer than its record's largest height (o_reach; no
 ///                  global clamp), and taken only where Ns and the lifted point lie on the outer side of the triangle's own plane, the side of its
 ///                  geometric normal Ng the probe met (Cycles shadow_ray_smooth_surface_offset: no offset unless the normal points out).
 ///   else           the flat triangle: the record's geometric normal Ng, no lift. Without a surface record (not expected while the entry is
 ///                  asked: every drawn character shape has records): none (0).
-/// a_probe: the probe that met it (the entry's own pixel, precise and the same in every pass).
-void ReceiverSurfaceAt(inout SurfaceHit h, float3 a_probe)
+/// a_record: h's surface record, read once (SurfaceNormalsAt); a_probe: the probe that met it (the entry's own pixel, precise and the same in every pass).
+void ReceiverSurfaceAt(inout SurfaceHit h, CharSurfaceRecord a_record, float3 a_probe)
 {
 	[branch] if ((h.flags & kSurfRecord) == 0u || h.material != 0u)
 		return;
 	h.ref = h.ng;
 	float3 lifted, ns;
 	float reach;
-	[branch] if (SmoothLiftAt(h.inst, h.geom, h.prim, h.bary, h.position, a_probe, lifted, ns, reach))
+	[branch] if (a_record.member && SmoothLiftOf(a_record.normals, CharSurface.Load3(a_record.at + 16u), h.bary, h.position, a_probe, lifted, ns, reach))
 	{
 		float3 lift = lifted - h.position;
 		const float liftLen = length(lift);
@@ -280,13 +287,14 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, o
 	}
 	h.error = a_px.tracedErr;
 	float3 ng, ns;
-	[branch] if (SurfaceNormalsAt(h.inst, h.geom, h.prim, h.bary, ng, ns))
+	CharSurfaceRecord record;
+	[branch] if (SurfaceNormalsAt(h.inst, h.geom, h.prim, h.bary, ng, ns, record))
 	{
 		const float3 side = (h.flags & kSurfNormalProbe) != 0u ? Nd : V;
 		h.ng = dot(ng, side) < 0.0 ? -ng : ng;
 		h.ns = ns;
 		h.flags |= kSurfRecord;
-		ReceiverSurfaceAt(h, -side);
+		ReceiverSurfaceAt(h, record, -side);
 	}
 	h.valid = h.reason == kSurfValid;
 	h.identity = SurfaceIdentityOf(h, o_notes);
