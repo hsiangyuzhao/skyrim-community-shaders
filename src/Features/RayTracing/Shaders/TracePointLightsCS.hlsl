@@ -569,7 +569,7 @@ ByteAddressBuffer WorldSurfIndex : register(t16);
 #define VIS_SURF_ID_REGISTER u11     // (F2-D) Visibility.hlsli SurfaceIdentityStore: this table's view (Backend kDynPointSurfId; null unless the point trace writes it)
 #include "Visibility.hlsli"
 #if defined(RT_NEW_RULES) || defined(PL_DEBUG)
-// (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
+// (54n D1) "Soft Terminator on Characters (Chiang 2019)": the shading normal (Backend kDynAONormal, point table offset 8: RTAO's
 // normal prep, packed; a null view reads 0: none). Read once per pixel in main into g_shadeN.
 Texture2D<float> ShadeNormal : register(t17);
 #endif

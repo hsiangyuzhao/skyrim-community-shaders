@@ -1086,7 +1086,7 @@ namespace RayTracingRT
 		// t13 descriptors (kDynPointCharSurf / kDynPointCharTable, staged per context by StageCharSurface), two more ranges of this table (no root DWORD).
 		// (fix54m F4) + the world surface records (t8) and this frame's per-instance index (t9), raw buffers (New Rules: Ray Start: Smooth Start on
 		// World Surfaces; RayOrigin.hlsli): two more ranges of this table (no root DWORD; null views until StageWorldSurf writes them).
-		// (54n D1) + the shading normal (t10: RTAO's normal prep texture, kDynAONormal; New Rules: Ray Start: Soft Terminator on Characters): one more
+		// (54n D1) + the shading normal (t10: RTAO's normal prep texture, kDynAONormal; Soft Terminator on Characters): one more
 		// range of this table (no root DWORD; a null view until the texture exists).
 		// (U3-3) + the reference normal UAV (u4: Lighting's terminator term; Visibility.hlsli ReferenceNormalStore): one more range (no root DWORD; a null
 		// view unless the sun trace writes it this frame, StageRefNormal).
@@ -1449,7 +1449,7 @@ namespace RayTracingRT
 		// tools/harness53z rootsig53aj).
 		// (fix54m F4) + the world surface records (t15) and this frame's per-instance index (t16), raw buffers, in the same table (two more ranges:
 		// the table stays 1 DWORD; 64 in all).
-		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; New Rules: Ray Start: Soft Terminator on
+		// (54n D1) + the shading normal (t17: RTAO's normal prep texture, kDynAONormal at table offset 8; Soft Terminator on
 		// Characters) in the same table (one more range: the table stays 1 DWORD; 64 in all).
 		// (U3-3) + the reference normal UAV (u10; a null view unless the point trace writes it this frame, StageRefNormal).
 		// (F2-D) + the surface identity UAV (u11; a null view unless the point trace writes it this frame, StageSurfId).
@@ -3453,8 +3453,6 @@ namespace RayTracingRT
 		// (U3-3) The bit that asks for the reference normal in the segment's arm: the sun pattern word's bit 11 (RayTracing.cpp kPatternSoftTerm) / the
 		// point family header's kFamSoftTerm (Soft Terminator on Characters: Lighting's term). The sun trace writes it whenever it runs (every pixel of
 		// the frame reaches its receiver section); the point trace only on a frame without a sun dispatch (it is then in this list, never split).
-		if (!refNormal_.resource12)
-			return RefNormalWriter::kNone;
 		constexpr std::uint32_t kSunSoftTerm = 2048u;
 		constexpr std::uint32_t kPointSoftTerm = 1u << 15;
 		if (a_sunDispatch)
@@ -3472,6 +3470,31 @@ namespace RayTracingRT
 		std::uint32_t bits = 0;
 		std::memcpy(&bits, header + 48, sizeof(bits));
 		return (bits & kPointSoftTerm) != 0u ? RefNormalWriter::kPoint : RefNormalWriter::kNone;
+	}
+
+	Backend::RefNormalWriter Backend::MatchRefNormal(RefNormalWriter a_wanted, bool a_writerRuns)
+	{
+		// (contract S) A debug item's texture: it exists only while this frame's constants ask for it (made on the first such frame, released on the
+		// first frame whose writer pass runs without asking). Not fatal: without it no pass writes one and Lighting's term is 1.
+		const std::uint64_t bytes = static_cast<std::uint64_t>(textureWidth_) * textureHeight_ * 4u;
+		if (a_wanted == RefNormalWriter::kNone) {
+			if (a_writerRuns && refNormal_.resource12) {
+				Retire(refNormal_.resource12, 0, nullptr);
+				refNormal_ = {};
+				stats_.sharedTextureBytes -= std::min(stats_.sharedTextureBytes, bytes);
+			}
+			return a_wanted;
+		}
+		if (!refNormal_.resource12 && !refNormalFailed_) {
+			if (CreateSharedTexture(textureWidth_, textureHeight_, kRefNormalFormat, false, true, refNormal_, "RayTracing RefNormal", false)) {
+				stats_.sharedTextureBytes += bytes;
+			} else {
+				refNormal_ = {};
+				refNormalFailed_ = true;
+				logger::warn("[RayTracing] The reference normal texture {}x{} could not be made: Lighting's terminator term stays 1", textureWidth_, textureHeight_);
+			}
+		}
+		return refNormal_.resource12 ? a_wanted : RefNormalWriter::kNone;
 	}
 
 	void Backend::StageTraceShadeNormal(bool a_read)
@@ -3512,10 +3535,10 @@ namespace RayTracingRT
 	}
 
 	void Backend::StageRefNormal(RefNormalWriter a_writer)
-
 	{
-		if (!stagingHeap_)
-			return;
+		if (!stagingHeap_ || (a_writer == RefNormalWriter::kNone && refNormalStaged_ == RefNormalWriter::kNone))
+			return;  // both views are null already
+		refNormalStaged_ = a_writer;
 		D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
 		uavDesc.Format = kRefNormalFormat;
 		uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
@@ -5150,12 +5173,7 @@ namespace RayTracingRT
 			o_reason = lastError_;
 			return false;
 		}
-		// (U3-3) The reference normal of Lighting's terminator term: written by D3D12 (one trace pass per frame), read by D3D11 (Lighting t67). Not fatal:
-		// without it no pass writes one and Lighting's term is 1 everywhere.
-		if (!CreateSharedTexture(a_width, a_height, kRefNormalFormat, false, true, refNormal_, "RayTracing RefNormal", false)) {
-			refNormal_ = {};
-			logger::warn("[RayTracing] The reference normal texture {}x{} could not be made: Lighting's terminator term stays 1", a_width, a_height);
-		}
+		refNormalFailed_ = false;  // (contract S) the reference normal is made on use (MatchRefNormal)
 		// (F2-D) The per-pixel surface identity (Visibility.hlsli SurfaceIdentityStore): written by D3D12 (one trace pass per frame), read by the
 		// D3D11 no-answer fills (NoAnswerFill.hlsli NaSurfId, t28). Not fatal: without it no pass writes one and those fills take no donor.
 		if (!CreateSharedTexture(a_width, a_height, kSurfIdFormat, false, true, surfId_, "RayTracing SurfaceIdentity", false)) {
@@ -5165,8 +5183,6 @@ namespace RayTracingRT
 		textureWidth_ = a_width;
 		textureHeight_ = a_height;
 		stats_.sharedTextureBytes = static_cast<std::uint64_t>(a_width) * a_height * (4 + 4);
-		if (refNormal_.resource12)
-			stats_.sharedTextureBytes += static_cast<std::uint64_t>(a_width) * a_height * 4;  // (U3-3)
 		if (surfId_.resource12)
 			stats_.sharedTextureBytes += static_cast<std::uint64_t>(a_width) * a_height * 4;  // (F2-D)
 		WriteDescriptors();
@@ -6979,7 +6995,7 @@ namespace RayTracingRT
 		}
 		// (U3-3) The reference normal's writer this frame (its UAV staged into that pass's table, null into the other's).
 		const bool sunDispatch = a_input.sun || (a_input.charProbe && characterInstances > 0);
-		const RefNormalWriter refWriter = RefNormalWriterOf(a_input, sunDispatch, pointsInTraceList);
+		const RefNormalWriter refWriter = MatchRefNormal(RefNormalWriterOf(a_input, sunDispatch, pointsInTraceList), sunDispatch || pointsInTraceList);
 		StageRefNormal(refWriter);
 		StageTraceShadeNormal(shadeNormals);  // (U3-1 / U3-3) the traces see the shading normal only in the switch-off arm (contract E2)
 		refNormalRecorded_ = refWriter != RefNormalWriter::kNone;

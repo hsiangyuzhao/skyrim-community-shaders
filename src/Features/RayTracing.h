@@ -966,11 +966,12 @@ public:
 		//   Start on Characters (Temporary A/B)": the sun's and the lamps' rays of an opaque character surface start from its smooth surface (Hanika
 		//   2021, U3-2) instead of the seen point; the side they leave from is the same. Needs Ray Start (R1) and Character Table. Read every frame.
 		bool NewRuleCharacterSmoothStart = false;
-		// (54n D1, reviews\fix54n-d-report.md) NewRuleSoftTerminator "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)": a character
-		//   receiver with a horizon (R1: a sample below its smooth tangent plane is dark without a ray) takes the bump-terminator shadowing term of
-		//   Chiang, Li & Burley 2019 between its smooth normal and the G-buffer shading normal (last frame's, reprojected: RTAO's normal prep), so the
-		//   lit skin meets the horizon's dark side without a hard step. Sun (not on the SIGMA route) and lamps. Off: the hard horizon (54m).
-		bool NewRuleSoftTerminator = false;
+		// (contract S: a DEBUG item, default off; its own key -- the former NewRuleSoftTerminator is neither read nor written) DebugSoftTerminator
+		//   "Soft Terminator on Characters (Chiang 2019)" (Diagnostics > Debug Options): the bump-terminator shadowing term of Chiang, Li & Burley 2019
+		//   on opaque characters. Character Table on: Lighting's term (RayTracing/ShadingTerminator.hlsli) with the traces' reference normal; off
+		//   (contract E2): the former trace-side term, sun not on the SIGMA route. Off: no trace writes, clears or binds a reference normal, the
+		//   texture does not exist, Lighting's term is 1.
+		bool DebugSoftTerminator = false;
 		// (A2, reviews\a2-definitions-report.md) NewRuleOneStart "New Rules: Ray Start: One Start in Every Pass": the passes that still kept their own
 		//   character start under the new rules take RayOrigin.hlsli's table (the receiver kinds, their starts and character TMin): reflections of
 		//   land pixels on a character (the flat receiver probe, own triangle by id; was the old bias, spec-r1-r2 A5) and the point water rays
@@ -2694,7 +2695,7 @@ private:
 		double camera[3]{};
 	} aoNormalPrev;
 	bool aoNormalsThisFrame = false;
-	// (54n D1) New Rules: Ray Start: Soft Terminator on Characters. softNormalsThisFrame: this frame's normal prep wrote the shading normals the sun /
+	// (54n D1) Soft Terminator on Characters. softNormalsThisFrame: this frame's normal prep wrote the shading normals the sun /
 	// point traces read (else the texture was cleared to "none"); softNormalsFrames / softNormalsMissed: frames with / without them since the switch went on.
 	bool softNormalsThisFrame = false;
 	bool softWantedThisFrame = false;
@@ -2710,7 +2711,7 @@ private:
 	[[nodiscard]] const char* SkinFadeWhyNot() const;
 	/// (contract S) Smooth Start on Characters reaches the sun's and the lamps' traces this frame (the segment's arm only).
 	[[nodiscard]] bool CharacterSmoothStart() const { return settings.NewRuleCharacterSmoothStart && NewRayStart() && NewCharacterTable(); }
-	/// Null: the soft terminator runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
+	/// Null: the soft terminator (a debug item, DebugSoftTerminator) runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
 	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting); off, the former trace-side term (contract
 	/// E2: sun and lamps, the sun not on the SIGMA route).
 	[[nodiscard]] const char* SoftTerminatorWhyNot() const;

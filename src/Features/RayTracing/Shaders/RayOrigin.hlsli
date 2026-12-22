@@ -23,7 +23,7 @@ static uint g_roFix = 0u;
 static const uint kRoFixSheet = 1u;   // "Ray Start: Own Reversed Sheet": a restarted ray passes its own shape's flipped twin sheet within the shape's gap
 static const uint kRoFixTrust = 2u;   // "Ray Start: Trust the Traced Triangle": when the own triangle is found, its facing alone decides the dark side
 static const uint kRoFixSmooth = 4u;  // (F4) "Ray Start: Smooth Start on World Surfaces": a curved triangle facing away starts on its smooth surface (RoSmoothStart)
-// (54n D1) "Ray Start: Soft Terminator on Characters (Chiang 2019)": a character receiver with a horizon (smooth 1 / 2) takes the bump-terminator
+// (54n D1) "Soft Terminator on Characters (Chiang 2019)": a character receiver with a horizon (smooth 1 / 2) takes the bump-terminator
 // shadowing term of its shading normal against its smooth normal (Visibility.hlsli VisSoftTerminator). Sun: Extra.w bit 11; points: family bit 15.
 static const uint kRoFixSoftTerm = 8u;
 // (54p item 5) "Ray Start: Skin Facing From the Normal Map": character skin with a normal map takes its facing from the normal map and releases its own

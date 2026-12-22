@@ -6105,7 +6105,7 @@ void RayTracing::DispatchAONormal(ID3D11DeviceContext* a_context, ID3D11ShaderRe
 
 const char* RayTracing::SoftTerminatorWhyNot() const
 {
-	if (!settings.NewRuleSoftTerminator)
+	if (!settings.DebugSoftTerminator)
 		return "off";
 	if (!NewRayStart())
 		return "the new rules' Ray Start (R1) is not in effect";

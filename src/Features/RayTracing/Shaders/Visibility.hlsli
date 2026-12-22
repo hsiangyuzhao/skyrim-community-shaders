@@ -90,7 +90,7 @@ float VisShadingOffset(float a_cos)
 	const float a = acos(c) * kVisShadeOffsetFreq;
 	return a >= 1.5707963 ? 0.0 : min(cos(a) / c, 1.0);
 }
-// (54n D1) "New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)" (RayOrigin.hlsli kRoFixSoftTerm). The bump-terminator shadowing term of
+// (54n D1) "Soft Terminator on Characters (Chiang 2019)" (RayOrigin.hlsli kRoFixSoftTerm). The bump-terminator shadowing term of
 // Chiang, Li & Burley 2019 ("Taming the Shadow Terminator", SIGGRAPH Talks; Cycles bump_shadowing_term): G = min(1, (Ng . L) / ((Ns . L)(Ng . Ns))),
 // smoothed G' = -G^3 + G^2 + G. Here the role of Chiang's geometric normal Ng is the receiver's smooth (skinned vertex) normal -- the surface the R1
 // horizon decides with (a sample below it is dark without a ray) -- and the role of the shading normal is the G-buffer's normal-mapped normal Lighting

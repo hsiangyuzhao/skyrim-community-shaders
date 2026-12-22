@@ -1025,6 +1025,26 @@ void RayTracing::DrawDiagnostics()
 				                                           "Nothing drawn: no point-light trace here (Point Light Shadows off / not running).");
 		}
 		DrawDenoiseStatus();  // (S3.2 C3) Denoise Status (alphabetical: after Debug View, before Flight Recorder)
+		// (contract S) Debug options: not part of the picture's rules, default off.
+		ImGui::SeparatorText("Debug Options");
+		ImGui::Checkbox("Soft Terminator on Characters (Chiang 2019)", &settings.DebugSoftTerminator);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("A debug comparison, off by default; the normal picture does not use it.");
+			ImGui::Text("On: on skin and other character surfaces near a low sun or lamp, the lit side fades into the shadowed side (Chiang, Li & Burley");
+			ImGui::Text("  2019, \"Taming the Shadow Terminator\"). On low-poly faces it also darkens skin that is really lit (dark patches on cheeks).");
+			ImGui::Text("Off: nothing is traced, written or bound for it, and its texture does not exist. Takes effect at once; needs Ray Start (R1).");
+		}
+		if (settings.DebugSoftTerminator) {
+			if (const char* why = SoftTerminatorWhyNot())
+				ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
+			else if (SoftTerminatorInLighting())  // (U3-3)
+				ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lamps); reference normal %s this frame (%llu frames bound).",
+					refNormalBound ? "bound" : "not traced", static_cast<unsigned long long>(refNormalFrames));
+			else
+				ImGui::TextDisabled("Status (Soft Terminator on Characters): running; shading normals this frame: %s (%llu frames with, %llu without)%s.",
+					softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),
+					static_cast<unsigned long long>(softNormalsMissed), EffectiveDenoiser() == DenoiserMode::Sigma ? "; the sun keeps the hard edge on the SIGMA route" : "");
+		}
 		// (54e) S0.4 flight recorder (alphabetical: after Debug View, before Ray Probe). Not saved. (54e review) Its own header, so it does not
 		// read as part of the debug view's controls above.
 		ImGui::SeparatorText("Flight Recorder");
@@ -1284,24 +1304,13 @@ void RayTracing::DrawDiagnostics()
 			ImGui::Text("  surface (Hanika 2021) and passes its own facet. Off: the facet decides (hard, faceted edge, 54l). Needs Ray Start (R1).");
 			ImGui::Text("  Switching it re-captures the scene (vertex normals are read only while it is on: about 10 MB indoors, 100 - 160 MB outdoors).");
 		}
-		ImGui::Checkbox("New Rules: Ray Start: Soft Terminator on Characters (Chiang 2019)", &settings.NewRuleSoftTerminator);  // (54n D1)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("On: on skin and other character surfaces near a low sun or lamp, the lit side fades into the shadowed side instead of");
-			ImGui::Text("  stopping at a hard, polygon-shaped line. It uses Chiang, Li & Burley 2019 (\"Taming the Shadow Terminator\", the term");
-			ImGui::Text("  film renderers use): how far the shading normal (with the normal map) leans past the smooth body surface toward the light");
-			ImGui::Text("  dims the light there smoothly to 0 at that surface's edge. Off: the surface's edge cuts hard (54m). Sun (not with SIGMA)");
-			ImGui::Text("  and lamps; needs Ray Start (R1). Runs RTAO's normal prep every frame (about 0.1 ms at 4K) even when RTAO is off.");
-			ImGui::Text("  (U3) With Character Table on, the term is applied where the surface is shaded (Lighting), with the surface the rays");
-			ImGui::Text("  start from as its reference: the shadow rays carry no terminator term any more, and no normal prep runs for it.");
-			ImGui::Text("  Sun and lamps, every denoiser route. Off: the light is not dimmed toward the edge (the shadow rays alone).");
-		}
 		ImGui::Checkbox("New Rules: Ray Start: Trust the Traced Triangle", &settings.NewRuleTrustTriangle);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: whether a surface faces away from a light is told by its own traced triangle, not by the screen's one-pixel normal,");
 			ImGui::Text("  so a ray never restarts behind a floor or wall and light cannot leak through plank seams. Sun, lamps and AO.");
 			ImGui::Text("  Off: the screen normal decides first (54l). Needs Ray Start (R1).");
 		}
-		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld || settings.NewRuleSoftTerminator ||
+		if (NewRuleBits() == 0u && (settings.NewRuleAOOwnSheer || settings.NewRuleOwnSheet || settings.NewRuleSmoothWorld ||
 		                             settings.NewRuleTrustTriangle || settings.NewRuleSkinNormalMap))
 			ImGui::TextDisabled("Status: the Ray Start fixes above do nothing: Ray Start (R1) does not run (see its status).");
 		else {
@@ -1329,17 +1338,6 @@ void RayTracing::DrawDiagnostics()
 			}
 			if (settings.NewRuleSmoothWorld)
 				ImGui::TextDisabled("Status (Smooth Start on World Surfaces): %s", backend.WorldSurfStatus().c_str());
-			if (settings.NewRuleSoftTerminator) {  // (54n D1)
-				if (const char* why = SoftTerminatorWhyNot())
-					ImGui::TextDisabled("Status (Soft Terminator on Characters): not running: %s.", why);
-				else if (SoftTerminatorInLighting())  // (U3-3)
-					ImGui::TextDisabled("Status (Soft Terminator on Characters): running in Lighting (sun and lamps); reference normal %s this frame (%llu frames bound).",
-						refNormalBound ? "bound" : "not traced", static_cast<unsigned long long>(refNormalFrames));
-				else
-					ImGui::TextDisabled("Status (Soft Terminator on Characters): running; shading normals this frame: %s (%llu frames with, %llu without)%s.",
-						softNormalsThisFrame ? "yes" : "no (hard edge this frame)", static_cast<unsigned long long>(softNormalsFrames),
-						static_cast<unsigned long long>(softNormalsMissed), EffectiveDenoiser() == DenoiserMode::Sigma ? "; the sun keeps the hard edge on the SIGMA route" : "");
-			}
 		}
 		// (A2) "New Rules: Skin Marks ..." (alphabetical: after "Ray Start", before "Sun").
 		ImGui::Checkbox("New Rules: Skin Marks Without Subsurface Scattering", &settings.NewRuleSkinMarkNoSss);

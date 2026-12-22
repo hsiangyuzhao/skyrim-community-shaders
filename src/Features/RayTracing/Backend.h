@@ -1758,7 +1758,7 @@ namespace RayTracingRT
 		/// null when no pass wrote it (then no pixel has a donor there).
 		[[nodiscard]] ID3D11ShaderResourceView* SurfIdSRV() const { return surfIdRecorded_ ? surfId_.srv11.Get() : nullptr; }
 
-		/// (U3-3) Its size in bytes (render size x 4; it lives with the shared depth / visibility pair).
+		/// (U3-3) Its size in bytes (render size x 4; 0 while it does not exist).
 		[[nodiscard]] std::uint64_t RefNormalBytes() const { return refNormal_.resource11 ? static_cast<std::uint64_t>(textureWidth_) * textureHeight_ * 4u : 0u; }
 		/// (47i) Point Light Shadows on Water: last frame's water distance (R32F; D3D11 writes it after the water draws, the trace
 		/// reads it) and the visibility traced from the water (RGBA8, same slots as PLVis). Created on use, sized like the point
@@ -3597,6 +3597,11 @@ namespace RayTracingRT
 		/// (U3-3) This frame's reference normal: which trace pass writes it (RefNormalWriter), from its constants: the segment's arm with Soft Terminator.
 		enum class RefNormalWriter : std::uint8_t { kNone, kSun, kPoint };
 		[[nodiscard]] RefNormalWriter RefNormalWriterOf(const FrameInput& a_input, bool a_sunDispatch, bool a_pointInTraceList) const;
+		/// (contract S) The reference normal's texture follows the frame's request: made when a_wanted names a writer, released when the writer pass runs
+		/// (a_writerRuns) without asking. Returns the writer that can write it (kNone: none asked, or no texture).
+		[[nodiscard]] RefNormalWriter MatchRefNormal(RefNormalWriter a_wanted, bool a_writerRuns);
+		RefNormalWriter refNormalStaged_ = RefNormalWriter::kNone;  // the writer the two staged views name (kNone: both null)
+		bool refNormalFailed_ = false;                              // its creation failed at this size: not tried again until the next one
 		/// (U3-3) The two views of the reference normal (Backend kDynSunRefNormal / kDynPointRefNormal): the writer's UAV, null for the other pass.
 		void StageRefNormal(RefNormalWriter a_writer);
 		/// (F2-D) This frame's surface identity writer: the reference normal's rule without its switch (the sun in the segment's arm, else the point
