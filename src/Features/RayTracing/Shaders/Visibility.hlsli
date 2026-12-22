@@ -663,9 +663,8 @@ bool BodyRecvOpaque(BodyRecv r)
 bool SmoothStartAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_origin, out float3 o_ns)
 {
 	float3 lifted;
-	float reach;
 	o_origin = 0.0;
-	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns, reach))
+	if (!SmoothLiftAt(a_inst, a_geom, a_prim, a_bary, a_hitP, a_probeDir, lifted, o_ns))
 		return false;
 	o_origin = RayOriginProbeHit(lifted, o_ns, kBodySmoothEps);  // (A2) RayOriginTable.hlsli
 	return true;
@@ -1125,10 +1124,10 @@ BodyRecv ReceiverFromSurface(SurfaceHit h, float3 V, float3 N)
 	}
 	r.code |= kBodyFrontKnown | ((h.surface & kSurfFront) != 0u ? kBodyOuterFront : 0u);
 	// (U2-1) r.origin is the SURFACE POSITION the ray segment starts from (RayOriginTable.hlsli RaySegmentOf moves it off along the
-	// reference normal by its error bound, SurfaceHit.hlsli RaySurfaceOf). (U3-2) It and r.ns, the reference normal (0: none), are the ONE continuous
-	// surface of the record (SurfaceHit.hlsli ReceiverSurfaceAt).
+	// reference normal by its error bound, SurfaceHit.hlsli RaySurfaceOf), (contract T) raised for skin by the shallow relief tolerance
+	// (ReceiverLightStart). (U3-2) r.ns, the reference normal (0: none), is the record's (SurfaceHit.hlsli ReceiverSurfaceAt).
 	r.smooth = (h.flags & kSurfSmooth) != 0u ? kRoRecvSmooth : kRoRecvFlat;
-	r.origin = h.position + ((g_roFix & kRoFixCharSmooth) != 0u ? h.lift : float3(0.0, 0.0, 0.0));  // (contract S) the lift: a temporary A/B, default off
+	r.origin = ReceiverLightStart(h);
 	r.ns = h.ref;
 	return r;
 }

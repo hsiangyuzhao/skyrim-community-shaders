@@ -962,10 +962,11 @@ public:
 		//     its ray on the smooth surface its vertex normals describe (Hanika 2021; RayOrigin.hlsli RoSmoothStart), the own triangle left out; it
 		//     keeps its shadow when that surface faces away too. Sun and lamps.
 		bool NewRuleSmoothWorld = false;  // (fix54m F4) off: ref-v2 grading better against the Hanika reference, worse against the geometric one
-		// (contract S, a TEMPORARY A/B: the user picks one in game, the other is deleted) NewRuleCharacterSmoothStart "New Rules: Ray Start: Smooth
-		//   Start on Characters (Temporary A/B)": the sun's and the lamps' rays of an opaque character surface start from its smooth surface (Hanika
-		//   2021, U3-2) instead of the seen point; the side they leave from is the same. Needs Ray Start (R1) and Character Table. Read every frame.
-		bool NewRuleCharacterSmoothStart = false;
+		// (contract T) SkinReliefTolerance "Skin: Shallow Relief Tolerance" (Point Light Shadows page): opaque skin's direct light rays (the sun, the
+		//   lamps, the hair pass's skin) start this many units farther out along the reference normal (SurfaceHit.hlsli ReceiverLightStart). 0 = off.
+		//   Default 0.10: the engine's shadow map tolerates about 0.05 - 0.1 units on a face (measured). Needs Ray Start (R1) and Character Table.
+		static constexpr float kSkinReliefMax = 0.20f;
+		float SkinReliefTolerance = 0.10f;
 		// (contract S: a DEBUG item, default off; its own key -- the former NewRuleSoftTerminator is neither read nor written) DebugSoftTerminator
 		//   "Soft Terminator on Characters (Chiang 2019)" (Diagnostics > Debug Options): the bump-terminator shadowing term of Chiang, Li & Burley 2019
 		//   on opaque characters. Character Table on: Lighting's term (RayTracing/ShadingTerminator.hlsli) with the traces' reference normal; off
@@ -2709,8 +2710,12 @@ private:
 	/// (V1 F2) Null: "Skin Facing: Fade Near Own Bumps" goes with the Skin Facing rule this frame (its switch on, SkinMapWhyNot() null). Else why not.
 	/// The sun takes it off the SIGMA route only (its input is lit / shadowed): RayTracing.cpp kPatternSkinFade.
 	[[nodiscard]] const char* SkinFadeWhyNot() const;
-	/// (contract S) Smooth Start on Characters reaches the sun's and the lamps' traces this frame (the segment's arm only).
-	[[nodiscard]] bool CharacterSmoothStart() const { return settings.NewRuleCharacterSmoothStart && NewRayStart() && NewCharacterTable(); }
+	/// (contract T) Skin: Shallow Relief Tolerance as every trace of this frame gets it: thousandths of a unit (0 - 200, 8 bits); 0 = off, or Ray
+	/// Start (R1) / Character Table not in effect (the segment's arm only).
+	[[nodiscard]] std::uint32_t SkinReliefCode() const
+	{
+		return NewRayStart() && NewCharacterTable() ? static_cast<std::uint32_t>(std::lround(std::clamp(settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax) * 1000.0f)) : 0u;
+	}
 	/// Null: the soft terminator (a debug item, DebugSoftTerminator) runs this frame. Else why not, for its status line. (U3-3) With New Rules: Character Table on it is Lighting's terminator
 	/// term (RayTracing/ShadingTerminator.hlsli, with the traces' reference normal: SoftTerminatorInLighting); off, the former trace-side term (contract
 	/// E2: sun and lamps, the sun not on the SIGMA route).

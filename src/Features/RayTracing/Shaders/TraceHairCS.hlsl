@@ -82,6 +82,7 @@ static const uint kHairPixelWord = 9u;
 // id; TMin RayOriginCharTMin(kRoRecvHair) = 0), a skin (B5) receiver a depth surface (RayOriginScene). With "New Rules: Ray Start: One Start in Every
 // Pass" off (kHairOneStart clear) the old rules' row: from the point itself, TMin kRoOldHairTMin.
 static const uint kHairOneStart = 0x40000u;
+static const uint kHairSkinReliefShift = 19u;  // (contract T) bits 19 - 26: Skin: Shallow Relief Tolerance, thousandths of a unit (SurfaceHit.hlsli g_skinRelief)
 static float g_hairCharTMin = kRoOldHairTMin;  // HairCharBlocked's TMin
 #else  // the old-rule production variant (spec-r1-r2 A13), deleted with the old arm
 #endif
@@ -371,8 +372,10 @@ groupshared float gsHairDist[64];
 				[branch] if (skinGeometry)
 				{
 					// (U2-1 / U2-3) The skin receiver's surface for the ray segment: the entry's record (its traced point, geometric normal, error
-					// bound, (contract S) its outer side, as every pass's). NO ANSWER is the surface's valid bit (U1-3).
-					hairSurf = RaySurfaceOf(g_surfHit, RaySurfaceKindOf(g_surfHit, false), g_surfHit.position, sp.P, sp.Nd, sp.depthErr);
+					// bound, (contract S) its outer side, as every pass's), (contract T) raised as the sun's and the lamps' (ReceiverLightStart).
+					// NO ANSWER is the surface's valid bit (U1-3).
+					g_skinRelief = SKIN_RELIEF_OF(hairFlags, kHairSkinReliefShift);
+					hairSurf = RaySurfaceOf(g_surfHit, RaySurfaceKindOf(g_surfHit, false), ReceiverLightStart(g_surfHit), sp.P, sp.Nd, sp.depthErr);
 					skin = g_surfHit.valid;
 					recvKey = g_surfHit.surface & 0xFFFFFFu;
 					skinNoAnswer = !RaySurfaceValid(hairSurf);  // (U1-3)

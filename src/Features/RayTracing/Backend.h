@@ -602,6 +602,7 @@ namespace RayTracingRT
 	inline constexpr std::uint32_t kHairFlagDensity = 0x10000u;  // (53ap) bit 16 (32 - 128: Own / Trans / SkinMark; 8 - 15: the density)
 	inline constexpr std::uint32_t kHairDensityShift = 8u;
 	inline constexpr std::uint32_t kHairFlagTransmit = 0x20000u;  // (53ax) TraceHairCS kHairTransmit: coverage candidates by transmittance
+	inline constexpr std::uint32_t kHairSkinReliefShift = 19u;    // (contract T) TraceHairCS bits 19 - 26: SkinReliefCode, thousandths of a unit
 	inline constexpr std::uint32_t kHairFlagOneStart = 0x40000u;  // (A2) TraceHairCS kHairOneStart: RayOriginTable starts (One Start in Every Pass; the twin reads it)
 	inline constexpr std::uint32_t kPointReprojectRecord = 64;  // (47z) TracePointLightsCS kReprojectRecord (after the 64 sources)
 	inline constexpr std::uint32_t kPointPairRecord = 65;       // (53s) TracePointLightsCS kPairRecordBase (after the reprojection record)

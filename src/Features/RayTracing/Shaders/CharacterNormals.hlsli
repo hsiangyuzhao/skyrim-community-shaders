@@ -130,13 +130,10 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte,
 #	endif
 /// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns, from the words of the
 /// triangle's record (the receiving surface's entry has read it; SmoothLiftAt below looks it up). False as SmoothStartAt.
-/// (U3-2) o_reach: the largest height of the triangle's own record (max |e_ij|): within the triangle no lift is longer (the lift is a convex
-/// combination of the corners' projections, each no longer than its height), the bound the receiver's surface takes instead of a global clamp.
-bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
+bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
 {
 	o_lifted = 0.0;
 	o_ns = 0.0;
-	o_reach = 0.0;
 	CHAR_SURFACE_DECODE(a_normalWords, a_heightWords, n0, n1, n2, e0, e1, e2);
 	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
 	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
@@ -152,18 +149,16 @@ bool SmoothLiftOf(uint3 a_normalWords, uint3 a_heightWords, float2 a_bary, float
 		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
 	o_ns = ns;
 	o_lifted = lifted;
-	o_reach = max(max(max(abs(e0.x), abs(e0.y)), max(abs(e1.x), abs(e1.y))), max(abs(e2.x), abs(e2.y)));
 	return true;
 }
 /// The same of a character hit whose record is not read yet (the switch-off arm's probe, Visibility.hlsli SmoothStartAt: contract E2).
-bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
+bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns)
 {
 	o_lifted = 0.0;
 	o_ns = 0.0;
-	o_reach = 0.0;
 	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
 	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
-	return SmoothLiftOf(CharSurface.Load3(base), CharSurface.Load3(base + 16u), a_bary, a_hitP, a_probeDir, o_lifted, o_ns, o_reach);
+	return SmoothLiftOf(CharSurface.Load3(base), CharSurface.Load3(base + 16u), a_bary, a_hitP, a_probeDir, o_lifted, o_ns);
 }
 #endif
 

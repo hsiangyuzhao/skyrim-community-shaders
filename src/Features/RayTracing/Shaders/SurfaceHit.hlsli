@@ -37,7 +37,7 @@ static const uint kSurfNormalProbe = 1u;      // SurfaceHit.flags: found by the 
 static const uint kSurfRecord = 2u;           //   its triangle has a surface record (ng, ns)
 static const uint kSurfAssumed = 4u;          //   its deformation version is a recording's assumption
 static const uint kSurfSkin = 8u;             //   (F2-D) its geometry is skin (ShapeClassify IsSkinMaterial, the version entry's bit): "is it skin" is the found triangle's
-static const uint kSurfSmooth = 16u;          //   (U3-2) opaque: its smooth surface holds there (ref = Ns, lift its height), else the flat triangle (ref = Ng)
+static const uint kSurfSmooth = 16u;          //   (U3-2) opaque: its smooth surface holds there (ref = Ns), else the flat triangle (ref = Ng)
 struct SurfaceHit
 {
 	float3 position;  // the traced surface's point at the pixel (camera-relative)
@@ -45,7 +45,6 @@ struct SurfaceHit
 	float3 ng;        // the traced triangle's geometric normal, to the side the probe met (0: no surface record holds it)
 	float3 ns;        // the smooth (interpolated vertex) normal (0: none)
 	float3 ref;       // (contract S) opaque: the REFERENCE normal, the seen side's outer direction (ReceiverSurfaceAt; 0: a cut-out, or no record)
-	float3 lift;      // (U3-2) opaque: from position to the smooth surface (Hanika 2021; ReceiverSurfaceAt; 0: the flat triangle)
 	uint inst, geom, prim;  // the triangle: TLAS instance, geometry, primitive
 	float2 bary;
 	uint surface;     // the physical surface it belongs to: the character's key (24 bits) | kSurfFront
@@ -107,7 +106,6 @@ SurfaceHit SurfaceHitNone()
 	h.ng = 0.0;
 	h.ns = 0.0;
 	h.ref = 0.0;
-	h.lift = 0.0;
 	h.inst = 0u;
 	h.geom = 0u;
 	h.prim = 0u;
@@ -237,14 +235,13 @@ uint SurfaceIdentityOf(SurfaceHit h, SurfaceMet a_met)
 }
 
 /// (U3-2; contract S) THE continuous surface of an opaque character receiver, made in ONE place, for every pass, on its receiving surface record h: h.ref
-/// the reference normal -- the outer side its rays leave from (RaySurfaceOf) and the one Lighting's debug terminator term compares with
-/// (Visibility.hlsli ReferenceNormalStore) -- and h.lift, from the record point to that same surface.
-///   kSurfSmooth    the smooth surface (Hanika 2021; the record's corner normals and heights, SmoothLiftOf): the interpolated vertex normal Ns and
-///                  the lift. The lift is bounded by the triangle's OWN quantities only: no longer than its record's largest height (o_reach; no
-///                  global clamp), and taken only where Ns and the lifted point lie on the outer side of the triangle's own plane, the side of its
-///                  geometric normal Ng the probe met (Cycles shadow_ray_smooth_surface_offset: no offset unless the normal points out).
-///   else           the flat triangle: the record's geometric normal Ng, no lift. Without a surface record (not expected while the entry is
-///                  asked: every drawn character shape has records): none (0).
+/// the reference normal -- the outer side its rays leave from (RaySurfaceOf), the direction a skin receiver's start is raised along (ReceiverLightStart)
+/// and the one Lighting's debug terminator term compares with (Visibility.hlsli ReferenceNormalStore).
+///   kSurfSmooth    the smooth surface (Hanika 2021; the record's corner normals and heights, SmoothLiftOf): the interpolated vertex normal Ns, taken
+///                  only where Ns and the smooth surface's point lie on the outer side of the triangle's own plane, the side of its geometric normal
+///                  Ng the probe met (Cycles shadow_ray_smooth_surface_offset: no offset unless the normal points out).
+///   else           the flat triangle: the record's geometric normal Ng. Without a surface record (not expected while the entry is asked: every
+///                  drawn character shape has records): none (0).
 /// a_record: h's surface record, read once (SurfaceNormalsAt); a_probe: the probe that met it (the entry's own pixel, precise and the same in every pass).
 void ReceiverSurfaceAt(inout SurfaceHit h, CharSurfaceRecord a_record, float3 a_probe)
 {
@@ -252,19 +249,34 @@ void ReceiverSurfaceAt(inout SurfaceHit h, CharSurfaceRecord a_record, float3 a_
 		return;
 	h.ref = h.ng;
 	float3 lifted, ns;
-	float reach;
-	[branch] if (a_record.member && SmoothLiftOf(a_record.normals, CharSurface.Load3(a_record.at + 16u), h.bary, h.position, a_probe, lifted, ns, reach))
+	[branch] if (a_record.member && SmoothLiftOf(a_record.normals, CharSurface.Load3(a_record.at + 16u), h.bary, h.position, a_probe, lifted, ns))
 	{
-		float3 lift = lifted - h.position;
-		const float liftLen = length(lift);
-		lift *= liftLen > reach ? reach / liftLen : 1.0;  // the triangle's own bound (inside it, a no-op)
-		[branch] if (dot(ns, h.ng) > 0.0 && dot(lift, h.ng) >= 0.0)
+		[branch] if (dot(ns, h.ng) > 0.0 && dot(lifted - h.position, h.ng) >= 0.0)
 		{
 			h.ref = ns;
-			h.lift = lift;
 			h.flags |= kSurfSmooth;
 		}
 	}
+}
+
+// ---- (contract T) Skin: Shallow Relief Tolerance. The user's length (units, 0 - 0.20, 0 = off) by which the direct light rays of a SKIN receiver start
+// farther out than its traced surface, along its reference normal: a bump of the low-poly skin lower than that does not shadow it, as the engine's
+// shadow map tolerates about 0.05 - 0.1 units on a face. Everything a ray meets after its start blocks as before: no TMin, no hit left out, no test of
+// whose surface it is. The passes' word carries it in thousandths of a unit (8 bits; RayTracing.h SkinReliefCode, one value for all of them): the sun
+// Extra.w (kPatternSkinReliefShift), the lamps the family header (kFamSkinReliefShift), the hair pass Params.x (kHairSkinReliefShift).
+static float g_skinRelief = 0.0;  // set once in a kernel's main; 0 in the passes without direct light rays (AO, the reflections)
+#define SKIN_RELIEF_OF(a_word, a_shift) (float(((a_word) >> (a_shift)) & 0xFFu) * 0.001)
+
+/// (contract T) THE point the direct light rays of a receiving surface start from (the sun, the lamps and their remainder: Visibility.hlsli
+/// ReceiverFromSurface; the hair pass's skin receiver), before the segment's error offset (RaySegmentOf): the traced point, raised for opaque skin
+/// (the found triangle's geometry, kSurfSkin) by g_skinRelief along the reference normal. Clothes, armour, hair, cut-outs: the traced point.
+float3 ReceiverLightStart(SurfaceHit h)
+{
+	[branch] if (g_skinRelief > 0.0 && (h.flags & kSurfSkin) != 0u && h.material == 0u)
+	{
+		return h.position + h.ref * g_skinRelief;
+	}
+	return h.position;
 }
 
 /// THE receiving surface at a pixel. a_px: the pixel (SURFACE_PIXEL_AT: its point, view direction, depth normal -- the match's fall-back probe
@@ -338,7 +350,7 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, o
 // ---- (U2-1 / U2-3) The pixel's receiving surface as the ray segment takes it (RayOriginTable.hlsli RaySurface / RaySegmentOf): the ONE mapping of
 // every pass. a_kind: what the pixel is -- kRoRecvWorld (no character surface: kSurfNone, or the view model a pass treats as a world pixel),
 // kRoRecvNoAnswer (U1-3: the entry could not tell the surface), else a character receiver of the record h. a_pos: the surface position the
-// pass takes (h.position; the sun and the lamps: ReceiverFromSurface's).
+// pass takes (h.position; for direct light rays ReceiverLightStart: the sun, the lamps, the hair pass's skin).
 // a_P / a_Nd / a_depthErr: the pixel's depth-buffer point, depth normal and depth error bound (a world pixel's surface).
 // A character triangle: its record's geometric normal (h.ng, to the side the probe met); a triangle without a record (not expected: every drawn
 // character shape has records while the entry is asked) has no geometric normal but the depth normal to that side. The error bound: the record's

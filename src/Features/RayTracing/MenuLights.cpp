@@ -559,6 +559,20 @@ void RayTracing::DrawPointLightPage()
 		}
 		ImGui::Unindent();
 		ImGui::EndDisabled();
+		// (contract T) The sun and the lamps: not greyed out with Point Lights Off.
+		ImGui::EndDisabled();
+		ImGui::SliderFloat("Skin: Shallow Relief Tolerance", &settings.SkinReliefTolerance, 0.0f, Settings::kSkinReliefMax, "%.2f units", ImGuiSliderFlags_AlwaysClamp);
+		if (auto _tt = Util::HoverTooltipWrapper()) {
+			ImGui::Text("How low a bump of a character's own low-poly skin may be before it shadows the skin next to it, in game units (0.10 is about");
+			ImGui::Text("  1.4 mm). The shadow rays of skin (body, hands, face) start this far above the mesh, for the sun and the lamps alike, so the");
+			ImGui::Text("  small angular dark patches beside the nose and mouth go away. The game's own shadow map ignores about 0.05 - 0.10 on a face.");
+			ImGui::Text("0: off, the rays start right on the mesh. Default 0.10.");
+			ImGui::Text("Higher: more likely to leak light in creases (neck, under the breasts, ankles) and to thin the shadows of single hair strands.");
+			ImGui::Text("Works at once. Clothes, hair, lace, the world, ambient occlusion and reflections are not affected.");
+		}
+		if (settings.SkinReliefTolerance > 0.0f && SkinReliefCode() == 0u)
+			ImGui::TextDisabled("  (no effect: New Rules: Ray Start (R1) or Character Table is not in effect)");
+		ImGui::BeginDisabled(!settings.PointLights);
 		ImGui::Checkbox("Hair and See-through Surfaces: Own RT Shadow Only", &settings.PointOwnRtOnly);
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("Hair, glass and other surfaces drawn after the depth pre-pass take the ray-traced point-light / sun shadow only where they");

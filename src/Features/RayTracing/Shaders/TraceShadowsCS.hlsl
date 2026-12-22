@@ -78,6 +78,7 @@ ByteAddressBuffer WorldSurfIndex : register(t9);
 #include "../../../../package/Shaders/Common/HistoryReproject.hlsli"  // (stage C) the one same-surface test
 static const uint kPatternFull = 0u, kPatternChecker = 1u, kPatternHalf = 2u;
 static const uint kPatternNpcReduced = 16u;    // Extra.w bit: no adaptive extra character rays against other actors
+static const uint kPatternSkinReliefShift = 16u;  // (contract T) Extra.w bits 16 - 23: Skin: Shallow Relief Tolerance, thousandths of a unit (SurfaceHit.hlsli g_skinRelief)
 // Output.w (45j): bit flags as unorm8 (value / 255).
 static const uint kOutAlphaCandidate = 1u;     // a sun ray met an alpha-tested (cut-out) candidate
 static const uint kOutCharacter = 2u;          // a sun ray was blocked by a character
@@ -1097,7 +1098,7 @@ static const uint kSunSegWord = 3u;
 	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
 #if RO_SURFACE_HIT
-	g_roFix |= (patternBits >> 8u) & kRoFixCharSmooth;  // (contract S) bit 14: Smooth Start on Characters (RayTracing.cpp kPatternCharSmooth)
+	g_skinRelief = SKIN_RELIEF_OF(patternBits, kPatternSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
 #endif
 #if defined(VIS_SKIN_MAP)
 	g_roFix |= (patternBits >> 8u) & kRoFixSkinFade;  // (V1 F2) bit 13: Skin Facing: Fade Near Own Bumps (RayTracing.cpp kPatternSkinFade)
@@ -1808,9 +1809,9 @@ static const uint kSunSegWord = 3u;
 		// the skin mark, (V1 F2) bit 3 Fade Near Own Bumps reached the kernel; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
 #		if RO_SURFACE_HIT
 		// (U3) In the segment's arm the Skin Facing rule has no reader (contract U3-1): words 58 - 60 hold the receiver's continuous surface instead
-		// (SurfaceHit.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the surface position's source (1 the smooth surface, 2 the flat triangle with
+		// (SurfaceHit.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the reference normal's source (1 the smooth surface, 2 the flat triangle with
 		// its Ng, 3 the flat triangle without a record, 0 none), bit 2 the reference normal was written for Lighting (ReferenceNormalStore), bit 3 the
-		// segment's arm; 59 the lift (|surface position - record point|); 60 dot(reference normal, L) toward this sun sample.
+		// segment's arm; 59 the start's raise (|start surface position - record point|: Skin: Shallow Relief Tolerance); 60 dot(reference normal, L) toward this sun sample.
 		[branch] if (g_roSegArm)
 		{
 			const uint dbgSrc = g_sunRecv.smooth == 1u ? 1u : (g_sunRecv.smooth == 2u ? (any(g_sunRecv.ns != 0.0) ? 2u : 3u) : 0u);

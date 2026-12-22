@@ -370,7 +370,8 @@ float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float 
 
 /// THE ray segment (U2-1, U2-2, U2-3).
 /// U2-1 the start: the surface position moved off by the projection of its error box on its unit geometric normal, dot(|Ng|, err) (Waechter & Binder,
-///   RTG ch. 6) -- nothing else: no tuned bias, no lift, no part or material term. The side: (contract S) an opaque character receiver
+///   RTG ch. 6) -- nothing else: no tuned bias, no part or material term ((contract T) the user's relief tolerance of skin is in the surface
+///   position the direct light passes hand in: SurfaceHit.hlsli ReceiverLightStart). The side: (contract S) an opaque character receiver
 ///   (kRaySurfBody) always its outer one, along its reference normal; every other surface along Ng to the exit side of the ray (the side of Ng the
 ///   ray goes to: a ray never crosses its own plane, so it never meets its own triangle -- the receiving-triangle counter); whether a sample behind an opaque surface is dark is the rays' business, not the start's. A point in air does not move.
 /// U2-2 the interval: the direction from the moved start, unit; TMin 0; TMax the scene's bound, or the float below (distance from the moved start to

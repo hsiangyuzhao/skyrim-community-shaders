@@ -521,7 +521,7 @@ void RayTracing::LoadSettings(json& o_json)
 		settings.NewRuleOwnSheet = read("NewRuleOwnSheet", defaults.NewRuleOwnSheet);
 		settings.NewRuleTrustTriangle = read("NewRuleTrustTriangle", defaults.NewRuleTrustTriangle);
 		settings.NewRuleSmoothWorld = read("NewRuleSmoothWorld", defaults.NewRuleSmoothWorld);  // (fix54m F4)
-		settings.NewRuleCharacterSmoothStart = read("NewRuleCharacterSmoothStart", defaults.NewRuleCharacterSmoothStart);  // (contract S)
+		settings.SkinReliefTolerance = std::clamp(read("SkinReliefTolerance", defaults.SkinReliefTolerance), 0.0f, Settings::kSkinReliefMax);  // (contract T)
 		settings.DebugSoftTerminator = read("DebugSoftTerminator", defaults.DebugSoftTerminator);  // (contract S) the former key is not read
 		settings.NewRuleOneStart = read("NewRuleOneStart", defaults.NewRuleOneStart);  // (A2)
 		settings.NewRuleSunTransmit = read("NewRuleSunTransmit", defaults.NewRuleSunTransmit);  // (A2)
@@ -858,7 +858,7 @@ void RayTracing::SaveSettings(json& o_json)
 	o_json["NewRuleOwnSheet"] = settings.NewRuleOwnSheet;
 	o_json["NewRuleTrustTriangle"] = settings.NewRuleTrustTriangle;
 	o_json["NewRuleSmoothWorld"] = settings.NewRuleSmoothWorld;  // (fix54m F4)
-	o_json["NewRuleCharacterSmoothStart"] = settings.NewRuleCharacterSmoothStart;  // (contract S)
+	o_json["SkinReliefTolerance"] = settings.SkinReliefTolerance;  // (contract T)
 	o_json["DebugSoftTerminator"] = settings.DebugSoftTerminator;  // (contract S)
 	o_json["NewRuleOneStart"] = settings.NewRuleOneStart;  // (A2)
 	o_json["NewRuleSunTransmit"] = settings.NewRuleSunTransmit;  // (A2)

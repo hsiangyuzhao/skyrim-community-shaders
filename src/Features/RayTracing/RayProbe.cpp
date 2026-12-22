@@ -364,14 +364,15 @@ namespace RayProbe
 					s["shadingOffsetFactor"] = w.F(L + 50);
 					lines.push_back(std::format("    shading offset (53ai): the sample's lit share x {:.3f} (the smooth skin turns away from this light)", w.F(L + 50)));
 				}
-				// (U3) The segment's arm (word 56 = 0xFFFFFFFF): word 52 the reference normal's N.L toward this sample, 53 the surface
-				// position's source (1 smooth, 2 flat with Ng, 3 flat without a record), 54 the lift, 55 the reference normal written for Lighting.
+				// (U3) The segment's arm (word 56 = 0xFFFFFFFF): word 52 the reference normal's N.L toward this sample, 53 the reference
+				// normal's source (1 smooth, 2 flat with Ng, 3 flat without a record), (contract T) 54 how far the start is raised (Skin: Shallow
+				// Relief Tolerance), 55 the reference normal written for Lighting.
 				const bool segArm = w.U(L + 56) == 0xFFFFFFFFu;
 				if (segArm) {
 					const std::uint32_t surfSrc = w.U(L + 53) & 3u;
 					const char* srcText = surfSrc == 1u ? "the smooth surface (Ns)" : (surfSrc == 2u ? "the flat triangle (record point, Ng)" : (surfSrc == 3u ? "the flat triangle without a record (no reference normal)" : "none"));
-					s["receiverSurface"] = { { "source", surfSrc }, { "lift", w.F(L + 54) }, { "referenceNdotL", w.F(L + 52) }, { "referenceNormalWritten", w.U(L + 55) != 0u } };
-					lines.push_back(std::format("    surface (U3): {}, lift {:.4f}; reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}", srcText, w.F(L + 54),
+					s["receiverSurface"] = { { "source", surfSrc }, { "skinReliefTolerance", w.F(L + 54) }, { "referenceNdotL", w.F(L + 52) }, { "referenceNormalWritten", w.U(L + 55) != 0u } };
+					lines.push_back(std::format("    reference normal (U3): {}; start raised {:.4f} (Skin: Shallow Relief Tolerance); reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}", srcText, w.F(L + 54),
 						w.F(L + 52), w.U(L + 55) != 0u ? "written" : "not written"));
 				}
 				// (54n D2) The horizon decision (new rules: words 52 / 53, written by the new-rules ray start; 0 / 0 in the old arm).
@@ -578,15 +579,16 @@ namespace RayProbe
 					const float nlShade = nsh[0] * toSun[0] + nsh[1] * toSun[1] + nsh[2] * toSun[2];
 					sun["horizon"] = { { "newRules", newRules }, { "receiverHasHorizon", horizon }, { "smoothNdotL", nlSmooth }, { "raysDecidedByHorizon", w.U(S + 57) } };
 					if (sunSegArm) {
-						// (U3) The segment's arm: words 45 - 47 the reference normal (its continuous surface's), 58 the surface position's source | 4 the
-						// reference normal written for Lighting | 8, 59 the lift, 60 the reference N.L toward this sun sample.
+						// (U3) The segment's arm: words 45 - 47 the reference normal (its continuous surface's), 58 its source | 4 the reference normal
+						// written for Lighting | 8, (contract T) 59 how far the start is raised (Skin: Shallow Relief Tolerance), 60 the reference N.L toward
+						// this sun sample.
 						const std::uint32_t f58 = w.U(S + 58), src = f58 & 3u;
 						const char* srcText = src == 1u ? "the smooth surface (Ns)" : (src == 2u ? "the flat triangle (record point, Ng)" : (src == 3u ? "the flat triangle without a record (no reference normal)" : "none (not an opaque character receiver)"));
-						sun["receiverSurface"] = { { "source", src }, { "lift", w.F(S + 59) }, { "referenceNormal", Vec(ns) }, { "referenceNdotL", w.F(S + 60) },
+						sun["receiverSurface"] = { { "source", src }, { "skinReliefTolerance", w.F(S + 59) }, { "referenceNormal", Vec(ns) }, { "referenceNdotL", w.F(S + 60) },
 							{ "referenceNormalWritten", (f58 & 4u) != 0u } };
 						if (src != 0u)
-							lines.push_back(std::format("  surface (U3): {}, lift {:.4f}, reference normal {}; reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}",
-								srcText, w.F(S + 59), VecText(ns), w.F(S + 60), (f58 & 4u) != 0u ? "written" : "not written"));
+							lines.push_back(std::format("  reference normal (U3): {} {}; start raised {:.4f} (Skin: Shallow Relief Tolerance); reference N.L = {:.3f}, the rays decide; reference normal for Lighting {}",
+								srcText, VecText(ns), w.F(S + 59), w.F(S + 60), (f58 & 4u) != 0u ? "written" : "not written"));
 					} else if (!sunRecvBody)
 						{}  // not a character: SunReceiverLines said so
 					else if (!newRules)

@@ -1287,16 +1287,6 @@ void RayTracing::DrawDiagnostics()
 		ImGui::EndDisabled();
 		if (skinFacingIdle)
 			ImGui::TextDisabled("  (no effect with Character Table on: shadows no longer read the normal map; the setting is kept)");
-		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on Characters (Temporary A/B)", &settings.NewRuleCharacterSmoothStart);  // (contract S)
-		if (auto _tt = Util::HoverTooltipWrapper()) {
-			ImGui::Text("A temporary comparison: pick the one that looks better in play; the other, and this switch, are then removed.");
-			ImGui::Text("On: the shadow rays of skin, armour and clothes start slightly above the low-poly mesh, on the rounded surface its vertex normals");
-			ImGui::Text("  describe (Hanika 2021). Shadow edges are rounder; on coarse cloth some light can leak through folds.");
-			ImGui::Text("Off (default): they start right on the surface you see. No such leaks; shadow edges can follow the mesh's flat facets.");
-			ImGui::Text("Sun and lamps, at once, no restart. World surfaces, hair and lace are not affected. Needs Ray Start (R1) and Character Table.");
-		}
-		if (settings.NewRuleCharacterSmoothStart)
-			ImGui::TextDisabled("Status (Smooth Start on Characters): %s", CharacterSmoothStart() ? "running." : "not running: Ray Start (R1) or Character Table is not in effect.");
 		ImGui::Checkbox("New Rules: Ray Start: Smooth Start on World Surfaces", &settings.NewRuleSmoothWorld);  // (fix54m F4)
 		if (auto _tt = Util::HoverTooltipWrapper()) {
 			ImGui::Text("On: a rounded but low-poly world surface (stones, pillars, barrels) gets a soft sun and lamp terminator: where a flat facet faces");

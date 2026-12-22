@@ -1318,8 +1318,8 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	// reference normal, Visibility.hlsli ReferenceNormalStore); the visibility is the geometry's and the materials' transmission only.
 #if defined(PL_DEBUG)
 	DbgLightStore(52u, asuint(dot(recv.ns, segO.dir)));  // (U3-2) the reference normal's N.L toward this sample
-	// (U3) Words 53 - 56 in the segment's arm (RayProbe.cpp): the surface position's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8 (this
-	// arm), the lift (|surface position - record point|), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
+	// (U3) Words 53 - 56 in the segment's arm (RayProbe.cpp): the reference normal's source (1 smooth, 2 flat with Ng, 3 flat without a record) | 8 (this
+	// arm), the start's raise (|start surface position - record point|: Skin: Shallow Relief Tolerance), the reference normal written for Lighting (1 / 0), and 0xFFFFFFFF.
 	DbgLightStore(53u, (recv.smooth == 1u ? 1u : (recv.smooth == 2u ? (any(recv.ns != 0.0) ? 2u : 3u) : 0u)) | 8u);
 	DbgLightStore(54u, asuint(g_surfHit.valid ? length(recv.origin - g_surfHit.position) : 0.0));
 	DbgLightStore(55u, ((g_roFix & kRoFixSoftTerm) != 0u && RecvHasHorizon(recv) && any(recv.ns != 0.0)) ? 1u : 0u);
@@ -2143,7 +2143,7 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	g_roFix = (PointFamilyBits() >> kFamRoFixShift) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth);  // (fix54m) 0 in the old variants
 #endif
 #if RO_SURFACE_HIT
-	g_roFix |= (PointFamilyBits() & kFamCharSmooth) != 0u ? kRoFixCharSmooth : 0u;  // (contract S) family bit 19 by name
+	g_skinRelief = SKIN_RELIEF_OF(PointFamilyBits(), kFamSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
 #endif
 #if defined(VIS_SKIN_MAP)
 	g_roFix |= (PointFamilyBits() & kFamSkinFade) != 0u ? kRoFixSkinFade : 0u;  // (V1 F2) family bit 18 by name (bit 17 above the shift is kFamOneStart)

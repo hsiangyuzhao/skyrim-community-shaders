@@ -33,10 +33,6 @@ static const uint kRoFixSkinMap = 16u;
 // the normal-map disagreement (Visibility.hlsli SkinMapFadeWeight). Sun: Extra.w bit 13 (not on the SIGMA route); points: family bit 18 (kFamSkinFade:
 // bit 17 above the family shift is kFamOneStart, so the point kernel maps it by name).
 static const uint kRoFixSkinFade = 32u;
-// (contract S, a temporary A/B) "Ray Start: Smooth Start on Characters": the sun's and the lamps' rays of an opaque character receiver start from its
-// smooth surface (Hanika 2021; SurfaceHit.lift), not from the seen point. The outer side (the reference normal) is the same either way.
-// Sun: Extra.w bit 14; points: family bit 19 (kFamCharSmooth, mapped by name).
-static const uint kRoFixCharSmooth = 64u;
 static const float kRoSmoothReach = 64.0;  // (F4) the smooth start looks up blocks up to this x the own tolerance (rays down to ~1 degree off the facet)
 // (fix54m F2) The own reversed sheet. A double-sided cut-out made of a duplicated, flipped copy (a market canopy, a banner: same texcoords, opposite
 // winding; R3's sheet identity, SheetPairing.h, decision D-1) is one cloth: the raster culls the inner sheet, the rays do not, and where the two
