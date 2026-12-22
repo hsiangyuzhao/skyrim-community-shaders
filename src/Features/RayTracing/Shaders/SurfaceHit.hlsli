@@ -316,8 +316,6 @@ RaySurface RaySurfaceOf(SurfaceHit h, uint a_kind, float3 a_pos, float3 a_P, flo
 	[branch] if (s.kind == kRaySurfBody)
 	{
 		s.outer = any(h.ref != 0.0) ? h.ref : ng;
-		g_roSegBody = true;  // (U2-3) the counters' split
-		g_roSegNg = ng;
 	}
 	return s;
 }

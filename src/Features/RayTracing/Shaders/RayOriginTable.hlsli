@@ -336,8 +336,8 @@ static uint g_roSegSelfOuter = 0u;
 static uint g_roSegSelfAcross = 0u;
 static uint g_roSegBehind = 0u;
 static uint g_roSegEmpty = 0u;
-// The pixel's receiving surface is an opaque character's (kRaySurfBody) and its unit geometric normal to the side it was seen from (the [1] / [2]
-// split): set by SurfaceHit.hlsli RaySurfaceOf alone.
+// The last segment's surface is an opaque character's (kRaySurfBody) and its unit geometric normal to the side it was seen from (the [1] / [2]
+// split): set by RaySegmentOf alone, for every segment (a pixel may ask for a skin receiver's surface and then trace from a hair card's).
 static bool g_roSegBody = false;
 static float3 g_roSegNg = 0.0;
 // (U2-3) The sample a channel function just made had no valid segment (kRaySegNone): its caller leaves it out of the estimate -- not lit, not
@@ -386,6 +386,8 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 	g.lampDist = 1e30;
 	g.ownerTMax = 0.0;
 	g.state = kRaySegNone;
+	g_roSegBody = a_s.kind == kRaySurfBody;
+	g_roSegNg = a_s.ng;
 	[branch] if (a_s.kind == kRaySurfNone)
 		return g;
 	const float3 toward = a_t.toPoint ? a_t.at - a_s.p : a_t.at;
