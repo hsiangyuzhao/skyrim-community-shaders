@@ -1337,22 +1337,31 @@
 		const uint id = q.CandidateInstanceID();
 		// Every candidate counts, cut-out or opaque, in every pass and variant: no alpha test, no layer rule (SurfaceHit.hlsli: one rule).
 		const uint3 tri = uint3(q.CandidateInstanceIndex(), q.CandidateGeometryIndex(), q.CandidatePrimitiveIndex());
-		// The diagnostics' note: the nearest drawn character surface of the whole searched interval, accepted or not.
-		const bool nearest = abs(d) < abs(io_s.nearAny);
-		if (nearest) {
+		// The diagnostics' note: the nearest drawn character surface of the whole searched interval, accepted or not, on either side.
+		if (abs(d) < abs(io_s.nearAny)) {
 			io_s.nearAny = d;
 			io_s.nearInst = tri.x;
 			io_s.nearGeom = tri.y;
-			io_s.nearKey = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;  // (F2-D) its character: a pixel without an answer's identity
 		}
 		// Its deformation version decides its tolerance: this frame's geometry none, an older one its bound, no bound no acceptance. (54r F1) And
 		// its weight term at its own distance from the camera (SurfaceAcceptance, the one acceptance).
 		precise float candDist = length(origin + dir * t);
 		const CharVersion version = CharVersionAt(tri.x, tri.y);
-		if (nearest)
-			io_s.nearSkin = version.skin;  // (F2-D) its geometry's skin bit
-		if (!version.current && !version.bounded) {
-			io_s.versionRejects += abs(d) <= SurfaceAcceptance(a_tol, 0.0, version.weightErr, candDist) ? 1u : 0u;
+		// (F2-D, amendment 1) What may leave the pixel without an answer (SurfaceHitAt decides): on the view ray alone, the nearest surface in
+		// front of the pixel, and the nearest one at it whose version has no bound. Of equally near ones the smallest (key, geometry).
+		const bool unbounded = !version.current && !version.bounded;
+		[branch] if (a_viewRay) {
+			SurfaceMet met;
+			met.d = d;
+			met.geom = tri.y;
+			met.key = q.CandidateInstanceContributionToHitGroupIndex() & 0xFFFFFFu;
+			met.skin = version.skin;
+			if (d < 0.0 && SurfaceMetNearer(met, io_s.front))
+				io_s.front = met;
+			if (unbounded && abs(d) <= SurfaceAcceptance(a_tol, 0.0, version.weightErr, candDist) && SurfaceMetNearer(met, io_s.unbounded))
+				io_s.unbounded = met;
+		}
+		if (unbounded) {
 			DBG_CAND(q, kVerdictRejected, kRuleNone);
 			continue;
 		}

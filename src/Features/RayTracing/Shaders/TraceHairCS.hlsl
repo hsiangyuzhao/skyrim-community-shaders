@@ -353,7 +353,7 @@ groupshared float gsHairDist[64];
 		// transmission answer (the hair layer's existing "none"). The HAIR receiver above (a blended card that writes no depth, found along the
 		// view ray in front of the depth surface: HairProbe) is not this entry's: contract U1-2's one registered exception, left to U4 / U5.
 		// (F2-D) Which pixel is skin is this frame's geometry's: the entry's found triangle (its geometry's skin bit, ShapeClassify IsSkinMaterial;
-		// without an answer, the nearest traced character surface it met), never last frame's skin mark (kHairSkinMark: the table-off arm, E2).
+		// without an answer, the surface that leaves it without one), never last frame's skin mark (kHairSkinMark: the table-off arm, E2).
 		const bool skinEntry = (g_visAy & kRulesCharTable) != 0u && (g_visAy & kRulesRayStart) != 0u && (hairFlags & kHairOneStart) != 0u;
 		[branch] if (skinEntry && !hair && (hairFlags & kHairTrans) && surface)
 		{
@@ -364,10 +364,10 @@ groupshared float gsHairDist[64];
 				SurfaceProbeNotes notes;
 				const SurfacePixel sp = SURFACE_PIXEL_AT(p, depth);
 				g_surfHit = SurfaceHitAt(sp, (hairFlags & kHairFirstPerson) != 0u, 0.0, notes, rays);  // as every pass (F2-D: no marks)
-				// (F2-D) A skin receiver: the found triangle's geometry is skin (a surface found: its skin bit; no answer: the nearest traced
-				// character surface met, its skin bit; a world surface: none). Any other pixel is no skin receiver (as an unmarked one was).
+				// (F2-D) A skin receiver: the found triangle's geometry is skin (a surface found: its skin bit; no answer: the surface
+				// it rests on, SurfaceProbeNotes::met, its skin bit; a world surface: none). Any other pixel is no skin receiver (as an unmarked one was).
 				const bool found = g_surfHit.reason == kSurfValid || g_surfHit.reason == kSurfAmbiguous;
-				const bool skinGeometry = found ? (g_surfHit.flags & kSurfSkin) != 0u : (g_surfHit.reason != kSurfNone && notes.nearSkin);
+				const bool skinGeometry = found ? (g_surfHit.flags & kSurfSkin) != 0u : (g_surfHit.reason != kSurfNone && notes.met.skin);
 				[branch] if (skinGeometry)
 				{
 					// (U2-1 / U2-3) The skin receiver's surface for the ray segment: the entry's record (its traced point, geometric normal, error

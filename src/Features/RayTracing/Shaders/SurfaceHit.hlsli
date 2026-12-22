@@ -28,10 +28,10 @@
 // The hair pass's HAIR receiver (a blended card that writes no depth, found along the view ray in front of the depth surface: TraceHairCS
 // HairProbe) is not asked here: the contract's one registered second determination (U1-2's exception, left to U4 / U5).
 static const uint kSurfValid = 0u;      // the receiving surface
-static const uint kSurfNone = 1u;       // (F2-D) no traced character surface within the searched window: a world surface
-static const uint kSurfMissed = 2u;     // (F2-D) a traced character surface met within the window, none accepted: NO ANSWER (never a world pixel)
+static const uint kSurfNone = 1u;       // (F2-D) no traced character surface in front of the pixel within the searched window: a world surface
+static const uint kSurfMissed = 2u;     // (F2-D) none accepted, one met on the view ray IN FRONT of the pixel within the window: NO ANSWER (never a world pixel)
 static const uint kSurfAmbiguous = 3u;  // more than one surface within the tolerance: the receiver cannot be told
-static const uint kSurfVersion = 4u;    // the only surface there is of an older deformation version without a bound
+static const uint kSurfVersion = 4u;    // the only surface at the pixel on its view ray is of an older deformation version without a bound
 static const uint kSurfFront = 0x80000000u;   // SurfaceHit.surface: the probe met the triangle's front face
 static const uint kSurfNormalProbe = 1u;      // SurfaceHit.flags: found by the probe along the depth normal (silhouettes), not the view ray
 static const uint kSurfRecord = 2u;           //   its triangle has a surface record (ng, ns)
@@ -59,18 +59,45 @@ struct SurfaceHit
 	bool valid;       // reason == kSurfValid
 	uint identity;    // (F2-D) THE pixel's surface identity (SurfaceIdentityOf; 0 = not asked): the no-answer fills' same-surface test
 };
-// The probe's notes for the diagnostics (never a decision): the nearest drawn character surface of the searched interval (its distance from the
-// pixel, 1e30 none), the candidates accepted, those within the tolerance whose version has no bound.
+// (F2-D, amendment 1) A character surface that leaves the pixel without an answer: its distance from the pixel along the view ray (in front:
+// negative; 1e30: none) and what the pixel's identity and its skin are taken from.
+struct SurfaceMet
+{
+	float d;
+	uint geom, key;  // key: its character's
+	bool skin;       // its geometry is skin (the version entry's bit)
+};
+// The probe's notes. For the diagnostics (never a decision): tol, reach, nearAny / nearInst / nearGeom (the nearest drawn character surface either
+// probe met in the searched interval, on either side of the pixel; its distance, 1e30 none), accepted (the candidates accepted).
+// For the entry's decision (SurfaceHitAt), from the probe along the VIEW RAY alone: front, unbounded; and the decision's own candidate: met.
 struct SurfaceProbeNotes
 {
 	float tol;        // (54r F1) the pixel's tolerance (SurfaceTolerance): the diagnostics show it, never compute their own
-	float reach;      // (F2-D) the production search's half width (a drawn surface met within it makes a pixel "missed", not a world one)
+	float reach;      // (F2-D) the production search's half width (a drawn surface in front of the pixel within it makes it "missed", not a world one)
 	float nearAny;
-	uint nearInst, nearGeom, nearKey;  // (F2-D) nearKey: its character's key
-	bool nearSkin;    // (F2-D) its geometry is skin (the version entry's bit): a pixel without an answer's skin
+	uint nearInst, nearGeom;
 	uint accepted;
-	uint versionRejects;
+	SurfaceMet front;      // the nearest one in front of the pixel, accepted or not
+	SurfaceMet unbounded;  // the nearest one within the acceptance whose version has no bound
+	SurfaceMet met;        // the one the no-answer reason rests on (kSurfVersion: unbounded, kSurfMissed: front; d = 1e30 otherwise)
 };
+
+SurfaceMet SurfaceMetNone()
+{
+	SurfaceMet m;
+	m.d = 1e30;
+	m.geom = 0u;
+	m.key = 0u;
+	m.skin = false;
+	return m;
+}
+
+/// Is a_m nearer to the pixel than a_o; of equally near ones the smallest (key, geometry): the traversal's order must not decide.
+bool SurfaceMetNearer(SurfaceMet a_m, SurfaceMet a_o)
+{
+	const float m = abs(a_m.d), o = abs(a_o.d);
+	return m < o || (m == o && (a_m.key < a_o.key || (a_m.key == a_o.key && a_m.geom < a_o.geom)));
+}
 
 SurfaceHit SurfaceHitNone()
 {
@@ -181,10 +208,11 @@ float SurfaceAcceptance(float a_tol, float a_bound, float a_weightErr, float a_d
 // One probe through the pixel's point: origin = the point moved a_window back along the probe, so a candidate at t lies t - a_window from the point.
 // a_window: the searched interval's half width (the tolerance and the largest deformation bound; the diagnostics search wider and only note).
 // a_tol: the acceptance of a geometry of this frame's version; a_err: the traced error (two candidates within twice of it are one point).
+// a_viewRay: the probe runs along the pixel's view ray (its candidates may be the notes' front / unbounded), not along the depth normal.
 #define RL_ROW kChar
 #define RL_FILTER RL_F_SURFACE
-#define RL_SIGNATURE bool SurfaceHitProbe(float3 origin, float3 dir, uint a_mask, float a_window, float a_tol, float a_err, inout SurfaceHit io_h, \
-	inout SurfaceProbeNotes io_s)
+#define RL_SIGNATURE bool SurfaceHitProbe(float3 origin, float3 dir, uint a_mask, float a_window, float a_tol, float a_err, bool a_viewRay, \
+	inout SurfaceHit io_h, inout SurfaceProbeNotes io_s)
 #define RL_ORIGIN origin
 #define RL_DIR dir
 #define RL_TMIN 0.0
@@ -194,18 +222,18 @@ float SurfaceAcceptance(float a_tol, float a_bound, float a_weightErr, float a_d
 #include "RayLibTrace.inl"
 
 /// (F2-D) THE pixel's identity (SurfaceHit::identity), made here alone from the entry's answer: a surface found (valid or more than one) its
-/// character's key and geometry; no answer (missed, version) the nearest traced character surface met; no character surface a world one.
+/// character's key and geometry; no answer (missed, version) the surface that reason rests on (a_met); no character surface a world one.
 /// One word (the D3D11 copy is a shareable R32_UINT texture): 0 not asked (SurfaceHitNone; the texture's cleared value), 1 a world surface, else
 /// bit 31 | the geometry in bits 24 - 30 (geometries past 126 share 127: one character's) | the character's key in bits 0 - 23.
 /// Every no-answer fill compares these alone (NoAnswerFill.hlsli NaSameSurface): the D3D12 group fills from the record, the D3D11 consumers
 /// from the one copy SurfaceIdentityStore (Visibility.hlsli) writes.
-uint SurfaceIdentityOf(SurfaceHit h, SurfaceProbeNotes a_notes)
+uint SurfaceIdentityOf(SurfaceHit h, SurfaceMet a_met)
 {
 	[branch] if (h.reason == kSurfValid || h.reason == kSurfAmbiguous)
 		return 0x80000000u | (min(h.geom, 127u) << 24u) | (h.surface & 0xFFFFFFu);
 	[branch] if (h.reason == kSurfNone)
 		return 1u;
-	return 0x80000000u | (min(a_notes.nearGeom, 127u) << 24u) | (a_notes.nearKey & 0xFFFFFFu);
+	return 0x80000000u | (min(a_met.geom, 127u) << 24u) | (a_met.key & 0xFFFFFFu);
 }
 
 /// (U3-2; contract S) THE continuous surface of an opaque character receiver, made in ONE place, for every pass, on its receiving surface record h: h.ref
@@ -253,10 +281,10 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, o
 	o_notes.nearAny = 1e30;
 	o_notes.nearInst = 0u;
 	o_notes.nearGeom = 0u;
-	o_notes.nearKey = 0u;
-	o_notes.nearSkin = false;
 	o_notes.accepted = 0u;
-	o_notes.versionRejects = 0u;
+	o_notes.front = SurfaceMetNone();
+	o_notes.unbounded = SurfaceMetNone();
+	o_notes.met = SurfaceMetNone();
 	SurfaceHit h = SurfaceHitNone();
 	precise float tol = SurfaceTolerance(a_px);
 	o_notes.tol = tol;
@@ -268,21 +296,27 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, o
 	precise float window = max(reach, a_search);
 	o_notes.reach = reach;
 	rays += 1u;
-	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, h, o_notes);
+	bool found = SurfaceHitProbe(RayOriginAlong(P, V, window), -V, a_mask, window, tol, a_px.tracedErr, true, h, o_notes);
 	[branch] if (!found)
 	{
 		rays += 1u;
-		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, a_px.tracedErr, h, o_notes);
+		found = SurfaceHitProbe(RayOriginAlong(P, Nd, window), -Nd, a_mask, window, tol, a_px.tracedErr, false, h, o_notes);
 		h.flags |= found ? kSurfNormalProbe : 0u;
 	}
 	[branch] if (!found)
 	{
-		// (F2-D) This frame's geometry alone decides: a traced character surface met within the searched window (the production reach: only a
-		// pixel on or next to a character's surface has one) but none accepted is "missed" (no answer); none met is a world surface. No mark
-		// (last frame's raster) takes part.
-		const bool metCharacter = abs(o_notes.nearAny) <= reach;
-		h.reason = o_notes.versionRejects != 0u ? kSurfVersion : (metCharacter ? kSurfMissed : kSurfNone);
-		h.identity = SurfaceIdentityOf(h, o_notes);
+		// (F2-D) This frame's geometry alone decides, none accepted: the depth point lies BEHIND or inside a traced character surface -- one met
+		// on the VIEW RAY in front of the point, within the production reach -- is "missed" (no answer); every other point is a world surface: a
+		// character surface behind it on the view ray (a drawn part that is not traced lies in front of the traced one: brows, a hairline, hair
+		// left to the shadow map), or one met only along the depth normal (the ground under a shoe). No mark (last frame's raster) takes part.
+		// A version without a bound: the view ray meets its surface AT the point, within the acceptance to either side -- there in front and behind
+		// are not told apart (a surface of this frame would be the pixel's own) and nothing bounds its error: no answer. Not along the depth normal.
+		h.reason = o_notes.unbounded.d < 1e30 ? kSurfVersion : (o_notes.front.d < 0.0 && -o_notes.front.d <= reach ? kSurfMissed : kSurfNone);
+		[branch] if (h.reason == kSurfVersion)
+			o_notes.met = o_notes.unbounded;
+		else if (h.reason == kSurfMissed)
+			o_notes.met = o_notes.front;
+		h.identity = SurfaceIdentityOf(h, o_notes.met);
 		return h;
 	}
 	h.error = a_px.tracedErr;
@@ -297,7 +331,7 @@ SurfaceHit SurfaceHitAt(SurfacePixel a_px, bool a_firstPerson, float a_search, o
 		ReceiverSurfaceAt(h, record, -side);
 	}
 	h.valid = h.reason == kSurfValid;
-	h.identity = SurfaceIdentityOf(h, o_notes);
+	h.identity = SurfaceIdentityOf(h, o_notes.met);
 	return h;
 }
 
