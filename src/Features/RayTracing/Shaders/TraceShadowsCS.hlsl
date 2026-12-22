@@ -1097,7 +1097,7 @@ static const uint kSunSegWord = 3u;
 #if defined(RT_NEW_RULES) || defined(SUN_DEBUG)
 	g_roFix = (patternBits >> 8u) & (kRoFixSheet | kRoFixTrust | kRoFixSmooth | kRoFixSoftTerm | kRoFixSkinMap);  // (54p item 5) + bit 12 kRoFixSkinMap; (fix54m) the R1 world-receiver fixes; (54n D1) bit 11 kRoFixSoftTerm. The R1 world-receiver fixes (RayTracing.cpp kPatternRoSheet / kPatternRoTrust / kPatternRoSmooth)
 #endif
-#if RO_SURFACE_HIT
+#if RO_SURFACE_HIT && defined(RT_CHARACTERS)
 	g_skinRelief = SKIN_RELIEF_OF(patternBits, kPatternSkinReliefShift);  // (contract T) Skin: Shallow Relief Tolerance
 #endif
 #if defined(VIS_SKIN_MAP)
