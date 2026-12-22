@@ -371,10 +371,8 @@ groupshared float gsHairDist[64];
 				[branch] if (skinGeometry)
 				{
 					// (U2-1 / U2-3) The skin receiver's surface for the ray segment: the entry's record (its traced point, geometric normal, error
-					// bound). A transmission receiver: its rays leave from the side they go to (through the body), a two-sided surface for the
-					// segment. NO ANSWER is the surface's valid bit (U1-3).
+					// bound, (contract S) its outer side, as every pass's). NO ANSWER is the surface's valid bit (U1-3).
 					hairSurf = RaySurfaceOf(g_surfHit, RaySurfaceKindOf(g_surfHit, false), g_surfHit.position, sp.P, sp.Nd, sp.depthErr);
-					hairSurf.kind = hairSurf.kind == kRaySurfOpaque && g_surfHit.valid ? kRaySurfTwoSided : hairSurf.kind;
 					skin = g_surfHit.valid;
 					recvKey = g_surfHit.surface & 0xFFFFFFu;
 					skinNoAnswer = !RaySurfaceValid(hairSurf);  // (U1-3)

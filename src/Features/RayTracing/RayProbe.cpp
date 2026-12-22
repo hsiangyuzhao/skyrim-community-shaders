@@ -408,12 +408,12 @@ namespace RayProbe
 					lines.push_back(std::format("    ray: origin {} offset {} (|{:.2f}|), tMin 0 / character tMin {:.2f}, tMax {:.1f} of {:.1f} to the light",
 						VecText(world(origin)), VecText(w.V(L + 5)), w.F(L + 8), w.F(L + 10), w.F(L + 9), w.F(L + 11)));
 					lines.push_back(std::format("    start rule: {}", StartRule(w, status)));
-					// (U2) The ray segment's arm: word 8 is the start's offset off the receiving surface along Ng, words 57 / 58 the pixel's
+					// (U2) The ray segment's arm: word 8 is the start's offset off the receiving surface, words 57 / 58 the pixel's
 					// receiving-triangle hits and hits behind the light so far, word 15 the direction.
-					// (U3) Words 59 / 60: the receiving-triangle hits from a lifted start toward Ng (Ng . dir > 0, U3-2's count) and across its own plane.
+					// (contract S) Words 59 / 60: the receiving-triangle hits from an opaque character's outer side, staying there / across its own plane.
 					s["segment"] = { { "direction", Vec(w.V(L + 15)) }, { "receivingTriangleHits", w.U(L + 57) }, { "hitsBehindLight", w.U(L + 58) },
-						{ "liftedTowardNgHits", w.U(L + 59) }, { "liftedAcrossHits", w.U(L + 60) } };
-					lines.push_back(std::format("    ray segment (U2 arm): direction {}, receiving-triangle hits {} (from a lifted start: {} toward Ng, {} across), hits behind the light {}",
+						{ "outerSideHits", w.U(L + 59) }, { "acrossOwnPlaneHits", w.U(L + 60) } };
+					lines.push_back(std::format("    ray segment (U2 arm): direction {}, receiving-triangle hits {} (from a character's outer side: {} staying there, {} across its own plane), hits behind the light {}",
 						VecText(w.V(L + 15)), w.U(L + 57), w.U(L + 59), w.U(L + 60), w.U(L + 58)));
 				}
 				const std::uint32_t count = std::min(w.U(L + 32), kProbeCandMax), listed = std::min(w.U(L + 33), kProbeCandMax), lost = w.U(L + 34);
@@ -549,10 +549,10 @@ namespace RayProbe
 				// TMax; this pixel's receiving-triangle hits and hits behind the light). Zero words: the switched-off arm (no segment).
 				const bool sunSegArm = w.U(S + 33) != 0u || w.U(S + 37) != 0u;
 				if (sunSegArm) {
-					// (U3) Words 61 / 62: the receiving-triangle hits from a lifted start toward Ng (Ng . dir > 0, U3-2's count) and across its own plane.
+					// (contract S) Words 61 / 62: the receiving-triangle hits from an opaque character's outer side, staying there / across its own plane.
 					sun["segment"] = { { "startOffset", w.F(S + 33) }, { "direction", Vec(w.V(S + 34)) }, { "tMax", w.F(S + 37) }, { "receivingTriangleHits", w.U(S + 38) },
-						{ "hitsBehindLight", w.U(S + 39) }, { "liftedTowardNgHits", w.U(S + 61) }, { "liftedAcrossHits", w.U(S + 62) } };
-					lines.push_back(std::format("  ray segment (U2): start offset {:.6f} along Ng, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {} (from a lifted start: {} toward Ng, {} across), hits behind the light {}",
+						{ "hitsBehindLight", w.U(S + 39) }, { "outerSideHits", w.U(S + 61) }, { "acrossOwnPlaneHits", w.U(S + 62) } };
+					lines.push_back(std::format("  ray segment (U2): start offset {:.6f}, direction {}, TMin 0, TMax {:.1f}; receiving-triangle hits {} (from a character's outer side: {} staying there, {} across its own plane), hits behind the light {}",
 						w.F(S + 33), VecText(w.V(S + 34)), w.F(S + 37), w.U(S + 38), w.U(S + 61), w.U(S + 62), w.U(S + 39)));
 				}
 				lines.push_back(std::format("  own body: {}", !sunOwnRule ? "53aa rule (own hits nearer than the character tMin ignored)" :

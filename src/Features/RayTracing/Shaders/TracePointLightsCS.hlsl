@@ -1331,8 +1331,8 @@ bool SlotRaySeg(PLSource src, SlotGeom g, float2 u, float3 P, float3 N, float di
 	}
 	DbgLightStore(57u, g_roSegSelf);  // (U2-3) the pixel's receiving-triangle hits and hits behind the light so far
 	DbgLightStore(58u, g_roSegBehind);
-	DbgLightStore(59u, g_roSegSelfLiftUp);  // ... from a lifted start toward Ng / across its own plane
-	DbgLightStore(60u, g_roSegSelfLiftDown);
+	DbgLightStore(59u, g_roSegSelfOuter);  // ... from an opaque character's outer side, staying there / across its own plane
+	DbgLightStore(60u, g_roSegSelfAcross);
 	DbgLightStore(18u, asuint(tHit));
 	DbgLightStore(19u, asuint(o_shadow));
 	DbgLightOr(blocked ? kPLStatusBlocked : 0u);
@@ -1932,7 +1932,7 @@ static const uint kNoAnswerWord = 384u, kHairNoAnswerWord = 385u, kHairFilledWor
 // (U1-3) [388] of the hair pass's filled skin receivers, those with lamps traced at the pixel: their lamp fields stay "none" (the donor's
 // slots are another pixel's ranking), so those lamps take Lighting's path without a hair-pass answer: fallen back.
 static const uint kHairLampFallbackWord = 388u;
-// (U2-3) The ray segment's counters (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH: receiving-triangle hits from an unlifted start, from a lifted start with Ng . dir > 0 / <= 0, hits behind the light, empty intervals):
+// (U2-3) The ray segment's counters (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH: receiving-triangle hits, from an opaque character's outer side staying there / across its own plane, hits behind the light, empty intervals):
 // [389 - 393] this pass's rays (not counted by the PL_NEARSKIP variants: their per-pixel words start at kNearSkipWordBase), [394 - 398] the hair pass's
 // (Backend kPointSegWord / kHairSegWord).
 static const uint kPointSegWord = 389u, kHairSegWord = 394u;
@@ -2479,8 +2479,6 @@ uint OpeningProbe(PLSource pr, uint a_i)
 	[branch] if (newRules && charTable)
 	{
 		g_plSurf = RecvSurface(recv, P, N, g_roDepthErr);
-		g_roSegLifted = recv.smooth == 1u && any(recv.origin != g_surfHit.position);  // (U2-3) a lifted start (the counters' split)
-		g_roSegNg = g_plSurf.ng;
 		g_roSegArm = true;
 		ReferenceNormalStore(p, recv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless this pass writes it)
 		SurfaceIdentityStore(p);  // (F2-D) the pixel's surface identity for the D3D11 no-answer fills (Visibility.hlsli; null view unless this pass writes it)

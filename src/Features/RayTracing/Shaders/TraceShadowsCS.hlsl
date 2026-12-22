@@ -1259,8 +1259,6 @@ static const uint kSunSegWord = 3u;
 			[branch] if (charTable)
 			{
 				g_sunSurf = RecvSurface(g_sunRecv, P, N, g_roDepthErr);
-				g_roSegLifted = g_sunRecv.smooth == 1u && any(g_sunRecv.origin != g_surfHit.position);  // (U2-3) a lifted start (the counters' split)
-				g_roSegNg = g_sunSurf.ng;
 				g_roSegArm = true;
 				noAnswer = !RaySurfaceValid(g_sunSurf);
 				ReferenceNormalStore(p, g_sunRecv);  // (U3-3) the reference normal for Lighting's terminator term (Visibility.hlsli; null view unless the sun writes it)
@@ -1807,7 +1805,7 @@ static const uint kSunSegWord = 3u;
 		// the skin mark, (V1 F2) bit 3 Fade Near Own Bumps reached the kernel; 59 dot(Ns, Nsh) of the qualifying receiver; 60 the release distance.
 #		if RO_SURFACE_HIT
 		// (U3) In the segment's arm the Skin Facing rule has no reader (contract U3-1): words 58 - 60 hold the receiver's continuous surface instead
-		// (Visibility.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the surface position's source (1 the smooth surface, 2 the flat triangle with
+		// (SurfaceHit.hlsli ReceiverSurfaceAt; RayProbe.cpp): 58 bits 0 - 1 the surface position's source (1 the smooth surface, 2 the flat triangle with
 		// its Ng, 3 the flat triangle without a record, 0 none), bit 2 the reference normal was written for Lighting (ReferenceNormalStore), bit 3 the
 		// segment's arm; 59 the lift (|surface position - record point|); 60 dot(reference normal, L) toward this sun sample.
 		[branch] if (g_roSegArm)
@@ -1862,8 +1860,8 @@ static const uint kSunSegWord = 3u;
 #	if RO_RAY_SEGMENT
 		DbgSunStore(38u, g_roSegSelf);  // (U2-3) this pixel's receiving-triangle hits and hits behind the light
 		DbgSunStore(39u, g_roSegBehind);
-		DbgSunStore(61u, g_roSegSelfLiftUp);  // ... from a lifted start toward Ng / across its own plane
-		DbgSunStore(62u, g_roSegSelfLiftDown);
+		DbgSunStore(61u, g_roSegSelfOuter);  // ... from an opaque character's outer side, staying there / across its own plane
+		DbgSunStore(62u, g_roSegSelfAcross);
 #	endif
 		DbgSunStore(40u, g_sunRecv.code);
 		DbgSunStore(41u, g_sunRecv.smooth | ((flags & kFlagSunOwnBody) != 0u ? 2u : 0u));

@@ -119,6 +119,40 @@ bool CharSurfaceRecordAt(uint a_inst, uint a_geom, uint a_prim, out uint o_byte)
 	return first != 0u;
 }
 
+#if RO_SURFACE_HIT
+#	ifndef VIS_DBG_SMOOTH
+#		define VIS_DBG_SMOOTH(lift, hitP, n0, n1, n2, bary, ns)  // the point trace's debug variants define it (the probe's record of the smooth start)
+#	endif
+/// (U2-1) The lifted point itself (no start offset: the ray segment moves the start, RayOriginTable.hlsli RaySegmentOf) and Ns. False as SmoothStartAt.
+/// (U3-2) o_reach: the largest height of the triangle's own record (max |e_ij|): within the triangle no lift is longer (the lift is a convex
+/// combination of the corners' projections, each no longer than its height), the bound the receiver's surface takes instead of a global clamp.
+bool SmoothLiftAt(uint a_inst, uint a_geom, uint a_prim, float2 a_bary, float3 a_hitP, float3 a_probeDir, out float3 o_lifted, out float3 o_ns, out float o_reach)
+{
+	o_lifted = 0.0;
+	o_ns = 0.0;
+	o_reach = 0.0;
+	CHAR_SURFACE_WALK_OR_RETURN(a_inst, a_geom, a_prim, rec);  // (S1.2) CharacterNormals.hlsli
+	const uint base = CHAR_SURFACE_RECORD_BYTE(rec, a_prim);
+	CHAR_SURFACE_LOAD(base, n0, n1, n2, e0, e1, e2);  // (S1.2) CharacterNormals.hlsli
+	const float b1 = a_bary.x, b2 = a_bary.y, b0 = 1.0 - b1 - b2;
+	// (A2) The one smooth start (RayOriginTable.hlsli RAY_ORIGIN_SMOOTH_*), shared with the world surfaces' RoSmoothStart.
+	RAY_ORIGIN_SMOOTH_HEIGHTS(d0, d1, d2, b0, b1, b2, e0, e1, e2);
+	const float3 lifted = RAY_ORIGIN_SMOOTH_LIFT(a_hitP, b0, b1, b2, n0, n1, n2, d0, d1, d2);
+	float3 ns = b0 * n0 + b1 * n1 + b2 * n2;
+	const float len = length(ns);
+	if (!(len > 1e-4) || !all(isfinite(lifted)))
+		return false;
+	ns /= len;
+	VIS_DBG_SMOOTH(length(lifted - a_hitP), a_hitP, n0, n1, n2, float3(b0, b1, b2), ns);
+	if (dot(ns, -a_probeDir) < -0.25)
+		return false;  // the met side is the outer one: a normal well behind it is an inverted mesh normal
+	o_ns = ns;
+	o_lifted = lifted;
+	o_reach = max(max(max(abs(e0.x), abs(e0.y)), max(abs(e1.x), abs(e1.y))), max(abs(e2.x), abs(e2.y)));
+	return true;
+}
+#endif
+
 /// (U1-1) The largest deformation bound of this frame's character geometry (0: every traced character geometry is this frame's, or none is bounded).
 float CharVersionBoundMax()
 {

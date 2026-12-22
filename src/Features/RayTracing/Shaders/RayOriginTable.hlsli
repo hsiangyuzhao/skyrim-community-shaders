@@ -210,20 +210,22 @@ static const uint kVisBbSceneRef = 2u;  // the rules word's bit 8 (g_visBb bit 1
 #endif
 #if RO_RAY_SEGMENT
 // The receiving surface as the segment takes it (U2-1: the surface position of the receiving surface's record, its unit geometric normal Ng to the
-// side it was seen from, its position error bound per axis). A character receiver: SurfaceHit.hlsli RaySurfaceOf (the entry's record; a smooth
-// receiver of the direct light gives its lifted point, the lift's constraint and clamp are U3's); a world pixel: its depth-buffer point, the depth
+// side it was seen from, its position error bound per axis). A character receiver: SurfaceHit.hlsli RaySurfaceOf (the entry's record; (contract S)
+// an opaque one with its outer side, the reference normal); a world pixel: its depth-buffer point, the depth
 // normal (the geometric normal of the drawn triangle as the depth buffer gives it) and the depth's error bound; a traced hit: the hit, its
 // triangle's normal and the traced error bound; a fog froxel: a point in air.
-static const uint kRaySurfOpaque = 0u;    // one lit side (Ng to the side it was seen from); a ray still leaves from the side it goes to (U2-1)
+static const uint kRaySurfOpaque = 0u;    // a world, water or hit surface (Ng to the side it was seen from); a ray leaves from the side it goes to (U2-1)
 static const uint kRaySurfTwoSided = 1u;  // a cut-out card (hair, lace, a leaf) or a transmission receiver: two lit sides
 static const uint kRaySurfAir = 2u;       // a point in air: no surface, no position error to leave (Ng 0)
 static const uint kRaySurfNone = 3u;      // no receiving surface (U1-3: no answer): no ray, no sample (the channel's no-answer code)
+static const uint kRaySurfBody = 4u;      // (contract S) an opaque character receiver: every ray leaves from its outer side (outer), whichever way it goes
 struct RaySurface
 {
 	float3 p;
 	float3 ng;
 	float3 err;
 	uint kind;
+	float3 outer;  // (contract S) kRaySurfBody: the unit reference normal of the seen side (SurfaceHit.hlsli RaySurfaceOf); 0 else
 };
 RaySurface RaySurfaceMake(float3 a_p, float3 a_ng, float3 a_err, uint a_kind)
 {
@@ -232,6 +234,7 @@ RaySurface RaySurfaceMake(float3 a_p, float3 a_ng, float3 a_err, uint a_kind)
 	s.ng = a_ng;
 	s.err = a_err;
 	s.kind = a_kind;
+	s.outer = 0.0;
 	return s;
 }
 /// U2-3: the receiving surface is valid (the channels' one test before any ray: no answer = kRaySurfNone).
@@ -321,19 +324,21 @@ struct RaySegment
 
 // (U2-3) The counters of the segment (one framework, every pass: each kernel adds them once per wave to its counter buffer, the Backend reads them
 // back with the pass's other words; Diagnostics shows them). A candidate on the receiving triangle itself, counted before any filter drops a
-// candidate (RO_SEG_SELF_HIT at the head of each receiving-triangle filter), split by its ray's start (contract U2-3 as revised 12-21):
-//   [0] the start is the receiving surface's record point (not lifted): U2's blocking count;
-//   [1] a lifted start (the smooth receiver of the sun and the lamps) with the ray in Ng's upper half (Ng . dir > 0): U3-2's blocking count;
-//   [2] a lifted start with Ng . dir <= 0 (the ray crosses its own plane on the way to the light): diagnostic;
+// candidate (RO_SEG_SELF_HIT at the head of each receiving-triangle filter), split by the side its ray left from (contract S; until 54u: by the
+// lift):
+//   [0] the start is on the side the ray goes to (a cut-out, any surface but an opaque character's): it never meets its own plane; expected 0;
+//   [1] the start is on an opaque character's outer side and the ray stays there (Ng . dir > 0): it never meets its own plane; expected 0;
+//   [2] the start is on the outer side and the ray goes to the other one (Ng . dir <= 0): it crosses its own plane right after the start, so the
+//       receiving triangle is met whenever the crossing lies on it, and is left out by its identity: diagnostic, no expected value;
 // [3] a blocking hit at or behind the light's point (RaySegCountHit); [4] a segment with an empty interval (in the clearance, or no valid segment).
 static uint g_roSegSelf = 0u;
-static uint g_roSegSelfLiftUp = 0u;
-static uint g_roSegSelfLiftDown = 0u;
+static uint g_roSegSelfOuter = 0u;
+static uint g_roSegSelfAcross = 0u;
 static uint g_roSegBehind = 0u;
 static uint g_roSegEmpty = 0u;
-// The pixel's receiving surface position is a lifted one (set by the sun and point kernels with their smooth receiver; false elsewhere) and its
-// unit geometric normal to the side it was seen from (the record's Ng: the [1] / [2] split).
-static bool g_roSegLifted = false;
+// The pixel's receiving surface is an opaque character's (kRaySurfBody) and its unit geometric normal to the side it was seen from (the [1] / [2]
+// split): set by SurfaceHit.hlsli RaySurfaceOf alone.
+static bool g_roSegBody = false;
 static float3 g_roSegNg = 0.0;
 // (U2-3) The sample a channel function just made had no valid segment (kRaySegNone): its caller leaves it out of the estimate -- not lit, not
 // blocked, no weight -- and, with no valid sample left at the pixel, writes the channel's no-answer code (B2 of the U2 review: one rule).
@@ -341,12 +346,12 @@ static bool g_roSegVoid = false;
 #	define RO_SEG_SELF_HIT(a_dir)                                                                   \
 		[branch] if (g_roSegArm)                                                                           \
 		{                                                                                                   \
-			if (!g_roSegLifted)                                                                           \
+			if (!g_roSegBody)                                                                             \
 				g_roSegSelf += 1u;                                                                          \
 			else if (dot(g_roSegNg, (a_dir)) > 0.0)                                                      \
-				g_roSegSelfLiftUp += 1u;                                                                    \
+				g_roSegSelfOuter += 1u;                                                                     \
 			else                                                                                          \
-				g_roSegSelfLiftDown += 1u;                                                                  \
+				g_roSegSelfAcross += 1u;                                                                    \
 		}
 
 /// The box exit of a beam / aimed fill (the former ExitDistance of the point and fog passes, as a row of the segment).
@@ -364,10 +369,10 @@ float RaySegExit(float3 a_origin, float3 a_dir, float3 a_lo, float3 a_hi, float 
 }
 
 /// THE ray segment (U2-1, U2-2, U2-3).
-/// U2-1 the start: the surface position moved off along its unit geometric normal, to the side the ray leaves from, by the projection of its error
-///   box on that normal, dot(|Ng|, err) (Waechter & Binder, RTG ch. 6) -- nothing else: no tuned bias, no lift, no part or material term. The side is the
-///   exit side of the ray for every surface (the side of Ng the ray goes to: a ray never crosses its own plane, so it never meets its own triangle --
-///   the receiving-triangle counter); whether a sample behind an opaque surface is dark is the rays' business, not the start's. A point in air does not move.
+/// U2-1 the start: the surface position moved off by the projection of its error box on its unit geometric normal, dot(|Ng|, err) (Waechter & Binder,
+///   RTG ch. 6) -- nothing else: no tuned bias, no lift, no part or material term. The side: (contract S) an opaque character receiver
+///   (kRaySurfBody) always its outer one, along its reference normal; every other surface along Ng to the exit side of the ray (the side of Ng the
+///   ray goes to: a ray never crosses its own plane, so it never meets its own triangle -- the receiving-triangle counter); whether a sample behind an opaque surface is dark is the rays' business, not the start's. A point in air does not move.
 /// U2-2 the interval: the direction from the moved start, unit; TMin 0; TMax the scene's bound, or the float below (distance from the moved start to
 ///   the light's point - the lamp end's clearance), and no farther than an interior's box exit where the pass asks for it.
 /// U2-3 no surface, a zero or non-finite direction: no ray, no sample; an interval no longer than a_litWithin: no ray, lit (the clearance rule).
@@ -385,7 +390,7 @@ RaySegment RaySegmentOf(RaySurface a_s, RayTarget a_t)
 		return g;
 	const float3 toward = a_t.toPoint ? a_t.at - a_s.p : a_t.at;
 	const float3 n = dot(a_s.ng, toward) < 0.0 ? -a_s.ng : a_s.ng;  // the exit side (Ng 0 in air: no offset)
-	g.origin = a_s.p + n * dot(abs(n), a_s.err);
+	g.origin = a_s.p + (a_s.kind == kRaySurfBody ? a_s.outer * dot(abs(a_s.ng), a_s.err) : n * dot(abs(n), a_s.err));
 	const float3 L = a_t.toPoint ? a_t.at - g.origin : a_t.at;
 	const float len = length(L);
 	// U2-3: a non-finite start or direction (or a zero direction toward the scene bound): no ray, no sample. A zero length toward a light's point
@@ -457,8 +462,8 @@ void RaySegCountHit(RaySegment a_g, bool a_blocked, float a_tHit)
 #	define RO_SEG_COUNTERS_FLUSH(a_buf, a_word)                                                           \
 		{                                                                                                   \
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 0u, g_roSegSelf)                                           \
-			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 1u, g_roSegSelfLiftUp)                                     \
-			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 2u, g_roSegSelfLiftDown)                                   \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 1u, g_roSegSelfOuter)                                      \
+			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 2u, g_roSegSelfAcross)                                     \
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 3u, g_roSegBehind)                                         \
 			RO_SEG_COUNTER_ADD(a_buf, (a_word) + 4u, g_roSegEmpty)                                          \
 		}

@@ -1019,8 +1019,8 @@ namespace RayTracingRT
 		std::int64_t hairNoAnswerPerFrame = -1, hairFilledPerFrame = -1, hairFallbackPerFrame = -1, hairLampFallbackPerFrame = -1;  // (word 388: filled, lamp fields fallen back)
 		std::int64_t aoNoAnswerPerFrame = -1, reflectNoAnswerPerFrame = -1;
 		// (U2-3) The ray segment's counters per frame (RayOriginTable.hlsli RO_SEG_COUNTERS_FLUSH; -1 = not known), per pass: [pass][0] candidates on the
-		// receiving triangle itself from an unlifted start (U2's blocking count), [1] from a lifted start with Ng . dir > 0 (U3-2's), [2] from a lifted
-		// start with Ng . dir <= 0 (diagnostic), [3] blocking hits at or behind the light's point, [4] segments with an empty interval.
+		// receiving triangle itself from a start on the side the ray goes to (expected 0), [1] from an opaque character's outer side with the ray staying
+		// there, Ng . dir > 0 (expected 0), [2] from its outer side with the ray crossing its own plane, Ng . dir <= 0 (diagnostic), [3] blocking hits at or behind the light's point, [4] segments with an empty interval.
 		// Passes: kSegSun (sun counter words 3 - 7), kSegPoint (point words 389 - 393), kSegHair (394 - 398), kSegAO (RTAO words 2 - 6),
 		// kSegReflect (reflection words 10 - 14), kSegFog (fog words 8 - 12, per read-back: the fog kernels count no frames of their own).
 		static constexpr std::size_t kSegSun = 0, kSegPoint = 1, kSegHair = 2, kSegAO = 3, kSegReflect = 4, kSegFog = 5, kSegPasses = 6, kSegCounters = 5;
