@@ -2462,6 +2462,8 @@ void RayTracing::ReleaseD3D11Resources()
 	ReleaseNaCounter();      // (U1-3)
 	sunFallback = {};        // (U1-3)
 	sunFallbackWidth = sunFallbackHeight = 0;
+	ownLayerSRV = nullptr;   // (contract S3)
+	ownLayerBuffer = nullptr;
 	ReleaseForwardShadowMap();             // (47z)
 	RayTracingCasterFilter::ReleaseKept();
 	pointPrevValid = false;
@@ -3062,6 +3064,8 @@ void RayTracing::Prepass()
 	combinedThisFrame = false;
 	sunMaskWrittenThisFrame = false;  // (47h)
 	bodyMarkThisFrame = false;        // (53r) set by this frame's PreparePointLights
+	ownLayerTable[0] = {};            // (contract S3) set by this frame's sun and point constants
+	ownLayerSunPlayerOnly = false;
 	pending.active = false;
 	frameStart = Qpc();
 	SyncRRRoute();  // (53ad) the global RR route, before this frame's denoiser choices
@@ -4306,6 +4310,9 @@ void RayTracing::RunFrame()
 			traceFlags |= kFlagSunTransmit;
 		if (settings.VisReferenceRules && settings.VisSunOwnBody && settings.VisClothCoverage)
 			traceFlags |= kFlagSunClothCov;
+		// (contract S3) What of an own garment these rays multiply in, for its fragments.
+		ownLayerTable[0][0] = std::bit_cast<std::uint32_t>(OwnLayerStrength((traceFlags & kFlagSunLayers) != 0u, (traceFlags & kFlagSunClothCov) != 0u, (traceFlags & kFlagSunHairStoch) != 0u));
+		ownLayerSunPlayerOnly = quality.npcReduced && (traceFlags & kFlagAdaptive) != 0u;
 	}
 	// (45k) Screen Space Shadows "non-RT casters only": the trace marks the surfaces that are traced casters.
 	const bool sssNonRT = sssClaimed;
@@ -4923,6 +4930,7 @@ void RayTracing::FinishFrame()
 		}
 		BindHairLayer();  // (53aj) the trace was waited for in step 1
 		BindRefNormal();  // (U3-3) likewise
+		BindOwnLayer();   // (contract S3) likewise
 		if (pending.interior)
 			WritePointMask(pointThisFrame && pointDenoised);
 		interiorTracedLastFrame = pending.interior && pointThisFrame && pointDenoised;
@@ -5078,14 +5086,14 @@ void RayTracing::FinishFrame()
 			(combineFlags & kFlagSpatial) ? denoiseOut.srv.get() : nullptr, penumbraActive ? history4[read4].srv.get() : nullptr,
 			uniformTiles ? denoiseTiles.srv.get() : nullptr, motionSRV };
 		// (U1-3) The "fallen back" plane (u3), the mask's work size, made on first use (a failure leaves Lighting's t66 unbound: read as 0, every
-		// pixel of the area answered, as before).
+		// pixel of the area answered, as before). (contract S3) .yzw: the mask's parts (CombineCS SunFallbackOut).
 		{
 			D3D11_TEXTURE2D_DESC maskDescNow{};
 			maskTemp->GetDesc(&maskDescNow);
 			if (!sunFallback.texture || sunFallbackWidth != maskDescNow.Width || sunFallbackHeight != maskDescNow.Height) {
 				sunFallback = {};
 				sunFallbackWidth = sunFallbackHeight = 0;
-				if (CreateDenoiseTexture(this, sunFallback.texture, sunFallback.srv, sunFallback.uav, maskDescNow.Width, maskDescNow.Height, DXGI_FORMAT_R8_UNORM, "RayTracing SunFallback")) {
+				if (CreateDenoiseTexture(this, sunFallback.texture, sunFallback.srv, sunFallback.uav, maskDescNow.Width, maskDescNow.Height, DXGI_FORMAT_R8G8B8A8_UNORM, "RayTracing SunFallback")) {
 					sunFallbackWidth = maskDescNow.Width;
 					sunFallbackHeight = maskDescNow.Height;
 				} else {
@@ -5163,6 +5171,7 @@ void RayTracing::FinishFrame()
 	}
 	BindHairLayer();  // (53aj) after the whole trace was waited for (step 1, or step 5 with Split Trace Sync)
 	BindRefNormal();  // (U3-3) likewise
+	BindOwnLayer();   // (contract S3) likewise
 	// This frame's camera is the history's next time.
 	std::copy_n(pending.viewProj, 16, prevViewProj);
 	std::copy_n(pending.invViewProj, 16, prevInvViewProj);  // (50g)
@@ -5661,6 +5670,11 @@ void RayTracing::UnbindPointLights()
 		globals::d3d::context->PSSetShaderResources(kRefNormalSlot, 1, &nullRef);
 		refNormalBound = false;
 	}
+	if (ownLayerBound) {  // (contract S3) t68 / t69
+		ID3D11ShaderResourceView* nullLayer[2]{};
+		globals::d3d::context->PSSetShaderResources(kOwnLayerSlot, 2, nullLayer);
+		ownLayerBound = false;
+	}
 	if (!pointBound)
 		return;
 	ID3D11ShaderResourceView* nulls[4]{};
@@ -5795,6 +5809,41 @@ void RayTracing::BindRefNormal()
 	globals::d3d::context->PSSetShaderResources(kRefNormalSlot, 1, &view);
 	refNormalBound = true;
 	refNormalFrames += 1;
+}
+
+void RayTracing::BindOwnLayer()
+{
+	// (contract S3) A character's own blended and alpha-tested garment was traced this frame: its forward fragments ask whose surface the answer they borrow
+	// is (t68, the identity the trace wrote; none without the new rules' character table: nothing is taken off) and what of the garment the rays
+	// took (t69, this frame's table). Until UnbindPointLights: no draw before the trace, and none of a frame without it, reads them.
+	ID3D11ShaderResourceView* identity = backend.SurfIdSRV();
+	if (!identity || !characters.HasOwnLayers() || (ownLayerTable[0][0] == 0u && ownLayerTable[0][1] == 0u))
+		return;
+	auto* context = globals::d3d::context;
+	if (!ownLayerSRV) {
+		D3D11_BUFFER_DESC desc{};
+		desc.ByteWidth = static_cast<UINT>(sizeof(ownLayerTable));
+		desc.Usage = D3D11_USAGE_DYNAMIC;
+		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+		desc.StructureByteStride = static_cast<UINT>(sizeof(ownLayerTable[0]));
+		ownLayerBuffer = nullptr;
+		if (FAILED(globals::d3d::device->CreateBuffer(&desc, nullptr, ownLayerBuffer.put())) ||
+			FAILED(globals::d3d::device->CreateShaderResourceView(ownLayerBuffer.get(), nullptr, ownLayerSRV.put()))) {
+			ownLayerSRV = nullptr;
+			return;
+		}
+		Util::SetResourceName(ownLayerBuffer.get(), "RayTracing OwnLayer");
+	}
+	D3D11_MAPPED_SUBRESOURCE mapped{};
+	if (FAILED(context->Map(ownLayerBuffer.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
+		return;
+	std::memcpy(mapped.pData, ownLayerTable.data(), sizeof(ownLayerTable));
+	context->Unmap(ownLayerBuffer.get(), 0);
+	ID3D11ShaderResourceView* views[2] = { identity, ownLayerSRV.get() };
+	context->PSSetShaderResources(kOwnLayerSlot, 2, views);
+	ownLayerBound = true;
 }
 
 void RayTracing::BindHairLayer()
@@ -7806,6 +7855,21 @@ bool RayTracing::PreparePointLights(RayTracingRT::FrameInput& a_input, const flo
 	if (pointR6ThisFrame)
 		pointInput.pairs = pointGroup.data();
 	pointInput.families = pointFamilies.data();  // (R6 / R7) the family header and records (zeros: no family this frame)
+	// (contract S3) What of an own garment these rays multiply in, and each source's position, carrier and strength as the trace reads them.
+	ownLayerTable[0][1] = std::bit_cast<std::uint32_t>(OwnLayerStrength(true, (paramWord & kPointParamClothCov) != 0u, (bodyRules & kPointBody2HairStoch) != 0u));
+	ownLayerTable[0][2] = std::bit_cast<std::uint32_t>(c.extra[3]);
+	static_assert(RayTracingOwnLayer::kSources == RayTracingPointLights::kMaxSources && RayTracingOwnLayer::kWeakShift == RayTracingPointLights::kSourceStrengthShift);
+	for (std::uint32_t s = 0; s < RayTracingOwnLayer::kSources; ++s) {
+		auto& entry = ownLayerTable[s + 1];
+		entry = {};
+		if (s >= scan)
+			continue;
+		const auto& source = pointSources[s];
+		const std::uint32_t carrier = source.info[3] & 0xFFFFFFu;
+		std::memcpy(entry.data(), source.posRadius, 3 * sizeof(float));
+		entry[3] = (carrier <= RayTracingOwnLayer::kKeyMask ? carrier : 0u) | ((source.info[3] & kPointSourceCarriedHand) ? RayTracingOwnLayer::kHeld : 0u) |
+		           (source.info[0] & (0xFFu << RayTracingOwnLayer::kWeakShift));
+	}
 	pointInput.scan = scan;
 	// (46d) Outdoors too (leaves, bushes, cut-outs as the per-kind menu traces them), with the switch.
 	pointInput.alpha = (a_interior || tier.alphaOutdoors) && backend.PointAlphaAvailable();

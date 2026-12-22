@@ -28,13 +28,19 @@ namespace LightLimitFix
 	// (U1-3) Where the sun trace had NO ANSWER and no valid neighbour on its surface filled it, CombineCS fell back to the engine's own mask:
 	// its "fallen back" plane (RayTracing::sunFallback, R8: 1 there, 0 elsewhere; Ray Tracing binds it at t66 whenever it writes this frame's
 	// sun mask, A1SunOwnerBand.y > 0). A filled pixel holds a ray-traced answer. (t60 is Terrain Shadows'.) Read by fragments that take the screen mask of their own
-	// surface (deferred) and by a forward garment layer that borrows it (Lighting, contract S3), inside the area (callers test the area first).
+	// surface (deferred), inside the area (callers test the area first). (contract S3) .yzw: the parts of the mask CombineCS wrote there,
+	// lerp(y, min(y, z), w) -- the engine's own mask, the traced visibility, its weight (0 where it fell back) --, for a forward garment layer that
+	// borrows it (RayTracing/PointLightShadows.hlsli SunWithoutOwnLayer).
+#if defined(RT_OWN_LAYER)
+	Texture2D<unorm float4> A1SunFallback : register(t66);
+#else
 	Texture2D<unorm float> A1SunFallback : register(t66);
+#endif
 
 	/// (U1-3) 1 where the frame's sun mask at this pixel is a ray-traced answer (traced, or filled from its surface), 0 where it fell back.
 	float A1SunAnswered(uint2 a_pixel)
 	{
-		return 1.0 - A1SunFallback.Load(int3(a_pixel, 0));
+		return 1.0 - A1SunFallback.Load(int3(a_pixel, 0)).x;
 	}
 
 	// (47h) Ray Tracing wrote this frame's sun shadow mask and "Sun Shadow: Depth Check for Translucent Surfaces" is on.

@@ -1057,6 +1057,11 @@ float GetSnowParameterY(float texProjTmp, float alpha)
 #		include "ScreenSpaceShadows/ScreenSpaceShadows.hlsli"
 #	endif
 
+// (contract S3) The forward alpha-tested permutations a character's blended garment can be drawn with (their final alpha is known before the lighting).
+#	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX) && defined(DO_ALPHA_TEST) && !defined(DEFERRED) && !defined(HAIR) && !defined(EYE) && !defined(SPARKLE) && !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(LODOBJECTSHD) && !defined(LODOBJECTS)
+#		define RT_OWN_LAYER
+#	endif
+
 #	if defined(LIGHT_LIMIT_FIX)
 #		include "LightLimitFix/LightLimitFix.hlsli"
 #	endif
@@ -1187,10 +1192,6 @@ namespace Perf47p
 
 // (46y) The point-light trace first: SSPLS.hlsli reads its traced-caster mark (Screen-Space Shadows for Non-RT Casters).
 #	if defined(RT_POINT_SHADOWS) && defined(LIGHT_LIMIT_FIX)
-// (contract S3) The forward alpha-tested permutations a character's blended garment can be drawn with (their final alpha is known before the lighting).
-#		if defined(DO_ALPHA_TEST) && !defined(DEFERRED) && !defined(HAIR) && !defined(EYE) && !defined(SPARKLE) && !defined(LANDSCAPE) && !defined(TREE_ANIM) && !defined(LODOBJECTSHD) && !defined(LODOBJECTS)
-#			define RT_OWN_LAYER
-#		endif
 #		include "RayTracing/PointLightShadows.hlsli"
 #		include "RayTracing/ShadingTerminator.hlsli"  // (U3-3) the terminator term of the direct light (RTTerminator)
 #if defined(VISIBILITY_CONTRACT)  // (S4) New only
@@ -2423,7 +2424,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #		endif      // DO_ALPHA_TEST
 #		if defined(RT_OWN_LAYER)
-	RTPointShadows::g_ownLayerT = RTPointShadows::OwnLayerTransmittance(Permutation::ExtraShaderDescriptor, alpha);  // (contract S3)
+	RTPointShadows::OwnLayerBegin(Permutation::ExtraShaderDescriptor, alpha, input.WorldPosition.xyz);  // (contract S3)
 #		endif
 #	endif
 
@@ -4175,6 +4176,18 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 	}
 #	endif
 
+#	if defined(RT_OWN_LAYER)
+	// (contract S3) The sun's screen mask, borrowed from the depth surface at this pixel, without this layer's own share (RayTracing/PointLightShadows.hlsli:
+	// only its ray-traced part, only where that surface is the wearer's). Before the choices below: each reads the mask at a pixel (here, or a tap) through
+	// SUN_MASK_BORROWED; a shadow map's answer never held the share.
+	[branch] if (a1SunOwned > 0.0)
+	{
+		shadowColor.x = RTPointShadows::SunWithoutOwnLayer(shadowColor.x, int3(int2(input.Position.xy), 0));
+	}
+#		define SUN_MASK_BORROWED(a_mask, a_position) RTPointShadows::SunWithoutOwnLayer((a_mask), int3(int2(a_position), 0))
+#	else
+#		define SUN_MASK_BORROWED(a_mask, a_position) (a_mask)
+#	endif
 #	if !defined(DEFERRED) && defined(LIGHT_LIMIT_FIX)
 	// (A1 item 4) "Forward Receivers: One Sun Answer per Class" (Batch39Flags bit 15, default on). One estimator per receiver class instead of
 	// the 53h-53w chain that picked among four by the depth gap (precedent: per-receiver-type visibility, UE Hair Strands' own hair shadow,
@@ -4229,7 +4242,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				{
 					const float2 sunTapPosition = input.Position.xy + (FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(sunTapUV) - FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV)) * SharedData::BufferDim.xy;
 					const float2 sunTapShadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition((sunTapPosition * FrameBuffer::DynamicResolutionParams2.xy) * VPOSOffset.xy + VPOSOffset.zw);
-					sunBest = max(sunBest, TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x);
+					sunBest = max(sunBest, SUN_MASK_BORROWED(TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x, sunTapPosition));
 				}
 			}
 			shadowColor.x = sunBest;
@@ -4314,7 +4327,7 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 						{
 							const float2 sunTapPosition = input.Position.xy + (FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(sunTapUV) - FrameBuffer::GetDynamicResolutionAdjustedScreenPosition(screenUV)) * SharedData::BufferDim.xy;
 							const float2 sunTapShadowUV = FrameBuffer::GetDynamicResolutionAdjustedScreenPosition((sunTapPosition * FrameBuffer::DynamicResolutionParams2.xy) * VPOSOffset.xy + VPOSOffset.zw);
-							sunBest = max(sunBest, TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x);
+							sunBest = max(sunBest, SUN_MASK_BORROWED(TexShadowMaskSampler.SampleLevel(SampShadowMaskSampler, sunTapShadowUV, 0).x, sunTapPosition));
 						}
 					}
 					shadowColor.x = lerp(shadowColor.x, sunBest, sunNearby);
@@ -4322,14 +4335,6 @@ PS_OUTPUT main(PS_INPUT input, bool frontFace : SV_IsFrontFace)
 				}
 			}
 		}
-	}
-#	endif
-#	if defined(RT_OWN_LAYER)
-	// (contract S3) The sun's answer borrowed from the surface behind, without this layer's own share: only what of it is ray-traced (a1SunOwned; a pixel
-	// the trace had no answer for holds the engine's mask).
-	[branch] if (a1SunOwned > 0.0)
-	{
-		shadowColor.x = RTPointShadows::WithoutOwnLayer(shadowColor.x, a1SunOwned * LightLimitFix::A1SunAnswered(uint2(input.Position.xy)));
 	}
 #	endif
 	// (53aj) B5 "Skin: Transmission Not Cut by Shadows": the sun's multiplier before its shadow (sky transmittance, fog, caustics kept).

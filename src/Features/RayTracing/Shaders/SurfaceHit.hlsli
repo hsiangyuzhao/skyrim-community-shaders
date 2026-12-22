@@ -7,6 +7,7 @@
 // surface records and table with the deformation versions: Backend kDynPointCharSurf / kDynPointCharTable); RayLib.hlsli and RayOrigin.hlsli
 // (the table); RayLibConstants.hlsli (the character masks); DepthMask, PositionAt and C.RenderSize (SURFACE_PIXEL_AT). Optional: DBG_CAND (the debug variants' candidate hook; empty otherwise).
 #include "CharacterNormals.hlsli"
+#include "../../../../package/Shaders/Common/SurfaceIdentity.hlsli"  // the identity word's layout, shared with its D3D11 readers
 #ifndef DBG_CAND
 #	define DBG_CAND(q, verdict, rule)
 #endif
@@ -195,17 +196,18 @@ float SurfaceAcceptance(float a_tol, float a_bound, float a_weightErr, float a_d
 
 /// (F2-D) THE pixel's identity (SurfaceHit::identity), made here alone from the entry's answer: a surface found (valid or more than one) its
 /// character's key and geometry; no answer (missed, version) the nearest traced character surface met; no character surface a world one.
-/// One word (the D3D11 copy is a shareable R32_UINT texture): 0 not asked (SurfaceHitNone; the texture's cleared value), 1 a world surface, else
-/// bit 31 | the geometry in bits 24 - 30 (geometries past 126 share 127: one character's) | the character's key in bits 0 - 23.
+/// One word (the D3D11 copy is a shareable R32_UINT texture), its layout Common/SurfaceIdentity.hlsli: 0 not asked (SurfaceHitNone; the texture's
+/// cleared value), 1 a world surface, else a character's: its geometry and its key.
 /// Every no-answer fill compares these alone (NoAnswerFill.hlsli NaSameSurface): the D3D12 group fills from the record, the D3D11 consumers
-/// from the one copy SurfaceIdentityStore (Visibility.hlsli) writes.
+/// from the one copy SurfaceIdentityStore (Visibility.hlsli) writes. (contract S3) A garment's forward fragment asks it whose answer it borrows
+/// (RayTracing/PointLightShadows.hlsli WithoutOwnLayer).
 uint SurfaceIdentityOf(SurfaceHit h, SurfaceProbeNotes a_notes)
 {
 	[branch] if (h.reason == kSurfValid || h.reason == kSurfAmbiguous)
-		return 0x80000000u | (min(h.geom, 127u) << 24u) | (h.surface & 0xFFFFFFu);
+		return kSurfIdCharacter | (min(h.geom, kSurfIdPartMax) << kSurfIdPartShift) | (h.surface & kSurfIdKeyMask);
 	[branch] if (h.reason == kSurfNone)
-		return 1u;
-	return 0x80000000u | (min(a_notes.nearGeom, 127u) << 24u) | (a_notes.nearKey & 0xFFFFFFu);
+		return kSurfIdWorld;
+	return kSurfIdCharacter | (min(a_notes.nearGeom, kSurfIdPartMax) << kSurfIdPartShift) | (a_notes.nearKey & kSurfIdKeyMask);
 }
 
 /// (U3-2; contract S) THE continuous surface of an opaque character receiver, made in ONE place, for every pass, on its receiving surface record h: h.ref

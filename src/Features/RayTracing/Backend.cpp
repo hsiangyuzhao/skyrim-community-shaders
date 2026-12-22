@@ -6691,6 +6691,7 @@ namespace RayTracingRT
 		// receiver probe accepts opaque hits only, and every opaque character shape is merged (47m); a held BLAS's geometry order is the last
 		// build's, so it gets none.
 		NormalsBegin(a_input, instanceCount);  // (S1.2) the owner unit (BackendNormals.cpp)
+		++cutoutFrame_;  // (contract S3) CutoutTraced
 		for (std::size_t d = 0; d < skinDraws.size(); ++d) {
 			if (!skinReady_[d] || !charactersTraceable) {
 				++check_.notBuilt[kCategoryCharacter];
@@ -6723,6 +6724,8 @@ namespace RayTracingRT
 				desc.InstanceID = draw.alphaInfo + 1;
 				desc.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 				++alphaInstances;
+				if ((alphaInfos_[draw.alphaInfo].flags & kAlphaFlagR7) == 0u)
+					skins_[draw.shape].cutoutFrame = cutoutFrame_;  // (contract S3)
 			}
 			desc.AccelerationStructure = asPool_.Address(skin.blas);
 			++check_.written[kCategoryCharacter];

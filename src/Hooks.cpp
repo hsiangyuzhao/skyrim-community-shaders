@@ -365,7 +365,7 @@ namespace LightingExtensions
 																static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorRigid) |
 																static_cast<uint32_t>(State::ExtraShaderDescriptors::AdditiveLighting) |
 																static_cast<uint32_t>(State::ExtraShaderDescriptors::ActorMasksMark) |
-																static_cast<uint32_t>(State::ExtraShaderDescriptors::OwnLayerStrength));
+																static_cast<uint32_t>(State::ExtraShaderDescriptors::OwnLayer));
 
 			// (48n, official CS #3062) Additive layers (dest blend ONE) only add light.
 			if (auto* alphaProperty = static_cast<const RE::NiAlphaProperty*>(pass->geometry->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kProperty].get());
@@ -393,9 +393,9 @@ namespace LightingExtensions
 			if ((state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorGeometry)) && globals::features::rayTracing.ActorMasksMark())
 				state->permutationData.ExtraShaderDescriptor |= static_cast<uint32_t>(State::ExtraShaderDescriptors::ActorMasksMark);
 
-			// (contract S3) A character's own blended and alpha-tested garment, traced as a caster: its shadow strength, for its own forward fragments.
+			// (contract S3) A character's own blended and alpha-tested garment, traced as a caster: whose it is, for its own forward fragments.
 			if (state->permutationData.ExtraShaderDescriptor & static_cast<uint32_t>(State::ExtraShaderDescriptors::IsActorGeometry))
-				state->permutationData.ExtraShaderDescriptor |= globals::features::rayTracing.OwnLayerStrength(pass->geometry) << 17;
+				state->permutationData.ExtraShaderDescriptor |= globals::features::rayTracing.OwnLayerWord(pass->geometry) << RayTracingOwnLayer::kDescriptorShift;
 
 			state->permutationData.ExtraShaderDescriptor &= ~static_cast<uint32_t>(State::ExtraShaderDescriptors::IsLODGrass);
 

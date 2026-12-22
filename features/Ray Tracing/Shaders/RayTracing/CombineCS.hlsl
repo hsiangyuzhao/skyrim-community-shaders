@@ -43,7 +43,9 @@ RWTexture2D<unorm float4> DebugColor : register(u2);
 RWTexture2D<float4> History4Out : register(u4);  // (45k)
 // (U1-3) 1 where the trace had no answer and no valid neighbour filled it (the engine's mask stands here: Common.hlsli RTSunFallback), inside
 // the traced area; 0 elsewhere. Lighting's A1 owner of the sun reads it per pixel (LightLimitFix.hlsli A1SunAnswered, PS t66).
-RWTexture2D<unorm float> SunFallbackOut : register(u3);
+// (contract S3) .yzw: what the mask was made of, mask.r = lerp(y, min(y, z), w): the engine's mask, the traced visibility, its weight. A garment layer that
+// borrows the mask takes its own share off the traced part alone (PointLightShadows.hlsli SunWithoutOwnLayer).
+RWTexture2D<unorm float4> SunFallbackOut : register(u3);
 
 bool TracedPixel(int2 q, uint flags)
 {
@@ -495,7 +497,7 @@ uint UniformTiles(int2 a_tile, uint a_gi)
 	}
 
 	OutMask[p] = mask;
-	SunFallbackOut[p] = fallenBack;  // (U1-3)
+	SunFallbackOut[p] = float4(fallenBack, engineMask, rt, w);  // (U1-3); (contract S3)
 	if (flags & kFlagPenumbra)
 		History4Out[p] = history4;
 	if (flags & kFlagDebug) {

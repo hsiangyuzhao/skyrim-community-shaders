@@ -2275,10 +2275,6 @@ namespace RayTracingCharacters
 					}
 					shape->drawable = !shape->alpha || a_backend.IsAlphaTextureReady(shape->texture);
 				}
-				// (contract S3) What the rays test by its coverage and the picture draws after the depth the rays start from (the alpha record's hair flag:
-				// CharacterCore CaptureSkin, the same part class).
-				if (shape->drawable && shape->alpha && shape->record.alphaTest && shape->record.alphaBlend && shape->PartClass() != RayProbe::kPartHair)
-					ownLayers_.insert(shape->geometry.get());
 				++stats_.shapes;
 				stats_.registered += shape->registered ? 1 : 0;
 				++(shape->skin ? stats_.skinnedShapes : stats_.rigidShapes);
@@ -2347,6 +2343,7 @@ namespace RayTracingCharacters
 		owners_.clear();
 		carriedHands_.clear();
 		heldLights_.clear();
+		ownLayers_.clear();
 		playerKey_ = 0;
 		auto add = [&](const Shape& a_shape, const Actor& a_actor, bool a_npc, std::uint32_t a_owner) {
 			// (S1.1a) The draw: CharacterCore::AddDraw.
@@ -2380,7 +2377,12 @@ namespace RayTracingCharacters
 			RayTracingCharacterCore::DrawActor actor;
 			actor.serial = a_actor.serial;
 			std::copy_n(a_actor.origin, 3, actor.origin);
+			const std::size_t drawn = o_draws.size();
 			RayTracingCharacterCore::AddDraw(shape, actor, a_npc, a_owner, o_draws, o_bones);
+			// (contract S3) What the rays test by its coverage and the picture draws after the depth the rays start from (the alpha record's hair flag:
+			// CharacterCore CaptureSkin, the same part class). A reference without a key (0) has no own body to its rays.
+			if (o_draws.size() != drawn && a_owner != 0 && a_shape.alpha && a_shape.record.alphaTest && a_shape.record.alphaBlend && shape.partClass != RayProbe::kPartHair)
+				ownLayers_.try_emplace(a_shape.geometry.get(), OwnLayer{ o_draws.back().shape, a_owner, shape.carried, a_npc });
 		};
 		for (const auto* list : { &actors_, &retiring_ }) {
 			for (const auto& actor : *list) {

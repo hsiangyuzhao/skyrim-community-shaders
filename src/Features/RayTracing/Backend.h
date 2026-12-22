@@ -1754,8 +1754,10 @@ namespace RayTracingRT
 		/// PS t67; xyz = n / 2 + 1/2, w 1, 0 = none): written by the ONE trace pass of the last ExecuteFrame that wrote it (the sun's, else the point
 		/// trace's: TraceShadowsCS / TracePointLightsCS via Visibility.hlsli ReferenceNormalStore), cleared before it. Null when no pass wrote it.
 		[[nodiscard]] ID3D11ShaderResourceView* RefNormalSRV() const { return refNormalRecorded_ ? refNormal_.srv11.Get() : nullptr; }
-		/// (F2-D) The surface identity the last frame's trace wrote (Visibility.hlsli SurfaceIdentityStore), for the D3D11 no-answer fills (t28);
-		/// null when no pass wrote it (then no pixel has a donor there).
+		/// (contract S3) The shape is in the last frame's TLAS as a cut-out whose rays take its coverage (not a fur shell: the fur rule replaces it).
+		[[nodiscard]] bool CutoutTraced(SkinHandle a_shape) const { return a_shape < skins_.size() && skins_[a_shape].live && cutoutFrame_ != 0 && skins_[a_shape].cutoutFrame == cutoutFrame_; }
+		/// (F2-D) The surface identity the last frame's trace wrote (Visibility.hlsli SurfaceIdentityStore), for the D3D11 no-answer fills (t28)
+		/// and (contract S3) Lighting's garment layers (PS t68); null when no pass wrote it (then no pixel has a donor there).
 		[[nodiscard]] ID3D11ShaderResourceView* SurfIdSRV() const { return surfIdRecorded_ ? surfId_.srv11.Get() : nullptr; }
 
 		/// (U3-3) Its size in bytes (render size x 4; 0 while it does not exist).
@@ -2841,6 +2843,7 @@ namespace RayTracingRT
 			bool skinned = false;
 			std::uint64_t serial = 0;
 			float weightErr = 0.0f;  // (54r F1) SkinGeometry::weightErr (static)
+			std::uint64_t cutoutFrame = 0;  // (contract S3) CutoutTraced: cutoutFrame_ when it last entered the TLAS as a cut-out
 			bool skin = false;       // (F2-D) SkinGeometry::skin (static)
 			float tessLift = 0.0f;   // (F2-D) Smooth Coarse Heads: the largest Phong lift of the traced sub-triangles (BuildTess; 0 untessellated)
 
@@ -3338,6 +3341,7 @@ namespace RayTracingRT
 		ComPtr<ID3D12PipelineState> charAlphaPipeline_;  // ... and RT_ALPHA
 		ComPtr<ID3D12PipelineState> sunRulesPipeline_[4];  // (D9-56) the RT_NEW_RULES twins: [plain, alpha, characters, characters + alpha]
 		std::vector<SkinShape> skins_;
+		std::uint64_t cutoutFrame_ = 0;  // (contract S3) counts the frames' TLAS instance lists
 		std::vector<SkinHandle> freeSkins_;
 		std::deque<SkinHandle> skinUploadQueue_;
 		ComPtr<ID3D12Resource> skinScratch_;
